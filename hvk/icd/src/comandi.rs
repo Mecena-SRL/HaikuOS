@@ -38,10 +38,11 @@ struct Legato {
     pipeline: *const Pipeline,
     gruppi: [u32; GRUPPI as usize],
     mobili: [u32; MOBILI as usize],
-    /// La tavola già scritta, se niente è cambiato.
+    /// La tavola già scritta e la versione del programma già scelta, se niente è cambiato.
     tavola: Option<u32>,
+    versione: *const c_void,
 }
-const LEGATO: Legato = Legato { pipeline: std::ptr::null(), gruppi: [0; GRUPPI as usize], mobili: [0; MOBILI as usize], tavola: None };
+const LEGATO: Legato = Legato { pipeline: std::ptr::null(), gruppi: [0; GRUPPI as usize], mobili: [0; MOBILI as usize], tavola: None, versione: std::ptr::null() };
 
 #[repr(C)]
 pub struct Comandi {
@@ -190,9 +191,19 @@ impl Comandi {
         unsafe { self.legato[0].pipeline.as_ref() }.and_then(|p| if let Pipeline::Disegno(g) = p { Some(g) } else { None })
     }
     /// Il programma di calcolo legato, e quanti fili ha un suo blocco.
-    fn calcolo(&self) -> Option<(Pipe, u32)> {
+    fn calcolo(&mut self) -> Option<(Pipe, u32)> {
         // SAFETY: come sopra.
-        unsafe { self.legato[1].pipeline.as_ref() }.and_then(|p| if let Pipeline::Calcolo { pipe, blocco } = p { Some((*pipe, *blocco)) } else { None })
+        let c = unsafe { self.legato[1].pipeline.as_ref() }.and_then(|p| if let Pipeline::Calcolo(c) = p { Some(c) } else { None })?;
+        self.versione(1, |d, gruppi| c.pipe(d, gruppi)).map(|p| (*p, c.blocco))
+    }
+    /// La versione di un programma per ciò che è legato adesso: si cerca di nuovo solo se cambia qualcosa.
+    pub fn versione<T: 'static>(&mut self, quale: usize, cerca: impl FnOnce(&'static Dispositivo, &[u32; GRUPPI as usize]) -> Option<&'static T>) -> Option<&'static T> {
+        let (d, l) = (self.d(), &mut self.legato[quale]);
+        if l.versione.is_null() {
+            l.versione = cerca(d, &l.gruppi).map_or(std::ptr::null(), |t| (t as *const T).cast());
+        }
+        // SAFETY: l'ha messa qui la stessa funzione; vive quanto la pipeline.
+        unsafe { (l.versione as *const T).as_ref() }
     }
     pub fn ospite(&mut self, f: impl Fn(&Dispositivo) + Send + Sync + 'static) {
         self.passo(Passo::Ospite(Arc::new(f)));
@@ -214,7 +225,7 @@ impl Comandi {
 pub unsafe extern "system" fn vkCmdBindPipeline(c: VkCommandBuffer, quale: VkPipelineBindPoint, p: VkPipeline) {
     let c = comandi(c);
     let Some(l) = c.legato.get_mut(quale as usize) else { return };
-    l.pipeline = p as *const Pipeline;
+    (l.pipeline, l.versione) = (p as *const Pipeline, std::ptr::null());
     if let (0, Some(g)) = (quale, c.grafica()) {
         let passi = c.stato.passi;
         c.stato.prendi(g);
@@ -234,7 +245,7 @@ pub unsafe extern "system" fn vkCmdBindDescriptorSets(c: VkCommandBuffer, quale:
             l.mobili[i as usize] = mobili.next().copied().unwrap_or(0);
         }
     }
-    l.tavola = None;
+    (l.tavola, l.versione) = (None, std::ptr::null());
 }
 pub unsafe extern "system" fn vkCmdPushConstants(c: VkCommandBuffer, _: VkPipelineLayout, _: VkShaderStageFlags, da: u32, n: u32, p: *const c_void) {
     let c = comandi(c);

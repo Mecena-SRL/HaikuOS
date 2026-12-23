@@ -162,8 +162,8 @@ Bluetooth:
 - `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
 - `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
 - Fatto (22/12/2026): controller USB standard, ricerca, abbinamento e uso di tastiere e mouse LE (`bt/`, `btusb.rs`; limiti in [rete-fusione.md](rete-fusione.md)).
-- Fatto (23/12/2026): dispositivi classici (tastiere, mouse, gamepad), tasti del suono, luci, cuffie e casse.
+- Fatto (23/12/2026): dispositivi classici (tastiere, mouse, gamepad), tasti del suono, luci, cuffie e casse ([audio.md](audio.md) §2 quater).
 - Programma del produttore (`bt/src/setup.rs`, `bt/src/files.rs`): Realtek (16 chip), Intel (dal 7260 ai più nuovi USB), MediaTek (7663, 7668, 7902, 7922, 7961, 7925) e Qualcomm (ROM 0200, 0302, WCN685x, WCN785x...), un modulo per tutti, che legge e scrive solo byte. MediaTek e Qualcomm provati solo in `cargo test`.
-- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, `usb_radio_classico.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
+- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, `usb_radio_classico.py`, `usb_radio_cuffie.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
 
 Driver chiusi importanti (Broadcom `wl`, NDIS di Windows, softmodem): non si eseguono sulla nostra CPU nemmeno nella corazza, perché girerebbero col codice del kernel; si usano i driver aperti delle stesse schede (brcmfmac, b43) o si mostra la scheda in Impostazioni › Rete › Senza driver con la famiglia Linux.

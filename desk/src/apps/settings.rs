@@ -79,7 +79,7 @@ pub const PANE_WORDS: [&str; 17] = [
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
-    "bluetooth tastiera mouse senza fili abbina dispositivi accoppia batteria",
+    "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -1448,7 +1448,7 @@ impl Settings {
                     Cosa::Tastiera => Sym::Keyboard,
                     Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
                     Cosa::Gamepad => Sym::Pad,
-                    Cosa::Audio => Sym::Cuffie,
+                    Cosa::Suono => Sym::Cuffie,
                     Cosa::Altro => Sym::Bluetooth,
                 });
                 let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);

@@ -188,7 +188,7 @@ fn comando_bluetooth() {
         accendi: |_| {},
         cerca: || su(|s| {
             let d = |n: u8, nome: &str, cosa| Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato: false, batteria: None, da_rifare: false };
-            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Cuffie", Cosa::Altro)]);
+            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro)]);
         }),
         abbina: |id| {
             let id = *id;
@@ -210,6 +210,7 @@ fn comando_bluetooth() {
             su(|s| s.abbinati.retain(|d| d.id != id))
         },
         carica: |_, _| false,
+        tasto: || None,
         chiavi: || vec![],
         cambiate: || false,
         ricorda: |_| {},
@@ -229,7 +230,7 @@ fn comando_bluetooth() {
     assert!(t.run("bluetooth scarica").starts_with("scarico intel/ibt-19-0-4.sfi di Intel"));
     assert!(t.run("bluetooth").contains("In arrivo: 0%"));
     su(|s| (s.avvio, s.programma) = (false, None));
-    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nCuffie  Non ancora supportato");
+    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
     t.run("bluetooth scollega Pebble");
@@ -237,9 +238,14 @@ fn comando_bluetooth() {
     t.run("bluetooth collega Pebble");
     assert!(t.run("bluetooth").contains("* Pebble") && t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
-    assert!(t.run_e("bluetooth abbina Cuffie", 6).contains("non sappiamo ancora usarlo"));
+    assert!(t.run_e("bluetooth abbina Stampante", 6).contains("non sappiamo ancora usarlo"));
     assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));
     assert!(t.run("bluetooth dimentica Boh").contains("non è fra gli abbinati"));
+    su(|s| s.abbinati[0].collegato = false);
+    assert!(!t.run("bluetooth").contains('*'));
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble"));
+    assert!(t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     t.run("bluetooth dimentica Pebble");
     assert_eq!(t.run("bluetooth"), "acceso");
     t.run("bluetooth spegni");

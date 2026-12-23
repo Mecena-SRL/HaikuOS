@@ -18,11 +18,11 @@ extern "system" {
 extern "system" {
     fn SHGetPathFromIDListW(p: *const u16, o: *mut u16) -> i32;
 }
-const DIR: u32 = 16;
+pub const DIR: u32 = 16;
 
 fn z(p: &[u16]) -> Vec<u16> { p.iter().copied().chain([0]).collect() }
-unsafe fn attr(p: &[u16]) -> Option<u32> { Some(GetFileAttributesW(z(p).as_ptr())).filter(|&a| a != u32::MAX) }
-fn last(p: &[u16]) -> &[u16] { &p[p.iter().rposition(|&c| c == 92 || c == 47).map_or(0, |i| i + 1)..] }
+pub unsafe fn attr(p: &[u16]) -> Option<u32> { Some(GetFileAttributesW(z(p).as_ptr())).filter(|&a| a != u32::MAX) }
+pub fn last(p: &[u16]) -> &[u16] { &p[p.iter().rposition(|&c| c == 92 || c == 47).map_or(0, |i| i + 1)..] }
 
 /// L'elenco delle icone, piccole (0) o grandi (1): sempre lo stesso.
 unsafe fn list(big: bool) -> usize {
@@ -67,7 +67,7 @@ unsafe fn info(p: Vec<u16>, given: u32, o: *mut u8, f: u32, wide: bool) -> usize
 }
 
 /// I nomi di `p`, che può avere `*` e `?`: percorso e se è una cartella.
-unsafe fn expand(p: &[u16]) -> Vec<(Vec<u16>, bool)> {
+pub unsafe fn expand(p: &[u16]) -> Vec<(Vec<u16>, bool)> {
     let mut d = [0u16; 296];
     let h = FindFirstFileW(z(p).as_ptr(), d.as_mut_ptr());
     let (dir, mut v) = (&p[..p.len() - last(p).len()], Vec::new());
@@ -80,7 +80,7 @@ unsafe fn expand(p: &[u16]) -> Vec<(Vec<u16>, bool)> {
     FindClose(h);
     v
 }
-fn join(d: &[u16], n: &[u16]) -> Vec<u16> { [d, if matches!(d.last(), Some(92 | 47)) { &[] } else { &[92] }, n].concat() }
+pub fn join(d: &[u16], n: &[u16]) -> Vec<u16> { [d, if matches!(d.last(), Some(92 | 47)) { &[] } else { &[92] }, n].concat() }
 /// Un errore di Windows, o 0.
 unsafe fn done(ok: i32) -> u32 { if ok != 0 { 0 } else { GetLastError().max(1) } }
 unsafe fn remove(p: &[u16], dir: bool) -> u32 {
@@ -155,7 +155,4 @@ w! {
     fn SHFileOperationA(p: usize) -> i32 { operate(p, false) }
     fn SHChangeNotify(_e: i32, _f: u32, _a: usize, _b: usize) {}
     fn SHAddToRecentDocs(_f: u32, _p: usize) {}
-    /// Il mondo come lo vede Esplora file: da noi non c'è, e i programmi mostrano i loro dischi.
-    fn SHGetDesktopFolder(o: *mut usize) -> i32 { *o = 0; 0x8000_4005u32 as i32 }
-    fn SHGetMalloc(o: *mut usize) -> i32 { *o = 0; 0x8000_4005u32 as i32 }
 }

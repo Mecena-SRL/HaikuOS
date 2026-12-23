@@ -2,15 +2,17 @@
 //! (`Init`) e ricerca dei dispositivi vicini, classici (inquiry estesa) e LE (annunci).
 //! Nessun accesso all'hardware: il driver USB manda i byte e passa quelli ricevuti.
 //! Su USB: comandi con richiesta di controllo (`USB_CMD`), eventi dalla pipe interrupt IN,
-//! dati ACL sulle pipe bulk. Sopra: `host` (collegamenti, abbinamenti, ingressi e audio), `smp` (abbinamento LE),
-//! `input` (rapporti HID), `sbc` (suono compresso).
+//! dati ACL sulle pipe bulk. Sopra: `host` (collegamenti, ingressi LE), `smp` (abbinamento LE), `classic` (cuffie,
+//! casse, tastiere, mouse e gamepad classici: L2CAP, SDP, A2DP, AVRCP, HID), `input` (rapporti HID). Prima di
+//! tutto, `setup` dà al controller il programma del produttore.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+mod classic;
 pub mod files;
 pub mod host;
 pub mod input;
-pub mod sbc;
+mod sdp;
 pub mod setup;
 pub mod smp;
 
@@ -25,22 +27,21 @@ pub mod op {
     pub const INQUIRY_CANCEL: u16 = 0x0402;
     pub const CREATE_CONNECTION: u16 = 0x0405;
     pub const DISCONNECT: u16 = 0x0406;
-    pub const CREATE_CANCEL: u16 = 0x0408;
-    pub const ACCEPT: u16 = 0x0409;
-    pub const REJECT: u16 = 0x040A;
-    pub const LINK_KEY: u16 = 0x040B;
-    pub const LINK_KEY_NO: u16 = 0x040C;
-    pub const PIN: u16 = 0x040D;
-    pub const PIN_NO: u16 = 0x040E;
+    pub const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
+    pub const ACCEPT_CONNECTION: u16 = 0x0409;
+    pub const REJECT_CONNECTION: u16 = 0x040A;
+    pub const LINK_KEY_REPLY: u16 = 0x040B;
+    pub const LINK_KEY_NONE: u16 = 0x040C;
+    pub const PIN_REPLY: u16 = 0x040D;
+    pub const PIN_NONE: u16 = 0x040E;
     pub const AUTHENTICATE: u16 = 0x0411;
     pub const ENCRYPT: u16 = 0x0413;
-    pub const NAME_REQUEST: u16 = 0x0419;
-    pub const NAME_CANCEL: u16 = 0x041A;
-    pub const IO_CAPABILITY: u16 = 0x042B;
+    pub const REMOTE_NAME: u16 = 0x0419;
+    pub const IO_REPLY: u16 = 0x042B;
     pub const CONFIRM: u16 = 0x042C;
-    pub const CONFIRM_NO: u16 = 0x042D;
-    pub const PASSKEY_NO: u16 = 0x042F;
-    pub const IO_CAPABILITY_NO: u16 = 0x0434;
+    pub const CONFIRM_NONE: u16 = 0x042D;
+    pub const PASSKEY_NONE: u16 = 0x042F;
+    pub const IO_NONE: u16 = 0x0434;
     pub const LINK_POLICY: u16 = 0x080F;
     pub const SET_EVENT_MASK: u16 = 0x0C01;
     pub const RESET: u16 = 0x0C03;
@@ -49,7 +50,7 @@ pub mod op {
     pub const WRITE_CLASS: u16 = 0x0C24;
     pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
     pub const WRITE_SIMPLE_PAIRING: u16 = 0x0C56;
-    pub const WRITE_SECURE_HOST: u16 = 0x0C7A;
+    pub const WRITE_SECURE_CONNECTIONS: u16 = 0x0C7A;
     pub const READ_LOCAL_VERSION: u16 = 0x1001;
     pub const READ_BUFFER_SIZE: u16 = 0x1005;
     pub const READ_BD_ADDR: u16 = 0x1009;
@@ -83,9 +84,9 @@ pub struct Found<'a> {
     /// LE: tipo d'indirizzo (0 pubblico, 1 casuale) e d'annuncio (0 e 1 ci si può collegare, 4 risposta).
     pub kind: u8,
     pub adv: u8,
-    /// Classico: classe del dispositivo.
-    pub class: u32,
     pub rssi: i8,
+    /// Classico: che cos'è (servizi, categoria, tipo).
+    pub class: u32,
     pub data: &'a [u8],
 }
 
@@ -96,26 +97,18 @@ pub enum Event<'a> {
     /// Comando accettato (o rifiutato) e in corso.
     Status { op: u16, status: u8 },
     InquiryComplete(u8),
-    /// Risultato d'inquiry esteso (un dispositivo classico).
+    /// Risultato d'inquiry esteso (un dispositivo classico), e quelli di chi non dice il nome: leggerli con
+    /// `inquiry_results`.
     Extended(Found<'a>),
-    /// Collegamento classico finito di fare: stato, numero, indirizzo.
+    Results(&'a [u8]),
+    /// Il nome di un classico, chiesto con `REMOTE_NAME`.
+    Name { addr: [u8; 6], name: &'a [u8] },
+    /// Un classico chiede di collegarsi; collegamento classico fatto, o no.
+    Call([u8; 6]),
     Connected { status: u8, handle: u16, addr: [u8; 6] },
-    /// Un classico chiede di collegarsi per i dati.
-    Knock([u8; 6]),
+    /// Chiavi e abbinamento classici: codice dell'evento, chi, il resto.
+    Secure { code: u8, addr: [u8; 6], data: &'a [u8] },
     Authenticated { status: u8, handle: u16 },
-    Name { status: u8, addr: [u8; 6], name: &'a [u8] },
-    /// Il controller chiede il codice, o la chiave, di `addr`.
-    WantPin([u8; 6]),
-    WantKey([u8; 6]),
-    /// Chiave nuova, e che tipo di abbinamento l'ha fatta.
-    NewKey { addr: [u8; 6], key: [u8; 16], kind: u8 },
-    /// Abbinamento semplice: cosa sappiamo mostrare e chiedere, e cosa sa l'altro (tasti e schermo, sicurezza).
-    WantIo([u8; 6]),
-    Io { addr: [u8; 6], io: u8, auth: u8 },
-    /// Numero da confrontare, numero da scrivere sull'altro, numero che andrebbe scritto qui.
-    Confirm([u8; 6], u32),
-    Show([u8; 6], u32),
-    WantPasskey([u8; 6]),
     /// Annunci LE: leggerli con `le_reports`.
     LeAdvertising(&'a [u8]),
     /// Collegamento LE: stato, numero, tipo d'indirizzo e indirizzo dell'altro.
@@ -134,32 +127,21 @@ pub fn event(f: &[u8]) -> Option<Event<'_>> {
     let (&len, p) = rest.split_first()?;
     let p = p.get(..len as usize)?;
     let u16at = |i: usize| Some(u16::from_le_bytes([*p.get(i)?, *p.get(i + 1)?]));
-    let addr = |i: usize| p.get(i..i + 6)?.try_into().ok();
-    let u24 = |i: usize| Some(u32::from_le_bytes([*p.get(i)?, *p.get(i + 1)?, *p.get(i + 2)?, 0]));
     Some(match code {
         0x0E => Event::Complete { op: u16at(1)?, status: *p.get(3).unwrap_or(&0), ret: p.get(4..).unwrap_or(&[]) },
         0x0F => Event::Status { op: u16at(2)?, status: *p.first()? },
         0x01 => Event::InquiryComplete(*p.first()?),
-        // Un risultato: indirizzo, modo, riservato, classe (3), orologio (2), potenza, EIR (240).
-        0x2F if p.len() >= 15 && p[0] == 1 => Event::Extended(Found { addr: addr(1)?, le: false, kind: 0, adv: 0, class: u24(9)?, rssi: p[14] as i8, data: &p[15..] }),
-        // I più vecchi: senza dati, e con la potenza (0x22) o senza. Uno per evento, come fanno tutti.
-        0x22 if p.first() == Some(&1) => Event::Extended(Found { addr: addr(1)?, le: false, kind: 0, adv: 0, class: u24(9)?, rssi: *p.get(14)? as i8, data: &[] }),
-        0x02 if p.first() == Some(&1) => Event::Extended(Found { addr: addr(1)?, le: false, kind: 0, adv: 0, class: u24(10)?, rssi: -70, data: &[] }),
-        0x03 if *p.get(9)? == 1 => Event::Connected { status: p[0], handle: u16at(1)? & 0xFFF, addr: addr(3)? },
-        0x04 if *p.get(9)? == 1 => Event::Knock(addr(0)?),
+        // Un risultato, poi i suoi dati (EIR, 240).
+        0x2F if p.len() >= 15 && p[0] == 1 => Event::Extended(result(&p[1..15], &p[15..])?),
+        // I più vecchi: senza potenza, e la classe un posto più in là. Uno per evento, come fanno tutti.
+        0x02 if p.len() >= 15 && p[0] == 1 => Event::Extended(Found { rssi: -70, class: u32::from_le_bytes([p[10], p[11], p[12], 0]), ..result(&p[1..15], &[])? }),
+        0x22 => Event::Results(p.get(1..1 + 14 * *p.first()? as usize)?),
+        0x07 => Event::Name { addr: p.get(1..7)?.try_into().ok()?, name: if p[0] == 0 { p[7..].split(|b| *b == 0).next()? } else { &[] } },
+        // Solo i collegamenti di dati, non quelli della voce.
+        0x04 if p.get(9) == Some(&1) => Event::Call(p[..6].try_into().ok()?),
+        0x03 if p.len() >= 10 && (p[9] == 1 || p[0] != 0) => Event::Connected { status: p[0], handle: u16at(1)? & 0xFFF, addr: p[3..9].try_into().ok()? },
+        0x16..=0x18 | 0x31..=0x34 | 0x3B => Event::Secure { code, addr: p.get(..6)?.try_into().ok()?, data: &p[6..] },
         0x06 => Event::Authenticated { status: *p.first()?, handle: u16at(1)? & 0xFFF },
-        0x07 => {
-            let n = p.get(7..).unwrap_or(&[]);
-            Event::Name { status: *p.first()?, addr: addr(1)?, name: &n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())] }
-        }
-        0x16 => Event::WantPin(addr(0)?),
-        0x17 => Event::WantKey(addr(0)?),
-        0x18 => Event::NewKey { addr: addr(0)?, key: p.get(6..22)?.try_into().ok()?, kind: *p.get(22)? },
-        0x31 => Event::WantIo(addr(0)?),
-        0x32 => Event::Io { addr: addr(0)?, io: *p.get(6)?, auth: *p.get(8)? },
-        0x33 => Event::Confirm(addr(0)?, u32::from_le_bytes(p.get(6..10)?.try_into().ok()?)),
-        0x3B => Event::Show(addr(0)?, u32::from_le_bytes(p.get(6..10)?.try_into().ok()?)),
-        0x34 => Event::WantPasskey(addr(0)?),
         0x05 if *p.first()? == 0 => Event::Disconnected { handle: u16at(1)? & 0xFFF, reason: *p.get(3)? },
         // Cifratura cambiata (anche v2) o chiave rinnovata: spenta vale come rifiutata.
         0x08 | 0x59 => Event::Encrypted { status: if p[0] == 0 && *p.get(3)? == 0 { 0xFF } else { p[0] }, handle: u16at(1)? & 0xFFF },
@@ -169,6 +151,16 @@ pub fn event(f: &[u8]) -> Option<Event<'_>> {
         0x3E if p.first() == Some(&0x02) => Event::LeAdvertising(&p[1..]),
         c => Event::Other(c),
     })
+}
+
+/// Un classico trovato: indirizzo, come ascolta (2), classe (3), orologio (2), potenza.
+fn result<'a>(p: &[u8], data: &'a [u8]) -> Option<Found<'a>> {
+    Some(Found { addr: p[..6].try_into().ok()?, le: false, kind: 0, adv: 0, rssi: p[13] as i8, class: u32::from_le_bytes([p[8], p[9], p[10], 0]), data })
+}
+
+/// I dispositivi di un evento `Results`.
+pub fn inquiry_results(b: &[u8]) -> impl Iterator<Item = Found<'_>> {
+    b.chunks_exact(14).filter_map(|p| result(p, &[]))
 }
 
 /// Annunci di un evento `LeAdvertising`: per ognuno tipo, tipo d'indirizzo, indirizzo, dati, potenza.
@@ -181,7 +173,7 @@ pub fn le_reports(b: &[u8]) -> impl Iterator<Item = Found<'_>> {
         let data = b.get(at + 9..at + 9 + len)?;
         let rssi = *b.get(at + 9 + len)? as i8;
         at += 10 + len;
-        Some(Found { addr: r[2..8].try_into().ok()?, le: true, kind: r[1], adv: r[0], class: 0, rssi, data })
+        Some(Found { addr: r[2..8].try_into().ok()?, le: true, kind: r[1], adv: r[0], rssi, class: 0, data })
     })
 }
 
@@ -224,16 +216,6 @@ pub fn le_scan_enable(out: &mut [u8], on: bool) -> Option<usize> {
     command(out, op::LE_SET_SCAN_ENABLE, &[on as u8, 1])
 }
 
-/// Il nostro nome, come lo vuole il comando: 248 byte.
-const NAME: [u8; 248] = {
-    let (mut n, us, mut i) = ([0; 248], b"HaikuOS", 0);
-    while i < us.len() {
-        n[i] = us[i];
-        i += 1;
-    }
-    n
-};
-
 /// Passi dell'avvio: comando, parametri, facoltativo (un controller solo LE rifiuta l'inquiry).
 const STEPS: [(u16, &[u8], bool); 13] = [
     (op::RESET, &[], false),
@@ -243,19 +225,22 @@ const STEPS: [(u16, &[u8], bool); 13] = [
     (op::SET_EVENT_MASK, &[0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D], false),
     // Risultati d'inquiry estesi (con nome).
     (op::WRITE_INQUIRY_MODE, &[2], true),
-    // Classico: come ci si chiama, computer da tavolo, abbinamento semplice e sicuro; i collegamenti possono
-    // scambiarsi il ruolo e riposare fra un tasto e l'altro.
-    (op::WRITE_LOCAL_NAME, &NAME, true),
-    (op::WRITE_CLASS, &[0x04, 0x01, 0], true),
+    // Classici: abbinamento col numero, chiavi più forti se le sa fare, chi siamo (un computer che suona), e chi si
+    // collega può riposare o scambiare i ruoli. Il nome è di 248 byte: chi manda aggiunge gli zeri.
     (op::WRITE_SIMPLE_PAIRING, &[1], true),
-    (op::WRITE_SECURE_HOST, &[1], true),
+    (op::WRITE_SECURE_CONNECTIONS, &[1], true),
+    (op::WRITE_CLASS, &[0x04, 0x01, 0x28], true),
     (op::LINK_POLICY, &[5, 0], true),
+    (op::WRITE_LOCAL_NAME, b"HaikuOS", true),
     // Annunci LE.
     (op::LE_SET_EVENT_MASK, &[0x1F, 0, 0, 0, 0, 0, 0, 0], true),
     // Quanto e quanti dati ACL tiene il controller; per LE può avere un posto suo.
     (op::READ_BUFFER_SIZE, &[], true),
     (op::LE_READ_BUFFER_SIZE, &[], true),
 ];
+
+/// Il comando più lungo dell'avvio.
+pub const CMD: usize = 3 + 248;
 
 /// Avvio del controller: reset, versione, indirizzo, eventi. Un comando alla volta.
 #[derive(Default)]
@@ -265,7 +250,7 @@ pub struct Init {
     pub version: u8,
     pub manufacturer: u16,
     pub addr: [u8; 6],
-    /// Pacchetti ACL: byte di dati per uno, e quanti insieme; per LE a parte, se il controller li tiene divisi.
+    /// Pacchetti ACL: byte di dati per uno, e quanti insieme. Se LE ha un posto suo è `le_acl`.
     pub acl: (u16, u16),
     pub le_acl: Option<(u16, u16)>,
     /// Sa parlare LE.
@@ -283,7 +268,19 @@ impl Init {
     /// Primo comando da mandare.
     pub fn start(&mut self, out: &mut [u8]) -> Option<usize> {
         self.step = 0;
-        command(out, STEPS[0].0, STEPS[0].1)
+        Self::send(0, out)
+    }
+
+    /// Il comando del passo `k`, se `out` lo contiene (basta `CMD`).
+    fn send(k: usize, out: &mut [u8]) -> Option<usize> {
+        let (op, p, _) = *STEPS.get(k)?;
+        let n = command(out, op, p)?;
+        if op != op::WRITE_LOCAL_NAME {
+            return Some(n);
+        }
+        out.get_mut(n..CMD)?.fill(0);
+        out[2] = (CMD - 3) as u8;
+        Some(CMD)
     }
 
     /// Un evento ricevuto. Prossimo comando, se ce n'è uno; gli eventi d'altro tipo si ignorano.
@@ -316,10 +313,66 @@ impl Init {
             _ => {}
         }
         self.step += 1;
-        Ok(STEPS.get(self.step).and_then(|s| command(out, s.0, s.1)))
+        Ok(Self::send(self.step, out))
     }
 
     pub fn done(&self) -> bool {
         self.step == STEPS.len()
+    }
+}
+
+/// Quanti pacchetti ACL può ancora prendere il controller, collegamento per collegamento. Tiene il conto chi
+/// manda (vede passare ogni evento), senza chiedere memoria: può stare in un interrupt.
+pub struct Flow {
+    /// Posti liberi: dei classici, e di LE se ha i suoi.
+    free: [u16; 2],
+    split: bool,
+    /// Collegamento, quale posto usa, pacchetti dentro.
+    links: [Option<(u16, usize, u16)>; 16],
+}
+
+impl Flow {
+    pub fn new(i: &Init) -> Flow {
+        Flow { free: [i.acl.1.max(1), i.le_acl.map_or(0, |a| a.1)], split: i.le_acl.is_some(), links: [None; 16] }
+    }
+
+    /// Un evento appena arrivato. Vero se diceva solo dei pacchetti usciti: a nessun altro serve.
+    pub fn event(&mut self, f: &[u8]) -> bool {
+        let (new, le) = match event(f) {
+            Some(Event::Sent(v)) => {
+                for x in v.chunks_exact(4) {
+                    let (h, n) = (u16::from_le_bytes([x[0], x[1]]) & 0xFFF, u16::from_le_bytes([x[2], x[3]]));
+                    if let Some(l) = self.links.iter_mut().flatten().find(|l| l.0 == h) {
+                        let n = n.min(l.2);
+                        l.2 -= n;
+                        self.free[l.1] += n;
+                    }
+                }
+                return true;
+            }
+            // Ciò che aveva dentro un collegamento chiuso è andato.
+            Some(Event::Disconnected { handle, .. }) => {
+                if let Some(l) = self.links.iter_mut().find(|l| l.is_some_and(|l| l.0 == handle)).and_then(Option::take) {
+                    self.free[l.1] += l.2;
+                }
+                return false;
+            }
+            Some(Event::Connected { status: 0, handle, .. }) => (handle, false),
+            Some(Event::LeConnected { status: 0, handle, .. }) => (handle, true),
+            _ => return false,
+        };
+        if let Some(l) = self.links.iter_mut().find(|l| l.is_none()) {
+            *l = Some((new, (le && self.split) as usize, 0));
+        }
+        false
+    }
+
+    /// Si può mandare questo pacchetto? Se sì è contato. `None`: il suo collegamento non c'è più, va buttato.
+    pub fn take(&mut self, packet: &[u8]) -> Option<bool> {
+        let h = u16::from_le_bytes([*packet.first()?, *packet.get(1)?]) & 0xFFF;
+        let l = self.links.iter_mut().flatten().find(|l| l.0 == h)?;
+        let ok = self.free[l.1] > 0;
+        (l.2, self.free[l.1]) = (l.2 + ok as u16, self.free[l.1] - ok as u16);
+        Some(ok)
     }
 }

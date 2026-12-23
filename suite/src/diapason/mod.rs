@@ -11,9 +11,11 @@ mod deck;
 pub mod gen;
 pub mod mano;
 pub mod monta;
+pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
 pub mod prove;
+pub mod segni;
 pub mod sound;
 pub mod studio;
 pub mod tools;
@@ -22,6 +24,7 @@ pub mod vento;
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
 pub use deck::{Direct, Mark, Place, Queue, Stage, Watch};
+pub use nastro::Nastro;
 pub use prove::Colpo;
 pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
@@ -229,6 +232,8 @@ pub struct Track {
     pub regions: Vec<Region>,
     /// Le prove registrate, una riga per prova: `regions` è la voce unica che se ne fa.
     pub prove: Vec<Vec<Region>>,
+    /// I colori passati sulle prove.
+    pub segni: Vec<segni::Segno>,
     /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
     pub fxs: Vec<Slot>,
     /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
@@ -288,6 +293,7 @@ impl Track {
             show_auto: false,
             regions: Vec::new(),
             prove: Vec::new(),
+            segni: Vec::new(),
             fxs: Vec::new(),
             sampler: None,
             stack: 0,
@@ -629,6 +635,7 @@ impl Song {
                 s += &format!("cartella {}\n", i + 1);
                 v.iter().for_each(|r| s += &region_text(r));
             }
+            t.segni.iter().for_each(|x| s += &format!("segno {} {} {} {}\n", x.prova, x.da, x.a, x.voto));
         }
         if !self.live.cells.is_empty() || self.live != Live::default() {
             s += &format!("live {} {}\n", self.live.quant, self.live.scenes);
@@ -770,6 +777,12 @@ impl Song {
                         fila = k;
                     }
                 }
+                "segno" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    let (prova, voto, da) = (n(0, &v, 1, 99) as u8, n(3, &v, 1, 3) as u8, n(1, &v, 0, (MAX_BARS * 64 * TPQ) as i64) as u32);
+                    let x = segni::Segno { prova, da, a: n(2, &v, da as i64 + 1, (MAX_BARS * 64 * TPQ) as i64 + 1) as u32, voto };
+                    track(&mut song, cur).into_iter().for_each(|t| t.segni.push(x));
+                }
                 "prova" => {
                     let k = n(0, &nums().map_err(|_| bad(l))?, 0, 99) as u8;
                     if let Some(r) = ultima(&mut song, cur, in_live, fila) {
@@ -888,7 +901,7 @@ impl Song {
                     let k = nums().ok().and_then(|v| v.first().copied()).ok_or_else(|| bad(l))?;
                     let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(r) = last {
-                        r.skip = k.clamp(0, (MAX_BARS * 4 * TPQ) as i64) as u32;
+                        r.skip = k.clamp(0, (MAX_BARS * 64 * TPQ) as i64) as u32;
                     }
                 }
                 "n" => {

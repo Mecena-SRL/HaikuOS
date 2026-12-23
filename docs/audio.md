@@ -14,9 +14,9 @@
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
-| Bluetooth | `x86/kernel/src/btsnd.rs`, `bt/src/sbc.rs` | Cuffie e casse: la scheda versa i campioni in un tubo, il ciclo principale li comprime e li manda. L'orologio è quello del computer; `Card::behind_us` dice al motore quanto suono tengono da parte le cuffie (150 ms), per tenere al passo le immagini. |
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
+| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/classic.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, tasti e volume (§2 quater). |
 | Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
@@ -87,6 +87,20 @@ Un'app nella sua sandbox suona, registra e ascolta le tastiere con una chiamata 
 
 Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 20 ms su un altro core, senza un vuoto. Manca: ARM64, dove il player non è ancora collegato e la chiamata risponde di no.
 
+## 2 quater. Cuffie e casse Bluetooth
+
+Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in poi sono una scheda come le altre: appena ci sono, il suono si sposta su di loro.
+
+- **Il suono non passa dalla scrivania.** Il giro del motore codifica in SBC e scrive pacchetti già pronti in un tubo (`blue.rs`); a mandarli è ancora il giro (`btusb::kick`). Se il ciclo principale si ferma per un secondo, alle cuffie non manca niente.
+- **Qualità:** SBC al massimo che le cuffie accettano, di solito 328 kbit/s a 44,1 kHz. Il codificatore è nostro, a interi, e a parità di bit è un po' più fedele di quello di ffmpeg. AAC, aptX e LDAC non ci sono ancora: senza, ogni cuffia ascolta comunque, perché SBC è obbligatorio.
+- **Il ritardo c'è e si sa:** 0,2 secondi circa, tra la scorta in aria e ciò che le cuffie dicono di tenersi (`Card::after`). Musica e video ne tengono conto, quindi le labbra vanno a tempo. Per suonare dal vivo servono cuffie col filo.
+- **Il volume è uno solo:** se le cuffie sanno regolarsi, il cursore del computer muove il loro e i loro tasti muovono il cursore (`Card::own_volume`). Quando se ne vanno torna il volume di prima.
+- **I tasti** (suona, pausa, avanti, indietro, muto) comandano ciò che si sente.
+- **Riposo:** tre secondi dopo l'ultimo suono la radio smette di trasmettere, e al prossimo le cuffie si svegliano.
+- **Tornano da sole** quando si accendono, dopo un riavvio o uno stacco. Chi non chiama da sé si va a prendere con «Collega».
+
+Manca: il microfono delle cuffie (chiamate), AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+
 ## 3. Regole per un driver
 
 1. Codice puro in `haudio/`, registri dietro un tratto, provato sull'host con una scheda finta.
@@ -146,6 +160,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
+| Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, col ciclo principale fermo); mai con cuffie vere |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 

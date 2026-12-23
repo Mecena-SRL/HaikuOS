@@ -21,7 +21,7 @@ use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
-use haiku_desk::apps::diapason::suoni;
+use haiku_desk::apps::diapason::{nastri, suoni};
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -1078,6 +1078,47 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
     fai().is_ok()
 }
 
+/// Le registrazioni di Diapason, nella Musica di chi le fa.
+pub static NASTRI: nastri::Casa = nastri::Casa { lungo: nastro_lungo, leggi: nastro_leggi, scrivi: nastro_scrivi, libera: crate::mem::heap_free };
+
+fn nastro_dir() -> String {
+    format!("{}/Diapason", st().home.as_ref().map_or_else(|| "/Library/Audio".into(), |h| format!("{h}/Music")))
+}
+
+fn nastro_lungo(nome: &str) -> Option<u64> {
+    let path = format!("{}/{nome}", nastro_dir());
+    let s = st();
+    let p = s.pool.as_mut()?;
+    p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
+}
+
+fn nastro_leggi(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+    let path = format!("{}/{nome}", nastro_dir());
+    let s = st();
+    let p = s.pool.as_mut()?;
+    p.lookup(s.fs, &path).and_then(|i| p.read(s.fs, i, at, n)).ok()
+}
+
+/// Mentre si registra niente `sync` a ogni tratto: ci pensa il pool quando ne ha abbastanza in memoria.
+fn nastro_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
+    if nome.contains('/') {
+        return false;
+    }
+    let dir = nastro_dir();
+    let path = format!("{dir}/{nome}");
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let mut fai = || {
+        let ino = match p.lookup(s.fs, &path) {
+            Err(Error::NotFound) => p.mkdir_all(s.fs, &dir).and_then(|_| p.create(s.fs, &path))?,
+            i => i?,
+        };
+        p.write(s.fs, ino, at, data)?;
+        if fine { p.sync() } else { Ok(()) }
+    };
+    fai().is_ok()
+}
+
 fn app_casa(id: &str) -> String {
     format!("/Library/Application Support/{id}/casa")
 }
@@ -1204,7 +1245,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.

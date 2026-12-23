@@ -117,8 +117,12 @@ pub unsafe fn cut(id: usize) {
 }
 /// Il fotogramma che si sente adesso e quello che sta per partire, di una voce che gira.
 pub unsafe fn cursor(id: usize) -> (u64, u64) {
-    let left = HaikuSound(core::ptr::null(), 0, RATE, 0) as u64;
-    with(id, |v| (heard(v, left), v.at >> 32)).unwrap_or_default()
+    // Tutto con la serratura: fra i campioni presi da una voce e quelli dati al sistema il conto è a metà, e il punto che si
+    // sente tornerebbe indietro. C'è chi (VLC) allora crede di aver fatto il giro della memoria.
+    st(|_| {
+        let left = HaikuSound(core::ptr::null(), 0, RATE, 0) as u64;
+        VOICES.iter().find(|v| v.id == id).map(|v| (heard(v, left), v.at >> 32))
+    }).unwrap_or_default()
 }
 unsafe fn heard(v: &Voice, left: u64) -> u64 {
     let late = if v.on { left.min(SENT - v.from) } else { 0 };
@@ -162,9 +166,9 @@ unsafe fn add(v: &mut Voice, o: &mut [[f32; 2]]) -> usize {
 
 /// Un giro: prepara il suono che manca e avvisa di quello finito. Vero se c'è da tornare presto.
 unsafe fn turn() -> bool {
-    let left = HaikuSound(core::ptr::null(), 0, RATE, 0) as u64;
-    let (mut out, mut done, mut events): (Vec<i32>, Vec<(usize, usize)>, Vec<usize>) = Default::default();
+    let (mut done, mut events): (Vec<(usize, usize)>, Vec<usize>) = Default::default();
     let busy = st(|_| {
+        let left = HaikuSound(core::ptr::null(), 0, RATE, 0) as u64;
         let play = |v: &&mut Voice| v.on && (v.ring.is_some() || v.queue.iter().any(|x| x.end == 0));
         // Da solo suona com'è.
         let mut solo = VOICES.iter_mut().filter(play);
@@ -173,7 +177,8 @@ unsafe fn turn() -> bool {
         if left < want && VOICES.iter_mut().any(|v| play(&v)) {
             let mut o = alloc::vec![[0f32; 2]; (want - left) as usize];
             let n = VOICES.iter_mut().filter(play).map(|v| add(v, &mut o)).max().unwrap_or(0);
-            out.extend(o[..n].iter().flatten().map(|v| (*v * 2_147_483_648.0) as i32));
+            let out: Vec<i32> = o[..n].iter().flatten().map(|v| (*v * 2_147_483_648.0) as i32).collect();
+            HaikuSound(out.as_ptr(), n, RATE, 0);
             SENT += n as u64;
         }
         let gone = SENT.saturating_sub(left);
@@ -191,7 +196,6 @@ unsafe fn turn() -> bool {
         }
         VOICES.iter_mut().any(|v| play(&v) || !v.queue.is_empty())
     });
-    if !out.is_empty() { HaikuSound(out.as_ptr(), out.len() / 2, RATE, 0); }
     events.into_iter().for_each(|e| { SetEvent(e); });
     done.into_iter().for_each(|d| wave::done(d.0, d.1));
     busy

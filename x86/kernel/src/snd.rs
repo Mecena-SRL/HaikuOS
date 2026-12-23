@@ -424,10 +424,23 @@ impl Drop for Out {
 
 /// Il volume del computer, da 0 a 1000: al quadrato, perché l'orecchio lo senta salire a passi uguali.
 pub fn volume(v: i32) {
-    static LAST: AtomicI32 = AtomicI32::new(-1);
-    if LAST.swap(v, Relaxed) != v && with(|e| e.loud(((v * v) as i64 * UNITY as i64 / 1_000_000) as i32)).is_none() {
-        LAST.store(-1, Relaxed); // il motore non c'è ancora
+    LEVEL.store(v, Relaxed);
+    if SAID.swap(v, Relaxed) != v && with(|e| e.loud(((v * v) as i64 * UNITY as i64 / 1_000_000) as i32)).is_none() {
+        revolume(); // il motore non c'è ancora
     }
+}
+
+/// Il volume del computer, e quello che il motore sa.
+static LEVEL: AtomicI32 = AtomicI32::new(0);
+static SAID: AtomicI32 = AtomicI32::new(-1);
+
+pub fn level() -> i32 {
+    LEVEL.load(Relaxed)
+}
+
+/// Una scheda ha cambiato idea su chi fa il volume: si ridice al motore.
+pub fn revolume() {
+    SAID.store(-1, Relaxed);
 }
 
 /// Per core: il tubo che sta riempiendo una `Fonte`, o nullo. Quando è mezzo vuoto l'interrupt sveglia il core;
@@ -499,6 +512,60 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
             hands();
             Some(Box::new(Live(id)))
         }
+        Cosa::Ascolta(hz) => {
+            let cfg = Config::new(hz, 2, Fmt::S32);
+            let pipe = Pipe::new((hz as usize * cfg.frame() * 3 / 2).min(1 << 20));
+            let id = with(|e| e.attach(SYSTEM, To::In, cfg, Source::Pipe(pipe.clone())).ok())??;
+            Some(Box::new(Taken { id, pipe, lost: 0 }))
+        }
+    }
+}
+
+/// Chi registra: un tubo suo dall'ingresso.
+struct Taken {
+    id: u32,
+    pipe: Arc<Pipe>,
+    lost: u64,
+}
+
+impl Voce for Taken {
+    fn posto(&self) -> usize {
+        0
+    }
+    fn scrivi(&mut self, _: &[i32]) {}
+    fn ms(&mut self) -> u32 {
+        0
+    }
+    fn vai(&mut self, _: u32) {}
+    fn suona(&mut self, _: bool) {}
+    fn vuota(&self) -> bool {
+        self.pipe.is_empty()
+    }
+    fn raccogli(&mut self, q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+        let s = with(|e| e.status(self.id)).flatten()?;
+        // Solo ciò che c'era quando si è letta l'ora; ciò che non ci stava resta silenzio, e il resto al suo posto.
+        let (have, lost) = (self.pipe.len() / 8, s.starved - self.lost);
+        let mut b = [0; 4096];
+        let mut left = have * 8;
+        while left > 0 {
+            let n = self.pipe.read(&mut b[..left.min(4096)]);
+            if n == 0 {
+                break;
+            }
+            left -= n;
+            q31.extend(b[..n].chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        }
+        if lost > 0 {
+            q31.resize(q31.len() + 2 * lost as usize, 0);
+            self.lost = s.starved;
+        }
+        Some((s.frames + s.starved, s.delay_us))
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        with(|e| e.detach(self.id));
     }
 }
 

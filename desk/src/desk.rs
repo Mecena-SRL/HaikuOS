@@ -3078,6 +3078,9 @@ impl Desk {
         let mut any = false;
         crate::wifi::tick();
         crate::bluetooth::passo(now);
+        while let Some(t) = crate::bluetooth::tasto() {
+            self.cuffie(t);
+        }
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -6996,22 +6999,35 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    /// Un tasto del suono, da tastiere, telecomandi e cuffie (usage HID «consumer»). Il volume va anche a schermo
-    /// bloccato; un passo è il 5%.
+    /// Un tasto del suono, da tastiere e telecomandi (usage HID «consumer»). Il volume va anche a schermo bloccato; un
+    /// passo è il 5%.
     pub fn tasto_media(&mut self, usage: u16) {
+        use crate::bluetooth::Tasto::*;
         let suona = self.media.playing;
-        match usage {
-            0xE9 | 0xEA => {
-                let v = self.media.volume + if usage == 0xE9 { 50 } else { -50 };
-                (self.media.volume, self.media.muto) = (v.clamp(0, 1000), 0);
-            }
-            0xE2 => self.media.muta(),
-            0xCD => self.media.cmd = 1,
-            0xB0 if !suona => self.media.cmd = 1,
-            0xB1 | 0xB7 if suona => self.media.cmd = 1,
-            0xB5 => self.media.cmd = 2,
-            0xB6 => self.media.cmd = 3,
+        self.cuffie(match usage {
+            0xE9 | 0xEA => Volume((self.media.volume + if usage == 0xE9 { 50 } else { -50 }).clamp(0, 1000)),
+            0xE2 => Muto,
+            0xCD => Suona,
+            0xB0 if !suona => Suona,
+            0xB1 | 0xB7 => Ferma,
+            0xB5 => Avanti,
+            0xB6 => Indietro,
             _ => return,
+        });
+    }
+
+    /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
+    fn cuffie(&mut self, t: crate::bluetooth::Tasto) {
+        use crate::bluetooth::Tasto::*;
+        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
+        match t {
+            Suona => m.cmd = 1,
+            Ferma if m.playing => m.cmd = 1,
+            Ferma => {}
+            Avanti => m.cmd = 2,
+            Indietro => m.cmd = 3,
+            Volume(v) => (self.media.volume, self.media.muto) = (v, 0),
+            Muto => self.media.muta(),
         }
         self.scene_ok = false;
     }

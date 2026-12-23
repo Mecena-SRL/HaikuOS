@@ -17,9 +17,9 @@ pub enum Cosa {
     Mouse,
     /// Tastiera, mouse o tutt'e due.
     Ingresso,
+    /// Cuffie, casse, l'auto.
+    Suono,
     Gamepad,
-    /// Cuffie, casse e autoradio.
-    Audio,
     /// Non lo sappiamo ancora usare.
     Altro,
 }
@@ -30,8 +30,8 @@ impl Cosa {
             Cosa::Tastiera => "Tastiera",
             Cosa::Mouse => "Mouse",
             Cosa::Ingresso => "Tastiera o mouse",
+            Cosa::Suono => "Cuffie o casse",
             Cosa::Gamepad => "Gamepad",
-            Cosa::Audio => "Cuffie o cassa",
             Cosa::Altro => "Non ancora supportato",
         }
     }
@@ -61,6 +61,18 @@ impl Dispositivo {
             _ => tr("Si collega da solo quando è acceso e vicino").into(),
         }
     }
+}
+
+/// Un tasto delle cuffie, o il loro volume (0-1000).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tasto {
+    /// Suona o pausa.
+    Suona,
+    Ferma,
+    Avanti,
+    Indietro,
+    Volume(i32),
+    Muto,
 }
 
 /// A che punto è un abbinamento.
@@ -161,6 +173,8 @@ pub struct Radio {
     pub dimentica: fn(&Id),
     /// Un file che mancava, per nome: falso se non è quello giusto.
     pub carica: fn(&str, Vec<u8>) -> bool,
+    /// I tasti premuti sulle cuffie, uno alla volta.
+    pub tasto: fn() -> Option<Tasto>,
     /// Le chiavi degli abbinati, una riga l'uno, e se sono cambiate dall'ultima domanda.
     pub chiavi: fn() -> Vec<String>,
     pub cambiate: fn() -> bool,
@@ -350,6 +364,10 @@ pub fn dimentica(id: &Id) {
     }
 }
 
+pub fn tasto() -> Option<Tasto> {
+    store().radio.and_then(|r| (r.tasto)())
+}
+
 /// Il file: `haikubt1<TAB>spento (0 o 1)`, poi una riga per abbinato.
 pub fn load(file: &str) {
     let s = store();
@@ -398,6 +416,7 @@ mod tests {
             collega: |_, si| fatto(format!("collega {si}")),
             dimentica: |_| fatto("dimentica".into()),
             carica: |_, _| true,
+            tasto: || None,
             chiavi: || FATTI.with_borrow(|f| f.1.clone()),
             cambiate: || false,
             ricorda: |v| FATTI.with_borrow_mut(|f| f.1 = v),

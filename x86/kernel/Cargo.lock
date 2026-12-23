@@ -768,6 +768,7 @@ dependencies = [
  "haiku-ps2",
  "haiku-ptp",
  "haiku-router",
+ "haiku-scarta",
  "haiku-sched",
  "haiku-serial",
  "haiku-server",

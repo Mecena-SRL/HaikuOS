@@ -18,7 +18,7 @@ const NUMBER: u32 = 0x2000;
 
 #[derive(Default)]
 pub struct Edit {
-    t: Vec<u16>,
+    pub t: Vec<u16>,
     rows: Vec<usize>,
     /// Dove è cominciata la selezione, e dov'è il cursore.
     from: usize,
@@ -30,7 +30,7 @@ pub struct Edit {
     undo: Option<(usize, usize, Vec<u16>)>,
     /// Si sta scrivendo di seguito: le lettere si annullano insieme.
     typing: bool,
-    limit: usize,
+    pub limit: usize,
     dirty: bool,
     /// Il segno al posto delle lettere, o 0.
     pass: u16,
@@ -48,6 +48,8 @@ pub struct Edit {
     handle: usize,
     /// Il menu a tendina che la contiene.
     pub combo: Hwnd,
+    /// È una `RichEdit` (`rich.rs`).
+    pub rich: Option<rich::Rich>,
 }
 
 /// Il carattere di un controllo.
@@ -65,9 +67,11 @@ struct View {
     f: Face,
     st: u32,
     r: Rect,
+    /// Le righe lunghe vanno a capo.
+    wrap: bool,
 }
 
-fn is_word(c: u16) -> bool {
+pub fn is_word(c: u16) -> bool {
     char::from_u32(c as u32).is_none_or(|c| c.is_alphanumeric() || c == '_')
 }
 
@@ -81,10 +85,8 @@ impl Edit {
             // Una riga sola sta in mezzo.
             r = Rect::size(r.w(), line).at(r.l, ((c.h() - line) / 2).max(0));
         }
-        View { f, st, r: Rect { r: r.r.max(r.l + 1), ..r } }
-    }
-    fn wraps(st: u32) -> bool {
-        st & MULTI != 0 && st & (HSCROLL | WS_HSCROLL) == 0
+        let wrap = st & MULTI != 0 && self.rich.as_ref().map_or(st & (HSCROLL | WS_HSCROLL) == 0, |r| r.wrap);
+        View { f, st, wrap, r: Rect { r: r.r.max(r.l + 1), ..r } }
     }
     /// La fine di una riga, senza l'a capo.
     fn end(&self, row: usize) -> usize {
@@ -139,7 +141,7 @@ impl Edit {
         if v.st & MULTI == 0 {
             return None;
         }
-        if !Self::wraps(v.st) {
+        if !v.wrap {
             return self.t[a..].iter().position(|&c| c == 10).map(|i| a + i + 1);
         }
         let (mut x, mut gap) = (0, None);
@@ -175,7 +177,7 @@ impl Edit {
             }
             self.rows.push(n);
         }
-        if v.st & MULTI != 0 && !Self::wraps(v.st) {
+        if v.st & MULTI != 0 && !v.wrap {
             let all = ins == self.t.len();
             let rows = if all { 0..self.rows.len() } else { self.row(at)..self.row(at + ins) + 1 };
             let w = rows.map(|r| self.x(s, v, self.rows[r], self.end(r))).max().unwrap_or(0);
@@ -183,7 +185,7 @@ impl Edit {
         }
         self.top = self.top.min(self.rows.len() - 1);
     }
-    fn sel(&self) -> (usize, usize) {
+    pub fn sel(&self) -> (usize, usize) {
         (self.from.min(self.at), self.from.max(self.at))
     }
     /// Un passo di una lettera, senza fermarsi in mezzo a `\r\n` o a una lettera doppia.
@@ -223,15 +225,15 @@ fn ed<T>(h: Hwnd, f: impl FnOnce(&mut State, &mut Edit, View) -> T) -> Option<T>
 }
 
 /// Porta il cursore in vista (`to`), mette a posto le barre e ridisegna.
-unsafe fn show(h: Hwnd, to: bool) {
-    let Some((bars, spot, st_, line)) = ed(h, |s, e, v| {
+pub unsafe fn show(h: Hwnd, to: bool) {
+    let Some((bars, spot, on, line)) = ed(h, |s, e, v| {
         let (n, r) = (e.lines(&v), e.row(e.at));
         if to {
             e.top = e.top.clamp((r + 1).saturating_sub(n), r);
             let x = e.spot(s, &v, e.at).0 - v.r.l + e.left;
             // Il testo si sposta di un quarto, non di una lettera alla volta.
             let q = v.r.w() / 4;
-            if v.st & MULTI == 0 || !Edit::wraps(v.st) {
+            if v.st & MULTI == 0 || !v.wrap {
                 if x < e.left { e.left = (x - q).max(0); }
                 if x > e.left + v.r.w() - 1 { e.left = x - v.r.w() + 1 + if v.st & MULTI != 0 { q } else { 0 }; }
             }
@@ -242,11 +244,13 @@ unsafe fn show(h: Hwnd, to: bool) {
         }
         e.top = e.top.min(e.rows.len().saturating_sub(n));
         let bar = |mask: u32, max, page, pos| scroll::Info { size: 28, mask: 7 | mask, min: 0, max, page, pos, track: 0 };
-        let b = [bar(8, e.wide + v.r.w() / 4, v.r.w(), e.left), bar(8, e.rows.len() as i32 - 1, n as i32, e.top as i32)];
-        (b, e.spot(s, &v, e.at), v.st, v.f.asc + v.f.desc)
+        // Le barre di una casella ricca si vedono solo se servono.
+        let (stay, on) = match &e.rich { Some(r) => (0, r.bars), None => (8, v.st) };
+        let b = [bar(stay, if v.wrap { 0 } else { e.wide + v.r.w() / 4 }, v.r.w(), e.left), bar(stay, e.rows.len() as i32 - 1, n as i32, e.top as i32)];
+        (b, e.spot(s, &v, e.at), if v.st & MULTI != 0 { on } else { 0 }, v.f.asc + v.f.desc)
     }) else { return };
     for (i, b) in bars.into_iter().enumerate() {
-        if st_ & MULTI != 0 && st_ & [WS_HSCROLL, WS_VSCROLL][i] != 0 { scroll::set(h, i, b, true); }
+        if on & [WS_HSCROLL, WS_VSCROLL][i] != 0 { scroll::set(h, i, b, true); }
     }
     if st(|s| s.focus == h) {
         // Fuori dalla zona del testo il cursore non si vede.
@@ -257,10 +261,11 @@ unsafe fn show(h: Hwnd, to: bool) {
 }
 
 /// Mette `t` al posto di `a..b`. Chi scrive o incolla passa di qui, e anche chi annulla (`undo` falso).
-unsafe fn replace(h: Hwnd, a: usize, b: usize, t: &[u16], undo: bool) {
+pub unsafe fn replace(h: Hwnd, a: usize, b: usize, t: &[u16], undo: bool) {
     let mut t = t.to_vec();
     let Some(cut) = ed(h, |s, e, v| {
         let (a, b) = (a.min(e.t.len()), b.min(e.t.len()).max(a));
+        if e.rich.is_some() { t = rich::single(&t); }
         if v.st & MULTI == 0 {
             if let Some(n) = t.iter().position(|&c| c == 10 || c == 13) { t.truncate(n); }
         }
@@ -298,9 +303,9 @@ unsafe fn go(h: Hwnd, to: usize, more: bool) {
     show(h, true);
 }
 
-unsafe fn set_text(h: Hwnd, t: &[u16]) {
+pub unsafe fn set_text(h: Hwnd, t: &[u16]) {
     ed(h, |s, e, v| {
-        e.t = t.to_vec();
+        e.t = if e.rich.is_some() { rich::single(t) } else { t.to_vec() };
         if v.st & MULTI == 0 {
             if let Some(n) = e.t.iter().position(|&c| c == 10 || c == 13) { e.t.truncate(n); }
         }
@@ -315,7 +320,7 @@ unsafe fn set_text(h: Hwnd, t: &[u16]) {
 }
 
 unsafe fn copy_out(h: Hwnd) -> bool {
-    let Some(t) = with(h, |_, e: &mut Edit| { let (a, b) = e.sel(); if e.pass == 0 { e.t[a..b].to_vec() } else { Vec::new() } }).filter(|t| !t.is_empty()) else { return false };
+    let Some(t) = with(h, |_, e: &mut Edit| { let (a, b) = e.sel(); if e.pass != 0 { Vec::new() } else if e.rich.is_some() { rich::double(&e.t[a..b]) } else { e.t[a..b].to_vec() } }).filter(|t| !t.is_empty()) else { return false };
     clip::put(h, &t);
     true
 }
@@ -386,8 +391,15 @@ unsafe fn char(h: Hwnd, c: u16) {
 unsafe fn draw(h: Hwnd, d: usize, c: Rect) {
     let st_ = style(h);
     let off = st_ & WS_DISABLED != 0;
-    let b = brush(h, if off || st_ & READONLY != 0 { 0x138 } else { 0x133 }, d);
-    dc::FillRect(d, &c, b);
+    if let Some((paper, ink)) = with(h, |_, e: &mut Edit| e.rich.as_ref().map(|r| (r.paper, r.ink))).flatten() {
+        // Una casella ricca decide lei i suoi colori.
+        dc::SetBkColor(d, paper.unwrap_or(dc::GetSysColor(5)));
+        text::ExtTextOutW(d, 0, 0, 2, &c, core::ptr::null(), 0, core::ptr::null());
+        color(d, ink.unwrap_or(dc::GetSysColor(8)));
+    } else {
+        let b = brush(h, if off || st_ & READONLY != 0 { 0x138 } else { 0x133 }, d);
+        dc::FillRect(d, &c, b);
+    }
     if off { color(d, GREY); }
     let Some((rows, r, line, cue)) = ed(h, |s, e, v| {
         let line = v.f.asc + v.f.desc;
@@ -459,7 +471,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0xF | 0x318 => painting(h, w, |d, c| draw(h, d, c)),
         5 => {
             // Più stretta o più larga: le righe si spezzano altrove.
-            ed(h, |s, e, v| if Edit::wraps(v.st) { e.rows.clear(); let n = e.t.len(); e.flow(s, &v, 0, 0, n) });
+            ed(h, |s, e, v| if v.wrap { e.rows.clear(); let n = e.t.len(); e.flow(s, &v, 0, 0, n) });
             show(h, false);
         }
         0x30 => { base(h, m, w, l); ed(h, |s, e, v| { e.rows.clear(); let n = e.t.len(); e.flow(s, &v, 0, 0, n) }); if GetFocus() == h { proc(h, 8, 0, 0); proc(h, 7, 0, 0); } show(h, false); }

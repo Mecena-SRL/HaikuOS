@@ -461,7 +461,7 @@ const EN: &[(&str, &str)] = &[
     ("Ctrl Maiusc ↓", "Ctrl Shift ↓"),
     ("Ctrl clic", "Ctrl click"),
     ("Ctrl+Spazio", "Ctrl+Space"),
-    ("Cuffie o cassa", "Headphones or speaker"),
+    ("Cuffie o casse", "Headphones or speakers"),
     ("Da leggere", "Unread"),
     ("Da qui", "From here"),
     ("Da qui non si può: apri il Terminale.", "Not from here: open the Terminal."),
