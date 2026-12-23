@@ -1,7 +1,7 @@
 //! «Vento di mare», il brano con cui Diapason si apre la prima volta: Sol maggiore, 94 al minuto, 42
 //! battute, solo strumenti registrati. La batteria è la presa di un batterista vero; le altre parti sono
 //! scritte nota per nota e suonate seguendolo (`mano`).
-use super::mano::{chitarra, presa, Aria, Corde, Mano, S};
+use super::mano::{arco, chitarra, Aria, Corde, Mano, S, SARA};
 use super::{plugin::Slot, sound::patch, Body, Chord, Groove, Kind, Marker, Note, Region, Song, BATTUTA, HATS, KICK, TOMS};
 use alloc::{vec, vec::Vec};
 
@@ -104,12 +104,6 @@ fn rallenta(v: &mut [Note]) {
     }
 }
 
-/// Dentro una frase di otto battute la forza cresce fino alla sesta e poi si posa.
-fn arco(at: u32, da: u32) -> f32 {
-    let x = ((at - da) % (8 * BATTUTA)) as f32 / (8 * BATTUTA) as f32;
-    if x < 0.7 { x / 0.7 } else { (1.0 - x) / 0.3 }
-}
-
 struct Gente {
     aria: Aria,
     giro: Vec<&'static Accordo>,
@@ -134,7 +128,7 @@ impl Gente {
             };
             for &(s, key, len) in *frase {
                 let (s, len, at) = (s as u32, len as u32, b * BATTUTA + s as u32 * S);
-                let f = forza + arco(at, inizio) * 9.0 + (key as f32 - 74.0) * 0.7 + if len >= 4 { 5.0 } else if len == 1 { -9.0 } else { 0.0 } + if s == 0 { 3.0 } else { 0.0 };
+                let f = forza + arco(at - inizio) * 9.0 + (key as f32 - 74.0) * 0.7 + if len >= 4 { 5.0 } else if len == 1 { -9.0 } else { 0.0 } + if s == 0 { 3.0 } else { 0.0 };
                 nota(s, key, len + 3, f, 0, 0);
                 if pieno {
                     // L'ottava sotto, più piano; sulle note lunghe la mano prende anche l'accordo.
@@ -144,7 +138,7 @@ impl Gente {
                     }
                 }
             }
-            let sotto = forza - 24.0 + arco(b * BATTUTA, inizio) * 6.0;
+            let sotto = forza - 24.0 + arco(b * BATTUTA - inizio) * 6.0;
             let sinistra: &[(u32, usize, f32)] = match (pieno, b % 2) {
                 _ if b >= 39 => &[(0, 0, 2.0), (0, 1, -4.0), (0, 2, 0.0)],
                 (true, 0) => &[(0, 0, 9.0), (3, 1, -3.0), (6, 2, 0.0), (10, 1, -4.0), (12, 2, -2.0)],
@@ -229,7 +223,7 @@ pub fn brano() -> Song {
     let mut s = Song { bpm: 94, key: 7, cycle: (12, 20), click: false, ..Song::default() };
     let sezioni = [(0, 4, "Intro"), (4, 8, "Strofa"), (12, 8, "Ritornello"), (20, 8, "Strofa"), (28, 8, "Ritornello"), (36, 6, "Finale")];
     s.markers = sezioni.iter().map(|&(at, len, n)| Marker { at, len, name: n.into() }).collect();
-    let g = Gente { aria: Aria::default(), giro: GIRO.iter().map(|&i| &ACCORDI[i as usize]).collect() };
+    let g = Gente { aria: SARA.aria(), giro: GIRO.iter().map(|&i| &ACCORDI[i as usize]).collect() };
     s.chords = g.giro.iter().enumerate().map(|(b, a)| Chord { at: b as u32 * BATTUTA, root: a.root, q: a.q }).collect();
 
     let batte = |x, y, parts| Body::Drums(Groove { who: 5, x, y, parts, fill: 50, swing: 0 });
@@ -251,7 +245,7 @@ pub fn brano() -> Song {
         s.tracks.len() - 1
     };
     // La strofa la tiene leggera, il ritornello lo apre; sull'ultimo colpo un piatto e basta.
-    let ultimo = presa(PRESA + 36, 1).filter(|n| n.at < S && n.key == 36).chain([Note { at: 20, len: BATTUTA, key: 49, vel: 62 }]).map(|n| Note { at: n.at + 36 * BATTUTA, ..n });
+    let ultimo = SARA.suona(PRESA + 36, 0..1).filter(|n| n.1 == 36).chain([(20, 49, 62)]).map(|(at, key, vel)| Note { at: 36 * BATTUTA + at as u32, len: if key == 49 { BATTUTA } else { S / 2 }, key, vel });
     traccia("Batteria", Kind::Drummer, "Batteria Studio", (73, 0, 14, [0, -2, 1, 4]), vec![
         (1, batte(40, 14, KICK | HATS)), (2, batte(70, 74, KICK | HATS | TOMS)), (3, batte(60, 40, KICK | HATS | TOMS)), (4, batte(80, 84, KICK | HATS | TOMS)), (5, Body::Midi(ultimo.collect())),
     ]);
@@ -261,7 +255,7 @@ pub fn brano() -> Song {
     traccia("Basso", Kind::Inst, "Basso elettrico", (55, 0, 2, [0, 1, 2, 0]), vec![
         (1, Body::Midi(g.basso(4, 8, &BASSO_PIANO, 54.0))), (2, Body::Midi(g.basso(12, 8, &BASSO_FORTE, 78.0))), (3, Body::Midi(g.basso(20, 8, &BASSO_STROFA, 60.0))), (4, Body::Midi(g.basso(28, 8, &BASSO_FORTE, 82.0))), (5, Body::Midi(fine)),
     ]);
-    let giri = |da: usize, n: usize, d: &[&'static [u8; 16]; 2], capo: bool| (da..da + n).map(|b| (if capo { g.giro[b].capo } else { g.giro[b].corde }, d[b % 2])).collect::<Vec<_>>();
+    let giri = |da: usize, n: usize, d: &[&'static [u8; 16]; 2], capo: bool| (da..da + n).flat_map(|b| d[b % 2].iter().map(move |&c| (b, c))).map(|(b, c)| (if capo { g.giro[b].capo } else { g.giro[b].corde }, c)).collect::<Vec<_>>();
     let ch = |m, da: u32, n, d, capo, f| Body::Midi(chitarra(&g.aria, m, da, PRESA, &giri(da as usize, n, d, capo), f));
     let (uno, due) = (Mano(1, -4, 7.0, 6.0), Mano(2, 6, 9.0, 8.0));
     traccia("Chitarra", Kind::Inst, "Chitarra acustica", (69, -28, 14, [-7, -3, 3, 5]), vec![
