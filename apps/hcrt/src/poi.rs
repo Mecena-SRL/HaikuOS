@@ -1,0 +1,210 @@
+//! Quello che HaikuOS non ha, o non ancora, ma che un programma grande chiede lo stesso: lettori d'impronte, criteri di dominio, schede 3D,
+//! stampanti… Risponde «non c'è», e il programma va avanti senza. Più i permessi (`ACL`), che nella sandbox non decidono niente:
+//! le strutture sono quelle vere, chi le guarda le trova in ordine.
+use crate::k32::{err, LocalAlloc};
+use crate::shell::{CopySid, GetLengthSid};
+use crate::*;
+use alloc::format;
+use core::ptr::copy_nonoverlapping as copy;
+
+#[link(name = "kernel32")]
+extern "system" {
+    #[allow(clashing_extern_declarations)]
+    fn GetModuleFileNameA(m: usize, o: *mut u8, n: u32) -> u32;
+    fn GetTickCount64() -> u64;
+}
+
+/// Funzioni con una risposta sola, che siano gli argomenti quali vogliono: su Windows a 64 bit li toglie chi chiama.
+macro_rules! sempre {
+    ($($v:expr => $($n:ident)*;)*) => { $($(#[export_name = concat!("k_", stringify!($n))] pub unsafe extern "C" fn $n() -> usize { $v })*)* };
+}
+const NON_FATTO: usize = 0x8000_4001;
+const NON_C_E: usize = 0x8004_0154;
+const NIENTE_3D: usize = 0x887A_0004;
+unsafe fn no(e: u32) -> usize { err(e) as usize }
+
+sempre! {
+    // Sì, e niente da fare.
+    1 => CloseDesktop CloseWindowStation SetProcessWindowStation SetThreadDesktop RevertToSelf SetThreadToken SetTokenInformation
+        ImpersonateAnonymousToken CloseServiceHandle DestroyEnvironmentBlock EnterCriticalPolicySection LeaveCriticalPolicySection
+        RegisterGPNotification UnregisterGPNotification WTSRegisterSessionNotification WTSUnRegisterSessionNotification
+        RegisterPointerDeviceNotifications RegisterSuspendResumeNotification UnregisterSuspendResumeNotification SetWinEventHook UnhookWinEvent
+        SetWindowDisplayAffinity SymInitialize SymCleanup SymSetSearchPathW WinHttpCloseHandle WinHttpSetTimeouts CertControlStore
+        CertAddStoreToCollection CryptMsgClose DwmFlush;
+    // Zero è «tutto bene».
+    0 => RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket RoInitialize RoUninitialize
+        EventUnregister EventWrite EventWriteTransfer EventSetInformation UnregisterTraceGuids TraceEvent GetTraceLoggerHandle GetTraceEnableFlags
+        GetTraceEnableLevel SetSecurityInfo SetNamedSecurityInfoW NotifyWinEvent DdeInitializeW DdeUninitialize SymSetOptions FreeAddrInfoExW
+        FreeMibTable SetProcessDpiAwareness UiaRaiseAutomationEvent UiaRaiseAutomationPropertyChangedEvent UiaRaiseStructureChangedEvent
+        UiaDisconnectProvider UiaDisconnectAllProviders UiaReturnRawElementProvider DsRoleFreeMemory NetFreeAadJoinInformation DhcpCApiInitialize
+        CryptCATAdminReleaseContext NdfCloseIncident LsaDeregisterLogonProcess LsaFreeReturnBuffer MFShutdown DefRawInputProc;
+    // Non c'è, detto come lo dice ognuno.
+    no(120) => CreateProcessAsUserW CreateProcessWithTokenW LogonUserW ImpersonateNamedPipeClient CreateRestrictedToken OpenSCManagerW
+        OpenServiceW QueryServiceStatus RegisterEventSourceA ReportEventA CryptGetProvParam CryptSetHashParam CryptSignHashW
+        CreateEnvironmentBlock GetProfileType MiniDumpWriteDump StackWalk64 SymFromAddr SymFunctionTableAccess64 SymGetLineFromAddr64
+        SymGetModuleBase64 SymGetModuleInfo64 SymGetSearchPathW SymSrvGetFileIndexInfo CredUIPromptForWindowsCredentialsW
+        CertAddEncodedCertificateToStore CertFindChainInStore CertGetEnhancedKeyUsage CertGetIntendedKeyUsage CertCompareCertificateName
+        CryptAcquireCertificatePrivateKey CryptMsgGetParam CryptQueryObject CryptVerifyCertificateSignatureEx CryptUIDlgCertMgr
+        CryptUIDlgViewCertificateW CryptCATAdminAcquireContext CryptCATAdminCalcHashFromFileHandle CryptCATAdminEnumCatalogFromHash
+        CryptCATAdminReleaseCatalogContext CryptCATCatalogInfoFromContext WTHelperGetProvCertFromChain WTHelperGetProvSignerFromChain
+        WTHelperProvDataFromStateData EvtClose EvtCreateRenderContext EvtNext EvtQuery EvtRender GetPrinterW GetPrinterDriverW PrintWindow
+        GetUrlCacheEntryInfoExW HidD_FreePreparsedData HidD_GetAttributes HidD_GetPreparsedData HidD_GetProductString HidD_GetSerialNumberString
+        SetupDiGetDeviceInterfaceDetailW SetupDiGetDevicePropertyW SetupDiOpenDeviceInfoW SetupDiOpenDeviceInterfaceW
+        WinHttpOpen WinHttpConnect WinHttpCrackUrl WinHttpOpenRequest WinHttpAddRequestHeaders WinHttpSendRequest WinHttpReceiveResponse
+        WinHttpQueryHeaders WinHttpReadData WinHttpWriteData WinHttpCreateProxyResolver WinHttpFreeProxyResult
+        WinHttpGetIEProxyConfigForCurrentUser WinHttpGetProxyForUrl WinHttpGetProxyForUrlEx WinHttpGetProxyResult WinHttpSetStatusCallback
+        WinUsb_ControlTransfer WinUsb_Free WinUsb_GetAssociatedInterface WinUsb_GetOverlappedResult WinUsb_Initialize WinUsb_ReadPipe
+        WinUsb_ResetPipe WinUsb_SetCurrentAlternateSetting WinUsb_WritePipe BluetoothEnableDiscovery BluetoothEnableIncomingConnections
+        BluetoothFindDeviceClose BluetoothFindFirstDevice BluetoothFindFirstRadio BluetoothFindNextDevice BluetoothFindRadioClose
+        BluetoothIsConnectable DdeClientTransaction DdeConnect DdeCreateStringHandleW DdeDisconnect DdeFreeStringHandle DdeGetLastError
+        GetPointerDevice GetPointerType GetPointerPenInfo IsWindowArranged OpenInputDesktop CreateDesktopW CreateWindowStationW GetGuiResources
+        WindowFromAccessibleObject ImmGetIMEFileNameW UiaHostProviderFromHwnd SetWaitableTimer SendInput SHChangeNotifyRegister
+        SHChangeNotifyDeregister GetCurrencyFormatEx GetNumberFormatEx BeginPath EndPath CloseFigure FillPath StrokePath
+        StrokeAndFillPath SelectClipPath WidenPath PolyBezierTo SetMiterLimit SetArcDirection ExtEscape GdiComment CancelDC
+        CreateEnhMetaFileW CloseEnhMetaFile DeleteEnhMetaFile EnumEnhMetaFile GetEnhMetaFileBits GetEnhMetaFileHeader PlayEnhMetaFile
+        PlayEnhMetaFileRecord SetEnhMetaFileBits EnumFontFamiliesExA GetTextFaceA ModifyWorldTransform;
+    11001 => GetAddrInfoExW GetAddrInfoExCancel;
+    1010 => DeriveAppContainerSidFromAppContainerName;
+    50 => GetAdaptersInfo GetIfTable2 GetInterfaceInfo IpReleaseAddress IpRenewAddress NotifyAddrChange CancelIPChangeNotify QueryDisplayConfig
+        DisplayConfigGetDeviceInfo GetDisplayConfigBufferSizes DsRoleGetPrimaryDomainInformation NetGetJoinInformation NetUserGetInfo
+        PowerGetActiveScheme PowerReadACValue PowerReadDCValue DhcpRequestParams BluetoothGetRadioInfo BluetoothSdpGetAttributeValue
+        BluetoothSdpGetContainerElementData;
+    // Nessun dispositivo, nessuno strumento MIDI, niente misure delle prestazioni, nessun archivio.
+    0xD => CM_Get_DevNode_PropertyW CM_Get_Device_IDW CM_Locate_DevNodeW;
+    2 => midiInAddBuffer midiInClose midiInGetDevCapsW midiInOpen midiInPrepareHeader midiInReset midiInStart midiInUnprepareHeader
+        midiOutClose midiOutGetDevCapsW midiOutLongMsg midiOutOpen midiOutPrepareHeader midiOutReset midiOutShortMsg midiOutUnprepareHeader;
+    0xC000_0BB8 => PdhAddEnglishCounterW PdhCloseQuery PdhCollectQueryData PdhGetFormattedCounterValue PdhOpenQueryW PdhRemoveCounter;
+    0xC011_0001 => HidP_GetButtonCaps HidP_GetCaps HidP_GetLinkCollectionNodes HidP_GetScaledUsageValue HidP_GetUsageValue HidP_GetUsagesEx
+        HidP_GetValueCaps;
+    -1i32 as usize => JetAttachDatabase2W JetBeginSessionW JetCloseTable JetCreateInstanceW JetGetTableColumnInfoW JetInit JetMove
+        JetOpenDatabaseW JetOpenTableW JetRetrieveColumn JetSetSystemParameterW JetTerm DeviceCapabilitiesW;
+    usize::MAX => SetupDiCreateDeviceInfoList SetupDiOpenDevRegKey;
+    { err(10108); -1i32 as usize } => WSALookupServiceBeginW WSALookupServiceNextW WSALookupServiceEnd WSASetServiceW WSADuplicateSocketW
+        WSAEnumNameSpaceProvidersW WSCEnumProtocols WSCGetProviderPath;
+    0xC000_0002 => CallNtPowerInformation LsaConnectUntrusted LsaLogonUser;
+    0x8028_400F => Tbsi_GetDeviceInfo Tbsip_Submit_Command;
+    0x8009_0029 => NCryptCreateClaim NCryptCreatePersistedKey NCryptExportKey NCryptFinalizeKey NCryptFreeObject NCryptGetProperty NCryptImportKey
+        NCryptIsAlgSupported NCryptOpenKey NCryptOpenStorageProvider NCryptSetProperty NCryptSignHash;
+    0x8009_0305 => QuerySecurityPackageInfoW;
+    0x800B_0100 => WinVerifyTrust;
+    NIENTE_3D => CreateDXGIFactory CreateDXGIFactory1 CreateDXGIFactory2 D3D11CreateDevice D3D12CreateDevice DCompositionCreateDevice
+        DCompositionCreateSurfaceHandle;
+    NON_C_E => RoActivateInstance RoGetActivationFactory CoGetClassObject;
+    NON_FATTO => ActivateAudioInterfaceAsync SHILCreateFromPath QISearch VarCmp VariantCompare DWriteCreateFactory MFCreateAlignedMemoryBuffer MFCreateAsyncResult MFCreateAttributes MFCreateDXGIDeviceManager MFCreateDXGISurfaceBuffer
+        MFCreateEventQueue MFCreateMediaBufferWrapper MFCreateMediaEvent MFCreateMediaType MFCreateMemoryBuffer MFCreatePresentationDescriptor
+        MFCreateSample MFCreateStreamDescriptor MFCreateWaveFormatExFromMFMediaType MFFrameRateToAverageTimePerFrame
+        MFInitMediaTypeFromWaveFormatEx MFLockDXGIDeviceManager MFUnlockDXGIDeviceManager MFSerializeAttributesToStream MFStartup MFTEnumEx
+        MFCreateDeviceSource MFEnumDeviceSources MFCreateSourceReaderFromMediaSource InitPropVariantFromCLSID InitPropVariantFromStringVector
+        PSCreateMemoryPropertyStore CoGetInterfaceAndReleaseStream CoMarshalInterThreadInterfaceInStream CreateILockBytesOnHGlobal
+        GetHGlobalFromILockBytes PropVariantCopy RoGetAgileReference StgCreateDocfileOnILockBytes SHCreateAssociationRegistration
+        SHGetPropertyStoreForWindow SHOpenFolderAndSelectItems SHOpenWithDialog AssocCreate CoInternetCreateSecurityManager
+        NdfCreateWebIncident NdfExecuteDiagnosis DwmGetCompositionTimingInfo AccessibleChildren UiaGetReservedMixedAttributeValue
+        UiaGetReservedNotSupportedValue PrintDlgExW;
+}
+
+/// `ACL`: revisione, misura, quante voci. Ogni voce comincia col tipo, i segni e la sua misura.
+unsafe fn vuota(n: usize) -> usize { let p = LocalAlloc(0x40, n) as usize; if p != 0 { InitializeAcl(p as _, n as u32, 2); } p }
+unsafe fn descrizione() -> usize { let p = LocalAlloc(0x40, 20) as usize; if p != 0 { *(p as *mut u32) = 0x8000_0001; } p }
+
+k! {
+    fn InitializeAcl(a: *mut u16, n: u32, rev: u32) -> i32 { copy([rev as u16, n as u16, 0, 0].as_ptr(), a, 4); 1 }
+    fn IsValidAcl(a: *const u16) -> i32 { (!a.is_null() && matches!(*a as u8, 2 | 4)) as i32 }
+    fn GetAce(a: *const u16, i: u32, o: *mut *const u16) -> i32 {
+        if i >= *a.add(2) as u32 { return err(87) as i32; }
+        let mut p = a.add(4);
+        for _ in 0..i { p = p.byte_add(*p.add(1) as usize); }
+        *o = p;
+        1
+    }
+    fn AddMandatoryAce(_a: *mut u16, _r: u32, _f: u32, _p: u32, _s: usize) -> i32 { 1 }
+    fn AddConditionalAce(_a: *mut u16, _r: u32, _f: u32, _t: u8, _m: u32, _s: usize, _c: usize, k: *mut u32) -> i32 { *k = 0; 1 }
+    fn SetEntriesInAclW(_n: u32, _e: usize, _old: usize, o: *mut usize) -> u32 { *o = vuota(8); 0 }
+    /// `EXPLICIT_ACCESS_W`: che permessi, come, chi li eredita, poi il `TRUSTEE_W` col nome.
+    fn BuildExplicitAccessWithNameW(e: *mut u32, name: usize, mask: u32, mode: u32, inherit: u32) {
+        copy([mask, mode, inherit, 0, 0, 0, 0, 1, 0, 0].as_ptr(), e, 10);
+        *(e as *mut usize).add(5) = name;
+    }
+    fn BuildSecurityDescriptorW(_o: usize, _g: usize, _n: u32, _e: usize, _a: u32, _s: usize, _old: usize, n: *mut u32, d: *mut usize) -> u32 { *n = 20; *d = descrizione(); 0 }
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(_s: usize, _r: u32, d: *mut usize, n: *mut u32) -> i32 { *d = descrizione(); if !n.is_null() { *n = 20; } 1 }
+    fn IsValidSecurityDescriptor(d: *const u8) -> i32 { (!d.is_null() && *d == 1) as i32 }
+    fn GetSecurityDescriptorControl(d: *const u16, c: *mut u16, r: *mut u32) -> i32 { *c = *d.add(1); *r = *d as u8 as u32; 1 }
+    fn GetSecurityDescriptorDacl(_d: usize, on: *mut i32, a: *mut usize, def: *mut i32) -> i32 { (*on, *a, *def) = (0, 0, 0); 1 }
+    fn GetSecurityDescriptorSacl(_d: usize, on: *mut i32, a: *mut usize, def: *mut i32) -> i32 { (*on, *a, *def) = (0, 0, 0); 1 }
+    fn GetSecurityDescriptorOwner(_d: usize, s: *mut usize, def: *mut i32) -> i32 { (*s, *def) = (0, 0); 1 }
+    fn GetSecurityDescriptorGroup(_d: usize, s: *mut usize, def: *mut i32) -> i32 { (*s, *def) = (0, 0); 1 }
+    fn ConvertSidToStringSidW(s: *const u8, o: *mut *mut u16) -> i32 {
+        let mut t = format!("S-1-{}", (2..8).fold(0u64, |n, i| n << 8 | *s.add(i) as u64));
+        for i in 0..*s.add(1) as usize { t += &format!("-{}", (s.add(8) as *const u32).add(i).read_unaligned()); }
+        let v = wide(t.as_bytes());
+        *o = LocalAlloc(0, 2 * v.len()) as _;
+        copy(v.as_ptr(), *o, v.len());
+        1
+    }
+    fn ConvertSidToStringSidA(s: *const u8, o: *mut *mut u8) -> i32 {
+        let mut w = core::ptr::null_mut();
+        ConvertSidToStringSidW(s, &mut w);
+        let v = units(w);
+        *o = LocalAlloc(0x40, v.len() + 1) as _;
+        for (i, c) in v.iter().enumerate() { *(*o).add(i) = *c as u8; }
+        1
+    }
+    fn ConvertStringSidToSidW(t: *const u16, o: *mut *mut u8) -> i32 {
+        let t = String::from_utf16_lossy(units(t));
+        let mut n = t.split('-').skip(2).map_while(|x| x.parse::<u64>().ok());
+        let Some(auth) = n.next().filter(|_| t.starts_with("S-1-")) else { return err(1337) as i32 };
+        let v: Vec<u64> = n.take(15).collect();
+        let s = LocalAlloc(0x40, 8 + 4 * v.len()) as *mut u8;
+        (*s, *s.add(1)) = (1, v.len() as u8);
+        copy(auth.to_be_bytes().as_ptr().add(2), s.add(2), 6);
+        for (i, x) in v.iter().enumerate() { *(s.add(8) as *mut u32).add(i) = *x as u32; }
+        *o = s;
+        1
+    }
+    fn AllocateLocallyUniqueId(o: *mut usize) -> i32 { static N: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1000); *o = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed); 1 }
+    fn DuplicateTokenEx(t: usize, _a: u32, _s: usize, _l: i32, _k: i32, o: *mut usize) -> i32 { *o = t; 1 }
+    fn EventRegister(_g: usize, _f: usize, _c: usize, h: *mut usize) -> u32 { *h = 1; 0 }
+    fn RegisterTraceGuidsW(_f: usize, _c: usize, _g: usize, _n: u32, _t: usize, _m: usize, _r: usize, h: *mut usize) -> u32 { *h = 1; 0 }
+    fn CoRegisterInitializeSpy(_s: usize, o: *mut usize) -> i32 { *o = 1; 0 }
+    /// Un filo con COM semplice, com'è chi disegna finestre.
+    fn CoGetApartmentType(t: *mut i32, q: *mut i32) -> i32 { (*t, *q) = (3, 0); 0 }
+    fn NetGetAadJoinInformation(_t: usize, o: *mut usize) -> i32 { *o = 0; 0 }
+    fn SHQueryUserNotificationState(o: *mut i32) -> i32 { *o = 5; 0 }
+    fn GetPointerDevices(n: *mut u32, _o: usize) -> i32 { *n = 0; 1 }
+    fn GetWindowDisplayAffinity(_h: usize, o: *mut u32) -> i32 { *o = 0; 1 }
+    fn GetDpiForMonitor(_m: usize, _k: i32, x: *mut u32, y: *mut u32) -> i32 { (*x, *y) = (96, 96); 0 }
+    fn GetScaleFactorForMonitor(_m: usize, o: *mut i32) -> i32 { *o = 100; 0 }
+    fn PowerDeterminePlatformRoleEx(_v: u32) -> i32 { 1 }
+    fn GetThreadPreferredUILanguages(f: u32, k: *mut u32, o: *mut u16, n: *mut u32) -> i32 { crate::k32::GetUserPreferredUILanguages(f, k, o, n) }
+    fn QueryFullProcessImageNameA(_p: usize, _f: u32, o: *mut u8, n: *mut u32) -> i32 { *n = GetModuleFileNameA(0, o, *n); (*n > 0) as i32 }
+    fn QueryInterruptTimePrecise(o: *mut u64) { *o = GetTickCount64() * 10_000; }
+    fn QueryUnbiasedInterruptTimePrecise(o: *mut u64) { *o = GetTickCount64() * 10_000; }
+    fn MFGetSystemTime() -> u64 { GetTickCount64() * 10_000 }
+    /// Da quanto nessuno tocca niente: su HaikuOS non lo sa un'app.
+    fn GetLastInputInfo(o: *mut u32) -> i32 { *o.add(1) = GetTickCount64() as u32; 1 }
+    fn GetKeyboardLayoutNameW(o: *mut u16) -> i32 { let v = wide(b"00000410"); copy(v.as_ptr(), o, v.len()); 1 }
+    fn GetWorldTransform(_d: usize, o: *mut [f32; 6]) -> i32 { *o = [1., 0., 0., 1., 0., 0.]; 1 }
+    fn CompareObjectHandles(a: usize, b: usize) -> i32 { (a == b) as i32 }
+    fn if_indextoname(_i: u32, _o: usize) -> usize { 0 }
+    fn CertVerifyTimeValidity(_t: usize, _i: usize) -> i32 { 0 }
+    fn CertGetNameStringW(_c: usize, _t: u32, _f: u32, _p: usize, o: *mut u16, n: u32) -> u32 { if !o.is_null() && n > 0 { *o = 0; } 1 }
+
+    // `HSTRING`: la lunghezza davanti al testo. Quella «di riferimento» (`HSTRING_HEADER`) tiene il puntatore a un testo di chi chiama.
+    fn WindowsCreateString(s: *const u16, n: u32, o: *mut *mut usize) -> i32 {
+        if n == 0 { *o = core::ptr::null_mut(); return 0; }
+        let p = LocalAlloc(0x40, 18 + 2 * n as usize) as *mut usize;
+        copy(s, p.add(2) as *mut u16, n as usize);
+        (*p, *p.add(1), *o) = (n as usize, p.add(2) as usize, p);
+        0
+    }
+    fn WindowsCreateStringReference(s: *const u16, n: u32, h: *mut usize, o: *mut *mut usize) -> i32 {
+        (*h, *h.add(1)) = (n as usize | 1 << 32, s as usize);
+        *o = if n == 0 { core::ptr::null_mut() } else { h };
+        0
+    }
+    fn WindowsDeleteString(p: *mut usize) -> i32 { if !p.is_null() && *p >> 32 == 0 { crate::k32::LocalFree(p as _); } 0 }
+    fn WindowsGetStringRawBuffer(p: *const usize, n: *mut u32) -> *const u16 {
+        static ZERO: u16 = 0;
+        if !n.is_null() { *n = if p.is_null() { 0 } else { *p as u32 }; }
+        if p.is_null() { &ZERO } else { *p.add(1) as _ }
+    }
+}

@@ -167,6 +167,14 @@ fn figli() {
     assert_eq!((r.out.replace('\r', "").as_str(), r.code), ("113 224 72 13\nciao\nriga ciao\nPress any key to continue . . . \n", 5), "{}", r.err);
 }
 
+/// Due programmi che si parlano come fa Chromium (`apps/win/tubi.c`).
+#[test]
+fn tubi() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-tubi-x86_64.exe")], "", None, |_| {});
+    let attesa = "1 1 256 C:\\Windows\\System32\\shlwapi.dll\nsecondo 0\naspetta 0 997\narrivato 1 0 7\nletto 1 7 7\nquanti?, 43\nscritto 1 3 7\nfiglio 42 0\nchiede 1 3 tre\nmaniglia 1 8 7\nvale 0\nchiuso 109\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
 /// Eccezioni (`apps/win/cpp.cpp`), nelle tre forme dei compilatori: MinGW, Visual C++ di prima del 2019 e di oggi.
 /// Poi una che nessuno prende: il programma si chiude e dice perché.
 #[test]

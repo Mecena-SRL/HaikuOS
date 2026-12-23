@@ -71,6 +71,9 @@ impl Rete {
     /// Il file a `url`, lungo `len` byte se si sa; `f` riceve i byte arrivati di volta in volta. `Err(Ok(404))`: il
     /// server ha risposto di no.
     pub fn prendi(&mut self, url: &str, len: Option<u64>, mut f: impl FnMut(u64)) -> Result<Vec<u8>, Result<u16, String>> {
+        if let Some(n) = len.filter(|n| *n > MAX) {
+            return Err(Err(format!("Un pezzo di questo programma pesa {} MB: qui si arriva a {}.", n >> 20, MAX >> 20)));
+        }
         let (mut e, mut url, mut k, mut salti) = (String::new(), url.to_string(), 0, 0);
         while k < TENTATIVI {
             let mut b = Vec::new();
