@@ -1,5 +1,5 @@
-//! Le GPU AMD Navi 10, 12 e 14 dietro il contratto `hal` (docs/gpu-amd.md): Radeon RX 5500, 5600 e 5700,
-//! e quelle del MacBook Pro 16" del 2019.
+//! Le GPU AMD RDNA 1 e 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon da RX 5500 a RX 6900, quelle del
+//! MacBook Pro 16" del 2019, la Steam Deck, e quelle dentro i Ryzen 6000 e 7000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
@@ -23,7 +23,7 @@ use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{rdna, Code};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
-use chip::{Hw, Model, Queue, Roots};
+use chip::{Hw, Model, Queue, Roots, INSIDE};
 use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK, TOP};
 use psp::{Desk, MB};
 
@@ -187,7 +187,7 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let from = at + BLOCK;
         let info = Info {
             name: card.name,
-            class: Class::Discrete,
+            class: if model.fam & INSIDE == 0 { Class::Discrete } else { Class::Integrated },
             isa: Isa::Rdna,
             units: units as u16,
             local: end - from,
