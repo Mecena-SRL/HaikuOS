@@ -95,6 +95,7 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 ## 8. Altre forme
 
 - **Live USB/ISO**: non si aggiorna (si rifà la chiavetta); Impostazioni lo dice.
+- **Disco installato e firmato prima del 23/12/2026**: GRUB rifiutava `grubenv`, che non ha firma, e avviava sempre lo slot A. Ora `grub.cfg` lo legge con `--skip-sig`, ma quel file sta nella partizione EFI, che gli aggiornamenti non toccano: serve reinstallare.
 - **Disco installato col vecchio schema** (solo EFI): niente slot; serve reinstallare. Messaggio chiaro.
 - **Telefoni (Nexus 7, Raspberry)**: stesso schema con due partizioni `boot_a/boot_b` dove il
   bootloader lo permette (Android A/B) o con U-Boot `bootcount`. Dopo il PC.
