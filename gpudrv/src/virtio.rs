@@ -11,6 +11,8 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::slice::from_raw_parts_mut;
 
+use alloc::vec::Vec;
+
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Heap, Info, Isa, Lines, Mem, Part, Pipe, Point, Screen, Slab, Span, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::shape::{self, Uso};
@@ -40,6 +42,8 @@ const LIMIT_US: u64 = 10_000_000;
 /// Mentre si aspetta il 3D si risuona il campanello: a ogni squillo QEMU guarda le fence, da solo
 /// lo fa ogni 10 ms.
 const NUDGE_US: u64 = 100;
+/// Indirizzo di una RAM a pezzi: va bene per calcolare, non per lo schermo.
+const APART: u64 = u64::MAX;
 /// Memoria dell'host che ci concediamo.
 const HOST: u64 = 256 << 20;
 
@@ -133,7 +137,7 @@ struct Scan {
 /// Un invio in preparazione: finché non passa da `push` non è partito niente.
 struct Draft {
     slot: usize,
-    /// Posto, lunghezza e dati a parte di ogni comando; la risposta sta `CMD_MAX` byte dopo.
+    /// Posto, lunghezza e dati a parte di ogni comando; la risposta sta `room` byte dopo.
     cmds: [(u16, u16, Option<Seg>); CMDS],
     n: usize,
     used: usize,
@@ -142,6 +146,11 @@ struct Draft {
 /// Tratti da portare tra RAM e host; quelli che si toccano diventano uno.
 #[derive(Default)]
 struct Moves([Option<Span>; MOVES]);
+
+/// Posto di un comando di `len` byte: solo l'elenco delle pagine di una RAM a pezzi supera `CMD_MAX`.
+fn room(len: usize) -> usize {
+    len.next_multiple_of(8).max(gpu::CMD_MAX)
+}
 
 impl Moves {
     fn add(&mut self, s: Span) -> Result<(), Error> {
@@ -312,6 +321,21 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
         Ok(())
     }
 
+    /// Dà a una risorsa la sua RAM, a pezzi.
+    fn attach(&mut self, d: &mut Draft, id: u32, runs: &[(u64, u32)]) -> Result<(), Error> {
+        let (at, len) = (d.used, gpu::attach_len(runs.len()));
+        let end = at + room(len) + gpu::HDR;
+        if d.n == CMDS || end > CTRL {
+            return Err(Error::NoSpace);
+        }
+        let base = d.slot * self.step();
+        let b = &mut self.mem.bytes()[base..][at..end];
+        b.fill(0);
+        d.cmds[d.n] = (at as u16, gpu::attach(id, runs, b) as u16, None);
+        (d.n, d.used) = (d.n + 1, end);
+        Ok(())
+    }
+
     /// Il flusso virgl di uno slot libero, e il suo indirizzo per il dispositivo.
     fn stream(&mut self, slot: usize) -> (Stream<'static>, u64) {
         let at = slot * self.step() + CTRL;
@@ -337,7 +361,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
         last[4..8].copy_from_slice(&gpu::FLAG_FENCE.to_le_bytes());
         last[8..16].copy_from_slice(&self.fence.to_le_bytes());
         for (i, &(at, len, data)) in d.cmds[..d.n].iter().enumerate() {
-            let reply = at + gpu::CMD_MAX as u16;
+            let reply = at + room(len as usize) as u16;
             let end = if i + 1 < d.n { d.cmds[i + 1].0 } else { d.used as u16 };
             let cmd = Seg { addr: base + at as u64, len: len as u32, write: false };
             let back = Seg { addr: base + reply as u64, len: (end - reply) as u32, write: true };
@@ -432,7 +456,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
     }
 
     /// Risorsa buffer sull'host, a zero o appoggiata alla RAM data.
-    fn resource(&mut self, len: u64, ram: Option<u64>) -> Result<u32, Error> {
+    fn resource(&mut self, len: u64, ram: Option<&[(u64, u32)]>) -> Result<u32, Error> {
         if !self.three() {
             return Ok(0);
         }
@@ -442,8 +466,8 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
         let (id, bytes) = (self.id(), len as u32);
         let mut d = self.room()?;
         self.add(&mut d, V::Buffer3d { id, bytes }, None)?;
-        if let Some(addr) = ram {
-            self.add(&mut d, V::Attach { id, addr, len: bytes }, None)?;
+        if let Some(runs) = ram {
+            self.attach(&mut d, id, runs)?;
         }
         self.add(&mut d, V::CtxAttach { ctx: CTX, id }, None)?;
         if ram.is_none() {
@@ -478,6 +502,8 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
         };
         let done = match *c {
             Cmd::Present { .. } => return Ok(()),
+            // Senza calcolo non c'è niente da aspettare.
+            Cmd::Barrier { .. } if !self.three() => return Ok(()),
             _ if !self.three() => return Err(Error::Unsupported),
             Cmd::Copy { src, dst } => {
                 self.wants(src, up)?;
@@ -529,7 +555,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
     /// Porta un rettangolo sullo schermo. La risorsa 2D resta una sola per schermo: cambia la
     /// memoria su cui si appoggia, e ciò che sta fuori dal rettangolo resta com'era.
     fn show(&mut self, d: &mut Draft, sc: &mut Scan, src: Span, pitch: u32, r: Rect) -> Result<(), Error> {
-        let (_, bus) = self.mems.get(src.mem.0)?.ram.ok_or(Error::Unsupported)?;
+        let (_, bus) = self.mems.get(src.mem.0)?.ram.filter(|r| r.1 != APART).ok_or(Error::Unsupported)?;
         let (w, h, old) = (pitch / 4, (src.len / pitch.max(4) as u64) as u32, sc.id);
         let fresh = old == 0 || (sc.w, sc.h) != (w, h);
         if fresh {
@@ -574,7 +600,8 @@ impl<H: Host, L: Link> Gpu for VirtioGpu<'_, H, L> {
         let local = heap == Heap::Local && self.three();
         let own = if local { None } else { Some(self.host.dma(len as usize).ok_or(Error::NoSpace)?) };
         let ram = own.as_ref().map(|d| (d.at(), d.bus));
-        let made = self.resource(len, ram.map(|r| r.1)).and_then(|id| Ok((id, self.mems.add(Area { id, len, ram, own: None, dirty: true })?)));
+        let run = ram.map(|r| [(r.1, len as u32)]);
+        let made = self.resource(len, run.as_ref().map(|r| &r[..])).and_then(|id| Ok((id, self.mems.add(Area { id, len, ram, own: None, dirty: true })?)));
         match made {
             Ok((_, id)) => {
                 self.mems.get_mut(id)?.own = own;
@@ -594,8 +621,24 @@ impl<H: Host, L: Link> Gpu for VirtioGpu<'_, H, L> {
         if (p.addr | p.len) % 4 != 0 || p.len == 0 || p.len as u64 > HOST {
             return Err(Error::Range);
         }
-        let bus = self.host.bus(p.addr, p.len).ok_or(Error::Range)?;
-        let id = self.resource(p.len as u64, Some(bus))?;
+        let mut runs = Vec::new();
+        // La memoria dei programmi è di seguito per la CPU, non in RAM: si va una pagina alla volta.
+        let bus = self.host.bus(p.addr, p.len).unwrap_or(APART);
+        if bus != APART {
+            runs.push((bus, p.len as u32));
+        } else {
+            let mut at = p.addr;
+            while at < p.addr + p.len {
+                let n = (4096 - at % 4096).min(p.addr + p.len - at);
+                let bus = self.host.bus(at, n).ok_or(Error::Range)?;
+                match runs.last_mut() {
+                    Some((b, len)) if *b + *len as u64 == bus => *len += n as u32,
+                    _ => runs.push((bus, n as u32)),
+                }
+                at += n;
+            }
+        }
+        let id = self.resource(p.len as u64, Some(&runs))?;
         self.mems.add(Area { id, len: p.len as u64, ram: Some((p.addr, bus)), own: None, dirty: true }).map(Mem)
     }
 

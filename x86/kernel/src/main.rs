@@ -35,6 +35,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod fusione;
 mod gpus;
 mod pittore;
 mod vgpu;
@@ -446,6 +447,7 @@ pub extern "C" fn kmain() -> ! {
     // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
     if mem::big_heap() {
         gpus::start(cores);
+        fusione::selftest(cores);
     }
     // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {
