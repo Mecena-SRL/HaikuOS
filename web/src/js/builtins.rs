@@ -565,6 +565,7 @@ impl Interp {
     /// altri vanno avanti, ma dopo qualche volta si fermano tutti.
     pub fn fresh(&mut self) {
         self.now_ms = self.clock();
+        self.host.free = crate::mem::Free(self.free);
         (self.steps, self.turn) = (0, 0);
         if self.halt == Some(LATE) && self.late < 3 {
             (self.halt, self.late) = (None, self.late + 1);

@@ -25,6 +25,7 @@ pub mod inflate;
 pub mod js;
 pub mod layout;
 pub mod math;
+pub mod mem;
 pub mod net;
 pub mod raster;
 pub mod reader;

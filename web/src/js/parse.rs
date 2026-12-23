@@ -3,13 +3,13 @@
 use super::lex::{p, word, Kw, Lex, Tok, T};
 use super::regex::Regex;
 use super::value::{Atoms, Props, Str, Value, NO_IDX};
-use super::{here, RESERVE};
+use super::here;
+use crate::mem::Free;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 type R<X> = Result<X, String>;
 type B<X> = Box<X>;
@@ -269,16 +269,16 @@ pub struct Later {
     cx: u16,
     own: Option<Str>,
 }
-/// Fin dove si può arrivare: la pila non scende sotto `floor`, la memoria libera nemmeno sotto `RESERVE`.
+/// Fin dove si può arrivare: la pila non scende sotto `floor`, e deve restare memoria.
 #[derive(Clone, Copy)]
 pub struct Limit {
     pub floor: usize,
-    pub free: &'static AtomicUsize,
+    pub free: Free,
 }
 impl Limit {
     /// C'è posto per altri `n` byte?
     pub fn room(&self, n: usize) -> R<()> {
-        if self.free.load(Relaxed) < n + RESERVE { Err("Out of memory: the script is too large".into()) } else { Ok(()) }
+        if self.free.room(n) { Ok(()) } else { Err("Out of memory: the script is too large".into()) }
     }
     pub fn check(&self) -> R<()> {
         if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.room(0) }

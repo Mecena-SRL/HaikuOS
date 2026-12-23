@@ -52,8 +52,7 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 const CHUNK: i64 = 4096;
 /// Perché uno script troppo lungo si ferma.
 pub const LATE: &str = "tempo di esecuzione esaurito";
-/// Memoria che una pagina lascia sempre al resto del sistema.
-const RESERVE: usize = 16 << 20;
+use crate::mem::RESERVE;
 
 /// Chiave di una proprietà: indice intero, oppure testo unico o simbolo.
 #[derive(Clone, Debug)]
@@ -288,8 +287,6 @@ impl Default for Interp {
 /// Roba nuova prima di una pulizia (32 MB) e prima di guardare la memoria (8 MB).
 const YOUNG: usize = 1 << 20;
 const LOOK: usize = 1 << 18;
-/// Memoria di chi non dice quanta ne ha.
-static PLENTY: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Pila di Rust per una pagina, dal punto in cui nasce il suo motore: basta anche a chi ne ha solo 1 MB.
 const STACK_ROOM: usize = 600 << 10;
 
@@ -502,7 +499,7 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, tz: 0, host: Host::default(),
@@ -2157,7 +2154,7 @@ impl Interp {
         r.map_err(|e| self.syntax_error(&e))
     }
     fn limit(&self) -> parse::Limit {
-        parse::Limit { floor: self.floor, free: self.free }
+        parse::Limit { floor: self.floor, free: crate::mem::Free(self.free) }
     }
     pub fn syntax_error(&mut self, e: &str) -> Value {
         // questi due non sono colpa del testo, e la riga non dice niente

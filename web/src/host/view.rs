@@ -109,7 +109,8 @@ impl Host {
     }
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
-        let Host { doc, show, viewport, .. } = self;
+        let Host { doc, show, viewport, free, .. } = self;
+        let free = *free;
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
         let mut add = |node: NodeId, text: Rc<str>, media: &str| {
@@ -117,7 +118,7 @@ impl Host {
             now.push(match i {
                 Some(i) => old.swap_remove(i),
                 None => {
-                    let sheet = Rc::new(Stylesheet::parse_media(&text, Origin::Author, (!media.is_empty()).then_some(media)));
+                    let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, free));
                     Known { node, text, media: media.into(), sheet }
                 }
             });
@@ -156,7 +157,7 @@ impl Host {
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
             let mut e = StyleEngine::new(all.clone(), vp);
-            e.containers = containers;
+            (e.containers, e.free) = (containers, free);
             (show.engine, show.used) = (Some(e), all);
         }
     }
