@@ -1,36 +1,34 @@
-//! Ricampionamento a rapporto qualsiasi. Un solo filtro in tabella vale per tutti i rapporti (sinc con finestra di
-//! Kaiser, metodo di Julius O. Smith): scendendo di frequenza si allarga e taglia ciò che non ci sta.
+//! Ricampionamento a rapporto qualsiasi: sinc con finestra di Kaiser, 96 prese (di più scendendo, dove taglia ciò che
+//! non ci sta). Le frequenze vere sono frazioni piccole (da 44,1 a 48 kHz: 160/147): ogni punto fra due campioni ha la
+//! sua riga di coefficienti, preparata all'apertura, e il giro fa solo prodotti e somme, quattro per volta.
 #![allow(long_running_const_eval)]
 
 use alloc::{boxed::Box, vec};
 
-/// Zeri del sinc per lato e punti della tabella per ogni zero.
-const ZEROS: usize = 32;
+/// Prese per lato, e punti del filtro in tabella per ogni presa.
+const TAPS: usize = 48;
 const STEPS: usize = 256;
-/// Banda che passa, sulla metà della frequenza più bassa: 20 kHz a 44,1 kHz.
-const ROLL: f64 = 0.95;
-const BETA: f64 = 8.8;
+/// Finestra: ciò che va tagliato scende di 130 dB, e fino a 20 kHz a 44,1 kHz non si perde niente.
+const BETA: f64 = 13.5;
+/// Righe al massimo. Una frazione più fitta (frequenze strane) sta fra due righe.
+const ROWS: u64 = 640;
+/// Fotogrammi nuovi prima di riportare la storia all'inizio.
+const SPAN: usize = 256;
 
-/// Bit frazionari dei coefficienti: 64 prodotti con campioni Q31 stanno in un `i64` senza scalare.
-const Q: u32 = 24;
+/// Metà destra del filtro, con un punto in più da ogni lato per la curva fra i punti.
+static WING: [f32; TAPS * STEPS + 3] = wing();
 
-/// Metà destra del filtro: una riga per ogni posizione tra due campioni, una colonna per zero. Le
-/// prese di un punto stanno vicine in memoria; la riga in più serve a interpolare.
-static WING: [[i32; ZEROS + 1]; STEPS + 1] = wing();
-
-const fn wing() -> [[i32; ZEROS + 1]; STEPS + 1] {
-    let mut t = [[0; ZEROS + 1]; STEPS + 1];
+const fn wing() -> [f32; TAPS * STEPS + 3] {
+    let mut t = [0.0; TAPS * STEPS + 3];
     let mut i = 0;
-    while i < (STEPS + 1) * ZEROS {
-        let (row, col) = (i / ZEROS, i % ZEROS);
-        let x = row as f64 / STEPS as f64 + col as f64;
-        let w = x / ZEROS as f64;
+    while i < TAPS * STEPS {
+        let x = i as f64 / STEPS as f64;
+        let w = x / TAPS as f64;
         // Radice dentro I0: la serie usa solo il quadrato dell'argomento.
-        let v = ROLL * sinc(x * ROLL) * bessel(BETA * BETA * (1.0 - w * w)) / bessel(BETA * BETA);
-        t[row][col] = (v * (1u64 << Q) as f64 + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
+        t[i + 1] = (sinc(x) * bessel(BETA * BETA * (1.0 - w * w)) / bessel(BETA * BETA)) as f32;
         i += 1;
     }
-    t[STEPS][ZEROS - 1] = 0;
+    t[0] = t[2];
     t
 }
 
@@ -63,24 +61,32 @@ const fn sinc(x: f64) -> f64 {
     (if n % 2 == 0 { s } else { -s }) / (PI * x)
 }
 
-/// Bit della parte frazionaria della posizione.
-const FRAC: u32 = 40;
-const ONE: u64 = 1 << FRAC;
+/// Il filtro a `x` campioni dal centro: la cubica per i quattro punti vicini.
+fn at(x: f64) -> f32 {
+    let x = x * STEPS as f64;
+    let i = x as usize;
+    let Some(p) = WING.get(i..i + 4) else { return 0.0 };
+    let (t, [a, b, c, d]) = ((x - i as f64) as f32, [p[0], p[1], p[2], p[3]]);
+    b + t * ((c - a / 3.0 - b / 2.0 - d / 6.0) + t * ((a + c) / 2.0 - b + t * ((d - a) / 6.0 + (b - c) / 2.0)))
+}
+
 /// Rapporto massimo in discesa (768 kHz → 48 kHz).
 pub const MAX_DOWN: u64 = 16;
 
 pub struct Rate {
     ch: usize,
-    /// Ingresso consumato per ogni uscita.
-    step: u64,
-    /// Punto della prossima uscita dopo l'ultimo fotogramma entrato meno `half`: da `ONE` in su ne serve un altro.
+    /// Ingresso e uscita ridotti ai minimi termini: ogni uscita avanza di `from / to` campioni.
+    from: u64,
+    to: u64,
+    /// Punto della prossima uscita dopo la presa `half - 1`, in `to`-esimi: da `to` in su serve un altro fotogramma.
     pos: u64,
-    /// Passo nella tabella tra due prese (Q16) e prese per lato.
-    dx: u32,
+    /// Prese per lato (zero: si copia), e una riga di `2 * half` coefficienti per ogni punto.
     half: usize,
-    /// Ultimi `2 * half` fotogrammi, scritti due volte: la finestra è sempre contigua.
-    hist: Box<[i32]>,
-    w: usize,
+    rows: u64,
+    bank: Box<[f32]>,
+    /// Un canale dopo l'altro: gli ultimi `2 * half` fotogrammi finiscono a `end`.
+    hist: Box<[f32]>,
+    end: usize,
 }
 
 impl Rate {
@@ -89,12 +95,27 @@ impl Rate {
         if ch == 0 || from == 0 || to == 0 || from as u64 > to as u64 * MAX_DOWN {
             return None;
         }
-        let step = ((from as u64) << FRAC) / to as u64;
+        let (mut a, mut b) = (from as u64, to as u64);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (from, to) = (from as u64 / a, to as u64 / a);
+        if from == to {
+            return Some(Rate { ch, from, to, pos: to, half: 0, rows: 1, bank: [].into(), hist: [].into(), end: 0 });
+        }
         // In discesa il filtro si allarga quanto il rapporto.
-        let down = step.max(ONE);
-        let dx = (((STEPS as u64) << (16 + 20)) / (down >> 20)) as u32;
-        let half = if step == ONE { 0 } else { (((ZEROS * STEPS) << 16) as u64).div_ceil(dx as u64) as usize };
-        Some(Rate { ch, step, pos: ONE, dx, half, hist: vec![0; 4 * half * ch].into(), w: 0 })
+        let cut = (to as f64 / from as f64).min(1.0);
+        let half = (TAPS as u64 * from.max(to)).div_ceil(to) as usize;
+        let rows = to.min(ROWS);
+        let row = |r: u64| {
+            let mid = half as f64 - 1.0 + r as f64 / rows as f64;
+            (0..2 * half).map(move |i| {
+                let x = i as f64 - mid;
+                at(if x < 0.0 { -x } else { x } * cut) * cut as f32
+            })
+        };
+        let bank = (0..=rows).flat_map(row).collect();
+        Some(Rate { ch, from, to, pos: to, half, rows, bank, hist: vec![0.0; (2 * half + SPAN) * ch].into(), end: 2 * half })
     }
 
     /// Ritardo del filtro, in fotogrammi d'ingresso.
@@ -102,22 +123,29 @@ impl Rate {
         self.half
     }
 
-    /// Fotogrammi d'ingresso che servono per farne `out`.
-    pub fn need(&self, out: usize) -> usize {
-        if self.half == 0 || out == 0 { out } else { ((self.pos + self.step * (out as u64 - 1)) >> FRAC) as usize }
+    /// Vero se i campioni sono solo copiati: `run` e `feed` non servono.
+    pub fn copies(&self) -> bool {
+        self.half == 0
     }
 
-    /// Riempie `out` prendendo da `input` (almeno `need` fotogrammi). Ritorna quelli consumati.
+    /// Fotogrammi d'ingresso che servono per farne `out`.
+    pub fn need(&self, out: usize) -> usize {
+        if self.half == 0 || out == 0 { out } else { ((self.pos + self.from * (out as u64 - 1)) / self.to) as usize }
+    }
+
+    /// Quanti al massimo ne servono, o ne escono, per ogni gruppo di `n`.
+    pub fn most(&self, n: usize) -> (usize, usize) {
+        let of = |a: u64, b: u64| (n as u64 * a).div_ceil(b) as usize + 1;
+        (of(self.from, self.to), of(self.to, self.from))
+    }
+
+    /// Riempie `out` prendendo da `input` (almeno `need` fotogrammi). Ritorna quelli consumati. I campioni escono
+    /// **dimezzati**: fra due campioni al massimo l'onda può salire più in alto, e così non si taglia.
     pub fn run(&mut self, input: &[i32], out: &mut [i32]) -> usize {
-        let ch = self.ch;
-        if self.half == 0 {
-            out.copy_from_slice(&input[..out.len()]);
-            return out.len() / ch;
-        }
         let mut used = 0;
-        for o in out.chunks_exact_mut(ch) {
-            while self.pos >= ONE {
-                self.push(&input[used * ch..][..ch]);
+        for o in out.chunks_exact_mut(self.ch) {
+            while self.pos >= self.to {
+                self.push(&input[used * self.ch..][..self.ch]);
                 used += 1;
             }
             self.emit(o);
@@ -125,89 +153,59 @@ impl Rate {
         used
     }
 
-    /// Il verso opposto, per chi registra: consuma tutto `input` e dà a `put` ogni fotogramma pronto.
-    pub fn feed(&mut self, input: &[i32], mut put: impl FnMut(&[i32])) {
-        let mut o = [0; crate::engine::CH];
+    /// Il verso opposto, per chi registra: consuma tutto `input` e ritorna i fotogrammi scritti in `out`.
+    pub fn feed(&mut self, input: &[i32], out: &mut [i32]) -> usize {
+        let mut n = 0;
         for f in input.chunks_exact(self.ch) {
-            if self.half == 0 {
-                put(f);
-                continue;
-            }
             self.push(f);
-            while self.pos < ONE {
-                self.emit(&mut o[..self.ch]);
-                put(&o[..self.ch]);
+            while self.pos < self.to {
+                self.emit(&mut out[n * self.ch..][..self.ch]);
+                n += 1;
             }
         }
+        n
     }
 
     fn push(&mut self, f: &[i32]) {
-        self.pos -= ONE;
-        let n = 2 * self.half;
-        for k in [self.w, self.w + n] {
-            self.hist[k * self.ch..][..self.ch].copy_from_slice(f);
+        self.pos -= self.to;
+        let (keep, size) = (2 * self.half, 2 * self.half + SPAN);
+        if self.end == size {
+            self.hist.chunks_exact_mut(size).for_each(|h| h.copy_within(size - keep.., 0));
+            self.end = keep;
         }
-        self.w = (self.w + 1) % n;
+        for (h, v) in self.hist.chunks_exact_mut(size).zip(f) {
+            h[self.end] = *v as f32;
+        }
+        self.end += 1;
     }
 
-    /// Il punto cercato sta tra la presa `half - 1` e la `half`, a `pos` dalla prima. Poi avanza.
     fn emit(&mut self, out: &mut [i32]) {
-        let p = (self.pos >> (FRAC - 16)) as u32;
-        let (old, new) = self.hist[self.w * self.ch..][..2 * self.half * self.ch].split_at(self.half * self.ch);
-        // Guadagno: il filtro largo `k` volte somma `k` volte tanto (Q16 / STEPS = Q8).
-        let k = (self.dx >> 8) as i64;
-        let end = |s: i64| ((s >> Q) * k + (1 << 15) >> 16).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        for (c, o) in out.chunks_mut(2).enumerate() {
-            match o {
-                [l, r] => {
-                    let s = mac::<2>(old, new, self.ch, 2 * c, p, self.dx);
-                    (*l, *r) = (end(s[0]), end(s[1]));
-                }
-                _ => o[0] = end(mac::<1>(old, new, self.ch, 2 * c, p, self.dx)[0]),
+        let (n, r) = (2 * self.half, self.pos * self.rows);
+        let (row, rest) = ((r / self.to) as usize, r % self.to);
+        let (a, b) = self.bank[row * n..][..2 * n].split_at(n);
+        for (h, o) in self.hist.chunks_exact(n + SPAN).zip(out) {
+            let h = &h[self.end - n..self.end];
+            let mut v = dot(h, a);
+            if rest != 0 {
+                v += (dot(h, b) - v) * (rest as f32 / self.to as f32);
             }
+            *o = (v * 0.5) as i32;
         }
-        self.pos += self.step;
+        self.pos += self.from;
     }
 }
 
-/// Somma pesata di `N` canali vicini, dal punto cercato verso i due lati.
-fn mac<const N: usize>(old: &[i32], new: &[i32], ch: usize, c: usize, p: u32, dx: u32) -> [i64; N] {
-    let mix = |a: i32, b: i32, f: u32| a as i64 + ((b - a) as i64 * f as i64 >> 16);
-    let first = |p: u32| (p as u64 * dx as u64 >> 16) as u32;
-    let (mut x, mut y, mut s) = (first(p), first(0x1_0000 - p), [0; N]);
-    let mut add = |l: i64, r: i64, o: &[i32], n: &[i32]| {
-        for (s, (o, n)) in s.iter_mut().zip(o[c..].iter().zip(&n[c..])) {
-            *s += l * *o as i64 + r * *n as i64;
-        }
-    };
-    let taps = old.rchunks_exact(ch).zip(new.chunks_exact(ch));
-    if dx == (STEPS as u32) << 16 {
-        // In salita le prese cadono tutte sulla stessa riga: prima i coefficienti, poi i prodotti.
-        let row = |x: u32| {
-            let (i, f) = ((x >> 16) as usize, x & 0xFFFF);
-            let (a, b, k) = (&WING[i % STEPS], &WING[i % STEPS + 1], i / STEPS);
-            let mut t = [0i32; ZEROS];
-            for (t, (a, b)) in t.iter_mut().zip(a[k..].iter().zip(&b[k..])) {
-                *t = a + ((b - a) * (f >> 8) as i32 >> 8);
-            }
-            t
-        };
-        let (l, r) = (row(x), row(y));
-        for ((o, n), (l, r)) in taps.zip(l.iter().zip(&r)) {
-            add(*l as i64, *r as i64, o, n);
-        }
-    } else {
-        let at = |x: u32| {
-            let i = (x >> 16) as usize;
-            let (row, col) = (i % STEPS, i / STEPS);
-            mix(WING[row][col], WING[row + 1][col], x & 0xFFFF)
-        };
-        for (o, n) in taps {
-            add(at(x), at(y), o, n);
-            (x, y) = (x + dx, y + dx);
+/// Somma dei prodotti, sedici corsie per volta: il compilatore ne fa istruzioni vettoriali.
+fn dot(x: &[f32], y: &[f32]) -> f32 {
+    let mut s = [0.0; 16];
+    let (a, b) = (x.chunks_exact(16), y.chunks_exact(16));
+    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(a, b)| a * b).sum();
+    for (a, b) in a.zip(b) {
+        for i in 0..16 {
+            s[i] += a[i] * b[i];
         }
     }
-    s
+    s.iter().sum::<f32>() + rest
 }
 
 #[cfg(test)]
@@ -240,19 +238,19 @@ mod tests {
         let mut b = [0; 48];
         while i + r.need(48) <= x.len() {
             i += r.run(&x[i..], &mut b);
-            out.extend(b);
+            out.extend(b.map(|v| 2 * v));
         }
-        out.split_off(70 * to.max(from) as usize / from as usize)
+        out.split_off(100 * to.max(from) as usize / from as usize)
     }
 
     #[test]
     fn qualita_su_tutti_i_rapporti() {
-        for (from, to) in [(44100, 48000), (48000, 44100), (96000, 48000), (192000, 44100), (8000, 48000), (11025, 96000), (44100, 192000)] {
+        for (from, to) in [(44100, 48000), (48000, 44100), (96000, 48000), (192000, 44100), (8000, 48000), (11025, 96000), (44100, 192000), (22255, 48000)] {
             let hz = 0.4 * from.min(to) as f64 / 2.0;
             let y = convert(&tone(hz, from, from as usize / 4), from, to);
             let (db, amp) = snr(&y, hz, to);
             println!("{from:6} → {to:6}: {db:.0} dB, ampiezza {:.5}", amp / 1.0e9);
-            assert!(db > 95.0 && (amp / 1.0e9 - 1.0).abs() < 0.001, "{from} → {to}: {db:.1} dB, {amp}");
+            assert!(db > 125.0 && (amp / 1.0e9 - 1.0).abs() < 0.0001, "{from} → {to}: {db:.1} dB, {amp}");
         }
     }
 
@@ -261,28 +259,37 @@ mod tests {
         // 30 kHz a 96 kHz non esiste a 48 kHz: deve sparire, non tornare come 18 kHz.
         let y = convert(&tone(30_000.0, 96_000, 24_000), 96_000, 48_000);
         let peak = y.iter().map(|v| v.unsigned_abs()).max().unwrap();
-        assert!(peak < 40_000, "{peak}"); // -88 dB
-    }
-
-    #[test]
-    fn stessa_frequenza_stessi_campioni() {
-        let x: Vec<i32> = (0..480i32).map(|i| i.wrapping_mul(7_654_321)).collect();
-        let mut y = vec![0; 480];
-        assert_eq!(Rate::new(2, 48_000, 48_000).unwrap().run(&x, &mut y), 240);
-        assert_eq!(x, y);
+        assert!(peak < 600, "{peak}"); // -125 dB
     }
 
     #[test]
     fn nei_due_versi_esce_lo_stesso() {
         let x = tone(3000.0, 44_100, 9000);
-        for (from, to) in [(44_100, 48_000), (96_000, 48_000)] {
+        for (from, to) in [(44_100, 48_000), (96_000, 48_000), (48_000, 192_000)] {
             let (mut a, mut b) = (Rate::new(1, from, to).unwrap(), Rate::new(1, from, to).unwrap());
-            let mut fed = Vec::new();
-            x.chunks(37).for_each(|c| a.feed(c, |f| fed.extend_from_slice(f)));
+            let mut fed: Vec<i32> = vec![];
+            for c in x.chunks(37) {
+                let mut o = vec![0; a.most(c.len()).1];
+                let n = a.feed(c, &mut o);
+                fed.extend(&o[..n]);
+            }
             let mut run = vec![0; fed.len()];
             assert!(b.need(run.len()) <= x.len());
             b.run(&x, &mut run);
             assert_eq!(fed, run);
+        }
+    }
+
+    /// I posti riservati bastano sempre, a ogni rapporto e in ogni momento.
+    #[test]
+    fn most_basta() {
+        for (from, to) in [(768_000, 48_000), (192_000, 48_000), (176_400, 48_000), (44_100, 48_000), (8_000, 768_000)] {
+            let mut r = Rate::new(1, from, to).unwrap();
+            let x = vec![0; r.most(64).0];
+            (0..200).for_each(|k| {
+                assert!(r.need(64 - k % 3) <= x.len(), "{from} {to}");
+                r.run(&x, &mut vec![0; 64 - k % 3]);
+            });
         }
     }
 }

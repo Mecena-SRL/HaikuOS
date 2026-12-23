@@ -50,6 +50,28 @@ fn micro(x: f64) -> i32 {
     (x * 1_000_000.0 + if x < 0.0 { -0.5 } else { 0.5 }) as i32
 }
 
+/// Aggiunge un file vero (byte) nella cartella `dir`, col tipo che dicono nome e contenuto: foto,
+/// testo, documento Rich, o byte per le app d'ufficio e gli archivi.
+pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mtime: u32) -> Id {
+    if let Ok(id) = import_photo(fs, dir, name, &data, mtime) {
+        return id;
+    }
+    let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+    let size = data.len() as u64;
+    let text = |e: &str| matches!(e, "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg");
+    let code = |e: &str| matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go");
+    let kind = match ext.as_str() {
+        e if e == "hdoc" || text(e) || code(e) => match String::from_utf8(data) {
+            Ok(t) if e == "hdoc" => Kind::Rich(t),
+            Ok(t) if code(e) => Kind::Code(t),
+            Ok(t) => Kind::Text(t),
+            Err(b) => Kind::Office(b.into_bytes()),
+        },
+        _ => Kind::Office(data),
+    };
+    fs.add(dir, name, kind, size, mtime)
+}
+
 /// Aggiunge la foto `name` (byte del file) nella cartella `dir`. `mtime` = minuti dal 1/1/2026 del file.
 pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -> Result<Id, Refused> {
     let info = prisma::probe::probe(data).filter(|i| i.kind == prisma::probe::Kind::Image).ok_or(Refused::Format)?;

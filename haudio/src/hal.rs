@@ -79,6 +79,8 @@ pub struct Port {
     pub kind: Kind,
     /// Canali: il massimo, e un bit per ogni numero permesso (bit 0 = mono).
     pub ch: u32,
+    /// Uscite numerate, da studio: non si sa a che cosa siano collegate. Se no l'ordine è quello di `Link`.
+    pub loose: bool,
     /// Bit di `RATES`.
     pub rates: u16,
     /// Bit di `Fmt::bit`.
@@ -247,7 +249,7 @@ mod tests {
 
     #[test]
     fn la_configurazione_piu_vicina() {
-        let p = Port { input: false, kind: Kind::Line, ch: 0b1000_1010, rates: rates(&[44_100, 48_000, 96_000]), fmts: Fmt::S16.bit() | Fmt::S32.bit(), plugged: true, fifo: 0 };
+        let p = Port { input: false, kind: Kind::Line, ch: 0b1000_1010, loose: false, rates: rates(&[44_100, 48_000, 96_000]), fmts: Fmt::S16.bit() | Fmt::S32.bit(), plugged: true, fifo: 0 };
         let c = Config::new;
         for (want, got) in [
             (c(44_100, 2, Fmt::S16), c(44_100, 2, Fmt::S16)),

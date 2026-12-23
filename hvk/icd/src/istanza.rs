@@ -6,6 +6,7 @@ use crate::lavoro::{Pagine, Processore};
 use crate::memoria::PAGINA;
 use crate::vk::*;
 use crate::{attaccata, butta, catena, di, elenca, elenca_con, nome, nuovo, Ali, CARICATORE};
+use h3d::quadro::Motore;
 use haiku_gpu::hal::{Gpu, Mem, Part, Pipe, Space};
 use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI};
 use std::collections::BTreeMap;
@@ -26,6 +27,12 @@ const DELL_ISTANZA: &[(&str, u32)] = &[
     ("VK_KHR_external_memory_capabilities", 1),
     ("VK_KHR_external_semaphore_capabilities", 1),
     ("VK_KHR_external_fence_capabilities", 1),
+    ("VK_KHR_get_surface_capabilities2", 1),
+    ("VK_KHR_surface", 25),
+    ("VK_KHR_wayland_surface", 6),
+    ("VK_KHR_xcb_surface", 6),
+    ("VK_KHR_xlib_surface", 6),
+    ("VK_EXT_headless_surface", 1),
 ];
 const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_bind_memory2", 1),
@@ -35,6 +42,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_dedicated_allocation", 3),
     ("VK_KHR_descriptor_update_template", 1),
     ("VK_KHR_device_group", 4),
+    ("VK_KHR_draw_indirect_count", 1),
     ("VK_KHR_external_fence", 1),
     ("VK_KHR_external_memory", 1),
     ("VK_KHR_external_semaphore", 1),
@@ -46,8 +54,10 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_maintenance4", 2),
     ("VK_KHR_relaxed_block_layout", 1),
     ("VK_KHR_sampler_mirror_clamp_to_edge", 3),
+    ("VK_KHR_shader_draw_parameters", 1),
     ("VK_KHR_spirv_1_4", 1),
     ("VK_KHR_storage_buffer_storage_class", 1),
+    ("VK_KHR_swapchain", 70),
     ("VK_KHR_synchronization2", 1),
     ("VK_KHR_timeline_semaphore", 2),
     ("VK_KHR_uniform_buffer_standard_layout", 1),
@@ -130,6 +140,14 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.shaderStorageBufferArrayDynamicIndexing,
         &mut f.shaderSampledImageArrayDynamicIndexing,
         &mut f.shaderStorageImageArrayDynamicIndexing,
+        &mut f.independentBlend,
+        &mut f.fullDrawIndexUint32,
+        &mut f.multiDrawIndirect,
+        &mut f.drawIndirectFirstInstance,
+        &mut f.vertexPipelineStoresAndAtomics,
+        &mut f.fragmentStoresAndAtomics,
+        &mut f.shaderClipDistance,
+        &mut f.shaderCullDistance,
     ] {
         *v = VK_TRUE;
     }
@@ -150,7 +168,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES => si!(p, VkPhysicalDeviceVariablePointersFeatures:),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES => si!(p, VkPhysicalDeviceProtectedMemoryFeatures:),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES => si!(p, VkPhysicalDeviceSamplerYcbcrConversionFeatures:),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => si!(p, VkPhysicalDeviceShaderDrawParametersFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => si!(p, VkPhysicalDeviceShaderDrawParametersFeatures: shaderDrawParameters),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES => si!(p, VkPhysicalDeviceTimelineSemaphoreFeatures: timelineSemaphore),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES => si!(p, VkPhysicalDeviceHostQueryResetFeatures: hostQueryReset),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES => si!(p, VkPhysicalDeviceScalarBlockLayoutFeatures: scalarBlockLayout),
@@ -254,9 +272,9 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxSampleMaskWords: 1,
         timestampComputeAndGraphics: VK_TRUE,
         timestampPeriod: 1.0,
-        maxClipDistances: 0,
-        maxCullDistances: 0,
-        maxCombinedClipAndCullDistances: 0,
+        maxClipDistances: 8,
+        maxCullDistances: 8,
+        maxCombinedClipAndCullDistances: 8,
         discreteQueuePriorities: 2,
         pointSizeRange: [1.0, 1.0],
         lineWidthRange: [1.0, 1.0],
@@ -357,6 +375,8 @@ pub struct Dispositivo {
     pub cassetti: Mutex<Cassetti>,
     /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
     pub interni: Mutex<BTreeMap<Interno, Pipe>>,
+    /// Il motore 3D, dal primo disegno in poi.
+    pub motore: Mutex<Option<Motore>>,
     pub coda: Coda,
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.
@@ -382,7 +402,7 @@ pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDe
     let mut spazio = Box::new(Space::new(lunga));
     // La prima pagina resta vuota: lì porta un descrittore mai scritto.
     spazio.alloc(PAGINA, PAGINA);
-    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), coda: Coda::default(), filo: None, robusta });
+    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), motore: Mutex::default(), coda: Coda::default(), filo: None, robusta });
     let filo = std::thread::Builder::new().name("hvk coda".into()).spawn(move || {
         let d = &*(v as *const Dispositivo);
         d.coda.gira(d);

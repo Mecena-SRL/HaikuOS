@@ -257,6 +257,7 @@ pub fn tick() {
             smp::wake_one(c as u32);
         }
     }
+    crate::usersnd::tick();
 }
 
 /// Giri per millesimo quando qualcuno suona dal vivo.
@@ -313,13 +314,23 @@ fn borrow() -> Option<usize> {
     Some(c)
 }
 
+/// Un motore c'è (le schede possono anche essere andate via).
+pub fn ready() -> bool {
+    // SAFETY: solo lettura di un `Option` che diventa `Some` una volta, all'avvio o quando arriva la prima scheda.
+    unsafe { (*core::ptr::addr_of!(ENGINE)).is_some() }
+}
+
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
+    crate::usersnd::poll();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = timer::now_us();
     if now >= NEXT.load(Relaxed) {
         NEXT.store(now + 50_000, Relaxed);
-        with(|e| e.rest());
+        haiku_desk::suono::set_registra(with(|e| {
+            e.rest();
+            e.recording()
+        }) == Some(true));
         hands();
         crate::synth::poll();
         if crate::usbhid::sounds() && cfg!(feature = "audio-test") {
