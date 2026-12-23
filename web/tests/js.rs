@@ -186,3 +186,20 @@ fn freeze_di_un_oggetto_che_contiene_se_stesso() {
     // google.com: prima andava in panico (RefCell già preso in scrittura).
     assert_eq!(run("var o = {}; o.self = o; Object.freeze(o); Object.isFrozen(o)"), "true");
 }
+
+#[test]
+fn funzioni_preparate_alla_prima_chiamata() {
+    // Una funzione non chiamata subito si compila quando serve: deve vedere gli stessi nomi.
+    assert_eq!(run("let a = 1; function f(x) { let b = 2; return function g(y) { return () => a + b + x + y } } a = 10; f(3)(4)()"), "19");
+    assert_eq!(run("function f(undefined) { return () => typeof undefined } f(1)()"), "number");
+    assert_eq!(run("function f() { const g = () => t; try { g() } catch (e) { return e.name } let t } f()"), "ReferenceError");
+    assert_eq!(run("function f(a) { var b = 2; return function () { return eval('a + b') } } f(1)()"), "3");
+    assert_eq!(run("class A { constructor() { this.n = 1 } m() { return 5 } }
+        class B extends A { constructor() { const s = () => super(); s() } m() { return (() => super.m() + this.n)() } } new B().m()"), "6");
+    assert_eq!(run("class P { #n = 3; a(o) { return (() => o.#n)() } b() { return eval('this.#n') } } const p = new P; p.a(p) + p.b()"), "6");
+    assert_eq!(run("function f ( a ) { /* qui */ return a } String(f)"), "function f ( a ) { /* qui */ return a }");
+    // Gli errori di scrittura si vedono subito, anche se nessuno la chiama.
+    for s in ["function mai() { let a; let a }", "class P { m() { return this.#no } }", "class P { m() { return eval('this.#no') } } new P().m()"] {
+        assert!(run(s).contains("SyntaxError"), "{s}: {}", run(s));
+    }
+}

@@ -252,6 +252,13 @@ impl Writer {
         f();
         self.push(Op::EndLoop);
     }
+    /// `f` una volta sola: lì dentro `stop_if` salta alla fine.
+    pub fn once(&self, f: impl FnOnce()) {
+        self.repeat(|| {
+            f();
+            self.stop_if(self.k(true));
+        });
+    }
     pub fn stop_if(&self, c: V<bool>) {
         self.push(Op::BreakIf(c.r));
     }

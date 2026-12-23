@@ -4,6 +4,7 @@ use super::lex::{p, word, Kw, Lex, Tok, T};
 use super::regex::Regex;
 use super::value::{Atoms, Props, Str, Value, NO_IDX};
 use super::here;
+use crate::mem::Free;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -239,14 +240,49 @@ pub const MAPPED: u16 = 8192;
 pub struct Func {
     pub name: Option<Str>,
     pub fl: u16,
+    /// Quanti parametri, e quanti prima del primo che ha un valore predefinito (`length`).
+    pub np: u16,
+    pub len: u16,
+    pub pos: u32,
+    pub end: u32,
+    pub inside: Inside,
+}
+/// Il dentro di una funzione: l'albero, o come rileggerla quando qualcuno la chiamerà. In una pagina quasi tutte
+/// le funzioni non servono mai, e un albero è venti volte il suo testo.
+pub enum Inside {
+    Tree(B<Tree>),
+    Later(Later),
+}
+#[derive(Default)]
+pub struct Tree {
     pub params: Vec<(Pat, Option<Expr>)>,
     pub rest: Option<Pat>,
     pub scope: Scope,
     /// Ambito a parte del corpo, quando i valori predefiniti dei parametri possono vedere la differenza.
     pub inner: Option<Scope>,
     pub body: Vec<Stmt>,
-    pub pos: u32,
-    pub end: u32,
+}
+/// Dove cominciano i parametri, cosa è permesso lì, il nome che la funzione vede da dentro.
+#[derive(Clone)]
+pub struct Later {
+    pub at: u32,
+    cx: u16,
+    own: Option<Str>,
+}
+/// Fin dove si può arrivare: la pila non scende sotto `floor`, e deve restare memoria.
+#[derive(Clone, Copy)]
+pub struct Limit {
+    pub floor: usize,
+    pub free: Free,
+}
+impl Limit {
+    /// C'è posto per altri `n` byte?
+    pub fn room(&self, n: usize) -> R<()> {
+        if self.free.room(n) { Ok(()) } else { Err("Out of memory: the script is too large".into()) }
+    }
+    pub fn check(&self) -> R<()> {
+        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.room(0) }
+    }
 }
 
 /// Tipo di membro: metodo, lettura, scrittura.
@@ -292,6 +328,8 @@ pub struct ModInfo {
     pub imports: Vec<(usize, Option<Str>, Str)>,
     pub exports: Vec<Export>,
     pub tla: bool,
+    /// I nomi privati che il codice di un `eval` usa senza dichiararli.
+    pub privs: Vec<Str>,
 }
 
 /// Contesto: cosa è permesso qui.
@@ -309,6 +347,10 @@ const A_PARAMS: u16 = 256;
 pub const PLAIN: u16 = STRICT | ARROW | METHOD | CLASS | FIELDS | ASYNC | GEN | TOP;
 /// `eval` diretto: `this` e compagni sono quelli di chi lo chiama.
 const A_DIRECT: u16 = 512;
+/// Solo in `Later`: qui `in` non è un operatore, il testo è un modulo, `undefined` è una variabile di chi sta intorno.
+const A_NOIN: u16 = 1024;
+const A_MODULE: u16 = 2048;
+const A_UNDEF: u16 = 4096;
 /// `refs`: usato da una funzione annidata, scritto.
 const R_IN: u8 = 1;
 const R_SET: u8 = 2;
@@ -341,8 +383,11 @@ pub struct Parser<'a> {
     strict: bool,
     cx: u16,
     no_in: bool,
-    /// La pila non deve scendere sotto questo indirizzo.
-    floor: usize,
+    lim: Limit,
+    /// Una funzione che comincia qui si chiama subito: `(function(){…})()`, `!function(){…}()`.
+    hot: u32,
+    /// Byte di testo lasciati da rileggere.
+    left: u32,
     /// Etichette aperte (nome, è un ciclo), cicli e `switch` aperti.
     labels: Vec<(Str, bool)>,
     loops: u32,
@@ -356,7 +401,7 @@ pub struct Parser<'a> {
     /// Qui un'etichetta può stare su una funzione.
     label_fn: bool,
     pub mi: ModInfo,
-    /// Nomi privati visibili da un `eval`.
+    /// I nomi privati non trovati nel testo di un `eval`: li deve avere chi lo chiama.
     priv_ok: bool,
     /// La funzione più esterna non conosce il suo nome.
     anon: bool,
@@ -383,24 +428,42 @@ const fn lexical(k: Dk) -> bool {
     k as u8 >= Dk::Let as u8
 }
 
-pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, floor: usize) -> R<(B<Func>, ModInfo)> {
-    let (this, args) = (atoms.get("this"), atoms.get("arguments"));
-    let module = goal == Goal::Module;
+pub fn no_field(n: &Str) -> String {
+    format!("Private field '{n}' must be declared in an enclosing class")
+}
+
+pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, lim: Limit) -> R<(B<Func>, ModInfo)> {
     let (cx, strict) = match goal {
         Goal::Script | Goal::Steps | Goal::Function => (0, false),
         Goal::Module => (A_AWAIT, true),
         Goal::Eval(c, s) => (c, s),
     };
-    let mut p = Parser {
-        lx: Lex::new(src, atoms, module), sc: Vec::new(), strict, cx, no_in: false, floor, labels: Vec::new(), loops: 0, switches: 0, arrows: Vec::new(), scanned: 0, paren: 0, keys: 0, label_fn: false,
-        mi: ModInfo::default(), priv_ok: matches!(goal, Goal::Eval(..)), anon: goal == Goal::Function, this, args,
-        lines: (goal == Goal::Steps).then_some((0, 1)),
-    };
+    let mut p = Parser::new(src, atoms, goal == Goal::Module, lim);
+    (p.cx, p.strict, p.priv_ok, p.anon) = (cx, strict, matches!(goal, Goal::Eval(..)), goal == Goal::Function);
+    p.lines = (goal == Goal::Steps).then_some((0, 1));
     let r = p.program(goal);
+    // il codice di quello che è rimasto in mano
+    let r = r.and_then(|f| lim.room((src.len() - p.left as usize) * 8).map(|_| f));
     r.map(|f| (f, core::mem::take(&mut p.mi))).map_err(|e| {
         let line = src[..(p.lx.k.pos as usize).min(src.len())].matches('\n').count() + 1;
         format!("{e} (line {line})")
     })
+}
+/// Rilegge una funzione lasciata da parte.
+pub fn again(src: &str, atoms: &mut Atoms, l: &Later, fl: u16, lim: Limit) -> R<B<Func>> {
+    let mut p = Parser::new(src, atoms, l.cx & A_MODULE != 0, lim);
+    (p.cx, p.strict, p.no_in, p.priv_ok, p.hot) = (l.cx, fl & STRICT != 0, l.cx & A_NOIN != 0, true, l.at);
+    // al posto di chi sta intorno
+    p.open_fn(false);
+    if l.cx & A_UNDEF != 0 {
+        let n = p.lx.atoms.get("undefined");
+        p.declare(&n, Dk::Var, 0)?;
+    }
+    p.lx.k.i = l.at as usize;
+    p.next()?;
+    let f = p.func(l.own.clone(), fl, true, l.at)?;
+    lim.room((f.end - l.at - p.left) as usize * 8)?;
+    Ok(f)
 }
 
 /// `eval` diretto: cosa può usare il codice, dal contesto della funzione che lo chiama.
@@ -429,17 +492,24 @@ fn bound(q: &Pat, out: &mut Vec<Str>) {
 }
 
 /// `Function(a, b, corpo)`: controlla che parametri e corpo stiano in piedi da soli.
-pub fn function(params: &str, body: &str, fl: u16, atoms: &mut Atoms, floor: usize) -> R<(B<Func>, String)> {
+pub fn function(params: &str, body: &str, fl: u16, atoms: &mut Atoms, lim: Limit) -> R<(B<Func>, String)> {
     let kind = format!("({}function{}", if fl & ASYNC != 0 { "async " } else { "" }, if fl & GEN != 0 { "*" } else { "" });
     // il nome serve solo a mostrarla: dentro non si vede
     let src = format!("{kind} anonymous({params}\n) {{\n{body}\n}})");
     for t in [format!("{kind} anonymous(\n) {{\n{body}\n}})"), format!("{kind} anonymous({params}\n) {{}})")] {
-        parse(&t, atoms, Goal::Script, floor)?;
+        parse(&t, atoms, Goal::Script, lim)?;
     }
-    parse(&src, atoms, Goal::Function, floor).map(|(f, _)| (f, src))
+    parse(&src, atoms, Goal::Function, lim).map(|(f, _)| (f, src))
 }
 
 impl<'a> Parser<'a> {
+    fn new(src: &'a str, atoms: &'a mut Atoms, module: bool, lim: Limit) -> Parser<'a> {
+        let (this, args) = (atoms.get("this"), atoms.get("arguments"));
+        Parser {
+            lx: Lex::new(src, atoms, module), sc: Vec::new(), strict: false, cx: 0, no_in: false, lim, hot: u32::MAX, left: 0, labels: Vec::new(), loops: 0, switches: 0, arrows: Vec::new(), scanned: 0,
+            paren: 0, keys: 0, label_fn: false, mi: ModInfo::default(), priv_ok: false, anon: false, this, args, lines: None,
+        }
+    }
     fn err<X>(&self, m: impl Into<String>) -> R<X> {
         Err(m.into())
     }
@@ -499,7 +569,15 @@ impl<'a> Parser<'a> {
         r
     }
     fn deeper(&self) -> R<()> {
-        if here() < self.floor { self.err("Maximum call stack size exceeded") } else { Ok(()) }
+        self.lim.check()
+    }
+    /// Aggiunge a una lista, se la memoria basta anche quando la lista raddoppia.
+    fn add<X>(&self, v: &mut Vec<X>, x: X) -> R<()> {
+        if v.len() == v.capacity() {
+            self.lim.room(v.len() * size_of::<X>() * 2)?;
+        }
+        v.push(x);
+        Ok(())
     }
 
     // ── Ambiti ────────────────────────────────────────────────────────────────────────────
@@ -568,8 +646,11 @@ impl<'a> Parser<'a> {
                     Some(x) => x.f |= f,
                     None => up.refs.add(n.clone(), r.v.clone(), f),
                 }
-            } else if n.as_str().starts_with('#') && !self.priv_ok {
-                return Err(format!("Private field '{n}' must be declared in an enclosing class"));
+            } else if n.as_str().starts_with('#') {
+                self.mi.privs.push(n.clone());
+                if !self.priv_ok {
+                    return Err(no_field(n));
+                }
             }
         }
         Ok(s.s)
@@ -656,7 +737,8 @@ impl<'a> Parser<'a> {
         let mut body = Vec::new();
         self.directives()?;
         while self.lx.k.t != T::Eof {
-            body.push(if module { self.item()? } else { self.stmt(true)? });
+            let s = if module { self.item()? } else { self.stmt(true)? };
+            self.add(&mut body, s)?;
         }
         if self.strict {
             fl |= STRICT;
@@ -678,7 +760,7 @@ impl<'a> Parser<'a> {
             }
         }
         let scope = self.close()?;
-        Ok(Box::new(Func { name: None, fl, params: Vec::new(), rest: None, scope, inner: None, body, pos: 0, end: self.lx.s.len() as u32 }))
+        Ok(Box::new(Func { name: None, fl, np: 0, len: 0, pos: 0, end: self.lx.s.len() as u32, inside: Inside::Tree(Box::new(Tree { scope, body, ..Tree::default() })) }))
     }
 
     /// `"use strict"` in testa al codice.
@@ -705,8 +787,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Chiusa una funzione, i nomi interni che servono diventano variabili sue.
-    fn pseudo(&mut self, fl: u16, name: Option<&Str>) -> R<()> {
-        let name = name.filter(|_| !self.anon || self.sc.len() > 2);
+    fn pseudo(&mut self, fl: u16, own: Option<&Str>) -> R<()> {
         let Some(s) = self.sc.last_mut() else { return Ok(()) };
         if s.arrow {
             return Ok(());
@@ -725,7 +806,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if let Some(n) = name {
+        if let Some(n) = own {
             if s.refs.find(n).is_some() || s.s.eval {
                 Self::hidden(s, n, Dk::Own);
             }
@@ -737,6 +818,8 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn func(&mut self, name: Option<Str>, fl: u16, own: bool, pos: u32) -> R<B<Func>> {
         self.deeper()?;
+        let own = name.clone().filter(|_| own && (!self.anon || self.sc.len() > 1));
+        let (at, left, later) = (self.lx.k.pos, self.left, pos != self.hot && self.lines.is_none());
         let old = (self.strict, self.cx, self.no_in, core::mem::take(&mut self.labels), self.loops, self.switches);
         (self.loops, self.switches) = (0, 0);
         let arrow = fl & ARROW != 0;
@@ -808,7 +891,8 @@ impl<'a> Parser<'a> {
                 return self.err("Illegal 'use strict' directive in function with non-simple parameter list");
             }
             while !self.is("}") {
-                body.push(self.stmt(true)?);
+                let s = self.stmt(true)?;
+                self.add(&mut body, s)?;
             }
         }
         let end = if fl & EXPR != 0 { self.lx.k.end } else { self.lx.k.pos + 1 };
@@ -840,7 +924,7 @@ impl<'a> Parser<'a> {
         if let Some(s) = self.sc.last_mut().filter(|s| s.ev && !self.strict) {
             Self::hidden(s, if peval { &po } else { &vo }, Dk::Hidden);
         }
-        self.pseudo(fl, name.as_ref().filter(|_| own))?;
+        self.pseudo(fl, own.as_ref())?;
         if !self.strict && simple && !arrow && !params.is_empty() {
             if let Some(s) = self.sc.last_mut() {
                 let hit = s.s.map.get(&self.args).is_some_and(|p| matches!(p.v, Value::Int(i) if s.s.vars[i as usize].kind == Dk::Hidden));
@@ -855,7 +939,16 @@ impl<'a> Parser<'a> {
         if fl & EXPR == 0 {
             self.next()?;
         }
-        Ok(Box::new(Func { name, fl, params, rest, scope, inner, body, pos, end }))
+        let (np, len) = (params.len() as u16, params.iter().take_while(|p| p.1.is_none()).count() as u16);
+        let inside = if later {
+            self.left = left + end - at;
+            let undef = self.lx.atoms.get("undefined");
+            let bits = [(self.no_in, A_NOIN), (self.lx.module, A_MODULE), (self.sc.iter().any(|s| s.s.map.find(&undef).is_some()), A_UNDEF)];
+            Inside::Later(Later { at, cx: bits.iter().fold(self.cx, |c, b| if b.0 { c | b.1 } else { c }), own })
+        } else {
+            Inside::Tree(Box::new(Tree { params, rest, scope, inner, body }))
+        };
+        Ok(Box::new(Func { name, fl, np, len, pos, end, inside }))
     }
 
     /// Un nome che si può dichiarare qui.
@@ -929,6 +1022,9 @@ impl<'a> Parser<'a> {
                     names.push(n.0.clone());
                     v.push((PKey::Name(n.0.clone()), Pat::Id(n.0, n.1), self.default()?));
                 } else {
+                    if let T::Priv(_) = self.lx.k.t {
+                        return self.bad();
+                    }
                     let k = self.key()?;
                     self.want(":")?;
                     let q = self.bind_pat(kind, names)?;
@@ -991,7 +1087,8 @@ impl<'a> Parser<'a> {
         self.open();
         let mut v = Vec::new();
         while !self.is("}") {
-            v.push(self.stmt(true)?);
+            let s = self.stmt(true)?;
+            self.add(&mut v, s)?;
         }
         let s = self.close()?;
         self.next()?;
@@ -1619,7 +1716,8 @@ impl<'a> Parser<'a> {
                     let t = self.this.clone();
                     self.refer(&t);
                     self.pseudo(FIELDS, None)?;
-                    Some(Box::new(Func { name: None, fl: FIELDS | METHOD | STRICT, params: Vec::new(), rest: None, scope: self.close()?, inner: None, body, pos, end }))
+                    let inside = Inside::Tree(Box::new(Tree { scope: self.close()?, body, ..Tree::default() }));
+                    Some(Box::new(Func { name: None, fl: FIELDS | METHOD | STRICT, np: 0, len: 0, pos, end, inside }))
                 }
                 None => None,
             });
@@ -1642,7 +1740,7 @@ impl<'a> Parser<'a> {
             PKey::Comp(_) => None,
         };
         let f = self.func(name, fl | METHOD | if kind == M_FN { 0 } else { GETSET }, false, start)?;
-        if (kind == M_GET && !f.params.is_empty()) || (kind == M_SET && f.params.len() != 1) || (kind != M_FN && f.rest.is_some()) {
+        if (kind == M_GET && f.np != 0) || (kind == M_SET && f.np != 1) {
             return self.err("Getter must not have any formal parameters.");
         }
         Ok(f)
@@ -1920,7 +2018,8 @@ impl<'a> Parser<'a> {
         }
         let mut v = alloc::vec![e];
         while self.eat(",")? {
-            v.push(self.assign()?);
+            let e = self.assign()?;
+            self.add(&mut v, e)?;
         }
         Ok(Expr::Seq(v))
     }
@@ -2197,7 +2296,7 @@ impl<'a> Parser<'a> {
             let a = self.assign()?;
             self.no_in = n;
             self.want(":")?;
-            v.push((c, a));
+            self.add(&mut v, (c, a))?;
             // l'ultimo ramo è un'espressione intera; se è un altro `?` si continua in piano
             if (self.is("(") && self.is_arrow()?) || matches!(self.lx.kw(), Kw::Async | Kw::Yield) {
                 return Ok(Expr::Cond(v, Box::new(self.assign()?)));
@@ -2262,7 +2361,7 @@ impl<'a> Parser<'a> {
             l = match op {
                 Ok(op) => match l {
                     Expr::Bin(mut b) if !was => {
-                        b.1.push((op, r));
+                        self.add(&mut b.1, (op, r))?;
                         Expr::Bin(b)
                     }
                     l => Expr::Bin(Box::new((l, alloc::vec![(op, r)]))),
@@ -2274,7 +2373,7 @@ impl<'a> Parser<'a> {
                     }
                     match l {
                         Expr::Logic(o, mut v) if o == op => {
-                            v.push(r);
+                            self.add(&mut v, r)?;
                             Expr::Logic(o, v)
                         }
                         l => Expr::Logic(op, alloc::vec![l, r]),
@@ -2332,6 +2431,7 @@ impl<'a> Parser<'a> {
             return Ok(e);
         };
         self.next()?;
+        self.hot = self.lx.k.pos;
         let mut e = self.nested(Self::unary)?;
         if op == Uop::Delete {
             e = self.undef(e);
@@ -2361,7 +2461,8 @@ impl<'a> Parser<'a> {
         let n = core::mem::replace(&mut self.no_in, false);
         let mut v = Vec::new();
         while !self.is(")") {
-            v.push(if self.eat("...")? { Expr::Spread(Box::new(self.assign()?)) } else { self.assign()? });
+            let e = if self.eat("...")? { Expr::Spread(Box::new(self.assign()?)) } else { self.assign()? };
+            self.add(&mut v, e)?;
             if !self.is(")") && !self.eat(",")? {
                 return self.err("missing ) after argument list");
             }
@@ -2623,6 +2724,7 @@ impl<'a> Parser<'a> {
                 let x = *x;
                 if x == p("(") {
                     self.next()?;
+                    self.hot = self.lx.k.pos;
                     let n = core::mem::replace(&mut self.no_in, false);
                     let e = self.expr()?;
                     self.no_in = n;
@@ -2710,10 +2812,11 @@ impl<'a> Parser<'a> {
         let mut v = Vec::new();
         while !self.is("]") {
             if self.eat(",")? {
-                v.push(Expr::Hole);
+                self.add(&mut v, Expr::Hole)?;
                 continue;
             }
-            v.push(if self.eat("...")? { Expr::Spread(Box::new(self.assign1()?)) } else { self.assign1()? });
+            let e = if self.eat("...")? { Expr::Spread(Box::new(self.assign1()?)) } else { self.assign1()? };
+            self.add(&mut v, e)?;
             if !self.is("]") {
                 self.want(",")?;
                 if let (true, Some(Expr::Spread(e))) = (self.is("]"), v.last_mut()) {
@@ -2769,7 +2872,7 @@ impl<'a> Parser<'a> {
                             proto += 1;
                             v.push(Prop::Proto(e));
                         }
-                        _ => v.push(Prop::Kv(key, e)),
+                        _ => self.add(&mut v, Prop::Kv(key, e))?,
                     }
                 } else {
                     // `{a}` o `{a = 1}`: il nome è anche un'espressione

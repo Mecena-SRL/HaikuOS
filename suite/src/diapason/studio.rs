@@ -4,7 +4,8 @@
 //! nell'arrangiamento), gruppi di tracce, campionatori da file (SF2, SFZ, Quick
 //! Sampler), quantizzazione alla scala, assistente di mastering e suoneria.
 use super::sound::{render_with, Bank};
-use super::{gen, plugin, Body, Kind, Note, Region, Song, Track, G, TPQ};
+use super::mano::{arco, chitarra, Aria, Corde, Mano, Presa, S};
+use super::{gen, plugin, Body, Kind, Note, Region, Song, Track, G};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::audio::dsp::Loudness;
 use prisma::Pcm;
@@ -22,6 +23,17 @@ pub struct Chord {
 /// Qualità: suffisso, intervalli dalla fondamentale.
 pub const QUALITIES: [(&str, &[u8]); 9] = [("", &[0, 4, 7]), ("m", &[0, 3, 7]), ("7", &[0, 4, 7, 10]), ("maj7", &[0, 4, 7, 11]), ("m7", &[0, 3, 7, 10]), ("sus4", &[0, 5, 7]), ("°", &[0, 3, 6]), ("sus2", &[0, 2, 7]), ("6", &[0, 4, 7, 9])];
 
+/// Gli accordi con le corde a vuoto: fondamentale, qualità, tasti dalla corda grave.
+const APERTI: [(u8, u8, &[u8; 6]); 15] = [
+    (0, 0, b"x32010"), (0, 2, b"x32310"), (0, 3, b"x32000"), (7, 0, b"320033"), (7, 2, b"320001"), (7, 3, b"320002"), (2, 0, b"xx0232"), (2, 1, b"xx0231"),
+    (2, 2, b"xx0212"), (2, 3, b"xx0222"), (2, 4, b"xx0211"), (2, 5, b"xx0233"), (2, 7, b"xx0230"), (5, 3, b"xx3210"), (7, 8, b"320000"),
+];
+/// Le forme da spostare col barré, qualità per qualità (`QUALITIES`): quella di Mi e quella di La.
+const BARRE: [[&[u8; 6]; 2]; 9] = [
+    [b"022100", b"x02220"], [b"022000", b"x02210"], [b"020100", b"x02020"], [b"021100", b"x02120"], [b"020000", b"x02010"], [b"022200", b"x02230"],
+    [b"0120xx", b"x0121x"], [b"024400", b"x02200"], [b"022120", b"x02222"],
+];
+
 const NAMES: [&str; 12] = ["Do", "Do#", "Re", "Mib", "Mi", "Fa", "Fa#", "Sol", "Lab", "La", "Sib", "Si"];
 
 impl Chord {
@@ -36,6 +48,30 @@ impl Chord {
         let iv = self.intervals();
         let root = base + (self.root + 12 - base % 12) % 12;
         (0..n).map(|i| root + iv[i % iv.len()] + 12 * (i / iv.len()) as u8).collect()
+    }
+    /// L'accordo nel rivolto che muove meno le dita da come stavano (`prima`), una voce per nota.
+    fn rivolto(&self, prima: &[u8]) -> Vec<u8> {
+        let iv = self.intervals();
+        (52..64u8).filter_map(|giu| {
+            let i = iv.iter().position(|v| (self.root + v) % 12 == giu % 12)?;
+            Some((i..i + iv.len()).map(|k| giu + iv[k % iv.len()] + 12 * (k / iv.len()) as u8 - iv[i]).collect::<Vec<u8>>())
+        }).min_by_key(|v| v.iter().zip(prima).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>()).unwrap_or_default()
+    }
+    /// Come lo prende la mano sinistra di un chitarrista: aperto se si può, se no col barré più vicino al capotasto.
+    fn corde(&self) -> Corde {
+        const VUOTE: Corde = [40, 45, 50, 55, 59, 64];
+        let (mi, la) = ((self.root + 8) % 12, (self.root + 3) % 12);
+        let (forma, tasto) = match APERTI.iter().find(|a| (a.0, a.1) == (self.root, self.q)) {
+            Some(a) => (a.2, 0),
+            None if mi <= la => (BARRE[self.q as usize % BARRE.len()][0], mi),
+            None => (BARRE[self.q as usize % BARRE.len()][1], la),
+        };
+        core::array::from_fn(|q| if forma[q] == b'x' { 0 } else { VUOTE[q] + tasto + forma[q] - b'0' })
+    }
+    /// Fondamentale, quinta e ottava sulle corde gravi: il power chord.
+    fn quinta(&self) -> Corde {
+        let (mi, la) = ((self.root + 8) % 12, (self.root + 3) % 12);
+        if mi <= la { [40 + mi, 47 + mi, 52 + mi, 0, 0, 0] } else { [0, 45 + la, 52 + la, 57 + la, 0, 0] }
     }
     /// Fondamentale più vicina a `around` (per le linee di basso).
     pub fn bass(&self, around: u8) -> u8 {
@@ -113,7 +149,7 @@ pub struct Player {
 }
 
 /// Stili: (strumento, nome, descrizione).
-pub const STYLES: [(u8, &str, &str); 12] = [
+pub const STYLES: [(u8, &str, &str); 13] = [
     (0, "Tonico", "Fondamentali sul battere, solido."),
     (0, "Groove", "Ottave e note di passaggio pop."),
     (0, "Walking", "Quarti che camminano, jazz."),
@@ -126,6 +162,7 @@ pub const STYLES: [(u8, &str, &str); 12] = [
     (2, "Arpeggio", "Fingerpicking dolce."),
     (2, "Power", "Power chord in ottavi, rock."),
     (2, "Reggae", "Colpi in levare."),
+    (1, "Tenuto", "Note lunghe legate: archi, organi e tappeti."),
 ];
 
 pub const PLAYERS: [&str; 3] = ["Basso", "Tastiere", "Chitarra"];
@@ -139,142 +176,142 @@ impl Player {
     }
 }
 
-/// Note del Session Player sulla regione `r` (tick relativi all'inizio della regione).
+/// Che cosa suonano, stile per stile (`STYLES`), un sedicesimo per lettera: due battute tranquille e due piene.
+/// - Tutti: `-` la nota continua, `.` niente.
+/// - Basso: `R` fondamentale, `3` terza, `5` quinta, `8` ottava, `n` verso l'accordo dopo, `x` colpo muto.
+/// - Tastiere: `X` due mani, `B` la sinistra, `b` la sua quinta, `C` la destra, `c` la destra piano, `1`-`4` le sue dita.
+/// - Chitarra: vedi `mano::chitarra`.
+static PARTI: [[&[u8; 16]; 4]; 13] = [
+    [b"R-------R-R-----", b"R-------R---5-n-", b"R-----R-R---R-R-", b"R-----R-R---5-nn"],
+    [b"R-----.xR-R---5-", b"R-R---..R-.x8-n-", b"R--xR-5-R-8-5-n-", b"R-R---8-R-.xR-nn"],
+    [b"R---3---5---n---", b"8---5---3---n---", b"R---3---5--xn---", b"R---5--x8---5-n-"],
+    [b"R..xR-....8-.xn-", b"R..xR-.xR..x8.n-", b"R.x8.xR-.x5.8xn-", b"R..xR.x8.xR-5.nn"],
+    [b"X---------------", b"X---------c-----", b"X-----c-X-------", b"X-----c---c-c---"],
+    [b"X...1.2.3...2...", b"X...2.3.b...1.2.", b"B.1.2.3.b.3.2.1.", b"B.2.3.1.b.2.3.2."],
+    [b"X---c---B---c---", b"X---c--cB---c-c-", b"X--c--C-B--c--C-", b"X--c--C-B-cC--c-"],
+    [b"B.1.2.3.2.1.2.3.", b"B.1.2.3.b.3.2.1.", b"B123b321B123b323", b"B213b213B123b321"],
+    [b"D...d.u..ud.D.u.", b"D...D.u..u.uD.du", b"D.duD..u..duD.du", b"D..uD.du.uduD..u"],
+    [b"P..32.1.p.3.2.3.", b"P.3.2...p..3.1..", b"P..32.1.p.3.2.31", b"P.3.21..p..3.12."],
+    [b"D.D.D.D.D.D.D.D.", b"D.D.D.DD.D.D.D.D", b"D.DDD.DDD.DDD.DD", b"D..D..D.D..D.DDD"],
+    [b"..d...d...d...d.", b"..d...d...d...du", b"..du..d...du..d.", b"..du..du..du..du"],
+    [b"X---------------"; 4],
+];
+
+/// Il tempo che si sente nella regione `r`, sedicesimo per sedicesimo: quello del batterista che suona lì.
+fn tempo(song: &Song, r: &Region) -> Aria {
+    let mut arie: Vec<(*const Presa, Aria)> = Vec::new();
+    Aria((0..=r.len.div_ceil(S)).map(|s| {
+        let at = r.at + s * S;
+        let Some((p, b)) = gen::guida(song, at) else { return Aria::GRIGLIA };
+        let i = arie.iter().position(|a| a.0 == p as *const Presa).unwrap_or_else(|| {
+            arie.push((p, p.aria()));
+            arie.len() - 1
+        });
+        arie[i].1.qui(b, at % song.bar() / S)
+    }).collect())
+}
+
+/// La nota che porta a `dopo` venendo da `da`: `passi` gradi della scala prima di arrivarci.
+fn verso(song: &Song, da: u8, dopo: u8, passi: u32) -> u8 {
+    let scala: [u8; 7] = if song.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] };
+    let giu = da > dopo;
+    (0..passi).fold(dopo, |k, _| (1..4).map(|i| if giu { k + i } else { k - i }).find(|k| scala.contains(&((k + 12 - song.key % 12) % 12))).unwrap_or(k))
+}
+
+/// Note del Session Player sulla regione `r` (tick relativi all'inizio della regione): la parte la scrive lo stile, il
+/// tempo lo dà il batterista, e ognuno ci arriva a modo suo.
 pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
-    let (bar, beat) = (song.bar(), song.beat());
-    let st = STYLES[p.style as usize % STYLES.len()].1;
-    let (x, y) = (p.x as u32, p.y as u32);
-    let base = 45 + y * 70 / 100;
-    let mut v = Vec::new();
-    let mut put = |at: u32, len: u32, key: u8, vel: u32| {
-        if at < r.len {
-            let h = gen::hash(at / G * 7 + key as u32);
-            v.push(Note::new(at as i64, len.min(r.len - at) as i64, key as i64, (vel + h % 9).min(127) as i64));
+    let stile = p.style as usize % STYLES.len();
+    let (bar, aria, forza) = (song.bar(), tempo(song, r), 45.0 + p.y as f32 * 0.6);
+    let passi = r.len.div_ceil(S);
+    // La lettera di ogni sedicesimo; ogni quattro battute si cambia qualcosa. Un accordo nuovo si suona comunque.
+    let accordo = |s: u32| chord_at(song, r.at + s * S);
+    let lettera = |s: u32| {
+        let (b, q) = ((r.at + s * S) / bar % 4, s * S % bar / S % 16);
+        let parte = PARTI[stile][if p.x > 60 { 2 } else { 0 } + if b == 3 && p.x > 30 { 3 - 2 * (p.x > 60) as usize } else { b as usize % 2 }];
+        match parte[q as usize] {
+            b'-' | b'.' if q > 0 && s > 0 && accordo(s) != accordo(s - 1) && stile != 11 => [b'R', b'X', b'D'][STYLES[stile].0 as usize],
+            c => c,
         }
     };
-    let mut t = 0;
-    while t < r.len {
-        let c = chord_at(song, r.at + t);
-        let next = song.chords.iter().find(|k| k.at > r.at + t).map_or(u32::MAX, |k| k.at - r.at);
-        let end = ((t / bar + 1) * bar).min(next).min(r.len);
-        let span = end - t;
-        let b = c.bass(40);
-        let busy = x > 60;
-        match (p.kind, st) {
-            (0, "Tonico") => {
-                for k in (0..span).step_by(if busy { beat as usize } else { 2 * beat as usize }) {
-                    put(t + k, beat * if busy { 1 } else { 2 } - 2 * G, b, base);
-                }
-            }
-            (0, "Groove") => {
-                for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
-                    let key = if i % 4 == 3 { b + 12 } else if busy && i % 8 == 6 { b + 7 } else { b };
-                    if i % 2 == 0 || busy || i % 8 == 3 {
-                        put(t + k, TPQ / 2 - 2 * G, key, base - 10 * (i % 2) as u32);
-                    }
-                }
-            }
-            (0, "Walking") => {
-                let tones = [0i32, c.intervals()[1] as i32, 7, if busy { 9 } else { 5 }];
-                for (i, k) in (0..span).step_by(beat as usize).enumerate() {
-                    // l'ultima nota della battuta si avvicina all'accordo dopo
-                    let nx = chord_at(song, r.at + end).bass(40) as i32;
-                    let key = if k + beat >= span { nx - 1 } else { b as i32 + tones[i % 4] };
-                    put(t + k, beat - 3 * G, key.clamp(28, 60) as u8, base);
-                }
-            }
-            (0, _) => {
-                let pat = b"X..xX.x.X..xx.X.";
-                for (i, k) in (0..span).step_by(TPQ as usize / 4).enumerate() {
-                    match pat[i % 16] {
-                        b'X' => put(t + k, 5 * G, b, base + 10),
-                        b'x' if busy || i % 3 == 0 => put(t + k, 3 * G, b + 12, base - 15),
-                        _ => {}
-                    }
-                }
-            }
-            (1, "Accordi") => {
-                for k in (0..span).step_by(if busy { 2 * beat as usize } else { bar as usize }) {
-                    for key in c.voicing(55, 4) {
-                        put(t + k, if busy { 2 * beat } else { span } - 3 * G, key, base - 8);
-                    }
-                    put(t + k, span.min(bar) - 3 * G, c.bass(43), base - 12);
-                }
-            }
-            (1, "Ballata") => {
-                put(t, span - 2 * G, c.bass(40), base - 5);
-                let up = c.voicing(60, 3);
-                for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate().skip(1) {
-                    if i % 2 == 0 || busy {
-                        put(t + k, TPQ / 2, up[i % 3], base - 20);
-                    }
-                }
-            }
-            (1, "Pop") => {
-                let pat = b"X.x.X.x.";
-                for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
-                    if pat[i % 8] != b'.' && (busy || pat[i % 8] == b'X' || i % 4 == 2) {
-                        for key in c.voicing(57, 3) {
-                            put(t + k, TPQ / 2 - 2 * G, key, base - if pat[i % 8] == b'X' { 0 } else { 15 });
-                        }
-                    }
-                }
-            }
-            (1, _) | (2, "Arpeggio") => {
-                let step = if busy { TPQ / 4 } else { TPQ / 2 };
-                let up = c.voicing(if p.kind == 2 { 52 } else { 60 }, 4);
-                let order = [0usize, 1, 2, 3, 2, 1];
-                for (i, k) in (0..span).step_by(step as usize).enumerate() {
-                    put(t + k, step * 2, up[order[i % 6]], base - 12 + (i % 4 == 0) as u32 * 14);
-                }
-            }
-            (2, "Pennata") => {
-                let pat = if busy { b"D.DUD.DUD.DUD.DU" } else { b"D...D.U.U.D.D.U." };
-                for (i, k) in (0..span).step_by(TPQ as usize / 4).enumerate() {
-                    let ch = pat[i % 16];
-                    if ch == b'.' {
-                        continue;
-                    }
-                    let mut keys = c.voicing(52, 5);
-                    if ch == b'U' {
-                        keys.reverse();
-                        keys.truncate(3);
-                    }
-                    // Le corde suonano fino alla pennata dopo.
-                    let dura = (1..).find(|d| pat[(i + d) % 16] != b'.').unwrap_or(1) as u32 * TPQ / 4;
-                    for key in keys {
-                        put(t + k, dura, key, base - if ch == b'U' { 18 } else { 0 });
-                    }
-                }
-            }
-            (2, "Power") => {
-                for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
-                    let r0 = c.bass(45);
-                    for key in [r0, r0 + 7, r0 + 12] {
-                        put(t + k, TPQ / 2 - 3 * G, key, base + (i % 2 == 0) as u32 * 10);
-                    }
-                }
-            }
-            _ => {
-                for k in (beat / 2..span).step_by(beat as usize) {
-                    for key in c.voicing(60, 3) {
-                        put(t + k, beat / 3, key, base - 5);
-                    }
-                }
-            }
+    let mut v = if STYLES[stile].0 == 2 {
+        let mano: Vec<(Corde, u8)> = (0..passi).map(|s| (if stile == 10 { accordo(s).quinta() } else { accordo(s).corde() }, lettera(s))).collect();
+        let mut v = chitarra(&aria, Mano(1 + p.style as u32, -4, 7.0, 6.0), 0, 0, &mano, forza - 8.0);
+        if stile >= 10 {
+            // Il palmo sulle corde, o le dita che si alzano: colpi corti.
+            v.iter_mut().for_each(|n| n.len = n.len.min(if stile == 10 { S * 7 / 4 } else { S }));
         }
-        t = end;
-    }
-    if p.kind > 0 {
-        // Al pianoforte prima il basso; la chitarra ha già l'ordine della pennata.
-        if p.kind == 1 {
-            v.sort_by_key(|n| (n.at, n.key));
-        }
-        gen::sfasa(&mut v);
-        v.retain(|n| n.at < r.len);
-        v.iter_mut().for_each(|n| n.len = n.len.min(r.len - n.at));
-    }
+        v
+    } else if STYLES[stile].0 == 1 {
+        tastiera(&aria, stile, passi, forza - 6.0, &accordo, &lettera)
+    } else {
+        let io = Mano(3, 5, 4.0, 5.0);
+        (0..passi).filter_map(|s| {
+            let (c, at) = (lettera(s), s * S);
+            let (b, a) = (accordo(s).bass(34), accordo(s));
+            let key = match c {
+                b'R' | b'x' => b,
+                b'3' => b + a.intervals()[1],
+                b'5' if b > 33 => b + a.intervals()[2] - 12,
+                b'5' => b + a.intervals()[2],
+                b'8' => b + 12,
+                b'n' => verso(song, b, accordo((at / bar + 1) * bar / S).bass(34), 1 + (s + 1 < passi && lettera(s + 1) == b'n') as u32),
+                _ => return None,
+            };
+            let muto = c == b'x';
+            let dura = (s + 1..passi).take_while(|&q| lettera(q) == b'-').count() as u32 + 1;
+            let f = forza + 6.0 * arco(r.at + at) + if at % bar == 0 { 5.0 } else if muto { -38.0 } else if s % 4 != 0 { -5.0 } else { 0.0 };
+            Some(Note { at: io.quando(&aria, at, 0, 0), len: if muto { S / 5 } else { dura * S - S / 6 }, key: key.max(28), vel: io.forza(f, at, 0, 5.0) })
+        }).collect()
+    };
+    v.retain(|n| n.at < r.len);
+    v.iter_mut().for_each(|n| n.len = n.len.min(r.len - n.at));
     v.sort_by_key(|n| (n.at, n.key));
+    v
+}
+
+/// Le due mani sulla tastiera: la destra cerca il rivolto più vicino, il canto sta sopra, e il pedale si cambia a ogni
+/// accordo.
+fn tastiera(aria: &Aria, stile: usize, passi: u32, forza: f32, accordo: &dyn Fn(u32) -> Chord, lettera: &dyn Fn(u32) -> u8) -> Vec<Note> {
+    // Chi tiene le note lunghe parte un poco prima, perché il suono ci mette a uscire, e quelle in comune non le ribatte.
+    let tenuto = stile == 12;
+    let io = if tenuto { Mano(44, -30, 14.0, 12.0) } else { Mano(5, -2, 9.0, 7.0) };
+    let (mut v, mut destra, mut prima): (Vec<Note>, Vec<u8>, _) = (Vec::new(), vec![57, 60, 64, 67], None);
+    for s in 0..passi {
+        let (a, c, at) = (accordo(s), lettera(s), s * S);
+        if prima != Some((a.root, a.q)) {
+            (destra, prima) = (a.rivolto(&destra), Some((a.root, a.q)));
+        }
+        // Col pedale si tiene fino all'accordo dopo; nel pop fino al colpo dopo.
+        let fine = (s + 1..passi).find(|&q| if stile == 6 { !matches!(lettera(q), b'-' | b'.') } else { accordo(q) != a }).unwrap_or(passi);
+        let fine = io.quando(aria, fine * S, 0, 0) + if stile == 6 { 0 } else { 60 };
+        let mut nota = |key: u8, f: f32, i: u32| {
+            let da = io.quando(aria, at, 0, i) + 4 * i;
+            if let Some(n) = v.iter_mut().rev().take(12).find(|n: &&mut Note| tenuto && n.key == key && n.end() + S > da) {
+                n.len = fine.saturating_sub(n.at);
+                return;
+            }
+            // Un tasto ribattuto prima si alza.
+            v.iter_mut().rev().take(24).filter(|n: &&mut Note| n.key == key && n.end() > da).for_each(|n| n.len = da.saturating_sub(n.at + 6).max(6));
+            v.push(Note { at: da, len: fine.saturating_sub(da).max(S / 2), key, vel: io.forza(forza + 7.0 * arco(at) + f, at, i, 4.0) });
+        };
+        let (basso, forte) = (a.bass(43), if s % 16 == 0 { 4.0 } else { 0.0 });
+        if matches!(c, b'X' | b'B') {
+            nota(basso, forte - 4.0, 0);
+            if !tenuto {
+                nota(basso - 12, forte - 8.0, 1);
+            }
+        }
+        match c {
+            b'b' => nota(basso + a.intervals()[2], -10.0, 0),
+            b'X' | b'C' | b'c' => {
+                let piano = if c == b'c' { -13.0 } else { 0.0 };
+                (0..destra.len()).for_each(|i| nota(destra[i], piano + forte + if i + 1 == destra.len() { 3.0 } else { -7.0 }, 2 + i as u32));
+            }
+            b'1'..=b'4' => nota(destra[(c - b'1') as usize % destra.len()] + 12, -6.0, 2),
+            _ => {}
+        }
+    }
     v
 }
 
@@ -626,7 +663,7 @@ pub fn add_session(song: &mut Song, kind: u8) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diapason::{Region, TEMPLATES};
+    use crate::diapason::{Region, TEMPLATES, TPQ};
 
     #[test]
     fn chords_names_and_strips() {
@@ -654,12 +691,28 @@ mod tests {
             let n = session_notes(&s, &r, &p);
             assert!(n.len() >= 4, "{}", st.1);
             assert!(n.iter().all(|n| n.end() <= 16 * TPQ), "{}", st.1);
-            // nella seconda battuta (Fa) la nota più grave è un Fa (tranne il walking)
-            if st.1 != "Walking" {
-                let low = n.iter().filter(|n| (4 * TPQ..8 * TPQ).contains(&n.at)).map(|n| n.key).min().unwrap();
-                assert!([5, 9, 0].contains(&(low % 12)), "{}: {low}", st.1);
-            }
+            // sul primo battito della seconda battuta la nota più grave è dell'accordo (Fa)
+            let low = n.iter().filter(|n| (4 * TPQ - S / 2..5 * TPQ).contains(&n.at)).map(|n| n.key).min();
+            assert!(low.is_some_and(|k| [5, 9, 0].contains(&(k % 12))) || st.1 == "Tenuto", "{}: {low:?}", st.1);
         }
+    }
+
+    #[test]
+    fn players_follow_the_drummer_and_the_hand() {
+        // L'ottavo in levare: con una macchina sta a metà del battito, col jazz di Bruno sull'ultima terzina.
+        let levare = |who| {
+            let mut s = Song::default();
+            s.add_track(Kind::Drummer, None);
+            s.tracks[0].regions.push(Region::new(0, 32 * TPQ, "b", Body::Drums(crate::diapason::Groove { who, ..Default::default() })));
+            let p = Player { kind: 0, style: 1, x: 70, y: 60 };
+            let v = session_notes(&s, &Region::new(0, 32 * TPQ, "s", Body::Session(p)), &p);
+            v.iter().filter(|n| (440..540).contains(&(n.at % TPQ))).count()
+        };
+        assert!(levare(4) > 8 && levare(6) == 0, "{} {}", levare(4), levare(6));
+        // Il Do aperto e il Fa col barré; il La minore dopo il Fa muove un dito solo.
+        let (c, f, am) = (Chord { at: 0, root: 0, q: 0 }, Chord { at: 0, root: 5, q: 0 }, Chord { at: 0, root: 9, q: 1 });
+        assert_eq!((c.corde(), f.corde()), ([0, 48, 52, 55, 60, 64], [41, 48, 53, 57, 60, 65]));
+        assert_eq!(am.rivolto(&f.rivolto(&[57, 60, 64])).iter().zip(f.rivolto(&[57, 60, 64])).filter(|(a, b)| **a != *b).count(), 1);
     }
 
     #[test]

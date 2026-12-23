@@ -1,7 +1,7 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli AMD
-//! compressi, con la loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore. Sul
+//! compressi, con la loro licenza accanto), copiato dal loader a 80 MB e tenuto fuori dall'allocatore. Sul
 //! Nexus 7, il cui kernel usa questo stesso file, il tar sta dopo il kernel (`armv7/scripts/mkboot.py`).
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
 //! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.

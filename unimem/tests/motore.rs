@@ -381,3 +381,96 @@ fn frame_prestati_e_ripresi() {
     v.audit();
     assert_eq!(v.e.capacity(), 96);
 }
+
+/// Le schede guardano la RAM senza passare dalle tabelle: una pagina ferma resta sul suo frame, e tutte
+/// le altre continuano ad andare e venire.
+#[test]
+fn pagine_ferme_per_una_scheda() {
+    for (ram, vram, ssd) in [(16, 8, 24), (16, 0, 40), (40, 5, 100), (32, 0, 0)] {
+        let mut v = Vm::new(ram, vram, ssd);
+        let cap = v.e.capacity();
+        let a = v.e.alloc(key("modello", "pesi"), cap).unwrap();
+        let mut model = vec![[0u8; PAGE]; cap];
+        let mut r = Rng(5 + cap as u64);
+        let mut held: Vec<(u32, u32, Vec<u32>)> = vec![];
+        for step in 0..8000 {
+            match r.next() % 8 {
+                0 => {
+                    let n = 1 + r.next() as u32 % (ram as u32 / 4);
+                    let at = a + r.next() as u32 % (cap as u32 - n);
+                    let was = v.e.pinned();
+                    match v.e.pin(&mut v.m, at, n) {
+                        Ok(()) => held.push((at, n, (at..at + n).map(|p| v.m.pt[p as usize].unwrap().0).collect())),
+                        Err(e) => assert!(e == Error::Busy && v.e.pinned() == was, "tutte o nessuna"),
+                    }
+                }
+                1 if !held.is_empty() => {
+                    let (at, n, _) = held.swap_remove(r.next() as usize % held.len());
+                    v.e.unpin(at, n, r.next() % 2 == 0);
+                }
+                // La scheda scrive per conto suo in una pagina ferma.
+                2 if !held.is_empty() => {
+                    let (at, _, frames) = &held[r.next() as usize % held.len()];
+                    let k = r.next() as usize % frames.len();
+                    let c = content(&mut r, step);
+                    v.m.ram[frames[k] as usize] = c;
+                    model[(*at - a) as usize + k] = c;
+                }
+                _ => {
+                    let i = r.next() as usize % cap;
+                    assert!(*v.touch(a + i as u32).unwrap() == model[i], "passo {step} pagina {i}");
+                    if r.next() % 3 == 0 {
+                        let c = content(&mut r, step);
+                        *v.touch(a + i as u32).unwrap() = c;
+                        model[i] = c;
+                    }
+                }
+            }
+            v.e.idle(&mut v.m, 4);
+            for (at, _, frames) in &held {
+                assert!(frames.iter().enumerate().all(|(k, f)| v.m.pt[*at as usize + k].unwrap().0 == *f), "si è mossa");
+            }
+            if step % 64 == 0 {
+                v.audit();
+            }
+        }
+        assert_eq!(v.e.pin(&mut v.m, a, ram as u32 / 4 + 1), Err(Error::NoSpace));
+        if let Some((at, n, _)) = held.pop() {
+            assert_eq!(v.e.free(&mut v.m, a), Err(Error::Busy));
+            v.e.unpin(at, n, false);
+        }
+        held.iter().for_each(|h| v.e.unpin(h.0, h.1, false));
+        assert_eq!(v.e.pinned(), 0);
+        v.e.free(&mut v.m, a).unwrap();
+        v.audit();
+    }
+}
+
+#[test]
+fn si_impara_cosa_usano_le_schede() {
+    let mut v = Vm::new(64, 0, 0);
+    let k = key("modello", "pesi");
+    let a = v.e.alloc(k, 32).unwrap();
+    assert_eq!(v.e.gpu_learned(a), None);
+    v.e.gpu_used(a, 32);
+    (0..3).for_each(|_| v.e.gpu_used(a + 28, 4)); // l'ultimo ottavo quattro volte
+    v.e.free(&mut v.m, a).unwrap();
+    assert!(v.e.take_learned());
+    let mut b = [0; EXPORT_MAX];
+    let n = v.e.export(&mut b);
+    let mut w = Vm::new(64, 0, 0);
+    assert_eq!(w.e.import(&b[..n]), Some(1));
+    let a = w.e.alloc(k, 32).unwrap();
+    let (cold, hot) = (w.e.gpu_learned(a).unwrap(), w.e.gpu_learned(a + 31).unwrap());
+    assert!(cold < 64 && hot > 3 * cold, "{cold} {hot}");
+    // Un profilo di prima, senza schede, si legge ancora.
+    let mut old = b"HUP1\x01\0\0\0".to_vec();
+    old.extend(k.to_le_bytes());
+    old.extend([1, 0, 0, 0, 64, 64, 64, 64, 64, 64, 64, 200, 9, 0, 0, 0]);
+    let sum = old.iter().fold(0x811C_9DC5u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193));
+    old.extend(sum.to_le_bytes());
+    let mut z = Vm::new(64, 0, 0);
+    assert_eq!(z.e.import(&old), Some(1));
+    let p = z.e.profile(k).unwrap();
+    assert!(p.parts[7] == 200 && p.seq == 9 && p.gpu == [0; PARTS]);
+}

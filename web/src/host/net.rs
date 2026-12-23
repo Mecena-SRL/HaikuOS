@@ -5,7 +5,7 @@ use super::event::{BUBBLES, CANCEL};
 use super::*;
 use crate::adblock::Kind as Sort;
 use crate::charset::decode;
-use crate::css::cascade::{Origin, Stylesheet};
+use crate::css::cascade::imports;
 use crate::font::{sfnt, Font};
 use crate::image::Pic;
 use crate::layout::{Item, Paint};
@@ -147,9 +147,12 @@ const MAX_FILM: usize = 24 << 20;
 const EAGER: usize = 40;
 
 /// Rende assoluti gli `url()` di un foglio esterno: nel documento varrebbero rispetto alla pagina.
-pub fn rebase_urls(css: &str, base: &Url) -> String {
+fn rebase_urls(css: String, base: &Url) -> String {
+    if !css.contains("url(") {
+        return css;
+    }
     let mut out = String::with_capacity(css.len());
-    let mut rest = css;
+    let mut rest = &*css;
     while let Some(i) = rest.find("url(") {
         out.push_str(&rest[..i + 4]);
         rest = &rest[i + 4..];
@@ -242,7 +245,7 @@ impl Host {
         if !css.contains("@import") || self.show.linked.get(&n).is_some_and(|v| v.len() > 40) {
             return;
         }
-        for (u, media) in Stylesheet::parse(css, Origin::Author).imports {
+        for (u, media) in imports(css) {
             let Ok(u) = base.join(&u) else { continue };
             let url = u.as_string();
             let id = self.ask(&url, Sort::Stylesheet, false, What::Sheet(n, self.load.next + 1));
@@ -333,11 +336,12 @@ impl Interp {
                 None => self.module_text(&u, Err(&alloc::format!("Failed to fetch dynamically imported module: {u}"))),
             },
             What::Sheet(n, id) => {
-                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 18, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url)));
+                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 3, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url)));
+                drop(r);
                 let css = css.map(|(t, u)| match u {
                     Ok(u) => {
                         self.host.imports(n, &t, &u, Some(id));
-                        rebase_urls(&t, &u)
+                        rebase_urls(t, &u)
                     }
                     Err(_) => t,
                 });

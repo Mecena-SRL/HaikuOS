@@ -98,9 +98,12 @@ pub const SHUFPS: Enc = Enc(0, 1, 0xc6);
 pub const SUBPD: Enc = Enc(1, 1, 0x5c);
 pub const ADDPD: Enc = Enc(1, 1, 0x58);
 pub const DIVPD: Enc = Enc(1, 1, 0x5e);
+pub const VINSERTI128: Enc = Enc(1, 3, 0x38);
+const PINSRD: Enc = Enc(1, 3, 0x22);
+const PINSRW: Enc = Enc(1, 1, 0xc4);
 const BLENDVPS: Enc = Enc(1, 2, 0x14);
 const VBLENDVPS: Enc = Enc(1, 3, 0x4a);
-const MOVMSKPS: Enc = Enc(0, 1, 0x50);
+pub const MOVMSKPS: Enc = Enc(0, 1, 0x50);
 pub const VPMASKMOVD_ST: Enc = Enc(1, 2, 0x8e);
 
 /// Condizioni dei salti.
@@ -329,6 +332,22 @@ impl Asm {
             Rm::X(d)
         };
         self.un_i(PSHUFD, d, b, 0);
+    }
+
+    /// La parola in memoria `b` va al posto `i` dei primi quattro di `d`; la prima azzera il resto. Senza SSE4.1 passa da `eax`.
+    pub fn insert(&mut self, d: X, b: Rm, i: u8) {
+        if i == 0 {
+            return self.word(MOVD, d, b);
+        }
+        if self.level != Level::Sse2 {
+            self.enc(PINSRD, false, d, d, b);
+            return self.bytes(&[i]);
+        }
+        self.load32(RAX, b);
+        for k in 0..2 {
+            self.enc(PINSRW, false, d, 0, Rm::X(RAX));
+            self.bytes(&[2 * i + k, 0xc1, 0xe8, 16]); // shr eax, 16
+        }
     }
 
     /// Salta se nessun filo di `mask` è acceso (`none`) o se almeno uno lo è.

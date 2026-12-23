@@ -1,6 +1,7 @@
 //! Il caricatore: mette in memoria un `.exe` e le librerie che vuole, e collega le funzioni. Una libreria può
 //! essere del programma (accanto all'`.exe`) o una delle nostre (`apps/hcrt`, `apps/huser`); quelle di sistema non sono
 //! file: ogni loro funzione è un passaggio verso `win_fn`.
+use super::image::{Image, Src};
 use super::*;
 
 /// La libreria C di Windows, scritta da noi: gira nel programma, non nel sistema.
@@ -37,28 +38,18 @@ pub(crate) struct Module {
     imports: u64,
 }
 
-/// Da dove si leggono i byte.
-#[derive(Clone, Copy)]
-enum Src {
-    File(u64),
-    Own(&'static [u8]),
-}
-
-impl Src {
-    fn read(self, w: &World, at: u64, n: u64) -> Result<Vec<u8>, i64> {
-        match self {
-            Src::File(f) if at.checked_add(n).is_some_and(|e| w.files.stat(f).is_some_and(|s| e <= s.size)) => {
-                let mut v = vec![0; n as usize];
-                (w.files.read(f, at, &mut v) == v.len()).then_some(v).ok_or(ENOEXEC)
+/// Legge dalla memoria con `f`, anche dove la pagina è ancora solo nel file.
+fn see<T>(w: &World, mem: &mut Mem, f: impl Fn(&mut Mem) -> Result<T, i64>) -> Result<T, i64> {
+    loop {
+        match f(mem) {
+            Err(mem::LATER) => {
+                let a = mem.want;
+                Image::bring(w, mem, a);
+                if mem.file(a).is_some() {
+                    return Err(ENOMEM);
+                }
             }
-            Src::File(_) => Err(ENOEXEC),
-            Src::Own(b) => b.get(at as usize..(at + n) as usize).map(<[u8]>::to_vec).ok_or(ENOEXEC),
-        }
-    }
-    fn size(self, w: &World) -> u64 {
-        match self {
-            Src::File(f) => w.files.stat(f).map_or(0, |s| s.size),
-            Src::Own(b) => b.len() as u64,
+            r => return r,
         }
     }
 }
@@ -70,7 +61,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    matches!(dll.split('.').next(), Some("user32" | "dwmapi" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc"))
+    matches!(dll.split('.').next(), Some("user32" | "dwmapi" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc" | "dwrite"))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
@@ -80,11 +71,11 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 60] = [
+    const S: [&str; 59] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
-        "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "dwrite", "bthprops", "cfgmgr32", "credui",
+        "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
         "cryptui", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
         "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wevtapi", "winhttp", "winusb",
     ];
@@ -148,6 +139,8 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("comctl32", 8) => "CreateMappedBitmap",
         ("comctl32", 16) => "CreateUpDownControl",
         ("comctl32", 17) => "InitCommonControls",
+        // Questo è di `uxtheme`, che da noi sta nella stessa libreria.
+        ("comctl32" | "uxtheme", 47) => "DrawThemeBackgroundEx",
         ("comctl32", 410) => "SetWindowSubclass",
         ("comctl32", 411) => "GetWindowSubclass",
         ("comctl32", 412) => "RemoveWindowSubclass",
@@ -171,6 +164,22 @@ fn dll_name(s: &str) -> String {
     if n.contains('.') { n } else { n + ".dll" }
 }
 
+/// La versione di Windows come sta nelle sue librerie (`VS_VERSIONINFO`), in inglese.
+fn version() -> Vec<u8> {
+    let part = |name: &str, value: Vec<u8>, inside: Vec<u8>| {
+        let mut o = [vec![0; 6], wide(name)].concat();
+        o.resize(o.len().next_multiple_of(4), 0);
+        o.extend(&value);
+        o.extend(inside);
+        let head = pack(&[(o.len() as u64, 2), (value.len() as u64, 2)]);
+        o[..4].copy_from_slice(&head);
+        o
+    };
+    let (hi, lo) = (10 << 16, BUILD << 16);
+    let lang = part("VarFileInfo", vec![], part("Translation", pack(&[(0x409, 2), (1200, 2)]), vec![]));
+    part("VS_VERSION_INFO", pack(&[(0xFEEF_04BD, 4), (1 << 16, 4), (hi, 4), (lo, 4), (hi, 4), (lo, 4), (0x3F, 4), (0, 4), (0x4_0004, 4), (2, 4), (0, 8), (0, 4)]), lang)
+}
+
 impl Win {
     pub(crate) fn module(&self, name: &str) -> Option<&Module> {
         let n = dll_name(name);
@@ -179,20 +188,29 @@ impl Win {
     }
 
     /// Maniglia di una libreria già caricata, o di una di sistema.
-    pub(crate) fn handle(&mut self, mem: &mut Mem, name: &str) -> Option<u64> {
+    pub(crate) fn handle(&mut self, w: &World, mem: &mut Mem, name: &str) -> Option<u64> {
         let n = dll_name(name);
-        self.module(name).map(|m| m.base).or_else(|| if is_system(&n) { self.system(mem, n).ok() } else { None })
+        self.module(name).map(|m| m.base).or_else(|| if is_system(&n) { self.system(w, mem, n).ok() } else { None })
     }
 
     /// Una libreria di sistema non è un file: ha una pagina sua, con la testata del programma e niente dentro. Così ognuna ha la
     /// sua maniglia, e una funzione chiesta per numero si sa di chi è.
-    fn system(&mut self, mem: &mut Mem, n: String) -> Result<u64, i64> {
+    fn system(&mut self, w: &World, mem: &mut Mem, n: String) -> Result<u64, i64> {
         if let Some(d) = self.system.iter().find(|d| d.0 == n) {
             return Ok(d.1);
         }
-        let mut h = mem.get(self.base, 0x400)?;
+        let mut h = see(w, mem, |m| m.get(self.base, 0x400))?;
         let dirs = le(&h, 60, 4) as usize + 24 + 112;
         h.get_mut(dirs..dirs + 128).ok_or(ENOEXEC)?.fill(0);
+        // C'è una risorsa sola, la versione: qualcuno guarda lì che Windows è.
+        let (v, mut r) = (version(), Vec::new());
+        for (id, to) in [(16, 1 << 31 | 24), (1, 1 << 31 | 48), (1033, 72)] {
+            r.extend(pack(&[(0, 8), (0, 4), (1 << 16, 4), (id, 4), (to, 4)]));
+        }
+        r.extend(pack(&[(0x400 + 88, 4), (v.len() as u64, 4), (0, 8)]));
+        r.extend(v);
+        h[dirs + 16..dirs + 24].copy_from_slice(&pack(&[(0x400, 4), (r.len() as u64, 4)]));
+        h.extend(r);
         let at = mem.free(PAGE, mem.top)?;
         mem.map(at, PAGE, R | W)?;
         mem.write(at, &h)?;
@@ -206,7 +224,7 @@ impl Win {
     pub(crate) fn load(&mut self, w: &World, mem: &mut Mem, cwd: u64, name: &str, data: bool, order: &mut Vec<usize>) -> Result<u64, u64> {
         let n = dll_name(name);
         if is_system(&n) {
-            return self.system(mem, n).map_err(code);
+            return self.system(w, mem, n).map_err(code);
         }
         // Un percorso intero dice dov'è il file, e lì accanto stanno anche le sue librerie.
         let file = if name.contains(['\\', '/', ':']) && ours(&n).is_none() {
@@ -273,7 +291,8 @@ impl Win {
 
     /// Mette in memoria i byte: tutto scrivibile finché `seal` non dà a ogni sezione i suoi permessi.
     fn place(&mut self, w: &World, mem: &mut Mem, src: Src, name: String, exe: bool, data: bool) -> Result<(usize, u64), i64> {
-        let h = src.read(w, 0, src.size(w).min(PAGE))?;
+        let mut h = vec![0; src.size(w).min(PAGE) as usize];
+        src.read(w, 0, &mut h);
         let get = |o: usize, n: usize| h.get(o..o + n).map(|b| le(b, 0, n)).ok_or(ENOEXEC);
         let pe = get(0x3C, 4)? as usize;
         let opt = pe + 24;
@@ -292,11 +311,7 @@ impl Win {
             return Err(ENOEXEC);
         }
         let len = mem::up(len).ok_or(ENOEXEC)?;
-        let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= 1 << 39) && mem.is_free(want, len);
-        let base = if fits { want } else if relocs.0 != 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
-        mem.map(base, len, R | W)?;
-        let mut segs = vec![(0, heads.min(PAGE), R)];
-        mem.write(base, &h[..h.len().min(heads as usize)])?;
+        let (mut parts, mut segs) = (vec![(0, (h.len() as u64).min(heads), 0)], vec![(0, heads.min(PAGE), R)]);
         let sections = opt + get(pe + 20, 2)? as usize;
         for i in 0..get(pe + 6, 2)?.min(SECTIONS) as usize {
             let s = sections + i * 40;
@@ -305,42 +320,35 @@ impl Win {
             if vlen == 0 {
                 continue;
             }
-            if va % PAGE != 0 || va + vlen > len {
+            let n = raw.min(vlen);
+            if va % PAGE != 0 || va + vlen > len || n > 0 && off + n > src.size(w) {
                 return Err(ENOEXEC);
             }
-            // A pezzi: la copia passa dalla memoria del sistema.
-            let n = raw.min(vlen);
-            for o in (0..n).step_by(CHUNK as usize) {
-                mem.write(base + va + o, &src.read(w, off + o, (n - o).min(CHUNK))?)?;
-            }
+            parts.push((va, n, off));
             segs.push((va, vlen, ((c >> 29 & 1) * X as u64 | R as u64 | (c >> 31) * W as u64) as u8));
         }
-        // Spostata da dov'era pensata: si correggono gli indirizzi scritti dentro.
-        let (mut at, end) = (relocs.0, relocs.0 + relocs.1);
-        while base != want && at + 8 <= end {
-            let (page, size) = (mem.u32(base + at)? as u64, mem.u32(base + at + 4)? as u64);
-            if size < 8 || at + size > end {
-                return Err(ENOEXEC);
+        let image = match Image::found(&self.images, src, mem) {
+            Some(i) => i,
+            None => {
+                let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= 1 << 39) && mem.is_free(want, len);
+                let base = if fits { want } else if relocs.0 != 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
+                let i = Rc::new(Image::new(w, src, (base, len, want), parts, relocs)?);
+                self.images.borrow_mut().push(Rc::downgrade(&i));
+                i
             }
-            for e in mem.get(base + at + 8, size - 8)?.chunks_exact(2) {
-                let e = u16::from_le_bytes([e[0], e[1]]) as u64;
-                match e >> 12 {
-                    0 => {}
-                    10 => {
-                        let a = base + page + (e & 0xFFF);
-                        let v = mem.u64(a)?.wrapping_sub(want).wrapping_add(base);
-                        mem.write(a, &v.to_le_bytes())?;
-                    }
-                    _ => return Err(ENOEXEC),
-                }
-            }
-            at += size;
-        }
+        };
+        let base = image.base;
+        mem.map(base, len, R | W)?;
+        mem.show(image, src.id());
         // Dati per thread (`__declspec(thread)`, `thread_local!`): ogni modulo ha un posto.
         if tls != 0 && !data {
+            Image::touch(w, mem, base + tls, 40);
             let t = mem.get(base + tls, 40)?;
             let (start, end, index, zeros) = (le(&t, 0, 8), le(&t, 8, 8), le(&t, 16, 8), le(&t, 32, 4));
             let n = end.checked_sub(start).filter(|&n| n < 1 << 24).ok_or(ENOEXEC)?;
+            // Chi fa nascere un thread li trova già qui.
+            Image::touch(w, mem, index, 4);
+            Image::touch(w, mem, start, n);
             mem.write(index, &(self.tls.len() as u32).to_le_bytes())?;
             self.tls.push((start, n, zeros.min(1 << 24)));
         }
@@ -353,11 +361,13 @@ impl Win {
     }
 
     /// Indirizzo della funzione `name` (o del numero `ord`) che il modulo `m` offre.
-    pub(crate) fn export(&mut self, mem: &mut Mem, m: usize, name: &str, ord: u64, depth: u8) -> Result<Option<u64>, i64> {
+    pub(crate) fn export(&mut self, w: &World, mem: &mut Mem, m: usize, name: &str, ord: u64, depth: u8) -> Result<Option<u64>, i64> {
         let (base, (dir, size)) = (self.modules[m].base, self.modules[m].exports);
         if dir == 0 || depth > 4 {
             return Ok(None);
         }
+        // Di solito nomi e indirizzi stanno tutti qui; per gli altri ci pensa `see`.
+        Image::touch(w, mem, base + dir, size.min(1 << 20));
         let d = mem.get(base + dir, 40)?;
         let f = |o| le(&d, o, 4);
         let i = if name.is_empty() {
@@ -370,12 +380,12 @@ impl Win {
                     return Ok(None);
                 }
                 let mid = (lo + hi) / 2;
-                let at = mem.u32(base + f(32) + 4 * mid)? as u64;
-                match mem.cstr(base + at, 512)?.as_slice().cmp(name.as_bytes()) {
+                let at = see(w, mem, |m| m.u32(base + f(32) + 4 * mid))? as u64;
+                match see(w, mem, |m| m.cstr(base + at, 512))?.as_slice().cmp(name.as_bytes()) {
                     core::cmp::Ordering::Less => lo = mid + 1,
                     core::cmp::Ordering::Greater => hi = mid,
                     core::cmp::Ordering::Equal => {
-                        let b = mem.get(base + f(36) + 2 * mid, 2)?;
+                        let b = see(w, mem, |m| m.get(base + f(36) + 2 * mid, 2))?;
                         break u16::from_le_bytes([b[0], b[1]]) as u64;
                     }
                 }
@@ -384,16 +394,16 @@ impl Win {
         if i >= f(20) {
             return Ok(None);
         }
-        let rva = mem.u32(base + f(28) + 4 * i)? as u64;
+        let rva = see(w, mem, |m| m.u32(base + f(28) + 4 * i))? as u64;
         if !(dir..dir + size).contains(&rva) {
             return Ok((rva != 0).then_some(base + rva));
         }
         // Rimando a un'altra libreria: `KERNEL32.Sleep`.
-        let to = String::from_utf8_lossy(&mem.cstr(base + rva, 512)?).into_owned();
+        let to = String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + rva, 512))?).into_owned();
         let (dll, name) = to.rsplit_once('.').ok_or(ENOEXEC)?;
         let n = dll_name(&(dll.to_lowercase() + ".dll"));
         match self.modules.iter().position(|x| x.name == n) {
-            Some(m) => self.export(mem, m, name, 0, depth + 1),
+            Some(m) => self.export(w, mem, m, name, 0, depth + 1),
             None => self.stub(mem, name).map(Some),
         }
     }
@@ -437,12 +447,12 @@ impl Win {
         }
         let (base, mut d) = (self.modules[i].base, self.modules[i].imports);
         while d != 0 {
-            let e = mem.get(base + d, 20)?;
+            let e = see(w, mem, |m| m.get(base + d, 20))?;
             let (names, first) = (le(&e, 0, 4), le(&e, 16, 4));
             if first == 0 {
                 break;
             }
-            let dll = String::from_utf8_lossy(&mem.cstr(base + le(&e, 12, 4), 256)?).into_owned();
+            let dll = String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + le(&e, 12, 4), 256))?).into_owned();
             let from = self.need(w, mem, &dll, order, depth + 1)?;
             // A programma avviato, una libreria che manca è una risposta: chi la chiede sa farne a meno.
             if from.is_none() && self.peb != 0 && !is_system(&dll_name(&dll)) {
@@ -455,26 +465,26 @@ impl Win {
                     return Err(ENOEXEC);
                 }
                 self.links += 1;
-                let t = mem.u64(base + if names != 0 { names } else { first } + k * 8)?;
+                let t = see(w, mem, |m| m.u64(base + if names != 0 { names } else { first } + k * 8))?;
                 if t == 0 {
                     break;
                 }
                 // Il numero di una libreria nostra non è quello di Windows: si passa dal nome.
                 let known = if t >> 63 != 0 { by_number(&dll.to_lowercase(), t & 0xFFFF) } else { None };
-                let (name, ord) = if let Some(n) = known { (n.into(), 0) } else if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
+                let (name, ord) = if let Some(n) = known { (n.into(), 0) } else if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&see(w, mem, |m| m.cstr(base + (t & 0x7FFF_FFFF) + 2, 512))?).into_owned(), 0) };
                 // Di sistema, ma non la fa il kernel: forse la fa la nostra libreria C, come `k_Nome`.
                 let ours = from.is_none() && !name.is_empty() && NAMES.binary_search(&&*name).is_err();
                 let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
                     // Quello che ha bisogno di finestre è nell'altra (`apps/huser/src/shell.rs`).
-                    Some(m) if ours => match self.export(mem, m, &format!("k_{name}"), 0, 0)? {
+                    Some(m) if ours => match self.export(w, mem, m, &format!("k_{name}"), 0, 0)? {
                         None if ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
                             let g = self.need(w, mem, "user32.dll", order, depth + 1)?.ok_or(ENOEXEC)?;
-                            self.export(mem, g, &name, 0, 0)?
+                            self.export(w, mem, g, &name, 0, 0)?
                         }
                         r => r,
                     },
                     Some(_) if name.is_empty() && own => None,
-                    Some(m) => self.export(mem, m, &name, ord, 0)?,
+                    Some(m) => self.export(w, mem, m, &name, ord, 0)?,
                     None => None,
                 };
                 let to = match hit {
@@ -482,6 +492,7 @@ impl Win {
                     None if name.is_empty() => self.stub(mem, &format!("{dll} n. {ord}"))?,
                     None => self.stub(mem, &name)?,
                 };
+                Image::touch(w, mem, base + first + k * 8, 8);
                 mem.write(base + first + k * 8, &to.to_le_bytes())?;
             }
             d += 20;
@@ -501,7 +512,9 @@ impl Session {
     pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cmd: Option<&str>) -> Result<Loaded, i64> {
         let mut mem = Mem::default();
         (mem.stack, mem.top, mem.max) = (mem::TOP - PAGE, mem::TOP - (1 << 30), self.max_pages);
-        let mut win = Win { exe: to_win(&Self::full(w, exe)), ..Win::default() };
+        // Su Windows ogni zona comincia a un multiplo di 64 KB, e c'è chi ci conta (V8).
+        mem.grain = 1 << 16;
+        let mut win = Win { exe: to_win(&Self::full(w, exe)), images: self.images.clone(), ..Win::default() };
         win.stubs = mem.free(STUBS, mem.top)?;
         mem.map(win.stubs, STUBS, R | W)?;
         win.stub(&mut mem, "ExitThread")?;
@@ -557,7 +570,7 @@ impl Session {
             let mut b = pack(&[(entry, 8), (order.len() as u64, 8)]);
             b.extend(win.starts(&order));
             mem.write(list, &b)?;
-            entry = win.export(&mut mem, crt, "haiku_start", 0, 0)?.ok_or(ENOEXEC)?;
+            entry = win.export(w, &mut mem, crt, "haiku_start", 0, 0)?.ok_or(ENOEXEC)?;
         }
         mem.protect(win.stubs, STUBS, R | X)?;
         let pid = self.next;

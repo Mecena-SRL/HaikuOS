@@ -9,7 +9,7 @@ use std::time::Duration;
 const TENTATIVI: u32 = 4;
 const PAZIENZA: Duration = Duration::from_secs(20);
 /// Un file più grande di così non si scarica.
-const MAX: u64 = 1 << 30;
+const MAX: u64 = 4 << 30;
 
 trait Filo: Read + Write {}
 impl<T: Read + Write> Filo for T {}

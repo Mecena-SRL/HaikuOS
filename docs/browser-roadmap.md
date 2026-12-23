@@ -30,16 +30,21 @@ al massimo 12 ms, le animazioni, la pagina. `Browser::input(gesto, tasti)` porta
 pagine si aspettano. In `host/` i file `.js` sono la parte dell'interfaccia scritta in JavaScript e nascosta alle pagine;
 il resto è in Rust. Una pagina dietro lavora una volta al secondo; dopo 10 minuti si addormenta.
 
+**Si prepara solo quello che serve.** Di uno script si legge e si controlla tutto il testo, ma una funzione diventa
+bytecode alla prima chiamata, rileggendo il suo pezzo (`compile::later`). Di un foglio di stile si tiene il testo: ogni
+regola è un intervallo, e selettori e dichiarazioni si preparano quando un elemento li tocca (`css/sheet.rs`). Misure su
+YouTube: script da 10 MB, da 199 a 61 MB di picco; pagina ferma con 4 MB di stili, da 98 a 35 MB. Nei 160 MB del kernel
+la prima pagina ora si apre viva.
+
 **Limiti di sicurezza.** Il motore JavaScript non ha `unsafe`. Passi, profondità e memoria hanno un tetto: chi ospita dà
-al motore il contatore dei byte liberi (`Interp::free`), e uno script o un foglio che non ci sta fallisce da solo, con
-l'errore nella console (uno script costa circa 24 volte il suo testo, un foglio 18). La pila è misurata (`set_stack`).
-Nel kernel la memoria la distribuisce `memcore/src/arena.rs`, a tempo costante: con la lista di prima la pagina di
-prova di YouTube non finiva in 100 secondi, ora ne chiede 0,7.
+al motore il contatore dei byte liberi (`Interp::free`), chi cresce con la pagina chiede prima se c'è posto (`mem.rs`:
+16 MB restano sempre), e uno script o un foglio che non ci sta fallisce da solo, con l'errore nella console. La pila è
+misurata (`set_stack`). Nel kernel la memoria la distribuisce `memcore/src/arena.rs`, a tempo costante.
 
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
-- **Linguaggio**: `web/examples/test262.rs` sulla suite ufficiale. 43.139 prove passate, 2 no; saltate quelle di ciò
+- **Linguaggio**: `web/examples/test262.rs` sulla suite ufficiale. 43.138 prove passate, 3 no; saltate quelle di ciò
   che non c'è (Temporal, memoria condivisa, `eval` in altri mondi…). Di `intl402` ne passano 703 su 1.091.
 - **Librerie vere**: 35 pacchetti npm (React, Vue, jQuery, D3, Lodash, Day.js…) danno gli stessi risultati di Node.
 - **Pagine a confronto con Chromium**: stessa pagina, stessi gesti, console riga per riga (`web/examples/viva.rs`,
@@ -49,12 +54,12 @@ prova di YouTube non finiva in 100 secondi, ora ne chiede 0,7.
 - **Nel kernel**: `x86/scripts/test-web.sh SITO`.
 
 Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su 666, pkg.go.dev 4 su 378,
-nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca e menu.
+nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 ## Cosa manca, in ordine
 
-1. **Memoria delle pagine enormi.** YouTube porta 10 MB di script: con i 160 MB del kernel oggi si vede solo lo
-   scheletro. Compilare una funzione solo quando serve, e fogli di stile più compatti.
+1. **Pagine fatte per esaurire la memoria.** Script e fogli hanno il loro tetto; mancano documento, stili calcolati e
+   impaginazione (centinaia di migliaia di elementi, migliaia uno dentro l'altro).
 2. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
 3. **Interfacce che le app usano**: IndexedDB, AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
    (oggi i figli stanno in chiaro), `contenteditable`, scegliere e copiare il testo della pagina col mouse.
