@@ -128,6 +128,22 @@ differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno 
 
 **Mancano:** immagini, vertici e pixel (il passo che segue); numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
 
+### La libreria
+
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Per ora sa calcolare, non disegnare.
+
+- `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
+  altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
+- `istanza.rs`: che cosa la scheda dice di sapere (solo ciò che è vero) e il dispositivo. `memoria.rs`: tutta la memoria di un'app è un tratto solo,
+  riservato e non occupato finché non lo si tocca; la prima pagina resta vuota, e lì porta un descrittore mai scritto.
+- `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
+- `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
+  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+- `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
+
+Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa) e `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
+caso, passando dalla libreria).
+
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
@@ -138,7 +154,7 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** per i programmi di calcolo (`hvk/`); vertici, pixel e immagini poi.
-3. Vulkan 1.0 per le app Linux: prima il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
+3. Vulkan 1.0 per le app Linux. I calcoli: **fatti** (`hvk/icd/`). Poi il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 
