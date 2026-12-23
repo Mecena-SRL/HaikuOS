@@ -997,6 +997,7 @@ impl App for Diapason {
                 MenuItem::new(if self.presa.su { "Smetti di registrare" } else { "Registra" }, "R", REGISTRA).enabled(self.presa.su || self.si_registra()),
                 MenuItem::new("Una battuta prima di registrare", "", CONTA).on(c.count_in),
                 MenuItem::new("Tieni quello che hai suonato", "", TIENI).enabled(self.da_tenere()), MenuItem::sep(),
+                MenuItem::new("Nuova traccia di voce", "", NUOVA + 8), MenuItem::new("Nuova chitarra dal vivo", "", NUOVA + 9),
                 MenuItem::new("Suona dal vivo", "Ctrl+K", VIVO).enabled(!c.tracks.is_empty()).on(self.dita.su),
                 MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()),
             ]),

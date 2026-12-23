@@ -102,13 +102,15 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 
 `desk/src/apps/diapason/{registra,nastri}.rs`; il suono registrato è un `Nastro` (`suite/src/diapason/nastro.rs`).
 
-- **Una traccia nuova «Voce» o «Chitarra dal vivo»**, poi il tasto rosso: stessi gesti delle note, stesse prove. La forma d'onda nasce mentre si canta. Senza cuffie ci si registra lo stesso, solo non ci si sente.
+- **Una traccia nuova «Voce» o «Chitarra dal vivo»** (il «+» sotto le tracce, il menu Brano o la Cerca), poi il tasto rosso: stessi gesti delle note, stesse prove. La forma d'onda nasce mentre si canta. Senza cuffie ci si registra lo stesso, solo non ci si sente.
 - **Ciò che si registra non è ciò che si ascolta.** L'ascolto salta per restare vicino e tace se fischia; la registrazione legge la scheda per conto suo (`Cosa::Ascolta`, `Voce::raccogli`) e non perde fotogrammi: se ne manca qualcuno ci mette silenzio, così il resto non si sposta. Il posto nel brano viene dall'orologio della scheda, medio su tutte le letture, meno il ritardo dichiarato (nella prova con un microfono finto, entro un millesimo).
 - **Un canale o due lo decide il suono** (`Canali`): uguali, o uno 30 dB sotto l'altro, vuol dire un microfono solo, e resta al centro.
 - **Un file per registrazione**, WAV a 24 bit e 48 kHz, in `Musica/Diapason` di chi registra (`nastri::Casa`; nel kernel `kfs::NASTRI`). Si scrive mentre si canta: se il computer si spegne il file c'è. I giri del ciclo sono prove dello stesso file, da punti diversi; un giro in silenzio, o fermato prima di una battuta, non è una prova. Se cambia il tempo del brano le registrazioni lo seguono.
 - **In memoria stanno intere solo le registrazioni che si sentono**, a 16 bit alzati fin dove si può (chi canta piano non perde niente); delle altre prove solo l'onda. All'apertura si leggono a tratti; un pezzo senza file, o senza memoria, lo dice e tace.
 - **I tagli cadono sul fotogramma**: fra una prova e l'altra un passaggio di 10 ms, due parti dello stesso canto restano attaccate, ai bordi liberi 2 ms perché non scrocchi (`Song::sounds`).
 - **Anche una voce si può tenere senza averla registrata**: degli ultimi sei minuti, se la traccia era accesa.
+
+Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato all'uscita: si registra, si spegne, alla riaccensione la forma d'onda c'è e suona (`x86/scripts/test-registra.sh`).
 
 Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
 
