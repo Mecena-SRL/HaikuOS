@@ -1,6 +1,6 @@
 //! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
 //! dice anche dove si preme (`Zona`).
-use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, REGISTRATI, SUONA};
+use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, REGISTRATI, SUONA, VIVO};
 use crate::app::Ctx;
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
 use crate::geom::{fade, rgb, Color, Rect};
@@ -168,6 +168,10 @@ impl Diapason {
         let b = Banco::di(cx.th);
         self.zone.clear();
         p.fill(r, b.giunto);
+        // In fondo i tasti, quando si suona dal vivo.
+        let tasti = if self.a_tasti() && r.h >= 300 { super::vivo::ALTA } else { 0 };
+        let sotto = Rect::new(r.x, r.b() - tasti, r.w, tasti);
+        let r = Rect::new(r.x, r.y, r.w, r.h - tasti - (tasti > 0) as i32);
         // Il pannello delle note, quanto lo vuole chi lo tira: di suo meno di metà.
         let voluto = p.posti[2];
         let note = if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
@@ -226,6 +230,9 @@ impl Diapason {
             let q = Rect::new(br.x, intero.b() - note, br.w, note);
             self.note(cx, p, &b, q);
             crate::ui::bordo(p, 2, q, cx.th);
+        }
+        if tasti > 0 {
+            self.tastiera(p, &b, sotto);
         }
     }
 
@@ -381,10 +388,16 @@ impl Diapason {
             zone.push((q, z));
             x -= 23;
         }
+        // Dal vivo: un punto accanto ai tasti, che un microfono aperto si veda sempre.
+        if su && self.dita.su {
+            p.rrect(Rect::new(x - 9, y + 7, 7, 7), 3, b.accento);
+            x -= 14;
+        }
         let nome = Rect::new(r.x + 37, y, x - r.x - 41, 20);
         b.vero(p, nome, 2, &tr.name, b.ink, su);
         let v = db(tr.vol);
-        let liv = self.motore.livelli.0.get(t).map_or(-120.0, |l| l[0].max(l[1]));
+        let liv = self.livello(t);
+        let liv = liv[0].max(liv[1]);
         let largo = su && r.w >= 200;
         let corsa = Rect::new(r.x + 12, y + 22, r.w - 26 - if largo { 72 } else { 0 }, 18);
         b.corsa(p, corsa, v, liv, su);
@@ -484,7 +497,7 @@ impl Diapason {
         if tr.patch().recorded().is_some() && tr.sampler.is_none() {
             let q = Rect::new(x + 60, y, w - 60, 24);
             match self.suoni.stato() {
-                Stato::Senza => {}
+                Stato::Senza => y -= 24,
                 Stato::Manca => {
                     b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 27 MB" }, b.accento);
                     zone.push((q, Zona::Voce(REGISTRATI)));
@@ -498,6 +511,18 @@ impl Diapason {
             }
             y += 24;
         }
+        let q = Rect::new(x, y, w, 26);
+        b.testo(p, q, 1, if super::suona::canta(s, t) { "Ascoltati dal vivo" } else { "Suona dal vivo" }, b.ink2, false);
+        let punto = Rect::new(q.r() - 8, y + 9, 8, 8);
+        if self.dita.su { p.rrect(punto, 4, b.accento) } else { p.stroke(punto, 4, 1, b.ink3) }
+        p.nome(q, "Dal vivo · Ctrl+K");
+        zone.push((q, Zona::Voce(VIVO)));
+        y += 26;
+        for (nome, val, avviso) in self.voci_vivo() {
+            b.testo(p, Rect::new(x, y, w, 26), 1, nome, b.ink2, false);
+            b.destra(p, Rect::new(x + 60, y, w - 60, 26), 1, &val, if avviso { b.ambra } else { b.ink });
+            y += 26;
+        }
         voce(p, y, "Va a", "Uscita");
         y += 26;
         // Il volume in grande, in fondo.
@@ -505,7 +530,7 @@ impl Diapason {
         if alto > 110 {
             let f = Rect::new(x, r.b() - 18 - alto, 72, alto);
             p.fill(Rect::new(r.x, f.y - 18, r.w, 1), b.giunto);
-            let liv = self.motore.livelli.0.get(t).copied().unwrap_or([-120.0; 2]);
+            let liv = self.livello(t);
             zone.push((b.fader(p, f, db(tr.vol), liv), Zona::Cursore));
             let cx_ = f.r() + 28;
             let grande = b.t[2] * 20 / 13;

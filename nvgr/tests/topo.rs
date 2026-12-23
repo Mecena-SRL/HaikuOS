@@ -1,6 +1,6 @@
 //! Topologia di GR: tile e SM confrontati con l'originale C di nouveau
 //! (`gm200_gr_oneinit_tiles`, `gf100_gr_oneinit_sm_id`) su configurazioni fisse e casuali.
-use haiku_nvgr::topo::{gpc_unit, Topo};
+use haiku_nvgr::topo::{gpc_unit, Topo, GP104, GP107};
 
 /// (TPC per GPC, uscita del C: passo fra le righe | 48 tile | SM).
 const CASES: &[(&[u32], &str)] = &[
@@ -67,7 +67,7 @@ const CASES: &[(&[u32], &str)] = &[
 ];
 
 fn topo(tpc: &[u32]) -> Topo {
-    Topo::read(|r| match r {
+    Topo::read(GP104, |r| match r {
         0x40_9604 => tpc.len() as u32 | 0x40, // bit alti ignorati
         0x12_006c => 4,
         _ => (0..tpc.len())
@@ -100,6 +100,7 @@ fn gtx_1060() {
     assert_eq!((t.ppc_nr[0], t.ppc_mask[0], t.ppc_tpc_nr[0], t.ppc_total), (2, 3, [4, 1, 0], 4));
     assert_eq!((t.ppc_tpc_min, t.ppc_tpc_max), (1, 4));
     // Numeri fuori da un Pascal: niente topologia.
-    assert_eq!(Topo::read(|r| if r == 0x40_9604 { 7 } else { 1 }), None);
-    assert_eq!(Topo::read(|r| if r == 0x40_9604 { 1 } else { 0 }), None);
+    assert_eq!(Topo::read(GP104, |r| if r == 0x40_9604 { 7 } else { 1 }), None);
+    assert_eq!(Topo::read(GP107, |r| if r == 0x40_9604 { 3 } else { 1 }), None);
+    assert_eq!(Topo::read(GP104, |r| if r == 0x40_9604 { 1 } else { 0 }), None);
 }
