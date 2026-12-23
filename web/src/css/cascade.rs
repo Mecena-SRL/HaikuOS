@@ -17,7 +17,7 @@ use super::sheet::{declared, Entry, PSEUDO};
 use super::syntax::{Cv, Tok};
 use super::values::{keyword, UnitCtx};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
-use crate::mem::Free;
+use crate::mem::Limit;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -130,11 +130,13 @@ pub struct Styles {
     pub plain: ComputedStyle,
     /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
     pub made: Vec<(NodeId, NodeId, bool)>,
+    /// Non c'era posto per tutti: gli ultimi elementi non hanno uno stile.
+    pub short: bool,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new() }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new(), short: false }
     }
 }
 
@@ -165,7 +167,7 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Free::default()))).collect()
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Default::default()))).collect()
 }
 
 /// I selettori in vigore, in ordine di chiave.
@@ -226,6 +228,9 @@ const INLINE: u32 = 0xffff_fff2;
 /// Priorità di una regola trovata: rango, strato, specificità, ordine; poi la provenienza.
 type Hit = (u8, u32, u32, u32, u32);
 
+/// Byte di uno stile calcolato, con le sue dichiarazioni.
+const STYLE: usize = 2048;
+
 /// Motore degli stili di una pagina: si tiene fra un ricalcolo e l'altro (cambia solo con i fogli o
 /// con la finestra).
 pub struct StyleEngine {
@@ -247,8 +252,7 @@ pub struct StyleEngine {
     pub containers: BTreeMap<NodeId, (f32, f32)>,
     /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
     rooms: BTreeMap<NodeId, (Rc<Shared>, Rc<Shared>)>,
-    /// Quanta memoria resta.
-    pub free: Free,
+    pub limit: Limit,
 }
 
 impl StyleEngine {
@@ -271,7 +275,7 @@ impl StyleEngine {
         let mut e = StyleEngine {
             sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
             init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
-            free: Free::default(),
+            limit: Limit::default(),
         };
         e.index();
         e
@@ -279,6 +283,16 @@ impl StyleEngine {
 
     pub fn viewport(&self) -> Viewport {
         self.vp
+    }
+
+    /// Byte degli stili tenuti da parte.
+    pub fn weight(&self) -> usize {
+        self.cached * STYLE
+    }
+
+    pub fn forget(&mut self) {
+        self.cache.clear();
+        self.cached = 0;
     }
 
     fn index(&mut self) {
@@ -417,7 +431,7 @@ impl StyleEngine {
         if let Some(s) = slot.iter().find(|s| Rc::ptr_eq(&s.parent, parent) && s.order == order && s.extra == extra) {
             return (s.clone(), false);
         }
-        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.free));
+        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.limit.free));
         let mut new = Shared { parent: parent.clone(), order, extra, own, root_font, is_root, style: self.init.clone() };
         new.style = Rc::new(self.again(&new, parent, &[], None));
         let new = Rc::new(new);
@@ -602,15 +616,21 @@ impl StyleEngine {
 
     /// Calcola gli stili di tutti gli elementi; con `moves` si muovono: gli stili sono quelli di questo momento.
     pub fn compute(&mut self, doc: &Document, state: &MatchState, mut moves: Option<&mut Moves>) -> Styles {
+        // Agli stili un terzo della memoria; prima di tutto gli elenchi con un posto per ogni nodo.
+        let whole = self.limit;
+        self.limit = whole.part(3);
+        if !self.limit.room(doc.nodes.len() * 80) {
+            self.limit = whole;
+            return Styles { short: true, ..Styles::default() };
+        }
         let sib = sibling_index(doc);
         let m = Matcher { doc, state, sib: &sib };
         let mut st = Styles { styles: alloc::vec![None; doc.nodes.len()], ..Styles::default() };
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
-        let mut cache = core::mem::take(&mut self.cache);
         if self.cached > 20_000 {
-            cache.clear();
-            self.cached = 0;
+            self.forget();
         }
+        let mut cache = core::mem::take(&mut self.cache);
         let quirks = doc.quirks == crate::dom::QuirksMode::Quirks;
         let mut root_font = 16.0;
         let mut uses = Vec::new();
@@ -622,6 +642,10 @@ impl StyleEngine {
         // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
         for n in doc.descendants(Document::ROOT) {
             let NodeData::Element(e) = &doc.node(n).data else { continue };
+            if !self.limit.room(0) {
+                st.short = true;
+                break;
+            }
             let up = doc.parent(n).unwrap_or(0);
             let is_root = up == Document::ROOT;
             let svg = e.ns == Namespace::Svg;
@@ -675,7 +699,7 @@ impl StyleEngine {
                 st.uses.insert(n, copy);
             }
         }
-        self.cache = cache;
+        (self.cache, self.limit) = (cache, whole);
         if let Some(mv) = moves {
             mv.base = base;
             mv.settle(false);
@@ -766,7 +790,7 @@ impl StyleEngine {
                     _ => continue,
                 }
             };
-            if *left == 0 {
+            if *left == 0 || !self.limit.room(0) {
                 break;
             }
             *left -= 1;
@@ -787,12 +811,13 @@ impl StyleEngine {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
         let mut old = moves.as_deref_mut().map_or(BTreeMap::new(), |m| core::mem::take(&mut m.side));
-        if !counting && self.kinds == [false; 5] {
+        if st.short || !counting && self.kinds == [false; 5] {
             if let Some(m) = moves {
                 m.settle(true);
             }
             return;
         }
+        let lim = self.limit.part(3);
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
         let sib = sibling_index(doc);
         let mut cache = core::mem::take(&mut self.cache);
@@ -805,6 +830,10 @@ impl StyleEngine {
             let mut hits: Vec<Hit> = Vec::new();
             for &n in &nodes {
                 let (Some(e), Some(shown)) = (doc.element(n), st.styles[n].clone()) else { continue };
+                if !lim.room(0) {
+                    st.short = true;
+                    break;
+                }
                 let parent = moves.as_ref().and_then(|m| Some(m.base.get(n)?.as_ref()?.style.clone())).unwrap_or_else(|| shown.clone());
                 let up = anc[doc.parent(n).unwrap_or(0)];
                 anc[n] = up | own_tokens(e);
@@ -874,7 +903,7 @@ impl StyleEngine {
                 if open.last().is_some_and(|o| Some(o.0) == left) {
                     let (o, s) = open.pop().unwrap();
                     counters.enter(&path, o, &s);
-                    pseudo_node(doc, st, o, "after", s, &counters);
+                    pseudo_node(doc, st, o, "after", s, &counters, lim);
                 }
             }
             let Some(n) = n else { break };
@@ -885,7 +914,7 @@ impl StyleEngine {
             while let Some((_, kind, s)) = next.next_if(|f| f.0 == n) {
                 if kind == 0 {
                     counters.enter(&path, n, &s);
-                    pseudo_node(doc, st, n, "before", s, &counters);
+                    pseudo_node(doc, st, n, "before", s, &counters, lim);
                 } else {
                     open.push((n, s));
                 }
@@ -910,6 +939,9 @@ fn own_tokens(e: &Element) -> u128 {
     m
 }
 
+/// Nomi di contatori diversi in una pagina: ogni elemento li guarda tutti.
+const COUNTERS: usize = 1000;
+
 /// Contatori CSS: per nome, una pila di ambiti (genitore di chi li ha creati, con la profondità) e valori.
 #[derive(Default)]
 struct Counters {
@@ -928,6 +960,9 @@ impl Counters {
             }
         }
         for (name, v) in s.counters[0].iter().flat_map(|l| l.iter()) {
+            if self.m.len() >= COUNTERS && !self.m.contains_key(name) {
+                continue;
+            }
             let stack = self.m.entry(name.clone()).or_default();
             if stack.last().is_some_and(|l| l.0 == depth && l.1 == up) {
                 stack.pop();
@@ -936,6 +971,9 @@ impl Counters {
         }
         for i in 1..3 {
             for (name, v) in s.counters[i].iter().flat_map(|l| l.iter()) {
+                if self.m.len() >= COUNTERS && !self.m.contains_key(name) {
+                    continue;
+                }
                 let stack = self.m.entry(name.clone()).or_default();
                 if stack.is_empty() {
                     stack.push((depth, up, 0));
@@ -947,8 +985,10 @@ impl Counters {
     }
 
     /// Testo di `content`: stringhe, `attr(x)`, contatori, virgolette.
-    fn text(&self, v: &[Cv], e: &Element) -> String {
+    fn text(&self, v: &[Cv], e: &Element, lim: Limit) -> String {
         let mut out = String::new();
+        // i testi del foglio si ripetono in ogni elemento
+        let add = |out: &mut String, t: &str| if lim.room((out.len() + t.len()) * 3) { out.push_str(t) };
         let words = |a: &[Cv]| -> Vec<String> { a.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(s) | Tok::Str(s)) => Some(s.clone()), _ => None }).collect() };
         let num = |n: i32, style: Option<&String>| match style.map(String::as_str) {
             Some("decimal-leading-zero") => alloc::format!("{n:02}"),
@@ -957,12 +997,12 @@ impl Counters {
         };
         for c in v {
             match c {
-                Cv::Tok(Tok::Str(t)) => out.push_str(t),
+                Cv::Tok(Tok::Str(t)) => add(&mut out, t),
                 // Dopo la barra viene il testo per i lettori di schermo.
                 Cv::Tok(Tok::Delim('/')) => break,
                 Cv::Tok(Tok::Ident(i)) if i == "open-quote" => out.push('“'),
                 Cv::Tok(Tok::Ident(i)) if i == "close-quote" => out.push('”'),
-                Cv::Func(f, a) if f == "attr" => out.push_str(words(a).first().and_then(|n| e.attr(n)).unwrap_or("")),
+                Cv::Func(f, a) if f == "attr" => add(&mut out, words(a).first().and_then(|n| e.attr(n)).unwrap_or("")),
                 Cv::Func(f, a) if f == "counter" => {
                     let w = words(a);
                     let n = w.first().and_then(|n| self.m.get(n)?.last()).map_or(0, |l| l.2);
@@ -985,12 +1025,16 @@ impl Counters {
 }
 
 /// Aggiunge al documento la casella di uno pseudo-elemento.
-fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &Counters) {
+fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &Counters, lim: Limit) {
     let attr = |name: &str, value: &str| crate::html::tokenizer::Attribute { name: name.into(), value: value.into() };
     let el = |name: &str, attrs| NodeData::Element(Element { name: name.into(), ns: crate::dom::Namespace::Html, attrs, template_contents: None });
     let content = style.content.clone().unwrap_or_default();
     let Some(e) = doc.element(n) else { return };
-    let text = counters.text(&content, e);
+    let text = counters.text(&content, e, lim);
+    st.short |= !lim.room(st.styles.len() * 16);
+    if st.short {
+        return;
+    }
     let url = content.iter().find_map(|c| match c {
         Cv::Tok(Tok::Url(u)) => Some(u.clone()),
         Cv::Func(f, a) if f == "url" => a.iter().find_map(|c| match c { Cv::Tok(Tok::Str(u)) => Some(u.clone()), _ => None }),

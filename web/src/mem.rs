@@ -23,14 +23,6 @@ impl Free {
     pub fn room(self, n: usize) -> bool {
         self.0.load(Relaxed).saturating_sub(RESERVE) >= n
     }
-    /// Aggiunge in fondo a un elenco, se c'è posto anche per quando raddoppia.
-    pub fn push<T>(self, v: &mut Vec<T>, x: T) -> bool {
-        let ok = v.len() < v.capacity() || self.room(v.capacity() * 3 * size_of::<T>());
-        if ok {
-            v.push(x);
-        }
-        ok
-    }
 }
 
 /// Byte che un elemento o un testo chiede in media agli stili, all'impaginazione e al disegno: chi ne crea li lascia liberi.
@@ -44,16 +36,46 @@ pub fn here() -> usize {
     core::ptr::from_ref(core::hint::black_box(&x)).addr()
 }
 
-/// Quello che può ancora usare chi lavora su una pagina: fin dove scende la pila, e la memoria.
-#[derive(Clone, Copy, Default)]
+/// Quello che può ancora usare chi lavora su una pagina: fin dove scende la pila, e la memoria che deve lasciare.
+#[derive(Clone, Copy)]
 pub struct Limit {
     pub floor: usize,
     pub free: Free,
+    keep: usize,
+}
+
+impl Default for Limit {
+    fn default() -> Self {
+        Limit::new(0, Free::default())
+    }
 }
 
 impl Limit {
-    /// C'è ancora pila, e posto per altri `n` byte?
-    pub fn ok(self, n: usize) -> bool {
-        here() >= self.floor && self.free.room(n)
+    pub fn new(floor: usize, free: Free) -> Limit {
+        Limit { floor, free, keep: RESERVE }
+    }
+    /// Solo una parte, una su `n`, della memoria che c'è adesso: il resto è di chi lavora dopo. Chi mostra la pagina può
+    /// toccare mezza riserva: una pagina che si è presa tutto il resto si vede ancora.
+    pub fn part(self, n: usize) -> Limit {
+        let now = self.free.0.load(Relaxed);
+        Limit { keep: now - now.saturating_sub(RESERVE / 2) / n, ..self }
+    }
+    /// C'è ancora pila?
+    #[inline]
+    pub fn deep(self) -> bool {
+        here() < self.floor
+    }
+    /// C'è posto per altri `n` byte?
+    #[inline]
+    pub fn room(self, n: usize) -> bool {
+        self.free.0.load(Relaxed) >= self.keep.saturating_add(n)
+    }
+    /// Aggiunge in fondo a un elenco, se c'è posto anche per quando raddoppia.
+    pub fn push<T>(self, v: &mut Vec<T>, x: T) -> bool {
+        let ok = v.len() < v.capacity() || self.room(v.capacity() * 3 * size_of::<T>());
+        if ok {
+            v.push(x);
+        }
+        ok
     }
 }

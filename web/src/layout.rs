@@ -16,6 +16,7 @@ use crate::dom::{Document, NodeId};
 use crate::font::Face;
 use crate::image::ImageCache;
 use crate::math::{cos, sin};
+use crate::mem::Limit;
 use crate::raster::Gradient;
 use crate::svg::{fx::{self, Fx}, Node, Svg};
 use crate::url::Url;
@@ -461,6 +462,8 @@ pub struct Page {
     pub caret: bool,
     /// Misure di colonne e righe di ogni griglia.
     pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
+    /// La pagina non finisce qui, ma il resto non ci stava.
+    pub short: bool,
 }
 
 impl Page {
@@ -681,6 +684,7 @@ pub struct Input<'a> {
     pub viewport: (f32, f32),
     /// Il campo in cui si sta scrivendo.
     pub focus: Option<NodeId>,
+    pub limit: Limit,
 }
 
 impl Input<'_> {
@@ -693,9 +697,12 @@ impl Input<'_> {
 /// Impagina il documento alla larghezza della finestra (px CSS). Con `sizes` riceve anche le
 /// dimensioni interne dei contenitori interrogati da `@container`.
 pub fn layout_document(i: Input, sizes: Option<&mut alloc::collections::BTreeMap<NodeId, (f32, f32)>>) -> Page {
-    let mut l = flow::Layout::new(i);
+    let mut l = flow::Layout::new(Input { limit: i.limit.part(2), ..i });
     let root = l.root();
+    // alla fine gli elenchi del disegno si copiano: a lui basta un quarto
+    l.i.limit = i.limit.part(4);
     let mut page = paint::paint(&mut l, root);
+    page.short = l.short || i.styles.short;
     if let Some(s) = sizes {
         for (n, r, _) in &page.boxes {
             let Some(st) = i.styles.get(*n).filter(|s| s.container > 0) else { continue };

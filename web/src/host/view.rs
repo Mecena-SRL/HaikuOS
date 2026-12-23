@@ -10,6 +10,9 @@ use crate::layout::{layout_document, resolve, ApproxMeasure, Input, Item, Page, 
 use crate::raster::{mul, M};
 use crate::svg::path::Path;
 
+/// Byte di un pezzo di disegno, con le zone e i riquadri della pagina.
+const ITEM: usize = 256;
+
 /// Un foglio già letto: di quale elemento, da che testo, con che condizione.
 struct Known {
     node: NodeId,
@@ -109,8 +112,8 @@ impl Host {
     }
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
-        let Host { doc, show, viewport, free, .. } = self;
-        let free = *free;
+        let Host { doc, show, viewport, limit, .. } = self;
+        let free = limit.free;
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
         let mut add = |node: NodeId, text: Rc<str>, media: &str| {
@@ -157,20 +160,30 @@ impl Host {
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
             let mut e = StyleEngine::new(all.clone(), vp);
-            (e.containers, e.free) = (containers, free);
+            e.containers = containers;
             (show.engine, show.used) = (Some(e), all);
         }
     }
     /// Rifà stili e impaginazione, se qualcosa è cambiato da quando si sono fatti.
     pub fn layout(&mut self) -> bool {
-        if self.show.seen == Some(self.rev) {
+        // con la pila quasi finita (uno script che misura mentre richiama sé stesso) valgono le misure di prima
+        if self.show.seen == Some(self.rev) || self.limit.deep() {
             return false;
         }
         self.show.seen = Some(self.rev);
         self.sheets();
         let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
-        let Host { doc, show, moves, .. } = self;
+        let Host { doc, show, moves, limit, .. } = self;
+        let limit = *limit;
+        // quello di prima e quello nuovo devono starci insieme; se no il primo si butta subito
+        let old = show.engine.as_ref().map_or(0, StyleEngine::weight) + show.page.items.len() * ITEM;
+        if !limit.free.room(old * 2) {
+            (show.page, show.styles) = Default::default();
+            show.engine.iter_mut().for_each(StyleEngine::forget);
+            moves.leap();
+        }
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
+        engine.limit = limit;
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
         let mut again = true;
@@ -178,7 +191,7 @@ impl Host {
             let mut styles = engine.compute(doc, &state, Some(moves));
             engine.pseudos(doc, &state, &mut styles, Some(moves));
             let mut sizes = BTreeMap::new();
-            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus }, again.then_some(&mut sizes));
+            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus, limit }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
             // chi sta in un contenitore può guardarne la misura: nota quella, si rifà una volta
             if again && sizes != engine.containers {
@@ -186,6 +199,9 @@ impl Host {
                 continue;
             }
             show.unseen.clear();
+            if page.short && !core::mem::replace(&mut self.short, true) {
+                self.notice = Some((Document::ROOT, "La pagina è troppo grande per la memoria: se ne vede solo una parte".into()));
+            }
             (show.styles, show.page) = (styles, page);
             self.show.scroll = self.show.scroll.min(self.max_scroll());
             return true;
@@ -197,7 +213,7 @@ impl Host {
             return false;
         }
         let (base, viewport, focus) = (self.base(), self.viewport, self.focus);
-        let Host { doc, show, moves, .. } = self;
+        let Host { doc, show, moves, limit, .. } = self;
         let Show { fonts, images, engine: Some(engine), styles, pseudo, page, .. } = show else { return false };
         let now = |w: Who| if w.1 == 0 { styles.styles.get(w.0)?.clone() } else { pseudo.get(&(w.0, w.1 == 2)).cloned() };
         let Some(looks) = moves.glide(engine, now) else { return false };
@@ -216,7 +232,7 @@ impl Host {
         for (w, s) in looks {
             if w.1 == 0 { styles.styles[w.0] = Some(s) } else { drop(pseudo.insert((w.0, w.1 == 2), s)) }
         }
-        let i = Input { doc, styles, measure: *fonts, base: base.as_ref(), images, viewport, focus };
+        let i = Input { doc, styles, measure: *fonts, base: base.as_ref(), images, viewport, focus, limit: *limit };
         for it in &mut page.items {
             let Item::Vector { node, rect, svg, .. } = it else { continue };
             if let Some(k) = tops.iter().position(|t| t == node) {
@@ -331,7 +347,7 @@ impl Interp {
         let room = h.room(top, s)[2];
         let edge = [0, 1, 2, 3].map(|i| s.border(i) + s.padding[i].resolve(room));
         let c = r.inset(edge);
-        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport, focus: None };
+        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport, focus: None, limit: h.limit };
         let (m, b, path) = crate::svg::measure(i, top, n, c.w, c.h)?;
         let at = h.show.page.box_of(top, &h.view()).filter(|_| page).map_or((0.0, 0.0), |r| (r.x + edge[3], r.y + edge[0] - h.show.scroll));
         Some((mul(&[1.0, 0.0, 0.0, 1.0, at.0, at.1], &m), [b[0], b[1], b[2] - b[0], b[3] - b[1]], path))

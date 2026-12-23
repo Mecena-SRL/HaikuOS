@@ -271,11 +271,11 @@ pub struct Later {
 pub use crate::mem::Limit;
 impl Limit {
     /// C'è posto per altri `n` byte?
-    pub fn room(&self, n: usize) -> R<()> {
+    pub fn fit(&self, n: usize) -> R<()> {
         if self.free.room(n) { Ok(()) } else { Err("Out of memory: the script is too large".into()) }
     }
     pub fn check(&self) -> R<()> {
-        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.room(0) }
+        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.fit(0) }
     }
 }
 
@@ -437,7 +437,7 @@ pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, lim: Limit) -> R<(B<Func>
     p.lines = (goal == Goal::Steps).then_some((0, 1));
     let r = p.program(goal);
     // il codice di quello che è rimasto in mano
-    let r = r.and_then(|f| lim.room((src.len() - p.left as usize) * 8).map(|_| f));
+    let r = r.and_then(|f| lim.fit((src.len() - p.left as usize) * 8).map(|_| f));
     r.map(|f| (f, core::mem::take(&mut p.mi))).map_err(|e| {
         let line = src[..(p.lx.k.pos as usize).min(src.len())].matches('\n').count() + 1;
         format!("{e} (line {line})")
@@ -456,7 +456,7 @@ pub fn again(src: &str, atoms: &mut Atoms, l: &Later, fl: u16, lim: Limit) -> R<
     p.lx.k.i = l.at as usize;
     p.next()?;
     let f = p.func(l.own.clone(), fl, true, l.at)?;
-    lim.room((f.end - l.at - p.left) as usize * 8)?;
+    lim.fit((f.end - l.at - p.left) as usize * 8)?;
     Ok(f)
 }
 
@@ -568,7 +568,7 @@ impl<'a> Parser<'a> {
     /// Aggiunge a una lista, se la memoria basta anche quando la lista raddoppia.
     fn add<X>(&self, v: &mut Vec<X>, x: X) -> R<()> {
         if v.len() == v.capacity() {
-            self.lim.room(v.len() * size_of::<X>() * 2)?;
+            self.lim.fit(v.len() * size_of::<X>() * 2)?;
         }
         v.push(x);
         Ok(())

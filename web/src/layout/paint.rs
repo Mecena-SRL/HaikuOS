@@ -380,6 +380,9 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
 
 impl<'a> Painter<'_, 'a> {
     fn frag(&mut self, f: &Frag, mut x: f32, mut y: f32, mut env: Env, cx: &mut Ctx) {
+        if self.l.full(100) {
+            return;
+        }
         let n = f.node;
         match &f.kind {
             Kind::Text(t) => return self.text(f, t, x, y, env, &mut cx.fg),
@@ -762,7 +765,7 @@ impl<'a> Painter<'_, 'a> {
         let own = self.l.style(f.node);
         let s = if t.mark { self.l.i.styles.extra.get(&(f.node, 2)).map_or(own, |m| m) } else { own };
         let lines = t.deco.under || t.deco.strike;
-        if s.visibility_hidden || (!lines && t.text.bytes().all(|b| b == b' ')) {
+        if s.visibility_hidden || (!lines && t.text.bytes().all(|b| b == b' ')) || !self.l.room(t.text.len() * 2) {
             return;
         }
         let fill = self.fills.get((env.fill as usize).wrapping_sub(1)).filter(|_| s.color.a == 0).cloned();
@@ -902,6 +905,9 @@ impl<'a> Painter<'_, 'a> {
         let (area, own) = (e.name == "textarea", doc.fields.get(&n));
         let date = crate::field::date(kind, &doc.value(n), own.map_or("", |f| &f.part));
         let value = doc.written(n);
+        if !self.l.room(value.len() * 16) {
+            return;
+        }
         let empty = value.is_empty();
         // ogni carattere di una password è un punto, uno per unità: così i posti restano gli stessi
         let value = date.clone().unwrap_or_else(|| if kind == "password" { "•".repeat(units(&value) as usize) } else { value.into_owned() });
@@ -971,7 +977,14 @@ impl<'a> Painter<'_, 'a> {
     /// Righe di un'area di testo larga `w`: il primo carattere di ognuna (UTF-16) e il suo testo.
     fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<(u32, String)> {
         let (mut out, mut at) = (Vec::new(), 0);
+        // di ogni riga serviranno il testo, il posto e il disegno
+        let lim = self.l.i.limit.part(8);
         for l in text.split('\n') {
+            if !lim.push(&mut out, (at, String::new())) {
+                self.l.short = true;
+                break;
+            }
+            out.pop();
             let (mut line, mut from, mut used) = (String::new(), at, 0.0);
             for word in l.split_inclusive(' ') {
                 let bare = self.l.measure_in(word.trim_end_matches(' '), s);
@@ -984,7 +997,10 @@ impl<'a> Painter<'_, 'a> {
                     for c in word.chars() {
                         let cw = self.l.measure_in(c.encode_utf8(&mut [0; 4]), s);
                         if used + cw > w && c != ' ' && !line.is_empty() {
-                            out.push((from, core::mem::take(&mut line)));
+                            if !lim.push(&mut out, (from, core::mem::take(&mut line))) {
+                                self.l.short = true;
+                                return out;
+                            }
                             (from, used) = (at, 0.0);
                         }
                         line.push(c);

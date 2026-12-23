@@ -15,6 +15,9 @@ use alloc::vec::Vec;
 
 /// Misura non imposta o non definita.
 pub(super) const FREE: f32 = -1.0;
+/// Passi di un'impaginazione (circa un miliardesimo di secondo l'uno), e quanti ne chiede un riquadro.
+const WORK: usize = 1 << 31;
+const BOX: usize = 1000;
 
 /// Vincoli con cui si misura un box.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -210,6 +213,11 @@ pub(super) struct Layout<'a> {
     numbers: BTreeMap<NodeId, i32>,
     /// Colonne e righe di ogni griglia.
     pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
+    /// Passi fatti finora.
+    work: usize,
+    /// Qualcosa non ci stava, e al suo posto c'è `none`.
+    pub short: bool,
+    none: Rc<Frag>,
 }
 
 /// Margine fisso (gli `auto` valgono zero).
@@ -270,7 +278,23 @@ impl<'a> Layout<'a> {
         Layout {
             i, cache: alloc::vec![Vec::new(); n], widths: alloc::vec![None; n], margins: alloc::vec![None; n], kids: alloc::vec![None; n],
             runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
+            work: 0, short: false, none: Rc::new(Frag { node: Document::ROOT, kind: Kind::Anon, w: 0.0, h: 0.0, pad: [0.0; 4], kids: Vec::new(), base: None, over: (0.0, 0.0), clip: false, oof: Vec::new(), hdep: false }),
         }
+    }
+
+    /// Conta `n` passi, e quelli per guardare i float. Vero se bisogna fermarsi: sono troppi, o non c'è più pila o memoria.
+    pub fn full(&mut self, n: usize) -> bool {
+        self.work = self.work.saturating_add(n + self.floats.len() * 4);
+        let end = self.work > WORK || self.i.limit.deep() || !self.i.limit.room(0);
+        self.short |= end;
+        end
+    }
+
+    /// C'è posto per altri `n` byte?
+    pub fn room(&mut self, n: usize) -> bool {
+        let ok = self.i.limit.room(n);
+        self.short |= !ok;
+        ok
     }
 
     pub fn style(&self, n: NodeId) -> &'a ComputedStyle {
@@ -314,6 +338,7 @@ impl<'a> Layout<'a> {
                 NodeData::Text(t) if !t.is_empty() => out.push(k),
                 NodeData::Element(_) => match self.i.styles.get(k).map(|s| s.display) {
                     None | Some(Display::None) => {}
+                    Some(Display::Contents) if self.i.limit.deep() => {}
                     Some(Display::Contents) => self.gather(k, out),
                     _ => out.push(k),
                 },
@@ -368,10 +393,17 @@ impl<'a> Layout<'a> {
                 }
             }
         }
+        if self.full(BOX) {
+            return self.none.clone();
+        }
         let before = self.floats.len();
         let mut f = if own { self.alone(|l| l.layout_box(n, s, c, true)) } else { self.layout_box(n, s, c, false) };
         if matches!(s.display, Display::Table | Display::InlineTable) {
             f = self.captions(n, f);
+        }
+        // Un assoluto si ripete in ogni riquadro fra lui e il suo contenitore.
+        if !f.oof.is_empty() && self.full(f.oof.len()) {
+            f.oof = Vec::new();
         }
         let f = Rc::new(f);
         if clean && (own || self.floats.len() == before) {
@@ -646,7 +678,7 @@ impl<'a> Layout<'a> {
             return true;
         }
         s.display == Display::Inline && self.name(n) != "br" && [1, 3].iter().all(|&i| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && mar(s.margin[i], 0.0) == 0.0)
-            && self.kids(n).iter().all(|&k| self.blank(k, s))
+            && !self.i.limit.deep() && self.kids(n).iter().all(|&k| self.blank(k, s))
     }
 
     fn margins(&mut self, n: NodeId, cbw: f32) -> Mg {
@@ -657,7 +689,7 @@ impl<'a> Layout<'a> {
         }
         let s = self.style(n);
         let mut g = Mg { top: Mar::of(mar(s.margin[0], cbw)), bottom: Mar::of(mar(s.margin[2], cbw)), through: false };
-        if !self.new_context(n, s) && self.natural(n, s).is_none() {
+        if !self.new_context(n, s) && self.natural(n, s).is_none() && !self.i.limit.deep() {
             let shut = self.shut(n);
             let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && !(i == 2 && shut);
             let zero = |v: Size| match v {
@@ -723,6 +755,7 @@ impl<'a> Layout<'a> {
         while i <= kids.len() {
             let k = kids.get(i).copied();
             i += 1;
+            self.work += 10 + self.floats.len() * 4;
             if let Some(k) = k {
                 let ks = self.style(k);
                 let text = self.is_text(k);
@@ -953,7 +986,7 @@ impl<'a> Layout<'a> {
         fy = self.floats.iter().map(|f| f.r.y).fold(fy, f32::max);
         let probe = oh.max(1.0);
         for _ in 0..256 {
-            if self.gap(org.0 + x, w, fy, probe).1 + 0.01 >= ow {
+            if self.gap(org.0 + x, w, fy, probe).1 + 0.01 >= ow || self.full(4) {
                 break;
             }
             match self.below(org.0 + x, w, fy, probe) {
@@ -1044,6 +1077,9 @@ impl<'a> Layout<'a> {
     pub fn intrinsic(&mut self, n: NodeId) -> (f32, f32) {
         if let Some(w) = self.widths[n] {
             return w;
+        }
+        if self.full(BOX) {
+            return (0.0, 0.0);
         }
         let s = self.style(n);
         let w = if let Some(nat) = self.natural(n, s) {

@@ -2145,8 +2145,8 @@ impl Interp {
         });
         r.map_err(|e| self.syntax_error(&e))
     }
-    fn limit(&self) -> parse::Limit {
-        parse::Limit { floor: self.floor, free: crate::mem::Free(self.free) }
+    pub fn limit(&self) -> parse::Limit {
+        parse::Limit::new(self.floor, crate::mem::Free(self.free))
     }
     pub fn syntax_error(&mut self, e: &str) -> Value {
         // questi due non sono colpa del testo, e la riga non dice niente

@@ -238,8 +238,10 @@ pub struct Host {
     pub baked: Vec<String>,
     /// `importmap`
     imports: Vec<(String, String)>,
-    /// Quanta memoria resta.
-    pub free: crate::mem::Free,
+    /// Pila e memoria che restano.
+    pub limit: crate::mem::Limit,
+    /// La pagina non ci sta tutta: lo si è già detto.
+    pub short: bool,
 }
 
 impl Host {

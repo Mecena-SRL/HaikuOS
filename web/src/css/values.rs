@@ -170,8 +170,9 @@ pub fn parse_num(cv: &Cv, ctx: &UnitCtx) -> Option<f32> {
     }
 }
 
+/// Le voci di un elenco; ombre e sfondi si disegnano uno per uno: oltre mille non si guarda.
 pub fn split_commas(v: &[Cv]) -> Vec<&[Cv]> {
-    v.split(|c| *c == Cv::Tok(Tok::Comma)).collect()
+    v.split(|c| *c == Cv::Tok(Tok::Comma)).take(1000).collect()
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -312,6 +312,11 @@ impl Moves {
         self.last
     }
 
+    /// Gli stili di prima si buttano per fare posto: il prossimo cambio è un salto.
+    pub fn leap(&mut self) {
+        self.base.clear();
+    }
+
     /// Questi nodi hanno lasciato il loro posto: se tornano, sono come nuovi.
     pub fn forget(&mut self, doc: &Document, cut: Vec<NodeId>) {
         for n in cut.into_iter().flat_map(|n| doc.descendants(n)) {

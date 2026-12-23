@@ -1,7 +1,7 @@
 //! CSS Grid 1: tracce (`fr`, `minmax()`, `fit-content()`, `repeat()`), linee e aree con nome,
 //! collocazione automatica per righe o per colonne (`dense`), allineamenti. Manca `subgrid`.
 
-use super::flex::{share, spread, Unit};
+use super::flex::{share, spread, Unit, TURNS};
 use super::flow::{len, mar, Cx, Frag, Layout, Oof, Out, Space, FREE};
 use crate::css::cascade::{Align, ComputedStyle, Justify, Position, Size};
 use crate::css::grid::{Bound, GridLine, Track, TrackSpec};
@@ -105,7 +105,7 @@ impl Axis {
                 for t in tracks {
                     match t {
                         TrackSpec::One(t) => a.tracks.push(*t),
-                        TrackSpec::Names(v) => a.names.extend(v.iter().map(|x| (a.tracks.len(), x.clone()))),
+                        TrackSpec::Names(v) => a.names.extend(v.iter().take((MOST * 10).saturating_sub(a.names.len())).map(|x| (a.tracks.len(), x.clone()))),
                         TrackSpec::Repeat { .. } => {}
                     }
                 }
@@ -200,7 +200,7 @@ fn extend(t: &mut [T], need: f32, gap: f32, fr: bool, pick: impl Fn(&T) -> bool)
             t[i].base += extra * t[i].fr().unwrap_or(0.0) / sum;
         }
     } else {
-        loop {
+        for _ in 0..TURNS {
             let open: Vec<usize> = idx.iter().copied().filter(|&i| t[i].base + 0.001 < t[i].limit).collect();
             if open.is_empty() || extra <= 0.001 {
                 break;
@@ -237,7 +237,7 @@ fn widen(t: &mut [T], need: f32, gap: f32, pick: impl Fn(&T) -> bool) {
 /// Misura di `1fr` con cui le tracce riempiono `space` (§11.7.1).
 fn unit(t: &[T], space: f32) -> f32 {
     let mut rigid = alloc::vec![false; t.len()];
-    loop {
+    for turn in 1.. {
         let (mut left, mut sum) = (space, 0.0);
         for (x, r) in t.iter().zip(&rigid) {
             match x.fr() {
@@ -252,10 +252,11 @@ fn unit(t: &[T], space: f32) -> f32 {
                 (*r, again) = (true, true);
             }
         }
-        if !again {
+        if !again || turn == TURNS {
             return u;
         }
     }
+    0.0
 }
 
 /// Misura le tracce di un asse (§11.3-11.8). `stretch`: quelle `auto` si dividono lo spazio che resta.
@@ -288,7 +289,7 @@ fn size(t: &mut [T], needs: &[Need], room: Room, gap: f32, stretch: bool) {
     }
     match room {
         Room::Max => t.iter_mut().for_each(|x| x.base = x.limit),
-        Room::Px(w) => loop {
+        Room::Px(w) => for _ in 0..TURNS {
             let free = w - total(t, gap);
             let n = t.iter().filter(|x| x.base + 0.001 < x.limit).count();
             if free <= 0.001 || n == 0 {
@@ -355,7 +356,11 @@ impl<'a> Layout<'a> {
             }
             a
         };
-        let (units, abs) = self.units(n);
+        let (mut units, abs) = self.units(n);
+        let names = ax[0].names.len() + ax[1].names.len() + g.areas.iter().map(Vec::len).sum::<usize>();
+        if self.full((names * 8).saturating_mul(units.len())) || !self.room(units.len() * 512) {
+            units.clear();
+        }
         // `m`: asse lungo cui si riempie; `q`: quello che cresce.
         let (m, q) = if g.flow_column { (1, 0) } else { (0, 1) };
         let mut wide = count[m].max(1);
@@ -378,7 +383,7 @@ impl<'a> Layout<'a> {
         }
         for (p, a) in want.iter().zip(at.iter_mut()).filter(|(p, a)| a.is_none() && p[q].0.is_some()) {
             let (r, mut c) = (p[q].0.unwrap(), 0);
-            while !map.free(r, c, p[q].1, p[m].1) {
+            while !map.free(r, c, p[q].1, p[m].1) && !self.full(4) {
                 c += 1;
             }
             map.mark(r, c, p[q].1, p[m].1);
@@ -393,7 +398,7 @@ impl<'a> Layout<'a> {
             if let Some(fixed) = p[m].0 {
                 r += (fixed < c) as usize;
                 c = fixed;
-                while !map.free(r, c, p[q].1, p[m].1) {
+                while !map.free(r, c, p[q].1, p[m].1) && !self.full(4) {
                     r += 1;
                 }
             } else {
@@ -401,7 +406,7 @@ impl<'a> Layout<'a> {
                     if c + p[m].1 > wide {
                         (r, c) = (r + 1, 0);
                     }
-                    if map.free(r, c, p[q].1, p[m].1) {
+                    if map.free(r, c, p[q].1, p[m].1) || self.full(4) {
                         break;
                     }
                     c += 1;
