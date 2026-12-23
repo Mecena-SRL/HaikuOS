@@ -47,3 +47,23 @@ for l in hcrt huser; do
     (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
     cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
 done
+# Caricatore e libreria di sistema dei programmi del Mac: un programma Linux nostro senza libc.
+(cd hmac && RUSTFLAGS="-C relocation-model=pie -C target-feature=+crt-static -C link-args=-nostartfiles -C link-args=-nostdlib -C link-args=-static-pie" cargo build -q --release --target x86_64-unknown-linux-gnu)
+cp hmac/target/x86_64-unknown-linux-gnu/release/hmac bin/hmac-x86_64.elf
+# I programmi di prova del Mac (pacchetti `clang` e `lld`): gli header sono nostri (`mac/mac.h`), uno solo con tutti i nomi.
+h=$(mktemp -d)
+for n in ctype errno locale math setjmp signal stdio stdlib string time wchar; do echo '#include "mac.h"' > "$h/$n.h"; done
+for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c"; do
+    set -- $p
+    clang -target x86_64-apple-macos11 -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $3 "$h/p.o" -o "bin/mac-$1-x86_64"
+done
+# Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra. Al linker basta sapere come si chiama `libc++`.
+for n in cstdio cstring exception typeinfo windows.h; do echo '#include "cpp.h"' > "$h/$n"; done
+printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libc++.1.dylib\n...\n' > "$h/libc++.tbd"
+for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
+    set -- $p
+    clang++ -target x86_64-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x -fixup_chains "$h/p.o" "$h/libc++.tbd" -o "bin/mac-$1-x86_64"
+done
+rm -r "$h"

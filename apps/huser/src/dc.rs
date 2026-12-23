@@ -31,6 +31,9 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    pub fn bytes(&self) -> usize {
+        (self.step.unsigned_abs() as i64 * self.h as i64) as usize
+    }
     /// Righe lunghe multipli di 4 byte. `None` se è troppo grande.
     pub fn new(w: i32, h: i32, bpp: u32, up: bool, dib: bool) -> Option<Bitmap> {
         let bpp = match bpp { 1 | 4 | 8 | 16 | 24 | 32 => bpp, 2 => 4, _ => return None };

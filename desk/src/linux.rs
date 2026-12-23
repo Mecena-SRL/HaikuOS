@@ -5,6 +5,7 @@
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
 use crate::pacchetti;
+use crate::suono;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -76,7 +77,7 @@ const CARATTERI: &str = "<fontconfig><dir>/usr/share/fonts</dir>\
 <alias binding=\"same\"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias></fontconfig>";
 /// La cartella di un programma Windows, nel suo pacchetto; quello che ci scrive (molti tengono lì le impostazioni) resta
 /// con i suoi file, sotto questo nome, e la volta dopo torna al suo posto.
-pub const APP: &str = "app";
+pub use haiku_scarta::app::APP;
 const SCRITTI: &str = ".programma/";
 /// Quanto può tenerci.
 const CASA_MAX: u64 = 64 << 20;
@@ -101,7 +102,7 @@ impl Root {
     /// Le cartelle che ogni programma si aspetta.
     pub fn new(user: &str, home: &str) -> Root {
         let mut tree = Tree::default();
-        for d in ["/tmp", "/etc", "/usr/bin", "/usr/lib", "/var/tmp", "/run", home] {
+        for d in ["/tmp", "/dev/shm", "/etc", "/usr/bin", "/usr/lib", "/var/tmp", "/run", home] {
             let _ = tree.dirs(d);
         }
         for d in ["bin", "sbin", "lib", "lib64"] {
@@ -111,6 +112,8 @@ impl Root {
             ("passwd", format!("root:x:0:0::/:/bin/sh\n{user}:x:1000:1000::{home}:/bin/sh\n")),
             ("group", format!("root:x:0:\n{user}:x:1000:\n")),
             ("hosts", "127.0.0.1 localhost\n".into()),
+            // Molti programmi chiedono un numero del computer: è lo stesso per tutti, e non dice chi sei.
+            ("machine-id", "6861696b756f736861696b756f736861\n".into()),
             ("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n".into()),
             ("os-release", "NAME=\"HaikuOS\"\nID=haikuos\nID_LIKE=debian\nPRETTY_NAME=\"HaikuOS\"\n".into()),
         ] {
@@ -316,7 +319,7 @@ impl Files for View<'_> {
             return None;
         }
         // Chi non ha mai detto niente: si esegue quello che è un programma o uno script.
-        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!") || b.starts_with(b"MZ")));
+        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!") || b.starts_with(b"MZ") || haiku_cushion::is_mac(b)));
         let mtime = self.r.times.get(&i).copied().unwrap_or((Y2026 + min as u64 * 60) * 1_000_000_000);
         Some(Stat { what: if dir { What::Dir } else { What::File }, size: b.map_or(0, |b| b.len() as u64), mtime, exec })
     }
@@ -495,7 +498,7 @@ impl Run {
         root.tree.born = real;
         let mut files = View { r: &mut root, fs };
         let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
-        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None, audio: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
             ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
@@ -589,7 +592,7 @@ impl Run {
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();
-            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net };
+            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
             // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
             if self.s.step(m, &mut w, ns) || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {
                 break;
@@ -675,5 +678,30 @@ impl Drop for Run {
         if let Some(m) = hooks().and_then(|h| (h.machine)()) {
             self.s.close(m);
         }
+    }
+}
+
+/// Un suono di un'app nel motore del sistema.
+struct Suona(Box<dyn suono::Voce>);
+
+fn voce(hz: u32, canali: u8) -> Option<Box<dyn haiku_cushion::Voice>> {
+    Some(Box::new(Suona(suono::apri(suono::Cosa::Campioni(hz, canali))?)))
+}
+
+impl haiku_cushion::Voice for Suona {
+    fn room(&self) -> usize {
+        self.0.posto()
+    }
+    fn write(&mut self, q31: &[i32]) {
+        self.0.scrivi(q31);
+    }
+    fn ms(&mut self) -> u32 {
+        self.0.ms()
+    }
+    fn flush(&mut self) {
+        self.0.vai(0);
+    }
+    fn play(&mut self, on: bool) {
+        self.0.suona(on);
     }
 }

@@ -1,7 +1,8 @@
 //! Scena come LibreOffice Impress: a sinistra le diapositive in miniatura, al centro la diapositiva
 //! che si scrive sul posto (la prima è la copertina col titolo al centro, le altre titolo e punti),
 //! Ordine diapositive, presentazione a tutto schermo (F5, Maiusc+F5), Annulla e salvataggio
-//! continuo in `.pptx` nei Documenti; Esporta come PDF.
+//! continuo in `.pptx` nei Documenti; Esporta come PDF. Sotto la diapositiva le note di chi presenta, che vede lui
+//! solo: con un altro schermo, o provando (Alt+F5), davanti ha adesso, la prossima, le note e il tempo.
 use crate::app::{App, AppKind, Chiede, Colore, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
@@ -13,9 +14,9 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{format, string::String, vec, vec::Vec};
-use haiku_office::slides::{pptx_color, read_pptx_slides, write_pptx_color, MAX_SLIDES, SIGILLO};
+use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_slides, write_pptx_notes, MAX_SLIDES, SIGILLO};
 
-/// Testo di una diapositiva, titolo compreso.
+/// Testo di una diapositiva, titolo e note compresi.
 const SLIDE_BYTES: usize = 4096;
 /// Colori della diapositiva, fissi come la carta stampata e uguali nel `.pptx` (Carta e luce).
 const PAPER: u32 = 0xFFF7EFE7;
@@ -43,6 +44,8 @@ const ALL: u16 = 1316;
 const PDF: u16 = 1317;
 const SHEET: u16 = 1318;
 const COLORE: u16 = 1319;
+const NOTE: u16 = 1320;
+const PROVA: u16 = 1321;
 
 /// I modelli, nell'ordine di `App::modelli`: il colore e le diapositive, una per riga, coi punti dopo «|».
 fn modelli() -> [(u32, &'static str); 3] {
@@ -73,17 +76,25 @@ fn import_error() -> &'static str {
 enum Field {
     Title,
     Body,
+    /// Quello che dice chi presenta: non sta sulla diapositiva.
+    Note,
 }
+const CAMPI: [Field; 3] = [Field::Title, Field::Body, Field::Note];
 
 #[derive(Clone, Default, PartialEq)]
 struct Slide {
     title: String,
     body: String,
+    note: String,
 }
 
 impl Slide {
     fn text(&self, f: Field) -> &str {
-        if f == Field::Title { &self.title } else { &self.body }
+        match f {
+            Field::Title => &self.title,
+            Field::Body => &self.body,
+            Field::Note => &self.note,
+        }
     }
     /// Come va negli appunti e nel `.pptx`: il titolo, poi i punti.
     fn joined(&self) -> String {
@@ -91,7 +102,7 @@ impl Slide {
     }
     fn from(t: &str) -> Slide {
         let (a, b) = t.split_once('\n').unwrap_or((t, ""));
-        Slide { title: a.into(), body: b.into() }
+        Slide { title: a.into(), body: b.into(), note: String::new() }
     }
 }
 
@@ -111,12 +122,22 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
         v.push(Slide::from(s));
         start = end;
     }
+    if read_pptx_notes(pptx, &mut scratch, &mut text, &mut ends).is_ok() {
+        let mut start = 0;
+        for (s, &end) in v.iter_mut().zip(&ends) {
+            // Una nota più lunga di quel che la diapositiva regge resta fuori: il testo viene prima.
+            let t = core::str::from_utf8(text.get(start..end)?).unwrap_or("");
+            s.note = if s.title.len() + s.body.len() + t.len() < SLIDE_BYTES { t.into() } else { String::new() };
+            start = end;
+        }
+    }
     Some((v, pptx_color(pptx, &mut scratch).unwrap_or(SIGILLO)))
 }
 
 /// Le diapositive a parole, una riga per punto, per il confronto fra versioni.
 pub fn testo(pptx: &[u8]) -> Option<String> {
-    Some(unpack(pptx)?.0.iter().map(Slide::joined).collect::<Vec<_>>().join("\n\n"))
+    let una = |s: &Slide| if s.note.is_empty() { s.joined() } else { format!("{}\n{} {}", s.joined(), say("Note:", "Notes:"), s.note) };
+    Some(unpack(pptx)?.0.iter().map(una).collect::<Vec<_>>().join("\n\n"))
 }
 
 fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
@@ -125,9 +146,10 @@ fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
         return None;
     }
     let refs: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
+    let note: Vec<&[u8]> = slides.iter().map(|s| s.note.as_bytes()).collect();
     // Stesso limite dell'archivio della scrivania.
     let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
-    let n = write_pptx_color(&refs, tinta, &mut xml, &mut out).ok()?;
+    let n = write_pptx_notes(&refs, &note, tinta, &mut xml, &mut out).ok()?;
     out.truncate(n);
     Some(out)
 }
@@ -151,6 +173,22 @@ struct Show {
     screen: u8,
     jump: usize,
     end: bool,
+    /// Da quando si conta il tempo, e i secondi già scritti.
+    da: u32,
+    sec: u32,
+    /// Si prova con uno schermo solo: la vista di chi presenta sta su questo.
+    prova: bool,
+}
+
+/// Quello che si tocca nella vista di chi presenta.
+#[derive(Clone, Copy, PartialEq)]
+enum Mossa {
+    Avanti,
+    Indietro,
+    /// Il tempo riparte da zero.
+    Tempo,
+    Fine,
+    Note,
 }
 
 /// Diapositiva 16:9 più grande che entra in `r` con il margine `m`.
@@ -334,8 +372,16 @@ pub struct Scena {
     top: usize,
     cols: usize,
     slide_r: Rect,
-    boxes: [Rect; 2],
+    /// Titolo, testo e note.
+    boxes: [Rect; 3],
     lines: Vec<Line>,
+    /// Le note sotto la diapositiva: come vuole la persona, se no quando c'è posto. Quanto sono scese, e fin dove possono.
+    note_su: Option<bool>,
+    note_giu: i32,
+    note_max: i32,
+    /// C'è la vista di chi presenta, e quel che si tocca.
+    regia: bool,
+    mosse: Vec<(Rect, Mossa)>,
 }
 
 impl Scena {
@@ -383,8 +429,13 @@ impl Scena {
             top: 0,
             cols: 1,
             slide_r: Rect::default(),
-            boxes: [Rect::default(); 2],
+            boxes: [Rect::default(); 3],
             lines: Vec::new(),
+            note_su: None,
+            note_giu: 0,
+            note_max: 0,
+            regia: false,
+            mosse: Vec::new(),
         }
     }
 
@@ -394,7 +445,11 @@ impl Scena {
 
     fn text_mut(&mut self, f: Field) -> &mut String {
         let s = &mut self.slides[self.cur];
-        if f == Field::Title { &mut s.title } else { &mut s.body }
+        match f {
+            Field::Title => &mut s.title,
+            Field::Body => &mut s.body,
+            Field::Note => &mut s.note,
+        }
     }
 
     /// Selezione nel campo in modifica (inizio, fine).
@@ -437,6 +492,7 @@ impl Scena {
     /// Va alla diapositiva `n`, col fuoco sulle diapositive.
     fn go(&mut self, n: usize) {
         self.cur = n.min(self.slides.len() - 1);
+        self.note_giu = 0;
         self.edit = None;
         self.anchor = None;
         self.typing = false;
@@ -466,7 +522,7 @@ impl Scena {
         let s = if f == Field::Title { s.split('\n').next().unwrap_or("") } else { s };
         let (a, b) = self.sel().unwrap_or((self.caret, self.caret));
         let sl = &self.slides[self.cur];
-        if sl.title.len() + sl.body.len() + s.len() + 1 > SLIDE_BYTES + (b - a) {
+        if sl.title.len() + sl.body.len() + sl.note.len() + s.len() + 1 > SLIDE_BYTES + (b - a) {
             self.note = say("La diapositiva è piena: al massimo 4 KB di testo.", "The slide is full: 4 KB of text at most.").into();
             return;
         }
@@ -518,11 +574,11 @@ impl Scena {
 
     /// Campo e posto sotto (x, y) nella diapositiva grande.
     fn hit(&self, x: i32, y: i32) -> Option<(Field, usize)> {
-        if !self.slide_r.contains(x, y) {
+        if !self.slide_r.contains(x, y) && !self.boxes[2].contains(x, y) {
             return None;
         }
-        let f = [Field::Title, Field::Body].into_iter().zip(self.boxes).find(|(_, b)| b.inset(-8).contains(x, y)).map(|(f, _)| f);
-        let f = f.or_else(|| self.lines.iter().find(|l| y >= l.y && y < l.y + l.size * 5 / 4).map(|l| l.f))?;
+        let f = CAMPI.into_iter().zip(self.boxes).find(|(_, b)| b.inset(-8).contains(x, y)).map(|(f, _)| f);
+        let f = f.or_else(|| self.lines.iter().find(|l| l.f != Field::Note && y >= l.y && y < l.y + l.size * 5 / 4).map(|l| l.f))?;
         Some((f, self.pos(self.near(f, y)?, x)))
     }
 
@@ -626,20 +682,22 @@ impl Scena {
         }
     }
 
-    fn play(&mut self, cx: &mut Ctx, from: usize) {
+    fn play(&mut self, cx: &mut Ctx, from: usize, prova: bool) {
         self.go(from);
-        self.show = Some(Show::default());
+        self.show = Some(Show { da: cx.now_ms, prova, ..Show::default() });
+        self.regia = prova || cx.altro;
         cx.reqs.push(Req::Full(true));
     }
 
     fn stop(&mut self, cx: &mut Ctx) {
-        self.show = None;
+        (self.show, self.regia) = (None, false);
         cx.reqs.push(Req::Full(false));
     }
 
     /// Avanti o indietro in presentazione; dopo l'ultima lo schermo nero della fine.
     fn step(&mut self, cx: &mut Ctx, fwd: bool) {
         let n = self.slides.len();
+        self.note_giu = 0;
         let Some(sh) = self.show.as_mut() else { return };
         sh.screen = 0;
         match (fwd, sh.end) {
@@ -664,6 +722,9 @@ impl Scena {
             Key::Char('b' | 'B' | '.') => sh.screen = if sh.screen == 1 { 0 } else { 1 },
             Key::Char('w' | 'W' | ',') => sh.screen = if sh.screen == 2 { 0 } else { 2 },
             Key::Esc | Key::Char('-') => self.stop(cx),
+            // Le note lunghe scendono con le frecce, poi si va avanti.
+            Key::Down if self.regia && self.note_giu < self.note_max => self.note_giu += self.boxes[2].h / 2,
+            Key::Up if self.regia && self.note_giu > 0 => self.note_giu -= self.boxes[2].h / 2,
             Key::Right | Key::Down | Key::PgDn | Key::Enter | Key::Char(' ' | 'n' | 'N') => self.step(cx, true),
             Key::Left | Key::Up | Key::PgUp | Key::Backspace | Key::Char('p' | 'P') => self.step(cx, false),
             _ => return false,
@@ -719,7 +780,7 @@ impl Scena {
         let sh = m.shift;
         match k {
             Key::Esc => (self.edit, self.anchor, self.typing) = (None, None, false),
-            Key::Tab => self.begin(if f == Field::Title { Field::Body } else { Field::Title }, None),
+            Key::Tab => self.begin(if f == Field::Title { Field::Body } else if f == Field::Body && self.boxes[2].h > 0 { Field::Note } else { Field::Title }, None),
             Key::Enter if f == Field::Title => self.begin(Field::Body, None),
             Key::Enter => self.put("\n", true),
             Key::Backspace => self.erase(true),
@@ -819,17 +880,34 @@ impl Scena {
         }
         let area = Rect::new(r.x + pw, r.y, r.w - pw, r.h);
         p.fill(area, th.toolbar);
-        let s = fit(area, if pw > 0 { 28 } else { 10 });
+        let mg = if pw > 0 { 28 } else { 10 };
+        let nh = if self.note_su.unwrap_or(area.h >= 380) { (area.h / 5).clamp(56, 150) } else { 0 };
+        let s = fit(Rect::new(area.x, area.y, area.w, area.h - nh), mg);
         let cover = self.cur == 0;
         self.lines = lay(p, &self.slides[self.cur], s, cover);
-        (self.slide_r, self.boxes) = (s, boxes(s, cover));
+        let [tb, bb] = boxes(s, cover);
+        // Le note larghe come la diapositiva, coi margini suoi.
+        let nr = if nh > 0 { Rect::new(s.x, area.b() - nh, s.w, nh - mg.min(16)) } else { Rect::default() };
+        (self.slide_r, self.boxes) = (s, [tb, bb, nr]);
         let edit = self.edit.filter(|_| focus);
         let sel = edit.zip(self.sel()).map(|(f, (a, b))| (f, a, b));
         paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &self.lines, sel);
         p.stroke(s, 0, 1, th.sep);
+        if nh > 0 {
+            let on = self.edit == Some(Field::Note);
+            p.rrect(nr, 10, ui::incavo(th));
+            if on && focus {
+                p.stroke(nr, 10, 2, th.accent);
+            }
+            let dove = nr.inset(10);
+            if self.text(Field::Note).is_empty() && !on {
+                p.text_fit(dove.x, dove.y, th.fs, "Note per chi presenta", th.text2, dove.w, Weight::Regular);
+            }
+            self.paint_note(p, dove, th.fs, th, sel, edit == Some(Field::Note));
+        }
         // Segnaposto come in Impress; il campo in modifica ha il suo riquadro.
         let (ts, bs) = sizes(s.w, cover);
-        for (k, f) in [Field::Title, Field::Body].into_iter().enumerate() {
+        for (k, f) in CAMPI.into_iter().take(2).enumerate() {
             let b = self.boxes[k];
             if self.edit == Some(f) {
                 p.stroke(b.inset(-4), 0, 1, if focus { th.accent } else { th.sep });
@@ -841,11 +919,118 @@ impl Scena {
                 p.fit_raw(b.cx() - w / 2, y, size, t, MUTED, b.w, Face::Ui, Weight::Regular);
             }
         }
-        if let Some(i) = edit.and_then(|f| self.line_of(f, self.caret)) {
+        if let Some(i) = edit.filter(|&f| f != Field::Note).and_then(|f| self.line_of(f, self.caret)) {
             let l = &self.lines[i];
             let x = x_at(l, self.text(l.f), self.caret);
             p.fill(Rect::new(x, l.y, (l.size / 16).max(1), l.size * 5 / 4), INK);
         }
+    }
+
+    /// Le note della diapositiva in `r`, scese quanto serve: dove si scrive, o dove le ha portate la rotella.
+    fn paint_note(&mut self, p: &mut Painter, r: Rect, size: i32, th: &crate::theme::Theme, sel: Option<(Field, usize, usize)>, scrive: bool) {
+        let n = self.lines.len();
+        let tot = wrap(p, &self.slides[self.cur].note, Field::Note, r, size, false, false, &mut self.lines) - size / 4 - r.y;
+        self.note_max = (tot - r.h).max(0);
+        if let Some(i) = self.line_of(Field::Note, self.caret).filter(|_| scrive) {
+            let y = self.lines[i].y - r.y;
+            self.note_giu = self.note_giu.min(y).max(y + size * 5 / 4 - r.h);
+        }
+        self.note_giu = self.note_giu.clamp(0, self.note_max);
+        self.lines[n..].iter_mut().for_each(|l| l.y -= self.note_giu);
+        let old = p.clip_to(r);
+        let t = &self.slides[self.cur].note;
+        for l in &self.lines[n..] {
+            if let Some((_, a, b)) = sel.filter(|q| q.0 == l.f && q.1 <= l.b && q.2 > l.a) {
+                let x0 = x_at(l, t, a.max(l.a));
+                let x1 = if b > l.b { x_at(l, t, l.b) + size / 3 } else { x_at(l, t, b) };
+                p.fill(Rect::new(x0, l.y, x1 - x0, size * 5 / 4), th.sel_soft);
+            }
+            p.text_raw(l.x, l.y, size, t.get(l.a..l.b).unwrap_or(""), th.text, Face::Ui, Weight::Regular);
+        }
+        if let Some(l) = self.line_of(Field::Note, self.caret).filter(|_| scrive).map(|i| &self.lines[i]) {
+            p.fill(Rect::new(x_at(l, t, self.caret), l.y, 1, size * 5 / 4), th.text);
+        }
+        p.restore(old);
+        ui::scrollbar(p, Rect::new(r.x, r.y, r.w + 8, r.h), tot, r.h, self.note_giu, th);
+    }
+
+    /// Che cosa vede il pubblico: la diapositiva, il nero o il bianco.
+    fn paint_show(&self, p: &mut Painter, r: Rect) {
+        let Some(sh) = &self.show else { return };
+        p.fill(r, if sh.screen == 2 { 0xFFFFFFFF } else { 0xFF000000 });
+        if sh.screen == 0 && !sh.end {
+            let (s, cover) = (fit(r, 0), self.cur == 0);
+            let lines = lay(p, &self.slides[self.cur], s, cover);
+            paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None);
+        }
+    }
+
+    /// La vista di chi presenta: adesso, la prossima, le note e il tempo. In verticale una cosa sotto l'altra, coi
+    /// comandi in basso, dove arriva il pollice.
+    fn draw_regia(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = cx.th;
+        self.mosse.clear();
+        p.fill(r, th.window);
+        let (n, g) = (self.slides.len(), (r.w.min(r.h) / 40).clamp(8, 20));
+        let (q, bh) = (r.inset((r.w.min(r.h) / 20).clamp(10, 40)), if r.h < 400 { 32 } else { 44 });
+        let lato = r.w > r.h;
+        let ora = if lato { fit(Rect::new(q.x, q.y, (q.w - g) * 61 / 100, q.h - bh - g), 0) } else { Rect::new(q.x, q.y, q.w, q.w * 9 / 16) };
+        // Di fianco il blocco sta in mezzo all'altezza, e le note finiscono dove finiscono i comandi.
+        let ora = if lato { Rect::new(q.x, q.y + (q.h - ora.h - g - bh) / 2, ora.w, ora.h) } else { ora };
+        let barra = Rect::new(ora.x, if lato { ora.b() + g } else { q.b() - bh }, ora.w, bh);
+        let col = if lato { Rect::new(ora.r() + g, ora.y, q.r() - ora.r() - g, barra.b() - ora.y) } else { Rect::new(q.x, ora.b() + g, q.w, barra.y - ora.b() - 2 * g) };
+        let sh = self.show.as_ref().map_or((0, false, 0), |s| (s.screen, s.end, s.sec));
+        self.paint_show(p, ora);
+        let detto = match sh {
+            (1, ..) => say("Schermo nero: B per tornare", "Black screen: B to go back"),
+            (2, ..) => say("Schermo bianco: W per tornare", "White screen: W to go back"),
+            (_, true, _) => say("Fine della presentazione", "End of presentation"),
+            _ => "",
+        };
+        let w = p.width_raw(th.fs, detto, Face::Ui, Weight::Regular);
+        p.text_raw(ora.cx() - w / 2, ora.cy() - th.fs / 2, th.fs, detto, 0xFF9A9A9A, Face::Ui, Weight::Regular);
+        self.mosse.push((ora, Mossa::Avanti));
+        // Poi: quella che viene, o che non ce n'è più.
+        let fatta = self.cur + 1 >= n;
+        p.text_fit(col.x, col.y, th.fs, if fatta { "È l'ultima" } else { "Poi" }, th.text2, col.w, Weight::Regular);
+        let y = col.y + th.fs * 3 / 2 + 4;
+        let w = if lato { col.w } else { col.w / 2 }.min((col.h * 6 / 10 - th.fs * 2).max(16) * 16 / 9);
+        let poi = Rect::new(col.x, y, w, if fatta { 0 } else { w * 9 / 16 });
+        if !fatta {
+            let s = &self.slides[self.cur + 1];
+            if poi.w < 200 {
+                paint_thumb(p, s, poi, false, self.tinta);
+            } else {
+                let lines = lay(p, s, poi, false);
+                paint_slide(p, s, poi, false, self.tinta, &lines, None);
+            }
+            self.mosse.push((poi, Mossa::Avanti));
+        }
+        let y = poi.b() + g;
+        let nr = Rect::new(col.x, y, col.w - 8, col.b() - y);
+        self.lines.clear();
+        self.boxes[2] = nr;
+        self.paint_note(p, nr, (q.w / 60).clamp(th.fs + 1, 24), th, None, false);
+        self.mosse.push((nr, Mossa::Note));
+        // I comandi: indietro e avanti, a che punto è, il tempo, fine.
+        let b = |k: i32| Rect::new(barra.x + k * (bh + 4), barra.y, bh, bh);
+        for (z, s, nome, m) in [(b(0), Sym::Back, "Indietro", Mossa::Indietro), (b(1), Sym::Forward, "Avanti", Mossa::Avanti), (Rect::new(barra.r() - bh, barra.y, bh, bh), Sym::Ferma, "Fine", Mossa::Fine)] {
+            ui::icon_button(p, cx.icons, z, s, false, th);
+            p.nome(z, crate::lang::tr(nome));
+            self.mosse.push((z, m));
+        }
+        let (fs, x) = (th.fs * 3 / 2, b(1).r() + 12);
+        let t = format!("{:02}:{:02}", sh.2 / 60, sh.2 % 60);
+        let w = p.width_raw(fs, &t, Face::Mono, Weight::Bold);
+        let z = Rect::new(barra.r() - bh - 8 - w - 24, barra.y, w + 24, bh);
+        if p.tocco(z) > 0 {
+            p.rrect(z, bh / 2, th.hover);
+        }
+        p.nome(z, crate::lang::tr("Riparti da zero"));
+        p.text_raw(z.x + 12, z.cy() - fs * 5 / 8, fs, &t, th.text, Face::Mono, Weight::Bold);
+        self.mosse.push((z, Mossa::Tempo));
+        let t = format!("{} {} {n}", self.cur + 1, say("di", "of"));
+        p.text_fit(x, barra.cy() - th.fs * 5 / 8, th.fs, &t, th.text2, z.x - x, Weight::Regular);
     }
 
     /// Miniatura `i` con la cornice (spessa e d'accento per quella scelta).
@@ -927,21 +1112,34 @@ impl App for Scena {
         self.show.is_some()
     }
 
+    fn buio(&self) -> bool {
+        self.regia
+    }
+
+    fn fuori(&self) -> Option<u32> {
+        self.show.as_ref().map(|s| (self.cur as u32) << 3 | (s.screen as u32) << 1 | s.end as u32)
+    }
+
+    fn disegna_fuori(&self, p: &mut Painter, r: Rect) {
+        self.paint_show(p, r);
+    }
+
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = cx.th;
         self.thumbs.clear();
         self.fix();
+        if self.regia {
+            return self.draw_regia(cx, p, r);
+        }
         if let Some(sh) = &self.show {
-            p.fill(r, if sh.screen == 2 { 0xFFFFFFFF } else { 0xFF000000 });
             if sh.end && sh.screen == 0 {
+                p.fill(r, 0xFF000000);
                 let t = say("Fine della presentazione. Fai clic per uscire.", "End of presentation. Click to exit.");
                 let size = (r.w / 60).max(th.fs);
                 let w = p.width_raw(size, t, Face::Ui, Weight::Regular);
                 p.text_raw(r.cx() - w / 2, r.cy() - size / 2, size, t, 0xFF9A9A9A, Face::Ui, Weight::Regular);
-            } else if sh.screen == 0 {
-                let (s, cover) = (fit(r, 0), self.cur == 0);
-                let lines = lay(p, &self.slides[self.cur], s, cover);
-                paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None);
+            } else {
+                self.paint_show(p, r);
             }
             return;
         }
@@ -974,7 +1172,16 @@ impl App for Scena {
             return;
         }
         if self.show.is_some() {
-            return self.step(cx, true);
+            let m = self.mosse.iter().rev().find(|m| m.0.contains(x, y)).map(|m| m.1);
+            match m.filter(|_| self.regia) {
+                None if self.regia => {}
+                None | Some(Mossa::Avanti) => self.step(cx, true),
+                Some(Mossa::Indietro) => self.step(cx, false),
+                Some(Mossa::Fine) => self.stop(cx),
+                Some(Mossa::Tempo) => self.show.iter_mut().for_each(|s| (s.da, s.sec) = (cx.now_ms, 0)),
+                Some(Mossa::Note) => {}
+            }
+            return;
         }
         self.note.clear();
         if self.toast_r.contains(x, y) {
@@ -1035,8 +1242,10 @@ impl App for Scena {
         }
     }
 
-    fn wheel(&mut self, cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.show.is_some() {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.boxes[2].contains(x, y) && (self.regia || self.show.is_none() && !self.sorter) {
+            self.note_giu = (self.note_giu - d * cx.th.fs * 2).clamp(0, self.note_max);
+        } else if self.show.is_some() {
             self.step(cx, d < 0);
         } else if d != 0 && self.edit.is_none() {
             self.go(if d < 0 { self.cur + 1 } else { self.cur.saturating_sub(1) });
@@ -1053,7 +1262,7 @@ impl App for Scena {
         self.note.clear();
         self.fix();
         if k == Key::F(5) {
-            self.menu(cx, if m.shift { HERE } else { PLAY });
+            self.menu(cx, if m.alt { PROVA } else if m.shift { HERE } else { PLAY });
             return true;
         }
         if m.ctrl && !m.alt {
@@ -1102,7 +1311,7 @@ impl App for Scena {
         let righe = self.lines.iter().filter(|l| l.f == f && a <= l.b && b > l.a);
         let r = righe.map(|l| (l, x_at(l, t, a.max(l.a)))).map(|(l, x)| Rect::new(x, l.y, x_at(l, t, b.min(l.b)) - x, l.size * 5 / 4)).reduce(|x, y| x.union(&y))?;
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
-        Some(crate::app::Scelti::accanto(self.slide_r, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)]))
+        Some(crate::app::Scelti::accanto(if f == Field::Note { self.boxes[2] } else { self.slide_r }, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)]))
     }
 
     fn chiede(&mut self) -> Option<Chiede> {
@@ -1133,6 +1342,12 @@ impl App for Scena {
         if self.read_failed && !self.notified {
             self.notified = true;
             cx.reqs.push(Req::Notify { app: AppKind::Scena, title: say("Presentazione non aperta", "Presentation not opened").into(), body: import_error().into() });
+        }
+        if let Some(s) = &mut self.show {
+            let (r, sec) = (s.prova || cx.altro, cx.now_ms.wrapping_sub(s.da) / 1000);
+            let cambia = r != self.regia || r && sec != s.sec;
+            (self.regia, s.sec) = (r, sec);
+            return cambia;
         }
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.1) >= 8000) {
             self.toast = None;
@@ -1232,12 +1447,13 @@ impl App for Scena {
                     MenuItem::new("Sposta giù", "Ctrl Maiusc ↓", DOWN).enabled(ok && c + 1 < n),
                 ],
             ),
-            ("Vista", vec![MenuItem::new("Normale", "", NORMAL).on(!self.sorter), MenuItem::new("Ordine diapositive", "", SORTER).sym(Sym::Grid).on(self.sorter)]),
+            ("Vista", vec![MenuItem::new("Normale", "", NORMAL).on(!self.sorter), MenuItem::new("Ordine diapositive", "", SORTER).sym(Sym::Grid).on(self.sorter), MenuItem::sep(), MenuItem::new("Note per chi presenta", "", NOTE).on(self.boxes[2].h > 0)]),
             (
                 "Presentazione",
                 vec![
                     MenuItem::new("Presenta dall'inizio", "F5", PLAY).sym(Sym::Slideshow).enabled(ok),
                     MenuItem::new("Presenta da qui", "Maiusc F5", HERE).enabled(ok),
+                    MenuItem::new("Prova con le note", "Alt F5", PROVA).enabled(ok),
                     MenuItem::sep(),
                     MenuItem::new("Colore della presentazione…", "", COLORE).sym(Sym::Tinta).enabled(ok),
                 ],
@@ -1265,8 +1481,14 @@ impl App for Scena {
             DOWN => self.shift(self.cur + 1),
             FIRST => self.shift(0),
             LAST => self.shift(usize::MAX),
-            PLAY => self.play(cx, 0),
-            HERE => self.play(cx, self.cur),
+            PLAY => self.play(cx, 0, false),
+            HERE => self.play(cx, self.cur, false),
+            PROVA => self.play(cx, self.cur, true),
+            NOTE => {
+                let on = self.boxes[2].h == 0 || self.sorter;
+                (self.note_su, self.sorter) = (Some(on), false);
+                if on { self.begin(Field::Note, None) } else if self.edit == Some(Field::Note) { self.edit = None }
+            }
             NORMAL => self.sorter = false,
             SORTER => (self.sorter, self.edit, self.anchor) = (!self.sorter, None, None),
             UNDO => self.undo_redo(true),
@@ -1297,9 +1519,9 @@ mod tests {
     #[test]
     fn testo_unicode_diapositive_vuote_e_separatori_tornano_uguali() {
         let slides = vec![
-            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into() },
+            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into(), note: "piano, poi & < forte\n\nfine".into() },
             Slide::default(),
-            Slide { title: " fine ".into(), body: " Corpo  ".into() },
+            Slide { title: " fine ".into(), body: " Corpo  ".into(), note: String::new() },
         ];
         let bytes = package(&slides, 0x208F5A).unwrap();
         assert!(unpack(&bytes).unwrap() == (slides, 0x208F5A));

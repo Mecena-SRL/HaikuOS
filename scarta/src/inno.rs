@@ -1,10 +1,9 @@
 //! I programmi di installazione fatti con Inno Setup (jrsoftware.org), dalla 5.5 Unicode alla 6.5. Le sue tabelle cambiano a ogni
 //! versione, quindi non si leggono dall'inizio: si cercano le voci dei file, che si riconoscono perché stanno tutte in fila.
-use crate::{giunta, lzma, n32, Esito, Voce, TROPPO};
+use crate::{ROTTO, giunta, lzma, n32, Esito, Voce, TROPPO};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-const ROTTO: &str = "Il programma di installazione è rovinato.";
 const FIRMA: &[u8] = b"rDlPtS\xCD\xE6\xD7\x7B\x0B\x2A";
 
 /// Dove stanno le tabelle e i dati.

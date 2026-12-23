@@ -12,6 +12,7 @@ extern "C" {
     fn mmap(at: P, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> P;
     fn munmap(at: P, n: usize) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn access(path: S, how: c_int) -> c_int;
 }
 
 vere! { sdl &[c"libSDL2-2.0.so.0"];
@@ -269,8 +270,10 @@ unsafe extern "C" fn evento(_: P, e: *mut Evento) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn SDL_CreateWindow(t: S, x: c_int, y: c_int, w: c_int, h: c_int, flags: u32) -> P {
-    // Senza SDL_WINDOW_OPENGL: molti lo chiedono, ma poi si accontentano.
-    sdl::SDL_CreateWindow(t, x, y, w, h, flags & !2)
+    // Senza un motore 3D (`officina` lo mette a chi lo chiede) niente SDL_WINDOW_OPENGL: molti lo vogliono, ma poi si
+    // accontentano.
+    let tre_d = access(c"/usr/share/glvnd/egl_vendor.d".as_ptr(), 0) == 0;
+    sdl::SDL_CreateWindow(t, x, y, w, h, if tre_d { flags } else { flags & !2 })
 }
 #[no_mangle]
 pub unsafe extern "C" fn SDL_DestroyWindow(w: P) {

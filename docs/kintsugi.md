@@ -162,6 +162,8 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
 | Limite e spazio garantito per volume (`set_limits`), uso contato blocco per blocco | Fatto | `a_volume_stops_at_its_limit`, `a_volume_keeps_its_guaranteed_space` |
 | Pool pieno: ciò che non ci sta si rifiuta prima di accettarlo, e cancellare funziona sempre | Fatto | `a_full_pool_still_deletes`, `random_ops_on_a_full_pool` |
+| Nomi che non distinguono maiuscole né accenti composti o staccati, per volume, anche su uno già pieno (`set_nocase`, in Dischi «Ignora le maiuscole») | Fatto | `names_that_ignore_case`, `a_volume_starts_and_stops_ignoring_case`, `random_names_that_ignore_case`, `tests/fold.rs` |
+| Volume di sistema sigillato: impronta di tutto il contenuto uguale su ogni computer, firmata una volta nella release; si legge soltanto, e solo se la firma è buona (`seal_volume`, `check_seal`) | Fatto | `kintsugi/tests/seal.rs` (1500 volumi contraffatti), `volume_sigillato_dallo_slot`, `x86/scripts/test-sigillo.sh` |
 | Regole di accesso (ACL, diritti di NFSv4) su file e cartelle, ereditate da ciò che c'è, che nasce e che arriva | Fatto | `access_rules_inherit_and_persist`, `random_access_rules_follow_the_folders`, in rete `x86/scripts/test-nas.sh` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
@@ -309,13 +311,26 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: AVX2 per impronte, cifratura e parità, se la CPU lo ha (paragrafo 6);
    - da fare: commit concorrente dei dataset.
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
-4. fatto: quote e spazio garantito per volume; regole di accesso (ACL). Da fare: **nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+4. fatto: quote e spazio garantito per volume; regole di accesso (ACL); nomi senza maiuscole per volume; volume di sistema sigillato.
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
 7. **Deframmentazione in background** per HDD.
 
 ## 9. Limiti attuali, dichiarati
 
+- **Volumi sigillati (`src/seal.rs`):**
+  - la radice Merkle del pool non si può firmare una volta per tutti: contiene le posizioni dei blocchi, diverse su ogni disco. Il sigillo è quindi un elenco a parte: nome, tipo, permessi, regole, attributi e taglia di ogni voce, e un'impronta BLAKE3 per ogni record da 64 KB. Dipende solo dal contenuto. Le date non sono coperte;
+  - all'apertura si controllano la firma e l'elenco contro l'albero. I contenuti si controllano a ogni lettura (come fs-verity e l'SSV di APFS), quindi l'avvio non rilegge tutto. Finché il controllo non riesce il volume non si legge;
+  - chi ha il disco in mano può rifare tutte le impronte del pool ma non la firma: può solo far sparire il volume o renderlo illeggibile;
+  - il kernel copia nel volume `System` i file dello slot avviato (`/Kernel`, `/Firmware`), a pezzi e a sistema fermo, dopo un avvio sano. La copia nuova prende il posto della vecchia in una sola transazione (`replace_fs`). Se il sigillo non torna avvisa e la rifà;
+  - la firma (`boot/system.sig`) la fa `x86/scripts/mkseal.sh` con la chiave degli aggiornamenti. Un sistema compilato in casa, senza chiave, non ha il volume;
+  - volumi cifrati e cartelle protette non si sigillano;
+  - **limite:** il sistema si avvia ancora dallo slot FAT, che controlla GRUB (docs/secure-boot.md). Il volume è una copia verificata, non ancora ciò che si esegue.
+- **Nomi senza maiuscole (`src/fold.rs`):**
+  - la chiave di un nome nella cartella viene dalla sua forma ripiegata (confronto canonico senza maiuscole di Unicode), quindi una ricerca costa quanto prima. Il nome resta scritto come l'ha dato chi l'ha creato, e rinominare «foto» in «Foto» funziona;
+  - le tabelle sono quelle di Unicode 15.1 e fanno parte del formato su disco: non si rigenerano con un'altra versione. Un carattere nato dopo vale solo sé stesso;
+  - il cambio su un volume già pieno riscrive le cartelle in una sola transazione. Se due nomi si scontrano dice quali e non cambia niente. Le cartelle protette devono essere aperte. Gli snapshot tengono la regola che avevano;
+  - un kernel nato prima di questa funzione non la riconosce: su quel volume non troverebbe i file coi nomi giusti. L'invio (`send`) da un volume così usa un'altra firma, che un ricevente vecchio rifiuta.
 - **Regole di accesso (`src/acl.rs`):** una lista ordinata di «consenti» e «nega» per utente, gruppo o tutti; per ogni diritto vale la prima regola che corrisponde, e le proprie vengono prima delle ereditate. Stanno in una voce a parte dell'albero, e un bit nell'inode dice se ci sono: chi non le usa non paga letture in più.
   - Oggi le applica solo l'accesso in rete (`Gate`: WebDAV e SFTP), dove possono solo restringere ciò che la condivisione concede. Sulla scrivania le app girano senza un utente finché manca ring 3 (docs/users.md).
   - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.

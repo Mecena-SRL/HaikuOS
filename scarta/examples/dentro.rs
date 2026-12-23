@@ -1,8 +1,33 @@
 //! Elenca cosa c'è in un programma di installazione, o lo tira fuori: `dentro FILE [CARTELLA]`.
+use haiku_scarta::mac::Cosa;
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let b = std::fs::read(&a[1]).unwrap();
     let t = std::time::Instant::now();
+    if haiku_scarta::mac::riconosci(&b) {
+        let d = match haiku_scarta::mac::apri(&b, 2 << 30) {
+            Ok(d) => d,
+            Err(e) => return println!("no: {e}"),
+        };
+        println!("«{}» {} in {} ms, {} cose", d.nome, d.versione, t.elapsed().as_millis(), d.roba.len());
+        for (p, c) in &d.roba {
+            match (c, a.get(2)) {
+                (Cosa::File { byte, .. }, Some(c)) => {
+                    let p = std::path::Path::new(c).join(p);
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    std::fs::write(p, byte).unwrap();
+                }
+                (Cosa::File { byte, esegue }, _) => println!("{:9} {} {p}", byte.len(), if *esegue { 'x' } else { ' ' }),
+                (Cosa::Link(l), _) => println!("{:>9}   {p} -> {l}", "link"),
+            }
+        }
+        match haiku_scarta::mac::app::programma(d) {
+            Ok(p) => println!("app «{}» {} apre {} finestre {} icona {:?} comandi {:?}, {} file, {} byte", p.nome, p.versione, p.prog, p.finestre, p.icona.map(|i| i.len()), p.comandi, p.roba.len(), p.roba.iter().map(|r| if let Cosa::File { byte, .. } = &r.1 { byte.len() } else { 0 }).sum::<usize>()),
+            Err(e) => println!("app no: {e}"),
+        }
+        return;
+    }
     let d = match haiku_scarta::apri(&b, 1 << 30) {
         Ok(d) => d,
         Err(e) => return println!("no: {e}"),

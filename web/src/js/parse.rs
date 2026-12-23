@@ -156,6 +156,8 @@ pub type Body = (Scope, Vec<Stmt>);
 
 pub enum Stmt {
     Empty,
+    /// Qui comincia una riga (`Goal::Steps`).
+    Line(u32, B<Stmt>),
     Expr(Expr),
     Var(Dk, Vec<(Pat, Option<Expr>)>),
     Class(B<Class>),
@@ -360,12 +362,16 @@ pub struct Parser<'a> {
     anon: bool,
     this: Str,
     args: Str,
+    /// Servono le righe delle istruzioni: fin dove si è contato (posizione e riga).
+    lines: Option<(u32, u32)>,
 }
 
 /// Come si legge un sorgente.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Goal {
     Script,
+    /// Come `Script`, per eseguirlo una riga alla volta: tutte le variabili stanno negli ambienti.
+    Steps,
     Module,
     /// Testo fatto da `Function(…)`
     Function,
@@ -381,13 +387,14 @@ pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, floor: usize) -> R<(B<Fun
     let (this, args) = (atoms.get("this"), atoms.get("arguments"));
     let module = goal == Goal::Module;
     let (cx, strict) = match goal {
-        Goal::Script | Goal::Function => (0, false),
+        Goal::Script | Goal::Steps | Goal::Function => (0, false),
         Goal::Module => (A_AWAIT, true),
         Goal::Eval(c, s) => (c, s),
     };
     let mut p = Parser {
         lx: Lex::new(src, atoms, module), sc: Vec::new(), strict, cx, no_in: false, floor, labels: Vec::new(), loops: 0, switches: 0, arrows: Vec::new(), scanned: 0, paren: 0, keys: 0, label_fn: false,
         mi: ModInfo::default(), priv_ok: matches!(goal, Goal::Eval(..)), anon: goal == Goal::Function, this, args,
+        lines: (goal == Goal::Steps).then_some((0, 1)),
     };
     let r = p.program(goal);
     r.map(|f| (f, core::mem::take(&mut p.mi))).map_err(|e| {
@@ -544,7 +551,7 @@ impl<'a> Parser<'a> {
         if let (Some(up), true) = (self.sc.last_mut(), !s.func || s.arrow) {
             up.leaks += s.leaks;
         }
-        if s.s.eval {
+        if s.s.eval || self.lines.is_some() {
             s.s.vars.iter_mut().for_each(|d| d.cap = true);
         }
         for r in &s.refs.v {
@@ -998,7 +1005,17 @@ impl<'a> Parser<'a> {
     /// `decl`: qui si può dichiarare (non è il corpo nudo di un `if` o di un ciclo).
     fn stmt(&mut self, decl: bool) -> R<Stmt> {
         self.deeper()?;
-        self.stmt1(decl)
+        let line = self.line(decl);
+        let s = self.stmt1(decl)?;
+        Ok(if let Some(l) = line { Stmt::Line(l, Box::new(s)) } else { s })
+    }
+    /// La riga dell'istruzione che comincia qui, se serve. Una funzione dichiarata è già lì: non è una riga.
+    fn line(&mut self, decl: bool) -> Option<u32> {
+        let (at, line) = self.lines.filter(|_| decl && !self.is_kw(Kw::Function) && !self.is_kw(Kw::Async))?;
+        let pos = self.lx.k.pos;
+        let line = line + self.lx.s.get(at as usize..pos as usize)?.matches('\n').count() as u32;
+        self.lines = Some((pos, line));
+        Some(line)
     }
     fn stmt1(&mut self, decl: bool) -> R<Stmt> {
         let pos = self.lx.k.pos;

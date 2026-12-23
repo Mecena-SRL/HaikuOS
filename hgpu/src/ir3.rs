@@ -46,7 +46,9 @@ const ZERO: Arg = C(2);
 const TRASH: Arg = C(3);
 /// Qui la scheda scrive il numero del blocco nel lancio, sulle tre dimensioni.
 pub const BLOCK: u32 = 4;
-const HEAD: u32 = 8;
+/// E qui ciò che non serve: vuole sempre un posto anche per quello.
+pub const LOST: u32 = 8;
+const HEAD: u32 = 12;
 /// Parole che la scheda tiene per le costanti di un lancio.
 const FILE: usize = 2048;
 /// Quanti blocchi porta al più un lancio: si contano con 24 bit.

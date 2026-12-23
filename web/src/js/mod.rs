@@ -22,12 +22,14 @@ pub mod promise;
 pub mod proxy;
 pub mod regex;
 pub mod regexp;
+pub mod sosta;
 pub mod string;
 pub mod typed;
 pub mod uni;
 pub mod value;
 pub mod vm;
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
@@ -205,6 +207,8 @@ pub struct Interp {
     late: u8,
     /// La chiave `prototype`.
     prototype: Str,
+    /// Dove fermarsi, per chi prova un programma.
+    sosta: Option<Box<sosta::Sosta>>,
     fuel: i64,
     pub steps: u64,
     pub max_steps: u64,
@@ -497,7 +501,7 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, tz: 0, host: Host::default(),

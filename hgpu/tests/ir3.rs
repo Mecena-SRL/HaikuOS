@@ -5,7 +5,7 @@ mod fiber;
 
 use caso::{Caso, Rng, Taste, TASTES};
 use fiber::{Far, Ram, Wave};
-use haiku_gpu::ir3::{emit, Kernel, BLOCK};
+use haiku_gpu::ir3::{emit, Kernel, BLOCK, LOST};
 use haiku_gpu::{cpu, kernels, resize, rgba32, AtomOp, BinOp, Error, Mem, Program, UnOp, R};
 
 /// Dove stanno la memoria dei blocchi, la parola a zero e quella che nessuno legge.
@@ -59,6 +59,7 @@ fn launch(k: &Kernel, wave: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u
     for group in 0..groups {
         let mut args = consts.clone();
         args[BLOCK as usize..][..4].copy_from_slice(&[group, 0, 0, 0xbad_bad0]);
+        args[LOST as usize..][..4].fill(0xbad_bad0);
         far.1 = OWN[0] + group * k.shared..OWN[0] + (group + 1) * k.shared;
         let mut m = Ram { args, far: &mut far, ulp, fresh: Default::default() };
         let mut all: Vec<Wave> = (0..k.width.div_ceil(wave))
@@ -239,8 +240,8 @@ fn registri_finiti() {
         p.block = block;
         assert_eq!(emit(p.code().unwrap(), 16).is_ok(), fits);
     }
-    // Le costanti di un lancio sono 2048 parole: otto davanti, i fili, due per ogni buffer.
-    for (n, fits) in [(2048 - 8 - 1 - 2, true), (2048 - 8 - 1 - 1, false)] {
+    // Le costanti di un lancio sono 2048 parole: dodici davanti, i fili, due per ogni buffer.
+    for (n, fits) in [(2048 - 12 - 1 - 2, true), (2048 - 12 - 1 - 1, false)] {
         let mut p = Box::new(Program::<8192>::new());
         let (g, two) = (p.gid(), p.konst(2));
         let (at, mut v) = (p.shl(g, two), g);

@@ -35,6 +35,7 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod gpus;
+mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;
@@ -71,6 +72,7 @@ mod simd;
 mod smp;
 mod snd;
 mod synth;
+mod system;
 mod cpumk;
 mod elastic;
 mod user;
@@ -248,6 +250,7 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(feature = "audio-test")]
     if cores > 1 {
         snd::cook_selftest();
+        snd::live_selftest();
     }
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
     let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
@@ -454,6 +457,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
@@ -508,11 +512,19 @@ pub extern "C" fn kmain() -> ! {
             kprintln!("[ok] framebuffer VBE con desktop");
             #[cfg(feature = "prova-s3")]
             {
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
-                console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::across_s3(sleep);
+                #[cfg(not(feature = "audio-test"))]
+                sleep();
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();

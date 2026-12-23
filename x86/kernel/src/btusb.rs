@@ -70,7 +70,7 @@ impl BtUsb {
         let buf = self.mem.phys + 4096;
         let mut got = 0;
         while got < 2 || got < 2 + out[1] as usize {
-            let n = self.usb.xfer(&mut self.events, self.ep, buf, 64, us)?.min(out.len() - got);
+            let n = haiku_wifi::attendi(self.usb.xfer(&mut self.events, self.ep, buf, 64, us))?.min(out.len() - got);
             // SAFETY: il controller ha scritto `n` ≤ 64 byte a `buf`, memoria nostra.
             unsafe { copy_nonoverlapping(buf as *const u8, out[got..].as_mut_ptr(), n) };
             got += n;

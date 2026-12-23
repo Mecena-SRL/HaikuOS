@@ -45,7 +45,7 @@ pub unsafe fn ask(owner: Hwnd, q: &Ask) -> Result<Option<(Vec<Vec<u16>>, u32)>, 
     let t = st(|s| {
         let own = [owner, s.active].into_iter().map(|h| paint::top(s, h)).chain(s.tops.iter().copied());
         let t = own.into_iter().find(|&h| s.wnds.get(h).is_some_and(|w| w.style & wnd::WS_VISIBLE != 0));
-        t.filter(|_| s.file.is_none()).inspect(|_| s.file = Some(None))
+        t.filter(|_| s.file.is_none()).inspect(|_| (s.file, s.asker) = (Some(None), GetCurrentThreadId()))
     });
     let t = t.ok_or(())?;
     let mut v: Vec<u16> = alloc::format!("{} {} {} {}\n", q.save as u8, q.many as u8, q.kind, q.folder as u8 | (q.any as u8) << 1).encode_utf16().collect();

@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod dove;
+mod gara;
 pub mod geom;
 mod lista;
 mod programmi;
@@ -16,7 +17,8 @@ mod scheda;
 mod tela;
 
 pub use dove::Dove;
-pub use lista::Lista;
+pub use gara::Costo;
+pub use lista::{unisci, Lista};
 pub use px::{Bitmap, Px};
 pub use scheda::{Aspetta, Scheda};
 pub use tela::{Come, Cosa, Tela};

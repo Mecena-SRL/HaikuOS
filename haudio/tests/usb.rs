@@ -316,7 +316,7 @@ fn segue_l_orologio_della_scheda() {
         Fmt::S32.write(&ramp, &mut raw, &mut Dither::new());
         let p = Tube::new(raw.len());
         p.write(&raw);
-        e.attach(SYSTEM, To::Out, Config::new(48_000, 4, Fmt::S32), Source::Pipe(p), false).unwrap();
+        e.attach(SYSTEM, To::Out, Config::new(48_000, 4, Fmt::S32), Source::Pipe(p)).unwrap();
         for t in 0..20_000 {
             f.1.fetch_add(1000, Relaxed);
             e.tick(1000);
@@ -347,8 +347,8 @@ fn registra_e_suona_insieme() {
     e.add_card(Box::new(u));
     let (rec, play) = (Tube::new(4 << 20), Tube::new(1 << 20));
     let c = Config::new(48_000, 4, Fmt::S32);
-    e.attach(SYSTEM, To::Out, c, Source::Pipe(play), false).unwrap();
-    e.attach(SYSTEM, To::In, c, Source::Pipe(rec.clone()), false).unwrap();
+    e.attach(SYSTEM, To::Out, c, Source::Pipe(play)).unwrap();
+    e.attach(SYSTEM, To::In, c, Source::Pipe(rec.clone())).unwrap();
     for _ in 0..2000 {
         f.1.fetch_add(1000, Relaxed);
         e.tick(1000);
@@ -406,7 +406,7 @@ fn tastiera_midi() {
     e.add_card(Box::new(card));
     let c = e.add_card(Box::new(keys));
     let down = Arc::new(AtomicU64::new(0));
-    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone()))), false).unwrap();
+    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone())))).unwrap();
     e.listen(SYSTEM, None, Ear::Live(id)).unwrap();
     let ear = Tube::new(1024);
     e.listen(SYSTEM, Some(Dev { card: c, port: 2 }), Ear::Pipe(ear.clone())).unwrap();
@@ -445,7 +445,7 @@ fn strumento_di_casa() {
     e.add_card(Box::new(card));
     e.add_card(Box::new(keys));
     let down = Arc::new(AtomicU64::new(0));
-    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone()))), false).unwrap();
+    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone())))).unwrap();
     e.house(Some(id));
     assert!(e.live::<Step>(id).is_some() && e.live::<Synth>(id).is_none());
     let press = |e: &mut Engine| {
@@ -472,7 +472,7 @@ fn torna_al_suo_posto() {
     e.add_card(Box::new(other));
     let c = e.add_card(Box::new(u));
     let port = Dev { card: c, port: 0 };
-    let id = e.attach(SYSTEM, To::Port(port), Config::new(48_000, 2, Fmt::S16), Source::Live(Box::new(Step(Arc::default()))), false).unwrap();
+    let id = e.attach(SYSTEM, To::Port(port), Config::new(48_000, 2, Fmt::S16), Source::Live(Box::new(Step(Arc::default())))).unwrap();
     assert!(e.health(port).is_some());
     f.0.lock().unwrap().gone = true;
     assert!(e.rest());

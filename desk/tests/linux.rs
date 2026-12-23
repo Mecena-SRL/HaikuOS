@@ -10,7 +10,7 @@ use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
-use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
@@ -151,6 +151,9 @@ fn cassa(c: haiku_desk::suono::Cosa) -> Option<Box<dyn haiku_desk::suono::Voce>>
     Some(Box::new(Finta))
 }
 
+/// Byte liberi nella memoria del sistema.
+static HEAP: AtomicUsize = AtomicUsize::new(64 << 20);
+
 fn ganci(officina: &'static [u8]) {
     haiku_desk::suono::set_apri(cassa);
     set_hooks(Hooks {
@@ -164,7 +167,7 @@ fn ganci(officina: &'static [u8]) {
             *ZERO.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono())
         },
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { 64 << 20 }),
+        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { HEAP.load(Ordering::Relaxed) }),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -222,6 +225,23 @@ fn programmi_dal_terminale() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
+/// Un programma del Mac nel Terminale, da solo e insieme ai nostri comandi.
+#[test]
+fn programma_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let b = include_bytes!("../../apps/bin/mac-sistema-x86_64");
+    d.fs.add(docs, "prova-mac", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./prova-mac figlio | tr a-z A-Z; ./prova-mac muto; echo $?"), "SONO\n5");
+    assert_eq!(t.run("file prova-mac"), "prova-mac: programma del Mac (Mach-O)");
+}
+
 /// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
 #[test]
 fn programma_windows() {
@@ -252,7 +272,7 @@ fn programma_windows() {
 #[test]
 fn programma_di_installazione() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    ganci(&[]);
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
     for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
@@ -275,6 +295,22 @@ fn programma_di_installazione() {
     t.0.key(Key::Enter, Mods::NONE);
     schermo(&mut t);
     assert_eq!(pacchetti::elenco(&t.0.fs).len(), 1);
+
+    // Uno troppo grande per la memoria del sistema lo scioglie l'officina, che usa quella delle app.
+    let via = pacchetti::file_di(&t.0.fs, pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert!(t.0.fs.trash_it(via).is_ok());
+    HEAP.store(1024, Ordering::Relaxed);
+    let f = t.0.fs.children(t.0.fs.downloads).into_iter().find(|&i| t.0.fs.node(i).name == "prova-inno.exe").unwrap();
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    for _ in 0..2 {
+        (0..200).for_each(|_| t.wait(20));
+        schermo(&mut t);
+        t.wait(1000);
+        t.0.key(Key::Enter, Mods::NONE);
+    }
+    HEAP.store(64 << 20, Ordering::Relaxed);
+    let a = pacchetti::app(pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert_eq!((a.id.as_str(), a.name.as_str(), a.version, a.entry.as_str()), ("windows.prova-uno", "Prova Uno", [1, 2, 3], "app/finestra.exe"));
 }
 
 /// Un programma con la sua cartella (`apps/win/portatile.c`): nel pacchetto entra tutta, il programma parte da lì, e quello
@@ -758,6 +794,26 @@ fn titolo_windows() {
     assert_eq!(a(&px, f.cx(), f.cy()), blu);
 }
 
+/// Un programma che si disegna tutto da sé, come quelli fatti con Qt (`apps/win/dase.c`): testo per numero di disegno,
+/// maschera di un'icona, Ctrl con una lettera, e un menu che non dice di chi è.
+#[test]
+fn dase_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-dase-x86_64.exe"));
+    schermo(&mut t);
+    t.0.key(Key::Char('o'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["prove 15"]);
+    let f = t.0.frame_of(id).unwrap();
+    let (x, y) = (f.cx(), f.cy());
+    clic(&mut t, (x, y), true);
+    let px = schermo(&mut t);
+    // Sta sopra la sua finestra, dove si è premuto, e non è una finestra in più.
+    let rosso = |x: i32, y: i32| px[(y * 1280 + x) as usize] & 0xFF_FFFF == 0xC8_0000;
+    assert!(rosso(x + 60, y + 40) && rosso(x + 110, y + 70) && !rosso(x - 4, y) && !rosso(x + 124, y));
+    assert_eq!(titoli(&mut t), ["prove 15"]);
+}
+
 /// Il suono (`apps/win/suono.c`): un la a pezzi con `waveOut`, e insieme un altro suono che gira con DirectSound, a un'altra
 /// frequenza e solo a destra. Si sentono giusti, senza buchi, e quando si fermano tacciono.
 #[test]
@@ -1216,7 +1272,7 @@ fn secondi() -> u64 {
 }
 
 /// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
-/// le pagine (PPM). `NOME` può essere un file `.deb` o `.rpm` di questo computer.
+/// le pagine (PPM). `NOME` può essere un file di questo computer (`.deb`, `.rpm`, `.exe`…) o un link.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn finestra_installa() {
@@ -1227,7 +1283,7 @@ fn finestra_installa() {
     let nome = std::env::var("NOME").unwrap_or("htop".into());
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    let deb = haiku_desk::officina::pacchetto(&nome).then(|| {
+    let deb = std::path::Path::new(&nome).is_file().then(|| {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });

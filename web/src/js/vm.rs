@@ -31,6 +31,8 @@ pub enum Op {
     Hole { d: u16 },
     Mov { d: u16, a: u16 },
     Jmp { to: u32 },
+    /// Comincia una riga di un programma che si prova (`sosta`).
+    Step { k: u32 },
     JT { a: u16, to: u32 },
     JF { a: u16, to: u32 },
     JNil { a: u16, to: u32 },
@@ -228,6 +230,8 @@ pub struct Handler {
 pub struct EvalScope {
     pub scopes: Vec<OpenScope>,
     pub fl: u16,
+    /// Per `Op::Step`.
+    pub line: u32,
 }
 pub struct OpenScope {
     pub names: Vec<(Str, u16, Dk)>,
@@ -542,6 +546,7 @@ impl Interp {
                         Op::JGt { t, a, b } => jump_if!(less!(a, b, Interp::gt) == t),
                         Op::JGe { t, a, b } => jump_if!(less!(a, b, Interp::ge) == t),
                         Op::Tick => slow!(self.pause()),
+                        Op::Step { k } => slow!(self.riga(&code.evals[k as usize], env)),
 
                         Op::SaveEnv { d } => r!(d) = env.map_or(Value::Undef, Value::Obj),
                         Op::GetImp { d, i } => {

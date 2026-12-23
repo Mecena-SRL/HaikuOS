@@ -20,7 +20,7 @@ const QUEUES: [(u32, u32, u32, u32); 6] = [
 ];
 
 /// Configura code, interruzioni, QoS, tempi e DMA del MAC per il canale `c`.
-pub fn setup<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
+pub async fn setup<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
     // Orologio del MAC in MHz (`ath9k_hw_set_clockrate`): 44 a 2,4 GHz, doppio a 40 MHz.
     let clk = if c.ht40.is_some() { 88 } else { 44 };
     let mut w = [(0u32, 0u32); 64];
@@ -63,22 +63,22 @@ pub fn setup<R: Regs>(r: &mut R, c: Chan) -> Result<(), HwError> {
     put(0x8114, 0x200); // `AR_RXFIFO_CFG`
     put(0x4080, 8); // `AR_OBS`
     put(0x002c, 700 << 16 | 250); // `AR_RIMT`: primo 700 µs, ultimo 250 µs
-    r.write(&w[..n]).ok_or(IO)?;
-    let eifs = r.read(0x10b0).ok_or(IO)? / clk * clk;
-    r.write(&[(0x10b0, eifs)]).ok_or(IO)?;
-    rmw(r, 0x8014, 48 * clk << 16 | 64 * clk, 0x3FFF_3FFF)?;
-    rmw(r, 0x801c, clk - 1, 0x7F)?;
-    rmw(r, 0x8120, 0x4, 0)?; // `AR_PCU_MIC_NEW_LOC_ENA`
-    rmw(r, 0x8004, 0x2000_0000, 0)?; // `AR_STA_ID1_PRESERVE_SEQNUM`
+    r.write(&w[..n]).await.ok_or(IO)?;
+    let eifs = r.read(0x10b0).await.ok_or(IO)? / clk * clk;
+    r.write(&[(0x10b0, eifs)]).await.ok_or(IO)?;
+    rmw(r, 0x8014, 48 * clk << 16 | 64 * clk, 0x3FFF_3FFF).await?;
+    rmw(r, 0x801c, clk - 1, 0x7F).await?;
+    rmw(r, 0x8120, 0x4, 0).await?; // `AR_PCU_MIC_NEW_LOC_ENA`
+    rmw(r, 0x8004, 0x2000_0000, 0).await?; // `AR_STA_ID1_PRESERVE_SEQNUM`
     // `ath9k_hw_set_dma`: niente prefetch AHB, DMA a 128 byte, soglia TX 256 byte.
-    rmw(r, 0x4024, 0x4, 0)?;
-    rmw(r, 0x0030, 0x45, 0x3F7)?;
-    rmw(r, 0x0034, 0x5, 0x7)
+    rmw(r, 0x4024, 0x4, 0).await?;
+    rmw(r, 0x0030, 0x45, 0x3F7).await?;
+    rmw(r, 0x0034, 0x5, 0x7).await
 }
 
 /// Rete a cui siamo associati: BSSID e AID (`ath9k_hw_write_associd`). Zeri = nessuna.
-pub fn associd<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
+pub async fn associd<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
     let b = bssid;
     let hi = u16::from_le_bytes([b[4], b[5]]) as u32 | (aid as u32 & 0x3fff) << 16;
-    r.write(&[(0x8008, u32::from_le_bytes([b[0], b[1], b[2], b[3]])), (0x800c, hi)]).ok_or(IO)
+    r.write(&[(0x8008, u32::from_le_bytes([b[0], b[1], b[2], b[3]])), (0x800c, hi)]).await.ok_or(IO)
 }

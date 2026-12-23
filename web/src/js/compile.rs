@@ -884,7 +884,7 @@ impl Compiler<'_> {
         }
         if f.fl & MODULE != 0 {
             // dove stanno le variabili, per chi le importa
-            self.snapshot();
+            self.snapshot(0);
         }
         let Some(fc) = self.fs.pop() else { return Err(String::new()) };
         if fc.c.nregs >= KON - 1 || fc.c.keys.len() > u16::MAX as usize {
@@ -1133,6 +1133,11 @@ impl Compiler<'_> {
     fn stmt1(&mut self, s: Stmt) -> R<()> {
         match s {
             Stmt::Empty => {}
+            Stmt::Line(l, s) => {
+                let k = self.snapshot(l);
+                self.op(Op::Step { k });
+                return self.stmt(*s);
+            }
             Stmt::Expr(e) => match self.f().cv {
                 Some(r) => {
                     self.ex(e, Some(r))?;
@@ -2796,7 +2801,7 @@ impl Compiler<'_> {
         self.at(c.at.0, c.at.1);
         match n {
             Some(n) if direct => {
-                let k = self.snapshot();
+                let k = self.snapshot(0);
                 self.op(Op::CallEval { d, b, n });
                 self.op(Op::Jmp { to: k });
             }
@@ -2804,7 +2809,7 @@ impl Compiler<'_> {
                 self.op(Op::Call { d, b, n });
             }
             None if direct => {
-                let k = self.snapshot();
+                let k = self.snapshot(0);
                 self.op(Op::CallEval { d, b, n: u16::MAX });
                 self.op(Op::Jmp { to: k });
             }
@@ -2814,9 +2819,9 @@ impl Compiler<'_> {
         }
         Ok(d)
     }
-    /// Gli ambiti aperti, per il codice di un `eval` diretto.
-    fn snapshot(&mut self) -> u32 {
-        let mut e = EvalScope { scopes: Vec::new(), fl: 0 };
+    /// Gli ambiti aperti, per il codice di un `eval` diretto (o per chi si ferma alla riga `line`).
+    fn snapshot(&mut self, line: u32) -> u32 {
+        let mut e = EvalScope { scopes: Vec::new(), fl: 0, line };
         let outer = self.outer;
         for f in self.fs.iter().rev() {
             for s in f.sc.iter().rev() {

@@ -1,6 +1,6 @@
 //! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS e Inno Setup. Se ne prendono
 //! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
-//! (servizi, driver, chiavi) non succede. Formati dai documenti pubblici, codice nostro.
+//! (servizi, driver, chiavi) non succede. In `mac` lo stesso per i pacchetti del Mac. Formati dai documenti pubblici, codice nostro.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -10,14 +10,17 @@ mod bz;
 mod cab;
 mod inno;
 mod lzma;
+pub mod mac;
 mod msi;
 mod nsis;
+pub mod app;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub type Esito<T> = Result<T, &'static str>;
-const TROPPO: &str = "Dentro c'è troppa roba per la memoria di questo computer.";
+pub const ROTTO: &str = "Il programma di installazione è rovinato.";
+pub const TROPPO: &str = "Dentro c'è troppa roba per la memoria di questo computer.";
 
 /// Quello che c'è in un programma di installazione, coi percorsi come li vorrebbe lui: cominciano con una cartella che si sa
 /// solo installando, col `$` davanti (`$INSTDIR`, `$ProgramFiles`, `$System`…, i nomi dei pacchetti `.msi`).

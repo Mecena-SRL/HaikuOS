@@ -91,8 +91,8 @@ pub fn brano() -> Song {
     ]);
     let archi = || Body::Midi(ordina(canta(VIOLINI, 0, 72).into_iter().chain(tieni(8, 60)).collect()));
     traccia("Archi", Kind::Inst, "Archi", 57, 8, alloc::vec![(2, archi()), (4, archi())]);
-    traccia("Voce", Kind::Inst, "Coro ooh", 74, 0, alloc::vec![
-        (1, Body::Midi(canta(STROFA, 12, 78))), (2, Body::Midi(canta(RITORNELLO, 12, 92))), (3, Body::Midi(canta(PONTE, 12, 74))), (4, Body::Midi(canta(RITORNELLO, 12, 96))), (5, Body::Midi(canta(FINALE, 12, 72))),
+    traccia("Flauto", Kind::Inst, "Flauto", 74, 0, alloc::vec![
+        (1, Body::Midi(canta(STROFA, 24, 78))), (2, Body::Midi(canta(RITORNELLO, 24, 92))), (3, Body::Midi(canta(PONTE, 24, 74))), (4, Body::Midi(canta(RITORNELLO, 24, 96))), (5, Body::Midi(canta(FINALE, 24, 72))),
     ]);
     traccia("Cori", Kind::Inst, "Coro aah", 53, -12, alloc::vec![(2, Body::Midi(tieni(8, 62).collect())), (4, Body::Midi(tieni(8, 70).collect()))]);
     s.master.vol = 80;

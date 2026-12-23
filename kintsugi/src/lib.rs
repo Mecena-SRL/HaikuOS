@@ -27,8 +27,12 @@ pub mod part;
 pub mod par;
 pub mod ptr;
 pub mod rs;
+pub mod seal;
 pub mod send;
 pub mod simd;
+pub mod fold;
+#[rustfmt::skip]
+mod fold_gen;
 
 pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use fs::*;
@@ -62,4 +66,6 @@ pub enum Error {
     TooBig,
     /// Una cartella non può finire dentro sé stessa.
     Loop,
+    /// Volume sigillato non ancora controllato, o diverso da ciò che è stato firmato.
+    BadSeal,
 }

@@ -206,9 +206,12 @@ unsafe fn screen(h: Hwnd) {
     let Some((on, open, owner, flags, text, wake)) = st(|s| {
         let wake = mine(s).wake;
         let w = s.wnds.get(h).filter(|w| w.parent == 0)?;
-        // 1 si può ridimensionare, 2 è un menu o simile: senza titolo.
-        let popup = w.style & 0xC0_0000 != 0xC0_0000 && w.owner != 0;
-        Some((w.style & WS_VISIBLE != 0, w.open, w.owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
+        // 1 si può ridimensionare, 2 è un menu o simile: senza titolo. Qt non dice di chi è un menu, solo che sta sopra
+        // a tutto: è della finestra attiva.
+        let (sw, sh) = msg::screen();
+        let owner = if w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh) && s.active != h { s.active } else { w.owner };
+        let popup = w.style & 0xC0_0000 != 0xC0_0000 && owner != 0;
+        Some((w.style & WS_VISIBLE != 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
     }) else { return };
     if on == open {
         return;
@@ -890,7 +893,12 @@ w! {
     fn GetFocus() -> Hwnd { st(|s| s.focus) }
     fn SetActiveWindow(h: Hwnd) -> Hwnd { let o = GetActiveWindow(); activate(h, 1); o }
     fn GetActiveWindow() -> Hwnd { st(|s| s.active) }
-    fn SetForegroundWindow(h: Hwnd) -> i32 { activate(h, 1); 1 }
+    fn SetForegroundWindow(h: Hwnd) -> i32 {
+        activate(h, 1);
+        let t = st(|s| paint::top(s, h));
+        if t != 0 { HaikuWindow(t as u32, 4, 0, 0); }
+        1
+    }
     fn GetForegroundWindow() -> Hwnd { st(|s| s.active) }
     fn AllowSetForegroundWindow(_p: u32) -> i32 { 1 }
     fn SetCapture(h: Hwnd) -> Hwnd { let o = st(|s| core::mem::replace(&mut s.capture, h)); if o != 0 && o != h { send(o, 0x215, 0, h as isize); } o }
@@ -944,6 +952,8 @@ w! {
             0x6C => put(3),
             0x2000 | 0x200A | 0x4A => put(1),
             0x42 => 0,
+            // Il carattere delle icone e degli elenchi.
+            0x1F => (dc::GetObjectW(dc::GetStockObject(17), 92, p) != 0) as i32,
             // `NONCLIENTMETRICS`: misure e cinque volte lo stesso carattere.
             0x29 => {
                 let mut l = [0u8; 92];
@@ -1127,6 +1137,10 @@ fn child_at(s: &State, h: Hwnd, x: i32, y: i32) -> Hwnd {
 
 /// Posto nella fila: 0 sopra a tutte, 1 sotto a tutte, o dopo un'altra.
 fn order(s: &mut State, h: Hwnd, after: Hwnd) {
+    // `HWND_TOPMOST`, `HWND_NOTOPMOST`: lo dice anche lo stile.
+    if let Some(w) = s.wnds.get_mut(h).filter(|_| after as u32 >= u32::MAX - 1) {
+        w.ex = w.ex & !8 | (after as u32 & 1) << 3;
+    }
     let p = s.wnds.get(h).map_or(0, |w| w.parent);
     let v = match s.wnds.get_mut(p) {
         Some(p) => &mut p.kids,
@@ -1137,8 +1151,6 @@ fn order(s: &mut State, h: Hwnd, after: Hwnd) {
     let at = match after {
         1 => v.len(),
         0 => 0,
-        // `HWND_TOPMOST`, `HWND_NOTOPMOST`
-        a if a >= usize::MAX - 1 || a as u32 >= u32::MAX - 1 => 0,
         a => v.iter().position(|&k| k == a).map_or(0, |i| i + 1),
     };
     v.insert(at, h);

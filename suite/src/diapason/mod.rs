@@ -18,7 +18,7 @@ pub mod vento;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
-pub use deck::{Mark, Stage};
+pub use deck::{Direct, Mark, Stage};
 pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
 pub use tools::tools;

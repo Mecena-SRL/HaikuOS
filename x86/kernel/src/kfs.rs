@@ -21,6 +21,7 @@ use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
+use haiku_desk::apps::diapason::suoni;
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -523,7 +524,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -547,7 +548,36 @@ fn protection(copies: u8, parity: u8) -> Protection {
 
 /// Nome di un volume come lo mostra Dischi.
 fn shown(name: &str) -> String {
-    if name == "root" { "Sistema" } else { name }.into()
+    match name {
+        "root" => haiku_disks::pool::SYSTEM,
+        haiku_disks::system::NAME => haiku_disks::system::SHOWN,
+        n => n,
+    }
+    .into()
+}
+
+/// Volume del pool dal nome mostrato in Dischi.
+fn named(p: &Pool, name: &str) -> Option<DsId> {
+    p.find(match name {
+        haiku_disks::pool::SYSTEM => "root",
+        haiku_disks::system::SHOWN => haiku_disks::system::NAME,
+        n => n,
+    })
+}
+
+/// Il pool, per il volume sigillato del sistema (`system.rs`).
+pub fn pool() -> Option<&'static mut Pool> {
+    st().pool.as_mut()
+}
+
+/// Copie e parità del volume principale.
+pub fn root_protection() -> (u8, u8) {
+    let s = st();
+    s.pool.as_ref().and_then(|p| p.info(s.fs).ok()).map_or((1, 0), |i| (i.props.copies, i.props.parity))
+}
+
+pub fn alert(title: &str, body: String) {
+    st().alerts.push((title.into(), body));
 }
 
 /// Indici in `Pool::devices` dei dispositivi ancora nel pool, nell'ordine mostrato da Dischi.
@@ -677,7 +707,7 @@ fn busy(p: &Pool) -> Result<(), String> {
 pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     let s = st();
     let p = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    let ds = p.find(if name == "Sistema" { "root" } else { name }).ok_or("volume non trovato")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
     busy(p)?;
     let check = match s.work {
         Some(Work::Check { asked }) => Some(asked),
@@ -701,9 +731,24 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
     if system && quota > 0 {
         return Err("il volume di sistema non può avere un limite".into());
     }
-    let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
     p.set_limits(ds, quota, reserve).map_err(why)?;
     kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
+    Ok(())
+}
+
+/// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
+pub fn names(name: &str, nocase: bool) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
+    let r = p.set_nocase(ds, nocase).map_err(|e| match e {
+        Error::Locked => "prima apri il volume e le sue cartelle protette".into(),
+        e => why(e),
+    })?;
+    if let Some(c) = r {
+        return Err(format!("in {} ci sono «{}» e «{}»: rinominane uno", c.dir, c.a, c.b));
+    }
+    kprintln!(&format!("[ok] Kintsugi: volume {}: i nomi {} le maiuscole", name, if nocase { "ignorano" } else { "distinguono" }));
     Ok(())
 }
 
@@ -898,6 +943,9 @@ fn converted(ds: DsId, e: Option<Error>) {
 
 /// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
 pub fn create_volume(name: &str, copies: u8, parity: u8, passphrase: Option<&str>) -> bool {
+    if [haiku_disks::pool::SYSTEM, haiku_disks::system::NAME, haiku_disks::system::NEW, haiku_disks::system::SHOWN].iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return false; // nomi del sistema
+    }
     let Some(p) = st().pool.as_mut() else { return false };
     let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, passphrase: passphrase.map(str::as_bytes), ..Default::default() };
     p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
@@ -962,6 +1010,51 @@ pub fn app_read(id: &str, cestino: bool, at: u64, n: usize) -> Option<Vec<u8>> {
     let p = s.pool.as_mut()?;
     let ino = p.lookup(s.fs, &app_file(id, cestino)).ok()?;
     p.read(s.fs, ino, at, n).ok()
+}
+
+/// Gli strumenti registrati di Diapason: un file solo, lo stesso per tutti.
+pub static SUONI: suoni::Disco = suoni::Disco { lungo: suoni_lungo, leggi: suoni_leggi, scrivi: suoni_scrivi };
+
+fn suoni_file() -> String {
+    format!("/Library/Audio/{}", suoni::NOME)
+}
+
+fn suoni_lungo() -> Option<u64> {
+    let s = st();
+    let p = s.pool.as_mut()?;
+    Some(p.lookup(s.fs, &suoni_file()).and_then(|i| p.stat(s.fs, i)).map_or(0, |x| x.size))
+}
+
+/// Con poca memoria non si legge: lo strumento resta quello calcolato.
+fn suoni_leggi(at: u64, n: usize) -> Option<Vec<u8>> {
+    if crate::mem::heap_room() < 48 << 20 {
+        return None;
+    }
+    let s = st();
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, &suoni_file()).ok()?;
+    p.read(s.fs, ino, at, n).ok()
+}
+
+fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let mut fai = || {
+        p.mkdir_all(s.fs, "/Library/Audio")?;
+        let ino = match p.lookup(s.fs, &suoni_file()) {
+            Err(Error::NotFound) => p.create(s.fs, &suoni_file())?,
+            i => i?,
+        };
+        if at == 0 {
+            p.truncate(s.fs, ino, 0)?;
+        }
+        if p.stat(s.fs, ino)?.size != at {
+            return Err(Error::Invalid);
+        }
+        p.write(s.fs, ino, at, data)?;
+        p.sync()
+    };
+    fai().is_ok()
 }
 
 fn app_casa(id: &str) -> String {
@@ -1211,11 +1304,14 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
     let s = st();
     let fs = s.fs;
     let Some(p) = s.pool.as_mut() else { return };
-    let want: Vec<(String, &'static str)> = v
+    let mut want: Vec<(String, &'static str)> = v
         .children(d)
         .filter(|&id| !v.is_dir(id))
         .map(|id| (String::from(v.name(id)), v.body(id)))
         .collect();
+    if p.info(fs).is_ok_and(|i| i.nocase) {
+        kintsugi::fold::distinct(want.iter_mut().map(|w| &mut w.0));
+    }
     let _ = p.mkdir_all(fs, DOCS);
     let Ok(list) = p.readdir(fs, DOCS) else { return };
     for e in list.iter().filter(|e| e.ftype == kintsugi::FileType::File) {
@@ -1560,6 +1656,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         // Un lavoro per volta: tiering e verifica aspettano.
         return work(idle_us);
     }
+    crate::system::step(now_us, idle_us);
     let Some(p) = st().pool.as_mut() else { return };
     // SAFETY: kernel a thread singolo, usate solo da qui.
     let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };

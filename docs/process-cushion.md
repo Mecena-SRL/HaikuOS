@@ -68,7 +68,8 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 
 **macOS:** la licenza Apple permette VM di macOS solo su un Mac che esegue già macOS
 ([analisi](https://eclecticlight.co/2022/08/04/virtualisation-on-apple-silicon-macs-8-how-apple-limits-vms/)). Con HaikuOS
-come sistema principale non c'è una strada lecita: per le app Mac resta il doppio avvio.
+come sistema principale non c'è una strada lecita per macOS intero: resta il doppio avvio. I singoli programmi del Mac girano invece nel
+layer, con una libreria di sistema scritta da noi ([compat-layer.md](compat-layer.md) §0.4).
 
 ## 5. Android: cosa è realistico
 
@@ -87,21 +88,28 @@ binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verif
 ## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
 Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
-processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
-quello condiviso in scrittura torna nel file a `msync`, `munmap`, `exec` o uscita), `inotify` che non segnala mai niente, memoria
+processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), porte in ascolto che vede solo l'app stessa, `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
+quello condiviso è la stessa memoria per tutti i processi, e torna nel file a `msync` o quando nessuno lo tiene più), `inotify` che non segnala mai niente, memoria
 copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali (anche i processi, per `htop`). ELF fissi e PIE, statici e con `ld.so`.
 
 Provata su un PC con `ptrace` al posto del kernel (`cushion/tests/host`): i programmi sono quelli **veri di Ubuntu**, non
 ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `python3`, `perl`, `git`, `xz`, `gcc` e
-`make`, `rustc` e `cargo run`, programmi Go e Rust con thread, `node --jitless`.
+`make`, `rustc` e `cargo run`, programmi Go e Rust con thread, Node 22, Java, Chromium 158.
+
+**Codice generato al volo (JIT).** Una pagina non è mai scrivibile ed eseguibile insieme, nemmeno per chi lo chiede: resta com'era finché
+qualcuno non la usa nell'altro modo, e allora cambia stato (`mem.rs`). Due viste dello stesso file si comportano come una sola pagina.
+
+**App fatte di più programmi.** Ogni app ha il suo D-Bus (`dbus.rs`), che non esce dalla sandbox: fa partire i servizi che l'app si porta dentro.
+Un descrittore spedito in un socket arriva col byte con cui è partito. Una risposta da scrivere in una pagina ancora nel file si scrive
+alla fine della chiamata (`Mem::late`): prima si rifaceva la chiamata, e i byte già letti andavano persi.
 
 | Manca | Effetto |
 |---|---|
-| Porte in ascolto, UDP oltre al DNS | niente server, niente `ping` |
-| Pagine W+X | niente JIT (Node normale, Java, LuaJIT) |
+| Porte in ascolto visibili da fuori, UDP oltre al DNS | niente server, niente `ping` |
 | Memoria System V, pseudo-terminali (`/dev/ptmx`) | niente alcuni database, `tmux`, altri terminali |
-| Hard link, `signalfd` | errore pulito, quasi tutti ripiegano |
-| X11, scheda video | partono le app che parlano Wayland, disegnate dal processore ([compat-layer.md](compat-layer.md) §0.3) |
+| `signalfd` | errore pulito, quasi tutti ripiegano |
+| Programmi a 32 bit | niente Steam |
+| Scheda video | finestre e 3D li disegna il processore ([compat-layer.md](compat-layer.md) §0.3) |
 | ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
 **Dal Terminale:** `./programma` (anche in catena, con `>`, `<`, `&&`, `$(...)`). La finestra fa da xterm (`desk/src/vt.rs`:

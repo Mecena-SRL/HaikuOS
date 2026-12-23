@@ -18,6 +18,7 @@ pub mod lang;
 pub mod linux;
 pub mod vie;
 pub mod vpn;
+pub mod wifi;
 pub mod vt;
 pub mod net;
 pub mod officina;

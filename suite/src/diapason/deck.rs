@@ -59,6 +59,8 @@ impl<T> Queue<T> {
 
 /// Note dal vivo (tastiera musicale) verso una traccia: tasto << 8 | intensità, 0 per lasciarlo.
 pub type Keys = Queue<u32>;
+/// Il pedale al posto del tasto: con intensità è giù.
+pub const PEDAL: u32 = 1 << 16;
 
 /// Sorgente di una traccia: la sua parte, e sullo stesso strumento le note suonate dal vivo.
 pub struct Lane {
@@ -70,13 +72,31 @@ impl Source for Lane {
     fn render(&mut self, pos: u64, l: &mut [f32], r: &mut [f32]) {
         while let Some(e) = self.keys.pop() {
             let (key, vel) = ((e >> 8) as u8, e as u8);
-            if vel > 0 { self.part.inst.note_on(key, vel) } else { self.part.inst.note_off(key) }
+            if e & PEDAL != 0 { self.part.inst.pedal(vel > 0) } else if vel > 0 { self.part.inst.note_on(key, vel) } else { self.part.inst.note_off(key) }
         }
         self.part.render(pos, l, r);
     }
     fn stop(&mut self) {
         self.part.stop();
     }
+}
+
+/// Ciò che entra adesso dal microfono, un fotogramma per volta.
+pub type Mic = Queue<[f32; 2]>;
+
+/// Il microfono e la tastiera di chi suona dal vivo.
+pub type Hands = (Arc<Mic>, Arc<Keys>);
+
+pub struct Ears(pub Arc<Mic>);
+
+impl Source for Ears {
+    fn render(&mut self, _: u64, l: &mut [f32], r: &mut [f32]) {
+        for (l, r) in l.iter_mut().zip(r) {
+            let [a, b] = self.0.pop().unwrap_or_default();
+            (*l, *r) = (*l + a, *r + b);
+        }
+    }
+    fn stop(&mut self) {}
 }
 
 /// Volume, panorama, muto, solo e mandate (riverbero, eco) di una traccia.
@@ -447,5 +467,42 @@ impl Stage {
         for c in self.deck.spent.drain(..) {
             self.wire.back.push(Order::Change(c));
         }
+    }
+}
+
+/// Una traccia che si suona o si canta adesso (`Engine::direct`): lavora dentro il giro della scheda, pochi fotogrammi
+/// per volta.
+pub struct Direct {
+    pub stage: Stage,
+    pub hands: Hands,
+}
+
+impl Direct {
+    /// `q31` (L e R alternati) arriva pieno di ciò che entra, e ne esce ciò che si sente.
+    pub fn fill(&mut self, q31: &mut [i32]) {
+        for q in q31.chunks_mut(2 * BLOCK) {
+            for f in q.chunks_exact(2) {
+                self.hands.0.push([f[0], f[1]].map(|x| x as f32 / 2147483648.0));
+            }
+            self.stage.fill(q);
+            // Una traccia con uno strumento non ascolta.
+            while self.hands.0.pop().is_some() {}
+        }
+    }
+
+    /// Un messaggio MIDI: note, pedale, tutto zitto.
+    pub fn midi(&mut self, [s, a, b]: [u8; 3]) {
+        let e = match (s >> 4, a) {
+            (9, _) => (a as u32) << 8 | b as u32,
+            (8, _) => (a as u32) << 8,
+            (11, 64) => PEDAL | (b >= 64) as u32,
+            (11, 120 | 123) => {
+                self.hands.1.push(PEDAL);
+                (0..128).for_each(|k| _ = self.hands.1.push(k << 8));
+                return;
+            }
+            _ => return,
+        };
+        self.hands.1.push(e);
     }
 }

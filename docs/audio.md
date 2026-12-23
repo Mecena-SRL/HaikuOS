@@ -9,13 +9,14 @@
 | Contratto | `haudio/src/hal.rs` | `Card`: una scheda è un gruppo di porte; una porta aperta è un anello di fotogrammi e una posizione che cresce. Uguale per tutte. |
 | Motore | `haudio/src/engine.rs` | Mescola, instrada, ricampiona, tiene il passo di ogni scheda, fa rispettare le quote. |
 | Formati | `haudio/src/fmt.rs` | 8, 16, 24 e 32 bit, 32 e 64 in virgola mobile. |
-| Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza, anche inseguendo un altro orologio. |
+| Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
+| Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
-| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer. `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
+| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
@@ -45,10 +46,31 @@
 - **Pausa** (`Engine::hold`): il suono resta dov'è e riparte dal campione dopo; una porta con soli suoni fermi si chiude.
 - **Il volume del computer** (`Engine::loud`) vale su ogni uscita, anche per il sintetizzatore. Sale al quadrato: a metà cursore il suono è a metà per l'orecchio, non per i numeri.
 - **Collegare e staccare.** Una scheda staccata non ferma i suoni: vanno su quella che resta, e quando torna ci tornano. Le note rimaste giù si spengono.
-- **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra corregge di continuo (`Engine::monitor`).
+- **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra si rimette in pari un fotogramma per volta, sfumando (`Engine::monitor`, §2 bis).
 - **Riduzione a 16 bit** con rumore triangolare, solo quando ci sono bit da perdere.
 - **Chi calcola il suono da sé ha un core suo** (`Cosa::Fonte`, per Diapason): un core lascia le app (`cpumk::lend`), riempie il tubo da 40 ms e dorme; l'interrupt del suono lo sveglia quando il tubo è a metà, quindi il passo lo dà la scheda. Il disegno può fermarsi quanto vuole. Con un processore solo, o finché non se ne libera uno, il suono si calcola nel giro della finestra. In pausa il core torna alle app.
 - **Quote** (`Engine::grant`): quanti suoni e quanta memoria per app, decisi dal monolite.
+
+## 2 bis. Dal vivo: la latenza più bassa
+
+Richiesta di Ivan (22/12/2026): nelle app professionali, in modalità dal vivo o di ascolto, la latenza minore possibile. L'idea è quella degli studi: **ciò che è già scritto si calcola in anticipo, ciò che si suona adesso no.**
+
+- **Il brano resta 40 ms avanti** su un core suo (`Cosa::Fonte`): così può pesare quanto vuole. La testina tiene conto dell'anticipo, quindi chi suona sopra è a tempo.
+- **La traccia che si suona o si canta ha un motore solo suo** che lavora dentro il giro della scheda (`Cosa::Viva`; in Diapason `Engine::direct`): stesso strumento, stessi effetti, stesse mandate, 12 fotogrammi per volta. Il suono non dipende da quanto è lungo il giro: esce identico, campione per campione.
+- **Gli effetti che fanno aspettare si arrangiano o si saltano.** Compressore, porta, sibilanti e saturazione rinunciano a guardare avanti (`Effect::hurry`) e non ritardano più. L'ampli resta (0,7 ms). Limitatore, Intonazione e Pulizia ritardano da 1 a 60 ms per come sono fatti: dal vivo si saltano, nel brano ci sono, e `Remote::slow` dice quali.
+- **Ciò che entra esce nello stesso giro.** Il giro legge prima i tasti, poi tutti gli ingressi, poi fa le uscite. L'ascolto (`Engine::monitor`) legge ciò che è appena arrivato (`Tap`), senza scorte fisse e senza filtri. Se manca qualcosa torna indietro di quel poco, se avanza salta avanti, sempre sfumando da un punto all'altro. Fra due schede con orologi diversi fa lo stesso, un fotogramma per volta. La registrazione non passa di lì: resta intatta.
+- **Quattro giri per millesimo, su un core che fa solo quelli** (`snd::hand`), quando qualcuno suona dal vivo: il disegno, la rete e le app non gli passano davanti, e l'anticipo sulla scheda, che segue il giro, scende da 1,7 a 0,5 ms. Finito, il core torna alle app. Con uno o due processori i giri restano nell'interrupt, uno per millesimo: l'altro core serve al brano.
+- **Niente fischi.** Dal microfono agli altoparlanti dello stesso computer l'ascolto tace (`Engine::howls`); con le cuffie si riaccende da solo.
+- **Il ritardo è misurato, non promesso:** `Voce::ritardo` dà i milionesimi di secondo da ciò che entra (o dal tasto) alla scheda, adesso. I convertitori della scheda aggiungono di solito mezzo millesimo per verso, che il computer non vede.
+
+| Dal microfono all'uscita, stessa scheda (scheda finta) | Prima | Adesso |
+|---|---|---|
+| un giro per millesimo | 6,4 ms | 1,9 ms |
+| quattro giri per millesimo | 5,5 ms | 0,85 ms |
+
+Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia verso i 3-5. Una traccia dal vivo, strumento ed effetti compresi, costa circa l'1% di un core a 2,1 GHz. **Mai provato su una scheda vera.** In QEMU si vede solo che il giro passa al core giusto e torna indietro (3.900 giri al secondo su 4.000): i 5-20 ms che escono sono dell'emulatore.
+
+**Un'altra app** apre `Cosa::Viva(frequenza, chi suona, vero se vuole l'ingresso)`: chi suona è un `haudio::engine::Play`, che riceve pochi fotogrammi già pieni di ciò che entra e li cambia sul posto, senza chiedere memoria.
 
 ## 3. Regole per un driver
 
@@ -63,7 +85,8 @@
 | Dove | Che cosa | Quanto |
 |---|---|---|
 | Scheda finta, tempo finto (`cargo test --manifest-path haudio/Cargo.toml`) | dal tubo dell'app alla scheda | 1,7 ms |
-| | ascolto diretto tra due schede con orologi diversi, senza perdere un campione | 2,3 ms più il filtro |
+| | dal microfono all'uscita, stessa scheda, con quattro giri per millesimo | 0,85 ms (1,9 con uno) |
+| | dal microfono all'uscita di un'altra scheda con pacchetti da un millesimo e l'orologio storto, senza un vuoto | 2,8 ms |
 | Un core a 2,1 GHz | costo del giro, un suono alla frequenza della scheda | 0,3 µs |
 | | costo del giro, un suono ricampionato | circa 10 µs |
 | | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
@@ -85,6 +108,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
+| Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
