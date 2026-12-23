@@ -20,8 +20,8 @@ read -r -p "digita il nome del disco ($DEV) per confermare: " ok
 [ "$ok" = "$DEV" ] || { echo "annullato"; exit 1; }
 for p in $(lsblk -lno NAME "$DEV" | tail -n +2); do umount "/dev/$p" 2>/dev/null || true; done
 sgdisk --zap-all "$DEV" >/dev/null
-# Come apps/disks/src/install.rs: EFI, poi slot di sistema A e B (docs/aggiornamenti.md).
-sgdisk -n1:1MiB:+256MiB -t1:EF00 -c1:HAIKUOS-EFI -n2:0:+128MiB -c2:HAIKU-A -n3:0:+128MiB -c3:HAIKU-B "$DEV" >/dev/null
+# Come apps/disks/src/install.rs, nomi compresi (il kernel cerca quelli): EFI, poi slot di sistema A e B (docs/aggiornamenti.md).
+sgdisk -n1:1MiB:+256MiB -t1:EF00 -c1:EFI -n2:0:+128MiB -c2:HAIKU-A -n3:0:+128MiB -c3:HAIKU-B "$DEV" >/dev/null
 partx -u "$DEV" 2>/dev/null || true; partx -a "$DEV" 2>/dev/null || true; sleep 1
 P="$DEV"; [ -b "${DEV}1" ] || P="${DEV}p"
 mkfs.fat -F32 -n HAIKUOS "${P}1" >/dev/null

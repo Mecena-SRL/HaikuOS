@@ -149,6 +149,7 @@ extern "C" fn ap_main(id: u32) -> ! {
     crate::fpu::init();
     let me = id as usize + 1;
     crate::idt::init_ap(me);
+    crate::microcode::cpu_init();
     crate::spectre::cpu_init();
     crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
     // SAFETY: MSR APIC_BASE e APIC locale di questo core (stessa base). Come `apic::init`: il firmware
@@ -394,7 +395,7 @@ fn sipi(apic: u64, goal: usize) -> u32 {
     // Ci sono tutti: basta. Altrimenti si smette quando per un po' non arriva più nessuno.
     let now = crate::timer::now_us;
     let goal = goal.min(MAX_AP) as u32;
-    let quiet = if goal > 0 { 100_000 } else { 20_000 };
+    let quiet = if goal > 0 || crate::microcode::active() { 100_000 } else { 20_000 };
     let (start, mut last, mut since) = (now(), 0, now());
     loop {
         let n = READY.load(Ordering::SeqCst);

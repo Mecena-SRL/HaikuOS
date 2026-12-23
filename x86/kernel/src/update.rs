@@ -188,6 +188,13 @@ fn try_install_(anteprima: bool) -> Result<u32, String> {
     if !files.iter().any(|(n, _)| *n == "boot/kernel.bin") {
         return Err(String::from("archivio senza kernel"));
     }
+    // Il microcodice non sta nell'archivio (mkrelease.sh): passa com'è dallo slot avviato, con la sua firma.
+    let kept: Vec<(&str, Vec<u8>)> = ["boot/ucode.tar", "boot/ucode.tar.sig"]
+        .into_iter()
+        .filter(|n| !files.iter().any(|f| f.0 == *n))
+        .filter_map(|n| Some((n, slots::file(&d, slots::other(free), n)?)))
+        .collect();
+    let files: Vec<(&str, &[u8])> = files.into_iter().chain(kept.iter().map(|(n, b)| (*n, &b[..]))).collect();
     let id = crate::timer::now_us() as u32;
     slots::stage(&d, free, &files, m.build, id)?;
     slots::arm(&d, free).map_err(|_| String::from("stato d'avvio non scritto"))?;

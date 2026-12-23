@@ -171,6 +171,7 @@ pub fn suspend() -> bool {
     }
     crate::fpu::init();
     crate::idt::init();
+    crate::microcode::wake();
     crate::spectre::cpu_init();
     crate::linux::init();
     crate::kpti::cpu_init(0);
