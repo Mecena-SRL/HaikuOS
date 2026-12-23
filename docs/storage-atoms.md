@@ -124,7 +124,7 @@ La scelta vale per tutti i dischi della famiglia. Il profilo salva anche l'ident
 
 ## 6. Verifica in QEMU
 
-`x86/scripts/test-storage.sh`: IDE master (immagine di avvio allungata a 32 MB), AHCI porta 0 e NVMe (64 MB con area), AHCI porta 1 senza area. Due avvii: il primo calibra, il secondo carica il profilo.
+`x86/scripts/test-storage.sh`: IDE master (immagine di avvio allungata a 70 MB), AHCI porta 0 e NVMe (64 MB con area), AHCI porta 1 senza area. Due avvii: il primo calibra, il secondo carica il profilo.
 
 Esempio misurato (QEMU 8.2, TCG, contenitore senza KVM, 8 MB per disco, 256 KB per l'IDE):
 
