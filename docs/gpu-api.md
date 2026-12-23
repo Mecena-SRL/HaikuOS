@@ -33,15 +33,17 @@ let code = p.code()?;      // controllato: è ciò che vuole un driver (`Gpu::pi
 ```
 
 - Un **valore** (`V<u32>`, `V<i32>`, `V<f32>`, `V<bool>`) si copia come un numero e non cambia; ciò che cambia è una `Var` (`g.var(0u32)`, `get`, `set`).
-- `if` e `for` di Rust valgono **mentre il programma si scrive**: le funzioni fanno da modelli, i cicli si srotolano. `when`, `either`, `each`, `repeat` (con `stop_if` e `next_if`) valgono **mentre gira**.
+- `if` e `for` di Rust valgono **mentre il programma si scrive**: le funzioni fanno da modelli, i cicli si srotolano. `when`, `either`, `each`, `repeat` (con `stop_if` e `next_if`) e `once` (un corpo da cui si esce prima con `stop_if`) valgono **mentre gira**.
 - Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`.
 - Una chiusura che riceve un valore vuole il tempo di vita scritto: il corpo si mette in una funzione `fn corpo<'a>(g: &'a Writer)`, e dentro `|x: U<'a>| …`. Con `U<'_>` Rust non lo indovina.
-- Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) e il motore 2D (`hdraw/src/programmi.rs`).
+- Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) il motore 2D (`hdraw/src/programmi.rs`) e quello 3D (`h3d/src/programmi.rs`).
 
 **Un programma svelto.** I fili vanno a onde (8, 16, 32 o 64 secondo la scheda): se uno solo entra in un ramo, gli altri lo aspettano. Misurato
 sul motore 2D, da 334 a 144 operazioni a pixel:
 
 - Ciò che è uguale per tutto il blocco lo trova un filo solo, prima di una `barrier`, e lo lascia agli altri nella memoria del blocco.
+- Il tratto fra due `barrier` in cui si legge la memoria del blocco non deve anche scriverci: allora un indirizzo uguale per tutti dà un valore
+  uguale per tutti, chi traduce lo vede (`shape::of`) e il conto si fa una volta sola per onda.
 - Fra due strade `either`, non due `when` di fila. Meglio ancora la stessa strada per tutti: un rettangolo senza buco ne ha uno dove non c'è nessun
   pixel, e nessuno chiede se c'è.
 - `next_if` e `stop_if` stanno bene nel corpo del ciclo. Dentro un `when` spengono i fili, ma il resto del giro si percorre lo stesso.
@@ -90,7 +92,7 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
 
 - **4 o 8 fili per volta** (SSE, AVX2). Ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga (`plan`).
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
-- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
+- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
 - **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 
@@ -146,49 +148,14 @@ cd desk && cargo test --lib art_gpu
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-## 9. Primo pass grafico (backend CPU di riferimento)
+## 9. Il 3D
 
-`haiku_gpu::render` è il primo contratto minimo per un **draw**, distinto dal linguaggio di
-calcolo descritto sopra. `CpuPass` riceve dal chiamante i buffer colore RGBA8 e profondità
-a 16 bit; `Texture` prende in prestito i texel. Non usa heap, dipendenze esterne o codice
-`unsafe`. `draw_triangle` prende vertici già proiettati sullo schermo e implementa campionamento
-al centro del pixel, ritaglio ai bordi, regola top-left, interpolazione affine di UV e profondità,
-texture nearest e test di profondità. Non è ancora una API completa tipo Metal/OpenGL: non
-ci sono presentazione, shader di vertice/frammento, prospettiva, blending o code applicative.
-
-Questo pass gira **sulla CPU**: serve come fallback e come riferimento per verificare lo stesso
-disegno su un futuro backend virgl. Il percorso virgl già presente resta il percorso **compute**;
-questo pass non aggiunge draw hardware, un driver nativo o una prova su GPU fisiche.
-Test: `cargo test --manifest-path hgpu/Cargo.toml --test render`.
-Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example render_ppm > triangle.ppm`.
-
-## 10. Registrazione e invio di un pass
-
-`haiku_gpu::commands` introduce tre fasi separate, senza heap:
-
-1. `Recorder` prende in prestito un buffer di comandi fornito dall'app. Il descrittore del
-   pass decide se conservare o inizializzare colore e profondità, indipendentemente.
-2. Una texture si associa per indice nella tabella del pass. Ogni draw non indicizzato
-   indica primo vertice e quantità: solo liste di triangoli complete. `finish()` rende la
-   lista immutabile. `validate()` controlla ogni comando e restituisce il primo errore con il
-   suo indice, prima di toccare colore o profondità.
-3. Il backend legge da `ValidatedPass` i draw ordinati e le risorse risolte. Il backend
-   CPU esegue in modo sincrono con `CpuPass::submit()` (oppure `execute()` con un pass
-   già validato). L'esempio `render_ppm` usa il percorso registrazione → invio.
-
-È un contratto Rust locale: gli array di risorse sono prestiti, non handle con permessi.
-Non ci sono ancora ABI tra processi, comandi hardware, fence, coda asincrona, shader di
-vertice/frammento o swapchain. Il backend virgl compute non è coinvolto in questo pass.
-Test del contratto: `cargo test --manifest-path hgpu/Cargo.toml --test commands`.
+Triangoli, profondità, immagini e trasparenze si disegnano con programmi di questa lingua: `h3d/`, vedi [grafica-3d.md](grafica-3d.md).
 
 ## Precisione e pass a risoluzione indipendente
 
 - `surface::{View, ViewMut}`: superfici prestate con dimensione e stride
   verificati. Le righe di padding non vengono lette come pixel né scritte.
-- `commands::DrawPerspective`: rapporto 1/w esplicito, conservato in una
-  vista parallela ai vertici e verificato prima di clear e disegno. Le UV
-  sono corrette in prospettiva; z è già profondità di finestra. Clipping
-  omogeneo e proiezione restano a monte. Pesi uguali usano il percorso affine.
 - `composite::blit`: nearest o bilineare al centro del pixel, gain in luce
   lineare, sostituzione o Porter–Duff source-over premoltiplicato. RGBA UNORM
   16 per canale, **lineare SDR**, non f16/HDR. Il filtro dei pixel trasparenti

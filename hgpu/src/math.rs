@@ -292,21 +292,32 @@ pub fn ones<C: Calc>(c: &mut C, x: C::V) -> C::V {
     c.bk(B::Shr, x, 24)
 }
 
-/// Riempie di uno tutto ciò che sta sotto il bit più alto, poi conta: zero dà `!0`.
-pub fn msb<C: Calc>(c: &mut C, mut x: C::V) -> C::V {
-    for s in [1, 2, 4, 8, 16] {
-        let h = c.bk(B::Shr, x, s);
-        x = c.bin(B::Or, x, h);
-    }
-    let n = c.un(U::Ones, x);
-    c.bk(B::Sub, n, 1)
+/// Dove sta l'unico bit acceso di `x`, o il più alto se quello subito sotto è spento: è l'esponente del numero in virgola mobile, che
+/// l'arrotondamento non fa salire. Zero dà `!0`.
+fn exponent<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let f = c.un(U::IToF, x);
+    let e = c.bk(B::Shr, f, 23);
+    let e = c.bk(B::And, e, 255);
+    let e = c.bk(B::Sub, e, 127);
+    c.bk(B::IMax, e, !0)
+}
+
+pub fn msb<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let h = c.bk(B::Shr, x, 1);
+    let h = c.un(U::Not, h);
+    let y = c.bin(B::And, x, h);
+    let e = exponent(c, y);
+    // Col segno acceso il numero sarebbe negativo.
+    let top = c.bk(B::ILt, x, 0);
+    let last = c.k(31);
+    c.sel(top, last, e)
 }
 
 pub fn lsb<C: Calc>(c: &mut C, x: C::V) -> C::V {
     let z = c.k(0);
     let n = c.bin(B::Sub, z, x);
     let low = c.bin(B::And, x, n);
-    c.un(U::Msb, low)
+    exponent(c, low)
 }
 
 pub fn rev<C: Calc>(c: &mut C, mut x: C::V) -> C::V {
@@ -399,6 +410,10 @@ mod tests {
                 assert_eq!([imul_hi(c, x, y), idiv(c, x, y)], [B::IMulHi, B::IDiv].map(|o| o.eval(x, y)), "{x:#x} {y:#x}");
             }
             assert_eq!([utof(c, x), ftou(c, x)], [U::UToF, U::FToU].map(|o| o.eval(x)), "{x:#x}");
+            // Numeri di ogni lunghezza, anche fatti di soli uni.
+            for v in [x >> (x & 31), x << (x >> 27), !0 >> (x & 31), !(!0 >> (x & 31)), x | !0 >> (x & 31)] {
+                assert_eq!([msb(c, v), lsb(c, v), ones(c, v)], [U::Msb, U::Lsb, U::Ones].map(|o| o.eval(v)), "{v:#x}");
+            }
             let q = (x >> 16) * (x >> 16); // e intorno ai quadrati esatti
             for v in [x, q, q.wrapping_sub(1), q + 1] {
                 assert_eq!(isqrt(c, v), v.isqrt(), "{v}");

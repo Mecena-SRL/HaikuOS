@@ -1,0 +1,44 @@
+//! Quanto costa ogni programma su un processore solo: `cargo run --release --example misura`.
+#[path = "../tests/banco/mod.rs"]
+mod banco;
+#[path = "../tests/scene/mod.rs"]
+mod scene;
+
+use banco::{Banco, TEMPI};
+use h3d::immagini::{Bordo, Formato, Lettura, Uscita};
+use h3d::programmi::*;
+use h3d::quadro::*;
+use scene::*;
+
+fn main() {
+    let [w, h] = [1920u32, 1080];
+    let come = Lettura { formato: Formato::RGBA8, bordo: [Bordo::Ripete; 2], sfuma: [true; 2], sfuma_livelli: true };
+    for (nome, lontano, quanti) in [("un cubo grande", 2.6, 1u32), ("mille cubi", 40.0, 1000), ("8000 cubi", 80.0, 8000)] {
+        TEMPI.lock().unwrap().clear();
+        let pixel = (w.next_multiple_of(8) * h.next_multiple_of(8)) as usize;
+        let (colore, fondo, immagine) = (1 << 22, 1 << 23, 1 << 16);
+        let mut b = Banco::nuovo(1 << 24, 1 << 26, true);
+        let p = Programma::nuovo(&mut b.gpu, &Cubo(come), Fila::Sciolti, &[Uscita::nuova(Formato::BGRA8)]).unwrap();
+        let mem = b.mem();
+        let d = scacchiera(mem, immagine, 128);
+        mem[..16].copy_from_slice(&matrice(0.7, 0.5, lontano, w as f32 / h as f32).map(f32::to_bits));
+        mem[16..32].copy_from_slice(&d);
+        mem[32] = (quanti as f32).cbrt().round() as u32;
+        cubo().iter().zip(&mut mem[33..]).for_each(|(v, m)| *m = v.to_bits());
+        mem[colore as usize..][..pixel].fill(0xFF30_2820);
+        mem[fondo as usize..][..pixel].fill(1.0f32.to_bits());
+        let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(fondo) }, Misure::default());
+        r.disegna(&p, &Disegno { facce: facce(false, true, false), istanze: quanti, ..disegno(12, 0, [w, h]) });
+        r.chiudi();
+        // Il giro più svelto di ognuno: gli altri li disturba il resto del computer.
+        let mut meglio = [u64::MAX; 4];
+        for _ in 0..12 {
+            TEMPI.lock().unwrap().iter_mut().for_each(|t| *t = (0, 0));
+            b.mem()[fondo as usize..][..pixel].fill(1.0f32.to_bits());
+            b.manda(&r);
+            meglio.iter_mut().zip(TEMPI.lock().unwrap().iter()).for_each(|(m, t)| *m = t.0.min(*m));
+        }
+        let ms: Vec<String> = meglio.iter().zip(["triangoli", "visibile", "vertici", "colori"]).map(|(t, n)| format!("{n} {:.2}", *t as f64 / 1e6)).collect();
+        println!("{nome}: {} ms", ms.join(", "));
+    }
+}

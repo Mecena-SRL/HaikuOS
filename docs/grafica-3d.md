@@ -38,27 +38,52 @@ Quanto costa, secondo chi l'ha misurato: nel 2011 da 1,5 a 8 volte più lento de
 volte **più veloce** di Vulkan coi modelli da centinaia di milioni di triangoli, e dieci volte più lento con quelli semplici. Dove i circuiti
 convengono si useranno poi, una famiglia per volta, senza cambiare chi sta sopra.
 
-Un tratto di disegni opachi, fino a 65.536 triangoli per volta, si fa in quattro giri:
+Il motore è **`h3d/`**. Un tratto di disegni opachi, fino a 65.536 triangoli per volta, si fa in quattro giri (`programmi.rs`):
 
-1. **Vertici.** Un filo per vertice: legge gli attributi dalla memoria, esegue il programma dell'app, scrive posizione e valori da interpolare.
-2. **Triangoli.** Un filo per triangolo: butta quelli girati, fuori o che non toccano nessun centro di pixel; arrotonda i vertici a un 256° di pixel;
-   prepara i tre lati; accende il suo bit nella maschera di ogni tessera da 64×64 che tocca. I bit sono già in ordine, quindi non si ordina niente.
-3. **Chi si vede.** Blocchi da 8×8 pixel, come nel motore 2D. I fili si dividono la maschera e tengono i triangoli che toccano il blocco; poi ogni
-   pixel li passa in ordine, con profondità e stencil, e si segna l'ultimo che passa.
-4. **Colori.** Un lancio per ogni programma dell'app: ogni pixel si colora **una volta sola**, col triangolo che si vede. Quelli coperti non costano.
+1. **Vertici** (`vertici`). Un filo per angolo: trova il vertice (sciolti, striscia, ventaglio; indici da 1, 2 o 4 byte; istanze), esegue il
+   programma dell'app, scrive posizione e valori da interpolare.
+2. **Triangoli** (`triangoli`). Un filo per triangolo: butta quelli girati, fuori o troppo piccoli per toccare un centro di pixel; arrotonda i
+   vertici a un 256° di pixel; prepara i lati e i piani; accende il suo bit nella maschera di ogni tessera da 64×64 che tocca. I bit sono già in
+   ordine e la maschera ha una misura fissa: non si ordina niente e non si trabocca mai.
+3. **Chi si vede** (`visibile`). Blocchi da 8×8 pixel, come nel motore 2D. I fili si dividono la maschera e tengono i triangoli che toccano il
+   blocco; poi ogni pixel li passa in ordine con la profondità, e si segna l'ultimo che passa.
+4. **Colori** (`colori`). Un lancio per ogni programma dell'app: ogni pixel si colora **una volta sola**, col triangolo che si vede. Quelli
+   coperti non costano.
 
-Chi mescola i colori (vetri, fumo, scritte) o scarta pixel ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo, e il pixel passa i triangoli
-in ordine colorandoli subito.
+Chi mescola i colori (vetri, fumo, scritte), scarta pixel o decide la profondità ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo
+(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito.
 
-**Lati esatti.** Il segno di un lato si calcola a 64 bit una volta per blocco, si divide per 256 e diventa un numero a 32 bit: da lì ogni pixel fa due
-prodotti e due somme, senza errori, fino a schermi di 16.384 pixel. Due triangoli vicini non lasciano fessure e non si sovrappongono.
+**Chi lo usa** scrive un `Fase` (che cosa fa di un vertice e di un pixel, nella lingua coi tipi) e ne fa un `Programma`; un `Registro` raccoglie i
+disegni e li divide in tratti da sé; `Motore::manda` li dà a qualunque `hal::Gpu`. Un esempio intero sono i cubi di `tests/scene/mod.rs`;
+`cargo run --release --example quadro -- quadro.ppm` li disegna in un file.
+
+**Lati esatti.** I conti a 64 bit si fanno una volta per triangolo; poi ogni pixel fa due prodotti e due somme a 32 bit, senza errori. Vale fino a
+16.384 pixel di lato e 8 milioni di pixel di rettangolo. I triangoli più grandi, o in parte alle spalle di chi guarda, si fanno coi float prima
+della divisione per la distanza, senza tagliarli in pezzi. Due vicini hanno gli stessi conti sul lato in comune, che passa proprio per i vertici.
 
 **Derivate.** Per scegliere quanto rimpicciolire un'immagine serve sapere di quanto cambia fra un pixel e il vicino. Le schede colorano quattro pixel
-insieme, anche quelli fuori dal triangolo. Da noi il traduttore guarda quali valori servono a una derivata, e solo quelli li calcola anche nei due
-pixel vicini, nello stesso filo: niente pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
+insieme, anche quelli fuori dal triangolo. Da noi `Pixel::accanto` dà il punto dei due vicini, e si calcolano lì solo i valori che servono: niente
+pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
 
-**Immagini.** I texel si leggono dalla memoria con le nostre formule (vicino, bilineare, fra due misure). Le unità apposta delle schede si
-useranno dove il driver le offre.
+**Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Si leggono con le nostre formule:
+pixel più vicino, sfumato, fra due misure; bordo ripetuto, a specchio o fermo; ogni formato con canali fino a 32 bit, interi, sRGB o float. Le unità
+apposta delle schede si useranno dove il driver le offre.
+
+**Quanto costa oggi**, a 1920×1080 su **un solo core** da 2,1 GHz con AVX2, senza scheda (`cargo run --release --example misura`):
+
+| Scena | Vertici e triangoli | Chi si vede | Colori | Totale |
+|---|---|---|---|---|
+| Un cubo a tutto schermo, con immagine | meno di 0,1 ms | 24 ms | 23 ms | 47 ms |
+| 1.000 cubi | 2 ms | 82 ms | 27 ms | 111 ms |
+| 8.000 cubi, 96.000 triangoli | 14 ms | 237 ms | 32 ms | 283 ms |
+
+**Come si prova.** Un disegnatore scritto a parte, coi numeri a 64 bit, rifà scene a caso con ogni prova di profondità, mescolanza e modo di dare i
+vertici, e confronta ogni pixel; `GIRI=3000` ne fa migliaia. Pavimenti che passano dietro a chi guarda e piani a quadretti contano quante volte si
+tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Una scena con cubi, immagini
+e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
+
+**Che cosa manca:** stencil, linee e punti, spostamento della profondità, bordi lisci (MSAA), immagini 3D e a cubo, ripartenza delle strisce,
+profondità a 16 e 24 bit; vertici in comune calcolati una volta sola; sul processore, i conti uguali per tutto il blocco fatti una volta sola.
 
 ## 3. Al posto di Vulkan, OpenGL e DirectX
 
@@ -86,7 +111,7 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 ## 4. Passi
 
-1. Il disegno 3D nella nostra lingua, provato sul processore e sulla scheda di riferimento.
+1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, provato con programmi veri compilati da glslang e confrontati con lavapipe.
 3. Vulkan 1.0 per le app Linux: prima il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
