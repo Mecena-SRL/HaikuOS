@@ -12,9 +12,10 @@ const H: i32 = 160;
 #[test]
 fn solo_il_riquadro_del_video() {
     let mut film = Player::open("https://x.it/v.webm".into(), include_bytes!("../../../web/testdata/video/prova.webm")).unwrap();
-    let first = film.movie.shot.clone().unwrap();
-    film.movie.seek(500, usize::MAX);
-    let next = film.movie.shot.clone().unwrap();
+    let film = film.movie.as_mut().unwrap();
+    let first = film.shot.clone().unwrap();
+    film.seek(500, usize::MAX);
+    let next = film.shot.clone().unwrap();
     let base = web::url::Url::parse("https://x.it/").unwrap();
     // Stile del contenitore, stile del video, quanti pixel si rifanno di sicuro (tutti, se è girato).
     for (outer, inner, all) in [
@@ -34,10 +35,10 @@ fn solo_il_riquadro_del_video() {
         };
         let (a, b) = (cache(&first), cache(&next));
         let page = web::render_html_with_images(&html, Some(&base), &[], &a, (W as f32, H as f32), &ApproxMeasure, &MatchState::default()).1;
-        let view = View { scroll: 0.0, inner: &[], height: H as f32 };
+        let view = View { height: H as f32, ..View::default() };
         let draw = |p: &mut Painter, px: &mut Vec<u32>, c: &ImageCache, films: bool| {
             let f = if films { Painter::films } else { Painter::page };
-            f(p, &mut RgbSurface::new(px, W, H), &page, Some(c), Rect::new(0, 0, W, H), &view, 1.0, 0.0);
+            f(p, &mut RgbSurface::new(px, W, H), &page, Some(c), Rect::new(0, 0, W, H), &view, 1.0);
         };
         let (mut p, mut px, mut want) = (Painter::default(), vec![0; (W * H) as usize], vec![7; (W * H) as usize]);
         draw(&mut p, &mut px, &a, false);

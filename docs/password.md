@@ -132,17 +132,18 @@ sarà un processo isolato con la chiave nella casa cifrata dell'utente.
 sottodominio, `check::same_site`) una riga sotto la barra offre «Copia utente», «Copia password» e
 «Copia codice» (il codice dell'ora); gli appunti con password o codice si svuotano dopo 90 s. Su un
 sito che imita uno salvato (`check::lookalike`: lettere scambiate, una lettera in più o in meno,
-punycode) la riga diventa corallo, «questo sito non è …», e non offre nulla. Il motore web non sa
-ancora scrivere nei campi dei moduli: quando saprà, «Copia» diventa «Riempi» (decisione di Ivan:
-riempie da sola a casa aperta). Anteprima: `preview … browser_password`.
+punycode) la riga diventa corallo, «questo sito non è …», e non offre nulla. Dal 23/12/2026 il Browser
+riempie da sé utente e password (decisione di Ivan, §6), una volta per campo: solo campi vuoti e in
+vista, solo su una pagina sicura; altrove resta il pulsante «Compila» (`Act::Login` in
+`web/src/host/input.rs`, con gli eventi che la pagina si aspetta). Manca: il codice dell'ora da sé.
+Anteprima: `preview … browser_password`.
 
 **Passkey (20/12/2026)**: `passkey` nel cuore (WebAuthn, ES256 su P-256 di RustCrypto, già usato da
 `wifi/`): `create` (chiave nella voce, campo `Handle` = id utente del sito), `register` (attestazione
 «none», AAGUID `HaikuOS-Password`), `sign` (firma su authData ‖ SHA-256 di clientDataJSON),
 `for_host` (solo il sito e i suoi sottodomini), `client_data`. Contatore 0 e bit di copia accesi:
 viaggiano tra i dispositivi come le altre voci. La prova verifica la firma con la chiave pubblica
-COSE. Manca il collegamento con `navigator.credentials` del Browser, che arriva con l'interprete JS;
-le chiavette USB (CTAP2) restano dopo.
+COSE. Le chiavette USB (CTAP2) restano dopo.
 
 **Sincronizzazione su Trama (20/12/2026)**: viaggia sui dispositivi collegati di Messaggi (stessa
 persona, collegamento accettato a mano sul nuovo). Messaggio di servizio `␄P` con le voci
@@ -176,12 +177,11 @@ nella casa al primo accesso e i file di sistema si tolgono. Cambio utente: l'app
 non le mescola. Prova QEMU: `test-accounts.sh` vede «cassaforte nella casa cifrata» al primo accesso.
 
 **Passkey nel Browser (20/12/2026)**: l'interprete JS ha `navigator.credentials.create/get`
-(`web/src/js/webauthn.rs`), solo su https o localhost e solo per il sito della pagina o un suo dominio
+(`web/src/host/webauthn.rs`), solo su https o localhost e solo per il sito della pagina o un suo dominio
 padre. Il motore chiede a un fornitore (`set_provider`); sulla scrivania è Password
 (`password_dati::webauthn`): crea e salva la passkey, o firma con quella del sito, da sola a casa
-aperta. Le risposte sono nel formato `toJSON()` (base64url). Limite del motore oggi: gli script girano
-una volta al caricamento e non c'è `fetch` né invio dei moduli, quindi la risposta non arriva ancora al
-sito; quando il Browser li avrà, l'accesso con passkey funziona senza altro lavoro qui.
+aperta. Le risposte sono nel formato `toJSON()` (base64url). Dal 23/12/2026 le pagine
+restano vive e hanno `fetch`: la risposta arriva al sito.
 
 Prossimi: processo isolato (filone di sistema sulle app isolate) (WebAuthn, CTAP2 per le chiavette USB);
 accoppiamento e sincronizzazione su Trama; condivisione; processo isolato.

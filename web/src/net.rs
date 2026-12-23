@@ -109,14 +109,19 @@ impl CookieJar {
     pub fn store(&mut self, url: &Url, headers: &Headers, now: u64, ctx: Context) -> usize {
         let mut n = 0;
         for line in headers.get_all("set-cookie") {
-            if self.store_one(url, line, now, ctx) {
+            if self.store_one(url, line, now, ctx, false) {
                 n += 1;
             }
         }
         n
     }
 
-    fn store_one(&mut self, url: &Url, line: &str, now: u64, ctx: Context) -> bool {
+    /// Un cookie scritto da uno script della pagina: non può essere `HttpOnly`, né toccarne uno che lo è.
+    pub fn bake(&mut self, url: &Url, line: &str, now: u64) -> bool {
+        self.store_one(url, line, now, Context::SameSite, true)
+    }
+
+    fn store_one(&mut self, url: &Url, line: &str, now: u64, ctx: Context, script: bool) -> bool {
         if self.block_third_party && ctx != Context::SameSite {
             return false;
         }
@@ -180,9 +185,13 @@ impl CookieJar {
             (None, Some(e)) => Some(e),
             _ => None,
         };
+        let same = |o: &Cookie| o.name == c.name && o.domain == c.domain && o.path == c.path && o.host_only == c.host_only;
+        if script && (c.http_only || self.cookies.iter().any(|o| o.http_only && same(o))) {
+            return false;
+        }
+        self.cookies.retain(|o| !same(o));
         self.seq += 1;
         c.created = self.seq;
-        self.cookies.retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path && o.host_only == c.host_only));
         if c.expires.map_or(false, |e| e <= now) {
             return true; // scaduto: cancella quello vecchio e basta
         }
@@ -195,6 +204,14 @@ impl CookieJar {
 
     /// Valore dell'intestazione `Cookie` per `url` (vuoto se non c'è nulla da inviare).
     pub fn header_for(&self, url: &Url, now: u64, ctx: Context) -> String {
+        self.pick(url, now, ctx, false)
+    }
+    /// `document.cookie`: come l'intestazione, senza quelli `HttpOnly`.
+    pub fn visible(&self, url: &Url, now: u64) -> String {
+        self.pick(url, now, Context::SameSite, true)
+    }
+
+    fn pick(&self, url: &Url, now: u64, ctx: Context, script: bool) -> String {
         let host = url.host_str().to_ascii_lowercase();
         let secure_conn = url.scheme() == "https";
         let path = url.path();
@@ -206,6 +223,7 @@ impl CookieJar {
                     && path_match(&path, &c.path)
                     && (!c.secure || secure_conn)
                     && c.expires.map_or(true, |e| e > now)
+                    && !(script && c.http_only)
                     && match ctx {
                         Context::SameSite => true,
                         _ if self.block_third_party => false,

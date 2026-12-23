@@ -393,7 +393,8 @@ impl<'a> Layout<'a> {
                 let (x, y) = if row { (sp.x + p, sp.y + line_at + off) } else { (sp.x + line_at + off, sp.y + p) };
                 let (dx, dy) = self.nudge(it.s, sp.w, sp.h);
                 if out.base.is_none() || (row && li == 0 && it.align == Align::Baseline) {
-                    out.base = f.base.map(|b| (y + b.0, y + b.1)).or(out.base);
+                    let b = f.base.unwrap_or((f.h, f.h));
+                    out.base = Some((y + b.0, y + b.1));
                 }
                 out.put(x + dx, y + dy, f);
                 pos += it.size + it.m[1] + if it.auto_m[1] { push } else { 0.0 } + gap + space;

@@ -1,12 +1,14 @@
-//! `Date`: istanti in millisecondi Unix; il fuso orario locale è UTC (il sistema non ne ha uno).
-use super::builtins::floor;
+//! `Date`: istanti in millisecondi Unix. L'ora locale è quella universale più `Interp::tz` minuti.
+use super::math::{floor, trunc};
+use super::value::*;
 use super::*;
+use alloc::vec::Vec;
 
 const DAY: f64 = 86_400_000.0;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -25,31 +27,24 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + (m <= 2) as i64, m, d)
 }
 
-/// Istante da campi (mese da 0), con la matematica di ES (campi non finiti → NaN).
+/// Istante da anno, mese (da 0), giorno, ore, minuti, secondi, millesimi; un campo non finito dà `NaN`.
 fn make(f: [f64; 7]) -> f64 {
     if f.iter().any(|x| !x.is_finite()) {
         return f64::NAN;
     }
-    let t = |x: f64| if x < 0.0 { -floor(-x) } else { floor(x) };
-    let (y, mo, d, h, mi, s, ms) = (t(f[0]), t(f[1]), t(f[2]), t(f[3]), t(f[4]), t(f[5]), t(f[6]));
+    let [y, mo, d, h, mi, s, ms] = f.map(trunc);
     let ym = y + floor(mo / 12.0);
     if ym.abs() > 400_000.0 {
         return f64::NAN;
     }
     let mn = mo - floor(mo / 12.0) * 12.0;
     let days = days_from_civil(ym as i64, mn as i64 + 1, 1) as f64 + d - 1.0;
-    days * DAY + h * 3_600_000.0 + mi * 60_000.0 + s * 1000.0 + ms
+    days * DAY + (h * 3_600_000.0 + mi * 60_000.0 + s * 1000.0 + ms)
 }
-
 fn clip(t: f64) -> f64 {
-    if !t.is_finite() || t.abs() > 8.64e15 {
-        f64::NAN
-    } else {
-        (if t < 0.0 { -floor(-t) } else { floor(t) }) + 0.0
-    }
+    if !t.is_finite() || t.abs() > 8.64e15 { f64::NAN } else { trunc(t) + 0.0 }
 }
-
-/// [anno, mese(0..), giorno, ore, minuti, secondi, ms, giorno della settimana]
+/// Anno, mese (da 0), giorno, ore, minuti, secondi, millesimi, giorno della settimana.
 fn fields(t: f64) -> [i64; 8] {
     let ms = t as i64;
     let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
@@ -57,359 +52,377 @@ fn fields(t: f64) -> [i64; 8] {
     [y, m - 1, d, rem / 3_600_000, rem / 60_000 % 60, rem / 1000 % 60, rem % 1000, (days + 4).rem_euclid(7)]
 }
 
-fn year_str(y: i64) -> String {
-    if y < 0 { format!("-{:06}", -y) } else if y > 9999 { format!("+{y:06}") } else { format!("{y:04}") }
-}
-
-fn iso(t: f64) -> String {
+pub fn iso(t: f64) -> String {
     let f = fields(t);
-    format!("{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", year_str(f[0]), f[1] + 1, f[2], f[3], f[4], f[5], f[6])
+    let y = if f[0] < 0 { format!("-{:06}", -f[0]) } else if f[0] > 9999 { format!("+{:06}", f[0]) } else { format!("{:04}", f[0]) };
+    format!("{y}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", f[1] + 1, f[2], f[3], f[4], f[5], f[6])
 }
-
-fn ys(y: i64) -> String {
-    if y < 0 { format!("-{:06}", -y) } else { format!("{y:04}") }
+fn year(y: i64) -> String {
+    format!("{}{:04}", if y < 0 { "-" } else { "" }, y.abs())
 }
 fn date_part(f: &[i64; 8]) -> String {
-    format!("{} {} {:02} {}", DAYS[f[7] as usize], MONTHS[f[1] as usize], f[2], ys(f[0]))
+    format!("{} {} {:02} {}", DAYS[f[7] as usize], MONTHS[f[1] as usize], f[2], year(f[0]))
 }
-fn time_part(f: &[i64; 8]) -> String {
-    format!("{:02}:{:02}:{:02} GMT+0000 (Coordinated Universal Time)", f[3], f[4], f[5])
+fn time_part(f: &[i64; 8], tz: i32) -> String {
+    let (s, z) = (if tz < 0 { '-' } else { '+' }, tz.abs());
+    let name = if tz == 0 { "Coordinated Universal Time".into() } else { format!("UTC{s}{:02}:{:02}", z / 60, z % 60) };
+    format!("{:02}:{:02}:{:02} GMT{s}{:02}{:02} ({name})", f[3], f[4], f[5], z / 60, z % 60)
 }
 
-// ---- lettura del testo ----
+// ── Lettura del testo ─────────────────────────────────────────────────────────────────────────
+
 fn num(s: &str) -> Option<i64> {
-    if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) { s.parse().ok() } else { None }
+    if !s.is_empty() && s.len() < 16 && s.bytes().all(|c| c.is_ascii_digit()) { s.parse().ok() } else { None }
 }
-
-fn parse_iso(s: &str) -> Option<f64> {
+/// `2024-02-29T10:00:00.000Z` e le forme più corte; torna anche se l'ora è locale.
+pub fn parse_iso(s: &str) -> Option<(f64, bool)> {
     let b = s.as_bytes();
-    let mut i = 0;
-    let sign = match b.first() {
-        Some(b'+') => { i = 1; 1 }
-        Some(b'-') => { i = 1; -1 }
-        _ => 0,
-    };
-    let nd = if sign != 0 { 6 } else { 4 };
-    let y = num(s.get(i..i + nd)?)?;
-    if sign == -1 && y == 0 {
-        return None;
+    let sign = matches!(b.first(), Some(b'+' | b'-'));
+    let mut i = sign as usize;
+    let nd = if sign { 6 } else { 4 };
+    let mut y = num(s.get(i..i + nd)?)?;
+    if b[0] == b'-' {
+        if y == 0 {
+            return None;
+        }
+        y = -y;
     }
-    let y = if sign == -1 { -y } else { y };
     i += nd;
-    let (mut mo, mut d) = (1, 1);
-    if b.get(i) == Some(&b'-') {
-        mo = num(s.get(i + 1..i + 3)?)?;
-        i += 3;
-        if b.get(i) == Some(&b'-') {
-            d = num(s.get(i + 1..i + 3)?)?;
-            i += 3;
+    // con lo spazio al posto della `T` bastano parti di una cifra, come `1997-3-8 1:05`
+    let loose = !s.contains(['T', 't']);
+    let mut odd = false;
+    let mut two = |i: &mut usize, c: u8| -> Option<Option<i64>> {
+        if b.get(*i) != Some(&c) {
+            return Some(None);
         }
-    }
-    let (mut h, mut mi, mut sec, mut ms, mut off, mut has_time) = (0, 0, 0, 0, 0i64, false);
+        let n = b[*i + 1..].iter().take(2).take_while(|c| c.is_ascii_digit()).count();
+        odd |= n < 2;
+        let v = num(s.get(*i + 1..*i + 1 + n)?).filter(|_| n == 2 || loose)?;
+        *i += n + 1;
+        Some(Some(v))
+    };
+    let mo = two(&mut i, b'-')?;
+    let d = if mo.is_some() { two(&mut i, b'-')? } else { None };
+    let (mut h, mut mi, mut sec, mut ms, mut off, mut local) = (0, 0, 0, 0, 0i64, false);
     if i < b.len() {
-        if b[i] != b'T' && b[i] != b't' && b[i] != b' ' {
+        if !matches!(b[i], b'T' | b't' | b' ') {
             return None;
         }
-        has_time = true;
-        h = num(s.get(i + 1..i + 3)?)?;
-        if b.get(i + 3) != Some(&b':') {
-            return None;
-        }
-        mi = num(s.get(i + 4..i + 6)?)?;
-        i += 6;
-        if b.get(i) == Some(&b':') {
-            sec = num(s.get(i + 1..i + 3)?)?;
-            i += 3;
-            if b.get(i) == Some(&b'.') {
-                let st = i + 1;
-                i = st;
-                while i < b.len() && b[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if i == st {
-                    return None;
-                }
-                let frac = &s[st..i.min(st + 3)];
-                ms = num(frac)? * 10i64.pow(3 - frac.len() as u32);
-            }
+        let sep = b[i];
+        h = two(&mut i, sep)??;
+        mi = two(&mut i, b':')??;
+        sec = two(&mut i, b':')?.unwrap_or(0);
+        if matches!(b.get(i), Some(b'.' | b',')) {
+            let from = i + 1;
+            i = from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let frac = s.get(from..i.min(from + 3)).filter(|f| !f.is_empty())?;
+            ms = num(frac)? * 10i64.pow(3 - frac.len() as u32);
         }
         match b.get(i) {
-            Some(b'Z') | Some(b'z') => i += 1,
+            Some(b'Z' | b'z') => i += 1,
             Some(c @ (b'+' | b'-')) => {
                 let oh = num(s.get(i + 1..i + 3)?)?;
-                let (om, n) = if b.get(i + 3) == Some(&b':') { (num(s.get(i + 4..i + 6)?)?, 6) } else { (num(s.get(i + 3..i + 5)?)?, 5) };
-                off = (oh * 60 + om) * if *c == b'-' { -1 } else { 1 };
-                i += n;
+                let colon = (b.get(i + 3) == Some(&b':')) as usize;
+                let short = loose && i + 3 == b.len();
+                off = (oh * 60 + if short { 0 } else { num(s.get(i + 3 + colon..i + 5 + colon)?)? }) * if *c == b'-' { -1 } else { 1 };
+                i += if short { 3 } else { 5 + colon };
             }
-            _ => {}
+            _ => local = true,
         }
+    } else {
+        local = odd;
     }
-    let _ = has_time;
+    let (mo, d) = (mo.unwrap_or(1), d.unwrap_or(1));
     if i != b.len() || !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 24 || mi > 59 || sec > 59 || (h == 24 && (mi > 0 || sec > 0 || ms > 0)) {
         return None;
     }
-    let t = make([y as f64, (mo - 1) as f64, d as f64, h as f64, mi as f64, sec as f64, ms as f64]) - off as f64 * 60_000.0;
-    Some(t)
+    let t = make([y, mo - 1, d, h, mi, sec, ms].map(|x| x as f64)) - off as f64 * 60_000.0;
+    Some((t, local))
 }
-
-/// Formati testuali: "Feb 29, 2024 10:00:00", "Thu, 01 Jan 1970 00:00:00 GMT", "2/29/2024", …
-fn parse_text(s: &str) -> Option<f64> {
+/// Forme libere: `Feb 29, 2024 10:00:00`, `Thu, 01 Jan 1970 00:00:00 GMT+0100`, `2/29/2024 5:00 PM`…
+fn parse_text(s: &str) -> Option<(f64, bool)> {
     let (mut y, mut mo, mut d) = (None, None, None);
-    let (mut h, mut mi, mut sec, mut pm, mut off) = (0i64, 0i64, 0i64, None, 0i64);
-    let low = s.to_ascii_lowercase();
-    let flat: String = low.chars().map(|c| if c == ',' { ' ' } else { c }).collect();
+    let (mut h, mut mi, mut sec, mut ms, mut pm, mut off) = (0i64, 0i64, 0i64, 0i64, None, None);
+    let mut depth = 0;
+    let flat: String = s
+        .chars()
+        .filter_map(|c| {
+            depth += (c == '(') as i32 - (c == ')') as i32;
+            if depth > 0 || c == ')' { None } else { Some(if c == ',' { ' ' } else { c.to_ascii_lowercase() }) }
+        })
+        .collect();
+    let zone = |r: &str| -> Option<i64> {
+        let n = num(&r[1..].replace(':', ""))?;
+        let n = if r.len() <= 3 { n * 100 } else { n };
+        Some((n / 100 * 60 + n % 100) * if r.starts_with('-') { -1 } else { 1 })
+    };
+    let year2 = |n: i64, l: usize| if l > 2 { n } else if n < 50 { 2000 + n } else { 1900 + n };
     for tok in flat.split_whitespace() {
         if tok.contains(':') {
-            let mut p = tok.split(':');
+            let cut = tok.find(['+', '-', 'a', 'p', 'z']).unwrap_or(tok.len());
+            let mut p = tok[..cut].split(':');
             h = num(p.next()?)?;
             mi = num(p.next()?)?;
             if let Some(x) = p.next() {
-                sec = num(x.split('.').next()?)?;
+                let mut q = x.split('.');
+                sec = num(q.next()?)?;
+                ms = q.next().and_then(|f| num(&format!("{f:0<3}")[..3])).unwrap_or(0);
+            }
+            match &tok[cut..] {
+                "" => {}
+                "am" => pm = Some(false),
+                "pm" => pm = Some(true),
+                "z" => off = Some(0),
+                z => off = Some(zone(z)?),
             }
         } else if tok.contains('/') {
             let p: Vec<&str> = tok.split('/').collect();
-            if p.len() != 3 {
-                return None;
-            }
-            mo = Some(num(p[0])? - 1);
-            d = Some(num(p[1])?);
-            y = Some(num(p[2])?);
+            let [a, b, c] = p[..] else { return None };
+            // anno davanti (2024/2/29, 99/2/29) o in fondo (2/29/2024)
+            let (yy, m, g) = if num(a)? > 31 { (a, b, c) } else { (c, a, b) };
+            (mo, d, y) = (Some(num(m)? - 1), Some(num(g)?), Some(year2(num(yy)?, yy.len())));
         } else if tok == "am" || tok == "pm" {
             pm = Some(tok == "pm");
-        } else if tok == "gmt" || tok == "utc" || tok == "z" {
-        } else if let Some(r) = tok.strip_prefix("gmt").or_else(|| tok.strip_prefix("utc")).or(Some(tok)).filter(|r| (r.starts_with('+') || r.starts_with('-')) && r.len() >= 5) {
-            let n = num(&r[1..].replace(':', ""))?;
-            off = (n / 100 * 60 + n % 100) * if r.starts_with('-') { -1 } else { 1 };
-        } else if tok.starts_with('(') || tok.ends_with(')') {
+        } else if matches!(tok, "gmt" | "utc" | "ut" | "z") {
+            off = Some(off.unwrap_or(0));
+        } else if let Some(r) = tok.strip_prefix("gmt").or_else(|| tok.strip_prefix("utc")).or(Some(tok)).filter(|r| r.starts_with(['+', '-']) && r.len() >= 3 && (y.is_some() || r.len() > 3)) {
+            off = Some(zone(r)?);
         } else if let Some(n) = num(tok) {
-            if d.is_none() && n <= 31 && tok.len() <= 2 { d = Some(n) } else if y.is_none() { y = Some(if tok.len() <= 2 { if n < 50 { 2000 + n } else { 1900 + n } } else { n }) } else { return None }
-        } else if tok.len() >= 3 {
-            if let Some(i) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(&tok[..3])) {
-                mo = Some(i as i64);
-            } else if !DAYS.iter().any(|m| m.eq_ignore_ascii_case(&tok[..3])) {
+            if d.is_none() && n <= 31 && tok.len() <= 2 {
+                d = Some(n);
+            } else if y.is_none() {
+                y = Some(year2(n, tok.len()));
+            } else {
                 return None;
             }
-        } else {
+        } else if let Some(m) = tok.get(..3).and_then(|t| MONTHS.iter().position(|m| m.eq_ignore_ascii_case(t))) {
+            mo = Some(m as i64);
+            // 01-Jan-2024
+            if let Some(yy) = tok.split('-').nth(1).and_then(num) {
+                y = Some(yy);
+            }
+        } else if tok.contains('-') {
+            let p: Vec<&str> = tok.split('-').collect();
+            let [a, b, c] = p[..] else { return None };
+            if let Some(m) = b.get(..3).and_then(|t| MONTHS.iter().position(|m| m.eq_ignore_ascii_case(t))) {
+                (d, mo, y) = (Some(num(a)?), Some(m as i64), Some(year2(num(c)?, c.len())));
+            } else if a.len() == 4 {
+                (y, mo, d) = (Some(num(a)?), Some(num(b)? - 1), Some(num(c)?));
+            } else {
+                (mo, d, y) = (Some(num(a)? - 1), Some(num(b)?), Some(year2(num(c)?, c.len())));
+            }
+        } else if !tok.get(..3).is_some_and(|t| DAYS.iter().any(|m| m.eq_ignore_ascii_case(t))) {
             return None;
         }
     }
     if let Some(p) = pm {
+        if h > 12 {
+            return None;
+        }
         h = h % 12 + if p { 12 } else { 0 };
     }
-    let (y, mo) = (y?, mo?);
-    Some(make([y as f64, mo as f64, d.unwrap_or(1) as f64, h as f64, mi as f64, sec as f64, 0.0]) - off as f64 * 60_000.0)
+    let (y, mo, d) = (y?, mo?, d.unwrap_or(1));
+    if !(0..12).contains(&mo) || !(1..=31).contains(&d) || h > 24 || mi > 59 || sec > 59 {
+        return None;
+    }
+    Some((make([y, mo, d, h, mi, sec, ms].map(|x| x as f64)) - off.unwrap_or(0) as f64 * 60_000.0, off.is_none()))
 }
 
-fn parse(s: &str) -> f64 {
-    let s = s.trim();
-    clip(parse_iso(s).or_else(|| parse_text(s)).unwrap_or(f64::NAN))
+impl Interp {
+    fn local(&self, t: f64) -> f64 {
+        t + self.tz as f64 * 60_000.0
+    }
+    fn utc(&self, t: f64) -> f64 {
+        t - self.tz as f64 * 60_000.0
+    }
+    pub fn parse_date(&self, s: &str) -> f64 {
+        let s = s.trim();
+        clip(match parse_iso(s).or_else(|| parse_text(s)) {
+            Some((t, true)) => self.utc(t),
+            Some((t, false)) => t,
+            None => f64::NAN,
+        })
+    }
+    pub fn date_text(&self, t: f64) -> String {
+        if t.is_nan() {
+            return "Invalid Date".into();
+        }
+        let f = fields(self.local(t));
+        format!("{} {}", date_part(&f), time_part(&f, self.tz))
+    }
 }
 
-// ---- oggetto ----
-fn tv(it: &mut Interp, this: &Value) -> Result<f64, Value> {
-    if let Value::Obj(o) = this {
-        if o.borrow().props.iter().any(|p| &*p.0 == "__t") {
-            let t = it.get(this, "__t")?;
-            return Ok(it.to_num(&t));
+fn this(it: &mut Interp, t: &Value) -> Result<(O, f64), Value> {
+    if let Value::Obj(o) = t {
+        if let Kind::Date(n) = it.heap[*o].kind {
+            return Ok((*o, n));
         }
     }
-    Err(it.err("TypeError", "this is not a Date object."))
+    it.fail("TypeError", "this is not a Date object.")
 }
-
-fn arg_num(it: &mut Interp, a: &[Value], i: usize) -> Result<f64, Value> {
-    match a.get(i) {
-        Some(v) => Ok(it.to_num(v)),
-        None => Ok(f64::NAN),
-    }
-}
-
-fn ctor(it: &mut Interp, this: &Value, a: &[Value]) -> Res {
-    let is_new = matches!(this, Value::Obj(o) if matches!(o.borrow().kind, Kind::Plain) && o.borrow().props.is_empty() && o.borrow().proto.as_ref().is_some_and(|p| p.borrow().props.iter().any(|x| &*x.0 == "getTime")));
-    if !is_new {
-        return Ok(Value::Str(to_string(it.now_ms).into()));
-    }
-    let t = match a.len() {
-        0 => it.now_ms,
-        1 => {
-            let v = &a[0];
-            let prim = match v {
-                Value::Obj(o) if o.borrow().props.iter().any(|p| &*p.0 == "__t") => Value::Num(tv(it, v)?),
-                Value::Obj(_) => Value::Str(it.to_str(v)?.into()),
-                v => v.clone(),
-            };
-            match prim {
-                Value::Str(s) => parse(&s),
-                v => clip(it.to_num(&v)),
-            }
-        }
-        _ => {
-            let mut f = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
-            for (i, x) in f.iter_mut().enumerate().take(a.len().min(7)) {
-                *x = it.to_num(&a[i]);
-            }
-            if f[0].is_finite() && (0.0..=99.0).contains(&(if f[0] < 0.0 { -floor(-f[0]) } else { floor(f[0]) })) {
-                f[0] = 1900.0 + floor(f[0]);
-            }
-            clip(make(f))
-        }
-    };
-    it.put(this, "__t", Value::Num(t))?;
-    Ok(this.clone())
-}
-
-fn to_string(t: f64) -> String {
-    if t.is_nan() {
-        return "Invalid Date".into();
-    }
-    let f = fields(t);
-    format!("{} {}", date_part(&f), time_part(&f))
-}
-
-fn s_val(s: String) -> Res {
-    Ok(Value::Str(s.into()))
-}
-
-fn d_now(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Num(floor(it.now_ms)))
-}
-fn d_parse(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
-    let s = match a.first() {
-        Some(v) => it.to_str(v)?,
-        None => "undefined".into(),
-    };
-    Ok(Value::Num(parse(&s)))
-}
-fn d_utc(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+/// I campi dati in ordine; un anno fra 0 e 99 vale 19xx.
+fn from_args(it: &mut Interp, a: &[Value]) -> Result<f64, Value> {
     let mut f = [f64::NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
-    for (i, x) in f.iter_mut().enumerate().take(a.len().min(7)) {
-        *x = it.to_num(&a[i]);
+    for (x, v) in f.iter_mut().zip(a) {
+        *x = it.to_num(v)?;
     }
-    if f[0].is_finite() && (0.0..=99.0).contains(&(if f[0] < 0.0 { -floor(-f[0]) } else { floor(f[0]) })) {
-        f[0] = 1900.0 + floor(f[0]);
+    if (0.0..=99.0).contains(&trunc(f[0])) {
+        f[0] = 1900.0 + trunc(f[0]);
     }
-    Ok(Value::Num(clip(make(f))))
+    Ok(make(f))
 }
-fn d_time(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Num(tv(it, this)?))
-}
-fn d_set_time(it: &mut Interp, this: &Value, a: &[Value]) -> Res {
-    tv(it, this)?;
-    let t = clip(arg_num(it, a, 0)?);
-    it.put(this, "__t", Value::Num(t))?;
-    Ok(Value::Num(t))
-}
-fn d_iso(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    if t.is_nan() {
-        return Err(it.err("RangeError", "Invalid time value"));
-    }
-    s_val(iso(t))
-}
-fn d_json(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    if t.is_nan() { Ok(Value::Null) } else { s_val(iso(t)) }
-}
-fn d_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(to_string(t))
-}
-fn d_date_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(if t.is_nan() { "Invalid Date".into() } else { date_part(&fields(t)) })
-}
-fn d_time_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(if t.is_nan() { "Invalid Date".into() } else { time_part(&fields(t)) })
-}
-fn d_utc_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    if t.is_nan() {
-        return s_val("Invalid Date".into());
-    }
-    let f = fields(t);
-    s_val(format!("{}, {:02} {} {} {:02}:{:02}:{:02} GMT", DAYS[f[7] as usize], f[2], MONTHS[f[1] as usize], ys(f[0]), f[3], f[4], f[5]))
-}
-fn loc_date(f: &[i64; 8]) -> String {
-    format!("{}/{}/{}", f[1] + 1, f[2], f[0])
-}
-fn loc_time(f: &[i64; 8]) -> String {
-    format!("{}:{:02}:{:02} {}", if f[3] % 12 == 0 { 12 } else { f[3] % 12 }, f[4], f[5], if f[3] >= 12 { "PM" } else { "AM" })
-}
-fn d_loc_date(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(if t.is_nan() { "Invalid Date".into() } else { loc_date(&fields(t)) })
-}
-fn d_loc_time(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(if t.is_nan() { "Invalid Date".into() } else { loc_time(&fields(t)) })
-}
-fn d_loc(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    s_val(if t.is_nan() { "Invalid Date".into() } else { let f = fields(t); format!("{}, {}", loc_date(&f), loc_time(&f)) })
-}
-fn d_offset(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = tv(it, this)?;
-    Ok(Value::Num(if t.is_nan() { t } else { 0.0 }))
-}
-
-fn get_field(it: &mut Interp, this: &Value, i: usize) -> Res {
-    let t = tv(it, this)?;
-    Ok(Value::Num(if t.is_nan() { t } else { fields(t)[i] as f64 }))
-}
-/// Modifica `n` campi a partire dal campo `first` (0 anno … 6 ms).
-fn set_field(it: &mut Interp, this: &Value, a: &[Value], first: usize, max: usize) -> Res {
-    let t = tv(it, this)?;
-    let mut vals = Vec::new();
-    for i in 0..max.min(a.len().max(1)) {
-        vals.push(arg_num(it, a, i)?);
-    }
-    let base = if t.is_nan() {
-        if first != 0 {
-            return Ok(Value::Num(f64::NAN));
-        }
-        0.0
-    } else {
-        t
+fn date(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    let Some(nt) = it.nt else {
+        let t = trunc(it.clock());
+        return Ok(it.date_text(t).into());
     };
-    let fl = fields(base);
-    let mut f: [f64; 7] = [fl[0] as f64, fl[1] as f64, fl[2] as f64, fl[3] as f64, fl[4] as f64, fl[5] as f64, fl[6] as f64];
-    for (i, v) in vals.into_iter().enumerate() {
-        f[first + i] = v;
+    let t = match a {
+        [] => trunc(it.clock()),
+        [v] => match v.obj().map(|o| &it.heap[o].kind) {
+            Some(Kind::Date(t)) => *t,
+            _ => match it.to_prim(v, Hint::Any)? {
+                Value::Str(s) => it.parse_date(s.as_str()),
+                v => clip(it.to_num(&v)?),
+            },
+        },
+        _ => {
+            let t = from_args(it, a)?;
+            clip(it.utc(t))
+        }
+    };
+    let p = it.proto_from(nt, |p| p.date)?;
+    Ok(it.alloc(Obj::new(Some(p), Kind::Date(t), 0)).into())
+}
+fn now(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
+    Ok(Value::num(trunc(it.clock())))
+}
+fn parse(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    let s = it.to_str(arg(a, 0))?;
+    Ok(Value::num(it.parse_date(s.as_str())))
+}
+fn utc(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    from_args(it, a).map(|t| Value::num(clip(t)))
+}
+fn get_time(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    this(it, t).map(|x| Value::num(x.1))
+}
+fn set_time(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let (o, _) = this(it, t)?;
+    let n = clip(it.to_num(arg(a, 0))?);
+    it.heap[o].kind = Kind::Date(n);
+    Ok(Value::num(n))
+}
+fn to_iso(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    let (_, n) = this(it, t)?;
+    if n.is_nan() { it.fail("RangeError", "Invalid time value") } else { Ok(iso(n).into()) }
+}
+fn to_json(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    let o = Value::Obj(it.to_object(t)?);
+    let p = it.to_prim(&o, Hint::Num)?;
+    if p.as_num().is_some_and(|n| !n.is_finite()) {
+        return Ok(Value::Null);
     }
-    let nt = clip(make(f));
-    it.put(this, "__t", Value::Num(nt))?;
-    Ok(Value::Num(nt))
+    it.invoke(&o, "toISOString", &[])
+}
+/// Un testo dai campi (locali), o `Invalid Date`.
+fn text(it: &mut Interp, t: &Value, local: bool, f: impl Fn(&[i64; 8], i32) -> String) -> Res {
+    let (_, n) = this(it, t)?;
+    if n.is_nan() {
+        return Ok("Invalid Date".into());
+    }
+    Ok(f(&fields(if local { it.local(n) } else { n }), it.tz).into())
+}
+fn to_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    text(it, t, true, |f, z| format!("{} {}", date_part(f), time_part(f, z)))
+}
+fn date_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    text(it, t, true, |f, _| date_part(f))
+}
+fn time_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    text(it, t, true, time_part)
+}
+fn utc_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    text(it, t, false, |f, _| format!("{}, {:02} {} {} {:02}:{:02}:{:02} GMT", DAYS[f[7] as usize], f[2], MONTHS[f[1] as usize], year(f[0]), f[3], f[4], f[5]))
+}
+fn offset(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    let (_, n) = this(it, t)?;
+    Ok(if n.is_nan() { Value::Num(n) } else { Value::Int(-it.tz) })
+}
+fn to_prim(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    if t.obj().is_none() {
+        return it.fail("TypeError", "Date.prototype[Symbol.toPrimitive] called on non-object");
+    }
+    let order = match arg(a, 0) {
+        Value::Str(s) if matches!(s.as_str(), "string" | "default") => ["toString", "valueOf"],
+        Value::Str(s) if s.as_str() == "number" => ["valueOf", "toString"],
+        v => {
+            let s = it.show(v);
+            return it.fail("TypeError", &format!("Invalid hint: {s}"));
+        }
+    };
+    for k in order {
+        let f = it.get(t, k)?;
+        if it.is_callable(&f) {
+            let r = it.call(&f, t, &[])?;
+            if r.obj().is_none() {
+                return Ok(r);
+            }
+        }
+    }
+    it.fail("TypeError", "Cannot convert object to primitive value")
+}
+fn get<const F: usize, const L: bool>(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+    let (_, n) = this(it, t)?;
+    Ok(if n.is_nan() { Value::Num(n) } else { Value::num(fields(if L { it.local(n) } else { n })[F] as f64) })
+}
+/// Cambia fino a `MAX` campi, da `F` in poi (0 anno … 6 millesimi).
+fn set<const F: usize, const MAX: usize, const L: bool>(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let (o, n) = this(it, t)?;
+    let mut v = Vec::new();
+    for x in a.iter().take(MAX) {
+        v.push(it.to_num(x)?);
+    }
+    if v.is_empty() {
+        v.push(f64::NAN);
+    }
+    if n.is_nan() && F != 0 {
+        return Ok(Value::Num(n));
+    }
+    let base = if n.is_nan() { 0.0 } else if L { it.local(n) } else { n };
+    let mut f = [0.0; 7];
+    f.iter_mut().zip(fields(base)).for_each(|(x, y)| *x = y as f64);
+    f[F..F + v.len()].copy_from_slice(&v);
+    let n = make(f);
+    let n = clip(if L { it.utc(n) } else { n });
+    it.heap[o].kind = Kind::Date(n);
+    Ok(Value::num(n))
+}
+fn get_year(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let y = get::<0, true>(it, t, a)?;
+    Ok(Value::num(y.as_num().unwrap_or(f64::NAN) - 1900.0))
+}
+fn set_year(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    // la data si legge prima di convertire l'anno, che può cambiarla
+    let (o, n) = this(it, t)?;
+    let y = it.to_num(arg(a, 0))?;
+    let mut f = fields(if n.is_nan() { 0.0 } else { it.local(n) }).map(|x| x as f64);
+    f[0] = if (0.0..=99.0).contains(&trunc(y)) { 1900.0 + trunc(y) } else { y };
+    let n = clip(it.utc(make([f[0], f[1], f[2], f[3], f[4], f[5], f[6]])));
+    it.heap[o].kind = Kind::Date(n);
+    Ok(Value::num(n))
 }
 
-macro_rules! getters {
-    ($($n:ident => $i:expr),*) => {$(fn $n(it: &mut Interp, this: &Value, _a: &[Value]) -> Res { get_field(it, this, $i) })*};
-}
-getters!(g_year => 0, g_month => 1, g_date => 2, g_hours => 3, g_minutes => 4, g_seconds => 5, g_millis => 6, g_day => 7);
-macro_rules! setters {
-    ($($n:ident => ($f:expr, $m:expr)),*) => {$(fn $n(it: &mut Interp, this: &Value, a: &[Value]) -> Res { set_field(it, this, a, $f, $m) })*};
-}
-setters!(s_year => (0, 3), s_month => (1, 2), s_date => (2, 1), s_hours => (3, 4), s_minutes => (4, 3), s_seconds => (5, 2), s_millis => (6, 1));
-
-pub fn install(it: &mut Interp) {
-    let dp = it.new_obj();
-    let c = it.make_fn(ctor);
-    let _ = it.put(&c, "prototype", dp.clone());
-    let _ = it.put(&dp, "constructor", c.clone());
-    it.global.declare("Date", c.clone(), true);
-    for (k, f) in [("now", d_now as Native), ("parse", d_parse), ("UTC", d_utc)] {
-        let fv = it.make_fn(f);
-        let _ = it.put(&c, k, fv);
-    }
-    for (k, f) in [
-        ("getTime", d_time as Native), ("valueOf", d_time), ("setTime", d_set_time), ("toISOString", d_iso), ("toJSON", d_json), ("toString", d_to_string), ("toDateString", d_date_string),
-        ("toTimeString", d_time_string), ("toUTCString", d_utc_string), ("toGMTString", d_utc_string), ("toLocaleDateString", d_loc_date), ("toLocaleTimeString", d_loc_time), ("toLocaleString", d_loc),
-        ("getTimezoneOffset", d_offset),
-        ("getFullYear", g_year), ("getMonth", g_month), ("getDate", g_date), ("getHours", g_hours), ("getMinutes", g_minutes), ("getSeconds", g_seconds), ("getMilliseconds", g_millis), ("getDay", g_day),
-        ("getUTCFullYear", g_year), ("getUTCMonth", g_month), ("getUTCDate", g_date), ("getUTCHours", g_hours), ("getUTCMinutes", g_minutes), ("getUTCSeconds", g_seconds), ("getUTCMilliseconds", g_millis), ("getUTCDay", g_day),
-        ("setFullYear", s_year), ("setMonth", s_month), ("setDate", s_date), ("setHours", s_hours), ("setMinutes", s_minutes), ("setSeconds", s_seconds), ("setMilliseconds", s_millis),
-        ("setUTCFullYear", s_year), ("setUTCMonth", s_month), ("setUTCDate", s_date), ("setUTCHours", s_hours), ("setUTCMinutes", s_minutes), ("setUTCSeconds", s_seconds), ("setUTCMilliseconds", s_millis),
-    ] {
-        let fv = it.make_fn(f);
-        let _ = it.put(&dp, k, fv);
-    }
-}
+pub static CTOR: Def = Def("Date", 7, date);
+pub static STATIC: &[Def] = &[Def("now", 0, now), Def("parse", 1, parse), Def("UTC", 7, utc)];
+pub static PRIM: Def = Def("@@toPrimitive", 1, to_prim);
+pub static PROTO: &[Def] = &[
+    Def("toString", 0, to_string), Def("toDateString", 0, date_string), Def("toTimeString", 0, time_string), Def("toISOString", 0, to_iso), Def("toUTCString", 0, utc_string), Def("getDate", 0, get::<2, true>),
+    Def("setDate", 1, set::<2, 1, true>), Def("getDay", 0, get::<7, true>), Def("getFullYear", 0, get::<0, true>), Def("setFullYear", 3, set::<0, 3, true>), Def("getHours", 0, get::<3, true>),
+    Def("setHours", 4, set::<3, 4, true>), Def("getMilliseconds", 0, get::<6, true>), Def("setMilliseconds", 1, set::<6, 1, true>), Def("getMinutes", 0, get::<4, true>), Def("setMinutes", 3, set::<4, 3, true>),
+    Def("getMonth", 0, get::<1, true>), Def("setMonth", 2, set::<1, 2, true>), Def("getSeconds", 0, get::<5, true>), Def("setSeconds", 2, set::<5, 2, true>), Def("getTime", 0, get_time), Def("setTime", 1, set_time),
+    Def("getTimezoneOffset", 0, offset), Def("getYear", 0, get_year), Def("setYear", 1, set_year), Def("getUTCDate", 0, get::<2, false>), Def("setUTCDate", 1, set::<2, 1, false>),
+    Def("getUTCDay", 0, get::<7, false>), Def("getUTCFullYear", 0, get::<0, false>), Def("setUTCFullYear", 3, set::<0, 3, false>), Def("getUTCHours", 0, get::<3, false>),
+    Def("setUTCHours", 4, set::<3, 4, false>), Def("getUTCMilliseconds", 0, get::<6, false>), Def("setUTCMilliseconds", 1, set::<6, 1, false>), Def("getUTCMinutes", 0, get::<4, false>),
+    Def("setUTCMinutes", 3, set::<4, 3, false>), Def("getUTCMonth", 0, get::<1, false>), Def("setUTCMonth", 2, set::<1, 2, false>), Def("getUTCSeconds", 0, get::<5, false>),
+    Def("setUTCSeconds", 2, set::<5, 2, false>), Def("valueOf", 0, get_time), Def("toJSON", 1, to_json),
+];
