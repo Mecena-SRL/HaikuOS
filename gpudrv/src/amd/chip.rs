@@ -1,7 +1,7 @@
 //! Ciò che cambia da una Navi all'altra, e come si accende e si spegne il motore di calcolo. Registri,
 //! valori e ordine sono quelli di amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu`: `gfx_v10_0.c`,
-//! `gfxhub_v2_0.c`, `mmhub_v2_0.c`, `gmc_v10_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`,
-//! `amdgpu_amdkfd_gfx_v10.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
+//! `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `gmc_v10_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`,
+//! `nbio_v7_2.c`, `amdgpu_amdkfd_gfx_v10.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
 //!
 //! I registri si contano a parole, dal primo del BAR 5. Per ora la frequenza resta quella che dà il
 //! firmware della scheda: chiederne un'altra arriva con le prove su quella vera.
@@ -12,36 +12,78 @@ use haiku_gpu::host::Host;
 use super::Regs;
 
 /// Famiglie, un bit l'una.
-const NV10: u8 = 1; // Radeon RX 5600 e 5700
-const NV12: u8 = 2; // Radeon Pro 5600M
-const NV14: u8 = 4; // Radeon RX 5500, Radeon Pro 5300M e 5500M
-const ALL: u8 = NV10 | NV12 | NV14;
+const NV10: u16 = 1; // Radeon RX 5600 e 5700
+const NV12: u16 = 2; // Radeon Pro 5600M
+const NV14: u16 = 4; // Radeon RX 5500, Radeon Pro 5300M e 5500M
+const NV21: u16 = 8; // Radeon RX 6800 e 6900
+const NV22: u16 = 0x10; // Radeon RX 6700
+const NV23: u16 = 0x20; // Radeon RX 6600
+const NV24: u16 = 0x40; // Radeon RX 6400 e 6500
+const VGH: u16 = 0x80; // Steam Deck
+pub const RMB: u16 = 0x100; // Ryzen 6000
+pub const RPL: u16 = 0x200; // Ryzen 7000 e 9000 da scrivania
+pub const MDN: u16 = 0x400; // Ryzen 7020
+/// Le schede delle due generazioni, le GPU dentro un processore, e tutta la seconda.
+pub const RDNA1: u16 = NV10 | NV12 | NV14;
+pub const CARDS: u16 = NV21 | NV22 | NV23 | NV24;
+pub const INSIDE: u16 = VGH | RMB | RPL | MDN;
+const RDNA2: u16 = CARDS | INSIDE;
 
 /// Le regolazioni di fabbrica: famiglie, registro, bit che cambiano, valore.
-const GOLDEN: [(u8, u32, u32, u32); 67] = [
+const GOLDEN: [(u16, u32, u32, u32); 145] = [
     (NV10 | NV14, 0x2264, 0x7ff, 0x1fe), (NV12, 0x2264, 0x7fff, 0x1fe), (NV12, 0x22cc, !0, 0x842a_4c02),
-    (ALL, 0x22d0, !0, 0x800), (NV10 | NV14, 0x22dc, 0x800, 0x800), (NV12, 0x22dc, 0x820, 0x820),
-    (ALL, 0x22fc, 0x3fff_ffff, 0x800_0009), (NV10 | NV14, 0x22fd, 0x40_0000, 0x40_0000), (NV12, 0x22fd, !0, 0x444_0000),
-    (NV10, 0x230c, 0x100, 0x100), (NV12 | NV14, 0x230c, 0x133, 0x130), (ALL, 0x244f, 0x1f_0000, 0x7_0000),
-    (ALL, 0x2542, 0xfff7_ffff, 0x103_0000), (NV10, 0x260c, 0x2000_0000, 0x2000_0000), (NV12 | NV14, 0x260c, !0, 0x2000_0000),
-    (ALL, 0x260d, !0, 0x420), (NV10 | NV14, 0x260e, 0x200, 0x200), (NV12, 0x260e, !0, 0x200),
-    (NV10, 0x260f, 0x790_0000, 0x490_0000), (NV12 | NV14, 0x260f, !0, 0x490_0000), (ALL, 0x261a, !0, 0x386_0204),
-    (ALL, 0x2632, 0xffff, 0x3f), (NV12, 0x263e, 0xc18_00ff, 0x44), (NV12, 0x2682, 0x3e_001f, 0x3c_0014),
-    (NV14, 0x2682, !0, 0x3c_0014), (NV10, 0x2682, !0, 0x40_0014), (ALL, 0x279f, !0, 0xffff_3101),
-    (ALL, 0x27e3, 0x1ff0_ffff, 0x500), (NV10 | NV14, 0x27e8, 0xc0_0000, 0xc0_0000), (NV12, 0x27e8, !0, 0xc0_0000),
+    (RDNA1, 0x22d0, !0, 0x800), (NV10 | NV14, 0x22dc, 0x800, 0x800), (NV12, 0x22dc, 0x820, 0x820),
+    (RDNA1, 0x22fc, 0x3fff_ffff, 0x800_0009), (NV10 | NV14, 0x22fd, 0x40_0000, 0x40_0000), (NV12, 0x22fd, !0, 0x444_0000),
+    (NV10, 0x230c, 0x100, 0x100), (NV12 | NV14, 0x230c, 0x133, 0x130), (RDNA1, 0x244f, 0x1f_0000, 0x7_0000),
+    (RDNA1, 0x2542, 0xfff7_ffff, 0x103_0000), (NV10, 0x260c, 0x2000_0000, 0x2000_0000), (NV12 | NV14, 0x260c, !0, 0x2000_0000),
+    (RDNA1, 0x260d, !0, 0x420), (NV10 | NV14, 0x260e, 0x200, 0x200), (NV12, 0x260e, !0, 0x200),
+    (NV10, 0x260f, 0x790_0000, 0x490_0000), (NV12 | NV14, 0x260f, !0, 0x490_0000), (RDNA1, 0x261a, !0, 0x386_0204),
+    (RDNA1, 0x2632, 0xffff, 0x3f), (NV12, 0x263e, 0xc18_00ff, 0x44), (NV12, 0x2682, 0x3e_001f, 0x3c_0014),
+    (NV14, 0x2682, !0, 0x3c_0014), (NV10, 0x2682, !0, 0x40_0014), (RDNA1, 0x279f, !0, 0xffff_3101),
+    (RDNA1, 0x27e3, 0x1ff0_ffff, 0x500), (NV10 | NV14, 0x27e8, 0xc0_0000, 0xc0_0000), (NV12, 0x27e8, !0, 0xc0_0000),
     (NV10 | NV14, 0x2b02, 0x6000_0010, 0x4000_0010), (NV12, 0x2b02, 0xffdf_80ff, 0x479c_0010), (NV10, 0x31b7, 0x7ff, 0x5ff),
-    (NV12 | NV14, 0x31b7, 0x8000_07ff, 0x5ff), (ALL, 0xc281, 0xff0f, 0), (ALL, 0xcd10, !0, 0xe4e4_e4e4),
-    (ALL, 0xcd90, !0, 0xe4e4_e4e4), (NV10 | NV14, 0xcd94, 2, 0), (NV12, 0xcd94, 3, 0),
-    (ALL, 0xce01, !0, 0x1402_002f), (NV10 | NV12, 0xce03, !0, 0xffff_ffcf), (NV14, 0xce03, !0, 0xffff_ffe7),
+    (NV12 | NV14, 0x31b7, 0x8000_07ff, 0x5ff), (RDNA1, 0xc281, 0xff0f, 0), (RDNA1, 0xcd10, !0, 0xe4e4_e4e4),
+    (RDNA1, 0xcd90, !0, 0xe4e4_e4e4), (NV10 | NV14, 0xcd94, 2, 0), (NV12, 0xcd94, 3, 0),
+    (RDNA1, 0xce01, !0, 0x1402_002f), (NV10 | NV12, 0xce03, !0, 0xffff_ffcf), (NV14, 0xce03, !0, 0xffff_ffe7),
     (NV10, 0xce0c, 0xffff_9fff, 0x1188), (NV12 | NV14, 0xce0c, 0xffff_bfff, 0x188), (NV10 | NV12, 0xce21, !0, 0xffff_ffcf),
     (NV14, 0xce21, !0, 0xffff_ffe7), (NV10 | NV12, 0xce25, 0x7777_7777, 0x1032_1032), (NV10 | NV12, 0xce26, 0x7777_7777, 0x231_0231),
-    (NV10 | NV14, 0xf080, 0xcd00_0000, 0xd00_0000), (NV12, 0xf080, 0xff7f_0fff, 0xd00_0100), (ALL, 0xf084, 0xffff_8fff, 0xffff_8100),
+    (NV10 | NV14, 0xf080, 0xcd00_0000, 0xd00_0000), (NV12, 0xf080, 0xff7f_0fff, 0xd00_0100), (RDNA1, 0xf084, 0xffff_8fff, 0xffff_8100),
     (NV12 | NV14, 0xf085, 0xffff_0fff, 0xffff_0100), (NV10, 0xf086, 0xfeff_8fff, 0xfeff_8100), (NV12 | NV14, 0xf086, 0xffff_8fff, 0xffff_8100),
     (NV12 | NV14, 0xf087, 0xffff_8fff, 0xffff_8100), (NV10, 0xf08c, 0x6000_0ff0, 0x6000_0100), (NV14, 0xf08c, 0xf8ff_0fff, 0x6000_0100),
     (NV12, 0xf08c, 0xffff_cfff, 0x6000_0100), (NV10, 0xf08d, 0x4000_0000, 0x4000_0000), (NV14, 0xf08d, 0x4000_0ff0, 0x4000_0100),
-    (NV12, 0xf08d, 0xffff_0fff, 0x4000_0100), (ALL, 0xf08e, !0, !0), (ALL, 0xf090, !0, !0),
+    (NV12, 0xf08d, 0xffff_0fff, 0x4000_0100), (RDNA1, 0xf08e, !0, !0), (RDNA1, 0xf090, !0, !0),
     (NV10, 0xf0ac, 0x1000_0000, 0x1000_0000), (NV12 | NV14, 0xf0ac, 0xffff_0fff, 0x1000_0100), (NV10, 0xf0b1, 0xfcff_8fff, 0xf800_0100),
     (NV10, 0xf0c3, 0xfeff_0fff, 0x4000_0100),
+    (NV23, 0x2245, 0x3c_0000, 0x28_0000), (NV21 | NV22, 0x2245, 0x3f_ffff, 0x28_0400), (VGH, 0x2269, 0xfff, 0xff),
+    (NV22, 0x2269, 0xfff, 0x3ff), (NV23, 0x2285, 0x100_0000, 0x100_0000), (MDN, 0x2285, 0xf000_003f, 7),
+    (RDNA2 & !(NV23 | MDN), 0x2285, 0xf17f_ffff, 0x120_0007), (RDNA2 & !NV24, 0x22d0, !0, 0x800), (NV23, 0x22dc, 0x800, 0x800),
+    (VGH, 0x22dc, 0xffff_ffbf, 0x20), (RDNA2 & !(NV23 | NV24 | VGH), 0x22dc, 0xffff_ffbf, 0x820), (NV23, 0x2300, 0x1f, 0x10),
+    (NV21 | NV22 | NV24, 0x2300, 0xe07d_f47f, 0x18_0070), (NV21 | NV22 | NV23 | VGH, 0x2302, 0x20, 0x20),
+    (NV24 | RMB | RPL | MDN, 0x2302, 0x1ff, 0x20), (VGH | RPL | MDN, 0x231a, 0x17ff, 0x1000),
+    (NV21 | NV23 | VGH, 0x2418, 0x1_0000, 0x1_0000), (RPL | MDN, 0x2418, 0xffff_ff7f, 0x1_0020), (NV22, 0x243b, 0xff, 4),
+    (NV21 | NV22, 0x244f, !0, 0x7_0104), (NV23, 0x2542, 0x103_0000, 0x103_0000),
+    (RDNA2 & !NV23, 0x2542, 0xfff7_ffff, 0x103_0000), (NV23, 0x260e, 0x280, 0x280), (VGH, 0x260e, !0, 0x200),
+    (RDNA2 & !(NV23 | VGH), 0x260e, !0, 0x280), (NV23, 0x260f, 0x780_0000, 0x80_0000), (RDNA2 & !NV23, 0x260f, !0, 0x80_0000),
+    (NV21 | NV22 | VGH, 0x261f, 0x7fff_0f1f, 0xb8_0000), (MDN, 0x263e, 0xc18_07ff, 0x41), (RPL, 0x263e, 0xc18_07ff, 0x42),
+    (VGH, 0x263e, 0xc18_07ff, 0x142), (RMB, 0x263e, 0xc18_07ff, 0x242), (NV23, 0x27e0, 0x1d00, 0x500),
+    (RDNA2 & !NV23, 0x27e0, 0x1ff1_ffff, 0x500), (NV23, 0x27e8, 0x3a0_0000, 0xa0_0000),
+    (NV21 | NV22 | NV24, 0x27e8, 0xffbf_ffff, 0xa0_0000), (RMB | RPL | MDN, 0x27e8, !0, 0x10_0000),
+    (VGH, 0x27e8, !0, 0x40_0000), (NV21, 0x283b, 0xff00_0000, 0xff00_0000), (NV22, 0x283b, 0xffff_8fff, 0xff00_8080),
+    (NV21, 0x2953, 0xff00_0000, 0xff00_0000), (NV22, 0x2953, !0, 0xff00_8080), (NV21, 0x2afb, !0, 0x1010_0100),
+    (NV21, 0x2afc, !0, 0x1700_0088), (CARDS, 0x31b3, 0x7_ffff, 0xc000), (RMB | RPL | MDN, 0x31b3, 0x7_ffff, 0xc200),
+    (VGH, 0xc441, !0, 0x7_0103), (RPL, 0xcd10, 0xff, 0x44), (VGH | RMB | MDN, 0xcd10, 0xff, 0xe4), (RPL, 0xcd90, 0xff, 0x44),
+    (VGH | RMB | MDN, 0xcd90, 0xff, 0xe4), (CARDS, 0xce03, !0, 0xffff_ffcf), (VGH | RMB | RPL, 0xce03, !0, 0xffff_fff3),
+    (MDN, 0xce03, !0, !0), (NV23, 0xce08, 0x4000_0000, 0x4000_0000), (RDNA2 & !NV23, 0xce08, 0xff8f_ff0f, 0x580f_1008),
+    (NV23, 0xce0c, 0x4_0000, 0), (INSIDE | NV22 | NV24, 0xce0c, 0xf7ff_ffff, 0xf8_0988),
+    (NV21, 0xce0c, 0xf7ff_ffff, 0x10f8_0988), (CARDS, 0xce21, !0, 0xffff_ffcf), (VGH | RMB | RPL, 0xce21, !0, 0xffff_fff3),
+    (MDN, 0xce21, !0, !0), (INSIDE, 0xce25, 0x7777_7777, 0x3210_3210), (INSIDE, 0xce26, 0x7777_7777, 0x3210_3210),
+    (NV23, 0xf07a, 0x3000_0000, 0x3000_0000), (NV24, 0xf07a, 0xb000_0ff0, 0x3000_0100),
+    (NV21 | NV22 | VGH, 0xf07a, 0xff7f_0fff, 0x3000_0100), (NV23, 0xf07b, 0x7e00_0000, 0x7e00_0000),
+    (NV24, 0xf07b, 0xff00_0000, 0x7e00_0000), (NV21 | NV22 | VGH, 0xf07b, 0xff7f_0fff, 0x7e00_0100),
+    (NV21 | NV23 | NV24, 0xf07c, 0x7800_0000, 0x7800_0000), (NV22 | RMB | RPL | MDN, 0xf07c, 0xff7f_0fff, 0x7800_0100),
+    (NV21 | NV22, 0xf07d, 0xff7f_0fff, 0x7800_0100),
+    // Chi frena quando lo chiede l'alimentatore: due registri si scelgono per numero e si scrivono accanto.
+    (RDNA2, 0x329c, !0, 1), (RDNA2, 0x329d, !0, 0xf9_c801), (RDNA2, 0x3290, !0, 0xa024), (RDNA2, 0x3280, !0, 0x1a), (RDNA2, 0x3281, !0, 4),
 ];
 
 /// Grandezza della memoria, in MB.
@@ -51,8 +93,7 @@ const SELECT: u32 = 0x2022;
 /// A quale gruppo di unità parlano i registri che seguono.
 const STEER: u32 = 0xc200;
 const EVERYONE: u32 = 7 << 29;
-/// Il processore dei comandi di calcolo: fermo o in moto.
-const ENGINE: u32 = 0x208d;
+/// Il processore dei comandi di calcolo, fermo.
 const HALT: u32 = 1 << 30 | 1 << 28;
 /// La coda: da qui i registri che la descrivono, e dove comincia la loro copia in RAM.
 const QUEUE: u32 = 0x3209;
@@ -60,12 +101,46 @@ const COPY: usize = 0x80;
 const ACTIVE: u32 = 0x320b;
 const LEAVE: u32 = 0x3221;
 
-/// I due blocchi che traducono gli indirizzi, uno per il calcolo e uno per il resto della scheda: dove
-/// cominciano i loro registri.
-const HUBS: [(u32, u32); 2] = [(0x2840, 0x296b), (0x1a680, 0x1a857)];
+/// Un blocco che traduce gli indirizzi: dove cominciano i suoi registri, e quelli che dicono dov'è la
+/// memoria; dove sta la sua quinta regolazione; se tiene vicino ciò che riguarda uno stesso spazio.
+#[derive(Clone, Copy)]
+struct Hub {
+    vm: u32,
+    mc: u32,
+    fifth: u32,
+    close: bool,
+}
+
+impl Hub {
+    /// Di uno spazio: la tabella più alta, il primo indirizzo, l'ultimo.
+    fn space(&self, id: u32) -> [u32; 3] {
+        if self.close { [0x240, 0x242, 0x244].map(|r| self.vm + r + 8 * id) } else { [0xab, 0xcb, 0xeb].map(|r| self.vm + r + 2 * id) }
+    }
+
+    /// Di uno di quelli che dimenticano: il turno, la richiesta, la risposta, fin dove arriva.
+    fn broom(&self, k: u32) -> [u32; 4] {
+        if self.close { [0x300, 0x301, 0x302, 0x303].map(|r| self.vm + r + 8 * k) } else { [0x51 + k, 0x63 + k, 0x75 + k, 0x87 + 2 * k].map(|r| self.vm + r) }
+    }
+}
+
+/// Dove stanno i registri che cambiano posto: i due blocchi che traducono gli indirizzi, uno per il calcolo
+/// e uno per il resto della scheda; il processore dei comandi di calcolo; chi dà i turni alle code.
+struct Places {
+    hubs: [Hub; 2],
+    engine: u32,
+    turns: u32,
+}
+
+const FIRST: Places = Places {
+    hubs: [Hub { vm: 0x2840, mc: 0x296b, fifth: 0x21, close: false }, Hub { vm: 0x1a680, mc: 0x1a857, fifth: 0x21, close: false }],
+    engine: 0x208d,
+    turns: 0xecaa,
+};
+const SECOND: Places = Places { hubs: [Hub { vm: 0x281c, mc: 0x2947, fifth: 0x20, close: false }, FIRST.hubs[1]], engine: 0x21b5, turns: 0xeca1 };
+const WITHIN: Places = Places { hubs: [SECOND.hubs[0], Hub { vm: 0x1a700, mc: 0x1a8d7, fifth: 0x20, close: true }], ..SECOND };
 
 /// Registri da guardare quando la scheda si ferma.
-const WATCH: [(&str, u32); 16] = [
+const WATCH: [(&str, u32); 12] = [
     ("GRBM", 0x2004),
     ("CP", 0x21a0),
     ("CPC", 0x2084),
@@ -78,31 +153,38 @@ const WATCH: [(&str, u32); 16] = [
     ("WPTR", 0x323f),
     ("IB_RPTR", 0x321d),
     ("ERROR", 0x323c),
-    ("FAULT", 0x284c),
-    ("FAULT_LO", 0x284d),
-    ("FAULT_HI", 0x284e),
-    ("MM_FAULT", 0x1a68c),
 ];
 
 #[derive(Clone, Copy)]
 pub struct Model {
-    fam: u8,
+    pub fam: u16,
     /// Come cominciano i nomi dei suoi firmware.
     pub files: &'static str,
-    /// Metà della scheda, e coppie di unità in ognuna delle loro due file.
-    engines: u32,
+    /// Le file di unità, due per ogni parte della scheda, e le coppie di unità di ogni fila.
+    rows: u32,
     pairs: u32,
+    at: &'static Places,
 }
 
 impl Model {
     /// Dal nome nel catalogo.
     pub fn find(name: &str) -> Option<Model> {
-        Some(match name {
-            "Navi 10" => Model { fam: NV10, files: "navi10", engines: 2, pairs: 5 },
-            "Navi 12" => Model { fam: NV12, files: "navi12", engines: 2, pairs: 5 },
-            "Navi 14" => Model { fam: NV14, files: "navi14", engines: 1, pairs: 6 },
+        let (fam, files, rows, pairs) = match name {
+            "Navi 10" => (NV10, "navi10", 4, 5),
+            "Navi 12" => (NV12, "navi12", 4, 5),
+            "Navi 14" => (NV14, "navi14", 2, 6),
+            "Navi 21" => (NV21, "navi21", 8, 5),
+            "Navi 22" => (NV22, "navi22", 4, 5),
+            "Navi 23" => (NV23, "navi23", 4, 4),
+            "Navi 24" => (NV24, "navi24", 2, 4),
+            "VanGogh" | "Sephiroth" => (VGH, "vangogh", 1, 4),
+            "Rembrandt" => (RMB, "rembrandt", 2, 3),
+            "Raphael" | "Granite Ridge" => (RPL, "raphael", 1, 1),
+            "Mendocino" => (MDN, "mendocino", 1, 1),
             _ => return None,
-        })
+        };
+        let at = if fam & RDNA1 != 0 { &FIRST } else if fam & CARDS != 0 { &SECOND } else { &WITHIN };
+        Some(Model { fam, files, rows, pairs, at })
     }
 
     /// Le Navi 14 da lavoro (Radeon Pro W5500) hanno i loro firmware di calcolo.
@@ -175,10 +257,23 @@ impl<H: Host, R: Regs> Hw<H, R> {
             return Err(Error::Unsupported);
         }
         self.size = (mb as u64) << 20;
-        let (_, mc) = HUBS[0];
+        let [mc, other] = self.model.at.hubs.map(|h| h.mc);
         self.base = (self.io.r32(mc + 0x15) as u64 & 0xff_ffff) << 24;
         self.real = (self.io.r32(mc) as u64) << 24;
+        // Se i due blocchi non sono d'accordo, i registri non stanno dove si crede.
+        if self.io.r32(other + 0x15) != self.io.r32(mc + 0x15) {
+            self.io.note(format_args!("i suoi registri stanno in un posto inatteso"));
+            return Err(Error::Unsupported);
+        }
         Ok(())
+    }
+
+    /// Le file di unità spente in fabbrica, un bit l'una: solo RDNA 2 lo dice.
+    fn dark(&self) -> u32 {
+        if self.model.fam & RDNA1 != 0 {
+            return 0;
+        }
+        (self.io.r32(0x2249) | self.io.r32(0x224a)) >> 8 & ((1 << self.model.rows) - 1)
     }
 
     /// Apre le strade fra CPU e scheda: i campanelli, e un registro da toccare per far arrivare ciò che
@@ -204,11 +299,18 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Accende le tabelle delle pagine: per il driver (spazio 0) e per i programmi (spazio 1) sono le
     /// stesse. Lo spazio 0 vede anche la memoria della scheda così com'è, a `base`.
     pub fn tables(&mut self, r: &Roots, both: bool) -> Result<(), Error> {
-        for &(vm, mc) in &HUBS[..1 + both as usize] {
+        // Queste traducono anche per le file spente, che non rispondono: vanno saltate prima di tutto il resto.
+        if self.model.fam & (VGH | RMB) != 0 {
+            let dark = self.dark();
+            self.io.w32(0x2958, (0..8).map(|k| (dark >> k & 1) * 3 << (2 * k)).sum());
+        }
+        for h in &self.model.at.hubs[..1 + both as usize] {
+            let (vm, mc) = (h.vm, h.mc);
             for id in 0..2 {
-                self.pair(vm + 0xab + 2 * id, r.top | 1);
-                self.pair(vm + 0xcb + 2 * id, 0);
-                self.pair(vm + 0xeb + 2 * id, 0xf_ffff_ffff);
+                let [top, first, last] = h.space(id);
+                self.pair(top, r.top | 1);
+                self.pair(first, 0);
+                self.pair(last, 0xf_ffff_ffff);
             }
             // Niente finestra AGP: comincia dopo dove finisce.
             for (at, v) in [(0x19, 0), (0x18, 0xff_ffff), (0x17, 0)] {
@@ -224,7 +326,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.set(mc + 0x1c, 3 << 3 | 1 << 5 | 7 << 11, 1 | 3 << 3 | 1 << 6 | 3 << 11);
             self.set(vm, 1 << 1 | 1 << 8 | 1 << 18 | 3 << 19 | 31 << 21, 1 | 1 << 11 | 1 << 19);
             self.set(vm + 1, 0, 3);
-            for (at, v) in [(2, 0x8013_0009), (0x18, 1), (0x21, 0x3fe0)] {
+            for (at, v) in [(2, 0x8013_0009), (0x18, 1), (h.fifth, 0x3fe0)] {
                 self.io.w32(vm + at, v);
             }
             // Quattro livelli; ogni errore va sulla pagina a perdere e resta scritto.
@@ -234,10 +336,10 @@ impl<H: Host, R: Regs> Hw<H, R> {
             for (at, v) in [(0x12, 0xf_ffff_ffff), (0x14, 0), (0x16, 0)] {
                 self.pair(vm + at, v);
             }
-            for i in 0..18 {
-                self.pair(vm + 0x87 + 2 * i, 0x1f_ffff_ffff);
+            for k in 0..18 {
+                self.pair(h.broom(k)[3], 0x1f_ffff_ffff);
             }
-            self.forget(vm)?;
+            self.forget(h)?;
         }
         Ok(())
     }
@@ -246,19 +348,20 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// dimentica quelle vecchie.
     pub fn changed(&mut self) -> Result<(), Error> {
         self.land();
-        self.forget(HUBS[0].0)
+        self.forget(&self.model.at.hubs[0])
     }
 
-    fn forget(&mut self, vm: u32) -> Result<(), Error> {
+    fn forget(&mut self, h: &Hub) -> Result<(), Error> {
+        let [turn, ask, answer, _] = h.broom(17);
         // Fuori dal calcolo prima si chiede il turno.
-        let turn = vm != HUBS[0].0;
-        let mut ok = !turn || self.until(100_000, |r| r.r32(vm + 0x62) & 1 != 0);
-        self.io.w32(vm + 0x74, 3 | 31 << 19);
+        let line = h.vm != self.model.at.hubs[0].vm;
+        let mut ok = !line || self.until(100_000, |r| r.r32(turn) & 1 != 0);
+        self.io.w32(ask, 3 | 31 << 19);
         // La prima risposta può essere quella della volta prima: rileggere la fa cadere.
-        self.io.r32(vm + 0x74);
-        ok &= self.until(100_000, |r| r.r32(vm + 0x86) & 3 == 3);
-        if turn {
-            self.io.w32(vm + 0x62, 0);
+        self.io.r32(ask);
+        ok &= self.until(100_000, |r| r.r32(answer) & 3 == 3);
+        if line {
+            self.io.w32(turn, 0);
         }
         if !ok {
             self.io.note(format_args!("le tabelle delle pagine non rispondono"));
@@ -275,7 +378,10 @@ impl<H: Host, R: Regs> Hw<H, R> {
             return Err(Error::Lost);
         }
         self.tables(r, false)?;
-        for (_, at, mask, v) in GOLDEN.into_iter().filter(|g| g.0 & self.model.fam != 0) {
+        let m = self.model;
+        // Nelle schede RDNA 2 anche i sedici contatori, spenti.
+        let idle = (0..16).filter(|_| m.fam & CARDS != 0).map(|k| (0, 0xd9c0 + k, 0xf0f0_01ff, 0));
+        for (_, at, mask, v) in GOLDEN.into_iter().filter(|g| g.0 & m.fam != 0).chain(idle) {
             let old = if mask == !0 { 0 } else { self.io.r32(at) };
             self.io.w32(at, old & !mask | v);
         }
@@ -289,10 +395,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(SELECT, 0);
         self.set(0xec71, 0, 0xf);
         self.set(0xec80, 0, 3);
-        // Le coppie di unità spente non rispondono a chi svuota le cache: non vanno aspettate.
-        let (n, mut pairs) = (self.model.pairs, 0);
-        for part in (0..self.model.engines).flat_map(|e| [e << 16, e << 16 | 1 << 8]) {
-            self.io.w32(STEER, 1 << 30 | part);
+        let (n, dark, mut pairs) = (m.pairs, self.dark(), 0);
+        for row in (0..m.rows).filter(|k| dark >> k & 1 == 0) {
+            self.io.w32(STEER, 1 << 30 | row / 2 << 16 | row % 2 << 8);
             let off = (self.io.r32(0x226f) | self.io.r32(0x2270)) >> 16;
             let (mut shared, mut own) = (0, 0);
             for k in 0..n {
@@ -303,11 +408,14 @@ impl<H: Host, R: Regs> Hw<H, R> {
                     own |= 3 << (2 * k) | 3 << (2 * (n + k));
                 }
             }
-            self.set(0x27ea, (1 << (4 * n)) - 1, own);
-            self.set(0x27eb, (1 << (3 * n)) - 1, shared);
+            // Qui le coppie di unità spente non rispondono a chi svuota le cache: non vanno aspettate.
+            if m.fam & RDNA1 != 0 {
+                self.set(0x27ea, (1 << (4 * n)) - 1, own);
+                self.set(0x27eb, (1 << (3 * n)) - 1, shared);
+            }
         }
         self.io.w32(STEER, EVERYONE);
-        self.io.w32(ENGINE, 0);
+        self.io.w32(m.at.engine, 0);
         self.pause(50);
         Ok(2 * pairs)
     }
@@ -353,7 +461,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(SELECT, 1 << 2);
         let mut ok = true;
         if self.io.r32(ACTIVE) & 1 != 0 {
-            self.set(0xecaa, 0xff << 8, 0);
+            self.set(self.model.at.turns, 0xff << 8, 0);
             self.io.w32(LEAVE, 2);
             ok = self.until(1_000_000, |r| r.r32(ACTIVE) & 1 == 0);
         }
@@ -362,13 +470,15 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     pub fn halt(&mut self) {
-        self.io.w32(ENGINE, HALT);
+        self.io.w32(self.model.at.engine, HALT);
     }
 
     /// Scrive nel registro di avvio in che stato è rimasta.
     pub fn tell(&mut self) {
         self.io.w32(SELECT, 1 << 2);
-        for w in WATCH.chunks(4) {
+        let [gc, mm] = self.model.at.hubs.map(|h| h.vm + 0xc);
+        let faults = [("FAULT", gc), ("FAULT_LO", gc + 1), ("FAULT_HI", gc + 2), ("MM_FAULT", mm)];
+        for w in WATCH.chunks(4).chain([&faults[..]]) {
             let v = |i: usize| (w[i].0, self.io.r32(w[i].1));
             let ((a, x), (b, y), (c, z), (d, t)) = (v(0), v(1), v(2), v(3));
             self.io.note(format_args!("{a} {x:#x}, {b} {y:#x}, {c} {z:#x}, {d} {t:#x}"));
