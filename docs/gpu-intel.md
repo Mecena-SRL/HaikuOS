@@ -20,7 +20,7 @@ Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni E
 - **Costanti e parametri** stanno dentro le istruzioni, non occupano registri.
 - **Il blocco sparisce** se il programma non usa memoria del blocco né barriere: ogni thread è un gruppo da 16, e un lancio può avere qualunque numero di fili.
 - **Buffer** come superfici grezze coi loro limiti: la scheda stessa dà zero a chi legge fuori e butta ciò che si scrive fuori. Un programma non esce mai dai suoi dati.
-- **Memoria del blocco** azzerata all'inizio (terrebbe i dati di un'altra app, la scrivania) e indirizzi chiusi dentro, tranne dove si vede già che non escono.
+- **Memoria del blocco** azzerata all'inizio (terrebbe i dati di un'altra app) e indirizzi chiusi dentro, tranne dove si vede già che non escono.
 - **Stessi risultati dell'interprete** anche nei casi strani: divisione per zero, NaN, numeri troppo grandi per un intero, scorrimenti oltre 31. Seno e coseno sono i nostri: quelli della scheda perdono precisione lontano da zero.
 - **Segno ricordato.** Un confronto usato subito da `if`, `break` o `sel` non si rifà.
 
@@ -65,7 +65,7 @@ Da fare, dopo la prima prova su una scheda vera:
 
 QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 12 modelli. I registri tacciono se dorme, le voci vecchie delle tabelle restano finché non le si dice di dimenticarle, chi non vede la cache della CPU trova la RAM com'è, gli eventi arrivano tardi; comandi e stati si leggono dai bit e i programmi girano nel simulatore del §3.
 
-- Dodici prove: le undici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
+- Dodici prove: le undici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app, un disegno 3D, la scrivania) e la frequenza.
 - Guasti messi apposta nel driver, uno per volta: restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
 - Un errore vero, trovato il 22/12/2026 provando la scheda NVIDIA finta e corretto: se un programma fermo da 5 secondi finiva proprio mentre lo si buttava via, il driver poteva credere finiti anche gli invii dopo, e lasciar riusare la loro memoria troppo presto. Ora la scheda finta lo fa sempre.
 - `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.
