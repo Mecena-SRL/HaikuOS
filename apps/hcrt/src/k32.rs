@@ -29,6 +29,7 @@ extern "system" {
     fn CompareStringW(l: u32, f: u32, a: *const u16, n: i32, b: *const u16, m: i32) -> i32;
     fn LCMapStringW(l: u32, f: u32, a: *const u16, n: i32, o: *mut u16, m: i32) -> i32;
     fn GlobalMemoryStatusEx(o: *mut u8) -> i32;
+    fn GetCPInfo(cp: u32, o: *mut u8) -> i32;
     fn EnterCriticalSection(c: usize);
     fn LeaveCriticalSection(c: usize);
     fn AcquireSRWLockExclusive(c: usize);
@@ -49,6 +50,10 @@ extern "system" {
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
     fn WakeByAddressSingle(a: *const AtomicU32);
     fn WakeByAddressAll(a: *const AtomicU32);
+    fn HaikuApc(o: *mut usize) -> i32;
+    fn HaikuSleep(ms: u32, alert: i32) -> u32;
+    fn HaikuWaitOne(h: Handle, ms: u32, alert: i32) -> u32;
+    fn HaikuWaitMany(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32;
     fn HaikuMessage(id: u32, o: *mut u16, n: u32) -> u32;
 }
 
@@ -64,6 +69,27 @@ unsafe extern "system" fn attendi(a: *mut Attesa) -> u32 {
     }
     SetEvent((*a).fine);
     0
+}
+
+/// Un orologio: `v[0]` dice che i tempi sono cambiati, `ms` è la prossima volta, `how` ogni quanto.
+unsafe extern "system" fn batti(a: *mut Attesa) -> u32 {
+    let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
+    let mut ms = (*a).ms;
+    loop {
+        match WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, ms) {
+            0 => ms = (*a).ms,
+            258 => { to((*a).arg, 1); ms = if (*a).how == 0 { u32::MAX } else { (*a).how }; }
+            _ => break,
+        }
+    }
+    SetEvent((*a).fine);
+    0
+}
+/// Chiamate che un altro thread ha messo in coda a questo, dopo un'attesa che le lascia passare.
+unsafe fn in_coda(r: u32) -> u32 {
+    let mut c = [0usize; 2];
+    while r == 0xC0 && HaikuApc(c.as_mut_ptr()) != 0 { core::mem::transmute::<usize, extern "system" fn(usize)>(c[0])(c[1]); }
+    r
 }
 
 static mut BORN: Option<u64> = None;
@@ -385,6 +411,16 @@ k! {
     fn HeapSetInformation(_h: usize, _c: i32, _p: usize, _n: usize) -> i32 { 1 }
     fn HeapQueryInformation(_h: usize, _c: i32, p: *mut u32, _n: usize, k: *mut usize) -> i32 { if !p.is_null() { *p = 2; } if !k.is_null() { *k = 4; } 1 }
     fn GlobalMemoryStatus(o: *mut usize) { let mut b = [64u64, 0, 0, 0, 0, 0, 0, 0]; GlobalMemoryStatusEx(b.as_mut_ptr() as *mut u8); *o = (b[0] >> 32 << 32) as usize | 56; for i in 1..7 { *o.add(i) = b[i] as usize; } }
+    /// In KB, tutta quella che c'è.
+    fn GetPhysicallyInstalledSystemMemory(o: *mut u64) -> i32 { let mut b = [64u64, 0, 0, 0, 0, 0, 0, 0]; GlobalMemoryStatusEx(b.as_mut_ptr() as *mut u8); *o = b[1] >> 10; 1 }
+    /// Come `GetCPInfo`, più il carattere di ripiego, il numero (sempre UTF-8) e il nome.
+    fn GetCPInfoExW(cp: u32, _f: u32, o: *mut u8) -> i32 {
+        core::ptr::write_bytes(o, 0, 544);
+        if GetCPInfo(cp, o) == 0 { return 0; }
+        (o.add(18) as *mut [u16; 2]).write_unaligned([0xFFFD, 65001]);
+        for (i, c) in "UTF-8".bytes().enumerate() { *o.add(24 + i * 2) = c; }
+        1
+    }
     fn IsBadReadPtr(p: usize, n: usize) -> i32 { (n != 0 && p < 0x1_0000) as i32 }
     fn IsBadWritePtr(p: usize, n: usize) -> i32 { (n != 0 && p < 0x1_0000) as i32 }
     fn IsBadCodePtr(p: usize) -> i32 { (p < 0x1_0000) as i32 }
@@ -644,6 +680,7 @@ k! {
     fn GetUserDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
     fn GetSystemDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
     fn EnumSystemLocalesW(f: unsafe extern "C" fn(*const u16) -> i32, _k: u32) -> i32 { for l in [&b"00000410"[..], b"00000409"] { if f(wide(l).as_ptr()) == 0 { break; } } 1 }
+    fn EnumSystemLocalesA(f: unsafe extern "C" fn(*const u8) -> i32, _k: u32) -> i32 { for l in [c"00000410", c"00000409"] { if f(l.as_ptr().cast()) == 0 { break; } } 1 }
     /// Con i punti delle migliaia; quante cifre dopo la virgola lo dice il programma, o due.
     fn GetCurrencyFormatW(l: u32, f: u32, v: *const u16, _fmt: usize, o: *mut u16, n: i32) -> i32 {
         let k = GetNumberFormatW(l, f, v, null(), core::ptr::null_mut(), 0) + 2;
@@ -737,6 +774,19 @@ k! {
         1
     }
     fn UnregisterWait(a: *mut Attesa) -> i32 { SetEvent((*a).v[1]) }
+    fn CreateTimerQueueTimer(o: *mut *mut Attesa, _q: Handle, to: usize, arg: usize, ms: u32, each: u32, _how: u32) -> i32 {
+        *o = Box::into_raw(Box::new(Attesa { v: [CreateEventW(0, 0, 0, null()), CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how: each }));
+        CloseHandle(CreateThread(0, 1 << 16, batti as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
+    }
+    fn ChangeTimerQueueTimer(_q: Handle, a: *mut Attesa, ms: u32, each: u32) -> i32 { ((*a).ms, (*a).how) = (ms, each); SetEvent((*a).v[0]) }
+    fn DeleteTimerQueueTimer(_q: Handle, a: *mut Attesa, done: Handle) -> i32 { UnregisterWaitEx(a, done) }
+    fn SleepEx(ms: u32, alert: i32) -> u32 { in_coda(HaikuSleep(ms, alert)) }
+    fn WaitForSingleObjectEx(h: Handle, ms: u32, alert: i32) -> u32 { in_coda(HaikuWaitOne(h, ms, alert)) }
+    fn WaitForMultipleObjectsEx(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32 { in_coda(HaikuWaitMany(n, v, all, ms, alert)) }
+    fn GetProcessWorkingSetSize(_h: Handle, a: *mut usize, b: *mut usize) -> i32 { (*a, *b) = (200 << 10, 1 << 30); 1 }
+    fn SetThreadErrorMode(_m: u32, old: *mut u32) -> i32 { if !old.is_null() { *old = 0; } 1 }
+    fn GetThreadErrorMode() -> u32 { 0 }
+    fn IsValidLanguageGroup(_g: u32, _f: u32) -> i32 { 1 }
     fn GetUserGeoID(_c: i32) -> i32 { 118 }
     /// Il paese: 4 e 5 le sue sigle, 8 il nome.
     fn GetGeoInfoW(_g: i32, k: i32, o: *mut u16, n: i32, _l: u16) -> i32 {

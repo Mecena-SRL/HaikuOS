@@ -170,13 +170,15 @@ casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per
 file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
 o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
-**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS o Inno Setup **non si esegue**: `scarta/` lo legge e ne prende i file, il
+**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS, Inno Setup o RAR **non si esegue**: `scarta/` lo legge e ne prende i file, il
 nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
 chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
 menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
 interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
-riconoscono dalla forma). Confrontati file per file con `msiextract`, 7-Zip e `innoextract`, o con le impronte scritte nel setup: 7-Zip 24.09,
-Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60. **Non ancora:** setup chiusi con una password, divisi in più
+riconoscono dalla forma); RAR 5 (`scarta/src/rar.rs`), da solo o in coda al programma che lo apre. Confrontati file per file con `msiextract`,
+7-Zip, `innoextract` e `bsdtar`, o con le impronte scritte nel setup: 7-Zip 24.09,
+Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60,
+WinRAR 7.23, VLC 3.0.24. **Non ancora:** setup chiusi con una password, divisi in più
 file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
 
 **Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
@@ -200,11 +202,13 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
    (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`),
-   fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`). Finestre dentro la finestra (`mdi.rs`), una alla volta e
+   anche come procedura guidata (Indietro, Avanti, Fine), fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`), la
+   casella ricca (`RichEdit`, `rich.rs`): un colore e un carattere per tutto il testo, niente RTF. Finestre dentro la finestra (`mdi.rs`), una alla volta e
    sempre grandi quanto il posto che c'è; chi vuole sapere le cose prima degli altri (`SetWindowsHookEx`, `hook.rs`), solo dentro il suo programma.
    Di `gdiplus` immagini e figure coi bordi sfumati (`plus.rs`; i file li legge Prisma). COM, tabelle e valori, versioni e impronte stanno in
    `apps/hcrt/src/{ole,ver,hash}.rs`.
    Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
+   Chi si fa da sé l'albero delle cartelle chiede a `IShellFolder` (`folder.rs`): la cartella della persona, «Questo computer» e il disco.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -263,6 +267,8 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
+| VLC 3.0.24 (quello ufficiale, dal suo `.msi`) | un video e una canzone, col suono a tempo; schermo intero, menu col tasto destro, scelta dei file, preferenze; in italiano. I video li disegna il processore. Nel kernel in QEMU: installato, aperto, un video scelto con «Apri file» (a scatti: l'emulatore è lento) |
+| WinRAR 7.23 in italiano (quello ufficiale, dal suo setup) | archivio RAR e ZIP creati e riaperti, uno ZIP fatto altrove, «Estrai in» con l'albero delle cartelle, parola chiave (quella sbagliata è rifiutata), vedere un file e cercarci dentro, Assistente, configurazione; dal Terminale anche `Rar.exe`. L'avviso della versione di prova è una pagina web: per ora la sua finestra esce bianca, col solo «Ok». Nel kernel in QEMU: installato, aperto, un archivio creato |
 | LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
 | mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Installato e aperto anche nel kernel in QEMU |
 | mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
@@ -271,8 +277,8 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
 Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
-Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
-(`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari e le figure di un trascinamento;
+di `RichEdit` i colori e i caratteri diversi nello stesso testo. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
 `finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, `SUONO=file.wav` salva quello che si sente, `RETE=porta` manda le pagine `http` a un server di prova su questo computer), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)

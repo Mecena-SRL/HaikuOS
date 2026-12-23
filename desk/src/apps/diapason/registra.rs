@@ -18,8 +18,8 @@ pub(super) struct Presa {
     pub su: bool,
     pub t: usize,
     /// Da dove si è partiti nel brano, e a che fotogramma di ciò che si è sentito.
-    da: u32,
-    zero: i64,
+    pub da: u32,
+    pub zero: i64,
     colpi: Vec<(i64, [u8; 3])>,
     fine: i64,
     /// Suonato a brano fermo.
@@ -31,6 +31,11 @@ pub(super) struct Presa {
     inizio: i64,
     /// Un giro è già nel brano.
     messa: bool,
+    /// «Rifai solo quelle»: dove finisce la frase che si registra, e la prova di quella prima.
+    pub fin: Option<u32>,
+    pub ultima: Option<segna::Tratto>,
+    /// I colori dati a ciò che sta nascendo.
+    pub voti: Vec<(u32, u32, u8)>,
     /// Il brano com'è per chi suona mentre si registra: la traccia tace dove sta nascendo la prova nuova.
     pub sotto: Option<Song>,
 }
@@ -40,7 +45,7 @@ impl Presa {
     fn tick(&self, s: &Song) -> Vec<Colpo> {
         self.colpi.iter().map(|&(f, m)| (self.da as i64 + suona::tick(s, f - self.zero), m)).collect()
     }
-    fn fino(&self, s: &Song) -> i64 {
+    pub fn fino(&self, s: &Song) -> i64 {
         self.da as i64 + suona::tick(s, self.fine - self.zero)
     }
     /// Il tick a cui comincia il nastro.
@@ -69,10 +74,10 @@ impl Presa {
     /// Le prove che ci sono sul nastro fino a `fine`. Un giro in cui si è taciuto non lo è, a meno che non ci sia altro.
     fn cantate(&self, s: &Song, nome: &str, fine: i64, ultima: bool) -> Vec<Region> {
         let (a, primo) = (s.nastro(nome.into()), self.primo(s));
-        let ciclo = s.giro_da(self.da).is_some();
+        let ciclo = self.fin.is_some() || s.giro_da(self.da).is_some();
         let sente = |a, b| !ciclo || self.nastro.as_ref().is_some_and(|n| n.sente(suona::fotogrammi(s, a), suona::fotogrammi(s, b)));
         let v = s.cantato(self.da, fine, primo, &a, sente);
-        if v.is_empty() && ultima && !self.messa { s.cantato(self.da, fine, primo, &a, |_, _| true) } else { v }
+        if v.is_empty() && ultima && !self.messa && self.fin.is_none() { s.cantato(self.da, fine, primo, &a, |_, _| true) } else { v }
     }
 }
 
@@ -148,13 +153,22 @@ impl Diapason {
         }
     }
     /// Ciò che si è suonato o cantato entra nel brano `s`, e la presa si vuota.
-    fn raccolta(&mut self, s: &Song) {
+    pub(super) fn raccolta(&mut self, s: &Song) {
         let p = &mut self.presa;
+        // Di una frase da rifare si tiene solo la frase, se è arrivata in fondo.
+        let fino = p.fin.map_or(p.fino(s), |b| if p.fino(s) < b as i64 { i64::MIN } else { b as i64 });
         if !p.grezzo.is_empty() {
             p.incidi(None);
         }
         // Fermarsi appena ricominciato il giro non è una prova.
-        let v = if p.messa && p.fino(s) - (p.da as i64) < s.bar() as i64 { Vec::new() } else if p.nastro.is_some() { p.cantate(s, &self.nastri.nome, p.fino(s), true) } else { s.suonato(p.da, p.fino(s), &p.tick(s)) };
+        let v = if fino == i64::MIN || p.messa && fino - (p.da as i64) < s.bar() as i64 {
+            Vec::new()
+        } else if p.nastro.is_some() {
+            p.cantate(s, &self.nastri.nome, fino, true)
+        } else {
+            let fetta = |r: Region| p.fin.map_or(r.clone(), |b| Region { len: b - r.at, ..r });
+            s.suonato(p.da, fino, &p.tick(s)).into_iter().map(fetta).collect()
+        };
         if let Some(n) = p.nastro.take() {
             if p.messa || !v.is_empty() {
                 self.nastri.finisce(n, &mut self.motore.bank);
@@ -169,6 +183,16 @@ impl Diapason {
             return;
         }
         self.scelti = v.into_iter().map(|r| self.song.prova(t, r)).last().into_iter().collect();
+        // I colori dati mentre nasceva sono suoi, anche se è la prima.
+        if let Some(&p) = self.scelti.first().filter(|_| !self.presa.voti.is_empty()) {
+            self.song.in_cartella(p);
+        }
+        if let Some((n, a, b)) = self.scelti.first().and_then(|&p| self.song.pezzo(p)).map(|r| (r.prova, r.at, r.end())) {
+            self.presa.ultima = Some((n, a, b)).filter(|_| n > 0);
+            if n > 0 {
+                self.posa_voti(t, n, a, b);
+            }
+        }
         self.toccato();
     }
 
@@ -190,7 +214,8 @@ impl Diapason {
     /// Il brano per chi suona mentre si registra.
     fn silenzio(&self) -> Song {
         let (mut s, p) = (self.song.clone(), &self.presa);
-        let (a, b) = s.giro_da(p.da).unwrap_or((p.da, u32::MAX));
+        s.cycle_on &= p.fin.is_none();
+        let (a, b) = s.giro_da(p.da).unwrap_or((p.da, p.fin.unwrap_or(u32::MAX)));
         if let Some(k) = s.tracks.get_mut(p.t) {
             k.regions.retain_mut(|r| {
                 if r.at < a {
@@ -211,7 +236,8 @@ impl Diapason {
             return;
         }
         if let Some(s) = &self.presa.sotto {
-            let q = |s: &Song| (s.bpm, s.sig, s.cycle, s.cycle_on, s.tracks.len());
+            let ciclo = self.presa.fin.is_none();
+            let q = |s: &Song| (s.bpm, s.sig, s.cycle, s.cycle_on && ciclo, s.tracks.len());
             if q(s) != q(&self.song) {
                 return self.smetti();
             }
@@ -270,7 +296,7 @@ impl Diapason {
         if !p.su {
             return if p.lungo() > 420 * suona::FREQ as usize { p.accorcia(360 * suona::FREQ as usize) };
         }
-        if self.motore.sentito() > 0 && p.nastro.as_ref().is_some_and(|n| !self.nastri.segue(n)) {
+        if self.motore.sentito() > 0 && p.fin.is_none() && p.nastro.as_ref().is_some_and(|n| !self.nastri.segue(n)) {
             return self.smetti();
         }
         self.giro_finito();
@@ -278,6 +304,9 @@ impl Diapason {
 
     /// Finito un giro del ciclo, ciò che ci si è suonato è una prova.
     fn giro_finito(&mut self) {
+        if let Some(b) = self.presa.fin.filter(|_| self.presa.su) {
+            return self.frase_finita(b);
+        }
         let Some((s, (a, b))) = self.presa.sotto.as_ref().filter(|_| self.presa.su).and_then(|s| Some((s, s.giro_da(self.presa.da)?))) else { return };
         if self.presa.fino(s) < b as i64 {
             return;
@@ -296,7 +325,10 @@ impl Diapason {
     /// Il pezzo che sta nascendo, dalla partenza alla testina.
     pub(super) fn nasce(&self) -> Option<Region> {
         let s = self.presa.sotto.as_ref().filter(|_| self.presa.su && self.motore.contando(&self.song).is_none())?;
-        let fino = self.presa.fino(s);
+        let fino = self.presa.fin.map_or(i64::MAX, |b| b as i64).min(self.presa.fino(s));
+        if fino < self.presa.da as i64 {
+            return None;
+        }
         if suona::canta(s, self.presa.t) {
             let primo = self.presa.primo(s);
             let da = primo.max(self.presa.da as i64);
@@ -318,7 +350,9 @@ impl Diapason {
     pub(super) fn file(&self, t: usize) -> Vec<u8> {
         let Some(k) = self.song.tracks.get(t).filter(|_| self.aperta == Some(t)) else { return Vec::new() };
         let adesso = (self.presa.su && self.presa.t == t).then_some(0);
-        adesso.into_iter().chain((0..k.prove.len()).rev().filter(|&i| !k.prove[i].is_empty()).map(|i| i as u8 + 1)).collect()
+        // In fondo, quelle da rifare: da quando si è passato un colore.
+        let altre = (!k.segni.is_empty()).then_some(segna::ALTRE);
+        adesso.into_iter().chain((0..k.prove.len()).rev().filter(|&i| !k.prove[i].is_empty()).map(|i| i as u8 + 1)).chain(altre).collect()
     }
     /// Quante prove ci sono nella cartella.
     pub(super) fn quante(&self, t: usize) -> usize {
@@ -381,6 +415,9 @@ impl Diapason {
     pub(super) fn cartella(&self, p: &mut Painter, b: &Banco, t: usize, teste: i32, q: Rect, zone: &mut Vec<(Rect, Zona)>) {
         let (c, col) = (self.corsie, vista::aspetto(&self.song.tracks[t]).1);
         let blocchi = self.song.blocchi(t);
+        if self.aperta == Some(t) {
+            self.sopra.set(None);
+        }
         for (i, n) in self.file(t).into_iter().enumerate() {
             let r = Rect::new(q.x, q.y + i as i32 * FILA, q.w, FILA - 1);
             if r.b() < c.y || r.y > c.b() {
@@ -389,6 +426,10 @@ impl Diapason {
             p.fill(Rect::new(r.x, r.b(), r.w, 1), b.giunto);
             let testa = Rect::new(r.x, r.y, teste, r.h);
             p.fill(testa, mix(b.incavo, b.carta, 150));
+            if n == segna::ALTRE {
+                self.riga_altre(p, b, t, testa, r, zone);
+                continue;
+            }
             let nome = Rect::new(testa.x + 37, testa.y, teste - 90, testa.h);
             let corsia = p.clip_to(c);
             if n == 0 {
@@ -409,6 +450,11 @@ impl Diapason {
                     p.rrect(z, 4, fondo);
                     self.note_di(p, (t, n as usize * 1000 + j), &f, z, segno, false);
                     zone.push((z.intersect(&c), Zona::Blocco(t, n, j)));
+                    self.colori(p, b, t, n, (f.at, f.end()), z);
+                    if p.tocco(z) > 0 {
+                        self.sopra.set(Some((t, n, j)));
+                        self.tre_segni(p, b, (t, n, j), z, self.song.voto(t, n, f.at, f.end()), zone);
+                    }
                 }
             }
             p.restore(corsia);
@@ -429,6 +475,7 @@ impl Diapason {
         let (fondo, segno) = b.pezzo(b.sigillo);
         p.rrect(z, 4, fondo);
         self.note_di(p, (0, 0), g, z, segno, true);
+        self.colori_nuovi(p, b, z);
     }
 }
 

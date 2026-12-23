@@ -96,6 +96,28 @@ unsafe fn stream(mem: usize, len: usize, own: bool) -> This {
     Box::into_raw(Box::new(Stream { table: &raw const STREAM as _, refs: AtomicU32::new(1), mem, len, at: 0, own }))
 }
 
+/// `IMalloc`: la memoria di `CoTaskMemAlloc` come oggetto. Uno solo per tutti, che non finisce mai.
+static MALLOC: Table = {
+    unsafe extern "C" fn query(o: usize, id: *const u128, out: *mut usize) -> i32 {
+        // `IUnknown`, `IMalloc`.
+        let ok = matches!(id.read_unaligned(), 0x4600_0000_0000_00C0_0000_0000_0000_0000 | 0x4600_0000_0000_00C0_0000_0000_0000_0002);
+        *out = if ok { o } else { 0 };
+        if ok { 0 } else { NO_INTERFACE }
+    }
+    unsafe extern "C" fn one(_o: usize) -> u32 { 1 }
+    unsafe extern "C" fn alloc(_o: usize, n: usize) -> *mut u8 { CoTaskMemAlloc(n) }
+    unsafe extern "C" fn again(_o: usize, p: *mut u8, n: usize) -> *mut u8 { CoTaskMemRealloc(p, n) }
+    unsafe extern "C" fn free(_o: usize, p: *mut u8) { CoTaskMemFree(p) }
+    unsafe extern "C" fn size(_o: usize, p: *mut u8) -> usize { if p.is_null() { usize::MAX } else { GlobalSize(p) } }
+    unsafe extern "C" fn mine(_o: usize, p: usize) -> i32 { if p == 0 { -1 } else { 1 } }
+    unsafe extern "C" fn tidy(_o: usize) {}
+    Table([query as _, one as _, one as _, alloc as _, again as _, free as _, size as _, mine as _, tidy as _, core::ptr::null(), core::ptr::null(), core::ptr::null(), core::ptr::null(), core::ptr::null()])
+};
+static THE_MALLOC: Table1 = Table1(&raw const MALLOC as _);
+struct Table1(*const ());
+// SAFETY: solo l'indirizzo di una tabella ferma.
+unsafe impl Sync for Table1 {}
+
 // ---- File di valori ----
 
 /// `SAFEARRAY`; i limiti (quanti, dal numero) vanno dall'ultima misura alla prima. Il genere sta 4 byte prima.
@@ -369,7 +391,8 @@ k! {
     fn CoRegisterMessageFilter(_f: usize, old: *mut usize) -> i32 { if !old.is_null() { *old = 0; } 0 }
     fn CoLockObjectExternal(_o: usize, _on: i32, _last: i32) -> i32 { 0 }
     fn CoCreateFreeThreadedMarshaler(_o: usize, m: *mut usize) -> i32 { *m = 0; FAIL }
-    fn CoGetMalloc(_k: u32, o: *mut usize) -> i32 { *o = 0; FAIL }
+    fn CoGetMalloc(_k: u32, o: *mut usize) -> i32 { *o = &raw const THE_MALLOC as usize; 0 }
+    fn SHGetMalloc(o: *mut usize) -> i32 { CoGetMalloc(1, o) }
     fn OleRun(_o: usize) -> i32 { 0 }
     fn OleCreateMenuDescriptor(_m: usize, _w: usize) -> usize { 0 }
     fn OleDestroyMenuDescriptor(_d: usize) -> i32 { 0 }

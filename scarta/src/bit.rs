@@ -1,4 +1,4 @@
-//! Bit dal più alto al più basso e codici di Huffman canonici: li usano LZX e bzip2.
+//! Bit dal più alto al più basso e codici di Huffman canonici: li usano LZX, bzip2 e RAR.
 use alloc::vec::Vec;
 
 pub struct Bit<'a> {
@@ -36,6 +36,10 @@ impl<'a> Bit<'a> {
         let v = self.vedi(k);
         self.n -= k;
         (self.at <= self.b.len() + 8).then_some(v)
+    }
+    /// Quanti bit sono già usciti.
+    pub fn dove(&self) -> usize {
+        self.at * 8 - self.n as usize
     }
     /// Fino al prossimo confine di 16 bit.
     pub fn allinea(&mut self) {

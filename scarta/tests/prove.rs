@@ -1,4 +1,4 @@
-//! I programmi di installazione fatti da `prova.nsi`, `prova.wxs` e `inno.py`: le stesse cose in sei formati.
+//! I programmi di installazione fatti da `prova.nsi`, `prova.wxs` e `inno.py`: le stesse cose in sei formati, e in un RAR.
 use haiku_scarta::{apri, riconosci};
 
 const FILE: [&[u8]; 6] = [
@@ -9,6 +9,8 @@ const FILE: [&[u8]; 6] = [
     include_bytes!("prova-inno5.exe"),
     include_bytes!("prova-inno6.exe"),
 ];
+
+const RAR: &[u8] = include_bytes!("prova.rar");
 
 #[test]
 fn sei_formati() {
@@ -27,11 +29,26 @@ fn sei_formati() {
     assert!(!riconosci(ciao));
 }
 
+/// Un archivio «solido» fatto da RAR 7.23: ogni file continua il dizionario di quello prima. Uguale con un programma davanti.
+#[test]
+fn rar() {
+    let (ciao, testo) = (&include_bytes!("../../apps/bin/win-ciao-x86_64.exe")[..], &include_bytes!("prova.wxs")[..]);
+    for b in [RAR.to_vec(), [ciao, RAR].concat()] {
+        assert!(riconosci(&b));
+        let mut d = apri(&b, 1 << 20).unwrap();
+        d.file.sort();
+        let nomi: Vec<&str> = d.file.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(nomi, ["System.txt", "bin/ciao.exe", "dati/Appunti.txt", "finestra.exe", "mia.dll"]);
+        assert!(d.file.iter().all(|f| f.1 == if f.0.ends_with("exe") { ciao } else { testo }));
+        assert!(apri(&b, 5000).is_err());
+    }
+}
+
 /// Un file rotto in ogni punto non ferma il sistema.
 #[test]
 fn rotti() {
     let mut s = 7u32;
-    for b in FILE {
+    for b in FILE.into_iter().chain([RAR]) {
         for giro in 0..600 {
             let mut b = b.to_vec();
             for _ in 0..1 + giro % 6 {

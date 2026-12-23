@@ -1,4 +1,4 @@
-//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS e Inno Setup. Se ne prendono
+//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS, Inno Setup e RAR. Se ne prendono
 //! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
 //! (servizi, driver, chiavi) non succede. In `mac` lo stesso per i pacchetti del Mac. Formati dai documenti pubblici, codice nostro.
 #![no_std]
@@ -13,6 +13,7 @@ pub mod lzma;
 pub mod mac;
 mod msi;
 mod nsis;
+mod rar;
 pub mod app;
 
 use alloc::string::String;
@@ -45,12 +46,12 @@ pub struct Dentro {
 
 /// È uno di quelli che si sanno aprire?
 pub fn riconosci(b: &[u8]) -> bool {
-    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b)
+    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b) || rar::inizio(b).is_some()
 }
 
 /// `max`: quanti byte possono uscirne.
 pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
-    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else if inno::riconosci(b) { inno::apri(b, max)? } else { nsis::apri(b, max)? };
+    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else if inno::riconosci(b) { inno::apri(b, max)? } else if rar::inizio(b).is_some() { rar::apri(b, max)? } else { nsis::apri(b, max)? };
     let di_windows = |p: &str| !["$INSTDIR", "$TARGETDIR", "$ProgramFiles", "$LocalAppData"].iter().any(|s| p.starts_with(s));
     // La cartella del programma: quella comune a tutto quello che non va in una di Windows.
     let casa = |v: &[&str]| {
