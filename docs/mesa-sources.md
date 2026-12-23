@@ -47,10 +47,10 @@ Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di V
 
 Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver di Linux, allo stesso commit di i915: anche qui ogni file porta la licenza MIT, Copyright © 2008-2024 Advanced Micro Devices, Inc. Da `drivers/gpu/drm/amd/`:
 
-- `amdgpu/psp_v11_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
-- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
-- `amdgpu/gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v10.c`, `nvd.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
-- `amdgpu/nv.c`, `nbio_v2_3.c`, `nbio_v7_2.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
+- `amdgpu/psp_v3_1.c`, `psp_v10_0.c`, `psp_v11_0.c`, `psp_v12_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
+- `amdgpu/gmc_v9_0.c`, `gmc_v10_0.c`, `gfxhub_v1_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
+- `amdgpu/gfx_v9_0.c`, `gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v9.c`, `amdgpu_amdkfd_gfx_v10.c`, `soc15d.h`, `nvd.h`, `include/v9_structs.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
+- `amdgpu/soc15.c`, `nv.c`, `nbio_v2_3.c`, `nbio_v6_1.c`, `nbio_v7_0.c`, `nbio_v7_2.c`, `nbio_v7_4.c`, `hdp_v4_0.c`, `hdp_v5_0.c`, `pm/powerplay/smumgr/smu10_smumgr.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
 
 L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
 
