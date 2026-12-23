@@ -1,5 +1,5 @@
-//! Wi-Fi Intel AX200, AX201 (famiglia 22000) e AX210 (generazione 3), sans-io. Il driver accende la scheda, le dà il
-//! firmware chiuso di Intel (non modificato, API 77) e gli parla a comandi: scansione, collegamento
+//! Wi-Fi Intel AX200, AX201 (famiglia 22000), AX210 e AX211 (generazione 3), sans-io. Il driver accende la scheda, le dà il
+//! firmware chiuso di Intel (non modificato, API 72 o 77) e gli parla a comandi: scansione, collegamento
 //! a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati Ethernet cifrati dalla scheda.
 //!
 //! Scritto dai fatti del driver iwlwifi di Linux (formati, ordine dei comandi), non dal suo
@@ -415,7 +415,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// vettore di cifratura, codici di controllo e campo QoS. Beacon e reti si annotano qui.
     fn mpdu(&mut self, plen: usize) -> Option<Frame> {
         // Lunghezza del descrittore e inizio di livelli, canale e orologio.
-        let (desc, air) = if self.card.chip.gen3() { (64, 40) } else { (48, 32) };
+        let (desc, air) = if self.card.chip.gen3 { (64, 40) } else { (48, 32) };
         let d = self.card.pkt.get(..desc).filter(|_| plen >= desc)?;
         let mut len = u16::from_le_bytes([d[0], d[1]]) as usize;
         let status = u32::from_le_bytes(d[12..16].try_into().ok()?);
@@ -595,8 +595,11 @@ impl<'f, H: Hw> Iwl<'f, H> {
         self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), None).0)?;
         self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, None).0, 1)?;
         for q in [MGMT, DATA] {
-            let req = self.card.queue_request(q);
-            let n = self.cmd(id::QUEUE_CONFIG, &req)?;
+            let n = if self.card.version(id::QUEUE_CONFIG).is_some() {
+                self.cmd(id::QUEUE_CONFIG, &self.card.queue_request(q))?
+            } else {
+                self.cmd(id::QUEUE_OLD, &self.card.queue_request_old(q))?
+            };
             self.card.queue_ready(q, n)?;
         }
         self.session = false;
@@ -735,7 +738,8 @@ impl<'f, H: Hw> Iwl<'f, H> {
         if let Some(i) = self.windows.iter().position(|w| old(w, tid)) {
             self.windows[i] = None;
             self.ba.close(tid);
-            self.cmd(id::RX_GROUPS, &cmds::rx_groups(tid, None).0)?;
+            let old = self.card.version(id::RX_GROUPS) == Some(1);
+            self.cmd(id::RX_GROUPS, &if old { cmds::rx_groups_end(i as u8) } else { cmds::rx_groups(tid, None) }.0)?;
         }
         let Ask::Open { first, token, params, .. } = a else { return Ok(()) };
         let mut granted = self.ba.grant(tid, params);

@@ -44,6 +44,8 @@ pub struct Queue {
 pub struct Fake {
     /// AX210: generazione 3.
     pub gen3: bool,
+    /// Firmware API 72: code e chiusura dei gruppi nella forma vecchia.
+    pub old: bool,
     /// Dotazione detta nell'avviso di avvio, e dati della radio arrivati col campanello.
     pub sku: [u32; 3],
     pub radio: Option<Vec<u8>>,
@@ -121,12 +123,21 @@ pub fn pnvm() -> Vec<u8> {
     let sku = |a: u32| [a.to_le_bytes(), [0; 4], [0; 4]].concat();
     for (s, rf, k) in [(7, 0x10c, 1u8), (7, 0x10d, 2), (8, 0x10d, 3)] {
         tlv(64, &sku(s));
-        tlv(58, &[0x42, 0, rf as u8, (rf >> 8) as u8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for mac in [0x42, 0x37] {
+            tlv(58, &[mac, 0, rf as u8, (rf >> 8) as u8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
         tlv(62, &[1, 2, 3, 4]);
         tlv(19, &0xdddd_eeeeu32.to_le_bytes());
         tlv(19, &[&[0; 4][..], &[k; 1657]].concat());
         tlv(19, &[&[9; 4][..], &[k + 0x10; 12000]].concat());
     }
+    f
+}
+pub fn firmware72() -> Vec<u8> {
+    let mut f = build(true);
+    // Ultimo campo: le versioni. Manca il comando nuovo delle code.
+    let at = f.len() - 8;
+    f[at..].copy_from_slice(&[0x16, 5, 1, 1, 0x1d, 1, 2, 2]);
     f
 }
 fn build(gen3: bool) -> Vec<u8> {
@@ -153,7 +164,7 @@ fn build(gen3: bool) -> Vec<u8> {
     tlv(19, &sec(0xaaaa_bbbb, 0));
     tlv(19, &sec(0, 100));
     tlv(19, &sec(0x0100_0000, 8192));
-    tlv(48, &[1, 2, 3, 4]);
+    tlv(48, &[0x16, 5, 2, 1, 0x17, 5, 3, 2]);
     f
 }
 
@@ -167,6 +178,7 @@ impl Fake {
     pub fn new() -> Fake {
         let mut f = Fake {
             gen3: false,
+            old: false,
             sku: [0; 3],
             radio: None,
             first: 0,
@@ -219,6 +231,13 @@ impl Fake {
         f.dma.resize(haiku_iwl::chip::dma_len(0x2725), 0xEE);
         f.regs.insert(HW_REV, 0x420);
         f.regs.insert(HW_RF_ID, 0x10d << 12);
+        f
+    }
+    /// Una AX211: stesso protocollo, firmware API 72.
+    pub fn new_so() -> Fake {
+        let mut f = Fake::new3();
+        f.old = true;
+        f.regs.insert(HW_REV, 0x370);
         f
     }
     fn index(&self) -> u16 {
@@ -280,7 +299,7 @@ impl Fake {
         let d = &self.dma;
         let s = self.off(le64(d, c + 88));
         self.ctxt = s;
-        assert_eq!((le16(d, s), le16(d, s + 4), le32(d, s + 8), le32(d, c + 96)), (0x420, 415, 0xf_0000, 1660));
+        assert_eq!((le16(d, s), le16(d, s + 4), le32(d, s + 8), le32(d, c + 96)), (self.regs[&HW_REV] as u16, 415, 0xf_0000, 1660));
         self.rx = [s + 48, c + 60, c + 16].map(|o| self.off(le64(d, o)));
         self.cmd_ring = self.off(le64(d, c + 52));
         assert_eq!((le16(d, c + 68), le16(d, c + 70)), (4, 9), "128 comandi, 512 buffer");
@@ -431,7 +450,7 @@ impl Fake {
             (0, 0xd1) => size(92),
             (0, 0x98) => assert_eq!(body, [3, 0, 0, 0], "due antenne"),
             (0, 0x9b) => size(8),
-            (2, 1) => assert_eq!(body, if self.gen3 { [4, 0, 0, 0, 0xf4, 1, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }, "AX200 fuori dal chipset"),
+            (2, 1) => assert_eq!(body, if self.old { [10, 0, 0, 0, 0xe0, 0x2e, 0, 0] } else if self.gen3 { [4, 0, 0, 0, 0xf4, 1, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }, "AX200 fuori dal chipset"),
             (4, 4) => size(20),
             (0, 0x77) => size(4),
             (0, 0xc8) => {
@@ -496,8 +515,13 @@ impl Fake {
             }
             (5, 0x16) => {
                 size(16);
-                assert_eq!(le32(&body, 4), 1, "stazione 0");
                 match le32(&body, 0) {
+                    2 if self.old => {
+                        let w = (body[4] - 5, body[5..].iter().all(|b| *b == 0));
+                        assert!(w.1 && self.windows.contains(&w.0), "chiusa per numero");
+                        self.windows.retain(|x| *x != w.0);
+                    }
+                    _ if le32(&body, 4) != 1 => panic!("stazione 0"),
                     0 => {
                         assert!(!self.windows.contains(&body[8]) && le16(&body, 14) <= 64);
                         self.windows.push(body[8]);
@@ -507,8 +531,16 @@ impl Fake {
                     a => panic!("azione {a}"),
                 }
             }
-            (5, 0x17) => {
-                size(36);
+            (5, 0x17) | (0, 0x1d) => {
+                assert_eq!(self.old, cmd == 0x1d, "forma del comando secondo il firmware");
+                let body = if self.old {
+                    size(24);
+                    assert_eq!((body[0], le16(&body, 2)), (0, 1), "stazione 0, coda accesa");
+                    [&[0, 0, 0, 0, 1, 0, 0, 0, body[1], 0, 0, 0, 0, 0, 0, 0][..], &body[4..]].concat()
+                } else {
+                    size(36);
+                    body.clone()
+                };
                 assert_eq!(le32(&body, 4), 1);
                 let id = self.queues.len() + 1;
                 assert_eq!(body[8], [15, 0][id - 1], "prima gestione, poi dati");

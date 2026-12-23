@@ -22,7 +22,7 @@ pub const RT: &str = "wifi-rtw89";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 85] = [
+const LIST: [(&str, &str, usize, &str); 90] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -32,11 +32,16 @@ const LIST: [(&str, &str, usize, &str); 85] = [
     (AMD, "navi14.tar.gz", 373534, "cc7378eb4c151ea111047000192f38ccc8ae31e84bd9bf7ae1f49d912c2ec21a"),
     // Firmware chiuso di Realtek per RTL8852BE, da linux-firmware (firmware/rtw89/SOURCE.md).
     (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
-    // Firmware chiuso di Intel per AX200, AX201 e AX210, da linux-firmware (firmware/iwlwifi/SOURCE.md).
+    // Firmware chiuso di Intel per AX200, AX201, AX210 e AX211, da linux-firmware (firmware/iwlwifi/SOURCE.md).
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
     (IW, "iwlwifi-ty-a0-gf-a0-77.ucode", 1594276, "d34502535929b09e568f251bbea5fbb032defa79794970db12f42a69df9cab5e"),
     (IW, "iwlwifi-ty-a0-gf-a0.pnvm", 55020, "73c6a20771c0b8f5026a9d491ef336f7e305316a45b945bd926d3d553567b3b2"),
+    (IW, "iwlwifi-Qu-b0-hr-b0-77.ucode", 1406576, "5bb6b98e0f3d93130365565b507e6282fca6570f9be3843394a5eeae848f881f"),
+    (IW, "iwlwifi-Qu-c0-hr-b0-77.ucode", 1406592, "97f9093e61ffe98baf5dbc6d5fd54b41510821663855ded6e66fb059271f4a6c"),
+    (IW, "iwlwifi-so-a0-gf-a0-72.ucode", 1560532, "5b646dcc4ca194b240b1d0ea10fe8bcd760c051094db7cc76991c8a20a37cd7a"),
+    (IW, "iwlwifi-so-a0-gf-a0.pnvm", 55208, "9ac38320b94a80b059b7c253f6292cd229d37a0d69731036e348395e1c553e8a"),
+    (IW, "iwlwifi-so-a0-hr-b0-72.ucode", 1470384, "ef1ed372fe370eebfa9b86525cfd0ef2d497cf63d94c0e1761720e3d1c74897e"),
     (AMD, "navi21.tar.gz", 393380, "36600fafb293e781f089c1236b1a7fe6f8621d6699337180eb2899c449055a09"),
     (AMD, "navi22.tar.gz", 381866, "2afbcfe4dc1be2250e70a73e6eb16d36405cd60ec7b983c92b0b48bfe1fa256b"),
     (AMD, "navi23.tar.gz", 362286, "ba3cda86c139a6c047b7a7c4e99345d4e81048cebad95fc351c797d8cf0370a0"),

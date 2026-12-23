@@ -7,6 +7,8 @@ const TLV_PHY_SKU: u32 = 23;
 const TLV_SECTION: u32 = 19;
 /// Caricatore del firmware per la generazione 3: la scheda lo esegue per primo.
 const TLV_LOADER: u32 = 52;
+/// Versioni dei comandi: numero, gruppo, versione, versione dell'avviso.
+const TLV_VERSIONS: u32 = 48;
 const TLV_HW_TYPE: u32 = 58;
 const TLV_SKU: u32 = 64;
 /// Separatori tra le sezioni: prima LMAC, poi UMAC, poi le pagine del firmware.
@@ -69,6 +71,12 @@ impl<'f> Image<'f> {
             im.pages += s.len().div_ceil(4096);
         }
         n.iter().all(|&n| (1..=MAX_SECTIONS).contains(&n)).then_some(im)
+    }
+
+    /// Versione di un comando, se il file la dice.
+    pub fn version(&self, (group, cmd): (u8, u8)) -> Option<u8> {
+        let v = Tlvs(&self.data[HEADER..]).find(|t| t.0 == TLV_VERSIONS)?.1;
+        v.chunks_exact(4).find(|v| v[0] == cmd && v[1] == group.max(1)).map(|v| v[2])
     }
 
     /// Sezioni in ordine, senza l'indirizzo che le precede.

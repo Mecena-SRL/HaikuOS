@@ -1,4 +1,4 @@
-//! Wi-Fi Intel AX200, AX201 e AX210 su PCI: come si avvia il driver sans-io `haiku_iwl` (`iwl/`). Il
+//! Wi-Fi Intel AX200, AX201, AX210 e AX211 su PCI: come si avvia il driver sans-io `haiku_iwl` (`iwl/`). Il
 //! resto, comune alle altre schede, sta in `wifi.rs`. Mai provato su una scheda vera.
 use alloc::boxed::Box;
 use alloc::format;

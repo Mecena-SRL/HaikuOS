@@ -1,6 +1,6 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{firmware, firmware3, pnvm, Fake, AP, OWN};
+use common::{firmware, firmware3, firmware72, pnvm, Fake, AP, OWN};
 use haiku_iwl::chip::{dma_len, Chip, Unsupported};
 use haiku_iwl::{identify, regs, Error, Iwl};
 use haiku_nicdrv::cage::Cage;
@@ -10,10 +10,10 @@ use haiku_wifi::wpa::{ap, Gtk};
 type Card = Iwl<'static, Cage<Fake>>;
 
 fn start(f: Fake) -> Result<Card, Error> {
-    let gen3 = f.gen3;
+    let (gen3, old) = (f.gen3, f.old);
     let mut hw = Cage::new(f, regs::POLICY);
-    let chip = identify(&mut hw, if gen3 { 0x2725 } else { 0x2723 })?;
-    let (file, radio) = if gen3 { (firmware3(), pnvm()) } else { (firmware(), vec![]) };
+    let chip = identify(&mut hw, if old { 0x51f0 } else if gen3 { 0x2725 } else { 0x2723 })?;
+    let (file, radio) = if old { (firmware72(), pnvm()) } else if gen3 { (firmware3(), pnvm()) } else { (firmware(), vec![]) };
     Iwl::start(hw, chip, file.leak(), radio.leak())
 }
 fn fake(w: &mut Card) -> &mut Fake {
@@ -38,9 +38,13 @@ fn schede() {
     assert_eq!(Chip::detect(0xa0f0, 0x332, 0x10a << 12).unwrap().fw, "iwlwifi-Qu-c0-hr-b0-77.ucode");
     assert_eq!(Chip::detect(0x02f0, 0x351, 0x108 << 12), Err(Unsupported::Radio(0x108)), "9560");
     let c = Chip::detect(0x2725, 0x420, 0x10d << 12).unwrap();
-    assert_eq!((c.name, c.fw, c.pnvm, c.gen3()), ("AX210", "iwlwifi-ty-a0-gf-a0-77.ucode", Some("iwlwifi-ty-a0-gf-a0.pnvm"), true));
+    assert_eq!((c.name, c.fw, c.pnvm, c.gen3), ("AX210", "iwlwifi-ty-a0-gf-a0-77.ucode", Some("iwlwifi-ty-a0-gf-a0.pnvm"), true));
     assert_eq!(Chip::detect(0x2725, 0x420, 0x10a << 12), Err(Unsupported::Radio(0x10a)));
-    assert_eq!(Chip::detect(0x2725, 0x370, 0x10d << 12), Err(Unsupported::Mac(0x37)));
+    let c = Chip::detect(0x51f0, 0x370, 0x10d << 12).unwrap();
+    assert_eq!((c.name, c.fw, c.pnvm, c.gen3, c.xtal, c.ltr), ("AX211", "iwlwifi-so-a0-gf-a0-72.ucode", Some("iwlwifi-so-a0-gf-a0.pnvm"), true, 12000, 2));
+    let c = Chip::detect(0x7af0, 0x430, 0x10c << 12).unwrap();
+    assert_eq!((c.name, c.fw, c.pnvm, c.gen3), ("AX201", "iwlwifi-so-a0-hr-b0-72.ucode", None, true));
+    assert_eq!(Chip::detect(0x51f0, 0x370, 0x1010d << 12), Err(Unsupported::Radio(0x10d)), "AX411: due radio insieme");
     assert!(Chip::detect(0x1234, 0x351, 0x10a << 12).is_err());
 }
 
@@ -62,6 +66,7 @@ fn avvio_e_scansione() {
 fn wpa2_fino_ai_dati() {
     wpa2(Fake::new());
     wpa2(Fake::new3());
+    wpa2(Fake::new_so());
 }
 fn wpa2(mut f: Fake) {
     f.ap.repeat_m3 = 2; // il primo messaggio 4 si perde
@@ -387,13 +392,17 @@ fn file_firmware() {
     b[4] ^= 1;
     assert!(Image::parse(&b).is_none());
     // File veri della cartella firmware/, se ci sono: devono stare nella zona DMA.
-    for (n, fixed, id) in [("cc-a0-77", 236 + 256, 0x2723), ("QuZ-a0-hr-b0-77", 236 + 256, 0x02f0), ("ty-a0-gf-a0-77", 271 + 256, 0x2725)] {
+    for (n, fixed, id) in [("cc-a0-77", 236 + 256, 0x2723), ("QuZ-a0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-b0-hr-b0-77", 236 + 256, 0x02f0), ("Qu-c0-hr-b0-77", 236 + 256, 0x02f0), ("ty-a0-gf-a0-77", 271 + 256, 0x2725), ("so-a0-gf-a0-72", 271 + 256, 0x51f0), ("so-a0-hr-b0-72", 271 + 256, 0x51f0)] {
         let p = format!("{}/../firmware/iwlwifi/iwlwifi-{n}.ucode", env!("CARGO_MANIFEST_DIR"));
         let b = std::fs::read(&p).expect(&p);
         let i = Image::parse(&b).unwrap();
         assert!(i.pages > 300 && (fixed + i.pages) * 4096 <= dma_len(id), "{n}: {} pagine", i.pages);
         assert_eq!((i.phy >> 16 & 15, i.phy >> 20 & 15), (3, 3), "{n}: due antenne");
-        assert_eq!(i.loader.len(), if id == 0x2725 { 13944 } else { 0 }, "{n}");
+        let gen3 = [0x2725, 0x51f0].contains(&id);
+        assert_eq!(i.loader.is_empty(), !gen3, "{n}");
+        // Le forme dei comandi che il driver sa scrivere.
+        let (queue, groups) = (i.version((5, 0x17)), i.version((5, 0x16)));
+        assert_eq!((queue, groups), if n.ends_with("72") { (None, Some(1)) } else { (Some(3), Some(2)) }, "{n}");
     }
     // Dati della radio: le quattro dotazioni del file vero, due pezzi l'una.
     let p = format!("{}/../firmware/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm", env!("CARGO_MANIFEST_DIR"));
@@ -401,6 +410,13 @@ fn file_firmware() {
     for s in [0x0610d0, 0x0510d0, 0x4510d0, 0x4610d0] {
         let [x, y] = haiku_iwl::fw::pnvm(&b, [s, 0, 0], 0x42, 0x10d).unwrap();
         assert!(x.len() == 1656 && (11996..=12048).contains(&y.len()), "{s:#x}: {} {}", x.len(), y.len());
+    }
+    // Quello della AX211: quattro dotazioni, per i due MAC So.
+    let p = format!("{}/../firmware/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm", env!("CARGO_MANIFEST_DIR"));
+    let so = std::fs::read(&p).expect(&p);
+    for (s, mac) in [([0x0610d1, 0, 0], 0x37), ([0x0610d1, 3, 0], 0x43), ([0x0a10d1, 0, 0], 0x37), ([0x0510d1, 0, 0], 0x43)] {
+        let [x, y] = haiku_iwl::fw::pnvm(&so, s, mac, 0x10d).unwrap();
+        assert!(x.len() == 1656 && (11984..=12184).contains(&y.len()), "{s:x?}: {} {}", x.len(), y.len());
     }
     assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 0, 0], 0x42, 0x10a), None);
     assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 1, 0], 0x42, 0x10d), None);
@@ -448,7 +464,7 @@ const OPEN: [u8; 9] = [3, 0, 7, 3, 0x10, 0, 0, 0xe0, 0xff]; // priorità 0, 64 t
 
 #[test]
 fn ac_a_80_mhz() {
-    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true)] {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true)] {
         let mut w = quick(f, wpa3);
         let p = *w.plan().unwrap();
         assert_eq!((p.width, p.center, p.streams(), p.top()), (80, 42, 2, 866));
@@ -478,7 +494,7 @@ fn ac_a_80_mhz() {
 
 #[test]
 fn gruppi_e_riordino() {
-    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true)] {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true)] {
         let mut w = quick(f, wpa3);
         let pn = wpa3.then_some(900);
         action(&mut w, &OPEN, pn);

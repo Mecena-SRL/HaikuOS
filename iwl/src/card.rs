@@ -239,7 +239,7 @@ fn stop<H: Hw>(hw: &mut H) {
 /// Sveglia la scheda fino all'orologio acceso.
 fn power_up<H: Hw>(hw: &mut H, chip: &Chip) -> Result<(), Error> {
     prepare(hw)?;
-    if chip.gen3() {
+    if chip.gen3 {
         reset(hw)?;
         return apm_init(hw);
     }
@@ -289,14 +289,18 @@ fn read_mac<H: Hw>(hw: &mut H) -> Option<[u8; 6]> {
 
 impl<'f, H: Hw> Card<'f, H> {
     pub fn new(hw: H, chip: Chip, fw: Image<'f>, pnvm: &'f [u8]) -> Result<Self, Error> {
-        let m = if chip.gen3() { &GEN3 } else { &GEN2 };
+        let m = if chip.gen3 { &GEN3 } else { &GEN2 };
         if hw.dma_len() < m.rx_buf + (m.rx_bufs + fw.pages) * PAGE || hw.dma_base() % PAGE as u64 != 0 {
             return Err(Error::Memory);
         }
-        if chip.gen3() && !(1..=EXTRA_LEN - 1).contains(&fw.loader.len()) {
+        if chip.gen3 && !(1..=EXTRA_LEN - 1).contains(&fw.loader.len()) {
             return Err(Error::Firmware);
         }
         Ok(Card { hw, chip, fw, pnvm, m, mac: [0; 6], pkt: [0; PAGE], rx_read: 0, rx_write: 0, open: None, broken: false, cmd_write: 0, q: Default::default(), dead: true, next_check: 0 })
+    }
+
+    pub fn version(&self, id: (u8, u8)) -> Option<u8> {
+        self.fw.version(id)
     }
 
     fn at(&self, off: usize) -> u64 {
@@ -321,7 +325,7 @@ impl<'f, H: Hw> Card<'f, H> {
         self.dead = true;
         stop(&mut self.hw);
         power_up(&mut self.hw, &self.chip)?;
-        let gen3 = self.chip.gen3();
+        let gen3 = self.chip.gen3;
         let umac = if gen3 { window3 } else { window };
         let hw = &mut self.hw;
         awake(hw, |h| prph_write(h, umac(prph::CHICK), 1 << 24))?;
@@ -377,7 +381,7 @@ impl<'f, H: Hw> Card<'f, H> {
         }
         // Dotazione della scheda, dopo le versioni dei due processori. Zero: niente da caricare.
         let sku = [116, 120, 124].map(|o| le32(&self.pkt, o));
-        if !self.chip.gen3() || p.len < 128 || sku == [0; 3] {
+        if !self.chip.gen3 || p.len < 128 || sku == [0; 3] {
             return Ok(());
         }
         let (mac, rf) = (self.hw.r32(HW_REV) >> 4, self.hw.r32(HW_RF_ID) >> 12 & 0xfff);
@@ -496,7 +500,7 @@ impl<'f, H: Hw> Card<'f, H> {
     /// Rimette il buffer `vid` (da 1) tra i liberi.
     fn give(&mut self, vid: u16) {
         let a = self.at(self.m.rx_buf + (vid as usize - 1) * PAGE);
-        if self.chip.gen3() {
+        if self.chip.gen3 {
             let d = self.m.rx_free + 16 * self.rx_write;
             self.hw.dma_w64(d, vid as u64);
             self.hw.dma_w64(d + 8, a);
@@ -525,7 +529,7 @@ impl<'f, H: Hw> Card<'f, H> {
                         self.check();
                         return None;
                     }
-                    let (vid, more) = if self.chip.gen3() {
+                    let (vid, more) = if self.chip.gen3 {
                         let d = self.m.rx_used + 32 * self.rx_read;
                         let v = self.hw.dma_r32(d + 4);
                         (v as u16, v >> 16 & 1 != 0)
@@ -562,7 +566,7 @@ impl<'f, H: Hw> Card<'f, H> {
                 continue;
             }
             // Nella generazione 3 ogni buffer porta un pacchetto solo.
-            self.open = Some((vid, if self.chip.gen3() { PAGE } else { (off + 4 + len).next_multiple_of(64) }));
+            self.open = Some((vid, if self.chip.gen3 { PAGE } else { (off + 4 + len).next_multiple_of(64) }));
             let n = len - 4;
             self.hw.dma_read(base + off + 8, &mut self.pkt[..n]);
             return Some(Pkt { cmd: h[4], group: if h[5] == 1 { 0 } else { h[5] }, seq: le16(&h, 6), len: n });
@@ -641,6 +645,15 @@ impl<'f, H: Hw> Card<'f, H> {
         b
     }
 
+    /// Lo stesso nella forma dell'API 72.
+    pub fn queue_request_old(&self, q: usize) -> [u8; 24] {
+        let b = self.queue_request(q);
+        let mut o = [0u8; 24];
+        (o[1], o[2], o[4]) = (b[8], 1, b[16]);
+        o[8..].copy_from_slice(&b[20..]);
+        o
+    }
+
     /// Risposta a `queue_request`: numero della coda e indice di partenza.
     pub fn queue_ready(&mut self, q: usize, len: usize) -> Result<(), Error> {
         let (id, start) = (le16(&self.pkt, 0), le16(&self.pkt, 4) & self.m.index);
@@ -666,7 +679,7 @@ impl<'f, H: Hw> Card<'f, H> {
     pub fn send(&mut self, q: usize, head: &[u8], body: [&[u8]; 2], flags: u32, rate: u32) -> bool {
         // Comando di trasmissione prima della trama: 24 o 32 byte.
         const LONG: usize = 32;
-        let gen3 = self.chip.gen3();
+        let gen3 = self.chip.gen3;
         let cmd = if gen3 { LONG } else { 24 };
         let t = self.q[q];
         // L'intestazione finisce sempre su una parola: i byte in più la scheda li salta.

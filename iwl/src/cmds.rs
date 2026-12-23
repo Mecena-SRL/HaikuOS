@@ -1,4 +1,4 @@
-//! Comandi al firmware (API 77): solo la disposizione dei byte, provata nei test.
+//! Comandi al firmware (API 72 e 77): solo la disposizione dei byte, provata nei test.
 use haiku_wifi::ht::{Mode, Plan};
 use haiku_wifi::mac::{Mac, BROADCAST};
 
@@ -43,6 +43,8 @@ pub mod id {
     pub const ADD_STA_KEY: (u8, u8) = (0, 0x17);
     pub const ADD_STA: (u8, u8) = (0, 0x18);
     pub const TX: (u8, u8) = (0, 0x1c);
+    /// Come `QUEUE_CONFIG`, prima dell'API 77.
+    pub const QUEUE_OLD: (u8, u8) = (0, 0x1d);
     pub const MAC_CONTEXT: (u8, u8) = (0, 0x28);
     pub const BINDING: (u8, u8) = (0, 0x2b);
     pub const POWER: (u8, u8) = (0, 0x77);
@@ -280,6 +282,13 @@ pub fn station(ap: Mac, joined: Option<(u16, Plan)>) -> Buf<48> {
 pub fn session(ms: u32) -> Buf<24> {
     let mut b = Buf::new();
     b.w32(4, ADD).w32(12, ms * 1000 / 1024);
+    b
+}
+
+/// Chiusura fino all'API 72: per numero della finestra.
+pub fn rx_groups_end(window: u8) -> Buf<16> {
+    let mut b = Buf::new();
+    b.w32(0, 2).w32(4, window as u32);
     b
 }
 
