@@ -1,4 +1,5 @@
 // Prova del layer Windows (cushion/src/win.rs): solo kernel32, senza libreria C.
+// Se cambia, si rifanno anche i programmi di installazione di `scarta/tests` che ce l'hanno dentro (il come sta in `prova.nsi` e `inno.py`).
 // x86_64-w64-mingw32-windres -I apps/win apps/win/ciao.rc /tmp/ciao.o   (icona e versione)
 // x86_64-w64-mingw32-gcc -Os -s -nostdlib -ffreestanding -mno-stack-arg-probe -Wl,-e,start,--build-id=none -o apps/bin/win-ciao-x86_64.exe apps/win/ciao.c /tmp/ciao.o -lkernel32 -lsynchronization
 #include <windows.h>
