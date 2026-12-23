@@ -4,9 +4,11 @@
 mod comune;
 
 use web::browser::{Browser, Security};
+use web::dom::NodeId;
+use web::host::input::{Act, Ask, Mods};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::ApproxMeasure;
-use web::url::Url;
+use web::layout::{ApproxMeasure, Item};
+use core::sync::atomic::AtomicUsize;
 
 struct Site;
 
@@ -38,13 +40,20 @@ impl Stream for Canned {
             ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
             ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
-            ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
-            ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
+            ("grosso.test", "/" | "/funzione") => (200, "text/html", format!("<title>G</title><p id=p>x</p><script src={}.js></script>", if path == "/" { "/b" } else { &path })),
+            ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(7 << 20))),
+            ("grosso.test", "/funzione.js") => (200, "text/javascript", format!("function mai() {{ //{}\n }} document.getElementById('p').textContent = 'ESEGUITO'", "x".repeat(7 << 20))),
             ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
             ("fogli.test", "/") => (200, "text/html", "<title>F</title><p style='color:#f00'><svg width=20 height=20 fill=currentColor><use href='/icone.svg#a'/></svg><svg width=20 height=20><use href='http://altri.test/x.svg#a'/></svg></p>".into()),
             ("fogli.test", "/icone.svg") => (200, "image/svg+xml", "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg'><style>.b{fill:lime}</style><symbol id='a' viewBox='0 0 2 1'><path d='M0 0h1v1H0z'/><path class='b' d='M1 0h1v1H1z'/></symbol></svg>".into()),
             ("altri.test", _) => panic!("i disegni di un'altra origine non si scaricano"),
             ("tinta.test", "/") => (200, "text/html", "<title>T</title><style>p{color:#f00}.l{fill:#00f}</style><p><svg width=2 height=2><rect width=2 height=2 fill=currentColor /></svg><svg class=l fill=none width=2 height=2><rect width=2 height=2 /></svg></p>".into()),
+            ("storia.test", "/") => (200, "text/html", "<title>S0</title><p id=p>0</p><script>onpopstate = (e) => { document.getElementById('p').textContent = JSON.stringify(e.state); document.title = 'S' + (e.state?.n ?? 0) }; onpageshow = (e) => console.log('mostrata', e.persisted); onpagehide = () => console.log('via'); document.onvisibilitychange = () => console.log(document.visibilityState); let k = 7</script>".into()),
+            ("biscotti.test", "/") => (200, "text/html", "<title>B</title><script>document.cookie = 'mio=1'; document.cookie = 'segreto=9'; setTimeout(() => console.log(document.cookie), 40)</script>".into()),
+            ("biscotti.test", "/vedi") => (200, "text/html", format!("<title>{}</title>", line.lines().find_map(|l| l.strip_prefix("Cookie: ")).unwrap_or("niente"))),
+            ("biscotti.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
+            ("aperto.test", _) => (200, "text/plain", format!("origine {}", line.lines().find_map(|l| l.strip_prefix("Origin: ")).unwrap_or("nessuna"))),
+            ("altro.test", "/") => (200, "text/html", "<title>A</title><script>(async () => { const r = []; for (const u of ['https://biscotti.test/dati', 'https://aperto.test/x', 'http://aperto.test/x']) r.push(await fetch(u).then((r) => r.text() , (e) => e.message)); r.push(await fetch('https://aperto.test/put', { method: 'PUT', headers: { 'x-a': '1' } }).then((r) => r.text(), (e) => e.message)); console.log(r.join(' | ')) })()</script><a id=a href=https://biscotti.test/vedi>vai</a>".into()),
             ("video.test", "/") => (200, "text/html", "<title>V</title><video src=/v.webm loop></video><video><source src=/x.mp4 type=video/mp4><source src=/v.webm type=video/webm></video>".into()),
             ("video.test", "/v.webm") => (200, "video/webm", String::new()),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
@@ -62,7 +71,13 @@ impl Stream for Canned {
             let s = String::from_utf8(body_bytes).unwrap();
             body_bytes = s.chars().map(|c| c as u32 as u8).collect();
         }
-        let extra = if status == 301 { "Location: http://chiaro.test/\r\n" } else { "" };
+        let extra = match host.as_str() {
+            _ if status == 301 => "Location: http://chiaro.test/\r\n",
+            "biscotti.test" if path == "/" => "Set-Cookie: segreto=1; HttpOnly; Path=/; SameSite=Lax\r\nSet-Cookie: stretto=1; SameSite=Strict; Path=/\r\n",
+            "aperto.test" if line.starts_with("OPTIONS") => "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: x-a\r\n",
+            "aperto.test" => "Access-Control-Allow-Origin: *\r\n",
+            _ => "",
+        };
         self.0 = format!("HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\n\r\n", body_bytes.len()).into_bytes();
         self.0.extend(body_bytes);
         let _ = self.1;
@@ -90,34 +105,59 @@ impl Connector for Site {
 
 const M: ApproxMeasure = ApproxMeasure;
 
+fn nuovo() -> (Browser, Client<Site>) {
+    (Browser::new((480.0, 272.0), &M), Client::new(Site))
+}
 fn go(b: &mut Browser, c: &mut Client<Site>, text: &str) {
     b.tabs[b.active].address = text.to_string();
-    b.submit_address(c, &M);
+    b.submit_address(c);
+    b.settle(c, 50.0);
+}
+fn testo(b: &Browser) -> String {
+    b.layout().unwrap().text()
+}
+fn titolo(b: &Browser) -> &str {
+    &b.tab().current().unwrap().title
+}
+fn id(b: &Browser, name: &str) -> NodeId {
+    b.page().unwrap().host.by_id(name).unwrap()
+}
+fn clic(b: &mut Browser, c: &mut Client<Site>, x: f32, y: f32) {
+    for a in [Act::Down(x as f64, y as f64, 0), Act::Up(x as f64, y as f64, 0)] {
+        b.input(a, Mods::default());
+    }
+    b.settle(c, 50.0);
+}
+/// Clic al centro di un elemento.
+fn premi(b: &mut Browser, c: &mut Client<Site>, n: NodeId) {
+    let r = b.page_mut().unwrap().rect(n);
+    clic(b, c, (r[0] + r[2] / 2.0) as f32, (r[1] + r[3] / 2.0) as f32);
+}
+fn collegamento(b: &Browser) -> (f32, f32) {
+    let r = b.layout().unwrap().links[0].rect;
+    (r.x + 1.0, r.y + 1.0 - b.scroll())
 }
 
 #[test]
 fn https_page_with_stylesheet_and_mixed_content_blocked() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "sicuro.test");
     let e = b.tab().current().unwrap();
     assert_eq!(e.url, "https://sicuro.test/");
     assert_eq!(e.title, "Sicuro");
     assert_eq!(e.security, Security::Secure);
-    assert_eq!(e.css.iter().filter(|s| !s.contains("display:none!important")).count(), 1, "solo il foglio https (più i filtri estetici)");
-    let page = b.tab().page.as_ref().unwrap();
-    assert!(page.items.iter().any(|i| matches!(i, web::layout::Item::Text { color, .. } if *color == web::css::values::Color::rgb(1, 2, 3))));
+    // il foglio https colora il testo; quello http non si scarica (il sito finto andrebbe in panico)
+    assert!(b.layout().unwrap().items.iter().any(|i| matches!(i, Item::Text { color, .. } if *color == web::css::values::Color::rgb(1, 2, 3))));
 }
 
 #[test]
 fn http_is_flagged_insecure_and_decoded_from_1252() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "http://chiaro.test/");
     let e = b.tab().current().unwrap();
     assert_eq!(e.security, Security::Insecure);
     assert!(e.security.warn());
-    assert!(b.tab().page.as_ref().unwrap().text().contains("caffè"));
+    assert!(testo(&b).contains("caffè"));
     // Redirect da https a http: declassamento segnalato.
     go(&mut b, &mut c, "https://sicuro.test/vecchio");
     assert_eq!(b.tab().current().unwrap().security, Security::Downgraded);
@@ -125,52 +165,49 @@ fn http_is_flagged_insecure_and_decoded_from_1252() {
 
 #[test]
 fn certificate_error_blocks_page_and_transport_error_offers_http_explicitly() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "falso.test");
-    let e = b.tab().current().unwrap();
-    assert_eq!(e.security, Security::CertificateError);
-    assert!(b.tab().page.as_ref().unwrap().text().contains("certificato"));
+    assert_eq!(b.tab().current().unwrap().security, Security::CertificateError);
+    assert!(testo(&b).contains("certificato"));
     go(&mut b, &mut c, "giu.test");
-    let p = b.tab().page.as_ref().unwrap();
-    assert!(p.links.iter().any(|l| l.href == "http://giu.test/"), "http solo come scelta esplicita");
+    assert!(b.layout().unwrap().links.iter().any(|l| l.href == "http://giu.test/"), "http solo come scelta esplicita");
 }
 
 #[test]
 fn back_forward_click_scroll_and_bookmarks() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "sicuro.test");
-    // Clic sul collegamento "due".
-    let link = b.tab().page.as_ref().unwrap().links[0].clone();
-    assert!(b.click(&mut c, &M, link.rect.x + 1.0, link.rect.y + 1.0));
-    assert_eq!(b.tab().current().unwrap().title, "Due");
+    let (x, y) = collegamento(&b);
+    clic(&mut b, &mut c, x, y);
+    assert_eq!(titolo(&b), "Due");
     // Pagina lunga: scorrimento limitato all'altezza del documento.
     b.scroll_by(1e9);
     let max = b.scroll();
     assert!(max > 0.0);
-    b.page_up();
+    b.input(Act::Key("PageUp"), Mods::default());
     assert!(b.scroll() < max);
+    b.scroll_by(1e9);
     assert!(b.toggle_bookmark());
     assert!(b.is_bookmarked());
-    assert!(b.back(&M));
-    assert_eq!(b.tab().current().unwrap().title, "Sicuro");
-    assert!(!b.back(&M));
-    assert!(b.forward(&M));
-    assert_eq!(b.tab().address, "https://sicuro.test/due");
+    assert!(b.back(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!(titolo(&b), "Sicuro");
+    assert!(!b.back(&mut c));
+    assert!(b.forward(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!((b.tab().address.as_str(), b.scroll()), ("https://sicuro.test/due", max), "torna dov'era");
     // La pagina iniziale elenca i segnalibri; la cronologia le visite.
     go(&mut b, &mut c, "about:home");
-    assert!(b.tab().page.as_ref().unwrap().text().contains("Due"));
+    assert!(testo(&b).contains("Due"));
     go(&mut b, &mut c, "about:history");
-    let t = b.tab().page.as_ref().unwrap().text();
+    let t = testo(&b);
     assert!(t.contains("Sicuro") && t.contains("Due"));
     assert!(!b.tab().can_forward());
 }
 
 #[test]
 fn tabs_are_independent_and_resize_relayouts() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "sicuro.test");
     b.new_tab();
     assert!(b.tab().current().is_none());
@@ -184,38 +221,38 @@ fn tabs_are_independent_and_resize_relayouts() {
     b.close_tab(0);
     assert_eq!(b.tabs.len(), 1, "resta sempre una scheda");
     go(&mut b, &mut c, "sicuro.test");
-    let h1 = b.tab().page.as_ref().unwrap().height;
-    b.resize((1920.0, 1080.0), &M);
-    assert!(b.tab().page.as_ref().unwrap().height >= 1080.0 && h1 >= 272.0);
+    let h1 = b.layout().unwrap().height;
+    b.viewport = (1920.0, 1080.0);
+    b.settle(&mut c, 20.0);
+    assert!(b.layout().unwrap().height >= 1080.0 && h1 >= 272.0);
 }
 
 #[test]
 fn search_without_engine_shows_message() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "parole a caso");
-    assert!(b.tab().page.as_ref().unwrap().text().contains("motore"));
-    let _ = Url::parse("https://x/");
+    assert!(testo(&b).contains("motore"));
 }
 
 #[test]
 fn fragment_links_scroll_to_anchor_without_network() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     // Caricamento diretto con frammento: si apre già scorsa all'ancora.
     go(&mut b, &mut c, "sicuro.test/ancore#fine");
-    let target = b.tab().page.as_ref().unwrap().anchor_y("fine").unwrap();
+    let target = b.layout().unwrap().anchor_y("fine").unwrap();
     assert!(target > 272.0);
     assert_eq!(b.scroll(), target);
     // Torna su, poi clic sul link interno: stesso documento, nuova voce, scorrimento all'ancora.
     go(&mut b, &mut c, "sicuro.test/ancore");
     assert_eq!(b.scroll(), 0.0);
-    let n = b.tab().entries.len();
-    let link = b.tab().page.as_ref().unwrap().links[0].clone();
-    assert!(link.href.ends_with("#fine"));
-    assert!(b.click(&mut c, &M, link.rect.x + 1.0, link.rect.y + 1.0));
-    assert_eq!(b.tab().entries.len(), n + 1);
-    assert_eq!(b.scroll(), target);
+    let (n, sent) = (b.tab().entries.len(), c.sent);
+    let (x, y) = collegamento(&b);
+    clic(&mut b, &mut c, x, y);
+    assert_eq!((b.tab().entries.len(), c.sent, b.scroll()), (n, sent, target));
+    assert_eq!(b.tab().address, "https://sicuro.test/ancore#fine");
+    assert!(b.tab().can_back() && b.back(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!((b.tab().address.as_str(), b.scroll()), ("https://sicuro.test/ancore", 0.0));
     // Frammento inesistente: nessuno scorrimento.
     go(&mut b, &mut c, "https://sicuro.test/ancore#manca");
     assert_eq!(b.scroll(), 0.0);
@@ -223,32 +260,34 @@ fn fragment_links_scroll_to_anchor_without_network() {
 
 #[test]
 fn script_eseguiti_e_pagina_aggiornata() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "https://script.test");
     assert_eq!(b.console, ["ciao"]);
-    let e = b.tab().current().unwrap();
-    assert!(e.source.contains("<p id=\"p\">JS</p>"), "{}", e.source);
-    let mut b2 = Browser::new((480.0, 272.0));
-    b2.scripts = false;
-    go(&mut b2, &mut c, "https://script.test");
-    assert!(b2.tab().current().unwrap().source.contains("<p id=p>x</p>") || b2.tab().current().unwrap().source.contains("x</p>"));
+    assert!(testo(&b).contains("JS"));
+    let (mut b, mut c) = nuovo();
+    b.scripts = false;
+    go(&mut b, &mut c, "https://script.test");
+    assert!(!testo(&b).contains("JS") && b.console.is_empty());
 }
 
 #[test]
-fn script_enormi_saltati() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
-    go(&mut b, &mut c, "https://grosso.test");
-    assert!(!b.tab().current().unwrap().source.contains("ESEGUITO"));
+fn programma_enorme() {
+    // Con poca memoria libera non parte, e la pagina resta; una funzione che nessuno chiama non pesa.
+    static POCA: AtomicUsize = AtomicUsize::new(60 << 20);
+    for (poca, url, si) in [(false, "", true), (true, "", false), (true, "/funzione", true)] {
+        let (mut b, mut c) = nuovo();
+        b.setup = poca.then_some(|it| it.free = &POCA);
+        go(&mut b, &mut c, &format!("https://grosso.test{url}"));
+        assert_eq!(testo(&b).contains("ESEGUITO"), si);
+        assert_eq!(b.console.iter().any(|r| r.contains("Out of memory")), !si, "{:?}", b.console);
+    }
 }
 
 #[test]
 fn lettura_schede_private_e_percorso() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "https://sicuro.test");
-    assert!(!b.toggle_reader(&M), "una pagina di una riga non ha testo da leggere");
+    assert!(!b.toggle_reader(), "una pagina di una riga non ha testo da leggere");
     // scheda privata: la cronologia non cresce e il percorso passa al connettore
     let n = b.history.len();
     let i = b.new_private_tab();
@@ -262,78 +301,74 @@ fn lettura_schede_private_e_percorso() {
 
 #[test]
 fn pagina_viva_clic_campi_e_moduli() {
-    let mut b = Browser::new((800.0, 600.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
+    b.viewport = (800.0, 600.0);
     go(&mut b, &mut c, "https://vivo.test");
-    let hit = |b: &Browser, id: &str| {
-        let src = &b.tab().current().unwrap().source;
-        let i = src.find(&format!("id=\"{id}\"")).unwrap();
-        let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
-        let n = &src[k..k + src[k..].find('"').unwrap()];
-        let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href == format!("hk:{n}")).expect("zona cliccabile").clone();
-        (l.rect.x + 1.0, l.rect.y + 1.0)
-    };
     // Clic sul pulsante: l'ascoltatore dello script cambia la pagina, che si ridisegna.
     for _ in 0..2 {
-        let (x, y) = hit(&b, "b");
-        assert!(b.click(&mut c, &M, x, y));
+        let n = id(&b, "b");
+        premi(&mut b, &mut c, n);
     }
-    assert!(b.tab().page.as_ref().unwrap().text().contains('2'));
-    // Campo: fuoco, testo (con cancellazione), casella, invio GET con la query.
-    let (x, y) = hit(&b, "q");
-    b.click(&mut c, &M, x, y);
-    assert!(b.type_text(&M, "ciao mondox\u{8}"));
-    let src = b.tab().current().unwrap().source.clone();
-    assert!(src.contains("value=\"ciao mondo\""), "{src}");
-    let (x, y) = hit(&b, "s");
-    b.click(&mut c, &M, x, y);
-    assert_eq!(b.tab().current().unwrap().title, "q=ciao+mondo");
-    // Modulo POST: corpo urlencoded.
-    b.back(&M);
-    go(&mut b, &mut c, "https://vivo.test");
-    // Menu a tendina: opzioni, scelta, evento change e valore nel modulo.
-    let src = b.tab().current().unwrap().source.clone();
-    let i = src.find("id=\"l\"").unwrap();
-    let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
-    let n: usize = src[k..k + src[k..].find('"').unwrap()].parse().unwrap();
-    assert_eq!(b.options(n), Some((vec!["it".to_string(), "English".to_string()], 0)));
-    b.choose(&M, n, 1);
-    assert_eq!(b.options(n).unwrap().1, 1);
-    assert!(b.tab().page.as_ref().unwrap().text().contains("cambiato"));
-    let l = b.tab().page.as_ref().unwrap().links.iter().filter(|l| l.href.starts_with("hk:")).last().unwrap().clone();
-    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
-    assert_eq!(b.tab().current().unwrap().title, "POST u=ivan&l=en");
+    assert!(testo(&b).contains('2'));
+    // Campo: fuoco, testo (con cancellazione), invio GET con la query.
+    let q = id(&b, "q");
+    premi(&mut b, &mut c, q);
+    for k in "ciao mondox".chars().map(|k| k.to_string()).chain(["Backspace".into()]) {
+        assert!(b.input(Act::Key(&k), Mods::default()));
+    }
+    assert_eq!(b.page().unwrap().host.doc.value(q), "ciao mondo");
+    let s = id(&b, "s");
+    premi(&mut b, &mut c, s);
+    assert_eq!(titolo(&b), "q=ciao+mondo");
+    // Indietro: la pagina è ancora viva, col testo scritto prima.
+    assert!(b.back(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!(b.page().unwrap().host.doc.value(id(&b, "q")), "ciao mondo");
+    // Menu a tendina: opzioni, scelta, evento change e valore nel modulo mandato in POST.
+    let l = id(&b, "l");
+    premi(&mut b, &mut c, l);
+    assert!(matches!(b.page_mut().unwrap().host.ask.take(), Some(Ask::Menu(n)) if n == l));
+    assert_eq!(b.menu(l), (vec![("it".to_string(), true), ("English".to_string(), true)], 0));
+    b.pick(l, 1);
+    b.settle(&mut c, 20.0);
+    assert_eq!(b.menu(l).1, 1);
+    assert!(testo(&b).contains("cambiato"));
+    let entra = *b.page().unwrap().host.doc.find_all("button").last().unwrap();
+    premi(&mut b, &mut c, entra);
+    assert_eq!(titolo(&b), "POST u=ivan&l=en");
 }
 
 #[test]
 fn fetch_con_la_rete_del_browser() {
-    let mut b = Browser::new((800.0, 600.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "https://vivo.test/f");
-    assert!(b.tab().page.as_ref().unwrap().text().contains("n=7"), "{:?}", b.console);
-    let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href.starts_with("hk:")).unwrap().clone();
-    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
-    assert!(b.tab().page.as_ref().unwrap().text().contains("200 ciao"), "{:?} {}", b.console, b.tab().page.as_ref().unwrap().text());
+    assert!(testo(&b).contains("n=7"), "{:?}", b.console);
+    let n = id(&b, "b");
+    premi(&mut b, &mut c, n);
+    assert!(testo(&b).contains("200 ciao"), "{:?} {}", b.console, testo(&b));
 }
 
 #[test]
 fn la_scheda_dorme_e_si_risveglia() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
-    go(&mut b, &mut c, "sicuro.test");
+    let (mut b, mut c) = nuovo();
+    go(&mut b, &mut c, "sicuro.test/due");
+    b.scroll_by(300.0);
     assert!(!b.asleep());
     assert!(b.nap() && !b.nap(), "la seconda volta non c'è più niente da liberare");
-    assert!(b.asleep() && b.tab().page.is_none());
-    assert_eq!(b.tab().title(), "Sicuro", "indirizzo e titolo restano");
-    b.reload(&mut c, &M);
-    assert!(!b.asleep() && b.tab().page.is_some());
-    assert_eq!(b.tab().entries.len(), 1, "il risveglio non aggiunge voci");
+    assert!(b.asleep() && b.page().is_none());
+    assert_eq!(b.tab().title(), "Due", "indirizzo e titolo restano");
+    let sent = c.sent;
+    b.settle(&mut c, 50.0);
+    assert!(!b.asleep() && b.page().is_some());
+    assert_eq!((c.sent, b.scroll()), (sent, 300.0), "senza rete, e allo stesso punto");
+    b.reload(&mut c);
+    b.settle(&mut c, 50.0);
+    assert_eq!((c.sent, b.scroll(), b.tab().entries.len()), (sent + 1, 300.0, 1), "la ricarica non aggiunge voci");
 }
 
 #[test]
 fn un_file_si_scarica_e_la_pagina_resta() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "sicuro.test");
     go(&mut b, &mut c, "https://sicuro.test/doc/manuale.pdf");
     assert_eq!(b.tab().title(), "Sicuro", "la scheda resta sulla pagina");
@@ -344,132 +379,130 @@ fn un_file_si_scarica_e_la_pagina_resta() {
 
 #[test]
 fn xmlhttprequest_sopra_fetch() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "https://vivo.test/x");
-    b.pump(&mut c, &M);
-    assert!(b.tab().page.as_ref().unwrap().text().contains("xhr 200 7"), "{}", b.tab().page.as_ref().unwrap().text());
+    assert!(testo(&b).contains("xhr 200 7"), "{}", testo(&b));
 }
 
 #[test]
 fn un_file_parte_col_modulo_multipart() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "https://vivo.test/su");
-    let id = |b: &Browser, name: &str| {
-        let src = &b.tab().current().unwrap().source;
-        let i = src.find(&format!("id=\"{name}\"")).unwrap();
-        let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
-        src[k..k + src[k..].find('"').unwrap()].parse::<usize>().unwrap()
-    };
     let f = id(&b, "f");
-    assert!(b.is_file_input(f) && !b.is_file_input(id(&b, "s")));
-    b.attach(&M, f, "nota.txt", b"riga uno".to_vec());
-    assert!(b.tab().page.as_ref().unwrap().text().contains("nota.txt"));
+    premi(&mut b, &mut c, f);
+    assert!(matches!(b.page_mut().unwrap().host.ask.take(), Some(Ask::File(n)) if n == f));
+    b.attach(f, vec![("nota.txt".into(), "text/plain".into(), b"riga uno".to_vec())]);
+    b.settle(&mut c, 20.0);
+    assert!(testo(&b).contains("nota.txt"));
     let s = id(&b, "s");
-    b.activate(&mut c, &M, s);
-    assert_eq!(b.tab().current().unwrap().title, "multipart true");
+    premi(&mut b, &mut c, s);
+    assert_eq!(titolo(&b), "multipart true");
+}
+
+#[test]
+fn cronologia_dentro_la_pagina_e_pagine_che_restano_vive() {
+    let (mut b, mut c) = nuovo();
+    go(&mut b, &mut c, "storia.test");
+    b.page_mut().unwrap().eval_source("history.pushState({ n: 1 }, '', '/uno'); history.pushState({ n: 2 }, '', '/due'); k = 8").unwrap();
+    b.settle(&mut c, 20.0);
+    assert_eq!((b.tab().address.as_str(), b.tab().entries.len(), b.tab().can_forward()), ("https://storia.test/due", 1, false));
+    assert!(b.back(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!((b.tab().address.as_str(), titolo(&b), b.tab().can_forward()), ("https://storia.test/uno", "S1", true));
+    assert!(testo(&b).contains("{\"n\":1}"));
+    // Da un'altra pagina si torna alla stessa, con le sue variabili.
+    go(&mut b, &mut c, "sicuro.test");
+    let n = b.tab().entries.len();
+    b.console.clear();
+    assert!(b.back(&mut c));
+    b.settle(&mut c, 20.0);
+    assert_eq!((n, b.console.join(",").as_str()), (2, "visible,mostrata true"));
+    let it = b.page_mut().unwrap();
+    assert_eq!(comune::eval(it, "k"), "8");
+}
+
+#[test]
+fn cookie_degli_script_e_degli_altri_siti() {
+    let (mut b, _) = nuovo();
+    let mut c = Client::new(Site).with_policies();
+    go(&mut b, &mut c, "biscotti.test");
+    // uno script non vede e non cambia un cookie HttpOnly
+    assert_eq!(b.console, ["stretto=1; mio=1"]);
+    go(&mut b, &mut c, "biscotti.test/vedi");
+    assert_eq!(titolo(&b), "segreto=1; stretto=1; mio=1");
+    // da un altro sito: niente lettura senza permesso, niente http da una pagina https, permesso chiesto prima di una PUT
+    go(&mut b, &mut c, "altro.test");
+    assert_eq!(b.console, ["Failed to fetch | origine https://altro.test | Failed to fetch | origine https://altro.test"]);
+    // e con un collegamento arrivano i cookie Lax, non quelli Strict
+    let a = id(&b, "a");
+    premi(&mut b, &mut c, a);
+    assert_eq!(titolo(&b), "segreto=1; mio=1");
 }
 
 #[test]
 fn svg_in_linea_disegnato_nella_pagina() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "icona.test");
-    let page = b.tab().page.as_ref().unwrap();
-    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Vector { rect, .. } => Some(*rect), _ => None }).expect("icona");
+    let r = b.layout().unwrap().items.iter().find_map(|i| match i { Item::Vector { rect, .. } => Some(*rect), _ => None }).expect("icona");
     assert_eq!((r.w, r.h), (20.0, 10.0));
 }
 
 #[test]
 fn svg_prende_colore_e_fill_dal_foglio() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "tinta.test");
-    let page = b.tab().page.as_ref().unwrap();
-    let px: Vec<u32> = page.items.iter().filter_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2, 0.0)[3]), _ => None }).collect();
+    let px: Vec<u32> = b.layout().unwrap().items.iter().filter_map(|i| match i { Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2)[3]), _ => None }).collect();
     assert_eq!(px, [0xffff0000, 0xff0000ff]);
 }
 
 #[test]
 fn icone_prese_da_un_altro_file() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "fogli.test");
-    let page = b.tab().page.as_ref().unwrap();
-    let svg = page.items.iter().find_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.clone()), _ => None }).expect("icona");
-    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20, 0.0);
+    let svg = b.layout().unwrap().items.iter().find_map(|i| match i { Item::Vector { svg, .. } => Some(svg.clone()), _ => None }).expect("icona");
+    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20);
     // Il colore viene da dove sta il `<use>`, la classe dal suo foglio.
     assert_eq!((px[10 * 20 + 5], px[10 * 20 + 15], px[5]), (0xffff0000, 0xff00ff00, 0));
 }
 
 #[test]
 fn video_webm_parte_col_clic_e_avanza() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "video.test");
-    assert_eq!(b.videos.len(), 2, "src e <source> WebM");
-    let page = b.tab().page.as_ref().unwrap();
-    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.ends_with("v.webm") => Some(*rect), _ => None }).expect("fotogramma");
+    assert_eq!(b.page().unwrap().host.media.len(), 2, "src e <source> WebM");
+    let r = b.layout().unwrap().items.iter().find_map(|i| match i { Item::Image { rect, src: Some(_), .. } => Some(*rect), _ => None }).expect("fotogramma");
     assert_eq!((r.w, r.h), (64.0, 48.0));
-    let shown = |b: &Browser| b.tab().current().unwrap().images.find("https://video.test/v.webm").unwrap().1.clone();
-    let first = shown(&b);
-    assert!(!b.play(300), "fermo prima del clic");
-    assert!(b.click(&mut c, &M, r.x + 5.0, r.y + 5.0));
-    assert!(b.play(300));
-    assert!(shown(&b) != first);
+    let pos = |b: &Browser| b.page().unwrap().host.media.values().next().unwrap().player.as_ref().unwrap().pos;
+    b.settle(&mut c, 300.0);
+    assert_eq!(pos(&b), 0, "fermo prima del clic");
+    b.page_mut().unwrap().eval_source("document.querySelector('video').onclick = (e) => e.target.play()").unwrap();
+    clic(&mut b, &mut c, r.x + 5.0, r.y + 5.0);
+    b.settle(&mut c, 300.0);
+    assert!(pos(&b) >= 200, "{}", pos(&b));
 }
 
-/// Lasciando la pagina i suoi video si chiudono; tornando si riaprono, scaricati di nuovo, al punto in cui erano.
+/// Lasciando la pagina i suoi filmati si chiudono; tornando si riaprono, scaricati di nuovo, al punto in cui erano.
 #[test]
 fn i_video_della_pagina_lasciata_si_chiudono() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
+    let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "video.test");
-    let src = "https://video.test/v.webm";
-    assert!(b.videos.iter().all(|v| v.1.resting()), "aperti ma fermi: il decoder riposa");
-    assert!(b.toggle_video(src) && b.play(300));
-    let shown = |b: &Browser| b.tab().current().unwrap().images.find(src).unwrap().1.clone();
-    let (at, last) = (b.videos.iter().map(|v| v.1.pos).max().unwrap(), shown(&b));
-    // Un'ancora non cambia pagina: il video va avanti.
-    go(&mut b, &mut c, "https://video.test/#giu");
-    assert!(b.videos.len() == 2 && b.play(100));
-    b.back(&M);
-    assert!(b.videos.len() == 2 && !b.videos_left());
-
+    let first = |b: &Browser, e: usize| b.tabs[0].entries[e].live.as_ref().unwrap().host.media.values().next().unwrap().player.as_ref().map(|p| (p.pos, p.resting()));
+    assert_eq!(first(&b, 0), Some((0, true)), "aperto ma fermo: il decoder riposa");
+    b.page_mut().unwrap().eval_source("const v = document.querySelector('video'); v.muted = true; v.play()").unwrap();
+    b.settle(&mut c, 300.0);
+    let at = first(&b, 0).unwrap();
+    assert!(at.0 >= 200 && !at.1, "{at:?}");
     go(&mut b, &mut c, "sicuro.test");
-    assert!(b.videos.is_empty() && !b.videos_left());
-    b.back(&M);
-    assert!(b.videos.is_empty() && b.videos_left());
-    assert!(shown(&b) == last, "resta l'ultimo fotogramma visto");
-    b.wake_videos(&mut c, &M);
-    assert!(!b.videos_left() && b.videos.iter().any(|v| v.1.pos == at + 100 && !v.1.playing));
-    assert!(b.toggle_video(src) && (0..50).any(|_| b.play(1)));
-    assert!(b.videos.iter().any(|v| v.1.pos == at + 101), "riparte da dov'era");
-
-    // Anche da un'altra scheda.
+    assert_eq!(first(&b, 0), None);
+    b.back(&mut c);
+    b.settle(&mut c, 100.0);
+    let new = first(&b, 0).unwrap();
+    assert!((at.0..at.0 + 300).contains(&new.0) && !new.1, "{at:?} {new:?}");
+    // dietro a un'altra scheda il decoder si spegne, e riparte da dov'era
     b.new_tab();
-    assert!(b.videos.is_empty());
+    b.settle(&mut c, 1100.0);
+    assert!(first(&b, 0).unwrap().1);
     b.select_tab(0);
-    assert!(b.videos_left());
-    b.close_tab(0);
-    assert!(!b.videos_left());
-}
-
-/// Il decoder spento e riacceso torna allo stesso fotogramma.
-#[test]
-fn un_video_che_riposa_riprende_dallo_stesso_punto() {
-    let mut b = Browser::new((480.0, 272.0));
-    let mut c = Client::new(Site);
-    go(&mut b, &mut c, "video.test");
-    let src = "https://video.test/v.webm";
-    assert!(b.toggle_video(src) && b.play(500));
-    let shown = |b: &Browser| b.tab().current().unwrap().images.find(src).unwrap().1.clone();
-    (0..20).for_each(|_| drop(b.play(1)));
-    let before = shown(&b);
-    b.rest_videos();
-    assert!(b.videos.iter().all(|v| v.1.resting()) && b.suona().is_none());
-    (0..20).for_each(|_| drop(b.play(0)));
-    assert!(b.videos.iter().any(|v| !v.1.resting()));
-    assert!(shown(&b) == before);
+    b.settle(&mut c, 100.0);
+    assert!(!first(&b, 0).unwrap().1);
 }

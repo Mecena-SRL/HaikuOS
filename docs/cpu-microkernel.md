@@ -23,6 +23,7 @@ Come per la rete, la CPU è una risorsa con il suo microkernel dietro il canale 
 | File | Cosa fa |
 |---|---|
 | `catalog_gen.rs` | Fatti presi da Linux v7.4 e XNU (generato da `tools/linux-cpu-catalog.py`, non a mano): 442 funzioni x86 su 22 parole CPUID, 45 difetti, 10 produttori x86, 104 modelli Intel, 18 intervalli Zen, 14 produttori e 119 core ARM, 90 hwcap ARM64 su 13 registri ID, 107 PVR PowerPC, 6 PRID LoongArch, 136 MIPS, 5 produttori e 103 estensioni RISC-V, 36 famiglie e 49 parti Apple, 32 driver cpufreq/cpuidle, firme dei microcode Intel (150) e AMD (60). |
+| `ucode.rs` | Aggiornamento del microcodice giusto per la CPU, dai file dei produttori. |
 | `catalog.rs` | Ricerche nel catalogo (produttore, modello, Zen, core ARM, Apple P/E, PVR, PRID, microcode). |
 | `ident.rs` | Identità della CPU: x86 (vendor, firma, tipo ibrido della foglia 0x1A), ARM (MIDR), PowerPC, LoongArch, MIPS, RISC-V. Classe del core: prestazioni, efficienza, uniforme; capacità relativa (1024 = il più veloce). |
 | `feat.rs` | Istruzioni: x86 dalle foglie CPUID con le dipendenze di Linux e lo stato salvato da XCR0 (livello psABI x86-64-v1…v4); ARM64 dai registri ID (livello armv8.0…8.5, armv9). Impronta per confrontare due pacchetti. |
@@ -124,5 +125,5 @@ Prova d'avvio `user::fili_selftest` con `apps/fili`: stesso risultato da sola e 
 - Su ARM64 l'organizzatore c'è ma le app isolate della scrivania no: si provano solo i thread di prova.
 - Il guasto trattato è quello del **microkernel** di un processore, con i core che ancora rispondono. Se un core si blocca davvero, il contesto del thread che ci stava sopra è perso: il core viene escluso, quel thread non viene recuperato.
 - Lo spostamento non misura l'uso vero (cicli, cache): un thread conta come un core pieno.
-- Microcode: il catalogo conosce le firme (per dire "questa CPU ha un aggiornamento"), ma il kernel non carica microcode. I file sono firmware chiuso dei produttori: non sono nel repo.
+- Microcode: lo sceglie `ucode.rs` e lo carica il kernel ([microcode.md](microcode.md)). Su una CPU vera è da provare.
 - PowerPC, LoongArch, MIPS, RISC-V: identità e catalogo pronti, nessun kernel HaikuOS per quelle architetture.

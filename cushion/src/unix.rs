@@ -138,7 +138,11 @@ impl Session {
                     self.pulse.enter(s2, x);
                 } else {
                     let key = if s.starts_with('\0') { s } else { format!("{}", self.id(w, t, -100i64 as u64, &s, true)?) };
-                    let n = self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade()).ok_or(ECONNREFUSED)?;
+                    let n = match self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade()) {
+                        Some(n) => n,
+                        None if key == xwm::SOCKET && self.wake_x11(w) => return Err(Halt::Wait),
+                        None => return Err(Halt::E(ECONNREFUSED)),
+                    };
                     s2.0.borrow_mut().pass = n.borrow().pass;
                     n.borrow_mut().calls.as_mut().ok_or(ECONNREFUSED)?.push_back((s2, x));
                 }

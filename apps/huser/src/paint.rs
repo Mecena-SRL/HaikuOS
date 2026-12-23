@@ -350,6 +350,7 @@ w! {
     fn LockWindowUpdate(_h: Hwnd) -> i32 { 1 }
     fn SetWindowRgn(_h: Hwnd, _r: usize, _d: i32) -> i32 { 1 }
     fn GetWindowRgn(_h: Hwnd, _r: usize) -> i32 { 0 }
+    fn GetWindowRgnBox(_h: Hwnd, _r: *mut Rect) -> i32 { 0 }
 
     fn ScrollWindowEx(h: Hwnd, dx: i32, dy: i32, r: *const Rect, c: *const Rect, rgn: usize, out: *mut Rect, f: u32) -> i32 {
         let (r, c) = (r.as_ref().copied(), c.as_ref().copied());

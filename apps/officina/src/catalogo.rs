@@ -159,9 +159,17 @@ fn firmato(b: &[u8]) -> Option<String> {
     let canone = righe.join("\r\n");
     let corpo = firma.split_once("\n\n").map_or(firma, |x| x.1);
     let f = base64(corpo.lines().take_while(|l| !l.starts_with(['=', '-'])).flat_map(|l| l.bytes()));
-    let mut r = &f[..];
-    let chiave = rsa::RsaPublicKey::new_with_max_size(rsa::BigUint::from_bytes_be(CHIAVE), rsa::BigUint::from(65537u32), 4096).ok()?;
-    // Più firme, una dopo l'altra: ne basta una buona.
+    verifica(&f, canone.as_bytes(), CHIAVE).then(|| righe.join("\n"))
+}
+
+/// `firme` (OpenPGP, una dopo l'altra: ne basta una buona) copre `dati`, fatta con la chiave RSA di modulo `chiave`?
+pub fn verifica(firme: &[u8], dati: &[u8], chiave: &[u8]) -> bool {
+    una_buona(firme, dati, chiave).is_some()
+}
+
+fn una_buona(mut r: &[u8], dati: &[u8], chiave: &[u8]) -> Option<()> {
+    let lunga = chiave.len();
+    let chiave = rsa::RsaPublicKey::new_with_max_size(rsa::BigUint::from_bytes_be(chiave), rsa::BigUint::from(65537u32), 4096).ok()?;
     while let Some((&tag, resto)) = r.split_first() {
         let u16_ = |b: &[u8], o: usize| Some((*b.get(o)? as usize) << 8 | *b.get(o + 1)? as usize);
         let (n, h) = match (tag & 0x40 != 0, tag & 3) {
@@ -177,22 +185,23 @@ fn firmato(b: &[u8]) -> Option<String> {
         let p = resto.get(h..h + n)?;
         r = &resto[h + n..];
         let tipo = if tag & 0x40 != 0 { tag & 0x3f } else { tag >> 2 & 0xf };
-        // Firma versione 4, su testo, RSA con SHA-512.
-        if tipo != 2 || p.len() < 6 || p[0] != 4 || p[1] > 1 || p[2] != 1 || p[3] != 10 {
+        // Firma versione 4, RSA con SHA-256 o SHA-512.
+        if tipo != 2 || p.len() < 6 || p[0] != 4 || p[1] > 1 || p[2] != 1 || !matches!(p[3], 8 | 10) {
             continue;
         }
         let capo = 6 + u16_(p, 4)?;
         let dopo = capo + 2 + u16_(p, capo)? + 2;
-        let mut h = Sha512::new();
-        h.update(&canone);
-        h.update(p.get(..capo)?);
-        h.update([4, 0xff]);
-        h.update((capo as u32).to_be_bytes());
+        let coda = [p.get(..capo)?, &[4, 0xff], &(capo as u32).to_be_bytes()].concat();
         // Il numero della firma perde gli zeri davanti.
         let s = p.get(dopo + 2..)?;
-        let s = [&vec![0; 512usize.checked_sub(s.len())?][..], s].concat();
-        if chiave.verify(rsa::Pkcs1v15Sign::new::<Sha512>(), &h.finalize(), &s).is_ok() {
-            return Some(righe.join("\n"));
+        let s = [&vec![0; lunga.checked_sub(s.len())?][..], s].concat();
+        let ok = if p[3] == 8 {
+            chiave.verify(rsa::Pkcs1v15Sign::new::<Sha256>(), &Sha256::new().chain_update(dati).chain_update(&coda).finalize(), &s)
+        } else {
+            chiave.verify(rsa::Pkcs1v15Sign::new::<Sha512>(), &Sha512::new().chain_update(dati).chain_update(&coda).finalize(), &s)
+        };
+        if ok.is_ok() {
+            return Some(());
         }
     }
     None

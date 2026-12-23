@@ -1,6 +1,7 @@
 //! Valori CSS: colori (CSS Color 4: nomi, esadecimali, rgb/hsl), lunghezze con `calc()` lineare.
 
 use super::syntax::{Cv, Tok};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -106,6 +107,8 @@ pub struct UnitCtx {
     pub root_font_size: f32,
     pub vw: f32,
     pub vh: f32,
+    /// Interno dei contenitori più vicini (`container-type`), per larghezza e per altezza; o la finestra.
+    pub room: (f32, f32),
 }
 
 pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
@@ -126,11 +129,14 @@ pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
         "mm" => v * 96.0 / 25.4,
         "q" | "Q" => v * 96.0 / 101.6,
         // Finestra senza barre che compaiono: piccola, grande e dinamica coincidono.
-        // `cq*`: senza misura del contenitore vale la finestra.
-        "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => v * ctx.vw / 100.0,
-        "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => v * ctx.vh / 100.0,
-        "vmin" | "svmin" | "dvmin" | "cqmin" => v * ctx.vw.min(ctx.vh) / 100.0,
-        "vmax" | "svmax" | "dvmax" | "cqmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        "vw" | "svw" | "lvw" | "dvw" | "vi" => v * ctx.vw / 100.0,
+        "vh" | "svh" | "lvh" | "dvh" | "vb" => v * ctx.vh / 100.0,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => v * ctx.vw.min(ctx.vh) / 100.0,
+        "vmax" | "svmax" | "lvmax" | "dvmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        "cqw" | "cqi" => v * ctx.room.0 / 100.0,
+        "cqh" | "cqb" => v * ctx.room.1 / 100.0,
+        "cqmin" => v * ctx.room.0.min(ctx.room.1) / 100.0,
+        "cqmax" => v * ctx.room.0.max(ctx.room.1) / 100.0,
         u if u.bytes().any(|b| b.is_ascii_uppercase()) => return unit_to_px(v, &u.to_ascii_lowercase(), ctx),
         _ => return None,
     };
@@ -319,6 +325,7 @@ fn calc_atom(it: &[&Cv], p: &mut usize, ctx: &UnitCtx) -> Option<CalcVal> {
         Cv::Tok(Tok::Dimension(n, u)) if matches!(u.as_str(), "deg" | "rad" | "turn" | "grad") => {
             Some(CalcVal::Num(n * match u.as_str() { "deg" => 0.017453293, "turn" => 6.2831855, "grad" => 0.015707964, _ => 1.0 }))
         }
+        Cv::Tok(Tok::Dimension(n, u)) if matches!(u.as_str(), "s" | "ms") => Some(CalcVal::Num(if u == "s" { n * 1000.0 } else { *n })),
         other => parse_lp(other, ctx).map(CalcVal::Len),
     }
 }
@@ -342,7 +349,99 @@ pub fn keyword<'a>(v: &[Cv], buf: &'a mut [u8; 40]) -> &'a str {
     core::str::from_utf8(b).unwrap_or("")
 }
 
+/// Un valore riscritto come testo nella forma degli altri browser: colori `rgb(…)`, zeri con `px`, virgole seguite
+/// da uno spazio. `name` è la proprietà.
+pub fn text(v: &[Cv], name: &str) -> String {
+    let long = ["width", "height", "top", "left", "right", "bottom", "margin", "padding", "radius", "gap", "inset", "spacing", "indent", "size", "offset"].iter().any(|k| name.contains(k)) && name != "line-height";
+    let mut out = String::new();
+    put(v, long && !name.starts_with("--"), name.starts_with("--"), &mut out);
+    out
+}
+fn trim(mut v: &[Cv]) -> &[Cv] {
+    while let [Cv::Tok(Tok::Ws), rest @ ..] | [rest @ .., Cv::Tok(Tok::Ws)] = v {
+        v = rest;
+    }
+    v
+}
+fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
+    for (i, c) in v.iter().enumerate() {
+        if let Cv::Tok(Tok::Hash(..)) | Cv::Func(..) = c {
+            let plain = match c {
+                Cv::Func(f, _) => matches!(f.as_str(), "rgb" | "rgba" | "hsl" | "hsla"),
+                _ => true,
+            };
+            if let Some(k) = parse_color(core::slice::from_ref(c), Color::BLACK).filter(|_| plain && !raw) {
+                *out += &color_text(k);
+                continue;
+            }
+        }
+        match c {
+            Cv::Tok(t) => match t {
+                Tok::Ident(s) => *out += s,
+                Tok::Hash(s, _) => *out += &format!("#{s}"),
+                Tok::AtKeyword(s) => *out += &format!("@{s}"),
+                Tok::Function(s) => *out += &format!("{s}("),
+                Tok::Str(s) => *out += &format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+                Tok::Url(s) => *out += &format!("url(\"{s}\")"),
+                Tok::Number(n, _) => *out += &if *n == 0.0 && len { "0px".into() } else { format!("{n}") },
+                Tok::Percentage(n) => *out += &format!("{n}%"),
+                Tok::Dimension(n, u) => *out += &format!("{n}{}", u.to_ascii_lowercase()),
+                Tok::Comma => *out += if raw || matches!(v.get(i + 1), Some(Cv::Tok(Tok::Ws)) | None) { "," } else { ", " },
+                Tok::Ws => out.push(' '),
+                Tok::Colon => out.push(':'),
+                Tok::Semicolon => out.push(';'),
+                // `12px/2` → `12px / 2`
+                Tok::Delim('/') if !raw => {
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    out.push('/');
+                    if v.get(i + 1) != Some(&Cv::Tok(Tok::Ws)) {
+                        out.push(' ');
+                    }
+                }
+                Tok::Delim(c) => out.push(*c),
+                Tok::Cdo => *out += "<!--",
+                Tok::Cdc => *out += "-->",
+                _ => {}
+            },
+            Cv::Func(f, a) => {
+                // i nomi si leggono minuscoli: questi hanno una maiuscola in fondo
+                match f.as_bytes() {
+                    [head @ .., b'x' | b'y' | b'z'] if matches!(head, b"translate" | b"scale" | b"rotate" | b"skew") => {
+                        *out += &f[..f.len() - 1];
+                        out.push(f.as_bytes()[f.len() - 1].to_ascii_uppercase() as char);
+                    }
+                    _ => *out += f,
+                }
+                out.push('(');
+                // `url( "a" )`: gli spazi intorno non contano
+                let a = if f == "url" { trim(a) } else { a };
+                put(a, f.starts_with("translate"), raw, out);
+                out.push(')');
+            }
+            Cv::Block(o, a) => {
+                out.push(*o);
+                put(a, false, raw, out);
+                out.push(match o { '(' => ')', '[' => ']', _ => '}' });
+            }
+        }
+    }
+}
+
 // --- Colori --------------------------------------------------------------------------------------
+
+/// Un colore come lo scrivono gli altri browser: l'opacità ha due cifre, o tre se due non bastano a ritrovarla.
+pub fn color_text(c: Color) -> String {
+    if c.a == 255 {
+        return format!("rgb({}, {}, {})", c.r, c.g, c.b);
+    }
+    let a = c.a as f32 / 255.0;
+    let near = |v: f32| crate::math::floor(v + 0.5);
+    let two = near(a * 100.0) / 100.0;
+    let a = if near(two * 255.0) as u8 == c.a { two } else { near(a * 1000.0) / 1000.0 };
+    format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
+}
 
 pub fn parse_color(v: &[Cv], current: Color) -> Option<Color> {
     match single(v)? {
@@ -446,7 +545,7 @@ fn parse_hex(h: &str) -> Option<Color> {
 /// `calc()` dentro un colore: numero o percentuale.
 fn num_arg(c: &Cv) -> Option<Cv> {
     let Cv::Func(f, args) = c else { return Some(c.clone()) };
-    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0 };
+    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0, room: (0.0, 0.0) };
     Some(Cv::Tok(match math(f, args, &ctx)? {
         CalcVal::Num(n) => Tok::Number(n, false),
         CalcVal::Len(l) if l.px == 0.0 => Tok::Percentage(l.pct),
@@ -707,7 +806,7 @@ mod tests {
         parse_declarations(&alloc::format!("x: {s}")).remove(0).value
     }
 
-    const CTX: UnitCtx = UnitCtx { font_size: 20.0, root_font_size: 16.0, vw: 800.0, vh: 600.0 };
+    const CTX: UnitCtx = UnitCtx { font_size: 20.0, root_font_size: 16.0, vw: 800.0, vh: 600.0, room: (800.0, 600.0) };
 
     #[test]
     fn colors() {

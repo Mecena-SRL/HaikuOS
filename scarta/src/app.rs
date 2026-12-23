@@ -1,5 +1,6 @@
 //! Da un programma Windows, coi suoi file, a un'app in un file solo (`.hwin`): che cosa vuole, come si chiama, la sua icona, il
-//! pacchetto. Lavora solo su byte: lo usano la scrivania (`desk/src/exe.rs`) e l'officina, che ha più memoria (`apps/officina`).
+//! pacchetto; e da un pacchetto del Mac un `.hmac`. Lavora solo su byte: lo usano la scrivania (`desk/src/exe.rs`) e l'officina, che ha più memoria (`apps/officina`).
+use crate::mac::{self, Cosa};
 use crate::{n16, n32, Dentro};
 use alloc::borrow::Cow;
 use alloc::format;
@@ -137,7 +138,7 @@ pub fn dal_nome(file: &str) -> (String, [u16; 3]) {
         let l = p.to_lowercase();
         let v = l.strip_prefix('v').unwrap_or(&l);
         let numero = v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.');
-        if i > 0 && (numero || ["windows", "win", "win64", "win32", "x64", "x86", "x86_64", "amd64", "64bit", "pc", "msvc", "gnu", "setup", "portable"].contains(&l.as_str())) {
+        if i > 0 && (numero || ["windows", "win", "win64", "win32", "x64", "x86", "x86_64", "amd64", "64bit", "pc", "msvc", "gnu", "setup", "portable", "darwin", "macos", "osx", "mac", "apple", "universal", "universal2"].contains(&l.as_str())) {
             if numero {
                 ver = tre(v);
             }
@@ -273,19 +274,43 @@ impl Pacco<'_> {
 /// Un'app di `os` (`windows`) con `dati` (percorsi dalla cartella del programma), che apre `prog`.
 #[allow(clippy::too_many_arguments)]
 pub fn impacca<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], dati: Vec<(String, &'a [u8])>, prog: &str, comandi: &[&str], finestre: bool, icona: Option<Vec<u8>>) -> Result<Pacco<'a>, String> {
+    let file = dati.into_iter().map(|d| (format!("{APP}/{}", d.0), d.1.into(), if est(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 })).collect();
+    let comandi: Vec<String> = comandi.iter().map(|c| format!("{APP}/{c}")).collect();
+    insieme(os, corto, nome, ver, file, &format!("{APP}/{prog}"), &comandi, finestre, icona)
+}
+
+/// Un'app del Mac. I file restano ai percorsi che avrebbero lì, perché i programmi se li aspettano a quel posto.
+pub fn da_mac(a: mac::Aperto) -> Result<Pacco<'static>, String> {
+    let p = mac::app::programma(a)?;
+    let file = p.roba.into_iter().map(|(q, c)| match c {
+        Cosa::File { byte, esegue } => (q, byte.into(), if esegue { haiku_pkg::EXEC } else { 0 }),
+        Cosa::Link(a) => (q, a.into_bytes().into(), haiku_pkg::LINK),
+    }).collect();
+    let nome = Some(senza_numeri(&p.nome)).filter(|n| !n.is_empty() && n.len() <= 64).unwrap_or_else(|| p.prog.rsplit('/').next().unwrap_or("programma").into());
+    insieme("mac", &nome, &nome, tre(&p.versione), file, &p.prog, &p.comandi, p.finestre, p.icona)
+}
+/// Un programma del Mac da solo, senza pacchetto: il nome è quello del file.
+pub fn mac_solo(file: &str, b: &[u8]) -> mac::Aperto {
+    let (nome, v) = dal_nome(&format!("{file}.mac"));
+    let nome = if nome.is_empty() { "programma".into() } else { nome };
+    mac::Aperto { versione: v.map(|n| format!("{n}")).join("."), roba: Vec::from([(format!("usr/local/bin/{nome}"), Cosa::File { byte: b.into(), esegue: true })]), nome }
+}
+
+/// Mette insieme il pacchetto: `file` coi percorsi e i segni che avrà.
+#[allow(clippy::too_many_arguments)]
+fn insieme<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], mut file: Vec<(String, Cow<'a, [u8]>, u32)>, prog: &str, comandi: &[String], finestre: bool, icona: Option<Vec<u8>>) -> Result<Pacco<'a>, String> {
     let id: String = corto.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     // Un nome con uno spazio nel Terminale non si scrive: quell'app si apre dalla sua icona.
-    let comandi: Vec<String> = comandi.iter().filter(|c| !c.contains([' ', '"', ',', '#'])).map(|c| format!("{APP}/{c}")).collect();
+    let comandi: Vec<&str> = comandi.iter().map(|c| &**c).filter(|c| !c.contains([' ', '"', ',', '#'])).collect();
     let m = format!(
-        "id = \"{os}.{}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{APP}/{prog}\"\norigin = \"{os}\"\n{}{}{}",
+        "id = \"{os}.{}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"{os}\"\n{}{}{}",
         id.trim_matches('-'), ver[0], ver[1], ver[2],
         if comandi.is_empty() { String::new() } else { format!("commands = \"{}\"\n", comandi.join(", ")) },
         if finestre { "window = \"640x480\"\n" } else { "" },
         if icona.is_some() { "icon = \"icona.png\"\n" } else { "" }
     );
-    let mut file: Vec<(String, Cow<[u8]>)> = dati.into_iter().map(|d| (format!("{APP}/{}", d.0), d.1.into())).collect();
-    file.extend(icona.map(|p| ("icona.png".into(), p.into())));
-    let mut voci: Vec<Voce> = file.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(&d.1).into(), flags: if est(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 } }).collect();
+    file.extend(icona.map(|p| ("icona.png".into(), p.into(), 0)));
+    let mut voci: Vec<Voce> = file.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(&d.1).into(), flags: d.2 }).collect();
     let (capo, lungo) = Capo::build(&m, &mut voci).map_err(|_| "Il nome del programma non va bene.")?;
     Ok(Pacco { nome: nome.into(), versione: ver, capo, lungo, file: voci.iter().zip(file).map(|(v, d)| (v.at, d.1)).collect() })
 }

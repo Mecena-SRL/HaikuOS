@@ -1,0 +1,411 @@
+//! L'istanza, la scheda come l'app la vede, e il dispositivo.
+use crate::coda::Coda;
+use crate::copie::Interno;
+use crate::immagini::Cassetti;
+use crate::lavoro::{Pagine, Processore};
+use crate::memoria::PAGINA;
+use crate::vk::*;
+use crate::{attaccata, butta, catena, di, elenca, elenca_con, nome, nuovo, Ali, CARICATORE};
+use haiku_gpu::hal::{Gpu, Mem, Part, Pipe, Space};
+use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI};
+use std::collections::BTreeMap;
+use std::ffi::c_char;
+use std::sync::Mutex;
+
+/// La versione di Vulkan che c'è davvero.
+const VERSIONE: u32 = 1 << 22 | 1 << 12;
+/// Chi fa la scheda: un numero di Khronos non lo abbiamo, sono le lettere «HA».
+pub const MARCA: u32 = 0x4148;
+pub const MODELLO: u32 = 1;
+/// Ciò che distingue questa versione della libreria dalle altre.
+pub const IMPRONTA: [u32; 4] = [0x4B49_4148, 0x534F_2055, 0x004B_5648, 1];
+
+const DELL_ISTANZA: &[(&str, u32)] = &[
+    ("VK_KHR_get_physical_device_properties2", 2),
+    ("VK_KHR_device_group_creation", 1),
+    ("VK_KHR_external_memory_capabilities", 1),
+    ("VK_KHR_external_semaphore_capabilities", 1),
+    ("VK_KHR_external_fence_capabilities", 1),
+];
+const DELLA_SCHEDA: &[(&str, u32)] = &[
+    ("VK_KHR_bind_memory2", 1),
+    ("VK_KHR_buffer_device_address", 1),
+    ("VK_KHR_copy_commands2", 1),
+    ("VK_KHR_create_renderpass2", 1),
+    ("VK_KHR_dedicated_allocation", 3),
+    ("VK_KHR_descriptor_update_template", 1),
+    ("VK_KHR_device_group", 4),
+    ("VK_KHR_external_fence", 1),
+    ("VK_KHR_external_memory", 1),
+    ("VK_KHR_external_semaphore", 1),
+    ("VK_KHR_get_memory_requirements2", 1),
+    ("VK_KHR_image_format_list", 1),
+    ("VK_KHR_maintenance1", 2),
+    ("VK_KHR_maintenance2", 1),
+    ("VK_KHR_maintenance3", 1),
+    ("VK_KHR_maintenance4", 2),
+    ("VK_KHR_relaxed_block_layout", 1),
+    ("VK_KHR_sampler_mirror_clamp_to_edge", 3),
+    ("VK_KHR_spirv_1_4", 1),
+    ("VK_KHR_storage_buffer_storage_class", 1),
+    ("VK_KHR_synchronization2", 1),
+    ("VK_KHR_timeline_semaphore", 2),
+    ("VK_KHR_uniform_buffer_standard_layout", 1),
+    ("VK_KHR_variable_pointers", 1),
+    ("VK_EXT_host_query_reset", 1),
+    ("VK_EXT_scalar_block_layout", 1),
+];
+unsafe fn estensioni(e: &[(&str, u32)], n: *mut u32, p: *mut VkExtensionProperties) -> VkResult {
+    let e: Vec<_> = e.iter().map(|e| VkExtensionProperties { extensionName: nome(e.0), specVersion: e.1 }).collect();
+    elenca(&e, n, p)
+}
+
+// ---- L'istanza.
+
+#[repr(C)]
+struct Istanza {
+    caricatore: usize,
+    scheda: Scheda,
+}
+#[repr(C)]
+struct Scheda {
+    caricatore: usize,
+    /// Byte di memoria che un dispositivo può prendere.
+    memoria: u64,
+}
+pub unsafe extern "system" fn vkEnumerateInstanceVersion(v: *mut u32) -> VkResult {
+    *v = 1 << 22 | 3 << 12;
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkEnumerateInstanceExtensionProperties(_: *const c_char, n: *mut u32, p: *mut VkExtensionProperties) -> VkResult {
+    estensioni(DELL_ISTANZA, n, p)
+}
+pub unsafe extern "system" fn vkEnumerateInstanceLayerProperties(n: *mut u32, _: *mut VkLayerProperties) -> VkResult {
+    *n = 0;
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkCreateInstance(_: *const VkInstanceCreateInfo, _: Ali, i: *mut VkInstance) -> VkResult {
+    // Tre quarti della memoria del computer: i programmi la indirizzano con 32 bit, e oltre non vanno.
+    let ram = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.split_whitespace().nth(1)?.parse::<u64>().ok()).map_or(2 << 30, |k| k * 1024);
+    let memoria = (ram / 4 * 3).min((1 << 32) - PAGINA) / PAGINA * PAGINA;
+    *i = nuovo(Istanza { caricatore: CARICATORE, scheda: Scheda { caricatore: CARICATORE, memoria } }) as VkInstance;
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkDestroyInstance(i: VkInstance, _: Ali) {
+    butta::<Istanza>(i as u64);
+}
+pub unsafe extern "system" fn vkEnumeratePhysicalDevices(i: VkInstance, n: *mut u32, p: *mut VkPhysicalDevice) -> VkResult {
+    elenca(&[&raw mut di::<Istanza>(i as u64).scheda as VkPhysicalDevice], n, p)
+}
+pub unsafe extern "system" fn vkEnumeratePhysicalDeviceGroups(i: VkInstance, n: *mut u32, p: *mut VkPhysicalDeviceGroupProperties) -> VkResult {
+    let s = &raw mut di::<Istanza>(i as u64).scheda;
+    elenca_con(1, n, p, |_, g| {
+        (g.physicalDeviceCount, g.subsetAllocation) = (1, VK_FALSE);
+        g.physicalDevices = [std::ptr::null_mut(); VK_MAX_DEVICE_GROUP_SIZE as usize];
+        g.physicalDevices[0] = s.cast();
+    })
+}
+pub unsafe extern "system" fn vkEnumerateDeviceExtensionProperties(_: VkPhysicalDevice, _: *const c_char, n: *mut u32, p: *mut VkExtensionProperties) -> VkResult {
+    estensioni(DELLA_SCHEDA, n, p)
+}
+pub unsafe extern "system" fn vkEnumerateDeviceLayerProperties(_: VkPhysicalDevice, n: *mut u32, _: *mut VkLayerProperties) -> VkResult {
+    *n = 0;
+    VK_SUCCESS
+}
+
+// ---- Che cosa sa fare.
+
+pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f: *mut VkPhysicalDeviceFeatures) {
+    f.write_bytes(0, 1);
+    let f = &mut *f;
+    for v in [
+        &mut f.robustBufferAccess,
+        &mut f.imageCubeArray,
+        &mut f.shaderImageGatherExtended,
+        &mut f.shaderResourceMinLod,
+        &mut f.shaderStorageImageExtendedFormats,
+        &mut f.shaderStorageImageReadWithoutFormat,
+        &mut f.shaderStorageImageWriteWithoutFormat,
+        &mut f.shaderUniformBufferArrayDynamicIndexing,
+        &mut f.shaderStorageBufferArrayDynamicIndexing,
+        &mut f.shaderSampledImageArrayDynamicIndexing,
+        &mut f.shaderStorageImageArrayDynamicIndexing,
+    ] {
+        *v = VK_TRUE;
+    }
+}
+/// Dopo l'intestazione, tutto a zero; poi chi sa qualcosa lo dice.
+unsafe fn pulita<'a, T>(p: *mut VkBaseOutStructure) -> &'a mut T {
+    let testa = size_of::<VkBaseOutStructure>();
+    (p as *mut u8).add(testa).write_bytes(0, size_of::<T>() - testa);
+    &mut *(p as *mut T)
+}
+macro_rules! si { ($p:expr, $t:ty: $($c:ident)*) => {{ let _s = pulita::<$t>($p); $(_s.$c = VK_TRUE;)* }} }
+pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, f: *mut VkPhysicalDeviceFeatures2) {
+    vkGetPhysicalDeviceFeatures(s, &mut (*f).features);
+    for p in catena((*f).pNext.cast_const()) {
+        match (*p).sType {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES => si!(p, VkPhysicalDevice16BitStorageFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES => si!(p, VkPhysicalDeviceMultiviewFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES => si!(p, VkPhysicalDeviceVariablePointersFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES => si!(p, VkPhysicalDeviceProtectedMemoryFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES => si!(p, VkPhysicalDeviceSamplerYcbcrConversionFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => si!(p, VkPhysicalDeviceShaderDrawParametersFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES => si!(p, VkPhysicalDeviceTimelineSemaphoreFeatures: timelineSemaphore),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES => si!(p, VkPhysicalDeviceHostQueryResetFeatures: hostQueryReset),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES => si!(p, VkPhysicalDeviceScalarBlockLayoutFeatures: scalarBlockLayout),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES => {
+                si!(p, VkPhysicalDeviceUniformBufferStandardLayoutFeatures: uniformBufferStandardLayout)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES => si!(p, VkPhysicalDeviceSynchronization2Features: synchronization2),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES => si!(p, VkPhysicalDeviceMaintenance4Features: maintenance4),
+            _ => {}
+        }
+    }
+}
+
+/// Il lato più lungo di un'immagine.
+pub const LATO: u32 = 16384;
+const FASI: u32 = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceProperties) {
+    p.write_bytes(0, 1);
+    let p = &mut *p;
+    (p.apiVersion, p.driverVersion, p.vendorID, p.deviceID, p.deviceType) = (VERSIONE, 1, MARCA, MODELLO, VK_PHYSICAL_DEVICE_TYPE_CPU);
+    p.deviceName = nome("HaikuOS");
+    p.pipelineCacheUUID = std::mem::transmute::<[u32; 4], [u8; 16]>(IMPRONTA);
+    let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, LATO);
+    let campioni = VK_SAMPLE_COUNT_1_BIT;
+    p.limits = VkPhysicalDeviceLimits {
+        maxImageDimension1D: lato,
+        maxImageDimension2D: lato,
+        maxImageDimension3D: 2048,
+        maxImageDimensionCube: lato,
+        maxImageArrayLayers: 2048,
+        maxTexelBufferElements: 1 << 27,
+        maxUniformBufferRange: 1 << 16,
+        maxStorageBufferRange: (memoria - 1) as u32,
+        maxPushConstantsSize: COSTANTI,
+        maxMemoryAllocationCount: 4096,
+        maxSamplerAllocationCount: 1 << 16,
+        bufferImageGranularity: 1,
+        maxBoundDescriptorSets: GRUPPI,
+        maxPerStageDescriptorSamplers: molti,
+        maxPerStageDescriptorUniformBuffers: molti,
+        maxPerStageDescriptorStorageBuffers: molti,
+        maxPerStageDescriptorSampledImages: molti,
+        maxPerStageDescriptorStorageImages: molti,
+        maxPerStageDescriptorInputAttachments: 8,
+        maxPerStageResources: molti,
+        maxDescriptorSetSamplers: molti,
+        maxDescriptorSetUniformBuffers: molti,
+        maxDescriptorSetUniformBuffersDynamic: MOBILI / 2,
+        maxDescriptorSetStorageBuffers: molti,
+        maxDescriptorSetStorageBuffersDynamic: MOBILI / 2,
+        maxDescriptorSetSampledImages: molti,
+        maxDescriptorSetStorageImages: molti,
+        maxDescriptorSetInputAttachments: 8,
+        maxVertexInputAttributes: 32,
+        maxVertexInputBindings: 32,
+        maxVertexInputAttributeOffset: 2047,
+        maxVertexInputBindingStride: 4096,
+        maxVertexOutputComponents: 128,
+        maxFragmentInputComponents: 128,
+        maxFragmentOutputAttachments: 8,
+        maxFragmentCombinedOutputResources: molti,
+        maxComputeSharedMemorySize: haiku_gpu::GROUP * 4,
+        maxComputeWorkGroupCount: [65535; 3],
+        maxComputeWorkGroupInvocations: haiku_gpu::BLOCK,
+        maxComputeWorkGroupSize: [haiku_gpu::BLOCK; 3],
+        subPixelPrecisionBits: 8,
+        subTexelPrecisionBits: 8,
+        mipmapPrecisionBits: 8,
+        maxDrawIndexedIndexValue: !0,
+        maxDrawIndirectCount: !0,
+        maxSamplerLodBias: 16.0,
+        maxSamplerAnisotropy: 1.0,
+        maxViewports: 1,
+        maxViewportDimensions: [lato; 2],
+        viewportBoundsRange: [-32768.0, 32767.0],
+        viewportSubPixelBits: 8,
+        minMemoryMapAlignment: PAGINA as usize,
+        minTexelBufferOffsetAlignment: 16,
+        minUniformBufferOffsetAlignment: 16,
+        minStorageBufferOffsetAlignment: 16,
+        minTexelOffset: -8,
+        maxTexelOffset: 7,
+        minTexelGatherOffset: -8,
+        maxTexelGatherOffset: 7,
+        minInterpolationOffset: -0.5,
+        maxInterpolationOffset: 0.4375,
+        subPixelInterpolationOffsetBits: 4,
+        maxFramebufferWidth: lato,
+        maxFramebufferHeight: lato,
+        maxFramebufferLayers: 2048,
+        framebufferColorSampleCounts: campioni,
+        framebufferDepthSampleCounts: campioni,
+        framebufferStencilSampleCounts: campioni,
+        framebufferNoAttachmentsSampleCounts: campioni,
+        maxColorAttachments: 8,
+        sampledImageColorSampleCounts: campioni,
+        sampledImageIntegerSampleCounts: campioni,
+        sampledImageDepthSampleCounts: campioni,
+        sampledImageStencilSampleCounts: campioni,
+        storageImageSampleCounts: campioni,
+        maxSampleMaskWords: 1,
+        timestampComputeAndGraphics: VK_TRUE,
+        timestampPeriod: 1.0,
+        maxClipDistances: 0,
+        maxCullDistances: 0,
+        maxCombinedClipAndCullDistances: 0,
+        discreteQueuePriorities: 2,
+        pointSizeRange: [1.0, 1.0],
+        lineWidthRange: [1.0, 1.0],
+        pointSizeGranularity: 0.0,
+        lineWidthGranularity: 0.0,
+        standardSampleLocations: VK_TRUE,
+        optimalBufferCopyOffsetAlignment: 4,
+        optimalBufferCopyRowPitchAlignment: 4,
+        nonCoherentAtomSize: 64,
+        ..p.limits
+    };
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceProperties2(s: VkPhysicalDevice, q: *mut VkPhysicalDeviceProperties2) {
+    vkGetPhysicalDeviceProperties(s, &mut (*q).properties);
+    for p in catena((*q).pNext.cast_const()) {
+        match (*p).sType {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceIDProperties>(p);
+                (i.deviceUUID, i.driverUUID) = ((*q).properties.pipelineCacheUUID, (*q).properties.pipelineCacheUUID);
+                i.deviceNodeMask = 1;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceSubgroupProperties>(p);
+                (i.subgroupSize, i.supportedStages, i.supportedOperations) = (1, FASI, VK_SUBGROUP_FEATURE_BASIC_BIT);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES => {
+                pulita::<VkPhysicalDevicePointClippingProperties>(p).pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceMultiviewProperties>(p);
+                (i.maxMultiviewViewCount, i.maxMultiviewInstanceIndex) = (6, (1 << 27) - 1);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES => _ = pulita::<VkPhysicalDeviceProtectedMemoryProperties>(p),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceMaintenance3Properties>(p);
+                (i.maxPerSetDescriptors, i.maxMemoryAllocationSize) = (1 << 20, di::<Scheda>(s as u64).memoria / 2);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES => {
+                pulita::<VkPhysicalDeviceMaintenance4Properties>(p).maxBufferSize = di::<Scheda>(s as u64).memoria / 2;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES => {
+                pulita::<VkPhysicalDeviceTimelineSemaphoreProperties>(p).maxTimelineSemaphoreValueDifference = !0 >> 1;
+            }
+            _ => {}
+        }
+    }
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceMemoryProperties(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceMemoryProperties) {
+    p.write_bytes(0, 1);
+    let p = &mut *p;
+    (p.memoryTypeCount, p.memoryHeapCount) = (1, 1);
+    p.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    p.memoryHeaps[0] = VkMemoryHeap { size: di::<Scheda>(s as u64).memoria, flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceMemoryProperties2(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceMemoryProperties2) {
+    vkGetPhysicalDeviceMemoryProperties(s, &mut (*p).memoryProperties);
+}
+const CODA: VkQueueFamilyProperties = VkQueueFamilyProperties {
+    queueFlags: VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
+    queueCount: 1,
+    timestampValidBits: 64,
+    minImageTransferGranularity: VkExtent3D { width: 1, height: 1, depth: 1 },
+};
+pub unsafe extern "system" fn vkGetPhysicalDeviceQueueFamilyProperties(_: VkPhysicalDevice, n: *mut u32, p: *mut VkQueueFamilyProperties) {
+    elenca(&[CODA], n, p);
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceQueueFamilyProperties2(_: VkPhysicalDevice, n: *mut u32, p: *mut VkQueueFamilyProperties2) {
+    elenca_con(1, n, p, |_, q| q.queueFamilyProperties = CODA);
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceSparseImageFormatProperties(_: VkPhysicalDevice, _: VkFormat, _: VkImageType, _: VkSampleCountFlagBits, _: VkImageUsageFlags, _: VkImageTiling, n: *mut u32, _: *mut VkSparseImageFormatProperties) {
+    *n = 0;
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceSparseImageFormatProperties2(_: VkPhysicalDevice, _: *const VkPhysicalDeviceSparseImageFormatInfo2, n: *mut u32, _: *mut VkSparseImageFormatProperties2) {
+    *n = 0;
+}
+// Niente si passa ad altri processi.
+pub unsafe extern "system" fn vkGetPhysicalDeviceExternalBufferProperties(_: VkPhysicalDevice, _: *const VkPhysicalDeviceExternalBufferInfo, p: *mut VkExternalBufferProperties) {
+    pulita::<VkExternalBufferProperties>(p.cast());
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceExternalFenceProperties(_: VkPhysicalDevice, _: *const VkPhysicalDeviceExternalFenceInfo, p: *mut VkExternalFenceProperties) {
+    pulita::<VkExternalFenceProperties>(p.cast());
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceExternalSemaphoreProperties(_: VkPhysicalDevice, _: *const VkPhysicalDeviceExternalSemaphoreInfo, p: *mut VkExternalSemaphoreProperties) {
+    pulita::<VkExternalSemaphoreProperties>(p.cast());
+}
+
+// ---- Il dispositivo.
+
+#[repr(C)]
+pub struct Dispositivo {
+    caricatore: usize,
+    pub gpu: Processore,
+    /// Tutta la memoria dell'app: come la vede la scheda, e come la vede il processore.
+    pub tutta: Mem,
+    pub lunga: u64,
+    pub pagine: Pagine,
+    pub spazio: Mutex<Box<Space<8192>>>,
+    pub cassetti: Mutex<Cassetti>,
+    /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
+    pub interni: Mutex<BTreeMap<Interno, Pipe>>,
+    pub coda: Coda,
+    filo: Option<std::thread::JoinHandle<()>>,
+    /// L'app vuole che chi va fuori da un buffer non tocchi niente.
+    pub robusta: bool,
+}
+unsafe impl Sync for Dispositivo {}
+
+pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDeviceCreateInfo, _: Ali, d: *mut VkDevice) -> VkResult {
+    let i = &*i;
+    let attaccate = attaccata::<VkPhysicalDeviceFeatures2>(i.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2).map(|f| f.features);
+    let robusta = i.pEnabledFeatures.as_ref().copied().or(attaccate).is_some_and(|f| f.robustBufferAccess != 0);
+    // Se tutta non si può, si prova con meno.
+    let mut lunga = di::<Scheda>(s as u64).memoria;
+    let pagine = loop {
+        match Pagine::nuove(lunga as usize) {
+            Some(p) => break p,
+            None if lunga > 64 << 20 => lunga = lunga / 2 / PAGINA * PAGINA,
+            None => return VK_ERROR_OUT_OF_HOST_MEMORY,
+        }
+    };
+    let mut gpu = Processore::nuovo();
+    let Ok(tutta) = gpu.import(&[Part { addr: pagine.0 as usize, len: lunga as usize }]) else { return VK_ERROR_INITIALIZATION_FAILED };
+    let mut spazio = Box::new(Space::new(lunga));
+    // La prima pagina resta vuota: lì porta un descrittore mai scritto.
+    spazio.alloc(PAGINA, PAGINA);
+    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), coda: Coda::default(), filo: None, robusta });
+    let filo = std::thread::Builder::new().name("hvk coda".into()).spawn(move || {
+        let d = &*(v as *const Dispositivo);
+        d.coda.gira(d);
+    });
+    let Ok(filo) = filo else { return VK_ERROR_OUT_OF_HOST_MEMORY };
+    di::<Dispositivo>(v).filo = Some(filo);
+    *d = v as VkDevice;
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkDestroyDevice(d: VkDevice, _: Ali) {
+    if !d.is_null() {
+        let v = di::<Dispositivo>(d as u64);
+        v.coda.fine();
+        _ = v.filo.take().map(|f| f.join());
+        butta::<Dispositivo>(d as u64);
+    }
+}
+pub unsafe extern "system" fn vkGetDeviceQueue(d: VkDevice, _: u32, _: u32, q: *mut VkQueue) {
+    *q = &raw mut di::<Dispositivo>(d as u64).coda as VkQueue;
+}
+pub unsafe extern "system" fn vkGetDeviceQueue2(d: VkDevice, _: *const VkDeviceQueueInfo2, q: *mut VkQueue) {
+    vkGetDeviceQueue(d, 0, 0, q);
+}
+pub unsafe extern "system" fn vkGetDeviceGroupPeerMemoryFeatures(_: VkDevice, _: u32, _: u32, _: u32, f: *mut VkPeerMemoryFeatureFlags) {
+    *f = VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT | VK_PEER_MEMORY_FEATURE_COPY_DST_BIT | VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT | VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT;
+}

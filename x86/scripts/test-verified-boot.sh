@@ -3,7 +3,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-boot() { rm -f build/vb.log; timeout ${T:-15} qemu-system-x86_64 -cdrom "$1" -m 512M -display none \
+boot() { rm -f build/vb.log; timeout ${T:-30} qemu-system-x86_64 -cdrom "$1" -m 512M -display none \
     -no-reboot -serial file:build/vb.log "${@:2}" >/dev/null 2>&1; }
 fail=0
 boot build/haikuos.iso

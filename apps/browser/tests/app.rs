@@ -6,7 +6,13 @@ use haiku_browser::app::BrowserApp;
 use haiku_browser::chrome::{self, Action};
 use haiku_browser::surface::RgbSurface;
 use haiku_gui::Tok;
+use web::host::input::Mods;
 use web::http::Client;
+
+fn go(app: &mut BrowserApp, c: &mut Client<demo_site::Demo>, url: &str) {
+    app.open(c, url);
+    app.browser.settle(c, 300.0);
+}
 
 fn render(app: &mut BrowserApp) -> Vec<u32> {
     let mut buf = vec![0u32; (app.w * app.h) as usize];
@@ -35,7 +41,7 @@ fn chrome_fits_psp_and_scales_up() {
 fn page_pixels_and_secure_lock() {
     let mut app = BrowserApp::new(480, 272);
     let mut c = Client::new(demo_site::Demo);
-    app.open(&mut c, "https://notizie.haiku.test/");
+    go(&mut app, &mut c, "https://notizie.haiku.test/");
     assert_eq!(app.browser.tab().title(), "HaikuOS Notizie");
     let buf = render(&mut app);
     let l = app.layout();
@@ -53,7 +59,7 @@ fn page_pixels_and_secure_lock() {
 fn http_shows_warning_badge() {
     let mut app = BrowserApp::new(480, 272);
     let mut c = Client::new(demo_site::Demo);
-    app.open(&mut c, "http://notizie.haiku.test/");
+    go(&mut app, &mut c, "http://notizie.haiku.test/");
     let buf = render(&mut app);
     let a = app.layout().address;
     let warn = (a.y..a.y + a.h).flat_map(|y| (a.x..a.x + 60).map(move |x| (x, y))).filter(|&(x, y)| buf[(y * 480 + x) as usize] == Tok::T2.rgb()).count();
@@ -64,38 +70,46 @@ fn http_shows_warning_badge() {
 fn clicks_typing_scroll_and_tabs() {
     let mut app = BrowserApp::new(480, 272);
     let mut c = Client::new(demo_site::Demo);
-    app.open(&mut c, "https://notizie.haiku.test/");
+    let none = Mods::default();
+    go(&mut app, &mut c, "https://notizie.haiku.test/");
     // Clic sul link "Tecnologia" nella pagina (coordinate schermo = contenuto + chrome).
     let l = app.layout();
-    let link = app.browser.tab().page.as_ref().unwrap().links.iter().find(|k| k.href.ends_with("/tech")).unwrap().clone();
-    let (x, y) = (l.content.x + link.rect.x as i32 + 2, l.content.y + link.rect.y as i32 + 2);
-    assert_eq!(app.click(&mut c, x, y), Some(Action::Content(x, y - l.content.y)));
+    let it = app.browser.page_mut().unwrap();
+    let link = it.host.doc.find_all("a").into_iter().find(|n| it.host.doc.element(*n).unwrap().attr("href") == Some("/tech")).unwrap();
+    let r = it.rect(link);
+    let (x, y) = (l.content.x + r[0] as i32 + 2, l.content.y + r[1] as i32 + 2);
+    app.hover(x, y, none);
+    assert_eq!(app.down(&mut c, x, y, none), Some(Action::Content(x, y - l.content.y)));
+    app.up(x, y, none);
+    app.browser.settle(&mut c, 300.0);
     assert_eq!(app.browser.tab().title(), "/tech");
     // Indietro dal pulsante.
-    app.click(&mut c, l.back.x + 2, l.back.y + 2);
+    app.down(&mut c, l.back.x + 2, l.back.y + 2, none);
     assert_eq!(app.browser.tab().title(), "HaikuOS Notizie");
     // Scorrimento con rotella e tasti.
-    app.wheel(2);
+    app.wheel(x, y, 2);
     assert!(app.browser.scroll() > 0.0);
-    app.key(haiku_gui::Key::Home);
+    app.key(&mut c, "Home", none);
     assert_eq!(app.browser.scroll(), 0.0);
     // Digitazione nella barra.
-    app.click(&mut c, l.address.x + 5, l.address.y + 2);
-    assert!(app.editing);
+    app.down(&mut c, l.address.x + 5, l.address.y + 2, none);
+    assert!(app.browser.tab().editing);
     for _ in 0..40 {
-        app.char(&mut c, '\u{8}');
+        app.key(&mut c, "Backspace", none);
     }
-    for ch in "notizie.haiku.test/info\r".chars() {
-        app.char(&mut c, ch);
+    for ch in "notizie.haiku.test/info".chars() {
+        app.key(&mut c, &ch.to_string(), none);
     }
-    assert!(!app.editing);
+    app.key(&mut c, "Enter", none);
+    assert!(!app.browser.tab().editing);
+    app.browser.settle(&mut c, 300.0);
     assert_eq!(app.browser.tab().current().unwrap().url, "https://notizie.haiku.test/info");
     // Nuova scheda e segnalibro.
-    app.click(&mut c, l.bookmark.x + 2, l.bookmark.y + 2);
+    app.down(&mut c, l.bookmark.x + 2, l.bookmark.y + 2, none);
     assert!(app.browser.is_bookmarked());
-    app.click(&mut c, l.new_tab.x + 2, l.new_tab.y + 2);
+    app.down(&mut c, l.new_tab.x + 2, l.new_tab.y + 2, none);
     assert_eq!(app.browser.tabs.len(), 2);
-    assert!(app.editing, "la nuova scheda apre la barra in modifica");
+    assert!(app.browser.tab().editing, "la nuova scheda apre la barra in modifica");
     let _ = render(&mut app);
 }
 
@@ -103,13 +117,13 @@ fn clicks_typing_scroll_and_tabs() {
 fn png_images_are_decoded_sized_and_drawn() {
     let mut app = BrowserApp::new(1280, 800);
     let mut c = Client::new(demo_site::Demo);
-    app.open(&mut c, "https://notizie.haiku.test/");
-    let e = app.browser.tab().current().unwrap();
-    let img = e.images.get("https://notizie.haiku.test/foto.png").expect("PNG scaricato e decodificato");
+    go(&mut app, &mut c, "https://notizie.haiku.test/");
+    let images = &app.browser.page().unwrap().host.show.images;
+    let img = images.get("https://notizie.haiku.test/foto.png").expect("PNG scaricato e decodificato");
     assert_eq!((img.width, img.height), (120, 60));
-    assert!(e.images.get("https://notizie.haiku.test/manca.jpg").is_none());
+    assert!(images.get("https://notizie.haiku.test/manca.jpg").is_none());
     // Il layout usa la dimensione intrinseca (120×60 px CSS).
-    let page = app.browser.tab().page.as_ref().unwrap();
+    let page = app.browser.layout().unwrap();
     let rect = page.items.iter().find_map(|i| match i {
         web::layout::Item::Image { rect, src: Some(s), .. } if s.ends_with("foto.png") => Some(*rect),
         _ => None,

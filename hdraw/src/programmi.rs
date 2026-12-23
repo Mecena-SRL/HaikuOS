@@ -1,28 +1,38 @@
 //! I programmi con cui una scheda video dipinge l'elenco ([`crate::Scheda`]): le stesse formule di `tela.rs`, gli stessi bit.
-use haiku_gpu::typed::{Shader, Writer, V};
+use haiku_gpu::typed::{Buf, Shader, Writer, V};
 use haiku_gpu::AtomOp;
 
 type U<'a> = V<'a, u32>;
 
 /// Voci di una tessera in un lancio, al massimo.
 pub(crate) const VOCI: u32 = 2048;
-/// La voce è una lettera (quattro parole) e non un comando (sedici).
-pub(crate) const LETTERA: u32 = 1 << 31;
 
-// Che cosa fa un comando: il byte basso della sua prima parola…
-pub(crate) const TINTA: u32 = 0;
+// Una voce dice da che parola dell'elenco comincia il suo comando e, nei due bit alti, di che genere è.
+/// Una forma dagli angoli tondi, di un colore solo…
+pub(crate) const FORMA: u32 = 0;
+/// …o con un colore da calcolare.
+pub(crate) const PITTA: u32 = 1 << 30;
+/// Una lettera: cinque parole, le altre ne hanno sedici.
+pub(crate) const LETTERA: u32 = 2 << 30;
+pub(crate) const ALTRO: u32 = 3 << 30;
+
+// Che cosa fa: il byte basso della prima parola del comando. Chi calcola il colore…
 pub(crate) const SFUMA: u32 = 1;
 pub(crate) const POSA: u32 = 2;
 pub(crate) const STIRA: u32 = 3;
 pub(crate) const VETRO: u32 = 4;
+// …e gli altri. Nei due byte alti, di quanto si sposta dopo un `inverso`, in largo e in alto.
 pub(crate) const PRENDI: u32 = 5;
 pub(crate) const RENDI: u32 = 6;
 pub(crate) const ASTA: u32 = 7;
-// …e altri segni nel secondo. Nei due sopra, di quanto si sposta dopo un `inverso`, in largo e in alto.
-/// Lontano dagli angoli copre del tutto ciò che c'è sotto.
-pub(crate) const COPRE: u32 = 1 << 8;
-/// Nel rettangolo delle parole 11 e 12 non dipinge.
-pub(crate) const BUCO: u32 = 1 << 9;
+/// Lontano dagli angoli la forma è tutta piena…
+pub(crate) const PIENA: u32 = 1 << 8;
+/// …e con un colore già pronto, che copre ciò che c'è sotto.
+pub(crate) const COPRE: u32 = 1 << 9;
+
+/// Due coordinate stanno in una parola, quella in largo nei 16 bit bassi. Se `a` ha accesi questi due bit, in `a - b` lo restano
+/// dove `a` non è più piccola: si confrontano insieme. Di un rettangolo si tengono il primo pixel e l'ultimo, con questi accesi.
+pub(crate) const G: u32 = 0x8000_8000;
 
 /// Due numeri con cui `v / d` diventa `(v · m >> 32) >> s`, per `v` sotto 2²⁷ e `d` da 2 in su (Granlund e Montgomery).
 pub(crate) fn inverso(d: u32) -> (u32, u32) {
@@ -34,14 +44,19 @@ fn parti(a: U) -> U {
     a + (a >> 7)
 }
 fn su255(v: U) -> U {
-    let v = v + 128;
-    (v + (v >> 8)) >> 8
+    (v + 128) * 257 >> 16
 }
 fn verso<'a>(a: U<'a>, b: U<'a>, t: U<'a>) -> U<'a> {
     let u = 256 - t;
     let rb = ((a & 0xFF_00FF) * u + (b & 0xFF_00FF) * t + 0x80_0080) >> 8 & 0xFF_00FF;
     let ag = ((a >> 8 & 0xFF_00FF) * u + (b >> 8 & 0xFF_00FF) * t + 0x80_0080) & 0xFF00_FF00;
     rb | ag
+}
+/// `verso` fra due colori opachi.
+fn sopra<'a>(a: U<'a>, b: U<'a>, t: U<'a>) -> U<'a> {
+    let u = 256 - t;
+    let due = |m: u32, mezzo: u32| ((a & m) * u + (b & m) * t + mezzo) >> 8 & m;
+    due(0xFF_00FF, 0x80_0080) | due(0xFF00, 0x8000) | 0xFF00_0000
 }
 fn mix<'a>(a: U<'a>, b: U<'a>, t: U<'a>) -> U<'a> {
     let due = |s: u32| {
@@ -58,18 +73,9 @@ fn vicini<'a>(f: U<'a>, n: U<'a>) -> (U<'a>, U<'a>) {
     let i = (f.i() >> 8).clamp(0, n.i() - 2);
     (i.u(), (f.i() - (i << 8)).clamp(0, 256).u())
 }
-/// `v` sta fra i due numeri di `t`: il primo nei 16 bit bassi, l'altro escluso?
-fn fra<'a>(v: U<'a>, t: U<'a>) -> V<'a, bool> {
-    let da = t & 0xFFFF;
-    (v - da).lt((t >> 16) - da)
-}
-/// Non ci sta nessuno degli otto pixel da `b`?
-fn fuori<'a>(b: U<'a>, t: U<'a>) -> V<'a, bool> {
-    (b + 8).le(t & 0xFFFF) | b.ge(t >> 16)
-}
-/// Ci stanno tutti gli otto pixel da `b`?
-fn intero<'a>(b: U<'a>, t: U<'a>) -> V<'a, bool> {
-    b.ge(t & 0xFFFF) & (b + 8).le(t >> 16)
+/// Fra il pixel `a` e il pixel `b` c'è qualcosa del rettangolo `r`? Con `a` e `b` scambiati: ci sta tutto quanto dentro?
+fn tocca<'a>(a: U<'a>, b: U<'a>, r: [U<'a>; 2]) -> V<'a, bool> {
+    (((b | G) - r[0]) & (r[1] - a) & G).eq(G)
 }
 
 /// `Asta`: quanto dista dal segmento di parole `p`, al quadrato, il punto (`x`, `y`) in sedicesimi di pixel.
@@ -81,157 +87,185 @@ fn lontano<'a>(p: impl Fn(u32) -> U<'a>, x: U<'a>, y: U<'a>) -> V<'a, f32> {
     qx * qx + qy * qy
 }
 
-/// I programmi, nell'ordine di [`DIPINGE`], [`CELLE`] e [`SFOCA`].
-pub(crate) fn programmi() -> [Shader; 3] {
-    let tutti: [fn(&Writer); 3] = [dipingi, celle, sfoca];
+/// I programmi, nell'ordine di [`DIPINGE`], [`STENDE`], [`CELLE`] e [`SFOCA`].
+pub(crate) fn programmi() -> [Shader; 4] {
+    let tutti: [fn(&Writer); 4] = [dipingi, stendi, celle, sfoca];
     tutti.map(|f| Shader::write(64, f))
 }
 pub(crate) const DIPINGE: usize = 0;
-pub(crate) const CELLE: usize = 1;
-pub(crate) const SFOCA: usize = 2;
+pub(crate) const STENDE: usize = 1;
+pub(crate) const CELLE: usize = 2;
+pub(crate) const SFOCA: usize = 3;
+
+/// Il colore in (`x`, `y`) di una voce che copre.
+fn pronto<'a>(g: &'a Writer, lista: Buf<'a>, foto: Buf<'a>, v: U<'a>, x: U<'a>, y: U<'a>) -> U<'a> {
+    let p = |k: u32| lista.at(v + k);
+    g.either(v.lt(PITTA), || p(3), || foto.at(p(9) + y * p(10) + x))
+}
+
+/// Le tessere con una voce sola che le copre tutte, come lo sfondo e il foglio di una finestra. Memorie e misure di [`dipingi`].
+fn stendi<'a>(g: &'a Writer) {
+    let [larga, alta, passo, tessere] = g.params();
+    let (schermo, lista, i) = (g.buf(0), g.buf(1), g.gid());
+    let t = (i >> 12) * 4 + tessere;
+    let xy = lista.at(t) + (i & 63) + ((i & 0xFC0) << 10);
+    let (x, y) = (xy & 0xFFFF, xy >> 16);
+    g.when(x.lt(larga) & y.lt(alta), || schermo.put(y * passo + x, pronto(g, lista, g.buf(3), lista.at(t + 1), x, y)));
+}
 
 /// Dipinge tessere di 64×64 pixel, 4096 fili l'una; un blocco di fili ne fa 8×8. Prima i fili si dividono le voci e segnano quelle
-/// che toccano il blocco, poi ogni filo le passa in ordine sul suo pixel.
+/// che toccano il blocco, poi ogni filo le passa in ordine sul suo pixel. Ciò che è uguale in tutto il blocco si guarda una volta.
 ///
 /// Memorie: 0 lo schermo, 1 l'elenco, 2 le forme (a byte), 3 le immagini, 4 i vetri, 5 gli angoli messi via.
 fn dipingi<'a>(g: &'a Writer) {
-    let [larga, alta, passo, tessere, lettere] = g.params();
+    let [larga, alta, passo, tessere] = g.params();
     let [schermo, lista, forme, foto, vetri, angoli] = [0, 1, 2, 3, 4, 5].map(|i| g.buf(i));
     let (b, l) = (g.block(), g.lid());
     let t = (b >> 6) * 4 + tessere;
     let (dove, da, n) = (lista.at(t), lista.at(t + 1), lista.at(t + 2));
-    let (bx, by) = ((dove & 0xFFFF) + ((b & 7) << 3), (dove >> 16) + ((b >> 3 & 7) << 3));
-    // Se la voce è una lettera, e da che parola dell'elenco comincia. Lettere e comandi hanno nelle parole 1 e 2 dove si vedono.
-    let voce = |i: U<'a>| {
-        let v = lista.at(da + i);
-        let lettera = v.ge(LETTERA);
-        (lettera, lettera.sel((v << 2) + lettere, v << 4))
-    };
+    // Il primo pixel del blocco, e l'ultimo.
+    let primo = dove + ((b & 7) << 3) + ((b & 0x38) << 16);
+    let ultimo = primo + 0x7_0007;
 
-    // Un bit per voce, l'ultima che copre tutto il blocco (di ciò che viene prima non importa), e se si mettono via angoli
-    // (allora importa: torneranno).
-    let (toccano, copre, messi) = (g.shared(VOCI / 32), g.shared(1), g.shared(1));
+    // Un bit per voce: chi tocca il blocco, e chi lo riempie tutto. Poi il numero, da 1, dell'ultima che lo copre: di ciò che viene
+    // prima non importa. Più di 2³¹ se si mettono via angoli: allora importa, perché torneranno.
+    let (toccano, piene, copre) = (g.shared(VOCI / 32), g.shared(VOCI / 32), g.shared(1));
     let i = g.var(l);
     g.repeat(|| {
         let k = i.get();
         g.stop_if(k.ge(n));
         i.set(k + 64);
-        let (lettera, v) = voce(k);
+        let v = lista.at(da + k);
         let p = |k: u32| lista.at(v + k);
-        let (cx, cy) = (p(1), p(2));
-        g.next_if(fuori(bx, cx) | fuori(by, cy));
-        g.when(!lettera, || {
-            let (segni, n) = (p(0), p(10).i());
-            let tipo = segni & 255;
-            g.when(tipo.eq(ASTA), || {
-                // Dal centro del blocco: cinque pixel e mezzo fino agli angoli.
-                let r = (p(10) + 96).f();
-                g.next_if(lontano(p, (bx + 4) << 4, (by + 4) << 4).gt(r * r));
-            });
-            // Il blocco tocca uno dei lati, dove la forma non è dritta?
-            let lato = |b: U<'a>, da: U<'a>, lungo: U<'a>| {
-                let i = (b - da).i();
-                i.lt(n) | (i + 8).gt(lungo.i() - n)
-            };
-            let angolo = lato(bx, p(5), p(7)) & lato(by, p(6), p(8));
-            g.next_if((segni & BUCO).ne(0) & intero(bx, p(11)) & intero(by, p(12)));
-            g.when(tipo.eq(PRENDI) | tipo.eq(RENDI), || {
-                g.next_if(!angolo);
-                messi.put(0, 1u32);
-            });
-            g.when((segni & COPRE).ne(0) & intero(bx, cx) & intero(by, cy) & !angolo, || {
-                copre.atom(AtomOp::Max, 0, k);
+        g.next_if(!tocca(primo, ultimo, [p(1), p(2)]));
+        // Il blocco tocca uno dei quattro angoli? Tutto più 16, se no un lato a metà del blocco darebbe un numero negativo.
+        let angolo = || {
+            let d = primo + 0x10_0010 - p(5);
+            let e = p(6) + 0x19_0019 - d;
+            (d & 0xFFFF).min(e & 0xFFFF).max((d >> 16).min(e >> 16)).lt(p(7) + 16)
+        };
+        let (segni, bit) = (p(0), g.k(1u32) << k);
+        g.when(v.lt(LETTERA), || {
+            g.when(v.lt(PITTA), || g.next_if(tocca(ultimo, primo, [p(9), p(10)])));
+            g.when((segni & PIENA).ne(0) & tocca(ultimo, primo, [p(1), p(2)]) & !angolo(), || {
+                piene.atom(AtomOp::Or, k >> 5, bit);
+                g.when((segni & COPRE).ne(0), || {
+                    copre.atom(AtomOp::Max, 0, k + 1);
+                });
             });
         });
-        toccano.atom(AtomOp::Or, k >> 5, g.k(1u32) << (k & 31));
+        g.when(v.ge(ALTRO), || {
+            let asta = (segni & 255).eq(ASTA);
+            g.when(asta, || {
+                // Dal centro del blocco: cinque pixel e mezzo fino agli angoli.
+                let r = (p(10) + 96).f();
+                g.next_if(lontano(p, ((primo & 0xFFFF) + 4) << 4, ((primo >> 16) + 4) << 4).gt(r * r));
+            });
+            g.when(!asta, || {
+                g.next_if(!angolo());
+                copre.atom(AtomOp::Max, 0, 1u32 << 31);
+            });
+        });
+        toccano.atom(AtomOp::Or, k >> 5, bit);
     });
     g.barrier();
 
-    let (x, y) = (bx + (l & 7), by + (l >> 3));
+    let xy = primo + (l & 7) + ((l & 0x38) << 13);
+    let (x, y) = (xy & 0xFFFF, xy >> 16);
     g.when(x.lt(larga) & y.lt(alta), || {
         let at = y * passo + x;
-        let c = g.var(schermo.at(at));
-        let prima = messi.at(0).eq(0).sel(copre.at(0), 0u32);
-        let (parola, buoni) = (g.var(prima >> 5), g.var(g.k(!0u32) << (prima & 31)));
+        let prima = copre.at(0).i().max(0).u();
+        let c = g.var(g.either(prima.eq(0), || schermo.at(at), || pronto(g, lista, foto, lista.at(da + prima - 1), x, y)));
+        // Le voci dopo, trentadue alla volta.
+        let (w, resta) = (g.var(prima & !31), g.var(toccano.at(prima >> 5) & g.k(!0u32) << prima));
+        let qui = xy | G;
         g.repeat(|| {
-            let w = parola.get();
-            g.stop_if((w << 5).ge(n));
-            parola.set(w + 1);
-            let resta = g.var(toccano.at(w) & buoni.get());
-            buoni.set(!0u32);
+            let w0 = w.get();
             g.repeat(|| {
                 let r = resta.get();
                 g.stop_if(r.eq(0));
-                resta.set(r & (r - 1));
-                let (lettera, v) = voce((w << 5) + r.lsb());
+                let poi = r & (r - 1);
+                resta.set(poi);
+                let v = lista.at(da + w0 + r.lsb());
                 let p = |k: u32| lista.at(v + k);
-                g.next_if(!(fra(x, p(1)) & fra(y, p(2))));
-                // Il colore con la sua alfa, da dare per `cov` / 255.
-                let (s, cov) = (g.var(p(3)), g.var(0u32));
-                g.when(lettera, || {
-                    let w = s.get();
-                    s.set(lista.at((w & 0xFFFF) << 4 | 3));
-                    cov.set(forme.byte(p(0) + y * (w >> 16) + x));
-                });
-                g.when(!lettera, || {
-                    let segni = p(0);
-                    let tipo = segni & 255;
-                    g.when(tipo.eq(ASTA), || {
-                        let (d, e) = (lontano(p, (x << 4) + 8, (y << 4) + 8).u().isqrt(), p(10));
-                        cov.set((e - d.min(e)).min(16) * 255 >> 4);
-                    });
-                    g.when(tipo.ne(ASTA), || {
-                        let (dx, dy, lw, lh, n) = (x - p(5), y - p(6), p(7), p(8), p(10));
-                        let (i, j) = (dx.min(lw - 1 - dx).min(n), dy.min(lh - 1 - dy).min(n));
-                        let k = forme.byte(p(9) + j * (n + 1) + i);
-                        cov.set(k);
-                        g.when(tipo.ge(PRENDI), || {
+                // Quanto dista il pixel dal lato sinistro e da quello in alto, dal lato più vicino (al massimo `n`), e che cosa
+                // dice la forma lì.
+                let forma = || {
+                    let d = xy - p(5);
+                    let (e, n) = (p(6) - d, p(7));
+                    let (dx, dy) = (d & 0xFFFF, d >> 16);
+                    let (i, j) = (dx.min(e & 0xFFFF).min(n), dy.min(e >> 16).min(n));
+                    (dx, dy, i, j, n, forme.byte(p(8) + j * (n + 1) + i))
+                };
+                // Quanto è coperto, su 255.
+                let cov = g.var(g.either((piene.at(w0 >> 5) & (r ^ poi)).ne(0), || 255u32, || {
+                    g.next_if(!tocca(xy, qui, [p(1), p(2)]));
+                    g.either(v.lt(LETTERA), || {
+                        // Il buco: chi non ce l'ha, ne ha uno dove non c'è nessun pixel.
+                        g.when(v.lt(PITTA), || g.next_if(tocca(xy, qui, [p(9), p(10)])));
+                        forma().5
+                    }, || g.either(v.lt(ALTRO), || forme.byte(p(0) + y * p(4) + x), || {
+                        let tipo = p(0) & 255;
+                        g.either(tipo.eq(ASTA), || {
+                            let (d, e) = (lontano(p, (x << 4) + 8, (y << 4) + 8).u().isqrt(), p(10));
+                            (e - d.min(e)).min(16) * 255 >> 4
+                        }, || {
+                            let (dx, dy, i, j, n, k) = forma();
                             g.next_if(i.ge(n) | j.ge(n));
                             let quale = (dx.ne(i).sel(1u32, 0u32) | dy.ne(j).sel(2u32, 0u32)) * n;
-                            let suo = p(11) + (quale + j) * n + i;
+                            let suo = p(9) + (quale + j) * n + i;
                             g.when(tipo.eq(PRENDI), || angoli.put(suo, c.get()));
-                            g.when(tipo.eq(RENDI), || c.set(verso(c.get(), angoli.at(suo), parti(255 - k))));
-                            g.next_if(g.k(true));
-                        });
-                        g.next_if((segni & BUCO).ne(0) & fra(x, p(11)) & fra(y, p(12)));
-                        let (sx, sy) = (segni >> 16 & 31, segni >> 24);
-                        g.when(tipo.eq(SFUMA), || {
-                            let t = (dy * 255).mul_hi(p(12)) >> sx;
-                            s.set(velata(mix(s.get(), p(4), t), p(11)));
-                        });
-                        g.when(tipo.eq(POSA), || s.set(foto.at(p(11) + y * p(12) + x)));
-                        // Fra quattro vicini: prima in giù, poi di lato, come il processore.
-                        g.when(tipo.eq(STIRA), || {
-                            // (i·2 + 1)·n·128 / d − 128, in due passi: intero il prodotto non sta in 32 bit.
-                            let dove = |i: U<'a>, n: U<'a>, d: U<'a>, m: U<'a>, s: U<'a>| {
-                                let (a, d) = ((i * 4 + 2) * n, d * 2);
-                                let q = a.mul_hi(m) >> s;
-                                (q << 7) + (((a - q * d) << 7).mul_hi(m) >> s) - 128
-                            };
-                            let (bw, bh) = (p(12) & 0xFFFF, p(12) >> 16);
-                            let (i, tx) = vicini(dove(dx, bw, lw, p(13), sx), bw.max(2));
-                            let (j, ty) = vicini(dove(dy, bh, lh, p(14), sy), bh.max(2));
-                            let (a, giu, lato) = (p(11) + j * bw + i, (j + 1).lt(bh).sel(bw, 0u32), (i + 1).lt(bw).sel(1u32, 0u32));
-                            let sotto = |a: U<'a>| verso(foto.at(a), foto.at(a + giu), ty);
-                            s.set(verso(sotto(a), sotto(a + lato), tx));
-                        });
-                        g.when(tipo.eq(VETRO), || {
-                            let (gw, gh, tinta) = (p(12) & 0xFFFF, p(12) >> 16, s.get());
-                            let dove = |x: U<'a>| ((x << 8).mul_hi(p(13)) >> sx) - 128;
-                            let ((i, tx), (j, ty)) = (vicini(dove(x - p(14)), gw), vicini(dove(y - p(15)), gh));
-                            let a = p(11) + j * gw + i;
-                            let sotto = |a: U<'a>| verso(verso(vetri.at(a), vetri.at(a + gw), ty), tinta | 0xFF00_0000, parti(tinta >> 24));
-                            s.set(verso(sotto(a), sotto(a + 1), tx));
-                        });
-                        g.when(tipo.ge(POSA), || {
-                            s.set(velata(s.get(), k));
-                            cov.set(p(4));
-                        });
+                            g.when(tipo.eq(RENDI), || c.set(sopra(c.get(), angoli.at(suo), parti(255 - k))));
+                            0u32
+                        })
+                    }))
+                }));
+                g.next_if(cov.get().eq(0));
+                // Il colore con la sua alfa, da dare per `cov` / 255.
+                let s = g.var(p(3));
+                g.when((v ^ PITTA).lt(PITTA), || {
+                    let segni = p(0);
+                    let (tipo, sx, sy) = (segni & 255, segni >> 16 & 31, segni >> 24);
+                    g.when(tipo.eq(SFUMA), || {
+                        let t = ((y - p(11)) * 255).mul_hi(p(10)) >> sx;
+                        s.set(velata(mix(s.get(), p(4), t), p(9)));
+                    });
+                    g.when(tipo.eq(POSA), || s.set(foto.at(p(9) + y * p(10) + x)));
+                    // Fra quattro vicini: prima in giù, poi di lato, come il processore.
+                    g.when(tipo.eq(STIRA), || {
+                        // (i·2 + 1)·n·128 / d − 128, in due passi: intero il prodotto non sta in 32 bit.
+                        let dove = |i: U<'a>, n: U<'a>, d: U<'a>, m: U<'a>, s: U<'a>| {
+                            let (a, d) = ((i * 4 + 2) * n, d * 2);
+                            let q = a.mul_hi(m) >> s;
+                            (q << 7) + (((a - q * d) << 7).mul_hi(m) >> s) - 128
+                        };
+                        let (bw, bh) = (p(10) & 0xFFFF, p(10) >> 16);
+                        let (i, tx) = vicini(dove(x - p(13), bw, p(15), p(11), sx), bw.max(2));
+                        let (j, ty) = vicini(dove(y - p(14), bh, p(3), p(12), sy), bh.max(2));
+                        let (a, giu, lato) = (p(9) + j * bw + i, (j + 1).lt(bh).sel(bw, 0u32), (i + 1).lt(bw).sel(1u32, 0u32));
+                        let sotto = |a: U<'a>| verso(foto.at(a), foto.at(a + giu), ty);
+                        s.set(verso(sotto(a), sotto(a + lato), tx));
+                    });
+                    g.when(tipo.eq(VETRO), || {
+                        let (gw, gh, tinta) = (p(10) & 0xFFFF, p(10) >> 16, s.get());
+                        let dove = |x: U<'a>| ((x << 8).mul_hi(p(11)) >> sx) - 128;
+                        let ((i, tx), (j, ty)) = (vicini(dove(x - p(12)), gw), vicini(dove(y - p(13)), gh));
+                        let a = p(9) + j * gw + i;
+                        let sotto = |a: U<'a>| verso(verso(vetri.at(a), vetri.at(a + gw), ty), tinta | 0xFF00_0000, parti(tinta >> 24));
+                        s.set(verso(sotto(a), sotto(a + 1), tx));
+                    });
+                    g.when(tipo.ge(POSA), || {
+                        s.set(velata(s.get(), cov.get()));
+                        cov.set(p(4));
                     });
                 });
                 let s = s.get();
-                c.set(verso(c.get(), s | 0xFF00_0000, parti(su255((s >> 24) * cov.get()))));
+                c.set(sopra(c.get(), s, parti(su255((s >> 24) * cov.get()))));
             });
+            let dopo = w0 + 32;
+            g.stop_if(dopo.ge(n));
+            w.set(dopo);
+            resta.set(toccano.at(dopo >> 5));
         });
         schermo.put(at, c.get());
     });

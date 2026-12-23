@@ -4,8 +4,9 @@
 //! Segnalibri con filtro e «Annulla». Le schede sono fogli dello stesso fascicolo (`Req::Tab`);
 //! segnalibri e visite stanno nel promemoria della persona (`Ctx::memo`, righe `web*` e `web~`),
 //! comuni a tutte le finestre; la pagina di ogni foglio torna dopo il riavvio (`App::keep`).
-//! Il motore è `web` (lo disegna `haiku-browser`); la rete arriva dal kernel con `set_net` e
-//! ferma la scrivania: prima si disegna l'attesa, poi si carica.
+//! Il motore è `web` (lo disegna `haiku-browser`): la pagina è viva, a ogni `tick` fa un passo e il
+//! mouse e i tasti vanno a lei; rete, ora e misure arrivano dal kernel (`set_net`, `set_motore`). Una
+//! richiesta ferma la scrivania: prima si disegna l'attesa, poi si carica.
 use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Prima, Req, Suggeriti, Suggerito};
 use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
@@ -23,8 +24,12 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
-use web::browser::{Browser, Security, SCROLL_LINE};
+use web::browser::{Browser, Security};
+use web::dom::NodeId;
+use web::host::input::{Act, Ask, Mods as Insieme};
+use web::host::window::Go;
 use web::http::{Client, Connector, HttpError, Stream};
+use web::js::Interp;
 use web::layout::Item;
 
 /// Apre una connessione (chi la chiede, host, porta, tls). Fornita dal kernel, che per `chi`
@@ -53,6 +58,25 @@ impl Connector for Net {
     }
 }
 
+/// Quello che il sistema presta al motore.
+pub struct Motore {
+    /// Adesso, in millisecondi dal 1970 (UTC).
+    pub ora: fn() -> f64,
+    /// Prepara l'interprete di ogni pagina: fuso orario, numeri a caso, memoria libera, pila.
+    pub prepara: fn(&mut Interp),
+}
+
+static MOTORE: AtomicPtr<Motore> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn set_motore(m: &'static Motore) {
+    MOTORE.store(m as *const Motore as *mut Motore, Ordering::Relaxed);
+}
+
+fn motore() -> Option<&'static Motore> {
+    // SAFETY: arriva solo da `set_motore`, con un riferimento `'static`.
+    unsafe { MOTORE.load(Ordering::Relaxed).as_ref() }
+}
+
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
 pub fn fetch_text(url: &str) -> Option<String> {
     let u = web::url::Url::parse(url).ok()?;
@@ -63,6 +87,8 @@ pub fn fetch_text(url: &str) -> Option<String> {
 const HOME: &str = "about:home";
 const HIST: &str = "about:history";
 const MARKS: &str = "about:bookmarks";
+/// Px CSS per uno scatto della rotella.
+const SCATTO: f64 = 40.0;
 /// Motore di ricerca: DuckDuckGo senza JavaScript, come in GNOME Web.
 const SEARCH: &str = "https://html.duckduckgo.com/html/?q=%s";
 /// Gradini dello zoom in percento, come in GNOME Web; `NORMAL` è 100.
@@ -117,6 +143,13 @@ const PRIVATE: u16 = 1422;
 const BLOCK: u16 = 1423;
 const SCRIPTS: u16 = 1424;
 const COOKIES: u16 = 1425;
+/// Sul campo della pagina, su un'immagine e su un collegamento.
+const TAGLIA: u16 = 1428;
+const COPIA: u16 = 1429;
+const INCOLLA: u16 = 1430;
+const TUTTO: u16 = 1431;
+const SALVA: u16 = 1432;
+const FIGURA: u16 = 1433;
 /// Prefisso dell'indirizzo che apre una scheda privata (`Req::Tab`).
 const PRIV: &str = "privata:";
 /// Segnalibri (1440+k) e pagine recenti (1460+k) nel ☰.
@@ -172,14 +205,14 @@ fn fit(url: &str) -> bool {
     !url.starts_with("about:") && url.len() <= 512 && !url.contains(char::is_whitespace)
 }
 
-/// Una pagina vista adesso: in fondo alla cronologia, con una visita in più.
-fn record(memo: &mut String, url: &str, title: &str, now: u32) {
+/// Una pagina vista adesso: in fondo alla cronologia, con una visita in più (se non è arrivato solo il suo titolo).
+fn record(memo: &mut String, url: &str, title: &str, now: u32, visita: bool) {
     if !fit(url) {
         return;
     }
     let mut v = rows(memo, '~');
     let n = v.iter().position(|r| r.url == url).map_or(0, |i| v.remove(i).n);
-    v.push(Row { min: now, n: n + 1, url: url.into(), title: clean(title) });
+    v.push(Row { min: now, n: n + visita as u32, url: url.into(), title: clean(title) });
     if v.len() > MAX_VISITS {
         v.remove(0);
     }
@@ -252,9 +285,9 @@ pub struct Web {
     side: Option<char>,
     /// Intestazione ritirata a striscia (pagina scorsa in giù, come Safari).
     slim: bool,
-    /// Telefono a tasti: barra senza ‹ › né stella, numeri 1-9 sui collegamenti visibili (`nums`).
+    /// Telefono a tasti: barra senza ‹ › né stella, numeri 1-9 su ciò che si può premere (`nums`, px della pagina).
     tasti: bool,
-    nums: Vec<String>,
+    nums: Vec<(f64, f64)>,
     side_r: [Rect; 4],
     client: Client<Net>,
     /// Preferenza di rete con cui sono aperte le connessioni in attesa di `client`.
@@ -262,20 +295,22 @@ pub struct Web {
     bar: Bar,
     find: Option<Find>,
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
-    /// scorrimento, misure): si ridisegna solo se cambia.
+    /// scorrimento, misure): si ridisegna solo se cambia, o solo dove un filmato ha un fotogramma nuovo.
     shot: Bitmap,
-    sig: (u32, u32, i32, i32, u32),
+    sig: (u32, u32, i32, i32),
+    film: bool,
     /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
     pages: Pages,
     gen: u32,
-    /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
-    anim: (u32, u32, f32),
-    /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
-    vid: (u32, bool),
+    /// Senza `Motore`: l'ora in cui la scrivania segnava zero.
+    zero: Option<f64>,
+    /// Ultimo `tick` (ms).
+    giro: u32,
+    /// Il mouse è premuto, o fermo, sulla pagina.
+    premuto: bool,
+    sopra: bool,
     /// Il suono del video che si sente: di quale, e la sua voce.
     nastro: (String, Nastro),
-    /// Misure, zoom e testo del sistema dell'ultima impaginazione.
-    vp: (i32, i32, usize, i32),
     zoom: usize,
     /// Grandezza del testo del sistema: le pagine la seguono (13 = 100%), come in GNOME.
     fs: i32,
@@ -292,11 +327,12 @@ pub struct Web {
     pending: Option<(String, u8)>,
     /// Ridotta o posata nel fascicolo (`background`) e da quando: dopo `NAP_MS` la scheda dorme.
     bg: (bool, Option<u32>),
-    /// Pagina appena aperta, da scrivere nella cronologia.
-    fresh: bool,
+    /// Indirizzo e titolo già scritti nella cronologia.
+    vista: (String, String),
     hover: Option<String>,
-    /// Collegamento del menu del tasto destro.
+    /// Collegamento e immagine del menu del tasto destro.
     target: String,
+    figura: String,
     /// «Annulla» dopo aver tolto righe: avviso, etichetta, righe di prima, istante.
     toast: Option<(&'static str, char, Vec<Row>, u32)>,
     toast_r: Rect,
@@ -306,8 +342,8 @@ pub struct Web {
     visits: Vec<Row>,
     /// Scaricati (righe 'v' del promemoria: `n` = byte, titolo = nome nella cartella Download).
     got: Vec<Row>,
-    /// Menu a tendina aperto: select, opzioni, riga evidenziata, rettangolo.
-    pick: Option<usize>,
+    /// Il campo della pagina che ha aperto un menu.
+    pick: Option<NodeId>,
     voci: Option<Chiede>,
     /// Con un campo per file: i file offerti (Download e Documenti, i più recenti prima).
     pick_files: Vec<Id>,
@@ -318,12 +354,14 @@ pub struct Web {
     store: (Option<u32>, String),
 }
 
-/// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di
-/// copiare utente, password e codice; su un sito che ne imita uno salvato avvisa e non offre nulla.
-/// Il motore non sa ancora riempire i campi: si incolla. Gli appunti si svuotano dopo 90 s.
+/// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di scrivere
+/// utente e password nei campi, o di copiare password e codice; su un sito che ne imita uno salvato
+/// avvisa e non offre nulla. Gli appunti si svuotano dopo 90 s.
 #[derive(Default)]
 struct Keys {
+    /// Pagina e casseforti guardate, e quando.
     at: (u32, u32),
+    seen: u32,
     hint: Option<crate::password_dati::Hint>,
     r: [Rect; 3],
     clip: Option<(String, u32)>,
@@ -339,9 +377,10 @@ impl Default for Web {
 
 impl Web {
     pub fn new() -> Web {
-        web::js::webauthn::set_provider(crate::password_dati::webauthn);
-        let mut b = Browser::new((720.0, 520.0));
+        web::host::webauthn::set_provider(crate::password_dati::webauthn);
+        let mut b = Browser::new((720.0, 520.0), &SYSTEM);
         b.search_template = Some(SEARCH.into());
+        b.setup = motore().map(|m| m.prepara);
         let mut w = Web {
             b,
             client: Client::new(Net(crate::vie::BROWSER)).with_policies(),
@@ -355,13 +394,15 @@ impl Web {
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
-            sig: (0, 0, 0, 0, 0),
+            sig: (0, 0, 0, 0),
+            film: false,
             pages: Pages::default(),
             gen: 0,
-            anim: (u32::MAX, 0, 0.0),
-            vid: (0, false),
+            zero: None,
+            giro: 0,
+            premuto: false,
+            sopra: false,
             nastro: Default::default(),
-            vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
             page_r: Rect::default(),
@@ -373,9 +414,10 @@ impl Web {
             cells: Vec::new(),
             pending: None,
             bg: (false, None),
-            fresh: false,
+            vista: Default::default(),
             hover: None,
             target: String::new(),
+            figura: String::new(),
             toast: None,
             toast_r: Rect::default(),
             seen: String::new(),
@@ -420,7 +462,7 @@ impl Web {
         self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
-        self.b.submit_address(&mut self.client, &SYSTEM);
+        self.b.submit_address(&mut self.client);
         self.moved(true);
     }
 
@@ -434,24 +476,14 @@ impl Web {
         }
     }
 
-    /// Azione sulla pagina viva: se ha portato altrove è un cambio di pagina, se no si ridisegna.
-    fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
-        let before = String::from(self.url());
-        if f(self) {
-            self.b.pump(&mut self.client, &SYSTEM);
-            if self.url() != before {
-                self.moved(true);
-            } else {
-                self.gen += 1;
-            }
-        }
-    }
-
-    /// Dopo ogni cambio di pagina.
-    fn moved(&mut self, fresh: bool) {
+    /// Dopo ogni cambio di pagina; `visita`: da scrivere nella cronologia.
+    fn moved(&mut self, visita: bool) {
         self.gen += 1;
-        self.fresh |= fresh;
-        (self.pending, self.kb, self.top, self.hover) = (None, None, 0, None);
+        self.vista = self.b.tab().current().filter(|_| !visita).map(|e| (e.url.clone(), e.title.clone())).unwrap_or_default();
+        if self.view() != View::Page {
+            self.shot = Bitmap::default();
+        }
+        (self.pending, self.kb, self.top, self.hover, self.pick) = (None, None, 0, None, None);
         self.bar.on = false;
         self.bar.sugg.clear();
         self.filter.set("");
@@ -463,19 +495,56 @@ impl Web {
     }
 
     /// Punto dello schermo nella finestra della pagina (px CSS).
-    fn at_page(&self, x: i32, y: i32) -> (f32, f32) {
-        let (r, z) = (self.page_r, self.zoom_f());
-        ((x - r.x) as f32 / z, (y - r.y) as f32 / z)
+    fn at_page(&self, x: i32, y: i32) -> (f64, f64) {
+        let (r, z) = (self.page_r, self.zoom_f() as f64);
+        ((x - r.x) as f64 / z, (y - r.y) as f64 / z)
     }
 
-    /// Collegamento sotto il punto, nella pagina.
-    fn link_at(&self, x: i32, y: i32) -> Option<String> {
-        if self.view() != View::Page || !self.page_r.contains(x, y) {
-            return None;
+    /// Il punto è della pagina: niente di nostro ci sta sopra.
+    fn on_page(&self, x: i32, y: i32) -> bool {
+        self.view() == View::Page && self.page_r.contains(x, y) && !(self.shield.open && self.shield.r.contains(x, y)) && !(self.toast.is_some() && self.toast_r.contains(x, y))
+    }
+
+    /// Un gesto alla pagina, e subito quello che lei ne chiede. Vero se è servito a lei.
+    fn dai(&mut self, cx: &mut Ctx, a: Act, m: Mods) -> bool {
+        let used = self.b.input(a, insieme(m));
+        self.servi(cx);
+        used
+    }
+
+    /// Quello che la pagina chiede al sistema: un'altra scheda, gli appunti, due parole, un menu, dei file.
+    fn servi(&mut self, cx: &mut Ctx) {
+        for u in core::mem::take(&mut self.b.wanted) {
+            cx.reqs.push(match u.split_once(':').map_or(("", ""), |p| (p.0, p.1)) {
+                ("mailto", a) => {
+                    let a = a.split('?').next().unwrap_or(a);
+                    Req::To(AppKind::Mail, String::from_utf8_lossy(&web::url::percent_decode(a)).into_owned())
+                }
+                ("http" | "https" | "about" | "data" | "blob", _) => Req::Tab(AppKind::Browser, if self.b.tab().private { format!("{PRIV}{u}") } else { u }),
+                _ => Req::Eco(format!("{} {}", say("Nessuna app apre", "No app opens"), clean(&u))),
+            });
         }
-        let (px, py) = self.at_page(x, y);
-        let v = self.b.view();
-        self.b.tab().page.as_ref()?.link_in(px, py + v.scroll, &v).map(String::from)
+        let Some(h) = self.b.page_mut().map(|it| &mut it.host) else { return };
+        if let Some(t) = h.clip.take() {
+            *cx.clip = t;
+        }
+        if let Some((_, t)) = h.notice.take() {
+            cx.reqs.push(Req::Eco(clean(&t)));
+        }
+        if let Some(a) = h.ask.take() {
+            self.open_pick(cx, a);
+        }
+    }
+
+    /// Un tasto alla pagina, che scorre da sé con frecce, Pag e spazio. Gli appunti del sistema sono anche i suoi.
+    fn page_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if m.sup {
+            return false;
+        }
+        if let (Key::Char('v' | 'V'), true, Some(it)) = (k, m.ctrl, self.b.page_mut()) {
+            it.host.hand.board.clone_from(cx.clip);
+        }
+        self.dai(cx, Act::Key(&nome(k)), m)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -483,7 +552,7 @@ impl Web {
         let Some(f) = self.find.as_mut() else { return };
         f.hits.clear();
         let q = f.text.text.to_lowercase();
-        let Some(page) = self.b.tab().page.as_ref().filter(|_| !q.is_empty()) else { return };
+        let Some(page) = self.b.layout().filter(|_| !q.is_empty()) else { return };
         for it in &page.items {
             let Item::Text { x, y, text, size, face, gap, .. } = it else { continue };
             let width = |t: &str| face.width(t, *size, *gap);
@@ -551,10 +620,9 @@ impl Web {
 
     /// Legge i cambi del promemoria (anche di altre finestre) e scrive la pagina appena aperta.
     fn sync(&mut self, cx: &mut Ctx) -> bool {
-        if core::mem::take(&mut self.fresh) {
-            if let Some(e) = self.b.tab().current().filter(|_| !self.b.tab().private) {
-                record(cx.memo, &e.url, &e.title, cx.now_min);
-            }
+        if let Some(e) = self.b.tab().current().filter(|e| !self.b.tab().private && (e.url != self.vista.0 || e.title != self.vista.1)) {
+            record(cx.memo, &e.url, &e.title, cx.now_min, e.url != self.vista.0);
+            self.vista = (e.url.clone(), e.title.clone());
         }
         if *cx.memo == self.seen {
             return false;
@@ -660,16 +728,20 @@ impl Web {
         }
     }
 
-    /// L'indirizzo sotto il puntatore: campi, pulsanti e filmati hanno solo un nome interno.
-    fn over(&self) -> Option<&str> {
-        self.hover.as_deref().filter(|u| !u.starts_with("hk:") && !u.starts_with("video:"))
+    /// L'indirizzo che si sta aprendo (vuoto = di nuovo questo), o la pagina che non ha finito di arrivare.
+    fn wait(&self) -> Option<&str> {
+        match &self.pending {
+            Some((t, _)) => Some(t),
+            None if self.view() == View::Page => self.b.tab().going().or(self.b.busy().then_some("")),
+            None => None,
+        }
     }
 
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = self.over() {
+        self.stat = if let Some(u) = &self.hover {
             display_url(u).into()
-        } else if let Some((t, _)) = &self.pending {
+        } else if let Some(t) = self.wait() {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
         } else if let Some(f) = &self.find {
             match f.hits.len() {
@@ -695,29 +767,39 @@ impl Web {
         };
     }
 
-    /// Foglio Protezione (tavola 02): sigillo e titolo grandi, righe con tessere piene di colore.
-    fn draw_keys(&mut self, p: &mut Painter, body: Rect, th: &Theme, now: u32) -> Rect {
+    /// La pagina chiede una password che abbiamo, o ne imita una? Si guarda ogni mezzo secondo se è cambiata.
+    fn keys_look(&mut self, now: u32) -> bool {
         use crate::password_dati::{for_page, generation, Hint};
         let at = (self.gen, generation());
-        if self.keys.at != at {
-            self.keys.at = at;
-            let form = self.b.tab().current().is_some_and(|e| {
-                let s = e.source.to_ascii_lowercase();
-                ["type=\"password\"", "type=password", "type='password'"].iter().any(|t| s.contains(t))
-            });
-            self.keys.hint = match (self.view(), for_page(host(self.url()))) {
-                (View::Page, Some(Hint::Login { .. })) if !form => None,
-                (View::Page, h) => h,
-                _ => None,
-            };
+        if self.keys.at == at || now.wrapping_sub(self.keys.seen) < 500 {
+            return false;
         }
+        (self.keys.at, self.keys.seen) = (at, now);
+        let hint = for_page(host(self.url())).filter(|h| self.view() == View::Page && (matches!(h, Hint::Fake { .. }) || self.b.page().is_some_and(|it| it.login().is_some())));
+        // A casa aperta riempie da sé (docs/password.md §6): una volta, campi vuoti e in vista, solo su una pagina sicura.
+        if let (Some(Hint::Login { user, secret, .. }), Some(it)) = (&hint, self.b.page()) {
+            let (u, p) = it.login().unwrap_or_default();
+            let libero = |n: Option<_>, s: &str| n.is_none_or(|n| [s, ""].contains(&&*it.host.doc.value(n)));
+            let sicura = self.b.tab().current().is_some_and(|e| e.security == Security::Secure);
+            if sicura && it.host.hand.filled != p.or(u) && libero(u, user) && libero(p, "") && self.b.input(Act::Login(user, secret), Insieme::default()) {
+                self.keys.done = Some((1, now));
+            }
+        }
+        let new = hint.is_some() != self.keys.hint.is_some();
+        self.keys.hint = hint;
+        new
+    }
+
+    /// La riga di Password sopra la pagina; torna quel che resta alla pagina.
+    fn draw_keys(&mut self, p: &mut Painter, body: Rect, th: &Theme, now: u32) -> Rect {
+        use crate::password_dati::Hint;
         let Some(h) = &self.keys.hint else { return body };
         let fs = th.fs_small;
         let row = Rect::new(body.x, body.y, body.w, fs * 3);
         let (bg, ink, msg) = match h {
             Hint::Login { site, .. } => (th.toolbar, th.text, match self.keys.done.filter(|d| now.wrapping_sub(d.1) < 4000) {
-                Some((0, _)) => "Utente copiato: incollalo nel campo".into(),
-                Some((1, _)) => "Password copiata: incollala, si cancella fra 90 secondi".into(),
+                Some((0, _)) => "Password copiata: incollala, si cancella fra 90 secondi".into(),
+                Some((1, _)) => "Utente e password scritti nella pagina".into(),
                 Some(_) => "Codice copiato: incollalo nel campo".into(),
                 None => alloc::format!("Password salvata per {site}"),
             }),
@@ -730,7 +812,7 @@ impl Web {
         if let Hint::Login { totp, .. } = h {
             let n = if totp.is_some() { 3 } else { 2 };
             for i in (0..n).rev() {
-                let l = ["Copia utente", "Copia password", "Copia codice"][i];
+                let l = ["Copia password", "Compila", "Copia codice"][i];
                 let w = p.text_w(fs, l) + 20;
                 x -= w + 6;
                 self.keys.r[i] = Rect::new(x, row.y + 4, w, row.h - 8);
@@ -741,29 +823,22 @@ impl Web {
         Rect::new(body.x, row.b(), body.w, body.b() - row.b())
     }
 
-    /// Copia dalla riga di Password: 0 utente, 1 password, 2 codice dell'ora.
+    /// Dalla riga di Password: 0 copia la password, 1 la scrive nella pagina col nome, 2 copia il codice dell'ora.
     fn copy_key(&mut self, cx: &mut Ctx, i: usize) {
         use crate::password_dati::Hint;
         let Some(Hint::Login { user, secret, totp, .. }) = &self.keys.hint else { return };
         let s = match i {
-            0 => user.clone(),
-            1 => secret.clone(),
+            0 => secret.clone(),
+            1 => {
+                let done = self.b.input(Act::Login(user, secret), Insieme::default());
+                self.keys.done = done.then_some((1, cx.now_ms));
+                return;
+            }
             _ => totp.as_deref().and_then(haiku_password::totp::Totp::parse).map(|t| t.code(super::passwords::unix(cx.time)).0).unwrap_or_default(),
         };
         *cx.clip = s.clone();
-        if i > 0 {
-            self.keys.clip = Some((s, cx.now_ms));
-        }
+        self.keys.clip = Some((s, cx.now_ms));
         self.keys.done = Some((i, cx.now_ms));
-    }
-
-    /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
-    fn link_rect(&self, href: &str) -> Option<Rect> {
-        let (z, v, r) = (self.zoom_f(), self.b.view(), self.page_r);
-        let page = self.b.tab().page.as_ref()?;
-        let l = page.links.iter().find(|l| l.href == href)?;
-        let d = page.shift(l.place, &v);
-        Some(Rect::new(r.x + rnd((l.rect.x + d.0) * z), r.y + rnd((l.rect.y + d.1 - v.scroll) * z), rnd(l.rect.w * z), rnd(l.rect.h * z)))
     }
 
     /// Scelta la voce `k` del menu del campo.
@@ -778,38 +853,35 @@ impl Web {
                     Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
-                let name = n.name.clone();
-                self.live(|w| {
-                    w.b.attach(&SYSTEM, id, &name, data);
-                    true
-                });
+                let kind = tipo(&n.name);
+                self.b.attach(id, vec![(n.name.clone(), kind.into(), data)]);
             }
-            None if files.is_empty() => self.live(|w| {
-                w.b.choose(&SYSTEM, id, k);
-                true
-            }),
+            None if files.is_empty() => self.b.pick(id, k),
             None => {}
         }
     }
 
-    /// Apre il menu del sistema sul campo `hk:id`: le opzioni di un select o i file da mandare.
-    fn open_pick(&mut self, cx: &Ctx, id: usize, at: Rect) -> bool {
-        let (nomi, sel) = if let Some((opts, sel)) = self.b.options(id) {
-            self.pick_files.clear();
-            (opts, Some(sel))
-        } else if self.b.is_file_input(id) {
-            let mut files: Vec<Id> = [cx.fs.downloads, cx.fs.docs].iter().flat_map(|&d| cx.fs.children(d)).filter(|&f| cx.fs.node(f).kind != Kind::Folder).collect();
-            files.sort_by_key(|&f| core::cmp::Reverse(cx.fs.node(f).mtime));
-            files.truncate(12);
-            self.pick_files = files;
-            (self.pick_files.iter().map(|&f| cx.fs.node(f).name.clone()).collect(), None)
-        } else {
-            return false;
+    /// Apre il menu del sistema su un campo della pagina: le voci di un elenco, o i file da mandare.
+    fn open_pick(&mut self, cx: &Ctx, ask: Ask) {
+        let (id, mut voci) = match ask {
+            Ask::Menu(n) => {
+                self.pick_files.clear();
+                let (v, sel) = self.b.menu(n);
+                (n, v.into_iter().enumerate().map(|(k, (s, ok))| MenuItem::vera(s, PICK + k as u16).on(k == sel).enabled(ok)).collect::<Vec<_>>())
+            }
+            Ask::File(n) => {
+                let mut files: Vec<Id> = [cx.fs.downloads, cx.fs.docs].iter().flat_map(|&d| cx.fs.children(d)).filter(|&f| cx.fs.node(f).kind != Kind::Folder).collect();
+                files.sort_by_key(|&f| core::cmp::Reverse(cx.fs.node(f).mtime));
+                files.truncate(12);
+                self.pick_files = files;
+                (n, self.pick_files.iter().enumerate().map(|(k, &f)| MenuItem::vera(cx.fs.node(f).name.clone(), PICK + k as u16)).collect())
+            }
         };
+        voci.truncate((u16::MAX - PICK) as usize);
+        let (r, z) = (self.page_r, self.zoom_f());
+        let [x, y, _, h] = self.b.page_mut().map_or([0.0; 4], |it| it.rect(id)).map(|v| rnd(v as f32 * z));
         self.pick = Some(id);
-        let voci: Vec<MenuItem> = nomi.into_iter().enumerate().map(|(k, s)| MenuItem::vera(s, PICK + k as u16).on(sel == Some(k))).collect();
-        self.voci = (!voci.is_empty()).then_some(Chiede::Menu(voci, at.x, at.b() + 2));
-        true
+        self.voci = (!voci.is_empty()).then_some(Chiede::Menu(voci, r.x + x, r.y + y + h + 2));
     }
 
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
@@ -899,6 +971,7 @@ impl Web {
 
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (&self.hth(cx), self.bar.r, self.bar.on);
+        let attesa = self.wait().is_some();
         let page = self.view() == View::Page && self.pending.is_none();
         let sec = self.b.tab().current().map_or(Security::Internal, |e| e.security);
         let (sym, col) = match sec {
@@ -943,50 +1016,37 @@ impl Web {
         if self.bar.star.w > 0 {
             draw_sym(p, cx.icons, Sym::Star, self.bar.star.centered(k, k), if self.marked() { th.accent } else { th.text3 });
         }
-        if self.pending.is_some() {
+        if attesa {
             p.fill(Rect::new(f.x + 6, f.b() - 3, (f.w - 12) / 3, 2), th.accent);
         }
     }
 
-    /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti visibili (come le pagine
-    /// WAP numerate); il tasto con quel numero li apre.
+    /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti, bottoni e campi che si vedono (come
+    /// le pagine WAP numerate); il tasto con quel numero li preme.
     fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
         self.nums.clear();
-        let (z, v) = (self.zoom_f(), self.b.view());
-        let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        for l in &page.links {
-            let d = page.shift(l.place, &v);
-            let y = r.y + rnd((l.rect.y + d.1 - v.scroll) * z);
-            if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
-                continue;
-            }
-            if self.nums.len() == 9 {
-                break;
-            }
-            self.nums.push(l.href.clone());
+        let z = self.zoom_f();
+        let Some(it) = self.b.page().filter(|_| self.tasti) else { return };
+        for t in it.targets().into_iter().take(9) {
+            self.nums.push(((t.x + t.w / 2.0) as f64, (t.y + t.h / 2.0) as f64));
             let k = th.fs_small + 4;
-            let c = Rect::new((r.x + rnd((l.rect.x + d.0) * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
+            let c = Rect::new((r.x + rnd(t.x * z) - k / 2).max(r.x + 1), r.y + rnd(t.y * z) - k / 3, k, k);
             p.rrect(c, k / 2, th.accent);
             p.text_center(c, th.fs_small - 1, &format!("{}", self.nums.len()), 0xFFFF_FFFF, Weight::Bold);
         }
     }
 
     fn draw_page(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
-        (self.page_r, self.fs) = (r, th.fs);
         let z = self.zoom_f();
-        if (r.w, r.h, self.zoom, self.fs) != self.vp {
-            self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.resize((r.w as f32 / z, r.h as f32 / z), &SYSTEM);
-            self.gen += 1;
-            self.found();
-            self.reveal();
-        }
         let d = p.dev(r);
         let scroll = self.b.scroll();
-        let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
-        let sig = (self.gen ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
-        let film = core::mem::take(&mut self.vid.1);
+        // Finché la pagina nuova non ha niente da mostrare resta quella di prima, come in ogni browser.
+        let Some(it) = self.b.page().filter(|it| it.host.show.drawn.is_some()) else {
+            return if self.shot.w > 0 { p.image(&self.shot, r, 0) } else { p.fill(r, th.window) };
+        };
+        let page = &it.host.show.page;
+        let sig = (self.gen, scroll.to_bits(), d.w, d.h);
+        let film = core::mem::take(&mut self.film);
         if sig != self.sig || film {
             // Solo un fotogramma nuovo: il resto della pagina è già lì.
             let draw = if sig == self.sig { Pages::films } else { Pages::page };
@@ -994,9 +1054,8 @@ impl Web {
             if (self.shot.w, self.shot.h) != (d.w, d.h) {
                 self.shot = Bitmap::new(d.w, d.h, 0);
             }
-            let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
+            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, Some(&it.host.show.images), GRect::new(0, 0, d.w, d.h), &self.b.view(), zd);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1152,21 +1211,6 @@ impl Web {
         true
     }
 
-    fn page_key(&mut self, k: Key, m: Mods) -> bool {
-        match k {
-            Key::Up => self.b.scroll_by(-SCROLL_LINE),
-            Key::Down => self.b.scroll_by(SCROLL_LINE),
-            Key::PgUp => self.b.page_up(),
-            Key::PgDn => self.b.page_down(),
-            Key::Char(' ') if m.shift => self.b.page_up(),
-            Key::Char(' ') => self.b.page_down(),
-            Key::Home => self.b.scroll_by(-1.0e9),
-            Key::End => self.b.scroll_by(1.0e9),
-            _ => return false,
-        }
-        true
-    }
-
     /// Indietro, Avanti e Ricarica: i verbi dell'intestazione, anche nei menu.
     fn nav(&self) -> Vec<MenuItem> {
         let t = self.b.tab();
@@ -1190,9 +1234,32 @@ impl Web {
         ]
     }
 
-    /// Tasti: prima quelli di GNOME Web, poi la barra, Trova, la pagina o le caselle.
+    /// Tasti: la pagina li sente per prima (tranne quelli delle schede nuove), poi quelli di GNOME Web, la barra,
+    /// Trova o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if let Some(id) = shortcut(k, m) {
+        let cmd = shortcut(k, m);
+        if k == Key::Esc && (core::mem::take(&mut self.shield.open) || self.pending.take().is_some()) {
+            return true;
+        }
+        if self.view() == View::Page && !self.bar.on && self.find.is_none() && !matches!(cmd, Some(TAB | PRIVATE)) {
+            // Telefono a tasti: 1-9 premono quello che ha quel numero.
+            if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && !self.b.page().is_some_and(|it| it.writing()), k) {
+                if let Some(&(x, y)) = self.nums.get(c as usize - '1' as usize) {
+                    self.dai(cx, Act::Down(x, y, 0), Mods::NONE);
+                    self.dai(cx, Act::Up(x, y, 0), Mods::NONE);
+                }
+                return true;
+            }
+            if self.page_key(cx, k, m) {
+                return true;
+            }
+            // Oltre l'ultimo elemento Tab esce dalla pagina e arriva alla barra.
+            if k == Key::Tab && !m.ctrl && !m.alt {
+                self.edit();
+                return true;
+            }
+        }
+        if let Some(id) = cmd {
             self.menu(cx, id);
             return true;
         }
@@ -1202,41 +1269,6 @@ impl Web {
         }
         if self.bar.on {
             return self.bar_key(k, m);
-        }
-        // Telefono a tasti: 1-9 aprono il collegamento con quel numero.
-        if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
-            let Some(u) = self.nums.get(c as usize - '1' as usize).cloned() else { return true };
-            if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
-                if !self.open_pick(cx, id, at) {
-                    self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
-                }
-            } else if let Some(v) = u.strip_prefix("video:") {
-                self.live(|w| w.b.toggle_video(v));
-            } else {
-                self.ask(&u);
-            }
-            return true;
-        }
-        // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
-        if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
-            match k {
-                Key::Char(c) => self.live(|w| w.b.type_text(&SYSTEM, c.encode_utf8(&mut [0; 4]))),
-                Key::Backspace => self.live(|w| w.b.type_text(&SYSTEM, "\u{8}")),
-                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &SYSTEM)),
-                Key::Esc | Key::Tab => {
-                    self.b.tabs[self.b.active].focus = None;
-                    self.live(|w| {
-                        w.b.refresh_live(&SYSTEM);
-                        true
-                    });
-                }
-                _ => return false,
-            }
-            return true;
-        }
-        if k == Key::Esc && self.pending.take().is_some() {
-            return true;
         }
         if let Some(f) = self.find.as_mut() {
             match k {
@@ -1250,12 +1282,12 @@ impl Web {
                         self.reveal();
                     }
                 }
-                _ => return self.page_key(k, m),
+                _ => return self.page_key(cx, k, m),
             }
             return true;
         }
         match self.view() {
-            View::Page => self.page_key(k, m),
+            View::Page => false,
             v => self.cell_key(cx, k, m, v),
         }
     }
@@ -1293,6 +1325,58 @@ impl Web {
             return self.bar_key(k, m);
         }
         false
+    }
+}
+
+/// I modificatori come li vuole il motore.
+fn insieme(m: Mods) -> Insieme {
+    Insieme { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.sup }
+}
+
+/// Il nome di un tasto in `KeyboardEvent.key`.
+fn nome(k: Key) -> String {
+    match k {
+        Key::Char(c) => return c.into(),
+        Key::F(n) => return format!("F{n}"),
+        Key::Enter => "Enter",
+        Key::Esc => "Escape",
+        Key::Tab => "Tab",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PgUp => "PageUp",
+        Key::PgDn => "PageDown",
+        Key::Print => "PrintScreen",
+        Key::Menu => "ContextMenu",
+    }
+    .into()
+}
+
+/// Il tipo di un file da mandare, dal nome.
+fn tipo(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "md" => "text/plain",
+        "html" | "htm" => "text/html",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 
@@ -1425,6 +1509,10 @@ impl App for Web {
             self.draw_side(cx, p, Rect::new(body.x, body.y, pw, body.h), t);
             body = Rect::new(body.x + pw, body.y, body.w - pw, body.h);
         }
+        // La pagina sa quanto è grande la finestra anche prima di arrivare.
+        (self.page_r, self.fs) = (body, th.fs);
+        let z = self.zoom_f();
+        self.b.viewport = (body.w as f32 / z, body.h as f32 / z);
         match self.view() {
             View::Page => {
                 self.draw_page(p, body, th);
@@ -1441,7 +1529,7 @@ impl App for Web {
         }
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.hover.is_some() || self.find.is_some() || self.wait().is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
@@ -1525,44 +1613,57 @@ impl App for Web {
             }
             return open(self, cx, u);
         }
-        if let Some(u) = self.link_at(x, y) {
-            // Elemento vivo della pagina (pulsante, campo, ascoltatore): lo gestisce il motore.
-            if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                let at = self.link_rect(&u).unwrap_or(Rect::new(x, y, 0, 0));
-                if self.open_pick(cx, id, at) {
-                    return;
-                }
-                return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
-            }
-            self.b.tabs[self.b.active].focus = None;
-            // Un filmato parte e si ferma, col suo suono.
-            if let Some(v) = u.strip_prefix("video:") {
-                return self.live(|w| w.b.toggle_video(v));
-            }
-            open(self, cx, u);
+        if self.on_page(x, y) {
+            let (px, py) = self.at_page(x, y);
+            self.premuto = true;
+            self.dai(cx, Act::Down(px, py, 0), m);
+        }
+    }
+
+    fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if self.premuto {
+            let (px, py) = self.at_page(x, y);
+            self.dai(cx, Act::Move(px, py), Mods::NONE);
+        }
+    }
+
+    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if core::mem::take(&mut self.premuto) {
+            let ((px, py), m) = (self.at_page(x, y), self.b.page().map(|it| it.host.hand.mods).unwrap_or_default());
+            self.b.input(Act::Up(px, py, 0), m);
+            self.servi(cx);
         }
     }
 
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        let l = self.link_at(x, y);
+        let on = self.on_page(x, y);
+        if on {
+            let (px, py) = self.at_page(x, y);
+            self.b.input(Act::Move(px, py), Insieme::default());
+        } else if self.sopra {
+            self.b.input(Act::Leave, Insieme::default());
+        }
+        self.sopra = on;
+        let it = self.b.page().filter(|_| on);
+        let (l, shape) = it.map_or((None, 0), |it| (it.link_at(None), it.shape()));
         if l != self.hover {
             self.hover = l;
             self.restat();
         }
-        if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
-            Cursor::Text
-        } else if self.hover.is_some() {
-            Cursor::Hand
-        } else {
-            Cursor::Arrow
+        match shape {
+            1 => Cursor::Hand,
+            2 => Cursor::Text,
+            _ if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) => Cursor::Text,
+            _ => Cursor::Arrow,
         }
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
-        if self.view() == View::Page && !self.side_r[0].contains(x, y) {
-            let (px, py) = self.at_page(x, y);
-            if !self.b.wheel(px, py, 0.0, -d as f32 * SCROLL_LINE) {
-                self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.on_page(x, y) {
+            let ((px, py), prima) = (self.at_page(x, y), self.b.scroll());
+            self.dai(cx, Act::Wheel(px, py, 0.0, -d as f64 * SCATTO), Mods::NONE);
+            if self.b.scroll() != prima {
+                self.slim = d < 0;
             }
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
@@ -1577,49 +1678,45 @@ impl App for Web {
 
     fn background(&mut self, bg: bool) {
         self.bg.0 = bg;
-        if bg {
-            self.b.rest_videos();
-        }
+        self.b.hidden = bg;
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         self.sync_store(cx);
-        // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
         let via = crate::vie::get(crate::vie::BROWSER);
         if self.via != via {
             self.via = via;
             self.client.close_idle();
         }
-        self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
-        // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
-        if self.anim.0 != self.gen {
-            self.anim = (self.gen, cx.now_ms, 0.0);
-        }
-        if let Some(end) = self.b.tab().page.as_ref().and_then(|p| p.anim_end()).filter(|_| !self.bg.0) {
-            let t = cx.now_ms.wrapping_sub(self.anim.1) as f32;
-            if t - self.anim.2 >= 50.0 && self.anim.2 <= end {
-                self.anim.2 = t;
+        let ora = match motore() {
+            Some(m) => (m.ora)(),
+            None => cx.now_ms as f64 + *self.zero.get_or_insert(super::passwords::unix(cx.time) as f64 * 1000.0 - cx.now_ms as f64),
+        };
+        // La pagina fa un passo: rete, script, animazioni, filmati. Se dorme aspetta che la si guardi.
+        if self.view() == View::Page && self.pending.is_none() && !(self.bg.0 && self.b.asleep()) {
+            let prima = String::from(self.url());
+            if self.b.tick(&mut self.client, ora) {
+                // Se è nuovo solo un fotogramma di un filmato, il resto è già disegnato.
+                self.film = true;
+                if !self.b.page().is_some_and(|it| it.host.show.films) {
+                    self.gen += 1;
+                    self.found();
+                }
                 redraw = true;
             }
+            if self.url() != prima {
+                (self.slim, self.hover, self.pick) = (false, None, None);
+            }
+            self.servi(cx);
+            self.restat();
         }
-        // Le transizioni del prossimo layout partono da com'è disegnata ora la pagina.
-        self.b.clock = self.anim.2;
-        // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
-        let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
-        self.vid.0 = cx.now_ms;
-        // Tornando a una pagina coi filmati, che lasciandola si erano chiusi.
-        if !self.bg.0 && self.pending.is_none() && self.b.videos_left() {
-            self.b.wake_videos(&mut self.client, &SYSTEM);
-            redraw = true;
-        }
-        if !self.bg.0 && dt > 0 && self.b.play(dt) {
-            self.vid.1 = true;
-            redraw = true;
-        }
-        // Il suono del video lo fa il sistema, e le immagini vanno al tempo della scheda.
-        match self.b.suona().filter(|_| !self.bg.0) {
+        redraw |= self.keys_look(cx.now_ms);
+        let dt = cx.now_ms.wrapping_sub(self.giro).min(200);
+        self.giro = cx.now_ms;
+        // Il suono lo fa il sistema, anche a finestra ridotta, e le immagini vanno al tempo della scheda.
+        let suona = match self.b.suona() {
             Some(v) => {
                 if self.nastro.0 != v.src {
                     self.nastro = (v.src.clone(), Nastro::default());
@@ -1628,17 +1725,21 @@ impl App for Web {
                     v.segui(ms);
                     self.nastro.1.a(v.pos);
                 }
+                true
             }
-            None => self.nastro = Default::default(),
-        }
-        // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
-        if self.bg.0 {
+            None => {
+                self.nastro = Default::default();
+                false
+            }
+        };
+        // Schede che dormono: posate da 10 minuti liberano la pagina (se non si sente); tornando davanti si riaprono.
+        if self.bg.0 && !suona {
             let t = *self.bg.1.get_or_insert(cx.now_ms);
             if cx.now_ms.wrapping_sub(t) > NAP_MS && self.b.nap() {
                 self.shot = Default::default();
             }
-        } else if self.bg.1.take().is_some() && self.b.asleep() && self.pending.is_none() {
-            self.pending = Some((String::new(), 0));
+        } else {
+            self.bg.1 = None;
         }
         if let Some((s, t)) = &self.keys.clip {
             if cx.now_ms.wrapping_sub(*t) > 90_000 {
@@ -1662,7 +1763,7 @@ impl App for Web {
             Some(2) => {
                 match self.pending.take().map(|p| p.0).unwrap_or_default() {
                     t if t.is_empty() => {
-                        self.b.reload(&mut self.client, &SYSTEM);
+                        self.b.reload(&mut self.client);
                         self.moved(false);
                     }
                     t => self.go(&t),
@@ -1680,7 +1781,7 @@ impl App for Web {
     }
 
     fn typing(&self) -> bool {
-        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some()
+        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.page().is_some_and(|it| it.writing())
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -1762,16 +1863,44 @@ impl App for Web {
         Some((r.x + 16, r.y + r.h.min(40) - 4))
     }
 
-    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
-        self.bar.on = false;
-        let on = self.link_at(x, y).or_else(|| self.cells.iter().find(|c| c.0.contains(x, y)).map(|c| c.1.clone()));
+    fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
+        (self.bar.on, self.shield.open) = (false, false);
+        let mut on = self.cells.iter().find(|c| c.0.contains(x, y)).map(|c| c.1.clone());
+        self.figura.clear();
+        if self.on_page(x, y) {
+            // Anche il tasto destro è prima della pagina: se ha un menu suo, il nostro non si apre.
+            let (px, py) = self.at_page(x, y);
+            let suo = self.dai(cx, Act::Down(px, py, 2), Mods::NONE);
+            self.dai(cx, Act::Up(px, py, 2), Mods::NONE);
+            let it = self.b.page_mut().filter(|_| !suo)?;
+            if it.writing() {
+                return Some(vec![
+                    MenuItem::new("Taglia", "Ctrl X", TAGLIA).sym(Sym::Cut),
+                    MenuItem::new("Copia", "Ctrl C", COPIA).sym(Sym::Copy),
+                    MenuItem::new("Incolla", "Ctrl V", INCOLLA).sym(Sym::Paste).enabled(!cx.clip.is_empty()),
+                    MenuItem::sep(),
+                    MenuItem::new("Seleziona tutto", "Ctrl A", TUTTO),
+                ]);
+            }
+            on = it.link_at(None);
+            let h = &it.host;
+            let img = h.hand.over().into_iter().find(|n| h.is_html(*n, "img")).and_then(|n| h.picture(n));
+            self.figura = img.unwrap_or_default();
+        }
+        let figura = (!self.figura.is_empty()).then(|| MenuItem::new("Scarica l'immagine", "", FIGURA).sym(Sym::Download));
         if let Some(u) = on {
-            self.target = u.strip_prefix("video:").map(String::from).unwrap_or(u);
+            let rete = u.starts_with("http");
+            self.target = u;
             let mut v = vec![
                 MenuItem::new("Apri il collegamento", "", LINK),
                 MenuItem::new("Apri in una nuova scheda", "Ctrl clic", LINK_TAB).sym(Sym::Tabs),
                 MenuItem::new("Copia l'indirizzo del collegamento", "", LINK_COPY).sym(Sym::Copy),
             ];
+            if self.view() == View::Page {
+                v.push(MenuItem::new("Scarica il file del collegamento", "", SALVA).sym(Sym::Download).enabled(rete));
+                v.extend(figura);
+                return Some(v);
+            }
             if let View::List(t) = self.view() {
                 v.push(MenuItem::sep());
                 v.push(MenuItem::new(if t == '~' { "Togli dalla cronologia" } else { "Togli dai segnalibri" }, "Canc", DROP).sym(Sym::Trash));
@@ -1781,6 +1910,7 @@ impl App for Web {
         let mut v = self.nav();
         v.extend([MenuItem::sep(), self.mark_item()]);
         v.extend(self.find_copy());
+        v.extend(figura);
         Some(v)
     }
 
@@ -1820,7 +1950,7 @@ impl App for Web {
                     MenuItem::new("Zoom indietro", "Ctrl -", ZOUT).sym(Sym::Minus).enabled(self.zoom > 0),
                     MenuItem::new("Grandezza normale", "Ctrl 0", Z100).enabled(self.zoom != NORMAL),
                     MenuItem::sep(),
-                    MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader).enabled(self.view() == View::Page),
+                    MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader.is_some()).enabled(self.view() == View::Page),
                 ],
             ),
             (
@@ -1839,12 +1969,27 @@ impl App for Web {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        let m = &SYSTEM;
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {
-            BACK if self.b.back(m) => self.moved(false),
-            FWD if self.b.forward(m) => self.moved(false),
+            BACK if self.b.back(&mut self.client) => self.moved(false),
+            FWD if self.b.forward(&mut self.client) => self.moved(false),
+            TAGLIA | COPIA | INCOLLA | TUTTO => {
+                let t = cx.clip.clone();
+                let a = match id {
+                    TAGLIA => Act::Cut,
+                    COPIA => Act::Copy,
+                    INCOLLA => Act::Paste(&t),
+                    _ => Act::Key("a"),
+                };
+                self.dai(cx, a, Mods { ctrl: id == TUTTO, ..Mods::NONE });
+            }
+            SALVA | FIGURA => {
+                let u = core::mem::take(if id == SALVA { &mut self.target } else { &mut self.figura });
+                if let Some(it) = self.b.page_mut() {
+                    it.host.go = Some(Go::Save(u, String::new()));
+                }
+            }
             PICK.. => self.pick_done(cx, (id - PICK) as usize),
             SUGG.. => {
                 if let Some(s) = self.bar.sugg.get((id - SUGG) as usize).map(|s| s.0.clone()) {
@@ -1856,7 +2001,7 @@ impl App for Web {
             TAB => cx.reqs.push(Req::Tab(AppKind::Browser, String::new())),
             PRIVATE => cx.reqs.push(Req::Tab(AppKind::Browser, format!("{PRIV} "))),
             READER if page => {
-                self.b.toggle_reader(m);
+                self.b.toggle_reader();
                 self.gen += 1;
             }
             SCRIPTS => self.b.scripts = !self.b.scripts,

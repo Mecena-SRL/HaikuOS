@@ -416,6 +416,10 @@ pub fn choice(id: &str, p: usize, v: f32) -> Option<&'static str> {
     list.get(i).copied()
 }
 
+fn by_id(id: &str) -> Option<&'static Info> {
+    PLUGINS.iter().find(|p| p.id == id)
+}
+
 pub fn find(id: &str) -> Option<&'static Info> {
     PLUGINS.iter().find(|p| p.id.eq_ignore_ascii_case(id) || p.name.eq_ignore_ascii_case(id))
 }
@@ -430,23 +434,68 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(id: &str) -> Option<Slot> {
-        find(id).map(|i| Slot { id: i.id.into(), on: true, vals: i.defaults() })
+        // Prima l'identificatore esatto, poi quello di sistema, infine il nome scritto da una persona.
+        if let Some(i) = by_id(id).or_else(|| fx::find(id).is_none().then(|| find(id)).flatten()) {
+            return Some(Slot { id: i.id.into(), on: true, vals: i.defaults() });
+        }
+        // Un effetto di sistema: i suoi valori in fila, poi «Quanto effetto».
+        let i = fx::find(id)?;
+        Some(Slot { id: i.id.into(), on: true, vals: (0..i.len()).map(|k| i.param(k).def).chain([i.mix * 100.0]).collect() })
+    }
+    /// Un effetto già montato, detto coi comandi di sistema; `None` se non è uno di quelli o alza il volume.
+    pub fn di(e: &dyn Effect) -> Option<Slot> {
+        let k = e.knobs()?;
+        fx::find(k.id)?;
+        ((k.mix[1] - 1.0).abs() < 0.01).then(|| Slot { id: k.id.into(), on: true, vals: k.values.iter().copied().chain([k.mix[0] * 100.0]).collect() })
+    }
+    /// L'effetto di sistema che è, se i suoi valori sono quelli di sistema.
+    pub fn sys(&self) -> Option<&'static fx::Info> {
+        fx::find(&self.id)
+    }
+    pub fn name(&self) -> &'static str {
+        self.sys().map(|i| i.name).or_else(|| self.info().map(|i| i.name)).unwrap_or("Effetto")
+    }
+    /// Il nome e i limiti del valore `i`; l'ultimo di un effetto di sistema è «Quanto effetto».
+    pub fn param(&self, i: usize) -> Option<&'static Param> {
+        const MIX: Param = pr("mix", "Quanto effetto", 0.0, 100.0, 100.0, "%");
+        match (self.info(), self.sys()) {
+            (Some(f), _) => f.params.get(i),
+            (None, Some(f)) if i < f.len() => Some(f.param(i)),
+            (None, Some(f)) => (i == f.len()).then_some(&MIX),
+            _ => None,
+        }
+    }
+    /// Il posto di un valore dato il nome (`soglia`, `2.soglia`, `mix`).
+    pub fn index(&self, id: &str) -> Option<usize> {
+        match (self.info(), self.sys()) {
+            (Some(f), _) => f.params.iter().position(|p| p.id == id),
+            (None, Some(f)) => f.index(id).or_else(|| (id == "mix").then_some(f.len())),
+            _ => None,
+        }
     }
     pub fn info(&self) -> Option<&'static Info> {
-        find(&self.id)
+        by_id(&self.id)
     }
     /// Valore del parametro `i` portato nel suo intervallo.
     pub fn set(&mut self, i: usize, v: f32) {
-        if let (Some(p), Some(x)) = (self.info().and_then(|f| f.params.get(i)), self.vals.get_mut(i)) {
+        if let (Some(p), Some(x)) = (self.param(i), self.vals.get_mut(i)) {
             *x = v.clamp(p.min, p.max);
         }
     }
-    /// `id on|off k=v ...` (valori con nome: si leggono anche fuori ordine).
+    /// `id on|off k=v ...` (valori con nome: si leggono anche fuori ordine). Di un effetto di sistema si
+    /// scrivono solo quelli diversi da com'è nuovo.
     pub fn to_text(&self) -> String {
         let mut s = format!("{} {}", self.id, if self.on { "on" } else { "off" });
-        if let Some(i) = self.info() {
-            for (p, v) in i.params.iter().zip(&self.vals) {
-                s += &format!(" {}={}", p.id, fmt(*v));
+        let sys = self.info().is_none().then(|| Slot::new(&self.id)).flatten();
+        for (i, v) in self.vals.iter().enumerate() {
+            let Some(p) = self.param(i) else { break };
+            if sys.as_ref().is_some_and(|d| d.vals[i] == *v) {
+                continue;
+            }
+            let banda = self.sys().filter(|f| self.info().is_none() && i >= f.params.len() && i < f.len()).map(|f| (i - f.params.len()) / f.each.len());
+            match banda {
+                Some(k) => s += &format!(" {k}.{}={}", p.id, fmt(*v)),
+                None => s += &format!(" {}={}", p.id, fmt(*v)),
             }
         }
         s
@@ -460,8 +509,7 @@ impl Slot {
                 "off" | "0" => slot.on = false,
                 _ => {
                     let (k, v) = w.split_once('=')?;
-                    let i = slot.info()?.params.iter().position(|p| p.id == k);
-                    if let (Some(i), Ok(v)) = (i, v.parse::<f32>()) {
+                    if let (Some(i), Ok(v)) = (slot.index(k), v.parse::<f32>()) {
                         slot.set(i, v);
                     }
                 }
@@ -471,8 +519,9 @@ impl Slot {
     }
     /// L'effetto pronto da mettere nel canale (`None` per MIDI, strumenti o spento).
     pub fn effect(&self, rate: f32, bpm: f32) -> Option<Box<dyn Effect>> {
-        match self.info()?.build {
-            Fx(f) if self.on => Some(f(rate, &self.vals, bpm)),
+        match self.info() {
+            Some(Info { build: Fx(f), .. }) if self.on => Some(f(rate, &self.vals, bpm)),
+            None if self.on => self.sys().map(|i| own(i.id, rate, &self.vals, bpm)),
             _ => None,
         }
     }
@@ -486,7 +535,7 @@ impl Slot {
 }
 
 fn fmt(v: f32) -> String {
-    if v == (v as i32) as f32 { format!("{}", v as i32) } else { format!("{:.2}", v) }
+    if v == (v as i32) as f32 { format!("{}", v as i32) } else { format!("{v}") }
 }
 
 /// Valore leggibile con l'unità ("−6 dB", "Su e giù").

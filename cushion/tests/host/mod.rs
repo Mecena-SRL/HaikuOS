@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -349,6 +349,10 @@ impl Files for Real {
         self.tree.borrow().link(id)
     }
     fn read(&self, id: u64, off: u64, buf: &mut [u8]) -> usize {
+        // Quelli enormi si leggono dal disco ogni volta.
+        if self.cold.borrow().get(&id).is_some_and(|n| *n > 256 << 20) {
+            return std::fs::File::open(&self.from.borrow()[&id]).and_then(|f| f.read_at(buf, off)).unwrap_or(0);
+        }
         self.warm(id);
         self.tree.borrow().read(id, off, buf)
     }
@@ -506,7 +510,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
     if std::env::var_os("CONTI").is_some() {
         eprintln!("turni {}, pagine {}", m.runs, m.maps);
     }
-    Done { out: String::from_utf8_lossy(&s.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
+    Done { out: String::from_utf8_lossy(&s.term.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
 }
 
 pub fn env() -> [(&'static str, &'static str); 5] {

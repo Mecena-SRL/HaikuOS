@@ -1,0 +1,15 @@
+[package]
+name = "h3d"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore 3D di HaikuOS: triangoli disegnati da programmi di calcolo nella nostra lingua, su ogni scheda e sul processore. no_std + alloc."
+
+# Crate puro, come `hgpu/` e `hdraw/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+haiku-gpu = { path = "../hgpu" }
+
+[profile.test]
+opt-level = 2

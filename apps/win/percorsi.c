@@ -34,9 +34,9 @@ int main(void) {
     printf("%d %d|", x, StrToIntA("-12abc"));
     printf("%s|", StrFormatByteSizeA(900, a, 64)); printf("%s|", StrFormatByteSize64A(1500, a, 64)); printf("%s|", StrFormatByteSize64A(98765432, a, 64)); printf("%s\n", StrFormatByteSize64A(5368709120, a, 64));
     char *d = StrDupA("copia"); printf("%s\n", d); LocalFree(d);
-    // Quello che da noi non c'è, detto come lo direbbe Windows.
+    // Chi si è si può chiedere, ma privilegi da noi non ce ne sono; e il resto che manca, detto come lo direbbe Windows.
     HANDLE t = 0; LUID l; WIN32_FIND_STREAM_DATA s;
-    int no = !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) && !LookupPrivilegeValueA(0, "SeLockMemoryPrivilege", &l) && !AdjustTokenPrivileges(t, 0, 0, 0, 0, 0);
+    int no = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) && !LookupPrivilegeValueA(0, "SeLockMemoryPrivilege", &l) && !AdjustTokenPrivileges(t, 0, 0, 0, 0, 0);
     HANDLE f = FindFirstStreamW(L"C:\\Windows", FindStreamInfoStandard, &s, 0);
     printf("%d %d %lu ", no, f == INVALID_HANDLE_VALUE, GetLastError());
     printf("%d %d\n", OpenEventW(EVENT_ALL_ACCESS, 0, L"manca") == 0, (int)GetLargePageMinimum());

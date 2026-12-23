@@ -2,6 +2,8 @@
 use crate::sys::fail;
 use crate::thread::me;
 use crate::*;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::ptr::{null, null_mut};
@@ -18,7 +20,7 @@ fn clock_id(c: i32) -> i32 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Tm { sec: i32, min: i32, hour: i32, day: i32, mon: i32, year: i32, wday: i32, yday: i32, dst: i32, off: i64, zone: usize }
+pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub day: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, dst: i32, off: i64, zone: usize }
 
 /// Cambi d'ora del fuso: da quando, secondi, legale, nome. Il primo vale anche prima.
 static mut ZONE: Option<Vec<(i64, i64, bool, usize)>> = None;
@@ -27,14 +29,47 @@ data! { tzname: [*const u8; 2] = [c"UTC".as_ptr().cast(); 2]; timezone: i64 = 0;
 unsafe fn load() -> Vec<(i64, i64, bool, usize)> {
     let utc = alloc::vec![(i64::MIN, 0, false, c"UTC".as_ptr() as usize)];
     let path = match proc::var(c"TZ") { Some(t) if t.starts_with('/') => t, Some(t) if !t.is_empty() => ["/usr/share/zoneinfo/", t.trim_start_matches(':')].concat(), Some(_) => return utc, None => "/etc/localtime".into() };
-    let fd = raw!(2, [&path, "\0"].concat().as_ptr(), 0x80000, 0);
-    if fd < 0 { return utc; }
-    let mut b = alloc::vec![0u8; 64 << 10];
-    let n = raw!(0, fd, b.as_mut_ptr(), b.len()).max(0) as usize;
-    raw!(3, fd);
-    b.truncate(n);
-    parse(&b).filter(|v| !v.is_empty()).unwrap_or(utc)
+    folder::slurp(&path).ok().and_then(|b| parse(&b)).filter(|v| !v.is_empty()).unwrap_or(utc)
 }
+/// Gli altri fusi, letti quando servono. `GMT+0200`: sempre quello.
+static mut ZONES: BTreeMap<String, Vec<(i64, i64, bool, usize)>> = BTreeMap::new();
+static LOCK: thread::Lock = thread::Lock::new();
+unsafe fn table(name: &str) -> &'static [(i64, i64, bool, usize)] {
+    let all = &mut *&raw mut ZONES;
+    if !all.contains_key(name) {
+        let v = folder::slurp(&["/usr/share/zoneinfo/", name].concat()).ok().and_then(|b| parse(&b)).unwrap_or_else(|| {
+            let far = name.strip_prefix("GMT").and_then(|r| r.replace(':', "").parse::<i64>().ok()).map_or(0, |h| h / 100 * 3600 + h % 100 * 60);
+            alloc::vec![(i64::MIN, far, false, give(&[if far == 0 { "GMT" } else { name }.as_bytes(), b"\0"].concat()) as usize)]
+        });
+        all.insert(name.into(), v);
+    }
+    &all[name]
+}
+/// Secondi da Greenwich, ora legale, sigla. Nome vuoto: il fuso del computer.
+pub fn offset(name: &str, t: f64) -> (i64, bool, String) {
+    // SAFETY: le tabelle si leggono e si aggiungono col lucchetto; i nomi non si liberano mai.
+    unsafe {
+        LOCK.take();
+        let (o, d, n) = if name.is_empty() { zone(math::floor(t) as i64) } else { let v = table(name); let c = v[v.partition_point(|c| c.0 <= math::floor(t) as i64).max(1) - 1]; (c.1, c.2, c.3) };
+        LOCK.leave();
+        (o, d, cstr(n).into())
+    }
+}
+/// Il prossimo cambio d'ora.
+pub fn change(name: &str, t: f64) -> Option<f64> { unsafe { LOCK.take(); let v = table(if name.is_empty() { "/etc/localtime" } else { name }); let r = v.iter().find(|c| c.0 as f64 > t).map(|c| c.0 as f64); LOCK.leave(); r } }
+pub fn known(n: &str) -> bool { !n.is_empty() && !n.contains("..") && (n == "GMT" || n == "UTC" || n.starts_with("GMT") && offset(n, 0.0).0 != 0 || folder::stat(&["/usr/share/zoneinfo/", n].concat(), true).is_some_and(|s| s.mode >> 12 == 8)) }
+pub fn names() -> Vec<String> { let mut v = alloc::vec!["GMT".into()]; for a in ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] { v.extend(folder::names(&["/usr/share/zoneinfo/", a].concat()).unwrap_or_default().into_iter().map(|n| [a, "/", &n].concat())); } v }
+/// Una data scritta come vuole `strftime`; senza fuso è quella di Greenwich.
+pub fn written(f: &str, t: f64, name: Option<&str>) -> String {
+    let (o, d, z) = name.map_or((0, false, "GMT".into()), |n| offset(n, t));
+    let z = [&*z, "\0"].concat();
+    let mut s = String::new();
+    // SAFETY: `z` vive fino alla fine della scrittura.
+    unsafe { show(&mut s, f.as_bytes(), &Tm { off: o, dst: d as i32, zone: z.as_ptr() as usize, ..split(math::floor(t) as i64 + o) }); }
+    s
+}
+/// Il contrario: secondi dal 1970.
+pub fn read(f: &str, t: &str, name: Option<&str>) -> Option<f64> { let mut m = Tm { day: 1, year: 70, ..Tm::default() }; (scan(t.as_bytes(), f.as_bytes(), &mut m)? == t.len()).then_some(())?; let n = join(&m); Some((n - if f.contains("%z") { m.off } else { let a = n - offset(name.unwrap_or(""), n as f64).0; offset(name.unwrap_or(""), a as f64).0 }) as f64) }
 /// Il file dei fusi (RFC 8536): la seconda parte, coi numeri a 64 bit.
 unsafe fn parse(b: &[u8]) -> Option<Vec<(i64, i64, bool, usize)>> {
     let n4 = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize);
@@ -103,13 +138,13 @@ unsafe fn zone(t: i64) -> (i64, bool, usize) {
 }
 
 /// Giorni dal 1970.
-fn days(y: i64, m: i64, d: i64) -> i64 {
+pub fn days(y: i64, m: i64, d: i64) -> i64 {
     let (y, m) = (y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1);
     let y = if m <= 2 { y - 1 } else { y };
     let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * ((m + 9) % 12) + 2) / 5 + d - 1 - 719468
 }
-fn split(t: i64) -> Tm {
+pub fn split(t: i64) -> Tm {
     let (z, s) = (t.div_euclid(86400), t.rem_euclid(86400) as i32);
     let k = z + 719468;
     let (era, doe) = (k.div_euclid(146097), k.rem_euclid(146097));
@@ -120,7 +155,7 @@ fn split(t: i64) -> Tm {
     let y = yoe + era * 400 + (m <= 2) as i64;
     Tm { sec: s % 60, min: s / 60 % 60, hour: s / 3600, day: (doy - (153 * mp + 2) / 5 + 1) as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (z + 4).rem_euclid(7) as i32, yday: (z - days(y, 1, 1)) as i32, dst: 0, off: 0, zone: c"UTC".as_ptr() as usize }
 }
-fn join(t: &Tm) -> i64 {
+pub fn join(t: &Tm) -> i64 {
     days(t.year as i64 + 1900, t.mon as i64 + 1, t.day as i64) * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec as i64
 }
 const DAY: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];

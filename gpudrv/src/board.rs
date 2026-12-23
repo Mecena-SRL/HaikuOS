@@ -334,6 +334,12 @@ impl<'a, E: Engine> Board<'a, E> {
         Error::Lost
     }
 
+    /// Lascia la scheda, anche a metà di un lavoro: da qui in poi non tocca più la RAM, e un altro driver può
+    /// riaccenderla. La memoria che usava resta persa.
+    pub fn off(mut self) {
+        self.engine.stop()
+    }
+
     /// Registra una memoria nuova, o rende le pagine già mostrate alla scheda.
     fn add(&mut self, va: u64, len: u64, cpu: Option<usize>) -> Result<Mem, Error> {
         self.stock.mems.add(Area { va, len, place: Place::Ram(cpu, None) }).map(Mem).inspect_err(|_| self.engine.unmap(va - va % PAGE, pages(va, len)))
@@ -382,8 +388,16 @@ impl<E: Engine> Gpu for Board<'_, E> {
         let mut list = Vec::with_capacity(pages(skip, len) as usize);
         for p in parts {
             let from = p.addr - p.addr % page;
-            let bus = self.engine.host().bus(from, p.addr + p.len - from).ok_or(Error::Range)?;
-            list.extend((0..(p.addr + p.len - from).div_ceil(page) as u64).map(|k| bus + k * PAGE));
+            let (all, host) = (p.addr + p.len - from, self.engine.host());
+            match host.bus(from, all) {
+                Some(bus) => list.extend((0..all.div_ceil(page) as u64).map(|k| bus + k * PAGE)),
+                // La memoria dei programmi è di seguito per la CPU, non in RAM: una pagina alla volta.
+                None => {
+                    for k in 0..all.div_ceil(page) {
+                        list.push(host.bus(from + k * page, page).ok_or(Error::Range)?);
+                    }
+                }
+            }
         }
         let va = self.engine.map(list.len() as u64, &|k| list[k as usize])? + skip;
         let whole = parts.windows(2).all(|p| p[0].addr + p[0].len == p[1].addr);

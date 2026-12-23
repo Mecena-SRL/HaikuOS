@@ -50,12 +50,15 @@ pub fn u64() -> u64 {
     u64::from_le_bytes(bytes32()[..8].try_into().unwrap())
 }
 
+pub fn fill(buf: &mut [u8]) {
+    for c in buf.chunks_mut(32) {
+        c.copy_from_slice(&bytes32()[..c.len()]);
+    }
+}
+
 /// Casualità per le librerie che usano `getrandom` (crittografia di TLS).
 fn getrandom_kernel(buf: &mut [u8]) -> Result<(), getrandom::Error> {
-    for c in buf.chunks_mut(32) {
-        let b = bytes32();
-        c.copy_from_slice(&b[..c.len()]);
-    }
+    fill(buf);
     Ok(())
 }
 getrandom::register_custom_getrandom!(getrandom_kernel);
