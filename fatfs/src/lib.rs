@@ -1,6 +1,6 @@
-//! Lettura di FAT12, FAT16, FAT32 ed exFAT a blocchi (docs/atomic-protocols.md, §8).
+//! Lettura e scrittura di FAT12, FAT16, FAT32 ed exFAT a blocchi (docs/atomic-protocols.md, §8).
 //! Per chiavette e schede: si legge solo ciò che serve, non il volume intero (a differenza dei
-//! lettori di `sim/`). **Non sa scrivere**: `Blocks` non ha una scrittura.
+//! lettori di `sim/`). Leggere chiede solo `Blocks`; scrivere passa da `Rw` e vuole `BlocksMut`.
 //!
 //! I dati vengono da un supporto qualunque: ogni posizione e lunghezza è verificata, le catene
 //! hanno un limite, un volume rovinato dà un errore e mai un ciclo senza fine.
@@ -13,12 +13,14 @@ extern crate alloc;
 mod dir;
 mod part;
 mod vol;
+mod write;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use part::volumes;
 pub use vol::{Kind, Volume};
+pub use write::Rw;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -31,6 +33,17 @@ pub enum Error {
     /// Oltre il limite chiesto da chi legge, o cartella troppo grande.
     TooBig,
     IsDir,
+    /// Spazio o voci di cartella finiti.
+    NoSpace,
+    /// C'è già una voce con questo nome.
+    Exists,
+    NotFound,
+    /// Cartella con qualcosa dentro.
+    NotEmpty,
+    /// Nome che questi volumi non ammettono.
+    Name,
+    /// File protetto (attributo di sola lettura).
+    ReadOnly,
 }
 
 /// Il disco: settori letti in ordine, niente scrittura.
@@ -40,6 +53,14 @@ pub trait Blocks {
     fn sectors(&self) -> u64;
     /// `buf` è un multiplo del settore.
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error>;
+}
+
+/// Un disco su cui si può scrivere.
+pub trait BlocksMut: Blocks {
+    /// `buf` è un multiplo del settore.
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error>;
+    /// Torna quando tutto ciò che si è scritto è sul supporto, non nella memoria del disco.
+    fn flush(&mut self) -> Result<(), Error>;
 }
 
 /// Data e ora locali scritte nel volume.
@@ -120,6 +141,40 @@ impl<B: Blocks> Disk<B> {
             out[..n].copy_from_slice(&self.win[k..k + n]);
             off += n as u64;
             out = &mut out[n..];
+        }
+        Ok(())
+    }
+}
+
+impl<B: BlocksMut> Disk<B> {
+    /// Scrive byte a una posizione qualunque; i settori toccati in parte si leggono prima.
+    pub(crate) fn write_at(&mut self, mut off: u64, mut data: &[u8]) -> Result<(), Error> {
+        let ss = self.blocks.sector_size() as usize;
+        let end = off.checked_add(data.len() as u64).ok_or(Error::Corrupt)?;
+        if end > self.bytes() {
+            return Err(Error::Corrupt);
+        }
+        if self.at.is_some_and(|a| a < end && off < a + self.win.len() as u64) {
+            self.at = None;
+        }
+        while !data.is_empty() {
+            let skip = (off % ss as u64) as usize;
+            let lba = off / ss as u64;
+            let n = if skip == 0 && data.len() >= ss {
+                let n = data.len() / ss * ss;
+                self.blocks.write(lba, &data[..n])?;
+                n
+            } else {
+                let mut s = [0u8; 4096];
+                let s = &mut s[..ss];
+                self.blocks.read(lba, s)?;
+                let n = (ss - skip).min(data.len());
+                s[skip..skip + n].copy_from_slice(&data[..n]);
+                self.blocks.write(lba, s)?;
+                n
+            };
+            off += n as u64;
+            data = &data[n..];
         }
         Ok(())
     }

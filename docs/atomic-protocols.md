@@ -143,26 +143,37 @@ Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm,
 
 ### File delle chiavette
 
-Un disco USB resta acceso finché è collegato (`usbatom::Msc`, tenuto da `usbhid.rs`). Si può solo leggere: nel kernel non c'è una funzione che scrive.
+Un disco USB resta acceso finché è collegato (`usbatom::Msc`, tenuto da `usbhid.rs`). Nasce in sola lettura: si scrive solo dopo `enable_write`, che chiede al disco se è protetto (MODE SENSE).
 
-Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o un volume senza partizioni, e legge **FAT12, FAT16, FAT32 ed exFAT**. Legge a blocchi: non carica mai il volume intero.
+Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o un volume senza partizioni, e legge e scrive **FAT12, FAT16, FAT32 ed exFAT**. Lavora a blocchi: non carica mai il volume intero.
 
 - `usbvol.rs` mostra ogni volume nella barra di File, sotto Dispositivi, e in `/Volumes/<etichetta>`. Legge solo nomi, misure e date, una cartella per giro della scrivania.
 - Funziona a macchina accesa: una chiavetta collegata compare, una staccata sparisce con i suoi file.
-- Il contenuto si legge quando il file si apre o si copia. Aprire un file ne fa una **copia in Download**: le app scrivono in ciò che aprono, e la chiavetta è in sola lettura.
-- Sul volume non si può rinominare, spostare, cestinare o creare (`Fs::read_only`).
+- Il contenuto si legge quando il file si apre o si copia. Aprire un file ne fa una **copia in Download**: le app lavorano lì. Se la chiavetta si scrive, le modifiche ci tornano da sole pochi secondi dopo (`Fs::riporta`), e comunque prima di bloccare o spegnere. Le foto no: la copia è decodificata e ridotta.
+- Copiare, creare, rinominare e spostare scrivono subito sulla chiavetta. Tra la chiavetta e il computer spostare vuol dire copiare e mettere l'originale nel Cestino.
+- Buttare un file della chiavetta lo sposta nella sua cartella `.Cestino`: si riprende, e se ne va davvero quando si svuota il Cestino.
+- «Espelli» (in cima al volume) riporta le ultime modifiche e svuota la cache del disco.
 - I nomi vengono dal supporto: barre, caratteri di controllo e nomi come `..` si ripuliscono.
 - Limiti: 2000 voci per chiavetta, 16 livelli, file fino a 16 MB. Oltre, un avviso lo dice. I file nascosti e di sistema non si mostrano.
+- Le foto importate si riscrivono in JPEG o PNG alla misura che hanno nel sistema (al massimo 1280 px): non è il file originale. Da chiavetta a chiavetta invece passano i byte veri.
+- I programmi ospitati (Linux, Windows, Mac) non scrivono sulle chiavette.
 - NTFS, ext4 e gli altri formati non si leggono, e un avviso lo dice.
+
+**Sicurezza della scrittura.** L'ordine è fisso, con la cache svuotata tra un passo e l'altro: volume segnato aperto, dati in cluster liberi, tabella, voce, cluster vecchi liberati, volume chiuso. Una chiavetta tolta a metà ha il file di prima o quello nuovo, mai un misto; può perdere un po' di spazio libero. Un volume lasciato aperto si controlla tutto prima di scriverci: se non è in ordine resta in sola lettura. Una chiavetta che si guarda soltanto non cambia di un byte. Dopo un trasferimento mai finito il disco non si usa più finché non lo si ricollega.
+
+**Velocità.** Un comando muove fino a 256 KB in TRB concatenati da 64 KB, e gli endpoint SuperSpeed usano la raffica dichiarata (`bMaxBurst`).
+Misura in QEMU su un file da 8 MB, tre volte, contro lo stesso kernel con comandi da 64 KB: scrittura 328 MB/s contro 306, lettura 536 contro 498 (+7-8%). La raffica in QEMU non conta. Su una chiavetta vera: **da verificare**.
 
 ## 9. Prova
 
-- Crate: `cargo test` in `usb/` (19 test, con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
-- `fatfs/` (6 test): quattro immagini scritte da strumenti veri (dosfstools, mtools, exfatprogs, exfat-fuse, sfdisk; `tests/make-images.sh`), con file a pezzi e nomi lunghi accentati. Più 1200 volumi rovinati a caso e la chiavetta tolta a metà lettura: errori, mai un panico.
+- Crate: `cargo test` in `usb/` (con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention", stallo, scrittura e protezione, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
+- `fatfs/`, lettura: quattro immagini scritte da strumenti veri (dosfstools, mtools, exfatprogs, exfat-fuse, sfdisk; `tests/make-images.sh`), con file a pezzi e nomi lunghi accentati. Più 1200 volumi rovinati a caso e la chiavetta tolta a metà lettura: errori, mai un panico.
+- `fatfs/`, scrittura (`tests/write.rs`): operazioni a caso contro un modello, chiavetta tolta a ogni settore scritto, volume pieno, volume non in ordine. `tests/fsck.sh` fa giudicare a `fsck.vfat` e `fsck.exfat` le immagini uscite da 700 operazioni.
 - Architetture: `tools/check-archs.sh usb serial hid xhci` compila per x86-64, i686, aarch64 e thumbv7em. Tutti OK.
 - QEMU: `x86/scripts/test-usb.sh`. Dispositivi: qemu-xhci, usb-kbd, usb-mouse, usb-storage (immagine da 1 MB), usb-serial (FTDI), usb-audio; seriali: COM1-3 collegate, COM4 no.
 
 - QEMU: `x86/scripts/test-usb-file.sh`. Quattro chiavette (FAT12, FAT16, FAT32, exFAT): nomi e contenuti giusti (somme calcolate a parte), `conti.csv` aperto dalla ricerca della scrivania, una chiavetta staccata e una collegata a macchina accesa, immagini identiche alla fine.
+- QEMU: `x86/scripts/test-usb-scrivi.sh [exfat|fat32]`. Il giro di File su una chiavetta, poi staccata, ricollegata e riletta; `fsck` pulito, e su FAT32 il contenuto riletto da mtools. Una chiavetta protetta resta identica; una staccata mentre scrive ha un file intero.
 
 Righe attese, tutte viste in QEMU 8.2.2:
 
@@ -187,16 +198,33 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 ## 10. Limiti e da verificare
 
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
-- Dischi USB: **solo lettura**, e solo quelli FAT ed exFAT (§8). Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
+- Dischi USB: solo FAT ed exFAT (§8), fino a 2 TB, un LUN per dispositivo. Le scritture fermano la scrivania finché non finiscono. Niente UAS: i dischi USB 3 veloci vanno in Bulk-Only. Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
 - CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).
 
+### Da USB 1.0 a Thunderbolt 5: cosa c'è e cosa no
+
+| Cosa | Stato |
+|---|---|
+| Controller xHCI (USB 3.x, e tutte le velocità più lente collegate lì) | c'è, solo in QEMU |
+| Controller UHCI, OHCI, EHCI (PC di prima del 2012 circa) | manca |
+| USB 1.x e 2.0 dietro xHCI, hub compresi | c'è; hub 2.0 e 3.x provati solo contro hub finti |
+| USB 3.x a 5, 10 e 20 Gbit/s | l'xHCI le negozia da sé; velocità vere mai misurate |
+| UAS | manca: si usa Bulk-Only, più lento |
+| Tastiere e mouse con protocollo boot | ci sono; quelli solo «report» no |
+| Seriali USB, stampanti, ADB | riconosciute, non attive nel kernel |
+| Dispositivi col protocollo segreto del produttore | non si possono usare senza documentazione |
+| USB4 e Thunderbolt 3, 4, 5 | manca il controller (NHI) e i suoi tunnel. Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
+| Protezione dai dispositivi che leggono la memoria (DMA) | `iommu.rs` c'è ma è spenta: va accesa prima di aprire un tunnel PCIe |
+
+QEMU non emula Thunderbolt: quella parte si prova solo su un computer vero.
+
 ## 11. Prossimi passi
 
-1. Scrittura sui dischi USB, dietro un'attivazione esplicita.
+1. ~~Scrittura sui dischi USB~~ (fatto); restano UAS, dischi oltre 2 TB e più LUN.
 2. ~~Atomo hub nel kernel~~ (fatto); resta un traduttore per porta (Multi-TT).
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.

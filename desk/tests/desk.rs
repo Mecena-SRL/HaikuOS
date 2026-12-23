@@ -7424,7 +7424,7 @@ fn removable_volume_is_read_only_and_opens_copies() {
         8 => Ok(include_bytes!("../../fatfs/tests/quadro.png").to_vec()),
         _ => Err("Il disco non risponde"),
     });
-    let v = d.fs.mount("HAIKUUSB", 0);
+    let v = d.fs.mount("HAIKUUSB", false, 0);
     let dir = d.fs.add_remote(v, "Cartella", None, 0, 0);
     let txt = d.fs.add_remote(dir, "nota.txt", Some(7), 20, 5);
     let png = d.fs.add_remote(v, "quadro.png", Some(8), 100, 5);
@@ -7476,5 +7476,167 @@ fn removable_volume_is_read_only_and_opens_copies() {
         d.tick(5100);
         let _ = d.frame(&mut px, 1280);
     }
-    assert!(d.fs.mounted().is_empty() && !d.fs.is_remote(txt) && d.fs.exists(copy));
+    assert!(d.fs.mounted().next().is_none() && !d.fs.is_remote(txt) && d.fs.exists(copy));
+}
+
+/// Una chiavetta finta: percorso → contenuto (`None`: cartella). Dentro `volume` si comporta come
+/// il disco: nomi senza maiuscole, spazio finito.
+mod chiavetta {
+    use haiku_desk::fs::{VolOp, ESISTE};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    pub struct Disco {
+        pub cose: BTreeMap<String, Option<Vec<u8>>>,
+        pub letti: Vec<Vec<u8>>,
+        pub scritture: usize,
+        pub piena: bool,
+        pub fuori: bool,
+    }
+    std::thread_local!(pub static D: RefCell<Disco> = RefCell::default());
+
+    pub fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
+        D.with_borrow(|d| d.letti.get(h as usize).cloned().ok_or("Il disco non risponde"))
+    }
+    pub fn op(_: usize, path: &[String], op: VolOp) -> Result<u64, &'static str> {
+        D.with_borrow_mut(|d| {
+            let p = path.join("/");
+            let preso = |d: &Disco, p: &str| d.cose.keys().any(|k| k.to_lowercase() == p.to_lowercase());
+            d.scritture += 1;
+            match op {
+                VolOp::Write(_) if d.piena => return Err("La chiavetta è piena"),
+                VolOp::Write(b) => {
+                    d.cose.insert(p, Some(b.to_vec()));
+                    d.letti.push(b.to_vec());
+                    return Ok(d.letti.len() as u64 - 1);
+                }
+                VolOp::Mkdir if preso(d, &p) => return Err(ESISTE),
+                VolOp::Mkdir => _ = d.cose.insert(p, None),
+                VolOp::Remove => {
+                    assert!(d.cose.contains_key(&p), "non c'è {p}");
+                    d.cose.retain(|k, _| *k != p && !k.starts_with(&format!("{p}/")));
+                }
+                VolOp::Rename(to) => {
+                    let to = to.join("/");
+                    if preso(d, &to) && to.to_lowercase() != p.to_lowercase() {
+                        return Err(ESISTE);
+                    }
+                    assert!(d.cose.contains_key(&p), "non c'è {p}");
+                    d.cose = std::mem::take(&mut d.cose).into_iter().map(|(k, v)| (if k == p || k.starts_with(&format!("{p}/")) { format!("{to}{}", &k[p.len()..]) } else { k }, v)).collect();
+                }
+                VolOp::Eject => d.fuori = true,
+            }
+            Ok(0)
+        })
+    }
+    pub fn c(p: &str) -> Option<Vec<u8>> {
+        D.with_borrow(|d| d.cose.get(p).cloned().flatten())
+    }
+    pub fn nomi() -> Vec<String> {
+        D.with_borrow(|d| d.cose.keys().cloned().collect())
+    }
+}
+
+#[test]
+fn removable_volume_writes_for_real() {
+    use chiavetta::{c, nomi, D};
+    let mut d = desk(1280, 800);
+    d.fs.fetch = Some(chiavetta::fetch);
+    d.fs.volume = Some(chiavetta::op);
+    let v = d.fs.mount("PENNA", true, 0);
+    let docs = d.fs.docs;
+    // Copiare dentro: file, cartella intera, foto (alla sua misura).
+    let cart = d.fs.mkdir(docs, "Progetto", 0);
+    d.fs.add(cart, "uno.txt", Kind::Text("uno".into()), 3, 0);
+    let foto = haiku_desk::importa::add_file(&mut d.fs, cart, "quadro.png", include_bytes!("../../fatfs/tests/quadro.png").to_vec(), 0);
+    let su = d.fs.copy_to(cart, v, 0).unwrap();
+    assert_eq!(nomi(), ["Progetto", "Progetto/quadro.png", "Progetto/uno.txt"]);
+    let i = prisma::probe::probe(&c("Progetto/quadro.png").unwrap()).unwrap();
+    assert_eq!((i.w, i.h), (64, 48));
+    assert!(d.fs.exists(foto));
+    // Una cosa senza contenuto vero non si copia, e non lascia mezze cartelle.
+    d.fs.add(cart, "finto.zip", Kind::Archive, 9, 0);
+    let altra = d.fs.mkdir(docs, "Altra", 0);
+    d.fs.add(altra, "a.txt", Kind::Text("a".into()), 1, 0);
+    d.fs.add(altra, "finto.zip", Kind::Archive, 9, 0);
+    assert!(d.fs.copy_to(altra, v, 0).is_err());
+    assert!(!nomi().iter().any(|n| n.starts_with("Altra")) && d.fs.lookup(v, "Altra").is_none());
+    // Nomi e spostamenti.
+    let uno = d.fs.lookup(su, "uno.txt").unwrap();
+    d.fs.rename(uno, "due.txt").unwrap();
+    assert_eq!(d.fs.move_to(uno, v), Ok(uno));
+    assert_eq!(c("due.txt").as_deref(), Some(&b"uno"[..]));
+    assert!(d.fs.rename(v, "x").is_err() && d.fs.trash_it(v).is_err());
+    // Aprire non scrive niente; cambiare la copia la riporta, una volta ferma.
+    d.open_file(uno);
+    let copia = d.fs.lookup(d.fs.downloads, "due.txt").unwrap();
+    let prima = D.with_borrow(|d| d.scritture);
+    assert!(d.fs.riporta(false, 1).is_none() && d.fs.riporta(true, 1).is_none());
+    d.fs.metti(copia, Kind::Text("nuovo".into()), 2);
+    assert!(d.fs.riporta(false, 2).is_none(), "sta ancora scrivendo");
+    assert_eq!(d.fs.riporta(false, 2), Some(("due.txt".into(), Ok(()))));
+    assert!(d.fs.riporta(true, 2).is_none());
+    assert_eq!((c("due.txt").as_deref(), D.with_borrow(|d| d.scritture)), (Some(&b"nuovo"[..]), prima + 1));
+    assert_eq!(d.fs.leggi(uno).as_deref(), Some(&b"nuovo"[..]));
+    // Piena: lo dice una volta, la copia resta.
+    D.with_borrow_mut(|d| d.piena = true);
+    d.fs.metti(copia, Kind::Text("ancora".into()), 3);
+    assert!(matches!(d.fs.riporta(true, 3), Some((_, Err(_)))) && d.fs.riporta(true, 3).is_none());
+    assert_eq!((c("due.txt").as_deref(), &d.fs.node(copia).kind), (Some(&b"nuovo"[..]), &Kind::Text("ancora".into())));
+    D.with_borrow_mut(|d| d.piena = false);
+    // Cestino: resta sulla chiavetta, torna indietro, si svuota davvero.
+    d.fs.trash_it(uno).unwrap();
+    assert_eq!((c("due.txt"), c(".Cestino/due.txt").as_deref()), (None, Some(&b"nuovo"[..])));
+    d.fs.restore(uno);
+    assert_eq!((d.fs.node(uno).parent, c("due.txt").as_deref()), (v, Some(&b"nuovo"[..])));
+    d.fs.trash_it(uno).unwrap();
+    d.fs.trash_it(su).unwrap();
+    d.fs.empty_trash();
+    assert_eq!(nomi(), [".Cestino"]);
+    // Spostare da un posto all'altro: copia, e l'originale nel Cestino.
+    let f = d.fs.add(docs, "lettera.txt", Kind::Text("ciao".into()), 4, 0);
+    let n = d.fs.move_to(f, v).unwrap();
+    assert_ne!(n, f);
+    assert_eq!((c("lettera.txt").as_deref(), d.fs.node(f).parent), (Some(&b"ciao"[..]), d.fs.trash));
+    let g = d.fs.move_to(n, docs).unwrap();
+    assert_eq!((&d.fs.node(g).kind, nomi()), (&Kind::Text("ciao".into()), vec![".Cestino".to_string(), ".Cestino/lettera 2.txt".into()]));
+    // I programmi ospitati (Linux, Windows) lì non scrivono.
+    assert!(!haiku_desk::linux::puo(&d.fs, v));
+    // Diventata di sola lettura, poi espulsa: quello che è nel suo Cestino se ne va con lei.
+    assert!(d.fs.espelli(v, 5).is_ok() && D.with_borrow(|d| d.fuori));
+    d.fs.solo_leggere(v);
+    assert_eq!(d.fs.crea(v, "x.txt", Some(vec![]), 0), Err(haiku_desk::fs::READ_ONLY));
+    d.fs.remove(v);
+    assert!(!d.fs.exists(n) && d.fs.exists(g) && d.fs.exists(f));
+    // Ricollegata, ciò che era nel suo Cestino si ritrova lì.
+    let v = d.fs.mount("PENNA", true, 0);
+    let cest = d.fs.add_remote(v, ".Cestino", None, 0, 0);
+    let l = d.fs.add_remote(cest, "lettera 2.txt", Some(0), 4, 0);
+    d.fs.raccogli(v);
+    assert_eq!(d.fs.node(l).parent, d.fs.trash);
+    d.fs.restore(l);
+    assert_eq!((d.fs.node(l).parent, c("lettera 2.txt").as_deref()), (v, Some(&b"ciao"[..])));
+}
+
+#[test]
+fn removable_volume_is_ejected_from_files() {
+    let mut d = desk(1280, 800);
+    d.fs.fetch = Some(chiavetta::fetch);
+    d.fs.volume = Some(chiavetta::op);
+    let v = d.fs.mount("PENNA", true, 0);
+    d.fs.crea(v, "foto di gita.txt", Some(b"mare".to_vec()), 0).unwrap();
+    let id = d.open(AppKind::Files, Some(v));
+    d.settle();
+    let mut px = vec![0u32; 1280 * 800];
+    let _ = d.frame(&mut px, 1280);
+    if let Ok(f) = std::env::var("FIGURA") {
+        let mut o = format!("P6 1280 800 255\n").into_bytes();
+        o.extend(px.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8]));
+        std::fs::write(f, o).unwrap();
+    }
+    let (t, [b, _]) = d.fascia_di(id).unwrap();
+    assert_eq!(t, "Espellila prima di staccarla.");
+    d.click(b.cx(), b.cy());
+    assert!(chiavetta::D.with_borrow(|d| d.fuori), "il pulsante espelle");
 }

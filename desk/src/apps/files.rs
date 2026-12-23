@@ -772,7 +772,11 @@ impl Files {
                 (Op::Trash(v), Vec::new())
             }
             Op::Rename(v) => {
-                let w: Vec<(Id, String)> = v.into_iter().map(|(i, n)| (i, core::mem::replace(&mut fs.node_mut(i).name, n))).collect();
+                let w: Vec<(Id, String)> = v.into_iter().map(|(i, n)| {
+                    let old = fs.node(i).name.clone();
+                    let _ = fs.nomina(i, n);
+                    (i, old)
+                }).collect();
                 let ids = w.iter().map(|x| x.0).collect();
                 (Op::Rename(w), ids)
             }
@@ -813,7 +817,7 @@ impl Files {
                 continue;
             }
             let from = cx.fs.node(id).parent;
-            let r = if copy { cx.fs.copy_to(id, dir, cx.now_min) } else { cx.fs.move_to(id, dir).map(|_| id) };
+            let r = if copy { cx.fs.copy_to(id, dir, cx.now_min) } else { cx.fs.move_to(id, dir) };
             match r {
                 Ok(n) => {
                     out.push(n);
@@ -864,15 +868,13 @@ impl Files {
             self.err = Some((crate::fs::READ_ONLY.into(), cx.now_ms));
             return;
         }
-        if cx.fs.sigillata(dir) {
-            self.err = Some((crate::fs::SIGILLATA.into(), cx.now_ms));
-            return;
-        }
-        let id = if folder {
-            cx.fs.mkdir(dir, "Cartella senza titolo", cx.now_min)
-        } else {
-            let n = cx.fs.free_name(dir, "Testo senza titolo.txt");
-            cx.fs.add(dir, &n, Kind::Text(String::new()), 0, cx.now_min)
+        let (base, data) = if folder { ("Cartella senza titolo", None) } else { ("Testo senza titolo.txt", Some(Vec::new())) };
+        let id = match cx.fs.crea(dir, base, data, cx.now_min) {
+            Ok(id) => id,
+            Err(e) => {
+                self.err = Some((e.into(), cx.now_ms));
+                return;
+            }
         };
         self.record(Op::Made(vec![id]));
         self.select_only(id);
@@ -1037,10 +1039,10 @@ impl Files {
         v.extend([fs.apps, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
         v.push((None, fs.trash));
         // Con una chiavetta montata i Dispositivi salgono: è lì che si va a cercarla.
-        let up = !fs.mounted().is_empty();
+        let up = fs.mounted().next().is_some();
         if up {
             v.push((Some("Dispositivi"), ROOT));
-            v.extend(fs.mounted().iter().map(|&d| (None, d)));
+            v.extend(fs.mounted().map(|d| (None, d)));
         }
         v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3)]);
         if !up {
@@ -1057,7 +1059,7 @@ impl Files {
     /// Icona a colori dei Luoghi e delle schede (Dolphin), simbolo per le voci virtuali.
     fn place_icon(&self, cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect) {
         let th = *cx.th;
-        if id == ROOT || cx.fs.mounted().contains(&id) {
+        if id == ROOT || cx.fs.mounted().any(|v| v == id) {
             draw_app(p, cx.icons, AppIcon::Disk, r);
         } else if id == cx.fs.trash {
             draw_app(p, cx.icons, if cx.fs.count(id) > 0 { AppIcon::TrashFull } else { AppIcon::Trash }, r);
@@ -1879,6 +1881,11 @@ impl App for Files {
     fn fascia(&self, fs: &Fs) -> Option<Fascia> {
         if self.scelta.is_some() {
             return self.fascia_scelta(fs);
+        }
+        // In cima a una chiavetta: come toglierla.
+        if fs.mounted().any(|v| v == self.pane().dir) {
+            let testo = if fs.read_only(self.pane().dir) { say("Sola lettura.", "Read-only.") } else { say("Espellila prima di staccarla.", "Eject it before unplugging.") };
+            return Some(Fascia { sym: Sym::Disk, testo: testo.into(), avviso: false, verbo: Some((say("Espelli", "Eject").into(), 189, ui::Peso::Normale)), chiudi: None });
         }
         (self.pane().dir == fs.trash && !fs.trash_items().is_empty()).then(|| Fascia {
             sym: Sym::Trash,
@@ -2818,6 +2825,12 @@ impl App for Files {
             156 => {
                 let d = self.ctx_id.take();
                 self.user_places.retain(|&p| Some(p) != d);
+            }
+            // Il kernel la toglie dai Luoghi e dice che si può staccare.
+            189 => {
+                if let Err(e) = cx.fs.espelli(dir, cx.now_min) {
+                    self.err = Some((e.into(), cx.now_ms));
+                }
             }
             157 => {
                 let n = cx.fs.empty_trash();

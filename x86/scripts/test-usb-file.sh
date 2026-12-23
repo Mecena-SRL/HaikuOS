@@ -76,10 +76,10 @@ fail=0
 check() { # $1 = riga attesa, $2 = volte almeno
   if [ "$(grep -acF -- "$1" $F)" -ge "${2:-1}" ]; then echo "OK    $1"; else echo "FALLITO $1 (volte: ${2:-1})"; fail=1; fi
 }
-check "[usb] volume DISCHETTO (FAT12, 1 MB) in sola lettura"
-check "[usb] volume LOGICA (FAT16, 9 MB) in sola lettura"
-check "[usb] volume HAIKUUSB (FAT32, 39 MB) in sola lettura"
-check "[usb] volume Chiavetta è (exFAT, 10 MB) in sola lettura"
+check "[usb] volume DISCHETTO (FAT12, 1 MB) in lettura e scrittura"
+check "[usb] volume LOGICA (FAT16, 9 MB) in lettura e scrittura"
+check "[usb] volume HAIKUUSB (FAT32, 39 MB) in lettura e scrittura"
+check "[usb] volume Chiavetta è (exFAT, 10 MB) in lettura e scrittura"
 check "[usb] chiavetta DISCHETTO: 6 file e 2 cartelle"
 check "[usb] chiavetta Chiavetta è: 7 file e 2 cartelle"
 check "[usb] aperto dalla scrivania conti.csv: Ok(17) byte"

@@ -33,16 +33,22 @@ pub struct Volume {
     pub kind: Kind,
     /// Byte del volume.
     pub bytes: u64,
-    /// Inizio della FAT e dell'area dei cluster, in byte dall'inizio del disco.
-    fat: u64,
-    heap: u64,
-    cluster: u64,
-    clusters: u32,
-    root: Root,
+    /// Inizio del volume, della FAT e dell'area dei cluster, in byte dall'inizio del disco.
+    pub(crate) base: u64,
+    pub(crate) fat: u64,
+    pub(crate) heap: u64,
+    pub(crate) cluster: u64,
+    pub(crate) clusters: u32,
+    /// Byte di una FAT, e copie da tenere uguali a partire da `fat`.
+    pub(crate) fat_len: u64,
+    pub(crate) copies: u64,
+    /// FAT32: posizione del settore FSInfo (0 = non c'è).
+    pub(crate) info: u64,
+    pub(crate) root: Root,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Root {
+pub(crate) enum Root {
     Cluster(u32),
     /// FAT12/16: area fissa (posizione, byte).
     Fixed(u64, u64),
@@ -66,6 +72,11 @@ impl Volume {
             return Err(Error::Corrupt);
         }
         Ok(v)
+    }
+
+    /// Quanti cluster ha: `writable` tiene un bit per ognuno.
+    pub fn clusters(&self) -> u32 {
+        self.clusters
     }
 
     /// La cartella principale.
@@ -111,7 +122,7 @@ impl Volume {
         Ok(out)
     }
 
-    fn at(&self, c: u32) -> Result<u64, Error> {
+    pub(crate) fn at(&self, c: u32) -> Result<u64, Error> {
         if c < 2 || c - 2 >= self.clusters {
             return Err(Error::Corrupt);
         }
@@ -171,7 +182,7 @@ impl Volume {
         Ok(out)
     }
 
-    fn push(&self, out: &mut Vec<(u64, u64)>, c: u32) -> Result<(), Error> {
+    pub(crate) fn push(&self, out: &mut Vec<(u64, u64)>, c: u32) -> Result<(), Error> {
         let at = self.at(c)?;
         match out.last_mut() {
             Some((a, l)) if *a + *l == at => *l += self.cluster,
@@ -182,7 +193,12 @@ impl Volume {
 
     /// I byte di una cartella. La lunghezza la dice la catena (exFAT: anche la voce).
     fn dir_bytes<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<u8>, Error> {
-        let runs = match self.root {
+        self.dir_runs(d, e).and_then(|r| gather(d, &r))
+    }
+
+    /// Dove sta una cartella sul disco: tratti (posizione, byte) in ordine.
+    pub(crate) fn dir_runs<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<(u64, u64)>, Error> {
+        Ok(match self.root {
             Root::Fixed(at, len) if e.first == 0 => alloc::vec![(at, len)],
             _ if e.contiguous => {
                 if e.size > DIR_MAX {
@@ -204,15 +220,44 @@ impl Volume {
                 }
                 out
             }
-        };
-        let mut raw = Vec::new();
-        for (off, len) in runs {
-            let k = raw.len();
-            raw.resize(k + len as usize, 0);
-            d.read_at(off, &mut raw[k..])?;
-        }
-        Ok(raw)
+        })
     }
+
+    /// Tutti i cluster di `e`, fino alla fine della catena (che può essere più lunga del file).
+    pub(crate) fn chain<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<u32>, Error> {
+        let mut out = Vec::new();
+        if e.first == 0 {
+            return Ok(out);
+        }
+        self.at(e.first)?;
+        if e.contiguous {
+            let n = u32::try_from(e.size.div_ceil(self.cluster).max(1)).map_err(|_| Error::Corrupt)?;
+            let last = e.first.checked_add(n - 1).ok_or(Error::Corrupt)?;
+            self.at(last)?;
+            return Ok((e.first..=last).collect());
+        }
+        let mut c = e.first;
+        out.push(c);
+        while let Some(x) = self.next(d, c)? {
+            if out.len() >= self.clusters as usize {
+                return Err(Error::Corrupt); // catena ad anello
+            }
+            out.push(x);
+            c = x;
+        }
+        Ok(out)
+    }
+}
+
+/// I byte di una fila di tratti.
+pub(crate) fn gather<B: Blocks>(d: &mut Disk<B>, runs: &[(u64, u64)]) -> Result<Vec<u8>, Error> {
+    let mut raw = Vec::new();
+    for &(off, len) in runs {
+        let k = raw.len();
+        raw.resize(k + len as usize, 0);
+        d.read_at(off, &mut raw[k..])?;
+    }
+    Ok(raw)
 }
 
 fn fat(b: &[u8], base: u64) -> Result<Volume, Error> {
@@ -262,6 +307,13 @@ fn fat(b: &[u8], base: u64) -> Result<Volume, Error> {
     }
     Ok(Volume {
         kind,
+        base,
+        fat_len: fat_len * bps,
+        copies: if fat32 && flags & 0x80 != 0 { 1 } else { fats },
+        info: match le16(b, 48) as u64 {
+            s if fat32 && s > 0 && s < reserved => base + s * bps,
+            _ => 0,
+        },
         bytes: total * bps,
         fat: base + (reserved + active * fat_len) * bps,
         heap: base + data * bps,
@@ -285,6 +337,10 @@ fn exfat(b: &[u8], base: u64) -> Result<Volume, Error> {
     }
     Ok(Volume {
         kind: Kind::ExFat,
+        base,
+        fat_len: fat_len << bits,
+        copies: 1,
+        info: 0,
         bytes,
         fat: base + (fat_at << bits),
         heap: base + (heap << bits),

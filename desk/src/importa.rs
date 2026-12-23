@@ -131,6 +131,23 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
 
 /// La foto `id` come file nel formato `f` (lato lungo al più 1024 px): per mandarla e per gli archivi.
 pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>> {
+    codifica(fs, id, f, 1024, 75)
+}
+
+/// La foto `id` alla misura che ha qui, per una chiavetta: nome e byte. JPEG se lo era, altrimenti PNG
+/// (e il nome lo dice).
+pub fn intera(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
+    let name = &fs.node(id).name;
+    let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+    let (f, name) = match ext.as_str() {
+        "jpg" | "jpeg" => (image::Format::Jpeg, name.clone()),
+        "png" => (image::Format::Png, name.clone()),
+        _ => (image::Format::Png, name.clone() + ".png"),
+    };
+    Some((name, codifica(fs, id, f, i32::MAX, 92)?))
+}
+
+fn codifica(fs: &Fs, id: Id, f: image::Format, max: i32, q: u8) -> Option<alloc::vec::Vec<u8>> {
     let Kind::Image { scene, seed, w, h, cap } = fs.node(id).kind else { return None };
     let mut b = if cap > 0 {
         fs.captures.get(cap as usize - 1)?.clone()
@@ -139,11 +156,11 @@ pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>>
         let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
         crate::art::photo(scene, seed, bw, bh, 0)
     };
-    if b.w.max(b.h) > 1024 {
-        let k = 1024_000 / b.w.max(b.h);
+    if b.w.max(b.h) > max {
+        let k = max * 1000 / b.w.max(b.h);
         b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
     }
-    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, 75).ok()
+    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, q).ok()
 }
 
 /// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha

@@ -154,18 +154,48 @@ pub struct Fs {
     pub sola_lettura: bool,
     /// Messa dall'installer (`pacchetti::installa`), che ha già chiesto a un amministratore.
     pub approvata: Option<Id>,
-    /// Volumi rimovibili montati in sola lettura (`mount`): cartelle sotto `/Volumes`.
-    volumes: Vec<Id>,
+    /// Volumi rimovibili montati (`mount`): cartelle sotto `/Volumes`. Il secondo valore: ci si scrive.
+    volumes: Vec<(Id, bool)>,
     /// File il cui contenuto è ancora sul volume, con il numero da dare a `fetch`.
     remote: BTreeMap<Id, u64>,
     /// Legge dal volume il contenuto di un file (lo mette il kernel).
     pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
-    /// Copie già fatte in Download dei file del volume: (file, copia).
-    copies: BTreeMap<Id, Id>,
+    /// Esegue un'operazione sul volume (lo mette il kernel).
+    pub volume: Option<fn(Id, &[String], VolOp) -> Result<u64, &'static str>>,
+    /// Copie già fatte in Download dei file del volume.
+    copies: BTreeMap<Id, Copia>,
+    /// Cose di un volume che stanno nel Cestino: il volume, e il nome che hanno nella sua `CESTINO`.
+    cestinati: BTreeMap<Id, (Id, String)>,
 }
+
+/// Cosa fare a un percorso di un volume rimovibile.
+pub enum VolOp<'a> {
+    /// Crea il file o ne riscrive il contenuto: rende il numero da dare a `fetch`.
+    Write(&'a [u8]),
+    Mkdir,
+    /// Toglie il file, o la cartella con tutto quello che contiene.
+    Remove,
+    /// Nuovo percorso, nello stesso volume.
+    Rename(&'a [String]),
+    /// Chiude il volume: poi si può staccare.
+    Eject,
+}
+
+/// La copia su cui lavorano le app, e l'impronta del contenuto che è anche sul volume.
+struct Copia {
+    id: Id,
+    uguale: u64,
+    /// Impronta all'ultimo controllo: si scrive solo ciò che ha smesso di cambiare.
+    vista: u64,
+}
+
+/// Dove un volume tiene quello che è nel Cestino: così buttare non copia e non perde niente.
+const CESTINO: &str = ".Cestino";
 
 /// Errore di chi prova a scrivere su un volume rimovibile.
 pub const READ_ONLY: &str = "Il volume è in sola lettura";
+/// Il volume non ha già questo nome: `VolOp` lo rende quando serve sceglierne un altro.
+pub const ESISTE: &str = "Esiste già un elemento con questo nome";
 
 /// Formatta una dimensione in byte ("1,2 MB").
 pub fn human_size(n: u64) -> String {
@@ -252,7 +282,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, volume: None, copies: BTreeMap::new(), cestinati: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -387,30 +417,182 @@ impl Fs {
         self.add_raw(parent, name, kind, size, mtime)
     }
 
-    /// Dove finisce ciò che si crea in `dir`: su un volume in sola lettura niente può nascere,
-    /// quindi va sulla scrivania.
+    /// Dove finisce ciò che un'app crea in `dir`: su un volume niente nasce senza essere scritto
+    /// davvero (`crea`, `copy_to`), quindi va sulla scrivania.
     fn writable(&self, dir: Id) -> Id {
-        if self.read_only(dir) { self.desktop } else { dir }
+        if self.su_volume(dir) { self.desktop } else { dir }
     }
 
     /// Monta un volume rimovibile: una cartella sotto `/Volumes`, da riempire con `add_remote`.
     /// L'etichetta viene dal supporto e si ripulisce; se il nome è preso, ne ha uno libero.
-    pub fn mount(&mut self, label: &str, now: u32) -> Id {
+    pub fn mount(&mut self, label: &str, scrive: bool, now: u32) -> Id {
         let dir = self.lookup(ROOT, "Volumes").unwrap_or_else(|| self.add_raw(ROOT, "Volumes", Kind::Folder, 0, now));
         let name = self.free_name(dir, &clean_name(label));
         let v = self.add_raw(dir, &name, Kind::Folder, 0, now);
-        self.volumes.push(v);
+        self.volumes.push((v, scrive));
         v
     }
 
     /// Volumi rimovibili montati.
-    pub fn mounted(&self) -> &[Id] {
-        &self.volumes
+    pub fn mounted(&self) -> impl Iterator<Item = Id> + '_ {
+        self.volumes.iter().map(|v| v.0)
+    }
+
+    /// Da qui sul volume `v` si può solo leggere (protetto, o non in ordine).
+    pub fn solo_leggere(&mut self, v: Id) {
+        self.volumes.iter_mut().filter(|x| x.0 == v).for_each(|x| x.1 = false);
+    }
+
+    /// Il volume di `id` e il suo percorso lì dentro. Quello che è nel Cestino sta in `CESTINO`.
+    fn posto(&self, id: Id) -> Option<(Id, Vec<String>)> {
+        if self.volumes.is_empty() {
+            return None;
+        }
+        let (mut p, mut c) = (Vec::new(), id);
+        loop {
+            if let Some((v, n)) = self.cestinati.get(&c) {
+                p.extend([n.clone(), CESTINO.into()]);
+                c = *v;
+            }
+            if self.volumes.iter().any(|v| v.0 == c) {
+                p.reverse();
+                return Some((c, p));
+            }
+            if c == ROOT {
+                return None;
+            }
+            let n = self.get(c)?;
+            p.push(n.name.clone());
+            c = n.parent;
+        }
+    }
+
+    /// `id` sta su un volume rimovibile (o è il volume).
+    pub fn su_volume(&self, id: Id) -> bool {
+        self.posto(id).is_some()
     }
 
     /// `id` sta su un volume in sola lettura (o è il volume).
     pub fn read_only(&self, id: Id) -> bool {
-        self.volumes.iter().any(|&v| self.is_within(id, v))
+        self.posto(id).is_some_and(|p| self.volumes.contains(&(p.0, false)))
+    }
+
+    /// Un'operazione vera sul volume di `id`; `sotto`: su una voce di quella cartella.
+    fn opera(&self, id: Id, sotto: Option<&str>, op: VolOp) -> Result<u64, &'static str> {
+        let (v, mut p) = self.posto(id).ok_or("Il volume non c'è più")?;
+        if !self.volumes.contains(&(v, true)) {
+            return Err(READ_ONLY);
+        }
+        p.extend(sotto.map(String::from));
+        self.volume.ok_or(READ_ONLY)?(v, &p, op)
+    }
+
+    /// Crea in `dir` una cartella (`None`) o un file di testo o a byte, anche su un volume.
+    pub fn crea(&mut self, dir: Id, base: &str, data: Option<Vec<u8>>, now: u32) -> Result<Id, &'static str> {
+        let name = self.free_name(dir, base);
+        if self.sigillata(dir) {
+            return Err(SIGILLATA);
+        }
+        if !self.su_volume(dir) {
+            return Ok(match data {
+                Some(b) => crate::importa::add_file(self, dir, &name, b, now),
+                None => self.add(dir, &name, Kind::Folder, 0, now),
+            });
+        }
+        Ok(match data {
+            Some(b) => {
+                let h = self.opera(dir, Some(&name), VolOp::Write(&b))?;
+                self.add_remote(dir, &name, Some(h), b.len() as u64, now)
+            }
+            None => {
+                self.opera(dir, Some(&name), VolOp::Mkdir)?;
+                self.add_remote(dir, &name, None, 0, now)
+            }
+        })
+    }
+
+    /// Il contenuto di un file che è ancora sul volume.
+    pub fn leggi(&self, id: Id) -> Option<Vec<u8>> {
+        self.fetch?(*self.remote.get(&id)?).ok()
+    }
+
+    /// Dà il nome `n` a una cosa appena messa al suo posto (`mv`, `cp`).
+    pub fn nomina(&mut self, id: Id, n: String) -> Result<(), &'static str> {
+        if self.su_volume(id) {
+            return self.rename(id, &n);
+        }
+        self.node_mut(id).name = n;
+        Ok(())
+    }
+
+    /// Riscrive sul volume il contenuto del file `id`.
+    pub fn riscrivi(&mut self, id: Id, data: &[u8], now: u32) -> Result<(), &'static str> {
+        let h = self.opera(id, None, VolOp::Write(data))?;
+        self.remote.insert(id, h);
+        let n = self.node_mut(id);
+        (n.size, n.mtime) = (data.len() as u64, now);
+        self.gen += 1;
+        Ok(())
+    }
+
+    /// Riporta sul volume le copie di Download cambiate da quando sono state aperte: una per volta,
+    /// quando il contenuto è fermo da un controllo all'altro (o `subito`). Rende il nome e l'esito.
+    /// Le foto restano come sono: la copia è già decodificata e ridotta.
+    pub fn riporta(&mut self, subito: bool, now: u32) -> Option<(String, Result<(), &'static str>)> {
+        let ids: Vec<Id> = self.copies.keys().copied().collect();
+        for f in ids {
+            let c = &self.copies[&f];
+            let (id, uguale, vista) = (c.id, c.uguale, c.vista);
+            let Some(h) = self.impronta_di(id) else { continue };
+            let ferma = subito || h == vista;
+            if let Some(c) = self.copies.get_mut(&f) {
+                c.vista = h;
+            }
+            if h == uguale || !ferma {
+                continue;
+            }
+            // Si segna anche se va male: si riprova quando cambia ancora, non a ogni giro.
+            if let Some(c) = self.copies.get_mut(&f) {
+                c.uguale = h;
+            }
+            let Some(b) = crate::linux::body(self, id).map(<[u8]>::to_vec) else { continue };
+            let r = self.riscrivi(f, &b, now);
+            return Some((self.node(f).name.clone(), r));
+        }
+        None
+    }
+
+    fn impronta_di(&self, id: Id) -> Option<u64> {
+        let b = crate::linux::body(self, id)?;
+        // FNV-1a a 64 bit, otto byte per volta.
+        let mut h = 0xCBF2_9CE4_8422_2325u64 ^ b.len() as u64;
+        for w in b.chunks(8) {
+            let mut x = [0u8; 8];
+            x[..w.len()].copy_from_slice(w);
+            h = (h ^ u64::from_le_bytes(x)).wrapping_mul(0x100_0000_01B3).rotate_left(23);
+        }
+        Some(h)
+    }
+
+    /// Espelle il volume `v`, con le ultime modifiche già riportate. Il nodo lo toglie il kernel.
+    pub fn espelli(&mut self, v: Id, now: u32) -> Result<(), &'static str> {
+        while let Some((_, r)) = self.riporta(true, now) {
+            r?;
+        }
+        self.volume.ok_or(READ_ONLY)?(v, &[], VolOp::Eject).map(|_| ())
+    }
+
+    /// La cartella dei cestinati di un volume appena letto va nel Cestino.
+    pub fn raccogli(&mut self, v: Id) {
+        let Some(c) = self.lookup(v, CESTINO) else { return };
+        for id in self.all_children(c) {
+            let name = self.node(id).name.clone();
+            let n = self.free_name(self.trash, &name);
+            let t = self.trash;
+            let node = self.node_mut(id);
+            (node.parent, node.from, node.name) = (t, Some(v), n);
+            self.cestinati.insert(id, (v, name));
+        }
     }
 
     /// Voce di un volume: cartella, o file (`handle`) che si legge solo quando serve. Il nome viene
@@ -433,11 +615,12 @@ impl Fs {
         if !self.is_remote(id) {
             return Ok(id);
         }
-        if let Some(&c) = self.copies.get(&id).filter(|&&c| self.exists(c) && self.node(c).parent != self.trash) {
+        if let Some(c) = self.copies.get(&id).map(|c| c.id).filter(|&c| self.exists(c) && self.node(c).parent != self.trash) {
             return Ok(c);
         }
         let c = self.copy_to(id, self.downloads, now)?;
-        self.copies.insert(id, c);
+        let h = self.impronta_di(c).unwrap_or(0);
+        self.copies.insert(id, Copia { id: c, uguale: h, vista: h });
         Ok(c)
     }
 
@@ -632,6 +815,8 @@ impl Fs {
             Some(SIGILLATA)
         } else if id == ROOT || self.glyph(id).is_some() {
             Some("Cartella di sistema")
+        } else if self.mounted().any(|v| v == id) {
+            Some("È un volume: si espelle")
         } else if self.read_only(id) {
             Some(READ_ONLY)
         } else if n.parent == self.apps && matches!(n.kind, Kind::App(_)) {
@@ -724,6 +909,11 @@ impl Fs {
     }
 
     pub fn mkdir(&mut self, dir: Id, base: &str, now: u32) -> Id {
+        if self.su_volume(dir) {
+            if let Ok(id) = self.crea(dir, base, None, now) {
+                return id;
+            }
+        }
         let dir = self.writable(dir);
         let n = self.free_name(dir, base);
         self.add(dir, &n, Kind::Folder, 0, now)
@@ -743,8 +933,16 @@ impl Fs {
         let p = self.node(id).parent;
         if let Some(o) = self.lookup(p, name) {
             if o != id {
-                return Err("Esiste già un elemento con questo nome");
+                return Err(ESISTE);
             }
+        }
+        if let Some((_, mut to)) = self.posto(id).filter(|_| self.node(id).name != name) {
+            if self.cestinati.contains_key(&id) {
+                return Err("È nel Cestino");
+            }
+            to.pop();
+            to.push(name.into());
+            self.opera(id, None, VolOp::Rename(&to))?;
         }
         self.node_mut(id).name = name.into();
         Ok(())
@@ -760,6 +958,13 @@ impl Fs {
         }
         let from = self.node(id).parent;
         let n = self.free_name(self.trash, &self.node(id).name.clone());
+        if let Some((v, _)) = self.posto(id) {
+            if self.lookup(v, CESTINO).is_none() {
+                self.crea(v, CESTINO, None, 0)?;
+            }
+            let in_cestino = self.sposta_volume(id, &[CESTINO.into()], &n)?;
+            self.cestinati.insert(id, (v, in_cestino));
+        }
         let t = self.trash;
         let node = self.node_mut(id);
         node.from = Some(from);
@@ -768,8 +973,35 @@ impl Fs {
         Ok(())
     }
 
+    /// Sposta sul suo volume `id` nella cartella `dir`, col primo nome libero. Rende il nome.
+    fn sposta_volume(&self, id: Id, dir: &[String], name: &str) -> Result<String, &'static str> {
+        let (stem, ext) = name.rfind('.').filter(|&i| i > 0).map_or((name, ""), |i| (&name[..i], &name[i..]));
+        for k in 1..100 {
+            let n = if k == 1 { String::from(name) } else { alloc::format!("{stem} {k}{ext}") };
+            let mut to = dir.to_vec();
+            to.push(n.clone());
+            match self.opera(id, None, VolOp::Rename(&to)) {
+                Err(ESISTE) => {}
+                r => return r.map(|_| n),
+            }
+        }
+        Err(ESISTE)
+    }
+
     pub fn restore(&mut self, id: Id) {
         if self.bloccato(id).is_some() {
+            return;
+        }
+        if let Some((v, _)) = self.cestinati.get(&id).cloned() {
+            // Torna sul suo volume; se la cartella non c'è più, nella principale.
+            let from = self.node(id).from.filter(|&d| self.exists(d) && self.posto(d).is_some_and(|p| p.0 == v)).unwrap_or(v);
+            let n = self.free_name(from, &self.node(id).name.clone());
+            let Some((_, dir)) = self.posto(from) else { return };
+            if let Ok(n) = self.sposta_volume(id, &dir, &n) {
+                self.cestinati.remove(&id);
+                let node = self.node_mut(id);
+                (node.parent, node.from, node.name) = (from, None, n);
+            }
             return;
         }
         if let Some(from) = self.node(id).from {
@@ -784,15 +1016,26 @@ impl Fs {
 
     pub fn empty_trash(&mut self) -> usize {
         let items: Vec<Id> = self.trash_items().into_iter().filter(|&i| self.bloccato(i).is_none()).collect();
-        let k = items.len();
+        let mut k = 0;
         for id in items {
+            // Quello che sta su un volume se ne va solo se il volume l'ha tolto davvero.
+            if self.cestinati.contains_key(&id) && self.opera(id, None, VolOp::Remove).is_err() {
+                continue;
+            }
             self.remove(id);
+            k += 1;
         }
         k
     }
 
-    /// Toglie il nodo e quello che contiene.
+    /// Toglie il nodo e quello che contiene, solo da qui: su un volume i file restano (`VolOp`).
     pub fn remove(&mut self, id: Id) {
+        if self.mounted().any(|v| v == id) {
+            // Col volume se ne va quello che ha nel Cestino.
+            for c in self.cestinati.iter().filter(|c| c.1 .0 == id).map(|c| *c.0).collect::<Vec<_>>() {
+                self.remove(c);
+            }
+        }
         for c in self.all_children(id) {
             self.remove(c);
         }
@@ -800,9 +1043,10 @@ impl Fs {
         self.recents.retain(|&r| r != id);
         self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
-        self.volumes.retain(|&v| v != id);
+        self.volumes.retain(|v| v.0 != id);
+        self.cestinati.remove(&id);
         self.remote.remove(&id);
-        self.copies.retain(|&a, &mut b| a != id && b != id);
+        self.copies.retain(|&a, b| a != id && b.id != id);
         self.gen += 1;
     }
 
@@ -810,7 +1054,9 @@ impl Fs {
         self.nodes.iter().enumerate().filter(|(i, n)| *i != ROOT && n.as_ref().map_or(false, |n| n.parent == id)).map(|(i, _)| i).collect()
     }
 
-    pub fn move_to(&mut self, id: Id, dir: Id) -> Result<(), &'static str> {
+    /// Sposta `id` in `dir`. Tra un volume e un altro posto si copia, e l'originale va nel Cestino:
+    /// un foglio aperto lo ritrova e niente si perde. Rende il nodo che ora sta in `dir`.
+    pub fn move_to(&mut self, id: Id, dir: Id) -> Result<Id, &'static str> {
         if id == ROOT || self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
@@ -832,11 +1078,25 @@ impl Fs {
         if dir == self.apps && self.sola_lettura {
             return Err("Serve un amministratore");
         }
-        let n = self.free_name(dir, &self.node(id).name.clone());
+        let (da, a) = (self.posto(id), self.posto(dir));
+        if dir == self.trash && da.is_some() {
+            return self.trash_it(id).map(|_| id);
+        }
+        let mut n = self.free_name(dir, &self.node(id).name.clone());
+        if da.as_ref().map(|x| x.0) != a.as_ref().map(|x| x.0) {
+            let new = self.copy_to(id, dir, self.node(id).mtime)?;
+            self.trash_it(id)?;
+            return Ok(new);
+        }
+        if let Some((_, to)) = a {
+            n = self.sposta_volume(id, &to, &n)?;
+            self.cestinati.remove(&id);
+            self.node_mut(id).from = None;
+        }
         let node = self.node_mut(id);
         node.parent = dir;
         node.name = n;
-        Ok(())
+        Ok(id)
     }
 
     pub fn copy_to(&mut self, id: Id, dir: Id, now: u32) -> Result<Id, &'static str> {
@@ -854,6 +1114,9 @@ impl Fs {
         }
         if self.sigillata(id) {
             return Err("I file di sistema non si copiano"); // qui c'è solo l'elenco, non i byte
+        }
+        if self.su_volume(dir) {
+            return self.copia_su_volume(id, dir, now);
         }
         let mut src = self.node(id).clone();
         match crate::pacchetti::byte(self, id) {
@@ -874,6 +1137,32 @@ impl Fs {
             self.copy_to(c, new, now)?;
         }
         Ok(new)
+    }
+
+    /// Copia `id` su un volume, scrivendolo davvero: byte per byte se li ha, le foto nel loro formato.
+    fn copia_su_volume(&mut self, id: Id, dir: Id, now: u32) -> Result<Id, &'static str> {
+        let name = self.node(id).name.clone();
+        if self.node(id).is_dir() {
+            let new = self.crea(dir, &name, None, now)?;
+            for c in self.all_children(id) {
+                if let Err(e) = self.copia_su_volume(c, new, now) {
+                    // Mezza cartella non resta in giro.
+                    if self.opera(new, None, VolOp::Remove).is_ok() {
+                        self.remove(new);
+                    }
+                    return Err(e);
+                }
+            }
+            return Ok(new);
+        }
+        let (name, data) = match self.remote.get(&id) {
+            Some(&h) => (name, self.fetch.ok_or("Il volume non si legge")?(h)?),
+            None => match crate::pacchetti::byte(self, id).map(|b| b.into_owned()).or_else(|| crate::linux::body(self, id).map(<[u8]>::to_vec)) {
+                Some(b) => (name, b),
+                None => crate::importa::intera(self, id).ok_or("Questo file non ha un contenuto da copiare")?,
+            },
+        };
+        self.crea(dir, &name, Some(data), now)
     }
 
     /// Sigilla il contenuto di `f`: false se è uguale all'ultimo sigillo o se `f` è una cartella.
