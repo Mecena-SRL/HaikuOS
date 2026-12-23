@@ -1,10 +1,12 @@
 """Controller Bluetooth e tre dispositivi in aria, per `usb-radio-finta.py`: una tastiera LE (Secure Connections,
-numero da scrivere), un mouse LE (modo vecchio, indirizzo che cambia a ogni ritorno) e delle cuffie classiche.
+numero da scrivere), un mouse LE (modo vecchio, indirizzo che cambia a ogni ritorno) e delle cuffie classiche
+(`usb_radio_cuffie.py`).
 La crittografia è quella di `cryptography`: niente in comune con quella del sistema."""
 import json, os, re, struct, time
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.cmac import CMAC
+from usb_radio_cuffie import Cuffie
 
 ME = bytes([6, 5, 4, 3, 2, 0xA0])
 rev = lambda b: b[::-1]
@@ -124,15 +126,18 @@ class Le:
         s.event, s.acl, s.say, s.die, s.log, s.store = event, acl, say, die, log, store
         s.peers = [Peer(s, "Tastiera finta", 0x40, True, KEYS, [bytes([0, 0, 5, 0, 0, 0, 0, 0]), bytes(8)]),
                    Peer(s, "Mouse finto", 0x41, False, MOVES, [struct.pack("<Bhhb", 0, 300, -3, 0)])]
+        s.cuffie = Cuffie(s, os.path.splitext(log)[0] + ".sbc"); c = None
         if os.path.exists(store):
-            for p, k in zip(s.peers, json.load(open(store))): p.ltk = bytes.fromhex(k) if k else None
+            *v, c = [bytes.fromhex(k) if k else None for k in json.load(open(store))]
+            for p, k in zip(s.peers, v): p.ltk = k
+        s.cuffie.key = c
         s.quiet = None; s.reset()
 
     def reset(s):
         s.scan = s.trying = None; s.next = 0
-        for p in s.peers: p.drop()
+        for p in s.peers + [s.cuffie]: p.drop()
 
-    def save(s): json.dump([p.ltk.hex() if p.ltk else None for p in s.peers], open(s.store, "w"))
+    def save(s): json.dump([k.hex() if k else None for k in [p.ltk for p in s.peers] + [s.cuffie.key]], open(s.store, "w"))
 
     def typed(s):
         """Il numero che il sistema ha mostrato: la persona ci mette un attimo."""
@@ -148,6 +153,7 @@ class Le:
 
     def command(s, op, p):
         meta = lambda b: s.event(0x3E, b)
+        if s.cuffie.command(op, p): return
         if op in (0x200D, 0x2019, 0x0406, 0x0401, 0x2013): s.event(0x0F, struct.pack("<BBH", 0, 1, op))
         else:
             ret = {0x1001: bytes([12, 0, 0, 12, 0x0A, 0, 1, 0]), 0x1009: ME, 0x1005: struct.pack("<HBHH", 1021, 64, 8, 8), 0x2002: bytes([27, 0, 4])}.get(op, b"")
@@ -174,7 +180,10 @@ class Le:
                 if q.h == struct.unpack("<H", p[:2])[0] and q.up: q.drop(); s.event(5, struct.pack("<BHB", 0, q.h, 0x16))
 
     def data(s, b):
-        h, n = struct.unpack("<HH", b[:4]); first, h = not h >> 12, h & 0xFFF
+        h, n = struct.unpack("<HH", b[:4]); first, h = h >> 12 != 1, h & 0xFFF
+        if h == 0x50:
+            s.event(0x13, struct.pack("<BHH", 1, h, 1))
+            return s.cuffie.data(first, b[4:]) if s.cuffie.up else None
         if n != len(b) - 4 or n > 27: s.die("pacchetto ACL")
         s.event(0x13, struct.pack("<BHH", 1, h, 1))
         for q in s.peers:
@@ -184,10 +193,10 @@ class Le:
 
     def tick(s):
         now = time.time()
-        busy = s.scan is not None or s.trying or any(p.up for p in s.peers)
+        busy = s.scan is not None or s.trying or any(p.up for p in s.peers + [s.cuffie])
         if busy and s.quiet: s.say("zitta per", round(now - s.quiet, 1), "s")
         s.quiet = None if busy else s.quiet or now
-        for p in s.peers: p.tick()
+        for p in s.peers + [s.cuffie]: p.tick()
         if now < s.next: return
         s.next = now + 0.1
         for p in s.peers:

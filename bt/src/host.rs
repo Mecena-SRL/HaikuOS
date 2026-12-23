@@ -1,11 +1,12 @@
 //! Tastiere e mouse Bluetooth LE sopra un controller acceso (`Init`): ricerca, abbinamento (SMP), GATT e
-//! HID over GATT (HOGP), ritorno da soli dei dispositivi abbinati. Il driver passa eventi (`event`) e dati
+//! HID over GATT (HOGP), ritorno da soli dei dispositivi abbinati. Cuffie e casse, che sono classiche, hanno la
+//! loro procedura in `classic`. Il driver passa eventi (`event`) e dati
 //! (`acl`), chiama `tick` e manda ciò che dà `out`; la scrivania usa `search`, `pair`, `answer`, `forget`.
 //!
 //! La radio fa una cosa alla volta (`Air`): `steer` la porta da quella che fa a quella che serve. Ogni
 //! collegamento ha una procedura `async` sua (`Link::run`) che si legge dall'alto in basso.
 //!
-//! Fuori: Bluetooth classico (nella ricerca si vede e basta), tasti multimediali, luci della tastiera.
+//! Fuori: tastiere e mouse classici (nella ricerca si vedono e basta), tasti multimediali e luci della tastiera.
 use alloc::{boxed::Box, collections::VecDeque, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use core::convert::Infallible;
@@ -15,6 +16,8 @@ use core::task::{Context, Poll, Waker};
 
 use haiku_usb::hid::{self, KbdLayout, MouseLayout};
 
+use crate::classic::{self, Classic};
+pub use crate::classic::{Key, Sound};
 use crate::smp::{self, rev, Pair};
 use crate::*;
 
@@ -30,16 +33,16 @@ const SEARCH_MS: u64 = 6_000;
 const INQUIRY: u8 = 4;
 const CONNECT_MS: u64 = 15_000;
 /// Tempo per una risposta, e per una persona.
-const REPLY_MS: u64 = 30_000;
-const PERSON_MS: u64 = 60_000;
+pub(crate) const REPLY_MS: u64 = 30_000;
+pub(crate) const PERSON_MS: u64 = 60_000;
 /// Dispositivi vicini e abbinati tenuti a mente.
 const NEAR: usize = 32;
 const BONDS: usize = 16;
 
 /// Perché non è andata, da mostrare.
-type Why = &'static str;
-const LOST: Why = "si è scollegato";
-const SILENT: Why = "non risponde";
+pub(crate) type Why = &'static str;
+pub(crate) const LOST: Why = "si è scollegato";
+pub(crate) const SILENT: Why = "non risponde";
 const STRANGE: Why = "ha risposto in modo sbagliato";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,10 +51,15 @@ pub enum What {
     Mouse,
     /// Tastiera, mouse o altro HID: si sa collegandosi.
     Input,
+    /// Cuffie o casse.
+    Sound,
     /// Niente che sappiamo usare.
     #[default]
     Other,
 }
+
+/// Un indirizzo classico, in `kind`: gli altri due sono di LE.
+const CLASSIC: u8 = 2;
 
 /// Un dispositivo vicino.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +79,7 @@ pub struct Bond {
     pub kind: u8,
     pub name: String,
     pub what: What,
-    /// `rand` (8), `ediv` (2) e chiave (16): come li vuole il comando di cifratura.
+    /// `rand` (8), `ediv` (2) e chiave (16): come li vuole il comando di cifratura. Per un classico solo la chiave.
     key: [u8; 26],
     irk: Option<[u8; 16]>,
 }
@@ -99,8 +107,8 @@ impl Bond {
         let mut f = l.splitn(6, '\t');
         Some(Bond {
             addr: rev(unhex(f.next()?)?),
-            kind: f.next()?.parse().ok().filter(|k| *k < 2)?,
-            what: *[What::Keyboard, What::Mouse, What::Input].get(f.next()?.parse::<usize>().ok()?)?,
+            kind: f.next()?.parse().ok().filter(|k| *k <= CLASSIC)?,
+            what: *[What::Keyboard, What::Mouse, What::Input, What::Sound].get(f.next()?.parse::<usize>().ok()?)?,
             key: unhex(f.next()?)?,
             irk: match f.next()? {
                 "-" => None,
@@ -108,6 +116,16 @@ impl Bond {
             },
             name: clean(f.next()?.as_bytes()),
         })
+    }
+
+    pub(crate) fn classic(addr: [u8; 6], name: String, link_key: [u8; 16]) -> Bond {
+        let mut key = [0; 26];
+        key[10..].copy_from_slice(&link_key);
+        Bond { addr, kind: CLASSIC, name, what: What::Sound, key, irk: None }
+    }
+
+    fn link_key(&self) -> Option<[u8; 16]> {
+        self.key[10..].try_into().ok().filter(|_| self.kind == CLASSIC)
     }
 
     /// Chi annuncia da `addr` è lui? Molti cambiano indirizzo ogni pochi minuti: lo dice la chiave `irk`.
@@ -156,29 +174,30 @@ pub type Input = (bool, [u8; 8]);
 
 /// Ciò che la procedura di un collegamento e `Host` si passano.
 #[derive(Default)]
-struct Shared {
-    now: u64,
+pub(crate) struct Shared {
+    pub(crate) now: u64,
     /// Messaggi ATT e SMP ricevuti, e a parte le notifiche (chi, dati).
-    inbox: VecDeque<(u16, Vec<u8>)>,
+    pub(crate) inbox: VecDeque<(u16, Vec<u8>)>,
     notes: VecDeque<(u16, Vec<u8>)>,
     /// Messaggi L2CAP da mandare: canale e dati.
-    out: VecDeque<(u16, Vec<u8>)>,
+    pub(crate) out: VecDeque<(u16, Vec<u8>)>,
     /// Cifratura chiesta, e com'è andata.
     key: Option<[u8; 26]>,
-    crypt: Option<u8>,
-    step: Option<Step>,
-    answer: Option<bool>,
+    pub(crate) crypt: Option<u8>,
+    pub(crate) step: Option<Step>,
+    pub(crate) answer: Option<bool>,
     input: Vec<Input>,
     battery: Option<u8>,
     /// Pronto: tastiera o mouse in uso. Un abbinamento nuovo dà anche le chiavi.
-    ready: Option<What>,
-    bond: Option<Bond>,
+    pub(crate) ready: Option<What>,
+    pub(crate) bond: Option<Bond>,
+    pub(crate) classic: Classic,
 }
 
-struct Link {
-    addr: [u8; 6],
+pub(crate) struct Link {
+    pub(crate) addr: [u8; 6],
     kind: u8,
-    b: RefCell<Shared>,
+    pub(crate) b: RefCell<Shared>,
 }
 
 type Task = Pin<Box<dyn Future<Output = Result<Infallible, Why>>>>;
@@ -190,10 +209,9 @@ struct Conn {
     /// Indirizzo vero dell'abbinato; per un abbinamento in corso, quello della ricerca.
     who: [u8; 6],
     pairing: bool,
-    /// Messaggio in arrivo a pezzi, pacchetti in uscita e dentro il controller.
+    /// Messaggio in arrivo a pezzi, e pacchetti in uscita.
     part: Vec<u8>,
     out: VecDeque<Vec<u8>>,
-    flying: usize,
     /// Si chiude a quest'ora (il tempo di mandare l'ultimo messaggio).
     close: Option<u64>,
 }
@@ -204,8 +222,10 @@ enum Air {
     /// Ricerca LE: attiva, o in ascolto degli abbinati.
     Scan(bool),
     Inquiry,
-    /// Collegamento a questo indirizzo.
-    Connect([u8; 6]),
+    /// Collegamento a questo indirizzo, LE o classico.
+    Connect([u8; 6], bool),
+    /// Chiede il nome a un classico che non l'ha detto.
+    Name([u8; 6]),
 }
 
 struct Target {
@@ -219,7 +239,8 @@ struct Target {
 pub struct Host {
     me: [u8; 6],
     rnd: fn() -> [u8; 32],
-    acl: (usize, usize),
+    /// Il pacchetto più lungo che il controller prende, classico e LE.
+    acl: [usize; 2],
     now: u64,
     on: bool,
     dead: bool,
@@ -235,6 +256,11 @@ pub struct Host {
     conns: Vec<Conn>,
     /// Fine della ricerca LE, poi i classici: `Some(0)`.
     search: Option<u64>,
+    /// Classici senza nome a cui chiederlo, e abbinati da andare a cercare una volta.
+    nameless: Vec<[u8; 6]>,
+    absent: Vec<[u8; 6]>,
+    /// Il controller ascolta i classici che chiamano.
+    open: bool,
     pub near: Vec<Near>,
     pub pairing: Option<Pairing>,
     bonds: Vec<Bond>,
@@ -242,15 +268,18 @@ pub struct Host {
     stale: Vec<[u8; 6]>,
     dirty: bool,
     pub input: VecDeque<Input>,
+    /// Tasti premuti sulle cuffie.
+    pub keys: Vec<Key>,
 }
 
 impl Host {
     pub fn new(i: &Init, rnd: fn() -> [u8; 32], bonds: Vec<Bond>) -> Host {
-        let (len, n) = i.acl;
+        let len = |l: u16| (l as usize).clamp(27, 1024);
+        let absent = bonds.iter().filter(|b| b.kind == CLASSIC).map(|b| b.addr).collect();
         Host {
             me: i.addr,
             rnd,
-            acl: if len < 27 || n == 0 { (27, 1) } else { (len as usize, n as usize) },
+            acl: [len(i.acl.0), len(i.le_acl.unwrap_or(i.acl).0)],
             now: 0,
             on: true,
             dead: false,
@@ -262,12 +291,16 @@ impl Host {
             target: None,
             conns: Vec::new(),
             search: None,
+            nameless: Vec::new(),
+            absent,
+            open: false,
             near: Vec::new(),
             pairing: None,
             bonds,
             stale: Vec::new(),
             dirty: false,
             input: VecDeque::new(),
+            keys: Vec::new(),
         }
     }
 
@@ -287,6 +320,7 @@ impl Host {
 
     /// Da qui gli abbinati sono questi: chi non c'è più si lascia.
     pub fn adopt(&mut self, bonds: Vec<Bond>) {
+        self.absent = bonds.iter().filter(|b| b.kind == CLASSIC).map(|b| b.addr).collect();
         self.bonds = bonds;
         self.stale.clear();
         self.target.take_if(|t| !t.pairing);
@@ -308,6 +342,44 @@ impl Host {
         })
     }
 
+    /// Le cuffie pronte: chi sono e dove mandare il suono.
+    pub fn sounds(&self) -> impl Iterator<Item = ([u8; 6], Sound)> + '_ {
+        self.conns.iter().filter(|c| c.close.is_none() && !c.pairing).filter_map(|c| {
+            let b = c.link.b.borrow();
+            b.classic.sound(c.handle).filter(|_| b.ready.is_some()).map(|s| (c.who, s))
+        })
+    }
+
+    /// Il pacchetto più lungo per un classico.
+    pub fn packet(&self) -> usize {
+        self.acl[0]
+    }
+
+    /// Si vuole suonare (o non più) su queste cuffie. Dà se ascoltano, e il ritardo che dicono, in µs.
+    pub fn play(&mut self, who: &[u8; 6], want: bool) -> (bool, Option<u32>) {
+        self.conns.iter().find(|c| c.who == *who).map_or((false, None), |c| {
+            let c = &mut c.link.b.borrow_mut().classic;
+            c.want = want;
+            (want && c.playing(), c.late.map(|l| l as u32 * 100))
+        })
+    }
+
+    /// Volume delle cuffie, 0-127, se si comanda da qui; `set` lo cambia.
+    pub fn volume(&mut self, who: &[u8; 6], set: Option<u8>) -> Option<u8> {
+        let b = &mut *self.conns.iter().find(|c| c.who == *who)?.link.b.borrow_mut();
+        if let Some(v) = set {
+            b.set_volume(v);
+        }
+        b.classic.volume
+    }
+
+    /// Va a cercare un abbinato che non è collegato.
+    pub fn connect(&mut self, who: &[u8; 6]) {
+        if self.on && self.bonds.iter().any(|b| b.addr == *who && b.kind == CLASSIC) && !self.busy_with(who) && !self.absent.contains(who) {
+            self.absent.push(*who);
+        }
+    }
+
     pub fn stale(&self, who: &[u8; 6]) -> bool {
         self.stale.contains(who)
     }
@@ -322,12 +394,15 @@ impl Host {
         if !on {
             self.search = None;
             self.near.clear();
+            self.nameless.clear();
             if self.target.as_ref().is_some_and(|t| t.pairing) || self.conns.iter().any(|c| c.pairing) {
                 self.fail("il Bluetooth è spento");
             }
             self.target = None;
             let now = self.now;
             self.conns.iter_mut().for_each(|c| c.close = Some(now));
+        } else {
+            self.absent = self.bonds.iter().filter(|b| b.kind == CLASSIC).map(|b| b.addr).collect();
         }
     }
 
@@ -347,7 +422,7 @@ impl Host {
         if !self.on || self.target.as_ref().is_some_and(|t| t.pairing) || self.conns.iter().any(|c| c.pairing) {
             return;
         }
-        let Some(n) = self.near.iter().find(|n| n.addr == *addr && n.le) else { return };
+        let Some(n) = self.near.iter().find(|n| n.addr == *addr && (n.le || n.what == What::Sound)) else { return };
         self.search = None;
         self.pairing = Some(Pairing { addr: *addr, name: n.name.clone(), step: Step::Connecting });
         self.target = Some(Target { addr: *addr, kind: n.kind, who: *addr, pairing: true, until: self.now + CONNECT_MS });
@@ -377,6 +452,7 @@ impl Host {
         let n = self.bonds.len();
         self.bonds.retain(|b| b.addr != *who);
         self.stale.retain(|a| a != who);
+        self.absent.retain(|a| a != who);
         self.dirty |= n != self.bonds.len();
         self.target.take_if(|t| !t.pairing && t.who == *who);
         let now = self.now;
@@ -399,6 +475,14 @@ impl Host {
     pub fn event(&mut self, f: &[u8]) {
         let Some(e) = event(f) else { return };
         match e {
+            Event::Complete { op, status, ret } if op == op::READ_KEY_SIZE && ret.len() >= 2 => {
+                self.busy.take_if(|b| b.0 == op);
+                let h = u16::from_le_bytes([ret[0], ret[1]]) & 0xFFF;
+                if let Some(c) = self.conns.iter().find(|c| c.handle == h) {
+                    // Un controller che non lo sa dire non ha torto: vale come buona.
+                    c.link.b.borrow_mut().classic.size = Some(if status == 0 { ret.get(2).copied().unwrap_or(0) } else { 16 });
+                }
+            }
             Event::Complete { op, status, .. } | Event::Status { op, status } => {
                 if self.busy.is_none_or(|b| b.0 != op) {
                     return;
@@ -412,8 +496,16 @@ impl Host {
                     op::LE_SET_SCAN_ENABLE | op::LE_SET_SCAN_PARAMS if matches!(self.air, Air::Scan(_)) => (self.air, self.rest) = (Air::Idle, self.now + 1000),
                     // Un controller solo LE non ha i classici.
                     op::INQUIRY => (self.air, self.search) = (Air::Idle, None),
-                    op::LE_CREATE_CONNECTION => self.unreached(),
-                    op::LE_START_ENCRYPTION => self.conns.iter().for_each(|c| {
+                    op::LE_CREATE_CONNECTION | op::CREATE_CONNECTION => self.unreached(),
+                    op::REMOTE_NAME => self.air = Air::Idle,
+                    op::AUTHENTICATE => self.conns.iter().for_each(|c| {
+                        let a = &mut c.link.b.borrow_mut().classic.auth;
+                        if *a == Some(WAIT) {
+                            *a = Some(status);
+                        }
+                    }),
+                    op::READ_KEY_SIZE => self.conns.iter().for_each(|c| _ = c.link.b.borrow_mut().classic.size.get_or_insert(16)),
+                    op::LE_START_ENCRYPTION | op::ENCRYPT => self.conns.iter().for_each(|c| {
                         // Un collegamento solo può aver chiesto e non aver ancora saputo.
                         let mut b = c.link.b.borrow_mut();
                         if b.crypt == Some(WAIT) {
@@ -423,7 +515,43 @@ impl Host {
                     _ => {}
                 }
             }
-            Event::InquiryComplete(_) if self.air == Air::Inquiry => (self.air, self.search) = (Air::Idle, None),
+            Event::InquiryComplete(_) if self.air == Air::Inquiry => {
+                (self.air, self.search) = (Air::Idle, None);
+                self.nameless = self.near.iter().filter(|n| n.what == What::Sound && n.name.is_empty()).map(|n| n.addr).collect();
+            }
+            Event::Name { addr, name } => {
+                self.nameless.retain(|a| *a != addr);
+                if self.air == Air::Name(addr) {
+                    self.air = Air::Idle;
+                }
+                if let Some(n) = self.near.iter_mut().find(|n| !n.le && n.addr == addr) {
+                    n.name = clean(name);
+                }
+            }
+            Event::Results(r) => inquiry_results(r).for_each(|f| self.seen(&f)),
+            Event::Call(addr) => {
+                // Solo chi conosciamo; il ruolo resta com'è.
+                let ok = self.on && !self.busy_with(&addr) && self.bonds.iter().any(|b| b.kind == CLASSIC && b.addr == addr);
+                self.ask(if ok { op::ACCEPT_CONNECTION } else { op::REJECT_CONNECTION }, &[&addr[..], &[if ok { 1 } else { 0x0F }]].concat());
+            }
+            Event::Connected { status: 0, handle, addr } => self.linked(handle, CLASSIC, addr),
+            // Quello che non è riuscito a collegarsi da sé non ci riguarda.
+            Event::Connected { addr, .. } if self.air == Air::Connect(addr, true) => self.unreached(),
+            Event::Authenticated { status, handle } => {
+                if let Some(c) = self.conns.iter().find(|c| c.handle == handle) {
+                    c.link.b.borrow_mut().classic.auth = Some(status);
+                }
+            }
+            Event::Secure { code, addr, data } => {
+                let known = self.bonds.iter().find(|b| b.addr == addr).and_then(Bond::link_key);
+                let c = self.conns.iter().find(|c| c.link.kind == CLASSIC && c.link.addr == addr && c.close.is_none());
+                let mut b = c.map(|c| c.link.b.borrow_mut());
+                let reply = classic::secure(code, &addr, data, known, c.is_some_and(|c| c.pairing), b.as_deref_mut());
+                drop(b);
+                if let Some((op, p)) = reply {
+                    self.ask(op, &p);
+                }
+            }
             Event::Extended(f) => self.seen(&f),
             Event::LeAdvertising(r) => le_reports(r).for_each(|f| self.seen(&f)),
             Event::LeConnected { status: 0, handle, kind, addr } => self.linked(handle, kind, addr),
@@ -431,7 +559,6 @@ impl Host {
             Event::Disconnected { handle, reason } => {
                 let Some(k) = self.conns.iter().position(|c| c.handle == handle) else { return };
                 let c = self.conns.remove(k);
-                self.acl.1 += c.flying;
                 self.gone(&c, if reason == 0x3D { "la chiave non vale più: abbinalo di nuovo" } else { LOST });
             }
             Event::Encrypted { status, handle } => {
@@ -444,23 +571,13 @@ impl Host {
                     b.crypt = Some(status);
                 }
             }
-            Event::Sent(v) => {
-                for x in v.chunks_exact(4) {
-                    let (h, n) = (u16::from_le_bytes([x[0], x[1]]) & 0xFFF, u16::from_le_bytes([x[2], x[3]]) as usize);
-                    if let Some(c) = self.conns.iter_mut().find(|c| c.handle == h) {
-                        let n = n.min(c.flying);
-                        c.flying -= n;
-                        self.acl.1 += n;
-                    }
-                }
-            }
             _ => {}
         }
     }
 
     /// Un collegamento non c'è più: i tasti rimasti giù si alzano.
     fn gone(&mut self, c: &Conn, why: Why) {
-        if c.link.b.borrow().ready.is_some() {
+        if c.link.b.borrow().ready.is_some_and(|w| w != What::Sound) {
             self.input.extend([(false, [0; 8]), (true, [0; 8])]);
         }
         if c.pairing && self.pairing.as_ref().is_some_and(|p| !matches!(p.step, Step::Done | Step::Failed(_))) {
@@ -473,22 +590,33 @@ impl Host {
         // Chi si voleva può essere cambiato intanto: quello nuovo resta.
         let was = core::mem::replace(&mut self.air, Air::Idle);
         (self.cancel, self.rest) = (false, self.now + 500);
-        if self.target.take_if(|t| was == Air::Idle || was == Air::Connect(t.addr)).is_some_and(|t| t.pairing) {
+        if self.target.take_if(|t| was == Air::Idle || was == Air::Connect(t.addr, t.kind == CLASSIC)).is_some_and(|t| t.pairing) {
             self.fail("non si fa trovare: è acceso e pronto per l'abbinamento?");
         }
     }
 
     fn linked(&mut self, handle: u16, kind: u8, addr: [u8; 6]) {
-        (self.air, self.cancel) = (Air::Idle, false);
-        // Annullato mentre si collegava: si lascia subito.
+        let classic = kind == CLASSIC;
+        // Un classico può essersi collegato da sé, mentre la radio fa altro.
+        if !classic || self.air == Air::Connect(addr, true) {
+            (self.air, self.cancel) = (Air::Idle, false);
+        }
+        self.absent.retain(|a| *a != addr);
         let t = self.target.take_if(|t| t.addr == addr);
-        let link = Rc::new(Link { addr, kind: kind & 1, b: RefCell::new(Shared { now: self.now, ..Default::default() }) });
-        let close = t.is_none().then_some(self.now);
+        let link = Rc::new(Link { addr, kind: if classic { CLASSIC } else { kind & 1 }, b: RefCell::new(Shared { now: self.now, ..Default::default() }) });
+        let called = t.is_none() && classic && self.on && self.bonds.iter().any(|b| b.kind == CLASSIC && b.addr == addr);
+        // Annullato mentre si collegava: si lascia subito.
+        let close = (t.is_none() && !called).then_some(self.now);
         let (who, pairing) = t.map_or((addr, false), |t| (t.who, t.pairing));
         let known = (!pairing).then(|| self.bonds.iter().find(|b| b.addr == who).cloned()).flatten();
         let name = self.pairing.as_ref().map_or(String::new(), |p| p.name.clone());
-        let task = Box::pin(link.clone().run(self.me, self.rnd, known, name));
-        self.conns.push(Conn { handle, link, task, who, pairing, part: Vec::new(), out: VecDeque::new(), flying: 0, close });
+        let task: Task = if classic {
+            let l = link.clone();
+            Box::pin(async move { l.play(handle, known, name, !called).await })
+        } else {
+            Box::pin(link.clone().run(self.me, self.rnd, known, name))
+        };
+        self.conns.push(Conn { handle, link, task, who, pairing, part: Vec::new(), out: VecDeque::new(), close });
     }
 
     /// Un annuncio, o un classico che risponde.
@@ -506,13 +634,13 @@ impl Host {
         }
         let known = self.near.iter().position(|n| (n.addr, n.le) == (f.addr, f.le));
         // Solo chi accetta collegamenti; la risposta alla ricerca (4) completa chi si è già visto.
-        if known.is_none() && f.le && f.adv != 0 || self.bonds.iter().any(|b| f.le && !self.stale(&b.addr) && b.is(f.kind, &f.addr)) {
+        if known.is_none() && f.le && f.adv != 0 || self.bonds.iter().any(|b| !self.stale(&b.addr) && b.is(if f.le { f.kind } else { CLASSIC }, &f.addr)) {
             return;
         }
-        let what = look(f);
+        let (what, kind) = (look(f), if f.le { f.kind & 1 } else { CLASSIC });
         let k = known.or_else(|| {
             (self.near.len() < NEAR).then(|| {
-                self.near.push(Near { addr: f.addr, kind: f.kind & 1, le: f.le, name: String::new(), what, rssi: f.rssi });
+                self.near.push(Near { addr: f.addr, kind, le: f.le, name: String::new(), what, rssi: f.rssi });
                 self.near.len() - 1
             })
         });
@@ -550,6 +678,9 @@ impl Host {
             return;
         }
         let m = core::mem::take(&mut c.part);
+        if c.link.kind == CLASSIC {
+            return c.link.hear(u16::from_le_bytes([m[2], m[3]]), &m[4..]);
+        }
         if let Some(p) = c.link.receive(u16::from_le_bytes([m[2], m[3]]), &m[4..]) {
             let mut v = c.handle.to_le_bytes().to_vec();
             v.extend_from_slice(&p);
@@ -567,7 +698,7 @@ impl Host {
         for k in 0..self.conns.len() {
             self.advance(k);
         }
-        if self.target.as_ref().is_some_and(|t| now >= t.until) && !matches!(self.air, Air::Connect(_)) {
+        if self.target.as_ref().is_some_and(|t| now >= t.until) && !matches!(self.air, Air::Connect(..)) {
             self.unreached();
         }
         if self.search.is_some_and(|t| t != 0 && now >= t) {
@@ -580,8 +711,11 @@ impl Host {
 
     /// Un giro della procedura del collegamento `k`.
     fn advance(&mut self, k: usize) {
-        let (now, len) = (self.now, self.acl.0);
+        let now = self.now;
         let c = &mut self.conns[k];
+        let le = c.link.kind != CLASSIC;
+        // Il primo pezzo di un messaggio: LE e i classici lo segnano in modo diverso.
+        let (len, head) = (self.acl[le as usize], if le { 0 } else { 2 });
         c.link.b.borrow_mut().now = now;
         if c.close.is_none() {
             if let Poll::Ready(Err(why)) = c.task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -603,18 +737,20 @@ impl Host {
             p.extend_from_slice(&m);
             for (i, x) in p.chunks(len).enumerate() {
                 let mut a = Vec::with_capacity(4 + x.len());
-                a.extend_from_slice(&(c.handle | ((i > 0) as u16) << 12).to_le_bytes());
+                a.extend_from_slice(&(c.handle | if i > 0 { 1 } else { head } << 12).to_le_bytes());
                 a.extend_from_slice(&(x.len() as u16).to_le_bytes());
                 a.extend_from_slice(x);
                 c.out.push_back(a);
             }
         }
         self.input.extend(b.input.drain(..));
-        let (key, step, bond, handle) = (b.key.take(), b.step.take(), b.bond.take(), c.handle);
+        let (key, step, bond, handle, asks) = (b.key.take(), b.step.take(), b.bond.take(), c.handle, core::mem::take(&mut b.classic.asks));
+        self.keys.append(&mut b.classic.keys);
         if key.is_some() {
             b.crypt = Some(WAIT);
         }
         drop(b);
+        asks.iter().for_each(|(op, p)| self.ask(*op, p));
         if let Some(key) = key {
             let mut v = handle.to_le_bytes().to_vec();
             v.extend_from_slice(&key);
@@ -629,6 +765,7 @@ impl Host {
             let c = &mut self.conns[k];
             (c.pairing, c.who) = (false, x.addr);
             self.near.retain(|n| n.addr != c.link.addr);
+            self.absent.retain(|a| *a != x.addr);
             self.stale.retain(|a| *a != x.addr);
             self.bonds.retain(|b| b.addr != x.addr);
             if self.bonds.len() == BONDS {
@@ -648,13 +785,26 @@ impl Host {
 
     /// Porta la radio a fare ciò che serve.
     fn steer(&mut self) {
-        let waiting = self.bonds.iter().any(|b| !self.busy_with(&b.addr));
+        // I classici abbinati chiamano loro: basta ascoltarli.
+        let open = self.on && self.bonds.iter().any(|b| b.kind == CLASSIC);
+        if self.open != open {
+            self.open = open;
+            return self.ask(op::WRITE_SCAN_ENABLE, &[if open { 2 } else { 0 }]);
+        }
+        if self.target.is_none() && self.search.is_none() && self.on && matches!(self.air, Air::Idle | Air::Scan(false)) {
+            // Una volta sola si va a vedere se ci sono già.
+            if let Some(a) = self.absent.pop().filter(|a| !self.busy_with(a)) {
+                self.target = Some(Target { addr: a, kind: CLASSIC, who: a, pairing: false, until: self.now + 6_000 });
+            }
+        }
+        let waiting = self.bonds.iter().any(|b| b.kind != CLASSIC && !self.busy_with(&b.addr));
         let want = match (self.on, &self.target, self.search) {
             (false, ..) => Air::Idle,
-            (_, Some(t), _) if self.now < t.until => Air::Connect(t.addr),
+            (_, Some(t), _) if self.now < t.until => Air::Connect(t.addr, t.kind == CLASSIC),
             (_, Some(_), _) => Air::Idle,
             (_, _, Some(0)) => Air::Inquiry,
             (_, _, Some(_)) => Air::Scan(true),
+            _ if !self.nameless.is_empty() => Air::Name(self.nameless[0]),
             _ if waiting => Air::Scan(false),
             _ => Air::Idle,
         };
@@ -668,13 +818,15 @@ impl Host {
                 self.cmds.push_back(c[..n].to_vec());
             }
             Air::Inquiry => self.ask(op::INQUIRY_CANCEL, &[]),
-            Air::Connect(_) => {
+            Air::Connect(a, classic) => {
                 // L'esito arriva come collegamento non riuscito.
                 if !core::mem::replace(&mut self.cancel, true) {
-                    self.ask(op::LE_CREATE_CANCEL, &[]);
+                    if classic { self.ask(op::CREATE_CONNECTION_CANCEL, &a) } else { self.ask(op::LE_CREATE_CANCEL, &[]) }
                 }
                 return;
             }
+            // Finisce da sé in pochi secondi, col suo evento.
+            Air::Name(_) => return,
             Air::Idle => {}
         }
         self.air = want;
@@ -689,7 +841,10 @@ impl Host {
                 let n = inquiry(&mut c, INQUIRY).unwrap_or(0);
                 self.cmds.push_back(c[..n].to_vec());
             }
-            Air::Connect(_) => {
+            // Pacchetti di ogni misura, veloci se si può; ascolta ogni 2,56 s al più; i ruoli si possono scambiare.
+            Air::Connect(a, true) => self.ask(op::CREATE_CONNECTION, &[&a[..], &[0x18, 0xCC, 2, 0, 0, 0, 1]].concat()),
+            Air::Name(a) => self.ask(op::REMOTE_NAME, &[&a[..], &[2, 0, 0, 0]].concat()),
+            Air::Connect(..) => {
                 let Some(t) = &self.target else { return };
                 // Ascolto continuo; un incontro ogni 15-30 ms, 5 s di silenzio e si è persi.
                 let mut v = vec![0x60, 0, 0x60, 0, 0, t.kind];
@@ -701,7 +856,7 @@ impl Host {
         }
     }
 
-    /// Prossima cosa da mandare al controller, se può prenderla.
+    /// Prossima cosa da mandare al controller. Dei dati tiene il conto chi manda (`Flow`).
     pub fn out(&mut self) -> Option<Out> {
         if self.busy.is_none() {
             if let Some(c) = self.cmds.pop_front() {
@@ -709,20 +864,17 @@ impl Host {
                 return Some(Out::Command(c));
             }
         }
-        if self.acl.1 == 0 {
-            return None;
-        }
-        let c = self.conns.iter_mut().find(|c| !c.out.is_empty())?;
-        c.flying += 1;
-        self.acl.1 -= 1;
-        c.out.pop_front().map(Out::Data)
+        self.conns.iter_mut().find_map(|c| c.out.pop_front()).map(Out::Data)
     }
 }
 
-/// Cosa dice di essere: dal servizio HID (0x1812), dall'aspetto o dalla classe non si usa altro.
+/// Cosa dice di essere: LE dal servizio HID (0x1812) o dall'aspetto; un classico dal servizio «uscita audio» (0x110B)
+/// o dal tipo (auricolare, cassa, cuffie, da portare, da auto, impianto).
 fn look(f: &Found) -> What {
     if !f.le {
-        return What::Other;
+        let sink = [2, 3].iter().filter_map(|&t| field(f.data, t)).any(|u| u.chunks_exact(2).any(|x| x == [0x0B, 0x11]));
+        let kind = f.class >> 8 & 31 == 4 && matches!(f.class >> 2 & 63, 1 | 2 | 5 | 6 | 7 | 8 | 10);
+        return if sink || kind { What::Sound } else { What::Other };
     }
     let looks = field(f.data, 0x19).and_then(|a| Some(u16::from_le_bytes(a.get(..2)?.try_into().ok()?)));
     let hid = [2, 3].iter().filter_map(|&t| field(f.data, t)).any(|u| u.chunks_exact(2).any(|x| x == [0x12, 0x18]));
@@ -735,8 +887,8 @@ fn look(f: &Found) -> What {
 }
 
 /// `crypt` mentre si aspetta l'esito.
-const WAIT: u8 = 0xFE;
-const FORGOT: Why = "non ricorda più l'abbinamento";
+pub(crate) const WAIT: u8 = 0xFE;
+pub(crate) const FORGOT: Why = "non ricorda più l'abbinamento";
 
 impl Link {
     /// Un messaggio intero. Dà i tempi nuovi del collegamento, se l'altro li chiede.
@@ -773,7 +925,7 @@ impl Link {
         self.b.borrow_mut().out.push_back((cid, m));
     }
 
-    async fn wait<T>(&self, ms: u64, mut f: impl FnMut(&mut Shared) -> Option<T>) -> Option<T> {
+    pub(crate) async fn wait<T>(&self, ms: u64, mut f: impl FnMut(&mut Shared) -> Option<T>) -> Option<T> {
         let end = self.b.borrow().now + ms;
         core::future::poll_fn(|_| {
             let mut b = self.b.borrow_mut();
@@ -828,7 +980,7 @@ impl Link {
         }
     }
 
-    fn step(&self, s: Step) {
+    pub(crate) fn step(&self, s: Step) {
         self.b.borrow_mut().step = Some(s);
     }
 
