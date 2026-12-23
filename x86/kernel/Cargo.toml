@@ -34,6 +34,7 @@ haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
+haiku-scarta = { path = "../../scarta" }
 haudio = { path = "../../haudio", features = ["gm"] }
 haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }

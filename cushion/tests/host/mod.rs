@@ -388,10 +388,12 @@ impl Files for Real {
 
 /// Rete di prova: ogni indirizzo porta al server `port` di questa macchina; il solo nome che esiste è `prova.test`.
 /// Con `port` 0 è la rete vera, per le prove che si lanciano a mano; lì `github.prova` è il GitHub finto
-/// (`x86/scripts/github-finto.py`), alla porta $GITHUB_FINTO di questa macchina.
+/// (`x86/scripts/github-finto.py`), alla porta $GITHUB_FINTO di questa macchina. Se la rete ha un proxy ($https_proxy) si passa
+/// di lì: i nomi li sa lui, e qui hanno un indirizzo inventato (198.18.0.0/16, RFC 2544).
 #[derive(Default)]
 pub struct Wire {
     port: u16,
+    nomi: RefCell<Vec<String>>,
     c: RefCell<BTreeMap<u32, TcpStream>>,
     next: Cell<u32>,
 }
@@ -403,10 +405,32 @@ impl Wire {
     pub fn new(port: u16) -> Wire {
         Wire { port, ..Wire::default() }
     }
+    fn proxy(&self) -> Option<String> {
+        let p = std::env::var("https_proxy").ok().filter(|_| self.port == 0)?;
+        Some(p.trim_start_matches("http://").trim_end_matches('/').to_string())
+    }
+    fn dal_proxy(&self, via: &str, to: SocketAddr) -> std::io::Result<TcpStream> {
+        let nome = match to.ip() { IpAddr::V4(a) if a.octets()[..2] == [198, 18] => self.nomi.borrow()[u16::from_be_bytes([a.octets()[2], a.octets()[3]]) as usize].clone(), a => a.to_string() };
+        let mut c = TcpStream::connect(via)?;
+        c.write_all(format!("CONNECT {nome}:{p} HTTP/1.1\r\nHost: {nome}:{p}\r\n\r\n", p = to.port()).as_bytes())?;
+        let (mut r, mut b) = (Vec::new(), [0]);
+        while !r.ends_with(b"\r\n\r\n") {
+            c.read_exact(&mut b)?;
+            r.push(b[0]);
+        }
+        c.set_nonblocking(true)?;
+        if r.get(9..12) == Some(b"200") { Ok(c) } else { Err(std::io::ErrorKind::ConnectionRefused.into()) }
+    }
 }
 
 impl Net for Wire {
     fn connect(&self, to: SocketAddr) -> Result<u32, i64> {
+        if let Some(via) = self.proxy().filter(|_| to.ip() != PROVA) {
+            let s = self.dal_proxy(&via, to).map_err(|_| 111)?;
+            self.next.set(self.next.get() + 1);
+            self.c.borrow_mut().insert(self.next.get(), s);
+            return Ok(self.next.get());
+        }
         let (port, ip) = match to {
             SocketAddr::V4(a) if self.port == 0 && *a.ip() == PROVA => (std::env::var("GITHUB_FINTO").map_or(1, |p| p.parse().unwrap()), [127, 0, 0, 1]),
             SocketAddr::V4(a) if self.port == 0 => (a.port(), a.ip().octets()),
@@ -448,6 +472,11 @@ impl Net for Wire {
         if self.port == 0 {
             if name == "github.prova" {
                 return Some(if v6 { vec![] } else { vec![PROVA.into()] });
+            }
+            if self.proxy().is_some() {
+                let mut n = self.nomi.borrow_mut();
+                let k = n.iter().position(|x| x == name).unwrap_or_else(|| { n.push(name.into()); n.len() - 1 }) as u16;
+                return Some(if v6 { vec![] } else { vec![[198, 18, (k >> 8) as u8, k as u8].into()] });
             }
             use std::net::ToSocketAddrs;
             return Some((name, 80).to_socket_addrs().ok()?.map(|a| a.ip()).filter(|a| a.is_ipv6() == v6).collect());
