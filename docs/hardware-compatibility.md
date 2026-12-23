@@ -75,7 +75,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
 | Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; la GTX 1060 ha il driver coi firmware nella ISO ([gpu-nvidia.md](gpu-nvidia.md), **da verificare**) | PS/2 e USB (xHCI) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
 | MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP; la GPU AMD, a cui è attaccato lo schermo, ha il driver coi firmware nella ISO ([gpu-amd.md](gpu-amd.md), **da verificare**); anche la Intel, ma il firmware del Mac la nasconde ([gpu-intel.md](gpu-intel.md) §4) | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
-| Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
+| Nexus 7 2013 | kernel ARMv7 con `fastboot boot`, solo in RAM (**da verificare**) | quello lasciato dal bootloader; la GPU Adreno 320 ha il driver ([nexus7.md](nexus7.md), **da verificare**) | da fare | da fare | da fare | la prima prova sul tablet, poi tocco e memoria interna |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
 
 Prestazioni: kernel con LTO, scrivania con ridisegno parziale (solo la zona cambiata), schermo in write-combining,
@@ -101,7 +101,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | PC Intel/AMD a 32 bit | passo 1: stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2 (paging PAE con W^X, seriale, scritta sullo schermo; prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | IDT ed eccezioni, mappa memoria, poi `mk`, `sched`, `caps` e i driver di `x86/kernel` |
 | MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, gesti, Touch Bar; audio scritto, da provare ([audio-t2.md](audio-t2.md)) |
 | MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | device tree generico, AIC e FIQ, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
-| Nexus 7 2013 | kernel ARMv7: passo 1, barre colorate da fastboot | seriale MSM, timer Krait, schermo MIPI, eMMC, tocco, GPU (driver fatto, provato su un tablet finto: [gpu-adreno.md](gpu-adreno.md); manca il collegamento nel kernel) |
+| Nexus 7 2013 | kernel ARMv7 da fastboot: prove scritte sullo schermo e un disegno fatto dalla GPU ([nexus7.md](nexus7.md)); provato solo su un tablet finto | eMMC, tocco, gli altri tre core, Wi-Fi, suono |
 
 | Famiglia | C'è | Manca, dal più diffuso |
 |---|---|---|

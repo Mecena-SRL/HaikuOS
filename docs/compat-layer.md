@@ -339,6 +339,11 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
 
+**Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,
+`da_mac`), che si apre dal Terminale col suo nome e si toglie portandolo nel Cestino. I file restano ai percorsi del Mac (`/Applications`,
+`/usr/local`), dentro la sua sandbox. Lo prepara la scrivania (`desk/src/exe.rs`) o, se la memoria non basta e per i link, l'officina
+(`apps/officina/src/windows.rs`). Provato con aria2 vero anche nel kernel in QEMU: dal `.dmg` in Download al comando nel Terminale. Un'app con le finestre si riconosce e si dice che ancora non parte.
+
 **Pacchetti** (`scarta/src/mac/`), letti **senza eseguirli**: gli script di installazione non girano.
 - `.dmg` con tutti i modi di comprimere (zlib, bzip2, LZFSE, LZMA, ADC) e dentro HFS+, APFS o ISO 9660; `.pkg` (xar, `pbzx`, cpio); un `.pkg` dentro un `.dmg`.
 - `app.rs` ne fa un'app: nome, versione e icona da `Info.plist`, il programma, i comandi. Dei programmi per più processori tiene solo la metà
@@ -348,15 +353,15 @@ che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.*
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (Security, IOKit, Foundation…), le finestre (AppKit), il file unico `.hmac` fatto da Installa, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (Security, IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
-scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`); un comando a
+scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 1. Proposta raccomandata
 

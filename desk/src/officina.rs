@@ -102,7 +102,7 @@ impl Banco {
                 return Ok(());
             }
             let c = Capo::parse(&self.capo[..n], u64::MAX).map_err(|_| rotta())?;
-            let a = pacchetti::app_del_capo(&c, |_, _| None).filter(|a| matches!((a.origin, a.id.split_once('.')), (Origin::Linux, Some(("linux", _))) | (Origin::Windows, Some(("windows", _))))).ok_or_else(rotta)?;
+            let a = pacchetti::app_del_capo(&c, |_, _| None).filter(|a| matches!((a.origin, a.id.split_once('.')), (Origin::Linux, Some(("linux", _))) | (Origin::Windows, Some(("windows", _))) | (Origin::Mac, Some(("mac", _))))).ok_or_else(rotta)?;
             pacchetti::puo_entrare(fs, &a)?;
             self.fine = c.files.iter().map(|f| f.at + f.size).max().unwrap_or(0).max(n as u64);
             self.id = a.id;
@@ -158,7 +158,7 @@ pub fn id(nome: &str) -> String {
     nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub, o di un programma per Windows? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, o di un programma per Windows o Mac? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
     if t.starts_with("https://") && windows(t) {
         return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
@@ -167,9 +167,9 @@ pub fn link(t: &str) -> bool {
     t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
-/// Un programma per Windows, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
+/// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
 fn windows(nome: &str) -> bool {
-    matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip")
+    matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
 }
 
 /// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage.

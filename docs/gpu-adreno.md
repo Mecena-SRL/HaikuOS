@@ -8,7 +8,7 @@
 |---|---|---|
 | Traduttore dei nostri programmi (`hgpu/src/ir3.rs`) | tutte le 3xx | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/adreno.rs`) | Adreno 320 (Nexus 7 2013) | fatto, provato su un tablet finto |
-| Kernel ARMv7 | Nexus 7 2013 | da fare: l'orologio del processore, RAM fuori dalla cache per la GPU, i microcodici nell'immagine |
+| Kernel (`armv7/src/gpu.rs`) | Nexus 7 2013 | fatto: accende la GPU, la prova e le fa disegnare metà schermo. Immagine e istruzioni: [nexus7.md](nexus7.md) |
 | Driver | le altre 3xx | da fare: ogni chip accende la sua GPU in un altro modo, e qualcuna vuole altri microcodici |
 
 **Mai provato su una scheda vera.**
@@ -72,14 +72,16 @@ Da verificare sul tablet, oltre a ciò che dice il §3:
 Nessun emulatore imita questo chip: il banco è un Nexus 7 finto, severo, trovato in quattro stati diversi (tutto spento, lasciato acceso, a metà).
 
 - Un orologio cambiato mentre gira, un registro toccato senza corrente, una riga di cache dimenticata, una pagina resa mentre la GPU la ricorda: si ferma tutto. I valori giusti vengono dai sorgenti di Linux, Android e Mesa, non dal driver. I comandi si leggono dai bit, e i programmi girano nel simulatore del §3.
-- Tredici prove: le nove uguali per ogni scheda (`tests/banco`), pezzi rotti prima e durante il lavoro (`tablet_rotti`), il riposo, gli indirizzi finiti, i lanci troppo grandi.
+- Quattordici prove: le nove uguali per ogni scheda (`tests/banco`), pezzi rotti prima e durante il lavoro (`tablet_rotti`), la GPU lasciata a metà e ripresa da un altro driver (`lasciata`), il riposo, gli indirizzi finiti, i lanci troppo grandi. Passano anche a 32 bit.
 - 220 guasti messi apposta nel driver, uno per volta. I primi giri ne lasciavano passare 39. Due non cambiano niente; per gli altri il tablet finto è diventato più severo, o si è tolto il codice che non serviva.
+
+- L'immagine intera per il tablet, su un processore ARM emulato attaccato a questo tablet finto ([nexus7.md](nexus7.md)). Ha trovato un difetto: chi rinunciava a una GPU bloccata e ricominciava le toglieva l'orologio mentre lavorava. Ora prima la ferma (`Board::off`).
 
 Questo dice che il driver fa ciò che fanno Linux e Mesa, non che il tablet sia d'accordo. **Mai provato su un tablet vero.**
 
 ## 6. Microcodici
 
-La GPU legge i comandi con due programmi di Qualcomm, chiusi: senza, non parte. Ivan ha permesso i firmware chiusi (3/12/2026), nella sandbox ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/qcom`, 10 KB, presi da linux-firmware e non modificati. La licenza (`LICENSE.qcom`) permette di ridistribuirli col suo testo accanto, per macchine col chip di Qualcomm, e vieta di smontarli: il driver li copia nella GPU e basta.
+La GPU legge i comandi con due programmi di Qualcomm, chiusi: senza, non parte. Ivan ha permesso i firmware chiusi (3/12/2026), nella sandbox ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/qcom`, 10 KB, presi da linux-firmware e non modificati. La licenza (`LICENSE.qcom`) permette di ridistribuirli col suo testo accanto, per macchine col chip di Qualcomm, e vieta di smontarli: il driver li copia nella GPU e basta. Viaggiano in coda al kernel del tablet (`armv7/scripts/mkboot.py`), non dentro; nella ISO per i computer non ci sono.
 
 ## 7. Fonti
 
