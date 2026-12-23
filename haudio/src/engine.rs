@@ -74,23 +74,62 @@ pub struct Link {
     pub gain: i32,
 }
 
-/// Collegamenti normali tra `a` canali e `b` canali (ordine: SX, DX, centro, bassi, dietro, lati).
+/// I posti dei canali nell'ordine dei file WAV: sinistra, destra, centro, bassi (`w`), dietro (`b`, `d`), ai lati
+/// (`s`, `t`), dietro al centro (`m`). Oltre gli otto sono solo numerati.
+fn spots(n: u8) -> &'static [u8] {
+    let all: [&[u8]; 9] = [b"", b"C", b"LR", b"LRC", b"LRbd", b"LRCst", b"LRCwst", b"LRCwmst", b"LRCwbdst"];
+    all.get(n as usize).copied().unwrap_or(b"")
+}
+
+/// Collegamenti normali tra `a` canali e `b` canali. Chi non ha il suo posto va nei più vicini, i bassi si
+/// perdono (gli altri canali li hanno già) e la somma non supera mai il massimo.
 pub fn links(a: u8, b: u8) -> Vec<Link> {
     const HALF: i32 = 46341; // -3 dB
-    let l = |from: u8, to: u8, gain| Link { from, to, gain };
-    match (a, b) {
-        (1, 2..) => vec![l(0, 0, UNITY), l(0, 1, UNITY)],
-        (2, 1) => vec![l(0, 0, UNITY / 2), l(1, 0, UNITY / 2)],
-        // Da tanti a due: il centro e i canali dietro vanno su tutti e due i lati, i bassi no.
-        (3.., 1..=2) => (0..a.min(8))
-            .filter(|&c| c != 3)
-            .flat_map(|c| {
-                let g = if c < 2 { UNITY / 2 } else { HALF / 2 };
-                let one = |to: u8| l(c, to.min(b - 1), if b == 1 { g / 2 } else { g });
-                if c == 2 { vec![one(0), one(1)] } else { vec![one(c & 1)] }
-            })
-            .collect(),
-        _ => (0..a.min(b)).map(|c| l(c, c, UNITY)).collect(),
+    let (from, to) = (spots(a), spots(b));
+    if a == 1 && b > 1 {
+        return vec![Link { from: 0, to: 0, gain: UNITY }, Link { from: 0, to: 1, gain: UNITY }];
+    }
+    if a == b || from.is_empty() || to.is_empty() {
+        return (0..a.min(b)).map(|c| Link { from: c, to: c, gain: UNITY }).collect();
+    }
+    fn go(c: u8, gain: i32, to: &[u8], put: &mut impl FnMut(usize, i32)) {
+        if let Some(i) = to.iter().position(|t| *t == c) {
+            return put(i, gain);
+        }
+        let side = to.contains(&b's');
+        let near: &[(u8, i32)] = match c {
+            b'L' | b'R' => &[(b'C', UNITY)],
+            b'C' => &[(b'L', HALF), (b'R', HALF)],
+            b'm' => &[(b'b', HALF), (b'd', HALF)],
+            b'b' if side => &[(b's', UNITY)],
+            b'd' if side => &[(b't', UNITY)],
+            b's' if to.contains(&b'b') => &[(b'b', UNITY)],
+            b't' if to.contains(&b'b') => &[(b'd', UNITY)],
+            b'b' | b's' => &[(b'L', HALF)],
+            b'd' | b't' => &[(b'R', HALF)],
+            _ => &[],
+        };
+        near.iter().for_each(|(c, g)| go(*c, (gain as i64 * *g as i64 >> 16) as i32, to, put));
+    }
+    let mut v = Vec::new();
+    for (i, &c) in from.iter().enumerate() {
+        // Dietro e lati insieme, dove c'è posto solo per due: metà della forza ciascuno.
+        let gain = if a == 8 && b < 8 && i > 3 { HALF } else { UNITY };
+        go(c, gain, to, &mut |t, gain| v.push(Link { from: i as u8, to: t as u8, gain }));
+    }
+    let most = (0..b).map(|t| v.iter().filter(|l: &&Link| l.to == t).map(|l| l.gain as i64).sum()).max().unwrap_or(0).max(UNITY as i64);
+    v.iter_mut().for_each(|l| l.gain = (l.gain as i64 * UNITY as i64 / most) as i32);
+    v
+}
+
+/// Il collegamento normale fra un suono di `n` canali e una porta aperta con `ch`.
+fn wire(p: &Port, n: u8, ch: u8) -> Vec<Link> {
+    match (p.input, p.loose) {
+        // I canali che entrano non hanno un posto: i primi, in fila (o la media dei primi due).
+        (true, _) => links(ch.min(n.max(2)), n),
+        // Uscite numerate: tutte se il suono le conosce, se no le prime due sono le casse.
+        (false, true) if n != ch => links(n, ch.min(2)),
+        _ => links(n, ch),
     }
 }
 
@@ -106,9 +145,11 @@ struct Seat {
     dev: Dev,
     rate: Rate,
     links: Vec<Link>,
+    /// Il suono coi suoi canali: byte del tubo, campioni, campioni alla frequenza nuova; e la somma, per chi registra.
     raw: Box<[u8]>,
     tmp: Box<[i32]>,
     out: Box<[i32]>,
+    sum: Box<[i64]>,
 }
 
 struct Stream {
@@ -513,15 +554,16 @@ impl Engine {
         let line = self.line(dev).ok_or(Error::Lost)?.cfg;
         let (from, to) = if port.input { (line, cfg) } else { (cfg, line) };
         let rate = Rate::new(from.ch as usize, from.rate, to.rate).ok_or(Error::Unsupported)?;
-        // Un blocco d'uscita ne chiede al massimo questi in ingresso.
-        let most = if port.input { 1 } else { rate.need(BLOCK) + 1 };
+        let (n, made) = rate.most(BLOCK);
+        let (own, out, sum) = if port.input { (made, made, made) } else { (n, BLOCK, 0) };
         Ok(Seat {
             dev,
+            links: wire(&port, cfg.ch, line.ch),
+            raw: vec![0; own * cfg.frame()].into(),
+            tmp: vec![0; own * cfg.ch as usize].into(),
+            out: vec![0; if rate.copies() { 0 } else { out * from.ch as usize }].into(),
+            sum: vec![0; sum * cfg.ch as usize].into(),
             rate,
-            links: links(from.ch, to.ch),
-            raw: vec![0; most * cfg.frame()].into(),
-            tmp: vec![0; most * from.ch as usize].into(),
-            out: vec![0; BLOCK * from.ch as usize].into(),
         })
     }
 
@@ -778,6 +820,18 @@ impl Engine {
 
     /// Ogni suono va dove vuole stare; se quella porta non c'è, o non ne ha scelta una, dove si sente adesso.
     fn settle(&mut self) {
+        // Casse collegate o tolte: la porta si riapre coi canali che servono.
+        for (c, Slot { card, lines, .. }) in self.slots.iter_mut().enumerate() {
+            for (p, line) in lines.iter_mut().enumerate() {
+                let (Some(l), Some(port)) = (&*line, card.ports().get(p)) else { continue };
+                let most = self.streams.iter().filter(|s| s.seat.dev == Dev { card: c as u8, port: p as u8 }).map(|s| s.cfg).max_by_key(|c| c.ch);
+                let ch = most.and_then(|m| port.fit(m)).map_or(l.cfg.ch, |m| m.ch);
+                if ch > l.cfg.ch || port.ch >> (l.cfg.ch - 1) & 1 == 0 {
+                    card.close(p);
+                    *line = None;
+                }
+            }
+        }
         for i in 0..self.streams.len() {
             let s = &self.streams[i];
             let cfg = s.cfg;
@@ -867,10 +921,12 @@ impl Line {
             }
             let g = self.vol;
             self.vol.now = g.to;
-            for (f, a) in acc.chunks_exact(ch).enumerate() {
-                let g = g.at(f, n);
-                for (a, o) in a.iter().zip(&mut tmp[f * ch..]) {
-                    *o = (if g == UNITY { *a } else { (*a >> 2) * g as i64 >> 14 }).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            if g.now == UNITY && g.to == UNITY {
+                acc.iter().zip(&mut *tmp).for_each(|(a, o)| *o = clip(*a));
+            } else {
+                for (f, (a, o)) in acc.chunks_exact(ch).zip(tmp.chunks_exact_mut(ch)).enumerate() {
+                    let g = g.at(f, n) as i64;
+                    a.iter().zip(o).for_each(|(a, o)| *o = clip((*a >> 2) * g >> 14));
                 }
             }
             self.cfg.fmt.write(&tmp[..n * ch], &mut ring[i * frame..(i + n) * frame], &mut self.dither);
@@ -891,7 +947,7 @@ impl Line {
             let n = BLOCK.min((self.pos - self.at) as usize).min(self.size as usize - i);
             self.cfg.fmt.read(&ring[i * frame..(i + n) * frame], &mut tmp[..n * ch]);
             for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.done) {
-                s.record(&tmp[..n * ch]);
+                s.record(&tmp[..n * ch], ch);
             }
             self.at += n as u64;
         }
@@ -916,14 +972,15 @@ impl Stream {
     /// `n` fotogrammi del suono sommati in `acc`, che ha `ch` canali.
     fn render(&mut self, acc: &mut [i64], n: usize, ch: usize) {
         let sc = self.cfg.ch as usize;
-        let need = self.seat.rate.need(n);
-        let input = &mut self.seat.tmp[..need * sc];
+        let Seat { rate, links, raw, tmp, out, .. } = &mut self.seat;
+        let need = rate.need(n);
+        let input = &mut tmp[..need * sc];
         match &mut self.src {
             Source::Pipe(p) => {
                 let frame = self.cfg.frame();
                 let got = (p.len() / frame).min(need);
-                p.read(&mut self.seat.raw[..got * frame]);
-                self.cfg.fmt.read(&self.seat.raw[..got * frame], input);
+                p.read(&mut raw[..got * frame]);
+                self.cfg.fmt.read(&raw[..got * frame], input);
                 input[got * sc..].fill(0);
                 self.frames += got as u64;
                 self.fed |= got > 0;
@@ -931,7 +988,7 @@ impl Stream {
             }
             Source::Live(g) => {
                 if let Some(t) = &mut self.tap {
-                    t.read(&mut self.seat.raw, input, sc);
+                    t.read(raw, input, sc);
                     if t.howl {
                         input.fill(0);
                     }
@@ -942,40 +999,67 @@ impl Stream {
                 self.frames += need as u64;
             }
         }
-        let out = &mut self.seat.out[..n * sc];
-        self.seat.rate.run(input, out);
         let v = self.vol;
         self.vol.now = v.to;
-        for l in self.seat.links.iter().filter(|l| (l.from as usize) < sc && (l.to as usize) < ch) {
-            let (src, dst) = (out[l.from as usize..].iter().step_by(sc), acc[l.to as usize..].iter_mut().step_by(ch));
-            if v.now == UNITY && v.to == UNITY && l.gain == UNITY {
-                src.zip(dst).for_each(|(s, d)| *d += *s as i64);
-            } else {
-                src.zip(dst).enumerate().for_each(|(i, (s, d))| *d += (*s as i64 * v.at(i, n) as i64 >> 16) * l.gain as i64 >> 16);
-            }
+        if rate.copies() {
+            return mix(acc, ch, input, sc, links, v, 0);
         }
+        let out = &mut out[..n * sc];
+        rate.run(input, out);
+        mix(acc, ch, out, sc, links, v, 1);
     }
 
-    /// Fotogrammi appena registrati (coi canali della porta) verso il tubo di chi ascolta.
-    fn record(&mut self, input: &[i32]) {
-        let Stream { cfg, src: Source::Pipe(p), seat: Seat { rate, links, raw, .. }, vol, frames, starved, .. } = self else { return };
-        let (n, frame) = (cfg.ch as usize, cfg.frame());
-        let mut none = Dither::new();
-        vol.now = vol.to;
-        rate.feed(input, |f| {
-            let mut o = [0i64; CH];
-            for l in links.iter().filter(|l| (l.from as usize) < f.len()) {
-                o[l.to as usize] += (f[l.from as usize] as i64 * vol.now as i64 >> 16) * l.gain as i64 >> 16;
-            }
-            let o = o.map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
-            // Un fotogramma entra tutto o niente: i canali non si scambiano mai.
-            if p.room() >= frame {
-                cfg.fmt.write(&o[..n], raw, &mut none);
-                p.write(&raw[..frame]);
-                *frames += 1;
-            } else {
-                *starved += 1;
-            }
-        });
+    /// Fotogrammi appena registrati (coi canali della porta, `ch`) verso il tubo di chi ascolta.
+    fn record(&mut self, input: &[i32], ch: usize) {
+        let Stream { cfg, src: Source::Pipe(p), seat: Seat { rate, links, raw, tmp, out, sum, .. }, vol, frames, starved, .. } = self else { return };
+        let (sc, frame, v) = (cfg.ch as usize, cfg.frame(), *vol);
+        vol.now = v.to;
+        let (got, up) = if rate.copies() {
+            (input, 0)
+        } else {
+            let n = rate.feed(input, out);
+            (&out[..n * ch], 1)
+        };
+        let n = got.len() / ch;
+        let (sum, tmp) = (&mut sum[..n * sc], &mut tmp[..n * sc]);
+        sum.fill(0);
+        mix(sum, sc, got, ch, links, v, up);
+        sum.iter().zip(&mut *tmp).for_each(|(s, t)| *t = clip(*s));
+        // Un fotogramma entra tutto o niente: i canali non si scambiano mai.
+        let fit = n.min(p.room() / frame);
+        cfg.fmt.write(&tmp[..fit * sc], raw, &mut Dither::new());
+        p.write(&raw[..fit * frame]);
+        *frames += fit as u64;
+        *starved += (n - fit) as u64;
+    }
+}
+
+fn clip(v: i64) -> i32 {
+    v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
+/// Somma `src` (di `sc` canali) in `acc` (di `ch`) seguendo i collegamenti. `up`: 1 se i campioni sono dimezzati.
+fn mix(acc: &mut [i64], ch: usize, src: &[i32], sc: usize, links: &[Link], v: Ramp, up: u32) {
+    fn add<'a>(pairs: impl Iterator<Item = (&'a i32, &'a mut i64)>, g: i64, up: u32) {
+        if g == UNITY as i64 {
+            pairs.for_each(|(s, d)| *d += (*s as i64) << up);
+        } else {
+            pairs.for_each(|(s, d)| *d += *s as i64 * g >> (16 - up));
+        }
+    }
+    let gain = |v: i32, l: &Link| v as i64 * l.gain as i64 >> 16;
+    let level = v.now == v.to;
+    // Ogni canale nel suo, tutti uguali: una fila sola.
+    if level && sc == ch && links.len() == ch && links.iter().enumerate().all(|(i, l)| (l.from as usize, l.to as usize, l.gain) == (i, i, links[0].gain)) {
+        return add(src.iter().zip(acc), gain(v.to, &links[0]), up);
+    }
+    let n = src.len() / sc;
+    for l in links.iter().filter(|l| (l.from as usize) < sc && (l.to as usize) < ch) {
+        let pairs = src[l.from as usize..].iter().step_by(sc).zip(acc[l.to as usize..].iter_mut().step_by(ch));
+        if level {
+            add(pairs, gain(v.to, l), up);
+        } else {
+            pairs.enumerate().for_each(|(i, (s, d))| *d += (*s as i64) * gain(v.at(i, n), l) >> (16 - up));
+        }
     }
 }

@@ -155,14 +155,24 @@ fn mescola_e_instrada() {
     assert!(near(l, (1 << 23) + (1 << 25)) && near(r, (1 << 23) + (1 << 25) + (1 << 26)), "{l} {r}");
 }
 
-/// Da 5.1 a stereo il centro si sente da tutte e due le parti e niente va fuori scala.
+/// Ogni canale va al suo posto o in quelli vicini, e niente va fuori scala.
 #[test]
-fn da_sei_canali_a_due() {
-    let l = links(6, 2);
-    let sum = |to: u8| l.iter().filter(|l| l.to == to).map(|l| l.gain).sum::<i32>();
-    assert!(sum(0) == sum(1) && sum(0) <= UNITY + UNITY / 4, "{}", sum(0));
-    assert!(l.iter().filter(|l| l.from == 2).count() == 2 && !l.iter().any(|l| l.from == 3));
-    assert_eq!(links(32, 32).len(), 32);
+fn ogni_canale_al_suo_posto() {
+    let to = |a, b, c| links(a, b).iter().filter(|l| l.from == c).map(|l| l.to).collect::<Vec<_>>();
+    for a in 1..=8 {
+        for b in 1..=8 {
+            let (l, bass) = (links(a, b), |c| a >= 6 && c == 3);
+            let sum = |t: u8| l.iter().filter(|l| l.to == t).map(|l| l.gain).sum::<i32>();
+            assert!((0..b).all(|t| sum(t) <= UNITY) && (0..b).any(|t| sum(t) >= UNITY - 9), "{a} {b}");
+            assert!((0..a).all(|c| bass(c) || l.iter().any(|l| l.from == c)), "{a} {b}: un canale si perde");
+            assert!(b == 1 || sum(0) == sum(1), "{a} {b}: più forte da una parte");
+        }
+    }
+    // Quadrifonia, 5.1, 6.1 e 7.1: dietro resta dietro, il centro sta al centro.
+    assert_eq!([to(4, 6, 2), to(4, 6, 3), to(4, 2, 2), to(4, 2, 3)], [[4], [5], [0], [1]]);
+    assert_eq!([to(6, 4, 4), to(6, 8, 4), to(6, 8, 5), to(8, 6, 4), to(8, 6, 6), to(8, 4, 7)], [[2], [6], [7], [4], [4], [3]]);
+    assert_eq!([to(6, 2, 2), to(7, 6, 4), to(7, 8, 4), to(1, 6, 0)], [[0, 1], [4, 5], [4, 5], [0, 1]]);
+    assert!(links(1, 6).iter().all(|l| l.gain == UNITY) && links(32, 32).len() == 32);
 }
 
 /// Un tono di 1 kHz dall'ingresso, a tutto volume o quasi.
