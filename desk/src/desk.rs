@@ -659,6 +659,8 @@ pub struct Desk {
     freccia: Option<((Cursor, i32, Color), Bitmap)>,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
+    /// Qualcuno ascolta il microfono (`suono::registra`).
+    ascolta: bool,
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
@@ -972,6 +974,7 @@ impl Desk {
             sotto: Vec::new(),
             freccia: None,
             ptr_hide: false,
+            ascolta: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
             nomi: Vec::new(),
@@ -2363,11 +2366,11 @@ impl Desk {
             .collect()
     }
 
-    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto «Fotocamera accesa»).
+    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto le `spie`).
     pub fn cartellini_rects(&self, n: usize) -> Vec<Rect> {
         let th = &self.th;
         let (w, h) = (th.fs * 11, th.fs_small * 3 / 2 + 6);
-        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + if crate::apps::camera::accesa() { h + 4 } else { 0 };
+        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + self.spie().len() as i32 * (h + 4);
         (0..n as i32).map(|i| Rect::new(self.w - w - 6, y + i * (h + 4), w, h)).collect()
     }
 
@@ -2995,6 +2998,9 @@ impl Desk {
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
+        }
+        if self.ascolta != crate::suono::registra() {
+            (self.ascolta, self.scene_ok, busy) = (!self.ascolta, false, true);
         }
         if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
             self.aiuto.echo = None;
@@ -5927,11 +5933,17 @@ impl Desk {
         v
     }
 
-    /// Chi guarda o registra ora (fotocamera, schermo): i segni della capsula ambra dell'isola dello
+    /// Chi guarda o ascolta ora (fotocamera, microfono, schermo): i segni della capsula ambra dell'isola dello
     /// stato, mai nascosti (Ivan 21/12/2026: l'icona, non la scritta).
     fn acceso(&self) -> Vec<Sym> {
-        let on = [(crate::apps::camera::accesa(), Sym::Camera), (self.rec.is_some(), Sym::Rec)];
+        let on = [(crate::apps::camera::accesa(), Sym::Camera), (self.ascolta, Sym::Voce), (self.rec.is_some(), Sym::Rec)];
         on.iter().filter(|o| o.0 && self.menu_alto()).map(|o| o.1).collect()
+    }
+
+    /// Dove non c'è la capsula: le scritte sotto la barra.
+    fn spie(&self) -> Vec<&'static str> {
+        let on = [(crate::apps::camera::accesa(), "Fotocamera accesa"), (self.ascolta, "Microfono acceso")];
+        on.iter().filter(|o| o.0 && !self.menu_alto()).map(|o| crate::lang::tr(o.1)).collect()
     }
 
     /// Segni in più nell'isola dello stato, solo se accesi; oltre due stanno dietro la freccia finché
@@ -7399,11 +7411,11 @@ impl Desk {
             let full = Rect::new(0, 0, self.w, self.h);
             p.fill(full, rgba(0, a));
         }
-        // Fotocamera accesa: la disegna il sistema, sopra tutto, e nessuna app la copre.
-        if crate::apps::camera::accesa() && self.acceso().is_empty() {
-            let (th, t) = (self.th, crate::lang::tr("Fotocamera accesa"));
+        // Fotocamera e microfono accesi: lo disegna il sistema, sopra tutto, e nessuna app lo copre.
+        for (k, t) in self.spie().into_iter().enumerate() {
+            let th = self.th;
             let fs = th.fs_small;
-            let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4, p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
+            let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4 + k as i32 * (fs * 3 / 2 + 10), p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
             let r = Rect::new(self.w - r.w - 6, r.y, r.w, r.h);
             p.rrect(r, r.h / 2, rgba(0x000000, 200));
             p.circle(r.x + 6 + fs / 2, r.cy(), fs / 3, th.seal);

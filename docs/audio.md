@@ -31,7 +31,8 @@
 
 - **Un giro ogni millisecondo, dentro l'interrupt del timer.** Un disegno lento o un'app bloccata non fermano il suono.
 - **Solo numeri interi**, anche ora che il kernel x86 ha la virgola mobile: il risultato è lo stesso su ogni macchina. Un campione è a 32 bit e le somme a 64: un suono fino a 32 bit interi esce identico, bit per bit, se è solo e a volume pieno.
-- **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona (errore a -100 dB, banda fino a 20 kHz a 44,1).
+- **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona: errore a -138 dB o meno, piatto fino a 20 kHz anche a 44,1, ciò che non ci sta più ripiega a -141 dB (§4).
+- **Ogni canale al suo posto.** L'ordine è quello dei file WAV: sinistra, destra, centro, bassi, dietro, lati, fino a 7.1. Se le casse sono meno dei canali, chi non ha la sua va nelle più vicine e la somma non satura mai. Se si collegano altre casse a suono partito, la porta si riapre coi canali giusti. Un'interfaccia da studio con le uscite solo numerate non è un impianto: ciò che non la riempie tutta va sulle prime due.
 - **La rete non passa davanti.** Il lavoro della rete nello stesso interrupt gira con gli interrupt accesi: il giro del suono lo interrompe.
 - **L'anticipo sulla scheda si regola da solo:** una volta e mezza il salto più lungo visto di recente. Se la macchina balbetta si allarga, poi torna stretto.
 - **Un brano o un filmato ha 25 ms di scorta,** perché nessuno li suona dal vivo (`Engine::calm`): un ritardo della macchina non si sente. Appena sulla stessa uscita si suona dal vivo la scorta torna stretta.
@@ -72,6 +73,19 @@ Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia ve
 
 **Un'altra app** apre `Cosa::Viva(frequenza, chi suona, vero se vuole l'ingresso)`: chi suona è un `haudio::engine::Play`, che riceve pochi fotogrammi già pieni di ciò che entra e li cambia sul posto, senza chiedere memoria.
 
+## 2 ter. Le app isolate
+
+Un'app nella sua sandbox suona, registra e ascolta le tastiere con una chiamata sola, `Call::Sound` ([app-sandbox.md](app-sandbox.md) §4). Così le tre parti si parlano:
+
+- **L'app** (`apps/kit.rs`, `Suono`) dà o prende campioni dalla sua pagina dati, nel formato e alla frequenza che vuole. Non vede schede né porte.
+- **Il monolite** controlla permesso e misure prima di tutto: `AUDIO` per suonare, `MIC` per ascoltare un ingresso. Quota fissa per app: 4 suoni aperti e 1 MB in tutto.
+- **Il motore** ha i tubi, che sono del kernel: la memoria di un'app può stare fuori dalla RAM, e l'interrupt del suono non la tocca mai. L'app, da qualunque core, scrive solo nel suo tubo; al motore lo attacca il ciclo principale (`x86/kernel/src/usersnd.rs`).
+- **L'app dorme finché serve.** L'interrupt la sveglia quando il tubo è mezzo vuoto, o ha qualcosa per lei. Un'app che non risponde non si chiama due volte.
+- **Tolto il permesso, il suono si chiude** al fotogramma dopo; un'app in sottofondo senza `BACKGROUND` tace e riprende da dove era.
+- **Il microfono acceso si vede.** Se qualcuno ascolta un ingresso (oggi le app isolate e Diapason), nella barra compare il segno ambra accanto a quello della fotocamera: lo dice il motore (`Engine::recording`), non l'app.
+
+Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 20 ms su un altro core, senza un vuoto. Manca: ARM64, dove il player non è ancora collegato e la chiamata risponde di no.
+
 ## 3. Regole per un driver
 
 1. Codice puro in `haudio/`, registri dietro un tratto, provato sull'host con una scheda finta.
@@ -87,15 +101,36 @@ Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia ve
 | Scheda finta, tempo finto (`cargo test --manifest-path haudio/Cargo.toml`) | dal tubo dell'app alla scheda | 1,7 ms |
 | | dal microfono all'uscita, stessa scheda, con quattro giri per millesimo | 0,85 ms (1,9 con uno) |
 | | dal microfono all'uscita di un'altra scheda con pacchetti da un millesimo e l'orologio storto, senza un vuoto | 2,8 ms |
-| Un core a 2,1 GHz | costo del giro, un suono alla frequenza della scheda | 0,3 µs |
-| | costo del giro, un suono ricampionato | circa 10 µs |
-| | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
+| Un core a 2,1 GHz | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
 | | intonazione del sintetizzatore su tutta la tastiera | entro 0,2 centesimi di semitono |
 | | i 128 suoni, tutti | intonati entro 30 centesimi (vibrato compreso), stesso volume entro 10 dB |
 | QEMU (`x86/scripts/test-audio.sh`) | dal motore alla scheda | 7-10 ms |
 | | dal tasto della tastiera USB al pianoforte che esce dalla scheda USB | 6 ms di solito |
 | | dalla tastiera collegata al pianoforte tutto pronto | 1,4 s (l'emulatore è molto più lento di un PC) |
 | | costo del giro con quattro ingressi e quattro uscite USB aperti | 0,15 ms |
+
+Costo del motore per ogni millesimo di suono, in milionesimi di secondo di un core a 2,1 GHz (10 = 1%), il 23/12/2026 prima e dopo l'ottimizzazione. Mediana di 25 giri alternati; si rifà con `cargo run --release --example misure` in `haudio/`:
+
+| Che cosa suona | Prima | Dopo |
+|---|---|---|
+| uno stereo alla frequenza della scheda | 0,38 | 0,24 |
+| otto stereo a 16 bit col volume abbassato | 1,90 | 1,15 |
+| uno da 44,1 a 48 kHz | 5,65 | 2,04 |
+| otto da 44,1 a 48 kHz | 43,8 | 14,8 |
+| uno da 96 a 48 kHz | 14,8 | 2,9 |
+| un 7.1 da 44,1 kHz su otto casse | 19,7 | 6,1 |
+| 32 canali a 96 kHz, in uscita | 9,4 | 5,3 |
+| 32 canali a 96 kHz, registrati | 8,5 | 5,4 |
+
+| Cambio di frequenza | Prima | Dopo |
+|---|---|---|
+| errore su una nota da 997 Hz | da -103 a -111 dB | da -139 a -147 dB |
+| errore sugli acuti | da -93 a -96 dB | da -138 a -145 dB |
+| livello a 20 kHz, da 44,1 a 48 | -0,62 dB | 0,00 dB |
+| ciò che ripiega, da 96 a 48 | -97 dB | -141,6 dB |
+| attesa | 0,7 ms | 1,0-1,1 ms (l'ascolto dal vivo non passa di qui) |
+
+I lettori dei file, un minuto di musica stereo su un core, quante volte più svelti del tempo reale: MP3 327, AAC 338, FLAC 431, Vorbis 291, Opus 208, Apple Lossless 291, Dolby Digital 462, Digital Plus 485. ffmpeg sulla stessa macchina va da 194 a 417.
 
 In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, e l'anticipo li copre. Su una scheda vera la posizione avanza di pochi fotogrammi per volta e ci si aspetta il valore della scheda finta. **Da verificare su un PC vero**: la prova è la stessa (`KERNEL_FEATURES=audio-test`), i numeri escono sulla seriale.
 
@@ -116,6 +151,8 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
 
 **Musica, che cosa apre:** MP3, FLAC, WAV, AIFF, Ogg (Vorbis, Opus, FLAC), M4A con AAC o Apple Lossless, MKA, AAC con ADTS e MIDI, coi titoli e la copertina. AAC (`prisma/src/audio/aac.rs`) è solo Low Complexity, fino a 7.1: confrontato con ffmpeg su 26 file da 8 a 96 kHz, la differenza più grande è un cinquantesimo di gradino a 16 bit. Di un file HE-AAC suona la base, senza gli acuti ricostruiti. Apple Lossless (`alac.rs`, 16-32 bit) esce identico bit per bit, provato a 16 e 24 bit fino a 7 canali. I codec a pacchetti (AAC, Apple Lossless, Opus, Vorbis nei filmati) stanno nel registro di sistema `prisma::codec`, escono a 32 bit e li usano tutte le app; `audio::Stream::open` apre un brano o il suono di un filmato. Non provati: gli impulsi di AAC, la finestra Kaiser-Bessel sui blocchi corti, ALAC a 20 e 32 bit (nessun codificatore a portata li scrive).
+
+**Dolby Digital e Digital Plus** (`prisma/src/audio/ac3/`): brani `.ac3`, `.eac3`, `.ec3` e il suono dei filmati MKV, MP4 e TS, fino a 7.1, ogni canale al suo posto. Un film in Atmos per lo streaming è un Digital Plus con in più gli oggetti: si sente tutta la base a 5.1 o 7.1, gli oggetti no ([TS 103 420](https://www.etsi.org/deliver/etsi_TS/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf); i brevetti sono probabilmente validi, da verificare). I brevetti dei due formati di base risultano scaduti ([2017](https://gigazine.net/gsc_news/en/20170321-ac-3-patent-expired), [gennaio 2026](https://www.phoronix.com/news/Dolby-Digital-Plus-E-AC3-2026)), ma non è un parere legale; «Dolby» resta un marchio e non si usa come nome di una funzione del sistema. Scritto dallo standard pubblico [A/52:2018](https://www.atsc.org/wp-content/uploads/2015/03/A52-2018.pdf); una parte delle tabelle viene da `oxideav` (MIT, licenza accanto). Mancano «enhanced coupling» e la correzione prima dei colpi; e poi TrueHD, DTS e il passaggio diretto al sintoamplificatore.
 
 **Musica, che cosa manca:** MP3 e Ogg Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
 

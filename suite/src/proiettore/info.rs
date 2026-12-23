@@ -34,7 +34,7 @@ pub fn support(t: &c::Track) -> Support {
 /// nome, se è video, trattamento.
 pub fn codecs() -> Vec<(&'static str, bool, Support)> {
     use Codec::*;
-    [H264, H265, Vp8, Vp9, Av1, Mpeg4, Mpeg2, Mjpeg, Hkv, Theora, Aac, Mp3, Mp2, Vorbis, Opus, Flac, Ac3, Pcm]
+    [H264, H265, Vp8, Vp9, Av1, Mpeg4, Mpeg2, Mjpeg, Hkv, Theora, Aac, Mp3, Mp2, Vorbis, Opus, Flac, Ac3, Eac3, Pcm]
         .into_iter()
         .map(|k| {
             let video = matches!(k, H264 | H265 | Vp8 | Vp9 | Av1 | Mpeg4 | Mpeg2 | Mjpeg | Hkv | Theora);
