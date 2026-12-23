@@ -74,7 +74,7 @@ impl<'a> Giro<'a, '_> {
             let bit = q.canali.iter().map(|c| (c.0 + c.1) as u32).max()?;
             immagini::come(&q, if forma == Memoria { bit.div_ceil(8) } else { q.parole() * 4 }, [0, 1, 2, 3], false, false)
         };
-        let come = figura.nota.or_else(detto).map_or_else(|| Parola::Viva(figura.ferma.at(figura.posto + 2)), Parola::Nota);
+        let come = figura.nota.or_else(detto).map_or_else(|| Parola::Viva(figura.ferma.at(figura.posto + immagini::COME)), Parola::Nota);
         let scritta = f.diretta && f.forma != DISEGNO && p.m.deco(chi, deco::NON_SCRITTO).is_none();
         let intera = matches!(p.m.tipo(f.valore)?, Tipo::Intero(..));
         Ok((Vista { g, mem: if scritta { figura.viva } else { figura.ferma }, chi: figura.ferma, posto: figura.posto, come, forma, fila: f.fila, intera }, f))
