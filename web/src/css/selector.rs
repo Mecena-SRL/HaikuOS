@@ -117,6 +117,15 @@ impl Selector {
         }
         s
     }
+    /// Quanti selettori semplici contiene.
+    fn size(&self) -> usize {
+        let all = |l: &[Selector]| l.iter().map(Selector::size).sum::<usize>();
+        self.parts.iter().flat_map(|p| &p.0).map(|s| 1 + match s {
+            Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => all(l),
+            Simple::Has(l) => l.iter().map(|x| x.1.size()).sum(),
+            _ => 0,
+        }).sum()
+    }
 }
 
 fn max_spec(list: &[Selector]) -> Specificity {
@@ -162,6 +171,8 @@ pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector
         })
     }
     let mut out = Vec::new();
+    // Un elenco dentro l'altro si moltiplica: oltre questi semplici la regola non vale.
+    let mut room = 20_000usize;
     for part in prelude.split(|c| *c == Cv::Tok(Tok::Comma)) {
         let mut v = Vec::new();
         if !has_nest(part) {
@@ -180,10 +191,12 @@ pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector
                 one.parts[left].0.extend(par.parts[0].0.iter().cloned());
                 one.parts[left].1 = par.parts[0].1;
                 one.parts.extend(par.parts[1..].iter().cloned());
+                room = room.checked_sub(one.size())?;
                 out.push(one);
             }
         } else {
             sel.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents));
+            room = room.checked_sub(sel.size())?;
             out.push(sel);
         }
     }

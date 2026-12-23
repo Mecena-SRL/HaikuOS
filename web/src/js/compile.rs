@@ -1,13 +1,14 @@
 //! Dall'albero al codice a registri. Una variabile usata solo dalla sua funzione è un registro; quelle prese
 //! da funzioni annidate stanno in ambienti (`Kind::Env`), uno per ambito, così ogni giro di ciclo ha i suoi.
-use super::here;
 use super::parse::*;
 use super::value::{Atoms, Props, Str, Value};
-use super::vm::{Code, EvalScope, Handler, Op, OpenScope, Source, ODD_ARGS, REG_ARGS};
+use super::vm::{Code, Fun, Handler, Op, Site, Source, ODD_ARGS, REG_ARGS};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::{Cell, OnceCell};
+use core::iter::successors;
 
 type R<X> = Result<X, String>;
 /// Bit che distingue una costante da un registro nel secondo operando.
@@ -21,6 +22,7 @@ enum Loc {
     Glob,
 }
 
+#[derive(Clone, Copy)]
 struct Var {
     loc: Loc,
     kind: Dk,
@@ -30,6 +32,7 @@ struct Var {
 }
 
 /// Un ambito aperto.
+#[derive(Default)]
 struct Sc {
     vars: Vec<Var>,
     map: Props,
@@ -42,6 +45,41 @@ struct Sc {
     top: u8,
     /// Variabile con l'oggetto delle `var` nate da un `eval`; true = da quello dei parametri.
     vo: Option<(usize, bool)>,
+    /// Com'è per chi si compila dopo.
+    kept: Option<Rc<Around>>,
+}
+
+/// Un ambito, e quelli intorno, per il codice che si compila dopo (le funzioni alla prima chiamata, un `eval`):
+/// solo le variabili che stanno in un ambiente o in un altro modulo.
+#[derive(Default)]
+pub struct Around {
+    s: Sc,
+    up: Option<Rc<Around>>,
+    /// È l'ultimo di una funzione: dove lei comincia e se esiste da subito.
+    fun: Option<(u32, bool)>,
+    /// I bit della funzione vera più vicina.
+    fl: u16,
+    /// Qui `this` può non esserci ancora: c'è intorno il costruttore di una classe derivata.
+    derived: bool,
+}
+impl Around {
+    pub fn outward(&self) -> impl Iterator<Item = &Around> {
+        successors(Some(self), |x| x.up.as_deref())
+    }
+    /// Ha un ambiente suo.
+    pub fn env(&self) -> bool {
+        self.s.env > 0
+    }
+    /// Le variabili e il loro posto nell'ambiente.
+    pub fn names(&self) -> impl Iterator<Item = (&Str, u16)> {
+        self.s.map.iter().filter_map(|(n, p)| match p.v {
+            Value::Int(i) => if let Loc::Env(j) = self.s.vars[i as usize].loc { Some((n, j)) } else { None },
+            _ => None,
+        })
+    }
+}
+fn derived(fl: u16) -> bool {
+    fl & (DERIVED | CLASS) == DERIVED | CLASS
 }
 
 /// Dove vive una `var`.
@@ -92,14 +130,11 @@ pub struct Compiler<'a> {
     fs: Vec<Fc>,
     atoms: &'a mut Atoms,
     src: Rc<Source>,
-    /// `fs[0]` sono gli ambiti di chi ha chiamato `eval`.
-    outer: bool,
+    /// Gli ambiti intorno a `fs[0]`.
+    outer: Option<Rc<Around>>,
     /// Funzioni di un blocco che non diventano `var`: il nome è già preso.
     skip: Vec<Str>,
-    /// Il testo usa `f.arguments`: le funzioni semplici tengono da parte i loro argomenti.
-    old: bool,
-    /// La pila non deve scendere sotto questo indirizzo.
-    floor: usize,
+    lim: Limit,
 }
 
 enum Place {
@@ -173,25 +208,25 @@ fn named(q: &Pat) -> Option<Str> {
     if let Pat::Id(n, _) | Pat::To(Expr::Id(n, _)) = q { Some(n.clone()) } else { None }
 }
 
-pub fn compile(f: Box<Func>, atoms: &mut Atoms, src: Rc<Source>, outer: Option<Rc<EvalScope>>, floor: usize) -> R<Rc<Code>> {
-    let old = !src.hidden && src.text.contains(".arguments");
-    let mut c = Compiler { fs: Vec::new(), atoms, src, outer: outer.is_some(), skip: Vec::new(), old, floor };
-    if let Some(o) = &outer {
-        // le variabili di chi ha chiamato `eval`, tutte negli ambienti
-        let mut fc = c.fc(0);
-        fc.c.fl = o.fl as u32;
-        for x in o.scopes.iter().rev() {
-            let mut s = Sc { vars: Vec::new(), map: Props::default(), env: x.env as u16, undef: 0, jumpy: false, with: x.with, top: x.top, vo: None };
-            for (n, i, k) in &x.names {
-                s.map.add(n.clone(), Value::Int(s.vars.len() as i32), 0);
-                s.vars.push(Var { loc: Loc::Env(*i), kind: *k, end: u32::MAX, early: true });
-            }
-            s.vo = var_obj(&s.map);
-            fc.sc.push(s);
-        }
-        c.fs.push(fc);
+pub fn compile(f: Box<Func>, atoms: &mut Atoms, src: Rc<Source>, outer: Option<Rc<Around>>, lim: Limit) -> R<Rc<Code>> {
+    if !src.hidden && src.text.contains(".arguments") {
+        src.old.set(true);
     }
-    c.function(f, None)
+    Compiler { fs: Vec::new(), atoms, src, outer, skip: Vec::new(), lim }.function(f, None)
+}
+/// Il primo di questi nomi privati che chi chiama un `eval` non vede.
+pub fn missing<'a>(v: &'a [Str], outer: &Option<Rc<Around>>) -> Option<&'a Str> {
+    v.iter().find(|n| !outer.iter().flat_map(|o| o.outward()).any(|x| x.s.map.find(n).is_some()))
+}
+/// Compila una funzione rimasta da fare.
+pub fn later(f: &Fun, atoms: &mut Atoms, lim: Limit) -> R<Rc<Code>> {
+    let Some(l) = f.later.take() else { return Err(String::new()) };
+    let r = again(&f.src.text, atoms, &l.0, f.fl, lim);
+    let r = r.and_then(|t| Compiler { fs: Vec::new(), atoms, src: f.src.clone(), outer: Some(l.1.clone()), skip: Vec::new(), lim }.function(t, f.name.clone()));
+    if r.is_err() {
+        f.later.set(Some(l));
+    }
+    r
 }
 
 fn var_obj(m: &Props) -> Option<(usize, bool)> {
@@ -205,13 +240,13 @@ fn var_obj(m: &Props) -> Option<(usize, bool)> {
 impl Compiler<'_> {
     fn fc(&self, pos: u32) -> Fc {
         let c = Code {
-            ops: Vec::new(), k: Vec::new(), keys: Vec::new(), fns: Vec::new(), pos: Vec::new(), tries: Vec::new(), evals: Vec::new(), strs: Vec::new(), nregs: 0, nparams: 0, len: 0, fl: 0,
-            name: None, src: self.src.clone(), start: pos, end: pos, regex: Vec::new(), globals: Vec::new(), mapped: Vec::new(), strict: Vec::new(),
+            ops: Vec::new(), k: Vec::new(), keys: Vec::new(), fns: Vec::new(), pos: Vec::new(), tries: Vec::new(), evals: Vec::new(), strs: Vec::new(), nregs: 0, nparams: 0, fl: 0,
+            name: None, src: self.src.clone(), start: pos, regex: Vec::new(), globals: Vec::new(), mapped: Vec::new(), strict: Vec::new(),
         };
         Fc { c, free: 0, base: 0, raw: None, sc: Vec::new(), tg: Vec::new(), gaps: Vec::new(), envs: 0, chains: Vec::new(), cv: None, labels: Vec::new(), pos, hoisted: false, global: false, out: false }
     }
     fn deeper(&self) -> R<()> {
-        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { Ok(()) }
+        self.lim.check()
     }
     fn f(&mut self) -> &mut Fc {
         let n = self.fs.len() - 1;
@@ -303,7 +338,7 @@ impl Compiler<'_> {
             (_, t) => t as u8,
         };
         let vo = if s.eval { var_obj(&s.map) } else { None };
-        let mut sc = Sc { vars: Vec::with_capacity(s.vars.len()), map: s.map, env: 0, undef: 0, jumpy: s.jumpy, with: false, top, vo };
+        let mut sc = Sc { vars: Vec::with_capacity(s.vars.len()), map: s.map, env: 0, undef: 0, jumpy: s.jumpy, with: false, top, vo, kept: None };
         let global = |k: Dk| top == 2 && k != Dk::Hidden;
         let held = |d: &&Decl| d.cap && d.kind != Dk::Import && !global(d.kind);
         // chi si può leggere troppo presto parte vuoto
@@ -393,32 +428,64 @@ impl Compiler<'_> {
     /// potrebbero averlo: quelli dei `with` e (true) quelli delle `var` nate da un `eval`.
     #[allow(clippy::type_complexity)]
     fn find(&self, n: &Str, pos: u32) -> (Loc, u16, Dk, bool, Vec<(Loc, u16, bool)>) {
-        let (mut up, mut withs) = (0, Vec::new());
-        let last = self.fs.len() - 1;
-        for (fi, f) in self.fs.iter().enumerate().rev() {
-            for s in f.sc.iter().rev() {
-                if let Some(Value::Int(i)) = s.map.get(n).map(|p| &p.v) {
-                    let v = &s.vars[*i as usize];
-                    // dentro una funzione annidata conta quando nasce la funzione
-                    let (at, hoisted) = match self.fs.get(fi + 1) {
-                        Some(g) if fi < last => (g.pos, g.hoisted),
-                        _ => (pos, false),
-                    };
-                    let check = if v.kind == Dk::Param { at < v.end && !hoisted } else { lexical(v.kind) && (at < v.end || hoisted && v.end > 0 || s.jumpy) };
-                    return (v.loc, up, v.kind, check, withs);
-                }
-                if s.with {
-                    if let Some(v) = s.vars.first() {
-                        withs.push((v.loc, up, false));
-                    }
-                }
-                if let Some((i, _)) = s.vo {
-                    withs.push((s.vars[i].loc, up, true));
-                }
-                up += (s.env > 0) as u16;
+        // dentro una funzione annidata conta quando nasce la funzione
+        let (mut up, mut withs, mut at, mut hoisted) = (0, Vec::new(), pos, false);
+        for (s, fun) in self.scopes() {
+            if let Some(Value::Int(i)) = s.map.get(n).map(|p| &p.v) {
+                let v = &s.vars[*i as usize];
+                let check = if v.kind == Dk::Param { at < v.end && !hoisted } else { lexical(v.kind) && (at < v.end || hoisted && v.end > 0 || s.jumpy) };
+                return (v.loc, up, v.kind, check, withs);
             }
+            if s.with {
+                if let Some(v) = s.vars.first() {
+                    withs.push((v.loc, up, false));
+                }
+            }
+            if let Some((i, _)) = s.vo {
+                withs.push((s.vars[i].loc, up, true));
+            }
+            up += (s.env > 0) as u16;
+            (at, hoisted) = fun.unwrap_or((at, hoisted));
         }
         (Loc::Glob, 0, Dk::Var, false, withs)
+    }
+    /// Gli ambiti che si vedono da qui, dal più interno; l'ultimo di ogni funzione dice dove lei comincia e se esiste
+    /// da subito.
+    fn scopes(&self) -> impl Iterator<Item = (&Sc, Option<(u32, bool)>)> {
+        let open = self.fs.iter().rev().flat_map(|f| f.sc.iter().enumerate().rev().map(move |(i, s)| (s, (i == 0).then_some((f.pos, f.hoisted)))));
+        open.chain(self.outer.iter().flat_map(|o| o.outward()).map(|x| (&x.s, x.fun)))
+    }
+    /// Gli ambiti aperti qui, per chi si compila dopo.
+    fn around(&mut self) -> Rc<Around> {
+        let mut up = self.outer.clone();
+        for (i, f) in self.fs.iter_mut().enumerate() {
+            // il contesto è della funzione vera, non del codice di un `eval` in mezzo
+            let (own, real) = (f.c.fl as u16, f.c.fl as u16 & ARROW == 0 && !(i == 0 && up.is_some() && f.c.fl as u16 & TOP != 0));
+            for (j, s) in f.sc.iter_mut().enumerate() {
+                let new = s.kept.is_none();
+                let k = s.kept.take().unwrap_or_else(|| {
+                    let mut k = Sc { env: s.env, jumpy: s.jumpy, with: s.with, top: s.top, ..Sc::default() };
+                    for (n, p) in s.map.iter() {
+                        let v = if let Value::Int(i) = p.v { s.vars[i as usize] } else { continue };
+                        if matches!(v.loc, Loc::Env(_) | Loc::Imp(_)) {
+                            k.map.add(n.clone(), Value::Int(k.vars.len() as i32), 0);
+                            k.vars.push(v);
+                        }
+                    }
+                    k.vo = var_obj(&k.map);
+                    let (fl, der) = up.as_ref().map_or((TOP, false), |u| (u.fl, u.derived));
+                    Rc::new(Around { s: k, up: up.clone(), fun: (j == 0).then_some((f.pos, f.hoisted)), fl: if real { own } else { fl }, derived: der || derived(own) })
+                });
+                // un blocco che non aggiunge niente si salta
+                let k = match &k.up {
+                    Some(u) if new && j > 0 && k.s.env == 0 && k.s.vars.is_empty() => u.clone(),
+                    _ => k,
+                };
+                s.kept = Some(k.clone());
+                up = Some(k);
+            }
+        }
+        up.unwrap_or_default()
     }
     /// Il registro di `n`, che sta nascendo: il suo valore si può costruire lì, se nessuno la legge prima.
     fn born(&self, n: &Str) -> Option<u16> {
@@ -443,7 +510,7 @@ impl Compiler<'_> {
     /// Dove vive la `var` (o la funzione) `n` dichiarata qui; `copy`: i nomi dei blocchi in mezzo non contano.
     fn var_at(&self, n: &Str, copy: bool) -> At {
         let mut up = 0;
-        for s in self.fs.iter().rev().flat_map(|f| f.sc.iter().rev()) {
+        for (s, _) in self.scopes() {
             let own = match s.map.get(n).map(|p| &p.v) {
                 Some(Value::Int(i)) if !s.with => Some(&s.vars[*i as usize]),
                 _ => None,
@@ -604,7 +671,7 @@ impl Compiler<'_> {
     /// La chiave di `#n`; il codice di un `eval` può nominarne una che non c'è.
     fn private(&mut self, n: &Str, pos: u32) -> R<u16> {
         match self.find(n, pos).0 {
-            Loc::Glob => Err(alloc::format!("Private field '{n}' must be declared in an enclosing class")),
+            Loc::Glob => Err(no_field(n)),
             _ => self.load(n, pos, None, None, false),
         }
     }
@@ -711,31 +778,39 @@ impl Compiler<'_> {
 
     #[inline(never)]
     fn closure(&mut self, f: Box<Func>, d: u16) -> R<()> {
-        let c = self.function(f, None)?;
+        let c = self.fun(f, None)?;
         let k = self.f().c.fns.len() as u32;
-        self.f().c.fns.push(c);
+        self.f().c.fns.push(c.into());
         self.op(Op::Fn { d, k });
         Ok(())
     }
-
     /// `label`: nome da mostrare al posto di quello dichiarato.
+    fn fun(&mut self, f: Box<Func>, label: Option<Str>) -> R<Fun> {
+        let name = label.or(f.name.clone()).map(|n| if n.as_str() == "*default*" { "default".into() } else { n });
+        let r = Fun { fl: f.fl, len: f.len, name, src: self.src.clone(), start: f.pos, end: f.end, code: OnceCell::new(), later: Cell::new(None) };
+        if let Inside::Later(l) = &f.inside {
+            r.later.set(Some(Box::new((l.clone(), self.around()))));
+        } else {
+            let c = self.function(f, r.name.clone())?;
+            r.code.get_or_init(|| c);
+        }
+        Ok(r)
+    }
+
     #[inline(never)]
-    fn function(&mut self, f: Box<Func>, label: Option<Str>) -> R<Rc<Code>> {
-        let mut fc = self.fc(f.pos);
-        fc.hoisted = f.fl & DECL != 0;
-        fc.global = f.fl & (TOP | MODULE) == TOP && !self.src.eval;
-        fc.out = f.fl & (TOP | STRICT) == TOP && self.src.eval;
-        fc.c.fl = f.fl as u32 | if self.old && f.fl & PLAIN == 0 { REG_ARGS } else { 0 } | if f.rest.is_none() && f.params.iter().all(|p| matches!(p, (Pat::Id(..), None))) { 0 } else { ODD_ARGS };
-        fc.c.name = label.or(f.name.clone()).map(|n| if n.as_str() == "*default*" { "default".into() } else { n });
-        (fc.c.start, fc.c.end) = (f.pos, f.end);
-        fc.c.nparams = f.params.len() as u16;
-        fc.c.len = f.params.iter().take_while(|p| p.1.is_none()).count() as u16;
-        fc.free = f.params.len() as u16;
-        fc.c.nregs = fc.free;
+    fn function(&mut self, f: Box<Func>, name: Option<Str>) -> R<Rc<Code>> {
+        let Func { name: own, fl, pos, inside: Inside::Tree(t), .. } = *f else { return Err(String::new()) };
+        let mut fc = self.fc(pos);
+        fc.hoisted = fl & DECL != 0;
+        fc.global = fl & (TOP | MODULE) == TOP && !self.src.eval;
+        fc.out = fl & (TOP | STRICT) == TOP && self.src.eval;
+        fc.c.fl = fl as u32 | if self.src.old.get() && fl & PLAIN == 0 { REG_ARGS } else { 0 } | if t.rest.is_none() && t.params.iter().all(|p| matches!(p, (Pat::Id(..), None))) { 0 } else { ODD_ARGS };
+        fc.c.name = name;
+        let np = t.params.len() as u16;
+        (fc.c.nparams, fc.c.nregs, fc.free) = (np, np, np);
         self.fs.push(fc);
-        let top = f.fl & TOP != 0;
-        let np = f.params.len();
-        let mut scope = f.scope;
+        let top = fl & TOP != 0;
+        let mut scope = t.scope;
         let fns = core::mem::take(&mut scope.fns);
         let mut out = Vec::new();
         if self.f().global {
@@ -762,7 +837,7 @@ impl Compiler<'_> {
             }
         }
         // i parametri semplici sono già nei primi registri
-        let mut direct: Vec<Option<Str>> = f.params.iter().map(|p| if let Pat::Id(n, _) = &p.0 { Some(n.clone()) } else { None }).collect();
+        let mut direct: Vec<Option<Str>> = t.params.iter().map(|p| if let Pat::Id(n, _) = &p.0 { Some(n.clone()) } else { None }).collect();
         for i in 0..direct.len() {
             // due parametri con lo stesso nome: vale l'ultimo
             if direct[i].is_some() && direct[i + 1..].iter().flatten().any(|m| direct[i].as_ref().is_some_and(|n| n.same(m))) {
@@ -773,7 +848,7 @@ impl Compiler<'_> {
         if self.f().out {
             self.outward(out)?;
         }
-        if f.fl & MAPPED != 0 {
+        if fl & MAPPED != 0 {
             let slot = |me: &mut Self, n: &Option<Str>| {
                 let i = me.last_idx(n.as_ref()?);
                 if let Loc::Env(j) = me.f().sc.last()?.vars[i].loc { Some(j) } else { None }
@@ -786,9 +861,8 @@ impl Compiler<'_> {
                 let m = self.f().free;
                 let t = self.var_reg(&n);
                 let t = t.unwrap_or_else(|| self.tmp());
-                let derived = f.fl & (DERIVED | CLASS) == DERIVED | CLASS && n.as_str() == "this";
                 let op = match o {
-                    Op::This { .. } if derived => Op::Hole { d: t },
+                    Op::This { .. } if derived(fl) => Op::Hole { d: t },
                     Op::This { .. } => Op::This { d: t },
                     Op::Callee { .. } => Op::Callee { d: t },
                     Op::Home { .. } => Op::Home { d: t },
@@ -803,7 +877,7 @@ impl Compiler<'_> {
                 self.f().free = m;
             }
         }
-        if let Some(n) = &f.name {
+        if let Some(n) = &own {
             if self.own_kind(n) == Some(Dk::Own) {
                 let m = self.f().free;
                 let t = self.var_reg(n);
@@ -813,10 +887,10 @@ impl Compiler<'_> {
                 self.f().free = m;
             }
         }
-        if f.fl & (CLASS | DERIVED) == CLASS {
+        if fl & (CLASS | DERIVED) == CLASS {
             self.op(Op::InitF { f: u16::MAX, t: 0 });
         }
-        for (i, (q, d)) in f.params.into_iter().enumerate() {
+        for (i, (q, d)) in t.params.into_iter().enumerate() {
             let r = i as u16;
             if let Some(d) = d {
                 let mut d = d;
@@ -837,15 +911,15 @@ impl Compiler<'_> {
                 q => self.bind(q, r, To::Init)?,
             }
         }
-        if let Some(q) = f.rest {
+        if let Some(q) = t.rest {
             self.f().c.fl |= REG_ARGS;
             let m = self.f().free;
             let t = self.tmp();
-            self.op(Op::Rest { d: t, n: np as u16 });
+            self.op(Op::Rest { d: t, n: np });
             self.bind(q, t, To::Init)?;
             self.f().free = m;
         }
-        if let Some(mut s) = f.inner {
+        if let Some(mut s) = t.inner {
             // le `var` con il nome di un parametro partono dal suo valore
             let mut same = Vec::new();
             for d in s.vars.iter().filter(|d| d.kind == Dk::Var) {
@@ -864,7 +938,7 @@ impl Compiler<'_> {
         }
         self.hoist(fns)?;
         // un generatore si ferma qui fino al primo `next`, un modulo finché tutto è collegato
-        if f.fl & (GEN | MODULE) != 0 {
+        if fl & (GEN | MODULE) != 0 {
             self.op(Op::Start);
         }
         if top && self.src.value {
@@ -873,7 +947,7 @@ impl Compiler<'_> {
             self.f().base = r + 1;
             self.no_value();
         }
-        for s in f.body {
+        for s in t.body {
             self.stmt(s)?;
         }
         match self.f().cv {
@@ -882,15 +956,20 @@ impl Compiler<'_> {
             }
             None => self.ret(None)?,
         }
-        if f.fl & MODULE != 0 {
+        if fl & MODULE != 0 {
             // dove stanno le variabili, per chi le importa
-            self.snapshot(0);
+            self.site(0);
         }
-        let Some(fc) = self.fs.pop() else { return Err(String::new()) };
-        if fc.c.nregs >= KON - 1 || fc.c.keys.len() > u16::MAX as usize {
+        let Some(Fc { mut c, .. }) = self.fs.pop() else { return Err(String::new()) };
+        if c.nregs >= KON - 1 || c.keys.len() > u16::MAX as usize {
             return Err("function too large".into());
         }
-        Ok(Rc::new(fc.c))
+        c.ops.shrink_to_fit();
+        c.k.shrink_to_fit();
+        c.keys.shrink_to_fit();
+        c.pos.shrink_to_fit();
+        c.fns.shrink_to_fit();
+        Ok(Rc::new(c))
     }
     fn enter_fn(&mut self, s: Scope, direct: &[Option<Str>]) -> R<()> {
         self.enter(s, 0)?;
@@ -996,8 +1075,7 @@ impl Compiler<'_> {
             }
         }
         self.outside(&mut gap, None);
-        let fl = self.f().c.fl as u16;
-        if fl & (DERIVED | CLASS) == DERIVED | CLASS {
+        if derived(self.f().c.fl as u16) {
             let this = self.atoms.get("this");
             let m = self.f().free;
             let (loc, up, ..) = self.find(&this, 0);
@@ -1134,7 +1212,7 @@ impl Compiler<'_> {
         match s {
             Stmt::Empty => {}
             Stmt::Line(l, s) => {
-                let k = self.snapshot(l);
+                let k = self.site(l);
                 self.op(Op::Step { k });
                 return self.stmt(*s);
             }
@@ -1664,7 +1742,7 @@ impl Compiler<'_> {
                             }
                             (None, t)
                         }
-                        PKey::Priv(_) => return Err("Unexpected private name".into()),
+                        PKey::Priv(_) => return Err(String::new()),
                     };
                     let q = self.ahead(q, to);
                     let label = named(&q);
@@ -1943,7 +2021,7 @@ impl Compiler<'_> {
     fn this(&mut self, pos: u32) -> R<u16> {
         let n = self.atoms.get("this");
         let r = self.load(&n, pos, None, None, true)?;
-        if self.outer || self.fs.iter().any(|f| f.c.fl as u16 & (DERIVED | CLASS) == DERIVED | CLASS) {
+        if self.outer.as_ref().is_some_and(|o| o.derived) || self.fs.iter().any(|f| derived(f.c.fl as u16)) {
             self.op(Op::ThisOk { a: r });
         }
         Ok(r)
@@ -2031,7 +2109,7 @@ impl Compiler<'_> {
             PKey::Comp(e) => {
                 self.ex(e, Some(b + 1))?;
             }
-            PKey::Priv(_) => return Err("Unexpected private field".into()),
+            PKey::Priv(_) => return Err(String::new()),
         }
         self.op(Op::SuperF { d: b, a: b });
         Ok(b)
@@ -2801,7 +2879,7 @@ impl Compiler<'_> {
         self.at(c.at.0, c.at.1);
         match n {
             Some(n) if direct => {
-                let k = self.snapshot(0);
+                let k = self.site(0);
                 self.op(Op::CallEval { d, b, n });
                 self.op(Op::Jmp { to: k });
             }
@@ -2809,7 +2887,7 @@ impl Compiler<'_> {
                 self.op(Op::Call { d, b, n });
             }
             None if direct => {
-                let k = self.snapshot(0);
+                let k = self.site(0);
                 self.op(Op::CallEval { d, b, n: u16::MAX });
                 self.op(Op::Jmp { to: k });
             }
@@ -2820,27 +2898,12 @@ impl Compiler<'_> {
         Ok(d)
     }
     /// Gli ambiti aperti, per il codice di un `eval` diretto (o per chi si ferma alla riga `line`).
-    fn snapshot(&mut self, line: u32) -> u32 {
-        let mut e = EvalScope { scopes: Vec::new(), fl: 0, line };
-        let outer = self.outer;
-        for f in self.fs.iter().rev() {
-            for s in f.sc.iter().rev() {
-                let names = s.map.iter().filter_map(|(n, p)| match p.v {
-                    Value::Int(i) => match &s.vars[i as usize] {
-                        Var { loc: Loc::Env(j), kind, .. } => Some((n.clone(), *j, *kind)),
-                        _ => None,
-                    },
-                    _ => None,
-                });
-                e.scopes.push(OpenScope { names: names.collect(), env: s.env > 0, with: s.with, top: s.top });
-            }
-        }
-        // il contesto è della funzione vera, non del codice di un `eval` in mezzo
-        let real = |i: usize, f: &Fc| f.c.fl as u16 & ARROW == 0 && !(outer && i == 1);
-        e.fl = self.fs.iter().enumerate().rev().find(|(i, f)| real(*i, f)).map_or(TOP, |(_, f)| f.c.fl as u16) & !STRICT | (self.f().c.fl as u16 & STRICT);
-        let v = &mut self.f().c.evals;
-        v.push(Rc::new(e));
-        v.len() as u32 - 1
+    fn site(&mut self, line: u32) -> u32 {
+        let scope = self.around();
+        let c = &mut self.f().c;
+        let fl = scope.fl & !STRICT | c.fl as u16 & STRICT;
+        c.evals.push(Site { scope, fl, line });
+        c.evals.len() as u32 - 1
     }
 
     #[inline(never)]
@@ -2943,7 +3006,7 @@ impl Compiler<'_> {
                 self.closure(f, r)?;
                 self.op(Op::DefM { fl: kind << 1 | 1, o: d, k, f: r });
             }
-            Prop::Cover(..) => return Err("Invalid shorthand property initializer".into()),
+            Prop::Cover(..) => return Err(String::new()),
         }
         Ok(())
     }
@@ -2970,12 +3033,9 @@ impl Compiler<'_> {
             self.ex(p, Some(b))?;
         }
         let ctor = c.ctor.unwrap_or_else(|| self.default_ctor(h, c.pos));
-        let mut code = self.function(ctor, Some(label.unwrap_or_else(|| "".into())))?;
-        if let Some(x) = Rc::get_mut(&mut code) {
-            (x.start, x.end) = (c.pos, c.end);
-        }
+        let f = self.fun(ctor, Some(label.unwrap_or_else(|| "".into())))?;
         let k = self.f().c.fns.len() as u16;
-        self.f().c.fns.push(code);
+        self.f().c.fns.push(Fun { start: c.pos, end: c.end, ..f }.into());
         self.at(c.pos, c.pos);
         self.op(Op::Class { h, b, k });
         for x in c.members {
@@ -3045,6 +3105,7 @@ impl Compiler<'_> {
             rest = Some(Pat::Id(a.clone(), 0));
             body.push(Stmt::Expr(Expr::SuperCall(alloc::vec![Expr::Spread(Box::new(Expr::Id(a, 0)))], pos)));
         }
-        Box::new(Func { name: None, fl: CLASS | STRICT | if derived { DERIVED } else { 0 }, params: Vec::new(), rest, scope, inner: None, body, pos, end: pos })
+        let inside = Inside::Tree(Box::new(Tree { rest, scope, body, ..Tree::default() }));
+        Box::new(Func { name: None, fl: CLASS | STRICT | if derived { DERIVED } else { 0 }, np: 0, len: 0, pos, end: pos, inside })
     }
 }

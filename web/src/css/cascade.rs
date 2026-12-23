@@ -7,225 +7,21 @@
 
 pub use super::media::{media_matches, Viewport};
 pub use super::props::rotation;
+pub use super::sheet::{imports, Origin, Stylesheet};
 pub use super::style::*;
-use super::media::{container_matches, container_name, supports};
-use super::motion::Ease;
+use super::media::{container_matches, container_name};
 use super::play::{Fx, Key, Moves};
-use super::props::{apply, compile, expand, global, Decl, P};
-use super::selector::{bloom, parse_nested, parse_selector_list, sibling_index, token_hash, MatchState, Matcher, Selector, Simple, State};
-use super::syntax::{parse_block, parse_declarations, parse_rule_list, parse_stylesheet, parse_values, Cv, Rule, Tok};
-use super::values::{keyword, single, UnitCtx};
+use super::props::{apply, expand, global, Decl, P};
+use super::selector::{bloom, sibling_index, token_hash, MatchState, Matcher};
+use super::sheet::{declared, Entry, PSEUDO};
+use super::syntax::{Cv, Tok};
+use super::values::{keyword, UnitCtx};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
+use crate::mem::Free;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-
-// --- Fogli di stile -------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Origin {
-    UserAgent,
-    Author,
-}
-
-#[derive(Debug, Clone)]
-pub struct StyleRule {
-    pub selectors: Vec<Selector>,
-    pub decls: Rc<Vec<Decl>>,
-    /// Condizione (indice in `conds`, 0 = sempre) e strato (indice in `layers`, 0 = nessuno).
-    cond: u32,
-    layer: u32,
-}
-
-/// `@media` o `@container`, valida solo insieme a quella che la contiene.
-#[derive(Debug, Clone)]
-struct Cond {
-    parent: u32,
-    container: bool,
-    prelude: Vec<Cv>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Stylesheet {
-    pub origin: Origin,
-    pub rules: Vec<StyleRule>,
-    /// URL di `@import` da caricare, con la loro condizione di `@media` (chi carica la rispetta).
-    pub imports: Vec<(String, Vec<Cv>)>,
-    /// `@keyframes`.
-    pub keyframes: Vec<(String, Rc<Vec<Key>>)>,
-    conds: Vec<Cond>,
-    /// Nomi completi degli strati in ordine di apparizione (`a`, `a.b`); il primo è vuoto.
-    layers: Vec<String>,
-    /// `@property`: nome, si eredita, valore iniziale, di un tipo che si mescola.
-    props: Vec<(String, bool, Option<Rc<Vec<Cv>>>, bool)>,
-}
-
-/// Dove ci si trova dentro un foglio: condizione, strato, selettori della regola che contiene.
-#[derive(Clone, Copy)]
-struct At<'a> {
-    cond: u32,
-    layer: u32,
-    parents: Option<&'a [Selector]>,
-}
-
-impl Stylesheet {
-    pub fn parse(css: &str, origin: Origin) -> Self {
-        Self::parse_media(css, origin, None)
-    }
-
-    /// Foglio con l'attributo `media` di `<link>` o `<style>`.
-    pub fn parse_media(css: &str, origin: Origin, media: Option<&str>) -> Self {
-        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new(), keyframes: Vec::new(), conds: Vec::new(), layers: alloc::vec![String::new()], props: Vec::new() };
-        s.conds.push(Cond { parent: 0, container: false, prelude: media.map(parse_values).unwrap_or_default() });
-        s.add_rules(parse_stylesheet(css), At { cond: 0, layer: 0, parents: None });
-        s
-    }
-
-    fn layer(&mut self, parent: u32, name: &str) -> u32 {
-        let mut full = self.layers[parent as usize].clone();
-        let mut last = parent;
-        // Anche gli strati che contengono (`a` di `a.b`) prendono il loro posto.
-        for part in name.split('.') {
-            if !full.is_empty() {
-                full.push('.');
-            }
-            full.push_str(part);
-            last = match self.layers.iter().position(|l| *l == full) {
-                Some(i) => i as u32,
-                None => {
-                    self.layers.push(full.clone());
-                    self.layers.len() as u32 - 1
-                }
-            };
-        }
-        last
-    }
-
-    fn push(&mut self, selectors: Vec<Selector>, decls: Vec<Decl>, at: At) {
-        if !decls.is_empty() {
-            self.rules.push(StyleRule { selectors, decls: Rc::new(decls), cond: at.cond, layer: at.layer });
-        }
-    }
-
-    fn add_rules(&mut self, rules: Vec<Rule>, at: At) {
-        for r in rules {
-            match r {
-                Rule::Style { prelude, decls, rules } => {
-                    let sel = match at.parents {
-                        Some(p) => parse_nested(&prelude, p),
-                        None => parse_selector_list(&prelude),
-                    };
-                    if let Some(sel) = sel {
-                        self.push(sel.clone(), compile(decls), at);
-                        if !rules.is_empty() {
-                            self.add_rules(rules, At { parents: Some(&sel), ..at });
-                        }
-                    }
-                }
-                Rule::At { name, prelude, block } => self.at_rule(&name, prelude, block, at),
-            }
-        }
-    }
-
-    /// Contenuto di una at-rule di gruppo: regole o, dentro una regola, dichiarazioni per il genitore.
-    fn group(&mut self, block: Vec<Cv>, at: At) {
-        match at.parents {
-            Some(p) => {
-                let (decls, rules) = parse_block(block);
-                self.push(p.to_vec(), compile(decls), at);
-                self.add_rules(rules, at);
-            }
-            None => self.add_rules(parse_rule_list(block), at),
-        }
-    }
-
-    fn at_rule(&mut self, name: &str, prelude: Vec<Cv>, block: Option<Vec<Cv>>, at: At) {
-        let word = |v: &[Cv]| v.iter().find_map(|c| match c { Cv::Tok(Tok::Ident(n) | Tok::Str(n)) => Some(n.clone()), _ => None });
-        match (name, block) {
-            ("media" | "container", Some(b)) => {
-                self.conds.push(Cond { parent: at.cond, container: name == "container", prelude });
-                let cond = self.conds.len() as u32 - 1;
-                self.group(b, At { cond, ..at });
-            }
-            ("supports", Some(b)) => {
-                if supports(&prelude) {
-                    self.group(b, at);
-                }
-            }
-            ("starting-style" | "-moz-document", _) => {}
-            ("scope", Some(b)) => self.group(b, at),
-            ("layer", None) => {
-                for part in prelude.split(|c| *c == Cv::Tok(Tok::Comma)) {
-                    self.layer(at.layer, &layer_name(part));
-                }
-            }
-            ("layer", Some(b)) => {
-                let n = layer_name(&prelude);
-                let n = if n.is_empty() { alloc::format!("\0{}", self.layers.len()) } else { n };
-                let layer = self.layer(at.layer, &n);
-                self.group(b, At { layer, ..at });
-            }
-            ("property", Some(b)) => {
-                let Some(name) = word(&prelude).filter(|n| n.starts_with("--")) else { return };
-                let (mut inh, mut init, mut typed) = (true, None, false);
-                for d in parse_block(b).0 {
-                    match d.name.as_str() {
-                        "inherits" => inh = word(&d.value).as_deref() != Some("false"),
-                        "initial-value" => init = Some(Rc::new(d.value)),
-                        "syntax" => typed = word(&d.value).is_some_and(|s| s.trim() != "*"),
-                        _ => {}
-                    }
-                }
-                self.props.push((name, inh, init, typed));
-            }
-            ("keyframes" | "-webkit-keyframes", Some(b)) => {
-                let Some(name) = word(&prelude) else { return };
-                let mut keys: Vec<Key> = Vec::new();
-                for r in parse_rule_list(b) {
-                    let Rule::Style { prelude, decls, .. } = r else { continue };
-                    // qui `!important` non vale
-                    let decls = compile(decls.into_iter().filter(|d| !d.important).collect());
-                    let ease = decls.iter().rev().find(|d| d.id == P::AnimationTiming).and_then(|d| Ease::parse(single(&d.value)?));
-                    for c in &prelude {
-                        let at = match c {
-                            Cv::Tok(Tok::Percentage(p)) if (0.0..=100.0).contains(p) => *p as f64 / 100.0,
-                            Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("from") => 0.0,
-                            Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("to") => 1.0,
-                            _ => continue,
-                        };
-                        match keys.iter_mut().find(|k| k.at == at) {
-                            Some(k) => {
-                                Rc::make_mut(&mut k.decls).extend(decls.iter().cloned());
-                                k.ease = ease.clone().or(k.ease.take());
-                            }
-                            None => keys.push(Key { at, ease: ease.clone(), decls: Rc::new(decls.clone()) }),
-                        }
-                    }
-                }
-                keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-                self.keyframes.retain(|k| k.0 != name);
-                self.keyframes.push((name, Rc::new(keys)));
-            }
-            ("import", None) => {
-                let is_url = |c: &Cv| match c {
-                    Cv::Tok(Tok::Str(s) | Tok::Url(s)) => Some(s.clone()),
-                    Cv::Func(f, a) if f == "url" => word(a),
-                    _ => None,
-                };
-                if let Some(i) = prelude.iter().position(|c| is_url(c).is_some()) {
-                    let rest = prelude[i + 1..].iter().filter(|c| !matches!(c, Cv::Func(f, _) if f == "layer" || f == "supports") && !matches!(c, Cv::Tok(Tok::Ident(i)) if i == "layer")).cloned().collect();
-                    self.imports.extend(is_url(&prelude[i]).map(|u| (u, rest)));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn layer_name(v: &[Cv]) -> String {
-    v.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(n)) => Some(n.as_str()), Cv::Tok(Tok::Delim('.')) => Some("."), _ => None }).collect()
-}
 
 macro_rules! svg_css {
     () => {
@@ -369,34 +165,42 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(&doc.text_content(n), Origin::Author, doc.element(n).and_then(|e| e.attr("media"))))).collect()
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Free::default()))).collect()
 }
 
-const PSEUDO: [&str; 5] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar"];
-
-/// Selettore nell'indice: regola, posizione nella lista, specificità, antenati richiesti.
-#[derive(Clone, Copy)]
-struct Entry {
-    rule: u32,
-    sel: u32,
-    spec: u32,
-    mask: u128,
-}
-
-/// Selettori raggruppati per la chiave del composto soggetto (id, classe o tipo).
+/// I selettori in vigore, in ordine di chiave.
 #[derive(Default)]
 struct Index {
-    by: BTreeMap<u32, Vec<Entry>>,
-    any: Vec<Entry>,
+    list: Vec<Entry>,
+    /// Dove cominciano le chiavi con la stessa testa (`chiave >> shift`).
+    first: Vec<u32>,
+    shift: u32,
 }
 
-/// Regola in vigore: foglio, posizione, livello (0 = UA, poi gli strati, `u32::MAX` = fuori dagli
-/// strati), se ha dichiarazioni `!important`, condizione di `@container` da valutare sull'elemento.
+impl Index {
+    fn new(mut list: Vec<Entry>) -> Self {
+        list.sort_unstable_by_key(|e| e.key);
+        let bits = list.len().max(1).ilog2() + 1;
+        let shift = 32 - bits;
+        let mut first = alloc::vec![0; (1 << bits) + 1];
+        list.iter().for_each(|e| first[(e.key >> shift) as usize + 1] += 1);
+        for i in 1..first.len() {
+            first[i] += first[i - 1];
+        }
+        Index { list, first, shift }
+    }
+    fn get(&self, key: u32) -> impl Iterator<Item = &Entry> {
+        let k = (key >> self.shift) as usize;
+        self.list[self.first[k] as usize..self.first[k + 1] as usize].iter().filter(move |e| e.key == key)
+    }
+}
+
+/// Una regola di un foglio: livello (0 = UA, poi gli strati, `u32::MAX` = fuori dagli strati) e condizione di
+/// `@container` da valutare sull'elemento.
 struct Active {
     sheet: u32,
     rule: u32,
     level: u32,
-    imp: bool,
     container: u32,
 }
 
@@ -432,8 +236,6 @@ pub struct StyleEngine {
     pseudo: Index,
     /// Pseudo-elementi per cui esiste almeno una regola.
     kinds: [bool; 5],
-    /// Composti con `:hover` e con `:active`.
-    live: [Vec<Vec<Simple>>; 2],
     init: Rc<ComputedStyle>,
     /// Proprietà registrate che non si ereditano, con il valore iniziale.
     fixed: Vec<(String, Option<Rc<Vec<Cv>>>)>,
@@ -445,6 +247,8 @@ pub struct StyleEngine {
     pub containers: BTreeMap<NodeId, (f32, f32)>,
     /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
     rooms: BTreeMap<NodeId, (Rc<Shared>, Rc<Shared>)>,
+    /// Quanta memoria resta.
+    pub free: Free,
 }
 
 impl StyleEngine {
@@ -465,8 +269,9 @@ impl StyleEngine {
         init.custom = Rc::new(custom);
         init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
-            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5], live: Default::default(),
+            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
             init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
+            free: Free::default(),
         };
         e.index();
         e
@@ -502,6 +307,7 @@ impl StyleEngine {
             }
         }
         visit(&names, "", &mut ranked);
+        let (mut normal, mut pseudo) = (Vec::new(), Vec::new());
         for (si, sh) in self.sheets.iter().enumerate() {
             let levels: Vec<u32> = sh.layers.iter().map(|l| if l.is_empty() { u32::MAX } else { ranked.iter().position(|r| *r == own(si, l)).unwrap_or(0) as u32 + 1 }).collect();
             // Condizioni della pagina valutate adesso; quelle dei contenitori restano da guardare.
@@ -510,40 +316,23 @@ impl StyleEngine {
                 let (up, dynamic) = if i == 0 { (true, 0) } else { ok[c.parent as usize] };
                 ok.push(if c.container { (up, i as u32) } else { (up && media_matches(&c.prelude, self.vp), dynamic) });
             }
-            for (ri, r) in sh.rules.iter().enumerate() {
-                let (on, container) = ok[r.cond as usize];
-                if !on {
-                    continue;
-                }
+            let base = self.rules.len() as u32;
+            self.rules.extend((0..).zip(&sh.rules).map(|(rule, r)| {
                 let level = if sh.origin == Origin::UserAgent { 0 } else { levels[r.layer as usize] };
-                let rule = self.rules.len() as u32;
-                self.rules.push(Active { sheet: si as u32, rule: ri as u32, level, imp: r.decls.iter().any(|d| d.imp), container });
-                for (i, sel) in r.selectors.iter().enumerate() {
-                    sel.stirred(State::Hover, &mut self.live[0]);
-                    sel.stirred(State::Active, &mut self.live[1]);
-                    let ix = match &sel.pseudo_element {
-                        None => &mut self.normal,
-                        Some(p) => match PSEUDO.iter().position(|k| k == p) {
-                            Some(k) => {
-                                self.kinds[k] = true;
-                                &mut self.pseudo
-                            }
-                            None => continue,
-                        },
-                    };
-                    let (a, b, c) = sel.specificity();
-                    let e = Entry { rule, sel: i as u32, spec: a.min(1023) << 20 | b.min(1023) << 10 | c.min(1023), mask: sel.ancestors() };
-                    let last = &sel.parts[0].0;
-                    let key = last.iter().find_map(|x| match x { Simple::Id(v) => Some(token_hash(2, v)), _ => None })
-                        .or_else(|| last.iter().find_map(|x| match x { Simple::Class(v) => Some(token_hash(1, v)), _ => None }))
-                        .or_else(|| last.iter().find_map(|x| match x { Simple::Type(v) => Some(token_hash(0, v)), _ => None }));
-                    match key {
-                        Some(k) => ix.by.entry(k).or_default().push(e),
-                        None => ix.any.push(e),
+                Active { sheet: si as u32, rule, level, container: ok[r.cond as usize].1 }
+            }));
+            for e in sh.entries.iter().filter(|e| ok[sh.rules[e.rule as usize].cond as usize].0) {
+                let to = match e.kind {
+                    Some(k) => {
+                        self.kinds[k as usize] = true;
+                        &mut pseudo
                     }
-                }
+                    None => &mut normal,
+                };
+                to.push(Entry { rule: base + e.rule, ..*e });
             }
         }
+        (self.normal, self.pseudo) = (Index::new(normal), Index::new(pseudo));
     }
 
     /// Il puntatore che arriva su questi elementi o li lascia (con `press`: il tasto) può cambiare qualche stile?
@@ -555,7 +344,7 @@ impl StyleEngine {
         };
         let (on, off) = (with(nodes), with(&[]));
         let (on, off) = (Matcher::new(doc, &on), Matcher::new(doc, &off));
-        self.live[press as usize].iter().any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
+        self.sheets.iter().flat_map(|s| &s.live[press as usize]).any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
     }
 
     /// Le condizioni di `@container` valgono per l'elemento? Si guarda il contenitore più vicino.
@@ -585,11 +374,11 @@ impl StyleEngine {
     /// Regole che riguardano l'elemento (o un suo pseudo-elemento), con la loro priorità.
     fn find(&self, m: &Matcher, st: &Styles, e: &Element, n: NodeId, anc: u128, pseudo: Option<usize>, hits: &mut Vec<Hit>) {
         let ix = if pseudo.is_some() { &self.pseudo } else { &self.normal };
-        let mut run = |l: &[Entry]| {
-            for x in l.iter().filter(|x| x.mask & !anc == 0) {
+        let mut key = |k: u32| {
+            for x in ix.get(k).filter(|x| x.mask & !anc == 0) {
                 let r = &self.rules[x.rule as usize];
                 let sheet = &self.sheets[r.sheet as usize];
-                let sel = &sheet.rules[r.rule as usize].selectors[x.sel as usize];
+                let Some(sel) = sheet.selectors(r.rule).get(x.sel as usize) else { continue };
                 let ok = match pseudo {
                     None => m.matches(sel, n),
                     Some(k) => m.matches_pseudo(sel, n, PSEUDO[k]),
@@ -599,18 +388,13 @@ impl StyleEngine {
                 }
                 let ua = r.level == 0;
                 hits.push((if ua { 0 } else { 2 }, r.level, x.spec, x.rule, x.rule << 1));
-                if r.imp {
+                if sheet.rules[r.rule as usize].imp {
                     // Fra le importanti gli strati contano al contrario.
                     hits.push((if ua { 7 } else { 5 }, u32::MAX - r.level, x.spec, x.rule, x.rule << 1 | 1));
                 }
             }
         };
-        run(&ix.any);
-        let mut key = |k: u32| {
-            if let Some(l) = ix.by.get(&k) {
-                run(l);
-            }
-        };
+        key(0);
         key(token_hash(0, &e.name));
         if let Some(id) = e.id() {
             key(token_hash(2, id));
@@ -633,7 +417,7 @@ impl StyleEngine {
         if let Some(s) = slot.iter().find(|s| Rc::ptr_eq(&s.parent, parent) && s.order == order && s.extra == extra) {
             return (s.clone(), false);
         }
-        let own = [&extra[..split], &extra[split..]].map(|t| compile(parse_declarations(t)));
+        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.free));
         let mut new = Shared { parent: parent.clone(), order, extra, own, root_font, is_root, style: self.init.clone() };
         new.style = Rc::new(self.again(&new, parent, &[], None));
         let new = Rc::new(new);
@@ -652,7 +436,7 @@ impl StyleEngine {
                 r if r > HINTS - 32 => continue,
                 r => {
                     let a = &self.rules[(r >> 1) as usize];
-                    (&self.sheets[a.sheet as usize].rules[a.rule as usize].decls, a.level == 0)
+                    (self.sheets[a.sheet as usize].decls(a.rule), a.level == 0)
                 }
             };
             list.extend(l.iter().filter(|d| d.imp == imp).map(|d| (d, ua)));
@@ -673,7 +457,7 @@ impl StyleEngine {
     }
 
     pub(super) fn keyframes(&self, name: &str) -> Option<Rc<Vec<Key>>> {
-        self.sheets.iter().rev().find_map(|s| s.keyframes.iter().find(|k| k.0 == name)).map(|k| k.1.clone())
+        self.sheets.iter().rev().find_map(|s| s.keyframes(name))
     }
 
     /// Le variabili registrate con un tipo: i loro valori si mescolano.
@@ -1044,7 +828,7 @@ impl StyleEngine {
                     self.find(&m, st, e, n, up, Some(kind), &mut hits);
                     let decls = |h: &Hit| {
                         let a = &self.rules[h.3 as usize];
-                        self.sheets[a.sheet as usize].rules[a.rule as usize].decls.clone()
+                        self.sheets[a.sheet as usize].decls(a.rule)
                     };
                     // Senza `content` non c'è casella.
                     if hits.is_empty() || (box_ && !hits.iter().any(|h| decls(h).iter().any(|d| d.id == P::Content))) {

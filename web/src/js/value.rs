@@ -8,7 +8,7 @@ use super::coll::{Coll, Iter};
 use super::promise::Prom;
 use super::regex::Regex;
 use super::typed::View;
-use super::vm::{Code, Gen};
+use super::vm::{Fun, Gen};
 use super::{Ex, Native};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -700,7 +700,7 @@ pub enum Kind {
     /// `arguments`; se è legato ai parametri: il loro ambiente e il posto di ognuno (`u16::MAX` = slegato).
     Args(Option<Box<(O, Vec<u16>)>>),
     Error,
-    Func { code: Rc<Code>, env: Option<O>, home: Option<O>, fields: Option<O> },
+    Func { code: Rc<Fun>, env: Option<O>, home: Option<O>, fields: Option<O> },
     Native(&'static Def),
     /// Nativa con valori suoi (li legge da `Interp::callee`).
     Clos(Box<(Native, Vec<Value>)>),

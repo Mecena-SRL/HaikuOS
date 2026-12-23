@@ -473,7 +473,8 @@ impl Interp {
                         let at = b as usize;
                         let Value::Obj(f) = regs[at] else { break op };
                         let x = match &self.heap[f].kind {
-                            Kind::Func { code: c, env: e, .. } if c.fl & (GEN | ASYNC | CLASS) as u32 == 0 && self.ready(base + at) => {
+                            Kind::Func { code: c, env: e, .. } if c.fl & (GEN | ASYNC | CLASS) == 0 && self.ready(base + at) => {
+                                let Some(c) = c.code.get() else { break op };
                                 open!(c.clone(), *e, f, take(&mut regs[at + 1]), None, d, at + 2, n)
                             }
                             Kind::Native(x) => x.2,
@@ -497,6 +498,7 @@ impl Interp {
                         if !self.heap[f].is(CTOR) || !self.ready(base + at) {
                             break op;
                         }
+                        let Some(c) = c.code.get() else { break op };
                         let (c, e) = (c.clone(), *e);
                         let this = if c.fl as u16 & (DERIVED | CLASS) == DERIVED | CLASS {
                             Value::Hole
