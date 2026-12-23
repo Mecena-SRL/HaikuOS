@@ -30,6 +30,8 @@ fn avvio_completo() {
             op::READ_BD_ADDR => complete(op, &[0, 1, 2, 3, 4, 5, 6]),
             // Controller solo LE: rifiuta il modo d'inquiry (comando sconosciuto).
             op::WRITE_INQUIRY_MODE => complete(op, &[0x01]),
+            op::READ_BUFFER_SIZE => complete(op, &[0, 0xFD, 3, 60, 8, 0, 8, 0]),
+            op::LE_READ_BUFFER_SIZE => complete(op, &[0, 251, 0, 6]),
             _ => complete(op, &[0]),
         };
         // Un evento estraneo nel mezzo non cambia nulla.
@@ -42,7 +44,9 @@ fn avvio_completo() {
             None => assert!(init.done()),
         }
     }
-    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::LE_SET_EVENT_MASK]);
+    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::LE_SET_EVENT_MASK, op::READ_BUFFER_SIZE, op::LE_READ_BUFFER_SIZE]);
+    // Memoria per LE a parte: vale quella.
+    assert_eq!((init.le, init.acl), (true, (251, 6)));
     assert_eq!((init.version, init.manufacturer, init.addr), (0x0C, 2, [1, 2, 3, 4, 5, 6]));
 }
 

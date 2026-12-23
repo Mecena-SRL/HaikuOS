@@ -1018,8 +1018,12 @@ fn settings_like_kde() {
     // ☰ › Predefiniti rimette le scelte del pannello.
     
     d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
-    let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
-    d.click(r.cx(), r.cy());
+    // Su 800 punti il menu scorre: con ↑ ci si arriva dal basso (`menu_view` ha «» per i fili e «-» per le voci spente).
+    let dopo = d.menu_view().iter().rev().take_while(|r| r.1 != "Predefiniti").filter(|r| !matches!(r.1.as_str(), "" | "-")).count();
+    for _ in 0..=dopo {
+        d.key(Key::Up, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
     draw(&mut d);
     assert_eq!(st(&mut d).status(), Some("Come i predefiniti"));

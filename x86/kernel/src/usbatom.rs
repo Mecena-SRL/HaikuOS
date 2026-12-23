@@ -38,6 +38,7 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::Video,
     AtomId::Raw,
     AtomId::Hub,
+    AtomId::Ptp,
 ];
 
 struct Out;
@@ -174,6 +175,11 @@ pub fn hub(plan: &Plan) -> Option<haiku_usb::desc::Endpoint> {
 /// Il piano ha una funzione video (la configura `uvc.rs`, con il suo parser).
 pub fn has_video(plan: &Plan) -> bool {
     plan.units().any(|u| u.class_atom() == Some(AtomId::Video))
+}
+
+/// La fotocamera o il telefono (PTP) del piano, se c'è.
+pub fn ptp(plan: &Plan) -> Option<&Unit> {
+    plan.ready().find(|u| u.class_atom() == Some(AtomId::Ptp))
 }
 
 static HEADER: AtomicBool = AtomicBool::new(false);
