@@ -34,7 +34,7 @@ La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte cont
 compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
 
 **Non si compila (e lo dice):** librerie, siti e servizi, app per telefono, moduli del kernel, Docker,
-progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: gli serve uno pseudo-terminale (`/dev/ptmx`).
+progetti Python, TypeScript, Java e simili senza un programma pronto.
 
 **Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
 Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
@@ -119,16 +119,23 @@ programmi Go) partono subito se possono, se no le finisce il thread `watch` (`WA
 funzioni richiamate alla fine, né accesso con l'utente di un dominio.
 
 **Altri programmi.** `CreateProcess`, `system`, `_popen` e `_spawn…` (`hcrt/src/spawn.rs`) avviano un altro `.exe` nella stessa sandbox, con gli
-stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i soli tre canali, non le altre
-maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
+stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i tre canali e le sole maniglie
+che chi lo avvia ha detto di passare (`Session::inherit`), con gli stessi numeri; `DuplicateHandle` ne dà una a un programma già avviato.
+`cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
 possono avere un nome (`known`, `Named`), e due programmi vedono davvero le stesse pagine (`mem::Zone`); un evento dice quando una cartella
 cambia (`eyes`). Valgono fra i programmi di una stessa app: due app non si vedono. Un'app con le finestre finisce con l'ultimo dei
 suoi programmi. Un indirizzo del web (`ShellExecute`) si apre nel Browser dopo che la persona ha detto Apri, ogni volta, anche senza il permesso
 della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno (`_getch`, `_kbhit`): `hcrt/src/conio.rs`.
 
+**Programmi fatti di più processi** (Chromium: Chrome, Edge, WhatsApp). I canali con un nome (`\\.\pipe\…`, `cushion/src/win/pipe.rs`) valgono
+fra i programmi di una stessa app, a messaggi o a flusso, e finiscono in una coda (`CreateIoCompletionPort`) come la rete. Un programma può
+scrivere codice e poi eseguirlo; una pagina resta comunque una cosa per volta. Ogni libreria di sistema ha la sua maniglia, così una funzione
+chiesta per numero si sa di chi è. Prova: `apps/win/tubi.c`. **Chrome non apre ancora la finestra:** gli manca DirectWrite, i caratteri di
+Windows. Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`).
+
 **Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-porte seriali, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
@@ -260,7 +267,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
-5. **Finestre di tipo vecchio** (`cushion/src/xwm.rs`): chi sa solo X11 si porta dietro `Xwayland`, che gira nella sua sandbox e fa di ogni
+5. **Finestre di tipo vecchio** (`cushion/src/xwm.rs`): chi può volere X11 (anche solo ogni tanto, come Krita) si porta dietro `Xwayland`, che parte
+   quando qualcuno lo cerca (`Session::wake_x11`), gira nella sua sandbox e fa di ogni
    finestra una superficie Wayland. Il gestore delle finestre è il nostro: misura, posto, menu, tastiera, titolo, chiudere, appunti.
 6. **Suono** (`cushion/src/pulse.rs`): il protocollo di PulseAudio verso il motore audio del sistema (`World::audio`); chi usa ALSA ci passa
    con un pezzo di `libasound2-plugins`. Provato campione per campione.
@@ -273,18 +281,20 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 |---|---|
 | Ufficio e testo | LibreOffice Writer (in italiano: scritto e salvato nei Documenti), AbiWord, Gnumeric, Mousepad, editor di testo di GNOME, FeatherPad, TeXstudio |
 | PDF e appunti | Evince, Okular (senza le icone della barra), Xournal++ |
-| Immagini e disegno | Inkscape, darktable, gThumb, Drawing |
-| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
+| Immagini e disegno | Inkscape, darktable, gThumb, Drawing, Blender (col suo 3D), Krita (il caricamento è lungo), Scribus |
+| Video e musica | Kdenlive, Shotcut, OBS, HandBrake, Audacity, LMMS |
+| Per chi programma | Godot 3, Kate, OpenSCAD, xterm, Konsole, Console di GNOME, tmux |
+| Giochi | OpenTTD, Battle for Wesnoth, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
 | Giochi 3D (col processore) | OpenArena, Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: si arriva al menu, non misurati in gioco |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
-| Strumenti | Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
+| Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
 
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (Steam); chi vuole un altro terminale dentro (`/dev/ptmx`); Audacity (memoria condivisa di System V);
-Firefox e Chromium, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Cosa non parte:** i programmi a 32 bit (Steam); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`; chi pesa più di 1 GB in un pacchetto
+solo (0 A.D.). **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
@@ -339,6 +349,11 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
 
+**Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,
+`da_mac`), che si apre dal Terminale col suo nome e si toglie portandolo nel Cestino. I file restano ai percorsi del Mac (`/Applications`,
+`/usr/local`), dentro la sua sandbox. Lo prepara la scrivania (`desk/src/exe.rs`) o, se la memoria non basta e per i link, l'officina
+(`apps/officina/src/windows.rs`). Provato con aria2 vero anche nel kernel in QEMU: dal `.dmg` in Download al comando nel Terminale. Un'app con le finestre si riconosce e si dice che ancora non parte.
+
 **Pacchetti** (`scarta/src/mac/`), letti **senza eseguirli**: gli script di installazione non girano.
 - `.dmg` con tutti i modi di comprimere (zlib, bzip2, LZFSE, LZMA, ADC) e dentro HFS+, APFS o ISO 9660; `.pkg` (xar, `pbzx`, cpio); un `.pkg` dentro un `.dmg`.
 - `app.rs` ne fa un'app: nome, versione e icona da `Info.plist`, il programma, i comandi. Dei programmi per più processori tiene solo la metà
@@ -348,15 +363,15 @@ che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.*
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (Security, IOKit, Foundation…), le finestre (AppKit), il file unico `.hmac` fatto da Installa, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (Security, IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
-scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`); un comando a
+scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 1. Proposta raccomandata
 

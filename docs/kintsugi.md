@@ -164,6 +164,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Pool pieno: ciò che non ci sta si rifiuta prima di accettarlo, e cancellare funziona sempre | Fatto | `a_full_pool_still_deletes`, `random_ops_on_a_full_pool` |
 | Nomi che non distinguono maiuscole né accenti composti o staccati, per volume, anche su uno già pieno (`set_nocase`, in Dischi «Ignora le maiuscole») | Fatto | `names_that_ignore_case`, `a_volume_starts_and_stops_ignoring_case`, `random_names_that_ignore_case`, `tests/fold.rs` |
 | Volume di sistema sigillato: impronta di tutto il contenuto uguale su ogni computer, firmata una volta nella release; si legge soltanto, e solo se la firma è buona (`seal_volume`, `check_seal`) | Fatto | `kintsugi/tests/seal.rs` (1500 volumi contraffatti), `volume_sigillato_dallo_slot`, `x86/scripts/test-sigillo.sh` |
+| Deframmentazione dei dischi rigidi in sottofondo, senza duplicare i dati degli snapshot (`defrag_step`) | Fatto | `kintsugi/tests/defrag.rs`, stress casuale in `storage.rs` |
 | Regole di accesso (ACL, diritti di NFSv4) su file e cartelle, ereditate da ciò che c'è, che nasce e che arriva | Fatto | `access_rules_inherit_and_persist`, `random_access_rules_follow_the_folders`, in rete `x86/scripts/test-nas.sh` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
@@ -259,7 +260,13 @@ Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, comm
 - **HDD:** il copy-on-write frammenta i file riscritti a caso. Rimedi:
   - record da 64 KiB;
   - allocazione in avanti;
-  - da fare: deframmentazione in background con riscrittura dei record.
+  - deframmentazione in sottofondo (`src/defrag.rs`), solo sui dischi rigidi:
+    - guarda 4 MB di file per volta e, dove su un disco i pezzi sono più di due, li mette in fila;
+    - i blocchi si spostano, non si riscrivono: snapshot e copie istantanee restano condivisi (btrfs li duplica);
+    - il kernel la fa dopo 30 s di riposo, un passo ogni mezzo secondo, un giro a ogni avvio e poi ogni 7 giorni;
+    - si ferma con meno del 10% libero, salta i volumi con deduplica (un blocco starebbe in più file) e quelli chiusi;
+    - **limite:** la tabella degli spostamenti sta in memoria, quindi al massimo 200.000 blocchi spostati per pool (circa 12 GB di file). Le voci si liberano quando i file cambiano o si cancellano;
+    - misura con disco simulato, file da 16 MB riscritto a caso: da 257 a 3 salti su un disco, da 258 a 6 con due copie, da 442 a 5 con RAID5 su tre.
 - **HDD e SSD insieme (tiering, come bcachefs):**
   - La classe di un disco si deduce da sola (rotazionale = lento) o si imposta con `set_tier`.
   - Metadati e file fino a 32 KiB vanno sempre sull'SSD.
@@ -314,7 +321,7 @@ Prossimi, ordinati per beneficio diviso costo:
 4. fatto: quote e spazio garantito per volume; regole di accesso (ACL); nomi senza maiuscole per volume; volume di sistema sigillato.
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
-7. **Deframmentazione in background** per HDD.
+7. fatto: **deframmentazione in sottofondo** per i dischi rigidi (paragrafo 7).
 
 ## 9. Limiti attuali, dichiarati
 

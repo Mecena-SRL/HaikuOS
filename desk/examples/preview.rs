@@ -1808,7 +1808,7 @@ fn main() {
         shot(&mut d, &dir, "diapason");
         let f = d.frame_of(id).unwrap();
         // Un clic sui numeri del righello porta lì la testina, un altro sceglie un pezzo dell'arco.
-        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 14 / 36, f.y + 44 + 32);
+        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 14 / 42, f.y + 44 + 32);
         d.click(x + 6, y + 30);
         d.click(x + 20, y + 40 + 66 * 5 + 30);
         d.key(Key::Char('c'), Mods::NONE);
@@ -1821,6 +1821,17 @@ fn main() {
         d.event(Event::Motion(50, 66));
         snap(&mut d, &dir, "diapason_sposta");
         d.event(tasto(false));
+        // Due clic su un pezzo aprono le sue note: il pianoforte con qualche nota scelta, poi la batteria.
+        d.settle();
+        d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+        for (t, n) in [(5, "diapason_note"), (0, "diapason_note_batteria")] {
+            d.double_click(x + 60, y + 40 + 66 * t + 30);
+            snap(&mut d, &dir, n);
+            let (x, y) = (f.x + 47 + (f.w - 237 - 44) / 2, f.b() - 252);
+            d.drag_mouse(x, y, x + 110, y + 60);
+            shot(&mut d, &dir, n);
+            d.key(Key::Char('n'), Mods::NONE);
+        }
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }
@@ -3769,6 +3780,13 @@ fn main() {
             }
             shot(&mut d, &dir, n);
         }
+        haiku_desk::wifi::accendi(false);
+        shot(&mut d, &dir, "wifi_spento");
+        d.show(Overlay::Control);
+        shot(&mut d, &dir, "wifi_regolazioni");
+        haiku_desk::wifi::in_aereo(true);
+        shot(&mut d, &dir, "wifi_aereo");
+        haiku_desk::wifi::accendi(true);
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

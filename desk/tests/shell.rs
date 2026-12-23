@@ -189,6 +189,8 @@ fn comando_wifi() {
     assert_eq!(wifi::scelta(), Some("Zia Ada"));
     assert_eq!(t.run("wifi scollega"), "");
     assert_eq!(wifi::scelta(), None);
+    assert_eq!(t.run("wifi spegni && wifi accendi; echo $?"), "0");
+    assert!(matches!(FATTI.lock().unwrap()[..], [.., Lavoro::Accendi(false), Lavoro::Accendi(true)]) && wifi::acceso());
     // La radio lavora: la riga aspetta, un giro della scrivania non la finisce; Ctrl+C lascia perdere.
     PRONTA.store(false, SeqCst);
     assert_eq!(t.run("wifi && echo dopo"), "");

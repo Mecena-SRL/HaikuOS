@@ -12,7 +12,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 
 ## 2. Atomi (crate `blk/`, `haiku-blk`)
 
-`no_std`, senza heap, solo interi. 47 test sull'host: `cd blk && cargo test`.
+`no_std`, senza heap, solo interi. 52 test sull'host: `cd blk && cargo test`.
 
 | Atomo | File | Cosa fa | Chi lo usa |
 |---|---|---|---|
@@ -24,6 +24,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 | NVMe | `nvme.rs` | Registri CAP/CC/CSTS, comandi admin e I/O (64 byte), completamenti, IDENTIFY controller e namespace, MDTS. Dataset Management con Deallocate (fino a 256 intervalli), ONCS, DLFEAT. | NVMe |
 | Area di prova | `area.rs` | Marcatore nell'ultimo settore, schema di dati per settore e seme, verifica. | prova e calibrazione |
 | Salute | `health.rs` | Log SMART NVMe, attributi ed esito SMART ATA, avvisi con nome, codifica fissa per il canale mk. | NVMe, AHCI |
+| Ripresa | `recover.rs` | Regola dopo un errore: riportare, azzerare, riprovare una volta, spegnere. | NVMe, AHCI |
 | Manopole | `tune.rs` | Varianti di profondità (1, 4, 16, 32) e di dimensione (4, 16, 64, 128 KB), entro i limiti del disco. | profilo macchina |
 | Interfaccia | `lib.rs` | Trait `Block`: `info`, `read`, `write`, `flush`, `discard`, `health`, `tuning`/`set_tuning`. Errori comuni (`Error`). | tutti |
 
@@ -90,6 +91,25 @@ Prova: dopo la verifica dell'area si scarta 1 MB e si fa flush. Se il disco gara
 [blk] ide0: salute: nessun dato
 ```
 
+## 4d. Disco che non risponde o sbaglia (`recover.rs`)
+
+Regola: **non si torna mai al chiamante con richieste in volo.** Il controller potrebbe scrivere in memoria già liberata, e un completamento in ritardo potrebbe sembrare quello di una richiesta nuova con lo stesso tag (dati sbagliati senza errore).
+
+| Caso | Azione |
+|---|---|
+| Errore del disco, niente in volo | si riporta |
+| Errore con richieste in volo | si azzera, poi si riporta |
+| Nessuna risposta per 5 s, o controller guasto o sparito | si azzera e si riprova **una** volta |
+| Di nuovo muto, o azzeramento fallito | fuori servizio: ogni chiamata torna subito `Controller` |
+
+- **NVMe**: azzerare = CC.EN a 0, RDY a 0, code vuote, code I/O ricreate. Senza novità si guarda CSTS ogni 10 ms: guasto fatale o registri a tutti 1 (tolto dal bus) si vedono subito.
+- **AHCI**: azzerare = porta ferma, COMRESET, porta riavviata. Si fa anche dopo un errore NCQ: secondo lo standard il disco rifiuta i comandi finché non lo si azzera (o non si legge il log 10h). Collegamento caduto: visto entro 10 ms.
+- Se un controller non si ferma, si toglie il bus master PCI. Su AHCI questo spegne tutti i dischi di quel controller: memoria integra prima di tutto.
+- Attesa peggiore prima del fuori servizio: circa 10 s più gli azzeramenti. In quel tempo chi chiama è fermo.
+- Un disco fuori servizio torna solo al riavvio.
+
+Prova: `x86/scripts/test-disk-recovery.sh` (circa 45 s), per NVMe e AHCI: disco che tace e torna, disco morto, settore con errore di I/O.
+
 ## 5. Manopole nel profilo
 
 Due manopole per famiglia: `nvme.coda`, `nvme.blocco`, `ahci.coda`, `ahci.blocco`. L'IDE resta sempre sulla base (PIO, un settore alla volta).
@@ -131,5 +151,5 @@ Anche i test esistenti passano: `test-qemu.sh` (dischi senza area: solo letture)
 - AHCI: TRIM provato solo con QEMU, che non dichiara gli zeri dopo lo scarto (parola 69): lì il contenuto riletto non si verifica. Dischi reali: **da verificare**.
 - Le manopole si calibrano su letture; per le scritture la stessa scelta è un'ipotesi **da verificare**.
 - Nessun adattamento durante l'uso (solo calibrazione): non c'è ancora I/O continuo su cui misurare.
-- Bus PCI 0 soltanto; BAR sopra 4 GB non supportati.
-- Il file `docs/hardware-vocabulary.md` citato nelle istruzioni non esiste in `main`: riferimenti in `hardware-compatibility.md`.
+- Al massimo 4 controller NVMe e 4 AHCI.
+- Ripresa dopo un errore provata solo in QEMU: tempi e comportamento dei dischi reali **da verificare**.

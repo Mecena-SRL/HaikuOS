@@ -796,7 +796,7 @@ fn worker_job(t: usize) -> usize {
 /// App a più thread: il principale chiede 4 thread; ne partono quanti ne concede il monolite
 /// (almeno 1), ognuno su un core del dominio pesante scelto dallo scheduler, in parallelo.
 /// `online` = core attivi. Restituisce (thread, core usati), se i risultati tornano.
-fn parallel(online: usize) -> Option<(usize, u32)> {
+fn parallel(online: usize) -> Option<(usize, u64)> {
     use crate::smp::POOL;
     // SAFETY: simboli dell'app definiti sopra.
     let code = unsafe { (&app_par, &app_par_end) };
@@ -841,7 +841,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 
 /// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
 /// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
-pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
+pub fn selftest(total: Res) -> Option<(bool, usize, u64)> {
     paging::app_space(0, 1, USER_BASE, 1, |_| Some(0)).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.

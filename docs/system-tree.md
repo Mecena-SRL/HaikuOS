@@ -83,7 +83,7 @@ percorso finché il disco non è riscritto:
    sulle cartelle, `Volumes` nascosta, cartelle di sistema protette, percorsi in tutti e due
    i nomi. Test `system_tree_like_macos`; anteprime `desk_file_radice`, `desk_file_casa`.
 2. Kernel: percorsi `/sistema/*` → `/Library/*` con lettura del vecchio percorso.
-3. Kintsugi: cartelle create all'installazione. **Fatto:** volume `System` sigillato con kernel e firmware (docs/kintsugi.md, «Volumi sigillati»). Da fare: mostrarlo in File come `/System`.
+3. Kintsugi: cartelle create all'installazione. **Fatto:** volume `System` sigillato con kernel e firmware (docs/kintsugi.md, «Volumi sigillati»). **Fatto:** `/System` in File e nel terminale ne mostra i file (solo elenco e taglie), e solo se la firma è buona; vuota altrimenti. Non ci si scrive.
 4. Collegamenti nascosti `bin etc usr var tmp` per il livello di compatibilità.
 5. `creative-desk/` e `gui/` (scrivania GBA): stessa tabella.
 

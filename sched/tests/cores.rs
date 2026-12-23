@@ -10,7 +10,9 @@ fn casella_libera_in_coda_fatto() {
     assert!(!c.submit(1, |x| x, 0), "casella occupata");
     assert_eq!(c.take(1), None);
     assert!(!c.poll(0));
+    assert!(c.working(1));
     assert!(c.poll(1));
+    assert!(!c.working(1) && c.busy(1), "finito, risultato da prendere");
     assert_eq!(c.take(1), Some(42));
     assert!(!c.busy(1));
     assert!(!c.submit(5, |x| x, 0));
@@ -61,4 +63,14 @@ fn core_veri_in_parallelo_stesso_risultato() {
     stop.store(true, Ordering::Relaxed);
     workers.into_iter().for_each(|w| w.join().unwrap());
     assert_eq!(sum, one);
+}
+
+#[test]
+fn maschere_fino_a_64_core() {
+    use haiku_sched::cores::{each, first, MASK_BITS};
+    assert_eq!((first(0), first(1), first(63), first(64), first(200)), (0, 1, u64::MAX >> 1, u64::MAX, u64::MAX));
+    assert_eq!(each(1 << 63 | 1 << 32 | 1).collect::<Vec<_>>(), [0, 32, 63]);
+    let (s, h) = split(MASK_BITS);
+    assert_eq!((s.mask.count_ones(), h.mask.count_ones()), (4, 60));
+    assert_eq!(haiku_sched::cores::pick(&h, MASK_BITS, 3), 0b111 << 4);
 }

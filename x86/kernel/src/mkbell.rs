@@ -53,7 +53,7 @@ fn eco(arg: usize) -> usize {
 pub fn bench(cores: u32) -> Option<(u64, u64, u64)> {
     // Primo core secondario libero: con 8 o più core il core 1 può avere già il lavoro fisso della
     // rete (`nic::start_core`), e aspettarlo bloccherebbe l'avvio.
-    let c = (1..cores.min(32) as usize).find(|&c| !smp::POOL.busy(c))?;
+    let c = (1..cores as usize).find(|&c| !smp::POOL.busy(c))?;
     // SAFETY: un solo `split`; la metà del driver va al core `c`, l'altra resta qui.
     let ((mut tx, mut rx), drv) = unsafe { (*core::ptr::addr_of_mut!(LINK)).split() };
     unsafe { DRV = Some(drv) };

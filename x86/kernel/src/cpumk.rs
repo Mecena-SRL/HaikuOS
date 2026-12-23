@@ -75,7 +75,7 @@ pub fn init(cores: u32) {
     let cores = (cores as usize).min(N);
     // 1. Ogni core libero risponde da sé (i core con un lavoro fisso, la rete, sono saltati).
     let free: Vec<usize> = (0..cores).filter(|&c| c == 0 || !crate::smp::POOL.busy(c)).collect();
-    let mask = free.iter().fold(0u32, |m, &c| m | 1 << c);
+    let mask = free.iter().fold(0u64, |m, &c| m | 1 << c);
     SLOT.store(0, Ordering::SeqCst);
     let got = crate::smp::run(mask, probe, 0);
     // Le istruzioni della CPU: AVX si accende dopo (`profile::init`), qui XCR0 non conta.
@@ -159,7 +159,7 @@ pub fn init(cores: u32) {
     // Per le app: i core del dominio di sistema restano al kernel (rete, console), come in
     // `sched::governor::split`; le app pesanti vanno dove dice la federazione.
     let sys = haiku_sched::governor::split(cores).0.mask;
-    let fixed = |c: usize| busy(c) || (cores > 1 && c < 32 && sys & (1 << c) != 0);
+    let fixed = |c: usize| busy(c) || (cores > 1 && sys & (1 << c) != 0);
     // Con pochi core non ne resta nessuno: le app dividono il core 0 col kernel, a turni.
     let none = (0..cores).all(fixed);
     let reserved = |c: usize| if none { c != 0 } else { fixed(c) };
@@ -433,6 +433,9 @@ impl haiku_cpu::boot::Flow for FlowApp {
     fn alive(&self) -> u8 {
         alive()
     }
+    fn even(&self) -> bool {
+        with(|s| s.fed.even(&mut s.links)).unwrap_or(false)
+    }
     fn kill(&mut self, pkg: u8) {
         break_package(pkg);
     }
@@ -534,7 +537,7 @@ fn compute(placed: &[(u32, u8, u16)]) -> bool {
     use crate::smp::{online, wake, POOL};
     const LEN: usize = 200_000;
     // Deciso prima di mandare i lavori: dopo, ogni core scelto risulta occupato.
-    let mut sent = 0u32;
+    let mut sent = 0;
     for c in placed.iter().map(|p| p.2 as usize).filter(|&c| c != 0) {
         if !online(c) || !POOL.submit(c, haiku_sched::cores::mix_work, LEN) {
             return false;
@@ -545,7 +548,7 @@ fn compute(placed: &[(u32, u8, u16)]) -> bool {
     let want = haiku_sched::cores::mix_work(LEN);
     let t0 = crate::timer::now_us();
     // Si leggono tutti, anche dopo un errore: un risultato non ritirato tiene il core occupato.
-    (0..32).filter(|c| sent & (1 << c) != 0).fold(true, |ok, c| {
+    haiku_sched::cores::each(sent).fold(true, |ok, c| {
         ok & loop {
             if let Some(v) = POOL.take(c) {
                 break v == want;

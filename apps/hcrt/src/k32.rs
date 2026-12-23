@@ -831,13 +831,7 @@ k! {
     fn SetDefaultDllDirectories(_f: u32) -> i32 { 1 }
     fn DisableThreadLibraryCalls(_m: usize) -> i32 { 1 }
     fn RegisterApplicationRestart(_p: usize, _f: u32) -> i32 { 0 }
-    // Pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
-    fn CreateNamedPipeW(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
-    fn CreateNamedPipeA(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
-    fn ConnectNamedPipe(_h: Handle, _o: usize) -> i32 { err(6) as i32 }
-    fn DisconnectNamedPipe(_h: Handle) -> i32 { err(6) as i32 }
-    fn WaitNamedPipeW(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
-    fn WaitNamedPipeA(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
+    // Porte seriali: ancora no, e i programmi lo sanno chiedere.
     fn GetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }

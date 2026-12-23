@@ -83,7 +83,7 @@ fn dec(v: u32) {
 /// Scoperta, federazione e prova del canale col monolite. Dopo `smp::start`.
 pub fn init(cores: u32) {
     let cores = (cores as usize).min(N);
-    let mask = (0..cores).fold(0u32, |m, c| m | 1 << c);
+    let mask = (0..cores).fold(0u64, |m, c| m | 1 << c);
     let got = crate::smp::run(mask, probe, 0);
     let me = features();
     let id = ident::arm(id_reg!("MIDR_EL1") as u32, true);
@@ -373,6 +373,9 @@ impl haiku_cpu::boot::Flow for FlowApp {
     }
     fn alive(&self) -> u8 {
         with(|s| s.fed.summary().alive).unwrap_or(0)
+    }
+    fn even(&self) -> bool {
+        with(|s| s.fed.even(&mut s.links)).unwrap_or(false)
     }
     fn kill(&mut self, pkg: u8) {
         with(|s| haiku_cpu::fed::Link::kill(&mut s.links[pkg as usize]));
