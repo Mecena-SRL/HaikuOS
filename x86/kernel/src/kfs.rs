@@ -15,6 +15,7 @@ use alloc::format;
 use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
+use kintsugi::plan::{Plan, Planned};
 use kintsugi::dev::DevError;
 use kintsugi::acl;
 use kintsugi::part::{self, Slice};
@@ -382,6 +383,11 @@ pub fn boot() {
             _ => 0,
         } + 1;
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
+        if p.space().1 >= PLAN_MIN && p.lookup(fs, PLAN_FILE).is_err() {
+            // Una volta sola: chi le spegne le ritrova spente.
+            p.write_file(fs, PLAN_FILE, b"1")?;
+            p.set_plan(fs, Some(Plan { hourly: 24, daily: 7, weekly: 4, ..Plan::default() }))?;
+        }
         p.sync()?;
         if let Some(n) = p.leaving() {
             // Spento mentre un disco usciva dal pool: si riprende.
@@ -717,6 +723,7 @@ fn why(e: Error) -> String {
         Error::NoSpace => "lo spazio non basta".into(),
         Error::Quota => "il volume ha raggiunto il suo limite".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
+        Error::Held => "la copia è bloccata fino alla sua data".into(),
         e => format!("{:?}", e),
     }
 }
@@ -945,6 +952,11 @@ fn work(idle_us: u64) {
             s.alerts.push(("Alcuni dati sono persi".into(), format!("{} blocchi non si leggono più: i file toccati danno errore", r.lost)));
         }
         return;
+    }
+    if p.may_leak() {
+        if let Err(e) = p.gc() {
+            kprintln!(&format!("[errore] Kintsugi: raccolta dello spazio non riuscita ({:?})", e));
+        }
     }
     let trim = p.trim().unwrap_or(0) * BS as u64;
     // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
@@ -1602,6 +1614,12 @@ fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
 const DEFRAG_IDLE_US: u64 = 30_000_000;
 /// Riposo dopo cui si vuota il registro dei salvataggi.
 const LOG_IDLE_US: u64 = 10_000_000;
+/// Copie automatiche: ogni quanto si guarda se è ora, e il riposo che serve.
+const PLAN_EVERY_US: u64 = 60_000_000;
+const PLAN_IDLE_US: u64 = 2_000_000;
+/// Pool da cui le copie automatiche si accendono da sole, e il segno che la scelta è già fatta.
+const PLAN_MIN: u64 = 8 << 30;
+const PLAN_FILE: &str = "/sistema/copie";
 const DEFRAG_STEP_US: u64 = 500_000;
 const DEFRAG_EVERY_US: u64 = 7 * 24 * 3600 * 1_000_000;
 
@@ -1742,6 +1760,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     static mut NEXT_TIER: u64 = 0;
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
+    static mut NEXT_PLAN: u64 = 0;
     watch_pool();
     let_go();
     // SAFETY: kernel a thread singolo, usata solo da qui.
@@ -1764,6 +1783,24 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
             Ok(r) if r.demoted + r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD, {} sull'SSD", r.demoted, r.promoted)),
             Ok(_) => {}
             Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
+        }
+    }
+    // SAFETY: kernel a thread singolo, usata solo da qui.
+    let next_plan = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_PLAN) };
+    if idle_us >= PLAN_IDLE_US && now_us >= *next_plan {
+        // Uno per volta; finché ce n'è, al giro dopo.
+        *next_plan = now_us + PLAN_EVERY_US;
+        match p.plan_step() {
+            Ok(None) => {}
+            Ok(Some(x)) => {
+                *next_plan = now_us;
+                kprintln!(&match x {
+                    Planned::Made(n) => format!("[ok] Kintsugi: copia automatica {}", n),
+                    Planned::Dropped(n) => format!("[ok] Kintsugi: tolta la copia automatica {}", n),
+                });
+                return;
+            }
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: copie automatiche: {}", why(e))),
         }
     }
     if idle_us >= LOG_IDLE_US && p.logged() {

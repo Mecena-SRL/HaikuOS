@@ -25,6 +25,7 @@ pub mod fs;
 pub mod cache;
 pub mod io;
 pub mod log;
+pub mod plan;
 pub mod lz;
 pub mod part;
 pub mod par;
@@ -68,6 +69,8 @@ pub enum Error {
     Denied,
     /// Operazione impedita da dipendenze (cloni, snapshot).
     Busy,
+    /// Snapshot bloccato: non si cancella prima della sua data (`Pool::hold`).
+    Held,
     Invalid,
     TooBig,
     /// Una cartella non può finire dentro sé stessa.

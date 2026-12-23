@@ -8,6 +8,7 @@
 //! solo per i blocchi condivisi esplicitamente (reflink e deduplica, come ReFS).
 
 use crate::acl::{self, Ace};
+use crate::plan::{Plan, Planned};
 use crate::fold::fold;
 use crate::blake3;
 use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
@@ -36,6 +37,8 @@ pub const NAME_MAX: usize = 255;
 pub const LINK_MAX: usize = 4096;
 /// Oltre questa quantità di dati sporchi la transazione si chiude da sola.
 pub const DIRTY_MAX: usize = 32 << 20;
+/// Blocchi da confrontare al massimo per togliere uno snapshot (~16 MB di memoria): oltre, giro completo.
+const OWN_MAX: usize = 60_000;
 /// Oltre questa taglia un salvataggio chiude una transazione: i dati si scrivono una volta sola.
 const LOG_ENTRY_MAX: usize = 128 << 10;
 
@@ -216,6 +219,14 @@ pub struct DsInfo {
     pub nocase: bool,
     /// Sigillato ([`Pool::seal_volume`]): si legge solo dopo [`Pool::check_seal`] e non si cambia più.
     pub sealed: bool,
+    /// Snapshot: quando è stato fatto (secondi dal 1970) e fino a quando non si può cancellare. 0: niente.
+    pub made: i64,
+    pub hold: i64,
+    /// Snapshot automatici del volume.
+    pub plan: Option<Plan>,
+    /// Txg dell'ultimo ritorno a uno snapshot (0: mai). Da lì in poi ogni snapshot viene da quello prima, e
+    /// cancellarne uno non chiede di guardare tutto il pool. `None`: volume di un kernel che non lo segnava.
+    linear: Option<u64>,
 }
 
 /// Due nomi della cartella `dir` che senza maiuscole sarebbero lo stesso ([`Pool::set_nocase`]).
@@ -284,14 +295,19 @@ impl DsInfo {
         }
         w.u64(self.dedup_gen);
         // In coda e solo se serve: chi non lo conosce lo ignora.
-        let tail = self.used.is_some() || self.quota > 0 || self.reserve > 0 || self.nocase || self.sealed;
+        let more = self.made != 0 || self.hold != 0 || self.plan.is_some() || self.linear.is_some();
+        let tail = more || self.used.is_some() || self.quota > 0 || self.reserve > 0 || self.nocase || self.sealed;
         if self.target.is_some() || tail {
             let g = self.goal();
             w.u8(g.copies).u8(g.parity);
         }
         if tail {
-            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1 | (self.nocase as u8) << 2 | (self.sealed as u8) << 3);
+            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1 | (self.nocase as u8) << 2 | (self.sealed as u8) << 3 | (more as u8) << 4);
             w.u64(self.used.unwrap_or(0)).u64(self.quota).u64(self.reserve);
+        }
+        if more {
+            w.i64(self.made).i64(self.hold).u8(self.linear.is_some() as u8).u64(self.linear.unwrap_or(0));
+            self.plan.unwrap_or_default().enc(&mut w);
         }
         w.0
     }
@@ -315,6 +331,7 @@ impl DsInfo {
         let dedup_gen = r.u64()?;
         let mut target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
         let (mut used, mut quota, mut reserve, mut nocase, mut sealed) = (None, 0, 0, false, false);
+        let (mut made, mut hold, mut linear, mut plan) = (0, 0, None, None);
         if r.left() >= 25 {
             let f = r.u8()?;
             if f & 1 == 0 {
@@ -326,8 +343,14 @@ impl DsInfo {
             nocase = f & 4 != 0;
             sealed = f & 8 != 0;
             (quota, reserve) = (r.u64()?.min(1 << 56), r.u64()?.min(1 << 56));
+            if f & 16 != 0 {
+                (made, hold) = (r.i64()?, r.i64()?);
+                let (known, t) = (r.u8()? != 0, r.u64()?);
+                linear = known.then_some(t);
+                plan = Some(Plan::dec(&mut r)?).filter(|p| p.any());
+            }
         }
-        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed })
+        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed, made, hold, plan, linear })
     }
     /// Come si scrivono i blocchi nuovi: con la protezione d'arrivo, se sta cambiando.
     fn goal(&self) -> Props {
@@ -1105,7 +1128,7 @@ impl Pool {
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
-        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0, nocase: opts.nocase, sealed: false };
+        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0, nocase: opts.nocase, sealed: false, made: 0, hold: 0, plan: None, linear: Some(0) };
         let mut keys = None;
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
@@ -1744,6 +1767,12 @@ impl Pool {
         self.heads.values().filter(|h| h.dirty_bytes > 0 || h.names > 0).map(one).sum()
     }
 
+    /// Blocchi che gli alberi hanno lasciato e che tornano liberi quando si scrivono (per eccesso: qualcuno
+    /// può servire ancora a uno snapshot).
+    fn left(&self) -> u64 {
+        self.heads.values().filter_map(|h| h.tree.as_ref()).flat_map(|t| t.drops.iter()).map(|p| p.dva_blocks() * p.dvas().len() as u64).sum()
+    }
+
     /// I liberi bastano anche come forma: `big` record grandi in più (e quelli in attesa) vogliono posti
     /// contigui, uno per colonna, e gli alberi ne vogliono di piccoli. `need`: blocchi in più.
     fn fits(&self, goal: &Props, big: u64, need: u64) -> bool {
@@ -1799,7 +1828,8 @@ impl Pool {
                 return Ok(());
             }
             // Lo spazio appena lasciato torna libero dopo la quarantena.
-            if tries == 3 || (!over && self.io.in_flight() + self.waiting() == 0) || (!over && room + self.io.in_flight() + self.waiting() < need) {
+            let coming = self.io.in_flight() + self.left() + self.waiting();
+            if tries == 3 || (!over && coming == 0) || (!over && room + coming < need) {
                 return Err(Error::NoSpace);
             }
             self.sync()?;
@@ -2894,7 +2924,9 @@ impl Pool {
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &master);
         let mut w = W::new();
         w.u8(VAL_RAW).u64(ino).bytes(&self.rng.bytes::<16>()).bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
-        if data.is_some() {
+        if let Some(d) = &data {
+            // Lo spazio si controlla prima di svuotare il file: da qui in poi, tutto nella stessa transazione.
+            self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, d.len()))?;
             self.truncate(ds, ino, 0)?;
         }
         let Pool { io, heads, .. } = self;
@@ -2904,10 +2936,10 @@ impl Pool {
         t.insert(io, Key::new(0, K_VAULT, 0), alloc::vec![VAL_RAW])?;
         h.v.any = Some(true);
         h.v.open.insert(ino, master);
-        if let Some(d) = data {
-            self.write(ds, ino, 0, &d)?;
+        match data {
+            Some(d) if !d.is_empty() => self.write_in(ds, ino, 0, &d).map(|_| ()),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Record della radice di una cassaforte: intestazione, poi un posto per passphrase.
@@ -2992,11 +3024,12 @@ impl Pool {
         let committed = self.io.txg - 1;
         let src = self.infos[&ds].clone();
         let id = self.new_ds_id();
-        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, quota: 0, reserve: 0, ..src };
+        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, quota: 0, reserve: 0, made: self.now, plan: None, ..src };
         self.infos.insert(id, snap.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), snap.enc())?;
         let h = self.head(ds)?;
         h.info.prev_snap = committed;
+        h.info.linear = h.info.linear.or(Some(committed));
         h.info_dirty = true;
         self.sync()?;
         Ok(id)
@@ -3015,7 +3048,7 @@ impl Pool {
             return Err(Error::Exists);
         }
         let id = self.new_ds_id();
-        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, quota: 0, reserve: 0, ..s };
+        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, quota: 0, reserve: 0, made: 0, hold: 0, linear: Some(0), ..s };
         self.infos.insert(id, c.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), c.enc())?;
         // La chiave caricata dello snapshot vale anche per il clone.
@@ -3044,6 +3077,7 @@ impl Pool {
         self.sync()?;
         let mut info = self.infos[&ds].clone();
         (info.root, info.nocase, info.sealed) = (s.root, s.nocase, s.sealed);
+        info.linear = Some(self.io.txg);
         info.used = match s.used {
             None if info.quota > 0 || info.reserve > 0 => Some(self.count_used(s.root)?),
             u => u,
@@ -3061,6 +3095,139 @@ impl Pool {
         Ok(())
     }
 
+    /// I blocchi che solo lo snapshot `s` tiene in vita: nati dopo quello prima e assenti da quello dopo (o dal
+    /// volume). Si leggono solo i nodi cambiati fra i due. `None` se non basta e serve il giro completo.
+    fn only_in(&mut self, s: &DsInfo) -> Result<Option<Vec<BlockPtr>>, Error> {
+        let Some(fs) = self.infos.get(&s.origin).cloned() else { return Ok(None) };
+        if !self.damaged.is_empty() {
+            return Ok(None);
+        }
+        let others = || self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == s.origin && i.id != s.id);
+        let base = self.infos.get(&fs.origin).map_or(0, |o| o.created_txg);
+        let prev = others().map(|i| i.created_txg).filter(|&t| t <= s.created_txg).max().unwrap_or(0).max(base);
+        if !fs.linear.is_some_and(|l| l == 0 || prev >= l) {
+            return Ok(None);
+        }
+        let next = others().filter(|i| i.created_txg > s.created_txg).min_by_key(|i| i.created_txg).map_or(fs.root, |i| i.root);
+        let (Some(root), Some(next)) = (s.root, next) else { return Ok(None) };
+        // Nel volume cifrato e chiuso la tabella della deduplica non si può ripulire.
+        let locked = self.heads.get(&s.origin).map_or(fs.crypt.is_some(), |h| h.tree.is_none());
+        if locked && fs.props.dedup {
+            return Ok(None);
+        }
+        let mut mine: BTreeMap<(u64, u64), BlockPtr> = BTreeMap::new();
+        let mut full = false;
+        btree::walk(&mut self.io, &root, &mut |p| {
+            full |= mine.len() >= OWN_MAX;
+            !full && p.birth > prev && mine.insert(p.key(), *p).is_none()
+        })?;
+        if full {
+            return Ok(None);
+        }
+        let mut seen = BTreeSet::new();
+        btree::walk(&mut self.io, &next, &mut |p| {
+            full |= seen.len() >= OWN_MAX;
+            if full || p.birth <= prev {
+                return false;
+            }
+            mine.remove(&p.key());
+            seen.insert(p.key())
+        })?;
+        if full {
+            return Ok(None);
+        }
+        let mine: Vec<BlockPtr> = mine.into_values().collect();
+        if fs.props.dedup {
+            self.head(s.origin)?;
+            let Pool { io, heads, .. } = self;
+            let t = heads.get_mut(&s.origin).unwrap().t()?;
+            for p in mine.iter().filter(|p| p.kind == KIND_DATA) {
+                let k = Key::new(0, K_DEDUP, u64::from_le_bytes(p.sum[..8].try_into().unwrap()));
+                if t.get(io, &k)?.is_some_and(|v| dec_raw_ptr(&v).map_or(true, |q| q.key() == p.key())) {
+                    t.remove(io, &k)?;
+                }
+            }
+        }
+        Ok(Some(mine))
+    }
+
+    /// Lo snapshot non si può cancellare fino a `until` (secondi dal 1970), neanche da un amministratore: un
+    /// programma che cifra o cancella i file non arriva alle copie. Si può solo allungare. Vale l'orologio
+    /// del computer.
+    pub fn hold(&mut self, snap: DsId, until: i64) -> Result<(), Error> {
+        let i = self.infos.get_mut(&snap).ok_or(Error::NotFound)?;
+        if i.kind != DsKind::Snapshot {
+            return Err(Error::Invalid);
+        }
+        if until < i.hold {
+            return Err(Error::Held);
+        }
+        i.hold = until;
+        let v = i.enc();
+        if let Some(h) = self.heads.get_mut(&snap) {
+            h.info.hold = until;
+        }
+        self.meta.insert(&mut self.io, Key::new(snap, M_DS, 0), v)?;
+        self.sync()
+    }
+
+    /// Snapshot automatici del volume (`None`: nessuno). Quelli già fatti restano.
+    pub fn set_plan(&mut self, ds: DsId, plan: Option<Plan>) -> Result<(), Error> {
+        if self.infos.get(&ds).ok_or(Error::NotFound)?.kind != DsKind::Fs {
+            return Err(Error::Invalid);
+        }
+        let plan = plan.filter(|p| p.any());
+        self.infos.get_mut(&ds).unwrap().plan = plan;
+        let h = self.head(ds)?;
+        h.info.plan = plan;
+        h.info_dirty = true;
+        self.sync()
+    }
+
+    /// Un passo del programma degli snapshot: ne fa uno se è ora, o ne toglie uno che non serve più (o il più
+    /// vecchio non bloccato, se il pool è quasi pieno). Ritorna che cosa ha fatto; `None`: niente da fare.
+    pub fn plan_step(&mut self) -> Result<Option<Planned>, Error> {
+        let now = self.now;
+        if now <= 0 {
+            return Ok(None); // senza orologio le date non dicono niente
+        }
+        let (free, total) = self.space();
+        let fs: Vec<(DsId, Plan)> = self.infos.values().filter_map(|i| Some((i.id, i.plan.filter(|_| i.kind == DsKind::Fs)?))).collect();
+        for (ds, plan) in fs {
+            // Dal più recente. Chi ha dei cloni non si tocca.
+            let mut autos: Vec<DsInfo> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds && i.name.contains("@auto-")).cloned().collect();
+            autos.sort_by_key(|i| core::cmp::Reverse(i.created_txg));
+            let can = |i: &DsInfo| i.hold <= now && !self.infos.values().any(|c| c.origin == i.id);
+            let made: Vec<i64> = autos.iter().map(|i| i.made).collect();
+            let out = if free < total / 8 {
+                autos.iter().rev().find(|i| can(i))
+            } else {
+                let keep = plan.keep(&made);
+                autos.iter().zip(keep).rev().find(|(i, k)| !k && can(i)).map(|x| x.0)
+            };
+            if let Some(i) = out {
+                let (id, name) = (i.id, i.name.clone());
+                self.destroy(id)?;
+                return Ok(Some(Planned::Dropped(name)));
+            }
+            if free < total / 8 || !plan.due(made.first().copied(), now) {
+                continue;
+            }
+            // Niente di nuovo dall'ultimo: un altro uguale non serve.
+            let h = self.heads.get(&ds);
+            let still = h.map_or(true, |h| h.dirty.is_empty() && h.tree.as_ref().map_or(true, |t| !t.is_dirty()));
+            if still && autos.first().is_some_and(|i| i.root == self.infos[&ds].root) {
+                continue;
+            }
+            let id = self.snapshot(ds, &alloc::format!("auto-{now}"))?;
+            if plan.hold_days > 0 {
+                self.hold(id, now + plan.hold_days as i64 * 86_400)?;
+            }
+            return Ok(Some(Planned::Made(self.infos[&id].name.clone())));
+        }
+        Ok(None)
+    }
+
     /// Elimina un file system (senza snapshot) o uno snapshot (senza cloni). Lo spazio torna
     /// libero con il GC.
     pub fn destroy(&mut self, ds: DsId) -> Result<(), Error> {
@@ -3068,7 +3235,11 @@ impl Pool {
         if self.infos.values().any(|i| i.origin == ds && i.id != ds) {
             return Err(Error::Busy);
         }
+        if info.kind == DsKind::Snapshot && info.hold > self.now {
+            return Err(Error::Held);
+        }
         self.sync()?;
+        let own = if info.kind == DsKind::Snapshot { self.only_in(&info)? } else { None };
         self.heads.remove(&ds);
         self.infos.remove(&ds);
         self.damaged.retain(|d| *d != ds);
@@ -3084,8 +3255,18 @@ impl Pool {
                 h.info_dirty = true;
             }
         }
-        self.sync()?;
-        self.gc()?;
+        match own {
+            Some(own) => {
+                for p in &own {
+                    self.io.free(p);
+                }
+                self.sync()?;
+            }
+            None => {
+                self.sync()?;
+                self.gc()?;
+            }
+        }
         // Via l'ultimo dataset illeggibile: le mappe incomplete si possono finalmente rifare.
         let part: Vec<usize> = (0..self.io.ndevs()).filter(|&d| self.io.devs[d].alive() && self.io.devs[d].partial).collect();
         if self.damaged.is_empty() && !part.is_empty() {
@@ -3348,6 +3529,12 @@ impl Pool {
 
     fn meta_root(&mut self) -> Option<BlockPtr> {
         self.meta.commit(&mut self.io).ok()
+    }
+
+    /// Dopo un ritorno a uno snapshot, con altri snapshot del ramo abbandonato, ciò che il volume lascia può
+    /// restare occupato anche se non lo tiene più nessuno: lo ritrova `gc`.
+    pub fn may_leak(&self) -> bool {
+        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0 && f.prev_snap > 0))
     }
 
     /// Raccolta dello spazio: libera i blocchi che nessuna radice raggiunge più (dopo la
@@ -4492,7 +4679,7 @@ mod tests {
         let mut p = Pool::format(alloc::vec![Box::new(crate::dev::MemDev::new(8 * 256))], b"s").unwrap();
         let id = p.create_fs("v", FsOpts::default()).unwrap();
         p.sync().unwrap();
-        let old = DsInfo { used: None, ..p.info(id).unwrap().clone() };
+        let old = DsInfo { used: None, linear: None, ..p.info(id).unwrap().clone() };
         let v = old.enc();
         let i = DsInfo::dec(&v).unwrap();
         assert_eq!((i.used, i.quota, i.reserve, i.target), (None, 0, 0, None));
@@ -4502,6 +4689,10 @@ mod tests {
         for target in [None, Some((1, 0)), Some((1, 2))] {
             let i = DsInfo::dec(&DsInfo { target, used: Some(7), quota: 9, reserve: 8, ..old.clone() }.enc()).unwrap();
             assert_eq!((i.used, i.quota, i.reserve, i.target), (Some(7), 9, 8, target));
+            assert_eq!((i.made, i.hold, i.plan, i.linear), (0, 0, None, None));
+            let plan = Some(Plan { hourly: 3, hold_days: 9, ..Plan::default() });
+            let i = DsInfo::dec(&DsInfo { target, made: -5, hold: 77, plan, linear: Some(4), ..old.clone() }.enc()).unwrap();
+            assert_eq!((i.target, i.made, i.hold, i.plan, i.linear), (target, -5, 77, plan, Some(4)));
         }
         // Un volume vecchio si conta quando riceve il primo limite.
         p.write_file(id, "/f", &alloc::vec![7; 300_000]).unwrap();

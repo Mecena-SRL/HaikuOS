@@ -86,6 +86,45 @@ fn file_vault_and_raw_backup() {
     clean(&mut q);
 }
 
+/// Chiudere un file su un pool pieno: o riesce, o il file resta com'era, anche dopo un riavvio.
+#[test]
+fn sealing_a_file_on_a_full_pool_never_loses_it() {
+    let mut refused = 0;
+    for spare in (0..36u8).step_by(3) {
+        let d = Shared::new(16 * 256);
+        let mut p = Pool::format(vec![boxed(&d)], b"a").unwrap();
+        let fs = p.create_fs("casa", FsOpts { props: Props { compress: false, ..Props::default() }, ..Default::default() }).unwrap();
+        let doc: Vec<u8> = (0..2_000_000u32).map(|i| (i ^ i >> 8) as u8).collect();
+        p.write_file(fs, "/doc", &doc).unwrap();
+        for i in 0..spare {
+            p.write_file(fs, &format!("/v{i}"), &vec![i; 250_000]).unwrap();
+        }
+        p.sync().unwrap();
+        for i in 0..200 {
+            if p.write_file(fs, &format!("/pieno{i}"), &vec![7; 250_000]).is_err() {
+                break;
+            }
+        }
+        for i in 0..spare {
+            p.unlink(fs, &format!("/v{i}")).unwrap();
+        }
+        let r = p.seal(fs, "/doc", b"x", KDF);
+        assert!(matches!(r, Ok(()) | Err(Error::NoSpace)), "{spare}: {r:?}");
+        println!("{spare}: {r:?}");
+        refused += r.is_err() as u32;
+        assert!(p.read_file(fs, "/doc").unwrap() == doc, "{spare}: {r:?}");
+        p.sync().unwrap();
+        drop(p);
+        let mut p = Pool::mount(vec![Some(boxed(&d))], b"s").unwrap();
+        if r.is_ok() {
+            p.unlock(fs, "/doc", b"x").unwrap();
+        }
+        assert!(p.read_file(fs, "/doc").unwrap() == doc, "{spare}: {r:?}");
+        clean(&mut p);
+    }
+    assert!((1..12).contains(&refused), "{refused}");
+}
+
 #[test]
 fn vault_recovery_key_and_new_password() {
     let d = Shared::new(64 * 256);

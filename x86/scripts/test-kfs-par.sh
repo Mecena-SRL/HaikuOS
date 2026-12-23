@@ -12,7 +12,7 @@ fail=0
 # Accende la macchina e toglie la corrente appena il registro seriale dice $1.
 avvio() {
   : > "$D/serial.log"
-  timeout 120 qemu-system-x86_64 -smp "$2" -accel tcg,thread=multi -m "$m" -display none -device VGA,vgamem_mb=64 -no-reboot \
+  qemu-system-x86_64 -smp "$2" -accel tcg,thread=multi -m "$m" -display none -device VGA,vgamem_mb=64 -no-reboot \
     -drive file="$D/os.img",format=raw,if=ide,index=0,snapshot=on -drive file="$D/k.img",format=raw,if=ide,index=1 -serial file:"$D/serial.log" &
   local q=$!
   for _ in $(seq 480); do

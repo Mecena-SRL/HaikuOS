@@ -34,5 +34,6 @@ jobs:
           KINTSUGI_FUZZ=20000 cargo test --release --locked -p kintsugi --test ostile -- --nocapture
           KINTSUGI_STORAGE_STEPS=15000 cargo test --release --locked -p kintsugi --test storage random_ops
           KINTSUGI_LOG_ROUNDS=600 cargo test --release --locked -p kintsugi --test registro survives
+          KINTSUGI_SNAP_ROUNDS=1500 cargo test --release --locked -p kintsugi --test snapshot frees
           KINTSUGI_CRASH_ROUNDS=600 cargo test --release --locked -p kintsugi --test resilience crash
           KINTSUGI_MODEL_STEPS=40000 cargo test --release --locked -p kintsugi --test model

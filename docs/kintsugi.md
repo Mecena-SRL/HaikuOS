@@ -147,6 +147,13 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **`Pool::peek`** apre un disco solo per guardarlo: le scritture, anche quelle per riapplicare il registro, restano in memoria. La usa Dischi per ciò che si collega.
 - Il kernel lo vuota dopo 10 secondi di riposo.
 
+### Snapshot: cancellarli, bloccarli, farli da soli
+
+- **Cancellarne uno** libera ciò che teneva solo lui: i blocchi nati dopo lo snapshot prima e assenti da quello dopo. Si leggono solo i nodi cambiati fra i due (20 blocchi invece di 1.522 su 30.000 file, `tests/snapshot.rs`). Il giro completo (`gc`) resta per i volumi tornati indietro a uno snapshot, quelli nati prima di questa funzione e quando i cambiamenti superano 60.000 blocchi.
+- **Bloccarli (`Pool::hold`).** Fino alla data scelta uno snapshot non si cancella, e con lui il volume: un programma che cifra o cancella i file non arriva alle copie. La data si può solo allungare. **Limite:** vale l'orologio del computer, e chi ha il disco in mano può sempre cancellarlo intero.
+- **Farli da soli (`src/plan.rs`, `Pool::set_plan`).** Quanti tenerne per ora, giorno, settimana e mese: man mano che invecchiano si diradano. Se niente è cambiato non se ne fa un altro uguale. Sotto un ottavo di spazio libero se ne va il più vecchio; quelli bloccati, fatti a mano o con cloni restano. Il kernel li accende da solo sul volume di sistema dei pool da 8 GB in su (24 ore, 7 giorni, 4 settimane).
+- **Dopo un ritorno a uno snapshot** qualche blocco può restare occupato senza motivo (`Pool::may_leak`): lo ritrova la verifica periodica.
+
 ### Memoria dei dati letti (`src/cache.rs`)
 
 - **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
@@ -435,6 +442,7 @@ cargo test -p kintsugi --test vault          # cassaforti
 KINTSUGI_FUZZ=20000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test ostile   # dischi ostili
 KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
 KINTSUGI_LOG_ROUNDS=400 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test registro   # salvataggi e cadute di corrente
+KINTSUGI_SNAP_ROUNDS=400 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test snapshot   # snapshot a caso
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
 cargo run --release -p kintsugi --features std --example bench
