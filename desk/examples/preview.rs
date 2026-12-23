@@ -1761,8 +1761,15 @@ fn main() {
     if want("diapason") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
-        struct Scheda(u32);
+        use haiku_desk::suono::Cosa;
+        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>);
         impl haiku_desk::suono::Voce for Scheda {
+            fn nota(&mut self, m: haudio::midi::Msg) {
+                self.1.iter_mut().for_each(|d| d.midi(m));
+            }
+            fn ritardo(&mut self) -> Option<u32> {
+                Some(5800)
+            }
             fn posto(&self) -> usize {
                 48000
             }
@@ -1780,7 +1787,7 @@ fn main() {
                 false
             }
         }
-        haiku_desk::suono::set_apri(|_| Some(Box::new(Scheda(0))));
+        haiku_desk::suono::set_apri(|c| Some(Box::new(Scheda(0, if let Cosa::Viva(_, d, _) = c { Some(d) } else { None }))));
         // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
         use haiku_desk::apps::diapason::suoni::{set_disco, Disco};
         fn tar() -> Option<std::fs::File> {
@@ -1826,6 +1833,19 @@ fn main() {
             d.drag_mouse(x, y, x + 110, y + 60);
             shot(&mut d, &dir, n);
             d.key(Key::Char('n'), Mods::NONE);
+        }
+        // Dal vivo, coi tasti del computer: un accordo al pianoforte, poi cassa e charleston.
+        d.key(Key::Char('z'), Mods::NONE);
+        d.event(Event::KeyUp(Key::Char('z')));
+        for (t, tasti, n) in [(5, "dgk", "diapason_vivo"), (0, "ad", "diapason_vivo_batteria")] {
+            shot(&mut d, &dir, n);
+            d.click(f.x + 60, y + 40 + 66 * t + 12);
+            d.key(Key::Char('k'), Mods { ctrl: true, ..Mods::NONE });
+            d.settle();
+            tasti.chars().for_each(|c| d.event(Event::Key(Key::Char(c), Mods::NONE)));
+            shot(&mut d, &dir, n);
+            tasti.chars().for_each(|c| d.event(Event::KeyUp(Key::Char(c))));
+            d.key(Key::Esc, Mods::NONE);
         }
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");

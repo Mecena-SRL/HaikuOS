@@ -28,7 +28,7 @@ Regole:
 ## 2. La 0.1 in sei tappe
 
 1. **Il brano vero**: aprire, suonare, montare. Fatta.
-2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Manca suonarli dal vivo.
+2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
 3. Mixer ed effetti con le loro finestre.
 4. Registrare, con le «prove».
 5. Accordi, musicisti, Semplice.
@@ -56,6 +56,7 @@ Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati 
 - **Prendono il posto del suono calcolato** (`Patch::recorded`): nel brano non si scrive niente, quindi lo stesso brano suona anche dove il file non c'è. Uno strumento entra quando ha tutti i suoi campioni, anche mentre si suona.
 - **Si apre solo ciò che si suona**: la mappa dello strumento, poi un campione per passo della scrivania (`Bank::record`, `Bank::step`). Ogni campione si apre lungo quanto la nota più lunga che lo suona, e con un canale solo se i due sono uguali: «Vento di mare» ne apre 212, 66 MB in memoria. Con meno di 48 MB liberi resta il suono calcolato e il pannello lo dice («Poca memoria. Riprova»); uno strumento che il brano non usa più lascia la memoria.
 - **La mano** (`mano.rs`): con i suoni veri Ivan ha detto ancora «sono sempre midi» (22/12/2026), perché a suonarli era la griglia. Adesso il tempo lo tiene un batterista vero: `presa.bin` sono 64 battute suonate da una persona (`suite/suoni/presa.py`), 4,5 KB. Le suona Sara, una dei batteristi, e gli altri seguono dove cadono i suoi colpi (`Aria`), ognuno col suo ritardo e il suo tocco (`Mano`). La chitarra ha sei corde: pennate in giù e in su, e una corda suona finché non la si ripizzica (`chitarra`). Il pianoforte porta fuori la melodia e cambia il pedale a ogni accordo; gli archi legano e crescono col volume.
+- **Due colpi non sono mai uguali** (`human` in `sound.rs`): da uno all'altro cambiano di un poco l'altezza (fino a 12 centesimi un tamburo, 3 una corda, niente il pianoforte), la forza e la chiarezza, e chi suona più piano di com'è stato registrato il campione suona anche più scuro. Sono opcode SFZ (`pitch_random`, `amp_random`, `fil_random`, `lpf_1p` con `fil_veltrack`), quindi li capisce anche uno strumento portato da fuori. Lo stesso brano rifatto esce identico.
 - La presa viene dal [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove) di Google Magenta (Gillick, Roberts, Engel, Eck, Bamman, 2019), licenza [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): si usa e si cambia citando chi l'ha fatta. Abbiamo unito i bordi dei piatti e del rullante al loro centro.
 - I musicisti che seguono gli accordi (`studio.rs`) suonano ancora sulla griglia: con «Umanizza» o, alla tappa 5, con la stessa mano.
 - L'ascolto si fa con `SUONI=cartella suite/target/release/examples/brano file.wav`.
@@ -70,18 +71,28 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 - **Chi suona da sé** (batterista, musicisti, giri) mostra le sue note; la prima che si cambia ne fa un pezzo scritto, e si annulla.
 - Il pezzo è tutto nella vista fino a otto battute; la rotella ingrandisce sugli accordi, va avanti sulla forza, sale e scende sulle note.
 
-## 6. Provare
+## 6. Suonare dal vivo
+
+`desk/src/apps/diapason/vivo.rs`, sopra al motore di [audio.md](audio.md) §2 bis.
+
+- **Un interruttore solo**, «Suona dal vivo» nel pannello di lato o Ctrl+K, e vale per la traccia scelta: scegliendone un'altra la mano la segue. Sotto c'è il ritardo letto dalla scheda e, se ce ne sono, gli effetti saltati perché farebbero aspettare. Esc smette.
+- **Chi suona**: una tastiera MIDI collegata; i tasti del computer (la fila A S D sono i bianchi, quella sopra i neri, Z X l'ottava, C V la forza, Maiusc più forte); i tasti disegnati in fondo alla finestra, dove più giù si preme e più forte suona. Si accendono tutti nello stesso posto, da qualunque parte arrivi la nota (`Motore::giu`). Per la batteria c'è un riquadro per tamburo. Intanto Spazio, le frecce e le scorciatoie con Ctrl funzionano come sempre.
+- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e un punto accanto al nome della traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
+- **Lo strumento registrato si apre intero** (`Bank::record` con la traccia dal vivo): prima ciò che serve al brano, poi un colpo per ogni tasto, poi le altre forze, cinque secondi per campione. Se la memoria finisce suona con quelli che ha, ogni tasto col più vicino. Resta aperto finché non si suona altro.
+- **Le note del pannello si sentono** premendole, scrivendole, portandole su e giù, e toccando i tasti a sinistra: la traccia si apre per quello e si richiude quattro secondi dopo.
+
+Ciò che si suona non si scrive ancora nel brano: è la tappa 4.
+
+## 7. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 7. Che cosa manca, detto chiaro
+## 8. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
-- Una traccia si può suonare o cantare dal vivo con la latenza più bassa che c'è ([audio.md](audio.md) §2 bis): `Motore::vivo(&brano, Some(traccia))` la accende, `None` la spegne; `segui` va chiamata a ogni passo, anche da fermi; `nota` suona un tasto della finestra (le tastiere MIDI arrivano da sole); `ritardo` dà la latenza misurata, `dal_vivo` il livello e gli effetti saltati. Funziona anche col brano fermo. Mancano i comandi nella finestra.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
 - I campioni aperti restano in memoria finché il brano li usa: per brani grandi vanno letti dal disco mentre suonano.
-- Una nota premuta o spostata non si sente finché non si suona il brano: arriva con gli strumenti dal vivo.
 - Provato in QEMU, mai su un PC vero.
 - Diapason gira dentro la scrivania, non isolato come le app piccole: va spostato fuori prima di aprire plugin di altri.
