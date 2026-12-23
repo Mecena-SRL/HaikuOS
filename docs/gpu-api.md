@@ -38,6 +38,15 @@ let code = p.code()?;      // controllato: è ciò che vuole un driver (`Gpu::pi
 - Una chiusura che riceve un valore vuole il tempo di vita scritto: il corpo si mette in una funzione `fn corpo<'a>(g: &'a Writer)`, e dentro `|x: U<'a>| …`. Con `U<'_>` Rust non lo indovina.
 - Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) e il motore 2D (`hdraw/src/programmi.rs`).
 
+**Un programma svelto.** I fili vanno a onde (8, 16, 32 o 64 secondo la scheda): se uno solo entra in un ramo, gli altri lo aspettano. Misurato
+sul motore 2D, da 334 a 144 operazioni a pixel:
+
+- Ciò che è uguale per tutto il blocco lo trova un filo solo, prima di una `barrier`, e lo lascia agli altri nella memoria del blocco.
+- Fra due strade `either`, non due `when` di fila. Meglio ancora la stessa strada per tutti: un rettangolo senza buco ne ha uno dove non c'è nessun
+  pixel, e nessuno chiede se c'è.
+- `next_if` e `stop_if` stanno bene nel corpo del ciclo. Dentro un `when` spengono i fili, ma il resto del giro si percorre lo stesso.
+- Due numeri piccoli in una parola: con un bit di guardia fra l'uno e l'altro si sommano, si sottraggono e si confrontano insieme.
+
 ### Che cosa vedono i traduttori
 
 - **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). Non si risparmiano: li riusa l'ottimizzatore.
@@ -122,7 +131,7 @@ Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verifica
 
 ## 7. Terzo uso: il motore 2D
 
-Tutto ciò che la scrivania disegna, vetro e ombre compresi, può farlo la scheda con tre programmi (`hdraw/src/programmi.rs`), gli stessi pixel del processore: vedi [disegno.md](disegno.md), «L'elenco su una scheda video».
+Tutto ciò che la scrivania disegna, vetro e ombre compresi, può farlo la scheda con quattro programmi (`hdraw/src/programmi.rs`), gli stessi pixel del processore: vedi [disegno.md](disegno.md), «L'elenco su una scheda video».
 
 Prossimi passi (**da verificare**):
 
