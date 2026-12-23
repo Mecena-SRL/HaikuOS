@@ -4,7 +4,7 @@
 #[path = "../../cushion/tests/host/mod.rs"]
 mod host;
 use haiku_cushion::Machine;
-use haiku_desk::app::AppKind;
+use haiku_desk::app::{AppKind, MenuItem};
 use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
 use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
@@ -554,6 +554,25 @@ fn finestra_mac() {
     let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
     tasto(&mut t, Key::Char('x'));
     titolo(&mut t, "tasto x");
+    // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
+    let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
+    let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
+    assert_eq!(menu(&mut t), ("Informazioni su Comandi |- |Esci da Comandi Ctrl Q".into(), vec!["Vista: Griglia Ctrl G|-Di nessuno |Zoom › Doppio Ctrl Maiusc D".into()]));
+    let barra = |t: &mut T, n: &str| { let r = t.0.isola_view().into_iter().find(|v| v.1 == n).unwrap().0; clic(t, (r.cx(), r.cy()), false); schermo(t); };
+    let voce = |t: &mut T, i| { let r = t.0.menu_rect_of(i); clic(t, (r.cx(), r.cy()), false); schermo(t); };
+    barra(&mut t, "");
+    assert_eq!(t.0.isola_view().iter().map(|v| &v.1[..]).collect::<Vec<_>>(), ["", "Vista"]);
+    voce(&mut t, 0);
+    titolo(&mut t, "voce Informazioni su Comandi 1");
+    let r = t.0.freccia_isola();
+    clic(&mut t, (r.cx(), r.cy()), false);
+    barra(&mut t, "Vista");
+    voce(&mut t, 0);
+    titolo(&mut t, "voce Griglia 1");
+    assert!(menu(&mut t).1[0].starts_with("Vista: ✓Griglia"));
+    t.0.key(Key::Char('g'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    titolo(&mut t, "voce Griglia 0");
     premi(&mut t, 30, 79);
     titolo(&mut t, "Ricorda la scelta 0");
     premi(&mut t, 250, 113);
@@ -1382,6 +1401,8 @@ fn finestra_installa() {
     // La scrivania ridisegna solo ciò che cambia: lo schermo è sempre lo stesso.
     let mut px = vec![0u32; 1280 * 800];
     let mut foto = |t: &mut T| {
+        // I passi disegnano anche altrove: qui si rifà tutto.
+        t.0.invalidate();
         t.0.frame(&mut px, 1280);
         n.set(n.get() + 1);
         if let Ok(c) = std::env::var("FOTO") {
@@ -1493,6 +1514,9 @@ fn passo(t: &mut T, p: &str) {
         t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
     } else if let Some(x) = p.strip_prefix("F") {
         t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
+    } else if let Some((x, y)) = p.strip_prefix('@').and_then(|p| p.split_once(',')) {
+        // Un punto dello schermo, per la barra di sistema.
+        clic(t, (x.parse().unwrap(), y.parse().unwrap()), false);
     } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
         t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());

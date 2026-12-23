@@ -3635,7 +3635,7 @@ impl Desk {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
             if y < self.th.bar_h {
                 if let Some(k) = self.bar_hit(x) {
-                    if Overlay::Menu(k) != self.overlay && k > 1 && k < FRECCIA {
+                    if Overlay::Menu(k) != self.overlay && (k > 1 || k == 1 && self.menu_nome().is_some()) && k < FRECCIA {
                         self.open_bar_menu(k);
                     }
                 }
@@ -4709,6 +4709,8 @@ impl Desk {
             Drag::Resize { id, edge, start, mx, my } => {
                 if let Some(i) = self.index(id) {
                     let (minw, minh) = self.wins[i].app.min_size();
+                    // Di un programma ospitato si sa quanto vuole per il contenuto.
+                    let minh = minh + if let AppKind::Pkg(_) = self.wins[i].app.kind() { self.top_h(i) + self.foot_h(i) } else { 0 };
                     let (minw, minh) = (minw.min(self.w - 20), minh.min(self.h - 60));
                     let (ddx, ddy) = (x - mx, y - my);
                     let mut f = start;
@@ -5608,6 +5610,11 @@ impl Desk {
         ));
         if let Some(i) = self.top_index() {
             v.extend(self.wins[i].app.menus(&self.fs));
+            // Un'app del Mac ha tutti i menu suoi, anche «Finestra» e «Aiuto».
+            if let Some(m) = self.menu_nome() {
+                v[1].1 = m;
+                return v;
+            }
         } else {
             v.push(("Archivio", vec![MenuItem::new("Nuova finestra File", "Ctrl N", 30), MenuItem::new("Nuova cartella", "", 920)]));
         }
@@ -5632,6 +5639,10 @@ impl Desk {
             m.0 = crate::lang::tr(m.0);
         }
         v
+    }
+
+    fn menu_nome(&self) -> Option<Vec<MenuItem>> {
+        self.wins[self.top_index()?].app.menu_nome()
     }
 
     /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
@@ -5806,8 +5817,8 @@ impl Desk {
             self.wins[i].app.menu_apre();
         }
         // Il nome dell'app e la freccia allungano o richiudono l'isola; i comandi tutti insieme
-        // restano su Alt (☰).
-        if k == 1 || k == FRECCIA {
+        // restano su Alt (☰). Se l'app ha un menu col suo nome, il nome apre quello.
+        if k == 1 && self.menu_nome().is_none() || k == FRECCIA {
             self.isola = !(self.isola || matches!(self.overlay, Overlay::Menu(_)));
             self.overlay = Overlay::None;
             self.scene_ok = false;
@@ -7777,7 +7788,7 @@ impl Desk {
                 draw_app(p, &mut self.icons, kind.icon(), g);
             }
             let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
-            p.text_b(g.r() + 8, ty, th.fs, name, ta.fg);
+            p.text_b(g.r() + 8, ty, th.fs, name, col);
             if open && stile != 2 {
                 p.fill(Rect::new(r.r() + 2, r.y + r.h / 4, 1, r.h / 2), th.sep);
             }

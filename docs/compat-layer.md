@@ -365,7 +365,8 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   (`format.rs`). Mancano ancora `NSCoder` e `NSURLSession`.
 - **AppKit**, le finestre: parla Wayland col cuscinetto (`way.rs`), come le app Linux, e ogni finestra è un foglio della scrivania. Colori, percorsi e
   immagini (`quartz.rs`, `paint.rs`, `shots.rs`), caratteri del sistema (`text.rs`), viste e finestre (`view.rs`), eventi, programma e finestre che
-  aspettano una risposta (`app.rs`), menu e scorciatoie (`menu.rs`: la barra dei menu sta in cima alla finestra, il Command del Mac è il nostro Ctrl),
+  aspettano una risposta (`app.rs`), menu e scorciatoie (`menu.rs`: **i menu dell'app stanno nella barra di sistema**, come sul Mac: quello dell'app si apre dal suo nome, e gli altri
+  prendono il posto dei nostri; il Command del Mac è il nostro Ctrl),
   appunti (`board.rs`), bottoni, caselle, tendine, scritte e avvisi coi colori di HaikuOS (`knobs.rs`), Apri e Salva (`panel.rs`: si apre la finestra
   dei file del sistema, e il programma vede solo il file scelto). **Mancano:** scrivere in un campo di testo di AppKit, i file di interfaccia
   (`.nib`, che le app native usano quasi sempre), stampa, scelta di colori e caratteri, Metal e OpenGL.
@@ -393,6 +394,11 @@ maschera, e Qt si ferma): su un processore vero va. **Mai provato su un PC vero.
 **Connessioni sicure** (`apps/hmac/src/sec.rs`): Security e SecureTransport di Apple con sotto `rustls`, che nel sistema c'è già. Un certificato si
 accetta se arriva a un'autorità di Mozilla (sono dentro) o di `/etc/ssl/cert.pem`; scaduto, di un altro nome o sconosciuto si rifiuta col numero di errore
 di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed è vuoto; presentarsi con un certificato proprio, fare da server e le chiavi (`SecKey`) non ancora.
+
+**I menu nella barra** passano da un'estensione nostra di Wayland, `haiku_menu_v1` (`Ob::Menus` in `cushion/src/wayland.rs`): il programma manda le voci
+(una riga ciascuna, come `Item::all` in `screen.rs`), la scrivania le mostra e dice quale si sceglie. La può usare qualunque programma Wayland.
+Su un altro compositore la barra resta in cima alla finestra. **Una finestra che chiede più posto di quello che c'è** (`Window.least`) si vede tutta, un po'
+più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale anche per le app Linux.
 
 **Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,
 `da_mac`), che si apre dal Terminale col suo nome e si toglie portandolo nel Cestino. I file restano ai percorsi del Mac (`/Applications`,

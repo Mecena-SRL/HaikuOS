@@ -73,16 +73,19 @@ pub struct Item {
     pub line: bool,
     /// Ha un menu dentro.
     pub sub: bool,
+    /// È il menu del programma, quello che sul Mac porta il suo nome.
+    pub app: bool,
 }
 
 impl Item {
-    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro), il testo.
+    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro, 32 è il menu
+    /// del programma), il testo.
     pub(crate) fn all(s: &str) -> Vec<Item> {
         s.lines().take(ITEMS).filter_map(|l| {
             let mut c = l.chars();
             let (level, how) = (c.next()?.to_digit(10)? as u8, c.next()? as u32);
             let (label, key) = c.as_str().split_once('\t').unwrap_or((c.as_str(), ""));
-            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0 })
+            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0, app: how & 32 != 0 })
         }).collect()
     }
 }
@@ -176,8 +179,9 @@ pub struct Window {
     pub(crate) tid: i32,
     /// La finestra a cui appartiene (0: nessuna).
     pub owner: u32,
-    /// Può cambiare misura.
+    /// Può cambiare misura, ma non scendere sotto questa (0: non l'ha detta).
     pub sizable: bool,
+    pub least: (i32, i32),
     /// Un menu o simile: senza titolo, sopra a chi la possiede.
     pub popup: bool,
     /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
