@@ -598,14 +598,14 @@ impl Run {
                 break;
             }
         }
-        let new = !self.s.out.is_empty() || !self.s.err.is_empty();
+        let new = !self.s.term.out.is_empty() || !self.s.err.is_empty();
         match &mut self.vt {
             Some(v) => {
-                v.feed(&core::mem::take(&mut self.s.out));
+                v.feed(&core::mem::take(&mut self.s.term.out));
                 let r = core::mem::take(&mut v.reply);
                 self.s.type_in(&r);
             }
-            None => self.out.append(&mut self.s.out),
+            None => self.out.append(&mut self.s.term.out),
         }
         self.err.append(&mut self.s.err);
         if self.out.len() + self.err.len() > OUT_MAX && self.s.code.is_none() {

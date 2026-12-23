@@ -376,6 +376,16 @@ impl Calc for Pass {
                         let s = (j & 31) + (k & 31);
                         return if s < 32 { self.bk(o, x, s) } else { self.k(0) };
                     }
+                    if let (Shl, Some((x, j))) = (o, self.with_k(a, Shr)) {
+                        if j == k {
+                            return self.bk(And, x, !0 << k);
+                        }
+                    }
+                    // La somma per ultima: chi legge più parole di fila sposta la prima una volta sola.
+                    if let (Shl, Some((x, j))) = (o, self.with_k(a, Add)) {
+                        let x = self.bk(Shl, x, k);
+                        return self.bk(Add, x, j << k);
+                    }
                 }
                 FDiv if f32::from_bits(k).is_normal() && k & 0x7f_ffff == 0 && (1.0 / f32::from_bits(k)).is_normal() => {
                     return self.bf(FMul, a, 1.0 / f32::from_bits(k));

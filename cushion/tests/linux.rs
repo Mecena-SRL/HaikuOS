@@ -244,12 +244,62 @@ fn terminale() {
     let mut keys = ["PS1='> '\r", "echo $((6*7))\r", "\x1b[A\x7f\x7f\x7f8))\r", "exit 5\r"].iter();
     let mut seen = 0;
     let r = run(&mut Real::new(), "/tmp", &["/bin/bash", "--norc", "--noprofile", "-i"], "", Some((80, 24)), |s| {
-        if s.out[seen..].ends_with(b"$ ") || s.out[seen..].ends_with(b"> ") {
-            seen = s.out.len();
+        if s.term.out[seen..].ends_with(b"$ ") || s.term.out[seen..].ends_with(b"> ") {
+            seen = s.term.out.len();
             s.type_in(keys.next().map_or(b"", |k| k.as_bytes()));
         }
     });
     assert!(r.out.contains("\r42\r\n") && r.out.contains("\r48\r\n") && r.code == 5, "{:?}", r.out);
+}
+
+/// Memoria e semafori di System V, fra due processi.
+#[test]
+fn system_v() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes as c, errno, os, time
+l = c.CDLL(None, use_errno=True); l.shmat.restype = c.c_void_p
+def v(f, *a):
+    r = f(*a); return errno.errorcode[c.get_errno()] if r in (-1, 2**64 - 1) else r
+k = os.getpid() + 77000
+i = l.shmget(k, 10000, 0o1600); print(v(l.shmget, k, 10000, 0o3600), v(l.shmget, k, 0, 0) == i, v(l.shmget, k, 20000, 0), v(l.shmget, k + 1, 1, 0))
+p, q = c.c_void_p(l.shmat(i, None, 0)), c.c_void_p(l.shmat(i, None, 0o10000)); c.memmove(p, b"padre", 5); print(c.string_at(q, 5))
+s = l.semget(0, 2, 0o600); print(v(l.semctl, s, 0, 16, 1), v(l.semctl, s, 0, 12), v(l.semctl, s, 5, 12))
+def op(*o): return v(l.semop, s, (c.c_short * (3 * len(o)))(*sum(o, ())), len(o))
+print(op((0, -1, 0)), op((0, -1, 0o4000)), op((1, 1, 0), (0, -1, 0o4000)), v(l.semctl, s, 1, 12))
+if os.fork() == 0:
+    op((0, -1, 0)); print(c.string_at(p, 5), flush=True); c.memmove(p, b"figli", 5); op((1, 3, 0)); os._exit(0)
+time.sleep(.05); c.memmove(p, b"dopo!", 5); op((0, 1, 0)); print(op((1, -3, 0)), c.string_at(q, 5)); os.wait()
+b = (c.c_long * 14)(); l.shmctl(i, 2, b); print(b[6], b[11]); print(v(l.shmctl, i, 0, None), v(l.shmdt, q), v(l.shmdt, p), v(l.shmdt, p), v(l.shmat, i, None, 0))
+t = (c.c_long * 2)(0, 10**7); print(v(l.semtimedop, s, (c.c_short * 3)(0, -1, 0), 1, t), v(l.semctl, s, 0, 0), op((0, 1, 0)))
+"#], "");
+}
+
+/// Un terminale dentro l'app (xterm, tmux): stessa shell, stesse risposte che su Linux.
+#[test]
+fn terminale_dentro() {
+    same(&["/usr/bin/python3", "-c", r#"
+import errno, fcntl, os, pty, select, signal, struct, sys, termios, time
+p, m = pty.fork()
+if p == 0:
+    os.environ["PS1"] = "> "; os.execv("/bin/sh", ["sh", "-i"])
+n = os.ptsname(m); print(n.startswith("/dev/pts/"), os.isatty(m))
+fcntl.ioctl(m, termios.TIOCSWINSZ, struct.pack("4H", 30, 100, 0, 0))
+def fino(x, b=b""):
+    while not b.endswith(x): b += os.read(m, 4096)
+    return b
+print(fino(b"> "))
+for c in ["stty size", "[ $(tty) = %s ] && echo stesso" % n, "echo $((6*7)) > /dev/tty", "sleep .1 & wait", "ps -o comm= -t $(tty) | head -1"]:
+    os.write(m, c.encode() + b"\n"); print(fino(b"> ").replace(n.encode(), b"T"))
+os.write(m, b"sleep 20\n"); time.sleep(.3); os.write(m, b"\x03"); print(fino(b"> "))
+os.write(m, b"exit 3\n"); r = b""
+try:
+    while True: r += os.read(m, 4096)
+except OSError as e: print(r, errno.errorcode[e.errno])
+print(os.waitstatus_to_exitcode(os.waitpid(p, 0)[1]))
+m, s = pty.openpty(); q = select.poll(); q.register(m, 1); q.register(s, 1); print(len(q.poll(0)))
+os.write(m, b"riga\n"); print(os.read(s, 99), os.read(m, 99), termios.tcgetattr(s)[3] & 2)
+fcntl.ioctl(m, termios.TIOCPKT, struct.pack("i", 1)); os.write(s, b"a\nb"); print(os.read(m, 99)); os.close(m); print(os.read(s, 9))
+"#], "");
 }
 
 /// Rete: nomi, HTTP, connessioni in parallelo, rifiuti e attese. Senza permesso, niente.
