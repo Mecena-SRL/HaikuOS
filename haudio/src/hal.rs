@@ -214,6 +214,11 @@ pub trait Card: Send {
         0
     }
 
+    /// L'uscita ha un volume suo, che segue quello del computer: il motore non abbassa niente.
+    fn own_volume(&self, _port: usize) -> bool {
+        false
+    }
+
     /// Le prese MIDI: vero per quelle da cui arriva (tastiere), falso per quelle dove si manda.
     fn keys(&self) -> &[bool] {
         &[]

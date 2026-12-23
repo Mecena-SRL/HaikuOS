@@ -56,6 +56,12 @@ fn si_legge_ciò_che_si_scrive() {
     }
 }
 
+#[test]
+fn accordo() {
+    assert_eq!(Conf::a2dp([0x21, 0x15, 53, 53]), JOINT);
+    assert_eq!(Conf::a2dp([0x18, 0x45, 20, 20]), Conf { rate: 48_000, mode: Mode::Mono, blocks: 8, bitpool: 20 });
+}
+
 /// Il silenzio resta silenzio, e il suono più forte che c'è non fa il giro.
 #[test]
 fn estremi() {

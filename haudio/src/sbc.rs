@@ -48,6 +48,11 @@ pub struct Conf {
 }
 
 impl Conf {
+    /// Dai quattro byte con cui le due parti si accordano (A2DP): uno per tipo, l'ultimo i bit.
+    pub fn a2dp(b: [u8; 4]) -> Conf {
+        let first = |v: u8| v.leading_zeros() as usize & 3;
+        Conf { rate: [16_000, 32_000, 44_100, 48_000][first(b[0])], mode: [Mode::Mono, Mode::Dual, Mode::Stereo, Mode::Joint][first(b[0] << 4)], blocks: 4 + 4 * first(b[1]) as u8, bitpool: b[3] }
+    }
     pub fn ch(&self) -> usize {
         1 + (self.mode != Mode::Mono) as usize
     }

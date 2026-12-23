@@ -274,7 +274,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(i: &Init, rnd: fn() -> [u8; 32], bonds: Vec<Bond>) -> Host {
-        let len = |l: u16| if l < 27 { 27 } else { l as usize };
+        let len = |l: u16| (l as usize).clamp(27, 1024);
         let absent = bonds.iter().filter(|b| b.kind == CLASSIC).map(|b| b.addr).collect();
         Host {
             me: i.addr,
@@ -348,6 +348,11 @@ impl Host {
             let b = c.link.b.borrow();
             b.classic.sound(c.handle).filter(|_| b.ready.is_some()).map(|s| (c.who, s))
         })
+    }
+
+    /// Il pacchetto più lungo per un classico.
+    pub fn packet(&self) -> usize {
+        self.acl[0]
     }
 
     /// Si vuole suonare (o non più) su queste cuffie. Dà se ascoltano, e il ritardo che dicono, in µs.

@@ -2,7 +2,8 @@
 # Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
-# Bluetooth trova e abbina una tastiera e un mouse LE, che tornano da soli dopo spento, stacco e riavvio. Vuole il pacchetto Python `cryptography`.
+# Bluetooth trova e abbina una tastiera e un mouse LE e delle cuffie, che tornano da soli dopo spento, stacco e
+# riavvio; alle cuffie arriva una nota intera anche se la scrivania è ferma. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -80,12 +81,20 @@ c "spento per 5 s, ritorni 0" "Wi-Fi spento: non ci riprova da solo"
 c "Studio salutata" "Wi-Fi spento: saluta l'access point" $W
 aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
 aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
-c "prova trovati: Tastiera finta \(Tastiera\), Mouse finto \(Mouse\), Cuffie \(Non ancora supportato\)" "Bluetooth: ricerca, LE e classici"
+c "prova trovati: .*Tastiera finta \(Tastiera\)" "Bluetooth: ricerca, LE"
+c "prova trovati: .*Cuffie \(Cuffie o casse\)" "Bluetooth: ricerca, classici"
 c "prova abbinato: Tastiera finta" "Bluetooth: tastiera abbinata scrivendo il numero"
 c "prova abbinato: Mouse finto" "Bluetooth: mouse abbinato (modo vecchio)"
 c "tastiera: rapporto \[00, 00, 05, 00\]" "Bluetooth: un tasto arriva"
 c "mouse: rapporto \[00, 7f, fd, 00\]" "Bluetooth: il mouse si muove"
-c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\)" "Bluetooth: batterie"
+c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Cuffie Cuffie o casse None" "Bluetooth: batterie"
+c "prova abbinato: Cuffie" "Cuffie: abbinate"
+c "prova nota: ciclo fermo" "Cuffie: la nota parte"
+c "ascolto finito: [0-9]+ pacchetti, buco più lungo [0-9]{1,2} ms, persi 0$" "Cuffie: nessun buco con la scrivania ferma" $B
+c "volume 38" "Cuffie: il volume lo fanno loro" $B
+c "\[bt\] tasto" "Cuffie: un loro tasto arriva"
+N=$(cd ../haudio && cargo run -q --release --example cuffie -- ../x86/build/usb-radio.sbc 2>&1); echo "      $N"
+[[ $N =~ "nota di 13"[0-9][0-9]" ms, campioni storti 0"$ ]] && true; esito $? "Cuffie: la nota arriva intera"
 c "prova da spento: 0 collegati" "Bluetooth spento: nessun collegamento"
 c "zitta per [2-9]" "Bluetooth spento: la radio tace" $B
 c "prova riacceso" "Bluetooth riacceso: tornano da soli"

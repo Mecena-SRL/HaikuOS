@@ -29,13 +29,15 @@ pub struct Air {
     pub live: AtomicBool,
     /// Se n'è andata.
     pub gone: AtomicBool,
+    /// Il volume lo fa lei.
+    pub loud: AtomicBool,
     /// Quanto passa fra un pacchetto e il suo suono, in µs: lo dice lei, o si suppone.
     pub late: AtomicU32,
 }
 
 impl Air {
     pub fn new() -> Arc<Air> {
-        Arc::new(Air { pipe: Pipe::new(8192), want: AtomicBool::new(false), live: AtomicBool::new(false), gone: AtomicBool::new(false), late: AtomicU32::new(150_000) })
+        Arc::new(Air { pipe: Pipe::new(8192), want: AtomicBool::new(false), live: AtomicBool::new(false), gone: AtomicBool::new(false), loud: AtomicBool::new(false), late: AtomicU32::new(150_000) })
     }
 }
 
@@ -55,7 +57,7 @@ pub struct Blue {
     air: Arc<Air>,
     path: Path,
     sbc: Sbc,
-    /// L'orologio, in µs, e chi fa partire ciò che è appena entrato nel tubo.
+    /// L'orologio, in µs, e chi manda ciò che è nel tubo: si chiama a ogni giro, anche quando nessun altro può.
     now: Box<dyn Fn() -> u64 + Send>,
     kick: fn(),
     ring: Box<[u8]>,
@@ -127,7 +129,6 @@ impl Blue {
             p.write(&(x.len() as u16).to_le_bytes());
             p.write(x);
         }
-        (self.kick)();
     }
 }
 
@@ -167,10 +168,14 @@ impl Card for Blue {
             }
             self.done += n;
         }
+        (self.kick)();
         Ok(at)
     }
     fn after(&self, _: usize) -> u32 {
         self.air.late.load(Relaxed) + (self.per * self.sbc.conf().frames()) as u32 * 1000 / (self.sbc.conf().rate / 1000)
+    }
+    fn own_volume(&self, _: usize) -> bool {
+        self.air.loud.load(Relaxed)
     }
     fn alive(&self) -> bool {
         !self.air.gone.load(Acquire)

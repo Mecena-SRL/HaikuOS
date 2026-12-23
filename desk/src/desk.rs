@@ -3078,6 +3078,9 @@ impl Desk {
         let mut any = false;
         crate::wifi::tick();
         crate::bluetooth::tick();
+        while let Some(t) = crate::bluetooth::tasto() {
+            self.cuffie(t);
+        }
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -6992,6 +6995,22 @@ impl Desk {
             self.brightness = v.max(LUCE_MIN);
         } else {
             (self.media.volume, self.media.muto) = (v, 0);
+        }
+        self.scene_ok = false;
+    }
+
+    /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
+    fn cuffie(&mut self, t: crate::bluetooth::Tasto) {
+        use crate::bluetooth::Tasto::*;
+        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
+        match t {
+            Suona => m.cmd = 1,
+            Ferma if m.playing => m.cmd = 1,
+            Ferma => {}
+            Avanti => m.cmd = 2,
+            Indietro => m.cmd = 3,
+            Volume(v) => (self.media.volume, self.media.muto) = (v, 0),
+            Muto => self.media.muta(),
         }
         self.scene_ok = false;
     }

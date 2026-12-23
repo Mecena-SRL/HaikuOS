@@ -575,7 +575,7 @@ impl Engine {
     fn open(&mut self, d: Dev, cfg: Config) -> Result<(), Error> {
         let s = &mut self.slots[d.card as usize];
         let (p, l) = (d.port as usize, &mut s.lines[d.port as usize]);
-        let new = if s.card.ports()[p].input { UNITY } else { self.loud };
+        let new = if s.card.ports()[p].input || s.card.own_volume(p) { UNITY } else { self.loud };
         let vol = l.take().map_or(Ramp { now: new, to: new }, |l| {
             s.card.close(p);
             l.vol
@@ -636,8 +636,8 @@ impl Engine {
     pub fn loud(&mut self, gain: i32) {
         self.loud = gain.clamp(0, 4 * UNITY);
         for s in &mut self.slots {
-            for (l, _) in s.lines.iter_mut().zip(s.card.ports()).filter(|x| !x.1.input) {
-                l.iter_mut().for_each(|l| l.vol.to = self.loud);
+            for (p, l) in s.lines.iter_mut().enumerate().filter(|x| !s.card.ports()[x.0].input) {
+                l.iter_mut().for_each(|l| l.vol.to = if s.card.own_volume(p) { UNITY } else { self.loud });
             }
         }
     }
