@@ -63,6 +63,8 @@ pub(super) struct Run<'a> {
     space: bool,
     /// Ultimo segno del testo in corso: con il prossimo può stare più vicino o più lontano.
     last: Option<Glyph>,
+    /// Non c'è posto per altri pezzi.
+    full: bool,
 }
 
 /// Byte di una parola che si misurano in una volta, quando non ci sta in una riga.
@@ -317,7 +319,7 @@ impl<'a> Layout<'a> {
         }
         let up = self.deco(n);
         let ink = self.ink(n, s, up);
-        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None };
+        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None, full: false };
         if s.display == Display::ListItem && s.list_inside && s.list_style != ListStyle::None && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
             match self.mark(n, s) {
                 Ok(_) => r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.85, ink: 0, brk: false }),
@@ -396,7 +398,7 @@ impl<'a> Layout<'a> {
         r.last = None;
         let (mut a, mut col, mut cap, mut prev) = (r.buf.len(), 0usize, true, (' ', ' '));
         for c in text.chars() {
-            if self.short {
+            if r.full {
                 return;
             }
             if c == '\n' && lines {
@@ -477,7 +479,8 @@ impl<'a> Layout<'a> {
     }
 
     fn tok(&mut self, r: &mut Run, t: Tok) {
-        self.short |= !self.i.limit.push(&mut r.toks, t);
+        r.full |= !self.i.limit.push(&mut r.toks, t);
+        self.short |= r.full;
     }
 
     /// Larghezza di quello che resta di una parola spezzata; oltre `most` non serve saperla.
