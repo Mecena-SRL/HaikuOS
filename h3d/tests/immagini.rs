@@ -537,7 +537,7 @@ fn uno_per_volta() {
         let ingresso: Vec<u32> = (0..n)
             .flat_map(|_| {
                 let livello = casuale(&mut s) % (m.livelli[1] + 1);
-                let mut punto = |s: &mut u64, l: u32| {
+                let punto = |s: &mut u64, l: u32| {
                     let [x, y, _] = m.lati(l.min(m.livelli[1] - 1)).map(|v| v as u32);
                     let z = if forma == Forma::Solida { m.lati(l.min(m.livelli[1] - 1))[2] as u32 } else { m.fette[1] };
                     let mut q = [x, y, z].map(|v| casuale(s) % (v + v / 8 + 1));

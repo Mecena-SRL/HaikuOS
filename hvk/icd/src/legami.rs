@@ -1,5 +1,6 @@
 //! Descrittori: come sono fatti i gruppi, dove stanno, che cosa indicano. Un gruppo è un pezzo di memoria che i programmi leggono da sé:
 //! scriverci un descrittore è scrivere quattro parole.
+use crate::immagini::Vista;
 use crate::istanza::Dispositivo;
 use crate::memoria::Buffer;
 use crate::vk::*;
@@ -166,7 +167,7 @@ unsafe fn scrivi(d: &Dispositivo, g: &Gruppo, legame: u32, da: u32, n: u32, tipo
             VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER | VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE | VK_DESCRIPTOR_TYPE_STORAGE_IMAGE | VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT => {
                 let i = &*(q as *const VkDescriptorImageInfo);
                 if tipo != VK_DESCRIPTOR_TYPE_SAMPLER {
-                    p[0] = if i.imageView == 0 { 0 } else { *di::<u32>(i.imageView) };
+                    p[0] = if i.imageView == 0 { 0 } else { di::<Vista>(i.imageView).posto };
                 }
                 if matches!(tipo, VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) && l.fissi.is_empty() {
                     p[2] = if i.sampler == 0 { 0 } else { *di::<u32>(i.sampler) };
