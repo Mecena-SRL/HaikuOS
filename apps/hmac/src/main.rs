@@ -64,6 +64,7 @@ mod math;
 mod net;
 mod proc;
 mod regex;
+mod sec;
 mod stdio;
 mod stdlib;
 mod string;
