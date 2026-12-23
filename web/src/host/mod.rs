@@ -146,6 +146,8 @@ pub struct Host {
     places: (u32, Places),
     /// L'ultimo elemento di cui uno script ha toccato lo stile, il testo e le dichiarazioni.
     inline: (NodeId, String, Vec<crate::css::syntax::Declaration>),
+    /// L'indirizzo da cui partono quelli relativi, e per quale stato della pagina (vedi `base`).
+    from: core::cell::RefCell<(Option<u32>, String, Option<Rc<crate::url::Url>>)>,
     probe: crate::css::props::Probe,
     watch: Vec<node::Watch>,
     /// Avvisi per gli elementi con una classe loro, da mandare quando la nativa ha finito.

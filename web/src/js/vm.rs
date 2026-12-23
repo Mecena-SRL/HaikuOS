@@ -1679,6 +1679,10 @@ impl Interp {
         self.nest -= 1;
         (self.callee, self.nt) = old;
         self.temps.truncate(temps);
+        // un testo lungo nuovo: se ne arrivano tanti, si guarda presto la memoria
+        if let Ok(Value::Str(s)) = &r {
+            self.heap.since += s.units() / 32;
+        }
         r
     }
     fn recycle(&mut self, mut v: Vec<Value>) {

@@ -202,7 +202,7 @@ impl Host {
             let mut styles = engine.compute(doc, &state, Some(moves));
             engine.pseudos(doc, &state, &mut styles, Some(moves));
             let mut sizes = BTreeMap::new();
-            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus, limit }, again.then_some(&mut sizes));
+            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_deref(), images, viewport, focus, limit }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
             // chi sta in un contenitore può guardarne la misura: nota quella, si rifà una volta
             if again && sizes != engine.containers {
@@ -211,7 +211,7 @@ impl Host {
             }
             show.unseen.clear();
             if (page.short || doc.short) && !core::mem::replace(&mut self.short, true) {
-                self.notice = Some((Document::ROOT, "La pagina è troppo grande per la memoria: se ne vede solo una parte".into()));
+                self.notice = Some((Document::ROOT, "La pagina è troppo pesante: se ne vede solo una parte".into()));
             }
             (show.styles, show.page) = (styles, page);
             show.spent += left - doc.fuel.get();
@@ -244,7 +244,7 @@ impl Host {
         for (w, s) in looks {
             if w.1 == 0 { styles.styles[w.0] = Some(s) } else { drop(pseudo.insert((w.0, w.1 == 2), s)) }
         }
-        let i = Input { doc, styles, measure: *fonts, base: base.as_ref(), images, viewport, focus, limit: *limit };
+        let i = Input { doc, styles, measure: *fonts, base: base.as_deref(), images, viewport, focus, limit: *limit };
         for it in &mut page.items {
             let Item::Vector { node, rect, svg, .. } = it else { continue };
             if let Some(k) = tops.iter().position(|t| t == node) {
@@ -280,7 +280,7 @@ impl Host {
             "video" => e.attr("poster"),
             _ => crate::img_src(e),
         };
-        src.filter(|s| !s.trim().is_empty()).map(|s| resolve(self.base().as_ref(), s))
+        src.filter(|s| !s.trim().is_empty()).map(|s| resolve(self.base().as_deref(), s))
     }
 }
 
@@ -359,7 +359,7 @@ impl Interp {
         let room = h.room(top, s)[2];
         let edge = [0, 1, 2, 3].map(|i| s.border(i) + s.padding[i].resolve(room));
         let c = r.inset(edge);
-        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport, focus: None, limit: h.limit };
+        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_deref(), images: &h.show.images, viewport: h.viewport, focus: None, limit: h.limit };
         let (m, b, path) = crate::svg::measure(i, top, n, c.w, c.h)?;
         let at = h.show.page.box_of(top, &h.view()).filter(|_| page).map_or((0.0, 0.0), |r| (r.x + edge[3], r.y + edge[0] - h.show.scroll));
         Some((mul(&[1.0, 0.0, 0.0, 1.0, at.0, at.1], &m), [b[0], b[1], b[2] - b[0], b[3] - b[1]], path))

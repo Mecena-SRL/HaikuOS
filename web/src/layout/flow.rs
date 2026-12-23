@@ -1378,7 +1378,8 @@ impl<'a> Layout<'a> {
     }
 
     pub fn resolve(&self, href: &str) -> String {
-        super::resolve(self.i.base, href)
+        self.step(16 + href.len() / 4);
+        if self.i.limit.room((href.len() + crate::url::LONG) * 16) { super::resolve(self.i.base, href) } else { String::new() }
     }
 
     pub fn natural(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Nat> {

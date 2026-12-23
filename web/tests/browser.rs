@@ -171,7 +171,7 @@ fn certificate_error_blocks_page_and_transport_error_offers_http_explicitly() {
     assert_eq!(b.tab().current().unwrap().security, Security::CertificateError);
     assert!(testo(&b).contains("certificato"));
     go(&mut b, &mut c, "giu.test");
-    assert!(b.layout().unwrap().links.iter().any(|l| l.href == "http://giu.test/"), "http solo come scelta esplicita");
+    assert!(b.layout().unwrap().hrefs.iter().any(|h| h == "http://giu.test/"), "http solo come scelta esplicita");
 }
 
 #[test]

@@ -326,7 +326,8 @@ pub struct Hit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub rect: Rect,
-    pub href: String,
+    /// Indice da 1 in `Page::hrefs`.
+    pub link: u32,
     pub place: u32,
 }
 

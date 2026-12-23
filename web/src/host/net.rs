@@ -168,7 +168,9 @@ fn rebase_urls(css: String, base: &Url) -> String {
     }
     let mut out = String::with_capacity(css.len());
     let mut rest = &*css;
-    while let Some(i) = rest.find("url(") {
+    // chi si gonfia troppo non è un foglio vero: il resto rimane com'è
+    let most = css.len() * 2 + (1 << 20);
+    while let Some(i) = rest.find("url(").filter(|_| out.len() < most) {
         out.push_str(&rest[..i + 4]);
         rest = &rest[i + 4..];
         let Some(end) = rest.find(')') else { break };
@@ -267,11 +269,16 @@ impl Host {
     }
     /// Una risposta che non passa dalla rete: indirizzi `data:` e `blob:`.
     pub fn local(&self, url: &str) -> Option<Result<Answer, String>> {
-        let (kind, body) = if url.starts_with("data:") {
+        let (kind, body) = if !self.limit.free.room(url.len() * 4) {
+            return Some(Err("memoria esaurita".into()));
+        } else if url.starts_with("data:") {
             let Some((kind, body)) = crate::url::data(url) else { return Some(Err("Invalid URL".into())) };
             (kind.to_string(), body)
         } else if url.starts_with("blob:") {
             let Some((kind, body)) = self.blobs.get(url.split('#').next().unwrap_or("")) else { return Some(Err("Not found".into())) };
+            if !self.limit.free.room(body.len() * 2) {
+                return Some(Err("memoria esaurita".into()));
+            }
             (kind.clone(), body.clone())
         } else {
             return None;
@@ -341,14 +348,14 @@ impl Interp {
                 None => self.module_text(&u, Err(&alloc::format!("Failed to fetch dynamically imported module: {u}"))),
             },
             What::Sheet(n, id) => {
-                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 3, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url)));
+                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 8, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url).ok().and_then(Url::into_base)));
                 drop(r);
                 let css = css.map(|(t, u)| match u {
-                    Ok(u) => {
+                    Some(u) => {
                         self.host.imports(n, &t, &u, Some(id));
                         rebase_urls(t, &u)
                     }
-                    Err(_) => t,
+                    None => t,
                 });
                 let ok = css.is_some();
                 let Some(v) = self.host.show.linked.get_mut(&n) else { return };

@@ -1064,7 +1064,7 @@ impl<'a> Painter<'_, 'a> {
         for mut i in items {
             let how = match &i {
                 Item::Hit { rect, node: NodeId::MAX, link, .. } => {
-                    page.links.push(Link { rect: *rect, href: page.hrefs[*link as usize - 1].clone(), place: at });
+                    page.links.push(Link { rect: *rect, link: *link, place: at });
                     continue;
                 }
                 Item::Hit { rect, node, link, live } => {

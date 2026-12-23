@@ -2,8 +2,19 @@
 use super::*;
 use crate::url::Url;
 
+/// Leggere un indirizzo di `n` byte ne occupa fino a sedici volte tanti, poi quel che resta è molto meno.
+fn pay(it: &mut Interp, n: usize) -> Result<(), Value> {
+    it.host.doc.toil(n / 4);
+    it.room(n * 16, "Invalid URL")
+}
 /// L'indirizzo di un oggetto; `None` per un collegamento senza un `href` leggibile.
 fn of(it: &mut Interp, t: &Value) -> Result<Option<Url>, Value> {
+    let n = match it.ex(t) {
+        Some(Ex::Url(u)) => u.size(),
+        Some(Ex::Location) => it.host.url.len(),
+        _ => 0,
+    };
+    pay(it, n)?;
     if let Some(n) = it.node_of(t) {
         return Ok(it.host.attr(n, "href").and_then(|h| it.host.resolve(h)));
     }
@@ -25,7 +36,9 @@ fn get(it: &mut Interp, t: &Value, k: &str) -> Res {
     }.into())
 }
 fn set(it: &mut Interp, t: &Value, k: &str, v: &Value) -> Res {
-    let (v, old) = (it.to_str(v)?, of(it, t)?);
+    let v = it.to_str(v)?;
+    pay(it, v.units() * 2)?;
+    let old = of(it, t)?;
     let changed = old.map(|mut u| {
         u.set_part(k, v.as_str());
         u
@@ -53,6 +66,7 @@ fn set(it: &mut Interp, t: &Value, k: &str, v: &Value) -> Res {
     Ok(Value::Undef)
 }
 fn read(it: &mut Interp, s: &str, base: Option<&Url>) -> Result<Url, Value> {
+    pay(it, s.len())?;
     match Url::parse_with_base(s, base) {
         Ok(u) => Ok(u),
         Err(_) => it.fail("TypeError", "Invalid URL"),
@@ -63,11 +77,16 @@ fn args(it: &mut Interp, a: &[Value]) -> Result<Option<Url>, Value> {
     let s = it.arg_str(a, 0)?;
     let base = match arg(a, 1) {
         Value::Undef => None,
-        b => match Url::parse(it.to_str(b)?.as_str()) {
-            Ok(b) => Some(b),
-            Err(_) => return Ok(None),
-        },
+        b => {
+            let b = it.to_str(b)?;
+            pay(it, b.as_str().len())?;
+            match Url::parse(b.as_str()) {
+                Ok(b) => Some(b),
+                Err(_) => return Ok(None),
+            }
+        }
     };
+    pay(it, s.as_str().len())?;
     Ok(Url::parse_with_base(s.as_str(), base.as_ref()).ok())
 }
 pub fn ctor(it: &mut Interp, _: &Value, a: &[Value]) -> Res {

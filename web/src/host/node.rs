@@ -6,6 +6,7 @@ use crate::css::selector::{parse_selectors, Matcher};
 use crate::dom::{Element, Namespace};
 use crate::html::tokenizer::Attribute;
 use crate::mem::EACH;
+use crate::url::Url;
 use alloc::format;
 
 /// Un nodo che un `MutationObserver` guarda.
@@ -262,17 +263,23 @@ impl Host {
         Matcher::new(&self.doc, st, &self.places.1)
     }
     /// Un indirizzo scritto nella pagina, intero.
-    pub fn resolve(&self, u: &str) -> Option<crate::url::Url> {
-        crate::url::Url::parse_with_base(u, self.base().as_ref()).ok()
+    pub fn resolve(&self, u: &str) -> Option<Url> {
+        self.doc.toil(16 + u.len() / 4);
+        let base = if u.starts_with('#') && !self.doc.based { Url::parse(&self.url).ok().map(Rc::new) } else { self.base() };
+        // si legge lettera per lettera, e chi lo riceve ne fa più copie
+        self.doc.fits((u.len() + crate::url::LONG) * 16).then(|| Url::parse_with_base(u, base.as_deref()).ok())?
     }
     /// Da dove partono gli indirizzi relativi.
-    pub fn base(&self) -> Option<crate::url::Url> {
-        let own = crate::url::Url::parse(&self.url).ok();
-        let b = self.doc.walk(Document::ROOT).take(4000).find_map(|n| self.doc.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")));
-        match b {
-            Some(b) => crate::url::Url::parse_with_base(b, own.as_ref()).ok().or(own),
-            None => own,
+    pub fn base(&self) -> Option<Rc<Url>> {
+        let rev = self.doc.based.then_some(self.rev);
+        let mut known = self.from.borrow_mut();
+        if known.0 != rev || known.1 != self.url {
+            let own = Url::parse(&self.url).ok();
+            let tag = || self.doc.walk(Document::ROOT).take(4000).find_map(|n| self.doc.element(n).filter(|e| e.is_html("base"))?.attr("href"));
+            let url = rev.and_then(|_| tag()).and_then(|b| Url::parse_with_base(b, own.as_ref()).ok()).or(own);
+            *known = (rev, self.url.clone(), url.and_then(Url::into_base).map(Rc::new));
         }
+        known.2.clone()
     }
     fn index(&mut self, n: NodeId, k: &str, on: bool) {
         if k.is_empty() {

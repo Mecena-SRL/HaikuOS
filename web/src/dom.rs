@@ -44,10 +44,6 @@ impl Element {
         self.attr("id")
     }
 
-    pub fn has_class(&self, class: &str) -> bool {
-        self.attr("class").map_or(false, |c| c.split_ascii_whitespace().any(|x| x == class))
-    }
-
     pub fn is_html(&self, name: &str) -> bool {
         self.ns == Namespace::Html && self.name == name
     }
@@ -155,6 +151,8 @@ pub struct Document {
     pub cut: Vec<u32>,
     /// La memoria non bastava: il resto della pagina non c'è.
     pub short: bool,
+    /// Ha avuto un `<base>`: gli indirizzi relativi possono non partire da quello della pagina.
+    pub based: bool,
     /// Posti liberi da riusare.
     vacant: Vec<u32>,
     /// I passi che lo script può fare prima di guardare l'ora: li spende anche chi percorre l'albero per conto suo.
@@ -187,6 +185,7 @@ impl Document {
             sheets: BTreeMap::new(),
             cut: Vec::new(),
             short: false,
+            based: false,
             vacant: Vec::new(),
             fuel: Cell::new(0),
             free: Free::default(),
@@ -212,6 +211,7 @@ impl Document {
     }
 
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        self.based |= matches!(&data, NodeData::Element(e) if e.name == "base");
         let node = Node { parent: None, children: Vec::new(), data };
         match self.vacant.pop() {
             Some(n) => {
@@ -304,21 +304,6 @@ impl Document {
             self.nodes[k].parent = Some(to);
             self.nodes[to].children.push(k);
         }
-    }
-
-    /// Fratello elemento precedente (per i selettori CSS).
-    pub fn prev_element_sibling(&self, id: NodeId) -> Option<NodeId> {
-        let p = self.parent(id)?;
-        let kids = self.children(p);
-        let i = kids.iter().position(|&c| c == id)?;
-        kids[..i].iter().rev().copied().find(|&k| self.element(k).is_some())
-    }
-
-    pub fn next_element_sibling(&self, id: NodeId) -> Option<NodeId> {
-        let p = self.parent(id)?;
-        let kids = self.children(p);
-        let i = kids.iter().position(|&c| c == id)?;
-        kids[i + 1..].iter().copied().find(|&k| self.element(k).is_some())
     }
 
     /// Nodi in ordine di documento a partire da `root` (incluso).
