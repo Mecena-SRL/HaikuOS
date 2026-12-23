@@ -7618,3 +7618,25 @@ fn removable_volume_writes_for_real() {
     d.fs.restore(l);
     assert_eq!((d.fs.node(l).parent, c("lettera 2.txt").as_deref()), (v, Some(&b"ciao"[..])));
 }
+
+#[test]
+fn removable_volume_is_ejected_from_files() {
+    let mut d = desk(1280, 800);
+    d.fs.fetch = Some(chiavetta::fetch);
+    d.fs.volume = Some(chiavetta::op);
+    let v = d.fs.mount("PENNA", true, 0);
+    d.fs.crea(v, "foto di gita.txt", Some(b"mare".to_vec()), 0).unwrap();
+    let id = d.open(AppKind::Files, Some(v));
+    d.settle();
+    let mut px = vec![0u32; 1280 * 800];
+    let _ = d.frame(&mut px, 1280);
+    if let Ok(f) = std::env::var("FIGURA") {
+        let mut o = format!("P6 1280 800 255\n").into_bytes();
+        o.extend(px.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8]));
+        std::fs::write(f, o).unwrap();
+    }
+    let (t, [b, _]) = d.fascia_di(id).unwrap();
+    assert_eq!(t, "Espellila prima di staccarla.");
+    d.click(b.cx(), b.cy());
+    assert!(chiavetta::D.with_borrow(|d| d.fuori), "il pulsante espelle");
+}
