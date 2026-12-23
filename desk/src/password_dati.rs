@@ -304,7 +304,7 @@ pub fn merge_shared(from: &str, me: &str, b: &[u8]) -> bool {
 
 /// Passkey per il Browser (`navigator.credentials`): accesso con la passkey del sito, creazione di una
 /// nuova salvata qui. A casa aperta lo fa da solo, come il riempimento (decisione di Ivan, §6).
-pub fn webauthn(a: &web::js::webauthn::Ask) -> Option<web::js::webauthn::Cred> {
+pub fn webauthn(a: &web::host::webauthn::Ask) -> Option<web::host::webauthn::Cred> {
     use haiku_password::passkey;
     let cd = passkey::client_data(a.create, a.challenge, a.origin);
     if a.create {
@@ -315,12 +315,12 @@ pub fn webauthn(a: &web::js::webauthn::Ask) -> Option<web::js::webauthn::Cred> {
         let id = it.get(Field::CredId)?.to_vec();
         v.push(it);
         save(&v, &mut r);
-        return Some(web::js::webauthn::Cred { id, client_data: cd, auth: att, sig: Vec::new(), handle: Vec::new() });
+        return Some(web::host::webauthn::Cred { id, client_data: cd, auth: att, sig: Vec::new(), handle: Vec::new() });
     }
     let v = items()?;
     let it = v.iter().filter(|i| i.kind == Kind::Passkey).find(|i| i.get(Field::Site) == Some(a.rp_id.as_bytes()))?;
     let s = passkey::sign(it, cd.as_bytes())?;
-    Some(web::js::webauthn::Cred { id: s.cred, client_data: cd, auth: s.auth, sig: s.sig, handle: s.handle })
+    Some(web::host::webauthn::Cred { id: s.cred, client_data: cd, auth: s.auth, sig: s.sig, handle: s.handle })
 }
 
 pub fn take_change() -> Option<Vec<u8>> {
@@ -390,7 +390,7 @@ mod tests {
         merge_shared("bob", "io", &vault::encode(&pack));
         assert_eq!(wifi_password("Ufficio").as_deref(), Some("pw"));
         // Passkey dal Browser: si crea per il sito, poi l'accesso firma con quella.
-        use web::js::webauthn::Ask;
+        use web::host::webauthn::Ask;
         let ask = |create| Ask { create, rp_id: "github.com", origin: "https://github.com", challenge: b"sfida", user: "ivan", handle: b"u1" };
         let c = webauthn(&ask(true)).unwrap();
         assert!(c.auth.starts_with(b"\xa3\x63fmt"));

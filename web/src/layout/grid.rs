@@ -3,7 +3,7 @@
 
 use super::flex::{share, spread, Unit};
 use super::flow::{len, mar, Cx, Frag, Layout, Oof, Out, Space, FREE};
-use crate::css::cascade::{Align, ComputedStyle, Justify, Size};
+use crate::css::cascade::{Align, ComputedStyle, Justify, Position, Size};
 use crate::css::grid::{Bound, GridLine, Track, TrackSpec};
 use crate::dom::NodeId;
 use alloc::rc::Rc;
@@ -556,17 +556,21 @@ impl<'a> Layout<'a> {
             let x = x0 + m[3] + off(w - f.w - m[1] - m[3], auto[3], auto[1], share(ks.justify_self.unwrap_or(s.justify_items)));
             let y = y0 + m[0] + shim(ks, c, &f0, w) + off(h - f.h - m[0] - m[2], auto[0], auto[2], share(align));
             let (dx, dy) = self.nudge(ks, w, h);
-            if (c.at[1], c.at[0]) < first && f.base.is_some() {
+            if (c.at[1], c.at[0]) < first {
                 first = (c.at[1], c.at[0]);
-                out.base = f.base.map(|b| (y + b.0, y + b.1));
+                let b = f.base.unwrap_or((f.h, f.h));
+                out.base = Some((y + b.0, y + b.1));
             }
             out.put(x + dx, y + dy, f);
         }
+        // Il posto di un assoluto è il contenuto della griglia, o tutto il suo interno se è lei che lo contiene.
+        let p = [0, 1, 2, 3].map(|i| if s.position == Position::Static { 0.0 } else { s.padding[i].resolve(sp.w) });
         for k in abs {
             let ks = self.style(k);
             let (ax, ay) = (share(ks.justify_self.unwrap_or(s.justify_items)), share(ks.align_self.unwrap_or(s.align_items)));
-            out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y + ay * room, ax, ay });
+            out.oof.push(Oof { node: k, x: sp.x - p[3] + ax * (p[3] + sp.w + p[1]), y: sp.y - p[0] + ay * (p[0] + room + p[2]), ax, ay });
         }
         out.h = high;
+        self.tracks.insert(n, [&xs, &ys].map(|v| v.iter().map(|t| t.1 - t.0).collect()));
     }
 }

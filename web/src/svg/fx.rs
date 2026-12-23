@@ -368,14 +368,14 @@ fn morph(p: &[u32], w: usize, r: (f32, f32), grow: bool) -> Vec<u32> {
 pub fn css(f: &Filter, px: &mut [u32], w: usize, k: f32) {
     blur_px(px, w, px.len() / w.max(1), (f.blur * k, f.blur * k));
     tones(px, f);
-    if let Some((dx, dy, std, c)) = f.shadow {
-        shadow(px, w, (dx * k, dy * k), (std * k, std * k), premul(c));
+    if let Some(s) = f.shadow {
+        shadow(px, w, (s.dx * k, s.dy * k), (s.blur * k, s.blur * k), premul(s.color));
     }
 }
 
 /// Quanto si allarga il disegno con queste funzioni, in px.
 pub fn spread(f: &Filter) -> f32 {
-    f.blur * 3.0 + f.shadow.map_or(0.0, |s| s.0.abs().max(s.1.abs()) + s.2 * 3.0)
+    f.blur * 3.0 + f.shadow.map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur * 3.0)
 }
 
 /// Filtri di colore di un livello, ridotti a una matrice sola.

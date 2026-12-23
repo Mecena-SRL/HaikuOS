@@ -68,7 +68,7 @@ const velo = (n, o, x = '') => '<i class="' + n + '" style="opacity:' + o.toFixe
   Nitidezza: ['Contorni più netti', 50, (k, w, id) => svgF(id, '' + k, () => { const u = k / 130; return '<feConvolveMatrix order="3" edgeMode="duplicate" preserveAlpha="true" kernelMatrix="0 ' + -u + ' 0 ' + -u + ' ' + (1 + 4 * u) + ' ' + -u + ' 0 ' + -u + ' 0"/>'; })],
   'Ferma la mano': ['Via il tremolio', 80],
   'Via la foschia': ['Riporta quello che è lontano', 50, k => 'contrast(' + (1 + k / 170) + ') saturate(' + (1 + k / 150) + ') brightness(' + (1 - k / 800) + ')'],
-  'Copri un volto': ['Nasconde, e gli va dietro', 60, 0, k => velo('copri', 1, ';--b:' + (k / 100).toFixed(2))],
+  'Copri un volto': ['Nasconde, e gli va dietro', 60, (k, w, id) => svgF(id, k + '|' + w, () => { const r = Math.max(1, Math.round(w * (.002 + k / 6000))); return '<feFlood x="' + r + '" y="' + r + '" width="1" height="1"/><feComposite width="' + (2 * r + 1) + '" height="' + (2 * r + 1) + '"/><feTile result="t"/><feComposite in="SourceGraphic" in2="t" operator="in"/><feMorphology operator="dilate" radius="' + r + '"/>'; })],
   'Sfondo verde': ['Il verde diventa trasparente', 60, (k, w, id) => svgF(id, '' + k, () => { const u = k / 11; return '<feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 ' + u / 2 + ' ' + -u + ' ' + u / 2 + ' 0 1.6"/>'; })],
   'Pellicola 16': ['Colori e grana di una pellicola', 60, k => 'sepia(' + k / 260 + ') contrast(' + (1 + k / 500) + ') saturate(' + (1 + k / 260) + ')', (k, f) => velo('grana', k / 120, ';background-position:' + f * 37 % 128 + 'px ' + f * 59 % 128 + 'px') + velo('vign', k / 260)],
   'Via la grana': ['Immagine liscia anche al buio', 50, (k, w) => 'blur(' + (k * w / 90000).toFixed(2) + 'px) contrast(1.03)'],

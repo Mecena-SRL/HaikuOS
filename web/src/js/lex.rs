@@ -1,324 +1,553 @@
-//! Lessico di JavaScript: numeri, stringhe, template, identificatori e punteggiatura.
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
+//! Lessico di JavaScript, un simbolo alla volta: è il parser a sapere se una `/` divide o apre
+//! un'espressione regolare e quando riprende un template.
+use super::uni;
+use super::value::{Atoms, Str};
+use alloc::format;
+use alloc::string::String;
+
+macro_rules! words {
+    ($($id:ident $s:literal)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
+        #[repr(u8)]
+        pub enum Kw { No, $($id),* }
+        const WORDS: &[(&str, Kw)] = &[$(($s, Kw::$id)),*];
+    };
+}
+// Prima quelle sempre riservate (fino a `With`), poi quelle riservate solo in modalità strict (fino a
+// `Yield`), infine le parole che contano solo in certi posti.
+words! {
+    Break "break" Case "case" Catch "catch" Class "class" Const "const" Continue "continue" Debugger "debugger"
+    Default "default" Delete "delete" Do "do" Else "else" Enum "enum" Export "export" Extends "extends"
+    False "false" Finally "finally" For "for" Function "function" If "if" Import "import" In "in"
+    Instanceof "instanceof" New "new" Null "null" Return "return" Super "super" Switch "switch" This "this"
+    Throw "throw" True "true" Try "try" Typeof "typeof" Var "var" Void "void" While "while" With "with"
+    Implements "implements" Interface "interface" Let "let" Package "package" Private "private"
+    Protected "protected" Public "public" Static "static" Yield "yield"
+    Await "await" Async "async" Of "of" Get "get" Set "set" As "as" From "from" Eval "eval" Arguments "arguments"
+}
+
+/// Segna nella tabella dei nomi le parole del linguaggio.
+pub fn mark_words(a: &mut Atoms) {
+    for (s, k) in WORDS {
+        a.get(s).kw.set(*k as u8);
+    }
+}
+
+/// Un segno di punteggiatura (fino a 4 byte) in un numero.
+pub const fn p(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let (mut r, mut i) = (0, 0);
+    while i < b.len() {
+        r = r << 8 | b[i] as u32;
+        i += 1;
+    }
+    r
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum T {
-    Num(f64),
-    Str(String),
-    /// Template: pezzi di testo e sorgenti delle espressioni `${…}`.
-    Tpl(Vec<String>, Vec<String>, Vec<String>),
-    Id(String),
-    /// Letterale di espressione regolare: modello e opzioni.
-    Re(String, String),
-    P(&'static str),
     Eof,
+    Num(f64),
+    Big(Str),
+    Str(Str),
+    Id(Str),
+    /// `#nome`
+    Priv(Str),
+    /// Pezzo di template: testo (se le sequenze sono valide), testo grezzo, è l'ultimo.
+    Tpl(Option<Str>, Str, bool),
+    Re(Str, Str),
+    P(u32),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Tok {
     pub t: T,
-    /// Preceduto da un a capo (serve all'inserimento automatico del `;`).
+    /// Primo byte, e fine del simbolo prima.
+    pub pos: u32,
+    pub end: u32,
+    /// Preceduto da un a capo.
     pub nl: bool,
+    /// Identificatore scritto con `\u…` (non è mai una parola chiave) o testo con sequenze.
+    pub esc: bool,
+    /// Numero o testo con ottali vecchio stile (vietati in strict).
+    pub octal: bool,
+    /// Fine di questo simbolo.
+    pub i: usize,
 }
 
-const PUNCT: &[&str] = &[
-    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=",
-    "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":",
-    "=", ".",
-];
+pub struct Lex<'a> {
+    pub s: &'a str,
+    b: &'a [u8],
+    pub k: Tok,
+    pub atoms: &'a mut Atoms,
+    pub module: bool,
+}
 
-/// Da dopo `${` a dopo la `}` che la chiude, saltando stringhe e template annidati.
-fn skip_braces(c: &[char], mut i: usize) -> Result<usize, String> {
-    let mut depth = 1;
-    while depth > 0 {
-        let x = *c.get(i).ok_or("${ non chiuso")?;
-        i += 1;
-        match x {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            '"' | '\'' => {
-                while let Some(&y) = c.get(i) {
-                    i += 1;
-                    if y == '\\' {
-                        i += 1;
-                    } else if y == x || y == '\n' {
-                        break;
-                    }
-                }
-            }
-            '/' if c.get(i) == Some(&'/') => i = c[i..].iter().position(|&y| y == '\n').map_or(c.len(), |k| i + k),
-            '/' if c.get(i) == Some(&'*') => i = (i + 1..c.len()).find(|&k| c[k - 1] == '*' && c[k] == '/' && k > i + 1).map_or(c.len(), |k| k + 1),
-            // regex: dopo un operatore o all'inizio (`${s.replace(/"/g, …)}`); le classi possono avere `/`
-            '/' if c[..i - 1].iter().rev().find(|y| !y.is_whitespace()).is_none_or(|y| "(,=:[!&|?{};+-*%<>~^".contains(*y)) => {
-                let mut class = false;
-                while let Some(&y) = c.get(i) {
-                    i += 1;
-                    match y {
-                        '\\' => i += 1,
-                        '[' => class = true,
-                        ']' => class = false,
-                        '/' if !class => break,
-                        '\n' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '`' => {
-                while let Some(&y) = c.get(i) {
-                    i += 1;
-                    if y == '\\' {
-                        i += 1;
-                    } else if y == '`' {
-                        break;
-                    } else if y == '$' && c.get(i) == Some(&'{') {
-                        i = skip_braces(c, i + 1)?;
-                    }
-                }
-            }
-            _ => {}
+type R<X> = Result<X, String>;
+
+/// Lettere che si riconoscono al volo; per le altre c'è la tabella.
+fn letter(c: char) -> bool {
+    matches!(c, 'a'..='z' | 'A'..='Z' | '$' | '_' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2c1}' | '\u{388}'..='\u{3f5}' | '\u{400}'..='\u{481}' | '\u{4e00}'..='\u{9fff}')
+        && c.is_alphabetic() | c.is_ascii()
+}
+fn in_table(c: char, name: &str) -> bool {
+    c as u32 >= 0xaa && uni::property(name).is_some_and(|r| r.iter().any(|x| x.0 <= c as u32 && c as u32 <= x.1))
+}
+pub fn id_start(c: char) -> bool {
+    letter(c) || in_table(c, "ID_Start")
+}
+pub fn id_part(c: char) -> bool {
+    letter(c) || c.is_ascii_digit() || matches!(c, '\u{200c}' | '\u{200d}') || in_table(c, "ID_Continue")
+}
+pub fn is_space(c: char) -> bool {
+    matches!(c, '\t' | '\u{b}' | '\u{c}' | ' ' | '\u{a0}' | '\u{feff}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}') || is_nl(c)
+}
+pub fn is_nl(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// Aggiunge un'unità o un punto di codice; due surrogati di fila diventano un carattere solo.
+fn push(out: &mut String, v: u32) {
+    if (0xDC00..0xE000).contains(&v) {
+        if let Some(h) = out.chars().last().map(super::value::code_point).filter(|h| (0xD800..0xDC00).contains(h)) {
+            out.pop();
+            return super::value::push_point(out, 0x10000 + ((h - 0xD800) << 10) + v - 0xDC00);
         }
     }
-    Ok(i)
+    super::value::push_point(out, v);
 }
 
-fn escape(c: &[char], i: &mut usize, out: &mut String) -> Result<(), String> {
-    let e = *c.get(*i).ok_or("sequenza di escape incompleta")?;
-    *i += 1;
-    let hex = |c: &[char], i: &mut usize, n: usize| -> Result<u32, String> {
-        let s: String = c.get(*i..*i + n).ok_or("escape \\x/\\u incompleto")?.iter().collect();
-        *i += n;
-        u32::from_str_radix(&s, 16).map_err(|_| "escape non valido".to_string())
-    };
-    match e {
-        'n' => out.push('\n'),
-        't' => out.push('\t'),
-        'r' => out.push('\r'),
-        'b' => out.push('\u{8}'),
-        'f' => out.push('\u{c}'),
-        'v' => out.push('\u{b}'),
-        '0' => out.push('\0'),
-        'x' => out.push(char::from_u32(hex(c, i, 2)?).unwrap_or('\u{fffd}')),
-        'u' => {
-            let v = if c.get(*i) == Some(&'{') {
-                let end = c[*i..].iter().position(|&x| x == '}').ok_or("\\u{ non chiuso")?;
-                let s: String = c[*i + 1..*i + end].iter().collect();
-                *i += end + 1;
-                u32::from_str_radix(&s, 16).map_err(|_| "escape non valido".to_string())?
-            } else {
-                hex(c, i, 4)?
-            };
-            let mut v = v;
-            if (0xD800..0xDC00).contains(&v) && c.get(*i) == Some(&'\\') && c.get(*i + 1) == Some(&'u') {
-                let save = *i;
-                *i += 2;
-                match hex(c, i, 4) {
-                    Ok(lo) if (0xDC00..0xE000).contains(&lo) => v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00),
-                    _ => *i = save,
+impl<'a> Lex<'a> {
+    pub fn new(s: &'a str, atoms: &'a mut Atoms, module: bool) -> Lex<'a> {
+        let i = if s.starts_with("#!") { s.find(is_nl).unwrap_or(s.len()) } else { 0 };
+        Lex { s, b: s.as_bytes(), k: Tok { t: T::Eof, pos: 0, end: 0, nl: true, esc: false, octal: false, i }, atoms, module }
+    }
+    fn at(&self, i: usize) -> u8 {
+        self.b.get(i).copied().unwrap_or(0)
+    }
+    fn chr(&self, i: usize) -> Option<char> {
+        self.s.get(i..)?.chars().next()
+    }
+    fn err<X>(&self, m: &str) -> R<X> {
+        Err(String::from(m))
+    }
+    /// Nome o testo breve: nella tabella dei nomi; quelli lunghi restano fuori.
+    fn text(&mut self, s: &str) -> Str {
+        if s.len() <= 64 { self.atoms.get(s) } else { s.into() }
+    }
+
+    fn space(&mut self) -> R<()> {
+        loop {
+            let i = self.k.i;
+            match self.at(i) {
+                b' ' | b'\t' | 0xb | 0xc => self.k.i += 1,
+                b'\n' | b'\r' => {
+                    self.k.nl = true;
+                    self.k.i += 1;
+                }
+                b'/' if self.at(i + 1) == b'/' => self.line(),
+                b'/' if self.at(i + 1) == b'*' => {
+                    let Some(n) = self.s[i + 2..].find("*/") else { return self.err("Invalid or unexpected token") };
+                    self.k.nl |= self.s[i + 2..i + 2 + n].contains(is_nl);
+                    self.k.i += n + 4;
+                }
+                b'<' if !self.module && self.b[i..].starts_with(b"<!--") => self.line(),
+                b'-' if self.k.nl && !self.module && self.b[i..].starts_with(b"-->") => self.line(),
+                c if c >= 128 => match self.chr(i) {
+                    Some(c) if is_space(c) => {
+                        self.k.nl |= is_nl(c);
+                        self.k.i += c.len_utf8();
+                    }
+                    _ => return Ok(()),
+                },
+                _ => return Ok(()),
+            }
+        }
+    }
+    fn line(&mut self) {
+        self.k.i += self.s[self.k.i..].find(is_nl).unwrap_or(self.b.len() - self.k.i);
+    }
+
+    pub fn next(&mut self) -> R<()> {
+        self.k.end = self.k.i as u32;
+        (self.k.nl, self.k.esc, self.k.octal) = (self.k.i == 0, false, false);
+        self.space()?;
+        let i = self.k.i;
+        self.k.pos = i as u32;
+        let c = self.at(i);
+        self.k.t = match c {
+            b'a'..=b'z' | b'A'..=b'Z' | b'$' | b'_' | b'\\' | 128.. => T::Id(self.ident()?),
+            b'0'..=b'9' => self.number()?,
+            b'.' if self.at(i + 1).is_ascii_digit() => self.number()?,
+            b'"' | b'\'' => self.string(c)?,
+            b'`' => self.tpl()?,
+            b'#' => {
+                self.k.i += 1;
+                let n = self.ident()?;
+                T::Priv(self.atoms.get(&format!("#{n}")))
+            }
+            0 if i >= self.b.len() => T::Eof,
+            _ => {
+                let n = self.punct();
+                if n == 0 {
+                    return self.err("Invalid or unexpected token");
+                }
+                self.k.i += n;
+                T::P(p(&self.s[i..i + n]))
+            }
+        };
+        Ok(())
+    }
+
+    fn punct(&self) -> usize {
+        let i = self.k.i;
+        let (c, d, e) = (self.at(i), self.at(i + 1), self.at(i + 2));
+        match c {
+            b'{' | b'}' | b'(' | b')' | b'[' | b']' | b';' | b',' | b'~' | b':' => 1,
+            b'.' => if d == b'.' && e == b'.' { 3 } else { 1 },
+            b'=' => match (d, e) {
+                (b'=', b'=') => 3,
+                (b'=' | b'>', _) => 2,
+                _ => 1,
+            },
+            b'!' => if d != b'=' { 1 } else if e == b'=' { 3 } else { 2 },
+            b'+' | b'-' => if d == c || d == b'=' { 2 } else { 1 },
+            b'*' | b'&' | b'|' => if d == c { if e == b'=' { 3 } else { 2 } } else if d == b'=' { 2 } else { 1 },
+            b'/' | b'%' | b'^' => if d == b'=' { 2 } else { 1 },
+            b'<' => if d == b'<' { if e == b'=' { 3 } else { 2 } } else if d == b'=' { 2 } else { 1 },
+            b'>' => {
+                let n = self.b[i..].iter().take(3).take_while(|x| **x == b'>').count();
+                n + (self.at(i + n) == b'=') as usize
+            }
+            b'?' => match d {
+                b'?' => if e == b'=' { 3 } else { 2 },
+                b'.' if !e.is_ascii_digit() => 2,
+                _ => 1,
+            },
+            _ => 0,
+        }
+    }
+
+    fn ident(&mut self) -> R<Str> {
+        let s = self.k.i;
+        let mut i = s;
+        while matches!(self.at(i), b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'$' | b'_') {
+            i += 1;
+        }
+        if self.at(i) < 128 && self.at(i) != b'\\' {
+            if i == s || self.b[s].is_ascii_digit() {
+                return self.err("Invalid or unexpected token");
+            }
+            self.k.i = i;
+            return Ok(self.atoms.get(&self.s[s..i]));
+        }
+        let mut n = String::from(&self.s[s..i]);
+        loop {
+            let Some(mut c) = self.chr(i) else { break };
+            let mut len = c.len_utf8();
+            if c == '\\' {
+                self.k.esc = true;
+                self.k.i = i + 1;
+                if self.at(i + 1) != b'u' {
+                    return self.err("Invalid Unicode escape sequence");
+                }
+                let v = self.unicode()?;
+                c = char::from_u32(v).unwrap_or('\0');
+                len = self.k.i - i;
+                if !id_part(c) {
+                    return self.err("Invalid Unicode escape sequence");
                 }
             }
-            out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
-        }
-        '\n' => {}
-        other => out.push(other),
-    }
-    Ok(())
-}
-
-/// Dopo questo simbolo una `/` apre un'espressione regolare (e non è una divisione).
-fn regex_allowed(prev: Option<&T>) -> bool {
-    match prev {
-        None => true,
-        Some(T::Num(_) | T::Str(_) | T::Tpl(..) | T::Re(..)) => false,
-        Some(T::Id(k)) => matches!(k.as_str(), "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"),
-        Some(T::P(p)) => !matches!(*p, ")" | "]" | "}"),
-        Some(T::Eof) => true,
-    }
-}
-
-pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
-    lex_da(src, &mut |_| {})
-}
-
-/// Come `lex`; di ogni parola dice prima da che lettera comincia.
-pub fn lex_da(src: &str, da: &mut dyn FnMut(usize)) -> Result<Vec<Tok>, String> {
-    let c: Vec<char> = src.chars().collect();
-    let mut i = 0;
-    // riga `#!` iniziale (hashbang)
-    if c.starts_with(&['#', '!']) {
-        while i < c.len() && c[i] != '\n' {
-            i += 1;
-        }
-    }
-    let mut nl = false;
-    let mut out = Vec::new();
-    while i < c.len() {
-        let ch = c[i];
-        if ch == '\n' || ch == '\u{2028}' || ch == '\u{2029}' {
-            nl = true;
-            i += 1;
-        } else if ch.is_whitespace() || ch == '\u{feff}' {
-            i += 1;
-        } else if ch == '/' && c.get(i + 1) == Some(&'/') {
-            while i < c.len() && c[i] != '\n' {
-                i += 1;
+            if !(if n.is_empty() { id_start(c) } else { id_part(c) }) {
+                break;
             }
-        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
-            i += 2;
-            while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
-                nl |= c[i] == '\n';
-                i += 1;
-            }
-            i += 2;
+            n.push(c);
+            i += len;
+        }
+        if n.is_empty() {
+            return self.err("Invalid or unexpected token");
+        }
+        self.k.i = i;
+        Ok(self.atoms.get(&n))
+    }
+
+    /// `uXXXX` o `u{…}` (l'indice è sulla `u`).
+    fn unicode(&mut self) -> R<u32> {
+        let i = self.k.i + 1;
+        let (a, b, end) = if self.at(i) == b'{' {
+            let n = self.s[i..].find('}').unwrap_or(0);
+            (i + 1, i + n, i + n + 1)
         } else {
-            da(i);
-            let t = if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
-                let s = i;
-                if ch == '0' && matches!(c.get(i + 1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O')) {
-                    let radix = match c[i + 1] {
-                        'x' | 'X' => 16,
-                        'b' | 'B' => 2,
-                        _ => 8,
-                    };
-                    i += 2;
-                    let d: String = c[i..].iter().take_while(|x| x.is_digit(radix) || **x == '_').filter(|x| **x != '_').collect();
-                    i += c[i..].iter().take_while(|x| x.is_digit(radix) || **x == '_').count();
-                    T::Num(u64::from_str_radix(&d, radix).map_err(|_| "numero non valido".to_string())? as f64)
-                } else {
-                    while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
-                        i += 1;
-                    }
-                    if c.get(i) == Some(&'.') {
-                        i += 1;
-                        while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
-                            i += 1;
-                        }
-                    }
-                    if matches!(c.get(i), Some('e' | 'E')) {
-                        let mut j = i + 1;
-                        if matches!(c.get(j), Some('+' | '-')) {
-                            j += 1;
-                        }
-                        if c.get(j).is_some_and(|d| d.is_ascii_digit()) {
-                            i = j;
-                            while i < c.len() && c[i].is_ascii_digit() {
-                                i += 1;
-                            }
-                        }
-                    }
-                    let txt: String = c[s..i].iter().filter(|x| **x != '_').collect();
-                    T::Num(txt.parse::<f64>().map_err(|_| alloc::format!("numero non valido: {txt}"))?)
-                }
-            } else if ch.is_alphabetic() || matches!(ch, '_' | '$' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}') || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || matches!(*d, '_' | '$' | '\\'))) {
-                let mut name = String::new();
-                if ch == '#' {
-                    name.push('#');
-                    i += 1;
-                }
-                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '$' | '\u{200c}' | '\u{200d}' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}' | '\u{b7}')) {
-                    if c[i] == '\\' {
-                        if c.get(i + 1) != Some(&'u') {
-                            return Err("escape non valido".to_string());
-                        }
-                        i += 1;
-                        escape(&c, &mut i, &mut name)?;
-                    } else {
-                        name.push(c[i]);
-                        i += 1;
-                    }
-                }
-                T::Id(name)
-            } else if ch == '"' || ch == '\'' {
-                i += 1;
-                let mut s = String::new();
-                loop {
-                    let x = *c.get(i).ok_or("stringa non chiusa")?;
-                    i += 1;
-                    if x == ch {
-                        break;
-                    }
-                    if x == '\\' {
-                        escape(&c, &mut i, &mut s)?;
-                    } else {
-                        s.push(x);
-                    }
-                }
-                T::Str(s)
-            } else if ch == '`' {
-                i += 1;
-                let (mut parts, mut exprs, mut cur) = (Vec::new(), Vec::new(), String::new());
-                let (mut raws, mut raw) = (Vec::new(), String::new());
-                loop {
-                    let x = *c.get(i).ok_or("template non chiuso")?;
-                    i += 1;
-                    if x == '`' {
-                        break;
-                    }
-                    if x == '\\' {
-                        let st = i - 1;
-                        let mut tmp = String::new();
-                        if escape(&c, &mut i, &mut tmp).is_err() {
-                            // escape non valido: nei template con tag vale il testo grezzo
-                            i = st + 2;
-                            tmp = c[st + 1..i].iter().collect();
-                        }
-                        cur.push_str(&tmp);
-                        raw.extend(c[st..i].iter());
-                    } else if x == '$' && c.get(i) == Some(&'{') {
-                        i += 1;
-                        let s = i;
-                        i = skip_braces(&c, i)?;
-                        exprs.push(c[s..i - 1].iter().collect());
-                        parts.push(core::mem::take(&mut cur));
-                        raws.push(core::mem::take(&mut raw));
-                    } else {
-                        cur.push(x);
-                        raw.push(x);
-                    }
-                }
-                parts.push(cur);
-                raws.push(raw);
-                T::Tpl(parts, exprs, raws)
-            } else if ch == '/' && regex_allowed(out.last().map(|t: &Tok| &t.t)) {
-                i += 1;
-                let s = i;
-                let mut in_class = false;
-                loop {
-                    let x = *c.get(i).ok_or("espressione regolare non chiusa")?;
-                    if x == '\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if x == '\n' {
-                        return Err("espressione regolare non chiusa".to_string());
-                    }
-                    if x == '[' {
-                        in_class = true;
-                    } else if x == ']' {
-                        in_class = false;
-                    } else if x == '/' && !in_class {
-                        break;
-                    }
-                    i += 1;
-                }
-                let pat: String = c[s..i].iter().collect();
-                i += 1;
-                let fs = i;
-                while i < c.len() && c[i].is_ascii_alphabetic() {
-                    i += 1;
-                }
-                T::Re(pat, c[fs..i].iter().collect())
-            } else {
-                let rest: String = c[i..(i + 4).min(c.len())].iter().collect();
-                let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or_else(|| alloc::format!("carattere inatteso: {ch}"))?;
-                i += p.len();
-                T::P(p)
-            };
-            out.push(Tok { t, nl });
-            nl = false;
+            (i, i + 4, i + 4)
+        };
+        let ok = self.b.get(a..b).filter(|h| !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit));
+        match ok.and_then(|_| u32::from_str_radix(self.s[a..b].trim_start_matches('0'), 16).ok().or(self.s[a..b].bytes().all(|c| c == b'0').then_some(0))) {
+            Some(v) if v <= 0x10FFFF => {
+                self.k.i = end;
+                Ok(v)
+            }
+            _ => self.err("Invalid Unicode escape sequence"),
         }
     }
-    da(c.len());
-    out.push(Tok { t: T::Eof, nl });
-    Ok(out)
+
+    fn number(&mut self) -> R<T> {
+        let s = self.k.i;
+        let mut i = s;
+        let digits = |me: &Self, mut i: usize, r: u32| -> R<usize> {
+            let a = i;
+            while (me.at(i) as char).is_digit(r) || (me.at(i) == b'_' && i > a && me.at(i - 1) != b'_' && (me.at(i + 1) as char).is_digit(r)) {
+                i += 1;
+            }
+            Ok(i)
+        };
+        let radix = match self.at(i + 1) | 32 {
+            b'x' => 16,
+            b'o' => 8,
+            b'b' => 2,
+            _ => 10,
+        };
+        let t;
+        if self.b[s] == b'0' && self.at(s + 1) == b'_' {
+            return self.err("Numeric separator can not be used after leading 0");
+        }
+        if self.b[s] == b'0' && radix != 10 {
+            i = digits(self, s + 2, radix)?;
+            if i == s + 2 {
+                return self.err("Invalid or unexpected token");
+            }
+            let txt = &self.s[s + 2..i];
+            if self.at(i) == b'n' {
+                t = T::Big(self.s[s..i].replace('_', "").into());
+                i += 1;
+            } else {
+                t = T::Num(txt.bytes().filter(|c| *c != b'_').fold(0.0, |v, c| v * radix as f64 + (c as char).to_digit(radix).unwrap_or(0) as f64));
+            }
+        } else if self.b[s] == b'0' && self.at(s + 1).is_ascii_digit() {
+            // ottale vecchio stile (`010`), o decimale con lo zero davanti (`089`)
+            self.k.octal = true;
+            i = digits(self, s, 10)?;
+            let txt = &self.s[s..i];
+            if txt.contains('_') {
+                return self.err("Numeric separator can not be used after leading 0");
+            }
+            let oct = txt.bytes().all(|c| c < b'8');
+            if !oct {
+                if self.at(i) == b'.' {
+                    i = digits(self, i + 1, 10)?;
+                }
+                i = self.exp(i);
+            }
+            t = T::Num(if oct { txt.bytes().fold(0.0, |v, c| v * 8.0 + (c - b'0') as f64) } else { self.s[s..i].parse().unwrap_or(f64::NAN) });
+        } else {
+            i = digits(self, i, 10)?;
+            if self.at(i) == b'n' {
+                t = T::Big(self.s[s..i].replace('_', "").into());
+                i += 1;
+            } else {
+                if self.at(i) == b'.' {
+                    if self.at(i + 1) == b'_' {
+                        return self.err("Invalid or unexpected token");
+                    }
+                    i = digits(self, i + 1, 10)?;
+                }
+                i = self.exp(i);
+                let txt = &self.s[s..i];
+                t = T::Num(match txt.len() {
+                    1..=9 if txt.bytes().all(|c| c.is_ascii_digit()) => txt.bytes().fold(0u32, |v, c| v * 10 + (c - b'0') as u32) as f64,
+                    _ if txt.contains('_') => txt.replace('_', "").parse().unwrap_or(f64::NAN),
+                    _ => txt.parse().unwrap_or(f64::NAN),
+                });
+            }
+        }
+        if self.at(i).is_ascii_digit() || self.at(i) == b'_' || self.at(i) == b'\\' || self.chr(i).is_some_and(id_start) {
+            return self.err("Invalid or unexpected token");
+        }
+        self.k.i = i;
+        Ok(t)
+    }
+    /// Salta l'esponente, se c'è.
+    fn exp(&self, i: usize) -> usize {
+        if self.at(i) | 32 != b'e' {
+            return i;
+        }
+        let j = i + 1 + matches!(self.at(i + 1), b'+' | b'-') as usize;
+        let mut e = j;
+        while self.at(e).is_ascii_digit() || (self.at(e) == b'_' && e > j && self.at(e + 1).is_ascii_digit()) {
+            e += 1;
+        }
+        if e == j { i } else { e }
+    }
+
+    fn string(&mut self, q: u8) -> R<T> {
+        let s = self.k.i + 1;
+        let mut i = s;
+        while !matches!(self.at(i), b'\\' | b'\n' | b'\r' | 0) && self.at(i) != q {
+            i += 1;
+        }
+        if self.at(i) == q {
+            self.k.i = i + 1;
+            let t = &self.s[s..i];
+            return Ok(T::Str(self.text(t)));
+        }
+        self.k.esc = true;
+        let mut out = String::from(&self.s[s..i]);
+        loop {
+            let Some(c) = self.chr(i) else { return self.err("Invalid or unexpected token") };
+            i += c.len_utf8();
+            match c {
+                _ if c as u32 == q as u32 => break,
+                '\n' | '\r' => return self.err("Invalid or unexpected token"),
+                '\\' => {
+                    self.k.i = i;
+                    self.escape(&mut out, false)?;
+                    i = self.k.i;
+                }
+                c => out.push(c),
+            }
+        }
+        self.k.i = i;
+        Ok(T::Str(self.text(&out)))
+    }
+
+    /// Sequenza dopo la `\` (l'indice è sul carattere dopo).
+    fn escape(&mut self, out: &mut String, tpl: bool) -> R<()> {
+        let Some(c) = self.chr(self.k.i) else { return self.err("Invalid or unexpected token") };
+        let i = self.k.i;
+        self.k.i += c.len_utf8();
+        out.push(match c {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            '0'..='9' => {
+                if c == '0' && !self.at(i + 1).is_ascii_digit() {
+                    out.push('\0');
+                    return Ok(());
+                }
+                if tpl {
+                    return self.err("Octal escape sequences are not allowed in template strings");
+                }
+                self.k.octal = true;
+                if c >= '8' {
+                    out.push(c);
+                    return Ok(());
+                }
+                let mut v = c as u32 - 48;
+                while matches!(self.at(self.k.i), b'0'..=b'7') && v * 8 + (self.at(self.k.i) as u32 - 48) < 256 {
+                    v = v * 8 + self.at(self.k.i) as u32 - 48;
+                    self.k.i += 1;
+                }
+                char::from_u32(v).unwrap_or('\0')
+            }
+            'x' => match self.b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)) {
+                Some(_) => {
+                    self.k.i = i + 3;
+                    char::from_u32(u32::from_str_radix(&self.s[i + 1..i + 3], 16).unwrap_or(0)).unwrap_or('\0')
+                }
+                None => return self.err("Invalid hexadecimal escape sequence"),
+            },
+            'u' => {
+                self.k.i = i;
+                let v = self.unicode()?;
+                push(out, v);
+                return Ok(());
+            }
+            '\r' => {
+                if self.at(i + 1) == b'\n' {
+                    self.k.i += 1;
+                }
+                return Ok(());
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => return Ok(()),
+            c => c,
+        });
+        Ok(())
+    }
+
+    /// Pezzo di template: l'indice è sull'apice inverso o sulla `}` che chiude un'espressione.
+    fn tpl(&mut self) -> R<T> {
+        self.k.i += 1;
+        let s = self.k.i;
+        let (mut out, mut ok, mut i) = (String::new(), true, s);
+        let end = loop {
+            let Some(c) = self.chr(i) else { return self.err("Unterminated template literal") };
+            i += c.len_utf8();
+            match c {
+                '`' => break true,
+                '$' if self.at(i) == b'{' => break false,
+                '\\' => {
+                    self.k.i = i;
+                    ok &= self.escape(&mut out, true).is_ok();
+                    i = self.k.i.max(i + 1);
+                    while !self.s.is_char_boundary(i) {
+                        i += 1;
+                    }
+                }
+                '\r' => {
+                    if self.at(i) == b'\n' {
+                        i += 1;
+                    }
+                    out.push('\n');
+                }
+                c => out.push(c),
+            }
+        };
+        self.k.i = i + !end as usize;
+        let raw = &self.s[s..i - 1];
+        let raw: Str = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n").into() } else { self.text(raw) };
+        let out = ok.then(|| self.text(&out));
+        Ok(T::Tpl(out, raw, end))
+    }
+    /// Dopo la `}` (simbolo corrente) il template riprende.
+    pub fn tpl_next(&mut self) -> R<()> {
+        self.k.i = self.k.pos as usize;
+        self.k.t = self.tpl()?;
+        Ok(())
+    }
+
+    /// La `/` (o `/=`) corrente apre un'espressione regolare.
+    pub fn regex(&mut self) -> R<()> {
+        let s = self.k.pos as usize + 1;
+        let (mut i, mut class) = (s, false);
+        loop {
+            let Some(c) = self.chr(i) else { return self.err("Invalid regular expression: missing /") };
+            i += c.len_utf8();
+            match c {
+                '/' if !class => break,
+                '[' => class = true,
+                ']' => class = false,
+                '\\' => i += self.chr(i).filter(|c| !is_nl(*c)).map_or(0, char::len_utf8),
+                c if is_nl(c) => return self.err("Invalid regular expression: missing /"),
+                _ => {}
+            }
+        }
+        let f = i;
+        while let Some(c) = self.chr(i).filter(|c| id_part(*c)) {
+            i += c.len_utf8();
+        }
+        if self.at(i) == b'\\' {
+            return self.err("Invalid regular expression flags");
+        }
+        self.k.i = i;
+        self.k.t = T::Re(self.s[s..f - 1].into(), self.s[f..i].into());
+        Ok(())
+    }
+
+    /// Parola chiave corrente (`Kw::No` se non lo è, o se è scritta con sequenze).
+    pub fn kw(&self) -> Kw {
+        match &self.k.t {
+            T::Id(s) if !self.k.esc => word(s),
+            _ => Kw::No,
+        }
+    }
+}
+
+/// Parola del linguaggio scritta in un nome della tabella.
+pub fn word(s: &Str) -> Kw {
+    match s.kw.get() {
+        0 => Kw::No,
+        n => WORDS[n as usize - 1].1,
+    }
 }

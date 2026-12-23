@@ -5,12 +5,12 @@
 //! aprono in longhand. Solo i valori con `var()` aspettano la cascata.
 
 use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine};
+use super::motion::{Ease, Mix, Turn};
 use super::style::*;
 use super::syntax::{Cv, Declaration, Tok};
 use super::values::{keyword, parse_color, parse_lp, parse_num, single, split_commas, Color, Lp, UnitCtx};
 use crate::font::Tag;
 use crate::math::{cos, sin};
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -40,6 +40,13 @@ macro_rules! props {
                 })
             }
 
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(P::$id => $name,)*
+                    _ => "",
+                }
+            }
+
             pub fn inherited(self) -> bool {
                 match self {
                     $(P::$id => $inh,)*
@@ -54,6 +61,28 @@ macro_rules! props {
                     _ => {}
                 }
             }
+
+            /// Mette in `s` il valore fra quello di `a` e quello di `b`; falso se i due non si mescolano.
+            pub(super) fn blend(self, a: &ComputedStyle, b: &ComputedStyle, k: f32, s: &mut ComputedStyle) -> bool {
+                match self {
+                    $(P::$id => {
+                        $(match Mix::mix(&a.$f $([$i])? $(. $t $([$j])?)?, &b.$f $([$i])? $(. $t $([$j])?)?, k) {
+                            Some(v) => s.$f $([$i])? $(. $t $([$j])?)? = v,
+                            None => return false,
+                        })*
+                        true
+                    })*
+                    _ => false,
+                }
+            }
+
+            /// `a` e `b` hanno lo stesso valore?
+            pub(super) fn alike(self, a: &ComputedStyle, b: &ComputedStyle) -> bool {
+                match self {
+                    $(P::$id => true $(&& a.$f $([$i])? $(. $t $([$j])?)? == b.$f $([$i])? $(. $t $([$j])?)?)*,)*
+                    _ => true,
+                }
+            }
         }
 
         impl ComputedStyle {
@@ -62,6 +91,7 @@ macro_rules! props {
                 let mut s = init.clone();
                 $(if $inh { $(s.$f $([$i])? $(. $t $([$j])?)? = p.$f $([$i])? $(. $t $([$j])?)?.clone();)* })*
                 s.custom = p.custom.clone();
+                s.room = p.room;
                 s
             }
         }
@@ -170,12 +200,12 @@ props! {
     RowGap "row-gap" false {row_gap}
     ColumnGap "column-gap" false {column_gap}
     Order "order" false {order}
-    GridTemplateColumns "grid-template-columns" false {grid}
-    GridTemplateRows "grid-template-rows" false {grid}
-    GridTemplateAreas "grid-template-areas" false {grid}
-    GridAutoColumns "grid-auto-columns" false {grid}
-    GridAutoRows "grid-auto-rows" false {grid}
-    GridAutoFlow "grid-auto-flow" false {grid}
+    GridTemplateColumns "grid-template-columns" false {grid.cols}
+    GridTemplateRows "grid-template-rows" false {grid.rows}
+    GridTemplateAreas "grid-template-areas" false {grid.areas}
+    GridAutoColumns "grid-auto-columns" false {grid.auto_cols}
+    GridAutoRows "grid-auto-rows" false {grid.auto_rows}
+    GridAutoFlow "grid-auto-flow" false {grid.flow_column, grid.dense}
     GridColumnStart "grid-column-start" false {grid_item[0]}
     GridColumnEnd "grid-column-end" false {grid_item[1]}
     GridRowStart "grid-row-start" false {grid_item[2]}
@@ -196,31 +226,31 @@ props! {
     OverflowX "overflow-x" false {overflow[0]}
     OverflowY "overflow-y" false {overflow[1]}
     Opacity "opacity" false {opacity}
-    // Prima le tre proprietà singole, poi `transform` (nell'ordine in cui si compongono).
-    Translate "translate" false {translate}
-    Rotate "rotate" false {xform, rot}
-    Scale "scale" false {xform, sc}
-    Transform "transform" false {translate, xform, rot, sc}
+    Translate "translate" false {moved}
+    Rotate "rotate" false {spun}
+    Scale "scale" false {sized}
+    Transform "transform" false {turns}
     TransformOrigin "transform-origin" false {origin}
     TransformBox "transform-box" false {svg.fill_box}
+    TransformStyle "transform-style" false {preserve}
     BackfaceVisibility "backface-visibility" false {backface}
     Filter "filter" false {filter, filter_url}
     BoxShadow "box-shadow" false {shadows}
     ObjectFit "object-fit" false {object_fit}
     ObjectPosition "object-position" false {object_pos}
-    Animation "animation" false {anim}
-    AnimationName "animation-name" false {anim}
-    AnimationDuration "animation-duration" false {anim}
-    AnimationDelay "animation-delay" false {anim}
-    AnimationCount "animation-iteration-count" false {anim}
-    AnimationDirection "animation-direction" false {anim}
-    AnimationTiming "animation-timing-function" false {anim}
-    AnimationFill "animation-fill-mode" false {anim}
-    Transition "transition" false {trans}
-    TransitionProperty "transition-property" false {trans}
-    TransitionDuration "transition-duration" false {trans}
-    TransitionDelay "transition-delay" false {trans}
-    TransitionTiming "transition-timing-function" false {trans}
+    AnimationName "animation-name" false {anim.names}
+    AnimationDuration "animation-duration" false {anim.dur}
+    AnimationDelay "animation-delay" false {anim.delay}
+    AnimationCount "animation-iteration-count" false {anim.iter}
+    AnimationDirection "animation-direction" false {anim.dir}
+    AnimationTiming "animation-timing-function" false {anim.ease}
+    AnimationFill "animation-fill-mode" false {anim.fill}
+    AnimationPlay "animation-play-state" false {anim.flag}
+    TransitionProperty "transition-property" false {trans.names}
+    TransitionDuration "transition-duration" false {trans.dur}
+    TransitionDelay "transition-delay" false {trans.delay}
+    TransitionTiming "transition-timing-function" false {trans.ease}
+    TransitionBehavior "transition-behavior" false {trans.flag}
     Fill "fill" true {ink.fill}
     FillOpacity "fill-opacity" true {ink.fill_op}
     FillRule "fill-rule" true {ink.even}
@@ -248,6 +278,9 @@ props! {
     PointerEvents "pointer-events" true {pointer_none}
     ScrollbarWidth "scrollbar-width" false {bar_none}
     Cursor "cursor" true {cursor}
+    CaretColor "caret-color" true {caret}
+    AccentColor "accent-color" true {accent}
+    UserSelect "user-select" true {no_select}
     Appearance "appearance" false {no_appearance}
     Isolation "isolation" false {isolate}
     WillChange "will-change" false {isolate}
@@ -256,7 +289,7 @@ props! {
     ContainerType "container-type" false {container}
     ContainerName "container-name" false {container_name}
     Clip "clip" false {clip_all}
-    ClipPath "clip-path" false {clip_all, clip_path}
+    ClipPath "clip-path" false {clip_path}
     Content "content" false {content}
     CounterReset "counter-reset" false {counters[0]}
     CounterIncrement "counter-increment" false {counters[1]}
@@ -276,7 +309,7 @@ pub struct Decl {
 }
 
 /// Contesto fittizio per controllare la validità di un valore.
-const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0 };
+pub(super) const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0, room: (1000.0, 1000.0) };
 
 /// Dichiarazioni del foglio → longhand validi.
 pub fn compile(decls: Vec<Declaration>) -> Vec<Decl> {
@@ -338,11 +371,32 @@ pub fn global(v: &[Cv]) -> bool {
     matches!(keyword(v, &mut [0; 40]), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
 }
 
+/// La proprietà con questo nome, anche scritta con un prefisso o un altro nome.
+pub fn known(name: &str) -> Option<P> {
+    if name.starts_with("--") { None } else { P::by_name(&canonical(name)) }
+}
+/// Un nome che `style` conosce, anche se il disegno non lo usa.
+pub fn exists(name: &str) -> bool {
+    const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize",
+        "quotes", "orphans", "widows", "page-break-after", "page-break-before", "page-break-inside", "break-after", "break-before", "break-inside", "font-smoothing", "text-size-adjust", "color-scheme", "perspective",
+        "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "zoom", "border-image", "outline-offset", "caption-side",
+        "direction", "unicode-bidi", "writing-mode", "text-decoration-style", "text-decoration-thickness", "text-underline-offset"];
+    known(name).is_some() || !longhands(name).is_empty() || MORE.contains(&name.strip_prefix("-webkit-").unwrap_or(name))
+}
+
 /// Nome senza prefissi né alias, con i lati logici tradotti (testo da sinistra a destra).
 fn canonical(name: &str) -> String {
     let n = name.strip_prefix("-webkit-").unwrap_or(name);
     let n = match n {
         "word-wrap" => "overflow-wrap",
+        "margin-start" => "margin-inline-start",
+        "margin-end" => "margin-inline-end",
+        "margin-before" => "margin-block-start",
+        "margin-after" => "margin-block-end",
+        "padding-start" => "padding-inline-start",
+        "padding-end" => "padding-inline-end",
+        "padding-before" => "padding-block-start",
+        "padding-after" => "padding-block-end",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
@@ -373,7 +427,7 @@ fn canonical(name: &str) -> String {
 // --- Shorthand ------------------------------------------------------------------------------------
 
 /// Longhand di uno shorthand (vuoto = non è uno shorthand che conosciamo).
-fn longhands(n: &str) -> &'static [P] {
+pub fn longhands(n: &str) -> &'static [P] {
     use P::*;
     match n {
         "margin" => &[MarginTop, MarginRight, MarginBottom, MarginLeft],
@@ -426,6 +480,8 @@ fn longhands(n: &str) -> &'static [P] {
         "columns" => &[ColumnWidth, ColumnCount],
         "mask" => &[MaskImage, MaskPosition, MaskSize, MaskRepeat, MaskClip, MaskComposite],
         "container" => &[ContainerName, ContainerType],
+        "animation" => &[AnimationDuration, AnimationTiming, AnimationDelay, AnimationCount, AnimationDirection, AnimationFill, AnimationPlay, AnimationName],
+        "transition" => &[TransitionProperty, TransitionDuration, TransitionTiming, TransitionDelay, TransitionBehavior],
         _ => &[],
     }
 }
@@ -453,6 +509,36 @@ fn is_word(v: &[Cv], list: &[&str]) -> bool {
 const COMPOSITE: &[&str] = &["add", "subtract", "intersect", "exclude", "source-over", "source-out", "source-in", "xor"];
 const LINE_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto", "-hk-control"];
 
+pub const DIRECTIONS: [&str; 4] = ["normal", "reverse", "alternate", "alternate-reverse"];
+pub const FILLS: [&str; 4] = ["none", "forwards", "backwards", "both"];
+
+/// Un elenco di voci separate da virgole, ognuna con le sue parti in ordine libero: `place` dice le parti che una parola
+/// può prendere (vale la prima ancora vuota); chi manca ha il valore di partenza.
+fn lists(v: &[Cv], start: &[&str], place: impl Fn(&Cv) -> &'static [usize]) -> Option<Vec<Vec<Cv>>> {
+    let mut out = alloc::vec![Vec::new(); start.len()];
+    for part in split_commas(v) {
+        let mut one: Vec<Option<Cv>> = alloc::vec![None; start.len()];
+        let mut any = false;
+        for c in part.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
+            let i = place(c).iter().find(|i| one[**i].is_none())?;
+            (one[*i], any) = (Some(c.clone()), true);
+        }
+        if !any {
+            return None;
+        }
+        for ((l, c), d) in out.iter_mut().zip(one).zip(start) {
+            if !l.is_empty() {
+                l.push(Cv::Tok(Tok::Comma));
+            }
+            match c {
+                Some(c) => l.push(c),
+                None => l.extend(super::syntax::parse_values(d)),
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Uno, due, tre o quattro valori per i quattro lati (o angoli).
 fn four(w: &[&[Cv]]) -> Option<Vec<Vec<Cv>>> {
     let i = match w.len() {
@@ -466,7 +552,7 @@ fn four(w: &[&[Cv]]) -> Option<Vec<Vec<Cv>>> {
 }
 
 /// Apre uno shorthand (senza `var()`): coppie longhand e valore; `None` = non valido.
-pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
+pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
     let ids = longhands(name);
     if global(v) {
         return Some(ids.iter().map(|&p| (p, v.to_vec())).collect());
@@ -690,6 +776,36 @@ pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
             }
             t.into()
         }
+        "animation" => lists(v, &["0s", "ease", "0s", "1", "normal", "none", "running", "none"], |c| {
+            let one = core::slice::from_ref(c);
+            match c {
+                _ if millis(c).is_some() => &[0, 2],
+                _ if Ease::parse(c).is_some() => &[1, 7],
+                Cv::Tok(Tok::Number(..)) => &[3],
+                Cv::Tok(Tok::Str(_)) => &[7],
+                Cv::Tok(Tok::Ident(_)) if is_word(one, &["infinite"]) => &[3, 7],
+                Cv::Tok(Tok::Ident(_)) if is_word(one, &DIRECTIONS) => &[4, 7],
+                Cv::Tok(Tok::Ident(_)) if is_word(one, &FILLS) => &[5, 7],
+                Cv::Tok(Tok::Ident(_)) if is_word(one, &["running", "paused"]) => &[6, 7],
+                Cv::Tok(Tok::Ident(_)) => &[7],
+                Cv::Func(..) if parse_num(c, &PROBE).is_some() => &[3],
+                _ => &[],
+            }
+        })?,
+        "transition" => {
+            let l = lists(v, &["all", "0s", "ease", "0s", "normal"], |c| match c {
+                _ if millis(c).is_some() => &[1, 3],
+                _ if Ease::parse(c).is_some() => &[2, 0],
+                Cv::Tok(Tok::Ident(_)) if is_word(core::slice::from_ref(c), &["normal", "allow-discrete"]) => &[4, 0],
+                Cv::Tok(Tok::Ident(_)) => &[0],
+                _ => &[],
+            })?;
+            // `none` vale solo da solo
+            if l[0].len() > 1 && l[0].iter().any(|c| is_word(core::slice::from_ref(c), &["none"])) {
+                return None;
+            }
+            l
+        }
         "container" => {
             let mut p = v.split(|c| *c == Cv::Tok(Tok::Delim('/')));
             alloc::vec![p.next()?.to_vec(), p.next().map_or(id("normal"), |t| t.to_vec())]
@@ -723,15 +839,16 @@ pub(super) fn angle(c: &Cv) -> Option<f32> {
     }
 }
 
+/// Rotazione di `a` gradi attorno a un vettore: conta l'asse più vicino.
+fn spin(v: &[f32], a: f32) -> Turn {
+    let [x, y, z] = [v[0].abs(), v[1].abs(), v[2].abs()];
+    if z >= x.max(y) { Turn::Spin(2, if v[2] < 0.0 { -a } else { a }) } else { Turn::Spin((x <= y) as u8, a) }
+}
+
 /// Matrice 2×2 di rotazione di `d` gradi.
 pub fn rotation(d: f32) -> [f32; 4] {
     let (s, c) = (sin(d.to_radians()), cos(d.to_radians()));
     [c, s, -s, c]
-}
-
-/// Prodotto di matrici 2×2 per colonne (`m` poi `f`).
-pub fn mul(m: [f32; 4], f: [f32; 4]) -> [f32; 4] {
-    [m[0] * f[0] + m[2] * f[1], m[1] * f[0] + m[3] * f[1], m[0] * f[2] + m[2] * f[3], m[1] * f[2] + m[3] * f[3]]
 }
 
 /// Indirizzo di `url(…)`, `"…"` o del primo candidato di `image-set()`.
@@ -1280,14 +1397,13 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             if prop == RowGap { s.row_gap = g } else { s.column_gap = g }
         }
         Order => s.order = nr()? as i32,
-        GridTemplateColumns => Rc::make_mut(&mut s.grid).cols = parse_tracks(v, ctx)?,
-        GridTemplateRows => Rc::make_mut(&mut s.grid).rows = parse_tracks(v, ctx)?,
-        GridTemplateAreas => Rc::make_mut(&mut s.grid).areas = parse_areas(v)?,
-        GridAutoColumns => Rc::make_mut(&mut s.grid).auto_cols = parse_auto_tracks(v, ctx)?,
-        GridAutoRows => Rc::make_mut(&mut s.grid).auto_rows = parse_auto_tracks(v, ctx)?,
+        GridTemplateColumns => s.grid.cols = parse_tracks(v, ctx)?,
+        GridTemplateRows => s.grid.rows = parse_tracks(v, ctx)?,
+        GridTemplateAreas => s.grid.areas = parse_areas(v)?,
+        GridAutoColumns => s.grid.auto_cols = parse_auto_tracks(v, ctx)?,
+        GridAutoRows => s.grid.auto_rows = parse_auto_tracks(v, ctx)?,
         GridAutoFlow => {
-            let g = Rc::make_mut(&mut s.grid);
-            (g.flow_column, g.dense) = (has("column"), has("dense"));
+            (s.grid.flow_column, s.grid.dense) = (has("column"), has("dense"));
         }
         GridColumnStart | GridColumnEnd | GridRowStart | GridRowEnd => s.grid_item[side(GridColumnStart)] = parse_line(v)?,
         ColumnCount => s.columns.0 = if k == "auto" { 0 } else { nr().filter(|n| *n >= 1.0)? as u32 },
@@ -1337,110 +1453,66 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         }
         Opacity => s.opacity = frac(single(v)?)?.clamp(0.0, 1.0),
         Translate => {
-            if k != "none" {
+            s.moved = if k == "none" { None } else {
                 let mut t = toks().map(|c| parse_lp(c, ctx));
-                s.translate = (t.next()??, t.next().unwrap_or(Some(Lp::ZERO))?);
-                s.isolate = true;
+                Some(Turn::Move(t.next()??, t.next().unwrap_or(Some(Lp::ZERO))?))
             }
         }
         Rotate => {
-            if k != "none" {
-                let a = toks().filter_map(angle).last()?;
-                s.rot += a;
-                s.xform = mul(s.xform, rotation(a));
-                s.isolate = true;
+            s.spun = if k == "none" { None } else {
+                // prima o dopo l'angolo, l'asse: una lettera o tre numeri
+                let n: Vec<f32> = toks().filter_map(|c| parse_num(c, ctx)).collect();
+                let a = toks().filter(|c| !matches!(c, Cv::Tok(Tok::Number(..)))).find_map(angle).or_else(|| angle(single(v)?))?;
+                Some(if n.len() == 3 { spin(&n, a) } else { Turn::Spin(if has("x") { 0 } else if has("y") { 1 } else { 2 }, a) })
             }
         }
         Scale => {
-            if k != "none" {
+            s.sized = if k == "none" { None } else {
                 let n: Vec<f32> = toks().map(frac).collect::<Option<_>>()?;
-                let (x, y) = (*n.first()?, *n.get(1).unwrap_or(&n[0]));
-                if x == y {
-                    s.sc *= x;
-                }
-                s.xform = mul(s.xform, [x, 0.0, 0.0, y]);
-                s.isolate = true;
+                Some(Turn::Size(*n.first()?, *n.get(1).unwrap_or(&n[0])))
             }
         }
         Transform => {
-            if k == "none" {
-                return Some(());
-            }
-            s.isolate = true;
-            for c in toks() {
+            let mut out = Vec::new();
+            for c in toks().filter(|_| k != "none") {
                 let Cv::Func(f, a) = c else { return None };
                 let args: Vec<&Cv> = a.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ws | Tok::Comma))).collect();
                 let l = |i: usize| args.get(i).and_then(|c| parse_lp(c, ctx));
                 let n = |i: usize| args.get(i).and_then(|c| frac(c));
-                let ang = |i: usize| args.get(i).and_then(|c| angle(c)).unwrap_or(0.0);
-                let mut shift = |x: Lp, y: Lp| {
-                    // Lo spostamento passa per la parte lineare già composta (percentuali solo se dritta).
-                    let m = s.xform;
-                    let mix = |a: f32, u: Lp, b: f32, w: Lp| Lp::new(a * u.px + b * w.px, if b == 0.0 { a * u.pct } else if a == 0.0 { b * w.pct } else { 0.0 });
-                    let (dx, dy) = if m == [1.0, 0.0, 0.0, 1.0] { (x, y) } else { (mix(m[0], x, m[2], y), mix(m[3], y, m[1], x)) };
-                    let add = |a: Lp, b: Lp| if a == Lp::ZERO { b } else { Lp::new(a.px + b.px, a.pct + b.pct) };
-                    s.translate = (add(s.translate.0, dx), add(s.translate.1, dy));
-                };
-                let m = match f.as_str() {
-                    "translate" | "translate3d" => {
-                        shift(l(0)?, l(1).unwrap_or(Lp::ZERO));
-                        continue;
-                    }
-                    "translatex" => {
-                        shift(l(0)?, Lp::ZERO);
-                        continue;
-                    }
-                    "translatey" => {
-                        shift(Lp::ZERO, l(0)?);
-                        continue;
-                    }
-                    "translatez" | "perspective" | "scalez" => continue,
-                    "rotate" | "rotatez" | "rotate3d" => {
-                        let a = ang(args.len().saturating_sub(1));
-                        s.rot += a;
-                        rotation(a)
-                    }
-                    // Rotazioni nello spazio viste di fronte: il lato si accorcia, oltre i 90° si vede il retro.
-                    "rotatex" | "rotatey" => {
-                        let c = cos(ang(0).to_radians());
-                        s.backface.1 ^= c < 0.0;
-                        if f == "rotatex" { [1.0, 0.0, 0.0, c] } else { [c, 0.0, 0.0, 1.0] }
-                    }
-                    "scale" | "scale3d" => {
-                        let x = n(0)?;
-                        let y = n(1).unwrap_or(x);
-                        if x == y {
-                            s.sc *= x;
-                        }
-                        [x, 0.0, 0.0, y]
-                    }
-                    "scalex" => [n(0)?, 0.0, 0.0, 1.0],
-                    "scaley" => [1.0, 0.0, 0.0, n(0)?],
-                    "skew" | "skewx" | "skewy" => {
-                        let t = |d: f32| sin(d.to_radians()) / cos(d.to_radians());
-                        let (x, y) = if f == "skewy" { (0.0, ang(0)) } else { (ang(0), if f == "skew" { ang(1) } else { 0.0 }) };
-                        [1.0, t(y), t(x), 1.0]
-                    }
-                    "matrix" | "matrix3d" => {
-                        let m: Vec<f32> = (0..args.len()).map(n).collect::<Option<_>>()?;
-                        let ix = if f == "matrix" { [0, 1, 2, 3, 4, 5] } else { [0, 1, 4, 5, 12, 13] };
-                        if m.len() <= ix[5] {
-                            return None;
-                        }
-                        shift(Lp::px(m[ix[4]]), Lp::px(m[ix[5]]));
-                        [m[ix[0]], m[ix[1]], m[ix[2]], m[ix[3]]]
+                let ang = |i: usize| args.get(i).and_then(|c| angle(c));
+                let nums = || (0..args.len()).map(n).collect::<Option<Vec<f32>>>();
+                out.push(match f.as_str() {
+                    "translate" | "translate3d" => Turn::Move(l(0)?, l(1).unwrap_or(Lp::ZERO)),
+                    "translatex" => Turn::Move(l(0)?, Lp::ZERO),
+                    "translatey" => Turn::Move(Lp::ZERO, l(0)?),
+                    // di fronte la profondità non si vede
+                    "translatez" | "perspective" | "scalez" => Turn::Move(Lp::ZERO, Lp::ZERO),
+                    "rotate" | "rotatez" => Turn::Spin(2, ang(0)?),
+                    "rotatex" => Turn::Spin(0, ang(0)?),
+                    "rotatey" => Turn::Spin(1, ang(0)?),
+                    "rotate3d" => spin(&[n(0)?, n(1)?, n(2)?], ang(3)?),
+                    "scale" | "scale3d" => Turn::Size(n(0)?, n(1).or(n(0))?),
+                    "scalex" => Turn::Size(n(0)?, 1.0),
+                    "scaley" => Turn::Size(1.0, n(0)?),
+                    "skew" => Turn::Skew(ang(0)?, ang(1).unwrap_or(0.0)),
+                    "skewx" => Turn::Skew(ang(0)?, 0.0),
+                    "skewy" => Turn::Skew(0.0, ang(0)?),
+                    "matrix" => Turn::Matrix(nums()?.try_into().ok()?),
+                    "matrix3d" => {
+                        let m: [f32; 16] = nums()?.try_into().ok()?;
+                        Turn::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
                     }
                     _ => return None,
-                };
-                s.xform = mul(s.xform, m);
+                });
             }
+            s.turns = out.into();
         }
+        TransformStyle => s.preserve = match k { "preserve-3d" => true, "flat" => false, _ => return None },
         TransformBox => s.svg.fill_box = matches!(k, "fill-box" | "content-box"),
         TransformOrigin => s.origin = parse_pos(&toks().take(2).collect::<Vec<_>>(), ctx),
-        BackfaceVisibility => s.backface.0 = match k { "hidden" => true, "visible" => false, _ => return None },
+        BackfaceVisibility => s.backface = match k { "hidden" => true, "visible" => false, _ => return None },
         Filter => {
-            let id = super::style::Filter::NONE;
-            let mut f = id;
+            let mut f = super::style::Filter::NONE;
             s.filter_url = None;
             for c in toks().filter(|_| k != "none") {
                 if let Some(u) = url_of(c) {
@@ -1457,91 +1529,39 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                     "brightness" => f.bright = x.unwrap_or(1.0).max(0.0),
                     "contrast" => f.contrast = x.unwrap_or(1.0).max(0.0),
                     "saturate" => f.saturate = x.unwrap_or(1.0).max(0.0),
-                    "opacity" => s.opacity *= x.unwrap_or(1.0).clamp(0.0, 1.0),
+                    "opacity" => f.fade *= x.unwrap_or(1.0).clamp(0.0, 1.0),
                     "hue-rotate" => f.hue = a.iter().find_map(angle).unwrap_or(0.0),
-                    "drop-shadow" => f.shadow = parse_shadows(a, ctx, s.color)?.first().map(|h| (h.dx, h.dy, h.blur, h.color)),
+                    "drop-shadow" => f.shadow = parse_shadows(a, ctx, s.color)?.first().copied(),
                     _ => return None,
                 }
             }
-            s.filter = (f != id).then_some(f);
-            s.isolate |= k != "none";
+            s.filter = (k != "none").then_some(f);
         }
         BoxShadow => s.shadows = if k == "none" { Vec::new() } else { parse_shadows(v, ctx, s.color)? },
         ObjectFit => s.object_fit = match k { "fill" => 0, "contain" => 1, "cover" => 2, "none" => 3, "scale-down" => 4, _ => return None },
-        Animation | AnimationName | AnimationDuration | AnimationDelay | AnimationCount | AnimationDirection | AnimationTiming | AnimationFill => {
-            if k == "none" && matches!(prop, Animation | AnimationName) {
-                s.anim = None;
-                return Some(());
-            }
-            let new = || Box::new(Anim { iter: 1.0, ease: true, ..Anim::default() });
-            if prop == Animation {
-                s.anim = Some(new());
-            }
-            let a = s.anim.get_or_insert_with(new);
-            let mut times = 0;
-            // Solo la prima animazione dell'elenco.
-            for c in v.iter().take_while(|c| !matches!(c, Cv::Tok(Tok::Comma))) {
-                match c {
-                    Cv::Tok(Tok::Dimension(..)) => {
-                        let ms = millis(c)?;
-                        if prop == AnimationDelay || times == 1 { a.delay = ms } else { a.dur = ms }
-                        times += 1;
-                    }
-                    Cv::Tok(Tok::Number(n, _)) => a.iter = *n,
-                    Cv::Tok(Tok::Ident(x)) if prop == AnimationName => a.name = x.clone(),
-                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
-                        "infinite" => a.iter = f32::INFINITY,
-                        "alternate" | "alternate-reverse" => a.alternate = true,
-                        "linear" | "step-start" | "step-end" => a.ease = false,
-                        "forwards" => a.fill |= 1,
-                        "backwards" => a.fill |= 2,
-                        "both" => a.fill = 3,
-                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "running" | "paused" | "none" | "auto" => {}
-                        _ => a.name = x.clone(),
-                    },
-                    Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
-                    _ => {}
-                }
-            }
+        AnimationName | TransitionProperty => {
+            let l = layers(v, |l| match single(l)? {
+                Cv::Tok(Tok::Ident(n)) if prop == AnimationName || n.starts_with("--") => Some(n.clone()),
+                Cv::Tok(Tok::Ident(n)) => Some(n.to_ascii_lowercase()),
+                Cv::Tok(Tok::Str(n)) if prop == AnimationName => Some(n.clone()),
+                _ => None,
+            })?;
+            if prop == AnimationName { s.anim.names = if k == "none" { Vec::new() } else { l } } else { s.trans.names = l }
         }
-        Transition | TransitionProperty | TransitionDuration | TransitionDelay | TransitionTiming => {
-            if k == "none" {
-                s.trans = None;
-                return Some(());
+        AnimationDuration | AnimationDelay | TransitionDuration | TransitionDelay => {
+            let l = layers(v, |l| if prop == AnimationDuration && is_word(l, &["auto"]) { Some(0.0) } else { millis(single(l)?) })?;
+            if matches!(prop, AnimationDuration | TransitionDuration) && l.iter().any(|t| *t < 0.0) {
+                return None;
             }
-            let new = Trans { ease: true, moves: true, ..Trans::default() };
-            let t = if prop == Transition { s.trans.insert(new) } else { s.trans.get_or_insert(new) };
-            // Proprietà che il disegno sa animare; le altre (colori, misure) cambiano subito.
-            let moves = |p: &str| matches!(p, "all" | "opacity" | "transform" | "translate" | "rotate" | "scale" | "filter");
-            let (mut dur, mut delay, mut any) = (0.0f32, 0.0f32, false);
-            for part in split_commas(v) {
-                let (mut times, mut moving) = (0, None);
-                for c in part {
-                    match c {
-                        Cv::Tok(Tok::Dimension(..)) => {
-                            let ms = millis(c)?;
-                            if prop == TransitionDelay || times == 1 { delay = delay.max(ms) } else { dur = dur.max(ms) }
-                            times += 1;
-                        }
-                        Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
-                            "linear" | "step-start" | "step-end" => t.ease = false,
-                            p if prop != TransitionTiming && !p.starts_with("ease") => moving = Some(moves(p)),
-                            _ => {}
-                        },
-                        _ => {}
-                    }
-                }
-                // Senza proprietà vale `all`.
-                any |= moving.unwrap_or(true);
-            }
-            match prop {
-                TransitionProperty => t.moves = any,
-                TransitionDuration => t.dur = dur,
-                TransitionDelay => t.delay = delay,
-                TransitionTiming => {}
-                _ => (t.dur, t.delay, t.moves) = (dur, delay, any),
-            }
+            *match prop { AnimationDuration => &mut s.anim.dur, AnimationDelay => &mut s.anim.delay, TransitionDuration => &mut s.trans.dur, _ => &mut s.trans.delay } = l;
         }
+        AnimationTiming => s.anim.ease = layers(v, |l| Ease::parse(single(l)?))?,
+        TransitionTiming => s.trans.ease = layers(v, |l| Ease::parse(single(l)?))?,
+        AnimationCount => s.anim.iter = layers(v, |l| if is_word(l, &["infinite"]) { Some(f32::INFINITY) } else { parse_num(single(l)?, ctx).filter(|n| *n >= 0.0) })?,
+        AnimationDirection => s.anim.dir = layers(v, |l| DIRECTIONS.iter().position(|w| is_word(l, &[w])).map(|i| i as u8))?,
+        AnimationFill => s.anim.fill = layers(v, |l| FILLS.iter().position(|w| is_word(l, &[w])).map(|i| i as u8))?,
+        AnimationPlay => s.anim.flag = layers(v, |l| is_word(l, &["running", "paused"]).then(|| is_word(l, &["paused"])))?,
+        TransitionBehavior => s.trans.flag = layers(v, |l| is_word(l, &["normal", "allow-discrete"]).then(|| is_word(l, &["allow-discrete"])))?,
         Fill | Stroke => {
             let c = match toks().next().and_then(url_of) {
                 _ if k == "none" => SvgPaint::None,
@@ -1601,6 +1621,9 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 _ => 0,
             }
         }
+        CaretColor => s.caret = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
+        AccentColor => s.accent = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
+        UserSelect => s.no_select = k == "none",
         Appearance => s.no_appearance = k == "none",
         Isolation => s.isolate |= k == "isolate",
         WillChange => s.isolate |= ["transform", "opacity", "filter", "scale", "rotate", "translate"].iter().any(|w| has(w)),
@@ -1627,8 +1650,6 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         }
         ClipPath => {
             s.clip_path = if k == "none" { None } else { Some(Rc::new(toks().find_map(|c| clip_shape(c, ctx))?)) };
-            // `inset(50%)`: testo per i soli lettori di schermo.
-            s.clip_all |= matches!(s.clip_path.as_deref(), Some(ClipShape::Inset(e, _)) if e[0].pct + e[2].pct >= 100.0 || e[1].pct + e[3].pct >= 100.0);
         }
         Content => s.content = if matches!(k, "none" | "normal") { None } else { Some(Rc::new(v.to_vec())) },
         CounterReset | CounterIncrement | CounterSet => {
@@ -1694,11 +1715,21 @@ fn clip_shape(c: &Cv, ctx: &UnitCtx) -> Option<ClipShape> {
     })
 }
 
+/// Un conto fra tempi?
+fn timed(v: &[Cv]) -> bool {
+    v.iter().any(|c| match c {
+        Cv::Tok(Tok::Dimension(_, u)) => matches!(u.as_str(), "s" | "ms"),
+        Cv::Func(_, a) | Cv::Block(_, a) => timed(a),
+        _ => false,
+    })
+}
+
 /// Durata in millisecondi.
 fn millis(c: &Cv) -> Option<f32> {
     match c {
         Cv::Tok(Tok::Dimension(n, u)) if u.eq_ignore_ascii_case("s") => Some(n * 1000.0),
         Cv::Tok(Tok::Dimension(n, u)) if u.eq_ignore_ascii_case("ms") => Some(*n),
+        Cv::Func(f, a) if f != "var" && timed(a) => parse_num(c, &PROBE),
         _ => None,
     }
 }

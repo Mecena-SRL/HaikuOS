@@ -3,6 +3,8 @@
 pub mod cascade;
 pub mod grid;
 pub mod media;
+pub mod motion;
+pub mod play;
 pub mod props;
 pub mod selector;
 pub mod style;

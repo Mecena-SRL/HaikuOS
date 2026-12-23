@@ -1540,9 +1540,14 @@ fn main() {
             type_in(&mut d, u);
             let t0 = std::time::Instant::now();
             d.key(Key::Enter, Mods::NONE);
-            for _ in 0..4 {
+            for k in 0..200 {
                 d.settle();
                 d.frame(&mut scratch, d.dw as usize);
+                let id = d.window_ids()[d.top_index().unwrap()];
+                let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::web::Web) };
+                if k > 2 && !w.b.busy() {
+                    break;
+                }
             }
             eprintln!("{u}: {} ms", t0.elapsed().as_millis());
             let name: String = u.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
