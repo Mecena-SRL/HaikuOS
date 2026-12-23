@@ -3,6 +3,7 @@
 //! brano con le tracce e il pannello di lato.
 mod finestra;
 mod mixer;
+pub mod nastri;
 mod note;
 mod registra;
 mod suona;
@@ -181,6 +182,7 @@ pub struct Diapason {
     da: u32,
     motore: suona::Motore,
     suoni: suoni::Suoni,
+    nastri: nastri::Nastri,
     rullo: note::Rullo,
     dita: vivo::Dita,
     presa: registra::Presa,
@@ -228,7 +230,7 @@ impl Diapason {
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
-            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), presa: registra::Presa::default(), aperta: None, fila: 0, prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
+            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), nastri: nastri::Nastri::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), presa: registra::Presa::default(), aperta: None, fila: 0, prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
             momento: 0, mx: mixer::Mixer::default(), fin: None, versione: 1, scelta: 0, curve: RefCell::default(),
         };
@@ -403,11 +405,11 @@ impl Diapason {
         self.scelti = messo.into_iter().collect();
     }
     fn nuova_traccia(&mut self, cat: usize) {
-        let kind = if CATS[cat] == "Batteria" { Suona::Drummer } else { Suona::Inst };
+        let kind = match cat { 7 => Suona::Drummer, 8.. => Suona::Audio, _ => Suona::Inst };
         let suono = PATCHES.iter().position(|p| p.cat as usize == cat).map(|i| i as u16);
         self.cambia(|s| {
             let t = s.add_track(kind, suono);
-            s.tracks[t].name = ["Pianoforte", "Tastiera", "Sintetizzatore", "Chitarra", "Basso", "Archi", "Fiati", "Batteria", "Coro"][cat.min(8)].into();
+            s.tracks[t].name = ["Pianoforte", "Tastiera", "Sintetizzatore", "Chitarra", "Basso", "Archi", "Fiati", "Batteria", "Voce", "Chitarra"][cat.min(9)].into();
         });
         self.traccia = self.song.tracks.len() - 1;
         self.scelti.clear();
@@ -500,7 +502,7 @@ impl Diapason {
             }
             Zona::Attrezzo(f) => self.forbici = f,
             Zona::Agganci => self.chiede = sotto(AGGANCI.iter().enumerate().map(|(i, a)| MenuItem::new(a.0, "", AGGANCIO + i as u16).on(i == self.aggancio)).collect()),
-            Zona::Nuova => self.chiede = sotto(CATS[..9].iter().enumerate().map(|(i, c)| MenuItem::new(c, "", NUOVA + i as u16).sym(vista::segno(i as u8))).collect()),
+            Zona::Nuova => self.chiede = sotto(CATS[..9].iter().chain(&["Chitarra dal vivo"]).enumerate().map(|(i, c)| MenuItem::new(c, "", NUOVA + i as u16).sym(vista::segno(i as u8))).collect()),
             Zona::Tono => {
                 let nomi = (0..24u16).map(|k| MenuItem::vera(suite::diapason::key_name((k % 12) as u8, k > 11), TONO + k).on(k == self.song.key as u16 + 12 * self.song.minor as u16));
                 self.chiede = sotto(nomi.collect());
@@ -945,7 +947,14 @@ impl App for Diapason {
         if arriva && self.suoni.passo(dt) {
             self.motore.riprova();
         }
-        let apre = self.motore.prepara(&self.song, self.intero(), &mut self.suoni);
+        let mut apre = self.motore.prepara(&self.song, self.intero(), &mut self.suoni);
+        if self.nastri.passo(&self.song, &mut self.motore.bank) {
+            self.forme.get_mut().clear();
+            (self.motore.vecchio, apre) = (true, true);
+        }
+        if let Some(a) = self.nastri.avviso.take() {
+            cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Diapason".into(), body: crate::lang::tr(a).into() });
+        }
         let vivo = self.passo_vivo(cx.tiene);
         if !self.motore.suona() {
             self.passo_presa();
