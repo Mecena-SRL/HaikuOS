@@ -53,6 +53,7 @@ impl Interp {
         let mut steps = MAX_STEPS;
         let m = r.exec(s, at, &mut steps);
         self.host.doc.toil((MAX_STEPS - steps) / 4);
+        self.tick()?;
         match m {
             Ok(None) => Ok(None),
             Ok(Some(m)) => {
@@ -145,7 +146,7 @@ fn need(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
         Value::Obj(o) if matches!(it.heap[*o].kind, Kind::Regex(_)) => Ok(*o),
         _ => {
             let s = it.show(t);
-            it.fail("TypeError", &format!("Receiver is not a RegExp: RegExp.prototype.{name} called on {s}"))
+            it.fail("TypeError", &brief!("Receiver is not a RegExp: RegExp.prototype.{name} called on {s}"))
         }
     }
 }
@@ -153,7 +154,7 @@ fn need(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
 fn object(it: &mut Interp, t: &Value, name: &str) -> Result<O, Value> {
     match t {
         Value::Obj(o) => Ok(*o),
-        _ => it.fail("TypeError", &format!("RegExp.prototype.{name} called on incompatible receiver")),
+        _ => it.fail("TypeError", &brief!("RegExp.prototype.{name} called on incompatible receiver")),
     }
 }
 fn flags_of(it: &mut Interp, t: &Value) -> Result<Str, Value> {
@@ -305,6 +306,7 @@ fn match_(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
             if x.units() == 0 {
                 it.advance(o, &s, uni(&f))?;
             }
+            it.more(&v)?;
             v.push(x.into());
         }
     }
@@ -520,8 +522,9 @@ fn split(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 /// `RegExp.escape`: il testo da cercare così com'è.
 fn escape(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let Value::Str(s) = arg(a, 0) else { return it.fail("TypeError", "RegExp.escape requires a string") };
-    let mut out = String::with_capacity(s.units() + 8);
+    let mut out = String::with_capacity(s.bytes() + 8);
     for n in points(s.as_str()) {
+        it.fits(out.len())?;
         let c = char::from_u32(n).unwrap_or('\0');
         match c {
             _ if out.is_empty() && c.is_ascii_alphanumeric() => out += &format!("\\x{n:02x}"),

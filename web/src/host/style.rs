@@ -213,7 +213,7 @@ fn prop(it: &mut Interp, a: &[Value]) -> Result<String, Value> {
     Ok(if s.as_str().starts_with("--") { s.as_str().into() } else { s.as_str().to_ascii_lowercase() })
 }
 fn fixed<X>(it: &mut Interp, how: &str, name: &str) -> Result<X, Value> {
-    it.dom_error("NoModificationAllowedError", &format!("Failed to {how} on 'CSSStyleDeclaration': These styles are computed, and therefore the '{name}' property is read-only."))
+    it.dom_error("NoModificationAllowedError", &brief!("Failed to {how} on 'CSSStyleDeclaration': These styles are computed, and therefore the '{name}' property is read-only."))
 }
 pub static STYLE: &[Def] = &[
     Def("get cssText", 0, |it, t, _| {

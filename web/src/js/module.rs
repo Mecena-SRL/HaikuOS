@@ -65,7 +65,7 @@ impl Default for Loader {
     }
 }
 impl Loader {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.waiting.iter().map(|x| x.1));
     }
     /// A quel modulo manca ancora qualche testo, suo o di quelli che importa?
@@ -74,7 +74,7 @@ impl Loader {
     }
 }
 impl Mod {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.gen.iter().chain(&self.env).chain(&self.prom));
         st.extend(self.ns.iter().flat_map(|x| [x.0, x.1]));
         self.bad.iter().chain(&self.err).for_each(|v| vm::mark(v, st));
@@ -129,7 +129,7 @@ impl Interp {
     fn module_url(&mut self, name: &str, base: &str) -> Result<String, Value> {
         match (self.loader.resolve)(self, name, base) {
             Some(u) => Ok(u),
-            None => self.fail("TypeError", &format!("Failed to resolve module specifier '{name}'")),
+            None => self.fail("TypeError", &brief!("Failed to resolve module specifier '{name}'")),
         }
     }
     /// È arrivato il testo di un modulo (o il motivo per cui non arriva).
@@ -232,8 +232,8 @@ impl Interp {
             let (k, v) = (self.show_key(&k), self.show_key(&v));
             match (k.as_str(), v.as_str()) {
                 ("type", "json") => json = true,
-                ("type", _) => return self.fail("TypeError", &format!("\"{v}\" is not a valid module type")),
-                _ => return self.fail("TypeError", &format!("Invalid import attribute key \"{k}\"")),
+                ("type", _) => return self.fail("TypeError", &brief!("\"{v}\" is not a valid module type")),
+                _ => return self.fail("TypeError", &brief!("Invalid import attribute key \"{k}\"")),
             }
         }
         Ok(json)
@@ -342,8 +342,8 @@ impl Interp {
         let from = &info.reqs[r].0;
         match self.find_export(d, n, &mut Vec::new()) {
             Ok(Some(x)) => Ok(x),
-            Ok(None) => self.fail("SyntaxError", &format!("The requested module '{from}' does not provide an export named '{n}'")),
-            Err(()) => self.fail("SyntaxError", &format!("The requested module '{from}' contains conflicting star exports for name '{n}'")),
+            Ok(None) => self.fail("SyntaxError", &brief!("The requested module '{from}' does not provide an export named '{n}'")),
+            Err(()) => self.fail("SyntaxError", &brief!("The requested module '{from}' contains conflicting star exports for name '{n}'")),
         }
     }
     /// Dove sta la variabile esportata con un nome; `Err` = due stelle danno cose diverse.

@@ -565,12 +565,12 @@ impl Interp {
                             let at = code.src.imps.borrow().get(i as usize).copied();
                             r!(d) = at.map_or(Value::Hole, |(e, i)| self.heap[e].elems.get(i as usize).cloned().unwrap_or(Value::Hole));
                         }
-                        Op::Tdz { k, .. } => fail!("ReferenceError", format!("Cannot access '{}' before initialization", keys[k as usize])),
+                        Op::Tdz { k, .. } => fail!("ReferenceError", brief!("Cannot access '{}' before initialization", keys[k as usize])),
                         Op::GetG { d, k } | Op::GetGQ { d, k } => {
                             let key = &keys[k as usize];
                             if let Some(p) = self.lex.get(key) {
                                 if let Value::Hole = p.v {
-                                    fail!("ReferenceError", format!("Cannot access '{key}' before initialization"));
+                                    fail!("ReferenceError", brief!("Cannot access '{key}' before initialization"));
                                 }
                                 r!(d) = p.v.clone();
                             } else {
@@ -581,12 +581,12 @@ impl Interp {
                                         go!(Some(d), self.begin(g.into(), this, Vec::new(), None, Ret::Reg(d)))
                                     }
                                     Look::No if matches!(op, Op::GetGQ { .. }) => r!(d) = Value::Undef,
-                                    Look::No => fail!("ReferenceError", format!("{key} is not defined")),
+                                    Look::No => fail!("ReferenceError", brief!("{key} is not defined")),
                                     Look::Odd => {
                                         let (g, k) = (self.global, Key::S(key.clone()));
                                         let v = slow!(self.get_k(g, &k, &Value::Obj(g)));
                                         if v.is_undef() && matches!(op, Op::GetG { .. }) && !slow!(self.has_k(g, &k)) {
-                                            fail!("ReferenceError", format!("{key} is not defined"));
+                                            fail!("ReferenceError", brief!("{key} is not defined"));
                                         }
                                         r!(d) = v;
                                     }
@@ -597,7 +597,7 @@ impl Interp {
                             let key = &keys[k as usize];
                             if let Some(p) = self.lex.get_mut(key) {
                                 if let Value::Hole = p.v {
-                                    fail!("ReferenceError", format!("Cannot access '{key}' before initialization"));
+                                    fail!("ReferenceError", brief!("Cannot access '{key}' before initialization"));
                                 }
                                 if p.f & W == 0 {
                                     fail!("TypeError", "Assignment to constant variable.");
@@ -612,7 +612,7 @@ impl Interp {
                                         let k = Key::S(key.clone());
                                         let strict = strict!();
                                         if strict && !there && !slow!(self.has_k(g, &k)) {
-                                            fail!("ReferenceError", format!("{key} is not defined"));
+                                            fail!("ReferenceError", brief!("{key} is not defined"));
                                         }
                                         slow!(self.set_v(&Value::Obj(g), &k, v, strict));
                                     }
@@ -818,7 +818,7 @@ impl Interp {
                         }
                         Op::ResJ { m, d, a } => {
                             let v = r!(a).clone();
-                            let Value::Obj(_) = v else { fail!("TypeError", format!("Iterator result {} is not an object", self.show(&v))) };
+                            let Value::Obj(_) = v else { fail!("TypeError", brief!("Iterator result {} is not an object", self.show(&v))) };
                             let done = slow!(self.get(&v, "done"));
                             let done = super::truthy(&done);
                             if m == 2 || done == (m == 1) {
@@ -886,13 +886,13 @@ impl Interp {
                         Op::NeedObj { a } => {
                             if r!(a).obj().is_none() {
                                 let t = self.show(&r!(a));
-                                fail!("TypeError", format!("{t} is not an object"));
+                                fail!("TypeError", brief!("{t} is not an object"));
                             }
                         }
                         Op::NeedVal { a } => {
                             if r!(a).is_nil() {
                                 let t = self.show(&r!(a).clone());
-                                fail!("TypeError", format!("Cannot destructure '{t}' as it is {t}."));
+                                fail!("TypeError", brief!("Cannot destructure '{t}' as it is {t}."));
                             }
                         }
                         Op::Throw { a } => break 'ex r!(a).clone(),
@@ -936,7 +936,7 @@ impl Interp {
                                     Some(p) => p,
                                     None => {
                                         let t = self.show(v);
-                                        fail!("TypeError", format!("Cannot read properties of {t} (reading '{key}')"))
+                                        fail!("TypeError", brief!("Cannot read properties of {t} (reading '{key}')"))
                                     }
                                 },
                             };
@@ -990,23 +990,23 @@ impl Interp {
                             let (o, k) = (r!(o).clone(), r!(k).clone());
                             match self.private(&o, &k) {
                                 Some((_, Value::Acc(Some(g), _), _)) => go!(Some(d), self.begin(g.into(), o, Vec::new(), None, Ret::Reg(d))),
-                                Some((n, Value::Acc(..), _)) => fail!("TypeError", format!("'{n}' was defined without a getter")),
+                                Some((n, Value::Acc(..), _)) => fail!("TypeError", brief!("'{n}' was defined without a getter")),
                                 Some((_, v, _)) => r!(d) = v,
-                                None => fail!("TypeError", format!("Cannot read private member {} from an object whose class did not declare it", self.show(&k))),
+                                None => fail!("TypeError", brief!("Cannot read private member {} from an object whose class did not declare it", self.show(&k))),
                             }
                         }
                         Op::SetP { o, k, v } => {
                             let (o, k, v) = (r!(o).clone(), r!(k).clone(), r!(v).clone());
                             match self.private(&o, &k) {
                                 Some((_, Value::Acc(_, Some(s)), _)) => go!(None::<u16>, self.begin(s.into(), o, alloc::vec![v], None, Ret::Drop)),
-                                Some((n, Value::Acc(..), _)) => fail!("TypeError", format!("'{n}' was defined without a setter")),
-                                Some((n, _, f)) if f & W == 0 => fail!("TypeError", format!("Private method '{n}' is not writable")),
+                                Some((n, Value::Acc(..), _)) => fail!("TypeError", brief!("'{n}' was defined without a setter")),
+                                Some((n, _, f)) if f & W == 0 => fail!("TypeError", brief!("Private method '{n}' is not writable")),
                                 Some((n, ..)) => {
                                     if let Some(p) = o.obj().and_then(|o| self.heap[o].props.get_mut(&n)) {
                                         p.v = v;
                                     }
                                 }
-                                None => fail!("TypeError", format!("Cannot write private member {} to an object whose class did not declare it", self.show(&k))),
+                                None => fail!("TypeError", brief!("Cannot write private member {} to an object whose class did not declare it", self.show(&k))),
                             }
                         }
                         Op::HasP { d, o, k } => {
@@ -1567,7 +1567,7 @@ impl Interp {
             Value::Obj(g) if matches!(&self.heap[*g].kind, Kind::Gen(x) if !x.asy) => *g,
             v => {
                 let t = self.show(v);
-                return Err(self.err("TypeError", &format!("{} method called on incompatible receiver {t}", ["next", "throw", "return"][mode as usize])));
+                return Err(self.err("TypeError", &brief!("{} method called on incompatible receiver {t}", ["next", "throw", "return"][mode as usize])));
             }
         };
         let Kind::Gen(x) = &mut self.heap[g].kind else { return Ok(Value::Undef) };
@@ -1594,7 +1594,7 @@ impl Interp {
         loop {
             let Value::Obj(o) = f else {
                 let t = self.show(&f);
-                return Err(self.err("TypeError", &format!("{t} is not a function")));
+                return Err(self.err("TypeError", &brief!("{t} is not a function")));
             };
             let code = match &self.heap[o].kind {
                 Kind::Func { code, env, .. } => {
@@ -1626,7 +1626,7 @@ impl Interp {
                 }
                 _ => {
                     let t = self.show(&f);
-                    return Err(self.err("TypeError", &format!("{t} is not a function")));
+                    return Err(self.err("TypeError", &brief!("{t} is not a function")));
                 }
             };
             // quello che la nativa riceve resta vivo finché non torna
@@ -1695,7 +1695,7 @@ impl Interp {
     /// Byte da tenere liberi quando una nativa riceve un valore grande.
     fn weight(&self, v: &Value) -> usize {
         match v {
-            Value::Str(s) => s.units() * 2,
+            Value::Str(s) => s.bytes() * 2,
             Value::Obj(o) => self.heap[*o].elems.len() * 16,
             _ => 0,
         }
@@ -1713,7 +1713,7 @@ impl Interp {
         let this = match nt {
             None if fl & CLASS != 0 => {
                 let n = code.name.clone().map_or(String::new(), |n| n.as_str().into());
-                return Err(self.err("TypeError", &format!("Class constructor {n} cannot be invoked without 'new'")));
+                return Err(self.err("TypeError", &brief!("Class constructor {n} cannot be invoked without 'new'")));
             }
             None => this,
             Some(_) if fl & (DERIVED | CLASS) == DERIVED | CLASS => Value::Hole,
@@ -1778,7 +1778,7 @@ impl Interp {
     pub fn construct(&mut self, f: &Value, args: &[Value], nt: Option<O>) -> Res {
         if !self.is_ctor(f) {
             let t = self.show(f);
-            return Err(self.err("TypeError", &format!("{t} is not a constructor")));
+            return Err(self.err("TypeError", &brief!("{t} is not a constructor")));
         }
         let r = match self.begin(f.clone(), Value::Undef, args.to_vec(), nt.or(f.obj()), Ret::Out)? {
             Go::Val(v) => Ok(v),
@@ -1895,16 +1895,16 @@ impl Interp {
             _ => None,
         };
         let name = name.unwrap_or_else(|| self.show(v));
-        self.err("TypeError", &format!("{name} is not a {what}"))
+        self.err("TypeError", &brief!("{name} is not a {what}"))
     }
 
     // ── Pulizia ───────────────────────────────────────────────────────────────────────────
 
-    pub(super) fn mark_frame(f: &Frame, st: &mut Vec<O>) {
+    pub(super) fn mark_frame(f: &Frame, st: &mut Marks) {
         mark(&f.this, st);
         st.extend(f.env.iter().chain(&f.func).chain(&f.nt).chain(&f.gen).chain(&f.prom));
     }
-    pub(super) fn mark_gen(g: &Gen, st: &mut Vec<O>) {
+    pub(super) fn mark_gen(g: &Gen, st: &mut Marks) {
         if let Some(f) = &g.f {
             Self::mark_frame(f, st);
             g.regs.iter().for_each(|v| mark(v, st));
@@ -1915,7 +1915,7 @@ impl Interp {
         }
     }
     /// Un modulo importato resta vivo con chi lo usa.
-    pub(super) fn mark_source(s: &Source, st: &mut Vec<O>) {
+    pub(super) fn mark_source(s: &Source, st: &mut Marks) {
         st.extend(s.imps.borrow().iter().map(|x| x.0));
         st.extend(s.meta.get());
     }
@@ -1923,7 +1923,7 @@ impl Interp {
 
 /// Mette in lista gli oggetti tenuti da un valore.
 #[inline]
-pub fn mark(v: &Value, st: &mut Vec<O>) {
+pub fn mark(v: &Value, st: &mut Marks) {
     match v {
         Value::Obj(o) => st.push(*o),
         Value::Acc(a, b) => st.extend(a.iter().chain(b)),

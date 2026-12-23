@@ -8,7 +8,7 @@ impl Interp {
     /// Bersaglio, gestore e funzione che intercetta `name` (`None` = si va dritti al bersaglio).
     fn trap(&mut self, o: O, name: &str) -> Result<(O, Value, Option<Value>), Value> {
         let Kind::Proxy(Some((t, h))) = self.heap[o].kind else {
-            return self.fail("TypeError", &format!("Cannot perform '{name}' on a proxy that has been revoked"));
+            return self.fail("TypeError", &brief!("Cannot perform '{name}' on a proxy that has been revoked"));
         };
         if self.deep() {
             return self.fail("RangeError", "Maximum call stack size exceeded");
@@ -20,7 +20,7 @@ impl Interp {
     fn broken<X>(&mut self, name: &str, k: &Key) -> Result<X, Value> {
         let k = self.key_val(k);
         let k = self.show_key(&k);
-        self.fail("TypeError", &format!("'{name}' on proxy: trap result for property '{k}' is not compatible with the target"))
+        self.fail("TypeError", &brief!("'{name}' on proxy: trap result for property '{k}' is not compatible with the target"))
     }
 
     pub fn proxy_own(&mut self, o: O, k: &Key) -> Result<Option<(Value, u8)>, Value> {
@@ -125,10 +125,13 @@ impl Interp {
         let Value::Obj(l) = r else { return self.fail("TypeError", "CreateListFromArrayLike called on non-object") };
         let mut out: Vec<Key> = Vec::new();
         for i in 0..self.length(l)? {
+            // i doppioni si cercano uno per uno
+            self.host.doc.toil(out.len() / 8);
+            self.tick()?;
             let v = self.get_k(l, &Key::I(i as u32), &r)?;
             if !matches!(v, Value::Str(_) | Value::Sym(_)) {
                 let s = self.show(&v);
-                return self.fail("TypeError", &format!("{s} is not a valid property name"));
+                return self.fail("TypeError", &brief!("{s} is not a valid property name"));
             }
             let k = self.to_key(&v)?;
             if out.iter().any(|x| x.same(&k)) {
@@ -139,6 +142,8 @@ impl Interp {
         let ext = self.extensible(t)?;
         let mut left = out.len();
         for k in self.own_keys(t)? {
+            self.host.doc.toil(out.len() / 8);
+            self.tick()?;
             let fixed = self.own(t, &k)?.is_some_and(|x| x.1 & C == 0);
             if out.iter().any(|x| x.same(&k)) {
                 left -= 1;
@@ -184,7 +189,7 @@ impl Interp {
         if (stop && !r) || (self.extensible(t)? == if stop { false } else { r }) {
             return Ok(r);
         }
-        self.fail("TypeError", &format!("'{name}' on proxy: trap result does not reflect extensibility of proxy target"))
+        self.fail("TypeError", &brief!("'{name}' on proxy: trap result does not reflect extensibility of proxy target"))
     }
     /// Cosa chiamare davvero: funzione, `this`, argomenti.
     pub fn proxy_apply(&mut self, o: O, this: Value, args: Vec<Value>) -> Result<(Value, Value, Vec<Value>), Value> {
@@ -250,13 +255,13 @@ fn revoke(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
 fn target(it: &mut Interp, a: &[Value], name: &str) -> Result<O, Value> {
     match arg(a, 0) {
         Value::Obj(o) => Ok(*o),
-        _ => it.fail("TypeError", &format!("Reflect.{name} called on non-object")),
+        _ => it.fail("TypeError", &brief!("Reflect.{name} called on non-object")),
     }
 }
 pub fn r_apply(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     if !it.is_callable(arg(a, 0)) {
         let t = it.show(arg(a, 0));
-        return it.fail("TypeError", &format!("{t} is not a function"));
+        return it.fail("TypeError", &brief!("{t} is not a function"));
     }
     let v = it.array_like(arg(a, 2))?;
     it.tail = Tail::Call(arg(a, 0).clone(), arg(a, 1).clone(), v);
@@ -267,7 +272,7 @@ fn r_construct(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     for f in [arg(a, 0), nt] {
         if !it.is_ctor(f) {
             let t = it.show(f);
-            return it.fail("TypeError", &format!("{t} is not a constructor"));
+            return it.fail("TypeError", &brief!("{t} is not a constructor"));
         }
     }
     let v = it.array_like(arg(a, 1))?;

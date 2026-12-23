@@ -980,7 +980,7 @@ fn list_of(it: &mut Interp, n: NodeId, key: &'static str, is: fn(&Document, Node
 fn put_new(it: &mut Interp, p: NodeId, v: &[NodeId], i: &Value, name: &str) -> Res {
     let i = if i.is_undef() { -1.0 } else { it.to_num(i)? };
     if i < -1.0 || i > v.len() as f64 {
-        return it.dom_error("IndexSizeError", &format!("The index provided ({}) is outside the range [-1, {}].", num_str(i), v.len()));
+        return it.dom_error("IndexSizeError", &brief!("The index provided ({}) is outside the range [-1, {}].", num_str(i), v.len()));
     }
     let n = it.new_el(name, Namespace::Html);
     let before = if i < 0.0 { None } else { v.get(i as usize).copied() };

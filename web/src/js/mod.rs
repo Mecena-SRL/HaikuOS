@@ -2,6 +2,17 @@
 //! (`parse`), l'albero codice a registri (`compile`), il codice gira nella macchina (`vm`). Gli oggetti stanno
 //! in un'arena pulita a segni (`value`, `gc`). Ogni esecuzione ha un tetto di passi: uno script ostile non
 //! blocca il browser.
+/// Come `format!`, per i messaggi: di ogni pezzo resta solo l'inizio, perché un testo della pagina può essere lungo
+/// milioni di lettere.
+macro_rules! brief {
+    ($($t:tt)*) => {{
+        let mut b = $crate::js::value::Brief::default();
+        let _ = core::fmt::write(&mut b, format_args!($($t)*));
+        b.0
+    }};
+}
+pub(crate) use brief;
+
 pub mod array;
 pub mod base64;
 pub mod bigint;
@@ -48,6 +59,7 @@ use vm::{Bin, Code, Frame, Fun, Go, Ret, Site, Source, Steps, Tail};
 pub type Res = Result<Value, Value>;
 pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 
+/// Byte di una chiave di un oggetto diventata un testo in un elenco.
 /// Passi fra un controllo e l'altro.
 const CHUNK: i64 = 4096;
 /// Millisecondi veri dopo cui uno script è troppo lungo, anche se di passi ne ha fatti pochi.
@@ -259,6 +271,8 @@ pub struct Interp {
     pub rejected: Vec<O>,
     /// Uscita di `console.*`, una riga per chiamata.
     pub log: Vec<String>,
+    /// Byte delle righe scritte da quando `log` era vuoto.
+    logged: usize,
     /// Funzioni di `setTimeout` in attesa: scadenza, numero, funzione, argomenti, periodo.
     pub timers: Vec<Timer>,
     pub vclock: f64,
@@ -505,7 +519,7 @@ impl Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
             floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
-            jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
+            jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), logged: 0, timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, real: 0.0, calm: 0.0, tz: 0, host: Host::default(),
         };
         builtins::install(&mut it);
@@ -545,6 +559,7 @@ impl Interp {
             _ => Value::Undef,
         }
     }
+    /// Il testo di un'unità; dalla tabella, se è fra le prime 256.
     pub fn char(&mut self, c: u16) -> Value {
         Value::Str(match self.chars.get(c as usize) {
             Some(s) => s.clone(),
@@ -563,7 +578,7 @@ impl Interp {
     pub fn err(&mut self, kind: &str, msg: &str) -> Value {
         let o = self.alloc(Obj::new(Some(self.p.error_of(kind)), Kind::Error, 0));
         self.set_raw(o, "message", msg.into(), WC);
-        let s = self.stack(&format!("{kind}: {msg}"));
+        let s = self.stack(&brief!("{kind}: {msg}"));
         self.set_raw(o, "stack", s.into(), WC);
         o.into()
     }
@@ -571,7 +586,7 @@ impl Interp {
         Err(self.err(kind, msg))
     }
     pub fn stack(&self, head: &str) -> String {
-        let mut s = String::from(head);
+        let mut s = brief!("{head}");
         for i in (0..self.frames.len()).rev().take(10) {
             let c = &self.frames[i].code;
             if c.src.hidden {
@@ -580,8 +595,8 @@ impl Interp {
             let at = self.place(i).map_or(c.start, |p| p.0);
             let (l, col) = line_col(&c.src.text, at);
             match c.name.as_ref().filter(|n| n.units() > 0 && c.fl & TOP as u32 == 0) {
-                Some(n) => s += &format!("\n    at {n} ({}:{l}:{col})", c.src.url),
-                None => s += &format!("\n    at {}:{l}:{col}", c.src.url),
+                Some(n) => s += &brief!("\n    at {n} ({}:{l}:{col})", c.src.url),
+                None => s += &brief!("\n    at {}:{l}:{col}", c.src.url),
             }
         }
         s
@@ -886,7 +901,7 @@ impl Interp {
                             let Some((_, e, i)) = x.iter().find(|x| x.0.same(s)).cloned() else { return Ok(None) };
                             let v = self.heap[e].elems.get(i as usize).cloned().unwrap_or(Value::Hole);
                             if let Value::Hole = v {
-                                return self.fail("ReferenceError", &format!("Cannot access '{s}' before initialization"));
+                                return self.fail("ReferenceError", &brief!("Cannot access '{s}' before initialization"));
                             }
                             return Ok(Some((v, W | E)));
                         }
@@ -1044,7 +1059,7 @@ impl Interp {
         }
         let k = self.key_val(k);
         let k = self.show_key(&k);
-        self.fail("TypeError", &format!("Cannot redefine property: {k}"))
+        self.fail("TypeError", &brief!("Cannot redefine property: {k}"))
     }
     /// `CreateDataPropertyOrThrow`.
     pub fn create(&mut self, o: O, k: &Key, v: Value) -> Result<(), Value> {
@@ -1237,6 +1252,16 @@ impl Interp {
         self.touch(o);
         let mut v = if self.heap[o].is(EXOTIC) { self.host_keys(o) } else { Vec::new() };
         let ob = &self.heap[o];
+        let n = ob.elems.len() + match &ob.kind {
+            Kind::Prim(Value::Str(s)) => s.units(),
+            Kind::View(w) => self.view_len(w).unwrap_or(0),
+            _ => 0,
+        };
+        let m = ob.props.v.len();
+        // una chiave qui, il testo di un indice da chi le vuole tutte, e l'elenco che ne esce
+        self.room(n * 180 + m * 48, "Invalid array length")?;
+        v.reserve(n + m + 1);
+        let ob = &self.heap[o];
         match &ob.kind {
             Kind::Proxy(_) => return self.proxy_keys(o),
             Kind::Prim(Value::Str(s)) => v.extend((0..s.units() as u32).map(Key::I)),
@@ -1329,7 +1354,7 @@ impl Interp {
             None => {
                 let (t, k) = (self.show(v), self.key_val(k));
                 let k = self.show_key(&k);
-                self.fail("TypeError", &format!("Cannot read properties of {t} (reading '{k}')"))
+                self.fail("TypeError", &brief!("Cannot read properties of {t} (reading '{k}')"))
             }
         }
     }
@@ -1350,7 +1375,7 @@ impl Interp {
             None => {
                 let (t, k) = (self.show(t), self.key_val(k));
                 let k = self.show_key(&k);
-                return self.fail("TypeError", &format!("Cannot set properties of {t} (setting '{k}')"));
+                return self.fail("TypeError", &brief!("Cannot set properties of {t} (setting '{k}')"));
             }
         };
         if ok || !strict {
@@ -1361,12 +1386,12 @@ impl Interp {
         let t2 = self.show_obj(t);
         let own = match t {
             Value::Obj(o) => self.own(*o, k)?,
-            _ => return self.fail("TypeError", &format!("Cannot create property '{name}' on {} '{}'", self.type_of(t), self.show(t).trim_matches('"').to_string())),
+            _ => return self.fail("TypeError", &brief!("Cannot create property '{name}' on {} '{}'", self.type_of(t), self.show(t).trim_matches('"').to_string())),
         };
         match own {
-            None if t.obj().is_some_and(|o| self.heap[o].is(NOEXT)) => self.fail("TypeError", &format!("Cannot add property {name}, object is not extensible")),
-            Some((Value::Acc(..), _)) => self.fail("TypeError", &format!("Cannot set property {name} of {t2} which has only a getter")),
-            _ => self.fail("TypeError", &format!("Cannot assign to read only property '{name}' of object '{t2}'")),
+            None if t.obj().is_some_and(|o| self.heap[o].is(NOEXT)) => self.fail("TypeError", &brief!("Cannot add property {name}, object is not extensible")),
+            Some((Value::Acc(..), _)) => self.fail("TypeError", &brief!("Cannot set property {name} of {t2} which has only a getter")),
+            _ => self.fail("TypeError", &brief!("Cannot assign to read only property '{name}' of object '{t2}'")),
         }
     }
     pub fn put(&mut self, t: &Value, k: &str, v: Value) -> Result<(), Value> {
@@ -1376,7 +1401,7 @@ impl Interp {
     fn get_e(&mut self, o: &Value, i: &Value) -> Res {
         if o.is_nil() {
             let (t, k) = (self.show(o), self.show(i));
-            return self.fail("TypeError", &format!("Cannot read properties of {t} (reading '{}')", k.trim_matches('"')));
+            return self.fail("TypeError", &brief!("Cannot read properties of {t} (reading '{}')", k.trim_matches('"')));
         }
         let k = self.to_key(i)?;
         self.get_v(o, &k)
@@ -1384,7 +1409,7 @@ impl Interp {
     fn set_e(&mut self, o: &Value, i: &Value, v: Value, strict: bool) -> Result<(), Value> {
         if o.is_nil() {
             let (t, k) = (self.show(o), self.show(i));
-            return self.fail("TypeError", &format!("Cannot set properties of {t} (setting '{}')", k.trim_matches('"')));
+            return self.fail("TypeError", &brief!("Cannot set properties of {t} (setting '{}')", k.trim_matches('"')));
         }
         let k = self.to_key(i)?;
         self.set_v(o, &k, v, strict)
@@ -1399,7 +1424,7 @@ impl Interp {
         if !ok && strict {
             let k = self.key_val(&k);
             let (k, t) = (self.show_key(&k), self.show_obj(o));
-            return self.fail("TypeError", &format!("Cannot delete property '{k}' of {t}"));
+            return self.fail("TypeError", &brief!("Cannot delete property '{k}' of {t}"));
         }
         Ok(ok)
     }
@@ -1407,7 +1432,7 @@ impl Interp {
     fn has_in(&mut self, k: &Value, o: &Value) -> Result<bool, Value> {
         let Value::Obj(ob) = o else {
             let (k, o) = (self.show(k), self.show(o));
-            return self.fail("TypeError", &format!("Cannot use 'in' operator to search for '{}' in {}", k.trim_matches('"'), o.trim_matches('"')));
+            return self.fail("TypeError", &brief!("Cannot use 'in' operator to search for '{}' in {}", k.trim_matches('"'), o.trim_matches('"')));
         };
         let k = self.to_key(k)?;
         self.has_k(*ob, &k)
@@ -1444,7 +1469,7 @@ impl Interp {
         }
         let k = self.key_val(k);
         let k = self.show_key(&k);
-        self.fail("ReferenceError", &format!("{k} is not defined"))
+        self.fail("ReferenceError", &brief!("{k} is not defined"))
     }
     /// `super.k`: `o` è il prototipo in cui cercare.
     fn get_super(&mut self, o: &Value, k: &Value, this: &Value) -> Res {
@@ -1465,7 +1490,7 @@ impl Interp {
         }
         if !self.is_callable(&f) {
             let t = self.show(&f);
-            return self.fail("TypeError", &format!("{t} is not a function"));
+            return self.fail("TypeError", &brief!("{t} is not a function"));
         }
         Ok(Some(f))
     }
@@ -1474,7 +1499,7 @@ impl Interp {
         let f = self.get(v, k)?;
         if !self.is_callable(&f) {
             let t = self.show_obj(v);
-            return self.fail("TypeError", &format!("{t}.{k} is not a function"));
+            return self.fail("TypeError", &brief!("{t}.{k} is not a function"));
         }
         self.call(&f, v, args)
     }
@@ -1522,7 +1547,7 @@ impl Interp {
             // le due metà di una proprietà a funzione
             (Some(Prop { v: Value::Acc(_, b @ None), .. }), Value::Acc(None, s)) => *b = s,
             (Some(Prop { v: Value::Acc(a @ None, _), .. }), Value::Acc(g, None)) => *a = g,
-            _ => return self.fail("TypeError", &format!("Cannot initialize {k} twice on the same object")),
+            _ => return self.fail("TypeError", &brief!("Cannot initialize {k} twice on the same object")),
         }
         Ok(())
     }
@@ -1868,7 +1893,7 @@ impl Interp {
         let p = self.get(&c.into(), "prototype")?;
         let Value::Obj(p) = p else {
             let t = self.show(&p);
-            return self.fail("TypeError", &format!("Function has non-object prototype '{t}' in instanceof check"));
+            return self.fail("TypeError", &brief!("Function has non-object prototype '{t}' in instanceof check"));
         };
         while let Some(q) = self.proto_of(o)? {
             if q == p {
@@ -1901,7 +1926,7 @@ impl Interp {
         let f = if v.is_nil() { Value::Undef } else { self.get(v, "@@iterator")? };
         if !self.is_callable(&f) {
             let t = self.show_obj(v);
-            return self.fail("TypeError", &format!("{t} is not iterable"));
+            return self.fail("TypeError", &brief!("{t} is not iterable"));
         }
         self.steps_from(v, &f)
     }
@@ -1923,7 +1948,7 @@ impl Interp {
             Steps { o, next, st: Value::Undef }
         } else if !self.is_callable(&f) {
             let t = self.show_obj(v);
-            return self.fail("TypeError", &format!("{t} is not async iterable"));
+            return self.fail("TypeError", &brief!("{t} is not async iterable"));
         } else {
             self.steps_from(v, &f)?
         };
@@ -1975,7 +2000,7 @@ impl Interp {
                 let r = self.call(&s.next.clone(), &s.o.clone(), &[])?;
                 if r.obj().is_none() {
                     let t = self.show(&r);
-                    return self.fail("TypeError", &format!("Iterator result {t} is not an object"));
+                    return self.fail("TypeError", &brief!("Iterator result {t} is not an object"));
                 }
                 if truthy(&self.get(&r, "done")?) {
                     return Ok(None);
@@ -2003,7 +2028,7 @@ impl Interp {
             let r = self.call(&f, &s.o, &[])?;
             if r.obj().is_none() {
                 let t = self.show(&r);
-                return self.fail("TypeError", &format!("{t} is not an object"));
+                return self.fail("TypeError", &brief!("{t} is not an object"));
             }
         }
         Ok(())
@@ -2127,7 +2152,7 @@ impl Interp {
             };
             let fixed = matches!((kind, &own), (1 | 2, Some((_, f))) if f & C == 0);
             if *kind != 4 && (taken || fixed || !ok) {
-                return self.fail(if ok { "SyntaxError" } else { "TypeError" }, &format!("Identifier '{k}' has already been declared"));
+                return self.fail(if ok { "SyntaxError" } else { "TypeError" }, &brief!("Identifier '{k}' has already been declared"));
             }
             if ok && !taken && (own.is_none() || matches!(kind, 1 | 2)) {
                 new.push((k, *kind));
@@ -2211,14 +2236,14 @@ impl Interp {
             } else {
                 if !self.is_ctor(&v) {
                     let t = self.show(&v);
-                    return self.fail("TypeError", &format!("Class extends value {t} is not a constructor or null"));
+                    return self.fail("TypeError", &brief!("Class extends value {t} is not a constructor or null"));
                 }
                 pp = match self.get(&v, "prototype")? {
                     Value::Obj(p) => Some(p),
                     Value::Null => None,
                     p => {
                         let t = self.show(&p);
-                        return self.fail("TypeError", &format!("Class extends value does not have valid prototype property {t}"));
+                        return self.fail("TypeError", &brief!("Class extends value does not have valid prototype property {t}"));
                     }
                 };
                 cp = v.obj().unwrap_or(cp);
@@ -2256,7 +2281,7 @@ impl Interp {
             self.gc();
             self.steps += self.heap.live as u64;
             let half = self.left() / 2;
-            self.alarm = half + value::debt() + RESERVE;
+            self.alarm = half + self.kept();
             if half < RESERVE / 8 || self.dry {
                 return self.stop(FULL);
             }
@@ -2304,9 +2329,13 @@ impl Interp {
     pub fn set_stack(&mut self, n: usize) {
         self.floor = here().saturating_sub(n);
     }
+    /// Memoria che non si dà via: i testi da unire e la riserva, che da due milioni di oggetti in su serve a pulirli.
+    fn kept(&self) -> usize {
+        value::debt() + RESERVE.max(self.heap.live * 8)
+    }
     /// Memoria che resta alla pagina.
     fn left(&self) -> usize {
-        self.free.load(Relaxed).saturating_sub(value::debt() + RESERVE)
+        self.free.load(Relaxed).saturating_sub(self.kept())
     }
     fn over(&self, n: usize) -> bool {
         n >= BIG && n > self.left()
@@ -2320,9 +2349,14 @@ impl Interp {
     pub fn fits(&mut self, n: usize) -> Result<(), Value> {
         if n > MAX_STR || self.over(n * 2) { self.fail("RangeError", "Invalid string length") } else { Ok(()) }
     }
+    /// Un testo vuoto con il posto per `n` byte.
+    pub fn text(&mut self, n: usize) -> Result<String, Value> {
+        if n > MAX_STR || self.over(n) { self.fail("RangeError", "Invalid string length") } else { Ok(String::with_capacity(n)) }
+    }
     /// Come `room`, per altri `n` elementi in un array.
     #[inline]
     fn grow(&mut self, o: O, n: usize) -> Result<(), Value> {
+        self.tick()?;
         let v = &self.heap[o].elems;
         let len = v.len() + n;
         if len <= v.capacity() { Ok(()) } else { self.room(len * 32, "Invalid array length") }
@@ -2330,11 +2364,12 @@ impl Interp {
     /// Come `grow`, per un elenco che una nativa sta riempiendo.
     #[inline]
     pub fn more(&mut self, v: &Vec<Value>) -> Result<(), Value> {
+        self.tick()?;
         if v.len() < v.capacity() { Ok(()) } else { self.room(v.len() * 32, "Invalid array length") }
     }
     /// Concatena, se c'è posto anche per unire i pezzi.
     pub fn cat(&mut self, x: &Str, y: &Str) -> Result<Str, Value> {
-        let n = x.units() + y.units();
+        let n = x.bytes() + y.bytes();
         if n >= BIG {
             if n > MAX_STR {
                 return self.fail("RangeError", "Invalid string length");
@@ -2350,7 +2385,7 @@ impl Interp {
 
     /// Segna gli oggetti raggiungibili e libera gli altri.
     pub fn gc(&mut self) {
-        let mut st: Vec<O> = Vec::with_capacity(1024);
+        let mut st = Marks::new(&self.heap);
         self.p.all(&mut |o| st.push(o));
         st.push(self.global);
         st.extend(&self.temps);
@@ -2378,11 +2413,6 @@ impl Interp {
         let mut refs = Vec::new();
         loop {
             while let Some(o) = st.pop() {
-                let ob = &mut self.heap[o];
-                if ob.flags & MARK != 0 {
-                    continue;
-                }
-                ob.flags |= MARK;
                 let ob = &self.heap[o];
                 st.extend(ob.proto);
                 ob.props.v.iter().for_each(|p| vm::mark(&p.v, &mut st));
@@ -2416,12 +2446,8 @@ impl Interp {
             for w in &weak {
                 if let Kind::WeakMap(c) = &self.heap[*w].kind {
                     for (k, v) in c.pairs() {
-                        if matches!(k, Value::Obj(k) if self.heap[*k].is(MARK)) || matches!(k, Value::Sym(_)) {
-                            if let Value::Obj(x) = v {
-                                if !self.heap[*x].is(MARK) {
-                                    st.push(*x);
-                                }
-                            }
+                        if matches!(k, Value::Obj(k) if st.has(*k)) || matches!(k, Value::Sym(_)) {
+                            vm::mark(v, &mut st);
                         }
                     }
                 }
@@ -2433,18 +2459,18 @@ impl Interp {
         for w in weak {
             let mut kind = core::mem::replace(&mut self.heap[w].kind, Kind::Plain);
             if let Kind::WeakMap(c) | Kind::WeakSet(c) = &mut kind {
-                c.retain(|k| !matches!(k, Value::Obj(k) if !self.heap[*k].is(MARK)));
+                c.retain(|k| !matches!(k, Value::Obj(k) if !st.has(*k)));
             }
             self.heap[w].kind = kind;
         }
         for r in refs {
-            let dead = matches!(&self.heap[r].kind, Kind::WeakRef(Some(Value::Obj(x))) if !self.heap[*x].is(MARK));
+            let dead = matches!(&self.heap[r].kind, Kind::WeakRef(Some(Value::Obj(x))) if !st.has(*x));
             if dead {
                 self.heap[r].kind = Kind::WeakRef(None);
             }
         }
-        self.host.sweep(&self.heap);
-        self.heap.sweep();
+        self.host.sweep(&st);
+        self.heap.sweep(&st);
         if self.gc_at > 0 {
             self.gc_at = (self.heap.live * 4).max(YOUNG);
         }
@@ -2464,13 +2490,13 @@ impl Interp {
     /// Un valore dentro un messaggio d'errore.
     pub fn show(&self, v: &Value) -> String {
         match v {
-            Value::Str(s) => format!("\"{s}\""),
+            Value::Str(s) => brief!("\"{s}\""),
             Value::Int(_) | Value::Num(_) | Value::Sym(_) => self.show_key(v),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".into(),
             Value::Big(b) => b.to_string(10),
             Value::Obj(o) => match &self.heap[*o].kind {
-                Kind::Func { code, .. } if !code.src.hidden => code.text().into(),
+                Kind::Func { code, .. } if !code.src.hidden => brief!("{}", code.text()),
                 Kind::Array(_) => {
                     let s: Vec<String> = self.heap[*o].elems.iter().take(20).map(|v| if v.is_nil() || v.obj().is_some() { String::new() } else { self.show(v).trim_matches('"').into() }).collect();
                     s.join(",")
@@ -2490,7 +2516,7 @@ impl Interp {
         if self.heap[*o].is(CALL) {
             return self.show(v);
         }
-        format!("#<{}>", self.class_name(*o))
+        brief!("#<{}>", self.class_name(*o))
     }
     /// Nome del costruttore di un oggetto, senza eseguire codice.
     pub fn class_name(&self, o: O) -> String {

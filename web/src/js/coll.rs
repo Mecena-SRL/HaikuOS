@@ -130,7 +130,7 @@ impl Coll {
             self.index();
         }
     }
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         for (k, v) in self.pairs() {
             vm::mark(k, st);
             vm::mark(v, st);
@@ -148,7 +148,7 @@ pub enum Iter {
 }
 
 impl Iter {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         if let Iter::Array(Some(o), ..) | Iter::Coll(Some(o), ..) | Iter::Match(Some(o), ..) = self {
             st.push(*o);
         }
@@ -248,7 +248,7 @@ fn table<'a>(it: &'a mut Interp, t: &Value, want: u8, name: &str) -> Result<&'a 
     if !ok {
         let s = it.show(t);
         let class = ["Map", "Set", "WeakMap", "WeakSet", "FinalizationRegistry"][want as usize];
-        return it.fail("TypeError", &format!("Method {class}.prototype.{name} called on incompatible receiver {s}"));
+        return it.fail("TypeError", &brief!("Method {class}.prototype.{name} called on incompatible receiver {s}"));
     }
     match t.obj().map(|o| &mut it.heap[o].kind) {
         Some(Kind::Map(c) | Kind::Set(c) | Kind::WeakMap(c) | Kind::WeakSet(c)) => Ok(c),
@@ -268,7 +268,7 @@ fn weak(it: &mut Interp, v: &Value, what: &str) -> Result<(), Value> {
         return Ok(());
     }
     let s = it.show(v);
-    it.fail("TypeError", &format!("Invalid value {what}: {s}"))
+    it.fail("TypeError", &brief!("Invalid value {what}: {s}"))
 }
 
 macro_rules! construct {
@@ -297,7 +297,7 @@ macro_rules! construct {
                 }
                 if x.obj().is_none() {
                     let s = it.show(&x);
-                    return it.fail("TypeError", &format!("Iterator value {s} is not an entry object"));
+                    return it.fail("TypeError", &brief!("Iterator value {s} is not an entry object"));
                 }
                 let (k, y) = (it.get(&x, "0")?, it.get(&x, "1")?);
                 if fast && $want == 0 {
@@ -379,7 +379,7 @@ macro_rules! shared {
             let f = arg(a, 0);
             if !it.is_callable(f) {
                 let s = it.show(f);
-                return it.fail("TypeError", &format!("{s} is not a function"));
+                return it.fail("TypeError", &brief!("{s} is not a function"));
             }
             let mut at = 0;
             while let Some((n, k, v)) = table(it, t, $want, "forEach")?.after(at).map(|(n, k, v)| (n, k.clone(), v.clone())) {
@@ -420,7 +420,7 @@ macro_rules! nexts {
             let o = t.obj().filter(|o| matches!(&it.heap[*o].kind, Kind::Iter(i) if matches!((&**i, it.heap[*o].proto), $pat)));
             let Some(o) = o else {
                 let s = it.show(t);
-                return it.fail("TypeError", &format!(concat!($name, ".prototype.next called on incompatible receiver {}"), s));
+                return it.fail("TypeError", &brief!(concat!($name, ".prototype.next called on incompatible receiver {}"), s));
             };
             let v = it.iter_next(o)?;
             let done = v.is_none();

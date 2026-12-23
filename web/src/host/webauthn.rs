@@ -84,7 +84,7 @@ pub fn ask(it: &mut Interp, create: bool, opt: &Value) -> Res {
         return it.dom_error("NotSupportedError", "Only 'publicKey' credentials are supported.");
     }
     // i byte arrivano come buffer; qualche libreria manda ancora base64url
-    let bytes = |it: &mut Interp, v: &Value| it.bytes_of(v).or_else(|| v.str().and_then(|s| unb64url(s.as_str())));
+    let bytes = |it: &mut Interp, v: &Value| it.bytes_of(v).map(|b| b.to_vec()).or_else(|| v.str().and_then(|s| unb64url(s.as_str())));
     let ch = it.get(&pk, "challenge")?;
     let Some(challenge) = bytes(it, &ch) else { return it.fail("TypeError", "The 'challenge' member is not of type '(ArrayBuffer or ArrayBufferView)'.") };
     let rp = if create { it.get(&pk, "rp")? } else { pk.clone() };

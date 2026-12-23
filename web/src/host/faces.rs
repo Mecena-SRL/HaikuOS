@@ -10,7 +10,7 @@ pub struct Face(pub Def, pub &'static str, pub &'static str, pub &'static str, p
 
 pub fn illegal(it: &mut Interp, _: &Value, _: &[Value]) -> Res {
     let name = it.callee.map_or("", |c| if let Kind::Native(d) = it.heap[c].kind { d.0 } else { "" });
-    it.fail("TypeError", &alloc::format!("Failed to construct '{name}': Illegal constructor"))
+    it.fail("TypeError", &brief!("Failed to construct '{name}': Illegal constructor"))
 }
 /// Un'interfaccia che la pagina non può costruire.
 const fn f(name: &'static str, up: &'static str, tags: &'static str, attrs: &'static str) -> Face {

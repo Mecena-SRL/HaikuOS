@@ -202,7 +202,7 @@ fn script_type(e: &crate::dom::Element) -> Option<bool> {
 }
 
 impl Load {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.open.values().filter_map(|w| if let What::Js(o) = w { Some(*o) } else { None }));
         st.extend(self.scripts.iter().filter_map(|s| s.run));
         st.extend(self.decoding.iter().map(|d| d.1));

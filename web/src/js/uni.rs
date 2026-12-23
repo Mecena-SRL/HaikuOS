@@ -1,5 +1,6 @@
 //! Dati Unicode: le proprietà di `\p{…}`, le classi di combinazione, scomposizioni e composizioni. Stanno in
 //! `uni.bin` (lo scrive `uni.mjs`) e si leggono sul posto, senza tabelle in memoria.
+use crate::mem::Limit;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -185,42 +186,79 @@ fn pair(a: char, b: char) -> Option<char> {
     char::from_u32(c)
 }
 
-/// Forma normale: `compose` = NFC, senza = NFD; `compat` = NFKC e NFKD.
-pub fn normalize(s: &str, compose: bool, compat: bool) -> String {
-    let mut v: Vec<(u8, char)> = Vec::with_capacity(s.len());
+/// Forma normale: `compose` = NFC, senza = NFD; `compat` = NFKC e NFKD. `None` se non c'è posto.
+pub fn normalize(s: &str, compose: bool, compat: bool, lim: Limit) -> Option<String> {
+    let mut n = Norm { out: Vec::with_capacity(s.len()), run: Vec::new(), compose, lim };
     for c in s.chars() {
         let x = c as u32;
         if x < 0x80 {
-            v.push((0, c));
+            n.put(0, c)?;
         } else if (S..S + 11172).contains(&x) {
-            let n = x - S;
-            let parts = [L + n / 588, V + n % 588 / 28, T + n % 28];
-            v.extend(parts.iter().filter(|p| **p != T).filter_map(|p| char::from_u32(*p)).map(|c| (0, c)));
+            let k = x - S;
+            for p in [L + k / 588, V + k % 588 / 28, T + k % 28].into_iter().filter(|p| *p != T).filter_map(char::from_u32) {
+                n.put(0, p)?;
+            }
         } else {
             match (if compat { split(3, c) } else { None }).or_else(|| split(2, c)) {
-                Some(d) => v.extend(d.chars().map(|c| (combining(c), c))),
-                None => v.push((combining(c), c)),
+                Some(d) => d.chars().try_for_each(|c| n.put(combining(c), c))?,
+                None => n.put(combining(c), c)?,
             }
         }
     }
-    // i segni di fila vanno in ordine di classe
-    v.chunk_by_mut(|a, b| a.0 != 0 && b.0 != 0).for_each(|x| x.sort_by_key(|x| x.0));
-    if !compose {
-        return v.into_iter().map(|x| x.1).collect();
-    }
-    let (mut out, mut base, mut last): (Vec<char>, Option<usize>, u8) = (Vec::with_capacity(v.len()), None, 0);
-    for (k, c) in v {
-        if let Some(b) = base.filter(|_| last == 0 || last < k) {
-            if let Some(x) = pair(out[b], c) {
-                out[b] = x;
-                continue;
+    n.flush()?;
+    String::from_utf8(n.out).ok()
+}
+/// Un carattere con i suoi segni, ancora da comporre; quelli prima sono già in `out`.
+struct Norm {
+    out: Vec<u8>,
+    run: Vec<(u8, char)>,
+    compose: bool,
+    lim: Limit,
+}
+impl Norm {
+    fn put(&mut self, k: u8, c: char) -> Option<()> {
+        if k == 0 && !self.run.is_empty() {
+            self.settle();
+            // due caratteri di fila, senza segni in mezzo, possono diventare uno
+            if let (true, [(0, b)]) = (self.compose, &mut self.run[..]) {
+                if let Some(x) = pair(*b, c) {
+                    *b = x;
+                    return Some(());
+                }
             }
+            self.write()?;
         }
-        if k == 0 {
-            base = Some(out.len());
-        }
-        last = k;
-        out.push(c);
+        self.lim.push(&mut self.run, (k, c)).then_some(())
     }
-    out.into_iter().collect()
+    /// I segni vanno in ordine di classe, e quelli che si possono si uniscono al carattere.
+    fn settle(&mut self) {
+        let run = &mut self.run;
+        let from = run.iter().position(|x| x.0 != 0).unwrap_or(run.len());
+        run[from..].sort_by_key(|x| x.0);
+        if self.compose && from > 0 {
+            let (mut b, mut last) = (run[0].1, 0);
+            run.retain(|&(k, c)| {
+                if let Some(x) = (k > last).then(|| pair(b, c)).flatten() {
+                    b = x;
+                    return false;
+                }
+                last = k;
+                true
+            });
+            run[0].1 = b;
+        }
+    }
+    fn write(&mut self) -> Option<()> {
+        for (_, c) in self.run.drain(..) {
+            if !self.lim.fits(&self.out, 4) {
+                return None;
+            }
+            self.out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        Some(())
+    }
+    fn flush(&mut self) -> Option<()> {
+        self.settle();
+        self.write()
+    }
 }

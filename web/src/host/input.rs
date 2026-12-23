@@ -98,7 +98,7 @@ impl Hand {
     pub fn over(&self) -> Option<NodeId> {
         self.over
     }
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         if let Drag::Thing(_, _, Some(o), ..) = self.drag {
             st.push(o);
         }

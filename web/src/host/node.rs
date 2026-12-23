@@ -56,7 +56,7 @@ pub struct Custom {
     pub attrs: Vec<String>,
 }
 impl Custom {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.push(self.ctor);
         st.extend(self.calls.iter().filter_map(|c| c.obj()));
     }
@@ -264,6 +264,10 @@ impl Host {
     }
     /// Un indirizzo scritto nella pagina, intero.
     pub fn resolve(&self, u: &str) -> Option<Url> {
+        // oltre due milioni di lettere non è un indirizzo, se non porta i dati con sé
+        if u.len() > 2 << 20 && !u.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+            return None;
+        }
         self.doc.toil(16 + u.len() / 4);
         let base = if u.starts_with('#') && !self.doc.based { Url::parse(&self.url).ok().map(Rc::new) } else { self.base() };
         // si legge lettera per lettera, e chi lo riceve ne fa più copie
@@ -789,7 +793,7 @@ impl Interp {
             return Ok(x.1.clone());
         }
         let Some(v) = parse_selectors(self.host.css(s.as_str())).filter(|v| !v.is_empty()) else {
-            return self.dom_error("SyntaxError", &format!("'{s}' is not a valid selector."));
+            return self.dom_error("SyntaxError", &brief!("'{s}' is not a valid selector."));
         };
         let v = Rc::new(v);
         if self.host.sels.len() > 63 {
@@ -1188,7 +1192,7 @@ fn splice(it: &mut Interp, n: NodeId, at: &Value, del: &Value, new: &str) -> Res
     let s: Str = it.host.text(n).into();
     let (at, del) = (it.to_num(at)?, it.to_num(del)?);
     if !(0.0..=s.units() as f64).contains(&at) {
-        return it.dom_error("IndexSizeError", &format!("The offset {} is greater than the node's length ({}).", num_str(at), s.units()));
+        return it.dom_error("IndexSizeError", &brief!("The offset {} is greater than the node's length ({}).", num_str(at), s.units()));
     }
     let at = at as usize;
     let end = (at as f64 + del.max(0.0)).min(s.units() as f64) as usize;
@@ -1288,7 +1292,7 @@ const BY_ID: Def = def!(fun node "getElementById" 1 |it, n, a| {
 });
 const BY_TAG: Def = def!(fun node "getElementsByTagName" 1 |it, n, a| { let s = it.arg_str(a, 0)?; it.live_list("HTMLCollection", n, Pick::Tag(s.as_str().into())) });
 const BY_TAG_NS: Def = def!(fun node "getElementsByTagNameNS" 2 |it, n, a| { let s = it.arg_str(a, 1)?; it.live_list("HTMLCollection", n, Pick::Tag(s.as_str().into())) });
-const BY_CLASS: Def = def!(fun node "getElementsByClassName" 1 |it, n, a| { let s = it.arg_str(a, 0)?; it.live_list("HTMLCollection", n, Pick::Class(s.as_str().split_ascii_whitespace().map(|c| c.into()).collect())) });
+const BY_CLASS: Def = def!(fun node "getElementsByClassName" 1 |it, n, a| { let s = it.arg_str(a, 0)?; it.room(s.bytes() * 48, "memoria esaurita")?; it.live_list("HTMLCollection", n, Pick::Class(s.as_str().split_ascii_whitespace().map(|c| c.into()).collect())) });
 
 // ── Element ───────────────────────────────────────────────────────────────────────────────────
 
@@ -1300,7 +1304,7 @@ fn attr_name(it: &mut Interp, n: NodeId, a: &[Value]) -> Result<Str, Value> {
 }
 fn check_name(it: &mut Interp, s: &str) -> Result<(), Value> {
     if s.is_empty() || s.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/' | '=')) {
-        return it.dom_error("InvalidCharacterError", &format!("'{s}' is not a valid attribute name."));
+        return it.dom_error("InvalidCharacterError", &brief!("'{s}' is not a valid attribute name."));
     }
     Ok(())
 }
@@ -1311,7 +1315,7 @@ fn place_at(it: &mut Interp, n: NodeId, w: &str) -> Result<Option<(NodeId, Optio
         "afterend" => it.host.doc.parent(n).map(|p| (p, it.host.sibling(n, 1, false))),
         "afterbegin" => Some((n, it.host.doc.children(n).first().copied())),
         "beforeend" => Some((n, None)),
-        w => return it.dom_error("SyntaxError", &format!("The value provided ('{w}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.")),
+        w => return it.dom_error("SyntaxError", &brief!("The value provided ('{w}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.")),
     })
 }
 fn style_attr(it: &mut Interp, t: &Value) -> Res {
@@ -1558,8 +1562,10 @@ impl Interp {
     /// `innerText = …`: gli a capo diventano `<br>`.
     fn lines(&mut self, n: NodeId, v: &Value) -> Result<(), Value> {
         let s = if let Value::Null = v { "".into() } else { self.to_str(v)? };
+        self.room(s.bytes() + s.as_str().bytes().filter(|b| matches!(b, 10 | 13)).count() * 2 * EACH, "memoria esaurita")?;
         let mut kids = Vec::new();
         for (i, l) in s.as_str().replace("\r\n", "\n").split(['\n', '\r']).enumerate() {
+            self.tick()?;
             if i > 0 {
                 kids.push(self.new_el("br", Namespace::Html));
             }
@@ -1726,7 +1732,7 @@ pub static DOCUMENT: &[Def] = &[
     def!(fun node "createElement" 1 |it, _n, a| {
         let s = it.arg_str(a, 0)?;
         if s.units() == 0 || !s.as_str().starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == ':' || !c.is_ascii()) || s.as_str().contains(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '<' | '/')) {
-            return it.dom_error("InvalidCharacterError", &format!("Failed to execute 'createElement' on 'Document': The tag name provided ('{s}') is not a valid name."));
+            return it.dom_error("InvalidCharacterError", &brief!("Failed to execute 'createElement' on 'Document': The tag name provided ('{s}') is not a valid name."));
         }
         let s = s.as_str().to_ascii_lowercase();
         let is = if arg(a, 1).obj().is_some() { it.get(&a[1], "is")? } else { Value::Undef };

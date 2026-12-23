@@ -35,7 +35,7 @@ impl Default for Media {
     }
 }
 impl Media {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(&self.waits);
     }
     /// Sta suonando, o suonerà: la pulizia lo tiene anche fuori dal documento.
@@ -361,7 +361,7 @@ impl Interp {
     fn finite(&mut self, v: &Value, what: &str) -> Result<f64, Value> {
         match self.to_num(v)? {
             x if x.is_finite() => Ok(x),
-            _ => self.fail("TypeError", &alloc::format!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")),
+            _ => self.fail("TypeError", &brief!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")),
         }
     }
     fn ranges(&mut self, n: NodeId) -> Res {
@@ -392,7 +392,7 @@ pub static MEDIA: &[Def] = &[
     def!(set el "volume" |it, n, v| {
         let x = it.finite(v, "volume")?;
         if !(0.0..=1.0).contains(&x) {
-            return it.dom_error("IndexSizeError", &alloc::format!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
+            return it.dom_error("IndexSizeError", &brief!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
         }
         let was = core::mem::replace(&mut it.media(n).volume, x);
         it.changed_media(n, "volumechange", was != x)

@@ -357,7 +357,7 @@ impl Regex {
         let bad = |m: &str| format!("Invalid regular expression: /{src}/{flags}: {m}");
         for (i, c) in flags.char_indices() {
             if !"dgimsuvy".contains(c) || flags[i + 1..].contains(c) {
-                return Err(format!("Invalid flags supplied to RegExp constructor '{flags}'"));
+                return Err(brief!("Invalid flags supplied to RegExp constructor '{flags}'"));
             }
         }
         // ogni carattere può diventare un nodo e un'istruzione
@@ -367,7 +367,7 @@ impl Regex {
         let has = |c| flags.contains(c);
         let (u, v) = (has('u') || has('v'), has('v'));
         if has('u') && v {
-            return Err(format!("Invalid flags supplied to RegExp constructor '{flags}'"));
+            return Err(brief!("Invalid flags supplied to RegExp constructor '{flags}'"));
         }
         let mut s = Vec::with_capacity(src.len());
         for c in points(src) {

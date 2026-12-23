@@ -11,11 +11,11 @@ impl Interp {
             Value::Bool(b) => Ok(Rc::new(Big::from_i64(b as i64))),
             Value::Str(s) => match Big::parse_str(s.as_str()) {
                 Some(b) => Ok(Rc::new(b)),
-                None => self.fail("SyntaxError", &format!("Cannot convert {s} to a BigInt")),
+                None => self.fail("SyntaxError", &brief!("Cannot convert {s} to a BigInt")),
             },
             v => {
                 let s = self.show(&v);
-                self.fail("TypeError", &format!("Cannot convert {s} to a BigInt"))
+                self.fail("TypeError", &brief!("Cannot convert {s} to a BigInt"))
             }
         }
     }
@@ -122,7 +122,7 @@ fn this(it: &mut Interp, t: &Value, name: &str) -> Result<f64, Value> {
             }
         }
     }
-    it.fail("TypeError", &format!("Number.prototype.{name} requires that 'this' be a Number"))
+    it.fail("TypeError", &brief!("Number.prototype.{name} requires that 'this' be a Number"))
 }
 /// `x · 10^p` senza errori: all'intero più vicino (a metà si va in su), o senza `near` quello sotto.
 fn scaled(x: f64, p: i32, near: bool) -> Big {
@@ -289,7 +289,7 @@ fn bigint(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     if let Some(n) = p.as_num() {
         return match Big::from_f64(n) {
             Some(b) => it.big(Some(b)),
-            None => it.fail("RangeError", &format!("The number {} cannot be converted to a BigInt because it is not an integer", num_str(n))),
+            None => it.fail("RangeError", &brief!("The number {} cannot be converted to a BigInt because it is not an integer", num_str(n))),
         };
     }
     it.to_bigint(&p).map(Value::Big)
@@ -330,47 +330,51 @@ fn big_string(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 
 fn encode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
     let s = it.to_str(arg(a, 0))?;
-    let mut out = String::with_capacity(s.as_str().len());
-    for c in points(s.as_str()) {
-        let Some(c) = char::from_u32(c) else { return it.fail("URIError", "URI malformed") };
-        if c.is_ascii_alphanumeric() || keep.contains(c) {
-            out.push(c);
-        } else {
-            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out += &format!("%{b:02X}"));
-        }
+    // i byte del testo, uno per volta; falso se c'è mezzo carattere
+    let each = |f: &mut dyn FnMut(u8)| points(s.as_str()).all(|c| char::from_u32(c).map(|c| c.encode_utf8(&mut [0; 4]).bytes().for_each(&mut *f)).is_some());
+    let plain = |b: u8| b.is_ascii_alphanumeric() || keep.as_bytes().contains(&b);
+    let mut n = 0;
+    if !each(&mut |b| n += if plain(b) { 1 } else { 3 }) {
+        return it.fail("URIError", "URI malformed");
     }
+    let mut out = it.text(n)?;
+    let hex = |n: u8| b"0123456789ABCDEF"[n as usize] as char;
+    each(&mut |b| if plain(b) { out.push(b as char) } else { out.extend(['%', hex(b >> 4), hex(b & 15)]) });
     Ok(out.into())
 }
 fn decode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
     let s = it.to_str(arg(a, 0))?;
     let b = s.as_str().as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+    let mut out = it.text(b.len())?;
     let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'%' {
-            out.push(b[i]);
-            i += 1;
-            continue;
-        }
+    while let Some(n) = s.as_str()[i..].find('%') {
+        out += &s.as_str()[i..i + n];
+        i += n;
         // una sequenza UTF-8 intera di `%XX`
         let hex = |i: usize| s.as_str().get(i + 1..i + 3).filter(|h| b[i] == b'%' && h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok());
-        let first = hex(i).unwrap_or(0x80);
-        let n = match first {
+        let n = match hex(i).unwrap_or(0x80) {
             0..=0x7f => 1,
             0xc0..=0xdf => 2,
             0xe0..=0xef => 3,
             0xf0..=0xf7 => 4,
             _ => 0,
         };
-        let seq: Option<Vec<u8>> = (0..n).map(|k| if i + 3 * k < b.len() { hex(i + 3 * k) } else { None }).collect();
-        match seq.filter(|q| core::str::from_utf8(q).is_ok_and(|t| !t.is_empty())) {
-            Some(q) if n == 1 && keep.contains(q[0] as char) => out.extend_from_slice(&b[i..i + 3]),
-            Some(q) => out.extend(inside(core::str::from_utf8(&q).unwrap_or("")).bytes()),
-            None => return it.fail("URIError", "URI malformed"),
+        let mut q = [0; 4];
+        let whole = (0..n).all(|k| i + 3 * k < b.len() && hex(i + 3 * k).map(|x| q[k] = x).is_some());
+        match core::str::from_utf8(&q[..n]) {
+            Ok(c) if whole && n > 0 => {
+                if n == 1 && keep.contains(c) {
+                    out += &s.as_str()[i..i + 3];
+                } else {
+                    c.chars().for_each(|c| push_point(&mut out, c as u32));
+                }
+            }
+            _ => return it.fail("URIError", "URI malformed"),
         }
         i += 3 * n;
     }
-    Ok(string::glue(String::from_utf8(out).unwrap_or_default()).into())
+    out += &s.as_str()[i..];
+    Ok(string::glue(out).into())
 }
 const MARK: &str = "-_.!~*'()";
 const ALL: &str = "-_.!~*'();/?:@&=+$,#";
@@ -388,32 +392,37 @@ fn decode_part(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 fn escape(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let s = it.to_str(arg(a, 0))?;
-    let mut out = String::new();
-    for i in 0..s.units() {
-        let c = s.at(i).unwrap_or(0);
-        match char::from_u32(c as u32) {
-            Some(k) if k.is_ascii_alphanumeric() || "@*_+-./".contains(k) => out.push(k),
-            _ if c < 256 => out += &format!("%{c:02X}"),
-            _ => out += &format!("%u{c:04X}"),
+    let plain = |c: u16| char::from_u32(c as u32).filter(|k| k.is_ascii_alphanumeric() || "@*_+-./".contains(*k));
+    let all = || (0..s.units()).filter_map(|i| s.at(i));
+    let mut out = it.text(all().map(|c| if plain(c).is_some() { 1 } else if c < 256 { 3 } else { 6 }).sum())?;
+    for c in all() {
+        match plain(c) {
+            Some(k) => out.push(k),
+            None if c < 256 => out += &format!("%{c:02X}"),
+            None => out += &format!("%u{c:04X}"),
         }
     }
     Ok(out.into())
 }
 fn unescape(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let s = it.to_str(arg(a, 0))?;
-    let u: Vec<u16> = (0..s.units()).filter_map(|i| s.at(i)).collect();
-    let hex = |i: usize, n: usize| u.get(i..i + n)?.iter().try_fold(0u32, |v, c| Some(v * 16 + char::from_u32(*c as u32)?.to_digit(16)?));
-    let (mut out, mut i) = (Vec::with_capacity(u.len()), 0);
-    while i < u.len() {
-        let (c, n) = match u[i] {
-            37 if u.get(i + 1) == Some(&117) && hex(i + 2, 4).is_some() => (hex(i + 2, 4).unwrap_or(0) as u16, 6),
-            37 if hex(i + 1, 2).is_some() => (hex(i + 1, 2).unwrap_or(0) as u16, 3),
-            c => (c, 1),
+    if !s.as_str().contains('%') {
+        return Ok(s.into());
+    }
+    let hex = |i: usize, n: usize| (i..i + n).try_fold(0, |v, i| Some(v * 16 + char::from_u32(s.at(i)? as u32)?.to_digit(16)?));
+    // ogni unità da sola: le due metà di un carattere si uniscono alla fine
+    let mut out = it.text(s.bytes().max(s.units() * 4 * !s.ascii() as usize))?;
+    let mut i = 0;
+    while let Some(c) = s.at(i) {
+        let (c, n) = match c {
+            37 if s.at(i + 1) == Some(117) => hex(i + 2, 4).map_or((37, 1), |c| (c, 6)),
+            37 => hex(i + 1, 2).map_or((37, 1), |c| (c, 3)),
+            c => (c as u32, 1),
         };
-        out.push(c);
+        push_point(&mut out, c);
         i += n;
     }
-    Ok(Str::from_units(&out).into())
+    Ok(string::glue(out).into())
 }
 pub static CTOR: Def = Def("Number", 1, number);
 pub static PARSE: &[Def] = &[Def("parseFloat", 1, parse_float), Def("parseInt", 2, parse_int)];

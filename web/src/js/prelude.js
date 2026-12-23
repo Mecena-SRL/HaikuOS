@@ -911,7 +911,7 @@ for (let i = 0; i < CODES.length; i++) {
 defineProperty(G, "DOMException", { value: DOMException, writable: true, configurable: true });
 const domError = (name, msg) => new DOMException(msg, name);
 
-const ERR = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }, hasOwn = O.prototype.hasOwnProperty, keysOf = O.keys, viewCopy = ArrayBuffer.prototype.slice, empty = ArrayBuffer.prototype.transfer;
+const ERR = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }, hasOwn = O.prototype.hasOwnProperty, viewCopy = ArrayBuffer.prototype.slice, empty = ArrayBuffer.prototype.transfer;
 const timeOf = Date.prototype.getTime, valueOf = O.prototype.valueOf;
 const copyOf = (v, seen) => {
   if (typeof v === "symbol" || typeof v === "function") throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v)} could not be cloned.`);
@@ -967,8 +967,10 @@ const copyOf = (v, seen) => {
     default:
       throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v).replace(/^#<(.*)>$/, "$1 object")} could not be cloned.`);
   }
-  const ks = keysOf(v);
-  for (let i = 0; i < ks.length; i++) $put(r, ks[i], copyOf(v[ks[i]], seen));
+  // quanti elementi di fila, poi le altre chiavi
+  const ks = $.names(v);
+  for (let i = 0; i < ks[0]; i++) if (i in v) $put(r, i, copyOf(v[i], seen));
+  for (let i = 1; i < ks.length; i++) $put(r, ks[i], copyOf(v[ks[i]], seen));
   return r;
 };
 

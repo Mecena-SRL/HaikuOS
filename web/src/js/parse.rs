@@ -660,7 +660,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn declare(&mut self, name: &Str, kind: Dk, end: u32) -> R<()> {
-        let again = || Err(format!("Identifier '{name}' has already been declared"));
+        let again = || Err(brief!("Identifier '{name}' has already been declared"));
         let n = self.sc.len() - 1;
         let s = &mut self.sc[n].s;
         if let (true, Some(Value::Int(i))) = (lexical(kind), s.map.get(name).map(|p| p.v.clone())) {
@@ -748,7 +748,7 @@ impl<'a> Parser<'a> {
                 if let Export::Local(_, l) = e {
                     match s.s.map.get(l).map(|p| &p.v) {
                         Some(Value::Int(i)) => s.s.vars[*i as usize].cap = true,
-                        _ => return Err(format!("Export '{l}' is not defined in module")),
+                        _ => return Err(brief!("Export '{l}' is not defined in module")),
                     }
                 }
             }
@@ -1244,7 +1244,7 @@ impl<'a> Parser<'a> {
             let n = self.name()?.0;
             match self.labels.iter().rev().find(|x| x.0.same(&n)) {
                 Some((_, lp)) if *lp || k == Kw::Break => {}
-                _ => return self.err(format!("Undefined label '{n}'")),
+                _ => return self.err(brief!("Undefined label '{n}'")),
             }
             l = Some(n);
         } else if self.loops == 0 && (k == Kw::Continue || self.switches == 0) {
@@ -1346,7 +1346,7 @@ impl<'a> Parser<'a> {
             let n = &self.name()?.0;
             self.next()?;
             if self.labels.iter().any(|l| l.0.same(n)) {
-                return self.err(format!("Label '{n}' has already been declared"));
+                return self.err(brief!("Label '{n}' has already been declared"));
             }
             // l'etichetta è di un ciclo se dopo le altre etichette ce n'è uno
             let k = self.lx.k.clone();
@@ -1645,7 +1645,7 @@ impl<'a> Parser<'a> {
                 }
                 let kd = if self.is("(") { kind } else { 3 };
                 if seen.iter().any(|(m, k, s)| m.same(n) && !(*s == stat && matches!((*k, kd), (M_GET, M_SET) | (M_SET, M_GET)))) || seen.iter().filter(|x| x.0.same(n)).count() > 1 {
-                    return self.err(format!("Identifier '{n}' has already been declared"));
+                    return self.err(brief!("Identifier '{n}' has already been declared"));
                 }
                 if !seen.iter().any(|x| x.0.same(n)) {
                     self.declare(n, Dk::Hidden, 0)?;
@@ -1807,10 +1807,10 @@ impl<'a> Parser<'a> {
                 self.want(":")?;
                 let T::Str(v) = &self.lx.k.t else { return self.bad() };
                 if k.as_str() != "type" || json {
-                    return self.err(format!("Unsupported or duplicate import attribute '{k}'"));
+                    return self.err(brief!("Unsupported or duplicate import attribute '{k}'"));
                 }
                 if v.as_str() != "json" {
-                    return self.err(format!("Module type '{v}' is not supported"));
+                    return self.err(brief!("Module type '{v}' is not supported"));
                 }
                 json = true;
                 self.next()?;
@@ -1846,7 +1846,7 @@ impl<'a> Parser<'a> {
     }
     fn export_as(&mut self, name: Str, e: Export) -> R<()> {
         if self.mi.exports.iter().any(|e| matches!(e, Export::Local(n, _) | Export::From(n, ..) if n.same(&name))) {
-            return self.err(format!("Duplicate export of '{name}'"));
+            return self.err(brief!("Duplicate export of '{name}'"));
         }
         self.mi.exports.push(e);
         Ok(())

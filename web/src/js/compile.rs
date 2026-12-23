@@ -553,7 +553,7 @@ impl Compiler<'_> {
             let n = d.name;
             match self.var_at(&n, false) {
                 At::Taken if d.soft => self.skip.push(n),
-                At::Taken => return Err(alloc::format!("Identifier '{n}' has already been declared")),
+                At::Taken => return Err(brief!("Identifier '{n}' has already been declared")),
                 At::Glob => {
                     let kind = if d.soft { 4 } else if d.kind == Dk::Fn { 3 } else { 0 };
                     self.f().c.globals.push((n, kind));

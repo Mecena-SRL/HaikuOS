@@ -30,7 +30,7 @@ impl List {
     pub fn new(of: NodeId, pick: Pick, v: Vec<NodeId>) -> List {
         List { of, pick, rev: u32::MAX, v }
     }
-    pub fn mark(&self, h: &mut Host, st: &mut Vec<O>) {
+    pub fn mark(&self, h: &mut Host, st: &mut Marks) {
         match self.pick {
             Pick::Still => self.v.iter().for_each(|n| h.mark_tree(*n, st)),
             _ => h.mark_tree(self.of, st),
@@ -204,7 +204,7 @@ impl Interp {
         }
         let k = self.key_text(k);
         if k.as_bytes().windows(2).any(|w| w[0] == b'-' && w[1].is_ascii_lowercase()) {
-            return self.dom_error("SyntaxError", &format!("Failed to set a named property '{k}' on 'DOMStringMap': '{k}' is not a valid property name."));
+            return self.dom_error("SyntaxError", &brief!("Failed to set a named property '{k}' on 'DOMStringMap': '{k}' is not a valid property name."));
         }
         let v = self.to_str(v)?;
         self.set_attr(n, &data_name(&k), Some(v.as_str()));
@@ -270,7 +270,7 @@ fn word(it: &mut Interp, v: &Value) -> Result<Str, Value> {
         return it.dom_error("SyntaxError", "The token provided must not be empty.");
     }
     if s.as_str().contains(|c: char| c.is_ascii_whitespace()) {
-        return it.dom_error("InvalidCharacterError", &format!("The token provided ('{s}') contains HTML space characters, which are not valid in tokens."));
+        return it.dom_error("InvalidCharacterError", &brief!("The token provided ('{s}') contains HTML space characters, which are not valid in tokens."));
     }
     Ok(s)
 }
@@ -361,7 +361,7 @@ fn set_named(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 fn remove_named(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let n = attrs(it, t)?;
     let k = it.arg_str(a, a.len().min(2).max(1) - 1)?;
-    let Some(v) = it.host.attr(n, k.as_str()).map(|v| v.to_string()) else { return it.dom_error("NotFoundError", &format!("No item with name '{k}' was found.")) };
+    let Some(v) = it.host.attr(n, k.as_str()).map(|v| v.to_string()) else { return it.dom_error("NotFoundError", &brief!("No item with name '{k}' was found.")) };
     it.set_attr(n, k.as_str(), None);
     it.react()?;
     Ok(it.new_ex("Attr", Ex::Attr(None, k.as_str().into(), v)).into())

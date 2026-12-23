@@ -203,6 +203,10 @@ impl Host {
     }
     /// Uno script ha scritto `document.cookie`.
     pub fn set_cookie(&mut self, s: &str) {
+        // come gli altri browser: 4 KB l'uno e non più di 180
+        if s.len() > 8192 || s.split(';').next().is_some_and(|c| c.len() > 4096) {
+            return;
+        }
         let mut parts = s.split(';').map(|p| p.trim());
         let first = parts.next().unwrap_or("");
         let name = first.split('=').next().unwrap_or("").trim().to_string();
@@ -214,8 +218,10 @@ impl Host {
         if !off {
             all.push(first);
         }
-        self.cookies = all.join("; ");
-        self.baked.push(s.into());
+        self.cookies = all[all.len().saturating_sub(180)..].join("; ");
+        if self.baked.len() < 1000 {
+            self.baked.push(s.into());
+        }
     }
 }
 
@@ -231,7 +237,7 @@ impl Interp {
     }
     /// La pagina chiede di andare a un indirizzo. Se cambia solo il frammento resta qui.
     pub fn navigate(&mut self, to: &str, replace: bool) -> Result<(), Value> {
-        let Some(u) = self.host.resolve(to.trim()) else { return self.dom_error("SyntaxError", &format!("'{to}' is not a valid URL.")) };
+        let Some(u) = self.host.resolve(to.trim()) else { return self.dom_error("SyntaxError", &brief!("'{to}' is not a valid URL.")) };
         let to = u.as_string();
         if let Some(code) = to.strip_prefix("javascript:") {
             if self.host.mute {
@@ -329,16 +335,16 @@ impl Interp {
 
 // ── Per le classi scritte in JavaScript ───────────────────────────────────────────────────────
 
-/// I byte di un argomento.
-fn bytes(it: &mut Interp, a: &[Value], i: usize) -> Vec<u8> {
-    it.bytes_of(arg(a, i)).unwrap_or_default()
+/// I byte di un argomento, copiati.
+fn bytes(it: &mut Interp, a: &[Value], i: usize) -> Result<Vec<u8>, Value> {
+    it.room(it.bytes_of(arg(a, i)).map_or(0, |b| b.len()), "memoria esaurita")?;
+    Ok(it.bytes_of(arg(a, i)).map_or(Vec::new(), |b| b.to_vec()))
 }
-fn strings(it: &mut Interp, v: &Value) -> Result<Vec<String>, Value> {
-    let mut out = Vec::new();
-    for x in it.list(v)? {
-        out.push(it.to_str(&x)?.as_str().into());
-    }
-    Ok(out)
+/// Un testo di nomi e valori codificati (`+` è uno spazio).
+fn unform(it: &mut Interp, s: &str) -> Res {
+    it.room(s.len() * 8, "memoria esaurita")?;
+    let b = percent_decode(&s.replace('+', " "));
+    Ok(inside(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())).into())
 }
 pub static TOOLS: &[Def] = &[
     // nomi globali e pezzi che si caricano dopo
@@ -381,37 +387,54 @@ pub static TOOLS: &[Def] = &[
     Def("task", 1, |it, _, a| { it.set_timer(0.0, arg(a, 0).clone(), a.get(1..).unwrap_or(&[]).to_vec(), None); Ok(Value::Undef) }),
     // rete
     Def("send", 7, |it, _, a| {
-        let (method, url, h) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?, strings(it, arg(a, 2))?);
+        let (method, url) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?);
         let Value::Obj(to) = arg(a, 6) else { return Ok(Value::Undef) };
-        let headers = h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect();
-        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3), sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)) };
+        let mut headers = Vec::new();
+        for h in it.list(arg(a, 2))?.chunks_exact(2) {
+            let (k, v) = (it.to_str(&h[0])?, it.to_str(&h[1])?);
+            it.fits(k.bytes() + v.bytes())?;
+            headers.push((k.as_str().into(), v.as_str().into()));
+        }
+        let f = net::Fetch { id: 0, url: url.as_str().into(), method: method.as_str().into(), headers, body: bytes(it, a, 3)?, sort: crate::adblock::Kind::Xhr, cors: truthy(arg(a, 4)), creds: truthy(arg(a, 5)) };
         Ok(it.send_js(f, *to).into())
     }),
     Def("abort", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; it.cancel(n as u32); Ok(Value::Undef) }),
     Def("encode", 1, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(it.new_view(typed::U8, outside(s.as_str().into()).into_bytes())) }),
     Def("decode", 2, |it, _, a| {
-        let (b, set) = (bytes(it, a, 0), if arg(a, 1).is_undef() { "utf-8".into() } else { it.arg_str(a, 1)? });
+        let set = if arg(a, 1).is_undef() { "utf-8".into() } else { it.arg_str(a, 1)? };
+        let b = it.bytes_of(arg(a, 0)).unwrap_or(&[]);
+        // un byte può diventare un carattere di tre
+        let n = b.len() * if core::str::from_utf8(b).is_ok() { 2 } else { 8 };
+        it.room(n, "memoria esaurita")?;
+        let b = it.bytes_of(arg(a, 0)).unwrap_or(&[]);
         // un carattere per byte
-        if set.as_str() == "x-user-defined-bytes" {
-            return Ok(b.iter().map(|b| *b as char).collect::<String>().into());
-        }
-        Ok(inside(&decode(&b, Some(set.as_str()))).into())
+        let one = set.as_str() == "x-user-defined-bytes";
+        Ok(if one { b.iter().map(|b| *b as char).collect::<String>() } else { inside(decode(b, Some(set.as_str()))) }.into())
     }),
     Def("charset", 1, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(label(s.as_str()).map_or(Value::Undef, Value::from)) }),
     // i campi di un indirizzo (`a=1&b=2`), letti e scritti: nomi e valori in fila
     Def("readForm", 1, |it, _, a| {
         let s = outside(it.arg_str(a, 0)?.as_str().into());
-        let clean = |s: &str| Value::from(inside(&String::from_utf8_lossy(&percent_decode(&s.replace('+', " ")))));
-        let v = s.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).flat_map(|(k, v)| [clean(k), clean(v)]).collect();
-        Ok(it.new_array(v))
+        let mut out = Vec::new();
+        for p in s.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            it.more(&out)?;
+            out.push(unform(it, k)?);
+            it.more(&out)?;
+            out.push(unform(it, v)?);
+        }
+        Ok(it.new_array(out))
     }),
     Def("writeForm", 1, |it, _, a| {
         let mut out = String::new();
-        for (i, s) in strings(it, arg(a, 0))?.into_iter().enumerate() {
+        for (i, x) in it.list(arg(a, 0))?.into_iter().enumerate() {
+            let s = it.to_str(&x)?;
+            it.tick()?;
+            it.fits(out.len() + s.bytes() * 3 + 1)?;
             if i > 0 {
                 out.push(if i % 2 == 0 { '&' } else { '=' });
             }
-            form_urlencode(&mut out, &outside(s));
+            form_urlencode(&mut out, &outside(s.as_str().into()));
         }
         Ok(out.into())
     }),
@@ -427,11 +450,13 @@ pub static TOOLS: &[Def] = &[
         Ok(Value::Undef)
     }),
     Def("blobPut", 2, |it, _, a| {
-        let (kind, b, own) = (it.arg_str(a, 0)?, bytes(it, a, 1), it.host.origin());
+        let (kind, b, own) = (it.arg_str(a, 0)?, bytes(it, a, 1)?, it.host.origin());
         Ok(it.keep_blob(&own, kind.as_str(), b).into())
     }),
     Def("blobGet", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
+        let n = it.host.blobs.get(s.as_str()).map_or(0, |b| b.1.len());
+        it.room(n, "memoria esaurita")?;
         let Some((kind, b)) = it.host.blobs.get(s.as_str()).cloned() else { return Ok(Value::Undef) };
         let b = it.new_view(typed::U8, b);
         Ok(it.new_array(alloc::vec![kind.into(), b]))
@@ -473,8 +498,11 @@ pub static TOOLS: &[Def] = &[
         let (state, replace) = (arg(a, 0).clone(), truthy(arg(a, 2)));
         let u = if arg(a, 1).is_nil() { Url::parse(&it.host.url).ok() } else { let s = it.arg_str(a, 1)?; it.host.resolve(s.as_str()) };
         match u {
-            Some(u) if u.origin() == it.host.origin() => it.new_spot(u.as_string(), state, replace),
-            u => return it.dom_error("SecurityError", &format!("Failed to execute '{}' on 'History': A history state object with URL '{}' cannot be created in a document with origin '{}' and URL '{}'.", if replace { "replaceState" } else { "pushState" }, u.map_or_else(|| arg(a, 1).str().map_or(String::new(), |s| s.as_str().into()), |u| u.as_string()), it.host.origin(), it.host.url)),
+            Some(u) if u.origin() == it.host.origin() => {
+                it.room(u.size() * 3, "memoria esaurita")?;
+                it.new_spot(u.as_string(), state, replace);
+            }
+            u => return it.dom_error("SecurityError", &brief!("Failed to execute '{}' on 'History': A history state object with URL '{}' cannot be created in a document with origin '{}' and URL '{}'.", if replace { "replaceState" } else { "pushState" }, u.map_or_else(|| arg(a, 1).str().map_or(String::new(), |s| s.as_str().into()), |u| u.as_string()), it.host.origin(), it.host.url)),
         }
         Ok(Value::Undef)
     }),
@@ -484,7 +512,7 @@ pub static TOOLS: &[Def] = &[
     Def("ownScroll", 1, |it, _, a| { if let Some(v) = a.first() { it.host.own_scroll = truthy(v) } Ok(it.host.own_scroll.into()) }),
     Def("random", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; let b = random(it, n as usize); Ok(it.new_view(typed::U8, b)) }),
     Def("uuid", 0, |it, _, _| Ok(uuid(it).into())),
-    Def("digest", 2, |it, _, a| { let (s, b) = (it.arg_str(a, 0)?, bytes(it, a, 1)); Ok(sha::digest(s.as_str(), &b).map_or(Value::Undef, |b| it.new_view(typed::U8, b))) }),
+    Def("digest", 2, |it, _, a| { let s = it.arg_str(a, 0)?; Ok(sha::digest(s.as_str(), it.bytes_of(arg(a, 1)).unwrap_or(&[])).map_or(Value::Undef, |b| it.new_view(typed::U8, b))) }),
     // il testo scelto in un campo (`null` = non è un campo), e come cambiarlo
     Def("marked", 1, |it, _, a| Ok(match it.node_of(arg(a, 0)).filter(|n| it.host.doc.element(*n).is_some_and(crate::field::typed)) {
         Some(n) if it.host.doc.element(n).is_some_and(|e| crate::field::kind(e) == "password") => "".into(),
@@ -544,7 +572,13 @@ pub static TOOLS: &[Def] = &[
     }),
     // elementi della pagina con una classe loro
     Def("define", 5, |it, _, a| {
-        let (name, attrs, v, base) = (it.arg_str(a, 0)?, strings(it, arg(a, 3))?, it.list(arg(a, 2))?, it.arg_str(a, 4)?);
+        let (name, v, base) = (it.arg_str(a, 0)?, it.list(arg(a, 2))?, it.arg_str(a, 4)?);
+        let mut attrs = Vec::new();
+        for x in it.list(arg(a, 3))? {
+            let s = it.to_str(&x)?;
+            it.fits(s.bytes())?;
+            attrs.push(s.as_str().into());
+        }
         let Value::Obj(ctor) = arg(a, 1) else { return Ok(Value::Undef) };
         let call = |i: usize| v.get(i).cloned().unwrap_or_default();
         it.host.custom.insert(name.as_str().into(), node::Custom { base: base.as_str().into(), ctor: *ctor, calls: [call(0), call(1), call(2)], attrs });

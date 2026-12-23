@@ -1040,8 +1040,9 @@ impl Browser {
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.
     fn look(&mut self, i: usize, it: &mut Interp) -> bool {
         self.console.append(&mut it.log);
-        let more = self.console.len().saturating_sub(MAX_CONSOLE);
-        self.console.drain(..more);
+        let mut size = 0;
+        let keep = self.console.iter().rev().take(MAX_CONSOLE).take_while(|l| { size += l.len(); size < 1 << 20 }).count();
+        self.console.drain(..self.console.len() - keep);
         let t = &mut self.tabs[i];
         let private = t.private;
         let e = &mut t.entries[t.index];
@@ -1192,7 +1193,12 @@ fn form_request(it: &Interp, form: NodeId, by: Option<NodeId>) -> Option<(Reques
     let attr = |k: &str| by.and_then(|b| d.element(b)?.attr(&format!("form{k}"))).or_else(|| d.element(form)?.attr(k)).map_or("", |v| v.trim());
     let mut url = h.resolve(if attr("action").is_empty() { &h.url } else { attr("action") })?;
     let tab = attr("target").eq_ignore_ascii_case("_blank");
-    let fields: Vec<(String, String, NodeId)> = d.entries(form, by).into_iter().map(|(k, v, n)| (k, v.replace("\r\n", "\n").replace('\n', "\r\n"), n)).collect();
+    let fields = d.entries(form, by);
+    let files: usize = fields.iter().filter_map(|f| h.files.get(&f.2)).flatten().map(|f| f.2.len()).sum();
+    if d.dry.get() || !d.fits(files * 2) {
+        return None;
+    }
+    let fields: Vec<(String, String, NodeId)> = fields.into_iter().map(|(k, v, n)| (k, v.replace("\r\n", "\n").replace('\n', "\r\n"), n)).collect();
     let mut text = String::new();
     for (k, v, _) in &fields {
         if !text.is_empty() {

@@ -28,7 +28,7 @@ fn put(it: &mut Interp, b: &Shared, k: &str, v: &str) -> Result<(), Value> {
     let old = o.local.iter().position(|x| x.0 == k);
     if o.local_size() + v.len() + old.map_or(k.len(), |_| 0) - old.map_or(0, |i| o.local[i].1.len()) > QUOTA_LOCAL {
         drop(o);
-        return it.dom_error("QuotaExceededError", &format!("Failed to execute 'setItem' on 'Storage': Setting the value of '{k}' exceeded the quota."));
+        return it.dom_error("QuotaExceededError", &brief!("Failed to execute 'setItem' on 'Storage': Setting the value of '{k}' exceeded the quota."));
     }
     match old {
         Some(i) => o.local[i].1 = v.into(),
@@ -126,7 +126,7 @@ pub static TOOLS: &[Def] = &[
         for p in h.chunks_exact(2) {
             headers.push((it.to_str(&p[0])?.as_str().into(), it.to_str(&p[1])?.as_str().into()));
         }
-        let e = Cached { url: url.as_str().into(), status: status as u16, headers, body: it.bytes_of(arg(a, 4)).unwrap_or_default() };
+        let e = Cached { url: url.as_str().into(), status: status as u16, headers, body: it.bytes_of(arg(a, 4)).map_or(Vec::new(), |b| b.to_vec()) };
         let mut o = s.borrow_mut();
         let Some(i) = list(&mut o, n.as_str()) else { return Ok(Value::Undef) };
         let (size, at) = (o.cache_size(), o.caches[i].1.iter().position(|x| x.url == e.url));

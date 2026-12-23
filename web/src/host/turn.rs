@@ -226,6 +226,6 @@ impl Interp {
         let [status, reason, url, h, body, moved, kind] = &v[..] else { return None };
         let text = |v: &Value| v.str().map_or(String::new(), |s| s.as_str().into());
         let h: Vec<String> = self.list(h).ok()?.iter().map(text).collect();
-        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).unwrap_or_default(), moved: crate::js::truthy(moved), kind: text(kind) })
+        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).map_or(Vec::new(), |b| b.to_vec()), moved: crate::js::truthy(moved), kind: text(kind) })
     }
 }

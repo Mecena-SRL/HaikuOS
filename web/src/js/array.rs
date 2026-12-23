@@ -47,7 +47,8 @@ impl Interp {
         if n > 1 << 20 {
             return self.fail("RangeError", "Invalid array length");
         }
-        (0..n).map(|i| self.get_k(*o, &Key::I(i as u32), v)).collect()
+        self.room(n * 48, "Invalid array length")?;
+        (0..n).map(|i| self.at(*o, i)).collect()
     }
     /// La classe con cui creare un risultato (`constructor` e poi `Symbol.species`).
     pub fn species_or(&mut self, o: &Value, def: Value) -> Res {
@@ -128,6 +129,11 @@ impl Interp {
     }
     fn cut_at(&mut self, o: O, i: usize) -> Result<(), Value> {
         self.delete(&o.into(), &i.into(), true).map(|_| ())
+    }
+    /// Un elenco vuoto con il posto per `n` valori.
+    fn places(&mut self, n: usize) -> Result<Vec<Value>, Value> {
+        self.room(n * 16, "Invalid array length")?;
+        Ok(Vec::with_capacity(n.min(1 << 24)))
     }
     /// Sposta un elemento, buchi compresi.
     fn shift_at(&mut self, o: O, from: usize, to: usize) -> Result<(), Value> {
@@ -373,7 +379,7 @@ fn concat(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     it.put_len(r, n)?;
     Ok(r.into())
 }
-fn join_with(it: &mut Interp, o: O, n: usize, sep: &Str, local: bool) -> Res {
+pub fn join_with(it: &mut Interp, o: O, n: usize, sep: &Str, local: bool) -> Res {
     // un array dentro se stesso vale ""
     if it.joining.contains(&o) {
         return Ok("".into());
@@ -566,7 +572,7 @@ fn plain(it: &mut Interp, t: &Value) -> Result<(O, usize, Vec<Value>), Value> {
     if n as u64 > NO_IDX as u64 {
         return it.fail("RangeError", "Invalid array length");
     }
-    Ok((o, n, Vec::with_capacity(n.min(1 << 16))))
+    Ok((o, n, it.places(n)?))
 }
 fn to_reversed(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let (o, n, mut v) = plain(it, t)?;
@@ -592,7 +598,7 @@ fn to_spliced(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     if m > NO_IDX as f64 {
         return it.fail("RangeError", "Invalid array length");
     }
-    let mut v = Vec::new();
+    let mut v = it.places(m as usize)?;
     for k in 0..i {
         v.push(it.at(o, k)?);
     }
@@ -638,7 +644,7 @@ pub fn gather(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     if n as u64 > NO_IDX as u64 {
         return it.fail("RangeError", "Invalid array length");
     }
-    let mut v = Vec::with_capacity(n.min(1 << 16));
+    let mut v = it.places(n)?;
     let mut undef = 0;
     for i in 0..n {
         match if all { it.at(o, i).map(Some) } else { it.at_has(o, i) }? {
@@ -653,10 +659,12 @@ pub fn gather(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 /// Ordina i valori di un array del preludio come testi.
 pub fn sort_text(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let Value::Obj(o) = arg(a, 0) else { return Ok(Value::Undef) };
+    it.room(it.heap[*o].elems.len() * 32, "Invalid array length")?;
     let v = core::mem::take(&mut it.heap[*o].elems);
     v.iter().for_each(|x| it.hold(x));
     let mut k = Vec::with_capacity(v.len());
     for x in v {
+        it.tick()?;
         k.push((it.to_str(&x)?, x));
     }
     k.sort_by(|a, b| str_cmp(&a.0, &b.0));

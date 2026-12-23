@@ -411,13 +411,23 @@ impl Document {
     /// li ha.
     pub fn entries(&self, form: NodeId, by: Option<NodeId>) -> Vec<(String, String, NodeId)> {
         let mut out = Vec::new();
+        // ne fa più copie chi li riceve, e un nome lungo può valere per mille scelte
+        let mut size = 0;
+        let mut fits = |k: &str, v: &str| {
+            size += k.len() + v.len() + 100;
+            self.toil(8 + (k.len() + v.len()) / 16) && self.fits(size * 12)
+        };
         for n in self.controls(form) {
             let Some(e) = self.element(n).filter(|_| !self.disabled(n)) else { continue };
             let k = if e.is_html("input") { kind(e) } else { "" };
-            let name = String::from(e.attr("name").unwrap_or(""));
+            let name = e.attr("name").unwrap_or("");
             if name.is_empty() && k != "image" {
                 continue;
             }
+            if !fits(name, &self.value(n)) {
+                break;
+            }
+            let name = String::from(name);
             match (&*e.name, k) {
                 ("input", "submit" | "image" | "reset" | "button") | ("button", _) if by != Some(n) => {}
                 ("input", "image") => {
@@ -426,7 +436,7 @@ impl Document {
                     out.push((p + "y", "0".into(), n));
                 }
                 ("input", "checkbox" | "radio") if !self.checked(n) => {}
-                ("select", _) => out.extend(self.chosen(n).into_iter().filter(|o| !self.disabled(*o)).map(|o| (name.clone(), self.value(o).into(), n))),
+                ("select", _) => out.extend(self.chosen(n).into_iter().filter(|o| !self.disabled(*o)).take_while(|o| fits(&name, &self.value(*o))).map(|o| (name.clone(), self.value(o).into(), n))),
                 ("textarea", _) => out.push((name, self.value(n).replace("\r\n", "\n"), n)),
                 ("input" | "button", _) => out.push((name, self.value(n).into(), n)),
                 _ => {}
