@@ -1480,6 +1480,7 @@ fn passo(t: &mut T, p: &str) {
 fn prova_exe() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::var("EXE").unwrap();
+    PORTA.store(std::env::var("RETE").map_or(0, |p| p.parse().unwrap()), Ordering::Relaxed);
     let nome = std::path::Path::new(&exe).file_name().unwrap().to_str().unwrap();
     let (mut t, _) = apri_con(&std::fs::read(&exe).unwrap(), &std::env::var("CARTELLA").unwrap_or_default(), nome);
     schermo(&mut t);
