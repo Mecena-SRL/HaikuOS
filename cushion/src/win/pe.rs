@@ -80,7 +80,14 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 36] = ["opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet"];
+    const S: [&str; 60] = [
+        "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
+        "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
+        "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
+        "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "dwrite", "bthprops", "cfgmgr32", "credui",
+        "cryptui", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
+        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wevtapi", "winhttp", "winusb",
+    ];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
@@ -125,9 +132,18 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             202 => "CreateErrorInfo",
             277 => "VarUI4FromStr",
             411 => "SafeArrayCreateVector",
+            314 => "VarCmp",
             _ => return None,
         },
         ("shlwapi", 12) => "SHCreateMemStream",
+        ("shlwapi", 219) => "QISearch",
+        ("shlwapi", 437) => "IsOS",
+        ("shell32", 2) => "SHChangeNotifyRegister",
+        ("shell32", 4) => "SHChangeNotifyDeregister",
+        ("shell32", 190) => "SHILCreateFromPath",
+        ("mmdevapi", 17) => "ActivateAudioInterfaceAsync",
+        ("winspool", 203) => "GetDefaultPrinterW",
+        ("d3d12", 101) => "D3D12CreateDevice",
         ("comctl32", 6) => "CreateStatusWindowA",
         ("comctl32", 8) => "CreateMappedBitmap",
         ("comctl32", 16) => "CreateUpDownControl",
@@ -162,9 +178,27 @@ impl Win {
         self.modules.iter().find(|m| m.name == n)
     }
 
-    /// Maniglia di una libreria già caricata, o di una di sistema (che vale come il programma).
-    pub(crate) fn handle(&self, name: &str) -> Option<u64> {
-        self.module(name).map(|m| m.base).or_else(|| is_system(&dll_name(name)).then_some(self.base))
+    /// Maniglia di una libreria già caricata, o di una di sistema.
+    pub(crate) fn handle(&mut self, mem: &mut Mem, name: &str) -> Option<u64> {
+        let n = dll_name(name);
+        self.module(name).map(|m| m.base).or_else(|| if is_system(&n) { self.system(mem, n).ok() } else { None })
+    }
+
+    /// Una libreria di sistema non è un file: ha una pagina sua, con la testata del programma e niente dentro. Così ognuna ha la
+    /// sua maniglia, e una funzione chiesta per numero si sa di chi è.
+    fn system(&mut self, mem: &mut Mem, n: String) -> Result<u64, i64> {
+        if let Some(d) = self.system.iter().find(|d| d.0 == n) {
+            return Ok(d.1);
+        }
+        let mut h = mem.get(self.base, 0x400)?;
+        let dirs = le(&h, 60, 4) as usize + 24 + 112;
+        h.get_mut(dirs..dirs + 128).ok_or(ENOEXEC)?.fill(0);
+        let at = mem.free(PAGE, mem.top)?;
+        mem.map(at, PAGE, R | W)?;
+        mem.write(at, &h)?;
+        mem.protect(at, PAGE, R)?;
+        self.system.push((n, at));
+        Ok(at)
     }
 
     /// `LoadLibrary`: la libreria `name` e quelle che le servono. In `order` le nuove, prima chi serve agli altri: le avvia
@@ -172,7 +206,7 @@ impl Win {
     pub(crate) fn load(&mut self, w: &World, mem: &mut Mem, cwd: u64, name: &str, data: bool, order: &mut Vec<usize>) -> Result<u64, u64> {
         let n = dll_name(name);
         if is_system(&n) {
-            return Ok(self.base);
+            return self.system(mem, n).map_err(code);
         }
         // Un percorso intero dice dov'è il file, e lì accanto stanno anche le sue librerie.
         let file = if name.contains(['\\', '/', ':']) && ours(&n).is_none() {
@@ -507,7 +541,8 @@ impl Session {
         mem.write(win.cmd, &cmd)?;
         mem.write(win.envs, &envs)?;
         mem.write(img, &image)?;
-        for (o, v) in [(0x10, win.base), (0x20, params), (0x30, 0x1000_0000), (0x118, 10), (0x120, BUILD | 2 << 32)] {
+        // A 0x110 il lucchetto di chi carica le librerie (`RTL_CRITICAL_SECTION`): libero, chi lo guarda da sé lo vede così.
+        for (o, v) in [(0x10, win.base), (0x20, params), (0x30, 0x1000_0000), (0x110, at + 0x800), (0x118, 10), (0x120, BUILD | 2 << 32), (0x808, 0xFFFF_FFFF)] {
             mem.write(at + o, &v.to_le_bytes())?;
         }
         let text = |b: &[u8]| (b.len() as u64 - 2) | (b.len().min(0xFFFF) as u64) << 16;
