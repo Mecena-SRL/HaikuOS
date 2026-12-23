@@ -1,6 +1,6 @@
 //! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
 //! dice anche dove si preme (`Zona`).
-use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, REGISTRATI, SUONA, VIVO};
+use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, CREA, MIXA, INIZIO, METRONOMO, REGISTRATI, SUONA, VIVO};
 use crate::app::Ctx;
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
 use crate::geom::{fade, rgb, Color, Rect};
@@ -27,7 +27,7 @@ pub(super) fn aspetto(t: &Track) -> (Sym, Color) {
     (s, FAMIGLIE[[3, 3, 3, 2, 1, 4, 4, 0, 5, 2][cat.min(9) as usize]])
 }
 /// Il volume del modello (80 = 0 dB, tre decimi per passo) in decibel.
-fn db(v: u8) -> f32 {
+pub(super) fn db(v: u8) -> f32 {
     if v == 0 { -120.0 } else { (v as f32 - 80.0) * 0.3 }
 }
 
@@ -127,6 +127,14 @@ impl Diapason {
         let lcd: i32 = celle.iter().sum();
         let tutto = 34 + 8 + 38 + 8 + 34 + 14 + lcd + 14 + 30;
         let mut x = (self.area.cx() - tutto / 2).min(r.r() - tutto).max(r.x);
+        // Il momento, a sinistra del trasporto se c'è posto: ognuno è una disposizione dello stesso brano.
+        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Mixa"))];
+        let largo: i32 = momenti.iter().map(|m| p.text_w(t2, m.1) + 26).sum();
+        if x - largo - 12 >= r.x {
+            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, self.momento as usize).into_iter().zip([CREA, MIXA]) {
+                z.push((q, Zona::Voce(id)));
+            }
+        }
         let mut tasto = |p: &mut Painter, ic: &mut Icons, x: i32, s: Sym, nome: &str, id: u16, su: bool| {
             let q = Rect::new(x, y, 30, 30);
             b.tasto(p, ic, q, s, nome, if su { b.accento } else { b.ink2 });
@@ -176,6 +184,13 @@ impl Diapason {
         let voluto = p.posti[2];
         let note = if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
         let intero = r;
+        if self.momento == 1 {
+            self.disegna_mixa(cx, p, &b, r);
+            if tasti > 0 {
+                self.tastiera(p, &b, sotto);
+            }
+            return self.finestra(cx, p, &b, intero);
+        }
         let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
         let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h - note - (note > 0) as i32);
         if lato > 0 {
@@ -234,6 +249,7 @@ impl Diapason {
         if tasti > 0 {
             self.tastiera(p, &b, sotto);
         }
+        self.finestra(cx, p, &b, intero);
     }
 
     fn righello(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
@@ -411,7 +427,7 @@ impl Diapason {
     }
 
     /// Il pannello di lato: il pezzo scelto, la traccia, il suo volume in grande.
-    fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
+    pub(super) fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
         p.fill(r, b.carta);
         let (x, w) = (r.x + 16, r.w - 32);
         b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
@@ -531,7 +547,7 @@ impl Diapason {
             let f = Rect::new(x, r.b() - 18 - alto, 72, alto);
             p.fill(Rect::new(r.x, f.y - 18, r.w, 1), b.giunto);
             let liv = self.livello(t);
-            zone.push((b.fader(p, f, db(tr.vol), liv), Zona::Cursore));
+            zone.push((b.fader(p, f, db(tr.vol), liv, true), Zona::Cursore(t)));
             let cx_ = f.r() + 28;
             let grande = b.t[2] * 20 / 13;
             p.text_ex(cx_, f.y - 2, grande, &in_db(db(tr.vol)), b.ink, Face::Ui, Weight::Regular);

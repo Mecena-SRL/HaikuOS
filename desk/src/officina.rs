@@ -1,4 +1,4 @@
-//! `apt install nome`, il link di un progetto GitHub o di un programma per Windows, i `.deb`, i `.rpm`, gli AppImage e gli installer `.sh`
+//! `apt install nome`, il link di un progetto GitHub, di un'app di Flathub o di un programma per Windows, i `.deb`, i `.rpm`, gli AppImage e gli installer `.sh`
 //! diventano app: le prepara l'officina (`apps/officina`), un programma Linux
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
@@ -21,7 +21,7 @@ pub struct Scheda {
     /// Pacchetti, compreso lui, e byte da scaricare. Zero: è già tutto qui, e i byte sono quanto è grande.
     pub pezzi: u32,
     pub byte: u64,
-    /// Il progetto, `github.com/chi/cosa`; vuoto se viene da Ubuntu.
+    /// Il progetto, `github.com/chi/cosa`, o `flathub.org`; vuoto se viene da Ubuntu.
     pub da: String,
     /// Va compilata qui, ed è scritta in questa lingua; vuoto se è già pronta.
     pub fare: String,
@@ -158,13 +158,15 @@ pub fn id(nome: &str) -> String {
     nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub, o di un programma per Windows o Mac? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di un programma per
+/// Windows o Mac? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
     if t.starts_with("https://") && windows(t) {
         return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
     }
     let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
-    t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+    let intero = t.matches('.').count() > 1 && t.starts_with(|c: char| c.is_ascii_lowercase()) && !t.contains('/') && !pacchetto(t) && t.split('.').next().is_some_and(|p| p.bytes().all(|c| c.is_ascii_alphabetic()));
+    (intero || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
 /// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
@@ -172,9 +174,9 @@ fn windows(nome: &str) -> bool {
     matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage.
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage")
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage" | "flatpakref")
 }
 
 /// L'officina c'è, e un disco per le app anche.
@@ -198,7 +200,7 @@ impl Officina {
             return Err("Prima installa HaikuOS su un disco: qui non c'è dove tenere le app.".into());
         }
         if file.is_none() && !link(cosa) && (cosa.is_empty() || !cosa.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c)) || pacchetto(cosa)) {
-            return Err(format!("«{cosa}» non è il nome di un programma, né il link di un progetto GitHub."));
+            return Err(format!("«{cosa}» non è il nome di un programma, né il link di un progetto GitHub o di un'app di Flathub."));
         }
         let elf = web::inflate::gzip_decompress(h.officina, 8 << 20).map_err(|_| "L'officina è rovinata.")?;
         let mut root = Root::new("user", CASA);

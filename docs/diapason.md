@@ -14,7 +14,7 @@
 | Motore | `sound.rs`, `plugin.rs` | Strumenti, effetti (`prisma::audio::fx`), mix. |
 | Brano di prova | `vento.rs` | «Vento di mare», 42 battute, 7 tracce, solo strumenti registrati. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
 | Strumenti registrati | `suite/suoni/` | Dalle raccolte di pubblico dominio a un file solo, fuori dal kernel: §4. |
-| Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `note.rs` è il pannello delle note, `suona.rs` manda il suono alla scheda. |
+| Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `mixer.rs` e `finestra.rs` il mixer e le finestre degli effetti, `note.rs` è il pannello delle note, `suona.rs` manda il suono alla scheda. |
 | Banco | `desk/src/banco.rs` | Colori, fader, manopole, misuratori, M e S: gli stessi per Diapason e, quando ci sarà, per Moviola. |
 
 Regole:
@@ -22,14 +22,14 @@ Regole:
 - **La testina è la scheda.** Il motore calcola 200 ms in anticipo e segna quale istante del brano sta in ogni blocco; la testina e i misuratori mostrano quello che si sente adesso. Senza scheda il tempo passa lo stesso, muto.
 - **Ogni gesto si annulla** (60 passi) e si vede dove finirà prima di lasciare. Esc lo ferma.
 - **Le note di un pezzo si disegnano una volta** e restano finché cambiano brano o ingrandimento: mentre suona si muovono solo testina e misuratori.
-- **Un comando che non c'è ancora non si mostra**, nemmeno spento: Registra e Mixa arrivano con la loro tappa.
+- **Un comando che non c'è ancora non si mostra**, nemmeno spento: Registra arriva con la sua tappa.
 - Il volume è in dB, 0 all'84% della corsa, 12 dB ogni 28%.
 
 ## 2. La 0.1 in sei tappe
 
 1. **Il brano vero**: aprire, suonare, montare. Fatta.
 2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
-3. Mixer ed effetti con le loro finestre.
+3. Mixer ed effetti con le loro finestre (§7). Fatta.
 4. Registrare, con le «prove».
 5. Accordi, musicisti, Semplice.
 6. Master e consegna.
@@ -83,16 +83,27 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 
 Ciò che si suona non si scrive ancora nel brano: è la tappa 4.
 
-## 7. Provare
+## 7. Il mixer e gli effetti
+
+«Mixa» (X) è un'altra disposizione dello stesso brano.
+
+- **Canali.** Uno per traccia, poi Sala, Eco e Uscita, che sono canali veri (`Song::canale`): hanno effetti, volume e muto. Gli effetti che prima erano impliciti (ampli, eq, compressore della traccia) diventano piastre alla prima apertura, e il suono resta identico (`Song::esplicito`).
+- **Piastre.** Un clic apre l'effetto, il punto lo accende, trascinandola si riordina o si porta su un altro canale (con Alt si copia), «+» aggiunge uno dei quattordici effetti di sistema.
+- **Volume del brano.** Sopra al mixer, grigio fino all'obiettivo di −14 LUFS e ambra oltre. Si calcola a pezzetti, a 16 kHz, quando il brano è fermo.
+- **Finestra di un effetto.** Prima e Dopo, Differenza (tenuta premuta fa sentire solo ciò che cambia), a volume pari, quanto effetto, entra ed esce. Il disegno è la materia dell'effetto: curva a punti per l'equalizzatore, storia del suono con la soglia da tirare per compressore, limitatore e porta, coda per il riverbero, ripetizioni per l'eco.
+- **Ciò che si guarda non si salva.** La finestra manda al motore `Watch`; il motore risponde nel `Mark` con `Probe` (dentro, fuori, quanto stringe), senza chiedere memoria.
+
+## 8. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
-- Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`.
+- Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 8. Che cosa manca, detto chiaro
+## 9. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
 - I campioni aperti restano in memoria finché il brano li usa: per brani grandi vanno letti dal disco mentre suonano.
 - Provato in QEMU, mai su un PC vero.
 - Diapason gira dentro la scrivania, non isolato come le app piccole: va spostato fuori prima di aprire plugin di altri.
+- Il mixer e le finestre sono provati nell'anteprima e nelle prove automatiche, con una scheda finta: non in QEMU né su un PC vero. Mancano le automazioni, i bus creati a mano (platea) e la disposizione Semplice.
