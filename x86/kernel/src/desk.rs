@@ -132,6 +132,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::update::set_fb(f);
     }
     haiku_desk::wifi::set(&crate::ar9271::HOOKS);
+    haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();
@@ -237,6 +238,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
             crate::ar9271::test();
+            crate::btusb::test();
         }
         crate::nasd::poll();
         crate::cpumk::organize();
@@ -500,6 +502,8 @@ const PERMS: &str = "/Library/Permissions";
 /// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
 const VPN: &str = "/Library/Vpn";
 const WIFI: &str = "/Library/Wifi";
+/// Dispositivi Bluetooth abbinati: del computer, perché la tastiera serve già all'accesso.
+const BLUETOOTH: &str = "/Library/Bluetooth";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
@@ -602,6 +606,9 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(WIFI) {
         haiku_desk::wifi::load(&t);
+    }
+    if let Some(t) = read_text(BLUETOOTH) {
+        haiku_desk::bluetooth::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -766,6 +773,10 @@ fn server_save(d: &mut Desk) {
     if let Some(t) = haiku_desk::vie::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
         console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
+    }
+    if let Some(t) = haiku_desk::bluetooth::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(BLUETOOTH, t.as_bytes());
+        console::puts(if ok { "[ok] bluetooth: dispositivi salvati\n" } else { "[avviso] bluetooth: dispositivi non salvati: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
