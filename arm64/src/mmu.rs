@@ -111,20 +111,16 @@ unsafe fn map_ram(l1: &mut Table, (a, len): (u64, u64)) {
     }
 }
 
-/// Mappa d'avvio: il kernel (tutto scrivibile ed eseguibile, per poco) e il device tree in `dtb`.
-pub fn early(dtb: Option<u64>) {
+/// Mappa d'avvio: il kernel (tutto scrivibile ed eseguibile, per poco) e il device tree `dtb`.
+pub fn early(dtb: Option<(u64, u64)>) {
     // SAFETY: un core solo, MMU spenta: le tabelle non sono in uso.
     unsafe {
         let l1 = &mut *(addr_of_mut!(L1) as *mut Table);
-        map(l1, (image(), addr_of!(__stack_top) as u64 - image()), RAM & !(1 << 53));
-        if let Some(d) = dtb.filter(|d| *d + crate::board::MAX_DTB <= image() || *d >= addr_of!(__stack_top) as u64) {
-            // I blocchi in comune col kernel restano eseguibili.
-            for p in (d / MB2 * MB2..d + crate::board::MAX_DTB).step_by(MB2 as usize) {
-                if let Some(e) = block(l1, p).filter(|e| **e == 0) {
-                    *e = p | RAM | BLOCK;
-                }
-            }
+        if let Some(d) = dtb {
+            map(l1, d, RAM);
         }
+        // Dopo: un blocco in comune col device tree resta eseguibile.
+        map(l1, (image(), addr_of!(__stack_top) as u64 - image()), RAM & !(1 << 53));
         on(l1);
     }
 }
@@ -143,7 +139,7 @@ pub fn enable(b: &Board) -> bool {
             map(l1, g.dist, DEVICE);
             g.cpu.iter().for_each(|&c| map(l1, c, DEVICE));
         }
-        let small = b.uart.iter().map(|u| u.0).chain(b.fwcfg).chain(b.virtio.iter().copied());
+        let small = b.uart.iter().map(|u| u.base).chain(b.fwcfg).chain(b.virtio.iter().copied());
         small.for_each(|a| map(l1, (a, 0x200), DEVICE));
         // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
         const RO: u64 = 0b10 << 6;

@@ -3,13 +3,13 @@
 //! virt; senza device tree valgono gli indirizzi di quella macchina.
 use core::ptr::{addr_of, addr_of_mut};
 
-use haiku_mk::fdt::{self, Few, Gic};
+use haiku_mk::fdt::{self, Few, Gic, Uart, UartKind};
 pub use haiku_mk::fdt::Board;
 
 /// Dove QEMU virt lascia il device tree quando carica un ELF.
 const VIRT_DTB: u64 = 0x4000_0000;
-/// Un device tree più lungo non si legge; `mmu::early` mappa altrettanto.
-pub const MAX_DTB: u64 = 2 << 20;
+/// Un device tree più lungo non si legge.
+const MAX_DTB: u64 = 2 << 20;
 
 static mut BOARD: Board = Board::new();
 static mut DTB: &[u8] = &[];
@@ -41,7 +41,7 @@ pub fn init(x0: u64) -> (bool, bool) {
     let at = find(x0);
     // Prima una mappa di solo kernel e device tree: leggerlo bene vuole le cache e gli accessi
     // non allineati, e dove stanno i dispositivi lo dice lui.
-    crate::mmu::early(at.map(|a| a.0));
+    crate::mmu::early(at.map(|(a, n)| (a, n as u64)));
     // SAFETY: un core solo, nessuno ha ancora letto le due statiche; blob mappato da `early`.
     let read = unsafe {
         *addr_of_mut!(DTB) = at.map_or(&[], |(a, n)| core::slice::from_raw_parts(a as *const u8, n));
@@ -50,11 +50,10 @@ pub fn init(x0: u64) -> (bool, bool) {
         b.is_some()
     };
     let b = get();
-    if let Some((base, irq)) = b.uart {
-        crate::uart::init(base, irq);
-    }
     crate::timer::set_irq(b.timer);
-    (read, crate::mmu::enable(b))
+    let on = crate::mmu::enable(b);
+    crate::uart::init(b.uart);
+    (read, on)
 }
 
 /// QEMU virt con 128 MB.
@@ -64,7 +63,7 @@ fn virt() -> Board {
     let mut cpu = Few::new((0, 0));
     cpu.push((0x0801_0000, 0x1_0000));
     b.gic = Some(Gic { v3: false, dist: (0x0800_0000, 0x1_0000), cpu });
-    b.uart = Some((0x0900_0000, 33));
+    b.uart = Some(Uart { kind: UartKind::Pl011, base: 0x0900_0000, irq: 33 });
     (0..32).for_each(|i| b.virtio.push(0x0a00_0000 + i * 0x200));
     b.fwcfg = Some(0x0902_0000);
     b
@@ -80,11 +79,11 @@ pub fn report() {
         puts(if g.v3 { ", GICv3 a " } else { ", GICv2 a " });
         put_hex(g.dist.0);
     }
-    if let Some((base, irq)) = b.uart {
-        puts(", seriale a ");
-        put_hex(base);
+    if let Some(u) = b.uart {
+        puts(if u.kind == UartKind::Pl011 { ", seriale a " } else { ", seriale 16550 a " });
+        put_hex(u.base);
         puts(" (interrupt ");
-        put_dec(irq as u64);
+        put_dec(u.irq as u64);
         puts(")");
     }
     puts(", kernel a ");

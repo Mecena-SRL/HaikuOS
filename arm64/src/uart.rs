@@ -1,59 +1,90 @@
-//! Seriale PL011, dove la mette la scheda (`board.rs`): scrittura in polling, ricezione con interrupt.
-//! Senza seriale non si scrive niente.
-use core::ptr::{read_volatile as rd, write_volatile as wr};
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+//! Seriale, dove la mette la scheda (`board.rs`): PL011 oppure 16550 e parenti. Scrittura in polling,
+//! ricezione con interrupt. Velocità e formato restano quelli del firmware. Senza seriale non si
+//! scrive niente.
+use core::ptr::{addr_of, addr_of_mut, read_volatile as rd, write_volatile as wr};
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
-static IRQ: AtomicU32 = AtomicU32::new(0);
-const FR: usize = 0x18;
-const RXFE: u32 = 1 << 4;
-const TXFF: u32 = 1 << 5;
+use haiku_mk::fdt::{Uart, UartKind};
 
-pub fn init(base: u64, irq: u32) {
-    BASE.store(base as usize, Ordering::Relaxed);
-    IRQ.store(irq, Ordering::Relaxed);
+static mut UART: Option<Uart> = None;
+
+/// Dopo `mmu::enable`, prima di stampare e degli altri core.
+pub fn init(u: Option<Uart>) {
+    // SAFETY: un core solo, nessuno sta usando la seriale.
+    unsafe { *addr_of_mut!(UART) = u }
 }
 
-fn base() -> Option<usize> {
-    Some(BASE.load(Ordering::Relaxed)).filter(|b| *b != 0)
+fn get() -> Option<Uart> {
+    // SAFETY: scritta una volta da `init`.
+    unsafe { *addr_of!(UART) }
 }
 
 /// Il numero dell'interrupt; `None` se la seriale non c'è o il device tree non lo dice.
 pub fn irq() -> Option<u32> {
-    base().map(|_| IRQ.load(Ordering::Relaxed)).filter(|i| *i != 0)
+    get().map(|u| u.irq).filter(|i| *i != 0)
 }
 
-pub fn put(c: u8) {
-    let Some(b) = base() else { return };
-    // SAFETY: registri della PL011, mappati come dispositivo da `mmu::enable`.
+/// Registro `n`: spostamento in byte nella PL011, numero del registro nella 16550.
+fn read(u: &Uart, n: u64) -> u32 {
+    // SAFETY: registri della seriale, mappati come dispositivo da `mmu::enable`.
     unsafe {
-        while rd((b + FR) as *const u32) & TXFF != 0 {}
-        wr(b as *mut u32, c as u32);
+        match u.kind {
+            UartKind::Pl011 => rd((u.base + n) as *const u32),
+            UartKind::Ns16550 { shift, width: 4 } => rd((u.base + (n << shift)) as *const u32),
+            UartKind::Ns16550 { shift, .. } => rd((u.base + (n << shift)) as *const u8) as u32,
+        }
     }
 }
 
-pub fn rx_irq_on() {
-    let Some(b) = base() else { return };
-    // SAFETY: come `put`.
+fn write(u: &Uart, n: u64, v: u32) {
+    // SAFETY: come `read`.
     unsafe {
-        wr((b + 0x30) as *mut u32, 0x301); // CR: UARTEN, TXE, RXE
-        wr((b + 0x38) as *mut u32, 1 << 4); // IMSC: RXIM
+        match u.kind {
+            UartKind::Pl011 => wr((u.base + n) as *mut u32, v),
+            UartKind::Ns16550 { shift, width: 4 } => wr((u.base + (n << shift)) as *mut u32, v),
+            UartKind::Ns16550 { shift, .. } => wr((u.base + (n << shift)) as *mut u8, v as u8),
+        }
+    }
+}
+
+pub fn put(c: u8) {
+    let Some(u) = get() else { return };
+    match u.kind {
+        UartKind::Pl011 => while read(&u, 0x18) & 1 << 5 != 0 {}, // FR.TXFF
+        UartKind::Ns16550 { .. } => while read(&u, 5) & 1 << 5 == 0 {}, // LSR.THRE
+    }
+    write(&u, 0, c as u32);
+}
+
+pub fn rx_irq_on() {
+    let Some(u) = get() else { return };
+    match u.kind {
+        UartKind::Pl011 => {
+            write(&u, 0x30, 0x301); // CR: UARTEN, TXE, RXE
+            write(&u, 0x38, 1 << 4); // IMSC: RXIM
+        }
+        UartKind::Ns16550 { .. } => {
+            write(&u, 4, read(&u, 4) | 1 << 3); // MCR.OUT2: senza, su alcune l'interrupt non esce
+            write(&u, 1, 1); // IER: byte ricevuto
+        }
     }
 }
 
 pub fn clear_irq() {
-    let Some(b) = base() else { return };
-    // SAFETY: come `put`.
-    unsafe { wr((b + 0x44) as *mut u32, 0x7FF) } // ICR
+    let Some(u) = get() else { return };
+    match u.kind {
+        UartKind::Pl011 => write(&u, 0x44, 0x7FF), // ICR
+        UartKind::Ns16550 { .. } => drop(read(&u, 2)), // IIR; il resto si spegne leggendo i byte
+    }
 }
 
-/// Svuota la coda di ricezione; ritorna i byte letti.
+/// Svuota la coda di ricezione, un byte alla volta.
 pub fn read_all(mut f: impl FnMut(u8)) {
-    let Some(b) = base() else { return };
-    // SAFETY: come `put`.
-    unsafe {
-        while rd((b + FR) as *const u32) & RXFE == 0 {
-            f(rd(b as *const u32) as u8);
-        }
+    let Some(u) = get() else { return };
+    let empty = || match u.kind {
+        UartKind::Pl011 => read(&u, 0x18) & 1 << 4 != 0, // FR.RXFE
+        UartKind::Ns16550 { .. } => read(&u, 5) & 1 == 0, // LSR.DR
+    };
+    while !empty() {
+        f(read(&u, 0) as u8);
     }
 }

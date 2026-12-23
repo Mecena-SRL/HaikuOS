@@ -10,18 +10,31 @@ Il kernel (`arm64/`) non ha più gli indirizzi di QEMU `virt` scritti dentro: li
 ## Cosa succede
 1. `_start` (`main.rs`): da EL2 scende a EL1, applica le rilocazioni (il kernel è linkato a `0x40200000` ma gira dove lo mettono), azzera la `.bss`, toglie dalle cache le righe vecchie.
 2. `mmu::early`: una mappa di solo kernel e device tree.
-3. `haiku_mk::fdt::board` legge la scheda: RAM (`memory`), zone vietate (`/reserved-memory` con `no-map`), GIC v2 o v3, seriale PL011 (quella di `stdout-path`, anche come alias), interrupt del timer virtuale, PSCI con `smc` o `hvc`, virtio-mmio, fw_cfg. Gli indirizzi dentro un bus passano dalle sue `ranges`; i nodi con `status = "disabled"` si saltano.
+3. `haiku_mk::fdt::board` legge la scheda: RAM (`memory`), zone vietate (`/reserved-memory` con `no-map`), GIC v2 o v3, seriale PL011 o 16550 (quella di `stdout-path`, anche come alias), interrupt del timer virtuale, PSCI con `smc` o `hvc`, virtio-mmio, fw_cfg. Gli indirizzi dentro un bus passano dalle sue `ranges`; i nodi con `status = "disabled"` si saltano.
 4. `mmu::enable`: la mappa vera. Solo la RAM e i dispositivi della scheda; il resto, zone vietate comprese, non è mappato.
 
 La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. La RAM da lì in su non si usa.
 
+## Da un firmware UEFI, anche solo con ACPI
+`arm64/avvio` è un caricatore UEFI (`EFI/BOOT/BOOTAA64.EFI`). Legge `haikuos/kernel.img` dallo stesso disco, lo mette in RAM, lascia il firmware e salta al kernel come farebbe U-Boot.
+
+- Se il firmware dà un device tree, passa quello.
+- Se dà solo ACPI (i server Arm), ne costruisce uno: CPU e GIC dalla MADT, timer dalla GTDT, PSCI dalla FADT, console dalla SPCR, nodi NUMA dalla SRAT, processori, cluster, core e thread dalla PPTT, RAM dalla mappa di memoria UEFI. Il kernel legge così un formato solo, e la federazione dei processori funziona allo stesso modo.
+- Disco pronto da scrivere su una chiavetta: `arm64/avvio/scripts/disco.sh` → `build/haikuos-arm64-kernel.img`.
+- Se qualcosa manca lo scrive a schermo e torna al firmware.
+
+`arm64/uefi` è un'altra cosa: un programma che gira dentro il firmware, senza il kernel.
+
 ## Prove
-`arm64/scripts/test-scheda.sh`: Versal col tocco, `virt` con l'Image e 4 GB, kernel a cavallo di due GB partito da EL2, indirizzo storto. Il lettore: `cargo test -p haiku-mk`, anche con blob tagliati e guasti.
+- `arm64/scripts/test-scheda.sh`: Versal col tocco, `virt` con l'Image e 4 GB, kernel a cavallo di due GB partito da EL2, indirizzo storto, seriale 16550 su Raspberry Pi 3 (senza GIC: si ferma e lo dice).
+- `arm64/avvio/scripts/test-uefi.sh`: firmware EDK2 con solo ACPI, un processore e poi due (thread, NUMA, GICv3, da EL2); firmware col device tree; dischi guasti.
+- I lettori sull'host, anche con blob e tabelle tagliati e guasti: `cargo test -p haiku-mk` e `cargo test --lib` in `arm64/avvio`.
 
 ## Limiti
-- Mai provato su una scheda vera.
-- **Seriale solo PL011.** Molte schede hanno una 16550 (`snps,dw-apb-uart`): lì il kernel parte senza scrivere niente.
-- Solo device tree, niente ACPI: i server Arm che danno solo ACPI non partono.
-- Interrupt solo dal GIC: niente AIC dei Mac Apple.
-- Su Raspberry Pi i core si accendono in altro modo (`spin-table`, senza PSCI): questo kernel ne userebbe uno. Per le Pi c'è `rpi/`.
+- Mai provato su una scheda o un server veri.
+- Seriale PL011 o 16550. Sulla 16550 è provata solo la scrittura.
+- Con ACPI non si vedono i dispositivi descritti nel DSDT (codice AML): in QEMU niente virtio né schermo ramfb. I dischi e lo schermo dei server (PCI Express, GOP) sono da fare.
+- Con ACPI non si leggono le classi di efficienza dei core (grandi e piccoli contano uguale).
+- Secure Boot va spento: il caricatore non è firmato.
+- Interrupt solo dal GIC: niente AIC dei Mac Apple né Raspberry Pi 3. Le Pi con U-Boot e senza PSCI userebbero un core solo; per le Pi c'è `rpi/`.
 - L'heap è ancora una zona fissa dentro l'immagine (1 MB, 96 MB con la scrivania), non tutta la RAM.
