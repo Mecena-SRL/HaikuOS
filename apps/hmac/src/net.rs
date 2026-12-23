@@ -213,6 +213,10 @@ fn show(a: &[u8]) -> alloc::string::String {
 }
 const SERVICES: [(&str, u16); 8] = [("http", 80), ("https", 443), ("ssh", 22), ("ftp", 21), ("smtp", 25), ("domain", 53), ("pop3", 110), ("imap", 143)];
 
+/// Una riga di `getifaddrs`, coi suoi due indirizzi in coda.
+#[repr(C)]
+struct If { next: *mut If, name: *const u8, flags: u32, addr: *const [u8; 16], mask: *const [u8; 16], dst: usize, data: usize, at: [[u8; 16]; 2] }
+
 c! {
     fn socket(f: i32, t: i32, p: i32) -> i32 { call!(41, family(f), t, p) as i32 }
     fn socketpair(f: i32, t: i32, p: i32, o: *mut i32) -> i32 { call!(53, family(f), t, p, o) as i32 }
@@ -397,13 +401,27 @@ c! {
     fn inet_ntoa(a: u32) -> *const u8 { let t = &mut thread::me().text; put(t.as_mut_ptr(), 256, show(&a.to_le_bytes()).as_bytes()); t.as_ptr() }
     fn htons(v: u16) -> u16 { v.to_be() }
     fn htonl(v: u32) -> u32 { v.to_be() }
-    // Le schede di rete non si vedono da dentro la sandbox.
+    // Le schede vere non si vedono da dentro la sandbox.
     fn if_nametoindex(_n: usize) -> u32 { fail(6); 0 }
     fn if_indextoname(_i: u32, _b: usize) -> usize { fail(6); 0 }
     fn if_nameindex() -> *mut [usize; 2] { malloc::calloc(1, 16).cast() }
     fn if_freenameindex(p: *mut u8) { malloc::free(p) }
-    fn getifaddrs(o: *mut usize) -> i32 { *o = 0; 0 }
-    fn freeifaddrs(_o: usize) {}
+    /// Il computer stesso e la rete: l'indirizzo è quello da cui si uscirebbe (non parte niente).
+    fn getifaddrs(o: *mut *mut If) -> i32 {
+        let (mut me, s) = ([0u8; 16], raw!(41, 2, 0x80002, 0));
+        if s >= 0 { if raw!(42, s, [2u8, 0, 0, 9, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0].as_ptr(), 16) == 0 { raw!(51, s, me.as_mut_ptr(), &mut 16u32 as *mut u32); } raw!(3, s); }
+        let v = malloc::calloc(2, size_of::<If>()) as *mut If;
+        let n = if me[4..8] == [0; 4] { 1 } else { 2 };
+        for (i, (name, f, a, m)) in [(c"lo0", 0x8049, [127, 0, 0, 1], [255, 0, 0, 0]), (c"en0", 0x8863, [me[4], me[5], me[6], me[7]], [255, 255, 255, 0])].into_iter().take(n).enumerate() {
+            let e = v.add(i);
+            let ip = |a: [u8; 4]| [16, 2, 0, 0, a[0], a[1], a[2], a[3], 0, 0, 0, 0, 0, 0, 0, 0];
+            (*e).at = [ip(a), ip(m)];
+            ((*e).next, (*e).name, (*e).flags, (*e).addr, (*e).mask) = (if i + 1 < n { e.add(1) } else { null_mut() }, name.as_ptr().cast(), f, &raw const (*e).at[0], &raw const (*e).at[1]);
+        }
+        *o = v;
+        0
+    }
+    fn freeifaddrs(o: *mut u8) { malloc::free(o) }
     fn res_9_ninit(_s: usize) -> i32 { -1 }
     fn res_9_nclose(_s: usize) {}
 }
