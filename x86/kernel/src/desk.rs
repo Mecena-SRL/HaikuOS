@@ -118,7 +118,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
-    haiku_desk::wifi::set(&crate::ar9271::HOOKS);
+    haiku_desk::wifi::set(&crate::wifi::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();
@@ -223,7 +223,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::usbnet::test();
         }
         if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
-            crate::ar9271::test();
+            crate::wifi::test();
         }
         crate::nasd::poll();
         crate::cpumk::organize();

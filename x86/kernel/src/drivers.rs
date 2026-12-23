@@ -172,10 +172,16 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
+    // USB 2.0 (EHCI), solo con la feature `ehci`: i controller li tiene `usbbus`.
+    crate::ehci::init();
+    // USB 1.1 (feature `usb11`), dopo l'EHCI che gli lascia le porte low/full speed.
+    crate::usb11::init();
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
     crate::usbhid::radios();
+    // Wi-Fi Intel o Realtek su PCI, se non c'è già una chiavetta.
+    crate::wifi::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.

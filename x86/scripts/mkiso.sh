@@ -64,9 +64,12 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
-# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), circa 1,3 MB. Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu nvidia)
+# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Wi-Fi Intel e Realtek (chiusi: SOURCE.md in
+# firmware/iwlwifi e firmware/rtw89). In tutto al massimo 8 MB (`FW_MAX` in loader.asm e mem.rs). Il disco BIOS non cambia.
+FW_DIRS=(ath9k_htc amdgpu nvidia iwlwifi rtw89)
 for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; done
+# Il driver Realtek è scritto a partire da codice BSD-3-Clause: l'avviso viaggia col sistema.
+cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
@@ -87,7 +90,14 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+    --exclude=boot/nvfw.tar -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+# I firmware non si ripetono: la ISO li carica già da soli e l'installer li prende da lì. Oltre i limiti il
+# loader ignora il modulo senza dirlo, e la live si crederebbe un disco installato.
+for m in "inst IN_MAX" "nvfw FW_MAX"; do
+    read -r n k <<<"$m"
+    max=$(($(awk -v k="$k" '$1 == k && $2 == "equ" {print $3}' boot/loader.asm)))
+    [ "$(stat -c %s "build/iso/boot/$n.tar")" -le "$max" ] || { echo "$n.tar supera $max byte (loader.asm)"; exit 1; }
+done
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \

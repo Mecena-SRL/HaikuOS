@@ -150,6 +150,7 @@ pub fn suspend() -> bool {
         return false;
     }
     crate::usbhid::sleep();
+    crate::wifi::sleep();
     crate::snd::sleep();
     crate::smp::arm();
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
@@ -164,6 +165,7 @@ pub fn suspend() -> bool {
     if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
         crate::snd::wake();
+        crate::wifi::wake();
         crate::unimem::wake();
         crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
@@ -180,6 +182,7 @@ pub fn suspend() -> bool {
     crate::apic::init();
     crate::snd::wake();
     crate::usbhid::wake();
+    crate::wifi::wake();
     crate::smp::restart();
     crate::unimem::wake();
     crate::nic::start_core(crate::smp::count());
@@ -189,7 +192,7 @@ pub fn suspend() -> bool {
 
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
-    crate::ar9271::halt();
+    crate::wifi::halt();
     unsafe {
         outb(0xCF9, 0x06);
         outb(0x64, 0xFE);

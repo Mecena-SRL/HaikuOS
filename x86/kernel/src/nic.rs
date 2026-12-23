@@ -1,5 +1,5 @@
-//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000, e i driver sans-io di
-//! `nicpci.rs`: RTL8139, PCnet, igb), DHCP per ognuna,
+//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000, rtl8168, e i driver
+//! sans-io di `nicpci.rs`: RTL8139, PCnet, igb), DHCP per ognuna,
 //! interfaccia predefinita per il traffico in uscita. Base per multi-rete e router.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -12,7 +12,7 @@ use haiku_router::eth::{Arp, ARP_LEN};
 use haiku_router::fuse::{Class, Fuse, Medium, Prefer};
 
 use crate::console::{put_dec, puts};
-use crate::{e1000, timer, usbnet, vnet};
+use crate::{e1000, r8169, timer, usbnet, vnet};
 
 /// Una scheda: invio e ricezione di frame Ethernet.
 pub trait Port {
@@ -56,6 +56,21 @@ impl Port for vnet::Net {
 impl Port for e1000::E1000 {
     fn name(&self) -> &'static str {
         "e1000"
+    }
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn tx(&mut self, frame: &[u8]) -> bool {
+        self.send(frame)
+    }
+    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
+        self.recv(out, us)
+    }
+}
+
+impl Port for r8169::R8169 {
+    fn name(&self) -> &'static str {
+        "rtl8168"
     }
     fn mac(&self) -> [u8; 6] {
         self.mac
@@ -298,8 +313,12 @@ pub fn init() -> usize {
     if let Some(e) = e1000::probe() {
         ports.push(Box::new(e));
     }
+    if let Some(r) = r8169::probe() {
+        ports.push(Box::new(r));
+    }
     crate::nicpci::banner();
-    ports.extend(crate::nicpci::probe());
+    let rtl8168 = ports.iter().any(|p| p.name() == "rtl8168");
+    ports.extend(crate::nicpci::probe(rtl8168));
     for p in ports {
         add(p);
     }

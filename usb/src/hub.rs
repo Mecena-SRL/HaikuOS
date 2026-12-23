@@ -7,9 +7,11 @@ use core::fmt;
 use crate::pipe::{Pipes, XferError};
 use crate::setup;
 
+pub const PORT_ENABLE: u16 = 1;
 pub const PORT_RESET: u16 = 4;
 pub const PORT_POWER: u16 = 8;
 pub const C_PORT_CONNECTION: u16 = 16;
+pub const C_PORT_ENABLE: u16 = 17;
 pub const C_PORT_RESET: u16 = 20;
 /// Solo SuperSpeed: reset «caldo», per un collegamento che il reset normale non rimette in piedi.
 pub const BH_PORT_RESET: u16 = 28;

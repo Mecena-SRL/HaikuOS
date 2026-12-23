@@ -3,7 +3,7 @@
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli AMD
 //! compressi, con la loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
-//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.
+//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, scheda Wi-Fi) e basta.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,14 +13,23 @@ use blake2::{Blake2s256, Digest};
 pub const NVIDIA: &str = "gpu-nvidia";
 pub const AMD: &str = "gpu-amd";
 const AR: &str = crate::ar9271::DRIVER;
+const IW: &str = crate::iwlwifi::DRIVER;
+const RT: &str = crate::rtw89::DRIVER;
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 22] = [
+const LIST: [(&str, &str, usize, &str); 27] = [
     // Una famiglia di schede per archivio (firmware/amdgpu/SOURCE.md).
     (AMD, "navi10.tar.gz", 307140, "7e4faa21694f950bda53b97acff193e7cdcf606bb0f131098eb231d9bf93ac01"),
     (AMD, "navi12.tar.gz", 323724, "5160534354396e5633788c606b9225e1e892d2ff06dba82f2dd4c6976108b357"),
     (AMD, "navi14.tar.gz", 373534, "cc7378eb4c151ea111047000192f38ccc8ae31e84bd9bf7ae1f49d912c2ec21a"),
+    // Firmware chiuso di Realtek per RTL8852BE, da linux-firmware (firmware/rtw89/SOURCE.md).
+    (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
+    // Firmware chiuso di Intel per AX200, AX201 e AX210, da linux-firmware (firmware/iwlwifi/SOURCE.md).
+    (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
+    (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
+    (IW, "iwlwifi-ty-a0-gf-a0-77.ucode", 1594276, "d34502535929b09e568f251bbea5fbb032defa79794970db12f42a69df9cab5e"),
+    (IW, "iwlwifi-ty-a0-gf-a0.pnvm", 55020, "73c6a20771c0b8f5026a9d491ef336f7e305316a45b945bd926d3d553567b3b2"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NVIDIA, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
@@ -68,6 +77,8 @@ pub fn find<'a>(tar: &'a [u8], name: &str) -> Option<&'a [u8]> {
 /// Cartella del driver nel modulo e licenza che deve viaggiare con i suoi file.
 fn dir(driver: &str) -> (&'static str, &'static str) {
     match driver {
+        IW => ("iwlwifi", "LICENCE.iwlwifi-firmware"),
+        RT => ("rtw89", "LICENCE.rtlwifi-firmware.txt"),
         NVIDIA => ("nvidia", "LICENCE.nvidia"),
         AMD => ("amdgpu", "LICENSE.amdgpu"),
         _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),

@@ -87,7 +87,7 @@ impl Io {
     fn flush(&mut self) -> Result<(), HttpError> {
         let (n, h) = (self.idx, self.h);
         let data = &self.out[..self.used];
-        crate::ar9271::settle(n);
+        crate::wifi::settle(n);
         nic::with(n, |i| block::write_all(&mut i.link, h, data, &clock, self.wait))
             .ok_or_else(|| HttpError::Transport(String::from("rete non attiva")))?
             .map_err(|e| HttpError::Transport(format!("{e:?}")))?;
@@ -101,7 +101,7 @@ impl Io {
             inc.resize(inc.len() * 2, 0);
         }
         let (n, h, wait) = (self.idx, self.h, self.wait);
-        crate::ar9271::settle(n);
+        crate::wifi::settle(n);
         let buf = &mut inc[*used..];
         let got = nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, wait))
             .ok_or_else(|| HttpError::Transport(String::from("rete non attiva")))?

@@ -486,6 +486,13 @@ name = "haiku-gpu"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-hwdb"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
 name = "haiku-mk"
 version = "0.1.0"
 dependencies = [

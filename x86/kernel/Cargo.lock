@@ -655,6 +655,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-ehci"
+version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
+
+[[package]]
 name = "haiku-elfload"
 version = "0.1.0"
 
@@ -722,6 +729,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-iwl"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
+]
+
+[[package]]
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
@@ -737,6 +752,7 @@ dependencies = [
  "haiku-cushion",
  "haiku-desk",
  "haiku-disks",
+ "haiku-ehci",
  "haiku-elfload",
  "haiku-engine",
  "haiku-fusion",
@@ -744,6 +760,7 @@ dependencies = [
  "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
+ "haiku-iwl",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",
@@ -754,6 +771,8 @@ dependencies = [
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",
+ "haiku-rtl8169",
+ "haiku-rtw89",
  "haiku-sched",
  "haiku-serial",
  "haiku-server",
@@ -765,6 +784,8 @@ dependencies = [
  "haiku-unimem",
  "haiku-updfetch",
  "haiku-usb",
+ "haiku-usb11",
+ "haiku-usbhost",
  "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
@@ -887,6 +908,18 @@ name = "haiku-router"
 version = "0.1.0"
 dependencies = [
  "blake2",
+]
+
+[[package]]
+name = "haiku-rtl8169"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-rtw89"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
 ]
 
 [[package]]
@@ -1017,6 +1050,20 @@ version = "0.1.0"
 dependencies = [
  "haiku-hid",
  "haiku-serial",
+]
+
+[[package]]
+name = "haiku-usb11"
+version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
+
+[[package]]
+name = "haiku-usbhost"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]

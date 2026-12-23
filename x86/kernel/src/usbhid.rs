@@ -219,7 +219,7 @@ impl Host {
         }
         while let Some(k) = self.radios.iter().position(|r| r.0 == p) {
             let r = self.radios.remove(k);
-            crate::ar9271::stop(&mut self.hc, r.1, false);
+            crate::wifi::stop(&mut self.hc, r.1, false);
             crate::btusb::stop(&mut self.hc, r.1);
         }
         // La scheda la toglie il motore, che poi libera lo slot.
@@ -487,7 +487,7 @@ pub fn sounds() -> bool {
 pub fn radios() {
     for (h, d, c, wifi) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
         if wifi {
-            crate::ar9271::start(h, d, &c);
+            crate::wifi::start(h, d, &c);
         } else {
             crate::btusb::start(h, d, &c);
         }
@@ -507,7 +507,7 @@ pub fn sleep() {
             crate::usbnet::stop(&mut h.hc, n.1);
         }
         for r in core::mem::take(&mut h.radios) {
-            crate::ar9271::stop(&mut h.hc, r.1, true);
+            crate::wifi::stop(&mut h.hc, r.1, true);
             crate::btusb::stop(&mut h.hc, r.1);
         }
     }
@@ -557,11 +557,12 @@ pub fn set_wheel(on: bool) {
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
         crate::bce::poll();
+        crate::usbbus::poll();
         if let Some(s) = state() {
             poll(s);
         }
         radios();
-        crate::ar9271::tick();
+        crate::wifi::tick();
     }
     state()?.q.pop_front()
 }

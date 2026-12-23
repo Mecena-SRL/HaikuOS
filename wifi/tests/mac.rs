@@ -61,6 +61,15 @@ fn reti_trovate() {
     assert_eq!(got, [(2, -35), (3, -50)], "la più debole esce, stesso BSSID aggiornato");
 }
 
+#[test]
+fn velocita_per_banda() {
+    let mut out = [0u8; 256];
+    let n = mac::assoc_request(&mut out, STA, AP, b"Casa", 6, &[], 1).unwrap();
+    assert!(out[..n].windows(3).any(|w| w == [1, 8, 0x82]) && out[..n].ends_with(&[50, 4, 0x30, 0x48, 0x60, 0x6c]));
+    let n = mac::assoc_request(&mut out, STA, AP, b"Casa", 36, &[], 1).unwrap();
+    assert!(out[..n].ends_with(&[1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]), "a 5 GHz niente CCK");
+}
+
 fn send(s: Step) -> usize {
     match s {
         Step::Send(n) => n,
@@ -111,6 +120,16 @@ fn wpa2_completo() {
         x => panic!("{x:?}"),
     }
     assert!(l.up());
+    // Rinnovo della chiave di gruppo: la nuova arriva al driver, con la risposta da mandare.
+    let nuova = Gtk { id: 2, key: [0x78; 16], rsc: 0 };
+    let k = ap::group1(&mut m, 3, &p, &nuova);
+    match l.receive(&eapol(&m[..k]), &mut out) {
+        Step::Group { send, gtk } => {
+            assert_eq!(gtk, nuova);
+            assert!(ap::verify(&out[32..send], &p).is_some());
+        }
+        x => panic!("{x:?}"),
+    }
     // Password sbagliata, vista dall'AP: tace e poi ci stacca.
     let (mut l, _) = Link::start(bss(&wpa::RSN_IE), STA, b"sbagliata!", [5; 96], &mut out).unwrap();
     l.receive(&from_ap(11, &[0, 0, 2, 0, 0, 0]), &mut out);

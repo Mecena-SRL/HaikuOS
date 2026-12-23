@@ -54,7 +54,13 @@ haiku-profile = { path = "../../profile" }
 haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
+haiku-rtl8169 = { path = "../../rtl8169" }
+haiku-ehci = { path = "../../ehci" }
+haiku-usbhost = { path = "../../usbhost" }
+haiku-usb11 = { path = "../../usb11" }
 haiku-nicdrv = { path = "../../nicdrv" }
+haiku-iwl = { path = "../../iwl" }
+haiku-rtw89 = { path = "../../rtw89" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
@@ -67,6 +73,11 @@ hdraw = { path = "../../hdraw" }
 haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
+# EHCI (USB 2.0): tastiere e mouse high speed e dietro un hub. Spento: toglie al BIOS la tastiera
+# USB; per quelle sulle porte del PC serve anche `usb11` (docs/driver-sources.md).
+ehci = []
+# UHCI e OHCI (USB 1.1) con tastiere e mouse, anche dietro un hub. Spento: vedi src/usb11.rs.
+usb11 = ["ehci"]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
 # Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).

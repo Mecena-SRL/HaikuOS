@@ -6,7 +6,7 @@
 bits 32
 
 FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
-FW_MAX equ 0x00400000
+FW_MAX equ 0x00800000                              ; 8 MB, come in mem.rs
 IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB, fino all'heap grande a 128
 IN_MAX equ 0x01c00000
 

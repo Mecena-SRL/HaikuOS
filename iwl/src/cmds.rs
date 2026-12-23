@@ -1,0 +1,280 @@
+//! Comandi al firmware (API 77): solo la disposizione dei byte, provata nei test.
+use haiku_wifi::mac::{Mac, BROADCAST};
+
+/// Scrittore di campi little endian a posto fisso.
+pub struct Buf<const N: usize>(pub [u8; N]);
+
+impl<const N: usize> Buf<N> {
+    pub fn new() -> Self {
+        Buf([0; N])
+    }
+    pub fn b(&mut self, at: usize, v: &[u8]) -> &mut Self {
+        self.0[at..at + v.len()].copy_from_slice(v);
+        self
+    }
+    pub fn w8(&mut self, at: usize, v: u8) -> &mut Self {
+        self.b(at, &[v])
+    }
+    pub fn w16(&mut self, at: usize, v: u16) -> &mut Self {
+        self.b(at, &v.to_le_bytes())
+    }
+    pub fn w32(&mut self, at: usize, v: u32) -> &mut Self {
+        self.b(at, &v.to_le_bytes())
+    }
+    pub fn w64(&mut self, at: usize, v: u64) -> &mut Self {
+        self.b(at, &v.to_le_bytes())
+    }
+}
+
+pub const ADD: u32 = 1;
+pub const MODIFY: u32 = 2;
+
+/// Gruppi e numeri dei comandi e degli avvisi usati.
+pub mod id {
+    pub const ALIVE: (u8, u8) = (0, 0x01);
+    pub const ERROR: (u8, u8) = (0, 0x02);
+    pub const INIT_COMPLETE: (u8, u8) = (0, 0x04);
+    pub const PHY_CONTEXT: (u8, u8) = (0, 0x08);
+    pub const SCAN_CFG: (u8, u8) = (0, 0x0c);
+    pub const SCAN_REQ: (u8, u8) = (0, 0x0d);
+    pub const SCAN_ABORT: (u8, u8) = (0, 0x0e);
+    pub const SCAN_DONE: (u8, u8) = (0, 0x0f);
+    pub const ADD_STA_KEY: (u8, u8) = (0, 0x17);
+    pub const ADD_STA: (u8, u8) = (0, 0x18);
+    pub const TX: (u8, u8) = (0, 0x1c);
+    pub const MAC_CONTEXT: (u8, u8) = (0, 0x28);
+    pub const BINDING: (u8, u8) = (0, 0x2b);
+    pub const POWER: (u8, u8) = (0, 0x77);
+    pub const TX_ANT: (u8, u8) = (0, 0x98);
+    pub const BT_CONFIG: (u8, u8) = (0, 0x9b);
+    pub const MISSED_BEACONS: (u8, u8) = (0, 0xa2);
+    pub const MAC_POWER: (u8, u8) = (0, 0xa9);
+    pub const RX_MPDU: (u8, u8) = (0, 0xc1);
+    pub const MCC_UPDATE: (u8, u8) = (0, 0xc8);
+    pub const SF_CFG: (u8, u8) = (0, 0xd1);
+    pub const SOC_CONFIG: (u8, u8) = (2, 0x01);
+    pub const INIT_CFG: (u8, u8) = (2, 0x03);
+    pub const SESSION: (u8, u8) = (3, 0x05);
+    pub const SESSION_NOTE: (u8, u8) = (3, 0xfb);
+    pub const TEMP_THS: (u8, u8) = (4, 0x04);
+    pub const RLC_CONFIG: (u8, u8) = (5, 0x08);
+    pub const TLC_CONFIG: (u8, u8) = (5, 0x0f);
+    pub const QUEUE_CONFIG: (u8, u8) = (5, 0x17);
+    pub const NVM_COMPLETE: (u8, u8) = (0x0c, 0x00);
+    pub const NVM_INFO: (u8, u8) = (0x0c, 0x02);
+}
+
+/// Un canale che le regole del paese permettono.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Channel {
+    pub number: u8,
+    /// Il firmware vi può mandare sonde.
+    pub active: bool,
+}
+
+/// Canali nell'ordine delle tabelle del firmware (2,4 e 5 GHz; i 6 GHz che seguono non servono).
+const CHANNELS: [u8; 51] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136,
+    140, 144, 149, 153, 157, 161, 165, 169, 173, 177, 181,
+];
+pub const MAX_CHANNELS: usize = CHANNELS.len();
+
+/// Tabella dei permessi (`u32` per canale) → canali usabili.
+pub fn channels(table: &[u8]) -> ([Channel; MAX_CHANNELS], usize) {
+    let (mut out, mut n) = ([Channel::default(); MAX_CHANNELS], 0);
+    for (&number, f) in CHANNELS.iter().zip(table.chunks_exact(4)) {
+        if f[0] & 1 != 0 {
+            out[n] = Channel { number, active: f[0] & 8 != 0 };
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// Banda per il firmware: 0 = 5 GHz, 1 = 2,4 GHz.
+fn band(channel: u8) -> u8 {
+    (channel <= 14) as u8
+}
+
+pub fn smart_fifo(associated: bool) -> Buf<92> {
+    let mut b = Buf::new();
+    b.w32(0, if associated { 1 } else { 3 }).w32(4, 4096).w32(8, if associated { 4096 } else { 8192 });
+    for i in 0..10 {
+        b.w32(12 + 4 * i, 1_000_000);
+    }
+    let full: [u32; 10] = if associated { [2016, 320, 2016, 320, 10016, 2016, 2016, 320, 2016, 320] } else { [400, 160, 400, 160, 400, 160, 400, 160, 400, 160] };
+    for (i, v) in full.into_iter().enumerate() {
+        b.w32(52 + 4 * i, v);
+    }
+    b
+}
+
+pub fn mcc_update() -> Buf<28> {
+    let mut b = Buf::new();
+    // "ZZ": il paese che la scheda sa già.
+    b.w16(0, (b'Z' as u16) << 8 | b'Z' as u16).w8(2, 0x10);
+    b
+}
+
+/// Lunghezza del comando di scansione.
+pub const SCAN_LEN: usize = 1940;
+
+/// Scansione di tutti i `chans` con una sonda a tutte le reti. `linked`: torna spesso sul canale
+/// della rete in uso.
+pub fn scan(own: Mac, chans: &[Channel], linked: bool) -> Buf<SCAN_LEN> {
+    const GEN: usize = 8;
+    const CH: usize = 44;
+    const PERIOD: usize = 584;
+    const PROBE: usize = 596;
+    const BUF: usize = PROBE + 20;
+    let mut b = Buf::new();
+    b.w32(4, 6);
+    // Riferisci tutte le reti, permanenza adattiva.
+    b.w16(GEN, 0x82).b(GEN + 4, &[10, 10, 2, 8, 10]).w16(GEN + 10, 300).w32(GEN + 28, 6).b(GEN + 32, &[110, 110]);
+    if linked {
+        // Fuori al massimo 120 unità, poi 30 a casa, per tutte e due le radio.
+        b.w32(GEN + 12, 120).w32(GEN + 16, 120).w32(GEN + 20, 30).w32(GEN + 24, 30);
+    }
+    b.b(CH, &[0x20, chans.len() as u8, 10, 2]);
+    for (i, c) in chans.iter().enumerate() {
+        let at = CH + 4 + 8 * i;
+        b.w32(at, c.active as u32).b(at + 4, &[c.number, band(c.number), 1, 0]);
+    }
+    b.w8(PERIOD + 2, 1);
+    // Sonda: intestazione con nome vuoto, poi le velocità per banda; il firmware mette il canale.
+    let head = 26;
+    let mut h = [0u8; 26];
+    h[0] = 0x40;
+    h[4..10].copy_from_slice(&BROADCAST);
+    h[10..16].copy_from_slice(&own);
+    h[16..22].copy_from_slice(&BROADCAST);
+    let low: [u8; 19] = [1, 8, 2, 4, 11, 22, 12, 18, 24, 36, 50, 4, 48, 72, 96, 108, 3, 1, 0];
+    let high: [u8; 10] = [1, 8, 12, 18, 24, 36, 48, 72, 96, 108];
+    b.b(BUF, &h).b(BUF + head, &low).b(BUF + head + low.len(), &high);
+    b.w16(PROBE + 2, head as u16);
+    b.w16(PROBE + 4, head as u16).w16(PROBE + 6, low.len() as u16);
+    b.w16(PROBE + 8, (head + low.len()) as u16).w16(PROBE + 10, high.len() as u16);
+    b
+}
+
+/// Interruzione della scansione 0.
+pub fn scan_abort() -> Buf<8> {
+    Buf::new()
+}
+
+pub fn phy_context(action: u32, channel: u8) -> Buf<32> {
+    let mut b = Buf::new();
+    b.w32(4, action).w32(8, channel as u32).w8(12, band(channel));
+    b
+}
+
+/// Antenne di ricezione: tutte e due, per la diversità anche con un solo flusso.
+pub fn rlc(rx_ant: u8) -> Buf<32> {
+    let mut b = Buf::new();
+    b.w32(4, (rx_ant as u32) << 1 | 2 << 10 | 2 << 12);
+    b
+}
+
+pub fn binding() -> Buf<28> {
+    let mut b = Buf::new();
+    b.w32(4, ADD).w32(12, u32::MAX).w32(16, u32::MAX);
+    b
+}
+
+/// Istante di un beacon dell'AP, per agganciarsi al suo orologio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beacon {
+    /// Orologio dell'AP nel beacon e orologio della scheda all'arrivo.
+    pub tsf: u64,
+    pub local: u32,
+    /// Intervallo (unità da 1024 µs), periodo e conto del DTIM.
+    pub interval: u16,
+    pub dtim_period: u8,
+    pub dtim_count: u8,
+    pub short_slot: bool,
+}
+
+impl Beacon {
+    /// Da un beacon intero, se porta l'elemento TIM.
+    pub fn parse(f: &[u8], local: u32) -> Option<Beacon> {
+        if f.len() < 36 || f[0] != 0x80 {
+            return None;
+        }
+        let mut b = Beacon { tsf: u64::from_le_bytes(f[24..32].try_into().ok()?), local, interval: u16::from_le_bytes([f[32], f[33]]), ..Default::default() };
+        b.short_slot = f[35] & 4 != 0;
+        let mut e = &f[36..];
+        while let [id, len, rest @ ..] = e {
+            let v = rest.get(..*len as usize)?;
+            if *id == 5 && v.len() >= 2 {
+                (b.dtim_count, b.dtim_period) = (v[0], v[1]);
+                return (b.interval > 0 && b.dtim_period > 0).then_some(b);
+            }
+            e = &rest[*len as usize..];
+        }
+        None
+    }
+}
+
+/// Contesto MAC di una stazione: `bss` = (BSSID, canale), `joined` = (beacon, numero dato dall'AP).
+pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8)>, joined: Option<(Beacon, u16)>) -> Buf<148> {
+    let (bssid, channel) = bss.unwrap_or((BROADCAST, 1));
+    let mut b = Buf::new();
+    b.w32(4, action).w32(8, 5).b(16, &own).b(24, &bssid);
+    // Velocità delle conferme: 1-11 a 2,4 GHz; 6, 12 e 24 ovunque.
+    b.w32(32, if channel <= 14 { 0xf } else { 0 }).w32(36, 0x15);
+    if channel > 14 || joined.is_some_and(|j| j.0.short_slot) {
+        b.w32(48, 0x10);
+    }
+    // Trame a gruppi; i beacon solo finché non si è collegati.
+    b.w32(52, if joined.is_some() { 4 } else { 0x44 });
+    for (i, (min, max, aifs, txop)) in [(15u16, 1023u16, 7u8, 0u16), (15, 1023, 3, 0), (7, 15, 2, 3008), (3, 7, 2, 1504)].into_iter().enumerate() {
+        let at = 60 + 8 * i;
+        b.w16(at, min).w16(at + 2, max).w8(at + 4, aifs).w8(at + 5, 2 << i).w16(at + 6, txop);
+    }
+    const STA: usize = 100;
+    b.w32(STA + 32, 10);
+    if let Some((k, aid)) = joined {
+        let wait = k.dtim_count as u64 * k.interval as u64 * 1024;
+        b.w32(STA, 1).w32(STA + 4, k.local.wrapping_add(wait as u32)).w64(STA + 8, k.tsf.wrapping_add(wait));
+        b.w32(STA + 16, k.interval as u32).w32(STA + 24, k.interval as u32 * k.dtim_period as u32);
+        b.w32(STA + 36, aid as u32).w32(STA + 40, k.local);
+    }
+    b
+}
+
+/// L'AP come stazione 0; di nuovo con `aid` dopo l'associazione.
+pub fn station(ap: Mac, aid: Option<u16>) -> Buf<48> {
+    let mut b = Buf::new();
+    b.w8(0, aid.is_some() as u8).w16(2, 0xffff).b(8, &ap);
+    // Larghezza 20 MHz, un flusso, MIMO attivo o no: tutto a zero.
+    b.w32(24, 3 << 26 | 3 << 28 | 1 << 17).w16(36, aid.unwrap_or(0));
+    b
+}
+
+/// Radio riservata all'associazione per `ms`.
+pub fn session(ms: u32) -> Buf<24> {
+    let mut b = Buf::new();
+    b.w32(4, ADD).w32(12, ms * 1000 / 1024);
+    b
+}
+
+/// Scelta della velocità al firmware tra quelle comuni con l'AP (solo 802.11a/b/g).
+pub fn rates(channel: u8, antennas: u8) -> Buf<28> {
+    let mut b = Buf::new();
+    b.w8(6, antennas).w16(10, if channel <= 14 { 0xfff } else { 0xff0 });
+    b
+}
+
+/// Chiave CCMP nel posto `slot` della scheda.
+pub fn key(slot: u8, keyid: u8, group: bool, mfp: bool, k: &[u8; 16]) -> Buf<76> {
+    let mut b = Buf::new();
+    let flags = 2 | 8 | (keyid as u16 & 3) << 8 | (group as u16) << 14 | (mfp as u16) << 15;
+    b.w8(1, slot).w16(2, flags).b(4, k);
+    b
+}
+
+pub fn mac_power() -> Buf<40> {
+    let mut b = Buf::new();
+    b.w16(6, 25); // un frame vuoto ogni 25 s di silenzio
+    b
+}
