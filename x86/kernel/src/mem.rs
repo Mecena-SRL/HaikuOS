@@ -75,6 +75,38 @@ pub fn fw_module() -> Option<(usize, usize)> {
     (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
 }
 
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 52 MB e lascia a 0x6A0
+/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
+const UC_BASE: usize = 0x0340_0000;
+const UC_MAX: usize = 0x00A0_0000;
+
+pub fn ucode_module() -> Option<&'static [u8]> {
+    // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
+    let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
+    let len = rd(0x6A8);
+    let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
+    // SAFETY: zona in identità verificata in RAM. Si legge solo prima di `init_phys`, che la dà all'allocatore.
+    ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
+}
+
+/// L'aggiornamento scelto, copiato dopo l'archivio, da tenere sempre (serve a ogni risveglio): (inizio, fine).
+static mut UC_KEEP: (usize, usize) = (0, 0);
+
+/// Copia `u` in un posto suo, allineato a una pagina, e ne dà l'indirizzo. Prima di `init_phys`.
+pub fn keep_ucode(u: &[u8]) -> Option<usize> {
+    let to = (UC_BASE + ucode_module()?.len()).next_multiple_of(4096);
+    let end = to + u.len();
+    if end > PHYS_TOP || !ram_covers(to, end) {
+        return None;
+    }
+    // SAFETY: RAM oltre l'archivio, non ancora data all'allocatore; un solo core.
+    unsafe {
+        core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
+        UC_KEEP = (to, end);
+    }
+    Some(to)
+}
+
 /// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
 /// 100 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
 pub fn inst_module() -> Option<&'static [u8]> {
@@ -94,11 +126,12 @@ pub fn live() -> bool {
 }
 
 /// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB), escluse le
-/// pagine in uso (vedi `first_free_page`) e l'archivio firmware. Solo la RAM sotto 256 MB.
+/// pagine in uso (vedi `first_free_page`), l'archivio firmware e il microcodice. Solo la RAM sotto 256 MB.
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
-    let (hole_lo, hole_hi) = fw_module().map_or((0, 0), |(b, n)| (b / 4096, (b + n).div_ceil(4096)));
+    // Buchi in ordine di indirizzo.
+    let holes = [fw_module().map_or((0, 0), |(b, n)| (b, b + n)), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -113,12 +146,15 @@ pub fn init_phys() -> usize {
             let first = (base as usize).div_ceil(4096).max(low);
             // Sopra 64 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
             let end = ((base + len) as usize / 4096).min(Phys::PAGES).min(PHYS_TOP / 4096);
-            // Sotto e sopra l'archivio firmware (senza archivio il buco è (0, 0)).
-            for (a, b) in [(first, end.min(hole_lo)), (first.max(hole_hi), end)] {
+            // Tra un buco e l'altro (quello che manca è (0, 0)).
+            let mut a = first;
+            for (lo, hi) in holes.into_iter().filter(|h| h.1 > 0).chain([(end, end)]) {
+                let b = end.min(lo);
                 if b > a {
                     phys.release(a, b - a);
                     pages += b - a;
                 }
+                a = a.max(hi);
             }
         }
     }
