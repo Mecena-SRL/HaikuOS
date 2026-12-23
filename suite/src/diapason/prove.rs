@@ -41,7 +41,24 @@ fn suonate(colpi: &[Colpo], fine: i64) -> Vec<(i64, i64, u8, u8)> {
     v
 }
 
+/// Un giro del ciclo: da dove a dove, contando i tick senza tornare indietro, e dove comincia nel brano.
+pub(super) struct Giro {
+    pub da: i64,
+    pub a: i64,
+    pub qui: u32,
+}
+
 impl Song {
+    /// Il giro `k` di chi è partito da `da`.
+    pub(super) fn giro_n(&self, da: u32, k: i64) -> Giro {
+        match self.giro_da(da) {
+            None if k > 0 => Giro { da: i64::MAX, a: i64::MAX, qui: 0 },
+            None => Giro { da: da as i64, a: i64::MAX, qui: da },
+            Some((_, b)) if k == 0 => Giro { da: da as i64, a: b as i64, qui: da },
+            Some((a, b)) => Giro { da: b as i64 + (k - 1) * (b - a) as i64, a: b as i64 + k * (b - a) as i64, qui: a },
+        }
+    }
+
     /// Il ciclo in tick, se chi parte da `da` ci gira dentro.
     pub fn giro_da(&self, da: u32) -> Option<(u32, u32)> {
         let (a, b) = (self.cycle.0 * self.bar(), self.cycle.1 * self.bar());
@@ -51,19 +68,13 @@ impl Song {
     /// Ciò che si è suonato partendo da `da` fino a `fine`, un pezzo per giro del ciclo. Un giro in cui non si è suonato
     /// niente non è una prova; l'ultimo finisce con la battuta dell'ultima nota, non dove si è fermato.
     pub fn suonato(&self, da: u32, fine: i64, colpi: &[Colpo]) -> Vec<Region> {
-        let (bar, ciclo) = (self.bar(), self.giro_da(da));
-        // Dove comincia e finisce il giro `k`, senza tornare indietro; e nel brano.
-        let posto = |k: i64| match ciclo {
-            None => (da as i64, i64::MAX, da),
-            Some((_, b)) if k == 0 => (da as i64, b as i64, da),
-            Some((a, b)) => (b as i64 + (k - 1) * (b - a) as i64, b as i64 + k * (b - a) as i64, a),
-        };
+        let bar = self.bar();
         let mut v: Vec<Region> = Vec::new();
         let mut k = 0;
         let mut note: Vec<Note> = Vec::new();
         let mut tutte = suonate(colpi, fine).into_iter().filter(|n| n.0 >= da as i64 - TPQ as i64 / 4).peekable();
         while tutte.peek().is_some() {
-            let (a, b, qui) = posto(k);
+            let Giro { da: a, a: b, qui } = self.giro_n(da, k);
             // Fermarsi appena ricominciato il giro non è una prova.
             if k > 0 && fine - a < bar as i64 {
                 break;

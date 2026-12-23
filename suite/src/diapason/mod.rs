@@ -11,6 +11,7 @@ mod deck;
 pub mod gen;
 pub mod mano;
 pub mod monta;
+pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
 pub mod prove;
@@ -22,6 +23,7 @@ pub mod vento;
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
 pub use deck::{Direct, Mark, Place, Queue, Stage, Watch};
+pub use nastro::Nastro;
 pub use prove::Colpo;
 pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
@@ -888,7 +890,7 @@ impl Song {
                     let k = nums().ok().and_then(|v| v.first().copied()).ok_or_else(|| bad(l))?;
                     let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(r) = last {
-                        r.skip = k.clamp(0, (MAX_BARS * 4 * TPQ) as i64) as u32;
+                        r.skip = k.clamp(0, (MAX_BARS * 64 * TPQ) as i64) as u32;
                     }
                 }
                 "n" => {

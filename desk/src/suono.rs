@@ -35,6 +35,11 @@ pub trait Voce {
     fn ritardo(&mut self) -> Option<u32> {
         None
     }
+    /// Di un `Ascolta`: aggiunge in `q31` (sinistro e destro) ciò che è entrato dall'ultima volta. Dice quanti
+    /// fotogrammi sono entrati in tutto, e da quanti milionesimi di secondo è entrato l'ultimo. `None`: non c'è più.
+    fn raccogli(&mut self, _q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+        None
+    }
 }
 
 /// Chi calcola il suono da sé, un pezzo alla volta: gira su un processore libero, svegliato dalla scheda
@@ -53,6 +58,9 @@ pub enum Cosa {
     Fonte(u32, u8, Box<dyn Fonte>),
     Note(Song),
     Viva(u32, Box<dyn Play>, bool),
+    /// Ciò che entra dal microfono, da registrare: intero, anche quando chi ascolta dal vivo tace o salta. Si prende con
+    /// `Voce::raccogli`, almeno una volta al secondo.
+    Ascolta(u32),
 }
 
 pub type Apri = fn(Cosa) -> Option<Box<dyn Voce>>;
