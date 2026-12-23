@@ -141,11 +141,28 @@ Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocro
 
 Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante, ipp-usb e adb non sono disponibili, ma hanno il ripiego grezzo. `ptp` è disponibile (`usbptp.rs`, [peripheral-classes.md](peripheral-classes.md) §8). Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host.
 
+### File delle chiavette
+
+Un disco USB resta acceso finché è collegato (`usbatom::Msc`, tenuto da `usbhid.rs`). Si può solo leggere: nel kernel non c'è una funzione che scrive.
+
+Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o un volume senza partizioni, e legge **FAT12, FAT16, FAT32 ed exFAT**. Legge a blocchi: non carica mai il volume intero.
+
+- `usbvol.rs` mostra ogni volume nella barra di File, sotto Dispositivi, e in `/Volumes/<etichetta>`. Legge solo nomi, misure e date, una cartella per giro della scrivania.
+- Funziona a macchina accesa: una chiavetta collegata compare, una staccata sparisce con i suoi file.
+- Il contenuto si legge quando il file si apre o si copia. Aprire un file ne fa una **copia in Download**: le app scrivono in ciò che aprono, e la chiavetta è in sola lettura.
+- Sul volume non si può rinominare, spostare, cestinare o creare (`Fs::read_only`).
+- I nomi vengono dal supporto: barre, caratteri di controllo e nomi come `..` si ripuliscono.
+- Limiti: 2000 voci per chiavetta, 16 livelli, file fino a 16 MB. Oltre, un avviso lo dice. I file nascosti e di sistema non si mostrano.
+- NTFS, ext4 e gli altri formati non si leggono, e un avviso lo dice.
+
 ## 9. Prova
 
 - Crate: `cargo test` in `usb/` (19 test, con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
+- `fatfs/` (6 test): quattro immagini scritte da strumenti veri (dosfstools, mtools, exfatprogs, exfat-fuse, sfdisk; `tests/make-images.sh`), con file a pezzi e nomi lunghi accentati. Più 1200 volumi rovinati a caso e la chiavetta tolta a metà lettura: errori, mai un panico.
 - Architetture: `tools/check-archs.sh usb serial hid xhci` compila per x86-64, i686, aarch64 e thumbv7em. Tutti OK.
 - QEMU: `x86/scripts/test-usb.sh`. Dispositivi: qemu-xhci, usb-kbd, usb-mouse, usb-storage (immagine da 1 MB), usb-serial (FTDI), usb-audio; seriali: COM1-3 collegate, COM4 no.
+
+- QEMU: `x86/scripts/test-usb-file.sh`. Quattro chiavette (FAT12, FAT16, FAT32, exFAT): nomi e contenuti giusti (somme calcolate a parte), `conti.csv` aperto dalla ricerca della scrivania, una chiavetta staccata e una collegata a macchina accesa, immagini identiche alla fine.
 
 Righe attese, tutte viste in QEMU 8.2.2:
 
@@ -170,9 +187,8 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 ## 10. Limiti e da verificare
 
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
-- Il disco USB si legge una volta all'avvio (settore 0), poi si spegne. Non è ancora un disco a blocchi del sistema (`blkdev`).
+- Dischi USB: **solo lettura**, e solo quelli FAT ed exFAT (§8). Non sono dischi del sistema: `blkdev`, Dischi e Kintsugi non li vedono. Le copie in Download, come gli scaricati del browser, valgono per la sessione.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
-- Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Un tasto premuto mentre si configura il dispositivo successivo può fermare la tastiera. Il limite c'era già prima; il piano aggiunge qualche richiesta in più. **Da verificare** su hardware.
 - Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
 - CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
@@ -180,7 +196,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 
 ## 11. Prossimi passi
 
-1. Disco USB come dispositivo a blocchi (`blkdev`), con scrittura dietro un'attivazione esplicita.
+1. Scrittura sui dischi USB, dietro un'attivazione esplicita.
 2. ~~Atomo hub nel kernel~~ (fatto); resta un traduttore per porta (Multi-TT).
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.
