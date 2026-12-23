@@ -144,7 +144,7 @@ impl Desk {
         for i in 0..self.wins.len() {
             let w = &self.wins[i];
             let via = w.doc.or(w.file).filter(|&f| w.app.kind() != AppKind::Files && self.fs.exists(f) && self.fs.nel_cestino(f));
-            let f = w.app.fascia(&self.fs).or_else(|| {
+            let f = self.stampa_fascia(w.id).or_else(|| w.app.fascia(&self.fs)).or_else(|| {
                 via.map(|_| crate::app::Fascia { sym: Sym::Trash, testo: "Questo documento è nel Cestino.".into(), avviso: true, verbo: Some(("Rimettilo a posto".into(), 0, ui::Peso::Normale)), chiudi: Some(0) })
             });
             if f != self.wins[i].fascia {
@@ -180,6 +180,11 @@ impl Desk {
                 self.fs.restore(f);
             }
             return;
+        }
+        match (f.sym, id) {
+            (Sym::Print, stampa::VAI) => return self.stampa_vai(),
+            (Sym::Print, stampa::LASCIA) => return self.stampa_lascia(),
+            _ => {}
         }
         let mut cx = ctx!(self);
         self.wins[i].app.menu(&mut cx, id);

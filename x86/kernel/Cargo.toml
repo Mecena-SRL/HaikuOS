@@ -62,6 +62,7 @@ haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-fatfs = { path = "../../fatfs" }
 haiku-ptp = { path = "../../ptp" }
+haiku-print = { path = "../../print" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 hvideo = { path = "../../hvideo" }

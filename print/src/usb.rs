@@ -25,6 +25,9 @@ pub struct PrinterIface {
     /// Endpoint bulk (indirizzo), 0 se assente.
     pub bulk_in: u8,
     pub bulk_out: u8,
+    /// I loro pacchetti (`wMaxPacketSize`).
+    pub in_packet: u16,
+    pub out_packet: u16,
 }
 
 /// Tutte le interfacce di stampa (ogni impostazione alternativa). Ritorna quante.
@@ -51,11 +54,12 @@ pub fn printer_ifaces(cfg: &[u8], out: &mut [PrinterIface]) -> Result<usize, Err
             }
             desc::ENDPOINT if d.len() >= 7 => {
                 if let Some(c) = cur.as_mut() {
+                    let size = u16::from_le_bytes([d[4], d[5]]) & 0x7FF;
                     if d[3] & 3 == 2 {
                         if d[2] & 0x80 != 0 {
-                            c.bulk_in = d[2];
+                            (c.bulk_in, c.in_packet) = (d[2], size);
                         } else {
-                            c.bulk_out = d[2];
+                            (c.bulk_out, c.out_packet) = (d[2], size);
                         }
                     }
                 }

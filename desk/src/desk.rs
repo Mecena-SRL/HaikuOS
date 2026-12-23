@@ -549,6 +549,9 @@ pub struct Desk {
     /// Isola dello stato allungata coi segni accesi dietro la freccia (Ivan 21/12/2026).
     stato_lungo: bool,
     /// Le attività lunghe viste, quando si è guardato e il bordo destro della loro isola.
+    /// La fascia di stampa aperta e le stampe in coda (`desk/stampa.rs`).
+    proposta: Option<stampa::Proposta>,
+    stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
     lavori_x: i32,
@@ -783,6 +786,7 @@ mod porta;
 mod prova;
 mod rapida;
 mod spiega;
+mod stampa;
 mod comandi;
 mod posto;
 mod schede;
@@ -908,6 +912,8 @@ impl Desk {
             velo: Default::default(),
             nude: Default::default(),
             stato_lungo: false,
+            proposta: None,
+            stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
             lavori_x: 0,
@@ -3112,6 +3118,7 @@ impl Desk {
             self.media.cmd = 0;
         }
         self.process_reqs();
+        self.stampa_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;
@@ -4235,6 +4242,7 @@ impl Desk {
             v.insert(0, MenuItem::new("Sigilla una versione", "Ctrl S", 44).sym(Sym::Check));
             v.insert(1, self.voce_versioni(f));
         }
+        v.extend(self.voce_stampa(i));
         v
     }
 
@@ -5532,6 +5540,10 @@ impl Desk {
             if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
                 return;
             }
+            // Ctrl+P: il sistema stampa il documento o la foto.
+            if self.stampa_key(id, k, m) || (cmd && !m.shift && !m.alt && k == Key::Char('p') && self.stampa_apri(id)) {
+                return;
+            }
             // Ctrl+Maiusc+S: le sue versioni sul filo del tempo.
             if cmd && m.shift && !m.alt && matches!(k, Key::Char('s' | 'S')) && self.versioni(id, None) {
                 return;
@@ -6329,6 +6341,11 @@ impl Desk {
             prova::COPIA => {
                 if let Some(p) = tgt.and_then(|t| self.index(t)).and_then(|i| self.wins[i].prova.as_ref()) {
                     self.clip = p.testo();
+                }
+            }
+            stampa::STAMPA => {
+                if let Some(t) = tgt {
+                    self.stampa_apri(t);
                 }
             }
             fogli::VERSIONI => {

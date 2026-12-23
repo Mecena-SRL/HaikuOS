@@ -95,6 +95,9 @@ pub fn pwg_header(p: &Page) -> [u8; PWG_HEADER_LEN] {
     put_u32(&mut h, 460, 1); // FeedTransform
     put_u32(&mut h, 472, p.width); // ImageBoxRight
     put_u32(&mut h, 476, p.height); // ImageBoxBottom
+    if (p.width, p.height) == (Page::a4(p.dpi, p.kind).width, Page::a4(p.dpi, p.kind).height) {
+        put_str(&mut h, 1732, crate::ipp::MEDIA_A4); // PageSizeName
+    }
     h
 }
 
@@ -196,8 +199,9 @@ pub fn encode_page(p: &Page, data: &[u8], out: &mut Out) -> Result<(), Error> {
     Ok(())
 }
 
-/// Decompressione: serve ai test e a verificare ciò che si spedisce.
+/// Decompressione: serve ai test e a verificare ciò che si spedisce. Quanti byte di `src` prende la pagina.
 pub fn decode_page(p: &Page, mut src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    let tutti = src.len();
     let bpl = p.bytes_per_line() as usize;
     let unit = p.unit();
     let h = p.height as usize;
@@ -252,7 +256,7 @@ pub fn decode_page(p: &Page, mut src: &[u8], dst: &mut [u8]) -> Result<usize, Er
         }
         y += rep;
     }
-    Ok(bpl * h)
+    Ok(tutti - src.len())
 }
 
 #[cfg(test)]
