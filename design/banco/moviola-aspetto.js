@@ -3,7 +3,7 @@
 // valori; il suo nome, portato su un altro pezzo, li dà a lui. Qui stanno anche le righe coi numeri degli altri pannelli.
 const ASPE = () => ({ pagA: 'Immagine', soloC: 0, ferma: null }); Object.assign(V, ASPE());
 const mio = () => suo() || inMano(), quelli = () => V.ferma || !scelti().length ? [mio()].filter(Boolean) : scelti();
-const pagineDi = c => c.src === 'vuoto' ? ['Dati'] : [!titolo9(c) || 'Testo', /voce|effetti|musica/.test(c.tr) || 'Immagine', /titoli|sopra/.test(c.tr) || 'Suono', c.tr === 'titoli' || 'Effetti', 'Dati'].filter(x => x !== true);
+const pagineDi = c => c.src === 'vuoto' ? ['Dati'] : [!titolo9(c) || 'Testo', SUONA_R.test(c.tr) || 'Immagine', /titoli|sopra/.test(c.tr) || 'Suono', c.tr === 'titoli' || 'Effetti', 'Dati'].filter(x => x !== true);
 const haG = (c, g) => g === 'Colore' ? visiva(c) : pagineDi(c).some(p => p === g || PAGINE[p]?.includes(g)), mossoG = (c, g) => g === 'Colore' ? c.g?.some(x => !liscio(x)) : g === 'Effetti' ? !!c.fx?.length : GRU[g].some(p => c.k[p] || c.v[p] !== undefined);
 
 // ---- I numeri: come si leggono e come si scrivono. I tempi in fotogrammi (15; 100 è un secondo), il volume in dB, il resto com'è.

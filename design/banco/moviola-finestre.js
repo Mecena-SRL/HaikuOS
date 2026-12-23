@@ -45,10 +45,10 @@ function sciogli(f) { const v = []; cerca1(f, n => { if (n.s) v.push(n); }); con
 
 // ---- Chi sta davanti, la cornice, la barra del gruppo.
 const davanti = f => { const v = liberi(); if (v.at(-1) === f) return; v.push(...v.splice(v.indexOf(f), 1)); posa(); }, tb = (f, segno, nome) => '<span class="o-t" data-f="' + f + '" data-nome="' + nome + '">' + S(segno, 12) + '</span>';
-// Una finestra si chiude a sinistra, col cerchio del sistema (Ivan, 23/12/2026): corallo quella in mano, grigie le altre.
+// Una finestra si chiude a sinistra, col cerchio del sistema, e si chiama a destra (Ivan, 23/12/2026): corallo quella in mano, grigie le altre.
 const chiudiB = nome => '<span class="chiudi-l" data-f="chiudi-b" data-nome="' + nome + '"><i class="comando chiudi"></i></span>';
 function cornice(f, m, r, z) {
-  let e = cornici.get(f); if (!e) { e = document.createElement('div'); e._f = f; cornici.set(f, e); } e.className = 'libero' + (f.su ? ' su' : '') + (blocco(V.att) === f ? ' att' : ''); const h = f.s ? '' : '<div class="barra-b">' + chiudiB('Chiudi il gruppo') + S('collegamento', 12) + '<b>' + puro(nomeB(f)) + '</b><span class="fine">' + tb('arrotola', f.su ? 'giu' : 'su', f.su ? 'Srotola' : 'Arrotola') + tb('menu-blocco', 'punti3', 'Tutto il resto') + '</span></div>';
+  let e = cornici.get(f); if (!e) { e = document.createElement('div'); e._f = f; cornici.set(f, e); } e.className = 'libero' + (f.su ? ' su' : '') + (blocco(V.att) === f ? ' att' : ''); const h = f.s ? '' : '<div class="barra-b">' + chiudiB('Chiudi il gruppo') + tb('arrotola', f.su ? 'giu' : 'su', f.su ? 'Srotola' : 'Arrotola') + tb('menu-blocco', 'punti3', 'Tutto il resto') + '<b>' + puro(nomeB(f)) + '</b>' + S('collegamento', 12) + '</div>';
   if (e._h !== h) { e._h = h; e.innerHTML = h; } if (e.parentNode !== banchi[m]) banchi[m].append(e); metti(e, ...r); e.style.zIndex = z;
 }
 
