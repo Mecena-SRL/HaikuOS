@@ -389,9 +389,6 @@ fn dirty_at<'a>(n: &'a mut Node, level: u8, out: &mut Vec<&'a mut Node>) {
     }
 }
 
-/// Nodi preparati insieme: la loro copia (16 KB l'uno al massimo) sta in memoria finché non sono scritti.
-const BATCH: usize = 256;
-
 /// Scrive i nodi modificati di più alberi, un livello per volta dalle foglie: un nodo contiene i puntatori
 /// dei figli, ma quelli dello stesso livello non dipendono fra loro. Compressione, cifratura e impronte
 /// vanno in parallelo, i posti si assegnano in fila. `spent`: blocchi scritti per ogni albero, anche se
@@ -399,6 +396,8 @@ const BATCH: usize = 256;
 pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec: &dyn Executor) -> Result<(), Error> {
     let top = trees.iter().filter_map(|t| if let Child::Mem(n) = &t.root { n.dirty.then_some(n.level) } else { None }).max();
     let Some(top) = top else { return Ok(()) };
+    // Ogni nodo pronto tiene la sua copia finché non è scritto.
+    let batch = exec.batch(NODE_SIZE).max(1);
     for level in 0..=top {
         let mut todo: Vec<(usize, &mut Node, &Cfg)> = Vec::new();
         for (i, t) in trees.iter_mut().enumerate() {
@@ -409,7 +408,7 @@ pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec:
                 todo.extend(v.into_iter().map(|n| (i, n, &*cfg)));
             }
         }
-        for part in todo.chunks_mut(BATCH) {
+        for part in todo.chunks_mut(batch) {
             let txg = io.txg;
             let mut ready: Vec<Option<Prepared>> = part.iter().map(|_| None).collect();
             let jobs: Vec<Job> = part

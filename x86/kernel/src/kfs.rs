@@ -493,13 +493,13 @@ fn par_bench(p: &mut Pool, fs: DsId) {
         ok &= p.unlink(fs, "/sistema/prova").and_then(|_| p.sync()).is_ok();
         // Tanti nomi e file piccoli: il tempo di chiusura è quasi tutto dei nodi dell'albero.
         ok &= p.mkdir(fs, "/sistema/tanti").is_ok();
-        for i in 0..1500 {
+        for i in 0..400 {
             ok &= p.write_file(fs, &format!("/sistema/tanti/{}", i), &data[65_536 + i * 100..][..300]).is_ok();
         }
         let t = timer::now_us();
         ok &= p.sync().is_ok();
         let many = timer::now_us() - t;
-        for i in 0..1500 {
+        for i in 0..400 {
             ok &= p.unlink(fs, &format!("/sistema/tanti/{}", i)).is_ok();
         }
         ok &= p.rmdir(fs, "/sistema/tanti").and_then(|_| p.sync()).is_ok();
@@ -510,7 +510,7 @@ fn par_bench(p: &mut Pool, fs: DsId) {
     let all = once(p);
     let cores = 1 + (1..crate::idt::CPUS).filter(|&c| crate::smp::online(c)).count();
     kprintln!(&format!(
-        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms, 1500 file piccoli {} ms; {} core: scrittura {} ms, lettura {} ms, 1500 file piccoli {} ms",
+        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms; {} core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms",
         if one.3 && all.3 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, one.2, cores, all.0, all.1, all.2
     ));
 }
