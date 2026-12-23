@@ -278,8 +278,10 @@ struct P {
     depth: u32,
 }
 
-/// Il testo da cercare: byte ASCII o unità UTF-16.
+/// Il testo da cercare: byte ASCII, unità UTF-16 o caratteri interi.
 trait Src {
+    /// Posti che occupa un carattere oltre i primi 65536.
+    const FAR: usize = 2;
     fn len(&self) -> usize;
     fn at(&self, i: usize) -> u32;
 }
@@ -295,6 +297,16 @@ impl Src for &[u8] {
 impl Src for &[u16] {
     fn len(&self) -> usize {
         <[u16]>::len(self)
+    }
+    #[inline]
+    fn at(&self, i: usize) -> u32 {
+        self[i] as u32
+    }
+}
+impl Src for &[char] {
+    const FAR: usize = 1;
+    fn len(&self) -> usize {
+        <[char]>::len(self)
     }
     #[inline]
     fn at(&self, i: usize) -> u32 {
@@ -367,6 +379,11 @@ impl Regex {
         if s.ascii() { self.find(s.as_str().as_bytes(), start) } else { self.find(s.wide(), start) }
     }
 
+    /// Come `exec`, su caratteri interi e fuori dal JavaScript (`grep` e `sed` della scrivania).
+    pub fn search(&self, s: &[char], start: usize) -> Option<Vec<Option<(usize, usize)>>> {
+        self.find(s, start).ok().flatten()
+    }
+
     fn find<S: Src + Copy>(&self, s: S, start: usize) -> Result<Option<Vec<Option<(usize, usize)>>>, ()> {
         let n = s.len();
         let mut steps = MAX_STEPS;
@@ -387,7 +404,7 @@ impl Regex {
                     if f.has(c) {
                         break;
                     }
-                    i += if c > 0xffff { 2 } else { 1 };
+                    i += if c > 0xffff { S::FAR } else { 1 };
                 }
                 if i >= n {
                     break;
@@ -433,7 +450,7 @@ impl Regex {
             return None;
         }
         let c = self.peek(s, i);
-        Some((c, i + if c > 0xffff { 2 } else { 1 }))
+        Some((c, i + if c > 0xffff { S::FAR } else { 1 }))
     }
     /// Un'istruzione che consuma un carattere.
     #[inline]

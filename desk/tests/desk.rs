@@ -1425,7 +1425,7 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
             let body: &[u8] = match req.split(|&b| b == b' ').nth(1) {
                 Some(b"/due") => b"<title>Seconda</title><p>Seconda pagina.</p>",
                 Some(b"/modulo") => b"<title>Modulo</title><body style=\"margin:0\"><select><option>Italiano<option selected>Apri<option>Deutsch</select>",
-                Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
+                Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video controls src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
                 Some(b"/barra.webm") => include_bytes!("../../web/testdata/video/barra.webm"),
                 _ => b"<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
             };
@@ -1498,8 +1498,8 @@ fn le_app_aprono_il_menu_del_sistema() {
     d.key(Key::Down, Mods::NONE);
     d.key(Key::Enter, Mods::NONE);
     draw(&mut d);
-    let id = web(&mut d).b.tab().page.as_ref().unwrap().links.iter().find_map(|l| l.href.strip_prefix("hk:")?.parse().ok()).unwrap();
-    assert_eq!(web(&mut d).b.options(id).unwrap().1, 0, "la prima voce");
+    let campo = web(&mut d).b.page().unwrap().host.doc.find("select").unwrap();
+    assert_eq!(web(&mut d).b.menu(campo).1, 0, "la prima voce");
     // File: le sottocartelle di Casa, e quella scelta si apre.
     let f = d.open(AppKind::Files, None);
     let file = |d: &mut Desk| unsafe { &mut *(d.app_of(f).unwrap().as_mut() as *mut dyn App as *mut Files) };
