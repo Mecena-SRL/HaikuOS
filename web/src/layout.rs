@@ -697,7 +697,12 @@ impl Input<'_> {
 /// Impagina il documento alla larghezza della finestra (px CSS). Con `sizes` riceve anche le
 /// dimensioni interne dei contenitori interrogati da `@container`.
 pub fn layout_document(i: Input, sizes: Option<&mut alloc::collections::BTreeMap<NodeId, (f32, f32)>>) -> Page {
-    let mut l = flow::Layout::new(Input { limit: i.limit.part(2), ..i });
+    let limit = i.limit.part(2);
+    // solo per cominciare servono 64 byte per nodo
+    if !limit.room(i.doc.nodes.len() * 100) {
+        return Page { width: i.viewport.0, height: i.viewport.1, short: true, ..Page::default() };
+    }
+    let mut l = flow::Layout::new(Input { limit, ..i });
     let root = l.root();
     // alla fine gli elenchi del disegno si copiano: a lui basta un quarto
     l.i.limit = i.limit.part(4);
