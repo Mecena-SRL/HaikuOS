@@ -55,7 +55,7 @@ riuscito: la build N non è partita, sei sulla build M».
    `haiku-update v1 / build / sha256`, `updfetch::signed_message`). Chiave pubblica fissata nel
    kernel a compilazione (`HAIKU_RELEASE_PUBKEY`); senza chiave nessun aggiornamento è accettato.
 2. Build ≤ quella in uso: rifiutata (niente ritorno forzato a versioni vecchie con difetti noti).
-3. `slot.tar` (ustar dei file dello slot): SHA-256 uguale al manifest **prima** di scrivere il disco.
+3. `slot.tar` (ustar dei file dello slot, meno il microcodice, che passa dallo slot avviato; al massimo 32 MB): SHA-256 uguale al manifest **prima** di scrivere il disco.
 4. Con Secure Boot (ISO e, in futuro, disco installato) GRUB controlla ancora la firma GPG di ogni
    file: `slot.tar` porta anche i `.sig`, firmati con la chiave ricavata dalla frase segreta (secure-boot.md). Coerente con [secure-boot.md](secure-boot.md) e con
    [firmware-sandbox.md](firmware-sandbox.md): il firmware chiuso resta nel suo modulo, firmato come il resto.

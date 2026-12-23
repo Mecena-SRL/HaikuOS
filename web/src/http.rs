@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 pub const MAX_REDIRECTS: usize = 20;
 /// Limiti difensivi.
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
-pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {

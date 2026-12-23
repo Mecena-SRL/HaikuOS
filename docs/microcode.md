@@ -10,7 +10,7 @@ ogni risveglio.
 
 ## Come funziona
 
-1. `x86/scripts/mkiso.sh` mette `firmware/microcode/` in `boot/ucode.tar`, firmato come il resto. Finisce nella ISO, nel disco installato e negli aggiornamenti.
+1. `x86/scripts/mkiso.sh` mette `firmware/microcode/` in `boot/ucode.tar`, firmato come il resto. Finisce nella ISO e nel disco installato.
 2. GRUB lo carica come modulo `ucod`; `x86/boot/loader.asm` lo copia a 52 MB e lo annota a 0x6A0.
 3. `cpu/src/ucode.rs` cerca l'aggiornamento giusto: firma e piattaforma per Intel, tabella delle equivalenze per AMD, somma di controllo, revisione più nuova. Nessun accesso all'hardware: si prova sull'host.
 4. `x86/kernel/src/microcode.rs` ne tiene una copia e la dà al core di avvio **prima** di scegliere le difese, poi a ogni altro core, uno alla volta, e di nuovo dopo la sospensione. Il resto dell'archivio torna libero.
@@ -27,7 +27,8 @@ tabella `AMD_BASE` viene dal `README` di linux-firmware: chi ha il BIOS vecchio 
 
 - Sotto un ipervisore non si carica nulla: tocca alla macchina vera.
 - L'immagine disco BIOS di sviluppo (`haikuos.img`) non passa da GRUB e non ha microcodice.
-- Un disco installato prima di questa versione ha il vecchio `grub.cfg` nella partizione EFI, che gli aggiornamenti non toccano: riceve `ucode.tar` ma non lo carica finché non si reinstalla.
+- Un disco installato prima di questa versione ha il vecchio `grub.cfg` nella partizione EFI, che gli aggiornamenti non toccano: niente microcodice finché non si reinstalla.
+- Gli aggiornamenti non portano microcodice nuovo: `slot.tar` deve restare sotto 32 MB, il limite dei sistemi già installati (ora è 64). Lo slot nuovo riceve quello dello slot avviato.
 - Mancano cinque famiglie di Intel da server (`firmware/microcode/SOURCE.md`).
 - Il kernel i686 e ARM64 non c'entrano.
 
