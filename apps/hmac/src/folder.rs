@@ -474,3 +474,35 @@ c! {
     fn CFPreferencesSynchronize(_a: Ref, _u: Ref, _h: Ref) -> u8 { save(); 1 }
     fn CFPreferencesAppValueIsForced(_k: Ref, _a: Ref) -> bool { false }
 }
+
+// Che cosa si sa di un file, chiesto al suo indirizzo.
+unsafe fn trait_of(p: &str, k: &str) -> Ref {
+    let Some(s) = stat(p, true).or_else(|| stat(p, false)) else { return 0 };
+    let yes = |b: bool| held(if b { kCFBooleanTrue } else { kCFBooleanFalse } as Ref);
+    let room = |i: usize| { let mut s = [0u64; 15]; raw!(137, z(p).as_ptr(), s.as_mut_ptr()); made(Int((s[1] * s[i]) as i64, 4)) };
+    let kind = s.mode >> 12;
+    let n = last(p);
+    match k.trim_start_matches("kCF").trim_start_matches("NS").trim_start_matches("URL").trim_end_matches("Key") {
+        "IsDirectory" => yes(kind == 4), "IsRegularFile" => yes(kind == 8), "IsSymbolicLink" | "IsAliasFile" => yes(stat(p, false).is_some_and(|s| s.mode >> 12 == 10)), "IsHidden" => yes(n.starts_with('.')), "HasHiddenExtension" => yes(false),
+        "IsPackage" => yes(kind == 4 && [".app", ".bundle", ".framework"].iter().any(|e| n.ends_with(e))), "IsVolume" => yes(p == "/"), "IsReadable" => yes(raw!(21, z(p).as_ptr(), 4) == 0), "IsWritable" => yes(raw!(21, z(p).as_ptr(), 2) == 0), "IsExecutable" => yes(raw!(21, z(p).as_ptr(), 1) == 0),
+        "Name" => new(n), "LocalizedName" => new(n.strip_suffix(".app").unwrap_or(n)), "VolumeName" | "VolumeLocalizedName" => new("HaikuOS"), "FileSize" | "TotalFileSize" | "FileAllocatedSize" | "TotalFileAllocatedSize" => made(Int(s.size, 4)),
+        "ContentModificationDate" | "CreationDate" | "ContentAccessDate" | "AttributeModificationDate" => made(Date(s.changed)), "VolumeURL" => file_url(b"/", true), "ParentDirectory" => file_url(above(p).as_bytes(), true),
+        "VolumeTotalCapacity" => room(2), "VolumeAvailableCapacity" | "VolumeAvailableCapacityForImportantUsage" => room(4), "VolumeIsReadOnly" => yes(false), "VolumeIsLocal" => yes(true), _ => 0,
+    }
+}
+unsafe fn traits_of(p: &str, keys: Ref) -> Ref { let r = empty_map(); for k in things(keys) { let v = trait_of(p, &string(k)); if v != 0 { CFDictionarySetValue(r, k, v); CFRelease(v); } } r }
+unsafe fn spot(u: Ref) -> String { String::from_utf8_lossy(&path(u)).into_owned() }
+more! { NSURL;
+    - "getResourceValue:forKey:error:"(o, to: *mut Ref, k: Ref, err: *mut Ref) -> bool { let p = spot(o); if stat(&p, false).is_none() { failed(err, 2, false, &p); return false; } let v = trait_of(&p, &string(k)); if !to.is_null() { *to = auto(v); } true }
+    - "resourceValuesForKeys:error:"(o, k: Ref, err: *mut Ref) -> Ref { let p = spot(o); if stat(&p, false).is_none() { failed(err, 2, false, &p); return 0; } traits_of(&p, k) }
+    - "setResourceValue:forKey:error:"(_o, _v: Ref, _k: Ref, _e: *mut Ref) -> bool { true }
+    - "checkResourceIsReachableAndReturnError:"(o, err: *mut Ref) -> bool { let p = spot(o); let y = stat(&p, true).is_some(); if !y { failed(err, 2, false, &p); } y }
+}
+c! {
+    fn CFURLCopyResourcePropertyForKey(u: Ref, k: Ref, to: *mut Ref, err: *mut Ref) -> u8 { let p = spot(u); if stat(&p, false).is_none() { failed(err, 2, false, &p); return 0; } if !to.is_null() { *to = trait_of(&p, &string(k)); } 1 }
+    fn CFURLCopyResourcePropertiesForKeys(u: Ref, k: Ref, _err: *mut Ref) -> Ref { held(traits_of(&spot(u), k)) }
+    fn CFURLEnumeratorCreateForMountedVolumes(_a: usize, _o: usize, _k: Ref) -> Ref { held(crate::coll::enumerator([file_url(b"/", true)].into())) }
+    fn CFURLEnumeratorGetNextURL(e: Ref, u: *mut Ref, _err: *mut Ref) -> isize { let n = send!(e, "nextObject"); if n == 0 { return 2; } *u = n; 1 }
+    fn CFBundleGetPackageInfoInDirectory(_u: Ref, k: *mut u32, w: *mut u32) -> u8 { if !k.is_null() { (*k, *w) = (0x4150_504C, 0x3F3F_3F3F); } 0 }
+    fn CFLocaleCopyDisplayNameForPropertyValue(_l: Ref, _k: Ref, v: Ref) -> Ref { held(v) }
+}

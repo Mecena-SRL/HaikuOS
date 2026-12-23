@@ -251,7 +251,7 @@ fn pacchetto_del_mac() {
     d.tick(1000);
     let dl = d.fs.downloads;
     let cpp = include_bytes!("../../apps/bin/mac-cpp-x86_64");
-    // Lo stesso, ma vuole la libreria delle finestre: si dice, e non si installa.
+    // Lo stesso, ma vuole la libreria delle finestre.
     let mut finestre = cpp.to_vec();
     let at = finestre.windows(22).position(|w| w == b"/usr/lib/libc++.1.dyli").unwrap();
     finestre[at..at + 22].copy_from_slice(b"/L/AppKit.framework/Ap");
@@ -268,7 +268,7 @@ fn pacchetto_del_mac() {
     assert_eq!((a.id.as_str(), a.name.as_str(), a.version, a.entry.as_str()), ("mac.prova", "Prova", [1, 2, 3], "Applications/Prova.app/Contents/MacOS/prova"));
     let a = app(solo).1;
     assert_eq!((a.id.as_str(), a.version, a.entry.as_str()), ("mac.conta", [1, 4, 0], "usr/local/bin/conta"));
-    assert!(haiku_desk::exe::pacco(&d.fs, finestre).unwrap_err().contains("con le finestre"));
+    assert_eq!((a.window.is_some(), app(finestre).1.window.is_some()), (false, true));
 
     let mut t = T(d, 0, 1000);
     t.1 = t.0.open(AppKind::Installer, Some(pkg));
@@ -541,6 +541,40 @@ fn clic(t: &mut T, (x, y): (i32, i32), right: bool) {
     t.0.pointer(x, y);
     t.0.event(Event::Button { left: !right, right, middle: false });
     t.0.event(Event::Button { left: false, right: false, middle: false });
+}
+
+/// I comandi di AppKit (`apps/mac/comandi.m`): ogni gesto cambia il titolo. Poi salva un file dalla nostra finestra, e Invio è «Fine».
+#[test]
+fn finestra_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri_con(include_bytes!("../../apps/bin/mac-comandi-x86_64"), "", "comandi");
+    schermo(&mut t);
+    titolo(&mut t, "Comandi");
+    let tasto = |t: &mut T, k| { t.0.key(k, Mods::NONE); schermo(t); };
+    let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
+    tasto(&mut t, Key::Char('x'));
+    titolo(&mut t, "tasto x");
+    premi(&mut t, 30, 79);
+    titolo(&mut t, "Ricorda la scelta 0");
+    premi(&mut t, 250, 113);
+    titolo(&mut t, "Grande 1");
+    premi(&mut t, 120, 154);
+    tasto(&mut t, Key::Down);
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "Documento PDF 2");
+    premi(&mut t, 287, 266);
+    tasto(&mut t, Key::Esc);
+    titolo(&mut t, "avviso 1001");
+    premi(&mut t, 182, 266);
+    t.text("nota");
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "salvato");
+    t.wait(3000);
+    let n = t.0.fs.lookup(t.0.fs.docs, "nota.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(n).kind, Kind::Text(s) if s == "ciao dal Mac\n"));
+    tasto(&mut t, Key::Enter);
+    t.wait(200);
+    assert!(t.0.window_ids().is_empty());
 }
 
 /// Un programma con le finestre (`apps/win/finestra.c`): ognuna è un foglio, e chiusa l'ultima il programma finisce.
