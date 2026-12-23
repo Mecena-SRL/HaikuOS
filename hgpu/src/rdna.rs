@@ -154,15 +154,15 @@ struct W<'a> {
     reads: Vec<u32>,
     shapes: Vec<Shape>,
     /// Registro vero di ogni registro; da `temps` in su sono i valori di `Target::imm`.
-    real: &'a [u16],
-    temps: u16,
+    real: &'a [u32],
+    temps: u32,
     fixed: Vec<Arg>,
     /// Primo registro d'appoggio, primo descrittore, prima maschera.
     t: u32,
     desc: u32,
     masks: u32,
     /// Il registro di cui `vcc` dice già se è vero.
-    flag: Option<u16>,
+    flag: Option<u32>,
     /// Letture non ancora arrivate, in ordine: dai buffer e dalla memoria del blocco.
     late: [Vec<Arg>; 2],
     open: Vec<Open>,
@@ -742,7 +742,7 @@ pub fn emit(p: Code<'_>) -> Result<Kernel, Error> {
         ops: &ops,
         at: 0,
         reads,
-        shapes: shape::of(Code { ops: &ops, regs: given.real.len() as u16, ..p }, Near::Block).regs,
+        shapes: shape::of(Code { ops: &ops, regs: given.real.len() as u32, ..p }, Near::Block).regs,
         real: &given.real,
         temps: given.temps,
         fixed,

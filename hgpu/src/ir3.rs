@@ -223,8 +223,8 @@ struct W<'a> {
     spans: Vec<Option<(f32, f32)>>,
     small: Vec<bool>,
     /// Registro vero di ogni registro; da `temps` in su sono i valori di `Target::imm`.
-    real: &'a [u16],
-    temps: u16,
+    real: &'a [u32],
+    temps: u32,
     given: Vec<Arg>,
     /// Costanti del programma, dalla parola `base` in su.
     fixed: Vec<u32>,
@@ -237,7 +237,7 @@ struct W<'a> {
     held: u8,
     high: u8,
     /// Il registro di cui `FLAG` dice già se è vero.
-    flag: Option<u16>,
+    flag: Option<u32>,
     open: Vec<Open>,
     /// Segni che spettano alla prossima istruzione, e il suo posto nel tempo.
     mark: u64,
@@ -920,7 +920,7 @@ pub fn emit(p: Code<'_>, wave: u32) -> Result<Kernel, Error> {
     let ops = opt::simplify(p, Target { flat: !many, ..TARGET })?;
     let real = opt::assign(&ops, TARGET.imm);
     let width = if many { p.block() } else { 128 };
-    if real.temps > 128 - (OWN + SPARES) as u16 {
+    if real.temps > 128 - (OWN + SPARES) as u32 {
         return Err(Error::TooBig);
     }
     let mut values = vec![K(0); (real.regs - real.temps) as usize];
@@ -940,7 +940,7 @@ pub fn emit(p: Code<'_>, wave: u32) -> Result<Kernel, Error> {
             }
         }
     }
-    let shapes = shape::of(Code { ops: &ops, regs: real.real.len() as u16, ..p }, Near::Block).regs;
+    let shapes = shape::of(Code { ops: &ops, regs: real.real.len() as u32, ..p }, Near::Block).regs;
     let mut w = W {
         code: Vec::new(),
         ops: &ops,

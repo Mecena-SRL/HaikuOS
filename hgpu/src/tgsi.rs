@@ -31,7 +31,7 @@ struct W<'a> {
     out: &'a mut [u8],
     n: usize,
     /// Dal registro `temps` in su sono costanti.
-    temps: u16,
+    temps: u32,
 }
 
 /// Pezzo di una riga.
@@ -93,9 +93,9 @@ const IMM0: usize = 4;
 
 /// Il programma con davanti l'azzeramento della memoria del blocco: la scheda la lascia com'era,
 /// anche dopo un'altra app.
-pub(crate) fn clear(p: Code<'_>) -> Option<(Vec<Op>, u16)> {
-    let n = p.regs() as u16;
-    let [lid, two, at, end, step, zero, stop] = core::array::from_fn(|i| R(n + i as u16));
+pub(crate) fn clear(p: Code<'_>) -> Option<(Vec<Op>, u32)> {
+    let n = p.regs() as u32;
+    let [lid, two, at, end, step, zero, stop] = core::array::from_fn(|i| R(n + i as u32));
     let mut ops = vec![
         Op::Sys(lid, Sys::Lid),
         Op::Const(two, 2),
@@ -294,7 +294,7 @@ pub fn emit(p: Code<'_>, out: &mut [u8]) -> Result<usize, Error> {
             Op::Barrier => w.put(&[S("MEMBAR "), At("IMM[", 3), S("\nBARRIER\n")])?,
             Op::Loop => {
                 let twice = ops[i..to[i] as usize].iter().zip(&to[i..]).any(|(o, t)| matches!(o, Op::NextIf(_)) && *t == i as u32);
-                let sign = R(t.temps + loops.len() as u16);
+                let sign = R(t.temps + loops.len() as u32);
                 if twice {
                     w.put(&[S("MOV TEMP["), temp(sign), S("].x, "), At("IMM[", 2), S("\nBGNLOOP\n")])?;
                 }

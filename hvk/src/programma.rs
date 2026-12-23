@@ -1,0 +1,325 @@
+//! Un programma pronto da tradurre: un ingresso del modulo, le sue costanti col loro valore, le sue funzioni in forma d'albero, ciò che
+//! entra e ciò che esce.
+use crate::modulo::{classe, deco, Errore, Esito, Ingresso, Istr, Modulo, Tipo, ROTTO};
+use crate::rami::{albero, Nodo};
+use crate::traduci::{Giro, Mondo, Studio, Vuoto};
+use crate::U;
+use alloc::collections::BTreeMap;
+use alloc::{rc::Rc, vec, vec::Vec};
+use haiku_gpu::typed::{Shader, Writer};
+use haiku_gpu::{cpu, GROUP};
+
+/// Come un numero va da un vertice all'altro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Sfuma {
+    /// In prospettiva.
+    #[default]
+    Liscio,
+    /// In linea retta sullo schermo.
+    Dritto,
+    /// Quello del primo vertice.
+    Piatto,
+}
+
+/// Un numero che entra nel programma o ne esce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Numero {
+    /// Uno di quelli che dà o riceve chi disegna: quale (`BuiltIn`), e che pezzo.
+    pub interno: Option<(u32, u32)>,
+    /// Se no, il suo posto: quattro numeri per `Location`.
+    pub posto: u32,
+    pub sfuma: Sfuma,
+}
+
+/// Una risorsa che il programma nomina.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Risorsa {
+    pub variabile: u32,
+    pub gruppo: u32,
+    pub legame: u32,
+    /// Tipo di ciò che c'è, e quante di fila (0 = quante ne servono).
+    pub tipo: u32,
+    pub quante: u32,
+    pub classe: u32,
+}
+
+/// I numeri che stanno in un tipo, da 32 bit l'uno. Chi non è fatto di numeri ne ha [`OPACO`].
+pub(crate) const OPACO: u32 = !0;
+/// Numeri che un programma può tenere fra le sue variabili.
+const VARIABILI: u32 = 1 << 16;
+
+pub struct Programma<'m> {
+    pub(crate) m: &'m Modulo,
+    pub ingresso: &'m Ingresso,
+    pub(crate) costanti: Vec<Option<Rc<[u32]>>>,
+    larghi: Vec<u32>,
+    pub(crate) alberi: BTreeMap<u32, (usize, Vec<Nodo>)>,
+    /// Ciò che entra e ciò che esce, coi posti in cui il programma lo tiene.
+    pub(crate) entrano: Vec<(u32, Numero)>,
+    pub(crate) escono: Vec<(u32, Numero)>,
+    /// Il primo posto delle variabili di tutto il programma, e quanti posti sono.
+    pub(crate) posti: BTreeMap<u32, u32>,
+    pub(crate) molti: u32,
+    /// Le variabili divise fra i fili di un blocco: da che parola, e quante parole in tutto.
+    pub(crate) divise: BTreeMap<u32, u32>,
+    pub(crate) parole_divise: u32,
+    pub(crate) studio: Studio,
+}
+
+impl<'m> Programma<'m> {
+    /// `valori` cambia le costanti che l'app può scegliere: numero e parola.
+    pub fn nuovo(m: &'m Modulo, ingresso: &'m Ingresso, valori: &[(u32, u32)]) -> Esito<Programma<'m>> {
+        let mut p = Programma {
+            m,
+            ingresso,
+            costanti: vec![None; m.def.len()],
+            larghi: vec![0; m.def.len()],
+            alberi: BTreeMap::new(),
+            entrano: Vec::new(),
+            escono: Vec::new(),
+            posti: BTreeMap::new(),
+            molti: 1,
+            divise: BTreeMap::new(),
+            parole_divise: 0,
+            studio: Studio::default(),
+        };
+        for i in &m.globali {
+            p.globale(i, valori)?;
+        }
+        for (k, f) in m.funzioni.iter().enumerate() {
+            // Solo quelle che servono: chi manca qualcosa può stare in un'altra.
+            if p.alberi.contains_key(&f.nome) {
+                return Err(Errore::Rotto("due funzioni con lo stesso nome"));
+            }
+            p.alberi.insert(f.nome, (k, Vec::new()));
+        }
+        let mut da_fare = vec![ingresso.funzione];
+        while let Some(n) = da_fare.pop() {
+            let k = p.alberi.get(&n).ok_or(Errore::Rotto("funzione sconosciuta"))?.0;
+            if p.alberi[&n].1.is_empty() {
+                let f = &m.funzioni[k];
+                let a = albero(f, &|b| m.di(&b.fine).to_vec())?;
+                p.alberi.insert(n, (k, a));
+                da_fare.extend(f.blocchi.iter().flat_map(|b| &b.istr).filter(|i| i.op == 57).filter_map(|i| m.di(i).first()));
+            }
+        }
+        p.studio = Giro::studia(&p)?;
+        Ok(p)
+    }
+
+    /// Scrive il programma con `g`, dentro il mondo dato. Restituisce ciò che esce, nell'ordine di [`Programma::escono`], e se il
+    /// pixel si butta.
+    pub fn scrivi<'a>(&self, g: &'a Writer, mondo: &dyn Mondo<'a>) -> Esito<(Vec<U<'a>>, U<'a>)> {
+        Giro::scrivi(self, g, mondo)
+    }
+    pub fn entrano(&self) -> impl Iterator<Item = Numero> + '_ {
+        self.entrano.iter().filter(|e| self.studio.letto(e.0)).map(|e| e.1)
+    }
+    pub fn escono(&self) -> impl Iterator<Item = Numero> + '_ {
+        self.escono.iter().map(|e| e.1)
+    }
+    /// Il programma può buttare dei pixel?
+    pub fn butta(&self) -> bool {
+        self.studio.butta
+    }
+    /// Fili di un blocco nelle tre direzioni, per un programma di calcolo.
+    pub fn blocco(&self) -> [u32; 3] {
+        // Una costante decorata vince su ciò che c'è scritto.
+        let interna = self.m.globali.iter().find(|i| matches!(i.op, 44 | 51) && self.m.deco(i.id, deco::INTERNO) == Some(25));
+        if let Some(Ok(v)) = interna.and_then(|i| self.costanti[i.id as usize].as_deref()).map(<[u32; 3]>::try_from) {
+            return v;
+        }
+        let f = self.ingresso.funzione;
+        let nomi = self.m.modo(f, 38).map(|w| w.iter().map(|&id| self.costante(id).unwrap_or(1)).collect::<Vec<_>>());
+        let v = nomi.or_else(|| self.m.modo(f, 17).map(<[u32]>::to_vec)).unwrap_or_default();
+        [0, 1, 2].map(|k| v.get(k).copied().unwrap_or(1))
+    }
+
+    /// Le risorse di tutto il modulo.
+    pub fn risorse(&self) -> impl Iterator<Item = Risorsa> + '_ {
+        self.m.globali.iter().filter(|i| i.op == 59).filter_map(|i| self.risorsa(i.id).ok())
+    }
+    pub(crate) fn risorsa(&self, id: u32) -> Esito<Risorsa> {
+        let i = self.m.def.get(id as usize).filter(|i| i.op == 59).ok_or(ROTTO)?;
+        let Tipo::Puntatore(c, mut tipo) = *self.m.tipo(i.tipo)? else { return Err(ROTTO) };
+        if !matches!(c, classe::RISORSA | classe::UNIFORME | classe::MEMORIA) {
+            return Err(ROTTO);
+        }
+        let mut quante = 1u32;
+        loop {
+            match *self.m.tipo(tipo)? {
+                Tipo::Array(t, n) => (tipo, quante) = (t, quante.saturating_mul(self.costante(n)?)),
+                Tipo::Aperto(t) => (tipo, quante) = (t, 0),
+                _ => break,
+            }
+        }
+        let d = |q| self.m.deco(id, q).unwrap_or(0);
+        Ok(Risorsa { variabile: id, gruppo: d(deco::GRUPPO), legame: d(deco::LEGAME), tipo, quante, classe: c })
+    }
+
+    /// Una costante di una parola sola, come la lunghezza di un array.
+    pub(crate) fn costante(&self, id: u32) -> Esito<u32> {
+        self.costanti.get(id as usize).and_then(|c| c.as_ref()?.first().copied()).ok_or(Errore::Rotto("non è una costante"))
+    }
+    /// Quanti numeri ci sono in un tipo.
+    pub(crate) fn larghi(&self, t: u32) -> Esito<u32> {
+        self.larghi.get(t as usize).copied().filter(|n| *n != OPACO).ok_or(Errore::Manca("un valore che non è fatto di numeri", t))
+    }
+
+    fn globale(&mut self, i: &Istr, valori: &[(u32, u32)]) -> Esito<()> {
+        let w = self.m.di(i);
+        let scelto = || self.m.deco(i.id, deco::SPEC).and_then(|s| valori.iter().find(|v| v.0 == s)).map(|v| v.1);
+        let vero = |v: bool| if v { !0 } else { 0u32 };
+        let costante: Vec<u32> = match i.op {
+            // I tipi.
+            19..=33 => {
+                let l = |t: &u32| self.larghi[*t as usize] as u64;
+                let n = match self.m.tipo(i.id)? {
+                    Tipo::Vuoto => 0,
+                    Tipo::Bool => 1,
+                    Tipo::Intero(32, _) | Tipo::Virgola(32) => 1,
+                    Tipo::Vettore(t, n) | Tipo::Matrice(t, n) => l(t) * *n as u64,
+                    Tipo::Array(t, n) => l(t).saturating_mul(self.costante(*n)? as u64),
+                    Tipo::Struttura(t) => t.iter().map(l).fold(0, u64::saturating_add),
+                    _ => OPACO as u64,
+                };
+                self.larghi[i.id as usize] = n.min(OPACO as u64) as u32;
+                return Ok(());
+            }
+            41 => vec![!0],
+            42 => vec![0],
+            48 | 49 => vec![vero(scelto().map_or(i.op == 48, |v| v != 0))],
+            43 => w.to_vec(),
+            50 => {
+                let mut v = w.to_vec();
+                if let (Some(s), Some(v)) = (scelto(), v.first_mut()) {
+                    *v = s;
+                }
+                v
+            }
+            44 | 51 => {
+                let mut v = Vec::new();
+                for id in w {
+                    v.extend_from_slice(self.costanti.get(*id as usize).and_then(|c| c.as_deref()).ok_or(ROTTO)?);
+                }
+                v
+            }
+            1 | 46 => vec![0; self.larghi(i.tipo).unwrap_or(0).min(VARIABILI) as usize],
+            4461 | 4462 => {
+                let uno = self.costanti.get(*w.first().ok_or(ROTTO)? as usize).and_then(|c| c.as_deref()).filter(|u| !u.is_empty()).ok_or(ROTTO)?;
+                let n = self.larghi(i.tipo)?.min(VARIABILI) as usize;
+                uno.iter().copied().cycle().take(n).collect()
+            }
+            52 => self.conta(i)?,
+            59 => return self.variabile(i),
+            _ => return Ok(()),
+        };
+        if costante.len() != self.larghi(i.tipo)? as usize {
+            // Di un tipo che non sappiamo ancora tenere: chi la usa lo dirà.
+            return Ok(());
+        }
+        self.costanti[i.id as usize] = Some(costante.into());
+        Ok(())
+    }
+
+    /// Una costante calcolata: si scrive il conto e lo si fa eseguire all'interprete.
+    fn conta(&self, i: &Istr) -> Esito<Vec<u32>> {
+        let n = self.larghi(i.tipo)? as usize;
+        let mut esito = Ok(());
+        let s = Shader::write(1, |g| {
+            esito = Giro::conta(self, g, i).map(|v| v.into_iter().take(n).enumerate().for_each(|(k, v)| g.buf(0).put(k as u32, v)));
+        });
+        esito?;
+        let mut v = vec![0; n.max(1)];
+        s.code().and_then(|c| cpu::run_code(c, &[], &mut [&mut v], 1)).map_err(|_| Errore::Rotto("costante"))?;
+        v.truncate(n);
+        Ok(v)
+    }
+
+    fn variabile(&mut self, i: &Istr) -> Esito<()> {
+        let Tipo::Puntatore(c, t) = *self.m.tipo(i.tipo)? else { return Err(ROTTO) };
+        // Un modulo può avere le variabili di un altro ingresso.
+        if matches!(c, classe::ENTRA | classe::ESCE) && !self.ingresso.variabili.contains(&i.id) {
+            return Ok(());
+        }
+        match c {
+            classe::ENTRA | classe::ESCE | classe::PRIVATA => {
+                let (da, n) = (self.molti, self.larghi(t)?);
+                self.molti = da.saturating_add(n);
+                if self.molti > VARIABILI {
+                    return Err(Errore::Grande);
+                }
+                self.posti.insert(i.id, da);
+                if c != classe::PRIVATA {
+                    let mut numeri = Vec::new();
+                    self.numera(t, i.id, &mut numeri)?;
+                    let numeri = numeri.into_iter().enumerate().map(|(k, v)| (da + k as u32, v));
+                    if c == classe::ENTRA { self.entrano.extend(numeri) } else { self.escono.extend(numeri) }
+                }
+            }
+            classe::BLOCCO => {
+                self.divise.insert(i.id, self.parole_divise);
+                self.parole_divise = self.parole_divise.saturating_add(self.larghi(t)?);
+                if self.parole_divise > GROUP {
+                    return Err(Errore::Grande);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// I numeri di una variabile che entra o esce, uno per uno.
+    fn numera(&self, t: u32, id: u32, numeri: &mut Vec<Numero>) -> Esito<()> {
+        let d = |q| self.m.deco(id, q);
+        let sfuma = if d(deco::PIATTO).is_some() { Sfuma::Piatto } else if d(deco::SENZA_PROSPETTIVA).is_some() { Sfuma::Dritto } else { Sfuma::Liscio };
+        match d(deco::INTERNO) {
+            Some(q) => numeri.extend((0..self.larghi(t)?).map(|k| Numero { interno: Some((q, k)), posto: 0, sfuma })),
+            None => self.cammina(t, &mut Numero { interno: None, posto: d(deco::POSTO).unwrap_or(0) * 4 + d(deco::PEZZO).unwrap_or(0), sfuma }, numeri)?,
+        }
+        Ok(())
+    }
+    /// Percorre un tipo mettendo i numeri ai loro posti. `da` resta sulla prima `Location` libera.
+    fn cammina(&self, t: u32, da: &mut Numero, numeri: &mut Vec<Numero>) -> Esito<()> {
+        match self.m.tipo(t)? {
+            Tipo::Vettore(..) | Tipo::Bool | Tipo::Intero(..) | Tipo::Virgola(_) => {
+                numeri.extend((0..self.larghi(t)?).map(|k| Numero { posto: da.posto + k, ..*da }));
+                da.posto = (da.posto & !3) + 4;
+            }
+            Tipo::Matrice(c, n) => (0..*n).try_for_each(|_| self.cammina(*c, da, numeri))?,
+            Tipo::Array(e, n) => {
+                let pezzo = da.posto & 3;
+                for _ in 0..self.costante(*n)?.min(VARIABILI) {
+                    da.posto = da.posto & !3 | pezzo;
+                    self.cammina(*e, da, numeri)?;
+                }
+            }
+            Tipo::Struttura(membri) => {
+                for (k, &e) in membri.iter().enumerate() {
+                    let d = |q| self.m.deco_membro(t, k as u32, q);
+                    if let Some(q) = d(deco::INTERNO) {
+                        numeri.extend((0..self.larghi(e)?).map(|k| Numero { interno: Some((q, k)), ..*da }));
+                        continue;
+                    }
+                    let prima = da.sfuma;
+                    if let Some(l) = d(deco::POSTO) {
+                        da.posto = l * 4;
+                    }
+                    da.posto += d(deco::PEZZO).unwrap_or(0);
+                    if d(deco::PIATTO).is_some() {
+                        da.sfuma = Sfuma::Piatto;
+                    } else if d(deco::SENZA_PROSPETTIVA).is_some() {
+                        da.sfuma = Sfuma::Dritto;
+                    }
+                    self.cammina(e, da, numeri)?;
+                    da.sfuma = prima;
+                }
+            }
+            _ => return Err(Errore::Manca("una variabile di questo tipo", t)),
+        }
+        Ok(())
+    }
+}
+
+/// Un mondo in cui tutto vale zero: basta per studiare un programma e per contare le sue costanti.
+pub(crate) const VUOTO: Vuoto = Vuoto;
