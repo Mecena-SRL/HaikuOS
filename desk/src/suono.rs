@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use haudio::engine::Play;
 use haudio::midi::Msg;
 use haudio::smf::Song;
@@ -62,6 +62,17 @@ static APRI: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// Dal kernel, all'avvio: chi apre i suoni.
 pub fn set_apri(f: Apri) {
     APRI.store(f as *mut (), Ordering::Release);
+}
+
+/// Qualcuno ascolta il microfono, chiunque sia: lo dice il motore, e il sistema lo mostra come la fotocamera.
+static REGISTRA: AtomicBool = AtomicBool::new(false);
+
+pub fn set_registra(si: bool) {
+    REGISTRA.store(si, Ordering::Relaxed);
+}
+
+pub fn registra() -> bool {
+    REGISTRA.load(Ordering::Relaxed)
 }
 
 pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {

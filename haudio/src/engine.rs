@@ -691,6 +691,11 @@ impl Engine {
         self.streams.iter().find(|s| s.id == id).map_or(0, |s| s.frames)
     }
 
+    /// Qualcuno sta ascoltando un ingresso: il sistema accende il segno del microfono.
+    pub fn recording(&self) -> bool {
+        self.streams.iter().any(|s| s.input && !s.held && !s.done)
+    }
+
     /// Con un ingresso (`monitor`) il ritardo è tutto, da ciò che entra a ciò che esce.
     pub fn status(&self, id: u32) -> Option<Status> {
         let s = self.streams.iter().find(|s| s.id == id)?;

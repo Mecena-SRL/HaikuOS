@@ -79,6 +79,7 @@ mod system;
 mod cpumk;
 mod elastic;
 mod user;
+mod usersnd;
 mod unimem;
 mod kpti;
 mod spectre;
@@ -423,6 +424,12 @@ pub extern "C" fn kmain() -> ! {
         Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
         Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
         None => {}
+    }
+    if cfg!(feature = "audio-test") && snd::ready() && user::ready() {
+        match user::suono_selftest() {
+            Ok((us, dry, rec)) => console::puts(&alloc::format!("[ok] audio di un'app isolata: ritardo {us} us, tubo vuoto {dry} volte, registrati {rec} fotogrammi, microfono solo col permesso\n")),
+            Err(e) => console::puts(&alloc::format!("[ERRORE] audio di un'app isolata: {e}\n")),
+        }
     }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
