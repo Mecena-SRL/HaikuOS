@@ -65,7 +65,9 @@ Su x86-64 un core secondario lascia il thread entro 1 ms, su ARM64 entro 2 ms (`
 
 La prova d'avvio (`boot::flow`) fa girare un'app vera in ring 3 / EL0 con 4 thread che contano senza fine **in un registro**, guasta il microkernel del processore che ne ha di più, aspetta che i thread vadano avanti sugli altri, poi che il carico torni a dividersi (se ce n'è abbastanza). Se un contesto andasse perso il conto ripartirebbe da zero e la prova fallirebbe. Riga: `[cpu] ok: organizzatore, 4 thread in corso; processore 1 guasto, liberato in 2 ms e thread ripresi sugli altri; ripartito, carico diviso di nuovo (13 spostamenti, 11 turni)`.
 
-Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 KB subito dopo la `.bss` (ora 64 KB, `linker.ld`), e `smp::start` aspettava un numero fisso di giri, troppo pochi sotto emulazione con 8 core (ora fino a 1 s di timer).
+Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 KB subito dopo la `.bss` (ora 64 KB, `linker.ld`), e `smp::start` aspettava un numero fisso di giri, troppo pochi sotto emulazione con 8 core (ora si aspetta finché ne arrivano, e si smette dopo 3 s senza nessuno di nuovo).
+
+**Oltre 8 core su ARM64** serve il GICv3 (il GICv2 si ferma a 8): `arm64/src/gic.rs` gestisce entrambi. Le CPU da accendere vengono dal device tree e il numero logico del core sta in `TPIDR_EL1`, perché Aff0 si ripete da un cluster all'altro. Partendo da EL2 ora si aprono a EL1 anche i registri del GICv3 e le chiavi PAC: prima un Neoverse N2 si bloccava lì. Con un core solo l'avvio non finiva mai (una prova aspettava il core 1): corretto.
 
 ## Fino a 64 CPU logiche (x86-64)
 
@@ -110,11 +112,11 @@ Prova d'avvio `user::fili_selftest` con `apps/fili`: stesso risultato da sola e 
 - Scrivania: `x86/scripts/test-app-core.sh`, tre app isolate aperte insieme su due processori (nessuna sul core 0) e su un core solo; rispondono ai tasti e si chiudono.
 - Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano, e la rete riprende il suo core (pc e q35 con 4 core, q35 con 12).
 - Avvisi tra core (NMI): `x86/scripts/test-nmi.sh`, anche con 24 e 64 core.
-- QEMU ARM64: `arm64/scripts/test-cpu.sh`: Cortex-A72 2 socket con thread e 2 nodi NUMA, Neoverse N2 (Armv9) 4 socket, Fujitsu A64FX 2 socket, Cortex-A55 da solo.
+- QEMU ARM64: `arm64/scripts/test-cpu.sh`: Cortex-A72 2 socket con thread e 2 nodi NUMA, Neoverse N2 (Armv9) 4 socket, Fujitsu A64FX 2 socket, Cortex-A55 da solo; col GICv3 Neoverse N2 24 core partito da EL2, Neoverse N1 con 64 e 96 core.
 
 ## Limiti (da fare)
 
-- **Massimo 64 CPU logiche** su x86-64 (vedi sopra) e 8 su ARM64 (`arm64/src/smp.rs`): il crate arriva a 128 CPU e 8 pacchetti.
+- **Massimo 64 CPU logiche** su x86-64 (vedi sopra) e su ARM64 (`arm64/src/smp.rs`): il crate arriva a 128 CPU e 8 pacchetti.
 - Su x86-64 l'APIC si usa a 8 bit: i core con numero da 255 in su restano spenti (serve l'x2APIC).
 - Oltre 8 core è provato solo in QEMU, mai su un server o una workstation veri.
 - QEMU non emula CPU ibride (P+E) né pacchetti con istruzioni diverse: quei casi sono provati solo sull'host. Capacità dei core piccoli: stima 512 finché il device tree o una misura non la danno (**da verificare** per ogni CPU).

@@ -113,4 +113,4 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
-| ARM | ARM64 su QEMU virt (PL011, GICv2, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | GICv3, device tree generico, schermo e dischi delle schede vere |
+| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | indirizzi di GIC e seriale dal device tree, schermo e dischi delle schede vere |
