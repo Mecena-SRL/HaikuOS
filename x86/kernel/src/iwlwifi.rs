@@ -12,7 +12,7 @@ use crate::nicpci::{machine, KHw};
 use crate::pci;
 use crate::wifi::{why, Boot, Radio};
 
-pub const DRIVER: &str = "wifi-iwlwifi";
+pub const DRIVER: &str = crate::fwbox::IW;
 
 pub use chip::known;
 
@@ -23,8 +23,8 @@ pub fn open(d: pci::Dev, id: u16) -> Result<Boot, String> {
         let mut hw = Cage::new(hw, regs::POLICY);
         let e = |e: Error| why(e.text(), e);
         let c = identify(&mut hw, id).map_err(|x| why(x.text(), x))?;
-        let fw = crate::fwbox::get(DRIVER, c.fw)?;
-        let pnvm = c.pnvm.map_or(Ok(&[][..]), |f| crate::fwbox::get(DRIVER, f))?;
+        let fw = crate::fwbox::get_xz(DRIVER, c.fw)?;
+        let pnvm = c.pnvm.map_or(Ok(&[][..]), |f| crate::fwbox::get_xz(DRIVER, f))?;
         // Via dalla pila: la scheda porta con sé i buffer delle trame.
         Ok(Iwl::start(hw, c, fw, pnvm).map(Box::new).map_err(e)?)
     }))

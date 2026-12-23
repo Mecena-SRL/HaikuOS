@@ -6,6 +6,7 @@ Per la radio Wi-Fi AR9271 e il motore grafico NVIDIA si leggono i driver di Linu
 - Per scansione, trasmissione e associazione AR9271 (11/12/2026): stessi file dal tag `v6.8` di Linux su GitHub (`raw.githubusercontent.com/torvalds/linux/v6.8/...`), più `net/wireless/util.c` per le frequenze dei canali.
 - `drivers/net/wireless/ath/ath9k/` (ath9k, ath9k_htc): licenza ISC (Atheros), compatibile con MIT/Apache 2.0; la nota di copyright va citata dove si copiano tabelle (`wifi/src/ar9271.rs`).
 - `drivers/gpu/drm/nouveau/nvkm/`: licenza MIT (Red Hat, NVIDIA e altri). `engine/gr/` per `nvgr/`; il resto, che accende la scheda (`gpudrv/src/nvidia/`), da Linux 7.4: elenco dei file in [mesa-sources.md](mesa-sources.md).
+- `drivers/firmware/efi/libstub/x86-stub.c` (GPL-2.0, `apple_set_os`): letti solo i fatti, cioè nome e forma del protocollo, le due frasi, gli otto modelli. Il codice di `x86/boot/setos.rs` è nostro.
 
 Mappa di tutte le fonti (Linux, Android, Valve, XNU, T2, Asahi, Mesa) e regole di riuso: [driver-sources.md](driver-sources.md).
 

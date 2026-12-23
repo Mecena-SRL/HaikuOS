@@ -1,0 +1,21 @@
+[package]
+name = "vulkan-haiku"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "La libreria Vulkan di HaikuOS per le app Linux: libvulkan_haiku.so (docs/grafica-3d.md)."
+
+[lib]
+name = "vulkan_haiku"
+crate-type = ["cdylib"]
+
+[dependencies]
+haiku-gpu = { path = "../../hgpu" }
+hvk = { path = ".." }
+h3d = { path = "../../h3d" }
+
+[workspace]
+
+[profile.release]
+debug = 1

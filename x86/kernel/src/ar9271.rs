@@ -28,7 +28,7 @@ use crate::timer::now_us;
 use crate::usbradio::{pause, until, Radio};
 use crate::xhci::{Dev, Ring, RING};
 
-pub const DRIVER: &str = "wifi-ar9271";
+pub const DRIVER: &str = crate::fwbox::AR;
 const FW: &str = "htc_9271-1.4.0.fw";
 /// Pipe nell'ordine degli anelli: TX, RX, REG_IN, REG_OUT.
 const PIPES: [u8; 4] = [htc::PIPE_TX, htc::PIPE_RX, htc::PIPE_REG_IN, htc::PIPE_REG_OUT];

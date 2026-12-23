@@ -5,9 +5,11 @@
 //! Il brano è pronto 40 millesimi prima: per chi suona o canta sarebbero troppi. Perciò la traccia accesa dal vivo
 //! (`vivo`) ha un motore solo suo che calcola dentro il giro della scheda (`Cosa::Viva`), coi suoi effetti.
 use crate::suono::{apri, Apri, Cosa, Fonte, Voce};
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use haudio::{engine::Play, midi::Msg};
-use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Track, Voice};
+use prisma::audio::dsp::Probe;
+use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Track, Voice, Watch};
 
 const FREQ: u32 = 48000;
 
@@ -24,7 +26,10 @@ impl Fonte for Palco {
     }
 }
 
-struct Mani(Direct);
+/// I tasti giù, da qualunque tastiera: un bit per nota.
+type Giu = Arc<[AtomicU32; 4]>;
+
+struct Mani(Direct, Giu);
 
 impl Play for Mani {
     fn play(&mut self, q31: &mut [i32], _: usize) -> bool {
@@ -33,7 +38,15 @@ impl Play for Mani {
     }
     fn midi(&mut self, m: Msg) {
         let b = m.bytes();
-        self.0.midi([b[0], b.get(1).copied().unwrap_or(0), b.get(2).copied().unwrap_or(0)]);
+        let b = [b[0], b.get(1).copied().unwrap_or(0), b.get(2).copied().unwrap_or(0)];
+        let (g, bit) = (&self.1[b[1] as usize >> 5 & 3], 1 << (b[1] & 31));
+        match (b[0] >> 4, b[1]) {
+            (9, _) if b[2] > 0 => drop(g.fetch_or(bit, Relaxed)),
+            (8 | 9, _) => drop(g.fetch_and(!bit, Relaxed)),
+            (11, 120 | 123) => self.1.iter().for_each(|g| g.store(0, Relaxed)),
+            _ => {}
+        }
+        self.0.midi(b);
     }
 }
 
@@ -42,6 +55,7 @@ struct Vivo {
     traccia: usize,
     voce: Box<dyn Voce>,
     capo: Remote,
+    giu: Giu,
     /// Le è stato aperto l'ingresso, perché il suo suono è una voce o una chitarra vera.
     canta: bool,
 }
@@ -60,12 +74,16 @@ pub struct Motore {
     da: u32,
     passati: u64,
     pub livelli: Livelli,
+    /// I picchi di sala ed eco, e ciò che passa nell'effetto guardato.
+    pub bus: [[f32; 2]; 2],
+    pub probe: Option<Probe>,
+    guardato: Option<Watch>,
     vivo: Option<Vivo>,
 }
 
 impl Default for Motore {
     fn default() -> Motore {
-        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO, vivo: None }
+        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO, bus: [[-120.0; 2]; 2], probe: None, guardato: None, vivo: None }
     }
 }
 
@@ -74,12 +92,12 @@ impl Motore {
         self.suona
     }
 
-    /// Apre un campione registrato per passo, finché il brano ha i suoi; uno strumento pronto entra anche mentre
-    /// si suona. Vero se ne ha aperto uno.
-    pub fn prepara(&mut self, song: &Song, suoni: &mut super::suoni::Suoni) -> bool {
+    /// Apre un campione registrato per passo, finché il brano ha i suoi e la traccia `intera`, che qualcuno suona, ha
+    /// tutti i suoi tasti; uno strumento pronto entra anche mentre si suona. Vero se ne ha aperto uno.
+    pub fn prepara(&mut self, song: &Song, intera: Option<usize>, suoni: &mut super::suoni::Suoni) -> bool {
         let mut leggi = |p: &str| suoni.leggi(p);
         if core::mem::take(&mut self.chiede) {
-            self.bank.record(song, &mut leggi);
+            self.bank.record(song, intera, &mut leggi);
         }
         let fatto = self.bank.step(&mut leggi);
         self.vecchio |= fatto == Some(true);
@@ -98,6 +116,20 @@ impl Motore {
         self.bank.zones(t).is_some()
     }
 
+    /// Un motore a parte per i conti sul brano intero, coi suoni che ci sono.
+    pub fn fuori_linea(&mut self, song: &Song, freq: u32) -> Engine {
+        Engine::with(song, freq, None, &mut self.bank)
+    }
+
+    /// L'effetto che si sta guardando, e che cosa farne sentire.
+    pub fn guarda(&mut self, w: Option<Watch>) {
+        self.guardato = w;
+        self.probe = None;
+        if let Some((_, r)) = &mut self.voce {
+            r.guarda(w);
+        }
+    }
+
     pub fn parti(&mut self, da: u32) {
         self.ferma();
         (self.suona, self.da, self.passati) = (true, da, 0);
@@ -109,7 +141,7 @@ impl Motore {
 
     pub fn ferma(&mut self) {
         self.suona = false;
-        self.livelli = SILENZIO;
+        (self.livelli, self.bus, self.probe) = (SILENZIO, [[-120.0; 2]; 2], None);
         if let Some((v, _)) = &mut self.voce {
             v.suona(false);
         }
@@ -129,7 +161,8 @@ impl Motore {
         }
         self.vivo = None;
         let (capo, d) = Engine::direct(song, t, FREQ, &mut self.bank);
-        self.vivo = (self.apri)(Cosa::Viva(FREQ, Box::new(Mani(d)), canta)).map(|voce| Vivo { traccia: t, voce, capo, canta });
+        let giu = Giu::default();
+        self.vivo = (self.apri)(Cosa::Viva(FREQ, Box::new(Mani(d, giu.clone())), canta)).map(|voce| Vivo { traccia: t, voce, capo, giu, canta });
         self.vivo.is_some()
     }
 
@@ -149,6 +182,11 @@ impl Motore {
         if let Some(v) = &mut self.vivo {
             v.voce.nota(Msg::new(&[0x90, tasto & 127, forza & 127]));
         }
+    }
+
+    /// Le note giù adesso sulla traccia dal vivo, da qualunque tastiera: un bit per nota.
+    pub fn giu(&self) -> u128 {
+        self.vivo.as_ref().map_or(0, |v| v.giu.iter().rev().fold(0, |n, g| n << 32 | g.load(Relaxed) as u128))
     }
 
     /// La latenza misurata adesso, in milionesimi di secondo: da ciò che entra, o dal tasto, alla scheda. `None`: spento,
@@ -172,7 +210,8 @@ impl Motore {
         if self.voce.is_none() && !self.muto {
             let mut e = Engine::with(song, FREQ, None, &mut self.bank);
             e.seek(gira(song, self.da, self.da));
-            let (r, s) = e.split();
+            let (mut r, s) = e.split();
+            r.guarda(self.guardato);
             self.voce = (self.apri)(Cosa::Fonte(FREQ, 2, Box::new(Palco(s)))).map(|v| (v, r));
             (self.muto, self.vecchio) = (self.voce.is_none(), false);
         }
@@ -188,12 +227,13 @@ impl Motore {
         let qui = v.ms() as u64 * FREQ as u64 / 1000;
         let Some(m) = r.heard(qui) else { return Some(self.da) };
         self.livelli = (m.tracks.clone(), m.master);
+        (self.bus, self.probe) = (m.bus, m.probe);
         Some(gira(song, m.tick, m.tick + song.tick_at(qui.saturating_sub(m.at) * 1000 / FREQ as u64)))
     }
 }
 
 /// Il suono della traccia `t` viene da un ingresso.
-fn canta(song: &Song, t: usize) -> bool {
+pub(super) fn canta(song: &Song, t: usize) -> bool {
     let t = &song.tracks[t];
     t.sampler.is_none() && t.patch().voice == Voice::Audio
 }
@@ -211,7 +251,7 @@ fn gira(song: &Song, da: u32, t: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use suite::diapason::vento;
 
@@ -300,18 +340,20 @@ mod tests {
         }
     }
 
+    pub fn diretta() -> Motore {
+        let apri: Apri = |c| {
+            let Cosa::Viva(FREQ, d, ear) = c else { return None };
+            MANI.set(Some(d));
+            Some(Box::new(Diretta(ear)))
+        };
+        Motore { apri, ..Motore::default() }
+    }
+
     #[test]
     fn dal_vivo() {
         let mut s = vento::brano();
         let v = s.add_track(suite::diapason::Kind::Audio, None);
-        let mut m = Motore {
-            apri: |c| {
-                let Cosa::Viva(FREQ, d, ear) = c else { return None };
-                MANI.set(Some(d));
-                Some(Box::new(Diretta(ear)))
-            },
-            ..Motore::default()
-        };
+        let mut m = diretta();
         let giri = |x: i32| {
             let mut q = [x; 4800];
             MANI.with_borrow_mut(|d| q.chunks_mut(24).for_each(|q| assert!(d.as_mut().unwrap().play(q, 2))));
@@ -324,7 +366,9 @@ mod tests {
         assert_eq!(giri(1 << 28), 0);
         m.nota(60, 100);
         m.dal_vivo(); // la finestra legge a ogni passo
-        assert!(giri(0) > 1 << 24);
+        assert!(giri(0) > 1 << 24 && m.giu() == 1 << 60);
+        m.nota(60, 0);
+        assert!(m.giu() == 0);
         assert!(m.dal_vivo().unwrap().0[0] > -60.0);
         // La voce: l'ingresso si apre adesso, e la manopola girata si sente.
         assert!(m.vivo(&s, Some(v)) && m.ritardo() == Some(1));
@@ -341,7 +385,7 @@ mod tests {
 
     #[test]
     fn senza_scheda_il_tempo_passa_lo_stesso() {
-        let s = vento::brano();
+        let s = Song { bpm: 100, ..vento::brano() };
         let mut m = Motore { muto: true, ..Motore::default() };
         m.parti(0);
         let t = (0..150).filter_map(|_| m.passo(&s, 16)).last().unwrap();

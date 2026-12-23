@@ -2,7 +2,8 @@
 mod caso;
 use caso::{caso, Taste};
 use haiku_gpu::shape::{self, Near, Same, Uso};
-use haiku_gpu::{cpu, Op, Program, UnOp, R};
+use haiku_gpu::typed::{Shader, Writer};
+use haiku_gpu::{cpu, AtomOp, Mem, Op, Program, UnOp, R};
 
 #[test]
 fn chi_scrive_dove() {
@@ -33,6 +34,102 @@ fn chi_scrive_dove() {
     let suo = |passo| Uso::Suo { passo };
     assert_eq!(shape::uses(code), [Uso::Legge, suo(8), Uso::Ovunque, suo(8), Uso::Ovunque, suo(4), suo(4), Uso::Nessuno]);
     assert_eq!(shape::fills(code), 1 << 1);
+}
+
+/// Ciò che si legge dalla memoria del blocco è uguale per tutti solo se in quel tratto, fra due barriere, nessuno ci scrive.
+#[test]
+fn memoria_del_blocco_ferma() {
+    fn prova(f: impl for<'a> Fn(&'a Writer, &dyn Fn(), &dyn Fn(), &dyn Fn(u32))) -> bool {
+        fn corpo<'a>(g: &'a Writer, f: &dyn for<'b> Fn(&'b Writer, &dyn Fn(), &dyn Fn(), &dyn Fn(u32))) {
+            let (m, out) = (g.shared(1), g.buf(1));
+            let scrivi = || _ = m.atom(AtomOp::Add, 0u32, 1u32);
+            let leggi = || out.put(g.gid(), m.at(0u32));
+            // Un giro di ciclo in più finché un numero uguale per tutti non basta.
+            let [n] = g.params();
+            let giri = g.var(0u32);
+            let conta = |k: u32| {
+                g.stop_if(giri.get().ge(n + k));
+                giri.set(giri.get() + 1);
+            };
+            f(g, &scrivi, &leggi, &conta);
+        }
+        let s = Shader::write(16, |g| corpo(g, &f));
+        let code = s.code().unwrap();
+        let shapes = shape::of(code, Near::Block);
+        let read = code.ops().iter().find_map(|o| if let Op::Load(d, Mem::Group, _) = o { Some(*d) } else { None }).unwrap();
+        shapes.regs[read.0 as usize].flat() != Same::No
+    }
+    assert!(!prova(|_, scrivi, leggi, _| (scrivi(), leggi()).0), "nello stesso tratto");
+    assert!(!prova(|_, scrivi, leggi, _| (leggi(), scrivi()).0), "un altro filo può aver già scritto");
+    assert!(prova(|g, scrivi, leggi, _| (scrivi(), g.barrier(), leggi()).0), "dopo una barriera");
+    let giro = |ultima: bool| prova(move |g, scrivi, leggi, conta| g.repeat(|| {
+        conta(0);
+        leggi();
+        g.barrier();
+        scrivi();
+        if ultima {
+            g.barrier();
+        }
+    }));
+    assert!(giro(true) && !giro(false), "il giro dopo comincia dove finisce questo");
+    let forse = |anche: bool| prova(move |g, scrivi, leggi, _| {
+        scrivi();
+        g.when(g.params::<1>()[0].ne(0), || g.barrier());
+        if anche {
+            g.barrier();
+        }
+        leggi();
+    });
+    assert!(forse(true) && !forse(false), "chi salta la condizione salta la barriera");
+    let esce = |prima: bool| prova(move |g, scrivi, leggi, conta| {
+        g.repeat(|| {
+            scrivi();
+            if prima {
+                g.barrier();
+            }
+            conta(1);
+            g.barrier();
+        });
+        leggi();
+    });
+    assert!(esce(true) && !esce(false), "chi esce porta fuori il suo tratto");
+    let salta = |scrive: bool| prova(move |g, scrivi, leggi, conta| {
+        g.when(g.params::<1>()[0].ne(0), || {
+            scrivi();
+            g.repeat(|| {
+                g.barrier();
+                leggi();
+                conta(0);
+                g.barrier();
+                scrivi();
+            });
+        });
+        if scrive {
+            scrivi();
+        }
+    });
+    assert!(salta(false) && !salta(true), "due strade che si incontrano dopo non si toccano prima");
+    let avanti = |prima: bool| prova(move |g, scrivi, leggi, conta| g.repeat(|| {
+        conta(0);
+        leggi();
+        g.barrier();
+        scrivi();
+        if prima {
+            g.barrier();
+        }
+        g.next_if(g.params::<1>()[0].ne(7));
+        g.barrier();
+    }));
+    assert!(avanti(true) && !avanti(false), "chi va al prossimo giro porta con sé il suo tratto");
+    let altrimenti = |prima: bool| prova(move |g, scrivi, leggi, _| {
+        scrivi();
+        if prima {
+            g.barrier();
+        }
+        let ferma = || (g.barrier(), g.k(0u32)).1;
+        g.either(g.params::<1>()[0].ne(0), ferma, || (leggi(), g.k(0u32)).1);
+    });
+    assert!(altrimenti(true) && !altrimenti(false), "la barriera di una metà non vale per l'altra");
 }
 
 /// Prende un programma a caso, ne scrive in memoria un registro e controlla che la forma non menta.

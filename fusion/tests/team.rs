@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use haiku_fusion::share::{Launch, Pages, Prog, Share, Tile, PAGE};
 use haiku_fusion::{Grant, Team};
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Heap, Info, Isa, Lines, Mem, Part, Pipe, Point, Screen, Span, Work};
 use haiku_gpu::host::{Dma, Host};
@@ -781,4 +782,239 @@ fn programma_sbagliato() {
     }
     assert!(told == [Error::Program(haiku_gpu::Error::OutOfBounds)] && t.cards().all(|c| c.2));
     timed(&mut t, w, &[run(256)]);
+}
+
+// ---- memoria dei programmi, a tratti (`share`) ----
+
+/// Memoria finta di un programma: le pagine ferme si contano, e non più di `most` insieme.
+struct Zone {
+    px: Vec<u32>,
+    pins: Vec<u32>,
+    most: usize,
+    /// Uso di ogni pagina, e ciò che si sapeva già.
+    used: Vec<u32>,
+    known: Option<Vec<u8>>,
+}
+
+const WORDS: usize = 1024;
+
+impl Zone {
+    fn new(pages: usize, most: usize) -> Zone {
+        Zone { px: vec![0; pages * WORDS], pins: vec![0; pages], most, used: vec![0; pages], known: None }
+    }
+}
+
+impl Pages for Zone {
+    fn pin(&mut self, at: u32, n: u32) -> Result<usize, Error> {
+        let r = at as usize..(at + n) as usize;
+        let new = self.pins[r.clone()].iter().filter(|p| **p == 0).count();
+        if n as usize > self.most {
+            return Err(Error::NoSpace);
+        }
+        if self.pins.iter().filter(|p| **p > 0).count() + new > self.most {
+            return Err(Error::Busy);
+        }
+        self.pins[r].iter_mut().for_each(|p| *p += 1);
+        Ok(self.px[at as usize * WORDS..].as_mut_ptr() as usize)
+    }
+    fn unpin(&mut self, at: u32, n: u32, _: bool) {
+        self.pins[at as usize..(at + n) as usize].iter_mut().for_each(|p| *p -= 1);
+    }
+    fn used(&mut self, at: u32, n: u32) {
+        self.used[at as usize..(at + n) as usize].iter_mut().for_each(|p| *p += 1);
+    }
+    fn learned(&self, at: u32) -> Option<u8> {
+        self.known.as_ref().map(|k| k[at as usize])
+    }
+}
+
+/// Manda un lancio, aspettando se serve.
+fn launch(s: &mut Share, t: &mut Fed, w: &World, z: &mut Zone, l: &Launch<'_>) -> Point {
+    for _ in 0..10_000_000 {
+        let p = w.lines.next(0);
+        // Un punto solo alla volta sulla linea 0.
+        match s.run(t, z, &w.lines, l, p) {
+            Ok(()) => return p,
+            Err(Error::Busy) => {
+                t.poll().unwrap();
+                w.pass(1000);
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    panic!("fermo")
+}
+
+const ROWS: u32 = 64;
+/// Una fascia della matrice: 64 righe da 256 numeri, quattro pagine.
+const BAND: u32 = 4;
+
+/// Una matrice di `bands` fasce, il vettore nella pagina dopo e il risultato, una pagina per fascia.
+fn matrix(z: &mut Zone, bands: u32) {
+    let mut x = 7u32;
+    for w in &mut z.px[..((bands * BAND + 1) as usize) * WORDS] {
+        x = x.wrapping_mul(0x5851_f42d).wrapping_add(0x1405_7b7f);
+        *w = x ^ x >> 13;
+    }
+}
+
+fn right(z: &Zone, bands: u32, b: u32) -> bool {
+    let byte = |page: u32, i: usize| (z.px[page as usize * WORDS + i / 4] >> (i % 4 * 8)) as i8 as i32;
+    (0..ROWS as usize).all(|r| {
+        let want: i32 = (0..256).map(|i| byte(b * BAND, r * 256 + i) * byte(bands * BAND, i)).sum();
+        z.px[(bands * BAND + 1 + b) as usize * WORDS + r] as i32 == want
+    })
+}
+
+fn band<'a>(prog: &'a Prog, t: &'a [Tile; 3]) -> Launch<'a> {
+    Launch { prog, params: &[64], tiles: t, first: 0, threads: ROWS }
+}
+fn tiles(bands: u32, b: u32) -> [Tile; 3] {
+    let one = |at| Tile { at, pages: 1 };
+    [Tile { at: b * BAND, pages: BAND }, one(bands * BAND), one(bands * BAND + 1 + b)]
+}
+
+fn matvec(t: &mut Fed) -> Prog {
+    let mut p = Program::<96>::new();
+    kernels::matvec8(&mut p);
+    Prog::new(t, p.code().unwrap()).unwrap()
+}
+
+/// Una matrice più grande della memoria della scheda e della RAM che si può fermare: ogni giro torna
+/// giusto, e la parte che ci sta non passa più dal bus.
+#[test]
+fn tratti_piu_grandi_della_scheda() {
+    let w = World::new(3);
+    let (mut t, peeks) = team(w, &[FAST]);
+    const BANDS: u32 = 16;
+    let mut z = Zone::new((BANDS * (BAND + 1) + 1) as usize, 3 * BAND as usize);
+    matrix(&mut z, BANDS);
+    let (prog, mut s) = (matvec(&mut t), Share::default());
+    s.set_room(33 * PAGE); // vettore e otto fasce
+    for turn in 0..12 {
+        z.px[(BANDS * BAND + 1) as usize * WORDS..].fill(0);
+        let before = s.stats();
+        let mut last = None;
+        for b in 0..BANDS {
+            last = Some(launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, b))));
+            // Un punto alla volta: il prossimo numero della linea nasce quando questo è arrivato.
+            wait(&mut t, w, last.unwrap());
+        }
+        assert!(last.is_some() && (0..BANDS).all(|b| right(&z, BANDS, b)), "giro {turn}");
+        let (now, half) = (s.stats(), (BANDS / 2 * BAND) as u64 * PAGE);
+        if turn > 0 {
+            assert_eq!(now.local - before.local, half + BANDS as u64 * PAGE, "metà matrice e il vettore dalla copia");
+            assert_eq!(now.copies, before.copies, "nessun viavai");
+        }
+    }
+    assert!(s.held() <= 33 * PAGE && s.stats().evicted == 0);
+    s.collect(&mut t, &mut z, &w.lines);
+    assert!(s.idle() && z.pins.iter().all(|p| *p == 0));
+    assert!(peeks[0].borrow().mems <= 9);
+    s.forget(&mut t, &mut z);
+    assert!(s.held() == 0 && peeks[0].borrow().mems == 0);
+}
+
+/// Le fasce calde vengono per ultime: la prima volta le copie si spostano su di loro, quella dopo ci
+/// nascono.
+#[test]
+fn tratti_caldi_imparati() {
+    const BANDS: u32 = 16;
+    let run = |known: Option<Vec<u8>>| {
+        let w = World::new(5);
+        let (mut t, _) = team(w, &[FAST]);
+        let mut z = Zone::new((BANDS * (BAND + 1) + 1) as usize, 64);
+        matrix(&mut z, BANDS);
+        z.known = known;
+        let (prog, mut s) = (matvec(&mut t), Share::default());
+        s.set_room(17 * PAGE); // vettore e quattro fasce
+        for turn in 0..12 {
+            // Le ultime quattro otto volte per giro, le altre una.
+            for b in (0..BANDS).chain((0..28).map(|i| BANDS - 4 + i % 4)) {
+                let p = launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, b)));
+                wait(&mut t, w, p);
+                assert!(right(&z, BANDS, b), "giro {turn} fascia {b}");
+            }
+        }
+        let total: u64 = z.used.iter().map(|&u| u as u64).sum();
+        let learned = z.used.iter().map(|&u| (u as u64 * z.used.len() as u64 * 64 / total).min(255) as u8).collect::<Vec<_>>();
+        (s.stats(), learned)
+    };
+    let (first, learned) = run(None);
+    let (second, _) = run(Some(learned));
+    assert!(first.evicted >= 4, "{first:?}");
+    assert!(second.ram < first.ram && second.local > first.local, "{first:?} {second:?}");
+    // Il massimo: in ogni giro il vettore 44 volte e le fasce calde 32.
+    let best = 12 * (44 + 32 * BAND as u64) * PAGE;
+    assert!(second.local * 100 >= best * 98, "{second:?} {best}");
+}
+
+/// Chi scrive un tratto fa buttare la copia: né le schede né la CPU leggono mai dati vecchi.
+#[test]
+fn tratti_scritti_e_copie_vecchie() {
+    let w = World::new(8);
+    let (mut t, _) = team(w, &[FAST]);
+    let mut z = Zone::new(8, 8);
+    let mut p = Program::<64>::new();
+    kernels::copy(&mut p);
+    let (copy, mut s) = (Prog::new(&mut t, p.code().unwrap()).unwrap(), Share::default());
+    s.set_room(64 * PAGE);
+    let one = |at| Tile { at, pages: 1 };
+    let mut model = vec![[0u32; 8]; 1];
+    for step in 0..600u32 {
+        let (a, b) = (w.rand(8) as u32, w.rand(8) as u32);
+        if step % 5 == 0 {
+            while s.changed(&mut t, &mut z, &w.lines, one(a)) == Err(Error::Busy) {
+                t.poll().unwrap();
+                w.pass(1000);
+            }
+            z.px[a as usize * WORDS..][..WORDS].fill(step + 1);
+            model[0][a as usize] = step + 1;
+        } else if a != b {
+            let l = Launch { prog: &copy, params: &[], tiles: &[one(a), one(b)], first: 0, threads: WORDS as u32 / 4 };
+            let p = launch(&mut s, &mut t, w, &mut z, &l);
+            wait(&mut t, w, p);
+            model[0][b as usize] = model[0][a as usize];
+        }
+        s.collect(&mut t, &mut z, &w.lines);
+        for (i, &v) in model[0].iter().enumerate() {
+            assert!(z.px[i * WORDS..][..WORDS].iter().all(|&x| x == v), "passo {step} pagina {i}");
+        }
+    }
+    // Due tratti diversi che si toccano, e uno si scrive.
+    let l = Launch { prog: &copy, params: &[], tiles: &[Tile { at: 0, pages: 2 }, one(1)], first: 0, threads: 4 };
+    assert_eq!(s.run(&mut t, &mut z, &w.lines, &l, w.lines.next(0)), Err(Error::Range));
+    assert!(s.idle() && z.pins.iter().all(|p| *p == 0));
+}
+
+/// Una scheda che si ferma: le copie vanno perse, i dati no, e il lavoro si rifà altrove.
+#[test]
+fn tratti_e_scheda_ferma() {
+    let w = World::new(9);
+    let (mut t, peeks) = team(w, &[FAST, CPU]);
+    const BANDS: u32 = 4;
+    let mut z = Zone::new((BANDS * (BAND + 1) + 1) as usize, 64);
+    matrix(&mut z, BANDS);
+    let (prog, mut s) = (matvec(&mut t), Share::default());
+    t.grant(Grant { devices: 1, power_cap_mw: 0 });
+    s.set_room(64 * PAGE);
+    for b in 0..BANDS {
+        let p = launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, b)));
+        wait(&mut t, w, p);
+    }
+    assert!(s.held() > 0);
+    let p = launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, 0)));
+    peeks[0].borrow_mut().dead = true;
+    assert_eq!(t.wait(p), Err(Error::Lost));
+    s.forget(&mut t, &mut z);
+    assert!(s.held() == 0 && s.idle() && z.pins.iter().all(|p| *p == 0));
+    s.set_room(0);
+    t.grant(Grant { devices: 2, power_cap_mw: 0 });
+    z.px[(BANDS * BAND + 1) as usize * WORDS..].fill(0);
+    for b in 0..BANDS {
+        let p = launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, b)));
+        wait(&mut t, w, p);
+        assert!(right(&z, BANDS, b));
+    }
+    assert!(s.held() == 0);
 }

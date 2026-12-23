@@ -11,7 +11,7 @@ fail=0
 nudi() { # salti e chiamate indirette nel binario $1
   local d; d=$(objdump -d --no-show-raw-insn "$1") || return 1
   [ "$(grep -cE 'call .*<__x86_indirect_thunk_r11>|jmp .*<__x86_indirect_thunk_r11>' <<<"$d")" -gt 100 ] || { echo "retpoline mai usati"; return 1; }
-  grep -E '\s(call|jmp|notrack jmp)\s+\*' <<<"$d" | head -5
+  grep -E '\s(call|jmp|notrack jmp)\s+\*' <<<"$d" | head -5 || true   # nessuno trovato: va bene, non è un errore
 }
 n=$(nudi "$elf") && [ -z "$n" ] && echo "OK    nessun salto indiretto senza retpoline" || { echo "FALLITO salti indiretti nudi:"; echo "$n"; fail=1; }
 

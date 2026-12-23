@@ -13,7 +13,9 @@
 //! - **Più core**: tolta una pagina, gli altri core dimenticano la traduzione con un NMI. Un NMI
 //!   arriva anche a interrupt spenti: nessuno stallo con chi aspetta un lucchetto.
 //!
-//! Regola per chi usa la zona nel kernel: niente DMA né lavoro di un driver di dischi su questi
+//! - **Schede**: `pin` ferma delle pagine finché una scheda ci lavora (`fusione.rs`).
+//!
+//! Regola per chi usa la zona nel kernel: fuori da `pin` niente DMA né lavoro di un driver di dischi su questi
 //! indirizzi (si copia in un buffer del heap), perché la pagina può andarsene o servire quel disco.
 
 use core::arch::asm;
@@ -32,6 +34,8 @@ const MB: usize = 1 << 20;
 const MB2: usize = 2 << 20;
 /// Inizio della zona (PML4[2]) e vista di tutta la RAM (PML4[3]).
 const ZONE: u64 = 2 << 39;
+/// Sotto, indirizzi del kernel dove virtuale e fisico coincidono.
+pub const BASE: u64 = ZONE;
 const DIRECT: u64 = 3 << 39;
 /// RAM presa al massimo: 64 GB. Le tabelle ne costano circa l'1%.
 const RAM_MAX: usize = 64 << 30;
@@ -494,6 +498,38 @@ pub fn virt(p: u64) -> u64 {
 
 fn page_of(p: *mut u8) -> u32 {
     ((p as u64 - ZONE) / PAGE as u64) as u32
+}
+
+/// Prima pagina della memoria `p` data da `alloc`: così la chiama `fusione.rs`.
+pub fn page(p: *mut u8) -> u32 {
+    page_of(p)
+}
+
+/// Porta in RAM `n` pagine da `vp` e le ferma: dove la CPU le vede.
+pub fn pin(vp: u32, n: u32) -> Result<usize, Error> {
+    with(|s| s.e.pin(&mut s.m, vp, n)).unwrap_or(Err(Error::BadPage)).map(|_| (ZONE + vp as u64 * PAGE as u64) as usize)
+}
+pub fn unpin(vp: u32, n: u32, cold: bool) {
+    with(|s| s.e.unpin(vp, n, cold));
+}
+
+/// Dove stanno in RAM, se di seguito, `len` byte della zona da `at`. Solo pagine ferme.
+pub fn bus(at: u64, len: u64) -> Option<u64> {
+    let first = at.checked_sub(ZONE)? / PAGE as u64;
+    let last = (at + len.max(1) - 1).checked_sub(ZONE)? / PAGE as u64;
+    with(|s| {
+        let pte = |vp: u64| s.m.ptes.get(vp as usize).map(|e| e.load(Ordering::Acquire)).filter(|e| e & P != 0).map(|e| e & PTE_ADDR);
+        let base = pte(first)?;
+        (first..=last).all(|vp| pte(vp) == Some(base + (vp - first) * PAGE as u64)).then_some(base + at % PAGE as u64)
+    })?
+}
+
+/// Un lavoro di una scheda le ha usate; e ciò che si sapeva da prima.
+pub fn gpu_used(vp: u32, n: u32) {
+    with(|s| s.e.gpu_used(vp, n));
+}
+pub fn gpu_learned(vp: u32) -> Option<u8> {
+    with(|s| s.e.gpu_learned(vp))?
 }
 
 /// Restituisce la memoria e impara com'è stata usata.

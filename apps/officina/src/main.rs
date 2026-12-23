@@ -1,5 +1,5 @@
 //! L'officina: da un pacchetto Debian (`.deb`, o il suo nome), da uno Fedora (`.rpm`) dal link di un progetto GitHub o da un installer `.sh` fa un'app HaikuOS in un file solo (`.hlw`), con
-//! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. Da un programma per Windows (`.exe`, `.msi`, `.zip`, o il loro link) un `.hwin`. È un programma Linux e gira nel layer
+//! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. Da un programma per Windows (`.exe`, `.msi`, `.zip`, o il loro link) un `.hwin`; da uno per Mac (`.dmg`, `.pkg`, `.zip`) un `.hmac`. È un programma Linux e gira nel layer
 //! `cushion`, isolato: i pacchetti arrivano da fuori, e se uno è fatto male si ferma lui, non il sistema.
 //!
 //! `officina [--chiedi] nome|file.deb|file.rpm|file.sh|file.exe|https://github.com/chi/cosa|https://…exe`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
@@ -9,6 +9,7 @@ mod app;
 mod appimage;
 mod cantiere;
 mod catalogo;
+mod flatpak;
 mod progetto;
 mod rete;
 mod rpm;

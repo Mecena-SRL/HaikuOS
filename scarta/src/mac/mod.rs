@@ -8,6 +8,7 @@ mod hfs;
 mod iso;
 mod pkg;
 pub mod plist;
+pub use pkg::xz;
 #[cfg(test)]
 mod prove;
 mod zfs;

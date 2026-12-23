@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepara gli strumenti registrati di Diapason dalle raccolte di pubblico dominio (CC0).
+"""Prepara gli strumenti registrati di Diapason dalle raccolte libere (CC0; il Rhodes CC BY).
 
     python3 -I suite/suoni/fai.py CARTELLA_DELLE_RACCOLTE USCITA [strumento...]
 
@@ -45,14 +45,17 @@ def coda(x, sec, sfuma=0.25):
 
 
 def anello(x, da, fino, misto=0.8):
-    """Chiude `da..fino` (secondi) ad anello: la fine sfuma in quel che precede l'inizio."""
-    a, b, n = int(da * FS), int(min(fino, len(x) / FS) * FS), int(misto * FS)
-    t = np.linspace(0, np.pi / 2, n)[:, None]
-    prima, dopo = x[a - n : a], x[b - n : b]
-    x = x[:b].copy()
-    x[b - n :] = dopo * np.cos(t) + prima * np.sin(t) * forza(dopo, misto) / forza(prima, misto)
+    """Chiude `da..fino` (secondi) ad anello: la fine sfuma in quel che precede l'inizio, dove le due onde
+    vanno più d'accordo."""
+    a, b, n, largo = int(da * FS), int(min(fino, len(x) / FS) * FS), int(misto * FS), FS // 20
+    prima = x[a - n : a]
+    b -= largo - int(np.argmax(np.correlate(x[b - n - largo : b].mean(1), prima.mean(1), "valid")))
+    dopo, u = x[b - n : b], np.linspace(0, 1, n)[:, None]
+    c, s = np.cos(u * np.pi / 2), np.sin(u * np.pi / 2)
+    uguali = np.clip((prima * dopo).mean() / np.sqrt((prima**2).mean() * (dopo**2).mean()), 0, 1)
+    misti = (dopo * c + prima * s * (forza(dopo, misto) / forza(prima, misto)) ** (1 - u)) / np.sqrt(1 + 2 * uguali * c * s)
     # Un pezzetto dell'inizio dopo la fine: l'Opus ha bisogno di sapere cosa viene.
-    return np.concatenate([x, x[a : a + FS // 20]]), (a, b - 1)
+    return np.concatenate([x[: b - n], misti, x[a : a + FS // 20]]), (a, b - 1)
 
 
 def scarto(x, r):
@@ -68,6 +71,12 @@ def scarto(x, r):
     return max(v)[1]
 
 
+def pulisci(x, hz):
+    """Toglie quel che sta sotto `hz`: il rombo della stanza e il ronzio, che un amplificatore tirerebbe su."""
+    s, f = np.fft.rfft(x, axis=0), np.fft.rfftfreq(len(x), 1 / FS)
+    return np.fft.irfft(s * (0.5 - 0.5 * np.cos(np.pi * np.clip(2 * f / hz - 1, 0, 1)))[:, None], len(x), axis=0).astype("f4")
+
+
 def tasti(note):
     """Ogni nota registrata copre fin quasi a metà strada verso le vicine."""
     v = sorted(set(note))
@@ -75,6 +84,9 @@ def tasti(note):
 
 
 class Strumento:
+    # Il colpo sul legno e il martello stanno sotto la nota e restano; dove non ci sono, `fondo` si alza.
+    fondo = 40
+
     def __init__(s, nome, kbps=96, **globali):
         s.nome, s.kbps, s.righe, s.lavori = nome, kbps, [], []
         s.globali = globali
@@ -83,6 +95,7 @@ class Strumento:
     def zona(s, file, x, **op):
         if "pitch_keycenter" in op:
             op["tune"] = round(-scarto(x, op["pitch_keycenter"]))
+            x = pulisci(x, min(s.fondo, 0.8 * 440 * 2 ** ((op["pitch_keycenter"] - 69) / 12)))
         s.lavori.append((file, x))
         s.righe.append("<region> sample=%s/%s.opus %s" % (s.nome, file, " ".join(f"{k}={v}" for k, v in op.items())))
 
@@ -122,9 +135,10 @@ def pianoforte():
     s.chiudi()
 
 
-def corde(nome, cartella, forma, st, giri, sec, fine, passo=1, ottava=1, **g):
+def corde(nome, cartella, forma, st, giri, sec, fine, passo=1, ottava=1, fondo=40, **g):
     """Chitarra e basso: strati di forza portati alla stessa altezza, colpi che si alternano."""
     s = Strumento(nome, 96, seq_length=giri, ampeg_release=fine, **g)
+    s.fondo = fondo
     note = {}
     for f in glob.glob(f"{RAC}/{cartella}/*_{st[0]}_*"):
         m = re.match(forma, os.path.basename(f))
@@ -165,17 +179,91 @@ def archi():
     s.chiudi()
 
 
-def flauto():
-    s = Strumento("flauto", 96, volume=-5, loop_mode="loop_continuous", ampeg_attack=0.01, ampeg_release=0.16)
-    nomi = "C3 E3 A3 C4 E4 A4 C5 E5 A5 C6".split()
-    k = tasti([nota(n, 2) for n in nomi])
-    for n in nomi:
-        r, x = nota(n, 2), leggi(f"{RAC}/VSCO-2-CE/Woodwinds/Flute/susvib/LDFlute_susvib_{n}_v1_1.wav")
-        x = x[attacco(x, -24) :]
-        q = np.sqrt(np.convolve((x**2).mean(1), np.ones(FS // 5) / (FS // 5), "same"))
-        y, (a, b) = anello(x, 1.0, np.nonzero(q > np.median(q) * 0.7)[0][-1] / FS - 0.2, 0.5)
-        s.zona(f"{r}", y * 0.1 / forza(x[FS // 3 :], 2), pitch_keycenter=r, lokey=k[r][0], hikey=k[r][1], loop_start=a, loop_end=b)
+def fiato(nome, cartella, forma, st, storte={}, **g):
+    """Un fiato: note tenute chiuse ad anello, `st` strati di forza portati alla stessa altezza; `storte`: le
+    registrazioni che hanno nel nome la nota sbagliata."""
+    s = Strumento(nome, 96, **{"loop_mode": "loop_continuous", "ampeg_attack": 0.01, "ampeg_release": 0.16, **g})
+    cerca = re.compile(forma.format("(.+?)", st[0]))
+    note = {storte.get(m[1]) or nota(m[1], 2): m[1] for f in os.listdir(f"{RAC}/{cartella}") if (m := cerca.fullmatch(f))}
+    s.fondo = 1000
+    k = tasti(note)
+    for r, n in sorted(note.items()):
+        for lv, (lo, hi) in zip(st, strati(len(st))):
+            f = [f for f in os.listdir(f"{RAC}/{cartella}") if re.fullmatch(forma.format(re.escape(n), lv), f)]
+            if not f:
+                # Dove manca lo strato più forte, l'ultimo che c'è arriva fino in cima.
+                s.righe[-1] = re.sub(r"hivel=\d+", f"hivel={hi}", s.righe[-1])
+                continue
+            x = leggi(f"{RAC}/{cartella}/{f[0]}")
+            x = x[attacco(x, -24) :]
+            q = np.sqrt(np.convolve((x**2).mean(1), np.ones(FS // 5) / (FS // 5), "same"))
+            # Quattro secondi bastano: poi gira.
+            y, (a, b) = anello(x, 1.0, min(4.5, np.nonzero(q > np.median(q) * 0.7)[0][-1] / FS - 0.2), 0.5)
+            s.zona(f"{r}-{lv}", y * 0.1 / forza(x[FS // 3 :], 2), pitch_keycenter=r, lokey=k[r][0], hikey=k[r][1], lovel=lo, hivel=hi, loop_start=a, loop_end=b)
     s.chiudi()
+
+
+def rhodes():
+    """Gli strati del Rhodes vanno al contrario: il 5 è il più piano."""
+    s = Strumento("rhodes", 80, ampeg_release=0.2, volume=2)
+    note = {int(f[2:5]) for f in os.listdir(f"{RAC}/jlearman.jRhodes3d/jRhodes3d-mono") if f.startswith("A_")}
+    k = tasti(note)
+    for r in sorted(note):
+        for lv, (lo, hi) in zip(("5", "[34]", "2"), strati(3)):
+            x = leggi(min(glob.glob(f"{RAC}/jlearman.jRhodes3d/jRhodes3d-mono/A_{r:03}__*_{lv}.flac")))
+            x = coda(x[attacco(x, -34) :], 11 * 2 ** (-(r - 29) / 30), 0.5)
+            s.zona(f"{r}-{lo}", x * 0.1 / forza(x), pitch_keycenter=r, lokey=k[r][0], hikey=k[r][1], lovel=lo, hivel=hi)
+    s.chiudi()
+
+
+def pizzicato():
+    """Violoncelli sotto, viole in mezzo, violini sopra; due forze, due colpi."""
+    s = Strumento("pizzicato", 96, seq_length=2, ampeg_release=0.3, volume=3)
+    s.fondo = 100
+    file = {}
+    for cart, da, a in (("Cello Section/pizzT", 0, 57), ("Viola Section/pizz", 57, 68), ("Violin Section/Pizz", 68, 128)):
+        for f in sorted(glob.glob(f"{RAC}/VSCO-2-CE/Strings/{cart}/*.wav")):
+            m = re.search(r"_([A-G]#?\d)_v([12])_rr([12])\.wav$", f, re.I)
+            if m and da <= nota(m[1], 2) < a:
+                file.setdefault(nota(m[1], 2), {})[int(m[2]), int(m[3])] = f
+    file = {r: v for r, v in file.items() if len(v) == 4}
+    k = tasti(file)
+    for r, v in sorted(file.items()):
+        for (st, g), f in sorted(v.items()):
+            x = leggi(f)
+            x = coda(x[attacco(x, -26) :], 2.2, 0.5)
+            lo, hi = strati(2)[st - 1]
+            s.zona(f"{r}-{st}-{g}", x * 0.1 / forza(x, 0.25), pitch_keycenter=r, lokey=k[r][0], hikey=k[r][1], lovel=lo, hivel=hi, seq_position=g)
+    s.chiudi()
+
+
+def arpa():
+    s = Strumento("arpa", 96, ampeg_release=0.9, volume=4)
+    file = {}
+    for f in sorted(glob.glob(f"{RAC}/VCSL/Chordophones/Composite Chordophones/Concert Harp/*.wav")):
+        n, lv = re.search(r"KSHarp_(.+)_(p|mp|mf|f)\d\.wav", f).groups()
+        file.setdefault(nota(n), {})[lv == "f"] = f
+    k = tasti(file)
+    for r, v in sorted(file.items()):
+        for st, (lo, hi) in enumerate(strati(2)):
+            if st in v:
+                x = leggi(v[st])
+                x = coda(x[attacco(x, -34) :], 6 * 2 ** (-(r - 28) / 36), 0.5)
+                s.zona(f"{r}-{st}", x * 0.1 / forza(x), pitch_keycenter=r, lokey=k[r][0], hikey=k[r][1], lovel=lo if len(v) > 1 else 1, hivel=hi)
+    s.chiudi()
+
+
+def fiati():
+    """La sezione: sassofono in mezzo, trombone sotto, tromba sopra, coi campioni che hanno già."""
+    with open(f"{USC}/fiati.sfz", "w") as f:
+        for nome, da, a, pan, vol in (("tromba", 58, 127, 35, -3), ("trombone", 0, 67, -35, -3), ("sassofono", 0, 127, 0, -4)):
+            g, *righe = open(f"{USC}/{nome}.sfz").read().splitlines()
+            print("<group>", re.sub(r" volume=\S+", "", g.removeprefix("<global> ")), f"pan={pan} volume={vol}", file=f)
+            for r in righe:
+                lo, hi = (int(re.search(rf"{q}=(\d+)", r)[1]) for q in ("lokey", "hikey"))
+                if max(lo, da) <= min(hi, a):
+                    print(re.sub(r"lokey=\d+ hikey=\d+", f"lokey={max(lo, da)} hikey={min(hi, a)}", r), file=f)
+    print("fiati: gli stessi campioni")
 
 
 # Tasti, cartella, colpo, strati, giri, secondi, quanto entra ogni microfono (alto, cassa, rullante, stanza), volume.
@@ -234,7 +322,17 @@ TUTTI = {
     "chitarra": lambda: corde("chitarra", "karoryfer.shinyguitar/Samples/acoustic", r"([a-g]b?\d)_vl", ["vl1", "vl2", "vl3", "vl4"], 2, 5.0, 0.25, volume=2),
     "basso": lambda: corde("basso", "karoryfer.black-and-blue-basses/Samples/darkblack/reg", r"darkblack_([a-g]b?\d)_", ["mf", "f"], 2, 5.0, 0.09, 2, 0, volume=2),
     "archi": archi,
-    "flauto": flauto,
+    "flauto": lambda: fiato("flauto", "VSCO-2-CE/Woodwinds/Flute/susvib", r"LDFlute_susvib_{}_v{}_1\.wav", "1", volume=-5),
+    "clarinetto": lambda: fiato("clarinetto", "VSCO-2-CE/Woodwinds/Clarinet/susLong", r"DCClar_susLong_{}_v{}_rr1_sum\.wav", "13", {"F#5": 89}, volume=1),
+    "corno": lambda: fiato("corno", "VSCO-2-CE/Brass/F Horn/sus", r"MOHorn_sus_{}_v{}_1\.wav", "13", volume=3, ampeg_attack=0.03, ampeg_release=0.25),
+    "trombone": lambda: fiato("trombone", "VSCO-2-CE/Brass/Tenor Trombone/sus", r"tenortbn_sus_{}_v{}_1\.wav", "13", volume=2),
+    "tromba": lambda: fiato("tromba", "VSCO-2-CE/Brass/Trumpet/sus", r"Sum_SHTrumpet_sus_{}_v{}_rr1\.wav", "13"),
+    "sassofono": lambda: fiato("sassofono", "VCSL/Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato", r"BrettTenor_NV_Main_{}_vl{}_rr1\.wav", "23", volume=2.5),
+    "fiati": fiati,
+    "elettrica": lambda: corde("elettrica", "karoryfer.black-and-green-guitars/Samples/green/ord", r"twang_([a-g]b?\d)_", ["p", "mf", "f"], 2, 5.0, 0.12, 1, 0, 1000, volume=2),
+    "rhodes": rhodes,
+    "pizzicato": pizzicato,
+    "arpa": arpa,
     "batteria": batteria,
 }
 for n in sys.argv[3:] or TUTTI:

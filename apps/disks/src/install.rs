@@ -175,21 +175,12 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
     sector::write(d, p.first, &c).map_err(io)
 }
 
-/// Come `write`, coi file di un tar.
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
-    write(d, untar(tar), seed, mode, user, take, step)
-}
-
-/// Installa `files`: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
+/// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
 /// da togliere a un altro sistema se in «accanto» non c'è spazio libero (0 = il solito).
-pub fn write(d: &Dev, files: Vec<(&str, &[u8])>, seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+    let files = untar(tar);
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
-    }
-    // Una firma senza il suo file: il sistema installato sarebbe incompleto.
-    let alone = files.iter().filter_map(|(n, _)| n.strip_suffix(".sig")).find(|n| !files.iter().any(|(f, _)| f == n));
-    if let Some(n) = alone {
-        return Err(format!("archivio d'installazione senza {n}"));
     }
     let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
     let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();

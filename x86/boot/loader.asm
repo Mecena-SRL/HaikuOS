@@ -1,14 +1,21 @@
 ; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
-; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
+; Copia il kernel a 0x100000 (se è compresso LZ4, come in ISO, disco installato e aggiornamenti, lo scioglie lì),
+; scrive le info grafiche a 0x600 (formato di fb.rs),
 ; copia il modulo coi firmware delle schede, "nvfw", a FW_DST con info a 0x630,
+; copia l'eventuale archivio del microcodice "ucod" a UC_DST con info a 0x6A0 (docs/microcode.md),
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
-FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
-FW_MAX equ 0x00800000                              ; 8 MB, come in mem.rs
-IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB, fino all'heap grande a 128
+K_TOP equ 0x04c00000                               ; 76 MB: qui sta il loader (-Ttext), il kernel finisce prima
+LZ4_MAGIC equ 0x184C2102                           ; `lz4 -l`: poi blocchi (u32 byte, dati)
+FW_DST equ 0x05000000                              ; firmware a 80 MB (mem.rs non lo dà all'allocatore)
+FW_MAX equ 0x00800000
+UC_DST equ 0x05800000                              ; microcodice a 88 MB (mem.rs lo tiene fuori dall'allocatore)
+UC_MAX equ 0x00800000
+IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
+TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli
 
 section .text
 align 8
@@ -73,11 +80,9 @@ _start:
     mov dword [0x630], 0                           ; niente firmware finché non copiato
     mov dword [0x640], 0                           ; niente RSDP finché non trovata
     mov dword [0x680], 0                           ; niente archivio d'installazione
+    mov dword [0x0A00], 0                          ; niente mappa della memoria finché non trovata
     mov dword [0x690], 0                           ; driver delle schede grafiche accesi
-    mov dword [fw_start], 0
-    mov dword [in_start], 0
-    mov dword [in_end], 0
-    mov dword [fw_end], 0
+    mov dword [0x6A0], 0                           ; niente microcodice
 .tag:
     cmp esi, edi
     jae .tags_done
@@ -110,6 +115,16 @@ _start:
     mov [in_end], eax
     jmp .next
 .fw_mod2:
+    cmp dword [esi + 16], 'ucod'                   ; microcodice della CPU: nome esatto "ucod"
+    jne .fw_mod3
+    cmp byte [esi + 20], 0
+    jne .next
+    mov eax, [esi + 8]
+    mov [uc_start], eax
+    mov eax, [esi + 12]
+    mov [uc_end], eax
+    jmp .next
+.fw_mod3:
     cmp dword [esi + 16], 'nvfw'                   ; modulo firmware: nome esatto "nvfw"
     jne .kmod
     cmp byte [esi + 20], 0
@@ -209,57 +224,158 @@ _start:
     cmp ebp, 1
     jne halt
 
-    ; archivio d'installazione per primo, solo se la destinazione non tocca l'origine del
-    ; kernel né quella del firmware; info a 0x680: 'INST', indirizzo, byte
-    mov esi, [in_start]
-    mov ecx, [in_end]
-    sub ecx, esi
-    jbe .noin
-    cmp ecx, IN_MAX
-    ja .noin
-    lea eax, [ecx + IN_DST]
-    cmp eax, [mod_start]
-    jbe .in_fw
-    cmp dword [mod_end], IN_DST
-    ja .noin
-.in_fw:
-    cmp eax, [fw_start]
-    jbe .in_copy
-    cmp dword [fw_end], IN_DST
-    ja .noin
-.in_copy:
-    mov [0x688], ecx
-    mov edi, IN_DST
-    call memmove
-    mov dword [0x684], IN_DST
-    mov dword [0x680], 'INST'
-.noin:
-    ; firmware prima del kernel (la copia del kernel può coprirne l'origine), solo se la
-    ; destinazione non tocca l'origine del kernel; info a 0x630: 'NVFW', indirizzo, byte
-    mov esi, [fw_start]
-    mov ecx, [fw_end]
-    sub ecx, esi
-    jbe .nofw
-    cmp ecx, FW_MAX
-    ja .nofw
-    lea eax, [ecx + FW_DST]
-    cmp eax, [mod_start]
-    jbe .fw_copy
-    cmp dword [mod_end], FW_DST
-    ja .nofw
-.fw_copy:
-    mov [0x638], ecx
-    mov edi, FW_DST
-    call memmove
-    mov dword [0x634], FW_DST
-    mov dword [0x630], 'NVFW'
-.nofw:
-    ; copia del kernel: da mod_start a 0x100000
+    ; Kernel compresso: non va a 0x100000 ma subito sotto il loader, e da lì si scioglie in basso.
+    ; L'immagine sciolta (fino a ~50 MB) non raggiunge i byte compressi.
     mov esi, [mod_start]
-    mov edi, 0x100000
-    mov ecx, [mod_end]
-    sub ecx, esi                                   ; ecx = dimensione
+    cmp dword [esi], LZ4_MAGIC
+    jne mods
+    mov eax, K_TOP
+    sub eax, [mod_end]
+    add eax, esi                                   ; K_TOP - byte compressi
+    and eax, 0xFFFFF000
+    mov [k_dst], eax
+
+    ; Copia dei moduli. GRUB li mette dove vuole: una copia aspetta finché la sua destinazione tocca
+    ; l'origine di un'altra ancora da fare. Se si aspettano a vicenda, il primo della tabella passa da una
+    ; zona libera sopra 160 MB; senza zona si rinuncia a lui. Il kernel, ultimo, non si salta mai.
+mods:
+    xor ebp, ebp                                   ; ebp = copie fatte in questo giro
+    xor edx, edx                                   ; edx = primo in attesa da spostare (1: nessuno da spostare)
+    mov ebx, mod_tab
+.item:
+    mov ecx, [ebx + 4]
+    sub ecx, [ebx]                                 ; ecx = byte (0: assente o già fatto)
+    jz .skip
+    jb .drop
+    cmp ecx, [ebx + 12]
+    ja .drop
+    mov eax, [ebx + 8]                             ; [eax, eax + ecx) = destinazione
+    mov esi, mod_tab
+.other:
+    cmp esi, ebx
+    je .next_mod
+    mov edi, [esi]
+    cmp edi, [esi + 4]
+    jae .next_mod                                      ; quest'altro non c'è più
+    cmp eax, [esi + 4]
+    jae .next_mod
+    sub edi, ecx                                   ; destinazione + byte > origine dell'altro?
+    jbe .wait
+    cmp eax, edi
+    ja .wait
+.next_mod:
+    add esi, 24
+    cmp esi, mod_end_tab
+    jb .other
+    mov esi, [ebx]
+    mov edi, [ebx + 8]
+    mov eax, [ebx + 16]                            ; info per il kernel: nome, indirizzo, byte
+    test eax, eax
+    jz .copy
+    mov [eax + 4], edi
+    mov [eax + 8], ecx
+    push dword [ebx + 20]
+    pop dword [eax]
+.copy:
+    cmp ebx, mod_start
+    jne .move
+    mov [k_len], ecx
+.move:
     call memmove
+    inc ebp
+.drop:
+    mov dword [ebx], 0
+    mov dword [ebx + 4], 0
+    jmp .skip
+.wait:
+    cmp edx, 1
+    ja .skip
+    mov edx, 1                                     ; qualcuno aspetta, ma è già in una zona libera
+    cmp dword [ebx], TMP_MIN
+    jae .skip
+    mov edx, ebx
+.skip:
+    add ebx, 24
+    cmp ebx, mod_end_tab
+    jb .item
+    test edx, edx
+    jz .done
+    test ebp, ebp
+    jnz mods
+    cmp edx, 1
+    je .done
+    ; tutti in attesa: edx va in una zona di RAM libera (mappa a 0x0A00) che non tocchi altre origini
+    mov ecx, [edx + 4]
+    sub ecx, [edx]
+    mov esi, 0x0A10
+    mov ebp, [0x0A00]
+.zone:
+    test ebp, ebp
+    jz .give_up
+    cmp dword [esi + 16], 1                        ; RAM usabile, che comincia sotto 4 GB
+    jne .zone_next
+    cmp dword [esi + 4], 0
+    jne .zone_next
+    mov edi, [esi]
+    mov eax, edi
+    add eax, [esi + 8]                             ; eax = fine, non oltre 4 GB
+    jc .zone_top
+    cmp dword [esi + 12], 0
+    je .zone_lo
+.zone_top:
+    mov eax, 0xFFFFF000
+.zone_lo:
+    cmp edi, TMP_MIN
+    jae .fit
+    mov edi, TMP_MIN
+.fit:
+    cmp eax, edi
+    jbe .zone_next
+    mov ebx, eax
+    sub ebx, edi
+    cmp ebx, ecx
+    jb .zone_next
+    mov ebx, mod_tab
+.src:
+    cmp edi, [ebx + 4]
+    jae .src_next
+    push edi
+    add edi, ecx
+    cmp edi, [ebx]
+    pop edi
+    jbe .src_next
+    mov edi, [ebx + 4]                             ; tocca un'origine: si riprova dopo la sua fine
+    add edi, 15
+    and edi, 0xFFFFFFF0
+    jmp .fit
+.src_next:
+    add ebx, 24
+    cmp ebx, mod_end_tab
+    jb .src
+    mov esi, [edx]
+    mov [edx], edi
+    lea eax, [edi + ecx]
+    mov [edx + 4], eax
+    call memmove
+    jmp mods
+.zone_next:
+    add esi, 24
+    dec ebp
+    jmp .zone
+.give_up:
+    mov dword [edx], 0
+    mov dword [edx + 4], 0
+    jmp mods
+.done:
+    mov esi, [k_dst]
+    cmp esi, 0x100000
+    je .paged
+    mov ebp, esi
+    add ebp, [k_len]                               ; ebp = fine dei dati compressi
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+.paged:
 
     ; tabelle di pagina: PML4 0x1000, PDPT 0x2000, PD 0x3000..0x6FFF.
     ; Identità su 0..4 GB con pagine da 2 MB (copre il framebuffer, es. QEMU/OVMF a 0x80000000).
@@ -325,6 +441,51 @@ halt:
     hlt
     jmp halt
 
+; LZ4 "legacy": da esi (dopo il magic) a edi, fino a ebp. Un blocco è una fila di sequenze:
+; token, letterali, poi (se il blocco non è finito) distanza a 16 bit e lunghezza della copia.
+unlz4:
+    cld
+.block:
+    cmp esi, ebp
+    jae .ret
+    lodsd
+    lea ebx, [esi + eax]                           ; ebx = fine del blocco
+.seq:
+    xor eax, eax
+    lodsb
+    mov edx, eax                                   ; token
+    shr eax, 4
+    call .len
+    rep movsb
+    cmp esi, ebx
+    jae .block
+    xor eax, eax
+    lodsw
+    push eax                                       ; distanza
+    mov eax, edx
+    and eax, 15
+    call .len
+    add ecx, 4
+    pop eax
+    push esi
+    mov esi, edi
+    sub esi, eax
+    rep movsb
+    pop esi
+    jmp .seq
+.len:                                              ; eax = mezzo token -> ecx = lunghezza
+    mov ecx, eax
+    cmp al, 15
+    jne .ret
+.more:
+    xor eax, eax
+    lodsb
+    add ecx, eax
+    cmp al, 255
+    je .more
+.ret:
+    ret
+
 ; copia ecx byte da esi a edi, all'indietro se le aree si sovrappongono
 memmove:
     cmp edi, esi
@@ -387,13 +548,22 @@ gdt_desc:
     dw gdt_end - gdt - 1
     dd gdt
 
+; moduli da copiare: inizio, fine, destinazione, byte massimi, dove lasciare le info, nome
+align 4
+mod_tab:
+uc_start:  dd 0
+uc_end:    dd 0, UC_DST, UC_MAX, 0x6A0, 'UCOD'
+in_start:  dd 0
+in_end:    dd 0, IN_DST, IN_MAX, 0x680, 'INST'
+fw_start:  dd 0
+fw_end:    dd 0, FW_DST, FW_MAX, 0x630, 'NVFW'
+mod_start: dd 0
+mod_end:   dd 0
+k_dst:     dd 0x100000, 0x7fffffff, 0, 0
+mod_end_tab:
+
 section .bss
 align 4
-mod_start: resd 1
-mod_end:   resd 1
-fw_start:  resd 1
-fw_end:    resd 1
 k32_start: resd 1
 k32_end:   resd 1
-in_start:  resd 1
-in_end:    resd 1
+k_len:     resd 1

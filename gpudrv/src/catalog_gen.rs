@@ -120,7 +120,7 @@ pub static FAMILIES: [Family; 85] = [
     Family { fam: Fam::IntelGen8, maker: "Intel", name: "Gen8, HD 5300-6200", years: "2014-2016", fw: W::None, reuse: U::Free, goal: G::Full },
     Family { fam: Fam::IntelGen9, maker: "Intel", name: "Gen9, HD 500-UHD 630", years: "2015-2021", fw: W::None, reuse: U::Free, goal: G::Full },
     Family { fam: Fam::IntelGen11, maker: "Intel", name: "Gen11, Iris Plus", years: "2019-2021", fw: W::None, reuse: U::Free, goal: G::Full },
-    Family { fam: Fam::IntelXe, maker: "Intel", name: "Xe LP, Iris Xe", years: "2020-2024", fw: W::Closed, reuse: U::Free, goal: G::Full },
+    Family { fam: Fam::IntelXe, maker: "Intel", name: "Xe LP, Iris Xe", years: "2020-2024", fw: W::None, reuse: U::Free, goal: G::Full },
     Family { fam: Fam::IntelXeHpg, maker: "Intel", name: "Xe HPG e LPG, Arc A e Core Ultra 1", years: "2022-2025", fw: W::Closed, reuse: U::Free, goal: G::Full },
     Family { fam: Fam::IntelXe2, maker: "Intel", name: "Xe2 e Xe3, Arc B e Core Ultra 2-3", years: "2024-", fw: W::Closed, reuse: U::Free, goal: G::Full },
     Family { fam: Fam::IntelSgx, maker: "Intel", name: "Atom con PowerVR SGX", years: "2008-2012", fw: W::None, reuse: U::PerFile, goal: G::Display },

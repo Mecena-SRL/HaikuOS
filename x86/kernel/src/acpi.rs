@@ -143,6 +143,7 @@ pub fn suspend() -> bool {
         crate::cpumk::resume();
         return false;
     }
+    crate::fusione::sleep();
     if !crate::unimem::sleep() {
         crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
         crate::nic::start_core(crate::smp::count());
@@ -173,6 +174,7 @@ pub fn suspend() -> bool {
     }
     crate::fpu::init();
     crate::idt::init();
+    crate::microcode::wake();
     crate::spectre::cpu_init();
     crate::linux::init();
     crate::kpti::cpu_init(0);

@@ -1044,6 +1044,8 @@ impl Voice for StringsVoice {
 /// l'estensione di tastiera e di intensità, il giro (round robin: posizione da 1
 /// su `seq.1` colpi; `(0, 0)` = sempre), accordatura fine (semitoni), guadagno,
 /// panorama (-1..1), il loop opzionale (fotogrammi, fine esclusa) e l'inviluppo.
+/// `random`: di quanto può cambiare da un colpo all'altro, in su o in giù (semitoni, dB, ottave del filtro).
+/// `dark`: un filtro passa basso, la frequenza a forza zero (0: non c'è) e di quante ottave sale fino a 127.
 #[derive(Clone)]
 pub struct Sample {
     pub pcm: Arc<Pcm>,
@@ -1058,11 +1060,13 @@ pub struct Sample {
     pub pan: f32,
     pub looped: Option<(u64, u64)>,
     pub adsr: Adsr,
+    pub random: [f32; 3],
+    pub dark: (f32, f32),
 }
 
 impl Sample {
     pub fn new(pcm: Arc<Pcm>, root: u8) -> Self {
-        Sample { pcm, root, lo: 0, hi: 127, vlo: 0, vhi: 127, seq: (0, 0), tune: 0.0, gain: 1.0, pan: 0.0, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 } }
+        Sample { pcm, root, lo: 0, hi: 127, vlo: 0, vhi: 127, seq: (0, 0), tune: 0.0, gain: 1.0, pan: 0.0, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 }, random: [0.0; 3], dark: (0.0, 0.0) }
     }
     /// Dà l'audio a una zona che ne era senza; un giro che esce dal campione non vale.
     pub fn fill(&mut self, pcm: Arc<Pcm>) {
@@ -1095,6 +1099,9 @@ struct Tap {
     pos: f64,
     step: f64,
     g: [f32; 2],
+    /// Quanto passa del filtro (1: tutto) e dov'è.
+    a: f32,
+    y: [f32; 2],
     on: bool,
 }
 
@@ -1170,8 +1177,18 @@ impl Voice for SamplerVoice {
             let s = &self.zones[z];
             let p = s.pan.clamp(-1.0, 1.0);
             let (l, r) = (cos(p.max(0.0) * core::f32::consts::FRAC_PI_2), cos((-p).max(0.0) * core::f32::consts::FRAC_PI_2));
-            t.step = exp2((pitch as f32 - s.root as f32 + s.tune) / 12.0) as f64 * s.pcm.rate as f64 / self.rate as f64;
-            (t.z, t.pos, t.g) = (z, 0.0, [l * s.gain, r * s.gain]);
+            // Ogni colpo il suo, sempre gli stessi per lo stesso brano.
+            let mut h = rr.wrapping_mul(0x9E37_79B9) ^ pitch as u32;
+            let [tone, db, bright] = s.random.map(|m| {
+                h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+                h ^= h >> 12;
+                m * (h as f32 / 2147483648.0 - 1.0)
+            });
+            t.step = exp2((pitch as f32 - s.root as f32 + s.tune + tone) / 12.0) as f64 * s.pcm.rate as f64 / self.rate as f64;
+            let g = s.gain * super::math::db(db);
+            let cut = s.dark.0 * exp2(s.dark.1 * v as f32 / 127.0 + bright);
+            t.a = if cut > 0.0 && cut < 0.45 * self.rate { 1.0 - exp(-core::f32::consts::TAU * cut / self.rate) } else { 1.0 };
+            (t.z, t.pos, t.g, t.y) = (z, 0.0, [l * g, r * g], [0.0; 2]);
         }
         let s = &self.zones[found[0]];
         self.key = pitch;
@@ -1221,7 +1238,12 @@ impl Voice for SamplerVoice {
                         let c1 = 0.5 * (y2 - y0);
                         let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
                         let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-                        let y = (((c3 * x + c2) * x + c1) * x + y1) * g * t.g[c];
+                        let mut y = ((c3 * x + c2) * x + c1) * x + y1;
+                        if t.a < 1.0 {
+                            t.y[c] += t.a * (y - t.y[c]);
+                            y = t.y[c];
+                        }
+                        let y = y * g * t.g[c];
                         if c == 0 { l[off + j] += y } else { r[off + j] += y }
                     }
                     t.pos += t.step;

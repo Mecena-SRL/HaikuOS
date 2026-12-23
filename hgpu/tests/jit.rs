@@ -5,7 +5,7 @@ mod exec;
 use caso::{caso, Taste};
 use exec::{levels, Exec};
 use haiku_gpu::jit::Level;
-use haiku_gpu::{cpu, AtomOp, Error, Mem, Program};
+use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 #[test]
@@ -128,6 +128,50 @@ fn cicli_senza_uscita() {
         let mut out = [0; 13];
         assert_eq!(Exec::new(p.code().unwrap(), level).run(&[0, !0], &mut [&mut out], 0, 13), Ok(()), "{level:?}");
         assert_eq!(out, core::array::from_fn(|g| if g % 2 == 1 { 3 } else { 1 }), "{level:?}");
+    }
+}
+
+/// Una variabile che vale sempre zero, riscritta quando il primo filo è già uscito dal ciclo: chi la guarda non deve trovare lì
+/// ciò che un altro valore ha lasciato nel registro.
+#[test]
+fn variabili_sempre_uguali() {
+    for many in 1..14 {
+        let mut p = Program::<128>::new();
+        p.block = 1;
+        let (g, zero, one, two) = (p.gid(), p.konst(0), p.konst(1), p.konst(2));
+        let (i, sum, odd, at) = (p.konst(0), p.konst(9), p.and(g, one), p.shl(g, two));
+        p.begin_loop();
+        // Una copia dell'altra: chi semplifica non arriva fino in fondo.
+        let mut from = zero;
+        for _ in 0..4 {
+            let v = p.un(UnOp::Mov, from);
+            p.begin_if(odd);
+            p.set(v, from);
+            p.end_if();
+            from = v;
+        }
+        p.begin_if(from);
+        p.set(sum, one);
+        p.end_if();
+        // Tanti valori diversi da zero, vivi tutti insieme: occupano i registri appena liberati.
+        let full: Vec<_> = (0..many).map(|_| p.load(0, at)).collect();
+        for v in full {
+            let s = p.add(sum, v);
+            p.set(sum, s);
+        }
+        let next = p.add(i, one);
+        p.set(i, next);
+        let out = p.ge(i, g);
+        p.break_if(out);
+        p.end_loop();
+        p.store(0, at, sum);
+        let mut want = [7; 40];
+        cpu::run(&p, &[], &mut [&mut want], 40).unwrap();
+        for level in levels() {
+            let mut got = [7; 40];
+            Exec::new(p.code().unwrap(), level).run(&[], &mut [&mut got], 0, 40).unwrap();
+            assert_eq!(got, want, "{level:?} {many}");
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 //! Un progetto GitHub, dal suo link: chi è, e il programma che l'autore pubblica già pronto per Linux a 64 bit.
 use crate::app::{sgonfia, TAR_MAX};
+use crate::appimage::{Disco, Nodo};
 use crate::rete::Rete;
 use crate::{passo, Res};
 use crate::cantiere::{guarda, Come};
@@ -247,6 +248,9 @@ pub struct Progetto {
     /// Script che il pacchetto vorrebbe eseguire dopo l'installazione, e altri pacchetti che chiede, se ci sono.
     pub dopo: String,
     pub anche: Vec<String>,
+    /// I file grandi di un AppImage, e dove si leggono.
+    pub lontani: Vec<(String, Nodo, u32)>,
+    pub disco: Option<Disco>,
 }
 
 /// I file di un archivio (o il programma da solo), senza la cartella che li contiene tutti.
@@ -404,7 +408,7 @@ pub fn prendi(rete: &mut Rete, (chi, cosa, tag): (String, String, Option<String>
         return Ok(Trovato::Pronto(p));
     }
     if f.to_ascii_lowercase().ends_with(".appimage") {
-        let a = crate::appimage::apri(f, &b)?;
+        let a = crate::appimage::apri(f, b)?;
         return Ok(Trovato::Pronto(Progetto { nome: a.nome, versione: if p.versione.is_empty() { a.versione } else { p.versione }, cosa: if p.cosa.is_empty() { a.cosa } else { p.cosa }, ..a }));
     }
     sistema(p, apri(f, b, &cosa)?).map(Trovato::Pronto)

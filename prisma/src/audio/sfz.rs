@@ -2,7 +2,8 @@
 //! `<master>`, `<group>`, `<region>` con ereditarietà; opcode letti: `sample`, `key`,
 //! `lokey`/`hikey`, `pitch_keycenter`, `lovel`/`hivel`, `tune`, `transpose`, `volume`,
 //! `pan`, `loop_mode`, `loop_start`/`loop_end`, `ampeg_attack/decay/sustain/release`,
-//! `seq_length`/`seq_position` (round robin), `default_path`. Le note si scrivono anche
+//! `seq_length`/`seq_position` (round robin), `pitch_random`, `amp_random`, il filtro `lpf_1p`
+//! (`cutoff`, `fil_veltrack`, `fil_random`), `default_path`. Le note si scrivono anche
 //! per nome (`c4` = 60). I file audio li carica chi chiama (`load`): il percorso è
 //! relativo al file `.sfz`.
 use super::synth::{Adsr, Sample};
@@ -133,6 +134,10 @@ pub fn zones(text: &str) -> Result<Vec<(Sample, String)>> {
         }
         let one_shot = mode == "one_shot";
         s.adsr = Adsr { a: f("ampeg_attack", 0.001).max(0.0005), d: f("ampeg_decay", 0.1).max(0.001), s: (f("ampeg_sustain", 100.0) / 100.0).clamp(0.0, 1.0), r: if one_shot { 30.0 } else { f("ampeg_release", 0.05).max(0.005) } };
+        s.random = [f("pitch_random", 0.0) / 100.0, f("amp_random", 0.0), f("fil_random", 0.0) / 1200.0];
+        if m.get("fil_type").is_some_and(|t| t == "lpf_1p") {
+            s.dark = (f("cutoff", 0.0).max(0.0), f("fil_veltrack", 0.0) / 1200.0);
+        }
         out.push((s, path));
     }
     if out.is_empty() {
@@ -192,5 +197,28 @@ mod tests {
         assert!(a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-4), "round robin");
         assert!(loud_r.iter().any(|x| x.abs() > 0.01));
         assert!(parse("<region> sample=nope.wav", &mut |_| None).is_err());
+    }
+
+    /// Lo stesso tasto due volte non dà due suoni uguali, piano è più scuro di forte, e un brano rifatto è identico.
+    #[test]
+    fn every_hit_is_a_little_different() {
+        let noise = || Some(Pcm { rate: 48_000, channels: 1, data: std::iter::successors(Some(1u32), |x| Some(x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223))).take(9_600).map(|x| (x >> 16) as i16 / 4).collect() });
+        let text = "<region> sample=a key=60 pitch_random=20 amp_random=1 fil_type=lpf_1p cutoff=800 fil_veltrack=4800 fil_random=200";
+        let play = |v: u8| {
+            let mut s = sampler(48_000.0, parse(text, &mut |_| noise()).unwrap(), 4);
+            [0; 2].map(|_| {
+                let (mut l, mut r) = (std::vec![0.0f32; 4_800], std::vec![0.0; 4_800]);
+                s.note_on(60, v);
+                s.render(&mut l, &mut r);
+                s.all_off();
+                s.render(&mut [0.0; 4_800], &mut r);
+                l
+            })
+        };
+        let ([a, b], [c, _], [loud, _]) = (play(40), play(40), play(127));
+        assert!(a == c && a != b);
+        // Quanto è chiaro: la differenza fra un campione e il prossimo, sul volume.
+        let edge = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / x.iter().map(|x| x * x).sum::<f32>();
+        assert!(edge(&loud) > 3.0 * edge(&a), "{} {}", edge(&loud), edge(&a));
     }
 }
