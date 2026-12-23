@@ -47,10 +47,12 @@ impl Desk {
         }
         self.lavori_t = self.now;
         let mut v: Vec<Visto> = Vec::new();
-        for w in self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
-            for (n, l) in w.app.lavori().into_iter().enumerate() {
-                let (t0, p0) = self.lavori.iter().find(|o| (o.id, o.n) == (w.id, n) && o.l.nome == l.nome && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
-                v.push(Visto { id: w.id, n, l, t0, p0 });
+        // Le stampe sono del sistema (foglio 0): vanno avanti anche col foglio chiuso.
+        let fogli = self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| (w.id, w.app.lavori()));
+        for (id, ll) in fogli.chain([(0, self.stampe_lavori())]) {
+            for (n, l) in ll.into_iter().enumerate() {
+                let (t0, p0) = self.lavori.iter().find(|o| (o.id, o.n) == (id, n) && o.l.nome == l.nome && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
+                v.push(Visto { id, n, l, t0, p0 });
             }
         }
         if v.len() != self.lavori.len() || v.iter().zip(&self.lavori).any(|(a, b)| a.id != b.id || a.l != b.l) {
@@ -146,8 +148,10 @@ impl Desk {
             self.overlay = Overlay::None;
             return self.focus_id(id);
         }
-        if let Some(i) = self.index(id) {
-            self.wins[i].app.ferma(n);
+        match self.index(id) {
+            Some(i) => self.wins[i].app.ferma(n),
+            None if id == 0 => self.stampa_ferma(n),
+            None => {}
         }
         self.lavori_t = self.now.wrapping_sub(250);
         self.lavori_tick();

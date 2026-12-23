@@ -48,6 +48,7 @@ pub mod importa;
 pub mod lato;
 pub mod gruppo;
 pub mod elenco;
+pub mod stampa;
 pub mod stile;
 pub mod suono;
 pub mod ui;

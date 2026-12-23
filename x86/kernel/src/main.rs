@@ -57,6 +57,7 @@ mod trama_net;
 mod usbnet;
 mod usbradio;
 mod usbhid;
+mod usbprint;
 mod usbptp;
 mod usbsnd;
 mod usbatom;

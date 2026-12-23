@@ -275,6 +275,17 @@ impl Doc {
         self.page = self.page.min(page);
     }
 
+    /// Impagina per la carta: A4 a grandezza vera. Quante pagine.
+    pub(crate) fn per_la_carta(&mut self, p: &mut Painter) -> usize {
+        self.layout(p, A4.0, 11);
+        self.pages
+    }
+
+    /// La pagina `k` di `per_la_carta` con l'angolo a (0, 0), solo quello che cade in `v`.
+    pub(crate) fn stampa(&self, p: &mut Painter, th: &crate::theme::Theme, v: Rect, k: usize) {
+        self.paint_rows(p, th, v, rgb(0), |n| (n == k).then(|| Rect::new(0, 0, A4.0, A4.1)));
+    }
+
     /// Riga a schermo che contiene il byte `b` della riga `l` del documento.
     fn row_at(&self, l: usize, b: usize) -> Option<&Row> {
         self.rows.iter().rfind(|r| r.line == l && r.a <= b)

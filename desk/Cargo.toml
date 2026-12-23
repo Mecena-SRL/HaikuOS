@@ -44,6 +44,8 @@ haiku-password = { path = "../password" }
 # Cuore della Fotocamera (docs/fotocamera.md).
 haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
+# Stampa senza driver: IPP e pagine raster (docs/peripheral-classes.md §9).
+haiku-print = { path = "../print" }
 haiku-office = { path = "../office" }
 # Terminale: tar e sha256sum.
 haiku-debpkg = { path = "../debpkg" }
