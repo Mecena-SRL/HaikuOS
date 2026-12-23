@@ -164,7 +164,35 @@ impl Dispositivo {
         Some(posto)
     }
 }
-/// Di una vista, di un lettore e di una memoria letta a pixel basta sapere da che parola comincia chi li descrive.
+/// Una vista: da che parola comincia chi la descrive, e di che cosa è.
+pub struct Vista {
+    pub posto: u32,
+    immagine: VkImage,
+    formato: VkFormat,
+    livello: u32,
+    /// Il primo strato, o la prima fetta.
+    strato: u32,
+}
+/// Un'immagine su cui si disegna: un livello, dallo strato di una vista in poi.
+#[derive(Clone, Copy)]
+pub struct Bersaglio {
+    pub aspetto: VkImageAspectFlags,
+    pub t: Tessuto,
+    /// Da che parola comincia, e quante ne ha uno strato.
+    pub da: u32,
+    pub fetta: u32,
+    pub lati: [u32; 2],
+}
+impl Vista {
+    pub unsafe fn bersaglio(&self, aspetto: VkImageAspectFlags) -> Option<Bersaglio> {
+        let m = di::<Immagine>(self.immagine);
+        let p = m.piano(aspetto).filter(|_| m.righe.is_none())?;
+        let (_, t) = piani(self.formato).into_iter().find(|p| p.0 == aspetto)?;
+        let ([larga, alta, _], fetta) = (p.m.lati(self.livello), p.m.fetta(self.livello));
+        Some(Bersaglio { aspetto, t, da: (m.inizio(p) + p.m.livello(self.livello) + fetta * self.strato as u64) as u32, fetta: fetta as u32, lati: [larga, alta] })
+    }
+}
+/// Di un lettore e di una memoria letta a pixel basta sapere da che parola comincia chi li descrive.
 unsafe fn tieni(d: VkDevice, parole: &[u32], dove: *mut u64) -> VkResult {
     let Some(posto) = di::<Dispositivo>(d as u64).cassetto(parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
     *dove = nuovo(posto);
@@ -197,10 +225,15 @@ pub unsafe extern "system" fn vkCreateImageView(d: VkDevice, i: *const VkImageVi
     });
     let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.sedici) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
     let parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette);
-    tieni(d, &parole, v)
+    let Some(posto) = di::<Dispositivo>(d as u64).cassetto(&parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
+    *v = nuovo(Vista { posto, immagine: i.image, formato: i.format, livello: livelli[0], strato: fette[0] });
+    VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyImageView(d: VkDevice, v: VkImageView, _: Ali) {
-    butta_posto(d, v);
+    if v != 0 {
+        di::<Dispositivo>(d as u64).cassetti.lock().unwrap().0.push(di::<Vista>(v).posto);
+        butta::<Vista>(v);
+    }
 }
 /// Una memoria letta a pixel.
 pub unsafe extern "system" fn vkCreateBufferView(d: VkDevice, i: *const VkBufferViewCreateInfo, _: Ali, v: *mut VkBufferView) -> VkResult {
@@ -263,7 +296,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
             blocchi = COPIA | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | if intero { 0 } else { VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT };
             memorie |= VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
             if t.f.numeri != Numeri::Condiviso {
-                blocchi |= VK_FORMAT_FEATURE_BLIT_DST_BIT;
+                blocchi |= VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | if intero { 0 } else { VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT };
             }
             if scrive {
                 blocchi |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
@@ -276,7 +309,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
         }
     } else if let Some((aspetto, _)) = piani(f).first() {
         let sfuma = if *aspetto == VK_IMAGE_ASPECT_DEPTH_BIT { VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT } else { 0 };
-        blocchi = COPIA | sfuma | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        blocchi = COPIA | sfuma | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
     *p = VkFormatProperties { linearTilingFeatures: righe, optimalTilingFeatures: blocchi, bufferFeatures: memorie };
 }

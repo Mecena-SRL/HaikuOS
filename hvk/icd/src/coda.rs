@@ -4,6 +4,7 @@ use crate::comandi::{lanci, Comandi, Passo};
 use crate::istanza::Dispositivo;
 use crate::vk::*;
 use crate::{attaccata, butta, di, fila, nuovo, Ali, CARICATORE};
+use h3d::quadro::{Motore, Registro};
 use haiku_gpu::hal::{Cmd, Gpu, Span, Work};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -174,9 +175,34 @@ pub fn esegui(d: &Dispositivo, c: &Comandi) {
                 manda(&mut pronti);
                 f(d);
             }
+            Passo::Quadro(r) => {
+                manda(&mut pronti);
+                d.disegna(r);
+            }
+            // Un secondario non si manda da solo.
+            Passo::Dentro(_) => {}
         }
     }
     manda(&mut pronti);
+}
+
+impl Dispositivo {
+    /// Manda dei disegni. Le memorie di lavoro sono una per tutti: lo fa solo il filo della coda.
+    pub fn disegna(&self, r: &Registro) {
+        let (mut gpu, mut motore) = (self.gpu.clone(), self.motore.lock().unwrap());
+        let mut manda = || {
+            let m = match &mut *motore {
+                Some(m) => m,
+                m => m.insert(Motore::nuovo(&mut gpu)?),
+            };
+            let (tutta, punto) = (Span { mem: self.tutta, off: 0, len: self.lunga }, gpu.linee().next(0));
+            m.manda(&mut gpu, r, tutta, 0, &[], punto)?;
+            gpu.poll()
+        };
+        if let Err(e) = manda() {
+            crate::dire(|| format!("disegno: {e:?}"));
+        }
+    }
 }
 
 // ---- Invii.

@@ -61,6 +61,28 @@ impl<'a> Tavola<'a, '_> {
     }
 }
 
+/// Le risorse di un mondo che ha una tavola.
+macro_rules! dalla_tavola {
+    () => {
+        fn memoria(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>> {
+            self.tavola.memoria(r, quale)
+        }
+        fn immagine(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
+            self.tavola.figura(r, quale, 0)
+        }
+        fn lettore(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
+            self.tavola.figura(r, quale, 2)
+        }
+        fn costanti(&self, g: &'a Writer) -> Esito<Memoria<'a>> {
+            Ok(self.tavola.costanti(g))
+        }
+        fn zero(&self, _: &'a Writer) -> Option<U<'a>> {
+            self.tavola.zero()
+        }
+    };
+}
+pub(crate) use dalla_tavola;
+
 /// Parametri di un lancio: la tavola, quanti blocchi nelle tre direzioni, da quale si comincia.
 pub const PARAMETRI: usize = 7;
 
@@ -125,19 +147,5 @@ impl<'a> Mondo<'a> for Calcolo<'a, '_> {
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2] {
         [g.k(0.0); 2]
     }
-    fn memoria(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>> {
-        self.tavola.memoria(r, quale)
-    }
-    fn immagine(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
-        self.tavola.figura(r, quale, 0)
-    }
-    fn lettore(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
-        self.tavola.figura(r, quale, 2)
-    }
-    fn costanti(&self, g: &'a Writer) -> Esito<Memoria<'a>> {
-        Ok(self.tavola.costanti(g))
-    }
-    fn zero(&self, _: &'a Writer) -> Option<U<'a>> {
-        self.tavola.zero()
-    }
+    dalla_tavola!();
 }
