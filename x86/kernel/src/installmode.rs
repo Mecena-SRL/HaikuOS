@@ -84,14 +84,15 @@ impl Installer {
             Some(Cmd::Reboot) => crate::acpi::reboot(),
             Some(Cmd::Install(i, mode, user, take)) => {
                 self.paint(f);
-                let tar = mem::inst_module().unwrap_or(&[]);
+                // Compresso: intero non starebbe nella zona che il loader gli riserva.
+                let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::install(&dev, &tar, &seed, mode, &user, take, &mut step);
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
                     Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),

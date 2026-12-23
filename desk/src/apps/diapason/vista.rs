@@ -1,6 +1,6 @@
 //! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
 //! dice anche dove si preme (`Zona`).
-use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, REGISTRATI, SUONA};
+use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, CREA, MIXA, INIZIO, METRONOMO, REGISTRATI, SUONA, VIVO};
 use crate::app::Ctx;
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
 use crate::geom::{fade, rgb, Color, Rect};
@@ -20,14 +20,14 @@ pub fn segno(cat: u8) -> Sym {
     [Sym::Tasti, Sym::Tasti, Sym::Tasti, Sym::Chitarra, Sym::Basso, Sym::Arco, Sym::Fiato, Sym::Tamburo, Sym::Voce, Sym::Chitarra][cat.min(9) as usize]
 }
 /// Il segno e il colore di una traccia.
-fn aspetto(t: &Track) -> (Sym, Color) {
+pub(super) fn aspetto(t: &Track) -> (Sym, Color) {
     let cat = t.patch().cat;
     let sole_perc = !t.regions.is_empty() && t.regions.iter().all(|r| matches!(&r.body, Body::Drums(g) if g.parts == PERC));
     let s = if sole_perc { Sym::Passi } else if t.patch().name.starts_with("Coro aah") { Sym::Coro } else { segno(cat) };
     (s, FAMIGLIE[[3, 3, 3, 2, 1, 4, 4, 0, 5, 2][cat.min(9) as usize]])
 }
 /// Il volume del modello (80 = 0 dB, tre decimi per passo) in decibel.
-fn db(v: u8) -> f32 {
+pub(super) fn db(v: u8) -> f32 {
     if v == 0 { -120.0 } else { (v as f32 - 80.0) * 0.3 }
 }
 
@@ -127,6 +127,14 @@ impl Diapason {
         let lcd: i32 = celle.iter().sum();
         let tutto = 34 + 8 + 38 + 8 + 34 + 14 + lcd + 14 + 30;
         let mut x = (self.area.cx() - tutto / 2).min(r.r() - tutto).max(r.x);
+        // Il momento, a sinistra del trasporto se c'è posto: ognuno è una disposizione dello stesso brano.
+        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Mixa"))];
+        let largo: i32 = momenti.iter().map(|m| p.text_w(t2, m.1) + 26).sum();
+        if x - largo - 12 >= r.x {
+            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, self.momento as usize).into_iter().zip([CREA, MIXA]) {
+                z.push((q, Zona::Voce(id)));
+            }
+        }
         let mut tasto = |p: &mut Painter, ic: &mut Icons, x: i32, s: Sym, nome: &str, id: u16, su: bool| {
             let q = Rect::new(x, y, 30, 30);
             b.tasto(p, ic, q, s, nome, if su { b.accento } else { b.ink2 });
@@ -168,8 +176,23 @@ impl Diapason {
         let b = Banco::di(cx.th);
         self.zone.clear();
         p.fill(r, b.giunto);
+        // In fondo i tasti, quando si suona dal vivo.
+        let tasti = if self.a_tasti() && r.h >= 300 { super::vivo::ALTA } else { 0 };
+        let sotto = Rect::new(r.x, r.b() - tasti, r.w, tasti);
+        let r = Rect::new(r.x, r.y, r.w, r.h - tasti - (tasti > 0) as i32);
+        // Il pannello delle note, quanto lo vuole chi lo tira: di suo meno di metà.
+        let voluto = p.posti[2];
+        let note = if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
+        let intero = r;
+        if self.momento == 1 {
+            self.disegna_mixa(cx, p, &b, r);
+            if tasti > 0 {
+                self.tastiera(p, &b, sotto);
+            }
+            return self.finestra(cx, p, &b, intero);
+        }
         let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
-        let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h);
+        let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h - note - (note > 0) as i32);
         if lato > 0 {
             self.di_lato(cx, p, &b, Rect::new(br.r() + 1, r.y, lato, r.h));
         }
@@ -179,6 +202,9 @@ impl Diapason {
             self.adatta();
         }
         self.scorri_a(self.x0 as i64);
+        if core::mem::replace(&mut self.rullo.era, note > 0) != (note > 0) {
+            self.mostra_traccia();
+        }
         let tutte = self.song.tracks.len() as i32 * ALTA + 44;
         self.y0 = self.y0.clamp(0, (tutte - self.corsie.h).max(0));
         let c = self.corsie;
@@ -215,6 +241,15 @@ impl Diapason {
             p.rrect(Rect::new(x - 4, c.y - 17, 9, 9), 3, b.ink);
             p.restore(old);
         }
+        if note > 0 {
+            let q = Rect::new(br.x, intero.b() - note, br.w, note);
+            self.note(cx, p, &b, q);
+            crate::ui::bordo(p, 2, q, cx.th);
+        }
+        if tasti > 0 {
+            self.tastiera(p, &b, sotto);
+        }
+        self.finestra(cx, p, &b, intero);
     }
 
     fn righello(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
@@ -369,10 +404,16 @@ impl Diapason {
             zone.push((q, z));
             x -= 23;
         }
+        // Dal vivo: un punto accanto ai tasti, che un microfono aperto si veda sempre.
+        if su && self.dita.su {
+            p.rrect(Rect::new(x - 9, y + 7, 7, 7), 3, b.accento);
+            x -= 14;
+        }
         let nome = Rect::new(r.x + 37, y, x - r.x - 41, 20);
         b.vero(p, nome, 2, &tr.name, b.ink, su);
         let v = db(tr.vol);
-        let liv = self.motore.livelli.0.get(t).map_or(-120.0, |l| l[0].max(l[1]));
+        let liv = self.livello(t);
+        let liv = liv[0].max(liv[1]);
         let largo = su && r.w >= 200;
         let corsa = Rect::new(r.x + 12, y + 22, r.w - 26 - if largo { 72 } else { 0 }, 18);
         b.corsa(p, corsa, v, liv, su);
@@ -386,7 +427,7 @@ impl Diapason {
     }
 
     /// Il pannello di lato: il pezzo scelto, la traccia, il suo volume in grande.
-    fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
+    pub(super) fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
         p.fill(r, b.carta);
         let (x, w) = (r.x + 16, r.w - 32);
         b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
@@ -395,7 +436,26 @@ impl Diapason {
             b.testo(p, Rect::new(x, y, w, 26), 1, nome, b.ink2, false);
             b.destra(p, Rect::new(x + 70, y, w - 70, 26), 1, val, b.ink);
         };
+        let scelte = self.scelte_ora();
         let s = &self.song;
+        if let Some(n) = scelte.first() {
+            let titolo = if scelte.len() == 1 { "1 nota".into() } else { format!("{} {}", scelte.len(), crate::lang::tr("note")) };
+            b.testo(p, Rect::new(x, y, w, 30), 1, &titolo, b.ink, true);
+            let q = self.rullo.pezzo.unwrap_or_default();
+            let (bt, mv, sd) = s.bbt(s.pezzo(q).map_or(0, |r| r.at) + scelte.iter().map(|n| n.at).min().unwrap_or(n.at));
+            b.destra(p, Rect::new(x + 60, y, w - 60, 30), 1, &format!("{bt}.{mv}.{sd}"), b.ink3);
+            y += 30;
+            let ritmo = s.tracks[q.0].kind == Kind::Drummer;
+            for (nome, val) in Diapason::voci_note(&scelte, ritmo) {
+                voce(p, y, nome, &val);
+                if nome == "Forza" {
+                    self.zone.push((Rect::new(x, y, w, 26), Zona::ForzaScelte));
+                }
+                y += 26;
+            }
+            y += 8;
+            p.fill(Rect::new(r.x, y, r.w, 1), b.giunto);
+        }
         if let Some(g) = self.scelti.first().and_then(|&q| s.pezzo(q)) {
             let tanti = self.scelti.len();
             b.testo(p, Rect::new(x, y, w, 30), 1, if tanti > 1 { "Pezzi" } else { "Pezzo" }, b.ink, true);
@@ -453,9 +513,9 @@ impl Diapason {
         if tr.patch().recorded().is_some() && tr.sampler.is_none() {
             let q = Rect::new(x + 60, y, w - 60, 24);
             match self.suoni.stato() {
-                Stato::Senza => {}
+                Stato::Senza => y -= 24,
                 Stato::Manca => {
-                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 27 MB" }, b.accento);
+                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 47 MB" }, b.accento);
                     zone.push((q, Zona::Voce(REGISTRATI)));
                 }
                 Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, cx.th),
@@ -467,6 +527,18 @@ impl Diapason {
             }
             y += 24;
         }
+        let q = Rect::new(x, y, w, 26);
+        b.testo(p, q, 1, if super::suona::canta(s, t) { "Ascoltati dal vivo" } else { "Suona dal vivo" }, b.ink2, false);
+        let punto = Rect::new(q.r() - 8, y + 9, 8, 8);
+        if self.dita.su { p.rrect(punto, 4, b.accento) } else { p.stroke(punto, 4, 1, b.ink3) }
+        p.nome(q, "Dal vivo · Ctrl+K");
+        zone.push((q, Zona::Voce(VIVO)));
+        y += 26;
+        for (nome, val, avviso) in self.voci_vivo() {
+            b.testo(p, Rect::new(x, y, w, 26), 1, nome, b.ink2, false);
+            b.destra(p, Rect::new(x + 60, y, w - 60, 26), 1, &val, if avviso { b.ambra } else { b.ink });
+            y += 26;
+        }
         voce(p, y, "Va a", "Uscita");
         y += 26;
         // Il volume in grande, in fondo.
@@ -474,8 +546,8 @@ impl Diapason {
         if alto > 110 {
             let f = Rect::new(x, r.b() - 18 - alto, 72, alto);
             p.fill(Rect::new(r.x, f.y - 18, r.w, 1), b.giunto);
-            let liv = self.motore.livelli.0.get(t).copied().unwrap_or([-120.0; 2]);
-            zone.push((b.fader(p, f, db(tr.vol), liv), Zona::Cursore));
+            let liv = self.livello(t);
+            zone.push((b.fader(p, f, db(tr.vol), liv, true), Zona::Cursore(t)));
             let cx_ = f.r() + 28;
             let grande = b.t[2] * 20 / 13;
             p.text_ex(cx_, f.y - 2, grande, &in_db(db(tr.vol)), b.ink, Face::Ui, Weight::Regular);

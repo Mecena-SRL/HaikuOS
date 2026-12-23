@@ -4,7 +4,7 @@
 use crate::ata::{read_sector, write_sector};
 use haiku_memcore::save::{checksum, header, parse};
 
-pub const SAVE_LBA: u32 = 62768;
+pub const SAVE_LBA: u32 = 91440;
 const DATA_SECTORS: usize = 63;
 /// Profilo macchina (docs/machine-profile.md): subito dopo l'area dei salvataggi, un settore di dati.
 pub const PROFILE: Area = Area { lba: SAVE_LBA + 1 + DATA_SECTORS as u32, sectors: 1 };
@@ -62,7 +62,8 @@ impl Storage for Area {
 
     fn save(&mut self, data: &[u8]) -> bool {
         let base = self.lba;
-        if data.is_empty() || data.len() > self.sectors * 512 {
+        // Su un disco che non è il nostro questi settori sono dati di qualcun altro.
+        if data.is_empty() || data.len() > self.sectors * 512 || !crate::fs::superblock(&mut [0; 512]) {
             return false;
         }
         // Invalida prima l'intestazione: un salvataggio interrotto non viene letto.

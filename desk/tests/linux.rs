@@ -242,6 +242,61 @@ fn programma_mac() {
     assert_eq!(t.run("file prova-mac"), "prova-mac: programma del Mac (Mach-O)");
 }
 
+/// Un `.pkg`, un `.dmg` (`scarta/tests/mac.py`) e un programma del Mac da solo: un file unico `.hmac`, coi file ai loro posti.
+#[test]
+fn pacchetto_del_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let dl = d.fs.downloads;
+    let cpp = include_bytes!("../../apps/bin/mac-cpp-x86_64");
+    // Lo stesso, ma vuole la libreria delle finestre.
+    let mut finestre = cpp.to_vec();
+    let at = finestre.windows(22).position(|w| w == b"/usr/lib/libc++.1.dyli").unwrap();
+    finestre[at..at + 22].copy_from_slice(b"/L/AppKit.framework/Ap");
+    let mut metti = |n: &str, b: &[u8]| d.fs.add(dl, n, Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let pkg = metti("prova-4.5.pkg", include_bytes!("../../scarta/tests/prova.pkg"));
+    let dmg = metti("Prova.dmg", include_bytes!("../../scarta/tests/prova-apfs.dmg"));
+    let solo = metti("conta-v1.4-darwin-amd64", cpp);
+    let finestre = metti("finestre", &finestre);
+    let app = |f| haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();
+    let (capo, a) = app(pkg);
+    assert_eq!((a.id.as_str(), a.version, a.entry.as_str(), &a.commands[..]), ("mac.prova", [4, 5, 0], "usr/local/bin/prova", &["usr/local/bin/prova".to_string()][..]));
+    assert_eq!(capo.files.iter().map(|v| (v.path.as_str(), v.flags)).collect::<Vec<_>>(), [("usr/local/bin/prova", haiku_pkg::EXEC), ("usr/local/bin/altro", haiku_pkg::LINK), ("usr/local/share/prova/testo.txt", 0)]);
+    let a = app(dmg).1;
+    assert_eq!((a.id.as_str(), a.name.as_str(), a.version, a.entry.as_str()), ("mac.prova", "Prova", [1, 2, 3], "Applications/Prova.app/Contents/MacOS/prova"));
+    let a = app(solo).1;
+    assert_eq!((a.id.as_str(), a.version, a.entry.as_str()), ("mac.conta", [1, 4, 0], "usr/local/bin/conta"));
+    assert_eq!((a.window.is_some(), app(finestre).1.window.is_some()), (false, true));
+
+    let mut t = T(d, 0, 1000);
+    t.1 = t.0.open(AppKind::Installer, Some(pkg));
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    let n = pacchetti::elenco(&t.0.fs)[0];
+    assert!(t.0.fs.node(pacchetti::file_di(&t.0.fs, n).unwrap()).name.ends_with(".hmac"));
+    t.1 = t.0.open(AppKind::Terminal, None);
+    assert_eq!(t.run("prova; echo $?"), "420.5 0 errori\n0");
+
+    // Uno troppo grande per la memoria del sistema lo scioglie l'officina.
+    let via = pacchetti::file_di(&t.0.fs, n).unwrap();
+    assert!(t.0.fs.trash_it(via).is_ok());
+    HEAP.store(200_000, Ordering::Relaxed);
+    t.1 = t.0.open(AppKind::Installer, Some(dmg));
+    for _ in 0..2 {
+        (0..200).for_each(|_| t.wait(20));
+        schermo(&mut t);
+        t.wait(1000);
+        t.0.key(Key::Enter, Mods::NONE);
+    }
+    HEAP.store(64 << 20, Ordering::Relaxed);
+    let a = pacchetti::app(pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert_eq!((a.id.as_str(), a.version, a.entry.as_str()), ("mac.prova", [1, 2, 3], "Applications/Prova.app/Contents/MacOS/prova"));
+}
+
 /// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
 #[test]
 fn programma_windows() {
@@ -486,6 +541,40 @@ fn clic(t: &mut T, (x, y): (i32, i32), right: bool) {
     t.0.pointer(x, y);
     t.0.event(Event::Button { left: !right, right, middle: false });
     t.0.event(Event::Button { left: false, right: false, middle: false });
+}
+
+/// I comandi di AppKit (`apps/mac/comandi.m`): ogni gesto cambia il titolo. Poi salva un file dalla nostra finestra, e Invio è «Fine».
+#[test]
+fn finestra_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri_con(include_bytes!("../../apps/bin/mac-comandi-x86_64"), "", "comandi");
+    schermo(&mut t);
+    titolo(&mut t, "Comandi");
+    let tasto = |t: &mut T, k| { t.0.key(k, Mods::NONE); schermo(t); };
+    let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
+    tasto(&mut t, Key::Char('x'));
+    titolo(&mut t, "tasto x");
+    premi(&mut t, 30, 79);
+    titolo(&mut t, "Ricorda la scelta 0");
+    premi(&mut t, 250, 113);
+    titolo(&mut t, "Grande 1");
+    premi(&mut t, 120, 154);
+    tasto(&mut t, Key::Down);
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "Documento PDF 2");
+    premi(&mut t, 287, 266);
+    tasto(&mut t, Key::Esc);
+    titolo(&mut t, "avviso 1001");
+    premi(&mut t, 182, 266);
+    t.text("nota");
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "salvato");
+    t.wait(3000);
+    let n = t.0.fs.lookup(t.0.fs.docs, "nota.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(n).kind, Kind::Text(s) if s == "ciao dal Mac\n"));
+    tasto(&mut t, Key::Enter);
+    t.wait(200);
+    assert!(t.0.window_ids().is_empty());
 }
 
 /// Un programma con le finestre (`apps/win/finestra.c`): ognuna è un foglio, e chiusa l'ultima il programma finisce.
@@ -1425,6 +1514,7 @@ fn passo(t: &mut T, p: &str) {
 fn prova_exe() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::var("EXE").unwrap();
+    PORTA.store(std::env::var("RETE").map_or(0, |p| p.parse().unwrap()), Ordering::Relaxed);
     let nome = std::path::Path::new(&exe).file_name().unwrap().to_str().unwrap();
     let (mut t, _) = apri_con(&std::fs::read(&exe).unwrap(), &std::env::var("CARTELLA").unwrap_or_default(), nome);
     schermo(&mut t);

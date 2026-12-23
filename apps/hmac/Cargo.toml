@@ -8,6 +8,14 @@ description = "I programmi del Mac su HaikuOS: caricatore Mach-O e libreria di s
 [dependencies]
 # Funzioni matematiche (MIT, del progetto Rust).
 libm = "0.2"
+# TLS e certificati (Apache-2.0, ISC o MIT); le autorità sono quelle di Mozilla (CDLA-Permissive-2.0).
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
+webpki-root-certs = "1"
+getrandom = { version = "0.2", features = ["linux_disable_fallback"] } # solo la chiamata di sistema, niente libc
+# Immagini PNG, JPEG, GIF, BMP, ICO, WebP: i lettori di HaikuOS.
+prisma = { path = "../../prisma" }
 
 [profile.release]
 opt-level = "s"

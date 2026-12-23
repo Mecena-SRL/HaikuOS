@@ -5,7 +5,7 @@ use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::cell::UnsafeCell;
 use core::mem::swap;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use prisma::audio::dsp::Effect;
+use prisma::audio::dsp::{Effect, Probe};
 use prisma::audio::math::fract;
 use prisma::audio::mix::{Clip, Mixer, Source, Strip, Track};
 use prisma::audio::synth::Part;
@@ -108,11 +108,20 @@ pub struct Fader {
     pub sends: [f32; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
     Track(usize),
-    Echo,
+    Bus(usize),
     Master,
+}
+
+/// L'effetto guardato: dove sta, quanti lo seguono nella catena, che cosa far sentire.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Watch {
+    pub place: Place,
+    pub after: usize,
+    pub hear: u8,
+    pub even: bool,
 }
 
 /// Una modifica pronta. Chi disegna la prepara con calma, chi suona scambia i pezzi: alla fine qui dentro c'è ciò che
@@ -126,6 +135,8 @@ pub struct Change {
     pub auto: Vec<Vec<(u64, f32, f32)>>,
     /// Volume del master e la sua automazione.
     pub master: (f32, Vec<(u64, f32)>),
+    /// Volume e muto di sala ed eco.
+    pub buses: [(f32, bool); 2],
     pub chains: Vec<(Place, Chain)>,
     pub parts: Vec<(usize, Option<Box<dyn Source>>, Vec<Clip>)>,
     /// Ciclo in fotogrammi.
@@ -185,12 +196,10 @@ pub struct Deck {
 }
 
 impl Deck {
-    pub fn new(song: &Song, rate: u32, hall: Box<dyn Effect>) -> Deck {
+    pub fn new(song: &Song, rate: u32) -> Deck {
         let mut mix = Mixer::new(rate, BLOCK);
         // bus 0: riverbero, bus 1: eco
         let _ = (mix.add_bus(), mix.add_bus());
-        mix.buses[0].fx.push(hall);
-        mix.buses[0].gain = 2.0;
         let beat = song.beat() as u64 * rate as u64 * 60 / (song.bpm.max(1) as u64 * TPQ as u64);
         Deck { mix, bpm: song.bpm.max(1), late: 0, beat: beat.max(1), beats: song.sig.0.max(1) as u64, next: None, spent: Vec::with_capacity(8), auto: Vec::new(), master: (1.0, Vec::new()), cycle: None, click: false, count: 0, l: vec![0.0; BLOCK], r: vec![0.0; BLOCK], tick: (u64::MAX, 0, 0.0) }
     }
@@ -209,8 +218,20 @@ impl Deck {
         self.count > 0
     }
     /// I picchi di ogni traccia e dell'uscita, in decibel.
+    /// L'effetto guardato, se c'è ancora.
+    fn watched(&mut self, w: Watch) -> Option<&mut Box<dyn Effect>> {
+        if let Place::Track(i) = w.place {
+            self.mix.tracks.get(i)?;
+        }
+        self.strip(w.place).fx.iter_mut().rev().nth(w.after)
+    }
+
     pub fn meters(&self) -> (impl Iterator<Item = [f32; 2]> + '_, [f32; 2]) {
         (self.mix.tracks.iter().map(|t| t.strip.meter.peak_db()), self.mix.master.meter.peak_db())
+    }
+
+    pub fn bus_meters(&self) -> [[f32; 2]; 2] {
+        core::array::from_fn(|b| self.mix.buses[b].meter.peak_db())
     }
 
     fn strips(&mut self) -> impl Iterator<Item = &mut Strip> {
@@ -221,7 +242,7 @@ impl Deck {
     fn strip(&mut self, p: Place) -> &mut Strip {
         match p {
             Place::Track(i) => &mut self.mix.tracks[i].strip,
-            Place::Echo => &mut self.mix.buses[1],
+            Place::Bus(b) => &mut self.mix.buses[b],
             Place::Master => &mut self.mix.master,
         }
     }
@@ -291,6 +312,9 @@ impl Deck {
         for (t, f) in self.mix.tracks.iter_mut().zip(&c.faders) {
             (t.strip.gain, t.pan, t.strip.mute, t.solo) = (f.gain, f.pan, f.mute, f.solo);
             t.sends[..2].copy_from_slice(&f.sends);
+        }
+        for (s, b) in self.mix.buses.iter_mut().zip(c.buses) {
+            (s.gain, s.mute) = b;
         }
         swap(&mut self.auto, &mut c.auto);
         swap(&mut self.master, &mut c.master);
@@ -401,6 +425,9 @@ pub struct Mark {
     pub tick: u32,
     pub tracks: Vec<[f32; 2]>,
     pub master: [f32; 2],
+    /// I picchi di sala ed eco.
+    pub bus: [[f32; 2]; 2],
+    pub probe: Option<Probe>,
 }
 
 /// Che cosa viaggia fra chi disegna e chi suona. Chi suona non chiede né libera memoria: rimanda tutto indietro.
@@ -409,6 +436,7 @@ pub enum Order {
     /// Un motore nuovo, che continua dal tick a cui è arrivato il vecchio.
     Deck(Box<Deck>),
     Seek(u32),
+    Watch(Option<Watch>),
     /// Verso chi suona è un foglio in bianco.
     Mark(Box<Mark>),
 }
@@ -433,6 +461,7 @@ pub struct Stage {
     pub wire: Arc<Wire>,
     pub at: u64,
     pub blank: Vec<Box<Mark>>,
+    pub watch: Option<Watch>,
 }
 
 impl Stage {
@@ -451,9 +480,19 @@ impl Stage {
                     self.at = 0;
                 }
                 Order::Mark(m) => self.blank.push(m),
+                Order::Watch(w) => {
+                    // Chi non si guarda più torna a far sentire il suo risultato.
+                    if let Some(e) = self.watch.take().and_then(|w| self.deck.watched(w)) {
+                        e.listen(0, false);
+                    }
+                    self.watch = w;
+                }
             }
         }
         let tick = self.deck.tick();
+        if let Some(e) = self.watch.and_then(|w| self.deck.watched(w).map(|e| (w, e))) {
+            e.1.listen(e.0.hear, e.0.even);
+        }
         self.deck.render(q31, |x| (x.clamp(-1.0, 1.0) * 2147483520.0) as i32);
         if let Some(mut m) = self.blank.pop() {
             let (tracks, master) = self.deck.meters();
@@ -461,6 +500,8 @@ impl Stage {
             m.tracks.clear();
             m.tracks.extend(tracks.take(room));
             (m.at, m.tick, m.master) = (self.at, tick, master);
+            m.bus = self.deck.bus_meters();
+            m.probe = self.watch.and_then(|w| self.deck.watched(w)).and_then(|e| e.probe());
             self.wire.back.push(Order::Mark(m));
         }
         self.at += q31.len() as u64 / 2;

@@ -121,7 +121,7 @@ fn song(s: &mut State, a: &Value) -> Result<String, String> {
         g.master.vol = v.clamp(0, 100) as u8;
     }
     if let Some(v) = int(a, "echo_time") {
-        g.echo_time = v.clamp(1, 16) as u8;
+        g.set_eco("ogni", v.clamp(1, 16) as u8);
     }
     Ok(format!("{} bpm, {}, {}/{}", g.bpm, key_name(g.key, g.minor), g.sig.0, g.sig.1))
 }

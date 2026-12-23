@@ -10,7 +10,7 @@ for cpu in cortex-a15 cortex-a7; do
   timeout 5 qemu-system-arm -M virt -cpu $cpu -m 128M -nographic \
     -kernel target/armv7a-none-eabihf/release/haiku-armv7 > "$LOG" 2>&1
   echo "--- $cpu ---"
-  for pat in "kernel ARMv7 \(32 bit\)" "vettori: istruzione non definita gestita e ripresa" "timer generico: [0-9]+ Hz" \
+  for pat in "kernel ARMv7 \(32 bit\)" "vettori: istruzione non definita gestita e ripresa" "orologio: va avanti" \
     "MMU attiva" "heap: byte liberi" "canale mk: code condivise" "monolite: quote, riserva 10%" "sandbox app: minimo" "ARMv7 pronto"; do
     if grep -qE "$pat" "$LOG"; then echo "OK    $pat"; else echo "FALLITO $pat"; fail=1; fi
   done

@@ -1,0 +1,26 @@
+#version 450
+// Una riga per funzione, nello stesso ordine della tabella di `traduttore.rs`.
+// glslangValidator -V --target-env vulkan1.1 -o funzioni.spv funzioni.comp
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer Esce { float o[]; };
+layout(std430, binding = 1) readonly buffer Entra { float v[]; };
+#define N 512
+#define F(e) o[i + N * n++] = e;
+float mantissa(float x) { int e; return frexp(x, e); }
+float esponente(float x) { int e; frexp(x, e); return e; }
+float intero(float x) { float i; modf(x, i); return i; }
+void main() {
+  uint i = gl_GlobalInvocationID.x, n = 0;
+  float x = v[i], y = v[i + N], z = v[i + 2 * N], a = abs(x), u = clamp(x, -1.0, 1.0);
+  F(sin(x)) F(cos(x)) F(tan(x)) F(asin(u)) F(acos(u)) F(atan(x)) F(atan(y, x))
+  F(sinh(x)) F(cosh(x)) F(tanh(x)) F(asinh(x)) F(acosh(a + 1.0)) F(atanh(u * 0.99))
+  F(exp(x)) F(exp2(x)) F(log(a)) F(log2(a)) F(sqrt(a)) F(inversesqrt(a)) F(pow(a, y))
+  F(roundEven(x)) F(trunc(x)) F(floor(x)) F(ceil(x)) F(fract(x)) F(sign(x)) F(mod(x, y)) F(x / y)
+  F(min(x, y)) F(max(x, y)) F(clamp(x, -1.5, 2.5)) F(mix(x, y, 0.25)) F(step(x, y)) F(smoothstep(-2.0, 3.0, x))
+  F(fma(x, y, z)) F(ldexp(x, int(y))) F(mantissa(x)) F(esponente(x)) F(intero(x)) F(modf(x, u))
+  F(length(vec3(x, y, z))) F(distance(vec2(x, y), vec2(z, x))) F(normalize(vec3(x, y, z)).y) F(cross(vec3(x, y, z), vec3(y, z, 1)).x)
+  F(faceforward(x, y, z)) F(reflect(vec2(x, y), vec2(0, 1)).y) F(determinant(mat2(x, y, z, 1))) F(determinant(mat3(x, y, z, 1, z, x, y, 2, 3)))
+  F((inverse(mat3(x, y, z, 1, z, x, y, 2, 3)) * mat3(x, y, z, 1, z, x, y, 2, 3))[1][1])
+  F((inverse(mat4(x, 0, 0, z, 0, 1, y, 0, 0, 2, 3, 0, 1, 0, 0, 5)) * mat4(x, 0, 0, z, 0, 1, y, 0, 0, 2, 3, 0, 1, 0, 0, 5))[2][2])
+  F(unpackHalf2x16(packHalf2x16(vec2(x, y))).y) F(unpackUnorm4x8(packUnorm4x8(vec4(0, 0, a, 0))).z) F(unpackSnorm2x16(packSnorm2x16(vec2(x, 0))).x)
+}

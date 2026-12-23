@@ -9,7 +9,9 @@
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 mod deck;
 pub mod gen;
+pub mod mano;
 pub mod monta;
+pub mod scrivi;
 pub mod plugin;
 pub mod sound;
 pub mod studio;
@@ -18,7 +20,7 @@ pub mod vento;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
-pub use deck::{Direct, Mark, Stage};
+pub use deck::{Direct, Mark, Place, Stage, Watch};
 pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
 pub use tools::tools;
@@ -148,7 +150,14 @@ pub enum Kind {
     Audio,
     /// Traccia master: solo volume, effetti e automazione.
     Master,
+    /// Sala ed Eco, dove arrivano le mandate di tutte le tracce.
+    Bus,
 }
+
+/// I canali del mixer che non sono tracce (`Song::canale`).
+pub const SALA: usize = usize::MAX - 2;
+pub const ECO: usize = usize::MAX - 1;
+pub const USCITA: usize = usize::MAX;
 
 /// Amp Designer: modello (0 pulito, 1 crunch, 2 solista, 3 basso) e manopole 0..=100.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,7 +231,39 @@ pub struct Track {
     pub stack: u8,
 }
 
+/// La sala e l'eco di un brano nuovo.
+fn bus() -> [Track; 2] {
+    [("Sala", plugin::hall(48000.0, 0.78, 0.45, 1.0)), ("Eco", plugin::echo(48000.0, 120.0, 3.0, 35.0, 4500.0, 1.0))].map(|(nome, f)| {
+        let mut t = Track::new(Kind::Bus, 0);
+        t.name = nome.into();
+        t.fxs.extend(Slot::di(&f));
+        t
+    })
+}
+
 impl Track {
+    /// Ciò che il suono si porta dentro (amplificatore, equalizzatore, compressore) e i vecchi plugin diventano
+    /// effetti di sistema in catena: stesso suono, ma si vedono e si toccano.
+    fn esplicito(&mut self, bpm: f32) {
+        let rate = 48000.0;
+        let mut v = Vec::new();
+        let f = &mut self.fx;
+        if let Some(a) = f.amp.take() {
+            v.extend(Slot::di(&*plugin::head(rate, a.model, [a.gain, a.bass, a.mid, a.treble, a.presence, a.master].map(|x| x as f32))));
+        }
+        if core::mem::take(&mut f.eq_on) {
+            v.extend(Slot::di(&sound::eq(f, rate)));
+        }
+        let c = core::mem::take(&mut f.comp) as f32;
+        if c > 0.0 {
+            v.extend(Slot::di(&plugin::squeeze(rate, [-c * 0.3, 1.5 + c / 20.0, 10.0, 120.0, c * 0.1])));
+        }
+        v.extend(self.fxs.drain(..).map(|s| {
+            let nuovo = s.sys().is_none().then(|| s.effect(rate, bpm).and_then(|e| Slot::di(&*e))).flatten();
+            nuovo.unwrap_or(s)
+        }));
+        self.fxs = v;
+    }
     pub fn new(kind: Kind, patch: u16) -> Track {
         let p = &PATCHES[(patch as usize).min(PATCHES.len() - 1)];
         let mut t = Track {
@@ -247,6 +288,8 @@ impl Track {
         if kind == Kind::Master {
             t.name = "Master".into();
             t.vol = 70;
+        }
+        if matches!(kind, Kind::Master | Kind::Bus) {
             t.fx = Fx::default();
         }
         t
@@ -331,8 +374,8 @@ pub struct Song {
     pub click: bool,
     pub count_in: bool,
     /// Eco del master: ritardo in sedicesimi e ripetizioni (0..=90 %).
-    pub echo_time: u8,
-    pub echo_fb: u8,
+    /// Sala ed Eco.
+    pub buses: [Track; 2],
     /// Traccia accordi (per i Session Player e le strisce di accordi).
     pub chords: Vec<Chord>,
     /// Strumenti a campioni caricati da file (SF2, SFZ, Quick Sampler).
@@ -357,8 +400,7 @@ impl Default for Song {
             cycle_on: false,
             click: false,
             count_in: true,
-            echo_time: 3,
-            echo_fb: 35,
+            buses: bus(),
             chords: Vec::new(),
             samplers: Vec::new(),
             stacks: Vec::new(),
@@ -421,6 +463,52 @@ impl Song {
     pub fn scale(&self) -> [u8; 7] {
         if self.minor { [0, 2, 3, 5, 7, 8, 10] } else { [0, 2, 4, 5, 7, 9, 11] }
     }
+    /// Il canale `i` del mixer: una traccia, `SALA`, `ECO` o `USCITA`.
+    pub fn canale(&self, i: usize) -> Option<&Track> {
+        match i {
+            USCITA => Some(&self.master),
+            SALA | ECO => Some(&self.buses[i - SALA]),
+            _ => self.tracks.get(i),
+        }
+    }
+    pub fn canale_mut(&mut self, i: usize) -> Option<&mut Track> {
+        match i {
+            USCITA => Some(&mut self.master),
+            SALA | ECO => Some(&mut self.buses[i - SALA]),
+            _ => self.tracks.get_mut(i),
+        }
+    }
+
+    /// Un comando dell'eco del brano: `ogni` (sedicesimi) o `torna` (%).
+    pub fn eco(&self, id: &str) -> u8 {
+        self.buses[1].fxs.first().and_then(|e| Some(e.vals[e.index(id)?] as u8)).unwrap_or(0)
+    }
+    pub fn set_eco(&mut self, id: &str, v: u8) {
+        if let Some(e) = self.buses[1].fxs.first_mut() {
+            if let Some(i) = e.index(id) {
+                e.set(i, v as f32);
+            }
+        }
+    }
+
+    /// Cambia il suono del canale `i`: gli effetti di fabbrica di quello di prima se ne vanno con lui.
+    pub fn cambia_suono(&mut self, i: usize, patch: u16) {
+        let bpm = self.bpm as f32;
+        if let Some(t) = self.canale_mut(i) {
+            let mut prima = Track::new(t.kind, t.patch);
+            prima.esplicito(bpm);
+            t.fxs.retain(|s| !prima.fxs.contains(s));
+            t.set_patch(patch);
+            t.esplicito(bpm);
+        }
+    }
+
+    /// Vedi `Track::esplicito`.
+    pub fn esplicito(&mut self) {
+        let bpm = self.bpm as f32;
+        self.tracks.iter_mut().chain([&mut self.master]).for_each(|t| t.esplicito(bpm));
+    }
+
     pub fn solo_any(&self) -> bool {
         self.tracks.iter().any(|t| t.solo)
     }
@@ -481,8 +569,8 @@ impl Song {
     /// l'automazione, le regioni e le loro note (`n inizio durata altezza intensità`).
     pub fn to_text(&self) -> String {
         let mut s = format!(
-            "diapason 3\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\neco {} {}\n",
-            self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8, self.echo_time, self.echo_fb
+            "diapason 3\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\n",
+            self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8
         );
         for m in &self.markers {
             s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
@@ -496,8 +584,10 @@ impl Song {
         for g in &self.stacks {
             s += &format!("gruppo {} {} {} {}\n", g.id, g.open as u8, g.vol, g.name);
         }
-        for t in core::iter::once(&self.master).chain(&self.tracks) {
-            let k = ["strumento", "batterista", "audio", "master"][t.kind as usize];
+        // La sala e l'eco si scrivono solo se qualcuno le ha toccate.
+        let nuovi = bus();
+        let bus = self.buses.iter().zip(&nuovi).zip(["sala", "eco"]).filter(|((a, b), _)| a != b).map(|((t, _), k)| (t, k));
+        for (t, k) in core::iter::once((&self.master, "master")).chain(bus).chain(self.tracks.iter().map(|t| (t, ["strumento", "batterista", "audio"][(t.kind as usize).min(2)]))) {
             let fl = [(t.mute, 'm'), (t.solo, 's'), (t.arm, 'r'), (t.show_auto, 'a')].iter().map(|&(on, c)| if on { c } else { '-' }).collect::<String>();
             s += &format!("traccia {k} {} {} {} {fl} {}\n", t.patch().name.replace(' ', "_"), t.vol, t.pan, t.name);
             s += &format!("manopole {} {} {} {}\n", t.knobs[0], t.knobs[1], t.knobs[2], t.knobs[3]);
@@ -545,19 +635,16 @@ impl Song {
         if !s.trim_start().starts_with("diapason") {
             return old(s);
         }
-        // traccia corrente: None = master, Some(i) = tracks[i]
-        let mut cur: Option<Option<usize>> = None;
+        // il canale a cui vanno le righe che seguono (`Song::canale`)
+        let mut cur: Option<usize> = None;
         // cella Live Loops in attesa della sua regione, e se le note vanno alle celle
         let (mut cell, mut in_live): (Option<(u8, u8)>, bool) = (None, false);
         for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (w, rest) = l.split_once(' ').unwrap_or((l, ""));
             let nums = || rest.split_whitespace().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>();
             let n = |i: usize, v: &[i64], lo: i64, hi: i64| v.get(i).copied().unwrap_or(lo).clamp(lo, hi);
-            fn track(song: &mut Song, cur: Option<Option<usize>>) -> Option<&mut Track> {
-                match cur? {
-                    None => Some(&mut song.master),
-                    Some(i) => song.tracks.get_mut(i),
-                }
+            fn track(song: &mut Song, cur: Option<usize>) -> Option<&mut Track> {
+                song.canale_mut(cur?)
             }
             match w {
                 "diapason" => {}
@@ -645,7 +732,9 @@ impl Song {
                 "conteggio" => song.count_in = rest.trim() == "1",
                 "eco" => {
                     let v = nums().map_err(|_| bad(l))?;
-                    (song.echo_time, song.echo_fb) = (n(0, &v, 1, 16) as u8, n(1, &v, 0, 90) as u8);
+                    // I brani di prima tenevano qui i due valori dell'eco.
+                    song.set_eco("ogni", n(0, &v, 1, 16) as u8);
+                    song.set_eco("torna", n(1, &v, 0, 90) as u8);
                 }
                 "marcatore" => {
                     let mut it = rest.splitn(3, ' ');
@@ -659,8 +748,11 @@ impl Song {
                         Some("batterista") => Kind::Drummer,
                         Some("audio") => Kind::Audio,
                         Some("master") => Kind::Master,
+                        Some("sala") => Kind::Bus,
+                        Some("eco") => Kind::Bus,
                         _ => Kind::Inst,
                     };
+                    let eco = rest.starts_with("eco ");
                     let patch = sound::patch(&it.next().unwrap_or("").replace('_', " "));
                     let mut t = Track::new(kind, patch);
                     t.vol = it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(80).clamp(0, 100) as u8;
@@ -672,10 +764,13 @@ impl Song {
                     }
                     if kind == Kind::Master {
                         song.master = t;
-                        cur = Some(None);
+                        cur = Some(USCITA);
+                    } else if kind == Kind::Bus {
+                        song.buses[eco as usize] = t;
+                        cur = Some(SALA + eco as usize);
                     } else if song.tracks.len() < 64 {
                         song.tracks.push(t);
-                        cur = Some(Some(song.tracks.len() - 1));
+                        cur = Some(song.tracks.len() - 1);
                     } else {
                         cur = None;
                     }
@@ -748,7 +843,7 @@ impl Song {
                     }
                     in_live = false;
                     match track(&mut song, cur) {
-                        Some(t) if t.kind != Kind::Master && t.regions.len() < 512 => t.regions.push(r),
+                        Some(t) if !matches!(t.kind, Kind::Master | Kind::Bus) && t.regions.len() < 512 => t.regions.push(r),
                         _ => {}
                     }
                 }
@@ -907,5 +1002,35 @@ mod tests {
         t.auto_vol = vec![(0, 0), (100, 100)];
         assert_eq!(t.vol_at(50), 50);
         assert_eq!(t.vol_at(500), 100);
+    }
+}
+
+#[cfg(test)]
+mod canali {
+    use super::*;
+
+    #[test]
+    fn gli_effetti_si_vedono_e_suonano_uguali() {
+        let mut s = vento::brano();
+        (s.cycle_on, s.click) = (false, false);
+        let pezzo = |s: &Song| {
+            let mut e = sound::Engine::new(s, 22050, None);
+            e.seek(13 * s.bar());
+            let mut q = vec![0i16; 44100];
+            e.render(&mut q);
+            q
+        };
+        let prima = pezzo(&s);
+        s.esplicito();
+        assert!(s.tracks.iter().all(|t| !t.fx.eq_on && t.fx.comp == 0 && t.fx.amp.is_none()));
+        assert!(s.master.fxs[0].id == "compressore" && s.tracks.iter().any(|t| t.fxs.iter().any(|f| f.id == "equalizzatore")));
+        assert!(pezzo(&s) == prima, "stesso suono");
+        // Si salvano e si riaprono, con la sala e l'eco toccati.
+        s.buses[0].vol = 70;
+        s.set_eco("torna", 50);
+        s.master.fxs.extend(plugin::Slot::new("riverbero"));
+        let d = Song::from_text(&s.to_text()).unwrap();
+        assert!(d == s, "{}", s.to_text());
+        assert!(Song::from_text("diapason 3\neco 6 20\n").unwrap().eco("ogni") == 6);
     }
 }

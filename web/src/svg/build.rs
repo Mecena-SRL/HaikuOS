@@ -2,13 +2,13 @@
 
 use super::fx::Fx;
 use super::path::{self, Path, Pen, Scan, P};
-use super::{bounds, shift, Fit, Group, Ink, Motion, Node, Paint, Pattern, Run, Shape, Svg, Text, View};
+use super::{bounds, shift, Fit, Group, Ink, Node, Paint, Pattern, Run, Shape, Svg, Text, View};
 use crate::css::cascade::{document_stylesheets, href_id, BgImage, ClipShape, ComputedStyle, Display, Origin, Shadow, Size, StyleEngine, Styles, Stylesheet, SvgPaint, Viewport, WhiteSpace, SVG_CSS};
 use crate::css::selector::MatchState;
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::image::{ImageCache, Pic};
-use crate::layout::{resolve, AnimSpec, Input, TextMeasure};
+use crate::layout::{resolve, Input, TextMeasure};
 use crate::math::{atan2, cos, sin, sqrt};
 use crate::raster::{invert, mul, put, Gradient, Kind, ID, M};
 use alloc::boxed::Box;
@@ -36,14 +36,13 @@ struct Cx<'a> {
 struct Build<'a> {
     i: Input<'a>,
     left: u32,
-    live: bool,
     /// Riempimento e tratto della linea di cui si disegnano le frecce.
     line: (Paint, Paint),
 }
 
 impl<'a> Build<'a> {
     fn new(i: Input<'a>) -> Build<'a> {
-        Build { i, left: MAX_NODES, live: false, line: (Paint::None, Paint::None) }
+        Build { i, left: MAX_NODES, line: (Paint::None, Paint::None) }
     }
 }
 
@@ -56,7 +55,53 @@ pub fn inline(i: Input, n: NodeId, w: f32, h: f32) -> Svg {
     let mut kids = Vec::new();
     b.kids(n, &cx, &mut kids);
     let open = i.styles.get(n).is_some_and(|s| s.overflow == [0, 0]);
-    Svg { size: (None, None), view, open, live: b.live, kids }
+    Svg { size: (None, None), view, open, kids }
+}
+
+/// Trasformazione propria di un elemento, in una finestra `vp`: quella del CSS prende il posto dell'attributo.
+fn own(e: &Element, s: &ComputedStyle, vp: (f32, f32)) -> M {
+    if !s.turned() {
+        return e.attr("transform").map_or(ID, transform);
+    }
+    around(s.matrix(vp.0, vp.1), (s.origin.0.resolve(vp.0), s.origin.1.resolve(vp.1)))
+}
+
+/// Un elemento dentro il disegno `top`, grande `w`×`h`: dal suo spazio all'angolo del disegno, il riquadro di quello che
+/// contiene (angolo e angolo opposto), e il contorno se è una forma.
+pub fn measure(i: Input, top: NodeId, n: NodeId, w: f32, h: f32) -> Option<(M, [f32; 4], Option<Path>)> {
+    let mut line = alloc::vec![n];
+    while *line.last()? != top {
+        line.push(i.doc.parent(*line.last()?)?);
+    }
+    let mut cx = Cx { m: ID, vp: (w, h), copy: None, clip: false, depth: 0 };
+    for &k in line.iter().rev() {
+        let (e, s) = (i.doc.element(k)?, i.styles.get(k)?);
+        if k != top {
+            cx.m = mul(&cx.m, &own(e, s, cx.vp));
+        }
+        if e.name == "svg" {
+            let get = |k: &str, whole: f32, d: f32| e.attr(k).and_then(|v| length(v, whole, s.font_size)).unwrap_or(d);
+            let r = if k == top { [0.0, 0.0, w, h] } else { [get("x", cx.vp.0, 0.0), get("y", cx.vp.1, 0.0), get("width", cx.vp.0, cx.vp.0), get("height", cx.vp.1, cx.vp.1)] };
+            let view = View::of(e);
+            let m = mul(&[1.0, 0.0, 0.0, 1.0, r[0], r[1]], &view.map_or(ID, |v| v.place(r[2], r[3])));
+            (cx.m, cx.vp) = (mul(&cx.m, &m), view.map_or((r[2], r[3]), |v| (v.b[2], v.b[3])));
+        }
+    }
+    let (e, s, mut b) = (i.doc.element(n)?, i.styles.get(n)?, Build::new(i));
+    let at = Cx { m: ID, ..cx };
+    let (path, mut kids) = (b.shape(e, s, &at), Vec::new());
+    let mut back = ID;
+    match e.name.as_str() {
+        _ if path.is_some() => {}
+        "text" | "tspan" | "textPath" => b.text(n, e, s, &at, &mut kids),
+        "use" | "image" => {
+            b.node(n, &at, &mut kids);
+            back = invert(&own(e, s, at.vp)).unwrap_or(ID);
+        }
+        _ => b.kids(n, &at, &mut kids),
+    }
+    let area = path.as_ref().map_or_else(|| bounds(&kids, &back), |p| p.extent(&ID));
+    Some((cx.m, area.unwrap_or([0.0; 4]), path))
 }
 
 /// File SVG letto, con i suoi stili.
@@ -94,7 +139,7 @@ impl Sprite {
         let mut sheets = alloc::vec![Rc::new(Stylesheet::parse(SVG_CSS, Origin::UserAgent))];
         sheets.extend(document_stylesheets(&doc));
         let mut engine = StyleEngine::new(sheets, Viewport { width: 300.0, height: 150.0 });
-        let styles = engine.compute(&doc, &MatchState::default());
+        let styles = engine.compute(&doc, &MatchState::default(), None);
         Some(Sprite { doc, engine, styles })
     }
 }
@@ -115,7 +160,7 @@ impl Svg {
         let s = styles.get(root)?;
         let side = |v: Size| match v { Size::Lp(l) if l.pct == 0.0 && l.px > 0.0 => Some(l.px), _ => None };
         let size = (side(s.width), side(s.height));
-        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0) };
+        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0), focus: None };
         let mut out = inline(i, root, size.0.unwrap_or(300.0), size.1.unwrap_or(150.0));
         if doc.element(root).and_then(View::of).is_none() {
             // Senza `viewBox` il disegno si stira col suo riquadro.
@@ -170,7 +215,10 @@ fn transform(v: &str) -> M {
             "matrix" if a.len() >= 6 => [a[0], a[1], a[2], a[3], a[4], a[5]],
             "translate" => [1.0, 0.0, 0.0, 1.0, g(0, 0.0), g(1, 0.0)],
             "scale" => [g(0, 1.0), 0.0, 0.0, g(1, g(0, 1.0)), 0.0, 0.0],
-            "rotate" => around(rotation(g(0, 0.0)), (g(1, 0.0), g(2, 0.0))),
+            "rotate" => {
+                let [a, b, c, d] = rotation(g(0, 0.0));
+                around([a, b, c, d, 0.0, 0.0], (g(1, 0.0), g(2, 0.0)))
+            }
             "skewX" => [1.0, 0.0, tan(g(0, 0.0)), 1.0, 0.0, 0.0],
             "skewY" => [1.0, tan(g(0, 0.0)), 0.0, 1.0, 0.0, 0.0],
             _ => continue,
@@ -185,9 +233,9 @@ fn rotation(deg: f32) -> [f32; 4] {
     [c, s, -s, c]
 }
 
-/// Matrice 2×2 applicata attorno a `o`.
-fn around(m: [f32; 4], o: P) -> M {
-    [m[0], m[1], m[2], m[3], o.0 - m[0] * o.0 - m[2] * o.1, o.1 - m[1] * o.0 - m[3] * o.1]
+/// Matrice applicata attorno a `o`.
+fn around(m: M, o: P) -> M {
+    [m[0], m[1], m[2], m[3], m[4] + o.0 - m[0] * o.0 - m[2] * o.1, m[5] + o.1 - m[1] * o.0 - m[3] * o.1]
 }
 
 fn faded(c: Color, op: f32) -> Color {
@@ -199,7 +247,7 @@ fn white(even: bool) -> Ink {
 }
 
 fn group(m: M, kids: Vec<Node>) -> Group {
-    Group { m, kids, opacity: 1.0, blend: 0, clip: None, mask: None, filter: None, fx: None, anim: None }
+    Group { m, kids, opacity: 1.0, blend: 0, clip: None, mask: None, filter: None, fx: None }
 }
 
 /// `clip-path` con una forma di CSS, sul riquadro `r`.
@@ -262,8 +310,7 @@ impl<'a> Build<'a> {
         }
         self.left -= 1;
         // Una trasformazione CSS prende il posto dell'attributo.
-        let css = s.xform != [1.0, 0.0, 0.0, 1.0] || s.translate != (Lp::ZERO, Lp::ZERO) || s.anim.as_ref().is_some_and(|a| !a.trans);
-        let own = e.attr("transform").filter(|_| !css).map_or(ID, transform);
+        let own = e.attr("transform").filter(|_| !s.turned()).map_or(ID, transform);
         let mut cx = Cx { m: mul(&up.m, &own), depth: up.depth + 1, ..*up };
         let mut kids = Vec::new();
         let x = |k: &str| e.attr(k).and_then(|v| length(v, up.vp.0, s.font_size));
@@ -337,7 +384,7 @@ impl<'a> Build<'a> {
         let copy = f.engine.graft(&f.doc, &f.styles, t, &Rc::new(s.clone()));
         let mut b = Build { left: self.left, ..Build::new(Input { doc: &f.doc, styles: &f.styles, ..self.i }) };
         b.put(t, side, &Cx { copy: Some(&copy), ..*cx }, out);
-        (self.left, self.live) = (b.left, self.live | b.live);
+        self.left = b.left;
     }
 
     /// `svg` o `symbol` interno: un'altra finestra nel riquadro `r`.
@@ -574,7 +621,8 @@ impl<'a> Build<'a> {
 
     /// Trasformazione CSS, opacità, ritaglio, maschera e filtri dell'elemento attorno ai suoi pezzi.
     fn wrap(&mut self, s: &ComputedStyle, up: &Cx<'a>, cx: &Cx<'a>, kids: Vec<Node>, out: &mut Vec<Node>) {
-        if kids.is_empty() || (s.opacity <= 0.0 && s.anim.is_none() && !cx.clip) {
+        let opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
+        if kids.is_empty() || (opacity <= 0.0 && !cx.clip) {
             return;
         }
         let mut g = group(cx.m, kids);
@@ -584,9 +632,9 @@ impl<'a> Build<'a> {
             [b[0], b[1], b[2] - b[0], b[3] - b[1]]
         };
         if !cx.clip {
-            g.opacity = s.opacity;
+            g.opacity = opacity;
             g.blend = s.blend;
-            g.filter = s.filter;
+            g.filter = s.filter.filter(|f| !f.clear());
             if let Some(u) = &s.filter_url {
                 g.fx = self.target(u).and_then(|f| Fx::read(self.i, f, &cx.m, area(&g.kids))).map(Rc::new);
             }
@@ -597,28 +645,18 @@ impl<'a> Build<'a> {
         if let Some(c) = &s.clip_path {
             g.clip = self.clip(c, area(&g.kids), cx).map(Rc::new);
         }
-        let moves = s.anim.as_ref().filter(|a| !a.trans);
-        if s.xform != [1.0, 0.0, 0.0, 1.0] || s.translate != (Lp::ZERO, Lp::ZERO) || moves.is_some() {
+        if s.turned() {
             let r = if s.svg.fill_box { area(&g.kids) } else { [0.0, 0.0, cx.vp.0, cx.vp.1] };
             let o = (r[0] + s.origin.0.resolve(r[2]), r[1] + s.origin.1.resolve(r[3]));
             let back = invert(&up.m).unwrap_or(ID);
-            let (dx, dy) = (s.translate.0.resolve(r[2]), s.translate.1.resolve(r[3]));
-            if let Some(a) = moves {
-                self.live = true;
-                g.anim = Some(Box::new(Motion { spec: AnimSpec::new(a, s, (dx, dy), (r[2], r[3]), usize::MAX), up: up.m, back, origin: o }));
-            }
-            // Con un'animazione lo spostamento lo mettono i fotogrammi.
-            let t = around(s.xform, o);
-            let d = if moves.is_some() { (0.0, 0.0) } else { (dx, dy) };
-            let t = mul(&[1.0, 0.0, 0.0, 1.0, d.0, d.1], &t);
             let mut one = [Node::Group(Box::new(g))];
-            shift(&mut one, &mul(&mul(&up.m, &t), &back));
+            shift(&mut one, &mul(&mul(&up.m, &around(s.matrix(r[2], r[3]), o)), &back));
             let [Node::Group(b)] = one else { return };
             g = *b;
         }
         // Chi si fonde dentro un gruppo isolato non vede ciò che sta sotto il gruppo.
         let apart = s.isolate && g.kids.iter().any(|k| matches!(k, Node::Group(g) if g.blend != 0));
-        let plain = g.clip.is_none() && g.mask.is_none() && g.fx.is_none() && g.filter.is_none() && g.anim.is_none() && g.blend == 0 && !apart;
+        let plain = g.clip.is_none() && g.mask.is_none() && g.fx.is_none() && g.filter.is_none() && g.blend == 0 && !apart;
         if plain && g.opacity >= 1.0 {
             return out.append(&mut g.kids);
         }
@@ -694,9 +732,9 @@ impl<'a> Build<'a> {
             b = [b[0].min(x - w * anchor), b[1].min(y - r.size * 0.95), b[2].max(far - w * anchor), b[3].max(y + r.size * 0.25)];
         }
         let length = e.attr("textLength").and_then(|v| length(v, cx.vp.0, s.font_size)).map(|l| (l, e.attr("lengthAdjust") == Some("spacingAndGlyphs")));
-        if runs.iter().any(|r| r.0.along.is_some()) {
-            b = [f32::MIN / 4.0, f32::MIN / 4.0, f32::MAX / 4.0, f32::MAX / 4.0];
-        }
+        // Lungo una linea il testo non si allontana più della sua altezza.
+        let along = |r: &(Run, _)| r.0.along.as_ref()?.0.extent(&ID).map(|a| [a[0] - r.0.size, a[1] - r.0.size, a[2] + r.0.size, a[3] + r.0.size]);
+        b = runs.iter().fold(None, |a, r| super::join(a, along(r))).unwrap_or(b);
         // Ora che si sa dove sta il testo, i colori che ne seguono il riquadro.
         let runs = runs.into_iter().map(|(r, s)| Run { ink: if cx.clip { white(false) } else { self.ink(s, Some(b), cx) }, ..r }).collect();
         out.push(Node::Text(Box::new(Text { m: cx.m, runs, length, area: b })));

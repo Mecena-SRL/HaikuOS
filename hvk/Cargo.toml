@@ -1,0 +1,17 @@
+[package]
+name = "hvk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Il Vulkan di HaikuOS: per ora il traduttore dei programmi SPIR-V verso la nostra lingua (docs/grafica-3d.md)."
+
+[dependencies]
+haiku-gpu = { path = "../hgpu" }
+h3d = { path = "../h3d" }
+
+# Crate puro, come `h3d/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[profile.test]
+opt-level = 2

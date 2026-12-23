@@ -131,6 +131,38 @@ pub fn copy_rect<const N: usize>(p: &mut Program<N>) {
     p.end_if();
 }
 
+/// Matrice per vettore a 8 bit con segno: il conto che riempie un modello linguistico. Il filo `g` somma
+/// i prodotti tra la riga `g` del buffer 0 e il vettore nel buffer 1, e scrive i 32 bit nel buffer 2.
+/// Parametro: parole di una riga (quattro numeri l'una). Solo interi: uguale su ogni scheda.
+pub fn matvec8<const N: usize>(p: &mut Program<N>) {
+    let words = p.param(0);
+    let (g, one, two, by) = (p.gid(), p.konst(1), p.konst(2), p.konst(24));
+    let row = p.mul(g, words);
+    let (sum, i) = (p.konst(0), p.konst(0));
+    let left: [R; 4] = [24, 16, 8, 0].map(|s| p.konst(s));
+    p.begin_loop();
+    let done = p.ge(i, words);
+    p.break_if(done);
+    let at = p.add(row, i);
+    let at = p.shl(at, two);
+    let a = p.load(0, at);
+    let at = p.shl(i, two);
+    let b = p.load(1, at);
+    for l in left {
+        let [x, y] = [a, b].map(|v| {
+            let v = p.shl(v, l);
+            p.sar(v, by)
+        });
+        let s = p.mad(x, y, sum);
+        p.set(sum, s);
+    }
+    let n = p.add(i, one);
+    p.set(i, n);
+    p.end_loop();
+    let at = p.shl(g, two);
+    p.store(2, at, sum);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +184,23 @@ mod tests {
             let (y, x) = (i.wrapping_sub(1) / 10, i.wrapping_sub(1) % 10);
             assert_eq!(v, if y < 3 && x < 5 { (2 + 8 * y + x) as u32 } else { 0 });
         }
+    }
+
+    #[test]
+    fn matrice_per_vettore() {
+        let mut p = Program::<96>::new();
+        p.block = 1;
+        matvec8(&mut p);
+        assert_eq!(p.check(), Ok(()));
+        let byte = |i: u32| (i.wrapping_mul(0x9e37_79b9) >> 11) as i8;
+        let pack = |n: u32, seed: u32| (0..n).map(|w| u32::from_le_bytes(core::array::from_fn(|k| byte(seed + w * 4 + k as u32) as u8))).collect::<Vec<_>>();
+        let (mut m, mut v, mut out) = (pack(7 * 5, 0), pack(5, 1000), [9u32; 8]);
+        cpu::run(&p, &[5], &mut [&mut m, &mut v, &mut out], 7).unwrap();
+        for g in 0..7 {
+            let want: i32 = (0..20).map(|i| byte(g * 20 + i) as i32 * byte(1000 + i) as i32).sum();
+            assert_eq!(out[g as usize] as i32, want);
+        }
+        assert_eq!(out[7], 9);
     }
 
     fn unit_value(seed: u64, u: u64) -> u64 {

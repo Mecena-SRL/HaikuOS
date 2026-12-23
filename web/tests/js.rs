@@ -3,7 +3,7 @@ use web::js::{Interp, Value};
 fn run(src: &str) -> String {
     let mut it = Interp::new();
     match it.eval_source(src) {
-        Ok(v) => it.show(&v),
+        Ok(v) => it.to_str(&v).map_or(String::new(), |s| s.as_str().into()),
         Err(e) => alloc_err(e),
     }
 }
@@ -13,7 +13,7 @@ fn alloc_err(e: String) -> String {
 fn log(src: &str) -> Vec<String> {
     let mut it = Interp::new();
     it.eval_source(src).unwrap_or_else(|e| panic!("{e}"));
-    it.run_timers(100).ok();
+    it.run_timers(100);
     it.log
 }
 
@@ -109,7 +109,7 @@ fn limiti_di_sicurezza() {
     assert!(run("function f(){ return f() } f()").contains("Maximum call stack"));
     assert!(run("'x'.repeat(1e9)").contains("RangeError"));
     let mut it = Interp::new();
-    assert!(matches!(it.eval_source("1"), Ok(Value::Num(_))));
+    assert!(matches!(it.eval_source("1"), Ok(Value::Int(1))));
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn promise_async_await() {
     );
     assert_eq!(log("class A { async m(){ return 7 } } new A().m().then(console.log); const o = { async k(){ return await 8 } }; o.k().then(console.log)"), ["7", "8"]);
     assert_eq!(run("typeof Promise + typeof (async () => 1)()"), "functionobject");
-    assert_eq!(log("async function f(){ await new Promise(() => {}) } f().catch(e => console.log('mai'))").len(), 0 + 1);
+    assert!(log("async function f(){ await new Promise(() => {}) } f().catch(e => console.log('mai'))").is_empty());
 }
 
 #[test]
@@ -152,7 +152,8 @@ fn espressioni_regolari() {
     assert_eq!(run("'a-b_c d'.split(/[-_ ]/).join('|') + 'abc'.split(/(b)/).join('|')"), "a|b|c|da|b|c");
     assert_eq!(run("'abc'.replace(/b/, m => m.toUpperCase()) + 'aXbX'.replaceAll(/x/gi, '.')"), "aBca.b.");
     assert_eq!(run("const m = /(?<y>\\d{4})-(?<m>\\d\\d)/.exec('on 2024-12'); m.groups.y + m.groups.m + m.index"), "2024123");
-    assert_eq!(run("/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')"), "false");
+    // Un'espressione che esplode si ferma, invece di bloccare tutto.
+    assert!(run("/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')").contains("troppo lenta"));
     assert_eq!(run("/(\\w)\\1/.test('hello') + '' + /\\bfoo\\b/.test('a foo b') + /a(?=b)/.test('ab') + /a(?!b)/.test('ab')"), "truetruetruefalse");
     assert_eq!(run("let r = /a/g, s = 'aaa', n = 0; while (r.exec(s)) n++; n + '' + 'x'.search(/y/) + [...'a,b'.matchAll(/\\w/g)].length"), "3-12");
     assert_eq!(run("const a = 4, b = 2; a / b / 1"), "2");
@@ -184,4 +185,21 @@ fn generatori_e_simboli() {
 fn freeze_di_un_oggetto_che_contiene_se_stesso() {
     // google.com: prima andava in panico (RefCell già preso in scrittura).
     assert_eq!(run("var o = {}; o.self = o; Object.freeze(o); Object.isFrozen(o)"), "true");
+}
+
+#[test]
+fn funzioni_preparate_alla_prima_chiamata() {
+    // Una funzione non chiamata subito si compila quando serve: deve vedere gli stessi nomi.
+    assert_eq!(run("let a = 1; function f(x) { let b = 2; return function g(y) { return () => a + b + x + y } } a = 10; f(3)(4)()"), "19");
+    assert_eq!(run("function f(undefined) { return () => typeof undefined } f(1)()"), "number");
+    assert_eq!(run("function f() { const g = () => t; try { g() } catch (e) { return e.name } let t } f()"), "ReferenceError");
+    assert_eq!(run("function f(a) { var b = 2; return function () { return eval('a + b') } } f(1)()"), "3");
+    assert_eq!(run("class A { constructor() { this.n = 1 } m() { return 5 } }
+        class B extends A { constructor() { const s = () => super(); s() } m() { return (() => super.m() + this.n)() } } new B().m()"), "6");
+    assert_eq!(run("class P { #n = 3; a(o) { return (() => o.#n)() } b() { return eval('this.#n') } } const p = new P; p.a(p) + p.b()"), "6");
+    assert_eq!(run("function f ( a ) { /* qui */ return a } String(f)"), "function f ( a ) { /* qui */ return a }");
+    // Gli errori di scrittura si vedono subito, anche se nessuno la chiama.
+    for s in ["function mai() { let a; let a }", "class P { m() { return this.#no } }", "class P { m() { return eval('this.#no') } } new P().m()"] {
+        assert!(run(s).contains("SyntaxError"), "{s}: {}", run(s));
+    }
 }

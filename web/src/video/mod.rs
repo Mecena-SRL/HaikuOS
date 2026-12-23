@@ -1,5 +1,5 @@
-//! Video (`<video>`): WebM, MP4 e gli altri contenitori di `prisma`, coi codec di `prisma`. Il suono lo legge chi ha una scheda
-//! (`Browser::suona`), che riporta `pos` dov'è davvero ciò che si sente.
+//! Filmati e suoni di una pagina (`<video>`, `<audio>`): i contenitori e i codec di `prisma`. Il suono lo legge chi ha una
+//! scheda (`Browser::suona`), che riporta `pos` dov'è davvero ciò che si sente.
 
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
@@ -89,77 +89,109 @@ fn cost(m: &Movie) -> usize {
     (w as usize * h as usize).saturating_mul(3 * frames) / 2
 }
 
-/// Video di una pagina: il filmato, il suo suono e il tempo di riproduzione.
+/// Un filmato, il suo suono e il tempo di riproduzione.
 pub struct Player {
     /// URL risolto: è anche la chiave del fotogramma in `ImageCache`.
     pub src: String,
-    pub movie: Movie,
+    /// `None` = solo suono.
+    pub movie: Option<Movie>,
     pub pos: u32,
     pub playing: bool,
     pub looped: bool,
-    /// Traccia audio, se c'è; suona solo se `sound` (avviato dalla persona e non `muted`).
     pub audio: Option<Stream<Vec<u8>>>,
+    /// Il suono si sente: solo se il video l'ha fatto partire chi guarda (con `autoplay` resta muto).
     pub sound: bool,
     /// Millisecondi da aspettare, perché le immagini sono più avanti del suono.
     attesa: u32,
     /// Il decoder è acceso; `None` se riposa e tiene solo il file e l'ultimo fotogramma.
     live: Option<Share>,
-    /// Il decoder appena riacceso non è ancora tornato a `pos`.
+    /// Il fotogramma di `pos` è ancora da ritrovare: decoder appena riacceso, o salto.
     ritrova: bool,
     _file: File,
 }
 
 impl Player {
-    /// Apre il video fermo sul primo fotogramma.
+    /// Apre il filmato fermo sul primo fotogramma, o un file di solo suono.
     pub fn open(src: String, data: &[u8]) -> Option<Player> {
-        let mut d = demux(data).ok()?;
-        let mut movie = Movie::take(&mut d).ok()?;
-        // Il primo fotogramma si decodifica e poi il decoder riposa: una pagina con molti filmati ne accende uno per volta.
-        // Se la memoria è presa da altri si apre senza immagine, che arriva quando tocca a lui.
-        let live = Share::take(cost(&movie));
-        let ok = live.is_none() || movie.seek(0, 1);
-        movie.rest();
-        (ok && cost(&movie) <= BUDGET).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio: Stream::track(&mut d), sound: false, attesa: 0, live: None, ritrova: false, _file: File::new(data.len()) })
+        let (mut movie, mut audio) = (None, None);
+        if let Ok(mut d) = demux(data) {
+            // Il primo fotogramma si decodifica e poi il decoder riposa: una pagina con molti filmati ne accende uno per volta.
+            // Se la memoria è presa da altri si apre senza immagine, che arriva quando tocca a lui.
+            movie = Movie::take(&mut d).ok().and_then(|mut m| {
+                let live = Share::take(cost(&m));
+                let ok = live.is_none() || m.seek(0, 1);
+                m.rest();
+                (ok && cost(&m) <= BUDGET).then_some(m)
+            });
+            audio = Stream::track(&mut d);
+        }
+        let audio = audio.or_else(|| Stream::open(data.to_vec()).ok());
+        let file = File::new(data.len());
+        (movie.is_some() || audio.is_some()).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio, sound: false, attesa: 0, live: None, ritrova: false, _file: file })
+    }
+
+    /// Quanto dura, in millisecondi.
+    pub fn ms(&self) -> u64 {
+        let sound = self.audio.as_ref().map_or(0, |a| a.frames * 1000 / a.rate.max(1) as u64);
+        self.movie.as_ref().map_or(sound, |m| m.ms)
     }
 
     /// Spegne il decoder; ripartendo si torna allo stesso punto.
     pub fn rest(&mut self) {
-        if self.live.take().is_some() {
-            self.movie.rest();
+        if let (Some(_), Some(m)) = (self.live.take(), &mut self.movie) {
+            m.rest();
         }
     }
 
+    /// Ha delle immagini, ma non le sta decodificando.
     pub fn resting(&self) -> bool {
-        self.live.is_none()
+        self.movie.is_some() && self.live.is_none()
     }
 
-    /// Fa avanzare il tempo di `dt` ms; vero se il fotogramma (`movie.shot`) è cambiato.
-    pub fn advance(&mut self, dt: u32) -> bool {
-        if self.playing && self.live.is_some() && self.movie.done() && self.pos as u64 >= self.movie.ms {
+    /// Sta cercando il fotogramma del punto in cui è.
+    pub fn seeking(&self) -> bool {
+        self.ritrova
+    }
+
+    /// Va a un punto preciso: il suo fotogramma arriva coi prossimi passi.
+    pub fn seek(&mut self, ms: u32) {
+        (self.pos, self.attesa, self.ritrova) = (ms, 0, self.movie.is_some());
+    }
+
+    /// Fa avanzare il tempo di `dt` ms; vero se il fotogramma (`movie.shot`) è cambiato. Se non si vede (`shown` falso)
+    /// va avanti solo il suono.
+    pub fn advance(&mut self, dt: u32, shown: bool) -> bool {
+        let over = self.movie.as_ref().is_none_or(|m| !shown || self.live.is_some() && !self.ritrova && m.done());
+        if self.playing && over && self.pos as u64 >= self.ms() {
             // In fondo: da capo, o fermo sull'ultimo fotogramma.
-            (self.pos, self.playing) = (0, self.looped);
+            self.playing = self.looped;
+            self.pos = if self.looped { 0 } else { self.ms() as u32 };
         }
-        if !self.playing {
+        let trovato = self.ritrova && shown;
+        if !self.playing && !trovato {
             return false;
         }
-        if self.live.is_none() {
-            // Il tempo riparte quando il decoder ha ritrovato il punto; nel frattempo si vede l'ultimo fotogramma.
-            let Some(s) = Share::take(cost(&self.movie)) else { return false };
-            self.live = Some(s);
-            self.ritrova = true;
-        }
-        let trovato = self.ritrova;
-        if self.ritrova {
-            self.movie.seek(self.pos as u64, MOST);
-            self.ritrova = !self.movie.ready(self.pos as u64);
-            if self.ritrova {
-                return false;
+        if let Some(m) = self.movie.as_mut().filter(|_| shown) {
+            if self.live.is_none() {
+                // Il tempo riparte quando il decoder ha ritrovato il punto; nel frattempo si vede l'ultimo fotogramma.
+                let Some(s) = Share::take(cost(m)) else { return false };
+                (self.live, self.ritrova) = (Some(s), true);
             }
+            if self.ritrova {
+                m.seek(self.pos as u64, MOST);
+                self.ritrova = !m.ready(self.pos as u64);
+                if self.ritrova {
+                    return false;
+                }
+            }
+        }
+        if !self.playing {
+            return trovato;
         }
         let fermo = self.attesa.min(dt);
         self.attesa -= fermo;
         self.pos = self.pos.saturating_add(dt - fermo);
-        self.movie.seek(self.pos as u64, MOST) || trovato
+        self.movie.as_mut().filter(|_| shown).is_some_and(|m| m.seek(self.pos as u64, MOST)) || trovato
     }
 
     /// Il suono è a `ms`: le immagini lo raggiungono o lo aspettano. Non tornano indietro, perché
@@ -186,9 +218,9 @@ mod tests {
                 break s;
             }
         };
-        assert!(!a.advance(100) && a.resting() && a.pos == 0);
+        assert!(!a.advance(100, true) && a.resting() && a.pos == 0);
         drop(all);
-        assert!((0..50).any(|_| a.advance(100)) && !a.resting());
+        assert!((0..50).any(|_| a.advance(100, true)) && !a.resting());
         a.rest();
         assert!(a.resting() && HELD.load(Relaxed) >= clip.len() && before >= clip.len());
         assert!(!crowded());

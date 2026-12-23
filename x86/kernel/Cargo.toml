@@ -84,6 +84,8 @@ prova-fpu = []
 prova-nmi = []
 # Prova delle difese da Spectre: finge una CPU che le ha tutte (scripts/test-spectre.sh).
 prova-spectre = []
+# Prova del microcodice: percorso intero anche in QEMU, che poi non cambia revisione (scripts/test-microcodice.sh).
+prova-microcodice = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).

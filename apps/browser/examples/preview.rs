@@ -14,7 +14,8 @@ fn main() {
         let mut app = BrowserApp::new(w, h);
         let mut client = Client::new(demo_site::Demo);
         app.open(&mut client, &format!("{url}://notizie.haiku.test/"));
-        app.wheel(scroll);
+        app.browser.settle(&mut client, 500.0);
+        app.wheel(w / 2, h / 2, scroll);
         let mut buf = vec![0u32; (w * h) as usize];
         let mut s = RgbSurface::new(&mut buf, w, h);
         app.draw(&mut s);

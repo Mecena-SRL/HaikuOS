@@ -1,18 +1,19 @@
-//! Un programma per Windows: un programma di installazione, che non si esegue (`scarta` ne prende i file), uno `.zip` coi suoi
+//! Un programma per Windows o per Mac. Per Mac: un `.dmg`, un `.pkg` o uno `.zip`. Per Windows: un programma di installazione, che non si esegue (`scarta` ne prende i file), uno `.zip` coi suoi
 //! file, o l'`.exe` da solo. Quello che si fa con loro è lo stesso della scrivania (`scarta/src/app.rs`): qui c'è più memoria.
 use crate::app::presenta;
 use crate::rete::Rete;
 use crate::{no, passo, Res};
+use haiku_scarta::mac::{self, Cosa};
 use haiku_scarta::{app, Dentro};
 use std::io::Write;
 
 /// Quanto può uscirne.
 const MAX: usize = 3 << 30;
 
-/// Un file, o un indirizzo, di un programma per Windows?
+/// Un file, o un indirizzo, di un programma per Windows o per Mac?
 pub fn suo(cosa: &str) -> bool {
     let c = cosa.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    [".exe", ".msi", ".zip"].iter().any(|e| c.ends_with(e))
+    [".exe", ".msi", ".zip", ".dmg", ".pkg"].iter().any(|e| c.ends_with(e))
 }
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
@@ -30,15 +31,25 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         std::fs::read(cosa).map_err(no("Il file non si legge."))?
     };
     passo(50, "Prendo i suoi file");
-    let d = if b.starts_with(b"PK") {
-        sciolto(&b, nome)?
+    let (mut d, mut dal_mac) = (Dentro::default(), None);
+    if mac::riconosci(&b) {
+        dal_mac = Some(mac::apri(&b, MAX)?);
+    } else if b.starts_with(b"PK") {
+        d = sciolto(&b, nome)?;
+        if !d.file.iter().any(|f| f.0.to_lowercase().ends_with(".exe")) && d.file.iter().any(|f| haiku_scarta::is_mac(&f.1)) {
+            let roba = d.file.drain(..).map(|f| (f.0, Cosa::File { byte: f.1, esegue: false })).collect();
+            dal_mac = Some(mac::Aperto { nome: app::dal_nome(nome).0, roba, ..Default::default() });
+        }
     } else if haiku_scarta::riconosci(&b) {
-        haiku_scarta::apri(&b, MAX)?
+        d = haiku_scarta::apri(&b, MAX)?;
     } else {
-        Dentro { file: vec![(nome.into(), b)], ..Dentro::default() }
-    };
+        d.file.push((nome.into(), b));
+    }
     passo(60, "Metto insieme l'app");
-    let p = app::da_installare(&d)?;
+    let p = match dal_mac {
+        Some(a) => app::da_mac(a)?,
+        None => app::da_installare(&d)?,
+    };
     let v = p.versione.map(|n| n.to_string()).join(".");
     let da = if link { cosa["https://".len()..].split('/').next().unwrap_or("") } else { "" };
     if !presenta(chiedi, format!("{}\t{}\t0\t{}\t{da}\t\t", p.nome, if v == "0.0.0" { "" } else { &v }, p.lungo))? {
