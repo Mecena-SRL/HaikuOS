@@ -515,7 +515,7 @@ impl Diapason {
             match self.suoni.stato() {
                 Stato::Senza => y -= 24,
                 Stato::Manca => {
-                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 27 MB" }, b.accento);
+                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 46 MB" }, b.accento);
                     zone.push((q, Zona::Voce(REGISTRATI)));
                 }
                 Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, cx.th),
