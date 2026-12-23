@@ -130,6 +130,11 @@ impl Frame {
         let pc = self.r[16].wrapping_sub(!self.sharp as usize);
         (self.start, self.lsda, self.personality) = (0, 0, 0);
         let Some((head, u, n)) = module(pc, "__TEXT,__unwind_info") else {
+            // Le nostre funzioni non hanno niente da lasciare: si passa oltre.
+            if (&raw const __ehdr_start as usize..&raw const _etext as usize).contains(&pc) {
+                self.how = own(pc).map_or(How::Short(0x100_0000), How::Long);
+                return !matches!(self.how, How::Short(_)) || self.r[6] > 4096;
+            }
             let Some((at, e)) = made(pc).and_then(|a| Some((a, entry(a)?))) else { return false };
             (self.how, self.start, self.lsda, self.personality) = (How::Long(at), e.start, e.lsda, e.personality);
             return true;
@@ -230,6 +235,18 @@ unsafe fn made(pc: usize) -> Option<usize> {
     let r = (*&raw const MADE).iter().rfind(|m| (m[0]..m[1]).contains(&pc)).map(|m| m[2]);
     LOCK.leave();
     r
+}
+extern "C" { static __ehdr_start: u8; static _etext: u8; }
+/// La voce di una funzione nostra, dall'indice in ordine che il linker mette accanto (`.eh_frame_hdr`). Quelle scritte in assembly non ce
+/// l'hanno, ma tengono `rbp`.
+unsafe fn own(pc: usize) -> Option<usize> {
+    let base = &raw const __ehdr_start as usize;
+    let (at, n) = (base + rd::<usize>(base + 32), rd::<u16>(base + 56) as usize);
+    let h = base + (0..n).map(|i| at + i * 56).find(|&p| rd::<u32>(p) == 0x6474_E550).map(|p| rd::<usize>(p + 16))?;
+    let spot = |i: usize| h.wrapping_add_signed(rd::<i32>(h + 12 + i * 8) as isize);
+    let i = last(rd::<u32>(h + 8) as usize, |i| spot(i) <= pc)?;
+    let a = h.wrapping_add_signed(rd::<i32>(h + 16 + i * 8) as isize);
+    entry(a).filter(|e| (e.start..e.start + e.len).contains(&pc)).map(|_| a)
 }
 unsafe fn scan(eh: usize, len: usize, pc: usize) -> Option<usize> {
     let mut p = eh;

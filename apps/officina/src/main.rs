@@ -9,6 +9,7 @@ mod app;
 mod appimage;
 mod cantiere;
 mod catalogo;
+mod flatpak;
 mod progetto;
 mod rete;
 mod rpm;

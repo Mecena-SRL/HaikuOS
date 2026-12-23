@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # App Linux nel kernel vero (docs/compat-layer.md): `apt install NOME` dal Terminale, coi pacchetti veri di Ubuntu,
 # poi la sua finestra dopo un riavvio. Serve la rete (web-bridge.py fa da ponte).
-# Uso: test-app-linux.sh [NOME|github.com/chi/cosa] [attesa_s] → build/app-NOME-{1,2,3}.png
+# Uso: test-app-linux.sh [NOME|github.com/chi/cosa|nome.di.Flathub] [attesa_s] → build/app-NOME-{1,2,3}.png
 # Un installer `.sh`: `PRIMA="echo '…' > ciao.sh" test-app-linux.sh ./ciao.sh` (PRIMA = una riga da scrivere prima).
 # Un'app con le finestre: `POI="40 t:12+3 k:ret 2"` è quello che si fa quando è aperta, prima della terza foto.
 # I link vanno al GitHub finto (github-finto.py): `GITHUB_FINTO=porta`. Se il progetto si compila: `RAM=3072 ATTESA=secondi`.
@@ -45,7 +45,7 @@ P
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 }
 giro 1 k:meta_l t:terminale k:ret 3 ${PRIMA:+"t:$PRIMA" k:ret 2} "t:apt install $cosa" k:ret "$w" f:1 t:s "$w2" f:2
-giro 2 k:meta_l "t:$n" 1 k:ret ${POI:-6} f:3
+giro 2 k:meta_l "t:${n##*.}" 1 k:ret ${POI:-6} f:3
 kill $br 2>/dev/null
 for i in 1 2 3; do [ -f build/app-$n-$i.ppm ] && python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/app-$n-$i.ppm build/app-$n-$i.png; done
 rm -f build/app-$n-*.ppm "$disk" build/app-$n.sock

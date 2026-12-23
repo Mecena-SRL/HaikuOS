@@ -2,7 +2,7 @@
 //! BIOS, su ogni core prima di decidere le difese (Spectre, MDS). Si perde a ogni spegnimento e nella
 //! sospensione: si ricarica ogni volta.
 //!
-//! I file arrivano col modulo GRUB "ucod", che il loader copia a 52 MB; la scelta è in `cpu/src/ucode.rs`.
+//! I file arrivano col modulo GRUB "ucod", che il loader copia a 84 MB; la scelta è in `cpu/src/ucode.rs`.
 //! Sotto un ipervisore non si fa nulla: ci pensa la macchina vera.
 
 use core::arch::x86_64::{__cpuid, _mm_clflush, _mm_mfence, _mm_pause};

@@ -42,10 +42,25 @@ pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, 
 perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
 programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
 
+**Flathub** (`apps/officina/src/flatpak.rs`), per quello che in Ubuntu non c'è (Komikku): il nome corto o intero, il link
+`flathub.org/apps/…` o un `.flatpakref`. Leggiamo noi il loro archivio (OSTree): l'elenco, il commit con la firma (chiavi di Flathub
+fissate dentro), i blocchi compressi già pronti (`deltas`), e di ogni file si controlla l'impronta. L'app sta in `app/`, la base su cui è
+fatta (`org.gnome.Platform` e simili) in `usr/`, tutto nello stesso file; delle lingue si prende l'italiano. Le variabili le dicono la
+base e l'app (`[Environment]`). Niente pacchetti di Ubuntu mescolati, tranne uno: il server X11,
+in una cartella sua con le sue librerie, per chi parla ancora X11. Chi disegna in 3D si porta anche il pezzo di Mesa che la base tiene a parte
+(`org.freedesktop.Platform.GL.default`), solo la parte che usa il processore: è dove entrerà il nostro motore. Chi prende il suo programma da un
+altro sito (`[Extra Data]`: Spotify, Discord) lo scarica da lì, controlla l'impronta scritta su Flathub e lo apre col suo `apply_extra`, nel cantiere e
+senza rete. Le parti in più che l'app o il runtime
+prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
+
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
 non parte mai durante l'installazione. I file vanno in `opt/nome`, scheda e icona dove le cercano tutti; le librerie che un AppImage dà
 per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ubuntu, anche se ne porta una sua. Provati: Scribus
-1.6.7 e Avidemux 2.8.1. Anche da un link GitHub, se il progetto non pubblica altro. Fino a 1 GB, perché sta in memoria.
+1.6.7 e Avidemux 2.8.1. Anche da un link GitHub, se il progetto non pubblica altro.
+
+**Programmi grandi:** un `.deb` che aperto supera 256 MB passa in fila, senza tenerlo (`scorri`); di un AppImage i file sopra 1 MB si
+riprendono quando si scrive l'app (`Disco::file`). In memoria resta il file scaricato: per 0 A.D. (3,5 GB aperto) servono 1,8 GB liberi.
 
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
@@ -275,6 +290,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 7. **3D**: OpenGL e Vulkan li fa Mesa col processore (`TRE_D` e `MESA` nell'officina). Il nostro motore grafico, quando sarà pronto, prende il suo
    posto con una scheda in `usr/share/vulkan/icd.d`: sopra Vulkan, Mesa sa già fare OpenGL (Zink); il progetto è in
    [grafica-3d.md](grafica-3d.md).
+8. **Comandi dei giochi**: tutto lo schermo (`Window::full`), tasti che restano giù finché li si tiene, puntatore fermo e nascosto mentre il
+   mouse gira lo sguardo (`Window::lock`, `Event::Push`). Con Super o Alt+Tab il puntatore torna alla scrivania.
 
 **Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 
@@ -286,7 +303,7 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 | Video e musica | Kdenlive, Shotcut, OBS, HandBrake, Audacity, LMMS |
 | Per chi programma | Godot 3, Kate, OpenSCAD, xterm, Konsole, Console di GNOME, tmux |
 | Giochi | OpenTTD, Battle for Wesnoth, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
-| Giochi 3D (col processore) | OpenArena, Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: si arriva al menu, non misurati in gioco |
+| Giochi 3D (col processore) | OpenArena (una partita a schermo intero, con mouse e tasti), 0 A.D., Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: gli altri fino al menu, velocità non misurata |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
 | Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
@@ -294,8 +311,7 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (Steam); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`; chi pesa più di 1 GB in un pacchetto
-solo (0 A.D.). **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Cosa non parte:** i programmi a 32 bit (anche Steam com'è oggi; la sua versione a 64 bit è in prova da Valve); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
@@ -316,7 +332,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 ## 0.4 Programmi del Mac (22/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB più la libreria del C++): il cuscinetto lo avvia al suo posto
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 1,5 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -328,9 +344,15 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
 - **C++** (`cxx.rs`): eccezioni, tipi a programma avviato e `new` sono nostri, dalla specifica «Itanium C++ ABI». `libc++` è quella di LLVM,
   libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche, e così zlib: `apps/hmac/libere/LEGGIMI.md`.
-- **Librerie di Apple, scritte da noi:** CoreFoundation (`cf.rs`: testi, numeri, elenchi, dizionari, date, indirizzi, lingua; preferenze e
-  giri di eventi ancora no), impronte di CommonCrypto (`digest.rs`), `libffi` (`ffi.rs`: chiamare funzioni coi tipi decisi a programma avviato,
+- **Librerie di Apple, scritte da noi:** CoreFoundation (`cf.rs`: testi, numeri, elenchi, dizionari, date, indirizzi, lingua), impronte di CommonCrypto (`digest.rs`), `libffi` (`ffi.rs`: chiamare funzioni coi tipi decisi a programma avviato,
   senza generare codice).
+- **Objective-C** (`objc.rs`, `runtime.rs`, `block.rs`), la lingua delle app del Mac: classi, messaggi (la strada già fatta si ricorda, in assembly),
+  chi tiene cosa, riferimenti deboli, `autorelease`, blocchi, categorie, eccezioni in comune col C++. Le classi di Apple si scrivono in Rust con
+  `class!` e un oggetto di CoreFoundation **è** anche quello di Foundation, senza copie.
+- **Foundation:** testi, numeri, date, indirizzi (`found.rs`), elenchi e dizionari (`coll.rs`), property list e JSON (`plist.rs`), file, pacchetto
+  dell'app e preferenze (`folder.rs`, salvate in `~/Library/Preferences`), eccezioni, avvisi, KVO, `NSInvocation`, thread e operazioni (`notes.rs`),
+  il giro degli eventi (`runloop.rs`) e i lavori in fila di Grand Central Dispatch (`gcd.rs`). Una classe che manca c'è, vuota, e dice il suo
+  nome quando le si chiede qualcosa. Mancano ancora `NSDateFormatter`, `NSNumberFormatter`, `NSCalendar`, `NSCoder`, `NSURLSession`.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -345,7 +367,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
 | LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
-| programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
+| programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
@@ -368,7 +390,7 @@ di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed �
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (IOKit, CoreGraphics…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC

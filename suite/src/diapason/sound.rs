@@ -3,6 +3,7 @@
 //! tempo reale (desk, a blocchi, con ciclo, metronomo, conteggio e tastiera dal vivo) e
 //! offline (`render_song`). Riverbero ed eco sono due bus comuni con mandate per traccia;
 //! sul master un limitatore a -1 dBFS: niente distorsione digitale.
+use super::deck::Watch;
 use super::deck::{Change, Deck, Direct, Ears, Fader, Hands, Keys, Lane, Mark, Mic, Order, Place, Stage, Wire, BLOCK, MARKS};
 use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
@@ -111,7 +112,7 @@ impl Patch {
             "Basso elettrico" | "Basso amplificato" => "basso.sfz",
             "Archi" | "Archi da camera" => "archi.sfz",
             "Flauto" => "flauto.sfz",
-            "Batteria Studio" => "batteria.sfz",
+            "Batteria Studio" | "Batteria Lo-fi" => "batteria.sfz",
             _ => return None,
         })
     }
@@ -627,7 +628,7 @@ pub fn stretch(p: &Pcm, speed: f32) -> Pcm {
 /// riverbero ed eco le fa il mixer).
 pub fn effects(t: &Track, rate: f32, bpm: f32) -> Vec<Box<dyn Effect>> {
     let mut v: Vec<Box<dyn Effect>> = Vec::new();
-    if t.kind != Kind::Master {
+    if !matches!(t.kind, Kind::Master | Kind::Bus) {
         for (i, &kn) in t.patch().knobs.iter().enumerate() {
             let x = t.knobs[i];
             let on = x > 0;
@@ -683,8 +684,9 @@ struct Prep {
     zones: Vec<Option<Arc<[Sample]>>>,
     /// Solo una traccia, da suonare adesso (`Engine::direct`).
     hands: Option<Hands>,
-    /// Gli effetti saltati, perché fanno aspettare.
-    slow: Vec<&'static str>,
+    /// Gli effetti saltati perché fanno aspettare: della traccia, della sala, dell'eco, e tutti insieme.
+    slow: [Vec<&'static str>; 3],
+    skipped: Vec<&'static str>,
 }
 
 /// Il brano montato: prepara i suoni e li dà al `Deck`, che li suona. Ogni modifica si passa a `update`, anche
@@ -715,8 +717,8 @@ impl Engine {
     }
 
     fn make(song: &Song, rate: u32, live: Option<usize>, hands: Option<Hands>, bank: &mut Bank) -> Engine {
-        let mut deck = Box::new(Deck::new(song, rate, Box::new(plugin::hall(rate as f32, 0.78, 0.45, 1.0))));
-        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), zones: Vec::new(), hands, slow: Vec::new() };
+        let mut deck = Box::new(Deck::new(song, rate));
+        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), zones: Vec::new(), hands, slow: Default::default(), skipped: Vec::new() };
         deck.take(Box::new(prep.change(song, true, bank)));
         deck.spent.clear();
         Engine { prep, deck }
@@ -741,7 +743,7 @@ impl Engine {
         let wire = Wire::new();
         let mark = || Box::new(Mark { tracks: Vec::with_capacity(self.prep.song.tracks.len() + 8), ..Mark::default() });
         let blank = (0..MARKS).map(|_| mark()).collect();
-        (Remote { prep: self.prep, wire: wire.clone(), marks: VecDeque::new() }, Stage { deck: self.deck, wire, at: 0, blank })
+        (Remote { prep: self.prep, wire: wire.clone(), marks: VecDeque::new() }, Stage { deck: self.deck, wire, at: 0, blank, watch: None })
     }
 
     pub fn rate(&self) -> u32 {
@@ -811,7 +813,12 @@ impl Remote {
 
     /// Dal vivo: i nomi degli effetti che non si sentono, perché farebbero aspettare.
     pub fn slow(&self) -> &[&'static str] {
-        &self.prep.slow
+        &self.prep.skipped
+    }
+
+    /// L'effetto che si sta guardando: le sue misure arrivano in `Mark::probe`.
+    pub fn guarda(&mut self, w: Option<Watch>) {
+        self.wire.to.push(Order::Watch(w));
     }
 
     /// Che cosa si sente al fotogramma `now` da quando si è partiti.
@@ -893,7 +900,7 @@ impl Prep {
             if was.is_none_or(|w| !same_effects(w, t)) {
                 let mut v = effects(t, rate, bpm);
                 if self.hands.is_some() {
-                    self.slow = hurry(&mut v, rate);
+                    self.slow[0] = hurry(&mut v, rate);
                 }
                 c.chains.push((Place::Track(i), v));
             }
@@ -920,8 +927,16 @@ impl Prep {
             }
             keys.push(q);
         }
-        if all || (old.echo_time, old.echo_fb) != (new.echo_time, new.echo_fb) {
-            c.chains.push((Place::Echo, vec![Box::new(plugin::echo(rate, bpm, new.echo_time.max(1) as f32, new.echo_fb.min(90) as f32, 4500.0, 1.0))]));
+        // La sala ha poca uscita di suo: si raddoppia.
+        for (b, t) in new.buses.iter().enumerate() {
+            c.buses[b] = (gain(t.vol) * [2.0, 1.0][b], t.mute);
+            if all || !same_effects(&old.buses[b], t) {
+                let mut v = effects(t, rate, bpm);
+                if self.hands.is_some() {
+                    self.slow[1 + b] = hurry(&mut v, rate);
+                }
+                c.chains.push((Place::Bus(b), v));
+            }
         }
         if all || !same_effects(&old.master, &new.master) {
             let mut v = effects(&new.master, rate, bpm);
@@ -930,6 +945,7 @@ impl Prep {
             }
             c.chains.push((Place::Master, v));
         }
+        self.skipped = self.slow.concat();
         (self.keys, self.ready, self.zones, self.song) = (keys, ready, zones, new.clone());
         c
     }
@@ -940,8 +956,8 @@ fn alone(song: &Song, i: usize) -> Song {
     let t = &song.tracks[i];
     let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
     let master = Track { vol: song.master.vol, ..Track::new(Kind::Master, 0) };
-    let Song { bpm, key, minor, sig, echo_time, echo_fb, .. } = *song;
-    Song { bpm, key, minor, sig, echo_time, echo_fb, tracks: vec![bare(t)], master, samplers: song.samplers.clone(), stacks: song.stacks.clone(), ..Song::default() }
+    let Song { bpm, key, minor, sig, .. } = *song;
+    Song { bpm, key, minor, sig, buses: song.buses.clone(), tracks: vec![bare(t)], master, samplers: song.samplers.clone(), stacks: song.stacks.clone(), ..Song::default() }
 }
 
 /// Gli effetti come servono a chi suona dal vivo: nessuno guarda avanti, e chi arriva comunque tardi più di un
@@ -1193,7 +1209,7 @@ mod tests {
         assert_eq!(told(&|s| s.tracks[1].vol = 20), (None, vec![], 0));
         assert_eq!(told(&|s| (s.tracks[1].pan, s.tracks[0].fx.reverb, s.master.vol) = (9, 77, 60)), (None, vec![], 0));
         assert_eq!(told(&|s| s.tracks[1].fx.comp = 44), (None, vec![], 1));
-        assert_eq!(told(&|s| s.echo_fb = 60), (None, vec![], 1));
+        assert_eq!(told(&|s| s.buses[1].fxs[0].vals[0] += 1.0), (None, vec![], 1));
         assert_eq!(told(&|s| s.tracks[2].regions[0].at += TPQ), (None, vec![2], 0));
         assert_eq!(told(&|s| s.key = 5).1.len(), n, "un'altra tonalità: tutte le note");
         assert_eq!(told(&|s| s.tracks[1].mute = true), (None, vec![], 0));

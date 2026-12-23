@@ -5,7 +5,7 @@ use crate::*;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-const VERSION: &str = "26.0";
+pub const VERSION: &str = "26.0";
 const DARWIN: &str = "25.0.0";
 
 /// Chi prenota molto stack prima tocca le pagine in fila: qui ci sono già tutte. Non deve cambiare nessun registro.
@@ -13,7 +13,7 @@ const DARWIN: &str = "25.0.0";
 unsafe extern "C" fn stack_ok() { core::arch::naked_asm!("ret") }
 export!("___chkstk_darwin" => stack_ok);
 
-unsafe fn cores() -> i32 {
+pub unsafe fn cores() -> i32 {
     let mut m = [0u64; 16];
     let n = raw!(204, 0, 128, m.as_mut_ptr());
     if n <= 0 { 1 } else { m.iter().map(|x| x.count_ones()).sum::<u32>().max(1) as i32 }
@@ -172,17 +172,17 @@ c! {
     fn semaphore_create(_t: u32, o: *mut u32, _p: i32, n: i32) -> i32 {
         SEMS_LOCK.take();
         let l = &mut *&raw mut SEMS;
-        let s = thread::dispatch_semaphore_create(n as i64);
+        let s = thread::tally(n as u32);
         let i = l.iter().position(|s| s.is_null()).unwrap_or_else(|| { l.push(null_mut()); l.len() - 1 });
         l[i] = s;
         *o = SEM + i as u32;
         SEMS_LOCK.leave();
         0
     }
-    fn semaphore_destroy(_t: u32, s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } SEMS_LOCK.take(); SEMS[(s - SEM) as usize] = null_mut(); SEMS_LOCK.leave(); thread::dispatch_release(p.cast()); 0 }
-    fn semaphore_signal(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_signal(p); 0 }
-    fn semaphore_wait(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, u64::MAX) as i32 }
-    fn semaphore_timedwait(s: u32, t: [u32; 2]) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, thread::dispatch_time(0, t[0] as i64 * 1_000_000_000 + t[1] as i64)) as i32 }
+    fn semaphore_destroy(_t: u32, s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } SEMS_LOCK.take(); SEMS[(s - SEM) as usize] = null_mut(); SEMS_LOCK.leave(); malloc::free(p.cast()); 0 }
+    fn semaphore_signal(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::up(p); 0 }
+    fn semaphore_wait(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::down(p, u64::MAX) as i32 }
+    fn semaphore_timedwait(s: u32, t: [u32; 2]) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::down(p, thread::dispatch_time(0, t[0] as i64 * 1_000_000_000 + t[1] as i64)) as i32 }
     fn thread_info(_t: u32, _k: i32, o: *mut u32, n: *mut u32) -> i32 { core::ptr::write_bytes(o, 0, *n as usize); 0 }
     fn vm_allocate(_t: u32, a: *mut usize, n: usize, _f: i32) -> i32 { let p = malloc::map(n); if p.is_null() { return 3; } *a = p as usize; 0 }
     fn vm_deallocate(_t: u32, a: usize, n: usize) -> i32 { raw!(11, a, n + 4095 & !4095); 0 }

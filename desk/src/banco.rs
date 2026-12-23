@@ -147,9 +147,9 @@ impl Banco {
     }
 
     /// Il cursore in piedi con la sua scala e i misuratori accanto; torna il binario.
-    pub fn fader(&self, p: &mut Painter, r: Rect, vol: f32, liv: [f32; 2]) -> Rect {
+    pub fn fader(&self, p: &mut Painter, r: Rect, vol: f32, liv: [f32; 2], scala: bool) -> Rect {
         let y = |db: f32| r.b() - (r.h as f32 * posto(db)) as i32;
-        for (db, s) in [(0.0, "0"), (-12.0, "12"), (-24.0, "24"), (-99.0, "∞")] {
+        for (db, s) in [(0.0, "0"), (-12.0, "12"), (-24.0, "24"), (-99.0, "∞")].into_iter().filter(|_| scala) {
             self.destra(p, Rect::new(r.x, y(db).min(r.b() - 6) - 8, 18, 16), 0, s, self.ink3);
         }
         let bin = Rect::new(r.x + 34, r.y, 2, r.h);
@@ -171,6 +171,37 @@ impl Banco {
         p.stroke(k, 5, 1, if self.notte { rgb(0x6F757D) } else { self.forte });
         p.fill(Rect::new(k.x, k.cy() - 1, k.w, 2), rgb(0x17202B));
         Rect::new(r.x + 20, r.y, 32, r.h)
+    }
+
+    /// Un effetto nel vano di un canale: la piastra col punto che lo accende. Torna la zona del punto.
+    pub fn piastra(&self, p: &mut Painter, r: Rect, nome: &str, acceso: bool, aperto: bool) -> Rect {
+        let su = aperto || p.tocco(r) > 0;
+        p.rrect(r, 5, if su { self.viva } else { self.carta });
+        p.stroke(r, 5, 1, if aperto { self.accento } else { self.linea });
+        let punto = Rect::new(r.x + 2, r.y, 13, r.h);
+        let q = punto.centered(7, 7);
+        if acceso { p.rrect(q, 3, self.accento) } else { p.stroke(q, 3, 1, self.ink3) }
+        self.testo(p, Rect::new(r.x + 17, r.y, r.w - 19, r.h), 0, nome, if acceso { self.ink } else { self.ink3 }, false);
+        punto
+    }
+
+    /// Una mandata: la parola, e il pieno dietro dice quanto manda (`v` da 0 a 1).
+    pub fn mandata(&self, p: &mut Painter, r: Rect, nome: &str, v: f32, scritto: &str) {
+        p.rrect(r, 5, self.incavo);
+        let w = (r.w as f32 * v.clamp(0.0, 1.0)) as i32;
+        if w > 0 {
+            p.rrect(Rect::new(r.x, r.y, w.max(6), r.h), 5, self.linea);
+        }
+        self.testo(p, Rect::new(r.x + 7, r.y, r.w - 10, r.h), 0, nome, if v > 0.0 { self.ink } else { self.ink3 }, false);
+        self.destra(p, Rect::new(r.x, r.y, r.w - 6, r.h), 0, scritto, self.ink2);
+    }
+
+    /// La scala dei dB di una fila di cursori, scritta una volta sola a sinistra.
+    pub fn scala(&self, p: &mut Painter, r: Rect) {
+        for (db, s) in [(0.0, "0"), (-12.0, "12"), (-24.0, "24"), (-99.0, "∞")] {
+            let y = r.b() - (r.h as f32 * posto(db)) as i32;
+            self.destra(p, Rect::new(r.x, y.min(r.b() - 6) - 8, r.w, 16), 0, s, self.ink3);
+        }
     }
 
     /// Una manopola: `v` da -1 a 1, l'arco acceso dal centro a dov'è.

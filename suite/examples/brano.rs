@@ -1,10 +1,11 @@
 //! `brano [file.wav]`: suona «Vento di mare» su file e dice quanto pesa il motore. `brano tracce`: quanto
 //! è forte ogni traccia da sola, sezione per sezione (dB, media e punta). Con `SUONI=cartella` suonano
-//! gli strumenti registrati preparati da `suite/suoni/fai.py`.
-use suite::diapason::{render_with, vento, Bank};
+//! gli strumenti registrati preparati da `suite/suoni/fai.py`; con `MODELLO=nome` un modello invece del brano.
+use suite::diapason::{gen, render_with, vento, Bank};
 
 fn main() {
-    let (s, mut bank) = (vento::brano(), Bank::new());
+    let modello = std::env::var("MODELLO").ok();
+    let (s, mut bank) = (modello.map_or_else(vento::brano, |m| gen::template(&m)), Bank::new());
     if let Ok(dir) = std::env::var("SUONI") {
         let (t, mut read) = (std::time::Instant::now(), |p: &str| std::fs::read(format!("{dir}/{p}")).ok());
         bank.record(&s, None, &mut read);

@@ -168,6 +168,11 @@ impl Wm {
         self.send(r);
     }
 
+    /// La finestra `id` vuole tutto lo schermo?
+    pub(crate) fn full(&self, id: u32) -> bool {
+        self.wins.iter().any(|w| w.id == id && w.full)
+    }
+
     fn win(&mut self, id: u32) -> Option<&mut Win> {
         self.wins.iter_mut().find(|w| w.id == id)
     }
