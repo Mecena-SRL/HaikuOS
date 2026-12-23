@@ -781,7 +781,7 @@ impl Interp {
         if let Some(x) = self.host.sels.iter().find(|x| x.0.same(s) || x.0.as_str() == s.as_str()) {
             return Ok(x.1.clone());
         }
-        let Some(v) = parse_selectors(s.as_str()).filter(|v| !v.is_empty()) else {
+        let Some(v) = parse_selectors(self.host.css(s.as_str())).filter(|v| !v.is_empty()) else {
             return self.dom_error("SyntaxError", &format!("'{s}' is not a valid selector."));
         };
         let v = Rc::new(v);

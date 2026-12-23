@@ -2,27 +2,50 @@
 //! quando servono e si riscrivono come fanno gli altri browser (`#f00` torna `rgb(255, 0, 0)`).
 use super::*;
 use crate::css::props;
-use crate::css::syntax::{parse_declarations, parse_values, Cv, Declaration};
-use crate::css::values::text;
+use crate::css::syntax::{parse_declarations, parse_value, parse_values, weight, Cv, Declaration};
+use crate::css::values::{text, write};
+use alloc::borrow::Cow;
 use alloc::format;
 
-/// Le dichiarazioni scritte su un elemento.
-pub fn decls(h: &Host, n: NodeId) -> Vec<Declaration> {
-    h.attr(n, "style").map_or(Vec::new(), parse_declarations)
+impl Host {
+    /// Un testo CSS dato da uno script, vuoto se letto non sta in memoria. Il lavoro va nel conto.
+    pub fn css<'a>(&self, s: &'a str) -> &'a str {
+        self.doc.toil(s.len() / 4);
+        if self.doc.fits(weight(s)) { s } else { "" }
+    }
+    /// Le dichiarazioni scritte su un elemento. Restano lette: chi ne cambia più d'una di seguito paga una volta sola.
+    pub fn decls(&mut self, n: NodeId) -> &mut Vec<Declaration> {
+        let s = self.attr(n, "style").unwrap_or("");
+        if self.inline.0 != n || self.inline.1 != s {
+            self.inline = (n, s.into(), parse_declarations(self.css(s)));
+        }
+        self.doc.toil(self.inline.2.len() + self.inline.1.len() / 1024);
+        &mut self.inline.2
+    }
 }
 /// I nomi delle proprietà scritte su un elemento, con le forme brevi aperte; di uno stile calcolato, tutte.
-fn names(h: &Host, n: NodeId, live: bool) -> Vec<String> {
-    if live && !h.live(n) {
-        return Vec::new();
-    }
+fn names(h: &mut Host, n: NodeId, live: bool) -> Vec<&str> {
     if live {
-        return props::P::LONG.iter().map(|p| p.name().into()).collect();
+        return if h.live(n) { props::P::LONG.iter().map(|p| p.name()).collect() } else { Vec::new() };
     }
-    let open = |d: Declaration| match props::longhands(&d.name) {
-        [] => alloc::vec![d.name],
-        v => v.iter().map(|p| p.name().into()).collect(),
-    };
-    decls(h, n).into_iter().flat_map(open).collect()
+    let mut out = Vec::new();
+    for d in h.decls(n) {
+        match props::longhands(&d.name) {
+            [] => out.push(d.name.as_str()),
+            v => out.extend(v.iter().map(|p| p.name())),
+        }
+    }
+    out
+}
+/// Le dichiarazioni come testo.
+fn written(v: &[Declaration]) -> String {
+    let mut s = String::with_capacity(32 * v.len());
+    for d in v {
+        s.extend([if s.is_empty() { "" } else { " " }, &d.name, ": "]);
+        write(&d.value, &d.name, &mut s);
+        s += if d.important { " !important;" } else { ";" };
+    }
+    s
 }
 /// `backgroundColor` → `background-color`, `webkitMask` → `-webkit-mask`
 fn kebab(k: &str) -> String {
@@ -42,14 +65,15 @@ fn kebab(k: &str) -> String {
     s
 }
 /// Il valore di una proprietà: scritta così, o dentro una forma breve.
-fn find(v: &[Declaration], name: &str) -> Option<(Vec<Cv>, bool)> {
+fn find<'a>(v: &'a [Declaration], name: &str) -> Option<(Cow<'a, [Cv]>, bool)> {
     let id = props::known(name);
     v.iter().rev().find_map(|d| {
         if d.name == name || id.is_some() && props::known(&d.name) == id {
-            return Some((d.value.clone(), d.important));
+            return Some((d.value.as_slice().into(), d.important));
         }
-        let (_, x) = props::expand(&d.name, &d.value)?.into_iter().find(|x| Some(x.0) == id)?;
-        Some((x, d.important))
+        let id = id.filter(|p| props::longhands(&d.name).contains(p))?;
+        let (_, x) = props::expand(&d.name, &d.value)?.into_iter().find(|x| x.0 == id)?;
+        Some((x.into(), d.important))
     })
 }
 /// Le parti lunghe tutte uguali valgono come quella breve (`margin`).
@@ -60,18 +84,23 @@ fn short(v: &[Declaration], name: &str) -> Option<Vec<Cv>> {
 }
 
 /// Una dichiarazione da un nome e da un valore, se è giusta.
-pub fn one(name: &str, value: &str) -> Option<Declaration> {
-    parse_declarations(&format!("{name}:{value}")).pop().filter(|d| !d.important && d.name == name && props::supported(d.clone()))
+pub fn one(h: &mut Host, name: &str, value: &str) -> Option<Declaration> {
+    let value = parse_value(h.css(value))?;
+    let good = if name.starts_with("--") { name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | 128..)) } else { !value.is_empty() };
+    let d = Declaration { name: name.into(), value, important: false };
+    (good && h.probe.supported(&d)).then_some(d)
 }
 
 impl Interp {
-    fn write_style(&mut self, n: NodeId, v: &[Declaration]) {
-        let s: Vec<String> = v.iter().map(|d| format!("{}: {}{};", d.name, text(&d.value, &d.name), if d.important { " !important" } else { "" })).collect();
-        self.set_attr(n, "style", Some(&s.join(" ")));
+    fn write_style(&mut self, n: NodeId, v: Vec<Declaration>) {
+        let s = written(&v);
+        self.host.doc.toil(s.len() / 16);
+        self.set_attr(n, "style", Some(&s));
+        self.host.inline = (n, s, v);
     }
     fn get_prop(&mut self, n: NodeId, name: &str) -> String {
-        let v = decls(&self.host, n);
-        find(&v, name).map(|x| x.0).or_else(|| short(&v, name)).map_or(String::new(), |x| text(&x, name))
+        let v = self.host.decls(n);
+        find(v, name).map(|x| x.0).or_else(|| short(v, name).map(Cow::Owned)).map_or(String::new(), |x| text(&x, name))
     }
     /// Toglie una proprietà e le sue parti; una forma breve che la contiene si apre.
     fn drop_prop(v: &mut Vec<Declaration>, name: &str) {
@@ -94,30 +123,37 @@ impl Interp {
         *v = out;
     }
     fn set_prop(&mut self, n: NodeId, name: &str, value: &str, important: bool) {
-        let mut v = decls(&self.host, n);
+        let long = props::longhands(name).is_empty();
         if value.trim().is_empty() {
-            let len = v.len();
-            Self::drop_prop(&mut v, name);
-            if v.len() != len || props::longhands(name).is_empty() {
-                self.write_style(n, &v);
-            }
-            return;
+            return self.drop_style(n, name, long);
         }
         // `!important` si dà solo con `setProperty`
-        let Some(mut d) = one(name, value) else { return };
+        let Some(mut d) = one(&mut self.host, name, value) else { return };
         d.important = important;
+        let mut v = core::mem::take(self.host.decls(n));
         match v.iter().position(|x| x.name == name) {
             // lo stesso nome resta al suo posto
-            Some(i) if props::longhands(name).is_empty() => v[i] = d,
+            Some(i) if long => v[i] = d,
             _ => {
-                if !props::longhands(name).is_empty() {
+                if !long {
                     Self::drop_prop(&mut v, name);
                 }
                 v.retain(|x| x.name != name);
                 v.push(d);
             }
         }
-        self.write_style(n, &v);
+        self.write_style(n, v);
+    }
+    /// Toglie una proprietà da un elemento. `all`: l'attributo si riscrive anche se non c'era.
+    fn drop_style(&mut self, n: NodeId, name: &str, all: bool) {
+        let mut v = core::mem::take(self.host.decls(n));
+        let len = v.len();
+        Self::drop_prop(&mut v, name);
+        if all || v.len() != len {
+            self.write_style(n, v);
+        } else {
+            self.host.inline.2 = v;
+        }
     }
 
     pub fn style_own(&mut self, o: O, k: &Key) -> Result<Option<(Value, u8)>, Value> {
@@ -128,7 +164,7 @@ impl Interp {
             _ => return Ok(None),
         };
         let k = match k {
-            Key::I(i) => return Ok(names(&self.host, n, live.is_some()).get(*i as usize).map(|d| (d.as_str().into(), E | C))),
+            Key::I(i) => return Ok(names(&mut self.host, n, live.is_some()).get(*i as usize).map(|d| ((*d).into(), E | C))),
             Key::S(s) if s.is(SYM) => return Ok(None),
             Key::S(s) => s.clone(),
         };
@@ -182,22 +218,21 @@ fn fixed<X>(it: &mut Interp, how: &str, name: &str) -> Result<X, Value> {
 pub static STYLE: &[Def] = &[
     Def("get cssText", 0, |it, t, _| {
         let (n, live) = this(it, t)?;
-        let v = if live.is_some() { Vec::new() } else { decls(&it.host, n) };
-        Ok(v.iter().map(|d| format!("{}: {}{};", d.name, text(&d.value, &d.name), if d.important { " !important" } else { "" })).collect::<Vec<_>>().join(" ").into())
+        Ok(if live.is_some() { "".into() } else { written(it.host.decls(n)).into() })
     }),
     Def("set cssText", 1, |it, t, a| {
         let ((n, live), s) = (this(it, t)?, it.arg_str(a, 0)?);
         if live.is_some() {
             return fixed(it, "set the 'cssText' property", "cssText");
         }
-        let v: Vec<Declaration> = parse_declarations(s.as_str()).into_iter().filter(|d| props::supported(d.clone())).collect();
-        it.write_style(n, &v);
+        let v: Vec<Declaration> = parse_declarations(it.host.css(s.as_str())).into_iter().filter(|d| it.host.probe.supported(d)).collect();
+        it.write_style(n, v);
         it.done()
     }),
-    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(names(&it.host, n, live.is_some()).len().into()) }),
-    Def("item", 1, |it, t, a| { let (n, live) = this(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(names(&it.host, n, live.is_some()).get(i as usize).map_or("", |d| d).into()) }),
+    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(names(&mut it.host, n, live.is_some()).len().into()) }),
+    Def("item", 1, |it, t, a| { let (n, live) = this(it, t)?; let i = it.to_num(arg(a, 0))?; Ok((*names(&mut it.host, n, live.is_some()).get(i as usize).unwrap_or(&"")).into()) }),
     Def("getPropertyValue", 1, |it, t, a| { let ((n, live), k) = (this(it, t)?, prop(it, a)?); Ok(match live { Some(w) => it.computed(n, w, &k), None => it.get_prop(n, &k) }.into()) }),
-    Def("getPropertyPriority", 1, |it, t, a| { let ((n, _), k) = (this(it, t)?, prop(it, a)?); let v = decls(&it.host, n); Ok(if find(&v, &k).is_some_and(|x| x.1) { "important" } else { "" }.into()) }),
+    Def("getPropertyPriority", 1, |it, t, a| { let ((n, _), k) = (this(it, t)?, prop(it, a)?); let v = it.host.decls(n); Ok(if find(v, &k).is_some_and(|x| x.1) { "important" } else { "" }.into()) }),
     Def("setProperty", 2, |it, t, a| {
         let ((n, live), k) = (this(it, t)?, prop(it, a)?);
         if live.is_some() {
@@ -216,11 +251,8 @@ pub static STYLE: &[Def] = &[
             return fixed(it, "execute 'removeProperty'", &k);
         }
         let old = it.get_prop(n, &k);
-        let mut v = decls(&it.host, n);
-        Interp::drop_prop(&mut v, &k);
-        if it.host.attr(n, "style").is_some() {
-            it.write_style(n, &v);
-        }
+        let all = it.host.attr(n, "style").is_some();
+        it.drop_style(n, &k, all);
         it.react()?;
         Ok(old.into())
     }),
@@ -237,10 +269,10 @@ pub fn supports(it: &mut Interp, _: &Value, a: &[Value]) -> Res {
     let s = it.arg_str(a, 0)?;
     if a.len() > 1 {
         let v = it.arg_str(a, 1)?;
-        let d = parse_declarations(&format!("{s}:{v}")).pop();
-        return Ok(d.is_some_and(|d| !d.important && props::supported(d)).into());
+        let d = parse_declarations(it.host.css(&format!("{s}:{v}"))).pop();
+        return Ok(d.is_some_and(|d| !d.important && it.host.probe.supported(&d)).into());
     }
     let s = s.as_str().trim();
     let whole = if s.starts_with('(') || s.starts_with("not") || s.starts_with("selector") { s.into() } else { format!("({s})") };
-    Ok(crate::css::media::supports(&parse_values(&whole)).into())
+    Ok(crate::css::media::supports(&parse_values(it.host.css(&whole))).into())
 }

@@ -464,7 +464,7 @@ pub static TOOLS: &[Def] = &[
     // finestra
     Def("media", 1, |it, _, a| {
         let (s, v) = (it.arg_str(a, 0)?, it.host.viewport);
-        Ok((s.as_str().trim().is_empty() || media_matches(&parse_values(s.as_str()), Viewport { width: v.0, height: v.1 })).into())
+        Ok((s.as_str().trim().is_empty() || media_matches(&parse_values(it.host.css(s.as_str())), Viewport { width: v.0, height: v.1 })).into())
     }),
     Def("supports", 1, style::supports),
     Def("size", 0, |it, _, _| { let v = it.host.viewport; Ok(it.new_array(alloc::vec![Value::num(v.0 as f64), Value::num(v.1 as f64)])) }),

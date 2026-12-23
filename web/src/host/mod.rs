@@ -144,6 +144,9 @@ pub struct Host {
     sels: Vec<(Str, Rc<Vec<Selector>>)>,
     /// Le posizioni fra i fratelli per i selettori, finché la forma dell'albero è questa.
     places: (u32, Places),
+    /// L'ultimo elemento di cui uno script ha toccato lo stile, il testo e le dichiarazioni.
+    inline: (NodeId, String, Vec<crate::css::syntax::Declaration>),
+    probe: crate::css::props::Probe,
     watch: Vec<node::Watch>,
     /// Avvisi per gli elementi con una classe loro, da mandare quando la nativa ha finito.
     todo: Vec<node::React>,

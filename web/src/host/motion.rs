@@ -49,7 +49,8 @@ fn want(it: &mut Interp, v: &Value) -> Result<Option<f64>, Value> {
     if v.is_nil() { Ok(None) } else { it.to_num(v).map(Some) }
 }
 fn curve(s: &str) -> Option<Ease> {
-    Ease::parse(single(&parse_values(s))?)
+    // una curva a punti sta in pochi KB
+    Ease::parse(single(&parse_values(s.get(..1 << 16).map_or(s, |_| "")))?)
 }
 fn word(v: &[Value], i: usize) -> &str {
     v.get(i).and_then(|v| v.str()).map_or("", |s| s.as_str())
@@ -71,7 +72,7 @@ fn frames(it: &mut Interp, v: &Value) -> Result<Vec<Frame>, Value> {
     let mut out = Vec::new();
     for f in it.list(v)? {
         let f = it.list(&f)?;
-        let all = f.get(2..).unwrap_or(&[]).chunks_exact(2).filter_map(|p| style::one(word(p, 0), word(p, 1))).collect();
+        let all = f.get(2..).unwrap_or(&[]).chunks_exact(2).filter_map(|p| style::one(&mut it.host, word(p, 0), word(p, 1))).collect();
         out.push(Frame { at: it.to_num(arg(&f, 0))?, ease: curve(word(&f, 1)), decls: Rc::new(compile(all)) });
     }
     Ok(out)

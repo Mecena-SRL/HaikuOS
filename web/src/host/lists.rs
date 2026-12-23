@@ -192,7 +192,7 @@ impl Interp {
             }
             Ex::Tokens(n, a) => self.host.attr(*n, a).map_or(0, |v| words(v).len()),
             Ex::Attrs(n) => self.host.doc.element(*n).map_or(0, |e| e.attrs.len()),
-            Ex::Style(n) => style::decls(&self.host, *n).len(),
+            Ex::Style(n) => self.host.decls(*n).len(),
             Ex::List(_) => self.list_mut(o).map_or(0, |(l, h)| l.items(h).len()),
             _ => 0,
         };
