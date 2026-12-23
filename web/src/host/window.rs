@@ -590,7 +590,10 @@ pub static TOOLS: &[Def] = &[
     Def("parse", 2, |it, _, a| {
         let (s, xml) = (it.arg_str(a, 0)?, truthy(arg(a, 1)));
         it.fits(s.units() * 8)?;
-        let mut tmp = crate::html::parse(s.as_str());
+        let mut tmp = crate::html::parse_within(s.as_str(), false, it.limit().free);
+        if tmp.short {
+            it.stop(FULL)?;
+        }
         let top = tmp.find("body").filter(|_| xml).unwrap_or(Document::ROOT);
         let v = node::adopt(&mut tmp, top, &mut it.host.doc);
         it.host.quiet(&v);
@@ -599,7 +602,7 @@ pub static TOOLS: &[Def] = &[
     Def("fragment", 2, |it, _, a| {
         let (s, ctx) = (it.arg_str(a, 0)?, it.node_of(arg(a, 1)));
         it.fits(s.units() * 8)?;
-        let v = it.parse_html(ctx.unwrap_or(Document::ROOT), s.as_str());
+        let v = it.parse_html(ctx.unwrap_or(Document::ROOT), s.as_str())?;
         Ok(it.loose(v, NodeData::DocumentFragment, "DocumentFragment"))
     }),
     Def("html", 1, |it, _, a| { let n = it.arg_node(a, 0)?; let mut s = String::new(); node::serialize(&it.host.doc, n, &mut s); Ok(s.into()) }),

@@ -21,7 +21,11 @@ impl Default for Free {
 impl Free {
     /// C'è posto per altri `n` byte?
     pub fn room(self, n: usize) -> bool {
-        self.0.load(Relaxed).saturating_sub(RESERVE) >= n
+        self.share(1) >= n
+    }
+    /// Una parte su `n` della memoria che c'è adesso.
+    pub fn share(self, n: usize) -> usize {
+        self.0.load(Relaxed).saturating_sub(RESERVE) / n
     }
 }
 

@@ -144,8 +144,8 @@ pub fn inner(doc: &Document, id: NodeId) -> String {
 }
 
 /// Legge `html` come contenuto di un elemento `ctx` (§13.4): avvolto negli antenati che servono, così `<tr>` in un
-/// `tbody` e `<path>` in un `svg` restano tali. Torna i nodi, già nel documento ma staccati.
-pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>) -> Vec<NodeId> {
+/// `tbody` e `<path>` in un `svg` restano tali. Torna i nodi, già nel documento ma staccati; `None` = non ci stanno.
+pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>, free: Free) -> Option<Vec<NodeId>> {
     let (pre, name) = match ctx {
         Some(e) if e.ns == Namespace::Svg && e.name != "foreignObject" => ("<svg>", "svg"),
         Some(e) if e.ns == Namespace::MathMl => ("<math>", "math"),
@@ -156,15 +156,18 @@ pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>) -> Vec<No
             "colgroup" => ("<table><colgroup>", "colgroup"),
             "select" => ("<select>", "select"),
             "template" => ("<template>", "template"),
-            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes" => return if html.is_empty() { Vec::new() } else { alloc::vec![doc.create(NodeData::Text(html.into()))] },
+            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes" => return Some(if html.is_empty() { Vec::new() } else { alloc::vec![doc.create(NodeData::Text(html.into()))] }),
             _ => ("<body>", "body"),
         },
         None => ("<body>", "body"),
     };
-    let mut tmp = crate::html::parse_live(&format!("{pre}{html}"));
-    let Some(at) = tmp.walk(Document::ROOT).find(|n| tmp.element(*n).is_some_and(|e| e.name == name)) else { return Vec::new() };
+    let mut tmp = crate::html::parse_within(&format!("{pre}{html}"), true, free);
+    if tmp.short {
+        return None;
+    }
+    let Some(at) = tmp.walk(Document::ROOT).find(|n| tmp.element(*n).is_some_and(|e| e.name == name)) else { return Some(Vec::new()) };
     let at = tmp.element(at).and_then(|e| e.template_contents).unwrap_or(at);
-    adopt(&mut tmp, at, doc)
+    Some(adopt(&mut tmp, at, doc))
 }
 /// Porta i figli di `at` in un altro documento, senza copiare i testi.
 pub fn adopt(from: &mut Document, at: NodeId, to: &mut Document) -> Vec<NodeId> {
@@ -617,12 +620,20 @@ impl Interp {
     pub fn new_text(&mut self, t: &str) -> NodeId {
         self.host.doc.create(NodeData::Text(t.into()))
     }
-    /// I nodi letti da un testo HTML; i loro script non partiranno.
-    pub fn parse_html(&mut self, ctx: NodeId, html: &str) -> Vec<NodeId> {
+    /// I nodi letti da un testo HTML; se non stanno in memoria la pagina si ferma.
+    fn read_html(&mut self, ctx: NodeId, html: &str) -> Result<Vec<NodeId>, Value> {
         let e = self.host.doc.element(ctx).map(|e| Element { name: e.name.clone(), ns: e.ns, attrs: Vec::new(), template_contents: None });
-        let v = fragment(&mut self.host.doc, html, e.as_ref());
+        let free = self.limit().free;
+        match fragment(&mut self.host.doc, html, e.as_ref(), free) {
+            Some(v) => Ok(v),
+            None => self.stop(FULL).map(|()| Vec::new()),
+        }
+    }
+    /// Lo stesso, ma i loro script non partiranno.
+    pub fn parse_html(&mut self, ctx: NodeId, html: &str) -> Result<Vec<NodeId>, Value> {
+        let v = self.read_html(ctx, html)?;
         self.host.quiet(&v);
-        v
+        Ok(v)
     }
     /// Gli argomenti di `append` e simili: nodi, oppure testi. Più di uno finisce in un frammento.
     fn nodes_arg(&mut self, a: &[Value]) -> Result<NodeId, Value> {
@@ -1332,7 +1343,7 @@ pub static ELEMENT: &[Def] = &[
         let s = if let Value::Null = v { "".into() } else { it.to_str(v)? };
         if let Some(p) = it.host.doc.parent(n) {
             it.fits(s.units() * 8)?;
-            let v = it.parse_html(p, s.as_str());
+            let v = it.parse_html(p, s.as_str())?;
             it.attach(p, &v, Some(n));
             it.detach(n)
         }
@@ -1341,7 +1352,7 @@ pub static ELEMENT: &[Def] = &[
         let (w, s) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?);
         if let Some((p, next)) = place_at(it, n, w.as_str())? {
             it.fits(s.units() * 8)?;
-            let v = it.parse_html(p, s.as_str());
+            let v = it.parse_html(p, s.as_str())?;
             it.attach(p, &v, next)
         }
     }),
@@ -1403,7 +1414,7 @@ impl Interp {
     pub fn set_html(&mut self, n: NodeId, s: &str) -> Result<(), Value> {
         // un testo HTML diventa molti nodi piccoli
         self.fits(s.len() * 8)?;
-        let v = self.parse_html(n, s);
+        let v = self.parse_html(n, s)?;
         let to = self.host.doc.element(n).and_then(|e| e.template_contents).unwrap_or(n);
         self.replace_all(to, &v);
         Ok(())
@@ -1765,8 +1776,7 @@ impl Interp {
         let at = self.host.script.filter(|n| self.host.live(*n)).and_then(|n| self.host.doc.parent(n).map(|p| (p, self.host.sibling(n, 1, false))));
         let Some((p, next)) = at.or_else(|| self.host.body().map(|b| (b, None))) else { return Ok(()) };
         self.fits(s.len() * 8)?;
-        let e = self.host.doc.element(p).map(|e| Element { name: e.name.clone(), ns: e.ns, attrs: Vec::new(), template_contents: None });
-        let v = fragment(&mut self.host.doc, &s, e.as_ref());
+        let v = self.read_html(p, &s)?;
         self.host.load.writing = true;
         self.attach(p, &v, next);
         self.host.load.writing = false;

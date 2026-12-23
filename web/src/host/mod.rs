@@ -54,6 +54,7 @@ use crate::dom::{Document, NodeData, NodeId};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
 use crate::js::*;
+use crate::mem::Free;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;

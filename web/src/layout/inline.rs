@@ -69,6 +69,10 @@ pub(super) struct Run<'a> {
 
 /// Byte di una parola che si misurano in una volta, quando non ci sta in una riga.
 const LONG: usize = 4096;
+/// Quanti byte di `t` si misurano adesso.
+fn part(t: &str) -> usize {
+    if t.len() <= LONG { t.len() } else { (LONG..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len()) }
+}
 /// In testa a ogni testo ci sono i puntini delle righe accorciate e il trattino di chi va a capo.
 const EXTRA: &str = "…-";
 const DOTS: u32 = 3;
@@ -471,7 +475,18 @@ impl<'a> Layout<'a> {
     /// Aggiunge il pezzo `k`, il testo di `buf` da `a` in poi.
     fn text_tok(&mut self, r: &mut Run<'a>, k: Tk, a: usize, ink: u32, brk: bool) {
         let Ink { s, face, .. } = r.inks[ink as usize];
-        let (near, w) = self.faces[face].width_after(&mut r.last, &r.buf[a..], s.font_size, (s.letter_spacing, s.word_spacing));
+        let (mut near, mut w, mut at) = (0.0, 0.0, a);
+        while at < r.buf.len() {
+            let t = &r.buf[at..];
+            let t = &t[..part(t)];
+            let k = self.faces[face].width_after(&mut r.last, t, s.font_size, (s.letter_spacing, s.word_spacing));
+            if at == a {
+                near = k.0;
+            } else {
+                w += k.0;
+            }
+            (w, at) = (w + k.1, at + t.len());
+        }
         if let Some(t) = r.toks.last_mut().filter(|_| near != 0.0) {
             t.w += near;
         }
@@ -487,7 +502,7 @@ impl<'a> Layout<'a> {
     fn rest_w(&self, k: &Ink, mut t: &str, most: f32) -> f32 {
         let mut w = 0.0;
         while t.len() > LONG && w <= most {
-            let at = (LONG..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+            let at = part(t);
             w += self.text_w(k.face, k.s, &t[..at]);
             t = &t[at..];
         }

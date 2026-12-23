@@ -52,6 +52,8 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 const CHUNK: i64 = 4096;
 /// Perché uno script troppo lungo si ferma.
 pub const LATE: &str = "tempo di esecuzione esaurito";
+/// E questo quando non c'è più memoria.
+pub const FULL: &str = "memoria esaurita";
 use crate::mem::{here, RESERVE};
 
 /// Chiave di una proprietà: indice intero, oppure testo unico o simbolo.
@@ -2244,7 +2246,7 @@ impl Interp {
             let half = self.left() / 2;
             self.alarm = half + value::debt() + RESERVE;
             if half < RESERVE / 8 || self.dry {
-                return self.stop("memoria esaurita");
+                return self.stop(FULL);
             }
         }
         self.look = self.gc_at.min(self.heap.since + LOOK);
@@ -2261,7 +2263,7 @@ impl Interp {
         self.fuel = CHUNK;
         self.steps += CHUNK as u64;
         if self.dry || self.over(self.atoms.need().max(BIG)) {
-            return self.stop("memoria esaurita");
+            return self.stop(FULL);
         }
         if self.steps > self.max_steps {
             return self.stop(LATE);
@@ -2269,7 +2271,7 @@ impl Interp {
         Ok(())
     }
     /// Ferma la pagina: nessun `catch` prende questo errore.
-    fn stop(&mut self, why: &'static str) -> Result<(), Value> {
+    pub fn stop(&mut self, why: &'static str) -> Result<(), Value> {
         self.halt = Some(why);
         self.fail("Error", why)
     }
