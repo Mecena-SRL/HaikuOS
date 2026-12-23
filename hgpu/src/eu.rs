@@ -1,7 +1,9 @@
-//! Traduttore per le GPU Intel dall'8ª all'11ª generazione: Broadwell (2014), Skylake e derivate (la
-//! UHD 630 del MacBook Pro 2019), Ice Lake. Codifiche, messaggi e regole da Mesa
-//! (`src/intel/compiler`, Copyright © Intel Corporation, licenza MIT), confrontati con ciò che
-//! scrivono `ocloc` e `iga64`, il compilatore e l'assemblatore di Intel (`tests/eu.rs`).
+//! Traduttore per le GPU Intel dall'8ª alla 12ª generazione grafica: Broadwell (2014), Skylake e
+//! derivate (la UHD 630 del MacBook Pro 2019), Ice Lake, e la 12ª di quasi tutti i processori dal
+//! 2020 al 2023 (Tiger, Rocket, Alder e Raptor Lake). Codifiche, messaggi e regole da Mesa
+//! (`src/intel/compiler`) e, per la 12ª, da IGC (`visa`), Copyright © Intel Corporation, licenza
+//! MIT, confrontati con ciò che scrivono `ocloc` e `iga64`, il compilatore e l'assemblatore di Intel
+//! (`tests/eu.rs`).
 //!
 //! Un thread della scheda porta avanti 16 fili insieme, uno per corsia, o 8 se i registri non
 //! bastano: ogni istruzione lavora su tutte le corsie accese. I registri sono 128 da 32 byte; un
@@ -14,18 +16,23 @@
 //! `Kernel::consts` registri uguali per tutti (primo filo, primo blocco, parametri), poi un
 //! registro suo con 16 numeri a 16 bit, il posto di ogni corsia nel gruppo. Il buffer `b` è la riga
 //! `b` della tabella delle superfici, grezza e coi suoi limiti: fuori si legge zero e non si scrive.
+//!
+//! La 12ª ha le stesse istruzioni in altre caselle (`xe`), e non guarda più se un registro è pronto:
+//! glielo dice il programma, istruzione per istruzione (`W::put`).
 
 use crate::opt::{self, Target};
 use crate::shape::{self, Near};
 use crate::{tgsi, AtomOp as A, BinOp as B, Code, Error, Mem, Op, Sys, TriOp as T, UnOp as U, R};
 use alloc::{vec, vec::Vec};
+use core::mem::take;
+use core::ops::Range;
 
 /// Ciò che cambia da una scheda all'altra.
 #[derive(Clone, Copy, Debug)]
 pub struct Chip {
-    /// Generazione: 8, 9 (anche 9,5) o 11.
+    /// Generazione: 8, 9 (anche 9,5), 11 o 12.
     pub ver: u32,
-    /// Moltiplica due interi a 32 bit in un colpo: non la 11, né le 8 e 9 a basso consumo.
+    /// Moltiplica due interi a 32 bit in un colpo: non la 11 e la 12, né le 8 e 9 a basso consumo.
     pub mul32: bool,
     /// Thread al massimo in un gruppo: quelli di una fetta di scheda.
     pub threads: u32,
@@ -46,6 +53,8 @@ pub struct Kernel {
     /// Byte di memoria del blocco: zero, o una potenza di due da 1024 in su.
     pub slm: u32,
     pub barrier: bool,
+    /// Non si lancia su due unità appaiate (la 12ª): una porterebbe l'altra a una barriera non sua.
+    pub alone: bool,
 }
 
 impl Kernel {
@@ -92,12 +101,13 @@ struct Arg {
     at: u32,
     ty: Ty,
     step: u32,
-    neg: bool,
+    /// 1: senza segno; 2: cambiato di segno.
+    sign: u32,
     imm: u32,
 }
 
 const fn grf(at: u32, ty: Ty) -> Arg {
-    Arg { file: GRF, at, ty, step: VEC, neg: false, imm: 0 }
+    Arg { file: GRF, at, ty, step: VEC, sign: 0, imm: 0 }
 }
 /// Una parola sola per tutte le corsie.
 const fn one(at: u32) -> Arg {
@@ -122,7 +132,7 @@ impl Arg {
     }
     fn minus(self) -> Self {
         match self.ty {
-            _ if self.file != IMM => Arg { neg: !self.neg, ..self },
+            _ if self.file != IMM => Arg { sign: self.sign ^ 2, ..self },
             F => Arg { imm: self.imm ^ 1 << 31, ..self },
             _ => Arg { imm: self.imm.wrapping_neg(), ..self },
         }
@@ -138,6 +148,10 @@ impl Arg {
     }
     fn full(&self) -> bool {
         self.file == GRF && self.step == VEC
+    }
+    /// Il posto, come lo scrive la 12ª.
+    fn place(&self) -> u128 {
+        (self.at as u128) << 1 | self.file as u128
     }
 }
 
@@ -178,6 +192,7 @@ const MAD: u128 = 91;
 // Il resto della parola di comando.
 const X1: u128 = 0;
 const X8: u128 = 3 << 21;
+const X16: u128 = 4 << 21;
 /// Le corsie dalla 8 in su.
 const HIGH: u128 = 1 << 12;
 /// Anche le corsie spente.
@@ -194,6 +209,29 @@ const NO: u128 = YES | 1 << 20;
 const fn cond(c: u32) -> u128 {
     (c as u128) << 24
 }
+
+/// `n` bit di `v` dal `from` in su, messi dal `to` in su.
+const fn field(v: u128, from: u32, n: u32, to: u32) -> u128 {
+    (v >> from & ((1 << n) - 1)) << to
+}
+
+/// La parola di comando nella forma della 12ª: codice, quante corsie, la metà alta, il segno, anche
+/// le corsie spente, l'accumulatore, il confronto.
+const fn xe(c: u128) -> u128 {
+    let op = field(c, 0, 7, 0) + if c & 0x7f < 32 { 96 } else { 0 };
+    op | field(c, 21, 3, 16) | field(c, 12, 1, 20) | field(c, 16, 1, 24) | field(c, 20, 1, 28) | field(c, 34, 1, 31) | field(c, 28, 1, 33) | field(c, 24, 4, 92)
+}
+
+// Istruzioni che ha solo la 12ª, già nella sua forma. Fermarsi: per niente, finché chi è in volo ha
+// letto, finché ha finito, alla barriera.
+const SYNC: u128 = 1 | 1 << 31 | 1 << 48;
+const ALL_READ: u128 = SYNC | 2 << 92;
+const ALL_DONE: u128 = SYNC | 3 << 92;
+const MEET: u128 = SYNC | 14 << 92;
+const NOP: u128 = 96;
+/// Riscrive r1 con sé stesso (`csel`): senza, un salto che divide le corsie può bloccare la scheda
+/// (Wa_16012061344). Chi legge r1 non lo aspetta: prima o dopo, ci trova lo stesso.
+const SELF: u128 = 0x0105_0105_1d05_0105_0104_0d50_8002_0072;
 const EQ: u128 = cond(1);
 const NE: u128 = cond(2);
 const GT: u128 = cond(3);
@@ -224,6 +262,29 @@ struct Open {
     ends: Vec<usize>,
     /// Uscite e salti al giro dopo: arrivano al `while`.
     outs: Option<Vec<usize>>,
+    /// I registri ancora occupati per chi arriva alla fine con un salto.
+    busy: Busy,
+}
+
+/// Per ogni registro i gettoni di chi lo sta scrivendo, poi per ognuno quelli di chi lo sta leggendo.
+type Busy = [u16; 256];
+
+/// Due strade si uniscono: è occupato ciò che lo è in una delle due.
+fn join(a: &mut Busy, b: &Busy) {
+    a.iter_mut().zip(b).for_each(|(a, b)| *a |= b);
+}
+
+/// I registri che un'istruzione su `n` corsie tocca.
+fn span(a: Arg, n: u32) -> Range<usize> {
+    if a.file != GRF {
+        return 0..0;
+    }
+    let size = match a.step {
+        ONE => 4,
+        VEC if matches!(a.ty, Uw | Iw) => 2 * n,
+        _ => 4 * n,
+    };
+    a.at as usize / 32..(a.at + size).div_ceil(32) as usize
 }
 
 struct W<'a> {
@@ -245,20 +306,102 @@ struct W<'a> {
     /// Il registro di cui il segno dice già se è vero.
     flag: Option<u16>,
     open: Vec<Open>,
+    slm: bool,
+    alone: bool,
+    /// Per la 12ª (`put`): i registri occupati, il prossimo gettone, e l'ultima istruzione in fila
+    /// che ha scritto o letto ogni registro.
+    busy: Busy,
+    token: u32,
+    last: [u32; 256],
+    /// Istruzioni in fila fin qui, e fin dove si sa che sono finite.
+    now: u32,
+    past: u32,
+    /// Qui si arriva da più strade: la prossima aspetta tutte quelle in fila.
+    first: bool,
 }
 
 impl W<'_> {
     fn ty(&self, a: Arg) -> u128 {
-        match a.ty {
-            Ud => 0,
-            D => 1,
-            Uw => 2,
-            Iw => 3,
-            F if self.chip.ver == 11 => 9,
-            F => 7,
-            Hf if self.chip.ver == 11 => 8,
-            Hf => 10,
+        match (a.ty, self.chip.ver) {
+            (Ud, 12) => 2,
+            (D, 12) => 6,
+            (Uw, 12) => 1,
+            (Iw, 12) => 5,
+            (F, 12) => 10,
+            (Hf, 12) => 9,
+            (Ud, _) => 0,
+            (D, _) => 1,
+            (Uw, _) => 2,
+            (Iw, _) => 3,
+            (F, 11) => 9,
+            (F, _) => 7,
+            (Hf, 11) => 8,
+            (Hf, _) => 10,
         }
+    }
+
+    /// Mette in fila un'istruzione che scrive i registri `d` e legge `s`. Fino all'11ª la scheda sa
+    /// da sola chi deve aspettare chi; alla 12ª lo dicono i bit 8-15. Le istruzioni comuni finiscono
+    /// nell'ordine in cui partono: basta dire quante indietro sta quella da aspettare. Messaggi e
+    /// conti lenti (`slow`) finiscono quando vogliono: ognuno prende uno di 16 gettoni, e chi tocca i
+    /// suoi registri aspetta il gettone. Chi ne aspetta di più si fa precedere da istruzioni vuote.
+    fn put(&mut self, mut w: u128, slow: bool, d: Range<usize>, s: [Range<usize>; 3]) {
+        if self.chip.ver == 12 {
+            let s: Vec<usize> = s.into_iter().flatten().collect();
+            let (mut done, mut read, mut near) = (0, 0, self.past);
+            for &r in &s {
+                (done, near) = (done | self.busy[r], near.max(self.last[r]));
+            }
+            for r in d.clone() {
+                (done, read) = (done | self.busy[r], read | self.busy[128 + r]);
+                if slow {
+                    near = near.max(self.last[r]).max(self.last[128 + r]);
+                }
+            }
+            read &= !done;
+            let mut back = if near > self.past { (self.now + 1 - near).min(7) } else { 0 };
+            if take(&mut self.first) {
+                (back, self.past) = (1, self.now);
+            }
+            // Nell'istruzione sta la distanza con un gettone finito, o da sola, o un gettone da solo.
+            let (mut more, mut also) = (done, read);
+            let far = if back > 0 { 0x80 | back << 4 } else { 0 };
+            let wait = if slow {
+                self.token | if back > 0 { far } else { 0x40 }
+            } else if done != 0 {
+                more &= more - 1;
+                done.trailing_zeros() | if back > 0 { far } else { 0x20 }
+            } else if read != 0 && back == 0 {
+                also &= also - 1;
+                0x30 | read.trailing_zeros()
+            } else {
+                back
+            };
+            for t in 0..16 {
+                for (set, kind) in [(more, 0x20), (also, 0x30)] {
+                    if set >> t & 1 == 1 {
+                        self.code.push(SYNC | (kind | t) << 8);
+                    }
+                }
+            }
+            w |= (wait as u128) << 8;
+            // Un gettone che si riusa la scheda lo aspetta da sola.
+            done |= (slow as u16) << self.token;
+            self.busy[..128].iter_mut().for_each(|b| *b &= !done);
+            self.busy[128..].iter_mut().for_each(|b| *b &= !(done | read));
+            self.now += !slow as u32;
+            for r in d.chain(s.iter().map(|r| 128 + r)) {
+                if slow {
+                    self.busy[r] |= 1 << self.token;
+                } else {
+                    self.last[r] = self.now;
+                }
+            }
+            if slow {
+                self.token = (self.token + 1) % 16;
+            }
+        }
+        self.code.push(w);
     }
 
     /// Un'istruzione con uno o due operandi. Una costante può stare solo nell'ultimo: dal primo
@@ -270,37 +413,65 @@ impl W<'_> {
         }
         // Un mezzo float si scrive in una parola intera.
         let step = if d.ty == Hf { 2 } else { 1 };
-        let mut w = ctl | (d.file as u128) << 35 | self.ty(d) << 37 | (d.at as u128) << 48 | step << 61;
-        for (a, (kind, at)) in s.iter().zip([(41, 64), (89, 96)]) {
-            w |= (a.file as u128) << kind | self.ty(*a) << (kind + 2);
-            w |= if a.file == IMM { (a.imm as u128) << 96 } else { (a.at as u128 | (a.neg as u128) << 14 | (a.step as u128) << 16) << at };
+        let new = self.chip.ver == 12;
+        let mut w = if new {
+            xe(ctl) | self.ty(d) << 36 | step << 48 | d.place() << 50
+        } else {
+            ctl | (d.file as u128) << 35 | self.ty(d) << 37 | (d.at as u128) << 48 | step << 61
+        };
+        for (i, a) in s.iter().enumerate() {
+            let step = a.step as u128;
+            w |= match a.file {
+                IMM => (a.imm as u128) << 96,
+                _ if new => (step & 3 | a.place() << 2 | step >> 2 << 17) << [64, 96][i] | (a.sign as u128) << [44, 120][i],
+                _ => (a.at as u128 | (a.sign as u128) << 13 | step << 16) << [64, 96][i],
+            };
+            w |= if new { self.ty(*a) << [40, 88][i] | ((a.file == IMM) as u128) << (46 + i) } else { (a.file as u128 | self.ty(*a) << 2) << [41, 89][i] };
         }
-        self.code.push(w);
+        let n = 1 << field(ctl, 21, 3, 0);
+        let from = [0, 1, 2].map(|i| s.get(i).map_or(0..0, |a| span(*a, n)));
+        self.put(w, ctl & 0x7f == MATH, span(d, n), from);
     }
 
     /// d = a × b + c, tutti in registri.
     fn mad(&mut self, d: Arg, s: [Arg; 3]) {
-        let mut w = MAD | self.x | (d.at as u128 / 32) << 56;
         let [a, b, c] = s.map(|a| (a.at as u128, a.step == ONE));
-        w |= if self.chip.ver == 11 {
-            let one = |(at, one): (u128, bool), lo: u32| (1 | if one { 0 } else { 3 << 3 | 1 << 5 } | at << 7) << lo;
-            1 << 35 | 1 << 46 | one(c, 64) | one(a, 85) | (1 | (!b.1 as u128) << 5 | b.0 << 7) << 106
-        } else {
-            // La forma a quattro componenti, l'unica che ha: x, y, z e w in fila, o la stessa parola.
-            let four = |(at, one): (u128, bool)| if one { 1 } else { 0xe4 << 1 } | (at / 4 % 8) << 9 | (at / 32) << 12;
-            1 << 8 | 0xf << 49 | four(c) << 64 | four(a) << 85 | four(b) << 106
+        let (op, to) = (MAD | self.x, (d.at as u128) << 51);
+        let w = match self.chip.ver {
+            12 => {
+                let one = |(at, one): (u128, bool), lo: u32, far: u128| if one { 0 } else { 1 << lo | far } | (1 | at << 1) << (lo + 2);
+                let far = |at: u32| 1 << at | 1 << (at + 8);
+                xe(op) | 0xa << 36 | 2 << 40 | 1 << 50 | to | 2 << 80 | 2 << 88 | one(c, 64, far(35)) | one(a, 96, far(83)) | one(b, 112, 0)
+            }
+            11 => {
+                let one = |(at, one): (u128, bool), lo: u32| (1 | if one { 0 } else { 3 << 3 | 1 << 5 } | at << 7) << lo;
+                op | 1 << 35 | 1 << 46 | to | one(c, 64) | one(a, 85) | (1 | (!b.1 as u128) << 5 | b.0 << 7) << 106
+            }
+            _ => {
+                // La forma a quattro componenti, l'unica che ha: x, y, z e w in fila, o la stessa parola.
+                let four = |(at, one): (u128, bool)| if one { 1 } else { 0xe4 << 1 } | (at / 4 % 8) << 9 | (at / 32) << 12;
+                op | 1 << 8 | 0xf << 49 | to | four(c) << 64 | four(a) << 85 | four(b) << 106
+            }
         };
-        self.code.push(w);
+        self.put(w, false, span(d, self.lanes), s.map(|a| span(a, self.lanes)));
     }
 
     /// Un messaggio: `a` è il primo pacco di registri, `data` il secondo e quanti sono.
     fn send(&mut self, ctl: u128, unit: u32, d: Arg, a: Arg, data: Option<(Arg, u32)>, desc: u32) {
-        let w = ctl | cond(unit) | (desc as u128) << 96;
+        let (w, v) = (ctl | cond(unit), desc as u128);
         let nr = |a: Arg| a.at as u128 / 32;
-        self.code.push(match data {
-            None => w | SEND | (d.file as u128) << 35 | nr(d) << 53 | 1 << 41 | nr(a) << 69 | 3 << 89,
-            Some((b, n)) => w | SENDS | (d.file as u128) << 35 | 1 << 36 | nr(b) << 44 | nr(d) << 53 | (n as u128) << 64 | nr(a) << 69,
-        });
+        let w = match data {
+            _ if self.chip.ver == 12 => {
+                let (b, n) = data.unwrap_or((NULL, 0));
+                xe(w | SEND) | field(v, 31, 1, 34) | field(v, 20, 5, 51) | field(v, 25, 5, 67) | field(v, 0, 11, 81) | field(v, 11, 9, 113) | (n as u128) << 99
+                    | d.place() << 50 | a.place() << 66 | b.place() << 98
+            }
+            None => w | v << 96 | SEND | (d.file as u128) << 35 | nr(d) << 53 | 1 << 41 | nr(a) << 69 | 3 << 89,
+            Some((b, n)) => w | v << 96 | SENDS | (d.file as u128) << 35 | 1 << 36 | nr(b) << 44 | nr(d) << 53 | (n as u128) << 64 | nr(a) << 69,
+        };
+        let regs = |a: Arg, n: u32| if a.file == GRF { a.at as usize / 32..a.at as usize / 32 + n as usize } else { 0..0 };
+        let from = [regs(a, desc >> 25 & 15), data.map_or(0..0, |(b, n)| regs(b, n)), 0..0];
+        self.put(w, unit != SPAWN, regs(d, desc >> 20 & 31), from);
     }
 
     fn mov(&mut self, d: Arg, a: Arg) {
@@ -327,13 +498,15 @@ impl W<'_> {
         t.ty(a.ty)
     }
 
-    /// Un valore per corsia, scritto per intero in registri: i messaggi vogliono così.
+    /// Un valore per corsia, scritto per intero in registri: i messaggi vogliono così. Anche le
+    /// costanti dei conti lenti: sulla 12ª un thread spento, appaiato a uno acceso, esegue lo stesso
+    /// l'istruzione di `held`, e le cambierebbe a chi le sta ancora leggendo.
     fn full(&mut self, a: Arg, tmp: u32) -> Arg {
         if a.full() {
             return a;
         }
-        self.mov(grf(tmp, Ud), a);
-        grf(tmp, Ud)
+        self.mov(grf(tmp, Ud), a.ty(Ud));
+        grf(tmp, a.ty)
     }
 
     /// Il segno di ogni corsia dice se `r` è vero. Una costante qui è sempre vera.
@@ -359,6 +532,8 @@ impl W<'_> {
             self.alu(MUL | self.x, d, &[a, b.ty(Uw)]);
         } else if self.chip.mul32 {
             self.alu(MUL | self.x, d, &[a, b]);
+        } else if self.chip.ver == 12 {
+            self.mach(0, d, a, b);
         } else {
             let (lo, hi) = (grf(self.ta, Ud), grf(self.td, Ud));
             self.alu(MUL | self.x, lo, &[a, b.word(0)]);
@@ -368,11 +543,43 @@ impl W<'_> {
         }
     }
 
+    /// Un prodotto a 64 bit in due tempi: con `KEEP` dà la metà alta, senza (la 12ª) quella bassa.
+    fn mach(&mut self, keep: u128, d: Arg, a: Arg, b: Arg) {
+        self.halves(|w, h, x| {
+            let (a, b) = (a.half(h), b.half(h));
+            w.alu(MUL | X8 | ALL, ACC.ty(d.ty), &[a, b.word(0)]);
+            w.alu(MACH | x | keep, d.half(h), &[a, b]);
+        });
+    }
+
     /// Le istruzioni che fanno solo 8 corsie: una volta per metà.
     fn halves(&mut self, mut f: impl FnMut(&mut Self, u32, u128)) {
         for h in 0..self.lanes / 8 {
             f(self, h, X8 | if h == 1 { HIGH } else { 0 });
         }
+    }
+
+    /// d = a / b tra float: la 12ª non ha più l'istruzione. I due numeri si spostano della stessa
+    /// potenza di due, dove il conto non esce dai limiti; poi il quoziente, e ciò che gli manca. `p` e
+    /// `r` hanno il segno cambiato.
+    fn fdiv(&mut self, d: Arg, a: Arg, b: Arg) {
+        let (x, [p, q, r]) = (self.x, [self.ta, self.td, self.td + 4 * self.lanes].map(|at| grf(at, F)));
+        let (by, top) = (r.ty(Ud), imm(0x7e00_0000, Ud));
+        self.alu(AND | x, p.ty(Ud), &[a.ty(Ud), top]);
+        self.alu(AND | x, q.ty(Ud), &[b.ty(Ud), top]);
+        self.alu(ADD | x, by, &[p.ty(Ud), q.ty(Ud)]);
+        self.alu(SHR | x, by, &[by, imm(1, Ud)]);
+        self.alu(ADD | x, by, &[by.minus(), imm(0x7e80_0000, Ud)]);
+        self.alu(MUL | x, p, &[r.minus(), a]);
+        self.alu(MUL | x, q, &[r, b]);
+        self.alu(MATH | cond(INV) | x, r, &[q.minus()]);
+        self.alu(MUL | x, d, &[p, r]);
+        self.mad(p, [q, d, p]);
+        self.mad(p, [p, r, d]);
+        // Zero, infinito e NaN li dà giusti il primo quoziente: la correzione li perde.
+        self.alu(CMP | x | GT, NULL.ty(F), &[Arg { sign: 1, ..p }, imm(0, F)]);
+        self.alu(MOV | x | YES, d, &[p]);
+        self.flag = None;
     }
 
     fn bin(&mut self, o: B, d: R, a: R, b: R) {
@@ -417,20 +624,17 @@ impl W<'_> {
                 if left {
                     (a, b) = (b, a);
                 }
-                self.halves(|w, h, x| {
-                    let (a, b) = (a.half(h), b.half(h));
-                    w.alu(MUL | X8 | ALL, ACC.ty(ty), &[a, b.word(0)]);
-                    w.alu(MACH | x | KEEP, d.half(h), &[a, b]);
-                });
+                self.mach(KEEP, d, a, b);
             }
             B::Shl | B::Shr | B::Sar => self.alu([SHL, SHR, ASR][o as usize - B::Shl as usize] | x, d, &[a, b.ty(Ud)]),
             B::Div => {
-                let (a, b) = (self.held(a, 0), self.held(b, 1));
+                let (a, b) = (self.full(a, self.ta), self.full(b, self.td));
                 self.alu(CMP | x | EQ, NULL, &[b.ty(D), imm(0, D)]);
                 self.halves(|w, h, x| w.alu(MATH | cond(IQOT) | x, d.half(h), &[a.half(h), b.half(h)]));
                 self.alu(MOV | x | YES, d, &[imm(!0, Ud)]);
                 self.flag = None;
             }
+            B::FDiv if self.chip.ver == 12 => self.fdiv(d, a, b),
             B::FDiv => {
                 let (a, b) = (self.held(a, 0), self.held(b, 1));
                 self.alu(MATH | cond(FDIV) | x, d, &[a, b]);
@@ -455,7 +659,7 @@ impl W<'_> {
         let (d, a, x) = (self.arg(d, Ud), self.arg(a, Ud), self.x);
         let (df, af) = (d.ty(F), a.ty(F));
         let math = |w: &mut Self, f: u32| {
-            let a = w.held(af, 0);
+            let a = w.full(af, w.ta);
             w.alu(MATH | cond(f) | x, df, &[a]);
         };
         match o {
@@ -543,10 +747,33 @@ impl W<'_> {
 
     /// Scrive un salto; `jip` e `uip` si riempiono dopo.
     fn jump(&mut self, op: u128) -> usize {
-        // Due costanti intere con segno: o al posto dei primi operandi, o solo la seconda.
-        let two = 3 << 41 | 1 << 43;
-        self.code.push(op | self.x | 1 << 61 | if matches!(op & 0x7f, ENDIF | WHILE) { 3 << 89 | 1 << 91 } else { two });
+        let (new, one) = (self.chip.ver == 12, matches!(op & 0x7f, ENDIF | WHILE));
+        if new && matches!(op & 0x7f, IF | BREAK | WHILE) {
+            self.put(SELF, false, 0..0, [1..2, 0..0, 0..0]);
+        }
+        let op = op | self.x;
+        self.code.push(match one {
+            _ if new => xe(op) | if one { 1 << 46 } else { 3 << 46 },
+            // Due costanti intere con segno: o solo la seconda, o al posto dei primi operandi.
+            true => op | 1 << 61 | 3 << 89 | 1 << 91,
+            false => op | 1 << 61 | 3 << 41 | 1 << 43,
+        });
         self.code.len() - 1
+    }
+
+    /// Qui arriva anche chi salta, con quei registri ancora occupati.
+    fn meet(&mut self, busy: &Busy) {
+        join(&mut self.busy, busy);
+        self.first = true;
+    }
+
+    /// Aspetta che sia finito tutto (la 12ª).
+    fn all(&mut self) {
+        if self.chip.ver == 12 {
+            self.code.extend([ALL_READ, ALL_DONE]);
+            self.meet(&[0; 256]);
+            self.busy = [0; 256];
+        }
     }
 
     fn flow(&mut self, op: &Op) {
@@ -556,17 +783,20 @@ impl W<'_> {
             Op::If(c) => {
                 let when = self.test(c);
                 let start = self.jump(IF | when);
-                self.open.push(Open { start, els: None, ends: vec![], outs: None });
+                self.open.push(Open { start, els: None, ends: vec![], outs: None, busy: self.busy });
             }
             Op::Loop => {
                 self.flag = None;
-                self.open.push(Open { start: self.code.len(), els: None, ends: vec![], outs: Some(vec![]) });
+                self.open.push(Open { start: self.code.len(), els: None, ends: vec![], outs: Some(vec![]), busy: [0; 256] });
+                // Che cosa è in volo alla fine di un giro qui non si sa ancora: si aspetta tutto.
+                self.all();
             }
             Op::BreakIf(c) | Op::NextIf(c) => {
                 let when = self.test(c);
                 let i = self.jump(when | if matches!(op, Op::BreakIf(_)) { BREAK } else { CONT });
                 if let Some(o) = self.open.last_mut() {
                     o.ends.push(i);
+                    join(&mut o.busy, &self.busy);
                 }
                 if let Some(outs) = self.open.iter_mut().rev().find_map(|o| o.outs.as_mut()) {
                     outs.push(i);
@@ -579,6 +809,8 @@ impl W<'_> {
                     self.land(&o.ends, i, JIP);
                     self.land(&[o.start], i + 1, JIP);
                     (o.els, o.ends) = (Some(i), vec![]);
+                    self.meet(&o.busy);
+                    o.busy = self.busy;
                     self.open.push(o);
                 }
             }
@@ -593,9 +825,13 @@ impl W<'_> {
                     if let Some(e) = o.els {
                         self.land(&[e], i, UIP);
                     }
+                    self.meet(&o.busy);
                 }
                 match self.open.last_mut() {
-                    Some(up) => up.ends.push(i),
+                    Some(up) => {
+                        up.ends.push(i);
+                        join(&mut up.busy, &self.busy);
+                    }
                     None => self.land(&[i], i + 1, JIP),
                 }
             }
@@ -606,25 +842,33 @@ impl W<'_> {
                     self.land(&[i], o.start, JIP);
                     self.land(&o.ends, i, JIP);
                     self.land(&o.outs.unwrap_or_default(), i, UIP);
+                    self.meet(&o.busy);
                 }
             }
         }
     }
 
-    fn barrier(&mut self) {
+    /// Aspetta che ciò che il thread ha scritto lo vedano tutti; dalla 11 la memoria del blocco sta
+    /// per conto suo.
+    fn fence(&mut self) {
         let s = grf(self.ts, Ud);
-        // La memoria risponde quando ciò che il thread ha scritto lo vedono tutti; dalla 11 quella
-        // del blocco sta per conto suo.
-        for table in [0, SLM].into_iter().take(1 + (self.chip.ver == 11) as usize) {
+        for table in [0, SLM].into_iter().take(1 + (self.chip.ver >= 11 && self.slm) as usize) {
             self.send(X8 | ALL, HDC0, s, grf(0, Ud), None, 0x0219_e000 | table);
             self.alu(MOV | X8 | ALL, NULL, &[s.ty(D)]);
         }
+    }
+
+    fn barrier(&mut self) {
+        self.fence();
+        self.alone |= self.chip.ver == 12 && !self.open.is_empty();
         // Il numero della barriera sta in r0.2.
-        let id = if self.chip.ver == 11 { 0x7f00_0000 } else { 0x8f00_0000 };
+        let (s, id) = (grf(self.ts, Ud), if self.chip.ver >= 11 { 0x7f00_0000 } else { 0x8f00_0000 });
         self.alu(AND | X8 | ALL, s, &[one(8), imm(id, Ud)]);
-        self.alu(MOV | X1 | ALL | SWITCH, N0, &[imm(0, Ud)]);
+        if self.chip.ver < 12 {
+            self.alu(MOV | X1 | ALL | SWITCH, N0, &[imm(0, Ud)]);
+        }
         self.send(X1 | ALL, GATE, NULL, s, None, 0x0200_0004);
-        self.alu(WAIT | X1 | ALL, N0, &[N0]);
+        if self.chip.ver < 12 { self.alu(WAIT | X1 | ALL, N0, &[N0]) } else { self.code.push(MEET) }
     }
 
     fn op(&mut self, op: &Op, wild: Option<u32>) -> Result<(), Error> {
@@ -758,7 +1002,7 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
         chip,
         code: Vec::new(),
         lanes,
-        x: if lanes == 16 { 4 << 21 } else { X8 },
+        x: if lanes == 16 { X16 } else { X8 },
         real: &given.real,
         temps: given.temps,
         fixed: &fixed,
@@ -769,9 +1013,18 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
         ts: 32 * 127,
         flag: None,
         open: Vec::new(),
+        slm: slm > 0,
+        alone: false,
+        busy: [0; 256],
+        token: 0,
+        last: [0; 256],
+        now: 0,
+        past: 0,
+        first: true,
     };
     // I numeri piccolissimi restano come sono, come fa il processore.
     w.alu(OR | X1 | ALL | SWITCH, CR0, &[CR0, imm(0x4c0, Uw)]);
+    w.first = true;
     // Il primo filo e il blocco di questo gruppo, al posto di quelli del lancio.
     let uses = |s: Sys| ops.iter().any(|o| matches!(o, Op::Sys(_, t) if *t == s));
     if uses(Sys::Gid) {
@@ -794,12 +1047,23 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
             w.flag = None;
         }
     }
-    // Una scheda 9 che finisce col segno appena scritto e mai letto si blocca al thread dopo
-    // (WaClearArfDependenciesBeforeEot).
-    w.alu(MOV | X1 | ALL, NULL.ty(Ud), &[FLAG]);
+    if chip.ver == 12 {
+        // Niente in volo quando il thread finisce, e l'accumulatore a zero (Wa_1807084924,
+        // Wa_14013672992, Wa_14010017096).
+        w.fence();
+        w.all();
+        w.alu(MOV | X16 | ALL, ACC.ty(F), &[imm(0, F)]);
+    } else {
+        // Una scheda 9 che finisce col segno appena scritto e mai letto si blocca al thread dopo
+        // (WaClearArfDependenciesBeforeEot).
+        w.alu(MOV | X1 | ALL, NULL.ty(Ud), &[FLAG]);
+    }
     w.alu(MOV | X8 | ALL, grf(w.ts, Ud), &[grf(0, Ud)]);
     w.send(X1 | ALL, SPAWN, NULL, grf(w.ts, Ud), None, 1 << 31 | 0x0200_0010);
-    Ok(Kernel { code: w.code, lanes, width, consts, slm, barrier })
+    if chip.ver == 12 {
+        w.code.push(NOP); // dopo la fine ci vuole un'istruzione vera (Wa_16013338947)
+    }
+    Ok(Kernel { code: w.code, lanes, width, consts, slm, barrier, alone: w.alone })
 }
 
 /// Un confronto, e lo stesso a operandi scambiati.
