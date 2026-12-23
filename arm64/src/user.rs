@@ -638,7 +638,7 @@ fn worker_job(t: usize) -> usize {
 
 /// App a più thread sui core del dominio pesante, quanti ne concede il monolite (almeno 1).
 /// Restituisce (thread, maschera dei core), se i risultati tornano.
-fn parallel(online: usize) -> Option<(usize, u32)> {
+fn parallel(online: usize) -> Option<(usize, u64)> {
     use crate::smp::POOL;
     // SAFETY: simboli dell'app definiti sopra.
     let code = unsafe { (&app_par, &app_par_end) };
@@ -681,7 +681,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 
 /// Prova all'avvio: quattro app in EL0, poi un'app a più thread. Dopo `mmu::enable` e `smp::start`.
 /// Restituisce l'esito, i thread e la maschera dei core.
-pub fn selftest(total: Res) -> (bool, usize, u32) {
+pub fn selftest(total: Res) -> (bool, usize, u64) {
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
     MONO_READY.store(true, Ordering::Release);

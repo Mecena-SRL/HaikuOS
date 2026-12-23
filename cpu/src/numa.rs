@@ -147,3 +147,24 @@ impl Numa {
         self.nodes = self.nodes.max(a.max(b) + 1);
     }
 }
+
+/// CPU accese secondo la MADT (tabella ACPI "APIC"), quella di avvio compresa: quante ne risponderanno.
+/// Solo quelle che un APIC a 8 bit sa indirizzare (numero sotto 255), ognuna una volta. 0 se non c'è.
+pub fn madt_cpus(t: &[u8]) -> usize {
+    let mut on = [0u64; 4];
+    let mut b = t.get(44..).unwrap_or(&[]);
+    while b.len() >= 2 {
+        let Some(e) = b.get(..b[1] as usize).filter(|e| e.len() >= 2) else { break };
+        let u32at = |i: usize| e.get(i..i + 4).map_or(0, |x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+        let (id, flags) = match (e[0], e.len()) {
+            (0, 8..) => (e[3] as u32, u32at(4)),
+            (9, 16..) => (u32at(4), u32at(8)),
+            _ => (u32::MAX, 0),
+        };
+        if flags & 1 != 0 && id < 255 {
+            on[id as usize / 64] |= 1 << (id % 64);
+        }
+        b = &b[e.len()..];
+    }
+    on.iter().map(|w| w.count_ones() as usize).sum()
+}

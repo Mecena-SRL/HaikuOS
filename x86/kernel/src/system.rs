@@ -3,7 +3,9 @@
 use alloc::format;
 use haiku_disks::pool::Seal;
 use haiku_disks::system::{self, Job, NAME, STEP};
-use kintsugi::{DsId, Error, Pool};
+use alloc::string::String;
+use alloc::vec::Vec;
+use kintsugi::{DsId, Error, FileType, Pool};
 
 /// Dopo un avvio sano, come la conferma dello slot.
 const AFTER_US: u64 = 75_000_000;
@@ -19,6 +21,8 @@ enum State {
 static mut STATE: State = State::Wait;
 /// Build firmata del volume, se la firma è buona.
 static mut BUILD: Option<u32> = None;
+/// Ciò che la scrivania mostra ora in `/System`.
+static mut SHOWN: Option<Option<u32>> = None;
 
 /// Vero (e la build si ricorda) se la firma vale per la chiave di chi pubblica HaikuOS.
 fn signed(sum: &[u8; 32], sig: &[u8]) -> bool {
@@ -34,6 +38,42 @@ pub fn seal(p: &Pool, ds: DsId) -> Seal {
     match unsafe { BUILD } {
         Some(b) if p.seal_checked(ds) => Seal::Good(b),
         _ => Seal::Bad,
+    }
+}
+
+/// I file del volume firmato per `/System` in File, a ogni cambiamento; vuoto se la firma non è buona.
+pub fn files() -> Option<Vec<(String, u64, u32)>> {
+    // SAFETY: kernel a thread singolo, usato solo dal ciclo della scrivania.
+    let shown = unsafe { &mut *core::ptr::addr_of_mut!(SHOWN) };
+    // SAFETY: come sopra.
+    let build = unsafe { BUILD };
+    if *shown == Some(build) {
+        return None;
+    }
+    *shown = Some(build);
+    let mut out = Vec::new();
+    if let Some(p) = crate::kfs::pool() {
+        if let Some(fs) = p.find(NAME).filter(|&f| build.is_some() && p.seal_checked(f)) {
+            list(p, fs, "", &mut out);
+        }
+    }
+    kprintln!(&format!("[ok] /System in File: {} file firmati", out.len()));
+    Some(out)
+}
+
+fn list(p: &mut Pool, fs: DsId, dir: &str, out: &mut Vec<(String, u64, u32)>) {
+    for e in p.readdir(fs, if dir.is_empty() { "/" } else { dir }).unwrap_or_default() {
+        let path = format!("{dir}/{}", e.name);
+        match e.ftype {
+            FileType::Dir => list(p, fs, &path, out),
+            FileType::File => {
+                if let Ok(s) = p.stat(fs, e.ino) {
+                    // Minuti dal 1/1/2026, come la scrivania.
+                    out.push((path, s.size, ((s.mtime - 1_767_225_600).max(0) / 60) as u32));
+                }
+            }
+            _ => {}
+        }
     }
 }
 

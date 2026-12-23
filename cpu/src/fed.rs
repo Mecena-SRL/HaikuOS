@@ -343,22 +343,34 @@ impl Federation {
         self.pkgs[p].load.pct()
     }
 
-    /// Un giro di bilanciamento. Vero se ha spostato un lavoro.
-    pub fn balance<L: Link>(&mut self, links: &mut [L]) -> bool {
-        self.refresh(links);
+    /// Pacchetti (più carico, meno carico) tra cui conviene spostare un lavoro.
+    fn uneven(&self) -> Option<(usize, usize)> {
         // Un pacchetto con tutti i core spenti o riservati non c'entra.
         let on = |i: &usize| self.pkgs[*i].alive && self.pkgs[*i].load.capacity > 0;
         let pct = |i: usize| self.pkgs[i].load.pct();
-        let Some(hi) = (0..self.n).filter(on).max_by_key(|&i| (pct(i), core::cmp::Reverse(i))) else { return false };
+        let hi = (0..self.n).filter(on).max_by_key(|&i| (pct(i), core::cmp::Reverse(i)))?;
         // Un pacchetto a riposo si sveglia solo se l'altro è davvero stretto: quasi pieno, o con più
         // lavori che core fisici.
         let p = &self.pkgs[hi];
         let tight = p.load.pct() > 70 || p.load.tasks > p.hello.physical;
-        let Some(lo) = (0..self.n).filter(on).filter(|&i| tight || !self.pkgs[i].load.asleep).min_by_key(|&i| (pct(i), i)) else { return false };
-        if hi == lo || pct(hi) < pct(lo) + GAP {
+        let lo = (0..self.n).filter(on).filter(|&i| tight || !self.pkgs[i].load.asleep).min_by_key(|&i| (pct(i), i))?;
+        (hi != lo && pct(hi) >= pct(lo) + GAP).then_some((hi, lo))
+    }
+
+    /// Niente da spostare tra i pacchetti. Pochi thread su processori grandi restano insieme, dove
+    /// condividono cache e memoria.
+    pub fn even<L: Link>(&mut self, links: &mut [L]) -> bool {
+        self.refresh(links);
+        self.uneven().is_none()
+    }
+
+    /// Un giro di bilanciamento. Vero se ha spostato un lavoro.
+    pub fn balance<L: Link>(&mut self, links: &mut [L]) -> bool {
+        self.refresh(links);
+        let Some((hi, lo)) = self.uneven() else {
             self.streak = 0;
             return false;
-        }
+        };
         // Quale lavoro: non di sistema, con le istruzioni del pacchetto di arrivo, e solo se là lo
         // squilibrio non si ripresenta rovesciato. Prima gli ospiti, poi il più piccolo.
         let (from, to) = (&self.pkgs[hi], &self.pkgs[lo]);

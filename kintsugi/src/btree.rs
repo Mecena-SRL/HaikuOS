@@ -358,6 +358,20 @@ fn range_rec(io: &mut Io, n: &mut Node, lo: &Key, hi: &Key, cfg: &Cfg, out: &mut
     Ok(())
 }
 
+fn next_rec(io: &mut Io, n: &mut Node, lo: &Key, cfg: &Cfg) -> Result<Option<Key>, Error> {
+    if n.level == 0 {
+        let (Ok(i) | Err(i)) = n.keys.binary_search(lo);
+        return Ok(n.keys.get(i).copied());
+    }
+    for i in n.route(lo)..n.len() {
+        let c = load(io, &mut n.kids[i], cfg)?;
+        if let Some(k) = next_rec(io, c, lo, cfg)? {
+            return Ok(Some(k));
+        }
+    }
+    Ok(None)
+}
+
 fn write_rec(io: &mut Io, c: &mut Child, cfg: &Cfg) -> Result<BlockPtr, Error> {
     match c {
         Child::Disk(p) => Ok(*p),
@@ -440,6 +454,12 @@ impl Tree {
         let root = load(io, &mut self.root, &self.cfg)?;
         range_rec(io, root, &lo, &hi, &self.cfg, &mut out)?;
         Ok(out)
+    }
+
+    /// Prima chiave da `lo` in poi.
+    pub fn next_key(&mut self, io: &mut Io, lo: &Key) -> Result<Option<Key>, Error> {
+        let root = load(io, &mut self.root, &self.cfg)?;
+        next_rec(io, root, lo, &self.cfg)
     }
 
     /// Scrive i nodi modificati e ritorna il puntatore alla radice.
