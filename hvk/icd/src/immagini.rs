@@ -2,8 +2,9 @@
 //! per uno. Una vista e un lettore sono poche parole che i programmi leggono da sé.
 use crate::istanza::Dispositivo;
 use crate::memoria::{a_parte, richiesta, Buffer, Memoria};
+use crate::schermo::Catena;
 use crate::vk::*;
-use crate::{butta, di, fila, nuovo, Ali};
+use crate::{attaccata, butta, di, fila, nuovo, Ali};
 use h3d::formati::{Formato, Numeri};
 use h3d::immagini::{come, descrivi, Bordo, Lettura, Misure, DESCRITTA, LETTORE};
 
@@ -64,7 +65,7 @@ pub struct Immagine {
     /// Pixel in fila riga per riga, come li vede il processore: quanti byte ha una riga. Si può solo copiare.
     pub righe: Option<u32>,
     pub piani: Vec<Piano>,
-    lunga: u64,
+    pub lunga: u64,
 }
 impl Immagine {
     pub fn piano(&self, aspetti: VkImageAspectFlags) -> Option<&Piano> {
@@ -75,7 +76,7 @@ impl Immagine {
         self.da / 4 + p.da
     }
 }
-unsafe fn immagine(i: &VkImageCreateInfo) -> Immagine {
+pub fn immagine(i: &VkImageCreateInfo) -> Immagine {
     let (e, solida) = (i.extent, i.imageType == VK_IMAGE_TYPE_3D);
     let mut lunga = 0;
     let piani: Vec<_> = piani(i.format)
@@ -132,8 +133,12 @@ pub unsafe extern "system" fn vkBindImageMemory(_: VkDevice, m: VkImage, v: VkDe
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkBindImageMemory2(d: VkDevice, n: u32, i: *const VkBindImageMemoryInfo) -> VkResult {
-    for i in fila(i, n).iter().filter(|i| i.memory != 0) {
-        vkBindImageMemory(d, i.image, i.memory, i.memoryOffset);
+    for i in fila(i, n) {
+        if let Some(s) = attaccata::<VkBindImageMemorySwapchainInfoKHR>(i.pNext, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR) {
+            di::<Immagine>(i.image).da = di::<Immagine>(di::<Catena>(s.swapchain).immagini[s.imageIndex as usize]).da;
+        } else {
+            vkBindImageMemory(d, i.image, i.memory, i.memoryOffset);
+        }
     }
     VK_SUCCESS
 }

@@ -139,7 +139,8 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
 
 ### La libreria
 
-**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Calcola, maneggia immagini e disegna; manca la finestra.
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Calcola, maneggia immagini, disegna e mostra:
+**il cubo di prova di Khronos (`vkcube`) gira così com'è**, e viene uguale a quello di Mesa.
 
 - `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
   altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
@@ -152,6 +153,9 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
   `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria.
 - `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
   `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+- `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
+  (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
+  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo.
 - `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
 
 Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
@@ -159,8 +163,10 @@ caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: carica
 `hvk/prove/disegni.py` (disegni a caso: programmi, vertici, mescolanze, profondità, tagli, disegni letti dalla memoria). `vulkan.py` è Vulkan
 da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
+`hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
+
 I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
-qua o di là. Di 400 disegni nuovi, 5 milioni e mezzo di pixel, ne sono diversi 27. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
+qua o di là. Di 2.000 disegni, 31 milioni di pixel, ne sono diversi 168. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
 
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
@@ -172,8 +178,8 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
-3. Vulkan 1.0 per le app Linux. Calcoli, immagini e disegni: **fatti** (`hvk/icd/`). Poi la finestra e il cubo di prova (`vkcube`), poi Zink con le
-   app OpenGL.
+3. Vulkan 1.0 per le app Linux. Calcoli, immagini, disegni e finestra: **fatti** (`hvk/icd/`), il cubo di prova gira. Poi ciò che manca al 3D, e
+   Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 
