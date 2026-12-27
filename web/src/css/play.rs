@@ -8,7 +8,8 @@ use super::props::{known, longhands, Decl, P};
 use super::style::{ComputedStyle, Display};
 use crate::dom::{Document, NodeId};
 use crate::js::math::floor;
-use alloc::collections::BTreeMap;
+use crate::mem::Free;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -102,11 +103,17 @@ pub struct Moves {
     pub notes: Vec<Note>,
     /// Uno script vuole sapere quando il fotogramma è disegnato.
     pub ask: bool,
+    pub free: Free,
 }
+
+/// Quante voci di `animation` o di `transition` si guardano per ogni elemento.
+const MANY: usize = 100;
+/// Quanto pesa lo stile di un fotogramma.
+const LOOK: usize = 2048;
 
 /// Le proprietà dette dai fotogrammi, ognuna coi suoi.
 fn touched(keys: &[Key]) -> Vec<(P, String, Vec<u32>)> {
-    let mut out: Vec<(P, String, Vec<u32>)> = Vec::new();
+    let (mut out, mut at) = (Vec::<(P, String, Vec<u32>)>::new(), BTreeMap::new());
     for (i, k) in keys.iter().enumerate() {
         for d in k.decls.iter() {
             let one = [d.id];
@@ -117,10 +124,12 @@ fn touched(keys: &[Key]) -> Vec<(P, String, Vec<u32>)> {
             };
             let name = if d.id == P::Custom { d.name.as_str() } else { "" };
             for &p in ids.iter().filter(|p| **p != P::All && !(P::AnimationName..=P::TransitionBehavior).contains(*p)) {
-                match out.iter_mut().find(|w| w.0 == p && w.1 == name) {
-                    Some(w) if w.2.last() == Some(&(i as u32)) => {}
-                    Some(w) => w.2.push(i as u32),
-                    None => out.push((p, name.into(), alloc::vec![i as u32])),
+                let j = *at.entry((p, name)).or_insert(out.len());
+                if j == out.len() {
+                    out.push((p, name.into(), Vec::new()));
+                }
+                if out[j].2.last() != Some(&(i as u32)) {
+                    out[j].2.push(i as u32);
                 }
             }
         }
@@ -234,9 +243,10 @@ impl Motion {
             let [Some(first), Some(last)] = [l.first(), l.last()].map(|i| i.map(|i| self.keys[*i as usize].at)) else { return (0, x as f32) };
             let ends = l.len() + (first > 0.0) as usize + (last < 1.0) as usize;
             let at = |j: usize| self.stop(l, j).map_or((j > 0) as u8 as f64, |i| self.keys[i].at);
-            let mut j = 1;
-            while j + 1 < ends && at(j) <= x {
-                j += 1;
+            let (mut j, mut end) = (1, ends - 1);
+            while j < end {
+                let mid = (j + end) / 2;
+                if at(mid) <= x { j = mid + 1 } else { end = mid }
             }
             let (a, b) = (at(j - 1), at(j));
             let ease = self.stop(l, j - 1).and_then(|i| self.keys[i].ease.as_ref()).unwrap_or(&self.ease);
@@ -257,6 +267,11 @@ impl Motion {
         }
         let made = (Rc::as_ptr(base) as usize, Rc::as_ptr(parent) as usize);
         if self.looks.is_empty() || self.made != made {
+            self.looks.clear();
+            if !eng.limit.room(self.keys.len() * LOOK) {
+                self.marks.clear();
+                return;
+            }
             self.looks = self.keys.iter().map(|k| Rc::new(eng.again(base, parent, &k.decls, None))).collect();
             self.made = made;
         }
@@ -363,7 +378,10 @@ impl Moves {
     }
 
     fn note(&mut self, who: Who, m: &Motion, ty: &'static str, when: f64, t: f64) {
-        self.notes.push(Note { when, who, id: m.id, ty, name: m.name(), secs: floor(t * 1000.0 + 0.5) / 1e6 });
+        // l'elenco cresce raddoppiando, e per metterlo in ordine ne serve metà
+        if self.notes.len() < self.notes.capacity() || self.free.room(self.notes.len() * 3 * size_of::<Note>()) {
+            self.notes.push(Note { when, who, id: m.id, ty, name: m.name(), secs: floor(t * 1000.0 + 0.5) / 1e6 });
+        }
     }
 
     /// Un elemento con lo stile `old` adesso ha `new`: nascono, cambiano e finiscono i suoi movimenti. Torna i valori di
@@ -397,14 +415,16 @@ impl Moves {
         // Per ogni proprietà l'ultima voce dell'elenco che la riguarda.
         let plan = &b.trans;
         let mut rows: Vec<Option<usize>> = alloc::vec![None; P::LONG.len()];
-        let mut vars: Vec<(&str, Option<usize>)> = Vec::new();
-        for i in 0..plan.names.len().max(1) {
+        let mut vars: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+        let n = plan.names.len().min(MANY);
+        // `all` copre tutto quello che c'è prima
+        for i in plan.names[..n].iter().rposition(|n| n == "all").unwrap_or(0)..n.max(1) {
             match plan.names.get(i).map_or("all", String::as_str) {
                 "all" => {
                     rows.fill(Some(i));
                     vars.extend(eng.all_typed().map(|n| (n, Some(i))));
                 }
-                n if n.starts_with("--") => vars.push((n, Some(i))),
+                n if n.starts_with("--") => drop(vars.insert(n, Some(i))),
                 n => {
                     let one = known(n);
                     let ids: &[P] = match &one {
@@ -416,15 +436,20 @@ impl Moves {
                 }
             }
         }
-        let running: Vec<(P, String)> = own.iter().filter_map(|m| if let Kind::Change { p, name, .. } = &m.kind { Some((*p, name.clone())) } else { None }).collect();
-        let runs = |p: P, n: &str| running.iter().any(|r| r.0 == p && r.1 == n);
-        vars.extend(running.iter().filter(|r| r.0 == P::Custom && !vars.iter().any(|v| v.0 == r.1)).map(|r| (r.1.as_str(), None)).collect::<Vec<_>>());
+        let running: BTreeSet<(P, String)> = own.iter().filter_map(|m| if let Kind::Change { p, name, .. } = &m.kind { Some((*p, name.clone())) } else { None }).collect();
+        let runs = |p: P, n: &str| running.contains(&(p, n.into()));
+        for r in running.iter().filter(|r| r.0 == P::Custom) {
+            vars.entry(&r.1).or_insert(None);
+        }
         let long = P::LONG.iter().filter(|p| !p.still()).map(|p| (*p, "", rows[*p as usize]));
-        let mut work: Vec<(P, &str, Option<usize>)> = long.chain(vars.iter().map(|v| (P::Custom, v.0, v.1))).filter(|w| runs(w.0, w.1) || (w.2.is_some() && !same(w.0, w.1, a, b))).collect();
+        let mut work: Vec<(P, &str, Option<usize>)> = long.chain(vars.iter().map(|v| (P::Custom, *v.0, *v.1))).filter(|w| runs(w.0, w.1) || (w.2.is_some() && !same(w.0, w.1, a, b))).collect();
         // in ordine di nome: così li sente la pagina
         work.sort_by_key(|w| if w.0 == P::Custom { w.1 } else { w.0.name() });
         let mut s: Option<ComputedStyle> = None;
         for (p, name, row) in work {
+            if !eng.limit.room(0) {
+                break;
+            }
             let s = s.get_or_insert_with(|| (**b).clone());
             let (mut from, mut back, mut short) = (a.clone(), None, 1.0);
             if let Some(i) = own.iter().position(|m| m.changes() && m.holds(p, name)) {
@@ -474,7 +499,7 @@ impl Moves {
             }
         }
         let mut list = Vec::new();
-        for (i, name) in s.anim.names.iter().enumerate().rev().filter(|_| !gone) {
+        for (i, name) in s.anim.names.iter().take(MANY).enumerate().rev().filter(|_| !gone && eng.limit.room(0)) {
             let Some(keys) = eng.keyframes(name) else { continue };
             let mut time = s.anim.timing(i);
             // la curva scritta vale da un fotogramma all'altro

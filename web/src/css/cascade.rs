@@ -495,7 +495,7 @@ impl StyleEngine {
 
     /// Proprietà personalizzate dell'elemento: quelle del genitore, le registrate che non si
     /// ereditano, quelle dichiarate (con i loro `var()` risolti).
-    fn customs(&self, list: &[(&Decl, bool)], parent: &ComputedStyle) -> Rc<Custom> {
+    fn customs(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, most: usize) -> Rc<Custom> {
         let decls: BTreeMap<&str, &Decl> = list.iter().filter(|(d, _)| d.id == P::Custom).map(|(d, _)| (d.name.as_str(), *d)).collect();
         let same = |a: Option<&Rc<Vec<Cv>>>, b: Option<&Rc<Vec<Cv>>>| match (a, b) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -504,6 +504,10 @@ impl StyleEngine {
         };
         let reset: Vec<_> = self.fixed.iter().filter(|(n, v)| !decls.contains_key(n.as_str()) && !same(parent.custom.get(n), v.as_ref())).collect();
         if reset.is_empty() && decls.values().all(|d| !d.var && same(parent.custom.get(&d.name), Some(&d.value))) {
+            return parent.custom.clone();
+        }
+        self.toil.set(self.toil.get() + self.fixed.len() + parent.custom.len());
+        if !self.limit.room((parent.custom.len() + decls.len()) * 128) {
             return parent.custom.clone();
         }
         let mut out = (*parent.custom).clone();
@@ -515,49 +519,71 @@ impl StyleEngine {
         }
         let mut state = BTreeMap::new();
         for n in decls.keys() {
-            self.resolve(n, &decls, &mut out, &mut state);
+            self.resolve(n, &decls, &mut out, &mut state, most);
         }
         Rc::new(out)
     }
 
-    fn resolve<'a>(&self, name: &'a str, decls: &BTreeMap<&'a str, &'a Decl>, out: &mut Custom, state: &mut BTreeMap<&'a str, bool>) {
-        match state.get(name) {
-            Some(true) => return,
-            Some(false) => {
-                // Giro chiuso: nessun valore.
-                out.remove(name);
-                return;
-            }
-            None => {}
-        }
-        let d = decls[name];
-        state.insert(name, false);
-        if d.var {
-            let mut refs = Vec::new();
-            var_names(&d.value, &mut refs);
-            for r in refs {
-                if let Some((k, _)) = decls.get_key_value(r) {
-                    self.resolve(k, decls, out, state);
+    /// Dà un valore a una variabile, dopo quelle che le servono. L'elenco sta al posto della pila: una catena può essere
+    /// lunga quanto il foglio.
+    fn resolve<'a>(&self, name: &'a str, decls: &BTreeMap<&'a str, &'a Decl>, out: &mut Custom, state: &mut BTreeMap<&'a str, bool>, most: usize) {
+        let mut line = alloc::vec![name];
+        while let Some(&name) = line.last() {
+            let (d, old, from) = (decls[name], state.get(name).copied(), line.len());
+            if old.is_none() {
+                state.insert(name, false);
+                let mut refs = Vec::new();
+                if d.var {
+                    var_names(&d.value, &mut refs);
+                }
+                for (k, _) in refs.into_iter().filter_map(|r| decls.get_key_value(r)) {
+                    match state.get(k) {
+                        None => line.push(k),
+                        // Giro chiuso: nessun valore.
+                        Some(false) => drop(out.remove(*k)),
+                        _ => {}
+                    }
                 }
             }
-            match substitute(&d.value, out) {
-                Some(v) => out.insert(name.to_string(), Rc::new(v)),
-                None => out.remove(name),
+            if line.len() > from {
+                continue;
+            }
+            line.pop();
+            if old == Some(true) {
+                continue;
+            }
+            state.insert(name, true);
+            let new = if d.var {
+                self.fill(&d.value, out, most).map(Rc::new)
+            } else if !global(&d.value) {
+                Some(d.value.clone())
+            } else if keyword(&d.value, &mut [0; 40]) == "initial" {
+                self.init.custom.get(name).cloned()
+            } else {
+                continue;
             };
-        } else if !global(&d.value) {
-            out.insert(name.to_string(), d.value.clone());
-        } else if keyword(&d.value, &mut [0; 40]) == "initial" {
-            match self.init.custom.get(name) {
-                Some(v) => out.insert(name.to_string(), v.clone()),
+            match new {
+                Some(v) => out.insert(name.to_string(), v),
                 None => out.remove(name),
             };
         }
-        state.insert(name, true);
+    }
+
+    /// Un valore con le sue `var()` al loro posto; niente anche se è troppo grande, o se questo stile costa già troppo.
+    fn fill(&self, v: &[Cv], custom: &Custom, most: usize) -> Option<Vec<Cv>> {
+        if self.toil.get() > most || !self.limit.room(0) {
+            return None;
+        }
+        let mut left = FULL;
+        let v = substitute(v, custom, &mut left, 0);
+        self.toil.set(self.toil.get() + 1 + (FULL - left) / size_of::<Cv>());
+        v
     }
 
     /// Dalle dichiarazioni in ordine di priorità allo stile calcolato; `fx`: i valori in movimento, al loro posto.
     fn cascade(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, root_font: f32, is_root: bool, fx: Option<&Fx>) -> ComputedStyle {
-        let custom = self.customs(list, parent);
+        let most = self.toil.get() + HARD;
+        let custom = self.customs(list, parent, most);
         let mut win: Vec<Option<Rc<Vec<Cv>>>> = alloc::vec![None; P::LONG.len()];
         let mut hard = alloc::vec![false; if fx.is_some() { P::LONG.len() } else { 0 }];
         let mut set = |id: P, v: Option<Rc<Vec<Cv>>>, ua: bool, imp: bool| {
@@ -581,13 +607,13 @@ impl StyleEngine {
                 P::All => P::LONG.iter().for_each(|&p| set(p, Some(d.value.clone()), *ua, d.imp)),
                 P::Short => {
                     // Shorthand con `var()`: si apre adesso; se non è valido, le proprietà tornano come non dichiarate.
-                    let v = substitute(&d.value, &custom).and_then(|v| expand(&d.name, &v));
+                    let v = self.fill(&d.value, &custom, most).and_then(|v| expand(&d.name, &v));
                     match v {
                         Some(l) => l.into_iter().for_each(|(p, v)| set(p, Some(Rc::new(v)), *ua, d.imp)),
                         None => expand(&d.name, &unset()).into_iter().flatten().for_each(|(p, _)| set(p, None, *ua, d.imp)),
                     }
                 }
-                id if d.var => set(id, substitute(&d.value, &custom).map(Rc::new), *ua, d.imp),
+                id if d.var => set(id, self.fill(&d.value, &custom, most).map(Rc::new), *ua, d.imp),
                 id => set(id, Some(d.value.clone()), *ua, d.imp),
             }
         }
@@ -604,6 +630,7 @@ impl StyleEngine {
                 }
             }
             if let Some(v) = &win[i] {
+                self.toil.set(self.toil.get() + v.len() / 8);
                 let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height, room: parent.room };
                 let current = matches!(id, P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor | P::OutlineColor);
                 match keyword(v, &mut [0; 40]) {
@@ -804,7 +831,7 @@ impl StyleEngine {
                     _ => continue,
                 }
             };
-            if *left == 0 || !self.limit.room(0) {
+            if *left == 0 || !self.limit.room(0) || !m.doc.toil(self.toil.take()) {
                 break;
             }
             *left -= 1;
@@ -844,7 +871,7 @@ impl StyleEngine {
             let mut hits: Vec<Hit> = Vec::new();
             for &n in &nodes {
                 let (Some(e), Some(shown)) = (doc.element(n), st.styles[n].clone()) else { continue };
-                if !lim.room(0) || !doc.toil(4) {
+                if !lim.room(0) || !doc.toil(4 + self.toil.take()) {
                     st.short = true;
                     break;
                 }
@@ -1298,11 +1325,33 @@ fn var_names<'a>(v: &'a [Cv], out: &mut Vec<&'a str>) {
     }
 }
 
+/// Quanto può pesare un valore con le sue variabili al loro posto, e quanto può costare lo stile di un elemento.
+const FULL: usize = 2 << 20;
+const HARD: usize = 1 << 22;
+/// Quanti blocchi, uno dentro l'altro, ci possono stare in un valore.
+const DEEP: usize = 128;
+
+/// Il peso di un valore che va messo sotto `deep` blocchi; niente se i blocchi diventano troppi.
+fn size(v: &[Cv], deep: usize) -> Option<usize> {
+    v.iter().map(|c| Some(size_of::<Cv>() + match c {
+        Cv::Func(..) | Cv::Block(..) if deep >= DEEP => return None,
+        Cv::Func(n, a) => n.len() + size(a, deep + 1)?,
+        Cv::Block(_, a) => size(a, deep + 1)?,
+        Cv::Tok(Tok::Ident(s) | Tok::Function(s) | Tok::AtKeyword(s) | Tok::Hash(s, _) | Tok::Str(s) | Tok::Url(s) | Tok::Dimension(_, s)) => s.len(),
+        _ => 0,
+    })).sum()
+}
+
 /// Sostituisce `var(--x, ripiego)` ed `env(…)`. `None` = un nome senza valore né ripiego (la
-/// proprietà vale come non dichiarata).
-fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
+/// proprietà vale come non dichiarata), o più di `left` byte.
+fn substitute(v: &[Cv], custom: &Custom, left: &mut usize, deep: usize) -> Option<Vec<Cv>> {
     let mut out = Vec::with_capacity(v.len());
     for cv in v {
+        // Contro i valori che si moltiplicano da soli.
+        let mut pay = |v: &[Cv]| {
+            *left = left.checked_sub(size(v, deep)?)?;
+            Some(())
+        };
         match cv {
             Cv::Func(f, args) if f == "var" || f == "env" => {
                 let name = match args.iter().find(|a| **a != Cv::Tok(Tok::Ws)) {
@@ -1310,11 +1359,10 @@ fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
                     _ => return None,
                 };
                 if let (true, Some(v)) = (f == "var", custom.get(name)) {
+                    pay(v)?;
                     out.extend(v.iter().cloned());
                 } else if let Some(i) = args.iter().position(|a| *a == Cv::Tok(Tok::Comma)) {
-                    let mut v = substitute(&args[i + 1..], custom)?;
-                    let lead = v.iter().take_while(|c| **c == Cv::Tok(Tok::Ws)).count();
-                    out.extend(v.drain(lead..));
+                    out.extend(substitute(&args[i + 1..], custom, left, deep)?.into_iter().skip_while(|c| *c == Cv::Tok(Tok::Ws)));
                 } else if f == "env" {
                     // `safe-area-inset-*` e simili: nessun margine da rispettare.
                     out.push(Cv::Tok(Tok::Dimension(0.0, "px".into())));
@@ -1322,13 +1370,16 @@ fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
                     return None;
                 }
             }
-            Cv::Func(f, a) => out.push(Cv::Func(f.clone(), substitute(a, custom)?)),
-            Cv::Block(c, a) => out.push(Cv::Block(*c, substitute(a, custom)?)),
-            other => out.push(other.clone()),
-        }
-        // Contro i valori che si moltiplicano da soli.
-        if out.len() > 20_000 {
-            return None;
+            Cv::Func(..) | Cv::Block(..) if deep >= DEEP => return None,
+            Cv::Func(f, a) => {
+                pay(&[Cv::Tok(Tok::Comma)])?;
+                out.push(Cv::Func(f.clone(), substitute(a, custom, left, deep + 1)?));
+            }
+            Cv::Block(c, a) => out.push(Cv::Block(*c, substitute(a, custom, left, deep + 1)?)),
+            other => {
+                pay(core::slice::from_ref(other))?;
+                out.push(other.clone());
+            }
         }
     }
     Some(out)

@@ -174,6 +174,9 @@ impl Document {
     }
     /// Scrive un valore in un campo.
     pub fn set_value(&mut self, n: NodeId, v: &str) {
+        if !self.fits(v.len()) {
+            return;
+        }
         let k = self.element(n).map_or("", |e| if e.is_html("input") { kind(e) } else { "" });
         let v = String::from(clean(k, v.into()));
         let end = v.encode_utf16().count() as u32;
@@ -269,7 +272,7 @@ impl Document {
         self.walk(self.root(form)).filter(|k| self.element(*k).is_some_and(ours) && self.form_of(*k) == Some(form)).collect()
     }
     /// La cima dell'albero in cui sta un nodo: il documento, o un pezzo ancora staccato.
-    fn root(&self, mut n: NodeId) -> NodeId {
+    pub fn root(&self, mut n: NodeId) -> NodeId {
         while let Some(p) = self.parent(n) {
             n = p;
         }

@@ -267,7 +267,7 @@ pub struct Interp {
     pub modules: Vec<module::Mod>,
     pub loader: module::Loader,
     /// Simboli di `Symbol.for`.
-    pub registry: Vec<(Str, Str)>,
+    pub registry: BTreeMap<String, Str>,
     /// Altri oggetti da tenere vivi (li usa chi ospita il motore).
     pub keep: Vec<O>,
     /// Promesse rifiutate che nessuno ha ancora guardato.
@@ -522,7 +522,7 @@ impl Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
             floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, pulse: &crate::mem::PLENTY, beat: 0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: BTreeMap::new(), helpers: Vec::new(),
-            jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), logged: 0, timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
+            jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: BTreeMap::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), logged: 0, timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, real: 0.0, calm: 0.0, tz: 0, host: Host::default(),
         };
         builtins::install(&mut it);

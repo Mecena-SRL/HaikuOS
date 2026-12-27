@@ -71,7 +71,11 @@ pub(super) struct Run<'a> {
 const LONG: usize = 4096;
 /// Quanti byte di `t` si misurano, o si disegnano, adesso.
 pub fn part(t: &str) -> usize {
-    if t.len() <= LONG { t.len() } else { (LONG..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len()) }
+    edge(t, LONG)
+}
+/// Il primo confine fra due segni da `n` in poi.
+fn edge(t: &str, n: usize) -> usize {
+    if t.len() <= n { t.len() } else { (n..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len()) }
 }
 /// In testa a ogni testo ci sono i puntini delle righe accorciate e il trattino di chi va a capo.
 const EXTRA: &str = "…-";
@@ -196,6 +200,10 @@ impl<'a> Layout<'a> {
 
     fn face(&mut self, s: &ComputedStyle) -> usize {
         self.faces.iter().position(|f| f.want.suits(s)).unwrap_or_else(|| {
+            if self.faces.len() == crate::font::FACES {
+                // troppi: vale il primo della stessa famiglia
+                return self.faces.iter().position(|f| f.want.families == s.font_family).unwrap_or(0);
+            }
             self.faces.push(self.i.face(s));
             self.faces.len() - 1
         })
@@ -500,6 +508,15 @@ impl<'a> Layout<'a> {
 
     /// Larghezza di quello che resta di una parola spezzata; oltre `most` non serve saperla.
     fn rest_w(&self, k: &Ink, mut t: &str, most: f32) -> f32 {
+        // quasi sempre bastano le prime lettere
+        let mut n = 64;
+        while n < t.len().min(LONG) {
+            let w = self.text_w(k.face, k.s, &t[..edge(t, n)]);
+            if w > most {
+                return w;
+            }
+            n *= 4;
+        }
         let mut w = 0.0;
         while t.len() > LONG && w <= most {
             let at = part(t);

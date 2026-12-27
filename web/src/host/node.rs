@@ -265,8 +265,7 @@ impl Host {
     }
     /// Un indirizzo scritto nella pagina, intero.
     pub fn resolve(&self, u: &str) -> Option<Url> {
-        // oltre due milioni di lettere non è un indirizzo, se non porta i dati con sé
-        if u.len() > 2 << 20 && !u.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+        if u.len() > crate::layout::MOST && !u.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
             return None;
         }
         self.doc.toil(16 + u.len() / 4);

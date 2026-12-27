@@ -748,7 +748,9 @@ fn timer<const EVERY: bool>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 fn clear(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let n = it.to_num(arg(a, 0))?;
-    it.timers.retain(|t| t.id as f64 != n);
+    if let Some(i) = it.timers.iter().position(|t| t.id as f64 == n) {
+        it.timers.swap_remove(i);
+    }
     Ok(Value::Undef)
 }
 /// `requestAnimationFrame`: al prossimo fotogramma, tutte alla stessa ora.

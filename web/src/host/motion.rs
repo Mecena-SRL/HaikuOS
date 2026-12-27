@@ -17,7 +17,9 @@ impl Interp {
             1 if self.host.glide() => {}
             _ => self.host.touch(),
         }
-        let notes = core::mem::take(&mut self.host.moves.notes);
+        // se sono troppe, le altre al giro dopo
+        let all = &mut self.host.moves.notes;
+        let notes: Vec<_> = all.drain(..all.len().min(1000)).collect();
         if notes.is_empty() {
             return;
         }

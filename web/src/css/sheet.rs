@@ -334,6 +334,9 @@ pub fn imports(css: &str) -> Vec<(String, Vec<Cv>)> {
 fn frames(css: &str, free: Free) -> Vec<Key> {
     let (mut t, mut keys) = (Tokenizer::new(css), Vec::<Key>::new());
     while let Some((it, r)) = t.item(false) {
+        if !free.room(keys.len() * 128 + r.len().min(LONG) * HEAD) {
+            break;
+        }
         let a = t.here();
         match it {
             Item::Rule => t.leave(),
@@ -347,6 +350,7 @@ fn frames(css: &str, free: Free) -> Vec<Key> {
         let mut decls = declared(&css[a..t.last()], free);
         decls.retain(|d| !d.imp);
         let ease = decls.iter().rev().find(|d| d.id == P::AnimationTiming).and_then(|d| Ease::parse(single(&d.value)?));
+        let decls = Rc::new(decls);
         for c in &parse_values(if r.len() < LONG { &css[r] } else { "" }) {
             let at = match c {
                 Cv::Tok(Tok::Percentage(p)) if (0.0..=100.0).contains(p) => *p as f64 / 100.0,
@@ -354,15 +358,18 @@ fn frames(css: &str, free: Free) -> Vec<Key> {
                 Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("to") => 1.0,
                 _ => continue,
             };
-            match keys.iter_mut().find(|k| k.at == at) {
-                Some(k) => {
-                    Rc::make_mut(&mut k.decls).extend(decls.iter().cloned());
-                    k.ease = ease.clone().or(k.ease.take());
-                }
-                None => keys.push(Key { at, ease: ease.clone(), decls: Rc::new(decls.clone()) }),
-            }
+            keys.push(Key { at, ease: ease.clone(), decls: decls.clone() });
         }
     }
+    // chi è scritto due volte vale per tutte e due
     keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+    keys.dedup_by(|b, a| {
+        let same = a.at == b.at;
+        if same {
+            Rc::make_mut(&mut a.decls).extend(b.decls.iter().cloned());
+            a.ease = b.ease.take().or(a.ease.take());
+        }
+        same
+    });
     keys
 }

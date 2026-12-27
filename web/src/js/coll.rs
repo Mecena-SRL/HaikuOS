@@ -259,7 +259,7 @@ fn table<'a>(it: &'a mut Interp, t: &Value, want: u8, name: &str) -> Result<&'a 
 pub fn weak_ok(it: &Interp, v: &Value) -> bool {
     match v {
         Value::Obj(_) => true,
-        Value::Sym(s) => !it.registry.iter().any(|r| r.1.same(s)),
+        Value::Sym(s) => !it.registry.get(s.as_str()).is_some_and(|x| x.same(s)),
         _ => false,
     }
 }

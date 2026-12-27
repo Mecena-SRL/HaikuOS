@@ -88,7 +88,8 @@ fn create(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         }
     };
     let o = it.new_obj();
-    it.set_proto(o, p)?;
+    p.into_iter().for_each(|p| it.watch(p));
+    it.heap[o].proto = p;
     if !arg(a, 1).is_undef() {
         define_all(it, o, arg(a, 1))?;
     }
@@ -418,11 +419,11 @@ fn symbol(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 fn symbol_for(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let k = it.to_str(arg(a, 0))?;
-    if let Some(x) = it.registry.iter().find(|x| x.0 == k) {
-        return Ok(Value::Sym(x.1.clone()));
+    if let Some(s) = it.registry.get(k.as_str()) {
+        return Ok(Value::Sym(s.clone()));
     }
     let s = Str::symbol(Some(k.as_str()), ATOM);
-    it.registry.push((k, s.clone()));
+    it.registry.insert(k.as_str().into(), s.clone());
     Ok(Value::Sym(s))
 }
 fn key_for(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
@@ -430,7 +431,7 @@ fn key_for(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         let s = it.show(arg(a, 0));
         return it.fail("TypeError", &brief!("{s} is not a symbol"));
     };
-    Ok(it.registry.iter().find(|x| x.1.same(s)).map_or(Value::Undef, |x| x.0.clone().into()))
+    Ok(if it.registry.get(s.as_str()).is_some_and(|x| x.same(s)) { s.as_str().into() } else { Value::Undef })
 }
 fn this_symbol(it: &mut Interp, t: &Value) -> Result<Str, Value> {
     match t {

@@ -163,7 +163,7 @@ impl Host {
         let same = all.len() == show.used.len() && all.iter().zip(&show.used).all(|(a, b)| Rc::ptr_eq(a, b));
         if !same || core::mem::take(&mut show.renew) {
             let text = show.known.iter().map(|k| &*k.text).chain([show.faces.as_str()]);
-            show.images.fonts = show.images.fonts.renew(text.flat_map(crate::font::rules).collect());
+            show.images.fonts = show.images.fonts.renew(text.flat_map(|t| crate::font::rules(t, free)).take(crate::font::MANY).collect());
         }
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
@@ -197,7 +197,7 @@ impl Host {
             moves.leap();
         }
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
-        (engine.limit, images.free) = (limit, limit.free);
+        (engine.limit, images.free, moves.free) = (limit, limit.free, limit.free);
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
         let mut again = true;

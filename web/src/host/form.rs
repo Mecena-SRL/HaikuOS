@@ -50,7 +50,10 @@ impl Interp {
             Key::S(s) if s.is(SYM) => return Ok(None),
             Key::S(s) => {
                 // prima di cercare: c'è un campo con quel nome?
-                if !self.host.doc.walk(Document::ROOT).any(|x| self.host.attr(x, "name") == Some(s.as_str()) || self.host.attr(x, "id") == Some(s.as_str())) {
+                let (h, k) = (&self.host, s.as_str());
+                let top = h.doc.root(n);
+                let known = if top == Document::ROOT { h.ids.contains_key(k) } else { h.doc.walk(top).any(|x| h.attr(x, "name") == Some(k) || h.attr(x, "id") == Some(k)) };
+                if !known {
                     return Ok(None);
                 }
                 s.clone()
@@ -704,6 +707,11 @@ pub static TEXTAREA: &[Def] = &[
     def!(get el "type" |_it, _n| "textarea"),
     FORM_OF, LABELS_OF, VALIDITY, WHY, WILL, CHECK, REPORT, SET_WHY, SEL_START, SEL_END, SEL_DIR, SET_START, SET_END, SET_DIR, SELECT_ALL, SELECT_RANGE, RANGE_TEXT,
 ];
+/// Il posto di `n` in un elenco vivo.
+fn rank(it: &mut Interp, list: &Value, n: NodeId) -> Option<usize> {
+    let (l, h) = it.list_mut(list.obj()?)?;
+    l.items(h).iter().position(|k| *k == n)
+}
 fn option_list(it: &mut Interp, n: NodeId) -> Value {
     let o = it.wrap(n);
     it.once(o, "options", |it| {
@@ -774,7 +782,7 @@ fn of_list(it: &mut Interp, t: &Value) -> Result<NodeId, Value> {
     }
 }
 pub static OPTIONS: &[Def] = &[
-    Def("get length", 0, |it, t, _| { let n = of_list(it, t)?; Ok(it.host.doc.options(n).len().into()) }),
+    Def("get length", 0, super::lists::length),
     Def("set length", 1, |it, t, a| { let n = of_list(it, t)?; set_count(it, n, arg(a, 0))?; it.done() }),
     Def("add", 1, |it, t, a| { let n = of_list(it, t)?; add_option(it, n, a)?; it.done() }),
     Def("remove", 1, |it, t, a| { let n = of_list(it, t)?; remove_option(it, n, a)?; it.done() }),
@@ -797,7 +805,7 @@ pub static OPTION: &[Def] = &[
         }
         it.host.rev += 1
     }),
-    def!(get el "index" |it, n| it.host.doc.select_of(n).and_then(|s| it.host.doc.options(s).iter().position(|o| *o == n)).unwrap_or(0)),
+    def!(get el "index" |it, n| it.host.doc.select_of(n).and_then(|s| { let l = option_list(it, s); rank(it, &l, n) }).unwrap_or(0)),
     def!(get el "form" |it, n| { let f = it.host.doc.select_of(n).and_then(|s| it.host.doc.form_of(s)); it.node_val(f) }),
 ];
 pub static DATALIST: &[Def] = &[Def("get options", 0, |it, t, _| {
@@ -965,6 +973,10 @@ fn rows(d: &Document, t: NodeId) -> Vec<NodeId> {
     let body = d.children(t).iter().copied().flat_map(|k| if is(k, "tr") { alloc::vec![k] } else if is(k, "tbody") { d.children(k).iter().copied().filter(|k| is(*k, "tr")).collect() } else { Vec::new() });
     part("thead").into_iter().chain(body).chain(part("tfoot")).collect()
 }
+fn row_list(it: &mut Interp, t: NodeId) -> Value {
+    let o = it.wrap(t);
+    it.once(o, "rows", |it| it.new_ex("HTMLCollection", Ex::List(List::new(t, Pick::Rows, Vec::new()))).into())
+}
 fn table_of(it: &Interp, n: NodeId) -> Option<NodeId> {
     let mut at = it.host.doc.parent(n);
     while let Some(x) = at.filter(|x| !it.host.is_html(*x, "table")) {
@@ -1015,7 +1027,7 @@ fn part(it: &mut Interp, n: NodeId, name: &str, make: bool) -> Res {
     Ok(it.wrap(k).into())
 }
 pub static TABLE: &[Def] = &[
-    def!(get el "rows" |it, n| { let o = it.wrap(n); it.once(o, "rows", |it| it.new_ex("HTMLCollection", Ex::List(List::new(n, Pick::Rows, Vec::new()))).into()) }),
+    def!(get el "rows" |it, n| row_list(it, n)),
     def!(get el "tBodies" |it, n| list_of(it, n, "tBodies", |d, t, k| d.parent(k) == Some(t) && d.element(k).is_some_and(|e| e.is_html("tbody")))),
     def!(get el "tHead" |it, n| part(it, n, "thead", false)?),
     def!(get el "tFoot" |it, n| part(it, n, "tfoot", false)?),
@@ -1044,7 +1056,7 @@ pub static SECTION: &[Def] = &[
 ];
 pub static ROW: &[Def] = &[
     def!(get el "cells" |it, n| list_of(it, n, "cells", |d, t, k| d.parent(k) == Some(t) && d.element(k).is_some_and(|e| e.is_html("td") || e.is_html("th")))),
-    def!(get el "rowIndex" |it, n| table_of(it, n).and_then(|t| rows(&it.host.doc, t).iter().position(|r| *r == n)).map_or(-1, |i| i as i32)),
+    def!(get el "rowIndex" |it, n| table_of(it, n).and_then(|t| { let l = row_list(it, t); rank(it, &l, n) }).map_or(-1, |i| i as i32)),
     def!(get el "sectionRowIndex" |it, n| it.host.doc.parent(n).and_then(|p| kids(it, p, &["tr"]).iter().position(|r| *r == n)).map_or(-1, |i| i as i32)),
     def!(fun el "insertCell" 0 |it, n, a| { let v = kids(it, n, &["td", "th"]); put_new(it, n, &v, arg(a, 0), "td")? }),
     def!(fun el "deleteCell" 1 |it, n, a| { let v = kids(it, n, &["td", "th"]); delete(it, &v, arg(a, 0))? }),
