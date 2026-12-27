@@ -84,10 +84,13 @@ impl Song {
         self.tracks.iter().enumerate().any(|(i, t)| m.tiene(i, t) && t.regions.iter().any(|r| r.at < a && r.end() > da))
     }
     /// Il brano come lo sente chi riceve il mix. Il solo serve a chi lavora: qui non conta.
-    fn mix(&self, m: Mix) -> Song {
+    fn mix(&self, m: Mix, a: u32) -> Song {
         let mut s = Song { cycle_on: false, click: false, ..self.clone() };
         for (i, t) in s.tracks.iter_mut().enumerate() {
             (t.mute, t.solo) = (!m.tiene(i, t), false);
+            // Dopo la parte resta solo la coda degli effetti, non ciò che viene dopo nel brano.
+            t.regions.retain(|r| r.at < a);
+            t.regions.iter_mut().for_each(|r| r.len = r.len.min(a - r.at));
         }
         if let Mix::Traccia(_) = m {
             s.master.vol = 80;
@@ -127,7 +130,7 @@ pub struct Uscita {
 impl Uscita {
     /// Il brano da `parte.0` a `parte.1` (in tick), più la coda; l'etichetta va nella canzone leggera.
     pub fn new(song: &Song, m: Mix, parte: (u32, u32), come: Come, t: &Etichetta, bank: &mut Bank) -> Result<Uscita> {
-        let mut motore = Engine::with(&song.mix(m), come.hz, None, bank);
+        let mut motore = Engine::with(&song.mix(m, parte.1), come.hz, None, bank);
         motore.seek(parte.0);
         let tutti = come.lungo(song, parte);
         let mut enc = come.mp3.then(|| Mp3Encoder::new(come.hz, KBPS, tutti)).transpose()?;
@@ -253,7 +256,9 @@ mod tests {
         let b = tutto(&s, Mix::Intero, parte, cd, &e);
         assert_eq!(b.len() as u64, cd.byte(&s, parte));
         assert!(lontani(&intero, &pcm(&b)) < 1e-6);
-        // Alla fine è silenzio.
+        // Dopo la parte c'è solo la sua coda, anche se il ritornello va avanti; alla fine è silenzio.
+        let sec = |k: usize| forza(&intero[intero.len() - k * 96_000..][..96_000]);
+        assert!(sec(2) < sec(4) * 0.02, "{} {}", sec(2), sec(4));
         assert!(intero[intero.len() - 20..].iter().all(|x| x.abs() < 0.001));
     }
 }
