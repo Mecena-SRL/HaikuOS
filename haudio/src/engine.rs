@@ -368,6 +368,8 @@ pub struct Engine {
     house: Option<u32>,
     /// Il volume del computer, su ogni uscita.
     loud: i32,
+    /// La porta voluta dalla persona, per le uscite e per gli ingressi: scheda e numero.
+    choice: [Option<(String, u8)>; 2],
     quotas: Vec<(u16, Quota)>,
     next: u32,
     /// Microsecondi di giri fatti: l'ora dei messaggi MIDI.
@@ -396,7 +398,7 @@ impl Engine {
     const SAID: usize = 256;
 
     pub fn new() -> Engine {
-        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
+        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, choice: [None, None], quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
     }
 
     /// Una scheda in più. Se era stata staccata riprende il suo posto, e i suoni che la volevano.
@@ -494,7 +496,14 @@ impl Engine {
         self.slots.iter().enumerate().flat_map(|(c, s)| s.card.ports().iter().enumerate().map(move |(p, port)| (Dev { card: c as u8, port: p as u8 }, s.card.name(), port)))
     }
 
-    /// La porta da usare se nessuno sceglie: collegata, Bluetooth, USB e cuffie prima degli altoparlanti. Per
+    /// La porta voluta da qui in poi per ciò che esce o entra, o `None` per lasciar fare al motore. Se non è
+    /// collegata si aspetta che torni, e intanto si fa come senza.
+    pub fn choose(&mut self, input: bool, port: Option<(&str, u8)>) {
+        self.choice[input as usize] = port.map(|(n, p)| (n.into(), p));
+        self.settle();
+    }
+
+    /// La porta da usare: quella voluta, se c'è; se no la prima collegata, Bluetooth, USB e cuffie prima degli altoparlanti. Per
     /// ascoltare il Bluetooth viene dopo gli altri microfoni: finché ascolta, la musica nelle cuffie è una telefonata.
     pub fn default_port(&self, input: bool) -> Option<Dev> {
         use crate::hal::Kind::*;
@@ -509,7 +518,8 @@ impl Engine {
             Hdmi => 7,
             Digital => 8,
         };
-        self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(_, _, p)| (!p.plugged, rank(p))).map(|(d, _, _)| d)
+        let wanted = |d: &Dev, name: &str| self.choice[input as usize].as_ref().is_some_and(|(n, p)| n == name && *p == d.port);
+        self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(d, name, p)| (!p.plugged, !wanted(d, name), rank(p))).map(|(d, _, _)| d)
     }
 
     fn port(&self, d: Dev) -> Option<&Port> {

@@ -4150,6 +4150,42 @@ fn main() {
         shot(&mut d, &dir, "wifi_aereo");
         haiku_desk::wifi::accendi(true);
     }
+    // Impostazioni › Suono con un motore finto: tutto automatico, poi scelto, poi senza schede.
+    if want("suono") {
+        use haiku_desk::porte::{self, Cosa, Motore, Porta};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static FASE: AtomicU32 = AtomicU32::new(0);
+        static MOTORE: Motore = Motore {
+            porte: || {
+                let f = FASE.load(Relaxed);
+                let p = |scheda: &str, numero, cosa, ingresso, collegata, usata| Porta { scheda: scheda.into(), numero, cosa, ingresso, collegata, usata };
+                let v = vec![
+                    p("Intel HDA, Realtek ALC257", 0, Cosa::Altoparlanti, false, true, f == 1),
+                    p("Intel HDA, Realtek ALC257", 1, Cosa::Microfono, true, true, f == 0),
+                    p("WH-1000XM4", 0, Cosa::Bluetooth, false, true, f == 0),
+                    p("WH-1000XM4", 1, Cosa::Bluetooth, true, true, false),
+                    p("Scarlett 2i2 USB", 0, Cosa::Usb, false, true, false),
+                    p("Scarlett 2i2 USB", 1, Cosa::Usb, true, f == 0, false),
+                ];
+                if f == 2 { vec![] } else { v }
+            },
+            scegli: |_, _| {},
+        };
+        porte::set(&MOTORE);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "suono_categorie");
+        let st = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st, haiku_desk::apps::settings::Pane::Sound);
+        shot(&mut d, &dir, "suono_da_solo");
+        porte::load("haikusuono1\n0\t0\tIntel HDA, Realtek ALC257\n1\t1\tScarlett 2i2 USB\n");
+        FASE.store(1, Relaxed);
+        shot(&mut d, &dir, "suono_scelto");
+        FASE.store(2, Relaxed);
+        porte::load("haikusuono1\n");
+        shot(&mut d, &dir, "suono_assente");
+    }
     // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
     if want("bluetooth") {
         use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Radio, Stato};
