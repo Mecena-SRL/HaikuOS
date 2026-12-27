@@ -11,7 +11,8 @@
 | Driver | RDNA 2, schede: Navi 21, 22, 23 e 24 (da Radeon RX 6400 a 6950) | come sopra |
 | Driver | RDNA 2, dentro un processore: Steam Deck, anche OLED; Ryzen 6000 e 7020 (portatili), 7000 e 9000 (da scrivania) | come sopra |
 | Driver | l'ultima GCN: Vega 10, 12 e 20 (Radeon RX Vega 56 e 64, Radeon VII, MacBook Pro 15" 2018), Ryzen dal 2000 al 5000 | come sopra |
-| Driver | le altre GCN | da fare: prima Radeon RX 400 e 500 |
+| Driver | la terza GCN e la quarta: Topaz, Tonga, Fiji (R9 285, 380, Fury, tante Radeon dei portatili), Polaris 10, 11 e 12 (Radeon RX 400 e 500, MacBook Pro 15" 2016 e 2017), Vega M | come sopra |
+| Driver | le altre GCN: Radeon HD 7000, R9 280 e 290; i processori Carrizo e Stoney | da fare |
 
 **Mai provato su una scheda vera.**
 
@@ -47,13 +48,14 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 | Parte | File | Come |
 |---|---|---|
 | Firmware | `amd/psp.rs` | il processore di sicurezza della scheda li controlla e li avvia, uno per volta, nell'ordine di AMD |
-| Memoria | `amd/pages.rs` | tabelle a 4 livelli nella memoria della scheda: da 4 GB la RAM, da 16 GB la memoria della scheda a pagine da 2 MB |
+| Memoria | `amd/pages.rs` | tabelle a 4 livelli nella memoria della scheda: da 4 GB la RAM, da 8 GB la memoria della scheda a pagine da 2 MB |
+| Prima delle Vega | `amd/early.rs` | chi governa la corrente, che lì fa partire tutto il resto, e le tabelle a 2 livelli |
 | Accensione, differenze tra i modelli | `amd/chip.rs` | regolazioni di fabbrica in una tabella, unità spente lette dai fusibili, la coda |
 | Comandi | `amd.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 
-- **Firmware.** Sono di AMD, chiusi e firmati: senza, la scheda non esegue niente. Ivan li ha permessi, nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/amdgpu`, un archivio per generazione, 1,5 MB in tutto; la licenza permette di darli insieme al sistema e vieta di guardarci dentro. Il kernel ne controlla l'impronta e apre solo l'archivio della scheda che trova.
+- **Firmware.** Sono di AMD, chiusi e firmati: senza, la scheda non esegue niente. Ivan li ha permessi, nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/amdgpu`, un archivio per generazione, 1,8 MB in tutto; la licenza permette di darli insieme al sistema e vieta di guardarci dentro. Il kernel ne controlla l'impronta e apre solo l'archivio della scheda che trova.
 - **Prima guardare, poi toccare.** Nome, misura della memoria, firmware, processore di sicurezza ancora spento: se qualcosa non torna il driver rinuncia senza aver scritto niente, e resta lo schermo del firmware.
-- **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato. Sul MacBook lo schermo è attaccato proprio a questa scheda. Il driver tiene per sé 18 MB subito dopo lo schermo; in cima alla memoria lascia stare ciò che ci ha messo il firmware.
+- **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato. Sul MacBook lo schermo è attaccato proprio a questa scheda. Il driver tiene per sé 18 MB subito dopo lo schermo, prima delle Vega fino a 34; in cima alla memoria lascia stare ciò che ci ha messo il firmware.
 - **Confini.** Ogni buffer ha i suoi limiti, controllati dalla scheda. Un indirizzo sbagliato trova una pagina a perdere e resta scritto nei registri.
 - **Un programma che non finisce** entro 5 secondi si butta via e la coda riparte: gli altri lavori si rifanno. Dopo tre volte di fila il driver spegne motore e tabelle: la scheda non arriva più alla RAM.
 - **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
@@ -61,12 +63,14 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 
 Da un modello all'altro cambia poco, e sta tutto in tabelle (`chip.rs`, `psp.rs`):
 
-| | Vega e Ryzen dal 2000 al 5000 | RDNA 1 | RDNA 2, schede | RDNA 2, dentro un processore |
-|---|---|---|---|---|
-| Registri | altrove la coda e gli errori delle tabelle delle pagine | quelli di partenza | si spostano il motore di calcolo e le sue tabelle delle pagine | in più, le tabelle del resto della scheda |
-| Unità spente in fabbrica | una per una | a coppie | anche file intere | anche file intere; su Steam Deck e Ryzen 6000 le tabelle vanno avvisate |
-| Processore di sicurezza | nelle schede si accende in 2 passi, nei Ryzen è già acceso; il calcolo lo avvia il driver | si accende in 3 passi | in 4 | è quello del computer, già acceso: gli si danno solo i firmware del calcolo |
-| Memoria | sua, o una parte della RAM | sua | sua | una parte della RAM, messa via dal firmware del computer |
+| | Terza e quarta GCN | Vega e Ryzen dal 2000 al 5000 | RDNA 1 | RDNA 2, schede | RDNA 2, dentro un processore |
+|---|---|---|---|---|---|
+| Registri | altrove quasi tutti quelli della memoria | altrove la coda e gli errori delle tabelle delle pagine | quelli di partenza | si spostano il motore di calcolo e le sue tabelle delle pagine | in più, le tabelle del resto della scheda |
+| Unità spente in fabbrica | una per una | una per una | a coppie | anche file intere | anche file intere; su Steam Deck e Ryzen 6000 le tabelle vanno avvisate |
+| Chi carica i firmware | chi governa la corrente (SMU), che il driver deve prima avviare | il processore di sicurezza: nelle schede si accende in 2 passi, nei Ryzen è già acceso; il calcolo lo avvia il driver | si accende in 3 passi | in 4 | è quello del computer, già acceso: gli si danno solo i firmware del calcolo |
+| Memoria | sua; tabelle a 2 livelli, pagine da 4 KB | sua, o una parte della RAM | sua | sua | una parte della RAM, messa via dal firmware del computer |
+
+**Prima delle Vega**, tre cose in più. Il programma di chi governa la corrente si scrive parola per parola nella sua memoria, e parte in tre modi: subito, dopo il controllo della firma, o è già acceso. Ce ne sono fino a quattro per lo stesso chip: li sceglie la revisione, e nelle prime Polaris un fusibile. Le tabelle della memoria della scheda peserebbero 16 MB da scrivere all'avvio: si scrivono quando un programma ne chiede un pezzo.
 
 Due Ryzen hanno firmware diversi a parità di numero PCI: il 3000 da scrivania si riconosce dalla revisione, il 2000 chiedendo a chi governa la corrente che versione è. Anche i Ryzen 2000 e 3000 più piccoli hanno il numero degli altri: li dice un registro.
 
@@ -75,19 +79,20 @@ Da fare, dopo la prima prova su una scheda vera:
 - **Frequenza ed energia.** Oggi resta la frequenza che dà il firmware: la scheda può andare più piano di quanto sa.
 - Riavvio della scheda intera: se il processore di sicurezza è già acceso (riavvio a caldo) oggi serve spegnere e riaccendere il computer.
 - Modi video, cambio di pagina senza strappi, copie col motore a parte (SDMA).
-- Le GCN prima delle Vega, e le famiglie dopo (RDNA 3 e 4).
+- Le GCN che mancano nel §1, e le famiglie dopo (RDNA 3 e 4).
+- In tre modelli di RX 480 Linux scrive anche due registri del regolatore di tensione (`gfx_v8_0.c`): qui non si fa.
 
-Da verificare sulla scheda: se sul MacBook il processore di sicurezza è ancora spento quando parte HaikuOS; se il firmware usa altra memoria oltre a schermo e cima; se dentro un processore il calcolo si sveglia senza chiederlo a chi governa la corrente; se una Vega lavora bene col solo firmware che ha a bordo per ventola e frequenza (quello di Linux non lo si carica); la precisione delle funzioni del §3.
+Da verificare sulla scheda: se sul MacBook il processore di sicurezza è ancora spento quando parte HaikuOS; se il firmware usa altra memoria oltre a schermo e cima; se dentro un processore il calcolo si sveglia senza chiederlo a chi governa la corrente; se una Vega lavora bene col solo firmware che ha a bordo per ventola e frequenza (quello di Linux non lo si carica); prima delle Vega, se ventola e frequenza vanno bene col firmware caricato ma senza dirgli di regolarle, e la velocità dell'orologio di Topaz, Tonga, Fiji e Vega M; la precisione delle funzioni del §3.
 
 ## 5. Prove del driver (`gpudrv/tests/amd.rs`)
 
-QEMU non imita nessuna GPU AMD: il banco è una scheda finta, severa, per 22 modelli: cinque di RDNA 1, otto di RDNA 2, tre Vega e sei Ryzen dal 2000 al 5000.
+QEMU non imita nessuna GPU AMD: il banco è una scheda finta, severa, per 36 modelli: cinque di RDNA 1, otto di RDNA 2, tre Vega, sei Ryzen dal 2000 al 5000 e quattordici prima delle Vega (`tests/amd/early.rs`).
 
 - Il processore di sicurezza vuole ogni firmware al momento giusto e nel posto giusto. Ciò che la CPU scrive nella memoria della scheda arriva solo quando lo si spinge. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. Comandi e registri si leggono dai bit, e i programmi girano nel simulatore del §3.
 - Dodici prove: le dieci uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
-- 406 guasti messi apposta nel driver, uno per volta: 372 scoperti. Per gli altri o si è tolto codice che non serviva, o si è resa più severa la scheda finta: ora si vedono tutti.
+- 663 guasti messi apposta nel driver, uno per volta: 613 scoperti. Per gli altri o si è tolto codice che non serviva, o si è resa più severa la scheda finta: ora si vedono tutti, tranne quattro che non cambiano niente.
 - I valori attesi dei registri vengono dai nomi e dai campi di Linux, non dal driver.
-- In QEMU il kernel apre i tre archivi e ne riconosce le impronte: da 0,2 a 0,4 secondi ciascuno, sull'emulatore.
+- In QEMU il kernel apre i quattro archivi e ne riconosce le impronte: da 0,2 a 0,4 secondi ciascuno, sull'emulatore.
 
 Questo dice che il driver fa ciò che fanno Linux e Mesa, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
 
