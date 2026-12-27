@@ -12,6 +12,7 @@ mod deck;
 pub mod gen;
 pub mod mano;
 pub mod monta;
+pub mod musicisti;
 pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
@@ -76,6 +77,9 @@ pub struct Groove {
     /// Quantità di rullate e swing, 0..=100.
     pub fill: u8,
     pub swing: u8,
+    pub modo: musicisti::Modo,
+    /// I colpi messi e tolti a mano.
+    pub tuoi: musicisti::Tuoi,
 }
 
 pub const KICK: u8 = 1;
@@ -85,7 +89,7 @@ pub const PERC: u8 = 8;
 
 impl Default for Groove {
     fn default() -> Groove {
-        Groove { who: 0, x: 40, y: 55, parts: KICK | HATS | TOMS, fill: 40, swing: 0 }
+        Groove { who: 0, x: 40, y: 55, parts: KICK | HATS | TOMS, fill: 40, swing: 0, modo: Default::default(), tuoi: Default::default() }
     }
 }
 
@@ -877,15 +881,17 @@ impl Song {
                     let max = (MAX_BARS * 4 * TPQ) as i64;
                     let at = num(0)?.clamp(0, max - 1);
                     let len = num(1)?.clamp(1, max - at);
+                    let bit = |i: usize| num(i).map_or(0, |x| x as u32);
+                    let modo = |i: usize| if v.len() < i + 4 { Default::default() } else { musicisti::Modo { idea: bit(i) as u8, dietro: bit(i + 1).min(50) as u8, segue: bit(i + 2) == 1, spazio: bit(i + 3) == 1 } };
                     let body = match v.get(6).copied() {
                         Some("batterista") => {
                             let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
-                            Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)? })
+                            Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)?, modo: modo(13), tuoi: core::array::from_fn(|i| (bit(17 + 2 * i), bit(18 + 2 * i))) })
                         }
                         Some("loop") => Body::Loop(num(7)?.clamp(0, gen::LOOPS as i64 - 1) as u16),
                         Some("sessione") => {
                             let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
-                            Body::Session(Player { kind: g(7)?.min(2), style: g(8)?.min(studio::STYLES.len() as u8 - 1), x: g(9)?, y: g(10)? })
+                            Body::Session(Player { kind: g(7)?.min(2), style: g(8)?.min(studio::STYLES.len() as u8 - 1), x: g(9)?, y: g(10)?, modo: modo(11) })
                         }
                         Some("passi") => Body::Steps(Steps { grid: num(7)?.clamp(1, 24) as u8, len: num(8)?.clamp(1, 64) as u8, rows: Vec::new() }),
                         Some("audio") => Body::Audio(AudioRef { path: String::new(), bpm: num(7)?.clamp(0, 300) as u16, tune: num(8)?.clamp(0, 100) as u8, flex: num(9)? == 1 }),
@@ -955,11 +961,18 @@ impl Song {
 
 /// Una regione in testo: la riga `regione` e quelle del suo contenuto.
 fn region_text(r: &Region) -> String {
+    let modo = |m: &musicisti::Modo| format!(" {} {} {} {}", m.idea, m.dietro, m.segue as u8, m.spazio as u8);
     let body = match &r.body {
         Body::Midi(_) => String::from("midi"),
-        Body::Drums(g) => format!("batterista {} {} {} {} {} {}", g.who, g.x, g.y, g.parts, g.fill, g.swing),
+        Body::Drums(g) => {
+            let mut s = format!("batterista {} {} {} {} {} {}{}", g.who, g.x, g.y, g.parts, g.fill, g.swing, modo(&g.modo));
+            if g.tuoi != musicisti::Tuoi::default() {
+                g.tuoi.iter().for_each(|t| s += &format!(" {} {}", t.0, t.1));
+            }
+            s
+        }
         Body::Loop(id) => format!("loop {id}"),
-        Body::Session(p) => format!("sessione {} {} {} {}", p.kind, p.style, p.x, p.y),
+        Body::Session(p) => format!("sessione {} {} {} {}{}", p.kind, p.style, p.x, p.y, modo(&p.modo)),
         Body::Steps(st) => format!("passi {} {}", st.grid, st.len),
         Body::Audio(a) => format!("audio {} {} {}", a.bpm, a.tune, a.flex as u8),
     };

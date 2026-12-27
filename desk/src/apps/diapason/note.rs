@@ -15,7 +15,7 @@ const FORZA: i32 = 52;
 pub(super) struct Rullo {
     /// Aperto; e se i tasti (Canc, le frecce, copia) vanno alle note o ai pezzi.
     pub su: bool,
-    /// Che cosa si vede sotto: 0 le note, 1 gli accordi (`armonia`).
+    /// Che cosa si vede sotto: 0 le note, 1 gli accordi (`armonia`), 2 i musicisti (`musica`).
     pub scheda: u8,
     pub fuoco: bool,
     pub pezzo: Option<Pezzo>,
