@@ -586,11 +586,11 @@ impl<'a, 'p> Giro<'a, 'p> {
             126 => uno!(|a| 0 - a),
             127 => uno!(|a| b(-f(a))),
             128 => due!(|a, c| a + c),
-            129 => due!(|a, c| b(f(a) + f(c))),
+            129 => due!(|a, c| self.piu(x, a, c)),
             130 => due!(|a, c| a - c),
             131 => due!(|a, c| b(f(a) - f(c))),
             132 => due!(|a, c| a * c),
-            133 => due!(|a, c| b(f(a) * f(c))),
+            133 => due!(|a, c| self.per(x, a, c)),
             134 => due!(|a, c| a / c),
             135 => due!(|a, c| b(i(a) / i(c))),
             136 => due!(|a, c| b(f(a) / f(c))),
@@ -604,8 +604,8 @@ impl<'a, 'p> Giro<'a, 'p> {
             140 => due!(|a, c| b(f(a) - f(c) * (f(a) / f(c)).trunc())),
             141 => due!(|a, c| b(f(a) - f(c) * (f(a) / f(c)).floor())),
             142 | 143 => {
-                let k = f(self.uno(q(1)?)?);
-                uno!(|a| b(f(a) * k))
+                let k = self.uno(q(1)?)?;
+                uno!(|a| self.per(x, a, k))
             }
             144..=148 => self.prodotto(op, x, q(0)?, q(1)?)?,
             // Somma e riporto, differenza e prestito; prodotto da 64 bit in due metà.
@@ -695,6 +695,24 @@ impl<'a, 'p> Giro<'a, 'p> {
             return Err(Errore::Rotto("un risultato di un altro tipo"));
         }
         Ok(Valore::Numeri(v))
+    }
+
+    /// Un prodotto; e chi lo somma può farlo insieme a lui, se il programma non chiede di tenerli separati.
+    fn per(&mut self, x: &Istr, a: U<'a>, c: U<'a>) -> U<'a> {
+        let r = b(f(a) * f(c));
+        if self.p.m.deco(x.id, deco::SEPARATI).is_none() {
+            self.prodotti.insert(r.id(), (a, c));
+        }
+        r
+    }
+    fn piu(&mut self, x: &Istr, a: U<'a>, c: U<'a>) -> U<'a> {
+        let libera = self.p.m.deco(x.id, deco::SEPARATI).is_none();
+        let prodotto = |v: U<'a>| self.prodotti.get(&v.id()).copied().filter(|_| libera);
+        match (prodotto(a), prodotto(c)) {
+            (Some((d, e)), _) => b(f(d).mad(f(e), f(c))),
+            (_, Some((d, e))) => b(f(d).mad(f(e), f(a))),
+            _ => b(f(a) + f(c)),
+        }
     }
 
     fn coppia(&mut self, w: &[u32], h: impl Fn(U<'a>, U<'a>) -> (U<'a>, U<'a>)) -> Esito<Vec<U<'a>>> {

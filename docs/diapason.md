@@ -9,7 +9,7 @@
 | Brano | `suite/src/diapason/mod.rs` | Tracce, pezzi, accordi, sezioni, ciclo. Un file di testo `.diapason`, leggibile, che si riapre anche con righe sconosciute. |
 | Montaggio | `suite/src/diapason/monta.rs` | Tagliare, spostare, accorciare, copiare. Un pezzo accorciato tiene tutto il suo contenuto (`Region::skip`); chi arriva copre chi c'era e due pezzi non si sovrappongono mai. |
 | Note | `suite/src/diapason/scrivi.rs` | Leggere e riscrivere le note di un pezzo, e le mosse su quelle scelte (`Song::{suonate, scrivi, muovi}`). |
-| Musicisti | `gen.rs`, `studio.rs` | Le note di un pezzo: scritte a mano, o suonate da batterista e musicisti seguendo gli accordi. |
+| Musicisti | `musicisti.rs`, `gen.rs`, `studio.rs` | Le note di un pezzo: scritte a mano, o suonate da batterista e musicisti seguendo gli accordi. |
 | La mano | `mano.rs` | Come una persona suona ciò che è scritto (§4). |
 | Motore | `sound.rs`, `plugin.rs` | Strumenti, effetti (`prisma::audio::fx`), mix. |
 | Brano di prova | `vento.rs` | «Vento di mare», 42 battute, 7 tracce, solo strumenti registrati. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
@@ -31,7 +31,7 @@ Regole:
 2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
 4. Registrare, con le «prove» (§6). Fatta.
-5. Accordi (§8, fatti), musicisti, Semplice.
+5. Accordi (§8, fatti), musicisti (§9, fatti), Semplice.
 6. Master e consegna.
 
 ## 3. Il formato degli effetti
@@ -149,13 +149,24 @@ Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta
 
 Mancano gli accordi letti da una registrazione, il basso diverso dalla fondamentale («Do/Mi»), la scelta della posizione, e la scheda «Tempo e tonalità»: cambiare tonalità oggi non trasporta le note.
 
-## 9. Provare
+## 9. I musicisti
+
+`desk/src/apps/diapason/musica.rs`; il modello è in `suite/src/diapason/musicisti.rs`, che cosa suonano in `gen.rs` e `studio.rs`. Si aprono con P o dalla scheda «Musicisti» sotto il brano.
+
+- **Una traccia si affida a una persona** (`Song::affida`): dodici batteristi, quattro bassisti, cinque fra tastiere e archi, quattro chitarristi, ognuno con un nome e due parole. Le note scritte diventano pezzi suonati da lei, forti e ricchi com'erano; cambiando persona i pezzi restano dove sono. «Suono io» la riporta a chi scrive.
+- **La batteria dall'alto**: attorno a ogni tamburo la battuta gira in senso orario, dal battere in cima, un punto per sedicesimo, più grande se il colpo è più forte. Un tocco sul tamburo lo fa sentire; un tocco su un punto mette o toglie il colpo in ogni battuta del pezzo (`Groove::tuoi`), e resta anche se lei cambia idea.
+- **Il quadrato**: piano o forte, semplice o ricco, un punto numerato per ogni parte del brano. Quanto forte si tira anche dalla linea sulla traccia: è lo stesso numero.
+- **Di lato**: forza, ricchezza, quanto sta indietro sul tempo, le rullate, che cosa suona della batteria, e che cosa ascolta. Dove si canta lascia spazio: i tom e le note più fitte si tolgono. «Un'altra idea» (I) dice la stessa cosa in un altro modo, sei idee in tutto; «Fallo diventare note» le lascia scritte.
+
+Mancano gli accenti degli archi per il batterista e i batteristi con le spazzole.
+
+## 10. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 10. Che cosa manca, detto chiaro
+## 11. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.

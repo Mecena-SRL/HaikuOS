@@ -109,10 +109,10 @@ libreria!(X11Xcb c"libX11-xcb.so.1" {
     fn XGetXCBConnection(P) -> P;
 });
 impl Xcb {
-    /// Com'è adesso la finestra; niente se non c'è più.
-    unsafe fn geometria(&self, c: P, finestra: u32) -> Option<Geometria> {
+    /// Com'è la finestra, chiesto prima; niente se non c'è più.
+    unsafe fn misure(&self, c: P, domanda: Domanda) -> Option<Geometria> {
         let mut guasto = null_mut();
-        let g = (self.xcb_get_geometry_reply)(c, (self.xcb_get_geometry)(c, finestra), &mut guasto);
+        let g = (self.xcb_get_geometry_reply)(c, domanda, &mut guasto);
         let r = g.as_ref().copied();
         free(g.cast());
         free(guasto);
@@ -130,20 +130,23 @@ struct FinestraX {
     /// La memoria è in comune con chi mostra, col nome che le dà lui; se no è solo nostra, e passa dal filo.
     comune: Option<(XcbShm, u32)>,
     sola: Vec<u32>,
+    /// La domanda che va dietro all'ultima immagine: risponde quando chi mostra l'ha letta, e dice quant'è grande la finestra.
+    attesa: Option<Domanda>,
+    giusta: bool,
     prossimo: Instant,
 }
 unsafe impl Send for FinestraX {}
 impl FinestraX {
     unsafe fn nuova(c: P, finestra: u32, lati: [u16; 2]) -> Option<FinestraX> {
         let x = Xcb::apri()?;
-        let fondo = x.geometria(c, finestra)?.fondo;
+        let fondo = x.misure(c, (x.xcb_get_geometry)(c, finestra))?.fondo;
         if fondo != 24 && fondo != 32 {
             return None;
         }
         let gc = (x.xcb_generate_id)(c);
         // Senza avvisi su ciò che resta scoperto (XCB_GC_GRAPHICS_EXPOSURES).
         (x.xcb_create_gc)(c, gc, finestra, 1 << 16, &0);
-        let mut f = FinestraX { x, c, finestra, gc, fondo, lati, mem: null_mut(), comune: None, sola: Vec::new(), prossimo: Instant::now() };
+        let mut f = FinestraX { x, c, finestra, gc, fondo, lati, mem: null_mut(), comune: None, sola: Vec::new(), attesa: None, giusta: true, prossimo: Instant::now() };
         f.in_comune();
         if f.comune.is_none() {
             f.sola = vec![0; lati[0] as usize * lati[1] as usize];
@@ -179,6 +182,10 @@ impl FinestraX {
 }
 impl Finestra for FinestraX {
     fn foglio(&mut self) -> Option<*mut u32> {
+        if let Some(d) = self.attesa.take() {
+            // SAFETY: la domanda l'ha fatta `mostra`.
+            self.giusta = unsafe { self.x.misure(self.c, d) }?.lati == self.lati;
+        }
         Some(self.mem)
     }
     /// X non dice quando lo schermo cambia: sessanta fotogrammi al secondo.
@@ -189,8 +196,8 @@ impl Finestra for FinestraX {
     }
     fn mostra(&mut self) -> VkResult {
         let (x, c, [larga, alta]) = (&self.x, self.c, self.lati);
-        // SAFETY: la memoria ha `alta` righe da `larga` pixel. La domanda dopo l'immagine risponde quando chi mostra l'ha già letta.
-        let g = unsafe {
+        // SAFETY: la memoria ha `alta` righe da `larga` pixel, e nessuno la tocca prima della risposta.
+        unsafe {
             if let Some((s, nome)) = &self.comune {
                 (s.xcb_shm_put_image)(c, self.finestra, self.gc, larga, alta, 0, 0, larga, alta, 0, 0, self.fondo, 2, 0, *nome, 0);
             } else {
@@ -201,13 +208,15 @@ impl Finestra for FinestraX {
                     (x.xcb_put_image)(c, 2, self.finestra, self.gc, larga, n as u16, 0, y as i16, 0, self.fondo, n * larga as u32 * 4, self.mem.add((y * larga as u32) as usize));
                 }
             }
-            x.geometria(c, self.finestra)
-        };
-        g.map_or(VK_ERROR_SURFACE_LOST_KHR, |g| if g.lati == self.lati { VK_SUCCESS } else { VK_SUBOPTIMAL_KHR })
+            self.attesa = Some((x.xcb_get_geometry)(c, self.finestra));
+            (x.xcb_flush)(c);
+        }
+        if self.giusta { VK_SUCCESS } else { VK_SUBOPTIMAL_KHR }
     }
 }
 impl Drop for FinestraX {
     fn drop(&mut self) {
+        self.foglio();
         // SAFETY: cose fatte da `nuova`.
         unsafe {
             if let Some((s, nome)) = &self.comune {
@@ -444,7 +453,7 @@ unsafe fn posto(s: VkSurfaceKHR) -> Option<Posto> {
 /// Le misure della finestra; quelle di Wayland le decide chi disegna.
 unsafe fn misure(s: VkSurfaceKHR) -> Option<VkExtent2D> {
     match posto(s)? {
-        Posto::X(c, f) => Xcb::apri()?.geometria(c, f).map(|g| VkExtent2D { width: g.lati[0] as u32, height: g.lati[1] as u32 }),
+        Posto::X(c, f) => Xcb::apri().and_then(|x| x.misure(c, (x.xcb_get_geometry)(c, f))).map(|g| VkExtent2D { width: g.lati[0] as u32, height: g.lati[1] as u32 }),
         _ => Some(VkExtent2D { width: !0, height: !0 }),
     }
 }

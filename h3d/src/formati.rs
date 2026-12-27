@@ -157,5 +157,5 @@ pub fn curva<'a>(c: F<'a>) -> F<'a> {
     c.lt(0.0031308).sel(c * 12.92, polinomio(c.sqrt().sqrt(), [0.07847157, -0.32902765, 1.1175414, 0.19781598, -0.06480132]))
 }
 fn polinomio<'a>(x: F<'a>, c: [f32; 5]) -> F<'a> {
-    c[2..].iter().fold(x * c[0] + c[1], |v, k| v * x + *k)
+    c[2..].iter().fold(x.mad(c[0], c[1]), |v, k| v.mad(x, *k))
 }

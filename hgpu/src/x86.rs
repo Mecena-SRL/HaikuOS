@@ -31,7 +31,7 @@ pub enum Level {
     Sse2,
     /// Dal 2008.
     Sse41,
-    /// Dal 2013: 8 fili per volta.
+    /// Dal 2013: 8 fili per volta, e `FMad` in un colpo solo (AVX2 e FMA).
     Avx2,
 }
 impl Level {
@@ -108,6 +108,10 @@ pub const DIVPD: Enc = Enc(1, 1, 0x5e);
 pub const VINSERTI128: Enc = Enc(1, 3, 0x38);
 const PINSRD: Enc = Enc(1, 3, 0x22);
 const PINSRW: Enc = Enc(1, 1, 0xc4);
+/// d = d × b + a, d = a × d + b, d = a × b + d.
+pub const VFMADD132PS: Enc = Enc(1, 2, 0x98);
+pub const VFMADD213PS: Enc = Enc(1, 2, 0xa8);
+pub const VFMADD231PS: Enc = Enc(1, 2, 0xb8);
 const BLENDVPS: Enc = Enc(1, 2, 0x14);
 const VBLENDVPS: Enc = Enc(1, 3, 0x4a);
 pub const MOVMSKPS: Enc = Enc(0, 1, 0x50);

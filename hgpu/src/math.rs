@@ -92,6 +92,21 @@ pub fn sqrt(x: u32) -> u32 {
     (((e + 138) as u32) << 23) + ((q + 1) >> 1)
 }
 
+/// a × b + c arrotondato una volta sola. In doppia precisione il prodotto è esatto; la somma si arrotonda al dispari, così il
+/// passaggio a 32 bit non sbaglia per averne già fatto uno.
+pub fn fma(a: f32, b: f32, c: f32) -> f32 {
+    let (p, c) = (a as f64 * b as f64, c as f64);
+    let s = p + c;
+    let t = s - p;
+    // Quello che la somma ha perso.
+    let e = (p - (s - t)) + (c - t);
+    let k = s.to_bits();
+    if e == 0.0 || k & 1 != 0 || !s.is_finite() {
+        return s as f32;
+    }
+    f64::from_bits(if (e > 0.0) == (s > 0.0) { k + 1 } else { k - 1 }) as f32
+}
+
 /// Il segno di `x` sopra `v` positivo o nullo.
 fn signed<C: Calc>(c: &mut C, v: C::V, x: C::V) -> C::V {
     let s = c.bk(B::And, x, SIGN);
@@ -401,6 +416,30 @@ mod tests {
                 assert!(same(o.eval(x), want), "{o:?}({f:e}) = {:e}, atteso {want:e}", f32::from_bits(o.eval(x)));
             }
         }
+    }
+
+    /// Somme che cadono a metà fra due float, che si annullano, che vanno sotto il più piccolo; e valori qualsiasi.
+    #[test]
+    fn moltiplica_e_somma_come_la_libreria() {
+        let v: Vec<f32> = samples().map(f32::from_bits).collect();
+        let mut n = 0usize;
+        let mut prova = |a: f32, b: f32, c: f32| {
+            let (x, y) = (fma(a, b, c), a.mul_add(b, c));
+            assert!(x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan(), "{a:e} × {b:e} + {c:e}: {x:e}, non {y:e}");
+            n += (x != a * b + c) as usize;
+        };
+        for (k, &a) in v.iter().enumerate() {
+            let (b, c) = (v[(k * 7919 + 13) % v.len()], v[(k * 104_729 + 5) % v.len()]);
+            prova(a, b, c);
+            // Il terzo vicino a meno il prodotto, o tanto più grande da pesare solo per mezzo gradino.
+            let p = a * b;
+            for d in [0, 1, 2, 3u32] {
+                prova(a, b, -f32::from_bits(p.to_bits().wrapping_add(d)));
+                prova(a, b, f32::from_bits(p.to_bits().wrapping_add((23 + d) << 23)));
+                prova(a, b, -f32::from_bits(p.to_bits().wrapping_add((23 + d) << 23)));
+            }
+        }
+        assert!(n > v.len() / 2, "i casi difficili sono solo {n}");
     }
 
     #[test]

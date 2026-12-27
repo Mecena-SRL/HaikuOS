@@ -156,7 +156,9 @@ pub fn programmi_a_caso<F: Fake>() {
         let part = |first, threads| Cmd::Dispatch { pipe, params, bufs: &bufs, first, threads };
         run(g, lines, &[part(half, threads - half), part(0, half)]);
         let got = [1, 2].map(|i| words(g, lines, bufs[i].mem, bufs[i].len as usize / 4));
-        assert_eq!(c.differ(&c.want(threads), &got, 0.0), None, "seme {seed}, {}", f.name());
+        // Chi non divide come l'interprete arrotonda due volte anche in `FMad`.
+        let want = if F::DIV { c.want(threads) } else { c.want_as(caso::DUE, params, threads).unwrap() };
+        assert_eq!(c.differ(&want, &got, 0.0), None, "seme {seed}, {}", f.name());
         bufs.iter().for_each(|b| g.free(b.mem).unwrap());
         g.drop_pipeline(pipe).unwrap();
     }

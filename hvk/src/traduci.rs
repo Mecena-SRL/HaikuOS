@@ -263,6 +263,8 @@ pub(crate) struct Giro<'a, 'p> {
     /// Il valore che si sta contando, e i nomi inventati per chi non ne ha.
     corrente: u32,
     nomi: u32,
+    /// I prodotti che una somma può prendersi dentro, per registro, coi loro fattori.
+    prodotti: BTreeMap<u32, (U<'a>, U<'a>)>,
     /// L'ultima lettura di un'immagine che ha chiesto quanto cambia il punto, e la risposta: nei pixel accanto è la stessa.
     cambiata: (u32, Option<[[F<'a>; 3]; 2]>),
 }
@@ -297,6 +299,7 @@ impl<'a, 'p> Giro<'a, 'p> {
             divisa: None,
             corrente: 0,
             nomi: INVENTATI,
+            prodotti: BTreeMap::new(),
             cambiata: (0, None),
         }
     }

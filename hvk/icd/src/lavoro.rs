@@ -110,6 +110,12 @@ impl Squadra {
     }
 }
 
+/// Un tratto di memoria, 64 KB per volta.
+fn a_pezzi(parole: usize, f: impl Fn(std::ops::Range<usize>) + Sync) {
+    const PEZZO: usize = 16 << 10;
+    squadra().dividi(parole.div_ceil(PEZZO) as u32, &|k| f(k as usize * PEZZO..((k as usize + 1) * PEZZO).min(parole)));
+}
+
 // ---- I programmi.
 
 type Corre = dyn Fn(&[u32], &[&[AtomicU32]], u32, u32) -> Result<(), haiku_gpu::Error> + Send + Sync;
@@ -158,7 +164,7 @@ impl Drop for Pagine {
 #[cfg(target_arch = "x86_64")]
 fn compila(c: Code<'_>) -> Option<Box<Corre>> {
     use haiku_gpu::jit::{Level, Native};
-    let livello = if is_x86_feature_detected!("avx2") {
+    let livello = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         Level::Avx2
     } else if is_x86_feature_detected!("sse4.1") {
         Level::Sse41
@@ -233,9 +239,13 @@ impl Processore {
             Cmd::Copy { src, dst } => {
                 let (s, d) = (self.parole(src)?, self.parole(dst)?);
                 // SAFETY: due tratti lunghi uguali che non si toccano.
-                unsafe { (d.as_ptr() as *mut u32).copy_from_nonoverlapping(s.as_ptr() as *const u32, s.len()) };
+                a_pezzi(s.len(), |r| unsafe { (d[r.clone()].as_ptr() as *mut u32).copy_from_nonoverlapping(s[r.clone()].as_ptr() as *const u32, r.len()) });
             }
-            Cmd::Fill { dst, value } => self.parole(dst)?.iter().for_each(|w| w.store(value, Relaxed)),
+            Cmd::Fill { dst, value } => {
+                let d = self.parole(dst)?;
+                // SAFETY: ognuno riempie il suo pezzo, e intanto nessun altro lo guarda.
+                a_pezzi(d.len(), |r| unsafe { std::slice::from_raw_parts_mut(d[r.clone()].as_ptr() as *mut u32, r.len()) }.fill(value));
+            }
             Cmd::CopyRect { src, sp, dst, dp, line, rows } => {
                 let (s, d) = (self.parole(src)?, self.parole(dst)?);
                 for y in 0..if line == 0 { 0 } else { rows as usize } {
