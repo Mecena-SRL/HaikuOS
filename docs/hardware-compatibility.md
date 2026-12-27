@@ -85,6 +85,22 @@ Tastiera interna del Mac (`x86/kernel/src/bce.rs`, dal driver FreeBSD apple_bce)
 senza MSI. Righe del log: `[bce] ...` dice il passo fermo e lo stato; `[bce] VHCI: porte ..., collegate [...]`, poi una
 riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sulla prima attesa, provare con MSI attivo.
 
+### MacBook Pro 13" del 2013 (10,2 inizio anno, 11,1 fine anno)
+
+Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opzione all'accensione.
+
+| Parte | Stato |
+|---|---|
+| SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1) |
+| Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), un dito muove, due scorrono, tocco e clic (`usb/src/trackpad.rs`) |
+| Luminosità, luce dei tasti | F1/F2 e F5/F6 (`x86/kernel/src/mac.rs`); con un modificatore restano tasti F |
+| Schermo Retina | quello del firmware UEFI, scala intera; driver grafico a parte ([gpu-intel.md](gpu-intel.md)) |
+| Audio, Bluetooth | scheda Cirrus (HDA) e Broadcom USB: `docs/audio-mac.md`, in arrivo |
+| Ventole | le regola l'SMC da sé |
+| Batteria | interprete AML, da provare |
+| Rete | Wi-Fi Broadcom (BCM4331 / BCM4360) senza driver: usare un adattatore Ethernet USB CDC (ECM/NCM) o la chiavetta AR9271 |
+| Manca | Wi-Fi interno, sospensione e coperchio, Thunderbolt, webcam interna dell'11,1 (PCIe) |
+
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
 - **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Driver scritto il 22/12/2026, provato solo su una scheda finta: [gpu-nvidia.md](gpu-nvidia.md).
