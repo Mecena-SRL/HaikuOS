@@ -164,14 +164,7 @@ impl Drop for Pagine {
 #[cfg(target_arch = "x86_64")]
 fn compila(c: Code<'_>) -> Option<Box<Corre>> {
     use haiku_gpu::jit::{Level, Native};
-    let livello = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        Level::Avx2
-    } else if is_x86_feature_detected!("sse4.1") {
-        Level::Sse41
-    } else {
-        Level::Sse2
-    };
-    let n = Native::new(c, livello).ok()?;
+    let n = Native::new(c, Level::here()).ok()?;
     let p = Pagine::nuove(n.code.len())?;
     // SAFETY: pagine nuove, scritte prima di renderle eseguibili.
     unsafe {

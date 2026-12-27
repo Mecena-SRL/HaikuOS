@@ -76,7 +76,7 @@ pub fn target(level: Level) -> Target {
     let native: fn(&Op) -> bool = match level {
         Level::Sse2 => |o| base(o) && !matches!(o, Op::Un(U::FFloor | U::FCeil | U::FTrunc | U::FRound, ..) | Op::Bin(B::Min | B::Max | B::IMin | B::IMax, ..)),
         Level::Sse41 => base,
-        Level::Avx2 => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..)),
+        Level::Avx2 | Level::Gather => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..)),
     };
     Target { native, imm: opt::consts, flat: false }
 }
@@ -133,8 +133,9 @@ struct Gen<'a> {
     /// Da questo pezzo il blocco può uscire dal ciclo che gli sta attorno.
     quits: bool,
     consts: Label,
-    /// Accessi a indirizzi qualsiasi, scritti in fondo e chiamati; per le letture, se gli indirizzi sono per forza multipli di 4.
-    subs: Vec<(Op, bool, Label)>,
+    /// Accessi a indirizzi qualsiasi, scritti in fondo e chiamati; per le letture, se gli indirizzi sono per forza multipli di 4; se
+    /// qualche filo può essere spento.
+    subs: Vec<((Op, bool, bool), Label)>,
     /// Il pezzo che si sta scrivendo.
     now: usize,
     rare: Vec<Rare>,
@@ -458,6 +459,14 @@ impl Gen<'_> {
         let (m, inv) = self.truth(c, T2);
         let (new, old) = if inv { (b, a) } else { (a, b) };
         let mut t = self.out(d);
+        // Scegliere fra un valore e zero è spegnere dei bit.
+        for (keep, zero, e) in [(new, old, PAND), (old, new, PANDN)] {
+            if let Place::Konst(0) = self.place[zero.0 as usize] {
+                let keep = self.rm(keep);
+                self.a.bin(e, t, m, keep);
+                return self.put(d, t);
+            }
+        }
         let new = self.rm(new);
         if new == Rm::X(t) || m == t {
             t = T1;
@@ -511,21 +520,21 @@ impl Gen<'_> {
 
     fn to_int(&mut self, d: R, a: R) {
         let (x, real) = (self.rm(a), self.shape(a).real);
-        if !real.nan && real.lo >= -f32::from_bits(TWO31) && real.hi < f32::from_bits(TWO31) {
-            let t = self.out(d);
-            self.a.un(CVTTPS2DQ, t, x);
-            return self.put(d, t);
+        let fits = real.lo >= -f32::from_bits(TWO31) && real.hi < f32::from_bits(TWO31);
+        let t = if fits && !real.nan { self.out(d) } else { T1 };
+        self.a.un(CVTTPS2DQ, t, x); // fuori dai limiti dà 1 << 31
+        if !fits {
+            let big = self.konst(TWO31);
+            self.a.mov(T2, big);
+            self.a.bin_i(CMPPS, T2, T2, x, 2);
+            self.a.bin(PXOR, T1, T1, Rm::X(T2)); // troppo grande: il massimo
         }
-        let big = self.konst(TWO31);
-        let s = &mut self.a;
-        s.un(CVTTPS2DQ, T1, x); // fuori dai limiti dà 1 << 31
-        s.mov(T2, big);
-        s.bin_i(CMPPS, T2, T2, x, 2);
-        s.bin(PXOR, T1, T1, Rm::X(T2)); // troppo grande: il massimo
-        s.mov(T2, x);
-        s.bin_i(CMPPS, T2, T2, x, 7);
-        s.bin(PAND, T1, T1, Rm::X(T2)); // NaN: zero
-        self.put(d, T1);
+        if real.nan {
+            self.a.mov(T2, x);
+            self.a.bin_i(CMPPS, T2, T2, x, 7);
+            self.a.bin(PAND, T1, T1, Rm::X(T2)); // NaN: zero
+        }
+        self.put(d, t);
     }
 
     /// La parola del primo filo in un registro intero.
@@ -543,11 +552,12 @@ impl Gen<'_> {
     /// La routine di un accesso: una per tutti quelli uguali.
     fn routine(&mut self, mut key: Op, even: bool) -> Label {
         key.map(|_| Z);
-        if let Some(s) = self.subs.iter().find(|s| (s.0, s.1) == (key, even)) {
-            return s.2;
+        let key = (key, even, self.masked);
+        if let Some(s) = self.subs.iter().find(|s| s.0 == key) {
+            return s.1;
         }
         let l = self.a.label();
-        self.subs.push((key, even, l));
+        self.subs.push((key, l));
         l
     }
     /// Legge a indirizzi qualsiasi: il risultato è in `T1`. I fili spenti leggono la prima parola.
@@ -556,22 +566,17 @@ impl Gen<'_> {
         let rm = self.rm(at);
         if self.masked {
             self.a.bin(PAND, T1, EXEC, rm);
-            self.a.save(M(RBP, MASK), EXEC);
         } else {
-            let on = self.konst(!0);
-            self.a.mov(T2, on);
-            self.a.save(M(RBP, MASK), T2);
             self.a.mov(T1, rm);
         }
         self.a.call(sub);
     }
 
-    /// Chiama l'accesso un filo per volta: indirizzi, fili accesi e valori nel quadro.
+    /// Chiama l'accesso un filo per volta: indirizzi e valori nel quadro.
     fn slow(&mut self, op: Op) {
         let sub = self.routine(op, false);
         let mut src = op.src();
-        let on = if self.masked { Rm::X(EXEC) } else { self.konst(!0) };
-        for (at, m) in [(ADDR, src.next().map(|r| self.rm(r))), (VAL, src.next().map(|r| self.rm(r))), (RES, src.next().map(|r| self.rm(r))), (MASK, Some(on))] {
+        for (at, m) in [ADDR, VAL, RES].map(|at| (at, src.next().map(|r| self.rm(r)))) {
             let Some(m) = m else { continue };
             let x = if let Rm::X(x) = m { x } else {
                 self.a.mov(T1, m);
@@ -1244,20 +1249,51 @@ impl Gen<'_> {
         }
     }
 
+    /// Salta a `odd` se un indirizzo di `T1` è fuori dal buffer o dispari; se no in `T2` sono tutti accesi, e in `T0` gli indirizzi meno
+    /// 2^31.
+    fn inside(&mut self, entry: i32, even: bool, odd: Label) {
+        let (sign, three, none) = (self.konst(SIGN), self.konst(3), self.konst(0));
+        self.a.splat(T2, M(RBP, entry + 8));
+        self.a.bin(PXOR, T2, T2, sign);
+        self.a.bin(PXOR, T0, T1, sign);
+        self.a.bin(PCMPGTD, T2, T2, Rm::X(T0));
+        self.all(T2, odd);
+        if !even {
+            self.a.bin(PAND, T2, T1, three);
+            self.a.bin(PCMPEQD, T2, T2, none);
+            self.all(T2, odd);
+        }
+    }
+    /// Salta a `to` se qualche filo di `t` è spento.
+    fn all(&mut self, t: X, to: Label) {
+        self.a.un(MOVMSKPS, RAX, Rm::X(t));
+        self.a.alu_i(7, Rm::X(RAX), (1 << self.lanes) - 1);
+        self.a.jcc(JNE, to);
+    }
+
     /// Un accesso per filo: controlla indirizzo e buffer, poi `op` sulla parola. Le letture, da `T1` a `T1`, controllano gli
     /// indirizzi tutti insieme, e un filo per volta solo se qualcuno è fuori posto.
-    fn sub(&mut self, op: Op, even: bool) {
+    fn sub(&mut self, op: Op, even: bool, masked: bool) {
         let entry = TABLE + 16 * op.mem().map_or(0, index);
         let load = matches!(op, Op::Load(..));
-        if load {
-            let (odd, many, all) = (self.a.label(), self.a.label(), (1 << self.lanes) - 1);
+        if load && self.a.level == Level::Gather {
+            let odd = self.a.label();
+            self.inside(entry, even, odd);
+            // L'indice ha il segno: quello di `inside` è 2^31 di meno.
+            self.a.load64(RSI, M(RBP, entry));
+            self.a.bytes(&[0x48, 0x81, 0xee, 0, 0, 0, 0x80]); // sub rsi, -2^31
+            self.a.bin(PXOR, T1, T1, Rm::X(T1));
+            self.a.bin(VPGATHERDD, T1, T2, I(RSI, T0));
+            self.a.bytes(&[0xc3]);
+            self.a.place(odd);
+            self.a.save(M(RBP, ADDR), T1);
+        } else if load {
+            let (odd, many) = (self.a.label(), self.a.label());
             self.a.save(M(RBP, ADDR), T1);
             // Spesso l'indirizzo è uno solo: pixel vicini dello stesso triangolo.
             self.a.splat(T2, Rm::X(T1));
             self.a.bin(PCMPEQD, T2, T2, Rm::X(T1));
-            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
-            self.a.alu_i(7, Rm::X(RAX), all);
-            self.a.jcc(JNE, many);
+            self.all(T2, many);
             self.a.word(MOVD_ST, T1, Rm::X(RCX));
             self.a.bytes(&[0xf6, 0xc1, 3]); // test cl, 3
             self.a.jcc(JNE, odd);
@@ -1267,20 +1303,7 @@ impl Gen<'_> {
             self.a.splat(T1, I(RSI, RCX));
             self.a.bytes(&[0xc3]);
             self.a.place(many);
-            let sign = self.konst(SIGN);
-            self.a.splat(T2, M(RBP, entry + 8));
-            self.a.bin(PXOR, T2, T2, sign);
-            self.a.bin(PXOR, T0, T1, sign);
-            self.a.bin(PCMPGTD, T2, T2, Rm::X(T0));
-            if !even {
-                let (three, none) = (self.konst(3), self.konst(0));
-                self.a.bin(PAND, T1, T1, three);
-                self.a.bin(PCMPEQD, T1, T1, none);
-                self.a.bin(PAND, T2, T2, Rm::X(T1));
-            }
-            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
-            self.a.alu_i(7, Rm::X(RAX), all);
-            self.a.jcc(JNE, odd);
+            self.inside(entry, even, odd);
             self.a.load64(RSI, M(RBP, entry));
             for i in 0..self.lanes {
                 self.a.load32(RCX, M(RBP, ADDR + 4 * i as i32));
@@ -1293,11 +1316,14 @@ impl Gen<'_> {
             self.a.place(odd);
         }
         // Uno per volta, solo i fili accesi: quelli che restano sono in r8d.
-        let a = &mut self.a;
+        let (a, lanes) = (&mut self.a, self.lanes);
         let (store, shared) = (matches!(op, Op::Store(..)), op.mem() == Some(Mem::Group));
         let (fault, done) = (a.label(), a.label());
-        a.mov(T2, M(RBP, MASK));
-        a.un(MOVMSKPS, 8, Rm::X(T2));
+        if masked {
+            a.un(MOVMSKPS, 8, Rm::X(EXEC));
+        } else {
+            a.bytes(&[0x41, 0xb8, 0xff >> 8 - lanes, 0, 0, 0]); // mov r8d, tutti
+        }
         let top = a.here();
         a.bytes(&[0x41, 0x0f, 0xbc, 0xd0]); // bsf edx, r8d
         a.jcc(JE, done);
@@ -1395,9 +1421,9 @@ impl Gen<'_> {
             self.a.jmp(back);
             self.rise(&plan.pieces[piece]);
         }
-        for (op, even, l) in core::mem::take(&mut self.subs) {
+        for ((op, even, masked), l) in core::mem::take(&mut self.subs) {
             self.a.place(l);
-            self.sub(op, even);
+            self.sub(op, even, masked);
         }
     }
 }

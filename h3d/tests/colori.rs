@@ -366,7 +366,9 @@ fn scene_a_caso() {
                 incerti += px.incerto as u32;
                 let (ha, vuole) = (di(*w), [-px.scarto[k], 0.0, px.scarto[k]].map(|e| vero(px.colori[k], e)));
                 if !px.incerto {
-                    lontano += ha.iter().zip(&vuole[1]).any(|(a, b)| (a - b).abs() > 0.51) as u32;
+                    // Mezzo passo, e il decimo che la curva di sRGB può sbagliare.
+                    let mezzo = if *f == Formato::RGBA8_SRGB { 0.6 } else { 0.51 };
+                    lontano += ha.iter().zip(&vuole[1]).any(|(a, b)| (a - b).abs() > mezzo) as u32;
                     let qui = [n as u32 % lati[0], n as u32 / lati[0]];
                     let bene = (0..4).all(|c| ha[c] >= vuole[0][c] - 0.6 && ha[c] <= vuole[2][c] + 0.6);
                     assert!(bene, "giro {giro} immagine {k} pixel {qui:?}: {ha:?} fuori da {vuole:?}");

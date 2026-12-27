@@ -1,6 +1,6 @@
 //! Le forme dei valori, confrontate con ciò che i fili calcolano davvero.
 mod caso;
-use caso::{caso, Taste};
+use caso::{caso, numeri::numeri, Taste};
 use haiku_gpu::shape::{self, Near, Same, Uso};
 use haiku_gpu::typed::{Shader, Writer};
 use haiku_gpu::{cpu, AtomOp, Mem, Op, Program, UnOp, R};
@@ -136,8 +136,8 @@ fn memoria_del_blocco_ferma() {
 #[test]
 fn le_forme_non_mentono() {
     let (mut uniform, mut steps, mut seen) = (0, 0, 0);
-    for seed in 0..400 {
-        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: false });
+    for seed in 0..1200 {
+        let c = if seed % 3 > 0 { numeri(seed) } else { caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: false }) };
         let code = c.p.code().unwrap();
         let s = shape::of(code, Near::Block);
         // Registri scritti una volta al primo livello: alla fine valgono ancora ciò che valevano.
@@ -165,6 +165,8 @@ fn le_forme_non_mentono() {
             for g in 0..128 {
                 assert!(got[g] <= f.top && got[g].trailing_zeros() >= f.zeros, "seme {seed} {v:?} filo {g}: {:#x} {f:?}", got[g]);
                 assert!((f.lo..=f.hi).contains(&rest(g)), "seme {seed} {v:?} filo {g}: resto {:#x} {f:?}", rest(g));
+                let (x, r) = (f32::from_bits(got[g]), f.real);
+                assert!(if x.is_nan() { r.nan } else { r.lo.total_cmp(&x).is_le() && x.total_cmp(&r.hi).is_le() }, "seme {seed} {v:?} filo {g}: {x:?} {r:?}");
                 let with = match f.same {
                     Same::No => g,
                     Same::Near => g / block * block,
