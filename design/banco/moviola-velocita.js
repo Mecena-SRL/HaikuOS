@@ -91,7 +91,7 @@ function lineaV(e, c, r) {
   if (!l) { l = document.createElement('div'); q('.dentro', e).append(l); } if (l._k === k) return; l._k = k; l._sx = sx; l.className = 'linea-v' + (vivo ? ' tira' : ''); l.style.cssText = 'top:' + NB + 'px;height:' + h + 'px'; l.innerHTML = k.slice(k.indexOf('<')) + (vivo && c.d * sx > 60 && V.m !== 'Semplice' ? '<span class="stira-v" data-tocca="stira-v" data-nome="Quanto dura" data-dice="Tirandolo il pezzo resta lo stesso e cambia velocità. Il bordo invece lo accorcia.">' + S('velocita', 12) + (c.d * sx > 236 ? breve(c.d) : '') + '</span>' : '');
 }
 // Sul telefono il pezzo si avvicina finché lavori sulla sua velocità; poi la riga torna com'era.
-const vicinoV = v => { const c = v === 'velocita' && V.tel && mio(), R = scorre?.getBoundingClientRect(); if (c) { V.eraV ||= [V.s, scorre.scrollLeft]; ingrandisci(R.width * .8 / Z * FPS / c.d); scorre.scrollLeft = V.auto = scorre.scrollLeft + (aX(c.a + c.d / 2) - R.left - R.width / 2) / Z; } else if (V.eraV) { const [s, x] = V.eraV; V.eraV = 0; ingrandisci(s); scorre.scrollLeft = V.auto = x; } };
+const vicinoV = v => { const c = v === 'velocita' && V.tel && mio(); c ? vicinoA(c.a, c.a + c.d) : V.eraV && lontanoA(); };
 const seguiV = () => { if (accesaV() && V.guardaV !== [mio()?.id, quadraV(mio())].join() && !V.tiene) { V.guardaV = [mio()?.id, quadraV(mio())].join(); disegna(1); rifai1('verbi'); } };
 
 // ---- I gesti ripartono ogni volta dal film com'era, testina compresa. Di lato, sul pezzo, si sposta il pezzo.
