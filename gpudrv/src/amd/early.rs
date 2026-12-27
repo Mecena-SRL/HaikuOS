@@ -1,14 +1,14 @@
 //! Ciò che prima delle Vega si fa in un altro modo. Non c'è un processore di sicurezza: gli altri firmware li mette
 //! al loro posto chi governa la corrente (SMU), e il driver deve prima avviare lui. A tradurre gli indirizzi è un
 //! blocco solo, con due livelli di tabelle. Prima della terza GCN i firmware li scrive il driver. Registri, ordine e
-//! forma degli elenchi da amdgpu (Linux, `drivers/gpu/drm/amd`: `amdgpu/{gfx_v7_0,gmc_v7_0,gmc_v8_0,vi,amdgpu_cgs}.c`, `pm/powerplay/inc/smu_ucode_xfer_vi.h`,
-//! `pm/powerplay/smumgr/{smu7,iceland,tonga,fiji,polaris10,vegam}_smumgr.c`; Copyright © Advanced Micro Devices,
-//! Inc., licenza MIT).
+//! forma degli elenchi da amdgpu (Linux, `drivers/gpu/drm/amd`: `amdgpu/{gfx_v{6,7}_0,gmc_v{6,7,8}_0,vi,amdgpu_cgs}.c`,
+//! `pm/powerplay/inc/smu_ucode_xfer_vi.h`, `pm/powerplay/smumgr/{smu7,iceland,tonga,fiji,polaris10,vegam}_smumgr.c`;
+//! Copyright © Advanced Micro Devices, Inc., licenza MIT).
 
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
 
-use super::chip::{Hw, Roots, BON, FIJ, KAV, P10, P11, P12, TNG, TPZ};
+use super::chip::{Hw, BON, FIJ, KAV, P10, P11, P12, TNG, TPZ};
 use super::pages::{BIG, DIR, END, LAST, RAM, ROOM, TALK};
 use super::psp::{twos, Desk, Files};
 use super::Regs;
@@ -30,8 +30,6 @@ const INPUT: u32 = 0xe000_30b8;
 const EVENTS: u32 = 0xc000_0004;
 /// Dove comincia il suo programma, nella sua memoria.
 const TEXT: u32 = 0x2_0000;
-/// Da dove entra il firmware di chi bada al motore, prima della terza GCN.
-pub const KEEPER: u32 = 0x30e2;
 
 /// Le parole di un firmware.
 fn words(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
@@ -90,7 +88,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Picosecondi fra due battiti del suo orologio: ogni scheda ha il suo, e si misura per un centesimo di secondo.
     pub fn pace(&mut self) -> u32 {
-        let at = self.model.keeper() + 0x24;
+        let at = self.model.keeper() + if self.model.first() { 0xe } else { 0x24 };
         let [(a, from), (b, to)] = [0, 10_000].map(|us| {
             self.pause(us);
             self.io.w32(at + 2, 1);
@@ -100,17 +98,29 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Prima della terza GCN i firmware entrano una parola dopo l'altra, col motore fermo: quello di chi gli bada, che
-    /// alla fine vuole sapere la sua versione, o quelli di chi legge i comandi.
-    pub fn pour(&mut self, f: &Files, keeper: bool) {
+    /// è il primo e alla fine vuole sapere la sua versione, o quelli di chi legge i comandi.
+    pub fn pour(&mut self, keeper: bool) {
+        let first = self.model.first();
         if keeper {
             let (at, asked) = (self.model.keeper(), self.model.fam == BON);
-            [3, 0x27, 0x1e][..2 + asked as usize].iter().for_each(|k| self.io.w32(at + k, 0));
+            let zero: &[u32] = if first { &[1, 2, 3, 6, 0x11, 0x12] } else { &[3, 0x27, 0x1e][..2 + asked as usize] };
+            zero.iter().for_each(|k| self.io.w32(at + k, 0));
+            if first {
+                // Tutte le unità lavorano alla pari.
+                [(0x30c5, !0), (0x3107, !0), (0x24d5, 0xff)].iter().for_each(|&(at, v)| self.io.w32(at, v));
+            }
         }
-        for &(what, b) in f.parts.iter().filter(|p| (p.0 & 0xffff == KEEPER) == keeper) {
+        for (what, b) in if keeper { &self.kept[..1] } else { &self.kept[1..] } {
             let at = what & 0xffff;
             self.io.w32(at, 0);
-            words(b).for_each(|w| self.io.w32(at + 1, w));
-            self.io.w32(at, if keeper { what >> 16 } else { 0 });
+            for (i, w) in (0..).zip(words(b)) {
+                // Il più vecchio non va avanti da sé.
+                if keeper && first {
+                    self.io.w32(at, i);
+                }
+                self.io.w32(at + 1, w);
+            }
+            self.io.w32(at, if keeper && !first { what >> 16 } else { 0 });
         }
     }
 
@@ -123,7 +133,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         self.io.w32(0x1528, 0);
         self.io.w32(0x1524, 3);
-        self.set(0xbd3, 1, 0);
+        if !self.model.first() {
+            self.set(0xbd3, 1, 0);
+        }
         self.set(0xb00, 0, 0);
         if !self.model.bare() {
             self.set(0x1501, 0, 1);
@@ -132,17 +144,20 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Accende le tabelle delle pagine. Lo spazio 0 vede la memoria della scheda a `base` e, della RAM, solo la prima
     /// tabella, dove sta la coda. Gli altri passano da due livelli.
-    pub fn chart(&mut self, r: &Roots) {
-        let (page, bare) = (|a: u64| (a / PAGE) as u32, self.model.bare());
+    pub fn chart(&mut self) {
+        let (page, bare, first, r) = (|a: u64| (a / PAGE) as u32, self.model.bare(), self.model.first(), self.roots);
+        // Nella prima GCN questi registri si scrivono interi, e chi sbaglia indirizzo non può finire in RAM.
+        let whole = if first { !0 } else { 0 };
+        let blank = page(if first { self.base + r.at } else { r.blank });
         let (own, last) = (self.base + r.at, self.base + self.size - 1);
         // Niente finestra AGP: comincia dopo dove finisce.
         for (at, v) in [(0x80d, page(self.base)), (0x80e, page(last)), (0x80f, page(own)), (0x80c, 0), (0x80a, 0), (0x80b, 0x3ff_ffff)] {
             self.io.w32(at, v);
         }
-        self.set(0x819, 1 << 5, 3 | 3 << 3 | 1 << 6);
-        self.set(0x500, 3 << 19, 3 | 7 << 9 | 7 << 15 | 1 << 19);
+        self.set(0x819, whole | 1 << 5, 3 | 3 << 3 | 1 << 6 | if first { 10 << 7 } else { 0 });
+        self.set(0x500, whole | 3 << 19, 3 | if first { 3 << 9 } else { 7 << 9 } | 7 << 15 | 1 << 19);
         self.set(0x501, if bare { !0 } else { 0 }, 3);
-        self.set(0x502, 0x3f | 0x1f << 15, 9 | 9 << 15 | 1 << 20);
+        self.set(0x502, whole | 0x3f | 0x1f << 15, 9 | 9 << 15 | 1 << 20);
         if !bare {
             self.set(0x578, 0x3_ffc0, 0);
         }
@@ -150,15 +165,15 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.set(0x619, 1, 0);
         }
         // Il primo indirizzo, l'ultimo, la tabella più alta; e la pagina di chi sbaglia.
-        let spaces = [(0x557, page(RAM)), (0x55f, page(RAM + BIG) - 1), (0x54f, page(own + LAST)), (0x546, page(r.blank)), (0x50c, 0)];
-        let others = [(0x558, 0), (0x560, page(END) - 1), (0x547, page(r.blank)), (0x50d, 4), (0x575, 0), (0x576, 0), (0x577, 0)];
+        let spaces = [(0x557, page(RAM)), (0x55f, page(RAM + BIG) - 1), (0x54f, page(own + LAST)), (0x546, blank), (0x50c, 0)];
+        let others = [(0x558, 0), (0x560, page(END) - 1), (0x547, blank), (0x50d, 4), (0x575, 0), (0x576, 0), (0x577, 0)];
         let tops = (1..16).map(|id| (if id < 8 { 0x54f } else { 0x506 } + id, page(own + DIR)));
         for (at, v) in spaces.into_iter().chain(others).chain(tops) {
             self.io.w32(at, v);
         }
-        self.set(0x504, 3 << 1, 1 | 1 << 4);
+        self.set(0x504, whole | 3 << 1, 1 | 1 << 4);
         // Ogni errore va sulla pagina a perdere e resta scritto.
-        self.set(0x505, 3 << 1 | 15 << 24, 1 | 1 << 1 | if bare { 0x9_2490 } else { 0x49_2490 });
+        self.set(0x505, whole | 3 << 1 | 15 << 24, 1 | 1 << 1 | if bare { 0x9_2490 } else { 0x49_2490 });
     }
 
     /// Mette in moto chi governa la corrente, se non va già, e gli fa caricare gli altri firmware.

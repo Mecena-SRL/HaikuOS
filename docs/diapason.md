@@ -14,7 +14,7 @@
 | Motore | `sound.rs`, `plugin.rs`, `carattere.rs` | Strumenti, effetti (`prisma::audio::fx`), mix, i quattro caratteri di tutto il brano (§11). |
 | Brano di prova | `vento.rs` | «Vento di mare», 42 battute, 7 tracce, solo strumenti registrati. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
 | Strumenti registrati | `suite/suoni/` | Dalle raccolte libere a un file solo, fuori dal kernel: §4. |
-| Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `mixer.rs` e `finestra.rs` il mixer e le finestre degli effetti, `note.rs` è il pannello delle note, `facile.rs` la modalità Semplice, `suona.rs` manda il suono alla scheda. |
+| Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `mixer.rs` e `finestra.rs` il mixer e le finestre degli effetti, `note.rs` è il pannello delle note, `facile.rs` la modalità Semplice, `canta.rs` e `testo.rs` Registra a finestra intera e il testo da cantare, `suona.rs` manda il suono alla scheda. |
 | Banco | `desk/src/banco.rs` | Colori, fader, manopole, misuratori, M e S: gli stessi per Diapason e, quando ci sarà, per Moviola. |
 
 Regole:
@@ -31,7 +31,7 @@ Regole:
 2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
 4. Registrare, con le «prove» (§6). Fatta.
-5. Accordi (§8, fatti), musicisti (§9, fatti), Semplice (§11: scrivere e mixare fatti, manca registrare).
+5. Accordi (§8, fatti), musicisti (§9, fatti), Semplice (§11) e Registra a finestra intera (§6), fatti.
 6. Master e consegna.
 
 ## 3. Il formato degli effetti
@@ -94,7 +94,7 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 - **Il tasto rosso, o R** (Ctrl+R mentre si suona la batteria, che usa la R): accende la traccia scelta, conta una battuta col metronomo e parte. Mentre il brano suona comincia lì, dal movimento in corso; premuto di nuovo smette e il brano va avanti; Spazio ferma tutto. Se il ciclo è acceso si parte da dove gira. Corallo è solo ciò che si registra adesso: il tasto, la R della traccia, il pezzo che nasce.
 - **Una nota sta dove si sentiva il brano quando il tasto è sceso.** Il giro della scheda segna l'ora di ogni colpo al fotogramma (`Filo` in `suona.rs`) e il brano, che è 40 ms avanti, dice che cosa si sentiva allora: la finestra lenta non sposta niente (nella prova, entro 4 ms). Chi anticipa la prima nota di un giro la ritrova in cima al suo giro. Il pedale tiene le note.
 - **Il pezzo finisce con la battuta dell'ultima nota**, non dove ci si è fermati. Se nel brano non c'è altro che tenga il tempo, il metronomo resta acceso; la traccia che si registra tace dove sta nascendo la prova nuova.
-- **La cartella** (`Track::prove`): suonando di nuovo nello stesso punto, o a ogni giro del ciclo, ciò che c'era e ciò che arriva restano come prove numerate, e si sente l'ultima. La prima registrazione da sola è un pezzo qualunque. Il numero accanto al nome dice quante sono, la freccia le apre. Una prova è una riga; un'altra strofa ricomincia dalla prima.
+- **La cartella** (`Track::prove`): suonando di nuovo nello stesso punto, o a ogni giro del ciclo, ciò che c'era e ciò che arriva restano come prove numerate, e si sente l'ultima, tranne dove ce n'è già una verde. La prima registrazione da sola è un pezzo qualunque. Il numero accanto al nome dice quante sono, la freccia le apre. Una prova è una riga; un'altra strofa ricomincia dalla prima.
 - **La voce unica** sono i pezzi della traccia (`Track::regions`), ognuno col numero della prova da cui viene (`Region::prova`). Si sceglie toccando un blocco, il nome di una prova per intero, il numero scritto sul pezzo, o Alt e le frecce, anche mentre suona. I blocchi sono di due battute, o di una se si è suonato poco, e cominciano prima di chi anticipa il tempo (`Song::blocchi`). Il confine fra due prove si trascina ed è uno solo. Una nota ritoccata nella voce unica torna nella sua prova (`custodisci`). Tutto si annulla, e nel file le prove sono righe `cartella` e `prova`.
 - **Quello che hai suonato senza registrare** si può tenere lo stesso, dal menu Brano: dov'era se il brano suonava, alla testina se era fermo (l'ultima frase, fino a una pausa di quattro secondi).
 
@@ -124,7 +124,24 @@ Mancano la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui
 - **A che cosa va il colore** (`da_segnare`): mentre suona, al blocco sentito un movimento fa, perché si preme un attimo dopo; mentre si registra, alla prova che sta nascendo; da fermi, al blocco sotto il puntatore, al pezzo scelto o alla testina. Passando sopra un blocco ci sono anche i tre segni da premere, e col tasto destro si colora una prova intera.
 - **«Rifai solo quelle»** è l'ultima riga della cartella, da quando c'è un colore: tratteggiate, le frasi senza un verde o un giallo (`Song::da_rifare`; due blocchi vicini fanno una frase, fino a quattro battute). Si parte una battuta prima (in cima al brano la conta il metronomo), si registra solo la frase, si passa alla prossima e si ricomincia dalla prima che manca; un tratteggio premuto comincia da quella. Il colore dato nella battuta fra una frase e l'altra è della frase appena finita. Quando non ne manca nessuna si ferma da solo; una frase in silenzio, o lasciata a metà, non è una prova.
 
-Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta dove passi» e il brano in piccolo sopra le prove.
+Mancano i colori proposti da intonazione e tempo e «Ascolta dove passi».
+
+### Registra a finestra intera
+
+`desk/src/apps/diapason/canta.rs`, la parola di mezzo nel titolo. Sono la stessa traccia, le stesse prove e gli stessi colori, larghi una sezione per volta (otto battute se è lunga); passando a Crea si ritrova la vista che si aveva.
+
+- **Dall'alto in basso**: su quale traccia e, a parole, se il volume è giusto; il brano in piccolo, dove un clic porta lì e una riga dice il colore migliore di ogni frase; la prova che nasce, con in grigio davanti alla testina ciò che c'è già; le parole; le prove; il tasto grande, che conta le battute prima di partire. A destra quante frasi mancano e «Rifai solo quelle».
+- **L'evidenziatore si passa**: scelto il colore in alto, un clic in fondo a una prova colora la frase, tirando si prendono le parole intere (senza testo, i movimenti). Sopra, l'onda si tocca per sentire quella prova.
+- **«Tu» e «La musica»**: il primo è il volume della traccia, il secondo abbassa il resto solo per chi registra, e il brano resta com'è.
+- **Uno strumento risponde appena lo si sceglie**, coi suoi tasti in fondo; un microfono si apre quando si comincia a registrare e si chiude andando via. C (o il ciclo) fa girare la parte che si vede: ogni giro è una prova.
+
+### Il testo da cantare
+
+`desk/src/apps/diapason/testo.rs`; il modello è in `suite/src/diapason/parole.rs` (`Song::versi`, righe `verso` nel file).
+
+- **Si incolla tutto insieme**, una riga per frase, dalla parte che si vede (Ctrl+V o il tasto sotto la voce). Una strofa riempie la sua sezione: quattro righe in otto battute sono due battute l'una. Una riga vuota passa alla sezione dopo; il nome fra quadre, «[Ritornello]», porta a quella.
+- **O si scrive una frase per volta**: un clic dove manca, Invio passa alla prossima. Un clic su una frase la riscrive, tirandola si sposta a mezzi movimenti senza salire sulle vicine.
+- **Le parole si dividono la frase a sillabe** e in fondo resta il respiro (`Verso::parole`): quella da cantare adesso è forte, quelle che vengono sono grigie. Non seguono ancora la voce registrata: metterle a tempo da sole è un passo dopo.
 
 ## 7. Il mixer e gli effetti
 

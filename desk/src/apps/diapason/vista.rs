@@ -146,13 +146,15 @@ impl Diapason {
         let (t1, t2) = (b.t[1], b.t[2]);
         let celle = [92, p.text_w(t2, &bpm) + p.text_w(t1, &sig) + 34, p.text_w(t2, tono) + p.text_w(t1, modo) + 34];
         let lcd: i32 = celle.iter().sum();
-        let tutto = 34 + 8 + 38 + 8 + 38 + 34 + 14 + lcd + 14 + 30;
+        // A finestra intera il tasto rosso è quello grande: qui non se ne mette un altro.
+        let grande = self.canta_su();
+        let tutto = 34 + 8 + 38 + 8 + if grande { 0 } else { 42 } + 30 + 14 + lcd + 14 + 30;
         let mut x = (self.area.cx() - tutto / 2).min(r.r() - tutto).max(r.x);
         // Il momento, a sinistra del trasporto se c'è posto: ognuno è una disposizione dello stesso brano.
-        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Mixa"))];
+        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Registra")), (None, crate::lang::tr("Mixa"))];
         let largo: i32 = momenti.iter().map(|m| p.text_w(t2, m.1) + 26).sum();
         if x - largo - 12 >= r.x {
-            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, self.momento as usize).into_iter().zip([CREA, MIXA]) {
+            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, [0, 2, 1][self.momento as usize]).into_iter().zip([CREA, super::canta::CANTA, MIXA]) {
                 z.push((q, Zona::Voce(id)));
             }
         }
@@ -169,8 +171,10 @@ impl Diapason {
         p.nome(q, if self.motore.suona() { "Ferma · Spazio" } else { "Riproduci · Spazio" });
         x += 46;
         // Corallo solo mentre registra.
-        let (rosso, si) = (Rect::new(x, y, 38, 30), self.presa.su || self.si_registra());
-        if self.presa.su {
+        let (rosso, si) = (Rect::new(x, y, 38, 30), !grande && (self.presa.su || self.si_registra()));
+        if grande {
+            x -= 42;
+        } else if self.presa.su {
             p.rrect(rosso, 8, b.sigillo);
             p.rrect(rosso.centered(12, 12), 6, rgb(0xFFFFFF));
         } else {
@@ -179,7 +183,9 @@ impl Diapason {
             }
             p.rrect(rosso.centered(12, 12), 6, if si { b.sigillo } else { b.forte });
         }
-        p.nome(rosso, if self.presa.su { "Smetti di registrare · R" } else { "Registra · R" });
+        if !grande {
+            p.nome(rosso, if self.presa.su { "Smetti di registrare · R" } else { "Registra · R" });
+        }
         x += 38 + 4;
         tasto(p, cx.icons, x, Sym::Repeat, "Ripeti il ciclo · C", CICLO, s.cycle_on);
         x += 40;
@@ -231,8 +237,8 @@ impl Diapason {
         let voluto = p.posti[2];
         let note = if self.facile && r.h >= 300 { self.alto_sotto(r.h) } else if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
         let intero = r;
-        if self.momento == 1 {
-            self.disegna_mixa(cx, p, &b, r);
+        if self.momento > 0 {
+            if self.canta_su() { self.disegna_canta(cx, p, &b, r) } else { self.disegna_mixa(cx, p, &b, r) }
             if tasti > 0 {
                 self.tastiera(p, &b, sotto);
             }
@@ -395,7 +401,7 @@ impl Diapason {
     }
 
     /// I pezzi della traccia `t` nella corsia `q`; quelli in mano si vedono dove andranno.
-    fn pezzi(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>, mano: &mut Vec<(Pezzo, Rect, Color)>) {
+    pub(super) fn pezzi(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>, mano: &mut Vec<(Pezzo, Rect, Color)>) {
         // Un bordo in mano: si vede già com'è la traccia lasciandolo lì.
         let com_e = match self.gesto {
             Gesto::Bordo { p: k, da, at } if k.0 == t => {

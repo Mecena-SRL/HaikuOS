@@ -16,6 +16,7 @@ pub mod monta;
 pub mod musicisti;
 pub mod nastro;
 pub mod scrivi;
+pub mod parole;
 pub mod plugin;
 pub mod prove;
 pub mod segni;
@@ -389,6 +390,8 @@ pub struct Song {
     pub tracks: Vec<Track>,
     pub master: Track,
     pub markers: Vec<Marker>,
+    /// Il testo da cantare, una frase dopo l'altra.
+    pub versi: Vec<parole::Verso>,
     /// Ciclo in battute [da, a) e se è attivo.
     pub cycle: (u32, u32),
     pub cycle_on: bool,
@@ -418,6 +421,7 @@ impl Default for Song {
             tracks: Vec::new(),
             master: Track::new(Kind::Master, 0),
             markers: Vec::new(),
+            versi: Vec::new(),
             cycle: (0, 4),
             cycle_on: false,
             click: false,
@@ -555,6 +559,10 @@ impl Song {
         for r in self.tracks.iter_mut().flat_map(|t| t.regions.iter_mut()).filter(|r| (a..b).contains(&r.at)) {
             r.at = (r.at as i64 + d * bar as i64).max(0) as u32;
         }
+        for v in self.versi.iter_mut().filter(|v| (a..b).contains(&v.at)) {
+            v.at = (v.at as i64 + d * bar as i64).max(0) as u32;
+        }
+        self.versi.sort_by_key(|v| v.at);
         self.markers[i].at = to;
         self.markers.sort_by_key(|m| m.at);
     }
@@ -596,6 +604,9 @@ impl Song {
         );
         for m in &self.markers {
             s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
+        }
+        for v in &self.versi {
+            s += &format!("verso {} {} {}\n", v.at, v.len, v.testo);
         }
         for c in &self.chords {
             s += &format!("accordo {} {} {}\n", c.at, c.root, c.q);
@@ -785,6 +796,12 @@ impl Song {
                     let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
                     let (at, len) = (num()?.min(MAX_BARS - 1), num()?.clamp(1, MAX_BARS));
                     song.markers.push(Marker { at, len, name: it.next().unwrap_or("Sezione").into() });
+                }
+                "verso" => {
+                    let mut it = rest.splitn(3, ' ');
+                    let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
+                    let (at, len) = (num()?.min(MAX_BARS * 64 * TPQ), num()?.clamp(1, MAX_BARS * 64 * TPQ));
+                    song.versi.push(parole::Verso { at, len, testo: it.next().unwrap_or("").into() });
                 }
                 "cartella" => {
                     let k = n(0, &nums().map_err(|_| bad(l))?, 1, 99) as usize;

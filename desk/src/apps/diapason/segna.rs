@@ -3,7 +3,7 @@
 use super::registra::Presa;
 use super::*;
 use crate::banco::Banco;
-use crate::geom::{rgb, Color};
+use crate::geom::{mix, rgb, Color};
 use suite::diapason::segni::{GIALLO, ROSSO, VERDE};
 
 /// La riga in fondo alla cartella, dopo le prove.
@@ -233,14 +233,29 @@ pub(super) fn voci_voti(si: bool, su: u8) -> Vec<MenuItem> {
 }
 
 /// Ogni colore ha la sua altezza, così si legge anche senza distinguere i colori.
-fn segno(p: &mut Painter, b: &Banco, r: Rect, voto: u8) {
-    let (c, h) = match voto {
-        VERDE => (0x3DA672, 6),
-        GIALLO => (0xDDB03A, 4),
-        _ => (0xE2636B, 2),
+pub(super) fn segno(p: &mut Painter, b: &Banco, r: Rect, voto: u8) {
+    let h = [2, 4, 6][(voto - 1) as usize];
+    p.rrect(Rect::new(r.x, r.b() - h, r.w, h), h / 3, colore(b, voto));
+}
+/// Lo stesso, passato sulle parole: il verde le copre, il giallo arriva a metà, il rosso le barra.
+pub(super) fn banda(p: &mut Painter, b: &Banco, r: Rect, voto: u8, parole: bool) {
+    let c = colore(b, voto);
+    // Sotto le parole è più quieto, perché si leggano.
+    let c = if parole && voto > ROSSO { mix(b.carta, c, 145) } else { c };
+    let q = match voto {
+        VERDE => r,
+        GIALLO => Rect::new(r.x, r.cy(), r.w, r.b() - r.cy()),
+        _ => Rect::new(r.x, r.cy() - 1, r.w, 2),
     };
-    let c = if b.notte { c } else { [0xE0525A, 0xD9AE43, 0x35A56B][(voto - 1) as usize] };
-    p.rrect(Rect::new(r.x, r.b() - h, r.w, h), h / 3, rgb(c));
+    p.rrect(q, (q.h / 3).min(4), c);
+}
+pub(super) fn colore(b: &Banco, voto: u8) -> Color {
+    let c = match voto {
+        VERDE => 0x3DA672,
+        GIALLO => 0xDDB03A,
+        _ => 0xE2636B,
+    };
+    rgb(if b.notte { c } else { [0xE0525A, 0xD9AE43, 0x35A56B][(voto - 1) as usize] })
 }
 
 fn tratteggio(p: &mut Painter, r: Rect, c: Color) {

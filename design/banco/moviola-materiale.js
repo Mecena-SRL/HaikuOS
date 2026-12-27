@@ -19,7 +19,7 @@ function corpoM(e) {
   const P = e.dataset.p, K = V.cart[cartM(P)] || {}, v = dentroM(cartM(P), V.cerca[P]), w = e.R?.[2] || 300, g = largoM(P, w), come = comeM(P);
   if (!v.length) return '<div class="niente-p nulla-m">' + (V.cerca[P] ? 'Niente con queste parole.' : mia(cartM(P))?.v ? 'Portaci le riprese che vuoi tenere insieme.' : 'Qui ancora niente.') + '</div>';
   if (come === 'Elenco') { let r = w - 164; const cc = ['Nome', ...V.col.filter(c => (r -= COLM[c][0] + 8) >= 0)], st = ' style="grid-template-columns:40px' + cc.map(c => COLM[c][0] ? ' ' + COLM[c][0] + 'px' : ' minmax(0,1fr)').join('') + '"'; return '<div class="tab-m"><div class="t"' + st + '><span></span>' + cc.map(c => '<span data-clic="ordina" data-v="' + c + '" class="' + (K.o?.[0] === c ? 'si' : '') + '">' + c + (K.o?.[0] === c ? S(K.o[1] > 0 ? 'su' : 'giu', 10) : '') + '</span>').join('') + '</div>' + v.map(s => '<div class="mat r" data-src="' + s + '"' + st + '><div>' + scena(FONTI[s][2]) + '<i class="qui-m"></i><em class="segni-m"></em></div>' + cc.map(c => '<span>' + COLM[c][1](s) + '</span>').join('') + '</div>').join('') + '</div>'; }
-  if (come === 'Nastro') { const h = Math.round(g * .42), n = Math.ceil((w - 20) / (h * 16 / 9)); return '<div class="nastri" style="--h:' + h + 'px">' + v.map(s => carta1(s, '', '<p>' + Array.from({ length: n }, (_, i) => '<i>' + scena(FONTI[s][2], 'transform:' + culla(i / n * FONTI[s][1])) + '</i>').join('') + '</p><p class="on">' + ondaR(s) + '</p>')).join('') + '</div>'; }
+  if (come === 'Nastro') { const h = Math.round(g * .42), n = Math.ceil((w - 20) / (h * 16 / 9)); return '<div class="nastri" style="--h:' + h + 'px">' + v.map(s => carta1(s, '', '<p>' + Array.from({ length: n }, (_, i) => '<i>' + scena(scn(s, i / n * FONTI[s][1]), 'transform:' + culla(i / n * FONTI[s][1])) + '</i>').join('') + '</p><p class="on">' + ondaR(s) + '</p>')).join('') + '</div>'; }
   if (come === 'Tavolo') { const p = v.map((s, i) => postoM(P, s, i)); return '<div class="tav-m" style="height:' + (Math.max(...p.map(x => x[1])) + g * 9 / 16 + 40) + 'px">' + v.map((s, i) => carta1(s, ' data-tocca="carta" style="left:' + p[i][0] + 'px;top:' + p[i][1] + 'px;width:' + g + 'px;z-index:' + (p[i][2] || 0) + '"')).join('') + '</div>'; }
   return '<div class="mats" style="--g:' + g + 'px">' + v.map(s => carta1(s)).join('') + '</div>';
 }
@@ -37,7 +37,7 @@ const P1 = c => P(c), qualeM = x => x.closest('[data-p]').dataset.p;
 
 // ---- I segni sulle riprese si rifanno a ogni cambiamento; le carte solo se cambiano cartelle, tratti tenuti o quante volte è usata una ripresa.
 let fatto = '';
-const segniM = (s, D) => { const p = (a, b) => ' style="left:' + (a / D * 100).toFixed(2) + '%;right:' + (100 - Math.min(D, b) / D * 100).toFixed(2) + '%"', i = V.fila.indexOf(s); return voti(s).map(([a, b, v], j) => '<u class="' + (v > 0 ? 'bu" data-clic="tratto" data-v="' + j : 'no') + '"' + p(a, b) + '></u>').join('') + usi(s).map(c => '<u class="us" data-clic="uso" data-v="' + c.id + '" data-nome="Nel film a ' + corto(c.a) + '"' + p(c.in, c.in + largo(c)) + '></u>').join('') + (i < 0 ? '' : '<b>' + (i + 1) + '</b>'); };
+const segniM = (s, D) => { const p = (a, b) => ' style="left:' + (a / D * 100).toFixed(2) + '%;right:' + (100 - Math.min(D, b) / D * 100).toFixed(2) + '%"', i = V.fila.indexOf(s); return voti(s).map(([a, b, v], j) => '<u class="' + (v > 0 ? 'bu" data-clic="tratto" data-v="' + j : 'no') + '"' + p(a, b) + '></u>').join('') + usi(s).map(c => '<u class="us" data-clic="uso" data-v="' + c.id + '" data-nome="Nel film a ' + corto(c.a) + '"' + p(...presoV(c)) + '></u>').join('') + (i < 0 ? '' : '<b>' + (i + 1) + '</b>'); };
 function accendiR() {
   const ora1 = JSON.stringify([M.racc, M.voti, RIPRESE.map(s => usi(s).length)]); if (fatto !== ora1) { fatto = ora1; if (V.racc[0] === 'r' && !mia(V.racc)) V.racc = 'tutto'; for (const P in N) if (/^m-r/.test(P) && !mia(P.slice(2))) { const [n] = trova(k => k.s?.includes(P)); if (n) { leva(n, [P]); posa(); } } rifai1('raccolte'); rifaiM(); }
   for (const m of qq('.mat')) {
@@ -45,7 +45,7 @@ function accendiR() {
     m.classList.toggle('in-r', s === V.rip.src && (conRipresa() || !!V.fonte)); m.classList.toggle('segnata', x !== null || y !== null); m.classList.toggle('scarto', scartata(s)); m.style.setProperty('--da', (x ?? 0) / D * 100 + '%'); m.style.setProperty('--fa', 100 - (y ?? D) / D * 100 + '%'); if (a) { a.classList.toggle('si', tenuta(s)); b.classList.toggle('si', voti(s).some(k => k[2] < 0)); }
   }
 }
-CLIC.uso = x => { const c = clip(x.dataset.v), t = V.spia ? (V.spia[1] - c.in) / vel(c) : 0; torna(); V.fonte = false; V.scelti = new Set([c.id]); vai(c.a + stringi(t, 0, c.d - 1), 1); tutto(); }; CLIC.tratto = x => { const s = x.closest('.mat').dataset.src, [a, b] = voti(s)[x.dataset.v]; apriRipresa(s, a, a, b); };
+CLIC.uso = x => { const c = clip(x.dataset.v), t = V.spia ? quando(c, V.spia[1]) : 0; torna(); V.fonte = false; V.scelti = new Set([c.id]); vai(c.a + stringi(t, 0, c.d - 1), 1); tutto(); }; CLIC.tratto = x => { const s = x.closest('.mat').dataset.src, [a, b] = voti(s)[x.dataset.v]; apriRipresa(s, a, a, b); };
 
 // ---- Tenere e scartare: vale per il tratto segnato, se no per tutta la ripresa. La seconda volta toglie. I e O segnano anche solo passandoci sopra.
 function tieni1(s, v) {

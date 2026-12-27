@@ -39,6 +39,9 @@ pub(super) enum Quale {
     Tempo,
     Dondolio,
     Quanto,
+    /// Registrando: quanto si sente la traccia, e quanto il resto.
+    Tu,
+    Musica,
 }
 
 #[derive(Default)]
@@ -141,6 +144,16 @@ impl Diapason {
         match che {
             Quale::Tempo => {}
             Quale::Dondolio => return self.tira_valore(musica::Cosa::Numero(2), (k * 100.0) as i32),
+            Quale::Tu => {
+                let t = self.viva();
+                self.song.tracks.get_mut(t).into_iter().for_each(|q| q.vol = (k * 100.0 + 0.5) as u8);
+                return;
+            }
+            Quale::Musica => {
+                self.can.musica = (k * 100.0 + 0.5) as u8;
+                self.motore.vecchio |= self.presa.su;
+                return;
+            }
             Quale::Quanto => {
                 if let Some((c, _)) = self.song.carattere() {
                     self.fac.quanto = Some((k * 100.0 + 0.5) as u8);

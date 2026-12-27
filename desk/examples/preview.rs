@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -1957,6 +1957,78 @@ fn main() {
                 d.settle();
             }
             shot(&mut d, &dir, "diapason_semplice_caldo");
+        }
+        if want("diapason_canta") {
+            // Registra a finestra intera: una voce nuova sulla strofa, due prove, i colori, la terza che nasce.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.cfg.dia_facile = true;
+            d.zoom(id);
+            d.settle();
+            d.menu_action(4747);
+            d.menu_action(4240 + 8);
+            for _ in 0..1200 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_canta_vuota");
+            let f = d.frame_of(id).unwrap();
+            let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+                let t = d.now + 1;
+                d.tick(t);
+            });
+            // La seconda sezione, che gira, e il testo incollato.
+            d.click(f.x + 150 + (f.w - 190) * 5 / 42, f.y + 44 + 62 + 40);
+            d.key(Key::Char('c'), Mods::NONE);
+            d.clip = "Porta via le barche\ne il sale\nresta la mia voce\nsul mare\n\nTorna\nda me\n".into();
+            d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+            shot(&mut d, &dir, "diapason_canta");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 25);
+            snap(&mut d, &dir, "diapason_canta_conta");
+            passi(&mut d, 1450);
+            d.key(Key::Char(' '), Mods::NONE);
+            // L'evidenziatore sulle parole: frasi intere, mezze frasi, i tre colori.
+            shot(&mut d, &dir, "diapason_canta_prove");
+            let (cx, cw, y) = (f.x + 150, f.w - 190, f.y + 44 + 62 + if f.h > 760 { 268 } else { 207 } + 8 + 52 + 46);
+            let pennarello = |d: &mut Desk, k: i32| d.click(f.r() - 40 - 3 * 34 + 34 * k + 16, f.y + 44 + 31);
+            for (k, segni) in [(0, &[(0, 0, 100), (1, 1, 100), (2, 2, 45)][..]), (1, &[(0, 1, 100), (1, 2, 100), (2, 1, 100)]), (2, &[(1, 0, 40), (2, 0, 100), (0, 2, 100), (2, 2, 145)])] {
+                pennarello(&mut d, k);
+                for &(riga, frase, fin) in segni {
+                    shot(&mut d, &dir, "diapason_canta_prove");
+                    let (x, y) = (cx + cw * frase / 4 + 8, y + 62 * riga);
+                    let da = if fin > 100 { 60 } else { 0 };
+                    d.pointer(x + cw / 4 * da / 100, y);
+                    d.event(Event::Button { left: true, right: false, middle: false });
+                    if fin != 100 {
+                        d.pointer(x + cw / 4 * (fin % 100) / 100, y);
+                        d.event(Event::Motion(0, 0));
+                    }
+                    d.event(Event::Button { left: false, right: false, middle: false });
+                }
+            }
+            pennarello(&mut d, 0);
+            d.pointer(f.cx(), y + 62 * 3 + 40);
+            shot(&mut d, &dir, "diapason_canta_prove");
+            snap(&mut d, &dir, "diapason_canta_prove");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 330);
+            d.key(Key::Char('1'), Mods::NONE);
+            passi(&mut d, 20);
+            snap(&mut d, &dir, "diapason_canta");
+            d.key(Key::Char(' '), Mods::NONE);
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            // Una frase riscritta, in Avanzata.
+            d.menu_action(4746);
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            d.click(cx + cw / 4 + 60, y - 72);
+            " e la notte".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            d.key(Key::Esc, Mods::NONE);
+            // Un pianoforte: la tastiera in fondo.
+            d.menu_action(4753);
+            shot(&mut d, &dir, "diapason_canta_strumento");
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.
