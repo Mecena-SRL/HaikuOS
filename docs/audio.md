@@ -23,6 +23,7 @@
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
 | File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
 | Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
+| Scrittura MP3 | `prisma/src/audio/mp3/enc.rs` | A pezzi, da 128 a 320 kbit/s, 32, 44,1 e 48 kHz, con titolo, autore e copertina. La usa Diapason ([diapason.md](diapason.md) §12). |
 | Lettura dei file | `prisma/src/audio/stream.rs` | WAV e AIFF da 8 a 32 bit (WAV anche a 32 e 64 in virgola mobile), FLAC, MP3, Vorbis, Opus: a pezzi, con tutti i bit del file, e salti esatti. |
 | Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare, e il suono dei video nel Browser. `Nastro` tiene una voce al passo con chi mostra le immagini: l'orologio è quello della scheda. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
 | Brani d'esempio | `desk/src/brani.rs` | I dieci brani di Musica, composti dal sistema: ogni melodia è un haiku, versi di cinque, sette e cinque note. |

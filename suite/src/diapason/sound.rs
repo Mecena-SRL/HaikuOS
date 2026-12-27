@@ -810,6 +810,14 @@ impl Engine {
     pub fn render(&mut self, out: &mut [i16]) {
         self.deck.render(out, |x| (x * 32767.0).clamp(-32767.0, 32767.0) as i16);
     }
+    /// Come `render`, coi campioni come li fa il mixer: per i file.
+    pub fn render_f32(&mut self, out: &mut [f32]) {
+        self.deck.render(out, |x| x);
+    }
+    /// Di quanti fotogrammi gli effetti fanno arrivare tardi il suono.
+    pub fn ritardo(&self) -> usize {
+        self.deck.late as usize
+    }
 }
 
 /// Il motore dalla parte di chi disegna, quando suona un altro processore (`Engine::split`): manda le modifiche

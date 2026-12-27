@@ -73,12 +73,12 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 59] = [
+    const S: [&str; 60] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
-        "cryptui", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
+        "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
         "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wevtapi", "winhttp", "winusb",
     ];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
@@ -137,6 +137,8 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("shell32", 190) => "SHILCreateFromPath",
         ("mmdevapi", 17) => "ActivateAudioInterfaceAsync",
         ("winspool", 203) => "GetDefaultPrinterW",
+        ("d2d1", 1) => "D2D1CreateFactory",
+        ("d2d1", 2) => "D2D1MakeRotateMatrix",
         ("d3d12", 101) => "D3D12CreateDevice",
         ("comctl32", 6) => "CreateStatusWindowA",
         ("comctl32", 8) => "CreateMappedBitmap",
@@ -344,7 +346,8 @@ impl Win {
             Some(i) => i,
             None => {
                 let fits = want % PAGE == 0 && want.checked_add(len).is_some_and(|e| e <= 1 << 39) && mem.is_free(want, len);
-                let base = if fits { want } else if relocs.0 != 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
+                // Senza elenco dei punti da correggere si sposta lo stesso, se non dice di averlo tolto (`RELOCS_STRIPPED`).
+                let base = if fits { want } else if get(pe + 22, 2)? & 1 == 0 { mem.free(len, 1 << 39)? } else { return Err(ENOEXEC) };
                 let i = Rc::new(Image::new(w, src, (base, len, want), parts, relocs)?);
                 self.images.borrow_mut().push(Rc::downgrade(&i));
                 i
@@ -500,7 +503,14 @@ impl Win {
                         r => r,
                     },
                     Some(_) if name.is_empty() && own => None,
-                    Some(m) => self.export(w, mem, m, &name, ord, 0)?,
+                    Some(m) => match self.export(w, mem, m, &name, ord, 0)? {
+                        // Quello che di finestre e disegno non facciamo risponde «no» da `apps/hcrt/src/poi.rs`.
+                        None if own && is_gui(&dll_name(&dll)) => match self.need(w, mem, "msvcrt.dll", order, depth + 1)? {
+                            Some(c) => self.export(w, mem, c, &format!("k_{name}"), 0, 0)?,
+                            None => None,
+                        },
+                        r => r,
+                    },
                     None => None,
                 };
                 let to = match hit {

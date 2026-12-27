@@ -69,6 +69,14 @@ fn show(f: &[u8], t: &Tm, o: &mut String) {
         o.push_str(&r);
     }
 }
+/// `:Sun:Sunday:Mon:Monday…`, in memoria che libera chi la chiede.
+unsafe fn names(v: &[&str], w: bool) -> *mut u8 {
+    let t: String = v.iter().map(|d| format!(":{}:{d}", &d[..3])).chain(["\0".into()]).collect();
+    let k = 1 + w as usize;
+    let p = stdlib::calloc(t.len(), k);
+    if !p.is_null() { t.bytes().enumerate().for_each(|(i, c)| *p.add(i * k) = c); }
+    p
+}
 unsafe fn put(v: &str) -> *const u8 {
     let t = &mut thread().text;
     let n = v.len().min(127);
@@ -122,6 +130,22 @@ c! {
         core::ptr::copy_nonoverlapping(v.as_ptr(), b, v.len());
         v.len() - 1
     }
+    // I nomi dei giorni e dei mesi come li vuole la libreria di C++; `_Gettnames` è un segno che qui non serve.
+    fn _Getdays() -> *mut u8 { names(&DAYS, false) }
+    fn _Getmonths() -> *mut u8 { names(&MONTHS, false) }
+    fn _W_Getdays() -> *mut u16 { names(&DAYS, true).cast() }
+    fn _W_Getmonths() -> *mut u16 { names(&MONTHS, true).cast() }
+    fn _Gettnames() -> *mut u8 { stdlib::calloc(1, 1024) }
+    fn _W_Gettnames() -> *mut u8 { stdlib::calloc(1, 1024) }
+    fn _Strftime(b: *mut u8, n: usize, f: *const u8, t: *const Tm, _n: usize) -> usize { strftime(b, n, f, t) }
+    fn _Wcsftime(b: *mut u16, n: usize, f: *const u16, t: *const Tm, _n: usize) -> usize { wcsftime(b, n, f, t) }
+    fn asctime_s(b: *mut u8, n: usize, t: *const Tm) -> i32 {
+        let v = bytes(asctime(t));
+        if n <= v.len() { return 34; }
+        core::ptr::copy_nonoverlapping(v.as_ptr(), b, v.len() + 1);
+        0
+    }
+    fn _ctime64_s(b: *mut u8, n: usize, t: *const i64) -> i32 { asctime_s(b, n, &split(*t)) }
     fn clock() -> i32 { static mut FROM: u64 = 0; if FROM == 0 { FROM = GetTickCount64().max(1); } (GetTickCount64() - FROM) as i32 }
     fn _ftime64(o: *mut u8) { let t = now(); *(o as *mut i64) = unix(t); *(o.add(8) as *mut [u16; 3]) = [(t / 10_000 % 1000) as u16, 0, 0]; }
     fn _ftime64_s(o: *mut u8) -> i32 { _ftime64(o); 0 }

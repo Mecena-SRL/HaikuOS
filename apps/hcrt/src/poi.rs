@@ -24,6 +24,8 @@ const NON_FATTO: usize = 0x8000_4001;
 const NON_C_E: usize = 0x8004_0154;
 const NIENTE_3D: usize = 0x887A_0004;
 unsafe fn no(e: u32) -> usize { err(e) as usize }
+/// L'elenco delle funzioni per entrare in un dominio (`SecurityFunctionTable`): c'è, e ognuna dice di no.
+static SSPI: (usize, [unsafe extern "C" fn() -> usize; 28]) = (1, [SspiNo; 28]);
 
 sempre! {
     // Sì, e niente da fare.
@@ -32,14 +34,15 @@ sempre! {
         RegisterGPNotification UnregisterGPNotification WTSRegisterSessionNotification WTSUnRegisterSessionNotification
         RegisterPointerDeviceNotifications RegisterSuspendResumeNotification UnregisterSuspendResumeNotification SetWinEventHook UnhookWinEvent
         SetWindowDisplayAffinity SymInitialize SymCleanup SymSetSearchPathW WinHttpCloseHandle WinHttpSetTimeouts CertControlStore
-        CertAddStoreToCollection CryptMsgClose DwmFlush;
+        CertAddStoreToCollection CryptMsgClose DwmFlush SetGestureConfig;
     // Zero è «tutto bene».
     0 => SHRestricted RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket
         EventUnregister EventWrite EventWriteTransfer EventSetInformation UnregisterTraceGuids TraceEvent GetTraceLoggerHandle GetTraceEnableFlags
         GetTraceEnableLevel SetSecurityInfo SetNamedSecurityInfoW NotifyWinEvent DdeInitializeW DdeUninitialize SymSetOptions FreeAddrInfoExW
         FreeMibTable SetProcessDpiAwareness UiaRaiseAutomationEvent UiaRaiseAutomationPropertyChangedEvent UiaRaiseStructureChangedEvent
         UiaDisconnectProvider UiaDisconnectAllProviders UiaReturnRawElementProvider DsRoleFreeMemory NetFreeAadJoinInformation DhcpCApiInitialize
-        CryptCATAdminReleaseContext NdfCloseIncident LsaDeregisterLogonProcess LsaFreeReturnBuffer MFShutdown DefRawInputProc;
+        CryptCATAdminReleaseContext NdfCloseIncident LsaDeregisterLogonProcess LsaFreeReturnBuffer MFShutdown DefRawInputProc Direct3DCreate9 WerAddExcludedApplication WerRemoveExcludedApplication
+        CoDisconnectObject OleIsRunning SetCriticalSectionSpinCount FlushProcessWriteBuffers WNetCloseEnum;
     // Non c'è, detto come lo dice ognuno.
     no(120) => BackupRead BackupSeek BeginUpdateResourceW UpdateResourceW EndUpdateResourceW CreateProcessAsUserW CreateProcessWithTokenW LogonUserW ImpersonateNamedPipeClient CreateRestrictedToken OpenSCManagerW
         OpenServiceW QueryServiceStatus RegisterEventSourceA ReportEventA CryptGetProvParam CryptSetHashParam CryptSignHashW
@@ -58,7 +61,8 @@ sempre! {
         WinUsb_ControlTransfer WinUsb_Free WinUsb_GetAssociatedInterface WinUsb_GetOverlappedResult WinUsb_Initialize WinUsb_ReadPipe
         WinUsb_ResetPipe WinUsb_SetCurrentAlternateSetting WinUsb_WritePipe BluetoothEnableDiscovery BluetoothEnableIncomingConnections
         BluetoothFindDeviceClose BluetoothFindFirstDevice BluetoothFindFirstRadio BluetoothFindNextDevice BluetoothFindRadioClose
-        BluetoothIsConnectable DdeClientTransaction DdeConnect DdeCreateStringHandleW DdeDisconnect DdeFreeStringHandle DdeGetLastError
+        BluetoothIsConnectable DdeAbandonTransaction DdeAccessData DdeCmpStringHandles DdeCreateDataHandle DdeFreeDataHandle DdeNameService DdePostAdvise
+        DdeQueryConvInfo DdeQueryStringW DdeReconnect DdeUnaccessData DdeClientTransaction DdeConnect DdeCreateStringHandleW DdeDisconnect DdeFreeStringHandle DdeGetLastError
         GetPointerDevice GetPointerType GetPointerPenInfo IsWindowArranged OpenInputDesktop CreateDesktopW CreateWindowStationW GetGuiResources
         WindowFromAccessibleObject ImmGetIMEFileNameW UiaHostProviderFromHwnd SetWaitableTimer SendInput SHChangeNotifyRegister
         SHChangeNotifyDeregister GetCurrencyFormatEx GetNumberFormatEx BeginPath EndPath CloseFigure FillPath StrokePath
@@ -66,8 +70,13 @@ sempre! {
         CreateEnhMetaFileW CloseEnhMetaFile DeleteEnhMetaFile EnumEnhMetaFile GetEnhMetaFileBits GetEnhMetaFileHeader PlayEnhMetaFile
         PlayEnhMetaFileRecord SetEnhMetaFileBits EnumFontFamiliesExA GetTextFaceA ModifyWorldTransform CreateMetaFileW CloseMetaFile
         TerminateThread OleCreatePictureIndirect ScriptStringAnalyse InternetOpenW InternetOpenA InternetConnectW InternetConnectA InternetOpenUrlW
-        InternetCloseHandle InternetReadFile InternetSetOptionW HttpOpenRequestW HttpSendRequestW HttpQueryInfoW HttpAddRequestHeadersW
-        GetClipboardViewer SetSuspendState;
+        InternetCloseHandle InternetGetConnectedStateExW InternetGetConnectedStateExA InternetReadFile InternetSetOptionW HttpOpenRequestW HttpSendRequestW HttpQueryInfoW HttpAddRequestHeadersW
+        GetClipboardViewer SetSuspendState GetEnhMetaFileW DeleteMetaFile GetMetaFileBitsEx SetMetaFileBitsEx;
+    1 => OleQueryCreateFromData;
+    67 => DavGetHTTPFromUNCPath;
+    1222 => WNetOpenEnumA WNetEnumResourceA WNetGetResourceInformationW;
+    2250 => WNetGetUniversalNameA WNetGetUniversalNameW;
+    15700 => GetCurrentPackageFullName;
     11001 => GetAddrInfoExW GetAddrInfoExCancel;
     1010 => DeriveAppContainerSidFromAppContainerName;
     50 => GetAdaptersInfo GetIfTable2 GetInterfaceInfo IpReleaseAddress IpRenewAddress NotifyAddrChange CancelIPChangeNotify QueryDisplayConfig
@@ -93,9 +102,11 @@ sempre! {
     0x8009_0029 => NCryptCreateClaim NCryptCreatePersistedKey NCryptExportKey NCryptFinalizeKey NCryptFreeObject NCryptGetProperty NCryptImportKey
         NCryptIsAlgSupported NCryptOpenKey NCryptOpenStorageProvider NCryptSetProperty NCryptSignHash;
     0x8009_0305 => QuerySecurityPackageInfoW;
+    0x8009_0302 => SspiNo;
+    &SSPI as *const _ as usize => InitSecurityInterfaceA InitSecurityInterfaceW;
     0x800B_0100 => WinVerifyTrust;
     NIENTE_3D => CreateDXGIFactory CreateDXGIFactory1 CreateDXGIFactory2 D3D11CreateDevice D3D12CreateDevice DCompositionCreateDevice
-        DCompositionCreateSurfaceHandle;
+        DCompositionCreateSurfaceHandle D2D1CreateFactory;
     NON_C_E => RoActivateInstance RoGetActivationFactory CoGetClassObject;
     NON_FATTO => ActivateAudioInterfaceAsync SHILCreateFromPath QISearch VarCmp VariantCompare MFCreateAlignedMemoryBuffer MFCreateAsyncResult MFCreateAttributes MFCreateDXGIDeviceManager MFCreateDXGISurfaceBuffer
         MFCreateEventQueue MFCreateMediaBufferWrapper MFCreateMediaEvent MFCreateMediaType MFCreateMemoryBuffer MFCreatePresentationDescriptor
@@ -246,6 +257,33 @@ k! {
     fn GetKeyboardLayoutNameW(o: *mut u16) -> i32 { let v = wide(b"00000410"); copy(v.as_ptr(), o, v.len()); 1 }
     fn GetWorldTransform(_d: usize, o: *mut [f32; 6]) -> i32 { *o = [1., 0., 0., 1., 0., 0.]; 1 }
     fn CompareObjectHandles(a: usize, b: usize) -> i32 { (a == b) as i32 }
+    /// Dopo il disco (`C:\\`), il server (`\\\\`) o la barra: lì comincia il percorso.
+    fn PathCchSkipRoot(p: *const u16, o: *mut *const u16) -> i32 {
+        const B: u16 = 92;
+        let v = units(p);
+        let n = match v {
+            [B, B, 63, B, _, 58, B, ..] => 7,
+            [B, B, ..] => v.iter().enumerate().filter(|c| c.0 > 1 && *c.1 == B).nth(1).map_or(v.len(), |c| c.0 + 1),
+            [_, 58, B, ..] => 3,
+            [_, 58, ..] => 2,
+            [B, ..] => 1,
+            _ => return 0x8007_0057u32 as i32,
+        };
+        *o = p.add(n);
+        0
+    }
+    fn PathCchCombineEx(o: *mut u16, n: usize, a: *const u16, b: *const u16, _f: u32) -> i32 {
+        let of = |p: *const u16| if p.is_null() { &[][..] } else { units(p) };
+        let (a, b) = (of(a), of(b));
+        let v = match b {
+            [_, 58, ..] | [92, 92, ..] => b.to_vec(),
+            [92, ..] => [a.get(..2).filter(|d| d[1] == 58).unwrap_or(&[]), b].concat(),
+            _ => [a, if a.is_empty() || a.ends_with(&[92]) { &[] } else { &[92] }, b].concat(),
+        };
+        // Il percorso intero toglie anche i `.` e i `..`.
+        let k = GetFullPathNameW([&v[..], &[0]].concat().as_ptr(), n.min(1 << 15) as u32, o, core::ptr::null_mut()) as usize;
+        if k == 0 || k >= n { 0x8007_007Au32 as i32 } else { 0 }
+    }
     fn if_indextoname(_i: u32, _o: usize) -> usize { 0 }
     fn CertVerifyTimeValidity(_t: usize, _i: usize) -> i32 { 0 }
     fn CertGetNameStringW(_c: usize, _t: u32, _f: u32, _p: usize, o: *mut u16, n: u32) -> u32 { if !o.is_null() && n > 0 { *o = 0; } 1 }

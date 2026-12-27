@@ -1,8 +1,11 @@
 //! Caratteri: quelli del sistema, che il programma trova in `C:\Windows\Fonts`. I nomi di Windows diventano il
 //! carattere nostro più vicino. Avanzi in punti interi, come fa GDI: i programmi misurano lettera per lettera.
 use crate::raster::{Mask, Raster};
+use crate::dwrite::disk;
+use crate::sfnt::Data;
 use crate::ttf::Font;
 use crate::*;
+use alloc::sync::Arc;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 
@@ -87,55 +90,100 @@ pub struct Face {
 }
 
 type File = Option<Font<'static>>;
+/// Una famiglia coi suoi file, coi nomi che hanno dentro.
+type Family = (Vec<u16>, Vec<Arc<Data>>);
+/// Da qui in su `Face::file` è una famiglia del programma.
+pub const OWN: u8 = SIGNS + 1;
+fn wide(t: &str) -> Vec<u16> { t.encode_utf16().collect() }
+const DIR: &str = "C:\\Windows\\Fonts\\";
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileMappingW(h: usize, s: usize, how: u32, hi: u32, lo: u32, n: usize) -> usize;
+    fn MapViewOfFile(h: usize, how: u32, hi: u32, lo: u32, n: usize) -> *const u8;
+    fn GetFileSizeEx(h: usize, n: *mut u64) -> i32;
+}
+/// I byte di un file, guardati dov'è: si legge solo quello che serve. Restano per sempre, il programma usa pochi caratteri.
+fn look(path: &[u16]) -> Option<&'static [u8]> {
+    let p: Vec<u16> = path.iter().copied().chain([0]).collect();
+    // SAFETY: percorso finito da zero; la vista è lunga quanto il file e non si toglie più.
+    unsafe {
+        let (h, mut n) = (CreateFileW(p.as_ptr(), 1 << 31, 1, 0, 3, 0, 0), 0);
+        if h == usize::MAX {
+            return None;
+        }
+        GetFileSizeEx(h, &mut n);
+        let m = CreateFileMappingW(h, 0, 2, 0, 0, 0);
+        let v = if m == 0 { core::ptr::null() } else { MapViewOfFile(m, 4, 0, 0, 0) };
+        CloseHandle(m);
+        CloseHandle(h);
+        (!v.is_null()).then(|| core::slice::from_raw_parts(v, n as usize))
+    }
+}
 
 pub struct Fonts {
     files: BTreeMap<&'static str, File>,
     glyphs: BTreeMap<u64, Glyph>,
+    own: Option<Vec<Family>>,
 }
 
 impl Fonts {
     pub const fn new() -> Fonts {
-        Fonts { files: BTreeMap::new(), glyphs: BTreeMap::new() }
+        Fonts { files: BTreeMap::new(), glyphs: BTreeMap::new(), own: None }
+    }
+
+    /// I caratteri che ha portato il programma: quelli che la sua installazione ha messo in Windows, poi quelli che aggiunge lui.
+    pub fn own(&mut self) -> &mut Vec<Family> {
+        if self.own.is_none() {
+            self.own = Some(Vec::new());
+            let ours = |p: &[u16]| FILES.iter().any(|f| [f.0, f.1].iter().any(|n| wide(n) == files::last(p)));
+            // SAFETY: percorso intero.
+            unsafe { files::expand(&wide(&alloc::format!("{DIR}*"))) }.iter().filter(|p| !ours(&p.0)).for_each(|p| { self.add(&p.0); });
+        }
+        self.own.as_mut().unwrap()
+    }
+    pub fn add(&mut self, path: &[u16]) -> bool {
+        let from = disk(path.to_vec());
+        if self.own().iter().any(|f| f.1.iter().any(|d| d.from == from)) {
+            return true;
+        }
+        let Some(d) = look(path).and_then(|b| Data::new(b, from, None)) else { return false };
+        let (n, v) = (d.name(1).unwrap_or_default(), self.own());
+        if n.is_empty() || v.len() >= 255 - OWN as usize {
+            return false;
+        }
+        match v.iter_mut().find(|f| lower(&f.0) == lower(&n)) { Some(f) => f.1.push(Arc::new(d)), None => v.push((n, alloc::vec![Arc::new(d)])) }
+        true
+    }
+    /// Il file del programma più vicino a `f`.
+    pub fn near(&mut self, f: &Face) -> Option<Arc<Data>> {
+        let v = &self.own().get(f.file.checked_sub(OWN)? as usize)?.1;
+        v.iter().min_by_key(|d| ((d.italic != f.italic) as u32 * 1000) + d.weight.abs_diff(if f.bold { 700 } else { 400 })).cloned()
     }
 
     pub fn file(&mut self, name: &'static str) -> File {
-        *self.files.entry(name).or_insert_with(|| {
-            // I byte restano per sempre: il programma usa pochi caratteri.
-            // SAFETY: percorso finito da zero, e il buffer è lungo quanto si chiede.
-            unsafe {
-                let p: Vec<u16> = "C:\\Windows\\Fonts\\".encode_utf16().chain(name.encode_utf16()).chain([0]).collect();
-                let h = CreateFileW(p.as_ptr(), 1 << 31, 1, 0, 3, 0, 0);
-                if name.is_empty() || h == usize::MAX {
-                    return None;
-                }
-                let (mut b, mut got) = (Vec::new(), 1);
-                while got > 0 {
-                    let n = b.len();
-                    b.resize(n + (1 << 16), 0u8);
-                    got = 0;
-                    ReadFile(h, b[n..].as_mut_ptr(), 1 << 16, &mut got, 0);
-                    b.truncate(n + got as usize);
-                }
-                CloseHandle(h);
-                Font::parse(Box::leak(b.into_boxed_slice()))
-            }
-        })
+        *self.files.entry(name).or_insert_with(|| look(&wide(&alloc::format!("{DIR}{name}"))).and_then(Font::parse))
     }
 
-    /// Il carattere di `f`, e se il grassetto è già il suo.
-    fn font(&mut self, f: &Face) -> Option<(Font<'static>, bool)> {
+    /// Il carattere di `f`, e se il grassetto e l'inclinato sono già i suoi.
+    fn font(&mut self, f: &Face) -> Option<(Font<'static>, bool, bool)> {
+        if let Some(d) = self.near(f) {
+            return Some((d.font, d.weight >= 600, d.italic));
+        }
         let (plain, bold) = FILES[f.file as usize % FILES.len()];
         if let Some(b) = f.bold.then(|| self.file(bold)).flatten() {
-            return Some((b, true));
+            return Some((b, true, false));
         }
-        self.file(plain).or_else(|| self.file(FILES[0].0)).map(|x| (x, false))
+        self.file(plain).or_else(|| self.file(FILES[0].0)).map(|x| (x, false, false))
     }
 
     /// Da un nome e un'altezza di Windows: negativa è il corpo, positiva la riga intera, zero quella solita.
     pub fn choose(&mut self, name: &[u16], height: i32, weight: i32, pitch: u8) -> Face {
         let n = String::from_utf16_lossy(name).to_lowercase();
         let any = |l: &[&str]| l.iter().any(|x| n.contains(x));
+        let own = self.own().iter().position(|f| String::from_utf16_lossy(&f.0).to_lowercase() == n);
         let file = match () {
+            _ if own.is_some() => OWN + own.unwrap_or(0) as u8,
             _ if n == "wingdings" => SIGNS,
             _ if any(&["courier", "consol", "mono", "fixed", "terminal", "lucida c"]) => 1,
             _ if any(&["times", "georgia", "cambria", "garamond", "palatino", "roman", "serif"]) && !any(&["sans"]) => 2,
@@ -145,7 +193,7 @@ impl Fonts {
             _ => 0,
         };
         let mut f = Face { file, bold: weight >= 600, ..Face::default() };
-        let Some((t, _)) = self.font(&f) else {
+        let Some((t, ..)) = self.font(&f) else {
             return Face { px: 12, asc: 10, desc: 3, ..f };
         };
         let line = t.ascender - t.descender;
@@ -178,7 +226,7 @@ impl Fonts {
 
     fn render(&mut self, f: &Face, c: u32) -> Glyph {
         let none = Glyph { mask: Mask::default(), adv: if c < 32 { 0 } else { f.px / 2 } };
-        let Some((mut t, mut real)) = self.font(f) else { return none };
+        let Some((mut t, mut real, tilt)) = self.font(f) else { return none };
         let c = if f.file == SIGNS { sign(c) } else { c };
         let own = c & crate::glyph::GID != 0;
         let mut g = if own { c as u16 } else { t.glyph_id(c) };
@@ -196,7 +244,7 @@ impl Fonts {
         let fat = if f.bold && !real { f.px as f32 / 22.0 } else { 0.0 };
         let adv = libm::roundf(t.advance(g) as f32 * sc + fat) as i32;
         let Some(o) = t.glyph(g).filter(|o| o.n > 0) else { return Glyph { mask: Mask::default(), adv } };
-        let slant = if f.italic { 0.2 } else { 0.0 };
+        let slant = if f.italic && !tilt { 0.2 } else { 0.0 };
         let tp = |x: i32, y: i32| (x as f32 * sc + y as f32 * sc * slant, -y as f32 * sc);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for p in &o.pts[..o.n] {
@@ -236,9 +284,9 @@ impl Fonts {
     /// Le curve di una lettera come le vuole Windows: per ogni giro una testa (lunghezza, 24, da dove), poi i tratti (1 dritto,
     /// 2 curvo, coi loro punti a 32 bit, 16 dopo la virgola).
     pub fn curves(&mut self, f: &Face, c: u32) -> Vec<u8> {
-        let Some((t, _)) = self.font(f) else { return Vec::new() };
+        let Some((t, _, tilt)) = self.font(f) else { return Vec::new() };
         let g = if c & crate::glyph::GID != 0 { c as u16 } else { t.glyph_id(c) };
-        let (sc, slant) = (f.px as f32 / t.upem as f32, if f.italic { 0.2 } else { 0.0 });
+        let (sc, slant) = (f.px as f32 / t.upem as f32, if f.italic && !tilt { 0.2 } else { 0.0 });
         let (mut v, mut head) = (Vec::<u8>::new(), 0);
         let Some(o) = t.glyph(g) else { return v };
         walk(&o, |x, y| (x as f32 * sc + y as f32 * sc * slant, y as f32 * sc), |new, a, c, b| {
