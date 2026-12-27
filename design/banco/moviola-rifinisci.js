@@ -29,7 +29,7 @@ const silenziK = T => { const D = dueT(T); return [[D.A, 'dx'], [D.B, 'sx']].fla
 const segnoN = n => { const a = Math.abs(n), i = Math.abs(a - Math.round(a)) < .01; return a < .01 ? '0' : (n > 0 ? '+' : '−') + (!i ? Math.round(a * 1000 / FPS) + ' ms' : a < FPS ? Math.round(a) : virg(a / FPS, 1, ' s')); };
 const msK = s => { const f = Math.trunc(Math.abs(s) + .001), m = Math.round((Math.abs(s) - f) * 1000 / FPS); return Math.abs(s) < .001 ? 'Insieme' : [f && (f >= FPS ? breve(f) : f + (f === 1 ? ' fotogramma' : ' fotogrammi')), m && m + ' ms'].filter(Boolean).join(' e ') + (s < 0 ? ' prima' : ' dopo'); };
 function barraT() {
-  const e = q('.barra-t', quadro), K = V.taglio, si = K?.v && clip(K.id) && !V.tiene && !V.corre && (K.lato === 'suono' || seVede(clip(K.id))); let h = '', pa = ''; if (!e) return;
+  const e = q('.barra-t', quadro), K = V.taglio, si = K?.v && clip(K.id) && !V.tiene && !V.corre && (K.lato === 'suono' || seVede(clip(K.id))); let h = '', pa = ''; if (!e) return; if (V.trov && !clip(V.trov.id)) V.trov = 0; if (V.trov) h = barraTr(); else
   if (si) {
     const A = clip(K.A), B = clip(K.B), sem = V.m === 'Semplice', largo1 = V.q[0] > 440, G = giunti(), i = G.findIndex(c => c.id === K.A), [P, qui] = elencoK(K), su = K.lato === 'suono', s = su ? coda(A) : 0, o1 = (f, g, n, t = '', x = '') => '<span ' + f + ' class="' + x + '" data-nome="' + n + '"' + (t ? ' data-tasto="' + t + '"' : '') + '>' + S(g, 14) + '</span>';
     const pA = !V.suona && paroleK(A, 'dx', A?.d + s), pB = !V.suona && paroleK(B, 'sx', s); if (pA || pB) pa = '<div class="parole-t"><p>' + (pA || '') + '</p><p>' + (pB || '') + '</p></div>';

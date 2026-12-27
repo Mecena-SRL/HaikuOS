@@ -115,7 +115,8 @@ TOCCA.pendenza = (e, x) => {
   }), null, largo1);
 };
 CLIC.pendenza = x => { const i = +x.dataset.v; azione('Pendenza', () => cambiaV(clip(x.closest('[data-id]').dataset.id), P => { P[i].r = P[i].r ? 0 : RAMPA; })); };
-TOCCA['stira-v'] = (e, x) => { const [c] = sullaV(e, x), d0 = c.d; gestoV(e, 'Quanto dura', c, 'ew-resize', (c, dx, dy, ev) => { let L = Math.max(5, d0 + dx * FPS / V.s); L += calamita([c.a + L], film().filter(k => k.a >= c.a).map(k => k.id).concat(c.id), ev); cambiaV(c, P => allungaV(P, L)); const P = pezziV(c); return 'Dura ' + breve(c.d) + (P.length > 1 ? '' : ' · ' + parolaV(P[0].v)); }); };
+const stiraV = (e, c, v = 1) => { const d0 = c.d, a0 = c.a; gestoV(e, 'Quanto dura', c, 'ew-resize', (c, dx, dy, ev) => { let L = Math.max(5, d0 + v * dx * FPS / V.s); if (v > 0) L += calamita([c.a + L], film().filter(k => k.a >= c.a).map(k => k.id).concat(c.id), ev); cambiaV(c, P => allungaV(P, L)); if (v < 0 && modo() !== 'Spinge') c.a = Math.max(0, a0 + d0 - c.d); const P = pezziV(c); return 'Dura ' + breve(c.d) + (P.length > 1 ? '' : ' · ' + parolaV(P[0].v)); }); };
+TOCCA['stira-v'] = (e, x) => stiraV(e, sullaV(e, x)[0]);
 // I bordi di «Solo qui»: se lì la velocità è già cambiata si sposta dove cambia, se no si sceglie soltanto il tratto.
 TOCCA['quadra-v'] = (e, x) => {
   const [c, , sx] = sullaV(e, x), k = +x.dataset.k, Q = quadraV(c); if (adessoV(c).v !== 100) return gestoV(e, 'Dove cambia velocità', c, 'ew-resize', (c, dx) => cambiaV(c, P => { let j = indV(P, (Q[0] + Q[1]) / 2); if (!k && !j) { P.unshift({ L: 0, v: 100 }); P[1].r = RAMPA; j = 1; } if (k && j > P.length - 2) P.push({ L: 0, v: 100, r: RAMPA }); confineV(P, j + k, dx / sx); V.quiV = { id: c.id, a: daP(P, j), b: daP(P, j + 1) }; return secV(P[j].L); }));

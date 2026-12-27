@@ -85,7 +85,7 @@ const titoloPg = () => qq('.nome > b').forEach(b => { b.textContent = nomePg(); 
 function prontaPg() {
   const c = film().find(c => FONTI[c.src]?.[4]); if (M.prog?.da === '' && c) { cambiaPg({ da: c.src, ...natiPg(c.src) }); const sola = M.clip.length === 1; setTimeout(() => { misuraVisore(); if (sola) pillola('Il film prende la forma di «' + puro(FONTI[c.src][0]) + '»: ' + (V.m === 'Semplice' ? FORME_PG[pg().r][1].toLowerCase() : pg().r + ', ' + alSec(pg().fp))); }, 0); }
   const s = 'faro-' + (pg().gen.piedi || 'Sfocati'); if (FONTI.telefono[2] !== s) { FONTI.telefono[2] = s; for (const [k, e] of nodi) if (clip(k.split('|')[0])?.src === 'telefono') { nodi.delete(k); e.remove(); } }
-  const t = M.tel || M.clip.some(c => c.src === 'telefono'), i = RIPRESE.indexOf('telefono'); if (!t === i >= 0) { t ? RIPRESE.push('telefono') : RIPRESE.splice(i, 1); if (N.materiale) rifaiM(); } titoloPg();
+  const t = M.tel || M.clip.some(c => c.src === 'telefono'), i = RIPRESE.indexOf('telefono'); if (!t === i >= 0) { t ? RIPRESE.push('telefono') : RIPRESE.splice(i, 1); if (N.materiale) rifaiM(); } if ((M.mont || M.clip.some(c => c.src === 'montato')) !== RIPRESE.includes('montato')) { RIPRESE.includes('montato') ? RIPRESE.splice(RIPRESE.indexOf('montato'), 1) : RIPRESE.push('montato'); if (N.materiale) rifaiM(); } titoloPg();
 }
 // Sul tempo: la bandierina, quello che verrebbe tolto, i posti da riempire.
 function disegnaPg() {
