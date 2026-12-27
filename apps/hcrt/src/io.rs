@@ -188,6 +188,12 @@ c! {
     fn _wfopen(p: *const u16, m: *const u16) -> *mut File { open(p, &narrow(units(m))) }
     fn fopen(p: *const u8, m: *const u8) -> *mut File { open(wide(bytes(p)).as_ptr(), bytes(m)) }
     fn _fsopen(p: *const u8, m: *const u8, _sh: i32) -> *mut File { fopen(p, m) }
+    fn _get_stream_buffer_pointers(f: *mut File, b: *mut *mut *mut u8, p: *mut *mut *mut u8, n: *mut *mut i32) -> i32 {
+        if !b.is_null() { *b = &raw mut (*f).base; }
+        if !p.is_null() { *p = &raw mut (*f).ptr; }
+        if !n.is_null() { *n = &raw mut (*f).cnt; }
+        0
+    }
     fn _wfsopen(p: *const u16, m: *const u16, _sh: i32) -> *mut File { _wfopen(p, m) }
     fn fopen_s(f: *mut *mut File, p: *const u8, m: *const u8) -> i32 { *f = fopen(p, m); if (*f).is_null() { thread().errno } else { 0 } }
     fn _wfopen_s(f: *mut *mut File, p: *const u16, m: *const u16) -> i32 { *f = _wfopen(p, m); if (*f).is_null() { thread().errno } else { 0 } }

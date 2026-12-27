@@ -34,6 +34,9 @@ struct Voce {
     menu: Vec<String>,
 }
 
+/// Così cominciano i caratteri che il programma vuole in quella di Windows.
+pub const CARATTERI: &str = "$Fonts/";
+
 /// Il programma, coi percorsi dalla sua cartella.
 #[derive(Debug, Default)]
 pub struct Dentro {
@@ -62,13 +65,20 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
         v.first().map_or(String::new(), |p| p[..c].into())
     };
     let radice = casa(&v.file.iter().map(|f| f.0.as_str()).filter(|p| !di_windows(p)).collect::<Vec<_>>());
-    // Una libreria che andrebbe in Windows sta bene accanto al programma.
-    let qui = |p: &str| match p.strip_prefix(&*radice) {
-        Some(r) if !di_windows(p) => Some(r.into()),
-        _ => p.rsplit('/').next().filter(|n| p.starts_with("$System") && n.to_lowercase().ends_with(".dll")).map(String::from),
-    };
+    let suo = |p: &str| p.strip_prefix(&*radice).filter(|_| !di_windows(p)).map(String::from);
     let mut d = Dentro { nome: v.nome, versione: v.versione, ..Dentro::default() };
-    d.menu = v.menu.iter().filter_map(|p| qui(p)).collect();
+    d.menu = v.menu.iter().filter_map(|p| suo(p)).collect();
+    // Una libreria che andrebbe in Windows sta bene accanto al programma.
+    let accanto = d.menu.first().and_then(|p| Some(p[..=p.rfind('/')?].into())).unwrap_or(String::new());
+    let fuori = |p: &str| {
+        let n = p.rsplit('/').next()?;
+        match n.to_lowercase() {
+            l if p.starts_with("$System") && l.ends_with(".dll") => Some(giunta(&accanto, n)),
+            l if p.starts_with("$Font") && l.ends_with(".ttf") => Some(giunta(CARATTERI, n)),
+            _ => None,
+        }
+    };
+    let qui = |p: &str| suo(p).or_else(|| fuori(p));
     for (p, b) in v.file {
         let Some(p) = qui(&p) else { continue };
         // Due versioni dello stesso file: quella a 64 bit.

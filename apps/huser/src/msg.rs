@@ -597,7 +597,19 @@ w! {
     fn GetMessageTime() -> i32 { st(|s| mine(s).last.time as i32) }
     fn GetMessageExtraInfo() -> isize { st(|s| mine(s).extra) }
     fn SetMessageExtraInfo(v: isize) -> isize { st(|s| core::mem::replace(&mut mine(s).extra, v)) }
-    fn GetQueueStatus(_f: u32) -> u32 { if next(0, 0, 0, false).is_ok() { 0x1_0001 * 0xFF } else { 0 } }
+    /// Che cosa aspetta in coda, un bit per genere: tasti 1, puntatore 2, suoi tasti 4, altri messaggi 8, timer 0x10, disegno 0x20.
+    fn GetQueueStatus(f: u32) -> u32 {
+        // Nessun messaggio ha questo numero: si raccoglie solo quello che è arrivato.
+        let _ = next(0, !0, !0, false);
+        let t = now();
+        let v = st(|s| {
+            let q = mine(s);
+            let kinds = q.posted.iter().map(|m| match m.msg { 0x100..=0x109 => 1, 0xA0 | 0x200 => 2, 0xA1..=0xAD | 0x201..=0x20E => 4, _ => 8 });
+            let v = kinds.fold(0, |a, b| a | b) | if q.quit.is_some() { 8 } else { 0 } | if q.timers.iter().any(|x| x.at <= t) { 0x10 } else { 0 };
+            v | if paint::next(s, GetCurrentThreadId()).is_some() { 0x20 } else { 0 }
+        });
+        0x1_0001 * (v & f)
+    }
     fn GetInputState() -> i32 { next(0, 0x100, 0x20E, false).is_ok() as i32 }
     fn MsgWaitForMultipleObjectsEx(n: u32, h: *const usize, ms: u32, _wake: u32, f: u32) -> u32 {
         let mut v: Vec<usize> = (0..n as usize).map(|i| *h.add(i)).collect();
@@ -616,6 +628,22 @@ w! {
         }
     }
     fn MsgWaitForMultipleObjects(n: u32, h: *const usize, all: i32, ms: u32, wake: u32) -> u32 { MsgWaitForMultipleObjectsEx(n, h, ms, wake, all as u32) }
+    /// Quella di COM: aspetta le maniglie, e intanto risponde solo a chi manda messaggi e aspetta la risposta.
+    fn CoWaitForMultipleHandles(f: u32, ms: u32, n: u32, h: *const usize, out: *mut u32) -> u32 {
+        let mut v: Vec<usize> = (0..n as usize).map(|i| *h.add(i)).collect();
+        v.push(st(|s| mine(s).wake));
+        let end = now() + ms as u64;
+        loop {
+            while answer() {}
+            let r = WaitForMultipleObjects(if f & 1 != 0 { n } else { n + 1 }, v.as_ptr(), (f & 1) as i32, if ms == !0 { ms } else { (end - now().min(end)) as u32 });
+            match r {
+                _ if r < n => { if !out.is_null() { *out = r; } return 0; }
+                0x102 => return 0x8001_0115,
+                _ if r > n => return 0x8007_0006,
+                _ => {}
+            }
+        }
+    }
     fn RegisterWindowMessageW(n: *const u16) -> u32 { 0xC000 + atom(units(n)) as u32 }
     fn RegisterWindowMessageA(n: *const u8) -> u32 { RegisterWindowMessageW(wide_ptr(n).as_ptr()) }
 

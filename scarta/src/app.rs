@@ -274,7 +274,8 @@ impl Pacco<'_> {
 /// Un'app di `os` (`windows`) con `dati` (percorsi dalla cartella del programma), che apre `prog`.
 #[allow(clippy::too_many_arguments)]
 pub fn impacca<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], dati: Vec<(String, &'a [u8])>, prog: &str, comandi: &[&str], finestre: bool, icona: Option<Vec<u8>>) -> Result<Pacco<'a>, String> {
-    let file = dati.into_iter().map(|d| (format!("{APP}/{}", d.0), d.1.into(), if est(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 })).collect();
+    let posto = |p: &str| p.strip_prefix(crate::CARATTERI).map_or_else(|| format!("{APP}/{p}"), |p| format!("Windows/Fonts/{p}"));
+    let file = dati.into_iter().map(|d| (posto(&d.0), d.1.into(), if est(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 })).collect();
     let comandi: Vec<String> = comandi.iter().map(|c| format!("{APP}/{c}")).collect();
     insieme(os, corto, nome, ver, file, &format!("{APP}/{prog}"), &comandi, finestre, icona)
 }

@@ -6,7 +6,7 @@
 
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
-| Traduttore dei nostri programmi (`hgpu/src/sm50.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
+| Traduttore dei nostri programmi (`hgpu/src/nv.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/nvidia.rs`) | Pascal: GT 1030 (GP108), GTX 1050 (GP107), 1060 (GP106), 1070 e 1080 (GP104), 1080 Ti (GP102), e le Titan X, Quadro P e MX con gli stessi chip | fatto, provato su una scheda finta |
 | Lo stesso driver | Maxwell 2: GTX 950 e 960 (GM206), 970 e 980 (GM204), 980 Ti e Titan X (GM200), e le Quadro M e le schede dei portatili con gli stessi chip | fatto, provato su una scheda finta |
 | Driver | il Pascal dei server (GP100), le schede prima del 2014 e dopo il 2018 | da fare |

@@ -181,7 +181,7 @@ fn ganci(officina: &'static [u8]) {
             *ZERO.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono())
         },
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { HEAP.load(Ordering::Relaxed) }),
+        free: || std::env::var("PAGINE").map_or_else(|_| (65536, HEAP.load(Ordering::Relaxed)), |p| p.parse().map(|p: usize| (p, p << 12)).unwrap()),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -1562,8 +1562,23 @@ fn passo(t: &mut T, p: &str) {
         }
     } else if let Some(x) = p.strip_prefix("testo:") {
         t.text(x);
+    } else if let Some((x, y)) = p.strip_prefix("lento:").and_then(|p| p.split_once(',')) {
+        // Un clic con la sua durata, come quello di una mano.
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
+        gira(t, 60);
+        t.0.event(Event::Button { left: true, right: false, middle: false });
+        gira(t, 80);
+        t.0.event(Event::Button { left: false, right: false, middle: false });
+        gira(t, 60);
+    } else if let Some(x) = p.strip_prefix("tira:") {
+        // Un file dei Documenti, fuori dal banco, accanto alle immagini.
+        let id = t.0.fs.lookup(t.0.fs.docs, x).unwrap_or_else(|| panic!("{x} non c'è"));
+        let Kind::Office(b) = &t.0.fs.node(id).kind else { panic!("{x} non è un file di byte") };
+        std::fs::write(format!("{}/{x}", std::env::var("FOTO").unwrap()), b).unwrap();
     } else if let Some(x) = p.strip_prefix("ctrl+") {
         t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
+        t.0.event(Event::ModsUp(Mods::NONE));
     } else if let Some(x) = p.strip_prefix("F") {
         t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
     } else if let Some((x, y)) = p.strip_prefix('@').and_then(|p| p.split_once(',')) {

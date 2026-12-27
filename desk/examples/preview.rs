@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") || want("diapason_condividi") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -2029,6 +2029,51 @@ fn main() {
             // Un pianoforte: la tastiera in fondo.
             d.menu_action(4753);
             shot(&mut d, &dir, "diapason_canta_strumento");
+        }
+        if want("diapason_condividi") {
+            // Il brano che esce: una voce registrata, il foglio, le copertine, il titolo, i file che nascono.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.cfg.dia_facile = true;
+            let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+                let t = d.now + 1;
+                d.tick(t);
+            });
+            d.menu_action(4747);
+            d.menu_action(4240 + 8);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 900);
+            d.key(Key::Char(' '), Mods::NONE);
+            d.menu_action(4853);
+            passi(&mut d, 1200);
+            let f = d.frame_of(id).unwrap();
+            let c = (f.cx() - 488 + 24, f.y + 44 + (f.h - 44) / 2 - 260 + 60);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(f.cx() + 100, c.1 + 80);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(c.0 + 300, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_copertine");
+            d.click(c.0 + 120, c.1 + 120);
+            d.click(c.0 + 40, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_titolo");
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_titolo_dopo");
+            d.key(Key::Enter, Mods::NONE);
+            passi(&mut d, 20);
+            shot(&mut d, &dir, "diapason_condividi_salva");
+            d.key(Key::Esc, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_mixa");
+            d.cfg.dia_facile = false;
+            d.settle();
+            shot(&mut d, &dir, "diapason_condividi_avanzata");
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.
@@ -4149,6 +4194,42 @@ fn main() {
         haiku_desk::wifi::in_aereo(true);
         shot(&mut d, &dir, "wifi_aereo");
         haiku_desk::wifi::accendi(true);
+    }
+    // Impostazioni › Suono con un motore finto: tutto automatico, poi scelto, poi senza schede.
+    if want("suono") {
+        use haiku_desk::porte::{self, Cosa, Motore, Porta};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static FASE: AtomicU32 = AtomicU32::new(0);
+        static MOTORE: Motore = Motore {
+            porte: || {
+                let f = FASE.load(Relaxed);
+                let p = |scheda: &str, numero, cosa, ingresso, collegata, usata| Porta { scheda: scheda.into(), numero, cosa, ingresso, collegata, usata };
+                let v = vec![
+                    p("Intel HDA, Realtek ALC257", 0, Cosa::Altoparlanti, false, true, f == 1),
+                    p("Intel HDA, Realtek ALC257", 1, Cosa::Microfono, true, true, f == 0),
+                    p("WH-1000XM4", 0, Cosa::Bluetooth, false, true, f == 0),
+                    p("WH-1000XM4", 1, Cosa::Bluetooth, true, true, false),
+                    p("Scarlett 2i2 USB", 0, Cosa::Usb, false, true, false),
+                    p("Scarlett 2i2 USB", 1, Cosa::Usb, true, f == 0, false),
+                ];
+                if f == 2 { vec![] } else { v }
+            },
+            scegli: |_, _| {},
+        };
+        porte::set(&MOTORE);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "suono_categorie");
+        let st = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st, haiku_desk::apps::settings::Pane::Sound);
+        shot(&mut d, &dir, "suono_da_solo");
+        porte::load("haikusuono1\n0\t0\tIntel HDA, Realtek ALC257\n1\t1\tScarlett 2i2 USB\n");
+        FASE.store(1, Relaxed);
+        shot(&mut d, &dir, "suono_scelto");
+        FASE.store(2, Relaxed);
+        porte::load("haikusuono1\n");
+        shot(&mut d, &dir, "suono_assente");
     }
     // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
     if want("bluetooth") {

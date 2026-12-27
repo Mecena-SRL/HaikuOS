@@ -23,6 +23,7 @@
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
 | File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
 | Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
+| Scrittura MP3 | `prisma/src/audio/mp3/enc.rs` | A pezzi, da 128 a 320 kbit/s, 32, 44,1 e 48 kHz, con titolo, autore e copertina. La usa Diapason ([diapason.md](diapason.md) §12). |
 | Lettura dei file | `prisma/src/audio/stream.rs` | WAV e AIFF da 8 a 32 bit (WAV anche a 32 e 64 in virgola mobile), FLAC, MP3, Vorbis, Opus: a pezzi, con tutti i bit del file, e salti esatti. |
 | Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare, e il suono dei video nel Browser. `Nastro` tiene una voce al passo con chi mostra le immagini: l'orologio è quello della scheda. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
 | Brani d'esempio | `desk/src/brani.rs` | I dieci brani di Musica, composti dal sistema: ogni melodia è un haiku, versi di cinque, sette e cinque note. |
@@ -108,7 +109,16 @@ Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in
 - **Sul filo USB** la voce ha due pipe isocrone sue: il pezzo intero in un pacchetto se il controller lo permette (63 byte), se no a pezzetti da 9. Accese solo finché qualcuno ascolta.
 - **La batteria** delle cuffie arriva da qui, e si legge in Impostazioni › Bluetooth.
 
-Manca: scegliere il microfono a mano nelle Impostazioni, le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+Manca: le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+
+## 2 quinquies. Quale uscita e quale microfono
+
+Il motore sceglie da sé: per suonare Bluetooth, USB e cuffie prima degli altoparlanti; per ascoltare il Bluetooth per ultimo. Chi vuole altro lo dice in Impostazioni › Suono (`desk/src/porte.rs`, che chiama `Engine::choose`).
+
+- **La scelta vale subito**, anche per ciò che sta già suonando o registrando: il suono si sposta senza fermarsi.
+- **Vale finché il dispositivo c'è.** Se si stacca si torna alla regola di prima, e quando si riattacca riprende il suo posto.
+- **Vale per chi chiede «l'uscita» o «il microfono»** (`To::Out`, `To::In`): tutte le app. Chi ha scelto una porta precisa (`To::Port`) se la tiene.
+- **È del computer, non della persona:** sta in `/Library/Sound`, col nome della scheda e il numero della porta. Due schede con lo stesso nome non si distinguono: vince la prima.
 
 ## 3. Regole per un driver
 

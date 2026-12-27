@@ -22,7 +22,8 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{sm50, Code};
+use haiku_gpu::nv::{self, Arch};
+use haiku_gpu::Code;
 use haiku_nvgr::topo::{Chip, Topo, GM200, GP102, GP104, GP107};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
@@ -81,11 +82,10 @@ pub struct Card<'f> {
     pub firmware: &'f dyn Fn(&str) -> Option<&'static [u8]>,
 }
 
-/// Un programma: dove sta fra i programmi e come si lancia (`k`, senza più il codice; `old`: in un Maxwell).
+/// Un programma: dove sta fra i programmi e come si lancia (`k`, senza più il codice).
 pub struct Prog {
     at: u64,
-    old: bool,
-    k: sm50::Kernel,
+    k: nv::Kernel,
 }
 
 impl Pen<Prog> for Sheet<'_> {
@@ -95,12 +95,12 @@ impl Pen<Prog> for Sheet<'_> {
         // Il descrittore e gli argomenti cominciano a multipli di 256 byte.
         let (w, at) = self.state(64 + ((k.words + 1 + 3 * k.bufs) as usize).next_multiple_of(64))?;
         let (head, args_at) = w.split_at_mut(64);
-        head.copy_from_slice(&k.launch(p.old, p.at as u32, at + 256, threads.div_ceil(k.width)));
+        head.copy_from_slice(&k.launch(p.at as u32, at + 256, threads.div_ceil(k.width)));
         let (words, table) = args_at.split_at_mut(k.words as usize);
         words.iter_mut().zip(args).for_each(|(w, v)| *w = *v);
         table[0] = threads;
         for (w, b) in table[1..].chunks_exact_mut(3).zip(bufs) {
-            w.copy_from_slice(&sm50::buffer(b.va, b.len as u32));
+            w.copy_from_slice(&nv::buffer(b.va, b.len as u32));
         }
         self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, 0x2bc, 1), 3])
     }
@@ -225,7 +225,7 @@ fn stack(t: &Topo) -> u64 {
     (stack_of_one() * t.tpc_total as u64).next_multiple_of(128 << 10)
 }
 const fn stack_of_one() -> u64 {
-    (sm50::STACK as u64 * 64).next_multiple_of(32 << 10)
+    (nv::STACK as u64 * 64).next_multiple_of(32 << 10)
 }
 
 impl<H: Host, R: Regs> Compute<H, R> {
@@ -260,14 +260,15 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     }
 
     fn build(&mut self, code: Code<'_>) -> Result<Prog, Error> {
-        let mut k = sm50::emit(code).map_err(Error::Program)?;
+        let arch = if self.hw.old { Arch::Maxwell } else { Arch::Pascal };
+        let mut k = nv::emit(code, arch).map_err(Error::Program)?;
         let text = take(&mut k.code);
         let at = self.code.alloc(4 * text.len() as u64, 256).ok_or(Error::NoSpace)?;
         for (i, w) in (0..).zip(text) {
             self.hw.put(self.at + CODE + at + 4 * i, w);
         }
         self.hw.land();
-        Ok(Prog { at, old: self.hw.old, k })
+        Ok(Prog { at, k })
     }
 
     fn discard(&mut self, p: Prog) {

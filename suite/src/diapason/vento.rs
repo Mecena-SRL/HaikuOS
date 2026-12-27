@@ -222,6 +222,8 @@ impl Gente {
 pub fn brano() -> Song {
     let mut s = Song { bpm: 94, key: 7, cycle: (12, 20), click: false, ..Song::default() };
     let sezioni = [(0, 4, "Intro"), (4, 8, "Strofa"), (12, 8, "Ritornello"), (20, 8, "Strofa"), (28, 8, "Ritornello"), (36, 6, "Finale")];
+    // Il tramonto sul mare.
+    s.copertina = "7".into();
     s.markers = sezioni.iter().map(|&(at, len, n)| Marker { at, len, name: n.into() }).collect();
     let g = Gente { aria: SARA.aria(), giro: GIRO.iter().map(|&i| &ACCORDI[i as usize]).collect() };
     s.chords = g.giro.iter().enumerate().map(|(b, a)| Chord { at: b as u32 * BATTUTA, root: a.root, q: a.q }).collect();

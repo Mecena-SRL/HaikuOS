@@ -276,6 +276,12 @@ w! {
         r
     }
     fn SHParseDisplayName(p: *const u16, _b: usize, o: *mut *mut u8, _in: u32, out: *mut u32) -> i32 { *o = ILCreateFromPathW(p); if !out.is_null() { *out = 0; } if (*o).is_null() { FAIL } else { 0 } }
+    fn SHCreateShellItemArrayFromShellItem(i: This, id: *const Guid, out: *mut This) -> i32 {
+        let o = new(What::Items(alloc::vec![path(i).to_vec()]));
+        let r = query(o, id, out);
+        release(o);
+        r
+    }
     fn SHCreateShellItem(_up: usize, _f: usize, p: *const u16, out: *mut This) -> i32 {
         let mut b = [0u16; 260];
         if SHGetPathFromIDListW(p, b.as_mut_ptr()) == 0 { *out = core::ptr::null_mut(); return FAIL; }

@@ -377,6 +377,40 @@ fn segue_le_cuffie_e_il_risveglio() {
     assert_eq!(*heard.lock().unwrap(), 0);
 }
 
+/// La persona sceglie un'altra uscita: il suono ci va subito, resta dov'era quando la si stacca, e ci torna da sé.
+#[test]
+fn la_porta_scelta() {
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let (on, heard) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(0)));
+    let h = heard.clone();
+    let soft = Soft::new(b.now.clone(), 0, 1);
+    let mut ports = [soft.ports()[0], soft.ports()[1]];
+    // Da sola non la userebbe nessuno: viene dopo.
+    ports[0].kind = haudio::hal::Kind::Digital;
+    let ear = Box::new(move |f: &[u8]| *h.lock().unwrap() += f.iter().any(|&x| x != 0) as u32);
+    b.e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on.clone(), ports, spina)));
+    let p = Pipe::new(1 << 20);
+    p.write(&bytes(Fmt::S16, &vec![1 << 29; 2 * 48_000]));
+    b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S16), Source::Pipe(p)).unwrap();
+    let there = |b: &mut Bench| {
+        *heard.lock().unwrap() = 0;
+        (0..200).for_each(|_| b.tick(1000));
+        let n = *heard.lock().unwrap();
+        n > 5_000
+    };
+    assert_eq!((b.e.default_port(false), there(&mut b)), (Some(OUT), false));
+    b.e.choose(false, Some(("cuffie", 0)));
+    assert_eq!((b.e.default_port(false), b.e.default_port(true), there(&mut b)), (Some(Dev { card: 1, port: 0 }), Some(IN), true));
+    on.store(false, Relaxed);
+    assert!(b.e.rest() && !there(&mut b));
+    on.store(true, Relaxed);
+    assert!(b.e.rest() && there(&mut b));
+    b.e.choose(false, Some(("mai vista", 0)));
+    assert!(!there(&mut b));
+    b.e.choose(false, None);
+    assert_eq!(b.e.default_port(false), Some(OUT));
+}
+
 /// Un 5.1 dove di canali non ce ne sono abbastanza si riduce; collegate le altre casse, ognuna ha il suo; tolte, si
 /// riduce di nuovo. E un'interfaccia con quattro uscite numerate non è un impianto: suonano le prime due.
 #[test]
