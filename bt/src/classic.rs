@@ -1,23 +1,26 @@
 //! Bluetooth classico: cuffie e casse. Un collegamento porta canali L2CAP; su questi il nostro cartellino (SDP), il
 //! suono (A2DP: AVDTP su due canali, comandi e pacchetti) e i tasti col volume (AVRCP). A ciò che l'altro chiede si
 //! risponde subito (`Link::hear`); ciò che vogliamo noi è la procedura `Link::play`, che si legge dall'alto in
-//! basso. I pacchetti del suono li fa e li manda chi ha `Sound`: di qui non passano.
+//! basso. I pacchetti del suono li fa e li manda chi ha `Sound`: di qui non passano. Il microfono è in `voice.rs`.
 //!
-//! Fuori: il microfono delle cuffie (HFP), i codec oltre SBC, il computer come cassa di un telefono.
-use alloc::{vec, vec::Vec};
+//! Fuori: i codec oltre SBC, il computer come cassa di un telefono.
+use alloc::{string::String, vec, vec::Vec};
 use core::convert::Infallible;
+use core::future::{poll_fn, Future};
+use core::pin::pin;
 
 use crate::host::{Bond, Link, Shared, Step, What, Why, FORGOT, LOST, PERSON_MS, REPLY_MS, SILENT, WAIT};
 use crate::op;
+use crate::voice::{record, Phone, RFCOMM};
 
 const SIGNAL: u16 = 1;
-const SDP: u16 = 1;
+pub(crate) const SDP: u16 = 1;
 const AVCTP: u16 = 0x17;
 const AVDTP: u16 = 0x19;
 /// Il messaggio più lungo che prendiamo su un canale.
 const MTU: u16 = 672;
 /// Quanto si lascia a chi si è collegato da sé per aprire i canali, prima di farlo noi.
-const POLITE_MS: u64 = 2_000;
+pub(crate) const POLITE_MS: u64 = 2_000;
 const REFUSED: Why = "ha rifiutato il suono";
 const NOT_SOUND: Why = "non ha un'uscita per la musica";
 
@@ -45,11 +48,11 @@ pub enum Key {
     Mute,
 }
 
-struct Chan {
+pub(crate) struct Chan {
     psm: u16,
     /// Il numero del canale da noi e da lui (0: non ancora).
     mine: u16,
-    his: u16,
+    pub his: u16,
     mtu: usize,
     /// Condizioni accettate: le sue da noi, le nostre da lui.
     agreed: (bool, bool),
@@ -89,7 +92,7 @@ pub(crate) struct Classic {
     stream: Option<Stream>,
     /// Qualcuno suona; prima di quest'ora non si insiste.
     pub want: bool,
-    retry: u64,
+    pub retry: u64,
     /// Ritardo detto da lui, in decimi di millisecondo.
     pub late: Option<u16>,
     pub keys: Vec<Key>,
@@ -100,6 +103,7 @@ pub(crate) struct Classic {
     pub volume: Option<u8>,
     /// Vuole sapere quando si suona o si smette: l'etichetta della sua domanda, e che cosa gli si è detto.
     tell: Option<(u8, u8)>,
+    pub phone: Phone,
 }
 
 impl Classic {
@@ -107,12 +111,16 @@ impl Classic {
         self.id = self.id.max(1).wrapping_add(1).max(1);
         self.id
     }
-    fn chan(&mut self, mine: u16) -> Option<&mut Chan> {
+    pub fn chan(&mut self, mine: u16) -> Option<&mut Chan> {
         self.chans.iter_mut().find(|c| c.mine == mine)
     }
     /// Il canale aperto numero `n` di questo servizio.
-    fn open(&self, psm: u16, n: usize) -> Option<&Chan> {
+    pub fn open(&self, psm: u16, n: usize) -> Option<&Chan> {
         self.chans.iter().filter(|c| c.psm == psm).nth(n).filter(|c| c.up())
+    }
+    /// Il servizio ha un canale, anche se non ancora aperto.
+    pub fn has(&self, psm: u16) -> bool {
+        self.chans.iter().any(|c| c.psm == psm)
     }
     fn add(&mut self, psm: u16, his: u16) -> &mut Chan {
         self.cid = if self.cid == 0 || self.cid > 0xFFF { 0x40 } else { self.cid + 1 };
@@ -132,7 +140,7 @@ fn u16le(m: &[u8], i: usize) -> u16 {
     m.get(i..i + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]))
 }
 
-fn u16be(m: &[u8], i: usize) -> u16 {
+pub(crate) fn u16be(m: &[u8], i: usize) -> u16 {
     u16le(m, i).swap_bytes()
 }
 
@@ -166,12 +174,12 @@ impl Shared {
                     // Per il suono: un canale di comandi, poi quello dei pacchetti.
                     let ok = match a {
                         SDP => n < 4,
-                        AVCTP => n == 0,
+                        AVCTP | RFCOMM => n == 0,
                         AVDTP => n == 0 || n == 1 && c.stream.is_some_and(|s| s.open),
                         _ => false,
                     };
                     if !ok {
-                        self.signal(3, id, &[0, b, if matches!(a, SDP | AVCTP | AVDTP) { 4 } else { 2 }, 0]);
+                        self.signal(3, id, &[0, b, if matches!(a, SDP | AVCTP | AVDTP | RFCOMM) { 4 } else { 2 }, 0]);
                         continue;
                     }
                     let (hold, c) = (!secure && a != SDP, c.add(a, b));
@@ -249,7 +257,7 @@ impl Shared {
     }
 
     /// Chiude un canale.
-    fn hang(&mut self, mine: u16) {
+    pub(crate) fn hang(&mut self, mine: u16) {
         let id = self.classic.id();
         if let Some(his) = self.classic.chan(mine).map(|c| c.his) {
             self.signal(6, id, &[his, mine]);
@@ -262,6 +270,9 @@ impl Shared {
         let c = &mut self.classic;
         if c.chans.iter().any(|x| x.mine == mine && x.psm == AVDTP) {
             c.stream = None;
+        }
+        if c.chans.iter().any(|x| x.mine == mine && x.psm == RFCOMM) {
+            c.phone.reset();
         }
         c.greeted &= !c.chans.iter().any(|x| x.mine == mine && x.psm == AVCTP);
         c.chans.retain(|x| x.mine != mine);
@@ -282,7 +293,16 @@ impl Shared {
         let (psm, his, mtu) = (c.psm, c.his, c.mtu);
         let first = self.classic.open(psm, 0).is_some_and(|c| c.mine == mine);
         let reply = match psm {
+            // La risposta a una domanda nostra.
+            SDP if matches!(m[0], 1 | 3 | 5 | 7) => {
+                self.classic.phone.card = Some(m.to_vec());
+                None
+            }
             SDP => card(m, mtu),
+            RFCOMM => {
+                self.serial(mine, m);
+                None
+            }
             AVCTP => self.avctp(m),
             AVDTP if first => match m {
                 // A pezzi non serve a nessuno di quelli che ci interessano.
@@ -420,7 +440,7 @@ impl Shared {
     }
 
     /// Un messaggio AVRCP nostro (`kind` 0 fai, 1 dimmi, 3 avvisami), sul canale dei tasti.
-    fn avrcp(&mut self, kind: u8, pdu: u8, d: &[u8]) {
+    pub(crate) fn avrcp(&mut self, kind: u8, pdu: u8, d: &[u8]) {
         let c = &mut self.classic;
         c.label = (c.label + 1) & 15;
         let (h, Some(his)) = (c.label << 4, c.open(AVCTP, 0).map(|c| c.his)) else { return };
@@ -435,7 +455,7 @@ impl Shared {
     pub fn set_volume(&mut self, v: u8) {
         if self.classic.volume.is_some_and(|x| x != v & 0x7F) {
             self.classic.volume = Some(v & 0x7F);
-            self.avrcp(0, 0x50, &[v & 0x7F]);
+            if self.classic.phone.link.is_some() { self.louder() } else { self.avrcp(0, 0x50, &[v & 0x7F]) }
         }
     }
 }
@@ -472,7 +492,7 @@ fn best(c: [u8; 4]) -> Option<[u8; 4]> {
 }
 
 /// Il nostro cartellino: di ogni servizio gli attributi (numero, valore) e i nomi con cui lo si cerca.
-fn records() -> [(Vec<u16>, Vec<(u16, Vec<u8>)>); 3] {
+fn records() -> [(Vec<u16>, Vec<(u16, Vec<u8>)>); 4] {
     let rec = |handle: u8, classes: &[u16], psm: u16, proto: u16, ver: u8, profile: u16, pver: u8, does: u8| {
         let uuid = |u: u16| [&[0x19][..], &u.to_be_bytes()].concat();
         let list = |v: &[Vec<u8>]| -> Vec<u8> { seq(&v.concat()) };
@@ -486,10 +506,10 @@ fn records() -> [(Vec<u16>, Vec<(u16, Vec<u8>)>); 3] {
         ];
         ([classes, &[0x100, proto, profile, 0x1002]].concat(), attrs)
     };
-    [rec(1, &[0x110A], AVDTP, 0x19, 3, 0x110D, 3, 1), rec(2, &[0x110C], AVCTP, 0x17, 4, 0x110E, 5, 1), rec(3, &[0x110E, 0x110F], AVCTP, 0x17, 4, 0x110E, 5, 2)]
+    [rec(1, &[0x110A], AVDTP, 0x19, 3, 0x110D, 3, 1), rec(2, &[0x110C], AVCTP, 0x17, 4, 0x110E, 5, 1), rec(3, &[0x110E, 0x110F], AVCTP, 0x17, 4, 0x110E, 5, 2), record(4)]
 }
 
-fn seq(v: &[u8]) -> Vec<u8> {
+pub(crate) fn seq(v: &[u8]) -> Vec<u8> {
     let n = (v.len() as u16).to_be_bytes();
     let head = if v.len() < 256 { &[0x35, n[1]][..] } else { &[0x36, n[0], n[1]] };
     [head, v].concat()
@@ -574,14 +594,24 @@ impl Link {
     }
 
     /// Un collegamento classico: chiavi, canali, suono. `ours`: l'abbiamo voluto noi.
-    pub(crate) async fn play(&self, handle: u16, known: Option<Bond>, name: alloc::string::String, ours: bool) -> Result<Infallible, Why> {
+    pub(crate) async fn play(&self, handle: u16, known: Option<Bond>, name: String, ours: bool) -> Result<Infallible, Why> {
         let new = known.is_none();
         if new {
             self.step(Step::Working);
         }
         self.secure(handle, new, ours).await?;
         self.b.borrow_mut().admit();
-        let mut ours = ours;
+        let (mut music, mut voice) = (pin!(self.music(known, name, ours)), pin!(self.voice(handle)));
+        poll_fn(|cx| {
+            _ = voice.as_mut().poll(cx);
+            music.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    /// Il flusso della musica: lo apre, lo serve, e se finisce lo rifà.
+    async fn music(&self, known: Option<Bond>, name: String, mut ours: bool) -> Result<Infallible, Why> {
+        let new = known.is_none();
         loop {
             self.stream(ours).await?;
             {
@@ -622,7 +652,9 @@ impl Link {
                     }
                     let c = &b.classic;
                     let Some(s) = c.stream.filter(|s| s.open && c.open(AVDTP, 1).is_some()) else { return Some(None) };
-                    (s.playing != c.want && (s.playing || b.now >= c.retry)).then_some(Some((c.want, s.seid)))
+                    // Mentre si ascolta dal microfono la musica tace.
+                    let want = c.want && !c.phone.holds(b.now);
+                    (s.playing != want && (s.playing || b.now >= c.retry)).then_some(Some((want, s.seid)))
                 })
                 .await
                 .flatten();
@@ -685,7 +717,7 @@ impl Link {
     }
 
     /// Apre un canale: il suo numero.
-    async fn channel(&self, psm: u16) -> Result<u16, Why> {
+    pub(crate) async fn channel(&self, psm: u16) -> Result<u16, Why> {
         let mine = self.b.borrow_mut().dial(psm);
         match self.wait(REPLY_MS, |b| b.classic.chan(mine).map_or(Some(false), |c| c.up().then_some(true))).await {
             Some(true) => Ok(mine),

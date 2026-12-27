@@ -672,7 +672,7 @@ const EN: &[(&str, &str)] = &[
     ("Frecce per spostare, Invio per lasciare", "Arrows to move, Return to drop"),
     ("Frequenti", "Frequent"),
     ("Fumetto", "Comic"),
-    ("Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie non si usa ancora.", "Bluetooth LE keyboards and mice, headphones and speakers work. The headphones' microphone can't be used yet."),
+    ("Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie si usa quando il computer non ne ha un altro.", "Bluetooth LE keyboards and mice, headphones and speakers work. The headphones' microphone is used when the computer has no other."),
     ("Funzione o unità sconosciuta", "Unknown function or unit"),
     ("Funzione sconosciuta: si usano SOMMA, MEDIA, MIN, MAX, CONTA.NUMERI, SE", "Unknown function: use SUM, AVERAGE, MIN, MAX, COUNT, IF"),
     ("Funzioni", "Functions"),
