@@ -20,7 +20,7 @@ Senza `apt-get update` prima, `apt-get install` non trova `qemu-system-x86`.
   Sopra, a indirizzi fissi: firmware 80, microcodice 84, buffer video 96, archivio d'installazione 132, heap grande 160-320.
 - **Sul disco di prova** (non compresso) il file ha 44 MB (`mkimage.py`), e oggi ne usa 30.
 - **Nella ISO, sul disco installato e negli aggiornamenti** `kernel.bin` è compresso (`lz4 -l`, in `mkiso.sh`) e il loader lo scioglie:
-  30 MB diventano 17. Gli aggiornamenti (`slot.tar`) pesano il compresso: oggi 22 MB, e i sistemi installati prima del 22/12 ne scaricano al massimo 32.
+  30 MB diventano 17. I firmware delle schede (`nvfw.tar`) stanno in 8 MB (`FW_MAX` in `loader.asm` e `mem.rs`), a 80 MB di memoria; il 27/12/2026 ne usano 7,7. Gli aggiornamenti (`slot.tar`) pesano la somma: oggi 26 MB, e i sistemi installati prima del 22/12 ne scaricano al massimo 32.
   Chi aggiunge dati al kernel non deve fare niente; i file grossi conviene comunque metterli già compressi (come `officina-x86_64.gz`).
 
 ## Virgola mobile e registri vettoriali
