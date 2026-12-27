@@ -1,7 +1,7 @@
 //! Registrare e scegliere. Ciò che si suona sopra il brano diventa un pezzo; suonato di nuovo nello stesso punto, le
 //! prove restano tutte nella cartella della traccia (`Track::prove`, una riga per prova) e nella traccia, la voce
 //! unica, si sente quella scelta blocco per blocco (`Region::prova`).
-use super::{monta::Pezzo, Body, Note, Region, Song, MAX_BARS, TPQ};
+use super::{monta::Pezzo, segni::VERDE, Body, Note, Region, Song, MAX_BARS, TPQ};
 use alloc::vec::Vec;
 
 /// Quando è arrivato un messaggio MIDI, in tick da cima al brano senza tornare indietro a ogni giro del ciclo.
@@ -101,7 +101,7 @@ impl Song {
     }
 
     /// Mette nella traccia `t` ciò che si è appena suonato. Se lì c'era già qualcosa niente va perso: diventa una prova
-    /// anche quello, e si sente l'ultima.
+    /// anche quello, e si sente l'ultima, tranne dove ce n'è già una verde.
     pub fn prova(&mut self, t: usize, mut r: Region) -> Pezzo {
         self.custodisci(t);
         let k = &mut self.tracks[t];
@@ -116,7 +116,13 @@ impl Song {
         k.prove = prove;
         // Una riga può averne tenuta un'altra, lì: i colori erano suoi.
         self.pulisci(t, r.prova, r.at, r.end());
-        self.metti(t, r)
+        let (n, da, a) = (r.prova, r.at, r.end());
+        let verdi: Vec<_> = self.tracks[t].segni.iter().filter(|s| s.voto == VERDE && s.da < a && da < s.a && self.si_sente(t, s.da, s.a) == s.prova).copied().collect();
+        let mut p = self.metti(t, r);
+        for s in verdi {
+            p = self.scegli(t, s.prova, s.da.max(da), s.a.min(a)).unwrap_or(p);
+        }
+        (t, self.tracks[t].regions.iter().position(|q| q.prova == n && q.at < a && da < q.end()).unwrap_or(p.1))
     }
 
     /// Fa del pezzo `p`, da solo, la prima prova di una cartella.

@@ -1,13 +1,51 @@
-//! Il suono arrivato alle cuffie finte di `test-usb-radio.sh`: una nota a 1 kHz, che deve essere intera.
+//! Il suono arrivato alle cuffie finte di `test-usb-radio.sh`, musica o voce: una nota a 1 kHz, che deve essere intera.
 //! Dice quanto dura e quanti campioni non somigliano a quelli di dieci giri prima (salti, vuoti, blocchi persi).
-//!     cargo run --release --example cuffie -- suono.sbc
+//!     cargo run --release --example cuffie -- suono.sbc|suono.pcm
+//! E la nota che esce dal loro microfono, a 800 Hz: `-- microfono CARTELLA` scrive `microfono.sbc` e `microfono.pcm`.
 
 #[path = "../tests/cuffia/mod.rs"]
 #[allow(dead_code)]
 mod cuffia;
 
+use haudio::sbc::{Conf, Sbc, VOICE_FRAMES};
+
+fn mic(to: &str) {
+    let note = |i: usize, rate: f64| (i as f64 * 800.0 / rate * std::f64::consts::TAU).sin() * 0.5;
+    let mut enc = Sbc::new(Conf::VOICE);
+    let blocks: Vec<u8> = (0..110)
+        .flat_map(|k| {
+            let pcm: Vec<i32> = (0..VOICE_FRAMES).map(|i| (note(k * VOICE_FRAMES + i, 16e3) * 2f64.powi(31)) as i32).collect();
+            let mut b = vec![0; Conf::VOICE.bytes()];
+            enc.frame(&pcm, &mut b);
+            b
+        })
+        // I primi hanno l'attacco del filtro: senza, si può ripetere all'infinito.
+        .skip(10 * Conf::VOICE.bytes())
+        .collect();
+    std::fs::write(format!("{to}/microfono.sbc"), blocks).unwrap();
+    std::fs::write(format!("{to}/microfono.pcm"), (0..8000).flat_map(|i| ((note(i, 8e3) * 32768.0) as i16).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+}
+
+/// Quanto dura la nota, e quanti campioni sono storti.
+fn note(pcm: &[f64], rate: usize) -> String {
+    let loud = |v: &f64| v.abs() > 0.1;
+    let (Some(a), Some(z)) = (pcm.iter().position(loud), pcm.iter().rposition(loud)) else { panic!("silenzio") };
+    // Dieci giri; ai bordi i filtri hanno una coda.
+    let n = rate / 100;
+    let bad = (a + n + 96..z - 96).filter(|&i| (pcm[i] - pcm[i - n]).abs() > 0.02).count();
+    format!("nota di {} ms, campioni storti {bad}", (z - a) * 1000 / rate)
+}
+
 fn main() {
-    let b = std::fs::read(std::env::args().nth(1).expect("cuffie suono.sbc")).unwrap();
+    let arg = |i| std::env::args().nth(i).expect("cuffie suono.sbc");
+    if arg(1) == "microfono" {
+        return mic(&arg(2));
+    }
+    let b = std::fs::read(arg(1)).unwrap();
+    if arg(1).ends_with(".pcm") {
+        let pcm: Vec<f64> = b.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]]) as f64 / 32768.0).collect();
+        return println!("8000 Hz: {}", note(&pcm, 8000));
+    }
     let (mut r, mut at, mut pcm, mut how) = (cuffia::Reader::new(), 0, Vec::new(), None);
     while at < b.len() {
         let Some((c, v, n)) = r.frame(&b[at..]) else { panic!("blocco rovinato al byte {at}") };
@@ -16,10 +54,5 @@ fn main() {
         at += n;
     }
     let c = how.expect("nessun suono");
-    let loud = |v: &f64| v.abs() > 0.1;
-    let (Some(a), Some(z)) = (pcm.iter().position(loud), pcm.iter().rposition(loud)) else { panic!("silenzio") };
-    // Dieci giri; ai bordi i filtri hanno una coda.
-    let n = c.rate as usize / 100;
-    let bad = (a + n + 96..z - 96).filter(|&i| (pcm[i] - pcm[i - n]).abs() > 0.02).count();
-    println!("{} Hz {:?} bitpool {}: nota di {} ms, campioni storti {bad}", c.rate, c.mode, c.bitpool, (z - a) * 1000 / c.rate as usize);
+    println!("{} Hz {:?} bitpool {}: {}", c.rate, c.mode, c.bitpool, note(&pcm, c.rate as usize));
 }

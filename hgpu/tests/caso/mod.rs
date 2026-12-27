@@ -5,6 +5,7 @@ use haiku_gpu::opt::{consts, tune, Target};
 use haiku_gpu::{cpu, AtomOp, BinOp, Code, Mem, Op, Program, TriOp, UnOp, R};
 
 pub mod blocchi;
+pub mod numeri;
 
 pub const OPS: usize = 2048;
 /// Parole del buffer d'ingresso (0), d'uscita per filo (1) e comuni a tutti (2).

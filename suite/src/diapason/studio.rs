@@ -55,7 +55,7 @@ impl Chord {
         vicino(self.root, self.intervals(), prima)
     }
     /// Come lo prende la mano sinistra di un chitarrista: aperto se si può, se no col barré più vicino al capotasto.
-    fn corde(&self) -> Corde {
+    pub fn corde(&self) -> Corde {
         const VUOTE: Corde = [40, 45, 50, 55, 59, 64];
         let (mi, la) = ((self.root + 8) % 12, (self.root + 3) % 12);
         let (forma, tasto) = match APERTI.iter().find(|a| (a.0, a.1) == (self.root, self.q)) {

@@ -72,8 +72,8 @@ struct State {
     hosts: Vec<Host>,
     /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
     sounds: Vec<(usize, Dev, Vec<u8>, Arc<AtomicBool>)>,
-    /// Wi-Fi (vero) e Bluetooth trovati e non ancora avviati.
-    radios: Vec<(usize, Dev, Vec<u8>, bool)>,
+    /// Wi-Fi e Bluetooth trovati e non ancora avviati.
+    radios: Vec<(usize, Dev, Vec<u8>, (u16, u16))>,
     q: VecDeque<(u8, bool)>,
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
@@ -302,9 +302,9 @@ impl State {
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c)) => host.ptps.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
-            Some(Found::Radio(d, c, wifi)) => {
+            Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
-                self.radios.push((h, d, c, wifi));
+                self.radios.push((h, d, c, id));
             }
             Some(Found::Sound(d, c)) => {
                 let here = Arc::new(AtomicBool::new(true));
@@ -358,8 +358,8 @@ enum Found {
     Ptp(crate::usbptp::Ptp),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
-    /// Wi-Fi (vero) o Bluetooth, con la sua configurazione: parte come l'audio.
-    Radio(Dev, Vec<u8>, bool),
+    /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
+    Radio(Dev, Vec<u8>, (u16, u16)),
     /// Scheda audio, con la sua configurazione: parte quando il controller è al suo posto.
     Sound(Dev, Vec<u8>),
 }
@@ -403,10 +403,10 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         _ => Vec::new(),
     };
     if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
-        let wifi = crate::ar9271::is(f.dev.vendor, f.dev.product);
-        if wifi || crate::btusb::is((f.dev.class, f.dev.sub, f.dev.proto), &c) {
+        let id = (f.dev.vendor, f.dev.product);
+        if crate::ar9271::is(id) || crate::btusb::is((f.dev.class, f.dev.sub, f.dev.proto), &c) {
             crate::usbatom::record(f, pl, &[]);
-            return Some(Found::Radio(d, c, wifi));
+            return Some(Found::Radio(d, c, id));
         }
     }
     // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
@@ -510,11 +510,11 @@ pub fn sounds() -> bool {
 
 /// Avvia Wi-Fi e Bluetooth trovati.
 pub fn radios() {
-    for (h, d, c, wifi) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
-        if wifi {
+    for (h, d, c, id) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
+        if crate::ar9271::is(id) {
             crate::ar9271::start(h, d, &c);
         } else {
-            crate::btusb::start(h, d, &c);
+            crate::btusb::start(h, d, &c, id);
         }
     }
 }

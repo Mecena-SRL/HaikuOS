@@ -146,13 +146,15 @@ impl Diapason {
         let (t1, t2) = (b.t[1], b.t[2]);
         let celle = [92, p.text_w(t2, &bpm) + p.text_w(t1, &sig) + 34, p.text_w(t2, tono) + p.text_w(t1, modo) + 34];
         let lcd: i32 = celle.iter().sum();
-        let tutto = 34 + 8 + 38 + 8 + 38 + 34 + 14 + lcd + 14 + 30;
+        // A finestra intera il tasto rosso è quello grande: qui non se ne mette un altro.
+        let grande = self.canta_su();
+        let tutto = 34 + 8 + 38 + 8 + if grande { 0 } else { 42 } + 30 + 14 + lcd + 14 + 30;
         let mut x = (self.area.cx() - tutto / 2).min(r.r() - tutto).max(r.x);
         // Il momento, a sinistra del trasporto se c'è posto: ognuno è una disposizione dello stesso brano.
-        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Mixa"))];
+        let momenti = [(None, crate::lang::tr("Crea")), (None, crate::lang::tr("Registra")), (None, crate::lang::tr("Mixa"))];
         let largo: i32 = momenti.iter().map(|m| p.text_w(t2, m.1) + 26).sum();
         if x - largo - 12 >= r.x {
-            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, self.momento as usize).into_iter().zip([CREA, MIXA]) {
+            for (q, id) in b.gruppo(p, cx.icons, Rect::new(x - largo - 12, y + 3, largo, 24), &momenti, [0, 2, 1][self.momento as usize]).into_iter().zip([CREA, super::canta::CANTA, MIXA]) {
                 z.push((q, Zona::Voce(id)));
             }
         }
@@ -169,8 +171,10 @@ impl Diapason {
         p.nome(q, if self.motore.suona() { "Ferma · Spazio" } else { "Riproduci · Spazio" });
         x += 46;
         // Corallo solo mentre registra.
-        let (rosso, si) = (Rect::new(x, y, 38, 30), self.presa.su || self.si_registra());
-        if self.presa.su {
+        let (rosso, si) = (Rect::new(x, y, 38, 30), !grande && (self.presa.su || self.si_registra()));
+        if grande {
+            x -= 42;
+        } else if self.presa.su {
             p.rrect(rosso, 8, b.sigillo);
             p.rrect(rosso.centered(12, 12), 6, rgb(0xFFFFFF));
         } else {
@@ -179,15 +183,18 @@ impl Diapason {
             }
             p.rrect(rosso.centered(12, 12), 6, if si { b.sigillo } else { b.forte });
         }
-        p.nome(rosso, if self.presa.su { "Smetti di registrare · R" } else { "Registra · R" });
+        if !grande {
+            p.nome(rosso, if self.presa.su { "Smetti di registrare · R" } else { "Registra · R" });
+        }
         x += 38 + 4;
         tasto(p, cx.icons, x, Sym::Repeat, "Ripeti il ciclo · C", CICLO, s.cycle_on);
         x += 40;
         // Il visore: dove siamo, quanto va, in che tono.
         p.rrect(Rect::new(x, y - 1, lcd, 32), 8, b.incavo);
         let (bt, mv, sd) = s.bbt(self.testina);
+        let secondi = self.testina as u64 * 60 / (s.bpm.max(1) as u64 * TPQ as u64);
         // Mentre conta dice il movimento, uno due tre quattro.
-        let (dove, col) = self.motore.contando(s).map_or_else(|| (format!("{bt}.{mv}.{sd}"), b.ink), |n| (format!("{n}"), b.sigillo));
+        let (dove, col) = self.motore.contando(s).map_or_else(|| (if self.facile { format!("{}:{:02}", secondi / 60, secondi % 60) } else { format!("{bt}.{mv}.{sd}") }, b.ink), |n| (format!("{n}"), b.sigillo));
         p.center_ex(Rect::new(x, y - 1, celle[0], 32), b.t[2] * 20 / 13, &dove, col, Face::Ui, Weight::Regular);
         x += celle[0];
         for (k, (grande, piccolo)) in [(bpm.as_str(), sig.as_str()), (tono, modo)].into_iter().enumerate() {
@@ -204,6 +211,12 @@ impl Diapason {
             z.push((q, Zona::Voce(id)));
         };
         tasto(p, cx.icons, x + 14, Sym::Metronomo, "Metronomo · K", METRONOMO, s.click);
+        // Quanto si vuole vedere, in fondo al titolo.
+        let nome = if self.facile { "Semplice" } else { "Avanzata" };
+        let w = p.text_w(b.t[1], nome) + 22;
+        if r.r() - w > x + 14 + 30 + 16 {
+            z.push((b.tendina(p, cx.icons, Rect::new(r.r() - w, y, w, 30), nome), Zona::Faci(super::facile::Cosa::Vedi)));
+        }
         z.push((q, Zona::Voce(SUONA)));
         if si {
             z.push((rosso, Zona::Voce(REGISTRA)));
@@ -212,7 +225,7 @@ impl Diapason {
     }
 
     pub(super) fn disegna(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let b = Banco::di(cx.th);
+        let b = self.banco(cx.th);
         self.zone.clear();
         self.conta_accordi();
         p.fill(r, b.giunto);
@@ -222,16 +235,18 @@ impl Diapason {
         let r = Rect::new(r.x, r.y, r.w, r.h - tasti - (tasti > 0) as i32);
         // Il pannello delle note, quanto lo vuole chi lo tira: di suo meno di metà.
         let voluto = p.posti[2];
-        let note = if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
+        let note = if self.facile && r.h >= 300 { self.alto_sotto(r.h) } else if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
         let intero = r;
-        if self.momento == 1 {
-            self.disegna_mixa(cx, p, &b, r);
+        if self.momento > 0 {
+            if self.canta_su() { self.disegna_canta(cx, p, &b, r) } else { self.disegna_mixa(cx, p, &b, r) }
             if tasti > 0 {
                 self.tastiera(p, &b, sotto);
             }
             return self.finestra(cx, p, &b, intero);
         }
-        let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
+        let lato = if self.lato && !self.facile && r.w >= 720 { LATO } else { 0 };
+        // Semplice non ha attrezzi: sopra alle tracce c'è subito il righello.
+        let capo = if self.facile { 0 } else { CAPO };
         let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h - note - (note > 0) as i32);
         if lato > 0 {
             self.di_lato(cx, p, &b, Rect::new(br.r() + 1, r.y, lato, r.h));
@@ -239,7 +254,7 @@ impl Diapason {
         let testa = if br.w < 620 { 150 } else { TESTA };
         // Lavorando sugli accordi, il righello ne ha una riga.
         let righello = RIGHELLO + if self.con_accordi() { armonia::RIGA } else { 0 };
-        self.corsie = Rect::new(br.x + testa, br.y + CAPO + righello, br.w - testa, br.h - CAPO - righello);
+        self.corsie = Rect::new(br.x + testa, br.y + capo + righello, br.w - testa, br.h - capo - righello);
         if !core::mem::replace(&mut self.adattato, true) {
             self.adatta();
         }
@@ -251,17 +266,19 @@ impl Diapason {
         self.y0 = self.y0.clamp(0, (tutte - self.corsie.h).max(0));
         let c = self.corsie;
         // Testata: che cosa si guarda, e i comandi di chi monta.
-        p.fill(Rect::new(br.x, br.y, br.w, CAPO + righello - 1), b.carta);
-        b.testo(p, Rect::new(br.x + 16, br.y, 100, CAPO), 2, "Brano", b.ink, true);
-        let q = Rect::new(br.r() - 14 - 56, br.y + 4, 56, 24);
-        let zone = b.gruppo(p, cx.icons, q, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Cut), "Taglia con un clic")], self.forbici as usize);
-        self.zone.extend(zone.into_iter().zip([Zona::Attrezzo(false), Zona::Attrezzo(true)]));
-        let q = b.tendina(p, cx.icons, Rect::new(q.x - 140, br.y, 124, CAPO), AGGANCI[self.aggancio].0);
-        b.destra(p, Rect::new(q.x - 80, br.y, 76, CAPO), 1, "Aggancio", b.ink2);
-        self.zone.push((q, Zona::Agganci));
+        p.fill(Rect::new(br.x, br.y, br.w, capo + righello - 1), b.carta);
+        if capo > 0 {
+            b.testo(p, Rect::new(br.x + 16, br.y, 100, CAPO), 2, "Brano", b.ink, true);
+            let q = Rect::new(br.r() - 14 - 56, br.y + 4, 56, 24);
+            let zone = b.gruppo(p, cx.icons, q, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Cut), "Taglia con un clic")], self.forbici as usize);
+            self.zone.extend(zone.into_iter().zip([Zona::Attrezzo(false), Zona::Attrezzo(true)]));
+            let q = b.tendina(p, cx.icons, Rect::new(q.x - 140, br.y, 124, CAPO), AGGANCI[self.aggancio].0);
+            b.destra(p, Rect::new(q.x - 80, br.y, 76, CAPO), 1, "Aggancio", b.ink2);
+            self.zone.push((q, Zona::Agganci));
+        }
 
         let old = p.clip_to(Rect::new(c.x, br.y, c.w, br.h));
-        self.righello(p, &b, Rect::new(c.x, br.y + CAPO, c.w, righello));
+        self.righello(p, &b, Rect::new(c.x, br.y + capo, c.w, righello));
         p.restore(old);
         self.tracce(cx, p, &b, Rect::new(br.x, c.y, testa, c.h));
         // Ingrandito, una barra in fondo dice dove si è e ci porta altrove.
@@ -285,8 +302,10 @@ impl Diapason {
         }
         if note > 0 {
             let q = Rect::new(br.x, intero.b() - note, br.w, note);
-            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else if self.con_musica() { self.pannello_musica(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
-            crate::ui::bordo(p, 2, q, cx.th);
+            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else if self.con_musica() { self.pannello_musica(cx, p, &b, q) } else if self.con_strumento() { self.pannello_suono(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
+            if !self.facile {
+                crate::ui::bordo(p, 2, q, cx.th);
+            }
         }
         if tasti > 0 {
             self.tastiera(p, &b, sotto);
@@ -382,7 +401,7 @@ impl Diapason {
     }
 
     /// I pezzi della traccia `t` nella corsia `q`; quelli in mano si vedono dove andranno.
-    fn pezzi(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>, mano: &mut Vec<(Pezzo, Rect, Color)>) {
+    pub(super) fn pezzi(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>, mano: &mut Vec<(Pezzo, Rect, Color)>) {
         // Un bordo in mano: si vede già com'è la traccia lasciandolo lì.
         let com_e = match self.gesto {
             Gesto::Bordo { p: k, da, at } if k.0 == t => {
@@ -478,6 +497,9 @@ impl Diapason {
         draw_sym(p, cx.icons, seg, Rect::new(r.x + 12, y + 2, 16, 16), col);
         let mut x = r.r() - 14;
         for (s, acceso, z, c) in [("S", tr.solo, Zona::Solo(t), b.ambra), ("M", tr.mute, Zona::Muto(t), b.accento)] {
+            if self.facile && !su && !acceso {
+                continue;
+            }
             let q = Rect::new(x - 20, y + 1, 20, 18);
             b.lettera(p, q, s, acceso.then_some(c), su);
             zone.push((q, z));
@@ -509,9 +531,9 @@ impl Diapason {
         let v = db(tr.vol);
         let liv = self.livello(t);
         let liv = liv[0].max(liv[1]);
-        let largo = su && r.w >= 200;
+        let largo = su && r.w >= 200 && !self.facile;
         let corsa = Rect::new(r.x + 12, y + 22, r.w - 26 - if largo { 72 } else { 0 }, 18);
-        b.corsa(p, corsa, v, liv, su);
+        b.corsa(p, corsa, v, liv, su || self.facile);
         zone.push((corsa, Zona::Corsa(t)));
         if largo {
             b.destra(p, Rect::new(corsa.r(), corsa.y, 44, 18), 1, &in_db(v), b.ink2);
@@ -519,6 +541,27 @@ impl Diapason {
             b.pomello(p, q.cx(), q.cy(), 7, tr.pan as f32 / 50.0);
             zone.push((q, Zona::Pan(t)));
         }
+    }
+
+    /// Lo stesso strumento registrato dal vero: si scarica, arriva, si apre, suona. Falso se non c'è niente da dire.
+    pub(super) fn dal_vero(&self, p: &mut Painter, b: &Banco, th: &Theme, q: Rect, tr: &Track, zone: &mut Vec<(Rect, Zona)>) -> bool {
+        if tr.patch().recorded().is_none() || tr.sampler.is_some() {
+            return false;
+        }
+        match self.suoni.stato() {
+            Stato::Senza => return false,
+            Stato::Manca => {
+                b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 47 MB" }, b.accento);
+                zone.push((q, Zona::Voce(REGISTRATI)));
+            }
+            Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, th),
+            Stato::Pronti if self.motore.manca(tr) => {
+                b.destra(p, q, 0, "Poca memoria. Riprova", b.accento);
+                zone.push((q, Zona::Voce(REGISTRATI)));
+            }
+            Stato::Pronti => drop(b.destra(p, q, 0, if self.motore.registrata(tr) { "Registrato dal vero" } else { "Apro le registrazioni…" }, b.ink3)),
+        }
+        true
     }
 
     /// Il pannello di lato: il pezzo scelto, la traccia, il suo volume in grande.
@@ -610,22 +653,7 @@ impl Diapason {
         b.testo(p, Rect::new(x, y, w, 26), 1, if tr.kind == Kind::Drummer { "Batteria" } else { "Suono" }, b.ink2, false);
         zone.push((b.tendina(p, cx.icons, Rect::new(x + 60, y, w - 60, 26), tr.patch().name), Zona::Suono));
         y += 26;
-        // Lo stesso strumento registrato dal vero: si scarica, arriva, si apre, suona.
-        if tr.patch().recorded().is_some() && tr.sampler.is_none() {
-            let q = Rect::new(x + 60, y, w - 60, 24);
-            match self.suoni.stato() {
-                Stato::Senza => y -= 24,
-                Stato::Manca => {
-                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 47 MB" }, b.accento);
-                    zone.push((q, Zona::Voce(REGISTRATI)));
-                }
-                Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, cx.th),
-                Stato::Pronti if self.motore.manca(tr) => {
-                    b.destra(p, q, 0, "Poca memoria. Riprova", b.accento);
-                    zone.push((q, Zona::Voce(REGISTRATI)));
-                }
-                Stato::Pronti => drop(b.destra(p, q, 0, if self.motore.registrata(tr) { "Registrato dal vero" } else { "Apro le registrazioni…" }, b.ink3)),
-            }
+        if self.dal_vero(p, b, cx.th, Rect::new(x + 60, y, w - 60, 24), tr, &mut zone) {
             y += 24;
         }
         let q = Rect::new(x, y, w, 26);

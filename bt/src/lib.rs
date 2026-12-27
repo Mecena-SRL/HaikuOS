@@ -10,6 +10,8 @@ extern crate alloc;
 mod classic;
 pub mod host;
 pub mod smp;
+pub mod vendor;
+mod voice;
 
 /// Classe, sottoclasse e protocollo USB di un controller Bluetooth.
 pub const USB_CLASS: (u8, u8, u8) = (0xE0, 0x01, 0x01);
@@ -32,6 +34,8 @@ pub mod op {
     pub const AUTHENTICATE: u16 = 0x0411;
     pub const ENCRYPT: u16 = 0x0413;
     pub const REMOTE_NAME: u16 = 0x0419;
+    pub const SETUP_SYNC: u16 = 0x0428;
+    pub const REJECT_SYNC: u16 = 0x042A;
     pub const IO_REPLY: u16 = 0x042B;
     pub const CONFIRM: u16 = 0x042C;
     pub const CONFIRM_NONE: u16 = 0x042D;
@@ -98,9 +102,11 @@ pub enum Event<'a> {
     Results(&'a [u8]),
     /// Il nome di un classico, chiesto con `REMOTE_NAME`.
     Name { addr: [u8; 6], name: &'a [u8] },
-    /// Un classico chiede di collegarsi; collegamento classico fatto, o no.
+    /// Un classico chiede di collegarsi, o di aprire lui la voce; collegamento classico fatto, o no; e della voce.
     Call([u8; 6]),
+    VoiceCall([u8; 6]),
     Connected { status: u8, handle: u16, addr: [u8; 6] },
+    Voice { status: u8, handle: u16, addr: [u8; 6] },
     /// Chiavi e abbinamento classici: codice dell'evento, chi, il resto.
     Secure { code: u8, addr: [u8; 6], data: &'a [u8] },
     Authenticated { status: u8, handle: u16 },
@@ -130,8 +136,9 @@ pub fn event(f: &[u8]) -> Option<Event<'_>> {
         0x2F if p.len() >= 15 && p[0] == 1 => Event::Extended(result(&p[1..15], &p[15..])?),
         0x22 => Event::Results(p.get(1..1 + 14 * *p.first()? as usize)?),
         0x07 => Event::Name { addr: p.get(1..7)?.try_into().ok()?, name: if p[0] == 0 { p[7..].split(|b| *b == 0).next()? } else { &[] } },
-        // Solo i collegamenti di dati, non quelli della voce.
         0x04 if p.get(9) == Some(&1) => Event::Call(p[..6].try_into().ok()?),
+        0x04 => Event::VoiceCall(p.get(..6)?.try_into().ok()?),
+        0x2C if p.len() >= 9 => Event::Voice { status: p[0], handle: u16at(1)? & 0xFFF, addr: p[3..9].try_into().ok()? },
         0x03 if p.len() >= 10 && (p[9] == 1 || p[0] != 0) => Event::Connected { status: p[0], handle: u16at(1)? & 0xFFF, addr: p[3..9].try_into().ok()? },
         0x16..=0x18 | 0x31..=0x34 | 0x3B => Event::Secure { code, addr: p.get(..6)?.try_into().ok()?, data: &p[6..] },
         0x06 => Event::Authenticated { status: *p.first()?, handle: u16at(1)? & 0xFFF },

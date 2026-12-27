@@ -118,6 +118,11 @@ impl Rate {
         Some(Rate { ch, from, to, pos: to, half, rows, bank, hist: vec![0.0; (2 * half + SPAN) * ch].into(), end: 2 * half })
     }
 
+    /// Dimentica ciò che è passato.
+    pub fn clear(&mut self) {
+        self.hist.fill(0.0);
+    }
+
     /// Ritardo del filtro, in fotogrammi d'ingresso.
     pub fn delay(&self) -> usize {
         self.half

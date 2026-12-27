@@ -1523,7 +1523,7 @@ impl Settings {
                                 self.hit(bottone(c, 0), BT + 40 + k as u16, false);
                             }
                         }
-                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie non si usa ancora.", &th);
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie si usa quando il computer non ne ha un altro.", &th);
                     }
                 } else {
                     let g = group!(1);

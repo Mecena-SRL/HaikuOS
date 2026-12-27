@@ -1,5 +1,6 @@
 //! SBC, il codec che ogni cuffia Bluetooth sa leggere (A2DP 1.4, appendice B), dal lato di chi suona: otto bande, a
-//! interi, senza chiedere memoria: gira nel giro del motore.
+//! interi, senza chiedere memoria: gira nel giro del motore. La voce a 16 kHz (mSBC, HFP 1.8) è un suo caso, `Conf::VOICE`,
+//! e quella la si legge anche (`Ear`).
 
 /// Il filtro dello standard per otto bande, Q31. I numeri vengono dal codice di Android (`embdrv/sbc`, Apache 2.0,
 /// © 1999-2012 Broadcom Corporation).
@@ -42,12 +43,15 @@ pub enum Mode {
 pub struct Conf {
     pub rate: u32,
     pub mode: Mode,
-    /// 4, 8, 12 o 16 gruppi di otto fotogrammi.
+    /// 4, 8, 12 o 16 gruppi di otto fotogrammi (15 per la voce).
     pub blocks: u8,
     pub bitpool: u8,
 }
 
 impl Conf {
+    /// mSBC: 120 fotogrammi (7,5 ms) in 57 byte, sempre fatti così.
+    pub const VOICE: Conf = Conf { rate: 16_000, mode: Mode::Mono, blocks: 15, bitpool: 26 };
+
     /// Dai quattro byte con cui le due parti si accordano (A2DP): uno per tipo, l'ultimo i bit.
     pub fn a2dp(b: [u8; 4]) -> Conf {
         let first = |v: u8| v.leading_zeros() as usize & 3;
@@ -201,10 +205,12 @@ impl Sbc {
         }
         let len = c.bytes();
         to[..len].fill(0);
-        to[0] = 0x9C;
+        // La voce non dice com'è fatta: lo si sa.
+        let voice = c == Conf::VOICE;
+        to[0] = if voice { 0xAD } else { 0x9C };
         let mut o = Out { to: &mut to[..len], at: 8, crc: 0x0F };
-        o.put((c.index() as u32) << 6 | (c.blocks as u32 / 4 - 1) << 4 | (c.mode as u32) << 2 | 1, 8);
-        o.put(c.bitpool as u32, 8);
+        o.put(if voice { 0 } else { (c.index() as u32) << 6 | (c.blocks as u32 / 4 - 1) << 4 | (c.mode as u32) << 2 | 1 }, 8);
+        o.put(if voice { 0 } else { c.bitpool as u32 }, 8);
         o.at += 8;
         if c.mode == Mode::Joint {
             o.put(join, 8);
@@ -222,5 +228,72 @@ impl Sbc {
             }
         }
         len
+    }
+}
+
+/// Fotogrammi e byte di un blocco della voce.
+pub const VOICE_FRAMES: usize = 120;
+pub const VOICE_BYTES: usize = 57;
+
+/// Chi legge la voce. Un blocco perso si copre con le bande di quello prima, sempre più piano: il filtro le lega a
+/// ciò che c'era, senza scrocchi.
+pub struct Ear {
+    v: [f32; 160],
+    last: [[f32; SUB]; 15],
+}
+
+impl Default for Ear {
+    fn default() -> Ear {
+        Ear { v: [0.0; 160], last: [[0.0; SUB]; 15] }
+    }
+}
+
+impl Ear {
+    /// Le bande di un blocco. `None` se è rovinato.
+    fn bands(b: &[u8]) -> Option<[[f32; SUB]; 15]> {
+        let b = b.get(..VOICE_BYTES).filter(|b| b[..3] == [0xAD, 0, 0])?;
+        let mut at = 32;
+        let mut get = |n: usize| {
+            let v = (0..n).fold(0, |v, i| v << 1 | (b[(at + i) / 8] >> (7 - (at + i) % 8) & 1) as u32);
+            at += n;
+            v
+        };
+        let sf: [u8; SUB] = core::array::from_fn(|_| get(4) as u8);
+        // Il controllo copre i primi due byte e i fattori di scala: lo stesso conto di chi scrive.
+        let mut head = [0; 6];
+        let mut o = Out { to: &mut head, at: 0, crc: 0x0F };
+        o.put(0, 16);
+        sf.iter().for_each(|f| o.put(*f as u32, 4));
+        if o.crc != b[3] {
+            return None;
+        }
+        let bits = share(&Conf::VOICE, &[sf, [0; SUB]])[0];
+        let mut s = [[0.0; SUB]; 15];
+        for (b, s) in s.iter_mut().flat_map(|s| s.iter_mut().enumerate()).filter(|(b, _)| bits[*b] > 0) {
+            let (n, top) = (bits[b] as usize, (2u32 << sf[b]) as f32);
+            *s = top * ((get(n) * 2 + 1) as f32 / ((1u32 << n) - 1) as f32 - 1.0);
+        }
+        Some(s)
+    }
+
+    /// Un blocco, o quello che lo copre. Falso se era rovinato.
+    pub fn frame(&mut self, b: &[u8], out: &mut [i32; VOICE_FRAMES]) -> bool {
+        let s = Ear::bands(b);
+        match s {
+            Some(s) => self.last = s,
+            None => self.last.iter_mut().flatten().for_each(|s| *s *= 0.6),
+        }
+        let v = &mut self.v;
+        for (s, out) in self.last.iter().zip(out.chunks_exact_mut(SUB)) {
+            v.copy_within(..144, 16);
+            for (i, v) in v[..16].iter_mut().enumerate() {
+                *v = s.iter().enumerate().map(|(b, s)| s * COS[(2 * b + 1) * (i + 4) % 32] as f32).sum::<f32>() * (1.0 / (1 << 30) as f32);
+            }
+            for (j, o) in out.iter_mut().enumerate() {
+                let x: f32 = (0..10).map(|i| v[i * 16 + j + i % 2 * 8] * C[i * 8 + j] as f32).sum();
+                *o = (x * (-1.0 / 4096.0)) as i32;
+            }
+        }
+        s.is_some()
     }
 }

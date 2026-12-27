@@ -1,14 +1,20 @@
-//! Cuffie e casse Bluetooth (A2DP): una scheda come le altre, con una porta sola. Il passo lo dà l'orologio del
-//! computer e la cuffia ci si adegua. Nel giro del motore i campioni diventano SBC e poi pacchetti già pronti per il
-//! controller, in un tubo: chi li manda (`x86/kernel/src/btusb.rs`) non ne sa niente, e un ciclo principale fermo non
-//! ferma il suono.
+//! Cuffie e casse Bluetooth: una scheda come le altre, con un'uscita e, per chi ce l'ha, un microfono. Il passo della
+//! musica (A2DP) lo dà l'orologio del computer e la cuffia ci si adegua. Nel giro del motore i campioni diventano SBC e
+//! poi pacchetti già pronti per il controller, in un tubo: chi li manda (`x86/kernel/src/btusb.rs`) non ne sa niente,
+//! e un ciclo principale fermo non ferma il suono.
+//!
+//! Quando qualcuno apre il microfono la cuffia passa alla voce (HFP), nei due sensi e un canale solo: chi suona e chi
+//! ascolta non se ne accorgono, le porte restano come sono e `Talk` fa il cambio. Lì il passo lo dà la radio: per ogni
+//! pezzo che arriva ne parte uno uguale (o di più, se chi manda sta per restare senza), e l'orologio dell'uscita la
+//! insegue piano.
 use alloc::{boxed::Box, string::String, sync::Arc, vec};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::*};
 
 use crate::fmt::Fmt;
 use crate::hal::{rates, Card, Config, Error, Kind, Port};
 use crate::pipe::Pipe;
-use crate::sbc::{Conf, Sbc};
+use crate::rate::Rate;
+use crate::sbc::{Conf, Ear, Sbc, VOICE_BYTES, VOICE_FRAMES};
 
 /// Blocchi SBC nell'anello: 170-190 ms coi blocchi interi.
 const RING: usize = 64;
@@ -18,6 +24,27 @@ const AIR: usize = 675;
 const HEAD: usize = 4 + 12 + 1;
 /// Quanto si aspetta che la cuffia si svegli, prima di andare avanti senza.
 const WAKE_US: u64 = 3_000_000;
+
+/// Quanto il motore sta avanti: in tanto ritardo non si nota, e un giro lento non lascia segno.
+const LEAD_US: u32 = 20_000;
+
+/// Il microfono: sempre a 16 kHz, un quarto di secondo di anello.
+const MIC: u32 = 16_000;
+const MIC_RING: usize = 4096;
+/// Un pezzo di voce a 16 kHz sul filo: due byte di segno, il blocco, uno di riempimento (HFP 1.8, §5.7.2).
+const H2: usize = 60;
+/// Un pezzo a 8 kHz: 3 ms di campioni a 16 bit.
+const PCM: usize = 48;
+/// Quanto ne parte prima di averne ricevuto, quanto al più può aspettare nel tubo, e quanti campioni restano pronti
+/// dopo ogni pezzo: coprono i giri lenti.
+const AHEAD_MS: usize = 15;
+const MOST_MS: usize = 40;
+const SPARE_MS: usize = 12;
+/// La radio tace da tanto: il tempo del microfono va avanti da solo.
+const STALL_US: u64 = 100_000;
+/// Quanto passa fra i nostri campioni e l'orecchio, o la bocca: filtri, pezzi e aria.
+const TALK_OUT_US: u32 = 45_000;
+const TALK_IN_US: u32 = 30_000;
 
 /// Ciò che la scheda e chi tiene il collegamento si dicono.
 pub struct Air {
@@ -33,11 +60,20 @@ pub struct Air {
     pub loud: AtomicBool,
     /// Quanto passa fra un pacchetto e il suo suono, in µs: lo dice lei, o si suppone.
     pub late: AtomicU32,
+    /// Ha un microfono; qualcuno lo ascolta; e il collegamento della voce: 0 non c'è, 1 a 8 kHz, 2 a 16.
+    pub mic: AtomicBool,
+    pub ear: AtomicBool,
+    pub voice: AtomicU8,
+    /// La voce com'è nell'aria: arrivata, e da mandare; e se chi manda sta per restare senza.
+    pub heard: Arc<Pipe>,
+    pub said: Arc<Pipe>,
+    pub dry: AtomicBool,
 }
 
 impl Air {
     pub fn new() -> Arc<Air> {
-        Arc::new(Air { pipe: Pipe::new(8192), want: AtomicBool::new(false), live: AtomicBool::new(false), gone: AtomicBool::new(false), loud: AtomicBool::new(false), late: AtomicU32::new(150_000) })
+        let no = || AtomicBool::new(false);
+        Arc::new(Air { pipe: Pipe::new(8192), want: no(), live: no(), gone: no(), loud: no(), late: AtomicU32::new(150_000), mic: no(), ear: no(), voice: AtomicU8::new(0), heard: Pipe::new(2048), said: Pipe::new(2048), dry: no() })
     }
 }
 
@@ -51,9 +87,152 @@ pub struct Path {
     pub acl: usize,
 }
 
+/// La voce nei due sensi, finché il collegamento c'è.
+struct Talk {
+    wide: bool,
+    /// Dalla musica alla voce (16 kHz, 8 kHz), e dagli 8 kHz al microfono.
+    down: [Rate; 2],
+    up: Rate,
+    /// Campioni pronti da mandare, e quanti sono.
+    line: Box<[i32]>,
+    have: usize,
+    enc: Sbc,
+    ear: Ear,
+    /// Ciò che è arrivato e non è ancora un pezzo.
+    part: [u8; H2],
+    n: usize,
+    seq: u8,
+    /// Byte da mandare: tanti quanti ne arrivano. Sotto zero, partiti in anticipo.
+    owed: i32,
+}
+
+/// Un tratto alla frequenza nuova, a volume pieno: quanti campioni.
+fn pass(r: &mut Rate, from: &[i32], to: &mut [i32]) -> usize {
+    if r.copies() {
+        to[..from.len()].copy_from_slice(from);
+        return from.len();
+    }
+    let n = r.feed(from, to);
+    to[..n].iter_mut().for_each(|v| *v = v.saturating_mul(2));
+    n
+}
+
+impl Talk {
+    fn new(rate: u32) -> Option<Talk> {
+        Some(Talk {
+            wide: false,
+            down: [Rate::new(1, rate, MIC)?, Rate::new(1, rate, MIC / 2)?],
+            up: Rate::new(1, MIC / 2, MIC)?,
+            line: vec![0; 2048].into(),
+            have: 0,
+            enc: Sbc::new(Conf::VOICE),
+            ear: Ear::default(),
+            part: [0; H2],
+            n: 0,
+            seq: 0,
+            owed: 0,
+        })
+    }
+
+    /// Campioni della voce, e byte sul filo, per ms.
+    fn rate(&self) -> usize {
+        if self.wide { 16 } else { 8 }
+    }
+    fn wire(&self) -> usize {
+        if self.wide { 8 } else { 16 }
+    }
+
+    fn begin(&mut self, wide: bool) {
+        self.wide = wide;
+        self.down.iter_mut().for_each(Rate::clear);
+        self.up.clear();
+        self.line.fill(0);
+        (self.enc, self.ear) = (Sbc::new(Conf::VOICE), Ear::default());
+        (self.n, self.seq, self.owed, self.have) = (0, 0, (AHEAD_MS * self.wire()) as i32, (AHEAD_MS + SPARE_MS) * self.rate());
+    }
+
+    /// Suono da mandare: due canali o uno, alla frequenza della musica.
+    fn say(&mut self, pcm: &mut [i32], ch: usize) {
+        let n = pcm.len() / ch;
+        if ch == 2 {
+            (0..n).for_each(|i| pcm[i] = pcm[2 * i] / 2 + pcm[2 * i + 1] / 2);
+        }
+        // Più di così ce n'è solo se la radio si è fermata: il vecchio si butta.
+        let most = (self.line.len() - 2 * n).min(SPARE_MS * self.rate() * 5);
+        if self.have > most {
+            self.drop(self.have - SPARE_MS * self.rate());
+        }
+        self.have += pass(&mut self.down[!self.wide as usize], &pcm[..n], &mut self.line[self.have..]);
+    }
+
+    fn drop(&mut self, n: usize) {
+        let n = n.min(self.have);
+        self.line.copy_within(n..self.have, 0);
+        self.have -= n;
+    }
+
+    /// Ciò che è dovuto alla radio. Dice di quanto la scorta è lontana dal giusto, se ha mandato qualcosa. `dry`: chi
+    /// manda sta per restare senza, e un pezzo parte prima; quelli dopo lo ripagano.
+    fn send(&mut self, to: &Pipe, mut dry: bool) -> Option<i64> {
+        let (unit, frames) = if self.wide { (H2, VOICE_FRAMES) } else { (PCM, PCM / 2) };
+        let (mut sent, most) = (false, MOST_MS * self.wire());
+        while (self.owed >= unit as i32 || dry) && to.len() + unit <= most {
+            dry = false;
+            self.owed = (self.owed - unit as i32).max(-((STALL_US / 1000) as i32 * self.wire() as i32));
+            // Chi non suona manda silenzio.
+            let end = self.have.max(frames);
+            self.line[self.have..end].fill(0);
+            let mut b = [0; H2];
+            if self.wide {
+                b[..2].copy_from_slice(&[1, [0x08, 0x38, 0xC8, 0xF8][self.seq as usize]]);
+                self.seq = (self.seq + 1) % 4;
+                self.enc.frame(&self.line[..frames], &mut b[2..][..VOICE_BYTES]);
+            } else {
+                self.line[..frames].iter().zip(b.chunks_exact_mut(2)).for_each(|(v, b)| b.copy_from_slice(&((v.saturating_add(1 << 15) >> 16) as i16).to_le_bytes()));
+            }
+            to.write(&b[..unit]);
+            self.have = end;
+            self.drop(frames);
+            sent = true;
+        }
+        // Ciò che non ci sta si scorda.
+        self.owed = self.owed.min(unit as i32);
+        sent.then_some(self.have as i64 - (SPARE_MS * self.rate()) as i64)
+    }
+
+    /// Un tratto di voce arrivato: `put` riceve i campioni a 16 kHz.
+    fn hear(&mut self, from: &Pipe, mut put: impl FnMut(&[i32])) {
+        let mut out = [0; VOICE_FRAMES];
+        while !from.is_empty() {
+            let want = if self.wide { H2 } else { PCM };
+            let k = from.read(&mut self.part[self.n..want]);
+            (self.n, self.owed) = (self.n + k, self.owed + k as i32);
+            if self.n < want {
+                return;
+            }
+            self.n = 0;
+            if !self.wide {
+                let pcm: [i32; PCM / 2] = core::array::from_fn(|i| (i16::from_le_bytes([self.part[2 * i], self.part[2 * i + 1]]) as i32) << 16);
+                let n = pass(&mut self.up, &pcm, &mut out);
+                put(&out[..n]);
+                continue;
+            }
+            // Un pezzo comincia col suo segno. Chi lo perde lo cerca, e intanto copre.
+            let starts = |b: &[u8]| b[0] == 1 && b.get(1).is_none_or(|x| x & 15 == 8) && b.get(2).is_none_or(|x| *x == 0xAD);
+            let at = (0..want).find(|&i| starts(&self.part[i..want])).unwrap_or(want);
+            self.ear.frame(if at == 0 { &self.part[2..] } else { &[] }, &mut out);
+            if at > 0 {
+                self.part.copy_within(at..want, 0);
+                self.n = want - at;
+            }
+            put(&out);
+        }
+    }
+}
+
 pub struct Blue {
     name: String,
-    port: [Port; 1],
+    port: [Port; 2],
     air: Arc<Air>,
     path: Path,
     sbc: Sbc,
@@ -67,11 +246,21 @@ pub struct Blue {
     per: usize,
     k: usize,
     opened: u64,
-    /// Da quando corre il tempo: dal risveglio della cuffia, così l'inizio del suono non si perde.
-    start: Option<u64>,
+    /// L'orologio dell'uscita: l'ultima volta che si è guardato, e i fotogrammi passati (in milionesimi). Corre dal
+    /// risveglio della cuffia, così l'inizio del suono non si perde.
+    last: Option<u64>,
+    past: u64,
     /// Fotogrammi già presi.
     done: u64,
     seq: u16,
+    talk: Option<Box<Talk>>,
+    /// Il collegamento della voce dell'ultimo giro, e di quanto si corre per stargli dietro (milionesimi).
+    voice: u8,
+    lean: i64,
+    /// Il microfono: anello, fotogrammi passati, e fin quando.
+    mic: Box<[u8]>,
+    took: u64,
+    until: u64,
 }
 
 impl Blue {
@@ -79,10 +268,11 @@ impl Blue {
         let sbc = Sbc::new(conf);
         let (conf, ch) = (sbc.conf(), conf.ch());
         let per = ((path.mtu.min(AIR) + 4).saturating_sub(HEAD) / conf.bytes()).clamp(1, 15);
-        let port = Port { input: false, kind: Kind::Bluetooth, ch: 1 << (ch - 1), loose: false, rates: rates(&[conf.rate]), fmts: Fmt::S32.bit(), plugged: true, fifo: 0 };
+        let out = Port { input: false, kind: Kind::Bluetooth, ch: 1 << (ch - 1), loose: false, rates: rates(&[conf.rate]), fmts: Fmt::S32.bit(), plugged: true, fifo: (LEAD_US as u64 * conf.rate as u64 / 1_000_000) as u16 };
+        let input = Port { input: true, ch: 1, rates: rates(&[MIC]), plugged: false, fifo: 0, ..out };
         Blue {
             name,
-            port: [port],
+            port: [out, input],
             air,
             path,
             sbc,
@@ -94,9 +284,57 @@ impl Blue {
             per,
             k: 0,
             opened: 0,
-            start: None,
+            last: None,
+            past: 0,
             done: 0,
             seq: 0,
+            talk: None,
+            voice: 0,
+            lean: 0,
+            mic: vec![0; MIC_RING * 4].into(),
+            took: 0,
+            until: 0,
+        }
+    }
+
+    /// Il microfono: `pcm` nell'anello, se qualcuno lo ascolta.
+    fn put(ring: &mut [u8], took: &mut u64, pcm: &[i32]) {
+        for v in pcm {
+            let at = (*took as usize % MIC_RING) * 4;
+            ring[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            *took += 1;
+        }
+    }
+
+    /// Un giro della voce, se c'è: ciò che è arrivato, e altrettanto che parte.
+    fn speak(&mut self, now: u64) {
+        let (voice, ear) = (self.air.voice.load(Acquire), self.air.ear.load(Relaxed));
+        if let Some(t) = &mut self.talk {
+            if voice != self.voice {
+                // Comincia, o finisce: ciò che è rimasto nel tubo è di prima.
+                (self.voice, self.lean, self.k) = (voice, 0, 0);
+                self.air.heard.clear();
+                t.begin(voice == 2);
+            }
+            if voice != 0 {
+                let (mic, took, until) = (&mut self.mic, &mut self.took, &mut self.until);
+                t.hear(&self.air.heard, |pcm| {
+                    if ear {
+                        Self::put(mic, took, pcm);
+                    }
+                    *until = now;
+                });
+                if let Some(off) = t.send(&self.air.said, self.air.dry.swap(false, Relaxed)) {
+                    // Scorta bassa: l'uscita corre un po', fino a un centesimo.
+                    self.lean = (-off * if t.wide { 50 } else { 100 }).clamp(-10_000, 10_000);
+                }
+            }
+        }
+        // Prima della voce, e quando la radio tace, chi registra riceve silenzio: il suo tempo non si ferma.
+        if ear && (self.voice == 0 || now - self.until > STALL_US) {
+            let n = (now - self.until) * MIC as u64 / 1_000_000;
+            (0..n.min(MIC_RING as u64)).for_each(|_| Self::put(&mut self.mic, &mut self.took, &[0]));
+            self.until += n * 1_000_000 / MIC as u64;
         }
     }
 
@@ -104,6 +342,10 @@ impl Blue {
     fn block(&mut self) {
         let (n, size) = (self.pcm.len(), self.sbc.conf().bytes());
         let at = self.done as usize * self.sbc.conf().ch() * 4 % self.ring.len();
+        Fmt::S32.read(&self.ring[at..at + n * 4], &mut self.pcm);
+        if let Some(t) = self.talk.as_mut().filter(|_| self.voice != 0) {
+            return t.say(&mut self.pcm, self.sbc.conf().ch());
+        }
         if self.k == 0 {
             let m = &mut self.msg;
             let len = (m.len() - 4) as u16;
@@ -116,7 +358,6 @@ impl Blue {
             m[16] = self.per as u8;
             self.seq = self.seq.wrapping_add(1);
         }
-        Fmt::S32.read(&self.ring[at..at + n * 4], &mut self.pcm);
         self.sbc.frame(&self.pcm, &mut self.msg[HEAD + self.k * size..]);
         self.k = (self.k + 1) % self.per;
         // Senza posto si butta: meglio un buco che un ritardo che cresce.
@@ -139,45 +380,73 @@ impl Card for Blue {
     fn ports(&self) -> &[Port] {
         &self.port
     }
-    fn open(&mut self, _: usize, _: Config) -> Result<(), Error> {
-        self.ring.fill(0);
-        (self.opened, self.start, self.done, self.k) = ((self.now)(), None, 0, 0);
-        self.air.want.store(true, Release);
+    fn open(&mut self, p: usize, _: Config) -> Result<(), Error> {
+        let now = (self.now)();
+        if p == 1 {
+            self.mic.fill(0);
+            (self.took, self.until) = (0, now);
+            self.air.ear.store(true, Release);
+        } else {
+            self.ring.fill(0);
+            (self.opened, self.last, self.past, self.done, self.k) = (now, None, 0, 0, 0);
+            self.air.want.store(true, Release);
+        }
         Ok(())
     }
-    fn close(&mut self, _: usize) {
-        self.air.want.store(false, Release);
+    fn close(&mut self, p: usize) {
+        if p == 1 { &self.air.ear } else { &self.air.want }.store(false, Release);
     }
-    fn ring(&mut self, _: usize) -> &mut [u8] {
-        &mut self.ring
+    fn ring(&mut self, p: usize) -> &mut [u8] {
+        if p == 1 { &mut self.mic } else { &mut self.ring }
     }
-    fn pos(&mut self, _: usize) -> Result<u64, Error> {
+    fn pos(&mut self, p: usize) -> Result<u64, Error> {
         let (now, live, conf) = ((self.now)(), self.air.live.load(Acquire), self.sbc.conf());
-        if self.start.is_none() && (live || now - self.opened > WAKE_US) {
-            self.start = Some(now);
+        if p == 1 {
+            self.speak(now);
+            (self.kick)();
+            return Ok(self.took);
         }
-        let Some(start) = self.start else { return Ok(0) };
-        let (at, n) = ((now - start) * conf.rate as u64 / 1_000_000, conf.frames() as u64);
+        let awake = live || self.air.voice.load(Acquire) != 0;
+        if self.last.is_none() && !awake && now - self.opened <= WAKE_US {
+            return Ok(0);
+        }
+        let last = self.last.replace(now).unwrap_or(now);
+        self.past += (now - last) * (conf.rate as u64 * (1_000_000 + self.lean) as u64 / 1_000_000);
+        let (at, n) = (self.past / 1_000_000, conf.frames() as u64);
         // Rimasto indietro di mezzo anello: quei fotogrammi non ci sono più.
         if at - self.done > RING as u64 / 2 * n {
             self.done = at / n * n;
         }
         while self.done + n <= at {
-            if live {
+            if live || self.voice != 0 {
                 self.block();
             }
             self.done += n;
         }
+        self.speak(now);
         (self.kick)();
         Ok(at)
     }
-    fn after(&self, _: usize) -> u32 {
-        self.air.late.load(Relaxed) + (self.per * self.sbc.conf().frames()) as u32 * 1000 / (self.sbc.conf().rate / 1000)
+    fn after(&self, p: usize) -> u32 {
+        match (p, self.voice) {
+            (1, _) => TALK_IN_US,
+            // Il motore conta due volte l'anticipo: come suo, e come già preso da qui.
+            (_, 0) => (self.air.late.load(Relaxed) + (self.per * self.sbc.conf().frames()) as u32 * 1000 / (self.sbc.conf().rate / 1000)).saturating_sub(LEAD_US),
+            _ => TALK_OUT_US - LEAD_US,
+        }
     }
     fn own_volume(&self, _: usize) -> bool {
         self.air.loud.load(Relaxed)
     }
     fn alive(&self) -> bool {
         !self.air.gone.load(Acquire)
+    }
+    fn poll(&mut self) -> bool {
+        let mic = self.air.mic.load(Acquire);
+        if mic && self.talk.is_none() {
+            self.talk = Talk::new(self.sbc.conf().rate).map(Box::new);
+        }
+        let was = core::mem::replace(&mut self.port[1].plugged, mic && self.talk.is_some());
+        was != self.port[1].plugged
     }
 }

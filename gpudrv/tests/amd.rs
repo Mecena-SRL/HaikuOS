@@ -9,6 +9,8 @@ extern crate alloc;
 mod banco;
 #[path = "amd/early.rs"]
 mod early;
+#[path = "amd/first.rs"]
+mod first;
 #[allow(dead_code)]
 #[path = "../../scarta/src/lzma.rs"]
 mod lzma;
@@ -45,9 +47,12 @@ const FRAME: Frame = Frame { at: 2 * MB - 0x1f00, pitch: PITCH, w: WIDE, h: HIGH
 
 type Files = fn(&str) -> Option<&'static [u8]>;
 
-/// Prima delle Vega; prima delle RDNA, a sé e dentro un processore; RDNA 1; RDNA 2, a sé e dentro un processore.
+/// La prima GCN; la seconda; prima delle Vega; prima delle RDNA, a sé e dentro un processore; RDNA 1; RDNA 2, a sé e dentro un
+/// processore.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Gen {
+    Dawn,
+    Bare,
     Early,
     Vega,
     Ryzen,
@@ -81,21 +86,24 @@ struct Model {
     real: u64,
     /// Byte che il processore di sicurezza vuole per sé.
     own: u64,
-    /// Prima delle Vega: come si trova chi governa la corrente, e da dove prende il suo orologio.
+    /// Prima delle Vega: come si trova chi governa la corrente.
     power: Power,
-    pins: [u32; 2],
 }
 
-const NAVI: Model = Model { name: "Navi 14", gen: Gen::One, device: 0x7340, revision: 0x43, files: invented, stem: "rdna1/navi14", tail: "", pairs: 6, off: &[1 << 5, 1 << 2], dark: 0, gold: (38, 0x78b6_45e1), tick: 10_000, base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2, power: Power::Awake, pins: [0; 2] };
+const NAVI: Model = Model { name: "Navi 14", gen: Gen::One, device: 0x7340, revision: 0x43, files: invented, stem: "rdna1/navi14", tail: "", pairs: 6, off: &[1 << 5, 1 << 2], dark: 0, gold: (38, 0x78b6_45e1), tick: 10_000, base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2, power: Power::Awake };
 const NEW: Model = Model { gen: Gen::Two, revision: 0xc1, ..NAVI };
 /// La sua memoria è un pezzo di RAM.
 const INSIDE: Model = Model { gen: Gen::Inside, base: 0xf4_0000_0000, real: 0x2_6000_0000, ..NEW };
 const VEGA: Model = Model { name: "Vega 10", gen: Gen::Vega, device: 0x687f, stem: "vega/vega10", pairs: 16, off: &[1 << 3, 0, 1 << 15 | 1, 0], gold: (44, 0xc9b7_ae74), tick: 37_037, base: 0xf4_0000_0000, real: 0, own: 4 * MB, ..NEW };
 const RYZEN: Model = Model { name: "Raven", gen: Gen::Ryzen, device: 0x15dd, revision: 0xc4, stem: "vega/raven", pairs: 11, off: &[0b101], gold: (36, 0xa006_3439), tick: 40_000, real: 0x4_1000_0000, ..VEGA };
-const POLARIS: Model = Model { name: "Polaris 10", gen: Gen::Early, device: 0x67df, revision: 0xc7, stem: "gcn3/polaris10", pairs: 9, off: &[0, 1 << 8, 0, 0b11], gold: (29, 0x7427_f3bb), tick: 40_000, power: Power::Guarded, pins: [0x4001, 4], ..VEGA };
+const POLARIS: Model = Model { name: "Polaris 10", gen: Gen::Early, device: 0x67df, revision: 0xc7, stem: "gcn3/polaris10", pairs: 9, off: &[0, 1 << 8, 0, 0b11], gold: (29, 0x7427_f3bb), tick: 40_000, power: Power::Guarded, ..VEGA };
 const TONGA: Model = Model { name: "Tonga", device: 0x6939, revision: 0, stem: "gcn3/tonga", pairs: 8, off: &[1, 1 << 7, 0, 0b100], gold: (108, 0x8721_0acd), tick: 37_037, ..POLARIS };
 const TOPAZ: Model = Model { name: "Topaz", device: 0x6900, stem: "gcn3/topaz", pairs: 6, off: &[0b10], gold: (86, 0xb22_da36), power: Power::Free, ..TONGA };
-const MODELS: [Model; 36] = [
+const BONAIRE: Model = Model { name: "Bonaire", gen: Gen::Bare, device: 0x665c, revision: 0, stem: "gcn2/bonaire", pairs: 7, off: &[1 << 6, 0], gold: (106, 0x7a2d_f969), tick: 37_037, power: Power::Nobody, ..TOPAZ };
+const KAVERI: Model = Model { name: "Kaveri", device: 0x130f, revision: 0xd4, stem: "gcn2/kaveri", pairs: 8, off: &[1 << 3 | 1 << 7], gold: (95, 0xd2e4_7c30), tick: 20_833, real: 0x4_1fc0_0000, ..BONAIRE };
+/// La Radeon HD 7950.
+const TAHITI: Model = Model { name: "Tahiti", gen: Gen::Dawn, device: 0x679a, stem: "gcn1/tahiti", pairs: 8, off: &[1 << 7, 1, 1 << 3, 0b10], gold: (141, 0xdf0_b312), ..BONAIRE };
+const MODELS: [Model; 48] = [
     NAVI,
     Model { device: 0x7341, revision: 0, tail: "_wks", off: &[0, 0], real: 0, own: 4 * MB, ..NAVI },
     Model { revision: 0, tail: "_wks", base: 0xf4_0000_0000, ..NAVI },
@@ -122,11 +130,11 @@ const MODELS: [Model; 36] = [
     Model { name: "Renoir", device: 0x1638, revision: 0xc8, stem: "vega/renoir", pairs: 8, off: &[1 << 6], gold: (12, 0x4983_d560), tick: 10_000, ..RYZEN },
     // La stessa RX 480 coi quattro programmi per chi governa la corrente, e con l'orologio preso da altre parti.
     POLARIS,
-    Model { revision: 0xe7, tail: "_k", pins: [0x4101, 6], tick: 100_000, ..POLARIS },
+    Model { revision: 0xe7, tail: "_k", tick: 100_000, ..POLARIS },
     Model { revision: 0xe1, tail: "_k2", power: Power::Free, ..POLARIS },
     Model { revision: 0, tail: "_sk", ..POLARIS },
     Model { name: "Polaris 11", device: 0x67ef, revision: 0xc0, stem: "gcn3/polaris11", pairs: 8, off: &[0, 0], gold: (27, 0xd095_a1f8), power: Power::Awake, ..POLARIS },
-    Model { name: "Polaris 11", device: 0x67ff, revision: 0xef, stem: "gcn3/polaris11", tail: "_k", pairs: 8, off: &[1 << 7, 1], gold: (27, 0xd095_a1f8), pins: [0x4001, 6], tick: 160_000, ..POLARIS },
+    Model { name: "Polaris 11", device: 0x67ff, revision: 0xef, stem: "gcn3/polaris11", tail: "_k", pairs: 8, off: &[1 << 7, 1], gold: (27, 0xd095_a1f8), tick: 160_000, ..POLARIS },
     Model { name: "Polaris 12", device: 0x699f, stem: "gcn3/polaris12", pairs: 5, off: &[1 << 4, 0], gold: (27, 0xd095_a1f8), base: 0x80_0000_0000, ..POLARIS },
     Model { name: "Polaris 12", device: 0x6981, revision: 0x10, stem: "gcn3/polaris12", tail: "_k", pairs: 5, off: &[0, 0], gold: (27, 0xd095_a1f8), ..POLARIS },
     Model { name: "Vegam", device: 0x694c, revision: 0xc0, stem: "gcn3/vegam", pairs: 6, off: &[0; 4], gold: (27, 0x2ab_3041), ..POLARIS },
@@ -135,6 +143,19 @@ const MODELS: [Model; 36] = [
     Model { name: "Fiji", device: 0x7300, revision: 0xc8, stem: "gcn3/fiji", pairs: 16, off: &[1 << 15, 0, 3, 0], gold: (61, 0xdf60_1912), ..TONGA },
     TOPAZ,
     Model { revision: 0x83, tail: "_k", off: &[0], ..TOPAZ },
+    BONAIRE,
+    Model { name: "Hawaii", device: 0x67b0, stem: "gcn2/hawaii", pairs: 11, off: &[0, 1 << 10, 0b11, 0], gold: (127, 0xc9bf_3dbc), tick: 10_000, ..BONAIRE },
+    Model { name: "Hawaii", device: 0x67b1, revision: 0x80, stem: "gcn2/hawaii", pairs: 11, off: &[0; 4], gold: (127, 0xc9bf_3dbc), base: 0x80_0000_0000, ..BONAIRE },
+    KAVERI,
+    Model { name: "Kabini", device: 0x9830, stem: "gcn2/kabini", pairs: 2, off: &[0], gold: (64, 0xd911_e3a4), ..KAVERI },
+    Model { name: "Mullins", device: 0x9850, revision: 0x40, stem: "gcn2/mullins", pairs: 2, off: &[0b10], gold: (64, 0x4bff_3fe4), real: 0xc000_0000, ..KAVERI },
+    // Il Mac Pro del 2013 e, dopo, il MacBook Pro da 15 pollici del 2015.
+    TAHITI,
+    Model { device: 0x679e, off: &[0b11, 0b1100_0000, 0b1001, 0b110], gold: (141, 0x93d4_224b), ..TAHITI },
+    Model { name: "Pitcairn", device: 0x6810, stem: "gcn1/pitcairn", pairs: 5, off: &[0, 1 << 4, 0, 1], gold: (107, 0x5b0c_9eb2), tick: 10_000, base: 0x80_0000_0000, ..TAHITI },
+    Model { name: "Verde", device: 0x6821, revision: 0x83, stem: "gcn1/verde", pairs: 5, off: &[0; 2], gold: (111, 0x6af8_c01a), ..TAHITI },
+    Model { name: "Oland", device: 0x6610, revision: 0x81, stem: "gcn1/oland", pairs: 6, off: &[1], gold: (89, 0xfff1_bd1f), ..TAHITI },
+    Model { name: "Hainan", device: 0x6665, revision: 0x83, stem: "gcn1/hainan", pairs: 5, off: &[1 << 2], gold: (82, 0x92cc_ef61), ..TAHITI },
 ];
 
 /// Un blocco che traduce gli indirizzi, coi numeri che hanno nelle intestazioni di Linux VM_L2_CNTL, VM_L2_CNTL5 (0 = non
@@ -161,7 +182,7 @@ impl Model {
     /// Chi traduce per il calcolo, e chi per il resto della scheda. Prima delle Vega è uno solo, fatto in un altro modo.
     fn hubs(&self) -> &'static [Hub] {
         match self.gen {
-            Gen::Early => &[],
+            Gen::Dawn | Gen::Bare | Gen::Early => &[],
             Gen::Vega | Gen::Ryzen => &[GC_9, MM_9],
             Gen::One => &[GC_10_1, MM_2_0],
             Gen::Two => &[GC_10_3, MM_2_0],
@@ -174,30 +195,45 @@ impl Model {
     }
 
     fn card(&self) -> bool {
-        !matches!(self.gen, Gen::Ryzen | Gen::Inside)
+        !matches!(self.gen, Gen::Ryzen | Gen::Inside) && !self.is(&["kaveri", "kabini", "mullins"])
     }
 
     fn is(&self, stems: &[&str]) -> bool {
         stems.iter().any(|s| self.stem.ends_with(s))
     }
 
-    /// SRBM_GFX_CNTL, o GRBM_GFX_CNTL: di quale coda o di quale spazio si parla.
+    /// SRBM_GFX_CNTL, o GRBM_GFX_CNTL: di quale coda o di quale spazio si parla. Nella prima GCN non si dice.
     fn select(&self) -> u32 {
         if self.early() { 0x391 } else { 0x2022 }
+    }
+
+    /// GRBM_GFX_INDEX.
+    fn steer(&self) -> u32 {
+        if self.first() { 0x200b } else { 0xc200 }
+    }
+
+    /// Un blocco di più di 256 fili ferma la scheda, se un altro lancio gli gira accanto.
+    fn lonely(&self) -> bool {
+        self.first() || self.is(&["bonaire", "kabini", "mullins"])
     }
 
     /// Le istruzioni che capisce.
     fn isa(&self) -> rdna::Gen {
         match self.gen {
+            Gen::Dawn => rdna::Gen::Gcn1,
+            Gen::Bare => rdna::Gen::Gcn2,
             Gen::Early => rdna::Gen::Gcn3,
             _ if self.old() => rdna::Gen::Gcn5,
             _ => rdna::Gen::Rdna,
         }
     }
 
-    /// CP_MEC_CNTL, RLC_CP_SCHEDULERS, CP_MQD_BASE_ADDR e RLC_GPM_STAT, o RLC_RLCS_BOOTLOAD_STATUS.
+    /// CP_MEC_CNTL, RLC_CP_SCHEDULERS (0 = non c'è), CP_MQD_BASE_ADDR e RLC_GPM_STAT, o RLC_RLCS_BOOTLOAD_STATUS. La
+    /// prima GCN non ha niente di tutto questo.
     fn moved(&self) -> [u32; 4] {
         match self.gen {
+            Gen::Dawn => [0xffff_0000; 4],
+            Gen::Bare => [0x208d, 0, 0x3245, 0x3100],
             Gen::Early | Gen::Vega | Gen::Ryzen => [0x208d, 0xecaa, 0x3245, 0xec40],
             Gen::One => [0x208d, 0xecaa, 0x3209, 0xee8d],
             _ => [0x21b5, 0xeca1, 0x3209, 0xee8d],
@@ -277,13 +313,16 @@ fn paging(h: Hub) -> Vec<Reg> {
 
 /// Ogni registro che il driver può toccare, tranne le regolazioni di fabbrica.
 fn registers(m: &Model) -> Vec<Reg> {
+    if m.first() {
+        return first::registers(m);
+    }
     let mut t: Vec<Reg> = m.hubs().iter().flat_map(|h| paging(*h)).collect();
     let ([engine, turns, q, keeper], old) = (m.moved(), m.old());
     // GRBM_CNTL, CP_MEC_CNTL, CP_PQ_WPTR_POLL_CNTL, GRBM_GFX_INDEX.
     t.extend([(0x2000, 0x18, 0xff), (engine, 0x5000_0000, 0), (0x3083, READY | 1, 1), (0xc200, EVERYONE, EVERYONE)].map(|(r, v, w)| (r, v, Some(w))));
     // Stato: GRBM, CP, CPC, il suo ultimo comando, RLC. CP_PQ_STATUS, RLC_CP_SCHEDULERS.
     t.extend([0x2004, 0x2084, 0x2085, 0x2086, 0x208e, 0x21a0, keeper, 0x30b8].map(|r| (r, 0, None)));
-    t.push((turns, 0x5850_4840, None));
+    t.extend((turns > 0).then_some((turns, 0x5850_4840, None)));
     if m.early() {
         t.extend(early::registers(m));
         return t;
@@ -331,7 +370,7 @@ fn core(at: u32) -> bool {
 /// Gli archivi che vanno nel sistema.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/amdgpu/");
 
-const ERAS: [&str; 4] = ["rdna1", "rdna2", "vega", "gcn3"];
+const ERAS: [&str; 6] = ["rdna1", "rdna2", "vega", "gcn3", "gcn2", "gcn1"];
 
 /// Un firmware vero, dal suo archivio aperto come fa il kernel.
 fn shipped(name: &str) -> Option<&'static [u8]> {
@@ -354,7 +393,7 @@ fn shipped(name: &str) -> Option<&'static [u8]> {
 fn invented(name: &str) -> Option<&'static [u8]> {
     static ALL: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
     let all = ALL.get_or_init(|| {
-        let names = ["sos", "toc", "smc", "smc_sk", "smc_k", "smc_k2", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "ce_wks", "pfp_wks", "me_wks", "mec_wks", "rlc_am4", "rlc_kicker"];
+        let names = ["sos", "toc", "smc", "smc_sk", "smc_k", "smc_k2", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "mec2", "ce_wks", "pfp_wks", "me_wks", "mec_wks", "rlc_am4", "rlc_kicker"];
         let files = MODELS[2..].iter().flat_map(|m| names.map(|n| (m, format!("{}_{n}.bin", m.stem))));
         files.enumerate().map(|(i, (m, name))| (name.clone(), invent(i as u64, m, &name))).collect()
     });
@@ -369,7 +408,7 @@ fn invent(seed: u64, m: &Model, name: &str) -> Vec<u8> {
     let len = 4 * w.len() as u32;
     // size_bytes, header_size, versione della forma, ip, versione, ucode_size, ucode_offset, crc.
     let (sos, rlc) = match m.gen {
-        Gen::Early => (0, 0),
+        Gen::Dawn | Gen::Bare | Gen::Early => (0, 0),
         Gen::Vega | Gen::Ryzen | Gen::One => (1, 1),
         Gen::Two => (3, 4),
         Gen::Inside => (0, 1 + (m.name != "VanGogh") as u32),
@@ -422,6 +461,7 @@ fn piece(m: &Model, name: &str, part: usize) -> &'static [u8] {
             let at = [116, 132, 148, 156, 164, 204, 212, 220, 228, 236][k - 1];
             (w(at + 4), w(at))
         }
+        ("mec", 2) => (from, len),
         ("mec", 0) => (from, len - 4 * w(40)),
         ("mec", _) => (from + 4 * w(36), 4 * w(40)),
         _ => (from, len),
@@ -577,7 +617,7 @@ impl Dev {
             lists: HashMap::new(),
             tlb: HashMap::new(),
             // Le Vega cominciano dal terzo pezzo.
-            step: if !m.card() { ALIVE } else if m.old() { 2 } else { 0 },
+            step: if m.bare() { RUNS } else if !m.card() { ALIVE } else if m.old() { 2 } else { 0 },
             quiet: 0,
             reading: None,
             window: WINDOW,
@@ -696,7 +736,9 @@ impl Dev {
         } else {
             let at = (e & WHERE).wrapping_sub(self.m.real);
             let (big, mark, len) = if early { (0, 0, PAGE) } else { (1, 1 << 54, 2 * MB) };
-            level == big && how & !0x10 == 0x61 | 9 << 7 | mark && at % len == 0 && !self.secret(at, len)
+            // Nelle prime due GCN non si dice cosa si può eseguire.
+            let run = if self.m.bare() { 0 } else { 0x10 };
+            level == big && how & !run == 0x61 | 9 << 7 | mark && at % len == 0 && !self.secret(at, len)
         };
         assert!(ok && (!early || e >> 40 == 0), "voce {e:#x} al livello {level}");
     }
@@ -735,7 +777,7 @@ impl Dev {
             }
         };
         assert!(e & 1 == 1, "la scheda tocca {va:#x}, che non vede");
-        assert!(!run || e & 1 << 4 != 0, "programma a {va:#x}, che non si può eseguire");
+        assert!(!run || e & 1 << 4 != 0 || self.m.bare(), "programma a {va:#x}, che non si può eseguire");
         let at = (e & WHERE) + va % PAGE;
         if e & 2 == 0 {
             return Own((at - self.m.real) as usize / 4);
@@ -743,6 +785,11 @@ impl Dev {
         let (bus, b) = self.blocks.range(..=at).next_back().expect("fuori dalla RAM");
         assert!(at - bus < b.len as u64, "la scheda tocca {at:#x}, che non è più del driver");
         Out((b.cpu + (at - bus) as usize) as *mut u32)
+    }
+
+    /// Dove la scheda segna gli eventi: per ogni coda, o nella seconda GCN per tutte quelle dello stesso gruppo.
+    fn events(&self) -> u64 {
+        if self.m.bare() { pair(self.regs[&0x3241], self.regs[&0x3242]) } else { self.queue(0x25) }
     }
 
     /// Una parola com'è in memoria.
@@ -889,12 +936,12 @@ impl Dev {
 
     /// I registri che sono più d'uno, e le regolazioni di fabbrica.
     fn cell(&mut self, at: u32) -> Option<&mut u32> {
-        let (early, select, steer, q) = (self.m.early(), self.m.select(), self.regs[&0xc200], self.m.moved()[2]);
-        let which = self.regs[&select];
+        let (early, first, select, q) = (self.m.early(), self.m.first(), self.m.select(), self.m.moved()[2]);
+        let (which, steer) = (self.regs.get(&select).copied().unwrap_or(0), self.regs[&self.m.steer()]);
         match at {
             0x226f | 0x2270 | 0x27ea | 0x27eb => {
                 let (engine, side) = (steer >> 16 & 0xff, steer >> 8 & 0xff);
-                let sides = if self.m.old() { 1 } else { 2 };
+                let sides = if self.m.old() && !first { 1 } else { 2 };
                 let row = (sides * engine + side) as usize;
                 assert!(steer & EVERYONE == 1 << 30 && side < sides && self.m.dark >> row & 1 == 0, "fila {row}");
                 if at > 0x2270 {
@@ -907,13 +954,12 @@ impl Dev {
                 *c = off << 16;
                 return Some(c);
             }
-            0x230a..=0x230d if early || !matches!(at, 0x230b | 0x230c) => {
+            0x230a..=0x230d if !first && (early || !matches!(at, 0x230b | 0x230c)) => {
                 assert_eq!(which & !0xf0, 0);
                 return Some(&mut self.spaces[(which >> 4) as usize][(at - 0x230a) as usize]);
             }
-            _ if (q..=q + 0x37).contains(&at) => assert_eq!(which, 1 << 2, "registro {at:#x} di quale coda?"),
-            0xc200 => {}
-            _ if at == select => {}
+            _ if (q..=q + 0x37).contains(&at) || self.m.bare() && (0x3241..q).contains(&at) => assert_eq!(which, 1 << 2, "registro {at:#x} di quale coda?"),
+            _ if at == select || at == self.m.steer() => {}
             // Finestre su altri registri: prima si dice quale.
             0x329d => assert_eq!(self.gold.get(&0x329c), Some(&1)),
             0x3281 => assert_eq!(self.gold.get(&0x3280), Some(&0x1a)),
@@ -924,7 +970,11 @@ impl Dev {
             return None;
         }
         // Di chi traduce gli indirizzi per gli altri, e di chi parla con la memoria.
-        let far: &[u32] = if early {
+        let far: &[u32] = if first {
+            &first::FAR
+        } else if self.m.bare() {
+            &early::FAR
+        } else if early {
             &[0x52c, 0x52d, 0x52e, 0x52f, 0x82a, 0x848, 0x875, 0x9e1, 0xc33, 0xcd4]
         } else if self.m.old() {
             &[0xcf2, 0xcf3, 0x1a0ae, 0x1a242]
@@ -1155,12 +1205,20 @@ impl Dev {
         assert!(if self.m.old() { blank == scratch } else { self.blocks.iter().any(|(bus, b)| blank >= *bus && blank + PAGE <= bus + b.len as u64) }, "pagina a perdere");
     }
 
-    /// La coda si accende: ogni registro al suo posto, e la descrizione in RAM uguale ai registri.
-    fn start(&mut self) {
-        assert!(self.step == RUNS && !self.on && self.unhalted != !0 && self.now >= self.unhalted + 50);
+    /// I registri sono tutti come li vuole Linux, comprese le regolazioni di fabbrica.
+    fn tuned(&self) {
         for (r, _, want) in registers(self.m) {
             assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
         }
+        let gold: Vec<_> = self.gold.iter().filter(|g| !matches!(g.0, 0x226f | 0x2270)).flat_map(|(a, v)| [*a, *v]).collect();
+        let sum = gold.iter().fold(0x811c_9dc5u32, |h, w| (h ^ w).wrapping_mul(0x100_0193));
+        assert_eq!((gold.len() / 2, sum), self.m.gold, "regolazioni di fabbrica");
+    }
+
+    /// La coda si accende: ogni registro al suo posto, e la descrizione in RAM uguale ai registri.
+    fn start(&mut self) {
+        assert!(self.step == RUNS && !self.on && self.unhalted != !0 && self.now >= self.unhalted + 50);
+        self.tuned();
         let early = self.m.early();
         if early {
             self.lone();
@@ -1169,7 +1227,7 @@ impl Dev {
             self.hub(1);
         }
         for (id, s) in self.spaces.iter().enumerate() {
-            assert_eq!(*s, if early { [0x2000 * (id > 0) as u32, 1, 0, if id > 0 { 0x318 } else { 0x378 }] } else { [0x2000_1000, 0x55, 0x55, if self.m.old() { 1 << 12 } else { 3 << 14 }] });
+            assert_eq!(*s, if early { [0x2000 * (id > 0) as u32, 1, 0, if self.m.bare() { 0x19c } else if id > 0 { 0x318 } else { 0x378 }] } else { [0x2000_1000, 0x55, 0x55, if self.m.old() { 1 << 12 } else { 3 << 14 }] });
         }
         let n = self.m.pairs;
         for (row, off) in self.rows.iter().zip(self.m.off).filter(|_| self.m.gen == Gen::One) {
@@ -1178,11 +1236,8 @@ impl Dev {
             assert_eq!(row[0], !0 << (4 * n) | bits(&|k| 3 << (2 * k) | 3 << (2 * n + 2 * k)));
             assert_eq!(row[1], !0 << (3 * n) | bits(&|k| 3 << (2 * k) | 1 << (2 * n + k)));
         }
-        let gold: Vec<_> = self.gold.iter().filter(|g| !matches!(g.0, 0x226f | 0x2270)).flat_map(|(a, v)| [*a, *v]).collect();
-        let sum = gold.iter().fold(0x811c_9dc5u32, |h, w| (h ^ w).wrapping_mul(0x100_0193));
-        assert_eq!((gold.len() / 2, sum), self.m.gold, "regolazioni di fabbrica");
         // Coda, eventi e descrizione stanno in RAM, per lo spazio 0.
-        let (copy, ring, events) = (self.queue(0), self.queue(8) << 8, self.queue(0x25) << 8);
+        let (copy, ring, events) = (self.queue(0), self.queue(8) << 8, self.events() << 8);
         for (at, len) in [(ring, 4096), (events, 2048), (copy, 2048), (self.queue(0xb), 4), (self.queue(0xd), 8)] {
             assert!(at % 256 == 0 || len < 9 && at % 8 == 0);
             for k in 0..len / 4 {
@@ -1190,16 +1245,17 @@ impl Dev {
             }
         }
         let c: Vec<u32> = (0..512).map(|k| self.cp(0, copy + 4 * k)).collect();
-        assert!(if early { self.whole() } else { c[126..128] == [0, 0] });
+        assert!(if self.m.gen == Gen::Early { self.whole() } else { c[126..128] == [0, 0] });
+        let (first, len) = self.m.copied();
         for (i, w) in c.iter().enumerate() {
             let want = match i {
                 126 | 127 => *w,
                 0 => 0xc031_0800,
                 0xb => 1,
                 23 | 24 | 26 | 27 => !0,
-                0x20 => 3,
-                0x82 => 1,
-                0x80..=0xb7 => self.regs.get(&(self.m.moved()[2] + i as u32 - 0x80)).copied().unwrap_or(0),
+                0x20 if !self.m.bare() => 3,
+                _ if i == first + 2 => 1,
+                _ if (first..first + len).contains(&i) => self.regs.get(&(self.m.moved()[2] + (i - first) as u32)).copied().unwrap_or(0),
                 _ => 0,
             };
             assert_eq!(*w, want, "descrizione della coda, parola {i:#x}");
@@ -1214,16 +1270,29 @@ impl Dev {
         pair(self.regs[&at], self.regs[&(at + 1)])
     }
 
+    /// Prima di fermarla il driver ha detto in che stato era.
+    fn told(&self, what: &[(&str, u32)]) {
+        for (name, at) in what {
+            let line = format!("{name} {:#x}", self.regs[at]);
+            assert!(self.notes.iter().any(|n| n.contains(&line)), "{line}");
+        }
+    }
+
+    /// Dove sta la coda, e dove la scheda scrive fin dove l'ha letta.
+    fn ring(&self) -> (u64, u64) {
+        if self.m.first() {
+            return ((self.regs[&0x3040] as u64) << 8, pair(self.regs[&0x3043], self.regs[&0x3044]));
+        }
+        (self.queue(8) << 8, self.queue(0xb))
+    }
+
     /// La coda si spegne: i lanci in corso sono buttati via.
     fn cut(&mut self, v: u32) {
-        assert_eq!((v, self.regs[&self.m.select()], self.regs[&self.m.moved()[1]] & 0xff00, self.on), (2, 1 << 2, 0, true));
+        let turns = self.regs.get(&self.m.moved()[1]).map_or(0, |v| v & 0xff00);
+        assert_eq!((v, self.regs[&self.m.select()], turns, self.on), (2, 1 << 2, 0, true));
         if self.running.iter().any(|l| l.stuck) {
-            // Prima di fermarla il driver ha detto in che stato era.
             let ([gc, mm], [_, _, q, keeper]) = (if let [gc, mm] = self.hubs { [gc.fault + 3, mm.fault + 3] } else { [0x537, 0x536] }, self.m.moved());
-            for (name, at) in [("RLC", keeper), ("ACTIVE", q + 2), ("FAULT", gc), ("MM_FAULT", mm)] {
-                let line = format!("{name} {:#x}", self.regs[&at]);
-                assert!(self.notes.iter().any(|n| n.contains(&line)), "{line}");
-            }
+            self.told(&[("RLC", keeper), ("ACTIVE", q + 2), ("FAULT", gc), ("MM_FAULT", mm)]);
         }
         self.on = false;
         self.cuts += 1;
@@ -1243,12 +1312,17 @@ impl Dev {
     /// Prima delle Vega è di quattro byte, e dice solo a che punto della coda si è arrivati.
     fn bell(&mut self, at: u32, v: u64, wide: bool) {
         assert_eq!((at, self.regs[&0x30b8] & 2, self.regs[&self.m.select()], self.regs[&0xc200], wide), (24, 2, 0, EVERYONE, !self.m.early()));
+        self.more(v, wide);
+        let at = self.queue(0xd);
+        assert_eq!(pair(self.cp(0, at), self.cp(0, at + 4)), v);
+        assert!(self.m.gen != Gen::Early || self.whole(), "le unità accese");
+    }
+
+    /// Nella coda ci sono altre parole.
+    fn more(&mut self, v: u64, wide: bool) {
         assert!(!self.keeper.sweep, "le tabelle di prima valgono ancora");
         let tail = if wide { v } else { self.tail + (v + 1024 - self.tail % 1024) % 1024 };
         assert!(self.on && (wide || v < 1024) && tail > self.tail && tail - self.head <= 1024, "campanello {v}, la scheda è a {}", self.head);
-        let at = self.queue(0xd);
-        assert_eq!(pair(self.cp(0, at), self.cp(0, at + 4)), v);
-        assert!(wide || self.whole(), "le unità accese");
         self.tail = tail;
     }
 
@@ -1285,7 +1359,8 @@ impl Dev {
 
     /// Un comando, dalla coda o da uno slot.
     fn command(&mut self) {
-        let ring = self.queue(8) << 8;
+        let (first, (ring, read)) = (self.m.first(), self.ring());
+        let nop = if first { 0x8000_0000 } else { 0xffff_1000 };
         let word = |d: &mut Dev, i: u64| match d.batch {
             Some((at, left)) => {
                 assert!(i < left, "comando a metà");
@@ -1297,8 +1372,8 @@ impl Dev {
             }
         };
         let h = word(self, 0);
-        assert_eq!(h >> 30, 3, "comando {h:#x}");
-        let n = if h == 0xffff_1000 { 1 } else { (h >> 16 & 0x3fff) as u64 + 2 };
+        assert!(h >> 30 == 3 || h == nop, "comando {h:#x}");
+        let n = if h == nop { 1 } else { (h >> 16 & 0x3fff) as u64 + 2 };
         let w: Vec<u32> = (0..n).map(|i| word(self, i)).collect();
         let slot = self.batch.is_some();
         // Una barriera aspetta i lanci.
@@ -1310,44 +1385,27 @@ impl Dev {
             Some((at, left)) => (*at, *left) = (*at + 4 * n, *left - n),
             None => {
                 self.head += n;
-                let at = self.queue(0xb);
-                let p = self.place(0, at, false);
+                let p = self.place(0, read, false);
                 self.store(p, self.head as u32 % 1024, false);
             }
         }
         match h {
-            0xffff_1000 => {}
+            _ if h == nop => {}
             0xc000_4600 => {
                 assert_eq!(w[1], 4 << 8 | 7);
                 self.waited = true;
             }
-            0xc006_5800 | 0xc005_5800 => {
-                assert!(self.waited && self.running.is_empty(), "cache svuotate senza aspettare");
+            _ if first && self.dawn(&w, slot) => {}
+            0xc006_5800 | 0xc005_5800 if !first => {
                 assert_eq!((w.len() == 7, w[2..7].to_vec()), (self.m.old(), vec![!0, if self.m.early() { 0xff } else { 0xff_ffff }, 0, 0, 10]));
                 // Riportare in memoria, poi dimenticare: tutto, i fili, gli argomenti, i programmi.
                 let (c, bits) = if self.m.old() { (w[1], [18, 23, 22, 27, 29]) } else { (w[7], [15, 14, 9, 7, 0]) };
                 let extra = if self.m.old() { 0 } else { assert_eq!((w[1], c >> 8 & 1), (0, c >> 9 & 1)); 1 << 8 | 3 << 4 };
                 assert_eq!(c & !bits.iter().fold(extra, |v, b| v | 1 << b), 0, "cache {c:#x}");
-                let [settle, all, near, scalar, code] = bits.map(|b| c >> b & 1 == 1);
-                if settle {
-                    self.settle();
-                }
-                if all {
-                    assert!(self.l2.values().all(|l| l.iter().all(|w| w.1 != 2)), "scritture perse");
-                    self.l2.clear();
-                }
-                if near {
-                    self.near.clear();
-                }
-                if scalar {
-                    self.scalar.clear();
-                }
-                if code {
-                    self.code.clear();
-                }
+                self.wash(bits.map(|b| c >> b & 1 == 1));
             }
             0xc002_3f00 => {
-                assert!(!slot && w[1] % 4 == 0 && w[3] & !0xf_ffff == 1 << 24 | 1 << 23);
+                assert!(!slot && w[1] % 4 == 0 && w[3] & !0xf_ffff == 1 << 24 | (!first as u32) << 23);
                 self.batch = Some((pair(w[1], w[2]), w[3] as u64 & 0xf_ffff));
                 // Nei registri dei lanci c'è ciò che ha lasciato un altro.
                 self.sh = core::array::from_fn(|_| self.dice.next() as u32 | 1);
@@ -1359,9 +1417,9 @@ impl Dev {
             }
             _ if h & 0xc000_ffff == 0xc000_7600 => {
                 assert!(slot && w[1] >= 0x200 && w[1] as usize + w.len() - 2 <= 0x280);
-                // Questi li hanno solo le RDNA.
+                // Questi li hanno solo le RDNA, e i due gruppi di unità in più non li ha la prima GCN.
                 let mut to = w[1]..w[1] + w.len() as u32 - 2;
-                assert!(!self.m.old() || !to.any(|r| (0x224..0x229).contains(&r) || r == 0x27d), "{w:x?}");
+                assert!(!to.any(|r| self.m.old() && ((0x224..0x229).contains(&r) || r == 0x27d) || first && (0x219..0x21b).contains(&r)), "{w:x?}");
                 self.sh[w[1] as usize - 0x200..][..w.len() - 2].copy_from_slice(&w[2..]);
             }
             0xc003_1502 => {
@@ -1370,9 +1428,17 @@ impl Dev {
                 self.waited = false;
                 let stuck = self.fuse == Some(1);
                 self.fuse = self.fuse.and_then(|f| f.checked_sub(1)).filter(|f| *f > 0);
+                let big = |sh: &[u32; 128]| sh[7] & 0xffff > 256;
+                let alone = big(&self.sh) || self.running.iter().any(|l| big(&l.regs));
+                assert!(!self.m.lonely() || !alone || self.running.is_empty(), "un blocco grande non è da solo");
                 self.running.push(Launch { n: self.count, regs: self.sh, groups: w[1], how: w[4], stuck });
             }
-            0xc006_4900 | 0xc005_4900 => {
+            // COPY_DATA, dall'orologio: subito in memoria, senza aspettare i lanci e senza passare dalla cache.
+            0xc004_4000 if self.m.bare() => {
+                assert!(slot && w[1..4] == [9 | 5 << 8 | 1 << 16 | 1 << 20, 0, 0]);
+                self.jot(pair(w[4], w[5]), self.clock, true);
+            }
+            0xc006_4900 | 0xc005_4900 if !first => {
                 assert!(slot && (w.len() == 7) == self.m.early());
                 self.ends.push_back((self.count, w));
             }
@@ -1380,18 +1446,50 @@ impl Dev {
         }
     }
 
+    /// Le cache dimenticano: riportare in memoria, poi tutto, i fili, gli argomenti, i programmi.
+    fn wash(&mut self, [settle, all, near, scalar, code]: [bool; 5]) {
+        assert!(self.waited && self.running.is_empty(), "cache svuotate senza aspettare");
+        // Nelle prime due GCN chi dimentica tutto prima lo riporta da sé, e dirlo non si può.
+        assert!(!self.m.bare() || !settle);
+        if settle || all && self.m.bare() {
+            self.settle();
+        }
+        if all {
+            assert!(self.l2.values().all(|l| l.iter().all(|w| w.1 != 2)), "scritture perse");
+            self.l2.clear();
+        }
+        if near {
+            self.near.clear();
+        }
+        if scalar {
+            self.scalar.clear();
+        }
+        if code {
+            self.code.clear();
+        }
+    }
+
     /// Fine dei lanci: l'orologio, o il numero dell'invio quando tutto è in memoria.
     fn end(&mut self, w: &[u32]) {
         let at = pair(w[3], w[4]);
         let (v, far) = match (w[1], w[2]) {
-            (0x528, 0x6001_0000) => (self.clock, false),
-            (how, 0x4000_0000) if how == if self.m.early() { 0x3_8514 } else if self.m.old() { 0x23_8514 } else { 0x660_3514 } => {
-                self.settle();
+            (0x528, 0x6001_0000) if !self.m.bare() => (self.clock, false),
+            (how, 0x4000_0000) if how == if self.m.bare() { 0x3_0514 } else if self.m.early() { 0x3_8514 } else if self.m.old() { 0x23_8514 } else { 0x660_3514 } => {
+                // Nella seconda GCN la cache non fa in tempo.
+                if !self.m.bare() {
+                    self.settle();
+                }
                 (pair(w[5], w[6]), true)
             }
             _ => panic!("fine {w:x?}"),
         };
-        assert!(at % 8 == 0 && w[7..].iter().all(|w| *w == 0));
+        assert!(w[7..].iter().all(|w| *w == 0));
+        self.jot(at, v, far);
+    }
+
+    /// Due parole da chi legge i comandi.
+    fn jot(&mut self, at: u64, v: u64, far: bool) {
+        assert_eq!(at % 8, 0);
         for (k, v) in [(0, v as u32), (4, (v >> 32) as u32)] {
             let p = self.place(1, at + k, false);
             self.store(p, v, far);
@@ -1416,17 +1514,17 @@ impl Dev {
 
     fn launch(&mut self, l: Launch) {
         let r = |at: u32| l.regs[at as usize - 0x2e00];
-        let old = self.m.old();
+        let (old, first) = (self.m.old(), self.m.first());
         let zero = [0x2e04, 0x2e05, 0x2e06, 0x2e15, 0x2e18, 0x2e24, 0x2e25, 0x2e26, 0x2e27, 0x2e28, 0x2e7d];
-        assert!(zero[..if old { 5 } else { 11 }].iter().all(|a| r(*a) == 0) && [0x2e16, 0x2e17, 0x2e19, 0x2e1a].iter().all(|a| r(*a) == !0));
+        assert!(zero[..if old { 5 } else { 11 }].iter().all(|a| r(*a) == 0) && [0x2e16, 0x2e17, 0x2e19, 0x2e1a][..if first { 2 } else { 4 }].iter().all(|a| r(*a) == !0));
         assert_eq!(self.delay, if old { 0 } else { 0x20 });
         let (full, rest) = (r(0x2e07) & 0xffff, r(0x2e07) >> 16);
         assert!((1..=1024).contains(&full) && rest < full && r(0x2e08) == 0x1_0001 && r(0x2e09) == 0x1_0001);
-        assert_eq!(l.how, if old { 0x45 } else { 0x8045 } | (rest > 0) as u32 * 2);
+        assert_eq!(l.how, if first { 5 } else if old { 0x45 } else { 0x8045 } | (rest > 0) as u32 * 2);
         let (one, two) = (r(0x2e12), r(0x2e13));
         // I registri chiesti li controlla il simulatore.
         assert_eq!((one & if old { !0x3ff } else { !0x3f }, two & 0x7fff), (0xf0 << 12 | 1 << 21 | (!old as u32) << 30, 0x84));
-        self.lds = 512 * (two >> 15);
+        self.lds = if first { 256 } else { 512 } * (two >> 15);
         let code = self.program(pair(r(0x2e0c), r(0x2e0d)) << 8);
         // Gli argomenti che il programma legge, e quali parole sono descrittori di buffer.
         let base = pair(r(0x2e40), r(0x2e41));
@@ -1583,7 +1681,9 @@ impl banco::Fake for Fake {
         let units = each * on.map(|(_, off)| d.m.pairs - off.count_ones()).sum::<u32>();
         let class = if d.m.card() { Class::Discrete } else { Class::Integrated };
         let i = g.info();
-        assert_eq!((i.units as u32, i.tick_ps, i.class, i.isa), (units, d.m.tick, class, isa));
+        assert_eq!((i.units as u32, i.class, i.isa), (units, class, isa));
+        // Prima delle Vega si misura.
+        assert!(i.tick_ps.abs_diff(d.m.tick) <= if d.m.early() { d.m.tick / 2000 } else { 0 }, "{} ps", i.tick_ps);
         d.seen();
         drop(d);
         Ok(g)
@@ -1747,7 +1847,7 @@ fn non_si_accende() {
 
 /// I firmware veri, quelli che vanno nel sistema: il driver ci trova ogni pezzo, e il kernel ne aspetta
 /// misura e impronta giuste. E il catalogo chiama ogni scheda col nome che il driver conosce: di queste
-/// generazioni mancano solo quella di una console e quelle dei centri di calcolo.
+/// generazioni mancano solo quelle delle console, quelle dei centri di calcolo e due processori.
 #[test]
 fn firmware_veri() {
     let list = include_str!("../../x86/kernel/src/fwbox.rs");
@@ -1758,7 +1858,8 @@ fn firmware_veri() {
     }
     for d in 0..=!0 {
         if let Some(Found { chip: Some(name), family }) = catalog::pci(0x1002, d) {
-            let ours = matches!(family.fam, Fam::Gfx8 | Fam::Gfx9 | Fam::Gfx10 | Fam::Gfx103) && !["Carrizo", "Stoney", "Cyan Skillfish", "Arcturus", "Aldebaran"].contains(&name);
+            let others = ["Liverpool", "Liverpool+", "Gladius", "Carrizo", "Stoney", "Cyan Skillfish", "Arcturus", "Aldebaran"];
+            let ours = matches!(family.fam, Fam::Gfx6 | Fam::Gfx7 | Fam::Gfx8 | Fam::Gfx9 | Fam::Gfx10 | Fam::Gfx103) && !others.contains(&name);
             assert_eq!(knows(name), ours, "{name}");
         }
     }

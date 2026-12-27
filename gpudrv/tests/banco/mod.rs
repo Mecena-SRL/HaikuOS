@@ -26,6 +26,8 @@ pub trait Fake: Host + Clone {
     const KINDS: usize;
     /// Divide due float come il processore, fino all'ultimo bit.
     const DIV: bool = true;
+    /// I fili del blocco più grande che si possono aspettare tra loro.
+    const BLOCK: u32 = 1024;
 
     fn new(kind: usize) -> Self;
     fn power(&self, lines: &'static Lines) -> Result<Self::Gpu, Error>;
@@ -455,6 +457,26 @@ pub fn blocco_e_orologio<F: Fake>() {
             g.drop_pipeline(pipe).unwrap();
             g.free(t).unwrap();
         }
+        // Blocchi grandi e piccoli insieme, senza barriere in mezzo: ognuno rovescia i suoi numeri.
+        let (m, blocks) = (g.alloc(5 * 4096, Heap::Shared).unwrap(), [64, F::BLOCK / 2, 64, F::BLOCK, 64]);
+        let pipes = blocks.map(|n| {
+            let mut p = Program::<64>::new();
+            (p.block, p.group) = (n, n);
+            let (l, last, four, g0) = (p.lid(), p.konst(n - 1), p.konst(4), p.gid());
+            let at = p.mul(l, four);
+            p.gstore(at, g0);
+            p.barrier();
+            let far = p.sub(last, l);
+            let far = p.mul(far, four);
+            let (v, at) = (p.gload(far), p.mul(g0, four));
+            p.store(0, at, v);
+            g.pipeline(p.code().unwrap()).unwrap()
+        });
+        let bufs = [all(m, 5 * 1024)];
+        let cmds: Vec<_> = (0..).zip(pipes).map(|(k, pipe)| Cmd::Dispatch { pipe, params: &[], bufs: &bufs, first: 1024 * k, threads: 1024 }).collect();
+        run(&mut g, lines, &cmds);
+        let want: Vec<u32> = (0..5 * 1024).map(|i| i ^ (blocks[i as usize / 1024] - 1)).collect();
+        assert_eq!(words(&mut g, lines, m, 5 * 1024), want, "{}", f.name());
     }
 }
 

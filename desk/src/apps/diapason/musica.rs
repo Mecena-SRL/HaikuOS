@@ -23,7 +23,7 @@ const ALTO: i32 = 46;
 const GENTE: i32 = 210;
 const SCURO: Color = rgb(0x0E141C);
 /// Dove sta ogni tamburo di `TAMBURI` (centro, raggio, se è un piatto) in un disegno di 700 per 344.
-const POSTI: [(i32, i32, i32, bool); 9] =
+pub(super) const POSTI: [(i32, i32, i32, bool); 9] =
     [(370, 232, 77, false), (204, 236, 54, false), (58, 212, 55, true), (296, 94, 44, false), (424, 90, 49, false), (540, 222, 59, false), (150, 80, 64, true), (592, 88, 69, true), (662, 236, 34, true)];
 
 /// Che cosa si preme.
@@ -61,7 +61,7 @@ const NUMERI: [&str; 4] = ["Forza", "Ricchezza", "Dondolio", "Un po' indietro"];
 pub(super) struct Musica {
     di: Option<(u32, Pezzo, u32, Body)>,
     note: Vec<Note>,
-    colpi: [Vec<u8>; 9],
+    pub colpi: [Vec<u8>; 9],
     /// Il quadrato, e quanto è sceso l'elenco.
     campo: Rect,
     giu: i32,
@@ -77,21 +77,49 @@ fn spunta(p: &mut Painter, b: &Banco, r: Rect, s: &str, su: bool, z: Cosa) -> (R
     (r, Zona::Musi(z))
 }
 
+/// Dove sta la batteria dentro `r`: l'angolo, e quanto è grande.
+pub(super) fn posto_batteria(r: Rect) -> (f32, f32, f32) {
+    let k = (r.h as f32 / 344.0).min(r.w as f32 / 750.0);
+    (r.cx() as f32 - 349.0 * k, r.cy() as f32 - 168.0 * k, k)
+}
+/// Il tamburo `i` visto dall'alto (centro e raggio), col suo nome; `luce` quanto è appena stato colpito.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pelle(p: &mut Painter, b: &Banco, i: usize, (x, y, rag): (f32, f32, f32), piatto: bool, col: Color, luce: u32, vivo: bool) {
+    let (cx, cy, rr) = (x as i32, y as i32, rag as i32);
+    let velo = |c: Color| if vivo { c } else { mix(b.incavo, c, 90) };
+    if piatto {
+        p.circle(cx, cy, rr, velo(mix(b.carta, col, (97 + luce).min(255))));
+        p.ring(cx, cy, rr, 1, velo(col));
+        for q in [0.82f32, 0.64, 0.46, 0.28] {
+            p.ring(cx, cy, (rag * q) as i32, 1, velo(mix(b.carta, col, 150)));
+        }
+        p.circle(cx, cy, rr / 12, velo(col));
+    } else {
+        p.circle(cx, cy, rr + 3, velo(b.ink3));
+        p.circle(cx, cy, rr - 2, velo(mix(b.viva, col, (luce * 3 / 2).min(255))));
+        p.ring(cx, cy, rr - 9, 1, velo(b.linea));
+    }
+    let ty = if piatto { cy + (rag * 0.52) as i32 } else { cy - 9 };
+    let pt = b.t[if rag < POSTI[i].2 as f32 * 0.8 { 0 } else { 2 }];
+    p.center_ex(Rect::new(cx - rr - 10, ty, 2 * rr + 20, 18), pt, TAMBURI[i].0, if vivo { b.ink } else { b.ink3 }, Face::Ui, Weight::Regular);
+}
+
 impl Diapason {
     /// Si stanno guardando i musicisti.
     pub(super) fn con_musica(&self) -> bool {
-        self.momento == 0 && self.rullo.su && self.rullo.scheda == 2
+        self.sotto() == Some(2) || self.sotto() == Some(0) && self.passi_su()
     }
     /// Il pezzo di cui si parla: quello scelto sulla traccia, quello dov'è la testina, o il primo suonato da qualcuno.
-    fn parte(&self) -> Option<Pezzo> {
+    pub(super) fn parte(&self) -> Option<Pezzo> {
         let v = &self.song.tracks.get(self.traccia)?.regions;
-        let suona = |i: usize| v[i].body.chi().is_some();
+        let passi = self.passi_su();
+        let suona = |i: usize| v[i].body.chi().is_some() || passi && matches!(v[i].body, Body::Midi(_));
         let scelto = self.scelti.iter().find(|p| p.0 == self.traccia && suona(p.1)).map(|p| p.1);
         let qui = || (0..v.len()).find(|&i| suona(i) && (v[i].at..v[i].end()).contains(&self.testina));
         scelto.or_else(qui).or_else(|| (0..v.len()).find(|&i| suona(i))).map(|i| (self.traccia, i))
     }
     /// La battuta del pezzo che si guarda: dov'è la testina, o la prima.
-    fn battuta(&self, q: Pezzo) -> u32 {
+    pub(super) fn battuta(&self, q: Pezzo) -> u32 {
         let r = &self.song.tracks[q.0].regions[q.1];
         if (r.at..r.end()).contains(&self.testina) { (self.testina - r.at) / self.song.bar() } else { 0 }
     }
@@ -112,7 +140,9 @@ impl Diapason {
         let fine = self.schede(p, b, testa);
         let Some(tr) = self.song.tracks.get(self.traccia) else { return };
         let (nome_t, gente, col) = (tr.name.clone(), tr.gente(), vista::aspetto(tr).1);
-        if r.r() - 220 > fine {
+        if self.facile {
+            self.testa_musica(p, b, Rect::new(fine + 20, r.y, r.r() - fine - 20, CAPO), self.parte());
+        } else if r.r() - 220 > fine {
             // Il nome di una traccia lo dà chi scrive: non si traduce.
             let w = p.width_raw(b.t[1], &nome_t, Face::Ui, Weight::Regular).min(160);
             let x = r.r() - 14 - 14 - w;
@@ -128,7 +158,8 @@ impl Diapason {
         }
         let q = self.parte();
         let elenco = if corpo.w >= 820 { GENTE } else { 0 };
-        let lato = (corpo.h - 28).min(340).min(corpo.w * 2 / 5);
+        // Quanto forte e quanto ricco lo si chiede a chi c'è.
+        let lato = if q.is_some_and(|q| self.song.tracks[q.0].regions[q.1].body.chi().is_some()) { (corpo.h - 28).min(340).min(corpo.w * 2 / 5) } else { -28 };
         let mezzo = Rect::new(corpo.x + elenco, corpo.y, corpo.w - elenco - lato - 28, corpo.h);
         if elenco > 0 {
             self.elenco(p, b, Rect::new(corpo.x, corpo.y, elenco - 1, corpo.h), &gente);
@@ -138,7 +169,11 @@ impl Diapason {
         match q {
             Some(q) => {
                 self.conta_musica(q);
-                if matches!(self.song.tracks[q.0].regions[q.1].body, Body::Drums(_)) { self.dall_alto(p, b, mezzo, q, col) } else { self.la_sua_parte(p, b, mezzo, q, col) }
+                if self.passi_su() {
+                    let colpi = core::mem::take(&mut self.mus.colpi);
+                    self.passi(p, b, mezzo, q, &colpi, col);
+                    self.mus.colpi = colpi;
+                } else if matches!(self.song.tracks[q.0].regions[q.1].body, Body::Drums(_)) { self.dall_alto(p, b, mezzo, q, col) } else { self.la_sua_parte(p, b, mezzo, q, col) }
             }
             None => {
                 let y = mezzo.cy() - 26;
@@ -147,6 +182,9 @@ impl Diapason {
             }
         }
         p.restore(old);
+        if lato < 0 {
+            return;
+        }
         let destra = Rect::new(mezzo.r(), corpo.y, corpo.r() - mezzo.r(), corpo.h);
         p.fill(destra, b.carta);
         p.fill(Rect::new(destra.x, destra.y, 1, destra.h), b.giunto);
@@ -184,8 +222,7 @@ impl Diapason {
     /// La batteria dall'alto. Attorno a ogni tamburo la battuta gira in senso orario, dal battere in cima.
     fn dall_alto(&mut self, p: &mut Painter, b: &Banco, r: Rect, q: Pezzo, col: Color) {
         let Body::Drums(g) = self.song.tracks[q.0].regions[q.1].body else { return };
-        let k = (r.h as f32 / 344.0).min(r.w as f32 / 750.0);
-        let (ox, oy) = (r.cx() as f32 - 349.0 * k, r.cy() as f32 - 168.0 * k);
+        let (ox, oy, k) = posto_batteria(r);
         let passi = self.mus.colpi[0].len().max(1);
         let reg = &self.song.tracks[q.0].regions[q.1];
         // Il sedicesimo che si sente, se la testina è qui.
@@ -204,19 +241,7 @@ impl Diapason {
             let sotto = Rect::new(cx - rr - 14, cy - rr - 14, 2 * rr + 28, 2 * rr + 28);
             let vivo = usato || p.tocco(sotto) > 0;
             let luce = if !suona { 0 } else { ora.map_or(0, |o| colpi[o].max(colpi[(o + passi - 1) % passi] / 3)) as u32 };
-            let velo = |c: Color| if vivo { c } else { mix(b.incavo, c, 90) };
-            if piatto {
-                p.circle(cx, cy, rr, velo(mix(b.carta, col, 97 + luce)));
-                p.ring(cx, cy, rr, 1, velo(col));
-                for q in [0.82f32, 0.64, 0.46, 0.28] {
-                    p.ring(cx, cy, (rag * q) as i32, 1, velo(mix(b.carta, col, 150)));
-                }
-                p.circle(cx, cy, (5.0 * k) as i32, velo(col));
-            } else {
-                p.circle(cx, cy, rr + 3, velo(b.ink3));
-                p.circle(cx, cy, rr - 2, velo(mix(b.viva, col, luce * 3 / 2)));
-                p.ring(cx, cy, rr - 9, 1, velo(b.linea));
-            }
+            pelle(p, b, i, (x, y, rag), piatto, col, luce, vivo);
             if vivo {
                 for j in 0..passi {
                     let a = j as f32 / passi as f32;
@@ -243,9 +268,6 @@ impl Diapason {
                 }
             }
             zone.insert(0, (Rect::new(cx - rr, cy - rr, 2 * rr, 2 * rr), Zona::Musi(Cosa::Tamburo(i))));
-            let ty = if piatto { cy + (rag * 0.52) as i32 } else { cy - 9 };
-            let pt = b.t[if k < 0.8 { 0 } else { 2 }];
-            p.center_ex(Rect::new(cx - rr - 10, ty, 2 * rr + 20, 18), pt, TAMBURI[i].0, if vivo { b.ink } else { b.ink3 }, Face::Ui, Weight::Regular);
         }
         self.zone.extend(zone);
     }
@@ -329,7 +351,7 @@ impl Diapason {
 
     /// Sulla corsia `q` della traccia `t`: chi la suona, e quanto forte, pezzo per pezzo.
     pub(super) fn linee(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>) {
-        if !self.con_musica() || self.gesto != Gesto::No && !matches!(self.gesto, Gesto::Musica(..)) {
+        if !self.con_musica() || self.facile || self.gesto != Gesto::No && !matches!(self.gesto, Gesto::Musica(..)) {
             return;
         }
         let v: Vec<(i32, i32, i32, usize)> = self.song.tracks[t].regions.iter().enumerate().filter_map(|(i, r)| {
@@ -486,7 +508,7 @@ impl Diapason {
         self.sentito(q);
     }
     /// Un pezzo suonato diversamente: le sue note si ridisegnano e si sentono subito.
-    fn sentito(&mut self, q: Pezzo) {
+    pub(super) fn sentito(&mut self, q: Pezzo) {
         self.forme.get_mut().retain(|k, _| (k.0, k.1) != q);
         self.motore.vecchio = true;
     }
