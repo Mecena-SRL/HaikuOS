@@ -226,7 +226,7 @@ pub fn brano() -> Song {
     let g = Gente { aria: SARA.aria(), giro: GIRO.iter().map(|&i| &ACCORDI[i as usize]).collect() };
     s.chords = g.giro.iter().enumerate().map(|(b, a)| Chord { at: b as u32 * BATTUTA, root: a.root, q: a.q }).collect();
 
-    let batte = |x, y, parts| Body::Drums(Groove { who: 5, x, y, parts, fill: 50, swing: 0 });
+    let batte = |x, y, parts| Body::Drums(Groove { who: 5, x, y, parts, fill: 50, ..Groove::default() });
     let mut traccia = |nome: &str, kind, suono: &str, (vol, pan, sala, eq): (u8, i8, u8, [i8; 4]), pezzi: Vec<(usize, Body)>| {
         let t = s.add_track(kind, Some(patch(suono)));
         let t = &mut s.tracks[t];

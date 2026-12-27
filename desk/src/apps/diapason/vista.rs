@@ -285,7 +285,7 @@ impl Diapason {
         }
         if note > 0 {
             let q = Rect::new(br.x, intero.b() - note, br.w, note);
-            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
+            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else if self.con_musica() { self.pannello_musica(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
             crate::ui::bordo(p, 2, q, cx.th);
         }
         if tasti > 0 {
@@ -352,6 +352,7 @@ impl Diapason {
             let dentro = p.clip_to(c);
             self.pezzi(p, b, t, q, &mut zone, &mut mano);
             self.sulla_traccia(p, b, t, q);
+            self.linee(p, b, t, q, &mut zone);
             p.restore(dentro);
             self.testa(cx, p, b, t, Rect::new(teste.x, q.y, teste.w, q.h), &mut zone);
         }
@@ -525,6 +526,9 @@ impl Diapason {
         p.fill(r, b.carta);
         if self.con_accordi() && self.rullo.fuoco {
             return self.lato_accordo(cx, p, b, r);
+        }
+        if self.con_musica() && self.lato_musica(cx, p, b, r) {
+            return;
         }
         let (x, w) = (r.x + 16, r.w - 32);
         b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
