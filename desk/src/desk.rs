@@ -1434,9 +1434,9 @@ impl Desk {
     }
 
     /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
-    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice). Un brano di casa no: è già suo.
     fn locale(&mut self, f: Id) -> Option<Id> {
-        if !self.fs.is_remote(f) {
+        if !self.fs.is_remote(f) || !self.fs.read_only(f) {
             return Some(f);
         }
         let now = self.now_min();

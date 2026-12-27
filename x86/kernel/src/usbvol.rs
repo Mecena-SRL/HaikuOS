@@ -87,6 +87,9 @@ fn minutes(d: Option<Date>) -> u32 {
 
 /// Contenuto del file numero `h`, quando la scrivania lo apre o lo copia.
 fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
+    if h & crate::kfs::DI_CASA != 0 {
+        return crate::kfs::musica_leggi(h);
+    }
     let r = load(h);
     if cfg!(feature = "usb-test") {
         let name = state().files.get(h as usize).and_then(|f| f.as_ref()).map_or("?", |f| &f.2.name);

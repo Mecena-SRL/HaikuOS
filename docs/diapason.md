@@ -32,7 +32,7 @@ Regole:
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
 4. Registrare, con le «prove» (§6). Fatta.
 5. Accordi (§8, fatti), musicisti (§9, fatti), Semplice (§11) e Registra a finestra intera (§6), fatti.
-6. Master e consegna.
+6. Il brano esce (§12): «Condividi il brano», fatto; mancano la consegna in tavola e il brano finito.
 
 ## 3. Il formato degli effetti
 
@@ -198,13 +198,24 @@ Mancano gli accenti degli archi per il batterista e i batteristi con le spazzole
 
 Il limitatore in fondo all'uscita è l'ultima cosa: il volume dell'uscita passa prima di lui (`prisma/src/audio/mix.rs`), se no alzandolo si supererebbe il tetto.
 
-## 12. Provare
+## 12. Il brano esce
+
+Il modello in `suite/src/diapason/consegna.rs`, la finestra in `desk/src/apps/diapason/consegna.rs`.
+
+- **`Uscita`** fa un file un pezzetto per volta: il brano intero (`Mix::Intero`), senza voce, solo voce, una traccia sola, il gruppo per il film; tutto o una parte, con tre secondi di coda che si spengono. La finestra ne calcola quanto la macchina regge senza rallentare, e intanto si continua a lavorare: il file è del brano com'era quando lo si è chiesto.
+- **I formati**: WAV a 24 bit e 48 kHz; MP3 a 320 kbit/s con titolo, autore e copertina, scritto da noi (`prisma/src/audio/mp3/enc.rs`: blocchi corti sui colpi, rumore sagomato, durata esatta al campione). Contro LAME a 320 su tre canzoni vere il rumore rispetto alla soglia è circa pari. 110 secondi di musica con gli strumenti registrati escono in 14 secondi.
+- **Le tracce sommate danno il brano prima degli effetti d'uscita**: ogni file parte dallo stesso istante, senza gli effetti dell'uscita, che lavorano su tutto insieme.
+- **«Condividi il brano»** (in Mixa, in fondo a destra, e nel menu Brano): la copertina con il titolo sopra (otto paesaggi, tre astratte, le ultime immagini di chi usa il computer), titolo e autore che si riscrivono lì, un ascolto con «Com'era» e «Adesso», il volume a parole, e quattro scelte col loro peso: la canzone, alla massima qualità, la base, le tracce. Titolo, autore e copertina stanno nel brano (`titolo`, `autore`, `copertina`).
+- **Dove finisce**: nella Musica di chi lo fa, sul disco (`consegna::Casa`, `kfs::CONSEGNE`). Un file che c'è già non si tocca: il nuovo prende un numero. Uno lasciato a metà si butta. La scrivania tiene in memoria solo l'inizio del file, che basta a vederlo (`Fs::add_casa`), e lo legge tutto quando lo si ascolta; cancellarlo o rinominarlo in File vale anche sul disco (`kfs::musica_segui`).
+- «Manda» non c'è: Messaggi porta allegati fino a 512 KB, e una canzone ne pesa dieci volte tanto.
+
+## 13. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 13. Che cosa manca, detto chiaro
+## 14. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.

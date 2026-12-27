@@ -3,6 +3,7 @@
 //! brano con le tracce e il pannello di lato.
 mod armonia;
 mod canta;
+pub mod consegna;
 mod facile;
 mod finestra;
 mod mixer;
@@ -131,6 +132,8 @@ enum Zona {
     Stru(strumento::Cosa),
     Faci(facile::Cosa),
     Canta(canta::Cosa),
+    /// Il brano che esce.
+    Dai(consegna::Cosa),
     Corsia(usize),
     Pezzo(Pezzo),
     Suono,
@@ -246,6 +249,7 @@ pub struct Diapason {
     forme: RefCell<BTreeMap<(usize, usize, i32, i32), Arc<Mask>>>,
     chiede: Option<Chiede>,
     can: canta::Canto,
+    con: consegna::Consegna,
     /// Che cosa si sta facendo: 0 si crea, 1 si mixa, 2 si registra a finestra intera.
     momento: u8,
     mx: mixer::Mixer,
@@ -271,7 +275,7 @@ impl Diapason {
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
             motore: suona::Motore::default(), suoni: suoni::Suoni::default(), nastri: nastri::Nastri::default(), rullo: note::Rullo::default(), arm: armonia::Armonia::default(), mus: musica::Musica::default(), sn: strumento::Strumento::default(), facile: false, fac: facile::Facile::default(), dita: vivo::Dita::default(), presa: registra::Presa::default(), aperta: None, fila: 0, sopra: Default::default(), mira_voto: None, prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
-            can: canta::Canto::default(), momento: 0, mx: mixer::Mixer::default(), fin: None, versione: 1, scelta: 0, curve: RefCell::default(),
+            can: canta::Canto::default(), con: Default::default(), momento: 0, mx: mixer::Mixer::default(), fin: None, versione: 1, scelta: 0, curve: RefCell::default(),
         };
         d.song.click = false;
         // Gli effetti di ogni canale si vedono tutti, e suonano come prima.
@@ -632,6 +636,9 @@ impl App for Diapason {
     }
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
         let Some(&(r, z)) = self.titolo.iter().find(|z| z.0.contains(x, y)) else { return false };
+        if self.con.foglio && z != Zona::Voce(SUONA) {
+            self.chiudi_foglio();
+        }
         if z == Zona::Tempo {
             self.ricorda();
             self.gesto = Gesto::Tira(z, y, self.valore(z));
@@ -716,6 +723,7 @@ impl App for Diapason {
             Zona::Musi(c) => self.giu_musica(c, r, y),
             Zona::Stru(c) => self.giu_strumento(c, y, clicks),
             Zona::Canta(c) => self.giu_canta(cx, c, r, x),
+            Zona::Dai(c) => self.giu_consegna(cx, c),
             Zona::Faci(c) => self.giu_facile(c, r, x, y),
             Zona::Canale(c) => self.scegli_canale(c),
             Zona::Piastra(c, i) => {
@@ -926,6 +934,9 @@ impl App for Diapason {
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.con.foglio {
+            return;
+        }
         if self.sopra_finestra(x, y) {
             return self.rotella_finestra(d);
         }
@@ -963,13 +974,13 @@ impl App for Diapason {
         m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char(c) if "zyxcvadkr+-=".contains(c.to_ascii_lowercase()))
     }
     fn typing(&self) -> bool {
-        self.can.scrive.is_some()
+        self.can.scrive.is_some() || self.con.scrive.is_some()
     }
     fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
-        self.can.scrive.as_mut().map(|s| &mut s.2).into_iter().collect()
+        self.can.scrive.as_mut().map(|s| &mut s.2).into_iter().chain(self.con.scrive.as_mut().map(|s| &mut s.1)).collect()
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if self.tasto_testo(k, m) {
+        if self.tasto_foglio(cx, k, m) || self.tasto_testo(k, m) {
             return true;
         }
         let k = if let Key::Char(c) = k { Key::Char(c.to_ascii_lowercase()) } else { k };
@@ -1062,6 +1073,7 @@ impl App for Diapason {
             self.vedi(cx.cfg.dia_facile);
             return true;
         }
+        let esce = self.passo_consegna(cx, dt);
         let arriva = matches!(self.suoni.stato(), suoni::Stato::Arriva(_));
         if arriva && self.suoni.passo(dt) {
             self.motore.riprova();
@@ -1084,8 +1096,9 @@ impl App for Diapason {
             self.passo_presa();
         }
         if !self.motore.suona() {
-            let conta = !apre && self.passo_volume();
-            return arriva || apre || vivo || conta;
+            // Un conto per volta: prima i file.
+            let conta = !apre && !self.con.lavora() && self.passo_volume();
+            return esce || arriva || apre || vivo || conta;
         }
         // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.
         if let Gesto::Volume(..) | Gesto::Tira(..) | Gesto::Musica(..) | Gesto::Corsa(..) = self.gesto {
@@ -1126,7 +1139,8 @@ impl App for Diapason {
                 MenuItem::new("Tieni quello che hai suonato", "", TIENI).enabled(self.da_tenere()), MenuItem::sep(),
                 MenuItem::new("Nuova traccia di voce", "", NUOVA + 8), MenuItem::new("Nuova chitarra dal vivo", "", NUOVA + 9),
                 MenuItem::new("Suona dal vivo", "Ctrl+K", VIVO).enabled(!c.tracks.is_empty()).on(self.dita.su),
-                MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()),
+                MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()), MenuItem::sep(),
+                MenuItem::new("Condividi il brano", "", consegna::CONDIVIDI).enabled(!c.tracks.is_empty()),
             ]),
             ("Prove", {
                 let (t, si) = (self.traccia, self.si_segna());
@@ -1247,6 +1261,7 @@ impl App for Diapason {
             INCOLLA if self.canta_su() => self.incolla_parole(cx, self.pagina().0),
             INCOLLA => self.incolla(),
             testo::CAMBIA..=testo::VIA_TESTO => self.menu_verso(id),
+            consegna::CONDIVIDI => self.condividi(),
             DOPPIA if !self.scelti.is_empty() => {
                 let v = self.scelti.clone();
                 let mut messi = Vec::new();
