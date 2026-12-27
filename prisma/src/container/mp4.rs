@@ -267,6 +267,7 @@ fn entry(ty: [u8; 4], b: &[u8], t: &mut Track) -> u32 {
         b"Opus" => Opus,
         b"fLaC" => Flac,
         b"ac-3" => Ac3,
+        b"ec-3" => Eac3,
         b"sowt" | b"twos" | b"raw " | b"in24" | b"in32" | b"ipcm" | b"lpcm" => Pcm,
         _ => Unknown,
     };

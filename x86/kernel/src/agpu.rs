@@ -1,6 +1,7 @@
-//! Le schede AMD Navi 10, 12 e 14, compresa quella del MacBook Pro 16" (docs/gpu-amd.md): microkernel di
-//! risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è `haiku_gpudrv::amd`, e da lì in poi
-//! è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
+//! Le GPU AMD dalle Vega alle RDNA 2: Radeon RX Vega, 5000 e 6000, MacBook Pro, Steam Deck, Ryzen
+//! (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è
+//! `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera:
+//! QEMU non ne imita nessuna.
 
 use alloc::{boxed::Box, format, vec::Vec};
 use core::cell::OnceCell;
@@ -10,6 +11,7 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_gpu::hal::Error;
 use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
+use haiku_scarta::lzma;
 
 use crate::gpus::{self, Kern};
 use crate::{blkdev, fwbox, pci};
@@ -65,10 +67,11 @@ impl Regs for Mmio {
     }
 }
 
-/// L'archivio coi firmware di una famiglia: `navi14_sos.bin` sta in `navi14.tar.gz`.
+/// L'archivio coi firmware di una generazione: `rdna1/navi14_sos.bin` sta in `rdna1.tar.lzma`.
 fn unpack(file: &str) -> Vec<u8> {
-    let name = format!("{}.tar.gz", file.split('_').next().unwrap_or(file));
-    let tar = fwbox::get(fwbox::AMD, &name).and_then(|b| web::inflate::gzip_decompress(b, 8 << 20).map_err(|e| format!("{name}: {e:?}")));
+    let name = format!("{}.tar.lzma", file.split('/').next().unwrap_or(file));
+    // Fra le proprietà e i dati c'è la misura, che lì non è scritta.
+    let tar = fwbox::get(fwbox::AMD, &name).and_then(|b| lzma::apri(&[&b[..5], &b[13..]].concat(), 16 << 20).ok_or_else(|| format!("{name}: rovinato")));
     tar.unwrap_or_else(|e| {
         kprintln!(&format!("[amd] firmware {e}"));
         Vec::new()

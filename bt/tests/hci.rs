@@ -19,7 +19,7 @@ fn comando_reset() {
 
 #[test]
 fn avvio_completo() {
-    let (mut init, mut out) = (Init::default(), [0u8; 32]);
+    let (mut init, mut out) = (Init::default(), [0u8; CMD]);
     let n = init.start(&mut out).unwrap();
     let mut sent = vec![u16::from_le_bytes([out[0], out[1]])];
     let mut last = out[..n].to_vec();
@@ -30,6 +30,8 @@ fn avvio_completo() {
             op::READ_BD_ADDR => complete(op, &[0, 1, 2, 3, 4, 5, 6]),
             // Controller solo LE: rifiuta il modo d'inquiry (comando sconosciuto).
             op::WRITE_INQUIRY_MODE => complete(op, &[0x01]),
+            op::READ_BUFFER_SIZE => complete(op, &[0, 0xFD, 3, 60, 8, 0, 8, 0]),
+            op::LE_READ_BUFFER_SIZE => complete(op, &[0, 251, 0, 6]),
             _ => complete(op, &[0]),
         };
         // Un evento estraneo nel mezzo non cambia nulla.
@@ -42,13 +44,15 @@ fn avvio_completo() {
             None => assert!(init.done()),
         }
     }
-    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::LE_SET_EVENT_MASK]);
+    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::WRITE_SIMPLE_PAIRING, op::WRITE_SECURE_CONNECTIONS, op::WRITE_CLASS, op::LINK_POLICY, op::WRITE_LOCAL_NAME, op::LE_SET_EVENT_MASK, op::READ_BUFFER_SIZE, op::LE_READ_BUFFER_SIZE]);
+    // Memoria per LE a parte: ognuno la sua.
+    assert_eq!((init.le, init.acl, init.le_acl), (true, (1021, 8), Some((251, 6))));
     assert_eq!((init.version, init.manufacturer, init.addr), (0x0C, 2, [1, 2, 3, 4, 5, 6]));
 }
 
 #[test]
 fn reset_rifiutato() {
-    let (mut init, mut out) = (Init::default(), [0u8; 32]);
+    let (mut init, mut out) = (Init::default(), [0u8; CMD]);
     init.start(&mut out);
     assert_eq!(init.receive(&complete(op::RESET, &[0x0C]), &mut out), Err(InitError::Refused(op::RESET, 0x0C)));
 }

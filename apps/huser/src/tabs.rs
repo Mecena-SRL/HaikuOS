@@ -14,6 +14,8 @@ struct Tabs {
     /// Misura fissa e vuoto ai lati, se il programma li dà.
     size: (i32, i32),
     pad: i32,
+    /// Quanto vuoto c'è davvero ai lati dei nomi.
+    side: i32,
     rows: i32,
     tips: usize,
 }
@@ -35,6 +37,11 @@ unsafe fn lay(h: Hwnd) {
         for (w, (_, i)) in w.iter_mut().zip(&t) {
             *w = if f & FIXED != 0 && x.size.0 > 0 { x.size.0 } else { (*w + 2 * x.pad + edge + if *i >= 0 && icon.0 > 0 { icon.0 + 6 } else { 0 }).max(40) };
         }
+        // Se non ci stanno, prima si stringe il vuoto e solo dopo i nomi.
+        let over = w.iter().sum::<i32>() - c.r;
+        let cut = if f & (MANY | FIXED) == 0 && over > 0 { (over / w.len() as i32 + 1).min(2 * x.pad - 8) } else { 0 }.max(0);
+        w.iter_mut().for_each(|w| *w -= cut);
+        x.side = (10 - (cut + 1) / 2).max(3);
         let all: i32 = w.iter().sum();
         if f & MANY == 0 && all > c.r && all > 0 { w.iter_mut().for_each(|w| *w = (*w as i64 * c.r as i64 / all as i64) as i32); }
         let (mut at, mut row) = (0, 0);
@@ -78,7 +85,7 @@ struct Item { mask: u32, state: u32, bits: u32, text: usize, cap: i32, image: i3
 pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     let hit = |l: isize| { let p = point(l); with(h, |_, x: &mut Tabs| x.v.iter().position(|t| t.r.has(p.0, p.1))).flatten() };
     match m {
-        0x81 => { born(h, Tabs { v: Vec::new(), cur: -1, images: 0, size: (0, 0), pad: 12, rows: 1, tips: 0 }); return base(h, m, w, l) }
+        0x81 => { born(h, Tabs { v: Vec::new(), cur: -1, images: 0, size: (0, 0), pad: 12, side: 10, rows: 1, tips: 0 }); return base(h, m, w, l) }
         5 | 0x30 => { base(h, m, w, l); lay(h) }
         0x1302 => return with(h, |_, x: &mut Tabs| x.images as isize).unwrap_or(0),
         0x1303 => { let old = with(h, |_, x: &mut Tabs| core::mem::replace(&mut x.images, l as usize)); lay(h); return old.unwrap_or(0) as isize }
@@ -165,7 +172,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
             around(h, d);
             dc::FillRect(d, &c, b);
             let below = style(h) & 2 != 0;
-            let Some((v, cur, images, pg)) = with(h, |_, x: &mut Tabs| (x.v.iter().map(|t| (t.r, t.text.clone(), t.image, t.param)).collect::<Vec<_>>(), x.cur, x.images, page(x, c, below))) else { return };
+            let Some((v, cur, images, pg, side)) = with(h, |_, x: &mut Tabs| (x.v.iter().map(|t| (t.r, t.text.clone(), t.image, t.param)).collect::<Vec<_>>(), x.cur, x.images, page(x, c, below), x.side)) else { return };
             let focus = st(|s| s.focus == h);
             // La pagina, e le schede appoggiate sopra: quella davanti è un tutt'uno con lei.
             if style(h) & 0x100 == 0 { look(d, pg, |j, o| ring(&j.pen(), o, 6.0, &draw::Ink::Solid(FACE), LINE)); }
@@ -180,7 +187,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                     let q = if below { Rect { b: r.b - 3, ..r } } else { Rect { t: r.t + 3, ..r } };
                     look(d, q, |j, o| slab(&j.pen(), o.grow(-3, 0), 8.0, 0xDD_E5FB, if focus { BLUE } else { 0xDD_E5FB }, 1.0));
                 }
-                let mut q = r.grow(-10, 0);
+                let mut q = r.grow(-side, 0);
                 let icon = st(|s| s.lists.get(images).map(|l| (l.w, l.h)));
                 if let Some((iw, ih)) = icon.filter(|_| image >= 0) {
                     common::ImageList_Draw(images, image, d, q.l, r.t + (r.h() - ih) / 2 + 1, 1);

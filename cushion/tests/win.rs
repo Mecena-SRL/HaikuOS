@@ -195,6 +195,34 @@ fn caratteri(r: &Real) {
     }
 }
 
+/// DirectWrite (`apps/win/lettere.c`): famiglie, misure, punti, curve, caratteri portati dal programma e chi scrive quello che manca.
+#[test]
+fn lettere() {
+    let mut w = Real::new();
+    caratteri(&w);
+    let r = run(&mut w, "/tmp", &[&bin("win-lettere-x86_64.exe")], "", None, |_| {});
+    let attesa = "0 0\n1 1 0\nTimes New Roman Bold Italic 700 2 3, euro 1, sole 0\nmisure 1 1, A 1, lettere 1\nriquadro 1 1, pieni 1, grigi 1\nriquadro 1 1, pieni 1, grigi 0\ncurve 2 1, alto 1\nC:\\Windows\\Fonts\\inter.ttf 1 1\nsuo 1 2 1 1, 0\nriquadro 1 1, pieni 1, grigi 1\ntiene 1, lascia 0\n0:2 Comic Sans MS 2:1 Segoe UI Symbol 3:1 nessuno \nTahoma 700 0\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// Quello che chiede Chromium (`apps/win/chiede.c`): maniglie in sola lettura, chi è la persona, blocchi e ore, COM, e i tasti
+/// battuti tutti insieme prima che il programma li guardi.
+#[test]
+fn chiede() {
+    let mut fatto = false;
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-chiede-x86_64.exe")], "", None, |s| {
+        let Some(id) = s.screen.windows.first().map(|w| w.id) else { return };
+        if core::mem::replace(&mut fatto, true) { return; }
+        for (c, mods) in [('a', 0), ('B', 1), ('c', 0), ('d', 0)] {
+            let code = c.to_ascii_uppercase() as u8;
+            s.screen.send(id, Event::Key { code, char: c as u32, down: true, mods });
+            if c != 'd' { s.screen.send(id, Event::Key { code, char: 0, down: false, mods }); }
+        }
+    });
+    let attesa = "zona 7 5, 7, scrivere 0\nfile 1, 1 0, errore 5\nancora 0 5\nSection, posti 1\nelevato 0, livello 2000, corto 1\nblocco 1 0 1, una volta 1 0 0000000000001230\nore 1\ncom 0 1 80010106, 3\nfilo 1 1\na0 B1 c0 d0 \n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
+}
+
 /// Le finestre (`apps/huser`), provate da `apps/win/finestra.c`: gli eventi che darebbe la scrivania, uno ogni volta che
 /// il programma è fermo. Con `FOTO=cartella` salva quello che si vede.
 #[test]

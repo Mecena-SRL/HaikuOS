@@ -25,6 +25,8 @@ impl Caps {
     /// ciascuna, revocabile. L'app vede l'elenco dei file, i pixel e i suoni li dà il sistema.
     pub const PICTURES: Caps = Caps(1 << 9);
     pub const MUSIC: Caps = Caps(1 << 10);
+    /// Microfono: a parte da `AUDIO`, che è solo suonare.
+    pub const MIC: Caps = Caps(1 << 11);
 
     /// Liberi: ogni app con una finestra li ha. Gli altri li concede l'utente.
     pub const FREE: Caps = Caps(Self::DISPLAY.0 | Self::INPUT.0);
@@ -40,7 +42,7 @@ impl Caps {
 
     /// Tutti i permessi: solo per il monolite.
     pub const fn all() -> Caps {
-        Caps(0x7ff)
+        Caps(0xfff)
     }
 
     pub const fn union(self, other: Caps) -> Caps {

@@ -35,7 +35,6 @@ extern "system" {
     fn SetEvent(h: Handle) -> i32;
     fn ResetEvent(h: Handle) -> i32;
     fn GetQueuedCompletionStatusEx(port: Handle, v: *mut [usize; 4], n: u32, had: *mut u32, ms: u32, alert: i32) -> i32;
-    fn WaitForMultipleObjectsEx(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32;
 }
 
 #[repr(C)]
@@ -747,7 +746,7 @@ k! {
     fn WSACloseEvent(h: Handle) -> i32 { CloseHandle(h) }
     fn WSASetEvent(h: Handle) -> i32 { SetEvent(h) }
     fn WSAResetEvent(h: Handle) -> i32 { ResetEvent(h) }
-    fn WSAWaitForMultipleEvents(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32 { WaitForMultipleObjectsEx(n, v, all, ms, alert) }
+    fn WSAWaitForMultipleEvents(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32 { k32::WaitForMultipleObjectsEx(n, v, all, ms, alert) }
     fn WSAEventSelect(h: Handle, e: Handle, mask: u32) -> i32 { select_on(h, if e == 0 { 0 } else { mask }, e, 0, 0) }
     fn WSAAsyncSelect(h: Handle, wnd: usize, msg: u32, mask: u32) -> i32 { select_on(h, mask, 0, wnd, msg) }
     /// `WSANETWORKEVENTS`: che cosa è successo, e dieci errori.
@@ -756,6 +755,23 @@ k! {
         let r = with(h, |s| { let o = &mut *o; o[0] = s.got as i32; o[1..].copy_from_slice(&s.errs); (s.got, s.errs) = (0, [0; 10]); });
         if r.is_none() { bad(10038) } else { 0 }
     }
+    // Le reti a cui si è collegati (`NS_NLA`): una, senza dettagli; di chi risponda ad altro non c'è niente.
+    fn WSALookupServiceBeginW(q: *const u32, _f: u32, h: *mut Handle) -> i32 {
+        if *q.add(10) != 15 { return bad(10108); }
+        *h = Box::into_raw(Box::new(0u32)) as Handle;
+        0
+    }
+    fn WSALookupServiceNextW(h: Handle, _f: u32, n: *mut u32, q: *mut u8) -> i32 {
+        let seen = &mut *(h as *mut u32);
+        if *seen != 0 { return bad(10110); }
+        if core::mem::replace(&mut *n, 120) < 120 { return bad(10014); }
+        *seen = 1;
+        core::ptr::write_bytes(q, 0, 120);
+        *(q as *mut u32) = 120;
+        *(q as *mut u32).add(10) = 15;
+        0
+    }
+    fn WSALookupServiceEnd(h: Handle) -> i32 { drop(Box::from_raw(h as *mut u32)); 0 }
     fn WSAEnumProtocolsW(_p: usize, _b: usize, _n: usize) -> i32 { bad(10050) }
 
     fn getaddrinfo(n: *const u8, s: *const u8, h: *const i32, o: *mut *mut Info) -> i32 {

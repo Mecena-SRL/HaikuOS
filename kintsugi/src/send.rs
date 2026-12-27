@@ -166,7 +166,7 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
                 let n = r.u32()? as usize;
                 let data = r.take(n)?;
                 let red = crate::io::Red { copies: props.copies, parity: props.parity, hot: data.len() <= crate::fs::SMALL_HOT };
-                let p = io.write(data, 0, KIND_DATA, 0, red, keys.as_ref(), props.compress)?;
+                let p = io.write(data.to_vec(), 0, KIND_DATA, 0, red, keys.as_ref(), props.compress)?;
                 tree.insert(io, k, btree::ptr_val(&p, &[]))?;
             }
             OP_DEL => {

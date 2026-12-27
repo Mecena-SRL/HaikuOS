@@ -1018,8 +1018,12 @@ fn settings_like_kde() {
     // ☰ › Predefiniti rimette le scelte del pannello.
     
     d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
-    let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
-    d.click(r.cx(), r.cy());
+    // Su 800 punti il menu scorre: con ↑ ci si arriva dal basso (`menu_view` ha «» per i fili e «-» per le voci spente).
+    let dopo = d.menu_view().iter().rev().take_while(|r| r.1 != "Predefiniti").filter(|r| !matches!(r.1.as_str(), "" | "-")).count();
+    for _ in 0..=dopo {
+        d.key(Key::Up, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
     draw(&mut d);
     assert_eq!(st(&mut d).status(), Some("Come i predefiniti"));
@@ -7409,4 +7413,68 @@ fn un_programma_si_ferma_e_si_guarda_dentro() {
     d.key(Key::F(5), Mods::NONE);
     calma(&mut d);
     assert!(d.prova_di(id).is_none());
+}
+
+/// Un volume rimovibile (chiavetta USB): si sfoglia, si apre come copia in Download, non si scrive.
+#[test]
+fn removable_volume_is_read_only_and_opens_copies() {
+    let mut d = desk(1280, 800);
+    d.fs.fetch = Some(|h| match h {
+        7 => Ok(b"ciao dalla chiavetta".to_vec()),
+        8 => Ok(include_bytes!("../../fatfs/tests/quadro.png").to_vec()),
+        _ => Err("Il disco non risponde"),
+    });
+    let v = d.fs.mount("HAIKUUSB", 0);
+    let dir = d.fs.add_remote(v, "Cartella", None, 0, 0);
+    let txt = d.fs.add_remote(dir, "nota.txt", Some(7), 20, 5);
+    let png = d.fs.add_remote(v, "quadro.png", Some(8), 100, 5);
+    let bad = d.fs.add_remote(v, "../rotto\n", Some(9), 100, 5);
+    assert_eq!(d.fs.path(v), "/Volumes/HAIKUUSB");
+    assert_eq!(d.fs.node(bad).name, ".._rotto_", "niente percorsi nel nome");
+    assert!(d.fs.read_only(txt) && !d.fs.read_only(d.fs.docs));
+    // Non si cambia niente sul volume.
+    assert!(d.fs.rename(txt, "altro.txt").is_err() && d.fs.move_to(txt, d.fs.docs).is_err());
+    let docs = d.fs.docs;
+    let mio = d.fs.add(docs, "mio.txt", Kind::Text("mio".into()), 3, 0);
+    assert!(d.fs.move_to(mio, dir).is_err() && d.fs.copy_to(mio, dir, 0).is_err());
+    assert!(d.fs.trash_it(txt).is_err());
+    assert_eq!(d.fs.node(txt).parent, dir);
+    let n = d.fs.mkdir(dir, "Nuova", 0);
+    assert_eq!(d.fs.node(n).parent, d.fs.desktop, "sul volume non nasce niente");
+    // Aprire legge il contenuto e lavora su una copia, una sola.
+    let before = d.fs.children(d.fs.downloads).len();
+    d.open_file(txt);
+    d.open_file(txt);
+    let down = d.fs.children(d.fs.downloads);
+    assert_eq!(down.len(), before + 1);
+    let copy = d.fs.lookup(d.fs.downloads, "nota.txt").unwrap();
+    assert_eq!(d.fs.node(copy).kind, Kind::Text("ciao dalla chiavetta".into()));
+    assert_eq!(d.active_app(), Some(AppKind::Editor));
+    d.open_file(png);
+    let copy = d.fs.lookup(d.fs.downloads, "quadro.png").unwrap();
+    assert!(matches!(d.fs.node(copy).kind, Kind::Image { w: 64, h: 48, cap: 1.., .. }));
+    assert_eq!(d.active_app(), Some(AppKind::Preview));
+    // Un file che non si legge: nessuna finestra, nessuna copia vuota.
+    let wins = d.wins.len();
+    d.open_file(bad);
+    d.open(AppKind::Editor, Some(bad));
+    assert_eq!((d.wins.len(), d.fs.children(d.fs.downloads).len()), (wins, before + 2));
+    // Copiare la cartella porta anche il contenuto.
+    let c = d.fs.copy_to(dir, docs, 0).unwrap();
+    let t = d.fs.lookup(c, "nota.txt").unwrap();
+    assert_eq!(d.fs.node(t).kind, Kind::Text("ciao dalla chiavetta".into()));
+    // Staccata la chiavetta con la sua cartella aperta in File: le copie restano, niente panico.
+    d.open(AppKind::Files, Some(dir));
+    let mut px = vec![0u32; 1280 * 800];
+    let _ = d.frame(&mut px, 1280);
+    d.fs.remove(v);
+    d.invalidate();
+    d.tick(5000);
+    let _ = d.frame(&mut px, 1280);
+    for k in [Key::Down, Key::Enter, Key::F(2), Key::Delete, Key::Char('a')] {
+        d.key(k, Mods::NONE);
+        d.tick(5100);
+        let _ = d.frame(&mut px, 1280);
+    }
+    assert!(d.fs.mounted().is_empty() && !d.fs.is_remote(txt) && d.fs.exists(copy));
 }

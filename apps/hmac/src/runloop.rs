@@ -23,6 +23,10 @@ static LOCK: Lock = Lock::new();
 static mut MAIN: Ref = 0;
 /// Descrittori del sistema guardati dal thread principale: la finestra, per esempio.
 pub static mut EXTRA: Vec<(i32, extern "C" fn())> = Vec::new();
+/// Quello che il programma con le finestre fa prima che il thread principale dorma (`app.rs`); e se è arrivato un fatto per chi ne aspetta uno.
+pub static mut IDLE: Option<unsafe fn()> = None;
+static HURRY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub unsafe fn hurry() { HURRY.store(true, core::sync::atomic::Ordering::SeqCst); ring_main(); }
 const COMMON: &str = "kCFRunLoopCommonModes";
 cf::names! { kCFRunLoopDefaultMode "kCFRunLoopDefaultMode"; NSDefaultRunLoopMode "kCFRunLoopDefaultMode"; kCFRunLoopCommonModes "kCFRunLoopCommonModes"; NSRunLoopCommonModes "kCFRunLoopCommonModes"; NSModalPanelRunLoopMode "NSModalPanelRunLoopMode"; NSEventTrackingRunLoopMode "NSEventTrackingRunLoopMode"; }
 
@@ -136,7 +140,9 @@ pub unsafe fn run(me_loop: Ref, mode: &str, until: f64, once: bool) -> i32 {
         }
         let extra = fds.len();
         if main { for e in &*&raw const EXTRA { fds.push([e.0, 1]); } }
-        let quick = did || l.stop || main && gcd::waiting();
+        let rush = |clear: bool| main && once && if clear { HURRY.swap(false, core::sync::atomic::Ordering::SeqCst) } else { HURRY.load(core::sync::atomic::Ordering::SeqCst) };
+        let quick = did || l.stop || main && gcd::waiting() || rush(false);
+        if let (false, true, Some(f)) = (quick, main, IDLE) { f(); }
         if !quick { tell(l, mode, 0x20); l.asleep = true; }
         let ms = if quick { 0.0 } else { ((first - CFAbsoluteTimeGetCurrent()) * 1000.0).clamp(0.0, 1e9) };
         // I socket portano la risposta nella metà alta del secondo numero.
@@ -165,7 +171,7 @@ pub unsafe fn run(me_loop: Ref, mode: &str, until: f64, once: bool) -> i32 {
         if main { did |= gcd::drain_main(); }
         v.into_iter().for_each(|r| CFRelease(r));
         objc_autoreleasePoolPop(pool);
-        if once && did { break 4; }
+        if once && (did | rush(true)) { break 4; }
         if l.stop { l.stop = false; break 2; }
         if CFAbsoluteTimeGetCurrent() >= until { break 3; }
         if !alive(l) { break 1; }

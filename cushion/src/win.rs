@@ -9,6 +9,7 @@
 //! Non ci sono: 32 bit, registro, rete, `CreateProcess`, DLL aperte a programma
 //! avviato, distruttori dei dati per thread.
 //! Una funzione che manca ferma il programma e dice il suo nome.
+pub(crate) mod image;
 mod pe;
 pub(crate) mod pipe;
 pub use pe::known_dll;
@@ -29,6 +30,8 @@ pub(crate) struct Win {
     peb: u64,
     /// Il programma e le sue librerie.
     modules: Vec<pe::Module>,
+    /// Quelle che anche gli altri processi tengono in memoria.
+    images: image::Pool,
     /// Le librerie di sistema chieste per nome, con la loro maniglia.
     system: Vec<(String, u64)>,
     /// Funzioni collegate finora: c'è un tetto.
@@ -55,6 +58,8 @@ pub(crate) struct Win {
     frozen: BTreeMap<i32, (u64, u64)>,
     /// Com'è finito ogni thread, finché si ricorda (`ENDED`).
     ended: BTreeMap<i32, u32>,
+    /// Chiamate in coda per un thread (`QueueUserAPC`): le fa lui, alla prima attesa che le lascia passare.
+    apc: BTreeMap<i32, Vec<[u64; 2]>>,
 }
 
 /// Le funzioni che ci sono, in ordine (`build.rs`).
@@ -89,6 +94,8 @@ fn fast(name: &str) -> &'static [u8] {
         "SetLastError" => b"\x65\x89\x0C\x25\x68\0\0\0\xC3",
         // mov eax, gs:[0x48] ; ret
         "GetCurrentThreadId" => b"\x65\x8B\x04\x25\x48\0\0\0\xC3",
+        // mov eax, gs:[0x40] ; ret
+        "GetCurrentProcessId" => b"\x65\x8B\x04\x25\x40\0\0\0\xC3",
         // mov eax, HEAP ; ret
         "GetProcessHeap" => b"\xB8\0\0\0\x10\xC3",
         // mov eax, gs:[0x48] ; cmp [rcx+16], rax ; je mia ; mov rdx, rax ; xor eax, eax ; lock cmpxchg [rcx+16], rdx ;
@@ -98,6 +105,16 @@ fn fast(name: &str) -> &'static [u8] {
         "LeaveCriticalSection" => b"\xFF\x49\x0C\x75\x08\x48\xC7\x41\x10\0\0\0\0\xC3",
         // xor eax, eax ; mov edx, 1 ; lock cmpxchg [rcx], rdx ; jne fuori ; ret ; fuori:
         "AcquireSRWLockExclusive" => b"\x31\xC0\xBA\x01\0\0\0\xF0\x48\x0F\xB1\x11\x75\x01\xC3",
+        // xor eax, eax ; mov edx, 1 ; lock cmpxchg [rcx], rdx ; sete al ; movzx eax, al ; ret
+        "TryAcquireSRWLockExclusive" => b"\x31\xC0\xBA\x01\0\0\0\xF0\x48\x0F\xB1\x11\x0F\x94\xC0\x0F\xB6\xC0\xC3",
+        // Già fatta: mov rax, [rcx] ; test al, 2 ; jz fuori ; and rax, -4 ; test r9, r9 ; jz via ; mov [r9], rax ; via:
+        // mov dword [r8], 0 ; mov eax, 1 ; ret ; fuori:
+        "InitOnceBeginInitialize" => b"\x48\x8B\x01\xA8\x02\x74\x19\x48\x83\xE0\xFC\x4D\x85\xC9\x74\x03\x49\x89\x01\x41\xC7\0\0\0\0\0\xB8\x01\0\0\0\xC3",
+        // rdtsc ; shl rdx, 32 ; or rax, rdx ; mov rdx, [TSC] ; test rdx, rdx ; jz fuori ; add rax, [TSC + 8] ; mul rdx ;
+        // shrd rax, rdx, 44 ; mov [rcx], rax ; mov eax, 1 ; ret ; fuori:
+        "QueryPerformanceCounter" => b"\x0F\x31\x48\xC1\xE2\x20\x48\x09\xD0\x48\x8B\x14\x25\0\x08\xFE\x7F\x48\x85\xD2\x74\x19\x48\x03\x04\x25\x08\x08\xFE\x7F\x48\xF7\xE2\x48\x0F\xAC\xD0\x2C\x48\x89\x01\xB8\x01\0\0\0\xC3",
+        // mov qword [rcx], 10000000 ; mov eax, 1 ; ret
+        "QueryPerformanceFrequency" => b"\x48\xC7\x01\x80\x96\x98\0\xB8\x01\0\0\0\xC3",
         // mov qword [rcx], 0 ; ret
         "ReleaseSRWLockExclusive" => b"\x48\xC7\x01\0\0\0\0\xC3",
         _ => b"",
@@ -112,6 +129,8 @@ const LAST: u64 = 0x68;
 const END: u64 = 2 * PAGE - 8;
 /// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
 const SHARED: u64 = 0x7FFE_0000;
+/// Lì dentro, dove Windows non mette niente: decimi di microsecondo per ciclo del TSC (per 2^44) e cicli da aggiungere.
+const TSC: u64 = SHARED + 0x800;
 /// Versione che si dichiara: Windows 10 22H2.
 const BUILD: u64 = 19045;
 /// Secondi fra il 1601 e il 1970, in decimi di microsecondo.
@@ -277,8 +296,11 @@ fn prot(p: u64) -> Option<u8> {
 
 impl Win {
     /// Le ore nella pagina condivisa, prima di ogni turno: parte bassa, alta, e ancora alta.
-    pub(crate) fn tick(mem: &mut Mem, w: &World) {
+    pub(crate) fn tick(mem: &mut Mem, w: &World, tsc: Option<(u64, u64)>) {
         let now = (w.mono)();
+        if let Some((off, hz)) = tsc.filter(|t| t.1 > 0) {
+            mem.poke(TSC, &pack(&[(((10_000_000u128 << 44) / hz as u128) as u64, 8), (off, 8)]));
+        }
         for (at, v) in [(0x08, now / 100), (0x14, filetime(w.real + now))] {
             mem.poke(SHARED + at, &pack(&[(v, 8), (v >> 32, 4)]));
         }
@@ -649,7 +671,8 @@ impl Session {
                     Some(o) => (183, o),
                     None => (0, $o),
                 };
-                if code == 0 && !n.is_empty() {
+                // Una zona con un nome vuoto («Local\\») vale come senza.
+                if code == 0 && !bare(&n).is_empty() {
                     self.label(&n, &o);
                 }
                 let h = handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0));
@@ -706,6 +729,7 @@ impl Session {
                 if a[0] as u32 != 0 {
                     win.ended.insert(tid, a[0] as u32);
                 }
+                win.apc.remove(&tid);
                 if win.ended.len() > ENDED {
                     win.ended.pop_first();
                 }
@@ -885,7 +909,6 @@ impl Session {
             },
             "GetCurrentProcess" => BAD,
             "GetCurrentThread" => THIS,
-            "GetCurrentProcessId" => pid as u64,
 
             // ---- Memoria ----
             "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
@@ -977,7 +1000,8 @@ impl Session {
             "MapViewOfFile" | "MapViewOfFileEx" => {
                 if let Some(Obj::Area(z, n)) = obj!(a[0]) {
                     let off = a[2] << 32 | a[3] & 0xFFFF_FFFF;
-                    if off % PAGE != 0 || off >= n || a[4] > n - off {
+                    let write = a[1] & 2 != 0;
+                    if off % PAGE != 0 || off >= n || a[4] > n - off || write && self.open_of(t, fd(a[0]))?.borrow().flags & 2 == 0 {
                         fail!(5, 0);
                     }
                     let n = or!(mem::up(if a[4] == 0 { n - off } else { a[4] }).ok_or(EINVAL), 0);
@@ -988,7 +1012,7 @@ impl Session {
                     if here % PAGE != 0 || here != 0 && mem.list().any(|x| x.0 < here.saturating_add(n) && here < x.1) {
                         fail!(487, 0);
                     }
-                    or!(mem.map(at, n, if a[1] & 2 != 0 { R | W } else { R }), 0);
+                    or!(mem.map(at, n, if write { R | W } else { R }), 0);
                     mem.share(at, z, off);
                     win.areas.insert(at, n);
                     return Ok(at);
@@ -1142,6 +1166,42 @@ impl Session {
                 };
                 put!(a[2], &pack(&[(0, 8), (kind, 8), (n, 8)]));
                 put64!(a[4], 24);
+                0
+            }
+            // Che cos'è una maniglia (2, `ObjectTypeInformation`). Il nome (1) non lo diciamo: vuoto.
+            "NtQueryObject" => {
+                let what = match obj!(a[0]) {
+                    None => return Ok(0xC000_0008),
+                    Some(Obj::Event(c, _)) if self.procs.values().any(|p| Rc::ptr_eq(&p.done, &c)) => "Process",
+                    Some(Obj::Event(..)) => "Event",
+                    Some(Obj::Thread(_)) => "Thread",
+                    Some(Obj::Area(..)) => "Section",
+                    Some(Obj::Port(_)) => "IoCompletion",
+                    Some(_) => "File",
+                };
+                // Le cose di base: gli attributi, che cosa si può fare con questa maniglia, quante ce ne sono.
+                if a[1] as u32 == 0 {
+                    if a[3] as u32 != 56 {
+                        return Ok(0xC000_0004);
+                    }
+                    let write = self.open_of(t, fd(a[0]))?.borrow().flags & 2 != 0;
+                    let can = match what { "Section" => 5 | 2 * write as u64, "File" => 0x12_0089 | 0x116 * write as u64, _ => 0x1F_FFFF };
+                    let mut o = pack(&[(0, 4), (can, 4), (1, 4), (1, 4)]);
+                    o.resize(56, 0);
+                    put!(a[2], &o);
+                    put32!(a[4], 56);
+                    return Ok(0);
+                }
+                let (head, text) = match a[1] as u32 { 1 => (16, vec![0; 2]), 2 => (0x68, wide(what)), _ => return Ok(0xC000_0003) };
+                let need = head + text.len() as u64;
+                put32!(a[4], need);
+                if (a[3] as u32 as u64) < need {
+                    return Ok(0xC000_0004);
+                }
+                let mut o = pack(&[(text.len() as u64 - 2, 2), (text.len() as u64, 2), (0, 4), (a[2] + head, 8)]);
+                o.resize(head as usize, 0);
+                o.extend(text);
+                put!(a[2], &o);
                 0
             }
             "OpenProcess" => {
@@ -1307,8 +1367,29 @@ impl Session {
             }
             // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
             "CreateMutexW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), a[2]),
-            "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
-                let many = name.starts_with("WaitForM");
+            "QueueUserAPC" => {
+                let id = match obj!(a[1]) {
+                    Some(Obj::Thread(id)) => id,
+                    _ if a[1] == BAD - 1 => tid,
+                    _ => fail!(6, 0),
+                };
+                let q = win.apc.entry(id).or_default();
+                if q.len() < 4096 { q.push([a[0], a[2]]); }
+                1
+            }
+            "HaikuApc" => match win.apc.get_mut(&tid).map(|q| q.remove(0)) {
+                Some([f, x]) => {
+                    win.apc.retain(|_, q| !q.is_empty());
+                    put!(a[0], &pack(&[(f, 8), (x, 8)]));
+                    1
+                }
+                None => 0,
+            },
+            "HaikuWaitOne" if a[2] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "HaikuWaitMany" if a[4] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "HaikuSleep" if a[1] as u32 != 0 && win.apc.contains_key(&tid) => 0xC0,
+            "WaitForSingleObject" | "HaikuWaitOne" | "WaitForMultipleObjects" | "HaikuWaitMany" => {
+                let many = matches!(name.as_str(), "WaitForMultipleObjects" | "HaikuWaitMany");
                 let (list, all, ms) = if many {
                     let n = (a[0] as u32 as u64).min(64);
                     (self.m(t)?.get(a[1], n * 8)?.chunks(8).map(|c| le(c, 0, 8)).collect(), a[2] as u32 != 0, a[3])
@@ -1336,8 +1417,8 @@ impl Session {
                 }
                 ready[0] as u64
             }
-            "Sleep" | "SleepEx" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
-            "Sleep" | "SleepEx" | "SwitchToThread" => {
+            "Sleep" | "HaikuSleep" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
+            "Sleep" | "HaikuSleep" | "SwitchToThread" => {
                 self.pass = true;
                 (name == "SwitchToThread") as u64
             }
@@ -1380,7 +1461,7 @@ impl Session {
                 put64!(a[0], 0);
                 0
             }
-            "AcquireSRWLockExclusive" | "TryAcquireSRWLockExclusive" | "AcquireSRWLockShared" | "TryAcquireSRWLockShared" => {
+            "AcquireSRWLockExclusive" | "AcquireSRWLockShared" | "TryAcquireSRWLockShared" => {
                 let v = self.m(t)?.u64(a[0])?;
                 let shared = name.ends_with("Shared");
                 if if shared { v & 1 != 0 } else { v != 0 } {
@@ -1406,7 +1487,7 @@ impl Session {
             }
             "TlsFree" | "FlsFree" => 1,
             // Qui arriva solo chi le cerca per nome: le esegue `fast`.
-            "TlsGetValue" | "FlsGetValue" | "TlsSetValue" | "FlsSetValue" | "GetLastError" | "SetLastError" | "GetCurrentThreadId" | "GetProcessHeap" | "LeaveCriticalSection" | "ReleaseSRWLockExclusive" => 0,
+            "TlsGetValue" | "FlsGetValue" | "TlsSetValue" | "FlsSetValue" | "GetLastError" | "SetLastError" | "GetCurrentThreadId" | "GetCurrentProcessId" | "GetProcessHeap" | "LeaveCriticalSection" | "ReleaseSRWLockExclusive" | "TryAcquireSRWLockExclusive" | "QueryPerformanceFrequency" => 0,
 
             // ---- Console e file ----
             "GetStdHandle" => match a[0] as i32 {
@@ -1450,7 +1531,17 @@ impl Session {
                         THIS => open(Obj::Thread(tid)),
                         h => self.procs.get(&from).and_then(|p| p.fds.get(fd(h) as usize)?.as_ref()).map(|f| f.open.clone()),
                     };
-                    let (Some(o), Some(p)) = (o, self.procs.get_mut(&to)) else { fail!(6, 0) };
+                    let (Some(mut o), Some(p)) = (o, self.procs.get_mut(&to)) else { fail!(6, 0) };
+                    // Un file o una memoria in comune si può dare solo da leggere, e chi l'ha così non lo può dare per scriverci.
+                    let bits = match o.borrow().obj { Obj::Area(..) => 0x5000_0002, Obj::File(_) => 0x5000_0006, _ => 0 };
+                    if bits != 0 && a[6] & 2 == 0 {
+                        let (write, had) = (a[4] & bits != 0, o.borrow().flags);
+                        if write && had & 2 == 0 {
+                            fail!(5, 0);
+                        }
+                        let (obj, pos) = (o.borrow().obj.clone(), o.borrow().pos);
+                        o = Rc::new(RefCell::new(Open { obj, pos, flags: if write { had } else { had & !0x402 }, list: Vec::new(), tries: 0 }));
+                    }
                     let i = p.fds.iter().position(Option::is_none).unwrap_or(p.fds.len());
                     if i >= crate::sys::FOPEN {
                         fail!(4, 0);
@@ -1582,6 +1673,8 @@ impl Session {
                         }
                         1
                     }
+                    // La maniglia c'è, ma non per questo.
+                    Err(Halt::E(EBADF)) => fail!(5, 0),
                     Err(Halt::E(e)) if e != mem::LATER => fail!(code(e), 0),
                     Err(h) => return Err(h),
                 }
@@ -1935,7 +2028,7 @@ impl Session {
                     return Ok(win.base);
                 }
                 let n = if name.ends_with('W') { wstr!(a[0]) } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[0], 4096)?).into_owned() };
-                match win.handle(self.m(t)?, &n) {
+                match win.handle(w, self.m(t)?, &n) {
                     Some(h) => h,
                     None => fail!(126, 0),
                 }
@@ -1947,7 +2040,7 @@ impl Session {
                     p if a[0] & 4 != 0 => win.modules.iter().find(|m| (m.base..m.base + m.len).contains(&p)).map(|m| m.base),
                     p => {
                         let n = wstr!(p);
-                        win.handle(self.m(t)?, &n)
+                        win.handle(w, self.m(t)?, &n)
                     }
                 };
                 put64!(a[2], h.unwrap_or(0));
@@ -2014,20 +2107,25 @@ impl Session {
                     },
                     None => String::new(),
                 };
+                // Queste `kernel32` non le ha, stanno solo in `api-ms-win-core-synch`: c'è chi (VLC) se le trova prende una strada che
+                // su Windows nessuno ha mai provato.
+                if matches!(n.as_str(), "WaitOnAddress" | "WakeByAddressSingle" | "WakeByAddressAll") && win.system.iter().any(|d| d.1 == a[0] && d.0.starts_with("kernel32")) {
+                    fail!(127, 0);
+                }
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
                 let it = win.modules.iter().position(|m| m.base == a[0] && m.base != win.base);
                 let gui = it.is_some_and(|m| win.modules[m].name == "huser.dll");
                 let r = match it {
-                    Some(m) if n.is_empty() && gui => pe::by_number("comctl32", a[1]).map_or(Ok(None), |n| win.export(mem, m, n, 0, 0)),
+                    Some(m) if n.is_empty() && gui => pe::by_number("comctl32", a[1]).map_or(Ok(None), |n| win.export(w, mem, m, n, 0, 0)),
                     // Le nostre due librerie si dividono quelle di Windows: se non ce l'ha una si guarda nell'altra.
-                    Some(m) if !gui || matches!(win.export(mem, m, &n, a[1], 0), Ok(Some(_))) => win.export(mem, m, &n, a[1], 0),
+                    Some(m) if !gui || matches!(win.export(w, mem, m, &n, a[1], 0), Ok(Some(_))) => win.export(w, mem, m, &n, a[1], 0),
                     _ if n.is_empty() => Ok(None),
                     _ if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
-                    _ => match win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)) {
+                    _ => match win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(w, mem, m, &format!("k_{n}"), 0, 0)) {
                         // Le finestre, se ci sono; e quello che offre il programma stesso.
-                        Ok(None) => match win.modules.iter().position(|m| m.name == "huser.dll").map_or(Ok(None), |m| win.export(mem, m, &n, 0, 0)) {
-                            Ok(None) => win.export(mem, 0, &n, a[1], 0),
+                        Ok(None) => match win.modules.iter().position(|m| m.name == "huser.dll").map_or(Ok(None), |m| win.export(w, mem, m, &n, 0, 0)) {
+                            Ok(None) => win.export(w, mem, 0, &n, a[1], 0),
                             r => r,
                         },
                         r => r,
@@ -2062,10 +2160,6 @@ impl Session {
             }
             "QueryPerformanceCounter" => {
                 put64!(a[0], (w.mono)() / 100);
-                1
-            }
-            "QueryPerformanceFrequency" => {
-                put64!(a[0], 10_000_000);
                 1
             }
             "GetTickCount" | "GetTickCount64" => (w.mono)() / 1_000_000,

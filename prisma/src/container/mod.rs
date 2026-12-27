@@ -50,6 +50,7 @@ pub enum Codec {
     Flac,
     Alac,
     Ac3,
+    Eac3,
     Pcm,
     PcmBe,
     PcmF32,
@@ -68,6 +69,8 @@ pub enum Format {
     Ts,
     /// AAC da solo, un'intestazione ADTS davanti a ogni pacchetto.
     Adts,
+    /// Dolby Digital (Plus) da solo.
+    Ac3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -157,6 +160,7 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         [b'Y', b'U', b'V', b'4', b'M', b'P', b'E', b'G', b'2', ..] => Format::Y4m,
         _ if ts::sync(b).is_some() => Format::Ts,
         _ if ts::adts(b).and_then(|(_, n)| ts::adts(b.get(n..)?)).is_some() => Format::Adts,
+        [0x0B, 0x77, ..] if crate::audio::ac3::unit(b).is_some_and(|u| b.len() == u.0 || crate::audio::ac3::unit(&b[u.0..]).is_some()) => Format::Ac3,
         _ => return None,
     })
 }
@@ -185,6 +189,7 @@ pub fn demux(b: &[u8]) -> Result<Demuxed> {
         Format::Y4m => y4m::demux(b)?,
         Format::Ts => ts::demux(b)?,
         Format::Adts => ts::demux_adts(b),
+        Format::Ac3 => ts::demux_ac3(b),
     };
     Ok(Demuxed { format: f, tracks, packets, meta })
 }

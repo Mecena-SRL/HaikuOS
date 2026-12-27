@@ -207,6 +207,8 @@ pub enum Isa {
     Sm50,
     /// Intel dall'8ª all'11ª generazione.
     Eu,
+    /// AMD GCN, dalle Radeon HD 7000 alle Vega.
+    Gcn,
     /// AMD RDNA 1 e 2.
     Rdna,
     /// Qualcomm Adreno 3xx.

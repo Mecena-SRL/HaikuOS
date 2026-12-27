@@ -14,6 +14,8 @@ rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, featur
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
 webpki-root-certs = "1"
 getrandom = { version = "0.2", features = ["linux_disable_fallback"] } # solo la chiamata di sistema, niente libc
+# Immagini PNG, JPEG, GIF, BMP, ICO, WebP: i lettori di HaikuOS.
+prisma = { path = "../../prisma" }
 
 [profile.release]
 opt-level = "s"

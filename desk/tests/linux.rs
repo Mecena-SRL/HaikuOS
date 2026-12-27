@@ -4,7 +4,7 @@
 #[path = "../../cushion/tests/host/mod.rs"]
 mod host;
 use haiku_cushion::Machine;
-use haiku_desk::app::AppKind;
+use haiku_desk::app::{AppKind, MenuItem};
 use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
 use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
@@ -251,7 +251,7 @@ fn pacchetto_del_mac() {
     d.tick(1000);
     let dl = d.fs.downloads;
     let cpp = include_bytes!("../../apps/bin/mac-cpp-x86_64");
-    // Lo stesso, ma vuole la libreria delle finestre: si dice, e non si installa.
+    // Lo stesso, ma vuole la libreria delle finestre.
     let mut finestre = cpp.to_vec();
     let at = finestre.windows(22).position(|w| w == b"/usr/lib/libc++.1.dyli").unwrap();
     finestre[at..at + 22].copy_from_slice(b"/L/AppKit.framework/Ap");
@@ -268,7 +268,7 @@ fn pacchetto_del_mac() {
     assert_eq!((a.id.as_str(), a.name.as_str(), a.version, a.entry.as_str()), ("mac.prova", "Prova", [1, 2, 3], "Applications/Prova.app/Contents/MacOS/prova"));
     let a = app(solo).1;
     assert_eq!((a.id.as_str(), a.version, a.entry.as_str()), ("mac.conta", [1, 4, 0], "usr/local/bin/conta"));
-    assert!(haiku_desk::exe::pacco(&d.fs, finestre).unwrap_err().contains("con le finestre"));
+    assert_eq!((a.window.is_some(), app(finestre).1.window.is_some()), (false, true));
 
     let mut t = T(d, 0, 1000);
     t.1 = t.0.open(AppKind::Installer, Some(pkg));
@@ -541,6 +541,81 @@ fn clic(t: &mut T, (x, y): (i32, i32), right: bool) {
     t.0.pointer(x, y);
     t.0.event(Event::Button { left: !right, right, middle: false });
     t.0.event(Event::Button { left: false, right: false, middle: false });
+}
+
+/// I comandi di AppKit (`apps/mac/comandi.m`): ogni gesto cambia il titolo. Poi salva un file dalla nostra finestra, e Invio è «Fine».
+#[test]
+fn finestra_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri_con(include_bytes!("../../apps/bin/mac-comandi-x86_64"), "", "comandi");
+    schermo(&mut t);
+    titolo(&mut t, "Comandi");
+    let tasto = |t: &mut T, k| { t.0.key(k, Mods::NONE); schermo(t); };
+    let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
+    tasto(&mut t, Key::Char('x'));
+    titolo(&mut t, "tasto x");
+    // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
+    let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
+    let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
+    assert_eq!(menu(&mut t), ("Informazioni su Comandi |- |Esci da Comandi Ctrl Q".into(), vec!["Vista: Griglia Ctrl G|-Di nessuno |Zoom › Doppio Ctrl Maiusc D|- |Zoom › Vicino Ctrl +".into()]));
+    let barra = |t: &mut T, n: &str| {
+        if t.0.isola_view().iter().all(|v| v.1 != n) {
+            let r = t.0.freccia_isola();
+            clic(t, (r.cx(), r.cy()), false);
+        }
+        let r = t.0.isola_view().into_iter().find(|v| v.1 == n).unwrap().0;
+        clic(t, (r.cx(), r.cy()), false);
+        schermo(t);
+    };
+    let voce = |t: &mut T, i| { let r = t.0.menu_rect_of(i); clic(t, (r.cx(), r.cy()), false); schermo(t); };
+    barra(&mut t, "");
+    assert_eq!(t.0.isola_view().iter().map(|v| &v.1[..]).collect::<Vec<_>>(), ["", "Vista"]);
+    voce(&mut t, 0);
+    titolo(&mut t, "voce Informazioni su Comandi 1");
+    barra(&mut t, "Vista");
+    voce(&mut t, 0);
+    titolo(&mut t, "voce Griglia 1");
+    assert!(menu(&mut t).1[0].starts_with("Vista: ✓Griglia"));
+    t.0.key(Key::Char('g'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    titolo(&mut t, "voce Griglia 0");
+    // Un menu dentro il menu si apre di fianco: col puntatore, poi coi tasti.
+    let righe = |t: &mut T| t.0.menu_view().into_iter().map(|v| v.1).collect::<Vec<_>>();
+    barra(&mut t, "Vista");
+    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom"]);
+    let r = t.0.menu_rect_of(2);
+    t.0.pointer(r.cx(), r.cy());
+    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom", "Doppio", "", "Vicino"]);
+    let r = t.0.menu_view()[3].0;
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    titolo(&mut t, "voce Doppio 1");
+    barra(&mut t, "Vista");
+    for k in [Key::Down, Key::Down, Key::Right, Key::Left, Key::Right, Key::Enter] {
+        tasto(&mut t, k);
+    }
+    titolo(&mut t, "voce Doppio 0");
+    premi(&mut t, 30, 79);
+    titolo(&mut t, "Ricorda la scelta 0");
+    premi(&mut t, 250, 113);
+    titolo(&mut t, "Grande 1");
+    premi(&mut t, 120, 154);
+    tasto(&mut t, Key::Down);
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "Documento PDF 2");
+    premi(&mut t, 287, 266);
+    tasto(&mut t, Key::Esc);
+    titolo(&mut t, "avviso 1001");
+    premi(&mut t, 182, 266);
+    t.text("nota");
+    tasto(&mut t, Key::Enter);
+    titolo(&mut t, "salvato");
+    t.wait(3000);
+    let n = t.0.fs.lookup(t.0.fs.docs, "nota.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(n).kind, Kind::Text(s) if s == "ciao dal Mac\n"));
+    tasto(&mut t, Key::Enter);
+    t.wait(200);
+    assert!(t.0.window_ids().is_empty());
 }
 
 /// Un programma con le finestre (`apps/win/finestra.c`): ognuna è un foglio, e chiusa l'ultima il programma finisce.
@@ -1168,7 +1243,7 @@ fn menu_windows() {
     assert_eq!(titoli(&mut t), ["comando 100 da 1"]);
     // Il tasto destro: si sceglie con la tastiera, o si chiude e basta.
     let f = t.0.frame_of(id).unwrap();
-    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
+    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Right, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
         clic(&mut t, (f.cx(), f.cy()), true);
         schermo(&mut t);
         tasti.iter().for_each(|&k| t.0.key(k, Mods::NONE));
@@ -1348,6 +1423,8 @@ fn finestra_installa() {
     // La scrivania ridisegna solo ciò che cambia: lo schermo è sempre lo stesso.
     let mut px = vec![0u32; 1280 * 800];
     let mut foto = |t: &mut T| {
+        // I passi disegnano anche altrove: qui si rifà tutto.
+        t.0.invalidate();
         t.0.frame(&mut px, 1280);
         n.set(n.get() + 1);
         if let Ok(c) = std::env::var("FOTO") {
@@ -1414,7 +1491,7 @@ fn gira(t: &mut T, ms: u64) {
     }
 }
 
-/// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
+/// Un passo di `PASSI`: `x,y` clic, `@x,y` e `su:x,y` clic e puntatore in un punto dello schermo, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
 /// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
@@ -1459,6 +1536,11 @@ fn passo(t: &mut T, p: &str) {
         t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
     } else if let Some(x) = p.strip_prefix("F") {
         t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
+    } else if let Some((x, y)) = p.strip_prefix('@').and_then(|p| p.split_once(',')) {
+        // Un punto dello schermo, per la barra di sistema.
+        clic(t, (x.parse().unwrap(), y.parse().unwrap()), false);
+    } else if let Some((x, y)) = p.strip_prefix("su:").and_then(|p| p.split_once(',')) {
+        t.0.pointer(x.parse().unwrap(), y.parse().unwrap());
     } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
         t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
@@ -1480,6 +1562,7 @@ fn passo(t: &mut T, p: &str) {
 fn prova_exe() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::var("EXE").unwrap();
+    PORTA.store(std::env::var("RETE").map_or(0, |p| p.parse().unwrap()), Ordering::Relaxed);
     let nome = std::path::Path::new(&exe).file_name().unwrap().to_str().unwrap();
     let (mut t, _) = apri_con(&std::fs::read(&exe).unwrap(), &std::env::var("CARTELLA").unwrap_or_default(), nome);
     schermo(&mut t);

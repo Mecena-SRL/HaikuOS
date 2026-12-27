@@ -5,7 +5,9 @@ mod scene;
 
 use banco::Banco;
 use carta::{casuale, fra, Tri};
-use h3d::immagini::{descrivi, Bordo, Chi, Conto, Formato, Immagine, Lettura, Miscela, Numeri, Peso, Uscita};
+use h3d::formati::{Formato, Numeri};
+use h3d::immagini::{Bordo, Domanda, Lettore, Lettura, Lontana, Vista};
+use h3d::miscela::{Chi, Conto, Miscela, Peso, Uscita};
 use h3d::programmi::*;
 use h3d::quadro::*;
 use scene::*;
@@ -56,7 +58,6 @@ impl Fase for Prova {
 #[derive(Clone)]
 struct Colpo {
     prova: Prova,
-    fila: Fila,
     uscite: Vec<Uscita>,
     d: Disegno,
     passo: [f32; 2],
@@ -141,8 +142,14 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4]) -> Vec<Px> {
     for c in colpi {
         let ([x, y, lx, ly], [a, b]) = (c.d.vista, c.d.limiti);
         let vista = [lx / 2.0, ly / 2.0, b - a, x + lx / 2.0, y + ly / 2.0, a];
+        // Quanto è dentro la vista il centro di un pixel: fuori non si disegna.
+        let lato = |p: u32, da: f32, lungo: f32| {
+            let q = p as f64 + 0.5 - da as f64;
+            q.min(lungo as f64 - q)
+        };
+        let dentro = |px: u32, py: u32| lato(px, x, lx).min(lato(py, y, ly));
         for (i, t) in (0..c.d.istanze).flat_map(|i| (0..c.d.triangoli).map(move |t| (i, t))) {
-            let quali = match c.fila {
+            let quali = match c.d.fila {
                 Fila::Sciolti => [3 * t, 3 * t + 1, 3 * t + 2],
                 Fila::Striscia if t % 2 == 1 => [t, t + 2, t + 1],
                 Fila::Striscia => [t, t + 1, t + 2],
@@ -159,8 +166,8 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4]) -> Vec<Px> {
             let piano = *piani.entry((posti.map(|p| p.map(f32::to_bits)), vista.map(f32::to_bits))).or_insert(quanti);
             let [x0, y0, lx, ly] = c.d.forbici;
             for (x, y) in (y0..(y0 + ly).min(h)).flat_map(|y| (x0..(x0 + lx).min(w)).map(move |x| (x, y))) {
-                let p = tri.punto(x, y);
-                if !p.dentro && !p.incerto {
+                let (p, bordo) = (tri.punto(x, y), dentro(x, y));
+                if !p.dentro && !p.incerto || bordo < -0.004 {
                     continue;
                 }
                 let px = &mut fuori[(y * w + x) as usize];
@@ -175,7 +182,7 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4]) -> Vec<Px> {
                 }
                 let (z, piano) = if c.prova.tardi { (((x + 3 * y) & 7) as f64 * 0.125, 1 << 30 | (x + 3 * y) as usize & 7) } else { (p.z, piano) };
                 let come = if piano == px.piano { 2 } else if z < px.z { 1 } else { 4 };
-                let incerto = p.incerto || vicino(p.z, a) || vicino(p.z, b) || piano != px.piano && (z - px.z).abs() < 2e-5 || c.prova.scarta && (val[0] - 0.3).abs() < 1e-4;
+                let incerto = p.incerto || bordo < 0.004 || vicino(p.z, a) || vicino(p.z, b) || piano != px.piano && (z - px.z).abs() < 2e-5 || c.prova.scarta && (val[0] - 0.3).abs() < 1e-4;
                 px.incerto |= incerto;
                 if c.d.passa & come == 0 || c.prova.scarta && val[0] < 0.3 {
                     continue;
@@ -242,9 +249,9 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato]) -> Colpo {
         .collect();
     Colpo {
         prova,
-        fila,
         uscite,
         d: Disegno {
+            fila,
             istanze: 1 + casuale(s) % 4,
             prima_istanza: casuale(s) % 2,
             vertice,
@@ -295,8 +302,8 @@ fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, 
     let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: (0..uscite as u32).map(|k| IMMAGINE + pixel * k).collect(), fondo: Some(fondo) }, misure);
     let mut programmi: Vec<(&Colpo, Programma)> = Vec::new();
     for c in colpi.iter() {
-        let suo = programmi.iter().position(|(p, _)| (p.prova, p.fila, &p.uscite) == (c.prova, c.fila, &c.uscite)).unwrap_or_else(|| {
-            programmi.push((c, Programma::nuovo(&mut b.gpu, &c.prova, c.fila, &c.uscite).unwrap()));
+        let suo = programmi.iter().position(|(p, _)| (p.prova, &p.uscite) == (c.prova, &c.uscite)).unwrap_or_else(|| {
+            programmi.push((c, Programma::nuovo(&mut b.gpu, &c.prova, &c.uscite).unwrap()));
             programmi.len() - 1
         });
         r.disegna(&programmi[suo].1, &c.d);
@@ -381,11 +388,13 @@ impl Fase for Dove {
         Cubo(self.0).vertice(v)
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
-        let img = Immagine { g: p.g, mem: p.mem, chi: p.mem, posto: p.costanti + 16, come: self.0 };
+        let img = Vista::nota(p.g, p.mem, p.mem, p.costanti + 16, &Formato::RGBA8);
         let uv = |q: Punto<'a>| [p.valore(0, q), p.valore(1, q)];
         let qui = uv(p.qui);
         let [d, e] = p.accanto().map(|(q, verso)| (uv(q), verso)).map(|(q, verso)| [(q[0] - qui[0]) * verso, (q[1] - qui[1]) * verso]);
-        Tinta { colori: vec![[qui[0], qui[1], d[0], d[1]], [e[0], e[1], img.lontana(d, e), p.qui.q]], ..Default::default() }
+        let cambia = [d, e].map(|[u, v]| [u, v, p.g.k(0.0)]);
+        let [_, lontana] = img.quale_livello(&Lettore::noto(self.0), &Domanda::nuova(p.g, qui, Some(Lontana::Cambia(cambia))));
+        Tinta { colori: vec![[qui[0], qui[1], d[0], d[1]], [e[0], e[1], lontana, p.qui.q]], ..Default::default() }
     }
 }
 
@@ -394,19 +403,19 @@ impl Fase for Dove {
 fn in_prospettiva() {
     let mut b = Banco::nuovo(1 << 21, 1 << 23, true);
     let [w, h] = [320, 240];
-    let come = Lettura { formato: Formato::RGBA8, bordo: [Bordo::Ripete; 2], sfuma: [true; 2], sfuma_livelli: true };
+    let come = Lettura { bordo: [Bordo::Ripete; 3], ..Lettura::default() };
     let uscita = Uscita::nuova(Formato { canali: [0, 32, 64, 96].map(|k| (k, 32)), numeri: Numeri::Float });
-    let p = Programma::nuovo(&mut b.gpu, &Dove(come), Fila::Sciolti, &[uscita; 2]).unwrap();
+    let p = Programma::nuovo(&mut b.gpu, &Dove(come), &[uscita; 2]).unwrap();
     let (colori, fondo, passo) = ([1 << 19, 1 << 20], 1 << 18, w * h * 4);
     let mut s = 0x1357_2468_0f0f_a5a5;
     for giro in 0..12 {
         let m = matrice(fra(&mut s, -3.0, 3.0), fra(&mut s, -1.5, 1.5), fra(&mut s, 2.2, 9.0), w as f32 / h as f32);
         let mem = b.mem();
         mem[..16].copy_from_slice(&m.map(f32::to_bits));
-        mem[16..32].copy_from_slice(&descrivi(1 << 16, 128, 64, 1, 1).0);
-        mem[32] = 1;
+        mem[16..CUBI as usize].copy_from_slice(&piana(1 << 16, [128, 64], 1, &Formato::RGBA8));
+        mem[CUBI as usize] = 1;
         let v = cubo();
-        v.iter().zip(&mut mem[33..]).for_each(|(v, m)| *m = v.to_bits());
+        v.iter().zip(&mut mem[CUBI as usize + 1..]).for_each(|(v, m)| *m = v.to_bits());
         colori.iter().for_each(|c| mem[*c as usize..][..passo as usize].fill(0));
         mem[fondo as usize..][..(w * h) as usize].fill(1.0f32.to_bits());
         let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: colori.to_vec(), fondo: Some(fondo) }, Misure::default());
@@ -486,7 +495,7 @@ fn pavimenti() {
     let mut s = 0x4242_1111_9999_0007;
     let giri = std::env::var("GIRI").map_or(200, |g| g.parse().unwrap());
     let mut b = Banco::nuovo(1 << 18, 1 << 22, true);
-    let p = Programma::nuovo(&mut b.gpu, &Conta, Fila::Sciolti, &[somma()]).unwrap();
+    let p = Programma::nuovo(&mut b.gpu, &Conta, &[somma()]).unwrap();
     let (mut visti, mut storti) = (0, 0);
     for giro in 0..giri {
         let [w, h] = [128 + casuale(&mut s) % 128, 128 + casuale(&mut s) % 128];
@@ -538,7 +547,7 @@ fn quadretti() {
     let mut s = 0x2222_7777_0003_5151;
     let giri = std::env::var("GIRI").map_or(500, |g| g.parse().unwrap());
     let mut b = Banco::nuovo(1 << 18, 1 << 22, true);
-    let p = Programma::nuovo(&mut b.gpu, &Conta, Fila::Sciolti, &[somma()]).unwrap();
+    let p = Programma::nuovo(&mut b.gpu, &Conta, &[somma()]).unwrap();
     let lato = 128;
     for giro in 0..giri {
         let lontano = [10.0, 3000.0, 12_000.0, 100_000.0f32][giro % 4];

@@ -1,5 +1,5 @@
 //! Come si accendono e si spengono la memoria, la fila delle code e il motore di calcolo di una scheda
-//! Pascal. Registri, valori e ordine da nouveau (Linux, `drivers/gpu/drm/nouveau/nvkm`: `subdev/{mc,fb,bar,
+//! Pascal o Maxwell. Registri, valori e ordine da nouveau (Linux, `drivers/gpu/drm/nouveau/nvkm`: `subdev/{mc,fb,bar,
 //! mmu,top}`, `engine/{fifo,gr}`; Copyright 2012-2022 Red Hat Inc., licenza MIT), confrontati coi manuali di
 //! NVIDIA (`open-gpu-doc`) e col suo driver per le schede Tegra (`linux-nvgpu`), tutti e due MIT.
 //!
@@ -14,8 +14,8 @@ use haiku_nvgr::ctx::{self, attrib_cb_size, Bufs, BUNDLE_SIZE, PAGEPOOL_SIZE};
 use haiku_nvgr::init::{self, Bar};
 use haiku_nvgr::topo::Topo;
 
-use super::falcon::{Desk, Files, FECS, GPCCS};
-use super::pages::{BIG, BLOCK, CHANNEL, CODE, DOOR, IMAGE, LIST, MB, OWN, POOLS, SEEN};
+use super::falcon::{Desk, Files};
+use super::pages::{seen, BIG, BLOCK, CHANNEL, CODE, DOOR, IMAGE, LIST, MB, OWN, POOLS};
 use super::Regs;
 use crate::board::PAGE;
 
@@ -62,6 +62,8 @@ pub struct Unit {
 pub struct Hw<H, R> {
     pub host: H,
     pub io: R,
+    /// È un Maxwell.
+    pub old: bool,
     /// Byte di memoria.
     pub size: u64,
     /// Il motore di calcolo.
@@ -161,7 +163,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         let mut ok = self.land() && self.until(WAIT, |h| h.io.r32(0x10_0c80) & 0xff << 16 != 0);
         let v = top >> 12 << 4;
         self.io.w32(0x10_0cb8, v as u32);
-        self.io.w32(0x10_0cec, (v >> 32) as u32);
+        if !self.old {
+            self.io.w32(0x10_0cec, (v >> 32) as u32);
+        }
         self.io.w32(0x10_0cbc, 1 << 31 | 1);
         ok &= self.until(WAIT, |h| h.io.r32(0x10_0c80) & 1 << 15 != 0);
         if !ok {
@@ -198,17 +202,37 @@ impl<H: Host, R: Regs> Hw<H, R> {
         None
     }
 
+    /// Byte di memoria.
+    fn sum(&self) -> u64 {
+        let r = |at| self.io.r32(at);
+        if !self.old {
+            let v = r(0x10_0ce0);
+            let size = (v as u64 >> 4 & 0x3f) << (20 + (v & 0xf));
+            return if v >> 30 & 1 != 0 { size / 16 * 15 } else { size };
+        }
+        // Un Maxwell lo dice a pezzi, con le cache che li servono. Conta ciò che ogni cache serve alla pari:
+        // il resto (mezzo GB nella GTX 970) sta altrove, è lento, e non si usa.
+        let [parts, caches, chips] = [(0x2_2438, 16), (0x2_2450, 8), (0x2_2458, 2)].map(|(at, max)| r(at).min(max));
+        let (mut each, mut n) = (u32::MAX, 0);
+        for f in (0..parts).filter(|f| r(0x2_1d38) >> f & 1 == 0) {
+            let live = (!r(0x2_1d70 + 4 * f) & ((1 << caches) - 1)).count_ones();
+            let mb: u32 = (f * chips..(f + 1) * chips).filter(|c| r(0x2_1c14) >> c & 1 == 0).map(|c| r(0x11_020c + 0x1000 * c)).sum();
+            if mb > 0 && live > 0 {
+                (each, n) = (each.min(mb / live), n + live);
+            }
+        }
+        each as u64 * n as u64 * MB
+    }
+
     /// Guarda la scheda senza cambiarla: quanta memoria ha, e il pezzo libero più grande. `screen` è ciò
     /// che si vede sullo schermo.
     pub fn look(&mut self, screen: (u64, u64)) -> Result<(u64, u64), Error> {
-        let v = self.io.r32(0x10_0ce0);
-        let size = (v as u64 >> 4 & 0x3f) << (20 + (v & 0xf));
-        self.size = if v >> 30 & 1 != 0 { size / 16 * 15 } else { size };
+        self.size = self.sum();
         // Il firmware tiene per sé l'inizio e la fine, e le uscite video ciò che dicono i loro registri: il
         // testo dell'avvio, il loro stato, i loro comandi. Ciò che le tabelle non mostrano non si usa.
-        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB).min(SEEN), self.size), screen].into();
+        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB).min(seen(self.old)), u64::MAX), screen].into();
         if self.io.r32(0x2_1c04) & 1 == 0 {
-            for (at, on, len) in [(0x61_9f04, 9, MB), (0x61_0010, 9, 64 << 10), (0x61_1494, 1, PAGE)] {
+            for (at, on, len) in [(0x61_9f04, 9, MB), (0x61_0010, 9, 64 << 10), (if self.old { 0x61_0494 } else { 0x61_1494 }, 1, PAGE)] {
                 let v = self.io.r32(at);
                 if v & (on | 3) == on {
                     let from = (v as u64 & !0xf) << 8;
@@ -233,7 +257,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Ok((from, to))
     }
 
-    /// Prepara la scheda: niente interruzioni, tutto acceso, le tabelle nel formato nuovo. `blank` è una
+    /// Prepara la scheda: niente interruzioni, tutto acceso, le tabelle nel formato di `pages`. `blank` è una
     /// pagina di RAM a perdere, `spare` due della sua memoria.
     pub fn open(&mut self, blank: u64, spare: u64) {
         for at in [0x180, 0x184, POWER] {
@@ -244,7 +268,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.io.w32(at, (page >> 8) as u32);
         }
         self.set(0x10_0cc4, 3 << 17, 0);
-        self.set(0x10_0c14, 1 << 18, 0);
+        if !self.old {
+            self.set(0x10_0c14, 1 << 18, 0);
+        }
         self.set(0x10_0c80, 0, 3 << 11);
     }
 
@@ -302,20 +328,19 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Mette in moto il motore di calcolo e prepara lo stato da cui parte un programma, nel blocco a `at`.
-    pub fn engine(&mut self, desk: &Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), Error> {
-        self.start(desk, files, topo, at).map_err(|e| {
+    /// `ram`: vedi `helpers`.
+    pub fn engine(&mut self, desk: &mut Desk, files: &Files, ram: &mut [u8], topo: &Topo, at: u64) -> Result<(), Error> {
+        self.start(desk, files, ram, topo, at).map_err(|e| {
             self.io.note(format_args!("il motore di calcolo non parte: {e}"));
             self.tell(at);
             Error::Lost
         })
     }
 
-    fn start(&mut self, desk: &Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), &'static str> {
+    fn start(&mut self, desk: &mut Desk, files: &Files, ram: &mut [u8], topo: &Topo, at: u64) -> Result<(), &'static str> {
         let [fixed, state, bundle, method] = files.lists;
         init::gr(self, topo, pairs(fixed))?;
-        for who in [FECS, GPCCS] {
-            self.fetch(desk, who)?;
-        }
+        self.helpers(desk, files, ram)?;
         let size = init::ctxctl(self)?.image as u64;
         let (image, own) = (at + IMAGE + AHEAD, OWN + at);
         let pools = Bufs {

@@ -315,7 +315,7 @@ pub fn loop_at(id: u16) -> Loop {
         (5, 7) => "Archi pizzicato",
         (5, _) => if var % 3 == 2 { "Archi pizzicato" } else { "Archi" },
         (6, _) => if var % 2 == 0 { "Coro aah" } else { "Coro ooh" },
-        (7, 4) | (7, 6) => if var % 2 == 0 { "Sax contralto" } else { "Flauto" },
+        (7, 4) | (7, 6) => if var % 2 == 0 { "Sax tenore" } else { "Flauto" },
         (7, 5) => "Corno",
         (7, 7) => if var % 2 == 0 { "Clarinetto" } else { "Flauto" },
         (7, _) => if var % 3 == 1 { "Trombone" } else { "Sezione fiati" },

@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use haudio::engine::Play;
 use haudio::midi::Msg;
 use haudio::smf::Song;
@@ -35,6 +35,11 @@ pub trait Voce {
     fn ritardo(&mut self) -> Option<u32> {
         None
     }
+    /// Di un `Ascolta`: aggiunge in `q31` (sinistro e destro) ciò che è entrato dall'ultima volta. Dice quanti
+    /// fotogrammi sono entrati in tutto, e da quanti milionesimi di secondo è entrato l'ultimo. `None`: non c'è più.
+    fn raccogli(&mut self, _q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+        None
+    }
 }
 
 /// Chi calcola il suono da sé, un pezzo alla volta: gira su un processore libero, svegliato dalla scheda
@@ -53,6 +58,9 @@ pub enum Cosa {
     Fonte(u32, u8, Box<dyn Fonte>),
     Note(Song),
     Viva(u32, Box<dyn Play>, bool),
+    /// Ciò che entra dal microfono, da registrare: intero, anche quando chi ascolta dal vivo tace o salta. Si prende con
+    /// `Voce::raccogli`, almeno una volta al secondo.
+    Ascolta(u32),
 }
 
 pub type Apri = fn(Cosa) -> Option<Box<dyn Voce>>;
@@ -64,6 +72,17 @@ pub fn set_apri(f: Apri) {
     APRI.store(f as *mut (), Ordering::Release);
 }
 
+/// Qualcuno ascolta il microfono, chiunque sia: lo dice il motore, e il sistema lo mostra come la fotocamera.
+static REGISTRA: AtomicBool = AtomicBool::new(false);
+
+pub fn set_registra(si: bool) {
+    REGISTRA.store(si, Ordering::Relaxed);
+}
+
+pub fn registra() -> bool {
+    REGISTRA.load(Ordering::Relaxed)
+}
+
 pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
     let p = APRI.load(Ordering::Acquire);
     // SAFETY: ci scrive solo `set_apri`, una funzione di quel tipo.
@@ -73,7 +92,7 @@ pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
 /// Un file che dal nome e dai byte è un brano diventa `Kind::Audio`, coi suoi titoli.
 pub fn riconosci(nome: &str, b: Vec<u8>) -> Kind {
     let e = crate::app::estensione(nome);
-    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
+    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "ac3", "eac3", "ec3", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
         return Kind::Office(b);
     }
     let (ms, t) = if b.starts_with(b"MThd") {

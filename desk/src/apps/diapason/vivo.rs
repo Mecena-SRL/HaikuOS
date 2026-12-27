@@ -20,7 +20,7 @@ pub(super) struct Dita {
     pub su: bool,
     pub sordo: bool,
     /// La traccia aperta nel motore, se le è stato aperto l'ingresso, e quando si è provata l'ultima nota.
-    aperta: Option<usize>,
+    pub aperta: Option<usize>,
     voce: bool,
     prova: u32,
     /// I tasti del computer giù: quale, che nota fa, quando si è ripetuto. E la nota sotto il puntatore.
@@ -58,7 +58,7 @@ impl Diapason {
     }
     /// Il Do da cui partono i tasti del computer: i bassi e le chitarre più giù.
     fn primo_do(&self) -> i32 {
-        let cat = self.song.tracks.get(self.traccia).map_or(0, |t| t.patch().cat);
+        let cat = self.song.tracks.get(self.viva()).map_or(0, |t| t.patch().cat);
         12 * (match cat { 4 => 3, 3 => 4, _ => 5 } + self.dita.ottava).clamp(1, 8)
     }
     /// Si vede la tastiera in fondo.
@@ -94,7 +94,7 @@ impl Diapason {
         let Some(t) = self.dita.aperta else { return false };
         let (ora, d) = (self.prima, &self.dita);
         let strumento = |t: usize| t < self.song.tracks.len() && !suona::canta(&self.song, t);
-        if d.su && t != self.traccia {
+        if d.su && t != self.viva() {
             // La mano segue la traccia scelta, ma un microfono si apre solo quando lo si chiede.
             self.dal_vivo(!d.voce && strumento(self.traccia));
             return true;
@@ -125,7 +125,11 @@ impl Diapason {
     /// Un tasto del computer, mentre si suona; falso se non è suo.
     pub(super) fn tasto_vivo(&mut self, k: Key, m: Mods) -> bool {
         if k == Key::Esc && self.dita.su {
-            self.dal_vivo(false);
+            if self.presa.su {
+                self.smetti();
+            } else {
+                self.dal_vivo(false);
+            }
             return true;
         }
         let Key::Char(c) = k else { return false };
@@ -137,7 +141,7 @@ impl Diapason {
             g.2 = ora;
             return true;
         }
-        let colpi = self.a_colpi(self.traccia);
+        let colpi = self.a_colpi(self.viva());
         if let Some(i) = if colpi { COLPI } else { PIANO }.chars().position(|x| x == c) {
             let n = if colpi { RITMO[i].0 } else { (self.primo_do() + i as i32).min(127) as u8 };
             // Col Maiusc più forte.
@@ -226,7 +230,7 @@ impl Diapason {
     /// La tastiera in fondo alla finestra: i tasti che si suonano col computer hanno la loro lettera, quelli giù
     /// (anche da una tastiera MIDI) il colore della traccia. Per la batteria, un riquadro per tamburo.
     pub(super) fn tastiera(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
-        let t = self.traccia;
+        let t = self.viva();
         let Some(tr) = self.song.tracks.get(t) else { return };
         let c = vista::aspetto(tr).1;
         let (testa, corpo) = r.split_top(TITOLO);

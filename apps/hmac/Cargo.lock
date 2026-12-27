@@ -350,6 +350,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "libm",
+ "prisma",
  "rustls",
  "rustls-rustcrypto",
  "rustls-webpki 0.103.17",
@@ -364,6 +365,10 @@ checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "inout"
@@ -562,6 +567,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
+]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
+dependencies = [
+ "hvideo",
 ]
 
 [[package]]

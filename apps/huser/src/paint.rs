@@ -238,10 +238,10 @@ pub struct PaintStruct {
 }
 
 w! {
-    fn GetDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
-    fn GetWindowDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
+    fn GetDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
+    fn GetWindowDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
     fn GetDCEx(h: Hwnd, rgn: usize, f: u32) -> usize {
-        if h == 0 {
+        if wnd::bare(h) == 0 {
             return dc::CreateCompatibleDC(0);
         }
         let only = if f & 0xC0 == 0x80 { st(|s| s.region(rgn).cloned()) } else { None };
@@ -350,6 +350,7 @@ w! {
     fn LockWindowUpdate(_h: Hwnd) -> i32 { 1 }
     fn SetWindowRgn(_h: Hwnd, _r: usize, _d: i32) -> i32 { 1 }
     fn GetWindowRgn(_h: Hwnd, _r: usize) -> i32 { 0 }
+    fn GetWindowRgnBox(_h: Hwnd, _r: *mut Rect) -> i32 { 0 }
 
     fn ScrollWindowEx(h: Hwnd, dx: i32, dy: i32, r: *const Rect, c: *const Rect, rgn: usize, out: *mut Rect, f: u32) -> i32 {
         let (r, c) = (r.as_ref().copied(), c.as_ref().copied());

@@ -1,9 +1,10 @@
 //! MPEG-TS (anche M2TS a 192 byte) e AAC con ADTS, solo lettura: PAT, PMT, PES con PTS/DTS a 90 kHz.
 //! H.264/H.265 passano da Annex B a lunghezze di 4 byte con avcC/hvcC costruiti dai
 //! parametri in banda; l'AAC perde l'ADTS (un pacchetto per frame, AudioSpecificConfig
-//! ricavata). MP2/MP3, AC-3 e MPEG-2 video restano un pacchetto per PES.
+//! ricavata), Dolby Digital un pacchetto per pezzo. MP2/MP3 e MPEG-2 video restano un pacchetto per PES.
 //! Non gestiti: sezioni PSI su più pacchetti, Opus/LATM/sottotitoli, CRC delle sezioni.
 use super::*;
+use crate::audio::ac3;
 use alloc::vec;
 
 /// Misura dei pacchetti (188 o 192) e posizione del primo byte di sincronia.
@@ -21,6 +22,8 @@ struct Es {
     last: Option<i64>,
     /// Parametri H.264/H.265 visti (VPS, SPS, PPS).
     ps: [Vec<u8>; 3],
+    /// Dolby Digital: il pezzo cominciato e non finito.
+    rest: Vec<u8>,
 }
 
 pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
@@ -106,6 +109,7 @@ fn pmt(s: &[u8], es: &mut Vec<Es>) {
                 0x05 => reg = tag4(body, 0),
                 0x0A => lang = text(body.get(..3).unwrap_or(&[])),
                 0x6A => reg = *b"AC-3",
+                0x7A => reg = *b"EAC3",
                 _ => {}
             }
             q += 2 + d[q + 1] as usize;
@@ -118,6 +122,7 @@ fn pmt(s: &[u8], es: &mut Vec<Es>) {
             (0x0F, _) => Aac,
             (0x03 | 0x04, _) => Mp3,
             (0x81, _) | (0x06, b"AC-3") => Ac3,
+            (0x84 | 0x87, _) | (0x06, b"EAC3") => Eac3,
             (0x06, b"HEVC") => H265,
             _ => Unknown,
         };
@@ -141,8 +146,12 @@ fn flush(e: &mut Es, out: &mut Vec<Packet>) {
     let id = e.t.id;
     let t = &mut e.t;
     match t.codec {
-        Codec::Aac => {
-            split(&d, t, pts, out);
+        Codec::Aac => split(&d, t, pts, out),
+        Codec::Ac3 | Codec::Eac3 => {
+            let begun = !e.rest.is_empty();
+            e.rest.extend(d);
+            let n = split_ac3(&e.rest, t, pts, begun, false, out);
+            e.rest.drain(..n);
         }
         Codec::H264 | Codec::H265 => {
             let (data, key) = nal::from_annexb(t, &mut e.ps, &d);
@@ -185,6 +194,40 @@ fn split(mut d: &[u8], t: &mut Track, pts: i64, out: &mut Vec<Packet>) {
         out.push(Packet { track: t.id, pts: at, dts: at, key: true, data: data.to_vec() });
         (d, k) = (&d[h + data.len()..], k + 1);
     }
+}
+
+/// I pacchetti Dolby Digital di `d`: un programma coi suoi canali in più. `pts` è il tempo del primo che comincia qui
+/// (`begun`: prima ce n'è uno cominciato già). Ritorna i byte usati: il resto continua nel pezzo dopo, se non è `end`.
+fn split_ac3(d: &[u8], t: &mut Track, mut pts: i64, mut begun: bool, end: bool, out: &mut Vec<Packet>) -> usize {
+    let mut at = 0;
+    while at + 1 < d.len() {
+        let Some((n, samples, rate, ch)) = ac3::unit(&d[at..]) else {
+            if !end && d.len() - at < 1 << 14 {
+                break; // forse è solo tagliato
+            }
+            at += 1 + d[at + 1..].windows(2).position(|w| w == [0x0B, 0x77]).unwrap_or(d.len() - at - 2);
+            continue;
+        };
+        if t.rate == 0 {
+            (t.rate, t.channels) = (rate, ch);
+            if t.timescale == 0 {
+                t.timescale = rate;
+            }
+        }
+        let long = samples as i64 * t.timescale as i64 / rate as i64;
+        pts -= if core::mem::take(&mut begun) { long } else { 0 };
+        out.push(Packet { track: t.id, pts, dts: pts, key: true, data: d[at..at + n].to_vec() });
+        (at, pts) = (at + n, pts + long);
+    }
+    at
+}
+
+/// Dolby Digital da solo.
+pub(crate) fn demux_ac3(b: &[u8]) -> (Vec<Track>, Vec<Packet>, Meta) {
+    let codec = if b.get(5).is_some_and(|v| v >> 3 > 10) { Codec::Eac3 } else { Codec::Ac3 };
+    let (mut t, mut out) = (Track { id: 1, codec, ..Default::default() }, Vec::new());
+    split_ac3(b, &mut t, 0, false, true, &mut out);
+    (vec![t], out, Meta::default())
 }
 
 pub(crate) fn demux_adts(b: &[u8]) -> (Vec<Track>, Vec<Packet>, Meta) {

@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
 use blake2::{Blake2s256, Digest};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::conform;
 use haiku_gpudrv::nvidia::{knows, Card, Nvidia, Regs};
@@ -38,8 +38,10 @@ struct Model {
     chip: (&'static str, u32),
     /// Unità in ogni gruppo.
     gpcs: &'static [u32],
-    /// Quanta memoria ha, come lo scrive lei, e quanta è.
+    /// Quanta memoria ha, come lo scrive lei, e quanta è. Un Maxwell la dice un pezzo per volta (`parts`):
+    /// quali delle sue due cache sono spente (`!0` = lo è lui), e i MB dei suoi due banchi (zero = spento).
     says: u32,
+    parts: &'static [(u32, [u32; 2])],
     size: u64,
     /// Dove comincia lo schermo del firmware.
     frame: u64,
@@ -62,15 +64,24 @@ struct Model {
     free: u64,
 }
 
-const MODELS: [Model; 5] = [
-    Model { chip: ("GP106", 0x1360_00a1), gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
-    Model { chip: ("GP104", 0x1340_00a1), gpcs: &[5, 4, 5, 5], says: 1 << 30 | 19 << 4 | 4, size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
-    Model { chip: ("GP108", 0x1380_00a1), gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
-    Model { chip: ("GP102", 0x1320_00a1), gpcs: &[5, 5, 5, 5, 4, 4], says: 5 << 4 | 5, size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_b101], blind: false, list: 3, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1f_2c00, free: 50 },
-    Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
+const MODELS: [Model; 8] = [
+    Model { chip: ("GP106", 0x1360_00a1), gpcs: &[5, 5], says: 1 << 4 | 7, parts: &[], size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
+    Model { chip: ("GP104", 0x1340_00a1), gpcs: &[5, 4, 5, 5], says: 1 << 30 | 19 << 4 | 4, parts: &[], size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
+    Model { chip: ("GP108", 0x1380_00a1), gpcs: &[3], says: 3 << 4 | 5, parts: &[], size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
+    Model { chip: ("GP102", 0x1320_00a1), gpcs: &[5, 5, 5, 5, 4, 4], says: 5 << 4 | 5, parts: &[], size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_b101], blind: false, list: 3, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1f_2c00, free: 50 },
+    Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
+    // GTX 960; GTX 970, con una cache spenta e la memoria che serviva lei più lenta; GTX 980 Ti.
+    Model { chip: ("GM206", 0x1260_00a1), gpcs: &[4, 4], says: 0, parts: &[(0, [32, 32]), (0, [64, 0])], size: 128 * MB, frame: MB - 0x1000, video: [0x7_f009, 0x7_e009, 0x7_dff1], blind: false, list: 2, proto: true, closed: false, alone: false, queue: (0, 0), image: 0x7_1800, free: 84 },
+    Model { chip: ("GM204", 0x1240_00a1), gpcs: &[4, 3, 3, 3], says: 0, parts: &[(0, [20, 20]), (0, [20, 20]), (2, [20, 20]), (0, [20, 20])], size: 140 * MB, frame: 130 * MB + 0x300, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x9_0000, free: 84 },
+    Model { chip: ("GM200", 0x1200_00a1), gpcs: &[4, 4, 4, 4, 3, 3], says: 0, parts: &[(0, [16, 16]), (!0, [77, 77]), (0, [28, 0]), (3, [9, 9]), (0, [0, 32]), (0, [0, 0]), (0, [16, 16]), (0, [16, 16])], size: 140 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 4, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x3_0400, free: 96 },
 ];
 
 impl Model {
+    /// È un Maxwell.
+    fn old(&self) -> bool {
+        self.chip.0.starts_with("GM")
+    }
+
     /// Un gruppo ha un blocco di unità solo; e il motore, prima di ricevere i suoi programmi, vuole 50 ms da spento.
     fn small(&self) -> bool {
         matches!(self.chip.0, "GP107" | "GP108")
@@ -79,6 +90,9 @@ impl Model {
     /// Un file del suo motore di calcolo: i collegamenti di `WHENCE`, e di quelli uguali il primo.
     fn file(&self, what: &str) -> &'static [u8] {
         let dir = match (self.chip.0, what) {
+            ("GM204", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm204",
+            ("GM206", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm206",
+            _ if self.old() => "gm200",
             (_, "sw_bundle_init" | "sw_method_init") => "gp102",
             ("GP108", "fecs_bl" | "gpccs_bl" | "sw_ctx" | "sw_nonctx") => "gp107",
             ("GP107", _) => "gp107",
@@ -96,14 +110,17 @@ impl Model {
 /// Chi si accende con quale bit.
 const FIFO: u32 = 1 << 8;
 const GRID: u32 = 1 << 12;
+const PMU: u32 = 1 << 13;
 const SEC2: u32 = 1 << 14;
 const NVDEC: u32 = 1 << 15;
+/// I piccoli processori: gli ultimi due e, in un Maxwell, il PMU.
+const SMALL: [(&str, u32); 3] = [("SEC2", SEC2), ("NVDEC", NVDEC), ("PMU", PMU)];
 /// Il pezzo di memoria chiuso dai firmware.
 const SHUT: u64 = 256 << 10;
 
 /// I registri fuori dai motori: numero, valore iniziale, e quello che devono avere quando parte la coda, se
 /// non dipende da dove stanno le cose.
-const REGISTERS: [(u32, u32, Option<u32>); 27] = [
+const REGISTERS: [(u32, u32, Option<u32>); 22] = [
     // Interruzioni accese (qui, non dove si spengono), motori accesi, code accese.
     (0x160, 0x5000_0100, Some(0)),
     (0x164, 1, Some(0)),
@@ -116,24 +133,40 @@ const REGISTERS: [(u32, u32, Option<u32>); 27] = [
     (0x7_0000, 0, Some(0)),
     // Memoria: pagina per gli svuotamenti, tabelle, pagine per gli sbagli, misura, parti e banchi.
     (0x10_0c10, 0, None),
-    (0x10_0c14, 0x4_0007, Some(7)),
     (0x10_0c80, 0x9000_0001, Some(0x9000_1801)),
     (0x10_0cb8, 0, None),
     (0x10_0cbc, 0, None),
-    (0x10_0cec, 7, None),
     (0x10_0cc4, 0x6_0001, Some(1)),
     (0x10_0cc8, 0, None),
     (0x10_0ccc, 0, None),
-    (0x10_0cd0, 0, None),
     (0x10_0cd4, 0, None),
-    (0x10_0ce0, 0, None),
     (0x10_0800, 6, None),
     (0x10_0804, 3, None),
     (0x12_006c, 6, None),
     (0x61_9f04, 0, None),
     (0x61_0010, 0, None),
-    (0x61_1494, 0, None),
 ];
+
+/// E quelli che non hanno tutti: prima il Pascal, poi il Maxwell (la ROM, com'è fatta la memoria).
+fn registers(m: &Model) -> Vec<(u32, u32, Option<u32>)> {
+    let mut t = REGISTERS.to_vec();
+    if !m.old() {
+        t.extend([(0x10_0c14, 0x4_0007, Some(7)), (0x10_0cec, 7, None), (0x10_0cd0, 0, None), (0x10_0ce0, m.says, None), (0x61_1494, m.video[2], None)]);
+        return t;
+    }
+    t.extend([(0x61_0494, m.video[2], None), (0x8_8050, 0x101, Some(0x101)), (0x2_2438, m.parts.len() as u32, None), (0x2_2450, 2, None), (0x2_2458, 2, None)]);
+    let (mut gone, mut off) = (0, 0);
+    for (f, (caches, mb)) in (0..).zip(m.parts) {
+        gone |= (*caches == !0) as u32 * (1 << f);
+        t.push((0x2_1d70 + 4 * f, 0x54 | if *caches == !0 { 0 } else { *caches }, None));
+        for (k, mb) in (2 * f..).zip(mb) {
+            off |= (*mb == 0) as u32 * (1 << k);
+            t.push((0x11_020c + 0x1000 * k, if *mb == 0 { 0xbadf_1100 } else { *mb }, None));
+        }
+    }
+    t.extend([(0x2_1d38, gone, None), (0x2_1c14, off, None)]);
+    t
+}
 
 /// La fila delle code: ricomincia da capo quando si spegne. Tre lettori di comandi.
 fn queues() -> Vec<(u32, u32, Option<u32>)> {
@@ -212,7 +245,9 @@ fn signed(name: &str, proto: bool) -> Signed {
     let l = |i: usize| word(b, h(6) + 4 * i);
     let mut image = b[word(b, 16)..][..word(b, 20)].to_vec();
     let (from, n) = if proto { (h(0), h(1)) } else { (h(2), h(3)) };
-    image[word(b, h(4))..][..n].copy_from_slice(&b[from + word(b, h(5))..][..n]);
+    // Nel formato più vecchio, il posto della firma sta proprio lì.
+    let see = |v: usize| if word(b, 0) == 0x3b1d_14f0 { v } else { word(b, v) };
+    image[see(h(4))..][..n].copy_from_slice(&b[from + see(h(5))..][..n]);
     Signed { image, base: l(0), open: l(1), data: [l(2), l(3)], shut: [l(5), l(5 + l(4))] }
 }
 
@@ -265,6 +300,73 @@ fn light(m: &Model, who: u32) -> Light {
     }
 }
 
+/// Il programma della ventola: dove vanno la parte aperta, quella protetta e i dati; comincia quattro byte dopo.
+type Fan = [(usize, Vec<u32>); 3];
+
+/// La ROM di un Maxwell, col programma della ventola e i valori che smorzano gli sbalzi, coi loro registri. Ha
+/// quattro immagini, a volte un'intestazione davanti: la prima ha l'indice, e gli indirizzi oltre la sua fine
+/// continuano nella terza.
+fn rom(m: &Model) -> (Vec<u8>, Fan, Vec<(u32, u32)>) {
+    let mut dice = Rng(m.size);
+    let mut noise = |n: usize| (0..n / 4).map(|_| dice.next()).collect::<Vec<u32>>();
+    let bytes = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    // Tipo, firme, byte veri; byte e fine come dice lei; se NVIDIA li corregge.
+    let images = [(0, 0xaa55, 0x5249_4350, 0x1400, 0x1000, 1, true), (3, 0xaa55, 0x5249_4350, 0x800, 0x800, 0, false), (0xe0, 0x4e56, 0x5344_504e, 0x2200, 0x400, 1, true), (0x70, 0xbb77, 0x5349_4752, 0x600, 0x600, 0, true)];
+    let version = ["GM200", "GM204", "GM206"].iter().position(|n| *n == m.chip.0).unwrap();
+    let start = if version > 0 { 0x1400 } else { 0 };
+    let mut b = bytes(&noise(0x8000));
+    let mut put = |at: usize, n: usize, v: &[usize]| b[at..].chunks_mut(n).zip(v).for_each(|(b, v)| b.copy_from_slice(&v.to_le_bytes()[..n]));
+    if version > 0 {
+        put(0, 4, &[0x4947_564e, 1 << 31 | 0x54 << 16 | version << 8]);
+        put(0x58, 4, &[start]);
+    }
+    let (mut at, mut base) = (start, vec![]);
+    for (kind, sign, about, real, says, last, fixed) in images {
+        base.push(at);
+        put(at, 2, &[sign]);
+        put(at + 0x18, 2, &[0x54]);
+        put(at + 0x54, 4, &[about]);
+        put(at + 0x5e, 2, &[0x1a]);
+        put(at + 0x64, 2, &[says / 512]);
+        put(at + 0x68, 1, &[kind, last << 7]);
+        // La correzione, al primo multiplo di 16.
+        put(at + 0x70, 4, &[if fixed { 0x4544_504e } else { 0 }]);
+        put(at + 0x78, 2, &[real / 512, 0]);
+        at += real;
+    }
+    // L'indice, e le tabelle: i programmi del PMU, e gli sbalzi.
+    let (one, three, far) = (base[0], base[2], |at: usize| images[0].3 + at);
+    put(one + 0x203, 1, b"\xff\xb8BIT".map(|c| c as usize).as_slice());
+    put(one + 0x20c, 1, &[6, 3]);
+    for (i, (id, version, n, at)) in [(b'B', 1, 0x10, 0x300), (b'P', 2, 0x70, 0x400), (b'p', 2, 4, 0x480)].into_iter().enumerate() {
+        put(one + 0x20f + 6 * i, 1, &[id as usize, version]);
+        put(one + 0x211 + 6 * i, 2, &[n, at]);
+    }
+    put(one + 0x480, 4, &[0x500]);
+    put(one + 0x500, 1, &[1, 5, 6, 4]);
+    for (i, (kind, at)) in [(4, far(0x80)), (1, 0), (1, far(0x300)), (0x85, far(0x40))].into_iter().enumerate() {
+        put(one + 0x505 + 6 * i, 1, &[kind]);
+        put(one + 0x507 + 6 * i, 4, &[at]);
+    }
+    let fan = [(0x100, noise(0x200)), (0x300, noise(0x1d4)), (0x80, noise(0x9c))];
+    let about = three + 0x300;
+    put(about + 8, 4, &[0x104, 0x9c, 0x40, 0x77, 0xc0, 0x2c0, 0x1d4, 0x400, 0x80, 0x9c]);
+    for ((_, w), at) in fan.iter().zip([0, 0x200, 0x400]) {
+        put(about + 0x30 + at, 4, &w.iter().map(|w| *w as usize).collect::<Vec<_>>());
+    }
+    // Al massimo cinque voci servono; poi i valori comuni a tutte.
+    let (n, more) = [(5, 3), (6, 1), (3, 2)][version];
+    let v = noise(4 * (n + more));
+    put(one + 0x460, 4, &[far(0x1000)]);
+    put(three + 0x1000, 1, &[0x10, 12, n, more]);
+    put(three + 0x100c, 4, &v.iter().map(|w| *w as usize).collect::<Vec<_>>());
+    let at = [(0x41_9ed8, 0x41_9ee0), (0x41_9ad0, 0x41_9ad4), (0x41_9ae0, 0x41_9ae4), (0x41_9af0, 0x41_9af4), (0x41_9af8, 0x41_9afc)];
+    // Dell'ultima si legge una pagina per sapere com'è fatta; dopo di lei più niente.
+    b.truncate(base[3] + PAGE as usize);
+    let calm = at.iter().zip(&v[..n]).flat_map(|((how, what), v0)| [(*how, *v0)].into_iter().chain(v[n..].iter().map(|v| (*what, *v)))).collect();
+    (b, fan, calm)
+}
+
 /// Le coppie di un elenco, e quelle di uno a tre colonne.
 fn pairs(b: &[u8], step: usize) -> Vec<(u32, u32)> {
     b.chunks(step).map(|c| (word(c, 0) as u32, word(c, step - 4) as u32)).collect()
@@ -279,9 +381,11 @@ enum Job {
     /// Ha il suo programma controllato, e aspetta il via.
     Ready,
     Up,
+    /// Comanda la ventola.
+    Fan,
 }
 
-/// SEC2 o NVDEC.
+/// Uno di `SMALL`.
 #[derive(Default)]
 struct Falcon {
     /// Il suo tasto per ripartire è giù; da quando le memorie sono a zero, e se qualcuno ha cominciato ad
@@ -295,17 +399,22 @@ struct Falcon {
     tag: Option<u32>,
     data: Vec<u32>,
     far: Vec<u32>,
-    /// Lo spazio di indirizzi che vede.
+    /// Lo spazio di indirizzi che vede, e a che punto è chi glielo dà: 5 = fatto.
     space: Option<u64>,
+    bound: u32,
     job: Job,
 }
 
-/// I suoi registri, appena acceso.
-fn small(proto: bool) -> HashMap<u32, u32> {
-    let fuse = 0x1234 | (proto as u32) << 20;
-    let mut t: HashMap<u32, u32> = [0x4, 0x8, 0x14, 0x40, 0x44, 0x54, 0x58, 0x84, 0x90, 0xa4, 0xdc, 0x104, 0x180, 0x1c0, 0xac0, 0x624].map(|r| (r, 0)).into();
-    t.extend([(0x100, 0x10), (0x108, 0x90 | 0x80 << 9), (0x10c, 1), (0x240, 0x3000), (0x48, 0x103), (0x604, 7), (0x408, fuse), (0xd00, fuse)]);
-    t.extend([0xa00, 0xa04, 0xa08, 0xa0c, 0xa30, 0xa34].map(|r| (r, 0)));
+/// I registri di uno di loro, appena acceso.
+fn small(k: usize, proto: bool) -> HashMap<u32, u32> {
+    let mut t: HashMap<u32, u32> = [0x4, 0x8, 0x14, 0x40, 0x44, 0x58, 0x84, 0x90, 0x104, 0x180, 0x1c0].map(|r| (r, 0)).into();
+    t.extend([(0x100, 0x10), (0x108, 0x90 | 0x80 << 9), (0x10c, 1), (0x240, 0x3000), (0x48, 0x103), ([0x408, 0xd00, 0xc08][k], 0x1234 | (proto as u32) << 20)]);
+    if k == 2 {
+        t.extend([0x200, 0x20c, 0x480, 0xe00, 0xe04, 0xe08, 0xe0c, 0xe10].map(|r| (r, 0x7777)));
+    } else {
+        t.extend([(0x54, 0), (0xa4, 0), (0xac0, 0), (0x604, 7), (0x624, 0)]);
+        t.extend([0xa00, 0xa04, 0xa08, 0xa0c, 0xa30, 0xa34].map(|r| (r, 0)));
+    }
     t
 }
 
@@ -357,16 +466,21 @@ enum How {
     Boss,
 }
 
-/// Bit di una voce delle tabelle: valida, in RAM coerente e mai in cache, solo per chi comanda, da leggere e
-/// basta; e come porta a un'altra tabella nella memoria della scheda.
+/// Una voce delle tabelle è valida; e, nel Pascal, come porta a un'altra tabella nella memoria della scheda.
 const VALID: u64 = 1;
-const HOST: u64 = 2 << 1 | 1 << 3;
-const KEPT: u64 = 1 << 5;
-const FIXED: u64 = 1 << 6;
 const DIR: u64 = 1 << 1;
-/// L'indirizzo dentro una voce.
+/// L'indirizzo dentro una voce del Pascal.
 fn to(e: u64) -> u64 {
     (e & 0x3f_ffff_ffff_ff00) << 4
+}
+
+/// Ciò che mostra una voce: dove, se in RAM, se solo a chi comanda, se da leggere e basta.
+#[derive(Clone, Copy)]
+struct Leaf {
+    at: u64,
+    out: bool,
+    kept: bool,
+    fixed: bool,
 }
 
 struct Launch {
@@ -399,11 +513,17 @@ struct Dev {
     page: u64,
     /// Voci delle tabelle e pagine già tradotte; se c'era posto per dimenticarne.
     lists: HashMap<(u64, u64), [u64; 8]>,
-    tlb: HashMap<(u64, u64), u64>,
+    tlb: HashMap<(u64, u64), Option<Leaf>>,
     /// Le radici dimenticate almeno una volta: delle altre può sapere cose di chi c'era prima.
     fresh: BTreeSet<u64>,
     space_left: bool,
-    falcons: [Falcon; 2],
+    falcons: [Falcon; 3],
+    /// Le tabelle date a chi ha eseguito l'ACR.
+    helper: u64,
+    /// La ROM, e ciò che c'è dentro.
+    rom: Vec<u8>,
+    fan: Option<Fan>,
+    calm: Vec<(u32, u32)>,
     /// La memoria chiusa all'accensione, e quella chiusa dai firmware.
     closed: bool,
     shut: (u64, u64),
@@ -449,10 +569,11 @@ struct Fake(Rc<RefCell<Dev>>);
 
 impl Dev {
     fn new(m: &'static Model) -> Dev {
-        let mut regs: HashMap<u32, u32> = REGISTERS.into_iter().chain(queues()).map(|(r, v, _)| (r, v)).collect();
+        let mut regs: HashMap<u32, u32> = registers(m).into_iter().chain(queues()).map(|(r, v, _)| (r, v)).collect();
         regs.extend((0x2_2700..).step_by(4).zip(units(m)));
-        let on = if m.closed { NVDEC | if m.alone { 0 } else { SEC2 } } else { 0 };
-        regs.extend([(0, m.chip.1), (0x200, 0x4000_0121 | on), (0x2_1c04, m.blind as u32), (0x10_0ce0, m.says), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1]), (0x61_1494, m.video[2])]);
+        let on = if m.old() { PMU } else if m.closed { NVDEC | if m.alone { 0 } else { SEC2 } } else { 0 };
+        regs.extend([(0, m.chip.1), (0x200, 0x4000_0121 | on), (0x2_1c04, m.blind as u32), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1])]);
+        let (rom, fan, calm) = if m.old() { rom(m) } else { Default::default() };
         Dev {
             m,
             now: 1000,
@@ -476,7 +597,11 @@ impl Dev {
             fresh: BTreeSet::new(),
             space_left: false,
             // Con ancora dentro i resti del firmware del computer.
-            falcons: [(); 2].map(|_| Falcon { text: [(0, (0, false, vec![]))].into(), regs: small(m.proto), ..Falcon::default() }),
+            falcons: [0, 1, 2].map(|k| Falcon { text: [(0, (0, false, vec![]))].into(), regs: small(k, m.proto), job: if k == 2 { Job::Fan } else { Job::Idle }, ..Falcon::default() }),
+            helper: 0,
+            rom,
+            fan: Some(fan).filter(|_| m.old()),
+            calm,
             closed: m.closed,
             shut: (0, 0),
             grid: Grid::default(),
@@ -569,13 +694,13 @@ impl Dev {
         (i..i + n).map(|i| self.peek(i)).collect()
     }
 
-    /// Lo spazio di indirizzi di chi sta a `who`: dove cominciano le tabelle, nel formato nuovo e con pagine
-    /// medie da 64 KB.
+    /// Lo spazio di indirizzi di chi sta a `who`: dove cominciano le tabelle; nel Pascal, nel formato nuovo e
+    /// con pagine medie da 64 KB.
     fn space(&self, who: u64) -> u64 {
         assert!(who % PAGE == 0 && !self.secret(who, PAGE));
         let w = self.own(who + 0x200, 4);
         let (top, end) = (pair(w[0], w[1]), pair(w[2], w[3]));
-        assert_eq!(top & 0xfff, 1 << 10 | 1 << 11, "tabelle {top:#x}");
+        assert_eq!(top & 0xfff, if self.m.old() { 0 } else { 1 << 10 | 1 << 11 }, "tabelle {top:#x}");
         assert!(end & 0xfff == 0xfff && end < 1 << 49);
         assert!(self.fresh.contains(&(top & !0xfff)), "tabelle con voci di chi c'era prima");
         top & !0xfff
@@ -593,6 +718,13 @@ impl Dev {
     fn glance(&mut self, top: u64) {
         let r = self.dice.next() as u64;
         let va = if r % 2 == 0 { (4 << 30) + r % (32 * MB) } else { (16 << 30) + r % self.m.size };
+        if self.m.old() {
+            let e = self.voice(top, top + 8 * (va >> 27));
+            for (t, shift) in [(e & 0xffff_ffff, 17), (e >> 32, 12)].into_iter().filter(|t| t.0 & 0xf == 1) {
+                self.voice(top, ((t & !0xf) << 8) + 8 * (va % (128 * MB) >> shift));
+            }
+            return;
+        }
         let mut t = top;
         for (shift, n) in [(47, 4), (38, 512), (29, 512)] {
             let e = self.voice(top, t + 8 * (va >> shift & (n - 1)));
@@ -604,24 +736,44 @@ impl Dev {
         self.voice(top, t + 16 * (va >> 21 & 0xff));
     }
 
-    /// Dove porta una voce, se è fatta bene: in RAM a pagine da 4 KB, nella scheda a pagine da 2 MB.
-    fn leaf(&self, e: u64, big: bool) {
-        let how = e & !0x3f_ffff_ffff_ff00;
-        if big {
-            assert!(how & !(KEPT | FIXED) == VALID && to(e) % (2 * MB) == 0 && to(e) + 2 * MB <= self.m.size, "voce {e:#x}");
-        } else {
-            assert_eq!(how, VALID | HOST, "voce {e:#x}");
-        }
+    /// Quanta memoria della scheda mostra una voce grande.
+    fn wide(&self) -> u64 {
+        if self.m.old() { 128 << 10 } else { 2 * MB }
     }
 
-    /// La voce che mostra `va`, zero se non c'è, e quanta memoria mostra.
-    fn walk(&mut self, top: u64, va: u64) -> (u64, u64) {
+    /// Dove porta una voce, se è fatta bene: nella scheda a pagine grandi (`big`), in RAM a pagine da 4 KB,
+    /// coerente e mai in cache.
+    fn leaf(&self, e: u64, big: bool) -> Leaf {
+        let (at, how, host, kept, fixed) = if self.m.old() {
+            ((e & 0xffff_fff0) << 8, e & !0xffff_fff0, 2 << 33 | 1 << 32, 1 << 1, 1 << 2)
+        } else {
+            (to(e), e & !0x3f_ffff_ffff_ff00, 2 << 1 | 1 << 3, 1 << 5, 1 << 6)
+        };
+        if big {
+            assert!(how & !(kept | fixed) == VALID && at % self.wide() == 0 && at + self.wide() <= self.m.size, "voce {e:#x}");
+        } else {
+            assert_eq!(how, VALID | host, "voce {e:#x}");
+        }
+        Leaf { at, out: !big, kept: how & kept != 0, fixed: how & fixed != 0 }
+    }
+
+    /// Ciò che si vede a `va`, e quanta memoria mostra quella voce.
+    fn walk(&mut self, top: u64, va: u64) -> (Option<Leaf>, u64) {
+        if self.m.old() {
+            // Una voce ogni 128 MB: la metà bassa porta alle pagine grandi, l'alta a quelle da 4 KB.
+            assert!(va < 512 * 128 * MB);
+            let e = self.voice(top, top + 8 * (va >> 27));
+            let (t, shift) = if e >> 32 == 0 { (e, 17) } else { (e >> 32, 12) };
+            assert!(e == 0 || t & 0xf == 1 && (e as u32 == 0 || e >> 32 == 0), "tabella {e:#x}");
+            let p = if e == 0 { 0 } else { self.voice(top, ((t & !0xf) << 8) + 8 * (va % (128 * MB) >> shift)) };
+            return ((p > 0).then(|| self.leaf(p, shift == 17)), if p > 0 { 1 << shift } else { PAGE });
+        }
         assert!(va < 1 << 49);
         let mut t = top;
         for (shift, n) in [(47, 4), (38, 512), (29, 512)] {
             let e = self.voice(top, t + 8 * (va >> shift & (n - 1)));
             if e == 0 {
-                return (0, PAGE);
+                return (None, PAGE);
             }
             assert_eq!(e & 0xff, DIR, "tabella {e:#x}");
             t = to(e);
@@ -630,18 +782,14 @@ impl Dev {
         let (one, two) = (self.voice(top, at), self.voice(top, at + 8));
         assert!(one == 0 || two == 0);
         if one > 0 {
-            self.leaf(one, true);
-            return (one, 2 * MB);
+            return (Some(self.leaf(one, true)), 2 * MB);
         }
         if two == 0 {
-            return (0, PAGE);
+            return (None, PAGE);
         }
         assert_eq!(two & 0xff, DIR, "tabella {two:#x}");
         let e = self.voice(top, to(two) + 8 * (va >> 12 & 511));
-        if e > 0 {
-            self.leaf(e, false);
-        }
-        (e, PAGE)
+        ((e > 0).then(|| self.leaf(e, false)), PAGE)
     }
 
     fn place(&mut self, top: u64, va: u64, how: How) -> Place {
@@ -650,17 +798,17 @@ impl Dev {
             Some(e) => *e,
             None => {
                 let (e, len) = self.walk(top, va);
-                let e = if e > 0 { e + (va % len / PAGE * PAGE >> 4) } else { 0 };
+                let e = e.map(|e| Leaf { at: e.at + va % len / PAGE * PAGE, ..e });
                 self.tlb.insert((top, va / PAGE), e);
                 e
             }
         };
-        assert!(e & VALID != 0, "la scheda tocca {va:#x}, che non vede");
-        assert!(e & KEPT == 0 || how == How::Boss, "un programma tocca {va:#x}, che è del motore");
-        assert!(e & FIXED == 0 || how != How::Write, "un programma scrive {va:#x}, che è di un programma");
-        assert!(e & FIXED != 0 || how != How::Run, "a {va:#x} c'è un programma che gli altri possono riscrivere");
-        let at = to(e) + va % PAGE;
-        if e & HOST == 0 {
+        let e = e.unwrap_or_else(|| panic!("la scheda tocca {va:#x}, che non vede"));
+        assert!(!e.kept || how == How::Boss, "un programma tocca {va:#x}, che è del motore");
+        assert!(!e.fixed || how != How::Write, "un programma scrive {va:#x}, che è di un programma");
+        assert!(e.fixed || how != How::Run, "a {va:#x} c'è un programma che gli altri possono riscrivere");
+        let at = e.at + va % PAGE;
+        if !e.out {
             return Own(at as usize / 4);
         }
         let (bus, b) = self.blocks.range(..=at).next_back().expect("fuori dalla RAM");
@@ -693,6 +841,41 @@ impl Dev {
         self.load(p)
     }
 
+    /// Tutto ciò che mostrano le tabelle da `root` in poi, e a che indirizzo. Dove stanno loro va in `hidden`.
+    fn leaves(&self, root: u64, hidden: &mut BTreeSet<u64>) -> Vec<(u64, Leaf)> {
+        let mut read = |t: u64, n: u64| {
+            for p in (t..t + 8 * n).step_by(PAGE as usize) {
+                assert!(hidden.insert(p) && !self.secret(p, PAGE), "tabella {p:#x} due volte");
+            }
+            (0..).zip(self.own(t, 2 * n as usize).chunks(2).map(|e| pair(e[0], e[1]))).filter(|e: &(u64, u64)| e.1 > 0).collect::<Vec<_>>()
+        };
+        let mut all = vec![];
+        if self.m.old() {
+            for (k, e) in read(root, 512) {
+                for (t, n, shift) in [(e & 0xffff_ffff, 1024, 17), (e >> 32, 32768, 12)].into_iter().filter(|t| t.0 > 0) {
+                    assert_eq!(t & 0xf, 1);
+                    all.extend(read((t & !0xf) << 8, n).into_iter().map(|(i, e)| ((k << 27) + (i << shift), self.leaf(e, shift == 17))));
+                }
+            }
+            return all;
+        }
+        // Una tabella, quale parte dello spazio mostra, a quale livello: il primo ha voci doppie.
+        let mut tables = vec![(root, 0, 4)];
+        while let Some((t, base, level)) = tables.pop() {
+            let (n, shift) = [(512, 12), (512, 20), (512, 29), (512, 38), (4, 47)][level];
+            for (k, e) in read(t, n) {
+                let at = base + ((k & if level == 1 { !1 } else { !0 }) << shift);
+                if level > 0 && (level > 1 || k % 2 == 1) {
+                    assert_eq!(e & 0xff, DIR);
+                    tables.push((to(e), at, level - 1));
+                } else {
+                    all.push((at, self.leaf(e, level == 1)));
+                }
+            }
+        }
+        all
+    }
+
     /// Tutto ciò che i programmi vedono: niente di ciò che è solo del driver, e in RAM solo roba sua.
     /// Quante pagine di RAM.
     fn seen(&mut self) -> usize {
@@ -700,38 +883,26 @@ impl Dev {
         let (view, who) = (((self.regs[&0x1704] & 0xfff_ffff) as u64) << 12, ((self.regs[&0x80_0000] & 0xfff_ffff) as u64) << 12);
         let (top, list) = (self.space(who), (self.regs[&0x2270] as u64) << 12);
         let spare = [0x10_0cc8, 0x10_0ccc].map(|r| (self.regs[&r] as u64) << 8);
-        let helper = ((self.falcons[0].regs[&0x54] & 0xfff_ffff) as u64) << 12;
-        let mut hidden: BTreeSet<u64> = [view, who, helper, list, self.door, spare[0], spare[1]].into();
+        let mut hidden: BTreeSet<u64> = [view, who, self.helper, list, self.door, spare[0], spare[1]].into();
         assert_eq!(hidden.len(), 7);
         hidden.extend((self.shut.0..self.shut.1).step_by(PAGE as usize));
         let (mut own, mut n) = (vec![], 0);
         for root in [self.space(view), top] {
-            // Una tabella, quale parte dello spazio mostra, a quale livello: il primo ha voci doppie.
-            let mut tables = vec![(root, 0, 4)];
-            while let Some((t, base, level)) = tables.pop() {
-                assert!(hidden.insert(t) && !self.secret(t, PAGE), "tabella {t:#x} due volte");
-                let (count, shift) = [(512, 12), (512, 20), (512, 29), (512, 38), (4, 47)][level];
-                let e = self.own(t, 2 * count);
-                for (k, e) in e.chunks(2).map(|e| pair(e[0], e[1])).enumerate().filter(|(_, e)| *e > 0) {
-                    let at = base + ((k as u64 & if level == 1 { !1 } else { !0 }) << shift);
-                    if level > 0 && (level > 1 || k % 2 == 1) {
-                        assert_eq!(e & 0xff, DIR);
-                        tables.push((to(e), at, level - 1));
-                        continue;
-                    }
-                    self.leaf(e, level == 1);
-                    // Sotto i 4 GB stanno le finestre dove un programma vede la sua memoria.
-                    assert!(root != top && level == 1 || at >= 1 << 32);
-                    if level == 0 {
-                        assert!(self.blocks.range(..=to(e)).next_back().is_some_and(|(bus, b)| to(e) - bus < b.len as u64), "vede {:#x}, che non è più del driver", to(e));
-                        n += 1;
-                    } else if root == top {
-                        own.push(to(e));
-                    }
+            for (va, e) in self.leaves(root, &mut hidden) {
+                // Sotto i 4 GB stanno le finestre dove un programma vede la sua memoria.
+                assert!(root != top && !e.out || va >= 1 << 32);
+                if e.out {
+                    assert!(self.blocks.range(..=e.at).next_back().is_some_and(|(bus, b)| e.at - bus < b.len as u64), "vede {:#x}, che non è più del driver", e.at);
+                    n += 1;
+                } else if root == top {
+                    own.push(e.at);
                 }
             }
         }
-        assert!(own.iter().all(|at| hidden.range(at..&(at + 2 * MB)).next().is_none()), "i programmi vedono ciò che è del driver");
+        assert!(own.iter().all(|at| hidden.range(at..&(at + self.wide())).next().is_none()), "i programmi vedono ciò che è del driver");
+        // E vedono tutta la memoria libera, lo schermo, e ciò che il driver tiene fra i 10 e i 38 MB.
+        let screen = (self.m.frame + PITCH as u64 * HIGH as u64).div_ceil(2 * MB) - self.m.frame / (2 * MB);
+        assert_eq!(own.len() as u64 * self.wide(), (self.m.free + 28 + 2 * screen) * MB);
         n
     }
 }
@@ -757,8 +928,16 @@ impl Dev {
                 self.space_left = self.hears("tabelle") && self.dice.next() % 2 == 0;
                 return self.regs[&at] | (self.space_left as u32) << 20 | ((self.regs[&0x10_0cbc] == 0) as u32) << 15;
             }
-            0x8_4000..=0x8_4fff => return self.ask(1, at & 0xfff),
-            0x8_7000..=0x8_7fff => return self.ask(0, at & 0xfff),
+            // La ROM, finché la scheda non la tiene per sé.
+            0x30_0000..=0x3f_ffff if self.m.old() => {
+                assert_eq!(self.regs[&0x8_8050] & 1, 0, "la ROM non si lascia leggere");
+                let i = (at & 0xf_ffff) as usize;
+                assert!(self.rom.is_empty() || i < self.rom.len(), "letta la ROM oltre la fine");
+                return self.rom.get(i..i + 4).map_or(!0, |b| word(b, 0) as u32);
+            }
+            0x8_4000..=0x8_4fff if !self.m.old() => return self.ask(1, at & 0xfff),
+            0x8_7000..=0x8_7fff if !self.m.old() => return self.ask(0, at & 0xfff),
+            0x10_a000..=0x10_afff if self.m.old() => return self.ask(2, at & 0xfff),
             _ if is_grid(at) => {
                 self.powered(GRID, at);
                 return self.graph(at);
@@ -776,8 +955,9 @@ impl Dev {
                 assert!(self.since.contains_key(&0), "la finestra fra i registri non è ancora lì");
                 return self.write(((self.regs[&0x1700] as u64) << 16) + (at & 0xf_ffff) as u64, v, false);
             }
-            0x8_4000..=0x8_4fff => return self.tell(1, at & 0xfff, v),
-            0x8_7000..=0x8_7fff => return self.tell(0, at & 0xfff, v),
+            0x8_4000..=0x8_4fff if !self.m.old() => return self.tell(1, at & 0xfff, v),
+            0x8_7000..=0x8_7fff if !self.m.old() => return self.tell(0, at & 0xfff, v),
+            0x10_a000..=0x10_afff if self.m.old() => return self.tell(2, at & 0xfff, v),
             _ if is_grid(at) => {
                 self.powered(GRID, at);
                 return self.draw(at, v);
@@ -815,7 +995,7 @@ impl Dev {
             // La scheda dimentica una radice, con tutti i livelli.
             0x10_0cbc => {
                 assert!(v == 1 << 31 | 1 && self.regs[&at] == 0 && (self.space_left || !self.hears("tabelle")), "dimentica {v:#x}");
-                let top = pair(self.regs[&0x10_0cb8], self.regs[&0x10_0cec]);
+                let top = pair(self.regs[&0x10_0cb8], self.regs.get(&0x10_0cec).map_or(0, |v| *v));
                 assert_eq!(top & 0xf, 0);
                 self.regs.insert(0x10_0cbc, v);
                 if self.hears("tabelle") {
@@ -832,7 +1012,7 @@ impl Dev {
                 self.regs.insert(at, v & !0xff_8000);
                 return;
             }
-            0x10_0cd0 => {
+            0x10_0cd0 if !self.m.old() => {
                 assert_eq!(v, 2);
                 self.regs.insert(at, 2 | (self.closed as u32) << 4);
                 return;
@@ -846,7 +1026,7 @@ impl Dev {
                 self.regs.insert(at, (to >> 8) as u32 | v);
                 return;
             }
-            0 | 0x160 | 0x164 | 0x1710 | 0x2_1c04 | 0x10_0800 | 0x10_0804 | 0x10_0ce0 | 0x12_006c | 0x2_2700..=0x2_27ff | 0x61_0000..=0x61_ffff => panic!("scritto {at:#x}"),
+            0 | 0x160 | 0x164 | 0x1710 | 0x2_1c00..=0x2_27ff | 0x10_0800 | 0x10_0804 | 0x10_0ce0 | 0x11_0000..=0x12_ffff | 0x61_0000..=0x61_ffff => panic!("scritto {at:#x}"),
             _ => {}
         }
         assert!(self.regs.insert(at, v).is_some(), "scritto {at:#x}, che non c'è");
@@ -855,9 +1035,10 @@ impl Dev {
     /// Chi è acceso: chi si spegne dimentica tutto.
     fn power(&mut self, v: u32) {
         let old = self.regs[&0x200];
-        let new = v & (0x4000_0121 | FIFO | GRID | if self.m.alone { 0 } else { SEC2 } | NVDEC | 1 << 18 | 1 << 21 | 1 << 22);
+        let small = if self.m.old() { PMU } else if self.m.alone { NVDEC } else { SEC2 | NVDEC };
+        let new = v & (0x4000_0121 | FIFO | GRID | small | 1 << 18 | 1 << 21 | 1 << 22);
         self.regs.insert(0x200, new);
-        for unit in [FIFO, GRID, SEC2, NVDEC].into_iter().filter(|u| (old ^ new) & u != 0) {
+        for unit in [FIFO, GRID, SEC2, NVDEC, PMU].into_iter().filter(|u| (old ^ new) & u != 0) {
             let on = new & unit != 0;
             assert!(!on || self.since.get(&unit).is_none_or(|t| self.now >= t + 20 || unit & (FIFO | GRID) == 0), "riacceso troppo presto");
             let rest = self.now - self.since.insert(unit, self.now).unwrap_or(self.now);
@@ -874,6 +1055,7 @@ impl Dev {
                 GRID => self.grid.rest = rest,
                 SEC2 => self.blank(0),
                 NVDEC => self.blank(1),
+                PMU => self.blank(2),
                 _ => {}
             }
         }
@@ -919,18 +1101,19 @@ impl Dev {
     fn blank(&mut self, k: usize) {
         // Si spegne o riparte solo dopo aver chiuso le sue porte e le sue interruzioni.
         let r = &self.falcons[k].regs;
-        assert!(self.regs[&0x200] & [SEC2, NVDEC][k] != 0 || (r[&0x48] & 3, r[&0x14]) == (0, !0), "{k} spento mentre lavora");
-        let wait = if self.hears(["SEC2", "NVDEC"][k]) { self.dice.next() as u64 % 60 } else { 1 << 40 };
-        self.later.retain(|l| l.1 != [SEC2, NVDEC][k]);
+        let (name, unit) = SMALL[k];
+        assert!(self.regs[&0x200] & unit != 0 || (r[&0x48] & 3, r[&0x14]) == (0, !0), "{name} spento mentre lavora");
+        let wait = if self.hears(name) { self.dice.next() as u64 % 60 } else { 1 << 40 };
+        self.later.retain(|l| l.1 != unit);
         let held = self.falcons[k].held;
-        self.falcons[k] = Falcon { held, clean: self.now + wait, regs: small(self.m.proto), data: vec![0xdead_beef; 0x2000], far: vec![0; 0x800], ..Falcon::default() };
+        self.falcons[k] = Falcon { held, clean: self.now + wait, regs: small(k, self.m.proto), data: vec![0xdead_beef; 0x2000], far: vec![0; 0x800], ..Falcon::default() };
     }
 
     /// È acceso, e le sue memorie sono a zero? Prima di allora si toccano solo i registri per aspettarlo.
     fn ready(&self, k: usize, r: u32) -> bool {
         let f = &self.falcons[k];
-        let on = (self.regs[&0x200] & [SEC2, NVDEC][k] != 0 || k == 0 && self.m.alone) && !f.held;
-        let calm = on && self.now >= f.clean || !self.hears(["SEC2", "NVDEC"][k]);
+        let on = (self.regs[&0x200] & SMALL[k].1 != 0 || k == 0 && self.m.alone) && !f.held;
+        let calm = on && self.now >= f.clean || !self.hears(SMALL[k].0);
         assert!(calm || matches!(r, 0x40 | 0x10c) || r == 0x3c0 && k == 0, "registro {r:#x} di {k} prima che sia pronto");
         on
     }
@@ -942,6 +1125,7 @@ impl Dev {
             0x3c0 => return f.held as u32,
             _ if !on => return 0xbadf_1000,
             0x10c => return f.regs[&r] | if now < f.clean || !f.touched { 6 } else { 0 },
+            0xdc if k < 2 => return f.bound << 12,
             0x1c4 | 0xac4 => {
                 let p = f.regs.get_mut(&(r - 4)).unwrap();
                 assert_eq!(*p >> 24, 2);
@@ -956,7 +1140,7 @@ impl Dev {
 
     fn tell(&mut self, k: usize, r: u32, v: u32) {
         let on = self.ready(k, r);
-        let unit = [SEC2, NVDEC][k];
+        let unit = SMALL[k].1;
         let f = &mut self.falcons[k];
         match r {
             // Giù almeno per 10 microsecondi. Da spento non lo sente.
@@ -990,23 +1174,37 @@ impl Dev {
                 if r == 0x1c4 { f.data[i] = v } else { f.far[i] = v }
                 return;
             }
-            // Chi dà lo spazio di indirizzi, in due tempi.
-            0xa4 => {
-                assert_eq!((f.regs[&0x48] & 1, f.regs[&0x604] & 7, f.regs[&0x90] >> 16 & 1, v), (1, 0, 1, 8));
+            // Chi dà lo spazio di indirizzi, in due tempi. Il PMU dice a che punto è solo se glielo si chiede.
+            0x200 if k == 2 => {
+                assert_eq!(v, 0x30e);
+                f.regs.insert(0x20c, 0xf000_0fff | f.bound << 12);
+            }
+            0xa4 | 0x480 => {
+                let at = |r| f.regs[&r];
+                assert_eq!((at(0x48) & 1, at(0x90) >> 16 & 1), (1, 1));
+                if k == 2 {
+                    assert_eq!([0xe00, 0xe04, 0xe08, 0xe0c, 0xe10].map(at), [4, 0, 4, 5, 6]);
+                } else {
+                    assert_eq!((at(0x604) & 7, v), (0, 8));
+                }
                 f.regs.insert(r, v);
                 if self.hears("spazio") {
-                    self.after(unit, 100, move |d| d.falcons[k].regs.extend([(8, 8), (0xdc, 5 << 12)]));
+                    self.after(unit, 100, move |d| {
+                        d.falcons[k].bound = 5;
+                        // Il PMU non avvisa.
+                        d.falcons[k].regs.insert(8, if k == 2 { 0 } else { 8 });
+                    });
                 }
                 return;
             }
             0x58 if self.deaf != Some("spazio") => {
-                assert_eq!((v, f.regs[&0xdc], f.regs[&8]), (2, 5 << 12, 0));
-                let who = f.regs[&0x54];
+                assert_eq!((v, f.bound, f.regs[&8]), (2, 5, 0));
+                let who = f.regs[&if k == 2 { 0x480 } else { 0x54 }];
                 assert_eq!(who >> 28, 4);
                 return self.after(unit, 100, move |d| {
-                    let top = d.space(((who & 0xfff_ffff) as u64) << 12);
-                    d.falcons[k].space = Some(top);
-                    d.falcons[k].regs.insert(0xdc, 0);
+                    d.helper = ((who & 0xfff_ffff) as u64) << 12;
+                    d.falcons[k].space = Some(d.space(d.helper));
+                    d.falcons[k].bound = 0;
                 });
             }
             0x100 | 0x130 => {
@@ -1014,7 +1212,8 @@ impl Dev {
                 f.regs.insert(0x100, 0);
                 return match (k, f.job) {
                     (1, Job::Idle) => self.scrub(),
-                    (0, Job::Idle) => self.seal(),
+                    (2, Job::Idle) if f.space.is_none() => self.cool(),
+                    (_, Job::Idle) => self.seal(k),
                     (0, Job::Ready) => self.wake(),
                     _ => panic!("è già partito"),
                 };
@@ -1028,16 +1227,17 @@ impl Dev {
                 return;
             }
             0xa34 => assert!(f.job == Job::Up),
-            8 | 0x84.. if !matches!(r, 0x84 | 0x90 | 0x104 | 0x10c | 0x180 | 0x1c0 | 0x604 | 0x624 | 0xac0) => panic!("scritto {r:#x} di {k}"),
+            8 | 0x84.. if !matches!(r, 0x84 | 0x90 | 0x104 | 0x10c | 0x180 | 0x1c0 | 0x200 | 0x604 | 0x624 | 0xac0 | 0xe00..=0xe10) => panic!("scritto {r:#x} di {k}"),
             _ => {}
         }
         assert!(f.regs.insert(r, v).is_some(), "scritto {r:#x} di {k}, che non c'è");
     }
 
-    /// Un programma protetto parte: chi lo avvia al suo posto, e lui dove deve stare.
+    /// Un programma parte da `at`: ogni pezzo dove deve stare, e i dati. Se è protetto deve dire com'è andata.
     fn starts(&self, k: usize, at: usize, text: &[(usize, usize, bool, &[u8])], data: &[u32]) {
         let f = &self.falcons[k];
-        assert_eq!((f.regs[&0x104], f.regs[&0x40], f.regs[&0x44]), (at as u32, 0xcafe_beef, 0));
+        let shut = f.space.is_some() || k == 1;
+        assert_eq!((f.regs[&0x104], f.regs[&0x40], f.regs[&0x44]), (at as u32, if shut { 0xcafe_beef } else { 0 }, 0));
         let mut want = BTreeMap::new();
         for (at, tag, shut, code) in text {
             assert!(at % 256 == 0 && code.len() % 256 == 0);
@@ -1070,65 +1270,122 @@ impl Dev {
         }
     }
 
-    /// SEC2 fa partire l'ACR, che controlla gli altri e li chiude.
-    fn seal(&mut self) {
-        let (code, tag) = starter(shipped("gp102/acr/bl.bin").unwrap());
-        let g = signed("gp102/acr/ucode_load.bin", self.m.proto);
-        let f = &self.falcons[0];
-        let top = f.space.expect("SEC2 non ha uno spazio di indirizzi");
+    /// Il PMU torna alla ventola, col programma che sta nella ROM.
+    fn cool(&mut self) {
+        let [open, shut, data] = self.fan.as_ref().expect("e chi comanda la ventola?");
+        let bytes = |p: &(usize, Vec<u32>)| {
+            let mut b: Vec<u8> = p.1.iter().flat_map(|w| w.to_le_bytes()).collect();
+            b.resize(round(b.len()), 0);
+            b
+        };
+        let (a, b) = (bytes(open), bytes(shut));
+        self.starts(2, open.0 + 4, &[(open.0, open.0 / 256, false, &a), (shut.0, shut.0 / 256, true, &b)], &[]);
+        let f = &mut self.falcons[2];
+        assert!(f.regs[&0x10c] == 0 && f.data[data.0 / 4..][..data.1.len()] == data.1);
+        f.job = Job::Fan;
+    }
+
+    /// Qualcuno comanda la ventola; se nella ROM non c'è chi può farlo, il PMU è spento e lei resta com'è.
+    fn cooled(&self) -> bool {
+        if self.fan.is_some() { self.falcons[2].job == Job::Fan } else { self.regs[&0x200] & PMU == 0 }
+    }
+
+    /// SEC2 fa partire l'ACR, che controlla gli altri e li chiude. In un Maxwell lo fa il PMU, e per
+    /// ricominciare prima si riapre, con un altro programma.
+    fn seal(&mut self, k: usize) {
+        let old = k == 2;
+        let (dir, base) = if old { (if self.m.chip.0 == "GM206" { "gm206" } else { "gm200" }, "gm200") } else { ("gp102", "gp102") };
+        let open = old && self.shut.1 > 0;
+        let (code, tag) = starter(shipped(&format!("{base}/acr/bl.bin")).unwrap());
+        let g = signed(&format!("{dir}/acr/ucode_{}.bin", if open { "unload" } else { "load" }), self.m.proto);
+        let f = &self.falcons[k];
+        let top = f.space.expect("non ha uno spazio di indirizzi");
         let va = pair(f.data[9], f.data[10]);
         let from = va + g.data[0] as u64;
         // `flcn_bl_dmem_desc_v1`, e niente per il programma (`flcn_bl_dmem_desc_v2`, sui chip più nuovi).
         let mut note = vec![0; 8];
         note.extend([1, va as u32, (va >> 32) as u32, g.base as u32, g.open as u32, round(g.shut[0]) as u32, g.shut[1] as u32, 0, from as u32, (from >> 32) as u32, g.data[1] as u32, 0, 0]);
         let end = ((f.regs[&0x108] & 0x1ff) << 8) as usize;
-        self.starts(0, tag << 8, &[(end - code.len(), tag, false, code)], &note);
+        self.starts(k, tag << 8, &[(end - code.len(), tag, false, code)], &note);
         let got: Vec<u32> = (0..g.image.len() as u64 / 4).map(|i| {
             let p = self.place(top, va + 4 * i, How::Read);
             assert!(matches!(p, Out(_)));
             self.load(p)
         }).collect();
-        // `flcn_acr_desc_v1`: quale zona chiudere, chi ci può leggere e scrivere, e dove sta la copia.
-        let (mut want, d) = (words(&g.image), (g.data[0] + 0x210) / 4);
-        let (start, stop, copy) = (got[d + 4], got[d + 5], got[d + 10]);
+        let mut want = words(&g.image);
+        if open {
+            assert!(got == want, "non è chi riapre la memoria");
+            if self.hears("ACR") {
+                self.after(PMU, 2_000, |d| {
+                    d.shut = if d.hears("firma") { (0, 0) } else { d.shut };
+                    d.halts(2, 0x10, Job::Up);
+                });
+            }
+            return;
+        }
+        // `flcn_acr_desc`: quale zona chiudere, chi ci può leggere e scrivere; nel Pascal anche dove sta la copia.
+        let d = (g.data[0] + if old { 0x200 } else { 0x210 }) / 4;
+        let (start, stop, copy) = (got[d + 4], got[d + 5], if old { got[d + 4] } else { got[d + 10] });
         for (i, v) in [(0, 1), (3, 2), (4, start), (5, stop), (6, 1), (7, 0xf), (8, 0xc), (9, 2), (10, copy)] {
-            want[d + i] = v;
+            if i < 10 || !old {
+                want[d + i] = v;
+            }
         }
         assert!(got == want, "l'ACR non è quello");
         let [start, stop, copy] = [start, stop, copy].map(|v| (v as u64) << 8);
-        assert!(start % 0x2_0000 == 0 && stop - start == SHUT && (copy + SHUT <= start || copy >= stop) && !self.secret(start, SHUT) && !self.secret(copy, SHUT));
-        assert!(self.own(start, SHUT as usize / 4).iter().all(|w| *w == 0), "resti nella memoria da chiudere");
+        assert!(start % 0x2_0000 == 0 && stop - start == SHUT && !self.secret(start, SHUT));
+        if !old {
+            assert!((copy + SHUT <= start || copy >= stop) && !self.secret(copy, SHUT));
+            assert!(self.own(start, SHUT as usize / 4).iter().all(|w| *w == 0), "resti nella memoria da chiudere");
+        }
         self.book(copy, start);
         if !self.hears("ACR") {
             return;
         }
-        self.after(SEC2, 5_000, move |d| {
+        self.after(SMALL[k].1, 5_000, move |d| {
             for i in 0..SHUT as usize / 4 {
                 let v = d.peek(copy as usize / 4 + i);
                 d.poke(start as usize / 4 + i, v);
             }
+            if !d.hears("firma") {
+                return d.halts(k, 0x10, Job::Up);
+            }
             d.shut = if d.hears("zona") { (start, stop) } else { (start + 0x2_0000, stop) };
-            d.halts(0, 0x50, Job::Ready);
+            if old {
+                // Carica subito FECS e GPCCS.
+                d.powered(GRID, 0);
+                assert_eq!(d.grid.loaded, 0);
+                d.grid.loaded = 3 << 2;
+                d.halts(k, 0x10, Job::Up);
+            } else {
+                d.halts(k, 0x50, Job::Ready);
+            }
         });
     }
 
-    /// I programmi da chiudere: `wpr_header_v1`, `lsb_header_v1`, e ciò che ci sta dentro. `real`: dove
-    /// finiranno.
+    /// I programmi da chiudere: `wpr_header`, `lsb_header`, e ciò che ci sta dentro; nel Maxwell senza versioni
+    /// e con firme più corte. `real`: dove finiranno.
     fn book(&mut self, copy: u64, real: u64) {
-        let (mut used, mut who) = (vec![(0, 0x300)], vec![]);
+        let old = self.m.old();
+        let (one, n) = if old { (5, 19) } else { (6, 48) };
+        let (mut used, mut who) = (vec![(0, 11 * 4 * one)], vec![]);
         for k in 0..12 {
-            let h: Vec<usize> = self.own(copy + 24 * k, 6).into_iter().map(|w| w as usize).collect();
+            let h: Vec<usize> = self.own(copy + 4 * one as u64 * k, one).into_iter().map(|w| w as usize).collect();
             if h[0] == !0u32 as usize {
                 break;
             }
             let l = light(self.m, h[0] as u32);
-            assert_eq!(h[2..], [7, (h[0] != 7) as usize, word(l.sign, 0x50), 1]);
-            let lsb = self.own(copy + h[1] as u64, 60);
-            assert!(h[1] % 256 == 0 && lsb[..48] == words(l.sign), "firma di {}", h[0]);
-            let (image, note) = (lsb[48] as usize, lsb[53] as usize);
+            if old {
+                assert_eq!(h[2..], [0, 0, 1]);
+            } else {
+                assert_eq!(h[2..], [7, (h[0] != 7) as usize, word(l.sign, 0x50), 1]);
+            }
+            let lsb = self.own(copy + h[1] as u64, n + 12);
+            assert!(h[1] % 256 == 0 && lsb[..n] == words(l.sign), "firma di {}", h[0]);
+            let (image, note) = (lsb[n] as usize, lsb[n + 5] as usize);
             let mut tail = l.tail;
             (tail[0], tail[5]) = (image, note);
-            assert_eq!(lsb[48..], tail.map(|v| v as u32), "voce di {}", h[0]);
+            assert_eq!(lsb[n..], tail.map(|v| v as u32), "voce di {}", h[0]);
             assert!(image % 4096 == 0 && note % 256 == 0);
             assert!(self.own(copy + image as u64, l.image.len() / 4) == words(&l.image), "programma di {}", h[0]);
             let mut want = vec![0; 8];
@@ -1139,13 +1396,13 @@ impl Dev {
             }
             want.resize(64, 0);
             assert_eq!(self.own(copy + note as u64, 64), want, "istruzioni di {}", h[0]);
-            used.extend([(h[1], 240), (image, l.image.len()), (note, 256)]);
+            used.extend([(h[1], 4 * n + 48), (image, l.image.len()), (note, 256)]);
             who.push(h[0]);
         }
         used.sort();
         assert!(used.windows(2).all(|u| u[0].0 + u[0].1 <= u[1].0) && used.last().unwrap().0 < SHUT as usize);
         who.sort();
-        assert_eq!(who, [2, 3, 7]);
+        assert_eq!(who, if old { vec![2, 3] } else { vec![2, 3, 7] });
     }
 
     /// Dove stanno le due code di SEC2: comandi e risposte.
@@ -1218,14 +1475,15 @@ impl Dev {
             let (g, r) = ((r / 0x8000) as usize, r % 0x8000);
             let n = *self.m.gpcs.get(g).unwrap_or_else(|| panic!("registro {at:#x} di un gruppo che non c'è"));
             assert!(r < 0x4000 || (r - 0x4000) / 0x800 < n, "registro {at:#x} di un'unità che non c'è");
-            // Unità del gruppo, e quali per ognuno dei suoi tre blocchi.
+            // Unità del gruppo, e quali per ognuno dei suoi blocchi: tre, due in un Maxwell, o uno.
+            let (blocks, one) = if self.m.old() { (2, 2) } else if self.m.small() { (1, 3) } else { (3, 3) };
             return match r {
                 0x2608 => n,
-                0xc34.. if self.m.small() && r < 0xc40 => panic!("registro {at:#x} di un blocco che non c'è"),
-                0xc30 => (1 << n.min(3)) - 1,
-                0xc34 => (1 << n) - 1 & !7,
+                0xc30..=0xc3f if (r - 0xc30) / 4 >= blocks => panic!("registro {at:#x} di un blocco che non c'è"),
+                0xc30 => (1 << n.min(one)) - 1,
+                0xc34 => (1 << n) - 1 & !((1 << one) - 1),
                 0xc38 => 0,
-                0xc50 => 1 + (n > 3) as u32 * 2,
+                0xc50 => 1 + (n > one) as u32 * 2,
                 _ => at.wrapping_mul(0x9e37_79b1),
             };
         }
@@ -1249,6 +1507,7 @@ impl Dev {
 
     fn draw(&mut self, at: u32, v: u32) {
         self.fresh(at);
+        assert!(at != 0x41_81d0 || !self.m.old(), "un Maxwell non ha {at:#x}");
         self.grid.log.push((at, v));
         self.grid.regs.insert(at, v);
         let lazy = self.now + self.dice.next() as u64 % 4;
@@ -1368,25 +1627,33 @@ impl Dev {
         let g = &self.grid;
         let list = |name: &str, step| pairs(self.m.file(name), step);
         let find = |from: usize, want: &[(u32, u32)]| from + g.log[from..].windows(want.len()).position(|w| w == want).expect("un elenco non è arrivato intero");
-        let at = find(0, &list("sw_nonctx", 8));
+        let mut at = find(0, &list("sw_nonctx", 8));
+        if self.m.old() {
+            at = if self.calm.is_empty() { at } else { find(at, &self.calm) };
+            // Undici li dà già l'elenco di NVIDIA.
+            assert_eq!(g.log.iter().filter(|w| matches!(w.0, 0x41_9ad0..=0x41_9afc | 0x41_9ed8..=0x41_9ee0)).count(), 11 + self.calm.len());
+        }
         find(at, &list("sw_ctx", 12));
         assert!(g.bundles == list("sw_bundle_init", 8) && g.methods == list("sw_method_init", 8));
         let r = |r: u32| g.regs[&r] as u64;
         // Le misure di questo chip; e il più grande alla fine vuole un ritocco in più.
         let last = g.log.iter().rfind(|w| !(0x40_9000..0x40_a000).contains(&w.0)).unwrap().0;
-        assert_eq!((r(0x40_5830), last), (if self.m.small() { 0x540 } else { 0x320 }, if self.m.chip.0 == "GP102" { 0x40_8840 } else { 0x41_9a3c }));
+        let old = self.m.old();
+        assert_eq!((r(0x40_5830), last), (if old { 0x400_1000 } else if self.m.small() { 0x540 } else { 0x320 }, if self.m.chip.0 == "GP102" { 0x40_8840 } else { 0x41_9a3c }));
+        // Quello degli attributi in un Maxwell è grande quanto dicono le unità (`gf100_grctx_generate_attrib_cb_size`).
+        let attrib = if old { (0x600 + 0x1800) * 0x20 * self.m.gpcs.iter().sum::<u32>() as u64 } else { (r(0x41_9b04) & 0x7fff_ffff) << 7 };
         assert_eq!([r(0x41_8880), r(0x41_88b4), r(0x41_88b8), r(0x41_88b0)], [0x10_0c80, 0x10_0cc8, 0x10_0ccc, 0x10_0cc4].map(|r| (self.regs[&r] & if r == 0x10_0c80 { 0xf000_1fff } else { !0 }) as u64));
         assert_eq!((r(0x40_0208), r(0x40_0500) & 1), (0, 1));
         let who = g.who.unwrap();
         let p = self.own(who + 0x210, 2);
         // Le pagine comuni, i comandi interni, gli attributi; e lo stato, con ciò che gli sta davanti.
-        let pools = [(r(0x40_800c) << 8, 0x2_0000), (r(0x40_8004) << 8, (r(0x40_8008) & 0xffff) << 8), ((r(0x41_8810) & 0x7fff_ffff) << 12, (r(0x41_9b04) & 0x7fff_ffff) << 7), (pair(p[0], p[1]) - 4 - AHEAD, AHEAD + self.m.image as u64)];
+        let pools = [(r(0x40_800c) << 8, 0x2_0000), (r(0x40_8004) << 8, (r(0x40_8008) & 0xffff) << 8), ((r(0x41_8810) & 0x7fff_ffff) << 12, attrib), (pair(p[0], p[1]) - 4 - AHEAD, AHEAD + self.m.image as u64)];
         let (top, mut used) = (self.space(who), vec![]);
         for (at, len) in pools {
             for va in (at..at + len).step_by(PAGE as usize) {
                 let Own(i) = self.place(top, va, How::Boss) else { panic!("un buffer del motore in RAM") };
                 let e = self.tlb[&(top, va / PAGE)];
-                assert!(e & KEPT != 0, "un programma può toccare {va:#x}, che è del motore");
+                assert!(e.unwrap().kept, "un programma può toccare {va:#x}, che è del motore");
                 used.push(i);
             }
         }
@@ -1414,7 +1681,8 @@ impl Dev {
         assert_eq!((l[0], l[1], l[2]), (1 << 26 | 128 << 18 | 3 << 14 | 0x2000, 0, 0));
         let who = (l[3] as u64) << 12;
         assert_eq!(self.regs[&0x80_0000], 1 << 31 | l[3]);
-        for (r, _, want) in REGISTERS.into_iter().chain(queues()) {
+        assert!(!self.m.old() || self.cooled() && self.shut.1 > 0);
+        for (r, _, want) in registers(self.m).into_iter().chain(queues()) {
             assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
         }
         assert_eq!(self.regs[&0x204], (1 << self.regs[&0x2004]) - 1);
@@ -1504,7 +1772,7 @@ impl Dev {
         }
         if self.dice.next() % 16 == 0 {
             self.land(self.wet.len() / 2);
-            if let Some(top) = self.on.map(|o| o.0).or(self.falcons[0].space) {
+            if let Some(top) = self.on.map(|o| o.0).or(self.falcons.iter().find_map(|f| f.space)) {
                 self.glance(top);
             }
         }
@@ -1608,7 +1876,7 @@ impl Dev {
 
     /// Un comando al motore di calcolo (`clc1c0.h`).
     fn compute(&mut self, top: u64, at: u32, v: u32) {
-        assert!(at == 0 || self.class == 0xc1c0, "a quale motore?");
+        assert!(at == 0 || self.class == if self.m.old() { 0xb1c0 } else { 0xc1c0 }, "a quale motore?");
         match at {
             0 => self.class = v,
             0x21c => {
@@ -1674,11 +1942,19 @@ impl Dev {
             v
         };
         let (at, groups, shared, width) = (take(256, 32), take(384, 32), take(544, 18), take(592, 16));
-        assert_eq!([take(416, 16), take(448, 16), take(608, 16), take(624, 16)], [1; 4]);
-        // Versione 2.1; memoria in cache; alla fine tutto è visto da tutti; un buffer costante solo.
-        assert_eq!([take(576, 4), take(580, 4), take(134, 1), take(366, 1), take(368, 2), take(378, 1), take(640, 1)], [1, 2, 1, 1, 1, 1, 1]);
-        let (bars, regs, room) = (take(955, 5), take(984, 8), take(992, 24));
-        let (args, len) = (pair(take(1024, 32), take(1056, 17)), 4 * take(1075, 13));
+        // Alla fine tutto è visto da tutti; un buffer costante solo.
+        assert_eq!([take(416, 16), take(608, 16), take(624, 16), take(366, 1), take(368, 2), take(378, 1), take(640, 1)], [1; 7]);
+        let (bars, regs, room, args, len) = if self.m.old() {
+            // Versione 1.7: quanta memoria del blocco serve (16, 32 o 48 KB), quali istruzioni.
+            assert_eq!([take(576, 4), take(580, 4), take(432, 16), take(669, 3), take(1528, 8)], [7, 1, 1, shared.div_ceil(16 << 10).clamp(1, 3), 0x30]);
+            let len = take(975, 17);
+            assert_eq!(len % 16, 0);
+            (take(1467, 5), take(1496, 8), take(1504, 24), pair(take(928, 32), take(960, 8)), len / 4)
+        } else {
+            // Versione 2.1; memoria in cache.
+            assert_eq!([take(576, 4), take(580, 4), take(448, 16), take(134, 1)], [1, 2, 1, 1]);
+            (take(955, 5), take(984, 8), take(992, 24), pair(take(1024, 32), take(1056, 17)), 4 * take(1075, 13))
+        };
         assert!(q == [0; 64] && at % 128 == 0 && groups > 0 && shared % 256 == 0 && args % 256 == 0 && len > 0, "descrittore {q:x?}");
         assert!((1..=1024).contains(&width) && regs * width.next_multiple_of(128) <= 65536);
         // Le finestre dove un programma vede la sua memoria, e le pile dei rami: 64 gruppi di fili per unità.
@@ -1686,7 +1962,7 @@ impl Dev {
         assert_eq!([s(0x77c), s(0x214)], [0xff << 24, 0xfe << 24]);
         let (stack, one, code) = (pair(s(0x794), s(0x790)), pair(s(0x2e8), s(0x2e4)), pair(s(0x160c), s(0x1608)));
         assert_eq!([s(0x2f0), s(0x2f4), s(0x2ec), s(0x2f8)], [s(0x2e4), s(0x2e8), 0xff, 0xff]);
-        assert!(one % 0x8000 == 0 && one >= 64 * room as u64 && stack % 0x2_0000 == 0);
+        assert!(one % 0x8000 == 0 && one == (64 * room as u64).next_multiple_of(0x8000) && stack % 0x2_0000 == 0);
         let n = self.m.gpcs.iter().sum::<u32>() as u64;
         for va in (stack..stack + n * one).step_by(PAGE as usize) {
             assert!(matches!(self.place(top, va, How::Write), Own(_)));
@@ -1889,7 +2165,8 @@ impl banco::Fake for Fake {
     fn silent(&self) -> bool {
         let d = self.0.borrow();
         let known = d.tlb.keys().chain(d.lists.keys()).any(|k| k.0 == d.top);
-        d.regs[&0x200] & (FIFO | GRID | SEC2) == 0 && (!d.m.alone || d.falcons[0].text.is_empty()) && !known && d.own(d.top, 8).iter().all(|w| *w == 0)
+        let small = if d.m.old() { d.cooled() && d.shut == (0, 0) } else { !d.m.alone || d.falcons[0].text.is_empty() };
+        d.regs[&0x200] & (FIFO | GRID | SEC2) == 0 && small && !known && d.own(d.top, 1024).iter().all(|w| *w == 0)
     }
 
     fn notes(&self) -> Vec<String> {
@@ -1933,7 +2210,10 @@ fn non_si_accende() {
     // Troppo poca memoria; o qualcuno usa già la finestra.
     no(new(0, |d| _ = d.regs.insert(0x10_0ce0, 5 << 4 | 4)), None, "memoria in un posto inatteso (80 MB");
     no(new(0, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
-    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa.
+    // Un Maxwell che non risponde.
+    no(new(6, |d| d.regs.extend([0x2_2438, 0x2_2450, 0x2_2458, 0x2_1d38, 0x2_1c14].map(|r| (r, !0)))), None, "memoria in un posto inatteso (0 MB");
+    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa; gli ultimi sono
+    // Maxwell, e comunque vada la ventola resta a chi la comanda e la memoria si riapre.
     for (k, deaf, what) in [
         (1, "NVDEC", "NVDEC non si accende"),
         (1, "NVDEC risponde", "NVDEC rifiuta il programma firmato"),
@@ -1955,11 +2235,61 @@ fn non_si_accende() {
         (0, "FECS risponde", "il motore di calcolo non parte"),
         (0, "lega", "il motore di calcolo non parte"),
         (0, "fila", "la fila delle code non risponde"),
+        (6, "tabelle", "le tabelle delle pagine non rispondono"),
+        (6, "PMU", "PMU non si accende"),
+        (6, "spazio", "PMU non legge le tabelle"),
+        (5, "firma", "PMU rifiuta il programma firmato"),
+        (6, "ACR", "PMU rifiuta il programma firmato"),
+        (6, "zona", "memoria chiusa da"),
+        (7, "FECS parte", "il motore di calcolo non parte"),
+        (5, "fila", "la fila delle code non risponde"),
     ] {
         let f = new(k, |_| {});
         f.0.borrow_mut().deaf = Some(deaf);
         let (e, _, note) = start(&f, f.card());
         assert!(e == Some(Error::Lost) && note.starts_with(what), "{deaf}: {e:?} {note}");
+        let d = f.0.borrow();
+        assert!(!d.m.old() || (d.cooled() || deaf == "PMU") && (d.shut.1 == 0 || deaf == "zona"), "{deaf}: {:x?}", d.shut);
+    }
+}
+
+/// La ventola di un Maxwell. Se la ROM non dice chi la comanda il driver va lo stesso, e lo scrive; se la
+/// memoria chiusa non si riapre la scheda è persa, ma la ventola torna a chi la comandava.
+#[test]
+fn ventola() {
+    let (f, lines) = (<Fake as banco::Fake>::new(5), banco::lines());
+    {
+        let mut d = f.0.borrow_mut();
+        (d.rom, d.fan, d.calm) = (vec![], None, vec![]);
+    }
+    let mut g = banco::Fake::power(&f, lines).unwrap();
+    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    assert!(f.0.borrow().cooled() && f.0.borrow().notes[0].starts_with("la ventola resta com'è"));
+
+    let f = <Fake as banco::Fake>::new(6);
+    let mut g = banco::Fake::power(&f, lines).unwrap();
+    let m = g.alloc(4, Heap::Shared).unwrap();
+    f.0.borrow_mut().deaf = Some("firma");
+    banco::Fake::fuse(&f, 1);
+    let p = lines.next(0);
+    g.submit(0, &[Cmd::Fill { dst: banco::all(m, 1), value: 1 }], &[], p).unwrap();
+    assert_eq!(banco::until(&mut g, lines, p).last(), Some(&Error::Lost));
+    assert!(f.0.borrow().cooled() && f.0.borrow().notes.iter().any(|n| n.starts_with("PMU rifiuta il programma firmato")));
+
+    // Ciò che la ROM scrive in un modo che non si conosce non si usa: le voci dell'indice, le tabelle.
+    for (at, v, fan) in [(0x21c, 1, false), (0x21d, 3, false), (0x216, 1, true), (0x217, 0x60, true), (0x2c00, 0x20, true)] {
+        let f = <Fake as banco::Fake>::new(5);
+        {
+            let mut d = f.0.borrow_mut();
+            d.rom[0x1400 + at] = v;
+            if fan {
+                d.calm = vec![];
+            } else {
+                d.fan = None;
+            }
+        }
+        assert_eq!(conform::run(&mut banco::Fake::power(&f, lines).unwrap(), lines, 3, &|| f.now_us()), Ok(()));
+        assert!(f.0.borrow().cooled());
     }
 }
 
@@ -1987,13 +2317,23 @@ fn la_fila_gira() {
     assert!(f.0.borrow().taken > 1024);
 }
 
-/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede.
+/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede: 16 GB, 12 in un
+/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver. E molta RAM, che vuole più di una tabella.
 #[test]
 fn memoria_enorme() {
-    let m = Box::leak(Box::new(Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] }));
-    let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(m)))), banco::lines());
-    let mut g = banco::Fake::power(&f, lines).unwrap();
-    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    for m in [
+        Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] },
+        Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, free: (12 << 10) - 2 - 4 - 38, ..MODELS[7] },
+        Model { parts: &[(0, [2048; 2]); 6], size: 24 << 30, free: (12 << 10) - 4 - 38, ..MODELS[7] },
+    ] {
+        let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(m)))))), banco::lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+        let (big, end) = (g.alloc(130 * MB, Heap::Shared).unwrap(), 130 * MB - PAGE);
+        banco::run(&mut g, lines, &[Cmd::Fill { dst: Span { mem: big, off: end, len: PAGE }, value: 7 }]);
+        assert!(g.map(big).unwrap()[end as usize..].chunks(4).all(|v| v == 7u32.to_le_bytes()));
+        banco::Fake::held(&f);
+    }
 }
 
 /// Il kernel aspetta misura e impronta giuste di ogni file che il driver chiede, e di nessun altro; e il
@@ -2010,7 +2350,7 @@ fn firmware_veri() {
         Nvidia::new(f.clone(), f.clone(), banco::lines(), Card { firmware: &get, ..f.card() }).unwrap();
         assert!(knows(m.chip.0) && catalog::nvidia(m.chip.1).unwrap().chip == Some(m.chip.0));
     }
-    assert!(!knows("GP100") && !knows("GM206"));
+    assert!(!knows("GP100") && !knows("GM107"));
     let list = include_str!("../../x86/kernel/src/fwbox.rs");
     let asked = asked.into_inner().unwrap();
     assert_eq!(asked.len(), list.matches("(NVIDIA, \"").count());

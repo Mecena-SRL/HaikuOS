@@ -209,6 +209,7 @@ impl Deck {
         (self.mix.pos() * self.bpm as u64 * TPQ as u64 / (self.mix.rate() as u64 * 60)) as u32
     }
     pub fn seek(&mut self, tick: u32) {
+        self.count = 0;
         self.mix.seek(super::sound::frames(self.bpm, self.mix.rate(), tick));
     }
     pub fn count_in(&mut self) {
@@ -436,6 +437,8 @@ pub enum Order {
     /// Un motore nuovo, che continua dal tick a cui è arrivato il vecchio.
     Deck(Box<Deck>),
     Seek(u32),
+    /// Prima di partire, una battuta di conteggio.
+    Count,
     Watch(Option<Watch>),
     /// Verso chi suona è un foglio in bianco.
     Mark(Box<Mark>),
@@ -479,6 +482,7 @@ impl Stage {
                     self.deck.seek(t);
                     self.at = 0;
                 }
+                Order::Count => self.deck.count_in(),
                 Order::Mark(m) => self.blank.push(m),
                 Order::Watch(w) => {
                     // Chi non si guarda più torna a far sentire il suo risultato.

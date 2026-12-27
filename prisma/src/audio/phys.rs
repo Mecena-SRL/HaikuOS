@@ -403,7 +403,7 @@ impl Voice for WindVoice {
 
 // ------------------------------------------------------------ ottoni e sax
 
-/// Ottoni ibridi: 0 tromba (sezione), 1 trombone, 2 corno, 3 sax contralto.
+/// Ottoni ibridi: 0 tromba (sezione), 1 trombone, 2 corno, 3 sassofono.
 pub struct BrassVoice {
     kind: u8,
     rate: f32,

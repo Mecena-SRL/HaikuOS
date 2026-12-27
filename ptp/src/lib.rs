@@ -5,6 +5,7 @@
 //! comando → (dati) → risposta, in container con intestazione di 12 byte (little-endian).
 #![cfg_attr(not(test), no_std)]
 
+pub mod client;
 pub mod usb;
 
 pub const CLASS_STILL_IMAGE: u8 = 0x06;
@@ -137,13 +138,19 @@ impl Session {
         self.request(out, OP_OPEN_SESSION, &[id])
     }
 
-    /// Legge la fase dati della transazione in corso: ritorna il carico utile.
-    pub fn data<'a>(&self, d: &'a [u8]) -> Result<&'a [u8], Error> {
-        let c = Container::parse(d)?;
+    /// Controlla che il container di dati appartenga alla transazione in corso.
+    pub fn expect_data(&self, c: &Container) -> Result<(), Error> {
         let (code, tx) = self.pending.ok_or(Error::Transaction)?;
         if c.kind != CONTAINER_DATA || c.code != code || c.transaction != tx {
             return Err(Error::Transaction);
         }
+        Ok(())
+    }
+
+    /// Legge la fase dati della transazione in corso: ritorna il carico utile.
+    pub fn data<'a>(&self, d: &'a [u8]) -> Result<&'a [u8], Error> {
+        let c = Container::parse(d)?;
+        self.expect_data(&c)?;
         let n = c.length as usize;
         if n > d.len() {
             return Err(Error::Malformed);

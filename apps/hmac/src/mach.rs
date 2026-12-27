@@ -218,6 +218,13 @@ c! {
     fn os_log_create(_s: usize, _c: usize) -> usize { 1 }
     fn _os_log_impl(_d: usize, _l: usize) {}
     fn _os_log_default() {}
+    fn _os_activity_create(_d: usize, _t: usize, _a: usize, _f: u32) -> usize { 0 }
+    fn _os_activity_current() {}
+    fn _os_activity_none() {}
+    fn os_activity_scope_enter(_a: usize, _s: usize) {}
+    fn os_activity_scope_leave(_s: usize) {}
+    fn os_retain(o: usize) -> usize { o }
+    fn os_release(_o: usize) {}
     fn sandbox_init(_p: usize, _f: u64, e: *mut usize) -> i32 { if !e.is_null() { *e = 0; } 0 }
     // Una pagina o si scrive o si esegue, sempre: qui non c'è il cambio al volo.
     fn pthread_jit_write_protect_supported_np() -> i32 { 0 }

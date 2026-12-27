@@ -860,6 +860,10 @@ impl Files {
         if dir >= VIRT || !cx.fs.exists(dir) {
             return;
         }
+        if cx.fs.read_only(dir) {
+            self.err = Some((crate::fs::READ_ONLY.into(), cx.now_ms));
+            return;
+        }
         if cx.fs.sigillata(dir) {
             self.err = Some((crate::fs::SIGILLATA.into(), cx.now_ms));
             return;
@@ -1032,7 +1036,16 @@ impl Files {
         let mut v = vec![(Some("Luoghi"), fs.home)];
         v.extend([fs.apps, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
         v.push((None, fs.trash));
-        v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3), (Some("Dispositivi"), ROOT)]);
+        // Con una chiavetta montata i Dispositivi salgono: è lì che si va a cercarla.
+        let up = !fs.mounted().is_empty();
+        if up {
+            v.push((Some("Dispositivi"), ROOT));
+            v.extend(fs.mounted().iter().map(|&d| (None, d)));
+        }
+        v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3)]);
+        if !up {
+            v.push((Some("Dispositivi"), ROOT));
+        }
         let used = fs.used_tags();
         let mut head = Some("Etichette");
         for i in (0..TAGS.len()).filter(|i| used & (1 << i) != 0) {
@@ -1044,7 +1057,7 @@ impl Files {
     /// Icona a colori dei Luoghi e delle schede (Dolphin), simbolo per le voci virtuali.
     fn place_icon(&self, cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect) {
         let th = *cx.th;
-        if id == ROOT {
+        if id == ROOT || cx.fs.mounted().contains(&id) {
             draw_app(p, cx.icons, AppIcon::Disk, r);
         } else if id == cx.fs.trash {
             draw_app(p, cx.icons, if cx.fs.count(id) > 0 { AppIcon::TrashFull } else { AppIcon::Trash }, r);

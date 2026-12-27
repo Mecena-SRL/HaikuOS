@@ -61,14 +61,45 @@ impl Widget {
 /// Un passaggio della strada: elemento e quale dei suoi ingressi usare.
 type Hop = (u8, u8);
 
-/// Le prese di una porta, ognuna con la strada fino al convertitore (l'ultimo; per gli ingressi il primo).
+/// Una presa, con la strada fino al convertitore (l'ultimo; per gli ingressi il primo).
+struct Jack {
+    nid: u8,
+    way: Vec<Hop>,
+    /// Sa dire se c'è qualcosa collegato, e se c'era l'ultima volta.
+    sense: bool,
+    on: bool,
+}
+
+/// Le prese di una porta.
 struct Way {
     codec: u8,
     /// Il gruppo audio del codec: dà le capacità a chi non ne ha di sue.
     afg: u8,
-    pins: Vec<(u8, Vec<Hop>)>,
-    /// La presa sa dire se c'è qualcosa collegato.
-    sense: bool,
+    pins: Vec<Jack>,
+    /// Altoparlanti dentro il computer: suonano tutti gli stessi due canali.
+    built_in: bool,
+}
+
+impl Way {
+    /// Le prese da accendere, nell'ordine dei canali. Chi ha fatto la scheda madre le mette in fila così: davanti,
+    /// centro e bassi, dietro, lati (se sono due: davanti e dietro). Dove non c'è niente non si manda niente: la
+    /// voce di un film non deve finire in una presa vuota.
+    fn live(&self) -> Vec<usize> {
+        let n = self.pins.len();
+        if self.built_in {
+            return (0..n).collect();
+        }
+        let on = |k: &usize| self.pins[*k].on;
+        let mut v = vec![0];
+        let back: Vec<usize> = (if n == 2 { 1 } else { 2 }..n).filter(on).collect();
+        v.extend(Some(1).filter(|k| n > 2 && on(k) && !back.is_empty()));
+        v.extend(&back[..back.len().min(v.len())]);
+        v
+    }
+
+    fn channels(&self) -> u32 {
+        if self.built_in { 0b10 } else { 0b10 | 1 << (2 * self.live().len() - 1) }
+    }
 }
 
 struct Run {
@@ -253,12 +284,12 @@ impl Hda {
             let conv = if input { way[0].0 } else { way[way.len() - 1].0 };
             let fresh = !used.contains(&conv);
             used.push(conv);
+            let sense = w.pin & 4 != 0 && w.cfg >> 8 & 1 == 0 && w.cfg >> 30 != 2;
             // Stesso gruppo della presa prima: due canali in più.
             let group = (w.cfg >> 20 & 0xF, w.cfg >> 4 & 0xF);
             if !input && fresh && last == Some(group) && !matches!(group.1, 0 | 0xF) {
-                let (p, y) = (self.ports.last_mut().unwrap(), self.ways.last_mut().unwrap());
-                y.pins.push((w.nid, way));
-                p.ch |= 1 << (2 * y.pins.len() - 1);
+                let y = self.ways.last_mut().unwrap();
+                y.pins.push(Jack { nid: w.nid, way, sense, on: false });
                 continue;
             }
             last = Some(group);
@@ -271,19 +302,29 @@ impl Hda {
             const HZ: [u32; 12] = [8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000];
             let r = HZ.iter().enumerate().filter(|(i, _)| pcm >> i & 1 != 0).fold(0, |m, (_, hz)| m | rates(&[*hz]));
             let fmts = (pcm >> 17 & 1) as u8 * Fmt::S16.bit() | (pcm >> 18 & 7 != 0) as u8 * Fmt::S32.bit();
-            let sense = w.pin & 4 != 0 && w.cfg >> 8 & 1 == 0 && w.cfg >> 30 != 2;
-            self.ports.push(Port { input, kind, ch: 0b10, rates: r, fmts, plugged: true, fifo: 0 });
-            self.ways.push(Way { codec: c, afg, pins: vec![(w.nid, way)], sense });
+            self.ports.push(Port { input, kind, ch: 0b10, loose: false, rates: r, fmts, plugged: true, fifo: 0 });
+            self.ways.push(Way { codec: c, afg, pins: vec![Jack { nid: w.nid, way, sense, on: true }], built_in: !input && w.cfg >> 30 == 2 });
         }
-        for i in 0..self.ports.len() {
-            self.ports[i].plugged = self.sense(i);
+        for (i, k) in self.jacks() {
+            self.sense(i, k);
         }
     }
 
-    fn sense(&mut self, port: usize) -> bool {
-        let w = &self.ways[port];
-        let (c, pin) = (w.codec, w.pins[0].0);
-        !w.sense || self.verb(c, pin, 0xF0900).is_some_and(|s| s >> 31 != 0)
+    /// Tutte le prese: porta e posto nella porta.
+    fn jacks(&self) -> Vec<(usize, usize)> {
+        self.ways.iter().enumerate().flat_map(|(i, w)| (0..w.pins.len()).map(move |k| (i, k))).collect()
+    }
+
+    /// Guarda una presa, se sa dire che cosa ha collegato. Vero: è cambiata.
+    fn sense(&mut self, i: usize, k: usize) -> bool {
+        let (c, Jack { nid, sense, on, .. }) = (self.ways[i].codec, &self.ways[i].pins[k]);
+        let (nid, was) = (*nid, *on);
+        if *sense {
+            self.ways[i].pins[k].on = self.verb(c, nid, 0xF0900).is_some_and(|s| s >> 31 != 0);
+        }
+        let w = &self.ways[i];
+        (self.ports[i].plugged, self.ports[i].ch) = (w.pins[0].on, w.channels());
+        w.pins[k].on != was
     }
 
     /// Volume a 0 dB e audio acceso su un elemento: `side` 15 uscita, 14 ingresso numero `i`.
@@ -299,7 +340,7 @@ impl Hda {
     /// Accende la strada di una presa.
     fn light(&mut self, port: usize, k: usize) {
         let (c, input, kind) = (self.ways[port].codec, self.ports[port].input, self.ports[port].kind);
-        let (at, (pin, way)) = ((c, self.ways[port].afg), self.ways[port].pins[k].clone());
+        let (at, pin, way) = ((c, self.ways[port].afg), self.ways[port].pins[k].nid, self.ways[port].pins[k].way.clone());
         self.verb(c, at.1, 0x70500);
         for &(nid, sel) in &way {
             let caps = self.param(c, nid, 9);
@@ -336,13 +377,15 @@ impl Hda {
     fn bind(&mut self, port: usize, tag: u32, fmt: u32, ch: u8) {
         let w = &self.ways[port];
         let (c, input) = (w.codec, self.ports[port].input);
-        let convs: Vec<u8> = w.pins.iter().map(|(_, y)| if input { y[0].0 } else { y[y.len() - 1].0 }).collect();
+        let (live, same) = (w.live(), w.built_in);
+        let convs: Vec<u8> = w.pins.iter().map(|j| if input { j.way[0].0 } else { j.way[j.way.len() - 1].0 }).collect();
         for (k, nid) in convs.into_iter().enumerate() {
-            let on = tag != 0 && 2 * k < ch as usize;
+            let place = live.iter().position(|l| *l == k).map(|p| if same { 0 } else { 2 * p as u32 });
+            let on = tag != 0 && place.is_some_and(|p| p < ch as u32);
             if on {
                 self.verb(c, nid, 0x2_0000 | fmt);
             }
-            self.verb(c, nid, 0x70600 | if on { tag << 4 | 2 * k as u32 } else { 0 });
+            self.verb(c, nid, 0x70600 | if on { tag << 4 | place.unwrap() } else { 0 });
             if on && self.param(c, nid, 9) & 1 << 9 != 0 {
                 self.verb(c, nid, 0x70D01); // convertitore digitale acceso
                 self.verb(c, nid, 0x72D00 | ch as u32 - 1);
@@ -441,7 +484,7 @@ impl Card for Hda {
         let sd = (first..first + n).map(|i| SD + 0x20 * i).find(|sd| !self.runs.iter().flatten().any(|r| r.sd == *sd)).ok_or(Error::NoSpace)?;
         let index = (sd - SD) / 0x20;
         // Il convertitore dichiara 20, 24 o 32 bit veri: si dà il massimo che ha.
-        let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].1.iter().map(|h| h.0).collect::<Vec<_>>());
+        let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].way.iter().map(|h| h.0).collect::<Vec<_>>());
         let pcm = self.param(codec, if input { conv[0] } else { conv[conv.len() - 1] }, 0xA);
         let bits = if pcm >> 20 & 1 != 0 { 32 } else if pcm >> 19 & 1 != 0 || pcm == 0 { 24 } else { 20 };
         let word = format_word(c, bits).ok_or(Error::Unsupported)?;
@@ -514,15 +557,14 @@ impl Card for Hda {
     }
 
     fn poll(&mut self) -> bool {
-        // Una porta per volta: il giro del motore aspetta chi interroga il codec.
-        let now = self.bus.now_us();
-        if self.ports.is_empty() || now < self.polled.0 {
+        // Una presa per volta: il giro del motore aspetta chi interroga il codec.
+        let (now, all) = (self.bus.now_us(), self.jacks());
+        if all.is_empty() || now < self.polled.0 {
             return false;
         }
-        let i = self.polled.1 % self.ports.len();
-        self.polled = (now + 60_000, i + 1);
-        let s = self.sense(i);
-        core::mem::replace(&mut self.ports[i].plugged, s) != s
+        let (i, k) = all[self.polled.1 % all.len()];
+        self.polled = (now + 40_000, self.polled.1 + 1);
+        self.sense(i, k)
     }
 }
 

@@ -58,10 +58,27 @@ mod unwind;
 #[macro_use]
 mod objc;
 mod runtime;
+mod app;
+mod board;
+mod desk;
+mod menu;
+mod knobs;
+mod panel;
+mod paint;
+mod quartz;
+mod shots;
+mod text;
+mod view;
+mod way;
+/// I caratteri della scrivania, letti dallo stesso codice.
+#[allow(dead_code)]
+#[path = "../../../gui/src/ttf.rs"]
+mod ttf;
 mod block;
 mod cf;
 mod coll;
 mod folder;
+mod format;
 mod found;
 mod gcd;
 mod notes;

@@ -85,7 +85,7 @@ macro_rules! long {
         export!($n);
     )* };
 }
-long! { ldexpl 0 ldexp; frexpl 0 frexp; fabsl 0 fabs; floorl 0 floor; ceill 0 ceil; roundl 0 round; truncl 0 trunc; sqrtl 0 sqrt; expl 0 exp; logl 0 log; log10l 0 log10; log2l 0 log2; sinl 0 sin; cosl 0 cos; powl 1 pow; fmodl 1 fmod; fmaxl 1 fmax; fminl 1 fmin; copysignl 1 copysign; }
+long! { ldexpl 0 ldexp; frexpl 0 frexp; fabsl 0 fabs; floorl 0 floor; ceill 0 ceil; roundl 0 round; truncl 0 trunc; sqrtl 0 sqrt; expl 0 exp; log1pl 0 log1p; atanl 0 atan; logl 0 log; log10l 0 log10; log2l 0 log2; sinl 0 sin; cosl 0 cos; powl 1 pow; fmodl 1 fmod; fmaxl 1 fmax; fminl 1 fmin; copysignl 1 copysign; }
 /// Il più vicino intero di un numero da 80 bit; e il numero subito dopo `x` andando verso un numero da 80 bit.
 #[unsafe(naked)]
 unsafe extern "C" fn whole() { naked_asm!("sub rsp, 24", "fld tbyte ptr [rsp+32]", "fstp qword ptr [rsp]", "movsd xmm0, [rsp]", "call {}", "add rsp, 24", "ret", sym lround) }

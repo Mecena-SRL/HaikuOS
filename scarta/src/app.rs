@@ -282,15 +282,12 @@ pub fn impacca<'a>(os: &str, corto: &str, nome: &str, ver: [u16; 3], dati: Vec<(
 /// Un'app del Mac. I file restano ai percorsi che avrebbero lì, perché i programmi se li aspettano a quel posto.
 pub fn da_mac(a: mac::Aperto) -> Result<Pacco<'static>, String> {
     let p = mac::app::programma(a)?;
-    if p.finestre {
-        return Err("È un'app del Mac con le finestre: per ora partono solo quelle da Terminale.".into());
-    }
     let file = p.roba.into_iter().map(|(q, c)| match c {
         Cosa::File { byte, esegue } => (q, byte.into(), if esegue { haiku_pkg::EXEC } else { 0 }),
         Cosa::Link(a) => (q, a.into_bytes().into(), haiku_pkg::LINK),
     }).collect();
     let nome = Some(senza_numeri(&p.nome)).filter(|n| !n.is_empty() && n.len() <= 64).unwrap_or_else(|| p.prog.rsplit('/').next().unwrap_or("programma").into());
-    insieme("mac", &nome, &nome, tre(&p.versione), file, &p.prog, &p.comandi, false, p.icona)
+    insieme("mac", &nome, &nome, tre(&p.versione), file, &p.prog, &p.comandi, p.finestre, p.icona)
 }
 /// Un programma del Mac da solo, senza pacchetto: il nome è quello del file.
 pub fn mac_solo(file: &str, b: &[u8]) -> mac::Aperto {

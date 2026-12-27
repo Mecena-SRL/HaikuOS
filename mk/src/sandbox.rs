@@ -49,8 +49,8 @@ pub enum Call {
     Read { file: u32, len: u16 },
     /// Invia `len` byte di rete. Richiede `NET`. Il contenuto passa dal buffer del canale (da fare).
     Send { len: u16 },
-    /// Suona per `ms` millisecondi. Richiede `AUDIO`.
-    Play { ms: u32 },
+    /// Il suono dell'app: aprire, dare o prendere campioni, fermare, chiudere.
+    Sound(Sound),
     /// Prossimo tasto per l'app (solo se la sua finestra ha il fuoco). Richiede `INPUT`.
     Input,
     /// Ora: millisecondi dall'avvio e secondi del giorno (ora locale). Nessun permesso.
@@ -74,6 +74,37 @@ pub enum Call {
     /// tasto `KEY_FILE | n` (`0xFFFF` = errore).
     File { op: u8, h: u16, off: u32, len: u16 },
 }
+
+/// Da che parte va un suono dell'app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Alle casse o alle cuffie. Richiede `AUDIO`.
+    Out,
+    /// Dal microfono. Richiede `MIC`, e il sistema lo mostra finché è aperto.
+    In,
+    /// Dalle tastiere MIDI (`haudio::midi::Heard`). Richiede `AUDIO`.
+    Keys,
+}
+
+/// Chiamate del suono. I campioni stanno all'inizio della pagina dati, a fotogrammi interi: il kernel li copia nel tubo
+/// del motore, che è suo. Così l'interrupt della scheda non tocca mai la memoria dell'app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// `fmt`: posto in `haudio::Fmt::ALL`. Il tubo tiene almeno `ms` millisecondi: pochi per chi suona dal vivo, da 100 in su
+    /// per un brano. Risposta: il numero del suono, e in `left` i byte che il tubo tiene.
+    Open { way: Way, ch: u8, fmt: u8, ms: u16, rate: u32 },
+    /// Dà (o, da un ingresso, prende) fino a `len` byte. Con 0 dice solo a che punto è.
+    Data { h: u8, len: u16 },
+    /// Ferma il suono dov'è, o lo fa ripartire.
+    Hold { h: u8, on: bool },
+    Close { h: u8 },
+}
+
+/// Quanto suono può avere un'app: i tubi stanno nella memoria del sistema e ogni suono costa al giro della scheda, quindi
+/// lo decide il monolite.
+pub const SOUNDS: usize = 4;
+pub const SOUND_BYTES: usize = 1 << 20;
+pub const MAX_SOUND: u16 = 16384;
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
 pub const KEY_UP: u32 = 0x11_0000;
@@ -103,7 +134,6 @@ pub const KEY_F1: u32 = KEY_UP + 16;
 /// Limiti fissi delle chiamate di contenuto. Il monolite li ricontrolla sempre.
 pub const MAX_READ: u16 = 4096;
 pub const MAX_SEND: u16 = 1500;
-pub const MAX_PLAY_MS: u32 = 60_000;
 pub const MAX_DRAW: u16 = 4096;
 pub const MAX_PAINT: u16 = 16384;
 pub const MAX_DECL: u16 = 4096;
@@ -126,6 +156,9 @@ pub enum Reply {
     Key(u32),
     /// Risposta a `Time`: millisecondi dall'avvio, secondi del giorno, data (anno dal 2000, mese, giorno).
     Time { ms: u32, day_s: u32, date: [u8; 3] },
+    /// Risposta a `Sound`: il numero del suono, i byte passati adesso, quelli che restano nel tubo, e fra quanti
+    /// milionesimi di secondo si sente l'ultimo uscito.
+    Sound { h: u8, n: u16, left: u32, delay_us: u32 },
     Denied(Deny),
 }
 
@@ -208,9 +241,20 @@ impl Call {
                 b[0] = 6;
                 b[1..3].copy_from_slice(&len.to_le_bytes());
             }
-            Call::Play { ms } => {
-                b[0] = 7;
-                b[1..5].copy_from_slice(&ms.to_le_bytes());
+            Call::Sound(s) => {
+                b[0] = 17;
+                let (op, x, n) = match s {
+                    Sound::Open { way, ch, fmt, ms, rate } => {
+                        (b[3], b[4]) = (ch, fmt);
+                        b[8..12].copy_from_slice(&rate.to_le_bytes());
+                        (1, way as u8, ms)
+                    }
+                    Sound::Data { h, len } => (2, h, len),
+                    Sound::Hold { h, on } => (3, h, on as u16),
+                    Sound::Close { h } => (4, h, 0),
+                };
+                (b[1], b[2]) = (op, x);
+                b[6..8].copy_from_slice(&n.to_le_bytes());
             }
             Call::Input => b[0] = 8,
             Call::Time => b[0] = 9,
@@ -252,7 +296,16 @@ impl Call {
                 len: u16::from_le_bytes([b[5], b[6]]),
             }),
             (CALL_BYTES, 6) => Some(Call::Send { len: u16::from_le_bytes([b[1], b[2]]) }),
-            (CALL_BYTES, 7) => Some(Call::Play { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]) }),
+            (CALL_BYTES, 17) => {
+                let (h, n) = (b[2], u16::from_le_bytes([b[6], b[7]]));
+                Some(Call::Sound(match b[1] {
+                    1 => Sound::Open { way: *[Way::Out, Way::In, Way::Keys].get(h as usize)?, ch: b[3], fmt: b[4], ms: n, rate: u32::from_le_bytes([b[8], b[9], b[10], b[11]]) },
+                    2 => Sound::Data { h, len: n },
+                    3 => Sound::Hold { h, on: n != 0 },
+                    4 => Sound::Close { h },
+                    _ => return None,
+                }))
+            }
             (CALL_BYTES, 8) => Some(Call::Input),
             (CALL_BYTES, 9) => Some(Call::Time),
             (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
@@ -287,6 +340,12 @@ impl Reply {
                 b[5..9].copy_from_slice(&day_s.to_le_bytes());
                 b[9..12].copy_from_slice(&date);
             }
+            Reply::Sound { h, n, left, delay_us } => {
+                (b[0], b[1]) = (0x87, h);
+                b[2..4].copy_from_slice(&n.to_le_bytes());
+                b[4..8].copy_from_slice(&left.to_le_bytes());
+                b[8..12].copy_from_slice(&delay_us.to_le_bytes());
+            }
             Reply::Denied(d) => {
                 b[0] = 0x82;
                 b[1] = d as u8;
@@ -309,6 +368,7 @@ impl Reply {
             (0x84, _) => Some(Reply::Data(u16::from_le_bytes([b[1], b[2]]))),
             (0x85, _) => Some(Reply::Key(u32::from_le_bytes([b[1], b[2], b[3], b[4]]))),
             (0x86, _) => Some(Reply::Time { ms: u32::from_le_bytes([b[1], b[2], b[3], b[4]]), day_s: u32::from_le_bytes([b[5], b[6], b[7], b[8]]), date: [b[9], b[10], b[11]] }),
+            (0x87, h) => Some(Reply::Sound { h, n: u16::from_le_bytes([b[2], b[3]]), left: u32::from_le_bytes([b[4], b[5], b[6], b[7]]), delay_us: u32::from_le_bytes([b[8], b[9], b[10], b[11]]) }),
             _ => None,
         }
     }
@@ -317,7 +377,7 @@ impl Reply {
 /// Dimensione della pagina dati dell'app: qui il monolite copia ciò che la lettura restituisce.
 pub const DATA_BYTES: usize = 4096;
 
-/// Fonte dei dati nel monolite (file, rete, audio). Scrive solo nella pagina dell'app passata.
+/// Fonte dei dati nel monolite (file, rete). Scrive solo nella pagina dell'app passata.
 pub trait Source {
     /// Copia il file `file` in `out` e ritorna quanti byte ha scritto, o `None` se non esiste.
     fn read(&mut self, app: u8, file: u32, out: &mut [u8]) -> Option<usize>;
@@ -415,7 +475,12 @@ pub(crate) fn content(caps: Caps, c: Call) -> Reply {
         Call::Draw { w, h, .. } => (Caps::DISPLAY, (1..=MAX_DRAW).contains(&w) && (1..=MAX_DRAW).contains(&h)),
         Call::Read { len, .. } => (Caps::FS_READ, (1..=MAX_READ).contains(&len)),
         Call::Send { len } => (Caps::NET, (1..=MAX_SEND).contains(&len)),
-        Call::Play { ms } => (Caps::AUDIO, (1..=MAX_PLAY_MS).contains(&ms)),
+        Call::Sound(Sound::Open { way, ch, fmt, ms, rate }) => {
+            (if way == Way::In { Caps::MIC } else { Caps::AUDIO }, (1..=32).contains(&ch) && fmt < 8 && (1..=2000).contains(&ms) && (4_000..=768_000).contains(&rate))
+        }
+        // Il permesso l'ha dato `Open`; chi lo perde si ritrova il suono chiuso.
+        Call::Sound(Sound::Data { h, len }) => (Caps::none(), (h as usize) < SOUNDS && len <= MAX_SOUND),
+        Call::Sound(Sound::Hold { h, .. } | Sound::Close { h }) => (Caps::none(), (h as usize) < SOUNDS),
         Call::Input => (Caps::INPUT, true),
         Call::Paint { len } => (Caps::DISPLAY, (1..=MAX_PAINT).contains(&len)),
         Call::Declare { len } => (Caps::DISPLAY, (1..=MAX_DECL).contains(&len)),
@@ -502,7 +567,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } | Call::Pixels { .. } | Call::File { .. } => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Sound(_) | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } | Call::Pixels { .. } | Call::File { .. } => {
                 return content(s.caps, call);
             }
         };

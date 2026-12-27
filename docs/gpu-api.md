@@ -34,7 +34,11 @@ let code = p.code()?;      // controllato: è ciò che vuole un driver (`Gpu::pi
 
 - Un **valore** (`V<u32>`, `V<i32>`, `V<f32>`, `V<bool>`) si copia come un numero e non cambia; ciò che cambia è una `Var` (`g.var(0u32)`, `get`, `set`).
 - `if` e `for` di Rust valgono **mentre il programma si scrive**: le funzioni fanno da modelli, i cicli si srotolano. `when`, `either`, `each`, `repeat` (con `stop_if` e `next_if`) e `once` (un corpo da cui si esce prima con `stop_if`) valgono **mentre gira**.
-- Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`.
+- Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`. Gli indici sono
+  parole; con `buf.bytes()` sono byte, multipli di 4.
+- Le costanti stanno in un registro solo, scritto all'inizio: usarne una in un ciclo non costa niente.
+- Chi traduce un'altra lingua (`hvk/`) apre e chiude i rami da sé: `open_if`, `open_else`, `close_if`, `open_loop`, `close_loop`; `Var::live` è il
+  registro stesso, che cambia quando la variabile cambia.
 - Una chiusura che riceve un valore vuole il tempo di vita scritto: il corpo si mette in una funzione `fn corpo<'a>(g: &'a Writer)`, e dentro `|x: U<'a>| …`. Con `U<'_>` Rust non lo indovina.
 - Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) il motore 2D (`hdraw/src/programmi.rs`) e quello 3D (`h3d/src/programmi.rs`).
 
@@ -47,6 +51,9 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 - Fra due strade `either`, non due `when` di fila. Meglio ancora la stessa strada per tutti: un rettangolo senza buco ne ha uno dove non c'è nessun
   pixel, e nessuno chiede se c'è.
 - `next_if` e `stop_if` stanno bene nel corpo del ciclo. Dentro un `when` spengono i fili, ma il resto del giro si percorre lo stesso.
+- Sul processore ciò che è uguale per tutto il blocco (parametri, numero del blocco, ciò che se ne ricava, la memoria del blocco dove nessuno
+  scrive) si conta una volta per blocco, e un ciclo con la condizione uguale per tutti gira una volta sola: il blocco può scorrere un elenco
+  comune quasi gratis. Chi non serve più lascia il giro con `next_if` alla fine del corpo, non con un `when` che lo avvolge.
 - Due numeri piccoli in una parola: con un bit di guardia fra l'uno e l'altro si sommano, si sottraggono e si confrontano insieme.
 
 ### Che cosa vedono i traduttori
@@ -84,13 +91,18 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 `fills` dice quali buffer il programma riscrive per intero: ciò che c'era prima non va copiato.
 
-**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli; 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
 
 ## 4. Il compilatore per la CPU
 
 Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi programmi in fretta, con le istruzioni migliori che la CPU ha.
 
-- **4 o 8 fili per volta** (SSE, AVX2). Ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga (`plan`).
+- **4 o 8 fili per volta** (SSE, AVX2), un vettore. `pieces.rs` divide il programma in pezzi, `jit.rs` li scrive.
+- **A righe**: ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga.
+- **A blocchi**, se il programma ha barriere o memoria del blocco: ciò che è uguale per il blocco si conta una volta sola, i cicli e i rami che il
+  blocco prende insieme girano una volta sola, il resto lo fa ogni vettore, un pezzo dopo l'altro. Una barriera è la fine di un pezzo e non
+  costa niente. Una lettura comune si fa anche prima di sapere se qualcuno ci arriva: se è fuori posto si nota solo quando qualcuno ci arriva.
+- **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).

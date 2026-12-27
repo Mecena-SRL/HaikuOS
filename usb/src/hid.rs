@@ -29,6 +29,8 @@ pub struct MouseLayout {
     /// Bit per asse (8 o 16 di solito).
     pub size: u8,
     pub wheel_bit: Option<u32>,
+    /// Bit della rotella (di solito 8, anche con assi da 12 o 16).
+    pub wheel_size: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,18 +43,28 @@ pub enum Layout {
 
 /// Disposizione del protocollo boot (HID 1.11, appendice B).
 pub const BOOT_KBD: KbdLayout = KbdLayout { report_id: 0, mods_bit: 0, keys_bit: 16, keys: 6 };
-pub const BOOT_MOUSE: MouseLayout = MouseLayout { report_id: 0, buttons_bit: 0, buttons: 3, x_bit: 8, y_bit: 16, size: 8, wheel_bit: None };
+pub const BOOT_MOUSE: MouseLayout = MouseLayout { report_id: 0, buttons_bit: 0, buttons: 3, x_bit: 8, y_bit: 16, size: 8, wheel_bit: None, wheel_size: 8 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Descriptor(haiku_hid::Error),
 }
 
-const MAX_FIELDS: usize = 32;
+const MAX_FIELDS: usize = 64;
 
 /// Disposizione dal report descriptor. Fail closed: se il descrittore non si legge, errore
 /// (il chiamante può tornare al protocollo boot, se la sottoclasse lo dichiara).
 pub fn layout(desc: &[u8]) -> Result<Layout, Error> {
+    Ok(match layouts(desc)? {
+        (Some(k), _) => Layout::Keyboard(k),
+        (_, Some(m)) => Layout::Mouse(m),
+        _ => Layout::Other,
+    })
+}
+
+/// Come `layout`, per chi in un descrittore solo ha sia la tastiera sia il mouse (report con ID diversi).
+pub fn layouts(desc: &[u8]) -> Result<(Option<KbdLayout>, Option<MouseLayout>), Error> {
+    let (mut kbd, mut mouse) = (None, None);
     let mut f = [Field::default(); MAX_FIELDS];
     let n = parse(desc, &mut f).map_err(Error::Descriptor)?;
     let f = &f[..n];
@@ -63,7 +75,7 @@ pub fn layout(desc: &[u8]) -> Result<Layout, Error> {
     let keys = f.iter().filter(input).find(|x| x.usage_page == PAGE_KEYS && !x.variable && x.size == 8);
     if let (Some(m), Some(k)) = (mods, keys) {
         if m.report_id == k.report_id {
-            return Ok(Layout::Keyboard(KbdLayout { report_id: k.report_id, mods_bit: off(m), keys_bit: off(k), keys: k.count.min(16) as u8 }));
+            kbd = Some(KbdLayout { report_id: k.report_id, mods_bit: off(m), keys_bit: off(k), keys: k.count.min(16) as u8 });
         }
     }
     let buttons = f.iter().filter(input).find(|x| x.usage_page == PAGE_BUTTONS && x.variable);
@@ -77,24 +89,25 @@ pub fn layout(desc: &[u8]) -> Result<Layout, Error> {
                 f.iter().filter(input).find(|y| y.usage == 0x31 && y.report_id == x.report_id && y.size == x.size).map(off)
             };
             let wheel = if x.count >= 3 {
-                Some(off(x) + 2 * x.size)
+                Some((off(x) + 2 * x.size, x.size))
             } else {
-                f.iter().filter(input).find(|w| w.usage == 0x38 && w.report_id == x.report_id && w.size == x.size).map(off)
+                f.iter().filter(input).find(|w| w.usage == 0x38 && w.report_id == x.report_id && matches!(w.size, 1..=16)).map(|w| (off(w), w.size))
             };
             if let Some(y) = y {
-                return Ok(Layout::Mouse(MouseLayout {
+                mouse = Some(MouseLayout {
                     report_id: x.report_id,
                     buttons_bit: off(b),
                     buttons: (b.size * b.count).min(8) as u8,
                     x_bit: off(x),
                     y_bit: y,
                     size: x.size as u8,
-                    wheel_bit: wheel,
-                }));
+                    wheel_bit: wheel.map(|w| w.0),
+                    wheel_size: wheel.map_or(8, |w| w.1 as u8),
+                });
             }
         }
     }
-    Ok(Layout::Other)
+    Ok((kbd, mouse))
 }
 
 /// ID dei report di feature dichiarati (per la scoperta con GET_REPORT, sola lettura).
@@ -219,7 +232,7 @@ pub fn mouse(l: &MouseLayout, r: &[u8]) -> Option<MouseEv> {
     let dx = signed(bits(r, l.x_bit, l.size)?, l.size);
     let dy = signed(bits(r, l.y_bit, l.size)?, l.size);
     let wheel = match l.wheel_bit {
-        Some(b) => bits(r, b, l.size).map_or(0, |v| signed(v, l.size)),
+        Some(b) => bits(r, b, l.wheel_size).map_or(0, |v| signed(v, l.wheel_size)),
         None => 0,
     };
     Some(MouseEv { dx, dy, wheel, buttons })

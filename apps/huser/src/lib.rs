@@ -15,9 +15,18 @@ macro_rules! w {
     };
 }
 
+/// La funzione al posto `$n` di un oggetto di COM del programma.
+macro_rules! call {
+    ($p:expr, $n:expr, ($($v:expr => $t:ty),*) -> $r:ty) => {{
+        let p = $p;
+        core::mem::transmute::<usize, unsafe extern "system" fn(*mut *const usize $(, $t)*) -> $r>(*(*p).add($n))(p $(, $v)*)
+    }};
+}
+
 mod ansi;
 mod chars;
 mod clip;
+mod com;
 mod combo;
 mod comdlg;
 mod band;
@@ -28,8 +37,10 @@ mod ctl;
 mod dc;
 mod dlg;
 mod files;
+mod folder;
 mod draw;
 mod dsound;
+mod dwrite;
 mod edit;
 mod font;
 mod glyph;
@@ -44,7 +55,9 @@ mod msg;
 mod paint;
 mod region;
 mod res;
+mod rich;
 mod scroll;
+mod sfnt;
 mod sheet;
 mod pick;
 mod play;
@@ -86,6 +99,7 @@ extern "system" {
     fn ExitProcess(code: u32) -> !;
     pub fn SetLastError(e: u32);
     pub fn GetCurrentThreadId() -> u32;
+    pub fn GetCurrentProcessId() -> u32;
     pub fn GetModuleHandleW(n: *const u16) -> usize;
     pub fn CreateEventW(sa: usize, manual: i32, on: i32, name: usize) -> usize;
     pub fn SetEvent(h: usize) -> i32;
@@ -189,6 +203,8 @@ impl<T> Table<T> {
 
 pub struct State {
     pub wnds: Table<wnd::Wnd>,
+    /// La finestra che su Windows è la scrivania (`GetDesktopWindow`), da quando qualcuno la chiede: c'è, ma non fa niente.
+    pub desk: usize,
     pub classes: Vec<wnd::Class>,
     pub gdi: Table<dc::Gdi>,
     pub icons: Table<res::Icon>,
@@ -208,8 +224,9 @@ pub struct State {
     pub caret: Option<paint::Caret>,
     /// Cambia ogni volta che una finestra si sposta, si apre o si chiude.
     pub epoch: u32,
-    /// Tasti: bit 7 giù, bit 0 acceso.
+    /// I tasti (bit 7 giù, bit 0 acceso): come li vede il messaggio che si sta guardando, e come sono adesso.
     pub keys: [u8; 256],
+    pub down: [u8; 256],
     pub atoms: Vec<Vec<u16>>,
     pub clip: clip::Clip,
     pub menus: Table<menu::Menu>,
@@ -233,6 +250,7 @@ pub struct State {
 static LOCK: AtomicU32 = AtomicU32::new(0);
 static mut STATE: State = State {
     wnds: Table::new(2),
+    desk: 0,
     classes: Vec::new(),
     gdi: Table::new(1),
     icons: Table::new(0),
@@ -250,6 +268,7 @@ static mut STATE: State = State {
     caret: None,
     epoch: 0,
     keys: [0; 256],
+    down: [0; 256],
     atoms: Vec::new(),
     clip: clip::Clip::new(),
     menus: Table::new(1),

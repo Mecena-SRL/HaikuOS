@@ -13,7 +13,7 @@ use crate::math::{self, Conto};
 
 /// Un registro a 32 bit del programma. Sono virtuali: ogni traduttore li porta su quelli veri.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct R(pub u16);
+pub struct R(pub u32);
 
 /// Dove stanno i dati di una lettura o scrittura. Indirizzi in byte, allineati a 4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

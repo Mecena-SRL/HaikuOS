@@ -5,7 +5,7 @@ Codice del sistema. Documentazione: [docs/architecture.md](docs/architecture.md)
 ## Struttura
 
 - `x86/`: kernel x86-64 (`x86/kernel`), loader Multiboot2 e script di avvio e prova in QEMU.
-- `arm64/`: kernel ARM64 (QEMU virt) e avvio UEFI (`arm64/uefi`).
+- `arm64/`: kernel ARM64 (dal device tree: QEMU virt, Versal) e avvio UEFI (`arm64/uefi`).
 - `armv7/`: kernel ARMv7 a 32 bit (QEMU virt e Nexus 7 2013; obiettivo anche altri Android vecchi), `docs/armv7.md`, `docs/nexus7.md`.
 - `gba/`: Game Boy Advance.
 - `mk/`: monolite, quote, canale dei microkernel, app isolate. `sched/`: core e domini.

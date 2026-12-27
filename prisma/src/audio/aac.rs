@@ -684,7 +684,7 @@ fn sine(n: usize) -> Vec<f32> {
 }
 
 /// Finestra Kaiser-Bessel derivata: radice della somma progressiva di un Kaiser.
-fn kbd(n: usize, alpha: f64) -> Vec<f32> {
+pub(super) fn kbd(n: usize, alpha: f64) -> Vec<f32> {
     let k: Vec<f64> = (0..=n)
         .map(|i| {
             // I0(πα √(1−t²)): la serie vuole solo il quadrato.

@@ -76,6 +76,10 @@ fn alac(t: &Track) -> Sound {
     Ok(Box::new(audio::alac::AlacDecoder::new(&t.codec_private)?))
 }
 
+fn ac3(t: &Track) -> Sound {
+    Ok(Box::new(audio::ac3::Ac3Decoder::new(&t.codec_private)?))
+}
+
 fn opus(t: &Track) -> Sound {
     Ok(Box::new(audio::opus::OpusDecoder::of(t)?))
 }
@@ -104,6 +108,8 @@ pub static DECODERS: &[Entry] = &[
     Entry { codec: Codec::PcmF32, name: "PCM float", kind: Kind::Audio, scope: "32 bit", make: Make::Builtin },
     Entry { codec: Codec::Opus, name: "Opus", kind: Kind::Audio, scope: "CELT, SILK e ibrido, mono/stereo, 48 kHz con raccordo tra modalità e occultamento (niente multicanale)", make: Make::Audio(opus) },
     Entry { codec: Codec::Aac, name: "AAC", kind: Kind::Audio, scope: "LC fino a 7.1; senza SBR/PS (si sente il nucleo)", make: Make::Audio(aac) },
+    Entry { codec: Codec::Ac3, name: "Dolby Digital", kind: Kind::Audio, scope: "completo, fino a 5.1", make: Make::Audio(ac3) },
+    Entry { codec: Codec::Eac3, name: "Dolby Digital Plus", kind: Kind::Audio, scope: "fino a 7.1; di Atmos la base, senza gli oggetti", make: Make::Audio(ac3) },
     Entry { codec: Codec::Alac, name: "Apple Lossless", kind: Kind::Audio, scope: "completo, 16-32 bit fino a 7.1", make: Make::Audio(alac) },
 ];
 
@@ -128,8 +134,6 @@ pub fn name(c: Codec) -> &'static str {
         Codec::Mpeg4 => "MPEG-4",
         Codec::Mpeg2 => "MPEG-2",
         Codec::Theora => "Theora",
-        Codec::Opus => "Opus",
-        Codec::Ac3 => "AC-3",
         _ => "sconosciuto",
     }
 }

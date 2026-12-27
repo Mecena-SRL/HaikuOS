@@ -3,7 +3,7 @@
 //! `gf100_grctx_generate_main` anche con quelle degli altri chip).
 use haiku_nvgr::ctx::{attrib_cb_size, floorsweep, main, Bufs};
 use haiku_nvgr::init::Bar;
-use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GP102, GP104, GP107};
+use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GM200, GP102, GP104, GP107};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
 const CASES: &[(&[u32], usize, u64)] = &[
@@ -93,6 +93,8 @@ fn topo(chip: Chip, tpc: &[u32]) -> Topo {
         _ => (0..tpc.len())
             .find_map(|g| match r - gpc_unit(g, 0).min(r) {
                 0x2608 => Some(tpc[g]),
+                0x0c30 if chip == GM200 => Some((1 << tpc[g].min(2)) - 1),
+                0x0c34 if chip == GM200 => Some(((1 << tpc[g]) - 1) & !3),
                 0x0c30 => Some((1 << tpc[g].min(4)) - 1),
                 0x0c34 => Some(((1 << tpc[g]) - 1) >> 4),
                 _ => None,
@@ -168,7 +170,36 @@ const MAIN: &[(&[u32], usize, u64)] = &[
 
 /// Gli altri chip: TPC per GPC, scritture, impronta, e byte del buffer degli attributi.
 type Case = (&'static [u32], usize, u64, u32);
-const OTHERS: [(Chip, &[Case]); 2] = [
+const OTHERS: [(Chip, &[Case]); 3] = [
+    (
+        GM200,
+        &[
+            (&[4, 4, 4, 4, 4, 4], 235, 0xc0d510a0b9e087d0, 5898240),
+            (&[4, 4, 4, 4, 3, 3], 229, 0xd4e73cb87c1c73b2, 5406720),
+            (&[4, 4, 4, 4], 187, 0xa39a4a74a8f165e1, 3932160),
+            (&[4, 4, 4, 1], 173, 0x007ff52c25c0528e, 3194880),
+            (&[3, 3, 3, 4], 178, 0x5859fbffb1fd9fba, 3194880),
+            (&[4, 4], 139, 0x12ebce993eb3fda3, 1966080),
+            (&[3, 3], 133, 0x1f4509c7c983d000, 1474560),
+            (&[4, 3], 136, 0x58376d220b913551, 1720320),
+            (&[2], 104, 0x67e8a89ef33a1e89, 491520),
+            (&[1], 101, 0x658e5a1262e3e380, 245760),
+            (&[1, 2, 2, 4], 150, 0xccfbb53dd2edb60a, 2211840),
+            (&[3, 1, 2, 3], 155, 0x8b5fb528d69484f5, 2211840),
+            (&[1, 4, 1, 4], 158, 0xde9dcfe2c59a2038, 2457600),
+            (&[3, 2, 2, 2, 3, 2], 183, 0x48981d756ff347b8, 3440640),
+            (&[2, 3], 125, 0x26fa7f343afef92b, 1228800),
+            (&[4, 2, 3, 3], 169, 0x1974a49d11f0327b, 2949120),
+            (&[4, 1], 125, 0xc7b79c15ce6b8361, 1228800),
+            (&[3, 1, 4, 4], 169, 0xe99c574bf2f51b02, 2949120),
+            (&[2, 4, 3], 149, 0x98fbd809da70195b, 2211840),
+            (&[4], 115, 0x222bf85fed413457, 983040),
+            (&[2, 4, 4, 4, 3], 197, 0x6f2c3731cf152cfd, 4177920),
+            (&[4, 1, 3, 2, 1, 2], 180, 0x9475eff8e94b8198, 3194880),
+            (&[4, 1, 4, 3, 3], 190, 0xe719a9cdb7303eaf, 3686400),
+            (&[4, 1, 4], 149, 0x23de71244ae19663, 2211840),
+        ],
+    ),
     (
         GP102,
         &[

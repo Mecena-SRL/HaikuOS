@@ -174,8 +174,8 @@ fn riconosce_le_prese_di_una_scheda_madre() {
     assert_eq!(
         got,
         [
-            // Verde, arancio e nera insieme: 2, 4 o 6 canali.
-            (false, Kind::Line, 0b10_1010, true),
+            // Nera e arancio sono vuote: due canali soli.
+            (false, Kind::Line, 0b10, true),
             (false, Kind::Headphones, 0b10, true),
             (false, Kind::Digital, 0b10, true),
             (true, Kind::Line, 0b10, false),
@@ -183,13 +183,33 @@ fn riconosce_le_prese_di_una_scheda_madre() {
             (true, Kind::Mic, 0b10, false),
         ]
     );
-    let c = h.ports()[0].fit(Config::new(192_000, 6, Fmt::F32)).unwrap();
-    assert_eq!(c, Config::new(192_000, 6, Fmt::S32));
+}
+
+/// Un film a sei canali va solo dove ci sono casse, e ognuno al suo posto.
+#[test]
+fn casse_collegate() {
+    let film = Config::new(192_000, 6, Fmt::F32);
+    // Quali prese, quanti canali escono, e che canali prendono i convertitori di verde, arancio e nera.
+    for (plugged, ch, tags) in [
+        (&[0x14u8][..], 2, [0x10, 0, 0]),
+        (&[0x14, 0x15], 4, [0x10, 0, 0x12]),
+        (&[0x14, 0x16], 2, [0x10, 0, 0]),
+        (&[0x14, 0x15, 0x16], 6, [0x10, 0x12, 0x14]),
+    ] {
+        let (f, mut h) = card(plugged);
+        let c = h.ports()[0].fit(film).unwrap();
+        assert_eq!(c, Config::new(192_000, ch, Fmt::S32), "{plugged:x?}");
+        h.open(0, c).unwrap();
+        let m = f.0.lock().unwrap();
+        assert_eq!([2, 3, 4].map(|n| m.set[&(n, 0x706)]), tags, "{plugged:x?}");
+    }
+    // Un suono a quattro canali non prende il centro per il dietro.
+    assert_eq!(card(&[0x14, 0x15, 0x16]).1.ports()[0].fit(Config { ch: 4, ..film }).unwrap().ch, 6);
 }
 
 #[test]
 fn accende_tutta_la_strada_e_solo_quella() {
-    let (f, mut h) = card(&[]);
+    let (f, mut h) = card(&[0x14, 0x15, 0x16]);
     let port = &h.ports()[0];
     let c = port.fit(Config::new(96_000, 6, Fmt::S24)).unwrap();
     h.open(0, c).unwrap();
@@ -236,7 +256,7 @@ fn passa_la_prova_dei_driver() {
     assert!(!h.poll());
     // Cuffie collegate: una presa per volta, se ne accorge entro un giro di prese.
     f.0.lock().unwrap().plugged = vec![0x1B];
-    let seen = (0..h.ports().len()).any(|_| {
+    let seen = (0..10).any(|_| {
         f.0.lock().unwrap().now += 100_000;
         h.poll()
     });

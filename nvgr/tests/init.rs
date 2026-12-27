@@ -1,8 +1,8 @@
-//! Registri iniziali di GR confrontati con `gf100_gr_init` di nouveau (funzioni `gp104_gr` e
-//! `gp107_gr`; quelle di `gp102_gr` sono le prime): stesse scritture nello stesso ordine, con
+//! Registri iniziali di GR confrontati con `gf100_gr_init` di nouveau (funzioni `gp104_gr`,
+//! `gp107_gr` e `gm200_gr`; quelle di `gp102_gr` sono le prime): stesse scritture nello stesso ordine, con
 //! letture finte uguali nei due lati.
 use haiku_nvgr::init::{ctxctl, gr, Bar, Sizes};
-use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GP104, GP107};
+use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GM200, GP104, GP107};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
 const CASES: &[(&[u32], usize, u64)] = &[
@@ -84,6 +84,34 @@ const SMALL: &[(&[u32], usize, u64)] = &[
     (&[3, 3], 124, 0x69ea2179d5b86076),
 ];
 
+/// Lo stesso per `gm200_gr`: GTX Titan X, 980 Ti, 980, 970, 960 e 950, poi a caso.
+const MAXWELL: &[(&[u32], usize, u64)] = &[
+    (&[4, 4, 4, 4, 4, 4], 317, 0x29ffcc81e35b7fe5),
+    (&[4, 4, 4, 4, 3, 3], 301, 0xb0910aad60b83b5d),
+    (&[4, 4, 4, 4], 231, 0xff95e67f51f63cb7),
+    (&[4, 4, 4, 1], 206, 0xa26d308355f9d7e1),
+    (&[3, 3, 3, 4], 207, 0x6d561ff952ebe667),
+    (&[4, 4], 145, 0xefe59ca210148548),
+    (&[3, 3], 129, 0xa55c44bdbd40b326),
+    (&[4, 3], 137, 0x03b4eb81a648e6fb),
+    (&[2], 85, 0xddb164eacd2073f5),
+    (&[1], 77, 0x6f4b001aa1d4db5d),
+    (&[1, 2, 2, 4], 172, 0x4d1c929435eadf15),
+    (&[3, 1, 2, 3], 173, 0xa758c8f3ca8aac77),
+    (&[1, 4, 1, 4], 181, 0x5f8f77d121fd7e54),
+    (&[3, 2, 2, 2, 3, 2], 233, 0x957cf820c20505e9),
+    (&[2, 3], 120, 0x46bfb7bc27da757b),
+    (&[4, 2, 3, 3], 198, 0xfc6d7a1d7fea76d1),
+    (&[4, 1], 120, 0xc6f6460548d1f944),
+    (&[3, 1, 4, 4], 198, 0xe1d0a2100aea7e63),
+    (&[2, 4, 3], 163, 0xb46c4f19221891b8),
+    (&[4], 102, 0x49d801b91ce3ef8a),
+    (&[2, 4, 4, 4, 3], 249, 0x3ad8458e1b1d028c),
+    (&[4, 1, 3, 2, 1, 2], 225, 0x3d3bea1079a58119),
+    (&[4, 1, 4, 3, 3], 233, 0xf169d5bf1ee269c1),
+    (&[4, 1, 4], 163, 0x7e77bd8fa52dcb43),
+];
+
 struct Rec(String, usize);
 impl Bar for Rec {
     fn rd(&mut self, a: u32) -> u32 {
@@ -108,6 +136,8 @@ fn topo(chip: Chip, tpc: &[u32]) -> Topo {
         _ => (0..tpc.len())
             .find_map(|g| match r - gpc_unit(g, 0).min(r) {
                 0x2608 => Some(tpc[g]),
+                0x0c30 if chip == GM200 => Some((1 << tpc[g].min(2)) - 1),
+                0x0c34 if chip == GM200 => Some(((1 << tpc[g]) - 1) & !3),
                 0x0c30 => Some((1 << tpc[g].min(4)) - 1),
                 0x0c34 => Some(((1 << tpc[g]) - 1) >> 4),
                 _ => None,
@@ -120,7 +150,8 @@ fn topo(chip: Chip, tpc: &[u32]) -> Topo {
 #[test]
 fn come_nouveau() {
     let nonctx = [(0x40_0804, 0x11), (0x40_6500, 0x22), (0x41_8800, 0x33)];
-    for (chip, &(tpc, n, h)) in CASES.iter().map(|c| (GP104, c)).chain(SMALL.iter().map(|c| (GP107, c))) {
+    let all = [(GP104, CASES), (GP107, SMALL), (GM200, MAXWELL)];
+    for (chip, &(tpc, n, h)) in all.iter().flat_map(|(c, l)| l.iter().map(|l| (*c, l))) {
         let mut b = Rec(String::new(), 0);
         gr(&mut b, &topo(chip, tpc), nonctx.into_iter()).unwrap();
         let fnv = b.0.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));

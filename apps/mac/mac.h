@@ -33,7 +33,7 @@ extern FILE *__stdinp, *__stdoutp, *__stderrp;
 #define stdout __stdoutp
 #define stderr __stderrp
 int printf(const char *, ...), fprintf(FILE *, const char *, ...), sprintf(char *, const char *, ...), snprintf(char *, size_t, const char *, ...), sscanf(const char *, const char *, ...), fscanf(FILE *, const char *, ...);
-FILE *fopen(const char *, const char *) D("fopen"), *popen(const char *, const char *); int fclose(FILE *), pclose(FILE *), fgetc(FILE *), fputc(int, FILE *), ungetc(int, FILE *), feof(FILE *), fflush(FILE *), fputs(const char *, FILE *), puts(const char *), fseek(FILE *, long, int), remove(const char *), rename(const char *, const char *);
+FILE *fopen(const char *, const char *) D("fopen"), *popen(const char *, const char *); int fclose(FILE *), pclose(FILE *), fgetc(FILE *), fputc(int, FILE *), ungetc(int, FILE *), feof(FILE *), setvbuf(FILE *, char *, int, size_t), fflush(FILE *), fputs(const char *, FILE *), puts(const char *), fseek(FILE *, long, int), remove(const char *), rename(const char *, const char *);
 long ftell(FILE *); void rewind(FILE *); char *fgets(char *, int, FILE *); size_t fread(void *, size_t, size_t, FILE *), fwrite(const void *, size_t, size_t, FILE *);
 void *malloc(size_t), *calloc(size_t, size_t), *realloc(void *, size_t), free(void *); size_t malloc_size(const void *);
 void exit(int) __attribute__((noreturn)), _exit(int) __attribute__((noreturn)), abort(void) __attribute__((noreturn)); int atexit(void (*)(void)), abs(int), atoi(const char *), rand(void); void srand(unsigned); double atof(const char *), strtod(const char *, char **);
@@ -41,7 +41,7 @@ long strtol(const char *, char **, int); unsigned long strtoul(const char *, cha
 typedef struct { int quot, rem; } div_t; typedef struct { long long quot, rem; } lldiv_t; div_t div(int, int); lldiv_t lldiv(long long, long long);
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *)), *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));
 void *memmove(void *, const void *, size_t), *memcpy(void *, const void *, size_t), *memset(void *, int, size_t), *memchr(const void *, int, size_t); int memcmp(const void *, const void *, size_t), strcmp(const char *, const char *), strncmp(const char *, const char *, size_t);
-size_t strlen(const char *), strspn(const char *, const char *), strcspn(const char *, const char *), wcslen(const wchar_t *); char *strstr(const char *, const char *), *strcpy(char *, const char *), *strncpy(char *, const char *, size_t), *strtok(char *, const char *), *strchr(const char *, int), *strrchr(const char *, int), *strpbrk(const char *, const char *), *strerror(int);
+size_t strlen(const char *), strspn(const char *, const char *), strcspn(const char *, const char *), wcslen(const wchar_t *); char *strstr(const char *, const char *), *strcat(char *, const char *), *strcpy(char *, const char *), *strncpy(char *, const char *, size_t), *strtok(char *, const char *), *strchr(const char *, int), *strrchr(const char *, int), *strpbrk(const char *, const char *), *strerror(int);
 wchar_t *wcschr(const wchar_t *, wchar_t); int wcscmp(const wchar_t *, const wchar_t *); int towupper(int);
 int isalpha(int), isspace(int), isxdigit(int), ispunct(int), isprint(int), toupper(int), tolower(int);
 struct lconv { char *decimal_point; }; struct lconv *localeconv(void); char *setlocale(int, const char *);

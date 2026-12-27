@@ -1,6 +1,8 @@
 //! Scene per le prove e le misure.
 #![allow(dead_code)]
-use h3d::immagini::{blocchi, descrivi, Bordo, Formato, Immagine, Lettura, Miscela, Uscita};
+use h3d::formati::Formato;
+use h3d::immagini::{self, blocchi, descrivi, Bordo, Domanda, Lettore, Lettura, Lontana, Vista, DESCRITTA};
+use h3d::miscela::{Miscela, Uscita};
 use h3d::programmi::*;
 use h3d::quadro::{Disegno, Misure, Motore, Programma, Registro, Tela};
 use haiku_gpu::hal::{Gpu, Heap, Lines, Span};
@@ -9,9 +11,6 @@ pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
     Disegno {
         triangoli,
         istanze: 1,
-        prima_istanza: 0,
-        vertice: 0,
-        indici: None,
         costanti,
         vista: [0.0, 0.0, w as f32, h as f32],
         limiti: [0.0, 1.0],
@@ -19,12 +18,20 @@ pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
         facce: facce(false, false, false),
         passa: 1,
         scrive: true,
-        fisso: [0.0; 4],
+        ..Default::default()
     }
 }
 
-/// Un cubo con un'immagine per faccia. Costanti: matrice (16, a righe), chi descrive l'immagine (16), cubi per lato.
+/// Un'immagine piana di quelle misure, dalla parola `da`.
+pub fn piana(da: u32, [larga, alta]: [u32; 2], livelli: u32, f: &Formato) -> [u32; DESCRITTA as usize] {
+    let come = immagini::come(f, f.parole() * 4, [0, 1, 2, 3], false, false).unwrap();
+    descrivi(&immagini::Misure::piana(larga, alta, livelli, f.parole()), da, come, [0, livelli], [0, 1])
+}
+
+/// Un cubo con un'immagine per faccia. Costanti: matrice (16, a righe), chi descrive l'immagine (20), cubi per lato.
 pub struct Cubo(pub Lettura);
+/// Dove stanno i cubi per lato, poi i vertici.
+pub const CUBI: u32 = 16 + DESCRITTA;
 const FACCE_CUBO: [[f32; 3]; 6] = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]];
 /// Posizione, immagine e luce dei 36 vertici.
 pub fn cubo() -> Vec<f32> {
@@ -46,19 +53,19 @@ impl Fase for Cubo {
     }
     fn vertice<'a>(&self, v: &Vertice<'a>) -> ([F<'a>; 4], Vec<F<'a>>) {
         let m = |k: u32| v.mem.at(v.costanti + k).bits::<f32>();
-        let dato = |k: u32| v.mem.at(v.costanti + 33 + v.indice * 6 + k).bits::<f32>();
+        let dato = |k: u32| v.mem.at(v.costanti + CUBI + 1 + v.indice * 6 + k).bits::<f32>();
         // Le istanze in un cubo di cubi, `n` per lato.
-        let (n, i) = (v.mem.at(v.costanti + 32), v.istanza);
+        let (n, i) = (v.mem.at(v.costanti + CUBI), v.istanza);
         let posto = [i % n, i / n % n, i / (n * n)].map(|k| (k.f() - (n - 1).f() * 0.5) * 3.0);
         let p = [0, 1, 2].map(|k| dato(k as u32) + posto[k]);
         ([0, 1, 2, 3].map(|r| m(r * 4) * p[0] + m(r * 4 + 1) * p[1] + m(r * 4 + 2) * p[2] + m(r * 4 + 3)), [3, 4, 5].map(dato).to_vec())
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
-        let img = Immagine { g: p.g, mem: p.mem, chi: p.mem, posto: p.costanti + 16, come: self.0 };
+        let img = Vista::nota(p.g, p.mem, p.mem, p.costanti + 16, &Formato::RGBA8);
         let uv = |q: Punto<'a>| [p.valore(0, q), p.valore(1, q)];
         let qui = uv(p.qui);
-        let [d, e] = p.accanto().map(|(q, _)| uv(q)).map(|[u, v]| [u - qui[0], v - qui[1]]);
-        let c = img.leggi(qui, Some(img.lontana(d, e)));
+        let cambia = p.accanto().map(|(q, _)| uv(q)).map(|[u, v]| [u - qui[0], v - qui[1], p.g.k(0.0)]);
+        let c = img.leggi(&Lettore::noto(self.0), &Domanda::nuova(p.g, qui, Some(Lontana::Cambia(cambia)))).map(|c| c.bits::<f32>());
         let luce = p.valore(2, p.qui);
         Tinta { colori: vec![[c[0] * luce, c[1] * luce, c[2] * luce, c[3]]], ..Default::default() }
     }
@@ -80,10 +87,10 @@ pub fn matrice(giro: f32, alzo: f32, lontano: f32, forma: f32) -> [f32; 16] {
 }
 
 /// Una scacchiera coi numeri dei lati nei colori, e i suoi rimpicciolimenti: ognuno la media di quattro pixel di quello prima.
-pub fn scacchiera(mem: &mut [u32], da: u32, lato: u32) -> [u32; 16] {
+pub fn scacchiera(mem: &mut [u32], da: u32, lato: u32) -> [u32; DESCRITTA as usize] {
     let livelli = lato.ilog2() + 1;
-    let (d, _) = descrivi(da, lato, lato, livelli, 1);
-    let posto = |l: u32, x: u32, y: u32| (d[2 + l as usize] + ((y / 8) * ((lato >> l).div_ceil(8).max(2)) + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
+    let d = piana(da, [lato; 2], livelli, &Formato::RGBA8);
+    let posto = |l: u32, x: u32, y: u32| (d[4 + l as usize] + ((y / 8) * ((lato >> l).div_ceil(8).max(2)) + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
     for (y, x) in (0..lato).flat_map(|y| (0..lato).map(move |x| (y, x))) {
         let (a, b) = (x * 255 / lato, y * 255 / lato);
         mem[posto(0, x, y)] = if (x / 16 + y / 16) % 2 == 0 { 0xFF00_0000 | a | b << 8 | 0x60_0000 } else { 0xFFF0_F0F0 };
@@ -122,8 +129,8 @@ pub fn quadro<G: Gpu>(g: &mut G, linee: &Lines, [w, h]: [u32; 2]) -> Vec<u32> {
     let mut m = vec![0u32; parole as usize];
     let d = scacchiera(&mut m, immagine, 64);
     m[..16].copy_from_slice(&matrice(0.6, 0.4, 13.0, w as f32 / h as f32).map(f32::to_bits));
-    m[16..32].copy_from_slice(&d);
-    m[32] = 3;
+    m[16..CUBI as usize].copy_from_slice(&d);
+    m[CUBI as usize] = 3;
     let v: [[f32; 8]; 9] = [
         [-0.9, -0.7, 0.5, 1.0, 1.0, 0.0, 0.0, 0.6],
         [0.5, -0.9, 0.5, 1.0, 0.0, 1.0, 0.0, 0.2],
@@ -135,16 +142,16 @@ pub fn quadro<G: Gpu>(g: &mut G, linee: &Lines, [w, h]: [u32; 2]) -> Vec<u32> {
         [3.0, -1.0, 1.0, 2.0, 0.2, 0.6, 1.0, 0.7],
         [0.0, -1.0, -1.0, -0.5, 1.0, 1.0, 1.0, 0.0],
     ];
-    cubo().iter().zip(&mut m[33..vetri]).for_each(|(v, m)| *m = v.to_bits());
+    cubo().iter().zip(&mut m[CUBI as usize + 1..vetri]).for_each(|(v, m)| *m = v.to_bits());
     v.iter().flatten().zip(&mut m[vetri..]).for_each(|(v, m)| *m = v.to_bits());
     m[colore as usize..][..pixel as usize].fill(0xFF30_2820);
     m[(colore + pixel) as usize..].fill(1.0f32.to_bits());
     g.map(app.mem).unwrap().chunks_exact_mut(4).zip(&m).for_each(|(b, v)| b.copy_from_slice(&v.to_le_bytes()));
 
-    let come = Lettura { formato: Formato::RGBA8, bordo: [Bordo::Ripete; 2], sfuma: [true; 2], sfuma_livelli: true };
+    let come = Lettura { bordo: [Bordo::Ripete; 3], ..Lettura::default() };
     let uscita = Uscita::nuova(Formato::RGBA8);
-    let cubi = Programma::nuovo(g, &Cubo(come), Fila::Sciolti, &[uscita]).unwrap();
-    let vetro = Programma::nuovo(g, &Colorati, Fila::Sciolti, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }]).unwrap();
+    let cubi = Programma::nuovo(g, &Cubo(come), &[uscita]).unwrap();
+    let vetro = Programma::nuovo(g, &Colorati, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }]).unwrap();
     let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(colore + pixel) }, Misure::default());
     r.disegna(&cubi, &Disegno { facce: facce(false, true, false), istanze: 9, prima_istanza: 9, ..disegno(12, 0, [w, h]) });
     r.disegna(&vetro, &Disegno { scrive: false, ..disegno(3, vetri as u32, [w, h]) });

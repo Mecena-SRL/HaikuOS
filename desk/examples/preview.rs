@@ -1767,10 +1767,46 @@ fn main() {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
-        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
+        struct Scheda(u32, Option<()>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
+        // Chi suona dal vivo va avanti insieme al brano.
+        std::thread_local!(static VIVA: std::cell::RefCell<Option<Box<dyn haudio::engine::Play>>> = const { std::cell::RefCell::new(None) });
+        // Chi canta nel microfono: frasi di due battute, a sillabe, a tempo col brano.
+        std::thread_local!(static ORA: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        struct Cantante(u64, u64);
+        impl haiku_desk::suono::Voce for Cantante {
+            fn posto(&self) -> usize {
+                0
+            }
+            fn scrivi(&mut self, _: &[i32]) {}
+            fn ms(&mut self) -> u32 {
+                0
+            }
+            fn vai(&mut self, _: u32) {}
+            fn suona(&mut self, _: bool) {}
+            fn vuota(&self) -> bool {
+                false
+            }
+            fn raccogli(&mut self, q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+                let ora = ORA.get() as u64 * 48;
+                self.0 = self.0.min(ora);
+                q31.extend((self.0..ora).flat_map(|f| {
+                    let t = f as f32 / 48000.0;
+                    let (frase, s) = ((t / 5.1) as u32, t * 3.1);
+                    let caso = |n: u32| (n.wrapping_mul(2654435761) >> 20) as f32 / 4096.0;
+                    let (n, dentro) = (s as u32, s.fract());
+                    let canta = t % 5.1 < 3.2 + 1.6 * caso(frase) && caso(n + 7) > 0.12;
+                    let onda = (dentro * 9.0).min(1.0) * (1.0 - dentro).powf(0.6) * (0.25 + 0.6 * caso(n)) * (1.0 + 0.15 * (t * 34.0).sin());
+                    let x = if canta { onda * (t * 1382.0 * (1.0 + 0.1 * caso(n + 3))).sin() * 0.6 } else { 0.0 } + (caso(f as u32) - 0.5) * 0.002;
+                    [(x * 2147483000.0) as i32; 2]
+                }));
+                self.1 += ora - self.0;
+                self.0 = ora;
+                Some((self.1, 4000))
+            }
+        }
         impl haiku_desk::suono::Voce for Scheda {
             fn nota(&mut self, m: haudio::midi::Msg) {
-                self.1.iter_mut().for_each(|d| d.midi(m));
+                VIVA.with_borrow_mut(|d| d.iter_mut().for_each(|d| d.midi(m)));
             }
             fn ritardo(&mut self) -> Option<u32> {
                 Some(5800)
@@ -1784,14 +1820,21 @@ fn main() {
             }
             fn vai(&mut self, ms: u32) {
                 (self.0, self.3) = (ms, ms as u64 * 48);
+                ORA.set(ms);
             }
             fn suona(&mut self, si: bool) {
                 self.0 += si as u32 * 40;
+                if self.1.is_some() {
+                    ORA.set(self.0);
+                }
                 // Calcola come farebbe il sistema, 40 millesimi avanti: così gli strumenti si muovono.
                 let mut q = [0; 512];
                 while let Some(f) = self.2.as_mut().filter(|_| si && self.3 < (self.0 as u64 + 40) * 48) {
                     f.riempi(&mut q);
                     self.3 += 256;
+                }
+                if si && self.1.is_some() {
+                    VIVA.with_borrow_mut(|d| d.iter_mut().for_each(|d| (0..80).for_each(|_| _ = d.play(&mut [0; 48], 2))));
                 }
             }
             fn vuota(&self) -> bool {
@@ -1799,8 +1842,12 @@ fn main() {
             }
         }
         haiku_desk::suono::set_apri(|c| Some(Box::new(match c {
-            Cosa::Viva(_, d, _) => Scheda(0, Some(d), None, 0),
-            Cosa::Fonte(_, _, f) => Scheda(0, None, Some(f), 0),
+            Cosa::Ascolta(_) => return Some(Box::new(Cantante(0, 0))),
+            Cosa::Viva(_, d, _) => {
+                VIVA.set(Some(d));
+                Scheda(0, None, None, 0)
+            }
+            Cosa::Fonte(_, _, f) => Scheda(0, Some(()), Some(f), 0),
             _ => Scheda(0, None, None, 0),
         })));
         // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
@@ -1818,6 +1865,9 @@ fn main() {
             scrivi: |_, _| false,
         };
         set_disco(&DISCO);
+        // Le registrazioni restano nella memoria di questo programma.
+        use haiku_desk::apps::diapason::nastri::{set_casa, Casa};
+        set_casa(&Casa { lungo: |_| None, leggi: |_, _, _| None, scrivi: |_, _, _, _| true, libera: || 1 << 30 });
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();
@@ -1883,6 +1933,78 @@ fn main() {
             tasti.chars().for_each(|c| d.event(Event::KeyUp(Key::Char(c))));
             d.key(Key::Esc, Mods::NONE);
         }
+        // Si registra: tre giri del ritornello sugli archi, poi le prove aperte, qualche blocco scelto, e un'altra prova
+        // che nasce.
+        d.zoom(id);
+        shot(&mut d, &dir, "diapason_registra");
+        d.key(Key::Char('z'), Mods::NONE);
+        let f = d.frame_of(id).unwrap();
+        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 12 / 42, f.y + 44 + 32);
+        d.click(f.x + 60, y + 40 + 66 * 6 + 12);
+        d.key(Key::Char('r'), Mods::NONE);
+        let mut dopo = 0u32;
+        let mut suona = |d: &mut Desk, passi: u32, melodia: &str| {
+            for i in 0..passi {
+                if i % 12 == 0 {
+                    let m: Vec<char> = melodia.chars().collect();
+                    let c = m[(dopo as usize * 7 / 3) % m.len()];
+                    dopo += 1;
+                    d.event(Event::Key(Key::Char(c), Mods::NONE));
+                    d.settle();
+                    d.event(Event::KeyUp(Key::Char(c)));
+                } else {
+                    let t = d.now + 1;
+                    d.tick(t);
+                }
+            }
+        };
+        d.settle();
+        snap(&mut d, &dir, "diapason_registra_conta");
+        (0..4).for_each(|_| d.settle());
+        for m in ["dgjhg", "sfhkj", "kjhgf", "adgdk"] {
+            suona(&mut d, 260, m);
+        }
+        snap(&mut d, &dir, "diapason_registra");
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "diapason_prove");
+        // Il secondo blocco dalla terza riga, il terzo dalla seconda.
+        let largo = (f.w - 232 - 237) * 2 / 42;
+        for (j, i) in [(1, 2), (2, 1), (3, 3)] {
+            shot(&mut d, &dir, "diapason_prove");
+            d.click(x + largo * j + 30, y + 40 + 66 * 7 + 44 * i + 20);
+        }
+        shot(&mut d, &dir, "diapason_prove");
+        // Una voce nuova sulla strofa: il microfono, la forma d'onda che nasce, tre prove.
+        d.menu_action(4240 + 8);
+        d.key(Key::Char('c'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_voce");
+        let sezione = (f.w - 232 - 237) * 5 / 42;
+        d.click(f.x + 232 + sezione, y - 10);
+        d.key(Key::Char('r'), Mods::NONE);
+        let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+            let t = d.now + 1;
+            d.tick(t);
+        });
+        passi(&mut d, 1380);
+        snap(&mut d, &dir, "diapason_voce");
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "diapason_voce_prove");
+        // L'evidenziatore: verde, giallo e rosso sui blocchi, poi si rifanno solo le frasi che ne sono senza.
+        let (v, lung) = (y + 66 * 7 + 44, (f.w - 232 - 237) * 2 / 42);
+        for (j, i, k) in [(0, 1, '3'), (1, 0, '2'), (1, 1, '1'), (2, 1, '1'), (2, 0, '1'), (3, 2, '3'), (0, 0, '1')] {
+            d.pointer(x + lung * j + 20, v + 66 + 44 * i + 20);
+            shot(&mut d, &dir, "diapason_colori");
+            d.key(Key::Char(k), Mods::NONE);
+        }
+        d.pointer(x + lung + 20, v + 66 + 44 + 20);
+        shot(&mut d, &dir, "diapason_colori");
+        snap(&mut d, &dir, "diapason_colori");
+        d.menu_action(4256);
+        passi(&mut d, 330);
+        d.key(Key::Char('2'), Mods::NONE);
+        d.settle();
+        snap(&mut d, &dir, "diapason_rifai");
+        d.key(Key::Char(' '), Mods::NONE);
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }
@@ -3838,6 +3960,49 @@ fn main() {
         haiku_desk::wifi::in_aereo(true);
         shot(&mut d, &dir, "wifi_aereo");
         haiku_desk::wifi::accendi(true);
+    }
+    // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
+    if want("bluetooth") {
+        use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Radio, Stato};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static FASE: AtomicU32 = AtomicU32::new(0);
+        fn d1(n: u8, nome: &str, cosa: Cosa, collegato: bool, batteria: Option<u8>, da_rifare: bool) -> Dispositivo {
+            Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato, batteria, da_rifare }
+        }
+        static RADIO: Radio = Radio {
+            stato: || {
+                let f = FASE.load(Relaxed);
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
+                let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
+                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
+                (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
+            },
+            accendi: |_| {},
+            cerca: || {},
+            abbina: |_| {},
+            rispondi: |_| {},
+            dimentica: |_| {},
+            collega: |_| {},
+            tasto: || None,
+            chiavi: || vec![],
+            cambiate: || false,
+            ricorda: |_| {},
+        };
+        haiku_desk::bluetooth::set(&RADIO);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "bt_categorie");
+        let st = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st, haiku_desk::apps::settings::Pane::Bluetooth);
+        for (f, n) in [(0, "bt_vuoto"), (1, "bt_cerca"), (2, "bt_trovati"), (3, "bt_scrivi"), (4, "bt_confronta"), (5, "bt_fallito"), (6, "bt_fatto"), (9, "bt_assente")] {
+            FASE.store(f, Relaxed);
+            shot(&mut d, &dir, n);
+        }
+        FASE.store(2, Relaxed);
+        haiku_desk::bluetooth::accendi(false);
+        shot(&mut d, &dir, "bt_spento");
+        haiku_desk::bluetooth::accendi(true);
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

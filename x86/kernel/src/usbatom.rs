@@ -2,10 +2,11 @@
 //! dispositivo xHCI (`Port`, che implementa `haiku_usb::pipe::Pipes`). Scoperta, piano, mass
 //! storage e registro sono nel crate `haiku-usb`. `usbhid.rs` chiama `plan` per ogni dispositivo:
 //! tastiera e mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva
-//! `activate`. Gli hub li tiene `usbhid.rs`.
+//! `activate`. Un disco USB resta acceso (`Msc`, lo tiene `usbhid.rs`) e si può solo leggere: i
+//! suoi file li mostra `usbvol.rs`. Gli hub li tiene `usbhid.rs`.
 use alloc::boxed::Box;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use haiku_usb::atom::AtomId;
 use haiku_usb::compose::{self, Plan, Unit};
@@ -14,7 +15,8 @@ use haiku_usb::pipe::{Pipes, XferError};
 use haiku_usb::setup::Setup;
 use haiku_usb::{msc, registry};
 
-use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+use crate::blkdev::Dma;
+use crate::xhci::{Dev, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Atomi che questo kernel sa eseguire. Mancano (e quindi restano spenti, fail closed):
 /// hid-report (report protocol), cdc-acm (codice nel crate, mai provato qui), trasporto in
@@ -36,10 +38,8 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::Video,
     AtomId::Raw,
     AtomId::Hub,
+    AtomId::Ptp,
 ];
-
-/// Spazio per i dati bulk nella memoria del dispositivo (da `DEV_BUF` all'anello di EP0).
-const BULK_BUF: usize = 2048;
 
 struct Out;
 
@@ -50,11 +50,14 @@ impl Write for Out {
     }
 }
 
-/// Tubi di un dispositivo indirizzato: EP0 e fino a due endpoint bulk con i loro anelli.
+/// Tubi di un dispositivo indirizzato: EP0 e, per un disco, due endpoint bulk con i loro anelli.
 pub struct Port<'a> {
     hc: &'a mut Hc,
     d: &'a mut Dev,
-    eps: [Option<(u8, Ring)>; 2],
+    /// (endpoint, anello): bulk IN e bulk OUT.
+    eps: Option<&'a mut [(u8, Ring); 2]>,
+    /// Memoria DMA dei dati bulk: indirizzo e byte.
+    buf: (u64, usize),
 }
 
 fn dci(ep: u8) -> u32 {
@@ -64,17 +67,18 @@ fn dci(ep: u8) -> u32 {
 impl<'a> Port<'a> {
     /// Solo le richieste di controllo (schede di rete: i dati li muove `usbnet.rs`).
     pub fn control(hc: &'a mut Hc, d: &'a mut Dev) -> Port<'a> {
-        Port { hc, d, eps: [None, None] }
+        Port { hc, d, eps: None, buf: (0, 0) }
     }
 }
 
 impl Port<'_> {
+    fn ring(&mut self, ep: u8) -> Result<&mut Ring, XferError> {
+        self.eps.as_mut().and_then(|e| e.iter_mut().find(|e| e.0 == ep)).map(|e| &mut e.1).ok_or(XferError::Io)
+    }
+
     fn bulk(&mut self, ep: u8, len: usize) -> Result<usize, XferError> {
-        let k = self.eps.iter().position(|e| e.as_ref().is_some_and(|e| e.0 == ep)).ok_or(XferError::Io)?;
-        let buf = self.d.at(DEV_BUF) as u64;
-        let (slot, target) = (self.d.slot, dci(ep));
-        let ring = &mut self.eps[k].as_mut().ok_or(XferError::Io)?.1;
-        ring.push(buf, len as u32, TRB_NORMAL << 10 | ISP | IOC);
+        let (slot, target, buf) = (self.d.slot, dci(ep), self.buf.0);
+        self.ring(ep)?.push(buf, len as u32, TRB_NORMAL << 10 | ISP | IOC);
         self.hc.ring_db(slot, target);
         let e = self
             .hc
@@ -105,34 +109,30 @@ impl Pipes for Port<'_> {
     }
 
     fn bulk_in(&mut self, ep: u8, data: &mut [u8]) -> Result<usize, XferError> {
-        let len = data.len().min(BULK_BUF);
+        let len = data.len().min(self.buf.1);
         let n = self.bulk(ep, len)?.min(len);
-        // SAFETY: memoria DMA del dispositivo, `BULK_BUF` byte da `DEV_BUF`.
-        unsafe { core::ptr::copy_nonoverlapping(self.d.at(DEV_BUF) as *const u8, data.as_mut_ptr(), n) };
+        // SAFETY: memoria DMA di chi ha creato il `Port`, `buf.1` byte.
+        unsafe { core::ptr::copy_nonoverlapping(self.buf.0 as *const u8, data.as_mut_ptr(), n) };
         Ok(n)
     }
 
     fn bulk_out(&mut self, ep: u8, data: &[u8]) -> Result<usize, XferError> {
-        let len = data.len().min(BULK_BUF);
+        let len = data.len().min(self.buf.1);
         // SAFETY: come sopra.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.d.at(DEV_BUF) as *mut u8, len) };
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.buf.0 as *mut u8, len) };
         self.bulk(ep, len)
     }
 
     fn reset_endpoint(&mut self, ep: u8) -> Result<(), XferError> {
-        let Some((_, ring)) = self.eps.iter().flatten().find(|e| e.0 == ep) else { return Err(XferError::Io) };
-        if self.hc.reset_endpoint(self.d, dci(ep), ring) {
-            Ok(())
-        } else {
-            Err(XferError::Io)
-        }
+        let (_, ring) = self.eps.as_ref().and_then(|e| e.iter().find(|e| e.0 == ep)).ok_or(XferError::Io)?;
+        self.hc.reset_endpoint(self.d, dci(ep), ring).then_some(()).ok_or(XferError::Io)
     }
 }
 
 /// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato.
 pub fn plan(hc: &mut Hc, d: &mut Dev) -> Option<(Box<Found>, Plan)> {
     let port = d.path;
-    let mut p = Port { hc, d, eps: [None, None] };
+    let mut p = Port::control(hc, d);
     let f = match discover::discover(&mut p) {
         Ok(f) => Box::new(f),
         Err(e) => {
@@ -177,6 +177,11 @@ pub fn has_video(plan: &Plan) -> bool {
     plan.units().any(|u| u.class_atom() == Some(AtomId::Video))
 }
 
+/// La fotocamera o il telefono (PTP) del piano, se c'è.
+pub fn ptp(plan: &Plan) -> Option<&Unit> {
+    plan.ready().find(|u| u.class_atom() == Some(AtomId::Ptp))
+}
+
 static HEADER: AtomicBool = AtomicBool::new(false);
 
 /// Il blocco del registro sulla seriale, una riga `[usb-reg]` per riga di testo.
@@ -192,17 +197,51 @@ pub fn record(f: &Found, plan: &Plan, caps: &[&str]) {
     }
 }
 
-/// Attiva le funzioni che non sono HID né video: mass storage (lettura del settore 0) e grezzo
-/// (solo elenco degli endpoint). Poi scrive il registro e spegne il dispositivo.
-pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) {
+/// Un disco USB acceso. Si può solo leggere: `msc::Disk` nasce in sola lettura e qui non c'è altro.
+pub struct Msc {
+    pub d: Dev,
+    /// Numero mai riusato: un disco staccato e ricollegato ne ha uno nuovo.
+    pub id: u32,
+    eps: [(u8, Ring); 2],
+    disk: msc::Disk,
+    /// 64 KB allineati a 64 KB: un TRB non attraversa il confine.
+    buf: Dma,
+}
+
+impl Msc {
+    pub fn sector_size(&self) -> u32 {
+        self.disk.block_size
+    }
+    pub fn sectors(&self) -> u64 {
+        self.disk.blocks
+    }
+
+    /// Legge `out` (settori interi) da `lba`, 64 KB per comando.
+    pub fn read(&mut self, hc: &mut Hc, lba: u64, out: &mut [u8]) -> Result<(), msc::Error> {
+        let ss = self.disk.block_size as usize;
+        let end = lba.checked_add((out.len() / ss) as u64).ok_or(msc::Error::Short)?;
+        // READ(10) indirizza 2^32 settori: oltre i 2 TB (con settori da 512) non si legge.
+        if out.len() % ss != 0 || end > self.disk.blocks || end > u32::MAX as u64 {
+            return Err(msc::Error::Short);
+        }
+        let mut p = Port { hc, d: &mut self.d, eps: Some(&mut self.eps), buf: (self.buf.phys, self.buf.len()) };
+        for (k, part) in out.chunks_mut(self.buf.len()).enumerate() {
+            self.disk.read(&mut p, lba as u32 + (k * self.buf.len() / ss) as u32, part)?;
+        }
+        Ok(())
+    }
+}
+
+/// Attiva le funzioni che non sono HID né video: mass storage (apre il disco, legge il
+/// settore 0) e grezzo (solo elenco degli endpoint), poi scrive il registro. Rende il disco
+/// acceso; senza un disco spegne il dispositivo.
+pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Msc> {
     let mut text = [0u8; 96];
-    let mut cap = 0;
+    let mut open = None;
     for u in plan.ready() {
         match u.class_atom() {
             // Un solo disco per dispositivo (i suoi anelli sono quelli di `EP_RING`).
-            Some(AtomId::Scsi) | Some(AtomId::MscBot) if cap == 0 => {
-                cap = mass_storage(hc, &mut d, f, u, &mut text).unwrap_or(0);
-            }
+            Some(AtomId::Scsi) | Some(AtomId::MscBot) if open.is_none() => open = mass_storage(hc, &mut d, f, u, &mut text),
             Some(AtomId::Raw) => {
                 let _ = write!(Out, "[usb] if {} grezzo ({}): endpoint", u.iface, u.function.name());
                 for s in u.steps() {
@@ -215,30 +254,46 @@ pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) {
             _ => {}
         }
     }
-    match core::str::from_utf8(&text[..cap]) {
-        Ok(t) if cap > 0 => record(f, plan, &[t]),
-        _ => record(f, plan, &[]),
-    }
-    hc.disable(d);
+    let Some((eps, disk, buf, n)) = open else {
+        record(f, plan, &[]);
+        hc.disable(d);
+        return None;
+    };
+    record(f, plan, &[core::str::from_utf8(&text[..n]).unwrap_or("")]);
+    static ID: AtomicU32 = AtomicU32::new(0);
+    Some(Msc { d, id: ID.fetch_add(1, Ordering::Relaxed), eps, disk, buf })
 }
 
-/// Apre il disco, legge il settore 0. Scrive in `text` la riga di capacità per il registro; ne dà la lunghezza.
-fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 96]) -> Option<usize> {
+type Open = ([(u8, Ring); 2], msc::Disk, Dma, usize);
+
+/// Apre il disco e ne legge il settore 0. In `text` la riga di capacità per il registro.
+fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 96]) -> Option<Open> {
     let (i, o) = (u.ep(AtomId::BulkIn)?, u.ep(AtomId::BulkOut)?);
-    let rings = [Ring::new(d.at(EP_RING[0])), Ring::new(d.at(EP_RING[1]))];
+    let mut eps = [(i.addr, Ring::new(d.at(EP_RING[0]))), (o.addr, Ring::new(d.at(EP_RING[1])))];
     let cfg = f.config().ok()?.value;
-    let eps = [(i.addr, 6, i.max_packet as u32, 0, rings[0].base() as u64), (o.addr, 2, o.max_packet as u32, 0, rings[1].base() as u64)];
-    if !hc.configure(d, cfg, &eps) {
+    let add = [(i.addr, 6, i.max_packet as u32, 0, eps[0].1.base() as u64), (o.addr, 2, o.max_packet as u32, 0, eps[1].1.base() as u64)];
+    if !hc.configure(d, cfg, &add) {
         let _ = writeln!(Out, "[usb] mass storage: configurazione degli endpoint fallita");
         return None;
     }
-    let [r0, r1] = rings;
-    let mut p = Port { hc, d, eps: [Some((i.addr, r0)), Some((o.addr, r1))] };
-    let mut disk = match msc::open(&mut p, u.iface, i.addr, o.addr) {
-        Ok(k) => k,
-        Err(e) => {
-            let _ = writeln!(Out, "[usb] mass storage: apertura fallita ({:?})", e);
-            return None;
+    let Some(buf) = Dma::new(4) else {
+        let _ = writeln!(Out, "[usb] mass storage: memoria DMA insufficiente");
+        return None;
+    };
+    let mut p = Port { hc, d, eps: Some(&mut eps), buf: (buf.phys, buf.len()) };
+    // Una chiavetta vera può metterci un paio di secondi a essere pronta.
+    let mut tries = 0;
+    let mut disk = loop {
+        match msc::open(&mut p, u.iface, i.addr, o.addr) {
+            Ok(k) => break k,
+            Err(msc::Error::NotReady) if tries < 10 => {
+                tries += 1;
+                crate::blkdev::wait_until(200_000, || false);
+            }
+            Err(e) => {
+                let _ = writeln!(Out, "[usb] mass storage: apertura fallita ({:?})", e);
+                return None;
+            }
         }
     };
     let _ = writeln!(
@@ -252,8 +307,12 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
     );
     let mut pages = [0u8; 16];
     let np = disk.vpd_pages(&mut p, &mut pages);
-    let mut s = [0u8; 2048];
-    let bs = (disk.block_size as usize).min(s.len());
+    let mut s = [0u8; 4096];
+    let bs = disk.block_size as usize;
+    if bs > s.len() {
+        let _ = writeln!(Out, "[usb] disco USB: settori da {} byte, troppo grandi", bs);
+        return None;
+    }
     match disk.read(&mut p, 0, &mut s[..bs]) {
         Ok(_) if s[510] == 0x55 && s[511] == 0xAA => {
             // Etichetta OEM del settore di avvio (byte 3..11), se è testo.
@@ -268,7 +327,8 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
     }
     let mut w = Cur { b: text, n: 0 };
     let _ = write!(w, "blocchi {}x{} vpd {}", disk.blocks, disk.block_size, np);
-    Some(w.n)
+    let n = w.n;
+    Some((eps, disk, buf, n))
 }
 
 struct Cur<'a> {

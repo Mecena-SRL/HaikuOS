@@ -21,7 +21,7 @@ use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::intel::{Card, Intel, Regs};
 use haiku_gpudrv::Frame;
-use sim::{read, Ins, Ram, Thread};
+use sim::{read, Ins, Ram, Thread, SYNC};
 
 banco!(Fake);
 
@@ -49,8 +49,9 @@ const BIG: Kind = Kind { name: "Skylake GT2", ver: 9, gmch: 3 << 6, fixed: &[(0x
 const LOW: Kind = Kind { name: "Apollo Lake", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 0xc0c0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 18, threads: 108, power: 0x8000_0b88, tick: 52083, speeds: [6 << 23, 45 << 23], apart: true, ..BIG };
 const OLD: Kind = Kind { name: "Broadwell GT2", ver: 8, fixed: &[(0x9120, 1 << 25), (0x145998, 6 << 16 | 19)], power: 0, tick: 80000, speeds: [6 << 24, 19 << 24], ..BIG };
 const NEW: Kind = Kind { name: "Ice Lake", ver: 11, fixed: &[(0x9138, 1), (0xd00, 0x14), (0x145998, 2 << 16 | 22)], eus: 64, threads: 448, power: 0x8004_2088, tick: 52083, speeds: [6 << 23, 66 << 23], ..BIG };
+const XE: Kind = Kind { name: "Tiger Lake GT2", ver: 12, fixed: &[(0x913c, 0x3f), (0xd00, 0x14), (0x145998, 2 << 16 | 26)], eus: 96, threads: 672, power: 0x8004_1000, tick: 52083, speeds: [6 << 23, 78 << 23], ..BIG };
 
-const KINDS: [Kind; 12] = [
+const KINDS: [Kind; 15] = [
     OLD,
     // Un'unità spenta, nella terza sottofetta della seconda fetta.
     Kind { name: "Broadwell GT3", fixed: &[(0x9120, 3 << 25), (0x9138, 1 << 8), (0x145998, 6 << 16 | 19)], eus: 47, threads: 329, ..OLD },
@@ -65,6 +66,11 @@ const KINDS: [Kind; 12] = [
     Kind { name: "Comet Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 1), (0x44074, 1 << 12 | 23), (0x145998, 7 << 16 | 23)], tick: 40816, speeds: [21 << 23, 69 << 23], ..BIG },
     NEW,
     Kind { name: "Elkhart Lake", eus: 32, threads: 224, apart: true, ..NEW },
+    XE,
+    // Manca la prima sottofetta; oltre la sesta la 12ª non dice niente di vero.
+    Kind { name: "Rocket Lake", fixed: &[(0x913c, 6 | 1 << 6), (0xd00, 4), (0x145998, 7 << 16 | 26)], eus: 32, threads: 224, tick: 83333, speeds: [21 << 23, 78 << 23], ..XE },
+    // Due coppie di unità spente in ogni sottofetta.
+    Kind { name: "Alder Lake", fixed: &[(0x913c, 3), (0x9134, 0xc0), (0xd00, 0x14), (0x145998, 6 << 16 | 29)], eus: 24, threads: 168, speeds: [18 << 23, 87 << 23], ..XE },
 ];
 
 /// Registri che si leggono e scrivono e basta, e quelli a maschera.
@@ -75,7 +81,7 @@ const FREE: &[u32] = &[
 ];
 const MASKED: &[u32] = &[
     0x2050, 0x2090, 0x209c, 0x20c0, 0x20d0, 0x20d4, 0x20e0, 0x20e4, 0x20ec, 0x229c, 0x2580, 0x5588, 0x7000, 0x7004, 0x7014, 0x7018, 0x7300, 0xe100, 0xe180, 0xe184, 0xe188, 0xe18c, 0xe194, 0xe420, 0xe48c, 0xe4f0,
-    0xe4f4, 0xe5f4,
+    0xe4f4, 0xe5f4, 0x20c4, 0x20d8, 0x7304,
 ];
 
 /// RAM presa dal driver: dove sta per la CPU, e che cosa c'è davvero nella RAM quando la CPU ha
@@ -90,9 +96,15 @@ struct Block {
 #[derive(Clone, Default)]
 struct State {
     regs: HashMap<u32, u32>,
+    /// Pronta a disegnare, o a calcolare.
+    paint: bool,
     gpgpu: bool,
     based: bool,
+    /// Gli indirizzi di partenza sono cambiati, e le cache ricordano quelli di prima.
+    stale: bool,
     vfe: bool,
+    /// Le unità della 12ª ognuna per sé.
+    alone: bool,
     curbe: Vec<u32>,
     desc: u32,
 }
@@ -116,11 +128,14 @@ struct Dev {
     /// Parole di un avviso a metà, e un avviso intero non ancora preso.
     elsp: Vec<u32>,
     asked: Option<u32>,
+    /// Il numero del contesto, e se il driver ha aspettato un attimo dopo l'ultima risposta.
+    id: u32,
+    calm: bool,
     event: usize,
     /// Eventi che il driver non vede ancora: da quando li vedrà, e quali.
-    news: VecDeque<(u64, u32)>,
-    /// Un evento il cui numero è arrivato prima di lui.
-    late: Option<(u64, u32)>,
+    news: VecDeque<(u64, u64)>,
+    /// Un evento il cui numero è arrivato prima di lui: quando arriva, dove, in che registri, e quale.
+    late: Option<(u64, (u64, u32, u64))>,
     st: State,
     saved: bool,
     tlb: HashMap<u64, u64>,
@@ -129,6 +144,8 @@ struct Dev {
     /// Scritture ancora in cache; cache senza roba vecchia; può cambiare contesto.
     dirty: bool,
     clean: bool,
+    /// Legge i comandi in anticipo (la 12ª).
+    eager: bool,
     /// Lanci ancora da fare prima di fermarsi per sempre.
     fuse: Option<u32>,
     hung: bool,
@@ -140,6 +157,8 @@ struct Dev {
     /// Memoria del blocco dell'ultimo lancio.
     slm: u32,
     lite: u32,
+    /// Lanci con le unità ognuna per sé.
+    single: u32,
     resets: u32,
     notes: Vec<String>,
     /// Quante volte ancora si trova RAM.
@@ -155,7 +174,8 @@ struct Fake(Rc<RefCell<Dev>>);
 impl Dev {
     fn new(k: &'static Kind) -> Dev {
         let trace = std::env::var("TRACCIA").ok().map(|f| std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap());
-        let regs = FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain(k.fixed.iter().copied()).collect();
+        // Nel primo c'è ciò che vi ha lasciato il firmware.
+        let regs = FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain([(0xfdc, !0)]).chain(k.fixed.iter().copied()).collect();
         Dev {
             k,
             now: 1000,
@@ -172,6 +192,8 @@ impl Dev {
             batch: None,
             elsp: vec![],
             asked: None,
+            id: 0,
+            calm: true,
             event: 0,
             news: VecDeque::new(),
             late: None,
@@ -181,6 +203,7 @@ impl Dev {
             last: 0,
             dirty: false,
             clean: false,
+            eager: true,
             fuse: None,
             hung: false,
             count: (0, 0),
@@ -188,6 +211,7 @@ impl Dev {
             launches: 0,
             slm: 0,
             lite: 0,
+            single: 0,
             resets: 0,
             notes: vec![],
             quota: None,
@@ -233,6 +257,10 @@ impl Dev {
         }
     }
 
+    fn reg(&self, at: u32) -> u32 {
+        self.regs.get(&at).copied().unwrap_or(0)
+    }
+
     fn global(&self, at: u32) -> u64 {
         let e = |k| self.regs.get(&(BAR / 2 + 8 * (at / 4096) + k)).copied().unwrap_or(0);
         assert!(e(0) & 0xfff == 1 && e(4) < 0x80, "tabella globale: {:#x} {:#x}", e(4), e(0));
@@ -245,6 +273,15 @@ impl Dev {
             Some(e) => *e,
             None => {
                 assert!(va < 1 << 48);
+                // Come usano la cache le voci 4 (con) e 3 (senza) della tabella PAT.
+                let pat = |i: u32| match self.k.ver {
+                    12 => self.reg(0x4800 + 4 * i),
+                    11 => self.reg(0x40e0 + 4 * i),
+                    _ => self.reg(0x40e0 + i / 4 * 4) >> (i % 4 * 8) & 0xff,
+                };
+                // Chi non vede la cache della CPU deve chiederle.
+                let shared = if self.k.apart && self.k.ver < 11 { pat(4) == 0x40 } else { pat(4) & 3 == 3 };
+                assert!(shared && pat(3) & 0x43 == 0, "tabella PAT: {:#x} {:#x}", pat(4), pat(3));
                 let mut t = self.root;
                 for level in (0..4).rev() {
                     let at = t + (va / PAGE >> (9 * level) & 511) * 8;
@@ -306,11 +343,23 @@ impl Dev {
             assert!(up, "registro {at:#x} mentre la scheda dorme");
             assert!(self.known(at), "registro {at:#x} che non c'è");
         }
-        self.regs.get(&at).copied().unwrap_or(0)
+        self.calm |= at == 0x23a0;
+        self.reg(at)
     }
 
     fn known(&self, at: u32) -> bool {
-        FREE.contains(&at) || MASKED.contains(&at) || at == 0x23a0 || self.k.ver > 8 && (0xc800..0xc900).contains(&at) || self.k.ver > 8 && (0xb020..0xb0a0).contains(&at)
+        let v = self.k.ver;
+        match at {
+            0x2370..=0x23a0 => true,
+            0x23c0..=0x23ef | 0x8000 | 0xa2a0 => v > 9,
+            0xb020..=0xb09f => v > 8,
+            0xc800..=0xc8ff => v > 8 && v < 12,
+            0x4dd4 | 0x7034 => v < 12,
+            // La 12ª ha altrove la tabella MOCS, i tipi di memoria, la cache L3 e gli errori.
+            0x4000..=0x40ff if v == 12 => true,
+            0x20c4 | 0x20d8 | 0x4800..=0x481f | 0x7304 | 0xb134 | 0xceb8..=0xcec7 | 0xcf68 => v == 12,
+            _ => FREE.contains(&at) || MASKED.contains(&at),
+        }
     }
 
     /// Un registro a maschera cambia solo i bit che dice la metà alta.
@@ -334,22 +383,24 @@ impl Dev {
             0x941c => {
                 assert!(self.regs[&0x20d0] & 6 != 0, "riavvio senza permesso");
                 assert!(self.regs[&0x209c] & 1 << 8 != 0, "riavvio con l'anello acceso");
+                let waits = self.reg(0x8000) & !self.reg(0xa2a0) << 9;
+                assert!(self.k.ver < 11 || self.regs[&0x229c] & 1 << 10 != 0 && waits >> 9 & 31 == 0, "riavvio con i comandi ancora in moto");
                 self.regs.insert(at, v);
                 self.later.push((n + 20, at, v, 0));
             }
-            0x2230 => {
+            0x2230 if self.k.ver < 11 => {
                 self.elsp.push(v);
                 if let [0, 0, high, low] = self.elsp[..] {
                     self.ask(low, high);
                 }
             }
-            0x2510..=0x251c => {
+            0x2510..=0x251c if self.k.ver > 9 => {
                 assert_eq!(at, [0x2518, 0x251c, 0x2510, 0x2514][self.elsp.len()]);
                 self.elsp.push(v);
             }
-            0x2550 => {
+            0x2550 if self.k.ver > 9 => {
                 let [0, 0, low, high] = self.elsp[..] else { panic!("avviso a metà") };
-                assert_eq!((v, self.k.ver), (1, 11));
+                assert_eq!(v, 1);
                 self.ask(low, high);
             }
             0x23a0 => {
@@ -360,9 +411,15 @@ impl Dev {
             _ => {
                 let old = self.get(at);
                 let v = if MASKED.contains(&at) { Self::masked(old, v) } else { v };
-                self.regs.insert(at, v);
+                // Un bit che il firmware della 12ª può essersi tenuto.
+                self.regs.insert(at, if (at, self.k.ver) == (0x9424, 12) { v | 2 } else { v });
                 if at == 0x209c && v & 1 << 8 != 0 && !self.hung {
                     self.later.push((n + 4, at, 0, 1 << 9));
+                }
+                if at == 0x209c && v & 1 << 8 != 0 && self.k.ver > 9 && self.dice.next() % 2 == 0 {
+                    // Aveva chiesto una sveglia, che deve ancora arrivare.
+                    self.regs.extend([(0x8000, 1 << 25 | 1 << 9), (0xa2a0, 0)]);
+                    self.later.push((n + 30, 0xa2a0, 0, 1));
                 }
                 if at == 0x20d0 {
                     self.later.push(if v & 1 == 1 { (n + 4, at, 0, 2) } else { (n + 1, at, 2, 0) });
@@ -375,8 +432,17 @@ impl Dev {
         self.elsp.clear();
         assert!(self.asked.is_none(), "avviso mentre la scheda non ha ancora preso quello di prima");
         assert_eq!(low & 0xfff & !(1 << 2), 1 | 3 << 3 | 1 << 8 | if self.k.ver == 8 { 1 << 5 } else { 0 });
+        assert_eq!(high & !(0x3ff << 5), 0);
         assert!(high != 0);
-        assert_eq!(self.regs[&0x229c], if self.k.ver == 11 { 1 << 3 } else { 1 << 15 });
+        assert_eq!(self.regs[&0x229c], if self.k.ver > 9 { 1 << 3 } else { 1 << 15 });
+        // Chi risponde quando si legge un registro che ogni sottofetta ha per sé.
+        let steer = self.reg(0xfdc) >> 24 & if self.k.ver > 9 { 0x7f } else { 0xf };
+        assert_eq!(steer, match self.k.ver { 8 => 0xf, 12 => self.reg(0x913c).trailing_zeros(), _ => 0 });
+        if self.k.ver == 12 {
+            assert!(self.calm, "avviso subito dopo una risposta");
+            assert!((0x4000..0x4100).step_by(4).all(|r| matches!(self.reg(r), 5 | 0x37)), "tabella MOCS rovinata");
+        }
+        (self.id, self.calm) = (high >> 5, false);
         assert_eq!(self.regs[&0x209c] & 1 << 8, 0, "anello fermo");
         self.asked = Some(low);
     }
@@ -387,11 +453,15 @@ impl Dev {
             self.poke(self.count.0, self.count.1 as u32 + 1 + self.tail.wrapping_sub(self.head) % 4096 / 256);
         }
         self.resets += 1;
-        for r in FREE.iter().chain(MASKED).filter(|r| !matches!(**r, 0x20d0 | 0x209c) && self.k.fixed.iter().all(|f| f.0 != **r)) {
-            self.regs.insert(*r, 0);
+        // Chi ferma il motore resta com'è, e sveglia; tutto il resto no, tabelle comprese.
+        let fixed: Vec<u32> = self.k.fixed.iter().map(|f| f.0).chain([0x10_1008]).collect();
+        let woke: Vec<u32> = self.wakes().iter().map(|w| w.1).collect();
+        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc) || *r >= BAR / 2 || fixed.contains(r) || woke.contains(r));
+        for r in FREE.iter().chain(MASKED) {
+            self.regs.entry(*r).or_insert(0);
         }
         (self.ctx, self.asked, self.batch, self.late, self.hung, self.saved) = (None, None, None, None, false, false);
-        (self.st, self.last, self.dirty, self.clean) = (State::default(), 0, false, false);
+        (self.st, self.last, self.dirty, self.clean, self.eager, self.calm) = (State::default(), 0, false, false, true, true);
         self.elsp.clear();
         self.news.clear();
         self.tlb.clear();
@@ -410,8 +480,12 @@ impl Dev {
                 self.reset();
             }
         }
-        if let Some((at, v)) = self.late.take() {
-            return self.poke(at, v);
+        if let Some((when, e)) = self.late {
+            if when <= self.now {
+                self.late = None;
+                self.arrive(e, true);
+            }
+            return;
         }
         if self.news.front().is_some_and(|n| n.0 <= self.now) {
             return self.tell();
@@ -420,7 +494,7 @@ impl Dev {
             return;
         }
         if let Some(low) = self.asked.take() {
-            return self.take(low & !0xfff);
+            return self.take(low & !0xfff, low & 1 << 2 != 0);
         }
         let Some(ctx) = self.ctx else { return };
         if self.batch.is_some() || self.head != self.tail {
@@ -433,25 +507,50 @@ impl Dev {
         self.send(1 << 3 | 1 << 4);
     }
 
-    /// Un evento: il driver lo vedrà tra un po'.
+    /// Un evento: il driver lo vedrà tra un po'. Fino alla 11ª è ciò che è successo; la 12ª dice chi
+    /// arriva (parola bassa) e chi se ne va (alta), con 0x7ff per nessuno e il bit 0 per una lista nuova.
     fn send(&mut self, what: u32) {
+        let (me, none) = ((self.id as u64) << 15, 0x7ff << 15);
+        let what = match what {
+            _ if self.k.ver < 12 => (self.id as u64) << 32 | what as u64,
+            1 => none << 32 | me | (self.dice.next() % 2) as u64,
+            0x18 => me << 32 | none,
+            _ => (me | 5) << 32 | me | 1,
+        };
         let wait = self.dice.next() as u64 % 20;
         self.news.push_back((self.now + wait, what));
     }
 
-    /// Un evento arriva nella pagina di stato: prima lui e poi il suo numero, o a volte il contrario.
+    /// Un evento in due registri, e se va bene anche nella pagina di stato.
+    fn arrive(&mut self, (at, r, what): (u64, u32, u64), page: bool) {
+        for (i, v) in [what as u32, (what >> 32) as u32].into_iter().enumerate() {
+            self.regs.insert(r + 4 * i as u32, v);
+            if page {
+                self.poke(at + 4 * i as u64, v);
+            }
+        }
+    }
+
+    /// Prima arriva l'evento e poi il suo numero, o a volte il contrario; alla 12ª a volte nella pagina
+    /// arriva solo il numero.
     fn tell(&mut self) {
         let Some((_, what)) = self.news.pop_front() else { return };
-        let (n, last) = if self.k.ver == 11 { (12, 0x2f) } else { (6, 0x1f) };
+        let (n, last) = if self.k.ver > 9 { (12, 0x2f) } else { (6, 0x1f) };
         self.event = (self.event + 1) % n;
+        let i = self.event as u32;
+        let r = [0x2370, 0x2390][i as usize / 6] + 8 * i;
         let page = self.regs[&0x2080];
-        let (at, last) = (self.global(page + 4 * (0x10 + 2 * self.event as u32)), self.global(page + 4 * last));
-        if self.dice.next() % 3 == 0 { self.late = Some((at, what)) } else { self.poke(at, what) }
-        self.poke(last, self.event as u32);
+        let (at, last) = (self.global(page + 4 * (0x10 + 2 * i)), self.global(page + 4 * last));
+        let e = (at, r, what);
+        match self.dice.next() % 12 {
+            n @ 0..=3 => self.late = Some((self.now + 2 * n as u64, e)),
+            n => self.arrive(e, n > 4 || self.k.ver < 12),
+        }
+        self.poke(last, i);
     }
 
     /// Prende un avviso: carica un contesto, o guarda fin dove è arrivato l'anello di quello in corso.
-    fn take(&mut self, ctx: u32) {
+    fn take(&mut self, ctx: u32, force: bool) {
         // Lo stato dei registri è una lista di comandi: si legge com'è scritta.
         let (mut regs, mut at) = (HashMap::new(), 0);
         let word = |d: &mut Dev, i: u32| {
@@ -462,9 +561,12 @@ impl Dev {
             let c = word(self, at);
             match c {
                 0 => at += 1,
-                0x0500_0000 | 0x0500_0001 => break,
+                0x0500_0000 | 0x0500_0001 => {
+                    assert_eq!(c & 1 == 1, self.k.ver > 9);
+                    break;
+                }
                 _ => {
-                    assert_eq!(c & 0xffff_ef00, 0x1100_0000, "contesto, parola {at}: {c:#x}");
+                    assert_eq!(c & 0xffff_ef00, 0x1100_0000 | ((self.k.ver > 9) as u32) << 19, "contesto, parola {at}: {c:#x}");
                     for i in 0..(c & 0xff).div_ceil(2) {
                         regs.insert(word(self, at + 1 + 2 * i), (word(self, at + 2 + 2 * i), at + 2 + 2 * i));
                     }
@@ -476,16 +578,19 @@ impl Dev {
         for (r, i) in [(0x2244, 3), (0x2034, 5), (0x2030, 7), (0x2038, 9), (0x203c, 0xb), (0x2274, 0x31), (0x2270, 0x33), (0x20c8, 0x43)] {
             assert_eq!(regs[&r].1, i, "registro {r:#x} fuori posto");
         }
+        assert!(regs.contains_key(&if self.k.ver == 12 { 0x22b4 } else { 0x211c }));
         let v = |r: u32| regs[&r].0;
         let tail = v(0x2030);
         assert!(tail < 4096 && tail % 8 == 0);
         if self.ctx == Some(ctx) {
             assert_ne!(tail, self.tail, "stesso avviso due volte");
+            assert!(!force, "si ricarica un contesto in corso");
             self.tail = tail;
             self.lite += 1;
             return self.send(1 << 1 | 1 << 15);
         }
         assert!(self.ctx.is_none());
+        assert_ne!(force, self.saved);
         assert_eq!((v(0x2110), v(0x20c8), v(0x203c)), (1 << 5, self.k.power, 1));
         let control = Self::masked(0, v(0x2244));
         assert_eq!(control & !1, 1 << 3);
@@ -498,6 +603,8 @@ impl Dev {
         (self.ctx, self.ring, self.head, self.tail) = (Some(ctx), v(0x2038), v(0x2034), tail);
         assert!(self.ring % 4096 == 0);
         self.tlb.clear();
+        // Questo la 12ª non lo ricorda.
+        self.st.regs.remove(&0x20d8);
         self.send(1);
     }
 
@@ -531,28 +638,39 @@ impl Dev {
         let last = std::mem::take(&mut self.last);
         match c {
             0 | 0x0280_0000 => self.last = last,
+            0x0280_0100 | 0x0280_0101 => {
+                assert!(ring && ver == 12);
+                (self.eager, self.last) = (c & 1 == 0, last);
+            }
             0x0400_0000 | 0x0400_0001 => assert!(ring),
             0x0500_0000 => {
                 assert!(!ring);
                 self.batch = None;
             }
             0x1880_0101 => {
-                assert!(ring && w[1] % 64 == 0 && self.clean);
+                assert!(ring && w[1] % 64 == 0 && self.clean && self.eager);
                 self.batch = Some(w[1] as u64 | (w[2] as u64) << 32);
             }
             0x7a00_0004 => self.pipe(&w, last),
+            0x7a00_0204 if ver == 12 => self.pipe(&w, last),
             0x780e_0000 => assert!(ver < 11 && w[1] == 0),
-            0x6904_0002 | 0x6904_0302 => {
-                assert_eq!(c & 0x300 != 0, ver > 8);
+            _ if c >> 16 == 0x6904 => {
+                let gpgpu = c & 3 == 2;
+                assert_eq!(c & !2, 0x6904_0000 | [0, 0x300, 0, 0x300, 0x1310][ver as usize - 8]);
                 assert!(self.clean && !self.dirty, "si cambia motore a cache vuote");
-                self.st.gpgpu = true;
+                // La 12ª passa dal disegno, per gli indirizzi, e ne esce con le sue cache vuote.
+                let empty = 1 << 20 | 1 << 13 | 1 << 12 | 1 << 5 | 1;
+                assert!(if gpgpu { ver < 12 || self.st.based && last & empty == empty } else { ver == 12 && !self.st.based });
+                (self.st.paint, self.st.gpgpu) = (!gpgpu, gpgpu);
             }
             0x7000_0007 => {
-                assert!(last & 1 << 20 != 0 && self.st.gpgpu, "MEDIA_VFE_STATE senza aspettare");
+                assert!(last & 1 << 20 != 0 && self.st.gpgpu && !self.st.stale, "MEDIA_VFE_STATE senza aspettare");
                 assert_eq!((w[1], w[2], w[4], w[6], w[7], w[8]), (0, 0, 0, 0, 0, 0));
-                assert_eq!(w[3], (self.k.threads - 1) << 16 | 2 << 8 | if ver < 11 { 1 << 7 } else { 0 } | if ver == 8 { 1 << 6 } else { 0 });
+                let alone = ver == 12 && w[3] & 1 << 6 != 0;
+                assert_eq!(w[3], (self.k.threads - 1) << 16 | 2 << 8 | if ver < 11 { 1 << 7 } else { 0 } | if ver == 8 || alone { 1 << 6 } else { 0 });
                 assert_eq!(w[5], 2 << 16 | 70);
-                self.st.vfe = true;
+                // I registri e il descrittore di prima non valgono più.
+                self.st = State { vfe: true, alone, curbe: vec![], desc: 0, ..std::mem::take(&mut self.st) };
             }
             0x7001_0002 => {
                 assert!(self.st.vfe && w[1] == 0 && w[2] % 64 == 0 && w[2] <= 70 * 32 && w[3] % 64 == 0);
@@ -574,8 +692,9 @@ impl Dev {
                 }
             }
             _ if c >> 16 == 0x6101 => {
-                assert_eq!(len, [16, 19, 0, 22][ver as usize - 8]);
-                let mocs = [0x78, 4, 0, 4][ver as usize - 8];
+                assert_eq!(len, [16, 19, 0, 22, 22][ver as usize - 8]);
+                assert_eq!(self.st.paint, ver == 12);
+                let mocs = [0x78, 4, 0, 4, 4][ver as usize - 8];
                 for i in 1..len as usize {
                     assert_eq!(w[i], match i {
                         1 | 4 | 6 | 8 | 10 | 16 | 19 => mocs << 4 | 1,
@@ -584,7 +703,7 @@ impl Dev {
                         _ => 0,
                     });
                 }
-                self.st.based = true;
+                (self.st.based, self.st.stale) = (true, true);
             }
             _ => panic!("comando {c:#x} ({})", if ring { "anello" } else { "slot" }),
         }
@@ -592,23 +711,30 @@ impl Dev {
 
     fn pipe(&mut self, w: &[u32], last: u32) {
         let (f, at, v) = (w[1], w[2] as u64 | (w[3] as u64) << 32, w[4] as u64 | (w[5] as u64) << 32);
-        let known = 1 | 1 << 2 | 1 << 3 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24 | if self.k.ver == 11 { 1 << 28 } else { 0 };
-        assert!(f & !known == 0 && f & 1 << 20 != 0, "PIPE_CONTROL {f:#x}");
-        assert!(self.k.ver != 8 || f & (1 | 1 << 5 | 1 << 12 | 3 << 14) != 0, "aspettare da solo non vale sulla 8ª");
+        let (ver, hdc) = (self.k.ver, w[0] & 1 << 9 != 0);
+        let known = 1 | 1 << 2 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24;
+        let more = [1 << 3, 1 << 3, 0, 1 << 3 | 1 << 28 | 1 << 29, 1 << 13 | 1 << 29][ver as usize - 8];
+        assert!(f & !(known | more) == 0 && f & 1 << 20 != 0, "PIPE_CONTROL {f:#x}");
+        assert!(ver != 8 || f & (1 | 1 << 5 | 1 << 12 | 3 << 14) != 0, "aspettare da solo non vale sulla 8ª");
+        // La 12ª: niente cache del disegno mentre calcola, e la profondità si svuota da ferma.
+        assert!(ver < 12 || if self.st.gpgpu { f & (1 | 1 << 12 | 1 << 13) == 0 } else { f >> 13 & 1 >= f & 1 }, "PIPE_CONTROL {f:#x}");
         self.last = f;
-        if f & 1 << 5 != 0 {
+        if f & 1 << 5 != 0 && (ver < 12 || hdc) {
             self.dirty = false;
         }
         if f & 1 << 18 != 0 {
             self.tlb.clear();
         }
-        let all = 1 << 2 | 1 << 3 | 1 << 10 | 1 << 11 | 1 << 18;
-        self.clean |= f & all == all;
+        // Le costanti la 12ª le dimentica svuotando ciò che scrivono i programmi.
+        let old = 1 << 2 | 1 << 10 | 1 << 11 | if ver < 12 { 1 << 3 } else { 0 };
+        let all = old | 1 << 18 | if ver > 9 { 1 << 29 } else { 0 };
+        self.clean |= f & all == all && (ver < 12 || hdc && !self.eager);
+        self.st.stale &= f & old != old || ver == 12 && !hdc;
         if f >> 14 & 3 == 0 {
             return assert_eq!((at, v), (0, 0));
         }
         assert_eq!(at % 8, 0);
-        assert!(self.k.ver != 9 || !self.st.gpgpu || last & 1 << 20 != 0, "scrivere senza prima aspettare");
+        assert!(ver != 9 || !self.st.gpgpu || last & 1 << 20 != 0, "scrivere senza prima aspettare");
         let ctx = self.ctx.unwrap();
         let to = match (f & 1 << 21 != 0, f & 1 << 24 != 0) {
             (true, false) => self.global(ctx + at as u32),
@@ -650,11 +776,13 @@ impl Dev {
         self.write("descrittore", &d);
         let (lanes, teams) = (8 << (w[4] >> 30), (w[4] & 63) + 1);
         assert!(lanes < 32 && w[4] & 0x3fff_ffc0 == 0 && w[5] < w[7]);
-        assert_eq!((d[2], d[3], d[4] & 0xffff_001f, d[5]), (1 << 19, 0, 0, 1 << 16));
+        assert_eq!((d[2], d[3], d[4] & 0xffff_001f, d[5]), (1 << 19 | if ver == 12 { 1 << 20 } else { 0 }, 0, 0, 1 << 16));
         assert_eq!((d[6] & 0x3ff, d[6] & 0xffc0_fc00), (teams, 0));
         let same = d[7];
         assert!(same * 8 + teams * 8 <= self.st.curbe.len() as u32);
-        assert_eq!(self.st.regs[&0x7034], if ver == 11 { 0x8000_0640 } else { 0x6000_0021 });
+        let (at, v) = [(0x7034, 0x6000_0021), (0x7034, 0x6000_0021), (0, 0), (0x7034, 0x8000_0640), (0xb134, 0xd000_0020)][ver as usize - 8];
+        assert_eq!(self.st.regs[&at], v);
+        assert!(ver < 12 || self.st.regs.get(&0x20d8) == Some(&(1 << 6)), "una richiesta che si fida delle cache");
         let slm = match d[6] >> 16 & 31 {
             0 => 0,
             n if ver == 8 && n.is_power_of_two() => 4096 * n,
@@ -665,13 +793,14 @@ impl Dev {
         // Il programma, fino al messaggio che lo chiude; oltre la fine ci deve essere qualcosa.
         let (mut code, mut at) = (vec![], d[0] as u64 | (d[1] as u64) << 32);
         assert!(at % 64 == 0);
-        while !code.last().is_some_and(|i: &Ins| i.eot) {
+        // La 12ª legge anche l'istruzione dopo l'ultima.
+        while !code.iter().rev().nth((ver == 12) as usize).is_some_and(|i: &Ins| i.eot) {
             let i = (0..4).fold(0, |v, k| v | (self.load(at + 4 * k) as u128) << (32 * k));
             code.push(read(i, ver));
             at += 16;
         }
         self.local(at + PAGE);
-        assert_eq!(d[6] >> 21 & 1 == 1, code.iter().any(|i| i.op == 48), "barriera");
+        assert_eq!(d[6] >> 21 & 1 == 1, code.iter().any(|i| i.op == 48 || i.op == SYNC && i.cond == 14), "barriera");
         let mut views = [None; 8];
         for i in code.iter().filter(|i| i.cond == 12 && matches!(i.op, 49 | 51) && i.desc & 0xff != 0xfe) {
             let b = (i.desc & 0xff) as usize;
@@ -681,7 +810,9 @@ impl Dev {
                 views[b] = Some(self.view(s));
             }
         }
-        let st = std::mem::take(&mut self.st.curbe);
+        let (st, alone) = (std::mem::take(&mut self.st.curbe), self.st.alone);
+        assert!(!alone || d[6] >> 21 & 1 == 1, "unità ognuna per sé senza bisogno");
+        self.single += alone as u32;
         for group in w[5]..w[7] {
             let mut all: Vec<Thread> = (0..teams)
                 .map(|t| {
@@ -692,7 +823,10 @@ impl Dev {
                     (0..8 * same).for_each(|i| set(32 + 4 * i, st[i as usize]));
                     (0..8).for_each(|i| set(32 * (1 + same) + 4 * i, st[(8 * (same + t) + i) as usize]));
                     let on = if t + 1 == teams { w[13] } else { !0 };
-                    Thread::new(r, on & ((1u64 << lanes) - 1) as u32, group % 2 == 0)
+                    let new = Thread::new(r, on & ((1u64 << lanes) - 1) as u32, group % 2 == 0);
+                    // Appaiato a un thread che può fare tutt'altra strada.
+                    let pair = if alone { 0 } else { (group * 64 + t + 1) as u64 * 0x9e37_79b9_7f4a_7c15 };
+                    if ver == 12 { new.late(pair) } else { new }
                 })
                 .collect();
             let mut m = Seen { slm: vec![0xbad0_bad0; slm as usize / 4], views, d: self };
@@ -711,8 +845,14 @@ impl Dev {
         assert_eq!((s[0], s[7]), (4 << 29 | 0x1ff << 18 | 1 << 16 | 1 << 14, 4 << 25 | 5 << 22 | 6 << 19 | 7 << 16));
         assert!(s[2] & !(0x3fff << 16 | 0x7f) == 0 && s[3] & 0x1f_ffff == 0 && s[4..7].iter().chain(&s[10..]).all(|v| *v == 0));
         let n = (s[2] & 0x7f) as u64 | (s[2] >> 16 & 0x3fff) as u64 * 128 | (s[3] >> 21) as u64 * (1 << 21);
-        let mocs = [[0x78, 4, 0, 4], [if self.k.name == "Cherry Trail" { 0 } else { 0x20 }, 0, 0, 6]].map(|m| m[self.k.ver as usize - 8]);
+        let mocs = [[0x78, 4, 0, 4, 4], [if self.k.name == "Cherry Trail" { 0 } else { 0x20 }, 0, 0, 6, 6]].map(|m| m[self.k.ver as usize - 8]);
         assert!(s[1] & 0xff_ffff == 0 && mocs.contains(&(s[1] >> 24)) && s[8] % 4 == 0);
+        if self.k.ver > 8 {
+            // La riga che nomina: la cache di tutti e la L3, o nessuna.
+            let i = s[1] >> 25;
+            let row = (self.reg(if self.k.ver == 12 { 0x4000 } else { 0xc800 } + 4 * i), self.reg(0xb020 + i / 2 * 4) >> (16 * (i % 2)) & 0xffff);
+            assert!(if s[1] >> 24 == mocs[0] { matches!(row, (0x37 | 0x39 | 0x3b, 0x30)) } else { matches!(row, (5 | 9, 0x10)) }, "riga MOCS {i}: {row:x?}");
+        }
         (s[8] as u64 | (s[9] as u64) << 32, n + 1, s[1] >> 24 == mocs[1])
     }
 }

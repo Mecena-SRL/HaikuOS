@@ -171,7 +171,7 @@ pub unsafe fn set(h: Hwnd, i: usize, p: Info, redraw: bool) -> i32 {
         if p.mask & 4 != 0 { b.pos = p.pos; }
         b.page = b.page.clamp(0, (b.max as i64 - b.min as i64 + 1).min(i32::MAX as i64) as i32);
         b.pos = b.pos.clamp(b.min, b.last());
-        if p.mask & 8 != 0 { b.off = b.last() <= b.min; }
+        if p.mask & 3 != 0 { b.off = p.mask & 8 != 0 && b.last() <= b.min; }
         Some((old, *b, on))
     }) else { return 0 };
     // Una barra che non serve sparisce, e torna quando serve.
@@ -225,6 +225,8 @@ w! {
         if m & 16 != 0 { (*p).track = if b.drag { b.track } else { b.pos }; }
         1
     }
+    /// Dove sta la barra sullo schermo, no: la risposta è «non c'è», e chi chiede usa le misure di sempre.
+    fn GetScrollBarInfo(_h: Hwnd, _i: i32, _o: usize) -> i32 { 0 }
     fn SetScrollPos(h: Hwnd, i: i32, pos: i32, redraw: i32) -> i32 { let old = GetScrollPos(h, i); SetScrollInfo(h, i, &Info { size: 28, mask: 4, min: 0, max: 0, page: 0, pos, track: 0 }, redraw); old }
     fn GetScrollPos(h: Hwnd, i: i32) -> i32 { st(|s| s.wnds.get(h).map_or(0, |w| w.bars[(i as usize).min(2)].pos)) }
     fn SetScrollRange(h: Hwnd, i: i32, min: i32, max: i32, redraw: i32) -> i32 { SetScrollInfo(h, i, &Info { size: 28, mask: 1, min, max, page: 0, pos: 0, track: 0 }, redraw); 1 }

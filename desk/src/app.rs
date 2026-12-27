@@ -1036,6 +1036,11 @@ pub trait App {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         Vec::new()
     }
+    /// Il menu col nome dell'app, se ne ha uno suo (le app del Mac): si apre premendo il nome nell'isola, e con gli altri
+    /// menu dell'app prende il posto di quelli del sistema.
+    fn menu_nome(&self) -> Option<Vec<MenuItem>> {
+        None
+    }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
     /// I menu del foglio si stanno aprendo: chi ospita un programma glieli fa rimettere a posto.
     fn menu_apre(&mut self) {}

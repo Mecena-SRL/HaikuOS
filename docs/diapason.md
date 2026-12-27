@@ -13,7 +13,7 @@
 | La mano | `mano.rs` | Come una persona suona ciò che è scritto (§4). |
 | Motore | `sound.rs`, `plugin.rs` | Strumenti, effetti (`prisma::audio::fx`), mix. |
 | Brano di prova | `vento.rs` | «Vento di mare», 42 battute, 7 tracce, solo strumenti registrati. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
-| Strumenti registrati | `suite/suoni/` | Dalle raccolte di pubblico dominio a un file solo, fuori dal kernel: §4. |
+| Strumenti registrati | `suite/suoni/` | Dalle raccolte libere a un file solo, fuori dal kernel: §4. |
 | Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `mixer.rs` e `finestra.rs` il mixer e le finestre degli effetti, `note.rs` è il pannello delle note, `suona.rs` manda il suono alla scheda. |
 | Banco | `desk/src/banco.rs` | Colori, fader, manopole, misuratori, M e S: gli stessi per Diapason e, quando ci sarà, per Moviola. |
 
@@ -40,20 +40,25 @@ Un cuore solo per effetto (`prisma::audio::fx`), che Diapason e Moviola chiamano
 
 ## 4. Strumenti registrati
 
-Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati restano, perché non pesano niente; accanto ci sono registrazioni vere, tutte **CC0**: si possono usare, cambiare e ridistribuire senza condizioni.
+Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati restano, perché non pesano niente; accanto ci sono registrazioni vere. Tutte sono **CC0**, cioè si possono usare, cambiare e ridistribuire senza condizioni, tranne il piano elettrico, che è **CC BY 4.0** e vuole il nome di chi l'ha fatto.
 
 | Strumento | Raccolta | Che cosa ne prendiamo |
 |---|---|---|
 | Pianoforte Steinway B | VCSL (Versilian Studios) | 21 note, 3 forze |
-| Violini, viole, violoncelli; flauto | VSCO 2 Community Edition | 18 e 10 note tenute, chiuse ad anello |
+| Piano elettrico (Rhodes Mark I del 1977) | [jRhodes3d](https://github.com/sfzinstruments/jlearman.jRhodes3d) di Jeffrey Learman, CC BY 4.0 | 15 note, 3 forze |
+| Violini, viole, violoncelli | VSCO 2 Community Edition | 18 note tenute, chiuse ad anello; 15 pizzicate, 2 forze, 2 colpi |
+| Flauto, clarinetto, corno, trombone, tromba | VSCO 2 Community Edition | 10-11 note tenute, 2 forze (il flauto una) |
+| Sassofono tenore | VCSL | 23 note tenute, 2 forze |
+| Arpa | VCSL | 23 note, 2 forze |
 | Chitarra acustica | Shinyguitar (Karoryfer) | 17 note, 4 forze, 2 colpi |
+| Chitarra elettrica (Gretsch, dentro l'amplificatore di Diapason) | Black and Green Guitars (Karoryfer) | 16 note, 3 forze, 2 colpi |
 | Basso elettrico | Black and Blue Basses (Karoryfer) | 21 note, 2 forze, 2 colpi |
 | Batteria, quattro microfoni mescolati | Virtuosity Drums (Versilian Studios) | 10 pezzi, fino a 9 forze e 4 colpi |
 | Mani, shaker, tamburello, campanaccio (nella batteria) | VCSL | 2-8 colpi |
 
-- `suite/suoni/raccolte.sh` scarica, `fai.py` sceglie, taglia, accorda e scrive `<strumento>.sfz` coi campioni in Opus: 27 MB in tutto. Una voce registrata libera non l'abbiamo trovata.
+- `suite/suoni/raccolte.sh` scarica, `fai.py` sceglie, taglia, accorda e scrive `<strumento>.sfz` coi campioni in Opus: 47 MB in tutto. La sezione fiati è fatta di sassofono, tromba e trombone insieme, con gli stessi campioni. Le note tenute si chiudono dove le due onde vanno più d'accordo, se no si sente uno scatto a ogni giro (`anello`). Il rombo della stanza e il ronzio sotto la nota si tolgono (`pulisci`): un amplificatore li tirerebbe su. Una voce registrata libera non l'abbiamo trovata.
 - **Nel sistema** sono un file solo, `strumenti.tar`, nella release `suoni-N` (workflow «suoni», quando cambia `suite/suoni/VERSIONE`). Lo si scarica una volta, da «Scarica quello vero» sotto il suono della traccia (`desk/src/apps/diapason/suoni.rs`): a tratti che non fermano la scrivania, si riprende dopo un'interruzione, e l'ultimo tratto si scrive solo se l'impronta è quella scritta nel codice. Sta in `/Library/Audio`, uguale per tutti gli utenti. Cambiati i suoni: si alza VERSIONE e si aggiornano indirizzo, `NOME` e `FILE`.
-- **Prendono il posto del suono calcolato** (`Patch::recorded`): nel brano non si scrive niente, quindi lo stesso brano suona anche dove il file non c'è. Uno strumento entra quando ha tutti i suoi campioni, anche mentre si suona.
+- **Prendono il posto del suono calcolato** (`Patch::recorded`): nel brano non si scrive niente, quindi lo stesso brano suona anche dove il file non c'è. Uno strumento entra quando ha tutti i suoi campioni, anche mentre si suona. Restano calcolati, perché una raccolta libera non l'abbiamo trovata: chitarra classica, basso slap e col plettro, spazzole, coro, organi elettrici.
 - **Si apre solo ciò che si suona**: la mappa dello strumento, poi un campione per passo della scrivania (`Bank::record`, `Bank::step`). Ogni campione si apre lungo quanto la nota più lunga che lo suona, e con un canale solo se i due sono uguali: «Vento di mare» ne apre 212, 66 MB in memoria. Con meno di 48 MB liberi resta il suono calcolato e il pannello lo dice («Poca memoria. Riprova»); uno strumento che il brano non usa più lascia la memoria.
 - **La mano** (`mano.rs`): con i suoni veri Ivan ha detto ancora «sono sempre midi» (22/12/2026), perché a suonarli era la griglia. Adesso il tempo lo tiene un batterista vero (`Presa`), e gli altri seguono dove cadono i suoi colpi (`Aria`), ognuno col suo ritardo e il suo tocco (`Mano`). La chitarra ha sei corde: pennate in giù e in su, e una corda suona finché non la si ripizzica (`chitarra`). Il pianoforte porta fuori la melodia e cambia il pedale a ogni accordo; gli archi legano e crescono col volume.
 - **Due colpi non sono mai uguali** (`human` in `sound.rs`): da uno all'altro cambiano di un poco l'altezza (fino a 12 centesimi un tamburo, 3 una corda, niente il pianoforte), la forza e la chiarezza, e chi suona più piano di com'è stato registrato il campione suona anche più scuro. Sono opcode SFZ (`pitch_random`, `amp_random`, `fil_random`, `lpf_1p` con `fil_veltrack`), quindi li capisce anche uno strumento portato da fuori. Lo stesso brano rifatto esce identico.
@@ -78,11 +83,48 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 
 - **Un interruttore solo**, «Suona dal vivo» nel pannello di lato o Ctrl+K, e vale per la traccia scelta: scegliendone un'altra la mano la segue. Sotto c'è il ritardo letto dalla scheda e, se ce ne sono, gli effetti saltati perché farebbero aspettare. Esc smette.
 - **Chi suona**: una tastiera MIDI collegata; i tasti del computer (la fila A S D sono i bianchi, quella sopra i neri, Z X l'ottava, C V la forza, Maiusc più forte); i tasti disegnati in fondo alla finestra, dove più giù si preme e più forte suona. Si accendono tutti nello stesso posto, da qualunque parte arrivi la nota (`Motore::giu`). Per la batteria c'è un riquadro per tamburo. Intanto Spazio, le frecce e le scorciatoie con Ctrl funzionano come sempre.
-- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e un punto accanto al nome della traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
+- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e la R accesa sulla traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
 - **Lo strumento registrato si apre intero** (`Bank::record` con la traccia dal vivo): prima ciò che serve al brano, poi un colpo per ogni tasto, poi le altre forze, cinque secondi per campione. Se la memoria finisce suona con quelli che ha, ogni tasto col più vicino. Resta aperto finché non si suona altro.
 - **Le note del pannello si sentono** premendole, scrivendole, portandole su e giù, e toccando i tasti a sinistra: la traccia si apre per quello e si richiude quattro secondi dopo.
 
-Ciò che si suona non si scrive ancora nel brano: è la tappa 4.
+### Registrare e le prove
+
+`desk/src/apps/diapason/registra.rs`; il modello è in `suite/src/diapason/prove.rs`.
+
+- **Il tasto rosso, o R** (Ctrl+R mentre si suona la batteria, che usa la R): accende la traccia scelta, conta una battuta col metronomo e parte. Mentre il brano suona comincia lì, dal movimento in corso; premuto di nuovo smette e il brano va avanti; Spazio ferma tutto. Se il ciclo è acceso si parte da dove gira. Corallo è solo ciò che si registra adesso: il tasto, la R della traccia, il pezzo che nasce.
+- **Una nota sta dove si sentiva il brano quando il tasto è sceso.** Il giro della scheda segna l'ora di ogni colpo al fotogramma (`Filo` in `suona.rs`) e il brano, che è 40 ms avanti, dice che cosa si sentiva allora: la finestra lenta non sposta niente (nella prova, entro 4 ms). Chi anticipa la prima nota di un giro la ritrova in cima al suo giro. Il pedale tiene le note.
+- **Il pezzo finisce con la battuta dell'ultima nota**, non dove ci si è fermati. Se nel brano non c'è altro che tenga il tempo, il metronomo resta acceso; la traccia che si registra tace dove sta nascendo la prova nuova.
+- **La cartella** (`Track::prove`): suonando di nuovo nello stesso punto, o a ogni giro del ciclo, ciò che c'era e ciò che arriva restano come prove numerate, e si sente l'ultima. La prima registrazione da sola è un pezzo qualunque. Il numero accanto al nome dice quante sono, la freccia le apre. Una prova è una riga; un'altra strofa ricomincia dalla prima.
+- **La voce unica** sono i pezzi della traccia (`Track::regions`), ognuno col numero della prova da cui viene (`Region::prova`). Si sceglie toccando un blocco, il nome di una prova per intero, il numero scritto sul pezzo, o Alt e le frecce, anche mentre suona. I blocchi sono di due battute, o di una se si è suonato poco, e cominciano prima di chi anticipa il tempo (`Song::blocchi`). Il confine fra due prove si trascina ed è uno solo. Una nota ritoccata nella voce unica torna nella sua prova (`custodisci`). Tutto si annulla, e nel file le prove sono righe `cartella` e `prova`.
+- **Quello che hai suonato senza registrare** si può tenere lo stesso, dal menu Brano: dov'era se il brano suonava, alla testina se era fermo (l'ultima frase, fino a una pausa di quattro secondi).
+
+### Il microfono
+
+`desk/src/apps/diapason/{registra,nastri}.rs`; il suono registrato è un `Nastro` (`suite/src/diapason/nastro.rs`).
+
+- **Una traccia nuova «Voce» o «Chitarra dal vivo»** (il «+» sotto le tracce, il menu Brano o la Cerca), poi il tasto rosso: stessi gesti delle note, stesse prove. La forma d'onda nasce mentre si canta. Senza cuffie ci si registra lo stesso, solo non ci si sente.
+- **Ciò che si registra non è ciò che si ascolta.** L'ascolto salta per restare vicino e tace se fischia; la registrazione legge la scheda per conto suo (`Cosa::Ascolta`, `Voce::raccogli`) e non perde fotogrammi: se ne manca qualcuno ci mette silenzio, così il resto non si sposta. Il posto nel brano viene dall'orologio della scheda, medio su tutte le letture, meno il ritardo dichiarato (nella prova con un microfono finto, entro un millesimo).
+- **Un canale o due lo decide il suono** (`Canali`): uguali, o uno 30 dB sotto l'altro, vuol dire un microfono solo, e resta al centro.
+- **Un file per registrazione**, WAV a 24 bit e 48 kHz, in `Musica/Diapason` di chi registra (`nastri::Casa`; nel kernel `kfs::NASTRI`). Si scrive mentre si canta: se il computer si spegne il file c'è. I giri del ciclo sono prove dello stesso file, da punti diversi; un giro in silenzio, o fermato prima di una battuta, non è una prova. Se cambia il tempo del brano le registrazioni lo seguono.
+- **In memoria stanno intere solo le registrazioni che si sentono**, a 16 bit alzati fin dove si può (chi canta piano non perde niente); delle altre prove solo l'onda. All'apertura si leggono a tratti; un pezzo senza file, o senza memoria, lo dice e tace.
+- **I tagli cadono sul fotogramma**: fra una prova e l'altra un passaggio di 10 ms, due parti dello stesso canto restano attaccate, ai bordi liberi 2 ms perché non scrocchi (`Song::sounds`).
+- **Anche una voce si può tenere senza averla registrata**: degli ultimi sei minuti, se la traccia era accesa.
+
+Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato all'uscita: si registra, si spegne, alla riaccensione la forma d'onda c'è e suona (`x86/scripts/test-registra.sh`).
+
+Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
+
+Mancano la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+
+### L'evidenziatore e «Rifai solo quelle»
+
+`desk/src/apps/diapason/segna.rs`; i colori stanno in `Track::segni` (`suite/src/diapason/segni.rs`), righe `segno` nel file.
+
+- **3 verde (mi piace), 2 giallo (così così), 1 rosso (da rifare)**; lo stesso di nuovo lo toglie. Ogni colore ha la sua altezza, così si legge anche senza distinguere i colori. Il verde va da solo nella voce unica, e con due verdi vale l'ultimo.
+- **A che cosa va il colore** (`da_segnare`): mentre suona, al blocco sentito un movimento fa, perché si preme un attimo dopo; mentre si registra, alla prova che sta nascendo; da fermi, al blocco sotto il puntatore, al pezzo scelto o alla testina. Passando sopra un blocco ci sono anche i tre segni da premere, e col tasto destro si colora una prova intera.
+- **«Rifai solo quelle»** è l'ultima riga della cartella, da quando c'è un colore: tratteggiate, le frasi senza un verde o un giallo (`Song::da_rifare`; due blocchi vicini fanno una frase, fino a quattro battute). Si parte una battuta prima (in cima al brano la conta il metronomo), si registra solo la frase, si passa alla prossima e si ricomincia dalla prima che manca; un tratteggio premuto comincia da quella. Il colore dato nella battuta fra una frase e l'altra è della frase appena finita. Quando non ne manca nessuna si ferma da solo; una frase in silenzio, o lasciata a metà, non è una prova.
+
+Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta dove passi» e il brano in piccolo sopra le prove.
 
 ## 7. Il mixer e gli effetti
 

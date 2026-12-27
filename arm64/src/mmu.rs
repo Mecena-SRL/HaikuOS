@@ -1,80 +1,207 @@
-//! MMU con mappatura identità, granule 4 KB: 0..1 GB device (UART, GIC), 1..2 GB RAM normale a
-//! blocchi da 2 MB. W^X come su x86-64: l'immagine del kernel a pagine da 4 KB, testo eseguibile
-//! e in sola lettura, rodata in sola lettura, il resto scrivibile e mai eseguibile.
+//! MMU con mappatura identità, granule 4 KB: RAM normale e dispositivi dove li mette la scheda
+//! (`board.rs`), a blocchi da 1 GB e 2 MB; il resto non è mappato. W^X come su x86-64: l'immagine
+//! del kernel a pagine da 4 KB, testo eseguibile e in sola lettura, rodata in sola lettura, il resto
+//! scrivibile e mai eseguibile.
 use core::arch::asm;
 use core::ptr::{addr_of, addr_of_mut};
+
+use crate::board::Board;
 
 #[repr(C, align(4096))]
 struct Table([u64; 512]);
 
-static mut L1: Table = Table([0; 512]);
-/// RAM 1..2 GB a blocchi da 2 MB.
-static mut L2: Table = Table([0; 512]);
+/// Tabelle radice: [0] quella d'avvio (kernel e device tree), [1] quella vera.
+static mut L1: [Table; 2] = [EMPTY; 2];
+/// Tabelle da 1 GB a blocchi da 2 MB, date via via; `USED` quante.
+const L2N: usize = 28;
+static mut L2: [Table; L2N] = [EMPTY; L2N];
+static mut USED: usize = 0;
 /// I primi `L3N` x 2 MB dell'immagine del kernel (linker.ld), a pagine da 4 KB: con la scrivania
 /// testo e rodata superano i 2 MB. Oltre, la RAM resta a blocchi da 2 MB (scrivibili, non eseguibili).
 const L3N: usize = 8;
 static mut L3: [Table; L3N] = [EMPTY; L3N];
-const IMAGE: u64 = 0x4020_0000;
 
 extern "C" {
+    static __image_start: u8;
     static __text_end: u8;
     static __rodata_end: u8;
+    static __stack_top: u8;
 }
-/// Zona delle app (EL0): L1[2] = 2..3 GB, pagine da 4 KB, solo nelle tabelle di ogni app. Ogni app
-/// ha il suo TTBR0: copia del kernel (AP=00, EL0 non accede) + la sua zona.
+/// Zona delle app (EL0): 1 GB a pagine da 4 KB, solo nelle tabelle di ogni app. Ogni app ha il suo
+/// TTBR0: copia del kernel (AP=00, EL0 non accede) + la sua zona.
 const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
 const EMPTY: Table = Table([0; 512]);
 static mut AL1: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AL2: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AL3: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
-/// Inizio della zona delle app.
-pub const USER_BASE: u64 = 0x8000_0000;
+/// Inizio della zona delle app: in alto, lontano dalla RAM e dai dispositivi delle schede. Le app di
+/// prova (user.rs) lo hanno scritto dentro. Da qui in su la RAM non si usa.
+pub const USER_BASE: u64 = 0x60_8000_0000;
 
+const GB: u64 = 1 << 30;
+const MB2: u64 = 2 << 20;
 const BLOCK: u64 = 0b01;
+const TABLE: u64 = 0b11;
 const AF: u64 = 1 << 10;
 const SH_INNER: u64 = 0b11 << 8;
 const UXN_PXN: u64 = (1 << 54) | (1 << 53);
+const NORMAL: u64 = 1 << 2;
+/// Attributo 0: device nGnRnE, no shareability. Attributo 1: normale write-back, inner shareable.
+const DEVICE: u64 = AF | UXN_PXN;
+const RAM: u64 = AF | SH_INNER | NORMAL | UXN_PXN;
 
-/// Attiva la MMU. Ritorna true se SCTLR_EL1 riporta M attivo.
-pub fn enable() -> bool {
-    unsafe {
-        let l1 = addr_of_mut!(L1) as *mut u64;
-        // Attributo 0: device nGnRnE (0x00). Attributo 1: normale write-back (0xFF).
-        // Blocco 0: device, no shareability. Blocco 1 (RAM): normale, inner shareable.
-        *l1.add(0) = 0x0 | BLOCK | AF | UXN_PXN;
-        // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
-        const NORMAL: u64 = 1 << 2;
-        const RO: u64 = 0b10 << 6;
-        const TABLE: u64 = 0b11;
-        let (l2, l3s) = (&mut *addr_of_mut!(L2), &mut *addr_of_mut!(L3));
-        for (i, e) in l2.0.iter_mut().enumerate() {
-            *e = 0x4000_0000 + (i as u64) * (2 << 20) | BLOCK | AF | SH_INNER | NORMAL | UXN_PXN;
-        }
-        let (text_end, ro_end) = (addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);
-        for (t, l3) in l3s.iter_mut().enumerate() {
-            for (i, e) in l3.0.iter_mut().enumerate() {
-                let a = IMAGE + (t * 512 + i) as u64 * 4096;
-                let perm = if a < text_end { RO | (1 << 54) } else if a < ro_end { RO | UXN_PXN } else { UXN_PXN };
-                *e = a | TABLE | AF | SH_INNER | NORMAL | perm;
-            }
-            l2.0[(((IMAGE >> 21) & 511) as usize) + t] = l3 as *const Table as u64 | TABLE;
-        }
-        *l1.add(1) = l2 as *const Table as u64 | TABLE;
-        let mair: u64 = 0xFF00;
-        // T0SZ=25 (39 bit), TG0=4 KB, IRGN0/ORGN0=WB, SH0=inner, EPD1=1, IPS=40 bit.
-        let tcr: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32);
-        asm!("msr mair_el1, {}", in(reg) mair);
-        asm!("msr tcr_el1, {}", in(reg) tcr);
-        asm!("msr ttbr0_el1, {}", in(reg) l1 as u64);
-        asm!("dsb ish", "tlbi vmalle1", "dsb ish", "ic iallu", "dsb sy", "isb");
-        let mut sctlr: u64;
-        asm!("mrs {}, sctlr_el1", out(reg) sctlr);
-        sctlr |= (1 << 0) | (1 << 2) | (1 << 12); // M, C, I
-        asm!("msr sctlr_el1, {}", "isb", in(reg) sctlr);
-        let now: u64;
-        asm!("mrs {}, sctlr_el1", out(reg) now);
-        now & 1 == 1
+/// Indirizzo a cui il kernel è stato caricato.
+pub fn image() -> u64 {
+    addr_of!(__image_start) as u64
+}
+
+/// Descrittore del blocco da 2 MB che contiene `a`; un blocco da 1 GB già messo lì si divide.
+/// `None` fuori dalla zona del kernel o a tabelle finite.
+///
+/// # Safety
+/// `l1` è una tabella che nessun core sta usando.
+unsafe fn block(l1: &mut Table, a: u64) -> Option<&'static mut u64> {
+    if a >= USER_BASE / GB * GB {
+        return None;
     }
+    let e = &mut l1.0[(a / GB) as usize];
+    if *e & 0b11 != TABLE {
+        let n = addr_of_mut!(USED);
+        let t = &mut *(addr_of_mut!(L2) as *mut Table).add((*n < L2N).then_some(*n)?);
+        *n += 1;
+        for (i, d) in t.0.iter_mut().enumerate() {
+            *d = if *e == 0 { 0 } else { *e + i as u64 * MB2 };
+        }
+        *e = t as *const Table as u64 | TABLE;
+    }
+    let t = &mut *((*e & 0xFFFF_FFFF_F000) as *mut Table);
+    Some(&mut t.0[(a / MB2 % 512) as usize])
+}
+
+/// Mappa con `attr` i blocchi da 2 MB toccati da `(a, len)`; con `attr` 0 li toglie.
+///
+/// # Safety
+/// Come `block`.
+unsafe fn map(l1: &mut Table, (a, len): (u64, u64), attr: u64) {
+    let end = a.saturating_add(len).min(USER_BASE);
+    let mut p = a / MB2 * MB2;
+    while p < end {
+        if let Some(e) = block(l1, p) {
+            *e = if attr == 0 { 0 } else { p | attr | BLOCK };
+        }
+        p += MB2;
+    }
+}
+
+/// Mappa la RAM: solo i blocchi che ci stanno interi, da 1 GB dove si può.
+///
+/// # Safety
+/// Come `block`.
+unsafe fn map_ram(l1: &mut Table, (a, len): (u64, u64)) {
+    let end = a.saturating_add(len).min(USER_BASE / GB * GB);
+    let mut p = a.div_ceil(MB2) * MB2;
+    while p + MB2 <= end {
+        if p % GB == 0 && p + GB <= end && l1.0[(p / GB) as usize] == 0 {
+            l1.0[(p / GB) as usize] = p | RAM | BLOCK;
+            p += GB;
+        } else {
+            map(l1, (p, MB2), RAM);
+            p += MB2;
+        }
+    }
+}
+
+/// Mappa d'avvio: il kernel (tutto scrivibile ed eseguibile, per poco) e il device tree in `dtb`.
+pub fn early(dtb: Option<u64>) {
+    // SAFETY: un core solo, MMU spenta: le tabelle non sono in uso.
+    unsafe {
+        let l1 = &mut *(addr_of_mut!(L1) as *mut Table);
+        map(l1, (image(), addr_of!(__stack_top) as u64 - image()), RAM & !(1 << 53));
+        if let Some(d) = dtb.filter(|d| *d + crate::board::MAX_DTB <= image() || *d >= addr_of!(__stack_top) as u64) {
+            // I blocchi in comune col kernel restano eseguibili.
+            for p in (d / MB2 * MB2..d + crate::board::MAX_DTB).step_by(MB2 as usize) {
+                if let Some(e) = block(l1, p).filter(|e| **e == 0) {
+                    *e = p | RAM | BLOCK;
+                }
+            }
+        }
+        on(l1);
+    }
+}
+
+/// Passa alla mappa della scheda. Ritorna true se SCTLR_EL1 riporta M attivo.
+pub fn enable(b: &Board) -> bool {
+    // SAFETY: un core solo; questa radice non è ancora in uso.
+    unsafe {
+        let l1 = &mut *(addr_of_mut!(L1) as *mut Table).add(1);
+        b.ram.iter().for_each(|&r| map_ram(l1, r));
+        // Memoria del firmware: nemmeno le letture speculative ci devono arrivare.
+        b.hidden.iter().for_each(|&h| map(l1, h, 0));
+        let dtb = crate::board::dtb();
+        map(l1, (dtb.as_ptr() as u64, dtb.len() as u64), RAM);
+        if let Some(g) = &b.gic {
+            map(l1, g.dist, DEVICE);
+            g.cpu.iter().for_each(|&c| map(l1, c, DEVICE));
+        }
+        let small = b.uart.iter().map(|u| u.0).chain(b.fwcfg).chain(b.virtio.iter().copied());
+        small.for_each(|a| map(l1, (a, 0x200), DEVICE));
+        // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
+        const RO: u64 = 0b10 << 6;
+        let (start, text_end, ro_end) = (image() / MB2 * MB2, addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);
+        map(l1, (image(), addr_of!(__stack_top) as u64 - image()), RAM);
+        for t in 0..L3N {
+            let l3 = &mut *(addr_of_mut!(L3) as *mut Table).add(t);
+            let at = start + t as u64 * MB2;
+            // Oltre la fine della RAM (macchina piccola) il blocco non c'è, e resta così.
+            let Some(e) = block(l1, at).filter(|e| **e != 0) else { continue };
+            for (i, d) in l3.0.iter_mut().enumerate() {
+                let a = at + i as u64 * 4096;
+                let perm = if a < image() || a >= ro_end { UXN_PXN } else if a < text_end { RO | (1 << 54) } else { RO | UXN_PXN };
+                *d = a | TABLE | AF | SH_INNER | NORMAL | perm;
+            }
+            *e = l3 as *const Table as u64 | TABLE;
+        }
+        on(l1)
+    }
+}
+
+/// Accende la MMU con la radice `l1`. Se era già accesa si spegne un momento: lo stesso indirizzo
+/// cambia misura del blocco, e il TLB non deve mai avere le due versioni insieme.
+///
+/// # Safety
+/// `l1` mappa il kernel.
+unsafe fn on(l1: &Table) -> bool {
+    let mair: u64 = 0xFF00;
+    // T0SZ=25 (39 bit), TG0=4 KB, IRGN0/ORGN0=WB, SH0=inner, EPD1=1, IPS=40 bit.
+    let tcr: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32);
+    let now: u64;
+    asm!(
+        "dsb ish",
+        "mrs {s}, sctlr_el1",
+        "bic {s}, {s}, #1", // M
+        "msr sctlr_el1, {s}",
+        "isb",
+        "msr mair_el1, {mair}",
+        "msr tcr_el1, {tcr}",
+        "msr ttbr0_el1, {l1}",
+        "isb",
+        "tlbi vmalle1",
+        "dsb ish",
+        "ic iallu",
+        "dsb sy",
+        "isb",
+        "orr {s}, {s}, #0x1", // M
+        "orr {s}, {s}, #0x4", // C
+        "orr {s}, {s}, #0x1000", // I
+        "msr sctlr_el1, {s}",
+        "isb",
+        "mrs {s}, sctlr_el1",
+        s = out(reg) now,
+        mair = in(reg) mair,
+        tcr = in(reg) tcr,
+        l1 = in(reg) l1 as *const Table as u64,
+    );
+    now & 1 == 1
 }
 
 /// Spazio dell'app `app`: `pages[0]` codice (sola lettura, eseguibile da EL0), il resto dati e
@@ -115,9 +242,7 @@ pub fn aslr_base(n: usize) -> u64 {
 }
 
 pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Option<u64> {
-    const TABLE: u64 = 0b11;
     const PAGE: u64 = 0b11;
-    const NORMAL: u64 = 1 << 2;
     const AP_EL0_RW: u64 = 0b01 << 6;
     const AP_RO: u64 = 0b11 << 6;
     const PXN: u64 = 1 << 53;
@@ -137,8 +262,8 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Option<u6
         }
         l2.0 = [0; 512];
         l2.0[k] = l3 as *const Table as u64 | TABLE;
-        l1.0 = (*addr_of_mut!(L1)).0;
-        l1.0[2] = l2 as *const Table as u64 | TABLE;
+        l1.0 = (*addr_of_mut!(L1))[1].0;
+        l1.0[(USER_BASE / GB) as usize] = l2 as *const Table as u64 | TABLE;
         asm!("dsb ish");
         Some(l1 as *const Table as u64)
     }
@@ -146,7 +271,8 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Option<u6
 
 /// TTBR0 del kernel (senza zona delle app).
 pub fn kernel_ttbr() -> u64 {
-    addr_of_mut!(L1) as u64
+    // SAFETY: solo l'indirizzo.
+    unsafe { addr_of!((*addr_of!(L1))[1]) as u64 }
 }
 
 /// Carica `ttbr` in TTBR0 e svuota il TLB di questo core (niente ASID).

@@ -347,6 +347,7 @@ c! {
     fn clearenv() -> i32 { *environ = null_mut(); 0 }
 
     fn atexit(f: usize) -> i32 { (*&raw mut ENDS).push((f, 0)); 0 }
+    fn atexit_b(b: *mut block::Block) -> i32 { let b = block::_Block_copy(b); __cxa_atexit((*(b as *const block::Block)).run, b as usize, 0) }
     fn __cxa_atexit(f: usize, a: usize, _d: usize) -> i32 { (*&raw mut ENDS).push((f, a)); 0 }
     fn getopt(argc: i32, argv: *const *const u8, o: *const u8) -> i32 { options(argc, argv, o, null(), null_mut(), false) }
     fn getopt_long(argc: i32, argv: *const *const u8, o: *const u8, l: *const [usize; 4], i: *mut i32) -> i32 { options(argc, argv, o, l, i, false) }

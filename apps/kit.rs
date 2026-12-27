@@ -103,6 +103,56 @@ pub const K_HOME: u32 = K_UP + 6;
 pub const K_END: u32 = K_UP + 7;
 pub const K_DEL: u32 = K_UP + 8;
 
+/// Un suono dell'app (`haiku_mk::sandbox::Sound`), chiuso quando cade. I campioni passano dall'inizio della pagina dati.
+pub struct Suono {
+    h: u8,
+    /// Byte che il sistema tiene pronti.
+    pub cap: u32,
+}
+
+/// Da che parte va: alle casse, dal microfono (permesso `MIC`), dalle tastiere MIDI (16 byte a messaggio: ora in µs u64,
+/// scheda, presa, lunghezza, tre byte).
+pub const CASSE: u8 = 0;
+pub const MICROFONO: u8 = 1;
+pub const TASTIERE: u8 = 2;
+/// Formati (`haudio::Fmt::ALL`): 16 bit, 32 bit, 32 bit in virgola mobile.
+pub const S16: u8 = 2;
+pub const S32: u8 = 5;
+pub const F32: u8 = 6;
+
+impl Suono {
+    /// Apre un suono che tiene pronti almeno `ms` millisecondi: pochi (da 5 a 20) per rispondere subito, da 100 in su per
+    /// un brano. `None` senza permesso, senza scheda o oltre la quota (4 suoni, 1 MB).
+    pub fn apri(dove: u8, hz: u32, canali: u8, fmt: u8, ms: u16) -> Option<Suono> {
+        let (m, z) = (ms.to_le_bytes(), hz.to_le_bytes());
+        let r = Self::chiedi(&[17, 1, dove, canali, fmt, 0, m[0], m[1], z[0], z[1], z[2], z[3]])?;
+        Some(Suono { h: r[1], cap: u32_at(&r, 4) })
+    }
+    fn chiedi(m: &[u8; 12]) -> Option<[u8; 16]> {
+        let mut r = [0; 16];
+        call(m, &mut r);
+        (r[0] == 0x87 || r[0] == 0x83).then_some(r)
+    }
+    /// Dà (o prende, dal microfono e dalle tastiere) fino a `n` byte all'inizio della pagina dati: quanti ne passano, quanti
+    /// restano nel tubo, e fra quanti µs si sente l'ultimo uscito. `None`: suono chiuso dal sistema. Quando ne passano zero
+    /// si manda `IDLE`: la scheda sveglia l'app a tubo mezzo vuoto, o quando c'è qualcosa da prendere.
+    pub fn dati(&self, n: usize) -> Option<(usize, u32, u32)> {
+        let n = (n.min(16384) as u16).to_le_bytes();
+        let r = Self::chiedi(&[17, 2, self.h, 0, 0, 0, n[0], n[1], 0, 0, 0, 0])?;
+        Some((u16::from_le_bytes([r[2], r[3]]) as usize, u32_at(&r, 4), u32_at(&r, 8)))
+    }
+    /// Lo ferma dov'è, o lo fa ripartire.
+    pub fn ferma(&self, si: bool) {
+        Self::chiedi(&[17, 3, self.h, 0, 0, 0, si as u8, 0, 0, 0, 0, 0]);
+    }
+}
+
+impl Drop for Suono {
+    fn drop(&mut self) {
+        Self::chiedi(&[17, 4, self.h, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}
+
 /// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
 pub struct Cmds<'a> {
     pub b: &'a mut [u8],

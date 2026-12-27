@@ -1,5 +1,5 @@
-//! Le GPU Intel dall'8ª all'11ª generazione dietro il contratto `hal` (docs/gpu-intel.md): quelle
-//! dentro quasi tutti i processori Intel dal 2015 al 2021.
+//! Le GPU Intel dall'8ª alla 12ª generazione grafica dietro il contratto `hal` (docs/gpu-intel.md):
+//! quelle dentro quasi tutti i processori Intel dal 2015 al 2023, fino ai Core di 14ª generazione.
 //!
 //! Un motore solo, che calcola e copia, con un contesto e un anello di comandi. I comandi di un invio
 //! stanno in uno slot; nell'anello va il salto allo slot e poi il numero dell'invio, che la scheda
@@ -22,7 +22,7 @@ use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{eu, Code, BUFS};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, PAGE, SLOTS};
-use chip::{Hw, Model, Units};
+use chip::{mask, Hw, Model, Units};
 use pages::{Pages, CACHED, PLAIN};
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
@@ -89,11 +89,24 @@ struct Ink<'a> {
     rows: &'a mut [u32],
     row: u32,
     model: Model,
+    /// Thread di tutta la scheda.
+    threads: u32,
 }
 
 impl<'a> Ink<'a> {
     fn pc(&mut self, flags: u32, at: u64, v: u64) -> Result<(), Error> {
-        self.s.put(&[0x7a00_0004, flags, at as u32, (at >> 32) as u32, v as u32, (v >> 32) as u32])
+        // Alla 12ª ciò che i programmi scrivono si svuota con un bit suo, che vale anche per
+        // dimenticare le costanti (Wa_14010840176).
+        let (hdc, flags) = if self.model.ver == 12 { (1 << 9, flags & !(1 << 3)) } else { (0, flags) };
+        self.s.put(&[0x7a00_0004 | hdc, flags, at as u32, (at >> 32) as u32, v as u32, (v >> 32) as u32])
+    }
+
+    /// Quanti thread insieme, e quanti registri portano. `alone`: le unità della 12ª, che lavorano a
+    /// coppie, vanno ognuna per sé.
+    fn front(&mut self, alone: bool) -> Result<(), Error> {
+        self.pc(STALL | FLUSH, 0, 0)?;
+        let gate = ((self.model.ver < 11) as u32) << 7 | ((self.model.ver == 8 || alone) as u32) << 6;
+        self.s.put(&[0x7000_0007, 0, 0, (self.threads - 1) << 16 | 2 << 8 | gate, 0, 2 << 16 | CURBE, 0, 0, 0])
     }
 
     /// La tabella dei buffer di un lancio, e il suo indirizzo.
@@ -138,7 +151,12 @@ impl Pen<Prog> for Ink<'_> {
             b => b.ilog2() - 9,
         };
         let (d, desc) = self.s.state(8)?;
-        d[..8].copy_from_slice(&[p.va as u32, (p.va >> 32) as u32, 1 << 19, 0, table, 1 << 16, teams | slm << 16 | (k.barrier as u32) << 21, k.consts]);
+        // I numeri piccolissimi li decide il programma; alla 12ª un thread non si ferma a metà.
+        let how = 1 << 19 | ((self.model.ver == 12) as u32) << 20;
+        d[..8].copy_from_slice(&[p.va as u32, (p.va >> 32) as u32, how, 0, table, 1 << 16, teams | slm << 16 | (k.barrier as u32) << 21, k.consts]);
+        if k.alone {
+            self.front(true)?;
+        }
         self.s.put(&[0x7001_0002, 0, bytes, regs as u32, 0x7002_0002, 0, 32, desc as u32])?;
         let mut walk = |from: u32, to: u32, last: u32| {
             // Corsie accese dell'ultimo thread di ogni gruppo.
@@ -148,7 +166,10 @@ impl Pen<Prog> for Ink<'_> {
         if full > 0 {
             walk(0, full, k.width % k.lanes)?;
         }
-        if rest > 0 { walk(full, full + 1, rest) } else { Ok(()) }
+        if rest > 0 {
+            walk(full, full + 1, rest)?;
+        }
+        if k.alone { self.front(false) } else { Ok(()) }
     }
 
     fn barrier(&mut self) -> Result<(), Error> {
@@ -251,7 +272,7 @@ impl<H: Host, R: Regs> Render<H, R> {
 
     /// Eventi che la scheda tiene, e dove scrive il numero dell'ultimo.
     fn events(&self) -> (usize, usize) {
-        if self.hw.model.ver == 11 { (12, 0x2f) } else { (6, 0x1f) }
+        if self.hw.model.ver > 9 { (12, 0x2f) } else { (6, 0x1f) }
     }
 
     /// L'immagine di un contesto mai usato: dove sta l'anello, le tabelle delle pagine, quante unità.
@@ -260,20 +281,22 @@ impl<H: Host, R: Regs> Render<H, R> {
         // Non cambia contesto da sola; la prima volta non c'è niente da caricare.
         let control = 1 << 19 | 1 << 3 | 1 << 16 | 1 | if ver < 11 { (1 << 1 | 1 << 2) << 16 } else { 0 };
         let first = [(0x244, control), (0x34, 0), (0x30, 0), (0x38, ring), (0x3c, 1), (0x168, 0), (0x140, 0), (0x110, 1 << 5)];
-        let first = first.into_iter().chain([0x11c, 0x114, 0x118, 0x1c0, 0x1c4, 0x1c8].map(|r| (r, 0)));
+        let more: &[u32] = if ver == 12 { &[0x1c0, 0x1c4, 0x1c8, 0x180, 0x2b4] } else { &[0x11c, 0x114, 0x118, 0x1c0, 0x1c4, 0x1c8] };
+        let first = first.into_iter().chain(more.iter().map(|r| (*r, 0)));
         let pages = [0x3a8, 0x28c, 0x288, 0x284, 0x280, 0x27c, 0x278].map(|r| (r, 0)).into_iter().chain([(0x274, (root >> 32) as u32), (0x270, root as u32)]);
         self.own.words()[CONTEXT * 1024..].fill(0);
         let w = &mut self.own.words()[REGS..];
         let mut load = |at: usize, posted: u32, n: u32, list: &mut dyn Iterator<Item = (u32, u32)>| {
-            w[at] = 0x1100_0000 | posted << 12 | (2 * n - 1);
+            // Dalla 11ª il motore somma da sé il suo primo registro.
+            w[at] = 0x1100_0000 | ((ver > 9) as u32) << 19 | posted << 12 | (2 * n - 1);
             for (w, (r, v)) in w[at + 1..].chunks_exact_mut(2).zip(list) {
                 w.copy_from_slice(&[0x2000 + r, v]);
             }
         };
-        load(1, 1, 14, &mut { first });
+        load(1, 1, 8 + more.len() as u32, &mut { first });
         load(0x21, 1, 9, &mut { pages });
         load(0x41, 0, 1, &mut [(0xc8, power)].into_iter());
-        w[0x44] = BATCH_END | (ver == 11) as u32;
+        w[0x44] = BATCH_END | (ver > 9) as u32;
     }
 
     /// Mette nell'anello l'invio `n`, o la preparazione del contesto col numero di uno già finito.
@@ -282,11 +305,23 @@ impl<H: Host, R: Regs> Render<H, R> {
         let (ver, m) = (model.ver, model.mocs()[0]);
         let w = &mut self.own.words()[RING * 1024..][self.tail / 4..][..len / 4];
         w.fill(0);
-        let mut pen = Ink { s: Sheet::new(w, 0), rows: &mut [], row: 0, model };
+        let mut pen = Ink { s: Sheet::new(w, 0), rows: &mut [], row: 0, model, threads: self.units.threads };
+        if ver == 12 {
+            // Dopo un riposo non si fida delle istruzioni e degli stati che ricorda (Wa_18022495364).
+            pen.s.put(&[0x1100_0001, 0x20d8, mask(0, 1 << 6)])?;
+        }
         // Dimentica ciò che sapeva della memoria. Scrivere serve a essere sicuri che sia successo: va
         // nella prima pagina del contesto, dove non guarda nessuno.
         pen.pc(STALL | FLUSH, 0, 0)?;
-        pen.pc(STALL | CLEAR | WRITE | 1 << 21, 0x34 * 4, 0)?;
+        // Dalla 11ª anche i comandi; la 12ª li legge in anticipo, e intanto non deve.
+        let clear = CLEAR | ((ver > 9) as u32) << 29;
+        if ver == 12 {
+            pen.s.put(&[0x0280_0101])?;
+        }
+        pen.pc(STALL | clear | WRITE | 1 << 21, 0x34 * 4, 0)?;
+        if ver == 12 {
+            pen.s.put(&[0x0280_0100])?;
+        }
         if setup {
             pen.pc(STALL | FLUSH, 0, 0)?;
             pen.s.put(&[0x1100_0000 | (2 * model.context().count() as u32 - 1)])?;
@@ -296,7 +331,9 @@ impl<H: Host, R: Regs> Render<H, R> {
             if ver < 11 {
                 pen.s.put(&[0x780e_0000, 0])?;
             }
-            pen.s.put(&[0x6904_0000 | if ver > 8 { 3 << 8 } else { 0 } | 2])?;
+            // Per calcolare (2) e non per disegnare (0); la 12ª vuole gli indirizzi prima (Wa_1607854226).
+            let mode = |m: u32| 0x6904_0000 | if ver == 12 { 0x1310 } else if ver > 8 { 0x300 } else { 0 } | m;
+            pen.s.put(&[mode(if ver == 12 { 0 } else { 2 })])?;
             // Tutti gli indirizzi partono da zero.
             let mut s = [0; 22];
             let size = if ver == 8 { 16 } else if ver == 9 { 19 } else { 22 };
@@ -308,9 +345,11 @@ impl<H: Host, R: Regs> Render<H, R> {
             s[12..16].fill(0xffff_f001);
             pen.s.put(&s[..size])?;
             pen.pc(STALL | CLEAR & !(1 << 18) | FLUSH, 0, 0)?;
-            pen.pc(STALL | FLUSH, 0, 0)?;
-            let gate = if ver < 11 { 1 << 7 } else { 0 } | if ver == 8 { 1 << 6 } else { 0 };
-            pen.s.put(&[0x7000_0007, 0, 0, (self.units.threads - 1) << 16 | 2 << 8 | gate, 0, 2 << 16 | CURBE, 0, 0, 0])?;
+            if ver == 12 {
+                pen.pc(STALL | FLUSH | 1 << 13 | 1 << 12 | 1, 0, 0)?;
+                pen.s.put(&[mode(2)])?;
+            }
+            pen.front(false)?;
         } else {
             // La 8ª non sa fermarsi a metà di un lancio.
             if ver == 8 {
@@ -318,7 +357,13 @@ impl<H: Host, R: Regs> Render<H, R> {
             }
             pen.s.put(&[0x1880_0101, 4 * (SLOTS * ROWS + n as usize % SLOTS * SLOT) as u32, 0])?;
         }
-        pen.pc(STALL | FLUSH | 1 << 18 | 1 << 12 | 1 | if ver == 11 { 1 << 28 } else { 0 }, 0, 0)?;
+        // Le cache del disegno, che alla 12ª non si toccano mentre calcola (Wa_1606932921).
+        let paint = match ver {
+            12 => 0,
+            11 => 1 << 28 | 1 << 12 | 1,
+            _ => 1 << 12 | 1,
+        };
+        pen.pc(STALL | FLUSH | 1 << 18 | paint, 0, 0)?;
         pen.pc(STALL | WRITE | GLOBAL | 1 << 7, (self.at + 4 * COUNT as u32) as u64, n)?;
         pen.s.put(&[0x0400_0001, 0x0280_0000])?;
         self.hw.clean(self.own.at() + RING * PAGE as usize + self.tail, len);
@@ -340,7 +385,7 @@ impl<H: Host, R: Regs> Render<H, R> {
         // Valido, indirizzi a 48 bit, privilegi del kernel; da nuovo va caricato per forza.
         let low = self.at + (CONTEXT * PAGE as usize) as u32 | 1 | 3 << 3 | 1 << 8 | (self.fresh as u32) << 2 | if ver == 8 { 1 << 5 } else { 0 };
         let high = 1 << 5;
-        let list: &[(u32, u32)] = if ver == 11 {
+        let list: &[(u32, u32)] = if ver > 9 {
             &[(0x2518, 0), (0x251c, 0), (0x2510, low), (0x2514, high), (0x2550, 1)]
         } else {
             &[(0x2230, 0), (0x2230, 0), (0x2230, high), (0x2230, low)]
@@ -358,19 +403,28 @@ impl<H: Host, R: Regs> Render<H, R> {
         let end = unsafe { read_volatile(self.status(last)) } as usize;
         while self.event != end && end < n {
             let i = (self.event + 1) % n;
-            let at = self.status(EVENTS + 2 * i);
-            self.hw.clean(at as usize, 8);
-            // SAFETY: come sopra.
-            let what = unsafe { read_volatile(at) };
-            if what == !0 {
-                break; // il numero è arrivato prima dell'evento
-            }
+            let at = self.status(EVENTS + 2 * i) as *mut u64;
+            let read = || {
+                self.hw.clean(at as usize, 8);
+                // SAFETY: come sopra.
+                unsafe { read_volatile(at) }
+            };
+            // Il numero può arrivare prima dell'evento, che alla 12ª a volte si perde per strada: allora
+            // lo si chiede alla scheda.
+            let what = if self.hw.until(10, |_| read() != !0) { read() } else {
+                let r = if i < 6 { 0x2370 } else { 0x2390 } + 8 * i as u32;
+                self.hw.io.r32(r) as u64 | (self.hw.io.r32(r + 4) as u64) << 32
+            };
             // SAFETY: come sopra; così si riconosce il prossimo.
             unsafe { write_volatile(at, !0) };
             self.hw.clean(at as usize, 8);
             self.event = i;
-            if what & 3 != 0 {
+            // La 12ª dice da chi viene: da nessuno (tutti uno), o da chi c'era ma con una lista nuova.
+            let taken = if self.hw.model.ver == 12 { what & 1 != 0 || what >> 47 & 0x7ff == 0x7ff } else { what & 3 != 0 };
+            if taken {
                 self.pending = false;
+                // Un attimo prima del prossimo avviso, come i915.
+                self.hw.io.r32(0x23a0);
             } else if self.fresh {
                 // Salvato: da ora c'è qualcosa da caricare.
                 self.fresh = false;
@@ -452,7 +506,7 @@ impl<H: Host, R: Regs> Engine for Render<H, R> {
         let (rows, slots) = self.room.words().split_at_mut(SLOTS * ROWS);
         let (rows, w) = (&mut rows[slot * ROWS..][..ROWS], &mut slots[slot * SLOT..][..SLOT]);
         let at = 4 * (SLOTS * ROWS + slot * SLOT);
-        let mut pen = Ink { s: Sheet::new(w, at as u64), rows, row: 4 * (slot * ROWS) as u32, model: self.hw.model };
+        let mut pen = Ink { s: Sheet::new(w, at as u64), rows, row: 4 * (slot * ROWS) as u32, model: self.hw.model, threads: self.units.threads };
         f(&mut pen)?;
         pen.s.put(&[BATCH_END, 0])?;
         let (used, states) = (4 * pen.s.n, 4 * pen.s.end());

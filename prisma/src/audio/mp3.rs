@@ -107,8 +107,11 @@ pub(crate) struct Bits<'a> {
 impl Bits<'_> {
     pub fn peek(&self) -> u32 {
         let i = self.pos >> 3;
-        let w = (0..5).fold(0u64, |w, k| w << 8 | *self.b.get(i + k).unwrap_or(&0) as u64);
-        (w << (24 + (self.pos & 7)) >> 32) as u32
+        let w = match self.b.get(i..i + 8) {
+            Some(b) => u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+            None => (0..8).fold(0, |w, k| w << 8 | *self.b.get(i + k).unwrap_or(&0) as u64),
+        };
+        (w << (self.pos & 7) >> 32) as u32
     }
     pub fn get(&mut self, n: u32) -> u32 {
         if n == 0 {
