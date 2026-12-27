@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use haiku_gpu::jit::Native;
+use haiku_gpu::jit::{Level, Native};
 use haiku_gpu::{Code, Error};
 
 pub struct Prog {
@@ -16,7 +16,7 @@ pub struct Prog {
 impl Prog {
     /// `None` se il codice non ci sta.
     pub fn new(code: Code<'_>) -> Option<Prog> {
-        let native = Native::new(code, crate::profile::simd()).ok()?;
+        let native = Native::new(code, Level::here()).ok()?;
         let at = crate::paging::code(&native.code)? as usize;
         Some(Prog { native, at, block: code.block() })
     }
@@ -27,7 +27,7 @@ impl Prog {
         let bad = AtomicU32::new(0);
         crate::smp::each(threads.div_ceil(step) as usize, &|i| {
             let at = i as u32 * step;
-            // SAFETY: codice di `new`, in pagine nostre fino a `drop`; il livello è di `profile::simd`.
+            // SAFETY: codice di `new`, in pagine nostre fino a `drop`; il livello è di questa macchina.
             match unsafe { self.native.range(self.at as *const u8, params, bufs, first.wrapping_add(at), step.min(threads - at)) } {
                 Ok(()) => {}
                 Err(Error::Budget) => bad.store(2, Relaxed),

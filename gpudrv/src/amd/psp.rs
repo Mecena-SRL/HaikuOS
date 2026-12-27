@@ -10,8 +10,10 @@ use core::iter::repeat;
 
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
+use haiku_gpu::rdna::Gen;
 
-use super::chip::{Hw, CARDS, EARLY, GCN5, INSIDE, MDN, RDNA1, RMB, RN, RPL, VEGA, VG10, VG12, VG20};
+use super::chip::{Hw, CARDS, EARLY, GCN2, GCN5, INSIDE, KAV, MDN, RDNA1, RMB, RN, RPL, VEGA, VG10, VG12, VG20};
+use super::early::KEEPER;
 use super::Regs;
 use crate::board::PAGE;
 
@@ -48,10 +50,14 @@ const ALL: u64 = RDNA | GCN5;
 const STEPS: [(u64, u32, Piece); 4] = [(RDNA1 | CARDS, 8 << 16, In(60)), (CARDS, 1 << 28, In(72)), (RDNA1 | CARDS | VEGA, 1 << 16, Before(36)), (RDNA1 | CARDS | VEGA, SYSTEM, In(36))];
 
 /// Chi governa la corrente di una scheda, come lo chiama il PSP; e i firmware del calcolo, in ordine: di
-/// quali famiglie, come li chiama chi li carica, il file, il pezzo. I due processori dei comandi di calcolo hanno lo
-/// stesso; i Ryzen 4000 e 5000 ne hanno uno. Nelle Vega quelli della grafica e delle copie non servono.
+/// quali famiglie, come li chiama chi li carica (o, se è il driver, da che registro entrano), il file, il pezzo. I due
+/// processori dei comandi di calcolo hanno lo stesso; i Ryzen 4000 e 5000 ne hanno uno. Nelle Vega e prima della terza
+/// GCN quelli della grafica e delle copie non servono.
 const POWER: u32 = 18;
-const PARTS: [(u64, u32, &str, Piece); 29] = [
+const PARTS: [(u64, u32, &str, Piece); 32] = [
+    (GCN2, KEEPER, "rlc", Body),
+    (GCN2, 0x305c, "mec", Body),
+    (KAV, 0x305e, "mec2", Body),
     (EARLY, 10, "rlc", Body),
     (EARLY, 3, "ce", Body),
     (EARLY, 4, "pfp", Body),
@@ -227,7 +233,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             true => get("sos", In(48))?.1,
             false => get("toc", Body)?.1,
         };
-        let power = if card && (!old || early) { Some(get("smc", Body)?.1) } else { None };
+        let power = if card && !matches!(self.model.gen, Gen::Gcn1 | Gen::Gcn2 | Gen::Gcn5) { Some(get("smc", Body)?.1) } else { None };
         let mut parts = Vec::new();
         for (_, n, name, p) in PARTS.into_iter().filter(|p| p.0 & fam != 0) {
             let (version, b) = get(name, p)?;
@@ -242,7 +248,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// sotto `top`, la memoria che da qui in poi è solo sua.
     pub fn boot(&mut self, f: &Files, d: &mut Desk, top: u64) -> Result<u64, Error> {
         if self.model.early() {
-            return self.rouse(f, d).map(|_| top);
+            return if self.model.bare() { Ok(top) } else { self.rouse(f, d).map(|_| top) };
         }
         for (step, b) in &f.steps {
             self.wake(d, b, *step)?;

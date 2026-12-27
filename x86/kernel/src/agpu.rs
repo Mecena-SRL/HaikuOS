@@ -1,5 +1,5 @@
-//! Le GPU AMD dalle GCN 3 alle RDNA 2: Radeon R9 285-380 e Fury, RX 400, 500, Vega, 5000 e 6000, MacBook Pro,
-//! Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
+//! Le GPU AMD dalle GCN 2 alle RDNA 2: Radeon R7 260, R9 285-390 e Fury, RX 400, 500, Vega, 5000 e 6000, MacBook
+//! Pro, Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
 //! driver è `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda
 //! vera: QEMU non ne imita nessuna.
 

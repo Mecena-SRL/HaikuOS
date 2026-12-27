@@ -18,12 +18,20 @@ pub enum Same {
     All,
 }
 
-/// Un valore letto come float: tra quali estremi sta quando è un numero, e se può non esserlo.
+/// Un valore letto come float: tra quali estremi sta quando è un numero, e se può non esserlo. Lo zero conta col suo segno: ciò che
+/// sta sopra +0 non è mai -0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Real {
     pub lo: f32,
     pub hi: f32,
     pub nan: bool,
+}
+/// Il minore, con -0 prima di +0.
+fn least(a: f32, b: f32) -> f32 {
+    if a.total_cmp(&b).is_le() { a } else { b }
+}
+fn most(a: f32, b: f32) -> f32 {
+    -least(-a, -b)
 }
 impl Real {
     const ANY: Real = Real { lo: f32::NEG_INFINITY, hi: f32::INFINITY, nan: true };
@@ -33,29 +41,65 @@ impl Real {
         if f.is_nan() { Self::ANY } else { Real { lo: f, hi: f, nan: false } }
     }
     fn or(self, o: Self) -> Self {
-        Real { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi), nan: self.nan | o.nan }
+        Real { lo: least(self.lo, o.lo), hi: most(self.hi, o.hi), nan: self.nan | o.nan }
+    }
+    pub(crate) fn finite(self) -> bool {
+        self.lo.is_finite() && self.hi.is_finite()
     }
     /// `f` di un valore: basta sapere quanto fa agli estremi.
     fn map(self, f: impl Fn(f32) -> f32) -> Self {
         let (a, b) = (f(self.lo), f(self.hi));
-        Real { lo: a.min(b), hi: a.max(b), nan: self.nan }
+        Real { lo: least(a, b), hi: most(a, b), nan: self.nan }
     }
     /// `f` di due valori, che agli angoli ha i suoi estremi. Un infinito può sempre dare qualcosa che non è un numero.
     fn both(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
-        if ![self, o].iter().all(|r| r.lo.is_finite() && r.hi.is_finite()) {
+        if !self.finite() || !o.finite() {
             return Self::ANY;
         }
         let r = [f(self.lo, o.lo), f(self.lo, o.hi), f(self.hi, o.lo), f(self.hi, o.hi)].map(|v| Real { lo: v, hi: v, nan: self.nan | o.nan });
         r[0].or(r[1]).or(r[2]).or(r[3])
     }
-    /// Il minore o il maggiore dei due: se uno non è un numero, l'altro.
+    /// Quanto fa [`B::FMin`]: se uno non è un numero l'altro, e fra due uguali il secondo.
     fn min(self, o: Self) -> Self {
-        let hi = self.hi.min(o.hi);
-        let hi = if self.nan { hi.max(o.hi) } else { hi };
-        Real { lo: self.lo.min(o.lo), hi: if o.nan { hi.max(self.hi) } else { hi }, nan: self.nan & o.nan }
+        let hi = least(self.hi, o.hi);
+        let hi = if hi == 0.0 && o.lo <= 0.0 && o.hi.is_sign_positive() { 0.0 } else { hi };
+        let hi = if self.nan { most(hi, o.hi) } else { hi };
+        Real { lo: least(self.lo, o.lo), hi: if o.nan { most(hi, self.hi) } else { hi }, nan: self.nan & o.nan }
     }
     fn neg(self) -> Self {
         self.map(|v| -v)
+    }
+    /// Un conto che ogni scheda arrotonda a modo suo: qualche passo in più per parte.
+    fn loose(self) -> Self {
+        let by = |v: f32, out: bool| v * if out { 1.0 + 5e-7 } else { 1.0 - 5e-7 };
+        Real { lo: by(self.lo, self.lo < 0.0), hi: by(self.hi, self.hi > 0.0), ..self }
+    }
+    /// Quoziente, se di là non c'è lo zero.
+    fn over(self, o: Self) -> Self {
+        if o.lo > 0.0 || o.hi < 0.0 { self.both(o, |a, b| a / b).loose() } else { Self::ANY }
+    }
+    /// Sommargli zero non lo cambia: è un numero, e mai -0.
+    pub(crate) fn plain(self) -> bool {
+        !self.nan && (self.lo.is_sign_positive() || self.hi < 0.0)
+    }
+    /// [`B::FMax`] dei due è sempre il primo, bit per bit.
+    pub(crate) fn wins(self, o: Self) -> bool {
+        let same = self.lo == o.hi && (self.lo != 0.0 || self.lo.is_sign_positive() && o.lo.is_sign_positive());
+        !self.nan && !o.nan && (self.lo > o.hi || same)
+    }
+    /// [`B::FMin`] dei due è sempre il primo.
+    pub(crate) fn loses(self, o: Self) -> bool {
+        self.neg().wins(o.neg())
+    }
+    /// Il vero o falso di un confronto, se è sempre quello.
+    pub(crate) fn compare(self, o: B, b: Self) -> Option<bool> {
+        let (sure, below, above) = (!self.nan && !b.nan, self.hi < b.lo, self.lo >= b.hi);
+        match o {
+            B::FLt if below && sure || above => Some(below),
+            B::FGe if above && sure || below => Some(above),
+            B::FEq | B::FNe if below || self.lo > b.hi => Some(o == B::FNe),
+            _ => None,
+        }
     }
 }
 
@@ -239,8 +283,11 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
     let mut fork = vec![Same::All; ops.len()];
     let mut quit = fork.clone();
     let written: [bool; BUFS] = core::array::from_fn(|b| ops.iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Load(..))));
-    let mut writes = vec![0u8; p.regs()];
-    ops.iter().filter_map(|o| o.dst()).for_each(|d| writes[d.0 as usize] = (writes[d.0 as usize] + 1).min(2));
+    let (mut writes, mut born) = (vec![0u8; p.regs()], vec![0; p.regs()]);
+    for (i, d) in ops.iter().enumerate().filter_map(|(i, o)| Some((i, o.dst()?.0 as usize))) {
+        (writes[d], born[d]) = ((writes[d] + 1).min(2), i);
+    }
+    let def = |r: R| (writes[r.0 as usize] == 1).then(|| ops[born[r.0 as usize]]);
     let mut round = 0;
     let mut more = true;
     while core::mem::take(&mut more) {
@@ -289,7 +336,7 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
                     continue;
                 }
                 Op::Store(..) | Op::Barrier | Op::Else => continue,
-                _ => value(op, p.block(), g),
+                _ => value(op, p.block(), g, def),
             };
             let Some(d) = op.dst().map(|d| d.0 as usize) else { continue };
             let new = match now[d] {
@@ -309,8 +356,8 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
     Shapes { regs: now.into_iter().map(|s| s.unwrap_or(Shape::any(Same::No))).collect(), path, fork, quit }
 }
 
-/// Forma del risultato di un'operazione, da quelle dei suoi operandi.
-pub(crate) fn value(op: &Op, block: u32, g: impl Fn(R) -> Shape) -> Shape {
+/// Forma del risultato di un'operazione, da quelle dei suoi operandi. `def`: come è nato un registro che non cambia.
+pub(crate) fn value(op: &Op, block: u32, g: impl Fn(R) -> Shape, def: impl Fn(R) -> Option<Op>) -> Shape {
     // Il minimo tra gli operandi, per ciò che non ha una regola sua.
     let flat = op.src().fold(Same::All, |s, r| s.min(g(r).flat()));
     match *op {
@@ -321,14 +368,19 @@ pub(crate) fn value(op: &Op, block: u32, g: impl Fn(R) -> Shape) -> Shape {
         Op::Sys(_, Sys::Group) => Shape::upto(Same::Near, !0 / block),
         Op::Un(U::Mov, _, a) => g(a),
         Op::Un(o, _, a) => un(o, g(a), flat),
-        Op::Bin(o, _, a, b) => bin(o, g(a), g(b), flat),
         Op::Tri(T::Mad, _, a, b, c) => g(a).mul(g(b)).add(g(c)),
         Op::Tri(T::Sel, _, c, a, b) => g(a).or(g(b), g(c).flat()),
+        // Quanto avanza da un intero.
+        Op::Bin(B::FSub, _, a, b) if matches!(def(b), Some(Op::Un(U::FFloor, _, x)) if x == a) && def(a).is_some() => {
+            let r = g(a).real;
+            Shape::real(flat, Real { lo: 0.0, hi: 1.0, nan: r.nan || !r.finite() })
+        }
+        Op::Bin(o, _, a, b) => bin(o, g(a), g(b), flat),
         Op::Tri(T::FMad, _, a, b, c) => {
             let [a, b, c] = [a, b, c].map(|r| g(r).real);
             // Una scheda arrotonda una volta, un'altra due.
             let at = |k: f32| a.both(b, |a, b| math::fma(a, b, k)).or(a.both(b, |a, b| a * b + k));
-            let real = if c.lo.is_finite() && c.hi.is_finite() { at(c.lo).or(at(c.hi)) } else { Real::ANY };
+            let real = if c.finite() { at(c.lo).or(at(c.hi)) } else { Real::ANY };
             Shape::real(flat, Real { nan: real.nan | c.nan, ..real })
         }
         _ => Shape::any(Same::No),
@@ -348,7 +400,12 @@ fn un(o: U, a: Shape, flat: Same) -> Shape {
         U::IToF => from(i32::MIN as f32, -(i32::MIN as f32)),
         U::UToF => from(0.0, a.top as f32),
         U::FNeg => r.neg(),
-        U::FAbs => Real { lo: if r.lo >= 0.0 { r.lo } else { 0.0 }, hi: r.hi.max(-r.lo), nan: r.nan },
+        U::FAbs => Real { lo: if r.lo >= 0.0 { r.lo.abs() } else { 0.0 }, hi: r.hi.max(-r.lo).abs(), nan: r.nan },
+        U::FSqrt if r.hi >= 0.0 => {
+            let (lo, nan) = if r.lo < 0.0 { (-0.0, true) } else { (r.lo, r.nan) };
+            Real { lo, nan, ..r }.map(|v| f32::from_bits(o.eval(v.to_bits()))).loose()
+        }
+        U::FRcp => Real::is(1f32.to_bits()).over(r),
         U::FFloor | U::FCeil | U::FTrunc | U::FRound => r.map(|v| f32::from_bits(o.eval(v.to_bits()))),
         _ => Real::ANY,
     };
@@ -382,6 +439,7 @@ fn bin(o: B, a: Shape, b: Shape, flat: Same) -> Shape {
         B::FAdd => Shape::real(flat, a.real.both(b.real, |a, b| a + b)),
         B::FSub => Shape::real(flat, a.real.both(b.real, |a, b| a - b)),
         B::FMul => Shape::real(flat, a.real.both(b.real, |a, b| a * b)),
+        B::FDiv => Shape::real(flat, a.real.over(b.real)),
         B::FMin => Shape::real(flat, a.real.min(b.real)),
         B::FMax => Shape::real(flat, a.real.neg().min(b.real.neg()).neg()),
         _ => Shape::any(flat),

@@ -109,7 +109,7 @@ impl Formato {
                 Numeri::Unorm => (senza().f() * (1.0 / massimo)).bits(),
                 Numeri::Snorm => (col().f() * (1.0 / ((1u32 << (n - 1)) - 1) as f32)).max(-1.0).bits(),
                 Numeri::Srgb if k == 3 => (senza().f() * (1.0 / massimo)).bits(),
-                Numeri::Srgb => lineare(senza().f() * (1.0 / massimo)).bits(),
+                Numeri::Srgb => lineare(senza().f()).bits(),
                 Numeri::Float if n == 32 => p,
                 // Quelli piccoli hanno gli stessi cinque bit di esponente: cambia la coda.
                 Numeri::Float => (if n == 16 { senza() } else { senza() << (15 - n) }).unhalf().bits(),
@@ -132,7 +132,9 @@ impl Formato {
                 Numeri::Sint if n == 32 => c,
                 Numeri::Uint => c.min((1u32 << n) - 1),
                 Numeri::Sint => c.bits::<i32>().clamp(-(1 << (n - 1)), (1 << (n - 1)) - 1).bits::<u32>() & (1 << n) - 1,
-                Numeri::Srgb if k < 3 => (curva(x.clamp(0.0, 1.0)) * massimo).round().u(),
+                Numeri::Srgb if k < 3 => curva(x.clamp(0.0, 1.0), 0.5).u(),
+                // Mezzo in più e via il resto: con più bit il mezzo non ci starebbe.
+                Numeri::Unorm | Numeri::Srgb if n <= 16 => x.clamp(0.0, 1.0).mad(massimo, 0.5).u(),
                 Numeri::Unorm | Numeri::Srgb => (x.clamp(0.0, 1.0) * massimo).round().u(),
                 Numeri::Snorm => (x.clamp(-1.0, 1.0) * ((1u32 << (n - 1)) - 1) as f32).round().i().bits::<u32>() & (1 << n) - 1,
                 Numeri::Float if n == 32 => c,
@@ -148,14 +150,18 @@ impl Formato {
     }
 }
 
-/// Dalla curva di sRGB alla luce vera, e ritorno: polinomi al posto delle potenze. L'errore è un ventesimo di gradino degli 8 bit
-/// all'andata e un centesimo al ritorno; zero e uno restano tali.
-pub fn lineare<'a>(c: F<'a>) -> F<'a> {
-    c.lt(0.04045).sel(c * (1.0 / 12.92), polinomio(c, [-0.10985308, 0.5157424, 0.5654126, 0.027618604, 0.0010795016]))
+/// Dalla curva di sRGB, da 0 a 255, alla luce vera, da 0 a 1, e ritorno. Una retta, e da dove comincia la curva quanto se ne allontana:
+/// un polinomio che parte piatto, così non c'è niente da scegliere. L'errore è un ventesimo di gradino all'andata e un decimo al ritorno
+/// (Direct3D ne concede mezzo all'andata, e al ritorno un decimo oltre a quello che si perde arrotondando); il bianco resta uno.
+/// Al ritorno si può aggiungere `piu`, per esempio il mezzo di chi poi tronca.
+pub fn lineare<'a>(k: F<'a>) -> F<'a> {
+    let u = (k - 10.65).max(0.0);
+    (u * u).mad(polinomio(u, &[-2.636_659_1e-11, 3.017_332_2e-8, 9.647_284e-6]), k * 3.049_992e-4)
 }
-pub fn curva<'a>(c: F<'a>) -> F<'a> {
-    c.lt(0.0031308).sel(c * 12.92, polinomio(c.sqrt().sqrt(), [0.07847157, -0.32902765, 1.1175414, 0.19781598, -0.06480132]))
+pub fn curva<'a>(l: F<'a>, piu: f32) -> F<'a> {
+    let u = (l.sqrt() - 0.0535).max(0.0);
+    (u * u).mad(polinomio(u, &[142.736_3, -405.706_6, 457.297_94, -3602.626_2]), l.mad(3311.973_4, piu))
 }
-fn polinomio<'a>(x: F<'a>, c: [f32; 5]) -> F<'a> {
+fn polinomio<'a>(x: F<'a>, c: &[f32]) -> F<'a> {
     c[2..].iter().fold(x.mad(c[0], c[1]), |v, k| v.mad(x, *k))
 }

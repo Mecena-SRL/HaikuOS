@@ -200,6 +200,16 @@ impl Song {
     }
     /// Mette o toglie un colpo a mano, in ogni battuta del pezzo; `battuta` è quella che si guarda.
     pub fn tocca_colpo(&mut self, p: Pezzo, battuta: u32, tamburo: usize, s: u32) {
+        if let Some(Body::Midi(_)) = self.pezzo(p).map(|r| &r.body) {
+            // Scritto a mano: si tocca solo la sua battuta.
+            let (bar, mut v) = (self.bar(), self.suonate(p));
+            let (n, key) = (v.len(), v.iter().map(|n| n.key).find(|&k| self::tamburo(k) == tamburo).unwrap_or(TAMBURI[tamburo].1));
+            v.retain(|n| passo(n.at, bar) != (battuta, s) || self::tamburo(n.key) != tamburo);
+            if v.len() == n {
+                v.push(Note { at: battuta * bar + s * S, len: S / 2, key, vel: 96 });
+            }
+            return self.scrivi(p, v);
+        }
         let ce = |k: &Song| k.colpi(p, battuta)[tamburo][s as usize] > 0;
         let (prima, bit) = (ce(self), 1u32 << s);
         let tuoi = |k: &mut Song, f: fn(&mut (u32, u32), u32)| if let Body::Drums(g) = &mut k.tracks[p.0].regions[p.1].body { f(&mut g.tuoi[tamburo], bit) };

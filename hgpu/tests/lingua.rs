@@ -1,6 +1,6 @@
 //! Programmi a caso sull'interprete: sempre validi, e divisi in pezzi danno lo stesso risultato.
 mod caso;
-use caso::{caso, Taste, DUE};
+use caso::{caso, numeri::numeri, Taste, DUE};
 use haiku_gpu::opt::{consts, tune, Target};
 use haiku_gpu::{cpu, BinOp, Code, Op, TriOp, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -34,8 +34,8 @@ fn base(o: &Op) -> bool {
 #[test]
 fn ottimizzato_da_gli_stessi_bit() {
     let mut size = [0usize; 6];
-    for seed in 0..600 {
-        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: seed % 2 == 0 });
+    for seed in 0..1800 {
+        let c = if seed % 3 > 0 { numeri(seed) } else { caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: seed % 2 == 0 }) };
         let want = [Some(c.want(64)), c.want_as(DUE, &c.params(64), 64)];
         for (k, t) in [Target { native: |_| true, imm: |_| false, flat: false }, Target { native: base, imm: consts, flat: true }].into_iter().enumerate() {
             let code = c.p.code().unwrap();

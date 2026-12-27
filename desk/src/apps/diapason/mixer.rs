@@ -22,8 +22,9 @@ pub const VIA_FX: u16 = 4524;
 const LARGO: [i32; 2] = [90, 128];
 const ETICHETTE: i32 = 84;
 /// Il volume a cui si punta, in LUFS.
-const OBIETTIVO: f32 = -14.0;
-const HZ: u32 = 16_000;
+pub(super) const OBIETTIVO: f32 = -14.0;
+/// A quanto si calcola per misurare: a 16 kHz gli acuti si ripiegano e la misura sale di quasi 3 dB.
+const HZ: u32 = 24_000;
 
 /// Il volume di tutto il brano, calcolato un pezzetto per volta mentre non suona.
 #[derive(Default)]
@@ -40,7 +41,7 @@ pub struct Volume {
 #[derive(Default)]
 pub struct Mixer {
     /// Di quanto si è scorsi di lato.
-    x: i32,
+    pub(super) x: i32,
     /// Il bus scelto: se no è scelta la traccia.
     pub bus: Option<usize>,
     /// L'effetto su cui si è aperto il menu, o il canale a cui aggiungere.
@@ -207,15 +208,18 @@ impl Diapason {
     /// Il volume del brano istante per istante: grigio finché va bene, ambra dove supera l'obiettivo.
     pub(super) fn volume_brano(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
         p.fill(r, b.carta);
-        b.testo(p, Rect::new(r.x + 16, r.y, 120, CAPO), 2, "Volume", b.ink, true);
-        b.destra(p, Rect::new(r.r() - 220, r.y, 206, CAPO), 1, &format!("{}  {} LUFS", crate::lang::tr("Obiettivo"), in_db(OBIETTIVO).replace(",0", "")), b.ink2);
-        let q = Rect::new(r.x + ETICHETTE, r.y + CAPO, r.w - ETICHETTE - 8, r.h - CAPO - 4);
+        let q = if self.facile { r } else {
+            b.testo(p, Rect::new(r.x + 16, r.y, 120, CAPO), 2, "Volume", b.ink, true);
+            b.destra(p, Rect::new(r.r() - 220, r.y, 206, CAPO), 1, &format!("{}  {} LUFS", crate::lang::tr("Obiettivo"), in_db(OBIETTIVO).replace(",0", "")), b.ink2);
+            Rect::new(r.x + ETICHETTE, r.y + CAPO, r.w - ETICHETTE - 8, r.h - CAPO - 4)
+        };
         p.fill(q, b.incavo);
         let v = &self.mx.volume;
         let tot = v.quanti.max(1) as i32;
         // Da −6 a −30 LUFS.
         let y = |l: f32| q.y + (q.h as f32 * ((-6.0 - l) / 24.0).clamp(0.0, 1.0)) as i32;
-        let cima = y(OBIETTIVO);
+        // In Semplice le parole dicono quanto è alto: l'ambra è solo per ciò che è troppo.
+        let cima = y(OBIETTIVO + if self.facile { 6.0 } else { 0.0 });
         for x in 0..q.w {
             let Some(&l) = v.punti.get((x * tot / q.w.max(1)) as usize) else { break };
             let su = y(l);
@@ -224,7 +228,7 @@ impl Diapason {
                 p.fill(Rect::new(q.x + x, su, 1, cima - su), b.ambra);
             }
         }
-        for x in (q.x..q.r() - 4).step_by(7) {
+        for x in (q.x..q.r() - 4).step_by(7).filter(|_| !self.facile) {
             p.fill(Rect::new(x, cima, 3, 1), b.ink2);
         }
         let fine = self.song.tick_at(v.quanti as u64 * 250).max(1) as i64;
@@ -233,7 +237,7 @@ impl Diapason {
             let x = x_di(m.at * self.song.bar());
             if x < q.r() {
                 p.fill(Rect::new(x, q.y, 1, q.h), b.forte);
-                b.vero(p, Rect::new(x + 6, q.y, x_di((m.at + m.len) * self.song.bar()) - x - 8, 16), 0, &m.name, b.ink, true);
+                b.vero(p, Rect::new(x + 6, q.y + 2 * self.facile as i32, x_di((m.at + m.len) * self.song.bar()) - x - 8, 16), self.facile as usize, &m.name, b.ink, true);
             }
         }
         let x = x_di(self.testina);
@@ -398,6 +402,9 @@ impl Diapason {
 
     /// Dove sta il mixer quando si mixa: il volume sopra, i canali sotto, il canale scelto di lato.
     pub(super) fn disegna_mixa(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
+        if self.facile {
+            return self.mixa_facile(cx, p, b, r);
+        }
         let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
         let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h);
         if lato > 0 {
