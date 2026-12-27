@@ -315,8 +315,8 @@ impl Interp {
     }
     /// È arrivata una risposta, o il motivo per cui non arriva.
     pub fn arrived(&mut self, id: u32, r: Result<Answer, String>) {
-        let Some(w) = self.host.load.open.remove(&id) else { return };
         self.fresh();
+        let Some(w) = self.host.load.open.remove(&id) else { return };
         let base = self.temps.len();
         let good = r.as_ref().ok().filter(|a| a.ok());
         match w {

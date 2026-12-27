@@ -17,13 +17,13 @@ impl Interp {
             1 if self.host.glide() => {}
             _ => self.host.touch(),
         }
-        // se sono troppe, le altre al giro dopo
-        let all = &mut self.host.moves.notes;
-        let notes: Vec<_> = all.drain(..all.len().min(1000)).collect();
-        if notes.is_empty() {
+        if self.host.moves.notes.is_empty() {
             return;
         }
         self.fresh();
+        // se sono troppe, le altre al giro dopo
+        let all = &mut self.host.moves.notes;
+        let notes: Vec<_> = all.drain(..all.len().min(1000)).collect();
         // chi può sparire mentre la pagina ascolta resta qui
         for n in &notes {
             self.wrap(n.who.0);
@@ -141,20 +141,34 @@ pub static TOOLS: &[Def] = &[
     Def("mRead", 1, |it, _, a| {
         let id = it.to_num(arg(a, 0))? as u32;
         let Some((who, m)) = it.host.moves.all.iter().find_map(|(w, own)| Some((*w, own.iter().find(|m| m.id == id)?))) else { return Ok(Value::Null) };
-        let t = &m.time;
+        let (t, keys, base) = (&m.time, m.keys.clone(), m.ease.clone());
         let time: Vec<Value> = [t.delay, t.end_delay, t.dur, t.iter, t.iter_start].map(Value::num).into_iter().chain([DIRECTIONS[t.dir as usize], FILLS[t.fill as usize]].map(Value::from)).chain([t.ease.text().into()]).collect();
-        let rows: Vec<Vec<Value>> = match &m.kind {
+        let mut rows: Vec<Vec<Value>> = match &m.kind {
             Sort::Change { p, name, from, to, .. } => [(0.0, from), (1.0, to)].into_iter().map(|(at, s)| {
                 let (k, v) = if *p == props::P::Custom { (name.as_str(), s.custom.get(name.as_str()).map_or(String::new(), |v| text(v, name))) } else { (p.name(), it.host.long(who.0, s, *p)) };
                 alloc::vec![Value::num(at), "linear".into(), k.into(), v.into()]
             }).collect(),
-            _ => m.keys.iter().map(|k| {
-                let ease = k.ease.as_ref().unwrap_or(&m.ease).text();
-                [Value::num(k.at), ease.into()].into_iter().chain(k.decls.iter().filter(|d| d.id != props::P::AnimationTiming).flat_map(|d| [if d.name.is_empty() { d.id.name() } else { &d.name }.into(), text(&d.value, &d.name).into()])).collect()
-            }).collect(),
+            _ => Vec::new(),
         };
+        if rows.is_empty() {
+            for k in keys.iter() {
+                it.more(&rows)?;
+                let mut r = alloc::vec![Value::num(k.at), k.ease.as_ref().unwrap_or(&base).text().into()];
+                for d in k.decls.iter().filter(|d| d.id != props::P::AnimationTiming) {
+                    // un valore solo può servire a mille fotogrammi
+                    let v = text(&d.value, &d.name);
+                    it.host.doc.toil(v.len() / 8);
+                    it.more(&r)?;
+                    r.extend([if d.name.is_empty() { d.id.name() } else { &d.name }.into(), v.into()]);
+                }
+                rows.push(r);
+            }
+        }
         let mut out = alloc::vec![it.new_array(time)];
-        out.extend(rows.into_iter().map(|r| it.new_array(r)));
+        for r in rows {
+            it.more(&out)?;
+            out.push(it.new_array(r));
+        }
         Ok(it.new_array(out))
     }),
     // quelli di un elemento, o di tutto quello che contiene: numero, sorte (0 transizione, 1 `@keyframes`, 2 di uno
@@ -167,6 +181,7 @@ pub static TOOLS: &[Def] = &[
         let all: Vec<(u32, i32, String, (NodeId, u8))> = h.moves.all.iter().filter(|(w, _)| mine(w.0, w.1)).flat_map(|(w, own)| own.iter().filter(|m| relevant(m, h.moves.now)).map(|m| (m.id, match &m.kind { Sort::Change { .. } => 0, Sort::Named(_) => 1, Sort::Script => 2 }, m.name(), *w))).collect();
         let mut out = Vec::new();
         for (id, sort, name, w) in all {
+            it.more(&out)?;
             out.extend([Value::num(id as f64), Value::Int(sort), name.into(), it.wrap(w.0).into(), Value::Int(w.1 as i32)]);
         }
         Ok(it.new_array(out))

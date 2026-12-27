@@ -108,6 +108,8 @@ pub struct Moves {
 
 /// Quante voci di `animation` o di `transition` si guardano per ogni elemento.
 const MANY: usize = 100;
+/// Lettere del nome di un'animazione o di una variabile che si muove: oltre non si guarda.
+pub const LONG: usize = 1000;
 /// Quanto pesa lo stile di un fotogramma.
 const LOOK: usize = 2048;
 
@@ -379,7 +381,8 @@ impl Moves {
 
     fn note(&mut self, who: Who, m: &Motion, ty: &'static str, when: f64, t: f64) {
         // l'elenco cresce raddoppiando, e per metterlo in ordine ne serve metà
-        if self.notes.len() < self.notes.capacity() || self.free.room(self.notes.len() * 3 * size_of::<Note>()) {
+        let n = self.notes.len();
+        if self.free.room(if n < self.notes.capacity() { 0 } else { n * 3 * size_of::<Note>() }) {
             self.notes.push(Note { when, who, id: m.id, ty, name: m.name(), secs: floor(t * 1000.0 + 0.5) / 1e6 });
         }
     }
@@ -441,6 +444,7 @@ impl Moves {
         for r in running.iter().filter(|r| r.0 == P::Custom) {
             vars.entry(&r.1).or_insert(None);
         }
+        vars.retain(|n, _| n.len() <= LONG);
         let long = P::LONG.iter().filter(|p| !p.still()).map(|p| (*p, "", rows[*p as usize]));
         let mut work: Vec<(P, &str, Option<usize>)> = long.chain(vars.iter().map(|v| (P::Custom, *v.0, *v.1))).filter(|w| runs(w.0, w.1) || (w.2.is_some() && !same(w.0, w.1, a, b))).collect();
         // in ordine di nome: così li sente la pagina

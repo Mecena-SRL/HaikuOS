@@ -210,12 +210,13 @@ fn total(t: &[T], gap: f32) -> f32 {
 /// oltre; `fr`: in proporzione ai fattori flessibili. `phase`: 0-2 crescono le basi per il minimo, il contenuto stretto e
 /// quello largo; 3 e 4 i limiti per gli ultimi due. In `plan` resta l'aumento più grande.
 fn extend(t: &[T], plan: &mut [f32], need: f32, gap: f32, fr: bool, phase: usize) {
-    let on = |x: &&(usize, &T)| !x.1.closed && (!fr || x.1.fr().is_some()) && x.1.grows(phase);
     let size = |x: &T| if phase > 2 && x.limit.is_finite() { x.limit } else { x.base };
     let mut extra = need - gaps(t, gap) - t.iter().map(size).sum::<f32>();
-    let all: Vec<(usize, &T)> = t.iter().enumerate().collect();
-    let all: Vec<&(usize, &T)> = all.iter().filter(on).collect();
-    if extra <= 0.0 || all.is_empty() {
+    if extra <= 0.0 {
+        return;
+    }
+    let all: Vec<(usize, &T)> = t.iter().enumerate().filter(|x| !x.1.closed && (!fr || x.1.fr().is_some()) && x.1.grows(phase)).collect();
+    if all.is_empty() {
         return;
     }
     let mut add = alloc::vec![0.0f32; all.len()];
@@ -271,10 +272,17 @@ fn unit(t: &[T], space: f32) -> f32 {
     0.0
 }
 
+/// Quante tracce prima di ognuna crescono col contenuto: chi ne copre solo di fisse non cambia niente.
+fn soft(t: &[T]) -> Vec<usize> {
+    let mut n = 0;
+    core::iter::once(0).chain(t.iter().map(|x| { n += (x.grows(0) || x.grows(3)) as usize; n })).collect()
+}
+
 /// Misura le tracce di un asse (§11.3-11.8). `stretch`: quelle `auto` si dividono lo spazio che resta.
 fn size(t: &mut [T], needs: &[Need], room: Room, gap: f32, stretch: bool) {
     // Insieme chi copre lo stesso numero di tracce, poi tutti quelli che ne toccano una flessibile.
-    let mut order: Vec<(usize, &Need)> = needs.iter().map(|i| (if t[i.a..i.a + i.n].iter().any(|x| x.fr().is_some()) { usize::MAX } else { i.n }, i)).collect();
+    let soft = soft(t);
+    let mut order: Vec<(usize, &Need)> = needs.iter().filter(|i| soft[i.a] < soft[i.a + i.n]).map(|i| (if t[i.a..i.a + i.n].iter().any(|x| x.fr().is_some()) { usize::MAX } else { i.n }, i)).collect();
     order.sort_by_key(|i| i.0);
     let mut plan = alloc::vec![0.0f32; t.len()];
     for team in order.chunk_by(|a, b| a.0 == b.0) {
@@ -289,8 +297,8 @@ fn size(t: &mut [T], needs: &[Need], room: Room, gap: f32, stretch: bool) {
                 };
                 extend(&t[i.a..i.a + i.n], &mut plan[i.a..i.a + i.n], need, gap, fr, phase);
             }
-            for (x, p) in team.iter().flat_map(|(_, i)| i.a..i.a + i.n).map(|k| (k, core::mem::take(&mut plan[k]))).collect::<Vec<_>>() {
-                let x = &mut t[x];
+            for k in team.iter().flat_map(|(_, i)| i.a..i.a + i.n) {
+                let (p, x) = (core::mem::take(&mut plan[k]), &mut t[k]);
                 if phase < 3 {
                     x.base += p;
                     x.limit = x.limit.max(x.base);
@@ -444,7 +452,7 @@ impl<'a> Layout<'a> {
             self.take(&mut map, r, c, p[q].1, p[m].1);
             *a = Some((r, c));
         }
-        let cells: Vec<Cell> = units.into_iter().zip(want.iter().zip(at)).map(|(u, (p, a))| {
+        let mut cells: Vec<Cell> = units.into_iter().zip(want.iter().zip(at)).map(|(u, (p, a))| {
             let (r, c) = a.unwrap_or((0, 0));
             Cell { u, at: if m == 0 { [c, r] } else { [r, c] }, n: [p[0].1, p[1].1] }
         }).collect();
@@ -477,12 +485,19 @@ impl<'a> Layout<'a> {
             }
             t
         });
+        // chi copre tracce che crescono le guarda una per una, più volte
+        let work = [0, 1].map(|k| {
+            let soft = soft(&tracks[k]);
+            cells.iter().filter(|c| soft[c.at[k]] < soft[c.at[k] + c.n[k]]).map(|c| c.n[k]).sum::<usize>()
+        });
+        if self.full((work[0] + work[1]).saturating_mul(100)) {
+            cells.clear();
+        }
         (cells, abs, tracks)
     }
 
     fn take(&mut self, map: &mut Map, a: usize, b: usize, na: usize, nb: usize) {
-        // misurare le tracce che copre costa di più
-        if self.room(na * ((b + nb) / 8 + 32)) && !self.full(na * (nb / 64 + 1) + (na + nb) * 16) {
+        if self.room(na * ((b + nb) / 8 + 32)) && !self.full(na * (nb / 64 + 4) + nb) {
             map.mark(a, b, na, nb);
         }
     }

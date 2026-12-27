@@ -2298,12 +2298,12 @@ impl Interp {
 
     /// È ora di fermarsi un momento: c'è tanta roba nuova, o poca memoria.
     #[inline(always)]
-    fn full(&self) -> bool {
+    pub(super) fn full(&self) -> bool {
         self.heap.since > self.look || self.free.load(Relaxed) < self.alarm
     }
     /// Punto sicuro: si contano i passi e, se serve, si puliscono gli oggetti.
     #[cold]
-    fn pause(&mut self) -> Result<(), Value> {
+    pub(super) fn pause(&mut self) -> Result<(), Value> {
         if self.log.len() > 10_000 {
             self.log.drain(..5_000);
         }
@@ -2394,9 +2394,9 @@ impl Interp {
     }
     /// Come `grow`, per un elenco che una nativa sta riempiendo.
     #[inline]
-    pub fn more(&mut self, v: &Vec<Value>) -> Result<(), Value> {
+    pub fn more<T>(&mut self, v: &Vec<T>) -> Result<(), Value> {
         self.tick()?;
-        if v.len() < v.capacity() { Ok(()) } else { self.room(v.len() * 32, "Invalid array length") }
+        if v.len() < v.capacity() { Ok(()) } else { self.room(v.len() * 2 * size_of::<T>(), "Invalid array length") }
     }
     /// Concatena, se c'è posto anche per unire i pezzi.
     pub fn cat(&mut self, x: &Str, y: &Str) -> Result<Str, Value> {

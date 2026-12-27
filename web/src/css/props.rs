@@ -1553,6 +1553,8 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         ObjectFit => s.object_fit = match k { "fill" => 0, "contain" => 1, "cover" => 2, "none" => 3, "scale-down" => 4, _ => return None },
         AnimationName | TransitionProperty => {
             let l = layers(v, |l| match single(l)? {
+                // ogni movimento ne tiene una copia
+                Cv::Tok(Tok::Ident(n) | Tok::Str(n)) if n.len() > super::play::LONG => Some(String::new()),
                 Cv::Tok(Tok::Ident(n)) if prop == AnimationName || n.starts_with("--") => Some(n.clone()),
                 Cv::Tok(Tok::Ident(n)) => Some(n.to_ascii_lowercase()),
                 Cv::Tok(Tok::Str(n)) if prop == AnimationName => Some(n.clone()),

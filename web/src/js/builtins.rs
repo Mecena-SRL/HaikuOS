@@ -617,6 +617,10 @@ impl Interp {
         if self.halt == Some(LATE) && self.late < 3 {
             (self.halt, self.late) = (None, self.late + 1);
         }
+        // chi chiama da fuori può aver lasciato roba in giro senza passare dai programmi
+        if self.full() {
+            let _ = self.pause();
+        }
     }
     /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`), portando avanti
     /// l'orologio; quelli oltre 10 secondi restano per il giro dopo.

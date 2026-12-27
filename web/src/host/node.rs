@@ -1790,7 +1790,7 @@ pub static DOCUMENT: &[Def] = &[
     def!(fun node "execCommand" 1 |it, _n, a| it.js(window::JS_DOM, "exec", &Value::Undef, a)?),
     def!(fun node "queryCommandSupported" 1 |_it, _n, a| arg(a, 0).str().is_some_and(|s| matches!(s.as_str().to_ascii_lowercase().as_str(), "copy" | "cut" | "selectall" | "inserttext" | "delete"))),
     def!(fun node "elementFromPoint" 2 |it, _n, a| { let (x, y) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?); let k = it.hit(x, y).first().copied(); it.node_val(k) }),
-    def!(fun node "elementsFromPoint" 2 |it, _n, a| { let (x, y) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?); let v: Vec<Value> = it.hit(x, y).into_iter().map(|k| it.wrap(k).into()).collect(); it.new_array(v) }),
+    def!(fun node "elementsFromPoint" 2 |it, _n, a| { let (x, y) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?); let mut v = Vec::new(); for k in it.hit(x, y) { it.more(&v)?; v.push(it.wrap(k).into()); } it.new_array(v) }),
     def!(fun node "exitFullscreen" 0 |it, _n, _a| { let p = it.new_promise(); it.settle(p, true, Value::Undef); p }),
     def!(fun node "hasStorageAccess" 0 |it, _n, _a| { let p = it.new_promise(); it.settle(p, true, true.into()); p }),
     def!(get node "activeElement" |it, _n| { let k = it.host.focus.or(it.host.body()); it.node_val(k) }),
