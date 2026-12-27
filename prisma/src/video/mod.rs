@@ -406,17 +406,21 @@ impl Movie {
     }
 
     /// L'immagine all'istante `ms`, a grandezza naturale (quella d'inizio, se il flusso la cambia); `None` se nessun
-    /// fotogramma si decodifica.
+    /// fotogramma si decodifica, o non c'è posto per l'immagine.
     pub fn frame(&mut self, ms: u64) -> Option<&Image> {
         self.seek(ms, usize::MAX);
         let s = self.shot.as_ref()?;
         let (w, h) = self.size.unwrap_or(s.size());
+        if self.img.is_none() {
+            self.track.free.need(4 * w as usize * h as usize).ok()?;
+        }
         Some(self.img.get_or_insert_with(|| s.image(w, h)))
     }
 
     /// L'immagine all'istante `ms` portata a `w`×`h`: costa meno di `frame` e poi ridurla.
     pub fn sized(&mut self, ms: u64, w: u32, h: u32) -> Option<Image> {
         self.seek(ms, usize::MAX);
+        self.track.free.need(4 * w as usize * h as usize).ok()?;
         Some(self.shot.as_ref()?.image(w, h))
     }
 }

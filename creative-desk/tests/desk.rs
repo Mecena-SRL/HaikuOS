@@ -456,10 +456,10 @@ fn browser_opens_home_and_reports_missing_network() {
     use haiku_desk::app::App;
     let mut w = Web::new();
     assert_eq!(w.page_text(), "about:home");
-    assert!(w.app.browser.tab().page.is_some(), "la pagina interna si impagina senza rete");
+    assert!(w.app.browser.tab().page().is_some(), "la pagina interna si impagina senza rete");
     // Senza rete: errore chiaro, nessun panico.
     w.go("http://example.org/");
-    assert!(w.app.browser.tab().page.is_some());
+    assert!(w.app.browser.tab().page().is_some());
     assert_eq!(w.kind(), AppKind::Browser);
     // Nella scrivania: si apre dal lanciatore e si disegna.
     let mut d = desk(1280, 800);

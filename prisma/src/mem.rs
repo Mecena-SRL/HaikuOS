@@ -3,12 +3,19 @@
 
 use crate::{Error, Result};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
 /// Questa resta sempre, per finire il lavoro a metà e per il resto del sistema.
 pub const RESERVE: usize = 16 << 20;
 /// La memoria di chi non dice quanta ne ha.
 pub static PLENTY: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Il contatore di chi non ne nomina uno.
+static ALL: AtomicPtr<AtomicUsize> = AtomicPtr::new(&raw const PLENTY as *mut AtomicUsize);
+
+/// Dal sistema, all'avvio: da adesso ogni app che apre un file guarda qui quanta memoria resta.
+pub fn set_free(all: &'static AtomicUsize) {
+    ALL.store(&raw const *all as *mut AtomicUsize, Relaxed);
+}
 
 /// Un contatore dei byte liberi, mai più di mezza `RESERVE` oltre il blocco più lungo che si può avere.
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +23,8 @@ pub struct Free(pub &'static AtomicUsize);
 
 impl Default for Free {
     fn default() -> Self {
-        Free(&PLENTY)
+        // SAFETY: dentro ci sono solo indirizzi di `static`: `PLENTY`, o quello di `set_free`.
+        Free(unsafe { &*ALL.load(Relaxed) })
     }
 }
 

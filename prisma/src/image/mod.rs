@@ -28,7 +28,7 @@ pub mod zlib;
 
 pub use reel::Reel;
 
-use crate::{Error, Image, Result};
+use crate::{mem::Free, Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
 /// Formati immagine noti.
@@ -78,7 +78,7 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
 
 /// Decodifica un'immagine di qualunque formato noto (il primo fotogramma se animata).
 pub fn decode(b: &[u8]) -> Result<Image> {
-    decode_within(b, Room::WHOLE)
+    decode_within(b, Room { bytes: Free::default().share(1) as u64, ..Room::WHOLE })
 }
 
 /// Come `decode`, ma dimezzata per lato quante volte serve per stare in `room`.
@@ -139,6 +139,7 @@ pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
         if (out.len() as u64 + 2) * r.img.w as u64 * r.img.h as u64 > MAX_PX {
             return Err(Error::Unsupported);
         }
+        Free::default().need(4 * r.img.px.len())?;
         out.push(Frame { img: r.img.clone(), delay_ms });
     }
     if out.is_empty() { Err(Error::Corrupt) } else { Ok(out) }

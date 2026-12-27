@@ -392,8 +392,9 @@ impl Interp {
     }
 }
 
-/// Millisecondi di un passo dei filmati oltre i quali la scrivania si sente ferma.
-const HEAVY: f64 = 50.0;
+/// Millisecondi di un passo dei filmati oltre i quali la scrivania è ferma davvero (un processore lento, con un film a
+/// 1080 righe, ne prende 225).
+const HEAVY: f64 = 250.0;
 
 /// Fa un lavoro e dice quanti millisecondi ha preso (zero se manca l'orologio).
 fn timed<T>(now: Option<fn() -> f64>, f: impl FnOnce() -> T) -> (T, f64) {
