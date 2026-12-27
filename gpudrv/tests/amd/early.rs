@@ -26,8 +26,9 @@ const INPUT: u32 = 0xe000_30b8;
 const EVENTS: u32 = 0xc000_0004;
 /// La sua memoria.
 const RAM: std::ops::Range<u32> = 0x2_0000..0x4_0000;
-/// Le finestre, ognuna col registro dopo per ciò che si vede: SMC_IND_INDEX_11, PCIE_INDEX, SMC_IND_INDEX_4.
-const WINDOWS: [u32; 3] = [0x1ac, 0xe, 0x88];
+/// Le finestre, ognuna col registro dopo per ciò che si vede: SMC_IND_INDEX_11, PCIE_INDEX, SMC_IND_INDEX_4, e quella
+/// della prima GCN sul resto del computer.
+const WINDOWS: [u32; 4] = [0x1ac, 0xe, 0x88, 0xc];
 
 /// L'elenco dei firmware (UCODE_ID_..), in ordine: il numero, il file, il pezzo, se poi va fatto partire.
 const LIST: [(u32, &str, usize, u32); 9] =
@@ -38,6 +39,8 @@ const ROOM: u64 = 200 * PAGE;
 /// Nella seconda GCN i firmware entrano da qui (RLC_GPM_UCODE_ADDR, CP_MEC_ME1 e ME2_UCODE_ADDR), e una parola alla
 /// volta dal registro accanto.
 const PORTS: [(u32, &str); 3] = [(0x30e2, "rlc"), (0x305c, "mec"), (0x305e, "mec2")];
+/// RLC_MC_CNTL, RLC_UCODE_CNTL, RLC_DRIVER_CPDMA_STATUS, RLC_SPM_VMID: chi bada al motore li dimentica quando riparte.
+const TOLD: [u32; 4] = [0x30c3, 0x30e7, 0x30de, 0x3131];
 /// Le sue regolazioni di fabbrica di chi parla con la memoria e col resto del computer.
 pub const FAR: [u32; 27] = [
     0x136, 0x31e, 0x390, 0x3e4, 0x3e6, 0x570, 0x82a, 0x848, 0x860, 0x877, 0x878, 0x883, 0x884, 0x886, 0x887, 0x902, 0x903, 0xab9, 0xbd2, 0xbd4, 0xc33, 0xcd4, 0xcd5, 0xd43, 0xd8a,
@@ -45,7 +48,7 @@ pub const FAR: [u32; 27] = [
 ];
 
 pub struct Keeper {
-    at: [u32; 3],
+    at: [u32; 4],
     regs: HashMap<u32, u32>,
     ram: Vec<u32>,
     /// Sta rispondendo; la firma è giusta; il suo programma gira.
@@ -53,12 +56,12 @@ pub struct Keeper {
     known: bool,
     runs: bool,
     /// Gli indirizzi che gli ha dato il driver, e le pagine della scheda che ha letto o che usa.
-    given: HashMap<u32, u32>,
+    pub given: HashMap<u32, u32>,
     used: BTreeSet<u64>,
     /// Quando il motore si è fermato, è ripartito da capo, e così via: registro e valore.
     pub diary: Vec<(u64, u32, u32)>,
     /// Ciò che è entrato da ogni porta, e a che punto è; il primo battito dell'orologio.
-    code: [(usize, Vec<u32>); 3],
+    pub code: [(usize, Vec<u32>); 4],
     first: Option<u64>,
     /// Le tabelle di prima non valgono più, dalla prossima lettura; e da quando il driver ha detto dove sono, qualcuno
     /// l'ha fatto.
@@ -73,7 +76,22 @@ impl Model {
 
     /// Il driver fa tutto da sé.
     pub fn bare(&self) -> bool {
-        self.gen == Gen::Bare
+        self.gen <= Gen::Bare
+    }
+
+    /// La prima GCN: vedi `first.rs`.
+    pub fn first(&self) -> bool {
+        self.gen == Gen::Dawn
+    }
+
+    /// Da dove entrano i firmware, e ciò che chi bada al motore dimentica.
+    fn doors(&self) -> (&'static [(u32, &'static str)], &'static [u32]) {
+        if self.first() { (&first::PORTS, &first::TOLD) } else if self.bare() { (&PORTS, &TOLD) } else { (&[], &[]) }
+    }
+
+    /// RLC_CAPTURE_GPU_CLOCK_COUNT, dopo le due parole che ferma.
+    fn beat(&self) -> u32 {
+        self.rlc() + if self.first() { 0x10 } else { 0x26 }
     }
 
     /// RLC_CNTL.
@@ -106,26 +124,32 @@ pub fn megabytes(m: &Model) -> u32 {
     (SIZE / MB) as u32 | if m.topaz() { 0xdead_0000 } else { 0 }
 }
 
-/// I registri che cambiano rispetto a quelle dopo.
-pub fn registers(m: &Model) -> Vec<Reg> {
-    let (sure, bare) = (|(r, v, w)| (r, v, Some(w)), m.bare());
+/// Chi porta alla memoria della scheda, e chi traduce gli indirizzi.
+pub fn paging(m: &Model) -> Vec<Reg> {
+    let (sure, bare, first) = (|(r, v, w)| (r, v, Some(w)), m.bare(), m.first());
     // Le piastrelle di HDP.
     let mut t: Vec<Reg> = (0..32 * 6).filter(|k| k % 6 < 5).map(|k| (0xb05 + k, 0x77, Some(0))).collect();
     // HDP_REG_COHERENCY_FLUSH_CNTL, BIF_FB_EN, HDP_MISC_CNTL, HDP_HOST_PATH_CNTL.
-    t.extend([(0x1528, 1, 0), (0x1524, 0, 3), (0xbd3, 0x8000_0101, 0x8000_0100), (0xb00, 0x123, 0x123)].map(sure));
+    t.extend([(0x1528, 1, 0), (0x1524, 0, 3), (0xbd3, 0x8000_0101, 0x8000_0100 | first as u32), (0xb00, 0x123, 0x123)].map(sure));
     // MC_VM_AGP_BASE, _TOP e _BOT, MC_VM_SYSTEM_APERTURE_LOW, MC_VM_MX_L1_TLB_CNTL, VM_L2_CNTL..3.
-    t.extend([(0x80c, 0x55, 0), (0x80a, 0x55, 0), (0x80b, 0x55, 0x3ff_ffff), (0x80d, 0x55, (m.base >> 12) as u32), (0x819, 0x5a0, 0x5db)].map(sure));
-    t.extend([(0x500, 0xc17_0000, 0xc0f_8e03), (0x501, 0x40_0000, if bare { 3 } else { 0x40_0003 }), (0x502, 0x802a_8055, 0x8034_8049)].map(sure));
+    t.extend([(0x80c, 0x55, 0), (0x80a, 0x55, 0), (0x80b, 0x55, 0x3ff_ffff), (0x80d, 0x55, (m.base >> 12) as u32), (0x819, 0x5a0, if first { 0x55b } else { 0x5db })].map(sure));
+    t.extend((if first { [(0x500, 0xc17_0000, 0xb_8603), (0x502, 0x802a_8055, 0x14_8009)] } else { [(0x500, 0xc17_0000, 0xc0f_8e03), (0x502, 0x802a_8055, 0x8034_8049)] }).map(sure));
     // VM_CONTEXT0 e 1_CNTL, _CNTL2, VM_L2_CONTEXT1_IDENTITY_.. e _PHYSICAL_OFFSET.
-    t.extend([(0x504, 0xff_fe06, 0xff_fe11), (0x505, 0x300_0004, if bare { 0x9_2493 } else { 0x49_2493 }), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
+    t.extend([(0x501, 0x40_0000, if bare { 3 } else { 0x40_0003 }), (0x504, 0xff_fe06, if first { 0x11 } else { 0xff_fe11 }), (0x505, 0x300_0004, if bare { 0x9_2493 } else { 0x49_2493 }), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
     // Ciò che dipende da dove stanno le cose: la fine della memoria, la pagina a perdere, inizio e fine dei due spazi,
     // chi sbaglia; le tabelle di tutti gli spazi; la risposta di chi dimentica; chi svuota HDP.
     t.extend([0x80e, 0x80f, 0x557, 0x55f, 0x558, 0x560, 0x546, 0x547, 0x51f, 0x1520].into_iter().chain((0..16).map(top)).map(|r| (r, 0x55, None)));
     // VM_CONTEXT0 e 1_PROTECTION_FAULT_STATUS, _ADDR, _MCCLIENT: ognuno il suo, che il driver deve saper dire.
-    t.extend([0x536, 0x537, 0x53f, 0x539].map(|r| (r, r, None)));
+    t.extend([0x536, 0x537, 0x53e, 0x53f, 0x539].map(|r| (r, r, None)));
     // MC_VM_FB_LOCATION: dove comincia, e dove finisce.
     let end = (m.base + SIZE - 1) >> 24;
     t.push((0x809, (m.base >> 24) as u32 & 0xffff | (end as u32) << 16, None));
+    t
+}
+
+/// I registri che cambiano rispetto a quelle dopo.
+pub fn registers(m: &Model) -> Vec<Reg> {
+    let (sure, bare, mut t) = (|(r, v, w)| (r, v, Some(w)), m.bare(), paging(m));
     // SRBM_GFX_CNTL, GRBM_SOFT_RESET, RLC_CNTL, RLC_SPM_VMID; RLC_GPU_CLOCK_COUNT_LSB, _MSB e RLC_CAPTURE_GPU_CLOCK_COUNT.
     t.extend([(0x391, 0, 4), (0x2008, 0x100, 0x100), (m.rlc(), 3, 3), (m.rlc() + 0x71, 0x30, 0x3f)].map(sure));
     t.extend([0x24, 0x25, 0x26].map(|k| (m.rlc() + k, 0x55, None)));
@@ -190,8 +214,8 @@ impl Keeper {
             (0, 0x1234), (RESET, 0x10), (CLOCK, 0x20 | still as u32), (MISC, 0x40), (PC, if awake || still { 0x2_0100 } else { 0x2_00fc }),
             (STATUS, 3), (GUARD, 0x8 | guard << 16), (INPUT, 5), (EVENTS, 2),
         ];
-        let code = [(); 3].map(|_| (7, vec![]));
-        Keeper { at: [0; 3], regs: regs.into(), ram, busy: false, known: false, runs: awake, given: HashMap::new(), used: BTreeSet::new(), diary: vec![], code, first: None, sweep: false, fresh: false }
+        let code = [(); 4].map(|_| (7, vec![]));
+        Keeper { at: [0; 4], regs: regs.into(), ram, busy: false, known: false, runs: awake, given: HashMap::new(), used: BTreeSet::new(), diary: vec![], code, first: None, sweep: false, fresh: false }
     }
 
     fn on(&self, at: u32, bit: u32) -> bool {
@@ -232,35 +256,40 @@ impl Dev {
 
     /// Vero = era un registro solo di queste.
     pub fn poke(&mut self, at: u32, v: u32) -> bool {
-        let (rlc, bare) = (self.m.rlc(), self.m.bare());
-        if let Some(p) = PORTS.iter().position(|p| bare && p.0 == at & !1) {
+        let (rlc, beat, first, bare, (ports, told)) = (self.m.rlc(), self.m.beat(), self.m.first(), self.m.bare(), self.m.doors());
+        if let Some(p) = ports.iter().position(|p| at == p.0 || at == p.0 + 1) {
             // Chi lo leggerà è fermo da un po': appena ripartito da capo l'uno, spento apposta gli altri.
             let last = self.keeper.diary.last().unwrap();
-            assert_eq!((last.1, last.2), if p == 0 { (0x2008, 0x100) } else { (0x208d, 0x5000_0000) }, "firmware scritto a chi lo sta leggendo");
+            let still = if first { (0x21b6, 0x1500_0000) } else { (0x208d, 0x5000_0000) };
+            assert_eq!((last.1, last.2), if p == 0 { (0x2008, self.regs[&0x2008] & !4) } else { still }, "firmware scritto a chi lo sta leggendo");
             assert!(self.now >= last.0 + 50);
-            let (at, code) = (at & 1, &mut self.keeper.code[p]);
-            if at == 0 {
+            let code = &mut self.keeper.code[p];
+            if at == ports[p].0 {
                 code.0 = v as usize;
             } else {
                 code.1.resize(code.1.len().max(code.0 + 1), 0);
                 code.1[code.0] = v;
-                code.0 += 1;
+                // Il più vecchio non va avanti da sé.
+                code.0 += !(first && p == 0) as usize;
             }
             return true;
         }
+        if told.contains(&at) {
+            assert_eq!(self.keeper.diary.last().map(|d| (d.1, d.2)), Some((0x2008, self.regs[&0x2008] & !4)));
+            return false;
+        }
+        if first {
+            self.nudge(at, v);
+        }
         match at {
-            _ if at == rlc + 0x26 => {
+            _ if at == beat => {
                 // Il conto sta per ricominciare da zero; la richiesta ci mette un po' ad arrivare.
                 assert_eq!((v, self.regs[&rlc] & 1), (1, 1));
                 let n = (self.now + self.dice.next() as u64 % 3) * 1_000_000 / self.m.tick as u64;
                 let n = n - *self.keeper.first.get_or_insert(n) + 0x1_ffff_f000;
-                self.regs.extend([(rlc + 0x24, n as u32), (rlc + 0x25, (n >> 32) as u32)]);
+                self.regs.extend([(beat - 2, n as u32), (beat - 1, (n >> 32) as u32)]);
             }
-            _ if at == rlc + 0x24 || at == rlc + 0x25 => panic!("scritto {at:#x}"),
-            0x30c3 | 0x30de | 0x30e7 if bare => {
-                assert_eq!(self.keeper.diary.last().map(|d| (d.1, d.2)), Some((0x2008, 0x100)));
-                return false;
-            }
+            _ if at + 2 == beat || at + 1 == beat => panic!("scritto {at:#x}"),
             0x1520 => {
                 assert_eq!(v, 1);
                 self.posted[0] = true;
@@ -275,10 +304,12 @@ impl Dev {
                 return false;
             }
             _ if at == rlc || at == 0x2008 || bare && at == 0x208d => {
-                self.keeper.diary.push((self.now, at, v));
-                if bare && v == 0x104 {
+                if !first {
+                    self.keeper.diary.push((self.now, at, v));
+                }
+                if at == 0x2008 && v & 4 != 0 {
                     // Ripartendo da capo dimentica ciò che gli si era detto.
-                    self.regs.extend([(0x30c3, 0x55), (0x30e7, 0x55), (0x30de, 1), (0x3131, 0x30)]);
+                    self.regs.extend(super::registers(self.m).into_iter().filter(|r| told.contains(&r.0)).map(|r| (r.0, r.1)));
                 }
                 return false;
             }
@@ -302,10 +333,11 @@ impl Dev {
         if w == 0 && self.regs[&0x92] >> 11 & 1 == 1 {
             self.keeper.at[0] += 4;
         }
-        // Tre regolazioni di fabbrica stanno qui dietro.
-        if [0xc050_00dc, 0x140_001c, 0xc060_000c][w] == at {
+        // Cinque regolazioni di fabbrica stanno qui dietro.
+        if w == 3 && self.m.first() && [0x1c, 0x40].contains(&at) || [0xc050_00dc, 0x140_001c, 0xc060_000c].get(w) == Some(&at) {
             assert!(self.step == RUNS && !self.on);
-            return (at, self.gold.entry(at).or_insert(at.wrapping_mul(0x9e37_79b1)));
+            let key = if w == 3 { 0xc00_0000 | at } else { at };
+            return (at, self.gold.entry(key).or_insert(key.wrapping_mul(0x9e37_79b1)));
         }
         assert!(w == 0 && at % 4 == 0 && !self.m.bare(), "finestra {w} su {at:#x}");
         if RAM.contains(&at) {
@@ -320,6 +352,7 @@ impl Dev {
         let (k, guarded) = (&self.keeper, m.power == Power::Guarded);
         let held = k.on(RESET, 0);
         match at {
+            _ if w == 3 => {}
             0xc050_00dc | 0x140_001c | 0xc060_000c => {}
             // Il programma si scrive quando è fermo; poi il driver azzera solo le due parole che guarda.
             _ if RAM.contains(&at) => {
@@ -446,20 +479,21 @@ impl Dev {
     /// giusti: fermo, da capo, basta, via.
     pub fn lone(&self) {
         let (when, what): (Vec<u64>, Vec<_>) = self.keeper.diary.iter().map(|d| (d.0, (d.1, d.2))).unzip();
-        let (rlc, bare) = (self.m.rlc(), self.m.bare());
+        let (rlc, bare, first) = (self.m.rlc(), self.m.bare(), self.m.first());
         let all = [(rlc, 2), (0x2008, 0x104), (0x2008, 0x100), (rlc, 3), (0x208d, 0x5000_0000), (0x208d, 0)];
-        assert_eq!(what, all[..if bare { 6 } else { 4 }]);
+        assert_eq!(what, if first { self.story() } else { all[..if bare { 6 } else { 4 }].to_vec() });
         // Ogni firmware al suo posto, e chi lo legge pronto a partire: uno vuol sapere la versione, gli altri da dove.
-        for ((_, name), (at, code)) in PORTS.iter().zip(&self.keeper.code).filter(|_| bare) {
+        for ((_, name), (at, code)) in self.m.doors().0.iter().zip(&self.keeper.code) {
             if *name == "mec2" && !self.m.is(&["kaveri"]) {
                 assert!(code.is_empty());
                 continue;
             }
             let want: Vec<u32> = piece(self.m, name, 2 * (*name == "mec") as usize).chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
             let version = u16::from_le_bytes((self.m.files)(&format!("{}_rlc.bin", self.m.stem)).unwrap()[16..18].try_into().unwrap());
-            assert!(*code == want && *at == if *name == "rlc" { version as usize } else { 0 }, "firmware {name}");
+            assert!(*code == want && *at == if *name == "rlc" && !first { version as usize } else { 0 }, "firmware {name}");
         }
-        assert!(when.is_sorted_by(|a, b| a + 50 <= *b) && self.now >= when[3] + 50);
+        // Prima di farlo ripartire da capo lo si ferma tutto insieme.
+        assert!(when[if when.len() > 6 { 2 } else { 0 }..].is_sorted_by(|a, b| a + 50 <= *b) && self.now >= when[3] + 50);
         assert!(self.cuts > 0 || self.now < 600_000, "ha aspettato chi non doveva rispondere: {} µs", self.now);
         assert!(self.keeper.fresh, "nessuno ha dimenticato le tabelle di prima");
         assert_eq!(self.shift(0x80e) + PAGE, self.m.base + self.size);
@@ -468,7 +502,8 @@ impl Dev {
         self.mine(self.shift(0x80f), PAGE);
         for r in [0x546, 0x547] {
             let at = self.shift(r);
-            assert!(self.blocks.iter().any(|(bus, b)| at >= *bus && at + PAGE <= bus + b.len as u64), "pagina a perdere");
+            // Nella prima GCN non può stare in RAM.
+            assert!(if first { at == self.shift(0x80f) } else { self.blocks.iter().any(|(bus, b)| at >= *bus && at + PAGE <= bus + b.len as u64) }, "pagina a perdere");
         }
         assert!((2..16).all(|id| self.regs[&top(id)] == self.regs[&top(1)]));
     }

@@ -175,9 +175,10 @@ impl Pen<Prog> for Ink<'_> {
         self.s.put(&forget(self.gen, false))
     }
 
-    /// Passa dalla cache della scheda, come ciò che scrivono i lanci. Nella prima GCN non può: si svuota prima.
+    /// Passa dalla cache della scheda, come ciò che scrivono i lanci. Nelle prime due GCN potrebbe restarci: si svuota
+    /// prima, e si scrive in memoria.
     fn clock(&mut self, va: u64, _: &Prog) -> Result<(), Error> {
-        if self.gen > Gen::Gcn1 {
+        if self.gen > Gen::Gcn2 {
             return self.release(5 << 8 | 0x28, 3 << 29 | 1 << 16, va, 0);
         }
         self.settle()?;
