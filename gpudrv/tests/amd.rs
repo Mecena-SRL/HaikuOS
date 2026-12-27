@@ -1610,7 +1610,7 @@ impl banco::Fake for Fake {
         let i = g.info();
         assert_eq!((i.units as u32, i.class, i.isa), (units, class, isa));
         // Prima delle Vega si misura.
-        assert!(i.tick_ps.abs_diff(d.m.tick) <= if d.m.early() { d.m.tick / 500 } else { 0 }, "{} ps", i.tick_ps);
+        assert!(i.tick_ps.abs_diff(d.m.tick) <= if d.m.early() { d.m.tick / 2000 } else { 0 }, "{} ps", i.tick_ps);
         d.seen();
         drop(d);
         Ok(g)

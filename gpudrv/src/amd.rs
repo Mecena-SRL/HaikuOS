@@ -1,6 +1,6 @@
-//! Le GPU AMD dalla terza GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon R9 285, 380 e Fury,
-//! Radeon da RX 460 a RX 6900, quelle dei MacBook Pro dal 2016, la Steam Deck, e quelle dentro i Ryzen dal 2000 al
-//! 9000.
+//! Le GPU AMD dalla seconda GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon R7 260, R9 da 285 a
+//! 390 e Fury, da RX 460 a RX 6900, quelle dei MacBook Pro dal 2016, la Steam Deck, e quelle dentro gli A8, gli A10
+//! e i Ryzen dal 2000 al 9000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il

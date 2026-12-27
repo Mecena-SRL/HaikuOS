@@ -157,7 +157,7 @@ pub fn registers(m: &Model) -> Vec<Reg> {
 fn lone(m: &Model) -> Vec<Reg> {
     let sure = |(r, v, w)| (r, v, Some(w));
     // CP_HPD_EOP_BASE_ADDR e _HI, _VMID, _CONTROL: gli eventi di tutto un gruppo di code. RLC_MC_CNTL, RLC_UCODE_CNTL.
-    let mut t: Vec<Reg> = vec![(0x3241, 0, None), (0x3242, 0, None)];
+    let mut t: Vec<Reg> = vec![(0x3241, 0x55, None), (0x3242, 0x55, None)];
     t.extend([(0x3243, 5, 0), (0x3244, 0x2_0106, 0x2_0108), (0x30c3, 0x55, 0), (0x30e7, 0x55, 0)].map(sure));
     // RLC_DRIVER_CPDMA_STATUS: una richiesta rimasta a metà, che si toglie solo su Bonaire.
     t.push((0x30de, 1, Some(!m.is(&["bonaire"]) as u32)));
@@ -250,9 +250,9 @@ impl Dev {
         }
         match at {
             _ if at == rlc + 0x26 => {
-                // Il conto sta per ricominciare da zero.
+                // Il conto sta per ricominciare da zero; la richiesta ci mette un po' ad arrivare.
                 assert_eq!((v, self.regs[&rlc] & 1), (1, 1));
-                let n = self.now * 1_000_000 / self.m.tick as u64;
+                let n = (self.now + self.dice.next() as u64 % 3) * 1_000_000 / self.m.tick as u64;
                 let n = n - *self.keeper.first.get_or_insert(n) + 0x1_ffff_f000;
                 self.regs.extend([(rlc + 0x24, n as u32), (rlc + 0x25, (n >> 32) as u32)]);
             }
