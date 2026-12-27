@@ -7,8 +7,8 @@
 
 - **58 famiglie, 469 chip Intel HDA e 290 schede PCI**, dal 1981 a oggi, più USB, FireWire, telefoni e schede ARM. HaikuOS ne dice il nome all'avvio e in Informazioni; se manca il driver lo scrive nel registro.
 - **Il suono è molto più regolare delle GPU.** Tre standard coprono quasi tutto ciò che si compra: Intel HDA dentro i PC, USB Audio fuori, USB MIDI per gli strumenti. Un driver ciascuno, non uno per modello.
-- **Fatto:** Intel HDA, AC97, USB Audio 1 e 2, USB MIDI, Mac col T2 ([audio-t2.md](audio-t2.md)). Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
-- **Adesso:** virtio-sound, Nexus 7.
+- **Fatto:** Intel HDA, AC97, virtio-sound sui PC, USB Audio 1 e 2, USB MIDI, Mac col T2 ([audio-t2.md](audio-t2.md)) e di prima ([audio-mac.md](audio-mac.md)). Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
+- **Adesso:** virtio-sound su ARM, Nexus 7.
 - **La parte difficile è nei portatili nuovi:** dal 2020 i microfoni e a volte gli altoparlanti passano da un processore audio (Intel, AMD) col firmware firmato, o da amplificatori che vogliono la taratura di fabbrica.
 - **Decompilare non serve.** Ogni famiglia con un pubblico vero ha un driver aperto da cui prendere i fatti.
 
@@ -38,14 +38,15 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 | Dentro il PC | Intel HDA con Realtek, Conexant, Analog Devices, IDT, VIA, C-Media | no | FreeBSD, OpenBSD, Haiku-OS | tutto | fatto |
 | Dentro il PC | AC97 Intel, SiS, NVIDIA, AMD | no | OpenBSD | tutto | fatto |
 | Dentro il PC | HDMI e DisplayPort | no | Linux, fatti | tutto, insieme al driver della GPU | 2 |
-| Dentro il PC | Cirrus dei Mac fino al 2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
+| Dentro il PC | Cirrus CS4206 e CS4208 dei Mac, 2009-2017 | no | FreeBSD, OpenBSD, manuale pubblico; Linux, fatti | tutto | fatto |
+| Dentro il PC | Cirrus CS8409 dei Mac 2016-2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
 | Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | 2 |
-| Macchine virtuali | virtio-sound; AudioPCI di VMware | no | specifica pubblica; FreeBSD | tutto | 1; 2 |
+| Macchine virtuali | virtio-sound; AudioPCI di VMware | no | specifica pubblica; FreeBSD | tutto | fatto sui PC, manca ARM; 2 |
 | Fuori, USB | USB Audio 1 e 2 (il 3 dopo) | no | specifiche pubbliche, FreeBSD, OpenBSD | tutto, multicanale | fatto |
 | Fuori, USB | USB MIDI 1 (il 2 dopo) | no | specifiche pubbliche, OpenBSD | tutto | fatto |
 | Fuori, USB | Mixer interni di Focusrite Scarlett, RME, Audient, Tascam | no | Linux, fatti | il suono va già con USB Audio; manca il mixer | 3 |
 | Fuori, USB | Native Instruments, Line 6, Tascam, Edirol di prima dello standard | a volte | Linux, fatti | suono e MIDI | 3 |
-| Senza fili | Cuffie e casse Bluetooth | no | specifiche pubbliche | ascolto, tasti e volume; manca il microfono | fatto |
+| Senza fili | Cuffie e casse Bluetooth | no | specifiche pubbliche | ascolto, tasti, volume e microfono | fatto |
 | Schede PCI | Sound Blaster, Audigy, X-Fi, Xonar, Envy24 (M-Audio), CMI8738 | no | FreeBSD e Haiku-OS, o Linux, fatti | tutto; X-Fi stereo | 3 |
 | Da studio | RME, Echo, Digigram, Lynx, AudioScience | spesso | FreeBSD per RME, Linux, fatti | tutto | 3 |
 | Da studio | FireWire (MOTU, Fireface, DICE, BridgeCo) | a volte | Linux, fatti | tutto; serve prima il FireWire | 4 |
@@ -64,8 +65,9 @@ Passi: 1 adesso, 2 il resto dei PC comuni, 3 esterne particolari, da studio e AR
 
 | Macchina | Audio | Che cosa aspettarsi |
 |---|---|---|
-| Macchina virtuale | HDA, AC97, virtio-sound | Va (HDA e AC97). |
+| Macchina virtuale | HDA, AC97, virtio-sound | Va. |
 | Desktop Intel i5 | Intel HDA, quasi di certo Realtek; HDMI della GTX 1060 | Il driver è pronto, da provare. HDMI arriva col driver NVIDIA. |
+| MacBook Pro 13" 2013 | Intel HDA, Cirrus CS4206 o CS4208 | Il driver è pronto, da provare: altoparlanti, cuffie, ottica, microfoni ([audio-mac.md](audio-mac.md)). |
 | MacBook Pro 16" 2019 | dietro il chip T2 | Il driver è pronto, da provare: cuffie, altoparlanti col loro filtro, microfoni ([audio-t2.md](audio-t2.md)). |
 | Nexus 7 2013 | processore audio Qualcomm Q6, codec WCD9310 su SLIMbus | Difficile: Linux ufficiale non ha questo codec, e il firmware del Q6 è firmato e sta sul tablet. Intanto suona da una cuffia o DAC USB. |
 
