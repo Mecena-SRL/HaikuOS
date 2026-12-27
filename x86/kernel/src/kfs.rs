@@ -1084,7 +1084,7 @@ pub static NASTRI: nastri::Casa = nastri::Casa {
     libera: crate::mem::heap_free,
 };
 /// I brani che Diapason consegna: nella Musica, dove li trova anche l'app Musica.
-pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).is_some(), scrivi: musica_scrivi, numero: musica_numero, via: |n| musica_sposta(n, None) };
+pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).is_some(), scrivi: musica_scrivi, numero: musica_finito, via: |n| musica_sposta(n, None) };
 
 /// Nel numero di un file che sta in casa, e non su una chiavetta (`Fs::fetch`).
 pub const DI_CASA: u64 = 1 << 63;
@@ -1143,6 +1143,12 @@ fn musica_numero(nome: &str) -> u64 {
     DI_CASA | (v.len() - 1) as u64
 }
 
+/// Un file consegnato è tutto sul disco.
+fn musica_finito(nome: &str) -> u64 {
+    crate::console::puts(&format!("[musica] scritto {nome}, {} KB\n", musica_lungo(nome).unwrap_or(0) >> 10));
+    musica_numero(nome)
+}
+
 /// Tutto un brano di casa, se in memoria c'è posto: due volte, mentre passa a chi lo suona.
 pub fn musica_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     let nome = st().brani.get((h & !DI_CASA) as usize).ok_or("Il disco non risponde")?.clone();
@@ -1174,6 +1180,9 @@ pub fn musica_files() -> Vec<(String, String, Vec<u8>, u64, u64)> {
                 _ => {}
             }
         }
+    }
+    if !out.is_empty() {
+        crate::console::puts(&format!("[musica] {} in casa\n", out.len()));
     }
     out
 }
