@@ -225,7 +225,7 @@ impl Diapason {
     /// Le parole delle schede del pannello sotto; torna dove finiscono.
     pub(super) fn schede(&mut self, p: &mut Painter, b: &Banco, r: Rect) -> i32 {
         let mut x = r.x + 16;
-        for (nome, k) in [("Accordi", 1), ("Musicisti", 2), ("Note", 0)] {
+        for (nome, k) in [("Suono", 3), ("Accordi", 1), ("Musicisti", 2), ("Note", 0)] {
             let su = self.rullo.scheda == k;
             let q = Rect::new(x, r.y, p.text_w_ex(b.t[2], crate::lang::tr(nome), Face::Ui, if su { Weight::Bold } else { Weight::Regular }) + 2, CAPO);
             let c = if su { b.ink } else if p.tocco(q) > 0 { b.ink2 } else { b.ink3 };

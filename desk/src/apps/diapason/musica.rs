@@ -23,7 +23,7 @@ const ALTO: i32 = 46;
 const GENTE: i32 = 210;
 const SCURO: Color = rgb(0x0E141C);
 /// Dove sta ogni tamburo di `TAMBURI` (centro, raggio, se è un piatto) in un disegno di 700 per 344.
-const POSTI: [(i32, i32, i32, bool); 9] =
+pub(super) const POSTI: [(i32, i32, i32, bool); 9] =
     [(370, 232, 77, false), (204, 236, 54, false), (58, 212, 55, true), (296, 94, 44, false), (424, 90, 49, false), (540, 222, 59, false), (150, 80, 64, true), (592, 88, 69, true), (662, 236, 34, true)];
 
 /// Che cosa si preme.
@@ -75,6 +75,33 @@ fn spunta(p: &mut Painter, b: &Banco, r: Rect, s: &str, su: bool, z: Cosa) -> (R
     let punto = Rect::new(r.r() - 8, r.y + 9, 8, 8);
     if su { p.rrect(punto, 4, b.accento) } else { p.stroke(punto, 4, 1, b.ink3) }
     (r, Zona::Musi(z))
+}
+
+/// Dove sta la batteria dentro `r`: l'angolo, e quanto è grande.
+pub(super) fn posto_batteria(r: Rect) -> (f32, f32, f32) {
+    let k = (r.h as f32 / 344.0).min(r.w as f32 / 750.0);
+    (r.cx() as f32 - 349.0 * k, r.cy() as f32 - 168.0 * k, k)
+}
+/// Il tamburo `i` visto dall'alto (centro e raggio), col suo nome; `luce` quanto è appena stato colpito.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pelle(p: &mut Painter, b: &Banco, i: usize, (x, y, rag): (f32, f32, f32), piatto: bool, col: Color, luce: u32, vivo: bool) {
+    let (cx, cy, rr) = (x as i32, y as i32, rag as i32);
+    let velo = |c: Color| if vivo { c } else { mix(b.incavo, c, 90) };
+    if piatto {
+        p.circle(cx, cy, rr, velo(mix(b.carta, col, (97 + luce).min(255))));
+        p.ring(cx, cy, rr, 1, velo(col));
+        for q in [0.82f32, 0.64, 0.46, 0.28] {
+            p.ring(cx, cy, (rag * q) as i32, 1, velo(mix(b.carta, col, 150)));
+        }
+        p.circle(cx, cy, rr / 12, velo(col));
+    } else {
+        p.circle(cx, cy, rr + 3, velo(b.ink3));
+        p.circle(cx, cy, rr - 2, velo(mix(b.viva, col, (luce * 3 / 2).min(255))));
+        p.ring(cx, cy, rr - 9, 1, velo(b.linea));
+    }
+    let ty = if piatto { cy + (rag * 0.52) as i32 } else { cy - 9 };
+    let pt = b.t[if rag < POSTI[i].2 as f32 * 0.8 { 0 } else { 2 }];
+    p.center_ex(Rect::new(cx - rr - 10, ty, 2 * rr + 20, 18), pt, TAMBURI[i].0, if vivo { b.ink } else { b.ink3 }, Face::Ui, Weight::Regular);
 }
 
 impl Diapason {
@@ -184,8 +211,7 @@ impl Diapason {
     /// La batteria dall'alto. Attorno a ogni tamburo la battuta gira in senso orario, dal battere in cima.
     fn dall_alto(&mut self, p: &mut Painter, b: &Banco, r: Rect, q: Pezzo, col: Color) {
         let Body::Drums(g) = self.song.tracks[q.0].regions[q.1].body else { return };
-        let k = (r.h as f32 / 344.0).min(r.w as f32 / 750.0);
-        let (ox, oy) = (r.cx() as f32 - 349.0 * k, r.cy() as f32 - 168.0 * k);
+        let (ox, oy, k) = posto_batteria(r);
         let passi = self.mus.colpi[0].len().max(1);
         let reg = &self.song.tracks[q.0].regions[q.1];
         // Il sedicesimo che si sente, se la testina è qui.
@@ -204,19 +230,7 @@ impl Diapason {
             let sotto = Rect::new(cx - rr - 14, cy - rr - 14, 2 * rr + 28, 2 * rr + 28);
             let vivo = usato || p.tocco(sotto) > 0;
             let luce = if !suona { 0 } else { ora.map_or(0, |o| colpi[o].max(colpi[(o + passi - 1) % passi] / 3)) as u32 };
-            let velo = |c: Color| if vivo { c } else { mix(b.incavo, c, 90) };
-            if piatto {
-                p.circle(cx, cy, rr, velo(mix(b.carta, col, 97 + luce)));
-                p.ring(cx, cy, rr, 1, velo(col));
-                for q in [0.82f32, 0.64, 0.46, 0.28] {
-                    p.ring(cx, cy, (rag * q) as i32, 1, velo(mix(b.carta, col, 150)));
-                }
-                p.circle(cx, cy, (5.0 * k) as i32, velo(col));
-            } else {
-                p.circle(cx, cy, rr + 3, velo(b.ink3));
-                p.circle(cx, cy, rr - 2, velo(mix(b.viva, col, luce * 3 / 2)));
-                p.ring(cx, cy, rr - 9, 1, velo(b.linea));
-            }
+            pelle(p, b, i, (x, y, rag), piatto, col, luce, vivo);
             if vivo {
                 for j in 0..passi {
                     let a = j as f32 / passi as f32;
@@ -243,9 +257,6 @@ impl Diapason {
                 }
             }
             zone.insert(0, (Rect::new(cx - rr, cy - rr, 2 * rr, 2 * rr), Zona::Musi(Cosa::Tamburo(i))));
-            let ty = if piatto { cy + (rag * 0.52) as i32 } else { cy - 9 };
-            let pt = b.t[if k < 0.8 { 0 } else { 2 }];
-            p.center_ex(Rect::new(cx - rr - 10, ty, 2 * rr + 20, 18), pt, TAMBURI[i].0, if vivo { b.ink } else { b.ink3 }, Face::Ui, Weight::Regular);
         }
         self.zone.extend(zone);
     }
