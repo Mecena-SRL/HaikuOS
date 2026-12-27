@@ -97,7 +97,7 @@ impl Fase for Disegno<'_> {
         );
         let valore = |c: Chi| match self.vertici.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto) == c) {
             Some((_, v)) => v.bits(),
-            None if c.0 == Some((PRIMITIVA, 0)) => v.triangolo.bits(),
+            None if c.0 == Some((PRIMITIVA, 0)) => v.figura.bits(),
             None => v.g.k(0.0),
         };
         ([0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0))), self.passano.iter().map(|c| valore(*c)).collect())

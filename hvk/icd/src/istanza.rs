@@ -195,7 +195,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
     p.write_bytes(0, 1);
     let p = &mut *p;
     (p.apiVersion, p.driverVersion, p.vendorID, p.deviceID, p.deviceType) = (VERSIONE, 1, MARCA, MODELLO, VK_PHYSICAL_DEVICE_TYPE_CPU);
-    p.deviceName = nome("HaikuOS");
+    p.deviceName = nome("Lanterna");
     p.pipelineCacheUUID = std::mem::transmute::<[u32; 4], [u8; 16]>(IMPRONTA);
     let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, LATO);
     let campioni = VK_SAMPLE_COUNT_1_BIT;
@@ -383,8 +383,7 @@ pub struct Dispositivo {
     pub cassetti: Mutex<Cassetti>,
     /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
     pub interni: Mutex<BTreeMap<Interno, Pipe>>,
-    /// Il motore 3D, dal primo disegno in poi.
-    pub motore: Mutex<Option<Motore>>,
+    pub motore: Mutex<Motore>,
     pub coda: Coda,
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.

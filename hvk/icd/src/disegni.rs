@@ -25,6 +25,7 @@ pub const FILE: usize = 32;
 #[derive(Clone, Default)]
 pub struct Stato {
     fila: Fila,
+    riparte: bool,
     /// Un triangolo può essere solo i suoi lati, o i suoi angoli. Quanto è larga una linea.
     riempi: Forma,
     larga: f32,
@@ -152,6 +153,7 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN => Fila::Ventaglio,
         t => return Err(Errore::Manca("un disegno fatto di", t as u32)),
     };
+    s.riparte = a.primitiveRestartEnable != 0;
     let file = fila(v.pVertexBindingDescriptions, v.vertexBindingDescriptionCount);
     file.iter().for_each(|f| s.passi[f.binding as usize] = f.stride);
     let mut attributi = BTreeMap::new();
@@ -297,6 +299,7 @@ impl Comandi {
             limiti: s.limiti,
             forbici: s.forbici,
             facce: facce(s.butta & VK_CULL_MODE_FRONT_BIT != 0, s.butta & VK_CULL_MODE_BACK_BIT != 0, s.orario),
+            riparte: s.riparte,
             passa: if s.prova { s.confronto } else { 7 },
             scrive: s.prova && s.scrive,
             ferma: s.ferma,
