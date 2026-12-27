@@ -89,8 +89,10 @@ pub struct Disegno {
     pub prima_istanza: u32,
     /// Il primo vertice, o quanto si somma a ogni indice.
     pub vertice: i32,
-    /// Da che byte cominciano gli indici, e di quanti byte sono: 1, 2 o 4.
+    /// Da che byte cominciano gli indici, e di quanti byte sono: 1, 2 o 4. Una striscia può ripartire da capo, dopo un indice con tutti
+    /// i bit accesi.
     pub indici: Option<(u32, u32)>,
+    pub riparte: bool,
     /// Da che parola della memoria dell'app cominciano le costanti.
     pub costanti: u32,
     /// Il rettangolo su cui finisce lo spazio dell'app (`x`, `y`, `larga`, `alta`, anche girato), fuori dal quale non si disegna, e le
@@ -125,15 +127,31 @@ enum Zona {
     Pronti,
     Maschere,
     Chi,
+    Riprese,
 }
-const ZONE: usize = 5;
+const ZONE: usize = 6;
 
-#[derive(Clone, Copy, Debug)]
+/// Un programma uguale per tutti, o uno dell'app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quale {
+    Riparte,
+    Riprese,
     Prepara,
     Assottiglia,
     Vede(Modo),
     Suo(Pipe),
+}
+impl Quale {
+    fn programma(self) -> Option<Shader> {
+        Some(match self {
+            Quale::Riparte => pr::riparte(),
+            Quale::Riprese => pr::riprese(),
+            Quale::Prepara => pr::triangoli(false),
+            Quale::Assottiglia => pr::triangoli(true),
+            Quale::Vede(m) => pr::visibile(m),
+            Quale::Suo(_) => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -187,11 +205,13 @@ pub struct Registro {
     parole: [u32; ZONE],
     tratto: Tratto,
     conta: Option<u32>,
+    /// Le strisce che ripartono, da guardare prima dei vertici: i parametri di [`pr::riparte`], e dall'ultimo quelli di [`pr::riprese`].
+    riprese: Vec<[u32; 6]>,
 }
 
 impl Registro {
     pub fn nuovo(tela: Tela, misure: Misure) -> Registro {
-        Registro { tela, misure, disegni: Vec::new(), passi: Vec::new(), parole: [0; ZONE], tratto: Tratto::default(), conta: None }
+        Registro { tela, misure, disegni: Vec::new(), passi: Vec::new(), parole: [0; ZONE], tratto: Tratto::default(), conta: None, riprese: Vec::new() }
     }
     fn largo(&self) -> u32 {
         self.tela.larga.div_ceil(8).max(2)
@@ -215,6 +235,14 @@ impl Registro {
             (Forma::Triangoli, _) => 6,
             _ => 2,
         };
+        let mut riprese = !0;
+        if let (Some((da, larghi)), true) = (d.indici, d.riparte && d.fila.lega() && tutte > 0) {
+            let (servono, segni) = (forma as u32 - 1, &mut self.parole[Zona::Riprese as usize - 1]);
+            let (indici, gruppi) = (d.figure + servono, (d.figure + servono).div_ceil(64));
+            riprese = *segni;
+            *segni += gruppi * 4;
+            self.riprese.push([da, larghi, indici, riprese, gruppi, servono]);
+        }
         while fatte < tutte {
             let t = &self.tratto;
             // Dove si colora solo chi si vede alla fine, tutti devono scrivere gli stessi valori: gli altri resterebbero di chi c'era prima.
@@ -231,12 +259,12 @@ impl Registro {
             let salta = fatte / d.figure as u64;
             let da = (fatte - salta * d.figure as u64) as u32;
             let quante = (tutte - fatte).min(posto as u64).min((u32::MAX / 3 - da) as u64) as u32;
-            self.aggiungi(p, d, d.prima_istanza + salta as u32, da, quante, triangoli);
+            self.aggiungi(p, d, [d.prima_istanza + salta as u32, da, quante, triangoli, riprese]);
             fatte += quante as u64;
         }
     }
 
-    fn aggiungi(&mut self, p: &Programma, d: &Disegno, istanza: u32, da: u32, quante: u32, triangoli: u32) {
+    fn aggiungi(&mut self, p: &Programma, d: &Disegno, [istanza, da, quante, triangoli, riprese]: [u32; 5]) {
         let (t, passo, forma) = (&mut self.tratto, 4 + p.tratti.valori, p.tratti.modo.forma);
         let (angoli, triangoli, sottile) = (quante * forma as u32, quante * triangoli, triangoli > 1);
         let numero = t.programmi.iter().position(|c| *c == p.colori).unwrap_or(t.programmi.len());
@@ -251,7 +279,7 @@ impl Registro {
         let mut metti = |k: u32, v: &[u32]| parole[k as usize..][..v.len()].copy_from_slice(v);
         metti(pr::TRIANGOLI, &[triangoli, passo, t.angoli, t.triangoli]);
         let tira = if forma == Forma::Linee || forma == Forma::Triangoli && d.riempi == Forma::Linee { pr::TIRA } else { 0 };
-        metti(pr::VERTICI, &[angoli, forma as u32 | tira, d.largo.to_bits()]);
+        metti(pr::VERTICI, &[angoli, forma as u32 | tira, d.largo.to_bits(), riprese]);
         let ([x, y, w, h], [a, b]) = (d.vista, d.limiti);
         metti(pr::VISTA, &[w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits));
         // Fin dove arrivano i blocchi della tela si può colorare: lì il bordo non si guarda pixel per pixel, se nessuno se ne accorge.
@@ -304,9 +332,16 @@ impl Registro {
         let servono = [self.disegni.len() as u32, t.angoli, t.triangoli * pr::TRI, maschere, pixel];
         self.parole.iter_mut().zip(servono).for_each(|(a, b)| *a = b.max(*a));
 
+        let riprese = core::mem::take(&mut self.riprese);
+        if !riprese.is_empty() {
+            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riparte, params: r[..4].to_vec(), zone: &[App, Riprese], fili: r[2] }));
+            self.passi.push(Passo::Aspetta);
+            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riprese, params: r[3..].to_vec(), zone: &[Riprese], fili: 1 }));
+            self.passi.push(Passo::Aspetta);
+        }
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
         for p in &t.pezzi {
-            lancia(Quale::Suo(p.vertici), vec![p.dove], &[App, Disegni, Angoli, App], p.angoli);
+            lancia(Quale::Suo(p.vertici), vec![p.dove], &[App, Disegni, Angoli, App, Riprese], p.angoli);
         }
         self.passi.extend([Passo::Azzera(maschere), Passo::Aspetta]);
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
@@ -336,21 +371,17 @@ impl Registro {
     }
 }
 
-/// Le memorie di lavoro su una scheda, e i programmi uguali per tutti: quelli che non servono a ogni disegno nascono quando servono.
+/// Le memorie di lavoro su una scheda, e i programmi uguali per tutti, che nascono quando servono.
+#[derive(Default)]
 pub struct Motore {
-    prepara: Pipe,
-    assottiglia: Option<Pipe>,
-    vede: Vec<(Modo, Pipe)>,
+    fatti: Vec<(Quale, Pipe)>,
     /// Memoria e parole, nell'ordine di [`Zona`] dopo quella dell'app.
     zone: [Option<(Mem, u32)>; ZONE],
 }
 impl Motore {
-    pub fn nuovo(gpu: &mut dyn Gpu) -> Result<Motore, Error> {
-        Ok(Motore { prepara: pipeline(gpu, &pr::triangoli(false))?, assottiglia: None, vede: Vec::new(), zone: [None; ZONE] })
-    }
     /// Da chiamare quando la scheda ha finito.
     pub fn libera(self, gpu: &mut dyn Gpu) {
-        self.vede.into_iter().map(|v| v.1).chain([self.prepara]).chain(self.assottiglia).for_each(|p| _ = gpu.drop_pipeline(p));
+        self.fatti.into_iter().for_each(|p| _ = gpu.drop_pipeline(p.1));
         self.zone.into_iter().flatten().for_each(|z| _ = gpu.free(z.0));
     }
 
@@ -366,10 +397,11 @@ impl Motore {
             }
         }
         for p in &r.passi {
-            match p {
-                Passo::Lancia { quale: Quale::Vede(m), .. } if !self.vede.iter().any(|v| v.0 == *m) => self.vede.push((*m, pipeline(gpu, &pr::visibile(*m))?)),
-                Passo::Lancia { quale: Quale::Assottiglia, .. } if self.assottiglia.is_none() => self.assottiglia = Some(pipeline(gpu, &pr::triangoli(true))?),
-                _ => {}
+            let Passo::Lancia { quale, .. } = p else { continue };
+            if self.fatti.iter().all(|f| f.0 != *quale) {
+                if let Some(s) = quale.programma() {
+                    self.fatti.push((*quale, pipeline(gpu, &s)?));
+                }
             }
         }
         let zona = |z: Zona| match z {
@@ -389,10 +421,8 @@ impl Motore {
                 Passo::Aspetta => Ok(Cmd::Barrier { after: tutto, before: tutto }),
                 Passo::Lancia { quale, params, fili, .. } => {
                     let pipe = match quale {
-                        Quale::Prepara => self.prepara,
-                        Quale::Assottiglia => self.assottiglia.ok_or(Error::Unsupported)?,
-                        Quale::Vede(m) => self.vede.iter().find(|v| v.0 == *m).ok_or(Error::Unsupported)?.1,
                         Quale::Suo(p) => *p,
+                        _ => self.fatti.iter().find(|f| f.0 == *quale).ok_or(Error::Unsupported)?.1,
                     };
                     Ok(Cmd::Dispatch { pipe, params, bufs, first: 0, threads: *fili })
                 }

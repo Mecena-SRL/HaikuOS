@@ -14,6 +14,7 @@ use scene::*;
 use std::collections::HashMap;
 
 /// Posizione e quattro numeri per vertice, e un passo di cui si sposta ogni istanza. Costanti: il passo (2), una tinta, i vertici.
+/// Il primo dei quattro dice anche il numero della figura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Prova {
     scarta: bool,
@@ -39,7 +40,9 @@ impl Fase for Prova {
         let dato = |k: u32| v.mem.at(v.costanti + 3 + v.indice * 8 + k).bits::<f32>();
         let n = v.istanza.f() * dato(3);
         let passo = |k: u32| v.mem.at(v.costanti + k).bits::<f32>() * n;
-        ([dato(0) + passo(0), dato(1) + passo(1), dato(2), dato(3)], [4, 5, 6, 7].map(dato).to_vec())
+        let mut valori = [4, 5, 6, 7].map(dato);
+        valori[0] = valori[0] + (v.figura & 3).f() * 0.125;
+        ([dato(0) + passo(0), dato(1) + passo(1), dato(2), dato(3)], valori.to_vec())
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let mut c = [0, 1, 2, 3].map(|k| p.valore(self.quale(k) as u32, p.qui));
@@ -73,6 +76,7 @@ struct Colpo {
     passo: [f32; 2],
     tinta: f32,
     vertici: Vec<[f32; 8]>,
+    /// `!0` = la striscia riparte.
     indici: Vec<u32>,
     /// In quale dei tre conti finiscono i pixel che passano.
     conta: Option<usize>,
@@ -178,18 +182,28 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4], sedici: bool) -> 
         };
         let dentro = |px: u32, py: u32| lato(px, x, lx).min(lato(py, y, ly));
         let forma = c.d.fila.forma();
-        for (i, t) in (0..c.d.istanze).flat_map(|i| (0..c.d.figure).map(move |t| (i, t))) {
+        // Un vertice per volta: con quelli di prima, fino a dove la striscia riparte, può finire una figura.
+        let (mut figure, mut da) = (Vec::new(), 0);
+        for k in 0..quanti_vertici(c.d.fila, c.d.figure) as usize {
+            if c.indici.get(k) == Some(&!0) {
+                da = k + 1;
+                continue;
+            }
             // Gli angoli che non ci sono non contano.
-            let quali = match c.d.fila {
-                Fila::Sciolti => [3 * t, 3 * t + 1, 3 * t + 2],
-                Fila::Striscia if t % 2 == 1 => [t, t + 2, t + 1],
-                Fila::Striscia => [t, t + 1, t + 2],
-                Fila::Ventaglio => [t + 1, t + 2, 0],
-                Fila::Linee => [2 * t, 2 * t + 1, 2 * t],
-                Fila::Spezzata => [t, t + 1, t],
-                Fila::Punti => [t; 3],
-            };
-            let v = quali.map(|k| &c.vertici[if c.d.indici.is_some() { c.indici[k as usize] } else { k }.wrapping_add_signed(c.d.vertice) as usize]);
+            figure.push(match (c.d.fila, k + 1 - da) {
+                (Fila::Sciolti, n) if n % 3 == 0 => [k - 2, k - 1, k],
+                (Fila::Striscia, n) if n > 2 && n % 2 == 1 => [k - 2, k - 1, k],
+                (Fila::Striscia, n) if n > 2 => [k - 2, k, k - 1],
+                (Fila::Ventaglio, n) if n > 2 => [k - 1, k, da],
+                (Fila::Linee, n) if n % 2 == 0 => [k - 1, k, k],
+                (Fila::Spezzata, n) if n > 1 => [k - 1, k, k],
+                (Fila::Punti, _) => [k; 3],
+                _ => continue,
+            });
+        }
+        for (i, (t, quali)) in (0..c.d.istanze).flat_map(|i| figure.iter().enumerate().map(move |f| (i, f))) {
+            let mut v = quali.map(|k| c.vertici[c.indici.get(k).map_or(k as u32, |i| *i).wrapping_add_signed(c.d.vertice) as usize]);
+            v.iter_mut().for_each(|v| v[4] += (t & 3) as f32 * 0.125);
             let n = (c.d.prima_istanza + i) as f32;
             let posti = v.map(|v| [v[0] + c.passo[0] * (n * v[3]), v[1] + c.passo[1] * (n * v[3]), v[2], v[3]]);
             let (tri, intero) = (Tri::nuovo(&posti, vista), intero(&posti, vista));
@@ -307,17 +321,23 @@ fn stampo_prima(x: u32, y: u32) -> u32 {
     (x >> 3 ^ y >> 4) & 3
 }
 
+fn quanti_vertici(fila: Fila, figure: u32) -> u32 {
+    (0..).find(|n| fila.figure(*n) == figure).unwrap()
+}
+
 fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato]) -> Colpo {
     let uno = |s: &mut u64, n: u32| casuale(s) % n == 0;
     let file = [Fila::Sciolti, Fila::Striscia, Fila::Ventaglio, Fila::Sciolti, Fila::Striscia, Fila::Ventaglio, Fila::Linee, Fila::Spezzata, Fila::Punti];
-    let (figure, fila) = (1 + casuale(s) % 12, file[casuale(s) as usize % file.len()]);
-    let servono = (0..).find(|n| fila.figure(*n) == figure).unwrap();
+    let (fila, larghi, riparte) = (file[casuale(s) as usize % file.len()], [0, 1, 2, 4][casuale(s) as usize % 4], uno(s, 2));
+    let ogni = if riparte && fila.lega() && larghi > 0 { 2 + casuale(s) % 12 } else { !0 };
+    // Più di 64 indici, ogni tanto.
+    let figure = 1 + casuale(s) % if ogni != !0 && uno(s, 4) { 200 } else { 12 };
+    let servono = quanti_vertici(fila, figure);
     let riempi = [Forma::Punti, Forma::Linee, Forma::Triangoli, Forma::Triangoli][casuale(s) as usize % 4];
     // Quanto è largo un punto lo può dire ogni vertice.
     let (punti, largo) = (fila == Fila::Punti, [1.0, 1.0, fra(s, 0.1, 3.0), fra(s, 1.0, 20.0)][casuale(s) as usize % 4]);
     let largo = if fila.forma() == Forma::Triangoli { largo.min(3.0) } else { largo };
     let largo = if uno(s, 2) && (punti || fila.forma() == Forma::Triangoli && riempi == Forma::Punti) { 0.0 } else { largo };
-    let larghi = [0, 1, 2, 4][casuale(s) as usize % 4];
     let vertice = if larghi == 0 { casuale(s) % 4 } else { casuale(s) % 7 } as i32 - if larghi == 0 { 0 } else { 3 };
     let quanti = if larghi == 0 { servono + vertice as u32 } else { 4 + casuale(s) % 30 };
     let grande = [0.15, 0.6, 1.5][casuale(s) as usize % 3];
@@ -335,7 +355,7 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato]) -> Colpo {
         })
         .collect();
     let primo = (-vertice).max(0) as u32;
-    let indici = (0..if larghi == 0 { 0 } else { servono }).map(|_| primo + casuale(s) % (quanti - vertice.max(0) as u32 - primo)).collect();
+    let indici = (0..if larghi == 0 { 0 } else { servono }).map(|_| if uno(s, ogni) { !0 } else { primo + casuale(s) % (quanti - vertice.max(0) as u32 - primo) }).collect();
     let tardi = uno(s, 5);
     let (prova, tutto, orario) = (Prova { scarta: uno(s, 4), tardi, presto: !tardi && uno(s, 4), gira: uno(s, 2), punti: punti && uno(s, 2) }, uno(s, 2), uno(s, 2));
     let stampo = |s: &mut u64| {
@@ -372,6 +392,7 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato]) -> Colpo {
             prima_istanza: casuale(s) % 2,
             vertice,
             indici: (larghi > 0).then_some((0, larghi)),
+            riparte,
             vista: if tutto { [0.0, 0.0, w as f32, h as f32] } else { [fra(s, 0.0, 20.0), fra(s, 0.0, 20.0), fra(s, 30.0, w as f32), fra(s, 30.0, h as f32)] },
             limiti: [[0.0, 1.0], [1.0, 0.0], [0.2, 0.7]][casuale(s) as usize % 3],
             forbici: if uno(s, 2) { [0, 0, w, h] } else { [casuale(s) % w, casuale(s) % h, casuale(s) % 80, casuale(s) % 80] },
@@ -418,7 +439,7 @@ fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, 
             mem[da as usize..][..c.indici.len() + 2].fill(0);
             for (k, i) in c.indici.iter().enumerate() {
                 let b = byte + k as u32 * larghi;
-                mem[b as usize / 4] |= i << (b % 4 * 8);
+                mem[b as usize / 4] |= (i & !0 >> (32 - larghi * 8)) << (b % 4 * 8);
             }
             da += c.indici.len() as u32 + 2;
         }

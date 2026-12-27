@@ -166,6 +166,7 @@ pub fn boot() -> Boot {
         puts("[mk] nessuna scheda prende lo schermo: resta VBE\n");
     }
     // Tastiere, mouse, audio e rete USB: dopo la memoria. La rete entra nel registro con `nic::init`.
+    crate::mac::init();
     let n = crate::usbhid::init();
     if n > 0 {
         puts("[ok] USB HID: ");
