@@ -1041,7 +1041,7 @@ fn old(s: &str) -> Result<Song, String> {
         let v: Vec<u32> = l.trim_start_matches("bpm").split_whitespace().map(|x| x.parse().map_err(|_| format!("riga rotta / bad line: {l}"))).collect::<Result<_, _>>()?;
         match v[..] {
             [b] if l.starts_with("bpm") => song.bpm = b.clamp(30, 300),
-            [at, len, key, vel] => notes.push(Note::new((at * 6 * G) as i64, (len * 6 * G) as i64, key as i64, vel as i64)),
+            [at, len, key, vel] => notes.push(Note::new(at as i64 * (6 * G) as i64, len as i64 * (6 * G) as i64, key as i64, vel as i64)),
             _ => return Err(format!("riga rotta / bad line: {l}")),
         }
     }
