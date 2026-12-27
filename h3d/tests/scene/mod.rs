@@ -156,7 +156,7 @@ pub fn quadro<G: Gpu>(g: &mut G, linee: &Lines, [w, h]: [u32; 2]) -> Vec<u32> {
     r.disegna(&cubi, &Disegno { facce: facce(false, true, false), istanze: 9, prima_istanza: 9, ..disegno(12, 0, [w, h]) });
     r.disegna(&vetro, &Disegno { scrive: false, ..disegno(3, vetri as u32, [w, h]) });
     r.chiudi();
-    let (mut motore, p) = (Motore::nuovo(g).unwrap(), linee.next(0));
+    let (mut motore, p) = (Motore::default(), linee.next(0));
     motore.manda(g, &r, app, 0, &[], p).unwrap();
     while !linee.reached(p) {
         g.poll().unwrap();

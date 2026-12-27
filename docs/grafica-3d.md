@@ -70,6 +70,10 @@ pixel che passano: chi disegna con la scheda chiede così che cosa è nascosto.
 programma di tutti, in una versione sua (`sottile`). Una linea si taglia prima di dividere per la distanza, e chi sta appena fuori dalla vista si vede
 lo stesso, se è così largo da arrivarci. Di un contorno, davanti o dietro e quanto spostarlo li decide il triangolo intero.
 
+**Strisce che ripartono.** Dopo un indice con tutti i bit accesi una striscia ricomincia da capo. Prima dei vertici due giri (`riparte`, `riprese`)
+lasciano quattro parole ogni 64 indici: quali la fanno ricominciare, da dove parte quella aperta e quante figure ci sono prima. Così ogni vertice sa
+da solo di che striscia è, da che parte gira e il numero della sua figura. Dove si ricomincia non c'è nessuna figura, e il programma dell'app non parte.
+
 **Chi non usa una cosa non la paga.** `Modo` dice prima di scrivere il programma se ci sono stampo, 16 bit, conti, linee o punti: chi disegna triangoli
 normali fa girare un programma dove non se ne parla.
 
@@ -98,7 +102,7 @@ di dare i vertici, e confronta ogni pixel e ogni conto; `GIRI=3000` ne fa miglia
 tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Le letture delle immagini si
 rifanno a parte allo stesso modo: 765.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
 
-**Che cosa manca:** bordi lisci (MSAA), ripartenza delle strisce, immagini compresse, linee tratteggiate; vertici in comune calcolati una volta sola.
+**Che cosa manca:** bordi lisci (MSAA), immagini compresse, linee tratteggiate; vertici in comune calcolati una volta sola.
 
 ## 3. Al posto di Vulkan, OpenGL e DirectX
 

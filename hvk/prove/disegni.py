@@ -122,8 +122,11 @@ SCOSSA = [0.0, 0.0]  # di quanto si sposta la vista: chi cambia per così poco s
 def disegna(r, d, i):
     miscela, taglia = r.random() < 0.5, r.random() < 0.25; Q = Quadro(r, d, i, miscela); X, Y = Q.lati; n = len(Q.formati)
     ha = aspetti(Q.fondo) if Q.fondo else []; prova, scrive, confronto = int(2 in ha and r.random() < 0.85), int(r.random() < 0.8), r.choice([1, 3, 4, 6, 7, 5, 0, 2] if r.random() < 0.15 else [1, 3, 4, 6, 7]); stampa = int(4 in ha and r.random() < 0.8)
+    if r.random() < 0.25: prova = stampa = 0
     # Punti, linee, triangoli: pieni, solo coi lati, solo cogli angoli. Larghi non più della vista più piccola: di chi sta fuori Mesa guarda solo quanto è lontano. Con la profondità e lo stampo, sciolti e coi vertici in ordine: la stessa figura fatta due volte in ordini diversi è un pareggio.
     sciolti = prova or stampa; forma = r.choice([3, 3, 3, 1, 0]) if sciolti else r.choice([3, 3, 4, 5, 3, 3, 4, 5, 0, 1, 2]); poligono = r.choice([0, 0, 0, 0, 1, 2]) if forma > 2 else 0; larga = r.choice([1.0, r.uniform(1, 5)]); lati = [1, 2, 2, 3, 3, 3][forma]
+    # Una striscia riparte da capo dopo un indice con tutti i bit accesi.
+    riparte = r.randint(2, 12) if forma in (2, 4, 5) and r.random() < 0.7 else 0
     # Di un triangolo tagliato Mesa disegna anche i lati nuovi, e la regola non dice se si deve.
     taglia = taglia and not poligono
     prog = Programmi(r, i, Q.formati, 2 in ha, taglia, miscela, prova or stampa, forma, poligono)
@@ -168,7 +171,7 @@ def disegna(r, d, i):
     stadi = [vk.VkPipelineShaderStageCreateInfo(stage=V, module=d.programma(prog.vertice, 'vert'), pName=b'main')] + ([] if prog.senza else [vk.VkPipelineShaderStageCreateInfo(stage=P, module=d.programma(prog.pixel, 'frag'), pName=b'main')])
     pipe = vk.vkCreateGraphicsPipelines(d.d, 0, 1, vk.VkGraphicsPipelineCreateInfo(pStages=stadi, layout=disp, renderPass=Q.passata,
         pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(pVertexBindingDescriptions=[(k, x.shape[1], q) for k, (q, x) in enumerate(file)], pVertexAttributeDescriptions=attributi),
-        pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=forma), pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1, pViewports=[v], pScissors=[f]),
+        pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=forma, primitiveRestartEnable=int(riparte > 0)), pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1, pViewports=[v], pScissors=[f]),
         pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(polygonMode=poligono, cullMode=giro, frontFace=davanti, lineWidth=larga, depthClampEnable=ferma, depthBiasEnable=spinge, depthBiasConstantFactor=sposta[0], depthBiasClamp=sposta[1], depthBiasSlopeFactor=sposta[2]), pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=1),
         pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(depthTestEnable=prova, depthWriteEnable=scrive, depthCompareOp=confronto, stencilTestEnable=stampa, front=stampi[0], back=stampi[1]), pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(pAttachments=mescola, blendConstants=fisso),
         **({'pDynamicState': vk.VkPipelineDynamicStateCreateInfo(pDynamicStates=mobili)} if mobili else {}))); d.nati.append((vk.vkDestroyPipeline, pipe))
@@ -177,7 +180,9 @@ def disegna(r, d, i):
     for _ in range(r.choice([1, 1, 2, 4])):
         che = r.choice(['draw', 'draw', 'indici', 'indici', 'lontano', 'lontani']); larghi = r.choice([2, 4]); primo = r.randrange(max(1, quanti // 2)); q = r.randint(3, max(3, quanti - primo)); q = min(q, quanti - primo); ist, prima = r.choice([(1, 0), (1, 3), (3, 0), (4, 2)])
         cambi = [vista() if r.random() < 0.5 else v, forbici() if r.random() < 0.5 else f, [r.random() for _ in range(4)]]; pulisci = r.random() < 0.1; spinta2 = spinta.copy(); spinta2[0] = np.float32(r.random()).view('<u4')
-        nd = r.randint(1, 3); piu = r.randrange(0, 3); ind = np.concatenate([g.permutation(max(1, quanti - piu)) for _ in range(5 * quanti)])[:3 * quanti + 9].astype('<u2' if larghi == 2 else '<u4'); ind = np.sort(ind.reshape(-1, 3)[:, :lati], 1).reshape(-1) if sciolti else ind; ib = d.buffer(np.concatenate([np.zeros(4 if larghi == 4 else 2, np.uint8), ind.view(np.uint8)]), DATI)[0]
+        nd = r.randint(1, 3); piu = r.randrange(0, 3); ind = np.concatenate([g.permutation(max(1, quanti - piu)) for _ in range(5 * quanti)])[:3 * quanti + 9].astype('<u2' if larghi == 2 else '<u4'); ind = np.sort(ind.reshape(-1, 3)[:, :lati], 1).reshape(-1) if sciolti else ind
+        if riparte: ind[g.random(len(ind)) < 1 / riparte] = np.iinfo(ind.dtype).max
+        ib = d.buffer(np.concatenate([np.zeros(4 if larghi == 4 else 2, np.uint8), ind.view(np.uint8)]), DATI)[0]
         if che in ('indici', 'lontani'): q = r.randint(3, lati * quanti); primo = r.randrange(3) * lati if sciolti else r.randrange(8)
         testa = np.zeros(4 + 6 * nd, '<u4')
         for k in range(nd): testa[4 + 6 * k:][:5] = [q, ist, primo, piu, prima] if che == 'lontani' else [max(0, q - 3 * k), ist, primo, prima, 0]
@@ -212,7 +217,7 @@ def disegna(r, d, i):
             if chiede[j] is not None and (j + 1 == len(chiede) or chiede[j + 1] != chiede[j]): vk.vkCmdEndQuery(c, domande, chiede[j])
         vk.vkCmdEndRenderPass(c); d.tutto(c); vk.vkCmdCopyQueryPoolResults(c, domande, 0, 2, risposte[0], 0, 16, vk.VK_QUERY_RESULT_64_BIT | vk.VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)
     d.esegui(registra)
-    dove = f'{Q.lati} {[f[10:] for f in Q.formati]} fondo {Q.fondo} forma {forma} poligono {poligono} larga {larga:.2f} quanti {quanti} taglia {int(taglia)} clip {prog.taglia} prova {prova, scrive, confronto} stampa {stampa} {[(s.failOp, s.passOp, s.depthFailOp, s.compareOp, s.compareMask, s.writeMask, s.reference) for s in stampi]} spinge {spinge} {sposta} ferma {ferma} mobili {mobili} giro {giro, davanti} vista {v.x:.1f},{v.y:.1f},{v.width:.1f},{v.height:.1f} butta {int(prog.butta)} profondo {int(prog.profondo)} presto {int(prog.presto)} conta {int(prog.conta)} miscela {[(m.blendEnable, m.srcColorBlendFactor, m.dstColorBlendFactor, m.colorBlendOp, m.srcAlphaBlendFactor, m.dstAlphaBlendFactor, m.alphaBlendOp, m.colorWriteMask) for m in mescola]} ordini {detto}'
+    dove = f'{Q.lati} {[f[10:] for f in Q.formati]} fondo {Q.fondo} forma {forma} riparte {riparte} poligono {poligono} larga {larga:.2f} quanti {quanti} taglia {int(taglia)} clip {prog.taglia} prova {prova, scrive, confronto} stampa {stampa} {[(s.failOp, s.passOp, s.depthFailOp, s.compareOp, s.compareMask, s.writeMask, s.reference) for s in stampi]} spinge {spinge} {sposta} ferma {ferma} mobili {mobili} giro {giro, davanti} vista {v.x:.1f},{v.y:.1f},{v.width:.1f},{v.height:.1f} butta {int(prog.butta)} profondo {int(prog.profondo)} presto {int(prog.presto)} conta {int(prog.conta)} miscela {[(m.blendEnable, m.srcColorBlendFactor, m.dstColorBlendFactor, m.colorBlendOp, m.srcAlphaBlendFactor, m.dstAlphaBlendFactor, m.alphaBlendOp, m.colorWriteMask) for m in mescola]} ordini {detto}'
     esiti = []
     for m in Q.figure:
         for a in aspetti(m.f):

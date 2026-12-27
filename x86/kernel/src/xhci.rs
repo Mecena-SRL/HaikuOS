@@ -286,6 +286,7 @@ impl Hc {
             }
             // Memoria e bus master.
             pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+            intel_ports(d);
             if f(base) {
                 return;
             }
@@ -602,6 +603,20 @@ impl Drop for Hc {
             c.store(0, Ordering::SeqCst);
         }
     }
+}
+
+/// Chipset Intel 7 e 8 (Ivy Bridge, Haswell; anche i MacBook del 2013): le porte possono essere ancora
+/// sull'EHCI, che non guidiamo. Si passano all'xHCI quelle che il chipset dice commutabili (da Linux).
+fn intel_ports(d: pci::Dev) {
+    let device = pci::read(d.bus, d.dev, d.func, 0) >> 16;
+    if d.vendor != 0x8086 || !matches!(device, 0x1E31 | 0x8C31 | 0x9C31) {
+        return;
+    }
+    let cfg = |r| pci::read(d.bus, d.dev, d.func, r);
+    pci::write(d.bus, d.dev, d.func, 0xD8, cfg(0xDC)); // SuperSpeed
+    pci::write(d.bus, d.dev, d.func, 0xD0, cfg(0xD4)); // USB 2
+    // I dispositivi ci mettono un attimo a comparire sulle porte nuove.
+    wait_until(200_000, || false);
 }
 
 /// Il firmware usa il controller per la tastiera del BIOS (USB legacy): lo si chiede (bit OS) e si
