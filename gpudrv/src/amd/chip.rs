@@ -1,19 +1,20 @@
-//! Ciò che cambia da una scheda all'altra, e come si accende e si spegne il motore di calcolo. Registri,
-//! valori e ordine sono quelli di amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu`: `gfx_v7_0.c`, `gfx_v8_0.c`,
-//! `gfx_v9_0.c`, `gfx_v10_0.c`, `gfxhub_v1_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`,
-//! `mmhub_v2_3.c`, `gmc_v7_0.c`, `gmc_v8_0.c`, `gmc_v9_0.c`, `gmc_v10_0.c`, `hdp_v4_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`,
-//! `nbio_v7_0.c`, `nbio_v7_2.c`, `cik.c`, `vi.c`, `soc15.c`, `smu10_smumgr.c`, `amdgpu_amdkfd_gfx_v10.c`; Copyright ©
-//! Advanced Micro Devices, Inc., licenza MIT).
+//! Ciò che cambia da una scheda all'altra, e come si accende e si spegne il motore di calcolo. Registri, valori e
+//! ordine sono quelli di amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu`: `gfx_v{6,7,8,9,10}_0.c`, `gfxhub_v1_0.c`,
+//! `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `gmc_v{6,7,8,9,10}_0.c`,
+//! `hdp_v4_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`, `nbio_v7_0.c`, `nbio_v7_2.c`, `si.c`, `cik.c`, `vi.c`, `soc15.c`,
+//! `smu10_smumgr.c`, `amdgpu_amdkfd_gfx_v10.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
 //!
-//! I registri si contano a parole, dal primo del BAR 5. Per ora la frequenza resta quella che dà il
-//! firmware della scheda: chiederne un'altra arriva con le prove su quella vera.
+//! I registri si contano a parole, dal primo del BAR 5 (nella prima GCN del BAR 2). Per ora la frequenza resta quella
+//! che dà il firmware della scheda: chiederne un'altra arriva con le prove su quella vera.
+
+use alloc::vec::Vec;
 
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
 use haiku_gpu::rdna::Gen;
 
+use super::first;
 use super::pages::TOP;
-use super::psp::Files;
 use super::Regs;
 
 /// Famiglie, un bit l'una.
@@ -47,6 +48,11 @@ const HWI: u64 = 0x400_0000; // Radeon R9 290 e 390
 pub const KAV: u64 = 0x800_0000; // processori A8 e A10 dal 2014
 const KAB: u64 = 0x1000_0000; // Athlon 5350 e i piccoli A4, A6 ed E del 2013
 const MUL: u64 = 0x2000_0000; // gli stessi, dal 2014
+pub const THT: u64 = 0x4000_0000; // Radeon HD 7900, R9 280; FirePro D500 e D700, Mac Pro del 2013
+pub const PIT: u64 = 0x8000_0000; // Radeon HD 7800, R9 270; FirePro D300
+const VRD: u64 = 0x1_0000_0000; // Radeon HD 7700, R7 250X; Radeon R9 M370X, MacBook Pro 15" del 2015
+const OLN: u64 = 0x2_0000_0000; // Radeon HD 8500 e 8600, R7 240 e 250
+pub const HNN: u64 = 0x4_0000_0000; // Radeon R5 e R7 dei portatili, le più piccole
 /// Le schede delle due generazioni RDNA, le GPU dentro un processore, e tutta la seconda.
 pub const RDNA1: u64 = NV10 | NV12 | NV14;
 pub const CARDS: u64 = NV21 | NV22 | NV23 | NV24;
@@ -65,9 +71,13 @@ pub const EARLY: u64 = ISLANDS | POLARIS;
 const BEEMA: u64 = KAV | KAB | MUL;
 pub const GCN2: u64 = BON | HWI | BEEMA;
 const AGED: u64 = ISLANDS | GCN2;
+/// La prima.
+pub const GCN1: u64 = THT | PIT | VRD | OLN | HNN;
+/// Qui un blocco con più di 256 fili ferma la scheda, se un altro lancio gli gira accanto (Mesa, `ac_gpu_info.c`).
+const LONELY: u64 = GCN1 | BON | KAB | MUL;
 
 /// Le regolazioni di fabbrica: famiglie, registro, bit che cambiano, valore.
-const GOLDEN: [(u64, u32, u32, u32); 403] = [
+const GOLDEN: [(u64, u32, u32, u32); 457] = [
     (NV10 | NV14, 0x2264, 0x7ff, 0x1fe), (NV12, 0x2264, 0x7fff, 0x1fe), (NV12, 0x22cc, !0, 0x842a_4c02),
     (RDNA1, 0x22d0, !0, 0x800), (NV10 | NV14, 0x22dc, 0x800, 0x800), (NV12, 0x22dc, 0x820, 0x820),
     (RDNA1, 0x22fc, 0x3fff_ffff, 0x800_0009), (NV10 | NV14, 0x22fd, 0x40_0000, 0x40_0000), (NV12, 0x22fd, !0, 0x444_0000),
@@ -156,37 +166,52 @@ const GOLDEN: [(u64, u32, u32, u32); 403] = [
     (RAVEN | VG10, 0xecb5, 0x800_0000, 0x800_0000), (RV2, 0xecb5, 0xff0f_ffff, 0x800_0080),
     (RAVEN | VG10, 0xeccd, 0x800_0000, 0x800_0000), (RV2, 0xeccd, 0xff0f_ffff, 0x800_0080), (GCN5 & !RN, 0xfa04, !0, 0),
     (GCN5 & !RN, 0xfa05, !0, 0x2544_c382), (VG10 | VG20, 0x1_a0ae, 7, 2), (VG10 | VG20, 0x1_a242, 0x30, 0x20),
-    (BON | KAB | MUL, 0x136, 0xfff, 0x100), (BON | HWI, 0x31e, 0x80, 0), (BON | HWI, 0x390, 0x1fff, 0x1fff),
-    (BON | HWI | KAV, 0x3e4, !0, 0x100), (BON | HWI | KAV, 0x3e6, 0x101, 0), (EARLY & !TPZ, 0x52c, 0xfff_ffff, 0xfff_ffff),
-    (EARLY & !TPZ, 0x52d, 0xfff_ffff, 0xfff_ffff), (EARLY & !TPZ, 0x52e, 0xfff_ffff, 0xfff_ffff),
-    (EARLY & !TPZ, 0x52f, 0xfff_ffff, 0xfff_ffff), (HWI, 0x570, !0, 0x400), (AGED & !TPZ, 0x82a, !0, 0x104),
-    (HWI, 0x848, 0x7f, 0x1b), (TNG, 0x848, 0x7f, 0x28), (BON, 0x860, 0x7fb6, 0x2191), (TNG, 0x875, 0x7fb6, 0x991),
-    (BON | HWI, 0x877, 0x7fb6, 0x2191), (BON, 0x878, 0x7fb6, 0x2191), (BON, 0x883, 0x7fb6, 0x21_a1b1),
-    (BON, 0x884, 0x7fb6, 0x20_21b1), (BON, 0x886, 0x7fb6, 0x21_21b1), (BON, 0x887, 0x7fb6, 0x20_21b1),
-    (KAB | MUL, 0x902, 0xf_ffff, 0xc_007f), (BON | HWI, 0x903, 0x7ff, 0), (TNG | P10, 0x9e1, 3, 0),
-    (BON | HWI, 0xab9, 0x7_3ffe, 0x22a2), (GCN2, 0xbd2, 0x7377_3777, 0x1201_0001), (HWI, 0xbd4, !0, 0x902),
-    (AGED, 0xc33, 0xc000_0fff, 0x104), (BON, 0xcd4, 0xc_0fc0, 0x4_0200), (P10, 0xcd4, 0xc_0fc0, 0xc_0200),
-    (HWI, 0xcd4, !0, 0x200), (BON | HWI, 0xcd5, 0x333, 0x333), (BON | HWI, 0xd43, 0x81_0000, 0x408a_f000),
-    (BON | HWI, 0xd8a, 0x3f, 0xa), (BON | HWI, 0xd8b, 0x3f, 0xa), (GCN2, 0xf9e, 1, 2), (HWI, 0x1579, !0, 0x20_0100),
+    (BON | KAB | MUL, 0x136, 0xfff, 0x100), (GCN1 | BON | HWI, 0x31e, 0x80, 0), (BON | HWI, 0x390, 0x1fff, 0x1fff),
+    (BON | HWI | KAV, 0x3e4, !0, 0x100), (BON | HWI | KAV, 0x3e6, 0x101, 0), (GCN1, 0x409, !0, 0x100),
+    (GCN1 & !HNN, 0x40b, 0x101, 0), (EARLY & !TPZ, 0x52c, 0xfff_ffff, 0xfff_ffff), (GCN1, 0x52c, 0xfff_ffff, !0),
+    (EARLY & !TPZ | GCN1, 0x52d, 0xfff_ffff, 0xfff_ffff), (EARLY & !TPZ | GCN1, 0x52e, 0xfff_ffff, 0xfff_ffff),
+    (EARLY & !TPZ | GCN1, 0x52f, 0xfff_ffff, 0xfff_ffff), (GCN1, 0x570, 0xc_0fc0, 0xc_0400), (HWI, 0x570, !0, 0x400),
+    (GCN1, 0x583, !0, 0x100), (AGED & !TPZ | GCN1, 0x82a, !0, 0x104), (HWI, 0x848, 0x7f, 0x1b), (TNG, 0x848, 0x7f, 0x28),
+    (BON, 0x860, 0x7fb6, 0x2191), (TNG, 0x875, 0x7fb6, 0x991), (BON | HWI, 0x877, 0x7fb6, 0x2191), (BON, 0x878, 0x7fb6, 0x2191),
+    (BON, 0x883, 0x7fb6, 0x21_a1b1), (BON, 0x884, 0x7fb6, 0x20_21b1), (BON, 0x886, 0x7fb6, 0x21_21b1),
+    (BON, 0x887, 0x7fb6, 0x20_21b1), (KAB | MUL, 0x902, 0xf_ffff, 0xc_007f), (GCN1 | BON | HWI, 0x903, 0x7ff, 0),
+    (GCN1 & !PIT, 0x992, 0xc_0000, 0xc_0000), (GCN1 & !PIT, 0x993, 0xc_0000, 0xc_0000), (THT, 0x9df, 3, 0x7ff),
+    (TNG | P10, 0x9e1, 3, 0), (GCN1 & !THT | BON | HWI, 0xab9, 0x7_3ffe, 0x22a2), (GCN2, 0xbd2, 0x7377_3777, 0x1201_0001),
+    (GCN1, 0xbd4, 1, 1), (HWI, 0xbd4, !0, 0x902), (AGED | GCN1, 0xc33, 0xc000_0fff, 0x104), (BON, 0xcd4, 0xc_0fc0, 0x4_0200),
+    (P10, 0xcd4, 0xc_0fc0, 0xc_0200), (HWI, 0xcd4, !0, 0x200), (BON | HWI, 0xcd5, 0x333, 0x333),
+    (BON | HWI, 0xd43, 0x81_0000, 0x408a_f000), (BON | HWI, 0xd8a, 0x3f, 0xa), (BON | HWI, 0xd8b, 0x3f, 0xa),
+    (GCN2, 0xf9e, 1, 2), (GCN1 & !HNN, 0x1579, 0xff00_0fff, 0x100), (HWI, 0x1579, !0, 0x20_0100),
     (TNG | FIJ | BON | KAV, 0x1579, !0, 0x60_0100), (KAB | MUL, 0x1579, !0, 0xfc00_0100), (KAB | MUL, 0x200c, 0x1f0f, 0x100a),
-    (AGED, 0x21c2, !0, 0x90_0100), (EARLY & !TPZ, 0x2232, 4, 4), (TNG, 0x2295, 0x3ff, 0xfc), (EARLY, 0x22fc, !0, 0x2000_0001),
-    (POLARIS & !P10, 0x2300, 0x7f8_0000, 0x118_0000), (P10, 0x2300, 0x7f8_0000, 0x718_0000), (GCN2, 0x2300, !0, 0),
-    (ISLANDS, 0x2303, 0x1f_ffff, 0x6fd), (GCN2 & !BON, 0x2440, 0x300_0000, 0x300_0000), (BON, 0x2440, 0x300_0000, 0x362_c688),
-    (FIJ, 0x244f, 0xf, 9), (EARLY, 0x2542, 0xf_000f, 0xb_0000), (GCN2, 0x2542, !0, 0x1_0000),
-    (EARLY, 0x260d, 0xf00f_ffff, 0x400), (TPZ, 0x260e, 0xc000_0000, 0xc000_0000),
-    (GCN2 & !HWI, 0x263e, 0x7377_3777, 0x1201_0001), (HWI, 0x263e, !0, 0x1201_1003), (TPZ, 0x263e, !0, 0x2201_0001),
-    (P11 | P12, 0x263e, !0, 0x2201_1002), (TNG | FIJ | P10 | VGM, 0x263e, !0, 0x2201_1003), (TPZ | TNG, 0x2640, 0xf, 0),
-    (TPZ | TNG, 0x2683, 0x40, 0x40), (POLARIS | FIJ, 0x2683, 0x1ff, 0x40), (P11 | P12, 0x2684, 0xf3cf, 0x7208),
-    (P10 | VGM, 0x2684, 0x1_f3cf, 0x7208), (TNG, 0x2684, 0xfffd_f3cf, 0x7208), (VGM, 0x2686, 0xf00_0000, 0xd00_0000),
-    (POLARIS & !VGM, 0x2686, 0xf00_0000, 0xf00_0000), (HWI, 0x2b02, 0x2000_0000, 0xf9c_0000), (TPZ, 0x2b03, !0, 0x10),
-    (BON, 0x2b03, !0, 0x1032), (P11 | P12, 0x2b03, !0, 0x3210), (HWI, 0x2b03, !0, 0x3120_b9a8), (VGM, 0x2b03, !0, 0x3276_1054),
-    (KAV, 0x2b03, !0, 0x5476_3210), (TNG, 0x2b03, !0, 0xa921_0876), (POLARIS | TPZ, 0x2b04, !0, 0), (TNG, 0x2b04, !0, 0x543b),
-    (HWI, 0x2b04, !0, 0x7564_fdec), (HWI, 0x2b05, 0x3ff, 0xf), (TPZ, 0x2b05, 0x3ff, 0xf1),
-    (P11 | P12 | BON, 0x2b05, 0x3ff, 0xf3), (P10 | VGM, 0x2b05, 0x3ff, 0xf7), (FIJ, 0x2b05, 0x3ff, 0xff),
-    (TNG, 0x2b05, 0x3ff, 0x2fb), (HWI, 0x2b80, 0x10_0000, 0xf_f07c), (EARLY, 0x2b80, 0x10_0000, 0xf31f_ff7f),
-    (ISLANDS, 0x2b84, 2, 2), (AGED & !TPZ, 0x3079, 1, 1), (GCN2, 0x3080, 0x80_0000, 0x80_0000), (HWI, 0x30c6, !0, 0x2_0200),
+    (AGED | GCN1, 0x21c2, !0, 0x90_0100), (GCN1, 0x21d8, !0, 0x2b16), (GCN1, 0x21d9, !0, 0x6030), (GCN1, 0x21ff, !0, 0),
+    (EARLY & !TPZ, 0x2232, 4, 4), (GCN1, 0x225f, !0, 0x600_0100), (GCN1, 0x2261, !0, 0x600_0100), (GCN1, 0x2286, !0, 0x100),
+    (TNG, 0x2295, 0x3ff, 0xfc), (GCN1, 0x22ca, !0, 0x100), (EARLY, 0x22fc, !0, 0x2000_0001),
+    (POLARIS & !P10, 0x2300, 0x7f8_0000, 0x118_0000), (P10, 0x2300, 0x7f8_0000, 0x718_0000), (GCN2 | GCN1, 0x2300, !0, 0),
+    (ISLANDS, 0x2303, 0x1f_ffff, 0x6fd), (GCN1, 0x2362, !0, 0x100), (GCN1, 0x2363, !0, 0x100),
+    (THT | VRD, 0x23a1, 0x1ff_1f3f, 0), (THT | VRD, 0x23a2, 0x1ff_1f3f, 0), (GCN1, 0x240c, !0, 0x100),
+    (GCN1, 0x240d, !0, 0x100), (GCN1, 0x240e, !0, 0x100), (GCN1, 0x240f, !0, 0x100),
+    (GCN2 & !BON, 0x2440, 0x300_0000, 0x300_0000), (BON, 0x2440, 0x300_0000, 0x362_c688), (HNN, 0x2440, 0x3e0_0000, 0x360_0000),
+    (GCN1 & !HNN, 0x2440, 0x7ff_ffff, 0x300_0000), (FIJ, 0x244f, 0xf, 9), (GCN1, 0x2451, !0, 0x100),
+    (GCN1, 0x2454, !0, 0x9694_0200), (GCN1, 0x24a8, !0, 0x100), (GCN1, 0x24a9, !0, 0x100), (GCN1, 0x2527, !0, 0x100),
+    (GCN1, 0x2542, 0x1_0000, 0x1_0000), (EARLY, 0x2542, 0xf_000f, 0xb_0000), (GCN2, 0x2542, !0, 0x1_0000),
+    (GCN1, 0x2544, !0, 0x100), (GCN1, 0x25dd, !0, 0x100), (EARLY, 0x260d, 0xf00f_ffff, 0x400),
+    (TPZ, 0x260e, 0xc000_0000, 0xc000_0000), (GCN1, 0x261a, !0, 0x100), (GCN2 & !HWI, 0x263e, 0x7377_3777, 0x1201_0001),
+    (HNN, 0x263e, !0, 0x201_0001), (VRD | OLN, 0x263e, !0, 0x1201_0002), (HWI | THT | PIT, 0x263e, !0, 0x1201_1003),
+    (TPZ, 0x263e, !0, 0x2201_0001), (P11 | P12, 0x263e, !0, 0x2201_1002), (TNG | FIJ | P10 | VGM, 0x263e, !0, 0x2201_1003),
+    (TPZ | TNG, 0x2640, 0xf, 0), (TPZ | TNG, 0x2683, 0x40, 0x40), (POLARIS | FIJ, 0x2683, 0x1ff, 0x40),
+    (P11 | P12, 0x2684, 0xf3cf, 0x7208), (P10 | VGM, 0x2684, 0x1_f3cf, 0x7208), (TNG, 0x2684, 0xfffd_f3cf, 0x7208),
+    (VGM, 0x2686, 0xf00_0000, 0xd00_0000), (POLARIS & !VGM, 0x2686, 0xf00_0000, 0xf00_0000), (GCN1, 0x2698, !0, 0x100),
+    (HWI, 0x2b02, 0x2000_0000, 0xf9c_0000), (TPZ, 0x2b03, !0, 0x10), (BON | VRD, 0x2b03, !0, 0x1032),
+    (P11 | P12 | OLN | HNN, 0x2b03, !0, 0x3210), (HWI, 0x2b03, !0, 0x3120_b9a8), (VGM | PIT, 0x2b03, !0, 0x3276_1054),
+    (KAV, 0x2b03, !0, 0x5476_3210), (TNG | THT, 0x2b03, !0, 0xa921_0876), (POLARIS | GCN1 & !THT | TPZ, 0x2b04, !0, 0),
+    (TNG | THT, 0x2b04, !0, 0x543b), (HWI, 0x2b04, !0, 0x7564_fdec), (THT, 0x2b05, 0x200, 0x2fb), (VRD, 0x2b05, 0x3ff, 3),
+    (HWI, 0x2b05, 0x3ff, 0xf), (TPZ | HNN, 0x2b05, 0x3ff, 0xf1), (P11 | P12 | BON | OLN, 0x2b05, 0x3ff, 0xf3),
+    (P10 | VGM | PIT, 0x2b05, 0x3ff, 0xf7), (FIJ, 0x2b05, 0x3ff, 0xff), (TNG, 0x2b05, 0x3ff, 0x2fb), (GCN1, 0x2b15, !0, 0x100),
+    (GCN1, 0x2b60, !0, 0x100), (HWI, 0x2b80, 0x10_0000, 0xf_f07c), (EARLY, 0x2b80, 0x10_0000, 0xf31f_ff7f),
+    (GCN1, 0x2b81, !0, 0x100), (ISLANDS, 0x2b84, 2, 2), (GCN1, 0x2bc1, !0, 0x100), (GCN1, 0x3059, !0, 0x100),
+    (AGED & !TPZ | GCN1, 0x3079, 1, 1), (GCN2, 0x3080, 0x80_0000, 0x80_0000), (HWI, 0x30c6, !0, 0x2_0200),
+    (GCN1, 0x30e0, !0, 0x100), (GCN1, 0x3100, !0, 0xffff_fffc), (GCN1, 0x3101, !0, 0x20_003c),
     (GCN2 & !HWI, 0x3108, !0, 0xffff_fffc), (HWI, 0x3108, !0, 0xffff_fffd), (GCN2, 0x3109, !0, 0x20_003c),
-    (AGED | EARLY, 0x31c0, 0xfff, 0x492), (GCN2 & !BON, 0x31da, 8, 8), (HWI, 0x31dc, 0xf00, 0x800),
+    (GCN1, 0x311e, !0, 0x80), (AGED | EARLY, 0x31c0, 0xfff, 0x492), (GCN2 & !BON, 0x31da, 8, 8), (HWI, 0x31dc, 0xf00, 0x800),
     (AGED & !HWI | EARLY, 0x31dc, !0, 0x800), (HWI, 0x31dd, 0xf00, 0x800), (AGED & !HWI | EARLY, 0x31dd, !0, 0x800),
     (HWI, 0x31e6, 0xff_ffff, 0xff_7fbf), (GCN2 & !HWI, 0x31e6, !0, 0x7fbf), (EARLY, 0x31e6, !0, 0xff_7fbf),
     (HWI, 0x31e7, 0xff_ffff, 0xff_7faf), (GCN2 & !HWI, 0x31e7, !0, 0x7faf), (EARLY, 0x31e7, !0, 0xff_7faf),
@@ -207,15 +232,13 @@ const GOLDEN: [(u64, u32, u32, u32); 403] = [
     (TPZ | BON, 0xf0b1, !0, 0xc000_0100), (AGED & !(TPZ | BON), 0xf0b2, !0, 0x100), (TPZ | BON, 0xf0b2, !0, 0xc000_0100),
     (AGED, 0xf0b8, !0, 0x100), (AGED, 0xe, !0, 0x140_001c), (ISLANDS, 0xf, 0xf_0000, 0), (GCN2, 0xf, 0xf_0000, 0xf_0000),
     (AGED, 0x88, !0, 0xc060_000c), (AGED, 0x89, 0xc000_0fff, 0x100), (P10, 0x1ac, !0, 0xc050_00dc), (P10, 0x1ad, 0x7f, 0x18),
+    (GCN1, 0xc, !0, 0x40), (GCN1, 0xd, 0x40, 0x4040), (GCN1, 0xc, !0, 0x1c), (GCN1, 0xd, 0xf_0000, 0xf_0000),
 ];
 
 /// Grandezza della memoria, in MB.
 const MEMSIZE: u32 = 0xde3;
-/// A quale gruppo di unità parlano i registri che seguono.
-const STEER: u32 = 0xc200;
+/// I registri che seguono parlano a tutte le unità.
 const EVERYONE: u32 = 7 << 29;
-/// Il processore dei comandi di calcolo, fermo.
-const HALT: u32 = 1 << 30 | 1 << 28;
 /// Due registri della coda, contati dal primo.
 const ACTIVE: u32 = 2;
 const LEAVE: u32 = 0x18;
@@ -248,13 +271,15 @@ impl Hub {
 }
 
 /// Dove stanno i registri che cambiano posto: i due blocchi che traducono gli indirizzi, uno per il calcolo
-/// e uno per il resto della scheda; di quale coda (motore 1 = bit 2) o di quale spazio (dal bit 4) parlano i
-/// registri che seguono; il processore dei comandi di calcolo; chi dà i turni alle code (0 = nessuno); la coda; chi
-/// bada al motore.
+/// e uno per il resto della scheda; a quale gruppo di unità, e di quale coda (motore 1 = bit 2) o di quale spazio (dal
+/// bit 4), parlano i registri che seguono; il processore dei comandi di calcolo, e ciò che lo ferma; chi dà i turni
+/// alle code (0 = nessuno); la coda; chi bada al motore.
 struct Places {
     hubs: [Hub; 2],
+    steer: u32,
     select: u32,
     engine: u32,
+    still: u32,
     turns: u32,
     queue: u32,
     keeper: u32,
@@ -262,8 +287,10 @@ struct Places {
 
 const FIRST: Places = Places {
     hubs: [Hub { vm: 0x2840, mc: 0x296b, fifth: 0x21, close: false }, Hub { vm: 0x1a680, mc: 0x1a857, fifth: 0x21, close: false }],
+    steer: 0xc200,
     select: 0x2022,
     engine: 0x208d,
+    still: 1 << 30 | 1 << 28,
     turns: 0xecaa,
     queue: 0x3209,
     keeper: 0xec00,
@@ -276,6 +303,8 @@ const BEFORE: Places = Places { hubs: [Hub { fifth: 0, ..FIRST.hubs[0] }, Hub { 
 const LONG_BEFORE: Places = Places { select: 0x391, ..BEFORE };
 /// Prima della terza GCN.
 const FAR_BEFORE: Places = Places { turns: 0, keeper: 0x30c0, ..LONG_BEFORE };
+/// La prima: i comandi passano dal processore della grafica.
+const DAWN: Places = Places { steer: 0x200b, engine: first::ENGINE, still: first::STILL, ..FAR_BEFORE };
 
 #[derive(Clone, Copy)]
 pub struct Model {
@@ -324,9 +353,15 @@ impl Model {
             "Kaveri" => (KAV, "gcn2/kaveri", 1, 8),
             "Kabini" => (KAB, "gcn2/kabini", 1, 2),
             "Mullins" => (MUL, "gcn2/mullins", 1, 2),
+            "Tahiti" => (THT, "gcn1/tahiti", 4, 8),
+            "Pitcairn" => (PIT, "gcn1/pitcairn", 4, 5),
+            "Verde" => (VRD, "gcn1/verde", 2, 5),
+            "Oland" => (OLN, "gcn1/oland", 1, 6),
+            "Hainan" => (HNN, "gcn1/hainan", 1, 5),
             _ => return None,
         };
         let (gen, at) = match fam {
+            _ if fam & GCN1 != 0 => (Gen::Gcn1, &DAWN),
             _ if fam & GCN2 != 0 => (Gen::Gcn2, &FAR_BEFORE),
             _ if fam & EARLY != 0 => (Gen::Gcn3, &LONG_BEFORE),
             _ if fam & GCN5 != 0 => (Gen::Gcn5, &BEFORE),
@@ -352,6 +387,21 @@ impl Model {
         self.gen < Gen::Gcn3
     }
 
+    /// La prima GCN: vedi `first.rs`.
+    pub fn first(&self) -> bool {
+        self.gen == Gen::Gcn1
+    }
+
+    /// Un lancio a blocchi grandi deve girare da solo.
+    pub fn lonely(&self) -> bool {
+        self.fam & LONELY != 0
+    }
+
+    /// File di unità, e quante in ognuna.
+    pub fn units(&self) -> (u32, u32) {
+        (self.rows, self.pairs)
+    }
+
     /// I registri di chi bada al motore.
     pub fn keeper(&self) -> u32 {
         self.at.keeper
@@ -365,6 +415,7 @@ impl Model {
 
 /// Dove sta ciò che serve alle tabelle delle pagine: il blocco del driver nella memoria della scheda, che comincia
 /// con una pagina a perdere, e una pagina a perdere in RAM.
+#[derive(Clone, Copy, Default)]
 pub struct Roots {
     pub at: u64,
     pub blank: u64,
@@ -381,6 +432,9 @@ pub struct Queue {
     pub units: u64,
 }
 
+/// I registri che dicono in che stato è una scheda ferma, quattro per riga.
+pub type Watch = [[(&'static str, u32); 4]; 4];
+
 /// La scheda e chi la serve.
 pub struct Hw<H, R> {
     pub host: H,
@@ -390,6 +444,9 @@ pub struct Hw<H, R> {
     pub size: u64,
     pub base: u64,
     pub real: u64,
+    pub roots: Roots,
+    /// Prima della terza GCN i suoi firmware, e da che registro entrano: servono anche per ripartire.
+    pub kept: Vec<(u32, Vec<u8>)>,
 }
 
 impl<H: Host, R: Regs> Hw<H, R> {
@@ -414,7 +471,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Un indirizzo in due registri.
-    fn pair(&mut self, at: u32, v: u64) {
+    pub fn pair(&mut self, at: u32, v: u64) {
         self.io.w32(at, v as u32);
         self.io.w32(at + 1, (v >> 32) as u32);
     }
@@ -524,11 +581,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Accende le tabelle delle pagine: per il driver (spazio 0) e per i programmi (spazio 1) sono le
     /// stesse. Lo spazio 0 vede anche la memoria della scheda così com'è, a `base`.
-    pub fn tables(&mut self, r: &Roots, both: bool) -> Result<(), Error> {
+    pub fn tables(&mut self, both: bool) -> Result<(), Error> {
         if self.model.early() {
-            self.chart(r);
+            self.chart();
             return self.changed();
         }
+        let r = self.roots;
         let scratch = self.real + r.at;
         // Queste traducono anche per le file spente, che non rispondono: vanno saltate prima di tutto il resto.
         if self.model.fam & (VGH | RMB) != 0 {
@@ -613,7 +671,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Mette in moto il motore di calcolo, coi firmware già dentro, e conta le sue unità.
-    pub fn engine(&mut self, r: &Roots, f: &Files) -> Result<u32, Error> {
+    pub fn engine(&mut self) -> Result<u32, Error> {
         let (m, keeper) = (self.model, self.model.at.keeper);
         if !m.old() && !self.until(1_000_000, |r| r.r32(0x21a0) == 0 && r.r32(0xee8d) >> 31 == 1) {
             self.io.note(format_args!("il motore di calcolo non è partito"));
@@ -621,7 +679,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             return Err(Error::Lost);
         }
         if !m.early() {
-            self.tables(r, false)?;
+            self.tables(false)?;
         }
         // Nelle schede RDNA 2 anche i sedici contatori, spenti.
         let idle = (0..16).filter(|_| m.fam & CARDS != 0).map(|k| (0, 0xd9c0 + k, 0xf0f0_01ff, 0));
@@ -637,9 +695,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
             }
         }
         self.set(0x2000, 0, 0xff);
+        if m.first() {
+            self.shares();
+            self.slices();
+        }
         // Indirizzi a 64 bit, letture a parole intere, niente ritentativi, le finestre speciali lontano dai nostri
-        // indirizzi.
-        for id in 0..16 {
+        // indirizzi: nella prima GCN non si sceglie.
+        for id in (0..16).filter(|_| !m.first()) {
             self.io.w32(m.at.select, id << 4);
             if m.early() {
                 self.io.w32(0x230d, if m.bare() { 0x19c } else if id == 0 { 0x378 } else { 0x318 });
@@ -651,7 +713,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 self.io.w32(0x230a, 0x2000_1000);
             }
         }
-        self.io.w32(m.at.select, 0);
+        if !m.first() {
+            self.io.w32(m.at.select, 0);
+        }
         if m.old() {
             // Chi bada al motore qui non parte da sé. Non deve spegnere niente per risparmiare.
             self.set(keeper, 1, 0);
@@ -665,15 +729,17 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 self.io.w32(0xec49, 0);
             }
             if m.bare() {
-                self.pour(f, true);
+                self.pour(true);
             }
-            self.set(keeper + 0x71, 0, 0xf);
+            if !m.first() {
+                self.set(keeper + 0x71, 0, 0xf);
+            }
             self.set(keeper, 0, 1);
             self.pause(50);
             if m.bare() {
                 self.halt();
                 self.pause(50);
-                self.pour(f, false);
+                self.pour(false);
             }
         } else {
             self.set(keeper + 0x71, 0, 0xf);
@@ -681,7 +747,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         let (n, dark, mut pairs) = (m.pairs, self.dark(), 0);
         for row in (0..m.rows).filter(|k| dark >> k & 1 == 0) {
-            self.io.w32(STEER, 1 << 30 | if m.old() { row << 16 } else { row / 2 << 16 | row % 2 << 8 });
+            self.io.w32(m.at.steer, 1 << 30 | if m.old() && !m.first() { row << 16 } else { row / 2 << 16 | row % 2 << 8 });
             let off = (self.io.r32(0x226f) | self.io.r32(0x2270)) >> 16 & ((1 << n) - 1);
             pairs += n - off.count_ones();
             // Qui le coppie di unità spente non rispondono a chi svuota le cache: non vanno aspettate.
@@ -695,14 +761,20 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 self.set(0x27eb, (1 << (3 * n)) - 1, shared);
             }
         }
-        self.io.w32(STEER, EVERYONE);
-        self.io.w32(m.at.engine, 0);
-        self.pause(50);
+        self.io.w32(m.at.steer, EVERYONE);
+        // Nella prima GCN parte quando le code sono pronte.
+        if !m.first() {
+            self.io.w32(m.at.engine, 0);
+            self.pause(50);
+        }
         Ok(if m.old() { pairs } else { 2 * pairs })
     }
 
     /// Accende la coda, da capo. `copy` è la sua descrizione in RAM: la scheda la rilegge.
     pub fn queue(&mut self, q: &Queue, copy: &mut [u32]) {
+        if self.model.first() {
+            return self.queues(q);
+        }
         let (at, m, bare) = (self.model.at.queue, self.model, self.model.bare());
         // Dove sta nella descrizione la copia dei registri della coda, e quanti sono.
         let (first, count) = if bare { (0x33, 0x23) } else { (0x80, 0x36) };
@@ -763,6 +835,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Ferma la coda e butta via i lanci in corso.
     pub fn cut(&mut self) -> bool {
+        if self.model.first() {
+            return self.restart().is_ok();
+        }
         let (at, mut ok) = (self.model.at, true);
         self.io.w32(at.select, 1 << 2);
         if self.io.r32(at.queue + ACTIVE) & 1 != 0 {
@@ -777,29 +852,35 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     pub fn halt(&mut self) {
-        self.io.w32(self.model.at.engine, HALT);
+        self.io.w32(self.model.at.engine, self.model.at.still);
     }
 
     /// Scrive nel registro di avvio in che stato è rimasta.
     pub fn tell(&mut self) {
+        if self.model.first() {
+            return self.show(first::WATCH);
+        }
         let (Places { select, queue: q, keeper, .. }, early) = (self.model.at, self.model.early());
         let keeper = if self.model.old() { keeper + 0x40 } else { 0xee8d };
         let [gc, mm] = self.model.at.hubs.map(|h| h.late() + 0xc);
         // Prima delle Vega l'indirizzo sta in una parola, contato a pagine; poi c'è chi l'ha chiesto.
         let [fault, lo, hi, mm] = if early { [0x537, 0x53f, 0x539, 0x536] } else { [gc, gc + 1, gc + 2, mm] };
         self.io.w32(*select, 1 << 2);
-        let watch = [
+        self.show([
             [("GRBM", 0x2004), ("CP", 0x21a0), ("CPC", 0x2084), ("CPC_BUSY", 0x2085)],
             [("CPC_STALL", 0x2086), ("HEADER", 0x208e), ("RLC", keeper), ("ACTIVE", q + ACTIVE)],
             [("RPTR", q + 0xa), ("WPTR", q + if early { 0x10 } else { 0x36 }), ("IB_RPTR", q + 0x14), ("ERROR", q + if self.model.bare() { 0x20 } else { 0x33 })],
             [("FAULT", fault), ("FAULT_LO", lo), ("FAULT_HI", hi), ("MM_FAULT", mm)],
-        ];
+        ]);
+        self.io.w32(*select, 0);
+    }
+
+    fn show(&self, watch: Watch) {
         for w in watch {
             let v = |i: usize| (w[i].0, self.io.r32(w[i].1));
             let ((a, x), (b, y), (c, z), (d, t)) = (v(0), v(1), v(2), v(3));
             self.io.note(format_args!("{a} {x:#x}, {b} {y:#x}, {c} {z:#x}, {d} {t:#x}"));
         }
-        self.io.w32(*select, 0);
     }
 }
 
