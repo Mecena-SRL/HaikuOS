@@ -5,7 +5,7 @@
 # Un installer `.sh`: `PRIMA="echo '…' > ciao.sh" test-app-linux.sh ./ciao.sh` (PRIMA = una riga da scrivere prima).
 # Un'app con le finestre: `POI="40 t:12+3 k:ret 2"` è quello che si fa quando è aperta, prima della terza foto.
 # Un comando che scrive nella casa dell'app, e quello che la rilegge dopo il riavvio: `SCRIVI='busybox sh -c …' RILEGGI='…'
-# test-app-linux.sh busybox-static`.
+# SECONDI=120 test-app-linux.sh busybox-static`.
 # I link vanno al GitHub finto (github-finto.py): `GITHUB_FINTO=porta`. Se il progetto si compila: `RAM=3072 ATTESA=secondi`.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +18,7 @@ disk=build/app-$n.img; rm -f "$disk"; truncate -s ${DISCO:-256M} "$disk"
 giro() { # numero, tasti (`t:testo`, `k:tasto+tasto`, `f:foto`, `a:riga da aspettare sulla seriale`, secondi)
   local g=$1 log=build/app-$n-$1.log sock=build/app-$n.sock; shift
   rm -f "$sock" "$log"
-  timeout $((400 + w + w2)) qemu-system-x86_64 -snapshot -drive file=build/web.img,format=raw,if=ide,index=0,media=disk \
+  timeout $((400 + w + w2 + ${SECONDI:-120})) qemu-system-x86_64 -snapshot -drive file=build/web.img,format=raw,if=ide,index=0,media=disk \
     -drive file="$disk",format=raw,if=ide,index=1,media=disk,snapshot=off -m ${RAM:-1024}M -display none -no-reboot \
     -serial file:"$log" -qmp unix:"$sock",server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
     -rtc base=utc -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
@@ -46,8 +46,8 @@ for p in passi:
 P
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 }
-giro 1 k:meta_l t:terminale k:ret 3 ${PRIMA:+"t:$PRIMA" k:ret 2} "t:apt install $cosa" k:ret "$w" f:1 t:s "$w2" f:2 ${SCRIVI:+"t:$SCRIVI" k:ret "$w2" f:2}
-if [ -n "${RILEGGI:-}" ]; then giro 2 k:meta_l t:terminale k:ret 3 "t:$RILEGGI" k:ret "$w2" f:3; else
+giro 1 k:meta_l t:terminale k:ret 3 ${PRIMA:+"t:$PRIMA" k:ret 2} "t:apt install $cosa" k:ret "$w" f:1 t:s "$w2" f:2 ${SCRIVI:+"t:$SCRIVI" k:ret "${SECONDI:-120}" f:2}
+if [ -n "${RILEGGI:-}" ]; then giro 2 k:meta_l t:terminale k:ret 3 "t:$RILEGGI" k:ret "${SECONDI:-120}" f:3; else
 giro 2 k:meta_l "t:${n##*.}" 1 k:ret ${POI:-6} f:3; fi
 kill $br 2>/dev/null
 for i in 1 2 3; do [ -f build/app-$n-$i.ppm ] && python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/app-$n-$i.ppm build/app-$n-$i.png; done

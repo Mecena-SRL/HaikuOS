@@ -1193,7 +1193,8 @@ impl Store for Casa {
         self.con(|p, fs| {
             Self::dentro(p, fs, &path, |p| match what {
                 What::Dir => p.mkdir(fs, &path),
-                What::File => p.create(fs, &path),
+                // C'è già: l'ha fatto adesso un'altra finestra della stessa app, e vince l'ultima che scrive.
+                What::File => p.create(fs, &path).or_else(|e| if e == Error::Exists { p.lookup(fs, &path).and_then(|i| p.truncate(fs, i, 0).map(|_| i)) } else { Err(e) }),
                 What::Link => p.symlink(fs, &path, to),
             })
         })

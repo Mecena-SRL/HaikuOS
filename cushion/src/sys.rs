@@ -35,6 +35,13 @@ fn words(v: &[u64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+/// `struct rusage` di chi ha girato per `ran`.
+fn usage(ran: u64) -> Vec<u8> {
+    let mut b = words(&[ran / 1_000_000_000, ran % 1_000_000_000 / 1000]);
+    b.resize(144, 0);
+    b
+}
+
 pub(crate) fn le(b: &[u8], o: usize, n: usize) -> u64 {
     b[o..o + n].iter().rev().fold(0, |a, &x| a << 8 | x as u64)
 }
@@ -1316,17 +1323,18 @@ impl Session {
     }
 
     /// Un figlio finito e il suo stato; `None` se con `WNOHANG` non ce n'è. Con `WNOWAIT` resta lì.
-    fn wait(&mut self, t: usize, who: i32, opts: u64) -> Result<Option<(i32, i32)>, Halt> {
+    /// Chi è finito, come, e quanto ha girato.
+    fn wait(&mut self, t: usize, who: i32, opts: u64) -> Result<Option<(i32, i32, u64)>, Halt> {
         let (me, group) = { let p = self.p(t)?; (p.pid, p.group) };
         let mut kids = self.procs.values().filter(|c| c.parent == me && match who { -1 => true, 0 => c.group == group, p if p > 0 => c.pid == p, g => c.group == -g }).peekable();
         if kids.peek().is_none() {
             return Err(Halt::E(ECHILD));
         }
-        let Some((pid, z)) = kids.find_map(|c| Some((c.pid, c.zombie?))) else { return if opts & 1 != 0 { Ok(None) } else { Err(Halt::Wait) } };
+        let Some((pid, z, ran)) = kids.find_map(|c| Some((c.pid, c.zombie?, c.ran))) else { return if opts & 1 != 0 { Ok(None) } else { Err(Halt::Wait) } };
         if opts & 0x1000000 == 0 {
             self.procs.remove(&pid);
         }
-        Ok(Some((pid, z)))
+        Ok(Some((pid, z, ran)))
     }
 
     /// Sveglia fino a `n` thread fermi su `a`.
@@ -1905,16 +1913,19 @@ impl Session {
                 Err(Halt::Gone)
             }
             61 => {
-                let Some((pid, z)) = self.wait(t, a[0] as i32, a[2])? else { return Ok(0) };
+                let Some((pid, z, ran)) = self.wait(t, a[0] as i32, a[2])? else { return Ok(0) };
                 if a[1] != 0 {
                     self.m(t)?.write(a[1], &z.to_le_bytes())?;
+                }
+                if a[3] != 0 {
+                    self.m(t)?.write(a[3], &usage(ran))?;
                 }
                 Ok(pid as u64)
             }
             247 => {
                 let who = match a[0] { 0 => -1, 1 if a[1] != 0 => a[1] as i32, 2 => -(a[1] as i32), 3 => self.child(t, a[1])?, _ => return Err(Halt::E(EINVAL)) };
                 // `siginfo_t`: SIGCHLD, come è finito (uscito o ucciso), chi, e con che codice.
-                let (pid, z) = self.wait(t, who, a[3])?.unwrap_or_default();
+                let (pid, z, _) = self.wait(t, who, a[3])?.unwrap_or_default();
                 let (how, code) = if z & 127 == 0 { (1, z >> 8 & 255) } else { (2, z & 127) };
                 let i = if pid == 0 { [0; 7] } else { [17, 0, how, 0, pid, UID as i32, code] };
                 if a[2] != 0 {
@@ -2042,9 +2053,7 @@ impl Session {
             160 => Ok(0),
             98 => {
                 let ran = self.p(t)?.ran;
-                let mut b = words(&[ran / 1_000_000_000, ran % 1_000_000_000 / 1000]);
-                b.resize(144, 0);
-                zero(self.m(t)?.write(a[1], &b))
+                zero(self.m(t)?.write(a[1], &usage(ran)))
             }
             99 => {
                 let (all, used) = ((w.ram_mb as u64) << 20, self.ram_kb() as u64 * 1024);
