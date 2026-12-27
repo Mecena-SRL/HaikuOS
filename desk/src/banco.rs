@@ -206,6 +206,11 @@ impl Banco {
 
     /// Una manopola: `v` da -1 a 1, l'arco acceso dal centro a dov'è.
     pub fn pomello(&self, p: &mut Painter, cx: i32, cy: i32, rag: i32, v: f32) {
+        self.manopola(p, cx, cy, rag, 0.0, v, self.accento);
+    }
+    /// Lo stesso con l'arco acceso da `da` a `v`, del colore `c`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn manopola(&self, p: &mut Painter, cx: i32, cy: i32, rag: i32, da: f32, v: f32, c: Color) {
         let a = |v: f32| (v * 384.0) as i32 - 256;
         let pt = |g: i32, rag: i32| (cx * 16 + cos1024(g) * rag * 16 / 1024, cy * 16 + sin1024(g) * rag * 16 / 1024);
         let arco = |p: &mut Painter, g0: i32, g1: i32, w: i32, c: Color| {
@@ -217,8 +222,8 @@ impl Banco {
         };
         let w = (rag * 16 / 6).max(24);
         arco(p, a(-1.0), a(1.0), w, self.forte);
-        if v.abs() > 0.01 {
-            arco(p, a(0.0), a(v), w, self.accento);
+        if (v - da).abs() > 0.01 {
+            arco(p, a(da), a(v), w, c);
         }
         let (q0, q1) = (pt(a(v), rag / 5), pt(a(v), rag * 3 / 4));
         p.seg(q0.0, q0.1, q1.0, q1.1, w, self.ink);

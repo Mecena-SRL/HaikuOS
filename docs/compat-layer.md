@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD e GrandPerspective, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -75,8 +75,14 @@ stessa cartella (rustup, conda): l'app è in sola lettura.
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
 (`Pool::share`).
 
-**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`, salvata in
-`/Library/Application Support/<id>/casa`), i file che le passa la persona. La rete la chiede la prima volta.
+**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`), i file che le passa la persona. La rete la chiede
+la prima volta.
+
+**La casa sta sul disco**, un file per ogni file, in `/Library/Application Support/<id>/home` (`files::Store`; i programmi Windows
+ci tengono in `.programma/` anche quello che scrivono nella loro cartella): può crescere quanto il disco, meno un ventesimo (al
+massimo 256 MB) che resta al sistema, e l'app vede lo spazio vero. In memoria ci sono i nomi e gli ultimi 4 MB letti. Quello che
+scrive è al sicuro ogni 10 secondi e quando si chiude. Svuotando il Cestino se ne va con l'app. Un'app aperta senza installarla
+tiene tutto in memoria. Prova: `SCRIVI=… RILEGGI=… x86/scripts/test-app-linux.sh busybox-static`, `files::tests::sul_disco`.
 
 | Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
 |---|---|---|
@@ -332,7 +338,7 @@ Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel ke
 
 **Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
 impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
-32 bit, Proton (i giochi Windows), e una casa su disco per giochi da molti GB (oggi i file di un'app stanno in memoria).
+32 bit e Proton (i giochi Windows).
 
 **Cosa non parte:** i programmi a 32 bit; Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
 Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
@@ -357,7 +363,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
-## 0.4 Programmi del Mac (23/12/2026)
+## 0.4 Programmi del Mac (27/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
 processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 2 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
@@ -381,14 +387,18 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   dell'app e preferenze (`folder.rs`, salvate in `~/Library/Preferences`), eccezioni, avvisi, KVO, `NSInvocation`, thread e operazioni (`notes.rs`),
   il giro degli eventi (`runloop.rs`) e i lavori in fila di Grand Central Dispatch (`gcd.rs`). Una classe che manca c'è, vuota, e dice il suo
   nome quando le si chiede qualcosa. Date, numeri e calendario in sette lingue
-  (`format.rs`). Mancano ancora `NSCoder` e `NSURLSession`.
+  (`format.rs`). Manca ancora `NSURLSession`.
 - **AppKit**, le finestre: parla Wayland col cuscinetto (`way.rs`), come le app Linux, e ogni finestra è un foglio della scrivania. Colori, percorsi e
   immagini (`quartz.rs`, `paint.rs`, `shots.rs`), caratteri del sistema (`text.rs`), viste e finestre (`view.rs`), eventi, programma e finestre che
   aspettano una risposta (`app.rs`), menu e scorciatoie (`menu.rs`: **i menu dell'app stanno nella barra di sistema**, come sul Mac: quello dell'app si apre dal suo nome, e gli altri
   prendono il posto dei nostri; il Command del Mac è il nostro Ctrl),
   appunti (`board.rs`), bottoni, caselle, tendine, scritte e avvisi coi colori di HaikuOS (`knobs.rs`), Apri e Salva (`panel.rs`: si apre la finestra
-  dei file del sistema, e il programma vede solo il file scelto). **Mancano:** scrivere in un campo di testo di AppKit, i file di interfaccia
-  (`.nib`, che le app native usano quasi sempre), stampa, scelta di colori e caratteri, Metal e OpenGL.
+  dei file del sistema, e il programma vede solo il file, o la cartella, scelto).
+- **App scritte apposta per il Mac:** i file delle finestre (`.nib`: `nib.rs`, con `NSCoder`), le misure decise dalle regole dell'app (`fit.rs`, Auto Layout), i
+  colori e le immagini di `Assets.car` (`assets.rs`; formato da chi l'ha studiato: [Timac](https://blog.timac.org/2018/1018-reverse-engineering-the-car-file-format/) e
+  [carfile-go](https://pkg.go.dev/github.com/devcxm/carfile-go), MIT), barra degli strumenti coi **nostri** simboli al posto di quelli di Apple (`band.rs`), campi di testo
+  (`write.rs`), tabelle (`table.rs`), schede, barre di scorrimento e bottoni a fette (`pages.rs`), XML e il resto (`tools.rs`), giro delle cartelle (`tree.rs`).
+  **Mancano:** elenchi ad albero, `NSStackView`, bindings, stampa, scelta di colori e caratteri, Quick Look, Metal e OpenGL.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -404,6 +414,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
 | **LibreCAD 2.2.0 (rc4)** (dal suo `.dmg`: finestre, Qt 5): si installa, disegna, salva e riapre un disegno | funziona | funziona (riaprire: solo sul banco) |
+| **GrandPerspective 3.4.2** (dal suo `.dmg`: app scritta per il Mac, in italiano): sceglie una cartella e ne disegna le grandezze | funziona; anche Zoom, informazioni e Preferenze | funziona (Preferenze: solo sul banco) |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max,avx2=off`: i programmi del Mac danno per scontato SSE4.1,
@@ -434,7 +445,8 @@ più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (IOKit, Metal…), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (IOKit, Metal…), Homebrew. L'ora è quella della scrivania: ai programmi Linux e Mac il fuso arriva
+in `TZ` con la sua regola (`ambiente` in `desk/src/apps/sh.rs`).
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
@@ -457,7 +469,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: gira LibreCAD (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD e GrandPerspective (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

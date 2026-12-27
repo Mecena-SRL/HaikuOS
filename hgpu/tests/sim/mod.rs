@@ -337,7 +337,6 @@ pub struct Thread {
     pc: [usize; 16],
     ip: usize,
     late: Option<Late>,
-    dividing: bool,
 }
 
 /// La memoria che vede un gruppo: la parola a `at` di una riga della tabella dei buffer (0xfe = la
@@ -361,7 +360,7 @@ impl Thread {
     /// Parte coi registri `r` (4 KB) e le corsie `on`; `junk` sono i segni lasciati da chi c'era prima.
     pub fn new(r: Vec<u8>, on: u32, junk: bool) -> Thread {
         assert_eq!(r.len(), 4096);
-        Thread { r, acc: [0; 8], flag: [junk; 16], pc: core::array::from_fn(|l| if on >> l & 1 == 1 { 0 } else { usize::MAX }), ip: 0, late: None, dividing: false }
+        Thread { r, acc: [0; 8], flag: [junk; 16], pc: core::array::from_fn(|l| if on >> l & 1 == 1 { 0 } else { usize::MAX }), ip: 0, late: None }
     }
 
     /// Un thread della 12ª, appaiato a un altro se `pair` non è zero.
@@ -575,10 +574,6 @@ impl Thread {
                 // Un'istruzione su due registri va in due tempi: la seconda metà legge dopo che la
                 // prima ha scritto.
                 _ => {
-                    // Una divisione comincia guardando gli esponenti e finisce guardando il quoziente.
-                    // Lì a × b + c si arrotonda una volta sola, come fa la scheda; altrove come fa
-                    // l'interprete, per avere gli stessi bit.
-                    self.dividing = i.op == 5 && i.s[1].imm == 0x7e00_0000 || self.dividing && !(i.op == 16 && i.s[0].sign == 1);
                     for part in (0..i.size).step_by(8) {
                         let lanes: Vec<usize> = (part..i.size.min(part + 8)).filter(|n| live(*n)).collect();
                         let new: Vec<V> = lanes.iter().map(|&n| if bad { V::I(0x0bad_0bad) } else { self.alu(i, n, yes[lane(n)]) }).collect();
@@ -678,7 +673,7 @@ impl Thread {
             (69, _) => float(UnOp::FFloor.eval(bits(0))),
             (70, _) => float(UnOp::FRound.eval(bits(0))),
             (71, _) => float(UnOp::FTrunc.eval(bits(0))),
-            (91, F(c)) => if let (F(a), F(b)) = (s[1], s[2]) { F(if self.dividing { a.mul_add(b, c) } else { a * b + c }) } else { panic!() },
+            (91, F(c)) => if let (F(a), F(b)) = (s[1], s[2]) { F(a.mul_add(b, c)) } else { panic!() },
             (56, _) => match i.cond {
                 1 => float(UnOp::FRcp.eval(bits(0))),
                 2 => float(UnOp::FLog2.eval(bits(0))),

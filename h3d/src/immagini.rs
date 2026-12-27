@@ -245,7 +245,7 @@ fn oppure<'a>(a: Option<B<'a>>, b: Option<B<'a>>) -> Option<B<'a>> {
 }
 fn verso<'a>(a: U<'a>, b: U<'a>, t: F<'a>) -> U<'a> {
     let (a, b) = (a.bits::<f32>(), b.bits::<f32>());
-    (a + (b - a) * t).bits()
+    (b - a).mad(t, a).bits()
 }
 
 impl<'a> Vista<'a> {

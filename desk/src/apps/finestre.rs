@@ -277,7 +277,7 @@ pub struct Finestra {
     /// Il programma ha aperto un menu e aspetta la scelta; vero da quando si vede.
     menu: Option<bool>,
     /// La finestra di File in cui la persona sceglie quello che il programma ha chiesto.
-    scelta: Option<Rc<RefCell<Filo>>>,
+    scelta: Option<(u32, Rc<RefCell<Filo>>)>,
     /// Il titolo che si disegna da sé è salito nel nostro (`App::riga_su`).
     su: bool,
     /// Il programma ha voluto tutto lo schermo.
@@ -292,6 +292,23 @@ impl Finestra {
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
         Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), q: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None, su: false, intero: false }
+    }
+
+    /// Il file che il programma chiede, e la risposta della persona. Un foglio vuoto risponde a chi non ha finestre, o l'ha appena chiusa.
+    fn sceglie(&mut self, cx: &mut Ctx) {
+        let mut g = self.g.borrow_mut();
+        let mia = |s: &mut haiku_cushion::screen::Screen, id: u32| if self.id == 0 { s.get(id).is_none() } else { id == self.id };
+        if let Some((id, q)) = g.run.as_mut().map(|r| r.screen()).and_then(|s| s.pick.take().and_then(|p| if mia(s, p.0) { Some(p) } else { s.pick = Some(p); None })) {
+            // La cartella che dice lui vale solo se è una di quelle della persona.
+            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
+            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
+            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
+            self.scelta = Some((id, filo));
+            self.chiede.push(Chiede::Apri(Box::new(f)));
+        }
+        if let Some((id, f)) = self.scelta.take_if(|f| Rc::strong_count(&f.1) == 1 || f.1.borrow().scelto.is_some()) {
+            g.risponde(cx.fs, id, &f.borrow());
+        }
     }
 
     /// Quello che il programma scrive nel suo titolo senza il nome dell'app, e se ce l'aveva messo.
@@ -335,7 +352,7 @@ impl Finestra {
             g.manda(self.id, Event::Focus(on));
             if on {
                 g.manda(self.id, Event::Menu(0));
-                self.scelta.iter().for_each(|f| f.borrow_mut().davanti = true);
+                self.scelta.iter().for_each(|f| f.1.borrow_mut().davanti = true);
             }
             g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
         }
@@ -389,7 +406,7 @@ impl Finestra {
         let tr = crate::lang::tr;
         match &g.fine {
             Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
-            None if g.run.as_ref().is_some_and(|r| !r.asks_net()) && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+            None if self.scelta.is_none() && g.run.as_ref().is_some_and(|r| !r.asks_net()) && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
             _ => String::new(),
         }
     }
@@ -504,7 +521,6 @@ impl App for Finestra {
         g.prese.extend(nuove.iter().map(|n| n.0));
         if self.id != 0 && g.finestra(self.id).is_none() {
             (self.id, g.senza) = (0, cx.now_ms);
-            self.scelta = None;
         }
         drop(g);
         for n in nuove {
@@ -517,6 +533,7 @@ impl App for Finestra {
             self.chiede.push(Chiede::Apri(Box::new(f)));
         }
         if self.id == 0 {
+            self.sceglie(cx);
             let t = self.testo(cx.now_ms).len() as u32;
             return core::mem::replace(&mut self.visto, t) != t;
         }
@@ -559,18 +576,8 @@ impl App for Finestra {
                 g.manda(self.id, Event::Menu(MENU_NONE));
             }
         }
-        if let Some((_, q)) = g.run.as_mut().and_then(|r| r.screen().pick.take_if(|p| p.0 == self.id)) {
-            // La cartella che dice lui vale solo se è una di quelle della persona.
-            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
-            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
-            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
-            self.scelta = Some(filo);
-            self.chiede.push(Chiede::Apri(Box::new(f)));
-        }
-        if let Some(f) = self.scelta.take_if(|f| Rc::strong_count(f) == 1 || f.borrow().scelto.is_some()) {
-            g.risponde(cx.fs, self.id, &f.borrow());
-        }
         drop(g);
+        self.sceglie(cx);
         // Il puntatore se n'è andato.
         let (x, y) = cx.mouse;
         if self.preso.is_none() && self.dove.0 != 0 && !self.r.contains(x, y) && !self.sopra().iter().any(|s| s.contains(x, y)) {

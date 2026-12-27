@@ -488,6 +488,7 @@ unsafe fn start(who: usize) {
 
 pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *mut u8) -> ! {
     table();
+    cf::voids();
     let (mut name, mut argc, mut argv) = (name, argc, argv);
     // Avviato per nome da Linux: il programma è il primo argomento.
     let mut h = [0u8; 4];

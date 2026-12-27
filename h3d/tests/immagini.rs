@@ -8,8 +8,9 @@ use h3d::formati::{Formato, Numeri};
 use h3d::immagini::*;
 use h3d::parola::Parola;
 use h3d::programmi::U;
-use haiku_gpu::cpu;
+use haiku_gpu::opt::tune;
 use haiku_gpu::typed::Shader;
+use haiku_gpu::{cpu, jit};
 
 const fn formato(canali: [(u8, u8); 4], numeri: Numeri) -> Formato {
     Formato { canali, numeri }
@@ -87,7 +88,7 @@ fn valore(f: &Formato, k: usize, w: &[u32]) -> f64 {
     }
 }
 
-/// Lo stesso programma interpretato e compilato: stessi bit.
+/// Lo stesso programma interpretato e compilato: stessi bit, moltiplicando e sommando come sa fare ogni livello.
 fn esegui(p: &Shader, params: &[u32], bufs: &[&[u32]], fuori: usize, fili: u32) -> Vec<u32> {
     let c = p.code().unwrap();
     let giro = |f: &dyn Fn(&mut [&mut [u32]])| {
@@ -95,11 +96,12 @@ fn esegui(p: &Shader, params: &[u32], bufs: &[&[u32]], fuori: usize, fili: u32) 
         f(&mut b.iter_mut().map(|b| &mut b[..]).collect::<Vec<_>>());
         b.pop().unwrap()
     };
-    let lento = giro(&|b| cpu::run_code(c, params, b, fili).unwrap());
     for l in exec::levels() {
+        let come = tune(c, jit::target(l)).unwrap();
+        let lento = giro(&|b| cpu::run_code(come.code(), params, b, fili).unwrap());
         assert_eq!(giro(&|b| exec::Exec::new(c, l).run(params, b, 0, fili).unwrap()), lento, "{l:?}");
     }
-    lento
+    giro(&|b| cpu::run_code(c, params, b, fili).unwrap())
 }
 
 /// Quanto può sbagliare una lettura. La curva di sRGB la seguono dei polinomi: mai oltre il 6% di un gradino degli 8 bit.

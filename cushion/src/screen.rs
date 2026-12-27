@@ -265,7 +265,8 @@ impl Screen {
     }
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
-        let Some(wake) = self.get(id).map(|w| w.wake.clone()) else { return };
+        // La risposta a `pick` arriva anche a chi non ha più finestre: la passa D-Bus.
+        let Some(wake) = self.get(id).map(|w| w.wake.clone()).or(matches!(e, Event::Picked { .. }).then_some(None)) else { return };
         if let (Event::Push { x, y }, Some((w, Event::Push { x: a, y: b }))) = (e, self.events.back_mut()) {
             if *w == id {
                 (*a, *b) = (a.saturating_add(x), b.saturating_add(y));
@@ -287,6 +288,13 @@ impl Screen {
     /// Un evento come `e` per `id` aspetta ancora che il programma lo prenda.
     pub fn waiting(&self, id: u32, e: Event) -> bool {
         self.events.iter().any(|x| x.0 == id && discriminant(&x.1) == discriminant(&e))
+    }
+    /// La risposta a `pick` per una finestra che non c'è (mai avuta, o chiusa nel frattempo): finestra, quanti file, tipo.
+    pub(crate) fn lost(&mut self) -> Option<(u32, u16, u16)> {
+        let v = &self.windows;
+        let i = self.events.iter().position(|e| matches!(e.1, Event::Picked { .. }) && v.iter().all(|w| w.id != e.0))?;
+        let Some((id, Event::Picked { n, kind })) = self.events.remove(i) else { return None };
+        Some((id, n, kind))
     }
     /// Il prossimo evento per il thread `tid`. Quelli di finestre che non ci sono più si buttano.
     pub(crate) fn take(&mut self, tid: i32) -> Option<[i32; 6]> {

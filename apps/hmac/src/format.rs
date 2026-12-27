@@ -255,6 +255,7 @@ class! { NSNumberFormatter: NSFormatter, 1 dies figures_die;
     + "setDefaultFormatterBehavior:"(_c, _n: usize) {}
     - "copyWithZone:"(o, _z: usize) -> Ref { let n = send!(send!(*(o as *const Ref), "alloc"), "init"); *figures(n) = figures(o).clone(); n }
     - "setNumberStyle:"(o, n: usize) { figures(o).styled(n) }
+    - "setLocalizesFormat:"(_o, _b: bool) {} - "localizesFormat"(_o) -> bool { true }
     - "numberStyle"(o) -> usize { figures(o).style }
     - "setLocale:"(o, l: Ref) { figures(o).lang = text_or(l); }
     - "locale"(o) -> Ref { auto(made(Locale(figures(o).lang()))) }
@@ -459,6 +460,7 @@ c! {
     fn CFDateFormatterCreateDateFormatFromTemplate(_a: usize, t: Ref, n: usize, l: Ref) -> Ref { held(send!(&raw const NSDateFormatter as Ref, "dateFormatFromTemplate:options:locale:", t, n, l)) }
     fn CFDateFormatterCreateStringWithDate(_a: usize, o: Ref, d: Ref) -> Ref { cf::new(&dates(o).said(CFDateGetAbsoluteTime(d))) }
     fn CFDateFormatterCreateStringWithAbsoluteTime(_a: usize, o: Ref, t: f64) -> Ref { cf::new(&dates(o).said(t)) }
+    fn CFDateFormatterGetAbsoluteTimeFromString(o: Ref, s: Ref, _r: usize, t: *mut f64) -> bool { let d = send!(o, "dateFromString:", s); if d != 0 && !t.is_null() { *t = CFDateGetAbsoluteTime(d); } d != 0 }
     fn CFDateFormatterCreateDateFromString(_a: usize, o: Ref, s: Ref, _r: usize) -> Ref { held(send!(o, "dateFromString:", s)) }
     fn CFDateFormatterCopyProperty(o: Ref, k: Ref) -> Ref {
         let (k, g) = (string(k), tongue(&dates(o).lang()));

@@ -437,7 +437,7 @@ impl<'a> Fondo<'a> {
     /// Quella di un triangolo. Se lì è fuori dai limiti si va al prossimo.
     fn triangolo(&self, r: impl Fn(u32) -> U<'a>, stato: U<'a>, q: &Qui<'a>) -> F<'a> {
         let (dx, dy) = (q.x.f() - f(r(DA)), q.y.f() - f(r(DA + 1)));
-        let z = f(r(Z)) + f(r(Z + 1)) * dx + f(r(Z + 2)) * dy;
+        let z = f(r(Z + 2)).mad(dy, f(r(Z + 1)).mad(dx, f(r(Z))));
         self.g.when((stato & OLTRE).ne(0), || self.g.next_if(z.lt(f(r(FONDO))) | z.gt(f(r(FONDO + 1)))));
         z
     }
@@ -636,7 +636,7 @@ impl<'a> Pixel<'a> {
     /// Quanto valgono dei piani a tanti pixel da qui.
     fn piani<const N: usize>(&self, piani: [[F<'a>; 3]; N], [dx, dy]: [Option<F<'a>>; 2]) -> [F<'a>; N] {
         let [x, y] = [(self.lontano[0], dx), (self.lontano[1], dy)].map(|(l, d)| if let Some(d) = d { l + d } else { l });
-        piani.map(|[v, dx, dy]| v + dx * x + dy * y)
+        piani.map(|[v, dx, dy]| dy.mad(y, dx.mad(x, v)))
     }
     /// Il punto a tanti pixel da qui.
     pub fn punto(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> Punto<'a> {
@@ -669,7 +669,7 @@ impl<'a> Pixel<'a> {
     /// Il valore `i` in un punto.
     pub fn valore(&self, i: u32, p: Punto<'a>) -> F<'a> {
         let [a, b, c] = [0, 1, 2].map(|k| f(self.angolo(i, k)));
-        a + (b - a) * p.secondo + (c - a) * p.terzo
+        (c - a).mad(p.terzo, (b - a).mad(p.secondo, a))
     }
 }
 

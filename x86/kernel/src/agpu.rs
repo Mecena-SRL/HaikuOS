@@ -1,7 +1,7 @@
-//! Le GPU AMD dalle Vega alle RDNA 2: Radeon RX Vega, 5000 e 6000, MacBook Pro, Steam Deck, Ryzen
-//! (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è
-//! `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera:
-//! QEMU non ne imita nessuna.
+//! Le GPU AMD dalle GCN 3 alle RDNA 2: Radeon R9 285-380 e Fury, RX 400, 500, Vega, 5000 e 6000, MacBook Pro,
+//! Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
+//! driver è `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda
+//! vera: QEMU non ne imita nessuna.
 
 use alloc::{boxed::Box, format, vec::Vec};
 use core::cell::OnceCell;
@@ -57,9 +57,10 @@ impl Regs for Mmio {
         // SAFETY: come sopra.
         unsafe { write_volatile(self.open.wrapping_add(at as usize) as *mut u64, v) }
     }
-    fn ring(&mut self, at: u32, v: u64) {
+    fn ring(&mut self, at: u32, v: u64, wide: bool) {
+        let bell = self.bells + at as usize;
         // SAFETY: nella prima pagina dei campanelli, mappata.
-        unsafe { write_volatile((self.bells + at as usize) as *mut u64, v) }
+        unsafe { if wide { write_volatile(bell as *mut u64, v) } else { write_volatile(bell as *mut u32, v as u32) } }
     }
     fn note(&self, line: Arguments) {
         kprintln!(&format!("[amd] {line}"));
