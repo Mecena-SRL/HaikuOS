@@ -28,7 +28,7 @@ data! { tzname: [*const u8; 2] = [c"UTC".as_ptr().cast(); 2]; timezone: i64 = 0;
 
 unsafe fn load() -> Vec<(i64, i64, bool, usize)> {
     let utc = alloc::vec![(i64::MIN, 0, false, c"UTC".as_ptr() as usize)];
-    let path = match proc::var(c"TZ") { Some(t) if t.starts_with('/') => t, Some(t) if !t.is_empty() => ["/usr/share/zoneinfo/", t.trim_start_matches(':')].concat(), Some(_) => return utc, None => "/etc/localtime".into() };
+    let path = match proc::var(c"TZ") { Some(t) if t.starts_with('/') => t, Some(t) if t.contains(',') => return rule(&t).unwrap_or(utc), Some(t) if !t.is_empty() => ["/usr/share/zoneinfo/", t.trim_start_matches(':')].concat(), Some(_) => return utc, None => "/etc/localtime".into() };
     folder::slurp(&path).ok().and_then(|b| parse(&b)).filter(|v| !v.is_empty()).unwrap_or(utc)
 }
 /// Gli altri fusi, letti quando servono. `GMT+0200`: sempre quello.
@@ -37,7 +37,7 @@ static LOCK: thread::Lock = thread::Lock::new();
 unsafe fn table(name: &str) -> &'static [(i64, i64, bool, usize)] {
     let all = &mut *&raw mut ZONES;
     if !all.contains_key(name) {
-        let v = folder::slurp(&["/usr/share/zoneinfo/", name].concat()).ok().and_then(|b| parse(&b)).unwrap_or_else(|| {
+        let v = folder::slurp(&["/usr/share/zoneinfo/", name].concat()).ok().and_then(|b| parse(&b)).or_else(|| rule(name)).unwrap_or_else(|| {
             let far = name.strip_prefix("GMT").and_then(|r| r.replace(':', "").parse::<i64>().ok()).map_or(0, |h| h / 100 * 3600 + h % 100 * 60);
             alloc::vec![(i64::MIN, far, false, give(&[if far == 0 { "GMT" } else { name }.as_bytes(), b"\0"].concat()) as usize)]
         });
@@ -98,6 +98,14 @@ unsafe fn parse(b: &[u8]) -> Option<Vec<(i64, i64, bool, usize)>> {
 fn k_extra(b: &[u8], h: usize) -> Option<usize> {
     let n4 = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize);
     Some(n4(h + 28)? * 12 + n4(h + 24)? + n4(h + 20)?)
+}
+/// Un fuso dato con la sua regola, `CET-1CEST,M3.5.0,M10.5.0/3`: così lo dice HaikuOS, che non ha un archivio dei fusi.
+unsafe fn rule(t: &str) -> Option<Vec<(i64, i64, bool, usize)>> {
+    let mut v = alloc::vec![(i64::MIN, 0, false, 0)];
+    extend(&mut v, t)?;
+    let c = *v[1..].iter().find(|c| !c.2)?;
+    v[0] = (i64::MIN, c.1, c.2, c.3);
+    Some(v)
 }
 unsafe fn extend(v: &mut Vec<(i64, i64, bool, usize)>, rule: &str) -> Option<()> {
     let mut it = rule.split(',');

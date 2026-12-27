@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 /// I generi: 1-2 sinistro giù e su, 3-4 destro, 5 si muove, 6-7 trascina, 8-9 entra ed esce, 10-11 tasto giù e su, 12 maiuscole e simili, 15 del programma, 17 forma del puntatore, 22 rotella, 25-27 altri bottoni.
 #[derive(Clone, Default)]
-pub struct Event { pub kind: usize, pub at: Point, pub who: isize, pub mods: usize, time: f64, clicks: isize, button: isize, by: (f64, f64), press: f32, text: Vec<u16>, pub bare: Vec<u16>, code: u16, again: bool, sub: i16, data: [isize; 2], area: Ref }
+pub struct Event { pub kind: usize, pub at: Point, pub who: isize, pub mods: usize, time: f64, pub clicks: isize, button: isize, pub by: (f64, f64), press: f32, text: Vec<u16>, pub bare: Vec<u16>, code: u16, again: bool, sub: i16, data: [isize; 2], area: Ref }
 impl Event { pub fn bare(&self) -> Option<u16> { self.bare.first().copied() } }
 pub unsafe fn ev<'a>(o: Ref) -> &'a mut Event { state::<Event>(o, 1) }
 data! { NSApp: Ref = 0; }
@@ -285,7 +285,7 @@ class! { NSTextInputContext: NSObject, 1; + "currentInputContext"(_c) -> Ref { l
 
 names! { NSAppearanceNameAqua "NSAppearanceNameAqua"; NSAppearanceNameDarkAqua "NSAppearanceNameDarkAqua"; NSImageNameApplicationIcon "NSApplicationIcon"; NSImageNameCaution "NSCaution"; NSImageNameInfo "NSInfo"; NSImageNameFolder "NSFolder"; kTISPropertyUnicodeKeyLayoutData "TISPropertyUnicodeKeyLayoutData"; kTISPropertyInputSourceLanguages "TISPropertyInputSourceLanguages"; kTISPropertyInputSourceID "TISPropertyInputSourceID"; kTISPropertyLocalizedName "TISPropertyLocalizedName"; }
 c! {
-    fn NSApplicationMain(_n: i32, _v: *const *const u8) -> i32 { let c = folder::main_pack(); let k = send!(c, "objectForInfoDictionaryKey:", words("NSPrincipalClass")); let k = if k == 0 { 0 } else { notes::NSClassFromString(k) }; let a = send!(if k == 0 { &raw const NSApplication as Ref } else { k }, "sharedApplication"); send!(a, "run" => ()); 0 }
+    fn NSApplicationMain(_n: i32, _v: *const *const u8) -> i32 { let c = folder::main_pack(); let k = send!(c, "objectForInfoDictionaryKey:", words("NSPrincipalClass")); let k = if k == 0 { 0 } else { notes::NSClassFromString(k) }; let a = send!(if k == 0 { &raw const NSApplication as Ref } else { k }, "sharedApplication"); let p = objc_autoreleasePoolPush(); nib::main_nib(); objc_autoreleasePoolPop(p); send!(a, "run" => ()); 0 }
     fn NSApplicationLoad() -> bool { send!(&raw const NSApplication as Ref, "sharedApplication") != 0 }
     fn NSBeep() {}
 
