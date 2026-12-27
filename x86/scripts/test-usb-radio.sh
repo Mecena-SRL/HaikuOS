@@ -102,7 +102,7 @@ intera() { # file, durata, che cosa
   local n; n=$(ascolta ../x86/build/$1); echo "      $n"; [[ $n =~ "nota di "$2" ms, campioni storti 0"$ ]]; esito $? "$3"
 }
 intera usb-radio-musica-1.sbc "1[23][0-9][0-9]" "Cuffie: la nota arriva intera"
-M="prova microfono: voce dopo [0-9]{1,3} ms, più forte 1[5-7][0-9]{3}, campioni storti 0$"
+M="prova microfono: voce dopo [0-9]{1,3} ms, più forte 1[5-7][0-9]{3}, campioni storti 0\s*$"
 c "microfono a 16 kHz" "Microfono: voce a 16 kHz"
 c "$M" "Microfono: la nota arriva intera, anche con la scrivania ferma"
 c "voce finita: [0-9]+ byte, 0 pezzi fuori posto, buco più lungo [0-9]{1,2} ms, alternativa 6" "Microfono: anche a loro la voce arriva al suo passo" $B

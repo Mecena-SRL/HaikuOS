@@ -262,12 +262,14 @@ struct Radio {
     /// Pezzi che non c'erano quando servivano; il più che ha aspettato.
     late: usize,
     most: usize,
+    /// Il filo tiene ciò che lei dice, e poi lo dà tutto insieme.
+    held: Option<Vec<u8>>,
 }
 
 impl Radio {
     fn new(wide: bool, size: usize, ppm: i64) -> Radio {
         // Comincia a metà di un blocco, come capita.
-        Radio { wide, ppm, size, at: 0.0, done: 0, enc: Sbc::new(Conf::VOICE), out: vec![0x55; if wide { 23 } else { 0 }], t: 0, part: Vec::new(), r: Reader::new(), got: Vec::new(), seq: None, late: 0, most: 0 }
+        Radio { wide, ppm, size, at: 0.0, done: 0, enc: Sbc::new(Conf::VOICE), out: vec![0x55; if wide { 23 } else { 0 }], t: 0, part: Vec::new(), r: Reader::new(), got: Vec::new(), seq: None, late: 0, most: 0, held: None }
     }
 
     fn say(&mut self) {
@@ -294,7 +296,9 @@ impl Radio {
                 self.say();
             }
             let b: Vec<u8> = self.out.drain(..self.size).collect();
-            if !loses {
+            if let Some(h) = &mut self.held {
+                h.extend(b);
+            } else if !loses {
                 assert_eq!(air.heard.write(&b), b.len(), "nessuno ascolta");
             }
             let mut b = vec![0; self.size];
@@ -433,5 +437,35 @@ fn dalla_musica_alla_voce_e_ritorno() {
         b.air.live.store(true, Relaxed);
         music(&mut b, &mut play);
         b.e.detach(out);
+    }
+}
+
+/// Come fanno i controller all'inizio, e gli emulatori sempre: per un po' dalla radio non arriva niente, poi tutto
+/// insieme, mentre lei intanto prende. Il suono che parte non ha buchi.
+#[test]
+fn la_voce_arriva_a_mucchi() {
+    for (wide, size) in [(true, 24), (true, 60), (false, 48)] {
+        let mut b = Bench::new(JOINT, 895, 1021);
+        (b.air.mic.store(true, Relaxed), b.air.live.store(true, Relaxed));
+        b.e.rest();
+        let note = Pipe::new(1 << 20);
+        (0..100_000).for_each(|i| _ = note.write(&[(((i as f64 * 1000.0 * std::f64::consts::TAU / 44_100.0).sin() * 0.5 * i32::MAX as f64) as i32); 2].map(i32::to_le_bytes).concat()));
+        b.e.attach(1, To::Port(OUT), Config::new(44_100, 2, Fmt::S32), Source::Pipe(note)).unwrap();
+        b.e.attach(1, To::In, Config::new(48_000, 1, Fmt::S32), Source::Pipe(Pipe::new(1 << 10))).unwrap();
+        (0..100).for_each(|_| b.tick());
+        b.air.voice.store(1 + wide as u8, Relaxed);
+        let mut r = Radio::new(wide, size, 0);
+        for k in 0..2000 {
+            match k % 700 {
+                0 => r.held = Some(Vec::new()),
+                60 => _ = r.held.take().map(|h| b.air.heard.write(&h)),
+                _ => {}
+            }
+            r.tick(&b.air, false);
+            b.tick();
+        }
+        let hz = if wide { 16 } else { 8 };
+        let bad: Vec<usize> = (40 * hz..r.got.len()).filter(|&i| (r.got[i] - r.got[i - hz]).abs() > 0.02).collect();
+        assert!(bad.is_empty() && r.got.len() > 1900 * hz, "{wide} {size}: {} storti, il primo a {:?}, {} in ritardo, {} suoni", bad.len(), bad.first(), r.late, r.got.len());
     }
 }

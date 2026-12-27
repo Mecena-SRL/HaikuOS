@@ -102,8 +102,8 @@ struct Talk {
     part: [u8; H2],
     n: usize,
     seq: u8,
-    /// Byte da mandare: tanti quanti ne arrivano.
-    owed: usize,
+    /// Byte da mandare: tanti quanti ne arrivano. Sotto zero, partiti in anticipo.
+    owed: i32,
 }
 
 /// Un tratto alla frequenza nuova, a volume pieno: quanti campioni.
@@ -148,7 +148,7 @@ impl Talk {
         self.up.clear();
         self.line.fill(0);
         (self.enc, self.ear) = (Sbc::new(Conf::VOICE), Ear::default());
-        (self.n, self.seq, self.owed, self.have) = (0, 0, AHEAD_MS * self.wire(), SPARE_MS * self.rate());
+        (self.n, self.seq, self.owed, self.have) = (0, 0, (AHEAD_MS * self.wire()) as i32, (AHEAD_MS + SPARE_MS) * self.rate());
     }
 
     /// Suono da mandare: due canali o uno, alla frequenza della musica.
@@ -171,12 +171,14 @@ impl Talk {
         self.have -= n;
     }
 
-    /// Ciò che è dovuto alla radio. Dice di quanto la scorta è lontana dal giusto, se ha mandato qualcosa.
-    fn send(&mut self, to: &Pipe) -> Option<i64> {
+    /// Ciò che è dovuto alla radio. Dice di quanto la scorta è lontana dal giusto, se ha mandato qualcosa. `dry`: chi
+    /// manda sta per restare senza, e un pezzo parte prima; quelli dopo lo ripagano.
+    fn send(&mut self, to: &Pipe, mut dry: bool) -> Option<i64> {
         let (unit, frames) = if self.wide { (H2, VOICE_FRAMES) } else { (PCM, PCM / 2) };
         let (mut sent, most) = (false, MOST_MS * self.wire());
-        while self.owed >= unit {
-            self.owed -= unit;
+        while (self.owed >= unit as i32 || dry) && to.len() + unit <= most {
+            dry = false;
+            self.owed = (self.owed - unit as i32).max(-((STALL_US / 1000) as i32 * self.wire() as i32));
             // Chi non suona manda silenzio.
             let end = self.have.max(frames);
             self.line[self.have..end].fill(0);
@@ -188,13 +190,13 @@ impl Talk {
             } else {
                 self.line[..frames].iter().zip(b.chunks_exact_mut(2)).for_each(|(v, b)| b.copy_from_slice(&((v.saturating_add(1 << 15) >> 16) as i16).to_le_bytes()));
             }
-            if to.len() + unit <= most {
-                to.write(&b[..unit]);
-            }
+            to.write(&b[..unit]);
             self.have = end;
             self.drop(frames);
             sent = true;
         }
+        // Ciò che non ci sta si scorda.
+        self.owed = self.owed.min(unit as i32);
         sent.then_some(self.have as i64 - (SPARE_MS * self.rate()) as i64)
     }
 
@@ -204,7 +206,7 @@ impl Talk {
         while !from.is_empty() {
             let want = if self.wide { H2 } else { PCM };
             let k = from.read(&mut self.part[self.n..want]);
-            (self.n, self.owed) = (self.n + k, self.owed + k);
+            (self.n, self.owed) = (self.n + k, self.owed + k as i32);
             if self.n < want {
                 return;
             }
@@ -322,10 +324,7 @@ impl Blue {
                     }
                     *until = now;
                 });
-                if self.air.dry.swap(false, Relaxed) {
-                    t.owed += if t.wide { H2 } else { PCM };
-                }
-                if let Some(off) = t.send(&self.air.said) {
+                if let Some(off) = t.send(&self.air.said, self.air.dry.swap(false, Relaxed)) {
                     // Scorta bassa: l'uscita corre un po', fino a un centesimo.
                     self.lean = (-off * if t.wide { 50 } else { 100 }).clamp(-10_000, 10_000);
                 }

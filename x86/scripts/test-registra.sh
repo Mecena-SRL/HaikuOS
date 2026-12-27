@@ -10,6 +10,7 @@ rm -f $disk && truncate -s 256M $disk
 pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no -L "module-null-sink sink_name=brano rate=48000" \
   -L "module-native-protocol-unix socket=$pa/s auth-anonymous=1" >build/registra-pa.log 2>&1 &
 pulse=$!
+for _ in $(seq 50); do [ -S "$pa/s" ] && break; sleep 0.1; done
 boot() { # $1 = passo
   rm -f build/registra-qmp.sock build/registra-$1.log
   timeout 400 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
