@@ -200,7 +200,7 @@ impl Painter {
             self.corners.clear();
         }
         let (rx, ry) = (rx.min(8192.0), ry.min(8192.0));
-        if !m.spend(rx as usize + ry as usize * 200) {
+        if !m.spend((rx + ry) as usize * 40) {
             return None;
         }
         let c = Rc::new(Corner::new(rx, ry));

@@ -379,7 +379,8 @@ impl Interp {
                 }
             }
             What::Font(v, i) => {
-                let f = good.and_then(|a| Font::open(sfnt(&a.body, MAX_FONT)?));
+                let fits = self.host.limit.room(8 * MAX_FONT);
+                let f = good.filter(|a| fits && a.body.len() <= MAX_FONT).and_then(|a| Font::open(sfnt(&a.body, MAX_FONT)?));
                 let next = v.get(i + 1).filter(|_| f.is_none()).and_then(|u| self.host.resolve(u));
                 if let Some(u) = next {
                     self.host.ask(&u.as_string(), Sort::Font, true, What::Font(v, i + 1));
@@ -706,7 +707,7 @@ impl Interp {
                 h.ask_image(u);
             }
         }
-        for (_, src) in h.show.images.fonts.wanted() {
+        for (_, src) in h.show.images.fonts.wanted().into_iter().take(64) {
             if !h.load.open.values().any(|w| matches!(w, What::Font(v, _) if *v == src)) {
                 match src.first().and_then(|u| h.resolve(u)) {
                     Some(u) => drop(h.ask(&u.as_string(), Sort::Font, true, What::Font(src, 0))),

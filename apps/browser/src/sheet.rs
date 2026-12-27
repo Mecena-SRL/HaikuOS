@@ -35,13 +35,11 @@ impl Corner {
             let g = sqrt((u / rx) * (u / rx) + (v / ry) * (v / ry)).max(1e-6) / n;
             (((1.0 - n) / g + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
         };
-        let (mut rows, mut a) = (Vec::with_capacity(h as usize + 1), Vec::new());
+        let (mut rows, mut a, mut lo) = (Vec::with_capacity(h as usize + 1), Vec::new(), w);
         for v in 0..h {
-            // La copertura cresce verso l'interno: il primo pixel toccato si cerca dimezzando.
-            let (mut lo, mut hi) = (0, w);
-            while lo < hi {
-                let m = (lo + hi) / 2;
-                (lo, hi) = if at(m, v) > 0 { (lo, m) } else { (m + 1, hi) };
+            // La copertura cresce verso l'interno: il primo pixel toccato non sta mai più in là di quello della riga prima.
+            while lo > 0 && at(lo - 1, v) > 0 {
+                lo -= 1;
             }
             rows.push((lo, a.len() as u32));
             a.extend((lo..w).map(|u| at(u, v)).take_while(|a| *a < 255));
@@ -61,9 +59,9 @@ impl Corner {
         self.row(v).map_or(255, |(from, a)| if u < from { 0 } else { a.get((u - from) as usize).map_or(255, |a| *a as u32) })
     }
 
-    /// Quanti pixel della riga `v` non sono pieni.
-    fn wide(&self, v: i32) -> i32 {
-        self.row(v).map_or(0, |(from, a)| from + a.len() as i32)
+    /// Quanti pixel della riga `v` sono vuoti, e quanti non sono pieni.
+    fn wide(&self, v: i32) -> (i32, i32) {
+        self.row(v).map_or((0, 0), |(from, a)| (from, from + a.len() as i32))
     }
 }
 
@@ -105,11 +103,11 @@ impl Shape {
         k
     }
 
-    /// Pixel a sinistra e a destra della riga `y` che toccano un angolo.
-    fn ends(&self, y: i32) -> (i32, i32) {
+    /// A sinistra e a destra della riga `y`: quanti pixel sono vuoti, e quanti toccano un angolo.
+    fn ends(&self, y: i32) -> [(i32, i32); 2] {
         let (t, b) = (y - self.r.y, self.r.y + self.r.h - 1 - y);
-        let w = |i: usize, v: i32| self.c[i].as_ref().filter(|_| v >= 0).map_or(0, |c| c.wide(v));
-        (w(0, t).max(w(3, b)), w(1, t).max(w(2, b)))
+        let w = |i: usize, v: i32| self.c[i].as_ref().filter(|_| v >= 0).map_or((0, 0), |c| c.wide(v));
+        [(w(0, t), w(3, b)), (w(1, t), w(2, b))].map(|(t, b)| (t.0.max(b.0), t.1.max(b.1)))
     }
 }
 
@@ -137,7 +135,7 @@ impl Cut<'_> {
     /// Dove comincia e dove finisce, nella riga `y` fra `a` e `b`, il tratto che nessun angolo tocca; e quanti ritagli ci sono.
     fn clear(&self, y: i32, a: i32, b: i32) -> (i32, i32, usize) {
         let (from, to, n) = self.rounds().fold((a, b, 0), |(p, q, n), s| {
-            let (l, r) = s.ends(y);
+            let [(_, l), (_, r)] = s.ends(y);
             (p.max(s.r.x + l), q.min(s.r.x + s.r.w - r), n + 1)
         });
         let from = from.clamp(a, b);
@@ -246,9 +244,9 @@ impl Sheet<'_> {
         ((y - self.r.y) * self.stride + x - self.r.x) as usize
     }
 
-    /// Mette in conto i pixel di `r`, che costano `each` in più degli altri.
+    /// Mette in conto le righe di `r` e i suoi pixel, che costano `each` in più degli altri.
     pub fn dear(&self, r: Rect, each: usize) -> bool {
-        self.m.spend(r.w as usize * r.h as usize * each)
+        self.m.spend(r.h as usize * (r.w as usize * each + 64))
     }
 
     /// Posa sulla riga `y`, da `a` a `b` escluso, il colore di `f(x)`.
@@ -270,6 +268,14 @@ impl Sheet<'_> {
             } else {
                 (x..).zip(row).for_each(|(x, d)| *d = over(*d, f(x)));
             }
+        }
+    }
+
+    /// Come `span` dove `f` calcola le coperture, e costa di più.
+    fn edge(&mut self, cut: &Cut, y: i32, a: i32, b: i32, f: impl FnMut(i32) -> u32) {
+        let n = b.min(cut.r.x + cut.r.w) - a.max(cut.r.x);
+        if n > 0 && self.m.spend(n as usize * 12) {
+            self.span(cut, y, a, b, f);
         }
     }
 
@@ -322,12 +328,12 @@ impl Sheet<'_> {
             return;
         }
         for y in s.r.y.max(cut.r.y)..(s.r.y + s.r.h).min(cut.r.y + cut.r.h) {
-            let (l, r) = s.ends(y);
-            let (a, b) = (s.r.x, s.r.x + s.r.w);
-            let m = (a + l).min(b);
-            let n = (b - r).max(m);
+            let [(o, l), (p, r)] = s.ends(y);
+            let (a, b) = (s.r.x + o, s.r.x + s.r.w - p);
+            let m = (s.r.x + l).min(b);
+            let n = (s.r.x + s.r.w - r).max(m);
             let edge = |x: i32| scale(ink.at(x, y), s.at(x, y));
-            self.span(cut, y, a, m, edge);
+            self.edge(cut, y, a, m, edge);
             match ink {
                 Ink::Flat(c) => self.flat(cut, y, m, n, *c),
                 Ink::Grad(g) => match g.row(y) {
@@ -339,7 +345,7 @@ impl Sheet<'_> {
                     None => self.span(cut, y, m, n, |x| t.at(x, y)),
                 },
             }
-            self.span(cut, y, n, b, edge);
+            self.edge(cut, y, n, b, edge);
         }
     }
 
@@ -362,11 +368,14 @@ impl Sheet<'_> {
         let w = [i.y - o.y, o.x + o.w - i.x - i.w, o.y + o.h - i.y - i.h, i.x - o.x];
         let first = (0..4).find(|&k| w[k] > 0).map_or(0, |k| side[k].c);
         let same = side.iter().zip(w).all(|(s, w)| w == 0 || *s == Side { c: first, dash: 0 });
+        if !self.dear(meet(o, cut.r), 0) {
+            return;
+        }
         for y in o.y.max(cut.r.y)..(o.y + o.h).min(cut.r.y + cut.r.h) {
             let (t, b) = (y - o.y, o.y + o.h - 1 - y);
             // Fascia di pixel che può toccare un angolo, da fuori o da dentro.
-            let (e, d) = (out.ends(y), inn.ends(y));
-            let (wl, wr) = (e.0.max(w[3] + d.0), e.1.max(w[1] + d.1));
+            let ([l, r], [il, ir]) = (out.ends(y), inn.ends(y));
+            let (wl, wr) = (l.1.max(w[3] + il.1), r.1.max(w[1] + ir.1));
             let px = |x: i32| {
                 let k = out.at(x, y) * (255 - inn.at(x, y)) / 255;
                 if k == 0 {
@@ -374,18 +383,18 @@ impl Sheet<'_> {
                 }
                 scale(if same { first } else { mitre(o, w, &side, x, y) }, k)
             };
-            let (a, z) = (o.x, o.x + o.w);
-            let m = (a + wl).min(z);
-            let n = (z - wr).max(m);
-            self.span(cut, y, a, m, px);
+            let z = o.x + o.w - r.0;
+            let m = (o.x + wl).min(z);
+            let n = (o.x + o.w - wr).max(m);
+            self.edge(cut, y, o.x + l.0, m, px);
             // In mezzo c'è solo il lato alto o quello basso.
             let s = if t < w[0] { Some(0) } else if b < w[2] { Some(2) } else { None };
             match s {
                 Some(s) if side[s].dash == 0 => self.flat(cut, y, m, n, side[s].c),
-                Some(_) => self.span(cut, y, m, n, px),
+                Some(_) => self.edge(cut, y, m, n, px),
                 None => {}
             }
-            self.span(cut, y, n, z, px);
+            self.edge(cut, y, n, z, px);
         }
     }
 
@@ -406,7 +415,7 @@ impl Sheet<'_> {
                 self.span(cut, y, area.x, area.x + area.w, |x| scale(c, (255 - soft(x)) * hole.at(x, y) / 255));
             } else {
                 // Sotto il riquadro pieno l'ombra non si vede: si salta il tratto coperto.
-                let (l, e) = hole.ends(y);
+                let [(_, l), (_, e)] = hole.ends(y);
                 let inside = y >= hole.r.y && y < hole.r.y + hole.r.h;
                 let (a, b) = if inside { (hole.r.x + l, hole.r.x + hole.r.w - e) } else { (area.x + area.w, area.x + area.w) };
                 let draw = |x: i32| scale(c, soft(x) * (255 - hole.at(x, y)) / 255);
