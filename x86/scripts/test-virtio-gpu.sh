@@ -108,7 +108,7 @@ L=build/vgpu4.log
 if ! command -v Xvfb >/dev/null; then
   echo "FALLITO Xvfb mancante (apt-get install xvfb libgl1-mesa-dri libegl-mesa0)"; fail=1
 else
-  pgrep -x Xvfb >/dev/null || { Xvfb :9 -screen 0 1920x1200x24 >/dev/null 2>&1 & sleep 1; }
+  [ -n "${DISPLAY:-}" ] || [ -e /tmp/.X11-unix/X9 ] || { Xvfb :9 -screen 0 1920x1200x24 >/dev/null 2>&1 & sleep 1; }
   rm -f $L
   DISPLAY=${DISPLAY:-:9} timeout 120 qemu-system-x86_64 -smp 4 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
     -m 512M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci -device virtio-gpu-pci >/dev/null 2>&1 &

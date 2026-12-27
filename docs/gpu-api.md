@@ -61,7 +61,7 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 - **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). Non si risparmiano: li riusa l'ottimizzatore.
 - **Operazioni** (`hgpu/src/op.rs`): `Un(op, d, a)`, `Bin(op, d, a, b)`, `Tri(op, d, a, b, c)`. Il tipo sta nell'operazione: quelle con `F` sono in virgola mobile a 32 bit, quelle con `I` interi con segno, le altre interi senza segno o bit. Ci sono aritmetica, resti, confronti (`!0` vero, `0` falso), scelta (`sel`), minimi e massimi, bit, conversioni, arrotondamenti, radice, reciproco, 2^x, log₂, seno, coseno, mezzi float.
 - **Un solo significato.** Ogni operazione è scritta una volta in `eval`: la usano l'interprete e le prove dei traduttori. La matematica (`hgpu/src/math.rs`) è scritta sopra il tratto `Calc`: la stessa funzione fa il conto sulla CPU o scrive le operazioni in un programma, per le schede che non hanno l'istruzione. I bit sono gli stessi.
-- **Precisione.** Somma, differenza e prodotto in virgola mobile sono esatti (arrotondati al più vicino) ovunque. Divisione, radice, `fmad` e le funzioni possono cambiare negli ultimi bit da una scheda all'altra.
+- **Precisione.** Somma, differenza e prodotto in virgola mobile sono esatti (arrotondati al più vicino) ovunque. Divisione, radice, `fmad` e le funzioni possono cambiare negli ultimi bit da una scheda all'altra. `fmad` arrotonda una volta sola dove la scheda lo sa fare (Intel, AMD, NVIDIA, processori con FMA), due altrove (Adreno, gli altri processori): chi confronta coi bit dell'interprete prepara il programma per la stessa scheda (`tune`).
 - **Valori del filo**: `gid` (indice nel lavoro intero), `lid` (posto nel blocco), `group` (indice del blocco). Fili per blocco: `block`, 64 di base, al massimo 1024. Il lancio arrotonda i fili al blocco intero e può cominciare da un filo qualsiasi multiplo del blocco (`cpu::range`).
 - **Memoria**: 8 buffer (`load`/`store`) e la memoria del blocco (`gload`/`gstore`, `Program::group` parole, a zero all'inizio di ogni blocco). Indirizzi in byte allineati a 4. Atomiche: `atom` (somma, bit, minimi, massimi, scambio) e `cas`. `barrier` fa incontrare tutti i fili del blocco.
 - **Parametri** del lancio: 32 parole (128 byte, il minimo di Vulkan).
@@ -79,7 +79,7 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 | CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
 | CPU (compilatore) | `hgpu/src/jit.rs`, `x86.rs` | Istruzioni vere SSE2, SSE4.1 o AVX2, tutte le operazioni, gli stessi bit dell'interprete. Per ora solo x86 a 64 bit (§4). |
 | virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
-| NVIDIA Maxwell 2 e Pascal | `hgpu/src/sm50.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §2). |
+| NVIDIA Maxwell 2 e Pascal | `hgpu/src/nv.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §2). |
 | Qualcomm Adreno 3xx | `hgpu/src/ir3.rs` | Codice macchina, tutte le operazioni; la divisione tra float può sbagliare gli ultimi bit. Provato in un simulatore, mai su una scheda vera ([gpu-adreno.md](gpu-adreno.md)). |
 | Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
@@ -87,11 +87,11 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 **Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
 
-**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
+**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno, anche in virgola mobile (`Shape::real`, con gli zeri distinti per segno: `Real` è l'intervallo, e se può non essere un numero). Con quello l'ottimizzatore toglie ciò che non cambia niente, bit per bit: un minimo già rispettato, un confronto dall'esito sicuro, un prodotto per zero o per uno; e un numero che non può uscire dagli interi si converte con un'istruzione, senza controlli. **Conviene quindi dire i limiti presto**: un `clamp` prima di `u()` costa meno che lasciare il dubbio. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
 
 `fills` dice quali buffer il programma riscrive per intero: ciò che c'era prima non va copiato.
 
-**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei quattro livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`) e catene di numeri coi limiti che si toccano, zeri di tutti e due i segni compresi (`caso/numeri.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
 
 ## 4. Il compilatore per la CPU
 
@@ -102,6 +102,11 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
 - **A blocchi**, se il programma ha barriere o memoria del blocco: ciò che è uguale per il blocco si conta una volta sola, i cicli e i rami che il
   blocco prende insieme girano una volta sola, il resto lo fa ogni vettore, un pezzo dopo l'altro. Una barriera è la fine di un pezzo e non
   costa niente. Una lettura comune si fa anche prima di sapere se qualcuno ci arriva: se è fuori posto si nota solo quando qualcuno ci arriva.
+- **Un perno per i vicini.** Ciò che dipende solo da un numero letto in fila (il triangolo che ogni pixel vede) si conta una volta per tutti i fili
+  dello stesso vettore, quando hanno lo stesso numero; se no, ognuno il suo. Nel motore 3D sono i piani dei colori, quasi metà dei conti.
+- **Il livello della macchina** lo dice `Level::here()`, al kernel e alle app: SSE2, SSE4.1, AVX2 con FMA (moltiplica e somma in un colpo solo; una macchina
+  virtuale può toglierla, e allora si scende a SSE4.1), e `Gather` se otto letture sparse con un'istruzione vanno più in fretta che una per una. Su molti Intel
+  dal 2015 al 2021 una correzione di sicurezza l'ha resa lentissima: si fa una gara, 25 µs la prima volta.
 - **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.

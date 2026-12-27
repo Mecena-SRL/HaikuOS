@@ -7,12 +7,17 @@
 //! Tempo in tick: `TPQ` per semiminima (un sedicesimo = 6, si possono fare le terzine).
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
+pub mod accordi;
+pub mod carattere;
+pub mod consegna;
 mod deck;
 pub mod gen;
 pub mod mano;
 pub mod monta;
+pub mod musicisti;
 pub mod nastro;
 pub mod scrivi;
+pub mod parole;
 pub mod plugin;
 pub mod prove;
 pub mod segni;
@@ -75,6 +80,9 @@ pub struct Groove {
     /// Quantità di rullate e swing, 0..=100.
     pub fill: u8,
     pub swing: u8,
+    pub modo: musicisti::Modo,
+    /// I colpi messi e tolti a mano.
+    pub tuoi: musicisti::Tuoi,
 }
 
 pub const KICK: u8 = 1;
@@ -84,7 +92,7 @@ pub const PERC: u8 = 8;
 
 impl Default for Groove {
     fn default() -> Groove {
-        Groove { who: 0, x: 40, y: 55, parts: KICK | HATS | TOMS, fill: 40, swing: 0 }
+        Groove { who: 0, x: 40, y: 55, parts: KICK | HATS | TOMS, fill: 40, swing: 0, modo: Default::default(), tuoi: Default::default() }
     }
 }
 
@@ -234,6 +242,8 @@ pub struct Track {
     pub prove: Vec<Vec<Region>>,
     /// I colori passati sulle prove.
     pub segni: Vec<segni::Segno>,
+    /// Che cosa fa quando un accordo del brano cambia (`accordi::SEGUE`).
+    pub segue: u8,
     /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
     pub fxs: Vec<Slot>,
     /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
@@ -294,6 +304,7 @@ impl Track {
             regions: Vec::new(),
             prove: Vec::new(),
             segni: Vec::new(),
+            segue: 0,
             fxs: Vec::new(),
             sampler: None,
             stack: 0,
@@ -380,6 +391,13 @@ pub struct Song {
     pub tracks: Vec<Track>,
     pub master: Track,
     pub markers: Vec<Marker>,
+    /// L'etichetta di quando il brano esce: vuoti, li sa chi lo consegna (il nome del file, chi usa il computer).
+    pub titolo: String,
+    pub autore: String,
+    /// Un numero d'ordine fra le copertine pronte, o il posto di un'immagine.
+    pub copertina: String,
+    /// Il testo da cantare, una frase dopo l'altra.
+    pub versi: Vec<parole::Verso>,
     /// Ciclo in battute [da, a) e se è attivo.
     pub cycle: (u32, u32),
     pub cycle_on: bool,
@@ -408,7 +426,11 @@ impl Default for Song {
             sig: (4, 4),
             tracks: Vec::new(),
             master: Track::new(Kind::Master, 0),
+            titolo: String::new(),
+            autore: String::new(),
+            copertina: String::new(),
             markers: Vec::new(),
+            versi: Vec::new(),
             cycle: (0, 4),
             cycle_on: false,
             click: false,
@@ -546,6 +568,10 @@ impl Song {
         for r in self.tracks.iter_mut().flat_map(|t| t.regions.iter_mut()).filter(|r| (a..b).contains(&r.at)) {
             r.at = (r.at as i64 + d * bar as i64).max(0) as u32;
         }
+        for v in self.versi.iter_mut().filter(|v| (a..b).contains(&v.at)) {
+            v.at = (v.at as i64 + d * bar as i64).max(0) as u32;
+        }
+        self.versi.sort_by_key(|v| v.at);
         self.markers[i].at = to;
         self.markers.sort_by_key(|m| m.at);
     }
@@ -585,8 +611,16 @@ impl Song {
             "diapason 3\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\n",
             self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8
         );
+        for (k, v) in [("titolo", &self.titolo), ("autore", &self.autore), ("copertina", &self.copertina)] {
+            if !v.is_empty() {
+                s += &format!("{k} {v}\n");
+            }
+        }
         for m in &self.markers {
             s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
+        }
+        for v in &self.versi {
+            s += &format!("verso {} {} {}\n", v.at, v.len, v.testo);
         }
         for c in &self.chords {
             s += &format!("accordo {} {} {}\n", c.at, c.root, c.q);
@@ -617,6 +651,9 @@ impl Song {
             }
             if t.stack > 0 {
                 s += &format!("nel_gruppo {}\n", t.stack);
+            }
+            if t.segue > 0 {
+                s += &format!("segue {}\n", t.segue);
             }
             if !t.auto_vol.is_empty() {
                 s += "auto volume";
@@ -730,6 +767,10 @@ impl Song {
                         t.stack = n(0, &v, 0, 255) as u8;
                     }
                 }
+                "segue" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    track(&mut song, cur).into_iter().for_each(|t| t.segue = n(0, &v, 0, 2) as u8);
+                }
                 "live" => {
                     let v = nums().map_err(|_| bad(l))?;
                     (song.live.quant, song.live.scenes) = (n(0, &v, 0, 2) as u8, n(1, &v, 1, 16) as u8);
@@ -769,6 +810,15 @@ impl Song {
                     let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
                     let (at, len) = (num()?.min(MAX_BARS - 1), num()?.clamp(1, MAX_BARS));
                     song.markers.push(Marker { at, len, name: it.next().unwrap_or("Sezione").into() });
+                }
+                "titolo" => song.titolo = rest.into(),
+                "autore" => song.autore = rest.into(),
+                "copertina" => song.copertina = rest.into(),
+                "verso" => {
+                    let mut it = rest.splitn(3, ' ');
+                    let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));
+                    let (at, len) = (num()?.min(MAX_BARS * 64 * TPQ), num()?.clamp(1, MAX_BARS * 64 * TPQ));
+                    song.versi.push(parole::Verso { at, len, testo: it.next().unwrap_or("").into() });
                 }
                 "cartella" => {
                     let k = n(0, &nums().map_err(|_| bad(l))?, 1, 99) as usize;
@@ -866,15 +916,17 @@ impl Song {
                     let max = (MAX_BARS * 4 * TPQ) as i64;
                     let at = num(0)?.clamp(0, max - 1);
                     let len = num(1)?.clamp(1, max - at);
+                    let bit = |i: usize| num(i).map_or(0, |x| x as u32);
+                    let modo = |i: usize| if v.len() < i + 4 { Default::default() } else { musicisti::Modo { idea: bit(i) as u8, dietro: bit(i + 1).min(50) as u8, segue: bit(i + 2) == 1, spazio: bit(i + 3) == 1 } };
                     let body = match v.get(6).copied() {
                         Some("batterista") => {
                             let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
-                            Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)? })
+                            Body::Drums(Groove { who: g(7)?.min(drummers().len() as u8 - 1), x: g(8)?, y: g(9)?, parts: g(10)? & 15, fill: g(11)?, swing: g(12)?, modo: modo(13), tuoi: core::array::from_fn(|i| (bit(17 + 2 * i), bit(18 + 2 * i))) })
                         }
                         Some("loop") => Body::Loop(num(7)?.clamp(0, gen::LOOPS as i64 - 1) as u16),
                         Some("sessione") => {
                             let g = |i: usize| num(i).map(|x| x.clamp(0, 100) as u8);
-                            Body::Session(Player { kind: g(7)?.min(2), style: g(8)?.min(studio::STYLES.len() as u8 - 1), x: g(9)?, y: g(10)? })
+                            Body::Session(Player { kind: g(7)?.min(2), style: g(8)?.min(studio::STYLES.len() as u8 - 1), x: g(9)?, y: g(10)?, modo: modo(11) })
                         }
                         Some("passi") => Body::Steps(Steps { grid: num(7)?.clamp(1, 24) as u8, len: num(8)?.clamp(1, 64) as u8, rows: Vec::new() }),
                         Some("audio") => Body::Audio(AudioRef { path: String::new(), bpm: num(7)?.clamp(0, 300) as u16, tune: num(8)?.clamp(0, 100) as u8, flex: num(9)? == 1 }),
@@ -944,11 +996,18 @@ impl Song {
 
 /// Una regione in testo: la riga `regione` e quelle del suo contenuto.
 fn region_text(r: &Region) -> String {
+    let modo = |m: &musicisti::Modo| format!(" {} {} {} {}", m.idea, m.dietro, m.segue as u8, m.spazio as u8);
     let body = match &r.body {
         Body::Midi(_) => String::from("midi"),
-        Body::Drums(g) => format!("batterista {} {} {} {} {} {}", g.who, g.x, g.y, g.parts, g.fill, g.swing),
+        Body::Drums(g) => {
+            let mut s = format!("batterista {} {} {} {} {} {}{}", g.who, g.x, g.y, g.parts, g.fill, g.swing, modo(&g.modo));
+            if g.tuoi != musicisti::Tuoi::default() {
+                g.tuoi.iter().for_each(|t| s += &format!(" {} {}", t.0, t.1));
+            }
+            s
+        }
         Body::Loop(id) => format!("loop {id}"),
-        Body::Session(p) => format!("sessione {} {} {} {}", p.kind, p.style, p.x, p.y),
+        Body::Session(p) => format!("sessione {} {} {} {}{}", p.kind, p.style, p.x, p.y, modo(&p.modo)),
         Body::Steps(st) => format!("passi {} {}", st.grid, st.len),
         Body::Audio(a) => format!("audio {} {} {}", a.bpm, a.tune, a.flex as u8),
     };

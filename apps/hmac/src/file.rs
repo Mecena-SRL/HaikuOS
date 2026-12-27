@@ -20,7 +20,7 @@ fn at(fd: i32) -> i32 {
 
 /// `stat` del Mac (coi numeri a 64 bit).
 #[repr(C)]
-pub struct Stat { dev: i32, mode: u16, nlink: u16, ino: u64, uid: u32, gid: u32, rdev: i32, times: [[i64; 2]; 4], size: i64, blocks: i64, bsize: i32, flags: u32, gen: u32, more: [i32; 5] }
+pub struct Stat { pub dev: i32, pub mode: u16, pub nlink: u16, pub ino: u64, uid: u32, gid: u32, rdev: i32, times: [[i64; 2]; 4], size: i64, blocks: i64, bsize: i32, flags: u32, gen: u32, more: [i32; 5] }
 unsafe fn stat_at(fd: i32, p: *const u8, o: *mut Stat, f: i32) -> i32 {
     let mut s = [0u64; 18];
     if call!(262, at(fd), p, s.as_mut_ptr(), f) < 0 { return -1; }
@@ -35,6 +35,8 @@ pub struct Dir { fd: i32, buf: Vec<u8>, at: usize, len: usize, now: Box<Entry> }
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Entry { ino: u64, off: u64, len: u16, name_len: u16, kind: u8, name: [u8; 1024] }
+impl Entry { /// Nome e tipo.
+    pub fn seen(&self) -> (&[u8], u8) { (&self.name[..self.name_len as usize], self.kind) } }
 
 /// Percorso vero, senza collegamenti, `.` e `..`.
 pub unsafe fn canon(p: &str) -> Option<String> {

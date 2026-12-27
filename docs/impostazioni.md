@@ -85,6 +85,7 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Fogli | Pulsanti (lato e stile Sigillo, Simboli, Riquadri), titolo, movimento, affiancare, simboli |
 | Tasti | Mano e scorciatoie |
 | Schermo | Forma e dimensione del testo |
+| Suono | Volume, uscita e microfono da usare, o «Automatica» ([audio.md](audio.md) §2 quinquies; prova `x86/scripts/test-suono.sh`) |
 | Avvisi | Silenzio (gli avvisi restano nell'elenco, senza biglietto) e quanti ce ne sono; `Req::Silence`, prova `x86/scripts/test-avvisi.sh` |
 | Permessi | Cosa possono fare le app isolate |
 | Persone | Password e accesso |

@@ -10,6 +10,9 @@ use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::f32::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
+mod enc;
+pub use enc::{id3, Mp3Encoder};
+
 // ---------------------------------------------------------------- intestazione
 
 #[derive(Clone, Copy)]
@@ -1036,6 +1039,11 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         frames += d.trim(h.spf()).1 as u64;
     }
     Ok(Meta { rate: d.rate, channels: d.channels, bits: 16, frames })
+}
+
+/// Quanto il file dice di durare, in campioni, e dove comincia il suono.
+pub(super) fn dichiara(b: &[u8]) -> (Option<u64>, u64) {
+    (Mp3Decoder::new(b).ok().map(|d| d.left).filter(|&n| n < u64::MAX), id3v2_end(b) as u64)
 }
 
 // ---------------------------------------------------------------- tag ID3

@@ -3,6 +3,9 @@
 //!
 //! - **Righe.** Un programma che divide il numero del filo per una larghezza (`y = filo / w`) si percorre a righe: ciò che dipende solo
 //!   dai parametri si conta una volta per lancio, ciò che dipende solo da `y` una volta per riga.
+//! - **Perno.** Se un programma a righe legge in fila un valore (chi si vede in ogni pixel) e da quello dipendono tanti indirizzi, il
+//!   giro si scrive due volte. Quando per tutto il vettore il valore è uno solo, ciò che dipende da lui si conta una volta, e vale per i
+//!   prossimi vettori finché non cambia; se no si va come sempre.
 //! - **Blocchi.** Un programma con la memoria del blocco o le barriere va a blocchi. Ciò che è uguale per tutto il blocco si conta una
 //!   volta sola, e un ciclo che il blocco fa insieme gira una volta sola. Il resto va a pezzi: ogni pezzo lo fanno tutti i vettori
 //!   prima che cominci il prossimo, e una barriera è solo la fine di un pezzo.
@@ -58,6 +61,9 @@ pub(crate) struct Plan {
     pub launch: usize,
     /// La divisione che sceglie la riga.
     pub row: Option<usize>,
+    /// Il perno. Allora dopo il lancio ci sono quattro pezzi: chi lo legge, ciò che dipende da lui, ogni vettore dove è uguale per
+    /// tutti, ogni vettore dove non lo è.
+    pub hinge: Option<R>,
     pub shapes: Shapes,
     /// Per ogni lettura fatta prima di sapere se qualcuno ci arriva, il segno del quadro (da 1) dove si nota che era fuori posto. Chi ci
     /// arriva davvero lo guarda: è il posto di `Barrier`, che nei pezzi non c'è più.
@@ -103,7 +109,10 @@ pub(crate) fn rows(p: Code<'_>) -> Plan {
             parts[l.min(2) as usize].push((*op, i));
         }
     }
-    let mut shapes = shape::of(p, Near::Row(row));
+    if let Some(plan) = (row.is_none() && p.block() % 8 == 0).then(|| hinge(p, &s)).flatten() {
+        return plan;
+    }
+    let mut shapes = if row.is_some() { shape::of(p, Near::Row(row)) } else { s };
     // Per scegliere la riga serve il dividendo del primo filo: una copia di ciò che lo calcola.
     if let Some(i) = row {
         let mut need: Vec<R> = ops[i].src().collect();
@@ -132,7 +141,116 @@ pub(crate) fn rows(p: Code<'_>) -> Plan {
     let [launch, once, each] = parts;
     let pieces = vec![Piece::new(Kind::Once, launch), Piece::new(Kind::Once, once), Piece::new(Kind::Each(None), each)];
     let near = vec![true; shapes.regs.len()];
-    settle(pieces, 1, row, shapes, near, vec![0; ops.len()], 0)
+    settle(pieces, 1, row, None, shapes, near, vec![0; ops.len()], 0)
+}
+
+/// Il giro col perno, se conviene: `any` sono le forme senza.
+fn hinge(p: Code<'_>, any: &Shapes) -> Option<Plan> {
+    let ops = p.ops();
+    let writes = opt::writes(ops);
+    let fixed = |o: &Op| o.dst().is_some_and(|d| writes[d.0 as usize] == 1);
+    let idle = |o: &Op| fixed(o) && (opt::pure(o) || matches!(o, Op::Load(_, m, _) if !written(ops, *m)));
+    let shape = |s: &Shapes, r: R| s.regs[r.0 as usize];
+    // Le letture a indirizzi qualsiasi. Ce ne devono essere tante, e col perno devono restarne meno.
+    let far = |s: &Shapes| ops.iter().filter(|o| matches!(o, Op::Load(_, _, a) if shape(s, *a).step == 0 && shape(s, *a).same == Same::No)).count();
+    let all = far(any).checked_sub(8)?;
+    let mut depth = 0;
+    let row = ops.iter().enumerate().filter(|(_, o)| {
+        depth += matches!(o, Op::If(_) | Op::Loop) as i32 - matches!(o, Op::EndIf | Op::EndLoop) as i32;
+        depth == 0 && idle(o) && matches!(o, Op::Load(_, _, a) if shape(any, *a).step == 4)
+    });
+    let (_, at, mut shapes) = row.map(|(i, _)| (i, shape::of(p, Near::Row(Some(i))))).map(|(i, s)| (far(&s), i, s)).filter(|h| h.0 <= all).min_by_key(|h| h.0)?;
+    let v = ops[at].dst()?;
+    // Ciò che serve per leggerlo.
+    let (mut need, mut lead) = (vec![false; writes.len()], vec![false; ops.len()]);
+    need[v.0 as usize] = true;
+    for (i, op) in ops[..=at].iter().enumerate().rev() {
+        if !op.dst().is_some_and(|d| need[d.0 as usize]) {
+            continue;
+        }
+        if !idle(op) {
+            return None;
+        }
+        lead[i] = true;
+        op.src().for_each(|r| need[r.0 as usize] = true);
+    }
+
+    // Per ogni registro: 0 si conta per il lancio, 1 quando il perno cambia, 2 a ogni vettore.
+    let mut level = vec![2u8; writes.len()];
+    // I rami aperti: li sceglie il perno? E quali rami del programma sono così.
+    let (mut open, mut turns) = (Vec::new(), vec![false; ops.len()]);
+    for (i, op) in ops.iter().enumerate() {
+        let up = op.src().map(|r| level[r.0 as usize]).max().unwrap_or(0);
+        if matches!(op, Op::If(_) | Op::Loop) {
+            open.push(*op != Op::Loop && up < 2);
+        }
+        turns[i] = matches!(op, Op::If(_) | Op::Else | Op::EndIf) && open.last() == Some(&true);
+        if matches!(op, Op::EndIf | Op::EndLoop) {
+            open.pop();
+        }
+        if let Some(d) = op.dst().filter(|_| idle(op)) {
+            level[d.0 as usize] = match op {
+                _ if i == at => 1,
+                Op::Sys(..) => 2,
+                Op::Load(..) if open.is_empty() => up,
+                Op::Load(..) => if open.iter().all(|o| *o) { up.max(1) } else { 2 },
+                _ => up,
+            };
+        }
+    }
+    let level = |o: &Op| o.dst().map_or(2, |d| level[d.0 as usize]);
+    let part = |keep: &dyn Fn(usize, &Op) -> bool| -> Ops { ops.iter().enumerate().filter(|(i, o)| keep(*i, o)).map(|(i, o)| (*o, i)).collect() };
+    let launch = part(&|_, o| level(o) == 0);
+    let mut once = prune(part(&|i, o| level(o) == 1 && i != at || turns[i]), |_| false);
+    let each = prune(part(&|_, o| level(o) == 2), idle);
+    // Dove non è uguale per tutti: lo stesso programma coi nomi suoi, e prima la lettura.
+    let n = writes.len() as u32;
+    let mut new: Vec<R> = (0..n).map(|r| R(r + n)).collect();
+    launch.iter().filter_map(|o| o.0.dst()).for_each(|d| new[d.0 as usize] = d);
+    let [find, other] = [true, false].map(|first| {
+        let mut o = part(&|i, o| level(o) > 0 && lead[i] == first);
+        for (o, i) in &mut o {
+            o.map(|r| new[r.0 as usize]);
+            *i += ops.len();
+        }
+        o
+    });
+    let v1 = new[v.0 as usize];
+    once.insert(0, (Op::Un(crate::UnOp::Mov, v, v1), at));
+    shapes.regs.extend(&any.regs);
+    for (a, b) in [(&mut shapes.path, &any.path), (&mut shapes.fork, &any.fork), (&mut shapes.quit, &any.quit)] {
+        a.extend(b);
+    }
+    let pieces = [(Kind::Once, launch), (Kind::Each(None), find), (Kind::Once, once), (Kind::Each(None), each), (Kind::Each(None), other)];
+    let near = vec![true; shapes.regs.len()];
+    let mut plan = settle(pieces.map(|(k, o)| Piece::new(k, o)).into(), 1, None, Some(2), shapes, near, vec![0; 2 * ops.len()], 0);
+    plan.hinge = Some(v1);
+    Some(plan)
+}
+
+/// Toglie le operazioni `idle` che nessuno legge, e i rami rimasti vuoti.
+fn prune(ops: Ops, idle: impl Fn(&Op) -> bool) -> Ops {
+    let mut read = Vec::new();
+    let mut keep = Ops::new();
+    for (op, i) in ops.into_iter().rev() {
+        let empty = matches!(keep.last(), Some((Op::EndIf, _)));
+        match op {
+            Op::Else if empty => continue,
+            Op::If(_) if empty => {
+                keep.pop();
+                continue;
+            }
+            _ if idle(&op) && op.dst().is_some_and(|d| read.get(d.0 as usize) != Some(&true)) => continue,
+            _ => {}
+        }
+        for r in op.src().map(|r| r.0 as usize) {
+            read.resize(read.len().max(r + 1), false);
+            read[r] = true;
+        }
+        keep.push((op, i));
+    }
+    keep.reverse();
+    keep
 }
 
 fn written(ops: &[Op], m: Mem) -> bool {
@@ -313,11 +431,12 @@ pub(crate) fn blocks(p: Code<'_>) -> Plan {
     let [once, each] = first;
     let mut pieces = vec![Piece::new(Kind::Once, once), Piece::new(Kind::Each(None), each)];
     pieces.append(&mut cut.pieces);
-    settle(pieces, 2, None, s, near, early, marks)
+    settle(pieces, 2, None, None, s, near, early, marks)
 }
 
-/// Sceglie la casa dei valori che passano da un pezzo all'altro, e in ogni pezzo chi sta nei registri.
-fn settle(mut pieces: Vec<Piece>, launch: usize, row: Option<usize>, shapes: Shapes, near: Vec<bool>, early: Vec<u32>, marks: u32) -> Plan {
+/// Sceglie la casa dei valori che passano da un pezzo all'altro, e in ogni pezzo chi sta nei registri. Il pezzo `stays` non si fa a ogni
+/// giro: ciò che conta resta a casa sua anche per i prossimi.
+fn settle(mut pieces: Vec<Piece>, launch: usize, row: Option<usize>, stays: Option<usize>, shapes: Shapes, near: Vec<bool>, early: Vec<u32>, marks: u32) -> Plan {
     const NONE: usize = usize::MAX;
     const MANY: usize = usize::MAX - 1;
     // Tutto in fila come verrà eseguito: il giro dei blocchi, o delle righe, è un ciclo.
@@ -351,10 +470,14 @@ fn settle(mut pieces: Vec<Piece>, launch: usize, row: Option<usize>, shapes: Sha
         }
     }
     let mut order: Vec<usize> = (0..n).filter(|&r| whose[r] == MANY && home[r].is_none()).collect();
-    order.sort_by_key(|&r| life[r].0);
+    let mut kept = life.clone();
+    for d in stays.iter().flat_map(|&k| &pieces[k].ops).filter_map(|o| o.0.dst()) {
+        kept[d.0 as usize] = (spans[launch].start, all.len());
+    }
+    order.sort_by_key(|&r| kept[r].0);
     let (shared, own): (Vec<_>, Vec<_>) = order.into_iter().partition(|&r| near[r]);
     let mut real = vec![0; n];
-    let (slots, owns) = (opt::places(&shared, &life, &mut real), opt::places(&own, &life, &mut real));
+    let (slots, owns) = (opt::places(&shared, &kept, &mut real), opt::places(&own, &kept, &mut real));
     shared.iter().for_each(|&r| home[r] = Some(Place::Slot(real[r])));
     own.iter().for_each(|&r| home[r] = Some(Place::Own(real[r])));
     let mut most = 0;
@@ -448,5 +571,5 @@ fn settle(mut pieces: Vec<Piece>, launch: usize, row: Option<usize>, shapes: Sha
             }
         }
     }
-    Plan { pieces, launch, row, shapes, early, marks, home, slots: slots + most, own: owns }
+    Plan { pieces, launch, row, hinge: None, shapes, early, marks, home, slots: slots + most, own: owns }
 }

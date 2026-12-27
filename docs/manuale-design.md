@@ -283,7 +283,7 @@ Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito,
 | `durata-annulla` | 8 s | Biglietto «Annulla» dopo una chiusura o il Cestino. |
 | `durata-luce` | 180 s | Dissolvenza tra due luci. |
 
-Cosa arriva rallenta alla fine, cosa va via accelera, la luce scorre lineare. Niente molle, rimbalzi o zoom. Si posa così: a 0 ms il foglio è 8 punti più in basso e trasparente, a 60 ms al 65% e 3 punti, a 120 ms al suo posto. Si muovono solo rettangoli già disegnati. **Riduci il movimento** porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.
+Cosa arriva rallenta alla fine, cosa va via accelera, la luce scorre lineare. Niente molle, rimbalzi o zoom. Si posa così: a 0 ms il foglio è 8 punti più in basso e trasparente, a 60 ms al 65% e 3 punti, a 120 ms al suo posto. Si muovono solo rettangoli già disegnati. **Cambiando misura** (ingrandito, affiancato, rilasciato sul bordo, tornato com'era) il foglio non salta: scivola dalla cornice vecchia a quella nuova nel tempo dell'apertura, senza rimbalzo. **Riduci il movimento** porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.
 
 ## 6. Icone
 

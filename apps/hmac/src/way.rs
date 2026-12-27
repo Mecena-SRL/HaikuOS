@@ -103,7 +103,8 @@ impl Way {
             (Kind::Keyboard, 3) => { self.serial = a.u(); a.u(); let e = Ev::Key(a.u(), a.u() != 0); self.events.push_back(e); }
             (Kind::Keyboard, 4) => { a.u(); let v = [a.u(), a.u(), a.u()]; self.mods = v[0] | v[1] | v[2]; self.events.push_back(Ev::Mods(self.mods)); }
             (Kind::Keyboard, 5) => self.repeat = (a.u() as i32, a.u() as i32),
-            (Kind::Xdg(p), 0) => { let n = a.u(); self.say(id, 4, &[n]); if let Some(p) = self.panes.get_mut(&p) { p.ready = true; } }
+            // Una finestra appena chiusa può ancora ricevere la sua misura: allo schermo non si risponde più.
+            (Kind::Xdg(p), 0) => { let n = a.u(); if let Some(p) = self.panes.get_mut(&p) { p.ready = true; self.say(id, 4, &[n]); } }
             // Gli stati: 1 ingrandita, 2 schermo intero, 3 la si sta allargando, 4 davanti.
             (Kind::Top(p), 0) => { let (w, h) = (a.u() as i32, a.u() as i32); let s = a.b().chunks_exact(4).fold(0, |o, c| o | 1 << c[0]); self.events.push_back(Ev::Size(p, w, h, s)); }
             (Kind::Top(p), 1) => self.events.push_back(Ev::Close(p)),

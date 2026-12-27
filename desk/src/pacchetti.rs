@@ -8,10 +8,12 @@
 use crate::fs::{Fs, Id, Kind};
 use crate::paint::Bitmap;
 use alloc::borrow::Cow;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use haiku_cushion::files::Store;
 use haiku_pkg::capo::{capo_len, Capo, START};
 use haiku_pkg::{Error, Manifest, Origin, Package, TAIL};
 
@@ -87,8 +89,8 @@ pub enum Op<'a> {
     /// I pezzi ci sono tutti: diventa l'app, al posto di quella di prima. `Lascia`: non se ne fa niente.
     Metti(&'a str),
     Lascia(&'a str),
-    /// I file che un'app Linux tiene per sé (`linux::Run`), tutti insieme.
-    Casa(&'a str, &'a [u8]),
+    /// I file di `Disco::vecchia` sono passati in `Disco::casa`: il pezzo di prima si toglie.
+    Casa(&'a str),
 }
 
 struct Voce {
@@ -105,8 +107,10 @@ pub struct Disco {
     pub fai: fn(Op) -> bool,
     /// Un tratto di un'app: id, sta nel Cestino, da che byte, quanti al massimo.
     pub leggi: fn(&str, bool, u64, usize) -> Option<Vec<u8>>,
-    /// Quello che ha salvato `Op::Casa`.
-    pub casa: fn(&str) -> Option<Vec<u8>>,
+    /// I file che un'app Linux, Windows o Mac tiene per sé (`linux::Run`), uno per uno.
+    pub casa: fn(&str) -> Option<Rc<dyn Store>>,
+    /// Fino a dicembre 2026 stavano tutti in un pezzo solo.
+    pub vecchia: fn(&str) -> Option<Vec<u8>>,
     /// Seme della chiave con cui questo computer firma le app che prepara lui.
     pub seme: fn() -> Option<[u8; 32]>,
 }
@@ -156,12 +160,12 @@ pub(crate) fn disco(o: Op) -> bool {
     il_disco().is_none_or(|d| (d.fai)(o))
 }
 
-/// I file che l'app Linux `id` ha salvato per sé, e salvarli.
-pub fn casa(id: &str) -> Option<Vec<u8>> {
+/// I file che l'app `id` tiene per sé.
+pub fn casa(id: &str) -> Option<Rc<dyn Store>> {
     il_disco().and_then(|d| (d.casa)(id))
 }
-pub fn salva_casa(id: &str, b: &[u8]) -> bool {
-    il_disco().is_some_and(|d| (d.fai)(Op::Casa(id, b)))
+pub(crate) fn casa_vecchia(id: &str) -> Option<Vec<u8>> {
+    il_disco().and_then(|d| (d.vecchia)(id))
 }
 
 /// Un'app installata, sul disco, letta a pezzi: gli ultimi restano in memoria.
@@ -412,6 +416,9 @@ pub fn icona_di(n: u8) -> Option<Bitmap> {
 
 /// I byte di `f`: in memoria, o dal disco se è un'app installata.
 pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
+    if let Some(b) = fs.dal_disco(f) {
+        return b.ok().map(Cow::Owned);
+    }
     match &fs.get(f)?.kind {
         Kind::Office(b) if b.is_empty() => {
             let a = fs.installate.iter().find(|a| a.file == f)?;
@@ -797,9 +804,6 @@ pub mod prove {
     /// Un disco finto: (id, nel Cestino) → byte.
     static DISCO: std::sync::Mutex<std::collections::BTreeMap<(String, bool), Vec<u8>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-    /// Quello che le app Linux hanno salvato per sé.
-    static CASE: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-
     pub fn disco_finto() {
         set_disco(Disco {
             fai: |o| {
@@ -816,19 +820,19 @@ pub mod prove {
                         d.insert((id.into(), false), b);
                     }
                     Op::Lascia(id) => drop(d.remove(&(alloc::format!(".{id}"), false))),
-                    Op::Casa(id, b) => drop(CASE.lock().unwrap().insert(id.into(), b.into())),
                     Op::Scrivi(id, b) => drop(d.insert((id.into(), false), b.into())),
                     Op::Sposta(id, c) => {
                         let Some(b) = d.remove(&(id.into(), !c)) else { return false };
                         d.insert((id.into(), c), b);
                     }
                     Op::Togli(id, c) => drop(d.remove(&(id.into(), c))),
-                    Op::Dati(id) => drop(CASE.lock().unwrap().remove(id)),
+                    Op::Casa(_) | Op::Dati(_) => {}
                 }
                 true
             },
             leggi: |id, c, at, n| DISCO.lock().unwrap().get(&(id.into(), c)).map(|b| b.iter().skip(at as usize).take(n).copied().collect()),
-            casa: |id| CASE.lock().unwrap().get(id).cloned(),
+            casa: |_| None,
+            vecchia: |_| None,
             seme: || Some([9; 32]),
         });
     }

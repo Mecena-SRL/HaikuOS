@@ -25,7 +25,7 @@ pub const LINE: [f64; 4] = hex(0xE0DFDD);
 pub const INK: [f64; 4] = hex(0x0D1B2E);
 pub const PALE: [f64; 4] = hex(0xA6A9AD);
 pub const LIGHT: [f64; 4] = hex(0x2B59E8);
-const SOFT: [f64; 4] = hex(0xF2ECE4);
+pub const SOFT: [f64; 4] = hex(0xF2ECE4);
 #[derive(Default)] pub struct Menu { title: Ref, items: Vec<Ref>, del: Ref, up: Ref, hand: bool, least: f64 }
 #[derive(Default)] pub struct Item { title: Ref, act: Sel, to: Ref, key: Ref, mods: usize, tag: isize, off: bool, hidden: bool, state: isize, sub: Ref, menu: Ref, line: bool, image: Ref, tip: Ref, rep: Ref, indent: isize, view: Ref, alt: bool, rich: Ref, id: Ref }
 impl Drop for Menu { fn drop(&mut self) { unsafe { for &i in &self.items { item(i).menu = 0; objc_release(i); } objc_release(self.title); } } }
@@ -50,6 +50,26 @@ class! { NSMenu: NSObject, 1 dies gone_menu;
     - "popUpMenuPositioningItem:atLocation:inView:"(o, i: Ref, p: Point, v: Ref) -> bool { let (w, at) = if v != 0 { (send!(v, "window"), send!(v, "convertPoint:toView:", p, 0usize => Point)) } else { let w = if view::KEY != 0 { view::KEY } else { view::MAIN }; if w == 0 { return false; } let r = view::inner(w); (w, Point { x: p.x - r.at.x, y: p.y - r.at.y }) }; let up = if i == 0 { 0.0 } else { lay(o).rows.iter().find(|r| r.0 == i).map_or(0.0, |r| r.1) }; pop(o, w, Point { x: at.x, y: at.y + up }) }
     + "popUpContextMenu:withEvent:forView:"(_c, m: Ref, e: Ref, v: Ref) { let w = if v != 0 { send!(v, "window") } else { view::by_number(ev(e).who) }; pop(m, w, ev(e).at); } + "popUpContextMenu:withEvent:forView:withFont:"(c, m: Ref, e: Ref, v: Ref, _f: Ref) { send!(c, "popUpContextMenu:withEvent:forView:", m, e, v => ()) }
 }
+// Dai file delle finestre: i menu che il programma mette nella barra si riconoscono dal nome.
+more! { NSMenu; - "_setMenuName:"(_o, _n: Ref) {} - "initWithCoder:"(o, c: Ref) -> Ref {
+    let r = nib::Reader(c);
+    copy(&mut menu(o).title, r.get("NSTitle"));
+    menu(o).hand = r.on("NSNoAutoenable");
+    for i in r.list("NSMenuItems") { insert(o, i, isize::MAX) }
+    match r.text("NSName").as_deref() { Some("_NSMainMenu") => send!(NSApp, "setMainMenu:", o => ()), Some("_NSWindowsMenu") => send!(NSApp, "setWindowsMenu:", o => ()), Some("_NSServicesMenu") => send!(NSApp, "setServicesMenu:", o => ()), _ => {} }
+    o
+} }
+more! { NSMenuItem; - "initWithCoder:"(o, c: Ref) -> Ref {
+    let (r, i) = (nib::Reader(c), item(o));
+    (i.tag, i.state, i.indent, i.to) = (r.int("NSTag") as isize, r.int("NSState") as isize, r.int("NSIndent") as isize, r.get("NSTarget"));
+    (i.off, i.hidden, i.line, i.alt, i.mods) = (r.on("NSIsDisabled"), r.on("NSIsHidden"), r.on("NSIsSeparator"), r.on("NSIsAlternate"), r.int("NSKeyEquivModMask") as usize);
+    for (p, k) in [(&mut i.title, "NSTitle"), (&mut i.key, "NSKeyEquiv"), (&mut i.tip, "NSToolTip")] { let t = r.get(k); copy(p, if t == 0 { words("") } else { t }); }
+    objc_storeStrong(&mut i.image, r.get("NSImage"));
+    objc_storeStrong(&mut i.rep, r.get("NSRepObject"));
+    let m = r.get("NSSubmenu");
+    if m != 0 { send!(o, "setSubmenu:", m => ()); } else { i.act = nib::named_sel(&r.text("NSAction").unwrap_or_default()); }
+    o
+} }
 /// Un tratto che si può accendere: la striscia se ne accorge solo dai titoli.
 unsafe fn touched(o: Ref) { changed(item(o).menu) }
 class! { NSMenuItem: NSObject, 1 dies gone_item;
@@ -198,7 +218,7 @@ pub unsafe fn takes(e: &Ev) -> bool {
     let n = (*&raw const OPEN).len();
     if n == 0 { return false; }
     let find = |p: usize| (*&raw const OPEN).iter().position(|o| o.pane == p).unwrap_or(usize::MAX);
-    let bar = || FROM.0 != 0 && UNDER == usize::MAX && PLACE.y < win(FROM.0).bar;
+    let bar = || FROM.0 != 0 && UNDER == usize::MAX && PLACE.y < view::strip(FROM.0);
     match *e {
         Ev::Enter(p) => { UNDER = find(p); app::hover(p); way::cursor(1); }
         Ev::Leave(p) => { let i = find(p); if i != usize::MAX && n == i + 1 { light(i, -1, false); } UNDER = usize::MAX; }
@@ -320,15 +340,15 @@ pub unsafe fn strip(o: Ref, c: Ref, w: f64, h: f64) {
         text::write(c, &t, font(n == 0), a + 9.0, h - BAR / 2.0 - 4.5);
     }
 }
-unsafe fn again(w: Ref) { if w == 0 || !view::windows().contains(&w) { return; } let k = win(w); let r = view::inner(w); k.dirty = k.dirty.all(rect(0.0, r.size.h, r.size.w, k.bar)); k.needs = true; }
+unsafe fn again(w: Ref) { if w == 0 || !view::windows().contains(&w) { return; } let k = win(w); let r = view::inner(w); k.dirty = k.dirty.all(rect(0.0, r.size.h + k.band, r.size.w, view::strip(w))); k.needs = true; }
 /// Il puntatore si muove: vero se è sulla striscia, che non è del programma.
 pub unsafe fn strip_move(w: Ref, x: f64, y: f64) -> bool {
-    let on = win(w).bar > 0.0 && y < win(w).bar;
+    let on = y < view::strip(w);
     let now = if on { way::cursor(1); (w, box_at(w, x)) } else { (0, usize::MAX) };
     if now != HOVER { let old = core::mem::replace(&mut *&raw mut HOVER, now); again(old.0); again(now.0); }
     on
 }
-unsafe fn drop_down() { let b = boxes(FROM.0); if let Some(b) = b.get(FROM.1) { open(item(b.2).sub, win(FROM.0).pane, b.0, win(FROM.0).bar - 1.0); } again(FROM.0); }
+unsafe fn drop_down() { let b = boxes(FROM.0); if let Some(b) = b.get(FROM.1) { open(item(b.2).sub, win(FROM.0).pane, b.0, view::strip(FROM.0) - 1.0); } again(FROM.0); }
 pub unsafe fn strip_press(w: Ref) -> bool {
     if HOVER.0 != w || w == 0 { return false; }
     if HOVER.1 == usize::MAX || modal() != 0 && modal() != w { return true; }

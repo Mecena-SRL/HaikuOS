@@ -147,6 +147,9 @@ c! {
     fn SecCertificateCopySubjectSummary(c: Ref) -> Ref { match thing(c) { Some(Thing::Cert(b)) => owner(b).map_or(0, |t| new(&t)), _ => 0 } }
     fn SecCertificateCopyCommonName(c: Ref, o: *mut Ref) -> i32 { *o = SecCertificateCopySubjectSummary(c); 0 }
     fn SecCertificateGetTypeID() -> usize { 100 } fn SecPolicyGetTypeID() -> usize { 101 } fn SecTrustGetTypeID() -> usize { 102 } fn SSLContextGetTypeID() -> usize { 103 } fn SecIdentityGetTypeID() -> usize { 104 } fn SecKeyGetTypeID() -> usize { 105 }
+    // Il programma che guarda la propria firma: qui nessun permesso speciale.
+    fn SecCodeCopySelf(_f: u32, o: *mut Ref) -> i32 { *o = coll::empty_map(); 0 }
+    fn SecCodeCopySigningInformation(_c: Ref, _f: u32, o: *mut Ref) -> i32 { *o = coll::empty_map(); 0 }
     fn SecPolicyCreateSSL(_server: bool, host: Ref) -> Ref { made(Body::Sec(Thing::Policy(if host == 0 { None } else { Some(string(host)) }))) }
     fn SecPolicyCreateBasicX509() -> Ref { SecPolicyCreateSSL(true, 0) }
     fn SecPolicyCreateRevocation(_f: usize) -> Ref { SecPolicyCreateSSL(true, 0) }

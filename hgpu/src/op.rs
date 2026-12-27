@@ -306,7 +306,7 @@ impl TriOp {
     pub fn eval(self, a: u32, b: u32, c: u32) -> u32 {
         match self {
             TriOp::Mad => a.wrapping_mul(b).wrapping_add(c),
-            TriOp::FMad => BinOp::FAdd.eval(BinOp::FMul.eval(a, b), c),
+            TriOp::FMad => math::fma(f32::from_bits(a), f32::from_bits(b), f32::from_bits(c)).to_bits(),
             TriOp::Sel => if a != 0 { b } else { c },
         }
     }

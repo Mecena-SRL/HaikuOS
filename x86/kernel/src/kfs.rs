@@ -21,8 +21,9 @@ use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
-use haiku_desk::apps::diapason::{nastri, suoni};
-use core::cell::RefCell;
+use haiku_desk::apps::diapason::{consegna, nastri, suoni};
+use core::cell::{Cell, RefCell};
+use haiku_cushion::files::{Item, Stat, Store, What};
 use alloc::rc::Rc;
 
 const SPB: u64 = (BS / 512) as u64;
@@ -112,9 +113,11 @@ struct State {
     alerts: Vec<(String, String)>,
     /// Casa aperta dell'utente della sessione (`/Users/<nome>`).
     home: Option<String>,
+    /// I brani di casa che la scrivania conosce (`musica_numero`).
+    brani: Vec<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new() };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -1073,39 +1076,59 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
     fai().is_ok()
 }
 
-/// Le registrazioni di Diapason, nella Musica di chi le fa.
-pub static NASTRI: nastri::Casa = nastri::Casa { lungo: nastro_lungo, leggi: nastro_leggi, scrivi: nastro_scrivi, libera: crate::mem::heap_free };
+/// Le registrazioni di Diapason, in una cartella della Musica di chi le fa.
+pub static NASTRI: nastri::Casa = nastri::Casa {
+    lungo: |n| musica_lungo(&nastro(n)?),
+    leggi: |n, at, q| musica_pezzo(&nastro(n)?, at, q),
+    scrivi: |n, at, b, fine| nastro(n).is_some_and(|n| musica_scrivi(&n, at, b, fine)),
+    libera: crate::mem::heap_free,
+};
+/// I brani che Diapason consegna: nella Musica, dove li trova anche l'app Musica.
+pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).is_some(), scrivi: musica_scrivi, numero: musica_finito, via: |n| musica_sposta(n, None) };
 
-fn nastro_dir() -> String {
-    format!("{}/Diapason", st().home.as_ref().map_or_else(|| "/Library/Audio".into(), |h| format!("{h}/Music")))
+/// Nel numero di un file che sta in casa, e non su una chiavetta (`Fs::fetch`).
+pub const DI_CASA: u64 = 1 << 63;
+/// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
+const TESTA_BRANO: usize = 192 << 10;
+
+fn nastro(nome: &str) -> Option<String> {
+    (!nome.contains('/')).then(|| format!("Diapason/{nome}"))
 }
 
-fn nastro_lungo(nome: &str) -> Option<u64> {
-    let path = format!("{}/{nome}", nastro_dir());
+/// Il posto di un file della Musica di chi usa il computer.
+fn in_musica(nome: &str) -> String {
+    match &st().home {
+        Some(h) => format!("{h}/Music/{nome}"),
+        None => format!("/Library/Audio/Music/{nome}"),
+    }
+}
+
+fn musica_lungo(nome: &str) -> Option<u64> {
+    let path = in_musica(nome);
     let s = st();
     let p = s.pool.as_mut()?;
     p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
 }
 
-fn nastro_leggi(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
-    let path = format!("{}/{nome}", nastro_dir());
+fn musica_pezzo(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+    let path = in_musica(nome);
     let s = st();
     let p = s.pool.as_mut()?;
     p.lookup(s.fs, &path).and_then(|i| p.read(s.fs, i, at, n)).ok()
 }
 
-/// Mentre si registra niente `sync` a ogni tratto: ci pensa il pool quando ne ha abbastanza in memoria.
-fn nastro_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
-    if nome.contains('/') {
+/// Mentre si registra o si consegna niente `sync` a ogni tratto: ci pensa il pool quando ne ha abbastanza in memoria.
+fn musica_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
+    if nome.split('/').any(|x| x.is_empty() || x.starts_with('.')) {
         return false;
     }
-    let dir = nastro_dir();
-    let path = format!("{dir}/{nome}");
+    let path = in_musica(nome);
+    let dir = path.rsplit_once('/').map_or("", |x| x.0);
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
     let mut fai = || {
         let ino = match p.lookup(s.fs, &path) {
-            Err(Error::NotFound) => p.mkdir_all(s.fs, &dir).and_then(|_| p.create(s.fs, &path))?,
+            Err(Error::NotFound) => p.mkdir_all(s.fs, dir).and_then(|_| p.create(s.fs, &path))?,
             i => i?,
         };
         p.write(s.fs, ino, at, data)?;
@@ -1114,13 +1137,214 @@ fn nastro_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
     fai().is_ok()
 }
 
+fn musica_numero(nome: &str) -> u64 {
+    let v = &mut st().brani;
+    v.push(nome.into());
+    DI_CASA | (v.len() - 1) as u64
+}
+
+/// Un file consegnato è tutto sul disco.
+fn musica_finito(nome: &str) -> u64 {
+    crate::console::puts(&format!("[musica] scritto {nome}, {} KB\n", musica_lungo(nome).unwrap_or(0) >> 10));
+    musica_numero(nome)
+}
+
+/// Tutto un brano di casa, se in memoria c'è posto: due volte, mentre passa a chi lo suona.
+pub fn musica_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
+    let nome = st().brani.get((h & !DI_CASA) as usize).ok_or("Il disco non risponde")?.clone();
+    let n = musica_lungo(&nome).ok_or("Il file non c'è più")? as usize;
+    if crate::mem::heap_free() < 2 * n + (24 << 20) {
+        return Err("Memoria insufficiente per un file così grande");
+    }
+    musica_pezzo(&nome, 0, n).ok_or("Il disco non risponde")
+}
+
+/// I brani nella Musica di chi è entrato, e nelle cartelle lì dentro: cartella, nome, inizio, numero e grandezza. Le
+/// registrazioni restano di Diapason.
+pub fn musica_files() -> Vec<(String, String, Vec<u8>, u64, u64)> {
+    let s = st();
+    s.brani.clear();
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut cartelle = alloc::vec![String::new()];
+    while let Some(c) = cartelle.pop() {
+        for e in p.readdir(s.fs, in_musica(&c).trim_end_matches('/')).unwrap_or_default().into_iter().filter(|e| !e.name.starts_with('.')) {
+            let nome = if c.is_empty() { e.name.clone() } else { format!("{c}/{}", e.name) };
+            match e.ftype {
+                kintsugi::FileType::File if out.len() < 512 => {
+                    let Ok(size) = p.stat(s.fs, e.ino).map(|x| x.size) else { continue };
+                    let Ok(b) = p.read(s.fs, e.ino, 0, TESTA_BRANO.min(size as usize)) else { continue };
+                    out.push((c.clone(), e.name, b, musica_numero(&nome), size));
+                }
+                kintsugi::FileType::Dir if c.is_empty() && nome != "Diapason" => cartelle.push(nome),
+                _ => {}
+            }
+        }
+    }
+    if !out.is_empty() {
+        crate::console::puts(&format!("[musica] {} in casa\n", out.len()));
+    }
+    out
+}
+
+/// Un file della Musica prende un altro nome, o (`None`) si cancella; una cartella rimasta vuota se ne va.
+fn musica_sposta(nome: &str, dove: Option<&str>) {
+    let (da, a) = (in_musica(nome), dove.map(in_musica));
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return };
+    let _ = match a {
+        Some(a) => p.mkdir_all(s.fs, a.rsplit_once('/').map_or("", |x| x.0)).and_then(|_| p.rename(s.fs, &da, &a)),
+        None => p.unlink(s.fs, &da),
+    };
+    if let Some((c, _)) = nome.rsplit_once('/') {
+        let _ = p.rmdir(s.fs, &in_musica(c));
+    }
+    let _ = p.sync();
+}
+
+/// Un brano cancellato, rinominato o spostato sulla scrivania lo è anche sul disco.
+pub fn musica_segui(fs: &haiku_desk::fs::Fs) {
+    let musica = fs.path(fs.music) + "/";
+    for i in 0..st().brani.len() {
+        let era = st().brani[i].clone();
+        let dove = fs.di_casa(DI_CASA | i as u64).map(|f| fs.path(f));
+        match dove.as_deref().map(|d| d.strip_prefix(&*musica)) {
+            _ if era.is_empty() => {}
+            None => {
+                musica_sposta(&era, None);
+                st().brani[i].clear();
+            }
+            Some(Some(d)) if d != era => {
+                musica_sposta(&era, Some(d));
+                st().brani[i] = d.into();
+            }
+            _ => {}
+        }
+    }
+}
+
 fn app_casa(id: &str) -> String {
     format!("/Library/Application Support/{id}/casa")
 }
 
-/// I file che un'app Linux tiene per sé.
-pub fn app_home(id: &str) -> Option<Vec<u8>> {
+/// I file che un'app teneva per sé fino a dicembre 2026, in un pezzo solo.
+pub fn app_vecchia(id: &str) -> Option<Vec<u8>> {
     read(&app_casa(id))
+}
+
+/// I file che un'app Linux, Windows o Mac tiene per sé: in questa cartella, uno per uno. Il numero è l'inode.
+struct Casa {
+    dir: String,
+    /// C'è qualcosa da chiudere.
+    nuovo: Cell<bool>,
+}
+
+pub fn app_home(id: &str) -> Option<Rc<dyn Store>> {
+    let c = Casa { dir: format!("/Library/Application Support/{id}/home"), nuovo: Cell::new(false) };
+    c.con(|p, fs| p.mkdir_all(fs, &c.dir))?;
+    Some(Rc::new(c))
+}
+
+impl Casa {
+    fn con<R>(&self, f: impl FnOnce(&mut Pool, DsId) -> Result<R, Error>) -> Option<R> {
+        let s = st();
+        f(s.pool.as_mut()?, s.fs).ok()
+    }
+    fn cambia(&self, f: impl FnOnce(&mut Pool, DsId) -> Result<(), Error>) -> bool {
+        self.nuovo.set(true);
+        self.con(f).is_some()
+    }
+    fn p(&self, path: &str) -> String {
+        format!("{}/{path}", self.dir)
+    }
+    /// Fa `f` su `path`; se non riesce perché manca la cartella, la fa e riprova.
+    fn dentro<R>(p: &mut Pool, fs: DsId, path: &str, f: impl Fn(&mut Pool) -> Result<R, Error>) -> Result<R, Error> {
+        match (f(p), path.rsplit_once('/')) {
+            (Err(Error::NotFound), Some((d, _))) => p.mkdir_all(fs, d).and_then(|_| f(p)),
+            (r, _) => r,
+        }
+    }
+}
+
+impl Store for Casa {
+    fn all(&self) -> Vec<Item> {
+        let (mut v, mut dirs) = (Vec::new(), alloc::vec![String::new()]);
+        while let Some(d) = dirs.pop() {
+            for e in self.con(|p, fs| p.readdir(fs, &self.p(&d))).unwrap_or_default() {
+                let path = if d.is_empty() { e.name } else { format!("{d}/{}", e.name) };
+                let Some(x) = self.con(|p, fs| p.stat(fs, e.ino)) else { continue };
+                let (what, to) = match e.ftype {
+                    kintsugi::FileType::Dir => (What::Dir, None),
+                    kintsugi::FileType::File => (What::File, None),
+                    kintsugi::FileType::Symlink => (What::Link, self.con(|p, fs| p.readlink(fs, &self.p(&path)))),
+                };
+                if what == What::Dir {
+                    dirs.push(path.clone());
+                }
+                v.push(Item { path, n: e.ino, stat: Stat { what, size: x.size, mtime: x.mtime.max(0) as u64 * 1_000_000_000, exec: x.mode & 0o100 != 0 }, to: to.unwrap_or_default() });
+            }
+        }
+        v
+    }
+    fn read(&self, n: u64, off: u64, len: usize) -> Vec<u8> {
+        self.con(|p, fs| p.read(fs, n, off, len)).unwrap_or_default()
+    }
+    fn write(&self, n: u64, off: u64, b: &[u8]) -> bool {
+        self.room().0 >= b.len() as u64 && self.cambia(|p, fs| p.write(fs, n, off, b).map(|_| ()))
+    }
+    fn resize(&self, n: u64, len: u64) -> bool {
+        self.cambia(|p, fs| p.truncate(fs, n, len))
+    }
+    fn make(&self, path: &str, what: What, to: &str) -> Option<u64> {
+        let path = self.p(path);
+        self.nuovo.set(true);
+        self.con(|p, fs| {
+            Self::dentro(p, fs, &path, |p| match what {
+                What::Dir => p.mkdir(fs, &path),
+                // C'è già: l'ha fatto adesso un'altra finestra della stessa app, e vince l'ultima che scrive.
+                What::File => p.create(fs, &path).or_else(|e| if e == Error::Exists { p.lookup(fs, &path).and_then(|i| p.truncate(fs, i, 0).map(|_| i)) } else { Err(e) }),
+                What::Link => p.symlink(fs, &path, to),
+            })
+        })
+    }
+    fn rename(&self, from: &str, to: &str) -> bool {
+        let (a, b) = (self.p(from), self.p(to));
+        self.cambia(|p, fs| Self::dentro(p, fs, &b, |p| p.lookup(fs, &a).ok().map_or(Err(Error::Exists), |_| p.rename(fs, &a, &b))))
+    }
+    fn remove(&self, path: &str) -> bool {
+        let f = self.p(path);
+        self.cambia(|p, fs| p.unlink(fs, &f).or_else(|_| p.rmdir(fs, &f)))
+    }
+    fn set_exec(&self, path: &str, on: bool) {
+        self.cambia(|p, fs| p.chmod(fs, &self.p(path), if on { 0o755 } else { 0o644 }, 0, 0));
+    }
+    /// Un ventesimo del disco, al massimo 256 MB, resta al sistema.
+    fn room(&self) -> (u64, u64) {
+        self.con(|p, fs| p.available(fs).map(|f| (f, p.space().1))).map_or((0, 0), |(f, all)| (f.saturating_sub((all / 20).min(256 << 20)), all))
+    }
+    fn sync(&self) {
+        if self.nuovo.replace(false) {
+            self.con(|p, _| p.sync());
+        }
+    }
+}
+
+/// Toglie una cartella con tutto quello che contiene.
+fn togli(p: &mut Pool, fs: DsId, dir: String) {
+    let mut dirs = alloc::vec![dir];
+    let mut i = 0;
+    while let Some(d) = dirs.get(i).cloned() {
+        for e in p.readdir(fs, &d).unwrap_or_default() {
+            let f = format!("{d}/{}", e.name);
+            if e.ftype == kintsugi::FileType::Dir {
+                dirs.push(f);
+            } else {
+                let _ = p.unlink(fs, &f);
+            }
+        }
+        i += 1;
+    }
+    dirs.iter().rev().for_each(|d| _ = p.rmdir(fs, d));
 }
 
 /// Seme della chiave con cui questo computer firma le app che prepara: nasce la prima volta che serve.
@@ -1152,7 +1376,7 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
         }
         Op::Metti(id) => p.sync().and_then(|_| p.rename(s.fs, &temp(id), &app_file(id, false))),
         Op::Lascia(id) => p.unlink(s.fs, &temp(id)),
-        Op::Casa(id, b) => p.mkdir_all(s.fs, &format!("/Library/Application Support/{id}")).and_then(|_| p.write_file(s.fs, &app_casa(id), b)).map(|_| ()),
+        Op::Casa(id) => p.unlink(s.fs, &app_casa(id)),
         // Scrittura completa su un file a parte, poi il nome: a metà resta l'app di prima.
         Op::Scrivi(id, b) => {
             let temp = temp(id);
@@ -1164,13 +1388,8 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
         }
         Op::Sposta(id, cestino) => p.rename(s.fs, &app_file(id, !cestino), &app_file(id, cestino)),
         Op::Togli(id, cestino) => p.unlink(s.fs, &app_file(id, cestino)),
-        // La cartella dei dati è piatta (`user::iso_file`).
         Op::Dati(id) => {
-            let dir = format!("/Library/Application Support/{id}");
-            for e in p.readdir(s.fs, &dir).unwrap_or_default() {
-                let _ = p.unlink(s.fs, &format!("{dir}/{}", e.name));
-            }
-            let _ = p.rmdir(s.fs, &dir); // chi non ha mai salvato non ce l'ha
+            togli(p, s.fs, format!("/Library/Application Support/{id}"));
             Ok(())
         }
     };
@@ -1188,6 +1407,8 @@ pub fn apps() -> Vec<(String, u64, bool)> {
             if e.name.starts_with('.') && e.name.ends_with(".nuova") {
                 let _ = p.unlink(s.fs, &path);
             } else if let (Some(id), Ok(x)) = (e.name.strip_suffix(".hpk"), p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i))) {
+                // I file che aveva ancora aperti dopo averli tolti, quando il computer si è spento.
+                togli(p, s.fs, format!("/Library/Application Support/{id}/home/{}", haiku_cushion::files::GONE));
                 v.push((id.into(), x.size, cestino));
             }
         }

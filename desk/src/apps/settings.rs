@@ -32,6 +32,7 @@ pub enum Pane {
     Windows,
     Keys,
     Display,
+    Sound,
     Alerts,
     Privacy,
     Security,
@@ -45,7 +46,7 @@ pub enum Pane {
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 17] = [
+const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -53,6 +54,7 @@ const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
     (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
+    (Pane::Sound, Sym::Volume, "Suono", "Volume, uscita e microfono"),
     (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
     (Pane::Privacy, Sym::Control, "Permessi", "Cosa possono fare le app"),
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
@@ -66,7 +68,7 @@ const PANES: [(Pane, Sym, &str, &str); 17] = [
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 17] = [
+pub const PANE_WORDS: [&str; 18] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -74,6 +76,7 @@ pub const PANE_WORDS: [&str; 17] = [
     "finestre fogli sigillo pulsanti titolo animazioni",
     "tastiera scorciatoie tasti mouse mano comandi",
     "schermo testo carattere dimensione forma telefono tablet console risoluzione",
+    "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
@@ -204,6 +207,9 @@ const FOUND: u16 = 4000;
 const LUCI: u16 = 2200;
 /// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini.
 const BT: u16 = 2100;
+/// Suono: uscita automatica e poi le uscite, da 50 lo stesso per il microfono.
+const SUONO: u16 = 1200;
+const SUONO_IN: u16 = SUONO + 50;
 
 pub struct Settings {
     pub pane: Pane,
@@ -268,6 +274,8 @@ pub struct Settings {
     /// Il Bluetooth com'è disegnato, e l'abbinato di cui «Dimentica» aspetta la conferma.
     bt: (bool, Option<crate::bluetooth::Stato>),
     bt_via: Option<crate::bluetooth::Id>,
+    /// Il volume e le porte del suono come sono disegnati.
+    suono: (i32, Vec<crate::porte::Porta>),
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -410,7 +418,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -659,6 +667,11 @@ impl Settings {
                 }
                 return;
             }
+            SUONO..=1299 => {
+                use crate::porte as s;
+                let (entra, k) = (id >= SUONO_IN, (id - SUONO) as usize % 50);
+                return s::scegli(entra, self.suono.1.iter().filter(|q| q.ingresso == entra).nth(k.wrapping_sub(1)));
+            }
             603 => {
                 crate::wifi::accendi(!crate::wifi::acceso());
                 (self.rete, self.esito) = (None, String::new());
@@ -764,6 +777,7 @@ impl Settings {
             103 => c.magnify = 100 + v * 100 / 1000,
             101 => c.dock_size = 32 + v * 48 / 1000,
             102 => c.text_pct = 100 + v * 100 / 1000,
+            104 => return (cx.media.volume, cx.media.muto) = (v, 0),
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -1288,6 +1302,41 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.pw_online, 620);
                 y = gruppo::nota(p, area.x, y, area.w, "Acceso: escono solo i primi 5 caratteri dell'impronta di ogni password (mai la password) verso api.pwnedpasswords.com.", &th);
             }
+            Pane::Sound => {
+                use crate::porte as s;
+                self.suono = (cx.media.volume, s::porte());
+                let (volume, porte) = self.suono.clone();
+                let g = group!(1);
+                let c = line!(g, 0, "Volume", "");
+                self.slider(p, cx, c, volume, &format!("{}%", volume.clamp(0, 1000) / 10), 104);
+                for (entra, nome, id) in [(false, "Uscita", SUONO), (true, "Microfono", SUONO_IN)] {
+                    let v: Vec<_> = porte.iter().filter(|q| q.ingresso == entra).take(48).collect();
+                    y = gruppo::titolo(p, area.x, y, area.w, nome, &th);
+                    if v.is_empty() {
+                        let g = group!(1);
+                        line!(g, 0, if entra { "Nessun microfono" } else { "Nessuna scheda audio" }, "Appena si collega, compare qui", 0);
+                        continue;
+                    }
+                    let (auto, come) = if entra { ("Automatico", "Quello del computer o USB; quello delle cuffie Bluetooth se non ce n'è un altro") } else { ("Automatica", "Le cuffie appena ci sono, se no gli altoparlanti") };
+                    let mut righe = vec![Riga::new(auto, come).segno(Segno::Sym(Sym::Sliders)).scelta(s::voluta(entra).is_none())];
+                    righe.extend(v.iter().map(|q| {
+                        let (nome, vera) = q.nome();
+                        let r = Riga::new(nome, q.nota()).segno(Segno::Sym(q.segno())).scelta(s::scelta(q));
+                        let r = if vera { r.vera() } else { r };
+                        match (q.collegata, q.usata) {
+                            (false, _) => r.fine(Fine::Pillole(vec![(tr("Non collegato").into(), th.text2)])),
+                            (_, true) => r.fine(Fine::Pillole(vec![(tr("In uso").into(), th.accent)])),
+                            _ => r,
+                        }
+                    }));
+                    let (zone, giu) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &righe, &th);
+                    y = giu;
+                    for (k, (r, _)) in zone.into_iter().enumerate() {
+                        self.rows.push(r);
+                        self.hit(r, id + k as u16, righe[k].scelto());
+                    }
+                }
+            }
             Pane::Alerts => {
                 let g = group!(3);
                 let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto", 40);
@@ -1523,7 +1572,7 @@ impl Settings {
                                 self.hit(bottone(c, 0), BT + 40 + k as u16, false);
                             }
                         }
-                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie non si usa ancora.", &th);
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie si usa quando il computer non ne ha un altro, o se lo scegli in Suono.", &th);
                     }
                 } else {
                     let g = group!(1);
@@ -1894,7 +1943,7 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        let radio = self.radio_tick();
+        let radio = self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {
@@ -1925,6 +1974,7 @@ impl App for Settings {
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
             "bluetooth" => Pane::Bluetooth,
+            "suono" => Pane::Sound,
             "sicurezza" | "password" => Pane::Security,
             "privacy" | "permessi" => Pane::Privacy,
             "sistema" | "aggiornamenti" => Pane::Updates,

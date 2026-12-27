@@ -10,7 +10,7 @@ fn main() {
         let fuori = std::panic::catch_unwind(|| {
             let s = banco::traduci(&spv, &[]).map_err(|e| format!("{e:?}"))?;
             let gruppi = [n[0], n[1], n[2]];
-            let [lento, svelto] = [false, true].map(|v| banco::esegui(&s, &entra, n[3] as usize, gruppi, v));
+            let [lento, svelto] = [false, true].map(|v| banco::esegui(s.code().unwrap(), &entra, n[3] as usize, gruppi, v));
             if lento != svelto {
                 return Err("il compilato è diverso dall'interprete".to_string());
             }

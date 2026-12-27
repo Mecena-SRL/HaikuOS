@@ -194,6 +194,12 @@ fixed! {
     kCFAllocatorNull NOTHING NSObject Alloc([1; 9]); kCFAllocatorUseContext CONTEXT NSObject Alloc([0; 9]);
     kCFNumberPositiveInfinity INF NSNumber Real(f64::INFINITY, 6); kCFNumberNegativeInfinity MINUS_INF NSNumber Real(f64::NEG_INFINITY, 6); kCFNumberNaN NAN NSNumber Real(f64::NAN, 6);
 }
+/// L'elenco e il dizionario vuoti che i programmi scrivono come `@[]` e `@{}`: il nome è l'oggetto stesso. Li riempie `voids`, all'avvio.
+static mut NO_LIST: Obj = Obj { front: front(objc::EVER), class: &raw const found::NSMutableArray.class, body: Null };
+static mut NO_DICT: Obj = Obj { front: front(objc::EVER), class: &raw const found::NSMutableDictionary.class, body: Null };
+export!("__NSArray0__struct" => unsafe { &raw const NO_LIST.class });
+export!("__NSDictionary0__struct" => unsafe { &raw const NO_DICT.class });
+pub unsafe fn voids() { NO_LIST.body = List(Vec::new(), usual()); NO_DICT.body = Dict(Map::new(usual(), usual())); }
 data! { kCFAllocatorDefault: usize = 0; kCFCoreFoundationVersionNumber: f64 = 4000.0; kCFAbsoluteTimeIntervalSince1970: f64 = SINCE_1970; kCFAbsoluteTimeIntervalSince1904: f64 = 3_061_152_000.0; }
 /// Nomi che i programmi usano come chiavi: conta che siano sempre gli stessi, e per alcuni che cosa dicono.
 macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &$crate::cf::Fixed = &$crate::cf::Fixed { class: $crate::cf::CLASS, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
