@@ -487,6 +487,7 @@ fn bound(q: &Pat, out: &mut Vec<Str>) {
 
 /// `Function(a, b, corpo)`: controlla che parametri e corpo stiano in piedi da soli.
 pub fn function(params: &str, body: &str, fl: u16, atoms: &mut Atoms, lim: Limit) -> R<(B<Func>, String)> {
+    lim.fit((params.len() + body.len()) * 4)?;
     let kind = format!("({}function{}", if fl & ASYNC != 0 { "async " } else { "" }, if fl & GEN != 0 { "*" } else { "" });
     // il nome serve solo a mostrarla: dentro non si vede
     let src = format!("{kind} anonymous({params}\n) {{\n{body}\n}})");

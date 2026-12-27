@@ -2228,6 +2228,7 @@ impl Interp {
     }
     /// Uno script intero con il suo indirizzo; con `value` serve il valore dell'ultima espressione.
     pub fn run_source(&mut self, text: &str, url: &str, value: bool) -> Res {
+        self.room(text.len() * 3, "memoria esaurita")?;
         let (c, _) = self.compile(Source { value, ..Self::source(&inside(text), url) }, Goal::Script, None)?;
         self.exec(c, self.global.into(), None)
     }
@@ -2352,9 +2353,9 @@ impl Interp {
     pub fn set_stack(&mut self, n: usize) {
         self.floor = here().saturating_sub(n);
     }
-    /// Memoria che non si dà via: i testi da unire e la riserva, che da due milioni di oggetti in su serve a pulirli.
+    /// Memoria che non si dà via: i testi da unire, la riserva e quello che serve a pulire gli oggetti.
     fn kept(&self) -> usize {
-        value::debt() + RESERVE.max(self.heap.live * 8)
+        value::debt() + RESERVE + self.heap.live * 5
     }
     /// Memoria che resta alla pagina.
     fn left(&self) -> usize {

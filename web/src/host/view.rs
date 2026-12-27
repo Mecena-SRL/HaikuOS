@@ -168,7 +168,10 @@ impl Host {
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
             doc.toil(show.known.iter().map(|k| k.text.len() / 64).sum());
-            let mut e = StyleEngine::new(all.clone(), vp);
+            // se l'indice non ci sta, la pagina resta senza i suoi stili
+            let fit = doc.fits(StyleEngine::need(&all));
+            doc.short |= !fit;
+            let mut e = StyleEngine::new(if fit { all.clone() } else { all[..1].to_vec() }, vp);
             e.containers = containers;
             (show.engine, show.used) = (Some(e), all);
         }

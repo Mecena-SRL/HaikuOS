@@ -284,6 +284,11 @@ impl StyleEngine {
         e
     }
 
+    /// Byte che chiede l'indice di questi fogli mentre nasce.
+    pub fn need(sheets: &[Rc<Stylesheet>]) -> usize {
+        sheets.iter().map(|s| (s.entries.len() * size_of::<Entry>() + s.rules.len() * size_of::<Active>()) * 4).sum()
+    }
+
     pub fn viewport(&self) -> Viewport {
         self.vp
     }

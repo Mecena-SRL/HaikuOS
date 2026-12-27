@@ -503,7 +503,7 @@ pub fn parse_value(input: &str) -> Option<Vec<Cv>> {
 pub fn weight(input: &str) -> usize {
     let mut t = Tokenizer::new(input);
     let n = if input.len() < 4096 { input.len() / 2 } else { core::iter::from_fn(|| t.pass()).count() };
-    input.len() * 2 + n * 150
+    input.len() * 3 + n * 150
 }
 
 /// Le dichiarazioni di un blocco di stile o di un attributo `style="..."`; le regole annidate si saltano.

@@ -534,6 +534,9 @@ impl<'a> Lex<'a> {
             }
         }
         let f = i;
+        if f - s > 1 << 20 {
+            return self.err("Invalid regular expression: Regular expression too large");
+        }
         while let Some(c) = self.chr(i).filter(|c| id_part(*c)) {
             i += c.len_utf8();
         }

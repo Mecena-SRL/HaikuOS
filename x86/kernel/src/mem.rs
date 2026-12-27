@@ -260,15 +260,16 @@ pub fn big_heap() -> bool {
     ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE)
 }
 
-/// Il contatore dei byte liberi nel heap del kernel.
+/// Quanti byte del heap del kernel può chiedere chi ne lascia sempre `KEEP` (`Arena::room`).
 pub fn heap_counter() -> &'static core::sync::atomic::AtomicUsize {
     // SAFETY: un atomico in memoria statica, scritto solo come tale.
-    unsafe { &*core::ptr::addr_of!(HEAP.free) }
+    unsafe { &*core::ptr::addr_of!(HEAP.room) }
 }
 
 /// Byte liberi nel heap del kernel.
 pub fn heap_free() -> usize {
-    heap_counter().load(core::sync::atomic::Ordering::Relaxed)
+    // SAFETY: come sopra.
+    unsafe { &*core::ptr::addr_of!(HEAP.free) }.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le

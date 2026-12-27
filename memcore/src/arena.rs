@@ -9,8 +9,10 @@ const PAGE: usize = 4096;
 const SMALL: usize = PAGE / 2;
 const ALIGN: usize = 16;
 const NIL: u32 = u32::MAX;
-/// Liste dei tratti liberi: una per misura fino a 31 pagine, poi otto per ogni raddoppio.
+/// Liste dei tratti liberi: una per misura fino a 31 pagine, poi otto per ogni raddoppio; l'ultima tiene tutti i più lunghi.
 const BINS: usize = 128;
+/// Quanto lascia libero chi si regola su `room`.
+pub const KEEP: usize = 16 << 20;
 
 /// La scheda di una pagina.
 #[derive(Clone, Copy)]
@@ -36,11 +38,14 @@ pub struct Arena {
     parts: [u32; PAGE / ALIGN + 1],
     /// Byte nelle pagine libere: si legge senza lucchetto.
     pub free: AtomicUsize,
+    /// Come `free`, ma non più di `KEEP` oltre il tratto più lungo: chi qui vede `n + KEEP` byte può prenderne `n` in
+    /// un blocco solo, anche quando la memoria libera è a pezzetti.
+    pub room: AtomicUsize,
 }
 
 impl Arena {
     pub const fn new() -> Self {
-        Self { map: core::ptr::null_mut(), base: 0, pages: 0, bins: [NIL; BINS], some: 0, parts: [NIL; PAGE / ALIGN + 1], free: AtomicUsize::new(0) }
+        Self { map: core::ptr::null_mut(), base: 0, pages: 0, bins: [NIL; BINS], some: 0, parts: [NIL; PAGE / ALIGN + 1], free: AtomicUsize::new(0), room: AtomicUsize::new(0) }
     }
 
     /// Prende la regione `[start, start + len)`.
@@ -191,6 +196,12 @@ impl Arena {
         self.leave(i, run);
         self.free.fetch_sub(run * PAGE, Relaxed);
         self.give(i + n, run - n);
+        self.note();
+    }
+
+    fn note(&self) {
+        let run = self.some.checked_ilog2().map_or(0, |b| floor(b as usize) * PAGE);
+        self.room.store(self.free.load(Relaxed).min(run + KEEP), Relaxed);
     }
 
     /// Rende `n` pagine (anche nessuna), unite ai tratti liberi ai lati.
@@ -215,6 +226,7 @@ impl Arena {
         let b = bin(n);
         self.bins[b] = self.link(i, self.bins[b]);
         self.some |= 1 << b;
+        self.note();
     }
 
     /// Toglie dalla sua lista il tratto libero in `i`, lungo `n`.
@@ -273,7 +285,7 @@ fn bin(n: usize) -> usize {
         return n;
     }
     let e = n.ilog2() as usize;
-    32 + (e - 5) * 8 + (n >> (e - 3)) % 8
+    (32 + (e - 5) * 8 + (n >> (e - 3)) % 8).min(BINS - 1)
 }
 
 /// Il tratto più corto della lista `b`.
@@ -298,7 +310,23 @@ mod tests {
             let b = bin(n);
             assert!(floor(b) <= n && n < floor(b + 1), "{n}");
         }
-        assert!(bin(65_535) < BINS);
+        assert!(bin(65_535) < BINS && bin(usize::MAX >> 12) < BINS);
+    }
+
+    /// Una pagina sì e una no: metà della memoria è libera, ma nessuno può contarci per un blocco grande.
+    #[test]
+    fn room_knows_the_longest_run() {
+        let mut mem = Vec::new();
+        let mut a = arena(&mut mem, 64 << 20);
+        let all = a.free_bytes();
+        assert_eq!(a.room.load(Relaxed), all);
+        let v: Vec<usize> = (0..all / PAGE).map(|_| a.alloc(PAGE, 1).unwrap()).collect();
+        assert_eq!(a.room.load(Relaxed), 0);
+        v.iter().step_by(2).for_each(|p| unsafe { a.dealloc(*p, PAGE, 1) });
+        assert_eq!(a.room.load(Relaxed), KEEP + PAGE);
+        v.iter().skip(1).step_by(2).take(1000).for_each(|p| unsafe { a.dealloc(*p, PAGE, 1) });
+        let n = a.room.load(Relaxed) - KEEP;
+        assert!(n > 1700 * PAGE && a.alloc(n, 1).is_some());
     }
 
     /// Migliaia di blocchi a caso, presi, cambiati di misura e resi: nessuno ne tocca un altro, e alla fine
