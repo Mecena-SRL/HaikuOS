@@ -79,7 +79,7 @@ pub const PANE_WORDS: [&str; 17] = [
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
-    "bluetooth tastiera mouse senza fili abbina dispositivi accoppia batteria",
+    "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -644,6 +644,11 @@ impl Settings {
                     n @ 10..=39 => {
                         if let Some(d) = s.abbinati.get(n as usize - 10) {
                             if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
+                        }
+                    }
+                    n @ 80.. => {
+                        if let Some(d) = s.abbinati.get(n as usize - 80) {
+                            b::collega(&d.id);
                         }
                     }
                     n => {
@@ -1441,6 +1446,7 @@ impl Settings {
                 let segno = |c: Cosa| Segno::Sym(match c {
                     Cosa::Tastiera => Sym::Keyboard,
                     Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
+                    Cosa::Suono => Sym::Volume,
                     Cosa::Altro => Sym::Bluetooth,
                 });
                 let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
@@ -1482,9 +1488,15 @@ impl Settings {
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
                             self.rows.push(row);
                             let via = self.bt_via == Some(d.id);
+                            // Tastiere e mouse tornano da soli; cuffie già accese aspettano di essere chiamate.
+                            let chiama = on && !via && d.cosa == Cosa::Suono && !d.collegato && !d.da_rifare;
                             let testo = if via { tr("Sicuro? Per usarlo andrà abbinato di nuovo").into() } else if on { d.testo() } else { String::new() };
                             let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
-                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(96)), &th);
+                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(if chiama { 200 } else { 96 })), &th);
+                            if chiama {
+                                ui::button(p, bottone(c, 1), "Collega", false, &th);
+                                self.hit(bottone(c, 1), BT + 80 + k as u16, false);
+                            }
                             ui::button(p, bottone(c, 0), if via { "Sì, togli" } else { "Dimentica" }, via, &th);
                             self.hit(bottone(c, 0), BT + 10 + k as u16, false);
                         }
@@ -1511,7 +1523,7 @@ impl Settings {
                                 self.hit(bottone(c, 0), BT + 40 + k as u16, false);
                             }
                         }
-                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE. Cuffie, casse e dispositivi Bluetooth classici si vedono ma non si usano ancora.", &th);
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie non si usa ancora.", &th);
                     }
                 } else {
                     let g = group!(1);
