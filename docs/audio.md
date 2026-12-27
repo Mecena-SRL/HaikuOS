@@ -97,9 +97,10 @@ Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in
 - **Il volume è uno solo:** se le cuffie sanno regolarsi, il cursore del computer muove il loro e i loro tasti muovono il cursore (`Card::own_volume`). Quando se ne vanno torna il volume di prima.
 - **I tasti** (suona, pausa, avanti, indietro, muto) comandano ciò che si sente.
 - **Riposo:** tre secondi dopo l'ultimo suono la radio smette di trasmettere, e al prossimo le cuffie si svegliano.
+- **Il Bluetooth dei portatili** vuole un programma del produttore a ogni accensione: Intel dal 2013 al Wi-Fi 7, Realtek, MediaTek e Qualcomm lo ricevono dalla sandbox dei firmware in circa un secondo ([rete-driver-linux.md](rete-driver-linux.md) §8).
 - **Tornano da sole** quando si accendono, dopo un riavvio o uno stacco. Chi non chiama da sé si va a prendere con «Collega».
 
-Manca: il microfono delle cuffie (chiamate), AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, i controller Bluetooth che vogliono una patch del produttore (quasi tutti i portatili: [rete-driver-linux.md](rete-driver-linux.md) §8), Bluetooth LE Audio.
+Manca: il microfono delle cuffie (chiamate), AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
 
 ## 3. Regole per un driver
 

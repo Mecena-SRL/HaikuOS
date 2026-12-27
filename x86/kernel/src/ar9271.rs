@@ -873,8 +873,8 @@ pub fn settle(n: usize) {
 }
 
 /// È una chiavetta AR9271?
-pub fn is(vendor: u16, product: u16) -> bool {
-    htc::USB_IDS.contains(&(vendor, product))
+pub fn is(id: (u16, u16)) -> bool {
+    htc::USB_IDS.contains(&id)
 }
 
 /// Accende la chiavetta trovata da `usbhid.rs`, in secondo piano. Se ne usa una: le altre si spengono.

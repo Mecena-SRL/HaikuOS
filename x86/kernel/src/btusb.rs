@@ -1,18 +1,19 @@
 //! Controller Bluetooth USB (classe E0/01/01) su xHCI: comandi HCI con richieste di controllo, eventi dalla
-//! pipe interrupt IN, dati ACL sulle pipe bulk. L'avvio è `haiku_bt::Init`, tutto il resto (ricerca,
+//! pipe interrupt IN, dati ACL sulle pipe bulk. Il firmware del produttore, a chi lo vuole, lo dà
+//! `haiku_bt::vendor` (dalla sandbox, `fwbox`); poi l'avvio è `haiku_bt::Init`, e tutto il resto (ricerca,
 //! abbinamento, tastiere e mouse LE, cuffie) `haiku_bt::host::Host`: qui si spostano byte. Lavora in secondo piano
 //! (`tick`, dal ciclo principale) e non aspetta mai. I dispositivi abbinati restano in `Home` anche senza
 //! controller.
 //!
 //! Le pipe (`Wire`) le fa avanzare anche il giro del motore audio (`kick`): una cuffia riceve i suoi pacchetti
 //! anche mentre la scrivania disegna. Chi arriva secondo non aspetta: lascia il giro all'altro.
-//! Mai provato su un controller vero (QEMU non ne emula). Chi vuole una patch del produttore (Intel,
-//! Realtek) parte senza: risponde ai comandi base.
+//! Mai provato su un controller vero (QEMU non ne emula).
 
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
 use haiku_bt::host::{Bond, Host, Key, Near, Out, Sound, Step, What};
+use haiku_bt::vendor::{Ask, Done, Loader, INTEL};
 use haiku_bt::{Flow, Init, CMD, USB_CLASS, USB_CMD};
 use haiku_desk::bluetooth::{Cosa, Dispositivo, Id, Passo, Stato, Tasto};
 use haudio::blue::{Air, Blue, Path};
@@ -37,6 +38,10 @@ const OUT_SLOT: usize = 2048;
 const RING: usize = 256;
 /// Il controller risponde a ogni comando dell'avvio entro tanto.
 const START_US: u64 = 3_000_000;
+/// Mentre si carica il firmware la scrivania aspetta al più tanto per giro, e meno se il controller tace.
+const LOAD_US: u64 = 4_000;
+const QUIET_US: u64 = 700;
+const DEAD: &str = "non risponde più";
 
 /// Una pipe in ingresso: i pacchetti arrivano in ordine e si riuniscono in messaggi.
 struct Inlet {
@@ -87,18 +92,51 @@ fn data_len(h: &[u8]) -> usize {
     u16::from_le_bytes([h[2], h[3]]) as usize
 }
 
+/// La pipe in uscita: `N_OUT` posti, e quelli in volo (TRB e byte) dal più vecchio.
+struct Outlet {
+    ring: Ring,
+    ep: u8,
+    at: u64,
+    sent: [(u64, usize); N_OUT],
+    first: usize,
+    busy: usize,
+}
+
+impl Outlet {
+    /// Libera i posti di chi è arrivato.
+    fn reap(&mut self, usb: &mut Radio) {
+        while self.busy > 0 {
+            let (trb, n) = self.sent[self.first];
+            if usb.poll(trb, n).is_none() {
+                break;
+            }
+            (self.first, self.busy) = ((self.first + 1) % N_OUT, self.busy - 1);
+        }
+    }
+
+    /// Il prossimo posto: ce n'è uno se `busy < N_OUT`.
+    fn slot(&mut self) -> &mut [u8] {
+        let at = self.at + ((self.first + self.busy) % N_OUT * OUT_SLOT) as u64;
+        // SAFETY: memoria nostra, lunga `OUT_SLOT` e non in volo.
+        unsafe { core::slice::from_raw_parts_mut(at as *mut u8, OUT_SLOT) }
+    }
+
+    /// Manda i primi `n` byte di quel posto.
+    fn push(&mut self, usb: &mut Radio, n: usize) {
+        let k = (self.first + self.busy) % N_OUT;
+        self.sent[k] = (usb.push(&mut self.ring, self.ep, self.at + (k * OUT_SLOT) as u64, n), n);
+        self.busy += 1;
+    }
+}
+
 /// Le pipe del controller e i posti che ha per i dati.
 struct Wire {
     usb: Radio,
     events: Inlet,
     data: Inlet,
-    out: Ring,
-    out_ep: u8,
-    out_at: u64,
-    /// Invii in volo (TRB e byte), dal più vecchio.
-    sent: [(u64, usize); N_OUT],
-    first: usize,
-    busy: usize,
+    /// Un Intel senza firmware: anche dalla pipe dei dati arrivano eventi.
+    raw: bool,
+    out: Outlet,
     flow: Option<Flow>,
     /// Per il ciclo principale: eventi e dati arrivati, un messaggio dietro l'altro.
     heard: Arc<Pipe>,
@@ -120,21 +158,20 @@ impl Wire {
             }
             self.events.acc.drain(..n);
         }
-        while self.got.room() > MSG {
+        while self.raw && self.heard.room() > MSG / 2 {
+            let Some(n) = self.data.take(&mut self.usb, 2, event_len) else { break };
+            self.heard.write(&self.data.acc[..n]);
+            self.data.acc.drain(..n);
+        }
+        while !self.raw && self.got.room() > MSG {
             let Some(n) = self.data.take(&mut self.usb, 4, data_len) else { break };
             self.got.write(&self.data.acc[..n]);
             self.data.acc.drain(..n);
         }
-        while self.busy > 0 {
-            let (trb, n) = self.sent[self.first];
-            if self.usb.poll(trb, n).is_none() {
-                break;
-            }
-            (self.first, self.busy) = ((self.first + 1) % N_OUT, self.busy - 1);
-        }
+        self.out.reap(&mut self.usb);
         let Some(flow) = &mut self.flow else { return };
         for (p, head) in &mut self.from {
-            while self.busy < N_OUT {
+            while self.out.busy < N_OUT {
                 if head.is_none() && p.len() >= 4 {
                     let mut h = [0; 4];
                     p.read(&mut h);
@@ -146,17 +183,14 @@ impl Wire {
                 if go == Some(false) {
                     break;
                 }
-                let (k, n) = ((self.first + self.busy) % N_OUT, data_len(&h).min(OUT_SLOT - 4));
-                let at = self.out_at + (k * OUT_SLOT) as u64;
-                // SAFETY: il posto `k` non è in volo, ed è lungo `OUT_SLOT`.
-                let to = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, n + 4) };
+                let n = data_len(&h).min(OUT_SLOT - 4) + 4;
+                let to = &mut self.out.slot()[..n];
                 to[..4].copy_from_slice(&h);
                 p.read(&mut to[4..]);
                 *head = None;
                 // Per un collegamento che non c'è più: buttato.
                 if go.is_some() {
-                    self.sent[k] = (self.usb.push(&mut self.out, self.out_ep, at, n + 4), n + 4);
-                    self.busy += 1;
+                    self.out.push(&mut self.usb, n);
                 }
             }
         }
@@ -164,6 +198,60 @@ impl Wire {
 
     fn command(&mut self, c: &[u8]) -> Option<()> {
         self.usb.control(USB_CMD.0, USB_CMD.1, 0, c)
+    }
+
+    /// Un tratto di strada col firmware del produttore. `Some` quando ha finito, `Err` se il controller non c'è più.
+    fn load(&mut self, l: &mut Loader) -> Result<Option<Done>, &'static str> {
+        let from = now_us();
+        let mut last = from;
+        loop {
+            self.turn();
+            if self.usb.dead() {
+                return Err(DEAD);
+            }
+            let (now, mut quiet) = (now_us(), true);
+            while let Some(e) = next(&self.heard, 2, event_len) {
+                l.event(&e);
+                quiet = false;
+            }
+            if let Some(r) = l.turn(now) {
+                return Ok(Some(r));
+            }
+            while let Some(a) = l.ask(|a| self.out.busy < if matches!(a, Ask::Bulk(_)) { N_OUT } else { 1 }) {
+                quiet = false;
+                match a {
+                    // Un comando perso lo dice la risposta che non arriva.
+                    Ask::Command(c) => _ = self.command(&c),
+                    Ask::Bulk(b) => {
+                        self.out.slot()[..b.len()].copy_from_slice(&b);
+                        self.out.push(&mut self.usb, b.len());
+                    }
+                    Ask::Write(s, d) => l.answer(self.usb.request(s, &d, 0)),
+                    Ask::Read(s, n) => l.answer(self.usb.request(s, &[], n)),
+                }
+            }
+            if !quiet {
+                last = now;
+            }
+            if now - last > QUIET_US || now - from > LOAD_US {
+                return Ok(None);
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// I file di un archivio del firmware, per `Loader`.
+fn files(archive: &str) -> Vec<(String, Vec<u8>)> {
+    if !crate::mem::big_heap() {
+        return Vec::new();
+    }
+    match crate::fwbox::open(crate::fwbox::BLUETOOTH, archive) {
+        Ok(t) => haiku_disks::install::untar(&t).into_iter().map(|(n, b)| (n.into(), b.into())).collect(),
+        Err(e) => {
+            puts(&format!("[bt] firmware {e}\n"));
+            Vec::new()
+        }
     }
 }
 
@@ -233,10 +321,13 @@ pub struct BtUsb {
     /// Un pacchetto che nel tubo non ci stava.
     held: Option<Vec<u8>>,
     voices: Vec<Voice>,
+    /// Il firmware del produttore, finché non c'è, e da quando.
+    loader: Option<Loader>,
+    from: u64,
     init: Init,
     host: Option<Host>,
-    /// Avvio: entro quando la prossima risposta. Conta dal primo giro (0) e riparte a ogni risposta: i primi
-    /// giri della scrivania possono durare secondi.
+    /// Avvio: entro quando la prossima risposta. Riparte a ogni risposta: i primi giri della scrivania possono
+    /// durare secondi.
     end: u64,
 }
 
@@ -291,7 +382,7 @@ pub fn is(dev_class: (u8, u8, u8), cfg: &[u8]) -> bool {
 }
 
 impl BtUsb {
-    fn open(host: usize, d: Dev, cfg: &[u8]) -> Result<BtUsb, &'static str> {
+    fn open(host: usize, d: Dev, cfg: &[u8], (vid, pid): (u16, u16)) -> Result<BtUsb, &'static str> {
         // La classe l'ha già guardata chi l'ha trovato.
         let parts = pipes(USB_CLASS, cfg).and_then(|p| Some((p, Dma::new(2)?, Dma::new(2)?)));
         let Some((p, rings, bufs)) = parts else {
@@ -309,27 +400,43 @@ impl BtUsb {
         let mut from = Vec::with_capacity(8);
         from.push((to.clone(), None));
         let (heard2, got2) = (heard.clone(), got.clone());
-        let mut w = Wire { usb, events, data, out: Ring::new(at(2) as usize), out_ep: p[2].0, out_at, sent: [(0, 0); N_OUT], first: 0, busy: 0, flow: None, heard, got, from, _rings: rings, _bufs: bufs };
-        let mut b = BtUsb { id, heard: heard2, got: got2, out: to, held: None, voices: Vec::new(), init: Init::default(), host: None, end: 0 };
-        let mut c = [0; CMD];
-        let n = b.init.start(&mut c).unwrap_or(0);
-        if w.command(&c[..n]).is_none() {
-            w.usb.shut();
-            return Err("comando rifiutato via USB");
-        }
+        let out = Outlet { ring: Ring::new(at(2) as usize), ep: p[2].0, at: out_at, sent: [(0, 0); N_OUT], first: 0, busy: 0 };
+        let w = Wire { usb, events, data, raw: vid == INTEL, out, flow: None, heard, got, from, _rings: rings, _bufs: bufs };
         wire(|x| *x = Some(w));
-        Ok(b)
+        let loader = Some(Loader::new(vid, pid, files));
+        Ok(BtUsb { id, heard: heard2, got: got2, out: to, held: None, voices: Vec::new(), loader, from: now_us(), init: Init::default(), host: None, end: 0 })
+    }
+
+    /// Il firmware del produttore, poi l'avvio. Anche se non è andata bene: qualcuno ne ha uno suo che basta.
+    fn load(&mut self) -> Result<(), &'static str> {
+        let Some(l) = &mut self.loader else { return Ok(()) };
+        let Some(r) = wire(|w| w.as_mut().map_or(Err(DEAD), |w| w.load(l)))? else { return Ok(()) };
+        self.loader = None;
+        match r {
+            Ok(None) => {}
+            Ok(Some(name)) => puts(&format!("[ok] bluetooth: firmware {name}, {} ms\n", (now_us() - self.from) / 1000)),
+            Err(e) => puts(&format!("[bt] firmware: {e}\n")),
+        }
+        let mut c = [0; CMD];
+        let n = self.init.start(&mut c).unwrap_or(0);
+        self.end = now_us() + START_US;
+        let start = |w: &mut Wire| {
+            w.raw = false;
+            w.data.acc.clear();
+            w.command(&c[..n])
+        };
+        wire(|w| w.as_mut().and_then(start)).ok_or("comando rifiutato via USB")
     }
 
     /// Quello che è arrivato e quello che c'è da mandare. `Err`: non risponde più.
     fn turn(&mut self) -> Result<(), &'static str> {
-        const DEAD: &str = "non risponde più";
+        self.load()?;
+        if self.loader.is_some() {
+            return Ok(());
+        }
         let command = |c: &[u8]| wire(|w| w.as_mut()?.command(c));
         // Un giro, e se il controller c'è ancora.
         let pump = || wire(|w| w.as_mut().is_some_and(|w| (w.turn(), !w.usb.dead()).1));
-        if self.end == 0 {
-            self.end = now_us() + START_US;
-        }
         let alive = pump();
         while let Some(e) = next(&self.heard, 2, event_len) {
             if let Some(h) = &mut self.host {
@@ -492,12 +599,12 @@ fn host() -> Option<&'static mut Host> {
 }
 
 /// Avvia il controller Bluetooth trovato da `usbhid.rs`. Ne serve uno: gli altri si spengono.
-pub fn start(host: usize, d: Dev, cfg: &[u8]) {
+pub fn start(host: usize, d: Dev, cfg: &[u8], id: (u16, u16)) {
     if dev().is_some() {
         crate::usbhid::hc(host, |hc| hc.disable(d));
         return puts("[bt] un altro controller è già acceso\n");
     }
-    match BtUsb::open(host, d, cfg) {
+    match BtUsb::open(host, d, cfg, id) {
         Ok(b) => *dev() = Some(b),
         Err(e) => puts(&format!("[bt] controller USB: {}\n", e)),
     }
@@ -660,7 +767,8 @@ pub fn test() {
             }
             _ => at.0,
         },
-        5 if all && now_us() - at.1 > 2_000_000 => {
+        // Il volume le cuffie lo dicono per ultimo.
+        5 if all && dev().iter().flat_map(|b| &b.voices).any(|v| v.vol.is_some()) && now_us() - at.1 > 2_000_000 => {
             let v: Vec<String> = s.abbinati.iter().map(|d| format!("{} {} {:?}", d.nome, d.cosa.nome(), d.batteria)).collect();
             puts(&format!("[bt] prova collegati: {}\n", v.join(", ")));
             // Più di un secondo di nota a 1 kHz, tutta nel tubo.
