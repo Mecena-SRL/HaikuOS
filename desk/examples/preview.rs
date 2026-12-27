@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") {
+    if want("diapason") || want("diapason_accordi") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -1868,6 +1868,35 @@ fn main() {
         // Le registrazioni restano nella memoria di questo programma.
         use haiku_desk::apps::diapason::nastri::{set_casa, Casa};
         set_casa(&Casa { lungo: |_| None, leggi: |_, _, _| None, scrivi: |_, _, _, _| true, libera: || 1 << 30 });
+        {
+            // Gli accordi: il pannello mentre il ritornello suona, poi La minore provato al posto di Do.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('a'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            let f = d.frame_of(id).unwrap();
+            let bar = |b: i32| f.x + 232 + (f.w - 232 - 237) * b / 42;
+            d.click(bar(13) + 14, f.y + 44 + 32 + 48);
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..120 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_accordi");
+            d.key(Key::Char(' '), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            d.click(bar(16) + 8, f.y + 44 + 32 + 26);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+            let (cx, cy) = (f.r() - 237 - 166, f.b() - 154);
+            d.click(cx - 42, cy - 73);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+        }
+        if !want("diapason") {
+            return;
+        }
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();

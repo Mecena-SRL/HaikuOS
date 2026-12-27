@@ -30,8 +30,8 @@ Regole:
 1. **Il brano vero**: aprire, suonare, montare. Fatta.
 2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
-4. Registrare, con le «prove».
-5. Accordi, musicisti, Semplice.
+4. Registrare, con le «prove» (§6). Fatta.
+5. Accordi (§8, fatti), musicisti, Semplice.
 6. Master e consegna.
 
 ## 3. Il formato degli effetti
@@ -136,13 +136,26 @@ Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta
 - **Finestra di un effetto.** Prima e Dopo, Differenza (tenuta premuta fa sentire solo ciò che cambia), a volume pari, quanto effetto, entra ed esce. Il disegno è la materia dell'effetto: curva a punti per l'equalizzatore, storia del suono con la soglia da tirare per compressore, limitatore e porta, coda per il riverbero, ripetizioni per l'eco.
 - **Ciò che si guarda non si salva.** La finestra manda al motore `Watch`; il motore risponde nel `Mark` con `Probe` (dentro, fuori, quanto stringe), senza chiedere memoria.
 
-## 8. Provare
+## 8. Gli accordi
+
+`desk/src/apps/diapason/armonia.rs`; il modello è in `suite/src/diapason/accordi.rs`. Si aprono con A, dal posto sotto del titolo o dal menu «Accordi».
+
+- **Stanno in un posto solo**, `Song::chords`: una riga nel righello, da quando il pannello è aperto, e il pannello sotto il brano. Ogni accordo dice il nome (o il grado) e una parola: «a casa», «vuole tornare», «a sorpresa».
+- **Le quattro voci**: il basso e tre note sopra, che si muovono meno che possono (`voci`, la stessa scelta dei musicisti, `studio::vicino`). Si vede quale nota resta ferma e quale scende.
+- **La ruota delle quinte**: al centro la tonalità, fuori i maggiori, dentro i minori; accesi quelli di casa, uniti da un filo quelli che nel brano si seguono. Un tocco suona l'accordo e lo **prova**: si sente e si vede nel brano prima di metterlo. Le note che se ne vanno sono tratteggiate, quelle che arrivano piene, e ogni traccia dice quante cambiano. «Metti qui» o Invio lo mette, Maiusc+Invio al posto di tutti quelli uguali, Esc lascia com'era; due clic lo mettono subito. «Prima» e «Dopo» scelgono che cosa si vede e si sente, «Differenza» lascia l'altra sotto.
+- **Le note scritte seguono** (`Song::metti_accordo`): il basso e le note dell'accordo vecchio passano a quelle del nuovo muovendosi il meno possibile, quelle di passaggio restano se stanno nella tonalità. I musicisti seguono da sé; batteria, giri e registrazioni non si toccano. Ogni traccia può seguire tutto, solo il basso o niente (`Track::segue`).
+- **I confini si trascinano**, T divide l'accordo in due, Canc lo toglie e quello prima si allunga, + e − cambiano quante battute si vedono. «Giri pronti» ne mette quattro, nella tonalità del brano.
+- **Riconoscere**: «Da una traccia» legge gli accordi dalle note scritte (`accordi_da`: 39 battute su 42 giuste dalla chitarra di «Vento di mare», almeno 34 dal pianoforte). «Dalla tastiera»: tre tasti premuti insieme mentre si suona dal vivo diventano l'accordo provato.
+
+Mancano gli accordi letti da una registrazione, il basso diverso dalla fondamentale («Do/Mi»), la scelta della posizione, e la scheda «Tempo e tonalità»: cambiare tonalità oggi non trasporta le note.
+
+## 9. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 9. Che cosa manca, detto chiaro
+## 10. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
