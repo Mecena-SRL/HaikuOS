@@ -31,9 +31,11 @@ pub struct Attributo {
 
 /// I numeri che danno o ricevono i due programmi (`BuiltIn`).
 const POSTO: u32 = 0;
+const GROSSO: u32 = 1;
 const TAGLIO: u32 = 3;
 const ESCLUSO: u32 = 4;
 const PRIMITIVA: u32 = 7;
+const NEL_PUNTO: u32 = 16;
 const PROFONDITA: u32 = 22;
 const CAMPIONI: u32 = 20;
 /// Modo di un programma: la profondità si prova prima di eseguirlo.
@@ -56,13 +58,15 @@ pub struct Disegno<'p> {
     errore: Cell<Option<Errore>>,
 }
 impl<'p> Disegno<'p> {
-    pub fn nuovo(vertici: &'p Programma<'p>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, note: &'p Note, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32) -> Disegno<'p> {
+    /// Se si disegnano `punti`, quanto è grosso ognuno è l'ultimo dei valori: chi non lo dice dà zero.
+    pub fn nuovo(vertici: &'p Programma<'p>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, note: &'p Note, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32, punti: bool) -> Disegno<'p> {
         let chi = |n: Numero| (n.interno, n.posto);
         // Ciò che i pixel leggono dei vertici, e le distanze da chi taglia: quelle si guardano sempre.
         let letti = pixel.iter().flat_map(|p| p.entrano()).map(chi).filter(|c| matches!(c.0, None | Some((TAGLIO | ESCLUSO | PRIMITIVA, _))));
         let mut passano: Vec<Chi> = letti.chain(vertici.escono().map(chi).filter(|c| matches!(c.0, Some((TAGLIO | ESCLUSO, _))))).collect();
         passano.sort_unstable();
         passano.dedup();
+        passano.extend(punti.then_some((Some((GROSSO, 0)), 0)));
         Disegno { vertici, pixel, legami, note, attributi, uscite, passano, errore: Cell::new(None) }
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
@@ -226,6 +230,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             (15, 1) => centro(p.y, dy).bits(),
             (15, 2) => p.fondo(dx, dy).bits(),
             (15, _) => p.punto(dx, dy).q.bits(),
+            (NEL_PUNTO, _) => p.punto(dx, dy).nel_punto()[k as usize & 1].bits(),
             (17, _) => p.davanti.mask(),
             // Un campione solo, nel mezzo.
             (18, _) => g.k(0),

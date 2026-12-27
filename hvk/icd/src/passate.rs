@@ -19,6 +19,10 @@ pub struct Passata {
     parti: Vec<Parte>,
 }
 impl Passata {
+    /// Il formato della profondità e dello stampo di una parte.
+    pub fn profondo(&self, parte: u32) -> VkFormat {
+        self.parti.get(parte as usize).and_then(|p| self.allegati.get(p.fondo as usize)).map_or(VK_FORMAT_UNDEFINED, |a| a.0)
+    }
     /// Il formato dell'immagine a cui una parte dà un colore.
     pub fn formato(&self, parte: u32, quale: usize) -> VkFormat {
         self.parti.get(parte as usize).and_then(|p| self.allegati.get(*p.colori.get(quale)? as usize)).map_or(VK_FORMAT_UNDEFINED, |a| a.0)
@@ -78,13 +82,19 @@ pub struct Corso {
     passata: Option<(VkRenderPass, VkFramebuffer, usize)>,
 }
 impl Corso {
+    /// Ci sono disegni ancora da mandare?
+    pub fn aperto(&self) -> bool {
+        self.registro.is_some()
+    }
     pub fn tela(&self) -> Tela {
         let immagini = || self.colori.iter().chain(&self.fondo).flatten();
         let [larga, alta] = immagini().next().map_or(self.lati, |b| b.lati);
         if immagini().any(|b| b.lati[0].div_ceil(8) != larga.div_ceil(8)) {
             crate::dire(|| "immagini di larghezze diverse nella stessa passata".into());
         }
-        Tela { larga, alta, colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo: self.fondo[0].map(|b| b.da) }
+        let [fondo, stampo] = self.fondo.map(|b| b.map(|b| b.da));
+        let sedici = self.fondo[0].is_some_and(|b| b.t.sedici);
+        Tela { larga, alta, colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, sedici, stampo }
     }
     /// Il disegno, senza ciò che esce dal quadro.
     pub fn limita(&self, d: &Disegno) -> Disegno {
@@ -112,18 +122,21 @@ impl Comandi {
             r.chiudi();
             self.passi.push(Passo::Quadro(Arc::new(r)));
         }
+        self.passi.append(&mut self.pronte);
     }
     /// Fa una cosa che ha senso solo dentro una passata. I comandi secondari non sanno in quale saranno: la mettono via.
     pub fn dentro(&mut self, f: impl Fn(&mut Comandi) + Send + Sync + 'static) {
         if self.corso.is_some() { f(self) } else { self.passi.push(Passo::Dentro(Arc::new(f))) }
     }
-    pub fn disegna(&mut self, p: &Programma, d: &Disegno) {
+    /// `conta`: a che parola si aggiungono i pixel che passano.
+    pub fn disegna(&mut self, p: &Programma, d: &Disegno, conta: Option<u32>) {
         if let Some(c) = &mut self.corso {
             if c.registro.is_none() {
                 c.registro = Some(Registro::nuovo(c.tela(), Misure::default()));
             }
-            let d = c.limita(d);
-            c.registro.as_mut().unwrap().disegna(p, &d);
+            let (d, r) = (c.limita(d), c.registro.as_mut().unwrap());
+            r.conta(conta);
+            r.disegna(p, &d);
         }
     }
     /// Comincia una parte di una passata.

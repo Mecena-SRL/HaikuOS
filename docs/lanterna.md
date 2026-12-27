@@ -52,7 +52,7 @@ driver li offre, senza cambiare chi sta sopra.
 
 | Cosa | Chi la chiede | Come |
 |---|---|---|
-| Stencil, linee e punti, bordi lisci (4×), ripartenza delle strisce | Vulkan 1.0, Zink | `h3d`: lo stencil accanto alla profondità; linee e punti diventano triangoli; i 4 punti per pixel solo sui bordi |
+| Bordi lisci (4×), ripartenza delle strisce (stencil, linee, punti e conteggi: fatti) | Vulkan 1.0, Zink | `h3d`: i 4 punti per pixel solo sui bordi; dove una striscia riparte lo dice una maschera |
 | Passate senza dichiararle, tempi come numeri, indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
 | Triangoli fatti da altri programmi: geometria, tassellazione, mesh | OpenGL 3.2 e 4, DirectX 10-12, Blender | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |
