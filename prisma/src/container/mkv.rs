@@ -105,7 +105,12 @@ pub struct Cursor {
     tc: i64,
     tks: Vec<Tk>,
     q: VecDeque<Packet>,
+    /// Byte sciolti da fotogrammi zlib rotti o troppo grandi, e buttati.
+    waste: usize,
 }
+
+/// Pochi byte zlib ne danno mille volte tanti: oltre questi buttati il file si lascia.
+const WASTE: usize = 1 << 28;
 
 pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
     let len = f.len;
@@ -182,7 +187,7 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Curs
         k.dur /= scale as i64;
         k.delay = k.delay.saturating_add(scale as i64 / 2) / scale as i64;
     }
-    Ok((tracks, meta, Cursor { pos: p, end, tc: 0, tks, q: VecDeque::new() }))
+    Ok((tracks, meta, Cursor { pos: p, end, tc: 0, tks, q: VecDeque::new(), waste: 0 }))
 }
 
 fn entry(e: &[u8]) -> (Track, Tk) {
@@ -350,9 +355,16 @@ impl Cursor {
             let f = &d[p..p + s];
             p += s;
             let data = if t.zlib {
-                match crate::image::zlib::decompress(f, (f.len() * 1032 + 4096).min(1 << 26).min(free.share(4))) {
+                let most = (f.len() * 1032 + 4096).min(1 << 26).min(free.share(4));
+                match crate::image::zlib::decompress(f, most) {
                     Ok(x) => x,
-                    Err(_) => continue,
+                    Err(e) => {
+                        self.waste += most;
+                        if self.waste > WASTE {
+                            return Err(e);
+                        }
+                        continue;
+                    }
                 }
             } else {
                 free.need(t.strip.len() + f.len())?;

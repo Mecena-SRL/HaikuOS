@@ -1,7 +1,7 @@
 //! `<video>` e `<audio>`: il lettore di ogni elemento, e quello che gli script vedono e comandano.
 use super::*;
 use crate::mem::Free;
-use crate::video::Player;
+use crate::video::{Player, MOST};
 
 pub struct Media {
     /// La sorgente scelta (la chiave del fotogramma fra le immagini), e il suo posto fra quelle dell'elemento.
@@ -169,7 +169,8 @@ impl Interp {
         if self.host.media.get(&n).is_none_or(|m| m.url != url) {
             return;
         }
-        let player = body.and_then(|b| Player::open(url.into(), &b, Free(self.free)));
+        let (player, used) = timed(self.time, || body.and_then(|b| Player::open(url.into(), &b, Free(self.free))));
+        self.tired(used);
         let (more, poster) = (sources(&self.host.doc, n).len(), self.host.attr(n, "poster").is_some());
         let m = self.media(n);
         if player.is_none() {
@@ -318,8 +319,20 @@ impl Interp {
             self.later(n, "waiting");
         }
     }
+    /// I filmati hanno tenuto fermo il sistema `used` millisecondi: se sono tanti, poi riposano altrettanto.
+    fn tired(&mut self, used: f64) {
+        if used > HEAVY {
+            self.host.lull.0 = self.clock() + used;
+        }
+    }
     /// Passano `dt` millisecondi; vero se c'è un fotogramma nuovo.
     pub fn run_media(&mut self, dt: u32) -> bool {
+        let dt = self.host.lull.1.saturating_add(dt);
+        let rest = self.clock() < self.host.lull.0;
+        self.host.lull.1 = if rest { dt } else { 0 };
+        if rest {
+            return false;
+        }
         let busy = |p: &Player| p.playing || p.seeking();
         // se uno che deve andare aspetta la memoria, la cedono quelli in pausa
         let (all, shown) = (&mut self.host.media, !self.host.hidden);
@@ -327,7 +340,7 @@ impl Interp {
             all.values_mut().filter_map(|m| m.player.as_mut()).filter(|p| !busy(p)).for_each(Player::rest);
         }
         let on: Vec<NodeId> = all.iter().filter(|m| m.1.player.as_ref().map_or(m.1.going && !m.1.asked, busy)).map(|m| *m.0).collect();
-        let mut new = false;
+        let (mut new, mut all, now) = (false, 0.0, self.time);
         for n in on {
             let looped = self.host.attr(n, "loop").is_some();
             let m = self.media(n);
@@ -337,7 +350,9 @@ impl Interp {
             };
             p.looped = looped;
             let (was, seek, from) = (p.playing, p.seeking(), p.pos);
-            let shot = p.advance((dt as f64 * m.rate) as u32, shown);
+            let (shot, used) = timed(now, || p.advance((dt as f64 * m.rate) as u32, shown));
+            p.most = if used > HEAVY { 1 } else { (p.most * 2).min(MOST) };
+            all += used;
             let (pos, over, again) = (p.pos, was && !p.playing, looped && p.pos < from);
             let found = again || seek && !p.seeking();
             let tell = over || found || pos.abs_diff(m.told) >= 250;
@@ -358,6 +373,7 @@ impl Interp {
                 self.checkpoint();
             }
         }
+        self.tired(all);
         new
     }
     /// Un numero vero, o `TypeError`.
@@ -374,6 +390,16 @@ impl Interp {
     fn film_size(&mut self, n: NodeId) -> (u32, u32) {
         self.media(n).player.as_ref().and_then(|p| p.movie.as_ref()).map_or((0, 0), |m| (m.w, m.h))
     }
+}
+
+/// Millisecondi di un passo dei filmati oltre i quali la scrivania si sente ferma.
+const HEAVY: f64 = 50.0;
+
+/// Fa un lavoro e dice quanti millisecondi ha preso (zero se manca l'orologio).
+fn timed<T>(now: Option<fn() -> f64>, f: impl FnOnce() -> T) -> (T, f64) {
+    let now = || now.map_or(0.0, |n| n());
+    let (t, r) = (now(), f());
+    (r, now() - t)
 }
 
 const NOT_ALLOWED: (&str, &str) = ("NotAllowedError", "play() failed because the user didn't interact with the document first.");

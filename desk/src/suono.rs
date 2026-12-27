@@ -178,10 +178,10 @@ impl Nastro {
             v.suona(false);
             return Stato::Qui(pos);
         }
-        // Al massimo un quarto di secondo per passo.
+        // Al massimo un quarto di secondo per passo, e mai troppo lavoro: un file può dirsi a 768 kHz con 32 canali.
         if let Some(s) = &mut file {
             let ch = s.channels.max(1) as usize;
-            let mut left = s.rate as usize / 4;
+            let mut left = (s.rate as usize / 4).min(48_000);
             while left > 0 && !self.finito {
                 if self.resto.is_empty() {
                     match s.next_q31() {

@@ -217,6 +217,8 @@ pub struct Host {
     /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
     pub acted: bool,
     pub media: BTreeMap<NodeId, media::Media>,
+    /// Fino a quando i filmati riposano, e i millisecondi passati intanto.
+    pub lull: (f64, u32),
     /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
     pub awake: bool,
     /// Byte a caso dal sistema.

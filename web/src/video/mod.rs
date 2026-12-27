@@ -10,7 +10,7 @@ use prisma::video::Movie;
 
 /// Fotogrammi decodificati al più a ogni passo: un processore lento resta indietro e poi salta al prossimo
 /// fotogramma chiave, invece di fermare la scrivania.
-const MOST: usize = 4;
+pub const MOST: usize = 4;
 
 /// Memoria che resta libera per il resto della pagina quando si accende un decoder.
 const SPARE: usize = 8 << 20;
@@ -99,6 +99,8 @@ pub struct Player {
     live: Option<Share>,
     /// Il fotogramma di `pos` è ancora da ritrovare: decoder appena riacceso, o salto.
     ritrova: bool,
+    /// Fotogrammi da decodificare al più al prossimo passo, fino a `MOST`: meno, se costano molto.
+    pub most: usize,
     free: Free,
     _file: File,
 }
@@ -126,7 +128,7 @@ impl Player {
         // misure fuori da queste non le suona nessuno
         let audio = audio.filter(|a| (3000..=768_000).contains(&a.rate) && (1..=32).contains(&a.channels));
         let file = File::new(data.len());
-        (movie.is_some() || audio.is_some()).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio, sound: false, attesa: 0, live: None, ritrova: false, free, _file: file })
+        (movie.is_some() || audio.is_some()).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio, sound: false, attesa: 0, live: None, ritrova: false, most: MOST, free, _file: file })
     }
 
     /// Quanto dura, in millisecondi.
@@ -177,7 +179,7 @@ impl Player {
                 (self.live, self.ritrova) = (Some(s), true);
             }
             if self.ritrova {
-                m.seek(self.pos as u64, MOST);
+                m.seek(self.pos as u64, self.most);
                 self.ritrova = !m.ready(self.pos as u64);
                 if self.ritrova {
                     return false;
@@ -190,7 +192,7 @@ impl Player {
         let fermo = self.attesa.min(dt);
         self.attesa -= fermo;
         self.pos = self.pos.saturating_add(dt - fermo);
-        self.movie.as_mut().filter(|_| shown).is_some_and(|m| m.seek(self.pos as u64, MOST)) || trovato
+        self.movie.as_mut().filter(|_| shown).is_some_and(|m| m.seek(self.pos as u64, self.most)) || trovato
     }
 
     /// Il suono è a `ms`: le immagini lo raggiungono o lo aspettano. Non tornano indietro, perché
