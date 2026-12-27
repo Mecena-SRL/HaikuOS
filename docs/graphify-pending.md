@@ -573,4 +573,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-27 Traduttore Intel (docs/gpu-intel.md §3): in `hgpu/src/eu.rs` `W::alu` scrive le costanti a 16 bit in tutte e due le metà della parola, come chiede la scheda; il simulatore (`hgpu/tests/sim/mod.rs`, `constant`) lo pretende. Vale per ogni Intel dall'8ª alla 12ª generazione.
 - MacBook Pro 13" 2013: `x86/kernel/src/mac.rs` (luminosità, luce tasti), `usb/src/trackpad.rs`, `xhci.rs` (porte EHCI→xHCI), `docs/hardware-compatibility.md` §7.
 - 2026-12-27 Movimento del foglio che cambia misura (docs/manuale-design.md §5): `AnimKind::Posa` e `Desk::scivola` in `desk/src/desk.rs` (ingrandisci, affianca, schermo intero, rilascio sul bordo); prova `desk/tests/scivola.rs`.
+- MacBook Pro 13": `aml::lid_open`, `mac::{lid,fan}`, gradi della CPU in `profile::sysinfo`.
 - 2026-12-27 Conferma per svuotare il Cestino (docs/manuale-design.md): `Req::Svuota`, `Desk::chiedi_svuota`, `ui::biglietto_verbo`; prova `desk/tests/cestino.rs`.
