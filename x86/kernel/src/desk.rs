@@ -153,6 +153,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
     haiku_desk::apps::diapason::nastri::set_casa(&crate::kfs::NASTRI);
+    haiku_desk::apps::diapason::consegna::set_casa(&crate::kfs::CONSEGNE);
     haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
         machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
         mono: || timer::now_us() * 1000,
@@ -179,6 +180,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut saved = cache_load(&mut d);
     let mut last_save = timer::now_us();
     let mut last_tables = 0u64;
+    let mut brani = 0;
     accounts_load(&mut d);
     crate::nasd::load();
     apps_load(&mut d);
@@ -384,6 +386,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
+                    for (cartella, nome, testa, h, size) in crate::kfs::musica_files() {
+                        let dir = d.fs.mkdirs(d.fs.music, &cartella, 0);
+                        d.fs.add_casa(dir, &nome, testa, h, size, 0);
+                    }
                     crate::usbvol::reset(&mut d.fs);
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
@@ -422,6 +428,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
         // al suo documento dopo la pausa non ridisegna più), solo con la casa aperta.
         if !locked && now > last_tables + 5_000_000 {
             last_tables = now;
+            if d.fs.gen != brani {
+                brani = d.fs.gen;
+                crate::kfs::musica_segui(&d.fs);
+            }
             if let Some(t) = d.take_tables_change() {
                 console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
             }

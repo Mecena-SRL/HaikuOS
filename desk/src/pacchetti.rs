@@ -415,6 +415,9 @@ pub fn icona_di(n: u8) -> Option<Bitmap> {
 
 /// I byte di `f`: in memoria, o dal disco se è un'app installata.
 pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
+    if let Some(b) = fs.dal_disco(f) {
+        return b.ok().map(Cow::Owned);
+    }
     match &fs.get(f)?.kind {
         Kind::Office(b) if b.is_empty() => {
             let a = fs.installate.iter().find(|a| a.file == f)?;

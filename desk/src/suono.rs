@@ -234,9 +234,13 @@ impl Suono {
         let mut note = None;
         if self.file.is_none() && m.playing && self.nastro.voce.is_none() && !self.nastro.finito {
             let Kind::Audio { dati, artist, seed, secs, .. } = &fs.node(f).kind else { return };
-            note = if dati.is_empty() { Some(crate::brani::componi(artist, *seed, *secs)) } else { Song::parse(dati) };
-            if note.is_none() {
-                self.file = Stream::open(dati.clone()).ok();
+            if let Some(b) = fs.dal_disco(f) {
+                self.file = b.ok().and_then(|b| Stream::open(Arc::from(b)).ok());
+            } else {
+                note = if dati.is_empty() { Some(crate::brani::componi(artist, *seed, *secs)) } else { Song::parse(dati) };
+                if note.is_none() {
+                    self.file = Stream::open(dati.clone()).ok();
+                }
             }
         }
         let voce = |s: Option<&Stream<_>>| match note {
