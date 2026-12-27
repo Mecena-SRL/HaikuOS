@@ -51,11 +51,7 @@ impl Chord {
     }
     /// L'accordo nel rivolto che muove meno le dita da come stavano (`prima`), una voce per nota.
     fn rivolto(&self, prima: &[u8]) -> Vec<u8> {
-        let iv = self.intervals();
-        (52..64u8).filter_map(|giu| {
-            let i = iv.iter().position(|v| (self.root + v) % 12 == giu % 12)?;
-            Some((i..i + iv.len()).map(|k| giu + iv[k % iv.len()] + 12 * (k / iv.len()) as u8 - iv[i]).collect::<Vec<u8>>())
-        }).min_by_key(|v| v.iter().zip(prima).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>()).unwrap_or_default()
+        vicino(self.root, self.intervals(), prima)
     }
     /// Come lo prende la mano sinistra di un chitarrista: aperto se si può, se no col barré più vicino al capotasto.
     fn corde(&self) -> Corde {
@@ -78,6 +74,14 @@ impl Chord {
         let r = around - around % 12 + self.root;
         if r > around + 6 { r - 12 } else if r + 6 < around { r + 12 } else { r }
     }
+}
+
+/// Le note `iv` sopra `root`, nel rivolto più vicino a `prima`.
+pub(super) fn vicino(root: u8, iv: &[u8], prima: &[u8]) -> Vec<u8> {
+    (52..64u8).filter_map(|giu| {
+        let i = iv.iter().position(|v| (root + v) % 12 == giu % 12)?;
+        Some((i..i + iv.len()).map(|k| giu + iv[k % iv.len()] + 12 * (k / iv.len()) as u8 - iv[i]).collect::<Vec<u8>>())
+    }).min_by_key(|v| v.iter().zip(prima).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>()).unwrap_or_default()
 }
 
 /// Le sette triadi della tonalità, come le strisce di accordi delle Smart Instrument.
