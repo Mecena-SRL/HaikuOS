@@ -218,7 +218,12 @@ c! {
     fn _get_invalid_parameter_handler() -> usize { 0 }
     fn _set_thread_local_invalid_parameter_handler(_f: usize) -> usize { 0 }
     fn _invalid_parameter_noinfo() { fail(22); }
+    fn _invoke_watson(_e: usize, _f: usize, _file: usize, _line: u32, _r: usize) -> ! { _exit(3) }
+    fn _resetstkoflw() -> i32 { 1 }
+    fn __fpe_flt_rounds() -> i32 { 1 }
     fn _invalid_parameter_noinfo_noreturn() -> ! { _exit(3) }
+    fn _set_purecall_handler(_f: usize) -> usize { 0 }
+    fn _get_purecall_handler() -> usize { 0 }
     fn _purecall() -> ! { fmt::complain(format_args!("pure virtual call\n")); _exit(3) }
 
     fn signal(s: i32, f: usize) -> usize { match (*&raw mut SIGNALS).get_mut(s as usize) { Some(o) => core::mem::replace(o, f), None => { fail(22); usize::MAX } } }

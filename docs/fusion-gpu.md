@@ -38,7 +38,7 @@ Oggi lavora dentro l'invio, quindi riceve i lotti per ultimo, quando le altre sc
 ## 4. Limiti fisici
 
 1. **I core di una GPU non si comandano uno per uno.** Il sistema manda comandi a una coda; li distribuisce la scheda.
-2. **Ogni GPU parla la propria lingua.** Lo stesso programma si traduce per ogni marca (`hgpu/src/tgsi.rs`, `sm50.rs`, `jit.rs`).
+2. **Ogni GPU parla la propria lingua.** Lo stesso programma si traduce per ogni marca (`hgpu/src/tgsi.rs`, `nv.rs`, `jit.rs`).
 3. **Tra due GPU i dati passano dalla RAM**, sul PCIe: decine di GB/s contro centinaia della memoria della scheda. Dividere conviene quando c'è molto calcolo per byte.
 4. **Una memoria video unica non esiste.** Ogni scheda ha la sua, `Team` tiene le copie in ordine.
 

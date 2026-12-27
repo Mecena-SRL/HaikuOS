@@ -739,6 +739,15 @@ k! {
     }
 }
 
+/// Un lavoro da fare in disparte, quante volte si vuole (`TP_WORK`): `left` quelle che mancano, `refs` chi lo tiene.
+pub struct Work { f: unsafe extern "system" fn(*mut Work, usize, *mut Work), x: usize, left: AtomicU32, refs: AtomicU32 }
+unsafe extern "system" fn work(w: *mut Work) -> u32 {
+    ((*w).f)(w, (*w).x, w);
+    if (*w).left.fetch_sub(1, Ordering::SeqCst) == 1 { WakeByAddressAll(&(*w).left); }
+    CloseThreadpoolWork(w);
+    0
+}
+
 // ---- Il sistema e il programma ----
 k! {
     fn GetStartupInfoA(o: *mut u8) { core::ptr::write_bytes(o, 0, 104); *o = 104; }
@@ -827,7 +836,8 @@ k! {
     fn VerSetConditionMask(m: u64, t: u32, c: u8) -> u64 { (0..8).filter(|i| t >> i & 1 != 0).fold(m | 1 << 63, |m, i| m | (c as u64 & 7) << (3 * i)) }
     fn VerifyVersionInfoW(v: *const u32, t: u32, m: u64) -> i32 {
         // Principale, minore, numero di compilazione, aggiornamento: contano in quest'ordine.
-        let sp = if *v > 148 { *(v as *const u8).add(276).cast::<u16>() as u32 } else { 0 };
+        let sp = match *v { 156 => 148, n if n > 156 => 276, _ => 0 };
+        let sp = if sp > 0 { *(v as *const u8).add(sp).cast::<u16>() as u32 } else { 0 };
         for (bit, mine, want) in [(1, 10, *v.add(1)), (0, 0, *v.add(2)), (2, 19045, *v.add(3)), (5, 0, sp)] {
             if t >> bit & 1 == 0 { continue; }
             let c = m >> (3 * bit) & 7;
@@ -837,6 +847,7 @@ k! {
         }
         1
     }
+    fn VerifyVersionInfoA(v: *const u32, t: u32, m: u64) -> i32 { VerifyVersionInfoW(v, t, m) }
     fn IsWow64Process(_h: Handle, o: *mut i32) -> i32 { *o = 0; 1 }
     fn IsWow64Process2(_h: Handle, a: *mut u16, b: *mut u16) -> i32 { *a = 0; if !b.is_null() { *b = 0x8664; } 1 }
     fn GetProductInfo(_a: u32, _b: u32, _c: u32, _d: u32, o: *mut u32) -> i32 { *o = 0x30; 1 }
@@ -941,6 +952,14 @@ k! {
         if !ctx.is_null() { *ctx = c; }
         1
     }
+    fn CreateThreadpoolWork(f: unsafe extern "system" fn(*mut Work, usize, *mut Work), x: usize, _env: usize) -> *mut Work { Box::into_raw(Box::new(Work { f, x, left: AtomicU32::new(0), refs: AtomicU32::new(1) })) }
+    fn SubmitThreadpoolWork(w: *mut Work) {
+        (*w).left.fetch_add(1, Ordering::SeqCst);
+        (*w).refs.fetch_add(1, Ordering::SeqCst);
+        if QueueUserWorkItem(work as usize, w as usize, 0) == 0 { work(w); }
+    }
+    fn WaitForThreadpoolWorkCallbacks(w: *mut Work, _drop: i32) { loop { match (*w).left.load(Ordering::SeqCst) { 0 => return, n => WaitOnAddress(&(*w).left, &n, 4, !0) }; } }
+    fn CloseThreadpoolWork(w: *mut Work) { if (*w).refs.fetch_sub(1, Ordering::SeqCst) == 1 { drop(Box::from_raw(w)); } }
     fn QueueUserWorkItem(f: usize, x: usize, _fl: u32) -> i32 { let h = CreateThread(0, 0, f, x, 0, null_mut()); (h != 0 && CloseHandle(h) != 0) as i32 }
     // Liste legate dei thread: la testa è un puntatore e un contatore, sotto una serratura sola.
     fn InterlockedPushEntrySList(h: *mut [usize; 2], e: *mut usize) -> usize { LISTS.take(); let old = (*h)[0]; *e = old; *h = [e as usize, (*h)[1] + 1]; LISTS.leave(); old }

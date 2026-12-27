@@ -44,7 +44,7 @@ fn testo(t: &[u8]) -> String {
 fn posto(t: &[u8]) -> String {
     let t = testo(t).replace('\\', "/");
     let (dove, resto) = t.strip_prefix('{').and_then(|t| t.split_once('}')).unwrap_or(("", &t));
-    giunta(match dove { "app" => "$INSTDIR", "sys" | "syswow64" | "sysnative" => "$System", _ => "$Altro" }, resto)
+    giunta(match dove { "app" => "$INSTDIR", "sys" | "syswow64" | "sysnative" => "$System", "fonts" | "commonfonts" | "autofonts" => "$Fonts", _ => "$Altro" }, resto)
 }
 
 /// Le voci dei file: quante parole, quanto occupa il resto, e lì dentro il numero del file nei dati.
