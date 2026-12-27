@@ -1,7 +1,7 @@
 //! Programmi a caso per chi va a blocchi: cicli e condizioni che il blocco prende insieme e che qualcuno lascia prima degli altri, la
 //! memoria del blocco usata come fa chi raccoglie i triangoli di una tessera, letture comuni in strade che a volte non prende nessuno.
-use super::{AtomOp, BinOp::*, Caso, Mem, Program, Rng, ALL, IN, OPS, OUT, R};
-use haiku_gpu::{cpu, opt};
+//! E per chi va a righe con un perno ([`perno`]): lì è comune ciò che dipende da un valore letto in fila, uguale per tanti fili vicini.
+use super::{AtomOp, BinOp::*, Caso, Mem, Program, Rng, UnOp, ALL, IN, OPS, OUT, R};
 
 /// Memoria del blocco: una parola per filo, poi una per ogni atomica.
 const OWN: u32 = 64;
@@ -16,6 +16,8 @@ struct Build<'a> {
     own: [R; 4],
     /// Nessuno scrive la memoria del blocco fino alla prossima barriera.
     still: bool,
+    /// Senza memoria del blocco e senza barriere.
+    rows: bool,
 }
 
 /// Dove siamo: tutto il blocco insieme, o ognuno per conto suo; e se c'è un ciclo.
@@ -48,13 +50,18 @@ impl Build<'_> {
                 let a = word(&mut self.p, a, if self.rng.below(8) == 0 { 2 * IN as u32 - 1 } else { IN as u32 - 1 });
                 self.p.load(0, a)
             }
-            3 | 4 if self.still => {
+            3 | 4 if self.still && !self.rows => {
                 let a = word(&mut self.p, a, OWN - 1);
                 self.p.gload(a)
             }
             5 => {
                 let c = self.pick(near);
                 self.p.sel(c, a, b)
+            }
+            6 => {
+                let c = self.pick(near);
+                let [a, b, c] = [a, b, c].map(|v| self.p.un(UnOp::IToF, v));
+                self.p.fmad(a, b, c)
             }
             _ => {
                 let o = self.rng.of(&[Add, Sub, Mul, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, ILt, Min, Max]);
@@ -187,7 +194,7 @@ impl Build<'_> {
                 1 if depth < 4 => self.branch(false, Apart, depth, turn && !whole),
                 2 if depth < 3 => self.turns(way, depth),
                 3 if depth < 3 => self.turns(Apart, depth),
-                4 if whole && depth < 3 => self.share(depth),
+                4 if whole && depth < 3 && !self.rows => self.share(depth),
                 5 if turn => {
                     let c = self.cond(whole);
                     if self.rng.below(2) == 0 { self.p.break_if(c) } else { self.p.next_if(c) }
@@ -197,7 +204,7 @@ impl Build<'_> {
                     let (at, v) = (self.p.konst(4 * k as u32), self.pick(false));
                     self.p.atom([AtomOp::Add, AtomOp::And][k], Mem::Buf(2), at, v);
                 }
-                7 if whole && self.still => self.p.barrier(),
+                7 if whole && self.still && !self.rows => self.p.barrier(),
                 _ => self.straight(whole, 1),
             }
         }
@@ -205,14 +212,36 @@ impl Build<'_> {
 }
 
 pub fn blocchi(seed: u64) -> Caso {
+    fai(seed, false)
+}
+/// Tre blocchi al più: di più l'ingresso non ne ha in fila.
+pub fn perno(seed: u64) -> Caso {
+    fai(seed, true)
+}
+fn fai(seed: u64, rows: bool) -> Caso {
     let mut rng = Rng(seed ^ 0xb10c_0000);
     let mut p = Box::new(Program::<OPS>::new());
-    p.block = rng.of(&[1, 3, 4, 7, 8, 12, 20, 33, 64]);
-    p.group = OWN + ALL as u32;
+    p.block = if rows { rng.of(&[8, 16, 64]) } else { rng.of(&[1, 3, 4, 7, 8, 12, 20, 33, 64]) };
+    p.group = if rows { 0 } else { OWN + ALL as u32 };
     let params = (0..32).map(|_| rng.int()).collect();
-    let input = (0..IN).map(|_| rng.int()).collect();
-    let (gid, lid, group) = (p.gid(), p.lid(), p.group());
-    let mut near = vec![group];
+    let mut input: Vec<u32> = (0..IN).map(|_| rng.int()).collect();
+    let (gid, lid) = (p.gid(), p.lid());
+    let common = if rows {
+        // Lo stesso valore per un tratto, lungo o corto.
+        let long = rng.of(&[2, 6, 20, 90]);
+        let mut at = 0;
+        while at < IN {
+            let (n, v) = (1 + rng.below(long), input[at]);
+            input[at..IN.min(at + n)].fill(v);
+            at += n;
+        }
+        let two = p.konst(2);
+        let at = p.shl(gid, two);
+        p.load(0, at)
+    } else {
+        p.group()
+    };
+    let mut near = vec![common];
     near.extend((0..6).map(|k| if k < 4 { p.param(k) } else { p.konst(rng.int()) }));
     let same = core::array::from_fn(|k| {
         let r = p.reg();
@@ -225,10 +254,23 @@ pub fn blocchi(seed: u64) -> Caso {
         r
     });
     near.extend(same);
-    let mut b = Build { p, rng: &mut rng, near, far: vec![gid, lid, own[0], own[1], own[2], own[3]], same, own, still: true };
+    let mut b = Build { p, rng: &mut rng, near, far: vec![gid, lid, own[0], own[1], own[2], own[3]], same, own, still: true, rows };
     b.steps(Whole, 0, 14, false);
     let (width, mut out) = (b.p.konst(4 * OUT as u32), b.same.to_vec());
     out.extend(b.own);
+    if rows {
+        // Abbastanza letture perché il perno convenga.
+        let (mask, two, mut sum) = (b.p.konst(IN as u32 - 1), b.p.konst(2), gid);
+        for k in 0..10 {
+            let k = b.p.konst(37 * k);
+            let at = b.p.add(common, k);
+            let at = b.p.and(at, mask);
+            let at = b.p.shl(at, two);
+            let v = b.p.load(0, at);
+            sum = b.p.xor(sum, v);
+        }
+        out.push(sum);
+    }
     out.resize_with(OUT, || b.pick(false));
     let row = b.p.mul(gid, width);
     for (k, v) in out.into_iter().enumerate() {
@@ -237,12 +279,4 @@ pub fn blocchi(seed: u64) -> Caso {
         b.p.store(1, at, v);
     }
     Caso { p: b.p, params, input, float: [false; OUT], planes: false }
-}
-
-/// Ciò che dà l'interprete, sul programma senza le letture che nessuno usa; niente se un filo legge fuori posto.
-pub fn want(c: &Caso, threads: u32) -> Option<[Vec<u32>; 2]> {
-    let p = opt::tune(c.p.code().unwrap(), opt::Target { native: |_| true, imm: opt::consts, flat: false }).unwrap();
-    let [mut out, mut all] = c.start(threads);
-    cpu::run_code(p.code(), &c.params, &mut [&mut c.input.clone(), &mut out, &mut all], threads).ok()?;
-    Some([out, all])
 }
