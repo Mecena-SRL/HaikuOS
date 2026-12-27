@@ -1035,12 +1035,16 @@ impl App for Diapason {
         if let Some(a) = self.nastri.avviso.take() {
             cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Diapason".into(), body: crate::lang::tr(a).into() });
         }
+        if apre {
+            // Il volume di tutto il brano si conta con gli strumenti veri: da capo, quando ci sono tutti.
+            self.mx.volume = Default::default();
+        }
         let vivo = self.passo_vivo(cx.tiene);
         if !self.motore.suona() {
             self.passo_presa();
         }
         if !self.motore.suona() {
-            let conta = self.passo_volume();
+            let conta = !apre && self.passo_volume();
             return arriva || apre || vivo || conta;
         }
         // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.

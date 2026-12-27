@@ -132,7 +132,7 @@ Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta
 
 - **Canali.** Uno per traccia, poi Sala, Eco e Uscita, che sono canali veri (`Song::canale`): hanno effetti, volume e muto. Gli effetti che prima erano impliciti (ampli, eq, compressore della traccia) diventano piastre alla prima apertura, e il suono resta identico (`Song::esplicito`).
 - **Piastre.** Un clic apre l'effetto, il punto lo accende, trascinandola si riordina o si porta su un altro canale (con Alt si copia), «+» aggiunge uno dei quattordici effetti di sistema.
-- **Volume del brano.** Sopra al mixer, grigio fino all'obiettivo di −14 LUFS e ambra oltre. Si calcola a pezzetti, a 16 kHz, quando il brano è fermo.
+- **Volume del brano.** Sopra al mixer, grigio fino all'obiettivo di −14 LUFS e ambra oltre. Si calcola a pezzetti quando il brano è fermo e gli strumenti registrati sono tutti aperti, a 24 kHz (a 16 sbagliava di quasi 3 dB).
 - **Finestra di un effetto.** Prima e Dopo, Differenza (tenuta premuta fa sentire solo ciò che cambia), a volume pari, quanto effetto, entra ed esce. Il disegno è la materia dell'effetto: curva a punti per l'equalizzatore, storia del suono con la soglia da tirare per compressore, limitatore e porta, coda per il riverbero, ripetizioni per l'eco.
 - **Ciò che si guarda non si salva.** La finestra manda al motore `Watch`; il motore risponde nel `Mark` con `Probe` (dentro, fuori, quanto stringe), senza chiedere memoria.
 

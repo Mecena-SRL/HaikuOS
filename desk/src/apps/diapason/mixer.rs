@@ -23,7 +23,8 @@ const LARGO: [i32; 2] = [90, 128];
 const ETICHETTE: i32 = 84;
 /// Il volume a cui si punta, in LUFS.
 pub(super) const OBIETTIVO: f32 = -14.0;
-const HZ: u32 = 16_000;
+/// A quanto si calcola per misurare: a 16 kHz gli acuti si ripiegano e la misura sale di quasi 3 dB.
+const HZ: u32 = 24_000;
 
 /// Il volume di tutto il brano, calcolato un pezzetto per volta mentre non suona.
 #[derive(Default)]
@@ -217,7 +218,8 @@ impl Diapason {
         let tot = v.quanti.max(1) as i32;
         // Da −6 a −30 LUFS.
         let y = |l: f32| q.y + (q.h as f32 * ((-6.0 - l) / 24.0).clamp(0.0, 1.0)) as i32;
-        let cima = y(OBIETTIVO);
+        // In Semplice le parole dicono quanto è alto: l'ambra è solo per ciò che è troppo.
+        let cima = y(OBIETTIVO + if self.facile { 6.0 } else { 0.0 });
         for x in 0..q.w {
             let Some(&l) = v.punti.get((x * tot / q.w.max(1)) as usize) else { break };
             let su = y(l);

@@ -1942,13 +1942,14 @@ fn main() {
             d.key(Key::Up, Mods::NONE);
             shot(&mut d, &dir, "diapason_semplice_musicista");
             d.key(Key::Char('x'), Mods::NONE);
-            for _ in 0..800 {
+            for _ in 0..1200 {
                 d.settle();
             }
             shot(&mut d, &dir, "diapason_semplice_mixa");
             // Un carattere: il secondo della colonna a destra.
-            d.click(w as i32 - 140, 190);
-            for _ in 0..800 {
+            let f = d.frame_of(id).unwrap();
+            d.click(f.r() - 140, f.y + 150);
+            for _ in 0..1200 {
                 d.settle();
             }
             d.key(Key::Char(' '), Mods::NONE);
