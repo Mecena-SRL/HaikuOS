@@ -407,6 +407,12 @@ c! {
     fn _create_locale(_c: i32, _n: *const u8) -> usize { 1 }
     fn _get_current_locale() -> usize { 1 }
     fn _free_locale(_l: usize) {}
+    // Una lingua sola, che non cambia: niente da fermare.
+    fn _lock_locales() {}
+    fn _unlock_locales() {}
+    fn ___lc_collate_cp_func() -> u32 { 0 }
+    fn ___lc_locale_name_func() -> *const usize { static NO: [usize; 6] = [0; 6]; NO.as_ptr() }
+    fn _set_new_handler(_f: usize) -> usize { 0 }
     fn ___lc_codepage_func() -> u32 { 65001 }
     fn ___mb_cur_max_func() -> i32 { 4 }
     fn __p___mb_cur_max() -> *const i32 { static N: i32 = 4; &N }
