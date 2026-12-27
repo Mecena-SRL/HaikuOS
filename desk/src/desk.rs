@@ -637,6 +637,8 @@ pub struct Desk {
     lasciata: Option<(porta::Porta, Option<(Rect, porta::Posa)>)>,
     /// «3 file spostati · Annulla», per 8 s: vale per l'ultimo passo del diario.
     avviso: Option<(String, u32)>,
+    /// Il biglietto «Svuotare il Cestino?» è aperto da questo istante.
+    svuota: Option<u32>,
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
     /// Lo sfondo sfocato dell'Indice aperto: larghezza, altezza, chiave dello sfondo, carta.
@@ -960,6 +962,7 @@ impl Desk {
             lasciata: None,
             torna: None,
             avviso: None,
+            svuota: None,
             desk_sel: None,
             wall: None,
             vetro: None,
@@ -2525,6 +2528,20 @@ impl Desk {
         self.avviso = None;
     }
 
+    /// La prima volta chiede; il tasto «Svuota» del biglietto, o lo stesso comando ripetuto, lo fa.
+    fn chiedi_svuota(&mut self) {
+        if self.fs.trash_items().is_empty() {
+            return;
+        }
+        if self.svuota.take().is_some() {
+            let n = self.fs.empty_trash();
+            self.notify(AppKind::Files, "Cestino svuotato", &format!("{} elementi eliminati", n));
+        } else {
+            self.svuota = Some(self.now);
+        }
+        self.scene_ok = false;
+    }
+
     /// Ctrl+Z sulla scrivania: torna indietro di un passo del diario e lo dice con un biglietto.
     pub fn annulla_diario(&mut self) {
         let Some((p, l)) = self.diario.pop() else { return };
@@ -2897,6 +2914,7 @@ impl Desk {
                     self.scheda_di(id, from.unwrap_or(id), &keep);
                 }
                 Req::Riapri => self.riapri_scheda(),
+                Req::Svuota => self.chiedi_svuota(),
                 Req::QuickLook(f) => self.quick_look(Some(f)),
                 // Finita un'installazione, chi ha Installa davanti lo vede già.
                 Req::Notify { app: AppKind::Installer, .. } if self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Installer) => {}
@@ -3001,6 +3019,9 @@ impl Desk {
             self.closed = None;
             self.scene_ok = false;
             busy = true;
+        }
+        if self.svuota.is_some_and(|t| now.wrapping_sub(t) >= 8000) {
+            (self.svuota, self.scene_ok, busy) = (None, false, true);
         }
         if self.avviso.as_ref().is_some_and(|a| now.wrapping_sub(a.1) >= 8000) {
             self.avviso = None;
@@ -4489,6 +4510,9 @@ impl Desk {
                 self.wins[i].app.go("timer");
             }
             return;
+        }
+        if self.svuota.is_some() && !self.pagina() && self.annulla_rect().contains(x, y) {
+            return self.chiedi_svuota();
         }
         if self.avviso.is_some() && !self.pagina() && self.annulla_rect().contains(x, y) {
             return self.annulla_diario();
@@ -6409,10 +6433,7 @@ impl Desk {
                 let t = self.fs.trash;
                 self.open(AppKind::Files, Some(t));
             }
-            911 => {
-                let n = self.fs.empty_trash();
-                self.notify(AppKind::Files, "Cestino svuotato", &format!("{} elementi eliminati", n));
-            }
+            911 => self.chiedi_svuota(),
             920 => {
                 let d = self.fs.desktop;
                 let now = crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min);
@@ -7172,6 +7193,11 @@ impl Desk {
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
     fn paint_closed(&mut self, p: &mut Painter) {
         if self.pagina() {
+            return;
+        }
+        if self.svuota.is_some() {
+            let t = crate::lang::tr("Svuotare il Cestino? Non si torna indietro");
+            self.annulla_r = ui::biglietto_verbo(p, self.work(), t, Some(crate::lang::tr("Svuota")), &self.th);
             return;
         }
         match (&self.avviso, &self.closed) {

@@ -91,15 +91,17 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 
 | Parte | Stato |
 |---|---|
-| SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1) |
+| SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1); in QEMU trovato anche dietro un ponte PCIe |
 | Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), un dito muove, due scorrono, tocco e clic (`usb/src/trackpad.rs`) |
 | Luminosità, luce dei tasti | F1/F2 e F5/F6 (`x86/kernel/src/mac.rs`); con un modificatore restano tasti F |
 | Schermo Retina | quello del firmware UEFI, scala intera; driver grafico a parte ([gpu-intel.md](gpu-intel.md)) |
 | Audio, Bluetooth | codec Cirrus (altoparlanti, cuffie, ottica, microfoni) e Broadcom USB: [audio-mac.md](audio-mac.md) |
-| Ventole | le regola l'SMC da sé |
+| Processore | Ivy Bridge e Haswell: in QEMU partono coi 4 core; microcodice Intel nella ISO |
+| Ventole e temperature | le ventole le regola l'SMC da sé; gradi e giri si leggono in Informazioni |
+| Coperchio | chiuso spegne schermo e luce dei tasti, senza sospendere |
 | Batteria | interprete AML, da provare |
 | Rete | Wi-Fi Broadcom (BCM4331 / BCM4360) senza driver: usare un adattatore Ethernet USB CDC (ECM/NCM) o la chiavetta AR9271 |
-| Manca | Wi-Fi interno, sospensione e coperchio, Thunderbolt, webcam interna dell'11,1 (PCIe) |
+| Manca | Wi-Fi interno, sospensione, Thunderbolt, webcam interna dell'11,1 (PCIe) |
 
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
