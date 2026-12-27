@@ -3,6 +3,7 @@
 use super::lists::{List, Pick};
 use super::*;
 use crate::css::selector::{parse_selectors, Matcher};
+use crate::css::syntax::weight;
 use crate::dom::{Element, Namespace};
 use crate::html::tokenizer::Attribute;
 use crate::mem::EACH;
@@ -337,8 +338,16 @@ impl Host {
     /// Il testo di un nodo e di quelli dentro.
     pub fn text(&self, n: NodeId) -> String {
         match &self.doc.nodes[n].data {
-            NodeData::Text(t) | NodeData::Comment(t) => t.clone(),
+            NodeData::Text(t) | NodeData::Comment(t) if self.doc.fits(t.len() * 2) => t.clone(),
+            NodeData::Text(_) | NodeData::Comment(_) => String::new(),
             _ => self.doc.text_content(n),
+        }
+    }
+    /// Il testo di un testo o di un commento.
+    pub fn data(&self, n: NodeId) -> &str {
+        match &self.doc.nodes[n].data {
+            NodeData::Text(t) | NodeData::Comment(t) => t,
+            _ => "",
         }
     }
     pub fn body(&self) -> Option<NodeId> {
@@ -792,7 +801,9 @@ impl Interp {
         if let Some(x) = self.host.sels.iter().find(|x| x.0.same(s) || x.0.as_str() == s.as_str()) {
             return Ok(x.1.clone());
         }
-        let Some(v) = parse_selectors(self.host.css(s.as_str())).filter(|v| !v.is_empty()) else {
+        // un elenco di selettori pesa più del testo da cui viene
+        let text = if self.host.doc.fits(weight(s.as_str()) * 2) { self.host.css(s.as_str()) } else { "" };
+        let Some(v) = parse_selectors(text).filter(|v| !v.is_empty()) else {
             return self.dom_error("SyntaxError", &brief!("'{s}' is not a valid selector."));
         };
         let v = Rc::new(v);
@@ -1189,8 +1200,9 @@ fn ns_name(it: &mut Interp, ns: &Value, name: &str) -> Result<String, Value> {
 
 /// Cambia un pezzo di testo, contando in UTF-16.
 fn splice(it: &mut Interp, n: NodeId, at: &Value, del: &Value, new: &str) -> Result<(), Value> {
-    let s: Str = it.host.text(n).into();
     let (at, del) = (it.to_num(at)?, it.to_num(del)?);
+    it.room((it.host.data(n).len() + new.len()) * 4, FULL)?;
+    let s: Str = it.host.data(n).into();
     if !(0.0..=s.units() as f64).contains(&at) {
         return it.dom_error("IndexSizeError", &brief!("The offset {} is greater than the node's length ({}).", num_str(at), s.units()));
     }
@@ -1202,7 +1214,7 @@ fn splice(it: &mut Interp, n: NodeId, at: &Value, del: &Value, new: &str) -> Res
 pub static CHARS: &[Def] = &[
     def!(get node "data" |it, n| it.host.text(n)),
     def!(set node "data" |it, n, v| { let s = if let Value::Null = v { "".into() } else { it.to_str(v)? }; it.set_data(n, s.as_str().into()) }),
-    def!(get node "length" |it, n| Str::from(it.host.text(n)).units()),
+    def!(get node "length" |it, n| units(it.host.data(n))),
     def!(fun node "substringData" 2 |it, n, a| {
         let s: Str = it.host.text(n).into();
         let (at, len) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?);
@@ -1816,10 +1828,12 @@ pub static DOCUMENT: &[Def] = &[
 impl Interp {
     /// `document.write`: dopo lo script in corso, o in fondo alla pagina.
     fn doc_write(&mut self, a: &[Value], end: &str) -> Result<(), Value> {
-        let mut s = String::new();
+        let mut v = Vec::new();
         for x in a {
-            s += self.to_str(x)?.as_str();
+            v.push(self.to_str(x)?);
         }
+        let mut s = self.text(v.iter().map(|s| s.bytes()).sum::<usize>() + 1)?;
+        v.iter().for_each(|x| s += x.as_str());
         s += end;
         let at = self.host.script.filter(|n| self.host.live(*n)).and_then(|n| self.host.doc.parent(n).map(|p| (p, self.host.sibling(n, 1, false))));
         let Some((p, next)) = at.or_else(|| self.host.body().map(|b| (b, None))) else { return Ok(()) };

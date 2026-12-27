@@ -283,7 +283,7 @@ impl Host {
             "video" => e.attr("poster"),
             _ => crate::img_src(e),
         };
-        src.filter(|s| !s.trim().is_empty()).map(|s| resolve(self.base().as_deref(), s))
+        src.filter(|s| !s.trim().is_empty() && self.doc.fits(crate::layout::weight(s))).map(|s| resolve(self.base().as_deref(), s))
     }
 }
 

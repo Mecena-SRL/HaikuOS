@@ -346,6 +346,7 @@ fn encode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
 fn decode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
     let s = it.to_str(arg(a, 0))?;
     let b = s.as_str().as_bytes();
+    it.fits(b.len() * 2)?;
     let mut out = it.text(b.len())?;
     let mut i = 0;
     while let Some(n) = s.as_str()[i..].find('%') {

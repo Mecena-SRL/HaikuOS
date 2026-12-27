@@ -37,7 +37,7 @@ fn get(it: &mut Interp, t: &Value, k: &str) -> Res {
 }
 fn set(it: &mut Interp, t: &Value, k: &str, v: &Value) -> Res {
     let v = it.to_str(v)?;
-    pay(it, v.units() * 2)?;
+    pay(it, v.bytes() * 2)?;
     let old = of(it, t)?;
     let changed = old.map(|mut u| {
         u.set_part(k, v.as_str());

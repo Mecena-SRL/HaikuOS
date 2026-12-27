@@ -1,4 +1,4 @@
-//! Quanta memoria e quanta pila restano. Chi ospita il motore dà un contatore dei byte liberi (`Interp::free`), mai più di
+//! Quanta memoria e quanta pila restano. Chi ospita il motore dà un contatore dei byte liberi (`Interp::free`), mai più di mezza
 //! `RESERVE` oltre il blocco più lungo che può dare; chi ne vuole tanti, o cresce insieme alla pagina, chiede prima se ci stanno.
 
 use crate::math::sqrt;

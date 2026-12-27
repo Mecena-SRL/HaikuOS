@@ -374,6 +374,10 @@ pub fn push_point(s: &mut String, c: u32) {
         _ => s.extend(char::from_u32(c)),
     }
 }
+/// Quante unità ha un testo nella forma del motore.
+pub fn units(s: &str) -> usize {
+    if s.is_ascii() { s.len() } else { s.chars().map(|c| 1 + (0x10000..LONE).contains(&(c as u32)) as usize).sum() }
+}
 /// Un testo che viene da fuori, nella forma del motore.
 pub fn inside(s: impl Into<String>) -> String {
     let s = s.into();
@@ -386,7 +390,12 @@ pub fn inside(s: impl Into<String>) -> String {
 }
 /// Un testo del motore da mandare fuori: U+FFFD al posto dei surrogati spaiati.
 pub fn outside(s: String) -> String {
-    if s.as_bytes().contains(&0xF4) { points(&s).map(|c| char::from_u32(c).unwrap_or('\u{fffd}')).collect() } else { s }
+    if !s.as_bytes().contains(&0xF4) {
+        return s;
+    }
+    let mut out = String::with_capacity(s.len());
+    out.extend(points(&s).map(|c| char::from_u32(c).unwrap_or('\u{fffd}')));
+    out
 }
 
 /// L'inizio di un testo, al massimo `n` byte.

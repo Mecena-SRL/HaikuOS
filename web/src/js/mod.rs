@@ -41,7 +41,7 @@ pub mod value;
 pub mod vm;
 
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -260,7 +260,7 @@ pub struct Interp {
     /// Ultima ricerca riuscita di un'espressione regolare (`RegExp.$1`).
     last_match: Option<(Rc<regex::Regex>, Str, usize)>,
     /// Oggetti dei template con etichetta, per punto del codice.
-    tpls: Vec<((usize, usize), Rc<Code>, O)>,
+    tpls: BTreeMap<(usize, usize), (Rc<Code>, O)>,
     /// Funzioni interne scritte in JavaScript (`prelude.js`).
     pub helpers: Vec<(Str, O)>,
     pub jobs: VecDeque<promise::Job>,
@@ -521,7 +521,7 @@ impl Interp {
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
             floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, pulse: &crate::mem::PLENTY, beat: 0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
-            array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
+            array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: BTreeMap::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), logged: 0, timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, real: 0.0, calm: 0.0, tz: 0, host: Host::default(),
         };
@@ -2228,7 +2228,7 @@ impl Interp {
     }
     /// Uno script intero con il suo indirizzo; con `value` serve il valore dell'ultima espressione.
     pub fn run_source(&mut self, text: &str, url: &str, value: bool) -> Res {
-        self.room(text.len() * 3, "memoria esaurita")?;
+        self.room(text.len() * 4, "memoria esaurita")?;
         let (c, _) = self.compile(Source { value, ..Self::source(&inside(text), url) }, Goal::Script, None)?;
         self.exec(c, self.global.into(), None)
     }
@@ -2416,7 +2416,7 @@ impl Interp {
         st.extend(&self.keep);
         st.extend(&self.rejected);
         st.extend(self.callee.iter().chain(&self.nt).chain(&self.gen_next).chain(&self.nexts).chain(&self.typed_protos).chain(&self.typed_ctors));
-        st.extend(self.tpls.iter().map(|x| x.2));
+        st.extend(self.tpls.values().map(|x| x.1));
         st.extend(self.helpers.iter().map(|x| x.1));
         self.lex.v.iter().for_each(|p| vm::mark(&p.v, &mut st));
         // sopra il quadro in cima c'è solo quello che resta dei quadri finiti

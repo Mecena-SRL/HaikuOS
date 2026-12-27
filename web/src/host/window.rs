@@ -605,6 +605,7 @@ pub static TOOLS: &[Def] = &[
     Def("fonting", 0, |it, _, _| { it.host.layout(); Ok((it.host.load.fonting() || !it.host.show.images.fonts.wanted().is_empty()).into()) }),
     Def("rules", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
+        it.fits(s.bytes() * 2)?;
         it.host.doc.toil(s.units() / 8);
         let s = s.as_str();
         let v = rules(s).flat_map(|(a, b, c)| [clean(&s[a..b.unwrap_or(c)]).into(), b.map_or(Value::Null, |b| s[b + 1..c].trim().into())]).collect();
@@ -614,8 +615,8 @@ pub static TOOLS: &[Def] = &[
     Def("ruled", 3, |it, _, a| {
         let (s, i) = (it.arg_str(a, 0)?, arg(a, 1).as_num().unwrap_or(0.0) as usize);
         let new = arg(a, 2).str().cloned();
-        it.fits(s.units() * 4)?;
-        it.host.doc.toil(s.units() / 32);
+        it.fits((s.bytes() + new.as_ref().map_or(0, |n| n.bytes())) * 2)?;
+        it.host.doc.toil(s.bytes() / 32);
         let s = s.as_str();
         let (from, to) = rules(s).nth(i).map_or((s.len(), s.len()), |r| (r.0, (r.2 + 1).min(s.len())));
         Ok([&s[..from], new.as_ref().map_or("", |n| n.as_str()), &s[if new.is_some() { from } else { to }..]].concat().into())
@@ -628,7 +629,7 @@ pub static TOOLS: &[Def] = &[
         it.set_slot(o, "rule", arg(a, 1).clone());
         Ok(Value::Undef)
     }),
-    Def("fontFace", 1, |it, _, a| { let s = it.arg_str(a, 0)?; it.host.show.faces += s.as_str(); it.host.show.renew = true; it.host.touch(); Ok(Value::Undef) }),
+    Def("fontFace", 1, |it, _, a| { let s = it.arg_str(a, 0)?; it.fits(it.host.show.faces.len() + s.bytes())?; it.host.show.faces += s.as_str(); it.host.show.renew = true; it.host.touch(); Ok(Value::Undef) }),
     // documenti e pezzi di HTML letti da un testo
     Def("parse", 2, |it, _, a| {
         let (s, xml) = (it.arg_str(a, 0)?, truthy(arg(a, 1)));

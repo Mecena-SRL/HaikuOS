@@ -355,10 +355,11 @@ fn concat(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
                 if n as f64 + m as f64 > 9007199254740991.0 {
                     return it.fail("TypeError", "Invalid array length");
                 }
-                if it.dense(*x) && it.dense(r) && it.heap[r].elems.len() == n {
+                if *x != r && it.dense(*x) && it.dense(r) && it.heap[r].elems.len() == n {
                     it.grow(r, m)?;
-                    let mut e = it.heap[*x].elems.clone();
-                    it.heap[r].elems.append(&mut e);
+                    let e = core::mem::take(&mut it.heap[*x].elems);
+                    it.heap[r].elems.extend_from_slice(&e);
+                    it.heap[*x].elems = e;
                 } else {
                     for i in 0..m {
                         if let Some(y) = it.at_has(*x, i)? {
@@ -391,8 +392,8 @@ pub fn join_with(it: &mut Interp, o: O, n: usize, sep: &Str, local: bool) -> Res
         if i > 0 {
             s.push_str(sep.as_str());
         }
-        let len = s.len() + sep.units() * 3;
-        let r = it.at(o, i).and_then(|v| if v.is_nil() { Ok(None) } else { Ok(Some(if local { it.invoke(&v, "toLocaleString", &[])? } else { v })) }).and_then(|v| v.map(|v| it.to_str(&v)).transpose()).and_then(|x| it.fits(len + x.as_ref().map_or(0, |x| x.units() * 3)).map(|_| x));
+        let len = s.len() + sep.bytes();
+        let r = it.at(o, i).and_then(|v| if v.is_nil() { Ok(None) } else { Ok(Some(if local { it.invoke(&v, "toLocaleString", &[])? } else { v })) }).and_then(|v| v.map(|v| it.to_str(&v)).transpose()).and_then(|x| it.fits(len + x.as_ref().map_or(0, |x| x.bytes())).map(|_| x));
         match r {
             Ok(Some(x)) => s.push_str(x.as_str()),
             Ok(None) => {}

@@ -11,8 +11,8 @@ const ALIGN: usize = 16;
 const NIL: u32 = u32::MAX;
 /// Liste dei tratti liberi: una per misura fino a 31 pagine, poi otto per ogni raddoppio; l'ultima tiene tutti i più lunghi.
 const BINS: usize = 128;
-/// Quanto lascia libero chi si regola su `room`.
-pub const KEEP: usize = 16 << 20;
+/// Quanto lascia libero, almeno, chi si regola su `room`.
+pub const KEEP: usize = 8 << 20;
 
 /// La scheda di una pagina.
 #[derive(Clone, Copy)]

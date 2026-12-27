@@ -1866,8 +1866,8 @@ impl Interp {
     /// L'array di testi di un template con etichetta: sempre lo stesso per lo stesso punto del codice.
     fn template(&mut self, code: &Rc<Code>, k: usize) -> Value {
         let at = (Rc::as_ptr(code) as usize, k);
-        if let Some(x) = self.tpls.iter().find(|x| x.0 == at) {
-            return x.2.into();
+        if let Some(x) = self.tpls.get(&at) {
+            return x.1.into();
         }
         let (cooked, raw) = &code.strs[k];
         let raw = self.new_array(raw.iter().map(|s| Value::Str(s.clone())).collect());
@@ -1878,7 +1878,7 @@ impl Interp {
             for o in [*v, *r] {
                 self.heap[o].flags |= NOEXT | ELRO | ELNC | LENRO;
             }
-            self.tpls.push((at, code.clone(), *v));
+            self.tpls.insert(at, (code.clone(), *v));
         }
         v
     }

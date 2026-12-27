@@ -49,6 +49,9 @@ impl Media {
 
 /// Un tipo come `video/mp4; codecs="avc1.42E01E"` si può aprire? No (""), forse, probabilmente.
 pub fn can_play(t: &str) -> &'static str {
+    if t.len() > 4096 {
+        return "";
+    }
     let t = t.to_ascii_lowercase();
     let (kind, rest) = t.split_once(';').unwrap_or((&t, ""));
     const KINDS: &str = " video/mp4 video/webm video/x-m4v video/quicktime video/x-matroska audio/mpeg audio/mp3 audio/mp4 audio/m4a audio/x-m4a audio/aac audio/ogg audio/opus audio/webm audio/wav audio/x-wav audio/wave audio/flac audio/x-flac ";

@@ -13,6 +13,7 @@ use core::iter::successors;
 type R<X> = Result<X, String>;
 /// Bit che distingue una costante da un registro nel secondo operando.
 pub const KON: u16 = 0x8000;
+const LARGE: &str = "function too large";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Loc {
@@ -246,7 +247,23 @@ impl Compiler<'_> {
         Fc { c, free: 0, base: 0, raw: None, sc: Vec::new(), tg: Vec::new(), gaps: Vec::new(), envs: 0, chains: Vec::new(), cv: None, labels: Vec::new(), pos, hoisted: false, global: false, out: false }
     }
     fn deeper(&self) -> R<()> {
-        self.lim.check()
+        self.lim.check()?;
+        // un'espressione aggiunge poche voci a ogni elenco: quello quasi pieno chiede adesso il suo doppio
+        fn more<T>(v: &Vec<T>) -> usize {
+            if v.len() + 64 > v.capacity() { v.capacity() * size_of::<T>() * 2 } else { 0 }
+        }
+        let Some(Fc { c, .. }) = self.fs.last() else { return Ok(()) };
+        self.lim.fit(more(&c.ops) + more(&c.pos) + more(&c.k) + more(&c.keys) + more(&c.fns) + more(&c.strs))
+    }
+    /// Un operando costante: fra le prime costanti, o in un registro se la funzione ne ha troppe.
+    fn kon(&mut self, i: i32) -> u16 {
+        let k = self.k(Value::Int(i));
+        if k < KON as usize {
+            return k as u16 | KON;
+        }
+        let t = self.tmp();
+        self.op(Op::Int { d: t, i });
+        t
     }
     fn f(&mut self) -> &mut Fc {
         let n = self.fs.len() - 1;
@@ -338,12 +355,16 @@ impl Compiler<'_> {
             (_, t) => t as u8,
         };
         let vo = if s.eval { var_obj(&s.map) } else { None };
+        self.lim.fit(s.vars.len() * size_of::<Var>())?;
         let mut sc = Sc { vars: Vec::with_capacity(s.vars.len()), map: s.map, env: 0, undef: 0, jumpy: s.jumpy, with: false, top, vo, kept: None };
         let global = |k: Dk| top == 2 && k != Dk::Hidden;
         let held = |d: &&Decl| d.cap && d.kind != Dk::Import && !global(d.kind);
         // chi si può leggere troppo presto parte vuoto
         let late = |d: &Decl| lexical(d.kind) || (d.kind == Dk::Param && d.early);
         let env = s.vars.iter().filter(held).count();
+        if env.max(s.vars.iter().filter(|d| d.kind == Dk::Import).count()) > u16::MAX as usize {
+            return Err(LARGE.into());
+        }
         sc.undef = s.vars.iter().filter(held).filter(|d| !late(d)).count() as u16;
         let (mut iu, mut il, mut imp, mut par) = (0, sc.undef, 0, 0);
         for d in &s.vars {
@@ -404,6 +425,7 @@ impl Compiler<'_> {
     #[inline(never)]
     fn hoist(&mut self, fns: Vec<Box<Func>>) -> R<()> {
         for f in fns {
+            self.deeper()?;
             let m = self.f().free;
             let n = f.name.clone();
             let d = self.tmp();
@@ -556,7 +578,7 @@ impl Compiler<'_> {
                 At::Taken => return Err(brief!("Identifier '{n}' has already been declared")),
                 At::Glob => {
                     let kind = if d.soft { 4 } else if d.kind == Dk::Fn { 3 } else { 0 };
-                    self.f().c.globals.push((n, kind));
+                    self.lim.add(&mut self.f().c.globals, (n, kind))?;
                 }
                 At::Slot(..) => {}
                 At::Obj(l, up) => {
@@ -806,6 +828,9 @@ impl Compiler<'_> {
         fc.out = fl & (TOP | STRICT) == TOP && self.src.eval;
         fc.c.fl = fl as u32 | if self.src.old.get() && fl & PLAIN == 0 { REG_ARGS } else { 0 } | if t.rest.is_none() && t.params.iter().all(|p| matches!(p, (Pat::Id(..), None))) { 0 } else { ODD_ARGS };
         fc.c.name = name;
+        if t.params.len() >= KON as usize {
+            return Err(LARGE.into());
+        }
         let np = t.params.len() as u16;
         (fc.c.nparams, fc.c.nregs, fc.free) = (np, np, np);
         self.fs.push(fc);
@@ -838,10 +863,14 @@ impl Compiler<'_> {
         }
         // i parametri semplici sono già nei primi registri
         let mut direct: Vec<Option<Str>> = t.params.iter().map(|p| if let Pat::Id(n, _) = &p.0 { Some(n.clone()) } else { None }).collect();
-        for i in 0..direct.len() {
+        if fl & STRICT == 0 && direct.len() > 1 {
             // due parametri con lo stesso nome: vale l'ultimo
-            if direct[i].is_some() && direct[i + 1..].iter().flatten().any(|m| direct[i].as_ref().is_some_and(|n| n.same(m))) {
-                direct[i] = None;
+            let mut seen = Props::default();
+            for n in direct.iter_mut().rev() {
+                match n {
+                    Some(k) if seen.find(k).is_none() => seen.add(k.clone(), Value::Undef, 0),
+                    n => *n = None,
+                }
             }
         }
         self.enter_fn(scope, &direct)?;
@@ -962,7 +991,7 @@ impl Compiler<'_> {
         }
         let Some(Fc { mut c, .. }) = self.fs.pop() else { return Err(String::new()) };
         if c.nregs >= KON - 1 || c.keys.len() > u16::MAX as usize {
-            return Err("function too large".into());
+            return Err(LARGE.into());
         }
         c.ops.shrink_to_fit();
         c.k.shrink_to_fit();
@@ -1688,8 +1717,10 @@ impl Compiler<'_> {
             if i == 0 && !(ret || gen) {
                 continue;
             }
-            let k = self.k(Value::Int(i as i32 + 2)) as u16 | KON;
+            let m = self.f().free;
+            let k = self.kon(i as i32 + 2);
             self.op(Op::JSeq { t: false, a: r, b: k });
+            self.f().free = m;
             let skip = self.jmp();
             if i == 0 {
                 self.unwind_ret(r + 1, n);
@@ -2663,8 +2694,10 @@ impl Compiler<'_> {
         self.op(Op::Jmp { to: top });
         self.patch(end);
         self.op(Op::Mov { d, a: b + 2 });
-        let k = self.k(Value::Int(2)) as u16 | KON;
+        let m = self.f().free;
+        let k = self.kon(2);
         self.op(Op::JSeq { t: false, a: q, b: k });
+        self.f().free = m;
         let skip = self.jmp();
         let n = self.f().tg.len();
         self.unwind_ret(d, n);
@@ -3034,11 +3067,12 @@ impl Compiler<'_> {
         }
         let ctor = c.ctor.unwrap_or_else(|| self.default_ctor(h, c.pos));
         let f = self.fun(ctor, Some(label.unwrap_or_else(|| "".into())))?;
-        let k = self.f().c.fns.len() as u16;
+        let Ok(k) = u16::try_from(self.f().c.fns.len()) else { return Err(LARGE.into()) };
         self.f().c.fns.push(Fun { start: c.pos, end: c.end, ..f }.into());
         self.at(c.pos, c.pos);
         self.op(Op::Class { h, b, k });
         for x in c.members {
+            self.deeper()?;
             let m = self.f().free;
             match x {
                 Member::Fn { stat, key, kind, f } => {

@@ -106,6 +106,10 @@ pub static TOOLS: &[Def] = &[
         let (s, n) = (store(it)?, it.arg_str(a, 0)?);
         let mut o = s.borrow_mut();
         if list(&mut o, n.as_str()).is_none() {
+            if o.cache_size() + n.bytes() > QUOTA_CACHE {
+                drop(o);
+                return it.dom_error("QuotaExceededError", "Quota exceeded.");
+            }
             o.caches.push((n.as_str().into(), Vec::new()));
         }
         Ok(Value::Undef)
@@ -117,7 +121,7 @@ pub static TOOLS: &[Def] = &[
         o.caches.retain(|c| c.0 != n.as_str());
         Ok((o.caches.len() != had).into())
     }),
-    Def("cacheNames", 0, |it, _, _| { let s = store(it)?; let v = s.borrow().caches.iter().map(|c| Value::from(&*c.0)).collect(); Ok(it.new_array(v)) }),
+    Def("cacheNames", 0, |it, _, _| { let s = store(it)?; it.room(s.borrow().cache_size(), FULL)?; let v = s.borrow().caches.iter().map(|c| Value::from(&*c.0)).collect(); Ok(it.new_array(v)) }),
     // nome, indirizzo, codice, intestazioni, byte
     Def("cachePut", 5, |it, _, a| {
         let (s, n, url, status, h) = (store(it)?, it.arg_str(a, 0)?, it.arg_str(a, 1)?, it.to_num(arg(a, 2))?, it.list(arg(a, 3))?);
@@ -144,6 +148,7 @@ pub static TOOLS: &[Def] = &[
         let (s, name, url, loose) = (store(it)?, arg(a, 0).str().cloned(), it.arg_str(a, 1)?, truthy(arg(a, 2)));
         let bare = |u: &str| u.split('?').next().unwrap_or("").to_string();
         let same = |u: &str| u == url.as_str() || loose && bare(u) == bare(url.as_str());
+        it.room(s.borrow().cache_size() * 2, FULL)?;
         let e = s.borrow().caches.iter().filter(|c| name.as_ref().is_none_or(|n| c.0 == n.as_str())).find_map(|c| c.1.iter().find(|e| same(&e.url)).cloned());
         Ok(e.map_or(Value::Undef, |e| answer(it, e)))
     }),
@@ -157,6 +162,7 @@ pub static TOOLS: &[Def] = &[
     }),
     Def("cacheKeys", 1, |it, _, a| {
         let (s, n) = (store(it)?, it.arg_str(a, 0)?);
+        it.room(s.borrow().cache_size(), FULL)?;
         let v = s.borrow().caches.iter().filter(|c| c.0 == n.as_str()).flat_map(|c| c.1.iter().map(|e| Value::from(&*e.url))).collect();
         Ok(it.new_array(v))
     }),

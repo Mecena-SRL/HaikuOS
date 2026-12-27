@@ -663,6 +663,10 @@ pub struct ApproxMeasure;
 impl TextMeasure for ApproxMeasure {}
 
 /// Indirizzo completo di una risorsa: è anche la chiave di `ImageCache`.
+/// Byte che servono a `resolve`: un `data:` resta com'è.
+pub fn weight(href: &str) -> usize {
+    if href.trim_start().starts_with("data:") { href.len() } else { (href.len() + crate::url::LONG) * 16 }
+}
 pub fn resolve(base: Option<&Url>, href: &str) -> String {
     let href = href.trim();
     match base.filter(|_| !href.starts_with("data:")) {
