@@ -87,11 +87,11 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 **Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
 
-**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno, anche in virgola mobile (`Shape::real`): un numero che non può uscire dagli interi si converte con un'istruzione, senza controlli. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
+**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno, anche in virgola mobile (`Shape::real`, con gli zeri distinti per segno: `Real` è l'intervallo, e se può non essere un numero). Con quello l'ottimizzatore toglie ciò che non cambia niente, bit per bit: un minimo già rispettato, un confronto dall'esito sicuro, un prodotto per zero o per uno; e un numero che non può uscire dagli interi si converte con un'istruzione, senza controlli. **Conviene quindi dire i limiti presto**: un `clamp` prima di `u()` costa meno che lasciare il dubbio. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
 
 `fills` dice quali buffer il programma riscrive per intero: ciò che c'era prima non va copiato.
 
-**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei quattro livelli, più 1.500 fatti apposta per chi va a blocchi (`caso/blocchi.rs`) e catene di numeri coi limiti che si toccano, zeri di tutti e due i segni compresi (`caso/numeri.rs`; `SEMI=20000` ne fa di più); 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
 
 ## 4. Il compilatore per la CPU
 
@@ -104,8 +104,9 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
   costa niente. Una lettura comune si fa anche prima di sapere se qualcuno ci arriva: se è fuori posto si nota solo quando qualcuno ci arriva.
 - **Un perno per i vicini.** Ciò che dipende solo da un numero letto in fila (il triangolo che ogni pixel vede) si conta una volta per tutti i fili
   dello stesso vettore, quando hanno lo stesso numero; se no, ognuno il suo. Nel motore 3D sono i piani dei colori, quasi metà dei conti.
-- **Moltiplica e somma** in un colpo solo: il livello AVX2 vuole anche FMA, che quasi ogni processore con AVX2 ha. Una macchina virtuale può toglierla: allora
-  si scende a SSE4.1.
+- **Il livello della macchina** lo dice `Level::here()`, al kernel e alle app: SSE2, SSE4.1, AVX2 con FMA (moltiplica e somma in un colpo solo; una macchina
+  virtuale può toglierla, e allora si scende a SSE4.1), e `Gather` se otto letture sparse con un'istruzione vanno più in fretta che una per una. Su molti Intel
+  dal 2015 al 2021 una correzione di sicurezza l'ha resa lentissima: si fa una gara, 25 µs la prima volta.
 - **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
