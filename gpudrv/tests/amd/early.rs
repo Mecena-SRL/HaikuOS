@@ -4,17 +4,18 @@
 
 use super::*;
 
-/// Come si trova chi governa la corrente: pronto a far partire qualunque programma, con la guardia che ne controlla la
-/// firma, o già acceso dal firmware del computer.
+/// Come si trova chi governa la corrente: non fa niente per il driver, è pronto a far partire qualunque programma, ha la
+/// guardia che ne controlla la firma, o l'ha già acceso il firmware del computer.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Power {
+    Nobody,
     Free,
     Guarded,
     Awake,
 }
 
 /// Ciò che si vede dalla finestra: SMC_SYSCON_RESET_CNTL, _CLOCK_CNTL_0 e _MISC_CNTL, il contatore del programma,
-/// SMU_STATUS, SMU_FIRMWARE, SMU_INPUT_DATA, RCU_UC_EVENTS, CG_CLKPIN_CNTL_2 e CG_CLKPIN_CNTL.
+/// SMU_STATUS, SMU_FIRMWARE, SMU_INPUT_DATA e RCU_UC_EVENTS.
 const RESET: u32 = 0x8000_0000;
 const CLOCK: u32 = 0x8000_0004;
 const MISC: u32 = 0x8000_0010;
@@ -23,7 +24,6 @@ const STATUS: u32 = 0xe000_3088;
 const GUARD: u32 = 0xe000_30a4;
 const INPUT: u32 = 0xe000_30b8;
 const EVENTS: u32 = 0xc000_0004;
-const PINS: [u32; 2] = [0xc050_01a4, 0xc050_01a0];
 /// La sua memoria.
 const RAM: std::ops::Range<u32> = 0x2_0000..0x4_0000;
 /// Le finestre, ognuna col registro dopo per ciò che si vede: SMC_IND_INDEX_11, PCIE_INDEX, SMC_IND_INDEX_4.
@@ -34,6 +34,15 @@ const LIST: [(u32, &str, usize, u32); 9] =
     [(10, "rlc", 0, 1), (3, "ce", 0, 0), (4, "pfp", 0, 0), (5, "me", 0, 0), (6, "mec", 0, 1), (7, "mec", 1, 0), (8, "mec", 1, 0), (1, "sdma", 0, 0), (2, "sdma1", 0, 0)];
 /// Byte di memoria della scheda che chi governa la corrente vuole per sé.
 const ROOM: u64 = 200 * PAGE;
+
+/// Nella seconda GCN i firmware entrano da qui (RLC_GPM_UCODE_ADDR, CP_MEC_ME1 e ME2_UCODE_ADDR), e una parola alla
+/// volta dal registro accanto.
+const PORTS: [(u32, &str); 3] = [(0x30e2, "rlc"), (0x305c, "mec"), (0x305e, "mec2")];
+/// Le sue regolazioni di fabbrica di chi parla con la memoria e col resto del computer.
+pub const FAR: [u32; 27] = [
+    0x136, 0x31e, 0x390, 0x3e4, 0x3e6, 0x570, 0x82a, 0x848, 0x860, 0x877, 0x878, 0x883, 0x884, 0x886, 0x887, 0x902, 0x903, 0xab9, 0xbd2, 0xbd4, 0xc33, 0xcd4, 0xcd5, 0xd43, 0xd8a,
+    0xd8b, 0xf9e,
+];
 
 pub struct Keeper {
     at: [u32; 3],
@@ -48,6 +57,9 @@ pub struct Keeper {
     used: BTreeSet<u64>,
     /// Quando il motore si è fermato, è ripartito da capo, e così via: registro e valore.
     pub diary: Vec<(u64, u32, u32)>,
+    /// Ciò che è entrato da ogni porta, e a che punto è; il primo battito dell'orologio.
+    code: [(usize, Vec<u32>); 3],
+    first: Option<u64>,
     /// Le tabelle di prima non valgono più, dalla prossima lettura; e da quando il driver ha detto dove sono, qualcuno
     /// l'ha fatto.
     pub sweep: bool,
@@ -56,7 +68,22 @@ pub struct Keeper {
 
 impl Model {
     pub fn early(&self) -> bool {
-        self.gen == Gen::Early
+        self.gen <= Gen::Early
+    }
+
+    /// Il driver fa tutto da sé.
+    pub fn bare(&self) -> bool {
+        self.gen == Gen::Bare
+    }
+
+    /// RLC_CNTL.
+    fn rlc(&self) -> u32 {
+        if self.bare() { 0x30c0 } else { 0xec00 }
+    }
+
+    /// Dove comincia, nella descrizione della coda, la copia dei registri, e quanti sono.
+    pub fn copied(&self) -> (usize, usize) {
+        if self.bare() { (0x33, 0x23) } else { (0x80, 0x38) }
     }
 
     pub fn topaz(&self) -> bool {
@@ -81,16 +108,16 @@ pub fn megabytes(m: &Model) -> u32 {
 
 /// I registri che cambiano rispetto a quelle dopo.
 pub fn registers(m: &Model) -> Vec<Reg> {
-    let sure = |(r, v, w)| (r, v, Some(w));
+    let (sure, bare) = (|(r, v, w)| (r, v, Some(w)), m.bare());
     // Le piastrelle di HDP.
     let mut t: Vec<Reg> = (0..32 * 6).filter(|k| k % 6 < 5).map(|k| (0xb05 + k, 0x77, Some(0))).collect();
-    // HDP_REG_COHERENCY_FLUSH_CNTL, BIF_FB_EN, HDP_MISC_CNTL, HDP_HOST_PATH_CNTL, BIF_DOORBELL_APER_EN, SMC_IND_ACCESS_CNTL.
-    t.extend([(0x1528, 1, 0), (0x1524, 0, 3), (0xbd3, 0x8000_0101, 0x8000_0100), (0xb00, 0x123, 0x123), (0x1501, 0x10, 0x11), (0x92, 0x5000_0020, 0x5000_0020)].map(sure));
-    // MC_VM_AGP_BASE, _TOP e _BOT, MC_VM_SYSTEM_APERTURE_LOW, MC_VM_MX_L1_TLB_CNTL, VM_L2_CNTL..4.
+    // HDP_REG_COHERENCY_FLUSH_CNTL, BIF_FB_EN, HDP_MISC_CNTL, HDP_HOST_PATH_CNTL.
+    t.extend([(0x1528, 1, 0), (0x1524, 0, 3), (0xbd3, 0x8000_0101, 0x8000_0100), (0xb00, 0x123, 0x123)].map(sure));
+    // MC_VM_AGP_BASE, _TOP e _BOT, MC_VM_SYSTEM_APERTURE_LOW, MC_VM_MX_L1_TLB_CNTL, VM_L2_CNTL..3.
     t.extend([(0x80c, 0x55, 0), (0x80a, 0x55, 0), (0x80b, 0x55, 0x3ff_ffff), (0x80d, 0x55, (m.base >> 12) as u32), (0x819, 0x5a0, 0x5db)].map(sure));
-    t.extend([(0x500, 0xc17_0000, 0xc0f_8e03), (0x501, 0x40_0000, 0x40_0003), (0x502, 0x802a_8055, 0x8034_8049), (0x578, 0x6_aac1, 0x4_0001)].map(sure));
+    t.extend([(0x500, 0xc17_0000, 0xc0f_8e03), (0x501, 0x40_0000, if bare { 3 } else { 0x40_0003 }), (0x502, 0x802a_8055, 0x8034_8049)].map(sure));
     // VM_CONTEXT0 e 1_CNTL, _CNTL2, VM_L2_CONTEXT1_IDENTITY_.. e _PHYSICAL_OFFSET.
-    t.extend([(0x504, 0xff_fe06, 0xff_fe11), (0x505, 0x300_0004, 0x49_2493), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
+    t.extend([(0x504, 0xff_fe06, 0xff_fe11), (0x505, 0x300_0004, if bare { 0x9_2493 } else { 0x49_2493 }), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
     // Ciò che dipende da dove stanno le cose: la fine della memoria, la pagina a perdere, inizio e fine dei due spazi,
     // chi sbaglia; le tabelle di tutti gli spazi; la risposta di chi dimentica; chi svuota HDP.
     t.extend([0x80e, 0x80f, 0x557, 0x55f, 0x558, 0x560, 0x546, 0x547, 0x51f, 0x1520].into_iter().chain((0..16).map(top)).map(|r| (r, 0x55, None)));
@@ -99,18 +126,49 @@ pub fn registers(m: &Model) -> Vec<Reg> {
     // MC_VM_FB_LOCATION: dove comincia, e dove finisce.
     let end = (m.base + SIZE - 1) >> 24;
     t.push((0x809, (m.base >> 24) as u32 & 0xffff | (end as u32) << 16, None));
-    // SMC_MESSAGE_0, SMC_RESP_0, SMC_MSG_ARG_0.
-    t.extend([(0x94, 0), (0x95, (m.power == Power::Awake) as u32), (0xa4, 0)].map(|(r, v)| (r, v, None)));
-    // SRBM_GFX_CNTL, GRBM_SOFT_RESET, RLC_CNTL, RLC_SPM_VMID; CP_MEC_DOORBELL_RANGE, che i primi due non hanno.
-    t.extend([(0x391, 0, 4), (0x2008, 0x100, 0x100), (0xec00, 3, 3), (0xec71, 0x30, 0x3f)].map(sure));
-    t.extend((if m.is(&["topaz", "tonga"]) { [(0x305c, 0x48, 0x48), (0x305d, 0x7f_fffc, 0x7f_fffc)] } else { [(0x305c, 0x48, 0), (0x305d, 0x7f_fffc, 0x5c)] }).map(sure));
+    // SRBM_GFX_CNTL, GRBM_SOFT_RESET, RLC_CNTL, RLC_SPM_VMID; RLC_GPU_CLOCK_COUNT_LSB, _MSB e RLC_CAPTURE_GPU_CLOCK_COUNT.
+    t.extend([(0x391, 0, 4), (0x2008, 0x100, 0x100), (m.rlc(), 3, 3), (m.rlc() + 0x71, 0x30, 0x3f)].map(sure));
+    t.extend([0x24, 0x25, 0x26].map(|k| (m.rlc() + k, 0x55, None)));
+    if bare {
+        t.extend(lone(m));
+    } else {
+        // BIF_DOORBELL_APER_EN, SMC_IND_ACCESS_CNTL, VM_L2_CNTL4; SMC_MESSAGE_0, SMC_RESP_0, SMC_MSG_ARG_0.
+        t.extend([(0x1501, 0x10, 0x11), (0x92, 0x5000_0020, 0x5000_0020), (0x578, 0x6_aac1, 0x4_0001)].map(sure));
+        t.extend([(0x94, 0), (0x95, (m.power == Power::Awake) as u32), (0xa4, 0)].map(|(r, v)| (r, v, None)));
+        // CP_MEC_DOORBELL_RANGE, che i primi due non hanno.
+        t.extend((if m.is(&["topaz", "tonga"]) { [(0x305c, 0x48, 0x48), (0x305d, 0x7f_fffc, 0x7f_fffc)] } else { [(0x305c, 0x48, 0), (0x305d, 0x7f_fffc, 0x5c)] }).map(sure));
+    }
     // La coda, tutta: ciò che Linux non cambia resta com'è. VMID, PERSISTENT_STATE, QUANTUM, PQ_RPTR, DOORBELL, PQ_WPTR,
     // PQ_CONTROL, IB_CONTROL, IQ_TIMER, DEQUEUE_REQUEST, MQD_CONTROL, EOP_CONTROL, CTX_SAVE_CONTROL.
-    let mut q: BTreeMap<u32, (u32, Option<u32>)> = (0..0x36).map(|k| (k, (k * 0x1111 | 1, Some(k * 0x1111 | 1)))).collect();
-    q.extend([(3, 7, 0), (4, 0xa120_5500, 0xa120_5300), (7, 0x77, 0x111), (0xa, 0x55, 0), (0xf, 0, 0x4000_0018), (0x10, 0x55, 0), (0x11, 0x3700_0509, 0xc700_0909)].map(|(r, v, w)| (r, (v, Some(w)))));
-    q.extend([(0x15, 0x123, 0x1830_0123), (0x16, 0x456, 0x1800_0456), (0x18, 0, 0), (0x22, 0x100_3005, 0x100_3100), (0x27, 0x2_0106, 0x2_0108), (0x2d, 0x1000, 0x1006)].map(|(r, v, w)| (r, (v, Some(w)))));
-    q.extend([0, 1, 2, 8, 9, 0xb, 0xc, 0xd, 0xe, 0x25, 0x26].map(|r| (r, (0, None))));
+    let mut q: BTreeMap<u32, (u32, Option<u32>)> = (0..if bare { 0x23 } else { 0x36 }).map(|k| (k, (k * 0x1111 | 1, Some(k * 0x1111 | 1)))).collect();
+    q.extend([(3, 7, 0), (7, 0x77, 0x111), (0xa, 0x55, 0), (0xf, 0, 0x4000_0018), (0x10, 0x55, 0), (0x18, 0, 0), (0x22, 0x100_3005, 0x100_3100)].map(|(r, v, w)| (r, (v, Some(w)))));
+    let own: &[_] = if bare {
+        &[(0x11, 0x3700_0509, 0xc300_0909), (0x15, 0x123, 0x30_0123)]
+    } else {
+        &[(4, 0xa120_5500, 0xa120_5300), (0x11, 0x3700_0509, 0xc700_0909), (0x15, 0x123, 0x1830_0123), (0x16, 0x456, 0x1800_0456), (0x27, 0x2_0106, 0x2_0108), (0x2d, 0x1000, 0x1006)]
+    };
+    q.extend(own.iter().map(|&(r, v, w)| (r, (v, Some(w)))));
+    q.extend([0, 1, 2, 8, 9, 0xb, 0xc, 0xd, 0xe, 0x25, 0x26].into_iter().filter(|r| q.len() > *r as usize).map(|r| (r, (0, None))).collect::<Vec<_>>());
     t.extend(q.into_iter().map(|(r, (v, w))| (0x3245 + r, v, w)));
+    t
+}
+
+/// Quelli che ha solo la seconda GCN.
+fn lone(m: &Model) -> Vec<Reg> {
+    let sure = |(r, v, w)| (r, v, Some(w));
+    // CP_HPD_EOP_BASE_ADDR e _HI, _VMID, _CONTROL: gli eventi di tutto un gruppo di code. RLC_MC_CNTL, RLC_UCODE_CNTL.
+    let mut t: Vec<Reg> = vec![(0x3241, 0, None), (0x3242, 0, None)];
+    t.extend([(0x3243, 5, 0), (0x3244, 0x2_0106, 0x2_0108), (0x30c3, 0x55, 0), (0x30e7, 0x55, 0)].map(sure));
+    // RLC_DRIVER_CPDMA_STATUS: una richiesta rimasta a metà, che si toglie solo su Bonaire.
+    t.push((0x30de, 1, Some(!m.is(&["bonaire"]) as u32)));
+    if m.is(&["kaveri"]) {
+        // CHUB_CONTROL: chi sta accanto alla memoria non passava dalle tabelle.
+        t.push((0x619, 0x103, Some(0x102)));
+    }
+    if !m.card() {
+        // MC_VM_FB_OFFSET: dove comincia la sua memoria in quella del computer.
+        t.push((0x81a, (m.real >> 22) as u32 | 0x5554_0000, None));
+    }
     t
 }
 
@@ -130,9 +188,10 @@ impl Keeper {
         let guard = (m.power == Power::Guarded || m.topaz()) as u32 | (m.is(&["polaris10", "polaris11"]) && m.tail != "_sk") as u32 * 2;
         let regs = [
             (0, 0x1234), (RESET, 0x10), (CLOCK, 0x20 | still as u32), (MISC, 0x40), (PC, if awake || still { 0x2_0100 } else { 0x2_00fc }),
-            (STATUS, 3), (GUARD, 0x8 | guard << 16), (INPUT, 5), (EVENTS, 2), (PINS[0], m.pins[0]), (PINS[1], m.pins[1]),
+            (STATUS, 3), (GUARD, 0x8 | guard << 16), (INPUT, 5), (EVENTS, 2),
         ];
-        Keeper { at: [0; 3], regs: regs.into(), ram, busy: false, known: false, runs: awake, given: HashMap::new(), used: BTreeSet::new(), diary: vec![], sweep: false, fresh: false }
+        let code = [(); 3].map(|_| (7, vec![]));
+        Keeper { at: [0; 3], regs: regs.into(), ram, busy: false, known: false, runs: awake, given: HashMap::new(), used: BTreeSet::new(), diary: vec![], code, first: None, sweep: false, fresh: false }
     }
 
     fn on(&self, at: u32, bit: u32) -> bool {
@@ -173,7 +232,35 @@ impl Dev {
 
     /// Vero = era un registro solo di queste.
     pub fn poke(&mut self, at: u32, v: u32) -> bool {
+        let (rlc, bare) = (self.m.rlc(), self.m.bare());
+        if let Some(p) = PORTS.iter().position(|p| bare && p.0 == at & !1) {
+            // Chi lo leggerà è fermo da un po': appena ripartito da capo l'uno, spento apposta gli altri.
+            let last = self.keeper.diary.last().unwrap();
+            assert_eq!((last.1, last.2), if p == 0 { (0x2008, 0x100) } else { (0x208d, 0x5000_0000) }, "firmware scritto a chi lo sta leggendo");
+            assert!(self.now >= last.0 + 50);
+            let (at, code) = (at & 1, &mut self.keeper.code[p]);
+            if at == 0 {
+                code.0 = v as usize;
+            } else {
+                code.1.resize(code.1.len().max(code.0 + 1), 0);
+                code.1[code.0] = v;
+                code.0 += 1;
+            }
+            return true;
+        }
         match at {
+            _ if at == rlc + 0x26 => {
+                // Il conto sta per ricominciare da zero.
+                assert_eq!((v, self.regs[&rlc] & 1), (1, 1));
+                let n = self.now * 1_000_000 / self.m.tick as u64;
+                let n = n - *self.keeper.first.get_or_insert(n) + 0x1_ffff_f000;
+                self.regs.extend([(rlc + 0x24, n as u32), (rlc + 0x25, (n >> 32) as u32)]);
+            }
+            _ if at == rlc + 0x24 || at == rlc + 0x25 => panic!("scritto {at:#x}"),
+            0x30c3 | 0x30de | 0x30e7 if bare => {
+                assert_eq!(self.keeper.diary.last().map(|d| (d.1, d.2)), Some((0x2008, 0x100)));
+                return false;
+            }
             0x1520 => {
                 assert_eq!(v, 1);
                 self.posted[0] = true;
@@ -187,15 +274,19 @@ impl Dev {
                 assert!(v == 0 && !self.keeper.busy);
                 return false;
             }
-            0xec00 | 0x2008 => {
+            _ if at == rlc || at == 0x2008 || bare && at == 0x208d => {
                 self.keeper.diary.push((self.now, at, v));
+                if bare && v == 0x104 {
+                    // Ripartendo da capo dimentica ciò che gli si era detto.
+                    self.regs.extend([(0x30c3, 0x55), (0x30e7, 0x55), (0x30de, 1), (0x3131, 0x30)]);
+                }
                 return false;
             }
             0x500..=0x505 | 0x50e..=0x515 | 0x54f..=0x560 | 0x578 | 0x80a..=0x80f | 0x819 => {
                 self.keeper.fresh = false;
                 return false;
             }
-            0x809 | 0x150a | 0x536 | 0x537 | 0x539 | 0x53f | 0x51f => panic!("scritto {at:#x}"),
+            0x809 | 0x81a | 0x150a | 0x536 | 0x537 | 0x539 | 0x53f | 0x51f => panic!("scritto {at:#x}"),
             _ => match (WINDOWS.iter().position(|r| *r == at), WINDOWS.iter().position(|r| r + 1 == at)) {
                 (Some(w), _) => self.keeper.at[w] = v,
                 (_, Some(w)) => self.change(w, v),
@@ -216,7 +307,7 @@ impl Dev {
             assert!(self.step == RUNS && !self.on);
             return (at, self.gold.entry(at).or_insert(at.wrapping_mul(0x9e37_79b1)));
         }
-        assert!(w == 0 && at % 4 == 0, "finestra {w} su {at:#x}");
+        assert!(w == 0 && at % 4 == 0 && !self.m.bare(), "finestra {w} su {at:#x}");
         if RAM.contains(&at) {
             return (at, &mut self.keeper.ram[(at - RAM.start) as usize / 4]);
         }
@@ -355,7 +446,19 @@ impl Dev {
     /// giusti: fermo, da capo, basta, via.
     pub fn lone(&self) {
         let (when, what): (Vec<u64>, Vec<_>) = self.keeper.diary.iter().map(|d| (d.0, (d.1, d.2))).unzip();
-        assert_eq!(what, [(0xec00, 2), (0x2008, 0x104), (0x2008, 0x100), (0xec00, 3)]);
+        let (rlc, bare) = (self.m.rlc(), self.m.bare());
+        let all = [(rlc, 2), (0x2008, 0x104), (0x2008, 0x100), (rlc, 3), (0x208d, 0x5000_0000), (0x208d, 0)];
+        assert_eq!(what, all[..if bare { 6 } else { 4 }]);
+        // Ogni firmware al suo posto, e chi lo legge pronto a partire: uno vuol sapere la versione, gli altri da dove.
+        for ((_, name), (at, code)) in PORTS.iter().zip(&self.keeper.code).filter(|_| bare) {
+            if *name == "mec2" && !self.m.is(&["kaveri"]) {
+                assert!(code.is_empty());
+                continue;
+            }
+            let want: Vec<u32> = piece(self.m, name, 2 * (*name == "mec") as usize).chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+            let version = u16::from_le_bytes((self.m.files)(&format!("{}_rlc.bin", self.m.stem)).unwrap()[16..18].try_into().unwrap());
+            assert!(*code == want && *at == if *name == "rlc" { version as usize } else { 0 }, "firmware {name}");
+        }
         assert!(when.is_sorted_by(|a, b| a + 50 <= *b) && self.now >= when[3] + 50);
         assert!(self.cuts > 0 || self.now < 600_000, "ha aspettato chi non doveva rispondere: {} µs", self.now);
         assert!(self.keeper.fresh, "nessuno ha dimenticato le tabelle di prima");
@@ -417,7 +520,7 @@ impl Dev {
                 self.leaf(e, 0);
                 let to = e & WHERE;
                 match e & 2 {
-                    0 => own.push(to),
+                    0 => own.push(to - self.m.real),
                     _ => assert!(self.blocks.range(..=to).next_back().is_some_and(|(bus, b)| to - bus < b.len as u64), "vede {to:#x}, che non è più del driver"),
                 }
                 n += (e & 2 != 0) as usize;

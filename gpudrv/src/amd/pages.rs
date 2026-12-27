@@ -94,11 +94,13 @@ impl Pages {
     /// Mostra la memoria della scheda fino a `end`, se non è già in vista. Vero = c'è qualcosa di nuovo.
     pub fn show<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, end: u64) -> bool {
         let first = self.shown;
+        // Prima della terza GCN si esegue tutto ciò che si legge.
+        let code = if hw.model.bare() { 0 } else { RUN };
         while self.shown < end {
             let at = self.shown;
             self.shown += BIG;
             let run = match at.wrapping_sub(self.at) {
-                CODE..BLOCK => RUN,
+                CODE..BLOCK => code,
                 k if k < self.len => continue,
                 _ => 0,
             };
