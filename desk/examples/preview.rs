@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -1920,6 +1920,42 @@ fn main() {
                     d.key(Key::Char(' '), Mods::NONE);
                 }
             }
+        }
+        if want("diapason_semplice") {
+            // Semplice: lo strumento, le note della scala, i giri pronti, chi suona, i passi, mixare.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.cfg.dia_facile = true;
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('n'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_semplice_passi");
+            for (giu, tasto, nome) in [(3, 'u', "crea"), (3, 'n', "note"), (0, 'a', "accordi"), (0, 'p', "archi")] {
+                for _ in 0..giu {
+                    d.key(Key::Down, Mods::NONE);
+                }
+                d.key(Key::Char(tasto), Mods::NONE);
+                shot(&mut d, &dir, &format!("diapason_semplice_{nome}"));
+            }
+            d.key(Key::Up, Mods::NONE);
+            shot(&mut d, &dir, "diapason_semplice_musicista");
+            d.key(Key::Char('x'), Mods::NONE);
+            for _ in 0..800 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_semplice_mixa");
+            // Un carattere: il secondo della colonna a destra.
+            d.click(w as i32 - 140, 190);
+            for _ in 0..800 {
+                d.settle();
+            }
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..500 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_semplice_caldo");
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.

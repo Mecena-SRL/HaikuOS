@@ -61,7 +61,7 @@ const NUMERI: [&str; 4] = ["Forza", "Ricchezza", "Dondolio", "Un po' indietro"];
 pub(super) struct Musica {
     di: Option<(u32, Pezzo, u32, Body)>,
     note: Vec<Note>,
-    colpi: [Vec<u8>; 9],
+    pub colpi: [Vec<u8>; 9],
     /// Il quadrato, e quanto è sceso l'elenco.
     campo: Rect,
     giu: i32,
@@ -107,18 +107,19 @@ pub(super) fn pelle(p: &mut Painter, b: &Banco, i: usize, (x, y, rag): (f32, f32
 impl Diapason {
     /// Si stanno guardando i musicisti.
     pub(super) fn con_musica(&self) -> bool {
-        self.momento == 0 && self.rullo.su && self.rullo.scheda == 2
+        self.sotto() == Some(2) || self.sotto() == Some(0) && self.passi_su()
     }
     /// Il pezzo di cui si parla: quello scelto sulla traccia, quello dov'è la testina, o il primo suonato da qualcuno.
-    fn parte(&self) -> Option<Pezzo> {
+    pub(super) fn parte(&self) -> Option<Pezzo> {
         let v = &self.song.tracks.get(self.traccia)?.regions;
-        let suona = |i: usize| v[i].body.chi().is_some();
+        let passi = self.passi_su();
+        let suona = |i: usize| v[i].body.chi().is_some() || passi && matches!(v[i].body, Body::Midi(_));
         let scelto = self.scelti.iter().find(|p| p.0 == self.traccia && suona(p.1)).map(|p| p.1);
         let qui = || (0..v.len()).find(|&i| suona(i) && (v[i].at..v[i].end()).contains(&self.testina));
         scelto.or_else(qui).or_else(|| (0..v.len()).find(|&i| suona(i))).map(|i| (self.traccia, i))
     }
     /// La battuta del pezzo che si guarda: dov'è la testina, o la prima.
-    fn battuta(&self, q: Pezzo) -> u32 {
+    pub(super) fn battuta(&self, q: Pezzo) -> u32 {
         let r = &self.song.tracks[q.0].regions[q.1];
         if (r.at..r.end()).contains(&self.testina) { (self.testina - r.at) / self.song.bar() } else { 0 }
     }
@@ -139,7 +140,9 @@ impl Diapason {
         let fine = self.schede(p, b, testa);
         let Some(tr) = self.song.tracks.get(self.traccia) else { return };
         let (nome_t, gente, col) = (tr.name.clone(), tr.gente(), vista::aspetto(tr).1);
-        if r.r() - 220 > fine {
+        if self.facile {
+            self.testa_musica(p, b, Rect::new(fine + 20, r.y, r.r() - fine - 20, CAPO), self.parte());
+        } else if r.r() - 220 > fine {
             // Il nome di una traccia lo dà chi scrive: non si traduce.
             let w = p.width_raw(b.t[1], &nome_t, Face::Ui, Weight::Regular).min(160);
             let x = r.r() - 14 - 14 - w;
@@ -155,7 +158,8 @@ impl Diapason {
         }
         let q = self.parte();
         let elenco = if corpo.w >= 820 { GENTE } else { 0 };
-        let lato = (corpo.h - 28).min(340).min(corpo.w * 2 / 5);
+        // Quanto forte e quanto ricco lo si chiede a chi c'è.
+        let lato = if q.is_some_and(|q| self.song.tracks[q.0].regions[q.1].body.chi().is_some()) { (corpo.h - 28).min(340).min(corpo.w * 2 / 5) } else { -28 };
         let mezzo = Rect::new(corpo.x + elenco, corpo.y, corpo.w - elenco - lato - 28, corpo.h);
         if elenco > 0 {
             self.elenco(p, b, Rect::new(corpo.x, corpo.y, elenco - 1, corpo.h), &gente);
@@ -165,7 +169,11 @@ impl Diapason {
         match q {
             Some(q) => {
                 self.conta_musica(q);
-                if matches!(self.song.tracks[q.0].regions[q.1].body, Body::Drums(_)) { self.dall_alto(p, b, mezzo, q, col) } else { self.la_sua_parte(p, b, mezzo, q, col) }
+                if self.passi_su() {
+                    let colpi = core::mem::take(&mut self.mus.colpi);
+                    self.passi(p, b, mezzo, q, &colpi, col);
+                    self.mus.colpi = colpi;
+                } else if matches!(self.song.tracks[q.0].regions[q.1].body, Body::Drums(_)) { self.dall_alto(p, b, mezzo, q, col) } else { self.la_sua_parte(p, b, mezzo, q, col) }
             }
             None => {
                 let y = mezzo.cy() - 26;
@@ -174,6 +182,9 @@ impl Diapason {
             }
         }
         p.restore(old);
+        if lato < 0 {
+            return;
+        }
         let destra = Rect::new(mezzo.r(), corpo.y, corpo.r() - mezzo.r(), corpo.h);
         p.fill(destra, b.carta);
         p.fill(Rect::new(destra.x, destra.y, 1, destra.h), b.giunto);
@@ -340,7 +351,7 @@ impl Diapason {
 
     /// Sulla corsia `q` della traccia `t`: chi la suona, e quanto forte, pezzo per pezzo.
     pub(super) fn linee(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>) {
-        if !self.con_musica() || self.gesto != Gesto::No && !matches!(self.gesto, Gesto::Musica(..)) {
+        if !self.con_musica() || self.facile || self.gesto != Gesto::No && !matches!(self.gesto, Gesto::Musica(..)) {
             return;
         }
         let v: Vec<(i32, i32, i32, usize)> = self.song.tracks[t].regions.iter().enumerate().filter_map(|(i, r)| {
@@ -497,7 +508,7 @@ impl Diapason {
         self.sentito(q);
     }
     /// Un pezzo suonato diversamente: le sue note si ridisegnano e si sentono subito.
-    fn sentito(&mut self, q: Pezzo) {
+    pub(super) fn sentito(&mut self, q: Pezzo) {
         self.forme.get_mut().retain(|k, _| (k.0, k.1) != q);
         self.motore.vecchio = true;
     }
