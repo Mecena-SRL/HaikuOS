@@ -86,11 +86,25 @@ unsafe fn max_path_a(v: &[u16], o: *mut u8) {
 const FAIL: i32 = 0x8000_4005u32 as i32;
 const BAD: i32 = 0x8007_0057u32 as i32;
 
-/// Un posto come elenco di pezzi (`ITEMIDLIST`): da noi un pezzo solo, col percorso dopo un segno.
+/// Un posto come elenco di pezzi (`ITEMIDLIST`): il computer, il disco, e poi le cartelle (`apps/huser/src/folder.rs`). Ogni pezzo:
+/// quanti byte è lungo, un segno nostro, il nome.
 const SIGN: u16 = 0x484B;
-unsafe fn pidl_path(p: *const u16) -> Option<Vec<u16>> {
-    let n = if p.is_null() { 0 } else { *p as usize / 2 };
-    (n > 2 && *p.add(1) == SIGN).then(|| core::slice::from_raw_parts(p.add(2), n - 2).to_vec())
+const PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+unsafe fn pidl_path(mut p: *const u16) -> Option<Vec<u16>> {
+    let mut v = Vec::new();
+    while !p.is_null() && *p != 0 {
+        let n = *p as usize / 2;
+        if n < 4 || *p.add(1) != SIGN { return None; }
+        let t = core::slice::from_raw_parts(p.add(2), n - 3);
+        if t.contains(&58) { v.clear(); } else if v.last().is_some_and(|&c| c != 92) { v.push(92); }
+        v.extend(t);
+        p = p.add(n);
+    }
+    // Nessun pezzo è la cima di tutto, la scrivania.
+    if v.is_empty() { return if p.is_null() { None } else { csidl(0) }; }
+    v.push(0);
+    // Il computer non è una cartella.
+    Some(v).filter(|v| v[0] != 58)
 }
 
 /// `BSTR`: la lunghezza in byte sta davanti.
@@ -111,12 +125,18 @@ k! {
     fn SHGetKnownFolderPath(id: *const u32, _f: u32, _t: usize, o: *mut *mut u16) -> i32 {
         match folder(|f| f.1 != 0 && f.1 == *id) { Some(p) => { *o = hand(&p); 0 } None => { *o = null_mut(); 0x8007_0002u32 as i32 } }
     }
-    fn SHGetSpecialFolderLocation(_h: usize, id: u32, o: *mut *mut u16) -> i32 { *o = csidl(id).map_or(null_mut(), |p| ILCreateFromPathW(p.as_ptr())); if (*o).is_null() { BAD } else { 0 } }
+    fn SHGetSpecialFolderLocation(_h: usize, id: u32, o: *mut *mut u16) -> i32 { *o = if id & 0xFF == 0 { hand(&[0]) } else if id & 0xFF == 17 { let p: Vec<u16> = [2 * PC.len() as u16 + 6, SIGN].into_iter().chain(PC.encode_utf16()).chain([0, 0]).collect(); hand(&p) } else { csidl(id).map_or(null_mut(), |p| ILCreateFromPathW(p.as_ptr())) }; if (*o).is_null() { BAD } else { 0 } }
     fn SHGetFolderLocation(h: usize, id: u32, _t: usize, _f: u32, o: *mut *mut u16) -> i32 { SHGetSpecialFolderLocation(h, id, o) }
     fn ILCreateFromPathW(p: *const u16) -> *mut u16 {
-        let n = units(p).len() + 1;
-        let mut v = alloc::vec![2 * n as u16 + 4, SIGN];
-        v.extend(core::slice::from_raw_parts(p, n));
+        let (p, mut v) = (units(p), Vec::new());
+        let pc: Vec<u16> = PC.encode_utf16().collect();
+        // Il disco è «C:\», con la sua barra, e sta nel computer.
+        let (disk, rest) = p.split_at(if p.get(1) == Some(&58) { p.len().min(3) } else { 0 });
+        for t in [if disk.is_empty() { &[] } else { &pc[..] }, disk].into_iter().chain(rest.split(|c| matches!(c, 92 | 47))).filter(|t| !t.is_empty()) {
+            v.extend([2 * t.len() as u16 + 6, SIGN]);
+            v.extend(t);
+            v.push(0);
+        }
         v.push(0);
         hand(&v)
     }
@@ -208,7 +228,10 @@ k! {
         *g.add(8) = *g.add(8) & 0x3F | 0x80;
         0
     }
+    fn UuidCreate(g: *mut u8) -> i32 { CoCreateGuid(g) }
+    fn UuidCreateSequential(g: *mut u8) -> i32 { CoCreateGuid(g) }
     fn StringFromGUID2(g: *const u8, o: *mut u16, n: i32) -> i32 {
+        if g.is_null() { return 0; }
         let b = |i: usize| *g.add(i);
         let s = format!("{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}", (g as *const u32).read_unaligned(), b(4) as u16 | (b(5) as u16) << 8,
             b(6) as u16 | (b(7) as u16) << 8, b(8), b(9), b(10), b(11), b(12), b(13), b(14), b(15));

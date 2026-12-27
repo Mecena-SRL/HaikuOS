@@ -26,6 +26,8 @@ pub(super) struct Dita {
     /// I tasti del computer giù: quale, che nota fa, quando si è ripetuto. E la nota sotto il puntatore.
     giu: Vec<(char, u8, u32)>,
     punta: Option<u8>,
+    /// Un accordo toccato nel suo pannello.
+    insieme: Vec<u8>,
     ottava: i32,
     forza: u8,
     ritardo: Option<u32>,
@@ -37,7 +39,7 @@ pub(super) struct Dita {
 
 impl Default for Dita {
     fn default() -> Dita {
-        Dita { su: false, sordo: false, aperta: None, voce: false, prova: 0, giu: Vec::new(), punta: None, ottava: 0, forza: 90, ritardo: None, letto: 0, livello: [-120.0; 2], saltati: String::new(), accesi: 0 }
+        Dita { su: false, sordo: false, aperta: None, voce: false, prova: 0, giu: Vec::new(), punta: None, insieme: Vec::new(), ottava: 0, forza: 90, ritardo: None, letto: 0, livello: [-120.0; 2], saltati: String::new(), accesi: 0 }
     }
 }
 
@@ -47,7 +49,7 @@ pub(super) fn avorio(b: &Banco) -> (Color, Color) {
 }
 
 /// Quanti tasti bianchi ci sono prima di questo.
-fn bianchi(k: i32) -> i32 {
+pub(super) fn bianchi(k: i32) -> i32 {
     k / 12 * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][(k % 12) as usize]
 }
 
@@ -84,7 +86,7 @@ impl Diapason {
     }
     /// Tutte le note tornano su.
     pub(super) fn lascia(&mut self) {
-        for n in core::mem::take(&mut self.dita.giu).into_iter().map(|g| g.1).chain(self.dita.punta.take()) {
+        for n in core::mem::take(&mut self.dita.giu).into_iter().map(|g| g.1).chain(self.dita.punta.take()).chain(core::mem::take(&mut self.dita.insieme)) {
             self.motore.nota(n, 0);
         }
     }
@@ -99,7 +101,7 @@ impl Diapason {
             self.dal_vivo(!d.voce && strumento(self.traccia));
             return true;
         }
-        let finita = !d.su && d.punta.is_none() && ora.wrapping_sub(d.prova) > 4000;
+        let finita = !d.su && d.punta.is_none() && d.insieme.is_empty() && ora.wrapping_sub(d.prova) > 4000;
         if finita || d.voce == strumento(t) || !self.motore.segui(&self.song) {
             self.dal_vivo(false);
             return true;
@@ -115,6 +117,9 @@ impl Diapason {
             let r = self.motore.ritardo();
             nuovo |= r != self.dita.ritardo;
             (self.dita.ritardo, self.dita.letto) = (r, ora);
+        }
+        if self.a_tasti() && accesi.count_ones() > self.dita.accesi.count_ones() && self.dita.insieme.is_empty() {
+            self.ascolta_accordo(accesi);
         }
         (self.dita.accesi, self.dita.livello, self.dita.saltati) = (accesi, l, saltati);
         nuovo
@@ -174,6 +179,7 @@ impl Diapason {
     }
     /// Il puntatore su una nota della traccia `t` (altezza e forza): si sente quella, e tace quella di prima.
     pub(super) fn tocca(&mut self, t: usize, nota: Option<(u8, u8)>) {
+        core::mem::take(&mut self.dita.insieme).into_iter().for_each(|n| self.motore.nota(n, 0));
         if nota.map(|n| n.0) == self.dita.punta {
             return;
         }
@@ -181,15 +187,29 @@ impl Diapason {
             self.motore.nota(n, 0);
         }
         let Some((n, f)) = nota else { return };
+        if self.apri_traccia(t) {
+            self.dita.punta = Some(n);
+            self.motore.nota(n, f.max(1));
+        }
+    }
+    /// Le note `v` tutte insieme sulla traccia `t`, finché non se ne tocca un'altra o si lascia.
+    pub(super) fn tocca_insieme(&mut self, t: usize, v: &[u8]) {
+        self.tocca(t, None);
+        if self.apri_traccia(t) {
+            self.dita.insieme = v.into();
+            v.iter().for_each(|&n| self.motore.nota(n, 84));
+        }
+    }
+    /// La traccia `t` risponde a ciò che si tocca nella finestra, almeno per un momento.
+    fn apri_traccia(&mut self, t: usize) -> bool {
         if self.dita.aperta != Some(t) {
             if suona::canta(&self.song, t) || !self.motore.vivo(&self.song, Some(t)) {
-                return;
+                return false;
             }
             (self.dita.aperta, self.dita.voce) = (Some(t), false);
         }
         self.dita.prova = self.prima;
-        self.dita.punta = Some(n);
-        self.motore.nota(n, f.max(1));
+        true
     }
     /// Il puntatore su un tasto disegnato: più giù si preme, più forte suona.
     pub(super) fn tocca_tasto(&mut self, x: i32, y: i32) {

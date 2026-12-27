@@ -7,6 +7,7 @@
 //! Tempo in tick: `TPQ` per semiminima (un sedicesimo = 6, si possono fare le terzine).
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
+pub mod accordi;
 mod deck;
 pub mod gen;
 pub mod mano;
@@ -15,6 +16,7 @@ pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
 pub mod prove;
+pub mod segni;
 pub mod sound;
 pub mod studio;
 pub mod tools;
@@ -231,6 +233,10 @@ pub struct Track {
     pub regions: Vec<Region>,
     /// Le prove registrate, una riga per prova: `regions` è la voce unica che se ne fa.
     pub prove: Vec<Vec<Region>>,
+    /// I colori passati sulle prove.
+    pub segni: Vec<segni::Segno>,
+    /// Che cosa fa quando un accordo del brano cambia (`accordi::SEGUE`).
+    pub segue: u8,
     /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
     pub fxs: Vec<Slot>,
     /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
@@ -290,6 +296,8 @@ impl Track {
             show_auto: false,
             regions: Vec::new(),
             prove: Vec::new(),
+            segni: Vec::new(),
+            segue: 0,
             fxs: Vec::new(),
             sampler: None,
             stack: 0,
@@ -614,6 +622,9 @@ impl Song {
             if t.stack > 0 {
                 s += &format!("nel_gruppo {}\n", t.stack);
             }
+            if t.segue > 0 {
+                s += &format!("segue {}\n", t.segue);
+            }
             if !t.auto_vol.is_empty() {
                 s += "auto volume";
                 t.auto_vol.iter().for_each(|p| s += &format!(" {}:{}", p.0, p.1));
@@ -631,6 +642,7 @@ impl Song {
                 s += &format!("cartella {}\n", i + 1);
                 v.iter().for_each(|r| s += &region_text(r));
             }
+            t.segni.iter().for_each(|x| s += &format!("segno {} {} {} {}\n", x.prova, x.da, x.a, x.voto));
         }
         if !self.live.cells.is_empty() || self.live != Live::default() {
             s += &format!("live {} {}\n", self.live.quant, self.live.scenes);
@@ -725,6 +737,10 @@ impl Song {
                         t.stack = n(0, &v, 0, 255) as u8;
                     }
                 }
+                "segue" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    track(&mut song, cur).into_iter().for_each(|t| t.segue = n(0, &v, 0, 2) as u8);
+                }
                 "live" => {
                     let v = nums().map_err(|_| bad(l))?;
                     (song.live.quant, song.live.scenes) = (n(0, &v, 0, 2) as u8, n(1, &v, 1, 16) as u8);
@@ -771,6 +787,12 @@ impl Song {
                         t.prove.resize(k.max(t.prove.len()), Vec::new());
                         fila = k;
                     }
+                }
+                "segno" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    let (prova, voto, da) = (n(0, &v, 1, 99) as u8, n(3, &v, 1, 3) as u8, n(1, &v, 0, (MAX_BARS * 64 * TPQ) as i64) as u32);
+                    let x = segni::Segno { prova, da, a: n(2, &v, da as i64 + 1, (MAX_BARS * 64 * TPQ) as i64 + 1) as u32, voto };
+                    track(&mut song, cur).into_iter().for_each(|t| t.segni.push(x));
                 }
                 "prova" => {
                     let k = n(0, &nums().map_err(|_| bad(l))?, 0, 99) as u8;

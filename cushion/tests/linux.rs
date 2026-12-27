@@ -168,6 +168,9 @@ f = ctypes.c_int(-1); p = c.syscall(56, 0x1000 | signal.SIGCHLD, 0, ctypes.byref
 if p == 0: signal.pause()
 giri(f.value, p)
 print(c.syscall(247, 3, 0x7fffffff, 0, 5, 0), ctypes.get_errno())
+p = os.fork()
+if p == 0: sum(range(2000000)); os._exit(3)
+u = (ctypes.c_long * 18)(*[-1] * 18); print(c.syscall(61, p, None, 0, u) == p, u[0] < 60, 0 < u[0] * 10**6 + u[1], u[3] < 10**6)
 import socket
 u, v = socket.socketpair(); f = u.getsockopt(1, 77); print(f > 2, os.readlink(f"/proc/self/fd/{f}"), [r for r in open(f"/proc/self/fdinfo/{f}") if r.startswith("Pid:")] == [f"Pid:\t{os.getpid()}\n"])
 "#], "");

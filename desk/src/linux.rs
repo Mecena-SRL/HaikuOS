@@ -13,11 +13,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_cushion::files::{Files, Source, Stat, Tree, What};
+use haiku_cushion::files::{Files, Source, Stat, Store, Tree, What};
 use haiku_cushion::mem::Page;
 use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
-use haiku_pkg::capo::{capo_len, Capo, Voce};
+use haiku_pkg::capo::{capo_len, Capo};
 use haiku_pkg::manifest::Origin;
 
 #[derive(Clone, Copy)]
@@ -78,9 +78,7 @@ const CARATTERI: &str = "<fontconfig><dir>/usr/share/fonts</dir>\
 /// La cartella di un programma Windows, nel suo pacchetto; quello che ci scrive (molti tengono lì le impostazioni) resta
 /// con i suoi file, sotto questo nome, e la volta dopo torna al suo posto.
 pub use haiku_scarta::app::APP;
-const SCRITTI: &str = ".programma/";
-/// Quanto può tenerci.
-const CASA_MAX: u64 = 64 << 20;
+const SCRITTI: &str = ".programma";
 
 /// Quello che il programma vede.
 pub struct Root {
@@ -122,13 +120,19 @@ impl Root {
         Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
     }
 
-    /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi.
-    pub fn app(user: &str, d: Rc<dyn Source>, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
+    /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi, che stanno in `casa`.
+    /// `vecchia`: quelli che teneva in un pezzo solo, da portare lì.
+    pub fn app(user: &str, d: Rc<dyn Source>, c: &Capo, casa: Option<&Rc<dyn Store>>, vecchia: Option<Vec<u8>>) -> Root {
         let mut r = Root::new(user, CASA);
         r.metti("", &d, c);
-        if let Some(b) = casa {
-            if let Some(Ok(c)) = capo_len(b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
-                r.metti(CASA, &(b.clone() as Rc<dyn Source>), &c);
+        if let Some(s) = casa {
+            let app = format!("/{APP}");
+            let posti = [(CASA, ""), (&app, SCRITTI)];
+            r.tree.attach(s.clone(), &posti[..1 + r.tree.child(0, APP).is_some() as usize]);
+        }
+        if let Some(b) = vecchia {
+            if let Some(Ok(c)) = capo_len(&b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
+                r.metti(CASA, &(Rc::new(b) as Rc<dyn Source>), &c);
             }
         }
         r
@@ -136,14 +140,10 @@ impl Root {
 
     fn metti(&mut self, base: &str, d: &Rc<dyn Source>, c: &Capo) {
         for v in &c.files {
-            if let Some(p) = v.path.strip_prefix(SCRITTI).filter(|_| base == CASA) {
-                let mut b = alloc::vec![0; v.size.min(CASA_MAX) as usize];
-                let n = d.read(v.at, &mut b);
-                b.truncate(n);
-                let _ = self.tree.put(&format!("/{APP}/{p}"), What::File, b, v.flags & haiku_pkg::EXEC != 0);
-                continue;
-            }
-            let p = format!("{base}/{}", v.path);
+            let p = match v.path.strip_prefix(SCRITTI).filter(|p| base == CASA && p.starts_with('/')) {
+                Some(p) => format!("/{APP}{p}"),
+                None => format!("{base}/{}", v.path),
+            };
             // Un file che non trova posto manca e basta: se serviva lo dirà il programma.
             let _ = if v.flags & haiku_pkg::LINK != 0 {
                 let mut to = alloc::vec![0; v.size.min(4096) as usize];
@@ -154,35 +154,6 @@ impl Root {
                 self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0)
             };
         }
-    }
-
-    /// I file di `CASA`, in un pezzo solo (com'è fatto: `capo.rs`). `None` se sono troppi.
-    fn casa(&self) -> Option<Vec<u8>> {
-        let t = &self.tree;
-        let mut dirs = alloc::vec![(CASA.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| t.child(d, p))?, String::new())];
-        dirs.extend(t.child(0, APP).map(|d| (d, SCRITTI.into())));
-        let (mut voci, mut ids) = (Vec::new(), Vec::new());
-        while let Some((d, pre)) = dirs.pop() {
-            for (n, i) in t.list(d) {
-                let (path, Some(s)) = (format!("{pre}{n}"), t.stat(i)) else { continue };
-                if s.what == What::Dir {
-                    dirs.push((i, path + "/"));
-                } else if haiku_pkg::safe_path(path.as_bytes()).is_ok() && (!pre.starts_with(SCRITTI) || t.changed(i)) {
-                    voci.push(Voce { path, at: 0, size: s.size, sha256: [0; 32], flags: if s.what == What::Link { haiku_pkg::LINK } else { s.exec as u32 * haiku_pkg::EXEC } });
-                    ids.push(i);
-                }
-            }
-        }
-        if voci.iter().map(|v| v.size).sum::<u64>() > CASA_MAX {
-            return None;
-        }
-        let (mut b, fine) = Capo::build("", &mut voci).ok()?;
-        b.try_reserve_exact(fine as usize - b.len()).ok()?;
-        for (v, i) in voci.iter().zip(ids) {
-            b.resize(v.at as usize, 0);
-            b.extend(t.data(i));
-        }
-        Some(b)
     }
 
     /// Mostra al programma `id`, al suo percorso vero. La radice intera no: vedrebbe tutto.
@@ -464,6 +435,9 @@ impl Files for View<'_> {
         }
         self.r.open.remove(&((id - FS) as Id));
     }
+    fn room(&self) -> Option<(u64, u64)> {
+        self.r.tree.room()
+    }
 }
 
 /// Un programma in corso, con i suoi figli. Chiuderlo (`drop`) li ferma tutti.
@@ -480,8 +454,9 @@ pub struct Run {
     net: Option<Box<dyn Net>>,
     /// È del sistema (l'officina): la rete non si chiede.
     pub di_sistema: bool,
-    /// App installata: i file suoi com'erano all'inizio. Se cambiano si salvano alla fine.
-    casa: Option<Rc<Vec<u8>>>,
+    /// App installata: dove stanno i file suoi, e quando sono andati sul disco l'ultima volta.
+    casa: Option<Rc<dyn Store>>,
+    salvata: u64,
 }
 
 impl Run {
@@ -511,7 +486,7 @@ impl Run {
         if let Some(b) = input {
             s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None, salvata: 0 })
     }
 
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
@@ -528,8 +503,15 @@ impl Run {
             (Rc::new(d), c)
         };
         let id = pacchetti::chiave(n);
-        let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
-        let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
+        let vecchia = if prova { None } else { pacchetti::casa_vecchia(&id) };
+        let larga = vecchia.as_ref().map(|b| b.len() as u64);
+        // Se quella di prima non ci sta, resta dov'è e per questa volta non si salva: meglio che perderne un pezzo.
+        let casa = if prova { None } else { pacchetti::casa(&id) }.filter(|c| larga.is_none_or(|n| c.room().0 > n * 2));
+        let mut root = Root::app(&fs.node(fs.home).name, d, &c, casa.as_ref(), vecchia);
+        if let (Some(c), Some(_)) = (&casa, larga) {
+            c.sync();
+            pacchetti::disco(pacchetti::Op::Casa(&id));
+        }
         monta.iter().for_each(|&i| root.mount(fs, i));
         let o = pacchetti::origine(n);
         let (linux, windows) = (o == Origin::Linux, o == Origin::Windows);
@@ -553,7 +535,7 @@ impl Run {
             let _ = root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false);
         }
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
-        r.casa = Some(casa).filter(|_| !prova);
+        r.casa = casa;
         Ok(r)
     }
 
@@ -567,14 +549,6 @@ impl Run {
     pub fn concede(&mut self, fs: &Fs, dir: Id, name: &str) -> String {
         self.root.posto(fs, dir, name);
         format!("{}/{name}", fs.path(dir).trim_end_matches('/'))
-    }
-
-    /// Salva i file dell'app, se sono cambiati.
-    fn salva(&mut self) {
-        let Some(prima) = self.casa.take() else { return };
-        if let Some(b) = self.root.casa().filter(|b| *b != *prima && !(prima.is_empty() && b.len() < 32)) {
-            pacchetti::salva_casa(&self.chi, &b);
-        }
     }
 
     /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
@@ -621,8 +595,10 @@ impl Run {
             self.flushed = now;
             self.root.flush(fs);
         }
-        if self.s.code.is_some() {
-            self.salva();
+        // Quello che ha scritto è già sul disco, ma di una corrente che manca si perde ciò che viene dopo questo.
+        if self.s.code.is_some() || now.saturating_sub(self.salvata) > 10_000_000_000 {
+            self.salvata = now;
+            self.casa.iter().for_each(|c| c.sync());
         }
         new || self.s.code.is_some()
     }
@@ -678,7 +654,7 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.salva();
+        self.casa.iter().for_each(|c| c.sync());
         if let Some(m) = hooks().and_then(|h| (h.machine)()) {
             self.s.close(m);
         }

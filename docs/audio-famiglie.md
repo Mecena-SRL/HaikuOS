@@ -45,7 +45,7 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 | Fuori, USB | USB MIDI 1 (il 2 dopo) | no | specifiche pubbliche, OpenBSD | tutto | fatto |
 | Fuori, USB | Mixer interni di Focusrite Scarlett, RME, Audient, Tascam | no | Linux, fatti | il suono va già con USB Audio; manca il mixer | 3 |
 | Fuori, USB | Native Instruments, Line 6, Tascam, Edirol di prima dello standard | a volte | Linux, fatti | suono e MIDI | 3 |
-| Senza fili | Cuffie Bluetooth | no | specifiche pubbliche | ascolto e chiamate; serve prima il Bluetooth | 2 |
+| Senza fili | Cuffie e casse Bluetooth | no | specifiche pubbliche | ascolto, tasti e volume; manca il microfono | fatto |
 | Schede PCI | Sound Blaster, Audigy, X-Fi, Xonar, Envy24 (M-Audio), CMI8738 | no | FreeBSD e Haiku-OS, o Linux, fatti | tutto; X-Fi stereo | 3 |
 | Da studio | RME, Echo, Digigram, Lynx, AudioScience | spesso | FreeBSD per RME, Linux, fatti | tutto | 3 |
 | Da studio | FireWire (MOTU, Fireface, DICE, BridgeCo) | a volte | Linux, fatti | tutto; serve prima il FireWire | 4 |

@@ -66,14 +66,28 @@ unsafe fn unit(font: usize) -> (i32, i32) {
 /// Come nasce un dialogo: da solo, fermando chi l'ha aperto, o come pagina dentro un altro (`sheet.rs`).
 #[derive(Clone, Copy, PartialEq)]
 pub enum As { Free, Modal, Page }
-/// Titolo e misure di un modello, in punti con le lettere del dialogo `h`.
-pub unsafe fn about(t: *const u8, h: Hwnd) -> (Vec<u16>, i32, i32) {
+/// Titolo e misure di un modello, in punti con le sue lettere.
+pub unsafe fn about(t: *const u8) -> (Vec<u16>, i32, i32) {
     let w = |i: usize| (t as *const u16).add(i).read_unaligned();
-    let at = if w(0) == 1 && w(1) == 0xFFFF { 16 } else { 8 };
+    let new = w(0) == 1 && w(1) == 0xFFFF;
+    let (at, style) = if new { (16, w(6)) } else { (8, w(0)) };
     let mut p = at + 10;
     for _ in 0..2 { p += name(t.add(p)).1; }
-    let (title, u) = (name(t.add(p)).0, dlg(h, |d| d.unit));
+    let (title, k) = name(t.add(p));
+    let font = if style & 0x40 != 0 { letters(t, p + k, new).0 } else { 0 };
+    let u = unit(font);
+    if font != 0 { dc::DeleteObject(font); }
     (units(title as *const u16).to_vec(), (w(at / 2 + 3) as i32 * u.0 + 2) / 4, (w(at / 2 + 4) as i32 * u.1 + 4) / 8)
+}
+/// Le lettere che chiede un modello al posto `p` (0: quelle del sistema), e dove finisce la richiesta.
+unsafe fn letters(t: *const u8, p: usize, new: bool) -> (usize, usize) {
+    let w = |o: usize| (t.add(p + o) as *const u16).read_unaligned() as i32;
+    let size = w(0);
+    if size == 0x7FFF { return (0, p + 2); }
+    let (weight, italic, o) = if new { (w(2), *t.add(p + 4) as u32, 6) } else { (400, 0, 2) };
+    let (face, k) = name(t.add(p + o));
+    // I caratteri da 8 punti di una volta qui sono da 9, come quelli del sistema.
+    (text::CreateFontW(-(size.max(9) * 96 + 36) / 72, 0, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0, face as *const u16), p + o + k)
 }
 pub unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, wide: bool, how: As) -> Hwnd {
     if t.is_null() {
@@ -96,18 +110,7 @@ pub unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isiz
     let (title, k) = name(t.add(p));
     p += k;
     let mut font = 0;
-    if style & 0x40 != 0 {
-        let size = u16_at(b, p) as i32;
-        let (weight, italic) = if new { (u16_at(b, p + 2) as i32, b[p + 4] as u32) } else { (400, 0) };
-        p += 2;
-        if size != 0x7FFF {
-            p += if new { 4 } else { 0 };
-            let (face, k) = name(t.add(p));
-            p += k;
-            // I caratteri da 8 punti di una volta qui sono da 9, come quelli del sistema.
-            font = text::CreateFontW(-(size.max(9) * 96 + 36) / 72, 0, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0, face as *const u16);
-        }
-    }
+    if style & 0x40 != 0 { (font, p) = letters(t, p, new); }
     let u = unit(font);
     let px = |r: [i32; 4]| [r[0] * u.0 / 4, r[1] * u.1 / 8, (r[2] * u.0 + 2) / 4, (r[3] * u.1 + 4) / 8];
     let q = px(r);
@@ -434,10 +437,11 @@ w! {
     fn GetNextDlgTabItem(h: Hwnd, c: Hwnd, back: i32) -> Hwnd {
         let mut v = Vec::new();
         st(|s| items(s, h, &mut v));
+        // La cornice di un gruppo non prende mai la tastiera, anche se nei programmi spesso lo chiede.
         // Chi ha la tastiera può essere dentro a un controllo: la casella di un menu a tendina.
         let mut c = c;
         while c != 0 && c != h && !v.contains(&c) { c = GetAncestor(c, 1); }
-        after(&v, c, back != 0, |k| ctl::style(k) & TABSTOP != 0)
+        after(&v, c, back != 0, |k| ctl::style(k) & TABSTOP != 0 && !(is(k, "button") && ctl::style(k) & 15 == 7))
     }
     fn GetNextDlgGroupItem(_h: Hwnd, c: Hwnd, back: i32) -> Hwnd { after(&group(c), c, back != 0, |k| ctl::style(k) & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE) }
     fn MapDialogRect(h: Hwnd, r: *mut Rect) -> i32 { let u = dlg(h, |d| d.unit); let q = *r; *r = Rect::new(q.l * u.0 / 4, q.t * u.1 / 8, q.r * u.0 / 4, q.b * u.1 / 8); 1 }

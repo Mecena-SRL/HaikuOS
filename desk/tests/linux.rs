@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 #[path = "../../cushion/tests/host/mod.rs"]
 mod host;
+use haiku_cushion::files::{Store, What};
+use haiku_cushion::finto::Finto;
 use haiku_cushion::Machine;
 use haiku_desk::app::{AppKind, MenuItem};
 use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
@@ -15,7 +17,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
 use haiku_desk::pacchetti::{self, Disco, Op};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 static PORTA: AtomicU16 = AtomicU16::new(0);
@@ -73,6 +77,15 @@ impl T {
 
 /// Il disco delle app: nome del file e byte.
 static DISCO: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+thread_local! {
+    /// I file che ogni app tiene per sé.
+    static CASE: RefCell<BTreeMap<String, Rc<Finto>>> = RefCell::default();
+}
+/// Quelli di `id`: percorso e contenuto.
+fn casa(id: &str) -> BTreeMap<String, Vec<u8>> {
+    let c = pacchetti::casa(id).unwrap();
+    c.all().into_iter().filter(|i| i.stat.what == What::File).map(|i| (i.path, c.read(i.n, 0, i.stat.size as usize))).collect()
+}
 
 fn disco() {
     pacchetti::set_disco(Disco {
@@ -89,13 +102,14 @@ fn disco() {
                     d.insert(id.into(), b);
                 }
                 Op::Lascia(id) => drop(d.remove(&format!(".{id}"))),
-                Op::Casa(id, b) => drop(d.insert(format!("casa {id}"), b.into())),
+                Op::Casa(id) => drop(d.remove(&format!("casa {id}"))),
                 _ => {}
             }
             true
         },
         leggi: |id, _, at, n| DISCO.lock().unwrap().get(id).map(|b| b[(at as usize).min(b.len())..].iter().take(n).copied().collect()),
-        casa: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
+        casa: |id| Some(CASE.with(|c| c.borrow_mut().entry(id.into()).or_insert_with(|| Rc::new(Finto::new(1 << 30))).clone())),
+        vecchia: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
         seme: || Some([9; 32]),
     });
 }
@@ -1333,12 +1347,18 @@ fn app_installata() {
     let mut t = T(d, id, 1000);
     t.term().cd(docs);
     assert_eq!(t.run("echo ciao | prova | eco2 > uscita.txt; cat uscita.txt; which prova"), "ciao\nprova: comando dell'app Prova");
-    // Scrive in casa sua: lì resta, e la scrivania non la vede.
+    // Scrive in casa sua: lì resta, e la scrivania non la vede. Quello che teneva in un pezzo solo, com'era una volta, non si perde.
+    let mut v = vec![Voce { path: ".config/tema".into(), at: 0, size: 5, sha256: [0; 32], flags: 0 }];
+    let (mut b, _) = Capo::build("", &mut v).unwrap();
+    b.resize(v[0].at as usize, 0);
+    b.extend(b"scuro");
+    DISCO.lock().unwrap().insert("casa linux.prova".into(), b);
     t.run("echo mio | prova /home/user/.nota; echo $?");
-    assert!(String::from_utf8_lossy(&pacchetti::casa("linux.prova").unwrap()).contains("mio\n"));
-    let prima = pacchetti::casa("linux.prova");
+    let prima = casa("linux.prova");
+    assert_eq!(prima, [(".config/tema".into(), b"scuro".to_vec()), (".nota".into(), b"mio\n".to_vec())].into());
+    assert!(!DISCO.lock().unwrap().contains_key("casa linux.prova"));
     t.run("echo altro | prova altro.txt");
-    assert_eq!((pacchetti::casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
+    assert_eq!((casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
     // La sua finestra: il programma dentro, coi tasti; chi non ha preso tutto lo schermo lascia il Terminale aperto.
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();

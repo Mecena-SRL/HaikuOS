@@ -492,23 +492,28 @@ impl Engine {
         self.slots.iter().enumerate().flat_map(|(c, s)| s.card.ports().iter().enumerate().map(move |(p, port)| (Dev { card: c as u8, port: p as u8 }, s.card.name(), port)))
     }
 
-    /// La porta da usare se nessuno sceglie: collegata, cuffie e USB prima degli altoparlanti.
+    /// La porta da usare se nessuno sceglie: collegata, Bluetooth, USB e cuffie prima degli altoparlanti.
     pub fn default_port(&self, input: bool) -> Option<Dev> {
         use crate::hal::Kind::*;
         let rank = |p: &Port| match p.kind {
-            Usb => 0,
-            Headphones => 1,
-            Speaker | Mic => 2,
-            Line => 3,
-            Virtual => 4,
-            Hdmi => 5,
-            Digital => 6,
+            Bluetooth => 0,
+            Usb => 1,
+            Headphones => 2,
+            Speaker | Mic => 3,
+            Line => 4,
+            Virtual => 5,
+            Hdmi => 6,
+            Digital => 7,
         };
         self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(_, _, p)| (!p.plugged, rank(p))).map(|(d, _, _)| d)
     }
 
     fn port(&self, d: Dev) -> Option<&Port> {
         self.slots.get(d.card as usize)?.card.ports().get(d.port as usize)
+    }
+
+    fn after(&self, d: Dev) -> u32 {
+        self.slots.get(d.card as usize).map_or(0, |s| s.card.after(d.port as usize))
     }
 
     fn line(&mut self, d: Dev) -> Option<&mut Line> {
@@ -570,7 +575,7 @@ impl Engine {
     fn open(&mut self, d: Dev, cfg: Config) -> Result<(), Error> {
         let s = &mut self.slots[d.card as usize];
         let (p, l) = (d.port as usize, &mut s.lines[d.port as usize]);
-        let new = if s.card.ports()[p].input { UNITY } else { self.loud };
+        let new = if s.card.ports()[p].input || s.card.own_volume(p) { UNITY } else { self.loud };
         let vol = l.take().map_or(Ramp { now: new, to: new }, |l| {
             s.card.close(p);
             l.vol
@@ -631,8 +636,8 @@ impl Engine {
     pub fn loud(&mut self, gain: i32) {
         self.loud = gain.clamp(0, 4 * UNITY);
         for s in &mut self.slots {
-            for (l, _) in s.lines.iter_mut().zip(s.card.ports()).filter(|x| !x.1.input) {
-                l.iter_mut().for_each(|l| l.vol.to = self.loud);
+            for (p, l) in s.lines.iter_mut().enumerate().filter(|x| !s.card.ports()[x.0].input) {
+                l.iter_mut().for_each(|l| l.vol.to = if s.card.own_volume(p) { UNITY } else { self.loud });
             }
         }
     }
@@ -702,14 +707,14 @@ impl Engine {
         let l = self.slots.get(s.seat.dev.card as usize)?.lines.get(s.seat.dev.port as usize)?.as_ref()?;
         let filter = s.seat.rate.delay() as u64 * 1_000_000 / s.cfg.rate as u64;
         let wait = s.tap.as_ref().map_or(0, |t| (t.wait(s.cfg.frame()) as u64 * 1_000_000 / s.cfg.rate as u64) as u32 + self.status(t.from).map_or(0, |i| i.delay_us));
-        Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + filter as u32 + wait, starved: s.starved })
+        Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + self.after(s.seat.dev) + filter as u32 + wait, starved: s.starved })
     }
 
     pub fn health(&self, d: Dev) -> Option<Health> {
         let l = self.slots.get(d.card as usize)?.lines.get(d.port as usize)?.as_ref()?;
         let real_hz = l.since.and_then(|(t, p)| (t >= 1_000_000).then(|| (p * 1_000_000 / t) as u32));
         let p = self.port(d)?;
-        Some(Health { cfg: l.cfg, lead: l.lead(p) as u32, delay_us: l.delay_us(p), xruns: l.xruns, real_hz })
+        Some(Health { cfg: l.cfg, lead: l.lead(p) as u32, delay_us: l.delay_us(p) + self.after(d), xruns: l.xruns, real_hz })
     }
 
     /// Prima di sospendere la macchina: nessuna scheda tocca più la RAM. Poi non più `tick` fino a `wake`.

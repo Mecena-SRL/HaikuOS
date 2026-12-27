@@ -419,10 +419,23 @@ impl Drop for Out {
 
 /// Il volume del computer, da 0 a 1000: al quadrato, perché l'orecchio lo senta salire a passi uguali.
 pub fn volume(v: i32) {
-    static LAST: AtomicI32 = AtomicI32::new(-1);
-    if LAST.swap(v, Relaxed) != v && with(|e| e.loud(((v * v) as i64 * UNITY as i64 / 1_000_000) as i32)).is_none() {
-        LAST.store(-1, Relaxed); // il motore non c'è ancora
+    LEVEL.store(v, Relaxed);
+    if SAID.swap(v, Relaxed) != v && with(|e| e.loud(((v * v) as i64 * UNITY as i64 / 1_000_000) as i32)).is_none() {
+        revolume(); // il motore non c'è ancora
     }
+}
+
+/// Il volume del computer, e quello che il motore sa.
+static LEVEL: AtomicI32 = AtomicI32::new(0);
+static SAID: AtomicI32 = AtomicI32::new(-1);
+
+pub fn level() -> i32 {
+    LEVEL.load(Relaxed)
+}
+
+/// Una scheda ha cambiato idea su chi fa il volume: si ridice al motore.
+pub fn revolume() {
+    SAID.store(-1, Relaxed);
 }
 
 /// Per core: il tubo che sta riempiendo una `Fonte`, o nullo. Quando è mezzo vuoto l'interrupt sveglia il core;

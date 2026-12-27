@@ -16,7 +16,9 @@ static HCRT: &[u8] = &[];
 static HUSER: &[u8] = &[];
 /// Tetti: librerie che un programma può portarsi dietro, quante una dentro l'altra, funzioni collegate in tutto, sezioni
 /// (le stesse di Windows). Il file lo scrive chiunque, e qui lavora il sistema.
-pub(crate) const MODULES: usize = 256;
+pub(crate) const MODULES: usize = 1024;
+/// Librerie coi dati per thread: i loro indirizzi stanno in una pagina, dopo il `TEB`.
+const TLS: usize = 512;
 const DEPTH: usize = 12;
 const LINKS: usize = 1 << 17;
 const SECTIONS: u64 = 96;
@@ -61,7 +63,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    matches!(dll.split('.').next(), Some("user32" | "dwmapi" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc" | "dwrite"))
+    matches!(dll.split('.').next(), Some("user32" | "dwmapi" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc" | "dwrite" | "riched32" | "riched20" | "msftedit"))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
@@ -127,6 +129,7 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             _ => return None,
         },
         ("shlwapi", 12) => "SHCreateMemStream",
+        ("shlwapi", 176) => "IUnknown_QueryService",
         ("shlwapi", 219) => "QISearch",
         ("shlwapi", 437) => "IsOS",
         ("shell32", 2) => "SHChangeNotifyRegister",
@@ -141,10 +144,20 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("comctl32", 17) => "InitCommonControls",
         // Questo è di `uxtheme`, che da noi sta nella stessa libreria.
         ("comctl32" | "uxtheme", 47) => "DrawThemeBackgroundEx",
+        ("comctl32", 380) => "LoadIconMetric",
+        ("comctl32", 381) => "LoadIconWithScaleDown",
         ("comctl32", 410) => "SetWindowSubclass",
         ("comctl32", 411) => "GetWindowSubclass",
         ("comctl32", 412) => "RemoveWindowSubclass",
         ("comctl32", 413) => "DefSubclassProc",
+        ("shell32", 16) => "ILFindLastID",
+        ("shell32", 17) => "ILRemoveLastID",
+        ("shell32", 18) => "ILClone",
+        ("shell32", 21) => "ILIsEqual",
+        ("shell32", 25) => "ILCombine",
+        ("shell32", 100) => "SHRestricted",
+        ("shell32", 152) => "ILGetSize",
+        ("shell32", 153) => "ILGetNext",
         ("shell32", 155) => "ILFree",
         ("shell32", 165) => "SHCreateDirectory",
         ("shell32", 680) => "IsUserAnAdmin",
@@ -342,6 +355,9 @@ impl Win {
         mem.show(image, src.id());
         // Dati per thread (`__declspec(thread)`, `thread_local!`): ogni modulo ha un posto.
         if tls != 0 && !data {
+            if self.tls.len() >= TLS {
+                return Err(ENOEXEC);
+            }
             Image::touch(w, mem, base + tls, 40);
             let t = mem.get(base + tls, 40)?;
             let (start, end, index, zeros) = (le(&t, 0, 8), le(&t, 8, 8), le(&t, 16, 8), le(&t, 32, 4));

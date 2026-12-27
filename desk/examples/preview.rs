@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") {
+    if want("diapason") || want("diapason_accordi") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -1868,6 +1868,35 @@ fn main() {
         // Le registrazioni restano nella memoria di questo programma.
         use haiku_desk::apps::diapason::nastri::{set_casa, Casa};
         set_casa(&Casa { lungo: |_| None, leggi: |_, _, _| None, scrivi: |_, _, _, _| true, libera: || 1 << 30 });
+        {
+            // Gli accordi: il pannello mentre il ritornello suona, poi La minore provato al posto di Do.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('a'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            let f = d.frame_of(id).unwrap();
+            let bar = |b: i32| f.x + 232 + (f.w - 232 - 237) * b / 42;
+            d.click(bar(13) + 14, f.y + 44 + 32 + 48);
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..120 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_accordi");
+            d.key(Key::Char(' '), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            d.click(bar(16) + 8, f.y + 44 + 32 + 26);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+            let (cx, cy) = (f.r() - 237 - 166, f.b() - 154);
+            d.click(cx - 42, cy - 73);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+        }
+        if !want("diapason") {
+            return;
+        }
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();
@@ -1989,6 +2018,22 @@ fn main() {
         snap(&mut d, &dir, "diapason_voce");
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_voce_prove");
+        // L'evidenziatore: verde, giallo e rosso sui blocchi, poi si rifanno solo le frasi che ne sono senza.
+        let (v, lung) = (y + 66 * 7 + 44, (f.w - 232 - 237) * 2 / 42);
+        for (j, i, k) in [(0, 1, '3'), (1, 0, '2'), (1, 1, '1'), (2, 1, '1'), (2, 0, '1'), (3, 2, '3'), (0, 0, '1')] {
+            d.pointer(x + lung * j + 20, v + 66 + 44 * i + 20);
+            shot(&mut d, &dir, "diapason_colori");
+            d.key(Key::Char(k), Mods::NONE);
+        }
+        d.pointer(x + lung + 20, v + 66 + 44 + 20);
+        shot(&mut d, &dir, "diapason_colori");
+        snap(&mut d, &dir, "diapason_colori");
+        d.menu_action(4256);
+        passi(&mut d, 330);
+        d.key(Key::Char('2'), Mods::NONE);
+        d.settle();
+        snap(&mut d, &dir, "diapason_rifai");
+        d.key(Key::Char(' '), Mods::NONE);
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }
@@ -3956,9 +4001,9 @@ fn main() {
         static RADIO: Radio = Radio {
             stato: || {
                 let f = FASE.load(Relaxed);
-                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Altro, false, None, false)];
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
-                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1)];
+                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
                 (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
             },
             accendi: |_| {},
@@ -3966,6 +4011,8 @@ fn main() {
             abbina: |_| {},
             rispondi: |_| {},
             dimentica: |_| {},
+            collega: |_| {},
+            tasto: || None,
             chiavi: || vec![],
             cambiate: || false,
             ricorda: |_| {},

@@ -114,7 +114,17 @@ impl Song {
             aggiungi(&mut prove, &mut r);
         }
         k.prove = prove;
+        // Una riga può averne tenuta un'altra, lì: i colori erano suoi.
+        self.pulisci(t, r.prova, r.at, r.end());
         self.metti(t, r)
+    }
+
+    /// Fa del pezzo `p`, da solo, la prima prova di una cartella.
+    pub fn in_cartella(&mut self, (t, i): Pezzo) {
+        let k = &mut self.tracks[t];
+        if let Some(r) = k.regions.get_mut(i).filter(|r| r.prova == 0) {
+            aggiungi(&mut k.prove, r);
+        }
     }
 
     /// Ciò che si è ritoccato nella voce unica si scrive nella sua prova: cambiando prova e tornando, è ancora lì.
@@ -166,12 +176,14 @@ impl Song {
         while k.prove.last().is_some_and(Vec::is_empty) {
             k.prove.pop();
         }
+        k.segni.retain(|s| s.prova != n);
         k.regions.iter_mut().filter(|r| r.prova == n).for_each(|r| r.prova = 0);
     }
 
     /// Tiene solo ciò che si sente.
     pub fn butta_prove(&mut self, t: usize) {
         self.tracks[t].prove.clear();
+        self.tracks[t].segni.clear();
         self.tracks[t].regions.iter_mut().for_each(|r| r.prova = 0);
     }
 

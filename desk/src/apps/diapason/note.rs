@@ -4,7 +4,7 @@ use super::*;
 use crate::banco::{Banco, CAPO};
 use crate::geom::{fade, mix, rgb};
 use crate::icons::Sym;
-use suite::diapason::{gen, name, scrivi::{fila, Mossa, RITMO}, studio::{chord_at, Chord, QUALITIES}, Note};
+use suite::diapason::{gen, name, scrivi::{fila, Mossa, RITMO}, studio::chord_at, Note};
 
 /// Le griglie delle note.
 pub(super) const GRIGLIE: [(&str, u32); 7] = [("1/4", TPQ), ("1/8", TPQ / 2), ("1/8 in terzine", TPQ / 3), ("1/16", TPQ / 4), ("1/16 in terzine", TPQ / 6), ("1/32", TPQ / 8), ("Libera", 1)];
@@ -15,6 +15,8 @@ const FORZA: i32 = 52;
 pub(super) struct Rullo {
     /// Aperto; e se i tasti (Canc, le frecce, copia) vanno alle note o ai pezzi.
     pub su: bool,
+    /// Che cosa si vede sotto: 0 le note, 1 gli accordi (`armonia`).
+    pub scheda: u8,
     pub fuoco: bool,
     pub pezzo: Option<Pezzo>,
     pub scelte: Vec<usize>,
@@ -40,7 +42,7 @@ pub(super) struct Rullo {
 
 impl Default for Rullo {
     fn default() -> Rullo {
-        Rullo { su: false, fuoco: false, pezzo: None, scelte: Vec::new(), penna: false, griglia: 3, velo: None, prese: Vec::new(), era: false, visto: None, zoom: 0, x0: 0, alta: 8, y0: 0, lunga: TPQ / 2, forza: 90, area: Rect::default() }
+        Rullo { su: false, scheda: 0, fuoco: false, pezzo: None, scelte: Vec::new(), penna: false, griglia: 3, velo: None, prese: Vec::new(), era: false, visto: None, zoom: 0, x0: 0, alta: 8, y0: 0, lunga: TPQ / 2, forza: 90, area: Rect::default() }
     }
 }
 
@@ -90,9 +92,13 @@ impl Diapason {
             _ => (self.song.suonate(q), self.rullo.scelte.clone()),
         }
     }
+    /// Si vedono le note.
+    fn note_su(&self) -> bool {
+        self.rullo.su && self.rullo.scheda == 0
+    }
     /// Le note scelte del pezzo che si guarda, per il pannello di lato.
     pub(super) fn scelte_ora(&self) -> Vec<Note> {
-        let Some(q) = self.rullo.pezzo.filter(|_| self.rullo.su && self.rullo.fuoco) else { return Vec::new() };
+        let Some(q) = self.rullo.pezzo.filter(|_| self.note_su() && self.rullo.fuoco) else { return Vec::new() };
         let (v, s) = self.adesso(q);
         s.iter().filter_map(|&i| v.get(i).copied()).collect()
     }
@@ -179,10 +185,7 @@ impl Diapason {
         p.fill(r, b.carta);
         let (testa, corpo) = r.split_top(CAPO);
         let q = self.sul_rullo();
-        let fine = b.testo(p, Rect::new(r.x + 16, r.y, 90, CAPO), 2, "Note", b.ink, true);
-        if self.rullo.fuoco {
-            p.fill(Rect::new(r.x + 16, testa.b() - 2, fine - r.x - 16, 2), b.accento);
-        }
+        let fine = self.schede(p, b, testa);
         let g = Rect::new(r.r() - 14 - 56, r.y + 4, 56, 24);
         let zone = b.gruppo(p, cx.icons, g, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Edit), "Disegna · B")], self.rullo.penna as usize);
         self.zone.extend(zone.into_iter().zip([Zona::Penna(false), Zona::Penna(true)]));
@@ -339,7 +342,7 @@ impl Diapason {
             let fine = b.testo(p, Rect::new(x + 6, su.y, 40, su.h), 1, &format!("{}", n + 1), b.ink3, false);
             let acc = chord_at(&self.song, t);
             if prima != Some((acc.root, acc.q)) {
-                b.vero(p, Rect::new(fine + 6, su.y, x + (largo(bar) * salta as i64) as i32 - fine - 8, su.h), 1, &format!("{} {}", Chord { q: 0, ..acc }.name(), QUALITIES[acc.q as usize % QUALITIES.len()].0), b.ink, true);
+                b.vero(p, Rect::new(fine + 6, su.y, x + (largo(bar) * salta as i64) as i32 - fine - 8, su.h), 1, &acc.scritto(), b.ink, true);
             }
             prima = Some((acc.root, acc.q));
         }
@@ -513,7 +516,7 @@ impl Diapason {
 
     /// Un tasto mentre si lavora sulle note; falso se non è suo.
     pub(super) fn tasto_note(&mut self, k: Key, m: Mods) -> bool {
-        let Some(q) = self.sul_rullo().filter(|_| self.rullo.su && self.rullo.fuoco) else { return false };
+        let Some(q) = self.sul_rullo().filter(|_| self.note_su() && self.rullo.fuoco) else { return false };
         let ritmo = self.ritmo(q);
         let passo = GRIGLIE[self.rullo.griglia].1.max(TPQ / 32) as i64;
         let scelte = !self.rullo.scelte.is_empty();
@@ -631,7 +634,7 @@ impl Diapason {
     }
     /// Le voci sulle note, nel menu e col tasto destro.
     pub(super) fn menu_note(&self) -> Vec<MenuItem> {
-        let ce = self.rullo.su && self.rullo.pezzo.is_some();
+        let ce = self.note_su() && self.rullo.pezzo.is_some();
         let tono = ce && self.rullo.pezzo.is_some_and(|q| !self.ritmo(q));
         vec![
             MenuItem::new("A tempo", "Q", ATEMPO).enabled(ce), MenuItem::new("Lega fino alla prossima", "", LEGATE).enabled(tono), MenuItem::new("Accorcia a metà", "", STACCATE).enabled(tono), MenuItem::sep(),

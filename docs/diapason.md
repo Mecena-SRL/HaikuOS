@@ -30,8 +30,8 @@ Regole:
 1. **Il brano vero**: aprire, suonare, montare. Fatta.
 2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è (i brani salvati a 24 si aprono e suonano uguali), gli strumenti registrati (§4) e il pannello delle note (§5) anche. Si suonano dal vivo (§6): tastiera MIDI, tasti del computer, tasti disegnati. Fatta.
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
-4. Registrare, con le «prove».
-5. Accordi, musicisti, Semplice.
+4. Registrare, con le «prove» (§6). Fatta.
+5. Accordi (§8, fatti), musicisti, Semplice.
 6. Master e consegna.
 
 ## 3. Il formato degli effetti
@@ -114,7 +114,17 @@ Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato al
 
 Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
 
-Mancano i colori sulle prove, «Rifai solo quelle», la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+Mancano la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+
+### L'evidenziatore e «Rifai solo quelle»
+
+`desk/src/apps/diapason/segna.rs`; i colori stanno in `Track::segni` (`suite/src/diapason/segni.rs`), righe `segno` nel file.
+
+- **3 verde (mi piace), 2 giallo (così così), 1 rosso (da rifare)**; lo stesso di nuovo lo toglie. Ogni colore ha la sua altezza, così si legge anche senza distinguere i colori. Il verde va da solo nella voce unica, e con due verdi vale l'ultimo.
+- **A che cosa va il colore** (`da_segnare`): mentre suona, al blocco sentito un movimento fa, perché si preme un attimo dopo; mentre si registra, alla prova che sta nascendo; da fermi, al blocco sotto il puntatore, al pezzo scelto o alla testina. Passando sopra un blocco ci sono anche i tre segni da premere, e col tasto destro si colora una prova intera.
+- **«Rifai solo quelle»** è l'ultima riga della cartella, da quando c'è un colore: tratteggiate, le frasi senza un verde o un giallo (`Song::da_rifare`; due blocchi vicini fanno una frase, fino a quattro battute). Si parte una battuta prima (in cima al brano la conta il metronomo), si registra solo la frase, si passa alla prossima e si ricomincia dalla prima che manca; un tratteggio premuto comincia da quella. Il colore dato nella battuta fra una frase e l'altra è della frase appena finita. Quando non ne manca nessuna si ferma da solo; una frase in silenzio, o lasciata a metà, non è una prova.
+
+Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta dove passi» e il brano in piccolo sopra le prove.
 
 ## 7. Il mixer e gli effetti
 
@@ -126,13 +136,26 @@ Mancano i colori sulle prove, «Rifai solo quelle», la scelta dell'ingresso (1,
 - **Finestra di un effetto.** Prima e Dopo, Differenza (tenuta premuta fa sentire solo ciò che cambia), a volume pari, quanto effetto, entra ed esce. Il disegno è la materia dell'effetto: curva a punti per l'equalizzatore, storia del suono con la soglia da tirare per compressore, limitatore e porta, coda per il riverbero, ripetizioni per l'eco.
 - **Ciò che si guarda non si salva.** La finestra manda al motore `Watch`; il motore risponde nel `Mark` con `Probe` (dentro, fuori, quanto stringe), senza chiedere memoria.
 
-## 8. Provare
+## 8. Gli accordi
+
+`desk/src/apps/diapason/armonia.rs`; il modello è in `suite/src/diapason/accordi.rs`. Si aprono con A, dal posto sotto del titolo o dal menu «Accordi».
+
+- **Stanno in un posto solo**, `Song::chords`: una riga nel righello, da quando il pannello è aperto, e il pannello sotto il brano. Ogni accordo dice il nome (o il grado) e una parola: «a casa», «vuole tornare», «a sorpresa».
+- **Le quattro voci**: il basso e tre note sopra, che si muovono meno che possono (`voci`, la stessa scelta dei musicisti, `studio::vicino`). Si vede quale nota resta ferma e quale scende.
+- **La ruota delle quinte**: al centro la tonalità, fuori i maggiori, dentro i minori; accesi quelli di casa, uniti da un filo quelli che nel brano si seguono. Un tocco suona l'accordo e lo **prova**: si sente e si vede nel brano prima di metterlo. Le note che se ne vanno sono tratteggiate, quelle che arrivano piene, e ogni traccia dice quante cambiano. «Metti qui» o Invio lo mette, Maiusc+Invio al posto di tutti quelli uguali, Esc lascia com'era; due clic lo mettono subito. «Prima» e «Dopo» scelgono che cosa si vede e si sente, «Differenza» lascia l'altra sotto.
+- **Le note scritte seguono** (`Song::metti_accordo`): il basso e le note dell'accordo vecchio passano a quelle del nuovo muovendosi il meno possibile, quelle di passaggio restano se stanno nella tonalità. I musicisti seguono da sé; batteria, giri e registrazioni non si toccano. Ogni traccia può seguire tutto, solo il basso o niente (`Track::segue`).
+- **I confini si trascinano**, T divide l'accordo in due, Canc lo toglie e quello prima si allunga, + e − cambiano quante battute si vedono. «Giri pronti» ne mette quattro, nella tonalità del brano.
+- **Riconoscere**: «Da una traccia» legge gli accordi dalle note scritte (`accordi_da`: 39 battute su 42 giuste dalla chitarra di «Vento di mare», almeno 34 dal pianoforte). «Dalla tastiera»: tre tasti premuti insieme mentre si suona dal vivo diventano l'accordo provato.
+
+Mancano gli accordi letti da una registrazione, il basso diverso dalla fondamentale («Do/Mi»), la scelta della posizione, e la scheda «Tempo e tonalità»: cambiare tonalità oggi non trasporta le note.
+
+## 9. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 9. Che cosa manca, detto chiaro
+## 10. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
