@@ -847,6 +847,8 @@ pub struct Mp3Decoder<B: AsRef<[u8]>> {
     pub channels: u16,
     key: u32,
     free: usize,
+    /// Volte che si può ancora cercare la lunghezza di un formato libero: ognuna legge 4 KB.
+    tries: u32,
     /// Campioni per canale da scartare all'inizio e ancora da emettere.
     skip: usize,
     left: u64,
@@ -867,6 +869,7 @@ impl<B: AsRef<[u8]>> Mp3Decoder<B> {
             channels: 0,
             key: 0,
             free: 0,
+            tries: 1000,
             skip: 0,
             left: u64::MAX,
             start: (0, 0, 0, 0),
@@ -910,7 +913,8 @@ impl<B: AsRef<[u8]>> Mp3Decoder<B> {
         let mut p = self.pos;
         while p + 4 <= b.len() {
             if let Some(h) = Hdr::parse(&b[p..]).filter(|_| self.key == 0 || key(&b[p..]) == self.key) {
-                if h.kbps == 0 && self.free == 0 {
+                if h.kbps == 0 && self.free == 0 && self.tries > 0 {
+                    self.tries -= 1;
                     self.free = free_len(b, p, &h);
                 }
                 let (len, q) = (h.len(self.free), p + h.len(self.free));

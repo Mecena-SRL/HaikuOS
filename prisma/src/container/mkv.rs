@@ -75,10 +75,13 @@ fn elems(b: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
 }
 
 /// Intestazione di un elemento nel file: (id, misura se nota, byte d'intestazione).
-fn head(read: &mut ReadAt, len: u64, p: u64) -> Result<(u32, Option<u64>, u64)> {
-    let h = fetch(read, len, p, (len - p.min(len)).min(12) as usize)?;
-    let (id, a) = vint(&h, 0, true).ok_or(Error::Corrupt)?;
-    let (sz, c) = vint(&h, a, false).ok_or(Error::Corrupt)?;
+fn head(read: &mut ReadAt, f: File, p: u64) -> Result<(u32, Option<u64>, u64)> {
+    let mut h = [0; 12];
+    let n = (f.len - p.min(f.len)).min(12) as usize;
+    let n = read(p, &mut h[..n]).min(n);
+    let h = &h[..n];
+    let (id, a) = vint(h, 0, true).ok_or(Error::Corrupt)?;
+    let (sz, c) = vint(h, a, false).ok_or(Error::Corrupt)?;
     Ok((id as u32, (sz != (1 << (7 * c)) - 1).then_some(sz), (a + c) as u64))
 }
 
@@ -104,13 +107,14 @@ pub struct Cursor {
     q: VecDeque<Packet>,
 }
 
-pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
-    let (id, sz, hl) = head(read, len, 0)?;
+pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
+    let len = f.len;
+    let (id, sz, hl) = head(read, f, 0)?;
     if id != 0x1A45_DFA3 {
         return Err(Error::Format);
     }
     let seg = hl + sz.ok_or(Error::Corrupt)?;
-    let (id, sz, hl) = head(read, len, seg)?;
+    let (id, sz, hl) = head(read, f, seg)?;
     if id != SEGMENT {
         return Err(Error::Corrupt);
     }
@@ -130,11 +134,15 @@ pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cur
                 }
             }
         }
-        TRACKS => elems(d).filter(|e| e.0 == 0xAE).for_each(|(_, e)| {
-            let (t, k) = entry(e);
-            tracks.push(t);
-            tks.push(k);
-        }),
+        TRACKS => {
+            for (_, e) in elems(d).filter(|e| e.0 == 0xAE) {
+                if tracks.len() < MOST {
+                    let (t, k) = entry(e);
+                    tracks.push(t);
+                    tks.push(k);
+                }
+            }
+        }
         TAGS => tags(d, &mut meta),
         SEEKHEAD => {
             for (_, s) in elems(d).filter(|e| e.0 == 0x4DBB) {
@@ -148,21 +156,21 @@ pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cur
     };
     let mut tags_seen = false;
     while p < end {
-        let (id, sz, hl) = head(read, len, p)?;
+        let (id, sz, hl) = head(read, f, p)?;
         if id == CLUSTER {
             break;
         }
         let sz = sz.ok_or(Error::Corrupt)?;
         if matches!(id, INFO | TRACKS | TAGS | SEEKHEAD) {
-            parse(id, &fetch(read, len, p + hl, sz as usize)?, &mut tags_at);
+            parse(id, &fetch(read, f, p + hl, sz as usize)?, &mut tags_at);
             tags_seen |= id == TAGS;
         }
         p = p + hl + sz;
     }
     // Tags dopo i cluster (come li scrive chi aggiorna il file alla fine)
     if let (false, Some(t)) = (tags_seen, tags_at.and_then(|t| t.checked_add(start)).filter(|&t| t < len)) {
-        if let Ok((TAGS, Some(sz), hl)) = head(read, len, t) {
-            if let Ok(d) = fetch(read, len, t + hl, sz as usize) {
+        if let Ok((TAGS, Some(sz), hl)) = head(read, f, t) {
+            if let Ok(d) = fetch(read, f, t + hl, sz as usize) {
                 parse(TAGS, &d, &mut None);
             }
         }
@@ -254,7 +262,7 @@ fn tags(d: &[u8], m: &mut Meta) {
 }
 
 impl Cursor {
-    pub(crate) fn next(&mut self, len: u64, read: &mut ReadAt) -> Result<Option<Packet>> {
+    pub(super) fn next(&mut self, f: File, read: &mut ReadAt) -> Result<Option<Packet>> {
         loop {
             if let Some(p) = self.q.pop_front() {
                 return Ok(Some(p));
@@ -263,7 +271,7 @@ impl Cursor {
                 return Ok(None);
             }
             // fine dei dati utili o file troncato: ci si ferma
-            let Ok((id, sz, hl)) = head(read, len, self.pos) else { return Ok(None) };
+            let Ok((id, sz, hl)) = head(read, f, self.pos) else { return Ok(None) };
             let body = self.pos + hl;
             if matches!(id, SEGMENT | CLUSTER) {
                 self.pos = body;
@@ -271,14 +279,17 @@ impl Cursor {
             }
             let Some(sz) = sz else { return Ok(None) };
             if matches!(id, 0xE7 | 0xA3 | 0xA0) {
-                let Ok(d) = fetch(read, len, body, sz as usize) else { return Ok(None) };
+                let d = match fetch(read, f, body, sz as usize) {
+                    Err(Error::Eof) => return Ok(None),
+                    d => d?,
+                };
                 match id {
                     0xE7 => self.tc = uint(&d) as i64,
-                    0xA3 => self.block(&d, None),
+                    0xA3 => self.block(&d, None, f.free)?,
                     _ => {
                         let refs = elems(&d).any(|e| e.0 == 0xFB);
                         if let Some((_, b)) = elems(&d).find(|e| e.0 == 0xA1) {
-                            self.block(b, Some(!refs));
+                            self.block(b, Some(!refs), f.free)?;
                         }
                     }
                 }
@@ -287,12 +298,12 @@ impl Cursor {
         }
     }
 
-    /// Un blocco: uno o più fotogrammi (lacing) → pacchetti in coda.
-    fn block(&mut self, d: &[u8], key: Option<bool>) {
-        let Some((num, n)) = vint(d, 0, false) else { return };
-        let Some(t) = self.tks.iter().find(|t| t.num == num) else { return };
+    /// Un blocco: uno o più fotogrammi (lacing) → pacchetti in coda. Uno rotto si salta.
+    fn block(&mut self, d: &[u8], key: Option<bool>, free: Free) -> Result<()> {
+        let Some((num, n)) = vint(d, 0, false) else { return Ok(()) };
+        let Some(t) = self.tks.iter().find(|t| t.num == num) else { return Ok(()) };
         if d.len() < n + 3 {
-            return;
+            return Ok(());
         }
         let pts = self.tc.wrapping_add(i16::from_be_bytes([d[n], d[n + 1]]) as i64).wrapping_sub(t.delay);
         let flags = d[n + 2];
@@ -300,7 +311,7 @@ impl Cursor {
         let mut p = n + 3;
         let mut sizes = Vec::new();
         if flags & 6 != 0 {
-            let Some(&c) = d.get(p) else { return };
+            let Some(&c) = d.get(p) else { return Ok(()) };
             p += 1;
             let count = c as usize + 1;
             match flags >> 1 & 3 {
@@ -308,7 +319,7 @@ impl Cursor {
                     for _ in 1..count {
                         let mut s = 0;
                         loop {
-                            let Some(&x) = d.get(p) else { return };
+                            let Some(&x) = d.get(p) else { return Ok(()) };
                             (s, p) = (s + x as usize, p + 1);
                             if x < 255 {
                                 break;
@@ -320,11 +331,11 @@ impl Cursor {
                 3 => {
                     let mut s = 0i64;
                     for i in 1..count {
-                        let Some((v, l)) = vint(d, p, false) else { return };
+                        let Some((v, l)) = vint(d, p, false) else { return Ok(()) };
                         s = if i == 1 { v as i64 } else { s + v as i64 - ((1i64 << (7 * l - 1)) - 1) };
                         p += l;
                         if s < 0 {
-                            return;
+                            return Ok(());
                         }
                         sizes.push(s as usize);
                     }
@@ -333,22 +344,24 @@ impl Cursor {
             }
         }
         let used: usize = sizes.iter().sum();
-        let Some(last) = d.len().checked_sub(p + used) else { return };
+        let Some(last) = d.len().checked_sub(p + used) else { return Ok(()) };
         sizes.push(last);
         for (i, s) in sizes.into_iter().enumerate() {
             let f = &d[p..p + s];
             p += s;
             let data = if t.zlib {
-                match crate::image::zlib::decompress(f, (f.len() * 1032 + 4096).min(1 << 26)) {
+                match crate::image::zlib::decompress(f, (f.len() * 1032 + 4096).min(1 << 26).min(free.share(4))) {
                     Ok(x) => x,
                     Err(_) => continue,
                 }
             } else {
+                free.need(t.strip.len() + f.len())?;
                 [&t.strip[..], f].concat()
             };
             let pts = pts.wrapping_add((i as i64).wrapping_mul(t.dur));
             self.q.push_back(Packet { track: t.id, pts, dts: pts, key: key || !t.video, data });
         }
+        Ok(())
     }
 }
 

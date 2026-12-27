@@ -138,10 +138,12 @@ impl Reader {
         Ok(Reader { m, block, start, p: start, from: 0 })
     }
 
-    /// I campioni (Q31, interlacciati) del prossimo fotogramma buono al posto di `out`; falso alla fine.
+    /// I campioni (Q31, interlacciati) del prossimo fotogramma buono al posto di `out`; falso alla fine. Dopo tanti
+    /// fotogrammi rotti di fila `out` resta vuoto, e si riprende alla prossima chiamata.
     pub fn next(&mut self, b: &[u8], out: &mut Vec<i32>) -> bool {
-        while let Some(mut r) = self.sync(b, b.len()) {
+        for _ in 0..16 {
             out.clear();
+            let Some(mut r) = self.sync(b, b.len()) else { return false };
             match self.frame(&mut r, out) {
                 Ok(first) => {
                     self.p = r.pos / 8;
@@ -156,7 +158,7 @@ impl Reader {
             }
         }
         out.clear();
-        false
+        true
     }
 
     /// Riparte dal campione `t`: cerca a metà e metà il fotogramma che lo contiene.
