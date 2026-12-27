@@ -1,6 +1,6 @@
-//! Le GPU AMD dalla terza GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon R9 285, 380 e Fury,
-//! Radeon da RX 460 a RX 6900, quelle dei MacBook Pro dal 2016, la Steam Deck, e quelle dentro i Ryzen dal 2000 al
-//! 9000.
+//! Le GPU AMD dalla seconda GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon R7 260, R9 da 285 a
+//! 390 e Fury, da RX 460 a RX 6900, quelle dei MacBook Pro dal 2016, la Steam Deck, e quelle dentro gli A8, gli A10
+//! e i Ryzen dal 2000 al 9000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
@@ -58,10 +58,11 @@ const NOP: u32 = 0xffff_1000;
 const SET: u32 = 0x76;
 /// Aspettare che i lanci prima siano finiti.
 const WAIT: [u32; 2] = [cmd(0x46, 1), 4 << 8 | 7];
-/// Dimenticare ciò che dicono le cache di chi calcola, o quelle di tutti, riportandolo prima in memoria.
+/// Dimenticare ciò che dicono le cache di chi calcola, o quelle di tutti, riportandolo prima in memoria: dalla terza
+/// GCN bisogna dirlo.
 fn forget(gen: Gen, all: bool) -> [u32; 8] {
     if gen < Gen::Rdna {
-        let what = 1 << 27 | 1 << 22 | if all { 1 << 29 | 1 << 23 | 1 << 18 } else { 0 };
+        let what = 1 << 27 | 1 << 22 | if all { 1 << 29 | 1 << 23 | ((gen > Gen::Gcn2) as u32) << 18 } else { 0 };
         return [cmd(0x58, 6), what, !0, if gen < Gen::Gcn5 { 0xff } else { 0xff_ffff }, 0, 0, 10, NOP];
     }
     let what = 1 << 9 | 1 << 8 | if all { 1 << 15 | 1 << 14 | 1 << 7 | 1 << 5 | 1 << 4 | 1 } else { 0 };
@@ -210,7 +211,7 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let end = hw.boot(&files, &mut desk, top)? / BIG * BIG;
         let from = at + block;
         pages.show(&mut hw, if model.early() { from } else { end });
-        let units = hw.engine(&roots)?;
+        let units = hw.engine(&roots, &files)?;
         let bus = room.bus;
         let va = pages.map(&mut hw, room.len() as u64 / PAGE, &|k| bus + k * PAGE)?;
         let info = Info {
@@ -319,7 +320,8 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let what = match gen {
             Gen::Rdna => 3 << 25 | 1 << 22 | 1 << 21 | 1 << 13 | 1 << 12,
             Gen::Gcn5 => 1 << 21 | 7 << 15,
-            _ => 7 << 15,
+            Gen::Gcn3 => 7 << 15,
+            _ => 3 << 16,
         };
         ink.release(what | 5 << 8 | 0x14, 2 << 29, count, n)?;
         let Ink { mut s, .. } = ink;
