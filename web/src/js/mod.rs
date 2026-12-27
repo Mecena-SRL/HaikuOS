@@ -96,6 +96,13 @@ impl Key {
     pub fn is_sym(&self) -> bool {
         matches!(self, Key::S(s) if s.is(SYM))
     }
+    /// Uguale solo per le chiavi uguali, finché ci sono.
+    pub fn id(&self) -> (bool, usize) {
+        match self {
+            Key::I(i) => (false, *i as usize),
+            Key::S(s) => (true, s.ptr() as usize),
+        }
+    }
 }
 
 /// Descrizione (anche parziale) di una proprietà.

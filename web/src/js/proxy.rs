@@ -2,6 +2,7 @@
 use super::object::{from_desc, to_desc};
 use super::value::*;
 use super::*;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 impl Interp {
@@ -123,10 +124,11 @@ impl Interp {
         let Some(f) = f else { return self.own_keys(t) };
         let r = self.call(&f, &h, &[t.into()])?;
         let Value::Obj(l) = r else { return self.fail("TypeError", "CreateListFromArrayLike called on non-object") };
-        let mut out: Vec<Key> = Vec::new();
+        let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
         for i in 0..self.length(l)? {
-            // i doppioni si cercano uno per uno
-            self.host.doc.toil(out.len() / 8);
+            if out.len() == out.capacity() {
+                self.room(out.len() * 120, "Invalid array length")?;
+            }
             self.tick()?;
             let v = self.get_k(l, &Key::I(i as u32), &r)?;
             if !matches!(v, Value::Str(_) | Value::Sym(_)) {
@@ -134,7 +136,7 @@ impl Interp {
                 return self.fail("TypeError", &brief!("{s} is not a valid property name"));
             }
             let k = self.to_key(&v)?;
-            if out.iter().any(|x| x.same(&k)) {
+            if !seen.insert(k.id()) {
                 return self.fail("TypeError", "'ownKeys' on proxy: trap returned duplicate entries");
             }
             out.push(k);
@@ -142,10 +144,9 @@ impl Interp {
         let ext = self.extensible(t)?;
         let mut left = out.len();
         for k in self.own_keys(t)? {
-            self.host.doc.toil(out.len() / 8);
             self.tick()?;
             let fixed = self.own(t, &k)?.is_some_and(|x| x.1 & C == 0);
-            if out.iter().any(|x| x.same(&k)) {
+            if seen.contains(&k.id()) {
                 left -= 1;
             } else if fixed || !ext {
                 return self.broken("ownKeys", &k);

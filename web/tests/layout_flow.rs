@@ -269,3 +269,22 @@ fn replaced_respects_max_width() {
     // Senza immagine e senza testo alternativo non c'è altezza da tenere.
     assert_eq!(r, [(100.0, 0.0)]);
 }
+
+#[test]
+fn grid_lines_and_tracks_like_chromium() {
+    let g = |css: &str, kids: &str| page(&format!("<!DOCTYPE html><style>body{{margin:0}}div{{display:grid;width:300px;justify-content:start;{css}}}</style><div>{kids}</div>"));
+    // le bacheche a mattoni usano migliaia di righe da un pixel
+    let p = g("grid-auto-rows:1px", "<p style='grid-row-end:span 2360;margin:0'>a</p><p style='margin:0'>b</p>");
+    assert_eq!(text_pos(&p, "b").1 - text_pos(&p, "a").1, 2360.0);
+    // una linea prima della griglia la allunga da quella parte
+    let p = g("grid-template-columns:20px 20px;grid-auto-columns:15px", "<i style='grid-column:-4'>a</i><i style='grid-area:1/1'>b</i>");
+    assert_eq!((text_pos(&p, "a").0, text_pos(&p, "b").0), (0.0, 15.0));
+    // chi copre lo stesso numero di tracce le allarga insieme agli altri, non dopo
+    let p = g("grid-template-columns:repeat(3,auto)", "<i style='grid-column:2/4;width:100px'>c</i><i style='grid-column:1/3;width:100px'></i>");
+    assert_eq!(text_pos(&p, "c").0, 50.0);
+    // in una riga fissa si va solo avanti, tranne con `dense`
+    for (flow, x) in [("row", 40.0), ("row dense", 0.0)] {
+        let p = g(&format!("grid-auto-columns:10px;grid-auto-flow:{flow}"), "<i style='grid-area:1/2'></i><i style='grid-row:1;grid-column:span 2'></i><i style='grid-row:1'>c</i>");
+        assert_eq!(text_pos(&p, "c").0, x);
+    }
+}
