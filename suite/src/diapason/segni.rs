@@ -81,6 +81,10 @@ mod tests {
         assert_eq!(s.tracks[0].regions.iter().map(|r| (r.at / b, r.prova)).collect::<Vec<_>>(), [(0, 3), (2, 1), (4, 3)]);
         assert_eq!((s.da_rifare(0), s.voto(0, 2, 4 * b, 6 * b), s.voto(0, 1, 4 * b, 6 * b)), ([(0, 2 * b), (6 * b, 8 * b)].to_vec(), GIALLO, 0));
         assert_eq!(Song::from_text(&s.to_text()).unwrap(), s, "i colori si salvano");
+        // Una prova nuova non copre ciò che è verde.
+        let mut dopo = s.clone();
+        dopo.prova(0, Region::new(0, 8 * b, "", Body::Midi(Vec::new())));
+        assert_eq!(dopo.tracks[0].regions.iter().map(|r| (r.at / b, r.prova)).collect::<Vec<_>>(), [(0, 4), (2, 1), (4, 4)]);
         // Passarne un altro su metà copre solo quella metà; con 0 si toglie.
         s.segna(0, 1, 3 * b, 5 * b, ROSSO);
         assert_eq!(s.tracks[0].segni.iter().filter(|x| x.prova == 1).map(|x| (x.da / b, x.a / b, x.voto)).collect::<Vec<_>>(), [(2, 3, VERDE), (3, 5, ROSSO)]);
