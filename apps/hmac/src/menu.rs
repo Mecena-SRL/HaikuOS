@@ -267,8 +267,10 @@ unsafe fn follow(m: Ref) -> bool {
 unsafe fn pop(m: Ref, w: Ref, at: Point) -> bool {
     if m == 0 || w == 0 || win(w).pane == 0 || !(*&raw const OPEN).is_empty() { return false; }
     let r = view::inner(w);
-    (SINCE, FROM) = (clock(), (0, usize::MAX));
+    FROM = (0, usize::MAX);
     open(m, win(w).pane, at.x, r.size.h + win(w).bar - at.y);
+    // Da quando si vede: se disegnarlo è lento, il clic che lo ha aperto non deve anche scegliere.
+    SINCE = clock();
     follow(m)
 }
 
@@ -353,8 +355,9 @@ pub unsafe fn strip_press(w: Ref) -> bool {
     if HOVER.0 != w || w == 0 { return false; }
     if HOVER.1 == usize::MAX || modal() != 0 && modal() != w { return true; }
     if view::KEY != w { send!(w, "makeKeyWindow" => ()); }
-    (SINCE, FROM) = (clock(), HOVER);
+    FROM = HOVER;
     drop_down();
+    SINCE = clock();
     follow(main_menu());
     FROM = (0, usize::MAX);
     again(w);

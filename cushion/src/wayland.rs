@@ -1122,6 +1122,10 @@ impl Client {
         if core::mem::replace(&mut x.win, win) != win {
             self.lock(sc, f);
             self.refocus();
+            // Un menu aperto prima che la sua finestra si vedesse: adesso c'è dove metterlo.
+            for p in self.every(|o| matches!(o, Ob::Surface(y) if y.role == Role::Popup && y.parent == f && y.win == 0)) {
+                self.paint(s, p);
+            }
         }
     }
 

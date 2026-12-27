@@ -514,25 +514,27 @@ unsafe fn deliver(o: Ref, e: Ref) {
     let at = k.at;
     if matches!(k.kind, 1..=4 | 10 | 11) { w.stale = true; }
     let hit = |o: Ref| { let w = win(o); if w.band > 0.0 && w.belt != 0 && at.y >= inner(o).size.h { let h = send!(w.belt, "hitTest:", at); return if h == 0 { w.belt } else { h }; } let c = w.content; if c == 0 { 0 } else { let h = send!(c, "hitTest:", at); if h == 0 { c } else { h } } };
+    // Chi riceve l'evento può chiudere la sua finestra mentre risponde: fino in fondo resta in piedi.
+    let firm = |v: Ref| { objc_autorelease(objc_retain(v)); v };
+    let first = || firm(if win(o).first == 0 { o } else { win(o).first });
     match k.kind {
         1 | 3 | 25 => {
             let i = match k.kind { 1 => 0, 3 => 1, _ => 2 };
-            let v = hit(o);
-            let first = KEY != o;
-            if first && !(is_kind(o, &NSPanel.class) && w.flags[5] && !send!(v, "needsPanelToBecomeKey" => bool)) { send!(o, "makeKeyWindow" => ()); }
+            let v = firm(hit(o));
+            if KEY != o && !(is_kind(o, &NSPanel.class) && w.flags[5] && !send!(v, "needsPanelToBecomeKey" => bool)) { send!(o, "makeKeyWindow" => ()); }
             if v == 0 { return; }
             win(o).held[i] = v;
             if i == 0 && win(o).first != v && send!(v, "acceptsFirstResponder" => bool) { send!(o, "makeFirstResponder:", v => bool); }
             match i { 0 => send!(v, "mouseDown:", e => ()), 1 => send!(v, "rightMouseDown:", e => ()), _ => send!(v, "otherMouseDown:", e => ()) }
         }
-        2 | 4 | 26 => { let i = match k.kind { 2 => 0, 4 => 1, _ => 2 }; let v = core::mem::take(&mut w.held[i]); if v != 0 { match i { 0 => send!(v, "mouseUp:", e => ()), 1 => send!(v, "rightMouseUp:", e => ()), _ => send!(v, "otherMouseUp:", e => ()) } } }
-        6 | 7 | 27 => { let i = match k.kind { 6 => 0, 7 => 1, _ => 2 }; let v = w.held[i]; if v != 0 { match i { 0 => send!(v, "mouseDragged:", e => ()), 1 => send!(v, "rightMouseDragged:", e => ()), _ => send!(v, "otherMouseDragged:", e => ()) } } }
+        2 | 4 | 26 => { let i = match k.kind { 2 => 0, 4 => 1, _ => 2 }; let v = firm(core::mem::take(&mut w.held[i])); if v != 0 { match i { 0 => send!(v, "mouseUp:", e => ()), 1 => send!(v, "rightMouseUp:", e => ()), _ => send!(v, "otherMouseUp:", e => ()) } } }
+        6 | 7 | 27 => { let i = match k.kind { 6 => 0, 7 => 1, _ => 2 }; let v = firm(w.held[i]); if v != 0 { match i { 0 => send!(v, "mouseDragged:", e => ()), 1 => send!(v, "rightMouseDragged:", e => ()), _ => send!(v, "otherMouseDragged:", e => ()) } } }
         5 => { track(o, Some(at), e); if win(o).moves { let f = win(o).first; if f != 0 && f != o { send!(f, "mouseMoved:", e => ()) } } }
         9 => track(o, None, e),
-        22 => { let v = hit(o); if v != 0 { send!(v, "scrollWheel:", e => ()) } }
-        10 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "keyDown:", e => ()) }
-        11 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "keyUp:", e => ()) }
-        12 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "flagsChanged:", e => ()) }
+        22 => { let v = firm(hit(o)); if v != 0 { send!(v, "scrollWheel:", e => ()) } }
+        10 => send!(first(), "keyDown:", e => ()),
+        11 => send!(first(), "keyUp:", e => ()),
+        12 => send!(first(), "flagsChanged:", e => ()),
         _ => {}
     }
 }
