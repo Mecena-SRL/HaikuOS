@@ -142,7 +142,7 @@ fn senza_ottava(k: u8) -> String {
 impl Diapason {
     /// Si sta guardando lo strumento.
     pub(super) fn con_strumento(&self) -> bool {
-        self.momento == 0 && self.rullo.su && self.rullo.scheda == 3
+        self.sotto() == Some(3)
     }
     /// Gli accordi che stanno bene in questa tonalità, dal più di casa, e in fondo due a sorpresa.
     fn pronti(&self) -> [Chord; 8] {

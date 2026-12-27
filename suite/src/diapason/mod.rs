@@ -8,6 +8,7 @@
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 pub mod accordi;
+pub mod carattere;
 mod deck;
 pub mod gen;
 pub mod mano;

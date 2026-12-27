@@ -122,11 +122,13 @@ pub struct Strip {
     l: Vec<f32>,
     r: Vec<f32>,
     g: [Ramp; 2],
+    /// Il volume che passa prima dell'ultimo effetto.
+    ride: Ramp,
 }
 
 impl Strip {
     fn new(rate: f32, block: usize) -> Self {
-        Strip { gain: 1.0, mute: false, hush: false, fx: Vec::new(), meter: Meter::new(rate), late: Late::default(), quiet: u32::MAX, idle: false, l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(f32::NAN); 2] }
+        Strip { gain: 1.0, mute: false, hush: false, fx: Vec::new(), meter: Meter::new(rate), late: Late::default(), quiet: u32::MAX, idle: false, l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(f32::NAN); 2], ride: Ramp::new(f32::NAN) }
     }
 
     /// Non esce niente: è a zero, o non ha ancora suonato.
@@ -134,14 +136,23 @@ impl Strip {
         self.g.iter().all(Ramp::zero)
     }
 
-    fn effects(&mut self, pos: u64, n: usize) {
+    /// `ride`: un volume da dare prima dell'ultimo effetto.
+    fn effects(&mut self, pos: u64, n: usize, ride: Option<f32>) {
         let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
         let none = |l: &[f32], r: &[f32], x: f32| l.iter().chain(r).all(|v| v.abs() <= x);
         if self.quiet > QUIET && none(l, r, 0.0) {
             return;
         }
         let mut still = none(l, r, 0.0);
-        for e in self.fx.iter_mut() {
+        let last = self.fx.len().wrapping_sub(1);
+        for (i, e) in self.fx.iter_mut().enumerate() {
+            if let Some(g) = ride.filter(|_| i == last) {
+                self.ride.set(g);
+                l.iter_mut().zip(r.iter_mut()).for_each(|(l, r)| {
+                    let g = self.ride.next();
+                    (*l, *r) = (*l * g, *r * g);
+                });
+            }
             e.at(pos);
             e.process(l, r);
         }
@@ -352,7 +363,7 @@ impl Mixer {
             if let Some(src) = t.source.as_mut() {
                 src.render(*pos, l, r);
             }
-            s.effects(*pos, n);
+            s.effects(*pos, n, None);
             let on = on && !s.hush;
             let to = if on { t.sends } else { [0.0; BUSES] };
             let fader = if on { pan(t.pan).map(|p| p * s.gain) } else { [0.0; 2] };
@@ -370,14 +381,16 @@ impl Mixer {
             add(&mut master.r[..n], &s.r[..n]);
         }
         for b in buses.iter_mut() {
-            b.effects(*pos, n);
+            b.effects(*pos, n, None);
             let g = if b.mute || b.hush { 0.0 } else { b.gain };
             b.fader([g; 2], n);
             add(&mut master.l[..n], &b.l[..n]);
             add(&mut master.r[..n], &b.r[..n]);
         }
-        master.effects(*pos, n);
-        let g = if master.mute || master.hush { 0.0 } else { master.gain };
+        // Un tetto in fondo è l'ultima cosa: il volume dell'uscita passa prima, se no lo supererebbe.
+        let roof = master.fx.last().and_then(|e| e.knobs()).is_some_and(|k| k.id == "limitatore");
+        master.effects(*pos, n, roof.then_some(master.gain));
+        let g = if master.mute || master.hush { 0.0 } else if roof { 1.0 } else { master.gain };
         master.fader([g; 2], n);
         *pos += n as u64;
     }
@@ -605,6 +618,21 @@ pub(crate) mod tests {
         m.seek(0);
         render(&mut m, 4800, 5);
         assert!(m.master.meter.clip);
+    }
+
+    /// Con un limitatore in fondo all'uscita, il suo tetto resta il più alto che esce, anche alzando il volume.
+    #[test]
+    fn il_tetto_e_l_ultima_cosa() {
+        let mut m = Mixer::new(48_000, 256);
+        let i = super::super::fx::find("limitatore").unwrap();
+        m.master.fx.push(Box::new(super::super::fx::Fx::new(i, 48_000.0)));
+        m.master.gain = 4.0;
+        let t = m.add_track();
+        m.add_clip(t, Clip::new(pcm(2, (0..96_000).map(|i| if i / 2 / 60 % 2 == 0 { 9000 } else { -9000 }).collect()), 0)).unwrap();
+        let (mut l, mut r) = (vec![0.0; 40_000], vec![0.0; 40_000]);
+        m.render(&mut l, &mut r);
+        let top = l.iter().chain(&r).fold(0.0f32, |t, v| t.max(v.abs()));
+        assert!((0.6..=0.892).contains(&top), "{top}");
     }
 
     #[test]
