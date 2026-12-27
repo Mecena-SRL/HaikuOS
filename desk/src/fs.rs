@@ -428,6 +428,33 @@ impl Fs {
         self.remote.contains_key(&id)
     }
 
+    /// Un brano che resta sul disco di casa: qui solo il suo inizio (`testa`: etichetta e copertina), che basta a
+    /// vederlo. Il resto si legge quando lo si ascolta o lo si copia (`dal_disco`).
+    pub fn add_casa(&mut self, parent: Id, name: &str, testa: Vec<u8>, handle: u64, size: u64, mtime: u32) -> Id {
+        let ms = prisma::audio::meta_testa(&testa, size).map_or(0, |m| m.ms());
+        let mut kind = match crate::suono::riconosci(name, testa) {
+            Kind::Office(_) => Kind::Doc,
+            k => k,
+        };
+        if let Kind::Audio { secs, .. } = &mut kind {
+            *secs = ms.div_ceil(1000) as u32;
+        }
+        let id = self.add_raw(parent, name, kind, size, mtime);
+        self.remote.insert(id, handle);
+        id
+    }
+
+    /// Chi è adesso il file di casa numero `h`, se c'è ancora.
+    pub fn di_casa(&self, h: u64) -> Option<Id> {
+        self.remote.iter().find(|r| *r.1 == h).map(|r| *r.0)
+    }
+
+    /// Tutto un file di `add_casa`; `None` se `id` non lo è.
+    pub fn dal_disco(&self, id: Id) -> Option<Result<Vec<u8>, &'static str>> {
+        let &h = self.remote.get(&id).filter(|_| !self.read_only(id))?;
+        Some(self.fetch.ok_or("Il disco non risponde").and_then(|f| f(h)))
+    }
+
     /// Copia di un file del volume su cui le app possono lavorare: in Download, una per file.
     pub fn local(&mut self, id: Id, now: u32) -> Result<Id, &'static str> {
         if !self.is_remote(id) {

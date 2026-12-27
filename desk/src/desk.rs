@@ -43,6 +43,8 @@ enum AnimKind {
     Close,
     Minimize,
     Restore,
+    /// Il foglio cambia misura (ingrandito, affiancato, tornato com'era): `icon` è da dove parte.
+    Posa,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1434,9 +1436,9 @@ impl Desk {
     }
 
     /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
-    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice). Un brano di casa no: è già suo.
     fn locale(&mut self, f: Id) -> Option<Id> {
-        if !self.fs.is_remote(f) {
+        if !self.fs.is_remote(f) || !self.fs.read_only(f) {
             return Some(f);
         }
         let now = self.now_min();
@@ -1980,6 +1982,7 @@ impl Desk {
             // Con le isole sempre visibili il foglio comincia sotto la barra (i comandi sono lì).
             let top = if self.menu_alto() && self.cfg.barra_full && self.cfg.bar != Bar::TopAuto && !self.wins[i].app.bare() { self.th.bar_h } else { 0 };
             let full = Rect::new(0, top, self.w, self.h - top);
+            let da = self.wins[i].frame;
             let w = &mut self.wins[i];
             if w.full {
                 w.full = false;
@@ -2022,7 +2025,16 @@ impl Desk {
             if self.forma.fissa() {
                 self.fit_forma();
             }
+            self.scivola(i, da);
             self.scene_ok = false;
+        }
+    }
+
+    /// La cornice è cambiata da `da`: il foglio ci arriva scivolando. Sullo scorrimento tra Tavoli no,
+    /// si muove già lui.
+    fn scivola(&mut self, i: usize, da: Rect) {
+        if self.cfg.anim_ms > 0 && !self.forma.fissa() && self.space_anim.is_none() && self.wins[i].frame != da {
+            self.wins[i].anim = Some(WinAnim { kind: AnimKind::Posa, t0: self.now, icon: da });
         }
     }
 
@@ -2037,6 +2049,7 @@ impl Desk {
         let wk = self.work().inset(4);
         if let Some(i) = self.index(id) {
             let w = &mut self.wins[i];
+            let da = w.frame;
             if let Some(s) = w.saved.take() {
                 w.frame = s;
                 w.full = false;
@@ -2044,6 +2057,7 @@ impl Desk {
                 w.saved = Some(w.frame);
                 w.frame = wk;
             }
+            self.scivola(i, da);
             self.scene_ok = false;
         }
     }
@@ -2061,10 +2075,12 @@ impl Desk {
         };
         if let Some(i) = self.index(id) {
             let w = &mut self.wins[i];
+            let da = w.frame;
             if w.saved.is_none() {
-                w.saved = Some(w.frame);
+                w.saved = Some(da);
             }
             w.frame = r;
+            self.scivola(i, da);
             self.scene_ok = false;
         }
     }
@@ -4848,7 +4864,8 @@ impl Desk {
                         let w = &mut self.wins[i];
                         let old = w.frame;
                         w.frame = p;
-                        w.saved = Some(Rect::new(old.x, old.y, old.w, old.h));
+                        w.saved = Some(old);
+                        self.scivola(i, old);
                     }
                 }
             }
@@ -7516,6 +7533,13 @@ impl Desk {
                             let k = 1024 - e * 15 / 100;
                             let (w2, h2) = (f.w * k / 1024, f.h * k / 1024);
                             (Rect::new(f.cx() - w2 / 2, f.cy() - h2 / 2 + e * 20 / 1024, w2, h2), 255 - t * 255 / 1024)
+                        }
+                        AnimKind::Posa => {
+                            // Il foglio prende davvero le misure di mezzo, come tirandone un bordo: niente tagli.
+                            self.wins[i].frame = a.icon.lerp(&f, ease(t, false));
+                            self.paint_window(p, i, focus);
+                            self.wins[i].frame = f;
+                            continue;
                         }
                         AnimKind::Minimize => {
                             let e = ease(t, false);

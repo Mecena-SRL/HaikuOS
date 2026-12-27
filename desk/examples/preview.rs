@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") || want("diapason_condividi") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -2029,6 +2029,51 @@ fn main() {
             // Un pianoforte: la tastiera in fondo.
             d.menu_action(4753);
             shot(&mut d, &dir, "diapason_canta_strumento");
+        }
+        if want("diapason_condividi") {
+            // Il brano che esce: una voce registrata, il foglio, le copertine, il titolo, i file che nascono.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.cfg.dia_facile = true;
+            let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+                let t = d.now + 1;
+                d.tick(t);
+            });
+            d.menu_action(4747);
+            d.menu_action(4240 + 8);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 900);
+            d.key(Key::Char(' '), Mods::NONE);
+            d.menu_action(4853);
+            passi(&mut d, 1200);
+            let f = d.frame_of(id).unwrap();
+            let c = (f.cx() - 488 + 24, f.y + 44 + (f.h - 44) / 2 - 260 + 60);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(f.cx() + 100, c.1 + 80);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(c.0 + 300, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_copertine");
+            d.click(c.0 + 120, c.1 + 120);
+            d.click(c.0 + 40, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_titolo");
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_titolo_dopo");
+            d.key(Key::Enter, Mods::NONE);
+            passi(&mut d, 20);
+            shot(&mut d, &dir, "diapason_condividi_salva");
+            d.key(Key::Esc, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_mixa");
+            d.cfg.dia_facile = false;
+            d.settle();
+            shot(&mut d, &dir, "diapason_condividi_avanzata");
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.
