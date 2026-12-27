@@ -553,7 +553,7 @@ fn read_text(path: &str) -> Option<String> {
 
 /// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
 fn apps_load(d: &mut Desk) {
-    haiku_desk::pacchetti::set_disco(haiku_desk::pacchetti::Disco { fai: crate::kfs::app_op, leggi: crate::kfs::app_read, casa: crate::kfs::app_home, seme: crate::kfs::app_seed });
+    haiku_desk::pacchetti::set_disco(haiku_desk::pacchetti::Disco { fai: crate::kfs::app_op, leggi: crate::kfs::app_read, casa: crate::kfs::app_home, vecchia: crate::kfs::app_vecchia, seme: crate::kfs::app_seed });
     let mut n = [0; 2];
     for (id, len, cestino) in crate::kfs::apps() {
         n[cestino as usize] += d.carica_app(&id, len, cestino) as u32;

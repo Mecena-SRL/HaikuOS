@@ -75,8 +75,14 @@ stessa cartella (rustup, conda): l'app è in sola lettura.
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
 (`Pool::share`).
 
-**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`, salvata in
-`/Library/Application Support/<id>/casa`), i file che le passa la persona. La rete la chiede la prima volta.
+**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`), i file che le passa la persona. La rete la chiede
+la prima volta.
+
+**La casa sta sul disco**, un file per ogni file, in `/Library/Application Support/<id>/home` (`files::Store`; i programmi Windows
+ci tengono in `.programma/` anche quello che scrivono nella loro cartella): può crescere quanto il disco, meno un ventesimo (al
+massimo 256 MB) che resta al sistema, e l'app vede lo spazio vero. In memoria ci sono i nomi e gli ultimi 4 MB letti. Quello che
+scrive è al sicuro ogni 10 secondi e quando si chiude. Svuotando il Cestino se ne va con l'app. Un'app aperta senza installarla
+tiene tutto in memoria. Prova: `SCRIVI=… RILEGGI=… x86/scripts/test-app-linux.sh busybox-static`, `files::tests::sul_disco`.
 
 | Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
 |---|---|---|
@@ -332,7 +338,7 @@ Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel ke
 
 **Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
 impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
-32 bit, Proton (i giochi Windows), e una casa su disco per giochi da molti GB (oggi i file di un'app stanno in memoria).
+32 bit e Proton (i giochi Windows).
 
 **Cosa non parte:** i programmi a 32 bit; Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
 Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.

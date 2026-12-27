@@ -22,7 +22,8 @@ use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
 use haiku_desk::apps::diapason::{nastri, suoni};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use haiku_cushion::files::{Item, Stat, Store, What};
 use alloc::rc::Rc;
 
 const SPB: u64 = (BS / 512) as u64;
@@ -1118,9 +1119,124 @@ fn app_casa(id: &str) -> String {
     format!("/Library/Application Support/{id}/casa")
 }
 
-/// I file che un'app Linux tiene per sé.
-pub fn app_home(id: &str) -> Option<Vec<u8>> {
+/// I file che un'app teneva per sé fino a dicembre 2026, in un pezzo solo.
+pub fn app_vecchia(id: &str) -> Option<Vec<u8>> {
     read(&app_casa(id))
+}
+
+/// I file che un'app Linux, Windows o Mac tiene per sé: in questa cartella, uno per uno. Il numero è l'inode.
+struct Casa {
+    dir: String,
+    /// C'è qualcosa da chiudere.
+    nuovo: Cell<bool>,
+}
+
+pub fn app_home(id: &str) -> Option<Rc<dyn Store>> {
+    let c = Casa { dir: format!("/Library/Application Support/{id}/home"), nuovo: Cell::new(false) };
+    c.con(|p, fs| p.mkdir_all(fs, &c.dir))?;
+    Some(Rc::new(c))
+}
+
+impl Casa {
+    fn con<R>(&self, f: impl FnOnce(&mut Pool, DsId) -> Result<R, Error>) -> Option<R> {
+        let s = st();
+        f(s.pool.as_mut()?, s.fs).ok()
+    }
+    fn cambia(&self, f: impl FnOnce(&mut Pool, DsId) -> Result<(), Error>) -> bool {
+        self.nuovo.set(true);
+        self.con(f).is_some()
+    }
+    fn p(&self, path: &str) -> String {
+        format!("{}/{path}", self.dir)
+    }
+    /// Fa `f` su `path`; se non riesce perché manca la cartella, la fa e riprova.
+    fn dentro<R>(p: &mut Pool, fs: DsId, path: &str, f: impl Fn(&mut Pool) -> Result<R, Error>) -> Result<R, Error> {
+        match (f(p), path.rsplit_once('/')) {
+            (Err(Error::NotFound), Some((d, _))) => p.mkdir_all(fs, d).and_then(|_| f(p)),
+            (r, _) => r,
+        }
+    }
+}
+
+impl Store for Casa {
+    fn all(&self) -> Vec<Item> {
+        let (mut v, mut dirs) = (Vec::new(), alloc::vec![String::new()]);
+        while let Some(d) = dirs.pop() {
+            for e in self.con(|p, fs| p.readdir(fs, &self.p(&d))).unwrap_or_default() {
+                let path = if d.is_empty() { e.name } else { format!("{d}/{}", e.name) };
+                let Some(x) = self.con(|p, fs| p.stat(fs, e.ino)) else { continue };
+                let (what, to) = match e.ftype {
+                    kintsugi::FileType::Dir => (What::Dir, None),
+                    kintsugi::FileType::File => (What::File, None),
+                    kintsugi::FileType::Symlink => (What::Link, self.con(|p, fs| p.readlink(fs, &self.p(&path)))),
+                };
+                if what == What::Dir {
+                    dirs.push(path.clone());
+                }
+                v.push(Item { path, n: e.ino, stat: Stat { what, size: x.size, mtime: x.mtime.max(0) as u64 * 1_000_000_000, exec: x.mode & 0o100 != 0 }, to: to.unwrap_or_default() });
+            }
+        }
+        v
+    }
+    fn read(&self, n: u64, off: u64, len: usize) -> Vec<u8> {
+        self.con(|p, fs| p.read(fs, n, off, len)).unwrap_or_default()
+    }
+    fn write(&self, n: u64, off: u64, b: &[u8]) -> bool {
+        self.room().0 >= b.len() as u64 && self.cambia(|p, fs| p.write(fs, n, off, b).map(|_| ()))
+    }
+    fn resize(&self, n: u64, len: u64) -> bool {
+        self.cambia(|p, fs| p.truncate(fs, n, len))
+    }
+    fn make(&self, path: &str, what: What, to: &str) -> Option<u64> {
+        let path = self.p(path);
+        self.nuovo.set(true);
+        self.con(|p, fs| {
+            Self::dentro(p, fs, &path, |p| match what {
+                What::Dir => p.mkdir(fs, &path),
+                // C'è già: l'ha fatto adesso un'altra finestra della stessa app, e vince l'ultima che scrive.
+                What::File => p.create(fs, &path).or_else(|e| if e == Error::Exists { p.lookup(fs, &path).and_then(|i| p.truncate(fs, i, 0).map(|_| i)) } else { Err(e) }),
+                What::Link => p.symlink(fs, &path, to),
+            })
+        })
+    }
+    fn rename(&self, from: &str, to: &str) -> bool {
+        let (a, b) = (self.p(from), self.p(to));
+        self.cambia(|p, fs| Self::dentro(p, fs, &b, |p| p.lookup(fs, &a).ok().map_or(Err(Error::Exists), |_| p.rename(fs, &a, &b))))
+    }
+    fn remove(&self, path: &str) -> bool {
+        let f = self.p(path);
+        self.cambia(|p, fs| p.unlink(fs, &f).or_else(|_| p.rmdir(fs, &f)))
+    }
+    fn set_exec(&self, path: &str, on: bool) {
+        self.cambia(|p, fs| p.chmod(fs, &self.p(path), if on { 0o755 } else { 0o644 }, 0, 0));
+    }
+    /// Un ventesimo del disco, al massimo 256 MB, resta al sistema.
+    fn room(&self) -> (u64, u64) {
+        self.con(|p, fs| p.available(fs).map(|f| (f, p.space().1))).map_or((0, 0), |(f, all)| (f.saturating_sub((all / 20).min(256 << 20)), all))
+    }
+    fn sync(&self) {
+        if self.nuovo.replace(false) {
+            self.con(|p, _| p.sync());
+        }
+    }
+}
+
+/// Toglie una cartella con tutto quello che contiene.
+fn togli(p: &mut Pool, fs: DsId, dir: String) {
+    let mut dirs = alloc::vec![dir];
+    let mut i = 0;
+    while let Some(d) = dirs.get(i).cloned() {
+        for e in p.readdir(fs, &d).unwrap_or_default() {
+            let f = format!("{d}/{}", e.name);
+            if e.ftype == kintsugi::FileType::Dir {
+                dirs.push(f);
+            } else {
+                let _ = p.unlink(fs, &f);
+            }
+        }
+        i += 1;
+    }
+    dirs.iter().rev().for_each(|d| _ = p.rmdir(fs, d));
 }
 
 /// Seme della chiave con cui questo computer firma le app che prepara: nasce la prima volta che serve.
@@ -1152,7 +1268,7 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
         }
         Op::Metti(id) => p.sync().and_then(|_| p.rename(s.fs, &temp(id), &app_file(id, false))),
         Op::Lascia(id) => p.unlink(s.fs, &temp(id)),
-        Op::Casa(id, b) => p.mkdir_all(s.fs, &format!("/Library/Application Support/{id}")).and_then(|_| p.write_file(s.fs, &app_casa(id), b)).map(|_| ()),
+        Op::Casa(id) => p.unlink(s.fs, &app_casa(id)),
         // Scrittura completa su un file a parte, poi il nome: a metà resta l'app di prima.
         Op::Scrivi(id, b) => {
             let temp = temp(id);
@@ -1164,13 +1280,8 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
         }
         Op::Sposta(id, cestino) => p.rename(s.fs, &app_file(id, !cestino), &app_file(id, cestino)),
         Op::Togli(id, cestino) => p.unlink(s.fs, &app_file(id, cestino)),
-        // La cartella dei dati è piatta (`user::iso_file`).
         Op::Dati(id) => {
-            let dir = format!("/Library/Application Support/{id}");
-            for e in p.readdir(s.fs, &dir).unwrap_or_default() {
-                let _ = p.unlink(s.fs, &format!("{dir}/{}", e.name));
-            }
-            let _ = p.rmdir(s.fs, &dir); // chi non ha mai salvato non ce l'ha
+            togli(p, s.fs, format!("/Library/Application Support/{id}"));
             Ok(())
         }
     };
@@ -1188,6 +1299,8 @@ pub fn apps() -> Vec<(String, u64, bool)> {
             if e.name.starts_with('.') && e.name.ends_with(".nuova") {
                 let _ = p.unlink(s.fs, &path);
             } else if let (Some(id), Ok(x)) = (e.name.strip_suffix(".hpk"), p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i))) {
+                // I file che aveva ancora aperti dopo averli tolti, quando il computer si è spento.
+                togli(p, s.fs, format!("/Library/Application Support/{id}/home/{}", haiku_cushion::files::GONE));
                 v.push((id.into(), x.size, cestino));
             }
         }
