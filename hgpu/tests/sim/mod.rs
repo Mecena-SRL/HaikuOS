@@ -91,6 +91,12 @@ pub const NAMES: [(u32, &str, usize); 35] = [
     (68, "rndu", 1), (69, "rndd", 1), (70, "rnde", 1), (71, "rndz", 1), (73, "mach", 2), (74, "lzd", 1), (76, "fbl", 1), (77, "cbit", 1), (91, "mad", 3),
 ];
 
+/// Una costante: a 16 bit la scheda la vuole uguale nelle due metà della parola.
+fn constant(v: u32, ty: Ty) -> u32 {
+    assert!(ty.size() == 4 || v >> 16 == v & 0xffff, "costante a 16 bit scritta una volta sola: {v:#x}");
+    if ty.size() == 4 { v } else { v & 0xffff }
+}
+
 /// La forma della 12ª.
 fn read12(w: u128) -> Ins {
     let b = |lo: u32, n: u32| (w >> lo) as u32 & ((1u64 << n) - 1) as u32;
@@ -162,7 +168,7 @@ fn read12(w: u128) -> Ins {
             for (kind, fixed, sign, at) in [(40, 46, 44, 64), (88, 47, 120, 96)].into_iter().take(count + two as usize) {
                 let mut a = place(at + 2, Ty::of(b(kind, 4), 12));
                 if b(fixed, 1) == 1 {
-                    a = Arg { file: 3, imm: b(96, 32), ..a };
+                    a = Arg { file: 3, imm: constant(b(96, 32), a.ty), ..a };
                 } else {
                     assert_eq!(b(at + 16, 1), 0);
                     (a.sign, a.h, a.w, a.v) = (b(sign, 2), 1 << b(at, 2) >> 1, 1 << b(at + 17, 3), 1 << b(at + 20, 4) >> 1);
@@ -250,7 +256,7 @@ pub fn read(w: u128, ver: u32) -> Ins {
             for (file, at) in [(41, 64), (89, 96)].into_iter().take(count + two as usize) {
                 let mut a = reg(b(file, 2), b(at, 13) as usize, Ty::of(b(file + 2, 4), ver));
                 if a.file == 3 {
-                    a.imm = b(96, 32);
+                    a.imm = constant(b(96, 32), a.ty);
                 } else {
                     assert_eq!(b(at + 15, 1), 0);
                     (a.sign, a.h, a.w, a.v) = (b(at + 13, 2), 1 << b(at + 16, 2) >> 1, 1 << b(at + 18, 3), 1 << b(at + 21, 4) >> 1);

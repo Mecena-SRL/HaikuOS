@@ -2555,8 +2555,7 @@ impl App for Files {
                     true
                 }
                 Key::Backspace if cmd && m.shift => {
-                    let n = cx.fs.empty_trash();
-                    cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
+                    cx.reqs.push(Req::Svuota);
                     true
                 }
                 _ => false,
@@ -2819,10 +2818,7 @@ impl App for Files {
                 let d = self.ctx_id.take();
                 self.user_places.retain(|&p| Some(p) != d);
             }
-            157 => {
-                let n = cx.fs.empty_trash();
-                cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
-            }
+            157 => cx.reqs.push(Req::Svuota),
             167 => {
                 cx.reqs.push(Req::Riapri);
             }

@@ -6059,6 +6059,9 @@ fn fascia_sotto_il_titolo() {
     let (_, [b, x]) = d.fascia_di(id).unwrap();
     assert_eq!(x.w, 0);
     d.click(b.cx(), b.cy());
+    d.tick(d.now + 100);
+    assert!(!d.fs.trash_items().is_empty(), "prima chiede");
+    d.click(b.cx(), b.cy());
     d.settle();
     assert!(d.fs.trash_items().is_empty() && d.fascia_di(id).is_none());
 }
