@@ -1,5 +1,5 @@
-//! Le GPU AMD dalle GCN 3 alle RDNA 2: Radeon R9 285-380 e Fury, RX 400, 500, Vega, 5000 e 6000, MacBook Pro,
-//! Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
+//! Le GPU AMD dalla prima GCN alle RDNA 2: Radeon HD 7000, R7, R9 e Fury, RX 400, 500, Vega, 5000 e 6000, i Mac dal
+//! 2013, Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
 //! driver è `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda
 //! vera: QEMU non ne imita nessuna.
 
@@ -82,8 +82,10 @@ pub fn init() -> bool {
             return Err(Error::Unsupported);
         }
         let cfg = |reg| pci::read(d.bus, d.dev, d.func, reg);
-        let (ram, (bells, _), (regs, bytes)) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
-        let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(bells, 4096)) else { return Err(Error::Unsupported) };
+        let (ram, second, last) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
+        // La prima GCN non ha campanelli né il BAR 5: i registri stanno nel BAR 2.
+        let (regs, bytes) = if last.1 > 0 { last } else { second };
+        let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(second.0, 4096)) else { return Err(Error::Unsupported) };
         pci::wake(d);
         let tar = OnceCell::new();
         let firmware = |file: &str| fwbox::find(tar.get_or_init(|| unpack(file)), file);

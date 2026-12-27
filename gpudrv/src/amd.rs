@@ -1,6 +1,6 @@
-//! Le GPU AMD dalla terza GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon R9 285, 380 e Fury,
-//! Radeon da RX 460 a RX 6900, quelle dei MacBook Pro dal 2016, la Steam Deck, e quelle dentro i Ryzen dal 2000 al
-//! 9000.
+//! Le GPU AMD dalla prima GCN alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon da HD 7730 a R9 390 e
+//! Fury, da RX 460 a RX 6900, quelle dei Mac dal 2013, la Steam Deck, e quelle dentro gli A8, gli A10 e i Ryzen dal
+//! 2000 al 9000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
@@ -12,9 +12,11 @@
 
 mod chip;
 mod early;
+mod first;
 mod pages;
 mod psp;
 
+use alloc::vec::Vec;
 use core::fmt::Arguments;
 use core::mem::take;
 use core::ptr::{read_volatile, write_volatile};
@@ -53,16 +55,23 @@ const REQUEST: usize = 16;
 const fn cmd(op: u32, n: u32) -> u32 {
     3 << 30 | (n - 1) << 16 | op << 8
 }
-const NOP: u32 = 0xffff_1000;
+/// Un comando vuoto di una parola.
+fn nop(gen: Gen) -> u32 {
+    if gen > Gen::Gcn1 { 0xffff_1000 } else { first::NOP }
+}
 /// Scrivere registri di un lancio.
 const SET: u32 = 0x76;
 /// Aspettare che i lanci prima siano finiti.
 const WAIT: [u32; 2] = [cmd(0x46, 1), 4 << 8 | 7];
-/// Dimenticare ciò che dicono le cache di chi calcola, o quelle di tutti, riportandolo prima in memoria.
+/// Dimenticare ciò che dicono le cache di chi calcola, o quelle di tutti, riportandolo prima in memoria: dalla terza
+/// GCN bisogna dirlo.
 fn forget(gen: Gen, all: bool) -> [u32; 8] {
     if gen < Gen::Rdna {
-        let what = 1 << 27 | 1 << 22 | if all { 1 << 29 | 1 << 23 | 1 << 18 } else { 0 };
-        return [cmd(0x58, 6), what, !0, if gen < Gen::Gcn5 { 0xff } else { 0xff_ffff }, 0, 0, 10, NOP];
+        let what = 1 << 27 | 1 << 22 | if all { 1 << 29 | 1 << 23 | ((gen > Gen::Gcn2) as u32) << 18 } else { 0 };
+        if gen == Gen::Gcn1 {
+            return [cmd(0x43, 4), what, !0, 0, 10, first::NOP, first::NOP, first::NOP];
+        }
+        return [cmd(0x58, 6), what, !0, if gen < Gen::Gcn5 { 0xff } else { 0xff_ffff }, 0, 0, 10, nop(gen)];
     }
     let what = 1 << 9 | 1 << 8 | if all { 1 << 15 | 1 << 14 | 1 << 7 | 1 << 5 | 1 << 4 | 1 } else { 0 };
     [cmd(0x58, 7), 0, !0, 0xff_ffff, 0, 0, 10, what]
@@ -70,7 +79,7 @@ fn forget(gen: Gen, all: bool) -> [u32; 8] {
 
 /// La scheda vista dalla CPU.
 pub trait Regs {
-    /// I registri (BAR 5), contati a parole.
+    /// I registri (BAR 5, o BAR 2 se non c'è), contati a parole.
     fn r32(&self, at: u32) -> u32;
     fn w32(&mut self, at: u32, v: u32);
     /// Apre alla CPU `len` byte della memoria della scheda (BAR 0), da `at`. Falso = non ci arriva.
@@ -105,21 +114,32 @@ pub struct Prog {
     k: rdna::Kernel,
 }
 
-/// Chi scrive uno slot, e per quale generazione.
+/// Chi scrive uno slot, per quale generazione, e se un lancio a blocchi grandi deve girare da solo.
 struct Ink<'a> {
     s: Sheet<'a>,
     gen: Gen,
+    lonely: bool,
 }
 
 impl Ink<'_> {
-    /// Quando succede `event`, `what` finisce a `va`: `how` dice cos'è e da dove passa.
+    /// Quando succede `event`, `what` finisce a `va`: `how` dice cos'è e da dove passa. Nella prima GCN gli eventi
+    /// attraversano chi disegna, che qui nessuno accende: scrive chi legge i comandi.
     fn release(&mut self, event: u32, how: u32, va: u64, what: u64) -> Result<(), Error> {
         let w = [cmd(0x49, 7), event, how, va as u32, (va >> 32) as u32, what as u32, (what >> 32) as u32, 0];
-        if self.gen < Gen::Gcn5 {
-            self.s.put(&[cmd(0x49, 6)])?;
-            return self.s.put(&w[1..7]);
+        match self.gen {
+            Gen::Gcn1 => self.s.put(&[cmd(0x37, 5), 5 << 8 | 1 << 20, w[3], w[4], w[5], w[6]]),
+            Gen::Gcn2 | Gen::Gcn3 => {
+                self.s.put(&[cmd(0x49, 6)])?;
+                self.s.put(&w[1..7])
+            }
+            _ => self.s.put(&w),
         }
-        self.s.put(&w)
+    }
+
+    /// Finito tutto, ciò che hanno scritto i lanci è in memoria.
+    fn settle(&mut self) -> Result<(), Error> {
+        self.s.put(&WAIT)?;
+        self.s.put(&forget(self.gen, true))
     }
 }
 
@@ -137,13 +157,17 @@ impl Pen<Prog> for Ink<'_> {
             w.copy_from_slice(&rdna::buffer(self.gen, b.va, b.len as u32));
         }
         let (groups, rest) = (threads.div_ceil(k.width as u64) as u32, (threads % k.width as u64) as u32);
-        let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | (self.gen == Gen::Rdna) as u32 * (1 << 15);
-        let (code, one) = (p.va >> 8, 1 << 16 | 1);
+        let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | ((self.gen > Gen::Gcn1) as u32) << 6 | ((self.gen == Gen::Rdna) as u32) << 15;
+        let (code, one, alone) = (p.va >> 8, 1 << 16 | 1, self.lonely && k.width > 256);
+        if alone {
+            self.s.put(&WAIT)?;
+        }
         self.s.put(&[cmd(SET, 4), 0x207, rest << 16 | k.width, one, one])?;
         self.s.put(&[cmd(SET, 3), 0x20c, code as u32, (code >> 32) as u32])?;
         self.s.put(&[cmd(SET, 3), 0x212, k.rsrc[0], k.rsrc[1]])?;
         self.s.put(&[cmd(SET, 3), 0x240, at as u32, (at >> 32) as u32])?;
-        self.s.put(&[cmd(0x15, 4) | 1 << 1, groups, 1, 1, how])
+        self.s.put(&[cmd(0x15, 4) | 1 << 1, groups, 1, 1, how])?;
+        self.s.put(if alone { &WAIT } else { &[] })
     }
 
     fn barrier(&mut self) -> Result<(), Error> {
@@ -151,9 +175,14 @@ impl Pen<Prog> for Ink<'_> {
         self.s.put(&forget(self.gen, false))
     }
 
-    /// Passa dalla cache della scheda, come ciò che scrivono i lanci.
+    /// Passa dalla cache della scheda, come ciò che scrivono i lanci. Nelle prime due GCN potrebbe restarci: si svuota
+    /// prima, e si scrive in memoria.
     fn clock(&mut self, va: u64, _: &Prog) -> Result<(), Error> {
-        self.release(5 << 8 | 0x28, 3 << 29 | 1 << 16, va, 0)
+        if self.gen > Gen::Gcn2 {
+            return self.release(5 << 8 | 0x28, 3 << 29 | 1 << 16, va, 0);
+        }
+        self.settle()?;
+        self.s.put(&[cmd(0x40, 5), 9 | 5 << 8 | 1 << 16 | 1 << 20, 0, 0, va as u32, (va >> 32) as u32])
     }
 }
 
@@ -186,7 +215,7 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
     /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
         let model = Model::find(card.name, card.device).ok_or(Error::Unsupported)?;
-        let mut hw = Hw { host, io, model, size: 0, base: 0, real: 0 };
+        let mut hw = Hw { host, io, model, size: 0, base: 0, real: 0, roots: Roots::default(), kept: Vec::new() };
         hw.look()?;
         let model = hw.model;
         // Il blocco del driver sta subito dopo lo schermo, dove la CPU arriva.
@@ -204,13 +233,13 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
         hw.open();
         let mut pages = Pages::new(&mut hw, at);
-        let roots = Roots { at, blank: room.bus + 4 * BLANK as u64 };
-        hw.tables(&roots, true)?;
+        hw.roots = Roots { at, blank: room.bus + 4 * BLANK as u64 };
+        hw.tables(true)?;
         let mut desk = Desk { talk: at + TALK, load: at + LOAD, n: 0 };
         let end = hw.boot(&files, &mut desk, top)? / BIG * BIG;
         let from = at + block;
         pages.show(&mut hw, if model.early() { from } else { end });
-        let units = hw.engine(&roots)?;
+        let units = hw.engine()?;
         let bus = room.bus;
         let va = pages.map(&mut hw, room.len() as u64 / PAGE, &|k| bus + k * PAGE)?;
         let info = Info {
@@ -288,12 +317,14 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         if !self.hw.cut() {
             return Err(Error::Lost);
         }
-        self.tail = 0;
+        let head: &[u32] = if self.hw.model.first() { &first::START } else { &[] };
+        self.tail = head.len() as u64;
         let [ring, read, write, copy, events, units] = [RING, READ, WRITE, COPY, EVENTS, UNITS].map(|w| self.seen(w));
         let q = Queue { ring, read, write, copy, events, units };
         let w = self.room.words();
         w[..SLOTTED].fill(0);
         w[UNITS] = !0;
+        w[RING..][..head.len()].copy_from_slice(head);
         self.hw.queue(&q, &mut w[COPY..EVENTS]);
         Ok(())
     }
@@ -302,14 +333,15 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let slot = n as usize % SLOTS;
         let (at, count) = (SLOTTED + slot * SLOT, self.seen(COUNT));
         let seen = self.seen(at);
-        let (gen, old) = (self.hw.model.gen, self.hw.model.old());
-        let mut ink = Ink { s: Sheet::new(&mut self.room.words()[at..][..SLOT], seen), gen };
+        let (gen, old, lonely) = (self.hw.model.gen, self.hw.model.old(), self.hw.model.lonely());
+        let mut ink = Ink { s: Sheet::new(&mut self.room.words()[at..][..SLOT], seen), gen, lonely };
         // Ciò che è uguale per ogni lancio: tutte le unità, nessuna memoria d'appoggio, si parte da zero.
         if gen >= Gen::Gcn5 {
             ink.s.put(&[cmd(0x79, 2), 0x7b, if old { 0 } else { 0x20 }])?;
         }
         ink.s.put(&[cmd(SET, 4), 0x204, 0, 0, 0])?;
-        ink.s.put(&[cmd(SET, 7), 0x215, 0, !0, !0, 0, !0, !0])?;
+        let last = if gen > Gen::Gcn1 { 7 } else { 5 };
+        ink.s.put(&[cmd(SET, last), 0x215, 0, !0, !0, 0, !0, !0][..=last as usize])?;
         if !old {
             ink.s.put(&[cmd(SET, 6), 0x224, 0, 0, 0, 0, 0])?;
             ink.s.put(&[cmd(SET, 2), 0x27d, 0])?;
@@ -319,12 +351,18 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let what = match gen {
             Gen::Rdna => 3 << 25 | 1 << 22 | 1 << 21 | 1 << 13 | 1 << 12,
             Gen::Gcn5 => 1 << 21 | 7 << 15,
-            _ => 7 << 15,
+            Gen::Gcn3 => 7 << 15,
+            Gen::Gcn2 => 3 << 16,
+            Gen::Gcn1 => 0,
         };
+        // Nelle prime due GCN l'annuncio della fine non basta (Mesa, `ac_cmdbuf.c`).
+        if gen < Gen::Gcn3 {
+            ink.settle()?;
+        }
         ink.release(what | 5 << 8 | 0x14, 2 << 29, count, n)?;
         let Ink { mut s, .. } = ink;
         while s.n % 8 != 0 {
-            s.put(&[NOP])?;
+            s.put(&[nop(gen)])?;
         }
         self.size[slot] = s.n as u32;
         Ok(())
@@ -334,10 +372,10 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let slot = n as usize % SLOTS;
         let (at, gen) = (self.seen(SLOTTED + slot * SLOT), self.hw.model.gen);
         let w = &mut self.room.words()[RING + (self.tail % TURN) as usize..][..REQUEST];
-        w.fill(NOP);
+        w.fill(nop(gen));
         w[..2].copy_from_slice(&WAIT);
         w[2..10].copy_from_slice(&forget(gen, true));
-        w[10..14].copy_from_slice(&[cmd(0x3f, 3), at as u32, (at >> 32) as u32, 1 << 24 | 1 << 23 | self.size[slot]]);
+        w[10..14].copy_from_slice(&[cmd(0x3f, 3), at as u32, (at >> 32) as u32, 1 << 24 | ((gen > Gen::Gcn1) as u32) << 23 | self.size[slot]]);
         self.tail += REQUEST as u64;
         // Prima delle Vega non conta le parole date, ma il posto della prossima.
         let wide = gen >= Gen::Gcn5;
@@ -346,7 +384,13 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         // SAFETY: una parola nostra, che la scheda legge quando vuole.
         unsafe { write_volatile(self.word(WRITE), tail) };
         fence(Ordering::SeqCst);
-        self.hw.io.ring(4 * chip::BELL, tail, wide);
+        if gen > Gen::Gcn1 {
+            self.hw.io.ring(4 * chip::BELL, tail, wide);
+        } else {
+            // Qui il campanello non c'è.
+            self.hw.io.w32(first::WPTR, tail as u32);
+            self.hw.io.r32(first::WPTR);
+        }
         Ok(())
     }
 

@@ -32,7 +32,7 @@ pub(super) struct Dita {
     forza: u8,
     ritardo: Option<u32>,
     letto: u32,
-    livello: [f32; 2],
+    pub(super) livello: [f32; 2],
     saltati: String,
     accesi: u128,
 }

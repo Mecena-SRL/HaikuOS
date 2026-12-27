@@ -2,16 +2,18 @@
 //! `usbhid.rs`, che lo trova e lo stacca anche a macchina accesa. I trasferimenti hanno un anello di eventi
 //! loro, come l'audio e la rete, e non toccano quelli di tastiere e mouse; le richieste di controllo passano
 //! dal controller.
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 use core::task::Poll;
 
 use crate::blkdev::Dma;
 use crate::timer::now_us;
-use crate::xhci::{Dev, Events, Hc, Ring, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+use crate::xhci::{Dev, Events, Hc, Ring, EVT_TRANSFER, IOC, ISP, SIA, TRB_ISOCH, TRB_NORMAL};
 
 /// Al più tanti trasferimenti finiti tenuti da parte: i più vecchi sono di chi non li aspetta più.
 const DONE: usize = 64;
+/// E tanti esiti isocroni: più di quanti ne stanno in volo.
+const SLICES: usize = 128;
 
 /// Chi aspetta non ha fretta: chi lo fa avanzare può pensare ad altro fino al prossimo giro.
 pub static CALM: AtomicBool = AtomicBool::new(false);
@@ -43,6 +45,10 @@ pub struct Radio {
     _ev: Dma,
     /// Trasferimenti finiti e non ancora chiesti: TRB e byte mancanti.
     done: Vec<(u64, usize)>,
+    /// Gli endpoint isocroni (un bit per DCI) e i loro esiti, in ordine: DCI, TRB, byte mancanti (`None`: perso). Lì
+    /// un errore è un pezzo in meno, non un dispositivo fermo.
+    iso: u32,
+    slices: VecDeque<(u32, u64, Option<usize>)>,
     /// Un trasferimento è fallito o non è tornato: staccata o bloccata. Da qui ogni richiesta fallisce
     /// subito, senza far aspettare la scrivania.
     dead: bool,
@@ -66,7 +72,7 @@ impl Radio {
                 Ok((ev, ir, events))
             })();
             match r {
-                Ok((ev, ir, events)) => Ok(Radio { host, door: hc.doorbell(d.slot), d, ir, events, _ev: ev, done: Vec::with_capacity(DONE), dead: false }),
+                Ok((ev, ir, events)) => Ok(Radio { host, door: hc.doorbell(d.slot), d, ir, events, _ev: ev, done: Vec::with_capacity(DONE), iso: 0, slices: VecDeque::with_capacity(SLICES), dead: false }),
                 Err(e) => {
                     hc.disable(d);
                     Err(e)
@@ -127,24 +133,75 @@ impl Radio {
         trb
     }
 
+    /// Mette l'interfaccia `iface` sull'alternativa `alt`: accende i suoi endpoint (isocroni, come in `open`) e
+    /// spegne quelli di prima.
+    pub fn switch(&mut self, iface: u8, alt: u8, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
+        if self.dead {
+            return false;
+        }
+        // Le alternative si cambiano con gli endpoint vecchi già fermi e i nuovi già pronti.
+        let ok = crate::usbhid::hc(self.host, |hc| hc.endpoints(&mut self.d, add, drop)).unwrap_or(false);
+        self.iso = add.iter().fold(0, |m, e| m | 1 << dci(e.0));
+        self.slices.clear();
+        self.request((0x01, 11, alt as u16, iface as u16), &[], 0).is_some() && ok
+    }
+
+    pub fn high(&self) -> bool {
+        self.d.high()
+    }
+
+    /// Accoda un pezzo isocrono, che parte appena può; ritorna il suo TRB. `tell`: se ne vuole l'esito. Il campanello
+    /// lo suona `go`.
+    pub fn slice(&mut self, ring: &mut Ring, at: u64, len: usize, tell: bool) -> u64 {
+        ring.push(at, len as u32 | self.ir << 22, TRB_ISOCH << 10 | SIA | ISP | if tell { IOC } else { 0 })
+    }
+
+    pub fn go(&mut self, ep: u8) {
+        if !self.dead {
+            fence(Ordering::SeqCst);
+            // SAFETY: come in `push`.
+            unsafe { (self.door as *mut u32).write_volatile(dci(ep)) };
+        }
+    }
+
+    /// Il prossimo esito isocrono di `ep`: TRB, e byte mancanti (`None`: perso).
+    pub fn sliced(&mut self, ep: u8) -> Option<(u64, Option<usize>)> {
+        self.listen();
+        let k = self.slices.iter().position(|s| s.0 == dci(ep))?;
+        self.slices.remove(k).map(|s| (s.1, s.2))
+    }
+
     /// Il trasferimento `trb` (di `len` byte) è finito? Byte arrivati. Un errore ferma il dispositivo.
     pub fn poll(&mut self, trb: u64, len: usize) -> Option<usize> {
-        while let Some(e) = self.events.next() {
-            // 14, 15 coda svuotata e 26-28 endpoint fermato: di nessun trasferimento.
-            if e.kind() != EVT_TRANSFER || matches!(e.code(), 14 | 15 | 26..=28) {
-                continue;
-            }
-            self.dead |= !matches!(e.code(), 1 | 13);
-            if self.done.len() == DONE {
-                self.done.remove(0);
-            }
-            self.done.push((e.param, (e.status & 0xFF_FFFF) as usize));
-        }
+        self.listen();
         if self.dead {
             return None;
         }
         let k = self.done.iter().position(|d| d.0 == trb)?;
         Some(len.saturating_sub(self.done.remove(k).1))
+    }
+
+    /// Gli eventi arrivati, ognuno al suo posto.
+    fn listen(&mut self) {
+        while let Some(e) = self.events.next() {
+            // 14, 15 coda svuotata e 26-28 endpoint fermato: di nessun trasferimento.
+            if e.kind() != EVT_TRANSFER || matches!(e.code(), 14 | 15 | 26..=28) {
+                continue;
+            }
+            let (left, ok) = ((e.status & 0xFF_FFFF) as usize, matches!(e.code(), 1 | 13));
+            if self.iso >> e.ep() & 1 != 0 {
+                if self.slices.len() == SLICES {
+                    self.slices.pop_front();
+                }
+                self.slices.push_back((e.ep(), e.param, ok.then_some(left)));
+                continue;
+            }
+            self.dead |= !ok;
+            if self.done.len() == DONE {
+                self.done.remove(0);
+            }
+            self.done.push((e.param, left));
+        }
     }
 
     /// Aspetta il trasferimento `trb` entro l'istante `end`; a tempo scaduto resta in volo. `calm`: può volerci

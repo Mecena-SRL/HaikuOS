@@ -285,6 +285,8 @@ pub struct Config {
     /// Aggiornamenti (docs/aggiornamenti.md): controllo automatico e canale Anteprima.
     pub upd_auto: bool,
     pub upd_anteprima: bool,
+    /// Diapason: Semplice al posto di Avanzata.
+    pub dia_facile: bool,
     /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
     pub quiet: u32,
 }
@@ -510,6 +512,7 @@ impl Config {
             lettore: false,
             upd_auto: true,
             upd_anteprima: false,
+            dia_facile: false,
             quiet: 0,
         }
     }
@@ -668,7 +671,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima);
+    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima dia_facile);
 
 #[cfg(test)]
 mod quiet_tests {

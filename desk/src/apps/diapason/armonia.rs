@@ -17,7 +17,7 @@ const METTI: u16 = 4570;
 const OVUNQUE: u16 = 4571;
 const DUE: u16 = 4572;
 const VIA_ACCORDO: u16 = 4573;
-const GIRO: u16 = 4574;
+pub(super) const GIRO: u16 = 4574;
 const SEGUI: u16 = 4580;
 const GRADI: u16 = 4583;
 const DA: u16 = 4590;
@@ -49,6 +49,8 @@ pub(super) enum Cosa {
     Tastiera,
     Metti,
     Ovunque,
+    /// Lascia stare l'accordo che si prova.
+    Lascia,
 }
 
 /// L'accordo che si prova: il brano come sarebbe, e che cosa cambia in ogni traccia.
@@ -114,7 +116,7 @@ fn in_mezzo(p: &mut Painter, r: Rect, size: i32, s: &str, c: Color, forte: bool)
 impl Diapason {
     /// Si stanno guardando gli accordi.
     pub(super) fn con_accordi(&self) -> bool {
-        self.momento == 0 && self.rullo.su && self.rullo.scheda == 1
+        self.sotto() == Some(1)
     }
     /// Il brano con l'accordo che si prova, se è quello che si vede e si sente.
     pub(super) fn provato(&self) -> Option<&Song> {
@@ -225,12 +227,13 @@ impl Diapason {
     /// Le parole delle schede del pannello sotto; torna dove finiscono.
     pub(super) fn schede(&mut self, p: &mut Painter, b: &Banco, r: Rect) -> i32 {
         let mut x = r.x + 16;
-        for (nome, k) in [("Suono", 3), ("Accordi", 1), ("Musicisti", 2), ("Note", 0)] {
-            let su = self.rullo.scheda == k;
+        let ora = self.sotto();
+        for &(nome, k) in self.schede_di() {
+            let su = ora == Some(k);
             let q = Rect::new(x, r.y, p.text_w_ex(b.t[2], crate::lang::tr(nome), Face::Ui, if su { Weight::Bold } else { Weight::Regular }) + 2, CAPO);
             let c = if su { b.ink } else if p.tocco(q) > 0 { b.ink2 } else { b.ink3 };
             b.testo(p, q, 2, nome, c, su);
-            if su && self.rullo.fuoco {
+            if su && (self.rullo.fuoco || self.facile) {
                 p.fill(Rect::new(q.x, q.b() - 2, q.w - 2, 2), b.accento);
             }
             self.zone.push((q, Zona::Armo(Cosa::Scheda(k))));
@@ -315,7 +318,10 @@ impl Diapason {
         let fine = self.schede(p, b, testa);
         // A destra: nomi o gradi, e provando un accordo il confronto con quello di prima.
         let mut x = r.r() - 14;
-        if self.arm.prova.is_some() {
+        if self.facile {
+            self.testa_accordi(p, b, Rect::new(fine + 20, r.y, r.r() - fine - 20, CAPO), self.arm.prova.is_some());
+            x = 0;
+        } else if self.arm.prova.is_some() {
             let parola = crate::lang::tr("Differenza");
             let d = Rect::new(x - p.text_w(b.t[2], parola) - 22, r.y + 4, p.text_w(b.t[2], parola) + 22, 24);
             p.rrect(d, 8, if self.arm.sola { b.incavo } else { b.linea });
@@ -344,6 +350,12 @@ impl Diapason {
         if corpo.h < 120 {
             return;
         }
+        let giri = if self.facile && corpo.w >= 860 { facile::GIRI_W } else { 0 };
+        if giri > 0 {
+            self.elenco_giri(p, b, Rect::new(corpo.x, corpo.y, giri - 1, corpo.h));
+            p.fill(Rect::new(corpo.x + giri - 1, corpo.y, 1, corpo.h), b.giunto);
+        }
+        let corpo = Rect::new(corpo.x + giri, corpo.y, corpo.w - giri, corpo.h);
         let ruota = if corpo.w >= 520 { (corpo.h + 24).min(corpo.w * 2 / 5) } else { 0 };
         let q = Rect::new(corpo.x, corpo.y, corpo.w - ruota - (ruota > 0) as i32, corpo.h);
         self.quattro_voci(p, b, q);
@@ -748,6 +760,7 @@ impl Diapason {
             }
             Cosa::Metti => self.metti_provato(false),
             Cosa::Ovunque => self.metti_provato(true),
+            Cosa::Lascia => _ = self.lascia_prova(),
         }
     }
     pub(super) fn tira_confine(&mut self, x: i32) {
@@ -794,12 +807,13 @@ impl Diapason {
         true
     }
 
-    fn voci_giri(&self) -> Vec<MenuItem> {
+    /// Gli accordi di ogni giro pronto, in questa tonalità.
+    pub(super) fn nomi_giri(&self) -> Vec<String> {
         let d = diatonic(self.song.key, self.song.minor);
-        GIRI.iter().enumerate().map(|(i, g)| {
-            let v: Vec<String> = (if self.song.minor { g.2 } else { g.1 }).iter().map(|&k| self.nome_accordo(&d[k as usize])).collect();
-            MenuItem::vera(format!("{}:  {}", crate::lang::tr(g.0), v.join("  ")), GIRO + i as u16)
-        }).collect()
+        GIRI.iter().map(|g| (if self.song.minor { g.2 } else { g.1 }).map(|k| self.nome_accordo(&d[k as usize])).join("  ")).collect()
+    }
+    fn voci_giri(&self) -> Vec<MenuItem> {
+        self.nomi_giri().iter().enumerate().map(|(i, v)| MenuItem::vera(format!("{}:  {v}", crate::lang::tr(GIRI[i].0)), GIRO + i as u16)).collect()
     }
     /// Le voci sugli accordi, nel menu e col tasto destro.
     pub(super) fn menu_accordi(&self) -> Vec<MenuItem> {

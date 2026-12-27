@@ -56,6 +56,39 @@ fn si_legge_ciò_che_si_scrive() {
     }
 }
 
+/// La voce: blocchi da 57 byte, e un lettore che dice le stesse cose di quello di prova. Un blocco perso non scrocchia.
+#[test]
+fn voce_a_16_khz() {
+    let c = Conf::VOICE;
+    assert_eq!((c.frames(), c.bytes()), (VOICE_FRAMES, VOICE_BYTES));
+    let (mut w, mut r, mut e) = (Sbc::new(c), Reader::new(), Ear::default());
+    // Una voce: 220 Hz e le sue armoniche.
+    let pcm: Vec<i32> = (0..120 * 200).map(|t| ((1..12).map(|k| (t as f64 * 220.0 * k as f64 * std::f64::consts::TAU / 16e3).sin() / k as f64).sum::<f64>() * 0.3 * i32::MAX as f64) as i32).collect();
+    let (mut b, mut got, mut lost, mut worst) = ([0xAA; 57], Vec::new(), Vec::new(), 0f64);
+    let mut deaf = Ear::default();
+    for (k, p) in pcm.chunks(120).enumerate() {
+        assert_eq!(w.frame(p, &mut b), 57);
+        assert_eq!(b[..3], [0xAD, 0, 0]);
+        let (_, x, _) = r.frame(&b).expect("blocco rovinato");
+        let mut y = [0; 120];
+        assert!(e.frame(&b, &mut y));
+        worst = x.iter().zip(unit(&y)).fold(worst, |w, (a, b)| w.max((a - b).abs()));
+        got.extend(unit(&y));
+        if k % 50 == 25 {
+            b[5] ^= 0x10;
+        }
+        assert_eq!(deaf.frame(&b, &mut y), k % 50 != 25);
+        lost.extend(unit(&y));
+    }
+    assert!(worst < 1e-5, "{worst}");
+    let x = snr(&unit(&pcm), &got, 1, LATE, 500);
+    assert!(x > 25.0, "{x:.1} dB");
+    // Lo scalino più alto fra due campioni resta quello della voce.
+    let step = |v: &[f64]| v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+    assert!(step(&lost) < step(&got) * 1.3, "{} {}", step(&lost), step(&got));
+    assert!(!e.frame(&[], &mut [0; 120]) && !e.frame(&[0xAD; 57], &mut [0; 120]));
+}
+
 #[test]
 fn accordo() {
     assert_eq!(Conf::a2dp([0x21, 0x15, 53, 53]), JOINT);
@@ -207,4 +240,232 @@ fn radio_ferma() {
     b.tick();
     b.e.rest();
     assert!(b.e.ports().next().is_none() || b.e.default_port(false).is_none());
+}
+
+/// Una cuffia che parla e ascolta: la radio ha un orologio suo (`ppm`) e pezzi suoi, e di ciò che arriva controlla tutto.
+struct Radio {
+    wide: bool,
+    ppm: i64,
+    /// Byte per pezzo sul filo, tempo passato, pezzi fatti.
+    size: usize,
+    at: f64,
+    done: usize,
+    enc: Sbc,
+    /// Da dire, e quanti campioni detti.
+    out: Vec<u8>,
+    t: usize,
+    /// Sentito: byte non ancora letti, e suono.
+    part: Vec<u8>,
+    r: Reader,
+    got: Vec<f64>,
+    seq: Option<u8>,
+    /// Pezzi che non c'erano quando servivano; il più che ha aspettato.
+    late: usize,
+    most: usize,
+    /// Il filo tiene ciò che lei dice, e poi lo dà tutto insieme.
+    held: Option<Vec<u8>>,
+}
+
+impl Radio {
+    fn new(wide: bool, size: usize, ppm: i64) -> Radio {
+        // Comincia a metà di un blocco, come capita.
+        Radio { wide, ppm, size, at: 0.0, done: 0, enc: Sbc::new(Conf::VOICE), out: vec![0x55; if wide { 23 } else { 0 }], t: 0, part: Vec::new(), r: Reader::new(), got: Vec::new(), seq: None, late: 0, most: 0, held: None }
+    }
+
+    fn say(&mut self) {
+        let hz = if self.wide { 16_000.0 } else { 8_000.0 };
+        let pcm: Vec<i32> = (0..120).map(|i| ((((self.t + i) as f64) * 500.0 * std::f64::consts::TAU / hz).sin() * 0.5 * i32::MAX as f64) as i32).collect();
+        self.t += 120;
+        if self.wide {
+            let mut b = [0; 57];
+            self.enc.frame(&pcm, &mut b);
+            self.out.extend([1, [0x08, 0x38, 0xC8, 0xF8][self.t / 120 % 4]]);
+            self.out.extend(b);
+            self.out.push(0);
+        } else {
+            self.out.extend(pcm.iter().flat_map(|v| ((v >> 16) as i16).to_le_bytes()));
+        }
+    }
+
+    /// Un millesimo dell'orologio del computer. Falso: per questo giro non parte niente.
+    fn tick(&mut self, air: &Air, loses: bool) {
+        self.at += (if self.wide { 8.0 } else { 16.0 }) * (1.0 + self.ppm as f64 / 1e6);
+        while (self.done + 1) as f64 * self.size as f64 <= self.at {
+            self.done += 1;
+            while self.out.len() < self.size {
+                self.say();
+            }
+            let b: Vec<u8> = self.out.drain(..self.size).collect();
+            if let Some(h) = &mut self.held {
+                h.extend(b);
+            } else if !loses {
+                assert_eq!(air.heard.write(&b), b.len(), "nessuno ascolta");
+            }
+            let mut b = vec![0; self.size];
+            self.most = self.most.max(air.said.len());
+            if air.said.len() < self.size {
+                self.late += self.got.len().min(1);
+                continue;
+            }
+            air.said.read(&mut b);
+            self.part.extend(b);
+        }
+        // Meno di 6 ms in coda: chi manda lo dice.
+        if air.said.len() < if self.wide { 48 } else { 96 } {
+            air.dry.store(true, Relaxed);
+        }
+        while self.wide && self.part.len() >= 60 {
+            let b: Vec<u8> = self.part.drain(..60).collect();
+            let seq = [0x08, 0x38, 0xC8, 0xF8].iter().position(|s| *s == b[1]).expect("segno") as u8;
+            assert!(b[0] == 1 && b[59] == 0 && self.seq.is_none_or(|s| (s + 1) % 4 == seq));
+            self.seq = Some(seq);
+            self.got.extend(self.r.frame(&b[2..59]).expect("blocco rovinato").1);
+        }
+        if !self.wide {
+            self.got.extend(self.part.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0));
+            self.part.clear();
+        }
+    }
+}
+
+/// Campioni che non somigliano a quelli di `n` prima, dove la nota c'è.
+fn bent(v: &[f64], n: usize) -> usize {
+    (n..v.len()).filter(|&i| (v[i] - v[i - n]).abs() > 0.02).count()
+}
+
+#[test]
+fn dalla_musica_alla_voce_e_ritorno() {
+    for (wide, size, ppm) in [(true, 24, 300), (true, 60, -300), (false, 48, 300), (false, 48, -300)] {
+        let mut b = Bench::new(JOINT, 895, 1021);
+        // Senza microfono la porta c'è ma è vuota.
+        assert!(b.e.ports().any(|(_, _, p)| p.input && !p.plugged) && !b.e.rest());
+        b.air.mic.store(true, Relaxed);
+        assert!(b.e.rest() && b.e.ports().all(|(_, _, p)| p.plugged));
+        b.air.live.store(true, Relaxed);
+        // Una nota nelle cuffie: 1 kHz da una parte e dall'altra.
+        let note = Pipe::new(1 << 20);
+        let mut t = 0u64;
+        let mut play = |p: &Pipe, now: u64| {
+            while t * 1000 < (now + 50_000) * 441 / 10 {
+                let v = ((t as f64 * 1000.0 * std::f64::consts::TAU / 44_100.0).sin() * 0.5 * i32::MAX as f64) as i32;
+                if p.room() >= 8 {
+                    p.write(&[v.to_le_bytes(), v.to_le_bytes()].concat());
+                }
+                t += 1;
+            }
+        };
+        let from = b.now.load(Relaxed);
+        let out = b.e.attach(1, To::Port(OUT), Config::new(44_100, 2, Fmt::S32), Source::Pipe(note.clone())).unwrap();
+        let music = |b: &mut Bench, play: &mut dyn FnMut(&Pipe, u64)| {
+            b.got.clear();
+            for _ in 0..1000 {
+                play(&note, b.now.load(Relaxed) - from);
+                b.tick();
+                b.hear();
+            }
+            let left: Vec<f64> = b.got.iter().step_by(2).copied().collect();
+            assert!(left.len() > 40_000 && bent(&left[8_000..], 441) == 0, "{} {}", left.len(), bent(&left[8_000..], 441));
+        };
+        music(&mut b, &mut play);
+        // Qualcuno ascolta: la cuffia si prepara per mezzo secondo, e chi registra riceve silenzio ma a tempo.
+        let ear = Pipe::new(1 << 20);
+        let id = b.e.attach(1, To::In, Config::new(48_000, 1, Fmt::S32), Source::Pipe(ear.clone())).unwrap();
+        assert!(b.air.ear.load(Relaxed));
+        let mut mic = Vec::new();
+        let mut take = |ear: &Pipe| {
+            let mut x = vec![0; ear.len()];
+            ear.read(&mut x);
+            mic.extend(x.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap()) as f64 / 2f64.powi(31)));
+            mic.len()
+        };
+        b.air.live.store(false, Relaxed);
+        for _ in 0..500 {
+            play(&note, b.now.load(Relaxed) - from);
+            b.tick();
+            b.hear();
+        }
+        assert!((23_000..24_100).contains(&take(&ear)));
+        b.air.voice.store(1 + wide as u8, Relaxed);
+        let mut r = Radio::new(wide, size, ppm);
+        for k in 0..20_000 {
+            play(&note, b.now.load(Relaxed) - from);
+            // Un giro ogni tanto arriva tardi.
+            if k % 97 > 2 {
+                b.e.tick(1000);
+            }
+            // E ogni tanto un pezzo della radio si perde sul filo: chi ascolta la cuffia non se ne accorge.
+            r.tick(&b.air, k % 3000 == 2999);
+            b.now.fetch_add(1000, Relaxed);
+            take(&ear);
+        }
+        assert_eq!((r.late, b.e.health(OUT).unwrap().xruns, b.air.pipe.is_empty()), (0, 0, true), "{wide} {size} {ppm}");
+        // Più di 35 ms in attesa di partire non ce ne sono mai.
+        assert!(r.most <= 35 * if wide { 8 } else { 16 }, "{}", r.most);
+        let hz = if wide { 16 } else { 8 };
+        assert!(bent(&r.got[500 * hz..], hz) == 0, "{} storti di {}", bent(&r.got[500 * hz..], hz), r.got.len());
+        assert!(r.got[500 * hz..].iter().fold(0f64, |m, v| m.max(v.abs())) > 0.45);
+        let n = take(&ear);
+        assert!((n as i64 - 48 * 20_500).abs() < 48 * 40 + 48 * 20_500 * ppm.abs() / 1_000_000, "{n}");
+        // Dal microfono: intero, salvo dove il filo ha perso.
+        assert!(bent(&mic[26_000..], 96) < 7 * 48 * 25, "{}", bent(&mic[26_000..], 96));
+        assert_eq!((bent(&mic[26_000..160_000], 96), b.e.status(id).unwrap().starved), (0, 0));
+        // Dalla radio non arriva niente per mezzo secondo: il microfono tace e basta, poi tutto riprende.
+        let was = mic.len();
+        for k in 0..2_000 {
+            play(&note, b.now.load(Relaxed) - from);
+            r.tick(&b.air, (500..1000).contains(&k));
+            b.tick();
+            ear.clear();
+        }
+        r.late = 0;
+        r.got.clear();
+        for _ in 0..3_000 {
+            play(&note, b.now.load(Relaxed) - from);
+            r.tick(&b.air, false);
+            b.tick();
+        }
+        assert!(was > 0 && r.late == 0 && bent(&r.got[hz * 100..], hz) == 0 && r.most <= 35 * if wide { 8 } else { 16 }, "{} {}", r.late, r.most);
+        // Nessuno ascolta più: torna la musica.
+        b.e.detach(id);
+        b.air.voice.store(0, Relaxed);
+        for _ in 0..3500 {
+            play(&note, b.now.load(Relaxed) - from);
+            b.tick();
+            b.e.rest();
+        }
+        assert!(!b.air.ear.load(Relaxed));
+        b.air.live.store(true, Relaxed);
+        music(&mut b, &mut play);
+        b.e.detach(out);
+    }
+}
+
+/// Come fanno i controller all'inizio, e gli emulatori sempre: per un po' dalla radio non arriva niente, poi tutto
+/// insieme, mentre lei intanto prende. Il suono che parte non ha buchi.
+#[test]
+fn la_voce_arriva_a_mucchi() {
+    for (wide, size) in [(true, 24), (true, 60), (false, 48)] {
+        let mut b = Bench::new(JOINT, 895, 1021);
+        (b.air.mic.store(true, Relaxed), b.air.live.store(true, Relaxed));
+        b.e.rest();
+        let note = Pipe::new(1 << 20);
+        (0..100_000).for_each(|i| _ = note.write(&[(((i as f64 * 1000.0 * std::f64::consts::TAU / 44_100.0).sin() * 0.5 * i32::MAX as f64) as i32); 2].map(i32::to_le_bytes).concat()));
+        b.e.attach(1, To::Port(OUT), Config::new(44_100, 2, Fmt::S32), Source::Pipe(note)).unwrap();
+        b.e.attach(1, To::In, Config::new(48_000, 1, Fmt::S32), Source::Pipe(Pipe::new(1 << 10))).unwrap();
+        (0..100).for_each(|_| b.tick());
+        b.air.voice.store(1 + wide as u8, Relaxed);
+        let mut r = Radio::new(wide, size, 0);
+        for k in 0..2000 {
+            match k % 700 {
+                0 => r.held = Some(Vec::new()),
+                60 => _ = r.held.take().map(|h| b.air.heard.write(&h)),
+                _ => {}
+            }
+            r.tick(&b.air, false);
+            b.tick();
+        }
+        let hz = if wide { 16 } else { 8 };
+        let bad: Vec<usize> = (40 * hz..r.got.len()).filter(|&i| (r.got[i] - r.got[i - hz]).abs() > 0.02).collect();
+        assert!(bad.is_empty() && r.got.len() > 1900 * hz, "{wide} {size}: {} storti, il primo a {:?}, {} in ritardo, {} suoni", bad.len(), bad.first(), r.late, r.got.len());
+    }
 }
