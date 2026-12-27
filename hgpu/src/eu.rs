@@ -422,6 +422,8 @@ impl W<'_> {
         for (i, a) in s.iter().enumerate() {
             let step = a.step as u128;
             w |= match a.file {
+                // Una costante a 16 bit va in tutte e due le metà della parola.
+                IMM if matches!(a.ty, Uw | Iw | Hf) => (a.imm as u128 & 0xffff) * 0x1_0001 << 96,
                 IMM => (a.imm as u128) << 96,
                 _ if new => (step & 3 | a.place() << 2 | step >> 2 << 17) << [64, 96][i] | (a.sign as u128) << [44, 120][i],
                 _ => (a.at as u128 | (a.sign as u128) << 13 | step << 16) << [64, 96][i],
