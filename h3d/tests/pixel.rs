@@ -28,7 +28,7 @@ struct Mano {
 }
 impl Mano {
     fn nuova(svelta: bool) -> Self {
-        let (prepara, vede) = (triangoli(), visibile());
+        let (prepara, vede) = (triangoli(false), visibile(Modo::default()));
         let livello = exec::levels().last().unwrap();
         let svelti = svelta.then(|| [&prepara, &vede].map(|p| Exec::new(p.code().unwrap(), livello)));
         Mano { prepara, vede, svelti }
@@ -69,7 +69,7 @@ impl Mano {
         let n = (largo * alto * 64) as usize;
         let (mut chi, mut fondo) = (vec![0u32; n], vec![1.0f32.to_bits(); n]);
         let [m, sc] = inverso(largo);
-        self.lancia(1, &[largo, m, sc, riga, passo, 0], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo], n as u32);
+        self.lancia(1, &[largo, m, sc, riga, passo, 0, !0, !0], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo], n as u32);
         let posto = |x: u32, y: u32| (((y / 8) * largo + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
         let tutti = || (0..s.alta).flat_map(|y| (0..s.larga).map(move |x| (x, y))).map(|(x, y)| posto(x, y));
         (tutti().map(|p| if chi[p] == 0 { 0 } else { (chi[p] & 0xFFFF) + 1 }).collect(), tutti().map(|p| f32::from_bits(fondo[p])).collect())

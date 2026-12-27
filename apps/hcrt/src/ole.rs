@@ -398,11 +398,6 @@ k! {
     fn OleDestroyMenuDescriptor(_d: usize) -> i32 { 0 }
     fn OleTranslateAccelerator(_f: usize, _i: usize, _m: usize) -> i32 { 1 }
     fn IsAccelerator(_a: usize, _n: i32, _m: usize, _c: usize) -> i32 { 0 }
-    // Gli appunti come oggetto: chi non lo trova usa quelli di sempre.
-    fn OleGetClipboard(o: *mut usize) -> i32 { *o = 0; 0x8004_01D0u32 as i32 }
-    fn OleSetClipboard(_o: usize) -> i32 { 0x8004_01D0u32 as i32 }
-    fn OleIsCurrentClipboard(_o: usize) -> i32 { 1 }
-    fn OleFlushClipboard() -> i32 { 0 }
     fn OleDuplicateData(h: usize, k: u16, f: u32) -> usize {
         // Immagini, tavolozze e disegni non sono memoria.
         if h == 0 || matches!(k, 2 | 3 | 9 | 14) { return 0; }

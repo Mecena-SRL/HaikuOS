@@ -150,6 +150,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf });
     haiku_desk::suono::set_apri(crate::snd::open);
+    haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
     haiku_desk::apps::diapason::nastri::set_casa(&crate::kfs::NASTRI);
     haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
@@ -533,6 +534,7 @@ const VPN: &str = "/Library/Vpn";
 const WIFI: &str = "/Library/Wifi";
 /// Dispositivi Bluetooth abbinati: del computer, perché la tastiera serve già all'accesso.
 const BLUETOOTH: &str = "/Library/Bluetooth";
+const SOUND: &str = "/Library/Sound";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
@@ -638,6 +640,9 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(BLUETOOTH) {
         haiku_desk::bluetooth::load(&t);
+    }
+    if let Some(t) = read_text(SOUND) {
+        haiku_desk::porte::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -806,6 +811,10 @@ fn server_save(d: &mut Desk) {
     if let Some(t) = haiku_desk::bluetooth::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(BLUETOOTH, t.as_bytes());
         console::puts(if ok { "[ok] bluetooth: dispositivi salvati\n" } else { "[avviso] bluetooth: dispositivi non salvati: disco non pronto\n" });
+    }
+    if let Some(t) = haiku_desk::porte::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(SOUND, t.as_bytes());
+        console::puts(if ok { "[ok] suono: scelta salvata\n" } else { "[avviso] suono: scelta non salvata: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());

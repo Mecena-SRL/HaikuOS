@@ -564,6 +564,15 @@ impl Session {
     }
 
     /// Apre o crea un file (`how` come in `CreateFileW`): la maniglia, o l'errore di Windows. `dirs`: vanno bene le cartelle.
+    /// Il file o la cartella, e dove metterne uno nuovo. Se manca già la cartella che lo contiene Windows lo dice con un altro
+    /// errore (3, non 2): chi crea un percorso intero va a ritroso finché lo vede.
+    fn sought(w: &World, cwd: u64, path: &str, follow: bool) -> Result<u64, i64> {
+        Self::walk(w, cwd, path, follow, 0).or_else(|e| if e == ENOENT { Self::spot(w, cwd, path).and(Err(e)) } else { Err(e) })
+    }
+    fn spot(w: &World, cwd: u64, path: &str) -> Result<(u64, String), i64> {
+        Self::place(w, cwd, path).map_err(|e| if e == ENOENT { ENOTDIR } else { e })
+    }
+
     fn open_win(&mut self, w: &mut World, t: usize, cwd: u64, raw: &str, access: u32, how: u32, dirs: bool) -> Result<u64, u64> {
         let write = access & 0x5000_0006 != 0;
         let flags = if write { 2 } else { 0 } | if access & 0xC000_0007 == 4 { 0x400 } else { 0 };
@@ -572,7 +581,7 @@ impl Session {
             "CONOUT$" | "CONIN$" => Obj::Tty(false),
             _ => {
                 let path = to_unix(w, cwd, raw);
-                let id = match Self::walk(w, cwd, &path, true, 0) {
+                let id = match Self::sought(w, cwd, &path, true) {
                     Ok(_) if how == 1 => return Err(80),
                     Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
                         let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
@@ -963,7 +972,7 @@ impl Session {
             "VirtualProtect" => {
                 let at = a[0] & !(PAGE - 1);
                 // I programmi di MinGW aprono così i loro dati, per aggiustarli all'avvio: scrivibili sì, eseguibili no.
-                let data = a[2] & 0xFF == 0x40 && win.areas.range(..=at).next_back().is_none_or(|x| at >= x.0 + x.1)
+                let data = a[2] & 0xFF == 0x40 && win.modules.iter().any(|m| (m.base..m.base + m.len).contains(&at))
                     && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
                 let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
@@ -1755,12 +1764,12 @@ impl Session {
             "GetFileAttributesW" => {
                 let p = unix!(a[0]);
                 let cwd = self.p(t)?.cwd;
-                info(w, or!(Self::walk(w, cwd, &p, true, 0), 0xFFFF_FFFF)).0
+                info(w, or!(Self::sought(w, cwd, &p, true), 0xFFFF_FFFF)).0
             }
             "GetFileAttributesExW" => {
                 let p = unix!(a[0]);
                 let cwd = self.p(t)?.cwd;
-                let (attr, time, size) = info(w, or!(Self::walk(w, cwd, &p, true, 0), 0));
+                let (attr, time, size) = info(w, or!(Self::sought(w, cwd, &p, true), 0));
                 put!(a[2], &pack(&[(attr, 4), (time, 8), (time, 8), (time, 8), (size >> 32, 4), (size, 4)]));
                 1
             }
@@ -1857,8 +1866,10 @@ impl Session {
                     let p = unix!(a[0]);
                     let cwd = self.p(t)?.cwd;
                     let (dir, pat) = p.rsplit_once('/').unwrap_or(("", &p));
-                    let d = or!(Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0), BAD);
-                    let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0)).map(|e| (e.0, e.1, 0)).collect();
+                    let Ok(d) = Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0) else { fail!(3, BAD) };
+                    // `*.*` è tutto, anche i nomi senza punto; `nome.*` prende anche `nome`.
+                    let pat = if pat == "*.*" { "*" } else { pat };
+                    let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0) || pat.strip_suffix(".*").is_some_and(|p| glob(p, &e.0))).map(|e| (e.0, e.1, 0)).collect();
                     if d == w.files.root() {
                         // Le cartelle che servono solo alle app Linux.
                         list.retain(|e| !["bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr", "var"].contains(&&*e.0));
@@ -1890,7 +1901,7 @@ impl Session {
             "DeleteFileW" | "RemoveDirectoryW" => {
                 let p = unix!(a[0]);
                 let cwd = self.p(t)?.cwd;
-                let id = or!(Self::walk(w, cwd, &p, false, 0), 0);
+                let id = or!(Self::sought(w, cwd, &p, false), 0);
                 let dir = w.files.stat(id).is_some_and(|s| s.what == What::Dir);
                 if dir != (name == "RemoveDirectoryW") {
                     fail!(5, 0);
@@ -1907,7 +1918,7 @@ impl Session {
                 if Self::walk(w, cwd, &p, true, 0).is_ok() {
                     fail!(183, 0);
                 }
-                let (d, n) = or!(Self::place(w, cwd, &p), 0);
+                let (d, n) = or!(Self::spot(w, cwd, &p), 0);
                 or!(w.files.create(d, &n, What::Dir), 0);
                 self.stirred(w, d, 3);
                 1
@@ -1915,8 +1926,8 @@ impl Session {
             "MoveFileExW" | "MoveFileW" => {
                 let (from, to) = (unix!(a[0]), unix!(a[1]));
                 let cwd = self.p(t)?.cwd;
-                let id = or!(Self::walk(w, cwd, &from, false, 0), 0);
-                let (d, n) = or!(Self::place(w, cwd, &to), 0);
+                let id = or!(Self::sought(w, cwd, &from, false), 0);
+                let (d, n) = or!(Self::spot(w, cwd, &to), 0);
                 if let Some(old) = w.files.child(d, &n).filter(|&o| o != id) {
                     if name == "MoveFileW" || a[2] & 1 == 0 {
                         fail!(183, 0);

@@ -152,7 +152,7 @@ impl Shell {
             }
             Stato::Fatta(n) => {
                 let a = crate::pacchetti::app(n);
-                let cmd: Vec<String> = a.iter().flat_map(|a| a.commands.iter().take(4).cloned()).collect();
+                let cmd: Vec<String> = a.iter().flat_map(|a| a.commands.iter().take(4).map(|c| crate::pacchetti::nome_comando(c).into())).collect();
                 self.out(&format!("{} {}. {} {}", crate::pacchetti::nome(n), tr("è in Applicazioni"), tr("Qui si avvia con:"), cmd.join(", ")), OK);
                 if let Err(e) = self.sh.prossima(cx) {
                     self.out(&e, ERR);

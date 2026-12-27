@@ -34,12 +34,6 @@ struct Point(f32, f32);
 #[repr(C)]
 struct Run { face: *mut Com<Face>, em: f32, n: u32, ids: *const u16, adv: *const f32, off: *const Point, turned: i32, level: u32 }
 
-macro_rules! table {
-    ($($f:expr)*) => { Table([$($f as *const ()),*]) };
-}
-macro_rules! com {
-    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => { $($(#[$m])* unsafe extern "system" fn $n($($a: $t),*) $(-> $r)? $b)* };
-}
 
 const FACTORY: [Id; 3] = [(0xb859ee5a, 0x48), (0x30572f99, 0x6a), (0x0439fc60, 0xec)];
 static FACTORY_T: Table<31> = table!(ask::<()> add::<()> release::<()> all_fonts own_fonts fine_2 fine_2 file_at file_own new_face params params_at params_own fine_2 fine_2
@@ -74,7 +68,7 @@ unsafe fn put<T>(p: *mut T, v: T) { if !p.is_null() { p.write_unaligned(v) } }
 fn fixed(c: &'static Com<()>) -> *mut *const usize { c as *const _ as *mut _ }
 
 /// Il file di un percorso: la chiave è il percorso stesso, e lo apre chi apre quelli del disco.
-fn disk(path: Vec<u16>) -> Source {
+pub fn disk(path: Vec<u16>) -> Source {
     // SAFETY: `LOADER` c'è sempre.
     Source { key: path.iter().chain(&[0]).flat_map(|c| c.to_le_bytes()).collect(), loader: unsafe { Alien::hold(fixed(&LOADER)) } }
 }
@@ -119,7 +113,7 @@ fn fonts() -> Ref<Coll> {
                 data: v[2 * f + (bold && real) as usize].clone(), weight: if bold { 700 } else { 400 }, stretch: 5, slope: 2 * tilt as u32, sims: (bold && !real) as u32 | 2 * tilt as u32,
             };
             (wide(n), alloc::vec![one(false, false), one(false, true), one(true, false), one(true, true)])
-        }).collect();
+        }).chain(Coll::of(st(|s| s.fonts.own().iter().flat_map(|f| f.1.iter().cloned()).collect())).fams).collect();
         let c = Ref::new(&COLL_T, &[(0xa84cee02, 0xcc)], Coll { fams });
         if ONE.compare_exchange(null_mut(), c.at(), Ordering::AcqRel, Ordering::Acquire).is_ok() {
             core::mem::forget(c);
@@ -478,6 +472,10 @@ com! {
     fn gdi_face_of(_t: usize, dc: usize, o: *mut *mut Com<Face>) -> u32 {
         *o = null_mut();
         let (Some((f, _)), v) = (st(|s| gdi_face(s, dc)), system()) else { return BAD };
+        if let Some(d) = st(|s| s.fonts.near(&f)) {
+            let sims = (f.bold && d.weight < 600) as u32 | 2 * (f.italic && !d.italic) as u32;
+            return face(d, sims).give(o);
+        }
         let k = f.file as usize % FILES.len();
         let real = !FILES[k].1.is_empty();
         match v.get(2 * k + (f.bold && real) as usize) { Some(d) => face(d.clone(), (f.bold && !real) as u32 | 2 * f.italic as u32).give(o), None => NO_FONT }
