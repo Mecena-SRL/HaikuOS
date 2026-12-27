@@ -20,6 +20,7 @@ const MANI = {
   DaVinci: ['Freccia, bordi e lama: A, T e B.', ['scegli', 'scivola', 'taglia'], { A: 'scegli', T: 'scivola', B: 'taglia', W: 'apri-taglio', F9: 'arr0', F10: 'arr1', F11: 'arr4', F12: 'arr2', 'Maiusc+F12': 'arr3', 'Ctrl+\\': 'dividi', Canc: 'vuoto', 'Maiusc+Canc': 'elimina', D: 'spento-c', '/': 'gira' }],
 };
 V.mani = 'Moviola'; V.ferri = 0;
+const ATT0 = () => ({ velo: 0, soloV: 0, quiV: null, taciuti: new Set(), proveK: {}, seguito: 0, eraV: 0, mani: 'Moviola', ferri: 0, batt: 0, trov: 0, tempo1: 0, dopoQ: '', forza: '' });
 const mani = () => MANI[V.mani][2], ferriV = () => { const v = V.ferri || (V.m === 'Pro' ? ['scegli', 'taglia', 'scivola'] : ['scegli', 'taglia']); return v.includes(V.attrezzo) ? v : [...v, V.attrezzo]; };
 const comandoM = t => { const id = mani()[t]; return COM.find(c => id ? c[0] === id : c[2] === t); }, tastoM = id => Object.keys(mani()).find(t => mani()[t] === id) || (t => mani()[t] ? '' : t)(COM.find(c => c[0] === id)?.[2] || '');
 // Ovunque c'è scritto un tasto, quello delle tue mani: nei cartellini, nei menu, nella riga in fondo.
@@ -81,7 +82,7 @@ CLIC.batt = () => COMF.battute(); addEventListener('pointermove', e => { if (e.p
 // ---- I tagli in un filmato finito. Le righe sono alte quanto sono sicure; ognuna si guarda come un taglio vero, prima di dividere.
 const TAGLI_F = { montato: [[5.2, 96], [9.6, 88], [11.68, 38], [14.4, 93], [17.32, 24], [19.8, 74]] }, buoniF = () => V.trov.v.filter(x => x[2]), trovC = () => { const T = V.trov, c = T && clip(T.id), f = T?.v[T.i]?.[0]; return c && !V.suona && !V.tiene ? Object.assign([c, f - 1, c, f], { fra: 1, trov: 1 }) : null; };
 function cercaF() {
-  const c = scelti().find(c => c.tr === 'film') || sotto1(), v = (TAGLI_F[c?.src] || []).map(([s, q]) => [Math.round(s * FPS), q, q > 50]).filter(x => x[0] > c.in + 3 && x[0] < alla(c, c.d) - 3); if (!v.length) return dice(c ? 'In «' + puro(FONTI[c.src][0]) + '» non ci sono tagli: è una ripresa sola' : 'Scegli il filmato da guardare'); lasciaT(); V.scelti = new Set([c.id]); V.trov = { id: c.id, q: 50, i: 0, v }; fatta('ritrova12'); vaiF(0);
+  const c = scelti().find(c => c.tr === 'film') || sotto1(), v = (TAGLI_F[c?.src] || []).map(([s, q]) => [Math.round(s * FPS), q, q > 50]).filter(x => x[0] > c.in + 3 && x[0] < alla(c, c.d) - 3); if (!v.length) return dice(c ? 'In «' + puro(FONTI[c.src][0]) + '» non ci sono tagli: è una ripresa sola' : 'Scegli il filmato da guardare'); lasciaT(); chiudiMenu(); pil.classList.remove('si'); V.scelti = new Set([c.id]); V.trov = { id: c.id, q: 50, i: 0, v }; fatta('ritrova12'); vaiF(0);
 }
 const vaiF = d => { const T = V.trov, c = clip(T.id); T.i = (T.i + d + T.v.length) % T.v.length; if (V.suona) suona(0); vai(c.a + quando(c, T.v[T.i][0]), 1); tutto(); }, chiudiF = () => { V.trov = 0; tutto(); };
 function barraTr() {
@@ -95,7 +96,7 @@ Object.assign(CLIC, {
   'trov-segni': () => { const c = clip(V.trov.id), v = buoniF().map(x => c.a + quando(c, x[0])); chiudiF(); azione('Segni sui tagli', () => { M.segni = [...M.segni, ...v.map(f => [Math.round(f), 'salvia', ''])].sort((a, b) => a[0] - b[0]); }, v.length + ' segnalibri'); },
   'trov-dividi': () => { const T = V.trov, v = buoniF().map(x => x[0]), id = T.id; if (!v.length) return dice('Nessun taglio scelto'); V.trov = 0; fatta('ritrovati12'); azione('Dividi dove c\'era un taglio', () => { let c = clip(id); for (const f of v) c = spezza(c, Math.round(c.a + quando(c, f))) || c; V.scelti.clear(); }); pillola('Diviso in ' + (v.length + 1) + ' pezzi'); tutto(); },
 });
-COMF['montato'] = () => { let c; azione('Aggiungi', () => { M.mont = 1; c = nuovo('film', 'montato', 0, 24); c.a = Math.max(0, ...film().map(k => k.a + k.d)); M.clip.push(c); }, '«L\'estate scorsa» in fondo al film: è un filmato già finito'); V.scelti = new Set([c.id]); vai(c.a + 40, 1); tutto(); };
+COMF['montato'] = () => { let c; azione('Aggiungi', () => { M.mont = 1; c = nuovo('film', 'montato', 0, 24); c.a = Math.max(0, ...film().map(k => k.a + k.d)); M.clip.push(c); }); V.scelti = new Set([c.id]); vai(c.a + 40, 1); tutto(); pillola('«L\'estate scorsa» è un filmato già finito', 'ritrova-t', 'Ritrova i tagli', 'annulla', 'Annulla'); };
 
 const daMano = (t, n = V.taglio?.v ? V.taglio.A : giunto1()?.id) => n && (V.taglio?.v ? CLIC.lato({ dataset: { v: t } }) : scegliT({ id: t === 'sx' ? vicino(clip(n), 'dx').id : n, lato: t }));
 COM.push(...['rolla', 'accorcia', 'stira', 'vicini', 'tratto', 'daqui'].map(k => [k, 'Attrezzo: ' + FERRI[k][1].toLowerCase(), '', () => attrezzo(k)]),
