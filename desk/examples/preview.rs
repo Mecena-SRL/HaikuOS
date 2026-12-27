@@ -2074,6 +2074,36 @@ fn main() {
             d.cfg.dia_facile = false;
             d.settle();
             shot(&mut d, &dir, "diapason_condividi_avanzata");
+            // La consegna: chi mixa, più due parti; poi la fila che lavora, su un disco finto.
+            haiku_desk::apps::diapason::consegna::set_casa(&haiku_desk::apps::diapason::consegna::Casa { c_e: |_| false, scrivi: |_, _, _, _| true, numero: |_| 0, via: |_| {} });
+            d.click(f.x + 195, f.y + 60);
+            shot(&mut d, &dir, "diapason_consegna_vuota");
+            d.menu_action(4854 + 4);
+            shot(&mut d, &dir, "diapason_consegna_vuota");
+            let (w, alto) = (f.w - 237, f.y + 44 + 32);
+            let (primo, ultimo) = ((w / 5).clamp(130, 260), 60);
+            let h = f.h - 44;
+            let da = alto + if h >= 560 { h / 8 + 1 } else { 0 } + 52;
+            let alta = ((h - 32 - h / 8 - 1 - (h * 28 / 100).clamp(130, 270) - 1 - 52) / 5).clamp(20, 62);
+            for (c, r) in [(1, 2), (0, 3), (1, 3), (2, 3)] {
+                d.click(f.x + primo + (w - primo - ultimo) / 5 * c + 60, da + alta * r + alta / 2);
+                shot(&mut d, &dir, "diapason_consegna");
+            }
+            passi(&mut d, 700);
+            shot(&mut d, &dir, "diapason_consegna");
+            d.click(f.r() - 110, f.b() - 35);
+            passi(&mut d, 60);
+            shot(&mut d, &dir, "diapason_consegna_fila");
+            // Il brano finito: prima com'è, poi col carattere aperto, poi mentre suona.
+            d.click(f.x + 100, f.y + 60);
+            passi(&mut d, 900);
+            shot(&mut d, &dir, "diapason_finito_nudo");
+            d.menu_action(4869 + 2);
+            passi(&mut d, 900);
+            shot(&mut d, &dir, "diapason_finito");
+            // Un punto tirato a mano: si vede prima che la misura torni.
+            d.double_click(f.x + 420, f.y + 300);
+            shot(&mut d, &dir, "diapason_finito_mano");
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.

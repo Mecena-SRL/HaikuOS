@@ -32,7 +32,7 @@ Regole:
 3. Mixer ed effetti con le loro finestre (§7). Fatta.
 4. Registrare, con le «prove» (§6). Fatta.
 5. Accordi (§8, fatti), musicisti (§9, fatti), Semplice (§11) e Registra a finestra intera (§6), fatti.
-6. Il brano esce (§12): «Condividi il brano», fatto; mancano la consegna in tavola e il brano finito.
+6. Il brano esce (§12): «Condividi il brano», il brano finito e la consegna. Fatto: la 0.1 è completa.
 
 ## 3. Il formato degli effetti
 
@@ -200,13 +200,19 @@ Il limitatore in fondo all'uscita è l'ultima cosa: il volume dell'uscita passa 
 
 ## 12. Il brano esce
 
-Il modello in `suite/src/diapason/consegna.rs`, la finestra in `desk/src/apps/diapason/consegna.rs`.
+Il modello in `suite/src/diapason/consegna.rs`; la finestra in `desk/src/apps/diapason/`: `consegna.rs` (il foglio e la fila), `finito.rs` (il brano finito), `tavola.rs` (la consegna). In Mixa, in Avanzata, le tre viste si scelgono in alto: Mixer, Brano finito, Consegna.
 
-- **`Uscita`** fa un file un pezzetto per volta: il brano intero (`Mix::Intero`), senza voce, solo voce, una traccia sola, il gruppo per il film; tutto o una parte, con tre secondi di coda che si spengono. La finestra ne calcola quanto la macchina regge senza rallentare, e intanto si continua a lavorare: il file è del brano com'era quando lo si è chiesto.
-- **I formati**: WAV a 24 bit e 48 kHz; MP3 a 320 kbit/s con titolo, autore e copertina, scritto da noi (`prisma/src/audio/mp3/enc.rs`: blocchi corti sui colpi, rumore sagomato, durata esatta al campione). Contro LAME a 320 su tre canzoni vere il rumore rispetto alla soglia è circa pari. 110 secondi di musica con gli strumenti registrati escono in 14 secondi.
+- **`Uscita`** fa un file un pezzetto per volta: il brano intero (`Mix::Intero`), senza voce, solo voce, una traccia sola, il gruppo per il film; tutto o una parte, con la coda degli effetti che si spegne nell'ultimo secondo. `Come` dice il formato, i bit, i campioni al secondo e quanta coda. La finestra ne calcola quanto la macchina regge senza rallentare, e intanto si continua a lavorare: il file è del brano com'era quando lo si è chiesto.
+- **I formati**: WAV a 24 o 16 bit (sfumati), a 44,1, 48 o 96 kHz; MP3 a 320 kbit/s con titolo, autore e copertina, scritto da noi (`prisma/src/audio/mp3/enc.rs`: blocchi corti sui colpi, rumore sagomato, durata esatta al campione). Contro LAME a 320 su tre canzoni vere il rumore rispetto alla soglia è circa pari. 110 secondi di musica con gli strumenti registrati escono in 14 secondi.
 - **Le tracce sommate danno il brano prima degli effetti d'uscita**: ogni file parte dallo stesso istante, senza gli effetti dell'uscita, che lavorano su tutto insieme.
 - **«Condividi il brano»** (in Mixa, in fondo a destra, e nel menu Brano): la copertina con il titolo sopra (otto paesaggi, tre astratte, le ultime immagini di chi usa il computer), titolo e autore che si riscrivono lì, un ascolto con «Com'era» e «Adesso», il volume a parole, e quattro scelte col loro peso: la canzone, alla massima qualità, la base, le tracce. Titolo, autore e copertina stanno nel brano (`titolo`, `autore`, `copertina`).
 - **Dove finisce**: nella Musica di chi lo fa, sul disco (`consegna::Casa`, `kfs::CONSEGNE`). Un file che c'è già non si tocca: il nuovo prende un numero. Uno lasciato a metà si butta. La scrivania tiene in memoria solo l'inizio del file, che basta a vederlo (`Fs::add_casa`), e lo legge tutto quando lo si ascolta; cancellarlo o rinominarlo in File vale anche sul disco (`kfs::musica_segui`).
+- **La consegna**: le parti in riga (tutto il brano, ogni sezione una volta), i mix in colonna, un punto dove li si vuole; dove un mix non ha niente il punto non c'è. Quanti file, come si chiamano e quanto pesano si vede prima. La tavola sta nel brano (`Song::tavola`) e si annulla. Le consegne si mettono in fila una dopo l'altra (`Consegna::dopo`), ognuna col brano com'era quando la si è chiesta.
+- **Il brano finito** è l'uscita guardata da vicino: tono, larghezza e volume girano gli stessi effetti del mixer, che nascono al loro posto la prima volta che li si tocca (`Song::rifinisce`).
+  - La fascia del tono è dove stanno di solito i brani finiti (Pestana, Ma e Reiss, «Spectral Characteristics of Popular Commercial Recordings 1950-2010», AES 135): larga 9 dB, a volume tolto. Ambra è solo ciò che ne esce.
+  - Tutto viene da una misura sola fatta a riposo (`mixer::Volume`), a 48 kHz: volume, picco vero, 72 altezze col loro centro e i loro lati ogni quarto di secondo, quanto trattiene il limitatore. Mentre suona si vedono i tre secondi intorno alla testina, senza calcolare niente. Un punto tirato si aggiunge al disegno a conto fatto, e la misura vera arriva dopo, da sinistra a destra.
+  - «Com'era» e «Adesso» si sentono a volume pari: il più forte si abbassa (`Engine::origlia` misura il brano prima degli effetti nello stesso giro).
+  - «Come arriverà»: i servizi di musica in rete portano tutti a −14 LUFS e alzano solo finché il picco lascia un decibel (la regola di Spotify); televisione −23 (EBU R128), cinema −27.
 - «Manda» non c'è: Messaggi porta allegati fino a 512 KB, e una canzone ne pesa dieci volte tanto.
 
 ## 13. Provare
