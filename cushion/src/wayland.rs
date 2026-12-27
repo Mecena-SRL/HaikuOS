@@ -808,7 +808,11 @@ impl Client {
                 if more == 0 {
                     self.menu = screen::Item::all(&core::mem::take(&mut self.items));
                     let pid = self.pid;
-                    s.screen.windows.iter_mut().filter(|w| w.pid == pid && !w.popup).for_each(|w| w.menu.clone_from(&self.menu));
+                    s.screen.windows.iter_mut().filter(|w| w.pid == pid && !w.popup).for_each(|w| {
+                        // Anche un menu già aperto si aggiorna.
+                        w.shown = w.shown.wrapping_add(1).max(1);
+                        w.menu.clone_from(&self.menu);
+                    });
                 }
             }
             (Ob::Lock(_), _) => {}

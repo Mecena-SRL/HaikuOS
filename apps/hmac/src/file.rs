@@ -31,7 +31,7 @@ unsafe fn stat_at(fd: i32, p: *const u8, o: *mut Stat, f: i32) -> i32 {
 }
 
 /// Cartella aperta: voci lette e non ancora date, e quella che il programma sta guardando.
-pub struct Dir { fd: i32, buf: Vec<u8>, at: usize, len: usize, now: Box<Entry> }
+pub struct Dir { fd: i32, buf: Vec<u8>, at: usize, len: usize, now: Box<Entry>, brief: Brief }
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Entry { ino: u64, off: u64, len: u16, name_len: u16, kind: u8, name: [u8; 1024] }
@@ -314,7 +314,7 @@ c! {
         let mut s = core::mem::zeroed::<Stat>();
         if fstat(fd, &mut s) < 0 { return null_mut(); }
         if s.mode & 0o170000 != 0o40000 { fail(20); return null_mut(); }
-        Box::into_raw(Box::new(Dir { fd, buf: alloc::vec![0; 32 << 10], at: 0, len: 0, now: Box::new(core::mem::zeroed()) }))
+        Box::into_raw(Box::new(Dir { fd, buf: alloc::vec![0; 32 << 10], at: 0, len: 0, now: Box::new(core::mem::zeroed()), brief: core::mem::zeroed() }))
     }
     fn readdir(d: *mut Dir) -> *mut Entry {
         let d = &mut *d;
@@ -443,6 +443,32 @@ c! {
     fn shm_open(_n: usize, _f: i32) -> i32 { fail(78) }
 }
 also! { "stat64" stat; "lstat64" lstat; "fstat64" fstat; "fstatat64" fstatat; "statfs64" statfs; "fstatfs64" fstatfs; "fdatasync" fsync; "getmntinfo64" getmntinfo; }
+
+/// Le app Intel fatte per Mac OS X 10.5 o prima chiedono `stat` e `readdir` senza `$INODE64`: strutture più corte, col
+/// numero del file a 32 bit.
+#[repr(C)]
+pub struct Short { dev: i32, ino: u32, mode: u16, nlink: u16, uid: u32, gid: u32, rdev: i32, times: [[i64; 2]; 3], size: i64, blocks: i64, bsize: i32, flags: u32, gen: u32, more: [i32; 5] }
+#[repr(C)]
+pub struct Brief { ino: u32, len: u16, kind: u8, name_len: u8, name: [u8; 256] }
+unsafe fn short(o: *mut Short, ask: impl FnOnce(*mut Stat) -> i32) -> i32 {
+    let mut s = core::mem::zeroed::<Stat>();
+    let r = ask(&mut s);
+    if r == 0 { *o = Short { dev: s.dev, ino: s.ino as u32, mode: s.mode, nlink: s.nlink, uid: s.uid, gid: s.gid, rdev: s.rdev, times: [s.times[0], s.times[1], s.times[2]], size: s.size, blocks: s.blocks, bsize: s.bsize, flags: s.flags, gen: s.gen, more: [0; 5] }; }
+    r
+}
+unsafe extern "C" fn stat_short(p: *const u8, o: *mut Short) -> i32 { short(o, |s| stat(p, s)) }
+unsafe extern "C" fn lstat_short(p: *const u8, o: *mut Short) -> i32 { short(o, |s| lstat(p, s)) }
+unsafe extern "C" fn fstat_short(fd: i32, o: *mut Short) -> i32 { short(o, |s| fstat(fd, s)) }
+unsafe extern "C" fn readdir_short(d: *mut Dir) -> *mut Brief {
+    let e = readdir(d);
+    if e.is_null() { return null_mut(); }
+    let (e, o) = (&*e, &mut (*d).brief);
+    let n = e.name_len.min(255);
+    (o.ino, o.len, o.kind, o.name_len) = (e.ino as u32, (8 + n + 4) & !3, e.kind, n as u8);
+    put(o.name.as_mut_ptr(), 256, &e.name[..n as usize]);
+    o
+}
+also! { "stat$32" stat_short; "lstat$32" lstat_short; "fstat$32" fstat_short; "readdir$32" readdir_short; }
 
 /// Riempie le `X` in fondo al modello (prima degli ultimi `tail` byte).
 unsafe fn unique(t: *mut u8, tail: usize) {

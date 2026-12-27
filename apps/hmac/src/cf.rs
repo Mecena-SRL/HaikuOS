@@ -550,6 +550,9 @@ unsafe extern "C" fn append_format(r: Ref, o: Ref, f: Ref, va: fmt::Va) { CFStri
 c! {
     fn SCDynamicStoreCopyProxies(_s: Ref) -> Ref { made(Dict(Map::new(usual(), usual()))) }
     fn SCDynamicStoreCopyProxiesWithOptions(_s: Ref, _o: Ref) -> Ref { SCDynamicStoreCopyProxies(0) }
+    // Chi vuole sapere quando la rete cambia si registra, e non lo chiama nessuno.
+    fn SCDynamicStoreCreate(_a: usize, _n: Ref, _f: usize, _c: usize) -> Ref { made(Dict(Map::new(usual(), usual()))) } fn SCDynamicStoreCopyValue(_s: Ref, _k: Ref) -> Ref { 0 } fn SCDynamicStoreSetNotificationKeys(_s: Ref, _k: Ref, _p: Ref) -> u8 { 1 } fn SCDynamicStoreSetDispatchQueue(_s: Ref, _q: Ref) -> u8 { 1 } fn SCDynamicStoreCreateRunLoopSource(_a: usize, _s: Ref, _o: isize) -> Ref { 0 }
+    fn SCDynamicStoreKeyCreateNetworkInterfaceEntity(_a: usize, d: Ref, i: Ref, e: Ref) -> Ref { new(&[&string(d), "/Network/Interface/", &string(i), "/", &string(e)].concat()) }
 }
 names! {
     kSCPropNetProxiesExceptionsList "ExceptionsList"; kSCPropNetProxiesExcludeSimpleHostnames "ExcludeSimpleHostnames"; kSCPropNetProxiesFTPEnable "FTPEnable"; kSCPropNetProxiesFTPPort "FTPPort"; kSCPropNetProxiesFTPProxy "FTPProxy";

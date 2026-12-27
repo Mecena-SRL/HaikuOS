@@ -30,7 +30,7 @@ pub struct View { pub frame: Rect, bounds: Option<Rect>, pub up: Ref, pub kids: 
 impl View { pub fn win(&self) -> Ref { self.win } pub fn set_bounds(&mut self, b: Option<Rect>) { self.bounds = b; } pub fn mask_all(&mut self) { self.mask = 18; } }
 impl Default for View { fn default() -> View { let z = rect(0.0, 0.0, 0.0, 0.0); View { frame: z, bounds: None, up: 0, kids: Vec::new(), win: 0, hidden: false, dirty: NONE, layer: 0, wants: false, mask: 0, resizes: true, areas: Vec::new(), posts: (false, false), tag: -1, tip: 0, alpha: 1.0, policy: 2, layout: false, id: 0, free: false, ties: Vec::new(), hug: [250.0; 2], stiff: [750.0; 2], after: 0 } } }
 pub unsafe fn view<'a>(o: Ref) -> &'a mut View { state::<View>(o, 3) }
-unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id] { objc_release(r); } lose::<View>(o, 3); }
+unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); split::free(o, None); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id] { objc_release(r); } lose::<View>(o, 3); }
 pub unsafe fn flip(o: Ref) -> bool { o != 0 && send!(o, "isFlipped" => bool) }
 pub unsafe fn bounds(o: Ref) -> Rect { let v = view(o); v.bounds.unwrap_or(rect(0.0, 0.0, v.frame.size.w, v.frame.size.h)) }
 /// Dalle misure di una vista a quelle di chi la contiene.
@@ -277,9 +277,9 @@ fn content_of(style: usize, r: Rect) -> Rect { if style & 1 != 0 && style & 0x80
 pub unsafe fn report(o: Ref, d: Ref, name: &str) { report_with(o, d, name, 0) }
 pub unsafe fn report_with(o: Ref, d: Ref, name: &str, info: Ref) {
     let t = name.trim_start_matches("NS").trim_end_matches("Notification");
-    let n = send!(&raw const notes::NSNotification as Ref, "notificationWithName:object:userInfo:", words(name), o, info);
+    let n = notes::note(words(name), o, info);
     if let Some(s) = known([&t[..1].to_lowercase(), &t[1..], ":"].concat().as_bytes()) { if responds(d, s) { perform(d, s, n); } }
-    tell(name, o, info);
+    notes::once(notes::center(), n);
 }
 unsafe fn news(o: Ref, name: &str) { report(o, win(o).del, name) }
 /// Il contenuto di una finestra, nelle misure dello schermo.

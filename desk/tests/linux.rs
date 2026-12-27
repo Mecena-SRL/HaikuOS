@@ -1437,6 +1437,11 @@ fn finestra_installa() {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
+    // Con `CON=file` ce n'è uno in più in Musica, da aprire; alla fine si dice che cosa c'è lì (e con `FOTO` si salva).
+    let musica = d.fs.music;
+    if let Ok(f) = std::env::var("CON") {
+        d.fs.add(musica, f.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&f).unwrap()), 0, 0);
+    }
     let id = d.open(AppKind::Installer, deb);
     let mut t = T(d, id, 1000);
     let n = std::cell::Cell::new(0);
@@ -1489,6 +1494,11 @@ fn finestra_installa() {
         t.wait(1500);
         foto(&mut t);
         println!("{p}: {:?}", titoli(&mut t));
+    }
+    for i in t.0.fs.children(musica) {
+        let Some(b) = haiku_desk::linux::body(&t.0.fs, i) else { continue };
+        println!("{} {}", t.0.fs.path(i), b.len());
+        if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
 }
 
