@@ -5,6 +5,9 @@
 //! fili accesi. `rbp` punta al quadro del lancio, `rdi` a quello del vettore, `rbx` alle costanti.
 
 use alloc::vec::Vec;
+use core::arch::x86_64::*;
+use core::hint::black_box;
+use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// Registro vettoriale.
 pub type X = u8;
@@ -25,7 +28,7 @@ pub const RSI: u8 = 6;
 pub const RDI: u8 = 7;
 
 /// Che cosa ha il processore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
 pub enum Level {
     /// Ogni x86-64.
     Sse2,
@@ -33,12 +36,60 @@ pub enum Level {
     Sse41,
     /// Dal 2013: 8 fili per volta, e `FMad` in un colpo solo (AVX2 e FMA).
     Avx2,
+    /// E legge otto parole sparse più in fretta con un'istruzione che una per una.
+    Gather,
 }
 impl Level {
     /// Fili di un vettore.
     pub fn lanes(self) -> usize {
-        if self == Level::Avx2 { 8 } else { 4 }
+        if self >= Level::Avx2 { 8 } else { 4 }
     }
+    /// Quello di questa macchina: ciò che il processore ha e il sistema gli lascia usare. Si guarda una volta sola.
+    pub fn here() -> Level {
+        static SEEN: AtomicU8 = AtomicU8::new(0);
+        let of = |n: u8| [Level::Sse2, Level::Sse41, Level::Avx2, Level::Gather][n as usize];
+        if let Some(n) = SEEN.load(Relaxed).checked_sub(1) {
+            return of(n);
+        }
+        let cpu = |leaf| __cpuid_count(leaf, 0);
+        let one = cpu(1).ecx;
+        // OSXSAVE e FMA; poi AVX2; e i registri larghi li deve salvare il sistema.
+        let wide = one & (1 << 27 | 1 << 12) == 1 << 27 | 1 << 12 && cpu(0).eax >= 7 && cpu(7).ebx & 1 << 5 != 0;
+        // SAFETY: il processore ha XSAVE, poi AVX2.
+        let n = if wide && unsafe { xcr0() } & 6 == 6 { 2 + unsafe { gathers() } as u8 } else { (one >> 19 & 1) as u8 };
+        SEEN.store(n + 1, Relaxed);
+        of(n)
+    }
+}
+#[target_feature(enable = "xsave")]
+fn xcr0() -> u64 {
+    // SAFETY: XCR0 c'è sempre, con XSAVE.
+    unsafe { _xgetbv(0) }
+}
+/// Il microcodice che chiude una falla (Downfall) ha reso lentissima la lettura sparsa di molti Intel dal 2015 al 2021; su certi AMD vale
+/// quanto otto letture. Si fa una gara: otto giri per volta, il migliore di trentadue.
+#[target_feature(enable = "avx2")]
+fn gathers() -> bool {
+    let words: [i32; 64] = core::array::from_fn(|i| i as i32 * 37 + 11 & 63);
+    let start = _mm256_setr_epi32(0, 9, 18, 27, 36, 45, 54, 63);
+    let time = |read: &dyn Fn(__m256i) -> __m256i| {
+        let one = |_| {
+            // SAFETY: legge l'orologio.
+            let from = unsafe { _rdtsc() };
+            black_box((0..8).fold(black_box(start), |at, _| read(at)));
+            (unsafe { _rdtsc() }).wrapping_sub(from)
+        };
+        (0..32).map(one).min()
+    };
+    // SAFETY: gli indirizzi sono parole di `words`, tutte sotto 64.
+    let together = time(&|at| unsafe { _mm256_i32gather_epi32::<4>(words.as_ptr(), at) });
+    let each = time(&|at| {
+        // SAFETY: stessi 32 byte.
+        let at = black_box(unsafe { core::mem::transmute::<__m256i, [u32; 8]>(at) });
+        let [a, b, c, d, e, f, g, h] = at.map(|i| words[i as usize & 63]);
+        _mm256_setr_epi32(a, b, c, d, e, f, g, h)
+    });
+    together < each
 }
 
 /// Secondo operando: registro, o memoria a `base + spostamento`.
@@ -108,6 +159,8 @@ pub const DIVPD: Enc = Enc(1, 1, 0x5e);
 pub const VINSERTI128: Enc = Enc(1, 3, 0x38);
 const PINSRD: Enc = Enc(1, 3, 0x22);
 const PINSRW: Enc = Enc(1, 1, 0xc4);
+/// d = le parole a base + ogni filo dell'indice, dove `a` è acceso; poi `a` è spento.
+pub const VPGATHERDD: Enc = Enc(1, 2, 0x90);
 /// d = d × b + a, d = a × d + b, d = a × b + d.
 pub const VFMADD132PS: Enc = Enc(1, 2, 0x98);
 pub const VFMADD213PS: Enc = Enc(1, 2, 0xa8);
@@ -141,7 +194,7 @@ impl Asm {
         Asm { code: Vec::new(), level, at: Vec::new(), fix: Vec::new() }
     }
     pub fn avx(&self) -> bool {
-        self.level == Level::Avx2
+        self.level >= Level::Avx2
     }
     pub fn bytes(&mut self, b: &[u8]) {
         self.code.extend_from_slice(b);
@@ -311,7 +364,7 @@ impl Asm {
     /// d = maschera accesa ? new : old. `new` e `mask` non sono `T0` senza AVX; `d` ≠ `new`.
     pub fn blend(&mut self, d: X, old: X, new: Rm, mask: X) {
         match self.level {
-            Level::Avx2 => {
+            Level::Avx2 | Level::Gather => {
                 self.enc(VBLENDVPS, true, d, old, new);
                 self.bytes(&[mask << 4]);
             }

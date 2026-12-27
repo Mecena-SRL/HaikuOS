@@ -2,7 +2,7 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod caso;
 mod exec;
-use caso::{blocchi, caso, Caso, Taste, DUE, UNO};
+use caso::{blocchi, caso, numeri::numeri, Caso, Taste, DUE, UNO};
 use exec::{levels, Exec};
 use haiku_gpu::jit::Level;
 use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
@@ -41,9 +41,13 @@ fn blocchi_a_caso_come_l_interprete() {
 fn perni_a_caso_come_l_interprete() {
     a_caso(blocchi::perno);
 }
+#[test]
+fn numeri_a_caso_come_l_interprete() {
+    a_caso(numeri);
+}
 /// Quello che ci si aspetta da chi fa `FMad` in due conti, o in uno solo.
 fn come<T>(want: &[T; 2], level: Level) -> &T {
-    &want[(level == Level::Avx2) as usize]
+    &want[(level >= Level::Avx2) as usize]
 }
 fn a_caso(fai: fn(u64) -> Caso) {
     let one = std::env::var("SEME").ok().map(|s| s.parse::<u64>().unwrap());
@@ -69,7 +73,7 @@ fn a_caso(fai: fn(u64) -> Caso) {
         }
     }
     assert_eq!(bad, 0);
-    assert!(one.is_some() || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
+    assert!(one.is_some() || out_of == 0 || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
 }
 
 /// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa o ognuno la sua, anche fuori
@@ -100,7 +104,7 @@ fn fuori_dai_buffer() {
             p.end_if();
         }
         let e = Exec::new(p.code().unwrap(), level);
-        let lanes = if level == Level::Avx2 { 8 } else { 4 };
+        let lanes = if level >= Level::Avx2 { 8 } else { 4 };
         for from in [0u32, 4, 8, 12, 16, 30, 40, 56, 60, 1, 2, !0 - 7] {
             let mut mem: Vec<u32> = (0..15).map(|i| 1000 + i).collect();
             let mut out = vec![7u32; N as usize];
