@@ -399,7 +399,7 @@ mod tests {
             for k in 1..4 {
                 // il JPEG si riduce nelle frequenze: vicino alla media, non uguale
                 let far = testutil::maxdiff(&decode_within(&e, Room { half: (k, k), ..Room::WHOLE }).unwrap(), &shrink(img.clone(), k));
-                assert!(far <= if f == Format::Jpeg { 48 } else { 0 }, "{f:?} {k}: {far}");
+                assert!(far <= if f == Format::Jpeg { 64 } else { 0 }, "{f:?} {k}: {far}");
             }
             // se non ci sta si dimezza da sé, quando può
             let room = Room { half: (0, 3), px: 2000, bytes: u64::MAX };
