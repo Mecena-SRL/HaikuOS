@@ -100,6 +100,7 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
         it.set_stack(3 << 20);
         // nell'emulatore delle prove, decine di volte più lento, gli script si fermano solo a passi
         it.time = (!cfg!(feature = "web-test")).then_some(PAGINE.ora);
+        it.pulse = &crate::apic::APIC_TICKS;
     },
     libera: crate::mem::heap_counter,
 };

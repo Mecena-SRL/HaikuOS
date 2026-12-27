@@ -8,12 +8,12 @@ use super::value::*;
 use super::{strict_eq, Interp, Key, Native, Res};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::mem::{swap, take};
+use core::sync::atomic::Ordering::Relaxed;
 
 /// Bit di `Code::fl` oltre a quelli del parser: servono tutti gli argomenti, non solo i parametri.
 pub const REG_ARGS: u32 = 1 << 16;
@@ -1682,6 +1682,9 @@ impl Interp {
         // un testo lungo nuovo: se ne arrivano tanti, si guarda presto la memoria
         if let Ok(Value::Str(s)) = &r {
             self.heap.since += s.units() / 32;
+        }
+        if self.pulse.load(Relaxed) != self.beat {
+            self.spend()?;
         }
         r
     }

@@ -2230,7 +2230,7 @@ impl<'a> Parser<'a> {
                 T::P(x) => {
                     let x = *x;
                     if x == p("(") || x == p("[") || x == p("{") {
-                        st.push((x as u8, self.lx.k.pos));
+                        self.add(&mut st, (x as u8, self.lx.k.pos))?;
                     } else if x == p("}") && st.last().is_some_and(|s| s.0 == b'`') {
                         if self.lx.tpl_next().is_err() {
                             break;
@@ -2245,7 +2245,9 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         if o == b'(' {
-                            self.arrows.push((pos, self.is("=>")));
+                            let (mut v, x) = (core::mem::take(&mut self.arrows), (pos, self.is("=>")));
+                            self.add(&mut v, x)?;
+                            self.arrows = v;
                         }
                         if st.is_empty() {
                             break;
@@ -2255,7 +2257,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                T::Tpl(_, _, false) => st.push((b'`', 0)),
+                T::Tpl(_, _, false) => self.add(&mut st, (b'`', 0))?,
                 _ => {}
             }
             before = self.lx.k.t.clone();

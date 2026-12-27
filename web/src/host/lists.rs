@@ -1,6 +1,5 @@
 //! Elenchi che leggono il documento al momento: `NodeList`, `HTMLCollection`, `classList`, `dataset`, `attributes`.
 use super::*;
-use alloc::format;
 
 pub struct List {
     pub of: NodeId,

@@ -232,6 +232,9 @@ pub struct Interp {
     /// L'ora vera in millisecondi, la stessa di `turn`, da chi può darla; e quando è cominciato il compito.
     pub time: Option<fn() -> f64>,
     since: f64,
+    /// Un contatore che cresce da sé ogni millisecondo, da chi ce l'ha: quando è cambiato (`beat`), dopo una funzione di serie si guarda l'ora.
+    pub pulse: &'static AtomicUsize,
+    beat: usize,
     /// Con tanta roba nuova così si pulisce (0 = sempre), e con `look` si guarda almeno la memoria (vedi `Heap::since`).
     pub gc_at: usize,
     look: usize,
@@ -517,7 +520,7 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, pulse: &crate::mem::PLENTY, beat: 0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), logged: 0, timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, real: 0.0, calm: 0.0, tz: 0, host: Host::default(),
@@ -1643,7 +1646,7 @@ impl Interp {
             Value::Bool(b) => self.atoms.get(if *b { "true" } else { "false" }),
             Value::Undef | Value::Hole => self.atoms.get("undefined"),
             Value::Null => self.atoms.get("null"),
-            Value::Big(b) => b.to_string(10).into(),
+            Value::Big(b) => self.square(b).to_string(10).into(),
             Value::Sym(_) => return self.fail("TypeError", "Cannot convert a Symbol value to a string"),
             _ => {
                 let p = self.to_prim(v, Hint::Str)?;
@@ -1748,9 +1751,12 @@ impl Interp {
     fn compare(&mut self, a: &Value, b: &Value) -> Result<Option<Ordering>, Value> {
         let (a, b) = (self.to_prim(a, Hint::Num)?, self.to_prim(b, Hint::Num)?);
         Ok(match (&a, &b) {
-            (Value::Str(x), Value::Str(y)) => Some(str_cmp(x, y)),
-            (Value::Big(x), Value::Str(y)) => Big::parse_str(y.as_str()).map(|y| (**x).cmp(&y)),
-            (Value::Str(x), Value::Big(y)) => Big::parse_str(x.as_str()).map(|x| x.cmp(y)),
+            (Value::Str(x), Value::Str(y)) => {
+                self.host.doc.toil(x.bytes().min(y.bytes()) / 256);
+                Some(str_cmp(x, y))
+            }
+            (Value::Big(x), Value::Str(y)) => self.read_big(y).map(|y| (**x).cmp(&y)),
+            (Value::Str(x), Value::Big(y)) => self.read_big(x).map(|x| x.cmp(y)),
             _ => match (self.to_numeric(&a)?, self.to_numeric(&b)?) {
                 (Value::Big(x), Value::Big(y)) => Some((*x).cmp(&y)),
                 (Value::Big(x), y) => x.cmp_num(y.as_num().unwrap_or(f64::NAN)),
@@ -1775,7 +1781,7 @@ impl Interp {
             (Value::Bool(x), _) => self.loose_eq(&Value::Int(*x as i32), b)?,
             (_, Value::Bool(y)) => self.loose_eq(a, &Value::Int(*y as i32))?,
             (Value::Sym(_), _) | (_, Value::Sym(_)) => false,
-            (Value::Big(x), Value::Str(s)) | (Value::Str(s), Value::Big(x)) => Big::parse_str(s.as_str()).is_some_and(|y| **x == y),
+            (Value::Big(x), Value::Str(s)) | (Value::Str(s), Value::Big(x)) => self.read_big(s).is_some_and(|y| **x == y),
             (Value::Big(x), n) | (n, Value::Big(x)) => x.cmp_num(n.as_num().unwrap_or(f64::NAN)) == Some(Ordering::Equal),
             _ => self.to_num(a)? == self.to_num(b)?,
         })
@@ -1795,6 +1801,14 @@ impl Interp {
     fn mixed(&mut self) -> Res {
         self.fail("TypeError", "Cannot mix BigInt and other types, use explicit conversions")
     }
+    /// Leggere e scrivere un `BigInt` costa il quadrato delle sue cifre.
+    pub fn square<'a>(&self, b: &'a Big) -> &'a Big {
+        self.host.doc.toil(b.size() * b.size() / 64);
+        b
+    }
+    pub fn read_big(&self, s: &Str) -> Option<Big> {
+        Big::parse_str(s.as_str()).inspect(|b| _ = self.square(b))
+    }
     /// Un `BigInt` calcolato (`None` = troppo grande).
     pub fn big(&mut self, b: Option<Big>) -> Res {
         match b {
@@ -1806,6 +1820,12 @@ impl Interp {
         let (a, b) = (self.to_numeric(&a)?, self.to_numeric(&b)?);
         let (x, y) = match (&a, &b) {
             (Value::Big(x), Value::Big(y)) => {
+                let (m, n) = (x.size(), y.size());
+                self.host.doc.toil(match op {
+                    Bin::Mul => m * n / 32,
+                    Bin::Div | Bin::Mod => m.saturating_sub(n) * n / 32,
+                    _ => (m + n) / 32,
+                });
                 let r = match op {
                     Bin::Sub => Some(x.sub(y)),
                     Bin::Mul => x.mul(y),
@@ -1820,7 +1840,7 @@ impl Interp {
                         if y.is_neg() {
                             return self.fail("RangeError", "Exponent must be non-negative");
                         }
-                        x.pow(y)
+                        x.pow(y).inspect(|r| _ = self.square(r))
                     }
                     Bin::And => Some(x.bit(y, |a, b| a & b)),
                     Bin::Or => Some(x.bit(y, |a, b| a | b)),
@@ -2069,8 +2089,10 @@ impl Interp {
         if let Value::Obj(o) = v {
             let ob = &self.heap[*o];
             if self.plain_array(*o) && !ob.is(SPARSE) && self.len_of(*o) as usize == ob.elems.len() {
-                let mut x = ob.elems.clone();
-                self.grow(a, x.len())?;
+                let n = ob.elems.len();
+                self.room(n * 16, "memoria esaurita")?;
+                self.grow(a, n)?;
+                let mut x = self.heap[*o].elems.clone();
                 x.iter_mut().for_each(|v| *v = core::mem::take(v).or_undef());
                 self.heap[a].elems.append(&mut x);
                 return Ok(());
@@ -2305,6 +2327,7 @@ impl Interp {
     #[cold]
     fn spend(&mut self) -> Result<(), Value> {
         let left = self.count();
+        self.beat = self.pulse.load(Relaxed);
         if self.dry || self.host.doc.dry.get() || self.over(self.atoms.need().max(BIG)) {
             return self.stop(FULL);
         }

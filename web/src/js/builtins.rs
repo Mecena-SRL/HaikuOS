@@ -322,6 +322,7 @@ fn species_of(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 /// Un array di `a[0]` posti vuoti.
 fn blank(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let n = it.to_len(arg(a, 0))?;
+    it.room(n * 16, "Invalid array length")?;
     Ok(it.new_array(alloc::vec![Value::Undef; n]))
 }
 /// Che cos'è un oggetto, senza chiederlo a lui.
@@ -511,9 +512,9 @@ impl Interp {
         let o = match v {
             Value::Str(s) if depth > 0 => return brief!("'{s}'"),
             Value::Str(s) => return head(s.as_str(), LINE).into(),
-            Value::Big(b) => return b.to_string(10) + "n",
+            Value::Big(b) => return self.square(b).to_string(10) + "n",
             Value::Obj(o) => *o,
-            Value::Num(n) if *n == 0.0 => return "-0".into(),
+            Value::Num(n) if *n == 0.0 && n.is_sign_negative() => return "-0".into(),
             v => return self.show(v),
         };
         if self.heap[o].is(CALL) {

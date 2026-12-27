@@ -9,7 +9,7 @@ impl Interp {
         match self.to_prim(v, Hint::Num)? {
             Value::Big(b) => Ok(b),
             Value::Bool(b) => Ok(Rc::new(Big::from_i64(b as i64))),
-            Value::Str(s) => match Big::parse_str(s.as_str()) {
+            Value::Str(s) => match self.read_big(&s) {
                 Some(b) => Ok(Rc::new(b)),
                 None => self.fail("SyntaxError", &brief!("Cannot convert {s} to a BigInt")),
             },
@@ -106,7 +106,8 @@ fn parse_int(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let v = match u64::from_str_radix(&t[..n], r) {
         Ok(v) if v < 1 << 53 => v as f64,
         _ if r == 10 => t[..n].parse().unwrap_or(f64::INFINITY),
-        _ => Big::digits(&t[..n], r).map_or(f64::INFINITY, |b| b.to_f64()),
+        // oltre 1024 cifre, in ogni base, è più del numero più grande
+        _ => Some(t[..n].trim_start_matches('0')).filter(|t| t.len() <= 1024).and_then(|t| Big::digits(t, r)).map_or(f64::INFINITY, |b| b.to_f64()),
     };
     Ok(Value::num(if neg { -v } else { v }))
 }
@@ -323,7 +324,7 @@ fn big_value(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
 fn big_string(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let Value::Big(b) = big_value(it, t, a)? else { return Ok(Value::Undef) };
     let r = base(it, arg(a, 0))?;
-    Ok(b.to_string(r).into())
+    Ok(it.square(&b).to_string(r).into())
 }
 
 // ── Indirizzi, vecchie codifiche, base 64 ─────────────────────────────────────────────────────

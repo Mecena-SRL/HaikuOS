@@ -4,7 +4,6 @@
 use super::*;
 use crate::storage::{secure_origin, Cached, Origin, Shared, Worker, ACTIVE, QUOTA_CACHE, QUOTA_LOCAL};
 use crate::url::Url;
-use alloc::format;
 
 /// `localStorage`, o `sessionStorage`.
 pub fn area(it: &mut Interp, session: bool) -> Res {

@@ -188,6 +188,11 @@ fn pair(a: char, b: char) -> Option<char> {
 
 /// Forma normale: `compose` = NFC, senza = NFD; `compat` = NFKC e NFKD. `None` se non c'è posto.
 pub fn normalize(s: &str, compose: bool, compat: bool, lim: Limit) -> Option<String> {
+    // sotto questi caratteri niente cambia
+    let plain = if compat { '\u{a0}' } else if compose { '\u{300}' } else { '\u{c0}' };
+    if s.chars().all(|c| c < plain) {
+        return Some(s.into());
+    }
     let mut n = Norm { out: Vec::with_capacity(s.len()), run: Vec::new(), compose, lim };
     for c in s.chars() {
         let x = c as u32;

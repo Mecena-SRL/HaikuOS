@@ -1734,6 +1734,7 @@ pub static DOCUMENT: &[Def] = &[
         if s.units() == 0 || !s.as_str().starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == ':' || !c.is_ascii()) || s.as_str().contains(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '<' | '/')) {
             return it.dom_error("InvalidCharacterError", &brief!("Failed to execute 'createElement' on 'Document': The tag name provided ('{s}') is not a valid name."));
         }
+        it.room(s.bytes() * 4, FULL)?;
         let s = s.as_str().to_ascii_lowercase();
         let is = if arg(a, 1).obj().is_some() { it.get(&a[1], "is")? } else { Value::Undef };
         let is = if is.is_undef() { None } else { Some(it.to_str(&is)?) };
