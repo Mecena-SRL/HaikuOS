@@ -6,13 +6,14 @@
 //! controller.
 //!
 //! Le pipe (`Wire`) le fa avanzare anche il giro del motore audio (`kick`): una cuffia riceve i suoi pacchetti
-//! anche mentre la scrivania disegna. Chi arriva secondo non aspetta: lascia il giro all'altro.
+//! anche mentre la scrivania disegna. Chi arriva secondo non aspetta: lascia il giro all'altro. La voce delle cuffie
+//! (`Call`) ha due pipe isocrone sue, su un'altra interfaccia, accese solo finché qualcuno ascolta.
 //! Mai provato su un controller vero (QEMU non ne emula).
 
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
-use haiku_bt::host::{Bond, Host, Key, Near, Out, Sound, Step, What};
+use haiku_bt::host::{self, Bond, Host, Key, Near, Out, Sound, Step, What};
 use haiku_bt::vendor::{Ask, Done, Loader, INTEL};
 use haiku_bt::{Flow, Init, CMD, USB_CLASS, USB_CMD};
 use haiku_desk::bluetooth::{Cosa, Dispositivo, Id, Passo, Stato, Tasto};
@@ -143,8 +144,189 @@ struct Wire {
     got: Arc<Pipe>,
     /// Da mandare: prima i messaggi di `Host`, poi il suono di ogni cuffia. Con l'intestazione già letta.
     from: Vec<(Arc<Pipe>, Option<[u8; 4]>)>,
+    call: Option<Call>,
     _rings: Dma,
     _bufs: Dma,
+}
+
+/// Un'alternativa dell'interfaccia della voce: numero, e per ogni verso (ingresso, uscita) endpoint, byte per
+/// pacchetto e intervallo.
+#[derive(Clone, Copy)]
+struct Alt {
+    iface: u8,
+    alt: u8,
+    eps: [(u8, u16, u8); 2],
+}
+
+/// Le alternative che portano la voce. Ogni pacchetto USB sta in `CELL` byte.
+fn alts(cfg: &[u8]) -> Vec<Alt> {
+    let (mut v, mut i, mut now) = (Vec::new(), 0, None);
+    while let Some(x) = cfg.get(i..i + 2).and_then(|h| cfg.get(i..i + h[0] as usize)).filter(|x| x.len() >= 2) {
+        match x[1] {
+            4 if x.len() >= 9 => now = ((x[5], x[6], x[7]) == USB_CLASS).then_some(Alt { iface: x[2], alt: x[3], eps: [(0, 0, 0); 2] }),
+            5 if x.len() >= 7 && x[3] & 3 == 1 => {
+                if let Some(a) = &mut now {
+                    a.eps[(x[2] & 0x80 == 0) as usize] = (x[2], u16::from_le_bytes([x[4], x[5]]) & 0x7FF, x[6]);
+                    if a.eps.iter().all(|e| (1..=CELL as u16).contains(&e.1)) {
+                        v.push(*a);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += x.len();
+    }
+    v
+}
+
+/// Posti in volo della voce per verso, e quanto è grande ognuno: in arrivo un pacchetto USB, in partenza un pezzo.
+const CELLS: usize = 32;
+const CELL: usize = 64;
+
+/// La voce di una cuffia sulle pipe isocrone, un pacchetto USB al millesimo. I pezzi (tre byte di intestazione e i
+/// dati) ne prendono uno o più, e quelli che restano fino al pezzo dopo partono vuoti: così la coda dice quanto tempo
+/// manca, e il controller riceve al passo dell'aria.
+struct Call {
+    who: host::Voice,
+    air: Arc<Air>,
+    alt: Alt,
+    /// Dati per pezzo, e quanto dura (decimi di ms).
+    size: usize,
+    time: usize,
+    rings: [Ring; 2],
+    /// Di chi è ogni TRB, per verso.
+    tags: [[u8; RING]; 2],
+    cells: [u64; 2],
+    /// Il prossimo posto che arriva; il più vecchio in partenza, e quanti sono in volo.
+    next: usize,
+    first: usize,
+    busy: usize,
+    /// Decimi di ms avanzati dai pezzi da 7,5.
+    rest: usize,
+    acc: [u8; 3 + 255 + CELL],
+    n: usize,
+    _mem: [Dma; 2],
+}
+
+impl Call {
+    /// L'alternativa giusta: per la voce a 16 kHz un pezzo intero per pacchetto, se c'è; se no 8 (o 16) byte al
+    /// millesimo più l'intestazione, un pezzo ogni tre.
+    fn pick(alts: &[Alt], wide: bool) -> Option<(Alt, usize, usize)> {
+        let least = |n: u16| alts.iter().filter(|a| a.eps.iter().all(|e| e.1 >= n)).min_by_key(|a| a.eps[1].1).copied();
+        let whole = least(63).filter(|_| wide).map(|a| (a, 60, 75));
+        whole.or_else(|| if wide { least(9).map(|a| (a, 24, 30)) } else { least(17).map(|a| (a, 48, 30)) })
+    }
+
+    fn open(usb: &mut Radio, alts: &[Alt], who: host::Voice, air: Arc<Air>) -> Option<Call> {
+        let ((alt, size, time), mem) = (Call::pick(alts, who.wide)?, [Dma::new(1)?, Dma::new(0)?]);
+        let ring = |k: usize| mem[0].phys + (k * RING * 16) as u64;
+        let every = |v: u8| v.clamp(1, 16) as u32 - 1 + if usb.high() { 0 } else { 3 };
+        let eps: [_; 2] = core::array::from_fn(|k| (alt.eps[k].0, 5 - 4 * k as u32, alt.eps[k].1 as u32, every(alt.eps[k].2), ring(k)));
+        let cells = [mem[1].phys, mem[1].phys + (CELLS * CELL) as u64];
+        let rings = [0, 1].map(|k| Ring::new(ring(k) as usize));
+        let mut c = Call { who, air, alt, size, time, rings, tags: [[0; RING]; 2], cells, next: 0, first: 0, busy: 0, rest: 0, acc: [0; 3 + 255 + CELL], n: 0, _mem: mem };
+        if !usb.switch(alt.iface, alt.alt, &eps, &[]) {
+            c.close(usb);
+            return None;
+        }
+        c.air.said.clear();
+        (0..CELLS).for_each(|k| c.want(usb, k));
+        usb.go(alt.eps[0].0);
+        Some(c)
+    }
+
+    fn close(&mut self, usb: &mut Radio) {
+        usb.switch(self.alt.iface, 0, &[], &self.alt.eps.map(|e| e.0));
+    }
+
+    /// Il posto `k` aspetta un pacchetto.
+    fn want(&mut self, usb: &mut Radio, k: usize) {
+        let trb = usb.slice(&mut self.rings[0], self.cells[0] + (k * CELL) as u64, self.alt.eps[0].1 as usize, true);
+        self.rings[0].index(trb).into_iter().for_each(|i| self.tags[0][i] = k as u8);
+    }
+
+    /// Un pacchetto arrivato: i pezzi interi vanno a chi ascolta. Dopo un buco si riparte dalla prossima intestazione.
+    fn hear(&mut self, k: usize, len: usize) {
+        // SAFETY: il controller ha finito di scrivere `len` ≤ `CELL` byte in questo posto, memoria nostra.
+        let b = unsafe { core::slice::from_raw_parts((self.cells[0] + (k * CELL) as u64) as *const u8, len.min(CELL)) };
+        let ours = |h: &[u8]| h.len() >= 3 && u16::from_le_bytes([h[0], h[1]]) & 0xFFF == self.who.handle;
+        if self.n == 0 && !ours(b) {
+            return;
+        }
+        self.acc[self.n..self.n + b.len()].copy_from_slice(b);
+        self.n += b.len();
+        while self.n >= 3 {
+            let end = 3 + self.acc[2] as usize;
+            if !ours(&self.acc[..3]) {
+                self.n = 0;
+            }
+            if self.n < end {
+                return;
+            }
+            if self.air.heard.room() >= end - 3 {
+                self.air.heard.write(&self.acc[3..end]);
+            }
+            self.acc.copy_within(end..self.n, 0);
+            self.n -= end;
+        }
+    }
+
+    /// Un giro, anche dall'interrupt.
+    fn turn(&mut self, usb: &mut Radio) {
+        let [(ein, most, _), (eout, mps, _)] = self.alt.eps;
+        let mut some = false;
+        while let Some((trb, left)) = usb.sliced(ein) {
+            let Some(k) = self.rings[0].index(trb).map(|i| self.tags[0][i] as usize) else { continue };
+            // Quelli prima di lui senza esito sono persi.
+            while self.next != k {
+                self.want(usb, self.next);
+                self.next = (self.next + 1) % CELLS;
+            }
+            if let Some(left) = left {
+                self.hear(k, (most as usize).saturating_sub(left));
+            }
+            self.want(usb, k);
+            (self.next, some) = ((k + 1) % CELLS, true);
+        }
+        if some {
+            usb.go(ein);
+        }
+        while let Some((trb, _)) = usb.sliced(eout) {
+            let Some(k) = self.rings[1].index(trb).map(|i| self.tags[1][i] as usize) else { continue };
+            let n = (k + CELLS - self.first) % CELLS + 1;
+            if n <= self.busy {
+                (self.first, self.busy) = ((k + 1) % CELLS, self.busy - n);
+            }
+        }
+        let mut go = false;
+        // Al più otto pezzi: con quelli vuoti sono 64 TRB.
+        while self.busy < 8 && self.air.said.len() >= self.size {
+            let k = (self.first + self.busy) % CELLS;
+            let at = self.cells[1] + (k * CELL) as u64;
+            // SAFETY: memoria nostra, lunga `CELL` ≥ 3 + `size`, e non in volo.
+            let b = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, CELL) };
+            b[..2].copy_from_slice(&self.who.handle.to_le_bytes());
+            b[2] = self.size as u8;
+            self.air.said.read(&mut b[3..3 + self.size]);
+            let (mut from, all) = (0, 3 + self.size);
+            self.rest += self.time;
+            while self.rest >= 10 {
+                self.rest -= 10;
+                let n = (all - from).min(mps as usize);
+                let trb = usb.slice(&mut self.rings[1], at + from as u64, n, self.rest < 10);
+                self.rings[1].index(trb).into_iter().for_each(|i| self.tags[1][i] = k as u8);
+                from += n;
+            }
+            (self.busy, go) = (self.busy + 1, true);
+        }
+        if go {
+            usb.go(eout);
+        }
+        // Restano meno di 8 ms: chi parla ne dia ancora.
+        if self.busy * self.time < 80 {
+            self.air.dry.store(true, Relaxed);
+        }
+    }
 }
 
 impl Wire {
@@ -167,6 +349,9 @@ impl Wire {
             let Some(n) = self.data.take(&mut self.usb, 4, data_len) else { break };
             self.got.write(&self.data.acc[..n]);
             self.data.acc.drain(..n);
+        }
+        if let Some(c) = &mut self.call {
+            c.turn(&mut self.usb);
         }
         self.out.reap(&mut self.usb);
         let Some(flow) = &mut self.flow else { return };
@@ -194,6 +379,15 @@ impl Wire {
                 }
             }
         }
+    }
+
+    /// Accende le pipe della voce, o le spegne.
+    fn talk(&mut self, alts: &[Alt], to: Option<(host::Voice, Arc<Air>)>) -> bool {
+        if let Some(mut c) = self.call.take() {
+            c.close(&mut self.usb);
+        }
+        self.call = to.and_then(|(v, air)| Call::open(&mut self.usb, alts, v, air));
+        self.call.is_some()
     }
 
     fn command(&mut self, c: &[u8]) -> Option<()> {
@@ -301,6 +495,8 @@ struct Voice {
     vol: Option<u8>,
     level: i32,
     before: i32,
+    /// La voce, finché qualcuno ascolta dal loro microfono.
+    talk: Option<host::Voice>,
 }
 
 /// Il volume del computer (0-1000) e il loro.
@@ -320,6 +516,7 @@ pub struct BtUsb {
     out: Arc<Pipe>,
     /// Un pacchetto che nel tubo non ci stava.
     held: Option<Vec<u8>>,
+    alts: Vec<Alt>,
     voices: Vec<Voice>,
     /// Il firmware del produttore, finché non c'è, e da quando.
     loader: Option<Loader>,
@@ -346,7 +543,7 @@ fn next(p: &Pipe, head: usize, len: fn(&[u8]) -> usize) -> Option<Vec<u8>> {
 type Pipes = [(u8, u32, u32, u8); 3];
 
 /// Eventi, dati in arrivo e dati in partenza, se il dispositivo è un controller Bluetooth (classe sul
-/// dispositivo o sull'interfaccia 0). Le pipe della voce, su un'altra interfaccia, non servono.
+/// dispositivo o sull'interfaccia 0). Quelle della voce, su un'altra interfaccia, le trova `alts`.
 fn pipes(dev_class: (u8, u8, u8), cfg: &[u8]) -> Option<Pipes> {
     let (mut bt, mut first, mut p, mut i) = (dev_class == USB_CLASS, false, [None; 3], 0);
     while i + 2 <= cfg.len() {
@@ -401,10 +598,10 @@ impl BtUsb {
         from.push((to.clone(), None));
         let (heard2, got2) = (heard.clone(), got.clone());
         let out = Outlet { ring: Ring::new(at(2) as usize), ep: p[2].0, at: out_at, sent: [(0, 0); N_OUT], first: 0, busy: 0 };
-        let w = Wire { usb, events, data, raw: vid == INTEL, out, flow: None, heard, got, from, _rings: rings, _bufs: bufs };
+        let w = Wire { usb, events, data, raw: vid == INTEL, out, flow: None, heard, got, from, call: None, _rings: rings, _bufs: bufs };
         wire(|x| *x = Some(w));
         let loader = Some(Loader::new(vid, pid, files));
-        Ok(BtUsb { id, heard: heard2, got: got2, out: to, held: None, voices: Vec::new(), loader, from: now_us(), init: Init::default(), host: None, end: 0 })
+        Ok(BtUsb { id, heard: heard2, got: got2, out: to, held: None, alts: alts(cfg), voices: Vec::new(), loader, from: now_us(), init: Init::default(), host: None, end: 0 })
     }
 
     /// Il firmware del produttore, poi l'avvio. Anche se non è andata bene: qualcuno ne ha uno suo che basta.
@@ -523,12 +720,24 @@ impl BtUsb {
             let (air, path) = (Air::new(), Path { handle: s.handle, cid: s.cid, mtu: s.mtu, acl: h.packet() });
             wire(|w| w.iter_mut().for_each(|w| w.from.push((air.pipe.clone(), None))));
             crate::snd::add(Box::new(Blue::new(name, Conf::a2dp(s.sbc), path, air.clone(), Box::new(now_us), kick)));
-            self.voices.push(Voice { who, sound: s, air, vol: None, level: 0, before: 0 });
+            self.voices.push(Voice { who, sound: s, air, vol: None, level: 0, before: 0, talk: None });
         }
         let level = crate::snd::level();
         for v in &mut self.voices {
             let (live, late) = h.play(&v.who, v.air.want.load(Acquire));
             v.air.live.store(live, Release);
+            let (mic, talk) = h.talk(&v.who, v.air.ear.load(Acquire));
+            // Un microfono c'è se la voce ha dove passare.
+            v.air.mic.store(mic && !self.alts.is_empty(), Release);
+            if v.talk != talk {
+                v.talk = talk;
+                v.air.voice.store(0, Release);
+                let ok = wire(|w| w.as_mut().is_some_and(|w| w.talk(&self.alts, talk.map(|t| (t, v.air.clone())))));
+                if let Some(t) = talk {
+                    v.air.voice.store(if ok { 1 + t.wide as u8 } else { 0 }, Release);
+                    puts(if !ok { "[bt] il controller non porta la voce\n" } else if t.wide { "[ok] bluetooth: microfono a 16 kHz\n" } else { "[ok] bluetooth: microfono a 8 kHz\n" });
+                }
+            }
             late.into_iter().for_each(|l| v.air.late.store(l.min(1_000_000), Relaxed));
             match h.volume(&v.who, None) {
                 // Cambiato da loro, o appena saputo: il computer lo segue.
@@ -552,7 +761,14 @@ impl Voice {
     /// Se ne va: la scheda esce dal motore, e gli altoparlanti ritrovano il volume di prima.
     fn leave(&self) {
         self.air.gone.store(true, Release);
-        wire(|w| w.iter_mut().for_each(|w| w.from.retain(|f| !Arc::ptr_eq(&f.0, &self.air.pipe))));
+        wire(|w| {
+            w.iter_mut().for_each(|w| {
+                w.from.retain(|f| !Arc::ptr_eq(&f.0, &self.air.pipe));
+                if self.talk.is_some() {
+                    w.talk(&[], None);
+                }
+            })
+        });
         if self.vol.is_some() {
             press(Tasto::Volume(self.before));
         }
@@ -731,11 +947,28 @@ fn stato() -> Option<Stato> {
 /// fermo, spegne e riaccende. Se ci sono già abbinati (secondo avvio) aspetta che tornino.
 pub fn test() {
     use haiku_desk::bluetooth as b;
-    /// Passo, da quando, ultimo numero detto.
-    static mut AT: (usize, u64, u32) = (0, 0, u32::MAX);
-    static mut NOTE: Option<(u32, Arc<Pipe>)> = None;
+    use crate::snd::{with, RATE, SYSTEM};
+    use haudio::{engine::{Source, To}, fmt::Fmt, hal::Config};
+    type Stream = Option<(u32, Arc<Pipe>)>;
+    /// Passo, da quando, ultimo numero detto; e dove si torna dopo il microfono.
+    static mut AT: (usize, u64, u32, usize) = (0, 0, u32::MAX, 0);
+    static mut SOUND: [Stream; 2] = [None, None];
     // SAFETY: solo dal ciclo della scrivania.
-    let (at, note) = unsafe { (&mut *core::ptr::addr_of_mut!(AT), &mut *core::ptr::addr_of_mut!(NOTE)) };
+    let (at, [note, mic]) = unsafe { (&mut *core::ptr::addr_of_mut!(AT), &mut *core::ptr::addr_of_mut!(SOUND)) };
+    let open = |to, ch, p: Arc<Pipe>| with(|e| e.attach(SYSTEM, to, Config::new(RATE, ch, Fmt::S16), Source::Pipe(p.clone())).ok()).flatten().map(|id| (id, p));
+    // Una nota a 1 kHz, tutta nel tubo.
+    let play = |ms: i32| {
+        let p = Pipe::new(ms as usize * 48 * 2);
+        (0..ms * 48).for_each(|i| _ = p.write(&(((i % 48 - 24).abs() - 12) as i16 * 2000).to_le_bytes()));
+        open(To::Out, 1, p)
+    };
+    let stop = |s: &mut Stream| s.take().map(|(id, p)| (with(|e| e.detach(id)), p).1);
+    let freeze = |ms: u64| {
+        let end = now_us() + ms * 1000;
+        while now_us() < end {
+            core::hint::spin_loop();
+        }
+    };
     let Some(s) = b::stato() else { return };
     let all = s.abbinati.len() == 3 && s.abbinati.iter().all(|d| d.collegato);
     let pair = |name: &str| s.vicini.iter().find(|d| d.nome == name).map(|d| b::abbina(&d.id));
@@ -767,32 +1000,52 @@ pub fn test() {
             }
             _ => at.0,
         },
-        // Il volume le cuffie lo dicono per ultimo.
-        5 if all && dev().iter().flat_map(|b| &b.voices).any(|v| v.vol.is_some()) && now_us() - at.1 > 2_000_000 => {
+        // Per ultime si sanno le batterie: quella delle cuffie viene dal microfono, che si collega dopo la musica.
+        5 if all && s.abbinati.iter().all(|d| d.batteria.is_some()) => {
             let v: Vec<String> = s.abbinati.iter().map(|d| format!("{} {} {:?}", d.nome, d.cosa.nome(), d.batteria)).collect();
             puts(&format!("[bt] prova collegati: {}\n", v.join(", ")));
-            // Più di un secondo di nota a 1 kHz, tutta nel tubo.
-            let p = Pipe::new(1 << 18);
-            (0..62_400).for_each(|i: i32| _ = p.write(&[(((i % 48 - 24).abs() - 12) * 2000) as i16; 2].map(i16::to_le_bytes).concat()));
-            let cfg = haudio::hal::Config::new(crate::snd::RATE, 2, haudio::fmt::Fmt::S16);
-            *note = crate::snd::with(|e| e.attach(crate::snd::SYSTEM, haudio::engine::To::Out, cfg, haudio::engine::Source::Pipe(p.clone())).ok()).flatten().map(|id| (id, p));
+            *note = play(1300);
             8
         }
         // La nota è partita: per un secondo nessuno passa di qui.
-        8 if note.as_ref().is_some_and(|(id, _)| crate::snd::with(|e| e.taken(*id)).is_some_and(|n| n > 0)) => {
-            let d = note.as_ref().and_then(|(id, _)| crate::snd::with(|e| e.status(*id))?).map_or(0, |s| s.delay_us / 1000);
-            let end = now_us() + 1_000_000;
-            while now_us() < end {
-                core::hint::spin_loop();
-            }
+        8 if note.as_ref().is_some_and(|(id, _)| with(|e| e.taken(*id)).is_some_and(|n| n > 0)) => {
+            let d = note.as_ref().and_then(|(id, _)| with(|e| e.status(*id))?).map_or(0, |s| s.delay_us / 1000);
+            freeze(1000);
             puts(&format!("[bt] prova nota: ciclo fermo per un secondo, ritardo {d} ms\n"));
             press(Tasto::Volume(300));
             9
         }
         9 if note.as_ref().is_none_or(|(_, p)| p.is_empty()) && now_us() - at.1 > 1_000_000 => {
-            note.take().map(|(id, _)| crate::snd::with(|e| e.detach(id)));
-            10
+            stop(note);
+            at.3 = 10;
+            12
         }
+        // Il microfono, mentre il computer suona: tre secondi, con la scrivania ferma in mezzo. Poi torna la musica.
+        12 => {
+            *mic = open(To::In, 1, Pipe::new(1 << 19));
+            // Insieme riempiono la quota del sistema.
+            *note = play(5400);
+            13
+        }
+        13 if mic.as_ref().is_none_or(|m| m.1.len() > 96_000) => {
+            freeze(500);
+            14
+        }
+        14 if mic.as_ref().is_none_or(|m| m.1.len() > 288_000) => {
+            let mut b = alloc::vec![0; 288_000];
+            stop(mic).map(|p| p.read(&mut b));
+            let pcm: Vec<i32> = b.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]]) as i32).collect();
+            let from = pcm.iter().position(|v| v.abs() > 3000).unwrap_or(pcm.len());
+            // Dieci giri a 800 Hz: ogni campione somiglia a quello di allora.
+            let bad = (from + 800..pcm.len()).filter(|&i| (pcm[i] - pcm[i - 600]).abs() > 600).count();
+            puts(&format!("[bt] prova microfono: voce dopo {} ms, più forte {}, campioni storti {bad}\n", from / 48, pcm.iter().max().unwrap_or(&0)));
+            15
+        }
+        15 if note.as_ref().is_none_or(|(_, p)| p.is_empty()) && now_us() - at.1 > 1_000_000 => {
+            stop(note);
+            at.3
+        }
+        16 if with(|e| e.ports().any(|p| p.2.input && p.2.plugged)).is_some_and(|x| x) => 12,
         // Le cuffie riposano.
         10 if now_us() - at.1 > 6_000_000 => {
             b::accendi(false);
@@ -813,7 +1066,9 @@ pub fn test() {
         }
         20 | 21 if all => {
             puts(if at.0 == 20 { "[bt] prova dopo il riavvio: tornati tutti\n" } else { "[bt] prova dopo lo stacco: tornati tutti\n" });
-            99
+            at.3 = 99;
+            // La scheda delle cuffie arriva fra un attimo.
+            16
         }
         n => n,
     };

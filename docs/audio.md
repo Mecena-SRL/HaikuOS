@@ -16,7 +16,7 @@
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
-| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/classic.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, tasti e volume (§2 quater). |
+| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/{classic,voice}.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, microfono, tasti e volume (§2 quater). |
 | Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
@@ -100,7 +100,15 @@ Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in
 - **Il Bluetooth dei portatili** vuole un programma del produttore a ogni accensione: Intel dal 2013 al Wi-Fi 7, Realtek, MediaTek e Qualcomm lo ricevono dalla sandbox dei firmware in circa un secondo ([rete-driver-linux.md](rete-driver-linux.md) §8).
 - **Tornano da sole** quando si accendono, dopo un riavvio o uno stacco. Chi non chiama da sé si va a prendere con «Collega».
 
-Manca: il microfono delle cuffie (chiamate), AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+**Il microfono** (`bt/src/voice.rs`, profilo HFP: per le cuffie il computer è un telefono, e la voce è una telefonata).
+
+- **Una scheda sola.** Quando qualcuno apre il microfono le cuffie passano dalla musica alla voce, e quando nessuno ascolta più tornano indietro, in circa tre decimi di secondo. Chi suona e chi registra non se ne accorgono: i loro tubi restano come sono.
+- **Intanto la musica si sente come al telefono:** 16 kHz e un canale solo (mSBC, il codec lo fa il computer) o 8 kHz con le cuffie più vecchie (CVSD, lo fa il controller). È un limite del Bluetooth classico, uguale su ogni sistema. Perciò, se il computer ha un altro microfono collegato, è quello che si usa (`Engine::default_port`).
+- **Il passo lo dà la radio.** Per ogni pezzo di voce che arriva ne parte uno uguale, e l'orologio dell'uscita insegue quello delle cuffie: nessun vuoto e nessun ritardo che cresce. Un pezzo perso si copre con quello prima.
+- **Sul filo USB** la voce ha due pipe isocrone sue: il pezzo intero in un pacchetto se il controller lo permette (63 byte), se no a pezzetti da 9. Accese solo finché qualcuno ascolta.
+- **La batteria** delle cuffie arriva da qui, e si legge in Impostazioni › Bluetooth.
+
+Manca: scegliere il microfono a mano nelle Impostazioni, le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
 
 ## 3. Regole per un driver
 
@@ -161,7 +169,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
-| Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, col ciclo principale fermo); mai con cuffie vere |
+| Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
