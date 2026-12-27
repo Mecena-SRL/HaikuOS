@@ -97,15 +97,21 @@ impl Radio {
         self.dead
     }
 
-    /// Richiesta di controllo verso il dispositivo, con `data`.
-    pub fn control(&mut self, rt: u8, req: u8, value: u16, data: &[u8]) -> Option<()> {
+    /// Richiesta di controllo (tipo, richiesta, valore, indice): manda `data`, o legge al più `n` byte.
+    pub fn request(&mut self, (rt, req, value, index): (u8, u8, u16, u16), data: &[u8], n: usize) -> Option<Vec<u8>> {
         if self.dead {
             return None;
         }
         crate::usbhid::hc(self.host, |hc| {
             hc.ctrl_buf_mut(data.len()).copy_from_slice(data);
-            hc.control(&mut self.d, rt, req, value, 0, data.len() as u16).map(|_| ())
+            let got = hc.control(&mut self.d, rt, req, value, index, data.len().max(n) as u16)?;
+            Some(hc.ctrl_buf(got.min(n)).to_vec())
         })?
+    }
+
+    /// Richiesta di controllo verso il dispositivo, con `data`.
+    pub fn control(&mut self, rt: u8, req: u8, value: u16, data: &[u8]) -> Option<()> {
+        self.request((rt, req, value, 0), data, 0).map(|_| ())
     }
 
     /// Accoda un trasferimento di `len` byte a `at` sull'endpoint `ep`; ritorna il suo TRB.

@@ -10,6 +10,7 @@ extern crate alloc;
 mod classic;
 pub mod host;
 pub mod smp;
+pub mod vendor;
 
 /// Classe, sottoclasse e protocollo USB di un controller Bluetooth.
 pub const USB_CLASS: (u8, u8, u8) = (0xE0, 0x01, 0x01);

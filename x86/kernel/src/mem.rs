@@ -65,20 +65,22 @@ fn first_free_page() -> usize {
 /// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
 const FW_BASE: usize = 0x0500_0000;
-const FW_MAX: usize = 0x0040_0000;
+const FW_MAX: usize = 0x0080_0000;
 
-/// (indirizzo, byte) dell'archivio firmware, se il loader l'ha lasciato.
-pub fn fw_module() -> Option<(usize, usize)> {
+/// L'archivio firmware, se il loader l'ha lasciato.
+pub fn fw_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x638);
-    (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
+    let ok = rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX;
+    // SAFETY: zona copiata dal loader e tolta all'allocatore (`init_phys`): nessuno ci scrive.
+    ok.then(|| unsafe { core::slice::from_raw_parts(FW_BASE as *const u8, len) })
 }
 
-/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 84 MB e lascia a 0x6A0
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 88 MB e lascia a 0x6A0
 /// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
-const UC_BASE: usize = 0x0540_0000;
-const UC_MAX: usize = 0x00A0_0000;
+const UC_BASE: usize = 0x0580_0000;
+const UC_MAX: usize = 0x0080_0000;
 
 pub fn ucode_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
@@ -131,7 +133,7 @@ pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
     // Buchi in ordine di indirizzo.
-    let holes = [fw_module().map_or((0, 0), |(b, n)| (b, b + n)), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
+    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
