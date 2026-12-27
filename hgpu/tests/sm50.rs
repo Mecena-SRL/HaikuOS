@@ -4,8 +4,8 @@ mod caso;
 mod warp;
 
 use caso::{Caso, Rng, TASTES};
-use haiku_gpu::sm50::{buffer, emit, Kernel};
-use haiku_gpu::{cpu, kernels, resize, rgba32, AtomOp, BinOp, Error, Mem, Program, R};
+use haiku_gpu::nv::{self, buffer, Arch, Kernel};
+use haiku_gpu::{cpu, kernels, resize, rgba32, AtomOp, BinOp, Code, Error, Mem, Program, R};
 use warp::{Ram, Warp};
 
 /// I bit `lo..lo + n` del descrittore di un lancio.
@@ -13,8 +13,13 @@ fn field(q: &[u32; 64], lo: usize, n: u32) -> u32 {
     q[lo / 32] >> (lo % 32) & ((1u64 << n) - 1) as u32
 }
 
-/// Un lancio come lo fa il driver, letto dal suo descrittore: metà programmi come in un Pascal, metà come
-/// in un Maxwell.
+/// Metà programmi per un Pascal, metà per un Maxwell.
+fn emit(p: Code) -> Result<Kernel, Error> {
+    let k = nv::emit(p, Arch::Pascal)?;
+    if k.code.len() / 8 % 2 == 0 { Ok(k) } else { nv::emit(p, Arch::Maxwell) }
+}
+
+/// Un lancio come lo fa il driver, letto dal suo descrittore.
 fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
     let code = warp::decode(&k.code);
     let threads = threads.next_multiple_of(block);
@@ -27,8 +32,8 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
         // Una parola a metà in fondo non conta.
         args.extend(bufs.get(b).map_or([0; 3], |v| buffer(va(b), 4 * v.len() as u32 + b as u32 % 4)));
     }
-    let old = k.code.len() / 8 % 2 == 1;
-    let q = k.launch(old, 0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
+    let q = k.launch(0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
+    let old = field(&q, 576, 4) == 7;
     // Dove sta ciò che cambia: versione, profondità, argomenti con la loro misura, attese, registri, pila.
     let (version, deep, addr, len, bars, regs, stack) = if old {
         (0x17, 432, (928, 960, 8), field(&q, 975, 17), 1467, 1496, 1504)
@@ -395,9 +400,9 @@ fn memoria_del_blocco_pulita() {
 #[test]
 fn programmi_del_sistema() {
     fn see<const N: usize>(name: &str, p: &Program<N>) {
-        let k = emit(p.code().unwrap()).unwrap();
+        let k = nv::emit(p.code().unwrap(), Arch::Pascal).unwrap();
         let code = warp::decode(&k.code);
-        let regs = field(&k.launch(false, 0, 0, 1), 984, 8);
+        let regs = field(&k.launch(0, 0, 1), 984, 8);
         println!("{name}: {} istruzioni, {} cicli, {regs} registri", code.len(), code.iter().map(|i| i.delay).sum::<u32>());
     }
     fn made(f: fn(&mut Program<128>)) -> Program<128> {

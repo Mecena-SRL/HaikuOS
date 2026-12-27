@@ -227,6 +227,17 @@ impl Diapason {
     pub(super) fn disegna(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let b = self.banco(cx.th);
         self.zone.clear();
+        if !self.con.foglio {
+            return self.tutto(cx, p, &b, r);
+        }
+        // Sotto a un foglio niente risponde al puntatore.
+        let (mano, nomi) = (p.mano.take(), p.nomi.len());
+        self.tutto(cx, p, &b, r);
+        p.mano = mano;
+        p.nomi.truncate(nomi);
+        self.foglio(cx, p, &b, r);
+    }
+    fn tutto(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
         self.conta_accordi();
         p.fill(r, b.giunto);
         // In fondo i tasti, quando si suona dal vivo.
@@ -238,18 +249,18 @@ impl Diapason {
         let note = if self.facile && r.h >= 300 { self.alto_sotto(r.h) } else if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
         let intero = r;
         if self.momento > 0 {
-            if self.canta_su() { self.disegna_canta(cx, p, &b, r) } else { self.disegna_mixa(cx, p, &b, r) }
+            if self.canta_su() { self.disegna_canta(cx, p, b, r) } else { self.disegna_mixa(cx, p, b, r) }
             if tasti > 0 {
-                self.tastiera(p, &b, sotto);
+                self.tastiera(p, b, sotto);
             }
-            return self.finestra(cx, p, &b, intero);
+            return self.finestra(cx, p, b, intero);
         }
         let lato = if self.lato && !self.facile && r.w >= 720 { LATO } else { 0 };
         // Semplice non ha attrezzi: sopra alle tracce c'è subito il righello.
         let capo = if self.facile { 0 } else { CAPO };
         let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h - note - (note > 0) as i32);
         if lato > 0 {
-            self.di_lato(cx, p, &b, Rect::new(br.r() + 1, r.y, lato, r.h));
+            self.di_lato(cx, p, b, Rect::new(br.r() + 1, r.y, lato, r.h));
         }
         let testa = if br.w < 620 { 150 } else { TESTA };
         // Lavorando sugli accordi, il righello ne ha una riga.
@@ -278,9 +289,9 @@ impl Diapason {
         }
 
         let old = p.clip_to(Rect::new(c.x, br.y, c.w, br.h));
-        self.righello(p, &b, Rect::new(c.x, br.y + capo, c.w, righello));
+        self.righello(p, b, Rect::new(c.x, br.y + capo, c.w, righello));
         p.restore(old);
-        self.tracce(cx, p, &b, Rect::new(br.x, c.y, testa, c.h));
+        self.tracce(cx, p, b, Rect::new(br.x, c.y, testa, c.h));
         // Ingrandito, una barra in fondo dice dove si è e ci porta altrove.
         let (vista, tutto) = (c.w as i64 * 64 * self.song.bar() as i64 / self.zoom.max(1) as i64, self.lungo() as i64 * self.song.bar() as i64);
         if vista < self.song.end() as i64 {
@@ -302,15 +313,15 @@ impl Diapason {
         }
         if note > 0 {
             let q = Rect::new(br.x, intero.b() - note, br.w, note);
-            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else if self.con_musica() { self.pannello_musica(cx, p, &b, q) } else if self.con_strumento() { self.pannello_suono(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
+            if self.con_accordi() { self.pannello_accordi(cx, p, b, q) } else if self.con_musica() { self.pannello_musica(cx, p, b, q) } else if self.con_strumento() { self.pannello_suono(cx, p, b, q) } else { self.note(cx, p, b, q) }
             if !self.facile {
                 crate::ui::bordo(p, 2, q, cx.th);
             }
         }
         if tasti > 0 {
-            self.tastiera(p, &b, sotto);
+            self.tastiera(p, b, sotto);
         }
-        self.finestra(cx, p, &b, intero);
+        self.finestra(cx, p, b, intero);
     }
 
     fn righello(&mut self, p: &mut Painter, b: &Banco, r: Rect) {

@@ -25,6 +25,7 @@ const ETICHETTE: i32 = 84;
 pub(super) const OBIETTIVO: f32 = -14.0;
 /// A quanto si calcola per misurare: a 16 kHz gli acuti si ripiegano e la misura sale di quasi 3 dB.
 const HZ: u32 = 24_000;
+pub(super) const ONDA: u64 = 50;
 
 /// Il volume di tutto il brano, calcolato un pezzetto per volta mentre non suona.
 #[derive(Default)]
@@ -34,6 +35,8 @@ pub struct Volume {
     pub(super) di: u32,
     /// Il volume ogni quarto di secondo, in LUFS.
     punti: Vec<f32>,
+    /// Punta e forza ogni `ONDA` millisecondi: il brano in un'onda.
+    pub(super) onda: Vec<[f32; 2]>,
     quanti: usize,
     pub tutto: Option<(f32, f32)>,
 }
@@ -272,6 +275,7 @@ impl Diapason {
             (v.di, v.motore, v.tutto) = (self.versione, None, None);
             v.quanti = (self.song.ms(dura) / 250 + 4) as usize;
             v.punti.clear();
+            v.onda.clear();
             let s = Song { cycle_on: false, click: false, ..self.song.clone() };
             v.motore = Some((self.motore.fuori_linea(&s, HZ), Loudness::new(HZ, 2)));
             return true;
@@ -281,6 +285,12 @@ impl Diapason {
         e.render(&mut q);
         let (a, b): (Vec<f32>, Vec<f32>) = q.chunks_exact(2).map(|f| (f[0] as f32 / 32768.0, f[1] as f32 / 32768.0)).unzip();
         l.push(&a, &b);
+        let n = (HZ as u64 * ONDA / 1000) as usize;
+        v.onda.extend(a.chunks(n).zip(b.chunks(n)).map(|(a, b)| {
+            let f = |x: &[f32]| x.iter().fold((0.0f32, 0.0f32), |(p, q), &v| (p.max(v.abs()), q + v * v));
+            let ((p, q), (r, s)) = (f(a), f(b));
+            [p.max(r), prisma::audio::math::sqrt((q + s) / (2 * n) as f32)]
+        }));
         v.punti.push(l.momentary().max(-99.0));
         if v.punti.len() >= v.quanti {
             v.tutto = Some((l.integrated(), l.peak()));
@@ -306,7 +316,7 @@ impl Diapason {
         }
         y += 32;
         for (i, s) in t.fxs.iter().enumerate() {
-            if y + 25 > r.b() - 200 {
+            if y + 25 > r.b() - 264 {
                 break;
             }
             let z = Rect::new(x - 4, y, w + 8, 23);
@@ -321,7 +331,7 @@ impl Diapason {
         b.testo(p, Rect::new(x + 17, y, w - 20, 24), 1, "Effetto", tc, false);
         self.zone.push((z, Zona::Piu(c)));
         y += 32;
-        if c < self.song.tracks.len() && y + 90 < r.b() - 120 {
+        if c < self.song.tracks.len() && y + 90 < r.b() - 184 {
             p.fill(Rect::new(r.x, y, r.w, 1), b.giunto);
             b.testo(p, Rect::new(x, y + 6, w, 24), 1, "Mandate", b.ink, true);
             y += 34;
@@ -333,8 +343,10 @@ impl Diapason {
                 y += 26;
             }
         }
-        // L'uscita: adesso, e tutto il brano.
-        let y = r.b() - 116;
+        // In fondo il brano esce; sopra l'uscita: adesso, e tutto il brano.
+        let q = Rect::new(x, r.b() - 48, w, 32);
+        self.bottone_condividi(p, b, q);
+        let y = q.y - 116;
         p.fill(Rect::new(r.x, y, r.w, 1), b.giunto);
         b.testo(p, Rect::new(x, y + 6, w, 22), 1, "Uscita", b.ink, true);
         for (k, l) in self.motore.livelli.1.into_iter().enumerate() {

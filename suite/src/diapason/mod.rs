@@ -9,6 +9,7 @@
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 pub mod accordi;
 pub mod carattere;
+pub mod consegna;
 mod deck;
 pub mod gen;
 pub mod mano;
@@ -390,6 +391,11 @@ pub struct Song {
     pub tracks: Vec<Track>,
     pub master: Track,
     pub markers: Vec<Marker>,
+    /// L'etichetta di quando il brano esce: vuoti, li sa chi lo consegna (il nome del file, chi usa il computer).
+    pub titolo: String,
+    pub autore: String,
+    /// Un numero d'ordine fra le copertine pronte, o il posto di un'immagine.
+    pub copertina: String,
     /// Il testo da cantare, una frase dopo l'altra.
     pub versi: Vec<parole::Verso>,
     /// Ciclo in battute [da, a) e se è attivo.
@@ -420,6 +426,9 @@ impl Default for Song {
             sig: (4, 4),
             tracks: Vec::new(),
             master: Track::new(Kind::Master, 0),
+            titolo: String::new(),
+            autore: String::new(),
+            copertina: String::new(),
             markers: Vec::new(),
             versi: Vec::new(),
             cycle: (0, 4),
@@ -602,6 +611,11 @@ impl Song {
             "diapason 3\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\n",
             self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8
         );
+        for (k, v) in [("titolo", &self.titolo), ("autore", &self.autore), ("copertina", &self.copertina)] {
+            if !v.is_empty() {
+                s += &format!("{k} {v}\n");
+            }
+        }
         for m in &self.markers {
             s += &format!("marcatore {} {} {}\n", m.at, m.len, m.name);
         }
@@ -797,6 +811,9 @@ impl Song {
                     let (at, len) = (num()?.min(MAX_BARS - 1), num()?.clamp(1, MAX_BARS));
                     song.markers.push(Marker { at, len, name: it.next().unwrap_or("Sezione").into() });
                 }
+                "titolo" => song.titolo = rest.into(),
+                "autore" => song.autore = rest.into(),
+                "copertina" => song.copertina = rest.into(),
                 "verso" => {
                     let mut it = rest.splitn(3, ' ');
                     let mut num = || it.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(|| bad(l));

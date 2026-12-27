@@ -380,6 +380,17 @@ impl Diapason {
         self.zone.extend(zone);
     }
 
+    /// Quanto è alto il brano, a parole.
+    pub(super) fn dice_volume(&self, b: &Banco) -> (&'static str, Color) {
+        match self.mx.volume.tutto {
+            None => ("Lo ascolto tutto…", b.ink3),
+            Some((_, punta)) if punta > -0.1 => ("In qualche punto gracchia: abbassa le tracce", b.ambra),
+            Some((l, _)) if l < mixer::OBIETTIVO - 3.0 => ("Più piano degli altri brani", b.ink2),
+            Some((l, _)) if l > mixer::OBIETTIVO + 3.0 => ("Più forte degli altri brani", b.ink2),
+            _ => ("Alto quanto gli altri brani", b.ink2),
+        }
+    }
+
     /// I quattro caratteri, quanto, e se il brano è forte come gli altri.
     fn tutto_il_brano(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
         p.fill(r, b.carta);
@@ -415,17 +426,13 @@ impl Diapason {
             p.rrect(Rect::new(x, barra.y, posto(l).max(6), 6), 3, b.ink3);
         }
         p.fill(Rect::new(x + posto(mixer::OBIETTIVO), barra.y - 3, 2, 12), b.ink2);
-        let (dice, col) = match self.mx.volume.tutto {
-            None => ("Lo ascolto tutto…", b.ink3),
-            Some((_, punta)) if punta > -0.1 => ("In qualche punto gracchia: abbassa le tracce", b.ambra),
-            Some((l, _)) if l < mixer::OBIETTIVO - 3.0 => ("Più piano degli altri brani", b.ink2),
-            Some((l, _)) if l > mixer::OBIETTIVO + 3.0 => ("Più forte degli altri brani", b.ink2),
-            _ => ("Alto quanto gli altri brani", b.ink2),
-        };
+        let (dice, col) = self.dice_volume(b);
         b.testo(p, Rect::new(x, y + 52, w, 24), 1, dice, col, false);
-        if ha.is_some() && r.b() - y > 150 {
-            let q = Rect::new(x, r.b() - 52, w, 34);
-            p.fill(Rect::new(r.x, q.y - 16, r.w, 1), b.giunto);
+        let q = Rect::new(x, r.b() - 52, w, 34);
+        p.fill(Rect::new(r.x, q.y - 16, r.w, 1), b.giunto);
+        self.bottone_condividi(p, b, q);
+        if ha.is_some() && q.y - y > 150 {
+            let q = Rect::new(x, q.y - 60, w, 34);
             b.bottone(p, q, if self.fac.era.is_some() { "Torna a com'è adesso" } else { "Senti com'era" }, self.fac.era.is_some());
             self.zone.push((q, Zona::Faci(Cosa::Era)));
         }
