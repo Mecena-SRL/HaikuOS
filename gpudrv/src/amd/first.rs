@@ -1,7 +1,7 @@
 //! Ciò che la prima GCN fa in un altro modo. Non c'è un processore per i comandi di calcolo: passa tutto da quello
 //! della grafica, che ha tre code, e il driver usa la prima. Nessuno sa fermare un lancio senza fine: riparte da capo
-//! tutto il motore. Registri, valori e ordine da amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu/gfx_v6_0.c`; Copyright ©
-//! Advanced Micro Devices, Inc., licenza MIT).
+//! tutto il motore. Registri, valori e ordine da amdgpu e da radeon (Linux, `drivers/gpu/drm`:
+//! `amd/amdgpu/gfx_v6_0.c`, `radeon/si.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
 
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;

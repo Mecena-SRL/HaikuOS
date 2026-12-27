@@ -1044,6 +1044,7 @@ impl banco::Fake for Fake {
     const KINDS: usize = KINDS.len();
     /// La scheda parte da un reciproco che arrotonda a modo suo.
     const DIV: bool = false;
+    const BLOCK: u32 = 128;
 
     fn new(kind: usize) -> Fake {
         Fake::new(&KINDS[kind], None)

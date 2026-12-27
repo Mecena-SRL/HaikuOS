@@ -135,7 +135,7 @@ pub fn paging(m: &Model) -> Vec<Reg> {
     t.extend([(0x80c, 0x55, 0), (0x80a, 0x55, 0), (0x80b, 0x55, 0x3ff_ffff), (0x80d, 0x55, (m.base >> 12) as u32), (0x819, 0x5a0, if first { 0x55b } else { 0x5db })].map(sure));
     t.extend((if first { [(0x500, 0xc17_0000, 0xb_8603), (0x502, 0x802a_8055, 0x14_8009)] } else { [(0x500, 0xc17_0000, 0xc0f_8e03), (0x502, 0x802a_8055, 0x8034_8049)] }).map(sure));
     // VM_CONTEXT0 e 1_CNTL, _CNTL2, VM_L2_CONTEXT1_IDENTITY_.. e _PHYSICAL_OFFSET.
-    t.extend([(0x501, 0x40_0000, if bare { 3 } else { 0x40_0003 }), (0x504, 0xff_fe06, if first { 0x11 } else { 0xff_fe11 }), (0x505, 0x300_0004, if bare { 0x9_2493 } else { 0x49_2493 }), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
+    t.extend([(0x501, 0x40_0000, if bare { 3 } else { 0x40_0003 }), (0x504, 0xff_fe06, if first { 0x11 } else { 0xff_fe11 }), (0x505, if first { 0x370_0004 } else { 0x300_0004 }, if bare { 0x9_2493 } else { 0x49_2493 }), (0x50c, 1, 0), (0x50d, 1, 4), (0x575, 1, 0), (0x576, 1, 0), (0x577, 1, 0)].map(sure));
     // Ciò che dipende da dove stanno le cose: la fine della memoria, la pagina a perdere, inizio e fine dei due spazi,
     // chi sbaglia; le tabelle di tutti gli spazi; la risposta di chi dimentica; chi svuota HDP.
     t.extend([0x80e, 0x80f, 0x557, 0x55f, 0x558, 0x560, 0x546, 0x547, 0x51f, 0x1520].into_iter().chain((0..16).map(top)).map(|r| (r, 0x55, None)));

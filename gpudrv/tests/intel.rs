@@ -943,6 +943,7 @@ type G = Intel<'static, Fake, Fake>;
 impl banco::Fake for Fake {
     type Gpu = G;
     const KINDS: usize = KINDS.len();
+    const BLOCK: u32 = 512;
 
     fn new(kind: usize) -> Fake {
         Fake::new(&KINDS[kind])
