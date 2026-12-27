@@ -223,6 +223,15 @@ fn chiede() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
 }
 
+/// Quello che chiede una suite da ufficio (`apps/win/ufficio.c`): errori precisi sui percorsi, codice in un blocco qualunque, lavori in
+/// disparte, la coda, e gli appunti come oggetto, che si fa vivo solo quando serve.
+#[test]
+fn ufficio() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-ufficio-x86_64.exe")], "", None, |_| {});
+    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
+}
+
 /// Le finestre (`apps/huser`), provate da `apps/win/finestra.c`: gli eventi che darebbe la scrivania, uno ogni volta che
 /// il programma è fermo. Con `FOTO=cartella` salva quello che si vede.
 #[test]
