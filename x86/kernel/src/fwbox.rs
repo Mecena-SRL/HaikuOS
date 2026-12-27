@@ -19,11 +19,12 @@ pub const BLUETOOTH: &str = "bluetooth";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 85] = [
+const LIST: [(&str, &str, usize, &str); 86] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
     // Una generazione di schede per archivio (firmware/amdgpu/SOURCE.md).
+    (AMD, "gcn1.tar.lzma", 12416, "6489c24a9a227422c70d697cf268ff30a992ada27adc6ec61b991370a8294206"),
     (AMD, "gcn2.tar.lzma", 19283, "2622fa153c89d5d9513ac5ac213bfd591cb0ac1485f35197360d273edd724e3b"),
     (AMD, "gcn3.tar.lzma", 270114, "355704477a33b3246de2b098765e3cc41c21925663f222818f27c37c642a877e"),
     (AMD, "rdna1.tar.lzma", 372697, "cac38bd5dff6eb0ba2463b146f9b81f9e698972b9afa1f82bee6c657e7a4c438"),

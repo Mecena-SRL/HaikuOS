@@ -1,4 +1,4 @@
-# Firmware delle GPU AMD, dalle GCN 2 alle RDNA 2
+# Firmware delle GPU AMD, dalla prima GCN alle RDNA 2
 
 - Di AMD, chiusi e firmati: li controlla e li avvia il processore di sicurezza della scheda; prima delle Vega, chi governa la corrente; prima della terza GCN li scrive il driver nella scheda. Qui non si guardano dentro, tranne le intestazioni descritte nei sorgenti aperti di Linux (`amdgpu_ucode.h`, MIT).
 - Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `69bc1ab24120d05e10f9a223f7ef49a517d0cbf1`, cartella `amdgpu/`, file non modificati. Scaricati dal 22 al 27/12/2026.
@@ -13,6 +13,7 @@
 | | `vangogh`, `rembrandt` | `toc sdma ce pfp me mec rlc` | `vangogh_*`, `yellow_carp_*` |
 | | `raphael` | gli stessi | `psp_13_0_5_toc`, `sdma_5_2_6`, `gc_10_3_6_*` |
 | | `mendocino` | gli stessi | `psp_13_0_8_toc`, `sdma_5_2_7`, `gc_10_3_7_*` |
+| `gcn1` | `tahiti`, `pitcairn`, `verde`, `oland`, `hainan` | `pfp me ce rlc` | uguale |
 | `gcn2` | `bonaire`, `hawaii`, `kabini`, `mullins` | `mec rlc` | uguale |
 | | `kaveri` | `mec mec2 rlc` | uguale |
 | `gcn3` | `topaz`, `tonga`, `fiji`, `vegam` | `smc rlc ce pfp me mec sdma sdma1` | uguale |
