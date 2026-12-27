@@ -414,6 +414,9 @@ impl Bus {
     /// Legge quello che è arrivato e lo porta dove deve andare. Vero se c'era qualcosa.
     fn turn(&mut self, sc: &mut Screen) -> bool {
         let mut any = false;
+        if let Some((win, n, kind)) = sc.lost() {
+            self.picked(win, n, kind, &sc.picked);
+        }
         for i in 0..self.clients.len() {
             let c = &mut self.clients[i];
             {
@@ -562,8 +565,11 @@ impl Bus {
             (DESK | ":1.0", LOOK, _) => Err("UnknownProperty"),
             (DESK | ":1.0", FILES, "OpenFile" | "SaveFile") => {
                 let (Some(opt), save, c) = (a.get(2), m.f[3] == "SaveFile", &mut self.clients[i]) else { return Err("InvalidArgs") };
-                let win = sc.windows.iter().rev().find(|w| w.pid == c.pid && !w.popup).map(|w| w.id);
-                let Some(win) = win.filter(|_| sc.pick.is_none()) else { return Err("Failed") };
+                if sc.pick.is_some() {
+                    return Err("Failed");
+                }
+                // 0: non ha finestre, ma può chiedere lo stesso.
+                let win = sc.windows.iter().rev().find(|w| w.pid == c.pid && !w.popup).map_or(0, |w| w.id);
                 let token: String = opt.get("handle_token").s().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", me[1..].replace('.', "_"), if token.is_empty() { "t" } else { &token });
                 sc.pick = Some((win, pick(save, s(1), opt)));
@@ -737,6 +743,16 @@ mod tests {
         assert!(has(all(&seen), "file:///Documenti/%C3%A8%201.txt\0"));
         b.picked(3, 1, 0, &["/altro".into()]);
         assert!(all(&seen).is_empty());
+        // Chi ha appena chiuso l'ultima finestra può chiedere ancora, e riceve la risposta.
+        sc.windows.clear();
+        b.clients[0].buf = ask.clone();
+        b.turn(&mut sc);
+        assert_eq!(sc.pick.take().unwrap().0, 0);
+        all(&seen);
+        sc.picked = vec!["/uno".into()];
+        sc.send(0, screen::Event::Picked { n: 1, kind: 0 });
+        b.turn(&mut sc);
+        assert!(has(all(&seen), "file:///uno\0"));
         for i in 0..ask.len() {
             for v in [0, 1, 0x7F, 0xFF, b'a', b'(', b'v', b'g'] {
                 let mut m = ask.clone();

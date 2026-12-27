@@ -285,7 +285,7 @@ impl Diapason {
         }
         if note > 0 {
             let q = Rect::new(br.x, intero.b() - note, br.w, note);
-            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
+            if self.con_accordi() { self.pannello_accordi(cx, p, &b, q) } else if self.con_musica() { self.pannello_musica(cx, p, &b, q) } else if self.con_strumento() { self.pannello_suono(cx, p, &b, q) } else { self.note(cx, p, &b, q) }
             crate::ui::bordo(p, 2, q, cx.th);
         }
         if tasti > 0 {
@@ -352,6 +352,7 @@ impl Diapason {
             let dentro = p.clip_to(c);
             self.pezzi(p, b, t, q, &mut zone, &mut mano);
             self.sulla_traccia(p, b, t, q);
+            self.linee(p, b, t, q, &mut zone);
             p.restore(dentro);
             self.testa(cx, p, b, t, Rect::new(teste.x, q.y, teste.w, q.h), &mut zone);
         }
@@ -520,11 +521,35 @@ impl Diapason {
         }
     }
 
+    /// Lo stesso strumento registrato dal vero: si scarica, arriva, si apre, suona. Falso se non c'è niente da dire.
+    pub(super) fn dal_vero(&self, p: &mut Painter, b: &Banco, th: &Theme, q: Rect, tr: &Track, zone: &mut Vec<(Rect, Zona)>) -> bool {
+        if tr.patch().recorded().is_none() || tr.sampler.is_some() {
+            return false;
+        }
+        match self.suoni.stato() {
+            Stato::Senza => return false,
+            Stato::Manca => {
+                b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 47 MB" }, b.accento);
+                zone.push((q, Zona::Voce(REGISTRATI)));
+            }
+            Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, th),
+            Stato::Pronti if self.motore.manca(tr) => {
+                b.destra(p, q, 0, "Poca memoria. Riprova", b.accento);
+                zone.push((q, Zona::Voce(REGISTRATI)));
+            }
+            Stato::Pronti => drop(b.destra(p, q, 0, if self.motore.registrata(tr) { "Registrato dal vero" } else { "Apro le registrazioni…" }, b.ink3)),
+        }
+        true
+    }
+
     /// Il pannello di lato: il pezzo scelto, la traccia, il suo volume in grande.
     pub(super) fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
         p.fill(r, b.carta);
         if self.con_accordi() && self.rullo.fuoco {
             return self.lato_accordo(cx, p, b, r);
+        }
+        if self.con_musica() && self.lato_musica(cx, p, b, r) {
+            return;
         }
         let (x, w) = (r.x + 16, r.w - 32);
         b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
@@ -606,22 +631,7 @@ impl Diapason {
         b.testo(p, Rect::new(x, y, w, 26), 1, if tr.kind == Kind::Drummer { "Batteria" } else { "Suono" }, b.ink2, false);
         zone.push((b.tendina(p, cx.icons, Rect::new(x + 60, y, w - 60, 26), tr.patch().name), Zona::Suono));
         y += 26;
-        // Lo stesso strumento registrato dal vero: si scarica, arriva, si apre, suona.
-        if tr.patch().recorded().is_some() && tr.sampler.is_none() {
-            let q = Rect::new(x + 60, y, w - 60, 24);
-            match self.suoni.stato() {
-                Stato::Senza => y -= 24,
-                Stato::Manca => {
-                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 47 MB" }, b.accento);
-                    zone.push((q, Zona::Voce(REGISTRATI)));
-                }
-                Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, cx.th),
-                Stato::Pronti if self.motore.manca(tr) => {
-                    b.destra(p, q, 0, "Poca memoria. Riprova", b.accento);
-                    zone.push((q, Zona::Voce(REGISTRATI)));
-                }
-                Stato::Pronti => drop(b.destra(p, q, 0, if self.motore.registrata(tr) { "Registrato dal vero" } else { "Apro le registrazioni…" }, b.ink3)),
-            }
+        if self.dal_vero(p, b, cx.th, Rect::new(x + 60, y, w - 60, 24), tr, &mut zone) {
             y += 24;
         }
         let q = Rect::new(x, y, w, 26);

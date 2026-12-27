@@ -69,10 +69,10 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
-# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), circa 2,1 MB: il loader ne accetta 4 (`FW_MAX`).
+# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md).
 # Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu nvidia)
-for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; done
+FW_DIRS=(ath9k_htc amdgpu bluetooth nvidia)
+(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} +)
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
@@ -89,6 +89,10 @@ if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
 fi
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
+# Il loader salterebbe un modulo più grande del suo posto (`FW_MAX`, `UC_MAX` in loader.asm).
+for m in nvfw.tar ucode.tar; do
+    [ "$(stat -c %s build/esp/boot/$m)" -le $((0x800000)) ] || { echo "$m troppo grande per il loader"; exit 1; }
+done
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
@@ -97,8 +101,9 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
+# I firmware sono già in memoria col loro modulo: l'installer li prende da lì.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - -C build/esp BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - -C build/esp --exclude=boot/nvfw.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
 [ "$(stat -c %s build/iso/boot/inst.tgz)" -le $((0x1c00000)) ] || { echo "inst.tgz troppo grande per il loader"; exit 1; }
 cp build/esp/boot/ucode.tar build/iso/boot/

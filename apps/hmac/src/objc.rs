@@ -33,6 +33,8 @@ const BUSY: usize = 32;
 const LOADED: usize = 64;
 /// I suoi oggetti non hanno i due numeri davanti.
 const BARE: usize = 128;
+/// Non ce l'abbiamo: sta qui solo perché i programmi la nominano.
+const GAP: usize = 1 << 12;
 
 #[repr(C)]
 pub struct Method { pub sel: Sel, pub types: *const u8, pub imp: usize }
@@ -184,6 +186,8 @@ unsafe fn ready(c: *mut Class) -> &'static mut Rw {
             let s = sel(e.1.as_ptr());
             own.insert(s, Box::into_raw(Box::new(Method { sel: s, types: letters(e.2), imp: e.3 as usize })));
         }
+        // Le celle usano i metodi dei comandi che fanno lo stesso lavoro.
+        for q in knobs::LOANS.iter().filter(|l| !meta && core::ptr::eq(l.0, p)).flat_map(|l| l.1) { for e in between(&raw const __start_metodi, &raw const __stop_metodi).iter().filter(|e| core::ptr::eq(e.0, *q)).flat_map(|e| e.1).filter(|e| !e.0) { let s = sel(e.1.as_ptr()); own.entry(s).or_insert_with(|| Box::into_raw(Box::new(Method { sel: s, types: letters(e.2), imp: e.3 as usize }))); } }
         Rw { name: p.def.name.as_ptr(), size: if meta { 40 } else { above + p.def.fields * 8 }, own, ivars: Vec::new(), props: Vec::new(), protocols: Vec::new(), born: 0, dies: p.def.dies.filter(|_| !meta).map_or(0, |f| f as usize), who: 0, version: 0 }
     } else {
         let ro = &*(((*c).data & !7) as *const Ro);
@@ -275,6 +279,7 @@ unsafe fn wake(c: *mut Class) {
 /// Chi risponde a `s`, quando la classe non se lo ricorda.
 unsafe fn answer(o: Ref, c: *mut Class, s: Sel, st: bool) -> usize {
     rw(c);
+    if cfg!(feature = "spia") { say!("{}[{} {}]\n", if (*c).flags & META != 0 { '+' } else { '-' }, text(runtime::class_getName(if (*c).flags & META != 0 { o as *mut Class } else { c } as _)), text(s as _)); }
     let mut m = method(c, s);
     if m.is_null() && c != &raw const NSObject.meta as *mut Class {
         // La classe può aggiungerlo adesso.
@@ -340,9 +345,24 @@ unsafe extern "C" fn hand(f: *mut Regs, st: usize) -> Ref {
     let to = send!(o, "forwardingTargetForSelector:", s);
     if to != 0 && to != o { return to; }
     if to == 0 && notes::hand_over(o, s, f, st) { return 0; }
+    if st == 0 && lenient(o) {
+        // Un pezzo di AppKit che ci manca: il programma va avanti, e qui si legge quale.
+        static mut SAID: Vec<(usize, Sel)> = Vec::new();
+        let c = if is_meta(*(o as *const *mut Class)) { o } else { *(o as *const usize) };
+        if !(*&raw const SAID).contains(&(c, s)) { (*&raw mut SAID).push((c, s)); say!("hmac: manca {}[{} {}]\n", if c == o { '+' } else { '-' }, text(runtime::class_getName(c as _)), text(s as _)); }
+        ((*f).rax, (*f).r[2], (*f).x[0], (*f).x[1]) = (if bytes(s as _).starts_with(b"init") { o } else { 0 }, 0, [0.0; 2], [0.0; 2]);
+        return 0;
+    }
     if s == sel!("doesNotRecognizeSelector:") { say!("Objective-C: un oggetto senza radice\n"); sys::abort(); }
     send!(o, "doesNotRecognizeSelector:", s => ());
     0
+}
+
+/// Una classe di sistema che non c'è, o una nostra che non sa ancora tutto; i testi, i numeri e gli elenchi invece sanno già dire di no.
+unsafe fn lenient(o: Ref) -> bool {
+    let meta = is_meta(*(o as *const *mut Class));
+    if !meta && (cf::fixed(o) || cf::ours(o)) { return false; }
+    line(if meta { o } else { *(o as *const usize) } as *mut Class).any(|c| (*c).flags & GAP != 0 || ((*c).flags & OURS != 0 && !(*c).up.is_null()))
 }
 
 // Gli oggetti e chi li tiene.
@@ -629,6 +649,7 @@ pub unsafe fn absent(n: &str) -> *mut Class {
     let c = named(n.as_bytes());
     if !c.is_null() { return c; }
     let c = pair(&raw const NSObject.class as *mut Class, give(&[n.as_bytes(), b"\0"].concat()), 0);
+    (*c).flags |= GAP;
     enter(c);
     c
 }

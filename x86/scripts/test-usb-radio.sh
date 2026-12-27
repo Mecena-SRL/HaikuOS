@@ -3,7 +3,7 @@
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
 # Bluetooth trova e abbina una tastiera e un mouse LE e delle cuffie, che tornano da soli dopo spento, stacco e
-# riavvio; alle cuffie arriva una nota intera anche se la scrivania è ferma. Vuole il pacchetto Python `cryptography`.
+# riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware; alle cuffie arriva una nota intera anche se la scrivania è ferma. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -24,10 +24,10 @@ EOF2
 web=$!
 vm=""; wifi=""; bt=""
 trap 'kill $web $wifi $bt $vm 2>/dev/null' EXIT
-accendi() { # registri di seriale, Wi-Fi e Bluetooth
+accendi() { # registri di seriale, Wi-Fi e Bluetooth, marca del Bluetooth
 rm -f build/uw-*.sock
 python3 scripts/usb-radio-finta.py build/uw-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw 7301 7302 >$2 2>&1 & wifi=$!
-python3 scripts/usb-radio-finta.py build/uw-b.sock bt $1 build/uw-chiavi.json >$3 2>&1 & bt=$!
+python3 scripts/usb-radio-finta.py build/uw-b.sock bt $1 build/uw-chiavi.json $4 >$3 2>&1 & bt=$!
 for _ in $(seq 50); do [ -S build/uw-w.sock ] && [ -S build/uw-b.sock ] && break; sleep 0.1; done
 timeout 280 qemu-system-x86_64 -smp ${SMP:-2} -m 512M -display none -device VGA,vgamem_mb=16 -no-reboot -snapshot \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=$D,format=raw,if=ide,index=1,media=disk,snapshot=off -serial file:$1 \
@@ -38,7 +38,7 @@ timeout 280 qemu-system-x86_64 -smp ${SMP:-2} -m 512M -display none -device VGA,
   -qmp unix:build/uw-qmp.sock,server,nowait >/dev/null 2>build/usb-radio-qemu.log &
 vm=$!
 }
-accendi $L $W $B
+accendi $L $W $B Intel
 aspetta() { # $1 testo, $2 volte, $3 secondi
   local c; for _ in $(seq $(($3 * 5))); do c=$(grep -caE "$1" $L 2>/dev/null); [ "${c:-0}" -ge "$2" ] && return 0; sleep 0.2; done; return 1
 }
@@ -54,6 +54,8 @@ EOF2
 }
 MB="2097152 byte giusti"
 aspetta "prova wifi Studio:.*byte" 1 170
+c "firmware intero, 801016 byte" "Bluetooth: firmware di un Intel" $B
+c "bluetooth: firmware ibt-20-1-3.sfi" "Bluetooth: caricato"
 c "bluetooth: a0:02:03:04:05:06, HCI 12, produttore 10" "Bluetooth dietro un hub: acceso"
 c "firmware intero, 51008 byte" "Wi-Fi: firmware caricato" $W
 c "chip 140 rev 1, MAC 00:22:33:44:55:66" "Wi-Fi: chip ed EEPROM"
@@ -102,15 +104,16 @@ c "bluetooth: dispositivi salvati" "Bluetooth: abbinati salvati"
 kill -USR1 $bt; sleep 0.3
 aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"
 kill -USR1 $bt
-aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: acceso"
+aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: di nuovo il firmware, poi acceso"
 aspetta "prova dopo lo stacco: tornati" 1 15; esito $? "Bluetooth riattaccato: tornano da soli"
 kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
-L2=build/usb-radio-2.log; rm -f $L2; accendi $L2 build/usb-wifi-2.log build/usb-bt-2.log
+L2=build/usb-radio-2.log; rm -f $L2; accendi $L2 build/usb-wifi-2.log build/usb-bt-2.log Realtek
 P=$L; L=$L2
+aspetta "bluetooth: firmware rtl8761bu_fw.bin" 1 60; esito $? "Bluetooth: firmware di un Realtek"
 aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio la rete torna da sola"
 aspetta "prova dopo il riavvio: tornati" 1 30; esito $? "Bluetooth: dopo il riavvio tornano da soli"
 kill $vm; wait $vm 2>/dev/null
-grep -aE "wifi" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
+grep -aE "wifi|bluetooth" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
 L=$P
 grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 12 $B; grep -v terminating build/usb-radio-qemu.log | head -5
 if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
