@@ -16,7 +16,7 @@ pub mod avi;
 pub mod ivf;
 pub mod mkv;
 pub mod mp4;
-mod nal;
+pub(crate) mod nal;
 pub mod ogg;
 pub mod ts;
 pub mod y4m;

@@ -21,6 +21,7 @@ pub use hkv::{HkvDecoder, HkvEncoder};
 pub use yuv::{Colors, Matrix};
 
 use crate::container::{self, Codec, Demuxed, Packet, Track};
+use crate::mem::Free;
 use crate::{image, Error, Image, Result};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
@@ -131,28 +132,38 @@ pub fn animation(b: &[u8]) -> Result<Vec<image::Frame>> {
     }
 }
 
+/// Pixel che un pacchetto solo può far decodificare: di solito è un fotogramma, qui ce ne stanno quattro dei più grandi. Un file
+/// fatto apposta ne mette migliaia.
+pub(crate) const WORK: usize = 4 * image::MAX_PX as usize;
+
+/// Conta un fotogramma da `px` pixel; quelli piccoli costano comunque qualcosa.
+pub(crate) fn toll(left: &mut usize, px: usize) -> Result<()> {
+    *left = left.checked_sub(px + (1 << 16)).ok_or(Error::Unsupported)?;
+    Ok(())
+}
+
 /// Decoder di una traccia video: VP8 e VP9, HKV, MJPEG/PNG (un'immagine per pacchetto) e grezzo I420.
 pub enum Decoder {
-    Film(alloc::boxed::Box<hvideo::Decoder>),
+    Film(alloc::boxed::Box<hvideo::Decoder>, Free),
     Hkv(alloc::boxed::Box<HkvDecoder>),
-    Still,
-    I420(u32, u32),
+    Still(Free),
+    I420(u32, u32, Free),
     /// Decoder del registro di sistema ([`crate::codec`]): H.264, H.265, AV1 e quelli che verranno.
     Ext(alloc::boxed::Box<dyn crate::codec::VideoDecoder>),
 }
 
 impl Decoder {
     pub fn new(t: &Track) -> Result<Decoder> {
-        let film = |c| Decoder::Film(hvideo::Decoder::new(c, image::MAX_PX as usize).into());
+        let film = |c| Decoder::Film(hvideo::Decoder::new(c, image::MAX_PX as usize).into(), t.free);
         Ok(match t.codec {
             Codec::Vp8 => film(hvideo::Codec::Vp8),
             Codec::Vp9 => film(hvideo::Codec::Vp9),
             Codec::Hkv => Decoder::Hkv(HkvDecoder::new().into()),
-            Codec::Mjpeg | Codec::Png => Decoder::Still,
+            Codec::Mjpeg | Codec::Png => Decoder::Still(t.free),
             // 12 bit per pixel: 4:2:0 a 8 bit (p10/p12 hanno campioni da 2 byte)
             Codec::Raw if &t.tag == b"I420" && t.bits <= 12 => {
                 image::check_dims(t.w, t.h)?;
-                Decoder::I420(t.w, t.h)
+                Decoder::I420(t.w, t.h, t.free)
             }
             _ => Decoder::Ext(crate::codec::video_decoder(t)?),
         })
@@ -161,13 +172,17 @@ impl Decoder {
     /// Fotogramma del pacchetto; `None` se non va mostrato (altref di VP8 e VP9).
     pub fn decode(&mut self, p: &[u8]) -> Result<Option<Shot>> {
         Ok(match self {
-            Decoder::Film(d) => d.decode(p, hvideo::team())?.map(Shot::Film),
+            Decoder::Film(d, free) => {
+                d.room(free.share(1));
+                d.decode(p, hvideo::team())?.map(Shot::Film)
+            }
             Decoder::Hkv(d) => Some(Shot::Yuv(d.decode(p)?.clone())),
             Decoder::Ext(d) => d.decode(p)?.map(Shot::Yuv),
-            Decoder::Still => Some(Shot::Rgb(image::decode(p)?)),
-            &mut Decoder::I420(w, h) => {
+            Decoder::Still(free) => Some(Shot::Rgb(image::decode_within(p, image::Room { bytes: free.share(1) as u64, ..image::Room::WHOLE })?)),
+            &mut Decoder::I420(w, h, free) => {
                 let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
                 let p = p.get(..n + 2 * c).ok_or(Error::Eof)?;
+                free.need(p.len())?;
                 Some(Shot::Yuv(Frame { w, h, y: p[..n].to_vec(), u: p[n..n + c].to_vec(), v: p[n + c..].to_vec(), colors: Colors::default(), key: true }))
             }
         })
@@ -177,7 +192,7 @@ impl Decoder {
     /// produrre l'immagine), falso se va decodificato come gli altri.
     fn skip(&mut self, p: &[u8]) -> bool {
         match self {
-            Decoder::Still | Decoder::I420(..) => {}
+            Decoder::Still(_) | Decoder::I420(..) => {}
             Decoder::Ext(d) => d.skip(p),
             _ => return false,
         }
@@ -227,8 +242,8 @@ pub struct Movie {
     img: Option<Image>,
 }
 
-/// Fotogrammi decodificati tenuti in memoria quando i B-frame cambiano l'ordine.
-const HELD: usize = 10;
+/// Fotogrammi decodificati tenuti in memoria quando i B-frame cambiano l'ordine, e quanti almeno se ne resta poca.
+const HELD: [usize; 2] = [10, 4];
 
 impl Movie {
     pub fn open(b: &[u8]) -> Result<Movie> {
@@ -238,8 +253,9 @@ impl Movie {
     /// Si prende i pacchetti del video; gli altri restano a chi suona.
     pub fn take(d: &mut Demuxed) -> Result<Movie> {
         let (track, dec) = d.tracks.iter().filter(|t| t.video).find_map(|t| Decoder::new(t).ok().map(|d| (t.clone(), d))).ok_or(Error::Unsupported)?;
-        let (mut packets, rest): (Vec<Packet>, _) = core::mem::take(&mut d.packets).into_iter().partition(|p| p.track == track.id);
-        d.packets = rest;
+        let mut packets = container::take(&mut d.packets, &track)?;
+        // per ordinarli e per gli indici qui sotto
+        track.free.need(4 * packets.len() * size_of::<Packet>())?;
         // ordine di decodifica: quello del file, ma per dts se il contenitore li ha mescolati
         if packets.windows(2).any(|w| w[1].dts < w[0].dts) {
             packets.sort_by_key(|p| p.dts);
@@ -346,9 +362,10 @@ impl Movie {
                 let i = self.by_dpos[self.next];
                 self.next += 1;
                 if let Ok(Some(s)) = self.dec.decode(&self.packets[i].data) {
+                    let (w, h) = s.size();
                     self.held.insert(i, Arc::new(s));
                     // via il più vecchio nel tempo, mai quello che si cerca
-                    while self.held.len() > HELD {
+                    while self.held.len() > HELD[!self.track.free.room(16 * w as usize * h as usize) as usize] {
                         let old = *self.held.keys().find(|&&k| k != want).unwrap_or(&i);
                         self.held.remove(&old);
                     }

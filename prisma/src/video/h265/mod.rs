@@ -22,8 +22,10 @@ use self::recon::{Band, View};
 use self::slice::{Ctu, Reader, Scans};
 use self::syntax::{Pps, SliceHeader, SliceType, Sps};
 use super::yuv::{Colors, Matrix};
+use super::{toll, WORK};
 use crate::codec::VideoDecoder;
-use crate::container::Track;
+use crate::container::{nal::split, Track};
+use crate::mem::Free;
 use crate::video::h264::recon::Wave;
 use crate::video::h264::syntax::unescape;
 use crate::{Error, Result};
@@ -67,30 +69,9 @@ pub struct H265Decoder {
     scans: Scans,
     prev_hdr: Option<SliceHeader>,
     err: Option<Error>,
-}
-
-fn annexb_split(d: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= d.len() {
-        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let mut v = Vec::new();
-    for (k, &s) in starts.iter().enumerate() {
-        let mut e = if k + 1 < starts.len() { starts[k + 1] - 3 } else { d.len() };
-        while e > s && d[e - 1] == 0 {
-            e -= 1;
-        }
-        if e > s {
-            v.push(&d[s..e]);
-        }
-    }
-    v
+    free: Free,
+    /// Pixel che questo pacchetto può ancora far decodificare.
+    left: usize,
 }
 
 impl H265Decoder {
@@ -116,6 +97,8 @@ impl H265Decoder {
             scans: Scans::new(),
             prev_hdr: None,
             err: None,
+            free: Free::default(),
+            left: 0,
         };
         if config.len() >= 23 && config[0] == 1 {
             d.nal_len = (config[21] & 3) as usize + 1;
@@ -133,7 +116,7 @@ impl H265Decoder {
                 }
             }
         } else if !config.is_empty() {
-            for n in annexb_split(config) {
+            for n in split(config) {
                 d.param_nal(n);
             }
         }
@@ -191,6 +174,8 @@ impl H265Decoder {
     }
 
     fn slice_nal(&mut self, nal: &[u8], t: u8, tid: i32) -> Result<()> {
+        // i suoi byte, l'intestazione e i riferimenti
+        self.free.need(nal.len() + (16 << 10))?;
         let rbsp = unescape(&nal[2..]);
         // nuova immagine?
         if rbsp.first().map_or(false, |b| b & 0x80 != 0) {
@@ -213,13 +198,12 @@ impl H265Decoder {
         if !hdr.dependent {
             let refs = Self::refs(cur, &hdr)?;
             let no_backward = refs.iter().flatten().all(|r| r.poc <= cur.pic.poc);
-            cur.slices.push(SliceInfo { hdr: hdr.clone(), refs, no_backward });
+            self.free.push(&mut cur.slices, SliceInfo { hdr: hdr.clone(), refs, no_backward })?;
         } else if cur.slices.is_empty() {
             return Ok(());
         }
         self.prev_hdr = Some(hdr.clone());
-        cur.segments.push(Segment { hdr, data: rbsp, slice: cur.slices.len() - 1 });
-        Ok(())
+        self.free.push(&mut cur.segments, Segment { hdr, data: rbsp, slice: cur.slices.len() - 1 })
     }
 
     /// Le liste di riferimento di una fetta.
@@ -279,32 +263,42 @@ impl H265Decoder {
         if irap && no_rasl {
             self.dpb.clear();
         }
-        let geo = Geo::new(sps, pps)?;
         // RPS
         let (w, hh) = (sps.w as usize, sps.h as usize);
+        toll(&mut self.left, w * hh)?;
+        let geo = Geo::new(sps, pps)?;
+        let (free, left) = (self.free, &mut self.left);
+        let mut new = |poc: i32| -> Result<Pic> {
+            toll(left, w * hh / 4)?;
+            free.need(w * hh * 3 / 2)?;
+            Ok(Pic::new(w, hh, poc))
+        };
         let mut keep: Vec<Arc<Pic>> = Vec::new();
         let mut before = Vec::new();
         let mut after = Vec::new();
         let mut lt = Vec::new();
-        let find = |dpb: &[Arc<Pic>], keep: &mut Vec<Arc<Pic>>, p: i32, mask: i32| -> Arc<Pic> {
+        let mut find = |dpb: &[Arc<Pic>], keep: &mut Vec<Arc<Pic>>, p: i32, mask: i32| -> Result<Arc<Pic>> {
             // Un riferimento che manca si sostituisce con un'immagine grigia.
-            let pic = dpb.iter().find(|e| e.poc & mask == p).cloned().unwrap_or_else(|| Arc::new(Pic::new(w, hh, p)));
+            let pic = match dpb.iter().find(|e| e.poc & mask == p) {
+                Some(p) => p.clone(),
+                None => Arc::new(new(p)?),
+            };
             if !keep.iter().any(|k| Arc::ptr_eq(k, &pic)) {
                 keep.push(pic.clone());
             }
-            pic
+            Ok(pic)
         };
         if !idr {
             for &(d, used) in &h.rps.s0 {
                 let p = poc + d;
-                let pic = find(&self.dpb, &mut keep, p, -1);
+                let pic = find(&self.dpb, &mut keep, p, -1)?;
                 if used {
                     before.push((pic, p));
                 }
             }
             for &(d, used) in &h.rps.s1 {
                 let p = poc + d;
-                let pic = find(&self.dpb, &mut keep, p, -1);
+                let pic = find(&self.dpb, &mut keep, p, -1)?;
                 if used {
                     after.push((pic, p));
                 }
@@ -312,9 +306,9 @@ impl H265Decoder {
             for &(l, used, present, cycle) in &h.lt {
                 let (p, pic) = if present {
                     let full = poc - (cycle as i32) * max_lsb - (poc & (max_lsb - 1)) + l as i32;
-                    (full, find(&self.dpb, &mut keep, full, -1))
+                    (full, find(&self.dpb, &mut keep, full, -1)?)
                 } else {
-                    let pic = find(&self.dpb, &mut keep, l as i32, max_lsb - 1);
+                    let pic = find(&self.dpb, &mut keep, l as i32, max_lsb - 1)?;
                     (pic.poc, pic)
                 };
                 if used {
@@ -325,7 +319,13 @@ impl H265Decoder {
         self.dpb = keep;
         self.pool.retain(|p| p.w == w && p.h == hh);
         let old = self.pool.iter().position(|p| Arc::strong_count(p) == 1).and_then(|i| Arc::try_unwrap(self.pool.swap_remove(i)).ok());
-        let mut pic = old.unwrap_or_else(|| Pic::new(w, hh, poc));
+        if self.pool.is_empty() {
+            self.spare.clear();
+        }
+        let mut pic = match old {
+            Some(p) => p,
+            None => new(poc)?,
+        };
         pic.poc = poc;
         self.cur = Some(Cur { pic, geo, slices: Vec::new(), segments: Vec::new(), output: h.pic_output, key: irap, before, after, lt });
         Ok(true)
@@ -345,7 +345,7 @@ impl H265Decoder {
         }
         // Per i CTB mai arrivati: l'immagine più vicina nel tempo.
         let last = self.dpb.iter().filter(|p| p.w == w && p.h == g.h && !p.mo.is_empty()).min_by_key(|p| p.poc.abs_diff(poc));
-        let mut read = Reader::new(g, slices, &self.scans, &rows, free);
+        let mut read = Reader::new(g, slices, &self.scans, &rows, free, self.free);
         let view = View { g, rows: &rows, slices, lines: &self.lines, edges: &self.edges, tops: &self.tops, last: last.map(|p| &**p) };
         let filter = g.sps.sao || slices.iter().any(|s| !s.hdr.deblock_disabled);
         let mut err = None;
@@ -390,6 +390,12 @@ impl H265Decoder {
 
     fn finish_picture(&mut self) {
         let Some(mut cur) = self.cur.take() else { return };
+        // righe con la loro memoria di lavoro, moto e immagine in uscita; i livelli chiedono mentre crescono
+        let work = cur.geo.ch.saturating_sub(self.scratch.len()) * (40 << 10);
+        if let Err(e) = self.free.need(4 * cur.pic.w * cur.pic.h + work) {
+            self.err.get_or_insert(e);
+            return;
+        }
         if !self.build(&mut cur) {
             self.pool.push(Arc::new(cur.pic));
             return;
@@ -437,13 +443,14 @@ impl VideoDecoder for H265Decoder {
     fn decode(&mut self, p: &[u8]) -> Result<Option<super::Frame>> {
         self.out = None;
         self.err = None;
+        self.left = WORK;
         let annexb = !self.length_prefixed && p.len() >= 5 && (p[..3] == [0, 0, 1] || p[..4] == [0, 0, 0, 1]) && {
             let l = u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
             !(l > 1 && l <= p.len() - 4 && p[4] & 0x80 == 0)
         };
         let mut first: Option<Error> = None;
         if annexb {
-            for n in annexb_split(p) {
+            for n in split(p) {
                 if let Err(e) = self.handle_nal(n) {
                     first.get_or_insert(e);
                 }
@@ -486,7 +493,7 @@ impl VideoDecoder for H265Decoder {
 
 /// Costruttore per il registro dei codec.
 pub fn make(t: &Track) -> Result<Box<dyn VideoDecoder>> {
-    Ok(Box::new(H265Decoder::new(&t.codec_private)?))
+    Ok(Box::new(H265Decoder { free: t.free, ..H265Decoder::new(&t.codec_private)? }))
 }
 
 #[cfg(test)]

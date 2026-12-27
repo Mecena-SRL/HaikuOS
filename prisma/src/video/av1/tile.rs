@@ -119,6 +119,14 @@ pub struct Work {
 }
 
 impl Work {
+    /// Byte per ogni quadretto, in `mi` e in `txs`.
+    pub const CELL: usize = size_of::<Mi>() + 2;
+
+    /// Byte che `Tile::new` prenderà per un fotogramma di `cells` quadretti.
+    pub fn lacks(&self, cells: usize) -> usize {
+        if self.mi.capacity() < cells { cells * Work::CELL } else { 0 }
+    }
+
     pub fn new() -> Box<Work> {
         let sides = |t: usize| (1usize << W2[t].min(5), 1usize << H2[t].min(5));
         let scan = |t: usize| {

@@ -4,32 +4,8 @@
 use crate::math::sqrt;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-/// Questa resta sempre, per finire il lavoro a metà e per il resto del sistema.
-pub const RESERVE: usize = 16 << 20;
-/// La memoria di chi non dice quanta ne ha.
-pub static PLENTY: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-#[derive(Clone, Copy, Debug)]
-pub struct Free(pub &'static AtomicUsize);
-
-impl Default for Free {
-    fn default() -> Self {
-        Free(&PLENTY)
-    }
-}
-
-impl Free {
-    /// C'è posto per altri `n` byte?
-    pub fn room(self, n: usize) -> bool {
-        self.0.load(Relaxed) >= RESERVE.saturating_add(n)
-    }
-    /// Una parte su `n` della memoria che c'è adesso.
-    pub fn share(self, n: usize) -> usize {
-        self.0.load(Relaxed).saturating_sub(RESERVE) / n
-    }
-}
+use core::sync::atomic::Ordering::Relaxed;
+pub use prisma::mem::{Free, PLENTY, RESERVE};
 
 /// Byte che un elemento o un testo chiede in media agli stili, all'impaginazione e al disegno: chi ne crea li lascia liberi.
 pub const EACH: usize = 800;

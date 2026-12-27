@@ -92,7 +92,7 @@ pub struct Decoder {
     max: usize,
     w: usize,
     h: usize,
-    pool: Pool,
+    pub(crate) pool: Pool,
     /// Ultimo, dorato, alternativo.
     refs: Option<[Arc<Frame>; 3]>,
     pr: Box<Probs>,
@@ -235,7 +235,7 @@ impl Decoder {
 
         let (w, h) = (self.w, self.h);
         let (cols, rows) = (w.div_ceil(16), h.div_ceil(16));
-        let mut cur = self.pool.take(w, h, 16);
+        let mut cur = self.pool.take(w, h, 16)?;
         let f = Planes::new(Arc::get_mut(&mut cur).ok_or(Corrupt)?);
         let refs = self.refs.take();
         let room = &mut *self.room;

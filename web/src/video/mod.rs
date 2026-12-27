@@ -4,7 +4,9 @@
 use crate::mem::Free;
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use prisma::{audio::Stream, container::{demux, Codec}, video::Movie};
+use prisma::audio::{self, Stream};
+use prisma::container::{self, Codec, Format};
+use prisma::video::Movie;
 
 /// Fotogrammi decodificati al più a ogni passo: un processore lento resta indietro e poi salta al prossimo
 /// fotogramma chiave, invece di fermare la scrivania.
@@ -67,11 +69,16 @@ pub fn crowded(free: Free) -> bool {
     HELD.load(Relaxed) > FILES || !roomy(free)
 }
 
-/// Quanta memoria prende al più un decoder: i fotogrammi che tiene (4:2:0), misurati a 1080 righe.
+/// Quanta memoria prende di solito un decoder, misurata: byte per ogni pixel. Se poi ne vuole di più la chiede da sé.
 fn cost(m: &Movie) -> usize {
     let (w, h) = m.shot.as_ref().map_or((m.w, m.h), |s| s.size());
-    let frames = if m.track.codec == Codec::Av1 { 24 } else { 12 };
-    (w as usize * h as usize).saturating_mul(3 * frames) / 2
+    let each = match m.track.codec {
+        Codec::Vp8 => 6,
+        Codec::Vp9 => 12,
+        Codec::Av1 => 34,
+        _ => 20,
+    };
+    (w as usize * h as usize).saturating_mul(each)
 }
 
 /// Un filmato, il suo suono e il tempo di riproduzione.
@@ -98,9 +105,12 @@ pub struct Player {
 
 impl Player {
     /// Apre il filmato fermo sul primo fotogramma, o un file di solo suono. `free`: la memoria che resta al sistema.
+    /// Solo i formati degli altri browser: chi scrive una pagina ne ha meno da provare a rompere.
     pub fn open(src: String, data: &[u8], free: Free) -> Option<Player> {
         let (mut movie, mut audio) = (None, None);
-        if let Ok(mut d) = demux(data) {
+        if let Some(Format::Mp4 | Format::Mkv | Format::Ogg | Format::Adts) = container::sniff(data) {
+            let mut d = container::demux_within(data, free).ok()?;
+            d.tracks.retain(|t| !t.video || matches!(t.codec, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::Vp8 | Codec::Vp9));
             // Il primo fotogramma si decodifica e poi il decoder riposa: una pagina con molti filmati ne accende uno per volta.
             // Se la memoria è presa da altri si apre senza immagine, che arriva quando tocca a lui.
             movie = Movie::take(&mut d).ok().and_then(|mut m| {
@@ -110,8 +120,11 @@ impl Player {
                 (ok && cost(&m) <= BUDGET).then_some(m)
             });
             audio = Stream::track(&mut d);
+        } else if matches!(audio::sniff(data), Some(audio::Format::Wav | audio::Format::Flac | audio::Format::Mp3)) && free.room(data.len()) {
+            audio = Stream::within(data.to_vec(), free).ok();
         }
-        let audio = audio.or_else(|| Stream::open(data.to_vec()).ok());
+        // misure fuori da queste non le suona nessuno
+        let audio = audio.filter(|a| (3000..=768_000).contains(&a.rate) && (1..=32).contains(&a.channels));
         let file = File::new(data.len());
         (movie.is_some() || audio.is_some()).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio, sound: false, attesa: 0, live: None, ritrova: false, free, _file: file })
     }
