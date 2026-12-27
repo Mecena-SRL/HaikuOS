@@ -5,7 +5,7 @@
 //! forma che gli altri accettano:
 //! - `cpu`: interprete, sempre disponibile, è il riferimento;
 //! - `tgsi`: traduzione in testo TGSI per virgl (virtio-gpu 3D);
-//! - `eu` (Intel), `rdna` (AMD), `sm50` (NVIDIA), `ir3` (Qualcomm): istruzioni della scheda, ognuna col
+//! - `eu` (Intel), `rdna` (AMD), `nv` (NVIDIA), `ir3` (Qualcomm): istruzioni della scheda, ognuna col
 //!   suo traduttore.
 #![cfg_attr(not(test), no_std)]
 
@@ -22,6 +22,7 @@ pub mod ir3;
 pub mod jit;
 pub mod kernels;
 pub mod math;
+pub mod nv;
 pub mod op;
 pub mod opt;
 #[cfg(target_arch = "x86_64")]
@@ -30,7 +31,6 @@ pub mod rdna;
 pub mod resize;
 pub mod rgba32;
 pub mod shape;
-pub mod sm50;
 pub mod soft;
 pub mod surface;
 pub mod tgsi;
