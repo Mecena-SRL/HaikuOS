@@ -156,7 +156,8 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
   `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
 - `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
   (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
-  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo.
+  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo. Con X11 nessuno aspetta
+  la risposta dello schermo: quella di un fotogramma si legge al successivo.
 - **Versioni.** Il traduttore non sa che formato avrà un'immagine, e un lettore che va bene per tutti costa. Al momento del disegno si sa: `Versioni`
   (`programmi.rs`) tiene lo stesso programma rifatto per le immagini e i lettori veri, fino a 32 volte; oltre, si usa quello che va bene per tutti.
 - `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
@@ -169,19 +170,20 @@ da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 
 I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
-qua o di là. Di 2.000 disegni, 31 milioni di pixel, ne sono diversi 168. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
+qua o di là. Di 1.600 disegni, 24 milioni di pixel, ne sono diversi 110; in uno solo se ne vedono molti insieme, dove due
+triangoli stanno alla stessa profondità. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
 
 **Quanto va**, fotogrammi al secondo di vkmark a 800×600, quattro core da 2,1 GHz senza scheda, le tre misure una dopo l'altra (`cubo` di vkcube a 1080
-righe: 264 contro 487):
+righe: 399 contro 403):
 
-| Scena | Prima delle versioni e dei blocchi | Adesso | Mesa (lavapipe) |
+| Scena | Il 23 dicembre | Adesso | Mesa (lavapipe) |
 |---|---|---|---|
-| vertex | 291 | 586 | 871 |
-| texture, anisotropy=16 | 135, 133 | 633, 626 | 944, 709 |
-| shading: gouraud, phong | 192, 166 | 397, 351 | 576, 483 |
-| effect2d: edge, blur | 26, 17 | 263, 192 | 544, 288 |
-| desktop | 42 | 305 | 466 |
-| cube, clear | 492, 2055 | 1155, 2142 | 2207, 2635 |
+| vertex | 443 | 492 | 570 |
+| texture, anisotropy=16 | 448, 443 | 740, 743 | 636, 503 |
+| shading: gouraud, phong | 283, 258 | 371, 309 | 374, 325 |
+| effect2d: edge, blur | 177, 143 | 253, 191 | 373, 192 |
+| desktop | 201 | 257 | 335 |
+| cube, clear | 881, 1778 | 1674, 2974 | 1757, 2215 |
 
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
@@ -197,6 +199,8 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
    Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
+
+Questi passi e quelli dopo (raggi, fisica, fotorealismo, emulatori, editor) stanno insieme in [lanterna.md](lanterna.md).
 
 ## Fonti
 

@@ -436,6 +436,10 @@ impl<'a, T: Word> V<'a, T> {
     pub fn same(self, b: Self) -> bool {
         self.r == b.r
     }
+    /// Il numero del registro.
+    pub fn id(self) -> u32 {
+        self.r.0
+    }
 }
 #[allow(clippy::should_implement_trait)]
 impl<'a, T: Num> V<'a, T> {

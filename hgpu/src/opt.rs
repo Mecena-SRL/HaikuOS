@@ -414,6 +414,11 @@ impl Calc for Pass {
     }
 
     fn tri(&mut self, o: T, a: R, b: R, c: R) -> R {
+        // Dove non si fa in un colpo solo sono due conti, anche fra costanti.
+        if o == T::FMad && !(self.t.native)(&Op::Tri(o, a, a, b, c)) {
+            let m = self.bin(B::FMul, a, b);
+            return self.bin(B::FAdd, m, c);
+        }
         let (x, y, z) = (self.val(a), self.val(b), self.val(c));
         if let (Some(x), Some(y), Some(z)) = (x, y, z) {
             return self.k(o.eval(x, y, z));
@@ -423,10 +428,6 @@ impl Calc for Pass {
             T::Mad if x.is_some() && y.is_some() || z == Some(0) || [x, y].iter().flatten().any(|k| *k < 2 || k.is_power_of_two()) || !(self.t.native)(&Op::Tri(o, a, a, b, c)) => {
                 let m = self.bin(B::Mul, a, b);
                 self.bin(B::Add, m, c)
-            }
-            T::FMad if !(self.t.native)(&Op::Tri(o, a, a, b, c)) => {
-                let m = self.bin(B::FMul, a, b);
-                self.bin(B::FAdd, m, c)
             }
             T::Sel if x.is_some() => self.un(U::Mov, if x == Some(0) { c } else { b }),
             T::Sel if b == c => self.un(U::Mov, b),
@@ -672,7 +673,11 @@ fn merge_moves(ops: &mut Vec<Op>) {
             }
         }
     }
+    let before = ops.len();
     ops.retain(|o| !matches!(o, Op::Un(U::Mov, a, b) if a == b));
+    if ops.len() < before {
+        sweep(ops); // una copia può essere stata sola nel suo ramo
+    }
 }
 
 /// Registro vero di ogni registro, quanti sono, e quanti senza le costanti.

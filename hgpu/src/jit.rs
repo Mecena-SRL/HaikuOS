@@ -31,6 +31,7 @@ const ROUNDS: i32 = 16;
 const WET: i32 = 20; // qualcuno ha scritto nella memoria del blocco
 const QUIT: i32 = 24; // il blocco esce dal ciclo che sta attorno al pezzo
 const START: i32 = 32; // indirizzo del quadro del primo vettore, e di quello dopo l'ultimo intero
+const LAST: i32 = START; // a righe: l'ultimo perno, e un bit per dire che c'è
 const FINISH: i32 = 40;
 const TABLE: i32 = 48; // indirizzo, byte, limite per un vettore intero
 const PRM: i32 = TABLE + 16 * (BUFS as i32 + 1);
@@ -70,10 +71,12 @@ pub struct Native {
     own: usize,
 }
 
-fn target(level: Level) -> Target {
+/// Le operazioni che `level` ha: `opt::tune` con questo dà il programma che si compila.
+pub fn target(level: Level) -> Target {
     let native: fn(&Op) -> bool = match level {
         Level::Sse2 => |o| base(o) && !matches!(o, Op::Un(U::FFloor | U::FCeil | U::FTrunc | U::FRound, ..) | Op::Bin(B::Min | B::Max | B::IMin | B::IMax, ..)),
-        _ => base,
+        Level::Sse41 => base,
+        Level::Avx2 => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..)),
     };
     Target { native, imm: opt::consts, flat: false }
 }
@@ -115,10 +118,9 @@ struct Gen<'a> {
     /// Il segno di ogni lettura fatta in anticipo, e dove stanno i segni.
     early: &'a [u32],
     marks: i32,
-    /// Registri scritti più volte; quelli che sono solo tutto acceso o spento; quelli mai NaN.
+    /// Registri scritti più volte; quelli che sono solo tutto acceso o spento.
     var: Vec<bool>,
     truth: Vec<bool>,
-    solid: Vec<bool>,
     pool: Vec<[u32; 8]>,
     lanes: usize,
     /// Byte del quadro di un vettore.
@@ -465,8 +467,33 @@ impl Gen<'_> {
         self.put(d, t);
     }
 
+    /// d = a × b + c. Il risultato prende il posto di uno dei tre, e in memoria ne può stare uno solo.
+    fn mad(&mut self, d: R, a: R, b: R, c: R) {
+        let t = self.out(d);
+        let [mut a, mut b, c] = [a, b, c].map(|r| self.rm(r));
+        let here = |m: Rm| matches!(m, Rm::X(_));
+        if b == Rm::X(t) || a != Rm::X(t) && here(b) && !here(a) {
+            (a, b) = (b, a);
+        }
+        let mut reg = |m: Rm| match m {
+            Rm::X(x) => x,
+            m => {
+                self.a.mov(T2, m);
+                T2
+            }
+        };
+        let (e, from, x, y) = if a == Rm::X(t) || !here(a) && here(c) && c != Rm::X(t) {
+            if here(c) { (VFMADD132PS, a, reg(c), b) } else { (VFMADD213PS, a, reg(b), c) }
+        } else {
+            (VFMADD231PS, c, reg(a), b)
+        };
+        self.a.mov(t, from);
+        self.a.bin(e, t, x, y);
+        self.put(d, t);
+    }
+
     fn min_max(&mut self, e: Enc, d: R, a: R, b: R) {
-        if self.solid[b.0 as usize] {
+        if !self.shape(b).real.nan {
             return self.two(e, d, a, b, None);
         }
         // Con un NaN a destra vince il sinistro.
@@ -483,7 +510,13 @@ impl Gen<'_> {
     }
 
     fn to_int(&mut self, d: R, a: R) {
-        let (x, big) = (self.rm(a), self.konst(TWO31));
+        let (x, real) = (self.rm(a), self.shape(a).real);
+        if !real.nan && real.lo >= -f32::from_bits(TWO31) && real.hi < f32::from_bits(TWO31) {
+            let t = self.out(d);
+            self.a.un(CVTTPS2DQ, t, x);
+            return self.put(d, t);
+        }
+        let big = self.konst(TWO31);
         let s = &mut self.a;
         s.un(CVTTPS2DQ, T1, x); // fuori dai limiti dà 1 << 31
         s.mov(T2, big);
@@ -874,6 +907,7 @@ impl Gen<'_> {
                 B::FGe => self.two(CMPPS, d, b, a, Some(2)),
                 _ => self.div(d, a, b),
             },
+            Op::Tri(T::FMad, d, a, b, c) => self.mad(d, a, b, c),
             Op::Tri(_, d, c, a, b) => self.sel(d, c, a, b),
             Op::Load(d, _, at) => {
                 if !self.fast(op, i) {
@@ -1071,6 +1105,19 @@ impl Gen<'_> {
         }
     }
 
+    /// Un pezzo che fa un vettore solo, dei programmi a righe; `then` lo segue, coi valori ancora al loro posto.
+    fn lane(&mut self, plan: &Plan, k: usize, then: impl FnOnce(&mut Self)) {
+        let p = &plan.pieces[k];
+        self.now = k;
+        self.sit(p);
+        self.bring(&p.load[0]);
+        self.bring(&p.load[1]);
+        self.budget(&p.ops);
+        self.part(&p.ops);
+        then(self);
+        self.rise(p);
+    }
+
     /// Il codice intero: `fn(quadro) -> 1 se un ciclo ha passato il limite`.
     fn write(&mut self, plan: &Plan, block: u32) {
         self.a.bytes(&[0x53, 0x55, 0x48, 0x89, 0xfd]); // push rbx; push rbp; mov rbp, rdi
@@ -1114,6 +1161,35 @@ impl Gen<'_> {
             }
             self.a.alu_i(5, M(RBP, LEFT), 1);
             self.a.jcc(JNE, top);
+        } else if let Some(v) = plan.hinge {
+            let (w, k) = (self.lanes as i32, plan.launch);
+            let [other, same, next, end] = [(); 4].map(|_| self.a.label());
+            self.lane(plan, k, |g| {
+                g.first(v, RAX);
+                let v = g.rm(v);
+                g.a.splat(T1, v);
+                g.a.bin(PCMPEQD, T1, T1, v);
+                g.a.un(MOVMSKPS, RCX, Rm::X(T1));
+                g.a.alu_i(7, Rm::X(RCX), (1 << w) - 1);
+                g.a.jcc(JNE, other);
+                g.a.bytes(&[0x48, 0x0f, 0xba, 0xe8, 32]); // bts rax, 32
+                g.a.int(true, &[0x3b], RAX, M(RBP, LAST));
+                g.a.jcc(JE, same);
+                g.a.int(true, &[0x89], RAX, M(RBP, LAST));
+            });
+            self.piece(plan, k + 1, block);
+            self.a.place(same);
+            self.lane(plan, k + 2, |_| {});
+            self.a.place(next);
+            let by = self.konst(w as u32);
+            self.step(GID, by);
+            self.a.alu_i(5, M(RBP, LEFT), w);
+            self.a.jcc(JNE, top);
+            self.a.jmp(end);
+            self.a.place(other);
+            self.lane(plan, k + 3, |_| {});
+            self.a.jmp(next);
+            self.a.place(end);
         } else if let [_, each] = turn {
             let (w, now) = (self.lanes as i32, |g: &mut Self, k: i32| g.a.alu_i(7, M(RBP, NOW), k));
             if plan.row.is_none() {
@@ -1348,20 +1424,17 @@ impl Native {
         let all: Vec<Op> = plan.pieces.iter().flat_map(|p| &p.ops).map(|o| o.0).collect();
         let mut writes = opt::writes(&all);
         writes.resize(plan.home.len(), 0);
-        let (mut truth, mut solid) = (vec![false; writes.len()], vec![false; writes.len()]);
+        let mut truth = vec![false; writes.len()];
         for op in &all {
             let Some(d) = op.dst().map(|d| d.0 as usize).filter(|d| writes[*d] == 1) else { continue };
             let t = |r: R| truth[r.0 as usize];
-            let s = |r: R| solid[r.0 as usize];
-            (truth[d], solid[d]) = match *op {
-                Op::Const(_, v) => (v == 0 || v == !0, !f32::from_bits(v).is_nan()),
-                Op::Un(U::Not, _, a) => (t(a), false),
-                Op::Un(U::IToF, ..) => (false, true),
-                Op::Bin(B::And | B::Or | B::Xor, _, a, b) => (t(a) && t(b), false),
-                Op::Bin(B::Eq | B::Ne | B::Lt | B::Ge | B::ILt | B::IGe | B::FEq | B::FNe | B::FLt | B::FGe, ..) => (true, false),
-                Op::Bin(B::FMin | B::FMax, _, a, b) => (false, s(a) || s(b)),
-                Op::Tri(T::Sel, _, _, a, b) => (t(a) && t(b), s(a) && s(b)),
-                _ => (false, false),
+            truth[d] = match *op {
+                Op::Const(_, v) => v == 0 || v == !0,
+                Op::Un(U::Not, _, a) => t(a),
+                Op::Bin(B::And | B::Or | B::Xor, _, a, b) => t(a) && t(b),
+                Op::Bin(B::Eq | B::Ne | B::Lt | B::Ge | B::ILt | B::IGe | B::FEq | B::FNe | B::FLt | B::FGe, ..) => true,
+                Op::Tri(T::Sel, _, _, a, b) => t(a) && t(b),
+                _ => false,
             };
         }
         let mut a = Asm::new(level);
@@ -1377,7 +1450,6 @@ impl Native {
             marks,
             var: writes.iter().map(|w| *w > 1).collect(),
             truth,
-            solid,
             pool: Vec::new(),
             lanes: level.lanes(),
             own: 32 * own as i32,
@@ -1420,7 +1492,8 @@ impl Native {
         let mut set = |at: i32, v: u32| frame[at as usize / 32].0[at as usize / 4 % 8] = v;
         // `blocks × block` può passare 2^32 di poco: si fa un lancio alla volta.
         set(LEFT, if self.by_block { blocks } else { blocks * self.block });
-        for (at, v) in [(START, start), (FINISH, start + 32 * self.own * (self.block / lanes) as usize)] {
+        let [start, finish] = [start, start + 32 * self.own * (self.block / lanes) as usize].map(|v| if self.by_block { v } else { 0 });
+        for (at, v) in [(START, start), (FINISH, finish)] {
             set(at, v as u32);
             set(at + 4, (v as u64 >> 32) as u32);
         }

@@ -43,5 +43,5 @@ impl Drop for Exec {
 
 /// I livelli che questo processore ha, dal più semplice.
 pub fn levels() -> impl Iterator<Item = Level> {
-    [(Level::Sse2, true), (Level::Sse41, is_x86_feature_detected!("sse4.1")), (Level::Avx2, is_x86_feature_detected!("avx2"))].into_iter().filter(|l| l.1).map(|l| l.0)
+    [(Level::Sse2, true), (Level::Sse41, is_x86_feature_detected!("sse4.1")), (Level::Avx2, is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"))].into_iter().filter(|l| l.1).map(|l| l.0)
 }
