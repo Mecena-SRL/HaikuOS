@@ -160,13 +160,22 @@ Mancano gli accordi letti da una registrazione, il basso diverso dalla fondament
 
 Mancano gli accenti degli archi per il batterista e i batteristi con le spazzole.
 
-## 10. Provare
+## 10. Lo strumento
+
+`desk/src/apps/diapason/strumento.rs`, scheda «Suono» o tasto U. Lo strumento della traccia è disegnato e si suona col puntatore; mentre il brano va, si vede che cosa sta suonando.
+
+- **Chitarra, basso, archi** (`Manico`): i tasti sono alle distanze vere (`1 − 2^(−n/12)`), le dita stanno dove le mette un chitarrista (`Chord::corde`), le corde a vuoto hanno un cerchietto, quelle mute una croce, chi suona vibra. Sul manico si preme una nota sola; dalla bocca in là si pizzica quello che c'è sotto le dita, e passandoci sopra si fa la pennata. Le corde lasciate si spengono dopo due secondi e mezzo.
+- **Batteria** dall'alto (la stessa di «Musicisti»), **tastiera** per tutto il resto: più giù si preme, più forte suona.
+- **Otto accordi pronti**: i sei che stanno di casa nella tonalità, più due a sorpresa.
+- **Quattro manopole** (`Track::knob`), le stesse in ogni modalità: dicono com'è il suono a parole («chiara», «poca»), mai in numeri.
+
+## 11. Provare
 
 - `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`; con `PUNTI="300,347;300,370"` apre anche le finestre degli effetti.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`; gli strumenti registrati, dallo scaricamento all'ascolto dopo un riavvio: `x86/scripts/test-suoni.sh strumenti.tar`.
 
-## 11. Che cosa manca, detto chiaro
+## 12. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.

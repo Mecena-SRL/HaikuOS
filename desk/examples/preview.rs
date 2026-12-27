@@ -1763,7 +1763,7 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
@@ -1893,6 +1893,33 @@ fn main() {
             let (cx, cy) = (f.r() - 237 - 166, f.b() - 154);
             d.click(cx - 42, cy - 73);
             shot(&mut d, &dir, "diapason_accordi_prova");
+        }
+        if want("diapason_suono") {
+            // Lo strumento da suonare: fermo sull'accordo, poi mentre il brano va.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('u'), Mods::NONE);
+            for (t, nome) in ["batteria", "percussioni", "basso", "chitarra", "chitarra2", "pianoforte", "archi"].into_iter().enumerate() {
+                if t > 0 {
+                    d.key(Key::Down, Mods::NONE);
+                }
+                if matches!(t, 1 | 4) {
+                    continue;
+                }
+                shot(&mut d, &dir, &format!("diapason_suono_{nome}"));
+                if t == 3 {
+                    d.key(Key::Char(' '), Mods::NONE);
+                    for _ in 0..90 {
+                        d.settle();
+                    }
+                    shot(&mut d, &dir, "diapason_suono_chitarra_suona");
+                    d.key(Key::Char(' '), Mods::NONE);
+                }
+            }
         }
         if want("diapason_musicisti") {
             // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.
