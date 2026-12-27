@@ -108,7 +108,16 @@ Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in
 - **Sul filo USB** la voce ha due pipe isocrone sue: il pezzo intero in un pacchetto se il controller lo permette (63 byte), se no a pezzetti da 9. Accese solo finché qualcuno ascolta.
 - **La batteria** delle cuffie arriva da qui, e si legge in Impostazioni › Bluetooth.
 
-Manca: scegliere il microfono a mano nelle Impostazioni, le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+Manca: le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+
+## 2 quinquies. Quale uscita e quale microfono
+
+Il motore sceglie da sé: per suonare Bluetooth, USB e cuffie prima degli altoparlanti; per ascoltare il Bluetooth per ultimo. Chi vuole altro lo dice in Impostazioni › Suono (`desk/src/porte.rs`, che chiama `Engine::choose`).
+
+- **La scelta vale subito**, anche per ciò che sta già suonando o registrando: il suono si sposta senza fermarsi.
+- **Vale finché il dispositivo c'è.** Se si stacca si torna alla regola di prima, e quando si riattacca riprende il suo posto.
+- **Vale per chi chiede «l'uscita» o «il microfono»** (`To::Out`, `To::In`): tutte le app. Chi ha scelto una porta precisa (`To::Port`) se la tiene.
+- **È del computer, non della persona:** sta in `/Library/Sound`, col nome della scheda e il numero della porta. Due schede con lo stesso nome non si distinguono: vince la prima.
 
 ## 3. Regole per un driver
 

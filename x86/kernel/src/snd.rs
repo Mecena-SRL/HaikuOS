@@ -9,7 +9,7 @@ use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
 use haudio::ac97::{self, Ac97};
-use haudio::engine::{Ear, Engine, Play, Source, To, UNITY};
+use haudio::engine::{Dev, Ear, Engine, Play, Source, To, UNITY};
 use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Mem};
 use haudio::hda::Hda;
@@ -198,9 +198,36 @@ pub fn add(mut c: Box<dyn Card>) {
     introduce(&mut *c);
     if with(|_| ()).is_none() {
         install(Engine::new());
+        haiku_desk::porte::ridici();
     }
     with(|e| e.add_card(c));
 }
+
+/// Le porte per Impostazioni › Suono.
+pub static PORTS: haiku_desk::porte::Motore = haiku_desk::porte::Motore {
+    porte: || {
+        use haiku_desk::porte::{Cosa, Porta};
+        use haudio::hal::Kind;
+        let cosa = |k| match k {
+            Kind::Speaker => Cosa::Altoparlanti,
+            Kind::Headphones => Cosa::Cuffie,
+            Kind::Mic => Cosa::Microfono,
+            Kind::Line => Cosa::Linea,
+            Kind::Usb => Cosa::Usb,
+            Kind::Bluetooth => Cosa::Bluetooth,
+            Kind::Hdmi => Cosa::Hdmi,
+            Kind::Digital => Cosa::Digitale,
+            Kind::Virtual => Cosa::Altro,
+        };
+        with(|e| {
+            let used = [false, true].map(|i| e.default_port(i));
+            let port = |(d, name, p): (Dev, &str, &haudio::hal::Port)| Porta { scheda: name.into(), numero: d.port, cosa: cosa(p.kind), ingresso: p.input, collegata: p.plugged, usata: used.contains(&Some(d)) };
+            e.ports().map(port).collect()
+        })
+        .unwrap_or_default()
+    },
+    scegli: |input, p| _ = with(|e| e.choose(input, p.map(|(name, port)| (name.as_str(), *port)))),
+};
 
 /// Le schede che suonano, per «Informazioni».
 pub fn names() -> Vec<String> {
