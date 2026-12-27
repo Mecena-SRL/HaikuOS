@@ -3,9 +3,11 @@
 //! Qui la memoria è in tutto quella del kernel: chi ne prende oltre, o scende troppo nella pila, fa cadere la prova.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use prisma::container::{mkv, mp4, Codec, Meta, Packet, Track};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use web::js::Interp;
 use web::mem::Free;
+use web::video::Player;
 
 const TUTTA: usize = 160 << 20;
 const PILA: usize = 8 << 20;
@@ -54,6 +56,11 @@ fn page(html: &str, e: &str) -> String {
         it.host.layout();
     }
     vale(&mut it, e)
+}
+
+/// Un elemento Matroska.
+fn el(id: u32, b: &[u8]) -> Vec<u8> {
+    [&id.to_be_bytes()[id.leading_zeros() as usize / 8..], &(b.len() as u64 | 1 << 56).to_be_bytes(), b].concat()
 }
 
 /// `n` pezzi, uno per numero.
@@ -119,5 +126,26 @@ fn tutte() {
         assert_eq!(page(html, e), *esito);
     }
     drop(pagine);
+    // filmati e suoni: pochi byte che chiedono miliardi
+    let (vp8, uno) = (Track { id: 1, codec: Codec::Vp8, video: true, w: 16, h: 16, timescale: 1000, ..Track::default() }, |data: &[u8]| Packet { track: 1, key: true, data: data.to_vec(), ..Packet::default() });
+    let mut mp4 = mp4::mux(&[Track { id: 1, codec: Codec::Mp3, rate: 48000, channels: 2, timescale: 1000, ..Track::default() }], &[uno(&[0; 9])], &Meta::default()).unwrap();
+    let i = mp4.windows(4).position(|w| w == b"stsz").unwrap() + 8;
+    mp4[i..i + 8].copy_from_slice(&[0, 0, 0, 1, 255, 255, 255, 255]);
+    let tolta = el(0x6D80, &el(0x6240, &el(0x5034, &[el(0x4254, &[3]), el(0x4255, &[0; 1 << 20])].concat())));
+    let traccia = el(0x1654AE6B, &el(0xAE, &[el(0xD7, &[1]), el(0x83, &[1]), el(0x86, b"V_VP8"), tolta].concat()));
+    let film = [
+        // un fotogramma che si dice di 16383 per 16383, in un filmato che dice 16 per 16
+        mkv::mux(&[vp8.clone()], &[uno(&[&[0x10, 0, 0, 0x9D, 1, 0x2A, 255, 63, 255, 63][..], &[0; 99]].concat())], &Meta::default()).unwrap(),
+        // quattro miliardi di campioni da un byte
+        mp4,
+        // centomila blocchi di un byte, a cui rimettere davanti un milione di byte
+        [el(0x1A45DFA3, &el(0x4282, b"webm")), el(0x18538067, &[traccia, el(0x1F43B675, &el(0xA3, &[0x81, 0, 0, 0x80, 1]).repeat(100_000))].concat())].concat(),
+        // 65.535 canali
+        [&b"RIFF\xff\xff\xff\x7fWAVEfmt \x10\0\0\0\x01\0\xff\xff\x80\xbb\0\0\0\0\0\0\xfe\xff\x10\0data\0\0\x10\0"[..], &[0; 1 << 20]].concat(),
+    ];
+    for (i, b) in film.iter().enumerate() {
+        assert!(Player::open(String::new(), b, Free(&LIBERI)).is_none(), "filmato {i}");
+    }
+    drop(film);
     assert!(LIBERI.load(Relaxed) > TUTTA - (2 << 20), "chiusa una pagina, la sua memoria torna tutta");
 }
