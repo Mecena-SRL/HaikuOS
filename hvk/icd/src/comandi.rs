@@ -60,6 +60,9 @@ pub struct Comandi {
     file: Vec<[u32; 2]>,
     pub indici: (u32, u32),
     pub corso: Option<Corso>,
+    /// Dove si contano i pixel dei prossimi disegni, e le risposte che saranno pronte quando finiscono quelli di adesso.
+    pub conta: Option<u32>,
+    pub pronte: Vec<Passo>,
 }
 const PEZZO: u32 = 1 << 14;
 
@@ -97,6 +100,8 @@ pub unsafe extern "system" fn vkAllocateCommandBuffers(d: VkDevice, i: *const Vk
             file: Vec::new(),
             indici: (0, 4),
             corso: None,
+            conta: None,
+            pronte: Vec::new(),
         };
         let h = nuovo(v);
         di::<Raccolta>(raccolta).0.push(h);
@@ -135,7 +140,8 @@ impl Comandi {
         self.passi.clear();
         let pezzi = std::mem::take(&mut self.pezzi);
         pezzi.into_iter().for_each(|p| self.d().rendi(p, PEZZO as u64 * 4));
-        (self.usate, self.legato, self.corso) = (PEZZO, [LEGATO; 2], None);
+        (self.usate, self.legato, self.corso, self.conta) = (PEZZO, [LEGATO; 2], None, None);
+        self.pronte.clear();
         self.file.clear();
         debug_assert!(self.raccolta != 0);
     }
@@ -204,6 +210,10 @@ impl Comandi {
         }
         // SAFETY: l'ha messa qui la stessa funzione; vive quanto la pipeline.
         unsafe { (l.versione as *const T).as_ref() }
+    }
+    /// Da qui i pixel che passano si contano in quella parola.
+    fn conta(&mut self, dove: Option<u32>) {
+        (self.conta, self.legato[0].versione) = (dove, std::ptr::null());
     }
     pub fn ospite(&mut self, f: impl Fn(&Dispositivo) + Send + Sync + 'static) {
         self.passo(Passo::Ospite(Arc::new(f)));
@@ -340,6 +350,18 @@ pub unsafe extern "system" fn vkCmdWaitEvents2(c: VkCommandBuffer, n: u32, e: *c
 pub unsafe extern "system" fn vkCmdResetQueryPool(c: VkCommandBuffer, p: VkQueryPool, da: u32, n: u32) {
     let (a, n) = (di::<Domande>(p).posto(da), n as u64 * 16);
     comandi(c).passo(Passo::Riempi { a, n, v: 0 });
+}
+pub unsafe extern "system" fn vkCmdBeginQuery(c: VkCommandBuffer, p: VkQueryPool, k: u32, _: VkQueryControlFlags) {
+    comandi(c).conta(Some((di::<Domande>(p).posto(k) / 4) as u32));
+}
+pub unsafe extern "system" fn vkCmdEndQuery(c: VkCommandBuffer, p: VkQueryPool, k: u32) {
+    let (c, a) = (comandi(c), di::<Domande>(p).posto(k) + 8);
+    c.conta(None);
+    // I disegni in corso restano aperti: la risposta c'è quando sono finiti.
+    c.pronte.push(Passo::Riempi { a, n: 4, v: 1 });
+    if !c.corso.as_ref().is_some_and(|c| c.aperto()) {
+        c.chiudi();
+    }
 }
 pub unsafe extern "system" fn vkCmdWriteTimestamp(c: VkCommandBuffer, _: VkPipelineStageFlagBits, p: VkQueryPool, k: u32) {
     let a = di::<Domande>(p).posto(k);
