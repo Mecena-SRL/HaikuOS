@@ -1,6 +1,8 @@
 //! Il traduttore dei programmi: contro il Vulkan di Mesa, contro i valori veri delle funzioni, e coi programmi guasti.
 mod banco;
 
+use haiku_gpu::opt::{tune, Target};
+use haiku_gpu::{Op, TriOp};
 use std::fs;
 
 const QUI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/programmi/");
@@ -17,7 +19,7 @@ fn come_mesa() {
         let (nome, atteso) = riga.split_once(' ').unwrap();
         let s = banco::traduci(&programma(nome), &[]).unwrap();
         for compila in [false, true] {
-            let v = banco::esegui(&s, &entra, 16384, [3, 2, 1], compila);
+            let v = banco::esegui(s.code().unwrap(), &entra, 16384, [3, 2, 1], compila);
             // Dalla parola 128 ci sono dei float: il segno dello zero non conta.
             let trita = v.iter().enumerate().fold(0xcbf2_9ce4_8422_2325u64, |h, (k, &w)| {
                 let w = if k >= 128 && w == 1 << 31 { 0 } else { w };
@@ -26,6 +28,35 @@ fn come_mesa() {
             assert_eq!(format!("{trita:016x}"), atteso, "{nome}, compilato: {compila}");
         }
     }
+}
+
+/// Un programma che non chiede di tenere separati prodotti e somme li fa insieme: dove si fanno lo stesso in due conti dà gli stessi bit.
+/// `PROGRAMMI` è una cartella con altri programmi da provare.
+#[test]
+fn prodotti_e_somme() {
+    let entra = banco::entrata();
+    let cartella = std::env::var("PROGRAMMI").unwrap_or(QUI.into());
+    let insieme = |c: &[Op]| c.iter().filter(|o| matches!(o, Op::Tri(TriOp::FMad, ..))).count();
+    let mut fusi = 0;
+    for nome in fs::read_dir(cartella).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "spv") && !p.ends_with("funzioni.spv")) {
+        let spv = banco::parole(&fs::read(&nome).unwrap());
+        // Senza le decorazioni (71) che tengono separati (42) i conti di un valore.
+        let (mut libero, mut da) = (spv[..5].to_vec(), 5);
+        while da < spv.len() {
+            let n = (spv[da] >> 16) as usize;
+            if spv[da] as u16 != 71 || spv[da + 2] != 42 {
+                libero.extend(&spv[da..da + n]);
+            }
+            da += n;
+        }
+        let [s, l] = [&spv, &libero].map(|p| banco::traduci(p, &[]).unwrap());
+        let due = Target { native: |o| !matches!(o, Op::Tri(TriOp::FMad, ..)), imm: |_| false, flat: false };
+        let [a, b] = [s.code(), l.code()].map(|c| tune(c.unwrap(), due).unwrap());
+        fusi += insieme(l.code().unwrap().ops()) - insieme(s.code().unwrap().ops());
+        let [a, b] = [a, b].map(|c| banco::esegui(c.code(), &entra, 16384, [3, 2, 1], false));
+        assert!(a == b, "{}", nome.display());
+    }
+    assert!(fusi > 20, "solo {fusi}");
 }
 
 /// Un nome, il valore vero, e quanto ci si può scostare: unità dell'ultima cifra, o in assoluto.
@@ -95,7 +126,7 @@ fn funzioni() {
     }).collect();
     entra[..8].copy_from_slice(&[0.0, 1.0, -1.0, 0.5, -0.5, 2.0, 1e-5, 100.5]);
     let s = banco::traduci(&programma("funzioni.spv"), &[]).unwrap();
-    let v = banco::esegui(&s, &entra.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), N * vere.len(), [N as u32 / 16, 1, 1], true);
+    let v = banco::esegui(s.code().unwrap(), &entra.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), N * vere.len(), [N as u32 / 16, 1, 1], true);
     for ((nome, vera, cifre, scarto), v) in vere.iter().zip(v.chunks(N)) {
         for i in 0..N {
             let [x, y, z] = [0, 1, 2].map(|k| entra[i + k * N] as f64);

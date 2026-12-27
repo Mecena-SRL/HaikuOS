@@ -8,8 +8,9 @@ use h3d::formati::{Formato, Numeri};
 use h3d::immagini::*;
 use h3d::parola::Parola;
 use h3d::programmi::U;
-use haiku_gpu::cpu;
+use haiku_gpu::opt::tune;
 use haiku_gpu::typed::Shader;
+use haiku_gpu::{cpu, jit};
 
 const fn formato(canali: [(u8, u8); 4], numeri: Numeri) -> Formato {
     Formato { canali, numeri }
@@ -87,7 +88,7 @@ fn valore(f: &Formato, k: usize, w: &[u32]) -> f64 {
     }
 }
 
-/// Lo stesso programma interpretato e compilato: stessi bit.
+/// Lo stesso programma interpretato e compilato: stessi bit, moltiplicando e sommando come sa fare ogni livello.
 fn esegui(p: &Shader, params: &[u32], bufs: &[&[u32]], fuori: usize, fili: u32) -> Vec<u32> {
     let c = p.code().unwrap();
     let giro = |f: &dyn Fn(&mut [&mut [u32]])| {
@@ -95,17 +96,21 @@ fn esegui(p: &Shader, params: &[u32], bufs: &[&[u32]], fuori: usize, fili: u32) 
         f(&mut b.iter_mut().map(|b| &mut b[..]).collect::<Vec<_>>());
         b.pop().unwrap()
     };
-    let lento = giro(&|b| cpu::run_code(c, params, b, fili).unwrap());
     for l in exec::levels() {
+        let come = tune(c, jit::target(l)).unwrap();
+        let lento = giro(&|b| cpu::run_code(come.code(), params, b, fili).unwrap());
         assert_eq!(giro(&|b| exec::Exec::new(c, l).run(params, b, 0, fili).unwrap()), lento, "{l:?}");
     }
-    lento
+    giro(&|b| cpu::run_code(c, params, b, fili).unwrap())
 }
 
-/// Quanto può sbagliare una lettura. La curva di sRGB la seguono dei polinomi: mai oltre il 6% di un gradino degli 8 bit.
+/// Un gradino degli 8 bit di sRGB, vicino a questa luce.
+fn gradino(vero: f64) -> f64 {
+    (2.275 * vero.abs().powf(1.4 / 2.4)).max(1.0 / 12.92) / 255.0
+}
+/// Quanto può sbagliare una lettura. La curva di sRGB la segue un polinomio: mai oltre il 6% di un gradino.
 fn errore(f: &Formato, canale: usize, vero: f64) -> f64 {
-    let gradino = (2.275 * vero.abs().powf(1.4 / 2.4)).max(1.0 / 12.92) / 255.0;
-    vero.abs() * 3e-6 + if f.numeri == Srgb && canale < 3 { 0.06 * gradino } else { 0.0 }
+    vero.abs() * 3e-6 + if f.numeri == Srgb && canale < 3 { 0.06 * gradino(vero) } else { 0.0 }
 }
 
 /// Un colore scritto è il più vicino che il formato sa tenere, e si rilegge uguale. I float a 10 e 11 bit si tagliano, come in DirectX
@@ -145,7 +150,8 @@ fn formati() {
                 }
                 let v = ingresso[i * 4 + k];
                 let v = if f.numeri == Uint { v as f64 } else if f.numeri == Sint { v as i32 as f64 } else { f32::from_bits(v) as f64 };
-                // I vicini: nessuno dei due è più vicino di quello scelto (a parte l'errore della curva di sRGB).
+                // I vicini: nessuno dei due è più vicino di quello scelto. La curva di sRGB sbaglia di un decimo di gradino, quanto
+                // concede Direct3D: chi sta lì in mezzo può andare di qua o di là.
                 let (da, m) = (f.canali[k].0 as u32, (1u64 << bit) - 1);
                 let v = match f.numeri {
                     Unorm | Srgb => v.clamp(0.0, 1.0),
@@ -166,7 +172,7 @@ fn formati() {
                         assert!(vero <= v && (salto || lui.is_nan() || lui <= vero || lui > v * (1.0 - 1.0 / 1024.0) - 2f64.powi(-23)), "{f:?} {k}: {v} diventa {vero}, e non {lui}");
                         continue;
                     }
-                    let largo = if f.numeri == Srgb { errore(&f, k, vero) / 3.0 } else { 1e-7 };
+                    let largo = if f.numeri == Srgb && k < 3 { 0.2 * gradino(vero.max(lui)) } else { 1e-7 };
                     assert!(salto || lui.is_nan() || lui.is_infinite() || (v - vero).abs() <= (v - lui).abs() + largo, "{f:?} {k}: {v} diventa {vero}, ma {lui} è più vicino");
                 }
             }

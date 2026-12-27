@@ -74,13 +74,6 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
     (r.eax, r.ebx, r.ecx, r.edx)
 }
 
-/// Che istruzioni vettoriali si possono usare: accese dal kernel e presenti nella CPU.
-pub fn simd() -> haiku_gpu::jit::Level {
-    use haiku_gpu::jit::Level::*;
-    let avx2 = crate::fpu::avx() && cpuid(0, 0).0 >= 7 && cpuid(7, 0).1 & 1 << 5 != 0;
-    if avx2 { Avx2 } else if cpuid(1, 0).2 & 1 << 19 != 0 { Sse41 } else { Sse2 }
-}
-
 /// Scoperta: CPU da CPUID, RAM dal loader, GPU dal bus PCI 0.
 pub fn discover() -> Hw {
     let mut hw = Hw::new(Arch::X86_64);

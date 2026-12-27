@@ -17,6 +17,10 @@ getrandom = { version = "0.2", features = ["linux_disable_fallback"] } # solo la
 # Immagini PNG, JPEG, GIF, BMP, ICO, WebP: i lettori di HaikuOS.
 prisma = { path = "../../prisma" }
 
+[features]
+# Scrive ogni messaggio la prima volta che una classe lo riceve: per capire dove si ferma un'app.
+spia = []
+
 [profile.release]
 opt-level = "s"
 lto = true

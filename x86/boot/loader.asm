@@ -10,9 +10,9 @@ bits 32
 K_TOP equ 0x04c00000                               ; 76 MB: qui sta il loader (-Ttext), il kernel finisce prima
 LZ4_MAGIC equ 0x184C2102                           ; `lz4 -l`: poi blocchi (u32 byte, dati)
 FW_DST equ 0x05000000                              ; firmware a 80 MB (mem.rs non lo dà all'allocatore)
-FW_MAX equ 0x00400000
-UC_DST equ 0x05400000                              ; microcodice a 84 MB (mem.rs lo tiene fuori dall'allocatore)
-UC_MAX equ 0x00A00000
+FW_MAX equ 0x00800000
+UC_DST equ 0x05800000                              ; microcodice a 88 MB (mem.rs lo tiene fuori dall'allocatore)
+UC_MAX equ 0x00800000                              ; fino al buffer video a 96 (fb.rs)
 IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
 TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli

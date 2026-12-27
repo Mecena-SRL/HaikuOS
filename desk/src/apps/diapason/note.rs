@@ -4,7 +4,7 @@ use super::*;
 use crate::banco::{Banco, CAPO};
 use crate::geom::{fade, mix, rgb};
 use crate::icons::Sym;
-use suite::diapason::{gen, name, scrivi::{fila, Mossa, RITMO}, studio::{chord_at, Chord, QUALITIES}, Note};
+use suite::diapason::{gen, name, scrivi::{fila, Mossa, RITMO}, studio::chord_at, Note};
 
 /// Le griglie delle note.
 pub(super) const GRIGLIE: [(&str, u32); 7] = [("1/4", TPQ), ("1/8", TPQ / 2), ("1/8 in terzine", TPQ / 3), ("1/16", TPQ / 4), ("1/16 in terzine", TPQ / 6), ("1/32", TPQ / 8), ("Libera", 1)];
@@ -15,6 +15,8 @@ const FORZA: i32 = 52;
 pub(super) struct Rullo {
     /// Aperto; e se i tasti (Canc, le frecce, copia) vanno alle note o ai pezzi.
     pub su: bool,
+    /// Che cosa si vede sotto: 0 le note, 1 gli accordi (`armonia`), 2 i musicisti (`musica`).
+    pub scheda: u8,
     pub fuoco: bool,
     pub pezzo: Option<Pezzo>,
     pub scelte: Vec<usize>,
@@ -32,6 +34,8 @@ pub(super) struct Rullo {
     x0: u32,
     pub alta: i32,
     y0: i32,
+    /// Semplice: le note delle righe, dal basso. Vuoto: tutte.
+    scala: Vec<u8>,
     /// La prossima nota: lunga e forte come l'ultima toccata.
     lunga: u32,
     forza: u8,
@@ -40,8 +44,13 @@ pub(super) struct Rullo {
 
 impl Default for Rullo {
     fn default() -> Rullo {
-        Rullo { su: false, fuoco: false, pezzo: None, scelte: Vec::new(), penna: false, griglia: 3, velo: None, prese: Vec::new(), era: false, visto: None, zoom: 0, x0: 0, alta: 8, y0: 0, lunga: TPQ / 2, forza: 90, area: Rect::default() }
+        Rullo { su: false, scheda: 0, fuoco: false, pezzo: None, scelte: Vec::new(), penna: false, griglia: 3, velo: None, prese: Vec::new(), era: false, visto: None, zoom: 0, x0: 0, alta: 8, y0: 0, scala: Vec::new(), lunga: TPQ / 2, forza: 90, area: Rect::default() }
     }
+}
+
+/// Il nome di una nota, senza l'ottava.
+fn nome(key: u8) -> String {
+    name(key).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').replace('#', "♯")
 }
 
 /// Quanto dura una nota, come la si legge: «1/8», «3/16», se no in movimenti.
@@ -57,12 +66,15 @@ fn durata(len: u32) -> String {
 
 impl Diapason {
     /// Il pezzo di cui si vedono le note: quello scelto, o l'ultimo guardato, o il primo della traccia.
-    fn sul_rullo(&mut self) -> Option<Pezzo> {
+    pub(super) fn sul_rullo(&mut self) -> Option<Pezzo> {
         let suona = |p: &Pezzo| self.song.pezzo(*p).is_some_and(|r| !matches!(r.body, Body::Audio(_)) && !gen::is_audio(r));
         let t = self.traccia;
-        let q = self.scelti.first().copied().or(self.rullo.pezzo).filter(suona).or_else(|| {
-            let n = self.song.tracks.get(t)?.regions.len();
-            (0..n).map(|i| (t, i)).find(suona)
+        // In Semplice sotto c'è sempre la traccia scelta: il pezzo dov'è la testina, o il suo primo.
+        let mia = |p: &Pezzo| !self.facile || p.0 == t;
+        let q = self.scelti.first().copied().filter(mia).or(self.rullo.pezzo.filter(mia)).filter(suona).or_else(|| {
+            let v = &self.song.tracks.get(t)?.regions;
+            let qui = |p: &Pezzo| (v[p.1].at..v[p.1].end()).contains(&self.testina);
+            (0..v.len()).map(|i| (t, i)).find(|p| self.facile && suona(p) && qui(p)).or_else(|| (0..v.len()).map(|i| (t, i)).find(suona))
         });
         if q != self.rullo.pezzo {
             self.rullo.pezzo = q;
@@ -81,7 +93,16 @@ impl Diapason {
             scelte = (v.len()..v.len() + w.len()).collect();
             v.extend(w);
         }
-        (self.song.muovi(self.song.pezzo(q).map_or(1, |r| r.len), &v, &scelte, m), scelte)
+        let len = self.song.pezzo(q).map_or(1, |r| r.len);
+        // Su righe che non sono semitoni si sale di riga in riga.
+        if let (Mossa::Sposta { dt, su, ritmo: false }, false) = (m, self.rullo.scala.is_empty()) {
+            let righe: Vec<i32> = scelte.iter().filter_map(|&i| v.get(i)).map(|n| self.riga_di(false, n.key)).collect();
+            let su = su.clamp(-righe.iter().min().copied().unwrap_or(0), self.quante_righe(false) - 1 - righe.iter().max().copied().unwrap_or(0));
+            let mut w = self.song.muovi(len, &v, &scelte, Mossa::Sposta { dt, su: 0, ritmo: false });
+            scelte.iter().zip(righe).for_each(|(&i, k)| if let Some(n) = w.get_mut(i) { n.key = self.nota_di(false, k + su) });
+            return (w, scelte);
+        }
+        (self.song.muovi(len, &v, &scelte, m), scelte)
     }
     /// Le note come si vedono adesso, con la mano che tira.
     fn adesso(&self, q: Pezzo) -> (Vec<Note>, Vec<usize>) {
@@ -90,9 +111,13 @@ impl Diapason {
             _ => (self.song.suonate(q), self.rullo.scelte.clone()),
         }
     }
+    /// Si vedono le note.
+    fn note_su(&self) -> bool {
+        self.sotto() == Some(0) && !self.passi_su()
+    }
     /// Le note scelte del pezzo che si guarda, per il pannello di lato.
     pub(super) fn scelte_ora(&self) -> Vec<Note> {
-        let Some(q) = self.rullo.pezzo.filter(|_| self.rullo.su && self.rullo.fuoco) else { return Vec::new() };
+        let Some(q) = self.rullo.pezzo.filter(|_| self.note_su() && self.rullo.fuoco) else { return Vec::new() };
         let (v, s) = self.adesso(q);
         s.iter().filter_map(|&i| v.get(i).copied()).collect()
     }
@@ -124,20 +149,38 @@ impl Diapason {
         let l = &self.rullo;
         l.x0 as i64 + (x - l.area.x) as i64 * 64 * self.song.bar() as i64 / l.zoom.max(1) as i64
     }
-    fn righe(ritmo: bool) -> i32 {
-        if ritmo { RITMO.len() as i32 } else { 128 }
+    pub(super) fn quante_righe(&self, ritmo: bool) -> i32 {
+        if ritmo { RITMO.len() as i32 } else if self.rullo.scala.is_empty() { 128 } else { self.rullo.scala.len() as i32 }
     }
-    fn riga_di(ritmo: bool, key: u8) -> i32 {
-        if ritmo { fila(key) as i32 } else { key as i32 }
+    fn riga_di(&self, ritmo: bool, key: u8) -> i32 {
+        if ritmo { fila(key) as i32 } else if self.rullo.scala.is_empty() { key as i32 } else { self.rullo.scala.partition_point(|&k| k < key) as i32 }
+    }
+    /// La nota di una riga.
+    fn nota_di(&self, ritmo: bool, riga: i32) -> u8 {
+        if ritmo { RITMO[riga as usize].0 } else { self.rullo.scala.get(riga as usize).copied().unwrap_or(riga as u8) }
+    }
+    /// Semplice: una riga per ogni nota della scala. Se il pezzo ne ha una fuori, la sua riga si apre fra le altre.
+    fn apri_righe(&mut self, ritmo: bool, v: &[Note]) {
+        if self.gesto != Gesto::No {
+            return;
+        }
+        let (s, scala) = (&self.song, self.song.scale());
+        let righe: Vec<u8> = if !self.facile || ritmo { Vec::new() } else {
+            (12..120u8).filter(|&k| scala.contains(&((k + 12 - s.key % 12) % 12)) || v.iter().any(|n| n.key == k)).collect()
+        };
+        if righe != self.rullo.scala {
+            self.rullo.scala = righe;
+            self.adatta_note();
+        }
     }
     /// La riga sotto `y`, contata dal basso.
     fn riga_a(&self, ritmo: bool, y: i32) -> i32 {
         let l = &self.rullo;
-        (Self::righe(ritmo) - 1 - (y - l.area.y + l.y0).div_euclid(l.alta.max(1))).clamp(0, Self::righe(ritmo) - 1)
+        (self.quante_righe(ritmo) - 1 - (y - l.area.y + l.y0).div_euclid(l.alta.max(1))).clamp(0, self.quante_righe(ritmo) - 1)
     }
     fn ny(&self, ritmo: bool, riga: i32) -> i32 {
         let l = &self.rullo;
-        l.area.y - l.y0 + (Self::righe(ritmo) - 1 - riga) * l.alta
+        l.area.y - l.y0 + (self.quante_righe(ritmo) - 1 - riga) * l.alta
     }
     /// Il punto della griglia del brano più vicino, dall'inizio del pezzo.
     fn aggancia_nota(&self, at: u32, t: i64, sotto: bool) -> i64 {
@@ -146,12 +189,12 @@ impl Diapason {
         (if sotto { t.max(0) / g as i64 * g as i64 } else { self.song.aggancia(t, g) as i64 }) - at as i64
     }
     fn ferma_vista(&mut self, len: u32, ritmo: bool) {
-        let bar = self.song.bar() as i64;
+        let (bar, righe) = (self.song.bar() as i64, self.quante_righe(ritmo));
         let l = &mut self.rullo;
         l.zoom = l.zoom.clamp((l.area.w as i64 * 64 * bar / len.max(1) as i64).min(4000 * 64) as i32, 4000 * 64);
         let vista = l.area.w as i64 * 64 * bar / l.zoom as i64;
         l.x0 = (l.x0 as i64).clamp(0, (len as i64 - vista).max(0)) as u32;
-        l.y0 = l.y0.clamp(0, (Self::righe(ritmo) * l.alta - l.area.h).max(0));
+        l.y0 = l.y0.clamp(0, (righe * l.alta - l.area.h).max(0));
     }
     /// Il pezzo intero, fino a otto battute, e l'altezza che fa entrare le sue note.
     pub(super) fn adatta_note(&mut self) {
@@ -162,13 +205,14 @@ impl Diapason {
         let ritmo = self.ritmo(q);
         if self.rullo.visto != Some(chi) {
             self.rullo.visto = Some(chi);
-            let righe: Vec<i32> = v.iter().map(|n| Self::riga_di(ritmo, n.key)).collect();
-            let (lo, hi) = (righe.iter().min().copied().unwrap_or(if ritmo { 0 } else { 60 }), righe.iter().max().copied().unwrap_or(if ritmo { 7 } else { 72 }));
+            let righe: Vec<i32> = v.iter().map(|n| self.riga_di(ritmo, n.key)).collect();
+            let (lo, hi) = (righe.iter().min().copied().unwrap_or(if ritmo { 0 } else { self.riga_di(false, 60) }), righe.iter().max().copied().unwrap_or(if ritmo { 7 } else { self.riga_di(false, 72) }));
+            let (tutte, larghe) = (self.quante_righe(ritmo), !self.rullo.scala.is_empty());
             let l = &mut self.rullo;
-            l.alta = if ritmo { (l.area.h / Self::righe(true)).clamp(12, 18) } else { (l.area.h / (hi - lo + 3)).clamp(6, 14) };
+            l.alta = if ritmo { (l.area.h / tutte).clamp(12, 18) } else if larghe { (l.area.h / (hi - lo + 3)).clamp(22, 32) } else { (l.area.h / (hi - lo + 3)).clamp(6, 14) };
             l.zoom = (l.area.w as i64 * 64 * self.song.bar() as i64 / chi.2.min(8 * self.song.bar()).max(1) as i64) as i32;
             l.x0 = 0;
-            l.y0 = if ritmo { i32::MAX } else { (Self::righe(false) - 1) * l.alta - (lo + hi) * l.alta / 2 - (l.area.h - l.alta) / 2 };
+            l.y0 = if ritmo { i32::MAX } else { (tutte - 1) * l.alta - (lo + hi) * l.alta / 2 - (l.area.h - l.alta) / 2 };
         }
         self.ferma_vista(chi.2, ritmo);
     }
@@ -179,21 +223,28 @@ impl Diapason {
         p.fill(r, b.carta);
         let (testa, corpo) = r.split_top(CAPO);
         let q = self.sul_rullo();
-        let fine = b.testo(p, Rect::new(r.x + 16, r.y, 90, CAPO), 2, "Note", b.ink, true);
-        if self.rullo.fuoco {
-            p.fill(Rect::new(r.x + 16, testa.b() - 2, fine - r.x - 16, 2), b.accento);
+        let fine = self.schede(p, b, testa);
+        if let Some(q) = q {
+            let v = self.song.suonate(q);
+            self.apri_righe(self.ritmo(q), &v);
         }
-        let g = Rect::new(r.r() - 14 - 56, r.y + 4, 56, 24);
-        let zone = b.gruppo(p, cx.icons, g, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Edit), "Disegna · B")], self.rullo.penna as usize);
-        self.zone.extend(zone.into_iter().zip([Zona::Penna(false), Zona::Penna(true)]));
-        let t = b.tendina(p, cx.icons, Rect::new(g.x - 140, r.y, 124, CAPO), GRIGLIE[self.rullo.griglia].0);
-        let mut x = b.destra(p, Rect::new(t.x - 80, r.y, 76, CAPO), 1, "Griglia", b.ink2);
-        self.zone.push((t, Zona::Griglia));
-        if r.w >= 700 {
-            let velo = self.rullo.velo.and_then(|t| self.song.tracks.get(t)).map(|t| t.name.clone());
-            let t = b.tendina(p, cx.icons, Rect::new(x - 150, r.y, 128, CAPO), velo.as_deref().unwrap_or("Nessuna"));
-            x = b.destra(p, Rect::new(t.x - 100, r.y, 96, CAPO), 1, "In trasparenza", b.ink2);
-            self.zone.push((t, Zona::Velo));
+        let mut x;
+        if self.facile {
+            let v = q.map(|q| self.adesso(q).0).unwrap_or_default();
+            x = self.testa_note(p, b, Rect::new(fine + 20, r.y, r.r() - fine - 20, CAPO), q, &v);
+        } else {
+            let g = Rect::new(r.r() - 14 - 56, r.y + 4, 56, 24);
+            let zone = b.gruppo(p, cx.icons, g, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Edit), "Disegna · B")], self.rullo.penna as usize);
+            self.zone.extend(zone.into_iter().zip([Zona::Penna(false), Zona::Penna(true)]));
+            let t = b.tendina(p, cx.icons, Rect::new(g.x - 140, r.y, 124, CAPO), GRIGLIE[self.rullo.griglia].0);
+            x = b.destra(p, Rect::new(t.x - 80, r.y, 76, CAPO), 1, "Griglia", b.ink2);
+            self.zone.push((t, Zona::Griglia));
+            if r.w >= 700 {
+                let velo = self.rullo.velo.and_then(|t| self.song.tracks.get(t)).map(|t| t.name.clone());
+                let t = b.tendina(p, cx.icons, Rect::new(x - 150, r.y, 128, CAPO), velo.as_deref().unwrap_or("Nessuna"));
+                x = b.destra(p, Rect::new(t.x - 100, r.y, 96, CAPO), 1, "In trasparenza", b.ink2);
+                self.zone.push((t, Zona::Velo));
+            }
         }
         let (Some(q), true) = (q, corpo.h > 60) else {
             p.fill(corpo, b.incavo);
@@ -208,13 +259,13 @@ impl Diapason {
         let da_se = !matches!(reg.body, Body::Midi(_));
         let di = if reg.name.is_empty() { tr.name.clone() } else { format!("{} · {}", tr.name, reg.name) };
         let largo = Rect::new(fine + 14, r.y, x - fine - 34, CAPO);
-        let fine = b.vero(p, largo, 1, &di, b.ink2, false);
+        let fine = if self.facile { largo.x - 12 } else { b.vero(p, largo, 1, &di, b.ink2, false) };
         if da_se && largo.r() - fine > 180 {
             b.testo(p, Rect::new(fine + 12, r.y, largo.r() - fine - 12, CAPO), 1, "Suona da sé: cambia una nota e diventa tuo", b.ink3, false);
         }
         let c = vista::aspetto(tr).1;
-        let tasti = if ritmo { 124 } else { 44 };
-        let forza = if corpo.h > 170 { FORZA } else { 0 };
+        let tasti = if ritmo { 124 } else if self.facile { 74 } else { 44 };
+        let forza = if corpo.h > 170 && !self.facile { FORZA } else { 0 };
         self.rullo.area = Rect::new(r.x + tasti, corpo.y + ACCORDI, r.w - tasti, corpo.h - ACCORDI - forza);
         self.inquadra(q, &v);
         let a = self.rullo.area;
@@ -228,7 +279,7 @@ impl Diapason {
         let old = p.clip_to(Rect::new(r.x, a.y, r.w, a.h));
         let (su, giu) = (self.riga_a(ritmo, a.y), self.riga_a(ritmo, a.b()));
         let scala = self.song.scale();
-        let fuori = |k: i32| !scala.contains(&((k - self.song.key as i32).rem_euclid(12) as u8));
+        let fuori = |k: i32| !scala.contains(&((self.nota_di(ritmo, k) as i32 - self.song.key as i32).rem_euclid(12) as u8));
         for k in giu..=su {
             let y = self.ny(ritmo, k);
             if !ritmo && fuori(k) {
@@ -241,7 +292,7 @@ impl Diapason {
         // Il tempo: battute, movimenti, e la griglia quando si riesce a mirarla.
         let largo = |g: u32| self.rullo.zoom as i64 * g as i64 / (64 * bar as i64);
         let g = GRIGLIE[self.rullo.griglia].1;
-        let g = [g, 2 * g, self.song.beat(), bar].into_iter().find(|&g| largo(g) >= 9).unwrap_or(bar);
+        let g = [g, 2 * g, self.song.beat(), bar].into_iter().find(|&g| largo(g) >= if self.facile { 24 } else { 9 }).unwrap_or(bar);
         let da = at + self.rullo.x0;
         let mut t = da.div_ceil(g) * g;
         while t < at + t1 {
@@ -258,7 +309,7 @@ impl Diapason {
                     let (n0, n1) = ((z.at + n.at) as i64 - at as i64, (z.at + n.end().min(z.len)) as i64 - at as i64);
                     if n1 > 0 && n0 < len as i64 {
                         let (x, fine) = (self.nx(n0.max(0) as u32), self.nx(n1.min(len as i64) as u32));
-                        let q = Rect::new(x, self.ny(ritmo, Self::riga_di(ritmo, n.key)), (fine - x - 1).max(3), alta - 1);
+                        let q = Rect::new(x, self.ny(ritmo, self.riga_di(ritmo, n.key)), (fine - x - 1).max(3), alta - 1);
                         p.rrect(q, 2, fade(c, 40));
                         p.stroke(q, 2, 1, fade(c, 120));
                     }
@@ -272,7 +323,7 @@ impl Diapason {
         let mut accesi = Vec::new();
         let colore = |n: &Note, scelta: bool| if scelta { b.ink } else { mix(b.incavo, c, 110 + n.vel as u32) };
         for (i, n) in v.iter().enumerate() {
-            let k = Self::riga_di(ritmo, n.key);
+            let k = self.riga_di(ritmo, n.key);
             if self.motore.suona() && (n.at as i64..n.end() as i64).contains(&ora) {
                 accesi.push(k);
             }
@@ -284,9 +335,10 @@ impl Diapason {
                 continue;
             }
             let scelta = scelte.contains(&i);
-            p.rrect(z, 2, colore(n, scelta));
+            let z = if self.facile { Rect::new(z.x + 1, z.y + 1, z.w - 1, z.h - 2) } else { z };
+            p.rrect(z, if self.facile { 4 } else { 2 }, colore(n, scelta));
             if alta >= 13 && z.w > 26 && !ritmo {
-                b.vero(p, Rect::new(z.x + 5, z.y, z.w - 8, z.h), 0, name(n.key).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-'), rgb(0x0E141C), false);
+                b.vero(p, Rect::new(z.x + 6, z.y, z.w - 8, z.h), self.facile as usize, &nome(n.key), if scelta { b.carta } else { rgb(0x0E141C) }, self.facile);
             }
             zone.push((z.intersect(&a), Zona::Nota(i)));
         }
@@ -298,14 +350,20 @@ impl Diapason {
 
         // I tasti, o i nomi dei tamburi; quelli che suonano adesso si accendono.
         let (bianco, nero) = vivo::avorio(b);
-        p.fill(Rect::new(r.x, a.y, tasti, a.h), if ritmo { b.carta } else { bianco });
+        p.fill(Rect::new(r.x, a.y, tasti, a.h), if ritmo || self.facile { b.carta } else { bianco });
         for k in giu..=su {
             let z = Rect::new(r.x, self.ny(ritmo, k), tasti, alta);
             let acceso = accesi.contains(&k);
             // Si toccano, e si sentono.
-            zone.push((z.intersect(&Rect::new(r.x, a.y, tasti, a.h)), Zona::Tasto(q.0, if ritmo { RITMO[k as usize].0 } else { k as u8 })));
+            zone.push((z.intersect(&Rect::new(r.x, a.y, tasti, a.h)), Zona::Tasto(q.0, self.nota_di(ritmo, k))));
             if ritmo {
                 b.testo(p, Rect::new(z.x + 16, z.y, z.w - 22, z.h), 0, RITMO[k as usize].1, if acceso { c } else { b.ink2 }, acceso);
+                continue;
+            }
+            if self.facile {
+                let n = self.nota_di(false, k);
+                let casa = n % 12 == self.song.key % 12;
+                b.vero(p, Rect::new(z.x + 16, z.y, z.w - 20, z.h), 2, &nome(n), if acceso { c } else if casa { b.ink } else { b.ink2 }, casa || acceso);
                 continue;
             }
             let e_nero = matches!(k % 12, 1 | 3 | 6 | 8 | 10);
@@ -339,7 +397,7 @@ impl Diapason {
             let fine = b.testo(p, Rect::new(x + 6, su.y, 40, su.h), 1, &format!("{}", n + 1), b.ink3, false);
             let acc = chord_at(&self.song, t);
             if prima != Some((acc.root, acc.q)) {
-                b.vero(p, Rect::new(fine + 6, su.y, x + (largo(bar) * salta as i64) as i32 - fine - 8, su.h), 1, &format!("{} {}", Chord { q: 0, ..acc }.name(), QUALITIES[acc.q as usize % QUALITIES.len()].0), b.ink, true);
+                b.vero(p, Rect::new(fine + 6, su.y, x + (largo(bar) * salta as i64) as i32 - fine - 8, su.h), 1, &acc.scritto(), b.ink, true);
             }
             prima = Some((acc.root, acc.q));
         }
@@ -409,11 +467,11 @@ impl Diapason {
                     None => nota(Mossa::Sposta { dt: 0, su: 0, ritmo }, m.alt, false, i),
                 };
             }
-            Zona::Rullo if self.rullo.penna || clicks == 2 || m.cmd() => {
+            Zona::Rullo if self.rullo.penna || self.facile || clicks == 2 || m.cmd() => {
                 // Una nota nuova, lunga come l'ultima; tirando si allunga.
                 let t = self.aggancia_nota(at, self.nt(x), true).clamp(0, len as i64 - 1);
                 let k = self.riga_a(ritmo, y);
-                let key = if ritmo { RITMO[k as usize].0 } else { k as u8 };
+                let key = if ritmo { RITMO[k as usize].0 } else { self.nota_di(false, k) };
                 let lunga = if ritmo { TPQ / 4 } else { self.rullo.lunga };
                 let mut w = v;
                 w.push(Note::new(t, (lunga as i64).min(len as i64 - t), key as i64, self.rullo.forza as i64));
@@ -513,7 +571,7 @@ impl Diapason {
 
     /// Un tasto mentre si lavora sulle note; falso se non è suo.
     pub(super) fn tasto_note(&mut self, k: Key, m: Mods) -> bool {
-        let Some(q) = self.sul_rullo().filter(|_| self.rullo.su && self.rullo.fuoco) else { return false };
+        let Some(q) = self.sul_rullo().filter(|_| self.note_su() && self.rullo.fuoco) else { return false };
         let ritmo = self.ritmo(q);
         let passo = GRIGLIE[self.rullo.griglia].1.max(TPQ / 32) as i64;
         let scelte = !self.rullo.scelte.is_empty();
@@ -547,21 +605,26 @@ impl Diapason {
                             self.riscrivi(q, v, s);
                         }
                     }
-                    _ => {
-                        let s = core::mem::take(&mut self.rullo.scelte);
-                        let v = v.into_iter().enumerate().filter(|(i, _)| !s.contains(i)).map(|n| n.1).collect();
-                        self.riscrivi(q, v, Vec::new());
-                    }
+                    _ => self.via_note(),
                 }
             }
             Key::Up | Key::Down if scelte => {
-                let n = if m.shift && !ritmo { 12 } else { 1 };
+                // Un'ottava, di righe quante ne ha.
+                let ottava = if self.rullo.scala.is_empty() { 12 } else { self.song.scale().len() as i32 };
+                let n = if m.shift && !ritmo { ottava } else { 1 };
                 self.mossa(Mossa::Sposta { dt: 0, su: if k == Key::Up { n } else { -n }, ritmo });
             }
             Key::Left | Key::Right if scelte => self.mossa(Mossa::Sposta { dt: if k == Key::Right { passo } else { -passo }, su: 0, ritmo }),
             _ => return false,
         }
         true
+    }
+
+    /// Toglie le note scelte.
+    pub(super) fn via_note(&mut self) {
+        let Some(q) = self.rullo.pezzo else { return };
+        let (v, s) = (self.song.suonate(q), core::mem::take(&mut self.rullo.scelte));
+        self.riscrivi(q, v.into_iter().enumerate().filter(|(i, _)| !s.contains(i)).map(|n| n.1).collect(), Vec::new());
     }
 
     /// Le note copiate, dalla testina se è dentro il pezzo, se no dal suo inizio.
@@ -598,7 +661,7 @@ impl Diapason {
     }
     /// La testina che esce dalla vista se la porta dietro.
     pub(super) fn segui_note(&mut self) {
-        let Some(r) = self.rullo.pezzo.filter(|_| self.rullo.su).and_then(|q| self.song.pezzo(q)) else { return };
+        let Some(r) = self.rullo.pezzo.filter(|_| self.note_su()).and_then(|q| self.song.pezzo(q)) else { return };
         if (r.at..r.end()).contains(&self.testina) && self.gesto == Gesto::No {
             let (t, a) = (self.testina - r.at, self.rullo.area);
             if !(a.x..a.r() - 4).contains(&self.nx(t)) {
@@ -631,7 +694,7 @@ impl Diapason {
     }
     /// Le voci sulle note, nel menu e col tasto destro.
     pub(super) fn menu_note(&self) -> Vec<MenuItem> {
-        let ce = self.rullo.su && self.rullo.pezzo.is_some();
+        let ce = self.note_su() && self.rullo.pezzo.is_some();
         let tono = ce && self.rullo.pezzo.is_some_and(|q| !self.ritmo(q));
         vec![
             MenuItem::new("A tempo", "Q", ATEMPO).enabled(ce), MenuItem::new("Lega fino alla prossima", "", LEGATE).enabled(tono), MenuItem::new("Accorcia a metà", "", STACCATE).enabled(tono), MenuItem::sep(),

@@ -212,7 +212,7 @@ impl Diapason {
     }
 
     /// Il brano per chi suona mentre si registra.
-    fn silenzio(&self) -> Song {
+    pub(super) fn silenzio(&self) -> Song {
         let (mut s, p) = (self.song.clone(), &self.presa);
         s.cycle_on &= p.fin.is_none();
         let (a, b) = s.giro_da(p.da).unwrap_or((p.da, p.fin.unwrap_or(u32::MAX)));
@@ -223,6 +223,15 @@ impl Diapason {
                 }
                 r.at < a || r.at >= b
             });
+        }
+        // In cuffia il resto si può abbassare, solo per chi registra.
+        let giu = (100 - self.can.musica as u32) * 4 / 5;
+        if giu > 0 {
+            let meno = |v: &mut u8| *v = if self.can.musica == 0 { 0 } else { v.saturating_sub(giu as u8) };
+            for (_, k) in s.tracks.iter_mut().enumerate().filter(|(t, _)| *t != p.t) {
+                meno(&mut k.vol);
+                k.auto_vol.iter_mut().for_each(|a| meno(&mut a.1));
+            }
         }
         // Se non c'è altro a tenere il tempo, lo tiene il metronomo.
         let solo = !s.tracks.iter().enumerate().any(|(t, k)| t != p.t && !k.mute && k.regions.iter().any(|r| r.at < b && a < r.end()));
@@ -352,18 +361,23 @@ impl Diapason {
         let adesso = (self.presa.su && self.presa.t == t).then_some(0);
         // In fondo, quelle da rifare: da quando si è passato un colore.
         let altre = (!k.segni.is_empty()).then_some(segna::ALTRE);
+        // A finestra intera hanno un posto loro.
+        let (adesso, altre) = if self.canta_su() { (None, None) } else { (adesso, altre) };
         adesso.into_iter().chain((0..k.prove.len()).rev().filter(|&i| !k.prove[i].is_empty()).map(|i| i as u8 + 1)).chain(altre).collect()
     }
     /// Quante prove ci sono nella cartella.
     pub(super) fn quante(&self, t: usize) -> usize {
         self.song.tracks[t].prove.iter().filter(|v| !v.is_empty()).count()
     }
+    fn fila_alta(&self) -> i32 {
+        if self.canta_su() { canta::FILA } else { FILA }
+    }
     pub(super) fn alta(&self, t: usize) -> i32 {
-        vista::ALTA + self.file(t).len() as i32 * FILA
+        vista::ALTA + self.file(t).len() as i32 * self.fila_alta()
     }
     /// Quanto è in basso la traccia `t`, dalla cima della prima.
     pub(super) fn giu_di(&self, t: usize) -> i32 {
-        t as i32 * vista::ALTA + self.aperta.filter(|&a| a < t).map_or(0, |a| self.file(a).len() as i32 * FILA)
+        t as i32 * vista::ALTA + self.aperta.filter(|&a| a < t).map_or(0, |a| self.file(a).len() as i32 * self.fila_alta())
     }
     /// La traccia all'altezza `y` della finestra.
     pub(super) fn traccia_a(&self, y: i32) -> i32 {
@@ -415,22 +429,25 @@ impl Diapason {
     pub(super) fn cartella(&self, p: &mut Painter, b: &Banco, t: usize, teste: i32, q: Rect, zone: &mut Vec<(Rect, Zona)>) {
         let (c, col) = (self.corsie, vista::aspetto(&self.song.tracks[t]).1);
         let blocchi = self.song.blocchi(t);
+        let (intera, fila) = (self.canta_su(), self.fila_alta());
         if self.aperta == Some(t) {
             self.sopra.set(None);
         }
         for (i, n) in self.file(t).into_iter().enumerate() {
-            let r = Rect::new(q.x, q.y + i as i32 * FILA, q.w, FILA - 1);
+            let r = Rect::new(q.x, q.y + i as i32 * fila, q.w, fila - 1);
             if r.b() < c.y || r.y > c.b() {
                 continue;
             }
-            p.fill(Rect::new(r.x, r.b(), r.w, 1), b.giunto);
             let testa = Rect::new(r.x, r.y, teste, r.h);
-            p.fill(testa, mix(b.incavo, b.carta, 150));
+            if !intera {
+                p.fill(Rect::new(r.x, r.b(), r.w, 1), b.giunto);
+                p.fill(testa, mix(b.incavo, b.carta, 150));
+            }
             if n == segna::ALTRE {
                 self.riga_altre(p, b, t, testa, r, zone);
                 continue;
             }
-            let nome = Rect::new(testa.x + 37, testa.y, teste - 90, testa.h);
+            let nome = if intera { Rect::new(testa.x, testa.y, teste - 8, testa.h) } else { Rect::new(testa.x + 37, testa.y, teste - 90, testa.h) };
             let corsia = p.clip_to(c);
             if n == 0 {
                 if let Some(g) = self.nasce() {
@@ -446,15 +463,29 @@ impl Diapason {
                         continue;
                     }
                     let acceso = self.song.si_sente(t, f.at, f.end()) == n;
-                    let (fondo, segno) = if acceso { b.pezzo(col) } else { (if p.tocco(z) > 0 { b.linea } else { b.riga }, b.ink3) };
+                    let (fondo, segno) = if acceso { b.pezzo(col) } else { (if p.tocco(z) > 0 { b.linea } else if intera { b.incavo } else { b.riga }, b.ink3) };
                     p.rrect(z, 4, fondo);
-                    self.note_di(p, (t, n as usize * 1000 + j), &f, z, segno, false);
+                    let onda = Rect::new(z.x, z.y, z.w, z.h - if intera { canta::BANDA } else { 0 });
+                    self.note_di(p, (t, n as usize * 1000 + j), &f, onda, segno, false);
                     zone.push((z.intersect(&c), Zona::Blocco(t, n, j)));
-                    self.colori(p, b, t, n, (f.at, f.end()), z);
                     if p.tocco(z) > 0 {
                         self.sopra.set(Some((t, n, j)));
+                    }
+                    if intera {
+                        zone.push((Rect::new(z.x, onda.b(), z.w, canta::BANDA).intersect(&c), Zona::Canta(canta::Cosa::Banda(n))));
+                        continue;
+                    }
+                    self.colori(p, b, t, n, (f.at, f.end()), z);
+                    if p.tocco(z) > 0 {
                         self.tre_segni(p, b, (t, n, j), z, self.song.voto(t, n, f.at, f.end()), zone);
                     }
+                }
+            }
+            if intera && n > 0 {
+                // Le parole e i colori passano sopra ai confini fra un blocco e l'altro.
+                for g in self.song.tracks[t].prove[n as usize - 1].iter().filter(|g| self.x_di(g.end()) > c.x && self.x_di(g.at) < c.r()) {
+                    let z = Rect::new(self.x_di(g.at), r.b() - 2 - canta::BANDA, self.x_di(g.end()) - self.x_di(g.at) - 1, canta::BANDA);
+                    self.banda_colori(p, b, t, n, (g.at, g.end()), z);
                 }
             }
             p.restore(corsia);

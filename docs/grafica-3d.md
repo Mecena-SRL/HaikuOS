@@ -69,8 +69,9 @@ pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
 **Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Un lettore solo, con le nostre
 formule, sa fare ciò che chiede Vulkan: righe, piane, a tre dimensioni, cubi e file; pixel più vicino o sfumato, anche fra due misure; ogni modo di
 uscire dal bordo; confronti (ombre), quattro pixel in un colpo; 66 formati. Venti parole descrivono un'immagine e otto dicono come leggerla: ciò che
-si sa già quando si scrive il programma non costa niente (`parola.rs`), il resto lo decide leggendo quelle parole. La curva di sRGB la seguono due
-polinomi: sbagliano meno di un ventesimo di gradino a 8 bit, e i 256 valori vanno e tornano identici. Le unità apposta delle schede si useranno dove
+si sa già quando si scrive il programma non costa niente (`parola.rs`), il resto lo decide leggendo quelle parole. La curva di sRGB la segue una
+retta più un polinomio: sbaglia di un ventesimo di gradino a 8 bit quando si legge e di un decimo quando si scrive (quanto concede Direct3D), e i 256
+valori vanno e tornano identici. Le unità apposta delle schede si useranno dove
 il driver le offre.
 
 **Quanto costa oggi**, a 1920×1080 su **un solo core** da 2,1 GHz con AVX2, senza scheda (`cargo run --release --example misura`):
@@ -156,7 +157,8 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
   `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
 - `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
   (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
-  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo.
+  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo. Con X11 nessuno aspetta
+  la risposta dello schermo: quella di un fotogramma si legge al successivo.
 - **Versioni.** Il traduttore non sa che formato avrà un'immagine, e un lettore che va bene per tutti costa. Al momento del disegno si sa: `Versioni`
   (`programmi.rs`) tiene lo stesso programma rifatto per le immagini e i lettori veri, fino a 32 volte; oltre, si usa quello che va bene per tutti.
 - `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
@@ -169,19 +171,24 @@ da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 
 I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
-qua o di là. Di 2.000 disegni, 31 milioni di pixel, ne sono diversi 168. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
+qua o di là. Di 1.600 disegni, 24 milioni di pixel, ne sono diversi 110; in uno solo se ne vedono molti insieme, dove due
+triangoli stanno alla stessa profondità. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
 
 **Quanto va**, fotogrammi al secondo di vkmark a 800×600, quattro core da 2,1 GHz senza scheda, le tre misure una dopo l'altra (`cubo` di vkcube a 1080
-righe: 264 contro 487):
+righe: 432 contro 428). La macchina del cloud cambia passo da un'ora all'altra: contano i rapporti su una riga, non i numeri fra righe.
 
-| Scena | Prima delle versioni e dei blocchi | Adesso | Mesa (lavapipe) |
-|---|---|---|---|
-| vertex | 291 | 586 | 871 |
-| texture, anisotropy=16 | 135, 133 | 633, 626 | 944, 709 |
-| shading: gouraud, phong | 192, 166 | 397, 351 | 576, 483 |
-| effect2d: edge, blur | 26, 17 | 263, 192 | 544, 288 |
-| desktop | 42 | 305 | 466 |
-| cube, clear | 492, 2055 | 1155, 2142 | 2207, 2635 |
+| Scena | Due giri fa | Il giro prima | Adesso | Mesa (lavapipe) |
+|---|---|---|---|---|
+| vertex | 534 | 593 | 699 | 628 |
+| texture, anisotropy=16 | 457, 427 | 755, 716 | 881, 858 | 677, 464 |
+| shading: gouraud, phong | 288, 265 | 377, 317 | 401, 347 | 385, 311 |
+| effect2d: edge, blur | 158, 118 | 226, 157 | 325, 245 | 276, 200 |
+| desktop | 202 | 258 | 349 | 342 |
+| cube, clear | 865, 1486 | 1643, 2485 | 1899, 2428 | 1669, 2237 |
+
+Che cosa ha contato: gli indirizzi dei pixel di un'immagine senza scelte (la posizione resta sempre positiva e dentro limiti che l'ottimizzatore vede),
+le curve di sRGB con un polinomio che parte piatto invece di due rami, otto letture sparse con un'istruzione sola, e i prodotti per zero tolti: un
+programma che pesa zero un'immagine non la legge più.
 
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
@@ -197,6 +204,8 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
    Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
+
+Questi passi e quelli dopo (raggi, fisica, fotorealismo, emulatori, editor) stanno insieme in [lanterna.md](lanterna.md).
 
 ## Fonti
 
