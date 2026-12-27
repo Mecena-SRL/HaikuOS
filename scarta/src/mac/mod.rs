@@ -10,6 +10,7 @@ mod pkg;
 pub mod plist;
 #[cfg(test)]
 mod prove;
+mod lzfse;
 mod zfs;
 
 use crate::Esito;

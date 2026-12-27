@@ -1,8 +1,8 @@
 //! Ciò che cambia da una scheda all'altra, e come si accende e si spegne il motore di calcolo. Registri,
-//! valori e ordine sono quelli di amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu`: `gfx_v9_0.c`, `gfx_v10_0.c`,
-//! `gfxhub_v1_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `gmc_v9_0.c`,
-//! `gmc_v10_0.c`, `hdp_v4_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`, `nbio_v7_0.c`, `nbio_v7_2.c`, `soc15.c`, `smu10_smumgr.c`,
-//! `amdgpu_amdkfd_gfx_v10.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
+//! valori e ordine sono quelli di amdgpu (Linux, `drivers/gpu/drm/amd/amdgpu`: `gfx_v8_0.c`, `gfx_v9_0.c`,
+//! `gfx_v10_0.c`, `gfxhub_v1_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v1_0.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`,
+//! `gmc_v8_0.c`, `gmc_v9_0.c`, `gmc_v10_0.c`, `hdp_v4_0.c`, `hdp_v5_0.c`, `nbio_v2_3.c`, `nbio_v7_0.c`, `nbio_v7_2.c`, `vi.c`,
+//! `soc15.c`, `smu10_smumgr.c`, `amdgpu_amdkfd_gfx_v10.c`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
 //!
 //! I registri si contano a parole, dal primo del BAR 5. Per ora la frequenza resta quella che dà il
 //! firmware della scheda: chiederne un'altra arriva con le prove su quella vera.
@@ -11,40 +11,52 @@ use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
 use haiku_gpu::rdna::Gen;
 
+use super::pages::TOP;
 use super::Regs;
 
 /// Famiglie, un bit l'una.
-const NV10: u32 = 1; // Radeon RX 5600 e 5700
-const NV12: u32 = 2; // Radeon Pro 5600M
-const NV14: u32 = 4; // Radeon RX 5500, Radeon Pro 5300M e 5500M
-const NV21: u32 = 8; // Radeon RX 6800 e 6900
-const NV22: u32 = 0x10; // Radeon RX 6700
-const NV23: u32 = 0x20; // Radeon RX 6600
-const NV24: u32 = 0x40; // Radeon RX 6400 e 6500
-const VGH: u32 = 0x80; // Steam Deck
-pub const RMB: u32 = 0x100; // Ryzen 6000
-pub const RPL: u32 = 0x200; // Ryzen 7000 e 9000 da scrivania
-pub const MDN: u32 = 0x400; // Ryzen 7020
-pub const VG10: u32 = 0x800; // Radeon RX Vega 56 e 64
-pub const VG12: u32 = 0x1000; // Radeon Pro Vega 16 e 20, MacBook Pro 15" del 2018
-pub const VG20: u32 = 0x2000; // Radeon VII
-const RV: u32 = 0x4000; // Ryzen 2000
-const PCO: u32 = 0x8000; // Ryzen 3000
-const RV2: u32 = 0x1_0000; // gli stessi, più piccoli: Athlon 200 e 3000, Ryzen 3 3200U
-pub const RN: u32 = 0x2_0000; // Ryzen 4000 e 5000
+const NV10: u64 = 1; // Radeon RX 5600 e 5700
+const NV12: u64 = 2; // Radeon Pro 5600M
+const NV14: u64 = 4; // Radeon RX 5500, Radeon Pro 5300M e 5500M
+const NV21: u64 = 8; // Radeon RX 6800 e 6900
+const NV22: u64 = 0x10; // Radeon RX 6700
+const NV23: u64 = 0x20; // Radeon RX 6600
+const NV24: u64 = 0x40; // Radeon RX 6400 e 6500
+const VGH: u64 = 0x80; // Steam Deck
+pub const RMB: u64 = 0x100; // Ryzen 6000
+pub const RPL: u64 = 0x200; // Ryzen 7000 e 9000 da scrivania
+pub const MDN: u64 = 0x400; // Ryzen 7020
+pub const VG10: u64 = 0x800; // Radeon RX Vega 56 e 64
+pub const VG12: u64 = 0x1000; // Radeon Pro Vega 16 e 20, MacBook Pro 15" del 2018
+pub const VG20: u64 = 0x2000; // Radeon VII
+const RV: u64 = 0x4000; // Ryzen 2000
+const PCO: u64 = 0x8000; // Ryzen 3000
+const RV2: u64 = 0x1_0000; // gli stessi, più piccoli: Athlon 200 e 3000, Ryzen 3 3200U
+pub const RN: u64 = 0x2_0000; // Ryzen 4000 e 5000
+pub const TPZ: u64 = 0x4_0000; // Radeon R5 e R7 dei portatili, dalla serie M200 alla 500
+pub const TNG: u64 = 0x8_0000; // Radeon R9 285, 380 e 380X
+pub const FIJ: u64 = 0x10_0000; // Radeon R9 Fury e Nano
+pub const P10: u64 = 0x20_0000; // Radeon RX 470, 480, 570, 580 e 590
+pub const P11: u64 = 0x40_0000; // Radeon RX 460 e 560; Radeon Pro 450-560, MacBook Pro 15" del 2016 e del 2017
+pub const P12: u64 = 0x80_0000; // Radeon RX 550 e 540
+const VGM: u64 = 0x100_0000; // Radeon RX Vega M, accanto ai Core i5 e i7 dell'8ª generazione
 /// Le schede delle due generazioni RDNA, le GPU dentro un processore, e tutta la seconda.
-pub const RDNA1: u32 = NV10 | NV12 | NV14;
-pub const CARDS: u32 = NV21 | NV22 | NV23 | NV24;
-pub const INSIDE: u32 = VGH | RMB | RPL | MDN;
-const RDNA2: u32 = CARDS | INSIDE;
+pub const RDNA1: u64 = NV10 | NV12 | NV14;
+pub const CARDS: u64 = NV21 | NV22 | NV23 | NV24;
+pub const INSIDE: u64 = VGH | RMB | RPL | MDN;
+const RDNA2: u64 = CARDS | INSIDE;
 /// Prima delle RDNA: le schede e i processori dell'ultima GCN.
-pub const VEGA: u32 = VG10 | VG12 | VG20;
-const RAVEN: u32 = RV | PCO;
-const RYZEN: u32 = RAVEN | RV2 | RN;
-pub const GCN5: u32 = VEGA | RYZEN;
+pub const VEGA: u64 = VG10 | VG12 | VG20;
+const RAVEN: u64 = RV | PCO;
+const RYZEN: u64 = RAVEN | RV2 | RN;
+pub const GCN5: u64 = VEGA | RYZEN;
+/// E prima delle Vega: la terza GCN e la quarta.
+const ISLANDS: u64 = TPZ | TNG | FIJ;
+const POLARIS: u64 = P10 | P11 | P12 | VGM;
+pub const EARLY: u64 = ISLANDS | POLARIS;
 
 /// Le regolazioni di fabbrica: famiglie, registro, bit che cambiano, valore.
-const GOLDEN: [(u32, u32, u32, u32); 235] = [
+const GOLDEN: [(u64, u32, u32, u32); 342] = [
     (NV10 | NV14, 0x2264, 0x7ff, 0x1fe), (NV12, 0x2264, 0x7fff, 0x1fe), (NV12, 0x22cc, !0, 0x842a_4c02),
     (RDNA1, 0x22d0, !0, 0x800), (NV10 | NV14, 0x22dc, 0x800, 0x800), (NV12, 0x22dc, 0x820, 0x820),
     (RDNA1, 0x22fc, 0x3fff_ffff, 0x800_0009), (NV10 | NV14, 0x22fd, 0x40_0000, 0x40_0000), (NV12, 0x22fd, !0, 0x444_0000),
@@ -133,12 +145,42 @@ const GOLDEN: [(u32, u32, u32, u32); 235] = [
     (RAVEN | VG10, 0xecb5, 0x800_0000, 0x800_0000), (RV2, 0xecb5, 0xff0f_ffff, 0x800_0080),
     (RAVEN | VG10, 0xeccd, 0x800_0000, 0x800_0000), (RV2, 0xeccd, 0xff0f_ffff, 0x800_0080), (GCN5 & !RN, 0xfa04, !0, 0),
     (GCN5 & !RN, 0xfa05, !0, 0x2544_c382), (VG10 | VG20, 0x1_a0ae, 7, 2), (VG10 | VG20, 0x1_a242, 0x30, 0x20),
+    (EARLY & !TPZ, 0x52c, 0xfff_ffff, 0xfff_ffff), (EARLY & !TPZ, 0x52d, 0xfff_ffff, 0xfff_ffff),
+    (EARLY & !TPZ, 0x52e, 0xfff_ffff, 0xfff_ffff), (EARLY & !TPZ, 0x52f, 0xfff_ffff, 0xfff_ffff), (TNG | FIJ, 0x82a, !0, 0x104),
+    (TNG, 0x848, 0x7f, 0x28), (TNG, 0x875, 0x7fb6, 0x991), (TNG | P10, 0x9e1, 3, 0), (ISLANDS, 0xc33, 0xc000_0fff, 0x104),
+    (P10, 0xcd4, 0xc_0fc0, 0xc_0200), (TNG | FIJ, 0x1579, !0, 0x60_0100), (ISLANDS, 0x21c2, !0, 0x90_0100),
+    (EARLY & !TPZ, 0x2232, 4, 4), (TNG, 0x2295, 0x3ff, 0xfc), (EARLY, 0x22fc, !0, 0x2000_0001),
+    (P11 | P12 | VGM, 0x2300, 0x7f8_0000, 0x118_0000), (P10, 0x2300, 0x7f8_0000, 0x718_0000),
+    (ISLANDS, 0x2303, 0x1f_ffff, 0x6fd), (FIJ, 0x244f, 0xf, 9), (EARLY, 0x2542, 0xf_000f, 0xb_0000),
+    (EARLY, 0x260d, 0xf00f_ffff, 0x400), (TPZ, 0x260e, 0xc000_0000, 0xc000_0000), (TPZ, 0x263e, !0, 0x2201_0001),
+    (P11 | P12, 0x263e, !0, 0x2201_1002), (TNG | FIJ | P10 | VGM, 0x263e, !0, 0x2201_1003), (TPZ | TNG, 0x2640, 0xf, 0),
+    (TPZ | TNG, 0x2683, 0x40, 0x40), (POLARIS | FIJ, 0x2683, 0x1ff, 0x40), (P11 | P12, 0x2684, 0xf3cf, 0x7208),
+    (P10 | VGM, 0x2684, 0x1_f3cf, 0x7208), (TNG, 0x2684, 0xfffd_f3cf, 0x7208), (VGM, 0x2686, 0xf00_0000, 0xd00_0000),
+    (P10 | P11 | P12, 0x2686, 0xf00_0000, 0xf00_0000), (TPZ, 0x2b03, !0, 0x10), (P11 | P12, 0x2b03, !0, 0x3210),
+    (VGM, 0x2b03, !0, 0x3276_1054), (TNG, 0x2b03, !0, 0xa921_0876), (POLARIS | TPZ, 0x2b04, !0, 0), (TNG, 0x2b04, !0, 0x543b),
+    (TPZ, 0x2b05, 0x3ff, 0xf1), (P11 | P12, 0x2b05, 0x3ff, 0xf3), (P10 | VGM, 0x2b05, 0x3ff, 0xf7), (FIJ, 0x2b05, 0x3ff, 0xff),
+    (TNG, 0x2b05, 0x3ff, 0x2fb), (EARLY, 0x2b80, 0x10_0000, 0xf31f_ff7f), (ISLANDS, 0x2b84, 2, 2), (TNG | FIJ, 0x3079, 1, 1),
+    (EARLY, 0x31c0, 0xfff, 0x492), (EARLY, 0x31dc, !0, 0x800), (EARLY, 0x31dd, !0, 0x800), (EARLY, 0x31e6, !0, 0xff_7fbf),
+    (EARLY, 0x31e7, !0, 0xff_7faf), (P11 | P12, 0xa0d4, 0x3f3f_ffff, 0x1600_0012), (VGM, 0xa0d4, 0x3f3f_ffff, 0x3a00_161a),
+    (TPZ, 0xa0d4, !0, 2), (TNG | P10, 0xa0d4, !0, 0x1600_0012), (FIJ, 0xa0d4, !0, 0x3a00_161a), (P11 | P12, 0xa0d5, 0x3f, 0),
+    (VGM, 0xa0d5, 0x3f, 0x2e), (TPZ, 0xa0d5, !0, 0), (TNG | P10, 0xa0d5, !0, 0x2a), (FIJ, 0xa0d5, !0, 0x2e),
+    (EARLY, 0xc281, 0xff0f, 0), (ISLANDS, 0xec48, !0, !0), (POLARIS, 0xec49, 3, 0x1_003c), (TPZ | TNG, 0xec49, !0, 0x20_003c),
+    (FIJ, 0xec49, !0, 0x21_003c), (POLARIS, 0xec9d, !0, 0x1_003c), (ISLANDS, 0xf000, !0, 0x96e0_0200),
+    (ISLANDS, 0xf080, !0, 0x100), (ISLANDS, 0xf081, !0, 0x100), (ISLANDS, 0xf082, !0, 0x100), (ISLANDS, 0xf084, !0, 0x600_0100),
+    (ISLANDS, 0xf085, !0, 0x600_0100), (ISLANDS, 0xf086, !0, 0x600_0100), (ISLANDS, 0xf088, !0, 0x100),
+    (ISLANDS, 0xf089, !0, 0x100), (ISLANDS, 0xf08c, !0, 0x100), (ISLANDS, 0xf08d, !0, 0x100), (ISLANDS, 0xf094, !0, 0x100),
+    (ISLANDS, 0xf095, !0, 0x100), (ISLANDS, 0xf096, !0, 0x100), (ISLANDS, 0xf097, !0, 0x100), (ISLANDS, 0xf098, !0, 0x100),
+    (ISLANDS, 0xf09c, !0, 0x100), (ISLANDS, 0xf09d, !0, 0x100), (ISLANDS, 0xf09e, !0, 0x100), (TNG | FIJ, 0xf09f, !0, 0x100),
+    (TPZ, 0xf09f, !0, 0xff00_0100), (ISLANDS, 0xf0a0, !0, 0x100), (ISLANDS, 0xf0a4, !0, 0x100), (ISLANDS, 0xf0a8, !0, 0x100),
+    (ISLANDS, 0xf0ac, !0, 0x100), (ISLANDS, 0xf0ad, !0, 0x100), (TNG | FIJ, 0xf0b0, !0, 0x100), (TPZ, 0xf0b0, !0, 0xc000_0100),
+    (TNG | FIJ, 0xf0b1, !0, 0x4000_0100), (TPZ, 0xf0b1, !0, 0xc000_0100), (TNG | FIJ, 0xf0b2, !0, 0x100),
+    (TPZ, 0xf0b2, !0, 0xc000_0100), (ISLANDS, 0xf0b8, !0, 0x100), (ISLANDS, 0xe, !0, 0x140_001c), (ISLANDS, 0xf, 0xf_0000, 0),
+    (ISLANDS, 0x88, !0, 0xc060_000c), (ISLANDS, 0x89, 0xc000_0fff, 0x100), (P10, 0x1ac, !0, 0xc050_00dc),
+    (P10, 0x1ad, 0x7f, 0x18),
 ];
 
 /// Grandezza della memoria, in MB.
 const MEMSIZE: u32 = 0xde3;
-/// Di quale coda (motore 1 = bit 2) o di quale spazio (dal bit 4) parlano i registri che seguono.
-const SELECT: u32 = 0x2022;
 /// A quale gruppo di unità parlano i registri che seguono.
 const STEER: u32 = 0xc200;
 const EVERYONE: u32 = 7 << 29;
@@ -177,9 +219,11 @@ impl Hub {
 }
 
 /// Dove stanno i registri che cambiano posto: i due blocchi che traducono gli indirizzi, uno per il calcolo
-/// e uno per il resto della scheda; il processore dei comandi di calcolo; chi dà i turni alle code; la coda.
+/// e uno per il resto della scheda; di quale coda (motore 1 = bit 2) o di quale spazio (dal bit 4) parlano i
+/// registri che seguono; il processore dei comandi di calcolo; chi dà i turni alle code; la coda.
 struct Places {
     hubs: [Hub; 2],
+    select: u32,
     engine: u32,
     turns: u32,
     queue: u32,
@@ -187,6 +231,7 @@ struct Places {
 
 const FIRST: Places = Places {
     hubs: [Hub { vm: 0x2840, mc: 0x296b, fifth: 0x21, close: false }, Hub { vm: 0x1a680, mc: 0x1a857, fifth: 0x21, close: false }],
+    select: 0x2022,
     engine: 0x208d,
     turns: 0xecaa,
     queue: 0x3209,
@@ -195,10 +240,12 @@ const SECOND: Places = Places { hubs: [Hub { vm: 0x281c, mc: 0x2947, fifth: 0x20
 const WITHIN: Places = Places { hubs: [SECOND.hubs[0], Hub { vm: 0x1a700, mc: 0x1a8d7, fifth: 0x20, close: true }], ..SECOND };
 /// Prima delle RDNA.
 const BEFORE: Places = Places { hubs: [Hub { fifth: 0, ..FIRST.hubs[0] }, Hub { mc: 0x1a817, fifth: 0, ..FIRST.hubs[1] }], queue: 0x3245, ..FIRST };
+/// Prima delle Vega: chi traduce gli indirizzi è uno solo, e sta in `early.rs`.
+const LONG_BEFORE: Places = Places { select: 0x391, ..BEFORE };
 
 #[derive(Clone, Copy)]
 pub struct Model {
-    pub fam: u32,
+    pub fam: u64,
     pub gen: Gen,
     /// L'archivio dei suoi firmware, e come cominciano i loro nomi.
     pub files: &'static str,
@@ -231,9 +278,17 @@ impl Model {
             "Raven" => (RV, "vega/raven", 1, 11),
             "Raven 2" => (RV2, "vega/raven2", 1, 3),
             "Renoir" => (RN, "vega/renoir", 1, 8),
+            "Topaz" => (TPZ, "gcn3/topaz", 1, 6),
+            "Tonga" => (TNG, "gcn3/tonga", 4, 8),
+            "Fiji" => (FIJ, "gcn3/fiji", 4, 16),
+            "Polaris 10" => (P10, "gcn3/polaris10", 4, 9),
+            "Polaris 11" => (P11, "gcn3/polaris11", 2, 8),
+            "Polaris 12" => (P12, "gcn3/polaris12", 2, 5),
+            "Vegam" => (VGM, "gcn3/vegam", 4, 6),
             _ => return None,
         };
         let (gen, at) = match fam {
+            _ if fam & EARLY != 0 => (Gen::Gcn3, &LONG_BEFORE),
             _ if fam & GCN5 != 0 => (Gen::Gcn5, &BEFORE),
             _ if fam & RDNA1 != 0 => (Gen::Rdna, &FIRST),
             _ if fam & CARDS != 0 => (Gen::Rdna, &SECOND),
@@ -247,27 +302,21 @@ impl Model {
         self.gen < Gen::Rdna
     }
 
+    /// Prima delle Vega.
+    pub fn early(&self) -> bool {
+        self.gen < Gen::Gcn5
+    }
+
     /// Una scheda a sé, non dentro un processore.
     pub fn card(&self) -> bool {
         self.fam & (INSIDE | RYZEN) == 0
     }
-
-    /// Picosecondi fra due battiti del suo orologio.
-    pub fn tick(&self) -> u32 {
-        match self.fam {
-            VG10 | VG12 | VG20 => 37_037,
-            RV | PCO | RV2 => 40_000,
-            _ => 10_000,
-        }
-    }
 }
 
-/// Dove sta ciò che serve alle tabelle delle pagine.
+/// Dove sta ciò che serve alle tabelle delle pagine: il blocco del driver nella memoria della scheda, che comincia
+/// con una pagina a perdere, e una pagina a perdere in RAM.
 pub struct Roots {
-    /// La tabella più alta.
-    pub top: u64,
-    /// Pagine a perdere: nella memoria della scheda e in RAM.
-    pub scratch: u64,
+    pub at: u64,
     pub blank: u64,
 }
 
@@ -278,6 +327,8 @@ pub struct Queue {
     pub write: u64,
     pub copy: u64,
     pub events: u64,
+    /// Una parola con tutte le unità accese.
+    pub units: u64,
 }
 
 /// La scheda e chi la serve.
@@ -307,7 +358,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.until(us, |_| false);
     }
 
-    fn set(&mut self, at: u32, clear: u32, set: u32) {
+    pub fn set(&mut self, at: u32, clear: u32, set: u32) {
         let v = self.io.r32(at) & !clear | set;
         self.io.w32(at, v);
     }
@@ -320,12 +371,21 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Guarda la memoria.
     pub fn look(&mut self) -> Result<(), Error> {
-        let mb = self.io.r32(MEMSIZE);
+        let early = self.model.early();
+        let mb = self.io.r32(if early { 0x150a } else { MEMSIZE });
         if mb == 0 || mb == !0 {
             self.io.note(format_args!("il firmware del computer non l'ha accesa"));
             return Err(Error::Unsupported);
         }
         self.size = (mb as u64) << 20;
+        if early {
+            // Certe schede hanno numeri a caso nella metà alta.
+            if mb > 0xffff && mb & 0xffff != 0 {
+                self.size = (mb as u64 & 0xffff) << 20;
+            }
+            self.base = (self.io.r32(0x809) as u64 & 0xffff) << 24;
+            return Ok(());
+        }
         let [mc, other] = self.model.at.hubs.map(|h| h.mc);
         self.base = (self.io.r32(mc + 0x15) as u64 & 0xff_ffff) << 24;
         self.real = (self.io.r32(mc) as u64) << 24;
@@ -345,6 +405,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// W5500), i Ryzen 3000 da scrivania, e i Ryzen 2000 a cui il firmware del computer ha aggiornato chi governa la corrente.
     pub fn tail(&mut self, device: u16, revision: u8) -> &'static str {
         match self.model.fam {
+            f if f & EARLY != 0 => self.kick(device, revision),
             NV14 if device != 0x7340 || revision == 0 => "_wks",
             PCO if revision & 0xe8 == 0xc8 => "_am4",
             RV => if self.manager() >= 0x4_1e2b { "_kicker" } else { "" },
@@ -369,9 +430,22 @@ impl<H: Host, R: Regs> Hw<H, R> {
         (self.io.r32(0x2249) | self.io.r32(0x224a)) >> 8 & ((1 << self.model.rows) - 1)
     }
 
+    /// Picosecondi fra due battiti del suo orologio.
+    pub fn tick(&mut self) -> u32 {
+        let own = match self.model.fam {
+            RV | PCO | RV2 | P10 | P11 | P12 | VGM => 40_000,
+            f if f & (VEGA | ISLANDS) != 0 => 37_037,
+            _ => 10_000,
+        };
+        if self.model.early() { self.geared(own) } else { own }
+    }
+
     /// Apre le strade fra CPU e scheda: i campanelli, e un registro da toccare per far arrivare ciò che
     /// la CPU scrive nella sua memoria (`land`).
     pub fn open(&mut self) {
+        if self.model.early() {
+            return self.unlock();
+        }
         self.io.w32(0xde0, 1);
         self.io.w32(0xe4d, 0x7f000);
         self.set(0xff3, 0, 1);
@@ -384,8 +458,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Ciò che la CPU ha scritto nella memoria della scheda ci arriva.
     pub fn land(&mut self) {
-        self.io.w32(0x7f000 / 4, 0);
-        self.io.r32(MEMSIZE);
+        let (at, v, back) = if self.model.early() { (0x1520, 1, 0x1520) } else { (0x7f000 / 4, 0, MEMSIZE) };
+        self.io.w32(at, v);
+        self.io.r32(back);
     }
 
     /// La CPU legge la memoria della scheda com'è adesso.
@@ -397,6 +472,11 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Accende le tabelle delle pagine: per il driver (spazio 0) e per i programmi (spazio 1) sono le
     /// stesse. Lo spazio 0 vede anche la memoria della scheda così com'è, a `base`.
     pub fn tables(&mut self, r: &Roots, both: bool) -> Result<(), Error> {
+        if self.model.early() {
+            self.chart(r);
+            return self.changed();
+        }
+        let scratch = self.real + r.at;
         // Queste traducono anche per le file spente, che non rispondono: vanno saltate prima di tutto il resto.
         if self.model.fam & (VGH | RMB) != 0 {
             let dark = self.dark();
@@ -407,7 +487,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             let (vm, mc, late) = (h.vm, h.mc, h.late());
             for id in 0..2 {
                 let [top, first, last] = h.space(id);
-                self.pair(top, r.top | 1);
+                self.pair(top, scratch + TOP | 1);
                 self.pair(first, 0);
                 self.pair(last, 0xf_ffff_ffff);
             }
@@ -420,9 +500,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
             let more = (self.model.fam & (RV2 | RN) != 0) as u32;
             self.io.w32(mc + 0x1b, ((self.base + self.size - 1) >> 18) as u32 + more);
             // Chi sbaglia indirizzo trova le pagine a perdere: prima delle RDNA tutte nella memoria della scheda.
-            self.io.w32(mc + 1, (r.scratch >> 12) as u32);
-            self.io.w32(mc + 2, (r.scratch >> 44) as u32);
-            self.pair(late + 0xf, if old { r.scratch } else { r.blank } >> 12);
+            self.io.w32(mc + 1, (scratch >> 12) as u32);
+            self.io.w32(mc + 2, (scratch >> 44) as u32);
+            self.pair(late + 0xf, if old { scratch } else { r.blank } >> 12);
             self.set(late + 9, 0, 1 << 18);
             self.set(mc + 0x1c, 3 << 3 | 1 << 5 | 7 << 11, 1 | 3 << 3 | 1 << 6 | 3 << 11 | (old as u32) << 13);
             self.set(vm, 1 << 1 | 1 << 8 | 1 << 11 | 1 << 18 | 3 << 19 | 31 << 21, 1 | 1 << 19 | if old { 1 << 1 } else { 1 << 11 });
@@ -451,6 +531,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// dimentica quelle vecchie.
     pub fn changed(&mut self) -> Result<(), Error> {
         self.land();
+        if self.model.early() {
+            // Qui nessuno dice quando ha finito.
+            self.io.w32(0x51e, 3);
+            self.io.r32(0x51f);
+            return Ok(());
+        }
         self.forget(&self.model.at.hubs[0])
     }
 
@@ -481,27 +567,50 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.tell();
             return Err(Error::Lost);
         }
-        self.tables(r, false)?;
+        if !m.early() {
+            self.tables(r, false)?;
+        }
         // Nelle schede RDNA 2 anche i sedici contatori, spenti.
         let idle = (0..16).filter(|_| m.fam & CARDS != 0).map(|k| (0, 0xd9c0 + k, 0xf0f0_01ff, 0));
         for (_, at, mask, v) in GOLDEN.into_iter().filter(|g| g.0 & m.fam != 0).chain(idle) {
             let old = if mask == !0 { 0 } else { self.io.r32(at) };
             self.io.w32(at, old & !mask | v);
         }
+        // Il risparmio delle unità ferme, che per ora è spento: cinque registri ognuna.
+        for k in (0..m.pairs).filter(|_| m.fam & (TPZ | TNG) != 0) {
+            let shared = if m.fam == TPZ && k % 4 == 0 { 0xf84_0f87 } else { 0x4_0007 };
+            for (i, v) in (0..).zip([0x1_0000, 0x3_0002, shared, 0x6_0005, 0x9_0008]) {
+                self.io.w32(0xf008 + 5 * k + i, v);
+            }
+        }
         self.set(0x2000, 0, 0xff);
         // Indirizzi a 64 bit, letture a parole intere, niente ritentativi, le finestre speciali lontano dai nostri
         // indirizzi.
         for id in 0..16 {
-            self.io.w32(SELECT, id << 4);
-            self.io.w32(0x230d, if m.old() { 1 << 12 } else { 3 << 14 });
-            self.io.w32(0x230a, 0x2000_1000);
+            self.io.w32(m.at.select, id << 4);
+            if m.early() {
+                self.io.w32(0x230d, if id == 0 { 0x378 } else { 0x318 });
+                self.io.w32(0x230a, if id == 0 { 0 } else { 0x2000 });
+                // Una finestra che comincia dopo dove finisce.
+                self.pair(0x230b, 1);
+            } else {
+                self.io.w32(0x230d, if m.old() { 1 << 12 } else { 3 << 14 });
+                self.io.w32(0x230a, 0x2000_1000);
+            }
         }
-        self.io.w32(SELECT, 0);
+        self.io.w32(m.at.select, 0);
         if m.old() {
             // Chi bada al motore qui non parte da sé. Non deve spegnere niente per risparmiare.
             self.set(0xec00, 1, 0);
             self.pause(50);
-            self.io.w32(0xec49, 0);
+            if m.early() {
+                for v in [1 << 2, 0] {
+                    self.set(0x2008, 1 << 2, v);
+                    self.pause(50);
+                }
+            } else {
+                self.io.w32(0xec49, 0);
+            }
             self.set(0xec71, 0, 0xf);
             self.set(0xec00, 0, 1);
             self.pause(50);
@@ -533,6 +642,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Accende la coda, da capo. `copy` è la sua descrizione in RAM: la scheda la rilegge.
     pub fn queue(&mut self, q: &Queue, copy: &mut [u32]) {
+        let (at, m) = (self.model.at.queue, self.model);
         copy.fill(0);
         copy[0] = 0xc031_0800;
         copy[0xb] = 1;
@@ -540,46 +650,56 @@ impl<H: Host, R: Regs> Hw<H, R> {
             copy[i] = !0;
         }
         copy[0x20] = 3;
-        self.io.w32(SELECT, 1 << 2);
+        self.io.w32(m.at.select, 1 << 2);
         // Il campanello avvisa, nessuno guarda in RAM da sé.
         self.set(0x3083, 1 << 31, 0);
-        let at = self.model.at.queue;
         self.io.w32(at + 0xf, 0);
-        self.pair(0x305c, 0x450 << 32);
-        let pairs = [(0x25, q.events >> 8), (0, q.copy), (8, q.ring >> 8), (0xb, q.read), (0xd, q.write), (0x36, 0)];
+        if m.fam & (TPZ | TNG) == 0 {
+            self.pair(0x305c, if m.early() { 0x17 << 2 } else { 0x450 } << 32);
+        }
+        if m.early() {
+            (copy[126], copy[127]) = (q.units as u32, (q.units >> 32) as u32);
+            // Ciò che il driver non decide resta com'era.
+            (0..0x36).for_each(|r| copy[COPY + r as usize] = self.io.r32(at + r));
+        }
+        let pairs = [(0x25, q.events >> 8), (0, q.copy), (8, q.ring >> 8), (0xb, q.read), (0xd, q.write)];
         // 1024 parole, del driver, coi suoi permessi; dalle RDNA anche senza un ordine fra i lanci.
-        let how = 0xc030_8909 | (!self.model.old() as u32) << 28;
+        let how = 3 << 30 | 9 << 8 | 9 | if m.early() { 0 } else { 0x30_8000 } | (!m.old() as u32) << 28;
+        // Registro, bit che decide il driver, valore.
+        let more: &[_] = if m.early() { &[(0x10, !0, 0), (0x16, 3 << 27, 3 << 27), (0x2d, 3 << 1, 3 << 1)] } else { &[(0x36, !0, 0), (0x37, !0, 0)] };
         let words = [
-            (0x27, 8),      // 2 KB di eventi
-            (0x22, 1 << 8), // la descrizione si legge dallo spazio 0
-            (0x11, how),
-            (0x15, 3 << 20),
-            (7, 0x111),
-            (0xa, 0),
-            (LEAVE, 0),
-            (3, 0),
-            (4, 0xbe0_5301),
-            (0xf, BELL << 2 | 1 << 30),
-            (ACTIVE, 1),
+            (0x27, 0x3f, 8),     // 2 KB di eventi
+            (0x22, 0xf, 1 << 8), // la descrizione si legge dallo spazio 0
+            (0x11, 3 << 28 | 0x3f3f, how),
+            (0x15, 0, 3 << 20 | if m.early() { 3 << 27 } else { 0 }),
+            (7, !0, 0x111),
+            (0xa, !0, 0),
+            (LEAVE, !0, 0),
+            (3, !0, 0),
+            (4, 0x3ff << 8, if m.early() { 0x53 << 8 } else { 0xbe0_5301 }),
+            (0xf, !0, BELL << 2 | 1 << 30),
+            (ACTIVE, !0, 1),
         ];
-        for (r, v) in pairs.into_iter().flat_map(|(r, v)| [(r, v as u32), (r + 1, (v >> 32) as u32)]).chain(words) {
-            copy[COPY + r as usize] = v;
-            self.io.w32(at + r, v);
+        let pairs = pairs.into_iter().flat_map(|(r, v)| [(r, !0, v as u32), (r + 1, !0, (v >> 32) as u32)]);
+        for (r, ours, v) in pairs.chain(more.iter().copied()).chain(words) {
+            let c = &mut copy[COPY + r as usize];
+            *c = *c & !ours | v;
+            self.io.w32(at + r, *c);
         }
         self.set(0x30b8, 0, 1 << 1);
-        self.io.w32(SELECT, 0);
+        self.io.w32(m.at.select, 0);
     }
 
     /// Ferma la coda e butta via i lanci in corso.
     pub fn cut(&mut self) -> bool {
-        self.io.w32(SELECT, 1 << 2);
         let (at, mut ok) = (self.model.at, true);
+        self.io.w32(at.select, 1 << 2);
         if self.io.r32(at.queue + ACTIVE) & 1 != 0 {
             self.set(at.turns, 0xff << 8, 0);
             self.io.w32(at.queue + LEAVE, 2);
             ok = self.until(1_000_000, |r| r.r32(at.queue + ACTIVE) & 1 == 0);
         }
-        self.io.w32(SELECT, 0);
+        self.io.w32(at.select, 0);
         ok
     }
 
@@ -589,21 +709,24 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Scrive nel registro di avvio in che stato è rimasta.
     pub fn tell(&mut self) {
-        self.io.w32(SELECT, 1 << 2);
-        let (q, keeper) = (self.model.at.queue, if self.model.old() { 0xec40 } else { 0xee8d });
+        let (Places { select, queue: q, .. }, early) = (self.model.at, self.model.early());
+        let keeper = if self.model.old() { 0xec40 } else { 0xee8d };
         let [gc, mm] = self.model.at.hubs.map(|h| h.late() + 0xc);
+        // Prima delle Vega l'indirizzo sta in una parola, contato a pagine; poi c'è chi l'ha chiesto.
+        let [fault, lo, hi, mm] = if early { [0x537, 0x53f, 0x539, 0x536] } else { [gc, gc + 1, gc + 2, mm] };
+        self.io.w32(*select, 1 << 2);
         let watch = [
             [("GRBM", 0x2004), ("CP", 0x21a0), ("CPC", 0x2084), ("CPC_BUSY", 0x2085)],
             [("CPC_STALL", 0x2086), ("HEADER", 0x208e), ("RLC", keeper), ("ACTIVE", q + ACTIVE)],
-            [("RPTR", q + 0xa), ("WPTR", q + 0x36), ("IB_RPTR", q + 0x14), ("ERROR", q + 0x33)],
-            [("FAULT", gc), ("FAULT_LO", gc + 1), ("FAULT_HI", gc + 2), ("MM_FAULT", mm)],
+            [("RPTR", q + 0xa), ("WPTR", q + if early { 0x10 } else { 0x36 }), ("IB_RPTR", q + 0x14), ("ERROR", q + 0x33)],
+            [("FAULT", fault), ("FAULT_LO", lo), ("FAULT_HI", hi), ("MM_FAULT", mm)],
         ];
         for w in watch {
             let v = |i: usize| (w[i].0, self.io.r32(w[i].1));
             let ((a, x), (b, y), (c, z), (d, t)) = (v(0), v(1), v(2), v(3));
             self.io.note(format_args!("{a} {x:#x}, {b} {y:#x}, {c} {z:#x}, {d} {t:#x}"));
         }
-        self.io.w32(SELECT, 0);
+        self.io.w32(*select, 0);
     }
 }
 
