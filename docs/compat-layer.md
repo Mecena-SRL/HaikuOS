@@ -64,6 +64,15 @@ per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ub
 **Programmi grandi:** un `.deb` che aperto supera 256 MB passa in fila, senza tenerlo (`scorri`); di un AppImage i file sopra 1 MB si
 riprendono quando si scrive l'app (`Disco::file`). In memoria resta il file scaricato: per 0 A.D. (3,5 GB aperto) servono 1,8 GB liberi.
 
+**Programmi Java e script** (28/12, `apps/officina/src/script.rs`): `.jar`, `.py`, `.sh`, `.pl`, `.rb` e `.tcl` partono con un doppio clic, `.lua` e `.php`
+con «Apri con» (di solito sono pezzi di altro). Diventano un'app con dentro il file, chi lo esegue e quello che nomina. **Java:** la versione dei
+tempi in cui è stato scritto (dal numero nelle sue classi: 8, 11, 17, 21 o 25), JavaFX se la usa, i certificati nel formato di Java; un `.jar` senza
+`Main-Class` è una libreria, e lo si dice. **Python:** ogni `import` che non è della lingua diventa il suo pacchetto di Ubuntu (`PACCHETTI` dove il
+nome cambia); da PyPI niente, perché dal nome di un `import` non si sa di chi è il pacchetto. **Shell:** i comandi che chiama, col loro pacchetto. Uno
+script che non scarica e non scrive nelle cartelle di tutti non è un installer: parte e basta. Se l'installer poi non ha installato niente, idem.
+Provati sul banco: PlantUML, il visore di PDFBox, CFR, una finestra JavaFX 11, tkinter con numpy e PIL, GTK 4, pygame, zenity, bash, Perl, Ruby.
+**Mancano:** `.bat` e `.cmd` (vogliono `cmd.exe`), Python 2, i file che uno script cerca accanto a sé.
+
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
 quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
@@ -205,7 +214,8 @@ sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostr
 ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
-- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. La memoria piccola (fino a 1 KB, `apps/hcrt/src/heap.rs`)
+  e i cambi di alfabeto li fa `hcrt`: avviandosi WinMerge e WinRAR si fermano da noi un decimo di prima. L'ora viene dal contatore della CPU, coi numeri che
   `Win::tick` lascia nella pagina che Windows mostra a tutti.
 - **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
   com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
@@ -598,10 +608,12 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   DOS Defender vuole il joystick; i programmi DJGPP (FancyMines, Bolitaire) vogliono il DPMI.
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
+- **Fatto:** la memoria estesa (XMS e DPMI 0.9, `dpmi.rs`, 16 MB nella finestra), il coprocessore (64 bit) e il video
+  VESA. FancyMines e Bolitaire ora partono ma restano a schermo nero mentre preparano le immagini: l'interprete è lento.
 - **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
-  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt
+  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Quello che il programma scrive resta nella cartella dell'app. Non ancora: Maiusc/Ctrl/Alt
   premuti da soli, mouse, joystick.
-- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
+- **Non ancora:** paginazione, limiti dei segmenti; EMS, EXEC, eccezioni e richiami del DPMI.
 
 ## 1. Proposta raccomandata
 

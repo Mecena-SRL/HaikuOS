@@ -1,4 +1,5 @@
-//! I programmi di un disegno: quello dei vertici e quello dei pixel dell'app, messi insieme come li vuole il motore 3D ([`Fase`]).
+//! I programmi di un disegno: quello dei vertici, quello che ne crea altri e quello dei pixel dell'app, messi insieme come li vuole il
+//! motore 3D ([`Fase`]).
 //!
 //! La tavola di un disegno, dopo ciò che c'è in quella di un calcolo, dice dove stanno i dati dei vertici: [`FILA`] parole per ogni fila.
 use crate::calcolo::{dalla_tavola, Legami, Note, Tavola, TAVOLA};
@@ -10,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use h3d::formati::{Formato, Numeri};
-use h3d::programmi::{Fase, Pixel, Salvati, Tinta, Vertice};
+use h3d::programmi::{Fase, Fuori, Geometria, Pixel, Salvati, Tinta, Vertice};
 use haiku_gpu::typed::Writer;
 
 /// Di una fila di dati dei vertici: da che byte comincia, quanti sono, quanti da un vertice all'altro.
@@ -35,6 +36,9 @@ const GROSSO: u32 = 1;
 const TAGLIO: u32 = 3;
 const ESCLUSO: u32 = 4;
 const PRIMITIVA: u32 = 7;
+const GIRO: u32 = 8;
+const STRATO: u32 = 9;
+const RIQUADRO: u32 = 10;
 const NEL_PUNTO: u32 = 16;
 const CAMPIONE: u32 = 18;
 const POSTO_CAMPIONE: u32 = 19;
@@ -48,6 +52,7 @@ type Chi = (Option<(u32, u32)>, u32);
 
 pub struct Disegno<'p> {
     vertici: &'p Programma<'p>,
+    geometria: Option<(&'p Programma<'p>, Geometria)>,
     pixel: Option<&'p Programma<'p>>,
     legami: &'p Legami,
     note: &'p Note,
@@ -63,15 +68,17 @@ pub struct Disegno<'p> {
 }
 impl<'p> Disegno<'p> {
     /// Se si disegnano `punti`, quanto è grosso ognuno è l'ultimo dei valori: chi non lo dice dà zero.
-    pub fn nuovo(vertici: &'p Programma<'p>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, note: &'p Note, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32, punti: bool) -> Disegno<'p> {
+    pub fn nuovo(vertici: &'p Programma<'p>, geometria: Option<(&'p Programma<'p>, Geometria)>, pixel: Option<&'p Programma<'p>>, legami: &'p Legami, note: &'p Note, attributi: &'p BTreeMap<u32, Attributo>, uscite: u32, punti: bool) -> Disegno<'p> {
+        let (ultimo, disegna) = geometria.map_or((vertici, 0), |(p, e)| (p, e.disegna));
         let chi = |n: Numero| (n.interno, n.posto);
-        // Ciò che i pixel leggono dei vertici, e le distanze da chi taglia: quelle si guardano sempre.
+        // Ciò che i pixel leggono dei vertici. Le distanze da chi taglia, e dove va la figura, si guardano sempre.
         let letti = pixel.iter().flat_map(|p| p.entrano()).map(chi).filter(|c| matches!(c.0, None | Some((TAGLIO | ESCLUSO | PRIMITIVA, _))));
-        let mut passano: Vec<Chi> = letti.chain(vertici.escono().map(chi).filter(|c| matches!(c.0, Some((TAGLIO | ESCLUSO, _))))).collect();
+        let sempre = ultimo.escono().filter(|n| n.fila == disegna).map(chi).filter(|c| matches!(c.0, Some((TAGLIO | ESCLUSO | STRATO | RIQUADRO, _))));
+        let mut passano: Vec<Chi> = letti.chain(sempre).collect();
         passano.sort_unstable();
         passano.dedup();
         passano.extend(punti.then_some((Some((GROSSO, 0)), 0)));
-        Disegno { vertici, pixel, legami, note, attributi, uscite, simmetrica: false, passano, errore: Cell::new(None) }
+        Disegno { vertici, geometria, pixel, legami, note, attributi, uscite, simmetrica: false, passano, errore: Cell::new(None) }
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
     pub fn colora(&self, quale: u32) -> bool {
@@ -84,6 +91,35 @@ impl<'p> Disegno<'p> {
     fn dice(&self, quale: u32) -> bool {
         self.pixel.is_some_and(|p| p.escono().any(|n| n.interno == Some((quale, 0))))
     }
+    /// Chi dà i vertici da disegnare.
+    fn ultimo(&self) -> &'p Programma<'p> {
+        self.geometria.map_or(self.vertici, |g| g.0)
+    }
+    fn tavola<'a>(&self, v: &Vertice<'a>) -> Tavola<'a, 'p> {
+        Tavola { ferma: v.mem, viva: v.viva, da: v.costanti, legami: self.legami, note: self.note }
+    }
+    /// Ciò che esce da un programma, se non va storto niente.
+    fn esce<'a>(&self, p: &Programma, g: &'a Writer, mondo: &dyn Mondo<'a>) -> (Vec<U<'a>>, U<'a>) {
+        p.scrivi(g, mondo).unwrap_or_else(|e| {
+            self.errore.set(Some(e));
+            (Vec::new(), g.k(0))
+        })
+    }
+    /// Un vertice come lo vuole il motore, da ciò che dà [`ultimo`](Disegno::ultimo) e dal numero della figura.
+    fn vertice_di<'a>(&self, g: &'a Writer, esce: &[U<'a>], figura: U<'a>) -> ([F<'a>; 4], Vec<F<'a>>) {
+        let disegna = self.geometria.map_or(0, |g| g.1.disegna);
+        let valore = |c: Chi| match self.ultimo().escono().zip(esce).find(|(n, _)| (n.interno, n.posto, n.fila) == (c.0, c.1, disegna)) {
+            Some((_, v)) => v.bits(),
+            None if c.0 == Some((PRIMITIVA, 0)) => figura.bits(),
+            None => g.k(0.0),
+        };
+        let mut posto = [0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0)));
+        if self.simmetrica {
+            posto[2] = (posto[2] + posto[3]) * 0.5;
+        }
+        let salvati = self.ultimo().salvati().0.into_iter().map(|k| k.and_then(|k| esce.get(k)).map_or(g.k(0.0), |v| v.bits()));
+        (posto, self.passano.iter().map(|c| valore(*c)).chain(salvati).collect())
+    }
 }
 
 impl Fase for Disegno<'_> {
@@ -91,38 +127,35 @@ impl Fase for Disegno<'_> {
         self.passano.len() as u32
     }
     fn vertice<'a>(&self, v: &Vertice<'a>) -> ([F<'a>; 4], Vec<F<'a>>) {
-        let tavola = Tavola { ferma: v.mem, viva: v.viva, da: v.costanti, legami: self.legami, note: self.note };
-        let esce = self.vertici.scrivi(v.g, &Vertici { v, attributi: self.attributi, tavola }).map_or_else(
-            |e| {
-                self.errore.set(Some(e));
-                Vec::new()
-            },
-            |e| e.0,
-        );
-        let valore = |c: Chi| match self.vertici.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto) == c) {
-            Some((_, v)) => v.bits(),
-            None if c.0 == Some((PRIMITIVA, 0)) => v.figura.bits(),
-            None => v.g.k(0.0),
-        };
-        let mut posto = [0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0)));
-        if self.simmetrica {
-            posto[2] = (posto[2] + posto[3]) * 0.5;
+        let esce = self.esce(self.vertici, v.g, &Vertici { v, attributi: self.attributi, tavola: self.tavola(v) }).0;
+        self.vertice_di(v.g, &esce, v.figura)
+    }
+    fn sceglie(&self) -> [Option<u32>; 2] {
+        [STRATO, RIQUADRO].map(|q| self.passano.iter().position(|c| c.0 == Some((q, 0))).map(|k| k as u32))
+    }
+    fn geometria(&self) -> Option<Geometria> {
+        self.geometria.map(|g| g.1)
+    }
+    fn crea<'a>(&self, v: &[Vertice<'a>], fuori: &[Fuori<'a>]) {
+        let (Some((programma, e)), g) = (self.geometria, v[0].g) else { return };
+        let vertici: Vec<_> = v.iter().map(|v| self.esce(self.vertici, g, &Vertici { v, attributi: self.attributi, tavola: self.tavola(v) }).0).collect();
+        let gira = |giro| _ = self.esce(programma, g, &Figure { disegno: self, vertici: &vertici, figura: v[0].figura, giro, fuori, tavola: self.tavola(&v[0]) });
+        if e.giri == 1 {
+            return gira(g.k(0));
         }
-        let salvati = self.vertici.salvati().0.into_iter().map(|(k, _)| k.and_then(|k| esce.get(k)).map_or(v.g.k(0.0), |v| v.bits()));
-        (posto, self.passano.iter().map(|c| valore(*c)).chain(salvati).collect())
+        g.each(e.giri, |k| {
+            gira(k);
+            fuori.iter().for_each(|f| f.finisci());
+        });
     }
     fn salvati(&self) -> Salvati {
-        let (quali, passi) = self.vertici.salvati();
-        Salvati { quali: quali.into_iter().map(|q| q.1).collect(), passi }
+        self.ultimo().salvati().1
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let g = p.g;
         let Some(programma) = self.pixel else { return Tinta::default() };
         let tavola = Tavola { ferma: p.mem, viva: p.viva, da: p.costanti, legami: self.legami, note: self.note };
-        let (esce, butta) = programma.scrivi(g, &Pixels { p, passano: &self.passano, tavola }).unwrap_or_else(|e| {
-            self.errore.set(Some(e));
-            (Vec::new(), g.k(0))
-        });
+        let (esce, butta) = self.esce(programma, g, &Pixels { p, passano: &self.passano, tavola });
         let valore = |c: Chi| programma.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto) == c).map(|(_, v)| *v);
         let (maschera, scarta) = (valore((Some((CAMPIONI, 0)), 0)), programma.butta().then(|| butta.ne(0)));
         let fondo = valore((Some((PROFONDITA, 0)), 0)).filter(|_| self.tardi()).map(|v| v.bits());
@@ -216,6 +249,39 @@ impl<'a> Mondo<'a> for Vertici<'a, '_> {
     dalla_tavola!();
 }
 
+/// Intorno a un programma di geometria: ciò che danno i vertici di una figura, e dove vanno quelli che crea.
+struct Figure<'a, 'l> {
+    disegno: &'l Disegno<'l>,
+    vertici: &'l [Vec<U<'a>>],
+    figura: U<'a>,
+    giro: U<'a>,
+    fuori: &'l [Fuori<'a>],
+    tavola: Tavola<'a, 'l>,
+}
+impl<'a> Mondo<'a> for Figure<'a, '_> {
+    fn entra(&self, g: &'a Writer, n: &Numero, _: usize, _: Option<Dove<'a>>) -> Esito<U<'a>> {
+        Ok(match n.interno {
+            Some((PRIMITIVA, _)) => self.figura,
+            Some((GIRO, _)) => self.giro,
+            _ => {
+                let suo = self.disegno.vertici.escono().position(|v| (v.interno, v.posto) == (n.interno, n.posto));
+                suo.and_then(|k| self.vertici.get(n.vertice as usize)?.get(k)).copied().unwrap_or(g.k(0))
+            }
+        })
+    }
+    fn accanto(&self, g: &'a Writer) -> [F<'a>; 2] {
+        [g.k(0.0); 2]
+    }
+    fn emette(&self, g: &'a Writer, fila: u32, esce: &[U<'a>]) {
+        let (posto, valori) = self.disegno.vertice_di(g, esce, self.figura);
+        self.fuori[fila as usize].vertice(posto, valori);
+    }
+    fn finisce(&self, fila: u32) {
+        self.fuori[fila as usize].finisci();
+    }
+    dalla_tavola!();
+}
+
 struct Pixels<'a, 'l> {
     p: &'l Pixel<'a>,
     passano: &'l [Chi],
@@ -239,7 +305,6 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
         if let Some(i) = self.passano.iter().position(|c| *c == (n.interno, n.posto)) {
             let i = i as u32;
             return Ok(match n.sfuma {
-                _ if n.interno == Some((PRIMITIVA, 0)) => p.angolo(i, 0),
                 Sfuma::Piatto => p.piatto(i),
                 Sfuma::Liscio => p.valore(i, p.punto(dx, dy)).bits(),
                 Sfuma::Dritto => p.valore(i, p.dritto(dx, dy)).bits(),
@@ -258,8 +323,8 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             (POSTO_CAMPIONE, _) => p.dentro[k as usize & 1].bits(),
             (CAMPIONI, 0) => p.coperti(),
             (CAMPIONI, _) => g.k(0),
-            // Strato, finestra, pixel di aiuto, vista.
-            (9 | 10 | 23 | 4440, _) => g.k(0),
+            // Se nessuno dice altro. Poi pixel di aiuto, vista.
+            (STRATO | RIQUADRO | 23 | 4440, _) => g.k(0),
             _ => return Err(Errore::Manca("un numero che entra in un pixel", quale)),
         })
     }

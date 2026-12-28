@@ -121,6 +121,12 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Opti
             traks.push(k);
         }
     }
+    if let (Some((delay, long)), [t], [k]) = (smpb(&moov), &mut tracks[..], &mut traks[..]) {
+        if t.codec == Codec::Aac && t.timescale == t.rate {
+            k.shift = if k.shift == 0 { delay } else { k.shift };
+            t.end = Some(long);
+        }
+    }
     let time = boxes(&moov).filter(|x| &x.0 == b"trak").find_map(|(_, b)| timecode(b, f, read));
     Ok((tracks, meta, time, Cursor { t: traks }))
 }
@@ -237,12 +243,32 @@ fn trak(b: &[u8], movie_ts: u32, free: Free) -> Option<(Track, Trak)> {
             if mt == -1 {
                 empty = empty.wrapping_add(be(e, 0, w) as i64);
             } else {
-                k.shift = mt.wrapping_sub(rescale(empty, movie_ts, t.timescale));
+                let empty = rescale(empty, movie_ts, t.timescale);
+                k.shift = mt.wrapping_sub(empty);
+                let long = be(e, 0, w) as i64;
+                // Contata con un orologio grosso non dice a che campione.
+                if long > 0 && movie_ts >= t.timescale {
+                    t.end = Some(rescale(long, movie_ts, t.timescale).wrapping_add(empty));
+                }
                 break;
             }
         }
     }
+    let all = k.stts.iter().fold(0i64, |n, x| n.saturating_add(x.0 as i64 * x.1 as i64)).wrapping_sub(k.shift);
+    if !t.video && !k.stts.is_empty() {
+        t.end = Some(t.end.map_or(all, |e| e.min(all)));
+    }
     Some((t, k))
+}
+
+/// Quanti campioni aggiunge iTunes davanti al suono, e quanti sono quelli veri (`iTunSMPB`).
+fn smpb(moov: &[u8]) -> Option<(i64, i64)> {
+    let m = path(moov, &[b"udta", b"meta"])?;
+    let il = child(if &tag4(m, 4) == b"hdlr" { m } else { m.get(4..)? }, b"ilst")?;
+    let x = boxes(il).filter(|x| &x.0 == b"----").find(|x| child(x.1, b"name").is_some_and(|n| n.ends_with(b"iTunSMPB")))?.1;
+    let mut n = core::str::from_utf8(child(x, b"data")?.get(8..)?).ok()?.split_ascii_whitespace().map(|h| i64::from_str_radix(h, 16));
+    let (delay, long) = (n.nth(1)?.ok()?, n.nth(1)?.ok()?);
+    (long > 0).then_some((delay, long))
 }
 
 /// Voce di `stsd`: codec e parametri; ritorna i byte per fotogramma se è PCM.

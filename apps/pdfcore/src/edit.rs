@@ -103,7 +103,7 @@ fn lines(s: &str, size: f32, h: f32) -> String {
 }
 
 impl Doc {
-    fn writable(&self) -> bool {
+    pub fn writable(&self) -> bool {
         self.file.crypt.is_none()
     }
 
@@ -280,13 +280,19 @@ impl Doc {
         set(&mut dict, "Annots", Obj::Arr(Rc::new(annots)));
         let mut data = self.file.data.clone();
         data.extend(write::update(&self.file, &[(p.num, body(dict))]));
-        crate::pages::clean(&Doc::open(data, "").ok()?, false)
+        crate::pages::clean(&Doc::open(data, "").ok()?, false, None)
     }
 
     /// Il file con le foto ricompresse, per mandarlo: `None` se non si può o non c'è niente da stringere.
     pub fn shrink(&self) -> Option<Vec<u8>> {
-        let out = crate::pages::clean(self, true)?;
+        let out = crate::pages::clean(self, true, None)?;
         (out.len() < self.file.data.len() * 9 / 10).then_some(out)
+    }
+
+    /// Il file cifrato con AES-256: per aprirlo servirà `password`; `seed` sono 32 byte casuali. `None` se
+    /// è già protetto.
+    pub fn protect(&self, password: &str, seed: [u8; 32]) -> Option<Vec<u8>> {
+        crate::pages::clean(self, false, Some((password.as_bytes(), seed)))
     }
 
     /// I campi di testo e le caselle della pagina (vuoto se il file non si può scrivere).

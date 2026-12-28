@@ -488,9 +488,13 @@ impl Fabbrica {
             }
         }
         if !ca.is_empty() {
+            let java = di_java(&ca);
             self.file.retain(|n, _| !n.starts_with("usr/share/ca-certificates/"));
             self.file.insert("etc/ssl/certs/ca-certificates.crt".into(), pronto(ca, 0));
             self.link("usr/lib/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt");
+            if self.file.keys().any(|n| n.starts_with("usr/lib/jvm/")) {
+                self.file.insert("etc/ssl/certs/java/cacerts".into(), pronto(java, 0));
+            }
         }
     }
 
@@ -594,6 +598,20 @@ pub fn versione(v: &str) -> String {
     format!("{}.{}.{}", n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0))
 }
 
+/// Gli stessi certificati come li vuole Java (JKS): di solito li prepara un programma suo, all'installazione.
+fn di_java(pem: &[u8]) -> Vec<u8> {
+    let t = String::from_utf8_lossy(pem);
+    let der: Vec<Vec<u8>> = t.split("-----BEGIN CERTIFICATE-----").skip(1).filter_map(|c| Some(catalogo::base64(c.split_once("-----END")?.0.bytes()))).collect();
+    let corto = |s: &str| [&(s.len() as u16).to_be_bytes(), s.as_bytes()].concat();
+    let mut v = [0xFEED_FEEDu32, 2, der.len() as u32].map(u32::to_be_bytes).concat();
+    for (i, d) in der.iter().enumerate() {
+        v.extend([&2u32.to_be_bytes()[..], &corto(&format!("ca{i}")), &[0; 8], &corto("X.509"), &(d.len() as u32).to_be_bytes(), d].concat());
+    }
+    let sigillo = sha1::Sha1::new().chain_update("changeit".encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>()).chain_update("Mighty Aphrodite").chain_update(&v).finalize();
+    v.extend(&sigillo[..]);
+    v
+}
+
 /// Lato di una PNG quadrata.
 fn lato(b: &[u8]) -> Option<u32> {
     let n = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?));
@@ -619,7 +637,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
-    let suo = link.is_none() && [".deb", ".rpm", ".sh", ".appimage"].iter().any(|e| file(e));
+    let script = link.is_none() && crate::script::suo(cosa);
+    let shell = link.is_none() && (file(".sh") || file(".run"));
+    let suo = script || shell || link.is_none() && [".deb", ".rpm", ".appimage"].iter().any(|e| file(e));
     let base = cosa.rsplit('/').next().unwrap_or(cosa);
     let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
@@ -632,11 +652,17 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             zip = v;
             Some(Trovato::Pronto(p))
         }
+        None if script => Some(Trovato::Pronto(crate::script::apri(base, leggi()?)?)),
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
         None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, leggi()?)?)),
-        None if file(".sh") => {
-            let (p, src) = crate::cantiere::installer(base, leggi()?);
-            Some(Trovato::Sorgenti(p, src, Come::Script))
+        None if shell => {
+            let b = leggi()?;
+            Some(if crate::script::installa(&b) {
+                let (p, src) = crate::cantiere::installer(base, b);
+                Trovato::Sorgenti(p, src, Come::Script)
+            } else {
+                Trovato::Pronto(crate::script::apri(base, b)?)
+            })
         }
         None => None,
     };
@@ -651,7 +677,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
                 return Ok(());
             }
             presentata = true;
-            let p = c.costruisci(&mut cat)?;
+            let p = match c.costruisci(&mut cat) {
+                Err(e) if e == crate::cantiere::NIENTE => crate::script::apri(base, leggi()?)?,
+                p => p?,
+            };
             crate::GIA.store(60, std::sync::atomic::Ordering::Relaxed);
             Some(p)
         }
@@ -660,7 +689,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         None if prog.is_none() && file(".deb") => Some(leggi()?),
         d => d,
     };
-    let (mut fab, mut fuori, progetto) = (Fabbrica::default(), Vec::new(), prog.is_some());
+    let (mut fab, mut fuori, progetto, si_sa) = (Fabbrica::default(), Vec::new(), prog.is_some(), prog.as_ref().and_then(|p| p.finestre));
     let mut piccolo = false;
     let (nome, p): (String, Pacchetto) = match (&locale, prog) {
         (None, Some(p)) => {
@@ -674,6 +703,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
                 }
                 let n = v.iter().find(|n| cat.p.contains_key(*n)).ok_or_else(|| format!("Le serve la libreria {l}, che in Ubuntu 24.04 non c'è."))?;
                 serve += &format!("{n},");
+            }
+            if shell && p.anche.iter().any(|n| !cat.p.contains_key(n)) {
+                cat.leggi("universe")?;
             }
             p.anche.iter().filter(|n| cat.p.contains_key(*n)).for_each(|n| serve += &format!("{n},"));
             let (nome, versione, cosa) = (p.nome.clone(), p.versione.clone(), p.cosa.clone());
@@ -853,7 +885,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let schermo = desk.as_ref().is_some_and(|d| !d.2);
     // Un programma da terminale che si porta dietro quelle librerie (`ffmpeg`): le icone non gli servono.
     // Un progetto senza scheda che le usa, invece, è fatto di finestre.
-    let finestre = fab.finestre && desk.as_ref().map_or(progetto, |_| schermo);
+    let finestre = fab.finestre && si_sa.unwrap_or(desk.as_ref().map_or(progetto, |_| schermo));
     if fab.finestre && !finestre {
         fab.file.retain(|n, _| !icona(n));
     }

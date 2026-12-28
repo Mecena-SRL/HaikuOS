@@ -13,6 +13,7 @@ mod flatpak;
 mod progetto;
 mod rete;
 mod rpm;
+mod script;
 mod sito;
 mod steam;
 mod windows;

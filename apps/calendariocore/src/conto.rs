@@ -7,13 +7,21 @@ pub const LABELS: [&str; 3] = ["Indirizzo", "Password", "Server"];
 pub struct Form {
     pub v: [String; 3],
     pub at: usize,
+    /// Invece dell'account, il nome di un calendario (`Some(None)` = nuovo).
+    pub(crate) nome: Option<Option<usize>>,
     /// Il server l'ha scritto la persona (se no segue l'indirizzo).
-    own: bool,
+    pub(crate) own: bool,
 }
 
 impl Cal {
     pub(crate) fn form_save(&mut self) {
         let Some(f) = self.form.take() else { return };
+        if let Some(k) = f.nome {
+            if !self.save_name(k, f.v[0].trim()) {
+                self.form = Some(f);
+            }
+            return;
+        }
         let [a, pw, url] = f.v.clone().map(|s| String::from(s.trim()));
         let why = if !a.contains('@') {
             "Scrivi il tuo indirizzo"
@@ -37,6 +45,9 @@ impl Cal {
 
     pub(crate) fn form_key(&mut self, b: u32, ch: Option<char>, ctrl: bool, shift: bool) -> bool {
         let Some(f) = &mut self.form else { return false };
+        if f.nome.is_some() && matches!(b, 9 | K_UP | K_DOWN) {
+            return true;
+        }
         match (b, ch) {
             (13, _) => self.form_save(),
             (27, _) => self.form = None,
@@ -60,7 +71,7 @@ impl Cal {
 impl Form {
     fn typed(&mut self) {
         self.own |= self.at == 2;
-        if !self.own {
+        if !self.own && self.nome.is_none() {
             self.v[2] = sync::server(&self.v[0]);
         }
     }

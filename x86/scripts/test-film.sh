@@ -2,20 +2,21 @@
 # Un filmato in una pagina, col suono: parte col clic, e immagini e suono vanno insieme. Nel filmato
 # (web/testdata/video/barra.webm) la barra cresce di 40 pixel al secondo e la nota sale di 100 Hz al
 # secondo da 500: tutte e due dicono che ora è. Si confrontano cinque volte (schermate build/film-N.png,
-# suono build/film.wav). Kernel di prova: quello di test-web.sh.
+# suono build/film.wav). Kernel di prova: quello di test-web.sh. L'orologio è alle 11 di domani: di sera il foglio è scuro
+# come il filmato, e i certificati di prova valgono da adesso.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . scripts/certs.sh
 [ -f build/web-kernel.ok ] || { KERNEL_FEATURES=web-test ./scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }; cp build/haikuos.img build/web.img; touch build/web-kernel.ok; }
 d=$(mktemp -d); cp ../web/testdata/video/barra.webm "$d/"
-echo '<!doctype html><title>Film</title><body style="margin:0;background:#fff"><video src="barra.webm" width="960" height="240"></video>' > "$d/film.html"
+echo '<!doctype html><title>Film</title><body style="margin:0;background:#fff"><video controls src="barra.webm" width="960" height="240"></video>' > "$d/film.html"
 python3 -m http.server -d "$d" 8099 >/dev/null 2>&1 & web=$!
 GITHUB_FINTO=8099 python3 scripts/web-bridge.py $T/srv.pem $T/srv.key > build/web-bridge.log 2>&1 & br=$!
 log=build/film.log; rm -f "$log" build/film-qmp.sock
 timeout 300 qemu-system-x86_64 -snapshot -drive file=build/web.img,format=raw,if=ide,index=0,media=disk -m 512M -smp 2 -display none \
   -no-reboot -serial file:"$log" -qmp unix:build/film-qmp.sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
   -audiodev wav,id=snd,path=build/film.wav,timer-period=1000 -device ich9-intel-hda -device hda-output,audiodev=snd \
-  -rtc base=utc -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 & pid=$!
+  -rtc base="$(date -u -d tomorrow +%F)T11:00:00" -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 & pid=$!
 for _ in $(seq 1 600); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
 python3 - <<'P'
 import array, json, math, os, socket, sys, time

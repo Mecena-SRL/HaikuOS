@@ -1,6 +1,7 @@
 //! Riordinare, ruotare, togliere e unire pagine: un file nuovo con dentro solo quello che le pagine scelte
 //! usano, così una pagina tolta non resta nascosta nel file. Si perdono il sommario e i segnalibri.
 
+use crate::crypt::Lock;
 use crate::obj::{get, Dict, Obj};
 use crate::{write, Doc};
 use alloc::collections::BTreeMap;
@@ -101,12 +102,13 @@ fn refs(o: &Obj, to: &mut Vec<u32>, depth: u8) {
 
 /// Lo stesso documento riscritto da capo, con dentro solo quel che si raggiunge: le versioni di prima e
 /// quel che si è tolto non restano nel file. Numeri, sommario e segnalibri restano quelli.
-pub(crate) fn clean(doc: &Doc, shrink: bool) -> Option<Vec<u8>> {
+pub(crate) fn clean(doc: &Doc, shrink: bool, lock: Option<(&[u8], [u8; 32])>) -> Option<Vec<u8>> {
     let f = &doc.file;
     if f.crypt.is_some() {
         return None;
     }
-    let root: Dict = f.trailer.iter().filter(|e| matches!(e.0.as_slice(), b"Root" | b"Info" | b"ID")).cloned().collect();
+    let mut root: Dict = f.trailer.iter().filter(|e| matches!(e.0.as_slice(), b"Root" | b"Info" | b"ID")).cloned().collect();
+    let mut lock = lock.map(|(pw, seed)| Lock::new(pw, seed));
     let mut todo = Vec::new();
     root.iter().for_each(|e| refs(&e.1, &mut todo, 0));
     let (mut out, mut at) = (Vec::from(HEADER), BTreeMap::new());
@@ -124,17 +126,38 @@ pub(crate) fn clean(doc: &Doc, shrink: bool) -> Option<Vec<u8>> {
                 x.retain(|e| e.0 != b"Length");
                 let small = shrink.then(|| smaller(doc, &mut x, raw)).flatten();
                 let raw = small.as_deref().unwrap_or(raw);
-                x.push(entry("Length", Obj::Num(raw.len() as f64)));
                 x.iter().for_each(|e| refs(&e.1, &mut todo, 0));
-                object(&mut out, &mut at, n, &Obj::Dict(Rc::new(x)), Some(raw));
+                let mut x = Obj::Dict(Rc::new(x));
+                let sealed = lock.as_mut().map(|(l, _)| {
+                    l.strings(&mut x);
+                    l.encrypt(raw)
+                });
+                let raw = sealed.as_deref().unwrap_or(raw);
+                if let Obj::Dict(d) = &mut x {
+                    Rc::make_mut(d).push(entry("Length", Obj::Num(raw.len() as f64)));
+                }
+                object(&mut out, &mut at, n, &x, Some(raw));
             }
-            o => {
+            mut o => {
                 refs(&o, &mut todo, 0);
+                if let Some((l, _)) = &mut lock {
+                    l.strings(&mut o);
+                }
                 object(&mut out, &mut at, n, &o, None);
             }
         }
     }
-    let size = at.keys().next_back()? + 1;
+    let mut size = at.keys().next_back()? + 1;
+    if let Some((_, dict)) = lock {
+        // Il dizionario della serratura resta in chiaro; l'identificatore del file ci vuole.
+        object(&mut out, &mut at, size, &Obj::Dict(Rc::new(dict)), None);
+        root.push(entry("Encrypt", Obj::Ref(size)));
+        size += 1;
+        if !root.iter().any(|e| e.0 == b"ID") {
+            let id = Obj::Str(Rc::new(b"HaikuOS-protetto".to_vec()));
+            root.push(entry("ID", Obj::Arr(Rc::new(alloc::vec![id.clone(), id]))));
+        }
+    }
     Some(finish(out, &at, size, root))
 }
 

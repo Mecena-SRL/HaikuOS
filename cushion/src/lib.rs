@@ -9,11 +9,13 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod android;
 pub mod files;
 pub mod finto;
 pub mod mem;
 pub mod net;
 pub mod screen;
+mod binder;
 mod compat;
 mod dbus;
 mod ipc;
@@ -42,7 +44,7 @@ use tty::Term;
 use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
 
 macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
-errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
+errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19
 ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40 EIDRM 43
 ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
 
@@ -245,6 +247,10 @@ pub(crate) enum Obj {
     Sock(net::SockRef),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
+    /// Il centralino di Android (`binder.rs`).
+    Binder(Rc<u32>),
+    /// `logd`: dove Android scrive i suoi messaggi. Restano quelli da avviso in su.
+    Log,
 }
 
 /// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
@@ -451,6 +457,7 @@ pub struct Session {
     bus: dbus::Bus,
     ipc: ipc::Ipc,
     pulse: pulse::Pulse,
+    binder: binder::Binder,
     xwm: xwm::Wm,
     /// L'ambiente del primo programma, per i servizi che partono dopo.
     env: Vec<Vec<u8>>,
@@ -471,7 +478,7 @@ impl Session {
         // Ogni avvio ha numeri suoi: chi lascia scritto il suo nella casa (Steam, Firefox) e viene spento di colpo, la volta
         // dopo non deve ritrovarsi lì e credersi già aperto.
         let root = 300 + ((w.random)() % 29_700) as i32;
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), binder: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -526,6 +533,7 @@ impl Session {
         self.hang_up(w);
         self.clock(m, w);
         self.wayland_turn(w);
+        self.moves += self.binder.sweep() as u64;
         self.moves += 1;
         let mut now = (w.mono)();
         while self.code.is_none() && idle < self.tasks.len() {
@@ -594,6 +602,11 @@ impl Session {
             held
         });
         self.orphans = v;
+    }
+
+    /// L'app è l'amministratore del suo mondo, e così i suoi figli: Android lo pretende. Fuori non cambia niente.
+    pub fn admin(&mut self) {
+        self.procs.values_mut().for_each(|p| p.root = true);
     }
 
     /// Pagine vere al massimo: tutti insieme, e ognuno.

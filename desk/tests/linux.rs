@@ -344,6 +344,13 @@ fn programma_di_installazione() {
     ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
+    // Uno script parte, un testo si legge; e chi parte si può leggere, e al contrario.
+    let codice = Kind::Code(String::new());
+    for (nome, apre, anche) in [("a.py", AppKind::Installer, AppKind::Editor), ("a.SH", AppKind::Installer, AppKind::Editor), ("a.lua", AppKind::Editor, AppKind::Installer), ("a.rs", AppKind::Editor, AppKind::Preview)] {
+        let v = haiku_desk::app::apps_for_file(&codice, nome);
+        assert!(v[0] == apre && v.contains(&anche), "{nome}: {v:?}");
+    }
+    assert_eq!(haiku_desk::app::app_for_file(&Kind::Office(Vec::new()), "a.jar"), AppKind::Installer);
     for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
         let dl = d.fs.downloads;
         let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
