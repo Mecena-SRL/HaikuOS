@@ -103,7 +103,27 @@ Misure su un server a 4 core virtuali con AVX2 (non sono le macchine di Ivan):
 sbaglia meno ma sbaglia. Le taglie piccole vanno bene per riassumere, riscrivere, ordinare e usare strumenti sui dati
 dell'utente; per i fatti serve dare al modello il documento, o una taglia più grande.
 
+**Passo 2 (chat e azioni), `ia/src/chat.rs`.** La conversazione si compatta a 3/4 del contesto (di base 8192): resta
+l'ultimo scambio, il resto diventa un riassunto scritto dal modello. Un'app dichiara le azioni così:
+
+```rust
+Azione { nome: "leggi_agenda", descrizione: "Legge gli appuntamenti di un giorno",
+         argomenti: &[("giorno", "il giorno, per esempio domani")], effetto: Effetto::Legge }
+```
+
+`Chat::chiedi` torna il testo e, se il modello la chiede, una `Chiamata` con `conferma` vero quando l'azione cambia o
+invia qualcosa, o dopo che è entrato testo letto da fuori. Passano solo nomi e argomenti dichiarati. **Lo 0.8B non sa
+chiamare le azioni** (nella prova scrive a parole), il 2B sì: la taglia leggera con le app è il 2B, finché non c'è
+l'uscita vincolata (passo 3).
+
 Ancora da fare sulla velocità: squadra di fili fissa, contesto a 8/16 bit, NEON per ARM.
+
+**Impronta dei volti, `ia/src/volti.rs`** (per raggruppare le persone in Foto). SFace a 8 bit di opencv_zoo (Apache 2.0,
+9,9 MB; `ia/scarica.sh` lo prende e controlla): `Volti::new(file)?.impronta(px, larga, x, y, lato)` con il quadrato del
+rilevatore di Prisma dà 128 numeri, lunghi 1; stessa persona se il prodotto scalare passa `STESSA` (0,363). Il file in
+virgola mobile dà le stesse uscite di onnxruntime (coseno 1,000). Su 60 persone di LFW, 4 foto a testa: stesse coppie
+riconosciute 87%, persone diverse scambiate 0,4%; ~85 ms a volto su un core del server. Il rilevatore di Prisma, a 3
+conferme, ne trova 159 su 240. Il file del modello non è ancora nella ISO.
 
 ## Fonti
 

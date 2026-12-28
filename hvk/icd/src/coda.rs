@@ -4,7 +4,7 @@ use crate::comandi::{lanci, Comandi, Passo};
 use crate::istanza::Dispositivo;
 use crate::schermo::Catena;
 use crate::vk::*;
-use crate::{attaccata, butta, di, fila, nuovo, Ali, CARICATORE};
+use crate::{attaccata, butta, di, elenca, fila, nuovo, Ali, CARICATORE};
 use h3d::quadro::Registro;
 use haiku_gpu::hal::{Cmd, Gpu, Span, Work};
 use std::collections::VecDeque;
@@ -22,6 +22,16 @@ pub fn adesso() -> u64 {
     // SAFETY: secondi e nanosecondi, a 64 bit.
     unsafe { clock_gettime(1, &mut t) };
     t[0] as u64 * 1_000_000_000 + t[1] as u64
+}
+
+/// L'orologio della scheda e quello del processore sono lo stesso.
+pub unsafe extern "system" fn vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(_: VkPhysicalDevice, n: *mut u32, p: *mut VkTimeDomainKHR) -> VkResult {
+    elenca(&[VK_TIME_DOMAIN_DEVICE_KHR, VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR], n, p)
+}
+pub unsafe extern "system" fn vkGetCalibratedTimestampsKHR(_: VkDevice, n: u32, _: *const VkCalibratedTimestampInfoKHR, t: *mut u64, scarto: *mut u64) -> VkResult {
+    std::slice::from_raw_parts_mut(t, n as usize).fill(adesso());
+    *scarto = 1;
+    VK_SUCCESS
 }
 
 /// Chi aspetta che qualcosa cambi, e chi lo dice. Una campana sola per tutti: chi si sveglia guarda se tocca a lui.

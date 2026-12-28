@@ -12,9 +12,11 @@
 //! Registri, comandi e ordine da i915 (Linux) e da Mesa (`src/intel`), Copyright © Intel Corporation,
 //! licenza MIT. Mai provato su una scheda vera: `tests/intel.rs` ne imita una.
 
+mod aux;
 mod chip;
 mod pages;
 mod screen;
+mod sound;
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;
@@ -30,6 +32,7 @@ use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, PAGE, SLOTS
 use chip::{mask, Hw, Model, Units};
 use pages::{Pages, CACHED, PLAIN};
 pub use screen::Panel;
+pub use sound::sound;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 /// Parole di uno slot: i comandi dall'inizio, gli stati dalla fine.

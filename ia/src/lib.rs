@@ -3,11 +3,14 @@
 #![no_std]
 extern crate alloc;
 
+pub mod chat;
 pub mod gguf;
 pub mod model;
 pub mod quant;
 pub mod tok;
+pub mod volti;
 
+pub use chat::Chat;
 pub use model::{Model, Session};
 pub use tok::Tokenizer;
 

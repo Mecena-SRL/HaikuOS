@@ -13,9 +13,11 @@ use alloc::collections::BTreeMap;
 
 use haiku_gpu::host::Host;
 
+use super::aux::{Aux, CLOCK};
 use super::chip::{Hw, Model, BDW, HSW, IVB};
 use super::{Card, Regs};
 use crate::board::PAGE;
+use crate::sound::Reply;
 
 const DDI: u16 = HSW | BDW;
 const ALL: u16 = IVB | DDI;
@@ -26,14 +28,12 @@ const ON: u32 = 1 << 31;
 const PORT: u32 = 0x6_4000;
 /// Il disegno che manda, da Haswell in poi.
 const DRAW: u32 = 0x6_4040;
-/// Il canale di servizio col pannello: comando, poi cinque parole di dati.
+/// Il canale di servizio col pannello.
 const AUX: u32 = 0x6_4010;
 /// La corrente del pannello: stato, comando, pause di accensione, di spegnimento e fra i due.
 const POWER: u32 = 0xc_7200;
 /// Da quale pipe prende il pannello, da Haswell in poi.
 const SOURCE: u32 = 0x6_f400;
-/// L'orologio dello schermo, da Haswell in poi.
-const CLOCK: u32 = 0x13_0040;
 /// L'immagine: come è fatta, e dove sta (scriverlo la fa partire).
 const PLANE: u32 = 0x7_0180;
 const IMAGE: u32 = 0x7_019c;
@@ -439,47 +439,21 @@ impl<H: Host, R: Regs> Panel<H, R> {
     /// Un messaggio sul canale di servizio, al registro `at` del pannello: gli dà `give`, o legge `take`. Può
     /// rispondere «non adesso», o non sentire: si riprova, tante volte quante ne vuole lo standard.
     fn talk(&mut self, at: u32, give: &[u8], take: &mut [u8]) -> bool {
-        let (read, n) = (give.is_empty(), give.len().max(take.len()));
-        let mut m = [0; 20];
-        m[..4].copy_from_slice(&[if read { 0x90 } else { 0x80 }, (at >> 8) as u8, at as u8, n as u8 - 1]);
-        m[4..][..give.len()].copy_from_slice(give);
-        // Finito, nessuno ha risposto, risposta rovinata: si cancellano riscrivendoli.
-        const DONE: u32 = 1 << 30;
-        const BAD: u32 = 1 << 28 | 1 << 25;
-        let wait = (self.hw.model.is(BDW) as u32) << 26;
-        let go = ON | DONE | BAD | wait | (4 + give.len() as u32) << 20 | 3 << 16 | self.beat();
-        (0..32).any(|_| {
-            for (i, w) in (1..).zip(m.chunks_exact(4)) {
-                self.w(AUX + 4 * i, u32::from_be_bytes([w[0], w[1], w[2], w[3]]));
-            }
-            self.w(AUX, go);
-            self.hw.until(10_000, |r| r.r32(AUX) & ON == 0);
-            let end = self.r(AUX);
-            self.w(AUX, end & !ON | DONE | BAD);
-            let byte = |i: usize| (self.r(AUX + 4 + (i as u32 & !3)) >> (24 - 8 * (i % 4))) as u8;
-            // Il primo byte dice com'è andata: zero è «fatto».
-            let ok = end & (ON | DONE | BAD) == DONE && (end >> 20 & 0x1f) as usize == 1 + take.len() && byte(0) >> 4 & 3 == 0;
-            if ok {
-                take.iter_mut().enumerate().for_each(|(i, b)| *b = byte(1 + i));
-            } else {
+        let ch = Aux::new(self.hw.model, AUX, self.hw.beat(self.low));
+        let (how, mut buf) = (if give.is_empty() { 9 } else { 8 }, [0; 16]);
+        let d = &mut buf[..give.len().max(take.len())];
+        let ok = (0..32).any(|_| {
+            d[..give.len()].copy_from_slice(give);
+            let ok = matches!(ch.ask(&mut self.hw, how, at, d), Reply::Got(n) if n == take.len());
+            if !ok {
                 self.pause(500);
             }
             ok
-        })
-    }
-
-    /// Quanto va diviso l'orologio dello schermo perché il canale di servizio vada a 2 MHz.
-    fn beat(&self) -> u32 {
-        let v = if self.hw.model.ivy() { 0 } else { self.r(CLOCK) };
-        match v >> 26 & 3 {
-            _ if self.hw.model.ivy() => 200,
-            0 => 225,
-            _ if self.r(0x4_2014) & 1 << 24 != 0 => 225,
-            _ if self.hw.model.is(HSW) => if self.low { 169 } else { 270 },
-            1 => 270,
-            2 => 169,
-            _ => 338,
+        });
+        if ok {
+            take.copy_from_slice(&d[..take.len()]);
         }
+        ok
     }
 
     /// Il comando della pipe del pannello.
