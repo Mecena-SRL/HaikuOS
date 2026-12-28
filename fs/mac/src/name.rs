@@ -99,3 +99,42 @@ pub fn cmp(a: &[u16], b: &[u16], sensitive: bool) -> Option<Ordering> {
     }
     Some(Ordering::Equal)
 }
+
+/// Il nome come lo confronta APFS (scomposto, e senza maiuscole se `insensitive`), solo per i
+/// caratteri di cui si è certi: fuori di lì `None`.
+pub fn apfs_fold(s: &str, insensitive: bool) -> Option<Vec<u32>> {
+    let mut o = Vec::new();
+    let mut marked = false;
+    for c in s.chars() {
+        let (base, mark) = match ACCENTS.iter().find_map(|a| Some((a.0, a.1.chars().nth(a.2.chars().position(|x| x == c)?)?))) {
+            Some((mark, base)) => (base, Some(mark)),
+            None => (c, None),
+        };
+        let is_mark = ACCENTS.iter().any(|a| a.0 == base);
+        // Due segni di fila andrebbero riordinati.
+        if is_mark && (marked || o.is_empty()) {
+            return None;
+        }
+        marked = is_mark || mark.is_some();
+        let u = base as u32;
+        let known = is_mark || matches!(u, 1..=0x7F | 0xA1..=0xB4 | 0xB6..=0xBF | 0xC6 | 0xD0 | 0xD7 | 0xD8 | 0xDE | 0xE6 | 0xF0 | 0xF7 | 0xF8 | 0xFE | 0x2010..=0x2027 | 0x20AC | 0x4E00..=0x9FFF);
+        if !known {
+            return None;
+        }
+        o.push(if insensitive && matches!(u, 0x41..=0x5A | 0xC6 | 0xD0 | 0xD8 | 0xDE) { u + 32 } else { u });
+        o.extend(mark.map(|m| m as u32));
+    }
+    Some(o)
+}
+
+/// Lunghezza (con lo zero finale) e impronta del nome: CRC-32C sui caratteri a 32 bit.
+pub fn apfs_hash(folded: &[u32], len: usize) -> u32 {
+    let mut c = !0u32;
+    for b in folded.iter().flat_map(|u| u.to_le_bytes()) {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = c >> 1 ^ (0x82F6_3B78 & (c & 1).wrapping_neg());
+        }
+    }
+    (c & 0x3F_FFFF) << 10 | len as u32
+}
