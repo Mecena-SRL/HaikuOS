@@ -516,12 +516,12 @@ impl Browser {
 
     /// Cookie, cache e percorso della scheda `i` si scambiano con quelli di tutti finché lavora lei: si chiama due volte.
     fn lend<C: Connector>(&mut self, client: &mut Client<C>, i: usize) {
-        (client.route, client.free) = (self.tabs[i].route, self.free());
+        client.free = self.free();
         if self.tabs[i].private {
             self.private_cookies.get_or_insert_default();
             self.private_cache.get_or_insert_with(|| HttpCache::new(PRIVATE_CACHE));
             swap(&mut client.cookies, &mut self.private_cookies);
-            swap(&mut client.cache, &mut self.private_cache);
+            
         }
     }
     /// Una richiesta della pagina `from`: se la serve un service worker risponde lui, se no la rete.
@@ -599,10 +599,10 @@ impl Browser {
         if other && f.cors && !simple && !self.ask_pass(client, &req, &here, f.creds) {
             return no("CORS");
         }
-        client.context = context(Some(from), &req.url, false);
+        
         let jar = if f.creds || !other { None } else { client.cookies.take() };
         let r = client.send(req);
-        client.context = Context::SameSite;
+        
         client.cookies = jar.or(client.cookies.take());
         let mut r = r.map_err(|e| format!("{e:?}"))?;
         let other = r.url.origin() != here;
@@ -723,9 +723,9 @@ impl Browser {
             }
             Some(Err(e)) => Err(HttpError::Transport(e)),
             None => {
-                client.context = context(from.as_ref(), &url, req.method == "GET");
+                
                 let r = client.send(req);
-                client.context = Context::SameSite;
+                
                 r
             }
         };

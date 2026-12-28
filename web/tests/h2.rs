@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use web::h2::{encode_field, huffman_decode, Decoder};
-use web::http::{Client, Connector, HttpError, Stream};
+use web::http::{Client, Connector, HttpError, Request, Stream, With};
 use web::url::Url;
 
 fn hex(s: &str) -> Vec<u8> {
@@ -322,4 +322,128 @@ fn h2_redirect_big_body_window_updates_br_and_goaway() {
     assert_eq!(l.paths, ["example.com/ #1", "www.example.com/ #1", "www.example.com/br #3", "www.example.com/br #5", "www.example.com/br #1"]);
     assert_eq!(l.conns, 3);
     assert!(l.ping_acked && l.settings_acked);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tante richieste insieme.
+
+/// Risponde solo quando ha in mano `wait` richieste: a pezzi mescolati, dall'ultima alla prima. `/no` la rifiuta la prima volta,
+/// `/su` è un corpo più grande delle finestre, `/mai` non ha risposta.
+struct Mix {
+    log: Rc<RefCell<Vec<String>>>,
+    inb: Vec<u8>,
+    out: VecDeque<u8>,
+    dec: Decoder,
+    wait: usize,
+    asked: Vec<(u32, String)>,
+    /// Corpi in arrivo.
+    up: std::collections::BTreeMap<u32, usize>,
+    win: (i64, i64),
+    refuse: bool,
+}
+impl Mix {
+    fn feed(&mut self, d: &[u8]) {
+        self.inb.extend(d);
+        if self.inb.starts_with(b"PRI") {
+            self.inb.drain(..24);
+            // al massimo tre flussi insieme, finestre piccole
+            frame(&mut self.out, 4, 0, 0, &[0, 3, 0, 0, 0, 3, 0, 4, 0, 0, 0x40, 0]);
+        }
+        while self.inb.len() >= 9 {
+            let n = (self.inb[0] as usize) << 16 | (self.inb[1] as usize) << 8 | self.inb[2] as usize;
+            if self.inb.len() < 9 + n {
+                break;
+            }
+            let f: Vec<u8> = self.inb.drain(..9 + n).collect();
+            let (id, p) = (u32::from_be_bytes(f[5..9].try_into().unwrap()), &f[9..]);
+            match f[3] {
+                1 => {
+                    let h = self.dec.decode(p).unwrap();
+                    let get = |k: &str| h.iter().find(|h| h.0 == k).unwrap().1.clone();
+                    self.log.borrow_mut().push(format!("{} {} {}", get(":method"), get(":path"), get("priority")));
+                    match &*get(":path") {
+                        "/no" if std::mem::take(&mut self.refuse) => frame(&mut self.out, 3, 0, id, &[0, 0, 0, 7]),
+                        p if f[4] & 1 != 0 => self.asked.push((id, p.into())),
+                        _ => drop(self.up.insert(id, 0)),
+                    }
+                }
+                0 => {
+                    self.win.0 -= n as i64;
+                    self.win.1 -= n as i64;
+                    assert!(self.win.0 >= 0 && self.win.1 >= 0, "oltre la finestra");
+                    let got = self.up.get_mut(&id).unwrap();
+                    assert!(p.iter().enumerate().all(|(i, b)| *b == big_byte(*got + i)));
+                    *got += n;
+                    if f[4] & 1 != 0 {
+                        self.asked.push((id, format!("{} byte", *got)));
+                    } else if self.win.1 == 0 {
+                        (self.win.0, self.win.1) = (self.win.0 + 16384, 16384);
+                        frame(&mut self.out, 8, 0, 0, &16384u32.to_be_bytes());
+                        frame(&mut self.out, 8, 0, id, &16384u32.to_be_bytes());
+                    }
+                }
+                3 => self.log.borrow_mut().push(format!("annullata {}", u32::from_be_bytes(p.try_into().unwrap()))),
+                _ => {}
+            }
+        }
+        if self.asked.len() >= self.wait {
+            self.wait = 0;
+            let all: Vec<_> = self.asked.drain(..).rev().filter(|a| a.1 != "/mai").collect();
+            all.iter().for_each(|a| frame(&mut self.out, 1, 4, a.0, &block(&[(":status", "200")])));
+            all.iter().for_each(|a| frame(&mut self.out, 0, 0, a.0, &a.1.as_bytes()[..2]));
+            all.iter().for_each(|a| frame(&mut self.out, 0, 1, a.0, &a.1.as_bytes()[2..]));
+        }
+    }
+}
+struct MixLine(Rc<RefCell<Mix>>);
+impl Stream for MixLine {
+    fn write_all(&mut self, d: &[u8]) -> Result<(), HttpError> {
+        self.0.borrow_mut().feed(d);
+        Ok(())
+    }
+    fn read(&mut self, _: &mut [u8]) -> Result<usize, HttpError> {
+        unreachable!()
+    }
+    fn recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, HttpError> {
+        let mut s = self.0.borrow_mut();
+        let n = b.len().min(s.out.len()).min(700);
+        b.iter_mut().zip(s.out.drain(..n)).for_each(|(x, y)| *x = y);
+        Ok(Some(n).filter(|n| *n > 0))
+    }
+    fn alpn(&self) -> Option<&[u8]> {
+        Some(b"h2")
+    }
+}
+struct MixNet(Rc<RefCell<Vec<String>>>, usize);
+impl Connector for MixNet {
+    fn connect(&mut self, _: &str, _: u16, _: bool) -> Result<Box<dyn Stream>, HttpError> {
+        Ok(Box::new(MixLine(Rc::new(RefCell::new(Mix { log: self.0.clone(), inb: vec![], out: VecDeque::new(), dec: Decoder::new(), wait: self.1, asked: vec![], up: Default::default(), win: (65535, 16384), refuse: true })))))
+    }
+}
+
+#[test]
+fn h2_tante_richieste_su_un_collegamento() {
+    let log = Rc::new(RefCell::new(vec![]));
+    let mut c = Client::new(MixNet(log.clone(), 3));
+    let with = With { cookies: None, cache: None, context: web::net::Context::SameSite, route: 0 };
+    let get = |p: &str| Request::get(Url::parse(&format!("https://a.test{p}")).unwrap());
+    let ids: Vec<u32> = ["/no", "/uno", "/due", "/tre", "/quattro"].iter().zip([4, 1, 0, 4, 2]).map(|(p, rank)| c.start(get(p), rank, with.clone())).collect();
+    let up = c.start(Request { method: "POST".into(), body: (0..50_000).map(big_byte).collect(), ..get("/su") }, 2, with.clone());
+    let mut all = vec![];
+    (0..50).for_each(|_| all.extend(c.poll()));
+    let body = |id: u32| String::from_utf8(all.iter().find(|a| a.0 == id).unwrap().1.as_ref().unwrap().body.clone()).unwrap();
+    assert_eq!(ids.iter().map(|id| body(*id)).collect::<Vec<_>>(), ["/no", "/uno", "/due", "/tre", "/quattro"]);
+    assert_eq!(body(up), "50000 byte");
+    assert_eq!((c.connections_opened, c.busy()), (1, 0));
+    // il server non ha ancora detto quante ne accetta: partono tutte, prima le più urgenti; quella rifiutata si rimanda
+    assert_eq!(*log.borrow(), ["GET /due u=0, i", "GET /uno u=1", "GET /quattro u=1, i", "POST /su u=1, i", "GET /no u=4, i", "GET /tre u=4, i", "GET /no u=4, i"]);
+    // una risposta che nessuno aspetta più si annulla, e il collegamento resta buono
+    log.borrow_mut().clear();
+    let id = c.start(get("/mai"), 0, with.clone());
+    c.poll();
+    c.cancel(id);
+    let id = c.start(get("/poi"), 0, with);
+    let all: Vec<_> = (0..5).flat_map(|_| c.poll()).collect();
+    assert!(all.len() == 1 && all[0].0 == id && all[0].1.is_ok() && c.connections_opened == 1);
+    assert_eq!(*log.borrow(), ["GET /mai u=0, i", "annullata 8", "GET /poi u=0, i"]);
 }

@@ -1,23 +1,31 @@
-//! HTTP/2 (RFC 9113) con HPACK (RFC 7541), lato client, una richiesta alla volta per connessione.
+//! HTTP/2 (RFC 9113) con HPACK (RFC 7541), lato client e senza I/O: i byte arrivati entrano da [`Conn::push`], quelli da mandare
+//! escono da `out`, e sulla stessa connessione corrono tante richieste insieme, una per flusso.
 //!
 //! - Prefazione, SETTINGS (push spento, finestra iniziale [`WIN`]) e relativo ACK, PING, GOAWAY,
 //!   RST_STREAM, PRIORITY ignorato, HEADERS+CONTINUATION, DATA con riempimento.
 //! - Controllo di flusso: WINDOW_UPDATE per connessione e flusso a metà finestra consumata;
 //!   in uscita il corpo rispetta le finestre del server.
+//! - L'urgenza di ogni richiesta (`priority`, RFC 9218): il server manda prima quello che serve prima.
 //! - HPACK: decodifica completa (tabella dinamica, Huffman), codifica con indici statici e
 //!   letterali senza indicizzazione.
 //!
-//! Il risultato entra nella [`crate::http::Response`] di sempre: redirect, cookie, cache e
+//! Il risultato è un [`ResponseParser`] finito, come quello di HTTP/1.1: redirect, cookie, cache e
 //! `decode_body` non sanno nulla di HTTP/2.
 
-use crate::http::{Headers, HttpError, Request, Stream, MAX_HEADER_BYTES};
+use crate::client::End;
+use crate::http::{HttpError, Request, ResponseParser, MAX_HEADER_BYTES};
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::mem::take;
 
 const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 /// Finestra di ricezione annunciata (per connessione e per flusso).
 pub const WIN: u32 = 1 << 20;
 const MAX_FRAME: usize = 16384;
+/// Byte da mandare tenuti pronti: il resto del corpo aspetta che partano.
+const READY: usize = 64 << 10;
 
 const DATA: u8 = 0;
 const HEADERS: u8 = 1;
@@ -35,39 +43,48 @@ const END_HEADERS: u8 = 4;
 const PADDED: u8 = 8;
 const PRIO: u8 = 0x20;
 
+const CANCEL: u32 = 8;
+
 fn bad(s: &str) -> HttpError {
     HttpError::Transport(alloc::format!("h2: {s}"))
 }
 
-/// Stato di una connessione HTTP/2 (resta nel pool del client con il suo flusso di byte).
+/// Stato di una connessione.
 pub struct Conn {
     dec: Decoder,
     next_id: u32,
-    buf: Vec<u8>,
-    /// Finestre di invio: connessione e valore iniziale dei flussi (dal server).
-    send_conn: i64,
+    /// Byte arrivati, fino a una trama intera.
+    inp: Vec<u8>,
+    /// Byte da mandare.
+    pub out: Vec<u8>,
+    flows: BTreeMap<u32, Flow>,
+    /// Le richieste finite.
+    pub(crate) done: Vec<End>,
+    /// Blocco HEADERS in arrivo (con CONTINUATION): di che flusso, e se lo chiude.
+    block: Option<(u32, Vec<u8>, bool)>,
+    /// Dal server: finestra di invio della connessione e iniziale dei flussi, trama più grande, flussi insieme.
+    send: i64,
     peer_init: i64,
     peer_frame: usize,
+    peer_most: usize,
     /// Byte ricevuti e non ancora restituiti con WINDOW_UPDATE sulla connessione.
     unacked: u32,
-    /// Falso dopo GOAWAY o errori: non si riusa.
+    /// Falso dopo GOAWAY: niente richieste nuove.
     pub alive: bool,
 }
 
-/// Il flusso della richiesta in corso.
-struct St {
-    id: u32,
-    status: u16,
-    headers: Headers,
-    body: Vec<u8>,
-    done: bool,
-    /// Blocco HEADERS in arrivo (con CONTINUATION) e se chiude il flusso.
-    block: Option<(u32, Vec<u8>, bool)>,
+/// Una richiesta e la sua risposta.
+struct Flow {
+    /// Il numero che ha per il cliente.
+    job: u32,
+    req: Rc<Request>,
+    /// Byte del corpo già partiti, e quanti altri ne accetta il server.
+    up: usize,
     send: i64,
     unacked: u32,
+    /// È arrivato qualcosa.
     got: bool,
-    /// Byte che il corpo può avere.
-    most: usize,
+    p: ResponseParser,
 }
 
 fn frame(out: &mut Vec<u8>, t: u8, flags: u8, id: u32, payload: &[u8]) {
@@ -81,9 +98,9 @@ fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
-impl Conn {
-    /// Manda prefazione e impostazioni su un flusso TLS che ha negoziato `h2`.
-    pub fn start(s: &mut dyn Stream) -> Result<Conn, HttpError> {
+/// Una connessione appena aperta: prefazione e impostazioni sono già in `out`.
+impl Default for Conn {
+    fn default() -> Conn {
         let mut out = PREFACE.to_vec();
         let mut set = Vec::new();
         for (k, v) in [(2u16, 0u32), (4, WIN)] {
@@ -92,241 +109,217 @@ impl Conn {
         }
         frame(&mut out, SETTINGS, 0, 0, &set);
         frame(&mut out, WINUP, 0, 0, &(WIN - 65535).to_be_bytes());
-        s.write_all(&out)?;
-        Ok(Conn { dec: Decoder::new(), next_id: 1, buf: Vec::new(), send_conn: 65535, peer_init: 65535, peer_frame: MAX_FRAME, unacked: 0, alive: true })
+        Conn { dec: Decoder::new(), next_id: 1, inp: Vec::new(), out, flows: BTreeMap::new(), done: Vec::new(), block: None, send: 65535, peer_init: 65535, peer_frame: MAX_FRAME, peer_most: 100, unacked: 0, alive: true }
+    }
+}
+
+impl Conn {
+    pub fn idle(&self) -> bool {
+        self.flows.is_empty()
+    }
+    /// C'è posto per un'altra richiesta?
+    pub fn room(&self) -> bool {
+        self.alive && self.flows.len() < self.peer_most && self.next_id < 0x7fff_ffff
     }
 
-    /// Una richiesta completa: (stato, intestazioni, corpo ancora codificato). Errore con `true`
-    /// se il server aveva già risposto qualcosa su questo flusso (non si può riprovare).
-    pub fn request(&mut self, s: &mut dyn Stream, req: &Request, head: bool, most: usize) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
+    /// Comincia una richiesta (`rank` 0 = la più urgente); la risposta si scrive in `p`.
+    pub fn open(&mut self, job: u32, req: Rc<Request>, rank: u8, p: ResponseParser) {
         let id = self.next_id;
         self.next_id += 2;
-        if self.next_id > 0x7fff_ffff {
-            self.alive = false;
-        }
-        let r = self.exchange(s, req, head, id, most);
-        if r.is_err() {
-            self.alive = false;
-        }
-        r
-    }
-
-    fn exchange(&mut self, s: &mut dyn Stream, req: &Request, head: bool, id: u32, most: usize) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
-        let mut st = St { id, status: 0, headers: Headers::default(), body: Vec::new(), done: false, block: None, send: self.peer_init, unacked: 0, got: false, most };
-        let block = encode_request(req);
-        let body = &req.body;
-        let mut out = Vec::new();
-        // Il blocco si spezza in HEADERS + CONTINUATION oltre la dimensione di trama del server.
+        let mut block = encode_request(&req);
+        encode_field(&mut block, "priority", ["u=0, i", "u=1", "u=1, i", "u=2", "u=4, i"][(rank as usize).min(4)]);
+        // il blocco si spezza in HEADERS + CONTINUATION oltre la dimensione di trama del server
         let mut chunks = block.chunks(self.peer_frame).peekable();
-        let mut first = true;
+        let mut t = HEADERS;
         while let Some(c) = chunks.next() {
-            let last = chunks.peek().is_none();
-            let (t, mut f) = if first { (HEADERS, if body.is_empty() { END_STREAM } else { 0 }) } else { (CONT, 0) };
-            if last {
-                f |= END_HEADERS;
-            }
-            frame(&mut out, t, f, id, c);
-            first = false;
+            let end = if t == HEADERS && req.body.is_empty() { END_STREAM } else { 0 };
+            frame(&mut self.out, t, end | if chunks.peek().is_none() { END_HEADERS } else { 0 }, id, c);
+            t = CONT;
         }
-        s.write_all(&out).map_err(|e| (e, false))?;
-        let mut sent = 0;
-        while sent < body.len() {
-            let room = self.send_conn.min(st.send).min(self.peer_frame as i64);
-            if room <= 0 {
-                self.step(s, &mut st)?;
-                continue;
-            }
-            let n = (room as usize).min(body.len() - sent);
-            let mut out = Vec::new();
-            frame(&mut out, DATA, if sent + n == body.len() { END_STREAM } else { 0 }, id, &body[sent..sent + n]);
-            s.write_all(&out).map_err(|e| (e, st.got))?;
-            sent += n;
-            self.send_conn -= n as i64;
-            st.send -= n as i64;
-        }
-        while !st.done {
-            self.step(s, &mut st)?;
-        }
-        if head {
-            st.body.clear();
-        }
-        Ok((st.status, st.headers, st.body))
+        self.flows.insert(id, Flow { job, req, up: 0, send: self.peer_init, unacked: 0, got: false, p });
     }
 
-    /// Legge una trama intera. `None` = connessione chiusa.
-    fn read_frame(&mut self, s: &mut dyn Stream) -> Result<Option<(u8, u8, u32, Vec<u8>)>, HttpError> {
-        let mut tmp = [0u8; 8192];
-        loop {
-            if self.buf.len() >= 9 {
-                let n = (self.buf[0] as usize) << 16 | (self.buf[1] as usize) << 8 | self.buf[2] as usize;
-                if n > MAX_FRAME {
-                    return Err(bad("trama troppo grande"));
+    /// Prepara quello che le finestre del server lasciano partire dei corpi.
+    pub fn pump(&mut self) {
+        for (id, f) in &mut self.flows {
+            while f.up < f.req.body.len() && self.out.len() < READY {
+                let n = self.send.min(f.send).min(self.peer_frame as i64).min((f.req.body.len() - f.up) as i64);
+                if n <= 0 {
+                    break;
                 }
-                if self.buf.len() >= 9 + n {
-                    let (t, f, id) = (self.buf[3], self.buf[4], be32(&self.buf[5..9]) & 0x7fff_ffff);
-                    let p = self.buf[9..9 + n].to_vec();
-                    self.buf.drain(..9 + n);
-                    return Ok(Some((t, f, id, p)));
-                }
+                let to = f.up + n as usize;
+                frame(&mut self.out, DATA, if to == f.req.body.len() { END_STREAM } else { 0 }, *id, &f.req.body[f.up..to]);
+                (f.up, f.send, self.send) = (to, f.send - n, self.send - n);
             }
-            let got = s.read(&mut tmp)?;
-            if got == 0 {
-                return Ok(None);
-            }
-            self.buf.extend_from_slice(&tmp[..got]);
         }
     }
 
-    /// Elabora la prossima trama.
-    fn step(&mut self, s: &mut dyn Stream, st: &mut St) -> Result<(), (HttpError, bool)> {
-        let got = st.got;
-        let (t, f, id, mut p) = match self.read_frame(s).map_err(|e| (e, got))? {
-            Some(x) => x,
-            None => return Err((HttpError::UnexpectedEof, got)),
-        };
-        if id == st.id {
-            st.got = true;
+    /// Nessuno aspetta più questa risposta.
+    pub fn reset(&mut self, job: u32) {
+        if let Some(id) = self.flows.iter().find(|f| f.1.job == job).map(|f| *f.0) {
+            self.flows.remove(&id);
+            frame(&mut self.out, RST, 0, id, &CANCEL.to_be_bytes());
         }
-        let e = |m: &str| (bad(m), true);
-        if st.block.is_some() && t != CONT {
-            return Err(e("CONTINUATION attesa"));
-        }
-        // Riempimento (DATA, HEADERS): primo byte = lunghezza, in coda.
-        if (t == DATA || t == HEADERS) && f & PADDED != 0 {
-            let pad = *p.first().ok_or_else(|| e("riempimento"))? as usize;
-            if pad + 1 > p.len() {
-                return Err(e("riempimento"));
+    }
+
+    /// Le richieste rimaste a metà, e se era già arrivato qualcosa.
+    pub fn left(self) -> impl Iterator<Item = (u32, bool)> {
+        self.flows.into_values().map(|f| (f.job, f.got))
+    }
+
+    /// Altri byte dal server. L'errore è di tutta la connessione.
+    pub fn push(&mut self, data: &[u8]) -> Result<(), HttpError> {
+        let mut inp = take(&mut self.inp);
+        inp.extend_from_slice(data);
+        let mut at = 0;
+        while let Some(h) = inp.get(at..at + 9) {
+            let n = (h[0] as usize) << 16 | (h[1] as usize) << 8 | h[2] as usize;
+            if n > MAX_FRAME {
+                return Err(bad("trama troppo grande"));
             }
-            p.truncate(p.len() - pad);
-            p.remove(0);
+            let Some(p) = inp.get(at + 9..at + 9 + n) else { break };
+            self.frame(h[3], h[4], be32(&h[5..]) & 0x7fff_ffff, p)?;
+            at += 9 + n;
         }
-        let mut out = Vec::new();
+        inp.drain(..at);
+        self.inp = inp;
+        Ok(())
+    }
+
+    fn frame(&mut self, t: u8, flags: u8, id: u32, mut p: &[u8]) -> Result<(), HttpError> {
+        if self.block.is_some() && t != CONT {
+            return Err(bad("CONTINUATION attesa"));
+        }
+        let whole = p.len() as u32;
+        // riempimento (DATA, HEADERS): primo byte = lunghezza, in coda
+        if (t == DATA || t == HEADERS) && flags & PADDED != 0 {
+            let pad = *p.first().ok_or_else(|| bad("riempimento"))? as usize;
+            p = p.get(1..p.len() - pad.min(p.len())).ok_or_else(|| bad("riempimento"))?;
+        }
+        if let Some(f) = self.flows.get_mut(&id) {
+            f.got = true;
+        }
         match t {
             DATA => {
-                let n = p.len() as u32;
-                self.unacked += n;
-                if id == st.id && !st.done {
-                    if st.body.len() + p.len() > st.most {
-                        return Err((HttpError::BodyTooLarge, true));
-                    }
-                    st.body.extend_from_slice(&p);
-                    st.unacked += n;
-                    st.done = f & END_STREAM != 0;
-                    if !st.done && st.unacked >= WIN / 2 {
-                        frame(&mut out, WINUP, 0, id, &st.unacked.to_be_bytes());
-                        st.unacked = 0;
-                    }
-                }
+                // la finestra conta anche il riempimento, e quello che arriva per chi non c'è più
+                self.unacked += whole;
                 if self.unacked >= WIN / 2 {
-                    frame(&mut out, WINUP, 0, 0, &self.unacked.to_be_bytes());
-                    self.unacked = 0;
+                    frame(&mut self.out, WINUP, 0, 0, &take(&mut self.unacked).to_be_bytes());
+                }
+                let Some(f) = self.flows.get_mut(&id) else { return Ok(()) };
+                if let Err(e) = f.p.add(p) {
+                    let job = f.job;
+                    self.reset(job);
+                    self.done.push((job, Err((e, true))));
+                    return Ok(());
+                }
+                f.unacked += whole;
+                if flags & END_STREAM != 0 {
+                    self.end(id);
+                } else if f.unacked >= WIN / 2 {
+                    frame(&mut self.out, WINUP, 0, id, &take(&mut f.unacked).to_be_bytes());
                 }
             }
             HEADERS => {
-                let skip = if f & PRIO != 0 { 5 } else { 0 };
-                if p.len() < skip {
-                    return Err(e("HEADERS corta"));
-                }
-                st.block = Some((id, p[skip..].to_vec(), f & END_STREAM != 0));
-                if f & END_HEADERS != 0 {
-                    self.headers_done(st)?;
-                }
+                let p = p.get(if flags & PRIO != 0 { 5 } else { 0 }..).ok_or_else(|| bad("HEADERS corta"))?;
+                self.block = Some((id, p.to_vec(), flags & END_STREAM != 0));
             }
             CONT => {
-                let Some((bid, b, _)) = st.block.as_mut() else { return Err(e("CONTINUATION inattesa")) };
-                if *bid != id {
-                    return Err(e("CONTINUATION di un altro flusso"));
-                }
-                b.extend_from_slice(&p);
+                let Some((_, b, _)) = self.block.as_mut().filter(|b| b.0 == id) else { return Err(bad("CONTINUATION inattesa")) };
+                b.extend_from_slice(p);
                 if b.len() > MAX_HEADER_BYTES {
-                    return Err((HttpError::HeadersTooLarge, true));
-                }
-                if f & END_HEADERS != 0 {
-                    self.headers_done(st)?;
+                    return Err(HttpError::HeadersTooLarge);
                 }
             }
-            RST if id == st.id && p.len() >= 4 => {
-                let code = be32(&p);
-                // REFUSED_STREAM: il server non l'ha toccato, si può riprovare altrove.
-                return Err((bad(&alloc::format!("flusso annullato ({code})")), code != 7));
+            RST if p.len() >= 4 => {
+                if let Some(f) = self.flows.remove(&id) {
+                    // REFUSED_STREAM: il server non l'ha toccata, si può riprovare altrove
+                    self.done.push((f.job, Err((bad(&alloc::format!("flusso annullato ({})", be32(p))), be32(p) != 7))));
+                }
             }
-            SETTINGS if f & ACK == 0 => {
+            SETTINGS if flags & ACK == 0 => {
                 if p.len() % 6 != 0 || id != 0 {
-                    return Err(e("SETTINGS"));
+                    return Err(bad("SETTINGS"));
                 }
                 for c in p.chunks(6) {
                     let v = be32(&c[2..]);
                     match u16::from_be_bytes([c[0], c[1]]) {
+                        3 => self.peer_most = v as usize,
+                        4 if v > 0x7fff_ffff => return Err(bad("finestra")),
                         4 => {
-                            if v > 0x7fff_ffff {
-                                return Err(e("finestra"));
-                            }
-                            st.send += v as i64 - self.peer_init;
+                            self.flows.values_mut().for_each(|f| f.send += v as i64 - self.peer_init);
                             self.peer_init = v as i64;
                         }
                         5 => self.peer_frame = (v as usize).clamp(MAX_FRAME, (1 << 24) - 1),
                         _ => {}
                     }
                 }
-                frame(&mut out, SETTINGS, ACK, 0, &[]);
+                frame(&mut self.out, SETTINGS, ACK, 0, &[]);
             }
-            PING if f & ACK == 0 && p.len() == 8 => frame(&mut out, PING, ACK, 0, &p),
+            PING if flags & ACK == 0 && p.len() == 8 => frame(&mut self.out, PING, ACK, 0, p),
             GOAWAY if p.len() >= 8 => {
                 self.alive = false;
-                if be32(&p) & 0x7fff_ffff < st.id {
-                    return Err((bad(&alloc::format!("GOAWAY ({})", be32(&p[4..]))), false));
+                // quelle che il server non ha visto si possono riprovare altrove
+                for f in self.flows.split_off(&((be32(p) & 0x7fff_ffff).saturating_add(1))).into_values() {
+                    self.done.push((f.job, Err((bad(&alloc::format!("GOAWAY ({})", be32(&p[4..]))), false))));
                 }
             }
             WINUP if p.len() == 4 => {
-                let v = (be32(&p) & 0x7fff_ffff) as i64;
-                if id == 0 {
-                    self.send_conn += v;
-                } else if id == st.id {
-                    st.send += v;
+                let v = (be32(p) & 0x7fff_ffff) as i64;
+                match self.flows.get_mut(&id) {
+                    _ if id == 0 => self.send += v,
+                    Some(f) => f.send += v,
+                    None => {}
                 }
             }
-            PUSH => return Err(e("PUSH_PROMISE con push spento")),
+            PUSH => return Err(bad("PUSH_PROMISE con push spento")),
             _ => {}
         }
-        if !out.is_empty() {
-            s.write_all(&out).map_err(|x| (x, st.got))?;
+        if (t == HEADERS || t == CONT) && flags & END_HEADERS != 0 {
+            self.headers()?;
         }
         Ok(())
     }
 
-    fn headers_done(&mut self, st: &mut St) -> Result<(), (HttpError, bool)> {
-        let (id, block, end) = st.block.take().unwrap_or_default();
-        // Va decodificato comunque: la tabella dinamica è della connessione.
-        let list = self.dec.decode(&block).map_err(|m| (bad(m), true))?;
-        if id != st.id || st.done {
-            return Ok(());
-        }
-        if st.status != 0 {
-            // Trailer: ignorati come in HTTP/1.1.
-            st.done = end;
-            return Ok(());
-        }
-        let mut h = Headers::default();
-        let mut status = 0;
-        for (n, v) in list {
-            if n == ":status" {
-                status = v.parse().map_err(|_| (HttpError::BadStatusLine, true))?;
-            } else if !n.starts_with(':') {
-                h.0.push((n, v));
+    /// Un blocco di intestazioni è completo.
+    fn headers(&mut self) -> Result<(), HttpError> {
+        let (id, block, end) = self.block.take().unwrap_or_default();
+        // va decodificato comunque: la tabella dinamica è della connessione
+        let list = self.dec.decode(&block).map_err(bad)?;
+        let Some(f) = self.flows.get_mut(&id) else { return Ok(()) };
+        // con lo stato già scritto sono i trailer: ignorati come in HTTP/1.1
+        if f.p.status == 0 {
+            for (n, v) in list {
+                if n == ":status" {
+                    f.p.status = v.parse().unwrap_or(0);
+                } else if !n.starts_with(':') {
+                    f.p.headers.0.push((n, v));
+                }
+            }
+            if !(100..600).contains(&f.p.status) || end && f.p.status < 200 {
+                return Err(HttpError::BadStatusLine);
+            }
+            if f.p.status < 200 {
+                (f.p.status, f.p.headers) = (0, Default::default());
             }
         }
-        if !(100..600).contains(&status) {
-            return Err((HttpError::BadStatusLine, true));
-        }
-        if status >= 200 {
-            st.status = status;
-            st.headers = h;
-        }
-        st.done = end;
-        if st.done && st.status == 0 {
-            return Err((bad("flusso chiuso senza risposta"), true));
+        if end {
+            self.end(id);
         }
         Ok(())
+    }
+
+    /// Il server ha finito con questo flusso.
+    fn end(&mut self, id: u32) {
+        let Some(mut f) = self.flows.remove(&id) else { return };
+        if f.up < f.req.body.len() {
+            // ha risposto senza volere tutto il corpo
+            frame(&mut self.out, RST, 0, id, &CANCEL.to_be_bytes());
+        }
+        let r = if f.p.status == 0 { Err((bad("flusso chiuso senza risposta"), true)) } else { Ok(()) };
+        f.p.end();
+        f.p.version = (2, 0);
+        self.done.push((f.job, r.map(|_| f.p)));
     }
 }
 
