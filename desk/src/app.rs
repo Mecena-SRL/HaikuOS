@@ -370,6 +370,8 @@ pub enum Req {
     /// Archivi, per farne un archivio di questi (della stessa cartella).
     Comprimi(Vec<Id>),
     OpenWith(AppKind, Id),
+    /// Apre il file e chiede se stamparlo, come con Ctrl+P.
+    Stampa(Id),
     Launch(AppKind),
     /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
     To(AppKind, String),

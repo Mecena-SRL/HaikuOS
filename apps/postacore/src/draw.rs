@@ -154,13 +154,14 @@ impl Posta {
         y += 36 + 14;
         // Il testo comincia sotto il nome, se la colonna è larga; mai più lungo di quanto si legge bene.
         let bx = if w > 460 { tx } else { x };
-        for (n, k) in m.att.iter().take(6) {
+        for (j, (n, k)) in m.att.iter().take(6).enumerate() {
             let peso = if *k >= 1 << 20 { format!("{} MB", k >> 20) } else { format!("{} KB", k.div_ceil(1024)) };
             o.push(7);
             o.extend_from_slice(&(bx as u16).to_le_bytes());
             o.extend_from_slice(&(y as u16).to_le_bytes());
             o.extend_from_slice(&[fs as u8, S_ALLEGA, TEXT3]);
-            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso}"));
+            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso} · Salva"));
+            self.hits.push(([bx, y, x + w - bx, fs * 3 / 2], Hit::Salva(j)));
             y += fs * 3 / 2;
         }
         if !m.pronto {

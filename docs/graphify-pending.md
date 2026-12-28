@@ -696,13 +696,17 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 2026-12-28 Lanterna, OpenGL 3.1 con Zink (docs/grafica-3d.md, «Vertici salvati» e «OpenGL»): `h3d` `Salvati`, `Salva`, programma `figure`, `Fase::salvati`; `hvk` `Programma::salvati`, `Giro::piatto` (rami oltre i 16 della lingua), pendenze di pendenze, `interpolateAt` con indici mobili; `hvk/icd` `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering` (`Se`, `Passo::Se`), `VK_EXT_primitives_generated_query`; prova `hvk/prove/salvate.py`; `hgpu` `Writer::depth`.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- Impostazioni fuori dal kernel: `desk/src/salvate.rs` (`VOCI`), usata da `x86/kernel/src/desk.rs` e `apps/scrivania`; prefisso `impostazioni:/` in `kfs::file_open`.
 - 28/12: suono dei monitor AMD (HD 7000-RX 7000): `gpudrv/src/amd/sound.rs` (cinque mappe di registri `Map`), comandi AMD in `haudio/src/hda.rs` (`amd_eld`, `announce`), scheda finta `gpudrv/tests/sound/amd.{rs,tsv}`.
 - File: da o verso una chiavetta il trascinamento copia (`Fs::altro_disco`); una cartella di chiavetta staccata riporta a Casa.
 - 2026-12-28 Firmware NVIDIA in un archivio per generazione (`firmware/nvidia/{gm,gp}.tar.lzma`, `SOURCE.md`; docs/gpu-nvidia.md §5): `gpus::unpack` in `x86/kernel/src/gpus.rs` li apre per `agpu.rs` e `nvgpu.rs`; `Files::read` prende la cartella del chip, `CHIPS` non ha più le cartelle; prove comuni ad AMD e NVIDIA in `gpudrv/tests/firmware`.
 - 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
 - 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
+- 28/12: giochi provati nel sistema: pausa (Ottone, Kart, velo in `apps/gioco.rs`), cartello di fine partita (Impero), suggerimenti e scritte corretti.
+Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::salva_allegato, Rete::salva_file.
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
 - 2026-12-28 Esportazione (moviola §6): `prisma/src/video/h264/enc.rs` (`H264Encoder`, `Config`), esempio `prisma/examples/esporta.rs`; limiti in docs/video.md.
@@ -712,3 +716,9 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
 - 2026-12-28 Moviola, i gesti del montaggio (`moviola/src/taglio.rs`): `Modo` («Spinge»/«Libero», «Unito»), `Film::{insieme, bordi, resta, tira, taglia, sposta, elimina, inserisci, togli_tratto, scivola, fra_vicini, libera, prima}`; `Mappa::corsa` (`valori.rs`).
+- 28/12 Anteprima: togli annotazioni (`Doc::marks/remove`), menu a tendina (`Kind::Choice`), incolla nei PDF (iso.rs batte gli appunti).
+- 2026-12-28 AAC-LC in scrittura: `prisma/src/audio/aac/enc.rs` (`AacEncoder`); `Mdct::forward`; `esporta` scrive MP4 con H.264 e AAC.
+- 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`, `aaf.rs` + `cfb.rs` (AAF in sola lettura); prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
+- 2026-12-28 Consegne: `prisma/src/timecode.rs`, `image/exr.rs` (fotogrammi EXR), `audio::wav::broadcast` (WAV 24 bit con bext/iXML), `container::mp4::mov` (MOV con traccia timecode).
+- 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
+- 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
