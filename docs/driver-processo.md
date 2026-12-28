@@ -12,6 +12,7 @@ Un driver (nostro o chiuso) gira in ring 3, in uno spazio suo. Vede **solo** la 
 |---|---|
 | `bar[n]` | le BAR di memoria, senza cache; fino a 8 MB in tutto, da 4 KB in su |
 | `dma` | 4 MB contigui: indirizzo per il programma (`va`) e per la scheda (`pa`) |
+| `dati`, `alto` | per un driver chiuso: il suo file in sola lettura, e 16 MB negli ultimi 2 GB dove caricarlo; `SIGILLA` li rende codice e costanti |
 | `confinato` | vero se l'IOMMU chiude la scheda dentro `dma` |
 | chiamate | `CFG_LEGGI`, `CFG_SCRIVI` (non le BAR, la ROM, MSI e MSI-X), `ORA_US`, `SCRIVI` |
 

@@ -617,6 +617,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- 2026-12-28 Lanterna, OpenGL 2.1 con Zink sopra il nostro Vulkan (docs/grafica-3d.md, «OpenGL»): `h3d` `Linea` (gradini, sfumate, tratteggi: programma `strada`), `Miscela::Bit`, `Modo::passi` (profondità a 16 e 24 bit), `Foglio` e `Tela::lati` (immagini di misure diverse); `hvk/icd` `Veste` (stati coi comandi, `VK_EXT_extended_dynamic_state` 1-3), dynamic rendering, imageless framebuffer, Vulkan 1.1; `hgpu/src/shape.rs` `Near::Vector` (un vettore sta in un blocco).
 - Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
 - 2026-12-28 App Archivi (docs/archivi.md): `apps/archivi` (isolata, usa `arc/`), File op 17-21 in `desk/src/apps/iso.rs`, passaggio di file interi in `x86/kernel/src/user.rs`, `MAX_SPACE` 64 MB (`mk/src/userland.rs`).
@@ -683,5 +684,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+- apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
+- 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).

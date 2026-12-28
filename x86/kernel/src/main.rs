@@ -22,7 +22,7 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -574,6 +574,8 @@ pub extern "C" fn kmain() -> ! {
             if mem::big_heap() {
                 #[cfg(feature = "driver-prova")]
                 driver::prova();
+                #[cfg(feature = "wl-prova")]
+                driver::prova_wl();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));
