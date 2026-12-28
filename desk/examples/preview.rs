@@ -3963,7 +3963,7 @@ fn main() {
     }
     // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
     if want("bluetooth") {
-        use haiku_desk::bluetooth::{Cosa, Dispositivo, File, Passo, Programma, Radio, Stato};
+        use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Radio, Stato};
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
         static FASE: AtomicU32 = AtomicU32::new(0);
         fn d1(n: u8, nome: &str, cosa: Cosa, collegato: bool, batteria: Option<u8>, da_rifare: bool) -> Dispositivo {
@@ -3975,8 +3975,7 @@ fn main() {
                 let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Pad rosso", Cosa::Gamepad, false, None, false), d1(9, "BT-2041", Cosa::Ignoto, false, None, false), d1(8, "Bilancia", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
                 let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
-                let programma = (f == 7).then(|| Programma { di: "Intel", manca: vec![File { nome: "intel/ibt-19-0-4.sfi", byte: 675_500 }], ..Programma::default() });
-                (f != 9).then(|| Stato { avvio: programma.is_some(), programma, cerca: f == 1, abbinati: if f == 0 || f == 7 { vec![] } else { abbinati }, vicini: if f < 2 || f == 7 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
+                (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
             },
             accendi: |_| {},
             cerca: || {},
@@ -3984,7 +3983,6 @@ fn main() {
             rispondi: |_| {},
             collega: |_, _| {},
             dimentica: |_| {},
-            carica: |_, _| false,
             tasto: || None,
             chiavi: || vec![],
             cambiate: || false,
@@ -4001,8 +3999,6 @@ fn main() {
             FASE.store(f, Relaxed);
             shot(&mut d, &dir, n);
         }
-        FASE.store(7, Relaxed);
-        shot(&mut d, &dir, "bt_programma");
         FASE.store(2, Relaxed);
         haiku_desk::bluetooth::accendi(false);
         shot(&mut d, &dir, "bt_spento");

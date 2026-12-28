@@ -3,17 +3,14 @@
 //! Nessun accesso all'hardware: il driver USB manda i byte e passa quelli ricevuti.
 //! Su USB: comandi con richiesta di controllo (`USB_CMD`), eventi dalla pipe interrupt IN,
 //! dati ACL sulle pipe bulk. Sopra: `host` (collegamenti, ingressi LE), `smp` (abbinamento LE), `classic` (cuffie,
-//! casse, tastiere, mouse e gamepad classici: L2CAP, SDP, A2DP, AVRCP, HID), `input` (rapporti HID). Prima di
-//! tutto, `setup` dà al controller il programma del produttore.
+//! casse, tastiere, mouse e gamepad classici: L2CAP, SDP, A2DP, AVRCP, HID), `input` (rapporti HID).
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
 mod classic;
-pub mod files;
 pub mod host;
 pub mod input;
 mod sdp;
-pub mod setup;
 pub mod smp;
 
 /// Classe, sottoclasse e protocollo USB di un controller Bluetooth.

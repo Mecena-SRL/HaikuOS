@@ -14,7 +14,6 @@ static RADIO: Radio = Radio {
     rispondi: |_| {},
     dimentica: |_| {},
     collega: |_, _| {},
-    carica: |_, _| false,
     tasto: || TASTI.lock().unwrap().pop(),
     chiavi: || vec![],
     cambiate: || false,
