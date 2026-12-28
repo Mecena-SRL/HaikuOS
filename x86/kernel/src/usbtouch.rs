@@ -1,4 +1,4 @@
-//! Schermi a tocco e puntatori assoluti USB (HID) sul kernel x86-64. Il formato dei report è nel crate
+//! Schermi a tocco e puntatori assoluti USB (HID) sui kernel x86-64 e ARM64. Il formato dei report è nel crate
 //! `haiku-touch`, i gesti li fa la scrivania (`Desk::dito`). Qui si trovano le interfacce e si leggono i
 //! report; gli endpoint li tiene `usbhid.rs`, con quelli di tastiere e mouse.
 use alloc::boxed::Box;

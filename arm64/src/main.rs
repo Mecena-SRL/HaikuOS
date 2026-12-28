@@ -20,6 +20,8 @@ macro_rules! kprintln {
         $crate::puts("\n");
     }};
 }
+#[cfg(feature = "desk")]
+pub(crate) use kprintln;
 
 // Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
 #[allow(dead_code)]
@@ -52,6 +54,17 @@ mod ecam;
 #[allow(dead_code)] // del kernel x86-64: qui servono l'elenco e le BAR
 #[path = "../../x86/kernel/src/pci.rs"]
 mod pci;
+#[cfg(feature = "desk")]
+mod blkdev;
+#[cfg(feature = "desk")]
+#[allow(dead_code)] // del kernel x86-64: qui niente dischi, webcam e audio USB
+#[path = "../../x86/kernel/src/xhci.rs"]
+mod xhci;
+#[cfg(feature = "desk")]
+#[path = "../../x86/kernel/src/usbtouch.rs"]
+mod usbtouch;
+#[cfg(feature = "desk")]
+mod usbin;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
 mod phone_power;
@@ -692,9 +705,6 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     match vinput::init(w as u32, h as u32) {
         #[cfg(feature = "desk")]
         tablet if schermo.is_some() => {
-            if tablet.is_none() {
-                puts("[info] nessun tablet virtio-input: la scrivania si vede ma non si comanda\n");
-            }
             // Il motore del suono fa un giro al millesimo, nell'interrupt.
             TICK_MS.store(1, Ordering::Relaxed);
             snd::init();

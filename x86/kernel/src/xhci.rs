@@ -1,9 +1,10 @@
 //! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
 //! dispositivo. Polling senza interrupt. I controller li tiene tutti `usbhid.rs`; chi muove dati per conto
-//! suo (audio, rete, Wi-Fi, Bluetooth) ha il proprio anello di eventi (`Hc::lane`).
+//! suo (audio, rete, Wi-Fi, Bluetooth) ha il proprio anello di eventi (`Hc::lane`). È anche del kernel ARM64
+//! (`arm64/src/usbin.rs`).
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -59,6 +60,17 @@ const RW1C: u32 = CHANGES | 2;
 /// Il TRB dopo fa parte dello stesso trasferimento.
 pub const CHAIN: u32 = 1 << 4;
 
+/// Il controller vede le scritture in RAM e i registri nell'ordine del programma.
+fn barrier() {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: solo una barriera. `fence` ordina fra i core; un dispositivo sta fuori da quel dominio.
+    unsafe {
+        core::arch::asm!("dmb osh", options(nostack, preserves_flags))
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    core::sync::atomic::fence(Ordering::SeqCst);
+}
+
 /// Un anello di TRB scritto dal driver (comandi o trasferimenti), con il bit di ciclo.
 pub struct Ring {
     base: usize,
@@ -84,7 +96,7 @@ impl Ring {
         unsafe {
             write_volatile(at as *mut u64, param);
             write_volatile((at + 8) as *mut u32, status);
-            fence(Ordering::SeqCst);
+            barrier();
             write_volatile((at + 12) as *mut u32, control | self.cycle);
         }
         self.next += 1;
@@ -174,7 +186,7 @@ impl Events {
         if control & 1 != self.cycle {
             return None;
         }
-        fence(Ordering::SeqCst);
+        barrier();
         let e = unsafe { Event { param: read_volatile(at as *const u64), status: read_volatile((at + 8) as *const u32), control } };
         self.next += 1;
         if self.next == self.len {
@@ -270,7 +282,7 @@ impl Hc {
         self.opw(o + 4, (v >> 32) as u32);
     }
     pub fn ring_db(&self, slot: u8, target: u32) {
-        fence(Ordering::SeqCst);
+        barrier();
         unsafe { write_volatile((self.db + 4 * slot as usize) as *mut u32, target) }
     }
 

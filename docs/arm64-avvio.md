@@ -13,6 +13,7 @@ Il kernel (`arm64/`) non ha più gli indirizzi di QEMU `virt` scritti dentro: li
 3. `haiku_mk::fdt::board` legge la scheda: RAM (`memory`), zone vietate (`/reserved-memory` con `no-map`), GIC v2 o v3, seriale PL011 o 16550 (quella di `stdout-path`, anche come alias), interrupt del timer virtuale, PSCI con `smc` o `hvc`, virtio-mmio, fw_cfg, il PCI con la configurazione in memoria (`pci-host-ecam-generic` con `dma-coherent`), lo schermo lasciato acceso dal firmware (`simple-framebuffer`, 32 bit per punto). Gli indirizzi dentro un bus passano dalle sue `ranges`; i nodi con `status = "disabled"` si saltano.
 4. `mmu::enable`: la mappa vera. Solo la RAM e i dispositivi della scheda; il resto, zone vietate comprese, non è mappato. Gli indirizzi sono a 48 bit: i server grandi mettono GIC e PCI ben oltre i 512 GB.
 5. Con la scrivania, `ecam::init`: se il firmware non ha dato bus e indirizzi alle schede PCI li dà lui (`haiku_tbolt::pci::root`). L'elenco delle schede è `pci.rs` del kernel x86-64. Per ora lo usano il suono (Intel HDA, la scheda delle macchine virtuali sui Mac con chip Apple, e virtio-sound) e il tablet virtio-input.
+6. `usbin.rs`: mouse, tastiere e schermi a tocco USB. Il driver del controller (`xhci.rs`) e i report (`usbtouch.rs`) sono quelli del kernel x86-64.
 
 La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. Quel GB non si usa per altro.
 
@@ -30,6 +31,7 @@ La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. Quel GB n
 ## Prove
 - `arm64/scripts/test-scheda.sh`: Versal col tocco, `virt` con l'Image e 4 GB, kernel a cavallo di due GB partito da EL2, indirizzo storto, seriale 16550 su Raspberry Pi 3 (senza GIC: si ferma e lo dice).
 - `arm64/avvio/scripts/test-uefi.sh`: firmware EDK2 con solo ACPI, un processore e poi due (thread, NUMA, GICv3, da EL2); firmware col device tree; dischi guasti.
+- `arm64/scripts/test-usb.sh` (`uefi`: da firmware con solo ACPI): la scrivania comandata da tastiera dietro un hub, mouse, e un puntatore assoluto attaccato a macchina accesa.
 - `arm64/avvio/scripts/test-uefi-desk.sh`: la scrivania sullo schermo del firmware, col tocco e l'audio dal PCI.
 - I lettori sull'host, anche con blob e tabelle tagliati e guasti: `cargo test -p haiku-mk` e `cargo test --lib` in `arm64/avvio`.
 
@@ -42,5 +44,5 @@ La zona delle app è a `0x60_8000_0000`, lontano da RAM e dispositivi. Quel GB n
 - Con ACPI non si leggono le classi di efficienza dei core (grandi e piccoli contano uguale).
 - Secure Boot va spento: il caricatore non è firmato.
 - Interrupt solo dal GIC: niente AIC dei Mac Apple né Raspberry Pi 3. Le Pi con U-Boot e senza PSCI userebbero un core solo; per le Pi c'è `rpi/`.
-- Si comanda solo col tablet virtio: mouse e tastiere USB (UTM, macchine vere) su ARM64 mancano, e la scrivania si vede ma non si comanda.
+- USB: solo controller xHCI sul PCI (non quelli dentro i chip, descritti dal firmware senza PCI). Vanno tastiere, mouse, schermi a tocco, puntatori assoluti, controller di gioco e hub; non ancora chiavette, audio, webcam e rete. Provati solo in QEMU tastiera, mouse, puntatore assoluto e hub.
 - L'heap è ancora una zona fissa dentro l'immagine (1 MB, 96 MB con la scrivania), non tutta la RAM.

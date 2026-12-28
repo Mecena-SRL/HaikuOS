@@ -358,11 +358,14 @@ dependencies = [
  "haiku-cpu",
  "haiku-desk",
  "haiku-elfload",
+ "haiku-hid",
  "haiku-memcore",
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
  "haiku-tbolt",
+ "haiku-touch",
+ "haiku-usb",
  "haiku-virtio",
  "haudio",
 ]
@@ -695,6 +698,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"
