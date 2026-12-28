@@ -145,6 +145,8 @@ struct Nota {
     radici: Vec<u32>,
     letti: BTreeSet<u32>,
     butta: bool,
+    /// Scrive il pixel di un'immagine: le istruzioni che lo fanno si mettono solo la seconda volta.
+    scrive: bool,
 }
 
 /// Il valore di un nome.
@@ -326,7 +328,7 @@ impl<'a, 'p> Giro<'a, 'p> {
         let n = esito?;
         let vera = |k: &usize| n.salti.contains(k);
         let mut s = Studio { toccati: n.toccati.iter().map(|t| t.iter().copied().collect()).collect(), letti: n.letti, butta: n.butta, ..Studio::default() };
-        s.scrive = scritto.ops().iter().any(|o| matches!(o.mem(), Some(Mem::Buf(_))) && !matches!(o, Op::Load(..)));
+        s.scrive = n.scrive || scritto.ops().iter().any(|o| matches!(o.mem(), Some(Mem::Buf(_))) && !matches!(o, Op::Load(..)));
         s.cornici = (0..s.toccati.len() + 1).map(|k| (vera(&k), n.attraversa.iter().any(|(a, v)| *a == k && v.iter().any(vera)))).collect();
         let fughe = n.fughe.iter().copied().chain(n.sospesi.iter().filter(|f| vera(&f.1)).map(|f| f.0)).collect::<BTreeSet<_>>();
         for id in fughe {

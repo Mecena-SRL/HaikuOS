@@ -18,7 +18,7 @@ pub const PAGE: u8 = 0x40;
 pub const SECT_NEXT: u8 = 0x80;
 pub const SECT_CONT: u8 = 0xC0;
 /// Il segno di una lettera.
-pub type Segno = u32;
+pub type Segno = u64;
 pub const RUN_B: Segno = 1;
 pub const RUN_I: Segno = 2;
 pub const RUN_U: Segno = 4;
@@ -35,6 +35,11 @@ pub const RUN_L: Segno = 3 << 23;
 pub const RUN_X: Segno = RUN_S | RUN_F | RUN_G | RUN_L;
 /// Il collegamento, contato da 1 in `Rich::link` (0 = nessuno).
 pub const RUN_K: Segno = 0x7F << 25;
+/// Il carattere installato, contato da 1 in `Rich::caratteri` (0 = quello di `RUN_F`).
+pub const RUN_T: Segno = 0x3F << 32;
+/// `U+EE00 + n`: da qui il carattere `n`; `U+EF00 + n`, prima che si usi, ne dice il nome.
+const TIPO: u32 = 0xEE00;
+const CHIAMATO: u32 = 0xEF00;
 /// `U+EB00 + n`: da qui il collegamento `n`; `U+EC00 + n`, prima che si usi, ne dice l'indirizzo.
 pub const LINK: u32 = 0xEB00;
 const DOVE: u32 = 0xEC00;
@@ -92,6 +97,8 @@ pub struct Rich {
     pub foglio: u8,
     /// Gli indirizzi dei collegamenti e i testi delle note a piè di pagina.
     pub link: Vec<String>,
+    /// I nomi dei caratteri installati usati, al più 63.
+    pub caratteri: Vec<String>,
     pub piedini: Vec<String>,
 }
 
@@ -109,7 +116,7 @@ impl Rich {
         let l = &self.runs[p.row];
         let prima = l.get(p.col.wrapping_sub(1)).copied();
         // In un paragrafo vuoto restano carattere, grandezza e interlinea di quello sopra.
-        let sopra = || p.row.checked_sub(1).and_then(|r| self.runs[r].last()).map_or(0, |&k| k & RUN_X & !RUN_S);
+        let sopra = || p.row.checked_sub(1).and_then(|r| self.runs[r].last()).map_or(0, |&k| k & (RUN_X | RUN_T) & !RUN_S);
         let k = prima.or(l.first().copied()).unwrap_or_else(sopra);
         // Un collegamento non si allunga scrivendoci accanto.
         let k = if prima.unwrap_or(0) & RUN_K == l.get(p.col).copied().unwrap_or(0) & RUN_K { k } else { k & !RUN_K };
@@ -142,6 +149,23 @@ impl Rich {
             None => (0..31).min_by_key(|&i| lontano(self.colori[i])).unwrap_or(0),
         };
         (i as Segno + 1) << 3
+    }
+
+    /// Il segno di un carattere installato, aggiunto all'elenco se non c'è (0 se non c'è più posto).
+    pub fn tipo(&mut self, nome: &str) -> Segno {
+        let i = self.caratteri.iter().position(|x| x == nome).unwrap_or(self.caratteri.len());
+        if i >= 63 || nome.is_empty() {
+            return 0;
+        }
+        if i == self.caratteri.len() {
+            self.caratteri.push(nome.into());
+        }
+        (i as Segno + 1) << 32
+    }
+
+    /// Il nome del carattere installato di un segno.
+    pub fn tipo_di(&self, k: Segno) -> Option<&str> {
+        self.caratteri.get((((k & RUN_T) >> 32) as usize).checked_sub(1)?).map(|s| s.as_str())
     }
 
     /// Il segno di un indirizzo, aggiunto all'elenco se non c'è (0 se vuoto o se non c'è più posto).
@@ -257,6 +281,7 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
     let (mut s, mut detti, mut dette) = (String::new(), 0u32, [false; 256]);
     let mut viste = [false; 256];
     let (mut linkati, mut piedati) = ([false; 128], [false; 256]);
+    let mut chiamati = [false; 64];
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
             s.push('\n');
@@ -291,7 +316,7 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                 k = k & !RUN_N | r & RUN_N;
             }
             if (r ^ k) & RUN_K != 0 {
-                let n = (r >> 25) as usize;
+                let n = ((r & RUN_K) >> 25) as usize;
                 if n > 0 && !core::mem::replace(&mut linkati[n], true) {
                     s.push(char::from_u32(DOVE + n as u32).unwrap_or(' '));
                     s.push_str(q.link.get(n - 1).map_or("", |u| u));
@@ -299,6 +324,16 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                 }
                 s.push(char::from_u32(LINK + n as u32).unwrap_or(' '));
                 k = k & !RUN_K | r & RUN_K;
+            }
+            if (r ^ k) & RUN_T != 0 {
+                let n = ((r & RUN_T) >> 32) as usize;
+                if n > 0 && !core::mem::replace(&mut chiamati[n], true) {
+                    s.push(char::from_u32(CHIAMATO + n as u32).unwrap_or(' '));
+                    s.push_str(q.caratteri.get(n - 1).map_or("", |u| u));
+                    s.push(FINE);
+                }
+                s.push(char::from_u32(TIPO + n as u32).unwrap_or(' '));
+                k = k & !RUN_T | r & RUN_T;
             }
             if let Some((n, t)) = nota_piede(c).and_then(|n| Some((n, q.piedini.get(n)?))) {
                 if !core::mem::replace(&mut piedati[n], true) {
@@ -315,10 +350,10 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                     s.push_str(&alloc::format!("{:06X}", q.colori.get(n as usize - 1).copied().unwrap_or(0)));
                 }
                 if (r ^ k) & 0xFF != 0 {
-                    s.push(char::from_u32(MARK + (r & 0xFF)).unwrap_or(' '));
+                    s.push(char::from_u32(MARK + (r & 0xFF) as u32).unwrap_or(' '));
                 }
                 if (r ^ k) & RUN_X != 0 {
-                    s.push(char::from_u32(ALTO + (r >> 16 & 0x1FF)).unwrap_or(' '));
+                    s.push(char::from_u32(ALTO + (r >> 16 & 0x1FF) as u32).unwrap_or(' '));
                 }
                 k = r;
             }
@@ -345,9 +380,15 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
         let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0 as Segno);
         while let Some(c) = cs.next() {
             match c as u32 {
-                m @ MARK..=0xE0FF => k = k & !0xFF | (m - MARK),
-                m @ ALTO..=0xE7FF => k = k & !RUN_X | (m - ALTO) << 16,
-                m @ LINK..=0xEB7F => k = k & !RUN_K | (m - LINK) << 25,
+                m @ MARK..=0xE0FF => k = k & !0xFF | (m - MARK) as Segno,
+                m @ ALTO..=0xE7FF => k = k & !RUN_X | ((m - ALTO) as Segno) << 16,
+                m @ LINK..=0xEB7F => k = k & !RUN_K | ((m - LINK) as Segno) << 25,
+                m @ TIPO..=0xEE3F => k = k & !RUN_T | ((m - TIPO) as Segno) << 32,
+                m @ 0xEF01..=0xEF3F => {
+                    let n = (m - CHIAMATO) as usize;
+                    q.caratteri.resize(q.caratteri.len().max(n), String::new());
+                    q.caratteri[n - 1] = cs.by_ref().take_while(|&c| c != FINE).collect();
+                }
                 m @ 0xEC01..=0xEC7F => {
                     let n = (m - DOVE) as usize;
                     q.link.resize(q.link.len().max(n), String::new());
@@ -362,7 +403,7 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
                 0xEA01 => q.piede = cs.by_ref().take_while(|&c| c != FINE).collect(),
                 0xEA02 => q.numeri = true,
                 m @ FOGLIO..=0xEA17 => q.foglio = (m - FOGLIO) as u8,
-                m @ NOTA..=0xE2FF => k = k & !RUN_N | (m - NOTA) << 8,
+                m @ NOTA..=0xE2FF => k = k & !RUN_N | ((m - NOTA) as Segno) << 8,
                 m @ 0xE301..=0xE3FF => {
                     let n = (m - DETTA) as usize;
                     let s: String = cs.by_ref().take_while(|&c| c != FINE).map(|c| if c == ACAPO { '\n' } else { c }).collect();
@@ -414,8 +455,9 @@ impl Rich {
                     (i < 255).then_some(i + 1)
                 }).unwrap_or(0);
             }
-            let dove = (*k >> 25).checked_sub(1).and_then(|i| da.link.get(i as usize)).map_or(0, |u| self.collega(u));
-            *k = *k & !(RUN_C | RUN_N | RUN_K) | self.colore(da.tinta(*k)) | (note[n] as Segno) << 8 | dove;
+            let dove = ((*k & RUN_K) >> 25).checked_sub(1).and_then(|i| da.link.get(i as usize)).map_or(0, |u| self.collega(u));
+            let tipo = da.tipo_di(*k).map_or(0, |n| self.tipo(n));
+            *k = *k & !(RUN_C | RUN_N | RUN_K | RUN_T) | tipo | self.colore(da.tinta(*k)) | (note[n] as Segno) << 8 | dove;
         }
     }
 }

@@ -12,11 +12,11 @@ use haiku_carta::rich::{Segno, ALTO, CORPI, RUN_F, RUN_G, RUN_L, RUN_S, RUN_X};
 use haiku_carta::Carta;
 
 fn segno(k: Segno) -> char {
-    char::from_u32(ALTO + (k >> 16)).unwrap_or(' ')
+    char::from_u32(ALTO + (k >> 16 & 0x1FF) as u32).unwrap_or(' ')
 }
 
 fn alto(c: char) -> Option<Segno> {
-    (ALTO..ALTO + 512).contains(&(c as u32)).then(|| (c as u32 - ALTO) << 16)
+    (ALTO..ALTO + 512).contains(&(c as u32)).then(|| ((c as u32 - ALTO) as Segno) << 16)
 }
 
 fn testo(v: Option<&[u8]>) -> &str {
@@ -153,7 +153,7 @@ pub fn applica(lines: &mut [String], runs: &mut [Vec<Segno>]) {
         for (j, c) in l.chars().enumerate() {
             match alto(c) {
                 Some(k) => ora = k,
-                None if rimandi::link(c).is_some() => link = rimandi::link(c).unwrap_or(0) << 25,
+                None if rimandi::link(c).is_some() => link = (rimandi::link(c).unwrap_or(0) as Segno) << 25,
                 None => {
                     nl.push(c);
                     // Il segno di cella non ha carattere.
@@ -173,7 +173,7 @@ pub fn segnate(lines: &[String], runs: &[Vec<Segno>]) -> (Vec<String>, Vec<Vec<S
         let (mut nl, mut nr) = (String::new(), Vec::new());
         for (j, c) in l.chars().enumerate() {
             let k = r.get(j).copied().unwrap_or(0);
-            let l = k >> 25;
+            let l = ((k & haiku_carta::rich::RUN_K) >> 25) as u32;
             if l != link {
                 link = l;
                 nl.push(char::from_u32(rimandi::LINK + l).unwrap_or(' '));
@@ -326,7 +326,7 @@ fn odt(x: &[u8], righe: &[Segno]) -> Vec<u8> {
         let era = testo(attr(t, "text:style-name"));
         let nome = format!("{era}L{l}");
         if !nuovi.iter().any(|x: &(String, String, u32)| x.0 == nome) {
-            nuovi.push((nome.clone(), era.into(), l));
+            nuovi.push((nome.clone(), era.into(), l as u32));
         }
         let t = testo(Some(t));
         let t = if era.is_empty() { t.replacen(' ', &format!(" text:style-name=\"{nome}\" "), 1).replace(&format!("<text:p text:style-name=\"{nome}\" >"), "") } else { t.replace(&format!("\"{era}\""), &format!("\"{nome}\"")) };

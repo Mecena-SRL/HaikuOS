@@ -11,6 +11,10 @@ use abi::{Concessione, Zona};
 
 /// Memoria DMA di un driver.
 const DMA: usize = 4 << 20;
+/// Spazio in `abi::ALTO` per il codice di un driver chiuso (codice, costanti, dati).
+const ALTO: usize = 16 << 20;
+/// Scostamento di `dati` nella finestra del processo.
+const DATI: usize = 8 << 20;
 
 struct Driver {
     p: Processo,
@@ -18,6 +22,7 @@ struct Driver {
     info: Concessione,
     /// Registri di configurazione di MSI e MSI-X: scriverli farebbe scrivere la scheda dove vuole.
     vietati: [core::ops::Range<u8>; 2],
+    sigillato: bool,
 }
 
 static mut DRIVER: Option<Driver> = None;
@@ -31,6 +36,11 @@ fn driver() -> Option<&'static mut Driver> {
 ///
 /// Senza IOMMU il DMA del driver arriva ovunque: parte solo se la persona l'ha accettato (`rischio`).
 pub fn avvia(elf: &[u8], d: pci::Dev, rischio: bool) -> Option<()> {
+    avvia_con(elf, d, None, rischio)
+}
+
+/// Come `avvia`, dando al driver anche `dati` e la memoria dove caricarli come codice.
+pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>, rischio: bool) -> Option<()> {
     // Le BAR di memoria, in fila nella finestra dei registri.
     let (mut bar, mut reg, mut n, mut at) = ([Zona::default(); 6], [(0u64, 0usize); 6], 0, 0usize);
     let mut i = 0;
@@ -51,7 +61,26 @@ pub fn avvia(elf: &[u8], d: pci::Dev, rischio: bool) -> Option<()> {
     if dma.is_null() {
         return None;
     }
-    let p = Processo::carica(1, elf, (dma as u64, DMA), &reg[..n])?;
+    let (mut copia, mut alto) = (Zona::default(), Zona::default());
+    if let Some(x) = dati {
+        let size = x.len().next_multiple_of(2 << 20);
+        // SAFETY: misure non nulle.
+        let (c, a) = unsafe {
+            let l = |n| Layout::from_size_align(n, 2 << 20).ok();
+            (alloc::alloc::alloc_zeroed(l(size.max(2 << 20))?), alloc::alloc::alloc_zeroed(l(ALTO)?))
+        };
+        if c.is_null() || a.is_null() {
+            return None;
+        }
+        // SAFETY: `c` ha almeno `x.len()` byte appena dati.
+        unsafe { core::ptr::copy_nonoverlapping(x.as_ptr(), c, x.len()) };
+        copia = Zona { va: paging::USER_BASE + (FINESTRA + DATI) as u64, pa: c as u64, len: x.len() as u64 };
+        alto = Zona { va: abi::ALTO, pa: a as u64, len: ALTO as u64 };
+    }
+    let p = Processo::carica(1, elf, (dma as u64, DMA), &[(FINESTRA + DATI, copia.pa, (copia.len as usize).next_multiple_of(2 << 20), false)], &reg[..n])?;
+    if alto.len != 0 && !paging::big_high(1, alto.pa, ALTO) {
+        return None;
+    }
     let mut vietati = [0..0, 0..0];
     let mut c = (pci::read(d.bus, d.dev, d.func, 0x34) & 0xFC) as u8;
     for _ in 0..48 {
@@ -79,11 +108,13 @@ pub fn avvia(elf: &[u8], d: pci::Dev, rischio: bool) -> Option<()> {
         bar,
         dma: Zona { va: paging::USER_BASE + FINESTRA as u64, pa: dma as u64, len: DMA as u64 },
         confinato: confinato as u64,
+        dati: copia,
+        alto,
     };
     // Registri e DMA accesi.
     pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) | 6);
     // SAFETY: nessun driver in corso.
-    unsafe { *core::ptr::addr_of_mut!(DRIVER) = Some(Driver { p, d, info, vietati }) };
+    unsafe { *core::ptr::addr_of_mut!(DRIVER) = Some(Driver { p, d, info, vietati, sigillato: false }) };
     Some(())
 }
 
@@ -122,6 +153,15 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
                 return 0;
             }
             pci::write(d.bus, d.dev, d.func, r, b as u32);
+            1
+        }
+        abi::SIGILLA => {
+            const MB2: u64 = 2 << 20;
+            if dr.sigillato || dr.info.alto.len == 0 || a % MB2 != 0 || b % MB2 != 0 || a.saturating_add(b) > dr.info.alto.len {
+                return 0;
+            }
+            dr.sigillato = true;
+            paging::big_seal(1, (a / MB2) as usize, (b / MB2) as usize);
             1
         }
         abi::ORA_US => timer::now_us(),
@@ -164,4 +204,31 @@ pub fn prova() {
     console::puts(if intatta && crate::iommu::take_fault().is_some() { "[driver] DMA fuori zona bloccato\n" } else { "[driver] ERRORE: DMA fuori zona passato\n" });
     console::puts(if chiama(2, 0).is_none() && chiama(1, 0).is_none() { "[driver] fuori dal suo spazio: fermato\n" } else { "[driver] ERRORE: non fermato\n" });
     console::puts("[driver] prova finita\n");
+}
+
+/// Prova in QEMU (`scripts/test-wl.sh`): il programma e il driver Broadcom arrivano da `fw_cfg`; nessun
+/// emulatore ha la scheda, al suo posto c'è `edu`. Il driver vero deve girare nel recinto e arrendersi.
+#[cfg(feature = "wl-prova")]
+pub fn prova_wl() {
+    let file = |n| crate::fwcfg::file(n).into_iter().next();
+    let (Some((_, elf)), Some((_, blob))) = (file("prog-wl"), file("blob-wl")) else { return };
+    let mut edu = None;
+    pci::scan(|d| {
+        if (d.vendor, pci::read(d.bus, d.dev, d.func, 0) >> 16) == (0x1234, 0x11e8) {
+            edu = Some(d);
+        }
+    });
+    if edu.and_then(|d| avvia_con(&elf, d, Some(&blob), true)).is_none() {
+        console::puts("[wl] non si avvia\n[wl] prova finita\n");
+        return;
+    }
+    match chiama(1, 0x14E4_43A0) {
+        Some(e) => {
+            console::puts("[wl] wlc_attach: esito ");
+            console::put_dec(e as u32);
+            console::puts("\n");
+        }
+        None => console::puts("[wl] driver fermato\n"),
+    }
+    console::puts("[wl] prova finita\n");
 }

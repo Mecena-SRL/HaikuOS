@@ -4,13 +4,11 @@
 //! (`web::font`): un file rovinato dà un carattere in meno, mai un arresto.
 use crate::raster::Mask;
 use alloc::{rc::Rc, sync::Arc, vec::Vec};
-use haiku_browser::faces::SYSTEM;
+use haiku_browser::faces::{cjk, SYSTEM};
 use web::font::{Face, FontSet, Want};
 use web::raster::{Raster, M};
 use web::svg::path::Path;
 
-/// Cinese, giapponese, coreano (WenQuanYi Micro Hei, Apache 2.0).
-static CJK: &[u8] = include_bytes!("../../fonts/CJK/Cjk.woff2");
 /// Cartella in Documenti dei caratteri installati.
 pub const CARTELLA: &str = "Caratteri";
 /// Un file più grande di così (anche scompattato) non si apre.
@@ -31,7 +29,7 @@ pub fn di_sistema(i: usize) -> Option<web::font::Font> {
     match i {
         0 => web::font::Font::open(SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3),
         1 => web::font::Font::open(SYSTEM.0.last()?.files[0].3),
-        _ => apri(CJK),
+        _ => web::font::Font::open(cjk()?),
     }
 }
 
@@ -71,6 +69,17 @@ pub struct Riserva {
     pub visto: u32,
     /// Caratteri aggiunti dall'utente (Caratteri → Installa).
     pub installati: Vec<Rc<web::font::Font>>,
+    /// Le famiglie fra gli installati, da scegliere in Carta e Scena.
+    pub famiglie: Vec<Famiglia>,
+}
+
+pub struct Famiglia {
+    pub nome: alloc::string::String,
+    /// Il file normale e quello in grassetto, se c'è (posti in `installati`).
+    pub normale: usize,
+    pub grasso: Option<usize>,
+    /// L'sfnt del normale, per i PDF.
+    pub sfnt: Rc<Vec<u8>>,
 }
 
 /// Emoji che di norma si vedono a colori, anche se il carattere scelto ne ha un disegno.
@@ -124,7 +133,7 @@ pub fn maschera(path: &Path, px: f32, x: f32, base: i32) -> Arc<Mask> {
 
 impl Riserva {
     pub const fn nuova() -> Riserva {
-        Riserva { web: [None, None], cjk: None, letti: Vec::new(), visto: u32::MAX, installati: Vec::new() }
+        Riserva { web: [None, None], cjk: None, letti: Vec::new(), visto: u32::MAX, installati: Vec::new(), famiglie: Vec::new() }
     }
 
     fn web(&mut self, grasso: bool) -> Rc<Face> {
@@ -143,13 +152,13 @@ impl Riserva {
         for f in &self.installati {
             let g = f.gid(c);
             if g != 0 {
-                return Some(uno(f, g, px, base));
+                return Some(uno(f, g, px, base, grasso));
             }
         }
         if ideogramma(c) {
-            let f = self.cjk.get_or_insert_with(|| apri(CJK)).as_ref()?;
+            let f = self.cjk.get_or_insert_with(|| web::font::Font::open(cjk()?)).as_ref()?;
             let g = f.gid(c);
-            return (g != 0).then(|| uno(f, g, px, base));
+            return (g != 0).then(|| uno(f, g, px, base, grasso));
         }
         let face = self.web(grasso);
         let mut segni = Vec::new();
@@ -189,10 +198,16 @@ fn sposta(s: web::svg::path::Seg, x: f32, y: f32) -> web::svg::path::Seg {
     }
 }
 
-/// Un glifo di un file aperto a mano (installato o cinese).
-pub fn uno(f: &web::font::Font, g: u16, px: i32, base: i32) -> Disegno {
-    let adv64 = (f.advance(g, &[]) as i64 * px as i64 * 64 / f.upem.max(1) as i64) as i32;
-    Disegno { mask: maschera(&f.outline(g, &[]), px as f32, 0.0, base), strati: Vec::new(), adv64 }
+/// Un glifo di un file aperto a mano (installato o cinese); `grasso` finto, battendolo due volte.
+pub fn uno(f: &web::font::Font, g: u16, px: i32, base: i32, grasso: bool) -> Disegno {
+    let mut adv64 = (f.advance(g, &[]) as i64 * px as i64 * 64 / f.upem.max(1) as i64) as i32;
+    let mut p = f.outline(g, &[]);
+    if grasso {
+        let su: Vec<_> = p.0.iter().map(|&s| sposta(s, 1.0 / 22.0, 0.0)).collect();
+        p.0.extend(su);
+        adv64 += px * 64 / 22;
+    }
+    Disegno { mask: maschera(&p, px as f32, 0.0, base), strati: Vec::new(), adv64 }
 }
 
 #[cfg(test)]
@@ -254,10 +269,10 @@ mod prove {
             aperti += 1;
             for c in ['A', 'è', '&', '😀', '中', 'ш'] {
                 let g = f.gid(c);
-                let _ = super::uno(&f, g, 40, 30);
+                let _ = super::uno(&f, g, 40, 30, true);
                 let _ = f.layers(g);
             }
-            let _ = super::uno(&f, caso(70_000) as u16, 24, 20);
+            let _ = super::uno(&f, caso(70_000) as u16, 24, 20, false);
         }
         std::println!("aperti {aperti} su {giri}");
         assert!(aperti > giri / 10);
