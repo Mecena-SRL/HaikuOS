@@ -3,6 +3,7 @@
 # Uso: qemu-ui.py <seriale.log> <passi...>, con i passi:
 #   wait:<testo> (una volta in più sulla seriale)  absent:<testo>  key:<qcode>[+qcode]  type:<testo>
 #   shot:<file.ppm>  sleep:<secondi>.   Esce con 1 al primo passo fallito.
+# QEMU_EXTRA = altri argomenti per QEMU (es. la rete).
 import json, os, socket, subprocess, sys, time
 X = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG, steps = sys.argv[1], sys.argv[2:]
@@ -15,7 +16,7 @@ drives = os.environ.get("QEMU_DRIVES", "").split() or [
     "-drive", f"file={X}/build/kintsugi.img,format=raw,if=ide,index=1,media=disk"]
 q = subprocess.Popen(["qemu-system-x86_64", "-smp", "2", *drives,
     "-m", "512M", "-display", "none", "-device", "VGA,vgamem_mb=64", "-no-reboot",
-    "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait"])
+    "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait", *os.environ.get("QEMU_EXTRA", "").split()])
 s = socket.socket(socket.AF_UNIX)
 for _ in range(100):
     try: s.connect(SOCK); break
@@ -29,6 +30,8 @@ def cmd(name, **a):
 cmd("qmp_capabilities")
 def key(*k):
     cmd("send-key", keys=[{"type": "qcode", "data": x} for x in k]); time.sleep(0.4)
+# Tastiera italiana, quella del sistema: i nomi di QEMU sono i tasti di quella americana.
+IT = {" ": "spc", ".": "dot", ":": "shift+dot", "/": "shift+7", "-": "slash"}
 ok, seen = True, {}
 for st in steps:
     op, _, arg = st.partition(":")
@@ -41,7 +44,7 @@ for st in steps:
     elif op == "absent" and arg in open(LOG, errors="replace").read(): print("NON ATTESO", arg); ok = False
     elif op == "key": key(*arg.split("+"))
     elif op == "type":
-        for c in arg: key("spc" if c == " " else c)
+        for c in arg: key(*IT.get(c, c).split("+"))
     elif op == "shot": cmd("screendump", filename=arg)
     elif op == "sleep": time.sleep(float(arg))
     if not ok: break

@@ -18,7 +18,7 @@ use crate::http::{Client, Connector, Headers, HttpError, Request, Response, MAX_
 use crate::js::Interp;
 use crate::layout::{Page, TextMeasure, View};
 use crate::mem::Free;
-use crate::net::{Context, CookieJar, HttpCache};
+use crate::net::{Context, HttpCache, Jar};
 use crate::storage::{new_shared, secure_origin, Manifest, Shared, Storage, WAITING};
 use crate::sw::{Port, Workers};
 use crate::url::Url;
@@ -289,7 +289,7 @@ pub struct Browser {
     /// Esegue gli script delle pagine.
     pub scripts: bool,
     /// Cookie e cache delle schede private (una sola sessione, cancellata con l'ultima scheda privata).
-    pub private_cookies: Option<CookieJar>,
+    pub private_cookies: Option<Jar>,
     private_cache: Option<HttpCache>,
     /// Uscita di `console` e errori degli script.
     pub console: Vec<String>,
@@ -297,9 +297,9 @@ pub struct Browser {
     pub downloads: Vec<Download>,
     /// Indirizzi da aprire in un'altra scheda, o con un altro programma (`mailto:`): anche questi si prendono e tolgono.
     pub wanted: Vec<String>,
-    /// Memoria dei siti per origine (localStorage, Cache API, service worker): la salva chi usa il Browser.
+    /// Memoria dei siti per origine (localStorage, Cache API, service worker): chi usa il Browser dà la sua, sul disco.
     pub storage: Storage,
-    /// Come `storage` ma per le schede private: si butta con l'ultima scheda privata, non si esporta.
+    /// Come `storage` ma per le schede private: solo in memoria, si butta con l'ultima scheda privata.
     pub private_storage: Storage,
     /// Rete disponibile (`navigator.onLine`); la rete vera resta quella del connettore.
     pub online: bool,
@@ -405,7 +405,7 @@ impl Browser {
 
     /// Il blocco di memoria di un'origine per la scheda `i` (privata o no); `None` se l'origine è opaca.
     fn store(&mut self, i: usize, origin: &str) -> Option<Shared> {
-        let s = if self.tabs[i].private { &mut self.private_storage } else { &mut self.storage };
+        let s = if self.tabs[i].private { &self.private_storage } else { &self.storage };
         let s = s.get(origin)?;
         s.borrow_mut().online = self.online;
         Some(s)
@@ -423,13 +423,6 @@ impl Browser {
     pub fn set_online(&mut self, on: bool) {
         self.online = on;
         self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_mut()).for_each(|it| it.set_online(on));
-    }
-    /// Dati dei siti da salvare (le schede private non ci sono).
-    pub fn export_storage(&self) -> String {
-        self.storage.export()
-    }
-    pub fn import_storage(&mut self, text: &str) {
-        self.storage.import(text);
     }
     /// Manifest dell'app della pagina davanti (`<link rel=manifest>`), per offrire «Installa come app».
     pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Manifest> {
@@ -973,6 +966,7 @@ impl Browser {
                 new |= self.run(client, i) && i == self.active;
             }
         }
+        self.storage.tick(now);
         new
     }
     fn run<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
@@ -986,7 +980,8 @@ impl Browser {
         it.host.viewport = self.viewport;
         self.lend(client, i);
         if let Ok(u) = Url::parse(&it.host.url) {
-            if let Some(jar) = &mut client.cookies {
+            if let Some(jar) = &client.cookies {
+                let mut jar = jar.borrow_mut();
                 for c in take(&mut it.host.baked) {
                     jar.bake(&u, &c, client.now);
                 }
