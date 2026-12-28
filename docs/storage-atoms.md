@@ -134,6 +134,10 @@ Calibrazione (solo al primo avvio o con hardware cambiato):
 3. `coda`: stessa prova con la dimensione scelta, per ogni profondità.
 4. Budget: 1 s per manopola. Una variante che sbaglia la verifica viene scartata (regola del `Tuner`).
 
+Senza area di prova (quasi tutti i PC) si usa `Tuning::USUAL`: 8 richieste in volo da 128 KB, entro ciò che il disco dichiara. Prima si restava alla base, 4 KB una alla volta. Se il disco non risponde e va azzerato, torna alla base fino al riavvio.
+
+**Gruppi** (`Block::read_many`, `write_many`): più tratti sparsi in un buffer solo, i dati e poi la tabella dei tratti (`haiku_blk::batch`), così passano interi dal canale del driver; `pump::run_many` li tiene in volo insieme.
+
 La scelta vale per tutti i dischi della famiglia. Il profilo salva anche l'identità dei dischi: disco diverso, si ricalibra.
 
 ## 6. Verifica in QEMU

@@ -158,6 +158,9 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 
 - **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
 - **Lettura anticipata.** Chi legge un file in fila fa crescere la finestra da 2 a 32 record (2 MB). I blocchi vicini sullo stesso disco si leggono con un comando solo, fino a 1 MB. Un file di 16 MB letto a pezzi di 4 KB: da 65.542 blocchi in 4.096 comandi a 4.102 in 26 (`tests/cache.rs`).
+- **Tutto insieme (`BlockDevice::read_many`, `write_many`).** I tratti da leggere partono in un gruppo per disco. Le scritture di una transazione aspettano in memoria (`Io::settle`, 4 MB al massimo, 128 KB con poca RAM), si uniscono quando sono in fila e partono insieme, sempre prima della barriera; NVMe e SATA le tengono in volo fino alla loro profondità di coda.
+  - Un disco che muore a metà del gruppo: ciò che stava solo lì si scrive su un altro (`Io::rescue`). I blocchi con copie o parità restano senza il pezzo di quel disco fino alla ricostruzione, come tutti quelli già scritti. Se il disco è l'unico, il salvataggio fallisce e i dati restano in memoria. `tests/insieme.rs` lo prova in ogni punto.
+  - L'albero del pool, con più dischi, si scrive ancora un nodo alla volta: è lui a dire dove sono i blocchi spostati.
 - **Nodi degli alberi.** Restavano tutti in memoria. Ora hanno un tetto (24 MB nel kernel): escono quelli puliti e non usati di recente; quelli modificati aspettano la transazione.
 
 ## 5. Funzioni e stato
