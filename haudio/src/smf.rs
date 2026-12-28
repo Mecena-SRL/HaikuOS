@@ -41,66 +41,54 @@ fn chunk<'a>(b: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
     Some((id, take(b, n.min(b.len()))?))
 }
 
-enum Event {
-    Say(Msg),
-    /// Microsecondi per quarto.
-    Tempo(u32),
-    End,
-}
+/// Un evento com'è scritto: il tick, lo stato, i dati. Sotto 0x80 non è un messaggio ma una notizia sul brano (tempo,
+/// titolo, sezione), e lo stato è il suo tipo.
+pub type Event<'a> = (u64, u8, &'a [u8]);
 
-/// Gli eventi di una traccia, col loro tick. Una traccia rotta vale fin dove si legge.
-fn track(mut b: &[u8], out: &mut Vec<(u64, Event)>) {
-    let (mut tick, mut status) = (0u64, 0u8);
-    let mut next = || -> Option<bool> {
+/// Una traccia rotta vale fin dove si legge.
+fn track(mut b: &[u8]) -> Vec<Event<'_>> {
+    let (mut tick, mut status, mut out) = (0u64, 0u8, Vec::new());
+    let mut next = || -> Option<()> {
         tick += var(&mut b)? as u64;
         // Senza un byte di stato vale quello di prima.
         if *b.first()? >= 128 {
             status = take(&mut b, 1)?[0];
         }
-        match status {
+        let kind = match status {
             0x80..=0xEF => {
-                let d = take(&mut b, if matches!(status >> 4, 12 | 13) { 1 } else { 2 })?;
-                out.push((tick, Event::Say(Msg::new(&[&[status], d].concat()))));
+                out.push((tick, status, take(&mut b, if matches!(status >> 4, 12 | 13) { 1 } else { 2 })?));
+                return Some(());
             }
-            0xF0 | 0xF7 => {
-                let n = var(&mut b)? as usize;
-                take(&mut b, n)?;
-            }
-            0xFF => {
-                let kind = take(&mut b, 1)?[0];
-                let n = var(&mut b)? as usize;
-                let d = take(&mut b, n)?;
-                match (kind, d) {
-                    (0x51, &[a, b, c]) => out.push((tick, Event::Tempo((a as u32) << 16 | (b as u32) << 8 | c as u32))),
-                    (0x2F, _) => {
-                        out.push((tick, Event::End));
-                        return None;
-                    }
-                    _ => {}
-                }
-            }
+            0xF0 | 0xF7 => None,
+            0xFF => Some(take(&mut b, 1)?[0] & 127),
             _ => return None,
-        }
-        Some(true)
+        };
+        let n = var(&mut b)? as usize;
+        let d = take(&mut b, n)?;
+        out.extend(kind.map(|k| (tick, k, d)));
+        (kind != Some(0x2F)).then_some(())
     };
     while next().is_some() {}
+    out
+}
+
+/// Le tracce com'è scritto il file, e la sua divisione del tempo (i tick di un quarto, se è sotto 0x8000).
+pub fn tracks(mut b: &[u8]) -> Option<(u16, Vec<Vec<Event<'_>>>)> {
+    let (b"MThd", &[_, _, _, _, x, y, ..]) = chunk(&mut b)? else { return None };
+    let mut v = Vec::new();
+    while let Some((id, body)) = chunk(&mut b) {
+        if id == b"MTrk" {
+            v.push(track(body));
+        }
+    }
+    Some((u16::from_be_bytes([x, y]), v))
 }
 
 impl Song {
     /// Formati 0, 1 e 2 (le tracce del 2 suonano insieme). `None`: non è un file MIDI.
-    pub fn parse(mut b: &[u8]) -> Option<Song> {
-        let u16_at = |h: &[u8], i: usize| u16::from_be_bytes([h[i], h[i + 1]]);
-        let (b"MThd", head) = chunk(&mut b)? else { return None };
-        if head.len() < 6 {
-            return None;
-        }
-        let div = u16_at(head, 4);
-        let mut all = Vec::new();
-        while let Some((id, body)) = chunk(&mut b) {
-            if id == b"MTrk" {
-                track(body, &mut all);
-            }
-        }
+    pub fn parse(b: &[u8]) -> Option<Song> {
+        let (div, all) = tracks(b)?;
+        let mut all: Vec<Event> = all.into_iter().flatten().collect();
         // Stesso istante: resta l'ordine delle tracce.
         all.sort_by_key(|e| e.0);
         // Un tick in nanosecondi: `num / den`. Con la divisione a fotogrammi (SMPTE) il tempo non conta.
@@ -110,13 +98,13 @@ impl Song {
         };
         let (mut from, mut ns) = (0, 0u128);
         let mut song = Song::default();
-        for (tick, e) in all {
+        for (tick, status, d) in all {
             ns += (tick - from) as u128 * num as u128 / den as u128;
             from = tick;
             song.len = (ns * RATE as u128 / 1_000_000_000) as u64;
-            match e {
-                Event::Say(m) => song.events.push((song.len, m)),
-                Event::Tempo(us) if div < 0x8000 => num = us as u64 * 1000,
+            match (status, d) {
+                (0x80.., _) => song.events.push((song.len, Msg::new(&[&[status], d].concat()))),
+                (0x51, &[a, b, c]) if div < 0x8000 => num = u32::from_be_bytes([0, a, b, c]) as u64 * 1000,
                 _ => {}
             }
         }

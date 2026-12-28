@@ -12,6 +12,7 @@ pub mod adblock;
 pub mod brotli;
 pub mod browser;
 pub mod charset;
+pub mod common;
 pub mod css;
 pub mod dom;
 pub mod field;
@@ -33,6 +34,7 @@ pub mod storage;
 pub mod svg;
 pub mod sw;
 pub mod url;
+pub mod vault;
 pub mod video;
 
 use alloc::rc::Rc;

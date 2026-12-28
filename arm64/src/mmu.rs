@@ -18,7 +18,7 @@ static mut L2: [Table; L2N] = [EMPTY; L2N];
 static mut USED: usize = 0;
 /// I primi `L3N` x 2 MB dell'immagine del kernel (linker.ld), a pagine da 4 KB: con la scrivania
 /// testo e rodata superano i 2 MB. Oltre, la RAM resta a blocchi da 2 MB (scrivibili, non eseguibili).
-const L3N: usize = 8;
+const L3N: usize = 16;
 static mut L3: [Table; L3N] = [EMPTY; L3N];
 
 extern "C" {
@@ -145,6 +145,11 @@ pub fn enable(b: &Board) -> bool {
         }
         let small = b.uart.iter().map(|u| u.0).chain(b.fwcfg).chain(b.virtio.iter().copied());
         small.for_each(|a| map(l1, (a, 0x200), DEVICE));
+        // Il PCI lo guarda solo chi cerca schede: la scrivania.
+        if let Some(p) = b.pci.filter(|_| cfg!(feature = "desk")) {
+            map(l1, p.ecam, DEVICE);
+            map(l1, (p.mem.1, p.mem.2), DEVICE);
+        }
         // RAM: EL0 non la tocca (AP=00) né la esegue (UXN). Il kernel esegue solo il suo testo.
         const RO: u64 = 0b10 << 6;
         let (start, text_end, ro_end) = (image() / MB2 * MB2, addr_of!(__text_end) as u64, addr_of!(__rodata_end) as u64);

@@ -153,6 +153,8 @@ Mancano i colori proposti da intonazione e tempo e «Ascolta dove passi».
 - **Finestra di un effetto.** Prima e Dopo, Differenza (tenuta premuta fa sentire solo ciò che cambia), a volume pari, quanto effetto, entra ed esce. Il disegno è la materia dell'effetto: curva a punti per l'equalizzatore, storia del suono con la soglia da tirare per compressore, limitatore e porta, coda per il riverbero, ripetizioni per l'eco.
 - **Ciò che si guarda non si salva.** La finestra manda al motore `Watch`; il motore risponde nel `Mark` con `Probe` (dentro, fuori, quanto stringe), senza chiedere memoria.
 
+**Linee di volume e direzione** (`automa.rs`): in Crea, `V` o il selettore in testata (Pezzi, Volume, Direzione) mettono la linea sulle tracce. Un clic aggiunge un punto, si tira fra i due vicini, due clic lo tolgono; il menu del tasto destro toglie il punto o la linea. Il cursore di una traccia con la linea la sposta tutta. Nelle finestre piccole i valori di un effetto che non ci stanno si scorrono con la rotella.
+
 ## 8. Gli accordi
 
 `desk/src/apps/diapason/armonia.rs`; il modello è in `suite/src/diapason/accordi.rs`. Si aprono con A, dal posto sotto del titolo o dal menu «Accordi».
@@ -203,6 +205,8 @@ Il limitatore in fondo all'uscita è l'ultima cosa: il volume dell'uscita passa 
 Il modello in `suite/src/diapason/consegna.rs`; la finestra in `desk/src/apps/diapason/`: `consegna.rs` (il foglio e la fila), `finito.rs` (il brano finito), `tavola.rs` (la consegna). In Mixa, in Avanzata, le tre viste si scelgono in alto: Mixer, Brano finito, Consegna.
 
 - **`Uscita`** fa un file un pezzetto per volta: il brano intero (`Mix::Intero`), senza voce, solo voce, una traccia sola, il gruppo per il film; tutto o una parte, con la coda degli effetti che si spegne nell'ultimo secondo. `Come` dice il formato, i bit, i campioni al secondo e quanta coda. La finestra ne calcola quanto la macchina regge senza rallentare, e intanto si continua a lavorare: il file è del brano com'era quando lo si è chiesto.
+- **Le note** (`Mix::Note`, `scambio.rs`): con le tracce, dal foglio o dalla consegna, esce anche `Note.mid`, un file MIDI con tempo, tonalità, sezioni e una traccia per strumento col suo nome, il suono General MIDI più vicino, volume e posto. Le note sono quelle che si sentono: musicisti, loop ed effetti sulle note compresi. In Logic o altrove si trascina insieme alle tracce e il brano continua lì.
+- **Il contrario**: Apri con › Diapason su un `.mid` ne fa un brano nuovo (`Song::da_midi`), coi nostri strumenti; il file resta com'è. Una traccia per canale, il pedale allunga le note, chi sta più forte va a 0 dB. Tempo, misura e tonalità sono quelli con cui il file comincia (qui il brano ne ha uno solo); oltre le 256 battute si taglia. Provato con 23 file di programmi diversi e, in uscita, con un lettore non nostro (`mido`).
 - **I formati**: WAV a 24 o 16 bit (sfumati), a 44,1, 48 o 96 kHz; MP3 a 320 kbit/s con titolo, autore e copertina, scritto da noi (`prisma/src/audio/mp3/enc.rs`: blocchi corti sui colpi, rumore sagomato, durata esatta al campione). Contro LAME a 320 su tre canzoni vere il rumore rispetto alla soglia è circa pari. 110 secondi di musica con gli strumenti registrati escono in 14 secondi.
 - **Le tracce sommate danno il brano prima degli effetti d'uscita**: ogni file parte dallo stesso istante, senza gli effetti dell'uscita, che lavorano su tutto insieme.
 - **«Condividi il brano»** (in Mixa, in fondo a destra, e nel menu Brano): la copertina con il titolo sopra (otto paesaggi, tre astratte, le ultime immagini di chi usa il computer), titolo e autore che si riscrivono lì, un ascolto con «Com'era» e «Adesso», il volume a parole, e quattro scelte col loro peso: la canzone, alla massima qualità, la base, le tracce. Titolo, autore e copertina stanno nel brano (`titolo`, `autore`, `copertina`).
@@ -228,4 +232,4 @@ Il modello in `suite/src/diapason/consegna.rs`; la finestra in `desk/src/apps/di
 - I campioni aperti restano in memoria finché il brano li usa: per brani grandi vanno letti dal disco mentre suonano.
 - Provato in QEMU, mai su un PC vero.
 - Diapason gira dentro la scrivania, non isolato come le app piccole: va spostato fuori prima di aprire plugin di altri.
-- Il mixer e le finestre sono provati nell'anteprima e nelle prove automatiche, con una scheda finta: non in QEMU né su un PC vero. Mancano le automazioni e i bus creati a mano (platea).
+- Il mixer e le finestre sono provati nell'anteprima e nelle prove automatiche, con una scheda finta: non in QEMU né su un PC vero. Mancano i bus creati a mano (platea) e la linea di volume dell'Uscita.

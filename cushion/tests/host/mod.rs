@@ -152,6 +152,10 @@ impl Machine for Host {
     fn tsc(&self) -> Option<(u64, u64)> {
         Some((0, hz()))
     }
+    /// Qui uno dopo l'altro, ma chi li serve non lo sa: le prove passano tutte anche da lì.
+    fn crew(&self) -> usize {
+        3
+    }
     fn space(&mut self) -> Option<u32> {
         unsafe {
             let tavola = libc::mmap(std::ptr::null_mut(), FILA * 56, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast();
@@ -289,7 +293,7 @@ impl Real {
         let r = Real::default();
         // `RADICE=cartella`: il programma vede quella come tutto il disco (un'app già spacchettata).
         r.from.borrow_mut().insert(0, std::env::var("RADICE").unwrap_or("/".into()).into());
-        r.tree.borrow_mut().max = 1 << 30;
+        r.tree.borrow_mut().max = 3 << 30;
         r
     }
     fn warm(&self, id: u64) {
@@ -494,11 +498,11 @@ pub struct Done {
 }
 
 /// Avvia e segue un programma fino alla fine; `input` è quello che legge.
-pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, each: impl FnMut(&mut Session)) -> Done {
-    run_net(files, cwd, args, input, tty, None, each)
+pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, mut each: impl FnMut(&mut Session)) -> Done {
+    run_net(files, cwd, args, input, tty, None, |s, _| each(s))
 }
 
-pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, net: Option<&dyn Net>, mut each: impl FnMut(&mut Session)) -> Done {
+pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, net: Option<&dyn Net>, mut each: impl FnMut(&mut Session, &mut World)) -> Done {
     let t0 = Instant::now();
     let limit = std::env::var("LIMITE").map_or(60, |l| l.parse().unwrap());
     let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono();
@@ -529,7 +533,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
         if !s.step(&mut m, &mut w, 20_000_000) {
             std::thread::sleep(std::time::Duration::from_micros(500));
         }
-        each(&mut s);
+        each(&mut s, &mut w);
         if t0.elapsed().as_secs() > limit {
             s.err.extend(format!("[troppo lento: chiuso]\n{}", s.state()).bytes());
             s.close(&mut m);

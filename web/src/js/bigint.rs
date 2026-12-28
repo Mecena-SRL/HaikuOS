@@ -60,7 +60,11 @@ fn div1(m: &mut [u32], d: u32) -> u32 {
 }
 
 impl Big {
-    fn of(neg: bool, mut m: Vec<u32>) -> Big {
+    /// Segno e cifre in base 2^32.
+    pub fn limbs(&self) -> (bool, &[u32]) {
+        (self.neg, &self.m)
+    }
+    pub fn of(neg: bool, mut m: Vec<u32>) -> Big {
         while m.last() == Some(&0) {
             m.pop();
         }

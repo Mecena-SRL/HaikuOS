@@ -1564,7 +1564,15 @@ give({
 const on = (f) => function (...a) {
   return f(this, ...a);
 };
+/** Le figure che si possono copiare (`js/clone.rs`), e i numeri di cui sono fatte. */
+const packs = {};
+for (const [f, ...all] of [[(r) => [r.x, r.y, r.width, r.height], DOMRect, DOMRectReadOnly], [(p) => [p.x, p.y, p.z, p.w], DOMPoint, DOMPointReadOnly], [(m) => [[...m._m]], DOMMatrix, DOMMatrixReadOnly]])
+  for (const C of all) {
+    packs[`<${C.name}`] = f;
+    packs[`>${C.name}`] = (...v) => new C(...v);
+  }
 return {
+  ...packs,
   rect: $.rect,
   range: () => new Range(),
   selection,

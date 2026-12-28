@@ -10,7 +10,7 @@ use caso::Taste;
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Mem, Part, Point, Screen, Span, Work};
 use haiku_gpu::host::Host;
 use haiku_gpu::surface::Rect;
-use haiku_gpu::{conform, kernels, Program};
+use haiku_gpu::{conform, kernels, AtomOp, Program};
 
 /// Lo schermo del firmware: byte da una riga all'altra e misura.
 pub const PITCH: u32 = 1280;
@@ -50,6 +50,10 @@ pub trait Fake: Host + Clone {
     /// Righe scritte dal driver nel registro di avvio, e volte che ha dovuto ripartire.
     fn notes(&self) -> Vec<String>;
     fn restarts(&self) -> u32;
+    /// S3: perde tutto tranne la RAM. Falso = il suo driver non la sa ancora risvegliare.
+    fn s3(&self) -> bool {
+        false
+    }
     /// Dopo una fila lunga di invii.
     fn busy(&self) {}
     /// Dopo un lancio con questi byte di memoria del blocco.
@@ -65,7 +69,7 @@ macro_rules! banco {
         })*
     };
     ($fake:ty) => {
-        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio scena);
+        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio confini scena sonno);
     };
 }
 
@@ -477,6 +481,70 @@ pub fn blocco_e_orologio<F: Fake>() {
         run(&mut g, lines, &cmds);
         let want: Vec<u32> = (0..5 * 1024).map(|i| i ^ (blocks[i as usize / 1024] - 1)).collect();
         assert_eq!(words(&mut g, lines, m, 5 * 1024), want, "{}", f.name());
+    }
+}
+
+/// Fili contati una volta sola, un buffer vuoto, uno più lungo di 2 MB.
+pub fn confini<F: Fake>() {
+    const LONG: u64 = (2 << 20) + 64;
+    for (f, mut g, lines) in each::<F>() {
+        let (few, long) = (g.alloc(16, Heap::Shared).unwrap(), g.alloc(LONG, Heap::Shared).unwrap());
+        let (mut p, buf) = (Program::<64>::new(), haiku_gpu::Mem::Buf);
+        p.block = 1;
+        let (zero, one, four, end) = (p.konst(0), p.konst(1), p.konst(4), p.konst(LONG as u32 - 4));
+        // Quanti fili sono passati, e la somma di ciò che leggono dove non c'è niente.
+        p.atom(AtomOp::Add, buf(0), zero, one);
+        p.store(2, zero, one);
+        let (none, past) = (p.load(2, zero), p.add(end, four));
+        p.store(1, past, one);
+        let past = p.load(1, past);
+        let v = p.add(none, past);
+        p.atom(AtomOp::Add, buf(0), four, v);
+        // L'ultima parola del buffer lungo, contata da tutti.
+        p.atom(AtomOp::Add, buf(1), end, one);
+        let pipe = g.pipeline(p.code().unwrap()).unwrap();
+        let bufs = [all(few, 4), all(long, LONG as usize / 4), all(few, 0)];
+        let count = |first, threads| Cmd::Dispatch { pipe, params: &[], bufs: &bufs, first, threads };
+        run(&mut g, lines, &[count(0, 1007), count(5, 3), count(64, 16)]);
+        let last = Cmd::Copy { src: Span { mem: long, off: LONG - 4, len: 4 }, dst: Span { mem: few, off: 8, len: 4 } };
+        run(&mut g, lines, &[last]);
+        assert_eq!(words(&mut g, lines, few, 4), [1026, 0, 1026, 0], "{}", f.name());
+    }
+}
+
+/// Il computer dorme, coi lavori appena dati: la scheda li finisce e si ferma. Sveglia, ha i programmi e le
+/// memorie di prima; se il suo driver non lo sa fare è persa, e non tocca più niente.
+pub fn sonno<F: Fake>() {
+    let mut p = Program::<64>::new();
+    let (g0, n, three, four) = (p.gid(), p.param(0), p.konst(3), p.konst(4));
+    let at = p.mul(g0, four);
+    let v = p.load(0, at);
+    let v = p.mad(v, three, n);
+    p.store(0, at, v);
+    for (f, mut g, lines) in each::<F>() {
+        let v: Vec<u32> = (0..WIDE as u32 * HIGH as u32).collect();
+        let (m, pipe) = (load(&mut g, lines, Heap::Shared, &v), g.pipeline(p.code().unwrap()).unwrap());
+        let (src, rect) = (all(m, v.len()), Rect { x: 0, y: 0, w: WIDE, h: HIGH });
+        for night in 1..=3 {
+            let from = lines.next(0).value - 1;
+            for n in 1..=3 {
+                let job = Cmd::Dispatch { pipe, params: &[n as u32], bufs: &[src], first: 0, threads: v.len() as u32 };
+                g.submit(0, &[job], &[], Point { line: 0, value: from + n }).unwrap();
+            }
+            g.sleep();
+            assert!(lines.reached(Point { line: 0, value: from + 3 }) && f.silent(), "{}", f.name());
+            if !f.s3() {
+                assert_eq!((g.wake(), g.poll(), g.submit(0, &[], &[], lines.next(0))), (Err(Error::Lost), Err(Error::Lost), Err(Error::Lost)));
+                break;
+            }
+            g.wake().unwrap();
+            run(&mut g, lines, &[Cmd::Present { screen: 0, src, pitch: 4 * WIDE as u32, rect }]);
+            // Ogni notte ((v * 3 + 1) * 3 + 2) * 3 + 3.
+            let want: Vec<u32> = v.iter().map(|v| (0..night).fold(*v, |v, _| v.wrapping_mul(27).wrapping_add(18))).collect();
+            assert!(words(&mut g, lines, m, v.len()) == want, "{}: {night}", f.name());
+            let px = f.pixels();
+            assert!((0..HIGH as usize).all(|y| px[64 + y * PITCH as usize / 4..][..WIDE as usize] == want[y * WIDE as usize..][..WIDE as usize]), "{}", f.name());
+        }
     }
 }
 

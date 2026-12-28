@@ -11,6 +11,7 @@ mod draw;
 #[cfg(test)]
 mod tests;
 
+use core::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -41,7 +42,7 @@ const fn city(name: &'static str, land: &'static str, off: i16, dst: u8) -> City
     City { name, land, off, dst }
 }
 
-/// La prima è quella di qui: l'ora del sistema è di Roma (`x86/kernel/src/rtc.rs`).
+/// La prima è il fuso di partenza.
 pub const CITIES: [City; 40] = [
     city("Roma", "Italia", 60, 1),
     city("Londra", "Regno Unito", 0, 1),
@@ -133,6 +134,19 @@ fn sunday(y: i32, m: u32, n: u8) -> u32 {
 }
 
 impl City {
+    /// La variabile `TZ` dei programmi (il segno di POSIX è al contrario).
+    pub fn posix(&self) -> String {
+        let z = |m: i32| {
+            let (s, a) = (if m < 0 { '-' } else { '+' }, m.abs());
+            (format!("<{s}{:02}{:02}>", a / 60, a % 60), format!("{}{}:{:02}", if m < 0 { '+' } else { '-' }, a / 60, a % 60))
+        };
+        let (n, v) = z(self.off as i32);
+        let Some(r) = RULES.get((self.dst as usize).wrapping_sub(1)) else { return n + &v };
+        // Le ore della regola europea sono di Greenwich, le altre di qui.
+        let h = |h: u8, piu: i32| if self.dst == 1 { h as i32 + (self.off as i32 + piu) / 60 } else { h as i32 };
+        format!("{n}{v}{},M{}.{}.0/{},M{}.{}.0/{}", z(self.off as i32 + 60).0, r[0], r[1], h(r[2], 0), r[3], r[4], h(r[5], 60))
+    }
+
     /// Secondi da aggiungere all'ora di Greenwich `u` (secondi dal 2000) per avere quella della città.
     pub fn offset(&self, u: i64) -> i64 {
         let std = self.off as i64 * 60;
@@ -144,9 +158,23 @@ impl City {
     }
 }
 
+/// La città di qui (indice di `CITIES`: il fuso scelto nelle Impostazioni) e lo spostamento dell'orologio
+/// chiesto dall'utente, in secondi, che il kernel scrive nell'orologio della macchina.
+static QUI: AtomicU8 = AtomicU8::new(0);
+/// `K_SYS | SYS_QUI | città`: il fuso scelto, per chi gira isolato e ha il suo `QUI`.
+pub const SYS_QUI: u32 = 1 << 29;
+pub static SHIFT: AtomicI32 = AtomicI32::new(0);
+
+pub fn set_qui(i: u32) {
+    QUI.store(i.min(CITIES.len() as u32 - 1) as u8, Relaxed);
+}
+pub fn qui() -> &'static City {
+    &CITIES[QUI.load(Relaxed) as usize]
+}
+
 /// Ora di Greenwich dall'ora di qui (secondi dal 2000).
 pub fn utc(here: i64) -> i64 {
-    let c = &CITIES[0];
+    let c = qui();
     here - c.offset(here - c.off as i64 * 60)
 }
 
@@ -763,8 +791,8 @@ impl Orologio {
         }
         match self.view {
             0 => {
-                let o = CITIES[0].offset(self.utc()) / 3600;
-                format!("{}: ora {} (UTC+{o})", CITIES[0].name, if o > CITIES[0].off as i64 / 60 { "legale" } else { "solare" })
+                let o = qui().offset(self.utc()) / 3600;
+                format!("{}: ora {} (UTC+{o})", qui().name, if o > qui().off as i64 / 60 { "legale" } else { "solare" })
             }
             1 => self.next_alarm().unwrap_or_else(|| "Nessuna sveglia accesa".into()),
             2 if self.laps.is_empty() => "Spazio avvia e ferma, Invio segna un giro".into(),
@@ -867,7 +895,9 @@ impl Orologio {
     /// sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
-            if k & SYS_RIGA != 0 {
+            if k & SYS_QUI != 0 {
+                set_qui(k & 0xFF);
+            } else if k & SYS_RIGA != 0 {
                 self.su = k >> 12 & 1 != 0;
             } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);

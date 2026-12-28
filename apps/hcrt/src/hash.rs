@@ -92,6 +92,15 @@ k! {
     fn BCryptHashData(h: *mut Hash, p: *const u8, n: u32, _f: u32) -> i32 { add(h, p, n); 0 }
     fn BCryptFinishHash(h: *mut Hash, o: *mut u8, n: u32, _f: u32) -> i32 { if n as usize != size(&*h) { return WRONG; } end(&mut *h, o); 0 }
     fn BCryptDestroyHash(h: *mut Hash) -> i32 { drop(Box::from_raw(h)); 0 }
+    fn BCryptHash(a: usize, key: *const u8, k: u32, p: *const u8, n: u32, o: *mut u8, m: u32) -> i32 {
+        let mut h = core::ptr::null_mut();
+        let r = BCryptCreateHash(a, &mut h, core::ptr::null_mut(), 0, key, k, 0);
+        if r != 0 { return r; }
+        add(h, p, n);
+        let r = BCryptFinishHash(h, o, m, 0);
+        BCryptDestroyHash(h);
+        r
+    }
     fn CryptCreateHash(_p: usize, id: u32, key: usize, _f: u32, o: *mut *mut Hash) -> i32 {
         let Some(h) = KINDS.iter().position(|k| k.1 == id && key == 0).and_then(|i| new(i + 1)) else { SetLastError(0x8009_0008); return 0 };
         *o = Box::into_raw(Box::new(h));

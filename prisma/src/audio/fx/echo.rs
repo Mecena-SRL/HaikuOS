@@ -163,7 +163,8 @@ impl Core for Echo {
     }
 
     fn shape(&self) -> usize {
-        self.hops[0].room
+        // Da «A tempo» a «Libero» il tempo dell'altro sta ancora scivolando, e può non starci.
+        self.hops[0].room * 2 + self.v[2] as usize
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], key: [&[f32]; 2], t: &Time) {

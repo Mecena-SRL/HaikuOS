@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u16);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u32);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,
@@ -207,7 +207,7 @@ fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
 /// Tre conversazioni finte (SMS, Trama, gruppo, carta, adesivo).
 fn messaggi_di_prova() {
     let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
-    let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
+    let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\nX\t{:x}\t{:x}\t0\t\t\t{}\n", t + 16, if t == 2 { 1_000_016u32 } else { 0 }, if t == 2 { "aa=Cuore" } else { "" });
     let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
     let parts = [
         c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
@@ -1016,6 +1016,10 @@ fn main() {
         d.key(Key::Down, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "messaggi_chat");
+        // Un messaggio scelto: le azioni sopra il campo.
+        d.key(Key::Up, Mods { alt: true, ..Mods::NONE });
+        d.tick(9_000);
+        shot(&mut d, &dir, "messaggi_azioni");
         d.overlay = Overlay::None;
     }
     if want("griglia") {
@@ -1055,6 +1059,18 @@ fn main() {
         go(&mut d, 2, 3);
         for _ in 0..3 { d.key(Key::Down, shift); }
         d.key(Key::Char('d'), ctrl);
+        // Formati dalla barra: intestazione e totale in grassetto con un fondo, i soldi in euro, un secondo foglio.
+        go(&mut d, 1, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.key(Key::Char('b'), ctrl);
+        d.menu_action(1270);
+        d.key(Key::PgDn, Mods { alt: true, ..Mods::NONE });
+        d.key(Key::PgUp, Mods { alt: true, ..Mods::NONE });
+        for col in [1, 3] {
+            go(&mut d, 2, col);
+            for _ in 0..4 { d.key(Key::Down, shift); }
+            d.menu_action(1237);
+        }
         // I costi scelti: nella riga in fondo somma, media e conteggio.
         go(&mut d, 2, 1);
         for _ in 0..3 { d.key(Key::Down, shift); }
@@ -1067,7 +1083,37 @@ fn main() {
         type_in(&mut d, "rip");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "griglia_cerca");
-        sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
+        // Un grafico dai costi scelti, poi a torta.
+        d.key(Key::Esc, Mods::NONE);
+        go(&mut d, 1, 0);
+        for _ in 0..4 { d.key(Key::Down, shift); }
+        d.key(Key::Right, shift);
+        d.menu_action(1280);
+        shot(&mut d, &dir, "griglia_grafico");
+        d.menu_action(1283);
+        shot(&mut d, &dir, "griglia_torta");
+        d.menu_action(1280);
+        d.tick(d.now + 1600);
+        d.settle();
+        sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
+        d.menu_action(1284);
+        // Barre nel costo, scala di colori nei giorni, filtro sui titoli e il titolo unito.
+        go(&mut d, 2, 1);
+        d.menu_action(1295);
+        go(&mut d, 2, 2);
+        d.menu_action(1294);
+        go(&mut d, 1, 0);
+        d.menu_action(1286);
+        go(&mut d, 0, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.menu_action(1287);
+        go(&mut d, 3, 1);
+        shot(&mut d, &dir, "griglia_colori");
+        go(&mut d, 1, 0);
+        if let Some((x, y)) = d.frame_of(id).map(|f| (f.x, f.y)) {
+            d.click(x + 183, y + 132);
+        }
+        shot(&mut d, &dir, "griglia_filtro");
     }
     if want("lente") {
         // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
@@ -1280,8 +1326,90 @@ fn main() {
         d.key(Key::End, ctrl);
         shot(&mut d, &dir, "scena");
         sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
-        let r = d.head_view(id).into_iter().find(|r| r.1 == "Ordine").expect("Ordine nell'intestazione").0;
-        d.click(r.cx(), r.cy());
+        // La prima: la foto dalla finestra di File, poi forme e una casella di testo.
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        let voce = |d: &mut Desk, t: &str| {
+            let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").expect("Inserisci nell'intestazione").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+            let r = d.menu_view().into_iter().find(|r| r.1 == t).expect("voce di Inserisci").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+        };
+        for (t, frecce) in [("Ellisse", [-10, 4]), ("Freccia", [2, 4]), ("Angoli tondi", [9, 3])] {
+            voce(&mut d, t);
+            for _ in 0..i32::abs(frecce[0]) {
+                d.key(if frecce[0] < 0 { Key::Left } else { Key::Right }, Mods { shift: true, ..Mods::NONE });
+            }
+            for _ in 0..frecce[1] {
+                d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+            }
+        }
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "Da qui si parte");
+        shot(&mut d, &dir, "scena_forme");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        voce(&mut d, "Immagine…");
+        shot(&mut d, &dir, "scena_scegli");
+        d.click(620, 320);
+        d.settle();
+        d.click(925, 229);
+        d.settle();
+        shot(&mut d, &dir, "scena_immagine");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Grafico a colonne");
+        for _ in 0..3 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "scena_grafico");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "scena_grafico_dati");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Tabella");
+        for (k, c) in ["Forma", "Schermo", "Quando", "Scrivania", "1280 × 800", "oggi", "Telefono", "360 × 780", "oggi"].into_iter().enumerate() {
+            if k > 0 { d.key(Key::Tab, Mods::NONE); }
+            type_in(&mut d, c);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        for _ in 0..4 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        // Nel titolo: corsivo e più grande.
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Char('i'), ctrl);
+        d.key(Key::Char('+'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "scena_tabella");
+        d.key(Key::Char('s'), ctrl);
+        d.settle();
+        sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
+        // PDF con le note (1346), poi senza (1317): si disegnano al giro dopo.
+        for (id, nome, out) in [(1346, "Senza titolo.pdf", "Scena-note.pdf"), (1317, "Senza titolo 2.pdf", "Scena.pdf")] {
+            d.menu_action(id);
+            shot(&mut d, &dir, "scena_pdf");
+            sample(&d, &dir, nome, out);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").unwrap().0;
+        d.right(r.cx() - 500, r.cy() + 150);
+        // Sullo stretto non ci sono miniature: l'Ordine sta nel menu Vista.
+        match d.menu_view().into_iter().find(|r| r.1 == "Ordine diapositive") {
+            Some(r) => d.click(r.0.cx(), r.0.cy()),
+            None => d.key(Key::Esc, Mods::NONE),
+        }
         shot(&mut d, &dir, "scena_ordine");
         d.key(Key::Home, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
@@ -2146,6 +2274,15 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Le linee di volume, con qualche punto messo a mano (dopo la testina, sulle prime corsie).
+        d.key(Key::Char('v'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_linee");
+        for (dx, t, dy) in [(20, 0, -6), (150, 0, -6), (210, 0, 14), (330, 0, 14), (380, 0, -10), (20, 3, 12), (200, 3, -12), (420, 3, -12), (60, 5, 0), (300, 5, 16)] {
+            d.click(x + dx, y + 70 + 66 * t + dy);
+            shot(&mut d, &dir, "diapason_linee");
+        }
+        d.key(Key::Char('v'), Mods::NONE);
+        d.key(Key::Char('v'), Mods::NONE);
         // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
         // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
         d.key(Key::Char('x'), Mods::NONE);
@@ -3031,13 +3168,27 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
+    for (n, sel, testo, file) in [("caratteri_scritture", 1, "Ciao! 😀👨\u{200d}👩\u{200d}👧🇮🇹 中文 日本語 한글 שלום مرحبا Γειά Привет ★♥→", false), ("caratteri_simboli", 0, "", false), ("caratteri_cjk", 10, "", false), ("caratteri_file", 0, "", true)] {
+        if want(n) {
+            let mut d = new(10);
+            let f = file.then(|| d.fs.add(d.fs.downloads, "Gelasio.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/Gelasio/Gelasio-Roman.ttf").to_vec()), 1, 0));
+            let id = d.open(AppKind::Fonts, f);
+            if !file {
+                let a = d.app_of(id).unwrap();
+                unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) }.sel = sel;
+            }
+            d.type_text(testo);
+            d.settle();
+            shot(&mut d, &dir, n);
+        }
+    }
     if want("caratteri") || want("caratteri_corsivo") {
         let mut d = new(10);
         let id = d.open(AppKind::Fonts, None);
         let corsivo = want("caratteri_corsivo");
         let a = d.app_of(id).unwrap();
         let v = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) };
-        v.sel = if corsivo { 6 } else { 0 };
+        v.sel = if corsivo { 7 } else { 1 };
         if corsivo {
             d.type_text("Una cartolina dal mare");
         }
@@ -3801,6 +3952,64 @@ fn main() {
         d.menu_action(haiku_desk::apps::iso::APP_IDS + 994);
         calma(&mut d);
         shot(&mut d, &dir, "commenti_lato");
+        // Sulla cella di Griglia e sulle parole di Scena: a riposo, aperto, mentre si scrive.
+        let mut d = new(12);
+        let docs = d.fs.docs;
+        let commenta = |d: &mut Desk, t: &str| {
+            d.key(Key::Char('m'), nota);
+            calma(d);
+            d.type_text(t);
+        };
+        let conti = "Spese della casa,Costo\nAffitto,650\nLuce,48\nGas,40\nSpesa,310\nTotale,=SUM(B2:B5)\n";
+        let f = d.fs.add(docs, "Casa.csv", Kind::Office(conti.as_bytes().to_vec()), 900, ora);
+        d.open(AppKind::Griglia, Some(f));
+        d.settle();
+        for (giu, destra, t) in [(2, 1, "Bolletta di novembre, manca dicembre."), (2, 0, "Dividiamo in tre?")] {
+            (0..giu).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+            (0..destra).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+            commenta(&mut d, t);
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            calma(&mut d);
+        }
+        d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "commenti_griglia");
+        sample(&d, &dir, "Casa.xlsx", "commenti.xlsx");
+        d.menu_action(1220);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_griglia_aperto");
+        commenta(&mut d, "Arriva a gennaio, la aggiungo io.");
+        shot(&mut d, &dir, "commenti_griglia_scrivi");
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Napoli a passo ridotto");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Un film di famiglia");
+        d.key(Key::Char('m'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("Chi parla");
+        d.key(Key::Enter, Mods::NONE);
+        for t in ["Chi ha girato i rulli", "Chi è stato ripreso", "Chi li ha ritrovati"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Backspace, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        (0..11).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+        (0..8).for_each(|_| _ = d.key(Key::Right, Mods { shift: true, ..Mods::NONE }));
+        commenta(&mut d, "Qui metterei una foto della zia.");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena_aperto");
+        sample(&d, &dir, "Senza titolo.pptx", "commenti.pptx");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena");
     }
     if want("inizio") {
         // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.

@@ -18,7 +18,7 @@ use crate::http::{Client, Connector, Headers, HttpError, Request, Response, MAX_
 use crate::js::Interp;
 use crate::layout::{Page, TextMeasure, View};
 use crate::mem::Free;
-use crate::net::{Context, CookieJar, HttpCache};
+use crate::net::{Context, HttpCache, Jar};
 use crate::storage::{new_shared, secure_origin, Manifest, Shared, Storage, WAITING};
 use crate::sw::{Port, Workers};
 use crate::url::Url;
@@ -289,7 +289,7 @@ pub struct Browser {
     /// Esegue gli script delle pagine.
     pub scripts: bool,
     /// Cookie e cache delle schede private (una sola sessione, cancellata con l'ultima scheda privata).
-    pub private_cookies: Option<CookieJar>,
+    pub private_cookies: Option<Jar>,
     private_cache: Option<HttpCache>,
     /// Uscita di `console` e errori degli script.
     pub console: Vec<String>,
@@ -297,9 +297,9 @@ pub struct Browser {
     pub downloads: Vec<Download>,
     /// Indirizzi da aprire in un'altra scheda, o con un altro programma (`mailto:`): anche questi si prendono e tolgono.
     pub wanted: Vec<String>,
-    /// Memoria dei siti per origine (localStorage, Cache API, service worker): la salva chi usa il Browser.
+    /// Memoria dei siti per origine (localStorage, Cache API, service worker): chi usa il Browser dà la sua, sul disco.
     pub storage: Storage,
-    /// Come `storage` ma per le schede private: si butta con l'ultima scheda privata, non si esporta.
+    /// Come `storage` ma per le schede private: solo in memoria, si butta con l'ultima scheda privata.
     pub private_storage: Storage,
     /// Rete disponibile (`navigator.onLine`); la rete vera resta quella del connettore.
     pub online: bool,
@@ -405,7 +405,7 @@ impl Browser {
 
     /// Il blocco di memoria di un'origine per la scheda `i` (privata o no); `None` se l'origine è opaca.
     fn store(&mut self, i: usize, origin: &str) -> Option<Shared> {
-        let s = if self.tabs[i].private { &mut self.private_storage } else { &mut self.storage };
+        let s = if self.tabs[i].private { &self.private_storage } else { &self.storage };
         let s = s.get(origin)?;
         s.borrow_mut().online = self.online;
         Some(s)
@@ -423,13 +423,6 @@ impl Browser {
     pub fn set_online(&mut self, on: bool) {
         self.online = on;
         self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_mut()).for_each(|it| it.set_online(on));
-    }
-    /// Dati dei siti da salvare (le schede private non ci sono).
-    pub fn export_storage(&self) -> String {
-        self.storage.export()
-    }
-    pub fn import_storage(&mut self, text: &str) {
-        self.storage.import(text);
     }
     /// Manifest dell'app della pagina davanti (`<link rel=manifest>`), per offrire «Installa come app».
     pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Manifest> {
@@ -860,6 +853,7 @@ impl Browser {
             t.entries.push(e);
         }
         if let Some(it) = &mut it {
+            it.host.after = t.entries.len() - 1 - at;
             self.look(i, it);
         }
         self.tabs[i].entries[at].live = it;
@@ -875,8 +869,12 @@ impl Browser {
         let t = &mut self.tabs[i];
         (t.reader, t.go) = (None, None);
         if let Some(it) = t.page_mut() {
-            it.pass(false);
+            let kept = it.pass(false);
             self.console.append(&mut it.log);
+            if !kept {
+                let at = t.index;
+                t.entries[at].sleep();
+            }
         }
     }
     /// Restano vive le pagine vicine nella cronologia; con poca memoria solo quelle che si vedono.
@@ -893,13 +891,19 @@ impl Browser {
     /// La scheda torna su una voce: se era rimasta viva lo viene a sapere, se no si riapre com'era arrivata.
     fn wake<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
         let t = &mut self.tabs[i];
-        let at = t.index;
+        let (at, all) = (t.index, t.entries.len());
         let Some(e) = t.entries.get_mut(at) else { return false };
         if let Some(it) = &mut e.live {
-            it.pass(true);
-        } else if let Some(source) = e.source.take() {
+            it.host.after = all - 1 - at;
+            if it.pass(true) {
+                return true;
+            }
+        }
+        e.sleep();
+        if let Some(source) = e.source.take() {
             let e = Entry { source: Some(source), title: e.title.clone(), theme: e.theme, scroll: e.scroll, plain: e.plain, ..Entry::new(e.url.clone(), None, e.security) };
-            let it = self.open(i, at, &e, None);
+            let mut it = self.open(i, at, &e, None);
+            it.host.after = all - 1 - at;
             self.tabs[i].entries[at] = Entry { live: Some(it), ..e };
         } else if let Ok(u) = Url::parse(&e.url) {
             self.load(client, i, Request::get(u), None, true);
@@ -973,6 +977,7 @@ impl Browser {
                 new |= self.run(client, i) && i == self.active;
             }
         }
+        self.storage.tick(now);
         new
     }
     fn run<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
@@ -986,13 +991,19 @@ impl Browser {
         it.host.viewport = self.viewport;
         self.lend(client, i);
         if let Ok(u) = Url::parse(&it.host.url) {
-            if let Some(jar) = &mut client.cookies {
+            if let Some(jar) = &client.cookies {
+                let mut jar = jar.borrow_mut();
                 for c in take(&mut it.host.baked) {
                     jar.bake(&u, &c, client.now);
                 }
                 it.host.cookies = jar.visible(&u, client.now);
             }
-            for _ in 0..32 {
+            // Un worker risponde tutto d'un fiato: se una pagina del sito ha una transazione a metà, prima la finisce. Per
+            // poco, però: chi non la chiude mai non ferma gli altri.
+            let tied = it.host.store.as_ref().is_some_and(|s| !s.borrow().workers.is_empty() && s.borrow().common.tied());
+            it.host.tied = tied.then(|| it.host.tied.unwrap_or(self.now));
+            let still = it.host.tied.is_some_and(|t| self.now < t + 2000.0);
+            for _ in 0..if still && it.host.ruled { 0 } else { 32 } {
                 let Some(f) = it.next_fetch() else { break };
                 let (id, sent) = (f.id, client.sent);
                 let r = self.fetch(client, i, &u, seen(&it), f);
@@ -1001,7 +1012,7 @@ impl Browser {
                     break;
                 }
             }
-            self.serve(client, &mut it);
+            self.serve(client, &mut it, still);
         }
         let mut new = it.turn(self.now);
         self.lend(client, i);
@@ -1014,27 +1025,29 @@ impl Browser {
         self.tabs[i].go = go;
         new
     }
-    /// I service worker del sito fanno un passo, e la posta fra loro e le pagine arriva.
-    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp) {
+    /// I service worker del sito fanno un passo (non `still`), e la posta fra loro e le pagine arriva.
+    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp, still: bool) {
         let Some(store) = it.host.store.clone().filter(|s| !s.borrow().workers.is_empty() || !it.host.inbox.is_empty()) else { return };
         let used = it.host.ruled || self.used(&store);
         let mut w = take(&mut self.workers);
         let mut wire = Wire { b: self, client, here: seen(it) };
-        for (id, text) in take(&mut it.host.mail) {
-            w.letter(&mut wire, &store, id, it.host.page, &text);
+        for (id, b) in take(&mut it.host.mail) {
+            w.letter(&mut wire, &store, id, it.host.page, b);
         }
-        w.turn(&mut wire, &store, used);
+        if !still {
+            w.turn(&mut wire, &store, used);
+        }
         self.console.append(&mut w.log);
         for l in w.taken() {
             let all = self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut());
             for it in all.chain([&mut *it]).filter(|it| (l.to == 0 || l.to == it.host.page) && it.host.store.as_ref().is_some_and(|o| Rc::ptr_eq(o, &l.store))) {
-                it.host.ruled |= l.text == "c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
-                it.host.inbox.push((l.from, l.text.clone()));
+                it.host.ruled |= l.bytes == b"c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
+                it.host.inbox.push((l.from, l.bytes.clone()));
             }
         }
         self.workers = w;
         for (id, m) in take(&mut it.host.inbox) {
-            it.letter(id, &m);
+            it.letter(id, m);
         }
     }
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.
@@ -1045,6 +1058,8 @@ impl Browser {
         self.console.drain(..self.console.len() - keep);
         let t = &mut self.tabs[i];
         let private = t.private;
+        // una voce nuova dentro la pagina toglie quelle che c'erano avanti
+        t.entries.truncate(t.index + 1 + it.host.after);
         let e = &mut t.entries[t.index];
         if e.scroll > 0.0 && (it.host.max_scroll() >= e.scroll || it.host.ready == 3) {
             it.scroll_to(None, None, Some(take(&mut e.scroll) as f64));

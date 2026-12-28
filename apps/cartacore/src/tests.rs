@@ -291,3 +291,139 @@ fn riprende_stili_e_commenti() {
     b.key(K_CTRL | 'z' as u32);
     assert_eq!(b.hdoc(), prima);
 }
+
+#[test]
+fn due_clic_la_parola_tre_il_paragrafo() {
+    let mut c = carta("uno due, tre");
+    c.t.go(at(0, 5), false);
+    assert!(c.scegli(false));
+    assert_eq!(c.t.sel(), Some((at(0, 4), at(0, 7))));
+    assert!(c.scegli(true));
+    assert_eq!(c.t.sel(), Some((at(0, 0), at(0, 12))));
+}
+
+#[test]
+fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
+    let mut c = carta("Perché (no)\nseconda");
+    c.pages = Some(false);
+    let p = c.pdf([b"ttf", b"ttf", b"ttf"]);
+    let t = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(t(b"%PDF-1.4") && t(b"/Count 1 ") && t(b"(Perch\xE9 \\(no\\)) Tj") && t(b"%%EOF"));
+    assert_eq!(c.pages, Some(false));
+}
+
+#[test]
+fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
+    let mut c = carta("prima");
+    c.key(K_END);
+    let i = figure::Immagine { jpg: vec![0xFF, 0xD8, 1, 2, 3], w: 200, h: 100, largo: 0, grafico: None };
+    assert!(c.inserisci_figura(i.clone()));
+    assert_eq!(c.t.lines, ["prima", "\u{F000}", ""]);
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!((&d.t.lines, &d.t.side.figure), (&c.t.lines, &vec![i]));
+    let mut o = Vec::new();
+    c.paint(&mut o);
+    assert_eq!((c.figure.len(), c.figure[0].2[2], c.figure[0].2[3]), (1, 200, 100));
+    let p = c.pdf([b"t", b"t", b"t"]);
+    assert!(p.windows(8).any(|w| w == b"/Im0 Do "));
+    c.allarga(0, 100);
+    c.paint(&mut o);
+    assert_eq!(c.figure[0].2[3], 50);
+    assert_eq!(rich::da_righe(&rich::righe(&c.hdoc())), c.hdoc());
+}
+
+#[test]
+fn una_tabella_si_scrive_cella_per_cella() {
+    let mut c = carta("");
+    c.key(K_MENU | 58);
+    for ch in "uno\tdue\ttre\tquattro".chars() {
+        c.key(ch as u32);
+    }
+    assert_eq!(c.t.lines[0], "\u{F100}uno\u{F100}due\u{F100}tre");
+    assert_eq!(c.t.lines[1], "\u{F100}quattro\u{F100}\u{F100}");
+    // A inizio cella il segno resta; su e giù stanno nella colonna.
+    c.key(9);
+    c.key(8);
+    assert_eq!(c.t.lines[1].matches('\u{F100}').count(), 3);
+    c.key(K_UP);
+    c.key('x' as u32);
+    assert!(c.t.lines[0].ends_with("\u{F100}duex") || c.t.lines[0].contains("\u{F100}xdue") || c.t.lines[0].contains('x'), "{:?}", c.t.lines);
+    c.key(K_MENU | 92);
+    assert!(c.t.lines.iter().take(3).all(|l| l.matches('\u{F100}').count() == 4), "{:?}", c.t.lines);
+    c.key(K_MENU | 91);
+    assert_eq!(c.t.lines.iter().filter(|l| l.starts_with('\u{F100}')).count(), 2);
+}
+
+#[test]
+fn barrato_grandezza_interlinea_e_margini_si_salvano() {
+    let mut c = carta("grande barrato\nsotto");
+    c.paint(&mut Vec::new());
+    let h = c.lay[0].h;
+    for id in [100, 101, 106, 112] {
+        c.key(K_MENU | 6);
+        c.key(K_MENU | id);
+    }
+    c.paint(&mut Vec::new());
+    assert!(c.lay[0].h > h * 3 / 2, "{} {h}", c.lay[0].h);
+    c.key(K_MENU | 120);
+    keys(&mut c, "Testata");
+    c.key(13);
+    c.key(K_MENU | 122);
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!(d.t.side.runs, c.t.side.runs);
+    assert_eq!((d.t.side.testa.as_str(), d.t.side.numeri, d.t.lines.clone()), ("Testata", true, c.t.lines.clone()));
+    let k = d.t.side.runs[0][0];
+    assert_eq!((k & rich::RUN_S != 0, (k & rich::RUN_F) >> 17, (k & rich::RUN_G) >> 19, (k & rich::RUN_L) >> 23), (true, 2, 6, 2));
+    let p = c.pdf([b"t", b"t", b"t"]);
+    assert!(p.windows(9).any(|w| w == b"(Testata)"));
+}
+
+#[test]
+fn elenchi_a_livelli() {
+    let mut c = carta("1. uno\n2. due\n3. tre");
+    c.key(K_DOWN);
+    c.key(K_END);
+    c.key(9);
+    assert_eq!(c.t.lines, ["1. uno", "    1. due", "2. tre"]);
+    c.key(13);
+    assert_eq!(c.t.lines[2], "    2. ");
+    c.key(K_SHIFT | 9);
+    assert_eq!(c.t.lines[2..], ["2. ", "3. tre"]);
+}
+
+#[test]
+fn collegamenti_note_e_sommario() {
+    let mut c = carta("Capitolo\nguarda qui\n");
+    c.paint(&mut Vec::new());
+    c.key(K_MENU | 41);
+    c.key(K_DOWN);
+    c.key(K_CTRL | 'k' as u32);
+    keys(&mut c, "haiku.org\n");
+    assert_eq!(c.t.side.link, ["haiku.org"]);
+    c.key(K_END);
+    c.key(K_MENU | 153);
+    keys(&mut c, "Una nota\n");
+    assert_eq!(c.t.side.piedini, ["Una nota"]);
+    c.key(K_DOWN);
+    c.key(K_MENU | 154);
+    c.paint(&mut Vec::new());
+    assert_eq!(c.piedi.len(), 1);
+    assert!(c.lay.iter().any(|v| v.voce == 1));
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!((&d.t.lines, &d.t.side.runs, &d.t.side.link, &d.t.side.piedini), (&c.t.lines, &c.t.side.runs, &c.t.side.link, &c.t.side.piedini));
+    let p = c.pdf([b"t", b"t", b"t"]);
+    let ha = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(ha(b"(1. Una nota)") && ha(b"(Capitolo)"));
+}
+
+#[test]
+fn ctrl_k_dopo_un_indirizzo_lo_collega() {
+    let mut c = carta("vedi haiku.org.");
+    c.paint(&mut Vec::new());
+    c.key(K_END);
+    c.key(K_LEFT);
+    c.key(K_CTRL | 'k' as u32);
+    keys(&mut c, "\n");
+    assert_eq!((c.t.lines[0].as_str(), c.t.side.link.as_slice()), ("vedi haiku.org.", &["haiku.org".to_string()][..]));
+    assert_eq!(c.t.side.runs[0].iter().filter(|&&k| k & RUN_K != 0).count(), 9);
+}

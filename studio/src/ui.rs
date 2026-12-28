@@ -824,7 +824,7 @@ fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
     let a = w.r;
     match w.skin {
         Skin::Tab => {
-            let c = if w.on { TEXT } else if hov { 0xC4C8D2 } else { MUTED };
+            let c = if w.on { TEXT } else if hov { SOFT } else { MUTED };
             label_c(s, a, fs, &w.label, c);
             if w.on {
                 rr(s, r(a.x + u / 2, a.y + a.h - u / 4 - 1, a.w - u, u / 4 + 1), u / 8, ACCENT);
@@ -883,9 +883,9 @@ fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
                     label_r(s, r(a.x, a.y, a.w - u / 2, a.h), fs * 4 / 5, &w.note, DIM);
                 }
             } else if w.note.is_empty() {
-                label_c(s, shrink(a, u / 3), fs * 9 / 10, &w.label, if w.on { TEXT } else { 0xC4C8D2 });
+                label_c(s, shrink(a, u / 3), fs * 9 / 10, &w.label, if w.on { TEXT } else { SOFT });
             } else {
-                label(s, r(a.x + u * 2 / 3, a.y, a.w - u * 2, a.h), fs * 9 / 10, &w.label, if w.on { TEXT } else { 0xC4C8D2 });
+                label(s, r(a.x + u * 2 / 3, a.y, a.w - u * 2, a.h), fs * 9 / 10, &w.label, if w.on { TEXT } else { SOFT });
                 label_r(s, r(a.x, a.y, a.w - u * 2 / 3, a.h), fs * 4 / 5, &w.note, DIM);
             }
         }
@@ -924,7 +924,7 @@ fn draw_widget<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
                 x += sz + u / 2;
             }
             let nw = if w.note.is_empty() { 0 } else { text_w(fs * 4 / 5, &w.note).min(a.w / 3) + u };
-            label(s, r(x, a.y, a.x + a.w - x - nw - u / 2, a.h), fs, &w.label, if w.on { TEXT } else { 0xC9CCD4 });
+            label(s, r(x, a.y, a.x + a.w - x - nw - u / 2, a.h), fs, &w.label, if w.on { TEXT } else { SOFT });
             if nw > 0 {
                 label_r(s, r(a.x, a.y, a.w - u * 2 / 3, a.h), fs * 4 / 5, &w.note, DIM);
             }
@@ -971,7 +971,7 @@ fn draw_field<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, w: &W) {
             let mut y = a.y + u / 4;
             for (i, (s0, e0)) in wrap(&w.note, a.w - u, fs * 9 / 10).into_iter().enumerate() {
                 let t: String = w.note.chars().skip(s0).take(e0 - s0).collect();
-                text(s, a.x + u / 2, y, fs * 9 / 10, &t, 0xC9CCD4);
+                text(s, a.x + u / 2, y, fs * 9 / 10, &t, SOFT);
                 y += fs * 3 / 2;
                 if i > 4 {
                     break;
@@ -1055,7 +1055,7 @@ fn draw_canvas<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     }
     let mut s = Clip { s, c: a };
     let s = &mut s;
-    fill(s, a, 0x101115);
+    fill(s, a, SHEET);
     let (ox, oy, cs) = ed.origin(l);
     let (mw, mh) = (m.w as i32, m.h as i32);
     // Solo le celle visibili.
@@ -1123,7 +1123,7 @@ fn draw_canvas<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
     let mut bg = Path::new();
     bg.round_rect(pill.x as f32, pill.y as f32, pill.w as f32, pill.h as f32, (l.rh / 2) as f32, false);
     bg.fill(s, if ed.pick.is_some() { 0x7A4A10 } else { 0x000000 }, 170);
-    label(s, r(pill.x + u, pill.y, pill.w, pill.h), l.fs * 9 / 10, &info, TEXT);
+    label(s, r(pill.x + u, pill.y, pill.w, pill.h), l.fs * 9 / 10, &info, 0xFFFFFF);
 }
 
 /// Icona vettoriale di un oggetto posato.
@@ -1261,7 +1261,7 @@ fn code_line<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, fs: i32, body: &str
             x += text(s, x, y, fs, "\"", 0xD9B26A);
             q = !q;
         }
-        x += text(s, x, y, fs, part, if q { 0xD9B26A } else { 0xC9CCD4 });
+        x += text(s, x, y, fs, part, if q { 0xD9B26A } else { SOFT });
     }
 }
 
@@ -1486,7 +1486,7 @@ fn draw_bible<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout, a: Rect) 
                 break;
             }
             let t: String = v.chars().skip(s0).take(e0 - s0).collect();
-            text(s, tx, y, fs, &t, 0xD5D8DF);
+            text(s, tx, y, fs, &t, SOFT);
             y += lh;
         }
         y += lh / 2;

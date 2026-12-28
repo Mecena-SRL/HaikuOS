@@ -5,6 +5,7 @@
 use crate::adblock::Kind as Sort;
 use crate::host::net::{Answer, Fetch};
 use crate::host::Seen;
+use crate::js::typed::U8;
 use crate::js::value::O;
 use crate::js::{Interp, Value};
 use crate::storage::{Shared, ACTIVE, NEW, WAITING};
@@ -43,13 +44,13 @@ const CALLS: usize = 200;
 const WAIT: f64 = 30_000.0;
 const TRIES: usize = 60;
 
-/// Una lettera per le pagine di un'origine: chi scrive, a chi (0 = tutte), e il testo: `s` = ha cambiato stato, `c` = prende
-/// le pagine aperte, se no quello che riceve chi ascolta.
+/// Una lettera per le pagine di un'origine: chi scrive, a chi (0 = tutte), e i byte: `s` = ha cambiato stato, `c` = prende
+/// le pagine aperte, se no quello che riceve chi ascolta (`js/clone.rs`).
 pub struct Letter {
     pub store: Shared,
     pub from: u32,
     pub to: u32,
-    pub text: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -170,7 +171,7 @@ impl Workers {
     /// Posta e console di un worker.
     fn gather(&mut self, a: &mut Awake) {
         self.log.append(&mut a.it.log);
-        self.post.extend(take(&mut a.it.host.mail).into_iter().map(|(to, text)| Letter { store: a.store.clone(), from: a.id, to, text }));
+        self.post.extend(take(&mut a.it.host.mail).into_iter().map(|(to, bytes)| Letter { store: a.store.clone(), from: a.id, to, bytes }));
     }
     /// Un giro dei worker di un'origine: i nuovi si installano, quello che aspettava prende il posto del vecchio quando
     /// nessuna pagina lo usa più (`used`) o se non vuole aspettare, e chi ha del lavoro rimasto fa un passo.
@@ -183,7 +184,7 @@ impl Workers {
                 store.borrow_mut().workers.retain(|w| w.id != id);
                 self.awake.retain(|a| !a.is(store, id));
             }
-            self.post.push(Letter { store: store.clone(), from: id, to: 0, text: "s".into() });
+            self.post.push(Letter { store: store.clone(), from: id, to: 0, bytes: b"s".to_vec() });
         }
         for (id, scope) in list(WAITING) {
             let old: Vec<u32> = store.borrow().workers.iter().filter(|w| w.scope == scope && w.state == ACTIVE).map(|w| w.id).collect();
@@ -192,7 +193,7 @@ impl Workers {
                 let v = &mut store.borrow_mut().workers;
                 v.retain(|w| !old.contains(&w.id));
                 v.iter_mut().filter(|w| w.id == id).for_each(|w| w.state = ACTIVE);
-                self.post.push(Letter { store: store.clone(), from: id, to: 0, text: "s".into() });
+                self.post.push(Letter { store: store.clone(), from: id, to: 0, bytes: b"s".to_vec() });
             } else {
                 continue;
             }
@@ -246,8 +247,8 @@ impl Workers {
         }
     }
     /// Una lettera di una pagina.
-    pub fn letter(&mut self, port: &mut impl Port, store: &Shared, id: u32, from: u32, text: &str) {
-        self.event(port, store, id, "swLetter", |_| alloc::vec![Value::Int(from as i32), text.into()], |_, _| ());
+    pub fn letter(&mut self, port: &mut impl Port, store: &Shared, id: u32, from: u32, b: Vec<u8>) {
+        self.event(port, store, id, "swLetter", |it| alloc::vec![Value::Int(from as i32), it.new_view(U8, b)], |_, _| ());
     }
     /// Le lettere per le pagine.
     pub fn taken(&mut self) -> Vec<Letter> {

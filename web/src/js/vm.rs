@@ -1696,7 +1696,7 @@ impl Interp {
     }
 
     /// Byte da tenere liberi quando una nativa riceve un valore grande.
-    fn weight(&self, v: &Value) -> usize {
+    pub(crate) fn weight(&self, v: &Value) -> usize {
         match v {
             Value::Str(s) => s.bytes() * 2,
             Value::Obj(o) => self.heap[*o].elems.len() * 16,

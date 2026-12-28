@@ -124,6 +124,12 @@ pub trait Engine {
 
     /// Ferma tutto: da qui in poi la scheda non tocca più la RAM.
     fn stop(&mut self);
+    /// Dopo `stop` e prima di S3: mette in RAM ciò che la scheda dimenticherà.
+    fn sleep(&mut self) {}
+    /// Dopo S3 rimette ciò che c'era, motore escluso: lo accende `reset`. Chi non lo sa fare è persa.
+    fn wake(&mut self) -> Result<(), Error> {
+        Err(Error::Lost)
+    }
     /// Vero = arriva lavoro; falso = non ce n'è da un po'.
     fn speed(&mut self, _fast: bool) {}
     /// Dice nel registro di avvio che la scheda è ferma all'invio `n`.
@@ -505,5 +511,21 @@ impl<E: Engine> Gpu for Board<'_, E> {
             return Err(Error::Program(haiku_gpu::Error::Budget));
         }
         Ok(())
+    }
+
+    fn sleep(&mut self) {
+        while self.done < self.sent && self.poll() != Err(Error::Lost) {}
+        if !self.lost {
+            self.engine.stop();
+            self.engine.sleep();
+        }
+    }
+
+    fn wake(&mut self) -> Result<(), Error> {
+        self.lost = self.lost || self.engine.wake().is_err();
+        if self.lost {
+            return Err(Error::Lost);
+        }
+        self.start()
     }
 }

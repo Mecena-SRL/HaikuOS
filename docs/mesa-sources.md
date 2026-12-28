@@ -23,15 +23,18 @@ Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede T
 
 Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad` (21/12/2026), tutto MIT e Copyright © 2006-2026 Intel Corporation:
 
-- `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole della generazione 9.
+- `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole di ogni generazione; `elk/tests/gen{7,7.5}/`: istruzioni di confronto per la 7ª.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen70.xml`, `gen75.xml`, `gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
 
 - `intel_uncore.c`, `gt/intel_reset.c`, `gt/intel_workarounds.c`, `gt/intel_sseu.c`, `gt/intel_mocs.c`, `gt/intel_rps.c`, `gt/intel_gt_clock_utils.c`: sveglia, riavvio, correzioni, fusibili, cache, frequenza, orologio.
 - `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
+- `display/intel_pps.c`, `intel_dp_aux.c`, `intel_dp_link_training.c`, `intel_ddi.c`, `intel_ddi_buf_trans.c`, `g4x_dp.c`, `intel_dp.c`: corrente del pannello, canale di servizio, addestramento, uscite (`intel/screen.rs`).
+- `display/intel_display.c`, `intel_display_power.c`, `intel_display_power_well.c`, `intel_cdclk.c`, `intel_pch_refclk.c`, `intel_backlight.c`, `hsw_ips.c`, `i9xx_plane.c`: ordine di accensione, orologi, luce, immagine.
+- `gt/intel_ring_submission.c`, `gt/gen6_engine_cs.c`, `gt/gen7_renderclear.c`, `intel_clock_gating.c`: tutto ciò che è solo della 7ª.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
 Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:

@@ -493,7 +493,7 @@ impl App for Appunti {
         let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
-            let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_ref().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
+            let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_mut().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
             self.c.give(i, &w);
             fresh = true;
         }

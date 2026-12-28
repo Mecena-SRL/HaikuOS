@@ -71,6 +71,10 @@ fn vuole(r: Rect, least: (i32, i32)) -> (i32, i32) {
 struct Programma {
     n: u8,
     dati: Vec<Id>,
+    /// Riaperto mentre gira, coi file da aprire: glieli porta un altro avvio, dentro la stessa app.
+    altri: Option<Vec<Id>>,
+    /// Quello che la persona ha scritto nel Terminale dopo il suo nome, per il prossimo avvio.
+    parole: Vec<String>,
     run: Option<Run>,
     /// Le finestre che hanno già il loro foglio.
     prese: Vec<u32>,
@@ -96,7 +100,7 @@ struct Programma {
 /// Chi è fatto con Chromium (Chrome, Edge, WhatsApp): senza la sua sandbox (c'è la nostra) e senza l'avviso che lo dice
 /// (`--test-type`), disegnato dal processore dentro il processo che ha la finestra; e i suoi processi si aspettano a
 /// vicenda anche su un computer lento.
-const CROMO: &str = "--no-sandbox --test-type --disable-gpu --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
+const CROMO: &str = "--no-sandbox --test-type --disable-gpu --disable-software-rasterizer --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
@@ -110,6 +114,11 @@ impl Programma {
                 Ok(r) => self.run = Some(r),
                 Err(e) => self.fine = Some(e),
             }
+        }
+        if let Some((altri, a)) = self.altri.take().zip(crate::pacchetti::app(self.n)) {
+            let (args, altri) = self.argomenti(cx.fs, &a.entry, altri);
+            // Se non parte, l'app resta com'è: il file si può sempre aprire da lì.
+            let _ = self.run.as_mut().map(|r| r.ancora(cx.fs, &a.entry, &altri, &args));
         }
         let Some(r) = &mut self.run else { return };
         let s = r.screen();
@@ -159,16 +168,28 @@ impl Programma {
         }
     }
 
-    fn avvia(&self, cx: &mut Ctx) -> Result<Run, String> {
+    /// Quello che si scrive per avviare `entry` coi file `dati` e con le `parole`, e tutti i file che deve vedere.
+    fn argomenti(&mut self, fs: &Fs, entry: &str, mut dati: Vec<Id>) -> (Vec<String>, Vec<Id>) {
+        // Un programma Windows vuole i percorsi scritti a modo suo: `/Users/…` per VLC è una cartella dentro la sua.
+        let windows = crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows;
+        let nome = |i: Id| if windows { format!("C:{}", fs.path(i).replace('/', "\\")) } else { fs.path(i) };
+        let mut args: Vec<String> = entry.rsplit('/').next().map(Into::into).into_iter().chain(dati.iter().map(|&i| nome(i))).collect();
+        for p in core::mem::take(&mut self.parole) {
+            let file = fs.resolve(ROOT, &p).filter(|_| p.starts_with('/'));
+            dati.extend(file);
+            args.push(file.map_or(p, nome));
+        }
+        if ["chrome.exe", "msedge.exe"].iter().any(|e| entry.ends_with(e)) {
+            args.splice(1..1, CROMO.split(' ').map(Into::into));
+        }
+        (args, dati)
+    }
+
+    fn avvia(&mut self, cx: &mut Ctx) -> Result<Run, String> {
         let a = crate::pacchetti::app(self.n).ok_or("L'app non c'è più.")?;
         let origine = crate::pacchetti::origine(self.n);
         let windows = origine == haiku_pkg::Origin::Windows;
-        // Un programma Windows vuole i percorsi scritti a modo suo: `/Users/…` per VLC è una cartella dentro la sua.
-        let dati = self.dati.iter().map(|&i| cx.fs.path(i)).map(|p| if windows { format!("C:{}", p.replace('/', "\\")) } else { p });
-        let mut args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(dati).collect();
-        if a.entry.ends_with("chrome.exe") {
-            args.splice(1..1, CROMO.split(' ').map(Into::into));
-        }
+        let (args, dati) = self.argomenti(cx.fs, &a.entry, self.dati.clone());
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
         if matches!(origine, haiku_pkg::Origin::Linux | haiku_pkg::Origin::Mac) {
@@ -178,15 +199,15 @@ impl Programma {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
         }
-        if origine != haiku_pkg::Origin::Linux {
-            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        if origine == haiku_pkg::Origin::Mac {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema. Quelli di Windows chiedono a `theme.rs`.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
         let qui = if windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
-        Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))
+        Run::app(cx.fs, self.n, &a.entry, &dati, &args, &env, &qui, None, Some(Vec::new()))
     }
 
     fn tasto(&mut self, id: u32, code: u8, char: u32, down: bool, m: Mods) {
@@ -288,7 +309,7 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, altri: None, parole: Vec::new(), run: None, prese: Vec::new(), ora: None, senza: 0, vista: false, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
@@ -409,7 +430,7 @@ impl Finestra {
             Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
             None if self.scelta.is_none() && g.run.as_ref().is_some_and(|r| !r.asks_net()) => match (g.vista, ora.wrapping_sub(g.senza)) {
                 // Un programma grande su un computer lento ci mette un po'.
-                (false, 800..20_000) => tr("Si sta aprendo…").into(),
+                (false, 800..90_000) => tr("Si sta aprendo…").into(),
                 (_, 3000..) => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
                 _ => String::new(),
             },
@@ -427,6 +448,8 @@ fn tasto(k: Key, m: Mods) -> (u8, u32) {
             // Ctrl con una lettera scrive i caratteri da 1 a 26, con altro niente.
             (code, if !m.ctrl { c as u32 } else if su.is_ascii_uppercase() { su as u32 & 31 } else { 0 })
         }
+        // Il sistema li tiene per sé: non arrivano.
+        Key::Suono(_) => (0, 0),
         Key::Enter => (13, 13),
         Key::Esc => (27, 27),
         Key::Tab => (9, 9),
@@ -595,6 +618,29 @@ impl App for Finestra {
         core::mem::replace(&mut self.visto, visto) != visto
     }
 
+    fn give(&mut self, f: Id) -> bool {
+        let mut g = self.g.borrow_mut();
+        // Solo i programmi Linux sanno di essere già aperti. Il file 0 è nessun file.
+        if g.fine.is_some() || crate::pacchetti::origine(g.n) != haiku_pkg::Origin::Linux {
+            return false;
+        }
+        let v = if g.run.is_none() { &mut g.dati } else { g.altri.get_or_insert_default() };
+        v.extend(Some(f).filter(|&f| f != 0));
+        true
+    }
+
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.g.borrow_mut().run.as_mut().is_some_and(|r| r.avanza(fs, ns))
+    }
+
+    fn go(&mut self, parole: &str) {
+        let mut g = self.g.borrow_mut();
+        g.parole = parole.split('\0').map(Into::into).collect();
+        if g.run.is_some() {
+            g.altri.get_or_insert_default();
+        }
+    }
+
     fn background(&mut self, giu: bool) {
         if giu {
             self.fuoco(false);
@@ -671,7 +717,10 @@ impl App for Finestra {
         let Some((Head { from: l, high: h, .. }, fondo)) = self.testata() else { return };
         let b = self.g.borrow_mut().finestra(self.id).map(|w| {
             let righe = w.px.chunks_exact(w.w as usize).take(h as usize);
-            righe.flat_map(|q| &q[l as usize..(l + r.w).min(w.w) as usize]).map(|&c| if c == fondo { 0 } else { c }).collect::<Vec<u32>>()
+            // Chromium si disegna anche il filo in cima alla finestra: qui non serve.
+            let filo = w.px[l as usize];
+            let pulita = |(y, q): (usize, &[u32])| q[l as usize..(l + r.w).min(w.w) as usize].iter().map(|&c| if c == fondo || y == 0 && c == filo { 0 } else { c }).collect::<Vec<u32>>();
+            righe.enumerate().flat_map(pulita).collect::<Vec<u32>>()
         });
         if let Some(px) = b.filter(|b| r.w > 0 && b.len() == (r.w * h) as usize) {
             p.image(&Bitmap { w: r.w, h, px: px.into() }, r, 0);
