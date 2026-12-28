@@ -195,7 +195,8 @@ const begin = (d, scope, mode, strict) => {
 };
 /** Se non c'è più niente da fare, quello che ha cambiato vale. */
 const close = (x) => {
-  if (x.done || x.now || x.queue.length || !ready(x)) return;
+  if (x.done || x.now || x.queue.length) return;
+  if (!ready(x)) return ask(x, null, () => {}, null);
   try {
     if (x.up && x.d.meta.id) $.idbKeep(x.id, x.d.meta.id, x.d.name, $.pack(x.d.meta, [], [], ""));
   } catch (e) {

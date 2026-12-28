@@ -15,6 +15,7 @@ pub const JS_STORAGE: usize = 3;
 pub const JS_STREAM: usize = 4;
 pub const JS_WORKER: usize = 5;
 pub const JS_IDB: usize = 6;
+pub const JS_TABS: usize = 7;
 
 /// Dove la pagina ha chiesto di andare.
 pub enum Go {
@@ -279,6 +280,7 @@ impl Interp {
         } else {
             h.past[h.here].scroll = old;
             h.past.truncate(h.here + 1);
+            h.after = 0;
             h.past.push(spot);
             h.here += 1;
         }
@@ -508,7 +510,7 @@ pub static TOOLS: &[Def] = &[
         Ok(Value::Undef)
     }),
     Def("state", 0, |it, _, _| Ok(it.host.past[it.host.here].state.clone())),
-    Def("depth", 0, |it, _, _| Ok((it.host.before + it.host.past.len()).into())),
+    Def("depth", 0, |it, _, _| Ok((it.host.before + it.host.past.len() + it.host.after).into())),
     Def("step", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; it.host.go = Some(if n == 0.0 || n.is_nan() { Go::Reload } else { Go::Step(n as i32) }); Ok(Value::Undef) }),
     Def("ownScroll", 1, |it, _, a| { if let Some(v) = a.first() { it.host.own_scroll = truthy(v) } Ok(it.host.own_scroll.into()) }),
     Def("random", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; let b = random(it, n as usize); Ok(it.new_view(typed::U8, b)) }),

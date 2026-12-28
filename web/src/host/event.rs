@@ -142,6 +142,7 @@ impl Interp {
     }
     fn put_slot(&mut self, ears: O, ty: &str, f: Value) {
         self.host.ears += 1;
+        storage::keen(self, ty);
         let (n, k) = (self.host.ears, self.atoms.get(ty));
         let v = self.ear_list(ears);
         match v.iter_mut().find(|e| e.fl & SLOT != 0 && e.ty.as_str() == ty) {
@@ -665,6 +666,7 @@ pub static TARGET: &[Def] = &[
         }
         it.host.ears += 1;
         let (n, ty) = (it.host.ears, it.atoms.of(&ty));
+        storage::keen(it, ty.as_str());
         let Some(ears) = it.ears(t, true) else { return Ok(Value::Undef) };
         let v = it.ear_list(ears);
         if !v.iter().any(|e| e.fl & SLOT == 0 && e.fl & CAPTURE == fl & CAPTURE && e.f.obj() == f.obj() && e.ty.as_str() == ty.as_str()) {

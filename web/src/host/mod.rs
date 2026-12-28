@@ -205,8 +205,9 @@ pub struct Host {
     /// Le voci della cronologia dentro questa pagina (`pushState`): indirizzo e stato; `here` = dove siamo.
     past: Vec<window::Spot>,
     here: usize,
-    /// Quante pagine ci sono prima di questa nella cronologia della scheda.
+    /// Quante pagine ci sono prima e dopo di questa nella cronologia della scheda.
     pub before: usize,
+    pub after: usize,
     /// `history.scrollRestoration = "manual"`: tornando indietro lo scorrimento lo rimette la pagina.
     own_scroll: bool,
     /// Dove la pagina ha chiesto di andare.
@@ -402,8 +403,8 @@ impl Host {
 /// Classi scritte in JavaScript: i nomi globali che creano, e il codice.
 static JS: &[(&str, &str)] = &[
     ("URLSearchParams Headers Request Response FormData Blob File FileList FileReader XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget TextEncoder TextDecoder WebSocket EventSource", include_str!("net.js")),
-    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus LockManager PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
-      CredentialsContainer MessagePort MessageChannel BroadcastChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
+    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
+      CredentialsContainer MessagePort MessageChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
       ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
       Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
     ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
@@ -414,6 +415,7 @@ static JS: &[(&str, &str)] = &[
     // solo dentro un worker
     ("", include_str!("worker.js")),
     ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
+    ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
 ];
 
 impl Interp {

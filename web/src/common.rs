@@ -1,8 +1,11 @@
 //! Quello che le pagine aperte di un sito si dividono: le basi di dati di IndexedDB, chi le tiene aperte, chi aspetta di
-//! cambiarle, le transazioni in corso. Ogni pagina (o worker) ha un posto: quando se ne va, quello che teneva torna libero.
+//! cambiarle, le transazioni in corso, le serrature (`navigator.locks`) e la posta fra una scheda e l'altra. Ogni pagina
+//! (o worker) ha un posto: quando se ne va, quello che teneva torna libero.
 use crate::storage::{key, wide, Origin, Shared};
 use crate::vault::{Full, Undo, Vault};
-use alloc::collections::BTreeMap;
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -19,7 +22,8 @@ struct Conn {
     call: Option<(u64, u64)>,
     told: bool,
 }
-/// Una transazione: quali archivi, se li cambia, e com'erano prima.
+/// Una transazione: quali archivi, se li cambia, e com'erano prima. Una serratura è una transazione sull'archivio `LOCK`
+/// di una base di dati che si chiama come lei.
 struct Tx {
     id: u32,
     seat: u32,
@@ -28,6 +32,24 @@ struct Tx {
     write: bool,
     undo: Option<Undo>,
 }
+const LOCK: u32 = u32::MAX;
+
+/// Un posto preso.
+#[derive(Default)]
+struct Place {
+    /// La pagina dorme nella cronologia.
+    asleep: bool,
+    /// Mentre dormiva è successo qualcosa che doveva sapere: chi ci torna la riapre da capo.
+    lost: bool,
+    /// Le stanze che ascolta, la posta da leggere, e quanto pesa.
+    rooms: BTreeSet<Box<str>>,
+    post: Vec<Post>,
+    weight: usize,
+}
+/// Una lettera: in che stanza, e i byte.
+type Post = (Rc<str>, Rc<[u8]>);
+/// Byte che una pagina può avere da leggere: quello che arriva di più si perde.
+const POST: usize = 16 << 20;
 
 #[derive(Default)]
 pub struct Common {
@@ -39,8 +61,7 @@ pub struct Common {
     conns: Vec<Conn>,
     /// In ordine di nascita.
     txs: Vec<Tx>,
-    /// I posti presi; vero = la pagina dorme nella cronologia.
-    seats: BTreeMap<u32, bool>,
+    seats: BTreeMap<u32, Place>,
 }
 
 impl Common {
@@ -66,7 +87,7 @@ impl Common {
     /// Tocca a lui? Chi dorme non fa aspettare nessuno.
     pub fn first(&self, id: u32) -> bool {
         let Some(me) = self.asks.iter().find(|a| a.0 == id) else { return false };
-        self.asks.iter().find(|a| a.2 == me.2 && self.seats.get(&a.1) == Some(&false)).is_some_and(|a| a.0 == id)
+        self.asks.iter().find(|a| a.2 == me.2 && self.seats.get(&a.1).is_some_and(|p| !p.asleep)).is_some_and(|a| a.0 == id)
     }
     pub fn served(&mut self, id: u32) {
         self.asks.retain(|a| a.0 != id);
@@ -84,10 +105,15 @@ impl Common {
         self.conns.retain(|c| c.id != id);
         self.news += 1;
     }
-    /// Chiede a chi tiene aperta una base di dati di chiuderla.
+    /// Chiede a chi tiene aperta una base di dati di chiuderla: chi dorme non può rispondere, e la perde.
     pub fn call(&mut self, base: &str, old: u64, new: u64) {
-        let seats = &self.seats;
-        self.conns.retain(|c| c.base != base || seats.get(&c.seat) == Some(&false));
+        self.conns.retain(|c| match self.seats.get_mut(&c.seat) {
+            Some(p) if p.asleep && c.base == base => {
+                p.lost = true;
+                false
+            }
+            _ => true,
+        });
         for c in self.conns.iter_mut().filter(|c| c.base == base) {
             (c.call, c.told) = (Some((old, new)), false);
         }
@@ -123,19 +149,78 @@ impl Common {
         let me = &self.txs[i];
         Some(!self.txs[..i].iter().any(|t| t.base == me.base && (t.write || me.write) && t.scope.iter().any(|s| me.scope.contains(s))))
     }
+    /// Una pagina ha ancora transazioni in corso? (Le serrature non contano.)
+    pub fn busy(&self, seat: u32) -> bool {
+        self.txs.iter().any(|t| t.seat == seat && t.scope != [LOCK])
+    }
+
+    // ── Serrature ─────────────────────────────────────────────────────────────────────────
+
+    /// Si mette in fila per una serratura: [`Common::free`] dice quando è sua. `steal` = la toglie a chi ce l'ha.
+    pub fn lock(&mut self, seat: u32, name: &str, shared: bool, steal: bool) -> u32 {
+        let id = self.next();
+        let t = Tx { id, seat, base: name.into(), scope: alloc::vec![LOCK], write: !shared, undo: None };
+        if steal {
+            let had: Vec<u32> = self.locks().filter(|l| l.1 == name && l.4).map(|l| l.0).collect();
+            self.txs.retain(|t| !had.contains(&t.id));
+            self.txs.insert(0, t);
+        } else {
+            self.txs.push(t);
+        }
+        self.news += 1;
+        id
+    }
+    /// Ogni serratura: numero, nome, se si può tenere in tanti, di chi è, se ce l'ha già.
+    pub fn locks(&self) -> impl Iterator<Item = (u32, &str, bool, u32, bool)> {
+        self.txs.iter().filter(|t| t.scope == [LOCK]).map(|t| (t.id, &*t.base, !t.write, t.seat, self.free(t.id) == Some(true)))
+    }
+
+    // ── Posta fra le schede ───────────────────────────────────────────────────────────────
+
+    /// Una pagina ascolta una stanza, o smette.
+    pub fn join(&mut self, seat: u32, room: &str, on: bool) {
+        let Some(p) = self.seats.get_mut(&seat) else { return };
+        if on { p.rooms.insert(room.into()); } else { p.rooms.remove(room); }
+    }
+    /// Qualcun altro ascolta questa stanza?
+    pub fn heard(&self, seat: u32, room: &str) -> bool {
+        self.seats.iter().any(|(id, p)| *id != seat && p.rooms.contains(room))
+    }
+    /// Una lettera per tutti gli altri che ascoltano una stanza. Chi dorme trova al risveglio quelle di `localStorage`
+    /// (`s`); a un canale avrebbe dovuto rispondere: è persa.
+    pub fn post(&mut self, seat: u32, room: &str, b: &[u8]) {
+        let m: Post = (room.into(), b.into());
+        for p in self.seats.iter_mut().filter(|(id, p)| **id != seat && p.rooms.contains(room)).map(|p| p.1) {
+            let weight = p.weight + b.len() + 64;
+            if p.asleep && room != "s" || weight > POST {
+                p.lost = true;
+            } else {
+                p.post.push(m.clone());
+                p.weight = weight;
+            }
+        }
+        self.news += 1;
+    }
+    pub fn letters(&mut self, seat: u32) -> Vec<Post> {
+        self.seats.get_mut(&seat).map_or(Vec::new(), |p| {
+            p.weight = 0;
+            core::mem::take(&mut p.post)
+        })
+    }
 }
 
 impl Origin {
     /// Prende un posto.
     pub fn sit(&mut self) -> u32 {
         let id = self.common.next();
-        self.common.seats.insert(id, false);
+        self.common.seats.insert(id, Place::default());
         id
     }
     /// Lascia andare le transazioni di una pagina, e se la pagina finisce anche il resto.
     fn leave(&mut self, seat: u32, all: bool) {
         for t in self.common.txs.extract_if(.., |t| t.seat == seat) {
             t.undo.into_iter().for_each(|u| self.vault.rollback(u));
+            self.common.seats.get_mut(&seat).into_iter().for_each(|p| p.lost = true);
         }
         if all {
             self.common.conns.retain(|c| c.seat != seat);
@@ -146,9 +231,11 @@ impl Origin {
     }
     /// I dati non ci sono più: neanche chi li teneva aperti.
     pub fn forget_all(&mut self) {
-        self.common.txs.clear();
-        self.common.conns.clear();
-        self.common.news += 1;
+        let c = &mut self.common;
+        c.txs.retain(|t| t.scope == [LOCK]);
+        c.conns.clear();
+        c.seats.values_mut().for_each(|p| p.lost = p.asleep);
+        c.news += 1;
     }
 
     /// Cambia l'archivio dentro una transazione; `None` = non c'è più.
@@ -203,11 +290,21 @@ impl Seat {
         let n = self.store.borrow().common.news;
         core::mem::replace(&mut self.seen, n) != n
     }
-    /// La pagina va a dormire nella cronologia, o si sveglia.
-    pub fn sleep(&self, on: bool) {
+    /// La pagina ha transazioni in corso?
+    pub fn busy(&self) -> bool {
+        self.store.borrow().common.busy(self.id)
+    }
+    /// La pagina va a dormire nella cronologia, o si sveglia. Falso = non può tornare com'era: teneva qualcosa che serve
+    /// agli altri, o intanto è successo qualcosa che doveva sapere.
+    pub fn sleep(&self, on: bool) -> bool {
         let mut o = self.store.borrow_mut();
-        o.common.seats.insert(self.id, on);
-        o.leave(self.id, false);
+        if on {
+            o.leave(self.id, false);
+        }
+        o.common.seats.get_mut(&self.id).is_some_and(|p| {
+            p.asleep = on;
+            !p.lost
+        })
     }
 }
 impl Drop for Seat {

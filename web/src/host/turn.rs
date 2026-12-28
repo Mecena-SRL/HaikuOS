@@ -6,6 +6,8 @@ use net::Answer;
 
 /// Tempo di calcolo di un giro, in millisecondi: quello che resta aspetta il prossimo.
 pub(super) const BUDGET: f64 = 12.0;
+/// Quanto può durare l'addio di una pagina che sta ancora scrivendo nel suo archivio.
+const LAST: f64 = 50.0;
 /// Una pagina che in un giro spende così tanti passi in stili e impaginazione (più di un decimo di secondo) si rifà più di
 /// rado: intanto il resto del sistema va avanti. Il riposo è tre volte il tempo speso.
 const DEAR: i64 = 1 << 22;
@@ -132,8 +134,12 @@ impl Interp {
             self.outside(|it| it.tell_window("Event", if on { "online" } else { "offline" }, &[]));
         }
     }
-    /// La pagina esce di scena (e intanto può salvare), o ci torna com'era.
-    pub fn pass(&mut self, back: bool) {
+    /// La pagina esce di scena (e intanto può salvare), o ci torna com'era. Falso = non può tornare: teneva qualcosa che
+    /// serve alle altre schede del sito, o mentre dormiva è successo qualcosa che doveva sapere.
+    pub fn pass(&mut self, back: bool) -> bool {
+        if back && self.host.seat.as_ref().is_some_and(|s| !s.sleep(false)) {
+            return false;
+        }
         self.outside(|it| {
             if back {
                 it.wake_media();
@@ -148,8 +154,18 @@ impl Interp {
                 let doc = it.wrap(Document::ROOT);
                 let e = it.new_event("PageTransitionEvent", "pageshow", 0, &[("persisted", true.into())]);
                 it.dispatch_as(e, it.global, doc);
+                return;
+            }
+            // le transazioni cominciate finiscono, se fanno in fretta
+            let end = it.clock() + LAST;
+            while it.halt.is_none() && it.host.seat.as_ref().is_some_and(|s| s.busy()) && it.clock() < end {
+                it.fresh();
+                if !it.fire(it.vclock, false) {
+                    break;
+                }
             }
         });
+        back || self.host.seat.as_ref().is_none_or(|s| s.sleep(true))
     }
     /// Un altro punto della stessa pagina.
     pub fn go_to(&mut self, url: &str) {

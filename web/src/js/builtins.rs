@@ -624,6 +624,7 @@ impl Interp {
     pub fn fire(&mut self, limit: f64, skip: bool) -> bool {
         // un'altra pagina del sito ha cambiato qualcosa che questa può aspettare
         if self.host.seat.as_mut().is_some_and(|s| s.news()) {
+            self.said(crate::host::window::JS_TABS, "tabNews", &[]);
             self.said(crate::host::window::JS_IDB, "idbNews", &[]);
             return true;
         }

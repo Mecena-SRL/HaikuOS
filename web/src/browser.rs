@@ -853,6 +853,7 @@ impl Browser {
             t.entries.push(e);
         }
         if let Some(it) = &mut it {
+            it.host.after = t.entries.len() - 1 - at;
             self.look(i, it);
         }
         self.tabs[i].entries[at].live = it;
@@ -868,8 +869,12 @@ impl Browser {
         let t = &mut self.tabs[i];
         (t.reader, t.go) = (None, None);
         if let Some(it) = t.page_mut() {
-            it.pass(false);
+            let kept = it.pass(false);
             self.console.append(&mut it.log);
+            if !kept {
+                let at = t.index;
+                t.entries[at].sleep();
+            }
         }
     }
     /// Restano vive le pagine vicine nella cronologia; con poca memoria solo quelle che si vedono.
@@ -886,13 +891,19 @@ impl Browser {
     /// La scheda torna su una voce: se era rimasta viva lo viene a sapere, se no si riapre com'era arrivata.
     fn wake<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
         let t = &mut self.tabs[i];
-        let at = t.index;
+        let (at, all) = (t.index, t.entries.len());
         let Some(e) = t.entries.get_mut(at) else { return false };
         if let Some(it) = &mut e.live {
-            it.pass(true);
-        } else if let Some(source) = e.source.take() {
+            it.host.after = all - 1 - at;
+            if it.pass(true) {
+                return true;
+            }
+        }
+        e.sleep();
+        if let Some(source) = e.source.take() {
             let e = Entry { source: Some(source), title: e.title.clone(), theme: e.theme, scroll: e.scroll, plain: e.plain, ..Entry::new(e.url.clone(), None, e.security) };
-            let it = self.open(i, at, &e, None);
+            let mut it = self.open(i, at, &e, None);
+            it.host.after = all - 1 - at;
             self.tabs[i].entries[at] = Entry { live: Some(it), ..e };
         } else if let Ok(u) = Url::parse(&e.url) {
             self.load(client, i, Request::get(u), None, true);
@@ -1040,6 +1051,8 @@ impl Browser {
         self.console.drain(..self.console.len() - keep);
         let t = &mut self.tabs[i];
         let private = t.private;
+        // una voce nuova dentro la pagina toglie quelle che c'erano avanti
+        t.entries.truncate(t.index + 1 + it.host.after);
         let e = &mut t.entries[t.index];
         if e.scroll > 0.0 && (it.host.max_scroll() >= e.scroll || it.host.ready == 3) {
             it.scroll_to(None, None, Some(take(&mut e.scroll) as f64));

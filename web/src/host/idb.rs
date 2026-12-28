@@ -1,8 +1,8 @@
 //! IndexedDB, la parte vicina ai dati: le chiavi come byte che stanno in ordine, i valori lungo un percorso, gli indici, gli
 //! intervalli. Le classi e l'ordine delle richieste sono in `idb.js`; chi aspetta chi, in `crate::common`.
-use super::storage::{done, store};
+use super::storage::{done, seat, store};
 use super::*;
-use crate::common::{Seat, DATA};
+use crate::common::DATA;
 use crate::storage::{Origin, Shared};
 use crate::vault::{num, take_num, Full, Spot, Undo, Vault};
 use alloc::collections::BTreeSet;
@@ -293,14 +293,6 @@ fn int(it: &mut Interp, a: &[Value], i: usize) -> Result<u32, Value> {
 }
 fn view(it: &mut Interp, b: &[u8]) -> Value {
     it.new_view(U8, b.to_vec())
-}
-/// L'archivio del sito e il posto della pagina, che lo prende la prima volta.
-fn seat(it: &mut Interp) -> Result<(Shared, u32), Value> {
-    let st = store(it)?;
-    // con tante cose aperte anche cercare costa
-    it.host.doc.toil(st.borrow().common.len() / 8);
-    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone()));
-    Ok((st, s.id))
 }
 /// Gli indici: un elenco di coppie nome e descrizione.
 fn indexes(it: &mut Interp, v: &Value) -> Result<Vec<Index>, Value> {

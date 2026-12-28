@@ -2,6 +2,7 @@
 //! costruisce la Cache API e i service worker. I dati stanno nel Browser (`crate::storage`): qui c'è solo il blocco
 //! dell'origine della pagina.
 use super::*;
+use crate::common::Seat;
 use crate::storage::{secure_origin, Cached, Shared, Worker, ACTIVE};
 use crate::url::Url;
 use crate::vault::Full;
@@ -27,10 +28,32 @@ fn this(it: &mut Interp, t: &Value) -> Result<Shared, Value> {
 }
 fn put(it: &mut Interp, b: &Shared, k: &str, v: Option<&str>) -> Res {
     it.room(4 * (k.len() + v.map_or(0, |v| v.len())), FULL)?;
-    match b.borrow_mut().set_local(k, v) {
-        Ok(()) => Ok(Value::Undef),
-        Err(Full) => it.dom_error("QuotaExceededError", &brief!("Failed to execute 'setItem' on 'Storage': Setting the value of '{k}' exceeded the quota.")),
+    let old = heard(it, b).then(|| b.borrow_mut().local().get(k).map(Value::from)).flatten();
+    let same = old.as_ref().and_then(|o| o.str()).map(|o| o.as_str()) == v;
+    if b.borrow_mut().set_local(k, v).is_err() {
+        return it.dom_error("QuotaExceededError", &brief!("Failed to execute 'setItem' on 'Storage': Setting the value of '{k}' exceeded the quota."));
     }
+    if same { Ok(Value::Undef) } else { tell(it, b, [Some(k.into()), old, v.map(Value::from)]) }
+}
+fn wipe(it: &mut Interp, b: &Shared) -> Res {
+    b.borrow_mut().clear_local();
+    tell(it, b, [None, None, None])
+}
+/// Un'altra scheda vuole sapere quando `localStorage` cambia?
+fn heard(it: &Interp, b: &Shared) -> bool {
+    it.host.store.as_ref().is_some_and(|s| Rc::ptr_eq(s, b)) && b.borrow().common.heard(it.host.seat.as_ref().map_or(0, |s| s.id), "s")
+}
+/// Glielo dice: la chiave (niente = è stato svuotato), com'era, com'è.
+fn tell(it: &mut Interp, b: &Shared, v: [Option<Value>; 3]) -> Res {
+    if heard(it, b) {
+        let mut v: Vec<Value> = v.into_iter().map(|v| v.unwrap_or(Value::Null)).collect();
+        v.push(it.host.url.as_str().into());
+        let v = it.new_array(v);
+        let m = it.freeze(&v, &[], "")?;
+        it.room(m.len(), FULL)?;
+        b.borrow_mut().common.post(it.host.seat.as_ref().map_or(0, |s| s.id), "s", &m);
+    }
+    Ok(Value::Undef)
 }
 pub static STORE: &[Def] = &[
     Def("get length", 0, |it, t, _| Ok(this(it, t)?.borrow_mut().local().len().into())),
@@ -38,7 +61,7 @@ pub static STORE: &[Def] = &[
     Def("getItem", 1, |it, t, a| { let (b, k) = (this(it, t)?, it.arg_str(a, 0)?); let mut b = b.borrow_mut(); Ok(b.local().get(k.as_str()).map_or(Value::Null, Value::from)) }),
     Def("setItem", 2, |it, t, a| { let (b, k, v) = (this(it, t)?, it.arg_str(a, 0)?, it.arg_str(a, 1)?); put(it, &b, k.as_str(), Some(v.as_str())) }),
     Def("removeItem", 1, |it, t, a| { let (b, k) = (this(it, t)?, it.arg_str(a, 0)?); put(it, &b, k.as_str(), None) }),
-    Def("clear", 0, |it, t, _| { this(it, t)?.borrow_mut().clear_local(); Ok(Value::Undef) }),
+    Def("clear", 0, |it, t, _| { let b = this(it, t)?; wipe(it, &b) }),
 ];
 
 /// `localStorage.nome`
@@ -81,6 +104,20 @@ pub(super) fn store(it: &mut Interp) -> Result<Shared, Value> {
     match it.host.store.clone() {
         Some(s) => Ok(s),
         None => it.dom_error("SecurityError", "Access to storage is not allowed from this context."),
+    }
+}
+/// L'archivio del sito e il posto della pagina, che lo prende la prima volta.
+pub(super) fn seat(it: &mut Interp) -> Result<(Shared, u32), Value> {
+    let st = store(it)?;
+    // con tante cose aperte anche cercare costa
+    it.host.doc.toil(st.borrow().common.len() / 8);
+    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone()));
+    Ok((st, s.id))
+}
+/// Qualcuno ascolta un evento `ty`: `storage` arriva dalle altre schede.
+pub(super) fn keen(it: &mut Interp, ty: &str) {
+    if ty == "storage" && it.host.store.is_some() && it.load_js(window::JS_TABS).is_ok() {
+        seat(it).into_iter().for_each(|(st, me)| st.borrow_mut().common.join(me, "s", true));
     }
 }
 /// Fatto, o non c'era posto.
@@ -175,6 +212,53 @@ pub static TOOLS: &[Def] = &[
     Def("workersNow", 0, |it, _, _| {
         let s = store(it)?;
         let v = s.borrow().workers.iter().flat_map(|w| [Value::Int(w.id as i32), Value::from(&*w.scope), Value::from(&*w.url), Value::Int(w.state as i32), w.module.into()]).collect();
+        Ok(it.new_array(v))
+    }),
+    // fra le schede: ascoltare una stanza (o smettere), scrivere a chi l'ascolta, leggere quello che è arrivato (stanza, byte…).
+    // Un'origine opaca è da sola
+    Def("roomJoin", 2, |it, _, a| {
+        let r = it.arg_str(a, 0)?;
+        it.room(r.bytes() * 2 + 128, FULL)?;
+        if it.host.store.is_some() {
+            let (st, me) = seat(it)?;
+            st.borrow_mut().common.join(me, r.as_str(), truthy(arg(a, 1)));
+        }
+        Ok(Value::Undef)
+    }),
+    Def("roomPost", 2, |it, _, a| {
+        let r = it.arg_str(a, 0)?;
+        it.room(it.bytes_of(arg(a, 1)).map_or(0, |b| b.len()), FULL)?;
+        if it.host.store.is_some() {
+            let (st, me) = seat(it)?;
+            st.borrow_mut().common.post(me, r.as_str(), it.bytes_of(arg(a, 1)).unwrap_or(&[]));
+        }
+        Ok(Value::Undef)
+    }),
+    Def("roomMail", 0, |it, _, _| {
+        let (st, me) = seat(it)?;
+        let (post, base) = (st.borrow_mut().common.letters(me), it.temps.len());
+        let mut v = Vec::new();
+        for (room, b) in post {
+            it.room(b.len(), FULL)?;
+            let b = it.new_view(typed::U8, b.to_vec());
+            it.hold(&b);
+            v.extend([Value::from(&*room), b]);
+        }
+        it.temps.truncate(base);
+        Ok(it.new_array(v))
+    }),
+    // serrature: nome, se si può tenere in tanti, se la toglie a chi ce l'ha. Torna un numero, come una transazione
+    Def("lockAsk", 3, |it, _, a| {
+        let n = it.arg_str(a, 0)?;
+        it.room(n.bytes() + 128, FULL)?;
+        let (st, me) = seat(it)?;
+        let id = st.borrow_mut().common.lock(me, n.as_str(), truthy(arg(a, 1)), truthy(arg(a, 2)));
+        Ok(Value::num(id as f64))
+    }),
+    // ognuna: nome, se si può tenere in tanti, di chi è, se ce l'ha già
+    Def("lockList", 0, |it, _, _| {
+        let (st, _) = seat(it)?;
+        let v = st.borrow().common.locks().flat_map(|l| [Value::from(l.1), l.2.into(), Value::from(&*l.3.to_string()), l.4.into()]).collect();
         Ok(it.new_array(v))
     }),
     Def("controlled", 0, |it, _, _| Ok(it.host.ruled.into())),

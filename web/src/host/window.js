@@ -165,23 +165,6 @@ class PermissionStatus extends EventTarget {
   state = "prompt";
 }
 ons(PermissionStatus.prototype, "change");
-/** Un nome alla volta: chi chiede aspetta che finisca chi lo tiene. */
-class LockManager {
-  #held = new Map();
-  request(name, o, f = o) {
-    const old = this.#held.get(name) ?? P.resolve();
-    if (o?.ifAvailable && this.#held.has(name)) return P.resolve(f(null));
-    const run = old.then(() => f({ name, mode: o?.mode ?? "exclusive" })), done = run.then(() => {}, () => {}).then(() => {
-      if (this.#held.get(name) === done) this.#held.delete(name);
-    });
-    this.#held.set(name, done);
-    return run;
-  }
-  async query() {
-    return { held: [...this.#held.keys()].map((name) => ({ name, mode: "exclusive" })), pending: [] };
-  }
-}
-
 const b64 = (b) => new Uint8Array(b).toBase64({ alphabet: "base64url", omitPadding: true });
 class PublicKeyCredential {
   type = "public-key";
@@ -247,9 +230,8 @@ class Navigator {
 read(Navigator.prototype, {
   userAgent: "Mozilla/5.0 (X11; HaikuOS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", appName: "Netscape", appVersion: "5.0", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", vendor: "Google Inc.", platform: "Linux x86_64",
   language: "it-IT", languages: freeze(["it-IT", "it", "en-US", "en"]), cookieEnabled: true, doNotTrack: "1", globalPrivacyControl: true, hardwareConcurrency: 2, maxTouchPoints: 0, deviceMemory: 4, webdriver: false, pdfViewerEnabled: false, plugins: freeze([]), mimeTypes: freeze([]),
-  onLine: () => $.online(), clipboard: new Clipboard(), locks: new LockManager(), userActivation: { hasBeenActive: true, isActive: false }, connection: empty({ effectiveType: "4g", rtt: 50, downlink: 10, saveData: false }), credentials: new CredentialsContainer(),
+  onLine: () => $.online(), clipboard: new Clipboard(), locks: () => ($.use(7), $.locks), storage: () => ($.use(7), $.depot), userActivation: { hasBeenActive: true, isActive: false }, connection: empty({ effectiveType: "4g", rtt: 50, downlink: 10, saveData: false }), credentials: new CredentialsContainer(),
   permissions: { query: async ({ name }) => assign(new PermissionStatus(), { name }) },
-  storage: { estimate: async () => { const [usage, quota] = $.usage(); return { usage, quota }; }, persist: async () => $.usage()[2], persisted: async () => $.usage()[2] },
   mediaDevices: empty({ enumerateDevices: async () => [], getUserMedia: () => deny("NotFoundError", "Requested device not found"), getSupportedConstraints: () => ({}) }),
   geolocation: { getCurrentPosition: (_, no) => no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), watchPosition: (_, no) => (no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), 1), clearWatch() {} },
   userAgentData: { brands, mobile: false, platform: "Linux", getHighEntropyValues: async (v) => assign({ brands, mobile: false, platform: "Linux" }, ...v.map((k) => ({ [k]: info[k] }))), toJSON: () => ({ brands, mobile: false, platform: "Linux" }) },
@@ -378,23 +360,6 @@ $.unseal = ([b, ids, to], mail) => {
   if (to) return far.get(to)?.postMessage(data, ports);
   return { data, ports };
 };
-const rooms = new Map();
-class BroadcastChannel extends EventTarget {
-  constructor(name) {
-    super();
-    read(this, { name: `${name}` });
-    if (!rooms.has(this.name)) rooms.set(this.name, new Set());
-    rooms.get(this.name).add(this);
-  }
-  postMessage(data) {
-    const b = $.pack(data, [], [], onto("BroadcastChannel"));
-    for (const c of rooms.get(this.name)) if (c !== this) task(message, c, $.unpack(b, []), { origin: location.origin });
-  }
-  close() {
-    rooms.get(this.name).delete(this);
-  }
-}
-ons(BroadcastChannel.prototype, "message messageerror");
 // senza un altro filo, un worker non parte: la pagina riceve l'errore e fa da sola
 class Worker extends EventTarget {
   constructor() {
@@ -1038,8 +1003,8 @@ const CSS = {
 for (const u of ["px", "em", "rem", "percent", "vw", "vh", "deg", "s", "ms", "number", "fr"]) CSS[u] = (value) => ({ value, unit: u, toString: () => `${value}${{ percent: "%", number: "" }[u] ?? u}` });
 
 give({
-  AbortSignal, AbortController, MediaQueryList, VisualViewport, Screen, ScreenOrientation, Navigator, History, Crypto, Clipboard, ClipboardItem, PermissionStatus, LockManager, PublicKeyCredential, AuthenticatorAttestationResponse, AuthenticatorAssertionResponse, CredentialsContainer,
-  MessagePort, MessageChannel, BroadcastChannel, Worker, SharedWorker, Notification, DataTransfer, CustomElementRegistry, ElementInternals, PerformanceObserver, ReportingObserver, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
+  AbortSignal, AbortController, MediaQueryList, VisualViewport, Screen, ScreenOrientation, Navigator, History, Crypto, Clipboard, ClipboardItem, PermissionStatus, PublicKeyCredential, AuthenticatorAttestationResponse, AuthenticatorAssertionResponse, CredentialsContainer,
+  MessagePort, MessageChannel, Worker, SharedWorker, Notification, DataTransfer, CustomElementRegistry, ElementInternals, PerformanceObserver, ReportingObserver, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
   CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSKeyframesRule, CSSImportRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSStyleSheet, MediaList, FontFace, FontFaceSet, Image, Option, Audio, TimeRanges, TextTrackList,
   visualViewport, trustedTypes, CSS, screen: new Screen(), navigator: new Navigator(), history: new History(), crypto: new Crypto(), customElements: new CustomElementRegistry(),
 });
