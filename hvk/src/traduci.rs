@@ -46,8 +46,9 @@ pub struct Figura<'a> {
 
 /// Ciò che sta fuori dal programma: chi disegna o fa partire un calcolo sa dove si trova.
 pub trait Mondo<'a> {
-    /// Un numero che entra: qui (`punto` 0), nel pixel accanto a destra o sinistra (1), sopra o sotto (2).
-    fn entra(&self, g: &'a Writer, n: &Numero, punto: usize) -> Esito<U<'a>>;
+    /// Un numero che entra: qui (`punto` 0), nel pixel accanto a destra o sinistra (1), sopra o sotto (2). E in che posto del pixel, se
+    /// non è quello che dice lui.
+    fn entra(&self, g: &'a Writer, n: &Numero, punto: usize, dove: Option<Dove<'a>>) -> Esito<U<'a>>;
     /// Da che parte sono quei due pixel: 1 o -1.
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2];
     /// La memoria di una risorsa, la numero `quale` se sono tante.
@@ -63,10 +64,20 @@ pub trait Mondo<'a> {
     }
 }
 
+/// Un posto dentro al pixel.
+#[derive(Clone, Copy)]
+pub enum Dove<'a> {
+    /// Uno che il triangolo copre di sicuro.
+    Coperto,
+    Campione(U<'a>),
+    /// Lontano così dal centro.
+    Dal(F<'a>, F<'a>),
+}
+
 /// Un mondo in cui tutto vale zero.
 pub(crate) struct Vuoto;
 impl<'a> Mondo<'a> for Vuoto {
-    fn entra(&self, g: &'a Writer, _: &Numero, _: usize) -> Esito<U<'a>> {
+    fn entra(&self, g: &'a Writer, _: &Numero, _: usize, _: Option<Dove<'a>>) -> Esito<U<'a>> {
         Ok(g.k(0))
     }
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2] {
@@ -371,9 +382,9 @@ impl<'a, 'p> Giro<'a, 'p> {
             if self.vero() && !p.studio.letto(*s) {
                 continue;
             }
-            self.stato[*s as usize] = self.mondo.entra(g, n, 0)?;
+            self.stato[*s as usize] = self.mondo.entra(g, n, 0, None)?;
             for punto in self.punti(POSTI + s).skip(1) {
-                let v = self.mondo.entra(g, n, punto)?;
+                let v = self.mondo.entra(g, n, punto, None)?;
                 self.stato_vicino[punto - 1].insert(*s, v);
             }
         }

@@ -66,8 +66,18 @@ fn prova(pcm: &mut [u8], esiti: &[AtomicU64; 6]) -> Option<()> {
         segna(4, presi as u64);
     }
     segna(0, 3);
+    // Chi dopo `IDLE` apre un suono ha da fare: il sistema non lo addormenta, neanche se poi calcola a lungo. Prima si
+    // consuma la sveglia che arriva dal tubo quasi vuoto, se no lo sveglierebbe lei.
+    let calcola = || (0..200_000).for_each(|_| core::hint::spin_loop());
+    pcm[..4].fill(0);
+    casse.dati(4)?;
+    calcola();
+    aspetta();
+    calcola();
+    aspetta();
     // Quattro suoni insieme: con quello aperto, altri tre. Il microfono di prima è già chiuso.
     let altri = [(); 4].map(|_| Suono::apri(CASSE, HZ, 2, S16, 20));
+    calcola();
     segna(5, (altri.iter().flatten().count() == 3 && altri[3].is_none()) as u64);
     drop(altri);
     segna(0, 4);

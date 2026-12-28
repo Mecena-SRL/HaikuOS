@@ -5,7 +5,7 @@ use crate::istanza::Dispositivo;
 use crate::memoria::Buffer;
 use crate::vk::*;
 use crate::{di, fila};
-use h3d::formati::Numeri;
+use h3d::formati::{Formato, Numeri};
 use h3d::immagini::{colonna, come, descrivi, riga, Domanda, Forma, Lettore, Lettura, Vista};
 use h3d::parola::Parola;
 use h3d::programmi::U;
@@ -20,6 +20,8 @@ pub enum Interno {
     /// Quattro parole, da capo: in tutta una memoria, o in un rettangolo di pixel di tante parole.
     Tinta,
     Area(u32),
+    /// La media dei campioni di ogni pixel.
+    Media { formato: VkFormat, campioni: u32 },
     /// Un rettangolo ingrandito o rimpicciolito.
     Stira { da: VkFormat, a: VkFormat, aspetto: VkImageAspectFlags, sfuma: bool, solida: bool },
 }
@@ -63,6 +65,21 @@ fn copia(g: &Writer, blocchi: [bool; 2], byte: u32, sedici: bool) {
         }
     });
 }
+fn media(g: &Writer, f: &Formato, campioni: u32) {
+    let p = g.params::<12>();
+    pixel(g, [p[0], p[1]], |[x, y, z]| {
+        let dove = |k: usize, fette: u32| p[2 + k] + z * p[4 + k] * fette + (colonna(x + p[5 + k]) + riga(y + p[6 + k], p[3 + k])) * f.parole();
+        let (da, a) = (dove(0, campioni), dove(5, 1));
+        let letti: Vec<Vec<_>> = (0..campioni).map(|s| (0..f.parole()).map(|k| g.buf(0).at(da + p[4] * s + k)).collect()).collect();
+        // Quasi ovunque sono tutti uguali.
+        let uguali = letti[1..].iter().flat_map(|v| v.iter().zip(&letti[0])).map(|(a, b)| a.eq(*b)).reduce(|a, b| a & b).unwrap();
+        let uniti = g.either_all(uguali, || letti[0].clone(), || {
+            let somma = letti.iter().map(|v| f.leggi(g, v).map(|c| c.bits::<f32>())).reduce(|a, b| [0, 1, 2, 3].map(|k| a[k] + b[k])).unwrap();
+            f.scrivi(g, somma.map(|c| (c * (1.0 / campioni as f32)).bits()), 15).into_iter().map(|w| w.0).collect()
+        });
+        (0..).zip(uniti).for_each(|(k, v)| g.buf(1).put(a + k, v));
+    });
+}
 fn stira(g: &Writer, da: &Tessuto, a: &Tessuto, sfuma: bool, solida: bool) {
     let [larga, alta, chi, posto, lato, fetta, ax, ay, u, du, v, dv, w, dw] = g.params();
     let intera = matches!(da.f.numeri, Numeri::Uint | Numeri::Sint);
@@ -97,6 +114,10 @@ impl Dispositivo {
                     (0..parole).zip(c).for_each(|(k, c)| g.buf(1).put(p + k, c));
                 });
             }),
+            Interno::Media { formato, campioni } => {
+                let t = quale(formato, VK_IMAGE_ASPECT_COLOR_BIT)?;
+                Shader::write(64, |g| media(g, &t.f, campioni))
+            }
             Interno::Stira { da, a, aspetto, sfuma, solida } => {
                 let (da, a) = (quale(da, aspetto)?, quale(a, aspetto)?);
                 Shader::write(64, |g| stira(g, &da, &a, sfuma, solida))
@@ -132,6 +153,10 @@ impl Lato {
         let da = m.inizio(p) + p.m.livello(livello) + fetta * (prima + o.z as u32) as u64;
         (Lato { blocchi: true, da: da as u32, riga: p.m.lati(livello)[0], fetta: fetta as u32, x, y }, quante)
     }
+    /// Per un programma, dalla fetta `k` in poi.
+    fn parole(&self, k: u32) -> [u32; 5] {
+        [self.da + k * self.fetta, self.riga, self.fetta, self.x, self.y]
+    }
 }
 impl Comandi {
     /// Un programma nostro su `fette` fette di `[larga, alta]` pixel: `f` mette i parametri di quelle da `da` in poi.
@@ -150,10 +175,20 @@ impl Comandi {
     fn pezzo(&mut self, t: &Tessuto, da: Lato, a: Lato, [larga, alta, fette]: [u32; 3]) {
         let blocchi = [da.blocchi, a.blocchi];
         let i = Interno::Copia { blocchi, byte: t.byte.max(if blocchi == [true; 2] { 4 } else { 0 }), sedici: t.sedici && da.blocchi != a.blocchi };
-        self.pixel(i, [larga, alta, fette], |k| {
-            let lato = |l: Lato| [l.da + k * l.fetta, l.riga, l.fetta, l.x, l.y];
-            [[larga, alta].to_vec(), lato(da).to_vec(), lato(a).to_vec()].concat()
-        });
+        self.pixel(i, [larga, alta, fette], |k| [&[larga, alta][..], &da.parole(k), &a.parole(k)].concat());
+    }
+    /// La media dei campioni di ogni pixel, in un'immagine che ne ha uno solo. Di interi non si fa: vale il primo.
+    fn media(&mut self, formato: VkFormat, campioni: u32, da: Lato, a: Lato, [larga, alta, strati]: [u32; 3]) {
+        let Some((_, t)) = piani(formato).pop() else { return };
+        if matches!(t.f.numeri, Numeri::Uint | Numeri::Sint) {
+            return self.pezzo(&t, Lato { fetta: da.fetta * campioni, ..da }, a, [larga, alta, strati]);
+        }
+        self.pixel(Interno::Media { formato, campioni }, [larga, alta, strati], |k| [&[larga, alta][..], &da.parole(k * campioni), &a.parole(k)].concat());
+    }
+    /// Lo stesso, alla fine di una passata.
+    pub fn unisci(&mut self, da: &Bersaglio, a: &Bersaglio, strati: u32, r: VkRect2D) {
+        let lato = |b: &Bersaglio| Lato { blocchi: true, da: b.da, riga: b.lati[0], fetta: b.fetta, x: r.offset.x as u32, y: r.offset.y as u32 };
+        self.media(a.formato, da.campioni, lato(da), lato(a), [r.extent.width, r.extent.height, strati]);
     }
     /// Le stesse quattro parole, da capo.
     fn tinta(&mut self, da: u64, n: u64, c: [u32; 4]) {
@@ -172,6 +207,7 @@ impl Comandi {
     pub fn riempi(&mut self, b: &Bersaglio, [strato, strati]: [u32; 2], r: VkRect2D, v: [u32; 4]) {
         let ([x, y], [larga, alta]) = ([r.offset.x, r.offset.y].map(|v| v.max(0) as u32), b.lati);
         let [w, h] = [r.extent.width.min(larga.saturating_sub(x)), r.extent.height.min(alta.saturating_sub(y))];
+        let [strato, strati] = [strato, strati].map(|v| v * b.campioni);
         let da = b.da + strato * b.fetta;
         if [w, h] == b.lati {
             return self.tinta(da as u64, strati as u64 * b.fetta as u64, v);
@@ -240,6 +276,25 @@ pub unsafe extern "system" fn vkCmdCopyImageToBuffer2(c: VkCommandBuffer, i: *co
     let i = &*i;
     for r in fila(i.pRegions, i.regionCount) {
         con_memoria(c, i.dstBuffer, i.srcImage, false, r.bufferOffset, [r.bufferRowLength, r.bufferImageHeight], r.imageSubresource, r.imageOffset, r.imageExtent);
+    }
+}
+
+unsafe fn unite(c: VkCommandBuffer, da: VkImage, a: VkImage, ds: VkImageSubresourceLayers, dq: VkOffset3D, s: VkImageSubresourceLayers, q: VkOffset3D, e: VkExtent3D) {
+    let (da, a) = (di::<Immagine>(da), di::<Immagine>(a));
+    let (Some(p), Some(r)) = (da.piano(ds.aspectMask), a.piano(s.aspectMask)) else { return };
+    let (dl, _) = Lato::immagine(da, p, ds.mipLevel, [ds.baseArrayLayer, ds.layerCount], dq);
+    let (l, n) = Lato::immagine(a, r, s.mipLevel, [s.baseArrayLayer, s.layerCount], q);
+    comandi(c).media(a.formato, p.m.campioni, dl, l, [e.width, e.height, n]);
+}
+pub unsafe extern "system" fn vkCmdResolveImage(c: VkCommandBuffer, da: VkImage, _: VkImageLayout, a: VkImage, _: VkImageLayout, n: u32, r: *const VkImageResolve) {
+    for r in fila(r, n) {
+        unite(c, da, a, r.srcSubresource, r.srcOffset, r.dstSubresource, r.dstOffset, r.extent);
+    }
+}
+pub unsafe extern "system" fn vkCmdResolveImage2(c: VkCommandBuffer, i: *const VkResolveImageInfo2) {
+    let i = &*i;
+    for r in fila(i.pRegions, i.regionCount) {
+        unite(c, i.srcImage, i.dstImage, r.srcSubresource, r.srcOffset, r.dstSubresource, r.dstOffset, r.extent);
     }
 }
 

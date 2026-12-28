@@ -48,11 +48,11 @@ Un motore solo sotto, e per ogni sistema la porta che i suoi programmi già cerc
 ## 3. Che cosa manca, e chi lo chiede
 
 Tutto nasce come programma nella nostra lingua: così c'è su ogni scheda che ha un driver, e sul processore. I circuiti apposta si usano dopo, dove il
-driver li offre, senza cambiare chi sta sopra.
+driver li offre, senza cambiare chi sta sopra. Il disegno di Vulkan 1.0 c'è tutto: stampo, linee, punti, contorni, conteggi, strisce che ripartono,
+bordi lisci.
 
 | Cosa | Chi la chiede | Come |
 |---|---|---|
-| Bordi lisci (4×). Fatti: stampo, linee, punti, conteggi, strisce che ripartono | Vulkan 1.0, Zink | `h3d`: i 4 punti per pixel solo sui bordi |
 | Passate senza dichiararle, tempi come numeri, indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
 | Triangoli fatti da altri programmi: geometria, tassellazione, mesh | OpenGL 3.2 e 4, DirectX 10-12, Blender | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |

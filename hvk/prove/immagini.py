@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Immagini a caso sul Vulkan di Mesa e sul nostro: caricate, copiate, pulite, ingrandite, lette e scritte dai programmi.
 
-  immagini.py SEME QUANTE [genere]     genere: legge, copia, scrive, memoria
+  immagini.py SEME QUANTE [genere]     genere: legge, copia, scrive, memoria, unisce
 
 Prima `vkapi.sh`, che compila la libreria. Vuole glslang-tools, libvulkan-dev, mesa-vulkan-drivers, numpy."""
 import random, sys, numpy as np, vulkan as vk
@@ -108,6 +108,42 @@ def corri(r, d, testo, legami, fili, spinte=b'\0' * 16):
     def registra(c):
         vk.vkCmdBindPipeline(c, 1, q); vk.vkCmdBindDescriptorSets(c, 1, p, 0, 1, [g], 0, None); vk.vkCmdPushConstants(c, p, vk.VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, vk._vesti(vk.C.c_void_p, vk.C.create_string_buffer(spinte, 16))); vk.vkCmdDispatch(c, fili, 1, 1)
     d.esegui(registra)
+class Liscia(Figura):
+    """Un'immagine con quattro campioni per pixel, ognuno come se fosse uno strato: la riempie un disegno, la legge un calcolo."""
+    def __init__(s, d, f, lati, strati, uso):
+        s.d, s.f, s.tipo, s.lati, s.livelli, s.veri, s.strati = d, f, '2D', (*lati, 1), 1, strati, 4 * strati
+        s.m = d.immagine(imageType=1, format=getattr(vk, f), extent=s.lati, arrayLayers=strati, samples=4, usage=uso | U('SAMPLED', 'TRANSFER_DST'))
+        d.esegui(lambda c: vk.vkCmdPipelineBarrier(c, 1, 0x10000, 0, 0, None, 0, None, 1, vk.VkImageMemoryBarrier(dstAccessMask=0x1ffff, newLayout=GENERALE, image=s.m, subresourceRange=s.tutta())))
+    def tutta(s): return (sum(aspetti(s.f)), 0, 1, 0, s.veri)
+    def vista(s, a, strato=0, fila=False): return s.d.nato('ImageView', vk.VkImageViewCreateInfo(image=s.m, viewType=5 if fila else 1, format=getattr(vk, s.f), subresourceRange=(a, 0, 1, strato, s.veri if fila else 1)))
+    def carica(s, r, a):
+        """Ogni campione prende i suoi numeri da una memoria."""
+        (x, y, _), d, q = s.lati, s.d, genere(s.f); passata = d.nato('RenderPass', vk.VkRenderPassCreateInfo(pAttachments=[vk.VkAttachmentDescription(format=getattr(vk, s.f), samples=4, loadOp=2, storeOp=0, initialLayout=GENERALE, finalLayout=GENERALE)], pSubpasses=[vk.VkSubpassDescription(pColorAttachments=[(0, GENERALE)])]))
+        v = numeri(s.f, a, casuali(r, s.f, a, x * y * s.strati)); b = d.buffer(v.astype({'': '<f4', 'u': '<u4', 'i': '<i4'}[q]), MEM)[0]; P = vk.VK_SHADER_STAGE_FRAGMENT_BIT
+        g = d.nato('DescriptorSetLayout', vk.VkDescriptorSetLayoutCreateInfo(pBindings=[vk.VkDescriptorSetLayoutBinding(binding=0, descriptorType=7, descriptorCount=1, stageFlags=P)])); p = d.nato('PipelineLayout', vk.VkPipelineLayoutCreateInfo(pSetLayouts=[g], pPushConstantRanges=[(P, 0, 16)]))
+        gruppo = vk.vkAllocateDescriptorSets(d.d, vk.VkDescriptorSetAllocateInfo(descriptorPool=d.gruppi, pSetLayouts=[g])); vk.vkUpdateDescriptorSets(d.d, 1, vk.VkWriteDescriptorSet(dstSet=gruppo, dstBinding=0, descriptorCount=1, descriptorType=7, pBufferInfo=INTERO(b)), 0, None)
+        vert = '#version 450\nvoid main() { gl_Position = vec4(gl_VertexIndex == 1 ? 3 : -1, gl_VertexIndex == 2 ? 3 : -1, 0, 1); }'
+        frag = f'#version 450\nlayout(set = 0, binding = 0) readonly buffer E {{ {q}vec4 v[]; }} e; layout(push_constant) uniform P {{ int strato; }} p; layout(location = 0) out {q}vec4 c;\nvoid main() {{ c = e.v[((p.strato * 4 + gl_SampleID) * {y} + int(gl_FragCoord.y)) * {x} + int(gl_FragCoord.x)]; }}'
+        pipe = vk.vkCreateGraphicsPipelines(d.d, 0, 1, vk.VkGraphicsPipelineCreateInfo(pStages=[vk.VkPipelineShaderStageCreateInfo(stage=t, module=d.programma(che, n), pName=b'main') for t, che, n in ((1, vert, 'vert'), (P, frag, 'frag'))], layout=p, renderPass=passata, pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(),
+            pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=3), pViewportState=vk.VkPipelineViewportStateCreateInfo(pViewports=[(0, 0, x, y, 0, 1)], pScissors=[((0, 0), (x, y))]), pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(lineWidth=1.0),
+            pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=4), pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(pAttachments=[vk.VkPipelineColorBlendAttachmentState(colorWriteMask=15)]))); d.nati.append((vk.vkDestroyPipeline, pipe))
+        for k in range(s.veri):
+            quadro = d.nato('Framebuffer', vk.VkFramebufferCreateInfo(renderPass=passata, pAttachments=[s.vista(a, k)], width=x, height=y, layers=1))
+            def registra(c):
+                vk.vkCmdBeginRenderPass(c, vk.VkRenderPassBeginInfo(renderPass=passata, framebuffer=quadro, renderArea=((0, 0), (x, y))), 0); vk.vkCmdBindPipeline(c, 0, pipe); vk.vkCmdBindDescriptorSets(c, 0, p, 0, 1, [gruppo], 0, None)
+                vk.vkCmdPushConstants(c, p, P, 0, 16, vk._vesti(vk.C.c_void_p, vk.C.create_string_buffer(k.to_bytes(4, 'little'), 16))); vk.vkCmdDraw(c, 3, 1, 0, 0); vk.vkCmdEndRenderPass(c); d.tutto(c)
+            d.esegui(registra)
+    def rendi(s, a):
+        q, (x, y, _) = genere(s.f, a), s.lati; b, v = s.d.buffer(x * y * s.strati * 16, MEM); lettore = s.d.nato('Sampler', vk.VkSamplerCreateInfo())
+        corri(None, s.d, f'''#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform {q}sampler2DMSArray m;
+layout(set = 0, binding = 1) buffer R {{ {q}vec4 v[]; }} esce;
+void main() {{ int k = int(gl_GlobalInvocationID.x), f = k / {x * y}; if (f < {s.strati}) esce.v[k] = texelFetch(m, ivec3(k % {x}, k / {x} % {y}, f / textureSamples(m)), f % 4); }}
+''', [(1, [dict(sampler=lettore, imageView=s.vista(a, fila=True), imageLayout=GENERALE)], None), (7, INTERO(b), None)], (x * y * s.strati + 63) // 64)
+        v = v.view({'': '<f4', 'u': '<u4', 'i': '<i4'}[q]).reshape(-1, 4).astype(float).copy()
+        if a != 1: v[:, 1:] = 0, 0, 1
+        return v
 INTERO = lambda b: [dict(buffer=b, range=vk.VK_WHOLE_SIZE)]
 TESTA = '''#version 450
 layout(local_size_x = 1) in;
@@ -326,6 +362,22 @@ def scrive(r, d, i, memoria=False):
     return [(dove + ' letti', letti, 1e-4 if not q else 0, lambda j: f'p {P[j]} q {Q[j]}\n{testo}'), (dove + ' in memoria', giu(), finezza(f), lambda j: testo)]
 def memoria(r, d, i): return scrive(r, d, i, True)
 
+# ---- Quattro campioni in uno, e copie di chi ne ha quattro.
+
+def unisce(r, d, i):
+    f = r.choice(i.tanti); x, y = r.choice([(1, 1), (7, 5), (30, 17), (64, 24)]); m = Liscia(d, f, (x, y), r.choice([1, 1, 3]), U('COLOR_ATTACHMENT', 'TRANSFER_SRC')); m.carica(r, 1)
+    copia = r.random() < 0.3; da, strati = tratto(r, m.veri); larga, alta = r.choice([(x, y), (r.randint(1, x), r.randint(1, y))]); ox, oy = r.randint(0, x - larga), r.randint(0, y - alta)
+    if copia: a = Liscia(d, f, (x + r.randrange(3), y + r.randrange(3)), strati + r.randrange(2), U('COLOR_ATTACHMENT')); a.carica(r, 1); l = 0
+    else: a = Figura.__new__(Figura); a.d, a.f, a.tipo, a.strati, a.livelli = d, f, '2D', strati + r.randrange(2), r.choice([1, 2]); l = r.randrange(a.livelli); a.lati = ((x + r.randrange(3)) << l, (y + r.randrange(3)) << l, 1)
+    if not copia:
+        a.m = d.immagine(imageType=1, format=getattr(vk, f), extent=a.lati, mipLevels=a.livelli, arrayLayers=a.strati, usage=U('TRANSFER_SRC', 'TRANSFER_DST'))
+        d.esegui(lambda c: vk.vkCmdPipelineBarrier(c, 1, 0x10000, 0, 0, None, 0, None, 1, vk.VkImageMemoryBarrier(dstAccessMask=0x1ffff, newLayout=GENERALE, image=a.m, subresourceRange=a.tutta()))); a.carica(r, 1)
+    X, Y, _ = a.misura(l); veri = a.veri if copia else a.strati; dove = r.randint(0, veri - strati); px, py = r.randint(0, X - larga), r.randint(0, Y - alta)
+    pezzi = dict(srcSubresource=(1, 0, da, strati), srcOffset=(ox, oy, 0), dstSubresource=(1, l, dove, strati), dstOffset=(px, py, 0), extent=(larga, alta, 1))
+    d.esegui(lambda c: vk.vkCmdCopyImage(c, m.m, GENERALE, a.m, GENERALE, 1, vk.VkImageCopy(**pezzi)) if copia else vk.vkCmdResolveImage(c, m.m, GENERALE, a.m, GENERALE, 1, vk.VkImageResolve(**pezzi)))
+    v = a.rendi(1); return [(f'{"copia" if copia else "unisce"} {f[10:]} {x, y} x{m.veri} in {a.lati} livello {l}: {pezzi}', v, finezza(f) + np.abs(v) * 1e-6, lambda j: '')]
+
+def campioni(d, f): return vk.vkGetPhysicalDeviceImageFormatProperties(d.fisica, getattr(vk, f), 1, 0, U('SAMPLED', 'COLOR_ATTACHMENT' if f in COLORI else 'DEPTH_STENCIL_ATTACHMENT'), 0).sampleCounts
 class Insieme:
     """I formati che tutte e due le schede sanno usare."""
     def __init__(s, schede):
@@ -333,15 +385,15 @@ class Insieme:
         tutti = lambda *n, campo='optimalTilingFeatures': [f for f, v in p.items() if all(getattr(v, campo) & b(k) for v in v for k in n)]
         s.leggibili, s.lisci, s.scrivibili, s.stirabili, s.copiabili = tutti('SAMPLED_IMAGE'), tutti('SAMPLED_IMAGE_FILTER_LINEAR'), tutti('STORAGE_IMAGE'), tutti('BLIT_SRC', 'BLIT_DST'), tutti('TRANSFER_SRC', 'TRANSFER_DST')
         s.memorie, s.solo_leggibili, s.a_righe = tutti('STORAGE_TEXEL_BUFFER', campo='bufferFeatures'), tutti('UNIFORM_TEXEL_BUFFER', campo='bufferFeatures'), tutti('TRANSFER_SRC', 'TRANSFER_DST', campo='linearTilingFeatures')
-        s.leggibili = [f for f in s.leggibili if f not in FONDI[3:]]
+        s.leggibili = [f for f in s.leggibili if f not in FONDI[3:]]; s.tanti = [f for f in tutti('COLOR_ATTACHMENT', 'SAMPLED_IMAGE') if all(campioni(d, f) & 4 for d in schede)]
 
 if __name__ == '__main__':
     seme, quante = int(sys.argv[1]), int(sys.argv[2]); solo = sys.argv[3:]
-    vuole = ['robustBufferAccess', 'imageCubeArray', 'shaderImageGatherExtended', 'shaderStorageImageReadWithoutFormat', 'shaderStorageImageWriteWithoutFormat', 'shaderStorageImageExtendedFormats', 'shaderSampledImageArrayDynamicIndexing', 'shaderStorageImageArrayDynamicIndexing']
+    vuole = ['robustBufferAccess', 'imageCubeArray', 'shaderImageGatherExtended', 'shaderStorageImageReadWithoutFormat', 'shaderStorageImageWriteWithoutFormat', 'shaderStorageImageExtendedFormats', 'shaderSampledImageArrayDynamicIndexing', 'shaderStorageImageArrayDynamicIndexing', 'sampleRateShading']
     schede = vk.schede(vuole, ['VK_KHR_sampler_mirror_clamp_to_edge']); insieme = Insieme(schede); male, conti = [], {}
     if solo == ['formati']: print({k: len(v) for k, v in vars(insieme).items()}, *insieme.leggibili); sys.exit()
     for k in range(seme, seme + quante):
-        che = random.Random(k).choice(solo or ['legge'] * 3 + ['copia'] * 2 + ['scrive', 'memoria']); esiti = []
+        che = random.Random(k).choice(solo or ['legge'] * 3 + ['copia'] * 2 + ['scrive', 'memoria', 'unisce']); esiti = []
         for d in schede: esiti.append(globals()[che](random.Random(k), d, insieme)); d.pulisci()
         for (dove, a, piu, dire), (_, b, _, _) in zip(*esiti):
             conti[che] = conti.get(che, 0) + len(a)

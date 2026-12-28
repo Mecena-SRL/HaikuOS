@@ -1396,6 +1396,16 @@ impl Desk {
             self.focus_id(id);
             return id;
         }
+        // Un'app Linux già aperta riceve lei il file, o apre un'altra finestra: due copie si pesterebbero i piedi nella stessa cartella.
+        if matches!(k, AppKind::Pkg(_)) {
+            if let Some(i) = self.wins.iter().rposition(|w| w.app.kind() == k && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
+                let id = self.wins[i].id;
+                if self.wins[i].app.give(file.unwrap_or(0)) {
+                    self.focus_id(id);
+                    return id;
+                }
+            }
+        }
         // Un'app fuori dal kernel è una sola: quella del foglio appena chiuso se ne va prima, non dopo.
         self.closed.take_if(|c| c.0.app.is_iso() && c.0.app.kind() == k);
         self.congedate.clear();
