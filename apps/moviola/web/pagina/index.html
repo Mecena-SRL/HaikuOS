@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Moviola</title>
+<meta name="claude:search" content="Moviola, un programma di montaggio video che gira nella pagina: si apre su un film di prova già montato, si aggiungono i propri filmati, suoni e progetti di Premiere, Final Cut, DaVinci e Avid, si taglia, si sposta, si mettono titoli e passaggi. Tre modalità: Semplice, Avanzata, Pro. Finestra scura con materiale, visore e linea del tempo, come iMovie o Final Cut.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+html, body { margin: 0; height: 100%; background: #141414; color: #ebebeb; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
+canvas { display: block; width: 100vw; height: 100vh; outline: 0; touch-action: none; }
+body.sopra::after { content: ''; position: fixed; inset: 0; box-shadow: inset 0 0 0 3px #33c8f5; pointer-events: none; }
+input { position: fixed; left: -99px; width: 1px; height: 1px; opacity: 0; }
+#avviso { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; text-align: center; background: #141414; }
+#avviso[hidden] { display: none; }
+#avviso button { justify-self: center; min-height: 44px; padding: 0 24px; border: 0; border-radius: 22px; background: #33c8f5; color: #06222c; font: inherit; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="tela" tabindex="0" role="application" aria-label="Moviola"></canvas>
+<input id="scegli" type="file" multiple tabindex="-1" aria-label="Aggiungi filmati" accept="video/*,audio/*,image/*,.mkv,.mxf,.mts,.m2ts,.hkv,.xml,.fcpxml,.otio,.edl,.ale,.aaf,.prproj,.avb,.moviola">
+<div id="avviso" role="alert" hidden></div>
+<script>
+{
+  const id = i => document.getElementById(i), tela = id('tela'), avviso = id('avviso');
+  const mac = /Mac|iP/.test(navigator.platform) ? 1 : 0;
+  const ferma = (s, tasto) => {
+    avviso.replaceChildren(Object.assign(document.createElement('div'), { textContent: s }));
+    if (tasto) avviso.append(Object.assign(document.createElement('button'), { textContent: tasto, onclick: () => location.reload() }));
+    avviso.hidden = false;
+  };
+  let l, k = 1;
+  const di = x => l.postMessage(x);
+
+  // La finestra: sotto i 900 punti tutto si fa più piccolo, invece di tagliarsi.
+  const misura = () => {
+    const w = tela.clientWidth, h = tela.clientHeight;
+    k = devicePixelRatio;
+    return [Math.round(w * k), Math.round(h * k), Math.round(256 * k * Math.min(1, w / 900, h / 560))];
+  };
+
+  // ---- la mano
+  const modi = e => e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2, dove = e => [Math.round(e.clientX * k), Math.round(e.clientY * k)];
+  let prima = { t: 0, x: 0, y: 0, n: 0 };
+  tela.onpointerdown = e => {
+    e.preventDefault(); tela.focus(); accendi();
+    try { tela.setPointerCapture(e.pointerId); } catch {}
+    const { clientX: x, clientY: y, timeStamp: t } = e;
+    prima = { t, x, y, n: t - prima.t < 400 && Math.hypot(x - prima.x, y - prima.y) < 5 ? prima.n + 1 : 1 };
+    di({ giu: [...dove(e), prima.n, e.button === 2 || mac && e.ctrlKey ? 1 : 0, modi(e)] });
+  };
+  tela.onpointermove = e => di({ mosso: [...dove(e), modi(e)] });
+  tela.onpointerup = tela.onpointercancel = () => di({ su: 1 });
+  tela.onpointerleave = () => di({ fuori: 1 });
+  tela.oncontextmenu = e => e.preventDefault();
+  tela.addEventListener('wheel', e => {
+    e.preventDefault();
+    const m = [1, 16, 300][e.deltaMode], pinza = e.ctrlKey ? 6 : 1;
+    di({ rotella: [e.deltaX * m, e.deltaY * m * pinza, modi(e)] });
+  }, { passive: false });
+
+  // ---- i tasti, coi nomi che usa Moviola: sul Mac Cmd vale Ctrl
+  const NOMI = { ' ': 'Spazio', Delete: 'Canc', Backspace: '⌫', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Home: 'Inizio', End: 'Fine', Enter: 'Invio', Escape: 'Esc', Tab: 'Tab' };
+  addEventListener('keydown', e => {
+    const c = e.code, ctrl = e.ctrlKey || e.metaKey, s = e.key.length === 1 && !ctrl ? e.key : '';
+    if (/^(F\d+|Dead|Shift|Control|Alt|Meta|CapsLock|Unidentified)$/.test(e.key) || e.isComposing || ctrl && /^[rwqnl]$/i.test(e.key)) return;
+    const n = NOMI[e.key] ?? (e.altKey && /^Key/.test(c) ? c[3] : /^Digit/.test(c) ? c[5] : { Comma: ',', Period: '.' }[c] ?? (e.key.length === 1 ? e.key.toUpperCase() : ''));
+    if (!n) return;
+    if (!(ctrl && /^[cxv]$/i.test(e.key))) e.preventDefault();
+    accendi();
+    di({ tasto: [(e.shiftKey && !/[+\-]/.test(n) ? 'Maiusc+' : '') + (ctrl ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + n, s, e.repeat] });
+  });
+  addEventListener('paste', e => {
+    const s = e.clipboardData.getData('text');
+    if (e.clipboardData.files.length) di({ file: [...e.clipboardData.files] }); else if (s) di({ scrive: s });
+  });
+
+  // ---- i file: scelti, o lasciati cadere
+  id('scegli').onchange = e => { di({ file: [...e.target.files] }); e.target.value = ''; tela.focus(); };
+  let sopra = 0;
+  addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('sopra'); clearTimeout(sopra); sopra = setTimeout(() => document.body.classList.remove('sopra'), 200); });
+  addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) di({ file: [...e.dataTransfer.files] }); });
+
+  // ---- il suono si accende al primo gesto, come vuole il browser
+  let ctx;
+  const accendi = async () => {
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    try {
+      ctx = new AudioContext({ sampleRate: 48000 });
+      await ctx.audioWorklet.addModule('suona.js');
+      const n = new AudioWorkletNode(ctx, 'moviola', { numberOfInputs: 0, outputChannelCount: [2] }), { port1, port2 } = new MessageChannel();
+      n.connect(ctx.destination);
+      n.port.postMessage(port1, [port1]);
+      l.postMessage({ suono: [port2, ctx.outputLatency || 0] }, [port2]);
+      setInterval(() => di({ suono: [null, ctx.outputLatency || 0] }), 2000);
+    } catch (e) { console.warn('suono', e); }
+  };
+
+  // ---- salvare: ciò che il browser non lascia scrivere va in uno zip
+  const PERMESSI = /\.(mp4|webm|png|jpe?g|txt|json|csv|pdf|zip)$/i;
+  const crc = b => { let c = -1; for (const x of b) { c ^= x; for (let i = 8; i--;) c = c >>> 1 ^ (c & 1 && 0xEDB88320); } return ~c >>> 0; };
+  const zip = (nome, b) => {
+    const n = new TextEncoder().encode(nome), testa = (firma, piu) => {
+      const v = new DataView(new ArrayBuffer(piu ? 46 : 30)), o = piu ? 2 : 0;
+      v.setUint32(0, firma, true); if (piu) v.setUint16(4, 20, true);
+      v.setUint16(4 + o, 20, true); v.setUint16(6 + o, 0x800, true); v.setUint32(10 + o, 0x5a210000, true);
+      v.setUint32(14 + o, crc(b), true); v.setUint32(18 + o, b.length, true); v.setUint32(22 + o, b.length, true); v.setUint16(26 + o, n.length, true);
+      return v;
+    }, fine = new DataView(new ArrayBuffer(22));
+    fine.setUint32(0, 0x06054b50, true); fine.setUint16(8, 1, true); fine.setUint16(10, 1, true);
+    fine.setUint32(12, 46 + n.length, true); fine.setUint32(16, 30 + n.length + b.length, true);
+    return new Blob([testa(0x04034b50), n, b, testa(0x02014b50, 1), n, fine]);
+  };
+  const salva = async (nome, b) => {
+    const d = await window.claude?.use?.('downloads'), va = PERMESSI.test(nome);
+    const f = { filename: va ? nome : nome + '.zip', data: va ? new Blob([b]) : zip(nome, b) };
+    if (d) return d.save(f).catch(e => { if (e.code !== 'declined') di({ dice: 'Non sono riuscita a salvare ' + nome }); });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(f.data), download: f.filename });
+    a.click();
+  };
+
+  try {
+    l = new Worker('lavora.js');
+    l.onerror = e => ferma('Moviola non si è aperta: ' + (e.message || 'questo browser non la regge'), 'Riprova');
+    l.onmessage = ({ data: d }) => {
+      if (d.cursore) tela.style.cursor = d.cursore;
+      if (d.scegli) id('scegli').click();
+      if (d.salva) salva(d.salva, d.b);
+      if (d.caduta) ferma('Moviola si è fermata più volte. Il film è salvo: ogni gesto era già scritto. (' + d.caduta.slice(0, 300) + ')', 'Riapri');
+    };
+    const t = tela.transferControlToOffscreen();
+    l.postMessage({ tela: t, mac, misura: misura() }, [t]);
+    new ResizeObserver(() => di({ misura: misura() })).observe(tela);
+    tela.focus();
+  } catch (e) { ferma('Questo browser non regge Moviola: aprila con Chrome, Edge o Safari aggiornati.'); }
+}
+</script>
+</body>
+</html>

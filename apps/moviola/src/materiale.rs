@@ -55,26 +55,8 @@ impl Moviola {
             return Arrivo::No;
         }
         let (byte, impronta) = (x.byte(), x.impronta());
-        // Chi lo aspettava: lo stesso file, o uno con quel nome.
-        let aspetta = |r: &&(Id, Ripresa)| r.1.impronta == impronta && r.1.byte == byte || r.1.impronta == 0 && base(if r.1.file.is_empty() { &r.1.nome } else { &r.1.file }) == base(nome);
-        let mie: Vec<(Id, Ripresa)> = self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).map(|(i, r)| (i, r.clone())).collect();
-        if let Some((id, r)) = mie.iter().find(aspetta) {
-            self.sala.apri(*id, x.clone());
-            if r.impronta == 0 {
-                let r = self.film.cambia::<Ripresa>(*id).unwrap();
-                (r.byte, r.impronta) = (byte, impronta);
-                if r.lunga == 0 {
-                    r.lunga = x.lungo;
-                }
-                if let Some(i) = &x.immagini {
-                    (r.larga, r.alta) = (i.larga, i.alta);
-                }
-                if let Some(s) = &x.suono {
-                    (r.canali, r.hz) = (s.canali as u32, s.hz);
-                }
-                self.segna("Ritrova la ripresa");
-            }
-            return Arrivo::Ripresa(*id);
+        if let Some(id) = self.aspettava(nome, &x) {
+            return Arrivo::Ripresa(id);
         }
         if let Some((id, _)) = self.film.tutti::<Ripresa>().find(|(_, r)| r.impronta == impronta && r.byte == byte) {
             return Arrivo::Ripresa(id);
@@ -101,6 +83,37 @@ impl Moviola {
         self.segna("Aggiungi una ripresa");
         self.dice.clear();
         Arrivo::Ripresa(id)
+    }
+    /// Un file tenuto da parte dall'altra volta: torna alla ripresa che lo aspetta, se c'è ancora.
+    pub fn ritrova_file(&mut self, nome: &str, f: Rc<dyn File>) -> bool {
+        self.rifai = TUTTE;
+        Filmato::apri(f).is_ok_and(|x| self.aspettava(nome, &Rc::new(x)).is_some())
+    }
+    fn aspettava(&mut self, nome: &str, x: &Rc<Filmato>) -> Option<Id> {
+        let (byte, impronta) = (x.byte(), x.impronta());
+        // Chi lo aspettava: lo stesso file, o uno con quel nome.
+        let aspetta = |r: &&(Id, Ripresa)| r.1.impronta == impronta && r.1.byte == byte || r.1.impronta == 0 && base(if r.1.file.is_empty() { &r.1.nome } else { &r.1.file }) == base(nome);
+        let mie: Vec<(Id, Ripresa)> = self.film.tutti::<Ripresa>().filter(|(i, r)| r.madre == 0 && self.sala.filmato(*i).is_none()).map(|(i, r)| (i, r.clone())).collect();
+        if let Some((id, r)) = mie.iter().find(aspetta) {
+            self.sala.apri(*id, x.clone());
+            self.fatta = None;
+            if r.impronta == 0 {
+                let r = self.film.cambia::<Ripresa>(*id).unwrap();
+                (r.byte, r.impronta) = (byte, impronta);
+                if r.lunga == 0 {
+                    r.lunga = x.lungo;
+                }
+                if let Some(i) = &x.immagini {
+                    (r.larga, r.alta) = (i.larga, i.alta);
+                }
+                if let Some(s) = &x.suono {
+                    (r.canali, r.hz) = (s.canali as u32, s.hz);
+                }
+                self.segna("Ritrova la ripresa");
+            }
+            return Some(*id);
+        }
+        None
     }
     fn apri_progetto(&mut self, nome: &str, f: &dyn File) -> Arrivo {
         let mut b = vec![0; f.lungo() as usize];
