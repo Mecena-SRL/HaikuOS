@@ -397,16 +397,7 @@ impl Formato for Origami {
     fn voci(&self) -> &[Voce] {
         &self.voci
     }
-    fn estrai(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
-        let mut o = Vec::new();
-        o.try_reserve_exact((self.voci[i].size as usize).min(max)).map_err(|_| Errore::Troppo)?;
-        self.estrai_su(i, max, &mut |d| {
-            o.extend_from_slice(d);
-            Ok(())
-        })?;
-        Ok(o)
-    }
-    fn estrai_su(&mut self, i: usize, _: usize, out: Uscita) -> Esito<()> {
+    fn estrai_su(&mut self, i: usize, out: Uscita) -> Esito<()> {
         for &p in &self.liste[i] {
             let (n, da, len) = self.pezzi[p];
             if self.cache.as_ref().is_none_or(|c| c.0 != n) {
