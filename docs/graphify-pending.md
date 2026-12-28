@@ -621,10 +621,19 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Foto (28/12): griglia a proporzioni, rotella, viste nel titolo, pagina Raccolte, comandi e frecce nel visore (`apps/foto/src/main.rs`); album col nome tradotto (`desk/src/apps/iso.rs::library`).
 - Scrivania fuori, file: `desk/src/fs.rs` (`Fs::documento`), `x86/kernel/src/scrivania.rs` (chiamate 0x110 documenti, 0x111 salva), `apps/scrivania/src/main.rs`.
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
+- 28/12 Impostazioni: fuso orario (CITIES dell'Orologio, `rtc::zone/shift`, `SYS_QUI`), ripetizione tasti (`usbhid::repeat`, PS/2 0xF3), biglietti per app (`desk::SUBITO`, `cfg.muti`).
 - Chiavette NTFS/ext in `x86/kernel/src/usbvol.rs`; scrittura a pezzi in `fs/vol` e `fatfs/src/rw.rs`; `apps/disks/src/vols.rs`.
 - 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Giochi in finestra: `apps/gioco.rs` (parte comune delle app a pixel), `apps/{scacchi,carte,wilkanoid}`, `AppKind::{Chess,Cards,Wilkanoid}`.
 - 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.
 - `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
+- 2026-12-28 Archivi a pezzi: `arc` `Sorgente`, File op 22, `Fs::pezzo`, `fatfs::read_from`, `usbvol::fetch_at`.
 - Foto (28/12): ingrandimento nel visore (rotella, doppio clic, + - 0, trascina); `apps/kit.rs::zona` (comando 15).
+- 2026-12-28 Carta: barrato, carattere, grandezza, interlinea (Segno u32, cartacore/src/rich.rs), intestazione, piè e numeri (cartacore/src/bordi.rs); Word/ODT in desk/src/apps/carattere.rs.
 - 2026-12-28 Edge dal suo setup (docs/compat-layer.md §0.1 e §0.2): nuovi `scarta/src/sette.rs` (7z: `apri`, `bcj2`) e `cromo.rs` (setup come quello di Chrome), `lzma::esatti`, prova `scarta/tests/cromo.py`; `cushion/src/win/pe.rs` (`con_finestre`: chi carica `winmm` o `shell32` a programma avviato ha anche `huser`); `desk/src/apps/finestre.rs` (`CROMO` anche per Edge, `Programma::parole`, `Finestra::go`: le parole scritte nel Terminale); in `apps/hcrt` un centinaio di funzioni (`ws.rs`: `alla_vecchia`, `con_porta`; `timeGetTime` ora sta in `k32.rs`).
 - Servizio dei file: `kintsugi/src/service.rs` (`Files`, `Mode`), `kintsugi/tests/service.rs`, `kfs::{files,file_open}`, `x86/kernel/src/scrivania.rs` (0x120-0x124).
+- 2026-12-28 Musica: cerca, artisti, preferiti, coda, stato salvato (`apps/musica`, `docs/musica.md`); menu senza nome = tasto destro delle app isolate e Ctrl ↑↓/M per chi suona (`desk/src/apps/iso.rs`).
+- 28/12 Impostazioni: indirizzo a mano (`desk/src/net.rs` `Mano`, `Link::set_manual`, `netio::manuali`); confronto KDE/macOS in docs/impostazioni.md.
+- 2026-12-28 Carta: grafico dalla tabella (cartacore/src/table.rs chiedi_grafico, disegnato da desk/src/grafico.rs::su_carta in immagine).
+- 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
+- 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).

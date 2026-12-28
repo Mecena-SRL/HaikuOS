@@ -7643,3 +7643,34 @@ fn nelle_impostazioni_le_frecce_scorrono_oltre_l_ultima_riga() {
     }
     assert!(prima != foto(&mut d), "l'elenco delle scorciatoie si legge anche da tastiera");
 }
+
+#[test]
+fn fuso_ripetizione_e_biglietti_per_app() {
+    let mut d = desk(1280, 800);
+    d.cfg.citta = 17;
+    (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) = (750, 10);
+    d.cfg.muti = 1 << 1; // Posta
+    let mut e = desk(1280, 800);
+    e.load_tables(&d.tables_text());
+    assert_eq!((e.cfg.citta, e.cfg.tasto_ritardo, e.cfg.tasto_frequenza, e.cfg.muti), (17, 750, 10, 2));
+    e.notify(AppKind::Mail, "Lettera", "");
+    assert_eq!(e.biglietti(), 0, "spenta: resta solo nell'elenco");
+    e.notify(AppKind::Messages, "Messaggio", "");
+    assert_eq!(e.biglietti(), 1);
+}
+
+#[test]
+fn indirizzo_scritto_a_mano() {
+    use haiku_desk::net::{load, manuale, set_manuale, take_change, Mano};
+    let m = Mano::leggi("192.168.1.50 192.168.1.1 9.9.9.9").unwrap();
+    assert_eq!((m.prefix, m.riga().as_str()), (24, "192.168.1.50/24 192.168.1.1 9.9.9.9"));
+    for storta in ["", "192.168.1", "1.2.3.4/40", "1.2.3.4 x", "0.0.0.0", "1.2.3.4 1.1.1.1 1.1.1.1 1.1.1.1"] {
+        assert_eq!(Mano::leggi(storta), None, "{storta}");
+    }
+    set_manuale("cavo", Some(m));
+    let testo = take_change().unwrap();
+    set_manuale("cavo", None);
+    load(&testo);
+    assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
+    set_manuale("cavo", None);
+}

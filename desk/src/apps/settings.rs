@@ -73,13 +73,13 @@ pub const PANE_WORDS: [&str; 17] = [
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella ripetizione ripeti attesa",
     "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
     "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza blocco blocca schermo inattività",
-    "aggiornamenti sistema versione lingua",
+    "aggiornamenti sistema versione lingua fuso orario data ora",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
@@ -93,6 +93,8 @@ pub fn pane_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Dopo quanto lo schermo si blocca da solo, in minuti.
+/// «Modifica» dell'indirizzo di una scheda: `MANO` + riga.
+const MANO: u16 = 650;
 const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
 
 /// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
@@ -161,7 +163,7 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale"; Keys tasto_ritardo "Attesa prima di ripetere"; Keys tasto_frequenza "Velocità di ripetizione"; Alerts muti "Biglietti per app"; Updates citta "Fuso orario";
     Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
@@ -242,6 +244,8 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
+    /// La scheda di cui si scrive l'indirizzo (in `pw`), e se la riga non si capiva.
+    mano: Option<(String, bool)>,
     /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
     /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
@@ -430,7 +434,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()), mano: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -480,7 +484,7 @@ impl Settings {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
         (self.vpn_via, self.vpn_err) = (false, "");
-        self.rete = None;
+        (self.rete, self.mano) = (None, None);
         self.kbd |= !mark.is_empty();
         self.da = None;
         self.q.set("");
@@ -699,8 +703,29 @@ impl Settings {
                 return;
             }
             600 | 601 => return,
+            MANO..=659 => {
+                if let Some(s) = crate::net::schede().get((id - MANO) as usize) {
+                    self.pw.set(&crate::net::manuale(&s.nome).map_or(String::new(), |m| m.riga()));
+                    (self.mano, self.rete) = (Some((s.nome.clone(), false)), None);
+                    // Il fuoco va sul campo appena aperto, se no i tasti restano alla riga cliccata.
+                    self.mark = "Indirizzo a mano";
+                }
+                return;
+            }
+            604 => {
+                let Some((nome, _)) = self.mano.take() else { return };
+                let m = crate::net::Mano::leggi(&self.pw.text);
+                if m.is_none() && !self.pw.text.trim().is_empty() {
+                    self.mano = Some((nome, true));
+                } else {
+                    crate::net::set_manuale(&nome, m);
+                    self.pw.set("");
+                }
+                return;
+            }
             n if (2000..2100).contains(&n) => {
-                self.rete = Some((n - 2000) as usize);
+                (self.rete, self.mano) = (Some((n - 2000) as usize), None);
+                self.mark = "Password della rete";
                 self.pw.set("");
                 self.esito.clear();
                 return;
@@ -773,6 +798,18 @@ impl Settings {
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
             182 => c.naturale = !c.naturale,
+            200..=207 => c.muti ^= 1 << (id - 200),
+            210..=213 => c.tasto_ritardo = 250 * (id - 209) as u32,
+            214..=216 => c.tasto_frequenza = 10 * (id - 213) as u32,
+            220 | 221 => {
+                let n = haiku_orologio::CITIES.len() as u32;
+                c.citta = (c.citta + if id == 221 { 1 } else { n - 1 }) % n;
+            }
+            222..=227 => {
+                const PASSI: [i32; 6] = [-86_400, 86_400, -3600, 3600, -60, 60];
+                haiku_orologio::SHIFT.fetch_add(PASSI[(id - 222) as usize], core::sync::atomic::Ordering::Relaxed);
+                return;
+            }
             183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
@@ -1047,7 +1084,7 @@ impl Settings {
             if matches!(self.updates.status, Status::Available(_) | Status::Ready(_)) {
                 sug.push(("Aggiornamento pronto", updates::describe(&self.updates.status), Pane::Updates));
             }
-            if crate::net::schede().is_empty() {
+            if crate::net::schede().iter().all(|s| s.ip == [0; 4]) {
                 sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), Pane::Network));
             }
             let vecchie = cx.fs.prunable();
@@ -1272,6 +1309,13 @@ impl Settings {
                 self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
                 let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
                 self.toggle_at(p, cx, c, cfg.naturale, 182);
+                let g = group!(2);
+                let c = line!(g, 0, "Attesa prima di ripetere", "Tenendo giù un tasto");
+                let r = cfg.tasto_ritardo;
+                self.choice(p, cx, c, &[("Breve", 210, r <= 250), ("Media", 211, r == 500), ("Lunga", 212, r == 750), ("Molto lunga", 213, r >= 1000)]);
+                let c = line!(g, 1, "Velocità di ripetizione", "");
+                let f = cfg.tasto_frequenza;
+                self.choice(p, cx, c, &[("Lenta", 214, f <= 10), ("Media", 215, f == 20), ("Veloce", 216, f >= 30)]);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1310,6 +1354,25 @@ impl Settings {
                 let g = group!(1);
                 let c = line!(g, 0, "Lingua", "");
                 self.lingua(p, cx, c);
+                let g = group!(4);
+                let c = line!(g, 0, "Fuso orario", haiku_orologio::qui().land);
+                let w = c.w.min(200);
+                let (meno, piu) = (Rect::new(c.r() - w, c.cy() - 13, 28, 26), Rect::new(c.r() - 28, c.cy() - 13, 28, 26));
+                ui::button(p, meno, "<", false, &th);
+                ui::button(p, piu, ">", false, &th);
+                p.text_fit(meno.r() + 8, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, haiku_orologio::CITIES[cfg.citta as usize].name, th.text, w - 72, Weight::Regular);
+                self.hit(meno, 220, false);
+                self.hit(piu, 221, false);
+                let t = cx.time;
+                let ora = [("Giorno", format!("{}/{}/{}", t.day, t.month, t.year), 222), ("Ora", format!("{:02}", t.hour), 224), ("Minuti", format!("{:02}", t.min), 226)];
+                for (i, (nome, v, id)) in ora.into_iter().enumerate() {
+                    let c = line!(g, i as i32 + 1, nome, &v, 80);
+                    for (k, segno) in ["−", "+"].iter().enumerate() {
+                        let b = Rect::new(c.r() - 62 + 34 * k as i32, c.cy() - 13, 28, 26);
+                        ui::button(p, b, segno, false, &th);
+                        self.hit(b, id + k as u16, false);
+                    }
+                }
                 // Isola degli aggiornamenti: versione, stato, un solo verbo per stato, ritorno indietro.
                 let slots = self.updates.slots();
                 let g = group!(4);
@@ -1407,6 +1470,13 @@ impl Settings {
                 let q = cfg.quiet;
                 self.choice(p, cx, c, &[("No", 190, q == 0), ("22-7", 191, q == 1), ("21-8", 192, q == 2), ("23-6", 193, q == 3)]);
                 line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs), 0);
+                // Chi può mettere un biglietto sullo schermo; spente, restano nell'elenco.
+                y = gruppo::titolo(p, area.x, y, area.w, "Biglietti per app", &th);
+                let g = group!(crate::desk::SUBITO.len() as i32);
+                for (i, a) in crate::desk::SUBITO.iter().enumerate() {
+                    let c = line!(g, i as i32, a.name(), "", 40);
+                    self.toggle_at(p, cx, c, cfg.muti & 1 << i == 0, 200 + i as u16);
+                }
             }
             Pane::Network => {
                 let schede = crate::net::schede();
@@ -1423,7 +1493,27 @@ impl Settings {
                         if let Some(d) = sc.dns {
                             sub = format!("{sub} · DNS {}", crate::net::ip(d));
                         }
-                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Scheda", &format!("{} · {sub}", sc.nome));
+                        if sc.ip == [0; 4] {
+                            sub = String::from("nessun indirizzo");
+                        }
+                        let a_mano = crate::net::manuale(&sc.nome).is_some();
+                        let testo = format!("{} · {sub}{}", sc.nome, if a_mano { " · a mano" } else { "" });
+                        let c = self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), if sc.mano { 96 } else { 0 }, "Scheda", &testo);
+                        if sc.mano {
+                            let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                            ui::button(p, b, "Modifica", false, &th);
+                            self.hit(b, MANO + k as u16, false);
+                        }
+                    }
+                    if let Some((nome, errore)) = self.mano.clone() {
+                        let g = group!(1);
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        let nota = if errore { "non si capisce" } else { "vuoto = automatico" };
+                        let c = self.row(p, cx, row, (area.w / 2).max(286), "Indirizzo a mano", &format!("{nome} · {}", crate::lang::tr(nota)));
+                        let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                        self.pw.campo(p, Rect::new(c.x, b.y, b.x - 8 - c.x, 26), "IP/24 router DNS", false, true, cx.th);
+                        ui::button(p, b, "Applica", true, &th);
+                        self.hit(b, 604, false);
                     }
                 }
                 // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
@@ -1775,6 +1865,13 @@ impl Settings {
         // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
         let campo = |id| self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == id));
         let (rete, persone) = (campo(601), campo(120));
+        if self.pane == Pane::Network && self.mano.is_some() && campo(604) && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+            if k == Key::Enter {
+                self.apply(cx, 604);
+                return true;
+            }
+            return self.pw.key(k, m);
+        }
         if self.pane == Pane::Network && self.rete.is_some() && rete && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 601);

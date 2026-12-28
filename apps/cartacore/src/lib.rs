@@ -12,6 +12,7 @@ pub mod note;
 mod pdf;
 pub mod rich;
 pub mod table;
+mod bordi;
 #[cfg(test)]
 mod tests;
 
@@ -53,13 +54,16 @@ fn chars(s: &str) -> usize {
 }
 
 /// Inizio di elenco della riga: «• » o «12. » (in caratteri, 0 se non c'è) e il numero.
-fn prefix(l: &str) -> (usize, Option<u32>) {
+pub fn prefix(l: &str) -> (usize, Option<u32>) {
+    // I rientri davanti sono il livello, quattro spazi l'uno.
+    let s = l.len() - l.trim_start_matches(' ').len();
+    let l = &l[s..];
     if l.starts_with("• ") {
-        return (2, None);
+        return (s + 2, None);
     }
     let d = l.bytes().take_while(u8::is_ascii_digit).count();
     if (1..=3).contains(&d) && l[d..].starts_with(". ") {
-        return (d + 2, l[..d].parse().ok());
+        return (s + d + 2, l[..d].parse().ok());
     }
     (0, None)
 }
@@ -75,7 +79,9 @@ struct Vis {
     /// Dall'alto del documento.
     y: i32,
     h: i32,
+    /// Il corpo più grande della riga, e quello del paragrafo.
     size: i32,
+    base: i32,
     /// Spazio in più per ogni spazio (giustificato), in 1/64 di punto.
     gap: i32,
     head: bool,
@@ -86,12 +92,21 @@ struct Vis {
     cella: [i32; 2],
 }
 
+/// Gli spazi in testa a un paragrafo.
+fn rientro(l: &str) -> usize {
+    l.len() - l.trim_start_matches(' ').len()
+}
+
 pub struct Carta {
     pub t: Testo<rich::Rich>,
     /// Zoom in percento; `None`: 100, o meno se la pagina non entra.
     pub zoom: Option<i32>,
     /// Pagine A4 o testo che scorre; `None`: pagine se c'è posto.
     pub pages: Option<bool>,
+    /// Si sta scrivendo nel margine: `false` intestazione, `true` piè di pagina.
+    bordo: Option<bool>,
+    /// Chiesto un grafico dalla tabella: il suo tipo (`haiku_grafici::TIPI`), da disegnare a chi ha il pittore.
+    pub grafico: Option<u32>,
     /// Aperto il menu degli stili.
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
@@ -103,7 +118,7 @@ pub struct Carta {
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
     press_doc: bool,
     /// Larghezze a 64 punti: carattere dell'interfaccia e titoli con le grazie.
-    adv: [Vec<u16>; 2],
+    adv: [Vec<u16>; 3],
     lay: Vec<Vis>,
     key: (u32, i32, i32, bool, bool, usize),
     doc_h: i32,
@@ -147,7 +162,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -159,6 +174,7 @@ impl Carta {
         let (l, q) = decode(s);
         let mut c = Carta::new(l, q.tags, q.runs);
         (c.t.side.colori, c.t.side.note, c.t.side.figure) = (q.colori, q.note, q.figure);
+        (c.t.side.testa, c.t.side.piede, c.t.side.numeri) = (q.testa, q.piede, q.numeri);
         c
     }
 
@@ -185,7 +201,7 @@ impl Carta {
 
     /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
     pub fn need(&self) -> Option<u8> {
-        (0..2).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
+        (0..3).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)
     }
 
     /// Larghezze a 64 punti (in 1/64) di `slot_char(i)`.
@@ -264,28 +280,56 @@ impl Carta {
     }
 
     /// Avanzo di una lettera, in 1/64 di punto (come `Fonts::width` della scrivania).
-    fn cw(&self, c: char, size: i32, bold: bool, serif: bool) -> i32 {
+    fn cw(&self, c: char, size: i32, bold: bool, faccia: usize) -> i32 {
         if self.t.m.cells {
             return self.t.m.adv64;
         }
         if let Some((w, _)) = figure::figura(c).and_then(|n| self.misure(n)) {
             return w * 64;
         }
-        let t = &self.adv[serif as usize];
+        let t = &self.adv[faccia];
         let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
         base * size / 64 + if bold { size * 64 / 22 } else { 0 }
     }
 
-    fn bold(&self, v: &Vis, j: usize) -> bool {
-        v.head || self.t.side.runs[v.row].get(j).is_some_and(|k| k & RUN_B != 0)
+    /// Il corpo a video di un segno, in un paragrafo di corpo `base`.
+    fn px(&self, k: Segno, base: i32) -> i32 {
+        match ((k & RUN_G) >> 19) as usize {
+            0 => base,
+            _ if self.t.m.cells => base,
+            g => (CORPI[g - 1] * 4 * self.zoom_now() / 300).clamp(6, 255),
+        }
+    }
+
+    /// Il carattere di un segno: 0 interfaccia, 1 con le grazie, 2 fisso.
+    fn faccia(k: Segno, head: bool) -> usize {
+        match (k & RUN_F) >> 17 {
+            0 => head as usize,
+            n => n as usize - 1,
+        }
+    }
+
+    /// Larghezza in 1/64 della lettera `j` (`c`) della riga `r`.
+    fn larg(&self, r: usize, j: usize, c: char, base: i32, head: bool) -> i32 {
+        let k = self.t.side.runs[r].get(j).copied().unwrap_or(0);
+        self.cw(c, self.px(k, base), head || k & RUN_B != 0, Self::faccia(k, head))
+    }
+
+    /// Corpo più grande, altezza delle parole e della riga del pezzo `a..b`.
+    fn alte(&self, r: usize, a: usize, b: usize, base: i32, head: bool) -> (i32, i32) {
+        let runs = &self.t.side.runs[r];
+        let size = runs.get(a..b.min(runs.len())).into_iter().flatten().map(|&k| self.px(k, base)).max();
+        let size = size.unwrap_or_else(|| self.px(self.t.side.at(at(r, a)), base));
+        let lh = if head { size * 6 / 5 } else { size * 7 / 5 };
+        let interlinea = [100, 115, 150, 200][((runs.first().copied().unwrap_or(0) & RUN_L) >> 23) as usize];
+        (size, lh * interlinea / 100)
     }
 
     /// Larghezza in 1/64 dei caratteri `a..b` della riga `r`, senza gli spazi in fondo, e gli spazi dentro.
     fn measure(&self, r: usize, a: usize, b: usize, size: i32, head: bool) -> (i32, i32) {
         let l: Vec<char> = self.t.lines[r].chars().skip(a).take(b - a).collect();
         let e = l.iter().rposition(|&c| c != ' ').map_or(0, |i| i + 1);
-        let v = Vis { row: r, head, ..Default::default() };
-        let w = (0..e).map(|i| self.cw(l[i], size, self.bold(&v, a + i), head)).sum();
+        let w = (0..e).map(|i| self.larg(r, a + i, l[i], size, head)).sum();
         (w, l[..e].iter().filter(|&&c| c == ' ').count() as i32)
     }
 
@@ -299,16 +343,15 @@ impl Carta {
     fn wrap_fra(&self, r: usize, da: usize, fino: usize, first: i32, next: i32, size: i32, head: bool) -> Vec<(usize, usize)> {
         let mut ch: Vec<char> = self.t.lines[r].chars().collect();
         ch.truncate(fino);
-        let v = Vis { row: r, head, ..Default::default() };
         let (mut out, mut a, mut w, mut sp, mut i) = (Vec::new(), da, 0, da, da);
         while i < ch.len() {
-            let c = self.cw(ch[i], size, self.bold(&v, i), head);
+            let c = self.larg(r, i, ch[i], size, head);
             let cap = if out.is_empty() { first } else { next } * 64;
             if w + c > cap && i > a && ch[i] != ' ' {
                 let b = if sp > a { sp } else { i };
                 out.push((a, b));
                 (a, sp) = (b, b);
-                w = (a..i).map(|j| self.cw(ch[j], size, self.bold(&v, j), head)).sum();
+                w = (a..i).map(|j| self.larg(r, j, ch[j], size, head)).sum();
                 continue;
             }
             w += c;
@@ -336,7 +379,7 @@ impl Carta {
         for r in 0..self.t.lines.len() {
             let tag = self.t.side.tags[r];
             let (head, size) = (tag & HEAD != 0, self.size_of(tag));
-            let lh = if cells { lh0 } else if head { size * 6 / 5 } else { size * 7 / 5 };
+            let lh = if cells { lh0 } else { self.alte(r, 0, chars(&self.t.lines[r]), size, head).1 };
             let (p, _) = prefix(&self.t.lines[r]);
             // Fra due voci di un elenco poco spazio, come gli elenchi di Writer.
             let list = p > 0 && self.t.lines.get(r + 1).is_some_and(|l| prefix(l).0 > 0);
@@ -350,7 +393,7 @@ impl Carta {
                 y = self.page_top(page) + mg;
             }
             if table::riga(&self.t.lines[r]) {
-                let base = Vis { row: r, y, h: lh, size, head, page: page as u16, ..Default::default() };
+                let base = Vis { row: r, y, base: size, head, page: page as u16, ..Default::default() };
                 let mut righe = Vec::new();
                 let mut fine = self.impagina_riga(&mut righe, base, tw);
                 // La riga non si spezza fra due pagine.
@@ -367,20 +410,22 @@ impl Carta {
             if y > self.page_top(page) + mg {
                 y += before;
             }
-            let (indent, hang) = if p > 0 { (size * 3 / 2, self.measure(r, 0, p, size, head).0 / 64 + self.cw(' ', size, false, head) / 64) } else { (0, 0) };
+            let (indent, hang) = if p > 0 { (size * 3 / 2, self.measure(r, 0, p, size, head).0 / 64 + self.larg(r, p - 1, ' ', size, head) / 64) } else { (0, 0) };
             let pieces = self.wrap(r, tw - indent, tw - indent - hang, size, head);
             let n = pieces.len();
             for (i, &(a, b)) in pieces.iter().enumerate() {
                 // Le immagini stanno sulla riga del testo, che si alza per loro.
                 let chars = self.t.lines[r].chars().skip(a).take(b - a);
                 let alta = if cells { 0 } else { chars.filter_map(figure::figura).filter_map(|n| self.misure(n)).map(|m| m.1 + 4).max().unwrap_or(0) };
+                let base = size;
+                let (size, lh) = if cells { (size, lh0) } else { self.alte(r, a, b, base, head) };
                 let (su, lh) = ((alta - lh).max(0), lh.max(alta));
                 if paged && y + lh > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
                     page += 1;
                     y = self.page_top(page) + mg;
                 }
                 let x0 = indent + if i > 0 { hang } else { 0 };
-                let (w, spaces) = self.measure(r, a, b, size, head);
+                let (w, spaces) = self.measure(r, a, b, base, head);
                 let room = (tw - x0) * 64 - w;
                 let (x, gap) = match (tag >> 2) & 3 {
                     1 => (x0 + room / 128, 0),
@@ -388,7 +433,7 @@ impl Carta {
                     3 if i + 1 < n && spaces > 0 && room > 0 => (x0, room / spaces),
                     _ => (x0, 0),
                 };
-                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, gap, head, page: page as u16, cella: [0, 0] });
+                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, base, gap, head, page: page as u16, cella: [0, 0] });
                 y += lh;
             }
             y += after;
@@ -402,7 +447,7 @@ impl Carta {
     fn x_in(&self, v: &Vis, col: usize) -> i32 {
         let mut w = 0;
         for (j, c) in self.t.lines[v.row].chars().enumerate().skip(v.a).take(col.min(v.b).saturating_sub(v.a)) {
-            w += self.cw(c, v.size, self.bold(v, j), v.head) + if c == ' ' { v.gap } else { 0 };
+            w += self.larg(v.row, j, c, v.base, v.head) + if c == ' ' { v.gap } else { 0 };
         }
         v.x + (w + 32) / 64
     }
@@ -412,7 +457,7 @@ impl Carta {
         let end = if self.fine_pezzo(v) || v.b == v.a { v.b } else { v.b - 1 };
         let mut w = v.x * 64;
         for (j, c) in self.t.lines[v.row].chars().enumerate().skip(v.a).take(end - v.a) {
-            let d = self.cw(c, v.size, self.bold(v, j), v.head) + if c == ' ' { v.gap } else { 0 };
+            let d = self.larg(v.row, j, c, v.base, v.head) + if c == ' ' { v.gap } else { 0 };
             if w + d / 2 > x * 64 {
                 return j;
             }
@@ -603,6 +648,36 @@ impl Carta {
         self.restyle_chars(|k| if on { k | bit } else { k & !bit }, Some(bit));
     }
 
+    /// Barrato, carattere, grandezza (`CORPI`) e interlinea dalle voci 100-113.
+    fn act_carattere(&mut self, id: u16) {
+        let k = self.attr();
+        let (maschera, v) = match id {
+            100 => (RUN_S, !k & RUN_S),
+            104..=107 => (RUN_F, (id - 104) as Segno) ,
+            101..=103 => {
+                // Senza grandezza sua, si parte dai 12 punti del testo.
+                let g = (k & RUN_G) >> 19;
+                let ora = if g == 0 { 5 } else { g };
+                (RUN_G, match id { 101 => (ora + 1).min(15), 102 => (ora - 1).max(1), _ => 0 })
+            }
+            _ => return self.interlinea((id - 110) as Segno),
+        };
+        let v = v << match id { 101..=103 => 19, 104..=107 => 17, _ => 0 };
+        self.restyle_chars(|k| k & !maschera | v, Some(0));
+    }
+
+    /// L'interlinea vale per i paragrafi toccati, interi.
+    fn interlinea(&mut self, n: Segno) {
+        let (r0, r1) = self.block();
+        let (cur, anchor) = (self.t.cur, self.t.anchor);
+        let e = chars(&self.t.lines[r1]);
+        self.t.restyle(at(r0, 0), at(r1, e), |p| p.runs.iter_mut().for_each(|k| *k = *k & !RUN_L | n << 23));
+        (self.t.cur, self.t.anchor) = (cur, anchor);
+        if e == 0 && r0 == r1 {
+            self.t.side.typing = Some((self.attr() & !RUN_L | n << 23, cur));
+        }
+    }
+
     /// I colori del testo, dal primo che si incontra.
     pub fn colori(&self) -> Vec<u32> {
         let mut v = Vec::new();
@@ -651,10 +726,11 @@ impl Carta {
         let mut dc = 0i32;
         for (i, r) in (r0..=r1).rev().enumerate() {
             let p = prefix(&self.t.lines[r]).0;
+            let rientro = " ".repeat(rientro(&self.t.lines[r]));
             let new = match (all, num) {
                 (true, _) => String::new(),
-                (_, true) => format!("{}. ", start as usize + r - r0 + 1),
-                _ => String::from("• "),
+                (_, true) => format!("{rientro}{}. ", start as usize + r - r0 + 1),
+                _ => rientro + "• ",
             };
             if r == c.row {
                 dc = chars(&new) as i32 - p as i32;
@@ -668,18 +744,52 @@ impl Carta {
         self.renumber(r1 + 1);
     }
 
-    /// Rinumera i paragrafi numerati da `r` in giù (un passo con quello prima).
+    /// Rinumera l'elenco intorno alla riga `r`: un conto per livello (un passo con quello prima).
     fn renumber(&mut self, mut r: usize) {
         let c = self.t.cur;
-        while r > 0 && r < self.t.lines.len() {
-            let (Some(prev), (p, Some(n))) = (prefix(&self.t.lines[r - 1]).1, prefix(&self.t.lines[r])) else { break };
-            if n != prev + 1 {
-                self.t.replace_range(at(r, 0), at(r, p), &format!("{}. ", prev + 1));
-                self.t.chain();
+        let voce = |s: &Self, r: usize| s.t.lines.get(r).is_some_and(|l| prefix(l).0 > 0);
+        r = r.min(self.t.lines.len() - 1);
+        if !voce(self, r) {
+            r = r.saturating_sub(1);
+        }
+        while r > 0 && voce(self, r - 1) {
+            r -= 1;
+        }
+        let mut conti = [0u32; 8];
+        while voce(self, r) {
+            let (p, n) = prefix(&self.t.lines[r]);
+            let spazi = rientro(&self.t.lines[r]);
+            let l = (spazi / 4).min(7);
+            conti[l + 1..].fill(0);
+            if let Some(n) = n {
+                // Il primo elenco può cominciare da dove vuole; i sottoelenchi da 1.
+                let giusto = if conti[l] > 0 { conti[l] + 1 } else if l == 0 { n } else { 1 };
+                conti[l] = giusto;
+                if n != giusto {
+                    self.t.replace_range(at(r, 0), at(r, p), &format!("{}{giusto}. ", " ".repeat(spazi)));
+                    self.t.chain();
+                }
+            } else {
+                conti[l] = 0;
             }
             r += 1;
         }
         self.t.go(c, false);
+    }
+
+    /// Tab (e Maiusc Tab) in una voce d'elenco: un livello più dentro (o più fuori).
+    fn livello(&mut self, dentro: bool) {
+        let c = self.t.cur;
+        let spazi = rientro(&self.t.lines[c.row]);
+        if dentro && spazi < 16 {
+            self.t.replace_range(at(c.row, 0), at(c.row, 0), "    ");
+        } else if !dentro && spazi >= 4 {
+            self.t.replace_range(at(c.row, 0), at(c.row, 4), "");
+        } else {
+            return;
+        }
+        self.t.go(at(c.row, if dentro { c.col + 4 } else { c.col.saturating_sub(4) }), false);
+        self.renumber(c.row);
     }
 
     /// Invio: negli elenchi continua (o finisce, sulla voce vuota); il resto come Testo.
@@ -692,7 +802,8 @@ impl Carta {
         if chars(&l) == p {
             return self.t.replace_range(at(c.row, 0), at(c.row, p), "");
         }
-        let next = n.map_or(String::from("• "), |n| format!("{}. ", n + 1));
+        let rientro = " ".repeat(rientro(&l));
+        let next = n.map_or_else(|| format!("{rientro}• "), |n| format!("{rientro}{}. ", n + 1));
         self.t.type_str(&format!("\n{next}"));
         if n.is_some() {
             self.renumber(c.row + 2);
@@ -755,6 +866,10 @@ impl Carta {
             COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             note::COMMENTA => self.commenta(),
             57 => self.chiedi_figura = true,
+            100..=113 => self.act_carattere(id),
+            130..=133 => self.grafico = Some((id - 130) as u32),
+            120 | 121 => self.scrivi_bordo(Some(id == 121)),
+            122 => (self.t.side.numeri, self.pages, self.t.ver) = (!self.t.side.numeri, Some(true), self.t.ver + 1),
             58 => self.nuova_tabella(),
             90..=93 => self.act_tabella(id),
             60 => self.split(PAGE),
@@ -803,6 +918,10 @@ impl Carta {
         }
         self.press_doc = true;
         self.t.focus = None;
+        if !extend && self.clic_bordo(y) {
+            return;
+        }
+        self.bordo = None;
         if !extend {
             self.tocca_nota(x, y);
         }
@@ -856,15 +975,16 @@ impl Carta {
             self.follow();
             return Some(self.t.ver != v);
         }
+        let nel_margine = self.bordo.is_some();
         let used = self.press(k);
-        if used {
+        if used && !nel_margine {
             self.follow();
         }
         used.then_some(self.t.ver != v)
     }
 
     fn press(&mut self, k: u32) -> bool {
-        if self.tasto_nota(k) {
+        if self.tasto_bordo(k) || self.tasto_nota(k) {
             return true;
         }
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
@@ -901,6 +1021,9 @@ impl Carta {
                 'j' => return act(self, 50),
                 'm' if k & K_ALT != 0 => return act(self, note::COMMENTA),
                 'm' => return act(self, 53),
+                'x' if shift => return act(self, 100),
+                '>' | '.' if shift => return act(self, 101),
+                '<' | ',' if shift => return act(self, 102),
                 '0'..='3' => return act(self, 40 + ch as u16 - '0' as u16),
                 '+' | '=' => return act(self, 72),
                 '-' => return act(self, 73),
@@ -928,7 +1051,9 @@ impl Carta {
                 return true;
             }
             9 if doc => {
-                if !shift {
+                if self.t.sel().is_none() && prefix(&self.t.lines[self.t.cur.row]).0 > 0 {
+                    self.livello(!shift);
+                } else if !shift {
                     self.t.type_str("    ");
                 }
                 return true;

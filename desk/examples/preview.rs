@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u16);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u32);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,
@@ -1357,6 +1357,38 @@ fn main() {
         d.click(925, 229);
         d.settle();
         shot(&mut d, &dir, "scena_immagine");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Grafico a colonne");
+        for _ in 0..3 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "scena_grafico");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "scena_grafico_dati");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Tabella");
+        for (k, c) in ["Forma", "Schermo", "Quando", "Scrivania", "1280 × 800", "oggi", "Telefono", "360 × 780", "oggi"].into_iter().enumerate() {
+            if k > 0 { d.key(Key::Tab, Mods::NONE); }
+            type_in(&mut d, c);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        for _ in 0..4 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        // Nel titolo: corsivo e più grande.
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Char('i'), ctrl);
+        d.key(Key::Char('+'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "scena_tabella");
         d.key(Key::Char('s'), ctrl);
         d.settle();
         sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");

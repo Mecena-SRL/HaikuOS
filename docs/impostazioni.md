@@ -107,6 +107,26 @@ pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavol
 Orizzonte mostra solo le voci che valgono per la posizione scelta. Dove le parole di una scelta non ci stanno resta un
 pulsante che passa alla successiva. I suggerimenti con «Risolvi» stanno in cima all'apertura.
 
-Mancano ancora: ripetizione dei tasti, data, ora e fuso,
-Avvisi per app, IP e DNS a mano in Rete,
-lato della barra e profilo dei tasti, GBA.
+Sistema ha fuso orario (le città dell'Orologio, con la loro ora legale) e data e ora a passi; Tasti la ripetizione;
+Avvisi un interruttore per ogni app che mette biglietti.
+Rete ha anche l'indirizzo a mano per scheda (`IP/24 router DNS`, vuoto = automatico; `/Library/NetworkAddresses`,
+vale per la scheda, anche se è Wi-Fi e cambia rete). Un DNS scritto a mano si usa in chiaro, al posto di quelli cifrati.
+
+## Confronto con KDE e macOS (28/12/2026)
+
+**C'è:** ricerca, aspetto e sfondo, barra e finestre, tavoli, tastiera e mouse (mano, velocità, scorrimento,
+ripetizione), schermo (forma, luminosità, testo), suono, avvisi (Silenzio, fascia notturna, per app), permessi,
+password e blocco, data, ora e fuso, lingua, aggiornamenti, rete (Wi-Fi, VPN, per app, indirizzo a mano),
+Bluetooth, dischi, app predefinite.
+
+**Manca** (serve prima il sistema sotto):
+- Schermo: scelta della risoluzione, più schermi, colori notturni.
+- Ora dal server (NTP); il fuso si sceglie fra le città dell'Orologio.
+- Disposizione di tastiera diversa da italiana, scorciatoie modificabili, touchpad.
+- Energia e sospensione, stampanti, accessibilità in un pannello suo.
+- Indirizzo IPv6 a mano, proxy.
+- Lato della barra e profilo dei tasti; GBA.
+
+**Scelto di non fare:** «Avanzate» e il configuratore (ripetevano gli altri pannelli); le varianti «come
+macOS/GNOME/KDE» (l'identità è nostra); il mosaico di moduli di KDE (18 pannelli bastano); tre campi separati
+per l'indirizzo (una riga sola).

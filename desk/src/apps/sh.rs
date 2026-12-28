@@ -558,8 +558,9 @@ fn lines(b: &[u8]) -> Vec<String> {
 /// Le variabili che ogni programma trova.
 pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
     let user = &fs.node(fs.home).name;
-    // Il fuso con la sua regola: è quello dell'orologio di sistema (`rtc.rs`), e così nessuno deve cercare un archivio dei fusi.
-    [("TZ", "CET-1CEST,M3.5.0,M10.5.0/3"), ("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
+    // Il fuso con la sua regola: quello scelto nelle Impostazioni, e così nessuno deve cercare un archivio dei fusi.
+    let tz = haiku_orologio::qui().posix();
+    [("TZ", tz.as_str()), ("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
 }
 
 impl Sh {

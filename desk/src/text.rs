@@ -17,8 +17,8 @@ pub fn per_windows() -> [(&'static str, &'static [u8]); 5] {
 }
 
 /// I file dietro `Face::Ui` e `Face::Title`: finiscono dentro i PDF di Carta.
-pub fn per_pdf() -> [&'static [u8]; 2] {
-    [INTER, SERIF]
+pub fn per_pdf() -> [&'static [u8]; 3] {
+    [INTER, SERIF, MONO]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

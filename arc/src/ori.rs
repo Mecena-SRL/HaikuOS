@@ -3,7 +3,7 @@
 //! simili finiscono accanto in blocchi indipendenti; ogni blocco sceglie il suo metodo. In fondo l'indice:
 //! per leggere un file si aprono solo i suoi blocchi. Con la password, Argon2id e poi XChaCha20 autenticato
 //! da BLAKE3 (le stesse di Kintsugi), indice e nomi compresi.
-use crate::{codec, fetta, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::{codec, fetta, inizio, leggi, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -295,16 +295,18 @@ pub struct Origami {
 
 impl Origami {
     pub fn apri(b: Dati, pass: Option<&str>) -> Esito<Origami> {
-        let coda = b.len().checked_sub(CODA).filter(|&c| c > FIRMA.len()).ok_or(Errore::Rotto)?;
-        if b[b.len() - 4..] != *FINE {
+        let coda = b.lungo().checked_sub(CODA as u64).filter(|&c| c > FIRMA.len() as u64).ok_or(Errore::Rotto)?;
+        let t = leggi(&b, coda, CODA as u64)?;
+        if t[CODA - 4..] != *FINE {
             return Err(Errore::Rotto);
         }
-        let keys = match b[FIRMA.len()] {
+        let h = inizio(&b, 64)?;
+        let keys = match *h.get(FIRMA.len()).ok_or(Errore::Rotto)? {
             0 => None,
             1 => {
                 let at = FIRMA.len() + 1;
-                let sale: [u8; 16] = fetta(&b, at as u64, 16)?.try_into().map_err(|_| Errore::Rotto)?;
-                let (m, t) = (u32le(&b, at + 16)? as u32, u32le(&b, at + 20)? as u32);
+                let sale: [u8; 16] = fetta(&h, at as u64, 16)?.try_into().map_err(|_| Errore::Rotto)?;
+                let (m, t) = (u32le(&h, at + 16)? as u32, u32le(&h, at + 20)? as u32);
                 // Un archivio ostile non sceglie quanta memoria e quanto tempo prendersi.
                 if m > 256 * 1024 || t == 0 || t > 16 {
                     return Err(Errore::Troppo);
@@ -314,13 +316,17 @@ impl Origami {
             }
             _ => return Err(Errore::NonSupportato),
         };
-        let lungo = u32le(&b, coda + 12)? as usize;
+        let lungo = u32le(&t, 12)? as usize;
         if lungo > MAX_INDICE {
             return Err(Errore::Troppo);
         }
-        let metodo = b[coda + 16];
-        let mut z = fetta(&b, u64le(&b, coda)?, u32le(&b, coda + 8)?)?.to_vec();
-        verifica(keys.as_ref(), [u64::MAX, metodo as u64, lungo as u64], &b[coda + 17..coda + 41], &mut z)
+        let metodo = t[16];
+        let zn = u32le(&t, 8)?;
+        if zn > MAX_INDICE as u64 {
+            return Err(Errore::Troppo);
+        }
+        let mut z = leggi(&b, u64le(&t, 0)?, zn)?;
+        verifica(keys.as_ref(), [u64::MAX, metodo as u64, lungo as u64], &t[17..41], &mut z)
             .map_err(|e| if keys.is_some() { Errore::Password } else { e })?;
         let ix = decomprimi(metodo, &z, lungo)?;
         let mut r = R(&ix);
@@ -375,7 +381,7 @@ impl Formato for Origami {
                 if b.usize > 1 << 25 {
                     return Err(Errore::Troppo);
                 }
-                let mut z = fetta(&self.b, b.da, b.csize as u64)?.to_vec();
+                let mut z = leggi(&self.b, b.da, b.csize as u64)?;
                 verifica(self.keys.as_ref(), [n as u64, b.metodo as u64, b.usize as u64], &b.sigillo, &mut z)?;
                 self.cache = Some((n, decomprimi(b.metodo, &z, b.usize)?));
             }

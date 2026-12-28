@@ -23,7 +23,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
 | Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
-| Musica (GNOME Musica) | Isolata | Sì (comandi) | da studiare | F |
+| Musica (GNOME Musica) | Isolata | Sì (comandi) | playlist, tasti multimediali; vedi [musica.md](musica.md) | F |
 | Anteprima (Okular) | Immagini isolate; PDF e documenti interni | Sì | cuore comune per le pagine (`pagine.rs`) | M |
 | File (Dolphin) | Interna | Sì | da studiare contro Dolphin; ricerca indicizzata | G |
 | Carta / Documenti (Writer) | Interna | In parte (pagina sua) | immagini, tabelle e stampa da studiare | P (`cartacore` c'è) |
@@ -50,10 +50,10 @@ Questi li prende il thread «Portare Haiku Studio e i giochi in finestra», tran
 
 | Programma | Dove gira | Finestra | Mattoni | Cosa manca | Uscita |
 |---|---|---|---|---|---|
-| Haiku Studio | Kernel (F6, `studiomode.rs`) | No, schermo intero senza intestazione | No | finestra, tema, Nuovo/Apri/Salva, traduzioni (`docs/studio-isolato.md`) | M (gradini 1-4 fatti) |
-| Wilkanoid | Kernel, **solo nella vecchia scrivania** | No | No | nella scrivania di oggi non si apre | M |
-| Scacchi | Kernel, **solo nella vecchia scrivania** | No | No | come sopra (`chessmode.rs`) | M |
-| Carte napoletane | Kernel, **solo nella vecchia scrivania** (F5) | No | No | come sopra | M |
+| Haiku Studio | App isolata a pixel (`apps/studio`) | Sì | No (disegna l'interno da sé) | colori e barre di sistema, Nuovo/Apri, traduzioni, audio | M |
+| Wilkanoid | App isolata a pixel (`apps/wilkanoid`) | Sì | No | record e salvataggi, audio, controller | S |
+| Scacchi | App isolata a pixel (`apps/scacchi`) | Sì | No | salvare le partite (PGN), colori di sistema | S |
+| Carte napoletane | App isolata a pixel (`apps/carte`) | Sì | No | punteggi salvati, colori di sistema | S |
 | Installa HaikuOS | Kernel (`installmode.rs`), solo da chiavetta | No | In parte | resta a parte: parte prima della scrivania | M |
 
 Kart, platformer, rpg, gwent, pinball, carte e gestionale di città (`games/`) non sono nel kernel: nel sistema non si aprono.
