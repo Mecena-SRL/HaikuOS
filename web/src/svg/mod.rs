@@ -2,7 +2,7 @@
 //! della cascata, `draw` la porta in pixel a qualunque misura, `fx` applica i filtri.
 
 mod build;
-mod draw;
+pub(crate) mod draw;
 pub mod fx;
 pub mod path;
 
@@ -129,6 +129,7 @@ pub enum Paint {
     /// Nello spazio della forma.
     Gradient(Rc<Gradient>),
     Pattern(Rc<Pattern>),
+    Tile(Rc<Tile>),
 }
 
 /// Mattonella che si ripete: `m` porta il suo spazio (0..larghezza, 0..altezza) in quello della forma.
@@ -138,6 +139,20 @@ pub struct Pattern {
     pub size: (f32, f32),
     pub kids: Vec<Node>,
     pub opacity: f32,
+}
+
+/// Pixel già pronti: `m` porta i loro nello spazio della forma.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub px: Rc<Vec<u32>>,
+    /// Il primo pixel, quanti ce ne sono in una riga del foglio, e la parte che serve.
+    pub at: usize,
+    pub stride: usize,
+    pub size: (i32, i32),
+    pub m: M,
+    /// Vedi `raster::Sampler`.
+    pub wrap: [u8; 2],
+    pub near: bool,
 }
 
 /// Elemento con opacità, ritaglio, maschera o filtri: si disegna a parte.

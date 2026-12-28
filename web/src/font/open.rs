@@ -154,6 +154,12 @@ impl Font {
         Some((v.0, v.1, v.2.max(0)))
     }
 
+    /// Le misure di OS/2 sopra e sotto la linea di base, se ci sono.
+    pub(super) fn typo(&self) -> Option<(i32, i32)> {
+        let o = self.t(T::Os2);
+        Some((o.i16(68)? as i32, -(o.i16(70)? as i32))).filter(|t| t.0 > 0 && t.0 + t.1 >= t.0)
+    }
+
     /// Migliore tavola dei segni: Unicode intera, poi quella a 16 bit, poi simboli e la vecchia Mac.
     fn chars(&self) -> Option<(usize, u16, bool)> {
         let t = self.t(T::Cmap);

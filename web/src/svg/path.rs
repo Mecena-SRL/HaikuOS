@@ -225,7 +225,7 @@ fn arc(out: &mut Path, a: P, (mut rx, mut ry): P, rot: f32, large: bool, sweep: 
 }
 
 /// Arco del cerchio unitario visto da `m`, a pezzi di al massimo un quarto di giro.
-fn turn(out: &mut Path, m: &M, t0: f32, dt: f32, end: Option<P>) {
+pub fn turn(out: &mut Path, m: &M, t0: f32, dt: f32, end: Option<P>) {
     let n = ceil(dt.abs() / (PI / 2.0) - 1e-3).max(1.0) as usize;
     let step = dt / n as f32;
     let q = sin(step / 4.0) / cos(step / 4.0);
@@ -241,14 +241,17 @@ fn turn(out: &mut Path, m: &M, t0: f32, dt: f32, end: Option<P>) {
 }
 
 pub fn rect(x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32) -> Path {
-    round_rect(x, y, w, h, [(rx, ry); 4])
+    round_rect(x, y, w, h, [(rx.min(w / 2.0), ry.min(h / 2.0)); 4])
 }
 
-/// Rettangolo con raggi diversi per angolo (alto sinistra, alto destra, basso destra, basso sinistra).
+/// Rettangolo con raggi diversi per angolo (alto sinistra, alto destra, basso destra, basso sinistra): quelli che non ci
+/// stanno si riducono tutti insieme.
 pub fn round_rect(x: f32, y: f32, w: f32, h: f32, r: [P; 4]) -> Path {
     let mut p = Path::default();
     let (r2, b) = (x + w, y + h);
-    let r = r.map(|(a, b)| if a > 0.0 && b > 0.0 { (a.min(w / 2.0), b.min(h / 2.0)) } else { (0.0, 0.0) });
+    let sides = [(w, r[0].0 + r[1].0), (h, r[1].1 + r[2].1), (w, r[2].0 + r[3].0), (h, r[3].1 + r[0].1)];
+    let k = sides.into_iter().fold(1.0f32, |k, (side, all)| if all > side { k.min(side / all) } else { k });
+    let r = r.map(|(a, b)| if a > 0.0 && b > 0.0 { (a * k, b * k) } else { (0.0, 0.0) });
     p.0.push(Seg::Move((x + r[0].0, y)));
     // Fine del lato, centro dell'angolo, angolo di partenza.
     let corners = [
@@ -356,6 +359,9 @@ impl Path {
 
     /// Rettangolo dritto visto da `m`, se il contorno non è altro.
     pub fn as_rect(&self, m: &M) -> Option<[f32; 4]> {
+        if self.0.len() > 7 {
+            return None;
+        }
         let mut pts: Vec<P> = Vec::new();
         for (i, s) in self.0.iter().enumerate() {
             match s {
@@ -590,6 +596,10 @@ pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> 
     // Passo degli archi: la corda si scosta di un decimo di pixel.
     let step = (0.9 / sqrt((r * k).max(0.01))).clamp(0.05, 1.0);
     let mut one = |mut p: Poly| {
+        // spostare la penna non lascia segni
+        if p.pts.len() < 2 && !p.closed {
+            return true;
+        }
         p.pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5);
         while p.closed && p.pts.len() > 1 && p.pts.first() == p.pts.last() {
             p.pts.pop();

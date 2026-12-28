@@ -253,7 +253,7 @@ fn stops(g: &crate::css::cascade::Gradient, len: f32) -> Vec<(f32, Color)> {
 /// Sfumatura distesa sulla mattonella `t`.
 fn gradient(g: &crate::css::cascade::Gradient, t: Rect) -> Gradient {
     let at = (t.x + g.at.0.resolve(t.w), t.y + g.at.1.resolve(t.h));
-    let make = |kind: Way, m: [f32; 4], o: (f32, f32), len: f32| Gradient { kind, m: [m[0], m[1], m[2], m[3], o.0, o.1], spread: g.repeat as u8, stops: stops(g, len) };
+    let make = |kind: Way, m: [f32; 4], o: (f32, f32), len: f32| Gradient { kind, m: [m[0], m[1], m[2], m[3], o.0, o.1], spread: g.repeat as u8, stops: stops(g, len), raw: false };
     match g.kind {
         0 => {
             let (mut dx, mut dy) = direction(g.angle);
