@@ -194,7 +194,7 @@ fn un_collegamento_morto_si_rifa_una_volta() {
 #[test]
 fn un_sito_giu_lo_dice_a_tutti_e_non_ferma_gli_altri() {
     let (mut c, log) = setup();
-    (0..10).for_each(|i| drop(ask(&mut c, &format!("http://giu.test/{i}"), 1)));
+    (0..10).for_each(|i| { ask(&mut c, &format!("http://giu.test/{i}"), 1); });
     let ok = ask(&mut c, "http://a.test/su", 4);
     let all = run(&mut c, &log);
     assert_eq!(all.iter().filter(|x| x.2 == Err(HttpError::Transport("rifiutato".into()))).count(), 10);

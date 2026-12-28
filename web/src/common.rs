@@ -56,8 +56,6 @@ const GONE: f64 = -2.0;
 /// Un posto preso.
 #[derive(Default)]
 struct Place {
-    /// È di una pagina, non di un worker.
-    page: bool,
     /// La pagina dorme nella cronologia.
     asleep: bool,
     /// Mentre dormiva è successo qualcosa che doveva sapere: chi ci torna la riapre da capo.
@@ -215,10 +213,6 @@ impl Common {
     pub fn busy(&self, seat: u32) -> bool {
         self.txs.values().any(|t| t.seat == seat && t.real())
     }
-    /// Una pagina ha una transazione che sta girando? Un worker che apre la stessa base di dati resterebbe ad aspettarla.
-    pub fn tied(&self) -> bool {
-        self.txs.values().filter(|t| t.real() && self.seats.get(&t.seat).is_some_and(|p| p.page)).take(16).any(|t| t.wait == 0)
-    }
     /// Si mette in fila per una serratura. `steal` = passa davanti a tutti, e la toglie a chi ce l'ha.
     pub fn lock(&mut self, seat: u32, name: &str, shared: bool, steal: bool) -> u32 {
         let (mut id, base) = (self.next(), Rc::from(name));
@@ -272,9 +266,9 @@ impl Common {
 
 impl Origin {
     /// Prende un posto.
-    pub fn sit(&mut self, page: bool) -> u32 {
+    pub fn sit(&mut self) -> u32 {
         let id = self.common.next();
-        self.common.seats.insert(id, Place { page, ..Place::default() });
+        self.common.seats.insert(id, Place::default());
         id
     }
     /// Una pagina esce dalle file in cui è, e se finisce lascia anche il resto.
@@ -349,8 +343,8 @@ pub struct Seat {
 }
 
 impl Seat {
-    pub fn new(store: Shared, page: bool) -> Seat {
-        let id = store.borrow_mut().sit(page);
+    pub fn new(store: Shared) -> Seat {
+        let id = store.borrow_mut().sit();
         Seat { store, id }
     }
     /// È successo qualcosa dall'ultima volta? Le note, un po' per volta.
@@ -394,7 +388,7 @@ mod tests {
     #[test]
     fn chi_si_libera_avvisa_solo_chi_tocca() {
         let st = crate::storage::new_shared("https://a.test");
-        let (a, b) = (Seat::new(st.clone(), true), Seat::new(st.clone(), true));
+        let (a, b) = (Seat::new(st.clone()), Seat::new(st.clone()));
         let mut o = st.borrow_mut();
         let (ca, cb) = (o.common.connect(a.id, "x"), o.common.connect(b.id, "x"));
         let mut tx = |c, scope: &[u32], write| o.common.begin(c, scope.to_vec(), write).unwrap();

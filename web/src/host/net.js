@@ -526,7 +526,7 @@ const fetch = async (input, init) => {
       if (moved && r.redirect === "error") return no(new T("Failed to fetch"));
       if (moved && r.redirect === "manual") return ok(new Response(null, { _net: { status: 0, type: "opaqueredirect", url: r.url } }));
       ok($.answer(status, text, url, headers, [101, 204, 205, 304].includes(status) ? null : bytes, { type: kind || (other ? "cors" : "basic"), redirected: moved }));
-    });
+    }, r.keepalive);
     signal?.addEventListener("abort", stop);
   });
 };
