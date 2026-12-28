@@ -160,7 +160,7 @@ impl Posta {
             o.extend_from_slice(&(bx as u16).to_le_bytes());
             o.extend_from_slice(&(y as u16).to_le_bytes());
             o.extend_from_slice(&[fs as u8, S_ALLEGA, TEXT3]);
-            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso} · Salva"));
+            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &if *k == 0 { format!("{n} · Salva") } else { format!("{n} · {peso} · Salva") });
             self.hits.push(([bx, y, x + w - bx, fs * 3 / 2], Hit::Salva(j)));
             y += fs * 3 / 2;
         }

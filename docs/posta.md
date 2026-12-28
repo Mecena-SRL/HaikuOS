@@ -10,7 +10,7 @@ Riferimento: KMail; guardati anche Mail del Mac e Thunderbird. App isolata (`app
 - Messaggi non fidati: l'HTML diventa testo (niente script, niente immagini da fuori), l'indirizzo dei collegamenti resta scritto.
 
 ## C'è
-Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · SMTP cifrato o STARTTLS · cartelle del server · 200 messaggi per cartella e «Carica altri» · testi dei 40 più recenti in anticipo · letto, importante, sposta, cestino, Annulla · invio e copia in Inviata · nomi degli allegati · discussioni, cerca (Invio cerca anche sul server, nella cartella aperta), bozze locali · salva gli allegati in Download · avviso di posta nuova ad app aperta.
+Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · SMTP cifrato o STARTTLS · cartelle del server · 200 messaggi per cartella e «Carica altri» · testi dei 40 più recenti in anticipo (il primo MB) · allegati salvabili fino a circa 12 MB · al massimo 2000 messaggi scaricati per cartella, gli altri con la ricerca · letto, importante, sposta, cestino, Annulla · invio e copia in Inviata · nomi degli allegati · discussioni, cerca (Invio cerca anche sul server, nella cartella aperta), bozze locali · salva gli allegati in Download · avviso di posta nuova ad app aperta.
 
 ## Manca
 Aggiungere allegati · controllare che gli allegati salvati restino dopo il riavvio · bozze sul server · Cc e Ccn in scrittura · firma · IDLE (ora si guarda ogni minuto) · più account · accesso OAuth · avvisi ad app chiusa · rete su ARM64 · aprire una connessione ferma la scrivania per un attimo (DNS, TCP, TLS).

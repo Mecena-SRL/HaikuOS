@@ -207,8 +207,8 @@ struct System;
 impl TextMeasure for System {
     fn families(&self) -> &'static [Family] {
         static ALL: [Family; 2] = [
-            Family { names: &["serif", "times"], files: &[(400, 400, false, include_bytes!("../testdata/font/noto-sub.ttf"))] },
-            Family { names: &[], files: &[(400, 400, false, ASSE)] },
+            Family { names: &["serif", "times"], files: &[(400, 400, false, || include_bytes!("../testdata/font/noto-sub.ttf"))] },
+            Family { names: &[], files: &[(400, 400, false, || ASSE)] },
         ];
         &ALL
     }

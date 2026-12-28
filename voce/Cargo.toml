@@ -6,4 +6,5 @@ license = "MIT OR Apache-2.0"
 description = "Voce di HaikuOS: sintesi a formanti dell'italiano, no_std, senza tabelle registrate"
 
 [dependencies]
+haiku-sistema = { path = "../sistema" }
 [workspace]
