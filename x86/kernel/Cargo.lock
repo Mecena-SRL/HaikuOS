@@ -774,6 +774,7 @@ dependencies = [
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
+ "haiku-tbolt",
  "haiku-trama",
  "haiku-uac",
  "haiku-unimem",
@@ -982,6 +983,10 @@ dependencies = [
  "haiku-engine",
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-tbolt"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-telefono"
