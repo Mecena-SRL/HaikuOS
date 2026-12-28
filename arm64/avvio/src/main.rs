@@ -12,7 +12,8 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, addr_of_mut, null_mut};
 
-use haiku_avvio::acpi::{self, Tables};
+use haiku_avvio::acpi::{self, Firmware, Pci, Tables};
+use haiku_avvio::fdt::{self, Screen};
 
 type Status = usize;
 type Handle = *mut c_void;
@@ -27,6 +28,8 @@ const DTB: Guid = guid(0xb1b6_21d5, 0xf19c, 0x41a5, [0x83, 0x0b, 0xd9, 0x15, 0x2
 const ACPI2: Guid = guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
 const LOADED_IMAGE: Guid = guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const FILE_SYSTEM: Guid = guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const GRAPHICS: Guid = guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
+const ROOT_BRIDGE: Guid = guid(0x2f70_7ebb, 0x4a1a, 0x11d4, [0x9a, 0x38, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 
 const MB2: u64 = 2 << 20;
 const PAGE: u64 = 4096;
@@ -127,7 +130,7 @@ fn load(image: Handle) -> Result<(u64, u64), &'static str> {
         call!(file, 56, (*const u8, u64), file, u64::MAX);
         call!(file, 48, (*const u8, *mut u64), file, &mut len);
         call!(file, 56, (*const u8, u64), file, 0);
-        let mut read = |to: *mut u8, n: u64| {
+        let read = |to: *mut u8, n: u64| {
             let mut done = 0;
             while done < n {
                 let mut k = (n - done) as usize;
@@ -196,9 +199,66 @@ fn acpi_tables() -> Tables<'static> {
     t
 }
 
+/// I protocolli `g` di tutto il firmware.
+fn protocols(g: &Guid) -> Vec<*const u8> {
+    let bs = boot_services();
+    let (mut n, mut h) = (0usize, core::ptr::null::<Handle>());
+    // SAFETY: LocateHandleBuffer (312) per protocollo (2), poi HandleProtocol (152) su ognuno.
+    unsafe {
+        if call!(bs, 312, (u32, *const Guid, usize, *mut usize, *mut *const Handle), 2, g, 0, &mut n, &mut h) != 0 {
+            return Vec::new();
+        }
+        (0..n)
+            .filter_map(|i| {
+                let mut p = core::ptr::null::<u8>();
+                (call!(bs, 152, (Handle, *const Guid, *mut *const u8), *h.add(i), g, &mut p) == 0 && !p.is_null()).then_some(p)
+            })
+            .collect()
+    }
+}
+
+/// Lo schermo che il firmware ha acceso, se si può scrivere direttamente e ha 32 bit per punto.
+fn screen() -> Option<Screen> {
+    protocols(&GRAPHICS).into_iter().find_map(|p| {
+        // SAFETY: EFI_GRAPHICS_OUTPUT_PROTOCOL: modo a 24; dentro, descrizione a 8 e memoria a 24 e 32.
+        unsafe {
+            let mode = field(p, 24) as *const u8;
+            if mode.is_null() || field(mode, 8) == 0 {
+                return None;
+            }
+            let info = field(mode, 8) as *const u32;
+            let (w, h, format, line) = (info.add(1).read(), info.add(2).read(), info.add(3).read(), info.add(8).read());
+            let (base, size) = (field(mode, 24) as u64, field(mode, 32) as u64);
+            let s = Screen { base, w, h, stride: line.checked_mul(4)?, rgb: format == 0 };
+            // 0 = rosso, verde, blu; 1 = blu, verde, rosso; gli altri non servono o non hanno memoria.
+            (format <= 1 && base != 0 && w > 0 && h > 0 && line >= w && s.stride as u64 * h as u64 <= size).then_some(s)
+        }
+    })
+}
+
+/// I bus PCI, con le finestre che il firmware ha dato alle schede.
+fn pci() -> Vec<Pci> {
+    let one = |p: *const u8| {
+        let mut res = core::ptr::null::<u8>();
+        // SAFETY: EFI_PCI_ROOT_BRIDGE_IO_PROTOCOL: Configuration a 136, segmento a 144. La lista finisce
+        // con un'etichetta diversa da 0x8A.
+        unsafe {
+            if call!(p, 136, (*const u8, *mut *const u8), p, &mut res) != 0 || res.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *res.add(n) == 0x8A && n < 4096 {
+                n += 3 + (res.add(n + 1) as *const u16).read_unaligned() as usize;
+            }
+            Some(Pci { segment: field(p, 144) as u32, mem: acpi::windows(core::slice::from_raw_parts(res, n)) })
+        }
+    };
+    protocols(&ROOT_BRIDGE).into_iter().filter_map(one).collect()
+}
+
 const MAP: usize = 256 << 10;
 #[repr(align(8))]
-struct Map([u8; MAP]);
+struct Map(#[allow(dead_code)] [u8; MAP]);
 static mut MAPPA: Map = Map([0; MAP]);
 
 /// La mappa della memoria: (chiave per ExitBootServices, zone di RAM libera dopo il firmware).
@@ -277,16 +337,22 @@ fn run(image: Handle) -> Result<core::convert::Infallible, &'static str> {
     let (ready, tables) = (firmware_dt(), acpi_tables());
     print(if ready.is_some() { "[avvio] device tree dal firmware\n" } else { "[avvio] device tree ricavato da ACPI\n" });
     // Prova generale prima di lasciare il firmware: dopo non si può più dire che cosa non va.
-    let build = |ram: &[(u64, u64)]| match ready {
-        Some(d) => Some(d.to_vec()),
-        None => acpi::device_tree(&tables, ram),
+    let mut fw = Firmware { pci: pci(), screen: screen(), ..Default::default() };
+    print(if fw.screen.is_some() { "[avvio] schermo del firmware trovato\n" } else { "[avvio] nessuno schermo dal firmware\n" });
+    let mut build = |ram: Vec<(u64, u64)>| {
+        fw.ram = ram;
+        match (ready, &fw.screen) {
+            (Some(d), Some(s)) => Some(fdt::extend(d, |f| f.screen(s)).unwrap_or_else(|| d.to_vec())),
+            (Some(d), None) => Some(d.to_vec()),
+            (None, _) => acpi::device_tree(&tables, &fw),
+        }
     };
     let (_, ram) = memory().ok_or("mappa della memoria non leggibile")?;
-    build(&ram).filter(|d| d.len() <= DT_MAX).ok_or("ne' device tree ne' tabelle ACPI con CPU e GIC")?;
+    build(ram).filter(|d| d.len() <= DT_MAX).ok_or("ne' device tree ne' tabelle ACPI con CPU e GIC")?;
     // Qualcosa può cambiare la mappa tra la lettura e l'uscita: si rilegge e si riprova.
     for _ in 0..8 {
         let Some((key, ram)) = memory() else { continue };
-        let Some(dt) = build(&ram) else { continue };
+        let Some(dt) = build(ram) else { continue };
         // SAFETY: ExitBootServices (232), poi solo memoria nostra; `dt_at` ha posto per DT_MAX byte.
         unsafe {
             if call!(boot_services(), 232, (Handle, usize), image, key) != 0 {
