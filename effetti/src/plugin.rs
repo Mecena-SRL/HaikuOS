@@ -31,8 +31,9 @@ pub struct Plugin {
     ritardo: AtomicU32,
     frequenza: AtomicU32,
     da_rifare: AtomicBool,
-    /// Riaperto da un filo che non è quello della finestra: il programma lo saprà appena questo è libero.
-    riaperto: AtomicBool,
+    /// Ci siamo ancora: lo guarda chi è stato chiamato per dopo.
+    #[cfg(target_os = "macos")]
+    vivo: std::sync::Arc<std::sync::Mutex<bool>>,
     nuovo: AtomicPtr<Fx>,
     vecchio: AtomicPtr<Fx>,
     /// Per ogni comando, ciò che il programma non sa ancora; `mossi` dice se c'è qualcosa.
@@ -115,7 +116,8 @@ pub fn nuovo(voce: &'static Voce, desc: *const clap_plugin_descriptor, host: *co
         ritardo: AtomicU32::new(0),
         frequenza: AtomicU32::new(48_000f32.to_bits()),
         da_rifare: AtomicBool::new(false),
-        riaperto: AtomicBool::new(false),
+        #[cfg(target_os = "macos")]
+        vivo: std::sync::Arc::new(std::sync::Mutex::new(true)),
         nuovo: AtomicPtr::new(null_mut()),
         vecchio: AtomicPtr::new(null_mut()),
         segni: voce.comandi.iter().map(|_| AtomicU8::new(0)).collect(),
@@ -404,6 +406,8 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
     #[cfg(feature = "finestra")]
     crate::vetro::chiudi(p);
     let p = Box::from_raw((*p).plugin_data as *mut Plugin);
+    #[cfg(target_os = "macos")]
+    (*p.vivo.lock().unwrap_or_else(|e| e.into_inner()) = false);
     drop((presa(&p.nuovo), presa(&p.vecchio)));
 }
 unsafe extern "C" fn activate(p: *const clap_plugin, rate: f64, _: u32, _: u32) -> bool {
@@ -435,11 +439,7 @@ unsafe extern "C" fn reset(p: *const clap_plugin) {
     }
 }
 unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
-    let p = io(p);
-    p.sistema();
-    if p.riaperto.swap(false, AcqRel) {
-        p.rilegga();
-    }
+    io(p).sistema();
 }
 
 /// Finché vive, i numeri troppo piccoli per contare valgono zero: con quelli il processore va venti volte più piano.
@@ -704,26 +704,40 @@ unsafe extern "C" fn apre(p: *const clap_plugin, i: *const clap_istream) -> bool
     }
     p.da_rifare.store(true, Release);
     p.sistema();
-    if principale() {
-        p.rilegga();
-    } else {
-        p.riaperto.store(true, Release);
-        (*p.host).request_callback.map(|f| f(p.host));
+    #[cfg(target_os = "macos")]
+    if fuori_filo(p) {
+        return true;
     }
+    p.rilegga();
     true
 }
-/// Un Audio Unit si può riaprire da un filo qualsiasi, con la sua serratura chiusa: raccontare lì i valori aspetta
-/// il filo della finestra, che può essere fermo su quella serratura.
+
+/// Un Audio Unit si può riaprire da un filo qualsiasi, con la sua serratura chiusa. Raccontare lì i valori nuovi
+/// aspetta il filo della finestra, che può essere fermo su quella serratura: li racconta lui, a serratura aperta.
 #[cfg(target_os = "macos")]
-fn principale() -> bool {
+fn fuori_filo(p: &Plugin) -> bool {
+    use std::sync::{Arc, Mutex};
+    type Dopo = (Arc<Mutex<bool>>, *const Plugin);
     extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(coda: *const c_void, x: *mut c_void, f: unsafe extern "C" fn(*mut c_void));
         fn pthread_main_np() -> i32;
     }
-    std::env::var_os("HK_SUBITO").is_some() || unsafe { pthread_main_np() == 1 }
-}
-#[cfg(not(target_os = "macos"))]
-fn principale() -> bool {
-    true
+    unsafe extern "C" fn dopo(x: *mut c_void) {
+        let (vivo, p) = *Box::from_raw(x as *mut Dopo);
+        let vivo = vivo.lock().unwrap_or_else(|e| e.into_inner());
+        if *vivo {
+            (*p).rilegga();
+        }
+    }
+    unsafe {
+        let fuori = pthread_main_np() == 0;
+        if fuori {
+            let x: Dopo = (p.vivo.clone(), p);
+            dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(Box::new(x)) as _, dopo);
+        }
+        fuori
+    }
 }
 
 unsafe extern "C" fn ritardo(p: *const clap_plugin) -> u32 {
