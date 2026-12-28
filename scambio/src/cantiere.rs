@@ -49,6 +49,9 @@ impl Cantiere {
             posto += 1;
         }
     }
+    pub fn ripresa_gia(&self, chiave: &str) -> Option<Id> {
+        self.riprese.get(chiave).copied()
+    }
     /// La ripresa con quella chiave.
     pub fn ripresa(&mut self, chiave: &str, fai: impl FnOnce() -> Ripresa) -> Id {
         if let Some(&id) = self.riprese.get(chiave) {
@@ -91,6 +94,20 @@ impl Cantiere {
 pub fn pezzo(traccia: Id, a: Tempo, lungo: Tempo, da: Tempo, corsa: Tempo) -> Pezzo {
     let velocita = if corsa == lungo { Mappa::default() } else { Mappa(alloc::vec![(da, da), (da + lungo.max(1), da + corsa)]) };
     Pezzo { traccia, a, lungo, da, velocita, ..Default::default() }
+}
+
+/// Il montaggio da aprire: fra quelli che nessuno usa dentro un altro, il più ricco.
+pub fn principale(film: &Film, serie: impl Iterator<Item = Id>) -> Option<Id> {
+    let usate: alloc::collections::BTreeSet<Id> = film.tutti::<Pezzo>().map(|x| x.1.fonte).collect();
+    let quanti = |s: Id| film.tracce(s).iter().map(|t| film.fila(t.0).len()).sum::<usize>();
+    let mut migliore = None;
+    for s in serie.filter(|s| !usate.contains(s)) {
+        let n = quanti(s);
+        if migliore.is_none_or(|m: (Id, usize)| n > m.1) {
+            migliore = Some((s, n));
+        }
+    }
+    migliore.map(|m| m.0)
 }
 
 /// Il nome del file in fondo a un percorso o a un indirizzo.

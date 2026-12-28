@@ -297,6 +297,13 @@ li dà al programma come se li avesse scelti in «Apri» (`App::molla`, `Event::
 possono copiare o usare dove sono, mai spostare. `DoDragDrop` porta quello che vuole il programma da una parte all'altra delle **sue**
 finestre: fuori non esce niente. Mancano: trascinare da un programma alla scrivania, l'immagine sotto il puntatore.
 
+**Stampare** (`apps/huser/src/print.rs`). Per i programmi c'è una stampante sola, «Stampa di HaikuOS»: ogni pagina è un'immagine a 300
+punti per pollice, e tutte insieme un PDF (strisce di 256 righe al massimo, tagliate dove non passa una scritta: chi stampa non tiene
+mai la pagina intera). Finito il lavoro il PDF va in Documenti e si apre in Anteprima con la domanda «Stampa» già pronta
+(`HaikuWindow` 19, `Screen::print`, `Req::Stampa`): stampante, copie e pagine si scelgono lì, quindi `PrintDlg` non mostra niente.
+LibreOffice sulla carta scrive con Direct2D (`d2d.rs`, solo `ID2D1DCRenderTarget`) e mette le foto con GDI+ (`plus.rs`, che ora sa girare
+e tratteggiare). Il testo nel PDF è disegnato: non si seleziona. Massimo 16 MB per lavoro; manca «Imposta pagina» (`PageSetupDlg`).
+
 **I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
 temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).
 Un tipo che non conosciamo non ha tema, e il programma fa come farebbe senza. Colori, carattere e forme delle lettere vengono sempre da

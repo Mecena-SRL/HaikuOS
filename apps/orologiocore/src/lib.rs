@@ -357,6 +357,7 @@ enum Hit {
     Main,
     Side,
     Field(usize),
+    Nudge(i32),
     Day(usize),
     Snooze,
     Done,
@@ -482,10 +483,7 @@ impl Orologio {
             a.on &= a.days != 0;
             self.dirty = true;
         }
-        if self.ring.is_some() {
-            return false;
-        }
-        if let Some(i) = self.timers.iter().position(|t| t.end != 0 && t.end <= now) {
+        if let (None, Some(i)) = (self.ring, self.timers.iter().position(|t| t.end != 0 && t.end <= now)) {
             self.ring = Some(Ring::Timer(i));
             return true;
         }
@@ -496,8 +494,11 @@ impl Orologio {
         self.checked = min;
         let (day, m) = ((min / 1440) as i32, (min % 1440) as u16);
         let due = self.alarms.iter().position(|a| (a.on && a.at == m && a.days >> wd(day) & 1 != 0) || (a.again != 0 && a.again / 60 <= min));
-        self.ring = due.map(Ring::Alarm);
-        due.is_some()
+        // Quella che suona e non è stata fermata lascia il posto.
+        let Some(i) = due.filter(|&i| self.ring != Some(Ring::Alarm(i))) else { return false };
+        self.stop();
+        self.ring = Some(Ring::Alarm(i));
+        true
     }
 
     /// Ferma quello che suona: il timer torna pronto, la sveglia d'una volta si spegne.
@@ -539,6 +540,11 @@ impl Orologio {
         self.sw_acc + self.sw_at.map_or(0, |s| self.ms.wrapping_sub(s))
     }
 
+    /// Tempo del giro `i`.
+    fn lap(&self, i: usize) -> u32 {
+        self.laps[i] - if i > 0 { self.laps[i - 1] } else { 0 }
+    }
+
     /// Avvia, Pausa, Riprendi.
     fn sw_main(&mut self) {
         match self.sw_at.take() {
@@ -563,8 +569,8 @@ impl Orologio {
         if t.end != 0 { t.end.saturating_sub(self.now) } else { t.left }
     }
 
-    fn new_timer(&mut self, s: u32) {
-        self.timers.push(Timer { dur: s, name: String::new(), end: self.now + s, left: s });
+    fn new_timer(&mut self, s: u32, name: &str) {
+        self.timers.push(Timer { dur: s, name: name.trim().into(), end: self.now + s, left: s });
         (self.sel[3], self.adding, self.custom) = (self.timers.len() - 1, false, String::new());
         self.reveal(3);
         self.dirty = true;
@@ -578,6 +584,17 @@ impl Orologio {
                 (t.left, t.end) = (t.end.saturating_sub(now), 0);
             } else {
                 t.end = now + t.left.max(1);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Un minuto in più al timer `i` (GNOME Orologi).
+    fn more(&mut self, i: usize) {
+        if let Some(t) = self.timers.get_mut(i) {
+            (t.dur, t.left) = (t.dur + 60, t.left + 60);
+            if t.end != 0 {
+                t.end += 60;
             }
             self.dirty = true;
         }
@@ -608,6 +625,14 @@ impl Orologio {
             a.on = !a.on;
             a.arm(self.now);
             self.dirty = true;
+        }
+    }
+
+    /// Sposta di `d` minuti l'ora scritta nel modulo.
+    fn nudge(&mut self, d: i32) {
+        if let Some(e) = &mut self.ed {
+            let m = parse_hm(&e.time).unwrap_or(0) as i32 + d;
+            (e.at, e.time) = (0, hm(m as i64 * 60));
         }
     }
 
@@ -797,7 +822,7 @@ impl Orologio {
             1 => self.next_alarm().unwrap_or_else(|| "Nessuna sveglia accesa".into()),
             2 if self.laps.is_empty() => "Spazio avvia e ferma, Invio segna un giro".into(),
             2 => {
-                let best = (0..self.laps.len()).map(|i| self.laps[i] - if i > 0 { self.laps[i - 1] } else { 0 }).min().unwrap_or(0);
+                let best = (0..self.laps.len()).map(|i| self.lap(i)).min().unwrap_or(0);
                 format!("Giri: {}, il più veloce {}", self.laps.len(), watch(best))
             }
             _ => match self.timers.iter().filter(|t| t.end != 0).map(|t| t.end).min() {
@@ -866,7 +891,7 @@ impl Orologio {
             Hit::Switch(i) => self.toggle(i),
             Hit::Play(i) => self.play(i),
             Hit::Reset(i) => self.reset(i),
-            Hit::Preset(i) => self.new_timer(PRESETS[i] * 60),
+            Hit::Preset(i) => self.new_timer(PRESETS[i] * 60, ""),
             Hit::Custom if !self.custom.is_empty() => _ = self.preset_key(13, None),
             Hit::Custom => self.pre = 9,
             Hit::Add => self.new_item(),
@@ -877,6 +902,7 @@ impl Orologio {
                     e.at = f;
                 }
             }
+            Hit::Nudge(d) => self.nudge(d),
             Hit::Day(d) => {
                 if let Some(e) = &mut self.ed {
                     (e.at, e.day, e.days) = (1, d, e.days ^ 1 << d);
@@ -946,8 +972,8 @@ impl Orologio {
             (_, Some('z')) if ctrl => self.restore(),
             _ if ctrl || alt => return false,
             _ if self.view == 3 && (self.adding || self.timers.is_empty()) => return self.preset_key(b, ch),
-            (K_UP, _) => self.step(-1),
-            (K_DOWN, _) => self.step(1),
+            (K_UP, _) if self.view != 2 => self.step(-1),
+            (K_DOWN, _) if self.view != 2 => self.step(1),
             (K_PGUP, _) => self.step(-(self.vis[self.view] as i32)),
             (K_PGDN, _) => self.step(self.vis[self.view] as i32),
             (K_HOME, _) => self.step(-100_000),
@@ -962,6 +988,10 @@ impl Orologio {
             (8, _) if self.view == 2 && self.sw_at.is_none() => self.sw_side(),
             (13 | 32, _) if self.view == 3 => self.play(self.sel[3]),
             (8, _) if self.view == 3 => self.reset(self.sel[3]),
+            (_, Some('+')) if self.view == 3 => self.more(self.sel[3]),
+            // I giri non hanno una riga scelta: le frecce li scorrono.
+            (K_UP, _) if self.view == 2 => self.wheel(1),
+            (K_DOWN, _) if self.view == 2 => self.wheel(-1),
             _ => return false,
         }
         true
@@ -985,6 +1015,8 @@ impl Orologio {
             (9, _) => e.at = (e.at + if shift { 3 } else { 1 }) % 4,
             (K_UP, _) => e.at = e.at.saturating_sub(1),
             (K_DOWN, _) => e.at = (e.at + 1).min(3),
+            (K_LEFT | K_RIGHT, _) if f == 0 => self.nudge(if b == K_LEFT { -5 } else { 5 }),
+            (K_PGUP | K_PGDN, _) if f == 0 => self.nudge(if b == K_PGUP { 60 } else { -60 }),
             (K_LEFT | K_RIGHT, _) if f == 1 => e.day = (e.day + if b == K_LEFT { 6 } else { 1 }) % 7,
             (32, _) if f == 1 => e.days ^= 1 << e.day,
             (K_LEFT | K_RIGHT | 32, _) if f == 3 => {
@@ -1021,14 +1053,20 @@ impl Orologio {
     /// Durate pronte: frecce tra le caselle, Invio avvia; si scrive una durata e Invio la avvia.
     fn preset_key(&mut self, b: u32, ch: Option<char>) -> bool {
         match (b, ch) {
-            (13, _) if self.pre == 9 || !self.custom.is_empty() => match parse_span(&self.custom) {
-                Some(s) => self.new_timer(s),
-                None => self.note = "Durata non valida: 7 sono minuti, 1:30 minuti e secondi".into(),
-            },
-            (13 | 32, _) => self.new_timer(PRESETS[self.pre.min(8)] * 60),
+            (13, _) if self.pre == 9 || !self.custom.is_empty() => {
+                let c = self.custom.clone();
+                let (d, name) = c.split_once(' ').unwrap_or((&c, ""));
+                match parse_span(d) {
+                    Some(s) => self.new_timer(s, name),
+                    None => self.note = "Durata non valida: 7 sono minuti, 1:30 minuti e secondi".into(),
+                }
+            }
+            (13, _) => self.new_timer(PRESETS[self.pre.min(8)] * 60, ""),
+            (32, _) if self.custom.is_empty() => self.new_timer(PRESETS[self.pre.min(8)] * 60, ""),
             (27, _) if !self.timers.is_empty() => self.adding = false,
             (8 | K_PAROLA | K_TUTTO, _) => canc(&mut self.custom, b),
-            (_, Some(c)) if (c.is_ascii_digit() || c == ':' || c == '.') && self.custom.len() < 8 => {
+            // La durata, poi (dopo uno spazio) il nome: «7 Pasta».
+            (_, Some(c)) if self.custom.len() < 40 && (c.is_ascii_digit() || c == ':' || c == '.' || !self.custom.is_empty() && (c == ' ' || self.custom.contains(' '))) => {
                 self.custom.push(c);
                 self.pre = 9;
             }
@@ -1054,6 +1092,7 @@ impl Orologio {
             21 => self.sw_side(),
             22 => self.play(self.sel[3]),
             23 => self.reset(self.sel[3]),
+            24 => self.more(self.sel[3]),
             30 => self.done(),
             31 => self.ed = None,
             32 => self.pick = None,

@@ -34,6 +34,9 @@ Annulla (Ctrl Z, finché la finestra è aperta), giorno e sera.
 casella o un bottone di scelta lo accende. «Aggiungi testo» (Ctrl T) scrive dove si clicca, anche sui fogli senza
 campi. «Firma» (Ctrl M): si disegna una volta (resta nella cartella dell'app) e si posa con un clic. Tutto va in
 coda al file come annotazioni standard (`apps/pdfcore/src/edit.rs`). Non è una firma digitale con certificato.
+Un clic su quel che si è aggiunto lo sceglie e Canc lo toglie, anche dopo aver riaperto il file (la versione di
+prima resta però dentro il file). I menu a tendina e gli elenchi si aprono col clic (frecce e Invio). Ctrl V
+incolla nei campi e nella ricerca: la prima riga degli appunti, che il sistema batte per l'app (l'app non li legge).
 
 **Pagine**: ruota (Ctrl R), sposta prima o dopo (Ctrl ↑ ↓), togli (Ctrl D), «Unisci un PDF…» (Ctrl U, poi si apre
 l'altro). Il file si riscrive con dentro solo quel che resta (`pages.rs`): una pagina tolta non si recupera da lì,
@@ -44,16 +47,17 @@ Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione 
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
 immagini li faccia a strisce (al più 256 righe): si legge solo quella che serve.
 
-**Manca**: togliere o spostare quel che si è aggiunto prima, modificare un PDF protetto, elenchi a tendina e
-campi su più righe nei moduli, incollare in un campo, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima
-interna, per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100%
-(la bitmap è in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
+**Manca** (non fatto, in ordine di utilità): spostare quel che si è aggiunto, modificare un PDF protetto, campi
+su più righe, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima interna,
+per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100% (la bitmap è
+in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
 
 **Scelto di non fare**: firma digitale con certificato, modifica del testo già stampato nel PDF, programmi
 (JavaScript) dentro il PDF. Word, ODT e testo non si spostano qui: escono dal kernel insieme alla scrivania.
 
 Provato in QEMU il 28/12/2026: apertura, password AES-256, cerca, selezione, copia e incolla, zoom, F9, sera. Poi stampa (stampante USB
-finta, 3 pagine a 300 dpi), finestra stretta, Fine, Inizio e cerca.
+finta, 3 pagine a 300 dpi), finestra stretta, Fine, Inizio e cerca; menu a tendina,
+incolla, togli dopo la riapertura e Annulla.
 
 **Lentezza**: una pagina di testo si disegna in circa 20 ms sul computer di prova, una scansione a 300 dpi in 250 ms
 (è la JPEG da aprire). Le miniature si fanno una per giro, i tasti in coda si prendono prima di ridisegnare.

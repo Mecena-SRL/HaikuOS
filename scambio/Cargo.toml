@@ -8,7 +8,9 @@ description = "Legge e scrive i progetti degli altri programmi di montaggio e d√
 [dependencies]
 haiku-moviola = { path = "../moviola" }
 libm = "0.2"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 roxmltree = { version = "0.21", default-features = false, features = ["positions"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 [workspace]
+

@@ -36,7 +36,7 @@ Un motore solo sotto, e per ogni sistema la porta che i suoi programmi già cerc
 | Chi | Cerca | Da noi |
 |---|---|---|
 | Linux | Vulkan | **nostro** (`hvk/`): c'è la 1.0, e della 1.1-1.3 ciò che chiede Zink |
-| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan: OpenGL 2.1 gira |
+| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan: OpenGL 3.1 gira |
 | | VA-API, Vulkan Video | nostre, sopra `prisma` e i circuiti della scheda |
 | Windows | DirectX 8-11 | DXVK (zlib). La 3.0 (giugno 2026) vuole Vulkan 1.4 e preferisce i descrittori in memoria (`VK_EXT_descriptor_heap`) |
 | | DirectX 12 | vkd3d-proton 3.1 (LGPL: si scarica, non si copia qui); coi raggi, fino a DXR 1.2 |

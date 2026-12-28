@@ -1,4 +1,5 @@
-//! Riscrive un filmato in MP4 H.264: `cargo run --release --example esporta -- entrata uscita.mp4 [qp] [kbps]`.
+//! Riscrive un filmato in MP4 H.264: `cargo run --release --example esporta -- entrata uscita.mp4 [qp] [kbps]`,
+//! oppure in DNxHR: `… -- entrata uscita.mov lb|sq|hq`.
 use prisma::{audio, codec, container, video};
 
 struct Threads(usize);
@@ -30,22 +31,41 @@ fn main() {
     let file = std::fs::read(&a[1]).expect("entrata");
     let mut m = video::Movie::open(&file).expect("filmato");
     let fps = (m.fps() * 1000.0).round() as u32;
-    let mut cfg = video::h264::enc::Config::new(m.w & !1, m.h & !1, (fps, 1000));
-    cfg.qp = a.get(3).map_or(cfg.qp, |v| v.parse().unwrap());
-    cfg.kbps = a.get(4).map_or(0, |v| v.parse().unwrap());
-    let mut e = video::h264::enc::H264Encoder::new(cfg).unwrap();
+    let (w, h) = (m.w & !1, m.h & !1);
+    let dnx = a.get(3).and_then(|p| match p.as_str() {
+        "lb" => Some(video::dnx::Profile::Lb),
+        "sq" => Some(video::dnx::Profile::Sq),
+        "hq" => Some(video::dnx::Profile::Hq),
+        _ => None,
+    });
+    type Enc = Box<dyn FnMut(&video::Frame) -> (Vec<u8>, bool)>;
+    let (mut enc, mut track): (Enc, container::Track) = match dnx {
+        Some(p) => {
+            let mut e = video::dnx::DnxEncoder::new(w, h, p).expect("DNxHR");
+            let t = e.track(fps);
+            (Box::new(move |f| (e.encode(f).unwrap(), true)), t)
+        }
+        None => {
+            let mut cfg = video::h264::enc::Config::new(w, h, (fps, 1000));
+            cfg.qp = a.get(3).map_or(cfg.qp, |v| v.parse().unwrap());
+            cfg.kbps = a.get(4).map_or(0, |v| v.parse().unwrap());
+            let mut e = video::h264::enc::H264Encoder::new(cfg).unwrap();
+            let t = container::Track { id: 1, codec: container::Codec::H264, video: true, w, h, timescale: fps, codec_private: e.avcc(), ..Default::default() };
+            (Box::new(move |f| e.encode(f).unwrap()), t)
+        }
+    };
     let mut packets = Vec::new();
     let mut s = 0.0;
     for i in 0..m.frames() {
         m.seek(m.frame_ms(i), usize::MAX);
         let f = m.shot.as_ref().expect("fotogramma").frame();
         let t = std::time::Instant::now();
-        let (data, key) = e.encode(&f).unwrap();
+        let (data, key) = enc(&f);
         s += t.elapsed().as_secs_f32();
         let pts = i as i64 * 1000;
         packets.push(container::Packet { track: 1, pts, dts: pts, key, data });
     }
-    let track = container::Track { id: 1, codec: container::Codec::H264, video: true, w: cfg.w, h: cfg.h, timescale: fps, codec_private: e.avcc(), ..Default::default() };
+    track.id = 1;
     let mut tracks = vec![track];
     // il suono, se c'è e si sa leggere, diventa AAC
     let d = container::demux(&file).expect("contenitore");
@@ -60,7 +80,14 @@ fn main() {
         tracks.push(e.track());
     }
     let frames = packets.iter().filter(|p| p.track == 1).count();
-    let out = container::mp4::mux(&tracks, &packets, &Default::default()).unwrap();
+    // verso un .mov si aggiunge il timecode, da 10:00:00:00 come si usa per le consegne
+    let time = prisma::timecode::Timecode { frame: 10 * 3600 * fps.div_ceil(1000), rate: (fps, 1000), drop: false };
+    let out = if a[2].ends_with(".mov") {
+        container::mp4::mov(&tracks, &packets, &Default::default(), Some(time))
+    } else {
+        container::mp4::mux(&tracks, &packets, &Default::default())
+    }
+    .unwrap();
     std::fs::write(&a[2], &out).expect("uscita");
     println!("{} fotogrammi in {s:.2} s ({:.1} al secondo), {} KB", frames, frames as f32 / s, out.len() / 1024);
 }
