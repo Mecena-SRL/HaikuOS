@@ -4,9 +4,15 @@
 #![no_std]
 #![no_main]
 
+mod idt;
+mod mem;
 mod paging;
+#[path = "../../kernel/src/e820.rs"]
+mod e820;
 #[path = "../../kernel/src/font.rs"]
 mod font;
+
+extern crate alloc;
 
 use core::arch::{asm, global_asm};
 
@@ -67,6 +73,28 @@ fn dec(mut n: u32, buf: &mut [u8; 10]) -> &str {
     core::str::from_utf8(&buf[i..]).unwrap_or("?")
 }
 
+fn hex(n: u32) {
+    let mut b = [0u8; 8];
+    for (i, c) in b.iter_mut().enumerate() {
+        *c = b"0123456789abcdef"[(n >> (28 - 4 * i) & 15) as usize];
+    }
+    serial(core::str::from_utf8(&b).unwrap_or("?"));
+}
+
+/// Prove d'avvio: le eccezioni tornano, W^X e pagina 0 tengono, il heap dà memoria.
+fn selftest() {
+    use idt::Access::{Exec, Read, Write};
+    unsafe { asm!("int3") };
+    static DATA: [u8; 1] = [0xC3]; // ret
+    if idt::faults(0x10_0000, Write) && idt::faults(0, Read) && idt::faults(DATA.as_ptr() as u32, Exec) && !idt::faults(0x10_0000, Read) {
+        serial("[ok] eccezioni: codice non scrivibile, dati non eseguibili, pagina 0 assente\r\n");
+    }
+    let v: alloc::vec::Vec<u32> = (0..1_000_000).collect();
+    if v.iter().sum::<u32>() == 1_783_293_664 {
+        serial("[ok] heap\r\n");
+    }
+}
+
 /// Framebuffer lineare a 32 bit scritto dal loader a 0x600 (stesso formato di x86/kernel/src/fb.rs).
 struct Fb {
     base: *mut u32,
@@ -111,9 +139,16 @@ const TITLE: &str = "HaikuOS 0.1 - kernel i686 (PAE + NX)";
 extern "C" fn kmain() -> ! {
     outb(0x3F9, 0); // COM1: niente interruzioni
     serial("HaikuOS 0.1 - kernel i686 avviato in modo protetto\r\n");
-    let fb = Fb::from_loader(); // le info stanno a 0x600: pagina 0, assente dopo il paging
+    idt::init();
+    let fb = Fb::from_loader(); // info a 0x600 e mappa memoria a 0x0A00: pagina 0, assente dopo il paging
+    let mb = mem::init();
     paging::init();
     serial("[ok] paging PAE con NX: testo RX, dati RW+NX, pagina 0 assente\r\n");
+    let mut n = [0u8; 10];
+    serial("[ok] memoria libera MB ");
+    serial(dec(mb as u32, &mut n));
+    serial("\r\n");
+    selftest();
     match fb {
         Some(fb) => {
             fb.rect(0, 0, fb.w, fb.h, 0x0010_1820);
@@ -180,4 +215,8 @@ unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
         }
     }
     0
+}
+#[no_mangle]
+unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    memcmp(a, b, n)
 }
