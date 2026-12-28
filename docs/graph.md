@@ -6,7 +6,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 
 | Modulo | Tipo | Dipende da | Ruolo |
 |---|---|---|---|
-| `desk/src/riserva.rs` + `bidi.rs` | parte di `desk/`, `no_std` | `web/src/font`, `apps/browser/faces.rs`, `fonts/CJK` | ripiego dei caratteri (emoji, CJK, installati), ebraico e arabo; usati da `text.rs`, Caratteri (`apps/fonts_view.rs`), Carta e Scena (`Face::File`); `faces::cjk` anche dalle pagine (`web::font`, `TextMeasure::late`) |
+| `desk/src/riserva.rs` + `bidi.rs` | parte di `desk/`, `no_std` | `web/src/font`, `apps/browser/faces.rs`, `fonts/CJK` | ripiego dei caratteri (emoji, CJK, installati), ebraico e arabo; usati da `text.rs`, Caratteri (`apps/fonts_view.rs`), Carta, Scena e Griglia (`Face::File`); `faces::cjk` anche dalle pagine (`web::font`, `TextMeasure::late`) |
 | `desk/src/apps/terminal.rs` + `vt.rs` | parte di `desk/`, `no_std` | `linux.rs`, `sh.rs` | Terminale: finestra (schede, viste, scelta, rotella, mouse ai programmi, incolla, Ctrl+R) ed emulatore VT/xterm; `docs/terminale.md`; collaudato con `vttest` nel kernel |
 | `x86/kernel32/` | OS, x86 32 bit (i686) | font di `x86/kernel` | kernel i686 `no_std`, passo 1: avviato dal loader sulle CPU senza long mode ma con PAE+NX+SSE2; paging PAE con W^X e pagina 0 assente, seriale, scritta sul framebuffer; prova `x86/scripts/test-i686.sh`. Sostituisce `kernel/` (rimosso in #532) |
 | `ia/` | no_std + alloc (lib), host (comando `ia`) | `hgpu/` (solo livello AVX2), libm | motore IA locale: GGUF, tokenizer di Qwen3.5, prodotti su pesi a 4-8 bit, modello; `Model` (pesi condivisi), `Session`, `Chat` (compattazione, azioni con conferma), `volti::Volti` (impronta di un volto, SFace ONNX; `scarica.sh`); `docs/ia-locale.md` |

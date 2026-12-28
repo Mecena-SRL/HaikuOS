@@ -6,7 +6,9 @@
 //! perdonerebbe ferma la prova. I valori attesi vengono da Linux e dai manuali di NVIDIA, non dal driver. I
 //! firmware non si eseguono: si guarda solo se sono quelli, e dove stanno.
 
+extern crate alloc;
 mod banco;
+mod firmware;
 #[path = "../../hgpu/tests/warp/mod.rs"]
 mod warp;
 
@@ -14,11 +16,10 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
-use blake2::{Blake2s256, Digest};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::conform;
@@ -87,23 +88,9 @@ impl Model {
         matches!(self.chip.0, "GP107" | "GP108")
     }
 
-    /// Un file del suo motore di calcolo: i collegamenti di `WHENCE`, e di quelli uguali il primo.
+    /// Un file suo.
     fn file(&self, what: &str) -> &'static [u8] {
-        let dir = match (self.chip.0, what) {
-            ("GM204", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm204",
-            ("GM206", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm206",
-            _ if self.old() => "gm200",
-            (_, "sw_bundle_init" | "sw_method_init") => "gp102",
-            ("GP108", "fecs_bl" | "gpccs_bl" | "sw_ctx" | "sw_nonctx") => "gp107",
-            ("GP107", _) => "gp107",
-            ("GP108", _) => "gp108",
-            (_, "fecs_bl" | "gpccs_bl") => "gm200",
-            ("GP106", "fecs_inst") | (_, "gpccs_inst" | "sw_ctx" | "sw_nonctx") => "gp102",
-            ("GP102", _) => "gp102",
-            ("GP104", _) => "gp104",
-            _ => "gp106",
-        };
-        shipped(&format!("{dir}/gr/{what}.bin")).unwrap()
+        shipped(&format!("{}/{what}.bin", self.chip.0.to_lowercase())).unwrap()
     }
 }
 
@@ -212,12 +199,13 @@ fn units(m: &Model) -> Vec<u32> {
 // I firmware.
 
 /// Quelli che vanno nel sistema.
-const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/nvidia/");
+fn all() -> &'static BTreeMap<String, &'static [u8]> {
+    static ALL: OnceLock<BTreeMap<String, &'static [u8]>> = OnceLock::new();
+    ALL.get_or_init(|| firmware::open("nvidia", &["gm", "gp"]))
+}
 
 fn shipped(name: &str) -> Option<&'static [u8]> {
-    static ALL: Mutex<BTreeMap<String, &'static [u8]>> = Mutex::new(BTreeMap::new());
-    let read = || &*std::fs::read(format!("{SHIPPED}{name}")).unwrap_or_default().leak();
-    Some(*ALL.lock().unwrap().entry(name.into()).or_insert_with(read)).filter(|b| !b.is_empty())
+    all().get(name).copied()
 }
 
 fn word(b: &[u8], at: usize) -> usize {
@@ -239,8 +227,7 @@ struct Signed {
     shut: [usize; 2],
 }
 
-fn signed(name: &str, proto: bool) -> Signed {
-    let b = shipped(name).unwrap();
+fn signed(b: &[u8], proto: bool) -> Signed {
     let h = |i: usize| word(b, word(b, 12) + 4 * i);
     let l = |i: usize| word(b, h(6) + 4 * i);
     let mut image = b[word(b, 16)..][..word(b, 20)].to_vec();
@@ -269,21 +256,21 @@ struct Light {
 
 fn light(m: &Model, who: u32) -> Light {
     if who == 7 {
-        let about = shipped("gp102/sec2/desc-1.bin").unwrap();
+        let about = m.file("sec2/desc");
         // `nvfw_ls_desc_head`: dall'inizio di chi avvia in poi.
         let d = |i: usize| word(about, 0x50 + 4 * i);
-        let image = shipped("gp102/sec2/image-1.bin").unwrap().to_vec();
+        let image = m.file("sec2/image").to_vec();
         let (boot, app, size) = (round(d(1)), d(4), round(d(5)));
         let code = round(d(11)) + boot;
         return Light {
-            sign: shipped("gp102/sec2/sig-1.bin").unwrap(),
+            sign: m.file("sec2/sig"),
             tail: [0, code, size + boot - code, boot, d(2), 0, 256, app + d(9), d(10), app + d(11), d(12), 0],
             note: vec![6, app, 0, d(9), d(10), 0, 0, d(7), app + d(11), 0, d(12), 1, 0x100_0000],
             image,
         };
     }
     let name = if who == 2 { "fecs" } else { "gpccs" };
-    let get = |what: &str| m.file(&format!("{name}_{what}"));
+    let get = |what: &str| m.file(&format!("gr/{name}_{what}"));
     let (bl, tag) = starter(get("bl"));
     let mut image = vec![];
     let ends = [bl, get("inst"), get("data")].map(|part| {
@@ -1257,7 +1244,7 @@ impl Dev {
 
     /// NVDEC libera la memoria chiusa all'accensione.
     fn scrub(&mut self) {
-        let g = signed("gp102/nvdec/scrubber.bin", self.m.proto);
+        let g = signed(self.m.file("nvdec/scrubber"), self.m.proto);
         let shut = round(g.shut[0]);
         self.starts(1, g.base, &[(g.base, g.base / 256, false, &g.image[..g.open]), (shut, shut / 256, true, &g.image[g.shut[0]..][..g.shut[1]])], &words(&g.image[g.data[0]..][..g.data[1]]));
         let f = &self.falcons[1].regs;
@@ -1294,10 +1281,9 @@ impl Dev {
     /// ricominciare prima si riapre, con un altro programma.
     fn seal(&mut self, k: usize) {
         let old = k == 2;
-        let (dir, base) = if old { (if self.m.chip.0 == "GM206" { "gm206" } else { "gm200" }, "gm200") } else { ("gp102", "gp102") };
         let open = old && self.shut.1 > 0;
-        let (code, tag) = starter(shipped(&format!("{base}/acr/bl.bin")).unwrap());
-        let g = signed(&format!("{dir}/acr/ucode_{}.bin", if open { "unload" } else { "load" }), self.m.proto);
+        let (code, tag) = starter(self.m.file("acr/bl"));
+        let g = signed(self.m.file(if open { "acr/ucode_unload" } else { "acr/ucode_load" }), self.m.proto);
         let f = &self.falcons[k];
         let top = f.space.expect("non ha uno spazio di indirizzi");
         let va = pair(f.data[9], f.data[10]);
@@ -1625,16 +1611,16 @@ impl Dev {
     /// tabelle uguali a quelle di tutti, e i suoi buffer.
     fn pools(&mut self) {
         let g = &self.grid;
-        let list = |name: &str, step| pairs(self.m.file(name), step);
+        let list = |name: &str, step| pairs(self.m.file(&format!("gr/sw_{name}")), step);
         let find = |from: usize, want: &[(u32, u32)]| from + g.log[from..].windows(want.len()).position(|w| w == want).expect("un elenco non è arrivato intero");
-        let mut at = find(0, &list("sw_nonctx", 8));
+        let mut at = find(0, &list("nonctx", 8));
         if self.m.old() {
             at = if self.calm.is_empty() { at } else { find(at, &self.calm) };
             // Undici li dà già l'elenco di NVIDIA.
             assert_eq!(g.log.iter().filter(|w| matches!(w.0, 0x41_9ad0..=0x41_9afc | 0x41_9ed8..=0x41_9ee0)).count(), 11 + self.calm.len());
         }
-        find(at, &list("sw_ctx", 12));
-        assert!(g.bundles == list("sw_bundle_init", 8) && g.methods == list("sw_method_init", 8));
+        find(at, &list("ctx", 12));
+        assert!(g.bundles == list("bundle_init", 8) && g.methods == list("method_init", 8));
         let r = |r: u32| g.regs[&r] as u64;
         // Le misure di questo chip; e il più grande alla fine vuole un ritocco in più.
         let last = g.log.iter().rfind(|w| !(0x40_9000..0x40_a000).contains(&w.0)).unwrap().0;
@@ -2201,9 +2187,9 @@ fn non_si_accende() {
     };
     let f = new(0, |_| {});
     no(f.clone(), Some(Card { name: "GP100", ..f.card() }), "");
-    no(f.clone(), Some(Card { firmware: &|n| shipped(n).filter(|_| n != "gp106/gr/fecs_sig.bin"), ..f.card() }), "firmware mancante o rovinato: gp106/gr/fecs_sig.bin");
+    no(f.clone(), Some(Card { firmware: &|n| shipped(n).filter(|_| n != "gp106/gr/fecs_sig.bin"), ..f.card() }), "firmware mancante o rovinato: gr/fecs_sig");
     let f = new(0, |_| {});
-    no(f.clone(), Some(Card { firmware: &|n| shipped(n).map(|b| if n.contains("ucode") { &b[..0x900] } else { b }), ..f.card() }), "firmware mancante o rovinato: gp102/acr/ucode_load.bin");
+    no(f.clone(), Some(Card { firmware: &|n| shipped(n).map(|b| if n.contains("ucode") { &b[..0x900] } else { b }), ..f.card() }), "firmware mancante o rovinato: acr/ucode_load");
     no(new(0, |d| d.reach = 6 * MB), None, "manca un pezzo che serve");
     // SEC2 non c'è: al suo posto un altro motore.
     no(new(0, |d| d.regs.values_mut().filter(|v| **v == 13 << 2 | 3).for_each(|v| *v = 14 << 2 | 3)), None, "manca un pezzo che serve");
@@ -2336,8 +2322,8 @@ fn memoria_enorme() {
     }
 }
 
-/// Il kernel aspetta misura e impronta giuste di ogni file che il driver chiede, e di nessun altro; e il
-/// catalogo chiama le schede coi nomi che il driver conosce.
+/// Il driver chiede tutti i file che vanno nel sistema, e nessun altro; e il catalogo chiama le schede coi nomi
+/// che il driver conosce.
 #[test]
 fn firmware_veri() {
     let asked = Mutex::new(BTreeSet::new());
@@ -2351,12 +2337,5 @@ fn firmware_veri() {
         assert!(knows(m.chip.0) && catalog::nvidia(m.chip.1).unwrap().chip == Some(m.chip.0));
     }
     assert!(!knows("GP100") && !knows("GM107"));
-    let list = include_str!("../../x86/kernel/src/fwbox.rs");
-    let asked = asked.into_inner().unwrap();
-    assert_eq!(asked.len(), list.matches("(NVIDIA, \"").count());
-    for n in asked {
-        let b = shipped(&n).unwrap();
-        let line = format!("\"{n}\", {}, \"{:x}\"", b.len(), Blake2s256::digest(b));
-        assert!(list.contains(&line), "{line}");
-    }
+    assert!(asked.into_inner().unwrap().iter().eq(all().keys()));
 }

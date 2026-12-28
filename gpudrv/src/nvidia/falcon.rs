@@ -117,28 +117,27 @@ pub struct Files {
 }
 
 impl Files {
-    /// `dirs`: le cartelle di ciò che cambia da un chip all'altro (`CHIPS`). `Err`: il nome di quello che
-    /// manca o non va.
-    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>, old: bool, [acr, boot, fecs, gpccs, own, regs]: [&str; 6]) -> Result<Files, String> {
-        let open = |name: &str| get(name).ok_or_else(|| String::from(name));
+    /// Quelli di `chip`. `Err`: il nome di quello che manca o non va.
+    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>, old: bool, chip: &str) -> Result<Files, String> {
+        let dir = chip.to_ascii_lowercase();
+        let open = |name: &str| get(&format!("{dir}/{name}.bin")).ok_or_else(|| String::from(name));
         let guard = |name: &str| Guard::read(open(name)?).ok_or_else(|| String::from(name));
-        let base = if old { "gm200" } else { "gp102" };
-        let graph = |who, name: &str, code: &str| {
-            let part = |dir: &str, what: &str| open(&format!("{dir}/gr/{name}_{what}.bin"));
-            Work::graph(who, part(boot, "bl")?, part(code, "inst")?, part(own, "data")?, part(own, "sig")?).ok_or_else(|| String::from(name))
+        let graph = |who, name: &str| {
+            let part = |what: &str| open(&format!("gr/{name}_{what}"));
+            Work::graph(who, part("bl")?, part("inst")?, part("data")?, part("sig")?).ok_or_else(|| String::from(name))
         };
-        let list = |dir: &str, what: &str| open(&format!("{dir}/gr/sw_{what}.bin"));
-        let mut work = alloc::vec![graph(FECS, "fecs", fecs)?, graph(GPCCS, "gpccs", gpccs)?];
+        let list = |what: &str| open(&format!("gr/sw_{what}"));
+        let mut work = alloc::vec![graph(FECS, "fecs")?, graph(GPCCS, "gpccs")?];
         if !old {
-            work.push(Work::helper(open("gp102/sec2/desc-1.bin")?, open("gp102/sec2/image-1.bin")?, open("gp102/sec2/sig-1.bin")?).ok_or("sec2")?);
+            work.push(Work::helper(open("sec2/desc")?, open("sec2/image")?, open("sec2/sig")?).ok_or("sec2")?);
         }
         let f = Files {
             old,
-            boot: loader(open(&format!("{base}/acr/bl.bin"))?).ok_or("acr/bl.bin")?,
-            acr: guard(&format!("{acr}/acr/ucode_load.bin"))?,
-            free: guard(&if old { format!("{acr}/acr/ucode_unload.bin") } else { "gp102/nvdec/scrubber.bin".into() })?,
+            boot: loader(open("acr/bl")?).ok_or("acr/bl")?,
+            acr: guard("acr/ucode_load")?,
+            free: guard(if old { "acr/ucode_unload" } else { "nvdec/scrubber" })?,
             work,
-            lists: [list(regs, "nonctx")?, list(regs, "ctx")?, list(base, "bundle_init")?, list(base, "method_init")?],
+            lists: [list("nonctx")?, list("ctx")?, list("bundle_init")?, list("method_init")?],
         };
         let fits = f.work.iter().all(|w| w.sign.len() == if old { 76 } else { 192 })
             && f.work.iter().map(|w| w.size + 8192).sum::<usize>() <= HALF as usize
