@@ -47,7 +47,8 @@ pub fn init() -> bool {
         let (regs, bytes) = pci::bar(d, 0);
         let regs = blkdev::window(regs, bytes).ok_or(Error::Unsupported)?;
         pci::wake(d);
-        let card = Card { name, gmch: pci::read(d.bus, d.dev, d.func, 0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
+        let cfg = |at| pci::read(d.bus, d.dev, d.func, at);
+        let card = Card { name, device: (cfg(0) >> 16) as u16, gmch: cfg(0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
         Ok(Box::new(Intel::new(Kern, Mmio(regs), &gpus::LINES, card)?))
     })
 }

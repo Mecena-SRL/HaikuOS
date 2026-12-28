@@ -14,6 +14,7 @@
 
 mod chip;
 mod pages;
+mod screen;
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;
@@ -28,6 +29,7 @@ use haiku_gpu::{eu, Code, BUFS};
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, PAGE, SLOTS};
 use chip::{mask, Hw, Model, Units};
 use pages::{Pages, CACHED, PLAIN};
+pub use screen::Panel;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 /// Parole di uno slot: i comandi dall'inizio, gli stati dalla fine.
@@ -73,6 +75,8 @@ pub trait Regs {
 pub struct Card {
     /// Nome nel catalogo.
     pub name: &'static str,
+    /// Il suo numero nella configurazione PCI.
+    pub device: u16,
     /// Parola 0x50 della configurazione PCI.
     pub gmch: u32,
     /// Byte del BAR 0.

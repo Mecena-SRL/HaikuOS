@@ -6,6 +6,8 @@
 //! `TRACCIA=file` scrive ogni comando e stato letto, da confrontare con le descrizioni di Mesa.
 
 mod banco;
+#[path = "intel/screen.rs"]
+mod screen;
 #[path = "intel/seven.rs"]
 mod seven;
 #[path = "../../hgpu/tests/sim/mod.rs"]
@@ -1098,7 +1100,7 @@ impl banco::Fake for Fake {
         }
         self.0.borrow_mut().px = px;
         let bar = self.0.borrow().bar();
-        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
+        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, device: 0, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
         assert_eq!((g.info().units as u32, g.info().tick_ps), (k.eus, k.tick));
         Ok(g)
     }
@@ -1183,7 +1185,7 @@ fn frequenza_e_silenzio() {
     // Una scheda che non si sveglia, e una che non c'è.
     let f = Fake::new(&BIG);
     f.0.borrow_mut().deaf = true;
-    let card = Card { name: BIG.name, gmch: BIG.gmch, bar: 16 << 20, screen: None };
+    let card = Card { name: BIG.name, device: 0, gmch: BIG.gmch, bar: 16 << 20, screen: None };
     assert_eq!(G::new(f.clone(), f.clone(), lines(), card).err(), Some(Error::Lost));
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
 }
