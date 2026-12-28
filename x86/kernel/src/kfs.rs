@@ -10,7 +10,7 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::usbvol;
-use crate::atadisk::{classify, AtaDisk, Place, Role};
+use crate::atadisk::{classify, AtaDisk, BlkDisk, Place, Raw, Role};
 use crate::carta::{self, name_ok as carta_name, CARTA, CARTA_MAX};
 use crate::{blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
@@ -66,8 +66,6 @@ pub struct Entry {
     pub smart: Option<Smart>,
 }
 
-/// Un disco del registro `blkdev`, condiviso tra chi lo legge a blocchi e chi ne chiede la salute.
-type Raw = Rc<RefCell<Box<dyn haiku_blk::Block>>>;
 
 struct Pending {
     boot: bool,
@@ -183,50 +181,6 @@ pub fn disks() -> &'static [Entry] {
 }
 
 /// Disco ATA (canale primario) visto a blocchi da 4 KB.
-/// Un disco del registro `blkdev` (NVMe, AHCI) come dispositivo di Kintsugi: blocchi da 4 KiB
-/// tradotti in settori logici (512 o 4096 byte), TRIM se il disco lo dichiara.
-pub struct BlkDisk {
-    dev: Raw,
-    per_block: u64,
-    blocks: u64,
-}
-
-impl BlkDisk {
-    pub fn new(dev: Box<dyn haiku_blk::Block>) -> Option<BlkDisk> {
-        let ss = dev.info().sector_size as u64;
-        if ss == 0 || BS as u64 % ss != 0 {
-            return None;
-        }
-        let per_block = BS as u64 / ss;
-        let blocks = dev.info().sectors / per_block;
-        Some(BlkDisk { dev: Rc::new(RefCell::new(dev)), per_block, blocks })
-    }
-}
-
-impl BlockDevice for BlkDisk {
-    fn blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
-        self.dev.borrow_mut().read(lba * self.per_block, buf).map_err(|_| DevError)
-    }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
-        self.dev.borrow_mut().write(lba * self.per_block, buf).map_err(|_| DevError)
-    }
-    fn flush(&mut self) -> Result<(), DevError> {
-        self.dev.borrow_mut().flush().map_err(|_| DevError)
-    }
-    fn discard(&mut self, lba: u64, n: u64) -> Result<(), DevError> {
-        if !self.dev.borrow().info().trim {
-            return Ok(());
-        }
-        self.dev.borrow_mut().discard(lba * self.per_block, n * self.per_block).map_err(|_| DevError)
-    }
-    fn rotational(&self) -> bool {
-        self.dev.borrow().info().rotational == Some(true)
-    }
-}
-
 fn seed() -> Vec<u8> {
     let (h, m) = rtc::time();
     let mut s = Vec::from(timer::now_us().to_le_bytes());

@@ -18,6 +18,26 @@ mod ata;
 mod atadisk;
 #[path = "../../kernel/src/carta.rs"]
 mod carta;
+#[path = "../../kernel/src/ahci.rs"]
+#[allow(dead_code)]
+mod ahci;
+#[path = "../../kernel/src/pci.rs"]
+#[allow(dead_code)]
+mod pci;
+mod blkdev;
+mod console {
+    pub fn puts(s: &str) {
+        for part in s.split_inclusive('\n') {
+            crate::serial(part.strip_suffix('\n').unwrap_or(part));
+            if part.ends_with('\n') {
+                crate::serial("\r\n");
+            }
+        }
+    }
+    pub fn put_dec(n: u32) {
+        crate::serial(crate::dec(n, &mut [0; 10]));
+    }
+}
 #[path = "../../kernel/src/rng.rs"]
 mod rng;
 mod timer {
@@ -25,6 +45,11 @@ mod timer {
     pub fn cycles() -> u64 {
         // SAFETY: ogni CPU con SSE2 ha RDTSC.
         unsafe { core::arch::x86::_rdtsc() }
+    }
+
+    /// Microsecondi dall'avvio, a passi di 10 ms: basta per le scadenze dei dischi.
+    pub fn now_us() -> u64 {
+        crate::idt::ticks() as u64 * 10_000
     }
 }
 #[path = "../../kernel/src/io.rs"]
