@@ -286,6 +286,11 @@ impl KConnector {
     pub fn new(class: Class, chi: &str) -> Self {
         Self { class, prefer: prefer(chi), wait: WAIT }
     }
+
+    /// Per chi non aspetta mai, e torna a guardare a ogni giro.
+    pub fn svelto(self) -> Self {
+        Self { wait: 0, ..self }
+    }
 }
 
 impl Connector for KConnector {
@@ -307,7 +312,7 @@ impl Connector for KConnector {
 /// Rete per le app della scrivania (`haiku_desk::apps::web::set_net`); `chi` è l'app. Solo il Browser non aspetta.
 pub fn desk_connect(chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
     let c = KConnector::new(Class::Normal, chi);
-    KConnector { wait: if chi == haiku_desk::vie::BROWSER { 0 } else { c.wait }, ..c }.connect(host, port, tls)
+    (if chi == haiku_desk::vie::BROWSER { c.svelto() } else { c }).connect(host, port, tls)
 }
 
 /// Preferenza di rete dell'app `chi` (Impostazioni › Rete › Rete per app).

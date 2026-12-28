@@ -157,8 +157,12 @@ pub fn fetch<C: Connector>(
 
 /// Solo il manifest, con la firma già verificata (per «Cerca aggiornamenti»).
 pub fn manifest<C: Connector>(client: &mut Client<C>, url: &str, key: &[u8; 32]) -> Result<Manifest, FetchError> {
-    let m = get(client, url)?;
-    let man = parse_manifest(core::str::from_utf8(&m).map_err(|_| FetchError::Manifest)?).ok_or(FetchError::Manifest)?;
+    signed_manifest(&get(client, url)?, key)
+}
+
+/// Legge un manifest già arrivato: vale solo con la firma di `key`.
+pub fn signed_manifest(m: &[u8], key: &[u8; 32]) -> Result<Manifest, FetchError> {
+    let man = parse_manifest(core::str::from_utf8(m).map_err(|_| FetchError::Manifest)?).ok_or(FetchError::Manifest)?;
     if !verify(&man, key) {
         return Err(FetchError::Signature);
     }

@@ -482,6 +482,7 @@ impl Web {
     /// Dopo ogni cambio di pagina.
     fn moved(&mut self) {
         self.gen += 1;
+        self.arrivo = 0;
         if self.view() != View::Page {
             self.shot = Bitmap::default();
         }
