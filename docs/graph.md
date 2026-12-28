@@ -24,6 +24,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `studio/` | OS, `no_std` + alloc (CLI e MCP solo host) | `engine/`, `gui/` | `haiku-studio`: editor di giochi nativo (modello e formato `.hgame`, motore, disegno vettoriale, editor a otto schede); `ui::layout` ha due forme: largo (tre colonne) e stretto (sotto 64 unità: un pannello alla volta, riga dei pannelli, «‹ scheda ›»); la sessione è `shell::Shell` (editor, gioco, audio, ridisegno; l'host dà tasti, puntatore, orologio, pixel); la ospita `x86/kernel/src/studiomode.rs` a schermo intero (F6), un guscio sottile |
 | `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14); `bytes.rs` copie, riempimenti e confronti SSE2, le `memcpy` del kernel x86 (`mem.rs`), test inline |
 | `unimem/` | `no_std` lib, senza heap | `chacha20poly1305` | memoria unificata: RAM, RAM compressa, VRAM, SSD; la usa `x86/kernel` (`unimem.rs`) per le app in ring 3 (`docs/fusion-memory.md` §7) |
+| `apps/grigliacore/` | no_std + alloc | office (zip, inflate), libm | cuore di Griglia: fogli sparsi (1M×16k), formule (57 funzioni, fra fogli), formati e stili, annulla, csv/xlsx/ods; confrontato con LibreOffice |
 | `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
 | `sim/` (formati) | - | - | rimossi: duplicavano `office/` |
 | `office/src/snappy.rs` | host, no_std | - | Snappy a blocchi, test inline |
