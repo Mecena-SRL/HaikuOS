@@ -289,3 +289,37 @@ fn comando_wifi() {
     t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
     assert_eq!(t.run("echo libero"), "libero");
 }
+
+#[test]
+fn incolla_piu_righe_ctrl_r_e_file_trascinato() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo primo > nota.txt");
+    t.run("echo 'due parole' > 'mia nota'");
+    let id = t.1;
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    let v = Key::Char('v');
+    let m = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    // Due righe: la prima volta avvisa e non esegue, la seconda le esegue.
+    t.0.clip = "echo a\necho b\n".into();
+    let n = te(&mut t.0).views[0].lines.len();
+    t.0.key(v, m);
+    assert_eq!(te(&mut t.0).views[0].lines.len(), n + 1);
+    t.0.key(v, m);
+    let out: Vec<String> = te(&mut t.0).views[0].lines[n + 1..].iter().map(|l| l.0.clone()).collect();
+    assert_eq!((out[1].as_str(), out[3].as_str()), ("a", "b"));
+    // Ctrl+R: il comando più recente che contiene «nota», poi quello prima.
+    "nota".chars().for_each(|c| drop(t.0.key(Key::Char(c), Mods::NONE)));
+    let r = Mods { ctrl: true, ..Mods::NONE };
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo 'due parole' > 'mia nota'");
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo primo > nota.txt");
+    // Un file lasciato sulla finestra scrive il suo nome, fra apici se serve.
+    te(&mut t.0).views[0].input.set("cat ");
+    let f = t.0.fs.resolve(t.0.fs.home, "mia nota").unwrap();
+    te(&mut t.0).give(f);
+    t.0.tick(t.0.now + 20);
+    assert_eq!(te(&mut t.0).views[0].input.text, "cat 'mia nota' ");
+}

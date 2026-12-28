@@ -117,6 +117,8 @@ pub struct Cell {
     expr: Option<Rc<formula::Expr>>,
 }
 
+mod extra;
+pub use extra::{Area, Condizione, Extra, Filtro, Regola, Tinta, REGOLE};
 pub use haiku_grafici::{Dati, Tipo};
 
 /// Un grafico posato sul foglio: che cosa mostra, da quale area, in quale cella sta il suo angolo e quanto è grande
@@ -139,6 +141,7 @@ pub struct Sheet {
     /// Righe e colonne bloccate in alto e a sinistra.
     pub freeze: (u32, u16),
     pub grafici: Vec<Grafico>,
+    pub extra: Extra,
 }
 
 impl Sheet {
@@ -154,6 +157,7 @@ enum Op {
     Cell(usize, (u32, u16), Option<Cell>),
     Width(usize, u16, Option<u16>),
     Grafici(usize, Vec<Grafico>),
+    Extra(usize, Box<Extra>),
     /// Righe, colonne o fogli spostati: tutto com'era.
     Sheets(Vec<Sheet>),
 }
@@ -213,6 +217,7 @@ impl Book {
                 Op::Width(s, c, match v { Some(v) => m.insert(c, v), None => m.remove(&c) })
             }
             Op::Grafici(s, v) => Op::Grafici(s, core::mem::replace(&mut self.sheets[s].grafici, v)),
+            Op::Extra(s, v) => Op::Extra(s, Box::new(core::mem::replace(&mut self.sheets[s].extra, *v))),
             Op::Sheets(v) => Op::Sheets(core::mem::replace(&mut self.sheets, v)),
         }
     }
@@ -431,6 +436,7 @@ impl Book {
                 let w = core::mem::take(&mut sheet.widths);
                 sheet.widths = w.into_iter().filter_map(|(c, w)| Some((mv(c as u32)? as u16, w))).collect();
             }
+            sheet.extra.sposta(rows, at, mv);
             // I grafici seguono i loro dati, e l'angolo la sua cella.
             for g in &mut sheet.grafici {
                 let (a, b) = if rows { (g.area.0, g.area.2) } else { (g.area.1 as u32, g.area.3 as u32) };

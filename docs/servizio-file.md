@@ -16,9 +16,12 @@ Stato: contratto. Oggi la scrivania tiene i file interi in memoria.
 | `close(h, tieni)` | con `nuovo` e `sostituisci` il file compare, tutto insieme, solo con `tieni`; senza, non resta niente e il vecchio è intatto |
 | `list(cartella, da_voce, buf)` | a pagine: nome, cartella?, dimensione |
 | `stat`, `mkdir`, `rename`, `remove` | `rename` solo dentro lo stesso volume |
+| `set_time(percorso, data)` | data di modifica di file o cartella (chi estrae la conserva) |
+| `free_name(cartella, nome) -> nome` | il primo nome libero |
 | `space(volume) -> (liberi, totali)` | per dire prima se ci sta |
 
 - **Percorsi:** `casa:/Documenti/a.txt` per Kintsugi, `<volume>:/…` per un disco esterno. Il servizio decide quali volumi e cartelle vede chi chiama: il percorso non dà diritti.
+- **App isolate:** non conoscono percorsi. Al posto del percorso danno la maniglia di un file avuto dall'utente: `open`, `mkdir` e `list` lavorano **accanto** a quel file (se il volume si legge soltanto, in Download) o sotto la cartella data; `list` scende nell'albero.
 - **Pezzi:** al massimo 1 MB per chiamata. Nessuna chiamata dura più di un pezzo.
 - **Avanzamento e annullamento:** non servono chiamate apposta. Chi copia fa il giro a pezzi, mostra `scritti / size` e per annullare chiude senza `tieni`. Chi muore con un file aperto vale come annullato.
 - **Errori:** quelli di `fs_vol::Error`. Un formato che non regge la misura (FAT32 oltre 4 GB) o la scrittura sul posto risponde `Unsupported`, prima di cominciare quando la misura è nota.
@@ -26,7 +29,7 @@ Stato: contratto. Oggi la scrivania tiene i file interi in memoria.
 ## Che cosa serve sotto
 
 - **Kintsugi:** ha già `read`/`write` a intervalli, `truncate`, `readdir`, `rename`, `space`. Per `nuovo`/`sostituisci`: file provvisorio e `rename` alla chiusura.
-- **Volumi esterni:** a `fs_vol::Fs` mancano la scrittura a pezzi in coda (`create`, `append`, `finish`/abbandona) e la lettura delle cartelle a pagine. `write` (file intero) resta per i file piccoli.
+- **Volumi esterni:** il thread Dischi aggiunge a `fs_vol::Fs` `create`, `append`, `close(tieni)` e `list_page`; un solo scrittore per volume (il secondo riceve `Busy`); `modifica` sui volumi esterni è `Unsupported`. `write` (file intero) resta per i file piccoli.
 
 ## Chiamate
 

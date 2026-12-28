@@ -223,6 +223,14 @@ impl Cmds<'_> {
         }
         self.put(&[st, 0, 0]);
     }
+    /// Ritaglio (comando 15) per ciò che segue; con larghezza 0 lo chiude (e `h` è l'altezza intera).
+    #[allow(dead_code)]
+    pub fn zona(&mut self, r: [u16; 4]) {
+        self.put(&[15]);
+        for v in [r[0], r[1], r[2], r[3], 0] {
+            self.put(&v.to_le_bytes());
+        }
+    }
     /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
     #[allow(dead_code)]
     /// Testata di una cosa (comando 21): la figura la disegna l'app (120 in mezzo, o 44 a sinistra se `bassa`), qui

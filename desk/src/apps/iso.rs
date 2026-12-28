@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 16] = [
+pub const PROGS: [Prog; 19] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -44,12 +44,16 @@ pub const PROGS: [Prog; 16] = [
     // Haiku Studio: l'editor di giochi disegna a pixel (solo col heap grande del kernel: `big`).
     Prog { title: "Haiku Studio", w: 1040, h: 700, kind: AppKind::Studio, vec: true, pix: true },
     Prog { title: "Archivi", w: 720, h: 520, kind: AppKind::Archivi, vec: true, pix: false },
+    // I giochi (`apps/gioco.rs`), a pixel come Studio.
+    Prog { title: "Scacchi", w: 900, h: 640, kind: AppKind::Chess, vec: true, pix: true },
+    Prog { title: "Carte", w: 960, h: 660, kind: AppKind::Cards, vec: true, pix: true },
+    Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
-pub const TESTO_BIS: u8 = 15;
+pub const TESTO_BIS: u8 = 18;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
 /// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
@@ -276,6 +280,8 @@ pub struct Iso {
     nuovi: bool,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
+    /// Il fuso già detto all'Orologio.
+    citta: u32,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
@@ -310,7 +316,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -392,7 +398,7 @@ impl Iso {
                 Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
                 _ => continue,
             };
-            let folder = cx.fs.node(n.parent).name.as_str();
+            let folder = cx.fs.label(n.parent);
             let mut r = alloc::vec::Vec::new();
             let h = match self.files.iter().position(|&f| f == id) {
                 Some(i) => i + 1,
@@ -1106,6 +1112,10 @@ impl App for Iso {
                     self.send(KEY_MENU | 0xFD00 | c as u32);
                 }
             }
+        }
+        if self.prog == 2 && cx.cfg.citta != self.citta {
+            self.citta = cx.cfg.citta;
+            self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
         if let Some(h) = hooks() {
             let q = self.coda.get_mut();

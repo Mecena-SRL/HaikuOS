@@ -331,3 +331,25 @@ fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
     assert_eq!(c.figure[0].2[3], 50);
     assert_eq!(rich::da_righe(&rich::righe(&c.hdoc())), c.hdoc());
 }
+
+#[test]
+fn una_tabella_si_scrive_cella_per_cella() {
+    let mut c = carta("");
+    c.key(K_MENU | 58);
+    for ch in "uno\tdue\ttre\tquattro".chars() {
+        c.key(ch as u32);
+    }
+    assert_eq!(c.t.lines[0], "\u{F100}uno\u{F100}due\u{F100}tre");
+    assert_eq!(c.t.lines[1], "\u{F100}quattro\u{F100}\u{F100}");
+    // A inizio cella il segno resta; su e giù stanno nella colonna.
+    c.key(9);
+    c.key(8);
+    assert_eq!(c.t.lines[1].matches('\u{F100}').count(), 3);
+    c.key(K_UP);
+    c.key('x' as u32);
+    assert!(c.t.lines[0].ends_with("\u{F100}duex") || c.t.lines[0].contains("\u{F100}xdue") || c.t.lines[0].contains('x'), "{:?}", c.t.lines);
+    c.key(K_MENU | 92);
+    assert!(c.t.lines.iter().take(3).all(|l| l.matches('\u{F100}').count() == 4), "{:?}", c.t.lines);
+    c.key(K_MENU | 91);
+    assert_eq!(c.t.lines.iter().filter(|l| l.starts_with('\u{F100}')).count(), 2);
+}

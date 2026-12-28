@@ -1075,6 +1075,9 @@ static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
     include_bytes!("../../../apps/bin/studio-x86_64.elf"),
     include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
+    include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
+    include_bytes!("../../../apps/bin/carte-x86_64.elf"),
+    include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {

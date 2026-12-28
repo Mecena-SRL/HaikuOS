@@ -2,7 +2,7 @@
 //! Ci vanno fogli, valori, formule, formati, stili e larghezze; il resto di un file si perde.
 
 use crate::formula::{self, cell_name, col_name, Ref, Tok};
-use crate::{numfmt, Align, Book, Fmt, Grafico, Kind, Sheet, Tipo, Style, Value, CELL_MAX, MAXC, MAXR};
+use crate::{numfmt, Align, Area, Book, Extra, Filtro, Regola, Fmt, Grafico, Kind, Sheet, Tipo, Style, Value, CELL_MAX, MAXC, MAXR};
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use haiku_office::{inflate::inflate, zip};
 
@@ -40,7 +40,7 @@ pub fn write(b: &Book, name: &str) -> Result<Vec<u8>, Bad> {
 
 /// Il csv non tiene fogli né formati: basta solo se non ce ne sono.
 pub fn fits_csv(b: &Book) -> bool {
-    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].grafici.is_empty() && b.sheets[0].cells.values().all(|c| c.style == Style::default() && c.note.is_none())
+    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].grafici.is_empty() && b.sheets[0].extra == Default::default() && b.sheets[0].cells.values().all(|c| c.style == Style::default() && c.note.is_none())
 }
 
 /// Separatore «,», o «;» se nella prima riga ce ne sono di più (i csv di Excel in italiano).
@@ -269,7 +269,7 @@ fn code(f: Fmt) -> String {
 }
 
 /// Il formato nostro più vicino a un numFmtId o a un codice di Excel.
-fn fmt_of(id: u32, code: Option<&str>) -> Fmt {
+pub(crate) fn fmt_of(id: u32, code: Option<&str>) -> Fmt {
     let Some(code) = code else {
         return match id {
             1 => Fmt::new(Kind::Number, 0, false),
@@ -404,7 +404,20 @@ fn clean(f: &str) -> String {
 
 /// Excel vuole un prefisso davanti alle funzioni venute dopo il 2007.
 fn newer(f: &str, prefix: &str) -> String {
-    f.replace("CONCAT(", &format!("{prefix}CONCAT("))
+    let mut o = String::from(f);
+    for n in ["CONCAT", "IFS", "IFNA", "XLOOKUP", "TEXTJOIN", "MAXIFS", "MINIFS", "DAYS"] {
+        let (mut fatto, mut resto) = (String::new(), &o[..]);
+        while let Some(i) = resto.find(&format!("{n}(")) {
+            fatto.push_str(&resto[..i]);
+            // Solo il nome intero: in «SUMIFS(» non c'è «IFS(».
+            if !fatto.ends_with(|c: char| c.is_alphanumeric() || c == '.' || c == '_') { fatto.push_str(prefix); }
+            fatto.push_str(n);
+            resto = &resto[i + n.len()..];
+        }
+        fatto.push_str(resto);
+        o = fatto;
+    }
+    o
 }
 
 fn read_sheet(xml: &str, sheet: &mut Sheet, shared: &[String], styles: &[Style], n: &mut usize) -> Result<(), Bad> {
@@ -520,6 +533,7 @@ fn read_xlsx(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
         let id = attr(a, "r:id").ok_or(Bad)?;
         let xml = part(data, targets.get(&id).ok_or(Bad)?).ok_or(Bad)?;
         read_sheet(&xml, &mut sheet, &shared, &styles, &mut n)?;
+        leggi_extra(&xml, &mut sheet);
         leggi_grafici(data, targets.get(&id).map_or("", |t| t.as_str()), &mut sheet);
         sheets.push(sheet);
     }
@@ -563,7 +577,7 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
         for (&(r, c), cell) in &s.cells {
             if row != Some(r) {
                 if row.is_some() { x.push_str("</row>"); }
-                x.push_str(&format!("<row r=\"{}\">", r + 1));
+                x.push_str(&format!("<row r=\"{}\"{}>", r + 1, if s.extra.hidden.contains(&r) { " hidden=\"1\"" } else { "" }));
                 row = Some(r);
             }
             x.push_str(&format!("<c r=\"{}\"", cell_name(r, c)));
@@ -592,6 +606,7 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
         }
         if row.is_some() { x.push_str("</row>"); }
         x.push_str("</sheetData>");
+        scrivi_extra(&s.extra, &mut x);
         if !s.grafici.is_empty() {
             x.push_str(&format!("<drawing xmlns:r=\"{NS}/officeDocument/2006/relationships\" r:id=\"rIdG\"/>"));
             scrivi_grafici(s, k, &mut quanti, &mut parts, &mut types);
@@ -615,7 +630,7 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
         xfs.push_str(&format!("<xf numFmtId=\"{num}\" fontId=\"{k}\" fillId=\"{}\" borderId=\"{}\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\">{align}</xf>", k + 1, s.border as u8));
     }
     let c = list.len() + 1;
-    let styles_xml = format!("{HEAD}<styleSheet xmlns=\"{NS}/spreadsheetml/2006/main\"><numFmts count=\"{}\">{fmts}</numFmts><fonts count=\"{c}\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>{fonts}</fonts><fills count=\"{}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>{fills}</fills><borders count=\"2\"><border/><border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/></border></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"{c}\"><xf xfId=\"0\"/>{xfs}</cellXfs></styleSheet>", list.len(), c + 1);
+    let styles_xml = format!("{HEAD}<styleSheet xmlns=\"{NS}/spreadsheetml/2006/main\"><numFmts count=\"{}\">{fmts}</numFmts><fonts count=\"{c}\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>{fonts}</fonts><fills count=\"{}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>{fills}</fills><borders count=\"2\"><border/><border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/></border></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"{c}\"><xf xfId=\"0\"/>{xfs}</cellXfs>{DXFS}</styleSheet>", list.len(), c + 1);
     parts.push(("xl/styles.xml".into(), styles_xml));
     parts.push(("xl/workbook.xml".into(), format!("{HEAD}<workbook xmlns=\"{NS}/spreadsheetml/2006/main\" xmlns:r=\"{NS}/officeDocument/2006/relationships\"><sheets>{names}</sheets><calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>")));
     parts.push(("xl/_rels/workbook.xml.rels".into(), format!("{HEAD}<Relationships xmlns=\"{NS}/package/2006/relationships\">{rels}</Relationships>")));
@@ -623,6 +638,93 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
     parts.push(("[Content_Types].xml".into(), format!("{HEAD}<Types xmlns=\"{NS}/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>{types}</Types>")));
     let parts: Vec<(&str, String)> = parts.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
     pack(&parts)
+}
+
+// ---- filtri, celle unite, colori secondo il valore ---------------------------------------------
+
+/// I fondi delle regole: rosso, verde, giallo (dxfId 0, 1, 2).
+const DXFS: &str = "<dxfs count=\"3\"><dxf><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb=\"FFC6EFCE\"/></patternFill></fill></dxf><dxf><fill><patternFill><bgColor rgb=\"FFFFEB9C\"/></patternFill></fill></dxf></dxfs>";
+
+fn riferimento(a: Area) -> String {
+    format!("{}:{}", cell_name(a.0, a.1), cell_name(a.2, a.3))
+}
+
+fn area_di(s: &str) -> Option<Area> {
+    let mut r = None;
+    for (t, ..) in formula::lex(s)? {
+        if let Tok::Ref(x) = t { r = Some(x.area()); }
+    }
+    r
+}
+
+fn scrivi_extra(e: &Extra, x: &mut String) {
+    if let Some(f) = &e.filtro {
+        x.push_str(&format!("<autoFilter ref=\"{}\">", riferimento(f.area)));
+        for (&c, v) in &f.tieni {
+            x.push_str(&format!("<filterColumn colId=\"{}\"><filters{}>", c.saturating_sub(f.area.1), if v.contains("") { " blank=\"1\"" } else { "" }));
+            for t in v.iter().filter(|t| !t.is_empty()) {
+                x.push_str(&format!("<filter val=\"{}\"/>", esc(t)));
+            }
+            x.push_str("</filters></filterColumn>");
+        }
+        x.push_str("</autoFilter>");
+    }
+    if !e.unite.is_empty() {
+        x.push_str(&format!("<mergeCells count=\"{}\">", e.unite.len()));
+        for &a in &e.unite {
+            x.push_str(&format!("<mergeCell ref=\"{}\"/>", riferimento(a)));
+        }
+        x.push_str("</mergeCells>");
+    }
+    for (i, &(a, k)) in e.regole.iter().enumerate() {
+        let regola = match k {
+            Regola::Negativi => "type=\"cellIs\" dxfId=\"0\" operator=\"lessThan\"><formula>0</formula>",
+            Regola::SopraMedia => "type=\"aboveAverage\" dxfId=\"1\">",
+            Regola::SottoMedia => "type=\"aboveAverage\" dxfId=\"2\" aboveAverage=\"0\">",
+            Regola::Doppioni => "type=\"duplicateValues\" dxfId=\"0\">",
+            Regola::Scala => "type=\"colorScale\"><colorScale><cfvo type=\"min\"/><cfvo type=\"percentile\" val=\"50\"/><cfvo type=\"max\"/><color rgb=\"FFF8696B\"/><color rgb=\"FFFFEB84\"/><color rgb=\"FF63BE7B\"/></colorScale>",
+            Regola::Barre => "type=\"dataBar\"><dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"FF638EC6\"/></dataBar>",
+        };
+        x.push_str(&format!("<conditionalFormatting sqref=\"{}\"><cfRule priority=\"{}\" {regola}</cfRule></conditionalFormatting>", riferimento(a), i + 1));
+    }
+}
+
+fn leggi_extra(xml: &str, s: &mut Sheet) {
+    let (mut col, mut area) = (0u16, None::<Area>);
+    for n in Xml(xml) {
+        let Node::Open(tag, a, _) = n else { continue };
+        let e = &mut s.extra;
+        match bare(tag) {
+            "row" if attr(a, "hidden").as_deref() == Some("1") => {
+                if let Some(r) = attr(a, "r").and_then(|r| r.parse::<u32>().ok()).filter(|&r| r >= 1 && r <= MAXR) { e.hidden.insert(r - 1); }
+            }
+            "autoFilter" => e.filtro = attr(a, "ref").and_then(|r| area_di(&r)).map(|area| Filtro { area, tieni: BTreeMap::new() }),
+            "filterColumn" => col = attr(a, "colId").and_then(|v| v.parse().ok()).unwrap_or(0),
+            "filters" | "filter" => {
+                if let Some(f) = &mut e.filtro {
+                    let v = f.tieni.entry(f.area.1.saturating_add(col)).or_default();
+                    if let Some(t) = attr(a, "val") { v.insert(t); }
+                    if attr(a, "blank").as_deref() == Some("1") { v.insert(String::new()); }
+                }
+            }
+            "mergeCell" => {
+                if let Some(q) = attr(a, "ref").and_then(|r| area_di(&r)).filter(|_| e.unite.len() < 2000) { e.unite.push(q); }
+            }
+            "conditionalFormatting" => area = attr(a, "sqref").and_then(|r| area_di(r.split(' ').next().unwrap_or(""))),
+            "cfRule" => {
+                let k = match attr(a, "type").as_deref() {
+                    Some("cellIs") if attr(a, "operator").as_deref() == Some("lessThan") => Some(Regola::Negativi),
+                    Some("aboveAverage") => Some(if attr(a, "aboveAverage").as_deref() == Some("0") { Regola::SottoMedia } else { Regola::SopraMedia }),
+                    Some("duplicateValues") => Some(Regola::Doppioni),
+                    Some("colorScale") => Some(Regola::Scala),
+                    Some("dataBar") => Some(Regola::Barre),
+                    _ => None,
+                };
+                if let (Some(q), Some(k)) = (area, k) { if e.regole.len() < 64 { e.regole.push((q, k)); } }
+            }
+            _ => {}
+        }
+    }
 }
 
 // ---- grafici in xlsx ---------------------------------------------------------------------------
