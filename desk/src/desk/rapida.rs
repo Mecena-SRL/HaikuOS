@@ -16,6 +16,8 @@ pub(super) struct Rapida {
     pagina: Option<crate::paint::Bitmap>,
     /// Il PDF che la sta disegnando, i pixel arrivati, se ne aspetta, e da quanto.
     pdf: Option<Pdf>,
+    /// Un programma installato che la sta disegnando, e da quando.
+    altro: Option<(crate::fornitori::Richiesta, u32)>,
 }
 
 pub(super) struct Pdf {
@@ -67,7 +69,7 @@ impl Desk {
         let volume = self.media.volume;
         (self.ql.f, self.ql.m) = (f, Media { volume, ..Media::default() });
         self.ql.velo.mostra(self.now);
-        (self.ql.pagina, self.ql.pdf) = (None, None);
+        (self.ql.pagina, self.ql.pdf, self.ql.altro) = (None, None, None);
         let Some(f) = f else { return };
         let n = self.fs.node(f);
         let low = n.name.to_ascii_lowercase();
@@ -77,6 +79,9 @@ impl Desk {
             self.ql.pdf = Some(Pdf { app, px: Vec::new(), chiesta: false, da: self.now });
         } else if matches!(n.kind, Kind::Rich(_)) || matches!(n.kind, Kind::Office(_)) && ha(&[".docx", ".odt", ".xlsx", ".ods", ".csv"]) {
             self.ql.pagina = crate::stampa::prima_pagina(&self.fs, f, FOGLIO.2, &mut self.fonts, &self.th);
+        } else if matches!(n.kind, Kind::Office(_) | Kind::Archive) {
+            // Quel che il sistema non sa mostrare lo chiede a un programma installato.
+            self.ql.altro = crate::pacchetti::byte(&self.fs, f).and_then(|b| crate::fornitori::Richiesta::nuova(&n.name, &b)).map(|r| (r, self.now));
         }
         let dur = apps::music::secs(&self.fs, f) * 1000;
         if dur > 0 {
@@ -133,7 +138,15 @@ impl Desk {
     /// Fa andare il tempo ed esegue i tasti premuti. Vero se c'è da ridisegnare.
     pub(super) fn ql_tick(&mut self, dt: u32) -> bool {
         if self.overlay != Overlay::QuickLook {
+            self.ql.altro = None;
             return false;
+        }
+        if let Some((r, t0)) = &self.ql.altro {
+            let fatto = r.pronta();
+            if fatto.is_some() || self.now.wrapping_sub(*t0) > 10_000 {
+                (self.ql.pagina, self.ql.altro) = (fatto.flatten(), None);
+                self.scene_ok = false;
+            }
         }
         let m = &mut self.ql.m;
         m.vai = None;
@@ -152,7 +165,7 @@ impl Desk {
             3 => self.ql_accanto(-1),
             _ => {}
         }
-        suona || cmd != 0 || self.ql.velo.muove(suona, self.now)
+        suona || cmd != 0 || self.ql.altro.is_some() || self.ql.velo.muove(suona, self.now)
     }
 
     /// Vero mentre l'anteprima di un video è a schermo intero.
@@ -186,8 +199,9 @@ impl Desk {
         };
         let (w, h) = match n.kind {
             _ if self.ql.pagina.is_some() || self.ql.pdf.is_some() => {
-                let h = mh - 50;
-                ((h * FOGLIO.0 / FOGLIO.1 + 20).max(260), h + 50)
+                let (bw, bh) = self.ql.pagina.as_ref().map_or((FOGLIO.0, FOGLIO.1), |b| (b.w, b.h));
+                let h = (mh - 50).min((mw - 20) * bh / bw.max(1));
+                ((h * bw / bh.max(1) + 20).max(260), h + 50)
             }
             Kind::Video { .. } => sta(mw, mh),
             Kind::Image { .. } => {
