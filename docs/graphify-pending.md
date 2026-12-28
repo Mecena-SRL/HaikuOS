@@ -805,6 +805,7 @@ Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = quello a vista).
 - 28/12: Linux d'epoca: `cushion/src/pulse/oss.rs` (`Dsp`, `/dev/dsp`, `/dev/mixer`), `Task::sent` (SI_TKILL per `setuid` e `pthread_cancel`), `Catalogo::a_ritroso`, `EPOCA`, `librerie.txt` (`librerie.py`), `progetto::{di_ubuntu, a_32_bit}`, `da_file`; `officina::{elf, archivio}` in desk.
 - 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- 28/12/2026 Android (3): `cushion/src/android.rs` monta `system.img` (ext4, `fs/ext`: `Ext::tree`/`read_at`); ART gira nel kernel x86 in QEMU (`x86/scripts/test-android.sh`, feature `android-test`).
 - Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
