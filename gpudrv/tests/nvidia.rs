@@ -2454,8 +2454,15 @@ fn non_si_accende() {
     no(new(0, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
     // Un Maxwell che non risponde.
     no(new(6, |d| d.regs.extend([0x2_2438, 0x2_2450, 0x2_2458, 0x2_1d38, 0x2_1c14].map(|r| (r, !0)))), None, "memoria in un posto inatteso (0 MB");
-    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa; gli ultimi sono
-    // Maxwell, e comunque vada la ventola resta a chi la comanda e la memoria si riapre.
+    // Una Turing che non finisce di accendersi; o a cui manca ciò che è solo suo; o con la finestra già in uso.
+    no(new(8, |d| d.awake = u64::MAX), None, "non ha finito di accendersi");
+    let f = new(8, |_| {});
+    no(f.clone(), Some(Card { firmware: &|n| shipped(n).filter(|_| n != "tu117/gr/sw_veid_bundle_init.bin"), ..f.card() }), "firmware mancante o rovinato: gr/sw_veid_bundle_init");
+    let f = new(8, |_| {});
+    no(f.clone(), Some(Card { firmware: &|n| shipped(n).map(|b| if n.contains("asb") { &b[..0x900] } else { b }), ..f.card() }), "firmware mancante o rovinato: acr/ucode_asb");
+    no(new(8, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
+    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa; 5, 6 e 7 sono
+    // Maxwell, e comunque vada la ventola resta a chi la comanda e la memoria si riapre; gli ultimi sono Turing.
     for (k, deaf, what) in [
         (1, "NVDEC", "NVDEC non si accende"),
         (1, "NVDEC risponde", "NVDEC rifiuta il programma firmato"),
@@ -2485,6 +2492,18 @@ fn non_si_accende() {
         (6, "zona", "memoria chiusa da"),
         (7, "FECS parte", "il motore di calcolo non parte"),
         (5, "fila", "la fila delle code non risponde"),
+        (9, "NVDEC libera", "NVDEC non libera la memoria"),
+        (8, "tabelle", "le tabelle delle pagine non rispondono"),
+        (8, "finestra", "la finestra sulla memoria non risponde"),
+        (8, "ACR", "SEC2 rifiuta il programma firmato"),
+        (8, "zona", "memoria chiusa da"),
+        (8, "GSP", "GSP non si accende"),
+        (8, "GSP risponde", "GSP rifiuta il programma firmato"),
+        (8, "SEC2 parla", "SEC2 non si presenta"),
+        (8, "SEC2 parla bene", "SEC2 si presenta male"),
+        (8, "SEC2 risponde", "il motore di calcolo non parte: SEC2 non risponde"),
+        (8, "FECS parte", "il motore di calcolo non parte"),
+        (8, "fila", "la fila delle code non risponde"),
     ] {
         let f = new(k, |_| {});
         f.0.borrow_mut().deaf = Some(deaf);
@@ -2538,35 +2557,41 @@ fn ventola() {
 /// Una scheda che non è collegata a nessuno schermo, e che non ha nemmeno dove collegarlo.
 #[test]
 fn senza_schermo() {
-    let f = <Fake as banco::Fake>::new(2);
-    let lines = banco::lines();
-    let mut g = f.start(Card { screen: None, ..f.card() }, lines).unwrap();
-    assert!(g.screens().is_empty());
-    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    for k in [2, 12] {
+        let f = <Fake as banco::Fake>::new(k);
+        let lines = banco::lines();
+        let mut g = f.start(Card { screen: None, ..f.card() }, lines).unwrap();
+        assert!(g.screens().is_empty());
+        assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    }
 }
 
 /// La fila degli invii finisce e ricomincia da capo, e la scheda continua a prenderli.
 #[test]
 fn la_fila_gira() {
-    let f = <Fake as banco::Fake>::new(2);
-    let lines = banco::lines();
-    let mut g = banco::Fake::power(&f, lines).unwrap();
-    let m = g.alloc(4, Heap::Shared).unwrap();
-    for n in 1..=1100u32 {
-        banco::run(&mut g, lines, &[Cmd::Fill { dst: banco::all(m, 1), value: n }]);
-        assert_eq!(g.map(m).unwrap()[..4], n.to_le_bytes());
+    for k in [2, 11] {
+        let f = <Fake as banco::Fake>::new(k);
+        let lines = banco::lines();
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        let m = g.alloc(4, Heap::Shared).unwrap();
+        for n in 1..=1100u32 {
+            banco::run(&mut g, lines, &[Cmd::Fill { dst: banco::all(m, 1), value: n }]);
+            assert_eq!(g.map(m).unwrap()[..4], n.to_le_bytes());
+        }
+        assert!(f.0.borrow().taken > 1024);
     }
-    assert!(f.0.borrow().taken > 1024);
 }
 
 /// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede: 16 GB, 12 in un
-/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver. E molta RAM, che vuole più di una tabella.
+/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver. E molta RAM, che vuole più di una tabella. L'ultima è
+/// una Titan RTX, con tutte le unità: i buffer del motore al loro massimo.
 #[test]
 fn memoria_enorme() {
     for m in [
         Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] },
         Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, free: (12 << 10) - 2 - 4 - 38, ..MODELS[7] },
         Model { parts: &[(0, [2048; 2]); 6], size: 24 << 30, free: (12 << 10) - 4 - 38, ..MODELS[7] },
+        Model { gpcs: &[6; 6], says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 4 - 38, ..MODELS[12] },
     ] {
         let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(m)))))), banco::lines());
         let mut g = banco::Fake::power(&f, lines).unwrap();
@@ -2592,6 +2617,6 @@ fn firmware_veri() {
         Nvidia::new(f.clone(), f.clone(), banco::lines(), Card { firmware: &get, ..f.card() }).unwrap();
         assert!(knows(m.chip.0) && catalog::nvidia(m.chip.1).unwrap().chip == Some(m.chip.0));
     }
-    assert!(!knows("GP100") && !knows("GM107"));
+    assert!(!knows("GP100") && !knows("GM107") && !knows("GV100") && !knows("GA102"));
     assert!(asked.into_inner().unwrap().iter().eq(all().keys()));
 }
