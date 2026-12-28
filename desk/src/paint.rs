@@ -303,14 +303,25 @@ impl<'a> Painter<'a> {
         }
         let Some(fonts) = self.fonts.as_deref_mut() else { return 0 };
         let (mut pen, fine) = (x0 * 64, self.clip.r());
-        let lettere = s.chars().filter_map(|ch| {
-            let g = fonts.glyph(face, ch, px, wt)?;
+        // Oltre il ritaglio conta solo l'avanzo.
+        let (mut lettere, mut strati) = (Vec::new(), Vec::new());
+        fonts.fila(face, s, px, wt, |g| {
+            let Some(g) = g else { return };
             let qui = pen;
             pen += g.adv64;
-            // Oltre il ritaglio conta solo l'avanzo.
-            (qui / 64 <= fine && !g.mask.a.is_empty()).then(|| (g.mask.clone(), (qui + 32) / 64))
+            if qui / 64 <= fine {
+                if !g.mask.a.is_empty() {
+                    lettere.push((g.mask.clone(), (qui + 32) / 64));
+                }
+                strati.extend(g.strati.iter().map(|(m, c)| (m.clone(), (qui + 32) / 64, *c)));
+            }
         });
-        self.su.scritta(self.clip, self.opacity, lettere, y0, y0 + px, self.slant, c);
+        self.su.scritta(self.clip, self.opacity, lettere.into_iter(), y0, y0 + px, self.slant, c);
+        // Emoji a colori: uno strato alla volta, col suo colore e la trasparenza del testo.
+        for (m, x, ink) in strati {
+            let ink = ink.map_or(c, |i| fade(i, alpha(c)));
+            self.su.scritta(self.clip, self.opacity, core::iter::once((m, x)), y0, y0 + px, self.slant, ink);
+        }
         self.logical((pen - x0 * 64 + 32) / 64)
     }
 
@@ -358,13 +369,13 @@ impl<'a> Painter<'a> {
         let (px, sc) = (self.tpx(size), self.s.max(1));
         let mut v = alloc::vec![0];
         let mut pen = 0;
-        for ch in s.chars() {
-            pen += match self.fonts.as_mut() {
-                Some(f) if f.celle.is_some() => CW * 64,
-                Some(f) => f.glyph(face, ch, px, wt).map_or(0, |g| g.adv64),
-                None => 0,
-            };
+        let mut avanti = |d: i32| {
+            pen += d;
             v.push((pen + 32) / 64 * 256 / sc);
+        };
+        match self.fonts.as_mut() {
+            Some(f) if f.celle.is_none() => f.fila(face, s, px, wt, |g| avanti(g.map_or(0, |g| g.adv64))),
+            f => s.chars().for_each(|_| avanti(if f.is_some() { CW * 64 } else { 0 })),
         }
         v
     }

@@ -1,9 +1,11 @@
 //! Caratteri, come GNOME Caratteri e il Visualizzatore di font di KDE: i caratteri che il sistema ha
-//! davvero, ognuno scritto col suo disegno, e per ognuno l'alfabeto, le misure, una prova da scrivere
-//! e che cosa contiene. Non c'è niente da gestire: i caratteri di sistema sono incorporati.
+//! davvero, ognuno scritto col suo disegno, con alfabeto, misure, prova e che cosa contiene; la mappa dei
+//! simboli ed emoji (un clic copia); i file TTF, OTF, WOFF e WOFF2 si aprono, si installano (in
+//! `Documenti/Caratteri`) e si rimuovono.
 use super::mini::Hits;
+use crate::riserva;
 use crate::app::*;
-use crate::fs::Fs;
+use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::gruppo::{self, Riga};
 use crate::icons::Sym;
@@ -13,6 +15,7 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::lato::{El, Lato, Segno, Voce};
 use crate::ui;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
@@ -41,6 +44,33 @@ const SCRIPTS: [(&str, char); 5] = [("Latino", 'è'), ("Greco", 'α'), ("Cirilli
 const SIZES: [i32; 9] = [12, 16, 20, 24, 28, 36, 48, 64, 96];
 const NORMAL_SIZE: usize = 4;
 const MAX_TEST: usize = 160;
+/// Voci dell'elenco dopo i simboli e i sette di interfaccia: i caratteri per gli altri alfabeti.
+const ALTRI: [(&str, &str, &str, &str); 3] = [
+    ("Simboli e alfabeti", "Greco, ebraico, arabo…", "Ciò che gli altri caratteri non hanno: simboli, frecce, matematica e altri alfabeti (DejaVu Sans ridotto)", "Bitstream Vera"),
+    ("Emoji", "A colori", "Le faccine di tutto il sistema (Twemoji, © Twitter e collaboratori)", "CC-BY 4.0"),
+    ("Cinese e giapponese", "E coreano", "Ideogrammi e sillabe asiatiche (WenQuanYi Micro Hei)", "Apache 2.0"),
+];
+/// Frase di prova e alfabeto dei caratteri di riserva, coi loro segni.
+const SAGGI: [(&str, [&str; 3]); 3] = [
+    ("Γειά σου · שלום · مرحبا · → ∑ ♞", ["ΑΒΓΔΕΖΗΘΙΚΛΜ αβγδεζηθικλμ", "אבגדהוזחטיכלמנסעפצקרשת", "←↑→↓ ∀∂∑√∞≈≠≤≥ ♠♥♦♣ ✓✗★☆"]),
+    ("😀🎉❤️👍🏽👨‍👩‍👧🇮🇹", ["😀😂😍😎🤔😴😭", "🐶🐱🦊🐝🌻🌈🍕🍓", "🚀🏠⚽🎸📚💡🔒"]),
+    ("天地玄黄 いろはにほへと 다람쥐", ["一二三四五六七八九十百千万", "あいうえおアイウエオ", "가나다라마바사아자차카타파하"]),
+];
+/// Mappa dei simboli: nome e intervalli.
+type Gruppo = (&'static str, &'static [(u32, u32)]);
+const GRUPPI: [Gruppo; 11] = [
+    ("Faccine", &[(0x1f600, 0x1f64f), (0x1f910, 0x1f92f), (0x1f970, 0x1f97a)]),
+    ("Persone", &[(0x1f442, 0x1f487), (0x1f440, 0x1f440), (0x270a, 0x270d), (0x1f590, 0x1f596), (0x1f918, 0x1f91f)]),
+    ("Natura", &[(0x1f400, 0x1f43f), (0x1f330, 0x1f344), (0x1f300, 0x1f32c)]),
+    ("Cibo", &[(0x1f345, 0x1f37f), (0x1f950, 0x1f96b)]),
+    ("Luoghi", &[(0x1f680, 0x1f6c5), (0x1f3e0, 0x1f3f0), (0x1f30d, 0x1f310)]),
+    ("Oggetti", &[(0x1f380, 0x1f3d3), (0x1f488, 0x1f4ff), (0x1f50a, 0x1f53d)]),
+    ("Segni", &[(0x2764, 0x2764), (0x2600, 0x26ff), (0x2702, 0x2767)]),
+    ("Frecce", &[(0x2190, 0x21ff), (0x27f0, 0x27ff)]),
+    ("Matematica", &[(0xb1, 0xb1), (0xd7, 0xd7), (0xf7, 0xf7), (0x2200, 0x22ff)]),
+    ("Valute", &[(0x24, 0x24), (0xa2, 0xa5), (0x20a0, 0x20c0)]),
+    ("Lettere", &[(0xc0, 0xff), (0x391, 0x3c9), (0x410, 0x44f), (0x5d0, 0x5ea), (0x621, 0x64a)]),
+];
 /// Voci di menu: fuori da 1-52 e 900-999, che sono del sistema.
 const COPY: u16 = 1510;
 const BIGGER: u16 = 1511;
@@ -48,14 +78,39 @@ const SMALLER: u16 = 1512;
 const NORMAL: u16 = 1513;
 const CLEAR: u16 = 1514;
 const SIDE: u16 = 1515;
-/// Aree: 0-6 le famiglie, poi le frecce della finestra stretta e i pulsanti di misura.
-const PREV: u16 = 20;
-const NEXT: u16 = 21;
+const INSTALL: u16 = 1516;
+const REMOVE: u16 = 1517;
+/// Aree: sotto 100 le voci dell'elenco, poi frecce, gruppi e celle della mappa.
+const PREV: u16 = 2000;
+const NEXT: u16 = 2001;
+const GRUPPO: u16 = 2100;
+const CELLA: u16 = 3000;
 const BAR_H: i32 = 44;
 const SAID: u32 = 2200;
 
+/// Una voce dell'elenco, nell'ordine in cui si vede.
+#[derive(Clone, Copy, PartialEq)]
+enum Di {
+    Simboli,
+    Sistema(usize),
+    Altro(usize),
+    File(Id),
+}
+
 pub struct FontsView {
+    /// 0 = simboli, poi i caratteri (`voci`).
     pub sel: usize,
+    voci: Vec<Di>,
+    /// Il file aperto (da File), installato o no.
+    aperto: Option<Id>,
+    /// Il disegno della voce scelta, se non è uno dei sette.
+    disegno: Option<(Di, Option<Rc<web::font::Font>>)>,
+    pub gruppo: usize,
+    /// Cella scelta nella mappa e quante per riga.
+    cella: usize,
+    colonne: usize,
+    mappa: Vec<char>,
+    errore: bool,
     /// Misura della prova (indice in `SIZES`).
     pub size: usize,
     /// Quel che si scrive per provare.
@@ -77,7 +132,36 @@ pub struct FontsView {
 
 impl FontsView {
     pub fn new() -> FontsView {
-        FontsView { sel: 0, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, barra: Lato::default(), reveal: false, wide: true, chiusa: false, sopra: false, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
+        FontsView { sel: 1, voci: voci(None, None), aperto: None, disegno: None, gruppo: 0, cella: 0, colonne: 1, mappa: Vec::new(), errore: false, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, barra: Lato::default(), reveal: false, wide: true, chiusa: false, sopra: false, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
+    }
+
+    /// Aperta su un file di carattere.
+    pub fn con(fs: &Fs, file: Option<Id>) -> FontsView {
+        let mut v = FontsView::new();
+        v.aperto = file;
+        v.voci = voci(Some(fs), file);
+        if let Some(i) = file.and_then(|f| v.voci.iter().position(|&d| d == Di::File(f))) {
+            v.sel = i;
+        }
+        v
+    }
+
+    fn scelta(&self) -> Di {
+        self.voci[self.sel.min(self.voci.len() - 1)]
+    }
+
+    /// Nome e riga sotto di una voce.
+    fn nome(fs: &Fs, d: Di) -> (String, String) {
+        match d {
+            Di::Simboli => (tr("Simboli ed emoji").into(), tr("Un clic copia").into()),
+            Di::Sistema(i) => (FAMS[i].name.into(), tr(FAMS[i].role).into()),
+            Di::Altro(i) => (tr(ALTRI[i].0).into(), tr(ALTRI[i].1).into()),
+            Di::File(f) => {
+                let file = fs.get(f).map_or_else(String::new, |n| n.name.clone());
+                let n = web::font::sfnt(fs.testo(f), riserva::MASSIMO).and_then(|d| riserva::nome(&d, 1));
+                (n.unwrap_or(file), tr(if installato(fs, f) { "Installato" } else { "Da installare" }).into())
+            }
+        }
     }
 
     /// L'elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
@@ -87,16 +171,129 @@ impl FontsView {
             self.barra.mostra = Some(self.sel as u16);
         }
         let grande = cx.th.fs + 3;
-        let els: Vec<El> = FAMS.iter().enumerate().map(|(i, f)| El::Voce(Voce::new(i as u16, Segno::No, f.name, i == self.sel).sotto(f.role.into(), false).carattere(f.face, grande))).collect();
+        let nomi: Vec<(String, String)> = self.voci.iter().map(|&d| Self::nome(cx.fs, d)).collect();
+        let els: Vec<El> = nomi.iter().enumerate().map(|(i, n)| {
+            let faccia = match self.voci[i] {
+                Di::Sistema(k) => FAMS[k].face,
+                _ => Face::Ui,
+            };
+            El::Voce(Voce::new(i as u16, Segno::No, &n.0, i == self.sel).sotto(n.1.clone().into(), false).carattere(faccia, grande))
+        }).collect();
         self.barra.righe(cx, p, l.y + 6, &els);
     }
 
     fn pick(&mut self, i: usize) {
-        let i = i.min(FAMS.len() - 1);
+        let i = i.min(self.voci.len() - 1);
         if i != self.sel {
             (self.sel, self.scroll, self.reveal) = (i, 0, true);
         }
     }
+
+    /// Scrive il carattere del file aperto in `Documenti/Caratteri`.
+    fn installa(&mut self, cx: &mut Ctx) {
+        let Di::File(f) = self.scelta() else { return };
+        if installato(cx.fs, f) || riserva::apri(cx.fs.testo(f)).is_none() {
+            return;
+        }
+        let (nome, dati) = (cx.fs.node(f).name.clone(), cx.fs.testo(f).to_vec());
+        let dove = format!("{}/{}", riserva::CARTELLA, nome);
+        self.errore = cx.office_store.is_some_and(|w| !w(&dove, &dati, true));
+        let now = cx.now_min;
+        let dir = cx.fs.mkdirs(cx.fs.docs, riserva::CARTELLA, now);
+        let n = dati.len() as u64;
+        let nuovo = match cx.fs.lookup(dir, &nome) {
+            Some(id) => {
+                cx.fs.node_mut(id).kind = Kind::Office(dati);
+                id
+            }
+            None => cx.fs.add(dir, &nome, Kind::Office(dati), n, now),
+        };
+        (self.aperto, self.disegno) = (None, None);
+        self.voci = voci(Some(cx.fs), None);
+        self.sel = self.voci.iter().position(|&d| d == Di::File(nuovo)).unwrap_or(1);
+        self.reveal = true;
+    }
+
+    fn rimuovi(&mut self, cx: &mut Ctx) {
+        let Di::File(f) = self.scelta() else { return };
+        if !installato(cx.fs, f) {
+            return;
+        }
+        // Un file vuoto, sul disco, vuol dire tolto.
+        let dove = format!("{}/{}", riserva::CARTELLA, cx.fs.node(f).name);
+        self.errore = cx.office_store.is_some_and(|w| !w(&dove, &[], true));
+        cx.fs.remove(f);
+        (self.aperto, self.disegno) = (None, None);
+        self.voci = voci(Some(cx.fs), None);
+        self.sel = self.sel.min(self.voci.len() - 1);
+    }
+
+    fn copia(&mut self, cx: &mut Ctx) {
+        match self.scelta() {
+            Di::Simboli => {
+                let Some(c) = self.mappa.get(self.cella) else { return };
+                *cx.clip = (*c).into();
+            }
+            d => *cx.clip = Self::nome(cx.fs, d).0,
+        }
+        self.said = Some(cx.now_ms);
+    }
+
+    /// La mappa dei simboli: i gruppi in cima, sotto le celle; un clic copia.
+    fn simboli(&mut self, cx: &mut Ctx, p: &mut Painter, x: i32, mut y: i32, w: i32, view: Rect) -> i32 {
+        let th = *cx.th;
+        let (mut cx0, h) = (x, 28);
+        for (i, g) in GRUPPI.iter().enumerate() {
+            let bw = p.text_w(th.fs_small, g.0) + 22;
+            if cx0 + bw > x + w && cx0 > x {
+                (cx0, y) = (x, y + h + 6);
+            }
+            let b = Rect::new(cx0, y, bw, h);
+            if b.b() > view.y && b.y < view.b() {
+                self.hits.button(p, &th, b, g.0, i == self.gruppo, GRUPPO + i as u16);
+            }
+            cx0 += bw + 6;
+        }
+        y += h + 14;
+        // Solo i segni che qualche carattere disegna davvero.
+        if self.mappa.is_empty() {
+            let Some(fonts) = p.fonts.as_deref_mut() else { return y };
+            self.mappa = GRUPPI[self.gruppo].1.iter().flat_map(|&(a, b)| a..=b).filter_map(char::from_u32).filter(|&c| fonts.glyph(Face::Ui, c, 24, Weight::Regular).is_some_and(|g| !g.strati.is_empty() || !g.mask.a.is_empty()) && fonts.disegnato(c)).collect();
+        }
+        let lato = 44;
+        self.colonne = (w / lato).max(1) as usize;
+        self.cella = self.cella.min(self.mappa.len().saturating_sub(1));
+        let x0 = x + (w - self.colonne as i32 * lato) / 2;
+        for (i, &c) in self.mappa.iter().enumerate() {
+            let b = Rect::new(x0 + (i % self.colonne) as i32 * lato, y + (i / self.colonne) as i32 * lato, lato, lato);
+            if b.b() <= view.y || b.y >= view.b() {
+                continue;
+            }
+            if i == self.cella {
+                p.rrect(b.inset(2), th.radius.min(8), th.hover);
+            }
+            p.center_ex(b, 24, c.encode_utf8(&mut [0; 4]), th.text, Face::Ui, Weight::Regular);
+            self.hits.area(b, CELLA + i as u16);
+        }
+        y + self.mappa.len().div_ceil(self.colonne) as i32 * lato + 8
+    }
+}
+
+fn installato(fs: &Fs, f: Id) -> bool {
+    fs.get(f).is_some_and(|n| fs.lookup(fs.docs, riserva::CARTELLA) == Some(n.parent))
+}
+
+/// L'elenco: simboli, i sette, le riserve, gli installati e il file aperto.
+fn voci(fs: Option<&Fs>, aperto: Option<Id>) -> Vec<Di> {
+    let mut v = vec![Di::Simboli];
+    v.extend((0..FAMS.len()).map(Di::Sistema));
+    v.extend((0..ALTRI.len()).map(Di::Altro));
+    if let Some(fs) = fs {
+        let dir = fs.lookup(fs.docs, riserva::CARTELLA);
+        v.extend(dir.map(|d| fs.children(d)).unwrap_or_default().into_iter().filter(|&f| !fs.testo(f).is_empty()).map(Di::File));
+        v.extend(aperto.filter(|&f| fs.get(f).is_some() && !v.contains(&Di::File(f))).map(Di::File));
+    }
+    v
 }
 
 impl Default for FontsView {
@@ -163,6 +360,9 @@ impl App for FontsView {
         self.sopra &= !self.wide;
         self.list = Rect::default();
         self.barra.togli();
+        let ora = self.scelta();
+        self.voci = voci(Some(cx.fs), self.aperto);
+        self.sel = self.voci.iter().position(|&d| d == ora).unwrap_or(self.sel.min(self.voci.len() - 1));
         let (l, det) = r.split_left(ui::larghi(p, r.w, [self.wide && !self.chiusa, false])[0]);
         if !l.is_empty() {
             let l = self.barra.isola(p, l, &th);
@@ -172,19 +372,60 @@ impl App for FontsView {
         let view = Rect::new(det.x, top, det.w, det.b() - top);
         self.scroll = self.scroll.clamp(0, (self.total - view.h).max(0));
         let m = if det.w >= 340 { 24 } else { 12 };
-        let (colw, f) = ((det.w - 2 * m).min(560), &FAMS[self.sel]);
+        let d = self.scelta();
+        let colw = (det.w - 2 * m).min(560);
         let x = det.x + (det.w - colw) / 2;
         let old = p.clip_to(view);
         let mut y = top + 14 - self.scroll;
+        let (nome, ruolo) = Self::nome(cx.fs, d);
+        // Il disegno di un file o di una riserva si apre una volta sola.
+        if !matches!(d, Di::Sistema(_) | Di::Simboli) && self.disegno.as_ref().is_none_or(|g| g.0 != d) {
+            let f = match d {
+                Di::Altro(i) => riserva::di_sistema(i),
+                Di::File(f) => riserva::apri(cx.fs.testo(f)),
+                _ => None,
+            };
+            self.disegno = Some((d, f.map(Rc::new)));
+        }
+        let (face, titolo) = match d {
+            Di::Sistema(i) => (FAMS[i].face, FAMS[i].face),
+            Di::Simboli => (Face::Ui, Face::Ui),
+            _ => (Face::Altro, if matches!(d, Di::File(_)) { Face::Altro } else { Face::Ui }),
+        };
+        let rotto = face == Face::Altro && self.disegno.as_ref().is_none_or(|g| g.1.is_none());
+        if let Some(fo) = p.fonts.as_deref_mut() {
+            fo.mostra = self.disegno.as_ref().and_then(|g| g.1.clone());
+        }
         // Nome nel suo carattere, sotto a che serve e quali pesi ha.
         if self.wide {
-            p.fit_raw(x, y, 28, f.name, th.text, colw, f.face, Weight::Regular);
+            p.fit_raw(x, y, 28, &nome, th.text, colw, if rotto { Face::Ui } else { titolo }, Weight::Regular);
             y += 38;
         }
-        let stile = if f.face == Face::Ui { "Regular e Semigrassetto" } else { "Regular" };
-        p.text_fit(x, y, th.fs_small, &format!("{} · {}", tr(f.role), tr(stile)), th.text2, colw, Weight::Regular);
+        let sotto = match d {
+            Di::Sistema(i) => format!("{ruolo} · {}", tr(if FAMS[i].face == Face::Ui { "Regular e Semigrassetto" } else { "Regular" })),
+            _ => ruolo,
+        };
+        p.text_fit(x, y, th.fs_small, &sotto, th.text2, colw, Weight::Regular);
         y += th.fs_small + 24;
         let pad = 14;
+        if d == Di::Simboli {
+            y = self.simboli(cx, p, x, y - 8, colw, view);
+        } else if rotto {
+            y = lines(p, x, y, colw, th.fs, tr("Questo file non è un carattere che si possa leggere."), th.text, Face::Ui, true) + 12;
+        }
+        if let Di::File(f) = d {
+            let inst = installato(cx.fs, f);
+            if inst || !rotto {
+                let l = if inst { "Rimuovi" } else { "Installa" };
+                let b = Rect::new(x, y - 10, p.text_w(th.fs_small, l) + 32, 30);
+                self.hits.button(p, &th, b, l, !inst, if inst { REMOVE } else { INSTALL });
+                y = b.b() + 16;
+            }
+        }
+        if self.errore {
+            y = lines(p, x, y, colw, th.fs_small, tr("Resta solo finché il computer è acceso: il disco non l'ha salvato."), th.text2, Face::Ui, true) + 12;
+        }
+        if d != Di::Simboli && !rotto {
         let iw = colw - 2 * pad;
         // Prova: quel che si scrive, alla misura scelta; se nulla, una frase d'esempio.
         let tw = ui::occhiello(p, x + 4, y, colw, "Prova", &th) + 12;
@@ -201,42 +442,55 @@ impl App for FontsView {
             p.text_fit(x + 4 + tw, y, th.fs_small, hint, th.text3, (minus.x - 60 - x - 4 - tw).max(0), Weight::Regular);
         }
         y += 28;
-        let txt = if self.test.is_empty() { say("Quel fez sghembo copre davanti.", "The quick brown fox jumps over the lazy dog.") } else { self.test.as_str() };
-        let h = (lines(p, 0, 0, iw, SIZES[self.size], txt, 0, f.face, false) + 2 * pad - 3).max(60);
+        let saggio = if let Di::Altro(i) = d { Some(&SAGGI[i]) } else { None };
+        let frase = saggio.map_or_else(|| say("Quel fez sghembo copre davanti.", "The quick brown fox jumps over the lazy dog."), |s| s.0);
+        let txt = if self.test.is_empty() { frase } else { self.test.as_str() };
+        let h = (lines(p, 0, 0, iw, SIZES[self.size], txt, 0, face, false) + 2 * pad - 3).max(60);
         let card = Rect::new(x, y, colw, h);
         ui::group(p, card, &th);
-        lines(p, card.x + pad, card.y + pad - 3, iw, SIZES[self.size], txt, th.text, f.face, true);
+        lines(p, card.x + pad, card.y + pad - 3, iw, SIZES[self.size], txt, th.text, face, true);
         y = card.b() + 18;
         // Alfabeto e cifre.
         y = gruppo::titolo(p, x, y, colw, "Alfabeto", &th);
         let px = if colw < 300 { 16 } else { 22 };
-        let abc = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 .,;:!?&@€%()"];
-        let hh = abc.iter().fold(0, |y, s| lines(p, 0, y, iw, px, s, 0, f.face, false));
+        let abc = saggio.map_or(["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 .,;:!?&@€%()"], |s| s.1);
+        let hh = abc.iter().fold(0, |y, s| lines(p, 0, y, iw, px, s, 0, face, false));
         let card = Rect::new(x, y, colw, hh + 2 * pad - 3);
         ui::group(p, card, &th);
         let mut ly = card.y + pad - 3;
         for s in abc {
-            ly = lines(p, card.x + pad, ly, iw, px, s, th.text, f.face, true);
+            ly = lines(p, card.x + pad, ly, iw, px, s, th.text, face, true);
         }
         y = card.b() + 18;
         // Misure.
         y = gruppo::titolo(p, x, y, colw, "Misure", &th);
-        let sample = say("Quel fez sghembo copre davanti.", "The quick brown fox jumps over the lazy dog.");
+        let sample = frase;
         let sizes: &[i32] = if colw < 300 { &[12, 18, 28] } else { &[12, 18, 24, 36] };
         let lw = 34;
-        let hh = sizes.iter().fold(0, |y, &s| lines(p, 0, y, iw - lw, s, sample, 0, f.face, false) + 8);
+        let hh = sizes.iter().fold(0, |y, &s| lines(p, 0, y, iw - lw, s, sample, 0, face, false) + 8);
         let card = Rect::new(x, y, colw, hh + 2 * pad - 8);
         ui::group(p, card, &th);
         let mut ly = card.y + pad;
         for &s in sizes {
             p.text_raw(card.x + pad, ly + (s * 5 / 4 - th.fs_small) / 2, th.fs_small, &format!("{s}"), th.text3, Face::Ui, Weight::Regular);
-            ly = lines(p, card.x + pad + lw, ly, iw - lw, s, sample, th.text, f.face, true) + 8;
+            ly = lines(p, card.x + pad + lw, ly, iw - lw, s, sample, th.text, face, true) + 8;
         }
         y = card.b() + 18;
         // Che contiene.
-        let found: Vec<&str> = SCRIPTS.iter().filter(|s| p.fonts.as_ref().is_some_and(|fo| fo.covers(f.face, s.1))).map(|s| tr(s.0)).collect();
-        let v = [Riga::dato("Si usa per", tr(f.uso)), Riga::dato("Contiene", found.join(", ")), Riga::dato("Licenza", "SIL Open Font License 1.1")];
+        let found: Vec<&str> = SCRIPTS.iter().filter(|s| p.fonts.as_ref().is_some_and(|fo| fo.covers(face, s.1))).map(|s| tr(s.0)).collect();
+        let (uso, licenza): (String, String) = match d {
+            Di::Sistema(i) => (tr(FAMS[i].uso).into(), "SIL Open Font License 1.1".into()),
+            Di::Altro(i) => (tr(ALTRI[i].2).into(), ALTRI[i].3.into()),
+            Di::File(f) => {
+                let dati = web::font::sfnt(cx.fs.testo(f), riserva::MASSIMO);
+                (format!("{} · {} KB", cx.fs.node(f).name, cx.fs.testo(f).len().div_ceil(1024)), dati.and_then(|d| riserva::nome(&d, 13)).unwrap_or_else(|| tr("Non indicata nel file").into()))
+            }
+            Di::Simboli => Default::default(),
+        };
+        let primo = if matches!(d, Di::File(_)) { "File" } else { "Si usa per" };
+        let v = [Riga::dato(primo, uso), Riga::dato("Contiene", found.join(", ")), Riga::dato("Licenza", licenza)];
         y = gruppo::righe(p, cx.icons, (x, y, colw), &v, &th).1 + 4;
+        }
         self.total = y + self.scroll - top;
         p.restore(old);
         ui::scrollbar(p, view, self.total, view.h, self.scroll, &th);
@@ -245,10 +499,10 @@ impl App for FontsView {
             let bar = Rect::new(det.x, det.y, det.w, BAR_H);
             p.fill(bar, th.window);
             p.rrect(Rect::new(bar.x, bar.b() - 1, bar.w, 1), 0, th.sep);
-            p.center_ex(Rect::new(bar.x + 48, bar.y, bar.w - 96, BAR_H), th.fs + 3, f.name, th.text, f.face, Weight::Regular);
+            p.center_ex(Rect::new(bar.x + 48, bar.y, bar.w - 96, BAR_H), th.fs + 3, &nome, th.text, if rotto { Face::Ui } else { titolo }, Weight::Regular);
             for (i, id) in [(0, PREV), (1, NEXT)] {
                 let b = Rect::new(if i == 0 { bar.x + 4 } else { bar.r() - 44 }, bar.y, 40, BAR_H);
-                let on = if i == 0 { self.sel > 0 } else { self.sel + 1 < FAMS.len() };
+                let on = if i == 0 { self.sel > 0 } else { self.sel + 1 < self.voci.len() };
                 let (cx0, cy, d) = (b.cx(), b.cy(), if i == 0 { -1 } else { 1 });
                 let c = if on { th.text } else { th.spento };
                 p.line(cx0 - 3 * d, cy - 7, cx0 + 3 * d, cy, 36, c);
@@ -262,7 +516,7 @@ impl App for FontsView {
             self.elenco(cx, p, l);
         }
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::biglietto(p, r, tr("Nome copiato"), false, &th);
+            ui::biglietto(p, r, tr(if d == Di::Simboli { "Copiato" } else { "Nome copiato" }), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
@@ -271,7 +525,16 @@ impl App for FontsView {
             return self.pick(self.barra.hit(x, y).map_or(self.sel, usize::from));
         }
         match self.hits.at(x, y).or(self.barra.hit(x, y)) {
-            Some(i) if (i as usize) < FAMS.len() => self.pick(i as usize),
+            Some(i) if (i as usize) < self.voci.len() => self.pick(i as usize),
+            Some(i) if i >= CELLA => {
+                self.cella = (i - CELLA) as usize;
+                self.copia(cx);
+            }
+            Some(i) if i >= GRUPPO => {
+                (self.gruppo, self.cella, self.scroll) = ((i - GRUPPO) as usize, 0, 0);
+                self.mappa.clear();
+            }
+            Some(i @ (INSTALL | REMOVE)) => self.menu(cx, i),
             Some(PREV) => self.pick(self.sel.saturating_sub(1)),
             Some(NEXT) => self.pick(self.sel + 1),
             Some(SMALLER) => self.menu(cx, SMALLER),
@@ -299,6 +562,36 @@ impl App for FontsView {
             return true;
         }
         let (max, page) = ((self.total - self.view).max(0), (self.view - 40).max(40));
+        // Nella mappa le frecce scelgono il simbolo e Invio lo copia; Tab cambia gruppo.
+        if self.scelta() == Di::Simboli {
+            let (n, c) = (self.mappa.len() as i32, self.colonne as i32);
+            let passo = match k {
+                Key::Left => -1,
+                Key::Right => 1,
+                Key::Up => -c,
+                Key::Down => c,
+                Key::Enter => {
+                    self.copia(cx);
+                    return true;
+                }
+                Key::Tab => {
+                    (self.gruppo, self.cella, self.scroll) = ((self.gruppo + 1) % GRUPPI.len(), 0, 0);
+                    self.mappa.clear();
+                    return true;
+                }
+                Key::PgDn if self.wide => {
+                    self.pick(1);
+                    return true;
+                }
+                _ => 0,
+            };
+            if passo != 0 {
+                self.cella = (self.cella as i32 + passo).clamp(0, (n - 1).max(0)) as usize;
+                let riga = self.cella as i32 / c.max(1) * 44;
+                self.scroll = self.scroll.clamp((riga + 180 - self.view).max(0), riga);
+                return true;
+            }
+        }
         match k {
             Key::Char(c) if !c.is_control() => {
                 if self.test.chars().count() < MAX_TEST {
@@ -313,13 +606,15 @@ impl App for FontsView {
             Key::Esc if !self.test.is_empty() => self.test.clear(),
             Key::Left => self.pick(self.sel.saturating_sub(1)),
             Key::Right => self.pick(self.sel + 1),
-            Key::Tab => self.pick((self.sel + 1) % FAMS.len()),
+            Key::Tab => self.pick((self.sel + 1) % self.voci.len()),
             Key::Up if self.wide => self.pick(self.sel.saturating_sub(1)),
             Key::Down if self.wide => self.pick(self.sel + 1),
             Key::Up => self.scroll = (self.scroll - 40).max(0),
             Key::Down => self.scroll = (self.scroll + 40).min(max),
             Key::PgUp => self.scroll = (self.scroll - page).max(0),
             Key::PgDn => self.scroll = (self.scroll + page).min(max),
+            Key::Delete => self.menu(cx, REMOVE),
+            Key::Enter => self.menu(cx, INSTALL),
             Key::Home => self.scroll = 0,
             Key::End => self.scroll = max,
             _ => return false,
@@ -334,6 +629,8 @@ impl App for FontsView {
             "Carattere",
             vec![
                 MenuItem::new("Copia il nome", "Ctrl C", COPY).sym(Sym::Copy),
+                MenuItem::new("Installa", "Invio", INSTALL).sym(Sym::Download).enabled(matches!(self.scelta(), Di::File(f) if !installato(_fs, f))),
+                MenuItem::new("Rimuovi", "Canc", REMOVE).sym(Sym::Trash).enabled(matches!(self.scelta(), Di::File(f) if installato(_fs, f))),
                 MenuItem::sep(),
                 MenuItem::new("Più grande", "Ctrl +", BIGGER).sym(Sym::Plus).enabled(self.size + 1 < SIZES.len()),
                 MenuItem::new("Più piccola", "Ctrl −", SMALLER).sym(Sym::Minus).enabled(self.size > 0),
@@ -352,10 +649,9 @@ impl App for FontsView {
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
-            COPY => {
-                *cx.clip = FAMS[self.sel].name.into();
-                self.said = Some(cx.now_ms);
-            }
+            COPY => self.copia(cx),
+            INSTALL => self.installa(cx),
+            REMOVE => self.rimuovi(cx),
             BIGGER => self.size = (self.size + 1).min(SIZES.len() - 1),
             SMALLER => self.size = self.size.saturating_sub(1),
             NORMAL => self.size = NORMAL_SIZE,
@@ -364,5 +660,34 @@ impl App for FontsView {
             SIDE => self.sopra = !self.sopra,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    #[test]
+    fn installa_e_rimuovi() {
+        let mut d = crate::Desk::new(1080, 800, 256);
+        d.office_store = Some(|n, _, replace| n == "Caratteri/Prova.ttf" && replace);
+        let dati = include_bytes!("../../../fonts/Gelasio/Gelasio-Roman.ttf").to_vec();
+        let f = d.fs.add(d.fs.downloads, "Prova.ttf", Kind::Office(dati), 1, 0);
+        d.open_file(f);
+        d.settle();
+        let menu = |d: &mut crate::Desk, id: u16| {
+            d.key(if id == REMOVE { Key::Delete } else { Key::Enter }, Mods::NONE);
+            d.settle();
+        };
+        menu(&mut d, INSTALL);
+        let dir = d.fs.lookup(d.fs.docs, riserva::CARTELLA).expect("cartella");
+        assert!(d.fs.lookup(dir, "Prova.ttf").is_some(), "non installato");
+        // Li rilegge il disegno della scrivania.
+        d.fonts.carica(&d.fs);
+        assert_eq!(d.fonts.riserva.installati.len(), 1);
+        menu(&mut d, REMOVE);
+        assert!(d.fs.lookup(dir, "Prova.ttf").is_none(), "non rimosso");
+        d.fonts.carica(&d.fs);
+        assert!(d.fonts.riserva.installati.is_empty());
     }
 }

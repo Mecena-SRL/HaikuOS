@@ -41,6 +41,28 @@ pub struct Char {
     pub r: [f32; 4],
 }
 
+/// Il testo delle lettere `lettere` di `t` (le `Char` di una pagina), con gli spazi e gli a capo che il
+/// PDF non scrive: si deducono da dove stanno le lettere.
+pub fn testo(t: &str, lettere: &[Char]) -> String {
+    let mut s = String::new();
+    let mut prima: Option<[f32; 4]> = None;
+    for c in lettere {
+        let Some(q) = t.get(c.at as usize..c.at as usize + c.len as usize) else { continue };
+        if let Some(p) = prima {
+            let h = (c.r[3] - c.r[1]).max(1.0);
+            let mezzo = (c.r[1] + c.r[3]) / 2.0;
+            if mezzo < p[1] || mezzo > p[3] {
+                s.push('\n');
+            } else if (c.r[0] - p[2] > h * 0.15 || c.r[2] < p[0] - h) && !s.ends_with(' ') && q != " " {
+                s.push(' ');
+            }
+        }
+        s.push_str(q);
+        prima = Some(c.r);
+    }
+    s
+}
+
 struct PageRef {
     dict: Rc<Dict>,
     res: Obj,
@@ -178,9 +200,23 @@ impl Doc {
     /// Disegna il pezzo di pagina che parte da (`x`, `y`) pixel, largo `w` e alto `h`, con la
     /// pagina ingrandita `scale` volte. Restituisce i pixel (0x00RRGGBB) e le lettere che ci cadono.
     pub fn render(&self, page: usize, scale: f32, x: i32, y: i32, w: i32, h: i32) -> Page {
+        self.disegna(page, scale, x, y, w, h, false)
+    }
+
+    /// Le lettere di tutta la pagina, coi riquadri in punti: per cercare e copiare.
+    pub fn letters(&self, page: usize) -> (String, Vec<Char>) {
+        let (w, h) = self.size(page);
+        let p = self.disegna(page, 0.1, 0, 0, (w * 0.1) as i32 + 1, (h * 0.1) as i32 + 1, true);
+        let mut c = p.chars;
+        c.iter_mut().for_each(|c| c.r.iter_mut().for_each(|v| *v *= 10.0));
+        (p.text, c)
+    }
+
+    fn disegna(&self, page: usize, scale: f32, x: i32, y: i32, w: i32, h: i32, solo_testo: bool) -> Page {
         let page = page.min(self.pages.len() - 1);
         let p = &self.pages[page];
         let mut r = Render::new(self, Canvas::new(w, h, 0xFFFF_FFFF));
+        r.solo_testo = solo_testo;
         let ctm = then(&self.matrix(page, scale), &[1.0, 0.0, 0.0, 1.0, -x as f32, -y as f32]);
         let res = self.file.resolve(&p.res).dict().cloned().unwrap_or_default();
         let contents = self.file.key(&p.dict, "Contents");

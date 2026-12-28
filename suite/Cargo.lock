@@ -3,8 +3,44 @@
 version = 4
 
 [[package]]
+name = "haiku-hid"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-md"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-serial"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-usb"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-serial",
+]
+
+[[package]]
+name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
+ "haiku-virtio",
+]
 
 [[package]]
 name = "hvideo"
@@ -22,5 +58,6 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
