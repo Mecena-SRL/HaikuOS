@@ -61,6 +61,10 @@ impl gioco::Gioco for Ottone {
         }
         self.tenuti |= tasto(k);
         self.premuti |= tasto(k);
+        // A partita finita ogni tasto del gioco la ricomincia, non solo Invio.
+        if matches!(self.g.state, State::Over | State::Won) && tasto(k) != 0 {
+            self.premuti |= BTN_START;
+        }
         self.fermo &= tasto(k) == 0;
     }
     fn su(&mut self, k: u32) {

@@ -12,7 +12,7 @@ use crate::{Error, Image, Result};
 use alloc::{string::String, vec, vec::Vec};
 
 /// Posizione naturale (riga*8+colonna) dell'indice zigzag k.
-const ZZ: [u8; 64] = [
+pub(crate) const ZZ: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27,
     20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58,
     59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -1145,7 +1145,7 @@ fn seg(o: &mut Vec<u8>, m: u8, b: &[u8]) {
 
 /// FDCT AAN in virgola mobile su una riga o colonna (passo s da o).
 #[inline(always)]
-fn fdct1(d: &mut [f32; 64], o: usize, s: usize) {
+pub(crate) fn fdct1(d: &mut [f32; 64], o: usize, s: usize) {
     let g = |i: usize| d[o + i * s];
     let (t0, t7, t1, t6) = (g(0) + g(7), g(0) - g(7), g(1) + g(6), g(1) - g(6));
     let (t2, t5, t3, t4) = (g(2) + g(5), g(2) - g(5), g(3) + g(4), g(3) - g(4));

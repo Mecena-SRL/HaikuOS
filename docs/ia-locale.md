@@ -123,7 +123,7 @@ Ancora da fare sulla velocità: squadra di fili fissa, contesto a 8/16 bit, NEON
 rilevatore di Prisma dà 128 numeri, lunghi 1; stessa persona se il prodotto scalare passa `STESSA` (0,363). Il file in
 virgola mobile dà le stesse uscite di onnxruntime (coseno 1,000). Su 60 persone di LFW, 4 foto a testa: stesse coppie
 riconosciute 87%, persone diverse scambiate 0,4%; ~85 ms a volto su un core del server. Il rilevatore di Prisma, a 3
-conferme, ne trova 159 su 240. Il file del modello non è ancora nella ISO.
+conferme, ne trova 159 su 240. Foto lo legge da `/Library/IA/volti.onnx` (`docs/foto.md` §7). Il file del modello non è ancora nella ISO.
 
 **Dentro il sistema.** Nel Terminale, `ia <domanda>`. Il motore è `apps/ia`, un programma in un processo suo (ring 3)
 che vede solo il modello e la sua memoria; il kernel (`x86/kernel/src/ia.rs`) legge `/sistema/ia/motore` e

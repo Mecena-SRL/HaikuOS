@@ -1,6 +1,7 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
 use haiku_desk::servizio::Modo;
+use haiku_desk::suono::{Cosa, Voce};
 use crate::kfs::SERVIZIO;
 
 use crate::processo::Processo;
@@ -84,6 +85,64 @@ fn pezzo(h: u64, args: u64, scrivi: bool) -> Option<u64> {
     (SERVIZIO.leggi)(h, off, buf).map(|n| n as u64)
 }
 
+/// I suoni aperti dal processo (solo campioni: chi calcola il suono o suona dal vivo resta muto).
+static mut VOCI: [Option<alloc::boxed::Box<dyn Voce>>; 8] = [const { None }; 8];
+
+/// 0x130 apri(hz, canali), 0x131 scrivi(maniglia | campioni << 32, indirizzo), 0x132 (maniglia,
+/// cosa | valore << 8): 0 posto, 1 ms, 2 vai, 3 suona, 4 vuota, 5 chiudi.
+fn suono(nr: u64, a: u64, b: u64) -> Option<u64> {
+    // SAFETY: un thread solo.
+    let voci = unsafe { &mut *core::ptr::addr_of_mut!(VOCI) };
+    if nr == 0x130 {
+        let i = voci.iter().position(Option::is_none)?;
+        voci[i] = Some(crate::snd::open(Cosa::Campioni(u32::try_from(a).ok()?, u8::try_from(b).ok()?))?);
+        return Some(i as u64);
+    }
+    let posto = voci.get_mut((a & 0xffff_ffff) as usize)?;
+    let v = posto.as_mut()?;
+    if nr == 0x131 {
+        let m = bytes(b, (a >> 32) * 4)?;
+        let q: alloc::vec::Vec<i32> = m.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        v.scrivi(&q);
+        return Some(0);
+    }
+    let x = (b >> 8) as u32;
+    Some(match b & 0xff {
+        0 => v.posto() as u64,
+        1 => v.ms() as u64,
+        2 => {
+            v.vai(x);
+            0
+        }
+        3 => {
+            v.suona(x != 0);
+            0
+        }
+        4 => v.vuota() as u64,
+        _ => {
+            *posto = None;
+            0
+        }
+    })
+}
+
+/// 0x134: le porte come testo in `[a, a+b)`, torna i byte che servono.
+fn porte(a: u64, b: u64) -> u64 {
+    let t = haiku_desk::porte::in_testo(&(crate::snd::PORTS.porte)());
+    if let Some(m) = bytes(a, t.len() as u64).filter(|_| t.len() as u64 <= b) {
+        // SAFETY: memoria del processo, fermo in questa chiamata.
+        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), m.as_ptr() as *mut u8, t.len()) };
+    }
+    t.len() as u64
+}
+
+/// 0x135: `[a, a+len)` è `numero\tscheda`, vuoto = fa il motore; `b` bit 32 = ingresso.
+fn scegli(a: u64, b: u64) {
+    let t = bytes(a, (b & 0xffff_ffff).min(256)).and_then(|t| core::str::from_utf8(t).ok()).unwrap_or("");
+    let s = t.split_once('\t').and_then(|(n, s)| Some((s.into(), n.parse().ok()?)));
+    (crate::snd::PORTS.scegli)(b >> 32 != 0, s.as_ref());
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -107,6 +166,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         }
         // Niente da fare: il lavoro periodico del kernel, poi CPU ferma fino al prossimo tick.
         0x104 => {
+            crate::snd::poll();
             crate::nic::poll_all();
             crate::cpumk::organize();
             crate::unimem::idle();
@@ -127,6 +187,16 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         0x122 => pezzo(a, b, true).unwrap_or(u64::MAX),
         0x123 => u64::from((SERVIZIO.chiudi)(a, b != 0)),
         0x124 => (SERVIZIO.misura)(a).unwrap_or(u64::MAX),
+        0x130..=0x132 => suono(nr, a, b).unwrap_or(u64::MAX),
+        0x133 => {
+            crate::snd::volume(a.min(100) as i32);
+            0
+        }
+        0x134 => porte(a, b),
+        0x135 => {
+            scegli(a, b);
+            0
+        }
         _ => u64::MAX,
     }
 }

@@ -10,6 +10,7 @@
 
 use haiku_gpu::hal::{Error, Space};
 use haiku_gpu::host::Host;
+use haiku_nvgr::topo::Gen::{self, *};
 
 use super::chip::Hw;
 use super::Regs;
@@ -39,7 +40,8 @@ const LAST: u64 = 2 * MB;
 /// Nel Maxwell, le tabelle della memoria della scheda: 8 KB ogni 128 MB, dopo il pezzo chiuso.
 const BIGS: u64 = SIGNED + (256 << 10);
 /// Solo del driver ma nello spazio dei programmi, che non possono toccarli: lo stato del motore, i suoi
-/// buffer. Poi i programmi, che nessuno può riscrivere, e le pile dei loro rami.
+/// buffer. Poi i programmi, che nessuno può riscrivere, e le pile dei loro rami; le Turing tengono i rami nei
+/// registri, e quel posto è di un altro buffer del motore.
 pub const IMAGE: u64 = 10 * MB;
 pub const POOLS: u64 = 18 * MB;
 pub const CODE: u64 = 26 * MB;
@@ -56,8 +58,8 @@ const PART: u64 = GB / 2;
 const AREA: u64 = 128 * MB;
 /// La finestra della CPU, e fin dove si vede la memoria della scheda: nel Maxwell quanta ne ha la più grande.
 pub const REACH: u64 = PART;
-pub const fn seen(old: bool) -> u64 {
-    if old { (LAST - BIGS) / (2 * PAGE) * AREA } else { OWNS * PART }
+pub fn seen(gen: Gen) -> u64 {
+    if gen == Maxwell { (LAST - BIGS) / (2 * PAGE) * AREA } else { OWNS * PART }
 }
 
 /// Voci: valida; in RAM, mai in cache; solo per il driver; da leggere e basta. `DIR`: una tabella nella
@@ -71,8 +73,8 @@ struct Form {
     kept: u64,
     fixed: u64,
 }
-const fn form(old: bool) -> Form {
-    if old {
+fn form(gen: Gen) -> Form {
+    if gen == Maxwell {
         Form { skip: 8, host: 2 << 33 | 1 << 32, kept: 1 << 1, fixed: 1 << 2 }
     } else {
         Form { skip: 4, host: 2 << 1 | 1 << 3, kept: 1 << 5, fixed: 1 << 6 }
@@ -92,8 +94,8 @@ impl Pages {
     /// dopo l'inizio del blocco.
     pub fn new<H: Host, R: Regs>(hw: &mut Hw<H, R>, at: u64, screen: (u64, u64)) -> Result<Pages, Error> {
         hw.clear(at, TABLES);
-        if hw.old {
-            let n = hw.size.min(seen(true)).div_ceil(AREA);
+        if hw.gen == Maxwell {
+            let n = hw.size.min(seen(Maxwell)).div_ceil(AREA);
             hw.clear(at + BIGS, n * 2 * PAGE);
             for (top, first, table, n) in [(VIEW, 0, LOW, REACH / AREA), (TOP, OWN / AREA, BIGS, n)] {
                 (0..n).for_each(|k| hw.put64(at + top + 8 * (first + k), (at + table + k * 2 * PAGE) >> 8 | VALID));
@@ -109,14 +111,24 @@ impl Pages {
                 link(TOP + 2 * PAGE, part, LOW + k * PAGE);
             }
         }
-        let table = at + if hw.old { LOW } else { VIEW + 3 * PAGE };
+        let table = at + if hw.gen == Maxwell { LOW } else { VIEW + 3 * PAGE };
         for (k, to) in (screen.0..screen.1).map(|k| (k, k * BIG)).chain([(screen.1, at)]) {
             big(hw, table, k, to, 0);
         }
-        for (who, top, len) in [(WINDOW, VIEW, REACH), (HELPER, TOP, OWN + seen(false)), (CHANNEL, TOP, OWN + seen(false))] {
-            // Nel Pascal: formato nuovo, pagine medie da 64 KB.
-            hw.put64(at + who + 0x200, at + top | if hw.old { 0 } else { 1 << 10 | 1 << 11 });
+        for (who, top, len) in [(WINDOW, VIEW, REACH), (HELPER, TOP, OWN + seen(Pascal)), (CHANNEL, TOP, OWN + seen(Pascal))] {
+            // Dal Pascal: formato nuovo, pagine medie da 64 KB.
+            let root = at + top | if hw.gen == Maxwell { 0 } else { 1 << 10 | 1 << 11 };
+            hw.put64(at + who + 0x200, root);
             hw.put64(at + who + 0x208, len - 1);
+            if hw.gen >= Turing {
+                // Una coda può avere 64 spazi: vale il primo, gli altri non ci sono (`gv100_vmm_join`).
+                hw.put64(at + who + 0x218, 0);
+                hw.put64(at + who + 0x298, 1);
+                for i in 0..64 {
+                    hw.put64(at + who + 0x2a0 + 16 * i, if i == 0 { root } else { 1 << 32 | 1 });
+                    hw.put64(at + who + 0x2a8 + 16 * i, 0);
+                }
+            }
         }
         // Le altre tabelle si fanno dimenticare a ogni cambio.
         hw.forget(at + VIEW)?;
@@ -125,12 +137,13 @@ impl Pages {
 
     /// Mostra ai programmi la memoria della scheda da `from` a `to`.
     pub fn show<H: Host, R: Regs>(&self, hw: &mut Hw<H, R>, from: u64, to: u64) {
-        let (f, table) = (form(hw.old), self.at + if hw.old { BIGS } else { LOW + RAMS * PAGE });
+        let (f, table) = (form(hw.gen), self.at + if hw.gen == Maxwell { BIGS } else { LOW + RAMS * PAGE });
         for at in (from / BIG..to / BIG).map(|k| k * BIG) {
             let how = match at.wrapping_sub(self.at) {
                 0..IMAGE => continue,
                 IMAGE..CODE => f.kept,
                 CODE..STACKS => f.fixed,
+                STACKS..BLOCK if hw.gen >= Turing => f.kept,
                 _ => 0,
             };
             big(hw, table, at / BIG, at, how);
@@ -140,13 +153,13 @@ impl Pages {
     /// Trova posto a `n` pagine di RAM.
     pub fn map<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, n: u64, bus: &dyn Fn(u64) -> u64) -> Result<u64, Error> {
         let at = self.ram.alloc(n * PAGE, PAGE).ok_or(Error::NoSpace)?;
-        let (first, f) = (at / PAGE, form(hw.old));
+        let (first, f) = (at / PAGE, form(hw.gen));
         // Pagine di una tabella.
-        let one = (if hw.old { AREA } else { BIG }) / PAGE;
+        let one = (if hw.gen == Maxwell { AREA } else { BIG }) / PAGE;
         while self.ready * one < first + n {
             let table = self.at + LAST + self.ready * one * 8;
             hw.clear(table, one * 8);
-            if hw.old {
+            if hw.gen == Maxwell {
                 hw.put64(self.at + TOP + 8 * (RAM / AREA + self.ready), (table >> 8 | VALID) << 32);
             } else {
                 hw.put64(self.at + LOW + 16 * self.ready + 8, table >> 4 | DIR);
@@ -181,7 +194,7 @@ impl Pages {
 
 /// La voce `i` di `table` mostra 2 MB della memoria della scheda, da `to`: nel Maxwell sono sedici pagine.
 fn big<H: Host, R: Regs>(hw: &mut Hw<H, R>, table: u64, i: u64, to: u64, how: u64) {
-    if hw.old {
+    if hw.gen == Maxwell {
         (0..16).for_each(|k| hw.put64(table + 8 * (16 * i + k), (to + k * BIG / 16) >> 8 | VALID | how));
     } else {
         hw.put64(table + 16 * i, to >> 4 | VALID | how);

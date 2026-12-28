@@ -2459,14 +2459,16 @@ impl Desk {
     fn ring_alarms(&mut self) {
         let now = self.adesso();
         // Alle 0:00 del Calendario: dura tutto il giorno, non suona e resta nel foglio fino a sera.
-        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 == 0;
+        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 <= 1;
         let passato = |a: &(AppKind, u32, String)| a.1 + if intero(a) { 86_400 } else { 0 } <= now;
+        // Calendario: l'ultima cifra dei secondi dice se suona (1 = solo nel Foglio del giorno).
+        let muto = |a: &(AppKind, u32, String)| intero(a) || a.0 == AppKind::Calendar && a.1 % 60 == 1;
         if !self.alarms.iter().any(passato) {
             return;
         }
         let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(passato);
         self.alarms = rest;
-        for (app, _, s) in due.into_iter().filter(|a| !intero(a) && now - a.1 < 600) {
+        for (app, _, s) in due.into_iter().filter(|a| !muto(a) && now - a.1 < 600) {
             // Sveglie e timer: suonano finché non si tocca qualcosa, e Orologio viene davanti.
             if app == AppKind::Clock {
                 self.squillo = Some((self.now, 0));
@@ -3103,10 +3105,11 @@ impl Desk {
                     self.scene_ok = false;
                 }
                 Req::Alarms(app, v) => {
-                    // Quelli arrivati restano: li suona `ring_alarms`, anche se l'app l'ha visto prima del sistema.
+                    // Quelli arrivati restano: li suona `ring_alarms`, anche se l'app l'ha visto prima del sistema
+                    // (quelli di un giorno intero del Calendario tornano con la nuova dichiarazione).
                     let now = self.adesso();
-                    self.alarms.retain(|a| a.0 != app || a.1 <= now);
-                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
+                    self.alarms.retain(|a| a.0 != app || a.1 <= now && !(app == AppKind::Calendar && a.1 % 86_400 <= 1));
+                    self.alarms.extend(v.into_iter().take(48).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
                     self.rinfresca_cartellini();
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
@@ -7544,6 +7547,15 @@ impl Desk {
         self.thumbs.dimentica(id);
         self.invalidate();
         r.or(Some((0, 0, Vec::new(), Vec::new())))
+    }
+
+    /// Una foto per volta per le persone (`volti::passo`): il numero del file di casa (se lo è) e le impronte.
+    pub fn volti_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.persone.da_fare.is_empty() {
+            return None;
+        }
+        let r = crate::volti::passo(&mut self.fs);
+        Some(r.map_or((0, Vec::new()), |(id, d)| (self.fs.numero(id).unwrap_or(0), d)))
     }
 
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene

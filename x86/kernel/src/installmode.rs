@@ -87,6 +87,12 @@ impl Installer {
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
                 let mut files = haiku_disks::install::untar(&tar);
+                // Il pacco dei file non c'è due volte: in coda al kernel torna quello con cui è partita.
+                let mut kernel = alloc::vec::Vec::new();
+                if let Some(f) = files.iter_mut().find(|f| f.0 == "boot/kernel.bin") {
+                    kernel = [f.1, &crate::pacco::coda()].concat();
+                    f.1 = &kernel;
+                }
                 // Firmware e microcodice non ci sono due volte: sono quelli con cui è partita la chiavetta.
                 files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
                 files.extend(mem::ucode_module().map(|m| ("boot/ucode.tar", m)));
