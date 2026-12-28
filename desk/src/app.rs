@@ -80,12 +80,14 @@ pub enum AppKind {
     Impero,
     Taverna,
     Flipper,
+    /// Assistente: la chat dell'IA locale; in fondo, i numeri salvati non cambiano.
+    Assistente,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 40] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero];
+pub const ALL_APPS: [AppKind; 41] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -125,6 +127,7 @@ impl AppKind {
             AppKind::Scena => "Scena",
             AppKind::Isolata => "Punto",
             AppKind::Messages => "Messaggi",
+            AppKind::Assistente => "Assistente",
             AppKind::Camera => "Fotocamera",
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
@@ -174,7 +177,7 @@ impl AppKind {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Punto,
-            AppKind::Messages => AppIcon::Messages,
+            AppKind::Messages | AppKind::Assistente => AppIcon::Messages,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
@@ -219,6 +222,7 @@ impl AppKind {
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
+            AppKind::Assistente => "assistente ia intelligenza artificiale chat domanda",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
             AppKind::Officina => "officina costruttore editor programmi app crea schermate database gestionale filo",
@@ -405,6 +409,8 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
+    /// Fa sentire un attimo la sveglia (Impostazioni › Suono).
+    ProvaSveglia,
     /// Il menu che l'app apre riguarda questo file (o cartella): le voci del sistema del menu del
     /// file (`desk::APRI_CON`, `SFONDO`, `COPIA_PERCORSO`, `PROPRIETA`) lavorano su di lui.
     MenuDi(Id),
@@ -1095,6 +1101,8 @@ pub trait App {
         Cursor::Arrow
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
+    /// Rotella di lato (Maiusc e rotella, o due dita sul trackpad): positivo verso l'inizio.
+    fn wheel_x(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
     fn key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) -> bool {
         false
     }

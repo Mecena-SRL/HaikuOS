@@ -19,14 +19,13 @@ Una per persona, in vCard: `Library/Contacts.vcf` (nella casa cifrata se c'è un
 Chi la legge usa `Book::read_vcard` (`haiku-phonecore`). Oggi: Telefono (la rilegge ogni minuto). Fino a 2000 persone.
 
 ## C'è
-Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti · rubrica di sistema con permesso.
+Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · etichette Cellulare, Casa, Lavoro (toccando il nome del campo o Ctrl+T) · cognome vero · i biglietti tornano com'erano (UID, soprannome, altri indirizzi: fino a 4 KB a persona) · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti · rubrica di sistema con permesso.
 
 ## Manca, in ordine
-1. Biglietti fedeli: etichette (Cellulare, Casa, Lavoro), cognome vero, campi sconosciuti conservati (oggi si perdono).
-2. Foto delle persone (`PHOTO`).
-3. CardDAV con gli account comuni (`apps/davcore`, condiviso col Calendario).
-4. «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti», «Al Calendario», persona scelta dal Telefono.
-5. Posta, Messaggi, Calendario e Foto che leggono la rubrica (ognuno nel suo thread).
+1. CardDAV con gli account comuni (`apps/davcore`, condiviso col Calendario).
+2. Foto delle persone (`PHOTO`, per ora scartata).
+3. «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti», «Al Calendario», persona scelta dal Telefono.
+4. Posta, Messaggi, Calendario e Foto che leggono la rubrica (ognuno nel suo thread).
 
 ## Scelto di non fare
 Più rubriche separate (bastano i gruppi) · account social · chiamate e chat dentro Contatti (le fanno le loro app).

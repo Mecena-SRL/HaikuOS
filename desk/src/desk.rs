@@ -30,6 +30,7 @@ mod barra;
 mod blocco;
 mod giorno;
 mod indice;
+mod mac;
 pub(crate) use indice::quando;
 mod isole;
 mod lavori;
@@ -627,6 +628,8 @@ pub struct Desk {
     pub power: Option<fn(bool, &str)>,
     /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
     pub can_sleep: bool,
+    /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
+    pub mac: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -716,8 +719,9 @@ pub struct Desk {
     held: u32,
     /// Lettore di schermo: l'ultima frase detta (anche come sottotitolo in fondo).
     pub detto: String,
-    /// Sveglia o timer che suona: da quando (ms) e campioni usciti. Al più un minuto.
-    pub(crate) squillo: Option<(u32, u32)>,
+    /// Sveglia o timer che suona, e se il suo bordo ora si vede.
+    pub(crate) squillo: Option<crate::squillo::Squillo>,
+    lampo: bool,
     /// Voce del lettore (`haiku_voce`, 16 kHz mono) e quanti campioni a 48 kHz sono già usciti.
     parla: Vec<i16>,
     parla_pos: usize,
@@ -988,6 +992,7 @@ impl Desk {
             home: None,
             power: None,
             can_sleep: false,
+            mac: false,
             sleep: false,
             battery: None,
             reset_pw: None,
@@ -1054,6 +1059,7 @@ impl Desk {
             foglio_giorno: None,
             alarms: Vec::new(),
             squillo: None,
+            lampo: false,
             predefinite: Vec::new(),
             nascosti: Vec::new(),
             ricerche: Vec::new(),
@@ -1366,6 +1372,7 @@ impl Desk {
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
+            AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
@@ -2471,7 +2478,10 @@ impl Desk {
         for (app, _, s) in due.into_iter().filter(|a| !muto(a) && now - a.1 < 600) {
             // Sveglie e timer: suonano finché non si tocca qualcosa, e Orologio viene davanti.
             if app == AppKind::Clock {
-                self.squillo = Some((self.now, 0));
+                if self.media.playing {
+                    self.tono(Tono::Suona); // la musica si mette in pausa
+                }
+                self.squillo = Some(crate::squillo::Squillo::new(self.now, crate::squillo::TUTTO));
                 self.open(app, None);
             }
             let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
@@ -3151,6 +3161,7 @@ impl Desk {
                 }
                 // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
                 Req::NowPlaying => {}
+                Req::ProvaSveglia => self.squillo = Some(crate::squillo::Squillo::new(self.now, 1_400)),
             }
         }
     }
@@ -3226,6 +3237,11 @@ impl Desk {
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
+        }
+        // La sveglia si vede anche senza scheda audio: un bordo color sigillo che lampeggia.
+        let lampo = self.suona_ora() && now / 500 % 2 == 0;
+        if self.lampo != lampo {
+            (self.lampo, self.scene_ok, busy) = (lampo, false, true);
         }
         if self.ascolta != crate::suono::registra() {
             (self.ascolta, self.scene_ok, busy) = (!self.ascolta, false, true);
@@ -3370,6 +3386,12 @@ impl Desk {
             }
         }
         busy |= self.ql_tick(dt);
+        if let Some(mut p) = self.ql_prendi_pdf() {
+            let mut cx = ctx!(self);
+            p.app.tick(&mut cx);
+            self.ql_pdf(p);
+            busy = true;
+        }
         let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
         self.suono.passo(&self.fs, m, dt);
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
@@ -3752,7 +3774,7 @@ impl Desk {
     pub fn event(&mut self, ev: Event) {
         self.toccato = self.now;
         // Un tasto o un clic zittisce la sveglia (non nel primo secondo: si può star scrivendo).
-        if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) > 1500) {
+        if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.as_ref().is_some_and(|s| s.zittibile(self.now)) {
             self.squillo = None;
         }
         if !matches!(ev, Event::Motion(..)) {
@@ -3760,6 +3782,26 @@ impl Desk {
         }
         match ev {
             Event::Key(Key::Suono(t), _) => self.tono(t),
+            Event::Key(k, m) if self.mac => {
+                self.lone = 0;
+                let terminale = self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Terminal);
+                match mac::tasto(k, m, terminale) {
+                    mac::Mac::Tasto(k, m) => {
+                        self.mods = m;
+                        self.key(k, m)
+                    }
+                    mac::Mac::Azione(id) => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.menu_action(id)
+                        }
+                    }
+                    mac::Mac::Cerca => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.indice()
+                        }
+                    }
+                }
+            }
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
@@ -3770,6 +3812,7 @@ impl Desk {
                 self.tasto_su(Some(k))
             }
             Event::ModsDown(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
@@ -3779,6 +3822,7 @@ impl Desk {
                 }
             }
             Event::ModsUp(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
                 self.tasto_su(None);
@@ -5364,6 +5408,12 @@ impl Desk {
             return;
         }
         if let Some(i) = self.win_at(self.mx, self.my) {
+            if self.mods.shift {
+                let (x, y) = (self.mx, self.my);
+                let m = self.meta(i);
+                let mut cx = ctx!(self);
+                return self.wins[i].app_in(m, x, y).wheel_x(&mut cx, x, y, d);
+            }
             if self.rotella_schede(i, d) {
                 return;
             }
@@ -7549,6 +7599,15 @@ impl Desk {
         r.or(Some((0, 0, Vec::new(), Vec::new())))
     }
 
+    /// Una foto per volta per le persone (`volti::passo`): il numero del file di casa (se lo è) e le impronte.
+    pub fn volti_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.persone.da_fare.is_empty() {
+            return None;
+        }
+        let r = crate::volti::passo(&mut self.fs);
+        Some(r.map_or((0, Vec::new()), |(id, d)| (self.fs.numero(id).unwrap_or(0), d)))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {
@@ -7661,7 +7720,19 @@ impl Desk {
         self.icons.trim();
     }
 
+    /// Il bordo della sveglia che suona, sopra tutto.
+    fn paint_lampo(&self, p: &mut Painter) {
+        if self.lampo {
+            p.stroke(Rect::new(0, 0, self.w, self.h), 0, 8, self.th.seal);
+        }
+    }
+
     fn paint(&mut self, p: &mut Painter) {
+        self.paint_tutto(p);
+        self.paint_lampo(p);
+    }
+
+    fn paint_tutto(&mut self, p: &mut Painter) {
         if self.overlay == Overlay::Lock {
             self.paint_lock(p);
             return;
@@ -9052,7 +9123,16 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) < 60_000) || !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        self.suona_ora() || !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+    }
+
+    fn suona_ora(&self) -> bool {
+        self.squillo.as_ref().is_some_and(|s| s.suona(self.now))
+    }
+
+    /// Il volume da dare alla scheda: mentre suona la sveglia il suo, se no quello del computer.
+    pub fn volume_uscita(&self) -> i32 {
+        if self.suona_ora() { self.cfg.sveglia_vol * 10 } else { self.media.volume }
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
@@ -9069,14 +9149,8 @@ impl Desk {
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
             lr.fill(v as i16);
             self.parla_pos += 1;
-            // Quattro bip ogni secondo e mezzo: onda triangolare a 880 Hz, senza file.
-            if let Some((_, n)) = &mut self.squillo {
-                let t = *n % 72_000;
-                if t < 38_400 && t % 9600 < 4800 {
-                    let f = (t * 880 % 48_000) as i32;
-                    lr.fill(((f - 24_000).abs() - 12_000) as i16);
-                }
-                *n = n.wrapping_add(1);
+            if let Some(s) = &mut self.squillo {
+                lr.fill(s.campione(self.cfg.sveglia_suono));
             }
         }
     }
@@ -9467,6 +9541,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
+        AppKind::Assistente => "L'IA del computer",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",

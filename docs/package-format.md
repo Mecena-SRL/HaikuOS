@@ -59,6 +59,7 @@ icon = "icona.png"             # quadrata, 16-512 punti; senza, una tessera con 
 origin = "linux"               # haiku (se manca), linux, windows, android, mac
 window = "760x560"             # finestra all'apertura
 commands = "htop"              # app Linux: programmi che il Terminale trova per nome
+site = "https://…/"           # l'app è questo sito: `entry` è chi lo apre (oggi Edge, con `--app=`)
 ```
 
 Ogni permesso fuori da `FREE` (schermo, tastiera) si chiede alla persona e sta in `/Library/Permissions`
@@ -111,6 +112,11 @@ cancella file, dati e permessi. Le app del sistema e, per chi non è amministrat
 - Chi non è amministratore installa solo passando dalla scheda, che ne chiede uno (`Fs::approvata`).
 - Un programma rovinato dentro un pacchetto firmato non ferma il kernel: prova con 40.000 ELF alterati in
   `mk/src/userland.rs`.
+
+**Giochi di Haiku Studio (senza firma).** «Esporta come app» (Ctrl+E) scrive in Documenti un `.hpk` di soli dati.
+Si accetta senza firma solo se l'`id` inizia con `gioco.`, l'`entry` è un `.hgame`, l'origine è Haiku, non chiede
+permessi oltre quelli liberi e i digest tornano (`Package::gioco`). Dentro non c'è codice: lo esegue Studio, nella
+cartella e nella sandbox dell'app. La scheda dell'installer dice «Nessun autore verificato».
 
 ## 7. Dove sta nel codice
 

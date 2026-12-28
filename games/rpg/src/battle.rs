@@ -198,7 +198,7 @@ pub fn damage(a: &Creature, mv: usize, d: &Creature) -> i32 {
 impl Battle {
     pub fn new(foe: Creature, trainer: bool) -> Self {
         let mut msg = Msg::new();
-        msg.push(if trainer { "IL ALLENATORE MANDA " } else { "UN SELVATICO " });
+        msg.push(if trainer { "L'ALLENATORE MANDA " } else { "UN SELVATICO " });
         msg.push(foe.s().name);
         msg.push("!");
         Self { foe, trainer, phase: Phase::Menu, cursor: 0, msg, outcome: None }
