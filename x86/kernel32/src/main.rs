@@ -7,6 +7,7 @@
 mod idt;
 mod mem;
 mod paging;
+mod user;
 #[path = "../../kernel/src/e820.rs"]
 mod e820;
 #[path = "../../kernel/src/font.rs"]
@@ -181,6 +182,7 @@ extern "C" fn kmain() -> ! {
         unsafe { asm!("hlt") };
     }
     serial("[ok] timer 100 Hz\r\n");
+    user::selftest(total);
     serial("pronto\r\n");
     loop {
         unsafe { asm!("hlt") };

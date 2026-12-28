@@ -57,14 +57,15 @@ Si riconsidera al secondo traduttore veloce verso un altro processore (x86 → A
 In comune c'è solo la forma, per ogni processore ospite:
 - un crate `no_std` in `apps/` (`a64`, poi `x86cpu`, `a32`, `ppc`);
 - `Cpu` (i registri), `step` (un'istruzione: riferimento delle prove), `jit` solo dove le misure lo chiedono;
-- due uscite: `call` (funzione nostra, nativa) e `trouble` (chiamata di sistema, interrupt, errore).
+- due uscite: funzione nostra (nativa) e chiamata di sistema, interrupt o errore. `a64` le ha come puntatori (`call`, `trouble`),
+  `x86cpu` torna `Stop::{Int, Halt, Fault}` e passa memoria e porte dal trait `Bus`.
 
 La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora collegata ai caricatori).
 
 | Traduttore | Chi lo scrive | Lo usano anche |
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
-| `apps/x86cpu` (16/32 bit) | thread DOS | x86 su ARM |
+| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
 | `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
 
 ## Ordine
@@ -78,9 +79,11 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Scheduler e processi |
-| Memoria PAE con W^X | App in sandbox e chiamate di sistema |
-| Eccezioni, mappa E820, pagine libere (fino a 1 GB), heap | Più core, driver, scrivania |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Scheduler e più app insieme |
+| Memoria PAE con W^X, mappa E820, pagine libere (fino a 1 GB), heap | Più core |
+| Eccezioni, timer a 100 Hz, tastiera PS/2 | Driver |
+| Quote del monolite e sandbox (`mk`) | Scrivania |
+| App ELF32 in ring 3 con `int 0x80` (`apps/ciao`), a indirizzo casuale | |
 
 È ancora piccolo rispetto alle 35.000 righe del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
 Non dipende dai traduttori.
