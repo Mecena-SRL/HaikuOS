@@ -31,6 +31,8 @@ pub struct Plugin {
     ritardo: AtomicU32,
     frequenza: AtomicU32,
     da_rifare: AtomicBool,
+    /// Riaperto da un filo che non è quello della finestra: il programma lo saprà appena questo è libero.
+    riaperto: AtomicBool,
     nuovo: AtomicPtr<Fx>,
     vecchio: AtomicPtr<Fx>,
     /// Per ogni comando, ciò che il programma non sa ancora; `mossi` dice se c'è qualcosa.
@@ -113,6 +115,7 @@ pub fn nuovo(voce: &'static Voce, desc: *const clap_plugin_descriptor, host: *co
         ritardo: AtomicU32::new(0),
         frequenza: AtomicU32::new(48_000f32.to_bits()),
         da_rifare: AtomicBool::new(false),
+        riaperto: AtomicBool::new(false),
         nuovo: AtomicPtr::new(null_mut()),
         vecchio: AtomicPtr::new(null_mut()),
         segni: voce.comandi.iter().map(|_| AtomicU8::new(0)).collect(),
@@ -228,6 +231,11 @@ impl Plugin {
                 Muove::Ascolta | Muove::Valore(_) => {}
             }
         }
+    }
+
+    /// I valori sono altri: il programma li rilegga.
+    fn rilegga(&self) {
+        unsafe { self.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.rescan).map(|f| f(self.host, CLAP_PARAM_RESCAN_VALUES)) };
     }
 
     fn sveglia(&self) {
@@ -427,7 +435,11 @@ unsafe extern "C" fn reset(p: *const clap_plugin) {
     }
 }
 unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
-    io(p).sistema();
+    let p = io(p);
+    p.sistema();
+    if p.riaperto.swap(false, AcqRel) {
+        p.rilegga();
+    }
 }
 
 /// Finché vive, i numeri troppo piccoli per contare valgono zero: con quelli il processore va venti volte più piano.
@@ -692,7 +704,25 @@ unsafe extern "C" fn apre(p: *const clap_plugin, i: *const clap_istream) -> bool
     }
     p.da_rifare.store(true, Release);
     p.sistema();
-    p.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.rescan).map(|f| f(p.host, CLAP_PARAM_RESCAN_VALUES));
+    if principale() {
+        p.rilegga();
+    } else {
+        p.riaperto.store(true, Release);
+        (*p.host).request_callback.map(|f| f(p.host));
+    }
+    true
+}
+/// Un Audio Unit si può riaprire da un filo qualsiasi, con la sua serratura chiusa: raccontare lì i valori aspetta
+/// il filo della finestra, che può essere fermo su quella serratura.
+#[cfg(target_os = "macos")]
+fn principale() -> bool {
+    extern "C" {
+        fn pthread_main_np() -> i32;
+    }
+    std::env::var_os("HK_SUBITO").is_some() || unsafe { pthread_main_np() == 1 }
+}
+#[cfg(not(target_os = "macos"))]
+fn principale() -> bool {
     true
 }
 
