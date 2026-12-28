@@ -58,7 +58,7 @@ impl Fase for Prova {
         let qui = if self.coperto { let [dx, dy] = p.coperto(); p.punto(Some(dx), Some(dy)) } else { p.qui };
         let mut c = [0, 1, 2, 3].map(|k| p.valore(self.quale(k) as u32, qui));
         if self.punti {
-            c[..2].copy_from_slice(&qui.nel_punto());
+            c[..2].copy_from_slice(&p.nel_punto(None, None));
         }
         if self.piatto {
             c[1] = p.piatto(self.quale(1) as u32).bits();
@@ -279,12 +279,12 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4], passi: u8, lisci:
                 let suoi = if punto { [posti[lato[0]]; 3] } else { posti };
                 let piano = *piani.entry((suoi.map(|p| p.map(f32::to_bits)), vista.map(f32::to_bits), c.d.spinta.map(f32::to_bits), chi)).or_insert(quanti);
                 // Di quanto si sposta la profondità, e di quanto si può sbagliare.
-                let ([passi, inclinato, tetto], [z, zx, zy]) = (c.d.spinta.map(|v| v as f64), [(0, 0), (w, 0), (0, h)].map(|(x, y)| tri.punto(centro(x, y)).z));
+                let ([passi_in_piu, inclinato, tetto], [z, zx, zy]) = (c.d.spinta.map(|v| v as f64), [(0, 0), (w, 0), (0, h)].map(|(x, y)| tri.punto(centro(x, y)).z));
                 let massima = posti.iter().map(|p| if p[3] > 0.0 { (p[2] / p[3] * vista[2] + vista[5]).abs() } else { a.max(b) }).fold(0.0, f32::max);
                 let passo = if passi > 0 { 0.5f64.powi(passi as i32) } else { f32::from_bits(massima.to_bits() & 0x7F80_0000) as f64 / 8_388_608.0 };
                 let [scende, quanto] = if contorno { intero.unwrap_or_default().1 } else { [((zx - z) / w as f64).abs().max(((zy - z) / h as f64).abs()), 0.0] };
-                let ([passi, inclinato], quanto) = if forma == Forma::Triangoli { ([passi, inclinato * scende], inclinato.abs() * quanto) } else { ([0.0; 2], 0.0) };
-                let spinta = passi * passo + inclinato;
+                let ([passi_in_piu, inclinato], quanto) = if forma == Forma::Triangoli { ([passi_in_piu, inclinato * scende], inclinato.abs() * quanto) } else { ([0.0; 2], 0.0) };
+                let spinta = passi_in_piu * passo + inclinato;
                 let spinta = if tetto > 0.0 { spinta.min(tetto) } else if tetto < 0.0 { spinta.max(tetto) } else { spinta };
                 let stampo = c.d.stampo.map(|s| s[(c.d.facce >> 2 & gira == 0) as usize]);
                 let [x0, y0, lx, ly] = c.d.forbici;
@@ -468,7 +468,7 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato], lisci: u8) -> Colpo
     let tardi = uno(s, 5);
     // Linee e punti sono due triangoli l'uno: chi vuol sapere quali campioni copre avrebbe solo quelli di metà.
     let intera = fila.forma() == Forma::Triangoli && riempi == Forma::Triangoli;
-    let prova = Prova { scarta: uno(s, 4), tardi, presto: !tardi && uno(s, 4), gira: uno(s, 2), punti: punti && uno(s, 2), maschera: intera && uno(s, 5), coperto: intera && uno(s, 4), piatto: uno(s, 4) };
+    let prova = Prova { scarta: uno(s, 4), tardi, presto: !tardi && uno(s, 4), gira: uno(s, 2), punti: uno(s, 2), maschera: intera && uno(s, 5), coperto: intera && uno(s, 4), piatto: uno(s, 4) };
     let (tutto, orario) = (uno(s, 2), uno(s, 2));
     let stampo = |s: &mut u64| {
         let [guarda, scrive] = [(); 2].map(|_| [255, 255, 3, 1, 0x0F, 0][casuale(s) as usize % 6]);
@@ -538,6 +538,12 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato], lisci: u8) -> Colpo
     }
 }
 
+/// Se si vedono punti: loro, o gli angoli dei triangoli.
+fn a_punti(d: &Disegno) -> bool {
+    d.fila == Fila::Punti || d.fila.forma() == Forma::Triangoli && d.riempi == Forma::Punti
+}
+/// Quanto è grande ogni immagine, se non quanto la tela.
+type Lati = [Option<[u32; 2]>; FOGLI];
 /// Ciò che resta dopo aver disegnato.
 #[derive(PartialEq)]
 struct Fatto {
@@ -546,11 +552,14 @@ struct Fatto {
     stampo: Vec<u32>,
     conti: Vec<u32>,
 }
-/// Mette i dati dei disegni nella memoria dell'app, e li disegna.
-fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, misure: Misure, passi: u8, lisci: u8) -> Fatto {
+/// Mette i dati dei disegni nella memoria dell'app, e li disegna. Di un'immagine che è più grande della tela, ciò che avanza resta com'era.
+fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], lati: Lati, uscite: usize, misure: Misure, passi: u8, lisci: u8) -> Fatto {
     // Ogni campione ha la sua immagine, una dopo l'altra.
-    let uno = w.div_ceil(8).max(2) * h.div_ceil(8) * 64;
-    let pixel = uno << lisci;
+    let foglio = |k: usize| {
+        let [larga, alta] = lati[k].unwrap_or([w, h]);
+        (larga, alta, larga.div_ceil(8).max(2) * alta.div_ceil(8) * 64)
+    };
+    let pixel = (0..FOGLI).map(|k| foglio(k).2).max().unwrap() << lisci;
     let [fondo, stampo, conti] = [2, 3, 4].map(|k| IMMAGINE + pixel * k);
     let mut da = 0;
     let mem = b.mem();
@@ -576,9 +585,10 @@ fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, 
     riempi(IMMAGINE, pixel * 2, SFONDO);
     riempi(fondo, pixel, 1.0f32.to_bits());
     riempi(conti, 3, 0);
-    let largo = w.div_ceil(8).max(2);
-    (0..pixel).for_each(|n| mem[(stampo + n) as usize] = stampo_prima(n / 64 % largo * 8 + n % 8, n % uno / 64 / largo * 8 + n / 8 % 8));
-    let mut r = Registro::nuovo(Tela { larga: w, alta: h, lisci, colori: (0..uscite as u32).map(|k| IMMAGINE + pixel * k).collect(), fondo: Some(fondo), passi, stampo: Some(stampo) }, misure);
+    let (larga, _, uno) = foglio(FOGLI - 1);
+    let largo = larga.div_ceil(8).max(2);
+    (0..uno << lisci).for_each(|n| mem[(stampo + n) as usize] = stampo_prima(n / 64 % largo * 8 + n % 8, n % uno / 64 / largo * 8 + n / 8 % 8));
+    let mut r = Registro::nuovo(Tela { larga: w, alta: h, lisci, colori: (0..uscite as u32).map(|k| IMMAGINE + pixel * k).collect(), fondo: Some(fondo), passi, stampo: Some(stampo), lati }, misure);
     let mut programmi: Vec<(&Colpo, Programma)> = Vec::new();
     for c in colpi.iter() {
         let modo = |c: &Colpo| Modo { stampo: c.d.stampo.is_some(), passi, conta: c.conta.is_some(), forma: c.d.fila.forma(), ..c.modo };
@@ -592,9 +602,15 @@ fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, 
     r.chiudi();
     b.manda(&r);
     programmi.into_iter().for_each(|p| p.1.libera(&mut b.gpu));
-    let mut immagine = |da: u32| (0..1 << lisci).flat_map(|s| b.immagine(da + uno * s, w, h)).collect::<Vec<u32>>();
-    let [fondo, stampo] = [fondo, stampo].map(&mut immagine);
-    Fatto { colori: (0..uscite as u32).map(|k| immagine(IMMAGINE + pixel * k)).collect(), fondo, stampo, conti: b.mem()[conti as usize..][..3].to_vec() }
+    let mut immagine = |k: usize, da: u32, prima: fn(u32, u32) -> u32| {
+        let (larga, alta, uno) = foglio(k);
+        let pixel = (0..1 << lisci).flat_map(|s| b.immagine(da + uno * s, larga, alta)).enumerate().map(|(n, v)| (n as u32 % larga, n as u32 / larga % alta, v));
+        let (dentro, fuori): (Vec<_>, Vec<_>) = pixel.partition(|(x, y, _)| *x < w && *y < h);
+        assert!(fuori.iter().all(|(x, y, v)| *v == prima(*x, *y)), "immagine {k}: scritta fuori dalla tela");
+        dentro.into_iter().map(|p| p.2).collect::<Vec<u32>>()
+    };
+    let (fondo, stampo) = (immagine(FOGLI - 1, fondo, |_, _| 1.0f32.to_bits()), immagine(FOGLI - 1, stampo, stampo_prima));
+    Fatto { colori: (0..uscite).map(|k| immagine(k, IMMAGINE + pixel * k as u32, |_, _| SFONDO)).collect(), fondo, stampo, conti: b.mem()[conti as usize..][..3].to_vec() }
 }
 
 /// Ogni modo di dare i vertici, ogni prova di profondità, ogni mescolanza, pixel buttati, in tratti piccoli e grandi.
@@ -602,8 +618,8 @@ fn dipingi(b: &mut Banco, colpi: &mut [Colpo], [w, h]: [u32; 2], uscite: usize, 
 fn scene_a_caso() {
     let mut s = seme(0x0bad_cafe_1234_5678);
     let giri = giri(200);
-    let [mut b, mut lento] = [true, false].map(|svelto| Banco::nuovo(1 << 19, 1 << 23, svelto));
-    let (mut visti, mut incerti, mut lontano, mut passati) = (0, 0, 0, 0);
+    let [mut b, mut lento] = [true, false].map(|svelto| Banco::nuovo(1 << 20, 1 << 23, svelto));
+    let (mut visti, mut incerti, mut lontano, mut passati, mut ignota) = (0, 0, 0, 0, 0.0);
     for giro in 0..giri {
         let lati = [20 + casuale(&mut s) % 90, 20 + casuale(&mut s) % 90];
         let formati: Vec<Formato> = (0..1 + giro % 2).map(|_| FORMATI[casuale(&mut s) as usize % 3]).collect();
@@ -631,17 +647,18 @@ fn scene_a_caso() {
                     _ => {}
                 }
             }
-            c.prova.punti &= c.d.fila == Fila::Punti;
+            c.prova.punti &= a_punti(&c.d);
             let intera = c.d.fila.forma() == Forma::Triangoli && c.d.riempi == Forma::Triangoli;
             (c.prova.maschera, c.prova.coperto) = (c.prova.maschera && intera, c.prova.coperto && intera);
             colpi.push(c);
         }
         let misure = if giro % 3 == 0 { Misure::default() } else { Misure { triangoli: 1 + casuale(&mut s) % 40, angoli: 24 * (1 + casuale(&mut s) % 40) } };
         let passi = [0, 16, 0, 24][giro % 4];
-        let avuto = dipingi(&mut b, &mut colpi, lati, formati.len(), misure, passi, lisci);
+        let fogli: Lati = core::array::from_fn(|_| (giro % 5 == 0 && casuale(&mut s) % 2 == 0).then(|| lati.map(|l| l + casuale(&mut s) % 30)));
+        let avuto = dipingi(&mut b, &mut colpi, lati, fogli, formati.len(), misure, passi, lisci);
         // Un'operazione per volta, senza compilare: gli stessi bit.
         if giro % 25 == 0 {
-            assert!(dipingi(&mut lento, &mut colpi, lati, formati.len(), misure, passi, lisci) == avuto, "giro {giro}: il compilatore disegna altro");
+            assert!(dipingi(&mut lento, &mut colpi, lati, fogli, formati.len(), misure, passi, lisci) == avuto, "giro {giro}: il compilatore disegna altro");
         }
         let (px, conti) = atteso(&colpi, lati, [0.0; 4], passi, lisci);
         // Colonna, riga e campione.
@@ -656,6 +673,7 @@ fn scene_a_caso() {
         }
         assert!(avuto.conti.iter().zip(conti).all(|(c, [a, b])| (a..=b).contains(c)), "giro {giro}: {:?} pixel passati invece di {conti:?}", avuto.conti);
         passati += avuto.conti.iter().sum::<u32>();
+        let prima = [visti, incerti];
         for (k, f) in formati.iter().enumerate() {
             let di = |w: u32| -> [f64; 4] { f.canali.map(|c| (w >> c.0 & 255) as f64) };
             let vero = |v: [f64; 4], e: f64| -> [f64; 4] { core::array::from_fn(|k| if k < 3 && *f == Formato::RGBA8_SRGB { curva(v[k] + e) } else { v[k] + e } * 255.0) };
@@ -676,9 +694,12 @@ fn scene_a_caso() {
                 }
             }
         }
+        // Quanta parte della scena non si può giudicare: ogni scena conta uguale, anche se ha pochi pixel.
+        let [visti, incerti] = [visti - prima[0], incerti - prima[1]];
+        ignota += incerti as f32 / visti.max(incerti).max(1) as f32;
     }
-    println!("{visti} pixel coperti, {incerti} incerti, {lontano} a più di mezzo passo, {passati} contati");
-    assert!(visti > 300 * giri as u32 && incerti * 3 < visti && lontano * 20 < visti);
+    println!("{visti} pixel coperti, {incerti} incerti ({}% di una scena), {lontano} a più di mezzo passo, {passati} contati", ignota * 100.0 / giri as f32);
+    assert!(visti > 300 * giri as u32 && ignota * 4.0 < giri as f32 && lontano * 20 < visti);
 }
 
 /// Dice di ogni pixel di un cubo dove cade sull'immagine, di quanto ci si sposta andando di lato e in giù, e quanto è rimpicciolita.

@@ -104,15 +104,16 @@ class Quadro:
         s.d, s.lati = d, (r.choice([7, 30, 64, 90]), r.choice([5, 24, 64, 77])); va = lambda v: [f for f in v if not lisci or f in i.tanti]
         s.formati = [r.choice(va(i.miscele if miscela else i.interi if logica else i.colori)) for _ in range(r.choice([0, 1, 1, 1, 1, 1, 2, 3, 4]))]; s.fondo = r.choice(va(i.fondi)) if r.random() < 0.8 else None
         s.figure, s.viste, s.allegati, usi = [], [], [], []
+        s.grandi, sparse = [], r.random() < 0.25  # ogni immagine può essere più grande di ciò che si disegna, per conto suo
         dinamico = r.random() < 0.3; fuori = lambda f: not (dinamico and f == s.fondo)  # della profondità, senza passata, Mesa unisce solo il primo strato del primo livello
         def altro(f, lisci, prima, tanti=lisci):
-            uso = U('TRANSFER_SRC', 'TRANSFER_DST', 'COLOR_ATTACHMENT' if f != s.fondo else 'DEPTH_STENCIL_ATTACHMENT')
+            uso = U('TRANSFER_SRC', 'TRANSFER_DST', 'COLOR_ATTACHMENT' if f != s.fondo else 'DEPTH_STENCIL_ATTACHMENT'); w, h = grande = [v + (sparse and r.choice([0, 0, 1, 5, 8, 33])) for v in s.lati]; s.grandi.append(grande)
             if lisci:
-                m = Liscia(d, f, s.lati, r.choice([1, 1, 3]), uso); l = 0; k = r.randrange(m.veri) * fuori(f); tinta = [r.randrange(8) for _ in range(4)] if genere(f) else [r.random() for _ in range(4)]
+                m = Liscia(d, f, grande, r.choice([1, 1, 3]), uso); l = 0; k = r.randrange(m.veri) * fuori(f); tinta = [r.randrange(8) for _ in range(4)] if genere(f) else [r.random() for _ in range(4)]
                 if f == s.fondo: d.esegui(lambda c: vk.vkCmdClearDepthStencilImage(c, m.m, GENERALE, vk.VkClearDepthStencilValue(tinta[0] if 2 in aspetti(f) else 0.0, r.randrange(4)), 1, [m.tutta()]))
                 else: d.esegui(lambda c: vk.vkCmdClearColorImage(c, m.m, GENERALE, vk.VkClearColorValue(**{'uint32' if genere(f) else 'float32': tinta}), 1, [m.tutta()]))
             else:
-                livelli = r.choice([1, 1, 2]) if not tanti else 1; l = r.randrange(livelli) * fuori(f); m = Figura(r, d, f, r.choice(['2D', '2D', '2DArray']), uso, livelli, lati=(s.lati[0] << l, s.lati[1] << l, 1)); k = r.randrange(m.strati) * fuori(f)
+                livelli = r.choice([1, 1, 2]) if not tanti else 1; l = r.randrange(livelli) * fuori(f); m = Figura(r, d, f, r.choice(['2D', '2D', '2DArray']), uso, livelli, lati=(w << l, h << l, 1)); k = r.randrange(m.strati) * fuori(f)
                 for a in aspetti(f): m.carica(r, a)
             s.figure.append(m); usi.append(uso | U('SAMPLED') * lisci); s.viste.append(d.nato('ImageView', vk.VkImageViewCreateInfo(image=m.m, viewType=1, format=getattr(vk, f), subresourceRange=(sum(aspetti(f)), l, 1, k, 1))))
             s.allegati.append(vk.VkAttachmentDescription(format=getattr(vk, f), samples=4 if lisci else 1, loadOp=prima[0], storeOp=0, stencilLoadOp=prima[1], stencilStoreOp=0, initialLayout=GENERALE, finalLayout=GENERALE))
@@ -131,7 +132,7 @@ class Quadro:
         s.passata = d.nato('RenderPass', vk.VkRenderPassCreateInfo(pAttachments=s.allegati, pSubpasses=[vk.VkSubpassDescription(pColorAttachments=[(k, GENERALE) for k in range(n)],
             **({'pDepthStencilAttachment': vk.VkAttachmentReference(n, GENERALE)} if s.fondo else {}), **({'pResolveAttachments': s.medie} if s.medie else {}))])); s.nella = dict(renderPass=s.passata); dice = dict(pAttachments=s.viste)
         if r.random() < 0.3:  # le immagini si dicono dopo: qui solo come sono
-            dice = dict(flags=vk.VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, attachmentCount=len(s.viste), pNext=vk.VkFramebufferAttachmentsCreateInfo(pAttachmentImageInfos=[vk.VkFramebufferAttachmentImageInfo(usage=u, width=s.lati[0], height=s.lati[1], layerCount=1, pViewFormats=[a.format]) for u, a in zip(usi, s.allegati)]))
+            dice = dict(flags=vk.VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, attachmentCount=len(s.viste), pNext=vk.VkFramebufferAttachmentsCreateInfo(pAttachmentImageInfos=[vk.VkFramebufferAttachmentImageInfo(usage=u, width=w, height=h, layerCount=1, pViewFormats=[a.format]) for u, a, (w, h) in zip(usi, s.allegati, s.grandi)]))
             s.dice = dict(pNext=vk.VkRenderPassAttachmentBeginInfo(pAttachments=s.viste))
         s.quadro = d.nato('Framebuffer', vk.VkFramebufferCreateInfo(renderPass=s.passata, width=s.lati[0], height=s.lati[1], layers=1, **dice))
     def disegna(s, c, comandi):
@@ -246,7 +247,7 @@ def disegna(r, d, i):
     cambia = dict(VIEWPORT=vista, SCISSOR=forbici, BLEND_CONSTANTS=lambda: [r.random() for _ in range(4)], LINE_WIDTH=lambda: 1.0, DEPTH_BIAS=spingi, FACCE=facce, MISCELE=mescola, CULL_MODE=lambda: r.choice([0, 0, 1, 2]), FRONT_FACE=lambda: r.randrange(2),
         DEPTH_WRITE_ENABLE=lambda: r.randrange(2), LOGIC_OP=lambda: r.randrange(16), PROVOKING_VERTEX_MODE=lambda: r.randrange(2) * (not poligono))  # i lati di un contorno li facciamo in un altro ordine
     vale = {**{k: q() for k, q in cambia.items()}, **dict(LINE_WIDTH=larga, PRIMITIVE_TOPOLOGY=forma, PRIMITIVE_RESTART_ENABLE=int(riparte > 0), DEPTH_TEST_ENABLE=prova, DEPTH_COMPARE_OP=confronto, STENCIL_TEST_ENABLE=stampa, RASTERIZER_DISCARD_ENABLE=soli, DEPTH_BIAS_ENABLE=spinge, LOGIC_OP_ENABLE=logica,
-        POLYGON_MODE=poligono, RASTERIZATION_SAMPLES=4 if lisci else 1, SAMPLE_MASK=maschera, ALPHA_TO_COVERAGE_ENABLE=alfa, ALPHA_TO_ONE_ENABLE=int(lisci and forma and prog.alfa and n == 1 and not linea and r.random() < 0.2), DEPTH_CLAMP_ENABLE=ferma, DEPTH_CLIP_ENABLE=r.choice([1, 1 - ferma]),
+        POLYGON_MODE=poligono, RASTERIZATION_SAMPLES=4 if lisci else 1, SAMPLE_MASK=maschera, ALPHA_TO_COVERAGE_ENABLE=alfa, ALPHA_TO_ONE_ENABLE=int(lisci and forma and prog.alfa and n == 1 and not linea and r.random() < 0.2 and poligono != 2), DEPTH_CLAMP_ENABLE=ferma, DEPTH_CLIP_ENABLE=r.choice([1, 1 - ferma]),
         DEPTH_CLIP_NEGATIVE_ONE_TO_ONE=int(r.random() < 0.1), LINE_RASTERIZATION_MODE=linea, LINE_STIPPLE_ENABLE=int(linea > 0 and tratti and r.random() < 0.5), LINE_STIPPLE=(r.randint(1, 5), r.randrange(1, 1 << 16)))}
     # Quali li dice un comando: nessuno, alcuni, tutti. Quello scritto nella linea di lavoro allora non conta, ed è a caso.
     quota = r.choice([0, 0.3, 1]); mobili = [m for m in SCELTE if r.random() < quota and (n or 'COLOR' not in m)]
@@ -332,7 +333,7 @@ def disegna(r, d, i):
             # I vertici si arrotondano a un 256° di pixel: dove un'immagine cambia in fretta si vede. E un float da 16 bit pieno può valere infinito o il numero più grande: chi ci si mescola sopra non si guarda.
             pieno = 1e9 * (np.abs(v).max(1, keepdims=True) > 6e4) * ('R16' in m.f and 'SFLOAT' in m.f)
             if lisci and not isinstance(m, Liscia): piu = piu * 2  # una media: sbagliano i campioni, e poi si arrotonda ancora
-            esiti.append((f'{m.f[10:]} aspetto {a}: {dove}', v, piu + (0 if genere(m.f, a) else 0.05 * ripido(m, v)) + np.abs(v) * 1e-3 + pieno + bordo(np.arange(len(v)), X, Y), lambda j, m=m: f'pixel {j % m.lati[0], j // m.lati[0]} di {m.lati}\n{prog.vertice}{prog.pixel}'))
+            esiti.append((f'{m.f[10:]} aspetto {a}: {dove}', v, piu + (0 if genere(m.f, a) else 0.05 * ripido(m, v)) + np.abs(v) * 1e-3 + pieno + np.concatenate([bordo(np.arange(x * y * m.strati), x, y) for x, y, _ in map(m.misura, range(m.livelli))]), lambda j, m=m: f'pixel {j % m.lati[0], j // m.lati[0]} di {m.lati}\n{prog.vertice}{prog.pixel}'))
     # Chi prova la profondità prima di colorare conta anche i pixel che poi si buttano: Mesa no. E dei capi di una linea larga a gradini guarda quella di mezzo, invece della prima.
     passati = risposte[1].view('<u8').reshape(2, 2).astype(float).copy(); passati[:, 0] *= passati[:, 1]; esiti.append((f'pixel passati {chiede}: {dove}', np.repeat(passati, 4, 0), np.repeat(np.stack([8 + passati[:, 0] * (0.3 if linea == 2 and larga > 1 else 0.02), passati[:, 1] * 0], 1), 4, 0) + (1e9 if prog.presto and (prog.butta or prog.maschera or alfa) or np.any(orli) else 0), lambda j: prog.vertice + prog.pixel))
     if prog.firma: esiti.append((f'fila: {dove}', b[3][1].view('<u4')[:, None].astype(float).copy(), bordo(np.arange(90 * 77), 90, 77), lambda j: prog.vertice + prog.pixel))

@@ -1432,7 +1432,8 @@ impl<'a> Pixel<'a> {
         // Un vertice di un triangolo: ha i valori di quello solo.
         let dove = terzo.gt(0.5).sel(self.dove[2], secondo.gt(0.5).sel(self.dove[1], self.dove[0]));
         let (v, vista, qui) = (|k: u32| f(self.angoli.at(dove + k)), |k: u32| f(self.disegni.at(self.suo + VISTA + k)), self.sullo_schermo([dx, dy]));
-        let (iw, uno) = (v(3).rcp(), v(self.passo - 1).clamp(1.0, GROSSO).rcp());
+        let largo = self.disegni.at(self.suo + LARGO);
+        let (iw, uno) = (v(3).rcp(), largo.eq(0).sel(v(self.passo - 1).clamp(1.0, GROSSO), f(largo)).rcp());
         [0, 1].map(|k| (qui[k as usize] - (v(k) * iw * vista(k) + vista(k + 3))) * uno + 0.5)
     }
     /// Lo stesso punto, ma misurato in linea retta sullo schermo invece che in prospettiva.
