@@ -622,4 +622,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Scrivania fuori, file: `desk/src/fs.rs` (`Fs::documento`), `x86/kernel/src/scrivania.rs` (chiamate 0x110 documenti, 0x111 salva), `apps/scrivania/src/main.rs`.
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
 - 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.
 - `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
