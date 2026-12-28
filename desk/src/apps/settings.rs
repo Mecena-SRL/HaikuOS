@@ -6,6 +6,7 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
+use crate::desk::ease;
 use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE};
 use crate::fs::Fs;
 use crate::geom::*;
@@ -219,6 +220,8 @@ const SUONO: u16 = 1200;
 const SUONO_IN: u16 = SUONO + 50;
 
 pub struct Settings {
+    /// Ciò che si sta muovendo (id dell'interruttore, 0 = il pannello che entra) e da quando.
+    moto: Option<(u16, u32)>,
     /// Il fuoco si è appena mosso: il disegno scorre per mostrarlo (se no la rotella resta libera).
     segui: bool,
     pub pane: Pane,
@@ -427,7 +430,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -508,6 +511,8 @@ impl Settings {
 
     /// Comandi di navigazione, poi le scelte.
     fn act(&mut self, cx: &mut Ctx, id: u16) {
+        let naviga = matches!(id, ALL | FOUND..) || (1000..1000 + PANES.len() as u16).contains(&id);
+        self.moto = Some((if naviga { 0 } else { id }, cx.now_ms));
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
             // Tornando all'apertura le frecce ripartono dalla categoria lasciata, come in KDE.
@@ -854,8 +859,17 @@ impl Settings {
 
     fn toggle_at(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, on: bool, id: u16) {
         let tr = Rect::new(r.r() - 40, r.y, 40, r.h);
-        ui::toggle(p, tr, on, cx.th);
+        let t = self.passo(cx, id);
+        ui::toggle_moto(p, tr, on, t, cx.th);
         self.hit(tr, id, on);
+    }
+
+    /// A che punto è il movimento di `id` (0..=1024); con «Fermo» è subito arrivato.
+    fn passo(&self, cx: &Ctx, id: u16) -> i32 {
+        match self.moto {
+            Some((m, t0)) if m == id && cx.cfg.anim_ms > 0 => ease((cx.now_ms.wrapping_sub(t0) * 1024 / cx.cfg.anim_ms).min(1024) as i32, false),
+            _ => 1024,
+        }
     }
 
     /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
@@ -1060,7 +1074,8 @@ impl Settings {
                 let tr = Rect::new(area.x + (i as i32 % cols) * (tw + 14), y + (i as i32 / cols) * (h + 14), tw, h);
                 self.rows.push(tr);
                 let on = self.kbd && self.sel == i;
-                p.rrect(tr, 6, if on { th.accent } else { th.sel_soft });
+                let caldo = [0, 14, 28][p.tocco(tr) as usize];
+                p.rrect(tr, 6, if on { th.accent } else { mix(th.sel_soft, th.text, caldo) });
                 let (ink, ink2) = if on { (rgb(0xFFFFFF), rgb(0xFFFFFF)) } else { (th.text, th.text2) };
                 // Tessera piena del pigmento della famiglia (manuale di design, 2ª ed.) col segno sopra.
                 let pig = rgb(if th.dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0x93A0B2] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0x5A6A80] }[i % 5]);
@@ -1858,7 +1873,9 @@ impl App for Settings {
             self.lato.righe(cx, p, l.y + 6, &els);
         }
         let side = self.hits.len();
-        let area = Rect::new(r.x + sb, r.y, r.w - sb, r.h).inset_xy(20, 8);
+        // Il pannello entra da destra, di poco.
+        let entra = (1024 - self.passo(cx, 0)) * 24 / 1024;
+        let area = Rect::new(r.x + sb + entra, r.y, r.w - sb, r.h).inset_xy(20, 8);
         self.view = area;
         let old = p.clip_to(Rect::new(area.x - 20, area.y - 8, area.w + 40, area.h + 16));
         // Il fuoco si fa vedere: se è fuori, si scorre e si ridisegna (una volta).
@@ -1982,7 +1999,10 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        let radio = self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
+        // Il movimento in corso, con un ultimo disegno a movimento finito.
+        let moto = self.moto.is_some();
+        self.moto = self.moto.filter(|m| cx.now_ms.wrapping_sub(m.1) < cx.cfg.anim_ms);
+        let radio = moto | self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {
