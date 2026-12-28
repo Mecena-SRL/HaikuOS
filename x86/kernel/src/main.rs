@@ -76,6 +76,7 @@ mod nasd;
 mod hnet;
 mod tlsio;
 mod netio;
+mod flussi;
 mod paging;
 mod apic;
 mod fpu;

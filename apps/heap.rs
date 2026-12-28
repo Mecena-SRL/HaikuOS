@@ -11,7 +11,7 @@ use haiku_memcore::heap::Heap;
 #[allow(unexpected_cfgs)]
 const SIZE: usize = if cfg!(feature = "heap-enorme") {
     48 << 20
-} else if cfg!(feature = "heap-huge") {
+} else if cfg!(all(feature = "heap-huge", target_arch = "x86_64")) {
     4 * 1024 * 1024
 } else if cfg!(feature = "heap-big") {
     1024 * 1024
