@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 printf 'subjectAltName=IP:10.0.2.2\n' > $T/posta.ext
 openssl x509 -req -in $T/srv.csr -CA $T/ca.pem -CAkey $T/ca.key -CAcreateserial -days 2 -extfile $T/posta.ext -out $T/posta.pem 2>/dev/null
 KERNEL_FEATURES=posta-test ./scripts/build.sh >build/posta-build.log 2>&1 || { echo "FALLITO build"; exit 1; }
-python3 -I ../tools/posta-prova.py 993 587 --tls $T/posta.pem $T/srv.key >build/posta-server.log &
+python3 -I ../tools/posta-prova.py 993 587 --tls $T/posta.pem $T/srv.key >build/posta-server.log 2>&1 &
 srv=$!
 trap 'kill $srv' EXIT
 rm -f build/kintsugi.img && truncate -s 64M build/kintsugi.img

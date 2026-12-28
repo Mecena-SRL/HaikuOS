@@ -1887,6 +1887,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 

@@ -9,6 +9,7 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
+use crate::usbvol;
 use crate::{ata, blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
 use kintsugi::service::Mode;
@@ -990,6 +991,13 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    p.set_zstd(on);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if on { "Zstd" } else { "LZ (l'altra copia del sistema non legge Zstd)" }));
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
@@ -1478,7 +1486,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
@@ -1488,16 +1496,29 @@ fn carta_dir() -> String {
 
 /// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
 pub const SERVIZIO: Servizio = Servizio {
-    apri: file_open,
+    apri: |path, modo| if path.starts_with("casa:/") { file_open(path, modo) } else { usbvol::apri(path, modo) },
     leggi: |h, off, buf| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::leggi(h, off, buf);
+        }
         let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
         buf[..got.len()].copy_from_slice(&got);
         Some(got.len())
     },
-    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
-    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
-    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
-    spazio: || files(|_, p, _| p.space()),
+    scrivi: |h, off, data| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::scrivi(h, off, data);
+        }
+        files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false)
+    },
+    misura: |h| if h & usbvol::MANIGLIA != 0 { usbvol::misura(h) } else { files(|f, p, _| f.size(p, h as usize).ok())? },
+    chiudi: |h, keep| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::chiudi(h, keep);
+        }
+        files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false)
+    },
+    spazio: |v| if v == "casa:" { files(|_, p, _| p.space()) } else { usbvol::spazio(v) },
 };
 
 fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
@@ -1534,6 +1555,10 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     };
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
+    // Un carattere scritto vuoto è tolto (Caratteri → Rimuovi).
+    if data.is_empty() && replace && dir.ends_with("/Caratteri") {
+        return p.unlink(s.fs, &format!("{}/{}", dir, name)).and_then(|_| p.sync()).is_ok();
+    }
     if p.mkdir_all(s.fs, &dir).is_err() { return false; }
     let Ok(list) = p.readdir(s.fs, &dir) else { return false };
     match list.iter().find(|e| e.name == name) {

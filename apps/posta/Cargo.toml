@@ -13,8 +13,9 @@ haiku-memcore = { path = "../../memcore" }
 
 [features]
 # Heap da 4 MB su x86-64 (`apps/heap.rs`): le caselle vere. Su ARM64, senza rete, resta piccolo.
-default = ["heap-huge"]
+default = ["heap-huge", "heap-solo-x86"]
 heap-huge = []
+heap-solo-x86 = []
 
 [workspace]
 

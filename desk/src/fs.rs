@@ -103,6 +103,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::riserva::e_carattere(&self.name) => "Carattere",
             Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
@@ -713,11 +714,11 @@ impl Fs {
     pub fn documento(&mut self, name: String, data: Vec<u8>) {
         let size = data.len() as u64;
         let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
-        let kind = if testo {
-            let Ok(text) = String::from_utf8(data) else { return };
-            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
-        } else {
-            Kind::Office(data)
+        // Un testo che non è UTF-8 (un'altra codifica) resta a byte: non sparisce.
+        let kind = match testo.then(|| String::from_utf8(data.clone())) {
+            Some(Ok(text)) if name.ends_with(".hdoc") => Kind::Rich(text),
+            Some(Ok(text)) => Kind::Text(text),
+            _ => Kind::Office(data),
         };
         let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
         let docs = self.mkdirs(self.docs, &folders, 0);

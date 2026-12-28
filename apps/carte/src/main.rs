@@ -69,6 +69,7 @@ impl Canvas for Foglio<'_> {
 struct Carte {
     a: App,
     accento: u32,
+    mossa: u32,
     visto: (u32, u8, bool),
     sporco: bool,
 }
@@ -77,6 +78,26 @@ impl gioco::Gioco for Carte {
     fn tema(&mut self, _scuro: bool, accento: u32) {
         // Schiarito: si legge sul panno e sulla riga scura.
         self.accento = (accento >> 1 & 0x7F_7F_7F) + 0x7F_7F_7F;
+    }
+    /// I punteggi: partite, vinte, mani, mano migliore, per i quattro giochi.
+    fn salva(&self, b: &mut [u8]) -> usize {
+        let r = &self.a.records;
+        for (i, v) in [r.played, r.won, r.hands, r.best].into_iter().flatten().enumerate() {
+            b[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        32
+    }
+    fn carica(&mut self, b: &[u8]) {
+        if b.len() == 32 {
+            let r = &mut self.a.records;
+            for (i, v) in r.played.iter_mut().chain(&mut r.won).chain(&mut r.hands).chain(&mut r.best).enumerate() {
+                *v = u16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+            }
+        }
+    }
+    fn suono(&mut self) -> Option<(u32, u32)> {
+        let m = self.a.last_move as u32;
+        (m != core::mem::replace(&mut self.mossa, m)).then_some((440, 40))
     }
     fn barra(&self, d: &mut Cmds) {
         d.menu(b"Partita");
@@ -117,6 +138,6 @@ impl gioco::Gioco for Carte {
 }
 
 extern "C" fn run() -> ! {
-    gioco::gira(&mut Carte { a: App::new(gioco::ms() | 1), accento: TEMA[3], visto: (0, 0, false), sporco: true })
+    gioco::gira(&mut Carte { a: App::new(gioco::ms() | 1), accento: TEMA[3], mossa: 0, visto: (0, 0, false), sporco: true })
 }
 gioco::avvio!(run);

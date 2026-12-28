@@ -215,24 +215,25 @@ impl Late {
     }
 }
 
-/// Il core 0 è (o sta per essere) in un programma Linux: tabelle e IDT non sono quelle del kernel.
-static AWAY: AtomicBool = AtomicBool::new(false);
+/// I core che sono (o stanno per essere) in un programma Linux: tabelle e IDT non sono quelle del kernel.
+static AWAY: AtomicU64 = AtomicU64::new(0);
 
-/// Prima di entrare in un programma Linux (`linux.rs`), sul core 0 a interrupt spenti e ancora con la
-/// IDT del kernel. Da qui a `back` niente NMI: quel core non tocca la zona, e tornando svuota il TLB.
+/// Prima di entrare in un programma Linux (`linux.rs`), a interrupt spenti e ancora con la IDT del
+/// kernel. Da qui a `back` niente NMI: questo core non tocca la zona, e tornando svuota il TLB.
 pub fn away() {
-    AWAY.store(true, Ordering::SeqCst);
+    let bit = 1u64 << idt::cpu();
+    AWAY.fetch_or(bit, Ordering::SeqCst);
     // Un avviso già partito deve arrivare adesso: la IDT del programma non saprebbe gestirlo.
     let mut late = Late::default();
-    while PENDING.load(Ordering::SeqCst) & 1 != 0 {
-        late.check(1);
+    while PENDING.load(Ordering::SeqCst) & bit != 0 {
+        late.check(bit);
         core::hint::spin_loop();
     }
 }
 
 /// Tornati dal programma Linux, con tabelle e IDT del kernel di nuovo al loro posto.
 pub fn back() {
-    AWAY.store(false, Ordering::SeqCst);
+    AWAY.fetch_and(!(1 << idt::cpu()), Ordering::SeqCst);
     flush_local(); // ciò che è stato tolto mentre si era via
 }
 
@@ -256,8 +257,8 @@ fn shootdown() {
     for c in (0..idt::CPUS).filter(|c| mask & 1 << c != 0) {
         // L'ordine conta (tutto SeqCst): prima PENDING, poi AWAY; `away` fa il contrario. Così o si
         // vede che il core è via, o il core vede l'avviso e lo aspetta.
-        if c == 0 && AWAY.load(Ordering::SeqCst) {
-            PENDING.fetch_and(!1, Ordering::SeqCst);
+        if AWAY.load(Ordering::SeqCst) & 1 << c != 0 {
+            PENDING.fetch_and(!(1 << c), Ordering::SeqCst);
         } else {
             smp::nmi(c);
         }
