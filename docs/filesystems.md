@@ -4,7 +4,7 @@ Richiesta di Ivan (28/12/2026): leggere, scrivere, riparare e formattare i file 
 
 ## 1. Stato
 
-"Sistema" = usabile nel kernel vero (File, Dischi, servizio dei file). File e le app non copiano ancora sulle chiavette: il servizio è pronto, manca il collegamento nell'interfaccia. "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
+"Sistema" = usabile nel kernel vero (File, Dischi, servizio dei file). Da File sulle chiavette scrivibili (FAT32, exFAT, NTFS, ext, HFS+) si copia, si creano cartelle e file, si rinomina, si elimina per sempre (non c'è Cestino né «Annulla»), si vede lo spazio libero e si preme «Espelli»; le altre app le vedono in sola lettura. FAT12 e FAT16 si scrivono solo se il lettore le apre in scrittura (FAT12 no). "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
 
 | Formato | Leggere | Scrivere | Riparare | Formattare |
 |---|---|---|---|---|

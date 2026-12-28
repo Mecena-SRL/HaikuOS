@@ -1519,6 +1519,12 @@ pub const SERVIZIO: Servizio = Servizio {
         files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false)
     },
     spazio: |v| if v == "casa:" { files(|_, p, _| p.space()) } else { usbvol::spazio(v) },
+    cartella: usbvol::cartella,
+    rinomina: usbvol::rinomina,
+    togli: usbvol::togli,
+    voce: usbvol::voce,
+    espelli: usbvol::espelli,
+    errore: usbvol::errore,
 };
 
 fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {

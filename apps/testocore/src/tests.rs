@@ -124,14 +124,14 @@ fn commenti_e_colori_del_codice() {
     let mut t = Testo::new("let s = \"a\"; // ok\nfn f() {}", "m.rs");
     assert_eq!(t.lang, Lang::Rust);
     assert!(!t.wrap, "il codice non va a capo");
-    let sp = spans(Lang::Rust, &t.lines[0]);
+    let sp = spans_(Lang::Rust, &t.lines[0]);
     assert_eq!(sp, [(0, 3, Tint::Key), (8, 11, Tint::Str), (13, 18, Tint::Comment)]);
     t.key(ctrl('a'));
     t.key(ctrl('d'));
     assert_eq!(t.lines[1], "// fn f() {}");
     t.key(ctrl('d'));
     assert_eq!(t.lines[0], "let s = \"a\"; // ok");
-    assert_eq!(spans(Lang::Markdown, "# Titolo"), [(0, 8, Tint::Head)]);
+    assert_eq!(spans_(Lang::Markdown, "# Titolo"), [(0, 8, Tint::Head)]);
     assert_eq!(Lang::of("Cargo.toml"), Lang::Conf);
 }
 
@@ -446,4 +446,108 @@ fn punti_di_sosta() {
     // Un testo qualunque non si esegue.
     let mut t = Testo::new("a\nb", "a.txt");
     assert_eq!(t.key(K_F1 + 4), None);
+}
+
+#[test]
+fn codifiche_e_fine_riga_tornano_uguali() {
+    use crate::forma::{Codifica, MAX_FILE};
+    for (b, cod, crlf) in [
+        (&b"citt\xc3\xa0\r\nqui\r\n"[..], Codifica::Utf8, true),
+        (b"\xef\xbb\xbfuno\ndue", Codifica::Utf8Bom, false),
+        (b"citt\xe0 \x80 \x93s\xec\x94 \x81", Codifica::Windows, false),
+        (b"\xff\xfea\0\r\0\n\0\xe0\0", Codifica::Utf16Le, true),
+        (b"\xfe\xff\0a\0b", Codifica::Utf16Be, false),
+    ] {
+        let mut t = Testo::apri(b.to_vec(), "a.txt");
+        assert!(!t.muto);
+        assert_eq!((t.forma.cod, t.forma.crlf), (cod, crlf));
+        assert_eq!(t.bytes(), b);
+    }
+    // Una lettera che Windows-1252 non ha: si salva in UTF-8, senza perderla.
+    let mut t = Testo::apri(b"citt\xe0".to_vec(), "a.txt");
+    t.key('→' as u32);
+    assert_eq!(t.bytes(), "→città".as_bytes());
+    // Binario e troppo grande: non si aprono e non si scrivono.
+    for b in [b"\x7fELF\0\0".to_vec(), alloc::vec![b'a'; MAX_FILE + 1]] {
+        let mut t = Testo::apri(b, "a.txt");
+        let prima = t.text();
+        t.key('x' as u32);
+        assert!(t.muto && t.text() == prima);
+    }
+}
+
+#[test]
+fn comandi_di_kate_sulle_righe() {
+    let mut t = Testo::new("uno due\nb\na", "a.txt");
+    let c = |ch: char| K_CTRL | ch as u32;
+    let s = K_SHIFT;
+    t.go(at(0, 5), false);
+    t.menu(8);
+    assert_eq!(t.sel(), Some((at(0, 4), at(0, 7))));
+    t.key(c('u'));
+    assert_eq!(t.lines[0], "uno DUE");
+    t.key(K_DOWN | K_CTRL | s);
+    assert_eq!(t.lines, ["b", "uno DUE", "a"]);
+    t.key(c('d') | s);
+    assert_eq!(t.lines, ["b", "uno DUE", "uno DUE", "a"]);
+    t.key(c('k') | s);
+    assert_eq!(t.lines, ["b", "uno DUE", "a"]);
+    t.key(c('a'));
+    t.menu(45);
+    assert_eq!(t.lines, ["a", "b", "uno DUE"]);
+    t.go(at(0, 0), false);
+    t.key(c('j'));
+    assert_eq!(t.text(), "a b\nuno DUE");
+    t.intere = true;
+    t.fields[0] = "un".into();
+    assert_eq!(t.hits(1), []);
+}
+
+#[test]
+fn tab_e_caratteri_larghi_stanno_in_colonna() {
+    use crate::col::{col_at, vcol};
+    assert_eq!((vcol("a\tb", 2), vcol("中a", 1)), (4, 2));
+    assert_eq!((col_at("a\tb", 4), col_at("a\tb", 2), col_at("中a", 2)), (2, 1, 1));
+    let mut t = Testo::new("\tx\n\t中y", "a.txt");
+    t.go(at(0, 2), false);
+    t.key(K_DOWN);
+    assert_eq!(t.cur, at(1, 1));
+}
+
+#[test]
+fn parentesi_compagne_e_rientro() {
+    let mut t = Testo::new("fn a() {", "a.rs");
+    t.go(at(0, 8), false);
+    t.key(13);
+    assert_eq!(t.lines[1], "    ");
+    t.key('}' as u32);
+    assert_eq!(t.coppia(), Some([at(1, 4), at(0, 7)]));
+}
+
+fn spans_(l: Lang, s: &str) -> Vec<(usize, usize, Tint)> {
+    spans(l, s, &mut Default::default())
+}
+
+#[test]
+fn commenti_e_stringhe_su_piu_righe_e_barra_di_scorrimento() {
+    let mut t = Testo::new("let a = 1; /* uno\ndue \" tre\n*/ let b = 2;", "a.rs");
+    assert_eq!([t.aperto(1), t.aperto(2)], [Aperto::Commento; 2]);
+    let mut a = Aperto::Commento;
+    assert_eq!(spans(Lang::Rust, "*/ let b", &mut a)[..2], [(0, 2, Tint::Comment), (3, 6, Tint::Key)]);
+    assert_eq!(a, Aperto::No);
+    let mut t = Testo::new(&"x\n".repeat(500), "a.txt");
+    t.resize(Metrics { w: 400, h: 300, ..Default::default() });
+    t.click(395, 290, false);
+    assert!(t.top.0 > 400 && t.cur == at(0, 0));
+    t.click(395, 2, true);
+    assert_eq!(t.top.0, 0);
+}
+
+#[test]
+fn un_file_rientrato_col_tab_resta_col_tab() {
+    let mut t = Testo::new("a:\n\tb", "Makefile");
+    t.go(at(1, 2), false);
+    t.key(13);
+    t.key(9);
+    assert_eq!(t.lines[2], "\t\t");
 }

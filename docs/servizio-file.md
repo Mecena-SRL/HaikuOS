@@ -2,7 +2,7 @@
 
 Un solo servizio per tutti (scrivania, app isolate, Archivi, programmi di altri sistemi), sopra Kintsugi e sopra i volumi esterni (`fs/vol`, `fatfs/`). **Nessun file intero in memoria**: si legge e si scrive a pezzi, le dimensioni sono `u64`.
 
-Stato: **collegabile nell'avvio normale** per la casa (`casa:/…`). Dalla scrivania è `Fs::servizio` (`desk/src/servizio.rs`); il cuore è `kintsugi/src/service.rs`; la scrivania fuori dal kernel usa le chiamate 0x120 `open`, 0x121 `read`, 0x122 `write`, 0x123 `close`, 0x124 `size`. Le chiavette ci sono (`<volume>:/…`, `x86/kernel/src/usbvol.rs`, maniglie nel bit 62): `leggi`, `nuovo`, `sostituisci` e `space`; si scrive su FAT32, exFAT, NTFS, ext e HFS+ sani, una scrittura alla volta, in cartelle che esistono già. Mancano: `list`, `mkdir`, `rename`, `set_time`, `free_name` e le app isolate. La scrivania tiene ancora i file interi in memoria.
+Stato: **collegabile nell'avvio normale** per la casa (`casa:/…`). Dalla scrivania è `Fs::servizio` (`desk/src/servizio.rs`); il cuore è `kintsugi/src/service.rs`; la scrivania fuori dal kernel usa le chiamate 0x120 `open`, 0x121 `read`, 0x122 `write`, 0x123 `close`, 0x124 `size`. Le chiavette ci sono (`<volume>:/…`, `x86/kernel/src/usbvol.rs`, maniglie nel bit 62): `leggi`, `nuovo`, `sostituisci`, `space`, `mkdir`, `rename`, `remove` (con il contenuto) ed espulsione; si scrive su FAT32, exFAT, NTFS, ext e HFS+ sani, una scrittura alla volta, in cartelle che esistono già. Mancano: `list`, `set_time`, `free_name`, per la casa `mkdir` e `rename`, e le app isolate. La scrivania tiene ancora i file interi in memoria.
 
 ## Operazioni
 

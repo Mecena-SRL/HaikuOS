@@ -62,12 +62,12 @@ impl Posta {
     fn folders(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
         let n = self.hits.len();
         let mut l = self.posti.barra(o, col, &self.m);
-        l.occhiello("Cartelle locali");
-        for k in IN_FILA {
+        l.occhiello(self.conto.as_ref().map_or("Cartelle locali", |c| c.indirizzo.as_str()));
+        for k in self.in_fila() {
             let u = self.unread(k);
             let u = if u > 0 { format!("{u}") } else { String::new() };
-            let s = [S_VASSOIO, S_INVIA, S_MATITA, S_CESTINO, S_ARCHIVIO][k as usize];
-            let row = l.voce(o, (s, 0), FOLDERS[k as usize], &u, (k == self.folder) as u8);
+            let s = [S_VASSOIO, S_INVIA, S_MATITA, S_CESTINO, S_ARCHIVIO, S_SPUNTA, S_SCUDO].get(k as usize).copied().unwrap_or(S_CARTELLA);
+            let row = l.voce(o, (s, 0), self.nome_cartella(k), &u, (k == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k)));
         }
         self.posti.fine(o, l, &mut self.hits[n..]);
@@ -84,12 +84,25 @@ impl Posta {
             self.hits.push((fr, Hit::Find));
             y = fr[1] + fr[3] + 8;
         }
-        let out = matches!(self.folder, USCITA | BOZZE);
+        if self.conto.is_none() {
+            let br = [x + 8, y, w - 16, self.m.lh + 8];
+            button(o, br, true, "Aggiungi account");
+            self.hits.push((br, Hit::Conto(0)));
+            y += br[3] + 8;
+        }
+        let out = matches!(self.folder, USCITA | BOZZE | INVIATA);
         let rows = self.rows();
         // Le ultime righe restano sopra la capsula della scelta.
         let fondo = r[1] + r[3] - if self.scelti.is_empty() { 0 } else if self.m.dito { 72 } else { 60 };
         self.vis = ((fondo - y) / rh).max(1) as usize;
         self.top = self.top.min(rows.len().saturating_sub(self.vis));
+        // In fondo all'elenco, i messaggi più vecchi rimasti sul server.
+        let k = rows.len() - self.top.min(rows.len());
+        if self.altri() && k < self.vis {
+            let br = [x + 8, y + k as i32 * rh + 4, w - 16, self.m.lh + 8];
+            button(o, br, false, "Carica altri");
+            self.hits.push((br, Hit::Altri));
+        }
         if rows.is_empty() {
             let (k, t, f) = if !find.is_empty() { (S_CERCA, "Nessun risultato", "Prova con un'altra parola.") } else { (S_VASSOIO, "Nessun messaggio", "In questa cartella non c'è niente.") };
             vuoto(o, &self.m, [x, y, w, r[1] + r[3] - y], k, t, f, "");
@@ -141,7 +154,43 @@ impl Posta {
         y += 36 + 14;
         // Il testo comincia sotto il nome, se la colonna è larga; mai più lungo di quanto si legge bene.
         let bx = if w > 460 { tx } else { x };
+        for (n, k) in m.att.iter().take(6) {
+            let peso = if *k >= 1 << 20 { format!("{} MB", k >> 20) } else { format!("{} KB", k.div_ceil(1024)) };
+            o.push(7);
+            o.extend_from_slice(&(bx as u16).to_le_bytes());
+            o.extend_from_slice(&(y as u16).to_le_bytes());
+            o.extend_from_slice(&[fs as u8, S_ALLEGA, TEXT3]);
+            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso}"));
+            y += fs * 3 / 2;
+        }
+        if !m.pronto {
+            label(o, bx, y, 0, sm, TEXT3, 0, "Il testo arriva appena c'è la rete");
+            return;
+        }
         para(o, [bx, y, (x + w - bx).min(fs * 46), r[1] + r[3] - y - 8], TEXT, &body[skip..].join("\n"));
+    }
+
+    /// Il modulo dell'account: indirizzo e password bastano, i server si possono correggere.
+    fn modulo(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
+        let Some((f, at)) = self.nuovo.clone() else { return };
+        let (fs, fh) = (self.m.fs, self.m.lh + 8);
+        let (x, w) = (r[0] + 16, (r[2] - 32).min(fs * 40));
+        let mut y = r[1] + 14;
+        fit(o, [x, y, w], 1, TEXT, true, "Account di posta");
+        y += fs * 3;
+        let (pi, ps) = Conto::consigliati(f[0].trim());
+        let punti = "•".repeat(f[1].chars().count().min(64));
+        for (k, (nome, testo, aiuto)) in [("Indirizzo", f[0].as_str(), "nome@esempio.it"), ("Password", punti.as_str(), "o password per le app"), ("Server IMAP", f[2].as_str(), pi.as_str()), ("Server SMTP", f[3].as_str(), ps.as_str())].into_iter().enumerate() {
+            label(o, x, y, 0, self.small(), TEXT2, 0, nome);
+            y += fs * 3 / 2;
+            let fr = [x, y, w, fh];
+            campo(o, fr, at == k, false, testo, aiuto);
+            self.hits.push((fr, Hit::Conto(k)));
+            y += fh + 8;
+        }
+        let br = [x, y + 4, fs * 10, fh];
+        button(o, br, true, "Accedi");
+        self.hits.push((br, Hit::Accedi));
     }
 
     fn composer(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
@@ -179,7 +228,9 @@ impl Posta {
         if self.narrow() {
             // Una pagina alla volta; le cartelle si aprono sopra l'elenco.
             let r = [0, 0, w, h];
-            if self.compose.is_some() {
+            if self.nuovo.is_some() {
+                self.modulo(o, r);
+            } else if self.compose.is_some() {
                 self.composer(o, r);
             } else if self.page {
                 self.reader(o, r);
@@ -200,7 +251,9 @@ impl Posta {
         self.list(o, [fw, 0, ew, h]);
         rect(o, [fw + ew, 0, 1, h], 0, SEP);
         let r = [fw + ew + 1, 0, w - fw - ew - 1, h];
-        if self.compose.is_some() {
+        if self.nuovo.is_some() {
+            self.modulo(o, r);
+        } else if self.compose.is_some() {
             self.composer(o, r);
         } else {
             self.reader(o, r);
@@ -222,7 +275,14 @@ impl Posta {
         let quali = self.quali();
         let flags = quali.iter().fold(if quali.is_empty() { 0 } else { READ | STAR }, |f, &i| f & self.msgs[i].flags);
         let (none1, none) = (none, quali.is_empty() as u8);
-        if self.compose.is_some() {
+        if self.nuovo.is_some() {
+            menu(o, "Account");
+            item(o, 18, 0, "Invio", "Accedi");
+            item(o, 19, 0, "Esc", "Annulla");
+            if self.narrow() {
+                pagina(o, 19, "Account");
+            }
+        } else if self.compose.is_some() {
             menu(o, "Messaggio");
             item(o, 30, 0, "Ctrl Invio", "Metti in uscita");
             item(o, 31, 0, "Esc", "Tieni nelle Bozze");
@@ -256,9 +316,11 @@ impl Posta {
             item(o, 7, none, "Canc", if self.folder == CESTINO { "Elimina per sempre" } else { "Sposta nel Cestino" });
             item(o, 8, self.undo.is_empty() as u8, "Ctrl Z", "Annulla");
             menu(o, "Cartella");
-            for (n, k) in IN_FILA.into_iter().enumerate() {
-                item(o, 10 + k as u16, (k == self.folder) as u8 * 2, ["Alt 1", "Alt 2", "Alt 3", "Alt 4", "Alt 5"][n], FOLDERS[k as usize]);
+            for (n, k) in self.in_fila().into_iter().enumerate().take(12) {
+                let tasto = if n < 9 { format!("Alt {}", n + 1) } else { String::new() };
+                item(o, 40 + k as u16, (k == self.folder) as u8 * 2, &tasto, self.nome_cartella(k));
             }
+            item(o, 17, 0, "", if self.conto.is_some() { "Account…" } else { "Aggiungi account" });
             o.push(3);
             item(o, 20, 0, "Ctrl F", "Cerca nei messaggi");
             item(o, 16, (!self.msgs.iter().any(|m| m.folder == CESTINO)) as u8, "", "Svuota il cestino");
@@ -292,6 +354,14 @@ impl Posta {
                     filtro(o, s, n, &f);
                 }
             }
+        }
+        // Posta nuova: l'avvisa il sistema (record 7, con l'ora di adesso).
+        if let Some((t, s)) = &self.avviso {
+            let s = cut(s, 200);
+            o.push(7);
+            o.extend_from_slice(&t.to_le_bytes());
+            o.push(s.len() as u8);
+            o.extend_from_slice(s.as_bytes());
         }
         self.posti().vista(o, &self.m);
         o.push(4);
