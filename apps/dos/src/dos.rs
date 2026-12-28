@@ -19,8 +19,8 @@ pub(crate) struct Dos {
     cwd: String,
     psp: u16,
     dta: (u16, u16),
-    /// Ricerche in corso: (quanti già visti, modello).
-    finds: Vec<(usize, String)>,
+    /// Ricerche in corso: (quanti già visti, modello, anche le cartelle).
+    finds: Vec<(usize, String, bool)>,
     /// La seconda metà di un tasto senza carattere, ancora da leggere.
     extended: Option<u8>,
     /// La riga che `0Ah` sta raccogliendo.
@@ -28,6 +28,7 @@ pub(crate) struct Dos {
 }
 
 impl Dos {
+    pub(crate) fn psp(&self) -> u16 { self.psp }
     pub(crate) fn new() -> Dos {
         Dos { extended: None, blocks: Vec::new(), open: Vec::new(), cwd: String::new(), psp: LOW, dta: (LOW, 0x80), finds: Vec::new(), line: Vec::new() }
     }
@@ -140,6 +141,7 @@ impl Pc {
         self.hw.ram[base + 0x81 + n] = 13;
 
         self.cpu = Cpu::default();
+        self.dpmi = Default::default();
         self.cpu.flags |= IF;
         let seg = |c: &mut Cpu, hw: &mut Hw, s, v| c.load(hw, s, v).ok();
         for s in [DS, ES] { seg(&mut self.cpu, &mut self.hw, s, psp); }
@@ -164,6 +166,15 @@ impl Pc {
         self.state = State::Running;
         Ok(())
     }
+
+    /// Memoria del DOS: il segmento, o il blocco più grande libero.
+    pub(crate) fn dos_alloc(&mut self, size: u16) -> Result<u16, u16> {
+        let (seg, free) = self.dos.gap(size);
+        if free < size || size == 0 { return Err(free); }
+        self.dos.take(seg, size);
+        Ok(seg)
+    }
+    pub(crate) fn dos_free(&mut self, seg: u16) { self.dos.blocks.retain(|b| b.0 != seg); }
 
     pub(crate) fn quit(&mut self, code: u8) { self.state = State::Exited(code); }
 
@@ -268,8 +279,8 @@ impl Pc {
                     (0x3d, None) => { self.fail(NO_FILE); return true; }
                     (0x5b, Some(_)) => { self.fail(80); return true; }
                     (0x3d, Some(i)) => i,
-                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; i }
-                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.files.len() - 1 }
+                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
+                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.changed = true; self.files.len() - 1 }
                 };
                 let slot = self.dos.open.iter().position(Option::is_none).unwrap_or(self.dos.open.len());
                 if slot >= 32 { self.fail(4); return true; }
@@ -311,6 +322,7 @@ impl Pc {
                         if file.data.len() < pos + bytes.len() { file.data.resize(pos + bytes.len(), 0); }
                         file.data[pos..pos + bytes.len()].copy_from_slice(&bytes);
                         file.dirty = true;
+                        self.changed = true;
                         self.dos.open[bx as usize - 5] = Some((i, pos + bytes.len()));
                     }
                     None if bx == 1 || bx == 2 => for &c in &bytes { self.console(c) },
@@ -322,7 +334,7 @@ impl Pc {
                 let p = self.name(DS, dx);
                 match self.find_file(&p) {
                     // Si svuota e perde il nome: i numeri aperti restano validi.
-                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; }
+                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
                     None => self.fail(NO_FILE),
                 }
             }
@@ -346,14 +358,11 @@ impl Pc {
                 let cwd = self.dos.cwd.clone();
                 for (k, b) in cwd.bytes().chain([0]).enumerate() { self.poke(s + k as u32, 1, b as u32); }
             }
-            0x48 => {
-                let (seg, free) = self.dos.gap(bx);
-                if free >= bx && bx > 0 { self.dos.take(seg, bx); self.set(AX, seg); } else { self.set(BX, free); self.fail(NO_MEMORY); }
-            }
-            0x49 => {
-                let es = self.cpu.seg[ES].sel;
-                self.dos.blocks.retain(|b| b.0 != es);
-            }
+            0x48 => match self.dos_alloc(bx) {
+                Ok(seg) => self.set(AX, seg),
+                Err(free) => { self.set(BX, free); self.fail(NO_MEMORY); }
+            },
+            0x49 => { let es = self.cpu.seg[ES].sel; self.dos_free(es); }
             0x4a => {
                 let es = self.cpu.seg[ES].sel;
                 let Some(i) = self.dos.blocks.iter().position(|b| b.0 == es) else { self.fail(9); return true };
@@ -366,22 +375,32 @@ impl Pc {
                 if f == 0x4e {
                     let pattern = self.name(DS, dx);
                     self.poke(dta, 1, self.dos.finds.len() as u32);
-                    self.dos.finds.push((0, pattern));
+                    self.dos.finds.push((0, pattern, cx & 0x10 != 0));
                 }
                 let id = self.peek(dta, 1) as usize;
-                let Some((seen, pattern)) = self.dos.finds.get(id).cloned() else { self.fail(NO_MORE); return true };
+                let Some((seen, pattern, dirs)) = self.dos.finds.get(id).cloned() else { self.fail(NO_MORE); return true };
                 let (dir, pat) = pattern.rsplit_once('\\').unwrap_or(("", &pattern));
                 let found = self.files.iter().enumerate().skip(seen).find_map(|(i, file)| {
                     let (d, n) = file.name.rsplit_once('\\').unwrap_or(("", &file.name));
-                    (d == dir && !n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), file.data.len()))
+                    if d == dir { return (!n.is_empty() && matches(pat, n)).then(|| (i, String::from(n), file.data.len(), 0x20)); }
+                    // Una cartella è il primo pezzo del percorso di chi ci sta dentro: si conta una volta.
+                    let under = |name: &str| {
+                        let rest = if dir.is_empty() { name } else { name.strip_prefix(dir)?.strip_prefix('\\')? };
+                        rest.split_once('\\').map(|p| String::from(p.0))
+                    };
+                    let sub = under(&file.name).filter(|_| dirs)?;
+                    let first = !self.files[..i].iter().any(|f| under(&f.name).as_ref() == Some(&sub));
+                    (first && matches(pat, &sub)).then_some((i, sub, 0, 0x10))
                 });
-                let Some((i, name, len)) = found else { self.fail(NO_MORE); return true };
+                let Some((i, name, len, attr)) = found else { self.fail(NO_MORE); return true };
                 self.dos.finds[id].0 = i + 1;
-                self.poke(dta + 0x15, 1, 0x20);
+                self.poke(dta + 0x15, 1, attr);
                 self.poke(dta + 0x16, 4, 0x1e21_0000);
                 self.poke(dta + 0x1a, 4, len as u32);
                 for (k, b) in name.bytes().take(12).chain([0]).enumerate() { self.poke(dta + 0x1e + k as u32, 1, b as u32); }
             }
+            // Niente nomi lunghi: così DJGPP torna alle chiamate di sempre.
+            0x71 => { self.set(AX, 0x7100); self.answer(CF, true); }
             0x50 => self.dos.psp = bx,
             0x51 | 0x62 => self.set(BX, self.dos.psp),
             _ => self.fail(1),

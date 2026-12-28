@@ -1151,8 +1151,9 @@ impl Alloc {
                 toff[j] -= ci << 3;
             }
         }
+        // Oltre l'ultima riga della tabella c'è il tetto della banda; l'inclinazione vale anche lì.
         let bitsj = |v: usize, j: usize| {
-            let b = (ci * (eb(j + 1) - eb(j)) as i32 * ALLOC[v * NB + j] as i32) << lm >> 2;
+            let b = if v >= 11 { cap[j] } else { (ci * (eb(j + 1) - eb(j)) as i32 * ALLOC[v * NB + j] as i32) << lm >> 2 };
             if b > 0 { (b + toff[j]).max(0) } else { b }
         };
         let (mut lo, mut hi) = (1usize, 10usize);
@@ -1176,7 +1177,7 @@ impl Alloc {
         let mut skip_start = start;
         for j in start..end {
             let mut x1 = bitsj(lo, j);
-            let mut x2 = if hi >= 11 { cap[j] } else { bitsj(hi, j) };
+            let mut x2 = bitsj(hi, j);
             if lo > 0 {
                 x1 += offsets[j];
             }

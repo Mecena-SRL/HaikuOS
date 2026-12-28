@@ -408,7 +408,7 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
             apic_tick_rust();
         }
         if in_driver() {
-            if DRIVER_TICKS.fetch_sub(1, Ordering::Relaxed) <= 1 {
+            if DRIVER_TICKS[c].fetch_sub(1, Ordering::Relaxed) <= 1 {
                 user_leave(KILLED);
             }
             return;
@@ -457,7 +457,7 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         if nr == crate::driver::abi::RITORNA {
             // SAFETY: `run_driver` ha salvato lo stato del kernel in cima a questo stack.
             unsafe {
-                *addr_of_mut!(DRIVER_ESITO) = msg;
+                DRIVER_ESITO[idt::cpu()].store(msg, Ordering::Relaxed);
                 user_leave(EXITED)
             }
         }
@@ -674,18 +674,33 @@ pub fn arma_scrivania() -> u64 {
 }
 
 /// Il driver isolato in corso: le trappole dal ring 3 sono sue.
-static IN_DRIVER: AtomicBool = AtomicBool::new(false);
+static IN_DRIVER: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
 /// Tick (1 ms) che gli restano per tornare.
-static DRIVER_TICKS: AtomicU32 = AtomicU32::new(0);
-static mut DRIVER_STACK: KStack = KStack([0; KSTACK]);
-static mut DRIVER_ESITO: u64 = 0;
+static DRIVER_TICKS: [AtomicU32; idt::CPUS] = [const { AtomicU32::new(0) }; idt::CPUS];
+/// Uno per il core di avvio, gli altri per gli aiutanti dell'IA.
+const DRIVER_POSTI: usize = 8;
+static mut DRIVER_STACK: [KStack; DRIVER_POSTI] = [const { KStack([0; KSTACK]) }; DRIVER_POSTI];
+static DRIVER_ESITO: [AtomicU64; idt::CPUS] = [const { AtomicU64::new(0) }; idt::CPUS];
 
 /// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro `ms`.
 /// Lo usa anche il servizio IA.
 pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
-    // SAFETY: lo stack è solo suo, e un driver non ne chiama un altro.
+    run_isolato(0, cr3, rip, rsp, arg, ms)
+}
+
+/// Lo stesso su un core secondario, con lo stack `posto` (da 1): un aiutante del servizio IA.
+pub fn run_aiutante(posto: usize, cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) {
+    // Il tetto di tempo conta col timer di quel core.
+    crate::smp::slice_timer(1);
+    run_isolato(posto, cr3, rip, rsp, arg, ms);
+    crate::smp::slice_timer(0);
+}
+
+fn run_isolato(posto: usize, cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64> {
+    let c = idt::cpu();
+    // SAFETY: lo stack `posto` è di questo core soltanto, e un isolato non ne chiama un altro.
     unsafe {
-        let top = addr_of!(DRIVER_STACK) as u64 + KSTACK as u64;
+        let top = addr_of!(DRIVER_STACK) as u64 + (posto.min(DRIVER_POSTI - 1) as u64 + 1) * KSTACK as u64;
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
         *((top - 32) as *mut u64) = if crate::kpti::on() {
@@ -695,17 +710,17 @@ pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64, ms: u32) -> Option<u64
             asm!("mov cr3, {}", in(reg) cr3, options(nostack));
             0
         };
-        DRIVER_TICKS.store(ms, Ordering::Relaxed);
-        IN_DRIVER.store(true, Ordering::Relaxed);
+        DRIVER_TICKS[c].store(ms, Ordering::Relaxed);
+        IN_DRIVER[c].store(true, Ordering::Relaxed);
         let r = user_enter(rip, rsp, arg, top, 0x202);
-        IN_DRIVER.store(false, Ordering::Relaxed);
+        IN_DRIVER[c].store(false, Ordering::Relaxed);
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
-        (r == EXITED).then_some(DRIVER_ESITO)
+        (r == EXITED).then(|| DRIVER_ESITO[c].load(Ordering::Relaxed))
     }
 }
 
 fn in_driver() -> bool {
-    idt::cpu() == 0 && IN_DRIVER.load(Ordering::Relaxed)
+    IN_DRIVER[idt::cpu()].load(Ordering::Relaxed)
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
