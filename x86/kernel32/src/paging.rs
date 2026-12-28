@@ -50,3 +50,51 @@ pub fn init() {
         asm!("mov {0}, cr0", "or {0}, 0x80010000", "mov cr0, {0}", out(reg) _); // PG + WP
     }
 }
+
+/// Le tabelle di un'app: quelle del kernel, più il terzo GB per lei.
+#[repr(C, align(4096))]
+struct App {
+    pdpt: [u64; 4],
+    _pad: [u64; 508],
+    pd: [u64; 512],
+    pt: [u64; 512],
+}
+static mut APP: App = App { pdpt: [0; 4], _pad: [0; 508], pd: [0; 512], pt: [0; 512] };
+
+pub struct Root(u32);
+impl Root {
+    pub fn root(&self) -> u32 {
+        self.0
+    }
+}
+
+pub fn kernel_root() -> u32 {
+    unsafe { core::ptr::addr_of!(T.pdpt) as u32 }
+}
+
+/// Mappa a `base` (nel terzo GB, dentro una sola tabella da 2 MB) le pagine da `phys`: le prime `code` sola lettura ed
+/// eseguibili, le altre scrivibili e non eseguibili; le ultime 4 sono le pile.
+pub fn app_space(base: u32, phys: u32, code: usize, total: usize) -> Root {
+    const U: u64 = 4;
+    // SAFETY: un solo core, una sola app.
+    let a = unsafe { &mut *core::ptr::addr_of_mut!(APP) };
+    let t = unsafe { &*core::ptr::addr_of!(T) };
+    a.pd = [0; 512];
+    a.pt = [0; 512];
+    let first = (base >> 12) as usize & 511;
+    for (i, e) in a.pt.iter_mut().skip(first).take(total).enumerate() {
+        *e = (phys as u64 + i as u64 * 4096) | P | U | if i < code { 0 } else { RW | NX };
+    }
+    a.pd[(base >> 21) as usize & 511] = a.pt.as_ptr() as u64 | P | RW | U;
+    a.pdpt = t.pdpt;
+    a.pdpt[2] = a.pd.as_ptr() as u64 | P;
+    Root(a.pdpt.as_ptr() as u32)
+}
+
+/// Cambia spazio (in PAE ricarica anche le quattro voci alte).
+///
+/// # Safety
+/// `root` deve mappare il kernel come le tabelle di avvio.
+pub unsafe fn load(root: u32) {
+    asm!("mov cr3, {}", in(reg) root);
+}

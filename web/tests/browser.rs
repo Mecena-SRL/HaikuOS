@@ -13,6 +13,11 @@ use core::sync::atomic::AtomicUsize;
 
 struct Site;
 
+thread_local! {
+    /// Il percorso dell'ultimo collegamento aperto.
+    static ROUTE: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 struct Canned(Vec<u8>, bool);
 
 impl Stream for Canned {
@@ -101,6 +106,10 @@ impl Connector for Site {
             return Err(HttpError::Transport("connessione rifiutata".into()));
         }
         Ok(Box::new(Canned(Vec::new(), tls)))
+    }
+    fn connect_via(&mut self, route: u32, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        ROUTE.set(route);
+        self.connect(host, port, tls)
     }
 }
 
@@ -295,7 +304,7 @@ fn lettura_schede_private_e_percorso() {
     b.tabs[i].route = 7;
     go(&mut b, &mut c, "https://sicuro.test/due");
     assert_eq!(b.history.len(), n);
-    assert_eq!(c.route, 7);
+    assert_eq!(ROUTE.get(), 7);
     b.close_tab(i);
     assert!(b.private_cookies.is_none());
 }

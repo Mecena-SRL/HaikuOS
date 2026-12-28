@@ -44,7 +44,7 @@ pub mod node;
 mod sha;
 pub mod storage;
 pub mod style;
-mod turn;
+pub mod turn;
 pub mod url;
 pub mod view;
 pub mod webauthn;
@@ -231,8 +231,6 @@ pub struct Host {
     pub store: Option<crate::storage::Shared>,
     /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
     pub seat: Option<crate::common::Seat>,
-    /// Da quando la pagina aspetta che finiscano le transazioni del sito, per parlare col suo service worker.
-    pub tied: Option<f64>,
     /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
     pub born: bool,
     pub threw: bool,
@@ -247,9 +245,11 @@ pub struct Host {
     /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
     pub mail: Vec<(u32, Vec<u8>)>,
     pub inbox: Vec<(u32, Vec<u8>)>,
-    /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
+    /// Un worker: non vuole aspettare che le pagine lascino quello di prima, gli script importati che gli mancano, e gli eventi
+    /// in corso: il loro numero e la promessa che finiscano.
     pub skip: bool,
-    pub missing: Option<String>,
+    pub missing: Vec<String>,
+    pub events_on: Vec<(u32, O)>,
     /// Niente script: né quelli della pagina né gli `on…`.
     pub mute: bool,
     /// I cookie che gli script possono leggere, e quelli che hanno scritto.
@@ -335,6 +335,7 @@ impl Host {
         st.extend(self.tools.iter().chain(&self.now));
         st.extend(self.watch.iter().map(|w| w.who));
         st.extend(self.making.iter().map(|m| m.0));
+        st.extend(self.events_on.iter().map(|e| e.1));
         st.extend(self.past.iter().filter_map(|p| p.state.obj()));
         self.media.values().for_each(|m| m.mark(st));
         self.custom.values().for_each(|c| c.mark(st));

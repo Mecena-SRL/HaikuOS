@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 26] = [
+pub const PROGS: [Prog; 27] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -59,7 +59,10 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
+pub const RAPIDA: u8 = 26;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -302,6 +305,8 @@ pub struct Iso {
     allegato: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Archivi: i pezzi di un file che sta scrivendo (op 26).
+    pezzi: alloc::vec::Vec<u8>,
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
     /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
@@ -353,7 +358,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -509,7 +514,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let intero = if lontano { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
@@ -527,7 +532,17 @@ impl Iso {
                     }
                 }
             }
+            // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            26 => {
+                if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
+                    self.pezzi = alloc::vec::Vec::new();
+                    return None;
+                }
+                self.pezzi.extend_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             18 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
                 if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
@@ -538,17 +553,18 @@ impl Iso {
                     return Some(alloc::vec![1]);
                 }
                 let nome = cx.fs.free_name(dove, ultimo);
-                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                crate::archivi::metti(cx.fs, dove, &nome, dati, None, if off == 0 { cx.now_min } else { off });
                 Some(nome.into_bytes())
             }
             19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
             20 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 if !pulito(name) {
                     return None;
                 }
                 let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
                 let nome = cx.fs.free_name(dove, name);
-                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, dati, None, cx.now_min);
                 cx.reqs.push(Req::Open(id));
                 Some(alloc::vec![1])
             }
@@ -674,7 +690,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -840,7 +856,7 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
-        if op == 18 && h == 0 && self.prog == PAGINE {
+        if op == 18 && h == 0 && matches!(self.prog, PAGINE | RAPIDA) {
             // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
             match d.get(1..)? {
                 [] => self.fogli = off as usize,
@@ -949,7 +965,7 @@ impl Drop for Iso {
 
 impl App for Iso {
     fn fogli(&self) -> Option<usize> {
-        (self.prog == PAGINE).then_some(self.fogli)
+        matches!(self.prog, PAGINE | RAPIDA).then_some(self.fogli)
     }
     fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
         self.fascia = None;
@@ -2340,6 +2356,14 @@ pub fn tasto_appunti(k: Key, m: Mods) -> Option<bool> {
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.
 pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
     Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
+}
+
+/// I pezzi arrivati con op 26 più l'ultimo; `None` se in memoria non c'è posto.
+fn intero(pezzi: &mut alloc::vec::Vec<u8>, coda: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut v = core::mem::take(pezzi);
+    v.try_reserve_exact(coda.len()).ok()?;
+    v.extend_from_slice(coda);
+    Some(v)
 }
 
 #[cfg(test)]

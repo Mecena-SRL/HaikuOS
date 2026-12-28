@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{cut, ritratto, scorre, scorsa, testata, S_FUMETTO, S_NIENTE, vuoto, S_CERCA, button, campo, cerca, filtro, item, label, occhiello, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{campo_con, cut, ritratto, scorre, scorsa, testata, S_FUMETTO, S_NIENTE, vuoto, S_CERCA, button, campo, cerca, filtro, item, label, occhiello, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colore fisso di Carta e luce (`paint_cmds` 18): carta.
 const PAPER: u8 = 18;
@@ -177,8 +177,9 @@ impl Rubrica {
         self.hits.extend(zone.into_iter().zip(verbi.iter().map(|v| v.0)));
         yy += alta + 16;
         let mut props: Vec<(&str, String)> = Vec::new();
-        props.extend(c.phones.iter().map(|p| ("Telefono", tel(p))));
-        props.extend(c.emails.iter().map(|e| ("Email", e.clone())));
+        let nome = |v: &str, se: &'static str| if c.kind(v) == 0 { se } else { TIPI[c.kind(v) as usize] };
+        props.extend(c.phones.iter().map(|p| (nome(p, "Telefono"), tel(p))));
+        props.extend(c.emails.iter().map(|e| (nome(e, "Email"), e.clone())));
         if !c.addr.is_empty() {
             props.push(("Indirizzo", c.addr.clone()));
         }
@@ -245,10 +246,17 @@ impl Rubrica {
         let foot = if narrow { 0 } else { fh + 24 };
         let room = ((y + h - yy - foot) / per).clamp(1, f.len() as i32) as usize;
         let first = at.saturating_sub(room - 1).min(f.len() - room);
-        for (k, (kind, t)) in f.iter().enumerate().skip(first).take(room) {
+        for (k, (kind, t, tipo)) in f.iter().enumerate().skip(first).take(room) {
             let ry = yy + (k - first) as i32 * per;
-            if k == 0 || f[k - 1].0 != *kind {
+            // Numeri e indirizzi: il nome è l'etichetta, e si tocca per cambiarla (Ctrl+T).
+            let tocca = matches!(kind, 2 | 3);
+            if *tipo != 0 {
+                label(o, cx, self.ty(ry, fh), lw - 8, 0, ACCENT, 8, TIPI[*tipo as usize]);
+            } else if k == 0 || f[k - 1].0 != *kind {
                 label(o, cx, self.ty(ry, fh), lw - 8, 0, TEXT2, 8, FIELDS[*kind as usize]);
+            }
+            if tocca {
+                self.hits.push(([cx, ry, lw - 4, fh], Hit::Label(k)));
             }
             let fr = [cx + lw, ry, cw - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
@@ -260,6 +268,35 @@ impl Rubrica {
                 button(o, [bx, by, bw, fh], main, l);
                 self.hits.push(([bx, by, bw, fh], hit));
             }
+        }
+    }
+
+    /// «Collega un account» (CardDAV).
+    fn account(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
+        self.hits.push(([x, y, w, h], Hit::Nothing));
+        let Some((f, at)) = self.conto.clone() else { return };
+        let (fs, lh, narrow) = (self.m.fs, self.m.lh, self.narrow());
+        let pad = if narrow { 12 } else { 24 };
+        let (cw, fh) = ((w - 2 * pad).min(fs * 40), lh + 8);
+        let cx = x + (w - cw) / 2;
+        let mut yy = y + pad;
+        label(o, cx, yy, 0, (fs * 6 / 5) as u8, TEXT, 1, "Collega un account");
+        para(o, [cx, yy + lh + 6, cw, lh * 2 + 4], 0, TEXT2, "I contatti si allineano col tuo server (CardDAV). Con iCloud e Yahoo serve la password per le app.");
+        yy += lh * 3 + 14;
+        for (k, (nome, cosa)) in [("Indirizzo", "nome@esempio.it"), ("Password", "Password per le app"), ("Server", "Vuoto: lo trovo da me")].into_iter().enumerate() {
+            label(o, cx, yy, 0, 0, TEXT2, 0, nome);
+            let fr = [cx, yy + lh, cw, fh];
+            // La password non si legge a schermo.
+            let visto = if k == 1 { "•".repeat(f[k].chars().count()) } else { f[k].clone() };
+            campo_con(o, fr, (at == k) as u8, &visto, cosa);
+            self.hits.push((fr, Hit::Field(k)));
+            yy += lh + fh + 8;
+        }
+        let bw = (cw - 8) / 2;
+        for (k, (l, main, hit)) in [("Annulla", false, Hit::Cancel), ("Collega", true, Hit::Done)].into_iter().enumerate() {
+            let r = [cx + k as i32 * (bw + 8), yy + 6, bw, lh + 12];
+            button(o, r, main, l);
+            self.hits.push((r, hit));
         }
     }
 
@@ -319,6 +356,9 @@ impl Rubrica {
             if self.ed.is_some() {
                 return self.editor(o, [0, 0, w, h]);
             }
+            if self.conto.is_some() {
+                return self.account(o, [0, 0, w, h]);
+            }
             if self.dup {
                 return self.dups(o, [0, 0, w, h]);
             }
@@ -334,6 +374,8 @@ impl Rubrica {
         let r = [lw + 1, 0, w - lw - 1, h];
         if self.ed.is_some() {
             self.editor(o, r)
+        } else if self.conto.is_some() {
+            self.account(o, r)
         } else if self.dup {
             self.dups(o, r)
         } else {
@@ -378,6 +420,10 @@ impl Rubrica {
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);
             item(o, 6, self.book.is_empty() as u8, "", "Esporta in Documenti (.vcf)");
+            o.push(3);
+            item(o, 15, 0, "Ctrl K", "Collega un account…");
+            item(o, 16, !self.sync.attivo() as u8, "", "Sincronizza ora");
+            item(o, 17, !self.sync.attivo() as u8, "", "Scollega");
             menu(o, "Vista");
             item(o, 10, !self.surname as u8 * 2, "", "Ordina per nome");
             item(o, 11, self.surname as u8 * 2, "", "Ordina per cognome");
@@ -386,7 +432,11 @@ impl Rubrica {
             item(o, 13, self.pairs().is_empty() as u8, "", "Doppioni…");
             item(o, 14, self.groups().is_empty() as u8, "Ctrl G", "Gruppo dopo");
             let sheet = self.page && self.cur().is_some();
-            if self.narrow() && (self.dup || sheet) {
+            if self.narrow() && self.conto.is_some() {
+                verb(o, 33, 0, 4, "Esc", "Indietro");
+                o.push(8);
+                put_str(o, "Account");
+            } else if self.narrow() && (self.dup || sheet) {
                 verb(o, 33, 0, 4, "Esc", "Indietro");
                 if sheet && !self.dup {
                     verb(o, 2, none, 11, "Invio", "Modifica");
@@ -399,7 +449,7 @@ impl Rubrica {
                     verb(o, 2, none, 11, "Invio", "Modifica");
                 }
             }
-            if !self.dup && !(self.narrow() && sheet) {
+            if self.conto.is_none() && !self.dup && !(self.narrow() && sheet) {
                 let n = if self.find.trim().is_empty() { 0 } else { self.ids().count() };
                 cerca(o, self.finding, &self.find, 0, n);
                 for (s, n, f) in if self.finding || !self.find.is_empty() { self.filtri() } else { Vec::new() } {

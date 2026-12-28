@@ -99,7 +99,7 @@ fn blocco(b: &mut Bit, o: &mut Vec<u8>, max: usize) -> Option<()> {
 pub fn intero(b: &[u8], max: usize) -> Option<Vec<u8>> {
     let (mut b, mut o) = (Bit::new(b.strip_prefix(b"BZh")?.get(1..)?, false), Vec::new());
     loop {
-        let segno = b.prendi(24)? << 24 | b.prendi(24)?;
+        let segno = (b.prendi(24)? as u64) << 24 | b.prendi(24)? as u64;
         b.prendi(16)?;
         b.prendi(16)?;
         match segno {
