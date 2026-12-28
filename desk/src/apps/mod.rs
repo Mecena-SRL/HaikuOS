@@ -40,6 +40,7 @@ pub mod server;
 #[cfg(feature = "disks")]
 pub mod dischi;
 pub mod griglia;
+pub mod griglia_carta;
 pub mod scena;
 pub mod inizio;
 pub mod iso;

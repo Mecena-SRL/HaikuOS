@@ -25,7 +25,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14); `bytes.rs` copie, riempimenti e confronti SSE2, le `memcpy` del kernel x86 (`mem.rs`), test inline |
 | `unimem/` | `no_std` lib, senza heap | `chacha20poly1305` | memoria unificata: RAM, RAM compressa, VRAM, SSD; la usa `x86/kernel` (`unimem.rs`) per le app in ring 3 (`docs/fusion-memory.md` §7) |
 | `apps/grafici/` | no_std + alloc | libm | grafici (colonne, barre, linee, torta): dati e rettangolo → forme su una `Tela`; `desk/src/grafico.rs` la disegna col pittore (Griglia; poi Carta e Scena) |
-| `apps/grigliacore/` | no_std + alloc | office (zip, inflate), libm | cuore di Griglia: fogli sparsi (1M×16k), formule (57 funzioni, fra fogli), formati e stili, annulla, csv/xlsx/ods; confrontato con LibreOffice |
+| `apps/grigliacore/` | no_std + alloc | office (zip, inflate), libm | cuore di Griglia: fogli sparsi (1M×16k), formule (circa 100 funzioni, fra fogli), filtri, celle unite, evidenziazioni (`extra.rs`); elenco c’è/manca in `docs/griglia.md`, formati e stili, annulla, csv/xlsx/ods; confrontato con LibreOffice |
 | `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
 | `sim/` (formati) | - | - | rimossi: duplicavano `office/` |
 | `office/src/snappy.rs` | host, no_std | - | Snappy a blocchi, test inline |

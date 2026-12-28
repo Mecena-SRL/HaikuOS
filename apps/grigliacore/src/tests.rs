@@ -151,3 +151,59 @@ fn i_grafici_vanno_in_excel_e_seguono_le_righe() {
     b.undo(false);
     assert!(b.sheets[0].grafici.is_empty());
 }
+
+#[test]
+fn funzioni_di_ogni_giorno() {
+    let mut b = Book::new();
+    for (r, row) in [["Anna", "Nord", "10"], ["Bruno", "Sud", "20"], ["Carla", "Nord", "30"]].iter().enumerate() {
+        for (c, t) in row.iter().enumerate() {
+            b.set(0, r as u32, c as u16, t);
+        }
+    }
+    let mut vale = |f: &str| {
+        b.set(0, 9, 0, f);
+        b.shown(0, 9, 0, false)
+    };
+    for (f, v) in [
+        ("=SUMIFS(C1:C3,B1:B3,\"nord\",C1:C3,\">10\")", "30"),
+        ("=COUNTIFS(B1:B3,\"Nord\")", "2"),
+        ("=MAXIFS(C1:C3,B1:B3,\"Nord\")", "30"),
+        ("=XLOOKUP(\"Bruno\",A1:A3,C1:C3)", "20"),
+        ("=XLOOKUP(\"Zoe\",A1:A3,C1:C3,\"no\")", "no"),
+        ("=IFS(C1>100,1,C1>5,2)", "2"),
+        ("=TEXTJOIN(\", \",TRUE,A1:A3)", "Anna, Bruno, Carla"),
+        ("=TEXT(DATE(2026,12,28),\"gg/mm/aaaa\")", "28/12/2026"),
+        ("=EOMONTH(DATE(2026,1,15),1)-DATE(2026,2,28)", "0"),
+        ("=DATEDIF(DATE(2000,5,10),DATE(2026,5,9),\"Y\")", "25"),
+        ("=NETWORKDAYS(DATE(2026,12,28),DATE(2027,1,3))", "5"),
+        ("=SUBTOTAL(9,C1:C3)", "60"),
+        ("=SEARCH(\"r*o\",\"Bruno\")", "2"),
+        ("=PROPER(\"mario ROSSI\")", "Mario Rossi"),
+        ("=CEILING(11,5)+FLOOR(11,5)+TRUNC(2.9)+ROW(B7)", "34"),
+    ] {
+        assert_eq!(vale(f), v, "{f}");
+    }
+}
+
+#[test]
+fn filtri_unite_e_colori() {
+    use crate::{Extra, Filtro, Regola};
+    let mut b = Book::new();
+    for (r, t) in ["Zona", "Nord", "Sud", "Nord"].iter().enumerate() {
+        b.set(0, r as u32, 0, t);
+        if r > 0 { b.set(0, r as u32, 1, &alloc::format!("{}", r as i32 * 10 - 15)); }
+    }
+    let mut e = Extra { filtro: Some(Filtro { area: (0, 0, 3, 1), tieni: Default::default() }), unite: alloc::vec![(5, 0, 5, 2)], regole: alloc::vec![((1, 1, 3, 1), Regola::Negativi), ((1, 1, 3, 1), Regola::Barre)], ..Extra::default() };
+    e.filtro.as_mut().unwrap().tieni.insert(0, ["Nord".into()].into());
+    b.filtra(0, &mut e, true);
+    assert_eq!(e.hidden.iter().copied().collect::<alloc::vec::Vec<_>>(), [2]);
+    b.set_extra(0, e.clone());
+    b.commit();
+    assert_eq!(b.valori(0, 0, true), ["Nord", "Sud"]);
+    let q = b.condizioni(0);
+    assert_eq!((b.tinta(0, 1, 1, &q).fondo, b.tinta(0, 3, 1, &q).barra), (Some(0xFFC7CE), Some(1000)));
+    let back = crate::file::read("x.xlsx", &crate::file::write(&b, "x.xlsx").unwrap()).unwrap();
+    assert_eq!(back.sheets[0].extra, e);
+    b.splice(0, true, 0, 1);
+    assert_eq!((b.sheets[0].extra.unite[0], b.sheets[0].extra.filtro.as_ref().unwrap().area), ((6, 0, 6, 2), (1, 0, 4, 1)));
+}
