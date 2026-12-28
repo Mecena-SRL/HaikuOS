@@ -219,7 +219,8 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 | UAS | manca: si usa Bulk-Only, più lento |
 | Tastiere e mouse con protocollo boot | ci sono; quelli solo «report» no |
 | Stampanti | quelle con IPP su USB ([peripheral-classes.md](peripheral-classes.md) §9); le altre riconosciute, non attive |
-| Seriali USB, ADB | riconosciute, non attive nel kernel |
+| Telefoni Android (ADB) | comandi, file e app ([peripheral-classes.md](peripheral-classes.md) §11); mai un telefono vero |
+| Seriali USB | riconosciute, non attive nel kernel |
 | Dispositivi col protocollo segreto del produttore | non si possono usare senza documentazione |
 | USB4 e Thunderbolt 3, 4, 5 | manca il driver del controller (NHI) che apre i tunnel; pronti PCIe a caldo e blocco del DMA ([thunderbolt-usb4.md](thunderbolt-usb4.md)). Un dispositivo USB nella stessa presa può funzionare dal suo xHCI. **Da verificare** |
 | Dispositivi esterni che leggono la memoria (DMA) | bloccati: nell'immagine normale chi arriva a caldo su PCIe non parte |
