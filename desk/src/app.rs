@@ -599,6 +599,8 @@ pub struct Ctx<'a> {
     pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
+    /// Luminosità dello schermo, 150..=1000.
+    pub brightness: &'a mut i32,
     /// Avvisi nell'elenco.
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
