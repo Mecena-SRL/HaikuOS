@@ -68,12 +68,16 @@ pub enum AppKind {
     Proprieta,
     /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
     Diapason,
+    /// I giochi in finestra (app isolate, `apps/gioco.rs`); i numeri salvati non cambiano.
+    Chess,
+    Cards,
+    Wilkanoid,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 30] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
+pub const ALL_APPS: [AppKind; 33] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -88,6 +92,9 @@ impl AppKind {
             AppKind::Calculator => "Calcolatrice",
             AppKind::Dictionary => "Dizionario",
             AppKind::Studio => "Haiku Studio",
+            AppKind::Chess => "Scacchi",
+            AppKind::Cards => "Carte",
+            AppKind::Wilkanoid => "Wilkanoid",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
@@ -129,6 +136,9 @@ impl AppKind {
             AppKind::Calculator => AppIcon::Calculator,
             AppKind::Dictionary => AppIcon::Book,
             AppKind::Studio => AppIcon::Studio,
+            AppKind::Chess => AppIcon::Chess,
+            AppKind::Cards => AppIcon::Cards,
+            AppKind::Wilkanoid => AppIcon::Bricks,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
@@ -173,6 +183,9 @@ impl AppKind {
             AppKind::Editor => "testo editor note scrivere",
             AppKind::Calculator => "calcolatrice conti numeri",
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
+            AppKind::Chess => "scacchi gioco partita chess",
+            AppKind::Cards => "carte napoletane scopa briscola scopone gioco",
+            AppKind::Wilkanoid => "wilkanoid mattoni palla gioco arcade",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
