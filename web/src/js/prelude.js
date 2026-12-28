@@ -959,7 +959,7 @@ const shared = {
   structuredClone(v, o = undefined) {
     const who = "Failed to execute 'structuredClone' on 'Window'";
     if (arguments.length === 0) throw new T(`${who}: 1 argument required, but only 0 present.`);
-    return $.copy(v, o?.transfer === undefined ? [] : list(o.transfer), who);
+    return $.copyOf(v, o?.transfer === undefined ? [] : list(o.transfer), who);
   },
   reportError(e) {
     $.report(e);
@@ -1028,5 +1028,5 @@ def(Date.prototype, {
   },
 });
 
-return { asyncFromSync, awaitDone: async (value) => ({ value: await value, done: true }), domError, "<DOMException": (e) => [e.message, e.name], ">DOMException": (m, n) => new DOMException(m, n) };
+return { asyncFromSync, awaitDone: async (value) => ({ value: await value, done: true }), domError, "<DOMException": (e) => [e.message, e.name], ">DOMException": (m, n) => { const e = new DOMException(m, n); delete e.stack; return e; } };
 })

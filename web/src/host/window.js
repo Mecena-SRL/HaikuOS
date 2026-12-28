@@ -277,10 +277,10 @@ class History {
     if (v === "manual" || v === "auto") $.ownScroll(v === "manual");
   }
   pushState(s, _, url) {
-    $.visit($.copy(s, [], onto("History", "pushState")), url, false);
+    $.visit($.copyOf(s, [], onto("History", "pushState")), url, false);
   }
   replaceState(s, _, url) {
-    $.visit($.copy(s, [], onto("History", "replaceState")), url, true);
+    $.visit($.copyOf(s, [], onto("History", "replaceState")), url, true);
   }
   go(n = 0) {
     task($.step, +n);
@@ -320,7 +320,7 @@ for (const k of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveK
 const message = (to, data, more) => emit(to, "MessageEvent", "message", { data, origin: "", lastEventId: "", source: null, ports: [], ...more }, 0);
 const ceded = (o) => (Array.isArray(o) ? o : [...(o?.transfer ?? [])]), isPort = (x) => x instanceof MessagePort, onto = (name, f = "postMessage") => `Failed to execute '${f}' on '${name}'`;
 /** I dati copiati, e le porte che passano. */
-const send = (data, o, name) => ({ data: $.copy(data, ceded(o), onto(name)), ports: freeze(ceded(o).filter(isPort)) });
+const send = (data, o, name) => ({ data: $.copyOf(data, ceded(o), onto(name)), ports: freeze(ceded(o).filter(isPort)) });
 let join;
 class MessagePort extends EventTarget {
   #to = null;

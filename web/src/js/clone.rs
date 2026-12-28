@@ -287,17 +287,28 @@ impl Interp {
         }
         None
     }
+    /// Il nome della classe scritto nel suo prototipo.
+    fn tag(&mut self, o: O) -> String {
+        let k = self.atom("@@toStringTag");
+        let mut at = Some(o);
+        while let Some(p) = at {
+            if let Some(Value::Str(s)) = self.heap[p].props.get(&k).map(|p| &p.v) {
+                return s.as_str().into();
+            }
+            at = self.heap[p].proto;
+        }
+        "Object".into()
+    }
     /// Un valore che non si copia.
     #[inline(never)]
     fn firm(&mut self, who: &str, v: &Value) -> Result<(), Value> {
         let what = match v {
             Value::Obj(o) if *o == self.global => "#<Window>".into(),
             Value::Obj(o) => match self.heap[*o].kind {
-                Kind::Plain => match self.made_by(*o) {
-                    Some(c) if c == "MessagePort" => return self.dom_error("DataCloneError", &brief!("{who}: A MessagePort could not be cloned because it was not transferred.")),
-                    c => brief!("{} object", c.unwrap_or_default()),
+                Kind::Plain | Kind::Node(_) | Kind::Host(_) => match self.tag(*o) {
+                    c if c == "MessagePort" => return self.dom_error("DataCloneError", &brief!("{who}: A MessagePort could not be cloned because it was not transferred.")),
+                    c => brief!("{c} object"),
                 },
-                Kind::Node(_) | Kind::Host(_) => brief!("{} object", self.class_name(*o)),
                 Kind::Gen(_) => "[object Generator]".into(),
                 Kind::Iter(_) => "[object Array Iterator]".into(),
                 Kind::Prim(_) => "[object Symbol]".into(),
@@ -347,6 +358,15 @@ impl Interp {
             }
             ARR => self.melt_array(w)?,
             MAP | SET => self.melt_coll(w, *tag == MAP)?,
+            VIEW | DATA => self.melt_view(w, *tag == VIEW)?,
+            ERR => self.melt_error(w)?,
+            t => self.melt_rare(w, t)?,
+        })
+    }
+    /// Quelli rari a parte: la pila di chi scende in un valore profondo resta corta.
+    #[inline(never)]
+    fn melt_rare(&mut self, w: &mut Melt, tag: u8) -> Result<Option<Value>, Value> {
+        Ok(match tag {
             RE => {
                 let (Some(p), Some(f)) = (w.str().map(String::from), w.str().map(String::from)) else { return Ok(None) };
                 let Ok(r) = Regex::new(&p, &f, self.limit()) else { return Ok(None) };
@@ -364,8 +384,6 @@ impl Interp {
                 w.seen.push(Some(o));
                 Some(o.into())
             }
-            VIEW | DATA => self.melt_view(w, *tag == VIEW)?,
-            ERR => self.melt_error(w)?,
             PRIM => {
                 let at = w.seen.len();
                 w.seen.push(None);
@@ -473,6 +491,8 @@ impl Interp {
             if has >> i & 1 != 0 {
                 let Some(s) = w.str().map(Value::from) else { return Ok(None) };
                 self.set_raw(o, k, s, WC);
+            } else if i == 1 {
+                self.set_raw(o, k, Value::Undef, WC);
             }
         }
         if has & 4 != 0 {

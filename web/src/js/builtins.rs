@@ -397,7 +397,7 @@ pub static HELP: &[Def] = &[
     Def("len", 1, array::len), Def("species", 2, array::species), Def("gather", 2, array::gather), Def("sortText", 1, array::sort_text), Def("scatter", 4, array::scatter), Def("list", 1, array::list),
     Def("valid", 1, typed::valid), Def("typedSpecies", 1, typed::species_new), Def("typedCreate", 2, typed::create), Def("sortNum", 1, typed::sort_num), Def("clone", 1, typed::clone), Def("show", 1, show),
     Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin), Def("times", 0, times),
-    Def("apply", 3, proxy::r_apply), Def("copy", 3, clone::copy), Def("pack", 4, clone::pack), Def("unpack", 2, clone::unpack),
+    Def("apply", 3, proxy::r_apply), Def("copyOf", 3, clone::copy), Def("pack", 4, clone::pack), Def("unpack", 2, clone::unpack),
 ];
 
 impl Interp {
