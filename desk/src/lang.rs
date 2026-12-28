@@ -792,6 +792,7 @@ const EN: &[(&str, &str)] = &[
     ("Il disco non l'ha salvata: forse non c'è più posto.", "The disk did not save it: there may be no space left."),
     ("Il disco non risponde, o è pieno.", "The disk isn't responding, or it's full."),
     ("Il documento del foglio: nome, posto e sigilli. Da qui si torna a una versione di prima.", "The sheet's document: name, place and seals. From here you go back to an earlier version."),
+    ("Il documento è pieno: togli qualche immagine.", "The document is full: remove some images."),
     ("Il file .conf va nei Documenti, o incollato qui", "Put the .conf file in Documents, or paste it here"),
     ("Il file non c'è più", "The file is gone"),
     ("Il file non si legge.", "The file can't be read."),
