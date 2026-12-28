@@ -195,6 +195,14 @@ impl<'a> Package<'a> {
         (dati && self.files().all(|f| Sha256::digest(f.data).as_slice() == f.sha256)).then_some(m)
     }
 
+    /// Un sito come app: nessun programma, solo l'indirizzo (`site`) e l'icona. Come un gioco di soli dati
+    /// non ha codice da garantire: niente firma, niente permessi, lo apre il Browser.
+    pub fn sito(&self) -> Option<Manifest<'a>> {
+        let m = Manifest::parse(self.manifest).ok()?;
+        let dati = m.id.starts_with("sito.") && m.entry == "sito" && m.site.is_some() && m.origin == Origin::Haiku && m.caps.bits() == 0;
+        (dati && self.files().count() <= 1 && self.files().all(|f| Sha256::digest(f.data).as_slice() == f.sha256)).then_some(m)
+    }
+
     /// Catena (radice → sviluppatore), firma del pacchetto, digest di ogni file, manifest.
     pub fn verify(&self, root: &[u8; 32]) -> Result<Manifest<'a>, Error> {
         check(self.signed, self.sig, self.dev_key, self.chain, root)?;

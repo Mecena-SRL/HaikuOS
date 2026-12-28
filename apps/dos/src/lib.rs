@@ -2,18 +2,20 @@
 //! Chi lo usa gli dà i file (`add`), lancia un programma (`start`), lo fa andare a fette (`run`), gli porta tasti e
 //! mouse e legge l'immagine (`frame`). Il tempo è contato in istruzioni, quindi le prove si ripetono uguali.
 //! BIOS e DOS sono nostri: la tabella dei vettori punta a tappi (`HLT; IRET`) in F000, e lì risponde Rust.
-//! Non ci sono ancora: suono, XMS/EMS, DPMI, EXEC.
+//! Non ci sono ancora: XMS/EMS, DPMI, EXEC.
 #![no_std]
 extern crate alloc;
 
 mod bios;
 mod dos;
+mod sound;
 mod vga;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use x86cpu::*;
+pub use sound::RATE;
 
 /// Un file della macchina: percorso senza `C:\`, maiuscolo.
 pub struct File {
@@ -39,10 +41,14 @@ pub struct Hw {
     pit_half: Option<u8>,
     pit_latch: Option<u16>,
     pit_read_high: bool,
-    scans: VecDeque<u8>,
+    /// Codici in arrivo dalla tastiera: scansione e carattere.
+    scans: VecDeque<(u8, u8)>,
     port61: u8,
     /// L'ultimo codice della tastiera, sulla porta 60h.
     port60: u8,
+    /// Il carattere del codice sulla porta 60h: lo usa il BIOS.
+    ascii: u8,
+    sound: sound::Sound,
 }
 
 impl Hw {
@@ -72,6 +78,7 @@ impl Bus for Hw {
             0x60 => self.port60,
             0x61 => { self.port61 ^= 0x10; self.port61 }
             0x3c0..=0x3df => self.vga.input(port, self.time),
+            0x02 | 0x03 | 0x22a..=0x22e | 0x228 | 0x388 => self.sound.input(port, self.time),
             _ => 0xff,
         }) as u32
     }
@@ -100,7 +107,9 @@ impl Bus for Hw {
                     self.pit_next = self.ticks() + self.pit_div as u64;
                 }
             },
+            0x43 if v >> 6 == 2 => {}
             0x61 => self.port61 = v,
+            0x02 | 0x03 | 0x0a..=0x0c | 0x42 | 0x83 | 0x226 | 0x228 | 0x229 | 0x22c | 0x388 | 0x389 => self.sound.output(port, v, self.time),
             0x3c0..=0x3df => self.vga.output(port, v),
             _ => {}
         }
@@ -127,6 +136,9 @@ pub struct Pc {
     pub state: State,
     dos: dos::Dos,
     mouse: bios::Mouse,
+    /// Sequenza ANSI a metà e colore con cui scrive la console.
+    esc: Vec<u8>,
+    pen: u8,
 }
 
 /// Segmento dei tappi di BIOS e DOS.
@@ -141,7 +153,7 @@ impl Pc {
         let mut hw = Hw {
             ram: alloc::vec![0; 1 << 20], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
             pit_div: 0x10000, pit_next: 0x10000, pit_half: None, pit_latch: None, pit_read_high: false,
-            scans: VecDeque::new(), port61: 0, port60: 0,
+            scans: VecDeque::new(), port61: 0, port60: 0, ascii: 0, sound: sound::Sound::new(),
         };
         // Ogni vettore ha il suo tappo di 8 byte: HLT, IRET. Quello dell'orologio chiama anche INT 1Ch.
         for n in 0..256usize {
@@ -150,16 +162,23 @@ impl Pc {
             let stub: &[u8] = if n == 8 { &[0xf4, 0xcd, 0x1c, 0xcf] } else { &[0xf4, 0xcf] };
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
+        // La tastiera (INT 9) come il BIOS di un AT: legge il codice, lo offre a INT 15h (AH=4Fh, chi vuole lo prende
+        // o lo cambia), poi lo mette nel buffer e chiude l'interruzione.
+        let nine = [0x50, 0xe4, 0x60, 0xb4, 0x4f, 0xf9, 0xcd, 0x15, 0x73, 0x01, 0xf4, 0xb0, 0x20, 0xe6, 0x20, 0x58, 0xcf];
+        hw.ram[0xf0800..0xf0800 + nine.len()].copy_from_slice(&nine);
+        hw.ram[9 * 4..9 * 4 + 2].copy_from_slice(&[0, 8]);
         hw.ram[0xffffe] = 0xfc; // un AT
         // Area dati del BIOS: porte, memoria, colonne, righe.
         for (a, v) in [(0x400, 0x3f8), (0x410, 0x21), (0x413, 640), (0x44a, 80), (0x463, 0x3d4)] {
             hw.ram[a..a + 2].copy_from_slice(&u16::to_le_bytes(v));
         }
+        for a in [0x41a, 0x41c, 0x480] { hw.ram[a] = 0x1e; }
+        hw.ram[0x482] = 0x3e;
         hw.ram[0x484] = 24;
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), mouse: Default::default(),
+            dos: dos::Dos::new(), mouse: Default::default(), esc: Vec::new(), pen: 7,
         };
         pc.set_mode(3);
         pc
@@ -176,15 +195,18 @@ impl Pc {
 
     /// Un tasto premuto o lasciato: codice di scansione (tastiera americana XT) e carattere (0 se non ne ha).
     pub fn key(&mut self, scan: u8, ascii: u8, down: bool) {
-        self.hw.scans.push_back(if down { scan } else { scan | 0x80 });
-        // Il buffer del BIOS tiene 15 tasti.
-        if down && self.dos.typed.len() < 15 { self.dos.typed.push_back((scan, ascii)); }
+        self.hw.scans.push_back(if down { (scan, ascii) } else { (scan | 0x80, 0) });
         self.hw.irr |= 2;
     }
 
     /// Il mouse: spostamento in punti dello schermo e tasti (bit 0 sinistro, 1 destro).
     pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
         self.mouse.moved(dx, dy, buttons);
+    }
+
+    /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
+    pub fn audio(&mut self) -> Vec<i16> {
+        core::mem::take(&mut self.hw.sound.out)
     }
 
     /// L'immagine com'è adesso: larghezza, altezza e punti `0x00RRGGBB`.
@@ -216,7 +238,7 @@ impl Pc {
                     Err(Stop::Int(n)) => self.cpu.interrupt(&mut self.hw, n),
                     // Un HLT in F000 è un tappo: risponde chi sta qui. Altrove si aspetta un'interruzione.
                     Err(Stop::Halt) if self.cpu.seg[CS].sel == ROM => {
-                        let n = ((self.cpu.ip - 1) / 8) as u8;
+                        let n = if self.cpu.ip > 0x800 { 9 } else { ((self.cpu.ip - 1) / 8) as u8 };
                         if !self.service(n) {
                             // Non è ancora ora: si resta sul tappo, con le interruzioni aperte.
                             self.cpu.ip -= 1;
@@ -240,6 +262,9 @@ impl Pc {
                 self.hw.pit_next = (self.hw.pit_next + self.hw.pit_div as u64).max(now);
             }
             if !self.hw.scans.is_empty() { self.hw.irr |= 2; }
+            while self.hw.sound.done < self.hw.time * RATE as u64 / 1_000_000 {
+                if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
+            }
         }
         self.state
     }
@@ -253,7 +278,7 @@ impl Pc {
         if self.hw.isr & (2u16.pow(line as u32 + 1) - 1) as u8 != 0 { return; }
         self.hw.irr &= !(1 << line);
         self.hw.isr |= 1 << line;
-        if line == 1 { self.hw.port60 = self.hw.scans.pop_front().unwrap_or(0); }
+        if line == 1 { (self.hw.port60, self.hw.ascii) = self.hw.scans.pop_front().unwrap_or((0, 0)); }
         self.cpu.interrupt(&mut self.hw, 8 + line);
     }
 }

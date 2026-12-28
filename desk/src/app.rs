@@ -80,12 +80,16 @@ pub enum AppKind {
     Impero,
     Taverna,
     Flipper,
+    /// Assistente: la chat dell'IA locale; in fondo, i numeri salvati non cambiano.
+    Assistente,
+    /// Il DOS in finestra (`apps/dos-finestra`): si apre da un file, fuori da `ALL_APPS`.
+    Dos,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 40] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero];
+pub const ALL_APPS: [AppKind; 41] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -125,6 +129,7 @@ impl AppKind {
             AppKind::Scena => "Scena",
             AppKind::Isolata => "Punto",
             AppKind::Messages => "Messaggi",
+            AppKind::Assistente => "Assistente",
             AppKind::Camera => "Fotocamera",
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
@@ -135,6 +140,7 @@ impl AppKind {
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
+            AppKind::Dos => "DOS",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -161,6 +167,7 @@ impl AppKind {
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
+            AppKind::Dos => AppIcon::Terminal,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -174,7 +181,7 @@ impl AppKind {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Punto,
-            AppKind::Messages => AppIcon::Messages,
+            AppKind::Messages | AppKind::Assistente => AppIcon::Messages,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
@@ -191,6 +198,7 @@ impl AppKind {
     pub fn keywords(self) -> &'static str {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
+            AppKind::Dos => "dos giochi programmi com exe",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -219,6 +227,7 @@ impl AppKind {
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
+            AppKind::Assistente => "assistente ia intelligenza artificiale chat domanda",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
             AppKind::Officina => "officina costruttore editor programmi app crea schermate database gestionale filo",
@@ -262,6 +271,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("pptx") || ext.eq_ignore_ascii_case("odp")) {
         AppKind::Scena
+    } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
+        AppKind::Dos
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
@@ -302,6 +313,10 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
+    // Uno zip può essere un gioco del DOS.
+    if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && estensione(name) == "zip" {
+        v.push(AppKind::Dos);
+    }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
@@ -673,6 +688,8 @@ pub struct Ctx<'a> {
     pub menu: bool,
     /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
     pub ctrl: bool,
+    /// C'è un trackpad che conta le dita: le Impostazioni ne mostrano le scelte.
+    pub trackpad: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -1097,6 +1114,8 @@ pub trait App {
         Cursor::Arrow
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
+    /// Rotella di lato (Maiusc e rotella, o due dita sul trackpad): positivo verso l'inizio.
+    fn wheel_x(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
     fn key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) -> bool {
         false
     }

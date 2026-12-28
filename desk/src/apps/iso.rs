@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 27] = [
+pub const PROGS: [Prog; 28] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -59,10 +59,14 @@ pub const PROGS: [Prog; 27] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Il DOS (`apps/dos-finestra`): si apre con il file da eseguire.
+    Prog { title: "DOS", w: 800, h: 600, kind: AppKind::Dos, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
-pub const RAPIDA: u8 = 26;
+/// Il DOS in finestra.
+pub const DOS: u8 = 26;
+pub const RAPIDA: u8 = 27;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -125,6 +129,8 @@ pub const APP_IDS: u16 = 4000;
 const GIU: u16 = APP_IDS - 1;
 /// Voci di «Manda a…»: 13 numeri da qui.
 const MANDA: u16 = 3800;
+/// Voci del menu «Allega» di Posta.
+const ALLEGA: u16 = 3820;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -303,6 +309,7 @@ pub struct Iso {
     resto: alloc::vec::Vec<u8>,
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
+    allegabili: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// Archivi: i pezzi di un file che sta scrivendo (op 26).
@@ -358,7 +365,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -733,6 +740,33 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 62 {
+            // Foto di una persona (solo Contatti): `h` = il file da cui prenderla, o a pezzi (`off` = byte in
+            // tutto, 0 = via); `off` = MAX: il nome nuovo di chi si chiamava come il pezzo.
+            if self.info().kind != AppKind::Contacts {
+                return None;
+            }
+            let nome = name?;
+            let pezzo = d.get(1 + nome.len()..)?;
+            if off == u32::MAX {
+                crate::rubrica_dati::rinomina_foto(core::str::from_utf8(pezzo).ok()?, nome);
+                return Some(alloc::vec::Vec::new());
+            }
+            let dati = if h != 0 {
+                let f = *self.files.get(h as usize - 1).filter(|&&f| cx.fs.exists(f))?;
+                crate::importa::jpeg_of(cx.fs, f)?.1
+            } else {
+                if off > 4 << 20 {
+                    return None;
+                }
+                self.allegato.extend_from_slice(pezzo);
+                if self.allegato.len() < off as usize {
+                    return Some(alloc::vec::Vec::new());
+                }
+                core::mem::take(&mut self.allegato)
+            };
+            return crate::rubrica_dati::metti_foto(nome, &dati).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 60 | 61) {
             // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
             // 61 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
@@ -754,7 +788,7 @@ impl Iso {
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
         }
-        if op == 43 {
+        if op == 42 {
             // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
             if self.info().kind != AppKind::Mail || off > 32 << 20 {
                 return None;
@@ -768,6 +802,42 @@ impl Iso {
                 cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
             }
             return Some(alloc::vec::Vec::new());
+        }
+        if op == 43 {
+            // Posta, «Allega»: il file lo sceglie l'utente fra i più recenti; l'app vede solo quello.
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            let fs = &*cx.fs;
+            let mut v: alloc::vec::Vec<Id> = [fs.docs, fs.downloads, fs.pictures]
+                .into_iter()
+                .flat_map(|d| fs.sorted(d, crate::fs::Sort::Name, false))
+                .filter(|&f| matches!(fs.node(f).kind, Kind::Text(_) | Kind::Code(_) | Kind::Rich(_) | Kind::Office(_) | Kind::Image { .. }))
+                .collect();
+            v.sort_by_key(|&f| u32::MAX - fs.node(f).mtime);
+            v.truncate(12);
+            let voci = v.iter().enumerate().map(|(k, &f)| crate::app::MenuItem::vera(fs.node(f).name.clone(), ALLEGA + k as u16)).collect();
+            self.allegabili = v;
+            self.chiedi = Some(Chiede::Menu(voci, self.at.0 + 160, self.at.1 + 8));
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 44 {
+            // Il file scelto: nome e byte, un pezzo da `off`.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            if self.info().kind != AppKind::Mail {
+                return None;
+            }
+            if off == 0 {
+                let (nome, dati) = match &cx.fs.node(f).kind {
+                    Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => (cx.fs.node(f).name.clone(), t.clone().into_bytes()),
+                    Kind::Office(v) => (cx.fs.node(f).name.clone(), v.clone()),
+                    _ => crate::importa::jpeg_of(cx.fs, f)?,
+                };
+                let n = cut(&nome, 100);
+                self.allegato = [&[n.len() as u8][..], n, &dati].concat();
+            }
+            let resto = self.allegato.get(off as usize..)?;
+            return Some(resto[..resto.len().min(4096)].to_vec());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
@@ -996,7 +1066,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music) && !fs.node(f).name.ends_with(".hpk")) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music | AppKind::Mail) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -1245,6 +1315,14 @@ impl App for Iso {
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(&f) = id.checked_sub(ALLEGA).and_then(|k| self.allegabili.get(k as usize)) {
+            if !self.files.contains(&f) {
+                self.files.push(f);
+            }
+            let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
+            self.told = self.told.max(h);
+            return self.send(KEY_OPEN | h as u32);
+        }
         if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
             if let Some(&chat) = self.persone.get(k as usize) {
                 crate::messaggi_dati::share_to(chat);

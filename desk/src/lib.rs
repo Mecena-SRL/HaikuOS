@@ -33,6 +33,7 @@ pub mod net;
 pub mod officina;
 pub mod oggetti;
 pub mod pacchetti;
+pub mod sito;
 pub mod paint;
 pub mod perms;
 pub mod player;

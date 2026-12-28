@@ -18,17 +18,27 @@ Una per persona, in vCard: `Library/Contacts.vcf` (nella casa cifrata se c'è un
 
 Chi la legge usa `Book::read_vcard` (`haiku-phonecore`). Oggi: Telefono (la rilegge ogni minuto). Fino a 2000 persone.
 
+## Sincronizzazione (CardDAV)
+☰ → «Collega un account» (Ctrl+K): indirizzo, password per le app, server (vuoto = si indovina: iCloud, Yahoo, Fastmail, o il dominio). L'account è quello comune con Posta. Si allinea all'apertura, a ogni «Sincronizza ora» e ogni 15 minuti a app aperta (`apps/contatticore/src/sync.rs`, `apps/davcore`).
+
+- Cambiata da una parte sola: va dall'altra. Da tutte e due: restano due schede (la pagina dei doppioni le unisce).
+- Se il server risponde vuoto, o la rubrica qui è vuota, non cancella nulla.
+- Le foto che stanno sul server restano sul server.
+- Google non c'è (vuole l'accesso dal browser). Provato solo col server finto `tools/dav-prova.py`, mai con un fornitore vero.
+- Solo la prima rubrica del server. Lo stato sta in fondo a `Contacts.vcf`.
+
+## Foto
+Le tiene il sistema (`Contacts.photos`, 96×96, per nome) e le disegna nei ritratti di ogni app. Arrivano dai `.vcf`, dal server, o aprendo un'immagine con Contatti (va alla persona scelta); ☰ «Togli la foto». File op 62, solo Contatti. Per ora restano qui: non vanno nel `.vcf` esportato né sul server (le foto che sono già sul server restano lì).
+
 ## C'è
-Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · etichette Cellulare, Casa, Lavoro (toccando il nome del campo o Ctrl+T) · cognome vero · i biglietti tornano com'erano (UID, soprannome, altri indirizzi: fino a 4 KB a persona) · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti · rubrica di sistema con permesso.
+Elenco con preferiti e lettere · Cerca e filtri · scheda con Chiama, Messaggio, Posta · modifica sul posto · 4 numeri e 4 email · compleanno con gli anni · etichette Cellulare, Casa, Lavoro (toccando il nome del campo o Ctrl+T) · cognome vero · i biglietti tornano com'erano (UID, soprannome, altri indirizzi: fino a 4 KB a persona) · gruppi · doppioni con Annulla · importa ed esporta `.vcf` · schermi stretti · rubrica di sistema con permesso · CardDAV a due sensi · foto delle persone.
 
 ## Manca, in ordine
-1. CardDAV con gli account comuni (`apps/davcore`, condiviso col Calendario).
-2. Foto delle persone (`PHOTO`, per ora scartata).
-3. «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti», «Al Calendario», persona scelta dal Telefono.
-4. Posta, Messaggi, Calendario e Foto che leggono la rubrica (ognuno nel suo thread).
+1. «Con Giulia» (chiamate e messaggi nella scheda), «Scrivi a tutti», «Al Calendario», persona scelta dal Telefono.
+2. Posta, Messaggi, Calendario e Foto che leggono la rubrica (ognuno nel suo thread).
 
 ## Scelto di non fare
-Più rubriche separate (bastano i gruppi) · account social · chiamate e chat dentro Contatti (le fanno le loro app).
+Più rubriche separate (bastano i gruppi) · sincronizzare ad app chiusa · account social · chiamate e chat dentro Contatti (le fanno le loro app).
 
 ## Prove
 `cargo test` in `apps/contatticore` e `desk` · `x86/scripts/test-contatti.sh` (nel sistema avviato).

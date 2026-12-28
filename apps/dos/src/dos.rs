@@ -12,8 +12,6 @@ const LOW: u16 = 0x0800;
 const TOP: u16 = 0xa000;
 
 pub(crate) struct Dos {
-    /// I tasti premuti che il programma non ha ancora letto: scansione e carattere.
-    pub typed: VecDeque<(u8, u8)>,
     /// Blocchi di memoria presi: (segmento, paragrafi), in ordine.
     blocks: Vec<(u16, u16)>,
     /// File aperti (dal numero 5 in su): quale e dove si è arrivati.
@@ -23,13 +21,15 @@ pub(crate) struct Dos {
     dta: (u16, u16),
     /// Ricerche in corso: (quanti già visti, modello).
     finds: Vec<(usize, String)>,
+    /// La seconda metà di un tasto senza carattere, ancora da leggere.
+    extended: Option<u8>,
     /// La riga che `0Ah` sta raccogliendo.
     line: Vec<u8>,
 }
 
 impl Dos {
     pub(crate) fn new() -> Dos {
-        Dos { typed: VecDeque::new(), blocks: Vec::new(), open: Vec::new(), cwd: String::new(), psp: LOW, dta: (LOW, 0x80), finds: Vec::new(), line: Vec::new() }
+        Dos { extended: None, blocks: Vec::new(), open: Vec::new(), cwd: String::new(), psp: LOW, dta: (LOW, 0x80), finds: Vec::new(), line: Vec::new() }
     }
     /// Il primo buco di almeno `size` paragrafi, o il più grande se non c'è: (segmento, quanti).
     fn gap(&self, size: u16) -> (u16, u16) {
@@ -102,7 +102,8 @@ impl Pc {
         let path = self.path(name);
         let image = self.find_file(&path).map(|i| self.files[i].data.clone()).ok_or("il programma non c'è")?;
         let dir = path.rsplit_once('\\').map_or("", |p| p.0);
-        self.dos = Dos { typed: core::mem::take(&mut self.dos.typed), cwd: dir.into(), ..Dos::new() };
+        self.esc.clear();
+        self.dos = Dos { cwd: dir.into(), ..Dos::new() };
         // Ambiente: le variabili, poi il percorso del programma.
         let env = LOW;
         let mut block = b"COMSPEC=C:\\COMMAND.COM\0PATH=C:\\\0BLASTER=A220 I7 D1 T3\0\0\x01\0C:\\".to_vec();
@@ -174,11 +175,12 @@ impl Pc {
     fn handle(&mut self, h: u16) -> Option<(usize, usize)> { *self.dos.open.get((h as usize).checked_sub(5)?)? }
 
     fn typed_char(&mut self) -> Option<u8> {
-        let &(scan, ascii) = self.dos.typed.front()?;
+        if let Some(scan) = self.dos.extended.take() { return Some(scan); }
+        let k = self.typed()?;
+        self.untype();
         // Un tasto senza carattere arriva in due letture: zero, poi la scansione.
-        if ascii == 0 && scan != 0 { self.dos.typed[0] = (0, scan); return Some(0); }
-        self.dos.typed.pop_front();
-        Some(ascii)
+        if k as u8 == 0 { self.dos.extended = Some((k >> 8) as u8); }
+        Some(k as u8)
     }
 
     pub(crate) fn int21(&mut self) -> bool {
@@ -190,19 +192,19 @@ impl Pc {
             0x4c => self.quit(al),
             0x01 | 0x07 | 0x08 => {
                 let Some(c) = self.typed_char() else { return false };
-                if f == 1 { self.teletype(c); }
+                if f == 1 { self.console(c); }
                 self.set_al(c);
             }
-            0x02 => { self.teletype(dx as u8); self.set_al(dx as u8); }
+            0x02 => { self.console(dx as u8); self.set_al(dx as u8); }
             0x06 => {
-                if dx as u8 != 0xff { self.teletype(dx as u8); return true; }
+                if dx as u8 != 0xff { self.console(dx as u8); return true; }
                 let c = self.typed_char();
                 self.answer(ZF, c.is_none());
                 self.set_al(c.unwrap_or(0));
             }
             0x09 => for i in 0..=0xffffu16 {
                 let a = self.at(DS, dx.wrapping_add(i));
-                match self.peek(a, 1) as u8 { b'$' => break, c => self.teletype(c) }
+                match self.peek(a, 1) as u8 { b'$' => break, c => self.console(c) }
             },
             0x0a => {
                 let buf = self.at(DS, dx);
@@ -223,9 +225,10 @@ impl Pc {
                 }
                 return false;
             }
-            0x0b => self.set_al(if self.dos.typed.is_empty() { 0 } else { 0xff }),
+            0x0b => { let any = self.dos.extended.is_some() || self.typed().is_some(); self.set_al(if any { 0xff } else { 0 }) },
             0x0c => {
-                self.dos.typed.clear();
+                self.dos.extended = None;
+                while self.typed().is_some() { self.untype(); }
                 if matches!(al, 1 | 6 | 7 | 8 | 0x0a) {
                     self.set(AX, (al as u16) << 8 | al as u16);
                     return false;
@@ -310,7 +313,7 @@ impl Pc {
                         file.dirty = true;
                         self.dos.open[bx as usize - 5] = Some((i, pos + bytes.len()));
                     }
-                    None if bx == 1 || bx == 2 => for &c in &bytes { self.teletype(c) },
+                    None if bx == 1 || bx == 2 => for &c in &bytes { self.console(c) },
                     None => { self.fail(NO_HANDLE); return true; }
                 }
                 self.set(AX, cx);

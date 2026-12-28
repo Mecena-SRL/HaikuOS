@@ -37,7 +37,7 @@ Stima da questi numeri: se un programma passa l'80% del tempo nelle nostre libre
 | Programma ↓ / computer → | PC 64 bit | PC 32 bit | ARM 64 bit | ARM 32 bit |
 |---|---|---|---|---|
 | x86 64 bit | diretto | interprete, molto lento | traduttore | interprete |
-| x86 32 bit | **diretto** (modo compatibile, da fare) | diretto | traduttore | interprete |
+| x86 32 bit | **diretto** (modo compatibile: fatto per Linux, `cushion/src/compat.rs`; per Windows la base c'è) | diretto | traduttore | interprete |
 | x86 16 bit (DOS, Windows 3.1) | interprete | interprete | interprete | interprete |
 | ARM 64 bit | traduttore (`apps/a64`) | interprete | diretto | interprete |
 | ARM 32 bit | interprete, poi traduttore | interprete | diretto se la CPU ha AArch32, se no interprete | diretto |
@@ -57,19 +57,20 @@ Si riconsidera al secondo traduttore veloce verso un altro processore (x86 → A
 In comune c'è solo la forma, per ogni processore ospite:
 - un crate `no_std` in `apps/` (`a64`, poi `x86cpu`, `a32`, `ppc`);
 - `Cpu` (i registri), `step` (un'istruzione: riferimento delle prove), `jit` solo dove le misure lo chiedono;
-- due uscite: `call` (funzione nostra, nativa) e `trouble` (chiamata di sistema, interrupt, errore).
+- due uscite: funzione nostra (nativa) e chiamata di sistema, interrupt o errore. `a64` le ha come puntatori (`call`, `trouble`),
+  `x86cpu` torna `Stop::{Int, Halt, Fault}` e passa memoria e porte dal trait `Bus`.
 
 La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora collegata ai caricatori).
 
 | Traduttore | Chi lo scrive | Lo usano anche |
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
-| `apps/x86cpu` (16/32 bit) | thread DOS | x86 su ARM |
+| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
 | `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
 
 ## Ordine
 
-1. x86 a 32 bit diretto sui PC a 64 bit: nessun traduttore, sblocca molti programmi Windows e Linux.
+1. x86 a 32 bit diretto sui PC a 64 bit: nessun traduttore, sblocca molti programmi Windows e Linux. Fatto per Linux ([compat-layer.md](compat-layer.md) §0).
 2. `a64` e `x86cpu` (thread Mac e DOS).
 3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
 4. 64 bit su computer a 32 bit: per ultimo.
@@ -78,9 +79,10 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Scheduler e processi |
-| Memoria PAE con W^X | App in sandbox e chiamate di sistema |
-| Eccezioni, mappa E820, pagine libere (fino a 1 GB), heap | Più core, driver, scrivania |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Disco: documenti salvati, installazione |
+| Memoria PAE con W^X, heap, eccezioni, timer | Rete, audio, USB |
+| Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
+| La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
 
-È ancora piccolo rispetto alle 35.000 righe del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
-Non dipende dai traduttori.
+Provato con `x86/scripts/test-i686.sh` in QEMU, mai su un PC vero.
+Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`).

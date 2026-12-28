@@ -62,10 +62,7 @@ fn faces(c: &[u8]) -> Vec<(Place, u16)> {
 /// Lo schermo a tocco o il puntatore assoluto della configurazione `c`, se c'è. Solo letture standard.
 pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Vec<Field>)> {
     for (at, len) in faces(c).into_iter().take(MAX_ASK) {
-        let Some(n) = hc.control(d, 0x81, 6, 0x2200, at.0 as u16, len) else {
-            hc.revive(d);
-            continue;
-        };
+        let Some(n) = hc.control(d, 0x81, 6, 0x2200, at.0 as u16, len) else { continue };
         let desc = hc.ctrl_buf(n.min(len as usize)).to_vec();
         let mut f = alloc::vec![Field::default(); 256];
         let Ok(n) = haiku_hid::parse(&desc, &mut f) else { continue };
@@ -119,7 +116,6 @@ impl Touch {
             && touch::set_mode(m, hc.ctrl_buf_mut(len as usize), touch::MODE_MULTI).is_ok()
             && hc.control(d, 0x21, 0x09, at, iface as u16, len).is_some();
         if !ok {
-            hc.revive(d);
             crate::kprintln!("[avviso] schermo a tocco: il modo a più dita non si imposta");
         }
     }

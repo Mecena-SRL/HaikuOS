@@ -30,6 +30,7 @@ mod barra;
 mod blocco;
 mod giorno;
 mod indice;
+mod mac;
 pub(crate) use indice::quando;
 mod isole;
 mod lavori;
@@ -627,6 +628,10 @@ pub struct Desk {
     pub power: Option<fn(bool, &str)>,
     /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
     pub can_sleep: bool,
+    /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
+    pub mac: bool,
+    /// C'è un trackpad che conta le dita (lo dice il kernel).
+    pub trackpad: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -796,6 +801,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
             ctrl: $s.mods.ctrl,
+            trackpad: $s.trackpad,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             siti: &$s.siti,
@@ -989,6 +995,8 @@ impl Desk {
             home: None,
             power: None,
             can_sleep: false,
+            mac: false,
+            trackpad: false,
             sleep: false,
             battery: None,
             reset_pw: None,
@@ -1342,6 +1350,7 @@ impl Desk {
             AppKind::Disks => Box::new(apps::about::About::new()),
             // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
+            AppKind::Dos => Box::new(apps::iso::Iso::with_file(apps::iso::DOS, file)),
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
@@ -1368,6 +1377,7 @@ impl Desk {
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
+            AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
@@ -1380,7 +1390,10 @@ impl Desk {
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
-            AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            AppKind::Pkg(n) => match crate::pacchetti::app(n).and_then(|a| a.site) {
+                Some(url) => Box::new(apps::web::Web::sito(n, &url)),
+                None => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            },
         }
     }
 
@@ -3777,6 +3790,26 @@ impl Desk {
         }
         match ev {
             Event::Key(Key::Suono(t), _) => self.tono(t),
+            Event::Key(k, m) if self.mac => {
+                self.lone = 0;
+                let terminale = self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Terminal);
+                match mac::tasto(k, m, terminale) {
+                    mac::Mac::Tasto(k, m) => {
+                        self.mods = m;
+                        self.key(k, m)
+                    }
+                    mac::Mac::Azione(id) => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.menu_action(id)
+                        }
+                    }
+                    mac::Mac::Cerca => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.indice()
+                        }
+                    }
+                }
+            }
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
@@ -3787,6 +3820,7 @@ impl Desk {
                 self.tasto_su(Some(k))
             }
             Event::ModsDown(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
@@ -3796,6 +3830,7 @@ impl Desk {
                 }
             }
             Event::ModsUp(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
                 self.tasto_su(None);
@@ -5381,6 +5416,12 @@ impl Desk {
             return;
         }
         if let Some(i) = self.win_at(self.mx, self.my) {
+            if self.mods.shift {
+                let (x, y) = (self.mx, self.my);
+                let m = self.meta(i);
+                let mut cx = ctx!(self);
+                return self.wins[i].app_in(m, x, y).wheel_x(&mut cx, x, y, d);
+            }
             if self.rotella_schede(i, d) {
                 return;
             }
@@ -9475,6 +9516,7 @@ const NEW_SHEETS: [(AppKind, &str); 4] = [(AppKind::Documents, "Documento"), (Ap
 fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
+        AppKind::Dos => "Programmi e giochi del DOS",
         AppKind::Photos => "Galleria fotografica",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
@@ -9508,6 +9550,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
+        AppKind::Assistente => "L'IA del computer",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",

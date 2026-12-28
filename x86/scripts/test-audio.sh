@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Il suono nel kernel, in QEMU: Intel HDA, AC97, virtio, nessuna scheda, la cuffia USB di QEMU (USB Audio 1) e
 # un'interfaccia da studio finta (USB Audio 2 col suo orologio, e MIDI: `usb-finta.py`), che si collega a
-# scrivania aperta e poi si stacca. Quando arriva una scheda, ogni
+# scrivania aperta e poi si stacca; una webcam finta (`usb-webcam-finta.py`), che dà immagine e voce insieme. Quando arriva una scheda, ogni
 # porta passa la prova dei driver, poi due secondi di nota a 1 kHz che finisce in un file WAV: qui si
 # controlla che sia intera, senza buchi. Richiede: KERNEL_FEATURES=audio-test scripts/build.sh
 # È un emulatore: gli anticipi misurati dicono che il motore funziona, non la latenza di una scheda vera.
@@ -27,17 +27,24 @@ one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
 fine="calcolato da un altro core" one core -smp 2 -device ich9-intel-hda -device hda-output,audiodev=snd0 &
 wait
 # Un'app isolata suona da un altro core, dentro la quota del monolite, e registra solo col permesso del microfono.
-# L'uscita è la cuffia USB (ha la precedenza sugli altoparlanti della scheda col microfono).
-fine="audio di un'app isolata" one app -smp 3 -device qemu-xhci -device usb-audio,audiodev=snd0 -device ich9-intel-hda -device hda-micro,audiodev=muta
+# L'uscita è la cuffia USB (ha la precedenza sugli altoparlanti della scheda col microfono), dietro un hub.
+fine="audio di un'app isolata" one app -smp 3 -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-audio,audiodev=snd0,bus=x.0,port=1.2 -device ich9-intel-hda -device hda-micro,audiodev=muta
 # Chi suona dal vivo ha un core che fa solo i giri della scheda, quattro per millesimo. Quattro core: da solo.
 fine="da un ingresso all'uscita" one vivo -smp 4 -device ich9-intel-hda -device hda-duplex,audiodev=muta
-# Da sola: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
-rm -f build/finta.sock
-python3 scripts/usb-finta.py build/finta.sock build/audio-studio-usb.wav --attacca 25 --stacca 42 >build/audio-finta.log 2>&1 &
-finta=$!
-for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
-fine="[usb] staccato" one studio -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f
-wait $finta
+# Da sole: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
+finto() { # nome, programma che fa il dispositivo e le sue opzioni
+  local nome=$1 prog=$2; shift 2
+  rm -f build/finta.sock
+  python3 scripts/$prog.py build/finta.sock "$@" >build/audio-$nome-usb.log 2>&1 &
+  local pid=$!
+  for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
+  one $nome -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f ${con:-}
+  wait $pid
+}
+fine="[usb] staccato" finto studio usb-finta build/audio-studio-usb.wav --attacca 25 --stacca 42
+# La Fotocamera e il motore audio sullo stesso dispositivo: insieme, uno alla volta, staccato con tutti e due accesi, tornato.
+# Un core solo: l'app isolata, che registra dalla webcam, lo divide con la scrivania.
+con="-device ich9-intel-hda -device hda-output,audiodev=muta" fine="webcam 2, immagine e microfono" finto webcam usb-webcam-finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
 grep -a "calcolato da un altro core" build/audio-core.log | tr -d '\r'
@@ -57,11 +64,11 @@ sue = [(a, c) for a, c in note if abs(hz_di(a, c) - 600) < 6]; n = sum(c - a for
 print(f"nota di un'app isolata: {n:.3f} s in {len(sue)} pezzi")
 sys.exit(not (1.98 < n < 2.02 and len(sue) <= 2))
 P
-grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-finta.log || { echo "[ERRORE] MIDI"; bad=1; }
+grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-studio-usb.log || { echo "[ERRORE] MIDI"; bad=1; }
 # La tastiera suona da sé il pianoforte: un La a 440 Hz, pochi millesimi dopo il tasto.
 grep -qa "\[ok\] sintetizzatore: suono 0 pronto" build/audio-studio.log || { echo "[ERRORE] il pianoforte non è pronto"; bad=1; }
-grep "dal tasto al suono" build/audio-finta.log
-python3 - build/audio-finta.log build/audio-studio-usb.wav <<'P' || { echo "[ERRORE] tastiera MIDI"; bad=1; }
+grep "dal tasto al suono" build/audio-studio-usb.log
+python3 - build/audio-studio-usb.log build/audio-studio-usb.wav <<'P' || { echo "[ERRORE] tastiera MIDI"; bad=1; }
 import array, re, sys, wave
 n, ms = re.search(r"suono: (\d+) note, di solito ([\d.]+) ms", open(sys.argv[1]).read()).groups()
 w = wave.open(sys.argv[2]); hz = w.getframerate(); x = array.array("h", w.readframes(w.getnframes()))
@@ -71,6 +78,8 @@ p = max(range(hz // 1000, hz // 200), key=lambda k: sum(s[i] * s[i + k] for i in
 print(f"pianoforte: {hz / p:.0f} Hz")
 sys.exit(not (int(n) >= 3 and float(ms) < 40 and abs(hz / p - 440) < 6))
 P
+grep -a "webcam [12]" build/audio-webcam.log | tr -d '\r'
+[ "$(grep -ca "\[ok\] webcam [12]" build/audio-webcam.log)" = 8 ] && grep -qa "\[ok\] audio di un'app isolata: .*registrati [1-9]" build/audio-webcam.log && ! grep -a "\[ERRORE\]\|PANIC" build/audio-webcam.log || { echo "[ERRORE] webcam"; bad=1; }
 grep -qaF "[usb] staccato" build/audio-studio.log || { echo "[ERRORE] staccata a macchina accesa"; bad=1; }
 for n in hda ac97 virtio usb studio; do
   echo "== $n"; grep -a "audio" build/audio-$n.log | tr -d '\r'

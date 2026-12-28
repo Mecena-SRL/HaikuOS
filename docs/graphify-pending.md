@@ -735,23 +735,42 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
 - 28/12 Anteprima: togliendo un'annotazione il PDF si riscrive senza versioni precedenti (`pages::clean`).
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
+- 28/12 Microfono delle webcam: `Arc<Dev>` in comune fra `uvc.rs` e `usbsnd.rs` (`Dev::request`, `Dev::broken`, `Hc::mend`, `Hc::leave`), `snd::hold`, `uvc::test`, `x86/scripts/usb-webcam-finta.py`. App isolate: `IDLE` in `user.rs` ha tre stati (`BUSY`, `REST`, `BACK`).
 - 2026-12-28 Browser, rete che non ferma la scrivania: `web/src/client.rs` (`Client::{start, poll, cancel}`, `Stream::{ready, send, recv, quiet}`), `h2.rs` con più richieste per collegamento; crate nuovo `conn/` (`Conn` nome → gara IPv6/IPv4 → `tls::Tls`, `names::Names` DNS cifrato su un collegamento solo); `x86/kernel/src/netio.rs` (`KStream`, `KSys`, `KWay`, `KConnector::{svelto, posta}`), `tlsio::Uso`, `flussi.rs` (Posta: risponde l'app quando è fatto, `giro`), `update::auto` a passi. `browser.rs` `Tab.coming` (la pagina di prima resta viva), `sw.rs` a passi.
 - Ramo claude/project-thread-459o1y (sveglia): `desk/src/squillo.rs` (suoni, ripetizione), `cfg.sveglia_vol/suono`, `Desk::volume_uscita`, Impostazioni › Suono.
 2026-12-28 Archivi a pezzi: `Archivio::estrai_su`, `crea_su`, File op 26; byte_cow.
 Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su x86, testi salvati fino a 512 KB.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file app «posta-uscite»).
+- 2026-12-28 File grandi (docs/file-di-sistema.md): `sistema/src/grandi.rs`, `sistema/grandi.txt`, `x86/kernel/src/grandi.rs`, `haiku_disks::install::dati`, `x86/scripts/{grandi.py,test-grandi.sh}`.
 - 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- 28/12: Calendario sincronizza CalDAV (`apps/calendariocore/src/sync.rs`, `conto.rs`) sopra `apps/davcore`; `apps/rete.rs` = rete comune delle app isolate (op File 30-34, 40-41); prova `x86/scripts/test-calendario.sh`.
 - 28/12 Moviola: `moviola/src/piano.rs` (che cosa si vede e si sente in un istante) e `apps/moviola` nuova: `pellicola.rs` (fotogramma e suono esatti da un file), `componi.rs` (strati e fusioni), `mescola.rs` (suono a ogni velocità). prisma: `Reader::places`/`time`, `Track::turns`, `wav::open`. desk: funzione `snella`, `Fonts::banco`.
 - 28/12 Anteprima: barra spaziatrice con la prima pagina (`iso::RAPIDA`, `stampa::prima_pagina`, `desk/src/desk/rapida.rs`).
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- Rete del Browser fuori dal kernel: `apps/scrivania/src/rete.rs` ↔ `x86/kernel/src/scrivania.rs` (0x138-0x13C, pila propria `su_pila`).
+- 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
+- 28/12, Contatti: CardDAV (`apps/contatticore/src/sync.rs` sopra `davcore` e `accountcore`), permesso di rete; `x86/scripts/test-contatti.sh` usa `tools/dav-prova.py` in TLS.
 - 28/12: `apps/x86cpu` (nuovo): processore x86 a 16/32 bit nostro (`Cpu`, `step`, `Bus`), per DOS, Windows 3.1 e x86 su Arm.
 - Ramo claude/project-thread-0ee9ps: `docs/traduttori.md` (principio e piano dei traduttori tra processori; `mk/src/cpu_runtime.rs`, `apps/a64`).
+- 28/12: `apps/moviola`, la finestra: `Moviola` (`lib.rs`), `comandi.rs`, `linea.rs`, `visore.rs`, `materiale.rs`, `aspetto.rs`, `mano.rs`, `sopra.rs`, `banco.rs`, `sala.rs`, `prova.rs`; `examples/foto.rs`; `Film::diventa`; `Sym::Passaggio`.
 - 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
 - 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
 - 28/12 Anteprima: nuovo desk/src/ritocca.rs (copia ritoccata di un'immagine, File op 19 di apps/anteprima); corretto il blocco del visore con più immagini nella cartella.
+- Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/user.rs` (app in ring 3), `elfload` (`parse_app`, DT_REL), `apps/bin/ciao-i686.elf`.
+- 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.
+- 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.
+- 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
+- Ramo claude/project-thread-0ee9ps: scrivania sul kernel i686 (`x86/kernel32/src/desk.rs`, `x86/kernel/src/mouse.rs`, loader LZ4 per kernel32).
+- 28/12: chiave `site` nel manifesto dei pacchetti (`pkg/src/manifest.rs`, `App.site` in `desk/src/pacchetti.rs`): un sito come app.
+- Siti come app: `desk/src/sito.rs` (manifest web → `.hpk` con `site`), `pkg/src/lib.rs` (`Package::sito`), `desk/src/apps/web.rs` (`Web::sito`), `web/src/storage.rs` (`Storage::dentro`), `desk/src/apps/installer.rs`, `x86/kernel/src/kfs.rs` (`Op::Dati`), `docs/package-format.md`.
+- 2026-12-28 Linux a 32 bit: `cushion/src/compat.rs` (i386 → x86-64), segmenti del thread in `x86/kernel/src/idt.rs`, `:i386` in `apps/officina/src/catalogo.rs`, `apps/bin/hgtk-i386.so`, prova `apps/linux/vecchio.s`.
+- 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
+- 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
+- 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.

@@ -373,8 +373,19 @@ impl Cassaforte {
             }
             let i = self.at(&hex(&id.address()))?;
             let ad = self.ad(&id);
-            let t = self.peers[i].s.decrypt(fresh, &ad, body.1).ok()?;
-            self.peers[i].hello = None;
+            if let Ok(t) = self.peers[i].s.decrypt(fresh, &ad, body.1) {
+                self.peers[i].hello = None;
+                return self.inner(i, t, hybrid);
+            }
+            // Ci siamo scritti per primi tutti e due: vale l'apertura di chi ha l'indirizzo minore.
+            // L'altra si legge lo stesso, senza tenerla.
+            self.peers[i].hello?;
+            let sk = accept(&self.me, &self.spk, &id, &body.0).ok()?;
+            let mut s = Session::bob(sk, self.spk);
+            let t = s.decrypt(fresh, &ad, body.1).ok()?;
+            if self.peers[i].addr < self.address() {
+                (self.peers[i].s, self.peers[i].sk, self.peers[i].hello, self.peers[i].tun) = (s, sk, None, None);
+            }
             return self.inner(i, t, hybrid);
         }
         // Senza intestazione: prova con ogni persona conosciuta (lo stato non cambia se fallisce).

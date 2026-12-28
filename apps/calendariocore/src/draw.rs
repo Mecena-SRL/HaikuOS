@@ -127,6 +127,10 @@ impl Cal {
             let r = l.voce(o, (S_CASELLA + on as u8, hue(k as u8)), &b.name, "", 0);
             self.hits.push((r, Hit::Cal(k as u8)));
         }
+        if self.sync.servers.is_empty() {
+            let r = l.voce(o, (21, ACCENT), "Collega un account", "", 0);
+            self.hits.push((r, Hit::Connect));
+        }
         self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
@@ -504,11 +508,39 @@ impl Cal {
         }
     }
 
+    /// «Collega un account»: tre campi e Collega.
+    fn account(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
+        self.hits.push((r, Hit::Nothing));
+        let Some(f) = &self.form else { return };
+        let (v, at) = (f.v.clone(), f.at);
+        let (fs, fh) = (self.m.fs, self.m.lh + 8);
+        let (x, w) = (r[0] + 16, r[2] - 32);
+        let mut y = r[1] + 12;
+        label(o, x, y, w, (fs * 6 / 5) as u8, TEXT, 1 | 8, "Collega un account");
+        y += self.m.lh + 14;
+        let hidden: String = v[1].chars().map(|_| '•').collect();
+        for (k, name) in crate::conto::LABELS.iter().enumerate() {
+            label(o, x, y, w, self.small() as u8, TEXT2, 8, name);
+            y += self.m.lh;
+            let fr = [x, y, w, fh];
+            let hint = ["nome@esempio.it", "password per le app", "https://…"][k];
+            campo(o, fr, at == k, false, if k == 1 { &hidden } else { &v[k] }, hint);
+            self.hits.push((fr, Hit::Input(k)));
+            y += fh + 10;
+        }
+        let d = [x + w - fs * 7, y + 6, fs * 7, fh];
+        button(o, d, true, "Collega");
+        self.hits.push((d, Hit::Done));
+    }
+
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
         let (w, h) = (self.m.w, self.m.h);
         rect(o, [0, 0, w, h], 0, WINDOW);
+        if self.narrow() && self.form.is_some() {
+            return self.account(o, [0, 0, w, h]);
+        }
         if self.narrow() && self.ed.is_some() {
             // Un foglio alla volta: l'evento prende tutto.
             return self.editor(o, [0, 0, w, h]);
@@ -519,7 +551,7 @@ impl Cal {
         }
         let x = sw;
         // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
-        let ew = if self.ed.is_some() { (w / 3).clamp(300, 400) } else { 0 };
+        let ew = if self.ed.is_some() || self.form.is_some() { (w / 3).clamp(300, 400) } else { 0 };
         let y = self.head(o, x, w - x - ew);
         let r = [x, y, w - x, h - y];
         match self.view {
@@ -527,10 +559,14 @@ impl Cal {
             AGENDA => self.agenda_view(o, r),
             v => self.hours(o, r, if v == SETTIMANA { 7 } else { 1 }),
         }
-        if self.ed.is_some() {
+        if ew > 0 {
             rect(o, [w - ew, 0, ew, h], 0, WINDOW);
             rect(o, [w - ew, 0, 1, h], 0, SEP);
-            self.editor(o, [w - ew, 0, ew, h]);
+            if self.form.is_some() {
+                self.account(o, [w - ew, 0, ew, h]);
+            } else {
+                self.editor(o, [w - ew, 0, ew, h]);
+            }
         }
         if let Some((_, col)) = self.posti().sopra(&self.m) {
             self.posti.velo(o, &self.m);
@@ -545,7 +581,11 @@ impl Cal {
         o.clear();
         o.push(6);
         menu(o, "Evento");
-        if let Some(ed) = &self.ed {
+        if self.form.is_some() {
+            item(o, 30, 0, "Invio", "Collega");
+            item(o, 31, 0, "Esc", "Annulla");
+            verb(o, 30, 0, 10, "Invio", "Collega");
+        } else if let Some(ed) = &self.ed {
             let old = ed.i.is_none() as u8;
             item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
@@ -582,6 +622,12 @@ impl Cal {
             menu(o, "Calendari");
             for (k, b) in self.books.iter().enumerate().take(10) {
                 item(o, 20 + k as u16, (!b.hidden) as u8 * 2, "", &b.name);
+            }
+            o.push(3);
+            item(o, 40, 0, "", "Collega un account…");
+            item(o, 41, self.sync.servers.is_empty() as u8, "", "Sincronizza ora");
+            for (k, (a, _)) in self.sync.servers.iter().enumerate().take(10) {
+                item(o, 50 + k as u16, 0, "", &format!("Scollega {a}"));
             }
             verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
             verb(o, 14, 0, 9, "Ctrl T", "Oggi");

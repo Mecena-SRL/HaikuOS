@@ -56,9 +56,14 @@ pub fn fan() -> Option<u16> {
     Some(u16::from_be_bytes(v) >> 2)
 }
 
-/// Solo sui Mac (il ponte host porta il marchio Apple): altrove non si tocca niente.
+/// È un Mac: il ponte host porta il marchio Apple.
+pub fn is() -> bool {
+    pci::read(0, 0, 0, 0x2C) & 0xFFFF == 0x106B
+}
+
+/// Solo sui Mac: altrove non si tocca niente.
 pub fn init() {
-    if pci::read(0, 0, 0, 0x2C) & 0xFFFF != 0x106B {
+    if !is() {
         return;
     }
     if light(KEYS.load(Relaxed) as u8) {

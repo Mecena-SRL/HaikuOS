@@ -120,6 +120,11 @@ pub struct Mem {
     pub late: Vec<(u64, Vec<u8>)>,
     /// Indirizzo che una chiamata ha toccato e che va letto da un file (vedi `LATER`).
     pub want: u64,
+    /// Il tavolo di un programma a 32 bit (`compat.rs`), da `HIGH` in su: pagine nostre, che lui non può nominare. E quanto è pieno.
+    desk: Vec<Rc<Page>>,
+    laid: u64,
+    /// Quello che si può leggere si può eseguire: così era per i programmi che non dicono niente della loro pila.
+    pub loose: bool,
 }
 
 /// Risposta interna: la pagina sta in un file non ancora letto. Chi ha i file la carica e ripete la chiamata.
@@ -130,6 +135,44 @@ pub fn up(a: u64) -> Option<u64> {
 }
 
 impl Mem {
+    /// Da qui in poi è di un programma a 32 bit.
+    pub fn shrink(&mut self) {
+        self.desk = alloc::vec![Page::zero()];
+    }
+
+    /// Quanto è lungo un `long` del programma.
+    pub fn long(&self) -> u64 {
+        if self.desk.is_empty() { 8 } else { 4 }
+    }
+
+    /// `n` numeri lunghi quanto un suo `long`: puntatori e misure.
+    pub fn nums(&mut self, a: u64, n: u64) -> Result<Vec<u64>, i64> {
+        let l = self.long() as usize;
+        Ok(self.get(a, n * l as u64)?.chunks(l).map(|c| crate::sys::le(c, 0, l)).collect())
+    }
+
+    /// Sul tavolo, dopo quello che c'è già: a che indirizzo. `clear` lo libera, a ogni chiamata.
+    pub fn lay(&mut self, b: &[u8]) -> u64 {
+        let at = self.laid;
+        self.laid = (at + b.len() as u64).next_multiple_of(8);
+        while (self.desk.len() as u64) < self.laid.div_ceil(PAGE) {
+            self.desk.push(Page::zero());
+        }
+        let _ = self.write(HIGH + at, b);
+        HIGH + at
+    }
+
+    pub fn clear(&mut self) {
+        self.laid = 0;
+        self.desk.truncate(1);
+    }
+
+    /// I permessi veri di una zona chiesta con `prot`: chi scrive o esegue legge anche.
+    pub fn wants(&self, prot: u64) -> u64 {
+        let p = prot & 7 | (prot & 6 != 0) as u64;
+        if self.loose && p != 0 { p | X as u64 } else { p }
+    }
+
     /// Taglia in due la zona che attraversa `at`.
     fn cut(&mut self, at: u64) {
         if let Some((_, a)) = self.areas.range_mut(..at).next_back().filter(|(_, a)| a.end > at) {
@@ -281,6 +324,9 @@ impl Mem {
     /// La pagina di `a`, se la zona permette `need`; nata adesso se mancava. Per scrivere dev'essere sua.
     fn page(&mut self, a: u64, need: u8) -> Result<&mut Rc<Page>, i64> {
         let a = a & !(PAGE - 1);
+        if a >= HIGH {
+            return self.desk.get_mut(((a - HIGH) / PAGE) as usize).ok_or(EFAULT);
+        }
         let Some(area) = self.area(a).filter(|x| x.prot & need == need) else { return Err(EFAULT) };
         if !self.pages.contains_key(&a) {
             if self.file(a).is_some() {
@@ -462,9 +508,10 @@ impl Mem {
                 return now;
             }
             // L'heap resta una zona sola, se si può.
-            match self.areas.range_mut(..old).next_back().filter(|(s, a)| **s >= base && a.end == old && a.prot == R | W && a.file.is_none()) {
+            let prot = self.wants(3) as u8;
+            match self.areas.range_mut(..old).next_back().filter(|(s, a)| **s >= base && a.end == old && a.prot == prot && a.file.is_none()) {
                 Some((_, a)) => a.end = new,
-                None => _ = self.areas.insert(old, Area { end: new, prot: R | W, file: None, shared: false }),
+                None => _ = self.areas.insert(old, Area { end: new, prot, file: None, shared: false }),
             }
         }
         self.brk.1 = to;

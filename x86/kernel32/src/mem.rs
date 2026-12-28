@@ -4,9 +4,10 @@ use crate::e820;
 use core::ptr::addr_of_mut;
 use haiku_memcore::{Arena, Buddy};
 
-/// Sotto restano BIOS, info del loader e immagine del kernel.
-const LOW: u64 = 2 << 20;
-const HEAP_ORDER: usize = 12; // 16 MB
+extern "C" {
+    /// Fine dell'immagine del kernel: sotto restano BIOS, info del loader e kernel.
+    static __end: u8;
+}
 
 static mut PHYS: Buddy<4096, 17> = Buddy::new();
 static mut HEAP: Arena = Arena::new();
@@ -17,15 +18,17 @@ pub fn init() -> usize {
     unsafe {
         let phys = &mut *addr_of_mut!(PHYS);
         let top = (Buddy::<4096, 17>::PAGES as u64) << 12;
+        let low = core::ptr::addr_of!(__end) as u64;
         e820::each_ram(|base, len| {
-            let (a, b) = (base.max(LOW).div_ceil(4096), (base + len).min(top) / 4096);
+            let (a, b) = (base.max(low).div_ceil(4096), (base + len).min(top) / 4096);
             if b > a {
                 phys.release(a as usize, (b - a) as usize);
             }
         });
         let free = phys.free_pages() / 256;
-        if let Some(p) = phys.alloc(HEAP_ORDER) {
-            (*addr_of_mut!(HEAP)).init(p << 12, 4096 << HEAP_ORDER);
+        // Il heap più grande che c'è, fino a 256 MB: la scrivania tiene sfondi e fogli in RAM.
+        if let Some((p, order)) = (12..17).rev().find_map(|o| phys.alloc(o).map(|p| (p, o))) {
+            (*addr_of_mut!(HEAP)).init(p << 12, 4096 << order);
         }
         free
     }

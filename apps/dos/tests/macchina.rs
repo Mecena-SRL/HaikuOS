@@ -48,3 +48,22 @@ fn exe() {
     assert_eq!(pc.run(10_000), State::Exited(0));
     assert_eq!(pc.text().lines().next(), Some("a ok"));
 }
+
+/// La Sound Blaster suona un blocco di memoria e chiama l'IRQ 7; l'AdLib suona un LA.
+#[test]
+fn suono() {
+    let mut pc = Pc::new();
+    pc.add("S.COM", include_bytes!("suono.com").to_vec());
+    pc.start("S.COM", "").unwrap();
+    assert_eq!(pc.run(20_000), State::Running);
+    let a = pc.audio();
+    // il blocco di 100 campioni a 11 kHz dura 9 ms: un'onda quadra, poi l'IRQ
+    assert!(a.iter().any(|&s| s > 3000) && a.iter().any(|&s| s < -3000));
+    assert_eq!(pc.run(500_000), State::Running);
+    assert!(pc.text().starts_with("irq"), "{}", pc.text());
+    let a = pc.audio();
+    let tail = &a[a.len() - RATE as usize / 4..];
+    // 440 Hz: in un quarto di secondo, 110 salite
+    let rises = tail.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
+    assert!((108..=112).contains(&rises), "{rises}");
+}
