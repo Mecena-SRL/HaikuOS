@@ -618,3 +618,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.
 - 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
+- 2026-12-28 Sospensione: `Gpu::sleep`/`wake` (`hgpu/src/hal.rs`, `gpudrv/src/board.rs`, `fusion/src/team.rs`), pannello Intel riacceso dopo S3 (`gpudrv/src/intel/screen.rs`), `gpus::{wakes,sleep,wake}`, `acpi::can_suspend`, modo video delle macchine virtuali (`fb::{mode,set_mode}`), docs/power.md.
