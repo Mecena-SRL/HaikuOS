@@ -258,6 +258,9 @@ impl Session {
         if let Some(d) = path.strip_prefix("/dev/") {
             return Ok(Some(match d {
                 "null" => Obj::Null,
+                "binder" | "binderfs/binder" => Obj::Binder(self.binder.open(0, self.tasks[t].pid)),
+                "hwbinder" | "binderfs/hwbinder" => Obj::Binder(self.binder.open(1, self.tasks[t].pid)),
+                "vndbinder" | "binderfs/vndbinder" => Obj::Binder(self.binder.open(2, self.tasks[t].pid)),
                 "zero" => Obj::Zero,
                 "random" | "urandom" => Obj::Random,
                 "tty" => match self.p(t)?.own.clone() {
@@ -464,6 +467,7 @@ impl Session {
             // Ogni pipe ha il suo numero: `diff` lo usa per capire se sono lo stesso file.
             Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
             Obj::Null => dev(0o20666, 0x103),
+            Obj::Binder(_) => dev(0o20666, 0xA3D),
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
@@ -722,7 +726,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) | Obj::Binder(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -994,6 +998,7 @@ impl Session {
                     let m = self.meta(w, &o)?;
                     match o {
                         Obj::Null => "/dev/null".into(),
+                        Obj::Binder(_) => "/dev/binder".into(),
                         Obj::Zero => "/dev/zero".into(),
                         Obj::Random => "/dev/urandom".into(),
                         Obj::Text(_) | Obj::Proc(_) => "/proc".into(),
@@ -1032,6 +1037,7 @@ impl Session {
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
             Obj::Unix(n) => n.borrow().ready(),
+            Obj::Binder(id) => self.binder.ready(**id) as u64,
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.news(w, x, &o).1))) as u64,
             _ => 5,
         }
@@ -1195,6 +1201,7 @@ impl Session {
     fn mmap(&mut self, w: &mut World, t: usize, a: [u64; 6]) -> Out {
         let [at, len, prot, flags, fd, off] = a;
         let prot = prot as u8 & 7;
+        let mut binder = None;
         let file = if flags & 0x20 != 0 {
             None
         } else {
@@ -1203,6 +1210,12 @@ impl Session {
             match o.obj {
                 Obj::File(i) if o.flags & 3 != 1 && off % PAGE == 0 => Some(i),
                 Obj::Zero => None,
+                // La zona di arrivo: memoria sua, che il programma può solo leggere.
+                Obj::Binder(ref id) if prot & W == 0 && self.binder.owns(**id, self.tasks[t].pid) => {
+                    binder = Some(**id);
+                    None
+                }
+                Obj::Binder(_) => return Err(Halt::E(EPERM)),
                 Obj::File(_) => return Err(Halt::E(EACCES)),
                 _ => return Err(Halt::E(ENODEV)),
             }
@@ -1239,6 +1252,9 @@ impl Session {
             Some(f) if prot & W == 0 => m.back(at, f, off),
             Some(f) => Self::map_file(&mut self.cache, &self.maps, w, m, at, len, f, off)?,
             None => {}
+        }
+        if let Some(id) = binder {
+            self.binder.mapped(id, self.tasks[t].pid, at, len);
         }
         Ok(at)
     }
@@ -1493,6 +1509,10 @@ impl Session {
     fn ioctl(&mut self, w: &World, t: usize, fd: u64, req: u64, a: u64) -> Out {
         let o = self.open_of(t, fd)?;
         let req = req as u32;
+        let binder = if let Obj::Binder(ref id) = o.borrow().obj { Some(**id) } else { None };
+        if let Some(id) = binder.filter(|_| req >> 8 & 0xff == b'b' as u32) {
+            return self.binder_ctl(t, &o, id, req, a);
+        }
         match (req, &o.borrow().obj) {
             (0x5421, _) => {}
             (0x5450 | 0x5451, _) => {
@@ -2298,5 +2318,88 @@ impl Proc {
     /// Gestore di un segnale: `[funzione, opzioni, ritorno, segnali bloccati]`; funzione 0 = di fabbrica, 1 = ignora.
     fn act(&self, sig: u64) -> [u64; 4] {
         self.actions.get(&sig).copied().unwrap_or_default()
+    }
+}
+
+// ---- Binder ----
+
+impl Session {
+    fn binder_ctl(&mut self, t: usize, o: &Rc<RefCell<Open>>, id: u32, req: u32, a: u64) -> Out {
+        let (pid, tid) = (self.tasks[t].pid, self.tasks[t].tid);
+        if !self.binder.owns(id, pid) {
+            return Err(Halt::E(EINVAL));
+        }
+        match req {
+            // `BINDER_WRITE_READ`: misura, consumati e indirizzo, per quello che si scrive e per quello che si legge.
+            0xC030_6201 => {
+                let mut h = self.m(t)?.get(a, 48)?;
+                let [wn, wc, wp, rn, rc, rp]: [u64; 6] = core::array::from_fn(|i| le(&h, i * 8, 8));
+                if wc < wn {
+                    let cmds = self.m(t)?.get(wp.wrapping_add(wc), wn - wc)?;
+                    let mut b = core::mem::take(&mut self.binder);
+                    let (done, r) = b.write(self, id, tid, &cmds);
+                    self.binder = b;
+                    // Quello fatto si segna subito: se la chiamata si rifà, non si rifà da capo.
+                    self.m(t)?.write(a + 8, &(wc + done as u64).to_le_bytes())?;
+                    r?;
+                    // Chi aspetta qualcosa riprovi.
+                    self.moves += (done > 0) as u64;
+                }
+                if rc < rn {
+                    match self.binder.read(id, tid, (rn - rc).min(4096) as usize) {
+                        Some(v) => {
+                            self.m(t)?.write(rp.wrapping_add(rc), &v)?;
+                            h.copy_from_slice(&self.m(t)?.get(a, 48)?);
+                            self.m(t)?.write(a + 32, &(rc + v.len() as u64).to_le_bytes())?;
+                        }
+                        None => return Err(o.borrow_mut().dry()),
+                    }
+                }
+                Ok(0)
+            }
+            0xC004_6209 => Ok(self.m(t)?.write(a, &8u32.to_le_bytes()).map(|_| 0)?),
+            0x4004_6205 => {
+                let n = self.m(t)?.u32(a)?;
+                self.binder.max_threads(id, n);
+                Ok(0)
+            }
+            0x4004_6207 | 0x4018_620D => {
+                let flags = if req == 0x4018_620D { le(&self.m(t)?.get(a, 24)?, 4, 4) as u32 } else { 0 };
+                if self.binder.manage(id, flags) { Ok(0) } else { Err(Halt::E(EBUSY)) }
+            }
+            0x4004_6208 => {
+                self.binder.exit(id, tid);
+                Ok(0)
+            }
+            0xC018_620C => {
+                let h = self.m(t)?.u32(a)?;
+                let n = self.binder.holders(id, h).ok_or(EINVAL)?;
+                Ok(self.m(t)?.write(a + 4, &pack(&[(n as u64, 4), (n as u64, 4)])).map(|_| 0)?)
+            }
+            // Avvisi sui troppi `oneway`: non li diamo.
+            0x4004_6210 => Ok(0),
+            _ => Err(Halt::E(EINVAL)),
+        }
+    }
+}
+
+impl crate::binder::Peers for Session {
+    fn read(&mut self, pid: i32, at: u64, len: u64) -> Result<Vec<u8>, i64> {
+        self.procs.get_mut(&pid).ok_or(ESRCH)?.mem.get(at, len)
+    }
+
+    fn put(&mut self, pid: i32, at: u64, b: &[u8]) -> Result<(), i64> {
+        self.procs.get_mut(&pid).ok_or(ESRCH)?.mem.force(at, b)
+    }
+
+    fn dup(&mut self, from: i32, fd: u32, to: i32) -> Result<u32, i64> {
+        let open = self.procs.get(&from).and_then(|p| p.fds.get(fd as usize)?.clone()).ok_or(EBADF)?.open;
+        let v = &mut self.procs.get_mut(&to).ok_or(ESRCH)?.fds;
+        let i = (0..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
+        if v.len() <= i {
+            v.resize(i + 1, None);
+        }
+        v[i] = Some(Fd { open, cloexec: true });
+        Ok(i as u32)
     }
 }
