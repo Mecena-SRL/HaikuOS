@@ -866,10 +866,27 @@ impl<'a, 'p> Giro<'a, 'p> {
                 let (a, c) = parte(self.numeri(q(2)?)?);
                 Ok(a.into_iter().chain(c).collect())
             }
-            // Con un campione solo per pixel il centro è lo stesso per tutti.
-            76 | 77 => {
-                let l = self.luogo(q(2)?)?;
-                self.carica(&l)
+            // Un numero che entra, in un altro posto del pixel.
+            76..=78 => {
+                let Base::Posti(da, mobili) = self.luogo(q(2)?)?.base else { return Err(ROTTO) };
+                let dove = match quale {
+                    76 => Dove::Coperto,
+                    77 => Dove::Campione(self.uno(q(3)?)?),
+                    _ => {
+                        let v = self.numeri(q(3)?)?;
+                        Dove::Dal(f(v[0]), f(*v.get(1).ok_or(ROTTO)?))
+                    }
+                };
+                if !mobili.is_empty() {
+                    return Err(Errore::Manca("un numero che entra scelto mentre gira, in un altro posto del pixel", quale));
+                }
+                let p = self.p;
+                let entra = |s| {
+                    self.leggi_posto(s);
+                    let (_, n) = p.entrano.iter().find(|e| e.0 == s).ok_or(ROTTO)?;
+                    self.mondo.entra(self.g, n, self.punto, Some(dove))
+                };
+                (da..da + p.larghi(x.tipo)?).map(entra).collect()
             }
             _ => {
                 let v = w[2..].iter().map(|id| self.numeri(*id)).collect::<Esito<Vec<_>>>()?;

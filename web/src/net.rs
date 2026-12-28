@@ -1,10 +1,16 @@
 //! Politiche di rete sopra HTTP (sans-IO): cookie (RFC 6265bis), HSTS (RFC 6797) e cache HTTP
 //! (RFC 9111, solo cache privata). L'ora arriva da fuori (secondi Unix): il sistema decide da dove.
 
+use crate::adblock::site_of;
 use crate::http::{Headers, Response};
+use crate::mem::Free;
 use crate::url::Url;
+use crate::vault::{num, take_num, take_text, text, Vault};
+use alloc::collections::BTreeSet;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 // --- date HTTP ---------------------------------------------------------------------------------
 
@@ -25,7 +31,7 @@ pub fn parse_http_date(s: &str) -> Option<u64> {
     let day: i64 = it.next()?.parse().ok()?;
     let mon = it.next()?;
     let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    let m = months.iter().position(|x| mon.len() >= 3 && mon[..3].eq_ignore_ascii_case(x))? as i64 + 1;
+    let m = months.iter().position(|x| mon.get(..3).is_some_and(|m| m.eq_ignore_ascii_case(x)))? as i64 + 1;
     let mut y: i64 = it.next()?.parse().ok()?;
     if y < 100 {
         y += if y < 70 { 2000 } else { 1900 };
@@ -64,6 +70,20 @@ pub struct Cookie {
     created: u64,
 }
 
+impl Cookie {
+    fn pack(&self, o: &mut Vec<u8>) {
+        [&self.name, &self.value, &self.path].into_iter().for_each(|s| text(o, s));
+        o.push(self.host_only as u8 | (self.secure as u8) << 1 | (self.http_only as u8) << 2 | (self.same_site as u8) << 3);
+        num(o, self.expires.unwrap_or(0));
+        num(o, self.created);
+    }
+    fn unpack(domain: &str, b: &mut &[u8]) -> Option<Cookie> {
+        let (name, value, path, f) = (take_text(b)?, take_text(b)?, take_text(b)?, *b.split_off_first()?);
+        let same_site = [SameSite::Strict, SameSite::Lax, SameSite::None][(f >> 3) as usize % 3];
+        Some(Cookie { name, value, domain: domain.into(), host_only: f & 1 != 0, path, secure: f & 2 != 0, http_only: f & 4 != 0, same_site, expires: Some(take_num(b)?), created: take_num(b)? })
+    }
+}
+
 /// Da dove parte la richiesta rispetto al sito della pagina.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Context {
@@ -81,7 +101,16 @@ pub struct CookieJar {
     /// Blocca i cookie di altri siti (anche `SameSite=None`).
     pub block_third_party: bool,
     seq: u64,
+    /// I domini cambiati da quando si è salvato.
+    changed: BTreeSet<String>,
 }
+
+/// I cookie di tutte le finestre.
+pub type Jar = Rc<RefCell<CookieJar>>;
+
+/// Quanti cookie in tutto, e quanti al massimo di un sito: così uno non caccia quelli degli altri.
+const MAX_COOKIES: usize = 3000;
+const MAX_SITE: usize = 180;
 
 fn domain_match(host: &str, domain: &str) -> bool {
     host == domain || (host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
@@ -102,6 +131,49 @@ fn path_match(req: &str, cookie: &str) -> bool {
 impl CookieJar {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// I cookie salvati.
+    pub fn open(v: &Vault) -> Self {
+        let mut j = Self::default();
+        for (d, s) in v.under(&[]) {
+            let (d, b) = (String::from_utf8_lossy(d), v.read(s).unwrap_or_default());
+            let mut b = &b[..];
+            while let Some(c) = Cookie::unpack(&d, &mut b) {
+                j.seq = j.seq.max(c.created);
+                j.cookies.push(c);
+            }
+        }
+        j.cookies.sort_by_key(|c| c.created);
+        j
+    }
+    /// Salva i domini cambiati; i cookie di sessione restano fuori.
+    pub fn save(&mut self, v: &mut Vault) {
+        let mut changed = core::mem::take(&mut self.changed);
+        changed.retain(|_| v.lasting());
+        for d in changed {
+            let mut b = Vec::new();
+            self.cookies.iter().filter(|c| c.domain == d && c.expires.is_some()).for_each(|c| c.pack(&mut b));
+            // senza posto restano in memoria
+            let _ = v.set(d.as_bytes(), (!b.is_empty()).then_some(&b));
+        }
+        if v.dirty() {
+            v.save();
+        }
+    }
+    /// Toglie i cookie che non vanno bene a `keep`.
+    fn retain(&mut self, keep: impl Fn(&Cookie) -> bool) {
+        let Self { cookies, changed, .. } = self;
+        cookies.retain(|c| {
+            let ok = keep(c);
+            if !ok && !changed.contains(&c.domain) {
+                changed.insert(c.domain.clone());
+            }
+            ok
+        });
+    }
+    /// Via tutti.
+    pub fn clear(&mut self) {
+        self.retain(|_| false);
     }
 
     /// Registra i `Set-Cookie` di una risposta ricevuta da `url`. `ctx` è il contesto della richiesta
@@ -130,7 +202,7 @@ impl CookieJar {
         let mut parts = line.split(';');
         let Some((name, value)) = parts.next().and_then(|nv| nv.split_once('=')) else { return false };
         let (name, value) = (name.trim(), value.trim());
-        if name.is_empty() && value.is_empty() || line.len() > 4096 {
+        if name.is_empty() && value.is_empty() || line.len() > 4096 || line.bytes().any(|b| b < 32 && b != 9 || b == 127) || !Free::default().room(4 * line.len()) {
             return false;
         }
         let mut c = Cookie {
@@ -189,15 +261,20 @@ impl CookieJar {
         if script && (c.http_only || self.cookies.iter().any(|o| o.http_only && same(o))) {
             return false;
         }
-        self.cookies.retain(|o| !same(o));
         self.seq += 1;
-        c.created = self.seq;
-        if c.expires.map_or(false, |e| e <= now) {
+        // uno riscritto conta come nato quando è nato il vecchio
+        c.created = self.cookies.iter().find(|o| same(o)).map_or(self.seq, |o| o.created);
+        self.retain(|o| !same(o) && o.expires.is_none_or(|e| e > now));
+        if c.expires.is_some_and(|e| e <= now) {
             return true; // scaduto: cancella quello vecchio e basta
         }
-        if self.cookies.len() >= 3000 {
-            self.cookies.remove(0);
+        let site = site_of(&c.domain);
+        let mine = |o: &Cookie| domain_match(&o.domain, &site);
+        let full = if self.cookies.iter().filter(|o| mine(o)).count() >= MAX_SITE { self.cookies.iter().position(mine) } else { (self.cookies.len() >= MAX_COOKIES).then_some(0) };
+        if let Some(i) = full {
+            self.changed.insert(self.cookies.remove(i).domain);
         }
+        self.changed.insert(c.domain.clone());
         self.cookies.push(c);
         true
     }
@@ -245,7 +322,7 @@ impl CookieJar {
     /// Cancella tutti i cookie di un sito (anche dei sottodomini).
     pub fn clear_site(&mut self, host: &str) {
         let h = host.to_ascii_lowercase();
-        self.cookies.retain(|c| !domain_match(&c.domain, &h));
+        self.retain(|c| !domain_match(&c.domain, &h));
     }
 }
 

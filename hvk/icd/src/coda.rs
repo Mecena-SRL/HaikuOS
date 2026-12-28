@@ -247,6 +247,10 @@ pub unsafe extern "system" fn vkQueueSubmit2(q: VkQueue, n: u32, i: *const VkSub
     }
     VK_SUCCESS
 }
+/// Un'immagine con una memoria per ogni suo pezzo: non le offriamo, e senza nessuno può chiamarla.
+pub unsafe extern "system" fn vkQueueBindSparse(_: VkQueue, _: u32, _: *const VkBindSparseInfo, _: VkFence) -> VkResult {
+    VK_ERROR_FEATURE_NOT_PRESENT
+}
 pub unsafe extern "system" fn vkQueueWaitIdle(q: VkQueue) -> VkResult {
     di::<Coda>(q as u64).finita();
     VK_SUCCESS

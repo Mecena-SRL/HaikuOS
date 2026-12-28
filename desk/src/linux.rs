@@ -570,6 +570,15 @@ impl Run {
         format!("{}/{name}", fs.path(dir).trim_end_matches('/'))
     }
 
+    /// L'app viene riaperta mentre gira (`Session::again`), coi file `monta`.
+    pub fn ancora(&mut self, fs: &mut Fs, path: &str, monta: &[Id], args: &[String]) -> Result<(), String> {
+        let h = hooks().ok_or(MANCA)?;
+        monta.iter().for_each(|&i| self.root.mount(fs, i));
+        let mut files = View { r: &mut self.root, fs };
+        let mut w = World { files: &mut files, mono: &h.mono, real: (h.real)(), random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net: None, audio: None };
+        self.s.again(&mut w, &format!("/{path}"), args.iter().map(|a| a.as_bytes().to_vec()).collect()).map_err(|e| format!("non parte (errore {e})"))
+    }
+
     /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
     pub fn step(&mut self, fs: &mut Fs, ns: u64) -> bool {
         let Some(h) = hooks() else { return false };

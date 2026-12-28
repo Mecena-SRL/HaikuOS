@@ -1,4 +1,4 @@
-# Browser: com'è fatto, cosa sa, cosa manca (27/12/2026)
+# Browser: com'è fatto, cosa sa, cosa manca (28/12/2026)
 
 > Obiettivo di Ivan: «al pari dei migliori browser moderni». Il confronto è sempre con Chromium, sulle stesse pagine.
 > Non ci siamo ancora: in fondo c'è l'elenco onesto di ciò che manca.
@@ -20,7 +20,8 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 | Disegni e immagini | `svg/`, `image/`, `raster.rs`, crate `prisma` | SVG vettoriale, PNG, JPEG, GIF, WebP; video e audio ([video.md](video.md)) |
 | JavaScript | `js/` | compilato in bytecode ed eseguito da una macchina a registri; raccolta della memoria a segni |
 | Pagina viva | `host/` | l'aggancio fra JavaScript e documento: eventi, campi, rete, archivi, puntatore e tastiera, film |
-| Browser | `browser.rs`, `storage.rs`, `sw.rs` | schede, cronologia, segnalibri, archivi per sito, web app offline |
+| Browser | `browser.rs`, `sw.rs` | schede, cronologia, segnalibri, web app offline |
+| Dati dei siti | `vault.rs`, `storage.rs` | cookie, `localStorage`, `Cache`, service worker, sul disco |
 
 ## Come vive una pagina
 
@@ -52,6 +53,14 @@ fermano tutto, e la scrivania ha un filo solo. Il motore JavaScript non ha `unsa
 Regole per chi scrive nel motore: niente ciclo su lunghezze scelte dalla pagina senza `tick()` o `toil()`, niente lista
 che cresce senza `more()`, `lim.add` o `room()`, niente ricorsione senza un fondo, niente ricerca lineare dentro un ciclo.
 
+**I dati dei siti restano.** Ogni sito ha un archivio suo (`vault.rs`): chiavi in ordine, in memoria solo le chiavi e il
+posto dei valori. Sul disco c'è un registro a cui si aggiunge in fondo, e i valori in pezzi da 1 MB; ogni blocco ha la
+sua somma di controllo e un gruppo di modifiche vale solo se c'è tutto, quindi la corrente può andare via in ogni
+momento. Si scrive ogni 2 secondi, solo ciò che è cambiato, e i pezzi vecchi si buttano strada facendo. Un sito può
+avere un quarto dello spazio libero (al massimo 1 GB); metà del disco non si tocca mai. Chi ospita il motore dà un
+`vault::Disk`: nel kernel è `~/Library/Web`, nella casa cifrata della persona (`kfs::siti`), e tutte le finestre del
+Browser hanno gli stessi dati e gli stessi cookie. Senza disco, e nelle schede private, resta tutto in memoria.
+
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
@@ -63,7 +72,7 @@ che cresce senza `more()`, `lim.add` o `room()`, niente ricorsione senza un fond
   `naviga.rs`); riquadro di ogni elemento e foto affiancate (`apps/browser/examples/foto.rs`, `SALVA=1`). A Chromium
   vanno dati gli stessi caratteri nostri, se no i testi vanno a capo altrove.
 - **Nella scrivania**: `HAIKU_SITES="pypi.org nodejs.org/en" cargo run --release --example preview 1280 800 DIR siti`.
-- **Nel kernel**: `x86/scripts/test-web.sh SITO`.
+- **Nel kernel**: `x86/scripts/test-web.sh SITO`; i dati dei siti dopo un'interruzione di corrente, `x86/scripts/test-siti.sh` (1 minuto).
 
 Riquadri diversi da Chromium a 1280×800: hex.pm 0 su 609, pypi.org 0 su 254, crates.io 1 su 666, pkg.go.dev 4 su 378,
 nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
@@ -73,7 +82,7 @@ nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 1. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
    Uno script lungo va sospeso e ripreso, non lasciato finire.
 2. **Interfacce che le app usano**: IndexedDB, AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
-   (oggi i figli stanno in chiaro), `contenteditable`, scegliere e copiare il testo della pagina col mouse.
+   (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
 3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
    giapponese (nessun carattere di sistema, nessuna codifica a più byte).
 4. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.

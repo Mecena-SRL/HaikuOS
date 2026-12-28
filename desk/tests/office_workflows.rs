@@ -20,6 +20,13 @@ fn hamburger(d: &mut Desk, label: &str) {
     d.click(r.cx(), r.cy());
 }
 
+/// A1 di un xlsx.
+fn cella(b: &[u8]) -> Vec<u8> {
+    let mut s = Sheet::<64, 26>::new();
+    s.read_xlsx(b, &mut vec![0; 256 * 1024], &mut vec![0; 64 * 1024]).unwrap();
+    s.get(0, 0).to_vec()
+}
+
 #[test]
 fn griglia_apre_csv_e_roundtrip_xlsx_con_formula() {
     let mut d = Desk::new(1080, 800, 256);
@@ -41,16 +48,24 @@ fn griglia_apre_csv_e_roundtrip_xlsx_con_formula() {
     assert_eq!(s.get(0, 0), b"12");
     assert_eq!(s.get(1, 0), b"=A1/3");
     assert_eq!(s.value(1, 0), Some(4.0));
-    // Un xlsx aperto resta com'era: il lavoro va in un CSV nuovo accanto.
+    // L'xlsx di Griglia si salva al suo posto; quello d'altri resta com'era, e il lavoro va in un foglio accanto.
+    let mut altri = data.clone();
+    let n = altri.len();
+    altri.splice(n - 2.., [2, 0, b'E', b'x']);
+    let altri_id = d.fs.add(d.fs.docs, "Excel.xlsx", Kind::Office(altri.clone()), 3, 0);
     d.open_file(xlsx);
     assert_eq!(d.active_app(), Some(AppKind::Griglia));
     type_into(&mut d, "18");
     d.key(Key::Enter, Mods::NONE);
     d.key(Key::Char('s'), ctrl);
-    let (_, copy) = package(&d, "Budget 2.csv");
-    assert_eq!(copy, b"18\n=A1/3\n");
-    assert_eq!(package(&d, "Budget.xlsx").1, data);
+    assert_eq!(cella(&package(&d, "Budget.xlsx").1), b"18");
     assert_eq!(package(&d, "Budget.csv").1, b"12\n=A1/3\n");
+    d.open_file(altri_id);
+    type_into(&mut d, "20");
+    d.key(Key::Enter, Mods::NONE);
+    d.key(Key::Char('s'), ctrl);
+    assert_eq!(cella(&package(&d, "Excel 2.xlsx").1), b"20");
+    assert_eq!(package(&d, "Excel.xlsx").1, altri);
 }
 
 #[test]
