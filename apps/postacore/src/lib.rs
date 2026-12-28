@@ -183,6 +183,8 @@ pub struct Posta {
     pub(crate) uscite: Vec<(String, Vec<mime::Allegato>)>,
     /// `uscite` è cambiata: l'app la riscrive (`salva_uscite`).
     pub uscite_nuove: bool,
+    /// Le bozze copiate sul server: Message-ID e impronta di com'erano.
+    pub(crate) bozze_su: Vec<(String, u32)>,
     /// L'utente vuole allegare: l'app chiede al sistema di fargli scegliere un file.
     pub scegli_file: bool,
     /// L'ultima posta arrivata da avvisare: quando (secondi di qui dal 2000) e «chi: oggetto».
@@ -252,16 +254,20 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
     pub fn load(&mut self, s: &str) {
-        let (mut v, mut fisse, mut altre) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut v, mut fisse, mut altre, mut su) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for r in s.split('\x1e').filter(|r| !r.is_empty()) {
             let f: Vec<&str> = r.split('\x1f').collect();
             let g = |i: usize| f.get(i).copied().unwrap_or("");
             let n = |i: usize| g(i).parse::<u32>().unwrap_or(0);
+            if g(0) == "B" {
+                su.push((g(1).into(), n(2)));
+                continue;
+            }
             if g(0) == "C" {
                 use imap::Uso::*;
                 let uso = [Arrivo, Inviata, Bozze, Cestino, Archivio, Spam, Altro][n(3).min(6) as usize];
@@ -273,7 +279,7 @@ impl Posta {
             let folder = n(0).min(250) as u8;
             v.push(Msg { folder, flags: n(1) as u8, t: n(2), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into(), uid: n(7), mid: g(8).into(), srv: (f.get(9).map_or(folder, |_| n(9) as u8), n(10) as u8), pronto: f.len() < 8 || n(11) == 1, att, cc: g(13).into(), ccn: g(14).into() });
         }
-        (self.cartelle_fisse, self.cartelle) = (fisse, altre);
+        (self.cartelle_fisse, self.cartelle, self.bozze_su) = (fisse, altre, su);
         if !v.is_empty() {
             (self.msgs, self.open) = (v, None);
             self.dimentica();
@@ -294,7 +300,8 @@ impl Posta {
             let att: Vec<String> = m.att.iter().map(|a| format!("{}:{}", pulito(&a.0).replace('|', " "), a.1)).collect();
             format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(if tieni { &m.body } else { "" }), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, (m.pronto && tieni) as u8, att.join("|"), pulito(&m.cc), pulito(&m.ccn))
         });
-        c.chain(m).collect()
+        let b = self.bozze_su.iter().map(|b| format!("B\x1f{}\x1f{}\x1e", pulito(&b.0), b.1));
+        c.chain(b).chain(m).collect()
     }
 
     /// Salvato: `giro` non lo richiede più.
@@ -719,8 +726,13 @@ impl Posta {
             self.uscite.retain(|u| u.0 != d.mid);
             self.uscite_nuove |= prima != self.uscite.len();
         }
-        if !c.att.is_empty() {
+        if let Some(d) = c.draft.and_then(|d| self.msgs.get(d)) {
+            m.mid = d.mid.clone();
+        }
+        if m.mid.is_empty() {
             m.mid = format!("<{}.{}.{}@haiku.local>", self.secondi, m.t, self.msgs.len());
+        }
+        if !c.att.is_empty() {
             m.att = c.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect();
             self.uscite.push((m.mid.clone(), c.att));
             self.uscite_nuove = true;
