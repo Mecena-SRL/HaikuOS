@@ -16,6 +16,7 @@ pub mod segni;
 pub mod config;
 pub use haiku_testo::diff;
 pub use haiku_orologio as orologio;
+pub mod ia;
 pub mod icons;
 pub mod input;
 pub mod keyboard;
