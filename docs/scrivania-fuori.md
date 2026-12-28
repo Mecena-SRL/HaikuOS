@@ -26,4 +26,4 @@ Più avanti le app interne escono anche dalla scrivania, una per una (`docs/app-
 3. File e salvataggi; poi rete, audio, impostazioni, aggiornamenti, app isolate, programmi Linux/Windows/Mac.
 4. Passaggio: di norma parte quella fuori; quella interna si toglie dal kernel.
 
-`x86/kernel/src/{pittore,simd}.rs` passano a `hdraw`/`hgpu` a cura del lavoro su Lanterna, così valgono dentro e fuori.
+Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi compilati (`haiku_gpu::jit::Prog`) sono già fuori dal kernel. Al processo basta dare loro le schede (`hdraw::Schede`: quali sono, l'orologio, le attese) e la casa (`jit::Casa`: pagine di codice e core), come fanno oggi `x86/kernel/src/{desk,smp}.rs`.

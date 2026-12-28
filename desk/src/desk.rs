@@ -22,7 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
-use hdraw::{Dove, Lista};
+use hdraw::{Dove, Lista, Pittore};
 
 mod aiuto;
 mod apertura;
@@ -1075,9 +1075,14 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    /// Chi può dipingere al posto del processore (il kernel: una scheda video).
+    /// La scheda video che dipinge al posto del processore, se ce n'è una più svelta.
     pub fn set_pittore(&mut self, p: Option<Pittore>) {
         self.pittore = p;
+    }
+
+    /// Quanti fotogrammi ha dipinto la scheda.
+    pub fn dalla_scheda(&self) -> u32 {
+        self.pittore.as_ref().map_or(0, Pittore::fatti)
     }
 
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
@@ -7370,7 +7375,7 @@ impl Desk {
             }
             zone
         } else {
-            self.pittore.and_then(|p| p(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
+            self.pittore.as_mut().and_then(|p| p.dipingi(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
         };
         self.lista = lista;
         zone
@@ -9161,9 +9166,6 @@ fn crop(px: &[u32], passo: usize, d: Rect, maxw: i32) -> Bitmap {
 
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
 pub type WallGen = fn(i32, i32, i32, &mut [u32]);
-
-/// Chi dipinge un elenco in una RAM a righe di tanti pixel (`Lista::dipingi`); `None` = questa volta tocca al processore.
-pub type Pittore = fn(&mut Lista, &mut [u32], usize) -> Option<Vec<Rect>>;
 
 /// Segni della fila in cima al menu di un oggetto, per posto (`verbs::dir` 1-6).
 const ROW: [Sym; 6] = [Sym::Cut, Sym::Copy, Sym::Paste, Sym::Rename, Sym::Share, Sym::Trash];
