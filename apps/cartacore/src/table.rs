@@ -26,7 +26,7 @@ impl Carta {
             .filter(|&i| l[i] == CELLA)
             .map(|i| {
                 let fine = l[i + 1..].iter().position(|&c| c == CELLA).map_or(l.len(), |k| i + 1 + k);
-                self.wrap_fra(r, i + 1, fine, w - 2 * ARIA, w - 2 * ARIA, base.size, base.head)
+                self.wrap_fra(r, i + 1, fine, w - 2 * ARIA, w - 2 * ARIA, base.base, base.head)
             })
             .collect();
         let alte = celle.iter().map(Vec::len).max().unwrap_or(1);
@@ -35,17 +35,18 @@ impl Carta {
         for k in 0..alte {
             let imm = celle.iter().filter_map(|c| c.get(k)).flat_map(|&(a, b)| &l[a..b]);
             let alta = imm.filter_map(|&c| figure::figura(c).and_then(|n| self.misure(n))).map(|m| m.1 + 4).max().unwrap_or(0);
+            let (size, h) = celle.iter().filter_map(|c| c.get(k)).map(|&(a, b)| if self.t.m.cells { (base.base, self.t.m.lh) } else { self.alte(r, a, b, base.base, base.head) }).fold((0, 0), |m, x| (m.0.max(x.0), m.1.max(x.1)));
             for (i, c) in celle.iter().enumerate() {
                 let Some(&(a, b)) = c.get(k) else { continue };
-                let spazio = (w - 2 * ARIA) * 64 - self.measure(r, a, b, base.size, base.head).0;
+                let spazio = (w - 2 * ARIA) * 64 - self.measure(r, a, b, base.base, base.head).0;
                 let sposta = match (tag >> 2) & 3 {
                     1 => spazio / 128,
                     2 => spazio / 64,
                     _ => 0,
                 };
-                lay.push(Vis { a, b, x: i as i32 * w + ARIA + sposta.max(0), y, h: base.h.max(alta), su: (alta - base.h).max(0), cella: [i as i32 * w, w], ..base });
+                lay.push(Vis { a, b, x: i as i32 * w + ARIA + sposta.max(0), y, h: h.max(alta), su: (alta - h).max(0), size, cella: [i as i32 * w, w], ..base });
             }
-            y += base.h.max(alta);
+            y += h.max(alta);
         }
         y + ARIA / 2
     }
@@ -128,6 +129,49 @@ impl Carta {
         let inizi = self.inizi(c.row);
         let k = if piu { k + 1 } else { k };
         self.t.go(at(c.row, inizi[k.min(inizi.len() - 1)]), false);
+    }
+
+    /// I dati della tabella del cursore per un grafico: il titolo (l'intestazione della colonna dei numeri)
+    /// e poi «nome numero» per riga. La colonna è la prima, dopo quella dei nomi, che ha dei numeri.
+    fn dati(&self) -> Option<String> {
+        let mut a = self.t.cur.row;
+        while a > 0 && self.e_riga(a - 1) {
+            a -= 1;
+        }
+        let righe: Vec<Vec<&str>> = (a..self.t.lines.len()).take_while(|&r| self.e_riga(r)).map(|r| self.t.lines[r].split(CELLA).skip(1).collect()).collect();
+        // «1.200,50 €» → «1200,50».
+        let numero = |s: &str| {
+            let n: String = s.chars().filter(|c| !c.is_whitespace() && !"€$£%".contains(*c)).collect();
+            let n = if n.contains(',') { n.replace('.', "") } else { n };
+            n.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()).map(|_| n)
+        };
+        let col = (1..16).find(|&c| righe.iter().any(|r| r.get(c).is_some_and(|s| numero(s).is_some())))?;
+        let mut s = String::new();
+        for (i, r) in righe.iter().enumerate() {
+            match r.get(col).and_then(|v| numero(v)) {
+                Some(v) => s += &format!("{} {v}\n", r[0]),
+                None if i == 0 => s += &format!("{}\n", r.get(col).unwrap_or(&"")),
+                None => {}
+            }
+        }
+        Some(s)
+    }
+
+    /// Il grafico va subito sotto la tabella: il cursore ci va.
+    pub fn chiedi_grafico(&mut self) -> Option<(u32, String)> {
+        let tipo = self.grafico.take()?;
+        let dati = self.dati()?;
+        let mut r = self.t.cur.row;
+        while self.e_riga(r + 1) {
+            r += 1;
+        }
+        if r + 1 == self.t.lines.len() {
+            self.t.go(at(r, chars(&self.t.lines[r])), false);
+            self.t.type_str("\n");
+        } else {
+            self.t.go(at(r + 1, 0), false);
+        }
+        Some((tipo, dati))
     }
 
     /// Le voci del menu: 90 riga sotto, 91 togli riga, 92 colonna a destra, 93 togli colonna.

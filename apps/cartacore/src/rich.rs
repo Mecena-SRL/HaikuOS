@@ -18,7 +18,7 @@ pub const PAGE: u8 = 0x40;
 pub const SECT_NEXT: u8 = 0x80;
 pub const SECT_CONT: u8 = 0xC0;
 /// Il segno di una lettera.
-pub type Segno = u16;
+pub type Segno = u32;
 pub const RUN_B: Segno = 1;
 pub const RUN_I: Segno = 2;
 pub const RUN_U: Segno = 4;
@@ -26,6 +26,21 @@ pub const RUN_U: Segno = 4;
 pub const RUN_C: Segno = 0xF8;
 /// Il byte alto: il commento, contato da 1 in `Rich::note` (0 = nessuno).
 pub const RUN_N: Segno = 0xFF00;
+/// Barrato, poi carattere (2 bit: predefinito, Inter, con le grazie, fisso), grandezza (4 bit, `CORPI`
+/// da 1) e interlinea del paragrafo (2 bit: 1, 1,15, 1,5, 2).
+pub const RUN_S: Segno = 1 << 16;
+pub const RUN_F: Segno = 3 << 17;
+pub const RUN_G: Segno = 15 << 19;
+pub const RUN_L: Segno = 3 << 23;
+pub const RUN_X: Segno = RUN_S | RUN_F | RUN_G | RUN_L;
+/// Le grandezze in punti.
+pub const CORPI: [i32; 15] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
+/// `U+E600 + (segno >> 16)`: la parte alta del segno da qui in poi.
+pub const ALTO: u32 = 0xE600;
+/// Intestazione e piè di pagina (fino a `FINE`) e numeri di pagina, sulla prima riga.
+const TESTA: char = '\u{EA00}';
+const PIEDE: char = '\u{EA01}';
+const NUMERI: char = '\u{EA02}';
 const CODE: u32 = 0x40;
 const MARK: u32 = 0xE000;
 /// `U+E100 + n` e sei cifre: il colore `n` (da 1), prima che si usi.
@@ -43,7 +58,7 @@ const ALTRA: char = '\u{E403}';
 
 /// Il commento di un segno, da 1 (0 = nessuno).
 pub fn nota(k: Segno) -> usize {
-    (k >> 8) as usize
+    (k >> 8 & 0xFF) as usize
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -60,6 +75,10 @@ pub struct Rich {
     pub note: Vec<Vec<Voce>>,
     /// Le immagini del documento (`figure`).
     pub figure: Vec<Immagine>,
+    /// Intestazione, piè di pagina e numeri di pagina: di tutte le pagine.
+    pub testa: String,
+    pub piede: String,
+    pub numeri: bool,
 }
 
 /// Stili di un pezzo di testo: i paragrafi toccati e un segno per lettera (0 per gli a capo).
@@ -75,7 +94,9 @@ impl Rich {
     pub fn at(&self, p: Pos) -> Segno {
         let l = &self.runs[p.row];
         let prima = l.get(p.col.wrapping_sub(1)).copied();
-        let k = prima.or(l.first().copied()).unwrap_or(0);
+        // In un paragrafo vuoto restano carattere, grandezza e interlinea di quello sopra.
+        let sopra = || p.row.checked_sub(1).and_then(|r| self.runs[r].last()).map_or(0, |&k| k & RUN_X & !RUN_S);
+        let k = prima.or(l.first().copied()).unwrap_or_else(sopra);
         if nota(prima.unwrap_or(0)) == nota(l.get(p.col).copied().unwrap_or(0)) { k } else { k & !RUN_N }
     }
 
@@ -201,6 +222,16 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
             s.push('\n');
         }
         s.push(char::from_u32(CODE + q.tags.get(i).copied().unwrap_or(0) as u32).unwrap_or('@'));
+        if i == 0 {
+            for (c, t) in [(TESTA, &q.testa), (PIEDE, &q.piede)] {
+                if !t.is_empty() {
+                    s.push(c);
+                    s.push_str(t);
+                    s.push(FINE);
+                }
+            }
+            s.extend(q.numeri.then_some(NUMERI));
+        }
         let mut k = 0;
         for (j, c) in l.chars().enumerate() {
             let r = q.runs.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0);
@@ -225,7 +256,12 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                     s.push(char::from_u32(INK + n as u32).unwrap_or(' '));
                     s.push_str(&alloc::format!("{:06X}", q.colori.get(n as usize - 1).copied().unwrap_or(0)));
                 }
-                s.push(char::from_u32(MARK + (r & !RUN_N) as u32).unwrap_or(' '));
+                if (r ^ k) & 0xFF != 0 {
+                    s.push(char::from_u32(MARK + (r & 0xFF)).unwrap_or(' '));
+                }
+                if (r ^ k) & RUN_X != 0 {
+                    s.push(char::from_u32(ALTO + (r >> 16)).unwrap_or(' '));
+                }
                 k = r;
             }
             if let Some((n, i)) = figura(c).and_then(|n| Some((n, q.figure.get(n)?))) {
@@ -251,8 +287,12 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
         let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0 as Segno);
         while let Some(c) = cs.next() {
             match c as u32 {
-                m @ MARK..=0xE0FF => k = k & RUN_N | (m - MARK) as Segno,
-                m @ NOTA..=0xE2FF => k = k & !RUN_N | ((m - NOTA) as Segno) << 8,
+                m @ MARK..=0xE0FF => k = k & !0xFF | (m - MARK),
+                m @ ALTO..=0xE7FF => k = k & 0xFFFF | (m - ALTO) << 16,
+                0xEA00 => q.testa = cs.by_ref().take_while(|&c| c != FINE).collect(),
+                0xEA01 => q.piede = cs.by_ref().take_while(|&c| c != FINE).collect(),
+                0xEA02 => q.numeri = true,
+                m @ NOTA..=0xE2FF => k = k & !RUN_N | (m - NOTA) << 8,
                 m @ 0xE301..=0xE3FF => {
                     let n = (m - DETTA) as usize;
                     let s: String = cs.by_ref().take_while(|&c| c != FINE).map(|c| if c == ACAPO { '\n' } else { c }).collect();
@@ -313,15 +353,18 @@ impl Rich {
 /// da lì, così due paragrafi uguali sono scritti uguali anche in due documenti.
 pub fn righe(text: &str) -> Vec<String> {
     let (lines, d) = decode(text);
-    let una = |((l, &t), r): ((&String, &u8), &Vec<Segno>)| {
+    let una = |(i, ((l, &t), r)): (usize, ((&String, &u8), &Vec<Segno>))| {
         let (mut q, mut r) = (Rich { tags: vec![t], ..Default::default() }, r.clone());
+        if i == 0 {
+            (q.testa, q.piede, q.numeri) = (d.testa.clone(), d.piede.clone(), d.numeri);
+        }
         q.prendi(&d, &mut r);
         q.runs = vec![r];
         let mut l = [l.clone()];
         figure::prendi(&mut q.figure, &d.figure, &mut l);
         encode(&l, &q)
     };
-    lines.iter().zip(&d.tags).zip(&d.runs).map(una).collect()
+    lines.iter().zip(&d.tags).zip(&d.runs).enumerate().map(una).collect()
 }
 
 /// Il testo nativo dalle righe di `righe`, anche prese da più documenti.
@@ -333,6 +376,13 @@ pub fn da_righe(righe: &[String]) -> String {
         runs.iter_mut().for_each(|r| q.prendi(&d, r));
         figure::prendi(&mut q.figure, &d.figure, &mut l);
         lines.extend(l);
+        if q.testa.is_empty() {
+            q.testa = core::mem::take(&mut d.testa);
+        }
+        if q.piede.is_empty() {
+            q.piede = core::mem::take(&mut d.piede);
+        }
+        q.numeri |= d.numeri;
         q.tags.extend(d.tags);
         q.runs.extend(runs);
     }

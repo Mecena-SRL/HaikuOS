@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u16);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u32);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,

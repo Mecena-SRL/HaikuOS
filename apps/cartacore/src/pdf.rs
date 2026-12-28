@@ -18,19 +18,20 @@ fn codice(c: char) -> u8 {
 impl Carta {
     /// Il documento in PDF. `fonts`: i file TrueType del testo e dei titoli, gli stessi dello schermo
     /// (le larghezze sono quelle date con `give`).
-    pub fn pdf(&mut self, fonts: [&[u8]; 2]) -> Vec<u8> {
+    pub fn pdf(&mut self, fonts: [&[u8]; 3]) -> Vec<u8> {
         // Impaginato come su uno schermo largo, al 100%; poi tutto torna com'era.
         let era = (self.t.m.w, self.pages, self.zoom);
         (self.t.m.w, self.pages, self.zoom) = (4000, Some(true), Some(100));
         self.layout();
         let pagine = self.flussi();
-        let titoli = self.lay.iter().any(|v| v.head);
         let n = pagine.len();
         let mut o: Vec<u8> = b"%PDF-1.4\n".to_vec();
         let mut dove = Vec::new();
         // 1 catalogo, 2 pagine, poi per carattere (font, descrittore, file), le immagini, e per pagina
         // (pagina, contenuto).
-        let facce = if titoli { 2 } else { 1 };
+        // I caratteri dietro il testo scelto, i titoli (serif) e il passo fisso: tutti fino all'ultimo usato.
+        let usate = self.t.side.runs.iter().flatten().map(|&k| Self::faccia(k, false)).max().unwrap_or(0);
+        let facce = 1 + usate.max(self.lay.iter().any(|v| v.head) as usize);
         let figure = self.t.side.figure.len();
         let base = 3 + facce * 3 + figure;
         let mut obj = |o: &mut Vec<u8>, testa: &str, flusso: Option<&[u8]>| {
@@ -49,7 +50,7 @@ impl Carta {
         let imm: String = (0..figure).map(|i| format!("/Im{i} {} 0 R ", 3 + facce * 3 + i)).collect();
         obj(&mut o, &format!("<< /Type /Pages /Count {n} /Kids [{kids}] /MediaBox [0 0 595 842] /Resources << /Font << {res}>> /XObject << {imm}>> >> >>"), None);
         for f in 0..facce {
-            let nome = ["Inter", "SourceSerif4"][f];
+            let nome = ["Inter", "SourceSerif4", "JetBrainsMono"][f];
             let larghe: String = (32..=255u8)
                 .map(|c| {
                     let ch = WIN.iter().find(|w| w.0 == c).map_or(if c == 0x95 { '•' } else { c as char }, |w| w.1);
@@ -84,6 +85,22 @@ impl Carta {
         // 794×1123 punti di schermo sono 595×842 del PDF.
         let mut pagine = alloc::vec![b"0.75 0 0 -0.75 0 842 cm\n".to_vec(); self.npages];
         let margine = self.page().2;
+        // Intestazione e piè di ogni pagina, in grigio.
+        for (p, o) in pagine.iter_mut().enumerate() {
+            let size = self.body();
+            for (piede, t) in [(false, self.t.side.testa.clone()), (true, self.piede_di(p))] {
+                let y = self.bordo_y(p, piede) - self.page_top(p) + size * 97 / 100;
+                o.extend(format!("BT /F0 {size} Tf 0.4 0.4 0.4 rg 1 0 0 -1 {margine} {y} Tm (").bytes());
+                for ch in t.chars() {
+                    let c = codice(ch);
+                    if matches!(c, b'(' | b')' | b'\\') {
+                        o.push(b'\\');
+                    }
+                    o.push(c);
+                }
+                o.extend_from_slice(b") Tj ET\n");
+            }
+        }
         for (i, v) in self.lay.iter().enumerate() {
             let Some(o) = pagine.get_mut(v.page as usize) else { continue };
             for [x, y, w, h] in self.riquadri(i) {
@@ -94,7 +111,7 @@ impl Carta {
             let y = su + v.su + (v.h - v.su - v.size * 5 / 4) / 2 + v.size * 97 / 100;
             let l: Vec<char> = self.t.lines[v.row].chars().collect();
             let runs = &self.t.side.runs[v.row];
-            let segno = |j: usize| runs.get(j).map_or(0, |&k| if v.head { k & RUN_C | RUN_B } else { k & !RUN_N });
+            let segno = |j: usize| runs.get(j).map_or(0, |&k| if v.head { k & (RUN_C | RUN_X) | RUN_B } else { k & !RUN_N });
             let mut a = v.a;
             while a < v.b {
                 let k = segno(a);
@@ -110,10 +127,11 @@ impl Carta {
                     o.extend(format!("q {w} 0 0 {} {x} {} cm /Im{i} Do Q\n", -h, su + v.h - 4).bytes());
                 } else if l[a..b].iter().any(|&c| !c.is_whitespace()) {
                     // Il grassetto: contorno e un filo di spazio in più, come `cw`.
-                    let grasso = if k & RUN_B != 0 { v.size as f32 / 22.0 } else { 0.0 };
+                    let size = self.px(k, v.base);
+                    let grasso = if k & RUN_B != 0 { size as f32 / 22.0 } else { 0.0 };
                     let storto = if k & RUN_I != 0 { "0.21" } else { "0" };
                     let modo = if grasso > 0.0 { 2 } else { 0 };
-                    o.extend(format!("BT /F{} {} Tf {rgb} rg {rgb} RG {grasso:.2} w {modo} Tr {grasso:.2} Tc 1 0 {storto} -1 {x} {y} Tm (", v.head as u8, v.size).bytes());
+                    o.extend(format!("BT /F{} {} Tf {rgb} rg {rgb} RG {grasso:.2} w {modo} Tr {grasso:.2} Tc 1 0 {storto} -1 {x} {y} Tm (", Self::faccia(k, v.head), size).bytes());
                     for &ch in &l[a..b] {
                         let c = codice(ch);
                         if matches!(c, b'(' | b')' | b'\\') {
@@ -122,6 +140,9 @@ impl Carta {
                         o.push(c);
                     }
                     o.extend_from_slice(b") Tj ET\n");
+                }
+                if k & RUN_S != 0 {
+                    o.extend(format!("{rgb} rg {x} {} {} 1 re f\n", y - self.px(k, v.base) * 3 / 10, fine - x).bytes());
                 }
                 if k & RUN_U != 0 {
                     o.extend(format!("{rgb} rg {x} {} {} 1 re f\n", y + 2, fine - x).bytes());

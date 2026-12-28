@@ -1317,6 +1317,9 @@ impl Desk {
             AppKind::Disks => Box::new(apps::about::About::new()),
             // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
+            AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
+            AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
+            AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
@@ -1365,7 +1368,7 @@ impl Desk {
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
         let file = match file {
-            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta) => match self.locale(f) {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi) => match self.locale(f) {
                 None => return 0,
                 c => c,
             },
@@ -1508,6 +1511,11 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        // Un archivio su un volume si sfoglia dov'è, senza copiarlo.
+        if crate::apps::iso::ready() && self.fs.a_pezzi(f) && crate::archivi::archivio(&self.fs.node(f).name) {
+            self.open(AppKind::Archivi, Some(f));
+            return;
+        }
         let Some(f) = self.locale(f) else { return };
         // Un'app installata parte; dal Cestino no: prima si rimette a posto.
         if let Some(n) = crate::pacchetti::di(&self.fs, f) {
@@ -9293,6 +9301,9 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Calculator => "Calcoli e conversioni",
         AppKind::Dictionary => "Parole e traduzioni",
         AppKind::Studio => "Crea e gioca videogiochi",
+        AppKind::Chess => "Contro la macchina o in due",
+        AppKind::Cards => "Scopa, Scopone, Briscola e Asso piglia tutto",
+        AppKind::Wilkanoid => "Palla, racchetta e mattoni",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
         AppKind::Fonts => "Anteprima dei caratteri",
