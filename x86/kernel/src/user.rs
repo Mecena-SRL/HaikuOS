@@ -1078,11 +1078,16 @@ static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
     include_bytes!("../../../apps/bin/carte-x86_64.elf"),
     include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
+    include_bytes!("../../../apps/bin/pagine-x86_64.elf"),
 ];
-/// Il programma di un numero: il secondo Testo è lo stesso del primo.
+/// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
     use haiku_desk::apps::iso::{TESTO, TESTO_BIS};
-    ISO_PROGS.get(if prog == TESTO_BIS { TESTO } else { prog } as usize).copied()
+    ISO_PROGS.get(match prog {
+        TESTO_BIS => TESTO,
+        p if p > TESTO_BIS => p - 1,
+        p => p,
+    } as usize).copied()
 }
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;

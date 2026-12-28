@@ -250,11 +250,16 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Archivi
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
+    } else if matches!(k, Kind::Office(_)) && crate::riserva::e_carattere(name) {
+        AppKind::Fonts
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
         // Un archivio: aprirlo lo estrae (`archivi`), come GNOME File e il Mac.
         AppKind::Files
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
         AppKind::Notes
+    } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8")) {
+        // Una playlist: Musica la importa.
+        AppKind::Music
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
         AppKind::Base
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("diapason") {
@@ -310,6 +315,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Image { .. } => AppIcon::Image,
         Kind::Audio { .. } => AppIcon::Audio,
         Kind::Video { .. } => AppIcon::Movie,
+        Kind::Office(_) if app_for_file(k, name) == AppKind::Fonts => AppIcon::Fonts,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Diapason => AppIcon::Diapason,

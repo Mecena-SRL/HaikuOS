@@ -448,6 +448,8 @@ pub fn days_in(y: u32, m: u32) -> u32 {
 pub const SUBITO: [AppKind; 8] = [AppKind::Messages, AppKind::Mail, AppKind::Phone, AppKind::Calendar, AppKind::Files, AppKind::Settings, AppKind::Installer, AppKind::Disks];
 
 pub struct Desk {
+    /// Messaggi a finestra chiusa: continua a ricevere e ad avvisare.
+    messaggi_bg: Option<Box<apps::messages::Messages>>,
     pub cfg: Config,
     pub th: Theme,
     /// Schermo logico e scala (1/256).
@@ -619,6 +621,9 @@ pub struct Desk {
     /// Spegnimento (`false`) e riavvio (`true`) dal kernel, coi tavoli da scrivere prima.
     /// `None`: voci del menu spente.
     pub power: Option<fn(bool, &str)>,
+    /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
+    pub can_sleep: bool,
+    sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
@@ -856,6 +861,7 @@ impl Desk {
         }
         let spaces = cfg.spaces;
         Desk {
+            messaggi_bg: None,
             cfg,
             cfg_def: cfg,
             th,
@@ -974,6 +980,8 @@ impl Desk {
             login_sel: 0,
             home: None,
             power: None,
+            can_sleep: false,
+            sleep: false,
             battery: None,
             reset_pw: None,
             recovery: String::new(),
@@ -1302,7 +1310,7 @@ impl Desk {
             }
             AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
-            AppKind::Preview if apps::iso::preview_for(fs, file) => Box::new(apps::iso::Iso::with_file(12, file)),
+            AppKind::Preview if apps::iso::preview_for(fs, file).is_some() => Box::new(apps::iso::Iso::with_file(apps::iso::preview_for(fs, file).unwrap_or(12), file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
@@ -1329,7 +1337,7 @@ impl Desk {
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
-            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::con(fs, file)),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(5, file)),
@@ -1406,7 +1414,7 @@ impl Desk {
             return id;
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
-        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
+        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
             if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
@@ -1978,6 +1986,7 @@ impl Desk {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
         v.push(MenuItem::sep());
+        v.push(MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep));
         v.push(MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()));
         v.push(MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()));
         self.open_context(v, self.w / 2 - 140, self.h / 4, None);
@@ -2739,6 +2748,20 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// «Sospendi» e coperchio chiuso: si salva e si blocca subito, poi il kernel prende la richiesta
+    /// quando tutto è su disco. Se lo schermo non tornasse, non si perde niente.
+    pub fn ask_sleep(&mut self) {
+        if self.can_sleep {
+            self.lock();
+            self.sleep = true;
+        }
+    }
+
+    /// La richiesta di sospensione, una volta sola.
+    pub fn take_sleep(&mut self) -> bool {
+        core::mem::take(&mut self.sleep)
+    }
+
     pub fn lock(&mut self) {
         self.save_all();
         self.overlay = Overlay::Lock;
@@ -3256,6 +3279,12 @@ impl Desk {
                     d.altra.background(w.min);
                     any |= d.altra.tick(&mut cx);
                 }
+            }
+            // Senza finestra di Messaggi i messaggi arrivano lo stesso (se Messaggi è già stato usato).
+            if self.wins.iter().any(|w| w.app.kind() == AppKind::Messages) || crate::messaggi_dati::text().is_empty() {
+                self.messaggi_bg = None;
+            } else {
+                any |= self.messaggi_bg.get_or_insert_with(Default::default).tick(&mut cx);
             }
             // Un foglio appena chiuso finisce di salvarsi.
             let chiuso = self.closed.iter_mut().filter(|c| now.wrapping_sub(c.1) < 1000).map(|c| &mut c.0.app);
@@ -5822,6 +5851,7 @@ impl Desk {
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
+                MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -6452,6 +6482,7 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 | 6 => self.lock(),
+            45 => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
@@ -7543,6 +7574,7 @@ impl Desk {
         self.vetro_pronto();
         let piena = self.pagina_piena();
         let (w, h) = (self.w, self.h);
+        self.fonts.carica(&self.fs);
         // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
         let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
         let mut p = Painter::su(su, self.dw, self.dh, self.scale, Some(&mut fonts));

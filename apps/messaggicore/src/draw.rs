@@ -59,6 +59,12 @@ impl Messaggi {
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
         let mut y0 = y + 10;
+        if let Some(n) = self.picking.as_ref().map(Vec::len) {
+            let b = [x + 10, y0, w - 20, lh + 12];
+            button(o, b, n >= 2, &format!("Crea il gruppo ({n} scelti) · Esc annulla"));
+            self.hits.push((b, Hit::Gruppo));
+            y0 += lh + 20;
+        }
         if !self.folders.is_empty() {
             let mut px = x + 10;
             for i in 0..=self.folders.len() {
@@ -110,7 +116,7 @@ impl Messaggi {
                 quando: &quando,
                 assaggio: &testo,
                 conto: c.unread as usize,
-                st: R_LATO | st(self.sel == Some(c.id) && (self.page || !self.narrow()), R_SCELTA) | st(c.unread > 0, R_NUOVA) | st(c.pinned, R_STELLA),
+                st: R_LATO | st(self.picking.as_ref().map_or(self.sel == Some(c.id) && (self.page || !self.narrow()), |p| p.contains(&c.id)), R_SCELTA) | st(c.unread > 0, R_NUOVA) | st(c.pinned, R_STELLA),
                 ..Anteprima::default()
             });
             self.hits.push((r, Hit::Row(i)));
@@ -211,7 +217,9 @@ impl Messaggi {
         while i > 0 {
             i -= 1;
             let m = &c.msgs[i];
-            let cd = crate::card(&m.text);
+            // Un invito arrivato si legge come carta: un tocco apre la conversazione cifrata.
+            let invito = crate::invite_in(&m.text).is_some();
+            let cd = crate::card(&m.text).or(invito.then_some(("invito", if m.mine { "Invito mandato" } else { "Scrivimi cifrato con Trama" }, if m.mine { "" } else { "Tocca per cominciare" })));
             let stk = cd.and_then(|(k, t, _)| if k == "adesivo" { crate::STICKERS.iter().position(|s| *s == t) } else { None });
             let dentro = maxw - 2 * px;
             let alte = cd.map(|(k, t, _)| if stk.is_some() { t.to_uppercase() } else { k.to_uppercase() });
@@ -244,6 +252,9 @@ impl Messaggi {
                 break;
             }
             let bx = if m.mine { x + w - 12 - bw } else { x + 12 };
+            if invito && !m.mine {
+                hits.push(([bx, by, bw, bh], Hit::Invito(i)));
+            }
             let (fill, border, ink) = match (st.kind, m.mine) {
                 (Kind::Intreccio, true) => (Some(SOFT), Some(SEP), TEXT),
                 (Kind::Intreccio, false) | (Kind::Carta, false) => (Some(FIELD), Some(SEP), TEXT),
@@ -348,6 +359,12 @@ impl Messaggi {
         let (pin, ver, tr) = self.cur().map_or((false, false, false), |c| (c.pinned, c.verified, c.chan == Chan::Trama));
         item(o, 1, 0, "Ctrl N", "Nuovo messaggio");
         item(o, 2, 0, "Ctrl F", "Cerca");
+        let (sms, group) = self.cur().map_or((false, false), |c| (c.chan == Chan::Sms, !c.members.is_empty()));
+        item(o, 13, 0, "", "Nuovo gruppo");
+        item(o, 10, self.vault.is_none() as u8, "", "Copia il mio invito Trama");
+        item(o, 11, (self.vault.is_none() || !sms) as u8, "", "Invita con un SMS");
+        item(o, 12, none, "", "Rinomina");
+        item(o, 14, !group as u8, "", "Esci dal gruppo");
         item(o, 3, none, "", if pin { "Non fissare" } else { "Fissa in cima" });
         item(o, 5, none, "Ctrl I", "Dettagli");
         item(o, 60, self.requests.is_empty() as u8, "", "Accetta la richiesta");

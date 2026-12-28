@@ -134,6 +134,10 @@ enum Hit {
     /// Un comando della testata: la voce di menu.
     Voce(u16),
     Allega,
+    /// Invito Trama arrivato in un messaggio: l'indice del messaggio.
+    Invito(usize),
+    /// «Crea il gruppo» mentre si scelgono le persone.
+    Gruppo,
     Nothing,
 }
 
@@ -172,6 +176,12 @@ pub struct Messaggi {
     pub foto: bool,
     pub find: String,
     pub finding: bool,
+    /// «Nuovo gruppo»: le conversazioni scelte finora.
+    pub picking: Option<Vec<u32>>,
+    /// Testo da mettere negli appunti (lo prende chi ospita).
+    pub copy: Option<String>,
+    /// Avvisi da dare: (di chi, assaggio); li prende chi ospita.
+    pub news: Vec<(String, String)>,
     /// Cartella mostrata (0 = Tutti).
     pub folder: usize,
     /// Messaggi da spedire: (canale, a chi, testo).
@@ -279,6 +289,9 @@ impl Messaggi {
             compose: String::new(),
             punto: 0,
             foto: false,
+            picking: None,
+            copy: None,
+            news: Vec::new(),
             find: String::new(),
             finding: false,
             folder: 0,
@@ -354,6 +367,11 @@ impl Messaggi {
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: false, text: text.into(), t: now, seen: false, att: 0 });
             c.unread += !open as u32;
+            if !open {
+                let preview = if invite_in(text).is_some() { "Invito a scrivere cifrato".into() } else { plain(text) };
+                let name = c.name.clone();
+                self.news.push((name, preview));
+            }
         }
         self.refresh();
     }
@@ -379,6 +397,12 @@ impl Messaggi {
         if let Some(inv) = self.compose.trim().strip_prefix("/collega ") {
             let inv = inv.trim().to_string_();
             self.note = if self.link_device(&inv) { "Dispositivo collegato: accettalo sul nuovo".into() } else { "Invito non valido".into() };
+            self.compose.clear();
+            return;
+        }
+        if let Some(n) = self.compose.trim().strip_prefix("/nome ") {
+            let n = n.trim().to_string_();
+            self.rename(&n);
             self.compose.clear();
             return;
         }
@@ -470,6 +494,7 @@ impl Messaggi {
             // Sconosciuto: una richiesta, non una conversazione (niente spam, scegli tu).
             if !self.requests.iter().any(|r| r.0 == addr) {
                 self.requests.push((addr, text));
+                self.news.push(("Messaggi".into(), "Qualcuno vuole scriverti con Trama".into()));
             }
             return true;
         };
@@ -505,6 +530,11 @@ impl Messaggi {
             self.note = "Trama non è accesa".into();
             return false;
         };
+        // In un gruppo il numero del file porta anche quale gruppo, così arriva in quella chat.
+        let fid = match peer.strip_prefix("g:") {
+            Some(g) => format!("{fid}.{g}"),
+            None => fid,
+        };
         let total = data.len().div_ceil(CHUNK);
         let mut wires = Vec::new();
         for (i, part) in data.chunks(CHUNK).enumerate() {
@@ -533,7 +563,7 @@ impl Messaggi {
     /// e nella chat compare la riga col nome.
     fn receive_att(&mut self, from: &str, from_name: &str, rest: &str) -> bool {
         let mut p = rest.splitn(5, ATAG);
-        let (Some(fid), Some(i), Some(total), Some(name), Some(hex)) = (p.next().filter(|x| !x.is_empty() && x.len() <= 32), p.next().and_then(|x| x.parse::<usize>().ok()), p.next().and_then(|x| x.parse::<usize>().ok()), p.next(), p.next().and_then(cifra::unhex)) else { return false };
+        let (Some(fid), Some(i), Some(total), Some(name), Some(hex)) = (p.next().filter(|x| !x.is_empty() && x.len() <= 40), p.next().and_then(|x| x.parse::<usize>().ok()), p.next().and_then(|x| x.parse::<usize>().ok()), p.next(), p.next().and_then(cifra::unhex)) else { return false };
         if total == 0 || i >= total || total > MAX_ATT / CHUNK + 1 {
             return false;
         }
@@ -554,11 +584,17 @@ impl Messaggi {
         if self.parts[k].3.iter().any(|x| x.is_none()) {
             return true;
         }
-        let (_, _, name, chunks) = self.parts.remove(k);
+        let (_, fid, name, chunks) = self.parts.remove(k);
         let data: Vec<u8> = chunks.into_iter().flatten().flatten().collect();
         let label = att_label(&name, data.len());
-        self.receive(Chan::Trama, from, from_name, &label);
-        if let Some(m) = self.chats.iter_mut().find(|c| c.peer == from).and_then(|c| c.msgs.last_mut()) {
+        // Nel gruppo se chi manda ne fa parte, se no nella chat con lui.
+        let group = fid.split_once('.').and_then(|(_, g)| self.chats.iter().find(|c| c.peer.strip_prefix("g:") == Some(g) && c.members.iter().any(|m| m == from)));
+        let (to, title, label) = match group {
+            Some(c) => (c.peer.clone(), c.name.clone(), format!("{from_name}: {label}")),
+            None => (from.into(), String::from(from_name), label),
+        };
+        self.receive(Chan::Trama, &to, &title, &label);
+        if let Some(m) = self.chats.iter_mut().find(|c| c.peer == to).and_then(|c| c.msgs.last_mut()) {
             m.att = att_key(&name, data.len());
         }
         self.inbox.push((name, data));
@@ -571,15 +607,17 @@ impl Messaggi {
         let (Some(g), Some(name), Some(members), Some(body)) = (p.next().and_then(|g| g.strip_prefix('G')), p.next(), p.next(), p.next()) else { return false };
         let me = self.vault.as_ref().map(|v| v.address()).unwrap_or_default();
         let peer = alloc::format!("g:{g}");
-        if !self.chats.iter().any(|c| c.peer == peer) {
-            let id = self.add(Chan::Trama, name, &peer);
-            let others = members.split(',').filter(|m| !m.is_empty() && *m != me).map(String::from).collect();
-            if let Some(c) = self.chat_mut(id) {
-                c.members = others;
-            }
+        let others: Vec<String> = members.split(',').filter(|m| !m.is_empty() && *m != me).map(String::from).collect();
+        // Nome e membri seguono quello che scrive chi è nel gruppo (o chi lo crea).
+        let id = match self.chats.iter().find(|c| c.peer == peer) {
+            Some(c) if !c.members.iter().any(|m| m == from) => return false,
+            Some(c) => c.id,
+            None => self.add(Chan::Trama, name, &peer),
+        };
+        if let Some(c) = self.chat_mut(id) {
+            (c.name, c.members) = (name.into(), others);
         }
         self.receive(Chan::Trama, &peer, name, &alloc::format!("{from_name}: {body}"));
-        let _ = from;
         true
     }
 
@@ -598,6 +636,51 @@ impl Messaggi {
         self.chat_mut(c)?.members = members.iter().map(|m| String::from(*m)).collect();
         self.open(c);
         Some(c)
+    }
+
+    /// «/nome …»: cambia il nome della conversazione (in un gruppo lo vedono tutti al prossimo messaggio).
+    fn rename(&mut self, name: &str) {
+        let Some(id) = self.sel else { return };
+        if let Some(c) = self.chat_mut(id).filter(|_| !name.is_empty()) {
+            c.name = name.into();
+        }
+        self.refresh();
+    }
+
+    /// Crea il gruppo con le persone scelte; si chiama come loro finché non lo si rinomina.
+    fn pick_done(&mut self) {
+        let ids = self.picking.take().unwrap_or_default();
+        let (names, peers): (Vec<String>, Vec<String>) = ids.iter().filter_map(|&i| self.chat(i)).map(|c| (c.name.clone(), c.peer.clone())).unzip();
+        let refs: Vec<&str> = peers.iter().map(String::as_str).collect();
+        if peers.len() < 2 {
+            self.note = "Per un gruppo servono almeno due persone".into();
+        } else if self.new_group(&names.join(", "), &refs).is_none() {
+            self.note = "Gruppo non creato: servono conversazioni Trama".into();
+        }
+    }
+
+    /// Lascia un gruppo piccolo: gli altri ricevono l'elenco senza di me, e la conversazione se ne va.
+    fn leave(&mut self) {
+        let Some(c) = self.cur().filter(|c| !c.members.is_empty()) else { return };
+        let (id, g, name, members) = (c.id, c.peer[2..].to_string_(), c.name.clone(), c.members.clone());
+        let body = format!("{GTAG}G{g}{GTAG}{name}{GTAG}{}{GTAG}ha lasciato il gruppo", members.join(","));
+        for m in members {
+            if let Some(w) = self.vault.as_mut().and_then(|v| v.seal(&m, &body)) {
+                self.out.push((Chan::Trama, m, w));
+            }
+        }
+        self.togli(id);
+        self.tolta = None;
+    }
+
+    /// Un invito `trama:…` scritto, incollato o arrivato: apre la conversazione cifrata.
+    fn join(&mut self, code: &str, name: &str) {
+        let name = if name.is_empty() { "Persona nuova" } else { name };
+        if !self.accept_invite(code, name) {
+            self.note = if self.vault.is_none() { "Trama non è accesa".into() } else { "Invito non valido".into() };
+        } else if name == "Persona nuova" {
+            self.note = "Scrivi /nome e il suo nome per riconoscerla".into();
+        }
     }
 
     /// Accetta la prima richiesta: nasce la chat Trama con quel che aveva scritto.
@@ -718,6 +801,9 @@ impl Messaggi {
         let mut v: Vec<usize> = (0..self.chats.len())
             .filter(|&i| {
                 let c = &self.chats[i];
+                if self.picking.is_some() && (c.chan != Chan::Trama || c.peer.starts_with("g:")) {
+                    return false;
+                }
                 (self.folder == 0 || c.folder as usize == self.folder) && (f.is_empty() || fold(&c.name).contains(&f) || fold(&c.peer).contains(&f) || c.msgs.iter().any(|m| fold(&m.text).contains(&f)))
             })
             .collect();
@@ -777,6 +863,22 @@ impl Messaggi {
                     c.pinned = !c.pinned;
                 }
             }
+            Hit::Row(i) if self.picking.is_some() => {
+                if let (Some(&r), Some(p)) = (self.rows.get(i), self.picking.as_mut()) {
+                    let id = self.chats[r].id;
+                    match p.iter().position(|&x| x == id) {
+                        Some(k) => _ = p.remove(k),
+                        None => p.push(id),
+                    }
+                }
+            }
+            Hit::Gruppo => self.pick_done(),
+            Hit::Invito(i) => {
+                let found = self.cur().and_then(|c| Some((invite_in(&c.msgs.get(i)?.text)?.to_string_(), c.name.clone(), c.chan)));
+                if let Some((code, name, chan)) = found {
+                    self.join(&code, if chan == Chan::Sms { &name } else { "" });
+                }
+            }
             Hit::Row(i) => {
                 if let Some(&r) = self.rows.get(i) {
                     self.open(self.chats[r].id)
@@ -802,7 +904,11 @@ impl Messaggi {
     /// «Nuovo»: la conversazione con quello che c'è in Cerca (nome o numero).
     fn new_chat(&mut self) {
         let p = self.find.trim().to_string_();
-        if !p.is_empty() {
+        if let Some(code) = invite_in(&p) {
+            let code = code.to_string_();
+            self.find.clear();
+            self.join(&code, "");
+        } else if !p.is_empty() {
             self.find.clear();
             self.go(&p);
         } else {
@@ -853,6 +959,8 @@ impl Messaggi {
             (_, Some('z')) if ctrl => self.rimetti(),
             (_, Some('i')) if ctrl => self.head_open = !self.head_open,
             _ if ctrl || alt => return false,
+            (27, _) if self.picking.is_some() => self.picking = None,
+            (13, _) if self.picking.is_some() => self.pick_done(),
             (_, Some(c)) if self.typing() => {
                 if self.compose.len() < 1000 {
                     scrivi(&mut self.compose, &mut self.punto, ch.unwrap_or(c) as u32);
@@ -957,6 +1065,25 @@ impl Messaggi {
             74 => _ = self.accept_link(),
             75 => self.reject_link(),
             71 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.window = if c.window == 0 { 5 } else if c.window >= 60 { 0 } else { next_interval(c.window) }),
+            10 => {
+                self.copy = self.invite();
+                self.note = if self.copy.is_some() { "Il tuo invito è negli appunti: mandalo a chi vuoi".into() } else { "Trama non è accesa".into() };
+            }
+            11 => {
+                if let (Some(inv), Some(c)) = (self.invite(), self.cur().filter(|c| c.chan == Chan::Sms)) {
+                    let (id, peer, now) = (c.id, c.peer.clone(), self.now);
+                    self.out.push((Chan::Sms, peer, inv.clone()));
+                    if let Some(c) = self.chat_mut(id) {
+                        c.msgs.push(Msg { mine: true, text: inv, t: now, seen: false, att: 0 });
+                    }
+                }
+            }
+            12 if self.sel.is_some() => {
+                self.compose = "/nome ".into();
+                (self.finding, self.punto) = (false, usize::MAX);
+            }
+            13 => (self.picking, self.page, self.folder) = (Some(Vec::new()), false, 0),
+            14 => self.leave(),
             60 => self.accept(),
             61 => self.refuse(),
             50 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.style = None),
@@ -1088,6 +1215,13 @@ impl Messaggi {
         }
         self.refresh();
     }
+}
+
+/// L'invito `trama:…` (320 cifre) dentro un testo, se c'è.
+pub fn invite_in(text: &str) -> Option<&str> {
+    let s = &text[text.find("trama:")?..];
+    let s = s.get(..326)?;
+    s[6..].bytes().all(|b| b.is_ascii_hexdigit()).then_some(s)
 }
 
 /// Chiave di un allegato (dal nome e dalla lunghezza): uguale su chi manda e chi riceve, così la scrivania
