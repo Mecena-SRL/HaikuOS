@@ -14,11 +14,13 @@ pub mod color;
 mod edge;
 mod mc;
 mod simd;
+#[cfg(target_feature = "simd128")]
+mod sse;
 pub mod vp8;
 mod vp8tab;
 pub mod vp9;
 
-pub use simd::V;
+pub use simd::{V, VETTORI};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

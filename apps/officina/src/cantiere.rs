@@ -452,6 +452,8 @@ fn lega(n: &str, a: &str) -> Res<()> {
 }
 
 pub const INSTALLER: &str = "installer.sh";
+/// Lo script è finito bene, ma di programmi non ne ha lasciati.
+pub const NIENTE: &str = "Questo script non installa un programma.";
 /// Dove l'installer crede di essere amministratore. `sudo` non serve; `apt` segna cosa gli chiedono, e finisce nell'app.
 const FINTI: &[(&str, &str)] = &[
     ("sudo", "while :; do case \"$1\" in -u|-g) shift 2;; -*) shift;; *=*) export \"$1\"; shift;; *) break;; esac; done\n[ $# = 0 ] || exec \"$@\""),
@@ -531,7 +533,7 @@ fn installa(mut p: Progetto, script: &str, librerie: &BTreeMap<String, String>) 
         p.nome = p.comandi.first().map_or(String::new(), |c| c.0.to_ascii_lowercase());
     }
     if p.comandi.is_empty() {
-        return Err("Questo script non installa un programma: aprilo con Testo, o avvialo dal Terminale.".into());
+        return Err(NIENTE.into());
     }
     let sue: BTreeSet<String> = p.pezzi.iter().map(|f| nome(&f.0)).collect();
     p.librerie = p.pezzi.iter().filter_map(|f| elf(&f.1)).flat_map(|e| e.serve).filter(|l| !sue.contains(l)).map(|l| librerie.get(&l).cloned().unwrap_or(l)).collect();
@@ -565,7 +567,7 @@ fn in_haiku() -> bool {
 /// Un installer dal suo nome e dal suo testo: che app è, se si capisce, e da dove dice di scaricare.
 pub fn installer(file: &str, b: Vec<u8>) -> (Progetto, Vec<Pezzo>) {
     let t = String::from_utf8_lossy(&b[..b.len().min(1 << 20)]).into_owned();
-    let nome = crate::progetto::pulito(file.trim_end_matches(".sh")).to_ascii_lowercase();
+    let nome = crate::progetto::pulito(file.trim_end_matches(".sh").trim_end_matches(".run")).to_ascii_lowercase();
     let nome = nome.split(['-', '_', '.', ' ']).filter(|p| p.contains(char::is_alphabetic) && !["install", "installer", "setup", "get", "run", "bootstrap", "init", "latest", "script"].contains(p)).collect::<Vec<_>>().join("-");
     let nome: String = nome.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let mut siti: Vec<&str> = t.split("https://").skip(1).filter_map(|r| r.split(|c: char| !c.is_ascii_alphanumeric() && !".-".contains(c)).next()).filter(|s| s.contains('.')).collect();

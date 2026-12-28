@@ -33,6 +33,9 @@ const OPEN: Guid = guid(0xDC1C_5A9C, 0xE88A, 0x4DDE, 0xA5A1_60F8_2A20_AEF7);
 const SAVE: Guid = guid(0xC0B4_E2F3, 0xBA21, 0x4773, 0x8DBA_335E_C946_EB8B);
 const UNKNOWN: Guid = guid(0, 0, 0, 0xC000_0000_0000_0046);
 const HINTER: Guid = guid(0x00BB_2763, 0x6A77, 0x11D0, 0xA535_00C0_4FD7_D062);
+/// `IFileOperation`: file da spostare e copiare.
+const MOVER: Guid = guid(0x3AD0_5575, 0x8857, 0x4850, 0x9277_11B8_5BDB_8E09);
+const I_MOVER: Guid = guid(0x947A_AB5F, 0x0A5C, 0x4C13, 0xB4D6_4BF7_836F_C9F8);
 const I_HINTS: Guid = guid(0x00BB_2762, 0x6A77, 0x11D0, 0xA535_00C0_4FD7_D062);
 const I_HINTS2: Guid = guid(0xEAC0_4BC0, 0x3791, 0x11D2, 0xBB95_0060_977B_464C);
 const I_MODAL: Guid = guid(0xB4DB_1657, 0x70D7, 0x485E, 0x8E3E_6FCB_5A5C_1802);
@@ -46,7 +49,9 @@ const I_ITEMS: Guid = guid(0xB63E_A76D, 0x1F85, 0x456F, 0xA19C_4815_9EFA_858B);
 #[derive(Default)]
 pub struct Dialog { q: Ask, options: u32, got: Vec<Vec<u16>>, sink: usize, shut: Option<i32> }
 /// `Hints` sono i suggerimenti sotto una casella (`IAutoComplete`): non ne dà. `Folder` e `Names` (i nomi dentro, e a quale si è arrivati) sono di `folder.rs`.
-pub enum What { Dialog(Dialog), Item(Vec<u16>), Items(Vec<Vec<u16>>), Folder(Vec<u16>), Names(Vec<Vec<u16>>, usize), Hints }
+/// Da, a, e se è una copia.
+pub type Job = (Vec<u16>, Vec<u16>, bool);
+pub enum What { Dialog(Dialog), Item(Vec<u16>), Items(Vec<Vec<u16>>), Folder(Vec<u16>), Names(Vec<Vec<u16>>, usize), Hints, Jobs(Vec<Job>) }
 #[repr(C)]
 pub struct Obj { table: *const usize, refs: AtomicU32, pub what: What }
 pub type This = *mut Obj;
@@ -60,6 +65,7 @@ pub unsafe fn new(what: What) -> This {
         What::Folder(_) => FOLDER.0.as_ptr(),
         What::Names(..) => NAMES.0.as_ptr(),
         What::Hints => HINTS.0.as_ptr(),
+        What::Jobs(_) => JOBS.0.as_ptr(),
     };
     alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Obj { table: table as _, refs: AtomicU32::new(1), what }))
 }
@@ -68,7 +74,7 @@ pub unsafe extern "system" fn query(o: This, id: *const Guid, out: *mut This) ->
         (UNKNOWN, _) | (I_MODAL | I_DIALOG, What::Dialog(_)) | (I_ITEM, What::Item(_)) | (I_ITEMS, What::Items(_)) => true,
         (I_OPEN, What::Dialog(d)) => !d.q.save,
         (I_SAVE, What::Dialog(d)) => d.q.save,
-        (I_HINTS | I_HINTS2, What::Hints) => true,
+        (I_HINTS | I_HINTS2, What::Hints) | (I_MOVER, What::Jobs(_)) => true,
         (id, w) => folder::is(id, w),
     };
     *out = if ok { o } else { core::ptr::null_mut() };
@@ -190,6 +196,21 @@ unsafe extern "system" fn item_at(o: This, i: u32, out: *mut This) -> i32 {
     if v.is_some() { 0 } else { FAIL }
 }
 
+/// Un file che va nella cartella `d`, col nome nuovo se c'è: si fa tutto con `perform`.
+unsafe fn job(o: This, i: This, d: &[u16], name: *const u16, copy: bool) -> i32 {
+    let (p, What::Jobs(v)) = (path(i), &mut (*o).what) else { return FAIL };
+    v.push((p.to_vec(), files::join(d, if name.is_null() { files::last(p) } else { units(name) }), copy));
+    0
+}
+unsafe extern "system" fn rename(o: This, i: This, name: *const u16, _s: usize) -> i32 { let p = path(i); job(o, i, &p[..p.len() - files::last(p).len()], name, false) }
+unsafe extern "system" fn shift(o: This, i: This, d: This, name: *const u16, _s: usize) -> i32 { job(o, i, path(d), name, false) }
+unsafe extern "system" fn twice(o: This, i: This, d: This, name: *const u16, _s: usize) -> i32 { job(o, i, path(d), name, true) }
+unsafe extern "system" fn perform(o: This) -> i32 {
+    let What::Jobs(v) = &mut (*o).what else { return FAIL };
+    core::mem::take(v).iter().map(|(a, b, copy)| files::carry(a, b, files::attr(a).is_some_and(|a| a & files::DIR != 0), *copy)).find(|&e| e != 0).map_or(0, |e| (0x8007_0000 | e) as i32)
+}
+unsafe extern "system" fn stopped(_o: This, b: *mut i32) -> i32 { *b = 0; 0 }
+
 /// Le tabelle, nell'ordine che i programmi conoscono.
 struct Table(&'static [*const ()]);
 // SAFETY: solo indirizzi di funzioni.
@@ -205,6 +226,7 @@ table! {
     FOLDER: query add release parse children bind bind sort view traits part label none;
     NAMES: query add release take skip again twin;
     HINTS: query add release fine fine fine fine;
+    JOBS: query add release fine fine fine fine fine fine fine none none rename none shift none twice none none none none perform stopped;
 }
 unsafe extern "system" fn save_as(o: This, i: This) -> i32 {
     let (q, p) = (&mut dialog(o).q, path(i));
@@ -253,7 +275,10 @@ unsafe fn open([file, args, dir]: [usize; 3], wide: bool, h: Option<&mut usize>)
 unsafe fn open_ex(p: *mut usize, wide: bool) -> i32 {
     let keep = *(p as *const u32).add(1) & 0x40 != 0;
     *p.add(13) = 0;
-    let r = open([*p.add(3), *p.add(4), *p.add(5)], wide, keep.then(|| &mut *p.add(13)));
+    // Il file, a parole o come elenco di pezzi (`lpIDList`).
+    let (mut b, mut file, list) = ([0u16; 260], *p.add(3), *p.add(8));
+    if file == 0 && wide && list != 0 && SHGetPathFromIDListW(list as _, b.as_mut_ptr()) != 0 { file = b.as_ptr() as usize; }
+    let r = open([file, *p.add(4), *p.add(5)], wide, keep.then(|| &mut *p.add(13)));
     *p.add(7) = r;
     (r > 32) as i32
 }
@@ -264,7 +289,7 @@ w! {
     fn CoCreateInstance(class: *const Guid, _outer: usize, _how: u32, id: *const Guid, out: *mut This) -> i32 {
         // Come nascono da Windows: file che ci sono, o conferma prima di sostituire.
         let dialog = |save| What::Dialog(Dialog { q: Ask { save, ..Ask::default() }, options: if save { 0x800A } else { 0x1808 }, ..Dialog::default() });
-        let o = new(match class.read_unaligned() { OPEN => dialog(false), SAVE => dialog(true), HINTER => What::Hints, _ => { *out = core::ptr::null_mut(); return NO_CLASS } });
+        let o = new(match class.read_unaligned() { OPEN => dialog(false), SAVE => dialog(true), HINTER => What::Hints, MOVER => What::Jobs(Vec::new()), _ => { *out = core::ptr::null_mut(); return NO_CLASS } });
         let r = query(o, id, out);
         release(o);
         r

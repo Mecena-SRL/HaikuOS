@@ -26,7 +26,7 @@ w! {
     fn SetLayeredWindowAttributes(_h: Hwnd, _c: u32, _a: u8, _f: u32) -> i32 { 1 }
     fn GetLayeredWindowAttributes(_h: Hwnd, _c: usize, _a: usize, _f: usize) -> i32 { 0 }
     /// La finestra è l'immagine che c'è in `src`, col suo posto e la sua misura.
-    fn UpdateLayeredWindow(h: Hwnd, _d: usize, at: *const (i32, i32), size: *const (i32, i32), src: usize, from: *const (i32, i32), _key: u32, _b: usize, _f: u32) -> i32 {
+    fn UpdateLayeredWindow(h: Hwnd, _d: usize, at: *const (i32, i32), size: *const (i32, i32), src: usize, from: *const (i32, i32), _key: u32, mix: *const u32, f: u32) -> i32 {
         let (p, z, o) = (at.as_ref(), size.as_ref(), from.as_ref().copied().unwrap_or_default());
         let (x, y) = p.copied().unwrap_or_default();
         let (w, t) = z.copied().unwrap_or_default();
@@ -35,7 +35,13 @@ w! {
             let mut r = Rect::default();
             wnd::GetClientRect(h, &mut r);
             let d = paint::GetWindowDC(h);
-            dc::BitBlt(d, 0, 0, r.w(), r.h(), src, o.0, o.1, 0xCC_0020);
+            if f & 2 != 0 && !mix.is_null() && *mix >> 24 == 1 {
+                // Le nostre finestre non sono trasparenti: i bordi sfumati stanno sul bianco.
+                dc::PatBlt(d, 0, 0, r.w(), r.h(), 0xFF_0062);
+                dc::GdiAlphaBlend(d, 0, 0, r.w(), r.h(), src, o.0, o.1, r.w(), r.h(), 0x1FF_0000);
+            } else {
+                dc::BitBlt(d, 0, 0, r.w(), r.h(), src, o.0, o.1, 0xCC_0020);
+            }
             paint::ReleaseDC(h, d);
         }
         1
@@ -43,7 +49,7 @@ w! {
     /// `UPDATELAYEREDWINDOWINFO`: le stesse cose in fila.
     fn UpdateLayeredWindowIndirect(h: Hwnd, p: *const usize) -> i32 {
         let at = |i: usize| *p.add(i);
-        UpdateLayeredWindow(h, at(1), at(2) as _, at(3) as _, at(4), at(5) as _, at(6) as u32, at(7), at(8) as u32)
+        UpdateLayeredWindow(h, at(1), at(2) as _, at(3) as _, at(4), at(5) as _, at(6) as u32, at(7) as _, at(8) as u32)
     }
 
     fn ChangeWindowMessageFilterEx(_h: Hwnd, _m: u32, _a: u32, _p: usize) -> i32 { 1 }
