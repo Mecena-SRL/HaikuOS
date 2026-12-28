@@ -1082,3 +1082,29 @@ fn vocale_col_microfono_al_posto_di_invia() {
     assert!(c.chats.iter().flat_map(|c| &c.msgs).any(|m| m.att == key && key != 0));
     assert!(is_voice("Vocale-1-2.wav") && !is_voice("Vocale-../x.wav"));
 }
+
+#[test]
+fn profilo_il_nome_arriva_con_la_tilde_e_resta() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    a.account = "Anna".into();
+    a.sel = a.chats.last().map(|c| c.id);
+    a.out.clear();
+    a.compose = "ciao".into();
+    a.send();
+    for (_, _, w) in core::mem::take(&mut a.out) {
+        b.receive_wire(&w);
+    }
+    assert!(b.chats.iter().any(|c| c.name == "~Anna"), "{:?}", b.chats.iter().map(|c| &c.name).collect::<Vec<_>>());
+    let mut c = trama(2);
+    c.load(&b.save());
+    assert!(c.chats.iter().any(|c| c.name == "~Anna"));
+    // Chi non vuole dirlo, non lo dice.
+    a.compose = "/profilo -".into();
+    a.send();
+    assert_eq!(a.my_name(), "");
+    let mut s = trama(3);
+    s.receive(Chan::Sms, "+39 333 1234567", "+39 333 1234567", "ciao");
+    assert!(s.from_book(|_| Some("Carla".into())));
+    assert_eq!(s.chats[0].name, "Carla");
+}
