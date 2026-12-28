@@ -624,6 +624,8 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-grafici",
+ "haiku-griglia",
  "haiku-gui",
  "haiku-md",
  "haiku-messaggi",
@@ -634,6 +636,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-print",
  "haiku-scarta",
  "haiku-server",
  "haiku-setup",
@@ -657,7 +660,11 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
  "haiku-gui",
+ "haiku-ntfs",
+ "haiku-vol",
  "kintsugi",
 ]
 
@@ -670,8 +677,18 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
 name = "haiku-fatfs"
 version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -707,6 +724,22 @@ dependencies = [
  "haiku-gpu",
  "haiku-nvgr",
  "haiku-virtio",
+]
+
+[[package]]
+name = "haiku-grafici"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "haiku-griglia"
+version = "0.1.0"
+dependencies = [
+ "haiku-grafici",
+ "haiku-office",
+ "libm",
 ]
 
 [[package]]
@@ -763,6 +796,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-office",
  "haiku-pkg",
+ "haiku-print",
  "haiku-profile",
  "haiku-ps2",
  "haiku-ptp",
@@ -835,6 +869,13 @@ name = "haiku-nicdrv"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
 name = "haiku-nvgr"
 version = "0.1.0"
 
@@ -887,6 +928,13 @@ name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-print"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
@@ -1055,6 +1103,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-voce"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-vol"
 version = "0.1.0"
 
 [[package]]

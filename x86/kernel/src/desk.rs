@@ -106,6 +106,15 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
     libera: crate::mem::heap_counter,
 };
 
+/// La scrivania fuori dal kernel, in prova: stesso mouse e stessa rotella di quella interna.
+#[cfg(feature = "scrivania-fuori")]
+pub fn run_fuori(f: &Fb) {
+    let wheel = init_ps2();
+    crate::usbhid::set_wheel(wheel);
+    // SAFETY: `run_fuori` non torna finché il processo gira; il framebuffer vive quanto il kernel.
+    crate::scrivania::run(unsafe { &*(f as *const Fb) }, wheel);
+}
+
 /// Le schede video per chi dipinge la scrivania.
 struct Schede;
 
@@ -154,9 +163,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::vpn::set_stato(crate::vpn::stato);
+    haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
+    haiku_desk::sysinfo::set_disco(crate::kfs::disco);
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
@@ -177,7 +188,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     });
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf, seq: crate::user::iso_seq, surf: crate::user::iso_surface, big: crate::mem::big_heap });
     haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::porte::set(&crate::snd::PORTS);
     haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);

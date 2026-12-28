@@ -1,0 +1,27 @@
+[package]
+name = "studio"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Haiku Studio isolato: l'editor di giochi (`studio/`) in una finestra, disegnato a pixel in due
+# bitmap sue (`Call::Pixels`). Solo x86-64 col heap grande (16 MB di spazio). Si compila con
+# `apps/build.sh`.
+[dependencies]
+haiku-studio = { path = "../../studio", default-features = false }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 4 MB di heap: il progetto del gioco e i passi per annullare (`apps/heap.rs`).
+default = ["heap-huge"]
+heap-huge = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

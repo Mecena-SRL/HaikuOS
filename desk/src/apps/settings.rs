@@ -6,7 +6,8 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::desk::ease;
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -42,17 +43,16 @@ pub enum Pane {
     Messages,
     Disks,
     Apps,
-    Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 18] = [
+const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
     (Pane::Dock, Sym::Dock, "Orizzonte", "Barra, Indice, fogli aperti"),
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
-    (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
+    (Pane::Keys, Sym::Keyboard, "Tasti", "Mouse e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
     (Pane::Sound, Sym::Volume, "Suono", "Volume, uscita e microfono"),
     (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
@@ -64,35 +64,36 @@ const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
-    (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 18] = [
+pub const PANE_WORDS: [&str; 17] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella",
     "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
     "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
-    "password persone utenti sicurezza",
+    "password persone utenti sicurezza blocco blocca schermo inattività",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
-    "avanzate configuratore",
 ];
 
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
 pub fn pane_names() -> impl Iterator<Item = &'static str> {
     PANES.iter().map(|p| p.2)
 }
+
+/// Dopo quanto lo schermo si blocca da solo, in minuti.
+const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
 
 /// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
 fn allarga(c: Rect, area: Rect) -> Rect {
@@ -160,7 +161,8 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale";
+    Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
 }
@@ -218,6 +220,10 @@ const SUONO: u16 = 1200;
 const SUONO_IN: u16 = SUONO + 50;
 
 pub struct Settings {
+    /// Ciò che si sta muovendo (id dell'interruttore, 0 = il pannello che entra) e da quando.
+    moto: Option<(u16, u32)>,
+    /// Il fuoco si è appena mosso: il disegno scorre per mostrarlo (se no la rotella resta libera).
+    segui: bool,
     pub pane: Pane,
     /// Riga scelta nell'elenco del telefono a tasti.
     tsel: usize,
@@ -424,7 +430,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -505,9 +511,12 @@ impl Settings {
 
     /// Comandi di navigazione, poi le scelte.
     fn act(&mut self, cx: &mut Ctx, id: u16) {
+        let naviga = matches!(id, ALL | FOUND..) || (1000..1000 + PANES.len() as u16).contains(&id);
+        self.moto = Some((if naviga { 0 } else { id }, cx.now_ms));
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL => (self.home, self.scroll) = (true, 0),
+            // Tornando all'apertura le frecce ripartono dalla categoria lasciata, come in KDE.
+            ALL => (self.home, self.scroll, self.sel, self.segui) = (true, 0, self.pane as usize, true),
             SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
@@ -763,6 +772,8 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            182 => c.naturale = !c.naturale,
+            183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
@@ -785,6 +796,7 @@ impl Settings {
             102 => c.text_pct = 100 + v * 100 / 1000,
             104 => return (cx.media.volume, cx.media.muto) = (v, 0),
             105 => return *cx.brightness = 150 + v * 850 / 1000,
+            106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -805,7 +817,7 @@ impl Settings {
     /// Le frecce passano da qui; prende il fuoco se è la voce cercata.
     fn voce(&mut self, r: Rect, label: &str) {
         if self.mark == label {
-            (self.focus, self.mark) = (Some(self.rows.len()), "");
+            (self.focus, self.mark, self.segui) = (Some(self.rows.len()), "", true);
         }
         self.rows.push(r);
     }
@@ -847,8 +859,17 @@ impl Settings {
 
     fn toggle_at(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, on: bool, id: u16) {
         let tr = Rect::new(r.r() - 40, r.y, 40, r.h);
-        ui::toggle(p, tr, on, cx.th);
+        let t = self.passo(cx, id);
+        ui::toggle_moto(p, tr, on, t, cx.th);
         self.hit(tr, id, on);
+    }
+
+    /// A che punto è il movimento di `id` (0..=1024); con «Fermo» è subito arrivato.
+    fn passo(&self, cx: &Ctx, id: u16) -> i32 {
+        match self.moto {
+            Some((m, t0)) if m == id && cx.cfg.anim_ms > 0 => ease((cx.now_ms.wrapping_sub(t0) * 1024 / cx.cfg.anim_ms).min(1024) as i32, false),
+            _ => 1024,
+        }
     }
 
     /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
@@ -1053,7 +1074,8 @@ impl Settings {
                 let tr = Rect::new(area.x + (i as i32 % cols) * (tw + 14), y + (i as i32 / cols) * (h + 14), tw, h);
                 self.rows.push(tr);
                 let on = self.kbd && self.sel == i;
-                p.rrect(tr, 6, if on { th.accent } else { th.sel_soft });
+                let caldo = [0, 14, 28][p.tocco(tr) as usize];
+                p.rrect(tr, 6, if on { th.accent } else { mix(th.sel_soft, th.text, caldo) });
                 let (ink, ink2) = if on { (rgb(0xFFFFFF), rgb(0xFFFFFF)) } else { (th.text, th.text2) };
                 // Tessera piena del pigmento della famiglia (manuale di design, 2ª ed.) col segno sopra.
                 let pig = rgb(if th.dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0x93A0B2] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0x5A6A80] }[i % 5]);
@@ -1243,9 +1265,13 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Keys => {
-                let g = group!(1);
+                let g = group!(3);
                 let c = line!(g, 0, "Mano", "Con la sinistra i tasti del mouse si scambiano");
                 self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
+                let c = line!(g, 1, "Velocità del puntatore", "");
+                self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
+                let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
+                self.toggle_at(p, cx, c, cfg.naturale, 182);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1317,6 +1343,10 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
+                let g = group!(1);
+                let c = line!(g, 0, "Blocca lo schermo dopo", if cx.has_password { "Senza toccare niente" } else { "Vale quando c'è una password" });
+                let v: Vec<(&str, u16, bool)> = BLOCCHI.iter().enumerate().map(|(i, b)| (b.0, 183 + i as u16, cfg.blocco == b.1)).collect();
+                self.choice(p, cx, c, &v);
                 let g = group!(2);
                 let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
                 line!(g, 0, "Password di accesso", st, 0);
@@ -1673,22 +1703,6 @@ impl Settings {
                     self.choice(p, cx, c, &[("Usa quella del sistema", 700 + k as u16, false)]);
                 }
             }
-            Pane::Configurator => {
-                y = gruppo::nota(p, area.x, y, area.w, "Scelte del configuratore incorporate (design/configurator/defaults.json)", &th);
-                let mut cat = "";
-                for (_, c, q, a) in QUESTIONS.iter() {
-                    if *c != cat {
-                        cat = c;
-                        y += 6;
-                        y = gruppo::titolo(p, area.x, y, area.w, c, &th);
-                    }
-                    if y > area.y - 40 && y < area.b() + 20 {
-                        p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
-                    }
-                    y += th.fs_small + 8;
-                }
-            }
         }
         self.content_h = y + self.scroll - area.y + 20;
     }
@@ -1739,6 +1753,7 @@ impl Settings {
             let (n, cols) = if typed { (self.found.len(), 1) } else { (PANES.len(), self.cols.max(1)) };
             let first = !self.kbd && !typed;
             self.kbd |= matches!(k, Key::Up | Key::Down | Key::Left | Key::Right);
+            self.segui = true;
             match k {
                 _ if first && self.kbd => {}
                 Key::Right if !typed => self.sel = (self.sel + 1) % n,
@@ -1757,14 +1772,17 @@ impl Settings {
             }
             return true;
         }
-        if self.pane == Pane::Network && self.rete.is_some() && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
+        let campo = |id| self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == id));
+        let (rete, persone) = (campo(601), campo(120));
+        if self.pane == Pane::Network && self.rete.is_some() && rete && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 601);
                 return true;
             }
             return self.pw.key(k, m);
         }
-        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        if self.pane == Pane::Security && persone && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;
@@ -1778,8 +1796,17 @@ impl Settings {
         self.kbd = true;
         match k {
             Key::Down | Key::Up if ctl.is_empty() => self.scroll = (self.scroll + if k == Key::Down { 48 } else { -48 }).clamp(0, (self.content_h - self.view.h).max(0)),
-            Key::Down => self.focus = Some(ctl[at.map_or(0, |i| if shown { (i + 1).min(ctl.len() - 1) } else { i })]),
-            Key::Up => self.focus = Some(ctl[at.map_or(0, |i| if shown { i.saturating_sub(1) } else { i })]),
+            // Oltre la prima e l'ultima riga comandabile le frecce scorrono il foglio (l'elenco dei tasti).
+            Key::Down if shown && at == Some(ctl.len() - 1) => self.scroll = (self.scroll + 48).min((self.content_h - self.view.h).max(0)),
+            Key::Up if shown && at == Some(0) => self.scroll = (self.scroll - 48).max(0),
+            Key::Down | Key::Up => {
+                let i = at.map_or(0, |i| match (shown, k) {
+                    (false, _) => i,
+                    (_, Key::Down) => (i + 1).min(ctl.len() - 1),
+                    _ => i.saturating_sub(1),
+                });
+                (self.focus, self.segui) = (Some(ctl[i]), true);
+            }
             Key::Left | Key::Right => {
                 if let Some(f) = self.focus {
                     self.nudge(cx, f, if k == Key::Right { 1 } else { -1 });
@@ -1846,7 +1873,9 @@ impl App for Settings {
             self.lato.righe(cx, p, l.y + 6, &els);
         }
         let side = self.hits.len();
-        let area = Rect::new(r.x + sb, r.y, r.w - sb, r.h).inset_xy(20, 8);
+        // Il pannello entra da destra, di poco.
+        let entra = (1024 - self.passo(cx, 0)) * 24 / 1024;
+        let area = Rect::new(r.x + sb + entra, r.y, r.w - sb, r.h).inset_xy(20, 8);
         self.view = area;
         let old = p.clip_to(Rect::new(area.x - 20, area.y - 8, area.w + 40, area.h + 16));
         // Il fuoco si fa vedere: se è fuori, si scorre e si ridisegna (una volta).
@@ -1869,12 +1898,15 @@ impl App for Settings {
             if self.kbd && !self.home {
                 p.stroke(f.inset(1), 6, 2, th.accent);
             }
-            let dy = if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
+            let dy = if !self.segui {
+                0
+            } else if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
             if dy == 0 || again {
                 break;
             }
             self.scroll = (self.scroll + dy).clamp(0, (self.content_h - area.h).max(0));
         }
+        self.segui = false;
         ui::scrollbar(p, area.inset_xy(-14, 0), self.content_h, area.h, self.scroll, &th);
         p.restore(old);
     }
@@ -1967,7 +1999,10 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        let radio = self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
+        // Il movimento in corso, con un ultimo disegno a movimento finito.
+        let moto = self.moto.is_some();
+        self.moto = self.moto.filter(|m| cx.now_ms.wrapping_sub(m.1) < cx.cfg.anim_ms);
+        let radio = moto | self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {

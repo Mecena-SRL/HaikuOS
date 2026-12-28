@@ -16,6 +16,11 @@ pub fn per_windows() -> [(&'static str, &'static [u8]); 5] {
     [("inter", INTER), ("interb", INTER_SEMI), ("mono", MONO), ("serif", SERIF), ("hand", COMIC)]
 }
 
+/// I file dietro `Face::Ui` e `Face::Title`: finiscono dentro i PDF di Carta.
+pub fn per_pdf() -> [&'static [u8]; 2] {
+    [INTER, SERIF]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,

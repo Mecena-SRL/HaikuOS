@@ -108,3 +108,46 @@ fn file_andata_e_ritorno() {
     let csv = file::read("a.csv", b"a;b;=A1\n1;\"x;y\"").unwrap();
     assert_eq!((csv.input(0, 0, 2), csv.input(0, 1, 1)), ("=A1", "x;y"));
 }
+
+#[test]
+fn commenti_seguono_le_celle_e_vanno_in_ods() {
+    let mut b = book(&[("A1", "b"), ("A2", "a")]);
+    let v = vec![Voce { chi: "Anna".into(), quando: 527_115, testo: "Da <chi>?\ndue".into() }];
+    b.set_note(0, 0, 0, v.clone());
+    b.set_note(0, 4, 4, v.clone());
+    b.commit();
+    b.sort(0, (0, 0, 1, 0), 0, false);
+    assert_eq!(b.note(0, 1, 0), v);
+    b.splice(0, true, 0, 1);
+    assert_eq!(b.note(0, 2, 0), v);
+    b.set(0, 2, 0, "");
+    assert_eq!(b.note(0, 2, 0), v);
+    b.commit();
+    assert!(!file::fits_csv(&b));
+    let r = file::read("x.ods", &file::write(&b, "x.ods").unwrap()).unwrap();
+    assert_eq!(r.note(0, 5, 4)[0].testo, "Da <chi>?due".replace("?d", "?\nd"));
+    assert_eq!((r.note(0, 2, 0)[0].chi.as_str(), r.note(0, 2, 0)[0].quando), ("Anna", 527_115));
+}
+
+#[test]
+fn i_grafici_vanno_in_excel_e_seguono_le_righe() {
+    let mut b = Book::new();
+    for (r, row) in [["Voce", "Costo"], ["Ricerca", "1500"], ["Riprese", "10000"]].iter().enumerate() {
+        for (c, t) in row.iter().enumerate() {
+            b.set(0, r as u32, c as u16, t);
+        }
+    }
+    let g = crate::Grafico { tipo: crate::Tipo::Barre, area: (0, 0, 2, 1), titolo: "Spese & co".into(), pos: (1, 3), misura: (390, 230) };
+    b.set_grafici(0, alloc::vec![g.clone()]);
+    b.commit();
+    let d = b.serie(0, g.area, true);
+    assert_eq!((d.categorie.join(","), d.serie[0].0.as_str(), d.serie[0].1.clone()), ("Ricerca,Riprese".into(), "Costo", alloc::vec![1500.0, 10000.0]));
+    let data = crate::file::write(&b, "x.xlsx").unwrap();
+    let back = crate::file::read("x.xlsx", &data).unwrap();
+    assert_eq!(back.sheets[0].grafici, alloc::vec![g.clone()]);
+    b.splice(0, true, 0, 2);
+    assert_eq!((b.sheets[0].grafici[0].area, b.sheets[0].grafici[0].pos), ((2, 0, 4, 1), (3, 3)));
+    b.undo(false);
+    b.undo(false);
+    assert!(b.sheets[0].grafici.is_empty());
+}
