@@ -391,6 +391,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        while let Some(u) = crate::usbhid::media() {
+            last_in = timer::now_us();
+            d.tasto_media(u);
+            moved = true;
+        }
+        crate::btusb::leds((dec.maiusc_fisse() as u8) << 1);
         // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
         while let Some(e) = crate::usbhid::dito() {
             last_in = timer::now_us();

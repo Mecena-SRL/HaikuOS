@@ -4528,7 +4528,7 @@ fn main() {
         static RADIO: Radio = Radio {
             stato: || {
                 let f = FASE.load(Relaxed);
-                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Pad rosso", Cosa::Gamepad, false, None, false), d1(9, "BT-2041", Cosa::Ignoto, false, None, false), d1(8, "Bilancia", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
                 let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
                 (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
@@ -4537,8 +4537,8 @@ fn main() {
             cerca: || {},
             abbina: |_| {},
             rispondi: |_| {},
+            collega: |_, _| {},
             dimentica: |_| {},
-            collega: |_| {},
             tasto: || None,
             chiavi: || vec![],
             cambiate: || false,
