@@ -206,6 +206,73 @@ pub struct PoolVol {
     /// I nomi dei file non distinguono maiuscole e minuscole.
     pub nocase: bool,
     pub seal: Seal,
+    pub copies: Copies,
+}
+
+/// Copie automatiche (snapshot) di un volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Copies {
+    pub every: Every,
+    /// Giorni in cui ogni copia nuova non si può cancellare.
+    pub hold: u16,
+    /// Quante ce ne sono adesso, e quando è nata l'ultima (secondi dal 1970).
+    pub count: usize,
+    pub last: i64,
+}
+
+/// Ogni quanto si fa una copia. Le vecchie si diradano da sole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Every {
+    #[default]
+    Never,
+    Hour,
+    Day,
+}
+
+impl Every {
+    pub const ALL: [Every; 3] = [Every::Never, Every::Hour, Every::Day];
+    /// Giorni di blocco che si possono scegliere.
+    pub const HOLDS: [u16; 5] = [0, 1, 7, 14, 30];
+    pub fn name(self) -> &'static str {
+        match self {
+            Every::Never => "Spente",
+            Every::Hour => "Ogni ora",
+            Every::Day => "Ogni giorno",
+        }
+    }
+    /// Quali copie restano.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Every::Never => "Nessuna copia nuova. Quelle già fatte restano.",
+            Every::Hour => "Restano una all'ora per un giorno, una al giorno per una settimana, una a settimana per un mese.",
+            Every::Day => "Restano una al giorno per una settimana, una a settimana per un mese, una al mese per tre mesi.",
+        }
+    }
+    pub fn plan(self, hold: u16) -> Option<kintsugi::plan::Plan> {
+        let p = kintsugi::plan::Plan { weekly: 4, daily: 7, hold_days: hold, ..Default::default() };
+        match self {
+            Every::Never => None,
+            Every::Hour => Some(kintsugi::plan::Plan { hourly: 24, ..p }),
+            Every::Day => Some(kintsugi::plan::Plan { monthly: 3, ..p }),
+        }
+    }
+    pub fn of(p: Option<kintsugi::plan::Plan>) -> Every {
+        match p {
+            None => Every::Never,
+            Some(p) if p.hourly > 0 => Every::Hour,
+            Some(_) => Every::Day,
+        }
+    }
+}
+
+impl Copies {
+    /// Le copie automatiche del volume `ds`.
+    pub fn of(p: &kintsugi::Pool, ds: kintsugi::DsId) -> Copies {
+        let Ok(i) = p.info(ds) else { return Copies::default() };
+        let all = p.datasets();
+        let autos = || all.iter().filter(|s| s.kind == kintsugi::DsKind::Snapshot && s.origin == ds && s.name.contains("@auto-"));
+        Copies { every: Every::of(i.plan), hold: i.plan.map_or(0, |p| p.hold_days), count: autos().count(), last: autos().map(|s| s.made).max().unwrap_or(0) }
+    }
 }
 
 /// Volume sigillato: si legge soltanto, e solo se la firma è buona.
@@ -250,6 +317,8 @@ pub enum PoolReq {
     Limits { name: String, quota: u64, reserve: u64 },
     /// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
     Names { name: String, nocase: bool },
+    /// Copie automatiche del volume: ogni quanto, e per quanti giorni non si cancellano.
+    Copies { name: String, every: Every, hold: u16 },
     /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
     /// Ripensamento: il disco che sta uscendo resta nel pool.

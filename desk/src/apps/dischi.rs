@@ -29,9 +29,31 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
+use haiku_disks::pool::{Every, Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
+
+fn every_text(e: Every) -> &'static str {
+    match e {
+        Every::Never => say("Spente", "Off"),
+        Every::Hour => say("Ogni ora", "Every hour"),
+        Every::Day => say("Ogni giorno", "Every day"),
+    }
+}
+fn days(n: u16) -> String {
+    if n == 1 { say("1 giorno", "1 day").into() } else { format!("{n} {}", say("giorni", "days")) }
+}
+/// Riga delle copie automatiche; `None` se non ce ne sono e sono spente.
+fn copies_text(c: &haiku_disks::pool::Copies) -> Option<String> {
+    if c.every == Every::Never && c.count == 0 {
+        return None;
+    }
+    let mut t = format!("{}: {} · {} {}", say("Copie automatiche", "Automatic copies"), every_text(c.every).to_lowercase(), c.count, if c.count == 1 { say("copia", "copy") } else { say("copie", "copies") });
+    if c.hold > 0 {
+        t.push_str(&format!(" · {} {}", say("bloccate per", "locked for"), days(c.hold)));
+    }
+    Some(t)
+}
 
 /// Cosa dà il sistema a Dischi: i dischi veri, il pool e come si crea o si sblocca un volume.
 #[derive(Clone, Copy)]
@@ -51,6 +73,8 @@ pub struct Host {
     pub protect: fn(&str, u8, u8) -> Result<(), String>,
     /// Limite e spazio garantito di un volume, in byte: nome, limite, garantito.
     pub limits: fn(&str, u64, u64) -> Result<(), String>,
+    /// Copie automatiche: ogni quanto, e per quanti giorni non si cancellano.
+    pub copies: fn(&str, haiku_disks::pool::Every, u16) -> Result<(), String>,
     /// Il volume ignora (vero) o distingue le maiuscole nei nomi dei file.
     pub names: fn(&str, bool) -> Result<(), String>,
     /// Toglie dal pool il disco `n` (i dati passano sugli altri, in sottofondo).
@@ -92,6 +116,8 @@ pub const PROT: u16 = 173;
 pub const LIMS: u16 = 174;
 /// Ignora o distingue le maiuscole nel volume scelto.
 pub const NAMES: u16 = 175;
+/// Copie automatiche del volume scelto.
+pub const COPIES: u16 = 176;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -362,6 +388,14 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Nomi non cambiati", "Names not changed")), true),
                     });
                 }
+                PoolReq::Copies { name, every, hold } => {
+                    let r = (h.copies)(&name, every, hold);
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) => (format!("{} «{name}»: {}", say("Copie automatiche di", "Automatic copies of"), every_text(every).to_lowercase()), false),
+                        Err(e) => (format!("{}: {e}", say("Copie non cambiate", "Copies not changed")), true),
+                    });
+                }
                 PoolReq::KeepDisk => {
                     let r = (h.keep_disk)();
                     m.pool = (h.pool)();
@@ -458,6 +492,7 @@ impl Dischi {
             PROT => self.send(Action::Protect),
             LIMS => self.send(Action::Limits),
             NAMES => self.send(Action::Names),
+            COPIES => self.send(Action::Copies),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -954,6 +989,9 @@ impl Dischi {
             if v.nocase {
                 ls.extend(ui::a_capo(p, th.fs, say("I nomi dei file non distinguono le maiuscole", "File names ignore case"), area.w - 28));
             }
+            if let Some(t) = copies_text(&v.copies) {
+                ls.extend(ui::a_capo(p, th.fs, &t, area.w - 28));
+            }
             let h = ls.len() as i32 * th.fs * 3 / 2 + th.fs * 2 + 14;
             let g = Rect::new(area.x, y, area.w, h);
             ui::group(p, g, &th);
@@ -963,7 +1001,7 @@ impl Dischi {
                 raw(p, g.x + 14, ly, th.fs, l, th.text2, g.w - 28, Weight::Regular);
                 ly += th.fs * 3 / 2;
             }
-            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked && v.seal == Seal::No, false, NAMES)]);
+            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked && v.seal == Seal::No, false, NAMES), (say("Copie automatiche", "Automatic copies"), !v.locked && v.seal == Seal::No, false, COPIES)]);
         }
         let risk = pl.at_risk();
         if !risk.is_empty() {
@@ -1044,6 +1082,23 @@ impl Dischi {
                     });
                 }
                 (format!("{} «{name}»", say("Spazio di", "Space of")), l, "Cambia")
+            }
+            Dialog::Copies { name, every, hold } => {
+                let mut l = alloc::vec![Ln::Pick("Copie", every_text(*every).into(), D_PROT)];
+                if *every != Every::Never {
+                    l.push(Ln::Pick("Bloccate per", if *hold == 0 { say("Nessun blocco", "No lock").into() } else { days(*hold) }, D_FMT));
+                }
+                l.push(Ln::Note(match every {
+                    Every::Never => say("Nessuna copia nuova. Quelle già fatte restano.", "No new copies. Existing ones stay."),
+                    Every::Hour => say("Restano una all'ora per un giorno, una al giorno per una settimana, una a settimana per un mese.", "Keeps one per hour for a day, one per day for a week, one per week for a month."),
+                    Every::Day => say("Restano una al giorno per una settimana, una a settimana per un mese, una al mese per tre mesi.", "Keeps one per day for a week, one per week for a month, one per month for three months."),
+                }.into(), false));
+                l.push(if *every != Every::Never && *hold > 0 {
+                    Ln::Note(say("Finché sono bloccate nessuno può cancellarle, nemmeno tu: un virus che cifra i file non le tocca. Lo spazio torna libero solo dopo.", "While locked nobody can delete them, not even you: ransomware cannot touch them. Their space is freed only afterwards.").into(), true)
+                } else {
+                    Ln::Note(say("Occupano solo ciò che cambia. Non sostituiscono un backup su un altro disco.", "They only take the space of what changes. They do not replace a backup on another disk.").into(), false)
+                });
+                (format!("{} «{name}»", say("Copie di", "Copies of")), l, "Cambia")
             }
             Dialog::Names { name, on } => {
                 let mut l = alloc::vec![

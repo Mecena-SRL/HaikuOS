@@ -2366,7 +2366,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2544,6 +2544,17 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ignora")), "{:?}", m.status);
+    // Copie automatiche: si accendono ogni ora e bloccate per 7 giorni, e la finestra lo spiega.
+    use haiku_desk::apps::dischi::COPIES;
+    use haiku_disks::pool::Every;
+    dclick(&mut d, id, COPIES);
+    for a in [D_PROT, D_FMT, D_FMT] {
+        dclick(&mut d, id, a);
+    }
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Copies { every: Every::Hour, hold: 7, .. }));
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ogni ora")), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);

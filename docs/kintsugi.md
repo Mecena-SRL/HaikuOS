@@ -151,7 +151,7 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 
 - **Cancellarne uno** libera ciò che teneva solo lui: i blocchi nati dopo lo snapshot prima e assenti da quello dopo. Si leggono solo i nodi cambiati fra i due (20 blocchi invece di 1.522 su 30.000 file, `tests/snapshot.rs`). Il giro completo (`gc`) resta per i volumi tornati indietro a uno snapshot, quelli nati prima di questa funzione e quando i cambiamenti superano 60.000 blocchi.
 - **Bloccarli (`Pool::hold`).** Fino alla data scelta uno snapshot non si cancella, e con lui il volume: un programma che cifra o cancella i file non arriva alle copie. La data si può solo allungare. **Limite:** vale l'orologio del computer, e chi ha il disco in mano può sempre cancellarlo intero.
-- **Farli da soli (`src/plan.rs`, `Pool::set_plan`).** Quanti tenerne per ora, giorno, settimana e mese: man mano che invecchiano si diradano. Se niente è cambiato non se ne fa un altro uguale. Sotto un ottavo di spazio libero se ne va il più vecchio; quelli bloccati, fatti a mano o con cloni restano. Il kernel li accende da solo sul volume di sistema dei pool da 8 GB in su (24 ore, 7 giorni, 4 settimane).
+- **Farli da soli (`src/plan.rs`, `Pool::set_plan`).** Quanti tenerne per ora, giorno, settimana e mese: man mano che invecchiano si diradano. Se niente è cambiato non se ne fa un altro uguale. Sotto un ottavo di spazio libero se ne va il più vecchio; quelli bloccati, fatti a mano o con cloni restano. Il kernel li accende da solo sul volume di sistema dei pool da 8 GB in su (24 ore, 7 giorni, 4 settimane); per gli altri volumi, e per il blocco, c'è «Copie automatiche» in Dischi. **Manca:** riprendere un file da una copia senza tornare indietro con tutto il volume.
 - **Dopo un ritorno a uno snapshot** qualche blocco può restare occupato senza motivo (`Pool::may_leak`): lo ritrova la verifica periodica.
 
 ### Memoria dei dati letti (`src/cache.rs`)
@@ -267,10 +267,26 @@ Le primitive da sole, su un core (stesso esempio, record da 64 KB):
 Margini noti:
 
 - copie in memoria: un record che non si comprime si scrive e si legge senza copie in più (su un core la lettura non compressa guadagna circa un terzo, la scrittura un po' meno); ne resta una verso chi legge e una da chi scrive;
-- AVX-512, che il kernel oggi non accende;
-- cache dei nodi con politica di sostituzione.
+- AVX-512, che il kernel oggi non accende.
 
 Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 100 ms. Il kernel usa l'esecutore sequenziale finché non avvia gli altri core. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
+
+## 6b. Confronto con Synology (DSM, Btrfs + SHR)
+
+Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs), [specifiche di DSM 7.4](https://www.synology.com/en-us/dsm/7.4/software_spec/storage_management) e [tecnologie](https://www.synology.com/en-us/dsm/feature/storage_technology), lette il 23/12/2026. «?»: le pagine non lo dicono.
+
+| | Synology | Kintsugi |
+|---|---|---|
+| Dati guasti riparati da soli | con l'opzione dei checksum accesa e un RAID ridondante | sempre controllati; riparati se c'è una seconda copia o la parità |
+| Dischi di taglie diverse | sì (SHR), protezione uguale per tutto il gruppo | sì, protezione scelta per volume e cambiabile dopo |
+| Tre dischi rotti insieme | no (SHR-2: due) | sì, con la tripla parità |
+| Snapshot programmati e diradati | sì, ogni 5 minuti al minimo | sì, ogni ora al minimo |
+| Snapshot bloccati a tempo | ? | sì |
+| Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
+| Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
+| Limiti | per cartella condivisa | per volume, con spazio garantito. **Mancano** per cartella e per utente |
+| Usura diversa fra SSD (RAID F1) | sì | **manca** |
+| Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
 
 ## 7. Supporti diversi
 

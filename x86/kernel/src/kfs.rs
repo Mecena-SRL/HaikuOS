@@ -581,7 +581,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, copies: haiku_disks::pool::Copies::of(p, d.id), seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -792,6 +792,15 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
     let ds = named(p, name).ok_or("volume non trovato")?;
     p.set_limits(ds, quota, reserve).map_err(why)?;
     kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
+    Ok(())
+}
+
+/// Copie automatiche di un volume ([`housekeeping`]).
+pub fn copies(name: &str, every: haiku_disks::pool::Every, hold: u16) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
+    p.set_plan(ds, every.plan(hold)).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: copie automatiche {:?}, bloccate per {} giorni", name, every, hold));
     Ok(())
 }
 
