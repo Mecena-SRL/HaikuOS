@@ -705,6 +705,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
+- 2026-12-28 Esportazione (moviola §6): `prisma/src/video/h264/enc.rs` (`H264Encoder`, `Config`), esempio `prisma/examples/esporta.rs`; limiti in docs/video.md.
 - 28/12 Suono dei monitor su GTX 16, RTX 20 e RTX 30: `Map` (`KEPLER`, `VOLTA`) in `gpudrv/src/nvidia/sound.rs`; `rom.rs` legge anche la ROM di Ampere.
 - 2026-12-28 Moviola, il cuore (`moviola/`, crate `haiku-moviola`, puro): `tempo.rs` (`SECONDO` in tacche, `Cadenza`, timecode), `film.rs` (`Film`, `Cosa` = `Titolo` `Serie` `Traccia` `Raccolta` `Ripresa` `Pezzo` `Passaggio` `Segno` `Effetto`, una riga per cosa, `gesto`/`disfa`/`applica`), `valori.rs` (`Par`, `Valori`, punti nel tempo, `Mappa` della velocità).
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
