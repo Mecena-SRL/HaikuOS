@@ -89,6 +89,7 @@ fn cap(n: &str) -> Result<Caps, Error> {
         "pictures" => Caps::PICTURES,
         "music" => Caps::MUSIC,
         "microphone" => Caps::MIC,
+        "contacts" => Caps::CONTACTS,
         _ => return Err(Error::Manifest),
     })
 }

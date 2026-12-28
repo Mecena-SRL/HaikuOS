@@ -99,7 +99,7 @@ impl Book {
     }
 
     /// Aggiunge i biglietti di un testo vCard: (aggiunti, già presenti). Un contatto col nome di
-    /// uno che c'è già non si raddoppia; senza nome prende quello dell'azienda.
+    /// uno che c'era già prima non si raddoppia (due omonimi nello stesso testo restano due); senza nome prende quello dell'azienda.
     pub fn read_vcard(&mut self, s: &str) -> (usize, usize) {
         // Righe piegate: quelle che cominciano con uno spazio continuano la precedente.
         let mut lines: Vec<String> = Vec::new();
@@ -110,7 +110,7 @@ impl Book {
                 _ => lines.push(l.into()),
             }
         }
-        let (mut c, mut n) = (None::<Contact>, (0, 0));
+        let (mut c, mut n, prima) = (None::<Contact>, (0, 0), self.len());
         for l in &lines {
             let Some((key, val)) = l.split_once(':') else { continue };
             let name = key.split(';').next().unwrap_or("");
@@ -128,7 +128,7 @@ impl Book {
                     if x.name.is_empty() {
                         x.name = x.org.clone();
                     }
-                    let had = self.all().iter().any(|o| o.name.to_lowercase() == x.name.to_lowercase());
+                    let had = self.all()[..prima].iter().any(|o| o.name.to_lowercase() == x.name.to_lowercase());
                     match had {
                         true => n.1 += 1,
                         false => n.0 += self.put(x).is_ok() as usize,

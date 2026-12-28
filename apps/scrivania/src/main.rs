@@ -3,6 +3,7 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md): gira in ring 3, disegna nel buffer di
 //! schermo che il kernel le mappa e chiede il resto con `int 0x80` (`x86/kernel/src/scrivania.rs`).
 extern crate alloc;
+mod suono;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use haiku_desk::input::Ps2;
@@ -141,6 +142,9 @@ pub extern "C" fn _start(arg: u64) -> ! {
     let px = unsafe { core::slice::from_raw_parts_mut(FB as *mut u32, stride * h as usize) };
     log("[scrivania] avviata fuori dal kernel\n");
     let mut d = Desk::new(w, h, if w >= 2560 { 512 } else { 256 });
+    // Prima delle impostazioni: la porta scelta va detta al motore.
+    haiku_desk::porte::set(&suono::PORTE);
+    haiku_desk::suono::set_apri(suono::apri);
     impostazioni();
     docs(&mut d);
     d.office_store = Some(salva);
@@ -177,6 +181,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
             sec = t.sec;
             d.set_time(t);
             salva_impostazioni();
+            call(0x133, d.media.volume as u64, 0);
         }
         if d.tick((now / 1000) as u32) || moved {
             moved = false;

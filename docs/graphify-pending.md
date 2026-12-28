@@ -701,6 +701,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Lanterna, OpenGL 3.1 con Zink (docs/grafica-3d.md, «Vertici salvati» e «OpenGL»): `h3d` `Salvati`, `Salva`, programma `figure`, `Fase::salvati`; `hvk` `Programma::salvati`, `Giro::piatto` (rami oltre i 16 della lingua), pendenze di pendenze, `interpolateAt` con indici mobili; `hvk/icd` `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering` (`Se`, `Passo::Se`), `VK_EXT_primitives_generated_query`; prova `hvk/prove/salvate.py`; `hgpu` `Writer::depth`.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- 2026-12-28 File di sistema: crate `sistema/` (`grande!`, `lista.txt`, pacco `HPAK`), `x86/kernel/src/pacco.rs`, `__pak` in linker.ld, coda `PAKT` in loader.asm/build.sh/mkiso.sh; `web::font::Family::files` dà il file con una funzione; disco di prova: `FS_LBA` 221184 (docs/file-di-sistema.md).
 - Ramo claude/project-thread-459o1y (Orologio): `apps/orologiocore` (timer col nome, `+` un minuto, giri), `desk/src/desk.rs` (`squillo`: sveglie e timer suonano e aprono Orologio), `docs/orologio.md`.
 - Impostazioni fuori dal kernel: `desk/src/salvate.rs` (`VOCI`), usata da `x86/kernel/src/desk.rs` e `apps/scrivania`; prefisso `impostazioni:/` in `kfs::file_open`.
 - 28/12: suono dei monitor AMD (HD 7000-RX 7000): `gpudrv/src/amd/sound.rs` (cinque mappe di registri `Map`), comandi AMD in `haudio/src/hda.rs` (`amd_eld`, `announce`), scheda finta `gpudrv/tests/sound/amd.{rs,tsv}`.
@@ -708,6 +709,10 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Firmware NVIDIA in un archivio per generazione (`firmware/nvidia/{gm,gp}.tar.lzma`, `SOURCE.md`; docs/gpu-nvidia.md §5): `gpus::unpack` in `x86/kernel/src/gpus.rs` li apre per `agpu.rs` e `nvgpu.rs`; `Files::read` prende la cartella del chip, `CHIPS` non ha più le cartelle; prove comuni ad AMD e NVIDIA in `gpudrv/tests/firmware`.
 - 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
 - 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
+- 2026-12-28 Foto: persone raggruppate per volto, spente di base (`desk/src/volti.rs` usa `haiku-ia`; modello `/Library/IA/volti.onnx`).
+- 2026-12-28 Calcolatrice: conti in decimale (`apps/calcolatricecore/src/num.rs::Dec`), Programmatore (`prog.rs`), appunti delle app isolate (record 22, `testocore/src/draw.rs::appunti`, `desk/src/apps/iso.rs::appunti`); docs/calcolatrice.md.
+- Calendario: `apps/calendariocore` (nuovi `rrule.rs`, `zone.rs`, `modifica.rs`; dipende da `apps/orologiocore`), `docs/calendario.md`; avvisi del Calendario in `desk/src/desk.rs` e `desk/giorno.rs`.
+- 28/12, Contatti: rubrica di sistema `Contacts.vcf` per persona (`desk/src/rubrica_dati.rs`, permesso `Caps::CONTACTS`, `File` op 60-61; docs/contatti.md). La scrive `apps/contatti`, la legge `apps/telefono`.
 - 28/12: giochi provati nel sistema: pausa (Ottone, Kart, velo in `apps/gioco.rs`), cartello di fine partita (Impero), suggerimenti e scritte corretti.
 Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::salva_allegato, Rete::salva_file.
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
@@ -718,6 +723,7 @@ Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::s
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
 - 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
+- Suono fuori dal kernel: `apps/scrivania/src/suono.rs` ↔ `x86/kernel/src/scrivania.rs` (0x130-0x135); porte come testo in `desk/src/porte.rs`.
 - 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`; prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
 - 2026-12-28 NVIDIA Turing (GTX 16, RTX 20): `nvgr` sa `Gen::{Maxwell, Pascal, Turing}` e `TU102` (`topo.rs`), `Bufs.extra`, elenco `veid` (`ctx.rs`), prove `nvgr/tests/turing.rs`; `gpudrv/src/nvidia/{chip,falcon,pages}.rs` coi registri nuovi, l'ACR in due (`Files.last`, `GSP_UNIT`) e il campanello (`Hw::ring`); `hal::Isa::Sm70`; `firmware/nvidia/tu.tar.lzma`; cinque modelli in più in `gpudrv/tests/nvidia.rs`.
 Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica le testate mancanti).
@@ -727,5 +733,12 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`, `aaf.rs` + `cfb.rs` (AAF), `prproj.rs` (Premiere), `avb.rs` (contenitori Avid: oggetti tradotti nel modello di `aaf.rs`), questi tre in sola lettura; prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
 - 2026-12-28 Consegne: `prisma/src/timecode.rs`, `image/exr.rs` (fotogrammi EXR), `audio::wav::broadcast` (WAV 24 bit con bext/iXML), `container::mp4::mov` (MOV con traccia timecode).
 - 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
+- 28/12 Anteprima: togliendo un'annotazione il PDF si riscrive senza versioni precedenti (`pages::clean`).
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
+2026-12-28 Archivi a pezzi: `Archivio::estrai_su`, `crea_su`, File op 26; byte_cow.
+Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su x86, testi salvati fino a 512 KB.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+- 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
+- 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
+- prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
