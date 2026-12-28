@@ -594,3 +594,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- 2026-12-28 Haiku Studio in finestra: `apps/studio` (app isolata), `desk/src/apps/iso.rs` (`Prog::pix`: bitmap dell'app, puntatore `SYS_PTR`), ganci `seq`/`surf`/`big`.
