@@ -27,10 +27,12 @@ trap 'kill $sito $ponte 2>/dev/null' EXIT
 rm -f build/siti.img; truncate -s 256M build/siti.img
 export QEMU_DRIVES="-drive file=build/web.img,format=raw,if=ide,index=0,media=disk,snapshot=on -drive file=build/siti.img,format=raw,if=ide,index=1,media=disk"
 export QEMU_EXTRA="-rtc base=utc -netdev user,id=n0 -device virtio-net-pci,netdev=n0"
-for giro in 1 2; do
-  python3 scripts/qemu-ui.py build/serial-siti$giro.log "wait:scrivania pronta" sleep:2 key:ret "wait:[ok] accesso: " sleep:4 \
-    key:meta_l type:browser key:ret sleep:4 key:ctrl+l type:http://github.prova/ key:ret "wait:/visto" sleep:4 shot:build/shot-siti$giro.ppm || exit 1
-done
+apri=(key:meta_l type:browser key:ret sleep:4 key:ctrl+l type:http://github.prova/ key:ret "wait:/visto" sleep:8) # i tavoli si salvano ogni 5 s
+avvio() { python3 scripts/qemu-ui.py build/serial-siti$1.log "wait:scrivania pronta" sleep:2 key:ret "wait:[ok] accesso: " "${@:2}" shot:build/shot-siti$1.ppm || exit 1; }
+avvio 1 sleep:4 "${apri[@]}"
+# la finestra di prima si riapre da sola, una seconda vede gli stessi dati
+avvio 2 "wait:/visto" sleep:4 "${apri[@]}"
 cat build/siti.log
 [ "$(cat build/siti.log)" = "giro=0 nessun cookie
-giro=1 accesso=1" ] && echo "OK dati dei siti e cookie ritrovati dopo il riavvio" || { echo "FALLITO dati dei siti"; exit 1; }
+giro=1 accesso=1
+giro=2 accesso=2" ] && echo "OK dati dei siti e cookie ritrovati dopo il riavvio, uguali in due finestre" || { echo "FALLITO dati dei siti"; exit 1; }
