@@ -23,10 +23,11 @@ fn ev(s: &str) -> String {
 
 #[test]
 fn numeri_a_schermo() {
-    let f = |x: f64| fmt(x, true, 0);
+    let d = |x: f64| Dec::from_f64(x, 17).unwrap();
+    let f = |x: f64| fmt(d(x), true, 0);
     assert_eq!((f(0.0), f(-0.0), f(14.0), f(2.5), f(-2.5), f(1234567.0), f(0.001)), ("0".into(), "0".into(), "14".into(), "2,5".into(), "−2,5".into(), "1.234.567".into(), "0,001".into()));
-    assert_eq!((f(1.0 / 3.0), f(2.0 / 3.0), f(0.1 + 0.2), f(1e20), f(1.5e-9), f(123456789012345.0)), ("0,333333333333".into(), "0,666666666667".into(), "0,3".into(), "1E20".into(), "1,5E-9".into(), "123.456.789.012.345".into()));
-    assert_eq!((fmt(1234.5678, false, 2), fmt(0.005, true, 2), fmt(-0.001, true, 2), fmt(12.0, true, 4)), ("1234,57".into(), "0,01".into(), "0,00".into(), "12,0000".into()));
+    assert_eq!((f(1.0 / 3.0), f(2.0 / 3.0), f(0.1 + 0.2), f(1e20), f(1.5e-9), f(123456789012345.0)), ("0,333333333333333".into(), "0,666666666666667".into(), "0,3".into(), "1E20".into(), "1,5E-9".into(), "123.456.789.012.345".into()));
+    assert_eq!((fmt(d(1234.5678), false, 2), fmt(d(0.005), true, 2), fmt(d(-0.001), true, 2), fmt(d(12.0), true, 4)), ("1234,57".into(), "0,01".into(), "0,00".into(), "12,0000".into()));
 }
 
 #[test]
@@ -43,7 +44,7 @@ fn conti() {
     assert_eq!(ev("0,1+0,2"), "0,3");
     assert_eq!(ev("1.5+1,5"), "3");
     assert_eq!(ev("2x3"), "6");
-    assert_eq!(ev("2π"), "6,28318530718");
+    assert_eq!(ev("2π"), "6,28318530717959");
     assert_eq!(ev("√16"), "4");
     assert_eq!(ev("sqrt(2)*sqrt(2)"), "2");
     assert_eq!(ev("1,5E3+1"), "1501");
@@ -71,11 +72,11 @@ fn funzioni() {
     assert_eq!(ev("cbrt(27)"), "3");
     assert_eq!(ev("cbrt(-8)"), "−2");
     assert_eq!(ev("abs(-7)"), "7");
-    assert_eq!(ev("2^0,5"), "1,41421356237");
+    assert_eq!(ev("2^0,5"), "1,41421356237310".trim_end_matches('0'));
     assert_eq!(ev("10^(-2)"), "0,01");
-    assert_eq!(ev("ln(2)"), "0,69314718056");
-    assert_eq!(ev("exp(1)"), "2,71828182846");
-    assert_eq!(ev("sin(1)+cos(1)"), "1,01730010159");
+    assert_eq!(ev("ln(2)"), "0,693147180559945");
+    assert_eq!(ev("exp(1)"), "2,71828182845905");
+    assert_eq!(ev("sin(1)+cos(1)"), "1,01730010159367");
     // In radianti.
     let mut c = calc(340, 460);
     c.menu(4);
@@ -89,7 +90,7 @@ fn funzioni() {
     c.clear();
     typ(&mut c, "atan(1)*4");
     c.key(13);
-    assert_eq!(c.text(), "3,14159265359");
+    assert_eq!(c.text(), "3,14159265358979");
 }
 
 #[test]
@@ -110,7 +111,7 @@ fn errori() {
 
 #[test]
 fn conversioni() {
-    assert_eq!(ev("5 km in mi"), "3,10685596119");
+    assert_eq!(ev("5 km in mi"), "3,10685596118667");
     assert_eq!(ev("100 °C in °F"), "212");
     assert_eq!(ev("32 f in c"), "0");
     assert_eq!(ev("2 h in min"), "120");
@@ -119,8 +120,8 @@ fn conversioni() {
     assert_eq!(ev("5 km in xx"), "Funzione o unità sconosciuta");
     let mut c = calc(340, 460);
     typ(&mut c, "5 km in mi");
-    assert_eq!(c.preview().as_deref(), Some("3,10685596119 mi"));
-    assert_eq!(calcola("5 km in mi").as_deref(), Some("3,10685596119 mi"));
+    assert_eq!(c.preview().as_deref(), Some("3,10685596118667 mi"));
+    assert_eq!(calcola("5 km in mi").as_deref(), Some("3,10685596118667 mi"));
 }
 
 #[test]
@@ -220,15 +221,15 @@ fn segno_e_memoria() {
     c.clear();
     typ(&mut c, "3");
     c.key(K_CTRL | 'm' as u32);
-    assert_eq!(c.mem, 13.0);
+    assert_eq!(c.mem, Dec::int(13));
     c.key(K_CTRL | K_SHIFT | 'm' as u32);
-    assert_eq!(c.mem, 10.0);
+    assert_eq!(c.mem, Dec::int(10));
     c.clear();
     c.key(K_CTRL | 'r' as u32);
     assert_eq!(c.text(), "10");
     assert_eq!(c.status(), "Memoria 10");
     c.menu(13);
-    assert_eq!((c.mem, c.status().as_str()), (0.0, "Invio calcola · Su richiama"));
+    assert_eq!((c.mem, c.status().as_str()), (Dec::ZERO, "Invio calcola · Su richiama"));
 }
 
 #[test]
@@ -241,12 +242,12 @@ fn salva_e_riapri() {
     c.menu(2);
     c.menu(4);
     c.menu(33);
-    c.mem = -2.5;
+    c.mem = Dec::parse("-2.5").unwrap();
     let s = c.save();
     let mut d = calc(340, 460);
     d.load(&s);
-    assert_eq!((d.sci, d.rad, d.dec, d.mem, d.hist.len()), (true, true, 4, -2.5, 2));
-    assert_eq!((d.hist[0].val.to_bits(), d.hist[0].expr.as_str()), ((1.0f64 / 3.0).to_bits(), "1÷3"));
+    assert_eq!((d.view, d.rad, d.dec, d.mem, d.hist.len()), (1, true, 4, Dec::parse("-2.5").unwrap(), 2));
+    assert_eq!((d.hist[0].val.code(), d.hist[0].expr.as_str()), ("333333333333333333e-18".into(), "1÷3"));
     assert_eq!((d.hist[1].unit, d.show(d.hist[1].val, d.hist[1].unit)), (8, "3,1069 mi".into()));
     // Righe rovinate non fanno danni.
     d.load("h zz 9 x\nh 0000000000000000 999 2+2\no 1 2\nm ?\nxx");
@@ -258,15 +259,15 @@ fn disegno_nelle_forme() {
     use haiku_testo::draw::MAX_PAINT;
     // Scrivania, tablet e PSP: i tasti restano dentro l'area e non si toccano, con una o due tastiere.
     for (w, h) in [(340u32, 460u32), (300, 400), (480, 200), (480, 272), (240, 320), (240, 225), (240, 200), (760, 520), (1000, 700), (768, 1000)] {
-        for sci in [false, true] {
+        for view in 0..3 {
             let mut c = calc(w, h);
-            c.menu(1 + sci as u16);
+            c.menu([1, 2, 5][view]);
             typ(&mut c, "2+3*4");
             let l = c.lay();
-            assert_eq!(l.keys.len(), if sci { 40 } else { 20 }, "{w}x{h}");
+            assert_eq!(l.keys.len(), [20, 40, 34][view], "{w}x{h}");
             for (i, a) in l.keys.iter().enumerate() {
                 let r = a.r;
-                assert!(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= w as i32 && r[1] + r[3] <= h as i32, "{w}x{h} sci={sci} tasto {i} {r:?} fuori");
+                assert!(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= w as i32 && r[1] + r[3] <= h as i32, "{w}x{h} vista={view} tasto {i} {r:?} fuori");
                 assert!(r[3] >= 8 && r[2] >= 12, "{w}x{h} tasto {i} {r:?} troppo piccolo");
                 for b in &l.keys[i + 1..] {
                     let q = b.r;
@@ -365,4 +366,78 @@ fn espressione_lunga_segue_il_cursore() {
     // Col cursore all'inizio si vede l'inizio.
     c.key(K_HOME);
     assert_eq!(c.window(&l).0, 0);
+}
+
+#[test]
+fn numeri_esatti() {
+    assert_eq!(ev("123456789*987654321"), "121932631112635269");
+    assert_eq!(ev("0,1+0,2-0,3"), "0");
+    assert_eq!(ev("10000000000000000+1-10000000000000000"), "1");
+    assert_eq!(ev("1/3*3"), "1");
+    assert_eq!(ev("1,23456789*100000000"), "123456789");
+    assert_eq!(ev("19!"), "121645100408832000");
+    assert_eq!(ev("20!"), "2432902008176640000".replace("2432902008176640000", "2,43290200817664E18"));
+    assert_eq!(ev("sqrt(152415787501905210)^2-152415787501905210"), "0");
+    assert_eq!(ev("1,1^2"), "1,21");
+    assert_eq!(ev("-7 mod 3"), "2");
+    assert_eq!(ev("10^-400*1"), "0");
+}
+
+#[test]
+fn programmatore() {
+    let mut c = calc(360, 500);
+    typ(&mut c, "200+55");
+    c.menu(5);
+    assert_eq!((c.view, c.text().as_str()), (2, "255"));
+    c.set_base(16);
+    assert_eq!(c.text(), "FF");
+    typ(&mut c, "&f0");
+    c.key(13);
+    assert_eq!(c.text(), "F0");
+    c.set_base(2);
+    assert_eq!(c.text(), "11110000");
+    c.set_base(10);
+    for (s, r) in [("5 OR 2", "7"), ("6 XOR 3", "5"), ("NOT 0", "−1"), ("1<<40", "1099511627776"), ("17 mod 5", "2"), ("2+3×4&7", "6"), ("7/0", "Divisione per zero")] {
+        c.clear();
+        typ(&mut c, s);
+        c.key(13);
+        assert_eq!(c.err.map_or(c.text(), |e| e.text().into()), r, "{s}");
+    }
+    assert_eq!(crate::prog::grouped(-1, 16), "FFFF FFFF FFFF FFFF");
+    assert_eq!(crate::prog::grouped(-1234567, 10), "−1.234.567");
+}
+
+#[test]
+fn copia_e_incolla() {
+    let mut c = calc(340, 460);
+    typ(&mut c, "1000*2,5");
+    assert_eq!(c.copy(), "2500");
+    c.clear();
+    for ch in "1.234,50 €\n".chars() {
+        c.key(K_INCOLLA | ch as u32);
+    }
+    c.key(K_INCOLLA);
+    assert_eq!(c.text(), "1234,50");
+    c.key(K_CTRL | 'z' as u32);
+    assert_eq!(c.text(), "");
+    for ch in "12 000 + 1.5".chars() {
+        c.key(K_INCOLLA | ch as u32);
+    }
+    c.key(K_INCOLLA);
+    assert_eq!(c.preview().as_deref(), Some("12.001,5"));
+}
+
+#[test]
+fn converti_dal_menu() {
+    let mut c = calc(340, 460);
+    typ(&mut c, "10");
+    c.menu(50);
+    assert_eq!((c.text(), c.preview().as_deref()), ("10 km in mi".into(), Some("6,21371192237334 mi")));
+    c.menu(52);
+    assert_eq!(c.preview().as_deref(), Some("3,93700787401575 pollici"));
+    for (i, k) in draw::CONVERT.iter().enumerate() {
+        c.clear();
+        c.menu(50 + i as u16);
+        assert!(c.preview().is_some(), "{}", k.2);
+    }
 }

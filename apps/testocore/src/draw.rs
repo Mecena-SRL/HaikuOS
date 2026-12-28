@@ -586,6 +586,12 @@ pub fn put_str(o: &mut Vec<u8>, s: &str) {
     o.extend_from_slice(s.as_bytes());
 }
 
+/// Record 22: quello che «Copia» prende adesso (al più 255 byte). Chi lo dichiara riceve anche «Incolla».
+pub fn appunti(o: &mut Vec<u8>, s: &str) {
+    o.push(22);
+    put_str(o, s);
+}
+
 pub fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
     o.push(2);
     o.extend_from_slice(&id.to_le_bytes());
@@ -643,6 +649,12 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
 pub const SUGG: u16 = 900;
 /// La voce «Correggi» (Alt+Invio): anche il tasto accanto a uno sbaglio la dà.
 pub const CORREGGI: u16 = 899;
+/// Appunti per chiunque dichiari il record 22 (`appunti`): le voci «Copia» e «Incolla» le fa il
+/// sistema, che all'app non dà mai gli appunti se non quando la persona incolla.
+pub const COPIA: u16 = 898;
+pub const INCOLLA: u16 = 897;
+/// Il testo incollato arriva come tasti `K_INCOLLA | carattere`, chiuso da `K_INCOLLA` solo.
+pub const K_INCOLLA: u32 = super::K_CTRL | super::K_ALT;
 
 /// Uno sbaglio (comando 23): un'onda di corallo lunga `w` col centro a `y`.
 pub fn onda(o: &mut Vec<u8>, x: i32, y: i32, w: i32) {

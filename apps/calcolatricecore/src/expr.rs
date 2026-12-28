@@ -1,5 +1,6 @@
 //! Espressioni scritte come si dicono: `2+3×4`, `(1+2)(3+4)`, `2π`, `sin(30)`, `√16`, `5!`,
 //! `200+10%`, `17 mod 5`, `5 km in mi`. Virgola o punto per i decimali; `×` `*` `x`, `÷` `/` `:`.
+pub use crate::num::R;
 use crate::num::*;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -29,12 +30,11 @@ impl Fail {
 #[derive(Clone, Copy)]
 pub struct Env {
     pub rad: bool,
-    pub ans: f64,
+    pub ans: Dec,
 }
 
-type R = Result<f64, Fail>;
 /// Valore e, se il termine è solo «n%», quel n (serve a «200 + 10%»).
-type T = Result<(f64, Option<f64>), Fail>;
+type T = Result<(Dec, Option<Dec>), Fail>;
 
 /// Grandezze e unità: nomi (il primo si scrive), fattore verso la base, grandezza.
 /// Temperature (4): base il kelvin, con le differenze fatte a parte.
@@ -49,6 +49,10 @@ pub(crate) const UNITS: &[(&str, f64, u8)] = &[
     ("°c|c|celsius", 1.0, 4), ("°f|f|fahrenheit", 1.0, 4), ("k|kelvin", 1.0, 4),
     ("kmh", 1.0 / 3.6, 5), ("mph", 0.447_04, 5), ("nodi|kn", 0.514_444, 5),
     ("kb", 1e3, 6), ("mb", 1e6, 6), ("gb", 1e9, 6), ("tb", 1e12, 6),
+    ("kib", 1024.0, 6), ("mib", 1_048_576.0, 6), ("gib", 1_073_741_824.0, 6),
+    ("mq", 1.0, 7), ("kmq", 1e6, 7), ("ha|ettari|ettaro", 1e4, 7), ("acri|acro", 4_046.856_422_4, 7),
+    ("kpa", 1.0, 8), ("bar", 100.0, 8), ("atm", 101.325, 8), ("psi", 6.894_757_293_168, 8),
+    ("kj", 1.0, 9), ("kcal", 4.184, 9), ("kwh", 3600.0, 9),
 ];
 
 /// Posto dell'unità `n` (minuscolo) nella tabella.
@@ -60,24 +64,26 @@ pub fn unit_name(i: usize) -> &'static str {
     UNITS[i].0.split('|').next().unwrap_or("")
 }
 
-fn convert(v: f64, a: usize, b: usize) -> Option<f64> {
+fn convert(v: Dec, a: usize, b: usize) -> R {
     let (ua, ub) = (&UNITS[a], &UNITS[b]);
     if ua.2 != ub.2 {
-        return None;
+        return Err(Fail::Domain);
     }
     if ua.2 != 4 {
-        return Some(v * ua.1 / ub.1);
+        return v.mul(Dec::from_f64(ua.1, 15)?)?.div(Dec::from_f64(ub.1, 15)?);
     }
+    let (zero, f32) = (Dec::from_f64(273.15, 15)?, Dec::int(32));
+    let (five, nine) = (Dec::int(5), Dec::int(9));
     let k = match a {
-        22 => v + 273.15,
-        23 => (v - 32.0) * 5.0 / 9.0 + 273.15,
+        22 => v.add(zero)?,
+        23 => v.sub(f32)?.mul(five)?.div(nine)?.add(zero)?,
         _ => v,
     };
-    Some(match b {
-        22 => k - 273.15,
-        23 => (k - 273.15) * 9.0 / 5.0 + 32.0,
-        _ => k,
-    })
+    match b {
+        22 => k.sub(zero),
+        23 => k.sub(zero)?.mul(nine)?.div(five)?.add(f32),
+        _ => Ok(k),
+    }
 }
 
 struct P<'a> {
@@ -86,14 +92,8 @@ struct P<'a> {
     env: Env,
 }
 
-fn fin(v: f64) -> R {
-    if v.is_nan() {
-        Err(Fail::Domain)
-    } else if abs(v) == f64::INFINITY {
-        Err(Fail::Big)
-    } else {
-        Ok(v)
-    }
+fn hundredth(v: Dec) -> R {
+    v.div(Dec::int(100))
 }
 
 impl P<'_> {
@@ -127,8 +127,11 @@ impl P<'_> {
         while let Some(c @ ('+' | '−' | '-')) = self.peek() {
             self.i += 1;
             let (r, pct) = self.term()?;
-            let r = pct.map_or(r, |p| v * p / 100.0);
-            v = fin(if c == '+' { v + r } else { v - r })?;
+            let r = match pct {
+                Some(p) => hundredth(v.mul(p)?)?,
+                None => r,
+            };
+            v = if c == '+' { v.add(r)? } else { v.sub(r)? };
         }
         Ok(v)
     }
@@ -147,12 +150,10 @@ impl P<'_> {
             self.i += [1, 1, 1, 3][op.min(3)] * (op != 0) as usize;
             let r = self.unary()?.0;
             v = match op {
-                2 | 3 if r == 0.0 => return Err(Fail::Div),
-                2 => v / r,
-                3 => v - r * floor(v / r),
-                _ => v * r,
+                2 => v.div(r)?,
+                3 => v.sub(r.mul(v.div(r)?.floor())?)?,
+                _ => v.mul(r)?,
             };
-            v = fin(v)?;
             pct = None;
         }
         Ok((v, pct))
@@ -162,7 +163,7 @@ impl P<'_> {
         match self.peek() {
             Some('−' | '-') => {
                 self.i += 1;
-                Ok((-self.unary()?.0, None))
+                Ok((self.unary()?.0.neg(), None))
             }
             Some('+') => {
                 self.i += 1;
@@ -179,20 +180,17 @@ impl P<'_> {
         }
         self.i += 1;
         let e = self.unary()?.0;
-        if b == 0.0 && e < 0.0 {
-            return Err(Fail::Div);
-        }
-        Ok((fin(pow(b, e))?, None))
+        Ok((b.pow(e)?, None))
     }
 
     fn postfix(&mut self) -> T {
         let (mut v, mut pct) = (self.primary()?, None);
         while let Some(c) = self.peek() {
             match c {
-                '!' => (v, pct) = (fact(v).ok_or(Fail::Domain)?, None),
-                '%' => (v, pct) = (v / 100.0, Some(v)),
-                '²' => (v, pct) = (fin(v * v)?, None),
-                '³' => (v, pct) = (fin(v * v * v)?, None),
+                '!' => (v, pct) = (v.fact()?, None),
+                '%' => (v, pct) = (hundredth(v)?, Some(v)),
+                '²' => (v, pct) = (v.mul(v)?, None),
+                '³' => (v, pct) = (v.mul(v)?.mul(v)?, None),
                 _ => break,
             }
             self.i += 1;
@@ -205,7 +203,7 @@ impl P<'_> {
         match self.peek() {
             Some('−' | '-') => {
                 self.i += 1;
-                Ok(-self.arg()?)
+                Ok(self.arg()?.neg())
             }
             Some('(') => self.primary(),
             _ => Ok(self.postfix()?.0),
@@ -226,15 +224,12 @@ impl P<'_> {
             '0'..='9' | '.' | ',' => self.number(),
             'π' => {
                 self.i += 1;
-                Ok(PI)
+                Dec::from_f64(PI, 17)
             }
             '√' => {
                 self.i += 1;
                 let a = self.arg()?;
-                if a < 0.0 {
-                    return Err(Fail::Domain);
-                }
-                Ok(sqrt(a))
+                a.sqrt()
             }
             c if c.is_alphabetic() => self.ident(),
             _ => Err(Fail::Syntax),
@@ -280,7 +275,7 @@ impl P<'_> {
         if t.ends_with('.') {
             t.push('0');
         }
-        t.parse::<f64>().map_err(|_| Fail::Syntax).and_then(fin)
+        Dec::parse(&t).ok_or(Fail::Big)
     }
 
     fn ident(&mut self) -> R {
@@ -301,8 +296,8 @@ impl P<'_> {
         }
         let rad = self.env.rad;
         match name.as_str() {
-            "pi" => return Ok(PI),
-            "e" => return Ok(E),
+            "pi" => return Dec::from_f64(PI, 17),
+            "e" => return Dec::from_f64(E, 17),
             "ans" => return Ok(self.env.ans),
             _ => {}
         }
@@ -311,29 +306,32 @@ impl P<'_> {
             return Err(Fail::Unknown);
         }
         let a = self.arg()?;
-        fin(match name.as_str() {
-            "sin" => sin(a, rad),
-            "cos" => cos(a, rad),
-            "tan" => tan(a, rad).ok_or(Fail::Domain)?,
-            "asin" | "acos" if abs(a) > 1.0 => return Err(Fail::Domain),
-            "asin" => angle(asin(a), rad),
-            "acos" => angle(PI / 2.0 - asin(a), rad),
-            "atan" => angle(atan(a), rad),
-            "ln" | "log" | "log10" | "lg" | "log2" if a <= 0.0 => return Err(Fail::Domain),
-            "ln" => ln(a),
-            "log" | "log10" | "lg" => log10(a),
-            "log2" => log2(a),
-            "exp" => exp(a),
-            "sqrt" | "radice" => {
-                if a < 0.0 {
-                    return Err(Fail::Domain);
-                }
-                sqrt(a)
-            }
-            "cbrt" => cbrt(a),
-            "abs" => abs(a),
-            _ => fact(a).ok_or(Fail::Domain)?,
-        })
+        match name.as_str() {
+            "sqrt" | "radice" => return a.sqrt(),
+            "abs" => return Ok(a.abs()),
+            "fact" => return a.fact(),
+            _ => {}
+        }
+        let x = a.to_f64();
+        let y = match name.as_str() {
+            "sin" => sin(x, rad),
+            "cos" => cos(x, rad),
+            "tan" => tan(x, rad).ok_or(Fail::Domain)?,
+            "asin" | "acos" if abs(x) > 1.0 => return Err(Fail::Domain),
+            "asin" => angle(asin(x), rad),
+            "acos" => angle(PI / 2.0 - asin(x), rad),
+            "atan" => angle(atan(x), rad),
+            "ln" | "log" | "log10" | "lg" | "log2" if x <= 0.0 => return Err(Fail::Domain),
+            "ln" => ln(x),
+            "log" | "log10" | "lg" => log10(x),
+            "log2" => log2(x),
+            "exp" => exp(x),
+            _ => cbrt(x),
+        };
+        if abs(y) == f64::INFINITY {
+            return Err(Fail::Big);
+        }
+        Dec::from_f64(y, 15)
     }
 }
 
@@ -350,7 +348,7 @@ pub fn eval(s: &str, env: &Env) -> R {
 }
 
 /// Valore e unità (0 nessuna, altrimenti posto nella tabella più uno): `5 km in mi`.
-pub fn evaluate(s: &str, env: &Env) -> Result<(f64, usize), Fail> {
+pub fn evaluate(s: &str, env: &Env) -> Result<(Dec, usize), Fail> {
     let low: String = s.chars().flat_map(|c| c.to_lowercase()).collect();
     let Some(at) = low.find(" in ") else { return eval(s, env).map(|v| (v, 0)) };
     let (left, right) = (low[..at].trim_end(), low[at + 4..].trim());
@@ -359,8 +357,8 @@ pub fn evaluate(s: &str, env: &Env) -> Result<(f64, usize), Fail> {
     let cut = left.char_indices().rev().take_while(|(_, c)| c.is_alphabetic() || *c == '°').last().map_or(left.len(), |(i, _)| i);
     let from = unit(&left[cut..]).ok_or(Fail::Unknown)?;
     let num = left[..cut].trim();
-    let v = if num.is_empty() { 1.0 } else { eval(num, env)? };
-    convert(v, from, to).map(|r| (r, to + 1)).ok_or(Fail::Domain)
+    let v = if num.is_empty() { Dec::int(1) } else { eval(num, env)? };
+    convert(v, from, to).map(|r| (r, to + 1))
 }
 
 /// Il testo pronto per il calcolo anche se è incompleto: via gli operatori in coda, parentesi
@@ -382,11 +380,11 @@ pub fn bare(s: &str) -> bool {
 
 /// Per Cerca: il risultato se il testo è proprio un calcolo (un'operazione, una funzione o una
 /// conversione) e non una parola qualsiasi.
-pub fn calcola(q: &str) -> Option<(f64, usize)> {
+pub fn calcola(q: &str) -> Option<(Dec, usize)> {
     let q = q.trim();
     let op = q.contains(['+', '−', '-', '×', '÷', '*', '/', '^', '%', '!', '²', '³', ':', '(']) || q.contains(" in ") || q.chars().skip(1).any(|c| c == 'x');
     if !op || bare(q) {
         return None;
     }
-    evaluate(q, &Env { rad: false, ans: 0.0 }).ok()
+    evaluate(q, &Env { rad: false, ans: Dec::ZERO }).ok()
 }

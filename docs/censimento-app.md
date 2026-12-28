@@ -14,7 +14,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | App (modello) | Dove gira | Mattoni | Cosa manca | Uscita |
 |---|---|---|---|---|
 | Testo (Kate) | Isolata | Sì | più schede e vista divisa da studiare | F |
-| Calcolatrice (GNOME) | Isolata | Sì | appunti, modi Programmatore e Finanza, valute | F |
+| Calcolatrice (GNOME) | Isolata | Sì | elenco chiuso, vedi [calcolatrice.md](calcolatrice.md) | F |
 | Orologio (GNOME Orologi) | Isolata | Sì | suono degli avvisi e il resto dei limiti in carta-e-luce §6 | F |
 | Calendario (Merkuro) | Isolata | Sì | sincronizzazione; ripetizioni solo semplici, niente attività | F |
 | Contatti (GNOME) | Isolata | Sì | foto, gruppi, più rubriche | F |

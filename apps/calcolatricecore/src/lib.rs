@@ -1,7 +1,7 @@
 //! Cuore della Calcolatrice come GNOME Calcolatrice, con la tastiera scientifica di KCalc: si
 //! scrive l'espressione (con cursore, annulla e ripeti), sotto compare il risultato mentre la
 //! scrivi, Invio la porta in cronologia; memoria, funzioni, gradi e radianti, conversioni
-//! (`5 km in mi`). Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/calc`
+//! (`5 km in mi`), modo Programmatore (`prog.rs`), copia e incolla. Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/calc`
 //! (isolata), dalla scrivania (`desk/src/apps/calc.rs`) e da Cerca (`calcola`).
 #![no_std]
 extern crate alloc;
@@ -9,6 +9,7 @@ extern crate alloc;
 mod draw;
 mod expr;
 mod num;
+mod prog;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use expr::{bare, complete, evaluate, unit_name, Env, Fail};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
-pub use num::fmt;
+pub use num::{fmt, Dec};
+use haiku_testo::draw::K_INCOLLA;
 
 /// Righe di cronologia che si tengono.
 const KEEP: usize = 40;
@@ -27,7 +29,7 @@ const MAX: usize = 160;
 /// Una riga della cronologia: l'espressione, il valore e l'unità (0 nessuna).
 pub struct Hist {
     pub expr: String,
-    pub val: f64,
+    pub val: Dec,
     pub unit: usize,
 }
 
@@ -45,9 +47,14 @@ pub struct Calcolatrice {
     /// Righe di cronologia nascoste in basso (rotella) e quella richiamata con Su e Giù.
     pub back: usize,
     pub recall: Option<usize>,
-    pub mem: f64,
-    pub ans: f64,
-    pub sci: bool,
+    pub mem: Dec,
+    pub ans: Dec,
+    /// Vista: 0 base, 1 scientifica, 2 programmatore.
+    pub view: u8,
+    /// Base del programmatore: 16, 10, 8 o 2.
+    pub base: u32,
+    /// Quello che si sta incollando, un carattere per tasto.
+    paste: String,
     pub rad: bool,
     /// Punto delle migliaia a schermo e decimali fissi (0 = quanti servono).
     pub group: bool,
@@ -78,9 +85,11 @@ impl Calcolatrice {
             hist: Vec::new(),
             back: 0,
             recall: None,
-            mem: 0.0,
-            ans: 0.0,
-            sci: false,
+            mem: Dec::ZERO,
+            ans: Dec::ZERO,
+            view: 0,
+            base: 10,
+            paste: String::new(),
             rad: false,
             group: true,
             dec: 0,
@@ -105,7 +114,7 @@ impl Calcolatrice {
     }
 
     /// Il numero come si legge, con le scelte della persona.
-    pub fn show(&self, v: f64, unit: usize) -> String {
+    pub fn show(&self, v: Dec, unit: usize) -> String {
         let s = fmt(v, self.group, self.dec);
         if unit > 0 {
             format!("{s} {}", unit_name(unit - 1))
@@ -117,18 +126,68 @@ impl Calcolatrice {
     /// Il risultato di quello che c'è scritto, anche incompleto; nulla se è un numero e basta.
     pub fn preview(&self) -> Option<String> {
         let t = self.text();
-        if self.fresh || bare(&t) {
+        if self.view == 2 || self.fresh || bare(&t) {
             return None;
         }
         evaluate(&complete(&t), &self.env()).ok().map(|(v, u)| self.show(v, u))
     }
 
     /// Valore di quello che si vede, per la memoria.
-    fn value(&self) -> Option<f64> {
+    fn value(&self) -> Option<Dec> {
+        if self.view == 2 {
+            return self.int().map(Dec::int);
+        }
         if self.fresh {
             return Some(self.ans);
         }
         evaluate(&complete(&self.text()), &self.env()).ok().map(|r| r.0)
+    }
+
+    /// Il valore nel modo Programmatore; vuoto è zero, un conto a metà vale quanto è chiuso.
+    pub fn int(&self) -> Option<i64> {
+        let t = self.text();
+        if t.trim().is_empty() {
+            return Some(0);
+        }
+        prog::eval(&t, self.base).ok().or_else(|| prog::eval(&complete(&t), self.base).ok())
+    }
+
+    /// Cambia base: il valore resta, scritto nella nuova.
+    fn set_base(&mut self, base: u32) {
+        if let Some(v) = self.int() {
+            self.base = base;
+            if !self.ent.is_empty() {
+                self.set(&prog::show(v, base));
+            }
+        }
+    }
+
+    /// Ctrl+C: il risultato, scritto senza punti delle migliaia.
+    pub fn copy(&self) -> String {
+        if self.view == 2 {
+            return self.int().map_or_else(|| self.text(), |v| prog::show(v, self.base));
+        }
+        match evaluate(&complete(&self.text()), &self.env()) {
+            _ if self.fresh => self.text(),
+            Ok((v, _)) => fmt(v, false, self.dec),
+            Err(_) => self.text(),
+        }
+    }
+
+    /// Ctrl+V: un testo di altri. «1.234,50 €» è 1234,5; spazi fra le cifre e a capo si tolgono.
+    fn pasted(&mut self, s: &str) {
+        let s = s.trim().replace(['€', '$', '\'', '\n', '\t', '\u{a0}'], "");
+        // Il punto è delle migliaia se c'è anche la virgola, o se ce n'è più d'uno.
+        let thousands = s.contains(',') || s.matches('.').count() > 1;
+        let mut out = String::new();
+        let mut it = s.trim().chars().peekable();
+        while let Some(c) = it.next() {
+            let digit = out.ends_with(|p: char| p.is_ascii_digit()) && it.peek().is_some_and(char::is_ascii_digit);
+            if !((c == '.' && thousands || c == ' ') && digit) {
+                out.push(c);
+            }
+        }
+        self.put(&out);
     }
 
     fn snap(&mut self) {
@@ -151,6 +210,17 @@ impl Calcolatrice {
     /// Il carattere come lo scriverebbe una persona: `*` è ×, `.` è la virgola, `x` fra due
     /// numeri è ×. Niente se non è un carattere da calcolo.
     fn map_char(&self, c: char) -> Option<char> {
+        if self.view == 2 {
+            // Lettere (AND, A-F, mod), cifre e segni interi: niente virgole né funzioni.
+            return match c {
+                '*' => Some('×'),
+                '/' => Some('÷'),
+                '-' => Some('−'),
+                'a'..='f' if self.base == 16 => Some(c.to_ascii_uppercase()),
+                c if c.is_ascii_alphanumeric() || " +−×÷()&|~<>".contains(c) => Some(c),
+                _ => None,
+            };
+        }
         let prev = self.caret.checked_sub(1).and_then(|i| self.ent.get(i)).copied();
         Some(match c {
             '*' => '×',
@@ -168,7 +238,11 @@ impl Calcolatrice {
     /// risultato (che resta preciso come «Ans»), il resto ricomincia.
     fn insert(&mut self, c: char) {
         if self.fresh {
-            self.set(if "+−×÷^%!²³".contains(c) { "Ans" } else { "" });
+            if self.view != 2 {
+                self.set(if "+−×÷^%!²³".contains(c) { "Ans" } else { "" });
+            } else if c.is_ascii_hexdigit() {
+                self.set("");
+            }
             self.fresh = false;
         }
         (self.err, self.recall) = (None, None);
@@ -189,12 +263,15 @@ impl Calcolatrice {
     }
 
     /// Un numero da inserire (memoria, cronologia): sostituisce il risultato, non lo continua.
-    fn put_value(&mut self, v: f64) {
+    fn put_value(&mut self, v: Dec) {
         if self.fresh {
             self.set("");
             self.fresh = false;
         }
-        self.put(&fmt(v, false, 0));
+        match v.floor().to_int() {
+            Some(n) if self.view == 2 => self.put(&prog::show(n, self.base)),
+            _ => self.put(&fmt(v, false, 0)),
+        }
     }
 
     fn back_space(&mut self) {
@@ -237,6 +314,17 @@ impl Calcolatrice {
             return;
         }
         let t = complete(&t);
+        if self.view == 2 {
+            match prog::eval(&t, self.base) {
+                Ok(v) => {
+                    self.snap();
+                    self.set(&prog::show(v, self.base));
+                    (self.last, self.fresh, self.err) = (t, true, None);
+                }
+                Err(e) => self.err = Some(e),
+            }
+            return;
+        }
         match evaluate(&t, &self.env()) {
             Ok((v, u)) => {
                 self.snap();
@@ -261,7 +349,7 @@ impl Calcolatrice {
         }
         let end = self.ent.len();
         let mut a = end;
-        while a > 0 && (self.ent[a - 1].is_ascii_digit() || self.ent[a - 1] == ',') {
+        while a > 0 && (self.ent[a - 1].is_ascii_digit() || self.ent[a - 1] == ',' || self.view == 2 && self.ent[a - 1].is_ascii_hexdigit()) {
             a -= 1;
         }
         if a == end {
@@ -281,11 +369,12 @@ impl Calcolatrice {
     /// Memoria: 0 azzera, 1 richiama, 2 aggiunge, 3 toglie.
     fn memory(&mut self, op: u8) {
         match op {
-            0 => self.mem = 0.0,
+            0 => self.mem = Dec::ZERO,
             1 => self.put_value(self.mem),
             _ => {
                 if let Some(v) = self.value() {
-                    self.mem = if op == 2 { self.mem + v } else { self.mem - v };
+                    let m = if op == 2 { self.mem.add(v) } else { self.mem.sub(v) };
+                    self.mem = m.unwrap_or(self.mem);
                 }
             }
         }
@@ -312,9 +401,35 @@ impl Calcolatrice {
         (self.recall, self.fresh, self.err) = (Some(i), false, None);
     }
 
-    fn set_view(&mut self, sci: bool) {
-        self.dirty |= self.sci != sci;
-        self.sci = sci;
+    fn set_view(&mut self, view: u8) {
+        if self.view == view {
+            return;
+        }
+        // Da e verso il Programmatore il conto non si legge allo stesso modo: resta il valore.
+        if (self.view == 2) != (view == 2) {
+            let v = self.value();
+            self.view = view;
+            self.base = 10;
+            let empty = self.ent.is_empty();
+            self.clear();
+            if let Some(v) = v.filter(|_| !empty) {
+                self.put_value(if view == 2 { v.floor() } else { v });
+            }
+        }
+        self.view = view;
+        self.dirty = true;
+    }
+
+    /// Voce «Converti»: al numero che si vede si aggiunge «km in mi».
+    fn convert(&mut self, from: &str, to: &str) {
+        let t = self.text();
+        let t = t.split(" in ").next().unwrap_or("").trim_end_matches(|c: char| c.is_alphabetic() || c == '°').trim_end();
+        let t = if t.is_empty() { "1" } else { t };
+        let s = format!("{t} {from} in {to}");
+        self.snap();
+        self.set("");
+        (self.fresh, self.err, self.recall) = (false, None, None);
+        self.put(&s);
     }
 
     fn clear_hist(&mut self) {
@@ -339,6 +454,7 @@ impl Calcolatrice {
                 self.dirty = true;
             }
             Mem(o) => self.memory(o),
+            Base(b) => self.set_base(b),
         }
     }
 
@@ -356,6 +472,10 @@ impl Calcolatrice {
             self.caret = (start + k as usize).min(self.ent.len());
             self.fresh = false;
         } else if y >= l.hist_y && y < l.hist_y + l.rows as i32 * l.row {
+            if self.view == 2 {
+                self.set_base(draw::BASES[(((y - l.hist_y) / l.row) as usize).min(3)].1);
+                return;
+            }
             // Una riga di cronologia (in basso la più recente): a sinistra torna l'espressione, a
             // destra il risultato.
             let end = self.hist.len().saturating_sub(self.back);
@@ -375,6 +495,18 @@ impl Calcolatrice {
     }
 
     fn press(&mut self, k: u32) -> bool {
+        // Il testo incollato arriva un carattere per tasto, chiuso da uno zero.
+        if k & K_INCOLLA == K_INCOLLA {
+            match char::from_u32(k & !K_INCOLLA).filter(|&c| c != '\0') {
+                Some(c) if self.paste.len() < MAX * 2 => self.paste.push(c),
+                Some(_) => {}
+                None => {
+                    let s = core::mem::take(&mut self.paste);
+                    self.pasted(&s);
+                }
+            }
+            return true;
+        }
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
@@ -386,8 +518,7 @@ impl Calcolatrice {
                 Some('l') => self.clear_hist(),
                 Some('m') => self.memory(if shift { 3 } else { 2 }),
                 Some('r') => self.memory(1),
-                Some('1') => self.set_view(false),
-                Some('2') => self.set_view(true),
+                Some(c @ '1'..='3') => self.set_view(c as u8 - b'1'),
                 _ => return false,
             }
             return true;
@@ -444,7 +575,12 @@ impl Calcolatrice {
     /// Voci del ☰ e verbi (`declare`).
     pub fn menu(&mut self, id: u16) -> bool {
         match id {
-            1 | 2 => self.set_view(id == 2),
+            1 | 2 => self.set_view(id as u8 - 1),
+            5 => self.set_view(2),
+            50..=69 => match draw::CONVERT.get(id as usize - 50) {
+                Some(&(a, b, _)) => self.convert(a, b),
+                None => return false,
+            },
             3 | 4 => {
                 self.dirty |= self.rad != (id == 4);
                 self.rad = id == 4;
@@ -474,10 +610,13 @@ impl Calcolatrice {
             return e.text().into();
         }
         let mut s = String::new();
-        if self.sci {
+        if self.view == 1 {
             s += if self.rad { "Radianti" } else { "Gradi" };
         }
-        if self.mem != 0.0 {
+        if self.view == 2 {
+            s += "64 bit";
+        }
+        if !self.mem.is_zero() {
             if !s.is_empty() {
                 s += " · ";
             }
@@ -492,12 +631,12 @@ impl Calcolatrice {
     /// Cronologia, memoria e scelte da salvare: righe `o`, `m`, `h` (valori in esadecimale, per
     /// non perdere nemmeno una cifra).
     pub fn save(&self) -> String {
-        let mut s = format!("calcolatrice 1\no {} {} {} {}\n", self.sci as u8, self.rad as u8, self.group as u8, self.dec);
-        if self.mem != 0.0 {
-            s += &format!("m {:016x}\n", self.mem.to_bits());
+        let mut s = format!("calcolatrice 1\no {} {} {} {}\n", self.view, self.rad as u8, self.group as u8, self.dec);
+        if !self.mem.is_zero() {
+            s += &format!("M {}\n", self.mem.code());
         }
         for h in &self.hist {
-            s += &format!("h {:016x} {} {}\n", h.val.to_bits(), h.unit, h.expr);
+            s += &format!("H {} {} {}\n", h.val.code(), h.unit, h.expr);
         }
         s
     }
@@ -509,16 +648,17 @@ impl Calcolatrice {
                 "o" => {
                     let v: Vec<u8> = r.split(' ').filter_map(|x| x.parse().ok()).collect();
                     if let [a, b, c, d] = v[..] {
-                        (self.sci, self.rad, self.group, self.dec) = (a != 0, b != 0, c != 0, if d == 2 || d == 4 || d == 6 { d } else { 0 });
+                        (self.view, self.rad, self.group, self.dec) = (a.min(2), b != 0, c != 0, if d == 2 || d == 4 || d == 6 { d } else { 0 });
                     }
                 }
-                "m" => self.mem = u64::from_str_radix(r, 16).map_or(0.0, f64::from_bits),
-                "h" => {
+                // Minuscole: i salvataggi di prima, coi bit del numero in esadecimale.
+                "m" | "M" => self.mem = read(k == "M", r).unwrap_or_default(),
+                "h" | "H" => {
                     let mut p = r.splitn(3, ' ');
-                    let v = p.next().and_then(|x| u64::from_str_radix(x, 16).ok()).map(f64::from_bits);
+                    let v = p.next().and_then(|x| read(k == "H", x));
                     let u = p.next().and_then(|x| x.parse::<usize>().ok());
                     if let (Some(v), Some(u), Some(e)) = (v, u, p.next()) {
-                        if !v.is_nan() && self.hist.len() < KEEP {
+                        if self.hist.len() < KEEP {
                             self.hist.push(Hist { expr: e.into(), val: v, unit: u.min(expr::UNITS.len()) });
                         }
                     }
@@ -526,7 +666,15 @@ impl Calcolatrice {
                 _ => {}
             }
         }
-        self.ans = self.hist.last().map_or(0.0, |h| h.val);
+        self.ans = self.hist.last().map_or(Dec::ZERO, |h| h.val);
+    }
+}
+
+fn read(new: bool, s: &str) -> Option<Dec> {
+    if new {
+        Dec::parse(s)
+    } else {
+        u64::from_str_radix(s, 16).ok().and_then(|b| Dec::from_f64(f64::from_bits(b), 15).ok())
     }
 }
 

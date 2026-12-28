@@ -387,6 +387,8 @@ Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la 
 
 ### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
 
+Stato di oggi: [calcolatrice.md](calcolatrice.md) (28/12: numeri esatti, Programmatore, copia e incolla). Quello che segue è il giro del 21/12.
+
 Ivan (21/12/2026): «prosegui». Il primo giro (#919, come KCalc) aveva solo il tastierino; ora c'è un cuore vero, `apps/calcolatricecore` (`haiku-calcolatrice`, 15 prove), per l'app isolata (`apps/calc`), per la scrivania (`desk/src/apps/calc.rs`, solo un involucro) e per Cerca. Un'app di lavoro: si scrive il conto intero, si vede il risultato mentre si scrive, niente da imparare.
 
 | | Prima | Ora (GNOME Calcolatrice, con la parte scientifica di KCalc) |
