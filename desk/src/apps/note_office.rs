@@ -155,10 +155,9 @@ pub fn in_xlsx(pkg: Vec<u8>, foglio: usize, note: &Celle) -> Option<Vec<u8>> {
         vml += &format!("<v:shape id=\"_x0000_s{}\" type=\"#_x0000_t202\" style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:150pt;height:{}pt;z-index:{};visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\"><v:fill color2=\"#ffffe1\"/><v:shadow color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/><v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"/></v:textbox><x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>{r}</x:Row><x:Column>{c}</x:Column></x:ClientData></v:shape>", 1025 + i, 30 + 30 * voci.len().min(8), i + 1);
     }
     let autori: String = chi.iter().map(|a| format!("<author>{}</author>", esc(a))).collect();
-    let nuove = [
+    let mut nuove = vec![
         (format!("xl/comments{foglio}.xml"), format!("{TESTA}<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors>{autori}</authors><commentList>{com}</commentList></comments>")),
         (format!("xl/drawings/vmlDrawing{foglio}.vml"), format!("<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>{vml}</xml>")),
-        (format!("xl/worksheets/_rels/sheet{foglio}.xml.rels"), format!("{TESTA}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{RELAZIONI}/vmlDrawing\" Target=\"../drawings/vmlDrawing{foglio}.vml\"/><Relationship Id=\"rId2\" Type=\"{RELAZIONI}/comments\" Target=\"../comments{foglio}.xml\"/></Relationships>")),
     ];
     let mut dentro = vec![
         ("[Content_Types].xml", "</Types>", format!("<Override PartName=\"/xl/comments{foglio}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>")),
@@ -169,7 +168,15 @@ pub fn in_xlsx(pkg: Vec<u8>, foglio: usize, note: &Celle) -> Option<Vec<u8>> {
         dentro.push(("[Content_Types].xml", "<Override", format!("{vml} ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>")));
     }
     let sheet = format!("xl/worksheets/sheet{foglio}.xml");
-    dentro.push((&sheet, "</worksheet>", format!("<legacyDrawing xmlns:r=\"{RELAZIONI}\" r:id=\"rId1\"/>")));
+    dentro.push((&sheet, "</worksheet>", format!("<legacyDrawing xmlns:r=\"{RELAZIONI}\" r:id=\"rIdV\"/>")));
+    // Il foglio può avere già dei legami (un grafico): i nostri si aggiungono.
+    let rels = format!("xl/worksheets/_rels/sheet{foglio}.xml.rels");
+    let legami = format!("<Relationship Id=\"rIdV\" Type=\"{RELAZIONI}/vmlDrawing\" Target=\"../drawings/vmlDrawing{foglio}.vml\"/><Relationship Id=\"rIdC\" Type=\"{RELAZIONI}/comments\" Target=\"../comments{foglio}.xml\"/>");
+    if pkg.windows(rels.len()).any(|w| w == rels.as_bytes()) {
+        dentro.push((&rels, "</Relationships>", legami));
+    } else {
+        nuove.push((rels.clone(), format!("{TESTA}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{legami}</Relationships>")));
+    }
     metti(&pkg, &nuove, &dentro)
 }
 
