@@ -3164,6 +3164,19 @@ fn main() {
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
     }
+    if want("scena_carattere") {
+        let mut d = new(10);
+        let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
+        d.fs.add(cartella, "ComicNeue.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf").to_vec()), 1, 0);
+        use haiku_office::slides::{write_pptx_objects, Stile, SIGILLO};
+        let (mut xml, mut zip) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        let scelto = Stile { carattere: "Comic Neue", ..Stile::default() };
+        let n = write_pptx_objects(&["Titolo in Comic Neue\nIl testo di sotto ha il carattere del tema: città, però".as_bytes()], &[b""], &[&[]], &[[scelto, Stile::default()]], &[0], SIGILLO, &mut xml, &mut zip).unwrap();
+        let file = d.fs.add(d.fs.docs, "Prova.pptx", haiku_desk::fs::Kind::Office(zip[..n].to_vec()), 1, 0);
+        d.open(AppKind::Scena, Some(file));
+        d.settle();
+        shot(&mut d, &dir, "scena_carattere");
+    }
     if want("carta_carattere") {
         let mut d = new(10);
         let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
