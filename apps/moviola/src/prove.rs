@@ -189,6 +189,31 @@ fn il_film_si_ritrova_e_ricorda_i_gesti() {
 }
 
 #[test]
+fn il_banco_si_ritrova_come_era() {
+    let (mut m, _, _) = film();
+    m.tasto("Ctrl+Alt+3");
+    m.vai(7 * S);
+    m.tasto("I");
+    m.tasto("+");
+    m.tasto("N");
+    let visore = |m: &Moviola| m.posto(crate::banco::Quale::Visore);
+    let r = m.giunti[0].r;
+    let giunto = (r.cx(), r.cy());
+    porta(&mut m, giunto, (60, 40), Modi::default());
+    let (come, dove) = (m.vista(), visore(&m));
+    let (mut n, _, _) = film();
+    n.riprendi(&come);
+    assert_eq!((n.vista(), visore(&n)), (come.clone(), dove));
+    assert!(visore(&n) != visore(&film().0));
+    // Tagliata a metà o rovinata non fa danni.
+    for k in (0..come.len()).step_by(5) {
+        n.riprendi(&come[..k]);
+        n.riprendi(&come.replacen(&come[k..k + 1], "9", 1));
+        disegna(&mut n);
+    }
+}
+
+#[test]
 fn un_progetto_di_un_altro_programma_si_apre_e_si_annulla() {
     let (m, _, _) = film();
     let xml = haiku_scambio::scrivi(&m.film, m.serie(), haiku_scambio::Formato::Xmeml).unwrap().0;

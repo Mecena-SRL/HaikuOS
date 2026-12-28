@@ -779,6 +779,8 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
+- 28/12, Moviola nel browser: `apps/moviola/web` (guscio, `pagina/lavora.js`), `pellicola::{Scheda, Proiettore}` (noi o la scheda video), `ricorda.rs`, `hvideo/src/sse.rs` (vettori in WebAssembly).
+- Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.
 - 28/12: `apps/dos`: `saved`/`restore`, i salvataggi restano (`apps/dos-finestra`); `gioco.rs` ha `giro`.
 - 28/12, Android: `cushion/src/binder.rs` (binder: `/dev/binder`, `hwbinder`, `vndbinder`; trait `Peers`, unito in `sys.rs`), `Mem::force`, prove `binder_prove.rs` e `tests/binder.c`; piano in `docs/android.md`.
 - 28/12: `apps/officina/src/script.rs` (nuovo): `.jar`, Python, shell, Perl, Ruby, Tcl come app (`script::apri`); nella scrivania `officina::script`, `pacchetto`.
@@ -795,3 +797,4 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
 - 28/12: `apps/dos/src/win16.rs` (nuovo): caricatore NE e le prime funzioni di Windows 3.1; `exe::is_dos` prende anche i NE.
+- 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).

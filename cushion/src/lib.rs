@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod android;
 pub mod files;
 pub mod finto;
 pub mod mem;
@@ -248,6 +249,8 @@ pub(crate) enum Obj {
     Unix(Rc<RefCell<unix::Name>>),
     /// Il centralino di Android (`binder.rs`).
     Binder(Rc<u32>),
+    /// `logd`: dove Android scrive i suoi messaggi. Restano quelli da avviso in su.
+    Log,
 }
 
 /// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
@@ -599,6 +602,11 @@ impl Session {
             held
         });
         self.orphans = v;
+    }
+
+    /// L'app è l'amministratore del suo mondo, e così i suoi figli: Android lo pretende. Fuori non cambia niente.
+    pub fn admin(&mut self) {
+        self.procs.values_mut().for_each(|p| p.root = true);
     }
 
     /// Pagine vere al massimo: tutti insieme, e ognuno.
