@@ -207,7 +207,7 @@ fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
 /// Tre conversazioni finte (SMS, Trama, gruppo, carta, adesivo).
 fn messaggi_di_prova() {
     let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
-    let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
+    let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\nX\t{:x}\t{:x}\t0\t\t\t{}\n", t + 16, if t == 2 { 1_000_016u32 } else { 0 }, if t == 2 { "aa=Cuore" } else { "" });
     let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
     let parts = [
         c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
@@ -1016,6 +1016,10 @@ fn main() {
         d.key(Key::Down, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "messaggi_chat");
+        // Un messaggio scelto: le azioni sopra il campo.
+        d.key(Key::Up, Mods { alt: true, ..Mods::NONE });
+        d.tick(9_000);
+        shot(&mut d, &dir, "messaggi_azioni");
         d.overlay = Overlay::None;
     }
     if want("griglia") {
