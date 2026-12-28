@@ -60,7 +60,14 @@ fn main() {
         tracks.push(e.track());
     }
     let frames = packets.iter().filter(|p| p.track == 1).count();
-    let out = container::mp4::mux(&tracks, &packets, &Default::default()).unwrap();
+    // verso un .mov si aggiunge il timecode, da 10:00:00:00 come si usa per le consegne
+    let time = prisma::timecode::Timecode { frame: 10 * 3600 * fps.div_ceil(1000), rate: (fps, 1000), drop: false };
+    let out = if a[2].ends_with(".mov") {
+        container::mp4::mov(&tracks, &packets, &Default::default(), Some(time))
+    } else {
+        container::mp4::mux(&tracks, &packets, &Default::default())
+    }
+    .unwrap();
     std::fs::write(&a[2], &out).expect("uscita");
     println!("{} fotogrammi in {s:.2} s ({:.1} al secondo), {} KB", frames, frames as f32 / s, out.len() / 1024);
 }
