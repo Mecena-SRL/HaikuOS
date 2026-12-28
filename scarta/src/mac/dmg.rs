@@ -80,7 +80,8 @@ impl<'a> Udif<'a> {
                 _ => return Err("L'immagine disco è compressa in un modo che non si conosce."),
             };
             o.resize(lungo, 0);
-            if self.caldi.len() >= 16 { self.caldi.remove(0); }
+            // Sedici, ma mai più di metà di quanto si può tenere.
+            while self.caldi.len() >= 16 || self.caldi.len() > 1 && self.caldi.len() * lungo > self.max / 2 { self.caldi.remove(0); }
             self.caldi.push((i, o));
         }
         Ok(&self.caldi.last().ok_or(ROTTO)?.1)
