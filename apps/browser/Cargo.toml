@@ -6,6 +6,7 @@ publish = false
 description = "App browser di HaikuOS: chrome (schede, barra indirizzi) e disegno della pagina sul Canvas"
 
 [dependencies]
+haiku-sistema = { path = "../../sistema" }
 web = { path = "../../web" }
 haiku-gui = { path = "../../gui" }
 

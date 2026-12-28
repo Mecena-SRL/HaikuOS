@@ -1798,7 +1798,7 @@ fn calcolatrice_come_gnome() {
     assert_eq!(c.c.text(), "55");
     d.key(Key::Char('2'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.c.sci && c.status() == Some("Gradi"));
+    assert!(c.c.view == 1 && c.status() == Some("Gradi"));
     d.type_text("sin(30)*8");
     assert_eq!(c.c.preview().as_deref(), Some("4"));
     d.key(Key::Char('z'), ctrl);
@@ -1806,14 +1806,14 @@ fn calcolatrice_come_gnome() {
     // Cronologia e scelte stanno nel promemoria della persona, per ricominciare dov'eri.
     d.key(Key::Esc, Mods::NONE);
     d.settle();
-    assert!(d.memo.contains("calc o 1 0 1 0") && d.memo.contains("calc h "), "{}", d.memo);
+    assert!(d.memo.contains("calc o 1 0 1 0") && d.memo.contains("calc H "), "{}", d.memo);
     d.close(id);
     d.settle();
     let id = d.open(AppKind::Calculator, None);
     d.settle();
     d.frame(&mut buf, 1280);
     let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Calc) };
-    assert!(c.c.sci && c.c.hist.len() == 2 && c.c.hist[1].expr == "Ans÷4");
+    assert!(c.c.view == 1 && c.c.hist.len() == 2 && c.c.hist[1].expr == "Ans÷4");
 }
 
 #[test]

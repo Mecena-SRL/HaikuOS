@@ -94,7 +94,7 @@ fn overworld<P: Pixel>(c: &mut Canvas<P>, g: &Game, s: usize, bh: usize) {
         let pages = g.text.split('|').count();
         (g.text.split('|').nth(g.page).unwrap_or(""), g.page + 1 < pages)
     } else {
-        status.push(if town { "VERDEPOLI" } else { "PERCORSO 1" });
+        status.push(NAMES[g.map as usize % NAMES.len()]);
         status.push("   PALLE ");
         status.num(g.balls as i32);
         (status.as_str(), false)
@@ -237,7 +237,7 @@ fn battle_view<P: Pixel>(c: &mut Canvas<P>, g: &Game, s: usize, bh: usize) {
             let mv = SPECIES[g.party[g.active].sp].moves();
             menu(c, mx, my, s, &[MOVES[mv[0]].name, MOVES[mv[1]].name, ""], g.battle.cursor)
         }
-        Phase::Done => text(c, mx, my, s, CURSOR, "A: CONTINUA"),
+        Phase::Done => text(c, mx, my, s, CURSOR, "CONTINUA"),
     }
 }
 
@@ -313,20 +313,21 @@ fn mon<P: Pixel>(c: &mut Canvas<P>, cx: usize, cy: usize, r: usize, sp: usize) {
     }
 }
 
+const NAMES: [&str; 18] = [
+    "VERDEPOLI", "PERCORSO 1", "PERCORSO 2", "PERCORSO 3", "PERCORSO 4", "PERCORSO 5", "VALLENUOVA",
+    "PERCORSO 6", "PORTO CIOTTOLO", "PERCORSO 7", "FERROFORTE", "PERCORSO 8", "CARTAVENTO",
+    "PERCORSO 9", "FORBICIA", "PERCORSO 10", "NUVOLAGRIGIA", "LEGA ALTOFORTE",
+];
+
 /// Mappa complessiva: tutte le mappe in griglia 4 colonne, con i glifi colorati.
 pub fn atlas<P: Pixel>(c: &mut Canvas<P>) {
     let (w, h) = (c.w, c.h);
     c.rect(0, 0, w, h, PANEL);
     let cell = ((w / 4) / world::W as usize).min((h / 5 - 30) / world::H as usize).max(1);
-    let names = [
-        "VERDEPOLI", "PERCORSO 1", "PERCORSO 2", "PERCORSO 3", "PERCORSO 4", "PERCORSO 5", "VALLENUOVA",
-        "PERCORSO 6", "PORTO CIOTTOLO", "PERCORSO 7", "FERROFORTE", "PERCORSO 8", "CARTAVENTO",
-        "PERCORSO 9", "FORBICIA", "PERCORSO 10", "NUVOLAGRIGIA", "LEGA ALTOFORTE",
-    ];
     for m in 0..18u8 {
         let ox = (m as usize % 4) * (w / 4) + 8;
         let oy = (m as usize / 4) * (h / 5) + 26;
-        text(c, ox, oy - 14, 1, INK, names[m as usize]);
+        text(c, ox, oy - 14, 1, INK, NAMES[m as usize]);
         for y in 0..world::H {
             for x in 0..world::W {
                 let col = match world::tile(m, x, y) {

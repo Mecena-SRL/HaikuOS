@@ -9,6 +9,7 @@
 |---|---|---|
 | `gm` | `gm200 gm204 gm206` | `acr/{bl,ucode_load,ucode_unload}`, il motore di calcolo |
 | `gp` | `gp102 gp104 gp106 gp107 gp108` | `acr/{bl,ucode_load}`, `nvdec/scrubber`, `sec2/{desc,image,sig}` (la versione `-1`, che per `gp108` è l'unica), il motore di calcolo |
+| `tu` | `tu102 tu104 tu106 tu116 tu117` | `acr/{bl,ucode_ahesasc,ucode_asb}`, `nvdec/scrubber`, `sec2/{desc,image,sig}`, il motore di calcolo e `gr/sw_veid_bundle_init` |
 
 Motore di calcolo: `gr/{fecs,gpccs}_{bl,inst,data,sig}`, `gr/sw_{nonctx,ctx,bundle_init,method_init}`.
 

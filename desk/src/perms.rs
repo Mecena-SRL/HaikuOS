@@ -79,7 +79,7 @@ pub fn take_change() -> Option<String> {
 }
 
 /// Bit di `haiku-caps`, nell'ordine.
-const NAMES: [&str; 12] = ["usare lo schermo", "usare la tastiera", "suonare", "leggere i file", "scrivere i file", "usare la rete", "avviare altre app", "restare attiva in background", "usare la fotocamera", "vedere le tue immagini", "vedere la tua musica e i tuoi filmati", "ascoltare dal microfono"];
+const NAMES: [&str; 13] = ["usare lo schermo", "usare la tastiera", "suonare", "leggere i file", "scrivere i file", "usare la rete", "avviare altre app", "restare attiva in background", "usare la fotocamera", "vedere le tue immagini", "vedere la tua musica e i tuoi filmati", "ascoltare dal microfono", "leggere i tuoi contatti"];
 
 /// Nomi dei permessi in `bits`, tradotti.
 pub fn names(bits: u32) -> Vec<&'static str> {

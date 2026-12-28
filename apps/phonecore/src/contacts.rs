@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// Contatti massimi in rubrica.
-pub const MAX_CONTACTS: usize = 128;
+pub const MAX_CONTACTS: usize = 2000;
 /// Numeri o indirizzi per contatto.
 pub const MAX_FIELDS: usize = 4;
 /// Lunghezza massima del nome (byte).
