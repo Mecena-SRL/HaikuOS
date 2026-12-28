@@ -260,6 +260,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Dischi è una finestra: la seriale dice quando compare e quando sparisce (prove in QEMU).
     let mut dischi = false;
     let mut ripeti = (500, 30);
+    // Indirizzi a mano: scelta e numero di schede già visti (una USB può arrivare dopo).
+    let mut indirizzi = (u32::MAX, 0);
     // Persona della sessione. Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
@@ -306,6 +308,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::cpumk::organize();
         crate::snd::poll();
         crate::snd::volume(d.media.volume);
+        let ora = (haiku_desk::net::giro(), crate::nic::all().len());
+        if ora != indirizzi {
+            indirizzi = ora;
+            crate::netio::manuali();
+        }
         // Fuso, ora rimessa e ripetizione dei tasti scelti nelle Impostazioni.
         haiku_desk::orologio::set_qui(d.cfg.citta);
         let sposta = haiku_desk::orologio::SHIFT.swap(0, core::sync::atomic::Ordering::Relaxed);
@@ -599,6 +606,7 @@ const BLUETOOTH: &str = "/Library/Bluetooth";
 const SOUND: &str = "/Library/Sound";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
+const INDIRIZZI: &str = "/Library/NetworkAddresses";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
@@ -705,6 +713,9 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(SOUND) {
         haiku_desk::porte::load(&t);
+    }
+    if let Some(t) = read_text(INDIRIZZI) {
+        haiku_desk::net::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -865,6 +876,10 @@ fn server_save(d: &mut Desk) {
         } else {
             console::puts("[ok] lingua salvata\n");
         }
+    }
+    if let Some(t) = haiku_desk::net::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(INDIRIZZI, t.as_bytes());
+        console::puts(if ok { "[ok] indirizzi a mano salvati\n" } else { "[avviso] indirizzi a mano non salvati: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::vie::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());

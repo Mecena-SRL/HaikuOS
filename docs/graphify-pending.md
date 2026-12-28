@@ -629,7 +629,12 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
 - 2026-12-28 Archivi a pezzi: `arc` `Sorgente`, File op 22, `Fs::pezzo`, `fatfs::read_from`, `usbvol::fetch_at`.
 - Foto (28/12): ingrandimento nel visore (rotella, doppio clic, + - 0, trascina); `apps/kit.rs::zona` (comando 15).
+- Nuovi `fs/mac` (HFS+, APFS) e `fs/linux` (Btrfs, XFS); scrittura a pezzi in `fs/ntfs` e `fs/ext`.
 - 2026-12-28 Carta: barrato, carattere, grandezza, interlinea (Segno u32, cartacore/src/rich.rs), intestazione, piè e numeri (cartacore/src/bordi.rs); Word/ODT in desk/src/apps/carattere.rs.
 - 2026-12-28 Edge dal suo setup (docs/compat-layer.md §0.1 e §0.2): nuovi `scarta/src/sette.rs` (7z: `apri`, `bcj2`) e `cromo.rs` (setup come quello di Chrome), `lzma::esatti`, prova `scarta/tests/cromo.py`; `cushion/src/win/pe.rs` (`con_finestre`: chi carica `winmm` o `shell32` a programma avviato ha anche `huser`); `desk/src/apps/finestre.rs` (`CROMO` anche per Edge, `Programma::parole`, `Finestra::go`: le parole scritte nel Terminale); in `apps/hcrt` un centinaio di funzioni (`ws.rs`: `alla_vecchia`, `con_porta`; `timeGetTime` ora sta in `k32.rs`).
 - 2026-12-28 App Linux (docs/compat-layer.md §0): numeri di processo a caso, tempo che avanza ai programmi (`App::avanza`, `Desk::avanza`, `Run::avanza`), attese senza riprove inutili (`Session::moves/seen/served`), memoria contata una volta (`Session::over`, `Mem::each`), LZ più svelto (`kintsugi/src/lz.rs::hop`).
+- 2026-12-28 Musica: cerca, artisti, preferiti, coda, stato salvato (`apps/musica`, `docs/musica.md`); menu senza nome = tasto destro delle app isolate e Ctrl ↑↓/M per chi suona (`desk/src/apps/iso.rs`).
+- 28/12 Impostazioni: indirizzo a mano (`desk/src/net.rs` `Mano`, `Link::set_manual`, `netio::manuali`); confronto KDE/macOS in docs/impostazioni.md.
 - 2026-12-28 Carta: grafico dalla tabella (cartacore/src/table.rs chiedi_grafico, disegnato da desk/src/grafico.rs::su_carta in immagine).
+- 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
+- 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).

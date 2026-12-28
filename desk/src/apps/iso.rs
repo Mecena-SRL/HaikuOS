@@ -885,7 +885,18 @@ impl App for Iso {
         if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
     }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
-        self.d.menus.clone()
+        // Il menu senza nome è quello del tasto destro.
+        self.d.menus.iter().filter(|m| !m.0.is_empty()).cloned().collect()
+    }
+    /// Tasto destro: l'app sceglie la voce lì sotto (clic con Maiusc e `SYS_DESTRO`) e il sistema
+    /// apre il suo menu senza nome.
+    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<alloc::vec::Vec<MenuItem>> {
+        let items = self.d.menus.iter().find(|m| m.0.is_empty())?.1.clone();
+        let (ox, oy, k) = self.at;
+        if self.ask == 0 && x >= ox && y >= oy {
+            self.send(clic(((x - ox) / k, (y - oy) / k), Mods { shift: true, ..Mods::NONE }) | SYS_DESTRO);
+        }
+        Some(items)
     }
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
         if self.player.intero() {
@@ -1008,6 +1019,20 @@ impl App for Iso {
                 _ => return false,
             }
             return true;
+        }
+        // Il suono è del sistema: Ctrl ↑↓ volume e M muto in ogni app che suona (bibbia §7).
+        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) {
+            match k {
+                Key::Up | Key::Down if m.ctrl => {
+                    cx.media.volume = (cx.media.volume + if k == Key::Up { 50 } else { -50 }).clamp(0, 1000);
+                    return true;
+                }
+                Key::Char('m' | 'M') if !m.ctrl => {
+                    cx.media.muta();
+                    return true;
+                }
+                _ => {}
+            }
         }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();
@@ -1265,6 +1290,9 @@ const SEGNI: [Sym; 54] = [
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
     Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
 ];
+
+/// Il bit del clic col tasto destro, per chi ha un menu senza nome.
+const SYS_DESTRO: u32 = 1 << 25;
 
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
 pub fn rotella(x: i32, d: i32) -> u32 {

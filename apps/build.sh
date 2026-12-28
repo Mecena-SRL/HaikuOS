@@ -15,6 +15,8 @@ for app in ciao punto calc orologio dizionario calendario contatti posta telefon
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
         std=""
         if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
+        # Anche l'ordinamento di `core` (Musica) porta con sé tabelle non PIC.
+        if [ "$t" = aarch64 ] && grep -q "sort_unstable" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
         (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none" $std)
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done

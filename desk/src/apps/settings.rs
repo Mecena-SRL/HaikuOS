@@ -93,6 +93,8 @@ pub fn pane_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Dopo quanto lo schermo si blocca da solo, in minuti.
+/// «Modifica» dell'indirizzo di una scheda: `MANO` + riga.
+const MANO: u16 = 650;
 const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
 
 /// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
@@ -242,6 +244,8 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
+    /// La scheda di cui si scrive l'indirizzo (in `pw`), e se la riga non si capiva.
+    mano: Option<(String, bool)>,
     /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
     /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
@@ -430,7 +434,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()), mano: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -480,7 +484,7 @@ impl Settings {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
         (self.vpn_via, self.vpn_err) = (false, "");
-        self.rete = None;
+        (self.rete, self.mano) = (None, None);
         self.kbd |= !mark.is_empty();
         self.da = None;
         self.q.set("");
@@ -699,8 +703,29 @@ impl Settings {
                 return;
             }
             600 | 601 => return,
+            MANO..=659 => {
+                if let Some(s) = crate::net::schede().get((id - MANO) as usize) {
+                    self.pw.set(&crate::net::manuale(&s.nome).map_or(String::new(), |m| m.riga()));
+                    (self.mano, self.rete) = (Some((s.nome.clone(), false)), None);
+                    // Il fuoco va sul campo appena aperto, se no i tasti restano alla riga cliccata.
+                    self.mark = "Indirizzo a mano";
+                }
+                return;
+            }
+            604 => {
+                let Some((nome, _)) = self.mano.take() else { return };
+                let m = crate::net::Mano::leggi(&self.pw.text);
+                if m.is_none() && !self.pw.text.trim().is_empty() {
+                    self.mano = Some((nome, true));
+                } else {
+                    crate::net::set_manuale(&nome, m);
+                    self.pw.set("");
+                }
+                return;
+            }
             n if (2000..2100).contains(&n) => {
-                self.rete = Some((n - 2000) as usize);
+                (self.rete, self.mano) = (Some((n - 2000) as usize), None);
+                self.mark = "Password della rete";
                 self.pw.set("");
                 self.esito.clear();
                 return;
@@ -1059,7 +1084,7 @@ impl Settings {
             if matches!(self.updates.status, Status::Available(_) | Status::Ready(_)) {
                 sug.push(("Aggiornamento pronto", updates::describe(&self.updates.status), Pane::Updates));
             }
-            if crate::net::schede().is_empty() {
+            if crate::net::schede().iter().all(|s| s.ip == [0; 4]) {
                 sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), Pane::Network));
             }
             let vecchie = cx.fs.prunable();
@@ -1468,7 +1493,27 @@ impl Settings {
                         if let Some(d) = sc.dns {
                             sub = format!("{sub} · DNS {}", crate::net::ip(d));
                         }
-                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Scheda", &format!("{} · {sub}", sc.nome));
+                        if sc.ip == [0; 4] {
+                            sub = String::from("nessun indirizzo");
+                        }
+                        let a_mano = crate::net::manuale(&sc.nome).is_some();
+                        let testo = format!("{} · {sub}{}", sc.nome, if a_mano { " · a mano" } else { "" });
+                        let c = self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), if sc.mano { 96 } else { 0 }, "Scheda", &testo);
+                        if sc.mano {
+                            let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                            ui::button(p, b, "Modifica", false, &th);
+                            self.hit(b, MANO + k as u16, false);
+                        }
+                    }
+                    if let Some((nome, errore)) = self.mano.clone() {
+                        let g = group!(1);
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        let nota = if errore { "non si capisce" } else { "vuoto = automatico" };
+                        let c = self.row(p, cx, row, (area.w / 2).max(286), "Indirizzo a mano", &format!("{nome} · {}", crate::lang::tr(nota)));
+                        let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                        self.pw.campo(p, Rect::new(c.x, b.y, b.x - 8 - c.x, 26), "IP/24 router DNS", false, true, cx.th);
+                        ui::button(p, b, "Applica", true, &th);
+                        self.hit(b, 604, false);
                     }
                 }
                 // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
@@ -1820,6 +1865,13 @@ impl Settings {
         // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
         let campo = |id| self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == id));
         let (rete, persone) = (campo(601), campo(120));
+        if self.pane == Pane::Network && self.mano.is_some() && campo(604) && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+            if k == Key::Enter {
+                self.apply(cx, 604);
+                return true;
+            }
+            return self.pw.key(k, m);
+        }
         if self.pane == Pane::Network && self.rete.is_some() && rete && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 601);

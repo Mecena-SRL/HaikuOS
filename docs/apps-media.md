@@ -123,6 +123,9 @@ Musica unisce una libreria come quella di Apple Music e un lettore come VLC. Sos
 punti 4 e 8 della tabella sulla scrivania (ARM64/x86); non gira sul GBA.
 Manuale: [manuali/musica.md](manuali/musica.md).
 
+Sulla scrivania di oggi Musica è il programma isolato `apps/musica`: cosa fa e cosa manca è in [musica.md](musica.md).
+Quanto segue descrive la versione interna (`desk/src/apps/music.rs`), usata solo dove le app isolate non ci sono.
+
 - **Logica** `suite/src/musica/` (`no_std` + `alloc`, test sull'host):
   - `mod.rs`: brani letti da probe, tag e contenitore, libreria con album, artisti,
     generi, compositori, recenti e più ascoltati. Ha le playlist e le playlist smart
