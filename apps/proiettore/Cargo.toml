@@ -1,0 +1,28 @@
+[package]
+name = "proiettore"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Proiettore, app isolata a pixel: i codec sono quelli di sistema (`prisma`). Solo x86-64, con la virgola mobile come i giochi
+# (`apps/build.sh`).
+[dependencies]
+prisma = { path = "../../prisma" }
+hvideo = { path = "../../hvideo" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+default = ["heap-film", "heap-thread", "pila-grande"]
+heap-film = []
+heap-thread = []
+pila-grande = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
