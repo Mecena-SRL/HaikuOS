@@ -650,6 +650,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Traduttore NVIDIA per GTX 16, RTX 20 e RTX 30 (docs/gpu-nvidia.md §2): `hgpu/src/nv/sm70.rs` (`New`: istruzioni da 128 bit, incontri `meet`/`join`), `hgpu/src/nv.rs` (`Arch::{Turing, Ampere}`, `Kernel::{size, args, launch}` coi descrittori 2.2 e 3.0); prove comuni `hgpu/tests/nv/mod.rs`, lanciate da `hgpu/tests/{sm50,sm70}.rs`, simulatore con fili separati `hgpu/tests/warp/sm70.rs`. Manca il driver.
 - 2026-12-28 Zstd solo se ogni slot lo legge: `slots::all_read`, `boot/formato.txt`, `update::zstd_ok`, `Pool::set_zstd`.
 - Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
 
@@ -675,6 +676,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 2026-12-28 Suono dei monitor in HDMI e DisplayPort: `gpudrv/src/sound.rs` (EDID → ELD), `gpudrv/src/{nvidia,intel}/sound.rs`, `gpudrv/src/intel/aux.rs` (canale di servizio, usato anche da `screen.rs`), `haudio/src/eld.rs` e `Screen` in `hda.rs`; chiamati da `nvgpu.rs` e `igpu.rs`.
 - 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
 - 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
@@ -683,8 +685,15 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- `desk/src/chiavette.rs` (nuovo): File scrive sulle chiavette (copia a pezzi in `Fs::arrivi`, cartelle, rinomina, elimina, «Espelli») tramite `Servizio`; `x86/kernel/src/usbvol.rs`: un volume aperto per volta in scrittura (`Slot`).
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+- Posta: `docs/posta.md`; account `apps/accountcore`, flussi TLS per le app isolate `x86/kernel/src/flussi.rs`, prova `x86/scripts/test-posta.sh`.
+2026-12-28 ISO: microcodice non più doppio in inst.tgz (installer lo scrive dalla memoria); `limite` in mkiso.sh, workflow iso.yml sulle PR.
+- 2026-12-28 Testo: `apps/testocore/src/col.rs` (Tab e caratteri larghi), comandi di Kate, `Aperto` per i colori su più righe, barra di scorrimento; elenco in `docs/testo.md`.
+- IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
+- 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
 - 2026-12-28 Moviola, prime note di Ivan: riga del timecode nella vista a segmenti (`tc-r`, `tc-o` in `moviola-prova.js`), pannello `secondo`, gettone nello spostare una finestra (`veste`, `conChi` in `moviola-finestre.js`), `FATTE` nella pagina di studio.
+- 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.

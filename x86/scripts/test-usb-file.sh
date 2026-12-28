@@ -57,9 +57,12 @@ def shot(n):
 def wait(t, n=1):
     end = time.time() + 60
     while open(sys.argv[2], errors="replace").read().count(t) < n and time.time() < end:
-        time.sleep(0.3)
+        time.sleep(0.05)
 cmd("qmp_capabilities")
 time.sleep(1); key("ret")  # accesso
+wait("[usb] copia al primo MB")
+cmd("device_del", id="uext4")  # staccata a metà copia
+wait("[usb] staccata la chiavetta LINUX")
 wait("[usb] chiavetta ", 8); time.sleep(2)
 shot("arrivo")
 key("meta_l")
@@ -82,7 +85,7 @@ EOF
 kill "$QEMU_PID" 2>/dev/null
 wait "$QEMU_PID" 2>/dev/null
 
-grep -aE "^\[usb\] (volume|chiavetta|staccat|aperto|letto|non letto|scrittura|riletta)|PANIC|ECCEZIONE" $F
+grep -aE "^\[usb\] (volume|chiavetta|staccat|aperto|letto|non letto|scrittura|da File|copia|errore|Espelli|espulsa)|PANIC|ECCEZIONE" $F
 echo "--- verifica ---"
 fail=0
 check() { # $1 = riga attesa, $2 = volte almeno
@@ -117,13 +120,25 @@ EOF
 )
 for v in "Chiavetta è" WINDOWS LINUX MELA; do check "[usb] scrittura $v: fatta"; done
 check "[usb] scrittura BTR: rifiutata"
+for v in "Chiavetta è" WINDOWS LINUX MELA; do check "[usb] da File $v: fatto"; done
+check "[usb] copia in corso: avviata"
+check "[usb] Espelli: fatto"
+check "[usb] espulsa la chiavetta Chiavetta è"
+check "[usb] errore: La chiavetta è stata staccata o non risponde"
+check "[usb] staccata la chiavetta LINUX"
 python3 -c 'import sys; sys.stdout.buffer.write(bytes((i // 512 + 1) & 255 for i in range(100000)))' >build/scritto.bin
 ok() { if "${@:2}" >/dev/null 2>&1; then echo "OK    $1"; else echo "FALLITO $1"; fail=1; fi; }
 # exFAT sta in GPT: fsck vuole la sola partizione.
 python3 -c 'import struct; d=open("build/usb-exfat.img","rb").read(); a,b=struct.unpack_from("<QQ",d,1056); open("build/usb-p.img","wb").write(d[a*512:(b+1)*512])'
 ok "exFAT sano" fsck.exfat -n build/usb-p.img
 ok "NTFS sano e uguale" sh -c 'ntfsfix -n build/usb-ntfs.img && ntfscat build/usb-ntfs.img scritto.bin | cmp - build/scritto.bin'
-ok "ext4 sano e uguale" sh -c 'e2fsck -fn build/usb-ext4.img && debugfs -R "cat /scritto.bin" build/usb-ext4.img | cmp - build/scritto.bin'
+# Staccata a metà: si ripara il solo registro (come farebbe Linux), poi dev'essere sana, col resto intero.
+cp build/usb-ext4.img build/usb-r.img; e2fsck -p build/usb-r.img >/dev/null 2>&1
+ok "ext4 sano dopo lo stacco, file di prima uguali" sh -c 'e2fsck -fn build/usb-r.img && debugfs -R "cat /scritto.bin" build/usb-r.img | cmp - build/scritto.bin'
+ok "della copia interrotta non resta niente" sh -c '! debugfs -R "stat /grossa.txt" build/usb-r.img 2>&1 | grep -q Inode:'
+printf 'copiato da File\n' >build/nota.txt
+ok "cartella rinominata e file copiato (ext4)" sh -c 'debugfs -R "cat \"/Foto 2/nota.txt\"" build/usb-r.img | cmp - build/nota.txt'
+ok "cartella rinominata e file copiato (NTFS)" sh -c 'ntfscat build/usb-ntfs.img "Foto 2/nota.txt" | cmp - build/nota.txt && ! ntfscat build/usb-ntfs.img via.txt' 
 ok "HFS+ sano" fsck.hfsplus -fn build/usb-hfs.img
 if sha256sum --quiet -c build/usb-file.sha; then echo "OK    chiavette non modificate"; else echo "FALLITO chiavette modificate"; fail=1; fi
 if grep -aqE "PANIC|ECCEZIONE" $F; then echo "FALLITO panico"; fail=1; fi

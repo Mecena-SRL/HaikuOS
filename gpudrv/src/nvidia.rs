@@ -14,6 +14,7 @@ mod chip;
 mod falcon;
 mod pages;
 mod rom;
+mod sound;
 
 use core::fmt::Arguments;
 use core::mem::take;
@@ -30,6 +31,8 @@ use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE,
 use chip::{Hw, Unit, TURN};
 use falcon::{Desk, Files, ROOM};
 use pages::{Pages, BIG, BLOCK, CODE, DOOR, HELPER, OWN, REACH, SIGNED, SPARE, STACKS, WINDOW};
+
+pub use sound::sound;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 
@@ -93,15 +96,10 @@ impl Pen<Prog> for Sheet<'_> {
         let k = &p.k;
         let threads = u32::try_from(threads).map_err(|_| Error::NoSpace)?;
         // Il descrittore e gli argomenti cominciano a multipli di 256 byte.
-        let (w, at) = self.state(64 + ((k.words + 1 + 3 * k.bufs) as usize).next_multiple_of(64))?;
-        let (head, args_at) = w.split_at_mut(64);
-        head.copy_from_slice(&k.launch(p.at as u32, at + 256, threads.div_ceil(k.width)));
-        let (words, table) = args_at.split_at_mut(k.words as usize);
-        words.iter_mut().zip(args).for_each(|(w, v)| *w = *v);
-        table[0] = threads;
-        for (w, b) in table[1..].chunks_exact_mut(3).zip(bufs) {
-            w.copy_from_slice(&nv::buffer(b.va, b.len as u32));
-        }
+        let (w, at) = self.state(64 + k.size().next_multiple_of(64))?;
+        let (head, table) = w.split_at_mut(64);
+        head.copy_from_slice(&k.launch(p.at, at + 256, threads.div_ceil(k.width)));
+        k.args(table, args, threads, bufs.iter().map(|b| (b.va, b.len as u32)));
         self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, 0x2bc, 1), 3])
     }
 
