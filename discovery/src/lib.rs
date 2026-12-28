@@ -2,6 +2,8 @@
 //! Il kernel passa la memoria letta; qui si cerca solo ciò che serve.
 #![cfg_attr(not(test), no_std)]
 
+pub mod acpi;
+
 const FDT_MAGIC: u32 = 0xD00D_FEED;
 const TOK_BEGIN: u32 = 1;
 const TOK_END: u32 = 2;
