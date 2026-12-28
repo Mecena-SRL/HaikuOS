@@ -1726,7 +1726,8 @@ impl App for Scena {
             return Some(Chiede::Apri(f));
         }
         if core::mem::take(&mut self.inserisci) {
-            return Some(Chiede::Menu(inserire(), self.slide_r.x + 12, self.slide_r.y + 12));
+            // Sotto il suo pulsante, in mezzo al titolo.
+            return Some(Chiede::Menu(inserire(), self.slide_r.cx() - 90, self.slide_r.y));
         }
         let o = self.scelto.and_then(|i| self.slides[self.cur].obj.get(i)).filter(|o| !matches!(o.forma, IMMAGINE | TESTO));
         let (sotto, ora, id) = o.map_or((r, self.tinta, 0), |o| (o.su(self.slide_r), o.colore, 1));
