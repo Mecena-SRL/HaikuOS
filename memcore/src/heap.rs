@@ -80,6 +80,35 @@ impl Heap {
         None
     }
 
+    /// Allunga da `old` a `new` byte senza spostare, se subito dopo c'è abbastanza libero:
+    /// un `Vec` grande raddoppia senza tenere due copie.
+    pub fn grow(&mut self, addr: usize, old: usize, new: usize) -> bool {
+        let (Some(a), Some(b)) = (round(old), round(new)) else { return false };
+        let end = addr - self.base + a;
+        let (mut prev, mut cur) = (NIL, self.head);
+        while cur != NIL && cur < end {
+            (prev, cur) = (cur, self.rd(cur + 8));
+        }
+        let more = b.saturating_sub(a);
+        if more == 0 {
+            return new >= old;
+        }
+        if cur != end || self.rd(cur) < more {
+            return false;
+        }
+        let (rest, mut next) = (self.rd(cur) - more, self.rd(cur + 8));
+        if rest > 0 {
+            self.wr(end + more, rest, next);
+            next = end + more;
+        }
+        if prev == NIL {
+            self.head = next;
+        } else {
+            self.wr_next(prev, next);
+        }
+        true
+    }
+
     /// Libera `size` byte partendo da `addr`, restituiti da `alloc` con la stessa `size`.
     ///
     /// # Safety
@@ -138,6 +167,19 @@ fn round(size: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::Heap;
+
+    #[test]
+    fn allunga_sul_posto() {
+        let mut m = Mem([0; 4096]);
+        let mut h = heap(&mut m);
+        let a = h.alloc(64, 16).unwrap();
+        assert!(h.grow(a, 64, 128));
+        let b = h.alloc(64, 16).unwrap();
+        assert_eq!(b, a + 128);
+        assert!(!h.grow(a, 128, 256));
+        assert!(h.grow(b, 64, 4096 - 128));
+        assert_eq!(h.free_bytes(), 0);
+    }
 
     /// Regione da 4 KB allineata a 16 byte.
     #[repr(align(16))]
