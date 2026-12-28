@@ -102,9 +102,12 @@ impl Session {
             return false;
         }
         let bit = set & set.wrapping_neg();
+        // Chi l'ha mandato a questo thread (`SI_TKILL`): glibc non fa niente se non è un compagno (`setuid`, `pthread_cancel`).
+        let (code, from) = if x.pending & x.sent.0 & bit != 0 { (-6i32 as u32 as u64, x.sent.1 as u64 | if p.root { 0 } else { 1000 << 32 }) } else { (0, 0) };
+        x.sent.0 &= !bit;
         (x.pending, p.pending) = (x.pending & !bit, p.pending & !bit);
         p.fired.retain(|f| 1 << (f.0 - 1) != bit);
-        self.deliver(t, bit.trailing_zeros() as u64 + 1, 0, 0)
+        self.deliver(t, bit.trailing_zeros() as u64 + 1, code, from)
     }
 
     /// Fa partire il gestore di `sig`, o quello che Linux fa senza. Vero se il processo è finito.
@@ -263,6 +266,8 @@ impl Session {
                 "vndbinder" | "binderfs/vndbinder" => Obj::Binder(self.binder.open(2, self.tasks[t].pid)),
                 "zero" => Obj::Zero,
                 "random" | "urandom" => Obj::Random,
+                "dsp" | "dsp0" => Obj::Dsp(Some(Rc::default())),
+                "mixer" | "mixer0" => Obj::Dsp(None),
                 "tty" => match self.p(t)?.own.clone() {
                     Some(p) => return Ok(Some(p.upgrade().and_then(|p| self.pty(&format!("pts/{}", p.n))).ok_or(ENXIO)?)),
                     None if self.term.tty.is_some() => Obj::Tty(false),
@@ -470,6 +475,7 @@ impl Session {
             Obj::Binder(_) => dev(0o20666, 0xA3D),
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
+            Obj::Dsp(d) => dev(0o20666, 0xE00 + 3 * d.is_some() as u64),
             Obj::Text(_) => dev(0o100444, 0),
             // Chi conta i suoi thread guarda quante cartelle ci sono dentro.
             Obj::Proc(d) => Meta { links: self.proc_list(d).iter().filter(|x| x.2 == 4).count() as u64, ..dev(0o40555, 0) },
@@ -654,6 +660,7 @@ impl Session {
             }
             Obj::Text(x) => x.iter().skip(at as usize).take(n).copied().collect(),
             Obj::Dir(_) | Obj::Proc(_) => return Err(Halt::E(EISDIR)),
+            Obj::Dsp(_) => return Err(Halt::E(EINVAL)),
             Obj::Null => Vec::new(),
             Obj::Zero => alloc::vec![0; n],
             Obj::Random => random(w, n),
@@ -789,6 +796,12 @@ impl Session {
                 return r?.map(|k| k as u64).ok_or(wait);
             }
             Obj::Null | Obj::Zero | Obj::Random => {}
+            Obj::Dsp(Some(d)) => {
+                if !d.borrow().ready() {
+                    return Err(wait);
+                }
+                self.oss_write(w, d, b);
+            }
             Obj::Event(c, _) if b.len() == 8 => c.set(c.get().saturating_add(le(b, 0, 8))),
             _ => return Err(Halt::E(EBADF)),
         }
@@ -1038,6 +1051,7 @@ impl Session {
             Obj::Sock(s) => s.borrow().ready(w),
             Obj::Unix(n) => n.borrow().ready(),
             Obj::Binder(id) => self.binder.ready(**id) as u64,
+            Obj::Dsp(d) => d.as_ref().map_or(0, |d| 4 * d.borrow().ready() as u64),
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.news(w, x, &o).1))) as u64,
             _ => 5,
         }
@@ -1200,8 +1214,8 @@ impl Session {
 
     fn mmap(&mut self, w: &mut World, t: usize, a: [u64; 6]) -> Out {
         let [at, len, prot, flags, fd, off] = a;
-        let prot = prot as u8 & 7;
-        let mut binder = None;
+        let prot = self.m(t)?.wants(prot) as u8;
+        let (mut binder, mut sound) = (None, None);
         let file = if flags & 0x20 != 0 {
             None
         } else {
@@ -1216,6 +1230,10 @@ impl Session {
                     None
                 }
                 Obj::Binder(_) => return Err(Halt::E(EPERM)),
+                Obj::Dsp(Some(ref d)) => {
+                    sound = Some(self.oss_ring(w, d, len)?);
+                    None
+                }
                 Obj::File(_) => return Err(Halt::E(EACCES)),
                 _ => return Err(Halt::E(ENODEV)),
             }
@@ -1246,7 +1264,7 @@ impl Session {
                 if let Some(f) = file {
                     m.back(at, f, off);
                 }
-                m.share(at, file.map_or_else(Rc::default, |f| self.maps.entry(f).or_default().clone()), off);
+                m.share(at, file.map_or_else(|| sound.unwrap_or_default(), |f| self.maps.entry(f).or_default().clone()), off);
             }
             // Quello che si legge soltanto arriva dal file quando serve; il resto subito.
             Some(f) if prot & W == 0 => m.back(at, f, off),
@@ -1277,7 +1295,7 @@ impl Session {
             self.m(t)?.write(ptid, &(fd as u32).to_le_bytes())?;
         }
         let mut x = self.tasks[t].clone();
-        (x.tid, x.pending, x.robust, x.clear_tid) = (tid, 0, 0, if flags & 0x200000 != 0 { ctid } else { 0 });
+        (x.tid, x.pending, x.sent, x.robust, x.clear_tid) = (tid, 0, (0, 0), 0, if flags & 0x200000 != 0 { ctid } else { 0 });
         let c = &mut x.cpu.regs;
         (c[RAX], c[RIP]) = (0, c[RIP] + 2);
         if stack != 0 {
@@ -1495,13 +1513,15 @@ impl Session {
         Ok(0)
     }
 
-    fn send_task(&mut self, tid: i32, sig: u64) -> Out {
+    fn send_task(&mut self, t: usize, tid: i32, sig: u64) -> Out {
         if sig > 64 {
             return Err(Halt::E(EINVAL));
         }
+        let me = self.tasks[t].pid;
         let x = self.tasks.iter_mut().find(|x| x.tid == tid).ok_or(ESRCH)?;
         if sig != 0 {
             x.pending |= 1 << (sig - 1);
+            x.sent = (x.sent.0 | 1 << (sig - 1), me);
         }
         Ok(0)
     }
@@ -1531,6 +1551,10 @@ impl Session {
             }
             (_, Obj::Pty(..)) => {}
             (_, Obj::Tty(_)) if self.term.tty.is_some() => {}
+            (_, Obj::Dsp(d)) => {
+                let d = d.clone();
+                return self.oss_ctl(w, t, d.as_ref(), req, a);
+            }
             _ => return Err(Halt::E(ENOTTY)),
         }
         if req == 0x5421 {
@@ -1644,7 +1668,11 @@ impl Session {
             85 => self.open(w, t, HERE, a[0], 0x241, a[1]),
             257 => self.open(w, t, a[0], a[1], a[2], a[3]),
             3 => {
-                self.open_of(t, a[0])?;
+                let o = self.open_of(t, a[0])?;
+                // Chi chiude il suono di una volta aspetta che finisca.
+                if matches!(&o.borrow().obj, Obj::Dsp(Some(d)) if Rc::strong_count(&o) == 2 && !d.borrow_mut().drain()) {
+                    return Err(Halt::Wait);
+                }
                 self.p(t)?.fds[a[0] as u32 as usize] = None;
                 Ok(0)
             }
@@ -1696,7 +1724,7 @@ impl Session {
             8 => self.seek(w, t, a[0], a[1] as i64, a[2]),
             9 => self.mmap(w, t, a),
             10 => {
-                let p = a[2] as u8 & 7;
+                let p = self.m(t)?.wants(a[2]) as u8;
                 if p & W != 0 && a[0] % PAGE == 0 {
                     let q = self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?;
                     for x in q.mem.missing(a[0], a[1]) {
@@ -1978,8 +2006,8 @@ impl Session {
             62 => self.send(t, a[0] as i32, a[1]),
             424 => { let p = self.child(t, a[0])?; self.send(t, p, a[1]) }
             434 => self.pidfd(t, a[0] as i32, a[1] & 0x800),
-            200 => self.send_task(a[0] as i32, a[1]),
-            234 => self.send_task(a[1] as i32, a[2]),
+            200 => self.send_task(t, a[0] as i32, a[1]),
+            234 => self.send_task(t, a[1] as i32, a[2]),
             63 => self.uname(t, a[0]),
             76 | 77 => {
                 let id = if nr == 76 {
