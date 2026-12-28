@@ -783,3 +783,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 - 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.
+- 28/12: OpenGL 3.3 sopra Lanterna (secondo colore: `Tinta::secondo` in `h3d/src/programmi.rs`, `Chi` in `h3d/src/miscela.rs`), filtro anisotropo (`Lettura::tanti`, `Vista::sbieco` in `h3d/src/immagini.rs`), giochi veri registrati e rifatti (`hvk/prove/partite.sh`).
