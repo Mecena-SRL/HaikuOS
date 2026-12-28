@@ -291,3 +291,13 @@ fn riprende_stili_e_commenti() {
     b.key(K_CTRL | 'z' as u32);
     assert_eq!(b.hdoc(), prima);
 }
+
+#[test]
+fn due_clic_la_parola_tre_il_paragrafo() {
+    let mut c = carta("uno due, tre");
+    c.t.go(at(0, 5), false);
+    assert!(c.scegli(false));
+    assert_eq!(c.t.sel(), Some((at(0, 4), at(0, 7))));
+    assert!(c.scegli(true));
+    assert_eq!(c.t.sel(), Some((at(0, 0), at(0, 12))));
+}

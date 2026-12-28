@@ -7594,3 +7594,27 @@ fn volume_luminosita_e_silenzio_restano_dopo_il_riavvio() {
     e.load_tables("");
     assert_eq!((e.media.volume, e.brightness, e.focus_mode), (650, 1000, false), "un'altra persona parte da capo");
 }
+
+#[test]
+fn schermo_che_si_blocca_da_solo_e_rotella_naturale() {
+    let mut d = desk(1280, 800);
+    d.tick(20 * 60_000);
+    assert!(!d.locked(), "senza password non c'è niente da proteggere");
+    assert!(d.set_password_with(Some("segreta"), 1));
+    d.event(Event::Motion(1, 0));
+    d.tick(29 * 60_000);
+    assert!(!d.locked());
+    d.tick(31 * 60_000 + 1);
+    assert!(d.locked(), "dopo dieci minuti fermi si blocca");
+    let t = {
+        d.cfg.mouse_pct = 50;
+        d.cfg.naturale = true;
+        d.cfg.blocco = 0;
+        d.tables_text()
+    };
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((e.cfg.mouse_pct, e.cfg.naturale, e.cfg.blocco), (50, true, 0));
+    let x = { e.pointer(100, 100); e.event(Event::Motion(1, 0)); e.event(Event::Motion(1, 0)); e.mx };
+    assert_eq!(x, 101, "a metà velocità due passi fanno un punto");
+}

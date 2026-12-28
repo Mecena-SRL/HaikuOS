@@ -1,0 +1,14 @@
+[package]
+name = "haiku-vol"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Contratto dei file system degli altri sistemi (docs/filesystems.md): no_std, senza dipendenze,
+# così ogni formato può girare in un servizio isolato.
+[dependencies]
+
+[workspace]
+
+[features]
+test = []

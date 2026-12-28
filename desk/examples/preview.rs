@@ -1304,8 +1304,52 @@ fn main() {
         d.key(Key::End, ctrl);
         shot(&mut d, &dir, "scena");
         sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
-        let r = d.head_view(id).into_iter().find(|r| r.1 == "Ordine").expect("Ordine nell'intestazione").0;
-        d.click(r.cx(), r.cy());
+        // La prima: la foto dalla finestra di File, poi forme e una casella di testo.
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        let voce = |d: &mut Desk, t: &str| {
+            let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").expect("Inserisci nell'intestazione").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+            let r = d.menu_view().into_iter().find(|r| r.1 == t).expect("voce di Inserisci").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+        };
+        for (t, frecce) in [("Ellisse", [-10, 4]), ("Freccia", [2, 4]), ("Angoli tondi", [9, 3])] {
+            voce(&mut d, t);
+            for _ in 0..i32::abs(frecce[0]) {
+                d.key(if frecce[0] < 0 { Key::Left } else { Key::Right }, Mods { shift: true, ..Mods::NONE });
+            }
+            for _ in 0..frecce[1] {
+                d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+            }
+        }
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "Da qui si parte");
+        shot(&mut d, &dir, "scena_forme");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        voce(&mut d, "Immagine…");
+        shot(&mut d, &dir, "scena_scegli");
+        d.click(620, 320);
+        d.settle();
+        d.click(925, 229);
+        d.settle();
+        shot(&mut d, &dir, "scena_immagine");
+        d.key(Key::Char('s'), ctrl);
+        d.settle();
+        sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
+        d.key(Key::Esc, Mods::NONE);
+        let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").unwrap().0;
+        d.right(r.cx() - 500, r.cy() + 150);
+        // Sullo stretto non ci sono miniature: l'Ordine sta nel menu Vista.
+        match d.menu_view().into_iter().find(|r| r.1 == "Ordine diapositive") {
+            Some(r) => d.click(r.0.cx(), r.0.cy()),
+            None => d.key(Key::Esc, Mods::NONE),
+        }
         shot(&mut d, &dir, "scena_ordine");
         d.key(Key::Home, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
