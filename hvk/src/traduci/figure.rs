@@ -234,7 +234,7 @@ impl<'a> Giro<'a, '_> {
         let colore = self.quattro(q(2)?)?;
         match &mut self.nota {
             Some(n) => n.scrive = true,
-            None => vista.scrivi(dove, colore),
+            None => self.se_si_vede(None, || vista.scrivi(dove, colore)),
         }
         Ok(())
     }

@@ -11,9 +11,7 @@ mod banco;
 mod early;
 #[path = "amd/first.rs"]
 mod first;
-#[allow(dead_code)]
-#[path = "../../scarta/src/lzma.rs"]
-mod lzma;
+mod firmware;
 #[path = "../../hgpu/tests/wave/mod.rs"]
 mod wave;
 
@@ -25,7 +23,6 @@ use std::sync::OnceLock;
 
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
-use blake2::{Blake2s256, Digest};
 use haiku_gpu::hal::{Class, Error, Gpu, Heap, Isa, Lines};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
@@ -367,26 +364,10 @@ fn core(at: u32) -> bool {
     (0x1260..0x7000).contains(&at) || (0xa000..0x10400).contains(&at)
 }
 
-/// Gli archivi che vanno nel sistema.
-const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/amdgpu/");
-
-const ERAS: [&str; 6] = ["rdna1", "rdna2", "vega", "gcn3", "gcn2", "gcn1"];
-
-/// Un firmware vero, dal suo archivio aperto come fa il kernel.
+/// Un firmware vero.
 fn shipped(name: &str) -> Option<&'static [u8]> {
-    static ALL: OnceLock<HashMap<String, &'static [u8]>> = OnceLock::new();
-    let open = |era: &str| {
-        let b = std::fs::read(format!("{SHIPPED}{era}.tar.lzma")).unwrap();
-        let tar: &'static [u8] = lzma::apri(&[&b[..5], &b[13..]].concat(), 16 << 20).unwrap().leak();
-        let text = |at: usize| std::str::from_utf8(tar[at..].split(|c| *c == 0).next().unwrap()).unwrap();
-        let mut at = 0;
-        std::iter::from_fn(move || {
-            let (name, len) = (text(at), usize::from_str_radix(text(at + 124), 8).unwrap_or(0));
-            at += 512 + len.next_multiple_of(512);
-            (!name.is_empty()).then(|| (name.to_string(), &tar[at - len.next_multiple_of(512)..][..len]))
-        })
-    };
-    ALL.get_or_init(|| ERAS.iter().flat_map(|e| open(e)).collect()).get(name).copied()
+    static ALL: OnceLock<BTreeMap<String, &'static [u8]>> = OnceLock::new();
+    ALL.get_or_init(|| firmware::open("amdgpu", &["rdna1", "rdna2", "vega", "gcn3", "gcn2", "gcn1"])).get(name).copied()
 }
 
 /// Un firmware inventato, nella forma di quelli veri (`amdgpu_ucode.h`).
@@ -1850,12 +1831,6 @@ fn non_si_accende() {
 /// generazioni mancano solo quelle delle console, quelle dei centri di calcolo e due processori.
 #[test]
 fn firmware_veri() {
-    let list = include_str!("../../x86/kernel/src/fwbox.rs");
-    for era in ERAS {
-        let b = std::fs::read(format!("{SHIPPED}{era}.tar.lzma")).unwrap();
-        let line = format!("\"{era}.tar.lzma\", {}, \"{:x}\"", b.len(), Blake2s256::digest(&b));
-        assert!(list.contains(&line), "{line}");
-    }
     for d in 0..=!0 {
         if let Some(Found { chip: Some(name), family }) = catalog::pci(0x1002, d) {
             let others = ["Liverpool", "Liverpool+", "Gladius", "Carrizo", "Stoney", "Cyan Skillfish", "Arcturus", "Aldebaran"];

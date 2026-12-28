@@ -15,6 +15,7 @@ use web::http::{Client, Connector, HttpError, Stream};
 
 use crate::console::{put_dec, puts};
 use crate::nic;
+use crate::tlsio::{config, Uso};
 use haiku_router::fuse::{Class, Medium, Prefer};
 
 pub use haiku_conn::names::Path as DnsPath;
@@ -152,7 +153,7 @@ impl System for KSys {
         KStream::open(n, to, port, 0, 8 << 10, 4 << 10)
     }
     fn config(&self, dot: bool) -> Result<Arc<ClientConfig>, HttpError> {
-        crate::tlsio::config(!dot)
+        config(if dot { Uso::Dot } else { Uso::Web })
     }
     fn ask(&self, n: usize, host: &str, v6: bool) -> Option<QueryHandle> {
         nic::with(n, |i| i.link.resolve_start_as(host, v6).ok())?
@@ -230,6 +231,7 @@ struct KWay {
     six: bool,
     prefer: Prefer,
     wait: i64,
+    uso: Uso,
 }
 
 impl Way for KWay {
@@ -267,7 +269,7 @@ impl Way for KWay {
         KStream::open(if to.is_ipv4() { self.n4 } else { self.n }, to, port, self.wait, rx, 64 << 10)
     }
     fn config(&self) -> Result<Arc<ClientConfig>, HttpError> {
-        crate::tlsio::config(true)
+        config(self.uso)
     }
 }
 
@@ -279,17 +281,23 @@ pub struct KConnector {
     prefer: Prefer,
     /// Come in `KStream`.
     wait: i64,
+    uso: Uso,
 }
 
 impl KConnector {
     /// Per l'app `chi`, che aspetta ferma.
     pub fn new(class: Class, chi: &str) -> Self {
-        Self { class, prefer: prefer(chi), wait: WAIT }
+        Self { class, prefer: prefer(chi), wait: WAIT, uso: Uso::Web }
     }
 
     /// Per chi non aspetta mai, e torna a guardare a ogni giro.
     pub fn svelto(self) -> Self {
         Self { wait: 0, ..self }
+    }
+
+    /// Come `svelto`, verso un server di posta.
+    pub fn posta(self) -> Self {
+        Self { wait: 0, uso: Uso::Posta, ..self }
     }
 }
 
@@ -303,7 +311,7 @@ impl Connector for KConnector {
                 _ => no_net(),
             })?;
             let six = nic::with(n, |i| i.link.ipv6().is_some()) == Some(true);
-            let way = KWay { n, n4: n, dns: dns().unwrap_or((n, false)), six, prefer: self.prefer, wait: self.wait };
+            let way = KWay { n, n4: n, dns: dns().unwrap_or((n, false)), six, prefer: self.prefer, wait: self.wait, uso: self.uso };
             Ok(Box::new(Conn::new(way, host, port, tls)?) as Box<dyn Stream>)
         })
     }
@@ -437,7 +445,7 @@ pub fn update_test(base: &str) {
         puts("[avviso] aggiornamento: nessuna chiave di rilascio, aggiornamenti disattivati\n");
         return;
     };
-    let mut client = Client::new(KConnector { class: Class::Bulk, prefer: Prefer::Any, wait: WAIT });
+    let mut client = Client::new(KConnector { prefer: Prefer::Any, ..connector() });
     let m = format!("{base}/manifest.txt");
     let i = format!("{base}/haiku.img");
     match fetch(&mut client, &m, &i, &key, 0) {
@@ -454,7 +462,7 @@ pub fn update_test(base: &str) {
 
 /// Prova: un server con certificato di una CA non fidata deve essere rifiutato.
 pub fn tls_reject_test(url: &str) {
-    let mut client = Client::new(KConnector { class: Class::Normal, prefer: Prefer::Any, wait: WAIT });
+    let mut client = Client::new(KConnector { class: Class::Normal, prefer: Prefer::Any, ..connector() });
     let Ok(u) = web::url::Url::parse(url) else { return };
     match client.get(&u) {
         Err(HttpError::Certificate(_)) => puts("[ok] tls: certificato non fidato rifiutato\n"),

@@ -24,11 +24,12 @@ pub fn write(bus: u8, dev: u8, func: u8, reg: u8, v: u32) {
     }
 }
 
-/// Dove il kernel vede `len` byte all'indirizzo `bus` del PCI: solo nella finestra della scheda.
+/// Dove il kernel vede `len` byte all'indirizzo `bus` del PCI: solo nelle finestre della scheda.
 pub fn window(bus: u64, len: u64) -> Option<usize> {
-    let (from, cpu, size) = crate::board::get().pci?.mem;
-    let off = bus.checked_sub(from)?;
-    (off.checked_add(len)? <= size).then_some((cpu + off) as usize)
+    crate::board::get().pci?.mem.iter().find_map(|&(from, cpu, size)| {
+        let off = bus.checked_sub(from)?;
+        (off.checked_add(len)? <= size).then_some((cpu + off) as usize)
+    })
 }
 
 struct Config;
@@ -42,11 +43,13 @@ impl Cfg for Config {
     }
 }
 
-/// Dà gli indirizzi alle schede, se il firmware non l'ha fatto. Una volta, sul core di avvio.
+/// Dà gli indirizzi alle schede, se il firmware non l'ha fatto: sotto i 4 GB del bus. Sul core di avvio;
+/// chiamarla di nuovo non cambia niente.
 pub fn init() {
-    if let Some(p) = crate::board::get().pci {
+    let Some(p) = crate::board::get().pci else { return };
+    if let Some(m) = p.mem.iter().find(|m| m.0 + m.2 <= 1 << 32) {
         let last = (p.ecam.1 >> 20).clamp(1, 256) - 1;
         // L'indirizzo zero vuol dire «nessuno».
-        haiku_tbolt::pci::root(&mut Config, (p.mem.0.max(0x10_0000), p.mem.0 + p.mem.2), last as u8);
+        haiku_tbolt::pci::root(&mut Config, (m.0.max(0x10_0000), m.0 + m.2), last as u8);
     }
 }

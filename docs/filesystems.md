@@ -4,7 +4,7 @@ Richiesta di Ivan (28/12/2026): leggere, scrivere, riparare e formattare i file 
 
 ## 1. Stato
 
-"Sistema" = usabile nel kernel vero (File, Dischi, servizio dei file). File e le app non copiano ancora sulle chiavette: il servizio è pronto, manca il collegamento nell'interfaccia. "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
+"Sistema" = usabile nel kernel vero (File, Dischi, servizio dei file). Da File sulle chiavette scrivibili (FAT32, exFAT, NTFS, ext, HFS+) si copia, si creano cartelle e file, si rinomina, si elimina per sempre (non c'è Cestino né «Annulla»), si vede lo spazio libero e si preme «Espelli»; le altre app le vedono in sola lettura. FAT12 e FAT16 si scrivono solo se il lettore le apre in scrittura (FAT12 no). "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
 
 | Formato | Leggere | Scrivere | Riparare | Formattare |
 |---|---|---|---|---|
@@ -25,6 +25,7 @@ FAT ed exFAT scrivono anche a pezzi (`create`/`append`/`close`), per il servizio
 
 Limiti della libreria:
 - Le prove con la corrente tolta seguono l'ordine delle scritture: un disco che le riordina tra un `flush` e l'altro non è simulato.
+- NTFS: una modifica rifiutata a metà («record troppo pieno») a volte non si riesce ad annullare: il volume resta sporco, con una voce doppia e nessun file perso (`fatfs/tests/modello.rs`, seme 1). **Da correggere.**
 - NTFS: compressi, cifrati, collegamenti, liste di attributi e file di sistema non si scrivono. `$UsnJrnl` non si aggiorna; la nostra `$UpCase` differisce da quella di Windows su 256 caratteri.
 - ext4: sola lettura con checksum del journal v2 o fast_commit, quota, casefold e simili. Scrivendo in una cartella con indice htree l'indice si perde (`e2fsck -D` lo rifà).
 - Btrfs: compressi, RAID e più dischi non si leggono; il controllo verifica le somme dei metadati, non quelle dei dati. XFS: solo la versione 5.

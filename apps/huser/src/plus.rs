@@ -4,6 +4,7 @@ use prisma::image::{bmp, jpeg, png};
 use crate::draw::{ellipse, Surf};
 use crate::geom::over;
 use crate::raster::{path_mask, Mask, Seg};
+use crate::sfnt::{Data, Matrix};
 use crate::*;
 use alloc::boxed::Box;
 
@@ -26,10 +27,13 @@ extern "system" { fn WriteFile(h: usize, b: *const u8, n: u32, got: *mut u32, o:
 pub struct Image { s: Surf, fmt: u32, own: Vec<u32>, lock: Option<Lock> }
 /// Un pezzo che il programma sta guardando in un altro formato: dove, il formato, e se poi va rimesso.
 struct Lock { r: Rect, copy: Surf, fmt: u32, back: bool, _own: Vec<u32> }
-/// Dove si disegna: un contesto o un'immagine, e la scala del programma (x' = x·a + b).
-pub struct Graphics { dc: usize, img: *mut Image, m: [f32; 4], near: bool }
+/// Dove si disegna: un contesto o un'immagine, come il programma gira e sposta, e quanti punti vale la sua unità.
+pub struct Graphics { dc: usize, img: *mut Image, m: Matrix, unit: f32, near: bool }
 pub struct Brush(u32);
-pub struct Pen(u32, f32);
+/// Colore, spessore, e i tratteggi: quanti spessori pieni, quanti vuoti, e da dove comincia.
+pub struct Pen { c: u32, w: f32, dash: Vec<f32>, off: f32 }
+/// I nomi dei caratteri presi da file.
+type Fonts = Vec<Vec<u16>>;
 #[derive(Default)]
 pub struct Path { v: Vec<Seg>, at: (f32, f32), open: bool }
 
@@ -115,7 +119,7 @@ unsafe fn codecs(out: *mut u8) -> usize {
 }
 
 impl Graphics {
-    fn p(&self, x: f32, y: f32) -> (f32, f32) { (x * self.m[0] + self.m[1], y * self.m[2] + self.m[3]) }
+    fn p(&self, x: f32, y: f32) -> (f32, f32) { let (m, k) = (&self.m, self.unit); ((x * m[0] + y * m[2] + m[4]) * k, (x * m[1] + y * m[3] + m[5]) * k) }
     /// `f` dà il colore di ogni punto della zona `r` (già in punti di chi riceve), che si mette sopra a quello che c'è.
     unsafe fn paint(&self, r: Rect, mut f: impl FnMut(i32, i32) -> (u32, u32)) -> i32 {
         if self.dc == 0 {
@@ -151,14 +155,23 @@ impl Graphics {
         self.paint(Rect::size(m.w, m.h).at(m.ox, m.oy), |x, y| (c, m.a[((y - m.oy) * m.w + x - m.ox) as usize] as u32))
     }
     unsafe fn fill(&self, v: &[Seg], c: u32) -> i32 {
-        self.mask(path_mask(v, self.m[0], self.m[2], self.m[1], self.m[3]), c)
+        let q = |x, y| self.p(x, y);
+        let v: Vec<Seg> = v.iter().map(|s| match *s {
+            Seg::M(x, y) => { let p = q(x, y); Seg::M(p.0, p.1) }
+            Seg::L(x, y) => { let p = q(x, y); Seg::L(p.0, p.1) }
+            Seg::Q(a, b, x, y) => { let (a, p) = (q(a, b), q(x, y)); Seg::Q(a.0, a.1, p.0, p.1) }
+            Seg::C(a, b, c, d, x, y) => { let (a, c, p) = (q(a, b), q(c, d), q(x, y)); Seg::C(a.0, a.1, c.0, c.1, p.0, p.1) }
+            Seg::Z => Seg::Z,
+        }).collect();
+        self.mask(path_mask(&v, 1.0, 1.0, 0.0, 0.0), c)
     }
     /// Il contorno: una striscia per ogni tratto, tutte girate dallo stesso verso, in una figura sola. I punti interi stanno
     /// in mezzo ai nostri.
     unsafe fn stroke(&self, v: &[Seg], pen: &Pen) -> i32 {
-        let w = (pen.1 * self.m[0].abs()).max(1.0) / 2.0;
+        let m = &self.m;
+        let w = (pen.w * self.unit * libm::sqrtf((m[0] * m[3] - m[1] * m[2]).abs())).max(1.0) / 2.0;
         let (mut out, mut at, mut from) = (Vec::new(), (0.0, 0.0), (0.0, 0.0));
-        let mut line = |a: (f32, f32), b: (f32, f32)| {
+        let mut solid = |a: (f32, f32), b: (f32, f32)| {
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             let n = libm::sqrtf(dx * dx + dy * dy);
             if n < 1e-3 { return; }
@@ -166,6 +179,27 @@ impl Graphics {
             out.extend([Seg::M(a.0 - y, a.1 + x), Seg::L(b.0 - y, b.1 + x), Seg::L(b.0 + y, b.1 - x), Seg::L(a.0 + y, a.1 - x), Seg::Z]);
             // Le giunture larghe sono tonde.
             if w > 1.0 { out.extend(turned(ellipse(b.0 - w, b.1 - w, b.0 + w, b.1 + w))); }
+        };
+        // Il tratteggio: quale pezzo, e quanto ne resta.
+        let len = |i: usize| (pen.dash[i % pen.dash.len()] * 2.0 * w).max(0.1);
+        let start = || {
+            let (mut i, mut left) = (0, pen.off * 2.0 * w);
+            while !pen.dash.is_empty() && i < 64 && left >= len(i) { left -= len(i); i += 1; }
+            (i, if pen.dash.is_empty() { 0.0 } else { len(i) - left })
+        };
+        let mut now = start();
+        let mut line = |a: (f32, f32), b: (f32, f32)| {
+            if pen.dash.is_empty() { return solid(a, b); }
+            let n = libm::sqrtf((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1));
+            let at = |d: f32| (a.0 + (b.0 - a.0) * d / n, a.1 + (b.1 - a.1) * d / n);
+            let mut d = 0.0;
+            while d < n {
+                let e = (d + now.1).min(n);
+                if now.0 % 2 == 0 { solid(at(d), at(e)); }
+                now.1 -= e - d;
+                if now.1 <= 1e-3 { now = (now.0 + 1, len(now.0 + 1)); }
+                d = e;
+            }
         };
         for s in v {
             let q = |x: f32, y: f32| { let p = self.p(x, y); (p.0 + 0.5, p.1 + 0.5) };
@@ -186,21 +220,36 @@ impl Graphics {
                 Seg::Z => { line(at, from); at = from; }
             }
         }
-        self.mask(path_mask(&out, 1.0, 1.0, 0.0, 0.0), pen.0)
+        self.mask(path_mask(&out, 1.0, 1.0, 0.0, 0.0), pen.c)
     }
-    /// Un pezzo di immagine in un rettangolo: rimpicciolendo la media, ingrandendo le sfumature fra i punti.
-    unsafe fn image(&self, i: *const Image, d: [f32; 4], s: [f32; 4]) -> i32 {
-        if i.is_null() || d[2] == 0.0 || d[3] == 0.0 { return WRONG; }
+    /// Un pezzo di immagine in un rettangolo.
+    unsafe fn image(&self, i: *const Image, d: [f32; 4], s: [f32; 4]) -> i32 { self.lean(i, [(d[0], d[1]), (d[0] + d[2], d[1]), (d[0], d[1] + d[3])], s) }
+    /// Un pezzo di immagine, dati gli angoli dove vanno il primo punto, la fine della prima riga e l'inizio dell'ultima: rimpicciolendo
+    /// la media, ingrandendo le sfumature fra i punti.
+    unsafe fn lean(&self, i: *const Image, to: [(f32, f32); 3], s: [f32; 4]) -> i32 {
+        if i.is_null() { return WRONG; }
         let i = &*i;
-        let (a, b) = (self.p(d[0], d[1]), self.p(d[0] + d[2], d[1] + d[3]));
-        let f = |v: f32| libm::roundf(v) as i32;
-        let r = Rect::new(f(a.0), f(a.1), f(b.0), f(b.1));
-        let (kx, ky) = (s[2] / r.w().max(1) as f32, s[3] / r.h().max(1) as f32);
+        let mut c = to.map(|p| self.p(p.0, p.1));
+        // Diritta: gli angoli su punti interi.
+        let straight = (c[0].1 - c[1].1).abs() < 0.01 && (c[0].0 - c[2].0).abs() < 0.01;
+        if straight { c = c.map(|p| (libm::roundf(p.0), libm::roundf(p.1))); }
+        let (o, e, g) = (c[0], (c[1].0 - c[0].0, c[1].1 - c[0].1), (c[2].0 - c[0].0, c[2].1 - c[0].1));
+        let det = e.0 * g.1 - e.1 * g.0;
+        if det == 0.0 { return WRONG; }
+        // Da un punto di chi riceve a uno dell'immagine.
+        let (a, b, cc, dd) = (s[2] * g.1 / det, -s[3] * e.1 / det, -s[2] * g.0 / det, s[3] * e.0 / det);
+        let (kx, ky) = (a.abs() + cc.abs(), b.abs() + dd.abs());
+        let ends = |f: fn(&(f32, f32)) -> f32| { let v = [f(&o), f(&c[1]), f(&c[2]), f(&(c[1].0 + g.0, c[1].1 + g.1))]; (libm::floorf(v.iter().copied().fold(f32::MAX, f32::min)) as i32, libm::ceilf(v.iter().copied().fold(f32::MIN, f32::max)) as i32) };
+        let (h, v) = (ends(|p| p.0), ends(|p| p.1));
+        let r = Rect::new(h.0, v.0, h.1, v.1);
         let area = i.s.rect();
         let px = |x: i32, y: i32| times(get(&i.s, i.fmt, x.clamp(0, area.r - 1), y.clamp(0, area.b - 1)));
         let plain = self.near || kx == 1.0 && ky == 1.0;
         self.paint(r, |x, y| {
-            let (u, v) = (s[0] + (x - r.l) as f32 * kx, s[1] + (y - r.t) as f32 * ky);
+            let (dx, dy) = (x as f32 - o.0, y as f32 - o.1);
+            // L'angolo in alto a sinistra di quello che copre.
+            let (u, v) = (s[0] + dx * a + dy * cc + (a + cc - kx) / 2.0, s[1] + dx * b + dy * dd + (b + dd - ky) / 2.0);
+            if !straight && !((s[0]..s[0] + s[2]).contains(&(u + kx / 2.0)) && (s[1]..s[1] + s[3]).contains(&(v + ky / 2.0))) { return (0, 0); }
             if plain {
                 let (x, y) = ((u + kx / 2.0) as i32, (v + ky / 2.0) as i32);
                 return if area.has(x, y) { (get(&i.s, i.fmt, x, y), 255) } else { (0, 0) };
@@ -263,8 +312,13 @@ fn all(i: *const Image) -> [f32; 4] {
     // SAFETY: chi chiama ha guardato che c'è.
     unsafe { if i.is_null() { [0.0; 4] } else { [0.0, 0.0, (*i).s.w as f32, (*i).s.h as f32] } }
 }
+const STILL: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+fn printer(dc: usize) -> bool { st(|s| s.dcs.get(dc).is_some_and(|d| d.paper.is_some())) }
+fn dpi(dc: usize) -> f32 { if printer(dc) { print::DPI as f32 } else { 96.0 } }
 unsafe fn graphics(dc: usize, img: *mut Image, out: *mut *mut Graphics) -> i32 {
-    *out = Box::into_raw(Box::new(Graphics { dc, img, m: [1.0, 0.0, 1.0, 0.0], near: false }));
+    // Sulla carta l'unità è un centesimo di pollice.
+    let unit = if printer(dc) { dpi(dc) / 100.0 } else { 1.0 };
+    *out = Box::into_raw(Box::new(Graphics { dc, img, m: STILL, unit, near: false }));
     OK
 }
 unsafe fn free<T>(p: *mut T) -> i32 { if p.is_null() { return WRONG; } drop(Box::from_raw(p)); OK }
@@ -384,9 +438,17 @@ w! {
     fn GdipSetCompositingMode(_g: usize, _m: i32) -> i32 { OK }
     fn GdipSetCompositingQuality(_g: usize, _m: i32) -> i32 { OK }
     fn GdipSetInterpolationMode(g: *mut Graphics, m: i32) -> i32 { (*g).near = m == 5; OK }
-    fn GdipScaleWorldTransform(g: *mut Graphics, x: f32, y: f32, after: i32) -> i32 { let m = &mut (*g).m; m[0] *= x; m[2] *= y; if after != 0 { m[1] *= x; m[3] *= y; } OK }
-    fn GdipTranslateWorldTransform(g: *mut Graphics, x: f32, y: f32, after: i32) -> i32 { let m = &mut (*g).m; let k = if after != 0 { (1.0, 1.0) } else { (m[0], m[2]) }; m[1] += x * k.0; m[3] += y * k.1; OK }
-    fn GdipResetWorldTransform(g: *mut Graphics) -> i32 { (*g).m = [1.0, 0.0, 1.0, 0.0]; OK }
+    fn GdipScaleWorldTransform(g: *mut Graphics, x: f32, y: f32, after: i32) -> i32 { let m = &mut (*g).m; let k = if after != 0 { [x, y, x, y, x, y] } else { [x, x, y, y, 1.0, 1.0] }; (0..6).for_each(|i| m[i] *= k[i]); OK }
+    fn GdipTranslateWorldTransform(g: *mut Graphics, x: f32, y: f32, after: i32) -> i32 { let m = &mut (*g).m; let d = if after != 0 { (x, y) } else { (x * m[0] + y * m[2], x * m[1] + y * m[3]) }; m[4] += d.0; m[5] += d.1; OK }
+    fn GdipResetWorldTransform(g: *mut Graphics) -> i32 { (*g).m = STILL; OK }
+    fn GdipSetWorldTransform(g: *mut Graphics, m: *const Matrix) -> i32 { (*g).m = *m; OK }
+    fn GdipCreateMatrix(o: *mut *mut Matrix) -> i32 { *o = Box::into_raw(Box::new(STILL)); OK }
+    fn GdipDeleteMatrix(m: *mut Matrix) -> i32 { free(m) }
+    fn GdipSetMatrixElements(m: *mut Matrix, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) -> i32 { *m = [a, b, c, d, x, y]; OK }
+    fn GdipGetDpiX(g: *const Graphics, o: *mut f32) -> i32 { *o = dpi((*g).dc); OK }
+    fn GdipGetDpiY(g: *const Graphics, o: *mut f32) -> i32 { GdipGetDpiX(g, o) }
+    fn GdipGetDC(g: *const Graphics, o: *mut usize) -> i32 { *o = (*g).dc; if *o == 0 { NOT_IMPL } else { OK } }
+    fn GdipReleaseDC(_g: usize, _d: usize) -> i32 { OK }
     fn GdipGraphicsClear(g: *mut Graphics, c: u32) -> i32 {
         if (*g).dc != 0 { return (*g).paint(Rect::new(-1 << 14, -1 << 14, 1 << 14, 1 << 14), |_, _| (c | 0xFF00_0000, 255)); }
         let i = &*(*g).img;
@@ -404,7 +466,7 @@ w! {
     fn GdipCloneBrush(b: *const Brush, o: *mut *mut Brush) -> i32 { GdipCreateSolidFill((*b).0, o) }
     fn GdipSetSolidFillColor(b: *mut Brush, c: u32) -> i32 { (*b).0 = c; OK }
     fn GdipDeleteBrush(b: *mut Brush) -> i32 { free(b) }
-    fn GdipCreatePen1(c: u32, w: f32, _u: i32, o: *mut *mut Pen) -> i32 { *o = Box::into_raw(Box::new(Pen(c, w))); OK }
+    fn GdipCreatePen1(c: u32, w: f32, _u: i32, o: *mut *mut Pen) -> i32 { *o = Box::into_raw(Box::new(Pen { c, w, dash: Vec::new(), off: 0.0 })); OK }
     fn GdipDeletePen(p: *mut Pen) -> i32 { free(p) }
     fn GdipCreatePath(_m: i32, o: *mut *mut Path) -> i32 { *o = Box::into_raw(Box::new(Path::default())); OK }
     fn GdipDeletePath(p: *mut Path) -> i32 { free(p) }
@@ -442,4 +504,30 @@ w! {
     fn GdipDrawRectangleI(g: *mut Graphics, k: *const Pen, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).stroke(&rect([x, y, w, h].map(f)), &*k) }
     fn GdipFillEllipseI(g: *mut Graphics, b: *const Brush, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).fill(&ellipse(f(x), f(y), f(x + w), f(y + h)), (*b).0) }
     fn GdipDrawEllipseI(g: *mut Graphics, k: *const Pen, x: i32, y: i32, w: i32, h: i32) -> i32 { (*g).stroke(&ellipse(f(x), f(y), f(x + w), f(y + h)), &*k) }
+    fn GdipDrawImagePointsRect(g: *mut Graphics, i: *const Image, to: *const [(f32, f32); 3], n: i32, x: f32, y: f32, w: f32, h: f32, _u: i32, _a: usize, _c: usize, _d: usize) -> i32 { if n == 3 { (*g).lean(i, *to, [x, y, w, h]) } else { NOT_IMPL } }
+    fn GdipCreateImageAttributes(o: *mut usize) -> i32 { *o = 1; OK }
+    fn GdipDisposeImageAttributes(_a: usize) -> i32 { OK }
+    fn GdipSetImageAttributesWrapMode(_a: usize, _m: i32, _c: u32, _k: i32) -> i32 { OK }
+    fn GdipAddPathBezier(p: *mut Path, a: f32, b: f32, c: f32, d: f32, e: f32, g: f32, x: f32, y: f32) -> i32 { (*p).join(&[Seg::M(a, b), Seg::C(c, d, e, g, x, y)]); OK }
+    fn GdipGetPointCount(p: *const Path, o: *mut i32) -> i32 { *o = (*p).v.iter().map(|s| match s { Seg::Z => 0, Seg::C(..) => 3, _ => 1 }).sum(); OK }
+    fn GdipSetPenDashArray(p: *mut Pen, v: *const f32, n: i32) -> i32 { (*p).dash = core::slice::from_raw_parts(v, n as usize).to_vec(); OK }
+    fn GdipSetPenDashOffset(p: *mut Pen, v: f32) -> i32 { (*p).off = v; OK }
+    fn GdipSetPenDashCap197819(_p: usize, _c: i32) -> i32 { OK }
+    fn GdipSetPenMiterLimit(_p: usize, _v: f32) -> i32 { OK }
+
+    // ---- Un carattere da un file, per saperne il nome ----
+    fn GdipNewPrivateFontCollection(o: *mut *mut Fonts) -> i32 { *o = Box::into_raw(Box::new(Fonts::new())); OK }
+    fn GdipDeletePrivateFontCollection(o: *mut *mut Fonts) -> i32 { free(*o) }
+    fn GdipPrivateAddFontFile(c: *mut Fonts, p: *const u16) -> i32 {
+        let p = units(p);
+        match font::look(p).and_then(|d| Data::new(d, dwrite::disk(p.to_vec()), None)?.name(1)) { Some(n) => { (*c).push(n); OK } None => NO_FILE }
+    }
+    fn GdipGetFontCollectionFamilyCount(c: *const Fonts, o: *mut i32) -> i32 { *o = (*c).len() as i32; OK }
+    fn GdipGetFontCollectionFamilyList(c: *const Fonts, n: i32, o: *mut *const Vec<u16>, got: *mut i32) -> i32 {
+        *got = (*c).iter().take(n as usize).enumerate().map(|(i, f)| *o.add(i) = f).count() as i32;
+        OK
+    }
+    fn GdipCloneFontFamily(f: *const Vec<u16>, o: *mut *const Vec<u16>) -> i32 { *o = f; OK }
+    fn GdipDeleteFontFamily(_f: usize) -> i32 { OK }
+    fn GdipGetFamilyName(f: *const Vec<u16>, o: *mut [u16; 32], _lang: u32) -> i32 { *o = [0; 32]; (*f).iter().take(31).enumerate().for_each(|(i, c)| (*o)[i] = *c); OK }
 }

@@ -57,6 +57,11 @@ pub fn zstd_ok() -> bool {
     disk().is_none_or(|d| slots::all_read(&d, 1))
 }
 
+/// Kintsugi può tenere i salvataggi nel registro: un sistema che non lo conosce li perderebbe.
+pub fn registro_ok() -> bool {
+    disk().is_none_or(|d| slots::all_read(&d, 2))
+}
+
 /// Diario: una riga con data e ora, anche sulla seriale.
 pub fn log(msg: &str) {
     let (y, mo, d, h, mi, _) = crate::rtc::datetime();

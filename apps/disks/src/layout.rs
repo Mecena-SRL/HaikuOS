@@ -188,7 +188,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
         Dialog::Resize { .. } => 2,
         Dialog::Vol { .. } => 5,
         Dialog::Unlock { .. } => 2,
-        Dialog::AddDisk { .. } | Dialog::RemoveDev(_) | Dialog::Protect { .. } | Dialog::Limits { .. } | Dialog::Names { .. } => 3,
+        Dialog::AddDisk { .. } | Dialog::RemoveDev(_) | Dialog::Protect { .. } | Dialog::Limits { .. } | Dialog::Names { .. } | Dialog::Copies { .. } => 3,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) | Dialog::Repair(l, _) => text_rows(l.len()),
@@ -314,6 +314,12 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
         }
         Dialog::AddDisk { .. } => v.push((dl.kind, Action::NextFormat)),
         Dialog::Protect { .. } => v.push((dl.kind, Action::NextProtection)),
+        Dialog::Copies { every, .. } => {
+            v.push((dl.kind, Action::NextProtection));
+            if *every != crate::pool::Every::Never {
+                v.push((dl.format, Action::NextFormat));
+            }
+        }
         Dialog::Limits { name, .. } => {
             v.push((dl.kind, Action::NextProtection));
             if name != crate::pool::SYSTEM {

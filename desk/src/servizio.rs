@@ -22,4 +22,16 @@ pub struct Servizio {
     pub chiudi: fn(u64, bool) -> bool,
     /// (liberi, totali) di un volume: `casa:` o `<volume>:`.
     pub spazio: fn(&str) -> Option<(u64, u64)>,
+    // Solo sulle chiavette (`<volume>:/…`); l'errore è la frase da mostrare.
+    pub cartella: fn(&str) -> Result<(), &'static str>,
+    /// Dentro lo stesso volume.
+    pub rinomina: fn(&str, &str) -> Result<(), &'static str>,
+    /// File o cartella, con quello che contiene: per sempre.
+    pub togli: fn(&str) -> Result<(), &'static str>,
+    /// Il numero da dare a `Fs::fetch` per un file appena scritto.
+    pub voce: fn(&str) -> Option<u64>,
+    /// Dopo, il disco si può staccare.
+    pub espelli: fn(&str) -> bool,
+    /// Perché l'ultima chiamata su una chiavetta è fallita.
+    pub errore: fn() -> &'static str,
 }

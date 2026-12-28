@@ -112,7 +112,10 @@ unsafe fn walk(o: Ref, v: &mut Vec<Ref>) { v.push(o); for &k in &view(o).kids { 
 /// Quanto una vista sporge da quello che si vede di lei, prima e dopo: è da lì che si contano i vincoli.
 unsafe fn edge(o: Ref, a: usize) -> (f64, f64) { let v: [f64; 4] = if knobs::is_label(o) { [2.0, 0.0, 2.0, 0.0] } else if is_kind(o, &pages::NSBox.class) && send!(o, "boxType") == 0 { [3.0, 2.0, 3.0, 4.0] } else if is_kind(o, &pages::NSTabView.class) { [7.0, 6.0, 7.0, 10.0] } else { [0.0; 4] }; (v[a], v[a + 2]) }
 /// Risolve una direzione (0 larghezze, 1 altezze): posizione e misura di ogni vista. `size`: quella di chi le contiene tutte, e quanto conta.
-unsafe fn solve(all: &[Ref], a: usize, size: (f64, f32), wide: &[f64]) -> Vec<(f64, f64)> {
+/// `given`: nelle larghezze, le altezze già decise (`ruled`); nelle altezze, la misura di prova per chi ha la larghezza legata all'altezza.
+unsafe fn solve(all: &[Ref], a: usize, size: (f64, f32), wide: &[f64], given: &[f64]) -> Vec<(f64, f64)> {
+    let trial = if a == 1 { given.first() } else { None };
+    let set = |v: Ref| all.iter().position(|&x| x == v).and_then(|i| given.get(i)).copied().filter(|h| !h.is_nan());
     let mut forms: Vec<(Form, Form)> = Vec::with_capacity(all.len());
     let mut ties: Vec<(f32, Vec<(usize, f64)>, f64, bool)> = Vec::new();
     let part = |r: Rect| if a == 0 { (r.at.x, r.size.w) } else { (r.at.y, r.size.h) };
@@ -126,10 +129,11 @@ unsafe fn solve(all: &[Ref], a: usize, size: (f64, f32), wide: &[f64]) -> Vec<(f
         forms.push(if let Some(m) = pages::margins(v.up, o) { (p.clone().plus(m[a]), s.clone().plus(-m[a] - m[a + 2])) } else if v.free {
             let (x, w) = (Form::var(i * 2), Form::var(i * 2 + 1));
             let own = if a == 1 && wide[i] > 0.0 { knobs::tall(o, wide[i]) } else { None }.unwrap_or_else(|| { let z = send!(o, "intrinsicContentSize" => Size); if a == 0 { z.w } else { z.h } });
+            let (own, was) = match trial { Some(&h) if by_height(o) => (-1.0, h), _ => (own, f.1) };
             if own >= 0.0 { ties.push((v.hug[a], alloc::vec![(i * 2 + 1, -1.0)], own, false)); ties.push((v.stiff[a], alloc::vec![(i * 2 + 1, 1.0)], -own, false)); }
             ties.push((1000.0, alloc::vec![(i * 2 + 1, 1.0)], 0.0, false));
             // Chi non dice niente resta dov'era.
-            ties.push((2.0, alloc::vec![(i * 2 + 1, 1.0)], -f.1, true));
+            ties.push((2.0, alloc::vec![(i * 2 + 1, 1.0)], -was, true));
             let here = x.clone().add(&at, -1.0);
             ties.push((1.0, here.v, here.c, true));
             (x, w)
@@ -145,16 +149,17 @@ unsafe fn solve(all: &[Ref], a: usize, size: (f64, f32), wide: &[f64]) -> Vec<(f
         // Una larghezza legata a un'altezza: se l'altezza è un numero comanda lei, se no è l'altezza che segue.
         let mut rank = t.rank;
         if t.aa == 7 && t.ba == 8 && t.b != 0 {
-            let n = view(t.b).ties.iter().map(|&c| tie(c)).find(|c| c.a == t.b && c.aa == 8 && c.b == 0 && c.how == 0);
+            if trial.is_some() { continue; }
+            let n = number(t.b);
             if a == 1 { if let (None, Some(i), Some(h)) = (n, all.iter().position(|&x| x == t.a), line(t.b, 8)) { let f = Form { v: Vec::new(), c: wide[i] - t.c }.add(&h, -t.k); let f = if t.how < 0 { Form::default().add(&f, -1.0) } else { f }; ties.push((t.rank, f.v, f.c, t.how == 0)); } continue; }
-            if n.is_none() { rank = 3.0; }
+            if n.is_none() && set(t.b).is_none() { rank = 3.0; }
         }
         if t.aa == 0 || (matches!(t.aa, 1 | 2 | 5 | 6 | 7 | 9)) != (a == 0) { continue; }
         // Fra chi contiene e chi è contenuto lo spazio normale è 20, fra vicini 8.
         let k = if t.space { if view(t.a).up == t.b || t.b != 0 && view(t.b).up == t.a { 20.0 } else { 8.0 } } else { t.c };
         let Some(l) = line(t.a, t.aa) else { continue };
         // Una larghezza legata a un'altezza usa quella già trovata.
-        let r = if t.ba == 0 || t.b == 0 { Form::default() } else if t.ba == 7 && a == 1 { let Some(i) = all.iter().position(|&x| x == t.b) else { continue }; Form { v: Vec::new(), c: wide[i] } } else if (matches!(t.ba, 1 | 2 | 5 | 6 | 7 | 9)) != (a == 0) { Form { v: Vec::new(), c: view(t.b).ties.iter().map(|&c| tie(c)).find(|c| c.a == t.b && c.aa == 8 && c.b == 0 && c.how == 0).map_or(view(t.b).frame.size.h, |c| c.c) } } else { let Some(r) = line(t.b, t.ba) else { continue }; r };
+        let r = if t.ba == 0 || t.b == 0 { Form::default() } else if t.ba == 7 && a == 1 { let Some(i) = all.iter().position(|&x| x == t.b) else { continue }; Form { v: Vec::new(), c: wide[i] } } else if (matches!(t.ba, 1 | 2 | 5 | 6 | 7 | 9)) != (a == 0) { Form { v: Vec::new(), c: number(t.b).map_or(set(t.b).unwrap_or(view(t.b).frame.size.h), |c| c.c) } } else { let Some(r) = line(t.b, t.ba) else { continue }; r };
         let f = l.add(&r, -t.k).plus(-k);
         let f = if t.how < 0 { Form::default().add(&f, -1.0) } else { f };
         ties.push((rank, f.v, f.c, t.how == 0));
@@ -164,9 +169,19 @@ unsafe fn solve(all: &[Ref], a: usize, size: (f64, f32), wide: &[f64]) -> Vec<(f
     for t in &ties { f.add(&t.1, t.2, t.3); }
     forms.iter().map(|(p, s)| (p.at(&f), s.at(&f))).collect()
 }
+/// L'altezza di `v` scritta come numero.
+unsafe fn number<'a>(v: Ref) -> Option<&'a mut Tie> { view(v).ties.iter().map(|&c| tie(c)).find(|c| c.a == v && c.aa == 8 && c.b == 0 && c.how == 0) }
+unsafe fn by_height(o: Ref) -> bool { view(o).ties.iter().map(|&c| tie(c)).any(|t| t.a == o && t.aa == 7 && t.b == o && t.ba == 8) && number(o).is_none() }
+/// Le altezze che i vincoli decidono da soli, per chi ne ricava la larghezza: quelle che non cambiano partendo da due misure diverse.
+unsafe fn ruled(all: &[Ref], size: (f64, f32)) -> Vec<f64> {
+    if !all.iter().any(|&o| by_height(o)) { return Vec::new(); }
+    let none = alloc::vec![0.0; all.len()];
+    let [p, q] = [10.0, 30.0].map(|h| solve(all, 1, size, &none, &[h]));
+    p.iter().zip(&q).map(|(p, q)| if (p.1 - q.1).abs() < 0.01 { p.1 } else { f64::NAN }).collect()
+}
 unsafe fn everyone(o: Ref) -> Option<Vec<Ref>> { let mut v = Vec::new(); walk(o, &mut v); v.iter().any(|&k| view(k).free).then_some(v) }
 /// La misura più piccola che rispetta tutto.
-pub unsafe fn fitting(o: Ref) -> Size { let Some(v) = everyone(o) else { return view(o).frame.size }; let w = solve(&v, 0, (0.0, 50.0), &[]); let wide: Vec<f64> = w.iter().map(|e| e.1).collect(); Size { w: libm::ceil(w[0].1), h: libm::ceil(solve(&v, 1, (0.0, 50.0), &wide)[0].1) } }
+pub unsafe fn fitting(o: Ref) -> Size { let Some(v) = everyone(o) else { return view(o).frame.size }; let w = solve(&v, 0, (0.0, 50.0), &[], &ruled(&v, (0.0, 50.0))); let wide: Vec<f64> = w.iter().map(|e| e.1).collect(); Size { w: libm::ceil(w[0].1), h: libm::ceil(solve(&v, 1, (0.0, 50.0), &wide, &[])[0].1) } }
 /// Mette al loro posto le viste di una finestra; se il contenuto non ci sta la finestra cresce.
 pub unsafe fn settle(w: Ref) {
     for _ in 0..3 {
@@ -175,9 +190,9 @@ pub unsafe fn settle(w: Ref) {
         if root == 0 { return; }
         let Some(all) = everyone(root) else { return };
         let z = view(root).frame.size;
-        let x = solve(&all, 0, (z.w, 500.0), &[]);
+        let x = solve(&all, 0, (z.w, 500.0), &[], &ruled(&all, (z.h, 500.0)));
         let wide: Vec<f64> = x.iter().map(|e| e.1).collect();
-        let y = solve(&all, 1, (z.h, 500.0), &wide);
+        let y = solve(&all, 1, (z.h, 500.0), &wide, &[]);
         let new = Size { w: libm::ceil(x[0].1 - 0.01), h: libm::ceil(y[0].1 - 0.01) };
         if (new.w - z.w).abs() > 0.5 || (new.h - z.h).abs() > 0.5 { send!(w, "setContentSize:", new => ()); if view(root).frame.size != z { win(w).loose = true; continue; } }
         for (i, &o) in all.iter().enumerate().skip(1) {

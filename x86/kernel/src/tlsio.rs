@@ -21,20 +21,28 @@ impl TimeProvider for RtcTime {
     }
 }
 
-static mut CONFIG: Option<Arc<ClientConfig>> = None;
-static mut CONFIG_DOT: Option<Arc<ClientConfig>> = None;
+/// Per chi si cifra: cambia solo la lingua che si propone al server (ALPN).
+#[derive(Clone, Copy)]
+pub enum Uso {
+    /// HTTP/2 se il sito lo offre, altrimenti HTTP/1.1.
+    Web,
+    /// DNS su TLS (RFC 7858), mai h2 verso un resolver.
+    Dot,
+    /// Nessuna: un server di posta che non la conosce rifiuterebbe.
+    Posta,
+}
 
-/// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`), ALPN h2 e http/1.1.
-/// `web = false` (DNS su TLS): ALPN «dot» (RFC 7858), mai h2 verso un resolver.
-pub fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
+/// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`).
+pub fn config(uso: Uso) -> Result<Arc<ClientConfig>, HttpError> {
+    static mut CONFIG: [Option<Arc<ClientConfig>>; 3] = [const { None }; 3];
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
-    let slot = unsafe { &mut *if web { core::ptr::addr_of_mut!(CONFIG) } else { core::ptr::addr_of_mut!(CONFIG_DOT) } };
+    let slot = unsafe { &mut (*core::ptr::addr_of_mut!(CONFIG))[uso as usize] };
     if let Some(c) = slot {
         return Ok(c.clone());
     }
     #[allow(unused_mut)]
     let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    #[cfg(feature = "tls-test")]
+    #[cfg(any(feature = "tls-test", feature = "posta-test"))]
     roots
         .add(rustls::pki_types::CertificateDer::from(&include_bytes!("../../build/tlstest/ca.der")[..]))
         .map_err(|e| HttpError::Certificate(format!("{e:?}")))?;
@@ -43,8 +51,11 @@ pub fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
         .map_err(|e| HttpError::Transport(format!("{e:?}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    // ALPN: HTTP/2 se il sito lo offre (web::h2), altrimenti HTTP/1.1.
-    c.alpn_protocols = if web { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"dot".to_vec()] };
+    c.alpn_protocols = match uso {
+        Uso::Web => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        Uso::Dot => vec![b"dot".to_vec()],
+        Uso::Posta => vec![],
+    };
     let c = Arc::new(c);
     *slot = Some(c.clone());
     Ok(c)
