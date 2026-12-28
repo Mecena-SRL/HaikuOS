@@ -459,7 +459,8 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 - **VLC** (3.0, video e musica): suono (`sound.rs`: CoreAudio in uscita, che parla col sistema come le app Linux, via PulseAudio), elenchi ad albero
   (`table/outline.rs`), icone in PDF (`pdf.rs`), schermo intero, aspetto scuro vista per vista (`view::night`: i vetri, e le immagini che sono solo una
   sagoma, che prendono il colore delle scritte). I pacchetti tengono la **data dei file** ([package-format.md](package-format.md)): VLC riconosce i
-  suoi 339 pezzi senza ricontrollarli a ogni avvio.
+  suoi 339 pezzi senza ricontrollarli a ogni avvio. A fine film ferma i suoi thread con `pthread_cancel` (`thread::point`: ogni attesa si
+  può interrompere, e le pulizie del programma girano).
 - **OpenGL solo per copiare immagini** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
   schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; lo stesso per VLC (il video coi colori YUV, i sottotitoli). Ogni altro disegno viene rifiutato con la ragione, e chi chiede
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).

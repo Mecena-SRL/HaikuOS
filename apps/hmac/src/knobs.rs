@@ -22,9 +22,12 @@ impl Knob { pub fn range(&mut self) -> &mut [f64; 3] { &mut self.range } pub fn 
 pub unsafe fn knob<'a>(o: Ref) -> &'a mut Knob { state::<Knob>(o, 4) }
 unsafe extern "C" fn gone_knob(o: Ref) { let k = knob(o); if k.cell != 0 && k.cell != o { objc_release(core::mem::take(&mut k.cell)); } if k.users > 0 { k.users -= 1; if k.host == o { k.host = 0; } coll::write(o, 4, 0); return; } for r in [k.text, k.rich, k.alt, k.hint, k.font, k.color, k.back, k.image, k.other, k.key, k.value, k.shape, k.menu] { objc_release(r); } lose::<Knob>(o, 4) }
 /// Va ridisegnato: una cella lo dice alla vista dove sta.
-pub unsafe fn redo(o: Ref) { let h = knob(o).host; let v = if h != 0 { h } else { o }; mark(v, bounds(v)) }
+pub unsafe fn redo(o: Ref) { let v = holder(o); if v != 0 { mark(v, bounds(v)) } }
+/// La tabella che sta riempiendo una casella per disegnarla: quello che cambia lì non chiede un altro disegno, se no non finisce mai.
+pub static mut FILL: Ref = 0;
+unsafe fn holder(o: Ref) -> Ref { let h = knob(o).host; let v = if h != 0 { h } else { o }; if v == FILL { 0 } else { v } }
 /// È cambiato anche lo spazio che gli serve.
-unsafe fn regrow(o: Ref) { redo(o); let h = knob(o).host; let v = if h != 0 { h } else { o }; if view(v).free { fit::loosen(v); } }
+unsafe fn regrow(o: Ref) { redo(o); let v = holder(o); if v != 0 && view(v).free { fit::loosen(v); } }
 pub unsafe fn font(o: Ref) -> Ref { let k = knob(o); if k.font == 0 { k.font = objc_retain(send!(&raw const text::NSFont as Ref, "systemFontOfSize:", 13.0f64)); } k.font }
 pub unsafe fn tint(c: [f64; 4]) -> Ref { send!(&raw const paint::NSColor as Ref, "colorWithSRGBRed:green:blue:alpha:", c[0], c[1], c[2], c[3]) }
 /// La scritta coi suoi caratteri, pronta da disegnare.

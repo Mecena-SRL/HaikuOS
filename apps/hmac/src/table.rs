@@ -154,7 +154,8 @@ unsafe fn walk(o: Ref, to: isize, more: bool) { count(o); let n = grid(o).rows a
 unsafe fn last(o: Ref) -> isize { let g = grid(o); match (g.picked.first(), g.picked.last()) { (Some(&a), Some(&z)) => if a < g.from { a as isize } else { z as isize }, _ => -1 } }
 
 /// La cella di una casella, col suo valore, pronta da disegnare.
-unsafe fn cell(o: Ref, c: usize, r: usize) -> Ref {
+unsafe fn cell(o: Ref, c: usize, r: usize) -> Ref { let old = core::mem::replace(&mut *&raw mut knobs::FILL, o); let k = filled(o, c, r); knobs::FILL = old; k }
+unsafe fn filled(o: Ref, c: usize, r: usize) -> Ref {
     let (g, col) = (grid(o), grid(o).cols[c]);
     let mut k = if responds(g.del, sel!("tableView:dataCellForTableColumn:row:")) { send!(g.del, "tableView:dataCellForTableColumn:row:", o, col, r) } else { 0 };
     if k == 0 { k = send!(col, "dataCellForRow:", r); }
