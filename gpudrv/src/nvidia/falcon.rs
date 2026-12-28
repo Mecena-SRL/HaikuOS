@@ -49,6 +49,9 @@ pub struct Falcon {
     fuse: u32,
 }
 
+/// Chi nelle Turing carica SEC2: non si accende né si spegne coi motori, e non ha un fusibile.
+const GSP_UNIT: Falcon = Falcon { name: "GSP", at: 0x11_0000, bit: 0, own: true, fuse: 0 };
+
 fn word(b: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
 }
@@ -492,8 +495,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.io.note(format_args!("memoria chiusa da {:#x} a {:#x} invece che da {:#x}", zone.0, zone.1, seal.zone));
             return Err(Error::Lost);
         }
-        let gsp = Falcon { name: "GSP", at: 0x11_0000, bit: 0, own: true, fuse: 0 };
-        files.last.as_ref().map_or(Ok(()), |g| self.guard(gsp, g, ram, Some((seal, false))))
+        files.last.as_ref().map_or(Ok(()), |g| self.guard(GSP_UNIT, g, ram, Some((seal, false))))
     }
 
     /// Carica FECS e GPCCS, che il motore di calcolo spegnendosi ha perso. `ram`: vedi `secure`.
@@ -537,7 +539,13 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Lascia tutto com'era prima di `secure`, per quanto si può. Il motore di calcolo è già spento.
     pub fn leave(&mut self, desk: &mut Desk, files: &Files, ram: &mut [u8]) {
         match desk {
-            Desk::Stays { f, .. } => self.sleep(*f),
+            Desk::Stays { f, .. } => {
+                self.sleep(*f);
+                // Fermo dall'accensione, ma vede ancora le nostre tabelle.
+                if self.gen >= Turing {
+                    self.sleep(GSP_UNIT);
+                }
+            }
             // Se non risponde, la scheda è già persa.
             Desk::Again { .. } => drop(self.again(desk, files, ram, false)),
         }

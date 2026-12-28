@@ -2407,7 +2407,7 @@ impl banco::Fake for Fake {
     fn silent(&self) -> bool {
         let d = self.0.borrow();
         let known = d.tlb.keys().chain(d.lists.keys()).any(|k| k.0 == d.top);
-        let small = if d.m.old() { d.cooled() && d.shut == (0, 0) } else { !d.m.alone || d.falcons[0].text.is_empty() };
+        let small = if d.m.old() { d.cooled() && d.shut == (0, 0) } else { (!d.m.alone || d.falcons[0].text.is_empty()) && (!d.m.new() || d.falcons[3].text.is_empty()) };
         d.regs[&0x200] & (FIFO | GRID | SEC2) == 0 && small && !known && d.own(d.top, 1024).iter().all(|w| *w == 0)
     }
 
