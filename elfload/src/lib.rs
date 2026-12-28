@@ -8,6 +8,9 @@
 #[cfg(test)]
 extern crate std;
 
+/// Oggetti rilocabili (driver chiusi).
+pub mod rel;
+
 const EI_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS32: u8 = 1;
 const ELFCLASS64: u8 = 2;
@@ -46,6 +49,8 @@ pub enum Error {
     OutOfRange,
     /// Salto all'entry negato: il programma non è isolato in memoria.
     NotIsolated,
+    /// Simbolo che nessuno sa fornire (oggetti rilocabili).
+    Missing,
 }
 
 /// Livello di isolamento richiesto prima di saltare all'entry.
