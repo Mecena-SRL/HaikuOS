@@ -450,6 +450,8 @@ mod tests {
         ("celt_st5", 2),
         ("celt_st25", 2),
         ("celt_noise", 2),
+        // Tanti bit che la ripartizione passa l'ultima riga della tabella.
+        ("celt_510k", 2),
         ("silk_nb", 2),
         ("silk_mb", 2),
         ("silk_wb40", 2),
@@ -481,6 +483,25 @@ mod tests {
             let worst = got.iter().zip(&want.data).map(|(a, b)| ((a.saturating_add(1 << 15) >> 16) - *b as i32).abs()).max().unwrap();
             std::println!("{name}: differenza massima {worst}");
             assert!(worst <= tol, "{name}: {worst}");
+        }
+    }
+
+    /// Un brano finisce dove finisce, non dove finisce l'ultimo pacchetto; e da un salto si arriva allo stesso punto.
+    #[test]
+    fn the_end_is_exact() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        for &(name, _) in FIXTURES {
+            let want = load(name).1.frames();
+            let mut s = crate::audio::Stream::open(std::fs::read(alloc::format!("{dir}opus_{name}.ogg")).unwrap()).unwrap();
+            let ch = s.channels as usize;
+            for from in [0, want / 2, want - 10] {
+                s.seek(from as u64);
+                let mut n = from;
+                while let Some(x) = s.next_q31() {
+                    n += x.len() / ch;
+                }
+                assert_eq!((n, s.frames), (want, want as u64), "{name} da {from}");
+            }
         }
     }
 
