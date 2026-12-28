@@ -1,5 +1,5 @@
 //! I disegni: le pipeline coi vertici e i pixel, ciò che l'app sceglie coi comandi, e i comandi che disegnano.
-use crate::comandi::{comandi, Comandi, Passo};
+use crate::comandi::{comandi, Comandi, Intorno};
 use crate::immagini::{colori, piani};
 use crate::istanza::Dispositivo;
 use crate::legami::Disposizione;
@@ -155,6 +155,8 @@ struct Sorgente {
     formati: Vec<Option<Formato>>,
     passi: u8,
     stampo: bool,
+    /// I vertici hanno qualcosa da salvare in memoria.
+    salva: bool,
     /// Per quale parte dei campioni il pixel si colora da capo, almeno.
     ogni: f32,
 }
@@ -191,9 +193,9 @@ impl Sorgente {
     }
 }
 impl Grafica {
-    /// Il programma per come si disegna adesso, e per le immagini legate.
-    pub fn scegli(&self, d: &Dispositivo, s: &Stato, conta: bool, gruppi: &[u32; GRUPPI as usize]) -> Option<&quadro::Programma> {
-        let veste = s.veste(&self.sorgente);
+    /// Il programma per come si disegna adesso, per ciò che si conta e si salva, e per le immagini legate.
+    pub fn scegli(&self, d: &Dispositivo, s: &Stato, i: &Intorno, gruppi: &[u32; GRUPPI as usize]) -> Option<&quadro::Programma> {
+        let veste = s.veste(&self.sorgente, i.salva.memorie.is_some());
         let mut vestiti = self.vestiti.lock().unwrap();
         let k = vestiti.iter().position(|v| v.veste == veste).unwrap_or_else(|| {
             let v = self.sorgente.vesti(d, veste).unwrap_or_else(|(veste, e)| {
@@ -206,7 +208,7 @@ impl Grafica {
         // SAFETY: nessuno la sposta e nessuno la cambia.
         let v = unsafe { &*(&raw const *vestiti[k]) };
         drop(vestiti);
-        let conta = conta && v.ordine;
+        let conta = i.pixel.is_some() && v.ordine;
         v.versioni.as_ref()?[!conta as usize].scegli(d, gruppi, |note| traduci(d, &self.sorgente.scrivi(&v.veste, note, conta)?))
     }
     pub fn libera(self, gpu: &mut dyn Gpu) {
@@ -353,9 +355,10 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     }
     let fase = |q| fasi.iter().find(|f| f.stage == q).map(|f| passo(f)).transpose();
     let vertici = fase(VK_SHADER_STAGE_VERTEX_BIT)?.ok_or(Errore::Rotto("un disegno senza vertici"))?;
-    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, ogni };
+    let salva = !vertici.p().salvati().0.is_empty();
+    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, formati: colorate, passi, stampo, salva, ogni };
     // Se la veste la dicono anche i comandi si aspetta il primo disegno.
-    let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente)).map_err(|e| e.1)?)] };
+    let vestiti = if SCRITTI.iter().any(|q| cambia(q.0)) { Vec::new() } else { vec![Box::new(sorgente.vesti(d, s.veste(&sorgente, salva)).map_err(|e| e.1)?)] };
     Ok(Grafica { sorgente, vestiti: Mutex::new(vestiti), stato: s, mobili: copie })
 }
 fn in_fila(t: VkPrimitiveTopology) -> Option<Fila> {
@@ -385,7 +388,7 @@ impl Stato {
     fn punti(&self) -> bool {
         self.fila == Fila::Punti || self.fila.forma() == Forma::Triangoli && self.riempi == Forma::Punti
     }
-    fn veste(&self, s: &Sorgente) -> Veste {
+    fn veste(&self, s: &Sorgente, salva: bool) -> Veste {
         let (forma, campioni) = (self.fila.forma(), 1u32 << self.lisci);
         let linee = forma == Forma::Linee || forma == Forma::Triangoli && self.riempi == Forma::Linee;
         let modo = Modo {
@@ -400,6 +403,7 @@ impl Stato {
             piena: self.piena,
             ultimo: self.ultimo,
             linea: if linee { self.linea } else { Linea::default() },
+            salva: salva && s.salva,
         };
         let uscita = |(f, c): (&Option<Formato>, &Colore)| {
             // Il nome di un'operazione fra bit è la sua tavola della verità. Con una di quelle nessuno sfuma.
@@ -527,8 +531,8 @@ impl Comandi {
     /// Un disegno con tutto ciò che è legato adesso; mancano solo i numeri dei vertici.
     fn modello(&mut self) -> Option<(&'static quadro::Programma, quadro::Disegno)> {
         let g = self.grafica()?;
-        let conta = self.conta.is_some();
-        let p = self.versione(0, |d, s, gruppi| g.scegli(d, s, conta, gruppi))?;
+        let i = self.intorno;
+        let p = self.versione(0, |d, s, gruppi| g.scegli(d, s, &i, gruppi))?;
         let costanti = self.tavola(0);
         let s = &self.stato;
         let d = quadro::Disegno {
@@ -552,7 +556,7 @@ impl Comandi {
             ..Default::default()
         };
         crate::racconta(3, || {
-            let v = self.stato.veste(&g.sorgente);
+            let v = self.stato.veste(&g.sorgente, i.salva.memorie.is_some());
             format!("{:?} {:?} {d:?}", v.modo, v.uscite)
         });
         Some((p, d))
@@ -569,40 +573,50 @@ fn con_indici(d: &quadro::Disegno, [da, larghi, ci_sono]: [u32; 3], [quanti, ist
 pub unsafe extern "system" fn vkCmdDraw(c: VkCommandBuffer, quanti: u32, istanze: u32, primo: u32, prima: u32) {
     let c = comandi(c);
     if let Some((p, d)) = c.modello() {
-        let d = con_vertici(&d, [quanti, istanze, primo, prima]);
-        let conta = c.conta;
-        c.dentro(move |c| c.disegna(p, &d, conta));
+        let (d, i) = (con_vertici(&d, [quanti, istanze, primo, prima]), c.intorno);
+        c.dentro(move |c| c.disegna(p, &d, i));
     }
 }
 pub unsafe extern "system" fn vkCmdDrawIndexed(c: VkCommandBuffer, quanti: u32, istanze: u32, primo: u32, piu: i32, prima: u32) {
     let c = comandi(c);
     if let Some((p, d)) = c.modello() {
-        let d = con_indici(&d, c.indici, [quanti, istanze, primo, piu as u32, prima]);
-        let conta = c.conta;
-        c.dentro(move |c| c.disegna(p, &d, conta));
+        let (d, i) = (con_indici(&d, c.indici, [quanti, istanze, primo, piu as u32, prima]), c.intorno);
+        c.dentro(move |c| c.disegna(p, &d, i));
     }
 }
-/// I numeri li dice la memoria, quando tocca a loro: `n` disegni, o quanti ne dice un'altra parola.
-unsafe fn da_memoria(c: VkCommandBuffer, b: VkBuffer, da: u64, n: u32, conta: Option<(VkBuffer, u64)>, passo: u32, indici: bool) {
-    let c = comandi(c);
-    let Some((p, modello)) = c.modello() else { return };
-    let risposta = c.conta;
-    let (da, conta, indici) = (((di::<Buffer>(b).da + da) / 4) as u32, conta.map(|(b, a)| ((di::<Buffer>(b).da + a) / 4) as u32), indici.then_some(c.indici));
+/// I numeri li dice la memoria, quando tocca a loro: `quali` chiede i disegni uno per uno.
+unsafe fn piu_tardi(c: VkCommandBuffer, quali: impl Fn(&Dispositivo, &quadro::Disegno, &mut dyn FnMut(quadro::Disegno)) + Send + Sync + 'static) {
+    let (c, quali) = (comandi(c), Arc::new(quali));
+    let (Some((p, modello)), i) = (c.modello(), c.intorno) else { return };
     c.dentro(move |c| {
-        let (Some(tela), modello) = (c.corso.as_ref().map(|c| c.tela(p)), modello.clone()) else { return };
-        c.passo(Passo::Ospite(Arc::new(move |d| {
+        let (Some(tela), modello, quali) = (c.corso.as_ref().map(|c| c.tela(p)), modello.clone(), quali.clone()) else { return };
+        let disegna = move |d: &Dispositivo| {
             let mut r = Registro::nuovo(tela.clone(), Misure::default());
-            r.conta(risposta);
-            let numeri = |k: u32| *(d.parole(da + k * (passo / 4), 5).as_ptr() as *const [u32; 5]);
-            for k in 0..conta.map_or(n, |q| d.parole(q, 1)[0].min(n)) {
-                let [a, b, c, e, _] = numeri(k);
-                let dis = indici.map_or_else(|| con_vertici(&modello, [a, b, c, e]), |i| con_indici(&modello, i, numeri(k)));
-                r.disegna(p, &quadro::Disegno { numero: k, ..dis });
-            }
+            r.conta(i.pixel);
+            r.salva(i.salva);
+            quali(d, &modello, &mut |d| r.disegna(p, &d));
             r.chiudi();
             d.disegna(&r);
-        })));
+        };
+        c.solo_se(i.se, |c| c.ospite(disegna));
     });
+}
+/// `n` disegni, o quanti ne dice un'altra parola.
+unsafe fn da_memoria(c: VkCommandBuffer, b: VkBuffer, da: u64, n: u32, conta: Option<(VkBuffer, u64)>, passo: u32, indici: bool) {
+    let (da, conta, indici) = (((di::<Buffer>(b).da + da) / 4) as u32, conta.map(|(b, a)| ((di::<Buffer>(b).da + a) / 4) as u32), indici.then_some(comandi(c).indici));
+    piu_tardi(c, move |d, modello, disegna| {
+        let numeri = |k: u32| *(d.parole(da + k * (passo / 4), 5).as_ptr() as *const [u32; 5]);
+        for k in 0..conta.map_or(n, |q| d.parole(q, 1)[0].min(n)) {
+            let [a, b, c, e, _] = numeri(k);
+            let dis = indici.map_or_else(|| con_vertici(modello, [a, b, c, e]), |i| con_indici(modello, i, numeri(k)));
+            disegna(quadro::Disegno { numero: k, ..dis });
+        }
+    });
+}
+/// Tanti vertici quanti ne sono stati salvati.
+pub unsafe extern "system" fn vkCmdDrawIndirectByteCountEXT(c: VkCommandBuffer, istanze: u32, prima: u32, b: VkBuffer, da: VkDeviceSize, meno: u32, passo: u32) {
+    let conto = ((di::<Buffer>(b).da + da) / 4) as u32;
+    piu_tardi(c, move |d, modello, disegna| disegna(con_vertici(modello, [d.parole(conto, 1)[0].saturating_sub(meno) / passo.max(1), istanze, 0, prima])));
 }
 pub unsafe extern "system" fn vkCmdDrawIndirect(c: VkCommandBuffer, b: VkBuffer, da: VkDeviceSize, n: u32, passo: u32) {
     da_memoria(c, b, da, n, None, passo, false);
