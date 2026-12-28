@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 26] = [
+pub const PROGS: [Prog; 27] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -59,7 +59,10 @@ pub const PROGS: [Prog; 26] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
+pub const RAPIDA: u8 = 26;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -853,7 +856,7 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
-        if op == 18 && h == 0 && self.prog == PAGINE {
+        if op == 18 && h == 0 && matches!(self.prog, PAGINE | RAPIDA) {
             // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
             match d.get(1..)? {
                 [] => self.fogli = off as usize,
@@ -962,7 +965,7 @@ impl Drop for Iso {
 
 impl App for Iso {
     fn fogli(&self) -> Option<usize> {
-        (self.prog == PAGINE).then_some(self.fogli)
+        matches!(self.prog, PAGINE | RAPIDA).then_some(self.fogli)
     }
     fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
         self.fascia = None;
