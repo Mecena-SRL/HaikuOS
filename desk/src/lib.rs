@@ -64,6 +64,7 @@ pub mod gruppo;
 pub mod elenco;
 pub mod stampa;
 pub mod stile;
+pub mod squillo;
 pub mod suono;
 pub mod ui;
 pub mod updates;

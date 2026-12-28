@@ -316,7 +316,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
-        crate::snd::volume(d.media.volume);
+        crate::snd::volume(d.volume_uscita());
         let ora = (haiku_desk::net::giro(), crate::nic::all().len());
         if ora != indirizzi {
             indirizzi = ora;

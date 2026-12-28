@@ -1764,7 +1764,7 @@ fn orologio_come_gnome() {
     assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
     d.tick(d.now + 2000);
     d.event(Event::Key(Key::Enter, Mods::NONE));
-    assert!(!d.voce_attiva());
+    assert!(!d.voce_attiva() && d.volume_uscita() == d.media.volume);
     let id = d.window_ids()[0];
     d.close(id);
     d.settle();
