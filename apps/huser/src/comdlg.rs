@@ -1,5 +1,5 @@
 //! `comdlg32`: le finestre di sistema che un programma può chiedere. Apri e Salva sono quelle della scrivania: il
-//! programma vede solo quello che la persona sceglie. Stampare non si può.
+//! programma vede solo quello che la persona sceglie. La stampa è in `print.rs`.
 use crate::*;
 use core::sync::atomic::AtomicU32;
 
@@ -149,14 +149,6 @@ w! {
     fn GetSaveFileNameW(p: *mut u8) -> i32 { choose(p, true, true) }
     fn GetSaveFileNameA(p: *mut u8) -> i32 { choose(p, true, false) }
     fn CommDlgExtendedError() -> u32 { WHY.load(Ordering::Relaxed) }
-    fn PrintDlgW(_p: *mut u8) -> i32 { 0 }
-    fn PrintDlgA(_p: *mut u8) -> i32 { 0 }
-    fn StartDocW(_d: usize, _p: *const u8) -> i32 { -1 }
-    fn StartDocA(_d: usize, _p: *const u8) -> i32 { -1 }
-    fn EndDoc(_d: usize) -> i32 { -1 }
-    fn StartPage(_d: usize) -> i32 { -1 }
-    fn EndPage(_d: usize) -> i32 { -1 }
-    fn AbortDoc(_d: usize) -> i32 { -1 }
     fn WinHelpW(_h: Hwnd, _f: usize, _c: u32, _d: usize) -> i32 { 0 }
     fn WinHelpA(_h: Hwnd, _f: usize, _c: u32, _d: usize) -> i32 { 0 }
 }

@@ -81,6 +81,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_EXT_4444_formats", 1),
     ("VK_EXT_border_color_swizzle", 1),
     ("VK_EXT_calibrated_timestamps", 2),
+    ("VK_EXT_conditional_rendering", 2),
     ("VK_EXT_custom_border_color", 12),
     ("VK_EXT_depth_clip_control", 1),
     ("VK_EXT_depth_clip_enable", 1),
@@ -93,6 +94,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_EXT_line_rasterization", 1),
     ("VK_EXT_load_store_op_none", 1),
     ("VK_EXT_pipeline_creation_cache_control", 3),
+    ("VK_EXT_primitives_generated_query", 1),
     ("VK_EXT_private_data", 1),
     ("VK_EXT_provoking_vertex", 1),
     ("VK_EXT_robustness2", 1),
@@ -100,6 +102,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_EXT_shader_demote_to_helper_invocation", 1),
     ("VK_EXT_subgroup_size_control", 2),
     ("VK_EXT_tooling_info", 1),
+    ("VK_EXT_transform_feedback", 1),
     ("VK_EXT_vertex_attribute_divisor", 3),
 ];
 unsafe fn estensioni(e: &[(&str, u32)], n: *mut u32, p: *mut VkExtensionProperties) -> VkResult {
@@ -266,7 +269,12 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipEnableFeaturesEXT: depthClipEnable),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipControlFeaturesEXT: depthClipControl),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT => si!(p, VkPhysicalDeviceProvokingVertexFeaturesEXT: provokingVertexLast),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT => si!(p, VkPhysicalDeviceProvokingVertexFeaturesEXT: provokingVertexLast transformFeedbackPreservesProvokingVertex),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT => si!(p, VkPhysicalDeviceTransformFeedbackFeaturesEXT: transformFeedback),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT => {
+                si!(p, VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT: primitivesGeneratedQuery primitivesGeneratedQueryWithRasterizerDiscard)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT => si!(p, VkPhysicalDeviceConditionalRenderingFeaturesEXT: conditionalRendering),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT => {
                 si!(p, VkPhysicalDeviceLineRasterizationFeaturesEXT: rectangularLines bresenhamLines smoothLines stippledRectangularLines stippledBresenhamLines stippledSmoothLines)
             }
@@ -454,7 +462,14 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties2(s: VkPhysicalDevice
                 si!(p, VkPhysicalDeviceExtendedDynamicState3PropertiesEXT: dynamicPrimitiveTopologyUnrestricted)
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT => {
-                pulita::<VkPhysicalDeviceProvokingVertexPropertiesEXT>(p).provokingVertexModePerPipeline = VK_TRUE;
+                si!(p, VkPhysicalDeviceProvokingVertexPropertiesEXT: provokingVertexModePerPipeline transformFeedbackPreservesTriangleFanProvokingVertex)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
+                let i = pulita::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>(p);
+                (i.maxTransformFeedbackStreams, i.maxTransformFeedbackBuffers) = (1, h3d::programmi::SALVATE as u32);
+                i.maxTransformFeedbackBufferSize = di::<Scheda>(s as u64).memoria / 2;
+                (i.maxTransformFeedbackStreamDataSize, i.maxTransformFeedbackBufferDataSize, i.maxTransformFeedbackBufferDataStride) = (512, 512, 2048);
+                (i.transformFeedbackQueries, i.transformFeedbackDraw) = (VK_TRUE, VK_TRUE);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES_EXT => {
                 pulita::<VkPhysicalDeviceLineRasterizationPropertiesEXT>(p).lineSubPixelPrecisionBits = 8;

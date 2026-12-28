@@ -10,7 +10,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use h3d::formati::{Formato, Numeri};
-use h3d::programmi::{Fase, Pixel, Tinta, Vertice};
+use h3d::programmi::{Fase, Pixel, Salvati, Tinta, Vertice};
 use haiku_gpu::typed::Writer;
 
 /// Di una fila di dati dei vertici: da che byte comincia, quanti sono, quanti da un vertice all'altro.
@@ -108,7 +108,12 @@ impl Fase for Disegno<'_> {
         if self.simmetrica {
             posto[2] = (posto[2] + posto[3]) * 0.5;
         }
-        (posto, self.passano.iter().map(|c| valore(*c)).collect())
+        let salvati = self.vertici.salvati().0.into_iter().map(|(k, _)| k.and_then(|k| esce.get(k)).map_or(v.g.k(0.0), |v| v.bits()));
+        (posto, self.passano.iter().map(|c| valore(*c)).chain(salvati).collect())
+    }
+    fn salvati(&self) -> Salvati {
+        let (quali, passi) = self.vertici.salvati();
+        Salvati { quali: quali.into_iter().map(|q| q.1).collect(), passi }
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let g = p.g;
@@ -220,7 +225,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
     fn entra(&self, g: &'a Writer, n: &Numero, punto: usize, dove: Option<Dove<'a>>) -> Esito<U<'a>> {
         let p = self.p;
         // Quanto è lontano da quello che si colora: il pixel accanto, e un altro posto dentro al pixel.
-        let mut sposta = [1, 2].map(|asse| (asse == punto).then(|| p.verso()[asse - 1]));
+        let mut sposta = [1, 2].map(|asse| (punto & asse != 0).then(|| p.verso()[asse - 1]));
         let dentro = match dove.or((n.punto == Punto::Coperto).then_some(Dove::Coperto)) {
             Some(Dove::Coperto) => Some(p.coperto()),
             Some(Dove::Campione(s)) => Some(p.campione(s)),

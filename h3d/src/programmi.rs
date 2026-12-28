@@ -60,6 +60,9 @@ pub const TRATTI: u32 = 39;
 pub const STRADA: u32 = 40;
 /// Quanti indici ci sono.
 pub const QUANTI: u32 = 41;
+/// Per chi salva i vertici in memoria: dove ha scritto [`figure`], e quante istanze sono di pezzi già fatti.
+pub const SALVA: u32 = 42;
+pub const SALTATE: u32 = 43;
 
 /// Parole di un triangolo pronto. Prima i segni: nei 16 bit bassi il disegno, poi…
 pub const TRI: u32 = 32;
@@ -153,6 +156,8 @@ pub struct Modo {
     pub ultimo: bool,
     /// Come si fanno le linee e i contorni.
     pub linea: Linea,
+    /// I vertici si salvano anche nella memoria dell'app ([`Fase::salvati`]).
+    pub salva: bool,
 }
 /// Come si fa una linea.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1086,8 +1091,11 @@ fn vede<'a>(g: &'a Writer, modo: Modo) {
 pub trait Fase {
     /// Quanti numeri un vertice dà a chi colora, oltre alla posizione.
     fn valori(&self) -> u32;
-    /// La posizione (`x`, `y`, `z`, `w`, come in Vulkan) e i valori.
+    /// La posizione (`x`, `y`, `z`, `w`, come in Vulkan) e i valori, poi quelli da salvare.
     fn vertice<'a>(&self, v: &Vertice<'a>) -> ([F<'a>; 4], Vec<F<'a>>);
+    fn salvati(&self) -> Salvati {
+        Salvati::default()
+    }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a>;
     /// Butta dei pixel con [`Tinta::scarta`]?
     fn scarta(&self) -> bool {
@@ -1113,6 +1121,16 @@ pub trait Fase {
     fn scrive(&self) -> bool {
         false
     }
+}
+
+/// Memorie in cui si possono salvare i vertici.
+pub const SALVATE: usize = 4;
+/// I numeri di un vertice da salvare ([`Modo::salva`]): di ognuno in quale memoria, e a che parola del vertice. E quante parole ha un
+/// vertice in ogni memoria (0 = non si usa).
+#[derive(Clone, Debug, Default)]
+pub struct Salvati {
+    pub quali: Vec<[u32; 2]>,
+    pub passi: [u32; SALVATE],
 }
 
 /// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, quali campioni si tengono (un
@@ -1236,9 +1254,69 @@ fn compie<'a>(g: &'a Writer, [a, b]: [U<'a>; 2], tanti: U<'a>, servono: U<'a>) -
     [a | a << 1 | due.sel(a << 2, 0) | presto, b | b << 1 | a >> 31 | due.sel(b << 2 | a >> 30, 0)].map(|v| !v)
 }
 
+/// Dell'indice `fine` in una striscia che riparte: da quale comincia la sua striscia, se compie una figura, e quante ce ne sono prima.
+fn ripresa<'a>(g: &'a Writer, segni: Buf<'a>, riprese: U<'a>, fine: U<'a>, servono: U<'a>) -> (U<'a>, B<'a>, U<'a>) {
+    let (qui, primo, bit, alto) = (riprese + (fine >> 6) * 4, fine & !63, g.k(1u32) << fine, (fine & 32).ne(0));
+    let [a, b, aperta, altre] = [0, 1, 2, 3].map(|k| segni.at(qui + k));
+    let sotto = |[a, b]: [U<'a>; 2]| [a & alto.sel(NESSUNO, bit - 1), b & alto.sel(bit - 1, 0)];
+    let r = sotto([a, b]);
+    let da = (r[0] | r[1]).ne(0).sel(primo + ultimo(r) + 1, aperta);
+    let intera = (alto.sel(b, a) & bit).eq(0) & (fine - da).ge(servono);
+    let [a, b] = sotto(compie(g, [a, b], primo - aperta, servono));
+    (da, intera, altre + a.ones() + b.ones())
+}
+
+/// Un filo solo, prima dei vertici di un disegno: conta le figure che escono, e quante ne stanno nelle memorie in cui si salvano. Lascia
+/// ai vertici quel numero, quante ce ne sono in un'istanza, e da che parola di ogni memoria si comincia.
+///
+/// Memorie: 0 quella dell'app, 1 i segni delle strisce che ripartono. Parametri: quante figure ha al più un'istanza, le istanze, i
+/// vertici di una figura, i segni della striscia; dove si lascia ciò che serve ai vertici, e dove l'app dice le memorie: la prima parola
+/// delle quattro, quanti byte hanno, quanti sono pieni. Poi a che parole si sommano, a 64 bit, le figure salvate (e subito dopo quelle da
+/// salvare) e quelle uscite. In fondo i passi di [`Salvati`]. Ciò che non serve è `!0`.
+pub fn figure() -> Shader {
+    Shader::write(1, |g| {
+        let [al_piu, istanze, vertici, riprese, dove, memorie, salvate, uscite, a, b, c, d] = g.params();
+        let passi = [a, b, c, d];
+        let (viva, segni) = (g.buf(0), g.buf(1));
+        let una = g.either(riprese.eq(NESSUNO), || al_piu, || {
+            let (_, intera, prima) = ripresa(g, segni, riprese, al_piu + vertici - 2, vertici - 1);
+            prima + intera.sel(1u32, 0u32)
+        });
+        let tutte = [una * istanze, una.mul_hi(istanze)];
+        let conta = |dove: U<'_>, n: [U<'_>; 2]| {
+            g.when(dove.ne(NESSUNO), || {
+                let basso = viva.at(dove) + n[0];
+                viva.put(dove, basso);
+                viva.put(dove + 1, viva.at(dove + 1) + n[1] + basso.lt(n[0]).sel(1u32, 0u32));
+            });
+        };
+        conta(uscite, tutte);
+        g.when(memorie.ne(NESSUNO), || {
+            let stanno = g.var(tutte[1].eq(0).sel(tutte[0], NESSUNO));
+            let pieni = [0, 1, 2, 3].map(|k| viva.at(memorie + 8 + k));
+            for k in 0..SALVATE {
+                g.when(passi[k].ne(0), || {
+                    let byte = viva.at(memorie + 4 + k as u32);
+                    stanno.set(stanno.get().min((byte.max(pieni[k]) - pieni[k]) / (passi[k] * vertici * 4)));
+                });
+            }
+            let stanno = stanno.get();
+            segni.put(dove, stanno);
+            segni.put(dove + 1, una);
+            for k in 0..SALVATE {
+                segni.put(dove + 2 + k as u32, viva.at(memorie + k as u32) + (pieni[k] >> 2));
+                viva.put(memorie + 8 + k as u32, pieni[k] + stanno * vertici * passi[k] * 4);
+            }
+            conta(salvate, [stanno, g.k(0)]);
+            conta(salvate.eq(NESSUNO).sel(NESSUNO, salvate + 2), tutte);
+        });
+    })
+}
+
 /// Un filo per angolo: sceglie il vertice, chiama il programma dell'app e mette via ciò che dà.
 ///
-/// Memorie: 0 quella dell'app, 1 i disegni, 2 gli angoli, 3 quella dell'app, dove si scrive, 4 i segni delle strisce che ripartono.
+/// Memorie: 0 quella dell'app, 1 i disegni, 2 gli angoli, 3 quella dell'app, dove si scrive, 4 i segni delle strisce che ripartono e ciò
+/// che lascia [`figure`].
 pub fn vertici(app: &dyn Fase, modo: Modo) -> Shader {
     // Una funzione con un nome: i valori della lingua vivono quanto chi scrive.
     fn corpo<'a>(g: &'a Writer, app: &dyn Fase, modo: Modo) {
@@ -1266,14 +1344,10 @@ pub fn vertici(app: &dyn Fase, modo: Modo) -> Shader {
                 // L'indice che compie la figura, e quello da cui comincia la sua striscia.
                 let (fine, da, riprese) = (t + servono, g.var(0u32), p(RIPRESE));
                 g.when(riprese.ne(NESSUNO), || {
-                    let (qui, primo, bit, alto) = (riprese + (fine >> 6) * 4, fine & !63, g.k(1u32) << fine, (fine & 32).ne(0));
-                    let [a, b, aperta, altre] = [0, 1, 2, 3].map(|k| segni.at(qui + k));
-                    let sotto = |[a, b]: [U<'a>; 2]| [a & alto.sel(NESSUNO, bit - 1), b & alto.sel(bit - 1, 0)];
-                    let r = sotto([a, b]);
-                    da.set((r[0] | r[1]).ne(0).sel(primo + ultimo(r) + 1, aperta));
-                    intera.set((alto.sel(b, a) & bit).eq(0) & (fine - da.get()).ge(servono));
-                    let [a, b] = sotto(compie(g, [a, b], primo - aperta, g.k(servono)));
-                    figura.set(altre + a.ones() + b.ones());
+                    let (inizio, c_e, prima) = ripresa(g, segni, riprese, fine, g.k(servono));
+                    da.set(inizio);
+                    intera.set(c_e);
+                    figura.set(prima);
                 });
                 // In una striscia nei dispari si scambiano gli ultimi due, così girano tutti dalla stessa parte.
                 let (ventaglio, dispari) = (fila.eq(Fila::Ventaglio as u32), ((fine - servono - da.get()) & 1).ne(0) & fila.eq(Fila::Striscia as u32));
@@ -1287,7 +1361,19 @@ pub fn vertici(app: &dyn Fase, modo: Modo) -> Shader {
                 let v = g.either(larghi.eq(0), || v, || indice(g, mem, [p(INDICI), larghi, p(QUANTI)], v));
                 let (primo, prima) = (p(VERTICE), p(PRIMA));
                 let (posto, valori) = app.vertice(&Vertice { g, mem, viva, costanti: p(COSTANTI), indice: v + primo, istanza: istanza + prima, primo, prima, figura: figura.get(), numero: p(NUMERO) });
-                posto.into_iter().chain(valori).take(4 + app.valori() as usize).enumerate().for_each(|(k, v)| angoli.put(dove + k as u32, v));
+                let (tutti, suoi) = (posto.into_iter().chain(valori).collect::<Vec<_>>(), 4 + app.valori() as usize);
+                (0..).zip(tutti.iter().take(suoi)).for_each(|(k, v)| angoli.put(dove + k, *v));
+                if modo.salva {
+                    let (salvati, qui) = (app.salvati(), |k: u32| segni.at(p(SALVA) + k));
+                    let figura = (istanza + p(SALTATE)) * qui(1) + figura.get();
+                    g.when(figura.lt(qui(0)), || {
+                        // In memoria i vertici stanno nell'ordine in cui sono arrivati, senza girare.
+                        let n = figura * forma as u32 + gira(g.k(2));
+                        for (&[m, parola], v) in salvati.quali.iter().zip(&tutti[suoi..]) {
+                            viva.put(qui(2 + m) + n * salvati.passi[m as usize] + parola, *v);
+                        }
+                    });
+                }
             });
         });
     }
