@@ -220,6 +220,8 @@ pub struct Files {
     toast_r: Rect,
     /// (arrivato, c'era già): tenuti entrambi, il biglietto offre «Sostituisci».
     doppi: Vec<(Id, Id)>,
+    /// Ricerca nei testi già fatta, per (`Fs::gen`, parole): `elenca` passa di qui a ogni disegno.
+    nel_testo: core::cell::RefCell<(u32, String, Vec<Id>)>,
     /// Pannello Informazioni: pallini, stelle e commento del file mostrato.
     tag_r: Vec<(Rect, u8)>,
     star_r: Vec<(Rect, u8)>,
@@ -310,6 +312,7 @@ impl Files {
             toast: None,
             toast_r: Rect::default(),
             doppi: Vec::new(),
+            nel_testo: Default::default(),
             tag_r: Vec::new(),
             star_r: Vec::new(),
             note_r: Rect::default(),
@@ -513,7 +516,11 @@ impl Files {
             let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
-                v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
+                let mut c = self.nel_testo.borrow_mut();
+                if c.0 != fs.gen || c.1 != q {
+                    *c = (fs.gen, q.into(), fs.search_content(q, usize::MAX).into_iter().map(|h| h.0).collect());
+                }
+                v.extend(c.2.iter().copied().filter(|&i| fs.is_within(i, base)).take(300));
             }
             let filtri: Vec<_> = filtri.iter().map(|f| haiku_testo::filtro(f)).collect();
             v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
@@ -1795,7 +1802,13 @@ impl App for Files {
         if gone {
             self.toast = None;
         }
-        core::mem::take(&mut self.dirty) | gone
+        // Se ciò che si poteva sostituire non c'è più, il suo biglietto se ne va.
+        let vano = !self.doppi.is_empty() && !self.doppi.iter().any(|d| cx.fs.exists(d.0) && !cx.fs.nel_cestino(d.0));
+        if vano {
+            self.doppi.clear();
+            self.toast = None;
+        }
+        core::mem::take(&mut self.dirty) | gone | vano
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
@@ -2739,6 +2752,7 @@ impl App for Files {
             MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
             MenuItem::new("Ordina per dimensione", "", 128).on(self.sort == Sort::Size),
             MenuItem::new("Ordina per tipo", "", 129).on(self.sort == Sort::Kind),
+            MenuItem::new("Ordine inverso", "", 172).on(self.desc),
             MenuItem::sep(),
         ];
         vista.extend(GROUPS.iter().enumerate().map(|(i, (g, n))| MenuItem::new(n, "", 161 + i as u16).on(self.group == *g)));
@@ -2913,6 +2927,7 @@ impl App for Files {
                 self.side_over &= !self.info;
             }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
+            172 => self.desc = !self.desc,
             130 => self.back(),
             131 => self.forward(),
             132 => self.go_up(cx.fs),

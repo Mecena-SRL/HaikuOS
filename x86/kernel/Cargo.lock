@@ -624,6 +624,7 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-griglia",
  "haiku-gui",
  "haiku-md",
  "haiku-messaggi",
@@ -634,6 +635,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-print",
  "haiku-scarta",
  "haiku-server",
  "haiku-setup",
@@ -710,6 +712,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-griglia"
+version = "0.1.0"
+dependencies = [
+ "haiku-office",
+ "libm",
+]
+
+[[package]]
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
@@ -763,6 +773,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-office",
  "haiku-pkg",
+ "haiku-print",
  "haiku-profile",
  "haiku-ps2",
  "haiku-ptp",
@@ -887,6 +898,13 @@ name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-print"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
