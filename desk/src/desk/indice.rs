@@ -112,10 +112,11 @@ pub fn famiglie() -> Vec<Scaffale> {
         s("Scrivere e file", &[Files, Notes, Editor, Base, Dictionary, Fonts]),
         s("Parlare", &[Mail, Messages, Phone, Browser, Contacts]),
         s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords]),
-        s("Guardare e giocare", &[Photos, Music, Diapason, Camera, Preview, Studio, Isolata]),
+        s("Guardare e giocare", &[Photos, Music, Diapason, Camera, Preview, Isolata]),
         s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina]),
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
+    v[3].voci.push(Voce::Cartella("Giochi".into(), vec![Studio, Chess, Cards, Wilkanoid, Ottone, Kart]));
     v
 }
 
@@ -232,7 +233,15 @@ impl Desk {
         for a in app_di(&fam).into_iter().chain(self.live.then_some(AppKind::Setup)).filter(|a| !viste.contains(a)).collect::<Vec<_>>() {
             let casa = fam.iter().find(|s| app_di(core::slice::from_ref(s)).contains(&a)).map_or("Sistema", |s| &s.nome);
             let i = self.scaffali.iter().position(|s| s.nome == casa).unwrap_or(self.scaffali.len() - 1);
-            self.scaffali[i].voci.push(Voce::App(a));
+            let cartella = fam.iter().flat_map(|s| &s.voci).find(|v| matches!(v, Voce::Cartella(_, w) if w.contains(&a)));
+            let voci = &mut self.scaffali[i].voci;
+            match cartella {
+                Some(Voce::Cartella(nome, _)) if nome == "Giochi" => match voci.iter_mut().find(|v| matches!(v, Voce::Cartella(n, _) if n == nome)) {
+                    Some(Voce::Cartella(_, w)) => w.push(a),
+                    _ => voci.push(Voce::Cartella(nome.clone(), vec![a])),
+                },
+                _ => voci.push(Voce::App(a)),
+            }
         }
         for a in mie.into_iter().filter(|a| !viste.contains(a)) {
             match self.scaffali.iter_mut().find(|s| s.nome == INSTALLATE) {

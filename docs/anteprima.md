@@ -1,0 +1,43 @@
+# Anteprima
+
+Visualizza immagini, PDF e documenti. Riferimenti: Okular (KDE) e Anteprima del Mac.
+
+## Motore PDF (`apps/pdfcore`)
+
+Nostro, `no_std`, pensato per girare nell'app isolata: il PDF è un dato non fidato.
+
+- **Legge**: tabella rotta o assente (scorre il file), flussi di oggetti, aggiornamenti in coda; password RC4, AES-128, AES-256.
+- **Filtri**: Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITT (scansioni), JPEG.
+- **Caratteri**: TrueType, CFF, Type1, Type3, CID; quelli non inclusi con Liberation.
+- **Disegno**: tracciati, tratteggi, ritagli, trasparenze e fusioni, maschere morbide, gruppi, motivi, sfumature, immagini.
+- **Sopra la pagina**: moduli e note (il loro aspetto), evidenziature; sommario, collegamenti, lettere con la posizione.
+
+Non legge: immagini JBIG2 e JPEG 2000 (riquadro grigio), sfumature a maglie (tinta piatta), caratteri cinesi e giapponesi non inclusi nel file.
+
+Confronto: `cargo run --release --example render -- file.pdf cartella 72` contro `pdftoppm -r 72`.
+Il 28/12/2026 pagine di reportlab, Chromium, LibreOffice, pdfLaTeX, Ghostscript e scansioni a 1 bit sono risultate praticamente identiche.
+
+Robustezza: `PDF_DIR=cartella GIRI=60000 cargo test --release --test robusto`.
+
+## PDF nell'app isolata (`apps/pagine`)
+
+Programma a parte, col nome di Anteprima (`PAGINE` in `desk/src/apps/iso.rs`): permessi solo schermo e tasti, vede
+il file che gli si dà. Solo x86-64. Legge il file intero (op 17, al più 16 MB), disegna le pagine in una bitmap che
+il sistema mostra sopra lo sfondo (immagine con handle 0); testi, pannello ed evidenziature sono comandi.
+
+**C'è**: scorrimento continuo, zoom (Ctrl + e −, Ctrl 0, pagina intera), miniature (F9) e sommario, password,
+cerca nel titolo (spazi e maiuscole non contano), selezione col mouse, Copia (senza scelta: la pagina), Ctrl A,
+collegamenti interni, evidenzia (Ctrl H o la matita: scritta in coda al file, la vedono anche gli altri lettori),
+Annulla (Ctrl Z, finché la finestra è aperta), giorno e sera.
+
+**Moduli, testo e firma**: clic su un campo e si scrive (Invio conferma, Tab passa al successivo), clic su una
+casella o un bottone di scelta lo accende. «Aggiungi testo» (Ctrl T) scrive dove si clicca, anche sui fogli senza
+campi. «Firma» (Ctrl M): si disegna una volta (resta nella cartella dell'app) e si posa con un clic. Tutto va in
+coda al file come annotazioni standard (`apps/pdfcore/src/edit.rs`). Non è una firma digitale con certificato.
+
+**Manca**: togliere o spostare quel che si è aggiunto prima, modificare un PDF protetto, elenchi a tendina e
+campi su più righe nei moduli, incollare in un campo, scrivere caratteri fuori dall'Europa occidentale; stampa delle pagine vere; riordina e unisci; segnalibri e presentazione (l'Anteprima
+interna, per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100%
+(la bitmap è in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
+
+Provato in QEMU il 28/12/2026: apertura, password AES-256, cerca, selezione, copia e incolla, zoom, F9, sera.

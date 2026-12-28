@@ -3,6 +3,7 @@
 //! del segno di Carta`, messi e tolti qui nell'XML del pacchetto.
 use super::elenchi::{attr, tags};
 use super::figure::{parte, rifai};
+use super::rimandi;
 use super::tabelle::metti;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -143,19 +144,20 @@ fn leggi_odt(x: Vec<u8>) -> Vec<u8> {
 
 /// Toglie i segni dalle righe lette e li mette sulle lettere.
 pub fn applica(lines: &mut [String], runs: &mut [Vec<Segno>]) {
-    let mut ora = 0;
+    let (mut ora, mut link) = (0, 0);
     for (l, r) in lines.iter_mut().zip(runs) {
-        if ora == 0 && !l.chars().any(|c| alto(c).is_some()) {
+        if ora == 0 && !l.chars().any(|c| alto(c).is_some() || rimandi::link(c).is_some()) {
             continue;
         }
         let (mut nl, mut nr) = (String::new(), Vec::new());
         for (j, c) in l.chars().enumerate() {
             match alto(c) {
                 Some(k) => ora = k,
+                None if rimandi::link(c).is_some() => link = rimandi::link(c).unwrap_or(0) << 25,
                 None => {
                     nl.push(c);
                     // Il segno di cella non ha carattere.
-                    nr.push(r.get(j).copied().unwrap_or(0) | if c == haiku_carta::table::CELLA { 0 } else { ora });
+                    nr.push(r.get(j).copied().unwrap_or(0) | if c == haiku_carta::table::CELLA { 0 } else { ora | link });
                 }
             }
         }
@@ -166,11 +168,17 @@ pub fn applica(lines: &mut [String], runs: &mut [Vec<Segno>]) {
 /// Le righe da esportare, coi segni dove carattere, grandezza o barrato cambiano (l'interlinea va al
 /// paragrafo, non nel testo).
 pub fn segnate(lines: &[String], runs: &[Vec<Segno>]) -> (Vec<String>, Vec<Vec<Segno>>) {
-    let mut ora = 0;
+    let (mut ora, mut link) = (0, 0);
     lines.iter().zip(runs).map(|(l, r)| {
         let (mut nl, mut nr) = (String::new(), Vec::new());
         for (j, c) in l.chars().enumerate() {
             let k = r.get(j).copied().unwrap_or(0);
+            let l = k >> 25;
+            if l != link {
+                link = l;
+                nl.push(char::from_u32(rimandi::LINK + l).unwrap_or(' '));
+                nr.push(k);
+            }
             if k & RUN_X & !RUN_L != ora {
                 ora = k & RUN_X & !RUN_L;
                 nl.push(segno(ora));
@@ -178,6 +186,10 @@ pub fn segnate(lines: &[String], runs: &[Vec<Segno>]) -> (Vec<String>, Vec<Vec<S
             }
             nl.push(c);
             nr.push(k);
+        }
+        if core::mem::take(&mut link) != 0 {
+            nl.push(char::from_u32(rimandi::LINK).unwrap_or(' '));
+            nr.push(0);
         }
         (nl, nr)
     }).unzip()
@@ -364,15 +376,19 @@ pub fn scrivi(data: Vec<u8>, odt_: bool, c: &Carta) -> Option<Vec<u8>> {
     let q = &c.t.side;
     let righe: Vec<Segno> = q.runs.iter().map(|r| r.first().copied().unwrap_or(0)).collect();
     let bordi = !q.testa.is_empty() || !q.piede.is_empty() || q.numeri;
-    if !bordi && !q.runs.iter().flatten().any(|&k| k & RUN_X != 0) {
+    let f = q.foglio;
+    // Margini in twip (2, 1, 3 cm) e in cm per Writer.
+    let (tw, cm) = [(1134, 2.0), (567, 1.0), (1701, 3.0)][(f & 3) as usize % 3];
+    let (pw, ph, lw, lh) = if f & 4 != 0 { (16838, 11906, "29.7cm", "21cm") } else { (11906, 16838, "21cm", "29.7cm") };
+    if !bordi && f == 0 && !q.runs.iter().flatten().any(|&k| k & RUN_X != 0) {
         return Some(data);
     }
     let (testa, piede) = (esc(&q.testa), esc(&q.piede));
     let numero = if q.numeri { if odt_ { "<text:page-number text:select-page=\"current\">1</text:page-number>" } else { "<w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple>" } } else { "" };
     let punto = if q.numeri && !piede.is_empty() { " · " } else { "" };
     let mut extra = Vec::new();
-    if bordi && odt_ {
-        let s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\"><office:automatic-styles><style:page-layout style:name=\"Pagina\"><style:page-layout-properties fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" fo:margin=\"2cm\"/><style:header-style><style:header-footer-properties fo:min-height=\"0.6cm\"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height=\"0.6cm\"/></style:footer-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"Pagina\"><style:header><text:p>{testa}</text:p></style:header><style:footer><text:p>{piede}{punto}{numero}</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>");
+    if (bordi || f != 0) && odt_ {
+        let s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\"><office:automatic-styles><style:page-layout style:name=\"Pagina\"><style:page-layout-properties fo:page-width=\"{lw}\" fo:page-height=\"{lh}\" fo:margin=\"{cm}cm\"/><style:header-style><style:header-footer-properties fo:min-height=\"0.6cm\"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height=\"0.6cm\"/></style:footer-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"Pagina\"><style:header><text:p>{testa}</text:p></style:header><style:footer><text:p>{piede}{punto}{numero}</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>");
         extra.push((String::from("styles.xml"), s.into_bytes()));
     } else if bordi {
         const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
@@ -394,10 +410,19 @@ pub fn scrivi(data: Vec<u8>, odt_: bool, c: &Carta) -> Option<Vec<u8>> {
                 }
                 *b = s.into_bytes();
             }
+            if f != 0 {
+                let verso = if f & 4 != 0 { " w:orient=\"landscape\"" } else { "" };
+                let pagina = format!("<w:pgSz w:w=\"{pw}\" w:h=\"{ph}\"{verso}/><w:pgMar w:top=\"{tw}\" w:right=\"{tw}\" w:bottom=\"{tw}\" w:left=\"{tw}\" w:header=\"567\" w:footer=\"567\" w:gutter=\"0\"/>");
+                let mut s = String::from_utf8_lossy(b).into_owned();
+                if !s.contains("</w:sectPr></w:body>") {
+                    s = s.replace("</w:body>", "<w:sectPr></w:sectPr></w:body>");
+                }
+                *b = s.replace("</w:sectPr>", &format!("{pagina}</w:sectPr>")).into_bytes();
+            }
         }
         "[Content_Types].xml" if bordi && !odt_ => metti(b, "</Types>", &format!("<Override PartName=\"/word/header1.xml\" ContentType=\"{TIPO}header+xml\"/><Override PartName=\"/word/footer1.xml\" ContentType=\"{TIPO}footer+xml\"/>")),
         "word/_rels/document.xml.rels" if bordi => metti(b, "</Relationships>", &format!("<Relationship Id=\"testa\" Type=\"{REL}/header\" Target=\"header1.xml\"/><Relationship Id=\"piede\" Type=\"{REL}/footer\" Target=\"footer1.xml\"/>")),
-        "META-INF/manifest.xml" if bordi => metti(b, "</manifest:manifest>", "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>"),
+        "META-INF/manifest.xml" if bordi || f != 0 => metti(b, "</manifest:manifest>", "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>"),
         _ => {}
     })
 }
@@ -424,6 +449,27 @@ fn parole(x: &[u8]) -> (String, bool) {
     }
     let s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
     (s.trim().trim_end_matches('·').trim().into(), numero)
+}
+
+/// Margini e verso del foglio di un pacchetto (come `Rich::foglio`).
+pub fn foglio(data: &[u8], odt: bool) -> u8 {
+    let x = parte(data, if odt { "styles.xml" } else { "word/document.xml" }).unwrap_or_default();
+    let (mut margine, mut orizzontale) = (None, false);
+    for (a, b, n) in tags(&x) {
+        let t = &x[a..b];
+        let v = |k| testo(attr(t, k));
+        match n {
+            b"w:pgMar" => margine = margine.or(v("w:left").parse::<f32>().ok().map(|t| t / 567.0)),
+            b"w:pgSz" => orizzontale |= v("w:orient") == "landscape",
+            b"style:page-layout-properties" => {
+                let cm = |k| v(k).strip_suffix("cm").and_then(|s| s.parse::<f32>().ok()).or_else(|| v(k).strip_suffix("in").and_then(|s| s.parse::<f32>().ok()).map(|i| i * 2.54));
+                margine = margine.or(cm("fo:margin-left").or_else(|| cm("fo:margin")));
+                orizzontale |= cm("fo:page-width").zip(cm("fo:page-height")).is_some_and(|(w, h)| w > h);
+            }
+            _ => {}
+        }
+    }
+    margine.map_or(0, |m| if m < 1.5 { 1 } else if m > 2.8 { 2 } else { 0 }) | (orizzontale as u8) << 2
 }
 
 /// Intestazione, piè e numeri di pagina del pacchetto: (testa, piede, numeri).
@@ -464,7 +510,7 @@ mod tests {
         // barrato, con le grazie a 24 pt, interlinea 1,5; poi normale; poi fisso in una tabella.
         let grosso = char::from_u32(0xE600 + 1 + (2 << 1) + (10 << 3) + (2 << 7)).unwrap();
         let fisso = char::from_u32(0xE600 + (3 << 1)).unwrap();
-        let hdoc = "@\u{EA00}Ditta & c.\u{E400}\u{EA01}Riservato\u{E400}\u{EA02}Ggrande\n@Nnormale Me grande\n@\u{F100}FcodiceN\u{F100}testo".replace('G', &grosso.to_string()).replace('M', &char::from_u32(grosso as u32 - 256).unwrap().to_string()).replace('F', &fisso.to_string()).replace('N', "\u{E600}");
+        let hdoc = "@\u{EA00}Ditta & c.\u{E400}\u{EA01}Riservato\u{E400}\u{EA02}\u{EA16}Ggrande\n@Nnormale Me grande\n@\u{F100}FcodiceN\u{F100}testo".replace('G', &grosso.to_string()).replace('M', &char::from_u32(grosso as u32 - 256).unwrap().to_string()).replace('F', &fisso.to_string()).replace('N', "\u{E600}");
         let c = haiku_carta::Carta::from_hdoc(&hdoc);
         for odt in [false, true] {
             let b = package(&c, odt).unwrap();
@@ -477,6 +523,7 @@ mod tests {
             let alti = |c: &haiku_carta::Carta| c.t.side.runs.iter().map(|r| r.iter().map(|k| k >> 16).collect::<std::vec::Vec<_>>()).collect::<std::vec::Vec<_>>();
             assert_eq!(alti(&d), alti(&c), "odt {odt}");
             assert_eq!((d.t.side.testa.as_str(), d.t.side.piede.as_str(), d.t.side.numeri), ("Ditta & c.", "Riservato", true), "odt {odt}");
+            assert_eq!(d.t.side.foglio, 6, "odt {odt}");
         }
     }
 }

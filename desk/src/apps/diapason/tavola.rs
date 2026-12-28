@@ -332,7 +332,7 @@ impl Diapason {
         let y = r.b() - 100;
         p.fill(Rect::new(r.x, y - 8, r.w, 1), b.giunto);
         p.fit_raw(x, y + 7, 21, &quanti(v.len()), b.ink, 110, Face::Ui, Weight::Regular);
-        b.destra(p, Rect::new(x + 90, y, w - 90, 40), 1, &format!("{} {}", crate::lang::tr("circa"), grande(v.iter().map(|l| l.come.byte(&self.song, l.parte)).sum())), b.ink2);
+        b.destra(p, Rect::new(x + 90, y, w - 90, 40), 1, &format!("{} {}", crate::lang::tr("circa"), grande(v.iter().map(|l| l.byte(&self.song)).sum())), b.ink2);
         let q = Rect::new(x, r.b() - 52, w, 34);
         if self.con.lavora() && v.is_empty() {
             return;

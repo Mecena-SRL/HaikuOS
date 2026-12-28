@@ -21,6 +21,7 @@ Il primo disegno della scrivania è quasi tutto **sfondo** (procedurale, per pix
 - **Compressione senza perdite:** righe RLE, con o senza differenza dalla riga sopra (si sceglie la più corta). Sfondo 1280×800: 4 MB grezzi, circa 200 KB nel file. Pixel identici, provato dai test.
 - **Validità:** il file porta l'impronta del codice di disegno (`art.rs` e, in `hdraw/`, `geom.rs`, `px.rs`, `riga.rs`, `tela.rs`; la calcola `desk/build.rs`). Se il codice cambia, il file vecchio viene ignorato e i disegni si rigenerano. Una miniatura vale solo se il suo file genera ancora la stessa immagine.
 - Le istantanee dello schermo non vanno nella cache: non si possono rigenerare. Nemmeno le miniature ridotte da un'altra: si rifanno in un attimo.
+- Le foto vere hanno il loro file di miniature, nella casa cifrata dell'utente: `docs/foto.md` §7.
 - **Quante:** in memoria restano quelle sullo schermo; le altre, oltre 32 MB, se ne vanno dalla più vecchia (`Thumbs` in `desk/src/app.rs`).
 
 ## 3. Misure in QEMU

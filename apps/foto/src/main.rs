@@ -37,7 +37,7 @@ const TOP: u16 = 12;
 /// Altezza della striscia dei Ricordi in cima alla Libreria.
 const STRIP: u16 = 156;
 const HEAD: u16 = 36;
-const MAX: usize = 1024;
+const MAX: usize = 4096;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 /// Viste: le prime tre, poi le Raccolte automatiche decise dal sistema (`fotocat::CATS`, stesso ordine).
 const VIEWS: [&str; 12] = ["Libreria", "Album", "Preferiti", "Nascoste", "Schermate", "Video", "Panorami", "Verticali", "Quadrate", "Recenti", "Luoghi", "Persone"];
@@ -102,9 +102,11 @@ struct Pic {
     /// Larghezza e altezza: la griglia tiene le proporzioni.
     wh: (u16, u16),
     min: u32,
-    name: (u16, u8),
+    /// Mese (`mkey`), calcolato una volta: la griglia lo chiede di continuo.
+    mese: u32,
+    name: (u32, u8),
     /// Cartella (l'album), nello stesso deposito dei nomi.
-    dir: (u16, u8),
+    dir: (u32, u8),
     /// Ritocchi: quarti di giro, esposizione, contrasto, saturazione, calore, filtro.
     ed: [i16; 6],
     /// Nascosta: solo in Nascoste, dopo la password della persona.
@@ -116,10 +118,13 @@ struct Pic {
     /// Scelta con le altre.
     su: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, mese: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
-static mut NAMES: [u8; 32768] = [0; 32768];
+static mut NAMES: [u8; NOMI] = [0; NOMI];
+const NOMI: usize = 128 * 1024;
 static mut INFO: [u8; 4096] = [0; 4096];
+/// Altezze delle righe della griglia (una per foto e una per mese, al più).
+static mut ALTE: [u16; 2 * MAX] = [0; 2 * MAX];
 
 struct App {
     n: usize,
@@ -191,14 +196,13 @@ fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
     unsafe { &mut *core::ptr::addr_of_mut!(PICS) }
 }
-fn names() -> &'static mut [u8; 32768] {
+fn names() -> &'static mut [u8; NOMI] {
     // SAFETY: un solo thread per app.
     unsafe { &mut *core::ptr::addr_of_mut!(NAMES) }
 }
 /// Mese della foto: anno × 12 + mese + 1.
 fn mkey(p: &Pic) -> u32 {
-    let (m, y, _) = month(p.min);
-    y * 12 + m as u32 + 1
+    p.mese
 }
 fn dir(p: &Pic) -> &'static [u8] {
     &names()[p.dir.0 as usize..p.dir.0 as usize + p.dir.1 as usize]
@@ -207,9 +211,9 @@ fn name(p: &Pic) -> &'static [u8] {
     &names()[p.name.0 as usize..p.name.0 as usize + p.name.1 as usize]
 }
 
-/// Mese (0-11) e anno dai minuti dal 1/1/2026 (come `haiku_desk::fs::date_of`).
+/// Mese (0-11), anno e giorno dai minuti dal 1/1/1970 (la data dello scatto).
 fn month(min: u32) -> (usize, u32, u32) {
-    let (mut d, mut y) = (min / 1440, 2026);
+    let (mut d, mut y) = (min / 1440, 1970);
     loop {
         let n = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
         if d < n {
@@ -247,19 +251,22 @@ fn load(a: &mut App, out: &mut Out) {
             let (h, cats) = (u16_at(i), b[i + 18]);
             let wh = (u16_at(i + 3), u16_at(i + 5));
             i += 19;
-            let mut nm = [(0u16, 0u8); 2];
+            let mut nm = [(0u32, 0u8); 2];
             for k in 0..if t == 3 { 5 } else { 2 } {
                 let n = *b.get(i).unwrap_or(&0) as usize;
                 if k < 2 && pool + n <= names().len() && i + 1 + n <= len {
                     names()[pool..pool + n].copy_from_slice(&b[i + 1..i + 1 + n]);
-                    nm[k] = (pool as u16, n as u8);
+                    nm[k] = (pool as u32, n as u8);
                     pool += n;
                 }
                 i += 1 + n;
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, wh, min, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false, su: false };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, wh, min, mese: {
+                    let (m, y, _) = month(min);
+                    y * 12 + m as u32 + 1
+                }, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false, su: false };
                 a.n += 1;
             }
         }
@@ -288,7 +295,7 @@ impl App {
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
             if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) && (self.mon == 0 || mkey(p) == self.mon) } {
-                // Inserimento dal più recente (al massimo 1024 foto).
+                // Inserimento dal più recente (4096 foto: pochi millisecondi).
                 let mut j = self.shown;
                 while j > 0 && pics()[self.list[j - 1] as usize].min < p.min {
                     self.list[j] = self.list[j - 1];
@@ -397,11 +404,12 @@ impl App {
     /// Ogni filtro in testa alla ricerca risponde; ogni altra parola è nel nome, nel mese, nell'anno o nel nome di una raccolta.
     fn found(&self, p: &Pic) -> bool {
         let (m, y, _) = month(p.min);
-        let mut yb = [0u8; 4];
-        num(&mut yb, 0, y, 4);
+        // Una data assurda non deve fermare l'app: c'è posto per ogni anno.
+        let mut yb = [0u8; 10];
+        let ye = num(&mut yb, 0, y, 4);
         let parola = |w: &[u8]| {
             let has = |s: &[u8]| s.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
-            has(name(p)) || has(MONTHS[m].as_bytes()) || has(&yb) || (0..8).any(|k| p.cats & 1 << k != 0 && has(VIEWS[CATS0 + k].as_bytes()))
+            has(name(p)) || has(MONTHS[m].as_bytes()) || has(&yb[..ye]) || (0..8).any(|k| p.cats & 1 << k != 0 && has(VIEWS[CATS0 + k].as_bytes()))
         };
         // Un filtro vale quando lo chiude uno spazio: mentre lo si scrive è una parola come le altre.
         let q = &self.q[..self.qn];
@@ -415,9 +423,9 @@ impl App {
     /// le sue proporzioni; la riga piena si stringe quanto basta a stare nella larghezza.
     fn row(&self, k: usize) -> (usize, u16) {
         let (base, w) = (cell(), ww().saturating_sub(32) as u32);
-        let (m, y, _) = month(self.pic(k).min);
+        let m = self.pic(k).mese;
         let (mut n, mut sum) = (0, 0u32);
-        while k + n < self.shown && month(self.pic(k + n).min).0 == m && month(self.pic(k + n).min).1 == y {
+        while k + n < self.shown && self.pic(k + n).mese == m {
             sum += larga(self.pic(k + n), base) as u32;
             n += 1;
             let gaps = GAP as u32 * (n as u32 - 1);
@@ -431,8 +439,7 @@ impl App {
     fn rows(&self, mut f: impl FnMut(usize, usize, u16) -> bool) {
         let mut k = 0;
         while k < self.shown {
-            let m = month(self.pic(k).min);
-            if (k == 0 || month(self.pic(k - 1).min).0 != m.0 || month(self.pic(k - 1).min).1 != m.1) && !f(k, 0, HEAD) {
+            if (k == 0 || self.pic(k - 1).mese != self.pic(k).mese) && !f(k, 0, HEAD) {
                 return;
             }
             let (n, h) = self.row(k);
@@ -535,6 +542,10 @@ impl App {
         }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
+                // Il pizzico (o Ctrl e rotella) ingrandisce soltanto: in griglia non scorre.
+                if k & 1 << 8 != 0 && !self.open {
+                    return;
+                }
                 return self.rotella(k as u8 as i8 as i32);
             }
             if k & 0x0F00_0000 == 0 {
@@ -770,31 +781,34 @@ impl App {
     }
     /// Prima riga visibile tale che la foto scelta si veda (con la sua intestazione, se c'è).
     fn scroll(&mut self) {
+        // Un giro solo sulle righe (con migliaia di foto conta): di ognuna l'altezza, 0 = un mese.
+        // SAFETY: un solo thread per app.
+        let alte = unsafe { &mut *core::ptr::addr_of_mut!(ALTE) };
         let (sel, mut row, mut first) = (self.sel, 0, 0);
-        self.rows(|k, c, _| {
+        self.rows(|k, c, rh| {
+            alte[row] = if c == 0 { 0 } else { rh };
             if c == 0 {
                 first = row;
             }
             row += 1;
             c == 0 || !(k..k + c).contains(&sel)
         });
-        let (row, first) = (row - 1, if first + 1 == row - 1 { first } else { row - 1 });
+        let Some(row) = row.checked_sub(1) else { return self.top = 0 };
+        let first = if first + 1 == row { first } else { row };
         self.top = self.top.min(first);
-        loop {
-            let (top, mut i, mut h) = (self.top, 0, 0);
-            self.rows(|_, n, rh| {
-                if i >= top {
-                    // La prima riga visibile ha sempre il suo mese sopra.
-                    h += if n == 0 { HEAD } else { rh + GAP + if i == top { HEAD } else { 0 } };
-                }
-                i += 1;
-                i <= row
-            });
-            if h <= wh() - self.grid0() || self.top >= row {
-                return;
+        // Da `row` all'insù finché ci sta, senza scendere sotto `self.top`.
+        let avail = (wh() - self.grid0()) as u32;
+        let (mut top, mut h) = (row, alte[row] as u32 + GAP as u32);
+        while top > self.top {
+            let su = if alte[top - 1] == 0 { 0 } else { alte[top - 1] as u32 + GAP as u32 };
+            // La prima riga visibile ha sempre il suo mese sopra.
+            let teste = alte[top..row].iter().filter(|&&a| a == 0).count() as u32 + (alte[top - 1] != 0) as u32;
+            if h + su + teste * HEAD as u32 > avail {
+                break;
             }
-            self.top += 1;
+            (top, h) = (top - 1, h + su);
         }
+        self.top = top;
     }
     /// Un clic, o il dito che tira (`tira`: conta solo sui cursori dei ritocchi).
     /// Nella griglia Maiusc, o tirare, sceglie fino a lì; con Ctrl (`una`) una alla volta.

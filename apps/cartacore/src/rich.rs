@@ -33,6 +33,13 @@ pub const RUN_F: Segno = 3 << 17;
 pub const RUN_G: Segno = 15 << 19;
 pub const RUN_L: Segno = 3 << 23;
 pub const RUN_X: Segno = RUN_S | RUN_F | RUN_G | RUN_L;
+/// Il collegamento, contato da 1 in `Rich::link` (0 = nessuno).
+pub const RUN_K: Segno = 0x7F << 25;
+/// `U+EB00 + n`: da qui il collegamento `n`; `U+EC00 + n`, prima che si usi, ne dice l'indirizzo.
+pub const LINK: u32 = 0xEB00;
+const DOVE: u32 = 0xEC00;
+/// `U+ED00 + n`, prima che si usi, dice il testo della nota a piè di pagina `n`.
+const PIEDINO: u32 = 0xED00;
 /// Le grandezze in punti.
 pub const CORPI: [i32; 15] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 /// `U+E600 + (segno >> 16)`: la parte alta del segno da qui in poi.
@@ -41,6 +48,8 @@ pub const ALTO: u32 = 0xE600;
 const TESTA: char = '\u{EA00}';
 const PIEDE: char = '\u{EA01}';
 const NUMERI: char = '\u{EA02}';
+/// `U+EA10 + pagina`: margini e verso del foglio.
+const FOGLIO: u32 = 0xEA10;
 const CODE: u32 = 0x40;
 const MARK: u32 = 0xE000;
 /// `U+E100 + n` e sei cifre: il colore `n` (da 1), prima che si usi.
@@ -79,6 +88,11 @@ pub struct Rich {
     pub testa: String,
     pub piede: String,
     pub numeri: bool,
+    /// Il foglio: margini (bit 0-1: normali, stretti, larghi) e orizzontale (bit 2).
+    pub foglio: u8,
+    /// Gli indirizzi dei collegamenti e i testi delle note a piè di pagina.
+    pub link: Vec<String>,
+    pub piedini: Vec<String>,
 }
 
 /// Stili di un pezzo di testo: i paragrafi toccati e un segno per lettera (0 per gli a capo).
@@ -97,6 +111,8 @@ impl Rich {
         // In un paragrafo vuoto restano carattere, grandezza e interlinea di quello sopra.
         let sopra = || p.row.checked_sub(1).and_then(|r| self.runs[r].last()).map_or(0, |&k| k & RUN_X & !RUN_S);
         let k = prima.or(l.first().copied()).unwrap_or_else(sopra);
+        // Un collegamento non si allunga scrivendoci accanto.
+        let k = if prima.unwrap_or(0) & RUN_K == l.get(p.col).copied().unwrap_or(0) & RUN_K { k } else { k & !RUN_K };
         if nota(prima.unwrap_or(0)) == nota(l.get(p.col).copied().unwrap_or(0)) { k } else { k & !RUN_N }
     }
 
@@ -126,6 +142,29 @@ impl Rich {
             None => (0..31).min_by_key(|&i| lontano(self.colori[i])).unwrap_or(0),
         };
         (i as Segno + 1) << 3
+    }
+
+    /// Il segno di un indirizzo, aggiunto all'elenco se non c'è (0 se vuoto o se non c'è più posto).
+    pub fn collega(&mut self, u: &str) -> Segno {
+        if u.is_empty() {
+            return 0;
+        }
+        let i = self.link.iter().position(|x| x == u).unwrap_or(self.link.len());
+        if i >= 127 {
+            return 0;
+        }
+        if i == self.link.len() {
+            self.link.push(u.into());
+        }
+        (i as Segno + 1) << 25
+    }
+
+    /// Una nota a piè di pagina nuova: il suo numero.
+    pub fn nuovo_piedino(&mut self, t: String) -> Option<usize> {
+        (self.piedini.len() < 256).then(|| {
+            self.piedini.push(t);
+            self.piedini.len() - 1
+        })
     }
 
     /// Il colore di un segno.
@@ -217,6 +256,7 @@ impl Side for Rich {
 pub fn encode(lines: &[String], q: &Rich) -> String {
     let (mut s, mut detti, mut dette) = (String::new(), 0u32, [false; 256]);
     let mut viste = [false; 256];
+    let (mut linkati, mut piedati) = ([false; 128], [false; 256]);
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
             s.push('\n');
@@ -231,6 +271,7 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                 }
             }
             s.extend(q.numeri.then_some(NUMERI));
+            s.extend(char::from_u32(FOGLIO + q.foglio as u32).filter(|_| q.foglio != 0));
         }
         let mut k = 0;
         for (j, c) in l.chars().enumerate() {
@@ -249,6 +290,23 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                 s.push(char::from_u32(NOTA + n as u32).unwrap_or(' '));
                 k = k & !RUN_N | r & RUN_N;
             }
+            if (r ^ k) & RUN_K != 0 {
+                let n = (r >> 25) as usize;
+                if n > 0 && !core::mem::replace(&mut linkati[n], true) {
+                    s.push(char::from_u32(DOVE + n as u32).unwrap_or(' '));
+                    s.push_str(q.link.get(n - 1).map_or("", |u| u));
+                    s.push(FINE);
+                }
+                s.push(char::from_u32(LINK + n as u32).unwrap_or(' '));
+                k = k & !RUN_K | r & RUN_K;
+            }
+            if let Some((n, t)) = nota_piede(c).and_then(|n| Some((n, q.piedini.get(n)?))) {
+                if !core::mem::replace(&mut piedati[n], true) {
+                    s.push(char::from_u32(PIEDINO + n as u32).unwrap_or(' '));
+                    s.push_str(t);
+                    s.push(FINE);
+                }
+            }
             if r != k {
                 let n = (r & RUN_C) >> 3;
                 if n > 0 && detti & 1 << n == 0 {
@@ -260,7 +318,7 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                     s.push(char::from_u32(MARK + (r & 0xFF)).unwrap_or(' '));
                 }
                 if (r ^ k) & RUN_X != 0 {
-                    s.push(char::from_u32(ALTO + (r >> 16)).unwrap_or(' '));
+                    s.push(char::from_u32(ALTO + (r >> 16 & 0x1FF)).unwrap_or(' '));
                 }
                 k = r;
             }
@@ -288,10 +346,22 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
         while let Some(c) = cs.next() {
             match c as u32 {
                 m @ MARK..=0xE0FF => k = k & !0xFF | (m - MARK),
-                m @ ALTO..=0xE7FF => k = k & 0xFFFF | (m - ALTO) << 16,
+                m @ ALTO..=0xE7FF => k = k & !RUN_X | (m - ALTO) << 16,
+                m @ LINK..=0xEB7F => k = k & !RUN_K | (m - LINK) << 25,
+                m @ 0xEC01..=0xEC7F => {
+                    let n = (m - DOVE) as usize;
+                    q.link.resize(q.link.len().max(n), String::new());
+                    q.link[n - 1] = cs.by_ref().take_while(|&c| c != FINE).collect();
+                }
+                m @ PIEDINO..=0xEDFF => {
+                    let n = (m - PIEDINO) as usize;
+                    q.piedini.resize(q.piedini.len().max(n + 1), String::new());
+                    q.piedini[n] = cs.by_ref().take_while(|&c| c != FINE).collect();
+                }
                 0xEA00 => q.testa = cs.by_ref().take_while(|&c| c != FINE).collect(),
                 0xEA01 => q.piede = cs.by_ref().take_while(|&c| c != FINE).collect(),
                 0xEA02 => q.numeri = true,
+                m @ FOGLIO..=0xEA17 => q.foglio = (m - FOGLIO) as u8,
                 m @ NOTA..=0xE2FF => k = k & !RUN_N | (m - NOTA) << 8,
                 m @ 0xE301..=0xE3FF => {
                     let n = (m - DETTA) as usize;
@@ -344,8 +414,29 @@ impl Rich {
                     (i < 255).then_some(i + 1)
                 }).unwrap_or(0);
             }
-            *k = *k & !(RUN_C | RUN_N) | self.colore(da.tinta(*k)) | (note[n] as Segno) << 8;
+            let dove = (*k >> 25).checked_sub(1).and_then(|i| da.link.get(i as usize)).map_or(0, |u| self.collega(u));
+            *k = *k & !(RUN_C | RUN_N | RUN_K) | self.colore(da.tinta(*k)) | (note[n] as Segno) << 8 | dove;
         }
+    }
+}
+
+/// Il posto di una nota a piè di pagina nel testo.
+pub fn nota_piede(c: char) -> Option<usize> {
+    (c as u32).checked_sub(0xF200).filter(|&n| n < 256).map(|n| n as usize)
+}
+
+pub fn segno_piede(n: usize) -> char {
+    char::from_u32(0xF200 + n as u32).unwrap_or(' ')
+}
+
+/// Le note a piè di pagina di `lines` (di `da`) dette coi numeri di `a`.
+fn piedini(a: &mut Rich, da: &Rich, lines: &mut [String]) {
+    for l in lines.iter_mut().filter(|l| l.chars().any(|c| nota_piede(c).is_some())) {
+        *l = l.chars().map(|c| {
+            let Some(t) = nota_piede(c).and_then(|n| da.piedini.get(n)) else { return c };
+            let i = a.piedini.iter().position(|x| x == t).or_else(|| a.nuovo_piedino(t.clone()));
+            i.map_or(c, segno_piede)
+        }).collect();
     }
 }
 
@@ -356,12 +447,13 @@ pub fn righe(text: &str) -> Vec<String> {
     let una = |(i, ((l, &t), r)): (usize, ((&String, &u8), &Vec<Segno>))| {
         let (mut q, mut r) = (Rich { tags: vec![t], ..Default::default() }, r.clone());
         if i == 0 {
-            (q.testa, q.piede, q.numeri) = (d.testa.clone(), d.piede.clone(), d.numeri);
+            (q.testa, q.piede, q.numeri, q.foglio) = (d.testa.clone(), d.piede.clone(), d.numeri, d.foglio);
         }
         q.prendi(&d, &mut r);
         q.runs = vec![r];
         let mut l = [l.clone()];
         figure::prendi(&mut q.figure, &d.figure, &mut l);
+        piedini(&mut q, &d, &mut l);
         encode(&l, &q)
     };
     lines.iter().zip(&d.tags).zip(&d.runs).enumerate().map(una).collect()
@@ -375,6 +467,7 @@ pub fn da_righe(righe: &[String]) -> String {
         let mut runs = core::mem::take(&mut d.runs);
         runs.iter_mut().for_each(|r| q.prendi(&d, r));
         figure::prendi(&mut q.figure, &d.figure, &mut l);
+        piedini(&mut q, &d, &mut l);
         lines.extend(l);
         if q.testa.is_empty() {
             q.testa = core::mem::take(&mut d.testa);
@@ -383,6 +476,7 @@ pub fn da_righe(righe: &[String]) -> String {
             q.piede = core::mem::take(&mut d.piede);
         }
         q.numeri |= d.numeri;
+        q.foglio |= d.foglio;
         q.tags.extend(d.tags);
         q.runs.extend(runs);
     }

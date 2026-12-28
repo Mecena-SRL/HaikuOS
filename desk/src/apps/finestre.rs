@@ -199,8 +199,8 @@ impl Programma {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
         }
-        if origine != haiku_pkg::Origin::Linux {
-            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        if origine == haiku_pkg::Origin::Mac {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema. Quelli di Windows chiedono a `theme.rs`.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
@@ -448,6 +448,8 @@ fn tasto(k: Key, m: Mods) -> (u8, u32) {
             // Ctrl con una lettera scrive i caratteri da 1 a 26, con altro niente.
             (code, if !m.ctrl { c as u32 } else if su.is_ascii_uppercase() { su as u32 & 31 } else { 0 })
         }
+        // Il sistema li tiene per sé: non arrivano.
+        Key::Suono(_) => (0, 0),
         Key::Enter => (13, 13),
         Key::Esc => (27, 27),
         Key::Tab => (9, 9),
@@ -614,6 +616,19 @@ impl App for Finestra {
             self.dove = (0, 0, 0);
         }
         core::mem::replace(&mut self.visto, visto) != visto
+    }
+
+    fn prende(&self, x: i32, y: i32) -> bool {
+        self.r.contains(x, y) && self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.drops)
+    }
+
+    fn molla(&mut self, cx: &mut Ctx, ids: &[Id], x: i32, y: i32) {
+        let (id, x, y) = self.sotto(x, y);
+        let mut g = self.g.borrow_mut();
+        let Some(r) = &mut g.run else { return };
+        // Da adesso il programma vede questi.
+        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        g.manda(id, Event::Drop { x, y });
     }
 
     fn give(&mut self, f: Id) -> bool {

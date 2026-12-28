@@ -23,7 +23,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
 | Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
-| Musica (GNOME Musica) | Isolata | Sì (comandi) | playlist, tasti multimediali; vedi [musica.md](musica.md) | F |
+| Musica (GNOME Musica) | Isolata | Sì (comandi) | vedi [musica.md](musica.md) | F |
 | Anteprima (Okular) | Immagini isolate; PDF e documenti interni | Sì | cuore comune per le pagine (`pagine.rs`) | M |
 | File (Dolphin) | Interna | Sì | da studiare contro Dolphin; ricerca indicizzata | G |
 | Carta / Documenti (Writer) | Interna | In parte (pagina sua) | immagini, tabelle e stampa da studiare | P (`cartacore` c'è) |
@@ -38,7 +38,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Appunti | Interna | In parte | da studiare | P (`appunticore` c'è) |
 | Gestionale e Officina | Interna | In parte | vedi `docs/gestionale.md` | P (`gestionalecore` c'è) |
 | Informazioni | Interna | Sì | temperature, frequenze, nomi delle schede | P |
-| Caratteri | Interna | Sì | aprire e installare caratteri | P |
+| Caratteri | Interna | Sì | fatto (`docs/carta-e-luce.md`); resta la scelta nei menu di Carta e Scena | P |
 | Server (Cockpit) | Interna | Sì | permessi per servizio non applicati; 2 servizi su 6 collegati | G |
 | Dischi (GNOME Dischi) | Interna | Sì | **ha un thread** | G |
 | Diapason | Interna | Sì (banco suo) | **ha un thread** | G |

@@ -192,6 +192,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -655,6 +661,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-discovery"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
@@ -782,6 +792,7 @@ dependencies = [
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",
+ "haiku-discovery",
  "haiku-disks",
  "haiku-elfload",
  "haiku-engine",
@@ -791,6 +802,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gpudrv",
  "haiku-gui",
+ "haiku-hid",
  "haiku-hnet",
  "haiku-linuxfs",
  "haiku-macfs",
@@ -801,6 +813,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-ntfs",
  "haiku-office",
+ "haiku-pcie",
  "haiku-pkg",
  "haiku-print",
  "haiku-profile",
@@ -815,6 +828,7 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-tbolt",
+ "haiku-touch",
  "haiku-trama",
  "haiku-uac",
  "haiku-unimem",
@@ -922,6 +936,10 @@ dependencies = [
  "sha2 0.10.9",
  "zeroize",
 ]
+
+[[package]]
+name = "haiku-pcie"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-phonecore"
@@ -1069,6 +1087,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"
@@ -1275,6 +1300,9 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "compcol",
+]
 
 [[package]]
 name = "lazy_static"
@@ -1854,6 +1882,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 
