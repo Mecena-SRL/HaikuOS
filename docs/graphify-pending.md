@@ -710,3 +710,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola, il cuore (`moviola/`, crate `haiku-moviola`, puro): `tempo.rs` (`SECONDO` in tacche, `Cadenza`, timecode), `film.rs` (`Film`, `Cosa` = `Titolo` `Serie` `Traccia` `Raccolta` `Ripresa` `Pezzo` `Passaggio` `Segno` `Effetto`, una riga per cosa, `gesto`/`disfa`/`applica`), `valori.rs` (`Par`, `Valori`, punti nel tempo, `Mappa` della velocità).
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
+- 2026-12-28 AAC-LC in scrittura: `prisma/src/audio/aac/enc.rs` (`AacEncoder`); `Mdct::forward`; `esporta` scrive MP4 con H.264 e AAC.
