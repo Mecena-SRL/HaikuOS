@@ -1261,6 +1261,10 @@ impl App for Iso {
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
+            // Testo: il doppio clic sceglie la parola, il triplo la riga.
+            if clicks > 1 && p.kind == AppKind::Editor {
+                self.send(KEY_MENU | if clicks == 2 { 8 } else { 9 });
+            }
         }
     }
     /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
