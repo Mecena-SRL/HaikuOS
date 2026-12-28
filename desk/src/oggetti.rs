@@ -56,6 +56,8 @@ impl Oggetto {
             _ => (300, 180),
         };
         let d = (n % 8) as i32 * 16;
+        // Una casella di testo non ha un colore suo.
+        let colore = if forma == TESTO { 0 } else { colore };
         Oggetto { forma, r: Rect::new((PW - w) / 2 + d, (PH - h) / 2 + d, w, h), colore, testo: String::new(), foto: None }
     }
 

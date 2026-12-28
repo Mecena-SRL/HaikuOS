@@ -54,7 +54,7 @@ fn coef(k: usize, i: usize, j: usize) -> u8 {
 
 /// `dst ^= c * src` a blocchi di 32 byte; dà i byte fatti. Il prodotto è lineare: quello di un byte è la
 /// somma di quelli delle sue due metà, che stanno in due tabelle da 16.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 fn mul_acc_avx2(dst: &mut [u8], src: &[u8], c: u8) -> usize {
     use core::arch::x86_64::*;
@@ -91,7 +91,7 @@ fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
         }
         return;
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     let (dst, src) = if crate::simd::avx2() {
         // SAFETY: `simd::avx2` ha controllato la CPU e il sistema.
         let n = unsafe { mul_acc_avx2(dst, src, c) };

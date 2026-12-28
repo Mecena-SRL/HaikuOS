@@ -3,12 +3,15 @@
 //! con sopra immagini, forme, linee e caselle di testo (`oggetti.rs`),
 //! Ordine diapositive, presentazione a tutto schermo (F5, Maiusc+F5), Annulla e salvataggio
 //! continuo in `.pptx` nei Documenti; Esporta come PDF. Sotto la diapositiva le note di chi presenta, che vede lui
-//! solo: con un altro schermo, o provando (Alt+F5), davanti ha adesso, la prossima, le note e il tempo.
+//! solo: con un altro schermo, o provando (Alt+F5), davanti ha adesso, la prossima, le note e il tempo. Sulle parole
+//! si lasciano commenti a margine (`commenti.rs`), che chi guarda la presentazione non vede.
 use crate::app::{App, AppKind, Chiede, Colore, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::apps::files::{Filo, Files, Scelto};
+use crate::apps::commenti::{self, Mossa as Detto, Nota};
+use crate::apps::note_office::{da_pptx, in_pptx, Tratto};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
-use crate::geom::Rect;
+use crate::geom::{mix, Rect};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::say;
@@ -54,11 +57,14 @@ const SHEET: u16 = 1318;
 const COLORE: u16 = 1319;
 const NOTE: u16 = 1320;
 const PROVA: u16 = 1321;
-const INSERT: u16 = 1322;
-const FRONT: u16 = 1323;
-const BACK: u16 = 1324;
-const PICTURE: u16 = 1325;
-const DUPO: u16 = 1326;
+const COMMENTA: u16 = 1322;
+const PROSSIMO: u16 = 1323;
+const RISOLVI: u16 = 1324;
+const INSERT: u16 = 1325;
+const FRONT: u16 = 1326;
+const BACK: u16 = 1327;
+const PICTURE: u16 = 1328;
+const DUPO: u16 = 1329;
 /// Le forme da inserire: `SHAPE + forma`.
 const SHAPE: u16 = 1330;
 
@@ -87,7 +93,7 @@ fn import_error() -> &'static str {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Title,
     Body,
@@ -98,12 +104,25 @@ enum Field {
 }
 const CAMPI: [Field; 3] = [Field::Title, Field::Body, Field::Note];
 
+impl Field {
+    /// Il numero del campo, per i commenti (che stanno su titolo e testo).
+    fn n(self) -> u8 {
+        match self {
+            Field::Title => 0,
+            Field::Body => 1,
+            Field::Note => 2,
+            Field::Obj(i) => 3 + i,
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Slide {
     title: String,
     body: String,
     note: String,
     obj: Vec<Oggetto>,
+    commenti: Vec<Tratto>,
 }
 
 impl Slide {
@@ -125,6 +144,15 @@ impl Slide {
     fn from(t: &str) -> Slide {
         let (a, b) = t.split_once('\n').unwrap_or((t, ""));
         Slide { title: a.into(), body: b.into(), ..Slide::default() }
+    }
+    /// Il testo di `f` fra `a` e `b` è diventato lungo `n`: i commenti restano sulle loro parole, e se ne vanno con
+    /// loro. Quel che si scrive ai capi è fuori.
+    fn segui(&mut self, f: Field, a: usize, b: usize, n: usize) {
+        for t in self.commenti.iter_mut().filter(|t| t.campo == f.n()) {
+            t.a = if t.a < a { t.a } else if t.a >= b { t.a - (b - a) + n } else { a + n };
+            t.b = if t.b <= a { t.b } else if t.b > b { t.b - (b - a) + n } else { a };
+        }
+        self.commenti.retain(|t| t.a < t.b);
     }
 }
 
@@ -155,6 +183,17 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
             let t = core::str::from_utf8(text.get(start..end)?).unwrap_or("");
             s.note = if s.title.len() + s.body.len() + t.len() < SLIDE_BYTES { t.into() } else { String::new() };
             start = end;
+        }
+    }
+    for (s, note) in v.iter_mut().zip(da_pptx(pptx)) {
+        for mut t in note {
+            // Un campo vuoto non si commenta: vale l'altro.
+            let f = [t.campo, 1 - t.campo].into_iter().find(|&f| !s.text(CAMPI[f as usize]).trim().is_empty());
+            let Some(f) = f else { continue };
+            let testo = s.text(CAMPI[f as usize]);
+            (t.a, t.b) = if f == t.campo && testo.is_char_boundary(t.a) && testo.is_char_boundary(t.b) && t.a < t.b { (t.a, t.b) } else { (0, testo.len()) };
+            t.campo = f;
+            s.commenti.push(t);
         }
     }
     let mut images = 0;
@@ -201,7 +240,7 @@ fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
     let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; (media + 256 * 1024).min(FILE_BYTES)]);
     let n = write_pptx_objects(&refs, &note, &objs, tinta, &mut xml, &mut out).ok()?;
     out.truncate(n);
-    Some(out)
+    in_pptx(out, slides.iter().map(|s| &s.commenti[..]))
 }
 
 /// Una riga della diapositiva disegnata: pezzo `a..b` del campo, dove sta e i bordi delle lettere
@@ -351,10 +390,11 @@ fn x_at(l: &Line, t: &str, c: usize) -> i32 {
 }
 
 /// La diapositiva come in presentazione, col colore `c`; `sel`: pezzo scelto del campo in modifica, sotto il testo.
-fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32, lines: &[Line], sel: Option<(Field, usize, usize)>) {
+fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32, lines: &[Line], sel: Option<(Field, usize, usize)>, evidenze: &[(Rect, usize)], giallo: u32) {
     let old = p.clip_to(r);
     p.fill(r, PAPER);
     p.fill(rule(r, cover), 0xFF << 24 | c);
+    evidenze.iter().for_each(|e| p.rrect(e.0, 3, giallo));
     // Il testo della diapositiva, poi ogni oggetto con le sue parole, uno sopra l'altro.
     for k in 0..=s.obj.len() {
         if let Some(o) = k.checked_sub(1).map(|k| &s.obj[k]) {
@@ -461,6 +501,10 @@ pub struct Scena {
     copied: Option<Slide>,
     toast: Option<(String, u32)>,
     toast_r: Rect,
+    /// Il commento aperto, o che si sta scrivendo, e le sue parole.
+    nota: Option<((Field, usize, usize), Nota)>,
+    /// Dove sono le parole commentate, una zona per riga, e di quale commento.
+    evidenze: Vec<(Rect, usize)>,
     // Geometria dell'ultimo disegno.
     thumbs: Vec<(Rect, usize)>,
     top: usize,
@@ -526,6 +570,8 @@ impl Scena {
             copied: None,
             toast: None,
             toast_r: Rect::default(),
+            nota: None,
+            evidenze: Vec::new(),
             thumbs: Vec::new(),
             top: 0,
             cols: 1,
@@ -591,6 +637,7 @@ impl Scena {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some((s, c, t)) = from.pop() else { return };
         to.push((core::mem::replace(&mut self.slides, s), self.cur, core::mem::replace(&mut self.tinta, t)));
+        self.nota = None;
         self.go(c);
         self.dirty = true;
         self.toast = None;
@@ -598,12 +645,80 @@ impl Scena {
 
     /// Va alla diapositiva `n`, col fuoco sulle diapositive.
     fn go(&mut self, n: usize) {
+        self.lascia_nota();
         self.cur = n.min(self.slides.len() - 1);
         self.note_giu = 0;
         self.edit = None;
         self.scelto = None;
         self.anchor = None;
         self.typing = false;
+    }
+
+    /// Le parole `a..b` del campo `f`, una zona per riga.
+    fn zone(&self, (f, a, b): (Field, usize, usize)) -> Vec<Rect> {
+        let t = self.text(f);
+        self.lines.iter().filter(|l| l.f == f && a < l.b && b > l.a).map(|l| {
+            let x = x_at(l, t, a);
+            Rect::new(x - 2, l.y, x_at(l, t, b) - x + 4, l.size * 5 / 4)
+        }).collect()
+    }
+
+    /// Il commento della nota aperta.
+    fn aperto(&self) -> Option<usize> {
+        let (f, a, b) = self.nota.as_ref()?.0;
+        self.slides[self.cur].commenti.iter().position(|t| (t.campo, t.a, t.b) == (f.n(), a, b))
+    }
+
+    /// Chiude la nota; quel che si stava scrivendo resta.
+    fn lascia_nota(&mut self) {
+        if let Some(v) = self.nota.as_mut().and_then(|n| n.1.lascia()) {
+            self.nota_fa(Detto::Frase(v));
+        }
+    }
+
+    fn nota_fa(&mut self, m: Detto) {
+        let (k, Some((f, a, b))) = (self.aperto(), self.nota.as_ref().map(|n| n.0)) else { return };
+        if matches!(m, Detto::Niente) {
+            return;
+        }
+        self.snap(false);
+        let v = &mut self.slides[self.cur].commenti;
+        match (m, k) {
+            (Detto::Frase(voce), Some(k)) => v[k].voci.push(voce),
+            (Detto::Frase(voce), None) => v.push(Tratto { campo: f.n(), a, b, voci: vec![voce] }),
+            (Detto::Risolvi, Some(k)) => _ = v.remove(k),
+            _ => {}
+        }
+    }
+
+    /// Commenta le parole scelte, la parola sotto il cursore o il campo intero; se lì un commento c'è già gli risponde.
+    fn commenta(&mut self, cx: &Ctx) {
+        self.lascia_nota();
+        let f = self.edit.filter(|&f| matches!(f, Field::Title | Field::Body)).or_else(|| CAMPI[..2].iter().copied().find(|&f| !self.text(f).trim().is_empty()));
+        let Some(f) = f else { return };
+        if self.edit == Some(f) && self.sel().is_none() {
+            self.word();
+        }
+        let (a, b) = self.sel().filter(|_| self.edit == Some(f)).unwrap_or((0, self.text(f).len()));
+        self.anchor = None;
+        if self.text(f)[a..b].trim().is_empty() {
+            return;
+        }
+        let gia = self.slides[self.cur].commenti.iter().find(|t| t.campo == f.n() && t.a < b && a < t.b).map(|t| (f, t.a, t.b));
+        self.sorter = false;
+        self.nota = Some((gia.unwrap_or((f, a, b)), Nota::apri(cx, gia.is_none(), true)));
+    }
+
+    /// Va al commento dopo quello aperto, anche in un'altra diapositiva; dopo l'ultimo torna al primo.
+    fn prossimo(&mut self, cx: &Ctx) {
+        let tutti = || self.slides.iter().enumerate().flat_map(|(i, s)| s.commenti.iter().enumerate().map(move |(k, _)| (i, k)));
+        let qui = (self.cur, self.aperto().map_or(0, |k| k + 1));
+        let Some((i, k)) = tutti().find(|&x| x >= qui).or_else(|| tutti().next()) else { return };
+        let t = &self.slides[i].commenti[k];
+        let d = (CAMPI[t.campo as usize], t.a, t.b);
+        self.go(i);
+        self.sorter = false;
+        self.nota = Some((d, Nota::apri(cx, false, false)));
     }
 
     fn begin(&mut self, f: Field, c: Option<usize>) {
@@ -638,8 +753,11 @@ impl Scena {
             self.note = say("La diapositiva è piena: al massimo 4 KB di testo.", "The slide is full: 4 KB of text at most.").into();
             return;
         }
+        // Cambiano le parole: la nota si chiude, i commenti le seguono.
+        self.lascia_nota();
         self.snap(typing);
         self.text_mut(f).replace_range(a..b, s);
+        self.slides[self.cur].segui(f, a, b, s.len());
         self.caret = a + s.len();
         self.anchor = None;
     }
@@ -870,6 +988,7 @@ impl Scena {
 
     fn play(&mut self, cx: &mut Ctx, from: usize, prova: bool) {
         self.go(from);
+        self.nota = None;
         self.show = Some(Show { da: cx.now_ms, prova, ..Show::default() });
         self.regia = prova || cx.altro;
         cx.reqs.push(Req::Full(true));
@@ -1082,7 +1201,16 @@ impl Scena {
         (self.slide_r, self.boxes) = (s, [tb, bb, nr]);
         let edit = self.edit.filter(|_| focus);
         let sel = edit.zip(self.sel()).map(|(f, (a, b))| (f, a, b));
-        paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &self.lines, sel);
+        self.evidenze.clear();
+        for (k, t) in self.slides[self.cur].commenti.iter().enumerate() {
+            self.evidenze.extend(self.zone((CAMPI[t.campo as usize], t.a, t.b)).into_iter().map(|r| (r, k)));
+        }
+        // Le parole che si stanno commentando sono già evidenziate.
+        let aperte = self.nota.as_ref().map_or(Vec::new(), |n| self.zone(n.0));
+        if self.nota.as_ref().is_some_and(|n| n.1.nuova) {
+            self.evidenze.extend(aperte.iter().map(|&r| (r, usize::MAX)));
+        }
+        paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &self.lines, sel, &self.evidenze, commenti::evidenza(PAPER, th));
         p.stroke(s, 0, 1, th.sep);
         if nh > 0 {
             let on = self.edit == Some(Field::Note);
@@ -1129,6 +1257,12 @@ impl Scena {
                 p.fill(Rect::new(s.x, hy, s.w, 1), th.accent);
             }
         }
+        let aperto = self.aperto();
+        if let Some((d, mut n)) = self.nota.take().filter(|n| n.1.nuova || aperto.is_some() || !n.1.aperta()) {
+            let voci = aperto.map_or(&[][..], |k| &self.slides[self.cur].commenti[k].voci);
+            n.disegna(cx, p, Rect { h: area.h - nh, ..area }, &aperte, voci, false);
+            self.nota = Some((d, n));
+        }
     }
 
     /// Le note della diapositiva in `r`, scese quanto serve: dove si scrive, o dove le ha portate la rotella.
@@ -1166,7 +1300,7 @@ impl Scena {
         if sh.screen == 0 && !sh.end {
             let (s, cover) = (fit(r, 0), self.cur == 0);
             let lines = lay(p, &self.slides[self.cur], s, cover);
-            paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None);
+            paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None, &[], 0);
         }
     }
 
@@ -1207,7 +1341,7 @@ impl Scena {
                 paint_thumb(p, s, poi, false, self.tinta);
             } else {
                 let lines = lay(p, s, poi, false);
-                paint_slide(p, s, poi, false, self.tinta, &lines, None);
+                paint_slide(p, s, poi, false, self.tinta, &lines, None, &[], 0);
             }
             self.mosse.push((poi, Mossa::Avanti));
         }
@@ -1241,6 +1375,11 @@ impl Scena {
     /// Miniatura `i` con la cornice (spessa e d'accento per quella scelta).
     fn thumb(&mut self, cx: &Ctx, p: &mut Painter, tr: Rect, i: usize) {
         paint_thumb(p, &self.slides[i], tr, i == 0, self.tinta);
+        if !self.slides[i].commenti.is_empty() {
+            let q = Rect::new(tr.r() - 14, tr.y + 4, 10, 10);
+            p.rrect(q, 3, cx.th.yellow);
+            p.stroke(q, 3, 1, mix(cx.th.yellow, INK, 90));
+        }
         let on = i == self.cur;
         p.stroke(if on { tr.inset(-3) } else { tr }, 0, if on { 2 } else { 1 }, if on { cx.th.accent } else { cx.th.sep });
         self.thumbs.push((tr, i));
@@ -1311,6 +1450,10 @@ impl App for Scena {
 
     fn typing(&self) -> bool {
         !self.read_failed
+    }
+
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        self.nota.as_mut().and_then(|n| n.1.campo()).into_iter().collect()
     }
 
     fn bare(&self) -> bool {
@@ -1387,6 +1530,16 @@ impl App for Scena {
                 Some(Mossa::Note) => {}
             }
             return;
+        }
+        if let Some(m) = self.nota.as_mut().and_then(|n| n.1.premi(x, y)) {
+            return self.nota_fa(m);
+        }
+        // Un tocco sulle parole commentate apre la nota, un altro (o altrove) la chiude.
+        let era = self.aperto().filter(|_| self.nota.as_ref().is_some_and(|n| n.1.aperta()));
+        let qui = self.evidenze.iter().find(|e| !self.sorter && clicks < 2 && !m.shift && e.0.contains(x, y)).map(|e| e.1);
+        self.lascia_nota();
+        if let Some(t) = qui.filter(|&k| Some(k) != era).and_then(|k| self.slides[self.cur].commenti.get(k)) {
+            self.nota = Some(((CAMPI[t.campo as usize], t.a, t.b), Nota::apri(cx, false, false)));
         }
         self.note.clear();
         if self.toast_r.contains(x, y) {
@@ -1476,9 +1629,7 @@ impl App for Scena {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        let testo = self.boxes.iter().any(|b| b.inset(-8).contains(x, y));
-        let oggetto = self.slides[self.cur].obj.iter().any(|o| o.tocca(self.slide_r, x, y));
-        if self.show.is_none() && !self.sorter && testo && !oggetto {
+        if self.show.is_none() && !self.sorter && !self.nota.as_ref().is_some_and(|n| n.1.contiene(x, y)) && self.boxes.iter().any(|b| b.inset(-8).contains(x, y)) && !self.slides[self.cur].obj.iter().any(|o| o.tocca(self.slide_r, x, y)) {
             Cursor::Text
         } else {
             Cursor::Arrow
@@ -1502,10 +1653,18 @@ impl App for Scena {
         if self.show.is_some() {
             return self.show_key(cx, k);
         }
+        if let Some(q) = self.nota.as_mut().and_then(|n| n.1.tasto(k, m)) {
+            self.nota_fa(q);
+            return true;
+        }
         self.note.clear();
         self.fix();
         if k == Key::F(5) {
             self.menu(cx, if m.alt { PROVA } else if m.shift { HERE } else { PLAY });
+            return true;
+        }
+        if m.cmd() && m.alt && matches!(k, Key::Char('m' | 'M')) {
+            self.menu(cx, COMMENTA);
             return true;
         }
         if m.ctrl && !m.alt {
@@ -1548,13 +1707,16 @@ impl App for Scena {
     }
 
     fn scelti(&self) -> Option<crate::app::Scelti> {
-        // Il testo scelto a video, riga per riga.
+        // Il testo scelto a video, riga per riga; con una nota aperta si guarda lei.
+        if self.nota.is_some() {
+            return None;
+        }
         let (f, (a, b)) = self.edit.filter(|_| self.show.is_none() && !self.sorter).zip(self.sel())?;
         let t = self.text(f);
         let righe = self.lines.iter().filter(|l| l.f == f && a <= l.b && b > l.a);
         let r = righe.map(|l| (l, x_at(l, t, a.max(l.a)))).map(|(l, x)| Rect::new(x, l.y, x_at(l, t, b.min(l.b)) - x, l.size * 5 / 4)).reduce(|x, y| x.union(&y))?;
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
-        Some(crate::app::Scelti::accanto(if f == Field::Note { self.boxes[2] } else { self.slide_r }, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)]))
+        Some(crate::app::Scelti::accanto(if f == Field::Note { self.boxes[2] } else { self.slide_r }, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)].into_iter().chain(matches!(f, Field::Title | Field::Body).then(|| v("Commento", "Ctrl Alt M", COMMENTA, Sym::Bubble))).collect()))
     }
 
     fn chiede(&mut self) -> Option<Chiede> {
@@ -1566,7 +1728,7 @@ impl App for Scena {
         if core::mem::take(&mut self.inserisci) {
             return Some(Chiede::Menu(inserire(), self.slide_r.x + 12, self.slide_r.y + 12));
         }
-        let o = self.scelto.and_then(|i| self.slides[self.cur].obj.get(i)).filter(|o| o.foto.is_none());
+        let o = self.scelto.and_then(|i| self.slides[self.cur].obj.get(i)).filter(|o| !matches!(o.forma, IMMAGINE | TESTO));
         let (sotto, ora, id) = o.map_or((r, self.tinta, 0), |o| (o.su(self.slide_r), o.colore, 1));
         core::mem::take(&mut self.colora).then(|| Chiede::Colore(Colore { sotto, ora: Some(ora), usati: vec![self.tinta, SIGILLO], niente: None, id }))
     }
@@ -1621,6 +1783,9 @@ impl App for Scena {
             (self.regia, s.sec) = (r, sec);
             return cambia;
         }
+        if commenti::passo(&mut self.nota, cx) {
+            return true;
+        }
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.1) >= 8000) {
             self.toast = None;
             return true;
@@ -1670,6 +1835,7 @@ impl App for Scena {
                 MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste),
                 MenuItem::sep(),
                 MenuItem::new("Presenta da qui", "Maiusc F5", HERE),
+                MenuItem::new("Ordine diapositive", "", SORTER).sym(Sym::Grid).on(self.sorter),
             ]);
         }
         if let Some(i) = self.slides[self.cur].obj.iter().rposition(|o| o.tocca(self.slide_r, x, y)).filter(|_| self.slide_r.contains(x, y) && !self.sorter) {
@@ -1682,7 +1848,7 @@ impl App for Scena {
                     MenuItem::sep(),
                     MenuItem::new("Porta davanti", "", FRONT),
                     MenuItem::new("Porta dietro", "", BACK),
-                    MenuItem::new("Colore…", "", COLORE).sym(Sym::Tinta).enabled(self.slides[self.cur].obj[i].foto.is_none()),
+                    MenuItem::new("Colore…", "", COLORE).sym(Sym::Tinta).enabled(!matches!(self.slides[self.cur].obj[i].forma, IMMAGINE | TESTO)),
                     MenuItem::sep(),
                     MenuItem::new("Elimina", "Canc", DEL).sym(Sym::Trash),
                 ]);
@@ -1700,6 +1866,7 @@ impl App for Scena {
             MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste),
             MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
             MenuItem::sep(),
+            MenuItem::new("Commento", "Ctrl Alt M", COMMENTA).sym(Sym::Bubble).enabled(matches!(f, Field::Title | Field::Body)),
             MenuItem::new("Nuova diapositiva", "Ctrl M", NEW).enabled(more),
         ])
     }
@@ -1723,6 +1890,10 @@ impl App for Scena {
                     MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy).enabled(text),
                     MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste).enabled(ok),
                     MenuItem::new("Seleziona tutto", "Ctrl A", ALL).enabled(edit),
+                    MenuItem::sep(),
+                    MenuItem::new("Commento", "Ctrl Alt M", COMMENTA).sym(Sym::Bubble).enabled(ok && !matches!(self.edit, Some(Field::Note | Field::Obj(_)))),
+                    MenuItem::new("Risolvi il commento", "", RISOLVI).enabled(ok && self.aperto().is_some()),
+                    MenuItem::new("Prossimo commento", "", PROSSIMO).enabled(self.slides.iter().any(|s| !s.commenti.is_empty())),
                 ],
             ),
             ("Inserisci", inserire().into_iter().map(|m| m.enabled(ok)).collect()),
@@ -1811,6 +1982,12 @@ impl App for Scena {
                 }
             }
             PDF => self.export(cx),
+            COMMENTA => self.commenta(cx),
+            PROSSIMO => self.prossimo(cx),
+            RISOLVI => {
+                self.nota_fa(Detto::Risolvi);
+                self.nota = None;
+            }
             // I passi del foglietto sono uno solo di Annulla.
             COLORE => (self.colora, self.typing) = (true, false),
             SHEET => cx.reqs.push(Req::Launch(AppKind::Scena)),
@@ -1837,11 +2014,12 @@ fn inserire() -> Vec<MenuItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apps::commenti::Voce;
 
     #[test]
     fn testo_unicode_diapositive_vuote_e_separatori_tornano_uguali() {
         let slides = vec![
-            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into(), note: "piano, poi & < forte\n\nfine".into(), obj: Vec::new() },
+            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into(), note: "piano, poi & < forte\n\nfine".into(), ..Slide::default() },
             Slide::default(),
             Slide { title: " fine ".into(), body: " Corpo  ".into(), ..Slide::default() },
         ];
@@ -1869,10 +2047,50 @@ mod tests {
         s.aggiungi(Oggetto::immagine(Foto::new(jpg).unwrap(), 3));
         assert_eq!(s.slides[0].obj.len(), 4);
         let bytes = package(&s.slides, s.tinta).unwrap();
-        assert!(unpack(&bytes).unwrap().0 == s.slides);
+        let back = unpack(&bytes).unwrap().0;
+        for (a, b) in back[0].obj.iter().zip(&s.slides[0].obj) {
+            assert_eq!((a.forma, a.r, a.colore, &a.testo, a.foto.is_some()), (b.forma, b.r, b.colore, &b.testo, b.foto.is_some()));
+        }
+        assert_eq!((back[0].obj.len(), &back[0].title, &back[0].body), (4, &s.slides[0].title, &s.slides[0].body));
+        assert!(back == s.slides);
         s.togli();
         s.undo_redo(true);
         assert_eq!(s.slides[0].obj.len(), 4);
+    }
+
+    #[test]
+    fn i_commenti_seguono_le_parole_e_viaggiano_in_powerpoint() {
+        let voce = |chi: &str, t: &str| Voce { chi: chi.into(), quando: 527_040 + 75, testo: t.into() };
+        let mut s = Slide::from("Il porto\nLe navi bianche");
+        s.commenti = vec![
+            Tratto { campo: 1, a: 3, b: 7, voci: vec![voce("Anna", "Quante sono?"), voce("Ivan", "Tre & <basta>")] },
+            Tratto { campo: 0, a: 0, b: 8, voci: vec![voce("Anna", "Più corto?")] },
+        ];
+        // Prima, dentro, e proprio ai capi delle parole commentate.
+        let mut scena = Scena::new(&Fs::new(), None);
+        scena.slides = vec![s, Slide::from("Due"), Slide::default()];
+        scena.edit = Some(Field::Body);
+        let mut prova = |a: usize, b: usize, t: &str| {
+            (scena.anchor, scena.caret) = (Some(a), b);
+            scena.put(t, false);
+            let c = &scena.slides[0].commenti;
+            let c = c.iter().find(|t| t.campo == 1).map(|t| scena.slides[0].body[t.a..t.b].to_string());
+            c
+        };
+        assert_eq!(prova(0, 2, "Tutte le").as_deref(), Some("navi"));
+        assert_eq!(prova(9, 9, "grandi ").as_deref(), Some("navi"));
+        assert_eq!(prova(20, 20, " e barche").as_deref(), Some("navi"));
+        assert_eq!(prova(18, 18, "o").as_deref(), Some("naovi"));
+        assert_eq!(prova(20, 24, "").as_deref(), Some("naov"));
+        // In un file e ritorno, uguali; e il file resta «suo».
+        let b = package(&scena.slides, SIGILLO).unwrap();
+        assert!(unpack(&b).unwrap().0 == scena.slides);
+        // Tolte le parole se ne va il commento; Annulla lo riporta.
+        (scena.anchor, scena.caret) = (Some(0), scena.slides[0].body.len());
+        scena.put("Niente", false);
+        assert_eq!(scena.slides[0].commenti.len(), 1);
+        scena.undo_redo(true);
+        assert_eq!(scena.slides[0].commenti.len(), 2);
     }
 
     #[test]

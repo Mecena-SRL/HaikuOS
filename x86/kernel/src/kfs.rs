@@ -1452,7 +1452,7 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
 /// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
 const CARTA: &str = "/carta";
-const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_MAX: u64 = 4 << 20;
 const CARTA_FILES: usize = 64;
 
 /// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
