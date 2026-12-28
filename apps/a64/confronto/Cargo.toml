@@ -1,0 +1,17 @@
+[package]
+name = "confronto"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Prova di a64: le stesse istruzioni a caso qui e su qemu-aarch64, e il risultato deve essere identico."
+
+[dependencies]
+libc = "0.2" # MIT o Apache-2.0
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+a64 = { path = ".." }
+
+[profile.release]
+debug = 1
+
+[workspace]
