@@ -4,7 +4,7 @@ Riferimento: KMail; guardati anche Mail del Mac e Thunderbird. App isolata (`app
 
 ## Come è fatta
 - Protocolli senza rete propria nel cuore: `imap.rs`, `smtp.rs`, `mime.rs`; `sync.rs` allinea la casella.
-- Rete: l'app chiede al sistema due connessioni (`File` op 30-34, permesso `NET`); il TLS sta nel kernel (`x86/kernel/src/flussi.rs`), coi certificati del sistema.
+- Rete: l'app chiede al sistema due connessioni (`File` op 30-34, permesso `NET`); il TLS sta nel kernel (`x86/kernel/src/flussi.rs`), coi certificati del sistema. Aprire, cifrare e scrivere fanno aspettare l'app, mai la scrivania.
 - Account (`apps/accountcore`): nel cassetto cifrato delle password, voce «Accesso» coi server nelle note (op 40-41). Calendario e Contatti useranno lo stesso.
 - Senza rete: ogni messaggio ricorda com'è sul server, le differenze partono al ritorno.
 - Messaggi non fidati: l'HTML diventa testo (niente script, niente immagini da fuori), l'indirizzo dei collegamenti resta scritto.
@@ -13,7 +13,7 @@ Riferimento: KMail; guardati anche Mail del Mac e Thunderbird. App isolata (`app
 Account dal modulo (server suggeriti per i fornitori comuni) · IMAP cifrato · SMTP cifrato o STARTTLS · cartelle del server · 200 messaggi per cartella e «Carica altri» · testi dei 40 più recenti in anticipo · letto, importante, sposta, cestino, Annulla · invio e copia in Inviata · nomi degli allegati · discussioni, cerca (Invio cerca anche sul server, nella cartella aperta), bozze locali · salva gli allegati in Download · avviso di posta nuova ad app aperta.
 
 ## Manca
-Aggiungere allegati · controllare che gli allegati salvati restino dopo il riavvio · bozze sul server · Cc e Ccn in scrittura · firma · IDLE (ora si guarda ogni minuto) · più account · accesso OAuth · avvisi ad app chiusa · rete su ARM64 · aprire una connessione ferma la scrivania per un attimo (DNS, TCP, TLS).
+Aggiungere allegati · controllare che gli allegati salvati restino dopo il riavvio · bozze sul server · Cc e Ccn in scrittura · firma · IDLE (ora si guarda ogni minuto) · più account · accesso OAuth · avvisi ad app chiusa · rete su ARM64.
 
 ## Scelto di non fare
 HTML impaginato e immagini remote · POP3 · IMAP senza cifratura.
