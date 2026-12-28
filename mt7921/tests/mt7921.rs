@@ -12,7 +12,11 @@ fn new() -> Fake {
     Fake::new(0x7922)
 }
 fn start(f: Fake) -> Result<Card, Error> {
-    let m = if f.chip == 0x7922 { Model::Mt7922 } else { Model::Mt7921 };
+    let m = match f.chip {
+        0x7922 => Model::Mt7922,
+        0x7902 => Model::Mt7902,
+        _ => Model::Mt7921,
+    };
     Mt::start(Cage::new(f, regs::POLICY), m, patch().leak(), ram().leak())
 }
 fn fake(w: &mut Card) -> &mut Fake {
@@ -37,6 +41,7 @@ fn schede() {
     use haiku_mt7921::known;
     assert_eq!((known(0x14c3, 0x7961), known(0x14c3, 0x0608)), (Some(Model::Mt7921), Some(Model::Mt7921)));
     assert_eq!((known(0x14c3, 0x7922), known(0x0b48, 0x7922), known(0x14c3, 0x0616)), (Some(Model::Mt7922), Some(Model::Mt7922), Some(Model::Mt7922)));
+    assert_eq!((known(0x14c3, 0x7920), known(0x14c3, 0x7902)), (Some(Model::Mt7920), Some(Model::Mt7902)));
     assert_eq!((known(0x14c3, 0x7925), known(0x8086, 0x7961)), (None, None));
 }
 
@@ -62,7 +67,7 @@ fn avvio_e_scansione() {
 
 #[test]
 fn wpa2_fino_ai_dati() {
-    for chip in [0x7922, 0x7961] {
+    for chip in [0x7922, 0x7961, 0x7902] {
         let mut f = Fake::new(chip);
         f.ap.repeat_m3 = 2; // il primo messaggio 4 si perde
         let mut w = joined(f);
@@ -525,7 +530,7 @@ fn pieces(c: &common::Got) -> Vec<(String, Vec<u8>)> {
 fn come_linux() {
     let linux = include_str!("linux.txt");
     let known: std::collections::HashSet<&str> = linux.lines().collect();
-    for chip in [0x7922, 0x7961] {
+    for chip in [0x7922, 0x7961, 0x7902] {
         for channel in [6u8, 36] {
             let mut f = Fake::new(chip);
             f.ap.password = b"";

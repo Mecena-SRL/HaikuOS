@@ -22,7 +22,7 @@ pub const MT: &str = "wifi-mt7921";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 100] = [
+const LIST: [(&str, &str, usize, &str); 106] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -40,6 +40,10 @@ const LIST: [(&str, &str, usize, &str); 100] = [
     (MT, "WIFI_RAM_CODE_MT7961_1.bin", 888788, "b55b0b9251c7c186c94bb04d3752643562c6efe4030deda41eff512a18ad472e"),
     (MT, "WIFI_MT7922_patch_mcu_1_1_hdr.bin", 137632, "34079d97d9cf63599d0f6c35876bec798e06663dbb997a8b2dd94fe793caae5a"),
     (MT, "WIFI_RAM_CODE_MT7922_1.bin", 1234260, "7076bb469ee1f3e71a6ca2d60a99b12082c88e8dde1a1150fda7cd413b8c01eb"),
+    (MT, "WIFI_MT7961_patch_mcu_1a_2_hdr.bin", 100384, "fb5c825d73caec45d50249bdfb1f3ed8d045071a06782afb314be66ab0889785"),
+    (MT, "WIFI_RAM_CODE_MT7961_1a.bin", 802808, "cb342456d45ecc12fe085c0c9f2c52064f5d6f8b667dd79823ceab65857fd1af"),
+    (MT, "WIFI_MT7902_patch_mcu_1_1_hdr.bin", 119328, "d60e8f193685fa0e2874b46478c4a3130ef97989acf4bca464a3dc18cd36bce3"),
+    (MT, "WIFI_RAM_CODE_MT7902_1.bin", 716944, "efd07ba630b13eda7e17a7ac263c4e1969780af986194d2ea0d2c0904725563b"),
     (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
@@ -57,6 +61,8 @@ const LIST: [(&str, &str, usize, &str); 100] = [
     (BLUETOOTH, "intel-ax200.tar.lzma", 516633, "d7a202b7e5e6f004b5146ef73eb8f0b528310d1c6a77ace2259d2277a01433bd"),
     (BLUETOOTH, "intel-ax210.tar.lzma", 996839, "fc43b6373fdbcd877e9021246fc4d2b9f60ba174503c8052013e7af9d66552f0"),
     (BLUETOOTH, "intel-be200.tar.lzma", 638286, "defb962a6411aa0a8ee26d58701e717209012ec20dd2c18f963fbbe62ffb3ac9"),
+    (BLUETOOTH, "mt7902.tar.lzma", 516213, "a5cd9d9a82051aa1aa1dea3226f88e185e41f32b9fb67520be966232da9a5bc1"),
+    (BLUETOOTH, "mt7920.tar.lzma", 323695, "9af0e15b1e64543a5ee9a7c73e4d0fa1752dc184d01210c30205cb39fad33d10"),
     (BLUETOOTH, "mt7922.tar.lzma", 524996, "7c154fc2d764d076e7c6b56f86c7a12155e56ee317db61edc356dd095e9cacfe"),
     (BLUETOOTH, "mt7925.tar.lzma", 454495, "637d919a5331544436da7a2fe240cbdb52dc9b211531b94eef5124bf363b4cd6"),
     (BLUETOOTH, "mt7961.tar.lzma", 337731, "bd1868cf2412fbb8925fa555d26c422e6647e841dee6867d4b4f6a3410b9ad11"),

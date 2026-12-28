@@ -42,7 +42,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
 | ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225/I226 e RTL8125/8126 scritti in `nicdrv/`, da provare su scheda |
-| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211 (iwlwifi), Realtek RTL8852BE (rtw89) e MediaTek MT7921/MT7922 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
+| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210/AX211 (iwlwifi), Realtek RTL8852BE (rtw89) e MediaTek MT7921/MT7922/MT7920/MT7902 (mt76) scritti, sotto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
@@ -73,7 +73,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
-3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211, rtw89 per RTL8852BE, mt76 per MT7921/MT7922, sezioni sotto; segue brcmfmac).
+3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210/AX211, rtw89 per RTL8852BE, mt76 per MT7921/MT7922/MT7920/MT7902, sezioni sotto; segue brcmfmac).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
 6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
@@ -169,7 +169,7 @@ Codice: `rtw89/` (sans-io) e `x86/kernel/src/rtw89.rs`; la parte comune alle sch
 
 **Provato**: il driver di Linux 7.4, compilato in User Mode Linux, ha girato contro una scheda finta che ne registra ogni scrittura; il nostro, contro la stessa scheda, lascia gli stessi 1.700 valori in registri e radio (due versioni del chip; canali 6 e 11; a 5 GHz canali 36, 124, 136 e 157 a 20, 40 e 80 MHz, in 802.11a, n e ac), tolte le parti omesse di proposito, e manda gli stessi comandi. Il test `stato_come_linux` lo ricontrolla; con gli altri sono 16 test host (WPA2, WPA3, gruppi e riordino, guasti, trame false). Tarature e ricezione dipendono da misure che una scheda finta non può dare: **mai su una scheda vera**, quindi avvio e radio sono **da verificare**.
 
-## Wi-Fi MediaTek MT7921 e MT7922 (mt76, 28/12/2026)
+## Wi-Fi MediaTek MT7921, MT7922, MT7920 e MT7902 (mt76, 28/12/2026)
 
 Codice: `mt7921/` (sans-io) e `x86/kernel/src/mt7921.rs`. Fonti: `drivers/net/wireless/mediatek/mt76/` di Linux 7.4 (BSD-3-Clause-Clear, avviso in `mt7921/LICENSE-BSD`). Firmware in `firmware/mt7921/`, con origine, impronta e licenza in `SOURCE.md`. ID PCI: 14c3:7961 e 0608 (MT7921), 14c3:7922 e 0616, 0b48:7922 (MT7922): sono le schede di quasi tutti i portatili AMD, che le chiama RZ608 e RZ616.
 
@@ -179,7 +179,9 @@ Codice: `mt7921/` (sans-io) e `x86/kernel/src/mt7921.rs`. Fonti: `drivers/net/wi
 
 **Potenza.** I limiti di MediaTek per il mondo intero (paese `00`), letti dal file del firmware, più un tetto di 20 dBm; i canali non ammessi restano chiusi.
 
-**Limiti.** Niente 160 MHz, 6 GHz o risparmio energetico; priorità una sola in uscita; MT7920, MT7902 e MT7925 non gestite.
+**MT7920 e MT7902.** Stessi comandi dell'MT7921, visti col driver di Linux sulla scheda finta. L'MT7920 si presenta come MT7921 e cambia solo i file. L'MT7902 prende i comandi sulla coda 15 e manda tutti gli avvisi in un anello solo.
+
+**Limiti.** Niente 160 MHz, 6 GHz o risparmio energetico; priorità una sola in uscita; MT7925 non gestita.
 
 **Provato**: il driver di Linux 7.4, compilato in User Mode Linux, si è collegato in Wi-Fi 6 a 2,4 e 5 GHz attraverso una scheda finta che registra tutto; il nostro scrive gli stessi registri e manda gli stessi comandi, byte per byte tranne quattro differenze volute e spiegate nel test `come_linux`. In tutto 16 test host (WPA2, WPA3, gruppi, riordino, trame false, guasti del firmware). **Mai su una scheda vera**: avvio e radio sono **da verificare**.
 

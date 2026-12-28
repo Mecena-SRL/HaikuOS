@@ -1,4 +1,4 @@
-//! Scheda MT7921 o MT7922 finta: registri, anelli e firmware, con un access point dietro.
+//! Scheda MT7921, MT7922 o MT7902 finta: registri, anelli e firmware, con un access point dietro.
 //! Controlla quello che il driver scrive; la cifratura vera non c'è, solo i suoi segni.
 #![allow(dead_code)]
 use haiku_mt7921::regs::*;
@@ -170,10 +170,17 @@ impl Ap {
     }
 }
 
-const TX_AT: [u32; 3] = [TX_RING, TX_RING + 0x100, TX_RING + 0x110];
 const RX_AT: [u32; 3] = [RX_RING, RX_RING + 0x40, RX_RING + 0x20];
 
 impl Fake {
+    /// Code in uscita: l'MT7902 prende i comandi su un'altra.
+    fn tx_at(&self) -> [u32; 3] {
+        [TX_RING, TX_RING + 0x100, TX_RING + if self.small() { 0xf0 } else { 0x110 }]
+    }
+    /// Ha un solo anello di avvisi, il primo.
+    fn small(&self) -> bool {
+        self.chip == 0x7902
+    }
     pub fn new(chip: u32) -> Fake {
         Fake {
             chip,
@@ -236,6 +243,7 @@ impl Fake {
 
     /// Un pacchetto nell'anello `q` (0 avvisi d'avvio, 1 avvisi, 2 trame), diviso se non sta in un posto.
     pub fn put(&mut self, q: usize, p: &[u8]) {
+        let q = if self.small() && q == 1 { 0 } else { q };
         let r = self.rx[q];
         let size = 2048;
         for (i, part) in p.chunks(size).enumerate() {
@@ -752,7 +760,7 @@ impl Hw for Fake {
                 _ => self.far.get(&a).copied().unwrap_or(0),
             };
         }
-        for (i, at) in TX_AT.iter().enumerate() {
+        for (i, at) in self.tx_at().iter().enumerate() {
             if off == at + 12 {
                 return self.tx[i].dma as u32;
             }
@@ -788,7 +796,7 @@ impl Hw for Fake {
             }
             _ => {}
         }
-        for (i, at) in TX_AT.iter().chain(&RX_AT).enumerate() {
+        for (i, at) in self.tx_at().iter().chain(&RX_AT).enumerate() {
             let (q, tx) = (i % 3, i < 3);
             let a = if off == *at { self.off(v) } else { 0 };
             let r = if tx { &mut self.tx[q] } else { &mut self.rx[q] };

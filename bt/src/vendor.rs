@@ -185,7 +185,7 @@ async fn run(p: Rc<Port>, vid: u16, pid: u16) -> Done {
     }
     // MediaTek senza firmware non sa che cos'è un comando HCI: prima il numero del chip. Gli altri rifiutano.
     if MEDIATEK.contains(&vid) {
-        if let Some(chip @ (0x7922 | 0x7925 | 0x7961)) = chip(&p, 0x7001_0200).await {
+        if let Some(chip @ (0x7902 | 0x7922 | 0x7925 | 0x7961)) = chip(&p, 0x7001_0200).await {
             return mediatek(&p, chip).await;
         }
     }
@@ -466,11 +466,11 @@ async fn wmt(p: &Port, op: u8, flag: u8, d: &[u8]) -> Result<u8, String> {
     Err(format!("nessuna risposta al passo {op:02x}"))
 }
 
-/// MediaTek MT7921, MT7922, MT7925.
+/// MediaTek MT7921, MT7922, MT7925, MT7902, e MT7920, che dice di essere un MT7921.
 async fn mediatek(p: &Port, id: u32) -> Done {
     let (ver, kind) = (chip(p, 0x8002_1004).await.unwrap_or(0) as u8, chip(p, 0x7001_0020).await.unwrap_or(0));
-    let first = if id == 0x7961 && kind & 0x80 != 0 { "1a" } else { "1" };
-    let (name, b) = p.file(&format!("mt{id:04x}"), &[&format!("BT_RAM_CODE_MT{id:04X}_{first}_{:x}_hdr.bin", ver as u32 + 1)])?;
+    let (archive, first) = if id == 0x7961 && kind & 0x80 != 0 { (0x7920, "1a") } else { (id, "1") };
+    let (name, b) = p.file(&format!("mt{archive:04x}"), &[&format!("BT_RAM_CODE_MT{id:04X}_{first}_{:x}_hdr.bin", ver as u32 + 1)])?;
     let mut sent = false;
     // Intestazione (32), descrizione (64: quante sezioni a 12), poi 64 byte per sezione.
     'section: for k in 0..u32at(&b, 44).unwrap_or(0) as usize {

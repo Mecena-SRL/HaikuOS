@@ -22,6 +22,10 @@ const RX: [Ring; 3] = [
     Ring { reg: RX_RING + 0x40, bd: 0x1400, n: 32 },
     Ring { reg: RX_RING + 0x20, bd: 0x1800, n: FRAMES },
 ];
+/// L'MT7902 ha i comandi su un'altra coda, e gli avvisi tutti in un anello solo: il primo, che prende anche
+/// il posto del secondo.
+const CMDS_7902: Ring = Ring { reg: TX_RING + 0xf0, ..CMDS };
+const RX_7902: [Ring; 3] = [Ring { n: 64, ..RX[0] }, Ring { n: 0, ..RX[1] }, RX[2]];
 const FRAMES: usize = 384;
 
 /// Un pezzo di firmware, un comando, una trama in uscita (descrittori in testa), una in arrivo.
@@ -99,6 +103,9 @@ pub struct Card<H: Hw> {
     /// Il firmware è caduto, o non risponde.
     pub dead: bool,
     pub chip: u32,
+    /// Coda dei comandi e anelli in arrivo di questo chip.
+    cmds: Ring,
+    rx: [Ring; 3],
 }
 
 fn le16(b: &[u8], o: usize) -> u16 {
@@ -128,6 +135,8 @@ impl<H: Hw> Card<H> {
             pkt: [0; RX_BUF],
             dead: true,
             chip: 0,
+            cmds: CMDS,
+            rx: RX,
         })
     }
 
@@ -161,6 +170,9 @@ impl<H: Hw> Card<H> {
         self.chip = self.hw.r32(r);
         if self.chip == u32::MAX {
             return Err(Error::Step(r));
+        }
+        if self.chip & 0xffff == 0x7902 {
+            (self.cmds, self.rx) = (CMDS_7902, RX_7902);
         }
         self.reset()?;
         self.hw.w32(INT_ENABLE, 0);
@@ -220,7 +232,7 @@ impl<H: Hw> Card<H> {
     fn rings(&mut self) {
         (self.write, self.done, self.read) = ([0; 3], [0; 3], [0; 3]);
         (self.owed, self.held, self.next, self.seq, self.read_whole) = (0, [0; 2], 0, 0, true);
-        for r in [TX, CMDS, LOAD] {
+        for r in [TX, self.cmds, LOAD] {
             for i in 0..r.n {
                 self.hw.dma_write(r.bd + 16 * i, &[0; 16]);
                 self.hw.dma_w32(r.bd + 16 * i + 4, DONE);
@@ -230,11 +242,14 @@ impl<H: Hw> Card<H> {
                 self.hw.w32(TX_PREFETCH, 4);
             }
         }
-        for q in 0..RX.len() {
-            for i in 0..RX[q].n {
+        for q in 0..self.rx.len() {
+            let r = self.rx[q];
+            for i in 0..r.n {
                 self.arm(q, i);
             }
-            self.ring(RX[q]);
+            if r.n > 0 {
+                self.ring(r);
+            }
         }
     }
     fn ring(&mut self, r: Ring) {
@@ -246,7 +261,7 @@ impl<H: Hw> Card<H> {
 
     /// Dà alla scheda il posto `i` dell'anello in arrivo `q`.
     fn arm(&mut self, q: usize, i: usize) {
-        let bd = RX[q].bd + 16 * i;
+        let bd = self.rx[q].bd + 16 * i;
         self.hw.dma_w32(bd, self.base + rx_buf(q, i) as u32);
         self.hw.dma_w32(bd + 8, 0);
         self.hw.dma_w32(bd + 12, 0);
@@ -255,14 +270,18 @@ impl<H: Hw> Card<H> {
 
     fn dma_on(&mut self) {
         // Quanti descrittori la scheda legge in anticipo, e dove li tiene.
-        for (i, at) in [(0, 0), (2, 0x40), (3, 0x80), (4, 0xc0), (5, 0x100)] {
+        let (rx, tx): (&[(u32, u32)], [(u32, u32); 2]) = if self.cmds.reg != CMDS.reg {
+            (&[(0, 0), (1, 0x40), (2, 0x80), (3, 0xc0)], [(15, 0x2c0), (16, 0x300)])
+        } else {
+            (&[(0, 0), (2, 0x40), (3, 0x80), (4, 0xc0), (5, 0x100)], [(16, 0x340), (17, 0x380)])
+        };
+        for &(i, at) in rx {
             self.hw.w32(RX_PREFETCH + 4 * i, at << 16 | 4);
         }
-        for i in 0..7 {
-            self.hw.w32(TX_PREFETCH + 4 * i, (0x140 + 0x40 * i) << 16 | 4);
+        let first = rx.len() as u32 * 0x40;
+        for (i, at) in (0..7).map(|i| (i, first + 0x40 * i)).chain(tx) {
+            self.hw.w32(TX_PREFETCH + 4 * i, at << 16 | 4);
         }
-        self.hw.w32(TX_PREFETCH + 0x40, 0x340_0004);
-        self.hw.w32(TX_PREFETCH + 0x44, 0x380_0004);
         self.hw.w32(DMA_RST_TX, u32::MAX);
         self.hw.w32(DMA_DELAY, 0);
         self.set(DMA_CFG, 0x5020_b870);
@@ -270,7 +289,7 @@ impl<H: Hw> Card<H> {
         self.set(REINIT, 2);
         self.set(TO_HOST, 1);
         // Tutto letto dalla scheda: da qui tutti i posti in arrivo sono suoi.
-        for r in RX {
+        for r in self.rx.into_iter().filter(|r| r.n > 0) {
             self.hw.w32(r.reg + 8, r.n as u32 - 1);
         }
     }
@@ -311,7 +330,7 @@ impl<H: Hw> Card<H> {
         if self.dead {
             return Err(Error::Dead);
         }
-        let i = self.slot(2, CMDS)?;
+        let i = self.slot(2, self.cmds)?;
         self.seq = self.seq % 15 + 1;
         let seq = self.seq;
         let mut h = [0u8; HEAD];
@@ -346,7 +365,7 @@ impl<H: Hw> Card<H> {
         let at = CMD_DATA + i * CMD;
         self.hw.dma_write(at, &h[..n]);
         self.hw.dma_write(at + n, body);
-        self.kick(2, CMDS, i, at, len);
+        self.kick(2, self.cmds, i, at, len);
         Ok(seq)
     }
 
@@ -502,7 +521,10 @@ impl<H: Hw> Card<H> {
 
     /// Copia in `pkt` il prossimo pacchetto dell'anello `q` e ridà il posto: quanto è lungo.
     fn take(&mut self, q: usize) -> Option<usize> {
-        let (r, i) = (RX[q], self.read[q]);
+        let (r, i) = (self.rx[q], self.read[q]);
+        if r.n == 0 {
+            return None;
+        }
         let info = self.hw.dma_r32(r.bd + 16 * i + 4);
         if info & DONE == 0 {
             // Niente in arrivo: si dice alla scheda dei posti già liberi.
@@ -533,7 +555,7 @@ impl<H: Hw> Card<H> {
     /// Prossima trama o avviso, in `pkt`. Le conferme di trasmissione si sbrigano qui.
     pub fn poll(&mut self) -> Option<Pkt> {
         loop {
-            let len = (0..RX.len()).find_map(|q| self.take(q))?;
+            let len = (0..self.rx.len()).find_map(|q| self.take(q))?;
             if len < 8 {
                 continue;
             }

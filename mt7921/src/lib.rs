@@ -1,4 +1,4 @@
-//! Wi-Fi MediaTek MT7921 e MT7922 (Filogic 310 e 330; anche come RZ608 e RZ616 di AMD), sans-io. Il
+//! Wi-Fi MediaTek MT7921, MT7922 (anche come RZ608 e RZ616 di AMD), MT7920 e MT7902, sans-io. Il
 //! driver accende la scheda, le dà il firmware chiuso di MediaTek (non modificato) e gli parla a
 //! comandi: scansione, collegamento a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati
 //! Ethernet. Cifra la scheda, con le chiavi date dal driver; lei mette e toglie anche le
@@ -27,11 +27,13 @@ use haiku_wifi::wpa::Gtk;
 
 pub use card::DMA_LEN;
 
-/// Quale dei due firmware vuole la scheda.
+/// Quale firmware vuole la scheda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
     Mt7921,
     Mt7922,
+    Mt7920,
+    Mt7902,
 }
 
 /// Le schede che questo driver riconosce.
@@ -39,6 +41,8 @@ pub fn known(vendor: u16, device: u16) -> Option<Model> {
     match (vendor, device) {
         (0x14c3, 0x7961 | 0x0608) => Some(Model::Mt7921),
         (0x14c3, 0x7922 | 0x0616) | (0x0b48, 0x7922) => Some(Model::Mt7922),
+        (0x14c3, 0x7920) => Some(Model::Mt7920),
+        (0x14c3, 0x7902) => Some(Model::Mt7902),
         _ => None,
     }
 }
@@ -48,6 +52,8 @@ impl Model {
         match self {
             Model::Mt7921 => "MT7921",
             Model::Mt7922 => "MT7922",
+            Model::Mt7920 => "MT7920",
+            Model::Mt7902 => "MT7902",
         }
     }
     /// Correzione e programma, nella cartella `mediatek/` di linux-firmware.
@@ -55,12 +61,16 @@ impl Model {
         match self {
             Model::Mt7921 => ["WIFI_MT7961_patch_mcu_1_2_hdr.bin", "WIFI_RAM_CODE_MT7961_1.bin"],
             Model::Mt7922 => ["WIFI_MT7922_patch_mcu_1_1_hdr.bin", "WIFI_RAM_CODE_MT7922_1.bin"],
+            Model::Mt7920 => ["WIFI_MT7961_patch_mcu_1a_2_hdr.bin", "WIFI_RAM_CODE_MT7961_1a.bin"],
+            Model::Mt7902 => ["WIFI_MT7902_patch_mcu_1_1_hdr.bin", "WIFI_RAM_CODE_MT7902_1.bin"],
         }
     }
     fn chip(self) -> u32 {
         match self {
-            Model::Mt7921 => 0x7961,
+            // L'MT7920 dice di essere un MT7921.
+            Model::Mt7921 | Model::Mt7920 => 0x7961,
             Model::Mt7922 => 0x7922,
+            Model::Mt7902 => 0x7902,
         }
     }
 }

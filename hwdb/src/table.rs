@@ -117,7 +117,7 @@ pub const ENTRIES: &[Entry] = &[
     with_fw(e("wifi-mt76", Kind::Network, X86, &[PciVendorClass(0x14C3, 0x02, 0x80), Pci(0x0B48, 0x7922)],
         &[lx("drivers/net/wireless/mediatek/mt76/mt7921/pci.c", L::Bsd)],
         Written, "x86/kernel/src/mt7921.rs",
-        "crate mt7921/: MT7921 e MT7922 (anche RZ608 e RZ616 di AMD), 802.11a/b/g/n/ac/ax fino a 80 MHz e due flussi, WPA2/WPA3; 7920, 7902, 7925 non gestite. Firmware chiuso (linux-firmware) nella sandbox. Comandi uguali a quelli di Linux su una scheda finta, mai provato su scheda")),
+        "crate mt7921/: MT7921, MT7922 (anche RZ608 e RZ616 di AMD), MT7920 e MT7902, 802.11a/b/g/n/ac/ax fino a 80 MHz e due flussi, WPA2/WPA3; 7925 non gestita. Firmware chiuso (linux-firmware) nella sandbox. Comandi uguali a quelli di Linux su una scheda finta, mai provato su scheda")),
     with_fw(e("wifi-brcmfmac", Kind::Network, X86, &[PciVendorClass(0x14E4, 0x02, 0x80)],
         &[lx("drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c", L::Isc),
           unread(O::T2, L::Gpl2, "linux-t2-patches (firmware e CLM per BCM4377/4387 del T2)")],

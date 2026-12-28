@@ -1,7 +1,7 @@
 # Firmware dei controller Bluetooth
 
 - Chiusi, dei produttori: girano nel controller, mai sulla CPU. Qui non si guardano dentro, tranne le intestazioni che dicono come mandarli.
-- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026.
+- Origine: linux-firmware (https://gitlab.com/kernel-firmware/linux-firmware), commit `b50f6f2c307df1b7338fae0122ba8fc37df819e7`, file non modificati. Scaricati il 23/12/2026. `mt7920` e `mt7902`: commit `217ca6e4`, dal pacchetto Ubuntu detto in [../mt7921/SOURCE.md](../mt7921/SOURCE.md).
 - Licenze, accanto ai file come chiedono: tutte permettono di ridistribuirli in forma binaria e vietano di decompilarli.
 - Un archivio per famiglia. Di file uguali con nomi diversi ce n'è uno solo: i nomi li sa `bt/src/vendor.rs`.
 
@@ -14,10 +14,10 @@
 | `intel-ax210` | Wi-Fi 6E AX210, AX211 | `intel/` | la stessa |
 | `intel-be200` | Wi-Fi 7 BE200 | `intel/` | la stessa |
 | `realtek` | da RTL8723A a RTL8922A, e le chiavette RTL8761 | `rtl_bt/` | `LICENCE.rtlwifi-firmware.txt` |
-| `mt7961`, `mt7922`, `mt7925` | MT7921, MT7922 (AMD RZ616), MT7925 (RZ717) | `mediatek/` | `LICENCE.mediatek` |
+| `mt7961`, `mt7922`, `mt7925`, `mt7920`, `mt7902` | MT7921, MT7922 (AMD RZ616), MT7925 (RZ717), MT7920, MT7902 | `mediatek/` | `LICENCE.mediatek` |
 | `qualcomm` | QCA6174, QCA9377, WCN6855, WCN7850 | `qca/` | `LICENSE.QualcommAtheros-ath10k`, `NOTICE.qca` |
 
-- Fuori: gli Atheros AR3012 (2011-2014), i MediaTek MT7668, MT7902 e MT7920, gli Intel che prendono il programma in due tempi (BE201 e dopo), i Broadcom dei PC (i loro `.hcd` non hanno una licenza che permetta di ridistribuirli; quelli dei Mac non ne vogliono).
+- Fuori: gli Atheros AR3012 (2011-2014), il MediaTek MT7668, gli Intel che prendono il programma in due tempi (BE201 e dopo), i Broadcom dei PC (i loro `.hcd` non hanno una licenza che permetta di ridistribuirli; quelli dei Mac non ne vogliono).
 - Rifare un archivio, dalla cartella coi suoi file: `tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 --sort=name -cf - * | xz --format=lzma --lzma1=preset=9e,lc=0,lp=2,pb=2 > NOME.tar.lzma`.
 - Misure e impronte (BLAKE2s-256) stanno in `x86/kernel/src/fwbox.rs`; le confronta la prova `elenco` di `bt/tests/vendor.rs`, che apre gli archivi come il kernel.
 

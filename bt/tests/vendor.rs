@@ -441,9 +441,9 @@ impl Chip for Mediatek {
     fn read(&mut self, s: Setup, n: usize) -> Option<Vec<u8>> {
         let reg = |v: u32| Some(v.to_le_bytes().to_vec());
         match s {
-            (0xC0, 0x63, 0x7001, 0x0200) => reg(self.id),
-            (0xC0, 0x63, 0x8002, 0x1004) => reg(if self.id == 0x7961 { 0x8A00_0001 } else { 0 }),
-            (0xC0, 0x63, 0x7001, 0x0020) => reg(0),
+            (0xC0, 0x63, 0x7001, 0x0200) => reg(if self.id == 0x7920 { 0x7961 } else { self.id }),
+            (0xC0, 0x63, 0x8002, 0x1004) => reg(if matches!(self.id, 0x7961 | 0x7920) { 0x8A00_0001 } else { 0 }),
+            (0xC0, 0x63, 0x7001, 0x0020) => reg(if self.id == 0x7920 { 0x80 } else { 0 }),
             (0xC0, 1, 48, 0) => {
                 assert_eq!(n, 64);
                 // Prima che ci sia: niente byte.
@@ -460,7 +460,7 @@ impl Chip for Mediatek {
 
 #[test]
 fn mediatek() {
-    for (id, archive, name) in [(0x7961, "mt7961", "BT_RAM_CODE_MT7961_1_2_hdr.bin"), (0x7922, "mt7922", "BT_RAM_CODE_MT7922_1_1_hdr.bin"), (0x7925, "mt7925", "BT_RAM_CODE_MT7925_1_1_hdr.bin")] {
+    for (id, archive, name) in [(0x7961, "mt7961", "BT_RAM_CODE_MT7961_1_2_hdr.bin"), (0x7922, "mt7922", "BT_RAM_CODE_MT7922_1_1_hdr.bin"), (0x7925, "mt7925", "BT_RAM_CODE_MT7925_1_1_hdr.bin"), (0x7902, "mt7902", "BT_RAM_CODE_MT7902_1_1_hdr.bin"), (0x7920, "mt7920", "BT_RAM_CODE_MT7961_1a_2_hdr.bin")] {
         let fw = file(archive, name);
         let new = || Mediatek { id, fw: fw.clone(), has: vec![], wait: 0, now: 0, ready: None, section: None, pipes: false, on: false };
         let mut c = new();

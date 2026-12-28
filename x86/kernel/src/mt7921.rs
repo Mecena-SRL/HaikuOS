@@ -1,4 +1,4 @@
-//! Wi-Fi MediaTek MT7921 e MT7922 su PCI: come si avvia il driver sans-io `haiku_mt7921` (`mt7921/`).
+//! Wi-Fi MediaTek MT7921, MT7922, MT7920 e MT7902 su PCI: come si avvia il driver sans-io `haiku_mt7921` (`mt7921/`).
 //! Il resto, comune alle altre schede, sta in `wifi.rs`. Mai provato su una scheda vera.
 use alloc::boxed::Box;
 use alloc::format;

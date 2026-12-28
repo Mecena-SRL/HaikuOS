@@ -73,11 +73,14 @@ pub static POLICY: Policy = Policy {
         // Anelli: dati, caricamento del firmware, comandi; avvisi, avvisi dopo l'avvio, trame.
         ring(TX_RING, 0x1000),
         rw(TX_RING + 4, 12),
+        // I comandi dell'MT7902.
+        ring(TX_RING + 0xf0, 0x100),
+        rw(TX_RING + 0xf4, 12),
         ring(TX_RING + 0x100, 0x100),
         rw(TX_RING + 0x104, 12),
         ring(TX_RING + 0x110, 0x100),
         rw(TX_RING + 0x114, 12),
-        ring(RX_RING, 0x200),
+        ring(RX_RING, 0x400),
         rw(RX_RING + 4, 12),
         ring(RX_RING + 0x20, 0x1800),
         rw(RX_RING + 0x24, 12),
