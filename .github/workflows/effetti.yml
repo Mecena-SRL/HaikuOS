@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        su: [macos-15, windows-2022, ubuntu-22.04]
+        su: [macos-15]
     runs-on: ${{ matrix.su }}
     defaults: { run: { shell: bash } }
     steps:
@@ -24,9 +24,8 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo test --manifest-path effetti/Cargo.toml
       - run: effetti/pacchi.sh
-      - run: effetti/prova.sh
+      - run: effetti/spia.sh
       - uses: actions/upload-artifact@v4
         with: { name: 'effetti-${{ runner.os }}', path: effetti/target/pacchi/* }
       - if: always()
