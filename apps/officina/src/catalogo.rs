@@ -177,7 +177,7 @@ pub fn scheda(l: &[String], piccolo: bool) -> Option<(String, Pacchetto)> {
 
 pub fn controlla(b: &[u8], sha: &str) -> Res<()> {
     let h: String = Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect();
-    if h == sha { Ok(()) } else { Err("Un file scaricato non è quello che Ubuntu ha firmato: riprova più tardi.".into()) }
+    if h == sha { Ok(()) } else { Err("Un file scaricato non è quello giusto: riprova più tardi.".into()) }
 }
 
 /// Il testo di un messaggio firmato (OpenPGP, firma in chiaro, RFC 9580), se la firma è di Ubuntu.

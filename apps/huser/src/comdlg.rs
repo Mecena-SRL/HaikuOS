@@ -40,14 +40,20 @@ pub unsafe fn lines(p: usize, wide: bool) -> Vec<u16> {
     text(p, wide).0
 }
 /// Chiede alla scrivania e aspetta, col programma fermo su `owner`: i percorsi scelti e il tipo, niente se la persona ci ha
-/// ripensato. Un errore se non c'è una finestra a cui appartenere.
+/// ripensato. Un errore se ne ha già chiesto un altro.
 pub unsafe fn ask(owner: Hwnd, q: &Ask) -> Result<Option<(Vec<Vec<u16>>, u32)>, ()> {
-    let t = st(|s| {
+    let (t, wake) = st(|s| {
         let own = [owner, s.active].into_iter().map(|h| paint::top(s, h)).chain(s.tops.iter().copied());
         let t = own.into_iter().find(|&h| s.wnds.get(h).is_some_and(|w| w.style & wnd::WS_VISIBLE != 0));
-        t.filter(|_| s.file.is_none()).inspect(|_| (s.file, s.asker) = (Some(None), GetCurrentThreadId()))
+        (t.or(Some(0)).filter(|_| s.file.is_none()).inspect(|_| (s.file, s.asker) = (Some(None), GetCurrentThreadId())), msg::mine(s).wake)
     });
-    let t = t.ok_or(())?;
+    let mut t = t.ok_or(())?;
+    // Chrome chiede da un processo senza finestre: la domanda è di una che non si vede, e compare su `owner`.
+    let lone = t == 0;
+    if lone {
+        t = wnd::CreateWindowExW(0, [83u16, 116, 97, 116, 105, 99, 0].as_ptr(), core::ptr::null(), 0x8000_0000, 0, 0, 0, 0, 0, 0, 0, 0);
+        HaikuWindow(t as u32, 0, wake, owner as u32 as usize | 2 << 32);
+    }
     let mut v: Vec<u16> = alloc::format!("{} {} {} {}\n", q.save as u8, q.many as u8, q.kind, q.folder as u8 | (q.any as u8) << 1).encode_utf16().collect();
     let dot = if q.ext.is_empty() { &[][..] } else { &[46] };
     let line = |v: &mut Vec<u16>, s: &[u16]| v.extend(s.iter().filter(|&&c| c >= 32));
@@ -72,6 +78,10 @@ pub unsafe fn ask(owner: Hwnd, q: &Ask) -> Result<Option<(Vec<Vec<u16>>, u32)>, 
         msg::dispatch(&g, true);
     }
     if stop { wnd::EnableWindow(t, 1); }
+    if lone {
+        HaikuWindow(t as u32, 1, 0, 0);
+        wnd::DestroyWindow(t);
+    }
     let Some((_, kind)) = st(|s| s.file.take().flatten()).filter(|r| r.0 > 0) else { return Ok(None) };
     let mut b = alloc::vec![0u16; HaikuWindow(t as u32, 12, v.as_ptr() as usize, 0)];
     HaikuWindow(t as u32, 12, b.as_mut_ptr() as usize, b.len());

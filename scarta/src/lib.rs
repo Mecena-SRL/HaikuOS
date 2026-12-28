@@ -47,6 +47,8 @@ pub struct Dentro {
     pub file: Vec<(String, Vec<u8>)>,
     /// I programmi del menu Start.
     pub menu: Vec<String>,
+    /// Il programma serve solo ad aprire questo sito, che ha la sua icona (PNG o SVG).
+    pub sito: Option<(String, Vec<u8>)>,
 }
 
 /// È uno di quelli che si sanno aprire?
