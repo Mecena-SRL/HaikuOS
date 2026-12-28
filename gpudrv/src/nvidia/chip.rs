@@ -37,8 +37,8 @@ const WATCH: [&str; 16] = [
     "PFIFO", "BIND", "CHSW", "ENGINE", "CHANNEL", "PBDMA", "HCE", "FAULT", "INST", "LO", "HI", "TYPE", "GR", "INTR", "TRAP", "FECS",
 ];
 
-/// Un motore: i suoi registri, il bit che lo accende, la fila di code che lo serve (nelle Ampere, i registri di
-/// quella fila).
+/// Un motore: i suoi registri (nelle Ampere non si leggono: sono fissi), il bit che lo accende, la fila di code che
+/// lo serve (nelle Ampere, i registri di quella fila).
 #[derive(Clone, Copy, Default)]
 pub struct Unit {
     pub at: u32,
@@ -195,7 +195,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
                 match i {
                     0 if v == 0 => continue,
                     0 => (who, u.n) = (v >> 24 & 0x3f, v >> 16 & 0xf),
-                    1 => (u.at, u.bit) = (v & 0xff_f000, 1 << (v & 0x1f)),
+                    1 => u.bit = 1 << (v & 0x1f),
                     2 => u.list = v & 0xff_fc00,
                     _ => {}
                 }

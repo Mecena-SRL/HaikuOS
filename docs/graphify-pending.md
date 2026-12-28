@@ -742,3 +742,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 28/12 NVIDIA Ampere (RTX 30): `gpudrv/src/nvidia/{chip,falcon,pages}.rs` (fila di code coi registri suoi, firmware firmati presi dalla RAM), `nvgr/src/ctx.rs` (GA102-GA107), `firmware/nvidia/ga.tar.lzma`, `fwbox.rs`; il posto dei firmware passa da 8 a 16 MB (kernel fino a 68 MB, loader a 68, firmware a 72).
