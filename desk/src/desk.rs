@@ -5407,6 +5407,12 @@ impl Desk {
             return;
         }
         if let Some(i) = self.win_at(self.mx, self.my) {
+            if self.mods.shift {
+                let (x, y) = (self.mx, self.my);
+                let m = self.meta(i);
+                let mut cx = ctx!(self);
+                return self.wins[i].app_in(m, x, y).wheel_x(&mut cx, x, y, d);
+            }
             if self.rotella_schede(i, d) {
                 return;
             }

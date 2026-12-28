@@ -1992,6 +1992,11 @@ impl App for Griglia {
         }
     }
 
+    fn wheel_x(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.left = (self.left as i32 - d.signum()).clamp(self.book.sheets[self.s].freeze.1 as i32, MAXC as i32 - 1) as u16;
+        self.disponi();
+    }
+
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, y: i32, d: i32) {
         // Sulle lettere o sulle linguette la rotella scorre di lato.
         if y < self.cells.y && y >= self.area.y || y >= self.area.b() {

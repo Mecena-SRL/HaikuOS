@@ -1097,6 +1097,8 @@ pub trait App {
         Cursor::Arrow
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
+    /// Rotella di lato (Maiusc e rotella, o due dita sul trackpad): positivo verso l'inizio.
+    fn wheel_x(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _d: i32) {}
     fn key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) -> bool {
         false
     }
