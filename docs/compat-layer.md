@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -440,9 +440,13 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   (`write.rs`), tabelle (`table.rs`), schede, barre di scorrimento e bottoni a fette (`pages.rs`), XML e il resto (`tools.rs`), giro delle cartelle (`tree.rs`).
 - **App più vecchie:** i `.nib` di prima (`nib.rs`), `NSMatrix`, `NSComboBox`, pannelli d'avviso di una volta (`old.rs`), viste divise, bindings
   e preferenze legate ai controlli (`split.rs`), `NSProgress` (`notes.rs`), le `stat` e `readdir` coi numeri a 32 bit (`file.rs`).
-  **Mancano:** elenchi ad albero, `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, suono (CoreAudio), Metal e OpenGL.
-- **OpenGL solo per comporre** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
-  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; ogni altro disegno viene rifiutato con la ragione, e chi chiede
+  **Mancano:** `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, registrare il suono, Metal e OpenGL completo.
+- **VLC** (3.0, video e musica): suono (`sound.rs`: CoreAudio in uscita, che parla col sistema come le app Linux, via PulseAudio), elenchi ad albero
+  (`table/outline.rs`), icone in PDF (`pdf.rs`), schermo intero, aspetto scuro vista per vista (`view::night`: i vetri, e le immagini che sono solo una
+  sagoma, che prendono il colore delle scritte). I pacchetti tengono la **data dei file** ([package-format.md](package-format.md)): VLC riconosce i
+  suoi 339 pezzi senza ricontrollarli a ogni avvio.
+- **OpenGL solo per copiare immagini** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
+  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; lo stesso per VLC (il video coi colori YUV, i sottotitoli). Ogni altro disegno viene rifiutato con la ragione, e chi chiede
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 

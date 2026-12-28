@@ -321,7 +321,8 @@ c! {
             while i < l.len() && k < max as usize {
                 let w = l[i];
                 i += 1;
-                if w.q != q || w.flags & 8 != 0 || !(w.aux == fd || w.aux < 0 && w.id == fd as usize) || bits & if w.kind == -2 { 0x1C } else { 0x2019 } == 0 { continue; }
+                // Un figlio finito lo dice il giro qui sopra: qui si sa solo che ce n'è uno.
+                if w.kind == -5 || w.q != q || w.flags & 8 != 0 || !(w.aux == fd || w.aux < 0 && w.id == fd as usize) || bits & if w.kind == -2 { 0x1C } else { 0x2019 } == 0 { continue; }
                 let mut n = 0i64;
                 match w.kind { -1 => { raw!(16, fd, 0x541B, &mut n as *mut i64); } -2 => n = 65536, -7 => { raw!(0, w.aux, &mut n as *mut i64, 8); } _ => { let mut v = 0u64; raw!(0, w.aux, &mut v as *mut u64, 8); } }
                 let end = if w.aux < 0 && bits & if w.kind == -1 { 0x2018 } else { 0x18 } != 0 { 0x8000 } else { 0 };
