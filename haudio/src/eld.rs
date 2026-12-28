@@ -64,7 +64,7 @@ impl Eld {
 
     /// L'avviso che accompagna il suono: quanti canali, e per quali casse.
     pub fn notice(&self, ch: u8) -> [u8; 14] {
-        let place = place(ch).1;
+        let place = layout(ch);
         let mut b = [0; 14];
         if self.dp {
             (b[0], b[1], b[2], b[3], b[6]) = (0x84, 0x1B, 0x11 << 2, ch - 1, place);
@@ -79,6 +79,11 @@ impl Eld {
 
 fn place(ch: u8) -> &'static (u8, u8, &'static [u8]) {
     PLACES.iter().find(|p| p.2.len() >= ch as usize).unwrap_or(&PLACES[0])
+}
+
+/// Il numero che dice al monitor per quali casse sono i canali.
+pub fn layout(ch: u8) -> u8 {
+    place(ch).1
 }
 
 /// Che cosa mettere in ognuno degli otto posti del cavo: il canale, o 15 per niente.

@@ -1124,6 +1124,16 @@ pub trait App {
     }
     /// Porta l'app a una sezione (es. pannello delle Impostazioni).
     fn goto(&mut self, _what: &str) {}
+    /// Chi disegna da sé le pagine da stampare (i PDF): quante sono, 0 finché non lo sa.
+    fn fogli(&self) -> Option<usize> {
+        None
+    }
+    /// Chiede la fascia `n` della pagina, alla risoluzione `dpi`; arriva da `fascia_stampa`.
+    fn chiedi_fascia(&mut self, _pagina: usize, _n: u32, _dpi: u32) {}
+    /// La fascia chiesta, se è arrivata: pixel 0x00RRGGBB.
+    fn fascia_stampa(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     /// File selezionato (per l'anteprima rapida con Spazio).
     fn selected(&self) -> Option<Id> {
         None
