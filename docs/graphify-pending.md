@@ -610,3 +610,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
+- 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.

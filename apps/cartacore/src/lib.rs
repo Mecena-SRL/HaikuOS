@@ -480,6 +480,32 @@ impl Carta {
         Some((at(c.row, a), at(c.row, b)))
     }
 
+    /// Sceglie la parola sul cursore (o il paragrafo intero): vero se c'era qualcosa da scegliere.
+    pub fn scegli(&mut self, paragrafo: bool) -> bool {
+        if self.t.focus.is_some() {
+            return false;
+        }
+        let c = self.t.cur;
+        let l: Vec<char> = self.t.lines[c.row].chars().collect();
+        let (mut a, mut b) = (c.col, c.col);
+        if paragrafo {
+            (a, b) = (0, l.len());
+        } else {
+            while a > 0 && l[a - 1].is_alphanumeric() {
+                a -= 1;
+            }
+            while b < l.len() && l[b].is_alphanumeric() {
+                b += 1;
+            }
+        }
+        if a == b {
+            return false;
+        }
+        self.t.go(at(c.row, a), false);
+        self.t.go(at(c.row, b), true);
+        true
+    }
+
     /// Segni dove si scrive: quelli della selezione o del cursore.
     pub fn attr(&self) -> Segno {
         match (self.t.side.typing, self.t.sel()) {

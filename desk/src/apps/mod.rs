@@ -17,6 +17,7 @@ pub mod dict;
 pub mod finestre;
 pub mod diapason;
 pub mod documents;
+mod elenchi;
 pub mod editor;
 pub mod fonts;
 pub mod fonts_view;
