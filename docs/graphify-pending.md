@@ -694,3 +694,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- Ramo claude/project-thread-459o1y (Orologio): `apps/orologiocore` (timer col nome, `+` un minuto, giri), `desk/src/desk.rs` (`squillo`: sveglie e timer suonano e aprono Orologio), `docs/orologio.md`.
