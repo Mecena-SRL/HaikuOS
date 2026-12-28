@@ -1322,7 +1322,7 @@ impl Desk {
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
-            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
+            AppKind::Fonts => Box::new(apps::fonts_view::FontsView::con(fs, file)),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
             AppKind::Contacts if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(5, file)),
@@ -7499,6 +7499,7 @@ impl Desk {
         self.vetro_pronto();
         let piena = self.pagina_piena();
         let (w, h) = (self.w, self.h);
+        self.fonts.carica(&self.fs);
         // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
         let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
         let mut p = Painter::su(su, self.dw, self.dh, self.scale, Some(&mut fonts));

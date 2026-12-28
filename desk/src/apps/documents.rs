@@ -401,7 +401,7 @@ impl App for Documents {
         // Larghezze delle lettere a 64 punti, una volta: si misurano senza disegnarle.
         while let Some(i) = self.c.need() {
             let face = [Face::Ui, Face::Title, Face::Mono][i as usize];
-            let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_ref().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
+            let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_mut().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
             self.c.give(i, &w);
             fresh = true;
         }

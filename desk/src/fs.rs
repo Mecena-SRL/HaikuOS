@@ -103,6 +103,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::riserva::e_carattere(&self.name) => "Carattere",
             Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
