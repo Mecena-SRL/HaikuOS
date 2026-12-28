@@ -12,9 +12,9 @@ pub fn save_copy(cx: &mut Ctx, app: AppKind, source: Option<Id>, data: Vec<u8>, 
         notify(cx, app, "Formato di destinazione non supportato.");
         return None;
     }
-    const MAX_BYTES: usize = 256 * 1024;
+    const MAX_BYTES: usize = 4 << 20;
     if data.len() > MAX_BYTES {
-        notify(cx, app, "Il file supera il limite di 256 KiB.");
+        notify(cx, app, "Il file supera il limite di 4 MB.");
         return None;
     }
     let base = source.and_then(|id| cx.fs.get(id))
