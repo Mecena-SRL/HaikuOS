@@ -79,14 +79,20 @@ const ORDER: [u8; 18] = [13, 11, 14, 12, 8, 9, 10, 15, 0, 1, 2, 3, 4, 5, 6, 7, 1
 
 /// Riceve ogni segnale e lo racconta al programma come fa il Mac; i registri che lui cambia valgono (così fa Go).
 unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
+    if s == 11 {
+        if arm::fell(uc.add(5)) { return; }
+        // Il programma non se ne occupa: la prossima volta, che è subito, si muore come sempre.
+        if ACTIONS[11].f < 2 { arm::tell(uc.add(5), *(info.add(4) as *const u64)); raw!(13, 11, &[0usize, 0x0400_0000, restorer as *const () as usize, 0] as *const usize, 0, 8); return; }
+    }
     let sig = to_mac(s);
     if s == 17 { net::kid_died(); }
     let a = ACTIONS[sig as usize & 31];
     if a.f < 2 { return; }
     me().called = true;
     let errno = me().errno;
+    let _p = arm::Pause::new(uc.add(5));
     if a.flags & 0x40 == 0 {
-        let f: extern "C" fn(i32) = core::mem::transmute(a.f);
+        let f: extern "C" fn(i32) = core::mem::transmute(arm::to(a.f));
         f(sig);
     } else {
         let (addr, pid) = ((info.add(4) as *const u64).read(), info.add(4).read());
@@ -103,7 +109,7 @@ unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
         let mut u = [0u64; 8];
         u[0] = (mask_mac(*uc.add(37)) as u64) << 32;
         (u[5], u[6]) = (712, m.as_mut_ptr() as u64);
-        let f: extern "C" fn(i32, *mut i32, *mut u64) = core::mem::transmute(a.f);
+        let f: extern "C" fn(i32, *mut i32, *mut u64) = core::mem::transmute(arm::to(a.f));
         f(sig, i.as_mut_ptr(), u.as_mut_ptr());
         for (k, &o) in ORDER.iter().enumerate() { regs.add(o as usize).write_volatile(m[2 + k]); }
         *uc.add(37) = mask_linux((u[0] >> 32) as u32);
@@ -111,6 +117,8 @@ unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
     me().errno = errno;
 }
 
+/// Un salto a una funzione Arm è un errore di memoria che ci serve sempre (`arm::fell`).
+pub unsafe fn catch() { raw!(13, 11, &[on_signal as *const () as usize, 0x4C00_0004, restorer as *const () as usize, 0] as *const usize, 0, 8); }
 pub unsafe fn first() {
     // Chi ci ha avviati può averci lasciato segnali da ignorare (`nohup`).
     for s in 1..32 {
@@ -137,7 +145,7 @@ c! {
             let f = n.flags;
             let flags = 0x0400_0004 | (f & 1) << 27 | (f & 2) << 27 | (f & 4) << 29 | (f & 8) >> 3 | (f & 0x10) << 26 | (f & 0x20) >> 4;
             // Qualcuno aspetta un figlio con `kqueue`: il segnale ci serve comunque.
-            let ours = n.f < 2 && s == 20 && net::KIDS.load(core::sync::atomic::Ordering::Relaxed) >= 0;
+            let ours = n.f < 2 && s == 11 && arm::on() || n.f < 2 && s == 20 && net::KIDS.load(core::sync::atomic::Ordering::Relaxed) >= 0;
             let k: [usize; 4] = [if n.f < 2 && !ours { n.f } else { on_signal as *const () as usize }, flags as u32 as usize | (ours as usize) << 28, restorer as *const () as usize, mask_linux(n.mask) as usize];
             return call!(13, l, k.as_ptr(), 0, 8) as i32;
         }

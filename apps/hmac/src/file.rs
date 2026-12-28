@@ -115,6 +115,10 @@ unsafe fn vec(n: usize, fd: i32, v: usize, k: i32) -> isize {
     call!(n, fd, v, k)
 }
 
+instead!(open, 8 + 2, open);
+instead!(openat, 8 + 3, openat);
+instead!(fcntl, 8 + 2, fcntl);
+instead!(ioctl, 8 + 2, ioctl);
 c! {
     fn open(p: *const u8, f: i32, m: u32) -> i32 { openat(-2, p, f, m) }
     fn openat(d: i32, p: *const u8, f: i32, m: u32) -> i32 {
@@ -349,7 +353,7 @@ c! {
     fn scandir(p: *const u8, o: *mut *mut *mut Entry, keep: Option<extern "C" fn(*const Entry) -> i32>, by: Option<unsafe extern "C" fn(*const u8, *const u8) -> i32>) -> i32 {
         let d = opendir(p);
         if d.is_null() { return -1; }
-        let mut v = Vec::new();
+        let (mut v, keep) = (Vec::new(), arm::fun(keep));
         loop { let e = readdir(d); if e.is_null() { break; } if keep.is_none_or(|k| k(e) != 0) { v.push(give(&[e.read()])); } }
         closedir(d);
         if let Some(f) = by { stdlib::qsort(v.as_mut_ptr().cast(), v.len(), 8, f); }

@@ -7,6 +7,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
 
+/// Il processore, come lo scrive il file.
+const INTEL: usize = 0x100_0007;
+const ARM: usize = 0x100_000C;
 /// Da dove vengono i nomi di una libreria.
 #[derive(Clone, Copy, PartialEq)]
 enum Lib { Ours, Image(usize), Missing }
@@ -47,7 +50,9 @@ const HOLES: usize = 4096;
 unsafe extern "C" fn gap() {
     naked_asm!(".set buco, 0", ".rept 4096", ".byte 0x68", ".long buco", ".byte 0xE9", ".long 9f - . - 4", ".set buco, buco + 1", ".endr", "9:", "pop rdi", "and rsp, -16", "call {}", sym absent)
 }
-unsafe extern "C" fn absent(i: usize) -> ! {
+/// `pc` è una funzione che manca: quale.
+pub fn missing(pc: usize) -> Option<usize> { let i = pc.wrapping_sub(gap as *const () as usize) / 10; (i < HOLES).then_some(i) }
+pub unsafe extern "C" fn absent(i: usize) -> ! {
     say!("{}: il programma ha bisogno di «{}», che qui non c'è ancora\n", core::str::from_utf8(&*&raw const EXE).unwrap_or("").rsplit('/').next().unwrap_or(""), (&*&raw const GAPS)[i]);
     sys::quit(127)
 }
@@ -84,14 +89,17 @@ unsafe fn ours(name: &str) -> Option<usize> {
     let t = &*&raw const TABLE;
     let n = name.strip_prefix('_')?;
     let get = |n: &str| t.binary_search_by(|e| e.0.cmp(n)).ok().map(|i| t[i].1);
-    match n { "stat" => get("stat$32"), "lstat" => get("lstat$32"), "fstat" => get("fstat$32"), "readdir" => get("readdir$32"), _ => get(n).or_else(|| get(n.split_once('$')?.0)) }
+    match n { "ffi_type_longdouble" if arm::on() => get("ffi_type_double"), "stat" | "lstat" | "fstat" | "readdir" if !arm::on() => get(&alloc::format!("{n}$32")), _ => get(n).or_else(|| get(n.split_once('$')?.0)).or_else(|| arm::named(n)) }
 }
-unsafe fn table() {
+unsafe fn exports() -> &'static [Export] {
     #[allow(improper_ctypes)]
     extern "C" { static __start_elenco: Export; static __stop_elenco: Export; }
     let (a, b) = (&raw const __start_elenco, &raw const __stop_elenco);
+    core::slice::from_raw_parts(a, b.offset_from(a) as usize)
+}
+unsafe fn table() {
     let t = &mut *&raw mut TABLE;
-    *t = core::slice::from_raw_parts(a, b.offset_from(a) as usize).iter().map(|e| (e.0, e.1 as usize)).collect();
+    *t = exports().iter().map(|e| (e.0, e.1 as usize)).collect();
     t.sort_unstable();
 }
 
@@ -113,7 +121,7 @@ impl Image {
                 let v = uleb(&mut p);
                 if flags & 0x10 != 0 {
                     // Il programma sceglie da sé quale versione usare.
-                    let f: extern "C" fn() -> usize = core::mem::transmute(self.head + uleb(&mut p));
+                    let f: extern "C" fn() -> usize = core::mem::transmute(arm::to(self.head + uleb(&mut p)));
                     return Some(f());
                 }
                 return Some(if flags & 3 == 2 { v } else { self.head + v });
@@ -359,13 +367,19 @@ unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
     let be = |h: &[u8], at: usize| u32::from_be_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]]) as usize;
     if n > 8 && be(&h, 0) & !1 == 0xCAFE_BABE {
         let step = if h[3] == 0xBF { 32 } else { 20 };
-        let Some(e) = (0..be(&h, 4).min(20)).map(|i| 8 + i * step).find(|&e| be(&h, e) == 0x100_0007) else { return done(bad("è solo per Apple Silicon")) };
+        // La parte per Intel se c'è; se no quella per Apple Silicon, e da lì in poi solo quella.
+        let part = |k: usize| (0..be(&h, 4).min(20)).map(|i| 8 + i * step).find(|&e| be(&h, e) == k);
+        let Some(e) = (if arm::on() { None } else { part(INTEL) }).or_else(|| part(ARM)) else { return done(bad("non è per questo computer")) };
         off = if step == 20 { be(&h, e + 8) } else { be(&h, e + 8) << 32 | be(&h, e + 12) };
         raw!(17, fd, h.as_mut_ptr(), 4096, off);
     }
     let magic: u32 = rd(h.as_ptr() as usize);
     if magic != 0xFEED_FACF { return done(bad(if magic == 0xFEED_FACE { "è a 32 bit" } else { "non è un programma del Mac" })); }
-    if rd::<u32>(h.as_ptr() as usize + 4) != 0x100_0007 { return done(bad("è solo per Apple Silicon")); }
+    match rd::<u32>(h.as_ptr() as usize + 4) as usize {
+        ARM if !arm::on() && images().is_empty() => arm::start(exports().iter().map(|e| (e.1 as usize, e.2)).chain(objc::typed())),
+        k if k == if arm::on() { ARM } else { INTEL } => {}
+        _ => return done(bad("è per un altro processore")),
+    }
     let (ncmds, size, flags) = (rd::<u32>(h.as_ptr() as usize + 16), rd::<u32>(h.as_ptr() as usize + 20) as usize + 32, rd::<u32>(h.as_ptr() as usize + 24));
     let kind = rd::<u32>(h.as_ptr() as usize + 12);
     if size > 1 << 20 { return done(bad("è rovinato")); }
@@ -394,6 +408,8 @@ unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
         let whole = (flen + 4095) & !4095;
         // Dove si collega si deve poter scrivere; dopo si richiude. Mai scrivere ed eseguire insieme.
         if prot & 6 == 6 { return done(bad("vuole memoria da scrivere ed eseguire insieme")); }
+        // Il codice Arm si legge e basta: lo esegue il traduttore.
+        let prot = if arm::on() && prot & 4 != 0 { a64::jit::add(a as u64, (len + 3 & !3) as u64); prot & !4 } else { prot };
         if flen > 0 && raw!(9, a, whole, prot, 0x12, fd, off + foff) < 0 { return done(bad("non entra in memoria")); }
         if len > whole && raw!(9, a + whole, (len + 4095 & !4095) - whole, prot, 0x32, -1isize, 0) < 0 { return done(bad("non entra in memoria")); }
         if prot & 2 != 0 && len > flen && whole > flen { core::ptr::write_bytes((a + flen) as *mut u8, 0, whole - flen); }
@@ -455,7 +471,7 @@ unsafe fn variables(who: usize) {
 }
 /// Dà l'indirizzo della variabile descritta da `rdi`. Chi chiama si aspetta tutti gli altri registri come li ha lasciati.
 #[unsafe(naked)]
-unsafe extern "C" fn variable() {
+pub unsafe extern "C" fn variable() {
     naked_asm!("mov rax, [rdi+8]", "mov rax, gs:[rax]", "test rax, rax", "jz 2f", "add rax, [rdi+16]", "ret",
         "2:", "push rbp", "mov rbp, rsp", "push rdi", "push rsi", "push rdx", "push rcx", "push r8", "push r9", "push r10", "push r11",
         "sub rsp, 528", "and rsp, -16", "fxsave [rsp]", "mov rdi, [rdi+8]", "call {}", "fxrstor [rsp]",
@@ -463,7 +479,7 @@ unsafe extern "C" fn variable() {
         "add rax, [rdi+16]", "ret", sym own)
 }
 /// La copia di questo thread: i valori di partenza, poi zeri.
-unsafe extern "C" fn own(slot: usize) -> usize {
+pub unsafe extern "C" fn own(slot: usize) -> usize {
     let i = &images()[slot / 8 - VARS];
     let of = |k: u32| i.sections.iter().filter(move |s| s.kind == k && s.len > 0);
     let a = of(0x11).chain(of(0x12)).map(|s| s.at).min().unwrap_or(0);
@@ -486,7 +502,7 @@ unsafe fn start(who: usize) {
     let (head, s) = (images()[who].head, images()[who].sections.clone());
     objc::loads(&parts(who));
     type Init = extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *const *const u8);
-    let go = |f: usize| core::mem::transmute::<usize, Init>(f)(ARGC, ARGV, stdlib::environ, &raw const APPLE as *const *const u8);
+    let go = |f: usize| core::mem::transmute::<usize, Init>(arm::to(f))(ARGC, ARGV, stdlib::environ, &raw const APPLE as *const *const u8);
     for s in &s {
         match s.kind {
             9 => (0..s.len / 8).for_each(|k| go(rd(s.at + k * 8))),
@@ -524,13 +540,13 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
     let i = &images()[0];
     let (mut p, mut main, mut raw_start) = (i.head + 32, 0, 0);
     for _ in 0..rd::<u32>(i.head + 16) {
-        match rd::<u32>(p) { 0x8000_0028 => main = i.head + rd::<usize>(p + 8), 5 => raw_start = rd::<usize>(p + 16 + 16 * 8).wrapping_add(i.slide), _ => {} }
+        match rd::<u32>(p) { 0x8000_0028 => main = i.head + rd::<usize>(p + 8), 5 => raw_start = rd::<usize>(p + 16 + if arm::on() { 32 } else { 16 } * 8).wrapping_add(i.slide), _ => {} }
         p += rd::<u32>(p + 4) as usize;
     }
     (*&raw mut ADDED).clear();
     start(0);
     if main != 0 {
-        let f: extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *const *const u8) -> i32 = core::mem::transmute(main);
+        let f: extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *const *const u8) -> i32 = core::mem::transmute(arm::to(main));
         proc::exit(f(ARGC, ARGV, stdlib::environ, &raw const APPLE as *const *const u8))
     }
     let mut s: Vec<usize> = alloc::vec![argc];
@@ -540,6 +556,15 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
     s.extend([0, APPLE[0] as usize, 0, 0]);
     // Sotto a noi sullo stack, che è quello che il programma si aspetta di usare.
     asm!("sub rsp, {n}", "and rsp, -16", "mov rdi, rsp", "rep movsb", "xor ebp, ebp", "jmp {f}", n = in(reg) s.len() * 8, f = in(reg) raw_start, in("rcx") s.len() * 8, in("rsi") s.as_ptr(), options(noreturn))
+}
+
+pub fn ours_from() -> usize { extern "C" { static __ehdr_start: u8; } &raw const __ehdr_start as usize }
+/// Il nome della funzione che sta a `a`, per chi cerca un difetto.
+pub unsafe fn where_is(a: usize) -> String {
+    let Some(i) = images().iter().find(|i| i.holds(a)) else { return alloc::format!("{a:x}") };
+    let [at, n, strs, _] = i.symbols;
+    let s = (0..n).map(|k| at + k * 16).filter(|&s| rd::<u8>(s + 4) & 0xEE == 14).map(|s| (rd::<usize>(s + 8).wrapping_add(i.slide), s)).filter(|s| s.0 <= a).max();
+    alloc::format!("{}+{:x} {}", i.path.rsplit('/').next().unwrap_or(""), a - i.head, s.map_or("", |s| cstr(strs + rd::<u32>(s.1) as usize)))
 }
 
 unsafe fn note(e: String) -> usize {
@@ -585,7 +610,7 @@ c! {
     fn _dyld_get_image_header(i: u32) -> usize { images().get(i as usize).map_or(0, |i| i.head) }
     fn _dyld_get_image_vmaddr_slide(i: u32) -> usize { images().get(i as usize).map_or(0, |i| i.slide) }
     fn _dyld_get_image_name(i: u32) -> *const u8 { images().get(i as usize).map_or(null(), |i| give(&[i.path.as_bytes(), b"\0"].concat())) }
-    fn _dyld_register_func_for_add_image(f: extern "C" fn(usize, usize)) { for k in 0..images().len() { f(images()[k].head, images()[k].slide); } }
+    fn _dyld_register_func_for_add_image(f: extern "C" fn(usize, usize)) { let f = arm::fun(f); for k in 0..images().len() { f(images()[k].head, images()[k].slide); } }
     fn _dyld_register_func_for_remove_image(_f: usize) {}
     fn _NSGetExecutablePath(b: *mut u8, n: *mut u32) -> i32 {
         let e = &*&raw const EXE;

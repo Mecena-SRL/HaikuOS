@@ -86,6 +86,7 @@ macro_rules! long {
                 "call {}", "movsd [rsp], xmm0", "fld qword ptr [rsp]", "add rsp, 24", "ret", sym $f)
         }
         export!($n);
+        instead!($n, 0, $f);
     )* };
 }
 long! { ldexpl 0 ldexp; frexpl 0 frexp; fabsl 0 fabs; floorl 0 floor; ceill 0 ceil; roundl 0 round; truncl 0 trunc; sqrtl 0 sqrt; expl 0 exp; log1pl 0 log1p; atanl 0 atan; logl 0 log; log10l 0 log10; log2l 0 log2; sinl 0 sin; cosl 0 cos; powl 1 pow; fmodl 1 fmod; fmaxl 1 fmax; fminl 1 fmin; copysignl 1 copysign; }
@@ -97,6 +98,9 @@ unsafe extern "C" fn even() { naked_asm!("fld tbyte ptr [rsp+8]", "fistp qword p
 #[unsafe(naked)]
 unsafe extern "C" fn nexttoward() { naked_asm!("movsd [rsp-8], xmm0", "fld tbyte ptr [rsp+8]", "fsub qword ptr [rsp-8]", "fstp qword ptr [rsp-16]", "movsd xmm1, [rsp-16]", "jmp {}", sym towards) }
 unsafe extern "C" fn towards(x: f64, way: f64) -> f64 { if way == 0.0 { x } else if way > 0.0 { nextafter(x, f64::INFINITY) } else if way < 0.0 { nextafter(x, f64::NEG_INFINITY) } else { way } }
+instead!(whole, 0, lround);
+instead!(even, 0, lrint);
+instead!(nexttoward, 0, nextafter);
 also! { "lroundl" whole; "llroundl" whole; "lrintl" even; "llrintl" even; "nexttoward" nexttoward; }
 /// Da 80 a 64 bit.
 pub unsafe fn short(p: *const u8) -> f64 {

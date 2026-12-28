@@ -39,7 +39,7 @@ unsafe fn get(o: Ref, i: usize, t: &str) -> Ref {
     let Some((n, name, d)) = look(o) else { return 0 };
     if d != 0 { return d; }
     let ((f, x), w) = (board(o).keep, board(o).owner);
-    if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, usize, Ref, usize) -> i32>(f)(o, n, words(&name), x); } else if w != 0 { send!(w, "pasteboard:provideDataForType:", o, words(&name) => ()) }
+    if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref, usize, Ref, usize) -> i32>(arm::to(f))(o, n, words(&name), x); } else if w != 0 { send!(w, "pasteboard:provideDataForType:", o, words(&name) => ()) }
     look(o).map_or(0, |l| l.2)
 }
 unsafe fn text_of(o: Ref) -> Option<String> { let d = get(o, 0, TEXT); if d != 0 { return Some(String::from_utf8_lossy(cf::data(d)).into_owned()); } let d = get(o, 0, "public.utf16-plain-text"); if d == 0 { return None; } let v: Vec<u16> = cf::data(d).chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect(); Some(String::from_utf16_lossy(v.strip_prefix(&[0xFEFF]).unwrap_or(&v))) }

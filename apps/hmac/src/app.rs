@@ -158,7 +158,7 @@ unsafe fn activate(on: bool) {
 /// Chi vuole vedere i fatti prima (dentro il programma) o quelli degli altri: un gettone, quali, il blocco, se sono degli altri.
 static mut EARS: Vec<(Ref, usize, usize, bool)> = Vec::new();
 unsafe fn listen(m: usize, b: usize, far: bool) -> Ref { let t = notes::new(&NSObject); (*&raw mut EARS).push((t, m, block::_Block_copy(b as *mut _) as usize, far)); t }
-unsafe fn tell(b: usize, e: Ref) -> Ref { core::mem::transmute::<usize, extern "C" fn(usize, Ref) -> Ref>((*(b as *const block::Block)).run)(b, e) }
+unsafe fn tell(b: usize, e: Ref) -> Ref { core::mem::transmute::<usize, extern "C" fn(usize, Ref) -> Ref>(arm::to((*(b as *const block::Block)).run))(b, e) }
 /// La persona ha fatto clic in un altro programma.
 unsafe fn outside() { let e = auto(born(Event { kind: 1, at: Point { x: -1.0, y: -1.0 }, time: uptime(), clicks: 1, ..Event::default() })); for l in (*&raw const EARS).clone() { if l.3 && l.1 & 2 != 0 { tell(l.2, e); } } }
 unsafe fn chars(v: &[u16]) -> Ref { auto(cf::made(cf::Body::Text(v.to_vec(), Vec::new()))) }
@@ -189,7 +189,7 @@ pub unsafe fn later(s: Ref, e: End) { (*&raw mut SHEETS).push((s, e)); }
 pub unsafe fn ended(s: Ref, c: isize) {
     while let Some(i) = (*&raw const SHEETS).iter().position(|e| e.0 == s) {
         match (*&raw mut SHEETS).remove(i).1 {
-            End::Block(b) => { core::mem::transmute::<usize, extern "C" fn(usize, isize)>((*(b as *const block::Block)).run)(b, c); block::_Block_release(b as *mut _); }
+            End::Block(b) => { core::mem::transmute::<usize, extern "C" fn(usize, isize)>(arm::to((*(b as *const block::Block)).run))(b, c); block::_Block_release(b as *mut _); }
             End::Call(to, sel, info) => old::reply(to, sel, s, c, info),
             End::Drop(o) => { objc_autorelease(o); }
         }
@@ -271,7 +271,7 @@ class! { NSScreen: NSObject, 1;
 /// L'aspetto, chiaro o scuro. Campo 1: il nome.
 pub unsafe fn look(dark: bool) -> Ref { static mut KNOWN: [Ref; 2] = [0; 2]; let p = &raw mut KNOWN[dark as usize]; if *p == 0 { let o = only(p, &NSAppearance); keep(o, 1, words(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })); } *p }
 pub unsafe fn dim(a: Ref) -> Option<bool> { (a != 0).then(|| a == look(true)) }
-class! { NSAppearance: NSObject, 1; + "currentAppearance"(_c) -> Ref { look(false) } + "currentDrawingAppearance"(_c) -> Ref { look(false) } + "setCurrentAppearance:"(_c, _a: Ref) {} + "appearanceNamed:"(_c, n: Ref) -> Ref { look(n != 0 && string(n).contains("Dark")) } - "name"(o) -> Ref { field(o, 1) } - "allowsVibrancy"(_o) -> bool { false } - "bestMatchFromAppearancesWithNames:"(o, l: Ref) -> Ref { let v = things(l); let me = string(field(o, 1)); v.iter().copied().find(|&n| string(n) == me).or(v.first().copied()).unwrap_or(0) } - "performAsCurrentDrawingAppearance:"(_o, b: usize) { core::mem::transmute::<usize, extern "C" fn(usize)>((*(b as *const block::Block)).run)(b) } }
+class! { NSAppearance: NSObject, 1; + "currentAppearance"(_c) -> Ref { look(false) } + "currentDrawingAppearance"(_c) -> Ref { look(false) } + "setCurrentAppearance:"(_c, _a: Ref) {} + "appearanceNamed:"(_c, n: Ref) -> Ref { look(n != 0 && string(n).contains("Dark")) } - "name"(o) -> Ref { field(o, 1) } - "allowsVibrancy"(_o) -> bool { false } - "bestMatchFromAppearancesWithNames:"(o, l: Ref) -> Ref { let v = things(l); let me = string(field(o, 1)); v.iter().copied().find(|&n| string(n) == me).or(v.first().copied()).unwrap_or(0) } - "performAsCurrentDrawingAppearance:"(_o, b: usize) { core::mem::transmute::<usize, extern "C" fn(usize)>(arm::to((*(b as *const block::Block)).run))(b) } }
 
 // Scrivere testo: un tasto è una lettera, o un comando per chi scrive.
 unsafe fn command(k: &Event) -> Option<&'static str> {

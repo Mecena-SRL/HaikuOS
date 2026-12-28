@@ -12,7 +12,7 @@ pub mod jit;
 mod mem;
 mod simd;
 mod vec;
-mod x86;
+pub mod x86;
 
 /// Lo stato di un thread del programma. L'ordine dei campi lo conosce `jit`.
 #[repr(C, align(64))]
@@ -31,15 +31,20 @@ pub struct Cpu {
     pub hold: (u64, u128),
     /// L'ora in nanosecondi (`CNTVCT_EL0`).
     pub clock: fn() -> u64,
-    /// Chi fa quello che sta fuori dal testo dei programmi (`pc` è lì): le nostre funzioni.
-    pub call: unsafe fn(&mut Cpu),
+    /// Chi fa quello che sta fuori dal testo dei programmi (`pc` è lì): le nostre funzioni. Dà il posto di un ponte già
+    /// fatto (`jit::thunk`), o niente se ha già risposto lui e `pc` è dove si va avanti.
+    pub call: unsafe fn(*mut Cpu) -> *const usize,
     /// Chi risponde a `svc`, `brk` e alle istruzioni che non esistono.
-    pub trouble: unsafe fn(&mut Cpu, Stop),
-    /// La nostra pila all'ultimo ingresso (`jit::enter`).
+    pub trouble: unsafe fn(*mut Cpu, Stop),
+    /// La nostra pila all'ultimo ingresso (`jit::enter`), e dov'è adesso: chi cambia questi due salta fuori da più chiamate.
     pub base: u64,
+    pub top: u64,
+    /// Gli indirizzi già trovati fuori dall'area di chi salta: indirizzo, e posto da cui leggere la traduzione.
+    pub near: [[u64; 2]; NEAR],
 }
-fn nobody(_: &mut Cpu) { panic!("a64: nessuno risponde") }
-fn lost(c: &mut Cpu, s: Stop) { panic!("a64: {s:?} a {:x}", c.pc) }
+pub(crate) const NEAR: usize = 512;
+fn nobody(_: *mut Cpu) -> *const usize { panic!("a64: nessuno risponde") }
+unsafe fn lost(c: *mut Cpu, s: Stop) { panic!("a64: {s:?} a {:x}", (*c).pc) }
 
 /// Perché `step` non è andato avanti: `pc` resta sull'istruzione.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,7 +58,7 @@ pub const V: u64 = 1;
 
 impl Cpu {
     pub const fn new(clock: fn() -> u64) -> Cpu {
-        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock, call: nobody, trouble: lost, base: 0 }
+        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock, call: nobody, trouble: lost, base: 0, top: 0, near: [[0; 2]; NEAR] }
     }
     pub(crate) fn r(&self, n: u32) -> u64 { if n == 31 { 0 } else { self.x[n as usize] } }
     pub(crate) fn set(&mut self, n: u32, wide: bool, v: u64) { if n != 31 { self.x[n as usize] = if wide { v } else { v as u32 as u64 }; } }

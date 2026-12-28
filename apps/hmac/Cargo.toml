@@ -8,6 +8,8 @@ description = "I programmi del Mac su HaikuOS: caricatore Mach-O e libreria di s
 [dependencies]
 # Funzioni matematiche (MIT, del progetto Rust).
 libm = "0.2"
+# I programmi per Apple Silicon: la traduzione delle loro istruzioni.
+a64 = { path = "../a64" }
 # TLS e certificati (Apache-2.0, ISC o MIT); le autorità sono quelle di Mozilla (CDLA-Permissive-2.0).
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }
 rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }

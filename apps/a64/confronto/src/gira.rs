@@ -23,7 +23,7 @@ unsafe fn trouble(c: &mut Cpu, s: Stop) {
     };
     c.pc += 4;
 }
-unsafe fn out(c: &mut Cpu) { panic!("salto a {:x} da {:x}", c.pc, c.x[30]) }
+unsafe fn out(c: &mut Cpu) -> *const usize { panic!("salto a {:x} da {:x}", c.pc, c.x[30]) }
 
 pub fn main(a: &[String]) {
     let f = std::fs::read(&a[0]).unwrap();

@@ -6,8 +6,7 @@
 //! punta rbp. rax, rcx, rdx e xmm12-15 sono di passaggio. La pila di Arm è r15; rsp è un'altra pila, nostra, dove ogni
 //! chiamata lascia l'indirizzo a cui tornare: se il ritorno è quello giusto basta un `ret`.
 use crate::x86::{Code, Hole, Rm, Rm::*, AX, BP, CX, DX};
-use crate::{bits, int, sext, step, Cpu, Stop, C, N, V, Z};
-use alloc::boxed::Box;
+use crate::{bits, int, sext, step, Cpu, Stop, C, N, NEAR, V, Z};
 use alloc::vec::Vec;
 use core::arch::{asm, naked_asm};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
@@ -67,6 +66,9 @@ macro_rules! fetch { () => { concat!(
 const PC: i32 = core::mem::offset_of!(Cpu, pc) as i32 - MID;
 const FLAGS: i32 = core::mem::offset_of!(Cpu, flags) as i32 - MID;
 const BASE: usize = core::mem::offset_of!(Cpu, base);
+const TOP: i32 = core::mem::offset_of!(Cpu, top) as i32 - MID;
+/// Da `Cpu` + 128: dove sta x30.
+pub const X30: i32 = 30 * 8 - MID;
 
 /// Esegue il programma da `c.pc` finché non torna a `EXIT` (che `c.x[30]` deve già avere).
 #[unsafe(naked)]
@@ -84,19 +86,22 @@ unsafe extern "C" fn leave() {
 }
 /// rax è un indirizzo che la tabella non sa.
 #[unsafe(naked)]
+#[unsafe(link_section = "guest")]
 unsafe extern "C" fn miss() { naked_asm!("mov [rbp+{pc}], rax", spill!(), "jmp {r}", pc = const PC, r = sym resume) }
 #[unsafe(naked)]
 unsafe extern "C" fn resume() {
-    naked_asm!("lea rdi, [rbp-128]", "mov rsi, rsp", "call {find}", "mov rsp, rdx", fetch!(), "jmp rax", find = sym find)
+    naked_asm!("lea rdi, [rbp-128]", "mov rsi, rsp", "call {find}", "mov rsp, rdx", "mov rcx, rax", "mov rax, [rbp+{pc}]", fetch!(), "jmp rcx", find = sym find, pc = const PC)
 }
 /// Esegue eax con `step`, da rcx.
 #[unsafe(naked)]
+#[unsafe(link_section = "guest")]
 unsafe extern "C" fn once() {
     naked_asm!("mov [rbp+{pc}], rcx", spill!(), "sub rsp, 8", "lea rdi, [rbp-128]", "mov esi, eax", "call {one}", "add rsp, 8", "test al, al", "jz 2f", fetch!(), "ret",
         "2:", "add rsp, 8", "jmp {r}", pc = const PC, one = sym one, r = sym resume)
 }
 /// Da rcx con `step` finché non si trova la strada.
 #[unsafe(naked)]
+#[unsafe(link_section = "guest")]
 unsafe extern "C" fn walk() {
     naked_asm!("mov [rbp+{pc}], rcx", spill!(), "lea rdi, [rbp-128]", "call {one}", "jmp {r}", pc = const PC, one = sym here, r = sym resume)
 }
@@ -115,23 +120,136 @@ unsafe extern "C" fn here(c: &mut Cpu) { let i = *(c.pc as *const u32); one(c, i
 #[repr(C)]
 struct To(u64, u64);
 /// Dove sta la traduzione di `c.pc`, e la pila con cui andarci. Quello che non è testo di un programma lo fa `c.call`.
-unsafe extern "C" fn find(c: &mut Cpu, sp: *const u64) -> To {
-    let mut sp = sp;
+unsafe extern "C" fn find(p: *mut Cpu, sp: u64) -> To {
+    let c = &mut *p;
+    c.top = sp;
     loop {
-        let base = c.base;
+        let sp = c.top as *const u64;
         if c.pc == *sp.add(1) { return To(*sp, sp.add(1) as u64); }
-        if c.pc == EXIT { return To(*(base as *const u64), base + 8); }
-        if let Some(a) = area(c.pc) { return To((*a).entry(c), sp as u64); }
-        (c.call)(c);
-        // Chi salta fuori da più chiamate (`longjmp`, un'eccezione) dice da quale `enter` si riparte.
-        if c.base != base { sp = c.base as *const u64; }
+        if c.pc == EXIT { return To(*(c.base as *const u64), c.base + 8); }
+        let pc = c.pc;
+        let (slot, to) = if let Some(a) = area(pc) { let to = (*a).entry(c); (&raw const *(*a).slot((pc - (*a).start) as usize / 4) as u64, to) } else {
+            let s = (c.call)(c);
+            if s.is_null() { continue; }
+            (s as u64, *s as u64)
+        };
+        c.near[(pc as u32 >> 4 ^ pc as u32) as usize % NEAR] = [pc, slot];
+        return To(to, c.top);
     }
 }
+/// Riprende il programma com'è scritto in `c`, dovunque siamo arrivati: quello che stava sulla nostra pila si butta.
+#[unsafe(naked)]
+pub unsafe extern "C" fn jump(c: *mut Cpu) -> ! { naked_asm!("lea rbp, [rdi+128]", "mov rsp, [rbp+{top}]", "jmp {r}", top = const TOP, r = sym resume) }
 fn area(pc: u64) -> Option<*mut Area> {
     // SAFETY: le aree restano per sempre.
     AREAS[..MANY.load(Acquire)].iter().map(|a| a.load(Relaxed)).find(|&a| unsafe { pc.wrapping_sub((*a).start) < (*a).len })
 }
 pub fn holds(pc: u64) -> bool { area(pc).is_some() }
+/// `rip` è in codice che gira coi registri del programma? Chi arriva con un segnale trova la sua pila in r15, se no in `Cpu`.
+pub fn guest(rip: u64) -> bool {
+    extern "C" { static __start_guest: u8; static __stop_guest: u8; }
+    // SAFETY: le aree restano per sempre.
+    AREAS[..MANY.load(Acquire)].iter().map(|a| a.load(Relaxed)).any(|a| rip >= a as u64 && rip < unsafe { (*a).end })
+        || (&raw const __start_guest as u64..&raw const __stop_guest as u64).contains(&rip)
+        || core::iter::once(&SPARE.leap).chain(&SPARE.thunks).map(|p| p.load(Relaxed) as u64).any(|p| p != 0 && (p..p + 4096).contains(&rip))
+}
+
+/// Quale istruzione del programma sta eseguendo chi è a `rip`: serve dopo un errore, non deve essere svelta.
+pub fn origin(rip: u64) -> Option<u64> {
+    // SAFETY: le aree restano per sempre.
+    let a = AREAS[..MANY.load(Acquire)].iter().map(|a| unsafe { &*a.load(Relaxed) }).find(|a| (*a as *const Area as u64..a.end).contains(&rip))?;
+    let (at, k) = (0..a.len as usize / 4).map(|k| (unsafe { a.slot(k) }.load(Relaxed) as u64, k)).filter(|s| s.0 <= rip).max()?;
+    (at != 0).then_some(a.start + k as u64 * 4)
+}
+
+/// Pezzi di codice che non sono la traduzione di niente: i ponti, e il salto a rax per chi non ha una tabella sua.
+struct Spare { leap: AtomicUsize, back: AtomicUsize, thunks: [AtomicUsize; 49] }
+static SPARE: Spare = Spare { leap: AtomicUsize::new(0), back: AtomicUsize::new(0), thunks: [const { AtomicUsize::new(0) }; 49] };
+/// Codice Intel scritto da `f`, pronto da eseguire.
+pub unsafe fn piece(f: impl FnOnce(&mut Code)) -> usize {
+    let p = system(9, 0, 4096, 3, 0x22) as usize;
+    let mut c = Code { buf: Vec::new(), base: p as u64 };
+    f(&mut c);
+    assert!(c.buf.len() <= 4096 && (p as isize) > 0);
+    core::ptr::copy_nonoverlapping(c.buf.as_ptr(), p as *mut u8, c.buf.len());
+    system(10, p, 4096, 5, 0);
+    p
+}
+/// Va a rax cercandolo fra gli indirizzi già trovati.
+fn near(c: &mut Code, miss: Rm) {
+    c.load(false, CX, R(AX));
+    c.shift(false, 5, CX, 4);
+    c.op(0, false, &[0x33], CX, R(AX), 0);
+    c.alu(false, 4, R(CX), NEAR as i32 - 1);
+    c.shift(false, 4, CX, 4);
+    let at = core::mem::offset_of!(Cpu, near) as i32 - MID;
+    c.op(0, true, &[0x3B], AX, X(BP, CX, 0, at), 0);
+    let no = c.jump_if(5);
+    c.load(true, CX, X(BP, CX, 0, at + 8));
+    c.load(true, CX, M(CX, 0));
+    c.op(0, true, &[0x85], CX, R(CX), 0);
+    let none = c.jump_if(4);
+    c.op(0, false, &[0xFF], 4, R(CX), 0);
+    c.land(no);
+    c.land(none);
+    c.op(0, false, &[0xFF], 4, miss, 0);
+}
+/// Il salto a rax (`leap`) e il ritorno a x30 (`back`), per il codice scritto fuori da qui che gira coi registri del programma.
+pub fn ways() -> [usize; 2] {
+    if SPARE.leap.load(Acquire) == 0 {
+        let mut back = 0;
+        // SAFETY: due thread insieme scrivono la stessa cosa due volte.
+        let p = unsafe { piece(|c| {
+            let k = c.jump();
+            let at = c.base + c.here() as u64;
+            c.b(&(miss as *const () as u64).to_le_bytes());
+            c.land(k);
+            near(c, P(at));
+            back = c.here();
+            c.load(true, AX, M(BP, X30));
+            c.op(0, true, &[0x3B], AX, M(4, 8), 0);
+            let no = c.jump_if(5);
+            c.b(&[0xC3]);
+            c.land(no);
+            let to = c.base;
+            c.go(to);
+        }) };
+        SPARE.back.store(p + back, Release);
+        SPARE.leap.store(p, Release);
+    }
+    [SPARE.leap.load(Acquire), SPARE.back.load(Acquire)]
+}
+/// Il ponte verso una funzione Intel (il cui indirizzo è in rax) con `ints` interi, al massimo sei, e i decimali nei loro
+/// registri. `ret`: 0 niente o decimali, 1 un intero, 2 due interi, poi quelli che Arm vuole allargati a 32 bit e Intel no: 3 e 4 un
+/// byte senza e con segno, 5 e 6 due byte. Dà il posto dove sta il suo indirizzo.
+pub fn thunk(ints: usize, ret: usize) -> *const usize {
+    let s = &SPARE.thunks[ints * 7 + ret];
+    if s.load(Acquire) == 0 {
+        let [leap, _] = ways();
+        // SAFETY: come sopra.
+        let p = unsafe { piece(|c| {
+            // Dove siamo, per chi richiama il programma o risale le sue chiamate.
+            c.store(true, 15, M(BP, 31 * 8 - MID));
+            for (k, r) in [(19, 3), (20, 12), (21, 13), (22, 14)] { c.store(true, r, M(BP, k * 8 - MID)); }
+            c.store(true, 4, M(BP, TOP));
+            for (k, r, m) in [(2, DX, R(8)), (3, CX, R(9)), (4, 8, M(BP, 32 - MID)), (5, 9, M(BP, 40 - MID))] { if ints > k { c.load(true, r, m); } }
+            c.op(0, false, &[0xFF], 6, M(BP, X30), 0);
+            c.lea(true, 4, M(4, -8));
+            c.op(0, false, &[0xFF], 2, R(AX), 0);
+            match ret { 0 => {} 1 | 2 => c.load(true, 7, R(AX)), _ => c.b(&[0x0F, [0xB6, 0xBE, 0xB7, 0xBF][ret - 3], 0xF8]) }
+            if ret == 2 { c.load(true, 6, R(DX)); }
+            c.load(true, AX, M(4, 8));
+            c.lea(true, 4, M(4, 16));
+            c.op(0, true, &[0x3B], AX, M(4, 8), 0);
+            let no = c.jump_if(5);
+            c.b(&[0xC3]);
+            c.land(no);
+            c.go(leap as u64);
+        }) };
+        s.store(p, Release);
+    }
+    s.as_ptr()
+}
 
 /// Prepara la traduzione del testo fra `start` e `start + len`.
 pub unsafe fn add(start: u64, len: u64) {
@@ -161,7 +279,7 @@ pub unsafe fn add(start: u64, len: u64) {
     c.op(0, false, &[0xFF], 4, R(CX), 0);
     c.land(out);
     c.land(none);
-    c.op(0, false, &[0xFF], 4, way(0), 0);
+    near(&mut c, way(0));
     for (k, r, at) in [(1, CX, &mut a.step), (2, CX, &mut a.walk), (0, AX, &mut a.far)] {
         *at = code + c.here() as u64;
         // lea r, [rcx*4]
@@ -187,16 +305,19 @@ pub unsafe fn forget(start: u64, len: u64) {
     }
 }
 
-/// Traduce uno per volta.
-struct Turn;
+/// Traduce uno per volta, e senza segnali: chi arriva con uno può aver bisogno di tradurre.
+struct Turn(u64);
 impl Turn {
     fn take() -> Turn {
-        // SAFETY: lascia il posto agli altri thread.
+        let mut old = 0u64;
+        // SAFETY: due chiamate al sistema; la seconda lascia il posto agli altri thread.
+        unsafe { system(14, 0, &raw const ALL as usize, &raw mut old as usize, 8); }
         while BUSY.swap(true, Acquire) { unsafe { system(24, 0, 0, 0, 0); } }
-        Turn
+        Turn(old)
     }
 }
-impl Drop for Turn { fn drop(&mut self) { BUSY.store(false, Release); } }
+static ALL: u64 = !0;
+impl Drop for Turn { fn drop(&mut self) { BUSY.store(false, Release); unsafe { system(14, 2, &raw const self.0 as usize, 0, 8); } } }
 
 impl Area {
     /// Mette del codice finito in pagine sue, poi le chiude in scrittura.
@@ -1127,10 +1248,4 @@ impl Gen<'_> {
         self.put(t, r);
         true
     }
-}
-/// Uno stato nuovo, dove il traduttore lo vuole.
-pub fn cpu(clock: fn() -> u64, call: unsafe fn(&mut Cpu), trouble: unsafe fn(&mut Cpu, Stop)) -> Box<Cpu> {
-    let mut c = Box::new(Cpu::new(clock));
-    (c.call, c.trouble) = (call, trouble);
-    c
 }

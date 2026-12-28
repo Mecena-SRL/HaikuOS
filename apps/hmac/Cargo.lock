@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "a64"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -348,6 +355,7 @@ dependencies = [
 name = "hmac"
 version = "0.1.0"
 dependencies = [
+ "a64",
  "getrandom",
  "libm",
  "prisma",

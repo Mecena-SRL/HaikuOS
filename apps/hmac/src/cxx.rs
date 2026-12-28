@@ -163,7 +163,7 @@ extern "C" fn unhandled() {
         let t = (*of(o)).ty;
         if core::ptr::eq((*t).kind, at(&raw const OBJECT)) { notes::uncaught(*(o as *const usize)); sys::abort(); }
         match takes(&raw const TI_exception, t, o) {
-            Some(x) => { let what = *(*(x as *const *const unsafe extern "C" fn(*mut u8) -> *const u8)).add(2); say!("libc++abi: terminating due to uncaught exception of type {}: {}\n", pretty(t), text(what(x))) }
+            Some(x) => { let what = *(*(x as *const *const unsafe extern "C" fn(*mut u8) -> *const u8)).add(2); say!("libc++abi: terminating due to uncaught exception of type {}: {}\n", pretty(t), text(arm::fun(what)(x))) }
             None => say!("libc++abi: terminating due to uncaught exception of type {}\n", pretty(t)),
         }
         sys::abort()
@@ -219,7 +219,7 @@ climb! { __cxa_throw "rcx" throw; __cxa_rethrow "rdi" rethrow; __cxa_rethrow_pri
 unsafe fn release(o: *mut u8) {
     if o.is_null() { return; }
     let h = of(o);
-    if core::sync::atomic::AtomicUsize::from_ptr(&raw mut (*h).refs).fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1 { if let Some(d) = (*h).drop { d(o); } malloc::free(h.cast()); }
+    if core::sync::atomic::AtomicUsize::from_ptr(&raw mut (*h).refs).fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1 { if let Some(d) = arm::fun((*h).drop) { d(o); } malloc::free(h.cast()); }
 }
 
 /// `new`: riprova finché il programma sa liberare memoria (`set_new_handler`); se no dà nullo.
@@ -227,7 +227,7 @@ unsafe extern "C" fn fresh(n: usize, al: usize) -> *mut u8 {
     loop {
         let p = if al <= 16 { malloc::malloc(n.max(1)) } else { malloc::aligned_alloc(al, n.max(1)) };
         if !p.is_null() { return p; }
-        match NEW { Some(f) => f(), None => return p }
+        match arm::fun(NEW) { Some(f) => f(), None => return p }
     }
 }
 /// Il `new` che lancia: se manca memoria l'eccezione parte da chi l'ha chiamato.
@@ -293,10 +293,10 @@ c! {
     fn __cxa_uncaught_exceptions() -> u32 { me().flying }
     fn __cxa_uncaught_exception() -> bool { me().flying > 0 }
     fn __cxa_get_globals() -> *mut u8 { (&raw mut me().caught).cast() }
-    fn __cxa_call_unexpected(e: *mut Thrown) { __cxa_begin_catch(e); if let Some(f) = UNEXPECTED { f(); } _ZSt9terminatev() }
+    fn __cxa_call_unexpected(e: *mut Thrown) { __cxa_begin_catch(e); if let Some(f) = arm::fun(UNEXPECTED) { f(); } _ZSt9terminatev() }
     fn __cxa_pure_virtual() { say!("libc++abi: Pure virtual function called!\n"); sys::abort() }
-    fn _ZSt9terminatev() -> ! { TERMINATE.unwrap_or(unhandled)(); sys::abort() }
-    fn _ZSt10unexpectedv() { if let Some(f) = UNEXPECTED { f(); } _ZSt9terminatev() }
+    fn _ZSt9terminatev() -> ! { arm::fun(TERMINATE).unwrap_or(unhandled)(); sys::abort() }
+    fn _ZSt10unexpectedv() { if let Some(f) = arm::fun(UNEXPECTED) { f(); } _ZSt9terminatev() }
     fn _ZSt13set_terminatePFvvE(f: Option<extern "C" fn()>) -> Option<extern "C" fn()> { core::mem::replace(&mut TERMINATE, f).or(Some(unhandled)) }
     fn _ZSt13get_terminatev() -> Option<extern "C" fn()> { TERMINATE.or(Some(unhandled)) }
     fn _ZSt14set_unexpectedPFvvE(f: Option<extern "C" fn()>) -> Option<extern "C" fn()> { core::mem::replace(&mut UNEXPECTED, f) }
@@ -337,8 +337,8 @@ c! {
     }
     // Il nome «bello» di un simbolo: per ora si dice che non si sa, e chi chiede mostra quello che ha.
     fn __cxa_demangle(_n: *const u8, _b: usize, _l: usize, s: *mut i32) -> *mut u8 { if !s.is_null() { *s = -2; } null_mut() }
-    fn __cxa_vec_ctor(a: *mut u8, n: usize, size: usize, f: Option<Drop>, _d: Option<Drop>) { if let Some(f) = f { for i in 0..n { f(a.add(i * size)); } } }
-    fn __cxa_vec_dtor(a: *mut u8, n: usize, size: usize, d: Option<Drop>) { if let Some(d) = d { for i in (0..n).rev() { d(a.add(i * size)); } } }
+    fn __cxa_vec_ctor(a: *mut u8, n: usize, size: usize, f: Option<Drop>, _d: Option<Drop>) { if let Some(f) = arm::fun(f) { for i in 0..n { f(a.add(i * size)); } } }
+    fn __cxa_vec_dtor(a: *mut u8, n: usize, size: usize, d: Option<Drop>) { if let Some(d) = arm::fun(d) { for i in (0..n).rev() { d(a.add(i * size)); } } }
 }
 unsafe fn settle(g: *mut u32) {
     if core::sync::atomic::AtomicU32::from_ptr(g.add(1)).swap(0, core::sync::atomic::Ordering::Release) == 2 { raw!(202, g.add(1), 129, i32::MAX); }
@@ -426,7 +426,7 @@ data! { _ZSt7nothrow: u64 = 0; __cxa_new_handler: usize = 0; __cxa_terminate_han
 /// Nomi che la libreria di Apple tiene ancora per i programmi vecchi, e quella di LLVM non più: i conti di `shared_ptr` e due errori.
 #[repr(C)]
 pub struct Shared { table: *const [usize; 5], owners: AtomicIsize, weak: AtomicIsize }
-unsafe fn slot(s: *mut Shared, i: usize) { core::mem::transmute::<usize, unsafe extern "C" fn(*mut Shared)>((*(*s).table)[i])(s) }
+unsafe fn slot(s: *mut Shared, i: usize) { core::mem::transmute::<usize, unsafe extern "C" fn(*mut Shared)>(arm::to((*(*s).table)[i]))(s) }
 unsafe extern "C" fn shared_add(s: *mut Shared) { (*s).owners.fetch_add(1, Relaxed); }
 unsafe extern "C" fn weak_add(s: *mut Shared) { (*s).weak.fetch_add(1, Relaxed); }
 /// Si conta da zero: chi trova zero era l'ultimo.
