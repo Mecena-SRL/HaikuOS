@@ -111,19 +111,19 @@ impl Files {
     pub fn close(&mut self, p: &mut Pool, h: usize, keep: bool) -> Result<(), Error> {
         let f = self.open.get_mut(h).and_then(Option::take).ok_or(Error::Invalid)?;
         let Some(temp) = f.temp else {
-            return if f.mode == Mode::Read { Ok(()) } else { p.sync() };
+            return if f.mode == Mode::Read { Ok(()) } else { p.save().map(|_| ()) };
         };
         let done = if !keep {
-            return p.unlink(f.ds, &temp).and_then(|_| p.sync());
+            return p.unlink(f.ds, &temp).and_then(|_| p.save().map(|_| ()));
         } else if f.mode == Mode::New && p.lookup(f.ds, &f.path).is_ok() {
             Err(Error::Exists)
         } else {
             // Prima i dati al sicuro, poi il nome.
-            p.sync().and_then(|_| p.rename(f.ds, &temp, &f.path))
+            p.save().map(|_| ()).and_then(|_| p.rename(f.ds, &temp, &f.path))
         };
         if done.is_err() {
             let _ = p.unlink(f.ds, &temp);
         }
-        done.and_then(|_| p.sync())
+        done.and_then(|_| p.save().map(|_| ()))
     }
 }

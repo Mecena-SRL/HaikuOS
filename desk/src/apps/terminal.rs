@@ -49,7 +49,7 @@ fn griglia(p: &mut Painter, x: i32, y: i32, size: i32, cw: i32, s: &str, c: Colo
         p.text_ex(x, y, size, s, c, Face::Mono, w);
         return;
     }
-    for (i, ch) in s.chars().enumerate().filter(|c| c.1 != ' ') {
+    for (i, ch) in s.chars().enumerate().filter(|c| c.1 != ' ' && c.1 != vt::SEGUE) {
         p.text_ex(x + i as i32 * cw / 64, y, size, ch.encode_utf8(&mut [0; 4]), c, Face::Mono, w);
     }
 }
@@ -68,7 +68,12 @@ fn ricorda(memo: &mut String, testa: &str, s: &str, max: usize) {
 
 /// `t` contiene `n` (minuscolo), senza badare alle maiuscole.
 fn has(t: &str, n: &str) -> bool {
-    !n.is_empty() && t.to_ascii_lowercase().contains(n)
+    !n.is_empty() && testo(t).to_ascii_lowercase().contains(n)
+}
+
+/// La riga senza le seconde celle dei caratteri larghi: per copiare, salvare e cercare.
+fn testo(t: &str) -> String {
+    t.replace(vt::SEGUE, "")
 }
 
 fn wrapped(r: &[Tratto]) -> bool {
@@ -136,7 +141,9 @@ impl Shell {
 
     fn out(&mut self, s: &str, c: u8) {
         for l in s.split('\n') {
-            self.push((l.to_string(), c, Vec::new()));
+            // Anche qui i caratteri larghi prendono due celle.
+            let l = l.chars().flat_map(|c| [Some(c), vt::largo(c).then_some(vt::SEGUE)]).flatten().collect();
+            self.push((l, c, Vec::new()));
         }
         self.scroll = 0;
     }
@@ -400,7 +407,7 @@ impl Terminal {
                 out.push('\n');
             }
         }
-        Some(out)
+        Some(testo(&out))
     }
 
     fn pos(&self, k: usize, x: i32, y: i32) -> Pos {
@@ -467,6 +474,7 @@ impl Terminal {
         if let Some(t) = v.vt() {
             (0..t.used).for_each(|y| s += &(t.row(y).0 + "\n"));
         }
+        s = testo(&s);
         let name = cx.fs.free_name(cx.fs.docs, "Terminale.txt");
         let n = s.len() as u64;
         cx.fs.add(cx.fs.docs, &name, crate::fs::Kind::Text(s), n, cx.now_min);

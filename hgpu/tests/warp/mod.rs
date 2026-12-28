@@ -1,8 +1,10 @@
-//! Simulatore di un gruppo di fili NVIDIA (SM 5.2-6.2): legge istruzioni e attese dai bit e tiene il
-//! tempo al posto della scheda, che non controlla niente. Ferma la prova se un'istruzione usa un dato
-//! prima che arrivi, se un salto lascia qualcosa in viaggio, se si esce dalla memoria o se un bit non
+//! Simulatore di un gruppo di fili NVIDIA (SM 5.2-6.2; dal 2018 `sm70`): legge istruzioni e attese dai bit
+//! e tiene il tempo al posto della scheda, che non controlla niente. Ferma la prova se un'istruzione usa un
+//! dato prima che arrivi, se un salto lascia qualcosa in viaggio, se si esce dalla memoria o se un bit non
 //! è quello che deve essere.
 #![allow(dead_code)]
+pub mod sm70;
+
 use haiku_gpu::{AtomOp, BinOp as B, TriOp as T, UnOp as U};
 use std::{collections::HashMap, fmt};
 
@@ -26,12 +28,11 @@ enum Pace {
 use Pace::*;
 
 /// Ciò che serve a un filo per un calcolo: operandi, predicato o riporto che legge, numero nel
-/// gruppo e gruppo. `fused`: a × b + c si arrotonda una volta sola.
+/// gruppo e gruppo.
 struct Lane<'a> {
     i: &'a Ins,
     s: [u32; 3],
     flag: bool,
-    fused: bool,
     ulp: i32,
     id: [u32; 2],
 }
@@ -144,14 +145,19 @@ fn product(l: &Lane, hi: u32) -> u32 {
 fn neg(on: bool, v: u32) -> u32 {
     v ^ (on as u32) << 31
 }
+/// Un reciproco: il più vicino, o sempre quello sopra o quello sotto.
+fn rcp(v: u32, ulp: i32) -> u32 {
+    let (r, exact) = (U::FRcp.eval(v), 1.0 / real(v) as f64);
+    let off = real(r).is_normal() && (exact - real(r) as f64) * exact.signum() * ulp as f64 > 0.0;
+    r.wrapping_add_signed(if off { ulp } else { 0 })
+}
 const NONE: Eval = |_| panic!("non è un calcolo");
 
 /// Codici da `sm50.rs` di NAK, scritti qui un'altra volta: il traduttore li calcola.
 const ROWS: &[Row] = &[
     Row { fixed: 7 << 39, float: true, ..row("fset", [0x5800, 0x4800, 0x3000, 0, 0], "dab", f(48, 4), |l| floats(l) * 0xffff_ffff) },
     Row { float: true, ..row("ffma", [0x5980, 0x4980, 0x3280, 0, 0x5180], "dabc", f(48, 1), |l| {
-        let a = neg(l.i.mods >> 48 & 1 == 1, l.s[0]);
-        nan(if l.fused { real(a).mul_add(real(l.s[1]), real(l.s[2])).to_bits() } else { T::FMad.eval(a, l.s[1], l.s[2]) })
+        nan(T::FMad.eval(neg(l.i.mods >> 48 & 1 == 1, l.s[0]), l.s[1], l.s[2]))
     }) },
     Row { pace: Late, ..row("imad", [0x5a00, 0x4a00, 0x3400, 0, 0x5200], "dabc", f(51, 1) | f(54, 1), |l| {
         let v = product(l, 54);
@@ -214,12 +220,7 @@ const ROWS: &[Row] = &[
         nan(match l.i.mods >> 20 {
             2 => U::FExp2.eval((v ^ 0x5bd1_e995).rotate_right(9)),
             3 => U::FLog2.eval(v),
-            4 => {
-                // Il più vicino, o sempre quello sopra o quello sotto.
-                let (r, exact) = (U::FRcp.eval(v), 1.0 / real(v) as f64);
-                let off = real(r).is_normal() && (exact - real(r) as f64) * exact.signum() * l.ulp as f64 > 0.0;
-                r.wrapping_add_signed(if off { l.ulp } else { 0 })
-            }
+            4 => rcp(v, l.ulp),
             5 => U::FRsq.eval(v),
             8 => U::FSqrt.eval(v),
             o => panic!("mufu {o}"),
@@ -478,7 +479,6 @@ pub struct Warp {
     bars: [Option<u32>; 6],
     /// Parole dei buffer già lette: finché non si dimenticano si rileggono da qui.
     near: HashMap<u64, u32>,
-    dividing: bool,
     pub count: usize,
 }
 
@@ -520,7 +520,6 @@ impl Warp {
             held: [0; CARRY + 1],
             bars: [None; 6],
             near: HashMap::new(),
-            dividing: false,
             count: 0,
         }
     }
@@ -572,17 +571,10 @@ impl Warp {
             "sel" => self.p[(i.mods >> 39 & 7) as usize] ^ if i.mods >> 42 & 1 == 1 { !0 } else { 0 },
             _ => self.p[8],
         };
-        // Una divisione comincia guardando gli esponenti e finisce guardando il quoziente. Fuori da
-        // lì l'arrotondamento lo decide la scheda, e si fa come l'interprete per avere gli stessi bit.
-        self.dividing = match i.name {
-            "lop" if i.s[1] == Num(0x7e00_0000) => true,
-            "fsetp" if i.mods >> 48 == 10 => false,
-            _ => self.dividing,
-        };
         let mut out = [0; 32];
         for l in lanes(on) {
             let s = i.s.map(|s| self.get(s, l, m));
-            out[l] = (i.eval)(&Lane { i, s, flag: flag >> l & 1 == 1, fused: self.dividing, ulp: m.ulp, id: [32 * self.id[0] + l as u32, self.id[1]] });
+            out[l] = (i.eval)(&Lane { i, s, flag: flag >> l & 1 == 1, ulp: m.ulp, id: [32 * self.id[0] + l as u32, self.id[1]] });
         }
         for l in lanes(on) {
             let mut put = |p: usize, v: u64| self.p[p] = self.p[p] & !(1 << l) | (v as u32 & 1) << l;

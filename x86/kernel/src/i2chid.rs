@@ -186,7 +186,7 @@ pub fn init() {
 
 fn give(e: Event) {
     match e {
-        Event::Mouse(r) => usbhid::feed(true, &r),
+        Event::Mouse(r) => usbhid::gesture(r),
         Event::Keys(k) => usbhid::feed(false, &k),
         Event::Touch(t) => usbhid::tocca(match t {
             Finger::Down { id, x, y } => Dito::Giu(id, x as u16, y as u16),

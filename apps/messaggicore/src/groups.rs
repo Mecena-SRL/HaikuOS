@@ -124,7 +124,7 @@ impl Messaggi {
         self.gout.push((mb, [&[GROUP_BLOB][..], &mb, &sender, &m].concat()));
         let now = self.now;
         if let Some(c) = self.chat_mut(chat_id) {
-            c.msgs.push(Msg { mine: true, text: text.to_string(), t: now, seen: false, att: 0 });
+            c.msgs.push(Msg { mine: true, text: text.to_string(), t: now, ..Msg::default() });
         }
         true
     }

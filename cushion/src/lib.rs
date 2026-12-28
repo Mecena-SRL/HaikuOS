@@ -110,6 +110,14 @@ pub trait Machine {
     /// Mette (o toglie) una pagina. Chi chiama la tiene viva finché è nelle tabelle.
     fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool;
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap;
+    /// Quanti programmi può far girare nello stesso momento.
+    fn crew(&self) -> usize {
+        1
+    }
+    /// Li fa girare insieme: appena uno si ferma si fermano tutti, gli altri con `Trap::Slice`.
+    fn together(&mut self, jobs: &mut [(u32, &mut Cpu, Trap)]) {
+        jobs.iter_mut().for_each(|j| j.2 = self.run(j.0, j.1));
+    }
     /// Pagine che il sistema può ancora dare.
     fn free(&self) -> usize {
         usize::MAX
@@ -299,6 +307,10 @@ pub(crate) struct Task {
     until: Option<u64>,
     /// `Session::moves` all'ultima prova andata a vuoto.
     seen: u64,
+    /// Calcola a lungo senza chiedere niente: può girare insieme ad altri (`Session::drive`).
+    hot: bool,
+    /// Si è fermato mentre toccava a un altro: perché, e con quali registri. Se non sono più quelli, non vale più.
+    trap: Option<(Trap, Regs)>,
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
@@ -316,7 +328,12 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+    }
+
+    /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.
+    fn warm(&mut self, trap: Trap, ns: u64) {
+        self.hot = ns > 50_000 || self.hot && trap == Trap::Slice;
     }
 }
 
@@ -608,24 +625,13 @@ impl Session {
             }
             if !self.tasks[t].waiting {
                 did = true;
-                let Some(p) = self.procs.get_mut(&pid) else { return true };
-                if p.space == u32::MAX {
-                    p.space = m.space().unwrap_or(u32::MAX);
-                }
-                if p.win.is_some() {
-                    win::Win::tick(&mut p.mem, w, m.tsc());
-                }
-                let mut d = core::mem::take(&mut p.mem.dirty);
-                d.sort_unstable();
-                d.dedup();
-                if p.space == u32::MAX || d.into_iter().any(|a| !m.map(p.space, a, p.mem.entry(a))) {
+                if !self.tables(m, w, pid) {
                     self.say(pid, "memoria finita");
                     self.kill(pid, 9);
                     return true;
                 }
-                let c = &mut self.tasks[t].cpu;
-                // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
-                let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
+                let trap = self.drive(m, w, t);
+                let Some(p) = self.procs.get_mut(&pid) else { return true };
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
                 }
@@ -706,6 +712,78 @@ impl Session {
             }
         }
         true
+    }
+
+    /// Le tabelle delle pagine di `pid` sono come dice la sua memoria. Falso se il sistema non ne ha più.
+    fn tables(&mut self, m: &mut dyn Machine, w: &World, pid: i32) -> bool {
+        let Some(p) = self.procs.get_mut(&pid) else { return false };
+        if p.space == u32::MAX {
+            p.space = m.space().unwrap_or(u32::MAX);
+        }
+        if p.win.is_some() {
+            win::Win::tick(&mut p.mem, w, m.tsc());
+        }
+        let mut d = core::mem::take(&mut p.mem.dirty);
+        d.sort_unstable();
+        d.dedup();
+        let ok = p.space != u32::MAX && d.iter().all(|&a| m.map(p.space, a, p.mem.entry(a)));
+        if !ok {
+            p.mem.dirty = d;
+        }
+        ok
+    }
+
+    /// Fa girare il thread `t` finché si ferma. Se è uno che calcola, sugli altri core girano insieme a lui quelli come lui: chi
+    /// di loro si ferma per chiedere qualcosa lo dice quando gli tocca, così le richieste si servono sempre una alla volta.
+    fn drive(&mut self, m: &mut dyn Machine, w: &World, t: usize) -> Trap {
+        // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
+        let good = |c: &Cpu| (LOW..HIGH).contains(&c.regs[RIP]);
+        let x = &mut self.tasks[t];
+        if let Some((trap, _)) = x.trap.take().filter(|k| k.1 == x.cpu.regs) {
+            return trap;
+        }
+        if !good(&x.cpu) {
+            return Trap::Page(x.cpu.regs[RIP], X);
+        }
+        let (hot, crew, n) = (x.hot, m.crew(), self.tasks.len());
+        let da = if crew > 1 { (w.mono)() } else { 0 };
+        let mut team = Vec::new();
+        for i in (t + 1..n).chain(0..t).filter(|_| crew > 1 && hot) {
+            let x = &self.tasks[i];
+            let si = team.len() + 1 < crew && x.hot && !x.waiting && x.trap.is_none() && good(&x.cpu);
+            let pid = x.pid;
+            if si && self.procs.get(&pid).is_some_and(|p| p.space != u32::MAX) && !self.procs.values().any(|p| p.vfork == Some(pid)) && self.tables(m, w, pid) {
+                team.push(i);
+            }
+        }
+        let x = &mut self.tasks[t];
+        let space = |p: &BTreeMap<i32, Proc>, pid| p.get(&pid).map_or(u32::MAX, |p| p.space);
+        if team.is_empty() {
+            let trap = m.run(space(&self.procs, x.pid), &mut x.cpu);
+            if crew > 1 {
+                x.warm(trap, (w.mono)() - da);
+            }
+            return trap;
+        }
+        team.push(t);
+        let mut jobs: Vec<_> = self.tasks.iter_mut().enumerate().filter(|x| team.contains(&x.0)).map(|(_, x)| (space(&self.procs, x.pid), &mut x.cpu, Trap::Slice)).collect();
+        team.sort_unstable();
+        let first = team.iter().position(|&i| i == t).unwrap_or(0);
+        jobs.swap(0, first);
+        m.together(&mut jobs);
+        jobs.swap(0, first);
+        let traps: Vec<Trap> = jobs.into_iter().map(|j| j.2).collect();
+        let ns = (w.mono)() - da;
+        for (&i, &trap) in team.iter().zip(&traps).filter(|x| *x.0 != t) {
+            let x = &mut self.tasks[i];
+            x.warm(trap, ns);
+            x.trap = (trap != Trap::Slice).then_some((trap, x.cpu.regs));
+            if let Some(p) = self.procs.get_mut(&x.pid) {
+                p.ran += ns;
+            }
+        }
+        self.tasks[t].warm(traps[first], ns);
+        traps[first]
     }
 
     fn say(&mut self, pid: i32, what: &str) {

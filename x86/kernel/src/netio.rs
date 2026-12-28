@@ -67,6 +67,19 @@ pub fn desk_connect(chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<d
     KConnector { next_port: p - 1, class: Class::Normal, prefer: prefer(chi) }.connect(host, port, tls)
 }
 
+/// Come `desk_connect`, ma il socket nudo (scheda, maniglia): per chi poi sceglie se e quando cifrare (`flussi`).
+pub fn desk_socket(chi: &str, host: &str, port: u16) -> Result<(usize, Handle), HttpError> {
+    // SAFETY: un solo core, chiamata solo dal ciclo della scrivania.
+    let p = unsafe {
+        DESK_PORT = if DESK_PORT >= 48999 { 40000 } else { DESK_PORT + 1 };
+        DESK_PORT
+    };
+    let mut k = KConnector { next_port: p - 1, class: Class::Normal, prefer: prefer(chi) };
+    let s = nic::con(k.prefer, || k.socket(host, port))?;
+    nic::flow_open(s.0);
+    Ok(s)
+}
+
 /// Preferenza di rete dell'app `chi` (Impostazioni › Rete › Rete per app).
 pub fn prefer(chi: &str) -> Prefer {
     use haiku_desk::vie::{self, Via};
@@ -150,6 +163,14 @@ impl Connector for KConnector {
 
 impl KConnector {
     fn apri(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        let (n, h) = self.socket(host, port)?;
+        let s: Box<dyn Stream> = if tls { crate::tlsio::wrap(host, n, h)? } else { Box::new(KStream(n, h)) };
+        nic::flow_open(n);
+        Ok(s)
+    }
+
+    /// Il socket TCP verso `host`, con la scelta della rete.
+    fn socket(&mut self, host: &str, port: u16) -> Result<(usize, Handle), HttpError> {
         let n = nic::uplink_for(self.class).ok_or_else(|| match self.prefer {
             Prefer::Only(Medium::Cable) => HttpError::Transport(String::from("cavo non collegato, e questa app usa solo il cavo (Impostazioni › Rete)")),
             Prefer::Only(Medium::Tunnel) => HttpError::Transport(String::from("VPN non collegata, e questa app usa solo la VPN (Impostazioni › Rete)")),
@@ -173,13 +194,7 @@ impl KConnector {
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
         let h = nic::with(n, |i| race(&mut i.link, v6, v4, port, local)).ok_or_else(no_net)?.map_err(err)?;
-        if tls {
-            let t = crate::tlsio::wrap(host, n, h)?;
-            nic::flow_open(n);
-            return Ok(t);
-        }
-        nic::flow_open(n);
-        Ok(Box::new(KStream(n, h)))
+        Ok((n, h))
     }
 }
 

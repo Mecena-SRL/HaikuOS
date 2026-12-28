@@ -29,7 +29,7 @@ struct Mano {
 }
 impl Mano {
     fn nuova(svelta: bool, lisci: u8) -> Self {
-        let (prepara, vede) = (triangoli(false, lisci > 0), visibile(Modo { lisci, ..Modo::default() }));
+        let (prepara, vede) = (triangoli(None, lisci > 0), visibile(Modo { lisci, ..Modo::default() }));
         let livello = exec::levels().last().unwrap();
         let svelti = svelta.then(|| [&prepara, &vede].map(|p| Exec::new(p.code().unwrap(), livello)));
         Mano { lisci, prepara, vede, svelti }
@@ -47,13 +47,16 @@ impl Mano {
         let riga = largo.div_ceil(8);
         let quanti: u32 = s.d.iter().map(|d| d.v.len() as u32).sum();
         let passo = 1 + 64 * quanti.div_ceil(FINESTRA);
-        let mut disegni = vec![0u32; s.d.len() * DISEGNO as usize];
+        // Prima quanto sono grandi le immagini, tutte uguali.
+        let mut disegni = vec![largo | alto << 16; FOGLI];
+        disegni.resize(FOGLI + s.d.len() * DISEGNO as usize, 0);
         let mut angoli = vec![0u32; quanti as usize * 12];
         let mut pronti = vec![0u32; (quanti * TRI) as usize];
         let mut maschere = vec![0u32; (riga * alto.div_ceil(8) * passo) as usize];
         let mut primo = 0;
         for (k, d) in s.d.iter().enumerate() {
-            let p = &mut disegni[k * DISEGNO as usize..];
+            let dove = FOGLI + k * DISEGNO as usize;
+            let p = &mut disegni[dove..];
             let mut metti = |a: u32, v: &[u32]| p[a as usize..][..v.len()].copy_from_slice(v);
             metti(TRIANGOLI, &[d.v.len() as u32, 4, primo * 12, primo]);
             let (w, h) = (s.larga as f32 / 2.0, s.alta as f32 / 2.0);
@@ -64,13 +67,13 @@ impl Mano {
                 let a = (primo as usize + t) * 12;
                 v.iter().flatten().zip(&mut angoli[a..a + 12]).for_each(|(v, a)| *a = v.to_bits());
             }
-            self.lancia(0, &[k as u32 * DISEGNO, riga, passo], &mut [&mut disegni, &mut angoli, &mut pronti, &mut maschere], d.v.len() as u32);
+            self.lancia(0, &[dove as u32, riga, passo], &mut [&mut disegni, &mut angoli, &mut pronti, &mut maschere], d.v.len() as u32);
             primo += d.v.len() as u32;
         }
         let (n, quanti) = ((largo * alto * 64) as usize, 1 << self.lisci);
         let (mut chi, mut fondo) = (vec![0u32; n * quanti], vec![1.0f32.to_bits(); n * quanti]);
         let [m, sc] = inverso(largo);
-        self.lancia(1, &[largo, m, sc, riga, passo, 0, !0, !0, n as u32], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo], n as u32);
+        self.lancia(1, &[largo, m, sc, riga, passo, 0, !0, !0, n as u32, FOGLI as u32], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo, &mut disegni], n as u32);
         let posto = |x: u32, y: u32| (((y / 8) * largo + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
         // Il bit alto: gli altri campioni non vedono lo stesso triangolo, e sono scritti anche loro.
         let nome = |p: usize, k: usize| if chi[p] >> 31 != 0 { chi[p + k * n] & !(1 << 31) } else { chi[p] };

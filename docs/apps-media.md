@@ -203,7 +203,10 @@ Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit), VP9 (profilo 0,
 
 ## Moviola
 
-Montaggio video alla maniera di iMovie, sulla scrivania (`desk/src/apps/moviola.rs`) e per
+> La Moviola nuova, in tre modalità, è un programma a sé fuori dal kernel: [moviola.md](moviola.md). Qui c'è il motore di prima, che resta a
+> `creative-desk` e agli agenti.
+
+Montaggio video alla maniera di iMovie, nella vecchia scrivania creativa (`creative-desk/src/apps/moviola.rs`) e per
 gli agenti (MCP). Il modello sta in `suite/src/moviola/` e lo usano tutti e due, così
 finestra, server MCP ed esportazione danno lo stesso fotogramma. Manuale:
 [manuali/moviola.md](manuali/moviola.md).
@@ -216,7 +219,7 @@ finestra, server MCP ed esportazione danno lo stesso fotogramma. Manuale:
 | Trailer | `trailer.rs` | 6 modelli (cartelli animati, inquadrature, musica), schema a 5 campi |
 | Esportazione | `export.rs` | video HKV (`prisma::video::HkvEncoder`) in MKV o MP4, audio FLAC o PCM, a passi (barra d'avanzamento); test di andata e ritorno con `demux` |
 | Pro | `pro.rs`, `grade.rs`, `mixer.rs` | fotogrammi chiave con curve, marcatori, catalogo dei media, codice di tempo, ripple/roll/slip/slide, montaggio a tre e quattro punti, clip composte, multicamera, tracce (blocco, muto, solo); nodi colore (ruote, curva, qualificatore HSL, LUT `.cube` 3D) e strumenti di misura; mixer a bus con EQ, compressore, gate, LUFS (`prisma::audio::dsp`); testo `moviola 3` |
-| Pro sulla scrivania | `desk/src/apps/moviola/pro.rs` | modalità Pro scura con le pagine Media, Montaggio, Colore, Audio, Esporta (coda di lavori) |
+| Pro sulla scrivania | `creative-desk/src/apps/moviola/pro.rs` | modalità Pro scura con le pagine Media, Montaggio, Colore, Audio, Esporta (coda di lavori) |
 | MCP | `tools.rs` | 36 strumenti `moviola_*` |
 
 Scelte:

@@ -8,6 +8,7 @@
 //! solo per i blocchi condivisi esplicitamente (reflink e deduplica, come ReFS).
 
 use crate::acl::{self, Ace};
+use crate::plan::{Plan, Planned};
 use crate::fold::fold;
 use crate::blake3;
 use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
@@ -21,6 +22,7 @@ use crate::Error;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 pub type DsId = u64;
@@ -31,8 +33,14 @@ pub const REC: usize = 65536;
 /// File fino a questa taglia stanno dentro la foglia dell'albero (nessun blocco dati).
 pub const INLINE_MAX: usize = 2048;
 pub const NAME_MAX: usize = 255;
+/// Lunghezza massima della destinazione di un collegamento.
+pub const LINK_MAX: usize = 4096;
 /// Oltre questa quantità di dati sporchi la transazione si chiude da sola.
 pub const DIRTY_MAX: usize = 32 << 20;
+/// Blocchi da confrontare al massimo per togliere uno snapshot (~16 MB di memoria): oltre, giro completo.
+const OWN_MAX: usize = 60_000;
+/// Oltre questa taglia un salvataggio chiude una transazione: i dati si scrivono una volta sola.
+const LOG_ENTRY_MAX: usize = 128 << 10;
 
 // Tipi di chiave negli alberi dei dataset.
 pub const K_SUPER: u8 = 1;
@@ -211,6 +219,22 @@ pub struct DsInfo {
     pub nocase: bool,
     /// Sigillato ([`Pool::seal_volume`]): si legge solo dopo [`Pool::check_seal`] e non si cambia più.
     pub sealed: bool,
+    /// Snapshot: quando è stato fatto (secondi dal 1970) e fino a quando non si può cancellare. 0: niente.
+    pub made: i64,
+    pub hold: i64,
+    /// Snapshot automatici del volume.
+    pub plan: Option<Plan>,
+    /// Txg dell'ultimo ritorno a uno snapshot (0: mai). Da lì in poi ogni snapshot viene da quello prima, e
+    /// cancellarne uno non chiede di guardare tutto il pool. `None`: volume di un kernel che non lo segnava.
+    linear: Option<u64>,
+}
+
+/// Un file com'era in uno snapshot ([`Pool::versions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub snap: DsId,
+    pub mtime: i64,
+    pub size: u64,
 }
 
 /// Due nomi della cartella `dir` che senza maiuscole sarebbero lo stesso ([`Pool::set_nocase`]).
@@ -279,14 +303,19 @@ impl DsInfo {
         }
         w.u64(self.dedup_gen);
         // In coda e solo se serve: chi non lo conosce lo ignora.
-        let tail = self.used.is_some() || self.quota > 0 || self.reserve > 0 || self.nocase || self.sealed;
+        let more = self.made != 0 || self.hold != 0 || self.plan.is_some() || self.linear.is_some();
+        let tail = more || self.used.is_some() || self.quota > 0 || self.reserve > 0 || self.nocase || self.sealed;
         if self.target.is_some() || tail {
             let g = self.goal();
             w.u8(g.copies).u8(g.parity);
         }
         if tail {
-            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1 | (self.nocase as u8) << 2 | (self.sealed as u8) << 3);
+            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1 | (self.nocase as u8) << 2 | (self.sealed as u8) << 3 | (more as u8) << 4);
             w.u64(self.used.unwrap_or(0)).u64(self.quota).u64(self.reserve);
+        }
+        if more {
+            w.i64(self.made).i64(self.hold).u8(self.linear.is_some() as u8).u64(self.linear.unwrap_or(0));
+            self.plan.unwrap_or_default().enc(&mut w);
         }
         w.0
     }
@@ -301,7 +330,7 @@ impl DsInfo {
         let prev_snap = r.u64()?;
         let guid = r.arr()?;
         let salt = r.arr()?;
-        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?, parity: r.u8()? };
+        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?.clamp(1, MAX_COPIES as u8), parity: r.u8()?.min(MAX_PARITY as u8) };
         let crypt = if r.u8()? == 1 {
             Some(CryptInfo { kdf_salt: r.arr()?, kdf: crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }, wrapped: r.arr()?, tag: r.arr()? })
         } else {
@@ -310,18 +339,26 @@ impl DsInfo {
         let dedup_gen = r.u64()?;
         let mut target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
         let (mut used, mut quota, mut reserve, mut nocase, mut sealed) = (None, 0, 0, false, false);
+        let (mut made, mut hold, mut linear, mut plan) = (0, 0, None, None);
         if r.left() >= 25 {
             let f = r.u8()?;
             if f & 1 == 0 {
                 target = None;
             }
-            let u = r.u64()?;
+            // Nessun pool arriva a questi numeri; tenendoli sotto, i conti dello spazio non traboccano.
+            let u = r.u64()?.min(1 << 44);
             used = (f & 2 != 0).then_some(u);
             nocase = f & 4 != 0;
             sealed = f & 8 != 0;
-            (quota, reserve) = (r.u64()?, r.u64()?);
+            (quota, reserve) = (r.u64()?.min(1 << 56), r.u64()?.min(1 << 56));
+            if f & 16 != 0 {
+                (made, hold) = (r.i64()?, r.i64()?);
+                let (known, t) = (r.u8()? != 0, r.u64()?);
+                linear = known.then_some(t);
+                plan = Some(Plan::dec(&mut r)?).filter(|p| p.any());
+            }
         }
-        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed })
+        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed, made, hold, plan, linear })
     }
     /// Come si scrivono i blocchi nuovi: con la protezione d'arrivo, se sta cambiando.
     fn goal(&self) -> Props {
@@ -384,6 +421,15 @@ fn open_name(k: Option<&Keys>, disk: String) -> Result<String, Error> {
     String::from_utf8(n).map_err(|_| Error::Corrupt)
 }
 
+/// Forma sul disco di un record in attesa.
+enum Shape {
+    /// Il file non c'è più.
+    Orphan,
+    Hole,
+    Inline(Vec<u8>),
+    Block(Vec<u8>),
+}
+
 struct Head {
     info: DsInfo,
     /// `None` finché la chiave non è caricata.
@@ -404,6 +450,8 @@ struct Head {
     share: Option<Ino>,
     /// Volume sigillato: c'è solo dopo che il sigillo è stato controllato.
     seal: Option<seal::Index>,
+    /// Blocchi di dati lasciati dall'albero dall'ultimo salvataggio (`Pool::save`).
+    gone: Vec<BlockPtr>,
 }
 
 /// Cassaforti aperte (radice → chiave madre) e presenza di cassaforti (`None`: da leggere).
@@ -496,6 +544,8 @@ pub struct Pool {
     now: i64,
     /// Esecutore per il lavoro parallelo (predefinito: sequenziale).
     exec: Box<dyn crate::par::Executor>,
+    /// I salvataggi vanno nel registro ([`Pool::set_log`]).
+    logging: bool,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -503,6 +553,11 @@ pub struct Pool {
     damaged: Vec<DsId>,
     /// Giro di verifica o ricostruzione in corso.
     pass: Option<Pass>,
+    /// Voci del registro riapplicate al montaggio.
+    pub replayed: usize,
+    /// Al montaggio c'era un registro che non si è potuto riapplicare: mancano gli ultimi salvataggi.
+    pub log_lost: bool,
+    ahead: crate::cache::Ahead,
 }
 
 /// Un giro su tutti i blocchi del pool, a piccoli passi. Prima si visitano gli alberi e si fa
@@ -774,9 +829,12 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial),
+            exec: Box::new(crate::par::Serial), logging: true,
             damaged: Vec::new(),
             pass: None,
+            replayed: 0,
+            log_lost: false,
+            ahead: Default::default(),
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -786,7 +844,34 @@ impl Pool {
     /// Monta un pool. I dispositivi mancanti si passano come `None` (montaggio degradato).
     /// Si sceglie il superblocco più recente con albero verificabile; se l'ultima transazione
     /// è danneggiata si torna alla precedente (fino a `RING` transazioni indietro).
-    pub fn mount(mut devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
+    ///
+    /// Se c'è un registro di salvataggi (`save`) si riapplica. Se non ci si riesce si torna alla transazione
+    /// da cui parte, e `log_lost` lo dice.
+    pub fn mount(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
+        let (mut p, log) = Self::mount_base(devs, seed)?;
+        if log.is_empty() {
+            return Ok(p);
+        }
+        let Err(e) = p.replay(&log) else {
+            p.replayed = log.len();
+            return Ok(p);
+        };
+        // Se è il disco che non scrive, il registro è ancora buono: lo riapplicherà il prossimo montaggio.
+        if e == Error::Io || p.io.hurt {
+            return Err(Error::Io);
+        }
+        let (mut p, _) = Self::mount_base(p.io.into_devs(), seed)?;
+        p.log_lost = true;
+        Ok(p)
+    }
+
+    /// Come `mount`, ma per guardare soltanto: sui dischi non si scrive niente, nemmeno per riapplicare il
+    /// registro. Serve per un disco che potrebbe essere solo una parte del suo pool.
+    pub fn peek(devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<Pool, Error> {
+        Self::mount(devs.into_iter().map(|d| d.map(|d| Box::new(crate::dev::Peek::new(d)) as Box<dyn BlockDevice>)).collect(), seed)
+    }
+
+    fn mount_base(mut devs: Vec<Option<Box<dyn BlockDevice>>>, seed: &[u8]) -> Result<(Pool, Vec<Vec<u8>>), Error> {
         // Superblocchi per dispositivo, con l'indice che il dispositivo ha nel pool.
         let mut found: Vec<(usize, crate::io::SuperBlock, usize)> = Vec::new();
         for (i, d) in devs.iter_mut().enumerate() {
@@ -819,6 +904,11 @@ impl Pool {
         tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
         for (txg, strict) in tries {
             let (_, sb, _) = found.iter().find(|f| f.1.guid == guid && f.1.txg == txg).unwrap();
+            // Un disco ben più piccolo di quanto dica il superblocco: falso, e la mappa costerebbe memoria senza limite.
+            let short = |i: usize, me: usize| sb.devs.get(me).is_some_and(|d| devs[i].as_ref().is_some_and(|v| d.blocks / 2 > v.blocks()));
+            if ident.iter().enumerate().any(|(i, id)| id.is_some_and(|(me, _)| short(i, me))) {
+                continue;
+            }
             let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..sb.devs.len()).map(|_| None).collect();
             let mut from: Vec<Option<usize>> = alloc::vec![None; sb.devs.len()];
             for (i, id) in ident.iter().enumerate() {
@@ -874,7 +964,8 @@ impl Pool {
                     if txg != newest {
                         p.io.forget_newer(txg);
                     }
-                    return Ok(p);
+                    let log = p.io.open_log(sb.log.clone(), txg);
+                    return Ok((p, log));
                 }
                 Err((e, mut io)) => {
                     if e == Error::Io {
@@ -946,7 +1037,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -984,6 +1075,19 @@ impl Pool {
             self.io.rebuild_spacemap(d, &marks[d]);
         }
         Ok(())
+    }
+
+    /// Record nuovi con Zstd invece di LZ (spento di serie): chi ospita il pool lo accende solo se ogni copia
+    /// del sistema che può avviarsi sa leggerli. Quelli già scritti si leggono sempre.
+    pub fn set_zstd(&mut self, on: bool) {
+        self.io.zstd = on;
+    }
+
+    /// Salvataggi nel registro (acceso di serie). Chi ospita il pool lo spegne se può avviarsi una copia del
+    /// sistema che non lo conosce: monterebbe il pool senza gli ultimi salvataggi. Spento, `save` è `sync`.
+    pub fn set_log(&mut self, on: bool) -> Result<(), Error> {
+        self.logging = on;
+        if on { Ok(()) } else { self.no_log() }
     }
 
     /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
@@ -1047,15 +1151,12 @@ impl Pool {
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
-        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0, nocase: opts.nocase, sealed: false };
+        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0, nocase: opts.nocase, sealed: false, made: 0, hold: 0, plan: None, linear: Some(0) };
         let mut keys = None;
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
             let kdf_salt = self.rng.bytes::<16>();
-            let kdf = opts.kdf.unwrap_or(crate::argon2::Params::DEFAULT);
-            if kdf.t == 0 || kdf.p == 0 || kdf.m < 8 * kdf.p {
-                return Err(Error::Invalid);
-            }
+            let kdf = opts.kdf.unwrap_or(crate::argon2::Params::DEFAULT).check()?;
             let wk = crypto::passphrase_key(pass, &kdf_salt, kdf);
             let (wrapped, tag) = crypto::wrap(&wk, &master);
             info.crypt = Some(CryptInfo { kdf_salt, kdf, wrapped, tag });
@@ -1063,7 +1164,7 @@ impl Pool {
             keys = Some((Keys::from_master(&master), salt));
         }
         let cfg = ds_cfg(&props, keys.as_ref().map(|k| k.0.clone()), self.io.ndevs());
-        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None };
+        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None, gone: Vec::new() };
         let now = self.now;
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
@@ -1085,14 +1186,45 @@ impl Pool {
     }
 
     /// Apre (se serve) il dataset in memoria.
+    /// Memoria per i record letti (`data`) e per i nodi degli alberi (`nodes`), in byte. Quelli modificati
+    /// restano comunque fino alla transazione.
+    pub fn set_cache(&mut self, data: usize, nodes: usize) {
+        self.io.cache.set_max(data);
+        self.io.nodes_max = nodes / (2 * btree::NODE_SIZE);
+    }
+
+    /// Letture servite dalla memoria e dal disco, e byte tenuti.
+    pub fn cache_stats(&self) -> (u64, u64, usize) {
+        (self.io.cache.hits, self.io.cache.misses, self.io.cache.bytes())
+    }
+
+    /// Nodi degli alberi in memoria (per le prove).
+    pub fn nodes(&self) -> usize {
+        self.io.nodes
+    }
+
+    fn trim_nodes(&mut self) {
+        // Al secondo giro escono anche quelli usati una volta sola dopo il primo, al terzo tutti.
+        for all in [false, false, true] {
+            let left: usize = self.heads.values_mut().filter_map(|h| h.tree.as_mut()).chain([&mut self.meta]).map(|t| t.shrink(all)).sum();
+            self.io.nodes = left;
+            if left <= self.io.nodes_max / 4 * 3 {
+                break;
+            }
+        }
+    }
+
     fn head(&mut self, ds: DsId) -> Result<&mut Head, Error> {
+        if self.io.nodes > self.io.nodes_max {
+            self.trim_nodes();
+        }
         if !self.heads.contains_key(&ds) {
             let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
             let enc = info.crypt.is_some();
             let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.goal(), None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
-            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None });
+            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None, gone: Vec::new() });
         }
         Ok(self.heads.get_mut(&ds).unwrap())
     }
@@ -1101,7 +1233,7 @@ impl Pool {
     pub fn load_key(&mut self, ds: DsId, pass: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.kdf);
+        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.kdf.check()?);
         let master = crypto::unwrap(&wk, &c.wrapped, &c.tag)?;
         let gen = self.gc_gen;
         let ndevs = self.io.ndevs();
@@ -1141,6 +1273,7 @@ impl Pool {
             return Err(Error::Invalid);
         }
         self.heads.remove(&ds);
+        self.io.cache.clear(); // ci sono i suoi dati in chiaro
         Ok(())
     }
 
@@ -1148,7 +1281,7 @@ impl Pool {
     pub fn change_key(&mut self, ds: DsId, old: &[u8], new: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.kdf), &c.wrapped, &c.tag)?;
+        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.kdf.check()?), &c.wrapped, &c.tag)?;
         let kdf_salt = self.rng.bytes::<16>();
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(new, &kdf_salt, c.kdf), &master);
         let nc = CryptInfo { kdf_salt, kdf: c.kdf, wrapped, tag };
@@ -1217,6 +1350,169 @@ impl Pool {
         Ok(())
     }
 
+    // ---------- salvataggi veloci (`log`) ----------
+
+    /// Rende sicuro ciò che è stato fatto ai file fin qui, come `sync`, ma per poche modifiche scrive solo
+    /// una voce nel registro. Per tutto il resto (volumi, snapshot, dischi, volumi cifrati, file grandi)
+    /// chiude una transazione. Vero se è bastato il registro.
+    pub fn save(&mut self) -> Result<bool, Error> {
+        if !self.logging {
+            return self.sync().map(|_| false);
+        }
+        // Il registro protegge quanto il volume meglio protetto.
+        let want = self.infos.values().map(|i| i.goal()).map(|g| g.copies.max(g.parity + 1) as usize).max().unwrap_or(1);
+        self.io.log_copies = want.min(self.io.targets()).clamp(1, crate::log::LOG_COPIES);
+        if let Some(b) = self.log_entry()? {
+            if b.is_empty() {
+                return Ok(true);
+            }
+            if self.io.log_write(&b) {
+                for h in self.heads.values_mut() {
+                    if let Some(t) = h.tree.as_mut() {
+                        t.touched = Some(BTreeSet::new());
+                    }
+                    h.gone.clear();
+                }
+                return Ok(true);
+            }
+        }
+        self.sync()?;
+        Ok(false)
+    }
+
+    /// C'è qualcosa solo nel registro: una transazione lo vuota, quando il sistema è fermo.
+    pub fn logged(&self) -> bool {
+        self.io.log.as_ref().is_some_and(|l| !l.is_empty())
+    }
+
+    /// Ciò che è cambiato dall'ultimo salvataggio; `None` se il registro non basta.
+    fn log_entry(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let ids: Vec<DsId> = self.heads.iter().filter(|(_, h)| h.tree.is_some()).map(|(i, _)| *i).collect();
+        for &id in &ids {
+            // Anche i dati abbandonati si decidono adesso: i contatori dei blocchi condivisi vanno nella voce.
+            self.process_drops(id)?;
+        }
+        if self.meta.is_dirty() || !self.io.remap_dirty.is_empty() || !self.io.reshape_dirty.is_empty() || self.heads.values().any(|h| h.info_dirty) {
+            return Ok(None);
+        }
+        let room = self.io.log_room().min(LOG_ENTRY_MAX);
+        let Pool { io, heads, .. } = self;
+        let mut w = W::new();
+        for id in ids {
+            let h = heads.get_mut(&id).unwrap();
+            let Some(keys) = h.t()?.touched.clone() else { return Ok(None) };
+            if keys.is_empty() && h.gone.is_empty() {
+                continue;
+            }
+            // Al montaggio la chiave del volume non c'è: la voce non si potrebbe riapplicare.
+            if h.keys.is_some() {
+                return Ok(None);
+            }
+            w.u64(id).u32(h.gone.len() as u32);
+            for p in &h.gone {
+                p.encode(&mut w);
+            }
+            w.u32(keys.len() as u32);
+            for k in keys {
+                w.u64(k.obj).u8(k.kind).u64(k.off);
+                match h.t()?.get(io, &k)? {
+                    // Un blocco nato in questa transazione sul disco non risulta ancora occupato.
+                    Some(v) if val_ptr(&v).is_some_and(|p| p.birth >= io.txg) => return Ok(None),
+                    Some(v) => {
+                        w.u8(1).blob(&v);
+                    }
+                    None => {
+                        w.u8(0);
+                    }
+                }
+                let wait = if k.kind == K_EXTENT { h.dirty.get(&(k.obj, k.off)).cloned() } else { None };
+                let (t, b) = match wait {
+                    None => (0, Vec::new()),
+                    Some(b) if w.0.len() + b.len() > room => return Ok(None),
+                    Some(b) => match Self::shape(io, h, k.obj, k.off, b)? {
+                        Shape::Orphan => (0, Vec::new()),
+                        Shape::Hole => (1, Vec::new()),
+                        Shape::Inline(b) => (2, b),
+                        Shape::Block(b) => (3, b),
+                    },
+                };
+                w.u8(t).u32(b.len() as u32).bytes(&b);
+                if w.0.len() > room {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(w.0))
+    }
+
+    /// Riapplica le voci del registro e chiude una transazione. Ogni voce riporta gli alberi com'erano
+    /// quando si è salvata; i record in attesa si scrivono alla fine, solo nell'ultima versione.
+    fn replay(&mut self, log: &[Vec<u8>]) -> Result<(), Error> {
+        let mut wait: BTreeMap<(DsId, Key), Shape> = BTreeMap::new();
+        for e in log {
+            let mut r = R::new(e);
+            while r.left() > 0 {
+                let ds = r.u64()?;
+                self.head(ds)?;
+                let Pool { io, heads, .. } = self;
+                let h = heads.get_mut(&ds).unwrap();
+                h.rw()?;
+                for _ in 0..r.u32()? {
+                    let p = BlockPtr::decode(&mut r)?;
+                    h.info.used = h.info.used.map(|u| u.saturating_sub(p.psize as u64));
+                    if p.birth > h.info.prev_snap {
+                        io.free(&p);
+                    }
+                }
+                for _ in 0..r.u32()? {
+                    let k = Key::new(r.u64()?, r.u8()?, r.u64()?);
+                    let v = if r.u8()? == 1 { Some(r.blob()?.to_vec()) } else { None };
+                    if v.as_ref().is_some_and(|v| v.is_empty() || (v[0] != VAL_RAW && val_ptr(v).is_none())) {
+                        return Err(Error::Corrupt);
+                    }
+                    h.t()?.restore(io, k, v)?;
+                    let (t, n) = (r.u8()?, r.u32()? as usize);
+                    let b = r.take(n)?;
+                    if n > REC + 64 {
+                        return Err(Error::Corrupt);
+                    }
+                    let s = match t {
+                        0 => None,
+                        1 => Some(Shape::Hole),
+                        2 => Some(Shape::Inline(b.to_vec())),
+                        _ => Some(Shape::Block(b.to_vec())),
+                    };
+                    match s {
+                        Some(s) => wait.insert((ds, k), s),
+                        None => wait.remove(&(ds, k)),
+                    };
+                }
+            }
+        }
+        for ((ds, k), s) in wait {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            if let Some(b) = Self::apply_shape(io, h, k, s)? {
+                let mut pr = crate::io::prepare(io.txg, b, 0, KIND_DATA, 0, None, io.method(h.info.props.compress));
+                self.place_record(ds, k.obj, k.off, &mut pr)?;
+            }
+        }
+        for h in self.heads.values_mut() {
+            h.v = Vaults::default();
+        }
+        self.sync()
+    }
+
+    /// Prima di cambiare i dischi: il registro si svuota e il suo posto si libera.
+    fn no_log(&mut self) -> Result<(), Error> {
+        if self.io.log.is_some() {
+            self.sync()?;
+            self.io.drop_log();
+            self.io.log_copies = 0;
+        }
+        Ok(())
+    }
+
     fn flush_head(&mut self, id: DsId) -> Result<(), Error> {
         self.flush_data()?;
         self.flush_trees(&[id])
@@ -1239,7 +1535,7 @@ impl Pool {
             }
         }
         // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
-        let cfg: BTreeMap<DsId, (Option<Keys>, bool)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), h.info.props.compress) })).collect();
+        let cfg: BTreeMap<DsId, (Option<Keys>, u8)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), self.io.method(h.info.props.compress)) })).collect();
         let txg = self.io.txg;
         let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
         {
@@ -1247,9 +1543,9 @@ impl Pool {
                 .iter_mut()
                 .zip(out.iter_mut())
                 .map(|((id, _, _, b), o)| {
-                    let (k, compress) = &cfg[id];
+                    let (k, method) = &cfg[id];
                     let b = core::mem::take(b);
-                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *method))) as crate::par::Job
                 })
                 .collect();
             self.exec.run(tasks);
@@ -1296,11 +1592,17 @@ impl Pool {
         for id in done {
             let h = self.heads.get_mut(&id).unwrap();
             let root = h.tree.as_ref().and_then(|t| t.root_ptr());
-            if root.map(|p| p.key()) != h.info.root.map(|p| p.key()) {
+            // Tutto il puntatore: una radice riscritta nella stessa transazione può cadere sullo stesso posto
+            // di prima, e cambia solo l'impronta.
+            if root != h.info.root {
                 h.info.root = root;
                 h.info_dirty = true;
             }
             (h.grow, h.names) = (0, 0);
+            // Vale come punto di partenza solo se poi la transazione si chiude: se no l'albero del pool
+            // resta da scrivere, e `save` se ne accorge.
+            h.tree.as_mut().unwrap().touched = Some(BTreeSet::new());
+            h.gone.clear();
             if h.info_dirty {
                 h.info_dirty = false;
                 let v = h.info.enc();
@@ -1347,6 +1649,9 @@ impl Pool {
                     }
                 }
                 h.info.used = h.info.used.map(|u| u.saturating_sub(p.psize as u64));
+                if p.kind == KIND_DATA {
+                    h.gone.push(p);
+                }
                 if p.birth > prev {
                     self.io.free(&p);
                 }
@@ -1488,6 +1793,12 @@ impl Pool {
         self.heads.values().filter(|h| h.dirty_bytes > 0 || h.names > 0).map(one).sum()
     }
 
+    /// Blocchi che gli alberi hanno lasciato e che tornano liberi quando si scrivono (per eccesso: qualcuno
+    /// può servire ancora a uno snapshot).
+    fn left(&self) -> u64 {
+        self.heads.values().filter_map(|h| h.tree.as_ref()).flat_map(|t| t.drops.iter()).map(|p| p.dva_blocks() * p.dvas().len() as u64).sum()
+    }
+
     /// I liberi bastano anche come forma: `big` record grandi in più (e quelli in attesa) vogliono posti
     /// contigui, uno per colonna, e gli alberi ne vogliono di piccoli. `need`: blocchi in più.
     fn fits(&self, goal: &Props, big: u64, need: u64) -> bool {
@@ -1543,7 +1854,8 @@ impl Pool {
                 return Ok(());
             }
             // Lo spazio appena lasciato torna libero dopo la quarantena.
-            if tries == 3 || (!over && self.io.in_flight() + self.waiting() == 0) || (!over && room + self.io.in_flight() + self.waiting() < need) {
+            let coming = self.io.in_flight() + self.left() + self.waiting();
+            if tries == 3 || (!over && coming == 0) || (!over && room + coming < need) {
                 return Err(Error::NoSpace);
             }
             self.sync()?;
@@ -1806,6 +2118,9 @@ impl Pool {
     }
 
     pub fn symlink(&mut self, ds: DsId, path: &str, target: &str) -> Result<Ino, Error> {
+        if target.len() > LINK_MAX {
+            return Err(Error::TooBig);
+        }
         let ino = self.make(ds, path, FileType::Symlink, 0o777)?;
         self.write(ds, ino, 0, target.as_bytes())?;
         Ok(ino)
@@ -1813,10 +2128,11 @@ impl Pool {
 
     pub fn readlink(&mut self, ds: DsId, path: &str) -> Result<String, Error> {
         let ino = self.lookup(ds, path)?;
-        if self.stat(ds, ino)?.ftype != FileType::Symlink {
+        let st = self.stat(ds, ino)?;
+        if st.ftype != FileType::Symlink || st.size > LINK_MAX as u64 {
             return Err(Error::Invalid);
         }
-        String::from_utf8(self.read(ds, ino, 0, usize::MAX)?).map_err(|_| Error::Corrupt)
+        String::from_utf8(self.read(ds, ino, 0, LINK_MAX)?).map_err(|_| Error::Corrupt)
     }
 
     /// Nuovo nome per un file esistente (hard link).
@@ -1872,6 +2188,7 @@ impl Pool {
         for k in keys {
             if let Some(b) = h.dirty.remove(&k) {
                 h.dirty_bytes -= b.len();
+                h.t()?.touch(Key::new(ino, K_EXTENT, k.1));
             }
         }
         Ok(())
@@ -2212,7 +2529,10 @@ impl Pool {
         let b = match h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))? {
             None => return Ok(Vec::new()),
             Some(v) => match val_ptr(&v) {
-                Some(p) => io.read(&p, keys.as_ref())?,
+                Some(p) => match io.cache.get(&p) {
+                    Some(b) => b.to_vec(),
+                    None => io.read(&p, keys.as_ref())?,
+                },
                 None => v[1..].to_vec(),
             },
         };
@@ -2228,6 +2548,9 @@ impl Pool {
     }
 
     pub fn write(&mut self, ds: DsId, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Error> {
+        if data.is_empty() {
+            return Ok(0); // oltre la fine non allunga il file
+        }
         self.admit(ds, &|io, h| Self::write_cost(io, h, ino, off, data.len()))?;
         self.write_in(ds, ino, off, data)
     }
@@ -2263,6 +2586,7 @@ impl Pool {
                     buf.extend_from_slice(&new[over..]);
                     buf
                 };
+                h.t()?.touch(Key::new(ino, K_EXTENT, rec));
                 h.dirty_bytes += buf.len();
                 if let Some(old) = h.dirty.insert((ino, rec), buf) {
                     h.dirty_bytes = h.dirty_bytes.saturating_sub(old.len());
@@ -2283,80 +2607,101 @@ impl Pool {
 
     pub fn read(&mut self, ds: DsId, ino: Ino, off: u64, len: usize) -> Result<Vec<u8>, Error> {
         self.head(ds)?;
-        let Pool { io, heads, .. } = self;
+        let Pool { io, heads, ahead, exec, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         h.trusted()?;
         let st = Self::stat_in(io, h, ino)?;
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
         }
-        if off >= st.size {
+        if off >= st.size || len == 0 {
             return Ok(Vec::new());
         }
         let end = st.size.min(off.saturating_add(len as u64));
         let first = off / REC as u64;
         let last = (end - 1) / REC as u64;
-        // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
-        let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
-        let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
+        // La taglia può essere enorme (un file quasi tutto vuoto) o falsa: se non ci sta in memoria è un errore,
+        // non la fine del sistema.
+        let mut out: Vec<u8> = Vec::new();
+        out.try_reserve_exact((end - off) as usize).map_err(|_| Error::TooBig)?;
         let keys = h.keys.clone();
         let sums = h.seal.as_ref().map(|s| s.get(&ino).cloned().unwrap_or_default());
         let fk = Self::fkeys(io, h, ino)?;
-        let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, last + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
+        // Una lettura che non ci sta non passa dalla cache: butterebbe via tutto il resto.
+        let keep = end - off <= io.cache.max() as u64 / 4;
+        let more = if keep { ahead.next(ds, ino, off, end) as u64 } else { 0 };
+        let upto = (last + more).min((st.size - 1) / REC as u64);
+        let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, upto + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
+        let mut recs: Vec<Option<Arc<Vec<u8>>>> = Vec::new();
+        // Da leggere: record e puntatore. Ciò che si chiede viene prima di ciò che si anticipa.
+        let mut want: Vec<(u64, BlockPtr)> = Vec::new();
         for rec in first..=last {
-            if let Some(b) = h.dirty.get(&(ino, rec)) {
-                recs.push(Ok(b.clone()));
-                raw.push(None);
-                continue;
-            }
-            match extents.get(&rec) {
-                None => {
-                    recs.push(Ok(Vec::new()));
-                    raw.push(None);
-                }
-                Some(v) => match val_ptr(v) {
-                    None => {
-                        recs.push(vopen(fk.as_ref(), rec, v[1..].to_vec()));
-                        raw.push(None);
-                    }
+            recs.push(match (h.dirty.get(&(ino, rec)), extents.get(&rec)) {
+                (Some(b), _) => Some(Arc::new(b.clone())),
+                (_, None) => Some(Arc::default()),
+                (_, Some(v)) => match val_ptr(v) {
+                    None => Some(Arc::new(vopen(fk.as_ref(), rec, v[1..].to_vec())?)),
                     Some(p) => {
-                        recs.push(Err(Error::Corrupt));
-                        raw.push(io.read_unverified(&p).map(|b| (p, b)));
-                        if raw.last().unwrap().is_none() {
-                            *raw.last_mut().unwrap() = Some((p, Vec::new()));
+                        let hit = if keep { io.cache.get(&p) } else { None };
+                        if hit.is_some() {
+                            io.touch_heat(&p);
+                        } else {
+                            want.push((rec, p));
+                        }
+                        match hit {
+                            Some(b) if fk.is_some() => Some(Arc::new(vopen(fk.as_ref(), rec, b.to_vec())?)),
+                            b => b,
                         }
                     }
                 },
+            });
+        }
+        if !want.is_empty() {
+            for rec in last + 1..=upto {
+                if let Some(p) = extents.get(&rec).and_then(|v| val_ptr(v)).filter(|p| !io.cache.has(p)) {
+                    want.push((rec, p));
+                }
             }
         }
+        // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
+        let ptrs: Vec<BlockPtr> = want.iter().map(|w| w.1).collect();
+        let mut raw = io.read_many(&ptrs);
+        let mut got: Vec<Option<Vec<u8>>> = alloc::vec![None; want.len()];
         {
             let k = keys.as_ref();
-            let tasks: Vec<crate::par::Job> = raw
-                .iter_mut()
-                .zip(recs.iter_mut())
-                .filter_map(|(r, o)| r.as_mut().map(|(p, b)| (p, b, o)))
+            let tasks: Vec<crate::par::Job> = ptrs
+                .iter()
+                .zip(raw.iter_mut())
+                .zip(got.iter_mut())
+                .filter_map(|((p, r), o)| r.take().map(|b| (p, b, o)))
                 .map(|(p, b, o)| {
                     Box::new(move || {
-                        if crate::io::verify(p, b) {
-                            *o = crate::io::decode(p, core::mem::take(b), k);
+                        if crate::io::verify(p, &b) {
+                            *o = crate::io::decode(p, b, k).ok();
                         }
                     }) as crate::par::Job
                 })
                 .collect();
-            self.exec.run(tasks);
+            exec.run(tasks);
         }
-        let mut out = Vec::with_capacity((end - off) as usize);
-        for (i, rec) in (first..=last).enumerate() {
-            let buf = match core::mem::replace(&mut recs[i], Ok(Vec::new())) {
-                Ok(b) => b,
-                Err(e) if raw[i].is_none() => return Err(e),
-                // Copia non valida o cifratura da verificare: lettura completa con riparazione.
-                Err(_) => {
-                    let (p, _) = raw[i].as_ref().unwrap();
-                    self.io.read(p, keys.as_ref())?
-                }
+        for ((rec, p), b) in want.into_iter().zip(got) {
+            let b = match b {
+                Some(b) => b,
+                // Copia non valida o cifratura da verificare: lettura completa con riparazione. Ciò che si
+                // anticipava si vedrà quando serve.
+                None if rec <= last => io.read(&p, keys.as_ref())?,
+                None => continue,
             };
-            let buf = if raw[i].is_some() { vopen(fk.as_ref(), rec, buf)? } else { buf };
+            let b = Arc::new(b);
+            if keep {
+                io.cache.put(&p, &b);
+            }
+            if rec <= last {
+                recs[(rec - first) as usize] = Some(if fk.is_some() { Arc::new(vopen(fk.as_ref(), rec, b.to_vec())?) } else { b });
+            }
+        }
+        for (i, rec) in (first..=last).enumerate() {
+            let buf = recs[i].take().ok_or(Error::Corrupt)?;
             if sums.as_ref().is_some_and(|s| s.get(rec as usize) != Some(&seal::record(&buf, st.size, rec))) {
                 return Err(Error::BadSeal);
             }
@@ -2390,6 +2735,7 @@ impl Pool {
             for k in gone {
                 let b = h.dirty.remove(&k).unwrap();
                 h.dirty_bytes -= b.len();
+                h.t()?.touch(Key::new(ino, K_EXTENT, k.1));
             }
             let tail = (size % REC as u64) as usize;
             if tail != 0 {
@@ -2402,6 +2748,7 @@ impl Pool {
                         h.dirty_bytes -= buf.len() - tail;
                     }
                     buf.truncate(tail);
+                    h.t()?.touch(Key::new(ino, K_EXTENT, rec));
                     h.dirty.insert((ino, rec), buf);
                 }
             }
@@ -2412,19 +2759,13 @@ impl Pool {
         Self::put_stat(io, h, &st)
     }
 
-    /// Scrive un record sporco nell'albero: buco se tutto zero, inline se piccolo, altrimenti
-    /// blocco (riusando un blocco identico se la deduplica è attiva).
-    /// Prima fase: buchi e dati inline vanno subito nell'albero; ritorna il record se serve un
-    /// blocco (la trasformazione si fa poi in parallelo).
-    fn plan_record(&mut self, ds: DsId, ino: Ino, rec: u64, mut buf: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
-        let Pool { io, heads, .. } = self;
-        let h = heads.get_mut(&ds).unwrap();
-        let k = Key::new(ino, K_EXTENT, rec);
-        let Ok(st) = Self::stat_in(io, h, ino) else { return Ok(None) };
+    /// Come si scrive un record in attesa: buco se è tutto zero, inline se il file è piccolo, altrimenti un
+    /// blocco. Non cambia niente.
+    fn shape(io: &mut Io, h: &mut Head, ino: Ino, rec: u64, mut buf: Vec<u8>) -> Result<Shape, Error> {
+        let Ok(st) = Self::stat_in(io, h, ino) else { return Ok(Shape::Orphan) };
         let start = rec * REC as u64;
         if start >= st.size {
-            h.t()?.remove(io, &k)?;
-            return Ok(None);
+            return Ok(Shape::Hole);
         }
         let len = ((st.size - start) as usize).min(REC);
         buf.resize(len, 0);
@@ -2433,17 +2774,35 @@ impl Pool {
         }
         if buf.is_empty() {
             // Record di soli zeri: buco, nessuno spazio (come lo "zero elimination" di ZFS).
-            h.t()?.remove(io, &k)?;
-            return Ok(None);
+            return Ok(Shape::Hole);
         }
         if let Some(fk) = Self::fkeys(io, h, ino)? {
             buf = vseal(&fk, rec, &buf);
         }
-        if rec == 0 && st.size as usize <= INLINE_MAX {
-            h.t()?.insert(io, k, raw_val(&buf))?;
-            return Ok(None);
+        Ok(if rec == 0 && st.size as usize <= INLINE_MAX { Shape::Inline(buf) } else { Shape::Block(buf) })
+    }
+
+    /// Prima fase della scrittura di un record: buchi e dati inline vanno subito nell'albero; ritorna il
+    /// contenuto se serve un blocco (la trasformazione si fa poi in parallelo, e lì la deduplica).
+    fn plan_record(&mut self, ds: DsId, ino: Ino, rec: u64, buf: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let s = Self::shape(io, h, ino, rec, buf)?;
+        Self::apply_shape(io, h, Key::new(ino, K_EXTENT, rec), s)
+    }
+
+    fn apply_shape(io: &mut Io, h: &mut Head, k: Key, s: Shape) -> Result<Option<Vec<u8>>, Error> {
+        match s {
+            Shape::Orphan => {}
+            Shape::Hole => {
+                h.t()?.remove(io, &k)?;
+            }
+            Shape::Inline(b) => {
+                h.t()?.insert(io, k, raw_val(&b))?;
+            }
+            Shape::Block(b) => return Ok(Some(b)),
         }
-        Ok(Some(buf))
+        Ok(None)
     }
 
     /// Ultima fase: deduplica, allocazione e inserimento nell'albero (sequenziale).
@@ -2586,12 +2945,14 @@ impl Pool {
             FileType::File => Some(self.read(ds, ino, 0, usize::MAX)?),
             FileType::Symlink => return Err(Error::Invalid),
         };
-        let kdf = kdf.unwrap_or(crate::argon2::Params::DEFAULT);
+        let kdf = kdf.unwrap_or(crate::argon2::Params::DEFAULT).check()?;
         let (master, salt) = (self.rng.bytes::<32>(), self.rng.bytes::<16>());
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &master);
         let mut w = W::new();
         w.u8(VAL_RAW).u64(ino).bytes(&self.rng.bytes::<16>()).bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
-        if data.is_some() {
+        if let Some(d) = &data {
+            // Lo spazio si controlla prima di svuotare il file: da qui in poi, tutto nella stessa transazione.
+            self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, d.len()))?;
             self.truncate(ds, ino, 0)?;
         }
         let Pool { io, heads, .. } = self;
@@ -2601,10 +2962,10 @@ impl Pool {
         t.insert(io, Key::new(0, K_VAULT, 0), alloc::vec![VAL_RAW])?;
         h.v.any = Some(true);
         h.v.open.insert(ino, master);
-        if let Some(d) = data {
-            self.write(ds, ino, 0, &d)?;
+        match data {
+            Some(d) if !d.is_empty() => self.write_in(ds, ino, 0, &d).map(|_| ()),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Record della radice di una cassaforte: intestazione, poi un posto per passphrase.
@@ -2625,7 +2986,7 @@ impl Pool {
         for slot in v[V_HEAD..].chunks(V_SLOT) {
             let mut r = R::new(slot);
             let salt = r.arr()?;
-            let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+            let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }.check()?;
             if let Ok(m) = crypto::unwrap(&crypto::passphrase_key(pass, &salt, kdf), &r.arr()?, &r.arr()?) {
                 h.v.open.insert(ino, m);
                 return Ok(());
@@ -2655,7 +3016,7 @@ impl Pool {
             return Err(Error::Invalid);
         }
         let mut r = R::new(&v[V_HEAD + 16..]);
-        let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+        let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }.check()?;
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &m);
         let mut w = W::new();
         w.bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
@@ -2689,11 +3050,12 @@ impl Pool {
         let committed = self.io.txg - 1;
         let src = self.infos[&ds].clone();
         let id = self.new_ds_id();
-        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, quota: 0, reserve: 0, ..src };
+        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, quota: 0, reserve: 0, made: self.now, plan: None, ..src };
         self.infos.insert(id, snap.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), snap.enc())?;
         let h = self.head(ds)?;
         h.info.prev_snap = committed;
+        h.info.linear = h.info.linear.or(Some(committed));
         h.info_dirty = true;
         self.sync()?;
         Ok(id)
@@ -2712,7 +3074,7 @@ impl Pool {
             return Err(Error::Exists);
         }
         let id = self.new_ds_id();
-        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, quota: 0, reserve: 0, ..s };
+        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, quota: 0, reserve: 0, made: 0, hold: 0, linear: Some(0), ..s };
         self.infos.insert(id, c.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), c.enc())?;
         // La chiave caricata dello snapshot vale anche per il clone.
@@ -2721,7 +3083,7 @@ impl Pool {
                 let nk = h.name_key;
                 let salt = h.salt;
                 let cfg = ds_cfg(&c.props, Some(k.clone()), self.io.ndevs());
-                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None });
+                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None, gone: Vec::new() });
             }
         }
         self.sync()?;
@@ -2741,6 +3103,7 @@ impl Pool {
         self.sync()?;
         let mut info = self.infos[&ds].clone();
         (info.root, info.nocase, info.sealed) = (s.root, s.nocase, s.sealed);
+        info.linear = Some(self.io.txg);
         info.used = match s.used {
             None if info.quota > 0 || info.reserve > 0 => Some(self.count_used(s.root)?),
             u => u,
@@ -2751,11 +3114,190 @@ impl Pool {
         let locked = info.crypt.is_some() && keys.is_none();
         let cfg = ds_cfg(&info.goal(), keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
-        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None });
+        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None, gone: Vec::new() });
         self.infos.insert(ds, info);
         self.sync()?;
         self.gc()?;
         Ok(())
+    }
+
+    /// I blocchi che solo lo snapshot `s` tiene in vita: nati dopo quello prima e assenti da quello dopo (o dal
+    /// volume). Si leggono solo i nodi cambiati fra i due. `None` se non basta e serve il giro completo.
+    fn only_in(&mut self, s: &DsInfo) -> Result<Option<Vec<BlockPtr>>, Error> {
+        let Some(fs) = self.infos.get(&s.origin).cloned() else { return Ok(None) };
+        if !self.damaged.is_empty() {
+            return Ok(None);
+        }
+        let others = || self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == s.origin && i.id != s.id);
+        let base = self.infos.get(&fs.origin).map_or(0, |o| o.created_txg);
+        let prev = others().map(|i| i.created_txg).filter(|&t| t <= s.created_txg).max().unwrap_or(0).max(base);
+        if !fs.linear.is_some_and(|l| l == 0 || prev >= l) {
+            return Ok(None);
+        }
+        let next = others().filter(|i| i.created_txg > s.created_txg).min_by_key(|i| i.created_txg).map_or(fs.root, |i| i.root);
+        let (Some(root), Some(next)) = (s.root, next) else { return Ok(None) };
+        // Nel volume cifrato e chiuso la tabella della deduplica non si può ripulire.
+        let locked = self.heads.get(&s.origin).map_or(fs.crypt.is_some(), |h| h.tree.is_none());
+        if locked && fs.props.dedup {
+            return Ok(None);
+        }
+        let mut mine: BTreeMap<(u64, u64), BlockPtr> = BTreeMap::new();
+        let mut full = false;
+        btree::walk(&mut self.io, &root, &mut |p| {
+            full |= mine.len() >= OWN_MAX;
+            !full && p.birth > prev && mine.insert(p.key(), *p).is_none()
+        })?;
+        if full {
+            return Ok(None);
+        }
+        let mut seen = BTreeSet::new();
+        btree::walk(&mut self.io, &next, &mut |p| {
+            full |= seen.len() >= OWN_MAX;
+            if full || p.birth <= prev {
+                return false;
+            }
+            mine.remove(&p.key());
+            seen.insert(p.key())
+        })?;
+        if full {
+            return Ok(None);
+        }
+        let mine: Vec<BlockPtr> = mine.into_values().collect();
+        if fs.props.dedup {
+            self.head(s.origin)?;
+            let Pool { io, heads, .. } = self;
+            let t = heads.get_mut(&s.origin).unwrap().t()?;
+            for p in mine.iter().filter(|p| p.kind == KIND_DATA) {
+                let k = Key::new(0, K_DEDUP, u64::from_le_bytes(p.sum[..8].try_into().unwrap()));
+                if t.get(io, &k)?.is_some_and(|v| dec_raw_ptr(&v).map_or(true, |q| q.key() == p.key())) {
+                    t.remove(io, &k)?;
+                }
+            }
+        }
+        Ok(Some(mine))
+    }
+
+    /// Lo snapshot non si può cancellare fino a `until` (secondi dal 1970), neanche da un amministratore: un
+    /// programma che cifra o cancella i file non arriva alle copie. Si può solo allungare. Vale l'orologio
+    /// del computer.
+    pub fn hold(&mut self, snap: DsId, until: i64) -> Result<(), Error> {
+        let i = self.infos.get_mut(&snap).ok_or(Error::NotFound)?;
+        if i.kind != DsKind::Snapshot {
+            return Err(Error::Invalid);
+        }
+        if until < i.hold {
+            return Err(Error::Held);
+        }
+        i.hold = until;
+        let v = i.enc();
+        if let Some(h) = self.heads.get_mut(&snap) {
+            h.info.hold = until;
+        }
+        self.meta.insert(&mut self.io, Key::new(snap, M_DS, 0), v)?;
+        self.sync()
+    }
+
+    /// Usa lo snapshot `snap` di `ds` con le cassaforti che in `ds` sono aperte, e poi le richiude.
+    fn in_snapshot<T>(&mut self, ds: DsId, snap: DsId, f: impl FnOnce(&mut Pool) -> Result<T, Error>) -> Result<T, Error> {
+        if !self.infos.get(&snap).is_some_and(|i| i.kind == DsKind::Snapshot && i.origin == ds) {
+            return Err(Error::NotFound);
+        }
+        let open = self.head(ds)?.v.open.clone();
+        let had = core::mem::replace(&mut self.head(snap)?.v.open, open);
+        let r = f(self);
+        self.head(snap)?.v.open = had;
+        r
+    }
+
+    /// Le versioni del file `path` rimaste negli snapshot di `ds`, dalla più recente: al massimo `max`, solo
+    /// diverse fra loro e da com'è adesso.
+    pub fn versions(&mut self, ds: DsId, path: &str, max: usize) -> Result<Vec<Version>, Error> {
+        let of = |p: &mut Pool, d: DsId| -> Result<Option<Stat>, Error> {
+            match p.lookup(d, path).and_then(|i| p.stat(d, i)) {
+                Ok(s) => Ok(Some(s).filter(|s| s.ftype == FileType::File)),
+                Err(Error::NotFound | Error::NotDir) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let key = |s: &Stat| (s.ino, s.gen, s.mtime, s.size);
+        let mut last = of(self, ds)?.as_ref().map(key);
+        let mut snaps: Vec<(u64, DsId)> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds).map(|i| (i.created_txg, i.id)).collect();
+        snaps.sort_unstable();
+        let mut out = Vec::new();
+        for (_, snap) in snaps.into_iter().rev() {
+            if out.len() >= max {
+                break;
+            }
+            // Una copia che non si legge non nasconde le altre.
+            let Ok(Some(s)) = self.in_snapshot(ds, snap, |p| of(p, snap)) else { continue };
+            if last != Some(key(&s)) {
+                last = Some(key(&s));
+                out.push(Version { snap, mtime: s.mtime, size: s.size });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Il contenuto di `path` com'era nello snapshot `snap` di `ds`.
+    pub fn read_version(&mut self, ds: DsId, snap: DsId, path: &str) -> Result<Vec<u8>, Error> {
+        self.in_snapshot(ds, snap, |p| p.read_file(snap, path))
+    }
+
+    /// Snapshot automatici del volume (`None`: nessuno). Quelli già fatti restano.
+    pub fn set_plan(&mut self, ds: DsId, plan: Option<Plan>) -> Result<(), Error> {
+        if self.infos.get(&ds).ok_or(Error::NotFound)?.kind != DsKind::Fs {
+            return Err(Error::Invalid);
+        }
+        let plan = plan.filter(|p| p.any());
+        self.infos.get_mut(&ds).unwrap().plan = plan;
+        let h = self.head(ds)?;
+        h.info.plan = plan;
+        h.info_dirty = true;
+        self.sync()
+    }
+
+    /// Un passo del programma degli snapshot: ne fa uno se è ora, o ne toglie uno che non serve più (o il più
+    /// vecchio non bloccato, se il pool è quasi pieno). Ritorna che cosa ha fatto; `None`: niente da fare.
+    pub fn plan_step(&mut self) -> Result<Option<Planned>, Error> {
+        let now = self.now;
+        if now <= 0 {
+            return Ok(None); // senza orologio le date non dicono niente
+        }
+        let (free, total) = self.space();
+        let fs: Vec<(DsId, Plan)> = self.infos.values().filter_map(|i| Some((i.id, i.plan.filter(|_| i.kind == DsKind::Fs)?))).collect();
+        for (ds, plan) in fs {
+            // Dal più recente. Chi ha dei cloni non si tocca.
+            let mut autos: Vec<DsInfo> = self.infos.values().filter(|i| i.kind == DsKind::Snapshot && i.origin == ds && i.name.contains("@auto-")).cloned().collect();
+            autos.sort_by_key(|i| core::cmp::Reverse(i.created_txg));
+            let can = |i: &DsInfo| i.hold <= now && !self.infos.values().any(|c| c.origin == i.id);
+            let made: Vec<i64> = autos.iter().map(|i| i.made).collect();
+            let out = if free < total / 8 {
+                autos.iter().rev().find(|i| can(i))
+            } else {
+                let keep = plan.keep(&made);
+                autos.iter().zip(keep).rev().find(|(i, k)| !k && can(i)).map(|x| x.0)
+            };
+            if let Some(i) = out {
+                let (id, name) = (i.id, i.name.clone());
+                self.destroy(id)?;
+                return Ok(Some(Planned::Dropped(name)));
+            }
+            if free < total / 8 || !plan.due(made.first().copied(), now) {
+                continue;
+            }
+            // Niente di nuovo dall'ultimo: un altro uguale non serve.
+            let h = self.heads.get(&ds);
+            let still = h.map_or(true, |h| h.dirty.is_empty() && h.tree.as_ref().map_or(true, |t| !t.is_dirty()));
+            if still && autos.first().is_some_and(|i| i.root == self.infos[&ds].root) {
+                continue;
+            }
+            let id = self.snapshot(ds, &alloc::format!("auto-{now}"))?;
+            if plan.hold_days > 0 {
+                self.hold(id, now + plan.hold_days as i64 * 86_400)?;
+            }
+            return Ok(Some(Planned::Made(self.infos[&id].name.clone())));
+        }
+        Ok(None)
     }
 
     /// Elimina un file system (senza snapshot) o uno snapshot (senza cloni). Lo spazio torna
@@ -2765,7 +3307,11 @@ impl Pool {
         if self.infos.values().any(|i| i.origin == ds && i.id != ds) {
             return Err(Error::Busy);
         }
+        if info.kind == DsKind::Snapshot && info.hold > self.now {
+            return Err(Error::Held);
+        }
         self.sync()?;
+        let own = if info.kind == DsKind::Snapshot { self.only_in(&info)? } else { None };
         self.heads.remove(&ds);
         self.infos.remove(&ds);
         self.damaged.retain(|d| *d != ds);
@@ -2781,8 +3327,18 @@ impl Pool {
                 h.info_dirty = true;
             }
         }
-        self.sync()?;
-        self.gc()?;
+        match own {
+            Some(own) => {
+                for p in &own {
+                    self.io.free(p);
+                }
+                self.sync()?;
+            }
+            None => {
+                self.sync()?;
+                self.gc()?;
+            }
+        }
         // Via l'ultimo dataset illeggibile: le mappe incomplete si possono finalmente rifare.
         let part: Vec<usize> = (0..self.io.ndevs()).filter(|&d| self.io.devs[d].alive() && self.io.devs[d].partial).collect();
         if self.damaged.is_empty() && !part.is_empty() {
@@ -3006,7 +3562,7 @@ impl Pool {
 
     /// `partial`: le radici danneggiate si segnano fin dove si leggono (solo per ricostruire).
     fn mark_from(&mut self, partial: bool) -> Result<Vec<Bitmap>, Error> {
-        let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(d.blocks)).collect();
+        let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(if d.dev.is_some() { d.blocks } else { 0 })).collect();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
             roots.push(p);
@@ -3045,6 +3601,12 @@ impl Pool {
 
     fn meta_root(&mut self) -> Option<BlockPtr> {
         self.meta.commit(&mut self.io).ok()
+    }
+
+    /// Dopo un ritorno a uno snapshot, con altri snapshot del ramo abbandonato, ciò che il volume lascia può
+    /// restare occupato anche se non lo tiene più nessuno: lo ritrova `gc`.
+    pub fn may_leak(&self) -> bool {
+        self.infos.values().any(|f| f.kind == DsKind::Fs && f.linear.map_or(f.prev_snap > 0, |l| l > 0 && f.prev_snap > 0))
     }
 
     /// Raccolta dello spazio: libera i blocchi che nessuna radice raggiunge più (dopo la
@@ -3541,6 +4103,7 @@ impl Pool {
     }
 
     fn install(&mut self, idx: usize, new: NewDisk) -> Result<(), Error> {
+        self.no_log()?;
         let slot = self.io.devs.get(idx).ok_or(Error::Invalid)?;
         if slot.removed || slot.spare {
             return Err(Error::Invalid);
@@ -3998,6 +4561,7 @@ impl Pool {
         }
         let old = s.blocks;
         self.sync()?;
+        self.no_log()?;
         if new_blocks < old {
             let end = new_blocks - LABEL;
             self.io.devs[idx].limit = end;
@@ -4187,7 +4751,7 @@ mod tests {
         let mut p = Pool::format(alloc::vec![Box::new(crate::dev::MemDev::new(8 * 256))], b"s").unwrap();
         let id = p.create_fs("v", FsOpts::default()).unwrap();
         p.sync().unwrap();
-        let old = DsInfo { used: None, ..p.info(id).unwrap().clone() };
+        let old = DsInfo { used: None, linear: None, ..p.info(id).unwrap().clone() };
         let v = old.enc();
         let i = DsInfo::dec(&v).unwrap();
         assert_eq!((i.used, i.quota, i.reserve, i.target), (None, 0, 0, None));
@@ -4197,6 +4761,10 @@ mod tests {
         for target in [None, Some((1, 0)), Some((1, 2))] {
             let i = DsInfo::dec(&DsInfo { target, used: Some(7), quota: 9, reserve: 8, ..old.clone() }.enc()).unwrap();
             assert_eq!((i.used, i.quota, i.reserve, i.target), (Some(7), 9, 8, target));
+            assert_eq!((i.made, i.hold, i.plan, i.linear), (0, 0, None, None));
+            let plan = Some(Plan { hourly: 3, hold_days: 9, ..Plan::default() });
+            let i = DsInfo::dec(&DsInfo { target, made: -5, hold: 77, plan, linear: Some(4), ..old.clone() }.enc()).unwrap();
+            assert_eq!((i.target, i.made, i.hold, i.plan, i.linear), (target, -5, 77, plan, Some(4)));
         }
         // Un volume vecchio si conta quando riceve il primo limite.
         p.write_file(id, "/f", &alloc::vec![7; 300_000]).unwrap();

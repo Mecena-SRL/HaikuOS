@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 /// Quanto spazio c'è fra una vista e quella che le sta dentro e la riempie: sinistra, sopra, destra, sotto.
 pub unsafe fn margins(up: Ref, o: Ref) -> Option<[f64; 4]> {
     if up == 0 { return None; }
-    if is_kind(up, &NSBox.class) && boxed(up).inner == o { let b = boxed(up); return Some(if b.kind == 4 { [b.wide; 4] } else { [3.0, if b.place == 0 { 5.0 } else { 18.0 }, 3.0, 4.0] }); }
+    if is_kind(up, &NSBox.class) && boxed(up).inner == o { let b = boxed(up); return Some(if b.kind > 2 || b.wide == 0.0 { [b.wide; 4] } else { [3.0, if b.place == 0 { 5.0 } else { 18.0 }, 3.0, 4.0] }); }
     if is_kind(up, &NSTabView.class) && tabs(up).shown == o { return Some(if tabs(up).bare { [0.0; 4] } else { [10.0, 33.0, 10.0, 7.0] }); }
     None
 }
@@ -38,7 +38,7 @@ unsafe fn kept(o: Ref, p: Point) -> Point { let d = field(o, 4); if d == 0 { ret
 /// La parte che si vede è cambiata, o la vista è cresciuta: chi contiene la finestrella aggiusta le barre.
 pub unsafe fn reflect(clip: Ref) { let d = field(clip, 4); if d != 0 { table::framed(d); } let s = view(clip).up; if is_kind(s, &NSScrollView.class) { send!(s, "reflectScrolledClipView:", clip => ()); } }
 /// La vista dentro una finestrella ha cambiato misura.
-pub unsafe fn grown(o: Ref) { if is_kind(o, &write::NSText.class) { write::fitted(o); } let c = view(o).up; if is_kind(c, &NSClipView.class) && field(c, 4) == o { let p = bounds(c).at; send!(c, "scrollToPoint:", p => ()); reflect(c); } }
+pub unsafe fn grown(o: Ref) { gl::grown(o); if is_kind(o, &write::NSText.class) { write::fitted(o); } let c = view(o).up; if is_kind(c, &NSClipView.class) && field(c, 4) == o { let p = bounds(c).at; send!(c, "scrollToPoint:", p => ()); reflect(c); } }
 
 /// Quanto è larga una barra di scorrimento.
 const SLIM: f64 = 12.0;
@@ -139,13 +139,13 @@ more! { NSView;
 }
 unsafe fn send_rect(o: Ref, r: Rect, to: Ref) -> Rect { ask!(o, "convertRect:toView:", r, to => Rect) }
 
-/// `kind` 0 riquadro, 2 linea, 4 come vuole il programma; `place` 0 senza titolo.
+/// `kind` 0 riquadro, 2 linea, 3 riquadro semplice, 4 come vuole il programma; `place` 0 senza titolo; `wide` 0 senza bordo.
 #[derive(Default)]
 struct Boxed { inner: Ref, title: Ref, kind: usize, place: usize, fill: Ref, edge: Ref, wide: f64, round: f64, clear: bool, font: Ref }
 unsafe fn boxed<'a>(o: Ref) -> &'a mut Boxed { state::<Boxed>(o, 4) }
 unsafe extern "C" fn gone_box(o: Ref) { let b = boxed(o); for r in [b.title, b.fill, b.edge, b.font] { objc_release(r); } lose::<Boxed>(o, 4) }
 class! { NSBox: NSView, 1 dies gone_box;
-    - "initWithFrame:"(o, r: Rect) -> Ref { view(o).frame = r; boxed(o).place = 2; let v = plain(&NSView); view(v).mask_all(); send!(o, "setContentView:", v => ()); copy(&mut boxed(o).title, words("Title")); o }
+    - "initWithFrame:"(o, r: Rect) -> Ref { view(o).frame = r; (boxed(o).place, boxed(o).wide) = (2, 1.0); let v = plain(&NSView); view(v).mask_all(); send!(o, "setContentView:", v => ()); copy(&mut boxed(o).title, words("Title")); o }
     - "initWithCoder:"(o, c: Ref) -> Ref { let r = Reader(c); view::from(o, r); let b = boxed(o); (b.kind, b.place, b.clear, b.inner) = (r.int("NSBoxType") as usize, r.int("NSTitlePosition") as usize, r.on("NSTransparent"), r.get("NSContentView")); if let Some((i, _)) = r.peek("NSTitleCell") { r.inside(i, || { copy(&mut boxed(o).title, r.get("NSContents")); objc_storeStrong(&mut boxed(o).font, r.get("NSSupport")); }); } let b = boxed(o); objc_storeStrong(&mut b.fill, r.get("NSFillColor2")); objc_storeStrong(&mut b.edge, r.get("NSBorderColor2")); (b.wide, b.round) = (r.or("NSBorderWidth2", 1.0), r.real("NSCornerRadius2")); if r.has("NSBorderType") && r.int("NSBorderType") == 0 { b.wide = 0.0; } o }
     - "contentView"(o) -> Ref { boxed(o).inner } - "setContentView:"(o, v: Ref) { let old = boxed(o).inner; if old == v { return; } if old != 0 { send!(old, "removeFromSuperview" => ()); } boxed(o).inner = v; if v != 0 { send!(o, "addSubview:", v => ()); seat(o, v); } } - "willRemoveSubview:"(o, k: Ref) { if boxed(o).inner == k { boxed(o).inner = 0; } } - "title"(o) -> Ref { let t = boxed(o).title; if t == 0 { words("") } else { t } } - "setTitle:"(o, t: Ref) { copy(&mut boxed(o).title, t); mark(o, bounds(o)) } - "titleFont"(o) -> Ref { small(boxed(o).font) } - "setTitleFont:"(o, f: Ref) { objc_storeStrong(&mut boxed(o).font, f) } - "titlePosition"(o) -> usize { boxed(o).place } - "setTitlePosition:"(o, p: usize) { boxed(o).place = p; let v = boxed(o).inner; if v != 0 { seat(o, v); } mark(o, bounds(o)) } - "boxType"(o) -> usize { boxed(o).kind } - "setBoxType:"(o, k: usize) { boxed(o).kind = k; mark(o, bounds(o)) } - "borderType"(o) -> usize { (boxed(o).wide > 0.0) as usize } - "setBorderType:"(o, t: usize) { boxed(o).wide = (t > 0) as usize as f64 }
     - "fillColor"(o) -> Ref { boxed(o).fill } - "setFillColor:"(o, c: Ref) { objc_storeStrong(&mut boxed(o).fill, c); mark(o, bounds(o)) } - "borderColor"(o) -> Ref { boxed(o).edge } - "setBorderColor:"(o, c: Ref) { objc_storeStrong(&mut boxed(o).edge, c); mark(o, bounds(o)) } - "borderWidth"(o) -> f64 { boxed(o).wide } - "setBorderWidth:"(o, w: f64) { boxed(o).wide = w } - "cornerRadius"(o) -> f64 { boxed(o).round } - "setCornerRadius:"(o, w: f64) { boxed(o).round = w } - "isTransparent"(o) -> bool { boxed(o).clear } - "setTransparent:"(o, t: bool) { boxed(o).clear = t } - "contentViewMargins"(_o) -> Size { Size { w: 0.0, h: 0.0 } } - "setContentViewMargins:"(_o, _s: Size) {} - "sizeToFit"(_o) {} - "titleCell"(o) -> Ref { o } - "setFrameFromContentFrame:"(o, r: Rect) { send!(o, "setFrame:", r => ()) }
@@ -157,6 +157,8 @@ class! { NSBox: NSView, 1 dies gone_box;
         match b.kind {
             2 => { let l = if r.size.w >= r.size.h { rect(0.0, libm::floor(r.size.h / 2.0), r.size.w, 1.0) } else { rect(libm::floor(r.size.w / 2.0), 0.0, 1.0, r.size.h) }; pill(l, 0.0, LINE, None) }
             4 => { let e = b.wide / 2.0; pill(r.inset(e, e), b.round, color(b.fill, [0.0; 4]), (b.wide > 0.0).then(|| color(b.edge, LINE))) }
+            3 => if b.wide > 0.0 { pill(r.inset(0.5, 0.5), 0.0, [0.0; 4], Some(LINE)) }
+            _ if b.wide == 0.0 => {}
             _ => {
                 // Le y vanno in su: il titolo sta in cima.
                 let top = if b.place == 0 { 2.0 } else { 17.0 };
@@ -231,8 +233,7 @@ class! { NSImageView: NSControl, 0;
         if k.image == 0 { return; }
         let z = send!(k.image, "size" => Size);
         if z.w <= 0.0 || z.h <= 0.0 { return; }
-        let f = (b.size.w / z.w).min(b.size.h / z.h);
-        let (w, h) = match k.look { 1 => (b.size.w, b.size.h), 2 => (z.w, z.h), 3 => (z.w * f, z.h * f), _ => (z.w * f.min(1.0), z.h * f.min(1.0)) };
+        let Size { w, h } = knobs::fitted(z, b.size, k.look as isize);
         // Dove si appoggia: 1 in alto, poi in senso antiorario a coppie; 4 a sinistra, 8 a destra, 5 in basso.
         let x = match k.align { 2 | 4 | 6 => 0.0, 3 | 7 | 8 => b.size.w - w, _ => (b.size.w - w) / 2.0 };
         let y = match k.align { 1..=3 => 0.0, 5..=7 => b.size.h - h, _ => (b.size.h - h) / 2.0 };
@@ -339,44 +340,76 @@ class! { NSSlider: NSControl, 0;
     - "initWithFrame:"(o, r: Rect) -> Ref { view(o).frame = r; *knob(o).range() = [0.0, 1.0, 0.0]; o } - "minValue"(o) -> f64 { knob(o).range()[0] } - "setMinValue:"(o, v: f64) { knob(o).range()[0] = v; redo(o) } - "maxValue"(o) -> f64 { knob(o).range()[1] } - "setMaxValue:"(o, v: f64) { knob(o).range()[1] = v; redo(o) } - "doubleValue"(o) -> f64 { knob(o).range()[2] } - "floatValue"(o) -> f32 { knob(o).range()[2] as f32 } - "intValue"(o) -> i32 { knob(o).range()[2] as i32 } - "integerValue"(o) -> isize { knob(o).range()[2] as isize } - "objectValue"(o) -> Ref { auto(cf::made(cf::Body::Real(knob(o).range()[2], 6))) } - "stringValue"(o) -> Ref { words(&alloc::format!("{}", knob(o).range()[2])) }
     - "setDoubleValue:"(o, v: f64) { let r = knob(o).range(); r[2] = v.max(r[0]).min(r[1].max(r[0])); redo(o) } - "setFloatValue:"(o, v: f32) { send!(o, "setDoubleValue:", v as f64 => ()) } - "setIntValue:"(o, v: i32) { send!(o, "setDoubleValue:", v as f64 => ()) } - "setIntegerValue:"(o, v: isize) { send!(o, "setDoubleValue:", v as f64 => ()) } - "setObjectValue:"(o, v: Ref) { send!(o, "setDoubleValue:", found::real(v) => ()) } - "setStringValue:"(o, v: Ref) { send!(o, "setDoubleValue:", send!(v, "doubleValue" => f64) => ()) } - "isVertical"(o) -> isize { let s = view(o).frame.size; (s.h > s.w) as isize } - "setVertical:"(_o, _v: bool) {} - "altIncrementValue"(_o) -> f64 { 0.0 } - "setAltIncrementValue:"(_o, _v: f64) {} - "numberOfTickMarks"(o) -> isize { knob(o).marks() } - "setNumberOfTickMarks:"(o, n: isize) { knob(o).set_marks(n) } - "allowsTickMarkValuesOnly"(o) -> bool { knob(o).marks() > 1 } - "setAllowsTickMarkValuesOnly:"(_o, _v: bool) {} - "setTickMarkPosition:"(_o, _v: usize) {} - "setSliderType:"(_o, _v: usize) {} - "sliderType"(_o) -> usize { 0 } - "setTrackFillColor:"(_o, _c: Ref) {} - "knobThickness"(_o) -> f64 { 16.0 }
     - "intrinsicContentSize"(o) -> Size { if send!(o, "isVertical" => isize) != 0 { Size { w: 20.0, h: -1.0 } } else { Size { w: -1.0, h: 20.0 } } }
-    - "mouseDown:"(o, e: Ref) {
-        if knob(o).on_off() { return; }
-        let mut e = e;
-        loop {
-            let p = send!(o, "convertPoint:fromView:", app::ev(e).at, 0usize => Point);
-            let b = bounds(o);
-            let k = if send!(o, "isVertical" => isize) != 0 { 1.0 - (p.y - 8.0) / (b.size.h - 16.0) } else { (p.x - 8.0) / (b.size.w - 16.0) }.clamp(0.0, 1.0);
-            let n = knob(o).marks();
-            let k = if n > 1 { libm::round(k * (n - 1) as f64) / (n - 1) as f64 } else { k };
-            let r = knob(o).range();
-            let v = r[0] + (r[1] - r[0]) * k;
-            let up = app::ev(e).kind == 2;
-            if r[2] != v { r[2] = v; redo(o); if send!(o, "isContinuous" => bool) && !up { act(o); } }
-            if up { act(o); return; }
-            e = send!(app::NSApp, "nextEventMatchingMask:untilDate:inMode:dequeue:", 0x44usize, send!(&raw const found::NSDate as Ref, "distantFuture"), words("NSEventTrackingRunLoopMode"), true);
-            if e == 0 { return; }
-        }
-    }
-    - "drawRect:"(o, _r: Rect) {
-        if custom(o) { return; }
-        let (b, r) = (bounds(o), *knob(o).range());
-        let k = ((r[2] - r[0]) / (r[1] - r[0]).max(1e-9)).clamp(0.0, 1.0);
-        let off = knob(o).on_off();
-        let (tall, n) = (send!(o, "isVertical" => isize) != 0, knob(o).marks());
-        let (len, mid) = if tall { (b.size.h - 16.0, libm::floor(b.size.w / 2.0)) } else { (b.size.w - 16.0, libm::floor(b.size.h / 2.0)) };
-        let at = |k: f64, l: f64, m: f64, w: f64| if tall { rect(mid + m, 8.0 + len * (1.0 - k), w, l) } else { rect(8.0 + len * k, mid + m, l, w) };
-        pill(if tall { at(1.0, len, -2.0, 4.0) } else { at(0.0, len, -2.0, 4.0) }, 2.0, LINE, None);
-        if k > 0.0 { pill(if tall { at(k, len * k, -2.0, 4.0) } else { at(0.0, len * k, -2.0, 4.0) }, 2.0, if off { PALE } else { LIGHT }, None); }
-        for i in 0..n { pill(at(i as f64 / (n - 1).max(1) as f64, 1.0, 5.0, 4.0), 0.0, PALE, None); }
-        let p = if tall { Point { x: mid, y: 8.0 + len * (1.0 - k) } } else { Point { x: 8.0 + len * k, y: mid } };
-        pill(rect(p.x - 7.5, p.y - 7.5, 15.0, 15.0), 7.5, CARD, Some(PALE));
+    - "mouseDown:"(o, e: Ref) { if knob(o).on_off() { return; } let c = knob(o).cell; if c != 0 && c != o { send!(c, "trackMouse:inRect:ofView:untilMouseUp:", e, bounds(o), o, true => bool); } else { drag(o, e, bounds(o), o); } }
+    - "drawRect:"(o, _r: Rect) { if custom(o) { return; } let b = bounds(o); road(o, b, bar_box(o, b)); ticks(o, b); pommel(knob_box(o, b)); }
+}
+/// Un cursore dentro `b`: se è in piedi, quanto corre il pomello, il mezzo, e a che punto è.
+unsafe fn rail(o: Ref, b: Rect) -> (bool, f64, f64, f64) {
+    let r = *knob(o).range();
+    let (tall, k) = (b.size.h > b.size.w, ((r[2] - r[0]) / (r[1] - r[0]).max(1e-9)).clamp(0.0, 1.0));
+    let (x, y) = (b.at.x + libm::floor(b.size.w / 2.0), b.at.y + libm::floor(b.size.h / 2.0));
+    if tall { (true, b.size.h - 16.0, x, k) } else { (false, b.size.w - 16.0, y, k) }
+}
+unsafe fn knob_box(o: Ref, b: Rect) -> Rect { let (tall, len, mid, k) = rail(o, b); if tall { rect(mid - 7.5, b.at.y + 0.5 + len * (1.0 - k), 15.0, 15.0) } else { rect(b.at.x + 0.5 + len * k, mid - 7.5, 15.0, 15.0) } }
+unsafe fn bar_box(o: Ref, b: Rect) -> Rect { let (tall, _, mid, _) = rail(o, b); if tall { rect(mid - 2.0, b.at.y + 2.0, 4.0, b.size.h - 4.0) } else { rect(b.at.x + 2.0, mid - 2.0, b.size.w - 4.0, 4.0) } }
+/// La strada, piena fino al pomello.
+unsafe fn road(o: Ref, b: Rect, r: Rect) {
+    let (tall, len, _, k) = rail(o, b);
+    pill(r, 2.0, LINE, None);
+    let to = if tall { let y = b.at.y + 8.0 + len * (1.0 - k); rect(r.at.x, y, r.size.w, r.top() - y) } else { rect(r.at.x, r.at.y, b.at.x + 8.0 + len * k - r.at.x, r.size.h) };
+    if k > 0.0 { pill(to, 2.0, if knob(o).on_off() { PALE } else { LIGHT }, None); }
+}
+unsafe fn ticks(o: Ref, b: Rect) { let ((tall, len, mid, _), n) = (rail(o, b), knob(o).marks()); for i in 0..n { let d = 8.0 + len * i as f64 / (n - 1).max(1) as f64; pill(if tall { rect(mid + 5.0, b.at.y + d, 4.0, 1.0) } else { rect(b.at.x + d, mid + 5.0, 1.0, 4.0) }, 0.0, PALE, None); } }
+unsafe fn pommel(r: Rect) { pill(r, r.size.h.min(r.size.w) / 2.0, CARD, Some(PALE)) }
+/// Il valore sotto il puntatore.
+unsafe fn slide(o: Ref, b: Rect, p: Point) {
+    let (tall, len, ..) = rail(o, b);
+    let k = if tall { 1.0 - (p.y - b.at.y - 8.0) / len } else { (p.x - b.at.x - 8.0) / len }.clamp(0.0, 1.0);
+    let n = knob(o).marks();
+    let k = if n > 1 && send!(o, "allowsTickMarkValuesOnly" => bool) { libm::round(k * (n - 1) as f64) / (n - 1) as f64 } else { k };
+    let r = knob(o).range();
+    r[2] = r[0] + (r[1] - r[0]) * k;
+}
+/// Segue il puntatore finché il bottone è giù. Una cella del programma può metterci del suo.
+unsafe fn drag(o: Ref, e: Ref, b: Rect, v: Ref) {
+    let cell = knobs::is_cell(*(o as *const Ref));
+    let (mut e, mut last) = (e, None);
+    while e != 0 {
+        let p = send!(v, "convertPoint:fromView:", app::ev(e).at, 0usize => Point);
+        let (was, up) = (knob(o).range()[2], app::ev(e).kind == 2);
+        match last { _ if !cell => slide(o, b, p), None => { send!(o, "startTrackingAt:inView:", p, v => bool); } Some(l) => { send!(o, "continueTracking:at:inView:", l, p, v => bool); } }
+        last = Some(p);
+        if knob(o).range()[2] != was { redo(o); if send!(o, "isContinuous" => bool) && !up { act(o); } }
+        if up { if cell { send!(o, "stopTracking:at:inView:mouseIsUp:", p, p, v, true => ()); } act(o); return; }
+        e = send!(app::NSApp, "nextEventMatchingMask:untilDate:inMode:dequeue:", 0x44usize, send!(&raw const found::NSDate as Ref, "distantFuture"), words("NSEventTrackingRunLoopMode"), true);
     }
 }
-class! { NSSliderCell: NSCell, 0; }
+/// Il posto di una cella: quello dell'ultimo disegno, o tutto il comando.
+unsafe fn whole(o: Ref) -> Rect { let r = view(o).frame; if r.void() && knob(o).host != 0 { bounds(knob(o).host) } else { r } }
+class! { NSSliderCell: NSCell, 0;
+    - "drawInteriorWithFrame:inView:"(o, r: Rect, v: Ref) { knob(o).host = v; view(o).frame = r; let b = ask!(o, "barRectFlipped:", true => Rect); send!(o, "drawBarInside:flipped:", b, true => ()); send!(o, "drawTickMarks" => ()); send!(o, "drawKnob" => ()) }
+    - "trackRect"(o) -> Rect { whole(o) } - "barRectFlipped:"(o, _f: bool) -> Rect { bar_box(o, whole(o)) } - "knobRectFlipped:"(o, _f: bool) -> Rect { knob_box(o, whole(o)) } - "knobThickness"(_o) -> f64 { 15.0 } - "setKnobThickness:"(_o, _w: f64) {}
+    - "drawBarInside:flipped:"(o, r: Rect, _f: bool) { road(o, whole(o), r) } - "drawTickMarks"(o) { ticks(o, whole(o)) } - "drawKnob"(o) { let k = ask!(o, "knobRectFlipped:", true => Rect); send!(o, "drawKnob:", k => ()) } - "drawKnob:"(_o, r: Rect) { pommel(r) }
+    - "startTrackingAt:inView:"(o, p: Point, _v: Ref) -> bool { slide(o, whole(o), p); true } - "continueTracking:at:inView:"(o, _l: Point, p: Point, _v: Ref) -> bool { slide(o, whole(o), p); true } - "stopTracking:at:inView:mouseIsUp:"(_o, _l: Point, _p: Point, _v: Ref, _u: bool) {}
+    - "trackMouse:inRect:ofView:untilMouseUp:"(o, e: Ref, r: Rect, v: Ref, _u: bool) -> bool { knob(o).host = v; view(o).frame = r; drag(o, e, r, v); true }
+}
 // Su e giù di un passo.
 class! { NSStepper: NSControl, 2;
     - "initWithFrame:"(o, r: Rect) -> Ref { view(o).frame = r; *knob(o).range() = [0.0, 59.0, 0.0]; coll::write(o, 5, 1.0f64.to_bits() as usize); o } - "initWithCoder:"(o, c: Ref) -> Ref { let r = Reader(c); view::from(o, r); knobs::from(o, r); if let Some((i, _)) = r.peek("NSCell") { r.inside(i, || { coll::write(o, 5, r.or("NSIncrement", 1.0).to_bits() as usize); coll::write(o, 6, r.on("NSValueWraps") as usize); }); } o }
     - "minValue"(o) -> f64 { knob(o).range()[0] } - "setMinValue:"(o, v: f64) { knob(o).range()[0] = v } - "maxValue"(o) -> f64 { knob(o).range()[1] } - "setMaxValue:"(o, v: f64) { knob(o).range()[1] = v } - "increment"(o) -> f64 { f64::from_bits(field(o, 5) as u64) } - "setIncrement:"(o, v: f64) { coll::write(o, 5, v.to_bits() as usize) } - "valueWraps"(o) -> bool { field(o, 6) != 0 } - "setValueWraps:"(o, w: bool) { coll::write(o, 6, w as usize) } - "setAutorepeat:"(_o, _a: bool) {} - "doubleValue"(o) -> f64 { knob(o).range()[2] } - "floatValue"(o) -> f32 { knob(o).range()[2] as f32 } - "intValue"(o) -> i32 { knob(o).range()[2] as i32 } - "integerValue"(o) -> isize { knob(o).range()[2] as isize } - "setDoubleValue:"(o, v: f64) { knob(o).range()[2] = v } - "setFloatValue:"(o, v: f32) { knob(o).range()[2] = v as f64 } - "setIntValue:"(o, v: i32) { knob(o).range()[2] = v as f64 } - "setIntegerValue:"(o, v: isize) { knob(o).range()[2] = v as f64 } - "stringValue"(o) -> Ref { words(&alloc::format!("{}", knob(o).range()[2])) } - "objectValue"(o) -> Ref { auto(cf::made(cf::Body::Real(knob(o).range()[2], 6))) } - "setObjectValue:"(o, v: Ref) { knob(o).range()[2] = found::real(v) }
     - "intrinsicContentSize"(_o) -> Size { Size { w: 19.0, h: 28.0 } } - "mouseDown:"(o, e: Ref) { if knob(o).on_off() { return; } let up = send!(o, "convertPoint:fromView:", app::ev(e).at, 0usize => Point).y < bounds(o).size.h / 2.0; let (s, r) = (f64::from_bits(field(o, 5) as u64), knob(o).range()); let v = r[2] + if up { s } else { -s }; r[2] = if v > r[1] { if field(o, 6) != 0 { r[0] } else { r[1] } } else if v < r[0] { if field(o, 6) != 0 { r[1] } else { r[0] } } else { v }; act(o); }
     - "drawRect:"(o, _r: Rect) { let b = bounds(o); let c = if knob(o).on_off() { PALE } else { INK }; let (w, m) = (b.size.w.min(19.0), libm::floor(b.size.h / 2.0)); pill(rect(0.5, m - 11.5, w - 1.0, 23.0), 6.0, CARD, Some(LINE)); let x = w / 2.0; strokes(&[(x - 3.5, m - 3.5), (x, m - 7.0), (x + 3.5, m - 3.5)], c, 1.4); strokes(&[(x - 3.5, m + 3.5), (x, m + 7.0), (x + 3.5, m + 3.5)], c, 1.4); }
+}
+
+/// Il fondo «di vetro» dei pannelli: qui è una tinta quasi piena, scura o chiara come la chiede il programma. Campi: 4 materiale, 5 ritaglio.
+unsafe extern "C" fn gone_glass(o: Ref) { objc_release(field(o, 5)) }
+class! { NSVisualEffectView: NSView, 2 dies gone_glass;
+    - "initWithCoder:"(o, c: Ref) -> Ref { let r = Reader(c); view::from(o, r); coll::write(o, 4, r.int("NSVisualEffectViewMaterial") as usize); o }
+    - "material"(o) -> usize { field(o, 4) } - "setMaterial:"(o, m: usize) { coll::write(o, 4, m); mark(o, bounds(o)) }
+    - "maskImage"(o) -> Ref { field(o, 5) } - "setMaskImage:"(o, i: Ref) { keep(o, 5, i); mark(o, bounds(o)) }
+    - "blendingMode"(_o) -> usize { 0 } - "setBlendingMode:"(_o, _m: usize) {} - "state"(_o) -> usize { 1 } - "setState:"(_o, _s: usize) {} - "isEmphasized"(_o) -> bool { false } - "setEmphasized:"(_o, _y: bool) {}
+    - "drawRect:"(o, _r: Rect) {
+        let dark = matches!(field(o, 4), 2 | 9 | 13) || view::night(o);
+        pill(bounds(o), if field(o, 5) != 0 { 8.0 } else { 0.0 }, if dark { [0.13, 0.13, 0.14, 0.92] } else { [0.96, 0.96, 0.95, 0.96] }, None)
+    }
 }

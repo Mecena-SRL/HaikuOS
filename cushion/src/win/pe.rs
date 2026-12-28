@@ -91,7 +91,7 @@ fn is_system(dll: &str) -> bool {
 
 /// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
 fn con_finestre(dll: &str) -> bool {
-    ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32"].iter().any(|d| dll.starts_with(d))
+    ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32", "winspool", "d2d1"].iter().any(|d| dll.starts_with(d))
 }
 
 /// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.

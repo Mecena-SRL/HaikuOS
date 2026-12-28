@@ -8,10 +8,12 @@ description = "Kintsugi: file system copy-on-write di HaikuOS con albero di Merk
 [features]
 # Thread del sistema ospite per il lavoro parallelo (`par::Threads`).
 std = []
+# Solo per le prove: metadati alterati prima dell'impronta (`guasti`), come su un disco preparato apposta.
+guasti = ["std"]
 
 [dependencies]
 # Zstd dei record (MIT, no_std); la stessa libreria di Archivi.
 compcol = { version = "0.8.3", default-features = false, features = ["alloc", "zstd"] }
 
 [dev-dependencies]
-kintsugi = { path = ".", features = ["std"] }
+kintsugi = { path = ".", features = ["std", "guasti"] }

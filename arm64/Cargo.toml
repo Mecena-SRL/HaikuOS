@@ -15,10 +15,12 @@ haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
 haiku-desk = { path = "../desk", optional = true, default-features = false }
 haudio = { path = "../haudio", optional = true, features = ["gm"] }
+haiku-virtio = { path = "../virtio", optional = true }
+haiku-tbolt = { path = "../tbolt", optional = true }
 
 [features]
 # La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda col tablet.
-desk = ["dep:haiku-desk", "dep:haudio"]
+desk = ["dep:haiku-desk", "dep:haudio", "dep:haiku-virtio", "dep:haiku-tbolt"]
 # Prova in QEMU, con `desk`: ogni porta audio suona e registra all'avvio (scripts/test-audio.sh).
 audio-test = []
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.

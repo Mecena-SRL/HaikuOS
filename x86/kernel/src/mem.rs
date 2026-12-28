@@ -78,7 +78,7 @@ pub fn fw_module() -> Option<&'static [u8]> {
 }
 
 /// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 96 MB e lascia a 0x6A0
-/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio: poi lì sta il buffer di lavoro dello schermo.
+/// 'UCOD', indirizzo e byte. Lì poi sta il buffer di lavoro dello schermo: `init_phys` lo toglie.
 const UC_BASE: usize = 0x0600_0000;
 const UC_MAX: usize = 0x0080_0000;
 
@@ -86,9 +86,26 @@ pub fn ucode_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x6A8);
-    let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
-    // SAFETY: zona in identità verificata in RAM. Si legge solo prima che lo schermo la usi (`fb::BACK`).
-    ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
+    let at = rd(0x6A4);
+    let ok = rd(0x6A0) == 0x444f_4355 && (at == UC_BASE || (IN_BASE..BIG_HEAP).contains(&at)) && len > 0 && len <= UC_MAX && ram_covers(at, at + len);
+    // SAFETY: zona in identità verificata in RAM, che nessuno usa finché il segno c'è (vedi `settle_ucode`).
+    ok.then(|| unsafe { core::slice::from_raw_parts(at as *const u8, len) })
+}
+
+/// Il posto dell'archivio del microcodice serve allo schermo. Sulla chiavetta live si sposta dietro l'archivio
+/// d'installazione, perché l'installer lo scrive sul disco; altrove non serve più. Lo spazio lo controlla `mkiso.sh`.
+fn settle_ucode() {
+    let to = inst_module().map(|i| (IN_BASE + i.len()).next_multiple_of(4096));
+    let moved = to.zip(ucode_module()).filter(|(to, u)| to + u.len() <= BIG_HEAP && ram_covers(*to, to + u.len()));
+    // SAFETY: memoria bassa del loader e zona fra i due archivi e l'heap grande, che nessuno usa; un solo core.
+    unsafe {
+        if let Some((to, u)) = moved {
+            core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
+            core::ptr::write_volatile(0x6A4 as *mut u32, to as u32);
+        } else {
+            core::ptr::write_volatile(0x6A0 as *mut u32, 0);
+        }
+    }
 }
 
 /// L'aggiornamento scelto, copiato dopo i firmware, da tenere sempre (serve a ogni risveglio): (inizio, fine).
@@ -111,14 +128,15 @@ pub fn keep_ucode(u: &[u8]) -> Option<usize> {
 
 /// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
 /// 132 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
+const IN_BASE: usize = 0x0840_0000;
+
 pub fn inst_module() -> Option<&'static [u8]> {
-    const BASE: usize = 0x0840_0000;
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x688);
-    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == BASE && len > 0 && BASE + len <= BIG_HEAP;
+    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == IN_BASE && len > 0 && IN_BASE + len <= BIG_HEAP;
     // SAFETY: zona in identità che nessuno usa (vedi `PHYS_TOP` e `BIG_HEAP`), verificata in RAM.
-    (ok && ram_covers(BASE, BASE + len)).then(|| unsafe { core::slice::from_raw_parts(BASE as *const u8, len) })
+    (ok && ram_covers(IN_BASE, IN_BASE + len)).then(|| unsafe { core::slice::from_raw_parts(IN_BASE as *const u8, len) })
 }
 
 /// Avvio dalla chiavetta live (c'è l'archivio d'installazione): niente si scrive sui dischi
@@ -132,6 +150,7 @@ pub fn live() -> bool {
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
+    settle_ucode();
     // Buchi in ordine di indirizzo.
     let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {

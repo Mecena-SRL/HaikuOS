@@ -1,10 +1,10 @@
 //! La coda: un filo a parte che fa ciò che l'app manda, un lavoro dopo l'altro, e ciò su cui si aspetta. Con una coda sola i lavori vanno in
 //! ordine: un semaforo semplice non deve fare niente, contano solo quelli con un numero.
-use crate::comandi::{lanci, Comandi, Passo};
+use crate::comandi::{lanci, Comandi, Passo, Se};
 use crate::istanza::Dispositivo;
 use crate::schermo::Catena;
 use crate::vk::*;
-use crate::{attaccata, butta, di, fila, nuovo, Ali, CARICATORE};
+use crate::{attaccata, butta, di, elenca, fila, nuovo, Ali, CARICATORE};
 use h3d::quadro::Registro;
 use haiku_gpu::hal::{Cmd, Gpu, Span, Work};
 use std::collections::VecDeque;
@@ -22,6 +22,16 @@ pub fn adesso() -> u64 {
     // SAFETY: secondi e nanosecondi, a 64 bit.
     unsafe { clock_gettime(1, &mut t) };
     t[0] as u64 * 1_000_000_000 + t[1] as u64
+}
+
+/// L'orologio della scheda e quello del processore sono lo stesso.
+pub unsafe extern "system" fn vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(_: VkPhysicalDevice, n: *mut u32, p: *mut VkTimeDomainKHR) -> VkResult {
+    elenca(&[VK_TIME_DOMAIN_DEVICE_KHR, VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR], n, p)
+}
+pub unsafe extern "system" fn vkGetCalibratedTimestampsKHR(_: VkDevice, n: u32, _: *const VkCalibratedTimestampInfoKHR, t: *mut u64, scarto: *mut u64) -> VkResult {
+    std::slice::from_raw_parts_mut(t, n as usize).fill(adesso());
+    *scarto = 1;
+    VK_SUCCESS
 }
 
 /// Chi aspetta che qualcosa cambi, e chi lo dice. Una campana sola per tutti: chi si sveglia guarda se tocca a lui.
@@ -156,6 +166,7 @@ pub fn esegui(d: &Dispositivo, c: &Comandi) {
     let bufs = [tutta; 2];
     let tutto = Work::COMPUTE.or(Work::COPY);
     let span = |off, len| Span { mem: d.tutta, off, len };
+    let mut salta = 0;
     let mut pronti: Vec<Cmd> = Vec::new();
     let mut manda = |v: &mut Vec<Cmd>| {
         if !v.is_empty() {
@@ -167,6 +178,10 @@ pub fn esegui(d: &Dispositivo, c: &Comandi) {
         }
     };
     for p in &c.passi {
+        if salta > 0 {
+            salta -= 1;
+            continue;
+        }
         match p {
             Passo::Lancio { pipe, params, fili } => pronti.push(Cmd::Dispatch { pipe: *pipe, params, bufs: &bufs, first: 0, threads: *fili }),
             Passo::Copia { da, a, n } => pronti.push(Cmd::Copy { src: span(*da, *n), dst: span(*a, *n) }),
@@ -184,6 +199,13 @@ pub fn esegui(d: &Dispositivo, c: &Comandi) {
             Passo::Ospite(f) => {
                 manda(&mut pronti);
                 f(d);
+            }
+            Passo::Se { se: Se { dove, inverso }, passi } => {
+                manda(&mut pronti);
+                // SAFETY: una parola di un buffer dell'app.
+                if (unsafe { d.parole(*dove, 1) }[0] != 0) == *inverso {
+                    salta = *passi;
+                }
             }
             Passo::Quadro(r) => {
                 manda(&mut pronti);
@@ -321,54 +343,68 @@ pub unsafe extern "system" fn vkResetEvent(_: VkDevice, e: VkEvent) -> VkResult 
     VK_SUCCESS
 }
 
-// ---- Domande: quattro parole l'una nella memoria del dispositivo, il valore (64 bit) e se c'è.
+// ---- Domande: nella memoria del dispositivo ognuna ha i suoi valori, a 64 bit, e dopo se ci sono.
 
 pub struct Domande {
+    pub tipo: VkQueryType,
     da: u64,
     quante: u32,
 }
 impl Domande {
+    fn valori(&self) -> usize {
+        if self.tipo == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT { 2 } else { 1 }
+    }
+    /// Byte di una domanda.
+    pub fn lunga(&self) -> u64 {
+        self.valori() as u64 * 8 + 8
+    }
     pub fn posto(&self, k: u32) -> u64 {
-        self.da + k as u64 * 16
+        self.da + k as u64 * self.lunga()
+    }
+    /// Dove si dice che ci sono.
+    pub fn pronta(&self, k: u32) -> u64 {
+        self.posto(k + 1) - 8
     }
     /// Copia le risposte dove l'app le vuole.
     pub unsafe fn leggi(&self, d: &Dispositivo, da: u32, n: u32, a: *mut u8, passo: u64, come: VkQueryResultFlags) -> VkResult {
-        let mut esito = VK_SUCCESS;
+        let (mut esito, valori) = (VK_SUCCESS, self.valori());
         for k in 0..n {
             let q = d.posto(self.posto(da + k)) as *const AtomicU64;
-            let ce = || (*q.add(1)).load(Acquire) != 0;
+            let ce = || (*q.add(valori)).load(Acquire) != 0;
             if come & VK_QUERY_RESULT_WAIT_BIT != 0 {
                 aspetta(!0, ce);
             }
-            let (v, ce, a) = ((*q).load(Acquire), ce(), a.add((k as u64 * passo) as usize));
+            let (ce, a) = (ce(), a.add((k as u64 * passo) as usize));
             let metti = |posto: usize, v: u64| if come & VK_QUERY_RESULT_64_BIT != 0 { (a as *mut u64).add(posto).write_unaligned(v) } else { (a as *mut u32).add(posto).write_unaligned(v as u32) };
             if ce || come & VK_QUERY_RESULT_PARTIAL_BIT != 0 {
-                metti(0, v);
+                (0..valori).for_each(|i| metti(i, (*q.add(i)).load(Acquire)));
             } else {
                 esito = VK_NOT_READY;
             }
             if come & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT != 0 {
-                metti(1, ce as u64);
+                metti(valori, ce as u64);
             }
         }
         esito
     }
 }
 pub unsafe extern "system" fn vkCreateQueryPool(d: VkDevice, i: *const VkQueryPoolCreateInfo, _: Ali, p: *mut VkQueryPool) -> VkResult {
-    let quante = (*i).queryCount;
-    let Some(da) = di::<Dispositivo>(d as u64).prendi(quante as u64 * 16) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
-    *p = nuovo(Domande { da, quante });
+    let mut v = Domande { tipo: (*i).queryType, da: 0, quante: (*i).queryCount };
+    let Some(da) = di::<Dispositivo>(d as u64).prendi(v.posto(v.quante)) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
+    v.da = da;
+    *p = nuovo(v);
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyQueryPool(d: VkDevice, p: VkQueryPool, _: Ali) {
     if p != 0 {
         let v = di::<Domande>(p);
-        di::<Dispositivo>(d as u64).rendi(v.da, v.quante as u64 * 16);
+        di::<Dispositivo>(d as u64).rendi(v.da, v.quante as u64 * v.lunga());
         butta::<Domande>(p);
     }
 }
 pub unsafe extern "system" fn vkResetQueryPool(d: VkDevice, p: VkQueryPool, da: u32, n: u32) {
-    di::<Dispositivo>(d as u64).parole((di::<Domande>(p).posto(da) / 4) as u32, n * 4).fill(0);
+    let p = di::<Domande>(p);
+    di::<Dispositivo>(d as u64).parole((p.posto(da) / 4) as u32, n * (p.lunga() / 4) as u32).fill(0);
 }
 pub unsafe extern "system" fn vkGetQueryPoolResults(d: VkDevice, p: VkQueryPool, da: u32, n: u32, _: usize, a: *mut c_void, passo: VkDeviceSize, come: VkQueryResultFlags) -> VkResult {
     di::<Domande>(p).leggi(di(d as u64), da, n, a.cast(), passo, come)

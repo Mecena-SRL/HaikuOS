@@ -97,6 +97,44 @@ impl Ps2 {
     }
 }
 
+/// Configurazione del controller PS/2 (con la traduzione dei codici), da rimettere dopo il sonno.
+/// `None` dove il controller non c'è (Mac).
+pub fn sleep() -> Option<u8> {
+    // SAFETY: porte dell'i8042; lo stato 0xFF dice che non c'è.
+    unsafe {
+        if inb(STATUS) == 0xFF {
+            return None;
+        }
+        for _ in 0..16 {
+            if inb(STATUS) & 1 == 0 {
+                break;
+            }
+            inb(DATA);
+        }
+        wait_write();
+        outb(STATUS, 0x20);
+        (0..100_000).any(|_| inb(STATUS) & 1 != 0).then(|| inb(DATA))
+    }
+}
+
+/// Al risveglio il controller riparte dai suoi valori: senza questo Invio e gli altri tasti cambiano.
+pub fn wake(cfg: Option<u8>) {
+    let Some(cfg) = cfg else { return };
+    // SAFETY: come in `sleep`.
+    unsafe {
+        wait_write();
+        outb(STATUS, 0x60);
+        wait_write();
+        outb(DATA, cfg);
+        // Porta della tastiera aperta e tasti di nuovo inviati.
+        wait_write();
+        outb(STATUS, 0xAE);
+        wait_write();
+        outb(DATA, 0xF4);
+    }
+    Ps2::init();
+}
+
 /// Prossimo byte d'ingresso `(byte, mouse)`: porta PS/2, poi tastiere e mouse USB (`usbhid`).
 /// Senza controller PS/2 (Mac, PC recenti) lo stato vale 0xFF: non è un byte.
 ///

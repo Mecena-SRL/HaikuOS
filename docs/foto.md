@@ -164,16 +164,27 @@ Provata nel sistema avviato (`x86/scripts/test-foto.sh`, `apps/foto`), di giorno
 visore coi comandi nel titolo (Indietro, Preferito, Ritocca, Proprietà, Cestino), frecce ai lati, gesti (di lato cambia,
 in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spostare), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
 
-**Manca, in ordine:** pizzico a due dita; striscia delle vicine nel visore;
-scorrimento continuo invece che a righe; scegliere la persona in «Manda a…»; volti raggruppati per persona.
+**Manca, in ordine:** striscia delle vicine nel visore;
+scorrimento continuo invece che a righe; volti raggruppati per persona.
 
 **Miniature su disco (28/12):** le foto di `Pictures` restano sul disco (`desk/src/foto_casa.rs`). In memoria c'è una
 miniatura JPEG di 320 punti; la foto intera si legge solo quando si guarda grande, si manda o si ritocca. Le miniature stanno
-in `~/Library/Thumbnails`, dentro la casa cifrata: si fanno una volta, una per giro a computer fermo, e al riavvio non si
-rileggono le foto. Prima se ne caricavano al più 64, tutte decodificate all'accesso; ora fino a 4096. In QEMU, 40 foto:
+in `~/Library/Thumbnails` (indice in `Thumbnails.index`), dentro la casa cifrata: si fanno una volta, una per giro a computer fermo, e al riavvio non si
+rileggono le foto. Prima se ne caricavano al più 64, tutte decodificate all'accesso; ora fino a 32 768. In QEMU, 40 foto:
 primo accesso 373 ms (più le miniature in sottofondo), i successivi 37 ms.
 
-**Molte foto (28/12):** provata con 3000 foto finte in QEMU: si apre, scorre e cerca; l'app ne tiene 4096. Le date prima del 2026
-si vedono col loro anno. I file del sistema però segnano il tempo dal 2026: vale per tutto HaikuOS, non solo per Foto.
+**Pizzico (28/12):** due dita che si allargano o si stringono arrivano alla scrivania come Ctrl e rotella, dal trackpad dei
+MacBook (`usb/src/trackpad.rs`) e dagli schermi a tocco (`desk/src/desk/dita.rs`). Nel visore ingrandisce, in griglia
+non fa niente. Provato in QEMU con Ctrl e rotella e con le prove delle dita; su un trackpad e su uno schermo veri no.
+
+**Manda a… (28/12):** il sistema apre un menu con le conversazioni Trama (le prime 12) e Messaggi si apre su quella
+scelta, con la foto allegata; «Altra conversazione…» come prima. L'app Foto non vede i nomi. Provato in QEMU con due
+conversazioni finte e Trama spenta: si apre la conversazione giusta; l'invio vero con Trama accesa no.
+
+**Molte foto (28/12):** l'app e il sistema ne tengono 32 768 (prima 4096, e le altre sparivano senza dirlo; prima ancora
+il kernel ne caricava 64). Le miniature stanno in due file, i JPEG e un indice piccolo: all'accesso si legge solo
+l'indice. Provato in QEMU con 6000 foto piccole: la prima volta 14 s all'accesso, poi le miniature si fanno da sole a
+computer fermo (qualche centinaio al minuto, qui); riaprendo, 0,7 s. Oltre le 6000 non è provato. Restano fuori le
+cartelle dentro `Pictures`. Le date prima del 2026 si vedono col loro anno.
 
 **Scelto di non fare:** nuvola, ritocchi generativi, «mi piace».

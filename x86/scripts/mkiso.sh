@@ -80,6 +80,8 @@ bash scripts/mkfw.sh build/nvfw.tar "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp build/kernel.lz4 build/esp/boot/kernel.bin
+# Cosa di Kintsugi legge questo sistema (`slots::FORMAT`): sta nello slot, anche negli aggiornamenti.
+echo 2 > build/esp/boot/formato.txt
 # Microcodice delle CPU (docs/microcode.md): file dei produttori con la loro licenza, modulo GRUB "ucod".
 # Sta anche nel disco installato e negli aggiornamenti, che copiano boot/.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
@@ -91,10 +93,18 @@ if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
 fi
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
+# Ogni misura ha il suo posto in memoria o sul disco: oltre ci si ferma, al 90% si avvisa (in CI è un'annotazione).
+limite() {
+    local n; n=$(stat -c %s "$1")
+    echo "misura $(basename "$1"): $((n >> 10)) KB su $(($2 >> 10))"
+    [ "$n" -le "$2" ] || { echo "::error::$(basename "$1") troppo grande: $3"; exit 1; }
+    [ "$n" -le $(($2 * 9 / 10)) ] || echo "::warning::$(basename "$1") oltre il 90% del limite: $3"
+}
 # Il loader salterebbe un modulo più grande del suo posto (`FW_MAX`, `UC_MAX` in loader.asm).
-for m in "nvfw.tar 0xf00000" "ucode.tar 0x800000"; do
-    [ "$(stat -c %s "build/esp/boot/${m% *}")" -le $((${m#* })) ] || { echo "${m% *} troppo grande per il loader"; exit 1; }
-done
+limite build/esp/boot/nvfw.tar $((0xf00000)) "FW_MAX in loader.asm"
+limite build/esp/boot/ucode.tar $((0x800000)) "UC_MAX in loader.asm"
+# Disco di prova e avvio BIOS: il kernel non compresso (`FS_LBA` in mkimage.py).
+limite build/kernel.bin $((44 << 20)) "FS_LBA in mkimage.py"
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
@@ -103,11 +113,12 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
-# I firmware sono già in memoria col loro modulo: l'installer li prende da lì.
+# Firmware e microcodice sono già in memoria coi loro moduli: l'installer li prende da lì.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - -C build/esp --exclude=boot/nvfw.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - -C build/esp --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
-[ "$(stat -c %s build/iso/boot/inst.tgz)" -le $((0x1c00000)) ] || { echo "inst.tgz troppo grande per il loader"; exit 1; }
+# Dietro ci va il microcodice (`settle_ucode` in mem.rs).
+limite build/iso/boot/inst.tgz $((0x1c00000 - 4096 - $(stat -c %s build/esp/boot/ucode.tar))) "IN_MAX in loader.asm, meno il microcodice"
 cp build/esp/boot/ucode.tar build/iso/boot/
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).

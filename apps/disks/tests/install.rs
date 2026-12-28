@@ -94,6 +94,17 @@ fn installa_su_disco_vuoto() {
     if let Ok(o) = fsck {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     }
+    // Aggiornamento e ritorno: il formato nuovo si scrive solo se anche la copia a cui si torna lo legge.
+    let (k, segno): (&str, &[u8]) = (slots::FORMAT, b"1\n");
+    let vecchio = [("boot/kernel.bin", &b"vecchio"[..])];
+    let nuovo = [("boot/kernel.bin", &b"nuovo"[..]), (k, segno)];
+    slots::stage(&d, b'a', &vecchio, 1, 7).unwrap();
+    assert!(!slots::all_read(&d, 1), "sistema vecchio solo");
+    slots::stage(&d, b'b', &nuovo, 2, 7).unwrap();
+    assert!(!slots::all_read(&d, 1), "appena aggiornato: si può tornare al vecchio");
+    slots::stage(&d, b'a', &nuovo, 3, 7).unwrap();
+    assert!(slots::all_read(&d, 1), "tutte e due le copie nuove");
+    assert!(!slots::all_read(&d, 2), "un formato ancora più nuovo aspetta");
 }
 
 #[test]

@@ -16,6 +16,7 @@ pub mod mano;
 pub mod monta;
 pub mod musicisti;
 pub mod nastro;
+pub mod scambio;
 pub mod scrivi;
 pub mod parole;
 pub mod plugin;

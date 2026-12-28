@@ -544,13 +544,13 @@ struct Host {
 
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
-        use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
+        use haiku_disks::pool::{Copies, PoolDev, PoolInfo, PoolVol, Protection};
         let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![{
             let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
-            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, ..Default::default() }
+            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, copies: Copies::of(&self.pool, i.id), ..Default::default() }
         }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
@@ -604,6 +604,10 @@ impl Host {
                 haiku_disks::pool::PoolReq::Names { nocase, .. } => {
                     let ds = self.pool.find("root").unwrap();
                     assert_eq!(self.pool.set_nocase(ds, nocase).unwrap(), None);
+                }
+                haiku_disks::pool::PoolReq::Copies { every, hold, .. } => {
+                    let ds = self.pool.find("root").unwrap();
+                    self.pool.set_plan(ds, every.plan(hold)).unwrap();
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
@@ -785,6 +789,24 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
         host.serve(&mut app);
         assert_eq!(app.pool.vols[0].nocase, on);
     }
+    // Copie automatiche: ogni ora, bloccate per un giorno; poi spente, e quelle fatte restano.
+    app.handle(Action::Copies);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextFormat);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    host.pool.set_time(1_800_000_000);
+    assert!(matches!(host.pool.plan_step(), Ok(Some(kintsugi::plan::Planned::Made(_)))));
+    app.pool = host.info();
+    use haiku_disks::pool::{Copies, Every};
+    let c = Copies { every: Every::Hour, hold: 1, count: 1, last: 1_800_000_000 };
+    assert_eq!(app.pool.vols[0].copies, c);
+    app.handle(Action::Copies);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextProtection);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!(app.pool.vols[0].copies, Copies { every: Every::Never, hold: 0, ..c });
     // Il primo disco si rompe.
     drop(host);
     let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();
@@ -930,4 +952,28 @@ fn formatta_e_controlla_i_volumi_altrui() {
     app.handle(Action::Tool(Tool::FirstAid));
     let Dialog::Report(r) = &app.dialog else { panic!("{:?}", app.dialog) };
     assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 5, "{r:?}");
+}
+
+#[test]
+fn formatta_apfs_xfs_ed_ext_vecchi() {
+    let d = mem(1200);
+    let mut t = Table::new(sector::sectors(&d), g("11111111-2222-3333-4444-555555555555"));
+    let parts = [(520, Format::Apfs { label: "Mac".into() }, Fs::Apfs), (320, Format::Xfs { label: "linux".into() }, Fs::Xfs), (64, Format::Ext3 { label: "tre".into() }, Fs::Ext), (64, Format::Ext2 { label: "due".into() }, Fs::Ext)];
+    let mut first = 2048;
+    let mut plan = Vec::new();
+    for (k, (mb, format, _)) in parts.iter().enumerate() {
+        let id = g(&format!("D0000000-0000-4000-8000-00000000000{k}"));
+        t.parts.push(Part { kind: Kind::BasicData, guid: id, first, last: first + mb * MB - 1, attrs: 0, name: String::new() });
+        plan.push(Op::Format { guid: id, format: format.clone() });
+        first += mb * MB;
+    }
+    t.write(&d).unwrap();
+    ops::apply(&d, &View::load(&d, BTreeSet::new()).0, &plan, b"prova").unwrap();
+    let v = View::load(&d, BTreeSet::new()).0;
+    let found: Vec<Fs> = t.parts.iter().map(|p| v.vols[&p.guid].fs.clone()).collect();
+    assert_eq!(found, parts.map(|p| p.2));
+    let mut app = App::new(vec![Disk::new(DiskInfo { model: "Prova".into(), bus: Bus::Usb }, d, BTreeSet::new())], b"x");
+    app.handle(Action::Tool(Tool::FirstAid));
+    let Dialog::Report(r) = &app.dialog else { panic!("{:?}", app.dialog) };
+    assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 4, "{r:?}");
 }

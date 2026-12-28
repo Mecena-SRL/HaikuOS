@@ -282,6 +282,84 @@ pub fn set1_bytes(e: KeyEv, out: &mut [u8; 2]) -> usize {
     }
 }
 
+/// I tasti multimediali di `media`, nell'ordine dei bit: usage della pagina Consumer e codice set 1
+/// (bit 7 = prefisso E0): play/pausa, brano dopo, prima, stop, muto, volume su, giù.
+pub const MEDIA: [(u16, u8); 7] = [(0xCD, 0xA2), (0xB5, 0x99), (0xB6, 0x90), (0xB7, 0xA4), (0xE2, 0xA0), (0xE9, 0xB0), (0xEA, 0xAE)];
+
+/// I tasti multimediali premuti nel report `r`, un bit per voce di `MEDIA`; `None` se il report non è
+/// di quelli (pagina Consumer, secondo il descrittore `d`). Il descrittore si rilegge ogni volta: è
+/// corto e i tasti sono rari, e le tastiere dichiarano più usage di quanti ne tenga `haiku_hid`.
+pub fn media(d: &[u8], r: &[u8]) -> Option<u8> {
+    let (mut page, mut lmin, mut size, mut count, mut id) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut list, mut n, mut min) = ([0u16; 32], 0usize, 0u32);
+    let ids = d.windows(2).any(|w| w[0] == 0x85 && r.first() == Some(&w[1]));
+    let (mut i, mut bit, mut out) = (0, if ids { 8u32 } else { 0 }, None);
+    while i < d.len() {
+        let tag = d[i] & 0xFC;
+        let len = [0, 1, 2, 4][(d[i] & 3) as usize];
+        let v = d.get(i + 1..i + 1 + len)?.iter().rev().fold(0u32, |a, &b| a << 8 | b as u32);
+        i += 1 + len;
+        match tag {
+            0x04 => page = v,
+            0x14 => lmin = v,
+            0x74 => size = v,
+            0x94 => count = v,
+            0x84 => id = v,
+            0x08 if n < list.len() => {
+                list[n] = v as u16;
+                n += 1;
+            }
+            0x18 => min = v,
+            0x80 if id == 0 || r.first() == Some(&(id as u8)) => {
+                if size > 32 || count > 1024 {
+                    return None;
+                }
+                // Dati, non riempimento.
+                if page == 0x0C && v & 1 == 0 {
+                    let m = out.get_or_insert(0u8);
+                    for k in 0..count {
+                        let x = bits(r, bit + k * size, size as u8).unwrap_or(0);
+                        // Variabile: un bit per usage. Array: il valore dice quale.
+                        let at = if v & 2 != 0 { (x != 0).then_some(k) } else { (x != 0).then(|| x.wrapping_sub(lmin)) };
+                        let Some(at) = at else { continue };
+                        let u = if n > 0 { list[(at as usize).min(n - 1)] as u32 } else { min.wrapping_add(at) };
+                        if let Some(b) = MEDIA.iter().position(|e| e.0 as u32 == u) {
+                            *m |= 1 << b;
+                        }
+                    }
+                }
+                bit += size * count;
+            }
+            _ => {}
+        }
+        // Gli usage valgono per un elemento solo.
+        if matches!(tag, 0x80 | 0x90 | 0xB0 | 0xA0 | 0xC0) {
+            (n, min) = (0, 0);
+        }
+    }
+    out
+}
+
+/// Nella configurazione `c`, un'interfaccia HID che non sia tra quelle in `skip` e abbia un endpoint
+/// interrupt IN: (interfaccia, endpoint, pacchetto max, bInterval, byte del report descriptor).
+pub fn extra_if(c: &[u8], skip: &[u8]) -> Option<(u8, u8, u32, u8, u16)> {
+    let (mut i, mut cur) = (0, None);
+    while i + 2 <= c.len() {
+        let len = c[i] as usize;
+        let x = c.get(i..i + len).filter(|_| len >= 2)?;
+        match (x[1], cur) {
+            (4, _) if len >= 9 => cur = (x[5] == 3 && !skip.contains(&x[2])).then_some((x[2], 0u16)),
+            (0x21, Some((intf, _))) if len >= 9 && x[6] == 0x22 => cur = Some((intf, u16::from_le_bytes([x[7], x[8]]))),
+            (5, Some((intf, n))) if len >= 7 && n > 0 && x[2] & 0x80 != 0 && x[3] & 3 == 3 => {
+                return Some((intf, x[2], (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 64) as u32, x[6], n));
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +443,26 @@ mod tests {
         assert_eq!(feature_reports(&d, &mut ids), 1);
         assert_eq!(ids[0], 3);
         assert_eq!(feature_reports(&MOUSE, &mut ids), 0);
+    }
+
+    #[test]
+    fn tasti_multimediali() {
+        // Array a 16 bit con report id 3 (la forma più comune).
+        let a = [0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x03, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00, 0xC0];
+        assert_eq!(media(&a, &[3, 0xCD, 0]), Some(1));
+        assert_eq!(media(&a, &[3, 0xEA, 0]), Some(1 << 6));
+        assert_eq!(media(&a, &[3, 0, 0]), Some(0));
+        assert_eq!(media(&a, &[2, 0xCD, 0]), None);
+        // Bitmap senza report id: muto, volume su, giù, poi 5 bit di riempimento.
+        let b = [0x05, 0x0C, 0xA1, 0x01, 0x15, 0, 0x25, 1, 0x09, 0xE2, 0x09, 0xE9, 0x09, 0xEA, 0x75, 1, 0x95, 3, 0x81, 0x02, 0x95, 5, 0x81, 0x01, 0xC0];
+        assert_eq!(media(&b, &[0b010]), Some(1 << 5));
+        assert_eq!(media(&b, &[0b101]), Some(1 << 4 | 1 << 6));
+        // Configurazione: tastiera boot (0), poi un'interfaccia HID qualunque (1).
+        let c = [
+            9, 4, 0, 0, 1, 3, 1, 1, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x81, 3, 8, 0, 10,
+            9, 4, 1, 0, 1, 3, 0, 0, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 101, 0, 7, 5, 0x82, 3, 16, 0, 10,
+        ];
+        assert_eq!(extra_if(&c, &[0]), Some((1, 0x82, 16, 10, 101)));
+        assert_eq!(extra_if(&c, &[0, 1]), None);
     }
 }

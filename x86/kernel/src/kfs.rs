@@ -9,6 +9,7 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
+use crate::usbvol;
 use crate::{ata, blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
 use kintsugi::service::Mode;
@@ -17,6 +18,7 @@ use alloc::format;
 use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
+use kintsugi::plan::{Plan, Planned};
 use kintsugi::dev::DevError;
 use kintsugi::acl;
 use kintsugi::part::{self, Slice};
@@ -384,6 +386,12 @@ pub fn boot() {
             let names: Vec<String> = p.datasets().into_iter().filter(|i| p.damaged().contains(&i.id)).map(|i| i.name).collect();
             kprintln!(&format!("[errore] Kintsugi: mancano dischi, volumi illeggibili: {}", names.join(", ")));
         }
+        if p.replayed > 0 {
+            kprintln!(&format!("[ok] Kintsugi: ripresi {} salvataggi dal registro", p.replayed));
+        }
+        if p.log_lost {
+            kprintln!("[errore] Kintsugi: il registro non si riapplica: mancano gli ultimi salvataggi prima dello spegnimento");
+        }
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
         p.mkdir_all(fs, "/Library")?;
@@ -394,6 +402,11 @@ pub fn boot() {
             _ => 0,
         } + 1;
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
+        if p.space().1 >= PLAN_MIN && p.lookup(fs, PLAN_FILE).is_err() {
+            // Una volta sola: chi le spegne le ritrova spente.
+            p.write_file(fs, PLAN_FILE, b"1")?;
+            p.set_plan(fs, Some(Plan { hourly: 24, daily: 7, weekly: 4, ..Plan::default() }))?;
+        }
         p.sync()?;
         if let Some(n) = p.leaving() {
             // Spento mentre un disco usciva dal pool: si riprende.
@@ -440,9 +453,22 @@ pub fn boot() {
                 if kintsugi::simd::avx2() { "AVX2" } else { "SSE2" }
             ));
             #[cfg(feature = "prova-kfs-par")]
-            par_bench(&mut p, fs);
+            {
+                p.set_zstd(crate::mem::big_heap());
+                par_bench(&mut p, fs);
+            }
+            // Finché non si sa che cosa legge l'altra copia del sistema (`set_registro`).
+            if let Err(e) = p.set_log(false) {
+                kprintln!(&format!("[errore] Kintsugi: registro dei salvataggi ({:?})", e));
+            }
             if crate::smp::online(1) {
                 p.set_executor(Box::new(crate::smp::FsExec));
+            }
+            // Record letti e nodi degli alberi: con poca RAM solo i nodi che servono.
+            if crate::mem::big_heap() {
+                p.set_cache(24 << 20, 24 << 20);
+            } else {
+                p.set_cache(0, 256 << 10);
             }
             let s = st();
             s.work = p.progress().map(|g| match g.leaving {
@@ -451,6 +477,9 @@ pub fn boot() {
                 None if g.trees => Work::Trees,
                 None => Work::CatchUp,
             });
+            if p.log_lost {
+                s.alerts.push(("Mancano gli ultimi salvataggi".into(), "Il computer si è spento all'improvviso e non ho potuto recuperarli".into()));
+            }
             s.pool = Some(p);
             s.fs = fs;
             s.fresh = fresh;
@@ -485,6 +514,12 @@ pub fn boot() {
 /// con tutti quelli liberi: compressione, impronte, verifica.
 #[cfg(feature = "prova-kfs-par")]
 fn par_bench(p: &mut Pool, fs: DsId) {
+    let data_small = |i: u32| alloc::vec![i as u8; 900];
+    if let Ok(b) = p.read_file(fs, "/sistema/registro") {
+        let ok = b == [&19u32.to_le_bytes()[..], &data_small(19)].concat();
+        kprintln!(if ok { "[ok] Kintsugi: registro: l'ultimo salvataggio c'è" } else { "[ERRORE] Kintsugi: registro: manca l'ultimo salvataggio" });
+        return;
+    }
     let mut x = 0x9E37_79B9_7F4A_7C15u64;
     // Metà comprimibile, metà no: lavoro vero per lz e BLAKE3.
     let mut data: Vec<u8> = Vec::with_capacity(256 << 10);
@@ -531,6 +566,24 @@ fn par_bench(p: &mut Pool, fs: DsId) {
         "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms; {} core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms",
         if one.3 && all.3 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, one.2, cores, all.0, all.1, all.2
     ));
+    // Il registro dei salvataggi: quanto costa uno piccolo, e se al riavvio dopo aver tolto la corrente c'è.
+    let mut saves = |n: u32, log: bool| -> Option<u64> {
+        let t = timer::now_us();
+        for i in 0..n {
+            p.write_file(fs, "/sistema/registro", &[&i.to_le_bytes()[..], &data_small(i)].concat()).ok()?;
+            if log { p.save().map(|_| ()) } else { p.sync() }.ok()?;
+        }
+        Some(timer::now_us() - t)
+    };
+    let (full, first, log) = (saves(20, false), saves(1, true), saves(20, true));
+    match (full, first, log) {
+        (Some(full), Some(_), Some(log)) => kprintln!(&format!("[ok] Kintsugi: registro: 20 salvataggi in {} us, con le transazioni {} us", log, full)),
+        _ => kprintln!("[ERRORE] Kintsugi: registro: salvataggio non riuscito"),
+    }
+    // `test-kfs-par.sh` toglie la corrente qui, prima che altri chiudano una transazione.
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// Il pool di sistema per la vista Pool dell'app Dischi: dischi e volumi con la loro protezione.
@@ -554,7 +607,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, copies: haiku_disks::pool::Copies::of(p, d.id), seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -703,6 +756,7 @@ fn why(e: Error) -> String {
         Error::NoSpace => "lo spazio non basta".into(),
         Error::Quota => "il volume ha raggiunto il suo limite".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
+        Error::Held => "la copia è bloccata fino alla sua data".into(),
         e => format!("{:?}", e),
     }
 }
@@ -771,6 +825,15 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
     let ds = named(p, name).ok_or("volume non trovato")?;
     p.set_limits(ds, quota, reserve).map_err(why)?;
     kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
+    Ok(())
+}
+
+/// Copie automatiche di un volume ([`housekeeping`]).
+pub fn copies(name: &str, every: haiku_disks::pool::Every, hold: u16) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
+    p.set_plan(ds, every.plan(hold)).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: copie automatiche {:?}, bloccate per {} giorni", name, every, hold));
     Ok(())
 }
 
@@ -932,11 +995,16 @@ fn work(idle_us: u64) {
         }
         return;
     }
+    if p.may_leak() {
+        if let Err(e) = p.gc() {
+            kprintln!(&format!("[errore] Kintsugi: raccolta dello spazio non riuscita ({:?})", e));
+        }
+    }
     let trim = p.trim().unwrap_or(0) * BS as u64;
     // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
     if r.lost == 0 {
         let (y, m, d, ..) = rtc::datetime();
-        let _ = p.write_file(s.fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| p.sync());
+        let _ = p.write_file(s.fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| p.save());
     }
     let mut msg = format!("{} blocchi verificati, {} riparati, {} persi", r.blocks, r.repaired, r.lost);
     if r.salvaged > 0 {
@@ -999,6 +1067,25 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    // Zstd chiede circa 1,3 MB per record: l'heap piccolo (poca RAM) non basta.
+    let ram = crate::mem::big_heap();
+    p.set_zstd(on && ram);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if !on { "LZ (l'altra copia del sistema non legge Zstd)" } else if ram { "Zstd" } else { "LZ (poca RAM)" }));
+}
+
+/// Accende il registro dei salvataggi (`update::registro_ok`).
+pub fn set_registro(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    let r = p.set_log(on);
+    kprintln!(&match r {
+        Ok(()) => format!("[ok] Kintsugi: registro dei salvataggi {}", if on { "acceso" } else { "spento (l'altra copia del sistema non lo legge)" }),
+        Err(e) => format!("[errore] Kintsugi: registro dei salvataggi ({:?})", e),
+    });
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
@@ -1013,21 +1100,21 @@ pub fn read(path: &str) -> Option<Vec<u8>> {
 pub fn write(path: &str, data: &[u8]) -> bool {
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
-    p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
+    p.write_file(s.fs, path, data).and_then(|_| p.save()).is_ok()
 }
 
 /// Toglie un file (la vecchia cassaforte di Password dopo il passaggio nella casa).
 pub fn unlink(path: &str) -> bool {
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
-    p.unlink(s.fs, path).and_then(|_| p.sync()).is_ok()
+    p.unlink(s.fs, path).and_then(|_| p.save()).is_ok()
 }
 
 /// Come `write`, creando prima la cartella `dir` se manca.
 pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
-    p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
+    p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.save()).is_ok()
 }
 
 /// Quanti file ci sono in `dir`.
@@ -1093,7 +1180,7 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
             return Err(Error::Invalid);
         }
         p.write(s.fs, ino, at, data)?;
-        p.sync()
+        p.save().map(|_| ())
     };
     fai().is_ok()
 }
@@ -1113,7 +1200,7 @@ pub const DI_CASA: u64 = 1 << 63;
 /// Con `DI_CASA`: è una foto, non un brano.
 pub const DI_FOTO: u64 = 1 << 62;
 /// Quante foto di casa si elencano (quante ne tiene l'app Foto).
-const FOTO_MAX: usize = 4096;
+const FOTO_MAX: usize = 32768;
 /// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
 const TESTA_BRANO: usize = 192 << 10;
 
@@ -1158,7 +1245,7 @@ fn musica_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
             i => i?,
         };
         p.write(s.fs, ino, at, data)?;
-        if fine { p.sync() } else { Ok(()) }
+        if fine { p.save().map(|_| ()) } else { Ok(()) }
     };
     fai().is_ok()
 }
@@ -1225,7 +1312,7 @@ fn musica_sposta(nome: &str, dove: Option<&str>) {
     if let Some((c, _)) = nome.rsplit_once('/') {
         let _ = p.rmdir(s.fs, &in_musica(c));
     }
-    let _ = p.sync();
+    let _ = p.save();
 }
 
 /// Un brano cancellato, rinominato o spostato sulla scrivania lo è anche sul disco.
@@ -1350,7 +1437,7 @@ impl Store for Casa {
     }
     fn sync(&self) {
         if self.nuovo.replace(false) {
-            self.con(|p, _| p.sync());
+            self.con(|p, _| p.save());
         }
     }
 }
@@ -1400,13 +1487,13 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
             };
             return ino.and_then(|i| p.write(s.fs, i, at, b)).is_ok();
         }
-        Op::Metti(id) => p.sync().and_then(|_| p.rename(s.fs, &temp(id), &app_file(id, false))),
+        Op::Metti(id) => p.save().and_then(|_| p.rename(s.fs, &temp(id), &app_file(id, false))),
         Op::Lascia(id) => p.unlink(s.fs, &temp(id)),
         Op::Casa(id) => p.unlink(s.fs, &app_casa(id)),
         // Scrittura completa su un file a parte, poi il nome: a metà resta l'app di prima.
         Op::Scrivi(id, b) => {
             let temp = temp(id);
-            let r = p.mkdir_all(s.fs, "/Applications/.Trash").and_then(|_| p.write_file(s.fs, &temp, b)).and_then(|_| p.sync()).and_then(|_| p.rename(s.fs, &temp, &app_file(id, false)));
+            let r = p.mkdir_all(s.fs, "/Applications/.Trash").and_then(|_| p.write_file(s.fs, &temp, b)).and_then(|_| p.save()).and_then(|_| p.rename(s.fs, &temp, &app_file(id, false)));
             if r.is_err() {
                 let _ = p.unlink(s.fs, &temp);
             }
@@ -1419,7 +1506,7 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
             Ok(())
         }
     };
-    r.and_then(|_| p.sync()).is_ok()
+    r.and_then(|_| p.save()).is_ok()
 }
 
 /// All'avvio: ogni app su disco (id, quanti byte, nel Cestino). Toglie i resti di una scrittura interrotta.
@@ -1452,7 +1539,7 @@ pub fn import(files: &[(&str, &str)]) -> usize {
             n += 1;
         }
     }
-    let _ = p.sync();
+    let _ = p.save();
     n
 }
 
@@ -1487,7 +1574,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
@@ -1497,16 +1584,35 @@ fn carta_dir() -> String {
 
 /// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
 pub const SERVIZIO: Servizio = Servizio {
-    apri: file_open,
+    apri: |path, modo| if path.starts_with("casa:/") { file_open(path, modo) } else { usbvol::apri(path, modo) },
     leggi: |h, off, buf| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::leggi(h, off, buf);
+        }
         let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
         buf[..got.len()].copy_from_slice(&got);
         Some(got.len())
     },
-    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
-    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
-    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
-    spazio: || files(|_, p, _| p.space()),
+    scrivi: |h, off, data| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::scrivi(h, off, data);
+        }
+        files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false)
+    },
+    misura: |h| if h & usbvol::MANIGLIA != 0 { usbvol::misura(h) } else { files(|f, p, _| f.size(p, h as usize).ok())? },
+    chiudi: |h, keep| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::chiudi(h, keep);
+        }
+        files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false)
+    },
+    spazio: |v| if v == "casa:" { files(|_, p, _| p.space()) } else { usbvol::spazio(v) },
+    cartella: usbvol::cartella,
+    rinomina: usbvol::rinomina,
+    togli: usbvol::togli,
+    voce: usbvol::voce,
+    espelli: usbvol::espelli,
+    errore: usbvol::errore,
 };
 
 fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
@@ -1516,11 +1622,17 @@ fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R)
 
 /// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
 fn file_open(path: &str, modo: Modo) -> Option<u64> {
-    let rel = path.strip_prefix("casa:/")?;
-    if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
-        return None;
-    }
-    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let path = match path.strip_prefix("impostazioni:/") {
+        // Solo i nomi di `salvate::VOCI`, in `/Library`.
+        Some(n) => format!("/Library/{}", haiku_desk::salvate::VOCI.iter().find(|v| v.nome == n)?.nome),
+        None => {
+            let rel = path.strip_prefix("casa:/")?;
+            if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
+                return None;
+            }
+            format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel)
+        }
+    };
     let mode = match modo {
         Modo::Leggi => Mode::Read,
         Modo::Nuovo => Mode::New,
@@ -1535,6 +1647,29 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
     })?
 }
 
+/// Le versioni di un documento rimaste nelle copie automatiche (minuti dal 1/1/2026, contenuto): al massimo 12 e
+/// 8 MB in tutto.
+pub fn carta_copies(name: &str) -> Vec<(u32, Vec<u8>)> {
+    if !carta_name(name) {
+        return Vec::new();
+    }
+    let path = format!("{}/{}", carta_dir(), name);
+    let s = st();
+    let (Some(p), fs) = (s.pool.as_mut(), s.fs) else { return Vec::new() };
+    let mut left = 8u64 << 20;
+    let mut out = Vec::new();
+    for v in p.versions(fs, &path, 12).unwrap_or_default() {
+        if v.size > left.min(CARTA_MAX) {
+            continue;
+        }
+        if let Ok(b) = p.read_version(fs, v.snap, &path) {
+            left -= v.size;
+            out.push(((v.mtime - 1_767_225_600).max(0) as u32 / 60, b));
+        }
+    }
+    out
+}
+
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
     let (dir, name) = match name.rsplit_once('/') {
@@ -1543,6 +1678,10 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     };
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
+    // Un carattere scritto vuoto è tolto (Caratteri → Rimuovi).
+    if data.is_empty() && replace && dir.ends_with("/Caratteri") {
+        return p.unlink(s.fs, &format!("{}/{}", dir, name)).and_then(|_| p.sync()).is_ok();
+    }
     if p.mkdir_all(s.fs, &dir).is_err() { return false; }
     let Ok(list) = p.readdir(s.fs, &dir) else { return false };
     match list.iter().find(|e| e.name == name) {
@@ -1558,7 +1697,7 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     let temp = format!("{}/{}", dir, temp_name);
     // Non troncare il documento precedente: scrittura completa su un inode
     // temporaneo, commit, poi sostituzione atomica del nome e commit.
-    if p.write_file(s.fs, &temp, data).and_then(|_| p.sync()).is_err() {
+    if p.write_file(s.fs, &temp, data).and_then(|_| p.save()).is_err() {
         let _ = p.unlink(s.fs, &temp);
         return false;
     }
@@ -1566,7 +1705,7 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
         let _ = p.unlink(s.fs, &temp);
         return false;
     }
-    p.sync().is_ok()
+    p.save().is_ok()
 }
 
 /// Un file di `~/Library` dell'utente della sessione, nella casa cifrata: `Tables` (i tavoli: nomi e fogli aperti),
@@ -1580,7 +1719,7 @@ pub fn library_read(nome: &str) -> Option<Vec<u8>> {
 pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
-    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
+    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.save()).is_ok()
 }
 
 /// Cookie e dati dei siti di chi ha la casa aperta adesso, in `~/Library/Web`. La cartella si decide qui: quello che
@@ -1632,7 +1771,7 @@ impl web::vault::Disk for Siti {
         self.con(nome, |p, fs, path| p.unlink(fs, path));
     }
     fn sync(&self) -> bool {
-        self.con("", |p, _, _| p.sync()).is_some()
+        self.con("", |p, _, _| p.save()).is_some()
     }
     fn room(&self) -> u64 {
         self.con("", |p, fs, _| p.available(fs)).unwrap_or(0)
@@ -1714,10 +1853,42 @@ pub fn foto_lunga(h: u64) -> Option<u64> {
     p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
 }
 
-/// In fondo a un file di `~/Library`; `salva` porta tutto sul disco.
-pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
+/// `n` byte di un file di `~/Library` dal byte `at` (meno, se finisce prima).
+pub fn library_pezzo(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+    let s = st();
+    let h = s.home.clone()?;
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, &format!("{h}/Library/{nome}")).ok()?;
+    let size = p.stat(s.fs, ino).ok()?.size;
+    p.read(s.fs, ino, at, n.min(size.saturating_sub(at) as usize)).ok()
+}
+
+/// Tiene di un file di `~/Library` solo i tratti dati (posizione, lunghezza), in fila.
+pub fn library_tieni(nome: &str, tratti: &[(u64, u32)]) -> bool {
+    let nuovo = format!("{nome}.new");
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
+    let (da, a) = (format!("{h}/Library/{nome}"), format!("{h}/Library/{nuovo}"));
+    let _ = p.unlink(s.fs, &a);
+    let mut fai = || {
+        let (vecchio, ino) = (p.lookup(s.fs, &da)?, p.create(s.fs, &a)?);
+        let mut fine = 0;
+        for &(at, n) in tratti {
+            let d = p.read(s.fs, vecchio, at, n as usize)?;
+            p.write(s.fs, ino, fine, &d)?;
+            fine += n as u64;
+        }
+        p.unlink(s.fs, &da)?;
+        p.rename(s.fs, &a, &da)?;
+        p.sync()
+    };
+    fai().is_ok()
+}
+
+/// In fondo a un file di `~/Library`; `salva` porta tutto sul disco. Torna dove ha scritto.
+pub fn library_append(nome: &str, data: &[u8], salva: bool) -> Option<u64> {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return None };
     let path = format!("{h}/Library/{nome}");
     let mut fai = || {
         let ino = match p.lookup(s.fs, &path) {
@@ -1726,9 +1897,12 @@ pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
         };
         let at = p.stat(s.fs, ino)?.size;
         p.write(s.fs, ino, at, data)?;
-        if salva { p.sync() } else { Ok(()) }
+        if salva {
+            p.save()?;
+        }
+        Ok::<_, Error>(at)
     };
-    fai().is_ok()
+    fai().ok()
 }
 
 /// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non
@@ -1741,7 +1915,7 @@ pub fn photo_write(name: &str, data: &[u8]) -> bool {
     let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return false };
     let Some(p) = s.pool.as_mut() else { return false };
     let ok = p.mkdir_all(s.fs, &dir).is_ok() && p.write_file(s.fs, &format!("{}/{}", dir, name), data).is_ok();
-    ok && p.sync().is_ok()
+    ok && p.save().is_ok()
 }
 
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
@@ -1773,7 +1947,7 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
         }
         let _ = p.write_file(fs, &path, body.as_bytes());
     }
-    let _ = p.sync();
+    let _ = p.save();
 }
 
 /// File del pool per i protocolli di rete (`haiku_server::vfs::Store`). I percorsi arrivano già
@@ -1827,12 +2001,12 @@ impl haiku_server::vfs::Store for PoolStore {
     fn write(&mut self, path: &str, data: &[u8]) -> bool {
         let Some((ds, path)) = Self::route(path) else { return false };
         let Some(p) = st().pool.as_mut() else { return false };
-        p.write_file(ds, &path, data).and_then(|_| p.sync()).is_ok()
+        p.write_file(ds, &path, data).and_then(|_| p.save()).is_ok()
     }
     fn mkdir(&mut self, path: &str) -> bool {
         let Some((ds, path)) = Self::route(path) else { return false };
         let Some(p) = st().pool.as_mut() else { return false };
-        p.mkdir(ds, &path).and_then(|_| p.sync()).is_ok()
+        p.mkdir(ds, &path).and_then(|_| p.save()).is_ok()
     }
     fn remove(&mut self, path: &str) -> bool {
         let Some((ds, path)) = Self::route(path) else { return false };
@@ -1843,7 +2017,7 @@ impl haiku_server::vfs::Store for PoolStore {
             Some(false) => p.unlink(ds, &path),
             None => return false,
         };
-        r.and_then(|_| p.sync()).is_ok()
+        r.and_then(|_| p.save()).is_ok()
     }
     fn rename(&mut self, from: &str, to: &str) -> bool {
         let (Some((a, from)), Some((b, to))) = (Self::route(from), Self::route(to)) else { return false };
@@ -1851,7 +2025,7 @@ impl haiku_server::vfs::Store for PoolStore {
             return false;
         }
         let Some(p) = st().pool.as_mut() else { return false };
-        p.rename(a, &from, &to).and_then(|_| p.sync()).is_ok()
+        p.rename(a, &from, &to).and_then(|_| p.save()).is_ok()
     }
     fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
         use haiku_server::vfs::Op;
@@ -1908,8 +2082,8 @@ pub fn set_folder_rules(path: &str, who: haiku_desk::apps::server::Riservata) ->
         }
         l.push(acl::Ace::new(false, acl::Who::Everyone, acl::ALL));
     }
-    match p.set_acl(ds, &inner, &l).and_then(|_| p.sync()) {
-        Ok(()) => {
+    match p.set_acl(ds, &inner, &l).and_then(|_| p.save()) {
+        Ok(_) => {
             crate::console::puts(&match who {
                 Some(_) => format!("[ok] Kintsugi: {} riservata a {} utenti\n", path, l.len() - 1),
                 None => format!("[ok] Kintsugi: {} non è più riservata\n", path),
@@ -1944,7 +2118,7 @@ pub fn home(name: &str, op: HomeOp) -> Home {
             Err(_) => home_create(p, fs, &dir, pw),
         },
     };
-    let r = r.and_then(|k| p.sync().map(|_| k));
+    let r = r.and_then(|k| p.save().map(|_| k));
     match r {
         Ok(k) => {
             kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
@@ -1994,6 +2168,14 @@ fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
 /// Deframmentazione dei dischi rigidi: dopo mezzo minuto di riposo, un passo (al massimo 4 MB per disco) ogni
 /// mezzo secondo, un giro ogni 7 giorni di accensione o al riavvio.
 const DEFRAG_IDLE_US: u64 = 30_000_000;
+/// Riposo dopo cui si vuota il registro dei salvataggi.
+const LOG_IDLE_US: u64 = 10_000_000;
+/// Copie automatiche: ogni quanto si guarda se è ora, e il riposo che serve.
+const PLAN_EVERY_US: u64 = 60_000_000;
+const PLAN_IDLE_US: u64 = 2_000_000;
+/// Pool da cui le copie automatiche si accendono da sole, e il segno che la scelta è già fatta.
+const PLAN_MIN: u64 = 8 << 30;
+const PLAN_FILE: &str = "/sistema/copie";
 const DEFRAG_STEP_US: u64 = 500_000;
 const DEFRAG_EVERY_US: u64 = 7 * 24 * 3600 * 1_000_000;
 
@@ -2134,6 +2316,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     static mut NEXT_TIER: u64 = 0;
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
+    static mut NEXT_PLAN: u64 = 0;
     watch_pool();
     let_go();
     // SAFETY: kernel a thread singolo, usata solo da qui.
@@ -2157,6 +2340,31 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
             Ok(_) => {}
             Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
         }
+    }
+    // SAFETY: kernel a thread singolo, usata solo da qui.
+    let next_plan = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_PLAN) };
+    if idle_us >= PLAN_IDLE_US && now_us >= *next_plan {
+        // Uno per volta; finché ce n'è, al giro dopo.
+        *next_plan = now_us + PLAN_EVERY_US;
+        match p.plan_step() {
+            Ok(None) => {}
+            Ok(Some(x)) => {
+                *next_plan = now_us;
+                kprintln!(&match x {
+                    Planned::Made(n) => format!("[ok] Kintsugi: copia automatica {}", n),
+                    Planned::Dropped(n) => format!("[ok] Kintsugi: tolta la copia automatica {}", n),
+                });
+                return;
+            }
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: copie automatiche: {}", why(e))),
+        }
+    }
+    if idle_us >= LOG_IDLE_US && p.logged() {
+        // A sistema fermo i salvataggi passano dal registro al loro posto: libera ciò che non serve più.
+        if let Err(e) = p.sync() {
+            kprintln!(&format!("[errore] Kintsugi: chiusura della transazione non riuscita ({:?})", e));
+        }
+        return;
     }
     if idle_us >= DEFRAG_IDLE_US && defrag(p, now_us) {
         return;

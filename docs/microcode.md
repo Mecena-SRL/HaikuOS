@@ -13,7 +13,7 @@ ogni risveglio.
 1. `x86/scripts/mkiso.sh` mette `firmware/microcode/` in `boot/ucode.tar`, firmato come il resto. Finisce nella ISO e nel disco installato.
 2. GRUB lo carica come modulo `ucod`; `x86/boot/loader.asm` lo copia a 96 MB, sul buffer video che ancora non serve: al massimo 8 MB, li controlla `mkiso.sh` e il loader lo annota a 0x6A0.
 3. `cpu/src/ucode.rs` cerca l'aggiornamento giusto: firma e piattaforma per Intel, tabella delle equivalenze per AMD, somma di controllo, revisione più nuova. Nessun accesso all'hardware: si prova sull'host.
-4. `x86/kernel/src/microcode.rs` ne tiene una copia e la dà al core di avvio **prima** di scegliere le difese, poi a ogni altro core, uno alla volta, e di nuovo dopo la sospensione. Il resto dell'archivio torna libero.
+4. `x86/kernel/src/microcode.rs` ne tiene una copia e la dà al core di avvio **prima** di scegliere le difese, poi a ogni altro core, uno alla volta, e di nuovo dopo la sospensione. Il resto dell'archivio torna libero; sulla chiavetta live si sposta dietro l'archivio d'installazione (`mem.rs`, `settle_ucode`), perché l'installer lo scrive sul disco.
 5. La CPU verifica da sé la firma del produttore. Se rifiuta, anche con un errore di protezione, si va avanti con quello di prima.
 
 All'avvio una riga dice com'è andata: `[ok] microcodice: da … a …`, `niente di più nuovo`, oppure un avviso.

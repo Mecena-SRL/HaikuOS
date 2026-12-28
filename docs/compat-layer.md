@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -97,6 +97,15 @@ Firefox) e viene spento di colpo, la volta dopo non si ritrova lì e non si cred
 volta, poi si rilegge l'input); se nessuno ne ha bisogno la CPU si ferma. Dentro una sessione chi aspetta si riprova solo quando è successo
 qualcosa o scade il suo termine, e comunque ogni 4 ms (`Session::moves`); chi chiede «hai finito?» (`kill` 0, `sched_yield`) cede il turno. Il
 limite di memoria conta una volta sola le pagine in comune fra i processi (`Session::over`).
+
+**Su tutti i core.** I thread che calcolano a lungo (`Task::hot`: più di 50 µs senza chiedere niente) girano insieme, uno per core, fino a 8
+(`Session::drive`, `Machine::together`). Appena uno si ferma si fermano tutti, e le richieste si servono una alla volta sul core 0: mentre
+girano nessuno tocca tabelle, file o memoria, quindi il resto del cuscinetto non ha serrature. Chi si è fermato fuori turno tiene da parte il
+motivo coi suoi registri; se nel frattempo i registri cambiano (un segnale) si butta, e l'istruzione si ferma di nuovo da sola. I core sono
+quelli della squadra del sistema (`smp::POOL`); la CPU ci entra dalla stessa finestra, con dati e stack uno per core (`kpti::entry`). Prova:
+`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: un
+disegno ogni 10 secondi invece di 26, pista pronta in meno di 3 minuti invece di 4. I core lavorano per il gioco tre quarti del tempo. Per
+giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore è finto e disegna tutto lui.
 
 **Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
 i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
@@ -285,6 +294,18 @@ lì gli emulatori tengono i salvataggi.
 **I controller di gioco** (`cushion/src/input.rs`). Per i programmi Linux `/dev/input/eventN`, che SDL cerca da sé perché `udev` non c'è; per quelli Windows
 XInput (tutte le versioni, anche per numero) e `joyGetPosEx`. Il programma vede sempre un Xbox 360, qualunque sia quello vero. Li ha solo chi è davanti: gli
 altri li vedono fermi, e la loro vibrazione smette. Prove: `cushion/tests/pad.rs`, `controller_windows` (`apps/win/controller.c`, `gioco.c`). **Manca** DirectInput.
+**Trascinare** (`apps/huser/src/drag.rs`). La scrivania sa quali finestre prendono file (`Window::drops`); quando la persona ne lascia lì,
+li dà al programma come se li avesse scelti in «Apri» (`App::molla`, `Event::Drop`), e niente altro. Il programma li riceve con
+`WM_DROPFILES` o con `IDropTarget`: a questo si chiede per due secondi se li vuole, perché Chrome lo domanda a un altro processo. Si
+possono copiare o usare dove sono, mai spostare. `DoDragDrop` porta quello che vuole il programma da una parte all'altra delle **sue**
+finestre: fuori non esce niente. Mancano: trascinare da un programma alla scrivania, l'immagine sotto il puntatore.
+
+**Stampare** (`apps/huser/src/print.rs`). Per i programmi c'è una stampante sola, «Stampa di HaikuOS»: ogni pagina è un'immagine a 300
+punti per pollice, e tutte insieme un PDF (strisce di 256 righe al massimo, tagliate dove non passa una scritta: chi stampa non tiene
+mai la pagina intera). Finito il lavoro il PDF va in Documenti e si apre in Anteprima con la domanda «Stampa» già pronta
+(`HaikuWindow` 19, `Screen::print`, `Req::Stampa`): stampante, copie e pagine si scelgono lì, quindi `PrintDlg` non mostra niente.
+LibreOffice sulla carta scrive con Direct2D (`d2d.rs`, solo `ID2D1DCRenderTarget`) e mette le foto con GDI+ (`plus.rs`, che ora sa girare
+e tratteggiare). Il testo nel PDF è disegnato: non si seleziona. Massimo 16 MB per lavoro; manca «Imposta pagina» (`PageSetupDlg`).
 
 **I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
 temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).
@@ -444,9 +465,14 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   (`write.rs`), tabelle (`table.rs`), schede, barre di scorrimento e bottoni a fette (`pages.rs`), XML e il resto (`tools.rs`), giro delle cartelle (`tree.rs`).
 - **App più vecchie:** i `.nib` di prima (`nib.rs`), `NSMatrix`, `NSComboBox`, pannelli d'avviso di una volta (`old.rs`), viste divise, bindings
   e preferenze legate ai controlli (`split.rs`), `NSProgress` (`notes.rs`), le `stat` e `readdir` coi numeri a 32 bit (`file.rs`).
-  **Mancano:** elenchi ad albero, `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, suono (CoreAudio), Metal e OpenGL.
-- **OpenGL solo per comporre** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
-  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; ogni altro disegno viene rifiutato con la ragione, e chi chiede
+  **Mancano:** `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, registrare il suono, Metal e OpenGL completo.
+- **VLC** (3.0, video e musica): suono (`sound.rs`: CoreAudio in uscita, che parla col sistema come le app Linux, via PulseAudio), elenchi ad albero
+  (`table/outline.rs`), icone in PDF (`pdf.rs`), schermo intero, aspetto scuro vista per vista (`view::night`: i vetri, e le immagini che sono solo una
+  sagoma, che prendono il colore delle scritte). I pacchetti tengono la **data dei file** ([package-format.md](package-format.md)): VLC riconosce i
+  suoi 339 pezzi senza ricontrollarli a ogni avvio. A fine film ferma i suoi thread con `pthread_cancel` (`thread::point`: ogni attesa si
+  può interrompere, e le pulizie del programma girano).
+- **OpenGL solo per copiare immagini** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
+  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; lo stesso per VLC (il video coi colori YUV, i sottotitoli). Ogni altro disegno viene rifiutato con la ragione, e chi chiede
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
@@ -467,6 +493,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | **GrandPerspective 3.8.3**, più recente | funziona | funziona |
 | **XLD 20261212** (dal suo `.dmg`: app vera degli audiofili): da WAV a FLAC e AIFF (campioni identici), MP3, Ogg Vorbis; AAC e ALAC no (li fa CoreAudio) | funziona | funziona (WAV in FLAC) |
 | **DB Browser for SQLite 3.13.1** (dal suo `.dmg`, 45 MB: Qt 5.15), in italiano: apre un database, mostra e cambia le tabelle, salva nel file della persona; il diario di SQLite (`-journal`) resta nella sandbox | funziona | funziona |
+| **VLC 3.0.24** (dal suo `.dmg`, 63 MB: app scritta per il Mac), in italiano: suona, mostra i film con titolo e sottotitoli, schermo intero, elenco di riproduzione | funziona | funziona, anche con quattro core: installato dal suo `.dmg`, film visto fino in fondo in finestra e a schermo intero; a volte il suono ha piccoli vuoti (l'emulatore è lento) |
 | **qBittorrent 4.6.3** (dal suo `.dmg`, 42 MB: Qt 6.4), in italiano: finestra, menu, Preferenze; scaricare un torrent non provato | funziona | funziona |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
@@ -522,7 +549,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

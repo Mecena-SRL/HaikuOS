@@ -1,6 +1,7 @@
 //! Gesti del touchpad: dai fotogrammi di dita ai rapporti di un mouse `[pulsanti, dx, dy, rotella]`
 //! (dy verso il basso, rotella positiva = su), gli stessi del protocollo boot USB.
 //!
+//! - due dita che si allargano o si stringono: pizzico, cioè la rotella col segno [`PINCH`];
 //! - un dito muove il puntatore, con accelerazione; due dita scorrono (il contenuto segue le dita);
 //! - tocco breve con uno, due o tre dita: clic sinistro, destro, centrale;
 //! - tocco e poi dito giù: trascinamento; due tocchi: doppio clic;
@@ -31,6 +32,11 @@ const SPEED: i64 = 300;
 pub const LEFT: u8 = 1;
 pub const RIGHT: u8 = 2;
 pub const MIDDLE: u8 = 4;
+/// Nel primo byte di un rapporto: la rotella è un pizzico, positiva se le dita si allargano.
+pub const PINCH: u8 = 8;
+/// Quanto deve cambiare la distanza fra due dita perché sia un pizzico, e di quanto scorrono per escluderlo.
+const OPEN: i32 = 1_500;
+const SCROLL: i32 = 2_000;
 
 #[derive(Clone, Copy, Debug)]
 struct Finger {
@@ -56,6 +62,16 @@ enum Tap {
     Moved,
 }
 
+/// Che cosa fanno due dita, da quando sono in due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Two {
+    /// Non si sa ancora: distanza e somma delle posizioni all'inizio.
+    Start(i32, (i32, i32)),
+    Scroll,
+    /// L'ultima distanza.
+    Pinch(i32),
+}
+
 /// Stato di un touchpad.
 #[derive(Clone, Debug)]
 pub struct Pad {
@@ -75,6 +91,7 @@ pub struct Pad {
     /// Resti: puntatore in 1/65536 di punto, rotella in micrometri.
     rest: (i64, i64),
     wheel: i32,
+    two: Two,
 }
 
 impl Pad {
@@ -105,6 +122,7 @@ impl Pad {
             ignore: false,
             rest: (0, 0),
             wheel: 0,
+            two: Two::Scroll,
         }
     }
 
@@ -130,6 +148,7 @@ impl Pad {
             return;
         }
         self.sent = b;
+        let pinch = if wheel != 0 && matches!(self.two, Two::Pinch(_)) { PINCH } else { 0 };
         // La rotella del pacchetto PS/2 va da -8 a 7.
         let cut = |v: &mut i32, m: i32| {
             let c = (*v).clamp(-m, m);
@@ -137,7 +156,7 @@ impl Pad {
             c as i8 as u8
         };
         loop {
-            out([b, cut(&mut x, 127), cut(&mut y, 127), cut(&mut w, 7)]);
+            out([b | pinch, cut(&mut x, 127), cut(&mut y, 127), cut(&mut w, 7)]);
             if (x, y, w) == (0, 0, 0) {
                 return;
             }
@@ -203,6 +222,9 @@ impl Pad {
             self.ignore = self.typed.is_some_and(|t| now.saturating_sub(t) < TYPING);
             (self.rest, self.wheel) = ((0, 0), 0);
         }
+        if fresh || before != count {
+            self.two = self.spread().map_or(Two::Scroll, |(gap, at)| Two::Start(gap, at));
+        }
         self.button(f.buttons, count);
         if !self.ignore || self.hard != 0 {
             self.taps(before, count, now, out);
@@ -217,12 +239,46 @@ impl Pad {
             return self.send(step, 0, out);
         }
         let mut notches = 0;
-        if count == 2 && !fresh {
-            self.wheel += sum.1 / 2;
+        if count == 2 {
+            let d = self.two(sum.1 / 2);
+            self.wheel += d;
             notches = self.wheel / NOTCH;
             self.wheel -= notches * NOTCH;
         }
         self.send((0, 0), notches, out)
+    }
+
+    /// Distanza e somma delle posizioni delle prime due dita.
+    fn spread(&self) -> Option<(i32, (i32, i32))> {
+        let mut f = self.fingers.iter().flatten().map(|f| f.at);
+        let (a, b) = (f.next()?, f.next()?);
+        Some(((a.0 - b.0).abs() + (a.1 - b.1).abs(), (a.0 + b.0, a.1 + b.1)))
+    }
+
+    /// Con due dita: di quanto gira la rotella, per uno scorrimento di `down` o per un pizzico. Deciso
+    /// quale dei due, resta quello finché le dita non cambiano.
+    fn two(&mut self, down: i32) -> i32 {
+        let Some((gap, at)) = self.spread() else { return 0 };
+        match self.two {
+            Two::Start(first, from) => {
+                // Un dito fermo e l'altro che si muove è un pizzico: il centro fa metà strada.
+                let (open, gone) = ((gap - first).abs(), ((at.0 - from.0).abs() + (at.1 - from.1).abs()) / 2);
+                if open > OPEN && open > gone * 3 / 2 {
+                    self.two = Two::Pinch(gap);
+                    self.wheel = 0;
+                    return gap - first;
+                }
+                if gone > SCROLL {
+                    self.two = Two::Scroll;
+                }
+                down
+            }
+            Two::Scroll => down,
+            Two::Pinch(last) => {
+                self.two = Two::Pinch(gap);
+                gap - last
+            }
+        }
     }
 
     /// Pulsanti fisici: uno solo (superficie che si schiaccia) prende il senso dal numero di dita.

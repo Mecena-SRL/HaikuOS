@@ -156,3 +156,31 @@ fn mentre_si_scrive() {
     t.f(50, &[], 0);
     assert_eq!(t.take(), [[1, 0, 0, 0]]);
 }
+
+#[test]
+fn pizzico() {
+    let mut t = T::new();
+    let turns = |v: Vec<[u8; 4]>| v.iter().map(|r| (r[0], (r[3] as i8) as i32)).fold((0, 0), |a, r| if r.0 & PINCH != 0 { (a.0 + r.1, a.1) } else { (a.0, a.1 + r.1) });
+    // Si allargano di 24 mm, poi si stringono; il puntatore non si muove.
+    t.f(10, &[(1, 400, 300), (2, 600, 300)], 0);
+    (1..=12).for_each(|k| t.f(10, &[(1, 400 - k * 10, 300), (2, 600 + k * 10, 300)], 0));
+    let v = t.take();
+    assert!(v.iter().all(|r| r[1] == 0 && r[2] == 0));
+    assert_eq!(turns(v), (6, 0));
+    (1..=12).for_each(|k| t.f(10, &[(1, 280 + k * 10, 300), (2, 720 - k * 10, 300)], 0));
+    assert_eq!(turns(t.take()), (-6, 0));
+    t.f(10, &[], 0);
+    t.wait(300);
+    t.take();
+    // Un dito fermo e l'altro che va: pizzico lo stesso, senza clic alla fine.
+    t.f(10, &[(1, 400, 300), (2, 600, 300)], 0);
+    (1..=12).for_each(|k| t.f(20, &[(1, 400, 300), (2, 600 + k * 10, 300)], 0));
+    assert_eq!(turns(t.take()), (3, 0));
+    t.f(10, &[], 0);
+    t.wait(300);
+    assert!(t.take().is_empty());
+    // Due dita insieme, non proprio alla stessa distanza: scorrimento, e resta tale.
+    t.f(10, &[(1, 400, 100), (2, 600, 100)], 0);
+    (1..=20).for_each(|k| t.f(10, &[(1, 400, 100 + k * 10), (2, 600 + k * 3, 100 + k * 10)], 0));
+    assert_eq!(turns(t.take()).0, 0);
+}

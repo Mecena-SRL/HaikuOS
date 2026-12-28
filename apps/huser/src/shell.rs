@@ -320,14 +320,6 @@ w! {
     /// L'area delle notifiche non c'è: il programma lo sa, e non ci nasconde le sue finestre.
     fn Shell_NotifyIconW(_what: u32, _p: usize) -> i32 { 0 }
     fn Shell_NotifyIconA(_what: u32, _p: usize) -> i32 { 0 }
-    fn DragAcceptFiles(_h: Hwnd, _on: i32) {}
-    fn DragQueryFileW(_d: usize, _i: u32, _o: usize, _n: u32) -> u32 { 0 }
-    fn DragQueryFileA(_d: usize, _i: u32, _o: usize, _n: u32) -> u32 { 0 }
-    fn DragFinish(_d: usize) {}
-    fn RegisterDragDrop(_h: Hwnd, _t: usize) -> i32 { 0 }
-    fn RevokeDragDrop(_h: Hwnd) -> i32 { 0 }
-    /// Trascinare fuori dalla finestra: come se la persona ci avesse ripensato.
-    fn DoDragDrop(_d: usize, _s: usize, _ok: u32, how: *mut u32) -> i32 { *how = 0; 0x0004_0101 }
     fn ExtractIconW(_i: usize, _p: usize, _n: u32) -> usize { 0 }
     fn ExtractIconA(_i: usize, _p: usize, _n: u32) -> usize { 0 }
     fn ExtractIconExW(_p: usize, _i: i32, _a: usize, _b: usize, _n: u32) -> u32 { 0 }

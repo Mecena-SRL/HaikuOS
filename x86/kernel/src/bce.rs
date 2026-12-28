@@ -654,7 +654,7 @@ pub fn poll() {
     t.pump();
     let b2 = t.bce.b2;
     let (now, mut lost) = (timer::now_us(), None);
-    let mouse = &mut |m: [u8; 4]| usbhid::feed(true, &m);
+    let mouse = &mut |m: [u8; 4]| usbhid::gesture(m);
     for (k, d) in t.devs.iter_mut().enumerate() {
         for ep in &mut d.eps {
             if let Some((st, n)) = ep.in_done.take() {
