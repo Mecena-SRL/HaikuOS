@@ -1,0 +1,10 @@
+[package]
+name = "haiku-wlhost"
+version = "0.1.0"
+edition = "2021"
+description = "Ospite del driver Wi-Fi chiuso di Broadcom (wl): le 85 funzioni che chiede"
+
+[dependencies]
+haiku-elfload = { path = "../elfload" }
+
+[workspace]
