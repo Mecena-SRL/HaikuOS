@@ -19,4 +19,8 @@ haiku-memcore = { path = "../../memcore" }
 haiku-mk = { path = "../../mk" }
 haiku-blk = { path = "../../blk" }
 kintsugi = { path = "../../kintsugi" }
+haiku-disks = { path = "../../apps/disks" }
+haiku-gui = { path = "../../gui" }
+haiku-engine = { path = "../../engine" }
+web = { path = "../../web" }
 haiku-desk = { path = "../../desk", default-features = false, features = ["snella"] }

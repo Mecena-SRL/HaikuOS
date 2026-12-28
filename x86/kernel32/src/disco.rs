@@ -1,11 +1,21 @@
 //! I documenti salvati: Kintsugi sui dischi ATA (lo stesso del 64 bit, in `/carta`). Si scrive solo su un pool
 //! già nostro o su un disco vuoto; dalla chiavetta live nessun disco viene montato né scritto.
-use crate::atadisk::{blank, AtaDisk};
+use crate::atadisk::{classify, AtaDisk, Role};
+use core::cell::RefCell;
+use alloc::rc::Rc;
 use crate::{carta, serial};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use kintsugi::{part, BlockDevice, DsId, Pool};
+
+/// I dischi IDE del canale primario.
+pub fn disks() -> Vec<(&'static str, part::Shared)> {
+    [("ide0", false), ("ide1", true)].into_iter().filter_map(|(n, slave)| {
+        let d: Box<dyn BlockDevice> = Box::new(AtaDisk::probe(slave)?);
+        Some((n, Rc::new(RefCell::new(d))))
+    }).collect()
+}
 
 static mut POOL: Option<(Pool, DsId)> = None;
 
@@ -20,12 +30,17 @@ pub fn init(live: bool) -> bool {
         serial("[ok] chiavetta live: nessun disco montato né scritto\r\n");
         return false;
     }
+    // Dischi interi o partizioni Kintsugi (disco installato), come il 64 bit.
+    let mut roles = Vec::new();
+    for (i, (name, d)) in disks().into_iter().enumerate() {
+        classify(i, name, &d, &mut roles);
+    }
     let (mut members, mut empty) = (Vec::new(), None);
-    for mut d in [false, true].into_iter().filter_map(AtaDisk::probe) {
-        if part::has_pool(&mut d) {
-            members.push(Some(Box::new(d) as Box<dyn BlockDevice>));
-        } else if empty.is_none() && blank(&mut d) {
-            empty = Some(Box::new(d) as Box<dyn BlockDevice>);
+    for (_, _, role) in roles {
+        match role {
+            Role::Member(d) => members.push(Some(d)),
+            Role::Blank(d) if empty.is_none() => empty = Some(d),
+            _ => {}
         }
     }
     let (y, mo, d, h, mi, s) = crate::rtc::datetime();

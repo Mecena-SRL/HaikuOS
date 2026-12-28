@@ -10,7 +10,7 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::usbvol;
-use crate::atadisk::{blank, AtaDisk};
+use crate::atadisk::{classify, AtaDisk, Place, Role};
 use crate::carta::{self, name_ok as carta_name, CARTA, CARTA_MAX};
 use crate::{blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
@@ -198,49 +198,6 @@ fn seed() -> Vec<u8> {
     s
 }
 
-/// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
-enum Role {
-    /// Contiene già un pool Kintsugi.
-    Member(Box<dyn BlockDevice>),
-    /// Vuoto: si può formattare.
-    Blank(Box<dyn BlockDevice>),
-    /// Dati sconosciuti: non si tocca.
-    Foreign,
-}
-
-/// Dove sta un dispositivo candidato: disco (indice in `disks`) e partizione (GUID) o disco intero.
-type Place = (usize, Option<[u8; 16]>);
-
-/// Esamina un disco: partizioni Kintsugi della GPT, oppure disco intero.
-fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
-    let gpt = part::read_gpt(&mut **e.dev.borrow_mut());
-    if let Some(parts) = gpt {
-        for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.is_kintsugi()) {
-            let Some(mut s) = Slice::new(e.dev.clone(), p) else { continue };
-            let label = format!("{}p{}", e.name, i + 1);
-            let place = (idx, Some(p.guid));
-            if part::has_pool(&mut s) {
-                out.push((label, place, Role::Member(Box::new(s))));
-            } else if blank(&mut s) {
-                out.push((label, place, Role::Blank(Box::new(s))));
-            } else {
-                out.push((label, place, Role::Foreign));
-            }
-        }
-        return;
-    }
-    let blocks = e.dev.borrow().blocks();
-    let mut s = Slice { dev: e.dev.clone(), start: 0, blocks };
-    let place = (idx, None);
-    if part::has_pool(&mut s) {
-        out.push((e.name.clone(), place, Role::Member(Box::new(s))));
-    } else if blank(&mut s) {
-        out.push((e.name.clone(), place, Role::Blank(Box::new(s))));
-    } else {
-        out.push((e.name.clone(), place, Role::Foreign));
-    }
-}
-
 /// Monta il pool di sistema dai dispositivi che ne fanno parte. Se non c'è, lo crea su **un**
 /// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
@@ -279,7 +236,7 @@ pub fn boot() {
     let t0 = timer::now_us();
     let mut roles = Vec::new();
     for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
-        classify(i, e, &mut roles);
+        classify(i, &e.name, &e.dev, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
     let foreign = names(|r| matches!(r, Role::Foreign), &roles);

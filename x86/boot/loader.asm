@@ -15,6 +15,8 @@ UC_DST equ 0x05800000                              ; microcodice a 88 MB (mem.rs
 UC_MAX equ 0x00800000                              ; fino al buffer video a 96 (fb.rs)
 IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
+K32_DST equ 0x06000000                             ; chiavetta live a 32 bit: kernel32 compresso a 96 MB
+K32_MAX equ 0x02000000
 TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli
 STACK equ 0x8f000                                  ; verso il basso: la pagina sopra è del firmware per il risveglio da S3 (Mac)
 
@@ -220,10 +222,23 @@ _start:
     add esi, eax
     jmp .tag
 .tags_done:
+    mov dword [0x6C0], 0                           ; kernel i686: pacco dei file (indirizzo, byte)
+    mov dword [0x6C4], 0
     cmp byte [mode32], 1
+    jne .only64
+    ; Senza archivio d'installazione (disco installato) si avvia subito; la chiavetta live mette
+    ; a posto i moduli come sul 64 bit, per l'installer.
+    cmp dword [in_start], 0
     je boot32
     cmp ebp, 1
+    jne boot32
+    jmp .kernel
+.only64:
+    mov dword [k32_start], 0                       ; sul 64 bit kernel32 non si sposta
+    mov dword [k32_end], 0
+    cmp ebp, 1
     jne halt
+.kernel:
 
     ; Kernel compresso: non va a 0x100000 ma subito sotto il loader, e da lì si scioglie in basso.
     ; L'immagine sciolta (fino a ~50 MB) non raggiunge i byte compressi.
@@ -381,6 +396,31 @@ mods:
     mov dword [edx + 4], 0
     jmp mods
 .done:
+    cmp byte [mode32], 1
+    jne .done64
+    ; Il kernel a 64 bit resta compresso dov'è: all'installer serve il pacco che ha in coda.
+    mov eax, [pak_len]
+    test eax, eax
+    jz .k32
+    mov [0x6C4], eax
+    mov eax, [k_dst]
+    add eax, [k_len]
+    sub eax, 8
+    sub eax, [pak_len]
+    mov [0x6C0], eax
+.k32:
+    mov esi, [k32_info + 4]
+    mov ebp, esi
+    add ebp, [k32_info + 8]                        ; ebp = fine dei dati compressi
+    test esi, esi
+    jz halt
+    cmp dword [esi], LZ4_MAGIC
+    jne halt
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+    jmp boot32.go
+.done64:
     mov esi, [k_dst]
     cmp esi, 0x100000
     je .paged
@@ -441,10 +481,6 @@ reload:
 
 ; kernel i686: copia a 0x100000, GDT piatta, paging spento (lo accende il kernel con PAE e NX)
 boot32:
-    cmp dword [in_start], 0                        ; chiavetta live: al kernel basta saperlo
-    je .disk
-    mov dword [0x680], 'INST'
-.disk:
     mov esi, [k32_start]
     mov ecx, [k32_end]
     sub ecx, esi
@@ -599,6 +635,8 @@ in_start:  dd 0
 in_end:    dd 0, IN_DST, IN_MAX, 0x680, 'INST'
 fw_start:  dd 0
 fw_end:    dd 0, FW_DST, FW_MAX, 0x630, 'NVFW'
+k32_start: dd 0
+k32_end:   dd 0, K32_DST, K32_MAX, k32_info, 'K32 '
 mod_start: dd 0
 mod_end:   dd 0
 k_dst:     dd 0x100000, 0x7fffffff, 0, 0
@@ -606,7 +644,6 @@ mod_end_tab:
 
 section .bss
 align 4
-k32_start: resd 1
-k32_end:   resd 1
+k32_info:  resd 3
 pak_len:   resd 1
 k_len:     resd 1

@@ -777,3 +777,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
+- 28/12: installazione sul PC a 32 bit (`x86/kernel32/src/install.rs`, loader: moduli live anche in modo protetto, `haiku_disks::install::install_live`, `atadisk::classify` comune, temi in `haiku_gui::palette`); prova `x86/scripts/test-i686-install.sh`.

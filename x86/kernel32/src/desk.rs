@@ -12,9 +12,31 @@ fn now() -> Time {
     Time { year, month, day, hour, min, sec }
 }
 
-pub fn run(fb: Fb, salva: bool) -> ! {
+/// Gli eventi arrivati da tastiera e mouse PS/2.
+pub fn ps2(dec: &mut Ps2, mut f: impl FnMut(Event)) {
+    for _ in 0..64 {
+        let st = inb(STATUS as u16);
+        if st == 0xFF || st & 1 == 0 {
+            break;
+        }
+        let b = inb(DATA as u16);
+        if st & 0x20 != 0 {
+            let mut out = [None; 3];
+            dec.mouse(b, &mut out);
+            out.into_iter().flatten().for_each(&mut f);
+        } else if let Some(e) = dec.key(b) {
+            f(e);
+        }
+    }
+}
+
+pub fn run(fb: Fb, salva: bool, inst: Option<crate::install::Live>) -> ! {
     let mut dec = Ps2::new();
     dec.wheel = init_ps2();
+    // Chiavetta live: prima la proposta di installazione (come il 64 bit), poi la scrivania.
+    if let Some(i) = &inst {
+        crate::install::run(&fb, &mut dec, i);
+    }
     let mut d = Desk::new(fb.w as i32, fb.h as i32, if fb.w >= 2560 { 512 } else { 256 });
     d.set_time(now());
     if salva {
@@ -27,27 +49,19 @@ pub fn run(fb: Fb, salva: bool) -> ! {
     serial("[ok] scrivania avviata\r\n");
     let (mut next, mut sec, mut shown) = (0u32, 60, false);
     loop {
-        let mut moved = false;
-        for _ in 0..64 {
-            let st = inb(STATUS as u16);
-            if st == 0xFF || st & 1 == 0 {
-                break;
+        let (mut moved, mut f8) = (false, false);
+        ps2(&mut dec, |e| {
+            f8 |= matches!(e, Event::Key(Key::F(8), _));
+            if let Event::Key(Key::Char(c), _) = e {
+                crate::hex_line("[ok] tasto ", c as u32);
             }
-            let b = inb(DATA as u16);
-            if st & 0x20 != 0 {
-                let mut out = [None; 3];
-                dec.mouse(b, &mut out);
-                for e in out.into_iter().flatten() {
-                    d.event(e);
-                    moved = true;
-                }
-            } else if let Some(e) = dec.key(b) {
-                if let Event::Key(Key::Char(c), _) = e {
-                    crate::hex_line("[ok] tasto ", c as u32);
-                }
-                d.event(e);
-                moved = true;
-            }
+            d.event(e);
+            moved = true;
+        });
+        if let Some(i) = inst.as_ref().filter(|_| f8) {
+            crate::install::run(&fb, &mut dec, i);
+            d.invalidate();
+            shown = false;
         }
         let t = idt::ticks();
         if t < next && !moved {

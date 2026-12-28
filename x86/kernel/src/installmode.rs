@@ -86,23 +86,13 @@ impl Installer {
                 self.paint(f);
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
-                let mut files = haiku_disks::install::untar(&tar);
-                // Il pacco dei file non c'è due volte: in coda al kernel torna quello con cui è partita.
-                let mut kernel = alloc::vec::Vec::new();
-                if let Some(f) = files.iter_mut().find(|f| f.0 == "boot/kernel.bin") {
-                    kernel = [f.1, &crate::pacco::coda()].concat();
-                    f.1 = &kernel;
-                }
-                // Firmware e microcodice non ci sono due volte: sono quelli con cui è partita la chiavetta.
-                files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
-                files.extend(mem::ucode_module().map(|m| ("boot/ucode.tar", m)));
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, &files, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::install_live(&dev, &tar, &crate::pacco::coda(), mem::fw_module(), mem::ucode_module(), &seed, mode, &user, take, &mut step);
                 if r.is_ok() {
                     crate::grandi::copia(&dev);
                 }
