@@ -136,6 +136,30 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 4. La space map si aggiorna in copy-on-write fino al punto fisso.
 5. Barriera, superblocco su ogni dispositivo, barriera. Il commit vale solo se almeno un superblocco è persistente.
 
+### Registro dei salvataggi (`src/log.rs`)
+
+Chiudere una transazione per ogni file piccolo costa una decina di scritture e due barriere. `Pool::save` rende sicure le stesse modifiche con **una scrittura in fila e una barriera** per copia (idea del ZIL di ZFS e del log tree di Btrfs).
+
+- **Che cosa ci va.** Ogni albero ricorda le chiavi cambiate dall'ultimo salvataggio. La voce porta il loro valore di adesso (o che non ci sono più), i record non ancora scritti e i blocchi abbandonati. Quindi vale per qualunque operazione sui file, senza un caso per ognuna.
+- **Quando non basta.** Volumi, snapshot, dischi, volumi cifrati (al montaggio la chiave non c'è), oltre 2.048 chiavi o 128 KB, registro pieno: `save` chiude una transazione, e chi salva non se ne accorge. Le cassaforti ci passano: la voce contiene i dati già cifrati.
+- **Dove sta.** Un tratto da 64 KB a 4 MB per disco, su tanti dischi quante sono le copie del volume meglio protetto (al massimo 3), prima gli SSD. Lo indica la coda del superblocco; sulla mappa dello spazio risulta libero, e lo si tiene da parte in memoria. Un kernel più vecchio non lo vede: perde solo i salvataggi dopo l'ultima transazione.
+- **Al montaggio.** Ogni voce porta transazione, numero e impronta concatenata alla voce prima: una a metà o di un altro giro ferma la lettura. Si riapplica e si chiude una transazione; se la corrente manca anche lì, si ricomincia da capo. Se il registro non si riapplica si torna alla transazione da cui parte e il sistema avvisa.
+- **`Pool::peek`** apre un disco solo per guardarlo: le scritture, anche quelle per riapplicare il registro, restano in memoria. La usa Dischi per ciò che si collega.
+- Il kernel lo vuota dopo 10 secondi di riposo.
+
+### Snapshot: cancellarli, bloccarli, farli da soli
+
+- **Cancellarne uno** libera ciò che teneva solo lui: i blocchi nati dopo lo snapshot prima e assenti da quello dopo. Si leggono solo i nodi cambiati fra i due (20 blocchi invece di 1.522 su 30.000 file, `tests/snapshot.rs`). Il giro completo (`gc`) resta per i volumi tornati indietro a uno snapshot, quelli nati prima di questa funzione e quando i cambiamenti superano 60.000 blocchi.
+- **Bloccarli (`Pool::hold`).** Fino alla data scelta uno snapshot non si cancella, e con lui il volume: un programma che cifra o cancella i file non arriva alle copie. La data si può solo allungare. **Limite:** vale l'orologio del computer, e chi ha il disco in mano può sempre cancellarlo intero.
+- **Farli da soli (`src/plan.rs`, `Pool::set_plan`).** Quanti tenerne per ora, giorno, settimana e mese: man mano che invecchiano si diradano. Se niente è cambiato non se ne fa un altro uguale. Sotto un ottavo di spazio libero se ne va il più vecchio; quelli bloccati, fatti a mano o con cloni restano. Il kernel li accende da solo sul volume di sistema dei pool da 8 GB in su (24 ore, 7 giorni, 4 settimane); per gli altri volumi, e per il blocco, c'è «Copie automatiche» in Dischi. «Versioni…» di un documento mostra anche quelle rimaste nelle copie (`Pool::versions`), pure nella casa cifrata se è aperta, e le riporta. **Manca:** cercare nelle copie un file cancellato.
+- **Dopo un ritorno a uno snapshot** qualche blocco può restare occupato senza motivo (`Pool::may_leak`): lo ritrova la verifica periodica.
+
+### Memoria dei dati letti (`src/cache.rs`)
+
+- **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
+- **Lettura anticipata.** Chi legge un file in fila fa crescere la finestra da 2 a 32 record (2 MB). I blocchi vicini sullo stesso disco si leggono con un comando solo, fino a 1 MB. Un file di 16 MB letto a pezzi di 4 KB: da 65.542 blocchi in 4.096 comandi a 4.102 in 26 (`tests/cache.rs`).
+- **Nodi degli alberi.** Restavano tutti in memoria. Ora hanno un tetto (24 MB nel kernel): escono quelli puliti e non usati di recente; quelli modificati aspettano la transazione.
+
 ## 5. Funzioni e stato
 
 | Funzione | Stato | Test |
@@ -196,6 +220,8 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 
 ### Bug trovati dai test (e corretti)
 
+- **L'ultima transazione poteva non leggersi dopo la copia di un file.** La copia scrive l'albero prima che la transazione si chiuda. Se poi la radice nuova cadeva sullo stesso posto di quella appena scritta, il pool confrontava solo indirizzo e nascita e teneva l'impronta vecchia: al montaggio si tornava alla transazione prima. Ora si confronta tutto il puntatore. Test: `a_root_rewritten_in_place_is_the_new_one`.
+- **Scrivere zero byte oltre la fine allungava il file.** Ora non fa niente, come vuole POSIX.
 - **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
 - **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
 - **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
@@ -241,10 +267,26 @@ Le primitive da sole, su un core (stesso esempio, record da 64 KB):
 Margini noti:
 
 - copie in memoria: un record che non si comprime si scrive e si legge senza copie in più (su un core la lettura non compressa guadagna circa un terzo, la scrittura un po' meno); ne resta una verso chi legge e una da chi scrive;
-- AVX-512, che il kernel oggi non accende;
-- cache dei nodi con politica di sostituzione.
+- AVX-512, che il kernel oggi non accende.
 
 Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 100 ms. Il kernel usa l'esecutore sequenziale finché non avvia gli altri core. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
+
+## 6b. Confronto con Synology (DSM, Btrfs + SHR)
+
+Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs), [specifiche di DSM 7.4](https://www.synology.com/en-us/dsm/7.4/software_spec/storage_management) e [tecnologie](https://www.synology.com/en-us/dsm/feature/storage_technology), lette il 23/12/2026. «?»: le pagine non lo dicono.
+
+| | Synology | Kintsugi |
+|---|---|---|
+| Dati guasti riparati da soli | con l'opzione dei checksum accesa e un RAID ridondante | sempre controllati; riparati se c'è una seconda copia o la parità |
+| Dischi di taglie diverse | sì (SHR), protezione uguale per tutto il gruppo | sì, protezione scelta per volume e cambiabile dopo |
+| Tre dischi rotti insieme | no (SHR-2: due) | sì, con la tripla parità |
+| Snapshot programmati e diradati | sì, ogni 5 minuti al minimo | sì, ogni ora al minimo |
+| Snapshot bloccati a tempo | ? | sì |
+| Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
+| Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
+| Limiti | per cartella condivisa | per volume, con spazio garantito. **Mancano** per cartella e per utente |
+| Usura diversa fra SSD (RAID F1) | sì | **manca** |
+| Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
 
 ## 7. Supporti diversi
 
@@ -315,7 +357,7 @@ Prossimi, ordinati per beneficio diviso costo:
 2. **Parallelismo nel kernel**:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
    - fatto: AVX2 per impronte, cifratura e parità, se la CPU lo ha (paragrafo 6);
-   - fatto: chiusura della transazione in parallelo (`btree::commit_all`). I nodi modificati di tutti i volumi si comprimono, cifrano e firmano insieme, un livello per volta; i posti sul disco si assegnano in fila. 16.000 file piccoli su 4 core: da circa 57 a 35-45 ms, disco in RAM (`cargo run --release -p kintsugi --example commit`). Nel kernel in QEMU il guadagno non si misura (`test-kfs-par.sh`: 400 file piccoli, 55-88 ms in ogni caso): lì il tempo è del disco emulato. Quanti nodi preparare insieme dipende dall'heap libero (`Executor::batch`), perché con meno di 288 MB di RAM il kernel ne ha solo 2 MB.
+   - fatto: chiusura della transazione in parallelo (`btree::commit_all`). I nodi modificati di tutti i volumi si comprimono, cifrano e firmano insieme, un livello per volta; i posti sul disco si assegnano in fila. 16.000 file piccoli su 4 core: da circa 57 a 35-45 ms, disco in RAM (`cargo run --release -p kintsugi --example commit`). Nel kernel in QEMU il guadagno non si misura (`test-kfs-par.sh`: 400 file piccoli, 55-88 ms in ogni caso): lì il tempo è del disco emulato. Quanti nodi preparare insieme dipende dall'heap libero (`Executor::batch`), perché con meno di 288 MB di RAM il kernel ne ha solo 2 MB. In quel caso anche i record si comprimono con LZ (128 KB di appoggio) invece che con Zstd (circa 1,3 MB): `kfs::set_zstd`, `tests/poca_memoria.rs`.
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
 4. fatto: quote e spazio garantito per volume; regole di accesso (ACL); nomi senza maiuscole per volume; volume di sistema sigillato.
 5. **FDP/stream e ZNS** (allocazione per zone con append).
@@ -324,6 +366,10 @@ Prossimi, ordinati per beneficio diviso costo:
 
 ## 9. Limiti attuali, dichiarati
 
+- **Dischi ostili (`tests/ostile.rs`):**
+  - le impronte fermano i danni a caso, non un disco preparato apposta con le impronte rifatte. La prova altera nodi, superblocchi e flussi di replica prima che si firmino (`src/guasti.rs`, compilato solo per le prove), poi monta e usa il disco: niente panico, giri senza fine o richieste di memoria oltre un limite;
+  - parte da sola su GitHub a ogni modifica di `kintsugi/`, e di notte con 20.000 dischi per prova e un seme nuovo (`.github/workflows/kintsugi.yml`);
+  - **limite:** il contenuto di un disco così resta falso. Un volume firmato (`seal`) o cifrato è l'unico di cui fidarsi.
 - **Volumi sigillati (`src/seal.rs`):**
   - la radice Merkle del pool non si può firmare una volta per tutti: contiene le posizioni dei blocchi, diverse su ogni disco. Il sigillo è quindi un elenco a parte: nome, tipo, permessi, regole, attributi e taglia di ogni voce, e un'impronta BLAKE3 per ogni record da 64 KB. Dipende solo dal contenuto. Le date non sono coperte;
   - all'apertura si controllano la firma e l'elenco contro l'albero. I contenuti si controllano a ogni lettura (come fs-verity e l'SSV di APFS), quindi l'avvio non rilegge tutto. Finché il controllo non riesce il volume non si legge;
@@ -409,10 +455,14 @@ Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi co
 ```sh
 cargo test -p kintsugi                       # tutti i test (circa 2 minuti in debug)
 cargo test -p kintsugi --test vault          # cassaforti
+KINTSUGI_FUZZ=20000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test ostile   # dischi ostili
 KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
+KINTSUGI_LOG_ROUNDS=400 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test registro   # salvataggi e cadute di corrente
+KINTSUGI_SNAP_ROUNDS=400 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test snapshot   # snapshot a caso
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
 cargo run --release -p kintsugi --features std --example bench
 cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
+cd x86 && bash scripts/test-kfs-par.sh   # più core, e il registro: salva, toglie la corrente, riaccende
 cd x86 && bash scripts/test-kfs-sostituisci.sh   # disco mancante sostituito dall'app Dischi (30 s)
 ```

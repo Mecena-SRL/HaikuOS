@@ -1,5 +1,6 @@
 //! Un controller e un dispositivo LE simulati (tastiera o mouse): l'altro capo di ricerca, abbinamento, GATT.
 use haiku_bt::host::*;
+use haiku_bt::input::Input;
 use haiku_bt::smp::{self, rev, Pair};
 use haiku_bt::*;
 use std::cell::Cell;
@@ -362,11 +363,11 @@ fn tastiera_con_codice() {
     // Ctrl+A, poi il collegamento cade con il tasto giù.
     w.say(4, &[0x1B, 15, 0, 1, 0, 4, 0, 0, 0, 0, 0]);
     w.turn();
-    assert_eq!(w.h.input.drain(..).collect::<Vec<_>>(), [(false, [1, 0, 4, 0, 0, 0, 0, 0])]);
+    assert_eq!(w.h.input.drain(..).collect::<Vec<_>>(), [Input::Keys([1, 0, 4, 0, 0, 0, 0, 0])]);
     w.p.awake = false;
     w.drop_link(8);
     w.turn();
-    assert_eq!(w.h.input.pop_front(), Some((false, [0; 8])));
+    assert_eq!(w.h.input.pop_front(), Some(Input::Keys([0; 8])));
     // Si risveglia: torna da sola, senza ricerca né codice; anche dopo un riavvio, dalla riga salvata.
     w.p.awake = true;
     w.until("tornata", |w| w.h.state(&w.p.addr).0);
@@ -396,7 +397,7 @@ fn mouse_che_cambia_indirizzo() {
         w.say(4, &[0x1B, 15, 0, 1, 0x2C, 1, 0xFE, 0xFF, 1]);
         w.turn();
         let got: Vec<_> = w.h.input.drain(..).collect();
-        assert_eq!(got, [(true, [1, 127, 0xFE, 1, 0, 0, 0, 0]), (true, [1, 127, 0, 0, 0, 0, 0, 0]), (true, [1, 46, 0, 0, 0, 0, 0, 0])]);
+        assert_eq!(got, [Input::Mouse([1, 127, 0xFE, 1, 0, 0, 0, 0]), Input::Mouse([1, 127, 0, 0, 0, 0, 0, 0]), Input::Mouse([1, 46, 0, 0, 0, 0, 0, 0])]);
         // Nuovo indirizzo, ma la chiave dice che è lui; uno qualunque no.
         w.p.awake = false;
         w.drop_link(8);

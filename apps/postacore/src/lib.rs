@@ -150,6 +150,8 @@ pub struct Posta {
     /// Di quale messaggio sono (cartella del server, uid) e quale va salvato.
     allegati_di: (u8, u32),
     da_salvare: Option<(u8, u32, usize)>,
+    /// Cosa si è cercato sul server e quali (cartella, uid) ha trovato.
+    trovati: (String, Vec<(u8, u32)>),
     /// L'ultima posta arrivata da avvisare: quando (secondi di qui dal 2000) e «chi: oggetto».
     avviso: Option<(u32, String)>,
     /// Adesso in secondi dal 2000, per l'avviso.
@@ -217,7 +219,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
@@ -336,7 +338,7 @@ impl Posta {
         let mut v: Vec<(u32, String, u32, usize)> = (0..self.msgs.len())
             .filter(|&i| {
                 let m = &self.msgs[i];
-                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
+                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)) || self.trovati.0 == needle && self.trovati.1.contains(&(m.srv.0, m.uid)))
             })
             .map(|i| (0, thread(&self.msgs[i].subj).to_lowercase(), self.msgs[i].t, i))
             .collect();
@@ -634,6 +636,16 @@ impl Posta {
         self.dirty = true;
     }
 
+    /// Invio nella ricerca: quel che non è ancora scaricato (o il testo mai aperto) lo cerca il server.
+    fn cerca_sul_server(&mut self) {
+        let parola = filtri(self.find.as_deref().unwrap_or("")).1.to_lowercase();
+        if self.conto.is_some() && !parola.is_empty() {
+            self.trovati = (parola.clone(), Vec::new());
+            self.linea.cerca = Some((self.folder, parola));
+            self.note = "Cerco anche sul server…";
+        }
+    }
+
     fn start_find(&mut self) {
         self.find.get_or_insert_with(String::new);
         (self.finding, self.page) = (true, false);
@@ -786,6 +798,7 @@ impl Posta {
             match (b, ch) {
                 (27, _) => (self.find, self.finding) = (None, false),
                 (13, _) => {
+                    self.cerca_sul_server();
                     // Ai risultati: il primo si apre.
                     self.finding = false;
                     if self.open.is_none() {

@@ -466,6 +466,8 @@ pub struct Desk {
     pub office_store: Option<crate::app::OfficeStore>,
     /// Dove restano le versioni dei documenti dopo lo spegnimento (`sigilli.rs`).
     pub seals_store: Option<crate::sigilli::Scrive>,
+    /// Le versioni di un documento (nome sotto Documenti) nelle copie automatiche del disco: minuti e contenuto.
+    pub copie_disco: Option<fn(&str) -> Vec<(u32, Vec<u8>)>>,
     pub thumbs: Thumbs,
     pub media: Media,
     suono: crate::suono::Suono,
@@ -880,6 +882,7 @@ impl Desk {
             fs: Fs::new(),
             office_store: None,
             seals_store: None,
+            copie_disco: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             suono: Default::default(),
@@ -7277,6 +7280,23 @@ impl Desk {
             (self.media.volume, self.media.muto) = (v, 0);
         }
         self.scene_ok = false;
+    }
+
+    /// Un tasto del suono, da tastiere e telecomandi (usage HID «consumer»). Il volume va anche a schermo bloccato; un
+    /// passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        use crate::bluetooth::Tasto::*;
+        let suona = self.media.playing;
+        self.cuffie(match usage {
+            0xE9 | 0xEA => Volume((self.media.volume + if usage == 0xE9 { 50 } else { -50 }).clamp(0, 1000)),
+            0xE2 => Muto,
+            0xCD => Suona,
+            0xB0 if !suona => Suona,
+            0xB1 | 0xB7 => Ferma,
+            0xB5 => Avanti,
+            0xB6 => Indietro,
+            _ => return,
+        });
     }
 
     /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
