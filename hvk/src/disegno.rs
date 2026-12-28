@@ -55,6 +55,8 @@ pub struct Disegno<'p> {
     attributi: &'p BTreeMap<u32, Attributo>,
     /// Immagini su cui si disegna.
     uscite: u32,
+    /// La profondità arriva da −w a w, come in OpenGL: il motore la vuole da 0 a w.
+    pub simmetrica: bool,
     passano: Vec<Chi>,
     /// [`Fase`] non può dire di no: ciò che va storto resta qui.
     errore: Cell<Option<Errore>>,
@@ -69,7 +71,7 @@ impl<'p> Disegno<'p> {
         passano.sort_unstable();
         passano.dedup();
         passano.extend(punti.then_some((Some((GROSSO, 0)), 0)));
-        Disegno { vertici, pixel, legami, note, attributi, uscite, passano, errore: Cell::new(None) }
+        Disegno { vertici, pixel, legami, note, attributi, uscite, simmetrica: false, passano, errore: Cell::new(None) }
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
     pub fn colora(&self, quale: u32) -> bool {
@@ -102,7 +104,11 @@ impl Fase for Disegno<'_> {
             None if c.0 == Some((PRIMITIVA, 0)) => v.figura.bits(),
             None => v.g.k(0.0),
         };
-        ([0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0))), self.passano.iter().map(|c| valore(*c)).collect())
+        let mut posto = [0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0)));
+        if self.simmetrica {
+            posto[2] = (posto[2] + posto[3]) * 0.5;
+        }
+        (posto, self.passano.iter().map(|c| valore(*c)).collect())
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let g = p.g;
@@ -125,7 +131,7 @@ impl Fase for Disegno<'_> {
     /// Le distanze da chi taglia.
     fn taglia<'a>(&self, p: &Pixel<'a>) -> Option<B<'a>> {
         let tagliato = |(i, c): (u32, &Chi)| match c.0 {
-            Some((TAGLIO, _)) => Some(p.valore(i, p.qui).lt(0.0)),
+            Some((TAGLIO, _)) => Some(p.sotto_zero(i)),
             Some((ESCLUSO, _)) => [0, 1, 2].map(|k| p.angolo(i, k).bits::<f32>().lt(0.0)).into_iter().reduce(|a, b| a & b),
             _ => None,
         };
@@ -229,7 +235,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             let i = i as u32;
             return Ok(match n.sfuma {
                 _ if n.interno == Some((PRIMITIVA, 0)) => p.angolo(i, 0),
-                Sfuma::Piatto => p.angolo(i, 0),
+                Sfuma::Piatto => p.piatto(i),
                 Sfuma::Liscio => p.valore(i, p.punto(dx, dy)).bits(),
                 Sfuma::Dritto => p.valore(i, p.dritto(dx, dy)).bits(),
             });
@@ -241,7 +247,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             (15, 1) => qui(p.y, p.dentro[1], dy).bits(),
             (15, 2) => p.fondo(dx, dy).bits(),
             (15, _) => p.punto(dx, dy).q.bits(),
-            (NEL_PUNTO, _) => p.punto(dx, dy).nel_punto()[k as usize & 1].bits(),
+            (NEL_PUNTO, _) => p.nel_punto(dx, dy)[k as usize & 1].bits(),
             (17, _) => p.davanti.mask(),
             (CAMPIONE, _) => p.quale.unwrap_or(g.k(0)),
             (POSTO_CAMPIONE, _) => p.dentro[k as usize & 1].bits(),

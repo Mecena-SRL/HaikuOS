@@ -388,6 +388,10 @@ impl App for Messages {
         }
         // «Manda a…» da un'altra app: parte nella conversazione aperta (se non c'è, aspetta che l'utente la apra).
         if crate::messaggi_dati::has_share() {
+            if let Some(id) = crate::messaggi_dati::take_share_to().filter(|&id| self.c.chats.iter().any(|c| c.id == id)) {
+                (self.c.sel, self.c.page) = (Some(id), true);
+                changed = true;
+            }
             let trama = self.c.sel.and_then(|id| self.c.chats.iter().find(|c| c.id == id)).is_some_and(|c| c.chan == Chan::Trama);
             if !trama {
                 self.c.note = "Scegli la conversazione Trama a cui mandarla: l'allegato parte lì".into();

@@ -33,6 +33,11 @@ fn muove_scorre_e_tocca() {
     // Tocco breve con due dita: clic destro e rilascio.
     feed(&[(0, 0), (900, 0)], false, 2_000_000);
     assert_eq!(feed(&[], false, 2_050_000), [[2, 0, 0, 0], [0, 0, 0, 0]]);
+    // Due dita che si allargano: pizzico in avanti, niente scorrimento; che si stringono: indietro.
+    feed(&[(0, 0), (900, 0)], false, 2_500_000);
+    assert_eq!(feed(&[(-450, 0), (1350, 0)], false, 2_510_000), [[8, 0, 0, 2]]);
+    assert_eq!(feed(&[(0, 0), (900, 0)], false, 2_520_000), [[8, 0, 0, -2i8 as u8]]);
+    feed(&[], false, 2_900_000);
     // Premuto: clic sinistro.
     assert_eq!(feed(&[(0, 0)], true, 3_000_000), [[1, 0, 0, 0]]);
 }

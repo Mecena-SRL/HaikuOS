@@ -1,6 +1,6 @@
 //! ext2/3/4 dalla documentazione pubblica (kernel.org, «ext4 disk layout»). Ogni operazione è una
 //! transazione del registro JBD2: se manca la corrente resta il prima o il dopo. Si scrive solo su
-//! ext4 con registro ed estensioni; ext2, ext3 e il resto si leggono soltanto.
+//! ext4 con registro ed estensioni; ext2, ext3 (che si possono formattare) e il resto si leggono soltanto.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -10,7 +10,7 @@ mod format;
 mod journal;
 
 pub use check::{check, repair};
-pub use format::format;
+pub use format::{format, format_as};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;

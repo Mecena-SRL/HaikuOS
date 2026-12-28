@@ -74,12 +74,18 @@ pub enum AppKind {
     Chess,
     Cards,
     Wilkanoid,
+    Ottone,
+    Kart,
+    Avventura,
+    Impero,
+    Taverna,
+    Flipper,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 34] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid];
+pub const ALL_APPS: [AppKind; 40] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -97,6 +103,12 @@ impl AppKind {
             AppKind::Chess => "Scacchi",
             AppKind::Cards => "Carte",
             AppKind::Wilkanoid => "Wilkanoid",
+            AppKind::Ottone => "Ottone",
+            AppKind::Kart => "Kart",
+            AppKind::Avventura => "Avventura",
+            AppKind::Impero => "Impero",
+            AppKind::Taverna => "Taverna",
+            AppKind::Flipper => "Flipper",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
@@ -142,6 +154,7 @@ impl AppKind {
             AppKind::Chess => AppIcon::Chess,
             AppKind::Cards => AppIcon::Cards,
             AppKind::Wilkanoid => AppIcon::Bricks,
+            AppKind::Ottone | AppKind::Kart | AppKind::Avventura | AppKind::Impero | AppKind::Taverna | AppKind::Flipper => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
@@ -190,6 +203,12 @@ impl AppKind {
             AppKind::Chess => "scacchi gioco partita chess",
             AppKind::Cards => "carte napoletane scopa briscola scopone gioco",
             AppKind::Wilkanoid => "wilkanoid mattoni palla gioco arcade",
+            AppKind::Ottone => "ottone platformer salti monete livelli gioco",
+            AppKind::Kart => "kart corsa gara pista macchine gioco",
+            AppKind::Avventura => "avventura ruolo rpg creature sfide mappa gioco",
+            AppKind::Impero => "impero città citta costruire strategia gioco",
+            AppKind::Taverna => "taverna carte gwent mazzo duello gioco",
+            AppKind::Flipper => "flipper pinball pallina gioco lamplight",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
@@ -271,6 +290,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     } else if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("hgame") {
         // Un gioco di Haiku Studio.
         AppKind::Studio
+    } else if matches!(k, Kind::Office(_)) && crate::importa::di_testo(name) {
+        // Un testo in un'altra codifica.
+        AppKind::Editor
     } else {
         app_for(k)
     }
@@ -280,7 +302,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
-    let text = matches!(k, Kind::Text(_) | Kind::Code(_));
+    let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
     for (a, si) in [(AppKind::Diapason, note), (AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
@@ -1102,6 +1124,16 @@ pub trait App {
     }
     /// Porta l'app a una sezione (es. pannello delle Impostazioni).
     fn goto(&mut self, _what: &str) {}
+    /// Chi disegna da sé le pagine da stampare (i PDF): quante sono, 0 finché non lo sa.
+    fn fogli(&self) -> Option<usize> {
+        None
+    }
+    /// Chiede la fascia `n` della pagina, alla risoluzione `dpi`; arriva da `fascia_stampa`.
+    fn chiedi_fascia(&mut self, _pagina: usize, _n: u32, _dpi: u32) {}
+    /// La fascia chiesta, se è arrivata: pixel 0x00RRGGBB.
+    fn fascia_stampa(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     /// File selezionato (per l'anteprima rapida con Spazio).
     fn selected(&self) -> Option<Id> {
         None
@@ -1147,6 +1179,11 @@ pub trait App {
     }
     /// File lasciati su questo foglio, nella cartella `dir` detta da `posa`: si spostano, o si copiano.
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
+    /// Vero se i file lasciati in (x, y) se li prende l'app: li riceve con `molla`. Se no si aprono con lei.
+    fn prende(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    fn molla(&mut self, _cx: &mut Ctx, _ids: &[Id], _x: i32, _y: i32) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false

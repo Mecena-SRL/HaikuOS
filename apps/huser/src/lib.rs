@@ -47,6 +47,7 @@ mod dc;
 mod dlg;
 mod files;
 mod folder;
+mod drag;
 mod draw;
 mod dsound;
 mod dwrite;
@@ -255,6 +256,10 @@ pub struct State {
     pub tips: Vec<Hwnd>,
     /// Chi vuole sapere le cose prima degli altri, il più nuovo in fondo (`hook.rs`).
     pub hooks: Vec<hook::Hook>,
+    /// Chi riceve quello che si trascina, e se il programma sta portando qualcosa (`drag.rs`).
+    pub targets: Vec<drag::Target>,
+    pub carrying: bool,
+    pub landing: Option<drag::Landing>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -290,6 +295,9 @@ static mut STATE: State = State {
     kinds: [0; 2],
     tips: Vec::new(),
     hooks: Vec::new(),
+    targets: Vec::new(),
+    carrying: false,
+    landing: None,
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.

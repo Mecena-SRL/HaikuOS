@@ -35,8 +35,8 @@ Un motore solo sotto, e per ogni sistema la porta che i suoi programmi già cerc
 
 | Chi | Cerca | Da noi |
 |---|---|---|
-| Linux | Vulkan | **nostro** (`hvk/`): c'è la 1.0 quasi intera |
-| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan |
+| Linux | Vulkan | **nostro** (`hvk/`): c'è la 1.0, e della 1.1-1.3 ciò che chiede Zink |
+| | OpenGL, OpenCL | Zink e rusticl di Mesa (MIT) sopra il nostro Vulkan: OpenGL 2.1 gira |
 | | VA-API, Vulkan Video | nostre, sopra `prisma` e i circuiti della scheda |
 | Windows | DirectX 8-11 | DXVK (zlib). La 3.0 (giugno 2026) vuole Vulkan 1.4 e preferisce i descrittori in memoria (`VK_EXT_descriptor_heap`) |
 | | DirectX 12 | vkd3d-proton 3.1 (LGPL: si scarica, non si copia qui); coi raggi, fino a DXR 1.2 |
@@ -53,7 +53,7 @@ bordi lisci.
 
 | Cosa | Chi la chiede | Come |
 |---|---|---|
-| Passate senza dichiararle, tempi come numeri, indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
+| Indirizzi veri, descrittori indicizzati o in memoria | Vulkan 1.2-1.4, DXVK 3, Blender 5 | I nostri descrittori sono già numeri in memoria: `VK_EXT_descriptor_heap` è la nostra forma |
 | Numeri da 8, 16 e 64 bit | DXVK 3, Unreal (Nanite) | Prima nel traduttore, con due registri da 32; poi un'operazione della lingua, da concordare coi driver |
 | Triangoli fatti da altri programmi: geometria, tassellazione, mesh | OpenGL 3.2 e 4, DirectX 10-12, Blender | Un giro di calcolo in più che scrive vertici in memoria, prima di `triangoli` |
 | Disegni che la scheda si dà da sola | DirectX 12, Unreal | Un lancio col numero di fili letto da memoria (nuovo `Cmd`, coi driver) |

@@ -6,8 +6,9 @@ use crate::text::Error;
 use crate::zip;
 
 pub enum Pezzo<'a> {
-    Titolo(&'a [u8]),
-    Testo(&'a [u8]),
+    /// Titolo e testo, col carattere scelto (vuoto: quello del tema).
+    Titolo(&'a [u8], &'a str),
+    Testo(&'a [u8], &'a str),
     Nota(&'a [u8]),
     Oggetto(Oggetto<'a>),
 }
@@ -50,6 +51,28 @@ fn riempimento(xml: &[u8], nome: &[u8]) -> Option<u32> {
         return u32::from_str_radix(core::str::from_utf8(v.get(..6)?).ok()?, 16).ok();
     }
     None
+}
+
+/// Il primo carattere detto dagli stili dei pezzi di `e`, com'è scritto nell'XML.
+fn carattere<'a>(xml: &'a [u8], mut e: &[u8]) -> &'a str {
+    while let Some(i) = find(e, b"text:style-name=\"") {
+        e = &e[i + 17..];
+        let nome = &e[..e.iter().position(|&b| b == b'"').unwrap_or(0)];
+        let mut da = 0;
+        while let Some(i) = find(&xml[da..], b"style:name=\"") {
+            da += i + 12;
+            if !xml[da..].strip_prefix(nome).is_some_and(|r| r.first() == Some(&b'"')) {
+                continue;
+            }
+            let s = &xml[da..];
+            let s = &s[..find(s, b"</style:style>").unwrap_or(0)];
+            let v = [&b"style:font-name=\""[..], b"fo:font-family=\""].iter().find_map(|a| Some(&s[find(s, a)? + a.len()..]));
+            if let Some(v) = v.and_then(|v| v.split(|&b| b == b'"').next()) {
+                return core::str::from_utf8(v).unwrap_or("");
+            }
+        }
+    }
+    ""
 }
 
 /// L'elemento che comincia in `i` (dove c'è `<nome`), fino alla sua chiusura.
@@ -117,8 +140,8 @@ pub fn read_odp(odp: &[u8], scratch: &mut [u8], text: &mut [u8], mut f: impl FnM
         let apre = apre.strip_suffix(b"/").unwrap_or(apre);
         let len = read_odt(e, text).unwrap_or(0);
         match attr(apre, b"presentation:class") {
-            Some(b"title") => f(k, Pezzo::Titolo(&text[..len])),
-            Some(b"outline" | b"subtitle") => f(k, Pezzo::Testo(&text[..len])),
+            Some(b"title") => f(k, Pezzo::Titolo(&text[..len], carattere(xml, e))),
+            Some(b"outline" | b"subtitle") => f(k, Pezzo::Testo(&text[..len], carattere(xml, e))),
             _ if find(e, b"<table:table").is_some() => {
                 let (mut o, mut j, mut righe, mut celle) = (0, 0, 0, 0);
                 while let Some(p) = e[j..].iter().position(|&b| b == b'<') {
@@ -163,7 +186,8 @@ pub fn read_odp(odp: &[u8], scratch: &mut [u8], text: &mut [u8], mut f: impl FnM
                 let stile = attr(apre, b"draw:style-name").unwrap_or(b"");
                 let colore = riempimento(xml, stile);
                 let su = |v: i64, di: i64, a: i64| (v.clamp(-4 * di, 4 * di) * a / di) as i32;
-                let mut o = Oggetto { forma: RETT, x: su(x, lato.0, 960), y: su(y, lato.1, 540), w: su(w, lato.0, 960), h: su(h, lato.1, 540), colore: colore.unwrap_or(0), testo: &text[..len], media: b"", stile: Default::default() };
+                let suo = crate::slides::Stile { carattere: carattere(xml, e), ..Default::default() };
+                let mut o = Oggetto { forma: RETT, x: su(x, lato.0, 960), y: su(y, lato.1, 540), w: su(w, lato.0, 960), h: su(h, lato.1, 540), colore: colore.unwrap_or(0), testo: &text[..len], media: b"", stile: suo };
                 if linea {
                     let freccia = find(xml, b"draw:marker-end=").is_some() && find(e, b"draw:marker").is_some();
                     o.forma = if freccia { FRECCIA } else { LINEA };
@@ -201,20 +225,20 @@ mod tests {
 
     #[test]
     fn titolo_testo_note_e_forme() {
-        let content = br##"<x><style:style style:name="gr1"><style:graphic-properties draw:fill="solid" draw:fill-color="#208f5a"/></style:style><draw:page><draw:frame presentation:class="title" svg:x="1cm"><draw:text-box><text:p>Uno</text:p></draw:text-box></draw:frame><draw:custom-shape draw:style-name="gr1" svg:x="14cm" svg:y="0cm" svg:width="7cm" svg:height="5.25cm"><text:p>a</text:p><draw:enhanced-geometry draw:type="ellipse"/></draw:custom-shape><draw:line svg:x1="0cm" svg:y1="1cm" svg:x2="28cm" svg:y2="1cm"/><presentation:notes><draw:frame presentation:class="notes"><text:p>nota</text:p></draw:frame></presentation:notes></draw:page><draw:page/></x>"##;
+        let content = br##"<x><style:style style:name="P1"><style:text-properties fo:font-family="Lato"/></style:style><style:style style:name="gr1"><style:graphic-properties draw:fill="solid" draw:fill-color="#208f5a"/></style:style><draw:page><draw:frame presentation:class="title" svg:x="1cm"><draw:text-box><text:p text:style-name="P1">Uno</text:p></draw:text-box></draw:frame><draw:custom-shape draw:style-name="gr1" svg:x="14cm" svg:y="0cm" svg:width="7cm" svg:height="5.25cm"><text:p>a</text:p><draw:enhanced-geometry draw:type="ellipse"/></draw:custom-shape><draw:line svg:x1="0cm" svg:y1="1cm" svg:x2="28cm" svg:y2="1cm"/><presentation:notes><draw:frame presentation:class="notes"><text:p>nota</text:p></draw:frame></presentation:notes></draw:page><draw:page/></x>"##;
         let entries: [(&[u8], &[u8]); 2] = [(b"styles.xml", b"<x/>"), (b"content.xml", content)];
         let (mut file, mut work, mut text) = ([0; 4096], [0; 4096], [0; 64]);
         let n = zip::write(&entries, &mut file).unwrap();
         let mut visto = std::string::String::new();
         let pagine = read_odp(&file[..n], &mut work, &mut text, |k, p| {
             visto += &match p {
-                Pezzo::Titolo(t) => std::format!("{k}T{};", core::str::from_utf8(t).unwrap()),
-                Pezzo::Testo(_) => "?".into(),
+                Pezzo::Titolo(t, c) => std::format!("{k}T{}{c};", core::str::from_utf8(t).unwrap()),
+                Pezzo::Testo(..) => "?".into(),
                 Pezzo::Nota(t) => std::format!("{k}N{};", core::str::from_utf8(t).unwrap()),
                 Pezzo::Oggetto(o) => std::format!("{k}O{} {} {}x{} {:x};", o.forma, o.x, o.w, o.h, o.colore),
             };
         });
         assert_eq!(pagine, Ok(2));
-        assert_eq!(visto, "0TUno;0O3 480 240x135 208f5a;0O4 0 960x0 404040;0Nnota;");
+        assert_eq!(visto, "0TUnoLato;0O3 480 240x135 208f5a;0O4 0 960x0 404040;0Nnota;");
     }
 }

@@ -318,6 +318,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
@@ -351,6 +355,8 @@ dependencies = [
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
+ "haiku-tbolt",
+ "haiku-virtio",
  "haudio",
 ]
 
@@ -591,6 +597,7 @@ dependencies = [
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 
@@ -646,6 +653,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-tbolt"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-telefono"

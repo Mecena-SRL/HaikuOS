@@ -152,10 +152,14 @@ impl Calcolo {
         self.versioni.scegli(d, gruppi, |note| d.traduci(&calcolo(self.programma.p(), &self.legami, note)?))
     }
 }
-/// Fa le pipeline di un elenco. Chi non riesce resta a zero.
-pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -> Result<Pipeline, Errore>) -> VkResult {
+/// Fa le pipeline di un elenco. Chi non riesce resta a zero, e chi la voleva solo già pronta la richiede: di pronte non ne teniamo.
+pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, come: impl Fn(&T) -> VkPipelineCreateFlags, f: impl Fn(&T) -> Result<Pipeline, Errore>) -> VkResult {
     let mut esito = VK_SUCCESS;
     for (k, i) in fila(i, n).iter().enumerate() {
+        if come(i) & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0 {
+            (*p.add(k), esito) = (0, VK_PIPELINE_COMPILE_REQUIRED);
+            continue;
+        }
         *p.add(k) = f(i).map(nuovo).unwrap_or_else(|e| {
             dire(|| format!("programma non tradotto: {e:?}"));
             esito = VK_ERROR_UNKNOWN;
@@ -166,14 +170,14 @@ pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -
 }
 pub unsafe extern "system" fn vkCreateComputePipelines(d: VkDevice, _: VkPipelineCache, n: u32, i: *const VkComputePipelineCreateInfo, _: Ali, p: *mut VkPipeline) -> VkResult {
     let d = di::<Dispositivo>(d as u64);
-    tutte(i, n, p, |i| Calcolo::nuovo(d, i).map(Pipeline::Calcolo))
+    tutte(i, n, p, |i| i.flags, |i| Calcolo::nuovo(d, i).map(Pipeline::Calcolo))
 }
 pub unsafe extern "system" fn vkDestroyPipeline(d: VkDevice, p: VkPipeline, _: Ali) {
     if p != 0 {
         let mut gpu = di::<Dispositivo>(d as u64).gpu.clone();
         match *Box::from_raw(p as *mut Pipeline) {
             Pipeline::Calcolo(c) => c.versioni.libera(|p| _ = gpu.drop_pipeline(p)),
-            Pipeline::Disegno(g) => g.versioni.into_iter().for_each(|v| v.libera(|p| p.libera(&mut gpu))),
+            Pipeline::Disegno(g) => g.libera(&mut gpu),
         }
     }
 }

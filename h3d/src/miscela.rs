@@ -32,19 +32,34 @@ pub enum Conto {
     Minimo,
     Massimo,
 }
-/// Peso del nuovo, peso di ciò che c'è sotto, e che cosa se ne fa: per i tre colori e per l'alfa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Miscela(pub [(Peso, Peso, Conto); 2]);
+pub enum Miscela {
+    /// Peso del nuovo, peso di ciò che c'è sotto, e che cosa se ne fa: per i tre colori e per l'alfa.
+    Pesi([(Peso, Peso, Conto); 2]),
+    /// Un'operazione fra i bit del nuovo e quelli di ciò che c'è sotto. Uno per caso, dal più basso: accesi tutti e due, solo il nuovo,
+    /// solo quello sotto, nessuno (come `VkLogicOp`). I float e sRGB non si toccano: resta il nuovo.
+    Bit(u32),
+}
 
 impl Miscela {
     /// Un vetro: il nuovo per la sua alfa, sopra ciò che c'è.
     pub const VETRO: Miscela = {
         let sotto = Peso::MenoAlfa(Chi::Nuovo);
-        Miscela([(Peso::Alfa(Chi::Nuovo), sotto, Conto::Somma), (Peso::Uno, sotto, Conto::Somma)])
+        Miscela::Pesi([(Peso::Alfa(Chi::Nuovo), sotto, Conto::Somma), (Peso::Uno, sotto, Conto::Somma)])
     };
 
     /// `limita` tiene nuovo, fisso, pesi e risultato fra i numeri che l'immagine sa tenere.
-    fn mescola<'a>(&self, g: &'a Writer, s: [F<'a>; 4], d: [F<'a>; 4], fisso: [F<'a>; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
+    fn mescola<'a>(&self, g: &'a Writer, formato: &Formato, s: [F<'a>; 4], d: [F<'a>; 4], fisso: [F<'a>; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
+        let pesi = match self {
+            Miscela::Pesi(p) => p,
+            Miscela::Bit(_) if matches!(formato.numeri, Numeri::Float | Numeri::Srgb) => return s,
+            Miscela::Bit(casi) => {
+                let [s, d] = [s, d].map(|c| formato.scrivi(g, c.map(|v| v.bits()), 15));
+                let caso = |k: u32, v: U<'a>| if casi >> k & 1 != 0 { v } else { g.k(0) };
+                let tutti = s.iter().zip(&d).map(|((s, _), (d, _))| caso(0, *s & *d) | caso(1, *s & !*d) | caso(2, !*s & *d) | caso(3, !(*s | *d)));
+                return formato.leggi(g, &tutti.collect::<Vec<_>>()).map(|v| v.bits());
+            }
+        };
         let (s, fisso) = (s.map(&limita), fisso.map(&limita));
         let di = |c: Chi| match c {
             Chi::Nuovo => s,
@@ -52,7 +67,7 @@ impl Miscela {
             Chi::Fisso => fisso,
         };
         core::array::from_fn(|k| {
-            let (a, b, conto) = self.0[k / 3];
+            let (a, b, conto) = pesi[k / 3];
             let peso = |p: Peso| match p {
                 Peso::Zero => None,
                 Peso::Uno => Some(g.k(1.0f32)),
@@ -93,7 +108,7 @@ impl Uscita {
             Numeri::Snorm => v.clamp(-1.0, 1.0),
             _ => v,
         };
-        let v = self.miscela.map_or(nuovo, |m| m.mescola(g, nuovo, sotto, fisso, limita));
+        let v = self.miscela.map_or(nuovo, |m| m.mescola(g, &self.formato, nuovo, sotto, fisso, limita));
         // Come lo rileggerà il triangolo dopo: ciò che l'immagine non tiene non cambia (l'alfa di chi non ce l'ha è sempre 1), e sotto i 16
         // bit i float non hanno il segno.
         core::array::from_fn(|k| match self.formato.canali[k].1 {

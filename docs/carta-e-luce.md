@@ -427,19 +427,22 @@ Limiti: la grafica ha solo costruttore e id PCI (i nomi dei chip chiedono un ele
 
 Ivan (28/12/2026): un thread per app, per renderla perfetta. Prima tappa (21/12): mostrare solo i sette caratteri veri, con prova, alfabeto, misure e licenza.
 
-**Ripiego per tutto il sistema** (`desk/src/riserva.rs`). Ciò che il carattere scelto non ha si cerca, nell'ordine: monospazio, caratteri installati, caratteri delle pagine web (Liberation, DejaVu ridotto, Twemoji), cinese-giapponese-coreano (WenQuanYi Micro Hei ridotto, Apache 2.0, 1,2 MB in WOFF2, scompattato al primo ideogramma). Emoji a colori, anche con tono, famiglie unite e bandiere. Ebraico e arabo si vedono da destra, le lettere arabe legate (`desk/src/bidi.rs`).
+**Ripiego per tutto il sistema** (`desk/src/riserva.rs`). Ciò che il carattere scelto non ha si cerca, nell'ordine: monospazio, caratteri installati, caratteri delle pagine web (Liberation, DejaVu ridotto, Twemoji), cinese-giapponese-coreano (WenQuanYi Micro Hei ridotto, Apache 2.0, 1,2 MB in WOFF2, scompattato al primo ideogramma, una volta sola: lo usano anche le pagine del Browser). Emoji a colori, anche con tono, famiglie unite e bandiere. Ebraico e arabo si vedono da destra, le lettere arabe legate (`desk/src/bidi.rs`).
 
 **C'è**
 - I sette dell'interfaccia e i tre di riserva, ognuno con un saggio nei suoi segni.
 - «Simboli ed emoji»: undici gruppi; clic o frecce e Invio copiano (vassoio Super+V), Tab cambia gruppo.
 - File TTF, OTF, WOFF, WOFF2: si aprono da File, si provano, si installano (Invio) in `Documenti/Caratteri` e si rimuovono (Canc). Fino a 4 MB l'uno; restano dopo il riavvio. Gli installati valgono anche come ripiego per tutte le app.
+- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`. Griglia: menu Carattere, per le celle scelte, a schermo e sulla carta.
+- Il nome del carattere resta nei file Word, Writer, PowerPoint, Excel e Calc; aprendo un file Impress non si perde.
 - File rovinati: stesso lettore del Browser, provato con 2 milioni di file alterati a caso (`file_rovinati`, `GIRI=2000000`).
 
 **Manca**
-- Scegliere un carattere installato nei menu di Carta, Griglia e Scena.
+- Scena: la famiglia non si sceglie per singole parole.
+- Il grassetto di una famiglia senza il suo file grassetto è finto; il corsivo è sempre inclinato a mano.
 - Ricerca di un simbolo per nome (servirebbe la tabella dei nomi Unicode).
 - Nel testo scritto in ebraico o arabo il cursore segue l'ordine di scrittura, non quello che si vede; algoritmo bidirezionale ridotto.
-- Altri alfabeti (devanagari, thai, …) e ripiego nel Terminale a celle larghe (thread del Terminale).
+- Altri alfabeti (devanagari, thai, …).
 - Caratteri CFF2/COLR 1/bitmap a colori (CBDT, sbix) installati: si leggono solo contorni TrueType e CFF.
 
 **Scelto di non fare**: cambiare il carattere dell'interfaccia; isolare il lettore in un processo a parte (è Rust senza `unsafe`; con la scrivania fuori dal kernel un arresto non ferma più la macchina).

@@ -347,6 +347,10 @@ impl Finestra {
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
         (self.id, self.sua, self.detta) = (w.0, (w.1, w.2), (w.1, w.2));
+        // Quella di prima aveva tutto lo schermo: se ne esce, e poi si prende la misura di questa.
+        if core::mem::take(&mut self.intero) {
+            self.chiede.push(Chiede::Intero(false));
+        }
         self.chiede.push(Chiede::Misura(w.1, w.2, true));
     }
 
@@ -616,6 +620,19 @@ impl App for Finestra {
             self.dove = (0, 0, 0);
         }
         core::mem::replace(&mut self.visto, visto) != visto
+    }
+
+    fn prende(&self, x: i32, y: i32) -> bool {
+        self.r.contains(x, y) && self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.drops)
+    }
+
+    fn molla(&mut self, cx: &mut Ctx, ids: &[Id], x: i32, y: i32) {
+        let (id, x, y) = self.sotto(x, y);
+        let mut g = self.g.borrow_mut();
+        let Some(r) = &mut g.run else { return };
+        // Da adesso il programma vede questi.
+        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        g.manda(id, Event::Drop { x, y });
     }
 
     fn give(&mut self, f: Id) -> bool {

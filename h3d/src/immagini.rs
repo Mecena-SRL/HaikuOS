@@ -361,7 +361,8 @@ impl<'a> Vista<'a> {
                     due(0) | due(8) << 8
                 })
                 .concat();
-                let (tx, ty) = ((pesi[0] * 256.0).u(), pesi.get(1).map_or(g.k(0), |t| (*t * 256.0).u()));
+                // Arrotondati: chi è proprio su un pixel, a meno di un soffio, prende solo quello.
+                let [tx, ty] = [0, 1].map(|k| pesi.get(k).map_or(g.k(0), |t| t.mad(256.0, 0.5).u()));
                 let d = tx * ty >> 8;
                 let quattro = |w: &[U<'a>]| {
                     let pesi = [256 - tx - ty + d, tx - d, ty - d, d];

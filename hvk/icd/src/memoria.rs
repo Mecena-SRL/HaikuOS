@@ -64,7 +64,13 @@ pub unsafe extern "system" fn vkMapMemory(d: VkDevice, m: VkDeviceMemory, da: Vk
     *p = di::<Dispositivo>(d as u64).posto(di::<Memoria>(m).da + da).cast();
     VK_SUCCESS
 }
+pub unsafe extern "system" fn vkMapMemory2KHR(d: VkDevice, i: *const VkMemoryMapInfoKHR, p: *mut *mut c_void) -> VkResult {
+    vkMapMemory(d, (*i).memory, (*i).offset, (*i).size, (*i).flags, p)
+}
 pub unsafe extern "system" fn vkUnmapMemory(_: VkDevice, _: VkDeviceMemory) {}
+pub unsafe extern "system" fn vkUnmapMemory2KHR(_: VkDevice, _: *const VkMemoryUnmapInfoKHR) -> VkResult {
+    VK_SUCCESS
+}
 pub unsafe extern "system" fn vkFlushMappedMemoryRanges(_: VkDevice, _: u32, _: *const VkMappedMemoryRange) -> VkResult {
     VK_SUCCESS
 }

@@ -336,14 +336,15 @@ impl Win {
         n
     }
 
-    /// Misura del pezzo che comincia ad `a`, se è davvero un pezzo di heap in uso.
-    fn size(mem: &mut Mem, a: u64) -> Option<u64> {
+    /// Quanto posto ha il pezzo che comincia ad `a`, se è davvero un pezzo di heap in uso, e quanto ne aveva chiesto il programma
+    /// (c'è chi ci conta: `HeapSize` dice quello).
+    fn size(mem: &mut Mem, a: u64) -> Option<(u64, u64)> {
         let h = a.checked_sub(HEAD)?;
-        (mem.u64(h + 8).ok()? == h ^ MARK).then(|| mem.u64(h).ok()).flatten()
+        (mem.u64(h + 8).ok()? == h ^ MARK).then(|| mem.u64(h).ok()).flatten().map(|v| (v & 0xFFFF_FFFF, v >> 32))
     }
 
-    fn alloc(&mut self, mem: &mut Mem, n: u64, zero: bool) -> Option<u64> {
-        let n = (n.checked_add(HEAD + 15).filter(|&n| n < 1 << 32)? & !15).max(2 * HEAD);
+    fn alloc(&mut self, mem: &mut Mem, want: u64, zero: bool) -> Option<u64> {
+        let n = (want.checked_add(HEAD + 15).filter(|&n| n < 1 << 32)? & !15).max(2 * HEAD);
         let (size, a) = match self.sizes.range((n, 0)..).next() {
             Some(&(_, a)) => (self.unhole(a), a),
             None => {
@@ -365,12 +366,12 @@ impl Win {
                 }
             }
         }
-        mem.write(a, &pack(&[(n - HEAD, 8), (a ^ MARK, 8)])).ok()?;
+        mem.write(a, &pack(&[(n - HEAD, 4), (want, 4), (a ^ MARK, 8)])).ok()?;
         Some(a + HEAD)
     }
 
     fn release(&mut self, mem: &mut Mem, a: u64) -> bool {
-        let Some(n) = Self::size(mem, a) else { return a == 0 };
+        let Some((n, _)) = Self::size(mem, a) else { return a == 0 };
         let (mut a, mut n) = (a - HEAD, n.saturating_add(HEAD));
         if mem.write(a + 8, &[0; 8]).is_err() || self.holes.len() >= HOLES {
             return true;
@@ -793,9 +794,9 @@ impl Session {
                     }
                     return Ok(v.len() as u64 / 2);
                 }
-                // I file che la persona ha scelto, uno per riga.
-                if a[1] == 12 {
-                    let v = wide(&self.screen.picked.iter().map(|p| to_win(p)).collect::<Vec<_>>().join("\n"));
+                // I file che la persona ha scelto, o lasciato su una finestra (18), uno per riga.
+                if matches!(a[1], 12 | 18) {
+                    let v = wide(&if a[1] == 12 { &self.screen.picked } else { &self.screen.dropped }.iter().map(|p| to_win(p)).collect::<Vec<_>>().join("\n"));
                     let n = v.len().min(a[3].min(1 << 20) as usize * 2);
                     self.m(t)?.write(a[2], &v[..n])?;
                     return Ok(v.len() as u64 / 2);
@@ -844,6 +845,7 @@ impl Session {
                     14 => self.screen.zoom = Some((id, a[2] != 0)),
                     15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
                     16 => x.full = a[2] != 0,
+                    17 => x.drops = a[2] != 0,
                     _ => {}
                 }
                 1
@@ -922,11 +924,15 @@ impl Session {
             // ---- Memoria ----
             "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
             "HeapFree" => win.release(self.m(t)?, a[2]) as u64,
-            "HeapSize" => Win::size(self.m(t)?, a[2]).unwrap_or(BAD),
+            "HeapSize" => Win::size(self.m(t)?, a[2]).map_or(BAD, |s| s.1),
             "HeapReAlloc" => {
                 let mem = self.m(t)?;
-                let Some(old) = Win::size(mem, a[2]) else { fail!(87, 0) };
-                if a[3] <= old {
+                let Some((room, old)) = Win::size(mem, a[2]) else { fail!(87, 0) };
+                if a[3] <= room {
+                    mem.write(a[2] - HEAD + 4, &(a[3] as u32).to_le_bytes())?;
+                    for o in (old..a[3]).step_by(CHUNK as usize).filter(|_| a[1] & 8 != 0) {
+                        mem.write(a[2] + o, &vec![0; (a[3] - o).min(CHUNK) as usize])?;
+                    }
                     a[2]
                 } else if let Some(new) = win.alloc(mem, a[3], a[1] & 8 != 0) {
                     for o in (0..old).step_by(CHUNK as usize) {

@@ -206,6 +206,11 @@ impl State {
     }
 
     fn mouse(&mut self, r: &[u8]) {
+        // Il pizzico del trackpad arriva alla scrivania come Ctrl e rotella.
+        let pizzico = r[0] & haiku_usb::trackpad::PIZZICO != 0 && self.wheel;
+        if pizzico {
+            self.key(0x1D, false);
+        }
         let (dx, dy) = (r[1] as i8, (r[2] as i8).saturating_neg());
         let b0 = 0x08 | r[0] & 7 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
         for b in [b0, dx as u8, dy as u8] {
@@ -214,6 +219,9 @@ impl State {
         if self.wheel {
             let z = r.get(3).map_or(0, |&w| (w as i8).saturating_neg().clamp(-8, 7));
             self.q.push_back((z as u8 & 0x0F, true));
+        }
+        if pizzico {
+            self.key(0x1D, true);
         }
     }
 }

@@ -10,13 +10,14 @@
 //! (`put`).
 //!
 //! Tutte le app stanno in un solo spazio di indirizzi: i limiti dei buffer li controlla il programma,
-//! che fuori legge zero e non scrive. Gli argomenti stanno nel buffer costante 0: `Kernel::words`
-//! parole (primo filo, primo blocco, parametri), quanti fili, `Kernel::bufs` descrittori (`buffer`).
+//! che fuori legge zero e non scrive. Gli argomenti (`Kernel::args`) stanno nel buffer costante 0: primo
+//! filo, primo blocco e parametri, quanti fili, poi l'indirizzo di ogni buffer e quanti byte ha ognuno.
 //!
 //! Senza memoria del blocco né barriere il blocco del programma non conta: ogni gruppo ha 128 fili, e
 //! quelli di troppo si fermano subito. `Kernel::width` dice sempre quanti fili porta un gruppo.
 
 mod sm50;
+mod sm70;
 
 use crate::opt::{self, Target};
 use crate::shape::{self, Near, Shapes};
@@ -28,17 +29,27 @@ use alloc::{vec, vec::Vec};
 pub enum Arch {
     Maxwell,
     Pascal,
+    Turing,
+    Ampere,
 }
+
+/// Ciò che le schede sanno fare da sé.
+const TARGET: Target = Target {
+    // Hanno seno e coseno, ma perdono precisione lontano da zero.
+    native: |o| !matches!(o, Op::Un(U::FNeg | U::FAbs | U::FSin | U::FCos, ..) | Op::Bin(B::IDiv | B::Rem | B::IRem, ..)),
+    imm: |o| matches!(o, Op::Const(..) | Op::Param(..) | Op::Sys(..)),
+    flat: true,
+};
 
 /// Un programma tradotto e ciò che serve a lanciarlo.
 pub struct Kernel {
     pub code: Vec<u32>,
     /// Fili di un gruppo.
     pub width: u32,
-    /// Parole degli argomenti prima del numero dei fili, e quanti descrittori dopo.
-    pub words: u32,
-    pub bufs: u32,
     arch: Arch,
+    /// Parole degli argomenti prima del numero dei fili, e quanti buffer dopo.
+    words: u32,
+    bufs: u32,
     /// Registri di un filo, byte della memoria del blocco, se i fili si aspettano.
     regs: u32,
     shared: u32,
@@ -50,16 +61,33 @@ pub const HEAD: u32 = 2;
 /// Byte della pila dei rami per ogni gruppo di 32 fili: sedici rami uno dentro l'altro, tre segni l'uno.
 pub const STACK: u32 = 0x800;
 
-/// Il descrittore di un buffer: dove sta e quanti byte ha (a parole intere; zero = non c'è).
-pub fn buffer(va: u64, bytes: u32) -> [u32; 3] {
-    [va as u32, (va >> 32) as u32, bytes & !3]
+/// La parola degli argomenti con l'indirizzo del primo buffer: di 64 bit, a un posto pari.
+fn table(words: u32) -> u32 {
+    (words + 1).next_multiple_of(2)
 }
 
 impl Kernel {
-    /// Il descrittore di un lancio: 1.7 nel Maxwell (`clb1c0qmd.h`), 2.1 nel Pascal (`clc0c0qmd.h`).
-    /// `at` è il posto del codice nella regione dei programmi, `args` l'indirizzo degli argomenti, multiplo
-    /// di 256.
-    pub fn launch(&self, at: u32, args: u64, groups: u32) -> [u32; 64] {
+    /// Parole degli argomenti di un lancio.
+    pub fn size(&self) -> usize {
+        (table(self.words) + 3 * self.bufs) as usize
+    }
+
+    /// Gli argomenti di un lancio, in `to` lungo `size` e già a zero: `words` sono primo filo, primo blocco e
+    /// parametri, `bufs` dove sta ogni buffer e quanti byte ha (contano le parole intere).
+    pub fn args(&self, to: &mut [u32], words: &[u32], threads: u32, bufs: impl Iterator<Item = (u64, u32)>) {
+        let (n, at) = (self.bufs as usize, table(self.words) as usize);
+        to[..self.words as usize].iter_mut().zip(words).for_each(|(t, w)| *t = *w);
+        to[self.words as usize] = threads;
+        for (b, (va, bytes)) in bufs.take(n).enumerate() {
+            to[at + 2 * b..][..2].copy_from_slice(&[va as u32, (va >> 32) as u32]);
+            to[at + 2 * n + b] = bytes & !3;
+        }
+    }
+
+    /// Il descrittore di un lancio: 1.7 nel Maxwell (`clb1c0qmd.h`), 2.1 nel Pascal (`clc0c0qmd.h`), 2.2 nel
+    /// Turing (`clc3c0qmd.h`), 3.0 nell'Ampere (`clc6c0qmd.h`). `at` è l'indirizzo del codice, che fino al
+    /// Pascal si conta dall'inizio della regione dei programmi, `args` quello degli argomenti, multiplo di 256.
+    pub fn launch(&self, at: u64, args: u64, groups: u32) -> [u32; 64] {
         let mut q = [0; 64];
         let mut put = |rows: &[(usize, u32, u32)]| {
             for &(lo, bits, v) in rows {
@@ -67,9 +95,8 @@ impl Kernel {
                 q[lo / 32] |= v << (lo % 32);
             }
         };
+        let (args_hi, size) = ((args >> 32) as u32, self.size().div_ceil(4) as u32);
         put(&[
-            (256, 32, at),                     // PROGRAM_OFFSET
-            (366, 1, 1),                       // RELEASE_MEMBAR_TYPE: FE_SYSMEMBAR
             (368, 2, 1),                       // CWD_MEMBAR_TYPE: L1_SYSMEMBAR
             (378, 1, 1),                       // API_VISIBLE_CALL_LIMIT: NO_CHECK
             (384, 32, groups),                 // CTA_RASTER_WIDTH, HEIGHT
@@ -80,8 +107,18 @@ impl Kernel {
             (624, 16, 1),
             (640, 1, 1),                       // CONSTANT_BUFFER_VALID(0)
         ]);
-        // Gli argomenti, a pezzi da 16 byte.
-        let size = (self.words + 1 + 3 * self.bufs).div_ceil(4);
+        if self.arch < Arch::Ampere {
+            put(&[(366, 1, 1)]);               // RELEASE_MEMBAR_TYPE: FE_SYSMEMBAR
+        }
+        if self.arch < Arch::Turing {
+            put(&[(256, 32, at as u32)]);      // PROGRAM_OFFSET
+        } else {
+            put(&[
+                (1536, 32, at as u32),         // PROGRAM_ADDRESS
+                (1568, 17, (at >> 32) as u32),
+                (648, 9, self.regs),           // REGISTER_COUNT_V
+            ]);
+        }
         if self.arch == Arch::Maxwell {
             put(&[
                 (432, 16, 1),                  // CTA_RASTER_DEPTH
@@ -89,25 +126,48 @@ impl Kernel {
                 (580, 4, 1),
                 (669, 3, self.shared.div_ceil(16 << 10).max(1)), // L1_CONFIGURATION: 16, 32 o 48 KB
                 (928, 32, args as u32),        // CONSTANT_BUFFER_ADDR(0)
-                (960, 8, (args >> 32) as u32),
+                (960, 8, args_hi),
                 (975, 17, 16 * size),          // CONSTANT_BUFFER_SIZE(0)
                 (1467, 5, self.barrier as u32), // BARRIER_COUNT
                 (1496, 8, self.regs),          // REGISTER_COUNT
                 (1504, 24, STACK),             // SHADER_LOCAL_MEMORY_CRS_SIZE
                 (1528, 8, 0x30),               // SASS_VERSION
             ]);
-        } else {
+            return q;
+        }
+        put(&[
+            (134, 1, 1),                       // SM_GLOBAL_CACHING_ENABLE
+            (448, 16, 1),                      // CTA_RASTER_DEPTH
+            (1024, 32, args as u32),           // CONSTANT_BUFFER_ADDR(0)
+            (1056, 17, args_hi),
+            (1075, 13, size),                  // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
+        ]);
+        // Quanta memoria del blocco dà un'unità, in KB: il codice è la misura / 4 + 1.
+        let (version, bars, bits, sizes): (_, _, _, &[u32]) = match self.arch {
+            Arch::Turing => ([2, 2], 955, 7, &[32, 64]),
+            Arch::Ampere => ([0, 3], 763, 6, &[0, 8, 16, 32, 64, 100]),
+            _ => {
+                put(&[
+                    (984, 8, self.regs),       // REGISTER_COUNT
+                    (992, 24, STACK),          // SHADER_LOCAL_MEMORY_CRS_SIZE
+                ]);
+                ([1, 2], 955, 0, &[])
+            }
+        };
+        put(&[
+            (576, 4, version[0]),              // QMD_VERSION, MAJOR_VERSION
+            (580, 4, version[1]),
+            (bars, 5, self.barrier as u32),    // BARRIER_COUNT
+        ]);
+        if let Some(most) = sizes.last() {
+            // Il meno che basta a un gruppo, e a tutti quelli che ci stanno insieme.
+            let warps = (2048 / self.regs.next_multiple_of(8) & !3).min(32);
+            let room = (most << 10) / self.shared.max(1);
+            let fit = |n: u32| sizes.iter().find(|k| **k << 10 >= n.min(room) * self.shared).unwrap_or(most) / 4 + 1;
             put(&[
-                (134, 1, 1),                   // SM_GLOBAL_CACHING_ENABLE
-                (448, 16, 1),                  // CTA_RASTER_DEPTH
-                (576, 4, 1),                   // QMD_VERSION, MAJOR_VERSION
-                (580, 4, 2),
-                (955, 5, self.barrier as u32), // BARRIER_COUNT
-                (984, 8, self.regs),           // REGISTER_COUNT
-                (992, 24, STACK),              // SHADER_LOCAL_MEMORY_CRS_SIZE
-                (1024, 32, args as u32),       // CONSTANT_BUFFER_ADDR(0)
-                (1056, 17, (args >> 32) as u32),
-                (1075, 13, size),              // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
+                (562, bits, fit(1)),           // MIN_, MAX_ e TARGET_SM_CONFIG_SHARED_MEM_SIZE
+                (569, bits, most / 4 + 1),
+                (657, bits, fit(warps / self.width.div_ceil(32))),
             ]);
         }
         q
@@ -133,9 +193,10 @@ const FLAG: u64 = 0;
 const TEST: u64 = 1;
 const PT: u64 = 7;
 const NOT: u64 = 8;
-/// Ciò che un'istruzione aspetta: i registri, poi i predicati, poi il riporto.
+/// Ciò che un'istruzione aspetta: i registri, i predicati, il riporto.
 const PRED: usize = 256;
 const CARRY: usize = PRED + 8;
+const ALL: usize = CARRY + 1;
 
 // Confronti (`compare`): tra interi il bit basso dice se hanno il segno.
 const EQ: u64 = 2;
@@ -148,7 +209,7 @@ const IGE: u64 = 6 << 1;
 /// Quanto ci mette un'istruzione.
 #[derive(Clone, Copy, PartialEq)]
 enum Pace {
-    /// Sei cicli per un registro o il riporto, tredici per un predicato.
+    /// Sei cicli per un registro o il riporto, `FLAGS` per un predicato.
     Fixed,
     /// Un tempo suo: quando ha finito alza una di sei barriere.
     Late,
@@ -156,6 +217,8 @@ enum Pace {
     Stop,
 }
 use Pace::*;
+/// Cicli prima che un predicato decida se un'istruzione si esegue.
+const FLAGS: u32 = 13;
 
 /// Una barriera non ancora aspettata: da quando, e che cosa scrive e legge chi la alza.
 struct Bar {
@@ -166,12 +229,19 @@ struct Bar {
 
 /// Le istruzioni di una generazione, scritte in `W`.
 trait Chip: Default {
-    const TARGET: Target;
     /// Dove comincia, in un'istruzione, il predicato che decide se si esegue.
     const GUARD: u32;
     /// Cicli dopo un salto.
     const JUMP: u32;
+    /// Cicli prima che un calcolo usi un predicato, prima di riscriverlo, prima di riscrivere ciò che qualcuno legge.
+    const SOON: u32;
+    const AGAIN: u32;
+    const REUSE: u32;
+    /// Registri che la scheda tiene per sé.
+    const KEPT: u32;
 
+    /// Prima di tutto il resto.
+    fn start(_: &mut W<Self>) {}
     /// Il posto nel gruppo (`0x21`) o il gruppo (`0x25`) del filo.
     fn who(w: &mut W<Self>, d: u8, what: u32);
     fn mov(w: &mut W<Self>, d: u8, a: Arg);
@@ -214,8 +284,9 @@ struct W<'a, G> {
     real: &'a [u32],
     temps: u32,
     fixed: Vec<Arg>,
-    /// Parola degli argomenti col numero dei fili: dopo ci sono i descrittori.
-    count: u32,
+    arch: Arch,
+    /// Parole degli argomenti prima del numero dei fili, e quanti buffer dopo.
+    words: u32,
     bufs: u32,
     shared: u32,
     /// Prossimo registro d'appoggio.
@@ -226,21 +297,29 @@ struct W<'a, G> {
     now: u32,
     hold: u32,
     /// Da quale ciclo ogni cosa si può leggere, e da quale riscrivere.
-    ready: [u32; CARRY + 1],
-    free: [u32; CARRY + 1],
+    ready: [u32; ALL],
+    free: [u32; ALL],
     bars: [Option<Bar>; 6],
 }
 
 impl<G: Chip> W<'_, G> {
     /// Aggiunge un'istruzione che scrive `d` e legge `s`, e dice a quella prima quanto aspettare.
     fn put(&mut self, word: u128, pace: Pace, d: &[usize], s: &[usize]) -> usize {
-        let real = |r: &[usize]| r.iter().copied().filter(|r| *r != RZ as usize).collect::<Vec<_>>();
+        let real = |r: &[usize]| r.iter().copied().filter(|r| ![RZ as usize, PRED + PT as usize].contains(r)).collect::<Vec<_>>();
         let (d, s) = (real(d), real(s));
         // Il predicato si guarda subito, anche in un'istruzione che ci mette un tempo suo.
         let guard = PRED + (word >> G::GUARD & 7) as usize;
         let mut at = self.now + self.hold;
-        s.iter().chain([&guard]).for_each(|r| at = at.max(self.ready[*r]));
+        for r in &s {
+            let early = if pace == Fixed && (PRED..CARRY).contains(r) { FLAGS - G::SOON } else { 0 };
+            at = at.max(self.ready[*r].saturating_sub(early));
+        }
+        at = at.max(self.ready[guard]);
         d.iter().for_each(|r| at = at.max(self.free[*r]));
+        if pace == Stop {
+            // Chi arriva da un salto trova tutto pronto.
+            at = self.ready.iter().chain(&self.free).fold(at, |a, r| a.max(r.saturating_sub(G::JUMP)));
+        }
         // Chi sta ancora scrivendo ciò che serve qui, o leggendo ciò che qui cambia.
         let clash = |b: &Bar| b.d.iter().any(|r| d.contains(r) || s.contains(r)) || b.s.iter().any(|r| d.contains(r));
         let mut wait = 0;
@@ -260,21 +339,26 @@ impl<G: Chip> W<'_, G> {
         if let Some(last) = self.code.last_mut() {
             last.1 |= (at - self.now) as u64;
         }
-        // Chi legge ci mette fino a quattro cicli.
-        s.iter().chain([&guard]).for_each(|r| self.free[*r] = self.free[*r].max(at + 4));
+        s.iter().chain([&guard]).for_each(|r| self.free[*r] = self.free[*r].max(at + G::REUSE));
         let (mut wrote, mut read) = (7, 7);
         if pace == Late {
             *(if d.is_empty() { &mut read } else { &mut wrote }) = own as u64;
             self.bars[own] = Some(Bar { since: at, d, s });
         } else {
             for r in d {
-                let done = at + if (PRED..CARRY).contains(&r) { 13 } else { 6 };
-                (self.ready[r], self.free[r]) = (done, done);
+                let (done, again) = if (PRED..CARRY).contains(&r) { (FLAGS, G::AGAIN) } else { (6, 6) };
+                (self.ready[r], self.free[r]) = (at + done, at + again);
             }
         }
         (self.now, self.hold) = (at, if pace == Stop { G::JUMP } else { 1 });
         self.code.push((word, wrote << 5 | read << 8 | wait << 11));
         self.code.len() - 1
+    }
+
+    /// Le parole degli argomenti con l'indirizzo del buffer `b` e con quanti byte ha.
+    fn buffer(&self, b: u8) -> (u32, u32) {
+        let at = table(self.words);
+        (at + 2 * b as u32, at + 2 * self.bufs + b as u32)
     }
 
     fn arg(&self, r: R) -> Arg {
@@ -532,7 +616,7 @@ fn compare(o: B) -> Option<(bool, u64, u64)> {
 }
 
 pub fn emit(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
-    build::<sm50::Old>(p, arch)
+    if arch < Arch::Turing { build::<sm50::Old>(p, arch) } else { build::<sm70::New>(p, arch) }
 }
 
 fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
@@ -541,11 +625,11 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
     let p = Code { group: p.group().next_multiple_of(64), ..p };
     let clean = tgsi::clear(p);
     let p = clean.as_ref().map_or(p, |(ops, regs)| Code { ops, regs: *regs, ..p });
-    let ops = opt::simplify(p, Target { flat: !many, ..G::TARGET })?;
-    let real = opt::assign(&ops, G::TARGET.imm);
+    let ops = opt::simplify(p, Target { flat: !many, ..TARGET })?;
+    let real = opt::assign(&ops, TARGET.imm);
     let width = if many { p.block() } else { 128 };
     // Tutti i fili di un gruppo stanno insieme nei 65536 registri di un'unità.
-    let regs = OWN as u32 + real.temps as u32;
+    let regs = OWN as u32 + real.temps as u32 + G::KEPT;
     if regs > (65536 / width.next_multiple_of(128) & !7).min(255) {
         return Err(Error::TooBig);
     }
@@ -577,17 +661,19 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
         real: &real.real,
         temps: real.temps,
         fixed,
-        count: words,
+        arch,
+        words,
         bufs,
         shared: 4 * p.group(),
         spare: 0,
         flag: None,
         now: 0,
         hold: 1,
-        ready: [0; CARRY + 1],
-        free: [0; CARRY + 1],
+        ready: [0; ALL],
+        free: [0; ALL],
         bars: Default::default(),
     };
+    G::start(&mut w);
     // Chi è il filo: il posto nel gruppo e il gruppo li dice la scheda.
     let [gid, lid, group] = [Sys::Gid, Sys::Lid, Sys::Group].map(|s| s as u8);
     if !many || uses(Sys::Lid) || uses(Sys::Gid) {

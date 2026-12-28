@@ -23,6 +23,12 @@ pub trait Gioco {
     fn misura(&mut self, _w: i32, _h: i32) {}
     /// Un tasto (`kit::K_*` o un carattere).
     fn tasto(&mut self, k: u32);
+    /// Un tasto tornato su, per chi vuole sapere cosa è tenuto.
+    fn su(&mut self, _k: u32) {}
+    /// Pixel al massimo del disegno: chi è pesante ne chiede meno e la scrivania ingrandisce.
+    fn punti(&self) -> usize {
+        BUDGET
+    }
     /// Tema del sistema (`scuro`, colore d'accento).
     fn tema(&mut self, _scuro: bool, _accento: u32) {}
     /// Verbi e menu della finestra: li disegna il sistema, la scelta torna a `voce`.
@@ -116,6 +122,7 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                 continue;
             }
             if k & SYS_PTR == 0 {
+                g.su(k & !KEY_SYS);
                 continue;
             }
             if k & SYS_TEMA != 0 {
@@ -128,7 +135,7 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                 if (x, y) != area && x > 0 && y > 0 {
                     area = (x, y);
                     let mut q = 4;
-                    while ((x * 4 / q) * (y * 4 / q)) as usize > BUDGET {
+                    while ((x * 4 / q) * (y * 4 / q)) as usize > g.punti().min(BUDGET) {
                         q += 1;
                     }
                     size = ((x * 4 / q).max(1), (y * 4 / q).max(1));

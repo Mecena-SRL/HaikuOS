@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u32);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u64);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,
@@ -3167,6 +3167,44 @@ fn main() {
         }
         d.pointer(lw / 2, lh - 40);
         shot(&mut d, &dir, "desk_desktop");
+    }
+    if want("scena_carattere") {
+        let mut d = new(10);
+        let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
+        d.fs.add(cartella, "ComicNeue.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf").to_vec()), 1, 0);
+        use haiku_office::slides::{write_pptx_objects, Stile, SIGILLO};
+        let (mut xml, mut zip) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        let scelto = Stile { carattere: "Comic Neue", ..Stile::default() };
+        let n = write_pptx_objects(&["Titolo in Comic Neue\nIl testo di sotto ha il carattere del tema: città, però".as_bytes()], &[b""], &[&[]], &[[scelto, Stile::default()]], &[0], SIGILLO, &mut xml, &mut zip).unwrap();
+        let file = d.fs.add(d.fs.docs, "Prova.pptx", haiku_desk::fs::Kind::Office(zip[..n].to_vec()), 1, 0);
+        d.open(AppKind::Scena, Some(file));
+        d.settle();
+        shot(&mut d, &dir, "scena_carattere");
+    }
+    if want("carta_carattere") {
+        let mut d = new(10);
+        let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
+        d.fs.add(cartella, "ComicNeue.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf").to_vec()), 1, 0);
+        let testo = "@\u{ea00}\u{e400}@Scritto con il carattere di sempre.\n@\u{ef01}Comic Neue\u{e400}\u{ee01}Scritto con Comic Neue, installato: \u{e001}anche grassetto\u{e000} e città però.".replace("\u{ea00}\u{e400}@", "");
+        let doc = d.fs.add(d.fs.docs, "Prova.hdoc", haiku_desk::fs::Kind::Rich(testo.into()), 1, 0);
+        d.open(AppKind::Documents, Some(doc));
+        d.settle();
+        shot(&mut d, &dir, "carta_carattere");
+    }
+    if want("griglia_carattere") {
+        let mut d = new(10);
+        let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
+        d.fs.add(cartella, "ComicNeue.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf").to_vec()), 1, 0);
+        let mut b = haiku_griglia::Book::new();
+        let font = haiku_griglia::font_id(&mut b.fonts, "Comic Neue");
+        b.put(0, 0, 0, "Carattere di sempre", Default::default());
+        b.put(0, 1, 0, "Scritto con Comic Neue, città", haiku_griglia::Style { font, ..Default::default() });
+        b.put(0, 2, 0, "1234.5", haiku_griglia::Style { font, bold: true, ..Default::default() });
+        let data = haiku_griglia::file::write(&b, "Prova.xlsx").unwrap();
+        let doc = d.fs.add(d.fs.docs, "Prova.xlsx", haiku_desk::fs::Kind::Office(data), 1, 0);
+        d.open(AppKind::Griglia, Some(doc));
+        d.settle();
+        shot(&mut d, &dir, "griglia_carattere");
     }
     for (n, sel, testo, file) in [("caratteri_scritture", 1, "Ciao! 😀👨\u{200d}👩\u{200d}👧🇮🇹 中文 日本語 한글 שלום مرحبا Γειά Привет ★♥→", false), ("caratteri_simboli", 0, "", false), ("caratteri_cjk", 10, "", false), ("caratteri_file", 0, "", true)] {
         if want(n) {

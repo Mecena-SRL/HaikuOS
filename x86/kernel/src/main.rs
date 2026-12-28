@@ -22,7 +22,7 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "duo-test"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -34,6 +34,8 @@ mod storage;
 mod desk;
 #[cfg(feature = "scrivania-fuori")]
 mod scrivania;
+mod driver;
+mod processo;
 mod kfs;
 mod idt;
 mod drivers;
@@ -76,12 +78,14 @@ mod nasd;
 mod hnet;
 mod tlsio;
 mod netio;
+mod flussi;
 mod paging;
 mod apic;
 mod fpu;
 mod smp;
 mod snd;
 mod sndhw;
+mod sndpci;
 mod synth;
 mod system;
 mod cpumk;
@@ -96,7 +100,6 @@ mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
-#[cfg(feature = "iommu")]
 mod iommu;
 
 use core::arch::asm;
@@ -569,6 +572,10 @@ pub extern "C" fn kmain() -> ! {
             }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
+                #[cfg(feature = "driver-prova")]
+                driver::prova();
+                #[cfg(feature = "wl-prova")]
+                driver::prova_wl();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));

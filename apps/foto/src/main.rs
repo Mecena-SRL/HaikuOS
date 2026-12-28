@@ -37,7 +37,8 @@ const TOP: u16 = 12;
 /// Altezza della striscia dei Ricordi in cima alla Libreria.
 const STRIP: u16 = 156;
 const HEAD: u16 = 36;
-const MAX: usize = 4096;
+/// Quante foto tiene l'app (32 768: l'indice nel Cestino usa il bit 15).
+const MAX: usize = 32768;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 /// Viste: le prime tre, poi le Raccolte automatiche decise dal sistema (`fotocat::CATS`, stesso ordine).
 const VIEWS: [&str; 12] = ["Libreria", "Album", "Preferiti", "Nascoste", "Schermate", "Video", "Panorami", "Verticali", "Quadrate", "Recenti", "Luoghi", "Persone"];
@@ -121,7 +122,7 @@ struct Pic {
 const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, mese: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; NOMI] = [0; NOMI];
-const NOMI: usize = 128 * 1024;
+const NOMI: usize = 1 << 20;
 static mut INFO: [u8; 4096] = [0; 4096];
 /// Altezze delle righe della griglia (una per foto e una per mese, al più).
 static mut ALTE: [u16; 2 * MAX] = [0; 2 * MAX];
@@ -129,7 +130,7 @@ static mut ALTE: [u16; 2 * MAX] = [0; 2 * MAX];
 struct App {
     n: usize,
     /// Indici di `PICS` nella vista, dal più recente.
-    list: [u16; MAX],
+    list: &'static mut [u16; MAX],
     shown: usize,
     view: usize,
     sel: usize,
@@ -154,7 +155,7 @@ struct App {
     /// Richiesta al sistema (`File` op 10-13) sulle foto scelte o su quella davanti, e foto mandate nel
     /// Cestino: il bit 15 segna la prima di un gruppo, che Ctrl+Z rimette intero.
     ask: u8,
-    trashed: [u16; MAX],
+    trashed: &'static mut [u16; MAX],
     nt: usize,
     /// Proprietà aperte (testi in `INFO`) e avviso nella riga in fondo.
     info: usize,
@@ -190,7 +191,10 @@ struct App {
     zfoto: u16,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: [0; MAX], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
+/// Fuori da `App`, che non è tutta a zero: dentro finirebbero nel programma invece che in memoria vuota.
+static mut LIST: [u16; MAX] = [0; MAX];
+static mut TRASHED: [u16; MAX] = [0; MAX];
+static mut APP: App = App { n: 0, list: unsafe { &mut *core::ptr::addr_of_mut!(LIST) }, shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: unsafe { &mut *core::ptr::addr_of_mut!(TRASHED) }, nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -276,6 +280,33 @@ fn load(a: &mut App, out: &mut Out) {
     }
 }
 
+/// Dal più recente, a parità nell'ordine d'arrivo: heapsort, senza memoria e veloce anche con decine di migliaia.
+fn dal_recente(v: &mut [u16]) {
+    let dopo = |a: u16, b: u16| (pics()[a as usize].min, b) < (pics()[b as usize].min, a);
+    let giu = |v: &mut [u16], mut i: usize| loop {
+        let mut c = 2 * i + 1;
+        if c >= v.len() {
+            break;
+        }
+        if c + 1 < v.len() && dopo(v[c + 1], v[c]) {
+            c += 1;
+        }
+        if !dopo(v[c], v[i]) {
+            break;
+        }
+        v.swap(i, c);
+        i = c;
+    };
+    // Il mucchio tiene in cima la più vecchia: tolta una per volta va in fondo.
+    for i in (0..v.len() / 2).rev() {
+        giu(v, i);
+    }
+    for n in (1..v.len()).rev() {
+        v.swap(0, n);
+        giu(&mut v[..n], 0);
+    }
+}
+
 impl App {
     fn filter(&mut self) {
         self.shown = 0;
@@ -295,16 +326,11 @@ impl App {
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
             if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) && (self.mon == 0 || mkey(p) == self.mon) } {
-                // Inserimento dal più recente (4096 foto: pochi millisecondi).
-                let mut j = self.shown;
-                while j > 0 && pics()[self.list[j - 1] as usize].min < p.min {
-                    self.list[j] = self.list[j - 1];
-                    j -= 1;
-                }
-                self.list[j] = i as u16;
+                self.list[self.shown] = i as u16;
                 self.shown += 1;
             }
         }
+        dal_recente(&mut self.list[..self.shown]);
         (self.sel, self.top) = (0, 0);
         self.nrac = 0;
         if self.view == RACC {
@@ -542,6 +568,10 @@ impl App {
         }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
+                // Il pizzico (o Ctrl e rotella) ingrandisce soltanto: in griglia non scorre.
+                if k & 1 << 8 != 0 && !self.open {
+                    return;
+                }
                 return self.rotella(k as u8 as i8 as i32);
             }
             if k & 0x0F00_0000 == 0 {

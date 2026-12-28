@@ -8,15 +8,15 @@ use crate::{di, fila};
 use h3d::formati::{Formato, Numeri};
 use h3d::immagini::{colonna, come, descrivi, riga, Domanda, Forma, Lettore, Lettura, Vista};
 use h3d::parola::Parola;
-use h3d::programmi::U;
+use h3d::programmi::{da_passo, ultimo_passo, U};
 use haiku_gpu::hal::Pipe;
 use haiku_gpu::typed::{Shader, Writer};
 use haiku_gpu::AtomOp::{And, Or};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Interno {
-    /// Pixel da un posto all'altro. Ognuno dei due è a blocchi, o riga per riga; un pixel ha tanti byte, o è una profondità a 16 bit.
-    Copia { blocchi: [bool; 2], byte: u32, sedici: bool },
+    /// Pixel da un posto all'altro. Ognuno dei due è a blocchi, o riga per riga; un pixel ha tanti byte, o è una profondità di tanti passi.
+    Copia { blocchi: [bool; 2], byte: u32, passi: u8 },
     /// Quattro parole, da capo: in tutta una memoria, o in un rettangolo di pixel di tante parole.
     Tinta,
     Area(u32),
@@ -32,7 +32,7 @@ fn pixel<'a>(g: &'a Writer, [larga, alta]: [U<'a>; 2], f: impl FnOnce([U<'a>; 3]
     let (x, y) = ((b % fila << 3) + (l & 7), (b / fila % righe << 3) + (l >> 3));
     g.when(x.lt(larga) & y.lt(alta), || f([x, y, b / (fila * righe)]));
 }
-fn copia(g: &Writer, blocchi: [bool; 2], byte: u32, sedici: bool) {
+fn copia(g: &Writer, blocchi: [bool; 2], byte: u32, passi: u8) {
     let p = g.params::<12>();
     let (app, parole, da) = ([g.buf(0), g.buf(1)], (byte / 4).max(1), |k: usize| p[2 + 5 * k]);
     pixel(g, [p[0], p[1]], |[x, y, z]| {
@@ -51,8 +51,9 @@ fn copia(g: &Writer, blocchi: [bool; 2], byte: u32, sedici: bool) {
             let v = app[0].at(parola[0] + k);
             let v = if intere(0) { v } else { v >> resto[0] & bit };
             let v = match blocchi {
-                [false, true] if sedici => (v.f() * (1.0 / 65535.0)).bits(),
-                [true, false] if sedici => (v.bits::<f32>().clamp(0.0, 1.0) * 65535.0).round().u(),
+                // Di 24 bit per l'app sono i più bassi di una parola.
+                [false, true] if passi > 0 => da_passo((v & (1u32 << passi) - 1).f(), passi).bits(),
+                [true, false] if passi > 0 => (v.bits::<f32>().clamp(0.0, 1.0) * ultimo_passo(passi)).round().u(),
                 _ => v,
             };
             if intere(1) {
@@ -101,7 +102,7 @@ impl Dispositivo {
         }
         let quale = |f: VkFormat, aspetto| piani(f).into_iter().find(|p| p.0 == aspetto).map(|p| p.1);
         let s = match i {
-            Interno::Copia { blocchi, byte, sedici } => Shader::write(64, |g| copia(g, blocchi, byte, sedici)),
+            Interno::Copia { blocchi, byte, passi } => Shader::write(64, |g| copia(g, blocchi, byte, passi)),
             Interno::Tinta => Shader::write(1, |g| {
                 let [da, a, b, c, d] = g.params();
                 let k = g.gid() & 3;
@@ -174,7 +175,7 @@ impl Comandi {
     }
     fn pezzo(&mut self, t: &Tessuto, da: Lato, a: Lato, [larga, alta, fette]: [u32; 3]) {
         let blocchi = [da.blocchi, a.blocchi];
-        let i = Interno::Copia { blocchi, byte: t.byte.max(if blocchi == [true; 2] { 4 } else { 0 }), sedici: t.sedici && da.blocchi != a.blocchi };
+        let i = Interno::Copia { blocchi, byte: t.byte.max(if blocchi == [true; 2] { 4 } else { 0 }), passi: if da.blocchi == a.blocchi { 0 } else { t.passi } };
         self.pixel(i, [larga, alta, fette], |k| [&[larga, alta][..], &da.parole(k), &a.parole(k)].concat());
     }
     /// La media dei campioni di ogni pixel, in un'immagine che ne ha uno solo. Di interi non si fa: vale il primo.
@@ -188,7 +189,12 @@ impl Comandi {
     /// Lo stesso, alla fine di una passata.
     pub fn unisci(&mut self, da: &Bersaglio, a: &Bersaglio, strati: u32, r: VkRect2D) {
         let lato = |b: &Bersaglio| Lato { blocchi: true, da: b.da, riga: b.lati[0], fetta: b.fetta, x: r.offset.x as u32, y: r.offset.y as u32 };
-        self.media(a.formato, da.campioni, lato(da), lato(a), [r.extent.width, r.extent.height, strati]);
+        let misure = [r.extent.width, r.extent.height, strati];
+        if a.aspetto == VK_IMAGE_ASPECT_COLOR_BIT {
+            self.media(a.formato, da.campioni, lato(da), lato(a), misure);
+        } else {
+            self.pezzo(&a.t, Lato { fetta: da.fetta * da.campioni, ..lato(da) }, lato(a), misure);
+        }
     }
     /// Le stesse quattro parole, da capo.
     fn tinta(&mut self, da: u64, n: u64, c: [u32; 4]) {
@@ -351,7 +357,12 @@ pub unsafe extern "system" fn vkCmdClearColorImage(c: VkCommandBuffer, m: VkImag
 pub fn fondo(aspetto: VkImageAspectFlags, t: &Tessuto, v: VkClearDepthStencilValue) -> u32 {
     match aspetto {
         VK_IMAGE_ASPECT_STENCIL_BIT => v.stencil & 0xFF,
-        _ if t.sedici => ((v.depth.clamp(0.0, 1.0) * 65535.0).round_ties_even() * (1.0 / 65535.0)).to_bits(),
+        // Lo stesso conto di `da_passo`.
+        _ if t.passi > 0 => {
+            let poco = 1.0 / (1u32 << t.passi) as f32;
+            let k = (v.depth.clamp(0.0, 1.0) * ultimo_passo(t.passi)).round_ties_even() * poco;
+            (k + k * poco).to_bits()
+        }
         _ => v.depth.to_bits(),
     }
 }

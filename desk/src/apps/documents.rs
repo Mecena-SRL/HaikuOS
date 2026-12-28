@@ -108,7 +108,8 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     let mut immagini = Vec::new();
     let (mut link, mut piedini) = (Vec::new(), Vec::new());
     let xml = rimandi::leggi(data, xml, odt, &mut link, &mut piedini);
-    let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt), odt, &mut immagini), odt);
+    let mut caratteri = Vec::new();
+    let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt, &mut caratteri), odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
     let (d, cap) = (xml.len(), xml.len() + 1);
@@ -129,7 +130,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     } else {
         rileggi(data, &mut di[..k], &of).unwrap_or_default()
     };
-    let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u32 | if note.is_empty() { 0 } else { (di[i] as u32) << 8 }).collect();
+    let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as rich::Segno | if note.is_empty() { 0 } else { (di[i] as rich::Segno) << 8 }).collect();
     let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &segni);
     lines.truncate(n.max(1));
     r.truncate(lines.len());
@@ -140,7 +141,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     c.t.side.foglio = carattere::foglio(data, odt);
     c.t.side.note = note;
     c.t.side.figure = immagini;
-    (c.t.side.link, c.t.side.piedini) = (link, piedini);
+    (c.t.side.link, c.t.side.piedini, c.t.side.caratteri) = (link, piedini, caratteri);
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
     Some(c)
 }
@@ -189,6 +190,8 @@ pub struct Documents {
     nome: &'static str,
     /// La versione del testo con cui i grafici sono aggiornati.
     visto: (u32, usize),
+    /// I file delle famiglie installate, per il PDF.
+    installati: Vec<alloc::rc::Rc<Vec<u8>>>,
 }
 
 /// I modelli (`.hdoc`: il primo carattere di ogni riga è lo stile), nell'ordine di `MODELLI`; «{}» è la data di oggi.
@@ -225,7 +228,7 @@ impl Documents {
         let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, apri: None, filo: None, pixel: Vec::new(), tira: None, nome: "Senza titolo", visto: (u32::MAX, 0) };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, apri: None, filo: None, pixel: Vec::new(), tira: None, nome: "Senza titolo", visto: (u32::MAX, 0), installati: Vec::new() };
         d.sync();
         d
     }
@@ -331,7 +334,9 @@ impl Documents {
 
     /// Il PDF nella cartella Documenti, uguale alla pagina.
     fn pdf(&mut self, cx: &mut Ctx) {
-        let data = self.c.pdf(crate::text::per_pdf());
+        let mut fonts: Vec<&[u8]> = crate::text::per_pdf().to_vec();
+        fonts.extend(self.installati.iter().map(|f| f.as_slice()));
+        let data = self.c.pdf(&fonts);
         let n = cx.fs.free_name(cx.fs.docs, &format!("{}.pdf", self.base(cx.fs)));
         if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
             Self::fail(cx, "Impossibile scrivere il file esportato su disco.");
@@ -416,8 +421,12 @@ impl App for Documents {
         let th = *cx.th;
         let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         // Larghezze delle lettere a 64 punti, una volta: si misurano senza disegnarle.
+        if let Some(f) = p.fonts.as_ref() {
+            self.c.installati(f.famiglie().iter().map(|f| f.nome.as_str()));
+            self.installati = f.famiglie().iter().map(|f| f.sfnt.clone()).collect();
+        }
         while let Some(i) = self.c.need() {
-            let face = [Face::Ui, Face::Title, Face::Mono][i as usize];
+            let face = [Face::Ui, Face::Title, Face::Mono].get(i as usize).copied().unwrap_or_else(|| Face::File(i - 3));
             let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_mut().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
             self.c.give(i, &w);
             fresh = true;
