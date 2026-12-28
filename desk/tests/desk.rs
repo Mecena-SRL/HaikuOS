@@ -2094,6 +2094,7 @@ fn phone_and_tools_share_the_phone_logic() {
     use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
+    a.t.ph.modem.online = true; // Una linea di prova.
     a.t.chiama("+39123");
     assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
     let mut m = Messages::new();
@@ -3558,6 +3559,7 @@ fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
     let id = d.open(AppKind::Phone, None);
     d.settle();
     let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.ph.modem.online = true;
     a.t.chiama("3471125590");
     let fine = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
@@ -7930,4 +7932,21 @@ fn un_sito_diventa_un_app() {
         d.tick(t * 1000);
     }
     assert!(d.app_of(w).is_none(), "la finestra si chiude");
+}
+
+#[test]
+fn messaggi_un_vocale_si_scrive_e_si_rilegge() {
+    // Mezzo secondo di onda quadra, stereo Q31: il WAV μ-law torna quasi uguale.
+    let heard: Vec<i32> = (0..8000).map(|i| if i / 40 % 2 == 0 { 1 << 29 } else { -(1 << 29) }).collect();
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    assert_eq!(wav.len(), 44 + 4000);
+    let mut s = prisma::audio::Stream::open(wav).unwrap();
+    assert_eq!((s.rate, s.channels), (8000, 1));
+    let first = s.next_q31().unwrap()[0];
+    assert!((first - (1 << 29)).abs() < 1 << 25, "{first}");
+    let mut d = desk(800, 500);
+    let wav = haiku_desk::apps::messages::voice_wav(&heard);
+    let k = haiku_messaggi::att_key("Vocale-1-2.wav", wav.len());
+    haiku_desk::apps::messages::save_voice(&mut d.fs, None, "Vocale-1-2.wav", wav.clone());
+    assert_eq!(haiku_desk::apps::messages::find_voice(&d.fs, k), Some(wav));
 }

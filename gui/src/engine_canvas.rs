@@ -1,7 +1,7 @@
 //! Adattatore: disegna il `Canvas` della shell su un frame del motore (`haiku-engine`).
 //! Il motore resta indipendente; è questo modulo a dipendere da lui.
 use crate::layout::Rect;
-use crate::palette::Tok;
+use crate::palette::{Tok, THEMES};
 use crate::render::Canvas;
 use haiku_engine::Frame;
 
@@ -11,11 +11,11 @@ pub struct EngineCanvas<'a> {
 
 impl Canvas for EngineCanvas<'_> {
     fn fill(&mut self, r: Rect, t: Tok) {
-        self.frame.fill_rect(r.x, r.y, r.w, r.h, 0xFF00_0000 | t.rgb());
+        self.frame.fill_rect(r.x, r.y, r.w, r.h, 0xFF00_0000 | t.tema(&THEMES[0]));
     }
 
     fn text(&mut self, x: i32, y: i32, s: &str, t: Tok) {
-        self.frame.text(s.as_bytes(), x, y, 1, 0xFF00_0000 | t.rgb());
+        self.frame.text(s.as_bytes(), x, y, 1, 0xFF00_0000 | t.tema(&THEMES[0]));
     }
 }
 

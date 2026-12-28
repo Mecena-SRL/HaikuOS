@@ -118,6 +118,7 @@ impl Fase for Prova {
         c[2] = p.davanti.sel(c[2], p.mem.at(p.costanti + 2).bits());
         Tinta {
             colori: vec![c, [c[3], c[0] * c[1], (p.x.f() + p.dentro[0]) * 0.01, c[2] - c[0]]],
+            secondo: Some([c[1], c[2], c[3], c[0]]),
             scarta: self.scarta.then(|| c[0].lt(0.3)),
             maschera: self.maschera.then(|| tiene(p.coperti(), p.x, p.y)),
             fondo: self.tardi.then(|| ((p.x + p.y * 3) & 7).f() * 0.125),
@@ -194,7 +195,7 @@ fn bit(c: [f64; 4], scarto: f64) -> Option<[u32; 4]> {
     sicuro.then(|| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32))
 }
 /// Senza `scarto`: i bit si sanno.
-fn mescola(u: &Uscita, s: [f64; 4], d: [f64; 4], f: [f32; 4]) -> [f64; 4] {
+fn mescola(u: &Uscita, [s, secondo]: [[f64; 4]; 2], d: [f64; 4], f: [f32; 4]) -> [f64; 4] {
     let v = match u.miscela {
         None => s,
         Some(Miscela::Bit(_)) if u.formato == Formato::RGBA8_SRGB => s,
@@ -203,11 +204,12 @@ fn mescola(u: &Uscita, s: [f64; 4], d: [f64; 4], f: [f32; 4]) -> [f64; 4] {
             core::array::from_fn(|k| (0..8).map(|b| (casi >> (match (s[k] >> b & 1, d[k] >> b & 1) { (1, 1) => 0, (1, _) => 1, (_, 1) => 2, _ => 3 }) & 1) << b).sum::<u32>() as f64 / 255.0)
         }
         Some(Miscela::Pesi(m)) => {
-            let (s, f) = (s.map(|v| v.clamp(0.0, 1.0)), f.map(|v| (v as f64).clamp(0.0, 1.0)));
+            let [s, secondo, f] = [s, secondo, f.map(|v| v as f64)].map(|c| c.map(|v| v.clamp(0.0, 1.0)));
             core::array::from_fn(|k| {
                 let (a, b, conto) = m[(k == 3) as usize];
                 let di = |c| match c {
                     Chi::Nuovo => s,
+                    Chi::Secondo => secondo,
                     Chi::Sotto => d,
                     Chi::Fisso => f,
                 };
@@ -439,21 +441,21 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4], passi: u8, lisci:
                             continue;
                         }
                         let nel_pixel = if c.modo.ogni && !interi { campioni(x, y, lisci)[s][0] } else { centro(x, y)[0] } as f64 / 16.0;
-                        let mut due = [val, [val[3], val[0] * val[1], nel_pixel * 0.01, val[2] - val[0]]];
-                        due.iter_mut().for_each(|d| d[3] = if c.modo.piena { 1.0 } else { d[3] } * copre);
+                        let mut tre = [val, [val[3], val[0] * val[1], nel_pixel * 0.01, val[2] - val[0]], [val[1], val[2], val[3], val[0]]];
+                        tre.iter_mut().for_each(|d| d[3] = if c.modo.piena { 1.0 } else { d[3] } * copre);
                         let mossi = 4.0 * dove.mossi + if c.modo.linea.tipo == Tipo::Sfumata { 0.02 + 0.04 * a_tratti as u32 as f64 } else { 0.0 };
-                        for (((u, s), d), largo) in c.uscite.iter().zip(due).zip(&mut px.colori).zip(&mut px.scarto) {
+                        for (((u, s), d), largo) in c.uscite.iter().zip(tre).zip(&mut px.colori).zip(&mut px.scarto) {
                             if let (Some(Miscela::Bit(casi)), true) = (u.miscela, u.formato != Formato::RGBA8_SRGB) {
                                 // Dei bit non basta sapere quasi quali sono.
                                 px.incerto |= casi % 15 != 0 && (bit(s, mossi + 1e-4).is_none() || bit(*d, *largo + 1e-4).is_none());
                                 *largo = if u.maschera == 15 { 0.0 } else { *largo };
-                                *d = mescola(u, s, *d, c.d.fisso);
+                                *d = mescola(u, [s, tre[2]], *d, c.d.fisso);
                                 continue;
                             }
                             // Ciò che c'era può essere stato arrotondato, se è di un tratto prima.
                             let prima = *largo + d.iter().map(|v| mezzo_passo(&u.formato, *v)).fold(0.0, f64::max);
                             *largo = if u.miscela.is_some() || u.maschera != 15 { prima * quanto_cresce(u) } else { 0.0 } + mossi;
-                            *d = mescola(u, s, *d, c.d.fisso);
+                            *d = mescola(u, [s, tre[2]], *d, c.d.fisso);
                         }
                         px.coperto = true;
                     }
@@ -464,12 +466,12 @@ fn atteso(colpi: &[Colpo], [w, h]: [u32; 2], sfondo: [f64; 4], passi: u8, lisci:
     (fuori, conti)
 }
 
-const PESI: [Peso; 15] = [
+const PESI: [Peso; 19] = [
     Peso::Zero, Peso::Uno, Peso::Satura,
-    Peso::Colore(Chi::Nuovo), Peso::Colore(Chi::Sotto), Peso::Colore(Chi::Fisso),
-    Peso::MenoColore(Chi::Nuovo), Peso::MenoColore(Chi::Sotto), Peso::MenoColore(Chi::Fisso),
-    Peso::Alfa(Chi::Nuovo), Peso::Alfa(Chi::Sotto), Peso::Alfa(Chi::Fisso),
-    Peso::MenoAlfa(Chi::Nuovo), Peso::MenoAlfa(Chi::Sotto), Peso::MenoAlfa(Chi::Fisso),
+    Peso::Colore(Chi::Nuovo), Peso::Colore(Chi::Secondo), Peso::Colore(Chi::Sotto), Peso::Colore(Chi::Fisso),
+    Peso::MenoColore(Chi::Nuovo), Peso::MenoColore(Chi::Secondo), Peso::MenoColore(Chi::Sotto), Peso::MenoColore(Chi::Fisso),
+    Peso::Alfa(Chi::Nuovo), Peso::Alfa(Chi::Secondo), Peso::Alfa(Chi::Sotto), Peso::Alfa(Chi::Fisso),
+    Peso::MenoAlfa(Chi::Nuovo), Peso::MenoAlfa(Chi::Secondo), Peso::MenoAlfa(Chi::Sotto), Peso::MenoAlfa(Chi::Fisso),
 ];
 const CONTI: [Conto; 5] = [Conto::Somma, Conto::Meno, Conto::Contro, Conto::Minimo, Conto::Massimo];
 const FORMATI: [Formato; 3] = [Formato::RGBA8, Formato::BGRA8, Formato::RGBA8_SRGB];
@@ -548,7 +550,7 @@ fn colpo(s: &mut u64, [w, h]: [u32; 2], formati: &[Formato], lisci: u8) -> Colpo
     let uscite = formati
         .iter()
         .map(|f| {
-            let voce = |s: &mut u64| (PESI[casuale(s) as usize % 15], PESI[casuale(s) as usize % 15], CONTI[casuale(s) as usize % 5]);
+            let voce = |s: &mut u64| (PESI[casuale(s) as usize % 19], PESI[casuale(s) as usize % 19], CONTI[casuale(s) as usize % 5]);
             let miscela = match casuale(s) % 4 {
                 0 | 1 => None,
                 2 if uno(s, 2) => Some(Miscela::Bit(casuale(s) % 16)),

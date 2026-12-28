@@ -79,11 +79,13 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Installazione; dischi SATA (AHCI), NVMe e USB |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Dischi SATA (AHCI), NVMe e USB |
 | Memoria PAE con W^X, heap, eccezioni, timer | Rete, audio, USB |
 | Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
+| Installazione dalla chiavetta live su disco IDE, con la stessa procedura del 64 bit | |
 | La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
+| Accesso con password e casa cifrata, come il 64 bit | |
 | Documenti salvati con Kintsugi su dischi IDE, in `/carta` (dalla chiavetta live i dischi non si toccano) | |
 
-Provato con `x86/scripts/test-i686.sh` in QEMU, mai su un PC vero.
+Provato con `x86/scripts/test-i686.sh` e `test-i686-install.sh` in QEMU, mai su un PC vero.
 Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`, `ata.rs`, `atadisk.rs`, `carta.rs`, `kintsugi`).

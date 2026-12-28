@@ -844,9 +844,9 @@ impl<'a, 'p> Giro<'a, 'p> {
         };
         let arriva = self.lista(corpo)?;
         let mut valori: [Option<Valore<'a>>; 4] = Default::default();
-        if arriva && n > 0 {
-            if ultimo == 0 {
-                // Una funzione che non dice che valore dà, perché lì non si arriva mai.
+        if n > 0 {
+            if !arriva || ultimo == 0 {
+                // In fondo non si arriva mai: il valore lo dà chi torna prima, se qualcuno torna.
                 valori[0] = Some(Valore::Numeri(vec![self.g.k(0); n as usize]));
             } else if vera {
                 self.torna(self.cornici.len() - 1, ultimo)?;

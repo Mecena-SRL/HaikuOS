@@ -1191,6 +1191,7 @@ static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 2] = [
     || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/dos-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/proiettore-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/console-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto; l'anteprima
 /// rapida è il programma dei PDF.
@@ -1199,6 +1200,7 @@ fn iso_elf(prog: u8) -> Option<&'static [u8]> {
     ISO_PROGS.get(match prog {
         RAPIDA => PAGINE - 1,
         TESTO_BIS => TESTO,
+        p if p > RAPIDA => p - 2,
         p if p > TESTO_BIS => p - 1,
         p => p,
     } as usize).map(|f| f())
