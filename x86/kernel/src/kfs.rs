@@ -218,7 +218,7 @@ impl BlkDisk {
         if self.dev.borrow().tuning().depth < 2 {
             return 1;
         }
-        let mut left = if crate::mem::big_heap() { 4 << 20 } else { 128 << 10 };
+        let mut left: usize = if crate::mem::big_heap() { 4 << 20 } else { 128 << 10 };
         len.take_while(|&l| core::mem::replace(&mut left, left.saturating_sub(l)) >= l).count().max(1)
     }
 
