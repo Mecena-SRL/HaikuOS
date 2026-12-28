@@ -1,5 +1,6 @@
 //! Un programma piccolo che apre la finestra di un effetto mentre ci passa del suono, e tira «Quanto» come una
-//! mano: serve a vederla dal vero su ogni sistema (`prova.sh`). `ospite compressore 5` la tiene cinque secondi.
+//! mano: serve a vederla dal vero su ogni sistema (`prova.sh`). `ospite compressore 5` la tiene cinque secondi;
+//! `ospite compressore 5 66,20` prima preme anche lì.
 use clap_sys::{audio_buffer::*, events::*, ext::gui::*, ext::timer_support::*, factory::plugin_factory::*, host::*, id::*, process::*, version::CLAP_VERSION};
 use core::ffi::{c_char, c_void, CStr};
 use core::ptr::{null, null_mut};
@@ -67,7 +68,8 @@ fn main() {
                 t += 480;
             }
             // Premere su «Quanto», spostarsi un po', lasciare.
-            let passi = [(288, 460, 0u8), (300, 455, 1), (296, 460, 1), (296, 460, 2)];
+            let prima = a.iter().skip(3).filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+            let passi: Vec<(i32, i32, u8)> = prima.flat_map(|(x, y)| [(x, y, 0), (x, y, 2)]).chain([(288, 460, 0), (300, 455, 1), (296, 460, 1), (296, 460, 2)]).collect();
             if via.elapsed() > durata / 3 && tirato < passi.len() {
                 casa.mano(passi[tirato].0, passi[tirato].1, passi[tirato].2);
                 tirato += 1;

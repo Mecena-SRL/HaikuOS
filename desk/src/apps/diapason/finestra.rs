@@ -5,7 +5,7 @@ use super::{mixer, vista, Diapason, Gesto, Zona};
 use crate::app::Ctx;
 use crate::banco::{Banco, FAMIGLIE};
 use crate::geom::{fade, Color, Rect};
-use crate::icons::{Icons, Sym};
+use crate::icons::{draw_sym, Icons, Sym};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use alloc::{collections::VecDeque, format, string::String, vec, vec::Vec};
@@ -85,6 +85,9 @@ pub enum Fin {
     Chiudi,
     Acceso,
     Altra,
+    /// Il modello prima o quello dopo, e l'elenco.
+    Passa(i8),
+    Modelli,
     PrimaDopo,
     Differenza,
     Pari,
@@ -129,6 +132,26 @@ pub(super) fn decimale(v: f32) -> String {
 /// Le frequenze si girano in ottave.
 fn ottave(p: &fx::Param) -> bool {
     p.min > 0.0 && p.max / p.min > 50.0
+}
+
+/// Al posto di un valore: si sceglie un modello pronto.
+const MODELLI: usize = usize::MAX;
+
+/// Le parole fra cui si sceglie il valore `k`, e quale vale adesso.
+fn parole(s: &Slot, k: usize) -> (Vec<&'static str>, Option<usize>) {
+    match s.sys() {
+        Some(i) if k == MODELLI => (core::iter::once("Di serie").chain(i.models().iter().map(|m| m.0)).collect(), modello(s)),
+        _ => s.param(k).map_or((Vec::new(), None), |p| (p.pick.to_vec(), Some(s.vals[k] as usize))),
+    }
+}
+/// Che cosa cambia scegliendo la parola `n`.
+fn scelta(s: &Slot, k: usize, n: usize) -> Vec<(usize, f32)> {
+    if k == MODELLI { s.sys().map_or(Vec::new(), |i| i.model(n)) } else { vec![(k, n as f32)] }
+}
+/// Il modello che suona, se nessuno l'ha toccato; girare «Quanto» non lo cambia.
+fn modello(s: &Slot) -> Option<usize> {
+    let i = s.sys()?;
+    (0..=i.models().len()).find(|&n| i.model(n).iter().all(|&(k, v)| k == i.len() || (s.vals[k] - v).abs() <= 1e-3 * v.abs().max(1.0)))
 }
 
 /// La riga sotto il disegno di cui si sceglie il modo, e il valore che si tira col mouse sul disegno.
@@ -220,8 +243,8 @@ impl Diapason {
                 self.gira(&v);
             }
             Vuole::Scegli(k, r) => {
-                let Some(pa) = s.param(k) else { return };
-                let voci = pa.pick.iter().enumerate().map(|(n, v)| crate::app::MenuItem::new(v, "", super::SCELTA + n as u16).on(n == s.vals[k] as usize)).collect();
+                let (voci, ora) = parole(&s, k);
+                let voci = voci.iter().enumerate().map(|(n, v)| crate::app::MenuItem::new(v, "", super::SCELTA + n as u16).on(Some(n) == ora)).collect();
                 self.scelta = k;
                 self.chiede = Some(crate::app::Chiede::Menu(voci, r.x, r.b() + 4));
             }
@@ -262,8 +285,9 @@ impl Diapason {
     }
 
     pub(super) fn scegli(&mut self, v: u16) {
+        let Some(v) = self.slot().map(|s| scelta(s, self.scelta, v as usize)) else { return };
         self.ricorda();
-        self.muovi_effetto(&[(self.scelta, v as f32)]);
+        self.muovi_effetto(&v);
     }
 
     pub(super) fn sopra_finestra(&self, x: i32, y: i32) -> bool {
@@ -313,13 +337,6 @@ impl Finestra {
         if s.on { p.rrect(punto_z.centered(9, 9), 4, b.accento) } else { p.stroke(punto_z.centered(9, 9), 4, 1, b.ink3) }
         p.nome(punto_z, "Acceso");
         z.push((punto_z, Fin::Acceso));
-        if let Some(si) = v.altra {
-            let t = crate::lang::tr("Ascolta un'altra traccia");
-            let r = Rect::new(punto_z.r() + 8, q.y + 8, p.text_w(b.t[1], t) + 20, 24);
-            if si { p.rrect(r, 8, b.linea) } else if p.tocco(r) > 0 { p.rrect(r, 8, b.riga) }
-            p.center_ex(r, b.t[1], t, if si { b.ink } else { b.ink3 }, Face::Ui, Weight::Regular);
-            z.push((r, Fin::Altra));
-        }
         // Il nome sta a destra, come nel titolo del sistema: l'effetto, poi il canale.
         let nw = p.text_w_ex(b.t[2], s.name(), Face::Ui, Weight::Bold) + 1;
         let cw = if w >= 560 && !canale.is_empty() && canale != s.name() { p.width_raw(b.t[1], canale, Face::Ui, Weight::Regular).min(110) + 1 } else { 0 };
@@ -333,16 +350,37 @@ impl Finestra {
         if info.is_some() {
             // Prima, Dopo e Differenza al centro, finché il nome lascia posto.
             let dif = p.text_w(b.t[2], crate::lang::tr("Differenza")) + 22;
-            let parole = [(None, crate::lang::tr("Prima")), (None, crate::lang::tr("Dopo"))];
-            let larghe: i32 = parole.iter().map(|v| p.text_w(b.t[2], v.1) + 26).sum();
+            let due = [(None, crate::lang::tr("Prima")), (None, crate::lang::tr("Dopo"))];
+            let larghe: i32 = due.iter().map(|v| p.text_w(b.t[2], v.1) + 26).sum();
             let gw = larghe + 8 + dif;
             let gx = (q.cx() - gw / 2).min(tx - 12 - gw).max(q.x + 66);
             let d = Rect::new(gx + larghe + 8, q.y + 8, dif, 24);
             p.rrect(d, 8, if differenza { b.linea } else { b.incavo });
             p.center_ex(d, b.t[2], crate::lang::tr("Differenza"), if differenza { b.ink } else { b.ink2 }, Face::Ui, Weight::Regular);
             z.push((d, Fin::Differenza));
-            for r in b.gruppo(p, icons, Rect::new(gx, d.y, larghe, 24), &parole, !prima as usize) {
+            for r in b.gruppo(p, icons, Rect::new(gx, d.y, larghe, 24), &due, !prima as usize) {
                 z.push((r, Fin::PrimaDopo));
+            }
+            // Il modello: le frecce stanno ferme, così si provano tutti senza spostare la mano.
+            let x = punto_z.r() + 6;
+            if gx - x > 110 {
+                for (k, si, nome) in [(0, Sym::Back, "Modello prima"), (1, Sym::Forward, "Modello dopo")] {
+                    let r = Rect::new(x + k * 20, q.y + 10, 20, 20);
+                    let c = if p.tocco(r) > 0 { b.ink } else { b.ink3 };
+                    draw_sym(p, icons, si, r.centered(12, 12), c);
+                    p.nome(r, nome);
+                    z.push((r, Fin::Passa(k as i8 * 2 - 1)));
+                }
+                let (voci, ora) = parole(s, MODELLI);
+                let t = ora.map_or("Su misura", |n| voci[n]);
+                let lw = (p.text_w(b.t[1], crate::lang::tr(t)) + 22).min(gx - x - 54);
+                let r = Rect::new(x + 42, q.y + 8, lw, 24);
+                if p.tocco(r) > 0 {
+                    p.rrect(r, 6, b.riga);
+                }
+                b.testo(p, Rect::new(r.x + 4, r.y, r.w - 18, r.h), 1, t, b.ink2, false);
+                draw_sym(p, icons, Sym::ChevronDown, Rect::new(r.r() - 13, r.cy() - 4, 9, 9), b.ink3);
+                z.push((r, Fin::Modelli));
             }
         }
         p.fill(Rect::new(q.x, testa.b(), q.w, 1), b.giunto);
@@ -385,8 +423,10 @@ impl Finestra {
         }
         let colonne = (q.w / 112).max(2) as usize;
         let righe_max = ((q.b() - y - 40 - 110) / 36).max(1) as usize;
-        mostrati.truncate(colonne * righe_max.min(3));
-        let righe = mostrati.len().div_ceil(colonne) as i32;
+        // Chi può ascoltare un'altra traccia lo chiede in fondo, come un valore.
+        let altra = v.altra.map(|si| ("Ascolta", if si { "Un'altra traccia" } else { "Questa traccia" }));
+        mostrati.truncate(colonne * righe_max.min(3) - altra.is_some() as usize);
+        let righe = (mostrati.len() + altra.is_some() as usize).div_ceil(colonne) as i32;
         let piede = Rect::new(q.x, q.b() - 40, q.w, 40);
         let grafico = Rect::new(q.x + 12, y + 4, q.w - 24, piede.y - righe * 36 - y - 10);
         p.rrect(grafico, 8, b.incavo);
@@ -397,15 +437,15 @@ impl Finestra {
             p.restore(old);
         }
         let cella = (q.w - 16) / colonne as i32;
-        for (n, &k) in mostrati.iter().enumerate() {
-            let Some(pa) = s.param(k) else { continue };
+        let valori = mostrati.iter().filter_map(|&k| s.param(k).map(|pa| (pa.name, scritto(pa, s.vals[k]), Fin::Valore(k))));
+        for (n, (nome, vale, f)) in valori.chain(altra.map(|(n, v)| (n, v.into(), Fin::Altra))).enumerate() {
             let r = Rect::new(q.x + 8 + (n % colonne) as i32 * cella, grafico.b() + 4 + (n / colonne) as i32 * 36, cella, 34);
             if p.tocco(r) > 0 {
                 p.rrect(r, 6, b.riga);
             }
-            b.testo(p, Rect::new(r.x + 6, r.y + 2, r.w - 8, 14), 0, pa.name, b.ink3, false);
-            b.testo(p, Rect::new(r.x + 6, r.y + 16, r.w - 8, 16), 1, &scritto(pa, s.vals[k]), b.ink, false);
-            z.push((r, Fin::Valore(k)));
+            b.testo(p, Rect::new(r.x + 6, r.y + 2, r.w - 8, 14), 0, nome, b.ink3, false);
+            b.testo(p, Rect::new(r.x + 6, r.y + 16, r.w - 8, 16), 1, &vale, b.ink, false);
+            z.push((r, f));
         }
         // Il piede: entra, quanto effetto, a volume pari, esce.
         p.fill(Rect::new(q.x, piede.y, q.w, 1), b.giunto);
@@ -422,7 +462,7 @@ impl Finestra {
         if info.is_some() {
             let r = voce(1);
             let x = b.testo(p, r, 0, "Quanto", b.ink3, false) + 8;
-            let barra = Rect::new(x, r.cy() - 2, (r.r() - x - 36).max(10), 4);
+            let barra = Rect::new(x, r.cy() - 2, (r.r() - x - 42).max(10), 4);
             p.rrect(barra, 2, b.linea);
             let k = barra.x + (barra.w as f32 * s.vals[quanto] / 100.0) as i32;
             p.rrect(Rect::new(barra.x, barra.y, k - barra.x, 4), 2, b.ink3);
@@ -437,20 +477,20 @@ impl Finestra {
         }
         (self.grafico, self.tutta) = (grafico, q);
         if let Some((k, r)) = self.menu {
-            let Some(pa) = s.param(k) else { return z };
-            let n = pa.pick.len() as i32;
-            let largo = pa.pick.iter().map(|v| p.text_w(b.t[1], crate::lang::tr(v))).max().unwrap_or(0) + 34;
+            let (voci, ora) = parole(s, k);
+            let n = voci.len() as i32;
+            let largo = voci.iter().map(|v| p.text_w(b.t[1], crate::lang::tr(v))).max().unwrap_or(0) + 34;
             let m = Rect::new(r.x.min(q.r() - largo - 6), (r.b() + 2).min(q.b() - n * 24 - 14), largo, n * 24 + 8);
             p.shadow(m, 8, 16, 4, crate::geom::rgba(0, 120));
             p.rrect(m, 8, b.carta);
             p.stroke(m, 8, 1, b.forte);
             z.push((q, Fin::Fondo));
-            for (i, v) in pa.pick.iter().enumerate() {
+            for (i, v) in voci.iter().enumerate() {
                 let r = Rect::new(m.x + 4, m.y + 4 + i as i32 * 24, m.w - 8, 24);
                 if p.tocco(r) > 0 {
                     p.rrect(r, 6, b.linea);
                 }
-                if i == s.vals[k] as usize {
+                if Some(i) == ora {
                     p.rrect(Rect::new(r.x + 7, r.cy() - 2, 5, 5), 2, b.accento);
                 }
                 b.testo(p, Rect::new(r.x + 20, r.y, r.w - 20, r.h), 1, v, b.ink, false);
@@ -646,7 +686,14 @@ impl Finestra {
                 return Vuole::Ascolta;
             }
             Fin::Banda(n) => self.punto = n,
-            Fin::Scelta(k, v) => return Vuole::Cambia(vec![(k, v as f32)]),
+            Fin::Scelta(k, v) => return Vuole::Cambia(scelta(s, k, v as usize)),
+            Fin::Modelli => return Vuole::Scegli(MODELLI, r),
+            Fin::Passa(d) => {
+                let n = s.sys().map_or(0, |i| i.models().len()) as i32 + 1;
+                // Da uno fatto su misura si va al primo o all'ultimo.
+                let ora = modello(s).map_or(if d > 0 { 0 } else { n }, |k| k as i32);
+                return Vuole::Cambia(scelta(s, MODELLI, (ora + d as i32).rem_euclid(n) as usize));
+            }
             Fin::Valore(k) => {
                 let Some(pa) = s.param(k) else { return Vuole::Niente };
                 if pa.pick.len() > 2 {

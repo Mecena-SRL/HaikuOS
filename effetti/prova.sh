@@ -16,7 +16,7 @@ pv=target/pluginval
 if [ ! -d $pv ]; then
   mkdir -p $pv
   curl -fsSL -o $pv/p.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_$so.zip"
-  (cd $pv && unzip -q p.zip)
+  (cd $pv && if [ $so = Windows ]; then 7z x -bso0 p.zip; else unzip -q p.zip; fi)
 fi
 case $so in macOS) pv+=/pluginval.app/Contents/MacOS/pluginval ;; Windows) pv+=/pluginval.exe ;; *) pv+=/pluginval; chmod +x $pv ;; esac
 apri() { # che cosa

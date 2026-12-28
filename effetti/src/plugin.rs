@@ -148,19 +148,24 @@ impl Plugin {
         ((*self.host).get_extension?(self.host, id.as_ptr()) as *const T).as_ref()
     }
 
-    /// Dalla nostra finestra: un valore nuovo, e se la mano comincia o finisce. Al programma lo dice chi suona.
+    /// Dalla nostra finestra: un valore nuovo, e se la mano comincia o finisce. `manda` lo fa partire.
     #[cfg(feature = "finestra")]
     pub fn muovi(&self, k: usize, v: Option<f32>, segni: u8) {
         if let Some(v) = v {
             self.voluti[k].store(v.to_bits(), Relaxed);
+            self.da_rifare.fetch_or(self.voce.comandi[k].pesa, Release);
         }
         self.segni[k].fetch_or(segni, Release);
         self.mossi.store(true, Release);
-        if v.is_some() && self.voce.comandi[k].pesa {
-            self.da_rifare.store(true, Release);
+    }
+
+    /// Ciò che si è mosso va a chi suona; al programma lo dice lui, o `flush` se è fermo.
+    #[cfg(feature = "finestra")]
+    pub fn manda(&self) {
+        if self.mossi.load(Acquire) {
             self.sistema();
+            unsafe { self.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.request_flush).map(|f| f(self.host)) };
         }
-        unsafe { self.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.request_flush).map(|f| f(self.host)) };
     }
 
     /// Porta a chi suona, e racconta al programma, ciò che ha mosso la nostra finestra.

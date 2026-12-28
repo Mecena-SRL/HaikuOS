@@ -65,15 +65,38 @@ pub fn famiglia(i: &Info) -> &'static str {
     }
 }
 
-/// Audio Unit tiene al più quattro effetti per file: lì ogni famiglia ha il suo, `FAMIGLIA=Voce cargo build`.
+/// Audio Unit tiene al più quattro effetti per file, quindi ogni famiglia ha il suo. Il programma dentro è lo
+/// stesso: che famiglia è lo dice la cartella in cui sta, «Diapason Voce.component».
+#[cfg(target_os = "macos")]
+fn famiglia_del_file() -> Option<String> {
+    #[repr(C)]
+    struct Dove(*const c_char, *const c_void, *const c_char, *const c_void);
+    extern "C" {
+        fn dladdr(a: *const c_void, d: *mut Dove) -> i32;
+    }
+    let mut d = Dove(core::ptr::null(), core::ptr::null(), core::ptr::null(), core::ptr::null());
+    let file = unsafe {
+        if dladdr(famiglia_del_file as *const c_void, &mut d) == 0 || d.0.is_null() {
+            return None;
+        }
+        CStr::from_ptr(d.0).to_string_lossy()
+    };
+    Some(file.split_once(".component/")?.0.rsplit(' ').next()?.into())
+}
+#[cfg(not(target_os = "macos"))]
+fn famiglia_del_file() -> Option<String> {
+    None
+}
+
 pub(crate) fn voci() -> &'static [Voce] {
     static V: OnceLock<Vec<Voce>> = OnceLock::new();
     V.get_or_init(|| {
         let nessuna = c"".as_ptr();
         let casa = parola("https://github.com/Mecena-SRL/HaikuOS");
+        let sola = famiglia_del_file();
         EFFECTS
             .iter()
-            .filter(|i| option_env!("FAMIGLIA").is_none_or(|f| f.is_empty() || f == famiglia(i)))
+            .filter(|i| sola.as_ref().is_none_or(|f| f == famiglia(i)))
             .map(|&info| {
                 let gusti = [CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, genere(info.id), CLAP_PLUGIN_FEATURE_STEREO, CLAP_PLUGIN_FEATURE_MONO].map(CStr::as_ptr);
                 let features = Box::leak(Box::new([gusti[0], gusti[1], gusti[2], gusti[3], core::ptr::null()])).as_ptr();

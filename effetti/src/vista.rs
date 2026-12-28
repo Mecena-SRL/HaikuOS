@@ -176,6 +176,7 @@ impl Vista {
                 self.cambia(p, &v, INIZIO | VALE | FINE);
             }
         }
+        p.manda();
     }
 
     fn vuole(&mut self, p: &Plugin, v: Vuole) {
