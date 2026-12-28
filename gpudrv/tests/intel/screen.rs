@@ -77,13 +77,13 @@ const SAME: &[(u32, u32, u32, bool)] = &[
     (7, 0x4_5120, 3, true),
     (6, 0x4_5260, 1, true),
     (6, 0x4_5270, 1, true),
-    (7, 0x7_0184, 1, false),
+    (1, 0x7_0184, 1, false),
     (7, 0x7_0188, 1, false),
     (7, 0x7_01a4, 1, false),
 ];
 
 fn same(who: u32) -> impl Iterator<Item = (u32, bool)> {
-    SAME.iter().filter(move |s| s.0 & who != 0 && (s.1 != 0x7_0184 || who == 1)).flat_map(|s| (0..s.2).map(|i| (s.1 + 4 * i, s.3)))
+    SAME.iter().filter(move |s| s.0 & who != 0).flat_map(|s| (0..s.2).map(|i| (s.1 + 4 * i, s.3)))
 }
 
 /// Tensione e spinta che il pannello chiede, e per quante letture vuole restarci prima di essere contento.
@@ -93,6 +93,8 @@ struct Desk {
     pc: &'static Pc,
     rng: Rng,
     now: u64,
+    /// Registri toccati: otto fanno un microsecondo.
+    touched: u32,
     regs: BTreeMap<u32, u32>,
     /// Com'erano prima di dormire.
     first: BTreeMap<u32, u32>,
@@ -122,6 +124,7 @@ struct Desk {
     since: u64,
     looks: u32,
     sulk: u32,
+    began: u64,
     /// Quando sono partiti uscita, orologi e parte di scheda dell'ingrandimento; la pipe, quando si è fermata.
     lit: u64,
     tuned: u64,
@@ -224,7 +227,7 @@ impl Desk {
     fn power(&mut self, mine: bool) {
         let (ivy, conf) = (self.ivy(), self.conf());
         for (at, _) in same(self.pc.who) {
-            let v = self.rng.next() | 1;
+            let v = self.rng.next() | 2;
             self.regs.insert(at, v);
         }
         for i in self.table.clone().step_by(4) {
@@ -272,6 +275,7 @@ impl Desk {
         assert!(!self.fed && self.now >= self.turn, "si dorme col pannello acceso");
         assert!(!self.moves() && !self.shown && self.get(PORT) & (ON | 1 << 14) == 0, "si dorme con la scheda accesa");
         assert!(LAMPS.iter().all(|&at| self.get(at) & ON == 0) && self.get(FEED) & 0xf == 0, "si dorme con la luce accesa");
+        assert!(self.ivy() || self.get(DRAW) & ON == 0, "si dorme mentre si disegna");
         self.regs.values_mut().for_each(|v| *v = 0);
         (self.well, self.fresh, self.awake, self.lock, self.locked, self.source, self.tuned) = (NEVER, false, false, 0, 0, 0, 0);
         self.now += 1_000_000;
@@ -311,6 +315,7 @@ impl Desk {
         let read = m[0] >> 4 == 9;
         assert!(n <= 16 && if read { m.len() == 4 } else { m[0] >> 4 == 8 && m.len() == 4 + n }, "messaggio malfatto: {m:x?}");
         let clock = if self.ivy() { 0 } else { self.get(CLOCK) & 3 << 26 };
+        assert!(self.deaf || !self.fed || self.now >= self.turn, "parla a un pannello che si sta accendendo");
         if self.deaf || !self.fed || self.now < self.turn.max(self.up) {
             return (1 << 28, vec![]);
         }
@@ -347,7 +352,9 @@ impl Desk {
                 _ => panic!("il pannello non ha {at:#x}"),
             }
             if (at, v) == (0x102, 0x21) {
-                assert!(self.ivy() || self.now >= self.lit + 518, "addestramento prima che l'uscita sia pronta");
+                let again = self.began > self.lit;
+                assert!(self.ivy() || !again && self.now >= self.lit + 518, "addestramento prima che l'uscita sia pronta");
+                self.began = self.now;
                 (self.at, self.times, self.lock, self.looks, self.sulk) = (0, 0, 0, 0, self.sulk.saturating_sub(1));
             }
             self.dpcd.insert(at, v);
@@ -368,7 +375,7 @@ impl Desk {
         let force = (0..lanes as u32).all(|i| d(0x103 + i) == told);
         let line = (d(0x100), d(0x101), [2, 0, 1, 4][n as usize & 3], self.code(told));
         // Il terzo disegno serve al doppio della velocità; chi lo sa fare vuole quello.
-        let third = !self.ivy() && self.caps[2] & 0x40 != 0;
+        let third = !self.ivy() && self.caps[0] == 0x12 && self.caps[2] & 0x40 != 0;
         let clean = n >> 2 == 8 && (part == 0 || (n & 3 == 3) == third) && (d(0x107), d(0x108)) == (0, 1);
         let fine = clean && force && self.sent() == Some(line) && self.now >= self.since + pause && self.lock >= part;
         self.looks += 1;
@@ -408,8 +415,13 @@ impl Desk {
         s
     }
 
+    fn touch(&mut self) {
+        self.touched += 1;
+        self.now += (self.touched % 8 == 0) as u64;
+    }
+
     fn read(&mut self, at: u32) -> u32 {
-        self.now += 1;
+        self.touch();
         match at {
             0xc_7200 => self.feeds(),
             AUX if self.now < self.busy => ON | self.get(at),
@@ -432,7 +444,7 @@ impl Desk {
     }
 
     fn write(&mut self, at: u32, v: u32) {
-        self.now += 1;
+        self.touch();
         // Questi bit li scrive la scheda.
         let v = match at {
             CLOCK if !self.ivy() => v & !(1 << 30 | 1 << 19),
@@ -450,7 +462,7 @@ impl Desk {
         }
         match at {
             0x10_1008 => self.fresh = true,
-            0x4_5404 => self.well = if v & ON != 0 { self.well.min(now + 15) } else { NEVER },
+            0x4_5404 => self.well = if v & ON != 0 { self.well.min(now + 15 + self.some(200)) } else { NEVER },
             CLOCK => {
                 assert!(old & 1 << 22 == 0 || v ^ old == 1 << 22, "l'orologio può ancora spegnersi da solo");
                 if falls(ON) {
@@ -527,7 +539,7 @@ impl Desk {
                     assert!(self.fresh && self.table.clone().step_by(4).all(right), "immagine senza la sua memoria");
                     assert!([PLANE, 0x7_0188, 0x7_01a4].into_iter().all(right) && v == self.was(at) && (!ivy || right(0x7_0184)), "immagine sbagliata");
                 } else if self.shown {
-                    assert!(now >= self.dim + 10_000, "toglie l'immagine a luce accesa");
+                    assert!(self.get(FEED) & 4 == 0 && now >= self.dim + 10_000, "toglie l'immagine a luce accesa");
                     assert_eq!(self.regs.get(&0x4_3408).unwrap_or(&0) & ON, 0, "la pipe si nutriva della sua copia");
                     self.hidden = now;
                 }
@@ -538,7 +550,7 @@ impl Desk {
                     for (at, _) in same(self.pc.who).filter(|s| s.1) {
                         assert!(self.get(at) == self.was(at), "la pipe parte con {at:#x} sbagliato");
                     }
-                    let ready = if ivy { self.get(PORT) & 1 << 14 != 0 && now >= self.tuned + 200 } else { self.get(SOURCE) == self.was(SOURCE) && self.lock == 2 };
+                    let ready = if ivy { self.get(PORT) & 1 << 14 != 0 && now >= self.tuned + 200 } else { self.get(SOURCE) == self.was(SOURCE) && self.lock == 2 && self.get(DRAW) >> 8 & 7 == 2 };
                     assert!(old & ON == 0 && (ready || !strict) && v & 0x40 != 0, "la pipe parte fuori ordine");
                     self.run = Some(now);
                 } else if self.run.is_some() {
@@ -574,8 +586,8 @@ impl Desk {
         if v & 4 != old & 4 {
             self.dim = now;
             let lamps = LAMPS.iter().all(|&at| self.get(at) == self.was(at) && self.get(at + 4) == self.was(at + 4));
-            let ready = (self.shown, self.sees(), lamps, now >= self.turn + 100 * (rise as u64 & 0x1fff));
-            assert!(v & 4 == 0 || self.deaf || ready == (true, true, true, true), "luce fuori ordine {ready:?} {:x?} lock {} {:?} {:?} {:?}", self.sent(), self.lock, self.lines, self.asks, self.caps);
+            let ready = self.shown && self.sees() && lamps && now >= self.turn + 100 * (rise as u64 & 0x1fff);
+            assert!(v & 4 == 0 || ready || self.deaf, "luce fuori ordine: {:x?} {:?}", self.sent(), self.asks);
         }
         if v & 1 == self.fed as u32 {
             return;
@@ -584,6 +596,7 @@ impl Desk {
         if self.fed {
             let port = self.get(PORT) & ON != 0;
             assert!(v & 0xf == 0 && !self.shown && port == ivy && (ivy || !self.moves()), "toglie corrente fuori ordine");
+            assert!(!self.awake || self.deaf, "toglie corrente a un pannello sveglio");
             self.turn = now + 100 * (fall as u64 >> 16);
             self.rest = self.turn + 100_000 * (cycle as u64 & 0x1f);
         } else {
@@ -644,7 +657,8 @@ impl Fake {
         // Versione, velocità e corsie massime, terzo disegno, quanto aspettare fra una lettura e l'altra.
         caps[..3].copy_from_slice(&[[0x11, 0x12][rng.below(2)], 20, 4 | 0x80]);
         caps[14] = [0, 0, 1, 2, 0x81][rng.below(5)];
-        if caps[0] == 0x12 && rng.below(2) == 0 {
+        // Nella prima versione questo bit non vuol dire niente.
+        if rng.below(2) == 0 {
             caps[2] |= 0x40;
         }
         let wide = pc.who == 4;
@@ -652,6 +666,7 @@ impl Fake {
         let mut d = Desk {
             pc,
             now: 5_000_000,
+            touched: 0,
             regs: (0..6).map(|i| (AUX + 4 * i, 0)).chain([(0x10_1008, 0)]).collect(),
             first: BTreeMap::new(),
             table: base..base + 300 * if wide { 8 } else { 4 },
@@ -673,6 +688,7 @@ impl Fake {
             since: 0,
             looks: 0,
             sulk: 0,
+            began: 0,
             lit: 0,
             tuned: 0,
             source: 0,
@@ -767,8 +783,12 @@ fn schermo_che_non_torna() {
             assert!(f.find().is_none(), "{at:#x} {bit:#x}");
             assert!(f.0.borrow().lines[0].contains("non si riaccende"));
         }
+        // Non risponde, o dice di avere altre corsie.
         let f = Fake::new(pc, 3);
         f.0.borrow_mut().deaf = true;
+        assert!(f.find().is_none());
+        let f = Fake::new(pc, 3);
+        *f.0.borrow_mut().dpcd.get_mut(&0x101).unwrap() ^= 1;
         assert!(f.find().is_none());
     }
 }

@@ -279,7 +279,6 @@ impl<H: Host, R: Regs> Panel<H, R> {
         if !ivy {
             self.set(SOURCE, ON | 7 << 28 | 7 << 24, 0);
         }
-        [0x6_8080, 0x6_8070, 0x6_8074].iter().for_each(|&at| self.w(at, 0));
         if !ivy {
             self.talk(0x600, &[2], &mut []);
         }
@@ -289,7 +288,6 @@ impl<H: Host, R: Regs> Panel<H, R> {
             self.pause(200);
         } else {
             self.power(false);
-            self.w(0x4_6100, 7 << 29);
         }
     }
 
