@@ -232,6 +232,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
     d.can_sleep = crate::acpi::can_suspend().is_some();
+    d.mac = crate::mac::is();
     let mut coperchio = None;
     d.set_wall_gen(Some(crate::gpus::wallpaper));
     if let Some(f) = fo {

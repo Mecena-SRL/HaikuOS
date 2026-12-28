@@ -30,6 +30,7 @@ mod barra;
 mod blocco;
 mod giorno;
 mod indice;
+mod mac;
 pub(crate) use indice::quando;
 mod isole;
 mod lavori;
@@ -627,6 +628,8 @@ pub struct Desk {
     pub power: Option<fn(bool, &str)>,
     /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
     pub can_sleep: bool,
+    /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
+    pub mac: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -988,6 +991,7 @@ impl Desk {
             home: None,
             power: None,
             can_sleep: false,
+            mac: false,
             sleep: false,
             battery: None,
             reset_pw: None,
@@ -3760,6 +3764,26 @@ impl Desk {
         }
         match ev {
             Event::Key(Key::Suono(t), _) => self.tono(t),
+            Event::Key(k, m) if self.mac => {
+                self.lone = 0;
+                let terminale = self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Terminal);
+                match mac::tasto(k, m, terminale) {
+                    mac::Mac::Tasto(k, m) => {
+                        self.mods = m;
+                        self.key(k, m)
+                    }
+                    mac::Mac::Azione(id) => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.menu_action(id)
+                        }
+                    }
+                    mac::Mac::Cerca => {
+                        if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
+                            self.indice()
+                        }
+                    }
+                }
+            }
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
@@ -3770,6 +3794,7 @@ impl Desk {
                 self.tasto_su(Some(k))
             }
             Event::ModsDown(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
@@ -3779,6 +3804,7 @@ impl Desk {
                 }
             }
             Event::ModsUp(m) => {
+                let m = if self.mac { mac::mods(m) } else { m };
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
                 self.tasto_su(None);
