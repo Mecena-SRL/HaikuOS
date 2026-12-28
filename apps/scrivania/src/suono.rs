@@ -1,7 +1,7 @@
 //! Il suono chiesto al kernel (chiamate 0x130-0x135): solo campioni, cioè brani, filmati e la voce.
 use super::call;
 use alloc::{boxed::Box, vec::Vec};
-use haiku_desk::porte::{Motore, Porta, Scelta};
+use haiku_desk::porte::{Motore, Scelta};
 use haiku_desk::suono::{Cosa, Voce};
 
 struct Remota(u64);

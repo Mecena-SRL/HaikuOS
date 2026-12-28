@@ -34,6 +34,7 @@ pub mod pagine;
 pub mod preview;
 pub mod settings;
 pub mod sh;
+pub mod assistente;
 pub mod terminal;
 pub mod versioni;
 pub mod web;

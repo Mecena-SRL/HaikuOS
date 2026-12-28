@@ -10,8 +10,11 @@ mod studiomode;
 mod diskmode;
 mod installmode;
 mod pacco;
+mod grandi;
 mod update;
 mod ata;
+mod atadisk;
+mod carta;
 mod fb;
 mod comp;
 mod input;
@@ -21,7 +24,9 @@ mod rtc;
 mod boot;
 mod docs;
 mod fs;
+mod e820;
 mod mem;
+mod mouse;
 mod microcode;
 #[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
 mod fwcfg;
@@ -36,6 +41,7 @@ mod desk;
 #[cfg(feature = "scrivania-fuori")]
 mod scrivania;
 mod driver;
+mod ia;
 mod processo;
 mod kfs;
 mod idt;
@@ -495,6 +501,8 @@ pub extern "C" fn kmain() -> ! {
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
+    #[cfg(feature = "prova-grandi")]
+    grandi::prova();
     system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.

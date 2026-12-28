@@ -4,7 +4,7 @@
 
 pub mod arena;
 pub mod buddy;
-#[cfg(target_feature = "sse2")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub mod bytes;
 pub mod heap;
 pub mod pool;

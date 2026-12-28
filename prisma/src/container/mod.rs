@@ -25,6 +25,7 @@ pub mod y4m;
 mod tests;
 
 use crate::mem::Free;
+use crate::timecode::Timecode;
 use crate::{Error, Result};
 use alloc::{string::String, vec, vec::Vec};
 
@@ -100,6 +101,8 @@ pub struct Track {
     pub lang: String,
     /// Fourcc originale (AVI, IVF, MP4) o formato dei pixel per `Raw`.
     pub tag: [u8; 4],
+    /// Quarti di giro in senso orario per vederla dritta: i telefoni girano il filmato e lo scrivono qui.
+    pub turns: u8,
     /// La memoria che resta a chi la decodifica.
     pub free: Free,
 }
@@ -111,6 +114,17 @@ pub struct Packet {
     pub dts: i64,
     pub key: bool,
     pub data: Vec<u8>,
+}
+
+/// Dove sta un pacchetto nel file, senza i suoi byte: per chi salta da un punto all'altro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Place {
+    pub track: u32,
+    pub pts: i64,
+    pub dts: i64,
+    pub key: bool,
+    pub off: u64,
+    pub len: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -244,6 +258,8 @@ pub struct Reader {
     pub format: Format,
     pub tracks: Vec<Track>,
     pub meta: Meta,
+    /// Il timecode del primo fotogramma, se il file lo porta.
+    pub time: Option<Timecode>,
     f: File,
     st: State,
 }
@@ -270,18 +286,37 @@ impl Reader {
     pub fn within(len: u64, free: Free, read: &mut ReadAt) -> Result<Reader> {
         let f = File { len, free };
         let head = fetch(read, f, 0, len.min(64) as usize)?;
-        let (format, tracks, meta, st) = match sniff(&head) {
+        let (format, tracks, meta, time, st) = match sniff(&head) {
             Some(Format::Mp4) => {
-                let (t, m, c) = mp4::open(f, read)?;
-                (Format::Mp4, t, m, State::Mp4(c))
+                let (t, m, h, c) = mp4::open(f, read)?;
+                (Format::Mp4, t, m, h, State::Mp4(c))
             }
             Some(Format::Mkv) => {
                 let (t, m, c) = mkv::open(f, read)?;
-                (Format::Mkv, t, m, State::Mkv(c))
+                (Format::Mkv, t, m, None, State::Mkv(c))
             }
             _ => return Err(Error::Format),
         };
-        Ok(Reader { format, tracks, meta, f, st })
+        Ok(Reader { format, tracks, meta, time, f, st })
+    }
+
+    /// D'ora in poi solo i pacchetti della traccia `id`.
+    pub fn only(&mut self, id: u32) {
+        match &mut self.st {
+            State::Mp4(c) => c.only(id),
+            State::Mkv(c) => c.only(id),
+        }
+    }
+
+    /// Salta: i prossimi pacchetti della traccia `id` partono da un fotogramma chiave (o da un po' prima) che si vede entro
+    /// `ms`, o dal primo.
+    pub fn seek(&mut self, id: u32, ms: u64, read: &mut ReadAt) -> Result<()> {
+        let scale = |id| self.tracks.iter().find(|t| t.id == id).map_or(1, |t| t.timescale);
+        match &mut self.st {
+            State::Mp4(c) => c.seek(scale, ms),
+            State::Mkv(c) => c.seek(self.f, read, id as u64, (ms as i128 * scale(id) as i128 / 1000).min(1 << 60) as i64)?,
+        }
+        Ok(())
     }
 
     /// Il prossimo pacchetto in ordine di file; `None` alla fine.
@@ -290,6 +325,17 @@ impl Reader {
             State::Mp4(c) => c.next(self.f, read),
             State::Mkv(c) => c.next(self.f, read),
         }
+    }
+
+    /// Dove stanno tutti i pacchetti che restano, in ordine di file. `None`: questo contenitore non lo dice in testa, e
+    /// bisogna scorrerlo.
+    pub fn places(&mut self) -> Option<Vec<Place>> {
+        let State::Mp4(c) = &mut self.st else { return None };
+        let mut v = Vec::new();
+        while let Some(p) = c.place().filter(|p| p.off.checked_add(p.len as u64).is_some_and(|e| e <= self.f.len)) {
+            self.f.free.push(&mut v, p).ok()?;
+        }
+        Some(v)
     }
 }
 

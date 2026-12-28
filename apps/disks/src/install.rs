@@ -50,6 +50,14 @@ pub struct Setup {
 
 /// Scrive nel pool appena creato `/Library/Accounts` (Argon2id) e `/Library/Language`; la casa
 /// cifrata e la chiave di recupero nascono al primo accesso, come sempre.
+/// Il pool dei dati del disco appena installato.
+pub fn dati(d: &Dev) -> Result<kintsugi::Pool, String> {
+    let (v, _) = View::load(d, Default::default());
+    let p = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
+    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
+    kintsugi::Pool::mount(vec![Some(Box::new(pd) as Box<dyn kintsugi::BlockDevice>)], b"dischi").map_err(|e| format!("pool: {e:?}"))
+}
+
 fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<(), String> {
     use kintsugi::{BlockDevice, Pool};
     let e = |e: kintsugi::Error| format!("pool: {e:?}");

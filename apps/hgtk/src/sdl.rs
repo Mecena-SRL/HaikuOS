@@ -8,7 +8,9 @@ use core::ptr::{null, null_mut};
 
 extern "C" {
     fn memfd_create(name: S, flags: u32) -> c_int;
+    #[cfg_attr(target_pointer_width = "32", link_name = "ftruncate64")]
     fn ftruncate(fd: c_int, n: i64) -> c_int;
+    #[cfg_attr(target_pointer_width = "32", link_name = "mmap64")]
     fn mmap(at: P, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> P;
     fn munmap(at: P, n: usize) -> c_int;
     fn close(fd: c_int) -> c_int;

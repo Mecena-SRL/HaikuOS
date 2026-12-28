@@ -13,3 +13,10 @@ codegen-units = 1
 
 [profile.dev]
 panic = "abort"
+
+[dependencies]
+haiku-memcore = { path = "../../memcore" }
+haiku-mk = { path = "../../mk" }
+haiku-blk = { path = "../../blk" }
+kintsugi = { path = "../../kintsugi" }
+haiku-desk = { path = "../../desk", default-features = false, features = ["snella"] }

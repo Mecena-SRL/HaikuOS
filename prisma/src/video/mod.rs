@@ -107,6 +107,20 @@ impl Shot {
         }
     }
 
+    /// Dipinge il fotogramma portato a `w`×`h` in `out`, righe da `w` pixel: niente memoria in più.
+    pub fn paint(&self, w: u32, h: u32, out: &mut [u32]) {
+        let (size, r) = ((w as usize, h as usize), [0, 0, w as usize, h as usize]);
+        match self {
+            Shot::Film(f) => f.yuv().paint(size, r, out, w as usize, hvideo::team()),
+            Shot::Yuv(f) => f.view().paint(size, r, out, w as usize, hvideo::team()),
+            Shot::Rgb(_) => {
+                let i = self.image(w, h);
+                let n = i.px.len().min(out.len());
+                out[..n].copy_from_slice(&i.px[..n]);
+            }
+        }
+    }
+
     /// Lo stesso a piani compatti, per ricodificarlo.
     pub fn frame(&self) -> Frame {
         match self {
@@ -193,7 +207,7 @@ impl Decoder {
 
     /// Un pacchetto che nessuno guarda: vero se basta così (sta da sé, o il decoder ha aggiornato i riferimenti senza
     /// produrre l'immagine), falso se va decodificato come gli altri.
-    fn skip(&mut self, p: &[u8]) -> bool {
+    pub fn skip(&mut self, p: &[u8]) -> bool {
         match self {
             Decoder::Still(_) | Decoder::I420(..) => {}
             Decoder::Ext(d) => d.skip(p),
@@ -203,7 +217,7 @@ impl Decoder {
     }
 
     /// Dopo un salto: si riparte da un fotogramma chiave.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         if let Decoder::Ext(d) = self {
             d.reset();
         }

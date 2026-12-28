@@ -1,6 +1,9 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
+use alloc::boxed::Box;
+use core::arch::asm;
 use haiku_desk::servizio::Modo;
+use web::http::Stream;
 use haiku_desk::suono::{Cosa, Voce};
 use crate::kfs::SERVIZIO;
 
@@ -143,6 +146,131 @@ fn scegli(a: u64, b: u64) {
     (crate::snd::PORTS.scegli)(b >> 32 != 0, s.as_ref());
 }
 
+/// Le connessioni aperte dal processo. La rete resta nel kernel finché non è un servizio a sé.
+static mut RETE: [Option<Box<dyn Stream>>; 16] = [const { None }; 16];
+
+/// TCP e TLS vogliono più pila dei 16 KB di una trappola: se la prestano da qui.
+#[repr(align(16))]
+struct Pila([u8; 256 << 10]);
+static mut PILA: Pila = Pila([0; 256 << 10]);
+
+fn su_pila<F: FnMut()>(mut f: F) {
+    extern "C" fn salta<F: FnMut()>(f: &mut F) {
+        f()
+    }
+    // SAFETY: un thread solo e nessuna chiamata dentro l'altra; `r12` si salva per la chiamata.
+    unsafe {
+        let top = core::ptr::addr_of!(PILA) as u64 + size_of::<Pila>() as u64;
+        // Interrupt accesi, come nella scrivania interna: la rete conta sul timer e sulle schede.
+        asm!("mov r12, rsp", "mov rsp, {top}", "sti", "call {f}", "cli", "mov rsp, r12",
+            top = in(reg) top, f = sym salta::<F>, in("rdi") &mut f, out("r12") _, clobber_abi("C"));
+    }
+}
+
+/// 0x138 apri(«chi\thost\tporta\ttls»), 0x139 scrivi e 0x13A leggi (maniglia | byte << 32, indirizzo),
+/// 0x13B chiudi, 0x13C è HTTP/2?
+fn rete(nr: u64, a: u64, b: u64) -> Option<u64> {
+    // SAFETY: un thread solo.
+    let flussi = unsafe { &mut *core::ptr::addr_of_mut!(RETE) };
+    if nr == 0x138 {
+        let i = flussi.iter().position(Option::is_none)?;
+        let mut c = core::str::from_utf8(bytes(a, b.min(512))?).ok()?.split('\t');
+        let (chi, host, porta, tls) = (c.next()?, c.next()?, c.next()?.parse().ok()?, c.next()? == "1");
+        flussi[i] = Some(crate::netio::desk_connect(chi, host, porta, tls).ok()?);
+        return Some(i as u64);
+    }
+    let posto = flussi.get_mut((a & 0xffff_ffff) as usize)?;
+    let s = posto.as_mut()?;
+    match nr {
+        0x139 => s.write_all(bytes(b, a >> 32)?).ok().map(|()| 0),
+        0x13A => {
+            let m = bytes(b, a >> 32)?;
+            // SAFETY: memoria del processo, fermo in questa chiamata; nessun altro la guarda.
+            s.read(unsafe { core::slice::from_raw_parts_mut(m.as_ptr() as *mut u8, m.len()) }).ok().map(|n| n as u64)
+        }
+        0x13B => {
+            *posto = None;
+            Some(0)
+        }
+        _ => Some(u64::from(s.alpn() == Some(b"h2"))),
+    }
+}
+
+/// Richiesta `File` di un'app, tra la domanda della misura (0x156) e la copia (0x157).
+static mut RICHIESTA: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+
+/// Gli `N` numeri che il processo ha messo a `va`.
+fn numeri<const N: usize>(va: u64) -> Option<[u64; N]> {
+    let m = bytes(va, 8 * N as u64)?;
+    Some(core::array::from_fn(|i| u64::from_le_bytes(core::array::from_fn(|k| m[8 * i + k]))))
+}
+
+/// Byte del processo, da scrivere.
+fn scrivibili(va: u64, len: u64) -> Option<&'static mut [u8]> {
+    let m = bytes(va, len)?;
+    // SAFETY: memoria del processo, fermo in questa chiamata; nessun altro la guarda.
+    Some(unsafe { core::slice::from_raw_parts_mut(m.as_ptr() as *mut u8, m.len()) })
+}
+
+/// Le app isolate chieste dalla scrivania fuori (`haiku_desk::apps::iso::Hooks`): 0x150 fotogramma
+/// `[prog, permessi, ridotta, indirizzo, byte]`, 0x151 permessi chiesti, 0x152 tasto, 0x153 chiudi,
+/// 0x154 ha tasti non letti, 0x155 numero della bitmap, 0x156/0x157 richiesta `File`, 0x158 risposta
+/// (programma | byte << 32, indirizzo o 0), 0x159 bitmap `[prog, indirizzo, pixel, larghezza, altezza, riga, numero]`.
+fn app(nr: u64, a: u64, b: u64) -> Option<u64> {
+    let prog = a as u8;
+    Some(match nr {
+        0x150 => {
+            let [prog, allow, bg, va, len] = numeri(a)?;
+            u64::from(user::iso_frame(prog as u8, allow as u32, bg != 0, scrivibili(va, len)?))
+        }
+        0x151 => user::iso_wants(prog) as u64,
+        0x152 => u64::from(user::iso_key(prog, b as u32)),
+        0x153 => {
+            user::iso_close(prog);
+            0
+        }
+        0x154 => u64::from(user::iso_deaf(prog)),
+        0x155 => user::iso_seq(prog)? as u64,
+        0x156 => {
+            let (op, h, off, d) = user::iso_req(prog)?;
+            let t = [&[op][..], &h.to_le_bytes(), &off.to_le_bytes(), &d].concat();
+            let n = t.len() as u64;
+            // SAFETY: un thread solo.
+            unsafe { *core::ptr::addr_of_mut!(RICHIESTA) = t };
+            n
+        }
+        0x157 => {
+            // SAFETY: un thread solo.
+            let t = core::mem::take(unsafe { &mut *core::ptr::addr_of_mut!(RICHIESTA) });
+            scrivibili(a, t.len() as u64).filter(|_| t.len() as u64 <= b)?.copy_from_slice(&t);
+            0
+        }
+        0x158 => {
+            let r = if b == 0 { None } else { Some(bytes(b, a >> 32)?) };
+            user::iso_answer(prog, r);
+            0
+        }
+        _ => {
+            let [prog, va, cap] = numeri(a)?;
+            let mut misure = [0u64; 4];
+            let c_e = user::iso_surface(prog as u8, &mut |px, w, h, riga, seq| {
+                misure = [w as u64, h as u64, riga as u64, seq as u64];
+                let n = riga * h as usize;
+                if let Some(m) = scrivibili(va, 4 * n as u64).filter(|_| n <= px.len() && n as u64 <= cap) {
+                    for (d, p) in m.chunks_exact_mut(4).zip(px) {
+                        d.copy_from_slice(&p.to_le_bytes());
+                    }
+                }
+            });
+            let out = scrivibili(a + 24, 32)?;
+            for (d, v) in out.chunks_exact_mut(8).zip(misure) {
+                d.copy_from_slice(&v.to_le_bytes());
+            }
+            u64::from(c_e)
+        }
+    })
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -168,7 +296,9 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         0x104 => {
             crate::snd::poll();
             crate::nic::poll_all();
-            crate::cpumk::organize();
+            // Un turno di un'app può girare qui: serve più pila, e dopo si torna alle proprie tabelle.
+            su_pila(crate::cpumk::organize);
+            user::arma_scrivania();
             crate::unimem::idle();
             // SAFETY: il timer è attivo; l'interrupt in ring 0 torna qui.
             unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
@@ -193,6 +323,17 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             0
         }
         0x134 => porte(a, b),
+        0x150..=0x159 => {
+            let mut r = None;
+            su_pila(|| r = app(nr, a, b));
+            user::arma_scrivania();
+            r.unwrap_or(u64::MAX)
+        }
+        0x138..=0x13C => {
+            let mut r = None;
+            su_pila(|| r = rete(nr, a, b));
+            r.unwrap_or(u64::MAX)
+        }
         0x135 => {
             scegli(a, b);
             0

@@ -107,7 +107,7 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
         dati.push((prog.clone(), b));
         dati.extend(dll.iter().map(|&d| (fs.node(vicini[d].0).name.clone(), vicini[d].1 .1)));
     }
-    impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe))?.intero()
+    impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe), "")?.intero()
 }
 
 /// Il capo di un pacchetto ancora senza coda, e com'è l'app.
@@ -122,6 +122,19 @@ pub fn leggi(b: &[u8]) -> Option<(Capo, App)> {
 pub fn con_finestre(fs: &Fs, f: Id) -> bool {
     let vicini: Vec<_> = accanto(fs, f).into_iter().map(|v| v.1).collect();
     byte(fs, f).and_then(Pe::apri).is_some_and(|p| finestre(&p, &vicini) == Ok(true))
+}
+
+/// È un programma del DOS? Un `.com`, o un `.exe` senza le intestazioni dei sistemi venuti dopo (PE, NE).
+pub fn is_dos(k: &Kind, nome: &str) -> bool {
+    let Kind::Office(b) = k else { return false };
+    match estensione(nome).as_str() {
+        "com" => !b.is_empty() && b.len() < 0xff00,
+        "exe" if b.starts_with(b"MZ") && b.len() >= 0x40 => {
+            let at = u32::from_le_bytes([b[0x3c], b[0x3d], b[0x3e], b[0x3f]]) as usize;
+            !matches!(b.get(at..at.saturating_add(2)), Some(b"PE" | b"NE" | b"LE"))
+        }
+        _ => false,
+    }
 }
 
 /// È un programma Windows o del Mac, o il pacchetto di uno, dal nome e dai primi byte?
