@@ -662,3 +662,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
 
 - USB: tasti multimediali «consumer» (`hid::media` e `extra_if` in `usb/src/hid.rs`, secondo endpoint della tastiera in `x86/kernel/src/usbhid.rs`).
+- 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
