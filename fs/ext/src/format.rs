@@ -56,6 +56,8 @@ pub fn format<D: Disk>(disk: &mut D, label: &str, serial: u64) -> R<()> {
         meta: Vec::new(),
         dirty: BTreeMap::new(),
         now: 0,
+        open: None,
+        handles: 0,
     };
 
     // Metadati di ogni gruppo: [superblocco, descrittori], bitmap blocchi, bitmap inode, tabella.

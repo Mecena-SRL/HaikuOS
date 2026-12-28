@@ -322,6 +322,53 @@ fn power_cut_on_mkntfs_and_mft_growth() {
     }
 }
 
+#[test]
+fn a_pezzi() {
+    fn copy(v: &mut Ntfs<Mem>, path: &str, data: &[u8], step: usize) -> Result<(), Error> {
+        let h = v.create(path, true, None)?;
+        for p in data.chunks(step) {
+            v.append(h, p)?;
+        }
+        v.close(h, true)
+    }
+    for d in [formatted(17 * MB), mkntfs(17 * MB, &["-c", "65536"])] {
+        let b = base(d, 5);
+        let new = blob(70_000, 3);
+        let mut want = snapshot(&b);
+        let mut v = Ntfs::open(Mem::new(b.clone())).unwrap();
+        let free = v.info().unwrap().free;
+        // Abbandonato: non resta niente; un secondo scrittore aspetta.
+        let h = v.create("/vecchio.bin", true, None).unwrap();
+        assert_eq!(v.create("/altro", false, None), Err(Error::Busy));
+        v.append(h, &new).unwrap();
+        v.close(h, false).unwrap();
+        assert_eq!(v.info().unwrap().free, free);
+        assert_eq!(v.close(h, true), Err(Error::NotFound));
+        assert_eq!(v.create("/vecchio.bin", false, None), Err(Error::Exists));
+        assert_eq!(snapshot(&v.disk.data), want);
+        // Mentre è aperto si fa altro: i suoi cluster non li prende nessuno.
+        let h = v.create("/d/nuovo", false, None).unwrap();
+        v.append(h, &new[..30_000]).unwrap();
+        v.mkdir("/e").unwrap();
+        v.remove("/nota.txt").unwrap();
+        v.append(h, &new[30_000..]).unwrap();
+        v.close(h, true).unwrap();
+        v.write("/e/dopo", &blob(20_000, 8)).unwrap();
+        want.remove("/nota.txt");
+        want.insert("/d/nuovo".into(), new.clone());
+        want.insert("/e/".into(), Vec::new());
+        want.insert("/e/dopo".into(), blob(20_000, 8));
+        for (i, (size, step)) in [(0, 1), (700, 1), (1025, 511), (9000, 4097), (70_000, 513)].into_iter().enumerate() {
+            let p = format!("/pezzi{i}");
+            copy(&mut v, &p, &new[..size], step).unwrap();
+            want.insert(p, new[..size].to_vec());
+        }
+        verify(&v.disk.data, &want);
+        power_cut(&b, &[("/vecchio.bin", None)], &|v| copy(v, "/vecchio.bin", &new, 3000));
+        power_cut(&b, &[("/corto", None)], &|v| copy(v, "/corto", &new[..600], 100));
+    }
+}
+
 /// `$LogFile` di Windows: chiuso bene lo si svuota prima di scrivere, altrimenti non si tocca.
 #[test]
 fn windows_log() {

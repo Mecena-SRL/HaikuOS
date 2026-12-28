@@ -90,6 +90,18 @@ comando un'altra volta **dentro la stessa sessione** (`Session::again`): come su
 profilo. L'app finisce quando ha finito l'ultimo avviato. Prove: `riaperta` (`cushion/tests/linux.rs`), `app_riaperta`
 (`desk/tests/linux.rs`), il passo `n comando` di `cushion/tests/way.rs`.
 
+**Numeri suoi a ogni avvio.** Il primo processo ha un numero a caso (300-29.999). Chi lascia il suo scritto nella casa (Steam,
+Firefox) e viene spento di colpo, la volta dopo non si ritrova lì e non si crede già aperto. Prova: `numeri_nuovi`.
+
+**Il processore va a chi ha da fare.** Fra un fotogramma e l'altro il tempo che avanza è dei programmi aperti (`App::avanza`, 2 ms per
+volta, poi si rilegge l'input); se nessuno ne ha bisogno la CPU si ferma. Dentro una sessione chi aspetta si riprova solo quando è successo
+qualcosa o scade il suo termine, e comunque ogni 4 ms (`Session::moves`); chi chiede «hai finito?» (`kill` 0, `sched_yield`) cede il turno. Il
+limite di memoria conta una volta sola le pagine in comune fra i processi (`Session::over`).
+
+**Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
+i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
+con l'indice in `ymm4` (lo prende per «nessun indice») e il disegno di Chromium cade: per le app Chromium usare `-cpu max,-avx2`.
+
 **Dal Terminale con altre parole.** `nome parole…` di un'app con le finestre (Linux, Windows, Mac) le dà al programma come sono scritte
 (`msedge https://…`, `vlc --fullscreen film.mp4`); quelle che sono un file diventano il suo percorso, e il programma lo può aprire
 (`Req::To`, `Finestra::go`, `Programma::argomenti`). Una parola sola che è un file vale come aprire quel file con l'app.

@@ -674,6 +674,8 @@ pub struct Desk {
     ptr_hide: bool,
     /// Qualcuno ascolta il microfono (`suono::registra`).
     ascolta: bool,
+    /// Da quale finestra comincia il prossimo `avanza`.
+    giro: usize,
     ptr_mosso: u32,
     /// L'ultimo tasto, clic o movimento (per il blocco automatico) e il resto del puntatore rallentato.
     toccato: u32,
@@ -1002,6 +1004,7 @@ impl Desk {
             freccia: None,
             ptr_hide: false,
             ascolta: false,
+            giro: 0,
             ptr_mosso: 0,
             toccato: 0,
             rientro: false,
@@ -3087,6 +3090,14 @@ impl Desk {
     }
 
     // ---------------------------------------------------------------- tempo
+
+    /// Il tempo che avanza prima del prossimo fotogramma: un turno di `ns` al primo che ha ancora da fare, ogni volta da un'altra
+    /// finestra. Falso se non serve a nessuno.
+    pub fn avanza(&mut self, ns: u64) -> bool {
+        let n = self.wins.len();
+        self.giro = self.giro.wrapping_add(1);
+        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+    }
 
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
     pub fn tick(&mut self, now_ms: u32) -> bool {

@@ -323,3 +323,23 @@ fn incolla_piu_righe_ctrl_r_e_file_trascinato() {
     t.0.tick(t.0.now + 20);
     assert_eq!(te(&mut t.0).views[0].input.text, "cat 'mia nota' ");
 }
+
+#[test]
+fn una_finestra_nuova_ricorda_comandi_e_testo_e_salva() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo ricordami");
+    t.0.key(Key::Char('+'), Mods { ctrl: true, ..Mods::NONE });
+    t.0.key(Key::Char('s'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    let f = t.0.fs.resolve(t.0.fs.docs, "Terminale.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(f).kind, haiku_desk::fs::Kind::Text(s) if s.contains("ricordami\n")));
+    let id = t.0.open(AppKind::Terminal, None);
+    let mut buf = vec![0u32; 1280 * 800];
+    for i in 1..30 {
+        t.0.tick(1000 + i * 50);
+        drop(t.0.frame(&mut buf, 1280));
+    }
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = unsafe { &mut *(t.0.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    assert_eq!((te.zoom, te.views[0].sh.hist.last().map(String::as_str)), (2, Some("echo ricordami")));
+}

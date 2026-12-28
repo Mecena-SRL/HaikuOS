@@ -29,6 +29,7 @@ pub mod par;
 pub mod ptr;
 pub mod rs;
 pub mod seal;
+pub mod service;
 pub mod send;
 pub mod simd;
 pub mod fold;
