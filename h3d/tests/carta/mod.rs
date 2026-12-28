@@ -9,8 +9,30 @@ pub fn casuale(s: &mut u64) -> u32 {
     *s ^= *s << 17;
     (*s >> 16) as u32
 }
+/// Quante scene: `n`, o quante ne dice `GIRI`. E da dove comincia il caso: con un `SEME` diverso sono altre, così se ne provano tante in
+/// più processi insieme.
+pub fn giri(n: usize) -> usize {
+    std::env::var("GIRI").map_or(n, |g| g.parse().unwrap())
+}
+pub fn seme(s: u64) -> u64 {
+    s ^ std::env::var("SEME").map_or(0, |g| g.parse::<u64>().unwrap().wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
 pub fn fra(s: &mut u64, a: f32, b: f32) -> f32 {
     a + (b - a) * (casuale(s) % 65536) as f32 / 65535.0
+}
+
+/// Il centro di un pixel, in sedicesimi. E i posti dei campioni: 1, 2, 4 e 8 (Vulkan, «Multisampling»), nell'angolo in alto a sinistra.
+pub fn centro(x: u32, y: u32) -> [i64; 2] {
+    [x, y].map(|v| v as i64 * 16 + 8)
+}
+pub fn campioni(x: u32, y: u32, lisci: u8) -> Vec<[i64; 2]> {
+    let posti: &[[i64; 2]] = match lisci {
+        0 => &[[8, 8]],
+        1 => &[[12, 12], [4, 4]],
+        2 => &[[6, 2], [14, 6], [2, 10], [10, 14]],
+        _ => &[[9, 5], [7, 11], [13, 9], [5, 3], [3, 13], [1, 7], [11, 15], [15, 1]],
+    };
+    posti.iter().map(|[a, b]| [x as i64 * 16 + a, y as i64 * 16 + b]).collect()
 }
 
 pub struct Tri {
@@ -99,8 +121,9 @@ impl Sottile {
     fn fra([a, b]: &[[f64; 4]; 2], t: f64) -> [f64; 4] {
         core::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
     }
-    pub fn punto(&self, x: u32, y: u32) -> Punto {
-        let ([a, b], c) = (&self.capi, [x as f64 + 0.5, y as f64 + 0.5]);
+    /// Lì, in sedicesimi di pixel.
+    pub fn punto(&self, qui: [i64; 2]) -> Punto {
+        let ([a, b], c) = (&self.capi, qui.map(|v| v as f64 / 16.0));
         let mut pesi = [0.0; 3];
         if self.quali[0] == self.quali[1] {
             // Dopo il peso del suo angolo c'è dove si è dentro al punto.
@@ -172,9 +195,9 @@ impl Tri {
         if self.esatto { self.area.signum() as f64 } else { self.volume }
     }
 
-    pub fn punto(&self, x: u32, y: u32) -> Punto {
-        let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
-        let (px, py) = (x as i64 * 256 + 128, y as i64 * 256 + 128);
+    /// Lì, in sedicesimi di pixel.
+    pub fn punto(&self, qui: [i64; 2]) -> Punto {
+        let ([cx, cy], [px, py]) = (qui.map(|v| v as f64 / 16.0), qui.map(|v| v * 16));
         let [k, o] = self.fondo;
         // Quanto conta ogni vertice diviso per la sua w: la somma è 1/w di quel punto.
         let (dentro, incerto, n) = if self.esatto {

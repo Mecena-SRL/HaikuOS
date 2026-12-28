@@ -10,7 +10,7 @@ use caso::Taste;
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Mem, Part, Point, Screen, Span, Work};
 use haiku_gpu::host::Host;
 use haiku_gpu::surface::Rect;
-use haiku_gpu::{conform, kernels, Program};
+use haiku_gpu::{conform, kernels, AtomOp, Program};
 
 /// Lo schermo del firmware: byte da una riga all'altra e misura.
 pub const PITCH: u32 = 1280;
@@ -65,7 +65,7 @@ macro_rules! banco {
         })*
     };
     ($fake:ty) => {
-        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio scena);
+        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio confini scena);
     };
 }
 
@@ -477,6 +477,34 @@ pub fn blocco_e_orologio<F: Fake>() {
         run(&mut g, lines, &cmds);
         let want: Vec<u32> = (0..5 * 1024).map(|i| i ^ (blocks[i as usize / 1024] - 1)).collect();
         assert_eq!(words(&mut g, lines, m, 5 * 1024), want, "{}", f.name());
+    }
+}
+
+/// Fili contati una volta sola, un buffer vuoto, uno più lungo di 2 MB.
+pub fn confini<F: Fake>() {
+    const LONG: u64 = (2 << 20) + 64;
+    for (f, mut g, lines) in each::<F>() {
+        let (few, long) = (g.alloc(16, Heap::Shared).unwrap(), g.alloc(LONG, Heap::Shared).unwrap());
+        let (mut p, buf) = (Program::<64>::new(), haiku_gpu::Mem::Buf);
+        p.block = 1;
+        let (zero, one, four, end) = (p.konst(0), p.konst(1), p.konst(4), p.konst(LONG as u32 - 4));
+        // Quanti fili sono passati, e la somma di ciò che leggono dove non c'è niente.
+        p.atom(AtomOp::Add, buf(0), zero, one);
+        p.store(2, zero, one);
+        let (none, past) = (p.load(2, zero), p.add(end, four));
+        p.store(1, past, one);
+        let past = p.load(1, past);
+        let v = p.add(none, past);
+        p.atom(AtomOp::Add, buf(0), four, v);
+        // L'ultima parola del buffer lungo, contata da tutti.
+        p.atom(AtomOp::Add, buf(1), end, one);
+        let pipe = g.pipeline(p.code().unwrap()).unwrap();
+        let bufs = [all(few, 4), all(long, LONG as usize / 4), all(few, 0)];
+        let count = |first, threads| Cmd::Dispatch { pipe, params: &[], bufs: &bufs, first, threads };
+        run(&mut g, lines, &[count(0, 1007), count(5, 3), count(64, 16)]);
+        let last = Cmd::Copy { src: Span { mem: long, off: LONG - 4, len: 4 }, dst: Span { mem: few, off: 8, len: 4 } };
+        run(&mut g, lines, &[last]);
+        assert_eq!(words(&mut g, lines, few, 4), [1026, 0, 1026, 0], "{}", f.name());
     }
 }
 

@@ -1,9 +1,9 @@
-//! Traduttore per le GPU Intel dall'8ª alla 12ª generazione grafica: Broadwell (2014), Skylake e
-//! derivate (la UHD 630 del MacBook Pro 2019), Ice Lake, e la 12ª di quasi tutti i processori dal
-//! 2020 al 2023 (Tiger, Rocket, Alder e Raptor Lake). Codifiche, messaggi e regole da Mesa
-//! (`src/intel/compiler`) e, per la 12ª, da IGC (`visa`), Copyright © Intel Corporation, licenza
-//! MIT, confrontati con ciò che scrivono `ocloc` e `iga64`, il compilatore e l'assemblatore di Intel
-//! (`tests/eu.rs`).
+//! Traduttore per le GPU Intel dalla 7ª alla 12ª generazione grafica: Ivy Bridge e Haswell (dal 2012;
+//! la HD 4000 e la Iris 5100 dei MacBook Pro 2013), Broadwell (2014), Skylake e derivate (la UHD 630
+//! del MacBook Pro 2019), Ice Lake, e la 12ª di quasi tutti i processori dal 2020 al 2023 (Tiger,
+//! Rocket, Alder e Raptor Lake). Codifiche, messaggi e regole da Mesa (`src/intel/compiler`) e, per
+//! la 12ª, da IGC (`visa`), Copyright © Intel Corporation, licenza MIT, confrontati con ciò che
+//! scrivono `ocloc` e `iga64`, il compilatore e l'assemblatore di Intel (`tests/eu.rs`).
 //!
 //! Un thread della scheda porta avanti 16 fili insieme, uno per corsia, o 8 se i registri non
 //! bastano: ogni istruzione lavora su tutte le corsie accese. I registri sono 128 da 32 byte; un
@@ -18,7 +18,8 @@
 //! `b` della tabella delle superfici, grezza e coi suoi limiti: fuori si legge zero e non si scrive.
 //!
 //! La 12ª ha le stesse istruzioni in altre caselle (`xe`), e non guarda più se un registro è pronto:
-//! glielo dice il programma, istruzione per istruzione (`W::put`).
+//! glielo dice il programma, istruzione per istruzione (`W::put`). Anche la 7ª ne sposta qualcuna
+//! (`seven`); azzera da sé i float piccolissimi, sempre, e Ivy Bridge fa meno cose in un colpo (`ivy`).
 
 use crate::opt::{self, Target};
 use crate::shape::{self, Near};
@@ -30,9 +31,11 @@ use core::ops::Range;
 /// Ciò che cambia da una scheda all'altra.
 #[derive(Clone, Copy, Debug)]
 pub struct Chip {
-    /// Generazione: 8, 9 (anche 9,5), 11 o 12.
+    /// Generazione: 7 (anche 7,5), 8, 9 (anche 9,5), 11 o 12.
     pub ver: u32,
-    /// Moltiplica due interi a 32 bit in un colpo: non la 11 e la 12, né le 8 e 9 a basso consumo.
+    /// Ivy Bridge, la prima 7ª: ha la memoria su un'altra porta, e certe istruzioni solo a 8 corsie.
+    pub ivy: bool,
+    /// Moltiplica due interi a 32 bit in un colpo: solo le 8 e le 9, tranne quelle a basso consumo.
     pub mul32: bool,
     /// Thread al massimo in un gruppo: quelli di una fetta di scheda.
     pub threads: u32,
@@ -125,6 +128,8 @@ const ACC: Arg = arf(0x20, Ud);
 const FLAG: Arg = arf(0x30, Ud);
 const CR0: Arg = arf(0x80, Ud);
 const N0: Arg = arf(0x90, Ud);
+/// Quale memoria del blocco usa il thread (Haswell).
+const SR1: Arg = Arg { at: 0x70 * 32 + 4, ..arf(0x70, Uw) };
 
 impl Arg {
     fn ty(self, ty: Ty) -> Self {
@@ -166,6 +171,8 @@ const SHR: u128 = 8;
 const SHL: u128 = 9;
 const ASR: u128 = 12;
 const CMP: u128 = 16;
+const F32TO16: u128 = 19;
+const F16TO32: u128 = 20;
 const BFREV: u128 = 23;
 const IF: u128 = 34;
 const ELSE: u128 = 36;
@@ -220,6 +227,12 @@ const fn field(v: u128, from: u32, n: u32, to: u32) -> u128 {
 const fn xe(c: u128) -> u128 {
     let op = field(c, 0, 7, 0) + if c & 0x7f < 32 { 96 } else { 0 };
     op | field(c, 21, 3, 16) | field(c, 12, 1, 20) | field(c, 16, 1, 24) | field(c, 20, 1, 28) | field(c, 34, 1, 31) | field(c, 28, 1, 33) | field(c, 24, 4, 92)
+}
+
+/// Un'istruzione nelle caselle della 7ª: anche le corsie spente, poi provenienza e tipo dei tre operandi.
+const fn seven(w: u128) -> u128 {
+    let rest = w & !(0x1fff << 34 | 0x3f << 89);
+    rest | field(w, 34, 1, 9) | field(w, 35, 5, 32) | field(w, 41, 5, 37) | field(w, 89, 5, 42)
 }
 
 // Istruzioni che ha solo la 12ª, già nella sua forma. Fermarsi: per niente, finché chi è in volo ha
@@ -411,8 +424,11 @@ impl W<'_> {
             let a = self.held(a, 3);
             return self.alu(ctl, d, &[a, b]);
         }
+        // Alla 7ª un confronto che scrive solo il segno lascia il posto a un altro thread
+        // (WaCMPInstNullDstForcesThreadSwitch).
+        let (ctl, d) = if self.chip.ver == 7 && ctl & 0x7f == CMP && d.file == ARF { (ctl | SWITCH, d.ty(D)) } else { (ctl, d) };
         // Un mezzo float si scrive in una parola intera.
-        let step = if d.ty == Hf { 2 } else { 1 };
+        let step = if matches!(d.ty, Hf | Iw) { 2 } else { 1 };
         let new = self.chip.ver == 12;
         let mut w = if new {
             xe(ctl) | self.ty(d) << 36 | step << 48 | d.place() << 50
@@ -430,15 +446,18 @@ impl W<'_> {
             };
             w |= if new { self.ty(*a) << [40, 88][i] | ((a.file == IMM) as u128) << (46 + i) } else { (a.file as u128 | self.ty(*a) << 2) << [41, 89][i] };
         }
+        if self.chip.ver == 7 {
+            w = seven(w);
+        }
         let n = 1 << field(ctl, 21, 3, 0);
         let from = [0, 1, 2].map(|i| s.get(i).map_or(0..0, |a| span(*a, n)));
         self.put(w, ctl & 0x7f == MATH, span(d, n), from);
     }
 
     /// d = a × b + c, tutti in registri.
-    fn mad(&mut self, d: Arg, s: [Arg; 3]) {
+    fn mad(&mut self, x: u128, d: Arg, s: [Arg; 3]) {
         let [a, b, c] = s.map(|a| (a.at as u128, a.step == ONE));
-        let (op, to) = (MAD | self.x, (d.at as u128) << 51);
+        let (op, to) = (MAD | x, (d.at as u128) << 51);
         let w = match self.chip.ver {
             12 => {
                 let one = |(at, one): (u128, bool), lo: u32, far: u128| if one { 0 } else { 1 << lo | far } | (1 | at << 1) << (lo + 2);
@@ -467,6 +486,11 @@ impl W<'_> {
                 let (b, n) = data.unwrap_or((NULL, 0));
                 xe(w | SEND) | field(v, 31, 1, 34) | field(v, 20, 5, 51) | field(v, 25, 5, 67) | field(v, 0, 11, 81) | field(v, 11, 9, 113) | (n as u128) << 99
                     | d.place() << 50 | a.place() << 66 | b.place() << 98
+            }
+            // Alla 7ª anche tipi e passi, come li scrive Mesa, e mai meno di 8 corsie.
+            None if self.chip.ver == 7 => {
+                let few = if matches!(unit, GATE | SPAWN) { X8 } else { 0 };
+                seven(w | few | v << 96 | SEND | (d.file as u128 | 2 << 2) << 35 | nr(d) << 53 | 1 << 61 | 1 << 41 | nr(a) << 69 | 0x8d << 80 | 3 << 89)
             }
             None => w | v << 96 | SEND | (d.file as u128) << 35 | nr(d) << 53 | 1 << 41 | nr(a) << 69 | 3 << 89,
             Some((b, n)) => w | v << 96 | SENDS | (d.file as u128) << 35 | 1 << 36 | nr(b) << 44 | nr(d) << 53 | (n as u128) << 64 | nr(a) << 69,
@@ -548,9 +572,17 @@ impl W<'_> {
     /// Un prodotto a 64 bit in due tempi: con `KEEP` dà la metà alta, senza (la 12ª) quella bassa.
     fn mach(&mut self, keep: u128, d: Arg, a: Arg, b: Arg) {
         self.halves(|w, h, x| {
-            let (a, b) = (a.half(h), b.half(h));
-            w.alu(MUL | X8 | ALL, ACC.ty(d.ty), &[a, b.word(0)]);
-            w.alu(MACH | x | keep, d.half(h), &[a, b]);
+            let (d, a, b) = (d.half(h), a.half(h), b.half(h));
+            // Alla 7ª `mul` prende da sé solo i 16 bit bassi del secondo numero.
+            w.alu(MUL | X8 | ALL, ACC.ty(d.ty), &[a, if w.chip.ver == 7 { b } else { b.word(0) }]);
+            if w.chip.ivy && h == 1 {
+                // Per le corsie dalla 8 in su cercherebbe un altro accumulatore, che non c'è.
+                let t = grf(w.ta, d.ty);
+                w.alu(MACH | X8 | ALL | keep, t, &[a, b]);
+                w.alu(MOV | x, d, &[t]);
+            } else {
+                w.alu(MACH | x | keep, d, &[a, b]);
+            }
         });
     }
 
@@ -559,6 +591,15 @@ impl W<'_> {
         for h in 0..self.lanes / 8 {
             f(self, h, X8 | if h == 1 { HIGH } else { 0 });
         }
+    }
+
+    /// Una volta per tutte le corsie; a metà per volta dove Ivy Bridge non ne fa 16.
+    fn whole(&mut self, mut f: impl FnMut(&mut Self, u32, u128)) {
+        if self.chip.ivy {
+            return self.halves(f);
+        }
+        let x = self.x;
+        f(self, 0, x);
     }
 
     /// d = a / b tra float: la 12ª non ha più l'istruzione. I due numeri si spostano della stessa
@@ -576,8 +617,8 @@ impl W<'_> {
         self.alu(MUL | x, q, &[r, b]);
         self.alu(MATH | cond(INV) | x, r, &[q.minus()]);
         self.alu(MUL | x, d, &[p, r]);
-        self.mad(p, [q, d, p]);
-        self.mad(p, [p, r, d]);
+        self.mad(x, p, [q, d, p]);
+        self.mad(x, p, [p, r, d]);
         // Zero, infinito e NaN li dà giusti il primo quoziente: la correzione li perde.
         self.alu(CMP | x | GT, NULL.ty(F), &[Arg { sign: 1, ..p }, imm(0, F)]);
         self.alu(MOV | x | YES, d, &[p]);
@@ -609,11 +650,8 @@ impl W<'_> {
             return self.alu(op | x, d, &[a, b]);
         }
         if let Some((c, swapped)) = compare(o) {
-            if left {
-                self.alu(CMP | x | swapped, d, &[b, a]);
-            } else {
-                self.alu(CMP | x | c, d, &[a, b]);
-            }
+            let (c, s) = if left { (swapped, [b, a]) } else { (c, [a, b]) };
+            self.whole(|w, h, x| w.alu(CMP | x | c, d.half(h), &s.map(|a| a.half(h))));
             self.flag = Some(to);
             return;
         }
@@ -660,9 +698,11 @@ impl W<'_> {
     fn un(&mut self, o: U, d: R, a: R) -> Result<(), Error> {
         let (d, a, x) = (self.arg(d, Ud), self.arg(a, Ud), self.x);
         let (df, af) = (d.ty(F), a.ty(F));
+        let old = self.chip.ver == 7;
         let math = |w: &mut Self, f: u32| {
             let a = w.full(af, w.ta);
-            w.alu(MATH | cond(f) | x, df, &[a]);
+            // Alla 7ª Mesa dice anche che un secondo numero non c'è.
+            w.alu(MATH | cond(f) | x, df, &[a, Arg { step: VEC, ..NULL.ty(F) }][..1 + old as usize]);
         };
         match o {
             U::Mov => self.mov(d, a),
@@ -687,11 +727,17 @@ impl W<'_> {
             U::FToU => self.alu(MOV | x, d, &[af]),
             U::IToF => self.alu(MOV | x, df, &[a.ty(D)]),
             U::UToF => self.alu(MOV | x, df, &[a]),
+            // La 7ª non sa che cos'è un mezzo float: lo legge e lo scrive con due istruzioni sue.
+            U::HToF if old => {
+                let a = self.held(a, 0);
+                self.alu(F16TO32 | x, df, &[a.word(0)]);
+            }
             U::HToF => self.alu(MOV | x, df, &[a.word(0).ty(Hf)]),
             U::FToH => {
                 let a = self.held(af, 0);
                 self.alu(CMP | x | NE, NULL.ty(F), &[a, a]);
-                self.alu(MOV | x, d.ty(Hf), &[a]);
+                let (op, ty) = if old { (F32TO16, Iw) } else { (MOV, Hf) };
+                self.alu(op | x, d.ty(ty), &[a]);
                 self.alu(MOV | x, d, &[d.word(0)]);
                 self.alu(MOV | x | YES, d, &[imm(0x7e00, Ud)]); // un solo NaN
                 self.flag = None;
@@ -726,24 +772,30 @@ impl W<'_> {
             desc |= regs << 20;
         }
         let d = d.unwrap_or(NULL);
+        // Ivy Bridge riceve gli stessi messaggi all'altra porta, con altri numeri.
+        let unit = if self.chip.ivy { HDC0 } else { HDC1 };
+        desc += (self.chip.ivy as u32) << 16;
         match data {
-            Some((b, n)) if self.chip.ver == 8 => {
+            Some((b, n)) if self.chip.ver < 9 => {
                 // Un pacco solo: i dati subito dopo gli indirizzi.
                 self.mov(grf(self.ta, Ud), a);
                 for i in 0..n {
                     let step = i * 4 * self.lanes;
                     self.mov(grf(self.td + step, Ud), grf(b.at + step, Ud));
                 }
-                self.send(self.x, HDC1, d, grf(self.ta, Ud), None, desc + (n * regs << 25));
+                self.send(self.x, unit, d, grf(self.ta, Ud), None, desc + (n * regs << 25));
             }
-            _ => self.send(self.x, HDC1, d, a, data.map(|(b, n)| (b, n * regs)), desc),
+            _ => self.send(self.x, unit, d, a, data.map(|(b, n)| (b, n * regs)), desc),
         }
     }
 
     /// Fine di un pezzo: chi la aspettava salta all'istruzione `to`.
     fn land(&mut self, who: &[usize], to: usize, bit: u32) {
         for &i in who {
-            self.code[i] |= ((to as i32 - i as i32) as u32 as u128 * 16 & 0xffff_ffff) << bit;
+            let far = to as i32 - i as i32;
+            // In byte; la 7ª conta a otto per volta, in 16 bit.
+            let far = if self.chip.ver == 7 { far * 2 & 0xffff } else { far * 16 };
+            self.code[i] |= (far as u32 as u128) << bit;
         }
     }
 
@@ -756,6 +808,15 @@ impl W<'_> {
         let op = op | self.x;
         self.code.push(match one {
             _ if new => xe(op) | if one { 1 << 46 } else { 3 << 46 },
+            // Alla 7ª le distanze stanno dopo operandi che non contano: quelli che scrive Mesa.
+            _ if self.chip.ver == 7 => {
+                op | match op & 0x7f {
+                    IF => 0x2000_3c84,
+                    BREAK => 0x8d_0000_2000_1c84,
+                    CONT => 0x60_1400_3400_1c00,
+                    _ => 0x8d_0000_2000_3c84,
+                } << 32
+            }
             // Due costanti intere con segno: o solo la seconda, o al posto dei primi operandi.
             true => op | 1 << 61 | 3 << 89 | 1 << 91,
             false => op | 1 << 61 | 3 << 41 | 1 << 43,
@@ -780,7 +841,7 @@ impl W<'_> {
 
     fn flow(&mut self, op: &Op) {
         const JIP: u32 = 96;
-        const UIP: u32 = 64;
+        let uip = if self.chip.ver == 7 { 112 } else { 64 };
         match *op {
             Op::If(c) => {
                 let when = self.test(c);
@@ -821,11 +882,11 @@ impl W<'_> {
                 let i = self.jump(ENDIF);
                 if let Some(o) = self.open.pop() {
                     self.land(&o.ends, i, JIP);
-                    self.land(&[o.start], i, UIP);
+                    self.land(&[o.start], i, uip);
                     let last = o.els.unwrap_or(o.start);
                     self.land(&[last], i, JIP);
-                    if let Some(e) = o.els {
-                        self.land(&[e], i, UIP);
+                    if let Some(e) = o.els.filter(|_| self.chip.ver > 7) {
+                        self.land(&[e], i, uip);
                     }
                     self.meet(&o.busy);
                 }
@@ -843,7 +904,7 @@ impl W<'_> {
                 if let Some(o) = self.open.pop() {
                     self.land(&[i], o.start, JIP);
                     self.land(&o.ends, i, JIP);
-                    self.land(&o.outs.unwrap_or_default(), i, UIP);
+                    self.land(&o.outs.unwrap_or_default(), i, uip);
                     self.meet(&o.busy);
                 }
             }
@@ -864,9 +925,14 @@ impl W<'_> {
         self.fence();
         self.alone |= self.chip.ver == 12 && !self.open.is_empty();
         // Il numero della barriera sta in r0.2.
-        let (s, id) = (grf(self.ts, Ud), if self.chip.ver >= 11 { 0x7f00_0000 } else { 0x8f00_0000 });
+        let id = match self.chip.ver {
+            7 | 8 => 0x0f00_0000,
+            9 => 0x8f00_0000,
+            _ => 0x7f00_0000,
+        };
+        let s = grf(self.ts, Ud);
         self.alu(AND | X8 | ALL, s, &[one(8), imm(id, Ud)]);
-        if self.chip.ver < 12 {
+        if (8..12).contains(&self.chip.ver) {
             self.alu(MOV | X1 | ALL | SWITCH, N0, &[imm(0, Ud)]);
         }
         self.send(X1 | ALL, GATE, NULL, s, None, 0x0200_0004);
@@ -906,7 +972,7 @@ impl W<'_> {
             Op::Sys(d, s) => {
                 let (d, lid) = (self.arg(d, Ud), grf(self.lid, Uw));
                 match s {
-                    Sys::Gid => self.alu(ADD | self.x, d, &[one(32), lid]),
+                    Sys::Gid => self.alu(ADD | self.x, d, &[lid, one(32)]),
                     Sys::Lid => self.mov(d, lid),
                     Sys::Group => self.mov(d, one(36)),
                 }
@@ -919,7 +985,8 @@ impl W<'_> {
                 for (i, s) in s.iter_mut().enumerate() {
                     *s = self.held(*s, i as u32);
                 }
-                self.mad(self.arg(d, F), s);
+                let d = self.arg(d, F);
+                self.whole(|w, h, x| w.mad(x, d.half(h), s.map(|a| a.half(h))));
             }
             Op::Tri(T::Mad, ..) => return Err(Error::Unsupported), // lo toglie `TARGET`
             Op::Load(d, m, a) => {
@@ -1024,9 +1091,14 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
         past: 0,
         first: true,
     };
-    // I numeri piccolissimi restano come sono, come fa il processore.
-    w.alu(OR | X1 | ALL | SWITCH, CR0, &[CR0, imm(0x4c0, Uw)]);
-    w.first = true;
+    if chip.ver > 7 {
+        // I numeri piccolissimi restano come sono, come fa il processore. La 7ª non lo sa fare.
+        w.alu(OR | X1 | ALL | SWITCH, CR0, &[CR0, imm(0x4c0, Uw)]);
+        w.first = true;
+    } else if slm > 0 && !chip.ivy {
+        // A Haswell lo dice il programma quale memoria è di questo gruppo: sta nella metà alta di r0.0.
+        w.alu(MOV | X1 | ALL | SWITCH, SR1, &[one(0).word(1)]);
+    }
     // Il primo filo e il blocco di questo gruppo, al posto di quelli del lancio.
     let uses = |s: Sys| ops.iter().any(|o| matches!(o, Op::Sys(_, t) if *t == s));
     if uses(Sys::Gid) {
@@ -1064,6 +1136,9 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
     w.send(X1 | ALL, SPAWN, NULL, grf(w.ts, Ud), None, 1 << 31 | 0x0200_0010);
     if chip.ver == 12 {
         w.code.push(NOP); // dopo la fine ci vuole un'istruzione vera (Wa_16013338947)
+    }
+    if chip.ver == 7 && w.code.len() > 1 << 14 {
+        return Err(Error::TooBig); // un salto non ci arriverebbe
     }
     Ok(Kernel { code: w.code, lanes, width, consts, slm, barrier, alone: w.alone })
 }
