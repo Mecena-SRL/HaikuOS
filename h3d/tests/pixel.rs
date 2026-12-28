@@ -29,7 +29,7 @@ struct Mano {
 }
 impl Mano {
     fn nuova(svelta: bool, lisci: u8) -> Self {
-        let (prepara, vede) = (triangoli(None, lisci > 0), visibile(Modo { lisci, ..Modo::default() }));
+        let (prepara, vede) = (triangoli(None, lisci > 0, false), visibile(Modo { lisci, ..Modo::default() }));
         let livello = exec::levels().last().unwrap();
         let svelti = svelta.then(|| [&prepara, &vede].map(|p| Exec::new(p.code().unwrap(), livello)));
         Mano { lisci, prepara, vede, svelti }

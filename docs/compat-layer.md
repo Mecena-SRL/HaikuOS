@@ -64,6 +64,15 @@ per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ub
 **Programmi grandi:** un `.deb` che aperto supera 256 MB passa in fila, senza tenerlo (`scorri`); di un AppImage i file sopra 1 MB si
 riprendono quando si scrive l'app (`Disco::file`). In memoria resta il file scaricato: per 0 A.D. (3,5 GB aperto) servono 1,8 GB liberi.
 
+**Programmi Java e script** (28/12, `apps/officina/src/script.rs`): `.jar`, `.py`, `.sh`, `.pl`, `.rb` e `.tcl` partono con un doppio clic, `.lua` e `.php`
+con «Apri con» (di solito sono pezzi di altro). Diventano un'app con dentro il file, chi lo esegue e quello che nomina. **Java:** la versione dei
+tempi in cui è stato scritto (dal numero nelle sue classi: 8, 11, 17, 21 o 25), JavaFX se la usa, i certificati nel formato di Java; un `.jar` senza
+`Main-Class` è una libreria, e lo si dice. **Python:** ogni `import` che non è della lingua diventa il suo pacchetto di Ubuntu (`PACCHETTI` dove il
+nome cambia); da PyPI niente, perché dal nome di un `import` non si sa di chi è il pacchetto. **Shell:** i comandi che chiama, col loro pacchetto. Uno
+script che non scarica e non scrive nelle cartelle di tutti non è un installer: parte e basta. Se l'installer poi non ha installato niente, idem.
+Provati sul banco: PlantUML, il visore di PDFBox, CFR, una finestra JavaFX 11, tkinter con numpy e PIL, GTK 4, pygame, zenity, bash, Perl, Ruby.
+**Mancano:** `.bat` e `.cmd` (vogliono `cmd.exe`), Python 2, i file che uno script cerca accanto a sé.
+
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
 quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app

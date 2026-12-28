@@ -30,7 +30,7 @@ fn main() {
         mem[colore as usize..][..pixel].fill(0xFF30_2820);
         mem[fondo as usize..][..pixel].fill(1.0f32.to_bits());
         let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(fondo), ..Tela::default() }, Misure::default());
-        r.disegna(&p, &Disegno { facce: facce(false, true, false), istanze: quanti, ..disegno(12, 0, [w, h]) });
+        r.disegna(&p, &Disegno { facce: facce(false, true, false), istanze: quanti, ..disegno(36, 0, [w, h]) });
         r.chiudi();
         // Il giro più svelto di ognuno: gli altri li disturba il resto del computer.
         let mut meglio = [u64::MAX; 4];
