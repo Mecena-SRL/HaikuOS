@@ -271,6 +271,21 @@ fn replaced_respects_max_width() {
 }
 
 #[test]
+fn list_marks_count_and_say_what_the_page_wants() {
+    let marks = |css: &str, list: &str| {
+        let p = page(&format!("<!DOCTYPE html><style>{css}</style>{list}"));
+        let mut w = comune::words(&p);
+        w.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
+        w.into_iter().map(|w| w.0).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(marks("", "<ol start=4><li>a<li value=9>b</ol>"), "4. a 9. b");
+    assert_eq!(marks("li{list-style:upper-roman}", "<ol reversed><li>a<li>b</ol>"), "II. a I. b");
+    assert_eq!(marks("li::marker{content:counter(list-item, lower-alpha) \")\"}", "<ol><li>a<li>b</ol>"), "a) a b) b");
+    assert_eq!(marks("li::marker{content:counters(list-item, \".\")}", "<ol><li>a<ol><li>b</ol></ol>"), "1 a 1.1 b");
+    assert_eq!(marks("li{list-style:\"-\"}", "<ul><li>a</ul>"), "- a");
+}
+
+#[test]
 fn grid_lines_and_tracks_like_chromium() {
     let g = |css: &str, kids: &str| page(&format!("<!DOCTYPE html><style>body{{margin:0}}div{{display:grid;width:300px;justify-content:start;{css}}}</style><div>{kids}</div>"));
     // le bacheche a mattoni usano migliaia di righe da un pixel

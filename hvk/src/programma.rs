@@ -40,7 +40,8 @@ pub struct Numero {
     pub interno: Option<(u32, u32)>,
     /// Se no, il suo posto: quattro numeri per `Location`.
     pub posto: u32,
-    /// Di che vertice, per un programma di geometria: gli entrano quelli di tutta la figura. E di quale delle file che crea.
+    /// Di che vertice, per un programma di geometria: gli entrano quelli di tutta la figura. E di quale delle file che crea; per uno di
+    /// pixel, 1 è il secondo colore, quello che pesa.
     pub vertice: u32,
     pub fila: u32,
     pub sfuma: Sfuma,
@@ -441,7 +442,7 @@ fn come(d: impl Fn(u32) -> Option<u32>, n: Numero) -> Numero {
     let trova = |q: u32| d(q).is_some();
     let sfuma = if trova(deco::PIATTO) { Sfuma::Piatto } else if trova(deco::SENZA_PROSPETTIVA) { Sfuma::Dritto } else { n.sfuma };
     let punto = if trova(deco::CAMPIONE) { Punto::Campione } else if trova(deco::COPERTO) { Punto::Coperto } else { n.punto };
-    Numero { sfuma, punto, fila: d(deco::FILA).unwrap_or(n.fila), ..n }
+    Numero { sfuma, punto, fila: d(deco::FILA).or_else(|| d(deco::SECONDO)).unwrap_or(n.fila), ..n }
 }
 
 /// Un mondo in cui tutto vale zero: basta per studiare un programma e per contare le sue costanti.

@@ -75,7 +75,7 @@ fn frames(it: &mut Interp, v: &Value) -> Result<Vec<Frame>, Value> {
     for f in it.list(v)? {
         let f = it.list(&f)?;
         let all = f.get(2..).unwrap_or(&[]).chunks_exact(2).filter_map(|p| style::one(&mut it.host, word(p, 0), word(p, 1))).collect();
-        out.push(Frame { at: it.to_num(arg(&f, 0))?, ease: curve(word(&f, 1)), decls: Rc::new(compile(all)) });
+        out.push(Frame { at: it.to_num(arg(&f, 0))?, ease: curve(word(&f, 1)), decls: Rc::new(compile(all, false)) });
     }
     Ok(out)
 }

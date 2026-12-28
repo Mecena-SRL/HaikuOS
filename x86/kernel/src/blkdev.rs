@@ -449,6 +449,18 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     out
 }
 
+/// Un NVMe o AHCI con dentro un volume ext intero (senza partizioni), per la prova di Android. Esce dal registro.
+#[cfg(feature = "android-test")]
+pub fn take_ext() -> Option<Box<dyn Block>> {
+    let r = reg();
+    let i = r.disks.iter_mut().position(|d| {
+        let ss = d.dev.info().sector_size as usize;
+        let Some(mut b) = Dma::new(0) else { return false };
+        d.dev.info().kind != Kind::Ide && matches!(ss, 512 | 4096) && d.dev.read(0, &mut b.bytes()[..4096]).is_ok() && b.bytes()[1080..1082] == [0x53, 0xEF]
+    })?;
+    Some(r.disks.remove(i).dev)
+}
+
 /// Disco di scambio della memoria unificata: un NVMe o AHCI con il marcatore `area::SWAP_MAGIC`
 /// nell'ultimo settore. Esce dal registro: da qui lo usa solo `unimem.rs`. L'IDE no: un errore di
 /// pagina potrebbe arrivare a metà di un trasferimento dell'altro disco sullo stesso canale.

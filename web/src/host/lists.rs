@@ -117,6 +117,17 @@ impl Interp {
         let is = |n: &&NodeId, a: &str| h.attr(**n, a) == Some(k);
         v.iter().find(|n| is(n, "id")).or_else(|| v.iter().find(|n| is(n, "name"))).copied()
     }
+    /// Quelli di `document.all` con un nome: uno solo, o un elenco.
+    fn all_named(&mut self, k: &str) -> Option<Value> {
+        let named = ["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"];
+        let (l, h) = self.list_mut(ALL)?;
+        let v: Vec<NodeId> = l.items(h).iter().copied().filter(|n| h.attr(*n, "id") == Some(k) || h.attr(*n, "name") == Some(k) && h.doc.element(*n).is_some_and(|e| named.contains(&&*e.name))).collect();
+        Some(match v[..] {
+            [] => return None,
+            [n] => self.wrap(n).into(),
+            _ => self.new_ex("HTMLCollection", Ex::List(List::new(Document::ROOT, Pick::Still, v))).into(),
+        })
+    }
     /// Una proprietà che il prototipo ha già: un elemento con quel nome non la copre.
     pub fn taken(&mut self, o: O, k: &Str) -> bool {
         let mut at = self.heap[o].proto;
@@ -154,6 +165,9 @@ impl Interp {
                 let plain = self.face("NodeList");
                 if s.is(SYM) || self.heap[o].proto == Some(plain) || self.taken(o, s) {
                     return Ok(None);
+                }
+                if o == ALL {
+                    return Ok(self.all_named(s.as_str()).map(|v| (v, C)));
                 }
                 if let Some(v) = self.radios(o, s.as_str()) {
                     return Ok(Some((v, C)));
@@ -216,6 +230,25 @@ impl Interp {
         Ok(Some(true))
     }
 }
+
+/// `document.all`: tutti gli elementi della pagina.
+pub fn all(it: &mut Interp, _: &Value, _: &[Value]) -> Res {
+    if let Kind::Plain = it.heap[ALL].kind {
+        let p = it.face("HTMLAllCollection");
+        it.heap[ALL] = Obj::new(Some(p), Kind::Host(Ex::List(List::new(Document::ROOT, Pick::Tag("*".into()), Vec::new())).into()), EXOTIC | CALL);
+    }
+    Ok(ALL.into())
+}
+/// `document.all("nome")`, `document.all(3)`.
+pub fn all_call(it: &mut Interp, _: &Value, a: &[Value]) -> Res {
+    if arg(a, 0).is_undef() || it.list_mut(ALL).is_none() {
+        return Ok(Value::Null);
+    }
+    let k = it.to_key(arg(a, 0))?;
+    Ok(it.list_own(ALL, &k)?.map_or(Value::Null, |v| v.0))
+}
+
+pub static ALL_NODES: &[Def] = &[Def("get length", 0, length), Def("item", 0, all_call), Def("namedItem", 1, all_call)];
 
 // ── NodeList e HTMLCollection ─────────────────────────────────────────────────────────────────
 

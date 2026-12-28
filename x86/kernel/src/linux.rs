@@ -411,16 +411,20 @@ static PROVE: [(&[u8], &[u8], i32); 6] = [
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
 
-/// Esegue `args[0]` fra i file dati, dalla cartella `/x`, al massimo per 30 secondi: uscita, errori, stato.
-fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
+/// Esegue `args[0]` fra i file dati, dalla cartella `/x`, al massimo per 30 secondi: uscita, errori, stato. Per Android:
+/// da amministratore, con più memoria e più tempo.
+fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize, android: bool) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
     let cwd = files.dirs("/x")?;
     let mono = || crate::timer::now_us() * 1000;
-    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: m.crew() as u32, ram_mb: 256, net: None, audio: None };
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: m.crew() as u32, ram_mb: if android { 2048 } else { 256 }, net: None, audio: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
     s.limit(max);
+    if android {
+        s.admin();
+    }
     // `step` falso: tutti aspettano, magari solo un orologio.
-    let end = mono() + 30_000_000_000;
+    let end = mono() + if android { 600 } else { 30 } * 1_000_000_000;
     while s.code.is_none() && mono() < end {
         s.step(m, &mut w, 100_000_000);
     }
@@ -439,7 +443,7 @@ pub fn speed() -> Option<(u32, u32)> {
         files.dirs("/tmp").ok()?;
         files.put("/prova", What::File, PROVE[3].0.to_vec(), true).ok()?;
         let da = crate::timer::now_us();
-        let r = giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), crate::mem::frames_free() / 4 * 3);
+        let r = giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), crate::mem::frames_free() / 4 * 3, false);
         r.is_ok_and(|r| r.2 == 0).then(|| crate::timer::now_us() - da)
     };
     let (one, all) = (time(1), time(crew));
@@ -456,7 +460,7 @@ pub fn selftest() -> bool {
         if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
-        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3) {
+        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3, false) {
             Ok((out, _, c)) if out == *want && c == *code => true,
             r => {
                 crate::console::puts(&alloc::format!("[linux] programma {n}: {r:?}\n"));
@@ -487,10 +491,33 @@ pub fn prova_win() {
     for l in alloc::string::String::from_utf8_lossy(&righe).lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
-        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);
+        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3, false);
         let ms = (crate::timer::now_us() - t) / 1000;
         let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
         crate::console::puts(&alloc::format!("### {l}\n{o}{e}--- stato {c}, {ms} ms\n"));
     }
     crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
+}
+
+/// Prova in QEMU con l'immagine di Android vera su un disco a parte (`scripts/test-android.sh`): il suo motore Java.
+#[cfg(feature = "android-test")]
+pub fn prova_android() {
+    let (Some(m), Some(disk)) = (machine(), crate::kfs::take_ext()) else {
+        crate::console::puts("[ERRORE] Android: niente disco con l'immagine, o niente programmi Linux\n");
+        return;
+    };
+    let mut files = Tree::default();
+    let t = crate::timer::now_us();
+    let jar = include_bytes!("../../../cushion/tests/android/ciao.jar").to_vec();
+    if haiku_cushion::android::mount(&mut files, disk).is_none() || files.put("/data/ciao.jar", What::File, jar, false).is_err() {
+        crate::console::puts("[ERRORE] Android: immagine non montata\n");
+        return;
+    }
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
+    let java = alloc::format!("{}/apex/com.android.art/bin/dalvikvm64 -cp /data/ciao.jar Ciao", haiku_cushion::android::ENV);
+    let args = [&b"/system/bin/sh"[..], b"-c", java.as_bytes()].map(Vec::from).into();
+    let r = giro(m, &mut files, args, Vec::new(), free / 4 * 3, true);
+    let s = (crate::timer::now_us() - t) / 1_000_000;
+    let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
+    crate::console::puts(&alloc::format!("{o}{e}[android] fine in {s} s, stato {c}, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
 }
