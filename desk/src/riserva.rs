@@ -155,6 +155,9 @@ impl Riserva {
                 return Some(uno(f, g, px, base, grasso));
             }
         }
+        if cfg!(feature = "snella") {
+            return None;
+        }
         if ideogramma(c) {
             let f = self.cjk.get_or_insert_with(|| web::font::Font::open(cjk()?)).as_ref()?;
             let g = f.gid(c);

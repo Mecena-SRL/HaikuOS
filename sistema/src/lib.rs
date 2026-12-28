@@ -6,6 +6,8 @@
 
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 
+pub mod grandi;
+
 include!(concat!(env!("OUT_DIR"), "/tabella.rs"));
 
 #[cfg(not(feature = "pacco"))]

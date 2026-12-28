@@ -1119,7 +1119,7 @@ pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) ->
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
 const ISO_N: usize = haiku_desk::apps::iso::PROGS.len();
-static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 1] = [
+static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 2] = [
     || haiku_sistema::grande!("../../../apps/bin/punto-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/calc-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/orologio-x86_64.elf"),
@@ -1146,10 +1146,12 @@ static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 1] = [
     || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
 ];
-/// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
+/// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto; l'anteprima
+/// rapida è il programma dei PDF.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
-    use haiku_desk::apps::iso::{TESTO, TESTO_BIS};
+    use haiku_desk::apps::iso::{PAGINE, RAPIDA, TESTO, TESTO_BIS};
     ISO_PROGS.get(match prog {
+        RAPIDA => PAGINE - 1,
         TESTO_BIS => TESTO,
         p if p > TESTO_BIS => p - 1,
         p => p,

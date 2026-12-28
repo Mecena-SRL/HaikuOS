@@ -124,6 +124,9 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
 limite build/iso/boot/inst.tgz $((0x1c00000)) "IN_MAX in loader.asm"
 cp build/esp/boot/ucode.tar build/iso/boot/
 signall build/iso
+# File troppo grandi per il pacco (modelli dell'IA, docs/file-di-sistema.md): quelli di sistema/grandi.txt che
+# stanno in HAIKU_GRANDI (cartella) vanno in /sistema della ISO. Dopo le firme: li verifica il kernel.
+python3 scripts/grandi.py iso "${HAIKU_GRANDI_LISTA:-../sistema/grandi.txt}" "${HAIKU_GRANDI:-build/grandi}" build/iso/sistema
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
     --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain smbios reboot halt gcry_rsa gcry_sha256 gcry_sha512" \

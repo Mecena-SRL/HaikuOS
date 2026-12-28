@@ -48,6 +48,15 @@ Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione 
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
 immagini li faccia a strisce (al più 256 righe): si legge solo quella che serve.
 
+**Barra spaziatrice**: la prima pagina dei PDF (la disegna un secondo esemplare del programma isolato, senza
+finestra: `iso::RAPIDA`) e di Carta, Word, ODT e fogli di calcolo (come si stampano). PDF con password: solo l'icona.
+
+**Programmi installati**: per i file che il sistema non sa mostrare, la barra spaziatrice chiede a
+`desk/src/fornitori.rs`. Ogni strato (nativo, Linux, Windows, Mac) registra con `fornitori::aggiungi` tre
+funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra, col solo file in lettura;
+`prendi` riporta un PNG o JPEG (al più 4 MB e 2048 punti di lato); `lascia` lo ferma. Aspetta 10 secondi.
+Per Linux la strada naturale sono i file `.thumbnailer` di freedesktop. Nessuno strato lo fa ancora.
+
 **Manca** (non fatto, in ordine di utilità): spostare quel che si è aggiunto, modificare un PDF protetto, campi
 su più righe, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima interna,
 per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100% (la bitmap è

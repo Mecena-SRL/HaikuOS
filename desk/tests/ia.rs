@@ -20,8 +20,37 @@ static FINTO: Hooks = Hooks {
     ferma: || {},
 };
 
+/// I due test usano lo stesso motore finto: uno alla volta.
+static UNO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn la_finestra_di_chat() {
+    let _uno = UNO.lock().unwrap();
+    PASSI.store(0, Ordering::Relaxed);
+    set_hooks(&FINTO);
+    let mut d = haiku_desk::Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let a = d.open(haiku_desk::app::AppKind::Assistente, None);
+    d.type_text("Ciao");
+    d.key(haiku_desk::input::Key::Enter, haiku_desk::input::Mods::NONE);
+    for ms in 11..30 {
+        d.tick(ms * 100);
+    }
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    if let Ok(f) = std::env::var("IA_FOTO") {
+        std::fs::write(f, buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect::<Vec<_>>()).unwrap();
+    }
+    // SAFETY: la finestra è un Assistente.
+    let t = unsafe { &*(d.app_of(a).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::assistente::Assistente) };
+    assert_eq!(t.detti, [(true, "Ciao".into()), (false, "Roma\ne basta.".into())]);
+}
+
 #[test]
 fn la_risposta_arriva_a_pezzi() {
+    let _uno = UNO.lock().unwrap();
+    PASSI.store(0, Ordering::Relaxed);
     set_hooks(&FINTO);
     let mut d = haiku_desk::Desk::new(1280, 800, 256);
     d.tick(1000);
