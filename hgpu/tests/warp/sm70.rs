@@ -346,6 +346,8 @@ pub fn decode(code: &[u32], new: bool) -> Vec<Ins> {
         assert_eq!(i.gives, matches!(i.name, "bar" | "bsync"));
     }
     assert!(out.last().is_some_and(|i| i.name == "exit" && i.guard == PT), "un programma che non finisce");
+    // Una copia vicina vale per tutto il lancio: dopo una barriera la memoria può cambiare, anche sotto un altro nome.
+    assert!(!out.iter().any(|i| i.name == "bar") || !out.iter().any(|i| i.name == "ldg" && i.get(77, 4) == 4), "una copia vecchia");
     out
 }
 
@@ -391,7 +393,7 @@ impl fmt::Display for Ins {
 struct Team {
     on: u32,
     pc: usize,
-    /// L'incontro dove aspettano; 16, quello di tutta la fila.
+    /// L'incontro dove aspettano.
     wait: Option<usize>,
     /// Che ora è; da quando ogni cosa si può leggere, quando è stata letta, e i gettoni di chi la sta scrivendo o
     /// leggendo.
@@ -470,6 +472,8 @@ pub struct Warp {
     teams: Vec<Team>,
     /// Gli incontri: chi si aspetta e dove. Niente, finché il registro non è stato svuotato.
     meets: [Option<(u32, usize)>; 16],
+    /// Si sono già incontrati tutti: prima, la memoria del blocco può essere ancora di chi c'era prima.
+    met: bool,
     /// Parole dei buffer già lette da una copia vicina: finché non si dimenticano si rileggono da qui.
     near: HashMap<u64, u32>,
     dice: u32,
@@ -501,7 +505,7 @@ impl Warp {
         Warp {
             v: (0..regs - 2).map(|r| core::array::from_fn(|l| junk(r * 32 + l))).collect(),
             u: core::array::from_fn(|k| if k == 63 { 0 } else { junk(k << 16) }),
-            p, id, alive: on, teams: vec![one], meets: [None; 16], near: HashMap::new(), dice: id[1] * 77 + id[0], count: 0,
+            p, id, alive: on, teams: vec![one], meets: [None; 16], met: false, near: HashMap::new(), dice: id[1] * 77 + id[0], count: 0,
         }
     }
 
@@ -561,6 +565,7 @@ impl Warp {
             (8, 0) => AtomOp::Swap,
             c => panic!("atomica {c:?}"),
         });
+        assert!(!near || self.met, "la memoria del blocco prima di un incontro");
         let go = if i.name == "ldg" { self.yes(i.flag) } else { !0 };
         for l in lanes(on) {
             let me = 32 * self.id[0] as usize + l;
@@ -719,6 +724,7 @@ impl Warp {
                     one.wait = None;
                     self.teams.push(one);
                     self.meets[b] = None;
+                    self.met |= here == self.alive;
                 }
             }
         }

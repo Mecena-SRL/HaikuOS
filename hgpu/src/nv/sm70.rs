@@ -150,8 +150,8 @@ impl Chip for New {
         for b in 0..w.bufs as u8 {
             let uses = || ops.iter().filter(move |o| o.mem() == Some(Mem::Buf(b)));
             if uses().next().is_some() {
-                let u = UREG + 2 * b as usize;
-                w.raw(ULDC | (2 * b as u128) << 16 | (w.buffer(b).0 as u128) << 40, Fixed, &[u, u + 1], &[]);
+                // Pronta dopo due cicli: il confronto coi limiti, che c'è sempre prima, ne vuole di più.
+                w.put(ULDC | (2 * b as u128) << 16 | (w.buffer(b).0 as u128) << 40, Fixed, &[], &[]);
             }
             // Con una barriera un altro nome della stessa memoria potrebbe cambiarla.
             let calm = uses().all(|o| matches!(o, Op::Load(..))) && !ops.contains(&Op::Barrier);
@@ -166,7 +166,7 @@ impl Chip for New {
     }
 
     fn who(w: &mut W<Self>, d: u8, what: u32) {
-        w.raw(S2R | to(d) | (what as u128) << 72, Late, &[d as usize], &[]);
+        w.put(S2R | to(d) | (what as u128) << 72, Late, &[d as usize], &[]);
     }
 
     fn mov(w: &mut W<Self>, d: u8, a: Arg) {
@@ -303,17 +303,17 @@ impl Chip for New {
                     w.chip.turn = (w.chip.turn + 1) % 5;
                     let (a, p) = w.reach(m, a, RZ, OVER + w.chip.turn);
                     let word = LDG | to(d) | w.order(b) | (b as u128) << 33 | ((PT ^ p) as u128) << 64;
-                    w.touch(word, m, a, d, &[PRED + p as usize]);
+                    w.touch(word, a, d, &[PRED + p as usize]);
                 } else {
                     let (a, p) = w.reach(m, a, d, TEST);
-                    w.touch(when(LDS | to(d), p), m, a, d, &[]);
+                    w.touch(when(LDS | to(d), p), a, d, &[]);
                 }
             }
             Op::Store(m, a, v) => {
                 let v = w.hold(w.arg(v));
                 let (a, p) = w.reach(m, a, RZ, TEST);
                 let word = if let Mem::Buf(b) = m { STG | w.order(b) | (b as u128) << 65 } else { STS };
-                w.touch(when(word | (v as u128) << 32, p), m, a, RZ, &[v as usize]);
+                w.touch(when(word | (v as u128) << 32, p), a, RZ, &[v as usize]);
             }
             Op::Atom(o, d, m, a, v) => {
                 let d = if w.reads[d.0 as usize] > 0 { w.out(d) } else { RZ };
@@ -332,7 +332,7 @@ impl Chip for New {
                         }
                     }
                 };
-                w.touch(when(word | (v as u128) << 32, p), m, a, d, &[v as usize]);
+                w.touch(when(word | (v as u128) << 32, p), a, d, &[v as usize]);
             }
             Op::Cas(d, m, a, old, new) => {
                 let d = w.out(d);
@@ -351,7 +351,7 @@ impl Chip for New {
                 if let Mem::Buf(_) = m {
                     s.push(a as usize + 1);
                 }
-                w.touch(when(word | to(d) | (old as u128) << 32 | (new as u128) << 64, p), Mem::Group, a, d, &s);
+                w.touch(when(word | to(d) | (old as u128) << 32 | (new as u128) << 64, p), a, d, &s);
             }
             _ => {
                 let bufs = w.bufs > 0;
@@ -394,7 +394,7 @@ impl Chip for New {
                 let turn = w.chip.open[at].turn.filter(|_| quit);
                 let left: Vec<u8> = w.chip.open[at + 1..].iter().rev().map(|o| o.meet).chain([turn]).flatten().map(|m| m.1).collect();
                 for b in left {
-                    w.raw(BREAK | to(b) | (FLAG as u128) << 87, Stop, &[], &[PRED + FLAG as usize]);
+                    w.put(BREAK | to(b) | (FLAG as u128) << 87, Stop, &[], &[PRED + FLAG as usize]);
                     w.hold = 1;
                 }
                 let i = w.stop(when(BRA, FLAG));
@@ -441,13 +441,9 @@ impl Chip for New {
 }
 
 impl W<'_, New> {
-    fn raw(&mut self, word: u128, pace: Pace, d: &[usize], s: &[usize]) -> usize {
-        self.put(word, pace, d, s)
-    }
-
     /// Un salto, o un'attesa tra i fili.
     fn stop(&mut self, word: u128) -> usize {
-        self.raw(word, Stop, &[], &[])
+        self.put(word, Stop, &[], &[])
     }
 
     /// Un'attesa che tiene per sé `cycles` cicli; dopo, il compilatore di NVIDIA ne mette sempre due di
@@ -455,7 +451,7 @@ impl W<'_, New> {
     fn rest(&mut self, word: u128, cycles: u32) -> usize {
         let i = self.stop(word);
         self.hold = cycles;
-        self.raw(NOP, Fixed, &[], &[]);
+        self.put(NOP, Fixed, &[], &[]);
         self.hold = 2;
         i
     }
@@ -485,14 +481,14 @@ impl W<'_, New> {
         }
         here.busy |= 1 << b;
         here.seen |= 1 << b;
-        self.raw(BCLEAR | (b as u128) << 24, Fixed, &[], &[]);
-        Some((self.raw(BSSY | to(b), Fixed, &[], &[]), b))
+        self.put(BCLEAR | (b as u128) << 24, Fixed, &[], &[]);
+        Some((self.put(BSSY | to(b), Fixed, &[], &[]), b))
     }
 
     /// Qui ci si aspetta, e si va avanti insieme.
     fn join(&mut self, m: Meet) {
         if let Some((from, b)) = m {
-            let i = self.raw(BSYNC | to(b), Fixed, &[], &[]);
+            let i = self.put(BSYNC | to(b), Fixed, &[], &[]);
             self.code[i].1 |= 1 << 4; // intanto lavorano gli altri
             self.hold = New::JUMP;
             self.land(&[from]);
@@ -532,7 +528,7 @@ impl W<'_, New> {
             _ => {}
         }
         let word = self::op(op) | form << 9 | to(d) | (a.unwrap_or(0) as u128) << 24 | rest | more;
-        self.raw(word, if op < FLO { Fixed } else { Late }, &out, &s);
+        self.put(word, if op < FLO { Fixed } else { Late }, &out, &s);
     }
 
     /// Con quale ordine si tocca il buffer `b`: ciò che qualcuno scrive lo vede subito tutta la scheda, il
@@ -563,12 +559,7 @@ impl W<'_, New> {
     }
 
     /// Un accesso alla memoria: `word` va completata con l'indirizzo, `s` è ciò che legge oltre a quello.
-    fn touch(&mut self, word: u128, m: Mem, a: u8, d: u8, s: &[usize]) {
-        let mut all = vec![a as usize];
-        all.extend(s);
-        if let Mem::Buf(b) = m {
-            all.extend([0, 1].map(|k| UREG + 2 * b as usize + k));
-        }
-        self.raw(word | (a as u128) << 24, Late, &[d as usize], &all);
+    fn touch(&mut self, word: u128, a: u8, d: u8, s: &[usize]) {
+        self.put(word | (a as u128) << 24, Late, &[d as usize], &[&[a as usize], s].concat());
     }
 }

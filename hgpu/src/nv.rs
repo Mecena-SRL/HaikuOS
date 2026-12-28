@@ -193,11 +193,10 @@ const FLAG: u64 = 0;
 const TEST: u64 = 1;
 const PT: u64 = 7;
 const NOT: u64 = 8;
-/// Ciò che un'istruzione aspetta: i registri, i predicati, il riporto, i registri uguali per tutti i fili.
+/// Ciò che un'istruzione aspetta: i registri, i predicati, il riporto.
 const PRED: usize = 256;
 const CARRY: usize = PRED + 8;
-const UREG: usize = CARRY + 1;
-const ALL: usize = UREG + 64;
+const ALL: usize = CARRY + 1;
 
 // Confronti (`compare`): tra interi il bit basso dice se hanno il segno.
 const EQ: u64 = 2;
