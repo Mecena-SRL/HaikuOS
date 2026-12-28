@@ -282,16 +282,19 @@ disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
 
-**I programmi fatti con Qt** si disegnano tutto da soli: li avviamo con lo stile Fusion (`QT_STYLE_OVERRIDE`), che prende da noi colori
-(`GetSysColor`), carattere (`SystemParametersInfo`) e forme delle lettere (`glyph.rs`), così restano di casa senza toccarli. I loro menu sono finestre
-senza titolo né padrone, messe sopra a tutto: `screen()` in `wnd.rs` le mostra come menu della finestra davanti.
+**I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
+temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).
+Un tipo che non conosciamo non ha tema, e il programma fa come farebbe senza. Colori, carattere e forme delle lettere vengono sempre da
+noi (`GetSysColor`, `SystemParametersInfo`, `glyph.rs`). Sulle immagini con la trasparenza i pezzi lasciano vuoti gli angoli (`Job::keep`).
+
+**I menu dei programmi fatti con Qt**: sono finestre senza titolo né padrone, messe sopra a tutto: `screen()` in `wnd.rs` le mostra come menu della finestra davanti.
 
 **Come si presenta ogni famiglia di programmi.** La barra del titolo è sempre la nostra; quello che sta sotto dipende da chi lo disegna:
 
 | Famiglia | Esempi | Chi disegna | Che cosa facciamo |
 |---|---|---|---|
 | Controlli di Windows | 7-Zip, WinMerge, PuTTY, WinRAR | noi (`huser`) | tutto col nostro aspetto; le funzioni restano dove le mette il programma |
-| Qt, GTK | mGBA, VLC | la libreria del programma | le diamo colori, carattere e uno stile semplice; menu nostri dove li chiede al sistema |
+| Qt, GTK | mGBA, VLC | la libreria del programma | i pezzi li chiede ai temi (`theme.rs`) o prende colori e carattere nostri; menu nostri dove li chiede al sistema |
 | Schede nel titolo | Chrome, Edge, WinMerge | il programma | i suoi tasti spariscono; le schede salgono nella barra nostra (`Head`) |
 | Identità propria | DaVinci Resolve, Office | il programma | sotto la barra non si tocca niente |
 | Schermo intero | giochi, emulatori | il programma | tutto lo schermo; F11 li riporta in un foglio |

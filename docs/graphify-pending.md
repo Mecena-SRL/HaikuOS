@@ -601,6 +601,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File system altrui: nuovi `fs/vol` (contratto `Disk`/`Fs`/`Report`), `fs/ext`, `fs/ntfs`; `fatfs/src/{rw,check,mkfs}.rs`; `docs/filesystems.md`.
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- 2026-12-28 Browser, web app offline: `web/src/js/clone.rs` (`freeze`, `thaw`), `web/src/common.rs` (`Common`, `Seat`, file di attesa e note), `web/src/host/idb.rs` `idb.js` (IndexedDB), `web/src/host/tabs.js` (canali, serrature), `web/src/layout/flow.rs` (`legend`, `replaced`, `snug`), prove `web/tests/offline.rs`.
 - 2026-12-28 Haiku Studio in finestra: `apps/studio` (app isolata), `desk/src/apps/iso.rs` (`Prog::pix`: bitmap dell'app, puntatore `SYS_PTR`), ganci `seq`/`surf`/`big`.
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
@@ -645,6 +646,12 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
+- Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
 - 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
 - 2026-12-28 Diapason e MIDI: `suite/src/diapason/scambio.rs` (`Song::midi`, `Song::da_midi`), `haudio::smf::tracks`, `Mix::Note`, `.mid` in Apri con (docs/diapason.md §12).
+- 2026-12-28 Haiku Studio in finestra segue il tema: `studio/src/theme.rs` (`imposta`, `tinta`), applicata in `studio/src/art.rs::Px`; `apps/studio` riceve `SYS_TEMA`.
+- 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
+- 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
+- Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.

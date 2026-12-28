@@ -72,16 +72,27 @@ pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mti
     fs.add(dir, name, kind, size, mtime)
 }
 
-/// Aggiunge la foto `name` (byte del file) nella cartella `dir`. `mtime` = minuti dal 1/1/2026 del file.
-pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -> Result<Id, Refused> {
+pub(crate) fn bitmap(img: prisma::Image) -> Bitmap {
+    Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() }
+}
+
+/// `b` rimpicciolita, se serve, perché il lato lungo stia in `lato`.
+pub(crate) fn entro(b: Bitmap, lato: i32) -> Bitmap {
+    let l = b.w.max(b.h);
+    if l <= lato {
+        return b;
+    }
+    b.downscale((b.w * lato / l).max(1), (b.h * lato / l).max(1))
+}
+
+/// I pixel di un file immagine, dritti secondo l'EXIF, con l'EXIF.
+pub(crate) fn apri(data: &[u8]) -> Result<(Bitmap, Option<jpeg::Exif>), Refused> {
     let info = prisma::probe::probe(data).filter(|i| i.kind == prisma::probe::Kind::Image).ok_or(Refused::Format)?;
     if info.w.saturating_mul(info.h) > MAX_PIXELS {
         return Err(Refused::TooBig);
     }
     let ex = jpeg::exif(data);
-    let img = image::decode(data).map_err(|_| Refused::Format)?;
-    let mut b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
-    // L'orientamento dell'EXIF: la foto si vede dritta.
+    let mut b = bitmap(image::decode(data).map_err(|_| Refused::Format)?);
     let q = match ex.as_ref().map_or(1, |e| e.orientation) {
         3 => 2,
         6 => 1,
@@ -91,29 +102,33 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
     if q != 0 {
         b = crate::apps::photos::rotate(&b, q);
     }
-    let (w, h) = (b.w as u32, b.h as u32);
-    if b.w.max(b.h) > MAX_SIDE {
-        let k = MAX_SIDE * 1000 / b.w.max(b.h);
-        b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
+    Ok((b, ex))
+}
+
+pub(crate) fn meta_di(e: jpeg::Exif) -> PhotoMeta {
+    PhotoMeta {
+        shot: shot_of(&e.date),
+        make: e.make,
+        model: e.model,
+        exposure: e.exposure,
+        fnumber: e.fnumber,
+        focal: e.focal,
+        iso: e.iso,
+        gps: e.gps.map(|(la, lo)| (micro(la), micro(lo))),
+        alt: e.altitude.map(|a| a as i32),
+        faces: None,
     }
+}
+
+/// Aggiunge la foto `name` (byte del file) nella cartella `dir`. `mtime` = minuti dal 1/1/2026 del file.
+pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -> Result<Id, Refused> {
+    let (mut b, ex) = apri(data)?;
+    let (w, h) = (b.w as u32, b.h as u32);
+    b = entro(b, MAX_SIDE);
     fs.captures.push(b);
     let cap = fs.captures.len() as u32;
     let id = fs.add(dir, name, Kind::Image { scene: crate::art::Scene::Mountains, seed: 0, w, h, cap }, data.len() as u64, mtime);
-    let mut m = PhotoMeta::default();
-    if let Some(e) = ex {
-        m = PhotoMeta {
-            make: e.make,
-            model: e.model,
-            shot: shot_of(&e.date),
-            exposure: e.exposure,
-            fnumber: e.fnumber,
-            focal: e.focal,
-            iso: e.iso,
-            gps: e.gps.map(|(la, lo)| (micro(la), micro(lo))),
-            alt: e.altitude.map(|a| a as i32),
-            faces: None,
-        };
-    }
+    let m = ex.map(meta_di).unwrap_or_default();
     fs.meta.insert(id, m);
     Ok(id)
 }
@@ -133,7 +148,7 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
 pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>> {
     let Kind::Image { scene, seed, w, h, cap } = fs.node(id).kind else { return None };
     let mut b = if cap > 0 {
-        fs.captures.get(cap as usize - 1)?.clone()
+        crate::foto_casa::pixel(fs, id, cap, 1024)?.into_owned()
     } else {
         let k = 1024.min(w.max(h) as i32).max(16);
         let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
@@ -153,8 +168,9 @@ pub fn find_faces(fs: &mut Fs) -> usize {
     for &id in &todo {
         let Kind::Image { cap, .. } = fs.node(id).kind else { continue };
         let mut found = alloc::vec::Vec::new();
-        if let Some(b) = fs.captures.get((cap as usize).wrapping_sub(1)) {
-            let b = if b.w.max(b.h) > 480 { b.downscale((b.w * 480 / b.w.max(b.h)).max(1), (b.h * 480 / b.w.max(b.h)).max(1)) } else { b.clone() };
+        // Fino a 400 basta la miniatura: non si rileggono migliaia di foto.
+        if let Some(b) = crate::foto_casa::pixel(fs, id, cap, 400).map(|b| b.into_owned()) {
+            let b = entro(b, 480);
             let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.to_vec() };
             for f in prisma::face::detect(&img, 3) {
                 found.push((f.x as u64 * 1000 / b.w as u64, f.y as u64 * 1000 / b.w as u64, f.size as u64 * 1000 / b.w as u64));

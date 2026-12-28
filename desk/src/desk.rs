@@ -7440,6 +7440,18 @@ impl Desk {
         n
     }
 
+    /// Una foto di casa nuova per volta: la miniatura, il numero del file e la voce da salvare.
+    pub fn miniatura_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.da_ridurre.is_empty() {
+            return None;
+        }
+        let id = self.fs.da_ridurre.last().copied()?;
+        let r = crate::foto_casa::miniatura(&mut self.fs);
+        self.thumbs.dimentica(id);
+        self.invalidate();
+        r.or(Some((0, Vec::new())))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {
@@ -7463,7 +7475,7 @@ impl Desk {
             self.walls_made = self.walls_made.wrapping_add(1);
             let b = if let Some(f) = foto {
                 match self.fs.node(f).kind {
-                    Kind::Image { cap, .. } if cap > 0 => self.fs.captures.get(cap as usize - 1).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
+                    Kind::Image { cap, .. } if cap > 0 => crate::foto_casa::pixel(&self.fs, f, cap, self.dw).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
                     // Una foto generata si disegna con le sue proporzioni, grande quanto basta a coprire.
                     Kind::Image { scene, seed, w, h, .. } => {
                         let (w, h, dw, dh) = (w.max(1) as i64, h.max(1) as i64, self.dw as i64, self.dh as i64);
