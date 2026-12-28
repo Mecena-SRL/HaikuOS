@@ -496,6 +496,7 @@ fn sample_entry(t: &Track, id: u32) -> Result<Vec<u8>> {
             Png => (b"png ", vec![]),
             Raw if t.tag == *b"RGB\x18" => (b"raw ", vec![]),
             Hkv => (b"hkv1", bx(b"hkvC", &[cp])),
+            Dnx => (b"AVdh", vec![]),
             _ => return Err(Error::Unsupported),
         };
         let mut v = vec![0; 6];
