@@ -60,6 +60,8 @@ pub struct H264Decoder {
     prev_fn: u32,
     max_long: i32,
     err: Option<Error>,
+    /// L'ultimo SPS è di un tipo che non sappiamo leggere.
+    alien: bool,
     /// La configurazione era un avcC: i pacchetti hanno sempre i NAL con prefisso di lunghezza.
     length_prefixed: bool,
     /// Immagini già usate: la memoria di quelle che non tiene più nessuno serve per le prossime.
@@ -90,6 +92,7 @@ impl H264Decoder {
             prev_fn: 0,
             max_long: -1,
             err: None,
+            alien: false,
             length_prefixed: false,
             pool: Vec::new(),
             spare: Vec::new(),
@@ -137,7 +140,9 @@ impl H264Decoder {
         let rbsp = unescape(&nal[1..]);
         match t {
             7 => {
-                if let Ok(s) = Sps::parse(&rbsp) {
+                let s = Sps::parse(&rbsp);
+                self.alien = matches!(s, Err(Error::Unsupported));
+                if let Ok(s) = s {
                     let id = s.id as usize;
                     self.sps[id] = Some(s);
                 }
@@ -604,6 +609,7 @@ impl VideoDecoder for H264Decoder {
         self.finish_picture();
         match (self.out.take(), first.or(self.err.take())) {
             (Some(f), _) => Ok(Some(f)),
+            (None, Some(_)) if self.alien => Err(Error::Unsupported),
             (None, Some(e)) => Err(e),
             (None, None) => Ok(None),
         }
