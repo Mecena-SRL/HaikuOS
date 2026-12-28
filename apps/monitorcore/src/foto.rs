@@ -185,6 +185,13 @@ impl Voce {
     pub fn o0(&self, i: usize) -> u64 {
         self.n(i).unwrap_or(0)
     }
+    /// Di un disco: «42 GB liberi», o quant'è grande se il libero non si sa.
+    pub fn posto(&self) -> String {
+        match (self.n(DISCO_LIBERO), self.n(DISCO_TOT)) {
+            (Some(l), _) => format!("{} liberi", kb(l)),
+            (_, t) => t.map_or("–".into(), kb),
+        }
+    }
 }
 
 /// Scrive una riga: la usano il kernel e la scrivania.

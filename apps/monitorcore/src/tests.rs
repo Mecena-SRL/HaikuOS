@@ -213,6 +213,33 @@ fn ogni_pagina_in_ogni_forma() {
     assert!(massimo.0 < MAX_PAINT - 512, "{massimo:?}");
 }
 
+/// Se la pagina di adesso scrive `t`.
+fn scrive(c: &mut Monitor, t: &str) -> bool {
+    let mut o = Vec::new();
+    c.paint(&mut o);
+    o.windows(t.len()).any(|w| w == t.as_bytes())
+}
+
+#[test]
+fn le_risorse_dicono_ogni_pezzo() {
+    let mut c = monitor(4, 1180, 740);
+    for (k, t) in [(2, "Lavori/s"), (3, "Letti finora"), (4, "collegata")] {
+        c.vai(Vista::Risorsa(k));
+        let v = [Tipo::Gpu, Tipo::Disco, Tipo::Rete][k as usize - 2];
+        let nomi: Vec<String> = c.foto.di(v).map(|v| v.nome.clone()).collect();
+        assert!(!nomi.is_empty() && nomi.iter().all(|n| scrive(&mut c, n)) && scrive(&mut c, t), "{v:?}");
+    }
+    // Un disco di cui non si sa il libero dice quant'è grande, un'app ferma perché è ferma.
+    let mut t = String::new();
+    riga(&mut t, "ora", "", "", "", &[c.foto.ora + 1_000_000]);
+    riga(&mut t, "disco", "d", "Chiavetta", "", &[MANCA, 4096, 0, 0]);
+    riga(&mut t, "app", "w9", "Foto", "guscio nativo", &[0, 0, MANCA, MANCA, MANCA, AL_FERMA, 9]);
+    assert!(c.leggi(&t));
+    c.vai(Vista::Risorsa(3));
+    c.sel = Sel::App("w9".into());
+    assert!(scrive(&mut c, "Chiavetta · 4 MB") && scrive(&mut c, "forse aspetta un permesso"));
+}
+
 #[test]
 fn il_rapporto_si_legge() {
     let mut c = monitor(4, 1180, 740);

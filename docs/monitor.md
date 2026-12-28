@@ -46,5 +46,5 @@ solo al tic dopo. Il servizio di rete a vuoto gira 3.200 volte al secondo.
 - La storia c'è solo da quando il Monitor è aperto.
 
 ## Come si prova
-`cargo test` in `apps/monitorcore`; `cargo test --test desk monitor` in `desk/`; `x86/scripts/test-monitor.sh`; anteprime `monitor`,
+`cargo test` in `apps/monitorcore`; `cargo test --test monitor` in `desk/`; `x86/scripts/test-monitor.sh`; anteprime `monitor`,
 `monitor_mappa`, `monitor_app`, `monitor_pezzo`, `monitor_elenco`, `monitor_memoria`, `monitor_processore`, `monitor_avanzate`.

@@ -620,14 +620,16 @@ pub fn disco() -> Option<(u64, u8)> {
 /// Per il Monitor attività: nome, modello, come è collegato, byte liberi (se il volume sta solo lì) e totali.
 pub fn conta_dischi(mut f: impl FnMut(&str, &str, &str, Option<u64>, u64)) {
     let s = st();
-    let soli = s.disks.iter().filter(|d| d.busy || !d.protected.is_empty()).count() == 1;
+    // Il disco d'avvio è sempre `busy`: conta solo se ha una parte del volume.
+    let suo = |d: &&Entry| d.busy && !d.boot || !d.protected.is_empty();
+    let solo = s.disks.iter().filter(suo).count() == 1;
     for d in &s.disks {
         let bus = match d.bus {
             Bus::Ide => "IDE",
             Bus::Ahci => "SATA",
             Bus::Nvme => "NVMe",
         };
-        let liberi = disco().map(|x| x.0).filter(|_| soli && (d.busy || !d.protected.is_empty()));
+        let liberi = disco().map(|x| x.0).filter(|_| solo && suo(&d));
         f(&d.name, &d.model, bus, liberi, d.dev.borrow().blocks() * BS as u64);
     }
 }

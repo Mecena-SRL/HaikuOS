@@ -390,21 +390,17 @@ impl Monitor {
         }
     }
 
-    /// In che modo pesa, a parole.
-    fn impatto(&self, a: &Voce) -> String {
-        let p = self.passo();
-        let (c, tot) = (p.di_tutto(a).unwrap_or(0), self.foto.ram(RAM_TOT).unwrap_or(0).max(1));
-        let m = a.o0(APP_KB) * 1000 / tot;
-        let quanto = match c.max(m) {
-            0..=9 => "Quasi non si sente",
-            10..=59 => "Pesa poco",
-            60..=199 => "Pesa abbastanza",
-            _ => "Pesa molto",
-        };
-        if a.o0(APP_STATO) & AL_SISTEMA != 0 {
-            return format!("{quanto}. Fa parte del sistema, per questo non si chiude.");
+    /// In che modo pesa, a parole: i numeri stanno sotto.
+    fn impatto(&self, a: &Voce) -> &'static str {
+        let m = a.o0(APP_KB) * 1000 / self.foto.ram(RAM_TOT).unwrap_or(0).max(1);
+        match (a.o0(APP_STATO), self.passo().di_tutto(a).unwrap_or(0).max(m)) {
+            (s, _) if s & AL_SISTEMA != 0 => "Fa parte del sistema, per questo non si chiude.",
+            (s, _) if s & AL_FERMA != 0 => "Non è ancora partita: forse aspetta un permesso da te.",
+            (_, 0..=9) => "Quasi non si sente: puoi lasciarla aperta.",
+            (_, 10..=59) => "Pesa poco: puoi lasciarla aperta.",
+            (_, 60..=199) => "Pesa abbastanza: se non ti serve, conviene chiuderla.",
+            _ => "Pesa molto: se il computer rallenta, comincia da qui.",
         }
-        format!("{quanto}. Chiudendola si liberano {} di memoria e il {} del processore.", kb(a.o0(APP_KB)), per(c))
     }
 
     fn asp_app(&mut self, o: &mut Vec<u8>, q: [i32; 4], s: &str) {
@@ -412,7 +408,7 @@ impl Monitor {
         let Some(a) = self.foto.una(Tipo::App, s) else { return };
         let (p, st) = (self.passo(), a.o0(APP_STATO));
         let dove = if st & AL_FERMA != 0 { "non è partita" } else if st & AL_MUTA != 0 { "non risponde" } else if st & AL_DAVANTI != 0 { "davanti" } else if st & AL_RIDOTTA != 0 { "ridotta" } else { "aperta" };
-        let mut y = self.asp_testa(o, q, "App", &a.nome, &format!("{} · {dove}", a.nota), &self.impatto(a));
+        let mut y = self.asp_testa(o, q, "App", &a.nome, &format!("{} · {dove}", a.nota), self.impatto(a));
         let tot = self.foto.ram(RAM_TOT).unwrap_or(0).max(1);
         let ferma = st & AL_SISTEMA == 0 && a.o0(APP_FIN) > 0;
         // Quel che non ci sta si taglia: in fondo restano i comandi.

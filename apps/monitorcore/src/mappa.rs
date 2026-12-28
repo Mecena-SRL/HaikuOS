@@ -88,7 +88,8 @@ impl Monitor {
                     if u > 0 { Luce::Accesa } else { Luce::Spenta }
                 }
             };
-            let dice = format!("{}: {cpu} del processore, {mem} di memoria", a.nome);
+            let dice = a.n(APP_KB).map_or(String::new(), |_| format!(", {mem} di memoria"));
+            let dice = format!("{}: {cpu} del processore{dice}", a.nome);
             Casa { sigla: a.sigla.clone(), nome: a.nome.clone(), nota: a.nota.clone(), peso, luce, sotto, dice }
         }).collect()
     }
@@ -302,7 +303,7 @@ impl Monitor {
             "cpu" => format!("{} core · {}", p.quanti_core(), manca(p.cpu(), per)),
             "ram" => format!("{} libera", manca(self.foto.ram(RAM_LIBERA), kb)),
             "gpu" => v.map_or("non c'è".into(), |_| manca(p.gpu(), per)),
-            "disco" => v.map_or("non c'è".into(), |v| v.n(DISCO_LIBERO).map_or_else(|| manca(v.n(DISCO_TOT), kb), |l| format!("{} liberi", kb(l)))),
+            "disco" => v.map_or("non c'è".into(), Voce::posto),
             "rete" => v.map_or("non c'è".into(), |v| if v.n(RETE_SU) == Some(1) { format!("{}/s", manca(p.flusso(Tipo::Rete), kb)) } else { "scollegata".into() }),
             _ => if v.is_some() { "pronta".into() } else { "non c'è".into() },
         };

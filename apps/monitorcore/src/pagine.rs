@@ -1,7 +1,7 @@
 //! Gli elenchi, le pagine delle risorse e la modalità avanzata: storia, tempi, richieste.
 use super::draw::*;
 use super::*;
-use alloc::format;
+use alloc::{format, vec};
 use haiku_testo::draw::*;
 
 /// Le colonne dei Tempi: i luoghi (`foto::luogo`) messi insieme per strato.
@@ -14,8 +14,10 @@ const GRUPPI: [(&str, core::ops::Range<usize>); 6] = [
     ("Microkernel", luogo::MK_CPU..LUOGHI),
 ];
 
-/// Una colonna di tabella: titolo, larghezza in parti, a destra.
+/// Una colonna di tabella: titolo e larghezza.
 type Colonna = (&'static str, i32);
+/// Una riga: le celle, che cosa sceglie, la nota accanto al nome.
+type Riga = (Vec<String>, Option<Sel>, String);
 
 impl Monitor {
     /// Dove cadono le colonne in `w`: la prima prende quel che resta.
@@ -68,24 +70,33 @@ impl Monitor {
         y + h
     }
 
+    /// Una tabella intera sul suo foglio.
+    fn tabella(&mut self, o: &mut Vec<u8>, [x, y, w]: [i32; 3], titolo: &str, c: &[Colonna], ordina: Option<u8>, righe: Vec<Riga>) -> i32 {
+        let su = if titolo.is_empty() { 0 } else { 34 };
+        let h = su + 28 + righe.len().max(1) as i32 * self.m.riga() + 8;
+        foglio(o, [x, y, w, h]);
+        if su > 0 {
+            occhiello(o, [x + 14, y + 13, w - 28, 16], titolo);
+        }
+        let z = self.colonne(x, w, c);
+        let mut ry = self.testa(o, y + su, &z, c, ordina);
+        for (celle, sel, nota) in righe {
+            ry = self.riga_tab(o, ry, &z, &celle, sel, &nota);
+        }
+        y + h
+    }
+
     pub(crate) fn elenco_app(&mut self, o: &mut Vec<u8>, r: [i32; 4]) -> i32 {
         let [x, _, w, _] = r;
         let y = self.titolo(o, r, "App e programmi", "Quello che è aperto adesso, chi pesa di più in cima. Canc chiude la scelta.");
         let c: &[Colonna] = if w < 420 { &[("Nome", 0), ("Processore", 84), ("Memoria", 84)] } else { &[("Nome", 0), ("Processore", 92), ("Memoria", 84), ("Grafica", 78), ("Richieste/s", 92)] };
-        let z = self.colonne(x, w, c);
-        let righe: Vec<(Vec<String>, String, String)> = {
+        let righe = {
             let p = self.passo();
             self.app().iter().map(|a| {
-                (alloc::vec![a.nome.clone(), p.parte(a), manca(a.n(APP_KB), kb), manca(p.di_un_core(a, APP_GPU).filter(|_| a.o0(APP_GPU) > 0), per), manca(self.richieste(a), mila)], a.sigla.clone(), a.nota.clone())
+                (vec![a.nome.clone(), p.parte(a), manca(a.n(APP_KB), kb), manca(p.di_un_core(a, APP_GPU).filter(|_| a.o0(APP_GPU) > 0), per), manca(self.richieste(a), mila)], Some(Sel::App(a.sigla.clone())), a.nota.clone())
             }).collect()
         };
-        let h = 28 + righe.len().max(1) as i32 * self.m.riga() + 8;
-        foglio(o, [x, y, w, h]);
-        let mut ry = self.testa(o, y, &z, c, Some(self.ordine.0));
-        for (celle, s, nota) in righe {
-            ry = self.riga_tab(o, ry, &z, &celle, Some(Sel::App(s)), &nota);
-        }
-        y + h
+        self.tabella(o, [x, y, w], "", c, Some(self.ordine.0), righe)
     }
 
     pub(crate) fn elenco_pezzi(&mut self, o: &mut Vec<u8>, r: [i32; 4], s: Strato) -> i32 {
@@ -129,7 +140,7 @@ impl Monitor {
             0 => (manca(p.cpu(), per), prima(Tipo::Cpu).map_or(String::new(), |c| format!("{} · {}", c.nome, c.nota))),
             1 => (manca(p.memoria(), per), format!("{} liberi su {}", manca(self.foto.ram(RAM_LIBERA), kb), manca(self.foto.ram(RAM_TOT), kb))),
             2 => (manca(p.gpu(), per), prima(Tipo::Gpu).map_or("Nessuna scheda grafica in uso: disegna il processore".into(), |g| g.nome.clone())),
-            3 => (manca(p.flusso(Tipo::Disco), |v| format!("{}/s", kb(v))), prima(Tipo::Disco).map_or(String::new(), |d| format!("{} · {} liberi", d.nome, manca(d.n(DISCO_LIBERO), kb)))),
+            3 => (manca(p.flusso(Tipo::Disco), |v| format!("{}/s", kb(v))), prima(Tipo::Disco).map_or(String::new(), |d| format!("{} · {}", d.nome, d.posto()))),
             _ => (manca(p.flusso(Tipo::Rete), |v| format!("{}/s", kb(v))), prima(Tipo::Rete).map_or("Nessuna scheda di rete".into(), |d| d.nome.clone())),
         };
         let mut y = self.titolo(o, r, &format!("{} {t}", SERIE[k]), &sotto);
@@ -156,7 +167,25 @@ impl Monitor {
                 y += h;
             }
             1 => y = self.pressione(o, [x, y, w, 0]),
-            _ => y -= ARIA,
+            _ => {
+                // Un pezzo per riga; «finora» è dall'accensione.
+                let (tipo, c): (_, &[Colonna]) = match k {
+                    2 => (Tipo::Gpu, &[("Scheda", 0), ("Occupata", 84), ("Lavori/s", 84), ("Memoria", 84)]),
+                    3 => (Tipo::Disco, &[("Disco", 0), ("Liberi", 78), ("Grande", 78), ("Letti finora", 96), ("Scritti finora", 96)]),
+                    _ => (Tipo::Rete, &[("Scheda", 0), ("Stato", 92), ("Ricevuti finora", 116), ("Mandati finora", 116)]),
+                };
+                let p = self.passo();
+                let righe: Vec<Riga> = self.foto.di(tipo).map(|v| {
+                    let q = |i| manca(v.n(i), kb);
+                    let celle = match k {
+                        2 => vec![manca(p.di_un_core(v, GPU_US), per), manca(p.al_secondo(v, GPU_LAVORI), mila), q(GPU_TOT)],
+                        3 => vec![q(DISCO_LIBERO), q(DISCO_TOT), q(DISCO_LETTI), q(DISCO_SCRITTI)],
+                        _ => vec![if v.o0(RETE_SU) > 0 { "collegata" } else { "scollegata" }.into(), q(RETE_DA), q(RETE_A)],
+                    };
+                    ([v.nome.clone()].into_iter().chain(celle).collect(), None, v.nota.clone())
+                }).collect();
+                y = if righe.is_empty() { y - ARIA } else { self.tabella(o, [x, y, w], "", if w < 420 { &c[..3] } else { c }, None, righe) };
+            }
         }
         self.classifica(o, [x, y + ARIA, w, 0], k as u8)
     }
@@ -205,8 +234,7 @@ impl Monitor {
         let mut y = self.titolo(o, r, "Tempi", "Quanto processore prende ognuno in un secondo, e da dove passa. Un core intero è 1 s.");
         let lw = ((w - 130) / 7).clamp(58, 84);
         let c: Vec<Colonna> = [("Chi", 0), ("In tutto", lw)].into_iter().chain(GRUPPI.map(|g| (g.0, if g.0.len() > 8 { lw + 12 } else { lw - 2 }))).collect();
-        let z = self.colonne(x, w, &c);
-        let righe: Vec<(Vec<String>, Option<Sel>)> = {
+        let righe = {
             let p = self.passo();
             let dice = |us: u64| if us == 0 { "–".into() } else { durata(us * 1_000_000 / p.us()) };
             let mut somma = [0; GRUPPI.len()];
@@ -216,44 +244,29 @@ impl Monitor {
                 let u = p.uso(&sigla)?;
                 let g = GRUPPI.map(|g| g.1.filter_map(|l| p.di(u, l)).sum::<u64>());
                 somma.iter_mut().zip(g).for_each(|(s, g)| *s += g);
-                Some(([nome, dice(g.iter().sum())].into_iter().chain(g.map(dice)).collect::<Vec<_>>(), sel))
+                Some(([nome, dice(g.iter().sum())].into_iter().chain(g.map(dice)).collect::<Vec<_>>(), sel, String::new()))
             }).collect();
-            v.push((["Tutti insieme".into(), dice(somma.iter().sum())].into_iter().chain(somma.map(dice)).collect(), Some(Sel::Tutto)));
+            v.push((["Tutti insieme".into(), dice(somma.iter().sum())].into_iter().chain(somma.map(dice)).collect(), Some(Sel::Tutto), String::new()));
             v
         };
-        let h = 28 + righe.len() as i32 * self.m.riga() + 8;
-        foglio(o, [x, y, w, h]);
-        let mut ry = self.testa(o, y, &z, &c, None);
-        for (celle, s) in righe {
-            ry = self.riga_tab(o, ry, &z, &celle, s, "");
-        }
-        y += h + ARIA;
+        y = self.tabella(o, [x, y, w], "", &c, None, righe) + ARIA;
         let c: &[Colonna] = &[("Dove", 0), ("Dall'avvio", 88), ("In un secondo", 100), ("Volte/s", 80), ("Per volta", 84)];
-        let z = self.colonne(x, w, c);
         for (t, tipo, strato) in [("Servizi", Tipo::Srv, Strato::Servizi), ("Kernel", Tipo::Kern, Strato::Kernel), ("Microkernel", Tipo::Mk, Strato::Micro)] {
-            let righe: Vec<(u64, Vec<String>, Sel)> = {
+            let righe: Vec<Riga> = {
                 let p = self.passo();
                 let mut v: Vec<_> = self.foto.di(tipo).filter(|a| a.o0(US) > 0).map(|a| {
                     let (us, volte) = (p.di(a, US).unwrap_or(0), p.di(a, VOLTE).unwrap_or(0));
                     let z = strati::pezzo(strato, &a.sigla);
                     let volta = volta(us, volte).unwrap_or("–".into());
                     let celle = [z.map_or("Kernel", |z| z.nome).into(), manca(a.n(US), durata), durata(us * 1_000_000 / p.us()), mila(volte * 1_000_000 / p.us()), volta];
-                    (us, celle.into(), z.map_or(Sel::Strato(strato), |z| Sel::Pezzo(strato, z.sigla)))
+                    (us, (celle.into(), Some(z.map_or(Sel::Strato(strato), |z| Sel::Pezzo(strato, z.sigla))), String::new()))
                 }).collect();
                 v.sort_by_key(|a| core::cmp::Reverse(a.0));
-                v
+                v.into_iter().map(|a| a.1).collect()
             };
-            if righe.is_empty() {
-                continue;
+            if !righe.is_empty() {
+                y = self.tabella(o, [x, y, w], t, c, None, righe) + ARIA;
             }
-            let h = 36 + 28 + righe.len() as i32 * self.m.riga() + 8;
-            foglio(o, [x, y, w, h]);
-            occhiello(o, [x + 14, y + 13, w - 28, 16], t);
-            let mut ry = self.testa(o, y + 34, &z, c, None);
-            for (_, celle, s) in righe {
-                ry = self.riga_tab(o, ry, &z, &celle, Some(s), "");
-            }
-            y += h + ARIA;
         }
         y - ARIA
     }
@@ -263,20 +276,13 @@ impl Monitor {
         let y = self.titolo(o, r, "Richieste", "Quante volte al secondo ogni app chiede qualcosa al kernel");
         let lw = ((w - 130) / RICHIESTE.len() as i32).max(56);
         let c: Vec<Colonna> = [("App", 0)].into_iter().chain(["Disegno", "File", "Rete", "Suono", "Tempo", "Tasti", "Messaggi"].into_iter().map(|t| (t, lw))).collect();
-        let z = self.colonne(x, w, &c);
-        let righe: Vec<(Vec<String>, String)> = {
+        let righe = {
             let p = self.passo();
             self.app().iter().map(|a| {
                 let v = [a.nome.clone()].into_iter().chain((0..RICHIESTE.len()).map(|i| manca(p.al_secondo(a, APP_R + i), mila))).collect();
-                (v, a.sigla.clone())
+                (v, Some(Sel::App(a.sigla.clone())), String::new())
             }).collect()
         };
-        let h = 28 + righe.len().max(1) as i32 * self.m.riga() + 8;
-        foglio(o, [x, y, w, h]);
-        let mut ry = self.testa(o, y, &z, &c, None);
-        for (celle, s) in righe {
-            ry = self.riga_tab(o, ry, &z, &celle, Some(Sel::App(s)), "");
-        }
-        y + h
+        self.tabella(o, [x, y, w], "", &c, None, righe)
     }
 }
