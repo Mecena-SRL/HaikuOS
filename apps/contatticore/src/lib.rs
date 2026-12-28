@@ -29,6 +29,21 @@ pub const FIELDS: [&str; 9] = ["Nome", "Azienda", "Telefono", "Email", "Indirizz
 const HINTS: [&str; 9] = ["Nome e cognome", "Azienda o ruolo", "Numero", "nome@esempio.it", "Via e città", "gg/mm/aaaa", "https://", "Una riga di note", "Famiglia, Lavoro"];
 pub const MONTHS: [&str; 12] = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
 
+/// Le foto dei biglietti (`PHOTO` in base64, vCard 3.0 e 4.0): (nome, byte del file).
+pub fn foto_di(v: &str) -> Vec<(String, Vec<u8>)> {
+    let t = v.replace('\r', "").replace("\n ", "").replace("\n\t", "");
+    t.split("BEGIN:VCARD")
+        .filter_map(|c| {
+            let riga = |n: &str| c.lines().find(|l| l.split([':', ';']).next().is_some_and(|k| k.rsplit('.').next() == Some(n)));
+            let (k, d) = riga("PHOTO")?.split_once(':')?;
+            let d = d.split_once("base64,").map(|x| x.1).or_else(|| k.to_ascii_uppercase().contains("ENCODING=B").then_some(d))?;
+            let mut b = Book::new();
+            b.read_vcard(&format!("BEGIN:VCARD{c}"));
+            Some((b.all().first()?.name.clone(), haiku_dav::http::unb64(d)))
+        })
+        .collect()
+}
+
 /// Giorni dal 1° gennaio 2000 (come `haiku_calendario::days`).
 fn days(y: i32, m: u32, d: u32) -> i32 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -253,6 +268,9 @@ pub struct Rubrica {
     pub salva_conto: Option<(String, String)>,
     /// Modulo «Collega un account»: indirizzo, password, server, e il campo col fuoco.
     pub conto: Option<([String; 3], usize)>,
+    /// Foto da dare al sistema (le disegna lui nei ritratti) e nomi cambiati (prima, dopo).
+    pub foto: Vec<(String, Vec<u8>)>,
+    pub rinomine: Vec<(String, String)>,
     /// Dove andare dalla scheda (0 chiama, 1 scrive un messaggio, 2 scrive una mail) e a chi: lo prende chi ospita il cuore.
     pub go: Option<(u8, String)>,
     apart: Vec<(u32, u32)>,
@@ -297,6 +315,8 @@ impl Rubrica {
             conti: String::new(),
             salva_conto: None,
             conto: None,
+            foto: Vec::new(),
+            rinomine: Vec::new(),
             go: None,
             apart: Vec::new(),
             top: 0,
@@ -331,6 +351,7 @@ impl Rubrica {
         if self.ed.is_some() || !self.sync.giro(&mut self.book, filo, &self.conti, ms, now) {
             return false;
         }
+        self.foto.append(&mut self.sync.foto);
         self.refresh();
         true
     }
@@ -370,6 +391,7 @@ impl Rubrica {
     /// Un `.vcf` dato dall'utente: si aggiunge chi non c'è già.
     pub fn import(&mut self, s: &str) {
         let (a, d) = self.book.read_vcard(s);
+        self.foto.extend(foto_di(s));
         self.note = match (a, d) {
             (0, 0) => "Nel file non ci sono contatti".into(),
             (0, _) => "I contatti del file c'erano già".into(),
@@ -467,9 +489,9 @@ impl Rubrica {
         let prima = self.book.get(ed.id).cloned().unwrap_or_default();
         let c = Contact {
             id: ed.id,
-            family: if ed.one(0) == prima.name { prima.family } else { String::new() },
+            family: if ed.one(0) == prima.name { prima.family.clone() } else { String::new() },
             kinds: ed.f.iter().filter(|f| f.2 != 0).map(|f| (pulito(f.0, &f.1), f.2)).collect(),
-            rest: prima.rest,
+            rest: prima.rest.clone(),
             name: ed.one(0),
             org: ed.one(1),
             phones: ed.all(2).map(|s| s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect()).collect(),
@@ -481,8 +503,12 @@ impl Rubrica {
             fav: ed.fav,
             groups: ed.one(8).split(',').map(|g| String::from(g.trim())).filter(|g| !g.is_empty()).collect(),
         };
+        let nuovo = c.name.clone();
         match self.book.put(c) {
             Ok(id) => {
+                if !prima.name.is_empty() && prima.name != nuovo {
+                    self.rinomine.push((prima.name.clone(), nuovo));
+                }
                 (self.sel, self.ed, self.dirty, self.page) = (Some(id), None, true, true);
                 self.refresh();
             }
@@ -839,6 +865,11 @@ impl Rubrica {
             20..=22 => self.goto(id as u8 - 20),
             33 => _ = self.back(),
             15 => self.collega(),
+            18 => {
+                if let Some(n) = self.cur().map(|c| c.name.clone()) {
+                    self.foto.push((n, Vec::new()));
+                }
+            }
             16 => self.sync.ora(),
             17 => {
                 self.sync.scollega();

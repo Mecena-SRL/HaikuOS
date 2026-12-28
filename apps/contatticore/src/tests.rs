@@ -295,3 +295,10 @@ fn il_biglietto_torna_fedele_e_le_etichette_restano() {
     r.key(13);
     assert!(r.save().contains("TEL;TYPE=HOME:3331112222"));
 }
+
+#[test]
+fn le_foto_dei_biglietti() {
+    let v = "BEGIN:VCARD\r\nFN:Ada\r\nPHOTO;ENCODING=b;TYPE=JPEG:YWJj\r\n ZGVm\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Bo\r\nPHOTO:data:image/png;base64,eHk=\r\nEND:VCARD\r\n";
+    let f = foto_di(v);
+    assert_eq!(f, [("Ada".into(), b"abcdef".to_vec()), ("Bo".into(), b"xy".to_vec())]);
+}
