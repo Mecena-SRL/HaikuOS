@@ -206,6 +206,8 @@ pub struct Ntfs<D: Disk> {
     pub(crate) map_runs: Runs,
     pub(crate) ro: Option<Why>,
     label: String,
+    open: Option<write::Open>,
+    handles: u64,
 }
 
 impl<D: Disk> Ntfs<D> {
@@ -256,6 +258,8 @@ impl<D: Disk> Ntfs<D> {
             map_runs: Vec::new(),
             ro: None,
             label: String::new(),
+            open: None,
+            handles: 0,
         };
         // Due giri: il secondo vede i pezzi di $MFT nei record di estensione.
         for _ in 0..2 {
@@ -522,11 +526,12 @@ impl<D: Disk> Ntfs<D> {
 impl<D: Disk> Fs for Ntfs<D> {
     fn info(&mut self) -> Res<Info> {
         let used: u64 = (0..self.clusters).filter(|&c| self.map[c as usize / 8] >> (c % 8) & 1 != 0).count() as u64;
+        let held: u64 = self.open.iter().flat_map(|o| &o.runs).map(|r| r.1).sum();
         Ok(Info {
             kind: "NTFS",
             label: self.label.clone(),
             total: self.clusters * self.cs,
-            free: (self.clusters - used) * self.cs,
+            free: (self.clusters - used - held) * self.cs,
             read_only: self.ro,
         })
     }
@@ -563,7 +568,19 @@ impl<D: Disk> Fs for Ntfs<D> {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Res<()> {
-        self.put_file(path, data)
+        let h = self.open_file(path, true, Some(data.len() as u64))?;
+        let r = self.append_file(h, data);
+        let end = self.close_file(h, r.is_ok());
+        r.and(end)
+    }
+    fn create(&mut self, path: &str, replace: bool, size: Option<u64>) -> Res<u64> {
+        self.open_file(path, replace, size)
+    }
+    fn append(&mut self, h: u64, data: &[u8]) -> Res<()> {
+        self.append_file(h, data)
+    }
+    fn close(&mut self, h: u64, keep: bool) -> Res<()> {
+        self.close_file(h, keep)
     }
     fn mkdir(&mut self, path: &str) -> Res<()> {
         self.make_dir(path)
