@@ -659,6 +659,8 @@ pub struct ComputedStyle {
     pub counters: [Option<Rc<Vec<(String, i32)>>>; 3],
     /// `appearance: none`: caselle e pallini senza il disegno di sistema.
     pub no_appearance: bool,
+    /// Casella o pallino disegnati dal sistema: spazio interno e bordo non contano.
+    pub tick: bool,
     pub custom: Rc<Custom>,
 }
 
@@ -805,6 +807,7 @@ impl ComputedStyle {
             content: None,
             counters: [None, None, None],
             no_appearance: false,
+            tick: false,
             custom: Rc::default(),
         }
     }

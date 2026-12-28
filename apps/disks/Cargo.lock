@@ -179,6 +179,8 @@ dependencies = [
  "haiku-ext",
  "haiku-fatfs",
  "haiku-gui",
+ "haiku-linuxfs",
+ "haiku-macfs",
  "haiku-ntfs",
  "haiku-vol",
  "kintsugi",
@@ -212,6 +214,20 @@ version = "0.1.0"
 dependencies = [
  "haiku-engine",
  "sysapps",
+]
+
+[[package]]
+name = "haiku-linuxfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-macfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]

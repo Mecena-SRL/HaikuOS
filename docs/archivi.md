@@ -75,12 +75,13 @@ Isolata (ring 3, solo x86-64), senza alcun permesso: vede solo i file che l'uten
   in memoria: lì il limite è il blocco, non l'archivio.
 - Non ancora: estrarre o creare file più grandi (serve il servizio dei file), trascinare fuori, aggiungere a un archivio, ARM64.
 
-## Cartelle compresse in Kintsugi (proposta, non fatta)
+## Compressione trasparente in Kintsugi
 
-Stesso motore: `ori::comprimi(dati, svelto, tipo)` / `ori::decomprimi`. Kintsugi ha già record da 64 KB,
-deduplica e il suo LZ veloce; basterebbe un metodo in più nel puntatore di blocco (`io.rs`) scelto da una
-proprietà della cartella. Con blocchi da 64 KB sugli stessi dati: massimo 30,3% (un file in 1,4 ms),
-svelto 36,5% (0,7 ms). La scrittura «massimo» è lenta: va fatta in un secondo momento, a macchina ferma.
+Non serve scegliere una cartella: i record dei file si scrivono con Zstd (livello 3, `kintsugi/src/zs.rs`, metodo
+`COMP_ZSTD` nel puntatore di blocco); i nodi dell'albero restano LZ. A record da 64 KB, contando i blocchi da 4 KB
+su disco: testi e sorgenti dal 63% al 36%, programmi dal 78% al 59%; scrittura 157 MB/s contro 191 di LZ, lettura
+più veloce (un core, fuori dal sistema). Ciò che non si comprime (foto, video) resta com'è. I file scritti prima
+restano LZ finché non si riscrivono. Un sistema più vecchio (ritorno allo slot precedente) non legge i record Zstd.
 
 ## Sicurezza
 

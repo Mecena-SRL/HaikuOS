@@ -2,6 +2,7 @@
 //! cambiando un puntatore. Un record con `0` collegamenti è di scarto (lo libera `repair`).
 
 use crate::*;
+use alloc::string::String;
 
 pub(crate) fn al8(n: usize) -> usize {
     (n + 7) & !7
@@ -223,6 +224,33 @@ pub(crate) fn index_root(blk: usize, cs: u64, node: &Node) -> Vec<u8> {
     v
 }
 
+/// Il file in scrittura a pezzi. I suoi cluster sono presi solo in memoria: sul disco non cambia
+/// nessun metadato fino alla chiusura, e se manca la corrente prima non resta niente.
+pub(crate) struct Open {
+    h: u64,
+    path: String,
+    replace: bool,
+    size: u64,
+    /// Quanto può crescere.
+    max: u64,
+    pub runs: Runs,
+    /// Coda non ancora scritta: meno di un settore, o tutto il file se può stare nel record.
+    buf: Vec<u8>,
+}
+
+/// Il file che si sostituisce: record, attributi, estensioni dei dati.
+type Old = (u64, Vec<Vec<u8>>, Runs);
+
+/// Aggiunge estensioni, unendo quelle contigue.
+fn join(runs: &mut Runs, more: Runs) {
+    for x in more {
+        match runs.last_mut() {
+            Some(l) if l.0 + l.1 == x.0 => l.1 += x.1,
+            _ => runs.push(x),
+        }
+    }
+}
+
 impl<D: Disk> Ntfs<D> {
     pub(crate) fn sync(&mut self) -> Res<()> {
         self.disk.flush()
@@ -368,24 +396,28 @@ impl<D: Disk> Ntfs<D> {
         Ok(())
     }
 
-    /// Prende `n` cluster liberi, a partire da `from`.
-    pub(crate) fn alloc(&mut self, mut n: u64, from: u64) -> Res<Runs> {
+    /// Sceglie `n` cluster liberi a partire da `from`, saltando quelli di `held`.
+    fn pick(&self, mut n: u64, from: u64, held: &Runs) -> Res<Runs> {
         let mut out: Runs = Vec::new();
         for c in (from..self.clusters).chain(0..from.min(self.clusters)) {
             if n == 0 {
                 break;
             }
-            if !self.used(c) {
-                match out.last_mut() {
-                    Some(r) if r.0 + r.1 == c => r.1 += 1,
-                    _ => out.push((c, 1)),
-                }
+            if !self.used(c) && !held.iter().any(|r| (r.0..r.0 + r.1).contains(&c)) {
+                join(&mut out, vec![(c, 1)]);
                 n -= 1;
             }
         }
         if n > 0 {
             return Err(Error::Full);
         }
+        Ok(out)
+    }
+
+    /// Prende `n` cluster liberi (mai quelli del file in scrittura).
+    pub(crate) fn alloc(&mut self, n: u64, from: u64) -> Res<Runs> {
+        let held = self.open.as_ref().map_or_else(Vec::new, |o| o.runs.clone());
+        let out = self.pick(n, from, &held)?;
         self.mark(&out, true)?;
         Ok(out)
     }
@@ -494,12 +526,22 @@ impl<D: Disk> Ntfs<D> {
     }
 
     /// Scrive un record nuovo, ancora di nessuno (0 collegamenti).
-    fn create(&mut self, n: u64, seq: u16, flags: u16, at: Vec<Vec<u8>>) -> Res<()> {
+    fn new_file(&mut self, n: u64, seq: u16, flags: u16, at: Vec<Vec<u8>>) -> Res<()> {
         let mut r = blank(self.rs, n, seq, flags);
         set_attrs(&mut r, at)?;
-        protect(&mut r);
         let m = self.mft.clone();
-        self.write_runs(&m, n * self.rs as u64, &r)?;
+        let mut old = vec![0; self.rs];
+        self.read_runs(&m, n * self.rs as u64, &mut old)?;
+        // Lo stesso numero di controllo di prima, e il primo settore (che dice «in uso») per ultimo:
+        // se manca la corrente a metà il record resta libero e leggibile.
+        let usn = g16(&old, g16(&old, 4) as usize % (self.rs - 1));
+        if &old[..4] == b"FILE" && usn != 0 {
+            put(&mut r, 0x30, &usn.to_le_bytes());
+        }
+        protect(&mut r);
+        self.write_runs(&m, n * self.rs as u64 + 512, &r[512..])?;
+        self.sync()?;
+        self.write_runs(&m, n * self.rs as u64, &r[..512])?;
         if n < self.mirrored {
             self.disk.write(self.mirror * self.cs + n * self.rs as u64, &r)?;
         }
@@ -542,12 +584,7 @@ impl<D: Disk> Ntfs<D> {
             let held: u64 = runs.iter().map(|x| x.1).sum();
             let want = (count * blk as u64).div_ceil(self.cs);
             let after = runs.last().map_or(self.clusters / 2, |x| x.0 + x.1);
-            for x in self.alloc(want.saturating_sub(held), after)? {
-                match runs.last_mut() {
-                    Some(l) if l.0 + l.1 == x.0 => l.1 += x.1,
-                    _ => runs.push(x),
-                }
-            }
+            join(&mut runs, self.alloc(want.saturating_sub(held), after)?);
         }
         let mut at: Vec<Vec<u8>> = at;
         let bytes = runs.iter().map(|x| x.1).sum::<u64>() * self.cs / blk as u64 * blk as u64;
@@ -656,8 +693,8 @@ impl<D: Disk> Ntfs<D> {
         Ok((vec![resident(SI, "", &si), resident(NAME, "", &key)], key))
     }
 
-    pub(crate) fn put_file(&mut self, path: &str, data: &[u8]) -> Res<()> {
-        self.writable()?;
+    /// Dove andrebbe il file: cartella, nome, ciò che sostituisce e quanto occupa l'indice.
+    fn place(&mut self, path: &str, replace: bool) -> Res<(u64, Vec<u16>, Option<Old>, u64)> {
         let (dir, name) = self.parent(path)?;
         let name16 = Self::check_name(name)?;
         self.dir_ref(dir)?;
@@ -668,6 +705,9 @@ impl<D: Disk> Ntfs<D> {
                 if g16(&self.rec(n)?, 22) & 2 != 0 {
                     return Err(Error::IsDir);
                 }
+                if !replace {
+                    return Err(Error::Exists);
+                }
                 let s = stream(&at, DATA, "")?.ok_or(Error::Corrupt)?;
                 if s.flags & 0x40FF != 0 {
                     return Err(Error::Unsupported("file compresso o cifrato"));
@@ -675,10 +715,84 @@ impl<D: Disk> Ntfs<D> {
                 Some((n, at, s.runs))
             }
         };
-        let index = self.editable(dir)?;
-        self.room_for(data.len() as u64 + 2 * index)?;
+        Ok((dir, name16, old, self.editable(dir)?))
+    }
+
+    pub(crate) fn open_file(&mut self, path: &str, replace: bool, size: Option<u64>) -> Res<u64> {
+        self.writable()?;
+        if self.open.is_some() {
+            return Err(Error::Busy);
+        }
+        let index = self.place(path, replace)?.3;
+        self.room_for(size.unwrap_or(0) + 2 * index)?;
+        let max = self.info()?.free.saturating_sub(64 * self.cs.max(4096) + 2 * index);
+        self.handles += 1;
+        let (h, path) = (self.handles, path.into());
+        self.open = Some(Open { h, path, replace, size: 0, max, runs: Vec::new(), buf: Vec::new() });
+        Ok(h)
+    }
+
+    pub(crate) fn append_file(&mut self, h: u64, data: &[u8]) -> Res<()> {
+        self.writable()?;
+        let mut o = self.open.take_if(|o| o.h == h).ok_or(Error::NotFound)?;
+        let r = self.extend(&mut o, data);
+        self.open = Some(o);
+        r
+    }
+
+    fn extend(&mut self, o: &mut Open, data: &[u8]) -> Res<()> {
+        let size = o.size + data.len() as u64;
+        // Finché può stare nel record resta in memoria.
+        if o.runs.is_empty() && size <= self.rs as u64 {
+            o.buf.extend_from_slice(data);
+            o.size = size;
+            return Ok(());
+        }
+        if size > o.max {
+            return Err(Error::Full);
+        }
+        let held: u64 = o.runs.iter().map(|x| x.1).sum();
+        let after = o.runs.last().map_or(0, |x| x.0 + x.1);
+        let more = self.pick(size.div_ceil(self.cs).saturating_sub(held), after, &o.runs)?;
+        join(&mut o.runs, more);
+        let mut at = o.size - o.buf.len() as u64;
+        let (head, mut rest) = data.split_at((o.buf.len().next_multiple_of(512) - o.buf.len()).min(data.len()));
+        o.buf.extend_from_slice(head);
+        let mut r = Ok(());
+        if o.buf.len() % 512 == 0 {
+            r = self.write_runs(&o.runs, at, &o.buf);
+            at += o.buf.len() as u64;
+            let whole;
+            (whole, rest) = rest.split_at(rest.len() / 512 * 512);
+            r = r.and_then(|_| self.write_runs(&o.runs, at, whole));
+            o.buf.clear();
+            o.buf.extend_from_slice(rest);
+        }
+        if r.is_err() {
+            self.ro = Some(Why::Dirty);
+        }
+        o.size = size;
+        r
+    }
+
+    /// Con `keep` il file compare: record nuovo, poi la cartella passa a lui.
+    pub(crate) fn close_file(&mut self, h: u64, keep: bool) -> Res<()> {
+        let mut o = self.open.take_if(|o| o.h == h).ok_or(Error::NotFound)?;
+        if !keep {
+            return Ok(());
+        }
+        self.writable()?;
+        // Nel frattempo la cartella può essere cambiata: si rilegge.
+        let (dir, name16, old, index) = self.place(&o.path, o.replace)?;
+        self.room_for(o.size + 2 * index)?;
+        if !o.runs.is_empty() {
+            let at = o.size - o.buf.len() as u64;
+            o.buf.resize(o.buf.len().next_multiple_of(512), 0);
+            self.write_runs(&o.runs, at, &o.buf)?;
+        }
         self.change(|v| {
-            let size = data.len() as u64;
+            v.mark(&o.runs, true)?;
+            let size = o.size;
             let mut at = match &old {
                 None => v.fresh(dir, &name16, size, 0x20)?.0,
                 // Restano nomi, permessi e flussi con nome; l'identificativo di Windows si perde.
@@ -693,13 +807,15 @@ impl<D: Disk> Ntfs<D> {
                 }
             }
             let others: usize = at.iter().map(|a| a.len()).sum();
-            let (stored, attr) = if others + al8(data.len()) + 96 <= v.rs {
-                (size.next_multiple_of(8), resident(DATA, "", data))
+            let mut runs = o.runs;
+            let (stored, attr) = if runs.is_empty() && others + al8(o.buf.len()) + 96 <= v.rs {
+                (size.next_multiple_of(8), resident(DATA, "", &o.buf))
             } else {
-                let runs = v.alloc(size.div_ceil(v.cs), 0)?;
-                let mut buf = data.to_vec();
-                buf.resize(data.len().next_multiple_of(512), 0);
-                v.write_runs(&runs, 0, &buf)?;
+                if runs.is_empty() {
+                    runs = v.alloc(size.div_ceil(v.cs), 0)?;
+                    o.buf.resize(o.buf.len().next_multiple_of(512), 0);
+                    v.write_runs(&runs, 0, &o.buf)?;
+                }
                 let n: u64 = runs.iter().map(|x| x.1).sum();
                 (n * v.cs, nonresident(DATA, "", &runs, size, v.cs))
             };
@@ -714,7 +830,7 @@ impl<D: Disk> Ntfs<D> {
             }
             let (n, seq) = v.new_record()?;
             let links = keys.len() as u16;
-            v.create(n, seq, 1, at)?;
+            v.new_file(n, seq, 1, at)?;
             let gone = old.as_ref().map(|o| o.0);
             if let Some(o) = gone {
                 v.set_links(o, 0)?;
@@ -750,7 +866,7 @@ impl<D: Disk> Ntfs<D> {
             at.push(nonresident(INDEX_ALLOC, I30, &runs, blk as u64, v.cs));
             at.push(resident(BITMAP, I30, &1u64.to_le_bytes()));
             let (n, seq) = v.new_record()?;
-            v.create(n, seq, 3, at)?;
+            v.new_file(n, seq, 3, at)?;
             v.dir_update(dir, &|_| false, vec![Ent { r: n | (seq as u64) << 48, key }])?;
             v.set_links(n, 1)
         })

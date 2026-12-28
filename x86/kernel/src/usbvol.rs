@@ -1,6 +1,6 @@
 //! File delle chiavette USB nella scrivania (docs/atomic-protocols.md, §8): colla tra il disco
-//! (`usbhid::with_disk`), i lettori FAT ed exFAT (`haiku-fatfs`), NTFS (`haiku-ntfs`) ed ext (`haiku-ext`)
-//! e l'albero dei file.
+//! (`usbhid::with_disk`), i lettori FAT ed exFAT (`haiku-fatfs`), NTFS (`haiku-ntfs`), ext (`haiku-ext`),
+//! Btrfs e XFS (`haiku-linuxfs`), HFS+ e APFS (`haiku-macfs`), e l'albero dei file.
 //! Sola lettura. Le chiavette si collegano e si staccano a macchina accesa: di una nuova si leggono
 //! nomi e misure, una cartella per giro; il contenuto di un file solo quando lo si apre o lo si
 //! copia (`fetch`). Come l'ingresso, solo dal core 0.
@@ -44,7 +44,7 @@ impl Blocks for Src {
     }
 }
 
-/// Un volume NTFS o ext: una partizione, senza modo di scriverci.
+/// Un volume non FAT: una partizione, senza modo di scriverci.
 struct Part {
     src: Src,
     at: u64,
@@ -75,6 +75,19 @@ impl haiku_vol::Disk for Part {
     }
 }
 
+/// Il primo lettore che riconosce la partizione.
+fn open_other(part: &dyn Fn() -> Part) -> Option<Box<dyn Vfs>> {
+    fn boxed<T: Vfs + 'static, E>(r: Result<T, E>) -> Option<Box<dyn Vfs>> {
+        r.ok().map(|v| Box::new(v) as Box<dyn Vfs>)
+    }
+    boxed(haiku_ntfs::Ntfs::open(part()))
+        .or_else(|| boxed(haiku_ext::Ext::open(part())))
+        .or_else(|| boxed(haiku_linuxfs::btrfs::Btrfs::open(part())))
+        .or_else(|| boxed(haiku_linuxfs::xfs::Xfs::open(part())))
+        .or_else(|| boxed(haiku_macfs::Hfs::open(part())))
+        .or_else(|| boxed(haiku_macfs::Apfs::open(part())))
+}
+
 /// Dove sta un file mostrato.
 enum At {
     Fat(Volume, Entry),
@@ -85,7 +98,7 @@ enum At {
 /// Una chiavetta collegata.
 struct Usb {
     others: Vec<Box<dyn Vfs>>,
-    /// Cartelle dei volumi NTFS ed ext da leggere.
+    /// Cartelle dei volumi non FAT da leggere.
     paths: VecDeque<(usize, String, Id, u8)>,
     disk: Disk<Src>,
     /// Le cartelle dei suoi volumi, e i loro nomi.
@@ -134,7 +147,7 @@ fn minutes(d: Option<Date>) -> u32 {
 /// Contenuto del file numero `h`, quando la scrivania lo apre o lo copia.
 fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
     if h & crate::kfs::DI_CASA != 0 {
-        return crate::kfs::musica_leggi(h);
+        return if h & crate::kfs::DI_FOTO != 0 { crate::kfs::foto_leggi(h, usize::MAX) } else { crate::kfs::musica_leggi(h) };
     }
     let r = load(h);
     if cfg!(feature = "usb-test") {
@@ -269,7 +282,7 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
     }
     u.told = true;
     if u.names.is_empty() {
-        return Some(("Chiavetta non leggibile".into(), "Si leggono FAT, exFAT, NTFS ed ext. Non è stata modificata.".into()));
+        return Some(("Chiavetta non leggibile".into(), "Si leggono i formati di Windows, Linux e Mac non cifrati. Non è stata modificata.".into()));
     }
     let names = u.names.join(", ");
     say(&format!("[usb] chiavetta {names}: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
@@ -308,18 +321,12 @@ impl Usb {
         }
     }
 
-    /// NTFS ed ext: ogni partizione si prova con tutti e due; chi non la riconosce non fa nulla.
+    /// Gli altri formati: chi non riconosce la partizione non fa nulla.
     fn other_volumes(&mut self, fs: &mut Fs, now: u32) {
         let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
         for (at, len) in parts(&mut self.disk).unwrap_or_default() {
             let part = || Part { src: Src { id, sector, sectors }, at, len };
-            let mut v: Box<dyn Vfs> = match haiku_ntfs::Ntfs::open(part()) {
-                Ok(v) => Box::new(v),
-                Err(_) => match haiku_ext::Ext::open(part()) {
-                    Ok(v) => Box::new(v),
-                    Err(_) => continue,
-                },
-            };
+            let Some(mut v) = open_other(&part) else { continue };
             let Ok(info) = v.info() else { continue };
             let label = if info.label.is_empty() { info.kind } else { &info.label };
             let node = fs.mount(label, now);

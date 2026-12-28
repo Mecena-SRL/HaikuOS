@@ -9,7 +9,7 @@ use crate::config::{Bar, Clock, Config, DockHide, DockPos, Forma, Ingressi, Laun
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
-use crate::input::{Event, Key, Mods};
+use crate::input::{Event, Key, Mods, Tono};
 use crate::player::{self, Tasto};
 use crate::paint::{Bitmap, Mano, Painter};
 use crate::raster::Seg;
@@ -674,6 +674,8 @@ pub struct Desk {
     ptr_hide: bool,
     /// Qualcuno ascolta il microfono (`suono::registra`).
     ascolta: bool,
+    /// Da quale finestra comincia il prossimo `avanza`.
+    giro: usize,
     ptr_mosso: u32,
     /// L'ultimo tasto, clic o movimento (per il blocco automatico) e il resto del puntatore rallentato.
     toccato: u32,
@@ -1002,6 +1004,7 @@ impl Desk {
             freccia: None,
             ptr_hide: false,
             ascolta: false,
+            giro: 0,
             ptr_mosso: 0,
             toccato: 0,
             rientro: false,
@@ -3088,6 +3091,14 @@ impl Desk {
 
     // ---------------------------------------------------------------- tempo
 
+    /// Il tempo che avanza prima del prossimo fotogramma: un turno di `ns` al primo che ha ancora da fare, ogni volta da un'altra
+    /// finestra. Falso se non serve a nessuno.
+    pub fn avanza(&mut self, ns: u64) -> bool {
+        let n = self.wins.len();
+        self.giro = self.giro.wrapping_add(1);
+        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+    }
+
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
     pub fn tick(&mut self, now_ms: u32) -> bool {
         let dt = now_ms.wrapping_sub(self.now);
@@ -3650,12 +3661,28 @@ impl Desk {
 
     // ---------------------------------------------------------------- input
 
+    /// Un tasto multimediale della tastiera: come quello delle cuffie, da qualunque app (anche a schermo bloccato).
+    fn tono(&mut self, t: Tono) {
+        use crate::bluetooth::Tasto;
+        let su = |m: &Media, d: i32| Tasto::Volume((if m.muto > 0 && m.volume == 0 { m.muto } else { m.volume } + d).clamp(0, 1000));
+        self.cuffie(match t {
+            Tono::Suona => Tasto::Suona,
+            Tono::Ferma => Tasto::Ferma,
+            Tono::Succ => Tasto::Avanti,
+            Tono::Prec => Tasto::Indietro,
+            Tono::Muto => Tasto::Muto,
+            Tono::Su => su(&self.media, 50),
+            Tono::Giu => su(&self.media, -50),
+        });
+    }
+
     pub fn event(&mut self, ev: Event) {
         self.toccato = self.now;
         if !matches!(ev, Event::Motion(..)) {
             self.cambiato = Some(self.now); // può far partire un'animazione
         }
         match ev {
+            Event::Key(Key::Suono(t), _) => self.tono(t),
             Event::Key(k, m) => {
                 self.mods = m;
                 self.lone = 0;
@@ -7413,6 +7440,18 @@ impl Desk {
         n
     }
 
+    /// Una foto di casa nuova per volta: la miniatura, il numero del file e la voce da salvare.
+    pub fn miniatura_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.da_ridurre.is_empty() {
+            return None;
+        }
+        let id = self.fs.da_ridurre.last().copied()?;
+        let r = crate::foto_casa::miniatura(&mut self.fs);
+        self.thumbs.dimentica(id);
+        self.invalidate();
+        r.or(Some((0, Vec::new())))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {
@@ -7436,7 +7475,7 @@ impl Desk {
             self.walls_made = self.walls_made.wrapping_add(1);
             let b = if let Some(f) = foto {
                 match self.fs.node(f).kind {
-                    Kind::Image { cap, .. } if cap > 0 => self.fs.captures.get(cap as usize - 1).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
+                    Kind::Image { cap, .. } if cap > 0 => crate::foto_casa::pixel(&self.fs, f, cap, self.dw).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
                     // Una foto generata si disegna con le sue proporzioni, grande quanto basta a coprire.
                     Kind::Image { scene, seed, w, h, .. } => {
                         let (w, h, dw, dh) = (w.max(1) as i64, h.max(1) as i64, self.dw as i64, self.dh as i64);

@@ -161,6 +161,23 @@ impl<D: Disk> Disk for Ref<'_, D> {
     }
 }
 
+/// Inode che si sostituisce.
+type Old = Option<(u32, Vec<u8>)>;
+
+/// Il file in scrittura a pezzi. I suoi blocchi sono presi solo in memoria: sul disco non cambia
+/// nessun metadato fino alla chiusura, e se manca la corrente prima non resta niente.
+struct Open {
+    h: u64,
+    path: String,
+    replace: bool,
+    size: u64,
+    goal: u64,
+    /// Tratti (blocco, quanti), al più 32768 l'uno.
+    runs: Vec<(u64, u64)>,
+    /// Coda non ancora scritta, meno di un blocco.
+    buf: Vec<u8>,
+}
+
 /// Un volume ext aperto.
 pub struct Ext<D: Disk> {
     disk: D,
@@ -183,6 +200,8 @@ pub struct Ext<D: Disk> {
     dirty: BTreeMap<u64, Vec<u8>>,
     /// Ora (secondi Unix) per le date; senza orologio resta l'ultima scrittura del volume.
     pub now: u32,
+    open: Option<Open>,
+    handles: u64,
 }
 
 impl<D: Disk> Ext<D> {
@@ -256,7 +275,7 @@ impl<D: Disk> Ext<D> {
             None
         };
         let now = le32(&sb, 48).max(le32(&sb, 44));
-        let e = Ext { disk, bs, bpg, ipg, first, blocks, groups, dsz, isz, compat, incompat, rocompat, seed, ro, meta: Vec::new(), dirty: BTreeMap::new(), now };
+        let e = Ext { disk, bs, bpg, ipg, first, blocks, groups, dsz, isz, compat, incompat, rocompat, seed, ro, meta: Vec::new(), dirty: BTreeMap::new(), now, open: None, handles: 0 };
         // Il superblocco sono due settori: se la corrente li ha separati si tollera solo quando il
         // registro lo riscriverà, o quando è a metà il solo segno «da rigiocare».
         if e.csum() && !e.sb_sum_ok(&sb) {
@@ -463,7 +482,7 @@ impl<D: Disk> Ext<D> {
         let mut out: Vec<(u64, u64)> = Vec::new();
         let sb = self.sb()?;
         let reserved = le32(&sb, 8) as u64;
-        if want > 0 && self.sb_free(&sb).saturating_sub(reserved) < want {
+        if want > 0 && self.sb_free(&sb).saturating_sub(reserved) < want + self.held() {
             return Err(Error::Full);
         }
         let mut left = want;
@@ -480,14 +499,19 @@ impl<D: Disk> Ext<D> {
             let gs = self.first + g * self.bpg;
             let nb = self.bpg.min(self.blocks - gs);
             let before = left;
+            // I blocchi del file in scrittura risultano liberi ma non si toccano.
+            let mut busy = bm.clone();
+            for &(p, len) in self.open.iter().flat_map(|o| &o.runs) {
+                (p.max(gs)..(p + len).min(gs + nb)).for_each(|x| set_bit(&mut busy, x - gs, true));
+            }
             let mut i = 0;
             while i < nb && left > 0 {
-                if bit(&bm, i) {
+                if bit(&busy, i) {
                     i += 1;
                     continue;
                 }
                 let mut n = 0;
-                while i + n < nb && n < left.min(32768) && !bit(&bm, i + n) {
+                while i + n < nb && n < left.min(32768) && !bit(&busy, i + n) {
                     set_bit(&mut bm, i + n, true);
                     n += 1;
                 }
@@ -509,7 +533,16 @@ impl<D: Disk> Ext<D> {
         Ok(out)
     }
 
-    fn free(&mut self, mut start: u64, mut len: u64) -> R<()> {
+    fn held(&self) -> u64 {
+        self.open.iter().flat_map(|o| &o.runs).map(|r| r.1).sum()
+    }
+
+    fn free(&mut self, start: u64, len: u64) -> R<()> {
+        self.mark_blocks(start, len, false)
+    }
+
+    /// Segna occupati (`on`) o liberi i blocchi, che devono essere nello stato opposto.
+    fn mark_blocks(&mut self, mut start: u64, mut len: u64, on: bool) -> R<()> {
         if start < self.first || start + len > self.blocks || self.is_system(start, len) {
             return Err(Error::Corrupt);
         }
@@ -520,12 +553,12 @@ impl<D: Disk> Ext<D> {
             let d = self.desc(g)?;
             let mut bm = self.block_bitmap(g, &d)?;
             for i in start - gs..start - gs + n {
-                if !bit(&bm, i) {
+                if bit(&bm, i) == on {
                     return Err(Error::Corrupt);
                 }
-                set_bit(&mut bm, i, false);
+                set_bit(&mut bm, i, on);
             }
-            self.put_block_bitmap(g, d, bm, n as i64)?;
+            self.put_block_bitmap(g, d, bm, if on { -(n as i64) } else { n as i64 })?;
             start += n;
             len -= n;
         }
@@ -1100,51 +1133,100 @@ impl<D: Disk> Ext<D> {
         done
     }
 
-    fn do_write(&mut self, path: &str, data: &[u8]) -> R<()> {
+    /// Dove andrebbe il file: cartella, nome e l'inode che sostituisce.
+    fn place<'a>(&mut self, path: &'a str, replace: bool) -> R<(u32, &'a [u8], Old)> {
         let (dir, name) = self.parent(path)?;
-        let old = self.find(dir, name)?;
-        let (ino, mut v) = match old {
+        let old = match self.find(dir, name)? {
+            None => None,
             Some(i) => {
                 let v = self.unlocked(i)?;
                 match Self::kind(&v) {
-                    REG => (i, v),
+                    REG if replace => Some((i, v)),
+                    REG => return Err(Error::Exists),
                     DIR => return Err(Error::IsDir),
                     _ => return Err(Error::Unsupported("ext: non è un file normale")),
                 }
             }
-            None => self.new_inode(dir, REG | 0o644)?,
         };
-        let size = data.len() as u64;
+        Ok((dir, name, old))
+    }
+
+    fn writable(&self) -> R<()> {
+        self.ro.map_or(Ok(()), |w| Err(Error::ReadOnly(w)))
+    }
+
+    fn fits(&self, size: u64) -> R<()> {
         if size >= 1 << 31 && self.rocompat & RO_LARGE == 0 {
             return Err(Error::Unsupported("ext: file oltre 2 GiB senza large_file"));
         }
-        // Prima i dati, in blocchi liberi: il vecchio contenuto resta intatto fino al commit.
-        let goal = (ino as u64 - 1) / self.ipg;
-        let mut runs = Vec::new();
-        let (mut l, mut at) = (0u64, 0usize);
-        for (p, len) in self.alloc(size.div_ceil(self.bs), goal)? {
-            let n = ((len * self.bs) as usize).min(data.len() - at);
-            let whole = n - n % self.bs as usize;
-            self.disk.write(p * self.bs, &data[at..at + whole])?;
-            if n > whole {
-                let mut last = data[at + whole..at + n].to_vec();
-                last.resize(self.bs as usize, 0);
-                self.disk.write(p * self.bs + whole as u64, &last)?;
+        Ok(())
+    }
+
+    /// Scrive blocchi interi nei tratti del file, da `off`.
+    fn put_data(&mut self, runs: &[(u64, u64)], off: u64, data: &[u8]) -> R<()> {
+        let (mut start, mut done) = (0, 0);
+        for &(p, len) in runs {
+            let end = start + len * self.bs;
+            let pos = off + done as u64;
+            if done < data.len() && pos < end {
+                let k = (end - pos).min((data.len() - done) as u64) as usize;
+                if let Err(e) = self.disk.write(p * self.bs + pos - start, &data[done..done + k]) {
+                    self.ro = Some(Why::Dirty);
+                    return Err(e);
+                }
+                done += k;
             }
+            start = end;
+        }
+        Ok(())
+    }
+
+    fn extend(&mut self, o: &mut Open, data: &[u8]) -> R<()> {
+        let bs = self.bs as usize;
+        let mut at = o.size - o.buf.len() as u64;
+        o.size += data.len() as u64;
+        let head = if o.buf.is_empty() { 0 } else { (bs - o.buf.len()).min(data.len()) };
+        let (head, mut rest) = data.split_at(head);
+        o.buf.extend_from_slice(head);
+        if o.buf.len() == bs {
+            self.put_data(&o.runs, at, &o.buf)?;
+            at += self.bs;
+            o.buf.clear();
+        }
+        if o.buf.is_empty() {
+            let whole;
+            (whole, rest) = rest.split_at(rest.len() / bs * bs);
+            self.put_data(&o.runs, at, whole)?;
+            o.buf.extend_from_slice(rest);
+        }
+        Ok(())
+    }
+
+    /// Il file compare: blocchi segnati, inode e voce in una sola transazione.
+    fn publish(&mut self, o: &Open) -> R<()> {
+        let (dir, name, old) = self.place(&o.path, o.replace)?;
+        let mut runs = Vec::new();
+        let mut l = 0;
+        for &(p, len) in &o.runs {
+            self.mark_blocks(p, len, true)?;
             runs.push(Run { l, p, len, init: true });
             l += len;
-            at += n;
         }
-        if old.is_some() {
-            self.free_map(ino, &v)?;
-        }
-        self.set_map(ino, &mut v, &runs, goal)?;
-        put32(&mut v, 4, size as u32);
-        put32(&mut v, 108, (size >> 32) as u32);
+        let new = old.is_none();
+        let (ino, mut v) = match old {
+            Some(x) => {
+                self.free_map(x.0, &x.1)?;
+                x
+            }
+            None => self.new_inode(dir, REG | 0o644)?,
+        };
+        self.set_map(ino, &mut v, &runs, (ino as u64 - 1) / self.ipg)?;
+        put32(&mut v, 4, o.size as u32);
+        put32(&mut v, 108, (o.size >> 32) as u32);
         put32(&mut v, 12, self.now);
         put32(&mut v, 16, self.now);
         self.put_inode(ino, v)?;
-        if old.is_none() {
+        if new {
             self.dir_add(dir, name, ino, REG)?;
         }
         Ok(())
@@ -1238,7 +1320,7 @@ impl<D: Disk> Fs for Ext<D> {
         let label = &sb[120..136];
         let n = label.iter().position(|&c| c == 0).unwrap_or(16);
         let kind = if self.incompat & (I_EXTENTS | I_64BIT) != 0 { "ext4" } else if self.compat & C_JOURNAL != 0 { "ext3" } else { "ext2" };
-        Ok(Info { kind, label: String::from_utf8_lossy(&label[..n]).into(), total: self.blocks * self.bs, free: self.sb_free(&sb) * self.bs, read_only: self.ro })
+        Ok(Info { kind, label: String::from_utf8_lossy(&label[..n]).into(), total: self.blocks * self.bs, free: (self.sb_free(&sb) - self.held()) * self.bs, read_only: self.ro })
     }
 
     fn list(&mut self, path: &str) -> R<Vec<Entry>> {
@@ -1284,7 +1366,61 @@ impl<D: Disk> Fs for Ext<D> {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> R<()> {
-        self.tx(|e| e.do_write(path, data))
+        let h = self.create(path, true, Some(data.len() as u64))?;
+        let r = self.append(h, data);
+        let end = self.close(h, r.is_ok());
+        r.and(end)
+    }
+    fn create(&mut self, path: &str, replace: bool, size: Option<u64>) -> R<u64> {
+        self.writable()?;
+        if self.open.is_some() {
+            return Err(Error::Busy);
+        }
+        let dir = self.place(path, replace)?.0;
+        let size = size.unwrap_or(0);
+        self.fits(size)?;
+        let sb = self.sb()?;
+        if size.div_ceil(self.bs) > self.sb_free(&sb).saturating_sub(le32(&sb, 8) as u64) {
+            return Err(Error::Full);
+        }
+        self.handles += 1;
+        let (h, path, goal) = (self.handles, path.into(), (dir as u64 - 1) / self.ipg);
+        self.open = Some(Open { h, path, replace, size: 0, goal, runs: Vec::new(), buf: Vec::new() });
+        Ok(h)
+    }
+    fn append(&mut self, h: u64, data: &[u8]) -> R<()> {
+        self.writable()?;
+        let o = self.open.as_ref().filter(|o| o.h == h).ok_or(Error::NotFound)?;
+        let (size, goal) = (o.size + data.len() as u64, o.goal);
+        self.fits(size)?;
+        let want = size.div_ceil(self.bs) - self.held();
+        // Si scelgono i blocchi e si butta la bitmap: si segnano solo alla chiusura.
+        let got = self.alloc(want, goal);
+        self.dirty.clear();
+        let got = got?;
+        let mut o = self.open.take().ok_or(Error::NotFound)?;
+        for (p, len) in got {
+            match o.runs.last_mut() {
+                Some(r) if r.0 + r.1 == p && r.1 + len <= 32768 => r.1 += len,
+                _ => o.runs.push((p, len)),
+            }
+        }
+        let r = self.extend(&mut o, data);
+        self.open = Some(o);
+        r
+    }
+    fn close(&mut self, h: u64, keep: bool) -> R<()> {
+        let mut o = self.open.take_if(|o| o.h == h).ok_or(Error::NotFound)?;
+        if !keep {
+            return Ok(());
+        }
+        self.writable()?;
+        if !o.buf.is_empty() {
+            let at = o.size - o.buf.len() as u64;
+            o.buf.resize(self.bs as usize, 0);
+            self.put_data(&o.runs, at, &o.buf)?;
+        }
+        self.tx(|e| e.publish(&o))
     }
     fn mkdir(&mut self, path: &str) -> R<()> {
         self.tx(|e| e.do_mkdir(path))
