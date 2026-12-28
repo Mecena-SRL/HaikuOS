@@ -270,13 +270,17 @@ impl Doc {
         }).collect()
     }
 
-    /// Toglie dalla pagina l'annotazione `id`. Il file cresce in coda: la versione di prima resta dentro.
+    /// Toglie dalla pagina l'annotazione `id` (col suo fumetto). Torna il file intero riscritto: quel che si
+    /// toglie, e le versioni di prima, non restano dentro.
     pub fn remove(&self, page: usize, id: u32) -> Option<Vec<u8>> {
         let p = self.pages.get(page).filter(|p| p.num != 0 && self.writable())?;
-        let annots = self.file.key(&p.dict, "Annots").arr().iter().filter(|o| !matches!(o, Obj::Ref(n) if *n == id)).cloned().collect();
+        let gone = |o: &Obj| matches!(o, Obj::Ref(n) if *n == id) || self.file.resolve(o).dict().is_some_and(|a| matches!(get(a, "Parent"), Obj::Ref(n) if *n == id));
+        let annots = self.file.key(&p.dict, "Annots").arr().iter().filter(|o| !gone(o)).cloned().collect();
         let mut dict = (*p.dict).clone();
         set(&mut dict, "Annots", Obj::Arr(Rc::new(annots)));
-        Some(write::update(&self.file, &[(p.num, body(dict))]))
+        let mut data = self.file.data.clone();
+        data.extend(write::update(&self.file, &[(p.num, body(dict))]));
+        crate::pages::clean(&Doc::open(data, "").ok()?)
     }
 
     /// I campi di testo e le caselle della pagina (vuoto se il file non si può scrivere).
