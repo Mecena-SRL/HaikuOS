@@ -772,3 +772,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
+- Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.

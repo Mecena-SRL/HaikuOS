@@ -26,7 +26,7 @@ mod e820;
 mod mem;
 mod mouse;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test", feature = "vm-prova"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -40,6 +40,8 @@ mod desk;
 mod scrivania;
 mod driver;
 mod ia;
+#[cfg(feature = "vm-prova")]
+mod hv;
 mod processo;
 mod kfs;
 mod idt;
@@ -588,6 +590,8 @@ pub extern "C" fn kmain() -> ! {
                 driver::prova();
                 #[cfg(feature = "wl-prova")]
                 driver::prova_wl();
+                #[cfg(feature = "vm-prova")]
+                hv::prova();
                 #[cfg(feature = "scrivania-fuori")]
                 desk::run_fuori(&f);
                 desk::run(Some(&f));
