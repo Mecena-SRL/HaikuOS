@@ -151,7 +151,7 @@ echo "--- avvio 10: un volume cambia protezione, e si spegne a metà ---"
 immagini
 boot build/sost10.log "${tre[@]}"
 # Pool, un disco reso lento per fermarsi a metà, «Protezione», «Parità 1», «Cambia».
-passi click=285,373 "hmp=block_set_io_throttle s1 400000 0 0 0 0 0" click=832,197 click=700,358 click=700,358 shot=17 click=738,455 sleep=1 shot=18
+passi click=285,373 "hmp=block_set_io_throttle s1 150000 0 0 0 0 0" click=832,197 click=700,358 click=700,358 shot=17 click=738,455 sleep=2 shot=18
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost10.log "[ok] Kintsugi: volume Sistema: cambio protezione in sottofondo (Parità 1)"
 absent build/sost10.log "protezione cambiata"
