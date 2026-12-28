@@ -1209,7 +1209,7 @@ fn musica_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
             i => i?,
         };
         p.write(s.fs, ino, at, data)?;
-        if fine { p.sync() } else { Ok(()) }
+        if fine { p.save().map(|_| ()) } else { Ok(()) }
     };
     fai().is_ok()
 }
@@ -1276,7 +1276,7 @@ fn musica_sposta(nome: &str, dove: Option<&str>) {
     if let Some((c, _)) = nome.rsplit_once('/') {
         let _ = p.rmdir(s.fs, &in_musica(c));
     }
-    let _ = p.sync();
+    let _ = p.save();
 }
 
 /// Un brano cancellato, rinominato o spostato sulla scrivania lo è anche sul disco.
@@ -1401,7 +1401,7 @@ impl Store for Casa {
     }
     fn sync(&self) {
         if self.nuovo.replace(false) {
-            self.con(|p, _| p.sync());
+            self.con(|p, _| p.save());
         }
     }
 }
@@ -1683,7 +1683,7 @@ impl web::vault::Disk for Siti {
         self.con(nome, |p, fs, path| p.unlink(fs, path));
     }
     fn sync(&self) -> bool {
-        self.con("", |p, _, _| p.sync()).is_some()
+        self.con("", |p, _, _| p.save()).is_some()
     }
     fn room(&self) -> u64 {
         self.con("", |p, fs, _| p.available(fs)).unwrap_or(0)
@@ -1777,7 +1777,7 @@ pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
         };
         let at = p.stat(s.fs, ino)?.size;
         p.write(s.fs, ino, at, data)?;
-        if salva { p.sync() } else { Ok(()) }
+        if salva { p.save().map(|_| ()) } else { Ok(()) }
     };
     fai().is_ok()
 }
