@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 20] = [
+pub const PROGS: [Prog; 24] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -52,6 +52,10 @@ pub const PROGS: [Prog; 20] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
+    Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
+    Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -111,6 +115,8 @@ const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 pub const APP_IDS: u16 = 4000;
 /// «Indietro» quando è su il riproduttore intero: è del sistema, non dell'app.
 const GIU: u16 = APP_IDS - 1;
+/// Voci di «Manda a…»: 13 numeri da qui.
+const MANDA: u16 = 3800;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -284,8 +290,12 @@ pub struct Iso {
     /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
     doc: usize,
     mio: u64,
+    resto: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// «Manda a…»: le conversazioni del menu aperto.
+    persone: [u32; 12],
+    chiedi: Option<Chiede>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
@@ -329,7 +339,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, persone: [0; 12], chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -734,7 +744,19 @@ impl Iso {
             let f = *self.files.get((h as usize).checked_sub(1)?)?;
             let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
             crate::messaggi_dati::share(name, data);
-            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            // La persona la sceglie qui, da un menu del sistema: l'app non vede la rubrica. Senza conversazioni
+            // si apre Messaggi, come prima.
+            let persone = crate::messaggi_dati::persone(12);
+            if persone.is_empty() {
+                cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            } else {
+                let mut v: alloc::vec::Vec<_> = persone.into_iter().enumerate().map(|(k, (id, nome))| {
+                    self.persone[k] = id;
+                    crate::app::MenuItem::vera(alloc::format!("Manda a {nome}"), MANDA + k as u16)
+                }).collect();
+                v.push(crate::app::MenuItem::new("Altra conversazione…", "", MANDA + 12));
+                self.chiedi = Some(Chiede::Menu(v, self.at.0 + 160, self.at.1 + 8));
+            }
             return Some(alloc::vec::Vec::new());
         }
         if op == 7 {
@@ -766,8 +788,11 @@ impl Iso {
             // 17: il file intero, dritto nella memoria dell'app (i PDF).
             1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
-            2 if off <= bytes.len() => {
-                let mut v = bytes[..off].to_vec();
+            // 18: lo stesso, dalla memoria dell'app in un colpo solo (i PDF).
+            2 | 18 if off <= bytes.len() + self.resto.len() => {
+                // `resto`: la lettera che il pezzo di prima ha spezzato a metà.
+                let resto = core::mem::take(&mut self.resto);
+                let mut v = if off <= bytes.len() { bytes[..off].to_vec() } else if off == bytes.len() + resto.len() { [bytes, &resto[..]].concat() } else { return None };
                 v.extend_from_slice(&d[1 + d[0] as usize..]);
                 let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
                 self.mio = crate::desk::impronta(&v);
@@ -776,11 +801,21 @@ impl Iso {
                 }
                 let node = cx.fs.node_mut(f);
                 (node.size, node.mtime) = (v.len() as u64, cx.now_min);
+                let resto = &mut self.resto;
+                let mut testo = |v: alloc::vec::Vec<u8>| {
+                    String::from_utf8(v).or_else(|e| {
+                        // Solo una lettera a metà in fondo: il prossimo pezzo la finisce.
+                        let (taglio, rotta) = (e.utf8_error().valid_up_to(), e.utf8_error().error_len());
+                        let mut v = e.into_bytes();
+                        *resto = v.split_off(taglio);
+                        rotta.map_or_else(|| String::from_utf8(v).ok(), |_| None).ok_or(())
+                    })
+                };
                 node.kind = match &node.kind {
                     Kind::Office(_) => Kind::Office(v),
-                    Kind::Code(_) => Kind::Code(String::from_utf8(v).ok()?),
-                    Kind::Rich(_) => Kind::Rich(String::from_utf8(v).ok()?),
-                    _ => Kind::Text(String::from_utf8(v).ok()?),
+                    Kind::Code(_) => Kind::Code(testo(v).ok()?),
+                    Kind::Rich(_) => Kind::Rich(testo(v).ok()?),
+                    _ => Kind::Text(testo(v).ok()?),
                 };
                 Some(alloc::vec::Vec::new())
             }
@@ -953,6 +988,9 @@ impl App for Iso {
             }
         }
     }
+    fn chiede(&mut self) -> Option<Chiede> {
+        self.chiedi.take()
+    }
     fn chiede_permessi(&self) -> bool {
         self.ask != 0
     }
@@ -1094,7 +1132,13 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
+            if let Some(&chat) = self.persone.get(k as usize) {
+                crate::messaggi_dati::share_to(chat);
+            }
+            return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+        }
         match id.checked_sub(APP_IDS) {
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
@@ -1150,6 +1194,12 @@ impl App for Iso {
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
+    }
+    /// Il tasto tornato su, alle app a bitmap: i giochi vogliono sapere cosa è tenuto.
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, m: Mods) {
+        if let Some(c) = k.and_then(|k| code(k, m)).filter(|_| self.info().pix && self.d.sys && self.ask == 0) {
+            self.send(KEY_SYS | c & 0x00FF_FFFF);
+        }
     }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         if self.info().pix && self.d.sys && self.ask == 0 {
@@ -1542,6 +1592,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
     // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
     let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    let mut scelto = None;
     while let Some(&op) = c.first() {
         match (op, c.len()) {
             (1, 11..) => {
@@ -1732,6 +1783,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
                 c = &c[19..];
             }
+            (26, 2..) => {
+                scelto = Some(c[1]);
+                c = &c[2..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1813,6 +1868,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
                 use crate::text::{Face, Weight};
                 let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let face = scelto.take().map_or(face, Face::File);
                 let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
                 // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.

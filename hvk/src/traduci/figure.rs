@@ -163,7 +163,10 @@ impl<'a> Giro<'a, '_> {
             }
             103 | 104 => {
                 let livello = if op == 103 { Some(self.uno(q(1)?)?) } else { None };
-                let mut v = vista.lati(livello)[..if fatta.forma == 3 { 2 } else { n }].to_vec();
+                // Ogni livello ha almeno un pixel, ma non quelli di un'immagine che non c'è.
+                let c_e = livello.map(|_| vista.lati(None)[0].ne(0));
+                let lati = vista.lati(livello).map(|v| c_e.map_or(v, |c| c.sel(v, 0)));
+                let mut v = lati[..if fatta.forma == 3 { 2 } else { n }].to_vec();
                 v.extend(fatta.fila.then(|| vista.strati()));
                 v
             }
@@ -229,8 +232,9 @@ impl<'a> Giro<'a, '_> {
         let (vista, fatta) = self.vista(chi.ok_or(ROTTO)?)?;
         let (dove, _) = self.intero(q(1)?, &fatta, 0, 0)?;
         let colore = self.quattro(q(2)?)?;
-        if self.vero() {
-            vista.scrivi(dove, colore);
+        match &mut self.nota {
+            Some(n) => n.scrive = true,
+            None => vista.scrivi(dove, colore),
         }
         Ok(())
     }

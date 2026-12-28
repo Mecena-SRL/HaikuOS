@@ -622,6 +622,19 @@ impl App for Finestra {
         core::mem::replace(&mut self.visto, visto) != visto
     }
 
+    fn prende(&self, x: i32, y: i32) -> bool {
+        self.r.contains(x, y) && self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.drops)
+    }
+
+    fn molla(&mut self, cx: &mut Ctx, ids: &[Id], x: i32, y: i32) {
+        let (id, x, y) = self.sotto(x, y);
+        let mut g = self.g.borrow_mut();
+        let Some(r) = &mut g.run else { return };
+        // Da adesso il programma vede questi.
+        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        g.manda(id, Event::Drop { x, y });
+    }
+
     fn give(&mut self, f: Id) -> bool {
         let mut g = self.g.borrow_mut();
         // Solo i programmi Linux sanno di essere già aperti. Il file 0 è nessun file.

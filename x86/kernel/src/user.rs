@@ -402,6 +402,12 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
         if c == 0 {
             apic_tick_rust();
         }
+        if in_driver() {
+            if DRIVER_TICKS.fetch_sub(1, Ordering::Relaxed) <= 1 {
+                user_leave(KILLED);
+            }
+            return;
+        }
         // La scrivania fuori dal kernel (slot 0) tiene il core di avvio: niente turni.
         if a == 0 && cfg!(feature = "scrivania-fuori") {
             return;
@@ -442,6 +448,16 @@ fn current_app() -> u8 {
 
 #[no_mangle]
 extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
+    if in_driver() {
+        if nr == crate::driver::abi::RITORNA {
+            // SAFETY: `run_driver` ha salvato lo stato del kernel in cima a questo stack.
+            unsafe {
+                *addr_of_mut!(DRIVER_ESITO) = msg;
+                user_leave(EXITED)
+            }
+        }
+        return crate::driver::call(nr, msg, reply);
+    }
     #[cfg(feature = "scrivania-fuori")]
     if current_app() == 0 {
         return crate::scrivania::call(nr, msg, reply);
@@ -500,6 +516,9 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
 /// Pagina assente in ring 3 a `va`: vero se era una pagina dell'app rimasta fuori dalla RAM (o mai
 /// usata), ora presente. Falso: è un guasto dell'app.
 pub fn page_in(va: u64) -> bool {
+    if in_driver() {
+        return false;
+    }
     let app = current_app() as usize;
     if app == 0 && cfg!(feature = "scrivania-fuori") {
         return false;
@@ -516,6 +535,13 @@ pub fn doom(app: u8) {
 
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
+    if in_driver() {
+        crate::console::puts("[sandbox] driver guasto: vettore ");
+        crate::console::put_dec(vector as u32);
+        crate::console::puts("\n");
+        // SAFETY: come in `user_call`.
+        unsafe { user_leave(KILLED) }
+    }
     let app = current_app();
     if app != 0 {
         close(app);
@@ -599,7 +625,6 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
 
 /// La scrivania fuori dal kernel: un thread in ring 3 nello slot 0, da `rip` con lo stack a `rsp`.
 /// Torna solo se si guasta.
-#[cfg(feature = "scrivania-fuori")]
 pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
     // SAFETY: lo slot 0 non è di nessuna app: stack del kernel e tabelle sono solo suoi.
     unsafe {
@@ -617,6 +642,40 @@ pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
     }
+}
+
+/// Il driver isolato in corso: le trappole dal ring 3 sono sue.
+static IN_DRIVER: AtomicBool = AtomicBool::new(false);
+/// Tick (1 ms) che gli restano per tornare.
+static DRIVER_TICKS: AtomicU32 = AtomicU32::new(0);
+static mut DRIVER_STACK: KStack = KStack([0; KSTACK]);
+static mut DRIVER_ESITO: u64 = 0;
+
+/// Esegue il driver da `rip` finché torna (`RITORNA`). `None` se si guasta o non torna entro 1 s.
+pub fn run_driver(cr3: u64, rip: u64, rsp: u64, arg: u64) -> Option<u64> {
+    // SAFETY: lo stack è solo suo, e un driver non ne chiama un altro.
+    unsafe {
+        let top = addr_of!(DRIVER_STACK) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = 0;
+        *((top - 24) as *mut u64) = 0;
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, cr3)
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            0
+        };
+        DRIVER_TICKS.store(1000, Ordering::Relaxed);
+        IN_DRIVER.store(true, Ordering::Relaxed);
+        let r = user_enter(rip, rsp, arg, top, 0x202);
+        IN_DRIVER.store(false, Ordering::Relaxed);
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        (r == EXITED).then_some(DRIVER_ESITO)
+    }
+}
+
+fn in_driver() -> bool {
+    idt::cpu() == 0 && IN_DRIVER.load(Ordering::Relaxed)
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
@@ -1079,6 +1138,10 @@ static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/carte-x86_64.elf"),
     include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
     include_bytes!("../../../apps/bin/pagine-x86_64.elf"),
+    include_bytes!("../../../apps/bin/ottone-x86_64.elf"),
+    include_bytes!("../../../apps/bin/kart-x86_64.elf"),
+    include_bytes!("../../../apps/bin/avventura-x86_64.elf"),
+    include_bytes!("../../../apps/bin/flipper-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1467,13 +1530,16 @@ pub fn fili_selftest() -> Result<(u32, u64, u64), &'static str> {
 static SUONO: &[u8] = include_bytes!("../../../apps/bin/suono-x86_64.elf");
 
 /// Un'app isolata suona per un secondo da un tubo di venti millisecondi, svegliata dalla scheda, e poi registra: senza
-/// il permesso del microfono non ci riesce, e nessuna delle due volte va oltre la sua quota. Restituisce il ritardo
-/// (µs), quante volte il tubo si è vuotato e i fotogrammi registrati, o il passo mancato.
+/// il permesso del microfono non ci riesce, e nessuna delle due volte va oltre la sua quota. Alla fine dice `Idle` e
+/// subito dopo apre un suono: se il tick cade proprio lì in mezzo dorme, e nessuno ha motivo di svegliarla. Una volta su
+/// due la sveglia la prova; due su due è il sistema che addormenta chi ha da fare. Restituisce il ritardo (µs), quante
+/// volte il tubo si è vuotato e i fotogrammi registrati, o il passo mancato.
 pub fn suono_selftest() -> Result<(u64, u64, u64), &'static str> {
     use haiku_caps::Caps;
     const APP: u8 = 2;
     let at = |i: usize| userland::data_u64(&mut space(APP), userland::SUONO + 8 * i as u64);
-    let run = |caps: Caps| {
+    let mut poked = false;
+    let mut run = |caps: Caps| {
         let lay = userland::layout(SUONO, haiku_elfload::EM_X86_64).ok_or("file")?;
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
         if !load_at(APP, "suono", &AppManifest { caps, ..TEST_APP }, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
@@ -1487,8 +1553,20 @@ pub fn suono_selftest() -> Result<(u64, u64, u64), &'static str> {
         while at(0) != 9 {
             crate::cpumk::organize();
             crate::snd::poll();
-            if crate::timer::now_us() > t0 + 10_000_000 {
-                return Err(["non apre", "non suona", "non registra", "quota", "non finisce"][at(0).min(4) as usize]);
+            let us = crate::timer::now_us() - t0;
+            if us > 5_000_000 && at(0) == 3 && !poked {
+                poked = true;
+                crate::cpumk::wake(APP);
+            }
+            if us > 10_000_000 {
+                return Err(match at(0) {
+                    _ if !crate::cpumk::live(APP) => "esce prima",
+                    0 => "non apre",
+                    1 => "non suona",
+                    2 => "non registra",
+                    3 => "dorme invece di aprire",
+                    _ => "non finisce",
+                });
             }
         }
         if at(1) != 48_000 || at(5) != 1 {

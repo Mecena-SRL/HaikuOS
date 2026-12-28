@@ -3,7 +3,8 @@ use crate::comandi::{comandi, Comandi, Passo};
 use crate::copie::{codifica, fondo};
 use crate::immagini::{Bersaglio, Vista};
 use crate::vk::*;
-use crate::{butta, di, fila, nuovo, Ali};
+use crate::{attaccata, butta, di, fila, nuovo, Ali};
+use h3d::programmi::FOGLI;
 use h3d::quadro::{Disegno, Misure, Programma, Registro, Tela};
 use std::sync::Arc;
 
@@ -13,21 +14,27 @@ type Pulisce = [bool; 2];
 struct Parte {
     colori: Vec<u32>,
     fondo: u32,
-    /// Dove finisce, di ogni colore, la media dei suoi campioni.
+    /// Dove finisce, di ogni colore, la media dei suoi campioni; e della profondità e dello stampo il primo.
     medie: Vec<u32>,
+    primi: [u32; 2],
 }
 pub struct Passata {
     allegati: Vec<(VkFormat, Pulisce)>,
     parti: Vec<Parte>,
 }
-impl Passata {
-    /// Il formato della profondità e dello stampo di una parte.
-    pub fn profondo(&self, parte: u32) -> VkFormat {
-        self.parti.get(parte as usize).and_then(|p| self.allegati.get(p.fondo as usize)).map_or(VK_FORMAT_UNDEFINED, |a| a.0)
-    }
-    /// Il formato dell'immagine a cui una parte dà un colore.
-    pub fn formato(&self, parte: u32, quale: usize) -> VkFormat {
-        self.parti.get(parte as usize).and_then(|p| self.allegati.get(*p.colori.get(quale)? as usize)).map_or(VK_FORMAT_UNDEFINED, |a| a.0)
+/// I formati delle immagini su cui si disegna: i colori, poi la profondità e lo stampo.
+pub type Formati = (Vec<VkFormat>, [VkFormat; 2]);
+/// Quelli di una pipeline: li dice la parte di una passata, o la richiesta stessa.
+pub unsafe fn formati(i: &VkGraphicsPipelineCreateInfo) -> Formati {
+    let detti = attaccata::<VkPipelineRenderingCreateInfo>(i.pNext, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
+    match detti {
+        _ if i.renderPass != 0 => {
+            let p = di::<Passata>(i.renderPass);
+            let (parte, formato) = (&p.parti[i.subpass as usize], |a: &u32| p.allegati.get(*a as usize).map_or(VK_FORMAT_UNDEFINED, |a| a.0));
+            (parte.colori.iter().map(formato).collect(), [formato(&parte.fondo); 2])
+        }
+        Some(d) => (fila(d.pColorAttachmentFormats, d.colorAttachmentCount).to_vec(), [d.depthAttachmentFormat, d.stencilAttachmentFormat]),
+        None => (Vec::new(), [VK_FORMAT_UNDEFINED; 2]),
     }
 }
 const PULISCE: VkAttachmentLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -37,7 +44,7 @@ macro_rules! passata {
         let i = &*$i;
         let parti = fila(i.pSubpasses, i.subpassCount).iter().map(|s| {
             let [colori, medie] = [s.pColorAttachments, s.pResolveAttachments].map(|a| fila(a, s.colorAttachmentCount).iter().map(|a| a.attachment).collect());
-            Parte { colori, fondo: s.pDepthStencilAttachment.as_ref().map_or(VK_ATTACHMENT_UNUSED, |a| a.attachment), medie }
+            Parte { colori, fondo: s.pDepthStencilAttachment.as_ref().map_or(VK_ATTACHMENT_UNUSED, |a| a.attachment), medie, primi: [VK_ATTACHMENT_UNUSED; 2] }
         });
         let allegati = fila(i.pAttachments, i.attachmentCount).iter().map(|a| (a.format, [a.loadOp, a.stencilLoadOp].map(|c| c == PULISCE)));
         nuovo(Passata { allegati: allegati.collect(), parti: parti.collect() })
@@ -49,6 +56,12 @@ pub unsafe extern "system" fn vkCreateRenderPass(_: VkDevice, i: *const VkRender
 }
 pub unsafe extern "system" fn vkCreateRenderPass2(_: VkDevice, i: *const VkRenderPassCreateInfo2, _: Ali, p: *mut VkRenderPass) -> VkResult {
     *p = passata!(i);
+    for (s, p) in fila((*i).pSubpasses, (*i).subpassCount).iter().zip(&mut di::<Passata>(*p).parti) {
+        if let Some(r) = attaccata::<VkSubpassDescriptionDepthStencilResolve>(s.pNext, VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE) {
+            let dove = r.pDepthStencilResolveAttachment.as_ref().map_or(VK_ATTACHMENT_UNUSED, |a| a.attachment);
+            p.primi = [r.depthResolveMode, r.stencilResolveMode].map(|m| if m == VK_RESOLVE_MODE_NONE { VK_ATTACHMENT_UNUSED } else { dove });
+        }
+    }
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyRenderPass(_: VkDevice, p: VkRenderPass, _: Ali) {
@@ -57,34 +70,39 @@ pub unsafe extern "system" fn vkDestroyRenderPass(_: VkDevice, p: VkRenderPass, 
 pub unsafe extern "system" fn vkGetRenderAreaGranularity(_: VkDevice, _: VkRenderPass, g: *mut VkExtent2D) {
     *g = VkExtent2D { width: 1, height: 1 };
 }
+pub unsafe extern "system" fn vkGetRenderingAreaGranularityKHR(d: VkDevice, _: *const VkRenderingAreaInfoKHR, g: *mut VkExtent2D) {
+    vkGetRenderAreaGranularity(d, 0, g);
+}
 
 struct Quadro {
+    /// Nessuna: le dice chi comincia la passata.
     viste: Vec<VkImageView>,
     lati: [u32; 2],
     strati: u32,
 }
 pub unsafe extern "system" fn vkCreateFramebuffer(_: VkDevice, i: *const VkFramebufferCreateInfo, _: Ali, q: *mut VkFramebuffer) -> VkResult {
     let i = &*i;
-    *q = nuovo(Quadro { viste: fila(i.pAttachments, i.attachmentCount).to_vec(), lati: [i.width, i.height], strati: i.layers });
+    let viste = if i.flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT != 0 { Vec::new() } else { fila(i.pAttachments, i.attachmentCount).to_vec() };
+    *q = nuovo(Arc::new(Quadro { viste, lati: [i.width, i.height], strati: i.layers }));
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyFramebuffer(_: VkDevice, q: VkFramebuffer, _: Ali) {
-    butta::<Quadro>(q);
+    butta::<Arc<Quadro>>(q);
 }
 
 /// Il disegno in corso.
-#[derive(Default)]
 pub struct Corso {
     colori: Vec<Option<Bersaglio>>,
     /// Profondità e stampo.
     fondo: [Option<Bersaglio>; 2],
-    /// Chi ha tanti campioni, e dove ne va la media.
+    /// Chi ha tanti campioni, e dove ne va la media, o il primo.
     medie: Vec<[Bersaglio; 2]>,
     lati: [u32; 2],
     strati: u32,
+    area: VkRect2D,
     registro: Option<Registro>,
-    /// La passata con le sue immagini e il rettangolo che tocca, e a che parte siamo.
-    passata: Option<(VkRenderPass, VkFramebuffer, VkRect2D, usize)>,
+    /// La passata con le sue immagini, e a che parte siamo.
+    passata: Option<(VkRenderPass, Arc<Quadro>, usize)>,
 }
 impl Corso {
     /// Ci sono disegni ancora da mandare?
@@ -93,19 +111,13 @@ impl Corso {
     }
     /// Dove disegna un programma: quanti campioni ha ogni pixel lo sa lui, anche quando di immagini non ce n'è.
     pub fn tela(&self, p: &Programma) -> Tela {
-        let immagini = || self.colori.iter().chain(&self.fondo).flatten();
-        let [larga, alta] = immagini().next().map_or(self.lati, |b| b.lati);
-        if immagini().any(|b| b.lati[0].div_ceil(8) != larga.div_ceil(8)) {
-            crate::dire(|| "immagini di larghezze diverse nella stessa passata".into());
-        }
         let [fondo, stampo] = self.fondo.map(|b| b.map(|b| b.da));
-        let sedici = self.fondo[0].is_some_and(|b| b.t.sedici);
-        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, sedici, stampo }
-    }
-    /// Il disegno, senza ciò che esce dal quadro.
-    pub fn limita(&self, d: &Disegno) -> Disegno {
-        let ([x, y, w, h], [larga, alta]) = (d.forbici, self.lati);
-        Disegno { forbici: [x, y, w.min(larga.saturating_sub(x)), h.min(alta.saturating_sub(y))], ..d.clone() }
+        let passi = self.fondo[0].map_or(0, |b| b.t.passi);
+        // Ogni immagine è grande almeno quanto il quadro.
+        let ([larga, alta], mut lati) = (self.lati, [None; FOGLI]);
+        lati.iter_mut().zip(&self.colori).for_each(|(l, b)| *l = b.map(|b| b.lati));
+        lati[FOGLI - 1] = self.fondo[0].or(self.fondo[1]).map(|b| b.lati);
+        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, passi, stampo, lati }
     }
 }
 const ASPETTI: [VkImageAspectFlags; 2] = [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT];
@@ -140,35 +152,37 @@ impl Comandi {
             if c.registro.is_none() {
                 c.registro = Some(Registro::nuovo(c.tela(p), Misure::default()));
             }
-            let (d, r) = (c.limita(d), c.registro.as_mut().unwrap());
+            let r = c.registro.as_mut().unwrap();
             r.conta(conta);
-            r.disegna(p, &d);
+            r.disegna(p, d);
         }
     }
     /// Comincia una parte di una passata.
-    unsafe fn parte(&mut self, p: VkRenderPass, q: VkFramebuffer, area: VkRect2D, k: usize) {
-        let (parte, quadro) = (&di::<Passata>(p).parti[k], di::<Quadro>(q));
+    unsafe fn parte(&mut self, p: VkRenderPass, quadro: Arc<Quadro>, area: VkRect2D, k: usize) {
+        let parte = &di::<Passata>(p).parti[k];
         let vista = |a: u32| quadro.viste.get(a as usize).copied().unwrap_or(0);
         let colore = |a: &u32| bersaglio(vista(*a), VK_IMAGE_ASPECT_COLOR_BIT);
         let colori: Vec<_> = parte.colori.iter().map(colore).collect();
-        let medie = colori.iter().zip(&parte.medie).filter_map(|(c, m)| Some([(*c)?, colore(m)?])).collect();
         let fondo = ASPETTI.map(|a| bersaglio(vista(parte.fondo), a));
-        self.corso = Some(Corso { colori, fondo, medie, lati: quadro.lati, strati: quadro.strati, registro: None, passata: Some((p, q, area, k)) });
+        let primi = [0, 1].map(|k| Some([fondo[k]?, bersaglio(vista(parte.primi[k]), ASPETTI[k])?]));
+        let medie = colori.iter().zip(&parte.medie).map(|(c, m)| Some([(*c)?, colore(m)?])).chain(primi).flatten().collect();
+        self.corso = Some(Corso { colori, fondo, medie, lati: quadro.lati, strati: quadro.strati, area, registro: None, passata: Some((p, quadro, k)) });
     }
     /// Finisce una parte: chi ha tanti campioni ne lascia la media dove gli hanno detto.
     fn finisci(&mut self) {
         self.passo(Passo::Aspetta);
-        let Some(c) = self.corso.take() else { return };
-        if let (Some((_, _, area, _)), false) = (c.passata, c.medie.is_empty()) {
-            c.medie.iter().for_each(|[da, a]| self.unisci(da, a, c.strati, area));
-            self.passo(Passo::Aspetta);
-        }
+        let Some(c) = self.corso.take().filter(|c| !c.medie.is_empty()) else { return };
+        c.medie.iter().for_each(|[da, a]| self.unisci(da, a, c.strati, c.area));
+        self.passo(Passo::Aspetta);
     }
 }
 
 pub unsafe extern "system" fn vkCmdBeginRenderPass(c: VkCommandBuffer, i: *const VkRenderPassBeginInfo, _: VkSubpassContents) {
     let (c, i) = (comandi(c), &*i);
-    let (p, q) = (di::<Passata>(i.renderPass), di::<Quadro>(i.framebuffer));
+    let (p, mut q) = (di::<Passata>(i.renderPass), di::<Arc<Quadro>>(i.framebuffer).clone());
+    if let Some(v) = attaccata::<VkRenderPassAttachmentBeginInfo>(i.pNext, VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO).filter(|v| v.attachmentCount > 0) {
+        q = Arc::new(Quadro { viste: fila(v.pAttachments, v.attachmentCount).to_vec(), ..*q });
+    }
     c.passo(Passo::Aspetta);
     for ((&(_, [colore, stampo]), v), &vista) in p.allegati.iter().zip(fila(i.pClearValues, i.clearValueCount)).zip(&q.viste) {
         for (_, a) in [(colore, VK_IMAGE_ASPECT_COLOR_BIT), (colore, ASPETTI[0]), (stampo, ASPETTI[1])].into_iter().filter(|a| a.0) {
@@ -178,14 +192,14 @@ pub unsafe extern "system" fn vkCmdBeginRenderPass(c: VkCommandBuffer, i: *const
         }
     }
     c.passo(Passo::Aspetta);
-    c.parte(i.renderPass, i.framebuffer, i.renderArea, 0);
+    c.parte(i.renderPass, q, i.renderArea, 0);
 }
 pub unsafe extern "system" fn vkCmdBeginRenderPass2(c: VkCommandBuffer, i: *const VkRenderPassBeginInfo, _: *const VkSubpassBeginInfo) {
     vkCmdBeginRenderPass(c, i, 0);
 }
 pub unsafe extern "system" fn vkCmdNextSubpass(c: VkCommandBuffer, _: VkSubpassContents) {
     let c = comandi(c);
-    let Some((p, q, area, k)) = c.corso.as_ref().and_then(|c| c.passata) else { return };
+    let Some((area, (p, q, k))) = c.corso.as_ref().and_then(|c| Some((c.area, c.passata.clone()?))) else { return };
     c.finisci();
     c.parte(p, q, area, k + 1);
 }
@@ -197,6 +211,32 @@ pub unsafe extern "system" fn vkCmdEndRenderPass(c: VkCommandBuffer) {
 }
 pub unsafe extern "system" fn vkCmdEndRenderPass2(c: VkCommandBuffer, _: *const VkSubpassEndInfo) {
     vkCmdEndRenderPass(c);
+}
+
+/// Una passata di una parte sola, detta tutta qui. Chi la sospende la riprende in altri comandi: si pulisce solo la prima volta, e si
+/// fa la media solo l'ultima.
+pub unsafe extern "system" fn vkCmdBeginRendering(c: VkCommandBuffer, i: *const VkRenderingInfo) {
+    let (c, i, mut medie) = (comandi(c), &*i, Vec::new());
+    let (riprende, sospende) = (i.flags & VK_RENDERING_RESUMING_BIT != 0, i.flags & VK_RENDERING_SUSPENDING_BIT != 0);
+    c.passo(Passo::Aspetta);
+    let mut allega = |a: Option<&VkRenderingAttachmentInfo>, aspetto| {
+        let (a, b) = (a?, bersaglio(a?.imageView, aspetto)?);
+        if a.loadOp == PULISCE && !riprende {
+            c.riempi(&b, [0, i.layerCount], i.renderArea, pulito(&b, &a.clearValue));
+        }
+        if a.resolveMode != VK_RESOLVE_MODE_NONE && !sospende {
+            medie.extend(bersaglio(a.resolveImageView, aspetto).map(|m| [b, m]));
+        }
+        Some(b)
+    };
+    let colori = fila(i.pColorAttachments, i.colorAttachmentCount).iter().map(|a| allega(Some(a), VK_IMAGE_ASPECT_COLOR_BIT)).collect();
+    let fondo = [allega(i.pDepthAttachment.as_ref(), ASPETTI[0]), allega(i.pStencilAttachment.as_ref(), ASPETTI[1])];
+    c.passo(Passo::Aspetta);
+    let (o, e) = (i.renderArea.offset, i.renderArea.extent);
+    c.corso = Some(Corso { colori, fondo, medie, lati: [o.x as u32 + e.width, o.y as u32 + e.height], strati: i.layerCount, area: i.renderArea, registro: None, passata: None });
+}
+pub unsafe extern "system" fn vkCmdEndRendering(c: VkCommandBuffer) {
+    comandi(c).finisci();
 }
 
 /// Pulisce dei rettangoli di ciò su cui si disegna.
