@@ -85,7 +85,7 @@ fn docs(d: &mut Desk) {
 
 /// Salva a pezzi col servizio dei file: il documento vecchio resta finché il nuovo non è intero.
 fn salva(name: &str, data: &[u8], replace: bool) -> bool {
-    let m = [&[1 + replace as u8][..], name.as_bytes()].concat();
+    let m = [&[1 + replace as u8][..], b"casa:/Documents/", name.as_bytes()].concat();
     let h = call(OPEN, m.as_ptr() as u64, m.len() as u64);
     if h == u64::MAX {
         return false;

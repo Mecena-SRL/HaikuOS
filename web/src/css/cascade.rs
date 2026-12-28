@@ -52,6 +52,7 @@ col, colgroup { display: table-column; }
 tr { display: table-row; }
 td, th { display: table-cell; padding: 1px; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
+thead, tbody, tfoot, tr { border-color: inherit; }
 tr, td, th { vertical-align: inherit; }
 th { font-weight: bold; text-align: center; }
 html { color: black; }
@@ -89,11 +90,11 @@ sub { vertical-align: sub; }
 sup { vertical-align: super; }
 center { text-align: -webkit-center; }
 mark { background-color: yellow; color: black; }
-hr { border: 1px solid; border-color: #9a9a9a #eee #eee #9a9a9a; margin: .5em auto; color: gray; overflow: hidden; }
-fieldset { border: 2px groove #c0c0c0; margin: 0 2px; padding: .35em .75em .625em; min-width: min-content; }
+hr { border: 1px inset #eee; margin: .5em auto; color: gray; overflow: hidden; }
+fieldset { border: 2px groove #efefef; margin: 0 2px; padding: .35em .75em .625em; min-width: min-content; }
 legend { padding: 0 2px; }
 img, input, button, select, textarea, video, canvas, iframe, object, embed, svg { display: inline-block; }
-iframe { border: 2px inset #c0c0c0; }
+iframe { border: 2px inset #eee; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; margin: auto; border: 2px solid black; padding: 1em; background-color: white; color: black; }
 dialog:modal { position: fixed; top: 0; bottom: 0; height: fit-content; max-width: calc(100% - 38px); max-height: calc(100% - 38px); overflow: auto; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
@@ -104,13 +105,16 @@ button, select, input:is([type=submit], [type=button], [type=reset], [type=check
 input, button, select, textarea { border: 2px -hk-control #767676; padding: 1px 2px; border-radius: 3px; background-color: white; color: black; }
 button, input[type=submit], input[type=button], input[type=reset] { background-color: #efefef; padding: 1px 6px; text-align: center; }
 select { border-width: 1px; padding: 0; }
-select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; }
-textarea { border-width: 1px; padding: 2px; font-family: monospace; }
-input[type=checkbox], input[type=radio] { border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
+select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; overflow: auto; }
+textarea { border-width: 1px; padding: 2px; font-family: monospace; overflow: auto; }
+input[type=checkbox], input[type=radio] { appearance: -hk-tick; border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
 input[type=radio] { margin: 3px 3px 0 5px; }
 input[type=file], input[type=image], input[type=range] { border: 0; padding: 0; background: none; cursor: default; }
 input[type=range] { margin: 2px; }
-progress, meter { vertical-align: -.2em; }
+input:is([type=date], [type=time], [type=datetime-local], [type=month], [type=week]) { padding: 0 0 0 1px; }
+input[type=color] { width: 50px; height: 27px; border-width: 1px; }
+progress, meter { width: 10em; height: 1em; box-sizing: border-box; vertical-align: -.2em; }
+meter { width: 5em; }
 nobr { white-space: nowrap; }
 "#, svg_css!());
 
@@ -587,8 +591,9 @@ impl StyleEngine {
         let mut win: Vec<Option<Rc<Vec<Cv>>>> = alloc::vec![None; P::LONG.len()];
         let mut hard = alloc::vec![false; if fx.is_some() { P::LONG.len() } else { 0 }];
         let mut set = |id: P, v: Option<Rc<Vec<Cv>>>, ua: bool, imp: bool| {
-            // `revert`: il valore del foglio di sistema.
-            let v = if !ua && v.as_ref().is_some_and(|v| keyword(v, &mut [0; 40]) == "revert") {
+            // `revert`, o un `appearance` che non sia `none`: il valore del foglio di sistema.
+            let back = |k: &str| k == "revert" || (id == P::Appearance && k != "none");
+            let v = if !ua && v.as_ref().is_some_and(|v| back(keyword(v, &mut [0; 40]))) {
                 list.iter().rev().find(|(d, ua)| *ua && d.id == id).map(|(d, _)| d.value.clone())
             } else {
                 v
@@ -1114,6 +1119,9 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
     if s.line_clamp > 0 && s.display == Display::Flex && !s.is_grid {
         s.display = Display::Block;
     }
+    if s.tick {
+        (s.padding, s.border_style) = ([crate::css::values::Lp::ZERO; 4], [BorderStyle::None; 4]);
+    }
     s.flip = s.flips() ^ (parent.preserve && parent.flip);
     // il retro che non si mostra, e `inset(50%)`: testo per i soli lettori di schermo
     s.clip_all |= (s.backface && s.flip) || matches!(s.clip_path.as_deref(), Some(ClipShape::Inset(e, _)) if e[0].pct + e[2].pct >= 100.0 || e[1].pct + e[3].pct >= 100.0);
@@ -1137,6 +1145,33 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
 
 /// Le tabelle delle pagine senza `<!doctype>` non ereditano il carattere.
 const QUIRKS_TABLE: &str = "font-size:medium;font-weight:normal;font-style:normal;line-height:normal;white-space:normal;text-align:start;";
+
+/// Numero intero all'inizio di un attributo.
+fn whole(v: &str) -> Option<u32> {
+    let v = v.trim_start().trim_start_matches('+');
+    v[..v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len())].parse().ok()
+}
+
+/// `rules` di una tabella: quali righe si vedono fra le celle.
+fn rules(e: &Element) -> Option<&'static str> {
+    let v = e.attr("rules")?;
+    ["none", "groups", "rows", "cols", "all"].into_iter().find(|k| v.eq_ignore_ascii_case(k))
+}
+
+/// `frame` di una tabella: i lati che si vedono, come `border-style`.
+fn frame(v: &str) -> Option<&'static str> {
+    Some(match &*v.to_ascii_lowercase() {
+        "void" => "hidden",
+        "above" => "solid hidden hidden",
+        "below" => "hidden hidden solid",
+        "hsides" => "solid hidden",
+        "vsides" => "hidden solid",
+        "lhs" => "hidden hidden hidden solid",
+        "rhs" => "hidden solid hidden hidden",
+        "box" | "border" => "solid",
+        _ => return None,
+    })
+}
 
 /// Attributi HTML che diventano stile (`bgcolor`, `width`, `align`, `cellpadding`…), come testo CSS.
 fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
@@ -1213,13 +1248,15 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
             push("font-size", ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"][(v.clamp(1, 7) - 1) as usize]);
         }
     }
-    let media = matches!(name, "img" | "video" | "canvas" | "iframe" | "object" | "embed" | "svg") || (name == "input" && e.attr("type") == Some("image"));
+    // Le misure di una tela sono solo quelle naturali.
+    let tela = name == "canvas";
+    let media = tela || matches!(name, "img" | "video" | "iframe" | "object" | "embed" | "svg") || (name == "input" && e.attr("type") == Some("image"));
     if media || matches!(name, "table" | "td" | "th" | "hr" | "col" | "colgroup" | "tr") {
         let (w, h) = (e.attr("width"), e.attr("height"));
-        if let Some(v) = w {
+        if let Some(v) = w.filter(|_| !tela) {
             push("width", &dim(v).unwrap_or_else(|| v.to_string()));
         }
-        if let Some(v) = h.filter(|_| !matches!(name, "col" | "colgroup")) {
+        if let Some(v) = h.filter(|_| !tela && !matches!(name, "col" | "colgroup")) {
             push("height", &dim(v).unwrap_or_else(|| v.to_string()));
         }
         // Le proporzioni valgono anche prima che arrivi l'immagine.
@@ -1230,15 +1267,14 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
         }
     }
     if name == "hr" {
-        if let Some(v) = e.attr("size").and_then(dim) {
-            push("height", &v);
+        if let Some(v) = e.attr("size").and_then(whole) {
+            // I due bordi fanno parte dell'altezza chiesta.
+            if v > 1 { push("height", &alloc::format!("{}px", v - 2)) } else { push("border-bottom-width", "0") }
         }
-        if e.attr("noshade").is_some() || e.attr("color").is_some() {
+        if let Some(c) = e.attr("color").map(color).or_else(|| e.attr("noshade").map(|_| "gray".into())) {
             push("border-style", "solid");
-            push("background-color", "currentcolor");
-        }
-        if let Some(c) = e.attr("color") {
-            push("color", &color(c));
+            push("border-color", &c);
+            push("background-color", &c);
         }
     }
     if let Some(a) = e.attr("align").map(|a| a.trim().to_ascii_lowercase()) {
@@ -1263,11 +1299,25 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
         if let Some(v) = e.attr("cellspacing").and_then(dim) {
             push("border-spacing", &v);
         }
-        if let Some(b) = e.attr("border").map(|b| b.trim().parse::<f32>().unwrap_or(1.0)).filter(|b| *b > 0.0) {
-            push("border", &alloc::format!("{b}px outset"));
-        }
-        if let Some(c) = e.attr("bordercolor") {
+        let ink = e.attr("bordercolor").filter(|c| !c.is_empty());
+        if let Some(c) = ink {
             push("border-color", &color(c));
+        }
+        if rules(e).is_some() {
+            push("border-collapse", "collapse");
+        }
+        for a in &e.attrs {
+            match &*a.name {
+                "border" => push("border-width", &alloc::format!("{}px", whole(&a.value).unwrap_or(1))),
+                "frame" => if let Some(sides) = frame(&a.value) {
+                    push("border-width", "thin");
+                    push("border-style", sides);
+                },
+                _ => {}
+            }
+        }
+        if e.attr("frame").is_none() && (ink.is_some() || e.attr("border").is_some_and(|b| whole(b) != Some(0))) {
+            push("border-style", if ink.is_some() { "solid" } else { "outset" });
         }
     }
     if cell {
@@ -1277,8 +1327,18 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
             cur = doc.parent(p);
         }
         if let Some(t) = cur.and_then(|t| doc.element(t)) {
-            if t.attr("border").is_some_and(|b| b.trim().parse::<f32>().unwrap_or(1.0) > 0.0) {
-                push("border", "1px inset");
+            let set = t.attr("border").is_some_and(|b| whole(b) != Some(0));
+            let ink = t.attr("bordercolor").is_some_and(|c| !c.is_empty());
+            if let Some((width, style)) = match rules(t) {
+                Some("all") => Some(("1px", "solid")),
+                Some("cols") => Some(("0 1px", "solid")),
+                Some("rows") => Some(("1px 0", "solid")),
+                None if set => Some(("1px", if ink { "solid" } else { "inset" })),
+                _ => None,
+            } {
+                push("border-width", width);
+                push("border-style", style);
+                push("border-color", "inherit");
             }
             if let Some(v) = t.attr("cellpadding").and_then(dim) {
                 push("padding", &v);

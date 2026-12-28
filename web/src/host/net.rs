@@ -497,6 +497,14 @@ impl Interp {
         if s.module && s.run.is_none() {
             let (n, url, text) = (s.node, s.url.clone(), s.text.take().and_then(|t| t.ok()));
             let p = self.module_run(&url, text.as_deref());
+            // un errore si racconta quando succede, anche dopo un `await`
+            let tell = self.new_clos("", 1, |it, _, a| {
+                if !it.module_lost(arg(a, 0)) {
+                    it.report(arg(a, 0));
+                }
+                Ok(Value::Undef)
+            }, Vec::new());
+            self.on_settle(p, Value::Undef, tell.into());
             self.ask_modules();
             if let Some(s) = self.host.load.scripts.iter_mut().find(|s| s.node == n) {
                 s.run = Some(p);
@@ -505,12 +513,7 @@ impl Interp {
         }
         let s = self.host.load.scripts.remove(i);
         let ok = match (s.run, s.text) {
-            // un errore si racconta quando succede, anche dopo un `await`
-            (Some(p), _) => {
-                let tell = self.new_clos("", 1, |it, _, a| { it.report(arg(a, 0)); Ok(Value::Undef) }, Vec::new());
-                self.on_settle(p, Value::Undef, tell.into());
-                !self.module_bad(&s.url)
-            }
+            (Some(p), _) => !self.promise_state(p).is_some_and(|r| r.is_err_and(|e| self.module_lost(&e))),
             (_, Some(Ok(t))) => {
                 self.play_text(s.node, &t, &s.url);
                 true

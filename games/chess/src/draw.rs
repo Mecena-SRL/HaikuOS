@@ -15,16 +15,17 @@ use haiku_gui::palette::Tok;
 use haiku_gui::render::Canvas;
 
 /// Ponte verso `haiku_gui::render::Canvas`, per usare il font vettoriale di sistema.
-struct TextCanvas<'a, S: Surface + ?Sized>(&'a mut S);
+/// Il secondo campo è il colore del testo: il `Tok` chiesto dal font si ignora.
+struct TextCanvas<'a, S: Surface + ?Sized>(&'a mut S, u32);
 
 impl<S: Surface + ?Sized> Canvas for TextCanvas<'_, S> {
     fn fill(&mut self, r: haiku_gui::layout::Rect, t: Tok) {
         self.0.fill_rect(r.x, r.y, r.w, r.h, t.rgb());
     }
     fn text(&mut self, _x: i32, _y: i32, _s: &str, _t: Tok) {}
-    fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
+    fn blend(&mut self, x: i32, y: i32, a: u8, _t: Tok) {
         if x >= 0 && y >= 0 && x < self.0.width() && y < self.0.height() && a > 0 {
-            self.0.blend(x, y, t.rgb(), a);
+            self.0.blend(x, y, self.1, a);
         }
     }
     fn smooth(&self) -> bool {
@@ -33,8 +34,8 @@ impl<S: Surface + ?Sized> Canvas for TextCanvas<'_, S> {
 }
 
 /// Scrive `s` con la riga alta a `y`; ritorna la larghezza.
-pub fn text<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, size: i32, txt: &str, t: Tok) -> i32 {
-    TextCanvas(s).vtext(x, y, size, txt, t)
+pub fn text<S: Surface + ?Sized>(s: &mut S, x: i32, y: i32, size: i32, txt: &str, rgb: u32) -> i32 {
+    TextCanvas(s, rgb).vtext(x, y, size, txt, Tok::T0)
 }
 
 pub fn text_w(size: i32, txt: &str) -> i32 {
@@ -42,7 +43,7 @@ pub fn text_w(size: i32, txt: &str) -> i32 {
 }
 
 /// Testo centrato verticalmente in `r`, allineato a sinistra (o al centro se `center`).
-fn text_in<S: Surface + ?Sized>(s: &mut S, r: Rect, size: i32, txt: &str, t: Tok, center: bool) {
+fn text_in<S: Surface + ?Sized>(s: &mut S, r: Rect, size: i32, txt: &str, rgb: u32, center: bool) {
     // Riduce il corpo finché il testo non entra nella larghezza.
     let mut size = size;
     while size > 8 && text_w(size, txt) > r.w {
@@ -51,7 +52,7 @@ fn text_in<S: Surface + ?Sized>(s: &mut S, r: Rect, size: i32, txt: &str, t: Tok
     let w = text_w(size, txt);
     let x = if center { r.x + (r.w - w) / 2 } else { r.x };
     let y = r.y + (r.h - size) / 2 - size / 12;
-    text(s, x, y, size, txt, t);
+    text(s, x, y, size, txt, rgb);
 }
 
 fn round_rect<S: Surface + ?Sized>(s: &mut S, r: Rect, radius: f32, rgb: u32, a: u8) {
@@ -75,7 +76,7 @@ fn circle<S: Surface + ?Sized>(s: &mut S, cx: f32, cy: f32, r: f32, rgb: u32, a:
 
 /// Disegna tutto lo schermo.
 pub fn draw<S: Surface + ?Sized>(s: &mut S, app: &App) {
-    s.fill_rect(0, 0, s.width(), s.height(), BG);
+    s.fill_rect(0, 0, s.width(), s.height(), app.tinte.fondo);
     draw_board(s, app);
     draw_panel(s, app);
     if app.promo.is_some() {
@@ -219,14 +220,14 @@ fn draw_coords<S: Surface + ?Sized>(s: &mut S, app: &App) {
         let sqf = sq(f, r);
         let (x, y) = app.square_xy(sqf);
         let ch = (b'a' + f) as char;
-        let tok = if sq_light(sqf) { Tok::T2 } else { Tok::T1 };
+        let tok = if sq_light(sqf) { T2 } else { T1 };
         let w = text_w(size, ch.encode_utf8(&mut buf));
         text(s, x + q - w - pad, y + q - size - pad / 2, size, ch.encode_utf8(&mut buf), tok);
         let (f2, r2) = if app.flipped { (7, i) } else { (0, i) };
         let sqr = sq(f2, r2);
         let (x, y) = app.square_xy(sqr);
         let ch = (b'1' + r2) as char;
-        let tok = if sq_light(sqr) { Tok::T2 } else { Tok::T1 };
+        let tok = if sq_light(sqr) { T2 } else { T1 };
         text(s, x + pad, y + pad / 2, size, ch.encode_utf8(&mut buf), tok);
     }
 }
@@ -272,7 +273,7 @@ fn draw_promotion<S: Surface + ?Sized>(s: &mut S, app: &App) {
     let side = app.game.pos.side;
     for (sqr, k) in choices {
         let (x, y) = app.square_xy(sqr);
-        circle(s, x as f32 + q / 2.0, y as f32 + q / 2.0, q * 0.48, PANEL, 255);
+        circle(s, x as f32 + q / 2.0, y as f32 + q / 2.0, q * 0.48, app.tinte.carta, 255);
         draw_piece(s, k, ink(side), x as f32 + q * 0.08, y as f32 + q * 0.07, q * 0.84, 255);
     }
 }
@@ -293,7 +294,7 @@ fn draw_result<S: Surface + ?Sized>(s: &mut S, app: &App, o: crate::game::Outcom
     let h = q * 2;
     let r = Rect::new(l.board.x + (l.board.w - w) / 2, l.board.y + (l.board.h - h) / 2, w, h);
     round_rect(s, Rect::new(r.x - 3, r.y - 3, r.w + 6, r.h + 6), q as f32 * 0.25 + 3.0, T0, 230);
-    round_rect(s, r, q as f32 * 0.25, PANEL, 250);
+    round_rect(s, r, q as f32 * 0.25, app.tinte.carta, 250);
     let title = match o.reason {
         Checkmate => "Scacco matto",
         Stalemate => "Stallo",
@@ -312,29 +313,30 @@ fn draw_result<S: Surface + ?Sized>(s: &mut S, app: &App, o: crate::game::Outcom
         None => write!(sub, "Patta · ½-½"),
     };
     let fs = (q / 2).clamp(12, 64);
-    text_in(s, Rect::new(r.x, r.y + q / 6, r.w, q), fs, title, Tok::T0, true);
-    text_in(s, Rect::new(r.x, r.y + q - q / 10, r.w, q * 2 / 3), fs * 3 / 5, sub.as_str(), Tok::T2, true);
+    text_in(s, Rect::new(r.x, r.y + q / 6, r.w, q), fs, title, app.tinte.inchiostro, true);
+    text_in(s, Rect::new(r.x, r.y + q - q / 10, r.w, q * 2 / 3), fs * 3 / 5, sub.as_str(), T2, true);
 }
 
 // ---------- pannello ----------
 
 fn draw_panel<S: Surface + ?Sized>(s: &mut S, app: &App) {
     let l = &app.layout;
-    let f = l.font;
-    round_rect(s, l.panel, f as f32 * 0.8, PANEL, 255);
-    // Titolo e modo.
-    text(s, l.title.x, l.title.y, f * 8 / 5, "Scacchi", Tok::T0);
+    let (f, c) = (l.font, app.tinte);
+    round_rect(s, l.panel, f as f32 * 0.8, c.carta, 255);
+    // Titolo e modo (in finestra il nome è già nel titolo).
+    let nome = if app.ospite { "" } else { "Scacchi" };
+    text(s, l.title.x, l.title.y, f * 8 / 5, nome, c.inchiostro);
     let mut sub: Text<96> = Text::new();
     let _ = write!(sub, "{}", MODES[app.mode].1);
     if app.players.contains(&Player::Engine) {
         let _ = write!(sub, " · livello {} {}", app.level, search::level_name(app.level));
     }
     if l.title.h >= f * 3 {
-        text_in(s, Rect::new(l.title.x, l.title.y + f * 2, l.title.w, f), f * 4 / 5, sub.as_str(), Tok::T2, false);
+        text_in(s, Rect::new(l.title.x, l.title.y + f * 2, l.title.w, f), f * 4 / 5, sub.as_str(), T2, false);
     } else {
         // Compatto: il modo va accanto al titolo.
-        let tw = text_w(f * 8 / 5, "Scacchi") + f;
-        text_in(s, Rect::new(l.title.x + tw, l.title.y + f / 4, l.title.w - tw, f * 3 / 2), f * 4 / 5, sub.as_str(), Tok::T2, false);
+        let tw = text_w(f * 8 / 5, nome) + f;
+        text_in(s, Rect::new(l.title.x + tw, l.title.y + f / 4, l.title.w - tw, f * 3 / 2), f * 4 / 5, sub.as_str(), T2, false);
     }
 
     let top = if app.flipped { WHITE } else { BLACK };
@@ -345,25 +347,25 @@ fn draw_panel<S: Surface + ?Sized>(s: &mut S, app: &App) {
     let st = l.status;
     let urgent = app.game.outcome().is_some() || app.game.pos.in_check();
     if urgent {
-        round_rect(s, st, f as f32 * 0.5, mix(PANEL, ACCENT, 70), 255);
+        round_rect(s, st, f as f32 * 0.5, mix(c.carta, c.accento, 70), 255);
     }
-    text_in(s, Rect::new(st.x + f / 2, st.y, st.w - f, st.h), f, app.message.as_str(), Tok::T0, false);
+    text_in(s, Rect::new(st.x + f / 2, st.y, st.w - f, st.h), f, app.message.as_str(), c.inchiostro, false);
     // Pulsanti.
-    for (i, r) in l.buttons.iter().enumerate() {
+    for (i, r) in l.buttons.iter().enumerate().filter(|b| b.1.w > 0) {
         let (b, label) = BUTTONS[i];
         let on = app.button_enabled(b);
-        round_rect(s, *r, f as f32 * 0.45, if on { T0 } else { PANEL_ALT }, 255);
-        text_in(s, Rect::new(r.x + f / 4, r.y, r.w - f / 2, r.h), f * 9 / 10, label, if on { Tok::T1 } else { Tok::A(6) }, true);
+        round_rect(s, *r, f as f32 * 0.45, if on { c.inchiostro } else { c.rialzo }, 255);
+        text_in(s, Rect::new(r.x + f / 4, r.y, r.w - f / 2, r.h), f * 9 / 10, label, if on { c.carta } else { Tok::A(6).rgb() }, true);
     }
 }
 
 fn draw_card<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect, c: Color) {
-    let f = app.layout.font;
+    let (f, k) = (app.layout.font, app.tinte);
     let ff = f as f32;
     let to_move = app.game.outcome().is_none() && app.side() == c;
-    round_rect(s, r, ff * 0.6, PANEL_ALT, 255);
+    round_rect(s, r, ff * 0.6, k.rialzo, 255);
     if to_move {
-        round_frame(s, r, ff * 0.6, (ff * 0.15).max(2.0), ACCENT);
+        round_frame(s, r, ff * 0.6, (ff * 0.15).max(2.0), k.accento);
     }
     // Re del colore come avatar.
     let av = r.h as f32 * 0.86;
@@ -380,15 +382,15 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect, c: Color) {
         let running = app.clock.running == Some(c);
         let low = app.clock.left[c as usize] < 10_000;
         let (bg, tok) = match (running, low) {
-            (true, true) => (ACCENT, Tok::T0),
-            (true, false) => (T0, Tok::T1),
-            _ => (PANEL, Tok::T0),
+            (true, true) => (k.accento, if app.ospite { 0xFF_FF_FF } else { T0 }),
+            (true, false) => (k.inchiostro, k.carta),
+            _ => (k.carta, k.inchiostro),
         };
         round_rect(s, cr, ff * 0.4, bg, 255);
         text_in(s, cr, f * 6 / 5, t.as_str(), tok, true);
         right = cr.x - f / 2;
     }
-    text_in(s, Rect::new(tx, r.y + f / 4, right - tx, f * 3 / 2), f, name.as_str(), Tok::T0, false);
+    text_in(s, Rect::new(tx, r.y + f / 4, right - tx, f * 3 / 2), f, name.as_str(), k.inchiostro, false);
     // Pezzi presi e vantaggio di materiale.
     let caps = app.captured_by(c);
     let compact = r.h < f * 3;
@@ -411,7 +413,7 @@ fn draw_card<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect, c: Color) {
     if bal > 0 {
         let mut t: Text<8> = Text::new();
         let _ = write!(t, "+{bal}");
-        text(s, x as i32 + f / 4, y as i32 + f / 12, f * 4 / 5, t.as_str(), Tok::T2);
+        text(s, x as i32 + f / 4, y as i32 + f / 12, f * 4 / 5, t.as_str(), T2);
     }
 }
 
@@ -425,7 +427,7 @@ fn draw_moves<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect) {
     let visible = (r.h / row_h).max(1) as usize;
     let first_row = rows_total.saturating_sub(visible);
     if plies == 0 {
-        text_in(s, Rect::new(r.x + f / 2, r.y, r.w, row_h), f * 9 / 10, "Nessuna mossa. Clicca un pezzo per muoverlo.", Tok::T0, false);
+        text_in(s, Rect::new(r.x + f / 2, r.y, r.w, row_h), f * 9 / 10, "Nessuna mossa. Clicca un pezzo per muoverlo.", app.tinte.inchiostro, false);
         return;
     }
     let num_w = text_w(f, "888.") + f / 2;
@@ -433,12 +435,12 @@ fn draw_moves<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect) {
     for row in first_row..rows_total.min(first_row + visible) {
         let y = r.y + (row - first_row) as i32 * row_h;
         if row % 2 == 1 {
-            round_rect(s, Rect::new(r.x, y, r.w, row_h), f as f32 * 0.3, PANEL_ALT, 255);
+            round_rect(s, Rect::new(r.x, y, r.w, row_h), f as f32 * 0.3, app.tinte.rialzo, 255);
         }
         let (n, _) = g.move_number(if row == 0 && first_black { 0 } else { row * 2 - first_black as usize });
         let mut t: Text<8> = Text::new();
         let _ = write!(t, "{n}.");
-        text_in(s, Rect::new(r.x + f / 2, y, num_w, row_h), f, t.as_str(), Tok::T2, false);
+        text_in(s, Rect::new(r.x + f / 2, y, num_w, row_h), f, t.as_str(), T2, false);
         for side in 0..2usize {
             let ply = (row * 2 + side) as isize - first_black as isize;
             if ply < 0 || ply as usize >= plies {
@@ -447,10 +449,10 @@ fn draw_moves<S: Surface + ?Sized>(s: &mut S, app: &App, r: Rect) {
             let ply = ply as usize;
             let cx = r.x + num_w + f / 2 + side as i32 * col_w;
             let cell = Rect::new(cx, y + 1, col_w - f / 2, row_h - 2);
-            let mut tok = Tok::T0;
+            let mut tok = app.tinte.inchiostro;
             if ply + 1 == plies {
-                round_rect(s, cell, f as f32 * 0.35, ACCENT, 255);
-                tok = Tok::T0;
+                round_rect(s, cell, f as f32 * 0.35, app.tinte.accento, 255);
+                tok = if app.ospite { 0xFF_FF_FF } else { T0 };
             }
             text_in(s, Rect::new(cell.x + f / 3, cell.y, cell.w - f / 2, cell.h), f, g.san(ply), tok, false);
         }
