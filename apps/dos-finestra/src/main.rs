@@ -19,6 +19,8 @@ use gioco::kit::*;
 
 /// La macchina: quanto è veloce (istruzioni per microsecondo).
 const SPEED: u32 = 8;
+/// La memoria oltre il megabyte.
+const EXT: usize = 16 << 20;
 const K_ALT: u32 = 1 << 25;
 const K_SHIFT: u32 = 1 << 26;
 
@@ -95,6 +97,7 @@ impl Finestra {
     fn avvia(&mut self, nome: &str, dati: Vec<u8>, salvati: &[u8]) -> Result<(), &'static str> {
         let mut pc = dos::Pc::new();
         pc.speed = SPEED;
+        pc.extended(EXT);
         let programma = if dati.starts_with(b"PK\x03\x04") {
             zip::estrai(&dati, &mut pc, nome).ok_or("Nello zip non c'è un programma del DOS.")?
         } else {

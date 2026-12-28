@@ -73,3 +73,14 @@ fn suono() {
     let rises = tail.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
     assert!((108..=112).contains(&rises), "{rises}");
 }
+
+/// DPMI, memoria estesa e coprocessore.
+#[test]
+fn esteso() {
+    let mut pc = Pc::new();
+    pc.extended(1 << 20);
+    pc.add("ESTESO.COM", include_bytes!("esteso.com").to_vec());
+    pc.start("ESTESO.COM", "").unwrap();
+    assert_eq!(pc.run(100_000), State::Exited(4));
+    assert!(pc.text().starts_with('4'), "{}", pc.text());
+}

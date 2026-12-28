@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod bios;
 mod dos;
+mod dpmi;
 mod sound;
 mod vga;
 
@@ -53,16 +54,28 @@ pub struct Hw {
 
 impl Hw {
     fn ticks(&self) -> u64 { self.time * 1_193_182 / 1_000_000 }
+    /// Scrive una parola di `size` byte come farebbe il programma.
+    fn ram_put(&mut self, a: u32, size: u32, v: u32) {
+        for i in 0..size { Bus::write(self, a + i, (v >> (8 * i)) as u8); }
+    }
 }
 
 impl Bus for Hw {
     fn read(&mut self, a: u32) -> u8 {
-        let a = a as usize & 0xf_ffff;
-        if (0xa0000..0xb0000).contains(&a) { self.vga.read(a - 0xa0000) } else { self.ram[a] }
+        if a >= vga::LFB { return self.vga.svga.mem.get((a - vga::LFB) as usize).copied().unwrap_or(0xff); }
+        let a = a as usize;
+        if (0xa0000..0xb0000).contains(&a) { self.vga.read(a - 0xa0000) } else { self.ram.get(a).copied().unwrap_or(0xff) }
     }
     fn write(&mut self, a: u32, v: u8) {
-        let a = a as usize & 0xf_ffff;
-        if (0xa0000..0xb0000).contains(&a) { self.vga.write(a - 0xa0000, v) } else if a < 0xf0000 { self.ram[a] = v }
+        if a >= vga::LFB {
+            if let Some(x) = self.vga.svga.mem.get_mut((a - vga::LFB) as usize) { *x = v }
+            return;
+        }
+        let a = a as usize;
+        // Da F0000 al megabyte è ROM.
+        if (0xa0000..0xb0000).contains(&a) { self.vga.write(a - 0xa0000, v) } else if !(0xf0000..0x10_0000).contains(&a) {
+            if let Some(x) = self.ram.get_mut(a) { *x = v }
+        }
     }
     fn input(&mut self, port: u16, size: u32) -> u32 {
         if size > 1 { return self.input(port, 1) | self.input(port + 1, 1) << 8; }
@@ -137,6 +150,7 @@ pub struct Pc {
     pub speed: u32,
     pub state: State,
     dos: dos::Dos,
+    dpmi: dpmi::Dpmi,
     mouse: bios::Mouse,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
@@ -153,7 +167,7 @@ impl Default for Pc {
 impl Pc {
     pub fn new() -> Pc {
         let mut hw = Hw {
-            ram: alloc::vec![0; 1 << 20], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
+            ram: alloc::vec![0; 0x11_0000], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
             pit_div: 0x10000, pit_next: 0x10000, pit_half: None, pit_latch: None, pit_read_high: false,
             scans: VecDeque::new(), port61: 0, port60: 0, ascii: 0, sound: sound::Sound::new(),
         };
@@ -164,6 +178,11 @@ impl Pc {
             let stub: &[u8] = if n == 8 { &[0xf4, 0xcd, 0x1c, 0xcf] } else { &[0xf4, 0xcf] };
             hw.ram[at..at + stub.len()].copy_from_slice(stub);
         }
+        // Ritorno in modo protetto, ingresso DPMI, XMS (HLT, RETF) e un RETF per chi salva lo stato.
+        for (at, stub) in [(dpmi::BACK, &[0xf4][..]), (dpmi::ENTER, &[0xf4]), (dpmi::XMS, &[0xf4, 0xcb]), (0x930, &[0xcb])] {
+            let at = 0xf0000 + at as usize;
+            hw.ram[at..at + stub.len()].copy_from_slice(stub);
+        }
         // La tastiera (INT 9) come il BIOS di un AT: legge il codice, lo offre a INT 15h (AH=4Fh, chi vuole lo prende
         // o lo cambia), poi lo mette nel buffer e chiude l'interruzione.
         let nine = [0x50, 0xe4, 0x60, 0xb4, 0x4f, 0xf9, 0xcd, 0x15, 0x73, 0x01, 0xf4, 0xb0, 0x20, 0xe6, 0x20, 0x58, 0xcf];
@@ -171,7 +190,7 @@ impl Pc {
         hw.ram[9 * 4..9 * 4 + 2].copy_from_slice(&[0, 8]);
         hw.ram[0xffffe] = 0xfc; // un AT
         // Area dati del BIOS: porte, memoria, colonne, righe.
-        for (a, v) in [(0x400, 0x3f8), (0x410, 0x21), (0x413, 640), (0x44a, 80), (0x463, 0x3d4)] {
+        for (a, v) in [(0x400, 0x3f8), (0x410, 0x23), (0x413, 640), (0x44a, 80), (0x463, 0x3d4)] {
             hw.ram[a..a + 2].copy_from_slice(&u16::to_le_bytes(v));
         }
         for a in [0x41a, 0x41c, 0x480] { hw.ram[a] = 0x1e; }
@@ -180,7 +199,7 @@ impl Pc {
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            dos: dos::Dos::new(), dpmi: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
         };
         pc.set_mode(3);
         pc
@@ -220,6 +239,11 @@ impl Pc {
             self.add(name, data.to_vec());
             if let Some(f) = self.files.iter_mut().find(|f| f.name.eq_ignore_ascii_case(name)) { f.dirty = true; }
         }
+    }
+
+    /// La memoria oltre il megabyte (XMS e DPMI): quanti byte. Si chiama prima di `start`.
+    pub fn extended(&mut self, bytes: usize) {
+        self.hw.ram.resize(0x12_0000 + bytes, 0);
     }
 
     /// Un tasto premuto o lasciato: codice di scansione (tastiera americana XT) e carattere (0 se non ne ha).
@@ -264,15 +288,26 @@ impl Pc {
                     Ok(()) => {
                         if self.hw.irr != 0 && self.cpu.flags & IF != 0 { self.interrupts(); }
                     }
-                    Err(Stop::Int(n)) => self.cpu.interrupt(&mut self.hw, n),
+                    Err(Stop::Int(n)) => {
+                        if self.cpu.protected { self.interrupt_protected(n, true) } else { self.cpu.interrupt(&mut self.hw, n) }
+                        if self.state != State::Running { return self.state; }
+                    }
                     // Un HLT in F000 è un tappo: risponde chi sta qui. Altrove si aspetta un'interruzione.
-                    Err(Stop::Halt) if self.cpu.seg[CS].sel == ROM => {
-                        let n = if self.cpu.ip > 0x800 { 9 } else { ((self.cpu.ip - 1) / 8) as u8 };
-                        if !self.service(n) {
-                            // Non è ancora ora: si resta sul tappo, con le interruzioni aperte.
-                            self.cpu.ip -= 1;
-                            self.cpu.flags |= IF;
-                            break;
+                    Err(Stop::Halt) if self.cpu.seg[CS].base == (ROM as u32) << 4 => {
+                        match self.cpu.ip.wrapping_sub(1) as u16 {
+                            dpmi::BACK => self.back_protected(),
+                            dpmi::ENTER => self.enter_protected(),
+                            dpmi::XMS => self.xms(),
+                            at if self.cpu.protected && at < 0x800 => self.default_vector((at / 8) as u8),
+                            at => {
+                                let n = if at >= 0x800 { 9 } else { (at / 8) as u8 };
+                                if !self.service(n) {
+                                    // Non è ancora ora: si resta sul tappo, con le interruzioni aperte.
+                                    self.cpu.ip -= 1;
+                                    self.cpu.flags |= IF;
+                                    break;
+                                }
+                            }
                         }
                         if self.state != State::Running { return self.state; }
                     }
@@ -308,6 +343,6 @@ impl Pc {
         self.hw.irr &= !(1 << line);
         self.hw.isr |= 1 << line;
         if line == 1 { (self.hw.port60, self.hw.ascii) = self.hw.scans.pop_front().unwrap_or((0, 0)); }
-        self.cpu.interrupt(&mut self.hw, 8 + line);
+        if self.cpu.protected { self.interrupt_protected(8 + line, false) } else { self.cpu.interrupt(&mut self.hw, 8 + line) }
     }
 }
