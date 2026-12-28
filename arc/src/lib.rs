@@ -96,9 +96,19 @@ pub struct Voce {
     pub cifrata: bool,
 }
 
+/// Dove vanno i byte, un pezzo per volta.
+pub type Uscita<'a> = &'a mut dyn FnMut(&[u8]) -> Esito<()>;
+
 pub(crate) trait Formato {
     fn voci(&self) -> &[Voce];
     fn estrai(&mut self, i: usize, max: usize) -> Esito<Vec<u8>>;
+    /// A pezzi; chi non sa farlo (7z, RAR, flussi compressi) tiene il file intero, fino a `max`.
+    fn estrai_su(&mut self, i: usize, max: usize, out: Uscita) -> Esito<()> {
+        if self.voci()[i].size > max as u64 {
+            return Err(Errore::Troppo);
+        }
+        out(&self.estrai(i, max)?)
+    }
 }
 
 pub struct Archivio {
@@ -160,13 +170,31 @@ impl Archivio {
         }
         self.f.estrai(i, max)
     }
+
+    /// Come `estrai`, ma a pezzi: ZIP, Origami e tar non hanno tetto, gli altri `max`. Un errore può
+    /// arrivare dopo i primi pezzi: chi riceve li butta.
+    pub fn estrai_su(&mut self, i: usize, max: usize, out: Uscita) -> Esito<()> {
+        self.f.voci().get(i).ok_or(Errore::Rotto)?;
+        self.f.estrai_su(i, max, out)
+    }
 }
 
 /// Un file da mettere in un archivio nuovo; una cartella ha `dati` vuoti.
 pub struct File<'a> {
     pub nome: &'a str,
     pub cartella: bool,
-    pub dati: &'a [u8],
+    pub dati: &'a dyn Sorgente,
+    pub mtime: u64,
+}
+
+/// I dati di una cartella.
+pub static NIENTE: Vec<u8> = Vec::new();
+
+/// Un file tutto in memoria, per i formati che non si scrivono a pezzi (7z, tar).
+pub(crate) struct Intero<'a> {
+    pub nome: &'a str,
+    pub cartella: bool,
+    pub dati: Vec<u8>,
     pub mtime: u64,
 }
 
@@ -184,14 +212,40 @@ pub enum Crea {
 /// Un archivio nuovo. La password vale per Origami, ZIP (AES-256) e 7z (AES-256, nomi compresi); `seme`
 /// sono 32 byte casuali, obbligatori se c'è la password.
 pub fn crea(come: Crea, file: &[File], password: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>> {
+    let mut o = Vec::new();
+    crea_su(come, file, password, seme, &mut |d| {
+        o.extend_from_slice(d);
+        Ok(())
+    })?;
+    Ok(o)
+}
+
+/// Come `crea`, ma esce a pezzi e in coda. Origami e ZIP leggono anche i file a pezzi; 7z e tar no.
+pub fn crea_su(come: Crea, file: &[File], password: Option<&str>, seme: &[u8; 32], out: Uscita) -> Esito<()> {
     let password = password.filter(|p| !p.is_empty());
-    match come {
-        Crea::Origami => ori::crea(file, password, seme, ori::Opzioni::default()),
-        Crea::Zip => zip::crea(file, password, seme),
-        Crea::SetteZ => sevenz::crea(file, password, seme),
-        _ if password.is_some() => Err(Errore::NonSupportato),
-        _ => tar::crea(come, file),
+    if password.is_some() && !matches!(come, Crea::Origami | Crea::Zip | Crea::SetteZ) {
+        return Err(Errore::NonSupportato);
     }
+    let interi = || -> Esito<Vec<Intero>> { file.iter().map(|f| Ok(Intero { nome: f.nome, cartella: f.cartella, dati: leggi_tutto(f.dati)?, mtime: f.mtime })).collect() };
+    match come {
+        Crea::Origami => ori::crea_su(file, password, seme, ori::Opzioni::default(), out),
+        Crea::Zip => zip::crea_su(file, password, seme, out),
+        Crea::SetteZ => out(&sevenz::crea(&interi()?, password, seme)?),
+        _ => out(&tar::crea(come, &interi()?)?),
+    }
+}
+
+fn leggi_tutto(s: &dyn Sorgente) -> Esito<Vec<u8>> {
+    pezzo(s, 0, usize::try_from(s.lungo()).map_err(|_| Errore::Troppo)?)
+}
+
+/// `n` byte di un file da mettere nell'archivio.
+pub(crate) fn pezzo(s: &dyn Sorgente, da: u64, n: usize) -> Esito<Vec<u8>> {
+    let mut o = Vec::new();
+    o.try_reserve_exact(n).map_err(|_| Errore::Troppo)?;
+    o.resize(n, 0);
+    s.in_(da, &mut o)?;
+    Ok(o)
 }
 
 /// Il percorso senza insidie: niente `..`, radici, lettere di disco o caratteri di controllo.

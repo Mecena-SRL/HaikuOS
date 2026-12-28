@@ -108,8 +108,8 @@ pub(super) fn store(it: &mut Interp) -> Result<Shared, Value> {
 }
 /// L'archivio del sito e il posto della pagina, che lo prende la prima volta.
 pub(super) fn seat(it: &mut Interp) -> Result<(Shared, u32), Value> {
-    let (st, page) = (store(it)?, it.host.worker == 0);
-    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone(), page));
+    let st = store(it)?;
+    let s = it.host.seat.get_or_insert_with(|| Seat::new(st.clone()));
     Ok((st, s.id))
 }
 /// L'archivio, per chi ne guarda tutte le connessioni o tutte le file: con tante, costa.
@@ -280,8 +280,8 @@ pub static TOOLS: &[Def] = &[
     Def("imported", 1, |it, _, a| {
         let (s, u, me) = (store(it)?, it.arg_str(a, 0)?, it.host.worker);
         let t = s.borrow().workers.iter().find(|w| w.id == me).and_then(|w| w.imports.iter().find(|i| i.0 == u.as_str())).map(|i| Value::from(&*i.1));
-        if t.is_none() {
-            it.host.missing = Some(u.as_str().into());
+        if t.is_none() && it.host.missing.len() < 64 {
+            it.host.missing.push(u.as_str().into());
         }
         Ok(t.unwrap_or(Value::Undef))
     }),
