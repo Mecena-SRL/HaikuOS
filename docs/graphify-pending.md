@@ -795,3 +795,4 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 - 28/12 Anteprima: documents::docx, File op 28 (PDF in Word), voce «Esporta in Word» in apps/pagine.
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
+- 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
