@@ -34,6 +34,9 @@ impl Carta {
                 }
             }
         }
+        if paged {
+            self.paint_bordi(o, v);
+        }
         self.prima_delle_note();
         self.paint_text(o, v);
         self.paint_nota(o, v);
@@ -54,7 +57,7 @@ impl Carta {
         let k = chars(&self.t.fields[0]);
         let find = self.t.finding() && k > 0;
         let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
-        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota()).then(|| self.vis_of(self.t.cur));
+        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota() && self.bordo.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
         (self.scelta, self.t.sbaglio) = (None, None);
@@ -128,7 +131,8 @@ impl Carta {
             }
             if cv == Some(i) {
                 let x = tx + self.x_in(&vi, self.t.cur.col);
-                let th = vi.size * 5 / 4;
+                let size = self.px(self.attr(), vi.base);
+                let th = size * 5 / 4;
                 self.colora_qui = [x, y, 1, vi.h];
                 if self.t.m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
@@ -137,7 +141,8 @@ impl Carta {
                     let s: String = self.t.lines[vi.row].chars().skip(c).take(1).collect();
                     line(o, x, y, vi.size as u8, WINDOW, 0, u16::MAX, &s);
                 } else {
-                    rect(o, [x, y + (vi.h - th) / 2 - 1, 2, th + 2], 0, ACCENT);
+                    let base = y + vi.su + (vi.h - vi.su - vi.size * 5 / 4) / 2 + (vi.size - size) * 97 / 100;
+                    rect(o, [x, base - 1, 2, th + 2], 0, ACCENT);
                 }
             }
         }
@@ -149,20 +154,20 @@ impl Carta {
         let l: Vec<char> = self.t.lines[vi.row].chars().collect();
         let runs = &self.t.side.runs[vi.row];
         let ty = y + vi.su + (vi.h - vi.su - vi.size * 5 / 4) / 2;
-        let size = vi.size.min(255) as u8;
         let mut a = vi.a;
         while a < vi.b {
             // Un titolo è già in grassetto: delle lettere conta solo il colore.
-            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k & !RUN_N });
+            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & (RUN_C | RUN_X) | RUN_B } else { k & !RUN_N });
             let k = segno(a);
+            let size = self.px(k, vi.base).min(255);
             let mut b = a + 1;
             let imm = |j: usize| figure::figura(l[j]).is_some();
             while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && imm(b) == imm(a) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
-            if !imm(a) && (!s.trim().is_empty() || k & RUN_U != 0) {
-                let st = (k as u8 & 7) << 2 | (vi.head as u8) << 5;
+            if !imm(a) && (!s.trim().is_empty() || k & (RUN_U | RUN_S) != 0) {
+                let st = (k as u8 & 7) << 2 | [0, 32, 1][Self::faccia(k, vi.head)] | if k & RUN_S != 0 { 64 } else { 0 };
                 let c = match self.t.side.tinta(k) {
                     _ if qui.contains(&a) => INCHIOSTRO,
                     Some(c) => {
@@ -171,7 +176,7 @@ impl Carta {
                     }
                     None => TEXT,
                 };
-                line(o, tx + self.x_in(vi, a), ty, size, c, st, u16::MAX, &s);
+                line(o, tx + self.x_in(vi, a), ty + (vi.size - size) * 97 / 100, size as u8, c, st, u16::MAX, &s);
             }
             a = b;
         }
@@ -179,7 +184,7 @@ impl Carta {
         if self.t.m.cells && vi.head && vi.b >= chars(&self.t.lines[vi.row]) {
             let c = if self.t.side.tags[vi.row] & HEAD == 1 { "═" } else { "─" };
             let n = l[..vi.b].iter().rposition(|&c| c != ' ').map_or(0, |i| i + 1).saturating_sub(vi.a).max(1);
-            line(o, tx + vi.x, ty + vi.h, size, TEXT3, 0, u16::MAX, &c.repeat(n));
+            line(o, tx + vi.x, ty + vi.h, vi.size.min(255) as u8, TEXT3, 0, u16::MAX, &c.repeat(n));
         }
     }
 
@@ -331,8 +336,25 @@ impl Carta {
         item(o, 51, on(p > 0 && n.is_none()), "Maiusc F12", "Elenco puntato");
         item(o, 52, on(n.is_some()), "F12", "Elenco numerato");
         item(o, COLORE, self.t.m.cells as u8, "", "Colore del testo…");
+        o.push(3);
+        item(o, 100, on(k & RUN_S != 0), "Ctrl Maiusc X", "Barrato");
+        item(o, 101, 0, "Ctrl Maiusc .", "Ingrandisci il testo");
+        item(o, 102, 0, "Ctrl Maiusc ,", "Rimpicciolisci il testo");
+        item(o, 103, on(k & RUN_G == 0), "", "Grandezza normale");
+        for (i, s) in ["Carattere normale", "Senza grazie", "Con le grazie", "Spaziatura fissa"].iter().enumerate() {
+            item(o, 104 + i as u16, on((k & RUN_F) >> 17 == i as u32), "", s);
+        }
+        let l = self.t.side.runs[self.t.cur.row].first().map_or(0, |&k| (k & RUN_L) >> 23);
+        for (i, s) in ["Interlinea singola", "Interlinea 1,15", "Interlinea 1,5", "Interlinea doppia"].iter().enumerate() {
+            item(o, 110 + i as u16, on(l == i as u32), "", s);
+        }
+        o.push(3);
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
+        item(o, 120, on(!self.t.side.testa.is_empty()), "", "Intestazione");
+        item(o, 121, on(!self.t.side.piede.is_empty()), "", "Piè di pagina");
+        item(o, 122, on(self.t.side.numeri), "", "Numeri di pagina");
+        o.push(3);
         item(o, 57, self.t.m.cells as u8, "", "Immagine…");
         item(o, 58, table::riga(&self.t.lines[self.t.cur.row]) as u8, "", "Tabella");
         if table::riga(&self.t.lines[self.t.cur.row]) {
