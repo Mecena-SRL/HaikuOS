@@ -48,7 +48,7 @@ TOCCA['segno-t'] = (e, x) => { const k = x.dataset.v, f0 = M[k] ?? (k === 'da' ?
 // La musica continua sotto, come quando si toglie un pezzo; titoli, rumori e riprese sopra se ne vanno con le immagini su cui stavano. Chi passa sopra
 // tutto il tratto non si spezza, si accorcia in fondo; una ripresa sopra che parla sì, se no perde il tempo.
 function viaTratto(a, b, vuoto) {
-  const n = b - a, di = c => !['musica', 'mix', 'sotto'].includes(c.tr) && !M.chiuse[c.tr], lungo = c => !vuoto && c.a < a && c.a + c.d > b && (/titoli|effetti/.test(c.tr) || c.tr === 'sopra' && !PARLATO[c.src]), lunghi = M.clip.filter(c => di(c) && lungo(c)); for (const f of [a, b]) M.clip.filter(c => di(c) && !lunghi.includes(c) && c.a < f && c.a + c.d > f).forEach(c => spezza(c, f)); lunghi.forEach(c => { c.d -= n; });
+  const n = b - a, di = c => !['musica', 'mix', 'sotto'].includes(c.tr) && !M.chiuse[c.tr], lungo = c => !vuoto && c.a < a && c.a + c.d > b && (/titoli|effetti|velo/.test(c.tr) || c.tr === 'sopra' && !PARLATO[c.src]), lunghi = M.clip.filter(c => di(c) && lungo(c)); for (const f of [a, b]) M.clip.filter(c => di(c) && !lunghi.includes(c) && c.a < f && c.a + c.d > f).forEach(c => { const n = intero1(() => spezza(c, f)); if (n && f === b && c.a >= a) { [c.id, n.id] = [n.id, c.id]; M.passaggi.forEach(p => { if (p.dopo === c.id) p.dopo = n.id; }); } }); lunghi.forEach(c => { c.d -= n; });
   const via = M.clip.filter(c => di(c) && !lunghi.includes(c) && c.a >= a && c.a + c.d <= b); M.clip = M.clip.filter(c => !via.includes(c)); if (vuoto && via.some(c => c.tr === 'film')) M.clip.push({ ...nuovo('film', 'vuoto', 0, 1), a, d: n }); if (!vuoto) M.clip.forEach(c => { if (di(c) && c.a >= b) c.a -= n; });
 }
 function tratto1(vuoto) {
