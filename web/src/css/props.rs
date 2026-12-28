@@ -283,7 +283,7 @@ props! {
     CaretColor "caret-color" true {caret}
     AccentColor "accent-color" true {accent}
     UserSelect "user-select" true {no_select}
-    Appearance "appearance" false {no_appearance}
+    Appearance "appearance" false {no_appearance, tick}
     Isolation "isolation" false {isolate}
     WillChange "will-change" false {isolate}
     MixBlend "mix-blend-mode" false {isolate, blend}
@@ -1638,7 +1638,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         CaretColor => s.caret = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
         AccentColor => s.accent = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
         UserSelect => s.no_select = k == "none",
-        Appearance => s.no_appearance = k == "none",
+        Appearance => (s.no_appearance, s.tick) = (k == "none", k == "-hk-tick"),
         Isolation => s.isolate |= k == "isolate",
         WillChange => s.isolate |= ["transform", "opacity", "filter", "scale", "rotate", "translate"].iter().any(|w| has(w)),
         MixBlend => {

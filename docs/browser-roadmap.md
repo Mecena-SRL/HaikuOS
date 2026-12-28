@@ -21,7 +21,7 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 | JavaScript | `js/` | compilato in bytecode ed eseguito da una macchina a registri; raccolta della memoria a segni |
 | Pagina viva | `host/` | l'aggancio fra JavaScript e documento: eventi, campi, rete, archivi, puntatore e tastiera, film |
 | Browser | `browser.rs`, `sw.rs` | schede, cronologia, segnalibri, web app offline |
-| Dati dei siti | `vault.rs`, `storage.rs` | cookie, `localStorage`, `Cache`, service worker, sul disco |
+| Dati dei siti | `vault.rs`, `storage.rs`, `common.rs` | cookie, `localStorage`, `Cache`, service worker, IndexedDB, sul disco; quello che le schede di un sito si dividono |
 
 ## Come vive una pagina
 
@@ -61,11 +61,22 @@ avere un quarto dello spazio libero (al massimo 1 GB); metà del disco non si to
 `vault::Disk`: nel kernel è `~/Library/Web`, nella casa cifrata della persona (`kfs::siti`), e tutte le finestre del
 Browser hanno gli stessi dati e gli stessi cookie. Senza disco, e nelle schede private, resta tutto in memoria.
 
+**Le web app offline.** Un valore di JavaScript diventa byte e torna com'era (`js/clone.rs`): così passa da una pagina a un
+service worker, da una scheda all'altra, sul disco. Di IndexedDB, `host/idb.js` ha le classi e l'ordine degli eventi,
+`host/idb.rs` le chiavi (byte che in ordine alfabetico stanno nell'ordine della norma), gli indici e i dati nell'archivio
+del sito. In `common.rs` transazioni, aperture e serrature stanno in fila per quello che toccano: quando una finisce, una
+nota arriva solo alla pagina a cui tocca. Canali e avvisi di `localStorage` sono lettere in byte (`host/tabs.js`): una
+pagina può averne da leggere 16 MB. Chi va nella cronologia ha 50 ms per finire quello che scriveva; se intanto gli
+cambiano i dati sotto, tornando si riapre da capo. I service worker rispondono in un colpo solo: se la pagina sta scrivendo
+sulla stessa base di dati, prima finisce lei (al massimo 2 secondi).
+
 ## Come si prova
 
 - `cargo test` in `web/`, `apps/browser/`, `desk/`.
 - **Linguaggio**: `web/examples/test262.rs` sulla suite ufficiale. 43.136 prove passate, 5 no; saltate quelle di ciò
   che non c'è (Temporal, memoria condivisa, `eval` in altri mondi…). Di `intl402` ne passano 703 su 1.091.
+- **Web app offline**: `web/tests/offline.rs`. Contro Chromium: idb, idb-keyval, Dexie, localForage, PouchDB, e una web app
+  intera con Preact, Dexie, MiniSearch e Workbox (installata, senza rete, riavviata, in due schede): stesse righe.
 - **Pagine maligne**: `web/tests/limiti.rs`, 35 programmi e pagine e 4 filmati con la memoria e la pila del kernel (10 secondi).
 - **Librerie vere**: 35 pacchetti npm (React, Vue, jQuery, D3, Lodash, Day.js…) danno gli stessi risultati di Node.
 - **Pagine a confronto con Chromium**: stessa pagina, stessi gesti, console riga per riga (`web/examples/viva.rs`,
@@ -81,7 +92,7 @@ nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 1. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
    Uno script lungo va sospeso e ripreso, non lasciato finire.
-2. **Interfacce che le app usano**: IndexedDB, AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
+2. **Interfacce che le app usano**: AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
    (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
 3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
    giapponese (nessun carattere di sistema, nessuna codifica a più byte).

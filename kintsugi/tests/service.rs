@@ -6,7 +6,7 @@ fn file_a_pezzi() {
     let d = Shared::new(64 * 256);
     let mut p = Pool::format(vec![Box::new(d.clone()) as Box<dyn BlockDevice>], b"seed").unwrap();
     let ds = p.find("root").unwrap();
-    let mut f = Files::default();
+    let mut f = Files::new();
     p.write_file(ds, "/a.bin", b"vecchio").unwrap();
     assert_eq!(f.open(&mut p, ds, "/a.bin", Mode::New), Err(Error::Exists));
 

@@ -95,7 +95,7 @@ enum Cosa {
 impl Cosa {
     fn di(fs: &Fs, f: Id) -> Option<Cosa> {
         if let Kind::Image { cap, .. } = fs.get(f)?.kind {
-            let b = match fs.captures.get((cap as usize).wrapping_sub(1)) {
+            let b = match crate::foto_casa::pixel(fs, f, cap, 1280).as_deref() {
                 Some(b) if cap > 0 => b.clone(),
                 _ => {
                     let (w, h) = aspect(fs, f);

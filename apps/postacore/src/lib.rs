@@ -9,6 +9,9 @@
 extern crate alloc;
 
 mod draw;
+pub mod imap;
+pub mod mime;
+pub mod smtp;
 #[cfg(test)]
 mod tests;
 

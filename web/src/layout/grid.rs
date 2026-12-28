@@ -534,7 +534,7 @@ impl<'a> Layout<'a> {
     /// Vincoli di un elemento nella sua area.
     fn cell_cx(&mut self, u: &Unit, ks: &'a ComputedStyle, s: &ComputedStyle, w: f32, h: f32) -> Cx {
         let mut c = Cx::fit(w, h);
-        let nat = matches!(u, Unit::Node(k) if self.natural(*k, ks).is_some());
+        let nat = self.replaced(u, ks);
         let own = ks.justify_self.unwrap_or(s.justify_items) == Align::Stretch;
         if own && ks.width == Size::Auto && ks.margin[1] != Size::Auto && ks.margin[3] != Size::Auto && (!nat || ks.justify_self.is_some()) && !(ks.aspect.is_some() && ks.height != Size::Auto) {
             let edge = [1, 3].iter().map(|&i| ks.border(i) + ks.padding[i].resolve(w)).sum::<f32>();
@@ -610,7 +610,7 @@ impl<'a> Layout<'a> {
             let m = ks.margin.map(|v| mar(v, w));
             let auto = ks.margin.map(|v| v == Size::Auto);
             let align = ks.align_self.unwrap_or(s.align_items);
-            let nat = matches!(&c.u, Unit::Node(k) if self.natural(*k, ks).is_some());
+            let nat = self.replaced(&c.u, ks);
             let mut cx = self.cell_cx(&c.u, ks, s, w, h);
             if align == Align::Stretch && ks.height == Size::Auto && !auto[0] && !auto[2] && ks.aspect.is_none() && (!nat || ks.align_self.is_some()) {
                 let edge = ks.padding[0].resolve(w) + ks.padding[2].resolve(w) + ks.border(0) + ks.border(2);

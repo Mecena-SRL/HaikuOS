@@ -9,9 +9,6 @@
 //!   il primo ha il conteggio, i seguenti hanno conteggio 0.
 //!
 //! Limiti noti (tutti **da verificare** con dispositivi veri):
-//! - `haiku-hid` tiene solo il primo usage di ogni campo. Il caso comune "Usage X, Usage Y,
-//!   Report Count 2" è gestito qui; altre combinazioni di più usage in un campo no.
-//! - `haiku-hid` non distingue Output da Feature: si guardano solo i campi di input.
 //! - Niente dimensioni fisiche (unità, esponente): le coordinate si normalizzano su 0..=65535.
 //! - Un solo report id di tocco per dispositivo.
 #![cfg_attr(not(test), no_std)]
@@ -167,35 +164,45 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Costruisce il layout dai campi di `haiku_hid::parse`.
+    /// Il touchscreen di un descrittore. Molti ne dichiarano altri accanto (mouse, penna): contano solo
+    /// i report della raccolta "Touch Screen".
+    pub fn screen(desc: &[u8], fields: &[Field]) -> Result<Layout, Error> {
+        let rid = report_of(desc, PAGE_DIGITIZER, &[USAGE_TOUCH_SCREEN]).ok_or(Error::NoTouch)?;
+        let l = Layout::for_report(fields, rid)?;
+        let c = &l.contacts[0];
+        if c.x.is_none() || c.y.is_none() || c.tip.is_none() { Err(Error::NoTouch) } else { Ok(l) }
+    }
+
+    /// Costruisce il layout dai campi di `haiku_hid::parse`: il primo report con un contatto.
     pub fn from_fields(fields: &[Field]) -> Result<Layout, Error> {
         let rid = fields
             .iter()
             .find(|f| usable(f) && (role_of(f.usage_page, f.usage).is_some() || is_count(f)))
             .map(|f| f.report_id)
             .ok_or(Error::NoTouch)?;
+        Layout::for_report(fields, rid)
+    }
+
+    fn for_report(fields: &[Field], rid: u8) -> Result<Layout, Error> {
         let mut l = Layout { report_id: rid, contacts: [ContactLayout::default(); MAX_CONTACTS], slots: 0, count: None, x_range: (0, 0), y_range: (0, 0) };
         let mut cur = ContactLayout::default();
         for f in fields.iter().filter(|f| usable(f) && f.report_id == rid) {
-            let bits = Bits { bit: f.bit, size: f.size.min(32) as u8, signed: f.logical_min < 0 };
             if is_count(f) {
-                l.count = Some(bits);
+                l.count = Some(bits(f, 0));
                 continue;
             }
-            let Some(role) = role_of(f.usage_page, f.usage) else { continue };
-            // "Usage X, Usage Y, Count 2": hid ha tenuto solo X; il secondo valore è Y.
-            let pair = role == Role::X && f.count == 2;
-            let items: [Option<(Role, Bits)>; 2] =
-                [Some((role, bits)), pair.then_some((Role::Y, Bits { bit: f.bit + f.size, ..bits }))];
-            for (role, bits) in items.into_iter().flatten() {
+            // Un campo può portare più valori ("Usage X, Usage Y, Count 2"); oltre gli usage dichiarati è riempimento.
+            for k in 0..f.count.min(f.nusages as u32) {
+                let Some(role) = role_of(f.usage_page, f.usage_at(k)) else { continue };
+                let bits = bits(f, k);
                 if cur.slot(role).is_some() {
                     l.push(cur)?;
                     cur = ContactLayout::default();
                 }
                 *cur.slot(role) = Some(bits);
                 match role {
-                    Role::X if l.x_range == (0, 0) => l.x_range = (f.logical_min, f.logical_max),
-                    Role::Y if l.y_range == (0, 0) => l.y_range = (f.logical_min, f.logical_max),
+                    Role::X if l.x_range == (0, 0) => l.x_range = range(f),
+                    Role::Y if l.y_range == (0, 0) => l.y_range = range(f),
                     _ => {}
                 }
             }
@@ -273,6 +280,103 @@ impl Layout {
         }
         Ok(d)
     }
+}
+
+fn bits(f: &Field, k: u32) -> Bits {
+    Bits { bit: f.bit + k * f.size, size: f.size.min(32) as u8, signed: f.logical_min < 0 }
+}
+
+/// Estremi del campo. Il massimo scritto in troppi pochi byte sembra negativo (255 in un byte solo):
+/// con un minimo non negativo si legge senza segno.
+fn range(f: &Field) -> (i32, i32) {
+    let max = match f.logical_max {
+        m if m >= f.logical_min || f.logical_min < 0 => m,
+        m @ -128..=-1 => m & 0xFF,
+        m => m & 0xFFFF,
+    };
+    (f.logical_min, max)
+}
+
+/// Il report di input di una raccolta di primo livello con uno degli `usages`: è lì che un dispositivo
+/// dice che cos'è.
+fn report_of(desc: &[u8], page: u16, usages: &[u16]) -> Option<u8> {
+    let (mut i, mut depth, mut inside) = (0, 0u32, false);
+    let (mut cur_page, mut rid, mut usage) = (0u32, 0u8, None);
+    while i < desc.len() {
+        let len = [0, 1, 2, 4][(desc[i] & 3) as usize];
+        let v = desc.get(i + 1..i + 1 + len)?.iter().rev().fold(0u32, |a, &b| a << 8 | b as u32);
+        match desc[i] & 0xFC {
+            0x04 => cur_page = v,
+            0x84 => rid = v as u8,
+            // Un usage di 4 byte porta con sé la pagina. Conta il primo, come per i campi.
+            0x08 if usage.is_none() => usage = Some(if len == 4 { v } else { cur_page << 16 | v }),
+            0xA0 => {
+                if depth == 0 {
+                    inside = usage.is_some_and(|u| u >> 16 == page as u32 && usages.contains(&(u as u16)));
+                }
+                depth += 1;
+                usage = None;
+            }
+            0xC0 => (depth, usage) = (depth.checked_sub(1)?, None),
+            0x80 if inside && depth > 0 => return Some(rid),
+            0x80 | 0x90 | 0xB0 => usage = None,
+            _ => {}
+        }
+        i += 1 + len;
+    }
+    None
+}
+
+/// Un puntatore che dice dov'è e non di quanto si sposta: le tavolette delle macchine virtuali e
+/// qualche schermo a un dito solo.
+#[derive(Clone, Copy, Debug)]
+pub struct Pointer {
+    pub report_id: u8,
+    x: (Bits, (i32, i32)),
+    y: (Bits, (i32, i32)),
+    /// Primo pulsante, e quanti.
+    buttons: (Bits, u32),
+    wheel: Option<Bits>,
+}
+
+/// Dov'è un puntatore assoluto: 0..=65535, pulsanti (bit 0 sinistro, 1 destro, 2 centrale), rotella.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub x: u16,
+    pub y: u16,
+    pub buttons: u8,
+    pub wheel: i32,
+}
+
+impl Pointer {
+    pub fn new(desc: &[u8], fields: &[Field]) -> Option<Pointer> {
+        // Pagina 0x01: Pointer e Mouse.
+        let rid = report_of(desc, PAGE_GENERIC_DESKTOP, &[0x01, 0x02])?;
+        let find = |page: u16, usage: u16| {
+            fields.iter().filter(|f| usable(f) && f.report_id == rid && f.usage_page == page).find_map(|f| (0..f.count.min(8)).find(|&k| f.usage_at(k) == usage).map(|k| (f, k)))
+        };
+        let axis = |u| find(PAGE_GENERIC_DESKTOP, u).filter(|(f, _)| !f.relative).map(|(f, k)| (bits(f, k), range(f)));
+        let b = fields.iter().find(|f| usable(f) && f.report_id == rid && f.usage_page == 0x09 && f.size == 1)?;
+        Some(Pointer { report_id: rid, x: axis(U_X)?, y: axis(U_Y)?, buttons: (bits(b, 0), b.count.min(3)), wheel: find(PAGE_GENERIC_DESKTOP, 0x38).map(|(f, k)| bits(f, k)) })
+    }
+
+    pub fn decode(&self, report: &[u8]) -> Result<Place, Error> {
+        let skip = if self.report_id == 0 { 0 } else { 8 };
+        if skip > 0 && report.first() != Some(&self.report_id) {
+            return Err(Error::WrongReport);
+        }
+        let get = |b: Bits| b.get(report, skip).ok_or(Error::Truncated);
+        let mut buttons = 0;
+        for k in 0..self.buttons.1 {
+            buttons |= (get(Bits { bit: self.buttons.0.bit + k, ..self.buttons.0 })? as u8 & 1) << k;
+        }
+        Ok(Place { x: norm(get(self.x.0)?, self.x.1), y: norm(get(self.y.0)?, self.y.1), buttons, wheel: self.wheel.map_or(Ok(0), get)? })
+    }
+}
+
+/// Lunghezza in byte del report più lungo dello stesso tipo, col byte dell'id.
+pub fn longest(fields: &[Field], pick: impl Fn(&Field) -> bool) -> usize {
+    fields.iter().filter(|f| pick(f)).map(|f| (f.bit + f.size * f.count).div_ceil(8) as usize + (f.report_id != 0) as usize).max().unwrap_or(0)
 }
 
 fn usable(f: &Field) -> bool {
@@ -421,17 +525,29 @@ impl Tracker {
     }
 }
 
-/// Modo del dispositivo (usage 0x52). Valori di Windows: 0 = mouse, 3 = touchpad di precisione.
-/// Si scrive con SET_REPORT (richiesta di classe HID standard, non è scoperta: cambia il modo).
-/// **Da verificare**: non tutti i touchscreen hanno il campo, e molti touchpad partono in modo mouse.
-pub fn device_mode_set_report(report_id: u8, interface: u8, mode: u8) -> ([u8; 8], [u8; 2]) {
-    // bmRequestType 0x21, SET_REPORT 0x09, wValue = tipo report (3 = feature) << 8 | id.
-    ([0x21, 0x09, report_id, 0x03, interface, 0, 2, 0], [report_id, mode])
+/// Modi del dispositivo (usage 0x52): un touchscreen che manda tutte le dita, un touchpad di precisione.
+pub const MODE_MULTI: u8 = 2;
+pub const MODE_TOUCHPAD: u8 = 3;
+
+/// Scrive il modo in un report di feature già letto con GET_REPORT (col byte dell'id): gli altri campi
+/// restano com'erano. Da mandare con SET_REPORT; non è scoperta, cambia ciò che il dispositivo fa.
+pub fn set_mode(f: &Field, report: &mut [u8], mode: u8) -> Result<(), Error> {
+    let at = f.bit + (f.report_id != 0) as u32 * 8;
+    if (at + f.size) as usize > report.len() * 8 {
+        return Err(Error::Truncated);
+    }
+    for k in 0..f.size {
+        let b = at + k;
+        let on = k < 8 && mode >> k & 1 != 0;
+        let byte = &mut report[(b / 8) as usize];
+        *byte = *byte & !(1 << (b % 8)) | (on as u8) << (b % 8);
+    }
+    Ok(())
 }
 
 /// Vero se il campo è il modo del dispositivo (così il chiamante sa che esiste un report feature).
 pub fn is_device_mode(f: &Field) -> bool {
-    f.usage_page == PAGE_DIGITIZER && f.usage == U_DEVICE_MODE
+    f.feature && f.usage_page == PAGE_DIGITIZER && f.usage == U_DEVICE_MODE
 }
 
 #[cfg(test)]
