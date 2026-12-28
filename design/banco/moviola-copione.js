@@ -2,7 +2,7 @@
 // poi è un tratto come gli altri, e toglierlo, spostarlo o metterlo nel film sono i gesti di sempre. In Pro c'è anche il copione scritto, con tutte
 // le prove di ogni battuta. Nella prova le parole, chi le dice e gli «ehm» sono già riconosciuti.
 Object.assign(NUOVI, { parole: '<path d="M2.500 3.500h11v7h-6L4.800 13v-2.500H2.500zM5 6h6M5 8.200h4"/>', pause: '<path d="M2.500 6v4M4.800 3.500v9M11.200 3.500v9M13.500 6v4M7.200 8h1.600"/>' });
-Object.assign(V, { girCp: 0, pauCp: 0, pauQ: .6, ehmCp: 1, saltoCp: 'Stringi', salta: null, paU: null, copCp: null, poiR: null });
+const CP0 = () => ({ girCp: 0, pauCp: 0, pauQ: .6, ehmCp: 1, saltoCp: 'Stringi', salta: null, paU: null, copCp: null, poiR: null, cerCp: undefined }); Object.assign(V, CP0());
 const EHM = { tramonto: [[8.7, 9.1, 'ehm…', 'Ada']], sera: [[12.3, 12.7, 'ehm…', 'Leo']] };
 Object.assign(FONTI, { bis: ['Primo piano', 14, 'volto', 'sabbia', 1, 'A', '20:34:10', '3 / 3'] }); ETIC.bis = 'volto sera voci'; for (const k of LE_CM) FONTI[k][7] = '3 / 2';
 PARLATO.bis = [[1.2, 3.1, 'Resta ancora un minuto.', 'Ada'], [4.3, 5.4, 'Poi viene buio.', 'Leo'], [6.6, 7.4, 'Appunto.', 'Ada'], [9, 10.6, 'Adesso possiamo andare.', 'Leo']];
@@ -19,9 +19,10 @@ const filmCp = () => [...new Set([...film(), ...leVoci()])].filter(c => !/^(vuot
 const parlanoCp = () => RIPRESE.filter((s, i) => PARLATO[s] && RIPRESE.findIndex(k => PARLATO[k] === PARLATO[s]) === i), girCp = () => parlanoCp().flatMap(s => paroleS(s).map(([a, b, t, chi, f]) => ({ a: a * FPS, b: b * FPS, t, chi, f, k: s, g: 1 })));
 
 // ---- Dove cade il taglio: un attimo prima della prima parola, e un attimo prima di quella che viene dopo l'ultima, così fra due frasi resta un respiro
-// solo. Dopo l'ultima parola di un pezzo le immagini restano: si toglie quello che si dice, non quello che si vede.
+// solo. Dopo l'ultima parola di un pezzo le immagini restano: si toglie quello che si dice, non quello che si vede. Un ritaglio più corto di un secondo
+// però non resta mai solo: in testa e in coda al pezzo va con la frase.
 const limCp = w => { const c = clip(w.k); return c ? [c.a, c.a + c.d] : [0, tettoS(w.k)]; }, bordoCp = (w, f) => { const [a, b] = limCp(w); return f - a < 4 ? a : b - f < 4 ? b : f; };
-const primaCp = (W, i) => { const w = W[i], p = W[i - 1]; return bordoCp(w, Math.round(w.m ? w.a : w.a - (p?.k === w.k ? Math.min(3, (w.a - p.b) / 2) : 3))); }, trattoCp = (W, i, j) => [primaCp(W, i), W[j + 1]?.k === W[j].k ? primaCp(W, j + 1) : bordoCp(W[j], Math.round(W[j].b + 3))];
+const primaCp = (W, i) => { const w = W[i], p = W[i - 1], stesso = p?.k === w.k, f = Math.round(w.m ? w.a : w.a - (stesso ? Math.min(3, (w.a - p.b) / 2) : 3)), [a] = limCp(w); return !w.g && !stesso && f - a < FPS ? a : bordoCp(w, f); }, dopoCp = w => { const f = Math.round(w.m ? w.b : w.b + 3), [, b] = limCp(w); return !w.g && b - f < FPS ? b : bordoCp(w, f); }, trattoCp = (W, i, j) => [primaCp(W, i), W[j + 1]?.k === W[j].k ? primaCp(W, j + 1) : dopoCp(W[j])];
 const presaCp = w => { const m = (w.a + w.b) / 2, [a, b] = w.g ? V.rip.src === w.k ? [V.rip.da, V.rip.a] : [null, null] : w.r ? V.scelti.has(w.k) ? [0, 1e9] : [null, null] : [M.da, M.a]; return a !== null && b !== null && m >= a && m < b; };
 function scegliCp(W, i, j, resta) { // resta = la mano si sta ancora muovendo
   const w = W[i]; if (w.r) { M.da = M.a = null; V.scelti = new Set([w.k]); return resta ? disegna() : tutto(); } [i, j] = i < j ? [i, j] : [j, i]; while (W[i].k !== w.k && w.g) i++; while (W[j].k !== w.k && w.g) j--; const [a, b] = trattoCp(W, i, j); fatta('sceglicp');
@@ -63,7 +64,7 @@ TOCCA['capo-cp'] = (e, x) => { const W = x.closest('[data-p]')._w, i = +x.datase
 // Le parole scelte si portano altrove: quelle del girato nel film, come una ripresa; quelle del film in un altro punto del testo, e una riga dice dove.
 function portaCp(e, P, w) {
   if (w.g) { let vivo = 0; return gesto(e, { soglia: 5, mossa: () => { vivo = 1; return ev => porta(ev, { dataset: { src: w.k } }); }, fine: () => { if (!vivo) vaiCp(w); } }); }
-  const W = P._w, [a, b] = [M.da, M.a], riga = document.createElement('i'); riga.className = 'qui-cp'; let t = null; gesto(e, { soglia: 5, cursore: 'grabbing', mossa(dx, dy, ev) { scorriCp(P, ev.clientY); const u = parolaA(P, ev.clientX, ev.clientY), r = u.getBoundingClientRect(), i = +u.dataset.i, muto = W[i].m, dopo = muto ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2, ult = dopo && W[i + 1]?.k !== W[i].k; t = ult ? bordoCp(W[i], muto ? W[i].b : Math.round(W[i].b + 3)) : primaCp(W, i + dopo); riga.classList.toggle('larga', !!muto); u.parentNode.insertBefore(riga, dopo ? u.nextSibling : u); riga.hidden = W[i].r || t >= a && t <= b; }, fine(vivo, no) { riga.remove(); if (!vivo) return vaiCp(w); if (!no && t !== null && !(t >= a && t <= b)) spostaCp(a, b, t); } });
+  const W = P._w, [a, b] = [M.da, M.a], riga = document.createElement('i'); riga.className = 'qui-cp'; let t = null; gesto(e, { soglia: 5, cursore: 'grabbing', mossa(dx, dy, ev) { scorriCp(P, ev.clientY); const u = parolaA(P, ev.clientX, ev.clientY), r = u.getBoundingClientRect(), i = +u.dataset.i, muto = W[i].m, dopo = muto ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2, ult = dopo && W[i + 1]?.k !== W[i].k; t = ult ? dopoCp(W[i]) : primaCp(W, i + dopo); riga.classList.toggle('larga', !!muto); u.parentNode.insertBefore(riga, dopo ? u.nextSibling : u); riga.hidden = W[i].r || t >= a && t <= b; }, fine(vivo, no) { riga.remove(); if (!vivo) return vaiCp(w); if (!no && t !== null && !(t >= a && t <= b)) spostaCp(a, b, t); } });
 }
 function spostaCp(a, b, t) {
   const n = b - a, su = t > b; fatta('spostacp'); azione('Sposta le parole', () => {
