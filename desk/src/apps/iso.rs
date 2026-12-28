@@ -829,7 +829,9 @@ impl Iso {
                 return None;
             }
             if op == 41 {
-                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+                let tutti = crate::password_dati::conti();
+                let resto = tutti.as_bytes().get(off as usize..).unwrap_or(&[]);
+                return Some(resto[..resto.len().min(4096)].to_vec());
             }
             let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
             return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);

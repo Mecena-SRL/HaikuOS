@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 
-struct Server(Child, u16, u16);
+struct Server(Child, u16, u16, u16);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -21,7 +21,7 @@ fn server() -> Server {
     let mut riga = String::new();
     BufReader::new(c.stdout.take().unwrap()).read_line(&mut riga).unwrap();
     let mut p = riga.split_whitespace().map(|x| x.parse().unwrap());
-    Server(c, p.next().unwrap(), p.next().unwrap())
+    Server(c, p.next().unwrap(), p.next().unwrap(), p.next().unwrap())
 }
 
 struct Casella {
@@ -136,6 +136,8 @@ struct Cavo {
     s: [Option<TcpStream>; 2],
     conto: String,
     giu: bool,
+    /// Porta del finto Microsoft.
+    ms: u16,
     salvati: Vec<(String, Vec<u8>)>,
 }
 
@@ -144,6 +146,7 @@ impl haiku_posta::Rete for Cavo {
         if self.giu {
             return false;
         }
+        let (host, porta) = if host == "login.microsoftonline.com" { ("127.0.0.1", self.ms) } else { (host, porta) };
         self.s[k] = TcpStream::connect((host, porta)).ok().inspect(|s| s.set_read_timeout(Some(std::time::Duration::from_millis(20))).unwrap());
         self.s[k].is_some()
     }
@@ -315,4 +318,37 @@ fn ora_avanti(p: &mut haiku_posta::Posta, c: &mut Cavo) {
     for k in 0..200u32 {
         p.giro(c, 1_000_000 + k * 1000);
     }
+}
+
+#[test]
+fn accesso_microsoft() {
+    use haiku_posta::{Posta, ARRIVO, K_CTRL, K_MENU};
+    let srv = server();
+    let mut cavo = Cavo { ms: srv.3, ..Cavo::default() };
+    let mut p = Posta::new();
+    p.client = "prova";
+    ora_avanti(&mut p, &mut cavo);
+    p.key(K_MENU | 17);
+    let scrivi = |p: &mut Posta, s: &str| s.chars().for_each(|c| _ = p.key(c as u32));
+    for v in ["prova@haiku.test", "", &format!("127.0.0.1:{}", srv.1), &format!("127.0.0.1:{}", srv.2)] {
+        scrivi(&mut p, v);
+        p.key(9);
+    }
+    p.key(K_MENU | 36);
+    p.giro(&mut cavo, 2000);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    p.giro(&mut cavo, 3000);
+    assert_eq!(p.accesso.as_ref().map(|a| a.codice.as_str()), Some("ABCD-EFGH"));
+    ora_avanti(&mut p, &mut cavo);
+    assert!(p.accesso.is_none());
+    assert!(cavo.conto.contains("oauth:r1"), "nel cassetto va il gettone di rinnovo");
+    assert_eq!(p.msgs.iter().filter(|m| m.folder == ARRIVO).count(), 5);
+    // Invio con lo stesso gettone.
+    p.key(K_CTRL | 'n' as u32);
+    scrivi(&mut p, "amico@haiku.test");
+    p.key(9);
+    scrivi(&mut p, "Con Microsoft");
+    p.key(K_CTRL | 13);
+    ora_avanti(&mut p, &mut cavo);
+    assert!(p.msgs.iter().any(|m| m.folder == ARRIVO && m.subj == "Con Microsoft"));
 }
