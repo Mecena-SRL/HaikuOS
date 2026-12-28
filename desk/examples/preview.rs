@@ -1079,6 +1079,18 @@ fn main() {
         type_in(&mut d, "rip");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "griglia_cerca");
+        // Un grafico dai costi scelti, poi a torta.
+        d.key(Key::Esc, Mods::NONE);
+        go(&mut d, 1, 0);
+        for _ in 0..4 { d.key(Key::Down, shift); }
+        d.key(Key::Right, shift);
+        d.menu_action(1280);
+        shot(&mut d, &dir, "griglia_grafico");
+        d.menu_action(1283);
+        shot(&mut d, &dir, "griglia_torta");
+        d.menu_action(1280);
+        d.tick(d.now + 1600);
+        d.settle();
         sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
     }
     if want("lente") {

@@ -7,7 +7,9 @@
 extern crate alloc;
 
 mod draw;
+pub mod figure;
 pub mod note;
+mod pdf;
 pub mod rich;
 #[cfg(test)]
 mod tests;
@@ -77,6 +79,8 @@ struct Vis {
     gap: i32,
     head: bool,
     page: u16,
+    /// Quanto il testo sta più in basso, per le immagini della riga.
+    su: i32,
 }
 
 pub struct Carta {
@@ -104,6 +108,10 @@ pub struct Carta {
     btns: Vec<([i32; 4], u16)>,
     /// Il testo scelto com'è a video.
     scelta: Option<[i32; 4]>,
+    /// Le immagini a video: numero, posizione nel testo, riquadro; le disegna chi ha i pixel.
+    pub figure: Vec<(usize, Pos, [i32; 4])>,
+    /// «Immagine…» scelta: l'app apre la finestra di File.
+    pub chiedi_figura: bool,
     /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`). `colora_qui`: il
     /// pulsante della barra o il cursore.
     pub colora: Option<[i32; 4]>,
@@ -136,7 +144,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -147,7 +155,7 @@ impl Carta {
     pub fn from_hdoc(s: &str) -> Carta {
         let (l, q) = decode(s);
         let mut c = Carta::new(l, q.tags, q.runs);
-        (c.t.side.colori, c.t.side.note) = (q.colori, q.note);
+        (c.t.side.colori, c.t.side.note, c.t.side.figure) = (q.colori, q.note, q.figure);
         c
     }
 
@@ -168,6 +176,7 @@ impl Carta {
         let mut runs = core::mem::take(&mut q.runs);
         runs.iter_mut().for_each(|r| s.prendi(q, r));
         q.runs = runs;
+        figure::prendi(&mut s.figure, &q.figure, &mut n.t.lines);
         self.t.riprendi(&n.t, None);
     }
 
@@ -191,7 +200,7 @@ impl Carta {
     }
 
     /// Area del documento: x, y, w, h.
-    fn view(&self) -> [i32; 4] {
+    pub fn view(&self) -> [i32; 4] {
         let m = self.t.m;
         let (x, y) = (self.t.sx(), self.tb_h() + self.t.riga_h());
         [x, y, (m.w - x).max(1), (m.h - y - self.t.bar_h()).max(1)]
@@ -255,6 +264,9 @@ impl Carta {
     fn cw(&self, c: char, size: i32, bold: bool, serif: bool) -> i32 {
         if self.t.m.cells {
             return self.t.m.adv64;
+        }
+        if let Some((w, _)) = figure::figura(c).and_then(|n| self.misure(n)) {
+            return w * 64;
         }
         let t = &self.adv[serif as usize];
         let base = slot(c).and_then(|i| t.get(i)).or_else(|| t.get('n' as usize - 32)).map_or(2200, |&w| w as i32);
@@ -334,6 +346,10 @@ impl Carta {
             let pieces = self.wrap(r, tw - indent, tw - indent - hang, size, head);
             let n = pieces.len();
             for (i, &(a, b)) in pieces.iter().enumerate() {
+                // Le immagini stanno sulla riga del testo, che si alza per loro.
+                let chars = self.t.lines[r].chars().skip(a).take(b - a);
+                let alta = if cells { 0 } else { chars.filter_map(figure::figura).filter_map(|n| self.misure(n)).map(|m| m.1 + 4).max().unwrap_or(0) };
+                let (su, lh) = ((alta - lh).max(0), lh.max(alta));
                 if paged && y + lh > self.page_top(page) + ph - mg && y > self.page_top(page) + mg {
                     page += 1;
                     y = self.page_top(page) + mg;
@@ -347,7 +363,7 @@ impl Carta {
                     3 if i + 1 < n && spaces > 0 && room > 0 => (x0, room / spaces),
                     _ => (x0, 0),
                 };
-                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, size, gap, head, page: page as u16 });
+                lay.push(Vis { row: r, a, b, x: x.max(x0), y, h: lh, su, size, gap, head, page: page as u16 });
                 y += lh;
             }
             y += after;
@@ -672,6 +688,7 @@ impl Carta {
             ALTRI => self.puntini = self.btns.iter().find(|b| b.1 == ALTRI).map(|(r, _)| (r[0], self.tb_h())),
             COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             note::COMMENTA => self.commenta(),
+            57 => self.chiedi_figura = true,
             60 => self.split(PAGE),
             61 => self.split(SECT_NEXT),
             62 => self.split(SECT_CONT),

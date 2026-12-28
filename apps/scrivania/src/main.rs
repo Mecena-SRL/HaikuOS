@@ -16,6 +16,8 @@ const RTC: u64 = 0x102;
 const FLUSH: u64 = 0x103;
 const IDLE: u64 = 0x104;
 const LOG: u64 = 0x105;
+const DOCS: u64 = 0x110;
+const DOC_WRITE: u64 = 0x111;
 /// Dove il kernel mappa il buffer di schermo.
 const FB: usize = 0x80_2000_0000;
 
@@ -61,6 +63,30 @@ fn time() -> Time {
     Time { year: (t >> 40) as u32, month: byte(32), day: byte(24), hour: byte(16), min: byte(8), sec: byte(0) }
 }
 
+/// I documenti salvati (`Desk::office_store` li riscrive).
+fn docs(d: &mut Desk) {
+    let need = call(DOCS, 0, 0);
+    let mut buf = alloc::vec![0u8; need as usize];
+    if call(DOCS, buf.as_mut_ptr() as u64, need) != need {
+        return;
+    }
+    let mut m = &buf[..];
+    while let Some((head, rest)) = m.split_first_chunk::<8>() {
+        let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some((name, rest)) = rest.split_at_checked(n) else { return };
+        let Some((data, rest)) = rest.split_at_checked(len) else { return };
+        d.fs.documento(alloc::string::String::from_utf8_lossy(name).into_owned(), data.to_vec());
+        m = rest;
+    }
+}
+
+fn salva(name: &str, data: &[u8], replace: bool) -> bool {
+    let head = name.len() as u32 | (replace as u32) << 31;
+    let m = [&head.to_le_bytes()[..], name.as_bytes(), data].concat();
+    call(DOC_WRITE, m.as_ptr() as u64, m.len() as u64) == 1
+}
+
 /// `arg`: larghezza, altezza (16 bit), riga del buffer (16 bit), rotella.
 #[no_mangle]
 pub extern "C" fn _start(arg: u64) -> ! {
@@ -71,6 +97,8 @@ pub extern "C" fn _start(arg: u64) -> ! {
     let px = unsafe { core::slice::from_raw_parts_mut(FB as *mut u32, stride * h as usize) };
     log("[scrivania] avviata fuori dal kernel\n");
     let mut d = Desk::new(w, h, if w >= 2560 { 512 } else { 256 });
+    docs(&mut d);
+    d.office_store = Some(salva);
     let mut dec = Ps2::new();
     dec.wheel = arg >> 48 & 1 != 0;
     d.set_time(time());
