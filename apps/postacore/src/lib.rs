@@ -159,7 +159,9 @@ pub struct Posta {
     dirty: bool,
     /// L'account (nel cassetto cifrato), il modulo per metterlo (campi e campo attivo).
     pub conto: Option<Conto>,
-    pub nuovo: Option<([String; 4], usize)>,
+    pub nuovo: Option<([String; 5], usize)>,
+    /// In fondo a quel che si scrive; si cambia nel modulo dell'account.
+    pub firma: String,
     chiedi_conto: bool,
     salva_conto: bool,
     linea: sync::Linea,
@@ -183,6 +185,8 @@ pub struct Posta {
     pub(crate) uscite: Vec<(String, Vec<mime::Allegato>)>,
     /// `uscite` è cambiata: l'app la riscrive (`salva_uscite`).
     pub uscite_nuove: bool,
+    /// Le bozze copiate sul server: Message-ID e impronta di com'erano.
+    pub(crate) bozze_su: Vec<(String, u32)>,
     /// L'utente vuole allegare: l'app chiede al sistema di fargli scegliere un file.
     pub scegli_file: bool,
     /// L'ultima posta arrivata da avvisare: quando (secondi di qui dal 2000) e «chi: oggetto».
@@ -252,16 +256,24 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, firma: String::new(), chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
     pub fn load(&mut self, s: &str) {
-        let (mut v, mut fisse, mut altre) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut v, mut fisse, mut altre, mut su, mut firma) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), String::new());
         for r in s.split('\x1e').filter(|r| !r.is_empty()) {
             let f: Vec<&str> = r.split('\x1f').collect();
             let g = |i: usize| f.get(i).copied().unwrap_or("");
             let n = |i: usize| g(i).parse::<u32>().unwrap_or(0);
+            if g(0) == "F" {
+                firma = g(1).into();
+                continue;
+            }
+            if g(0) == "B" {
+                su.push((g(1).into(), n(2)));
+                continue;
+            }
             if g(0) == "C" {
                 use imap::Uso::*;
                 let uso = [Arrivo, Inviata, Bozze, Cestino, Archivio, Spam, Altro][n(3).min(6) as usize];
@@ -273,7 +285,7 @@ impl Posta {
             let folder = n(0).min(250) as u8;
             v.push(Msg { folder, flags: n(1) as u8, t: n(2), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into(), uid: n(7), mid: g(8).into(), srv: (f.get(9).map_or(folder, |_| n(9) as u8), n(10) as u8), pronto: f.len() < 8 || n(11) == 1, att, cc: g(13).into(), ccn: g(14).into() });
         }
-        (self.cartelle_fisse, self.cartelle) = (fisse, altre);
+        (self.cartelle_fisse, self.cartelle, self.bozze_su, self.firma) = (fisse, altre, su, firma);
         if !v.is_empty() {
             (self.msgs, self.open) = (v, None);
             self.dimentica();
@@ -294,7 +306,9 @@ impl Posta {
             let att: Vec<String> = m.att.iter().map(|a| format!("{}:{}", pulito(&a.0).replace('|', " "), a.1)).collect();
             format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(if tieni { &m.body } else { "" }), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, (m.pronto && tieni) as u8, att.join("|"), pulito(&m.cc), pulito(&m.ccn))
         });
-        c.chain(m).collect()
+        let b = self.bozze_su.iter().map(|b| format!("B\x1f{}\x1f{}\x1e", pulito(&b.0), b.1));
+        let f = Some(format!("F\x1f{}\x1e", pulito(&self.firma))).filter(|_| !self.firma.is_empty());
+        c.chain(f).chain(b).chain(m).collect()
     }
 
     /// Salvato: `giro` non lo richiede più.
@@ -317,14 +331,19 @@ impl Posta {
     pub fn nuovo_conto(&mut self) {
         let c = self.conto.clone().unwrap_or_default();
         let at = if c.indirizzo.is_empty() { 0 } else { 1 };
-        self.nuovo = Some(([c.indirizzo, String::new(), c.imap, c.smtp], at));
+        self.nuovo = Some(([c.indirizzo, String::new(), c.imap, c.smtp, self.firma.clone()], at));
         (self.compose, self.finding, self.page) = (None, false, false);
     }
 
     /// «Accedi»: l'account va nel cassetto e si scarica la posta.
     fn accedi(&mut self) {
-        let Some(([a, p, i, s], at)) = &mut self.nuovo else { return };
+        let Some(([a, p, i, s, firma], at)) = &mut self.nuovo else { return };
         let a = a.trim();
+        let firma = String::from(firma.trim());
+        // Stesso indirizzo e password vuota: resta quella di prima (si cambia solo la firma, o un server).
+        if let (true, Some(x)) = (p.is_empty(), self.conto.as_ref().filter(|x| x.indirizzo == a)) {
+            p.clone_from(&x.segreto);
+        }
         if !a.contains('@') {
             (*at, self.note) = (0, "Manca l'indirizzo");
             return;
@@ -341,7 +360,7 @@ impl Posta {
             (self.cartelle_fisse, self.cartelle, self.validita, self.totale, self.open) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
             self.dimentica();
         }
-        (self.conto, self.nuovo, self.salva_conto, self.dirty, self.folder) = (Some(c), None, true, true, ARRIVO);
+        (self.conto, self.nuovo, self.salva_conto, self.dirty, self.folder, self.firma) = (Some(c), None, true, true, ARRIVO, firma);
         self.linea.stato = "Collegamento…".into();
     }
 
@@ -646,6 +665,16 @@ impl Posta {
             (c.f[0], c.f[1], c.f[2]) = (a, oggetto, testo);
             c.at = if how == 3 { 0 } else { 2 };
         }
+        if !self.firma.is_empty() {
+            let firma = format!("\n\n-- \n{}", self.firma);
+            // Il cursore sta sopra la firma; inoltrando, la firma precede il messaggio di prima.
+            if how == 3 {
+                (c.f[2], c.punto) = (format!("{firma}\n\n{}", c.f[2]), 0);
+            } else {
+                c.punto = c.f[2].len();
+                c.f[2] += &firma;
+            }
+        }
         (self.compose, self.finding) = (Some(c), false);
     }
 
@@ -701,7 +730,10 @@ impl Posta {
     /// Esc: quello che è scritto resta nelle Bozze.
     fn keep(&mut self) {
         let Some(c) = self.compose.take() else { return };
-        if c.f.iter().any(|s| !s.trim().is_empty()) || !c.att.is_empty() {
+        // La sola firma non è un messaggio cominciato.
+        let testo = c.f[2].trim();
+        let vuoto = testo.is_empty() || !self.firma.is_empty() && testo.strip_prefix("--").is_some_and(|t| t.trim() == self.firma);
+        if !vuoto || [0, 1, 3, 4].iter().any(|&k| !c.f[k].trim().is_empty()) || !c.att.is_empty() {
             self.put(c, BOZZE);
             self.note = "Tenuto nelle Bozze";
         }
@@ -719,8 +751,13 @@ impl Posta {
             self.uscite.retain(|u| u.0 != d.mid);
             self.uscite_nuove |= prima != self.uscite.len();
         }
-        if !c.att.is_empty() {
+        if let Some(d) = c.draft.and_then(|d| self.msgs.get(d)) {
+            m.mid = d.mid.clone();
+        }
+        if m.mid.is_empty() {
             m.mid = format!("<{}.{}.{}@haiku.local>", self.secondi, m.t, self.msgs.len());
+        }
+        if !c.att.is_empty() {
             m.att = c.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect();
             self.uscite.push((m.mid.clone(), c.att));
             self.uscite_nuove = true;
@@ -874,7 +911,7 @@ impl Posta {
         if let Some((f, at)) = &mut self.nuovo {
             match (b, ch) {
                 (27, _) => self.nuovo = None,
-                (9, _) => *at = (*at + if shift { 3 } else { 1 }) % 4,
+                (9, _) => *at = (*at + if shift { 4 } else { 1 }) % 5,
                 (13, _) => self.accedi(),
                 (8, _) => _ = f[*at].pop(),
                 (K_TUTTO | K_PAROLA, _) => f[*at].clear(),

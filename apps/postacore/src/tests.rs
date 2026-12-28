@@ -135,6 +135,23 @@ fn cc_e_ccn() {
 }
 
 #[test]
+fn firma() {
+    let mut p = ready();
+    p.firma = "Ivo".into();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(27);
+    assert!(p.msgs.iter().all(|m| m.folder != BOZZE), "solo la firma: niente bozza");
+    p.key(K_DOWN);
+    p.key('r' as u32);
+    p.key('x' as u32);
+    assert!(p.compose.as_ref().unwrap().f[2].ends_with("x\n\n-- \nIvo"));
+    let s = p.save();
+    p.firma.clear();
+    p.load(&s);
+    assert_eq!(p.firma, "Ivo");
+}
+
+#[test]
 fn salva_solo_i_testi_recenti() {
     let mut p = ready();
     p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();

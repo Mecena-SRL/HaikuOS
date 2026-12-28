@@ -39,6 +39,7 @@ mod conio;
 mod cxx;
 mod fmt;
 mod hash;
+mod heap;
 mod io;
 mod k32;
 mod low;
@@ -60,6 +61,7 @@ mod ws;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+pub use heap::*;
 use core::alloc::{GlobalAlloc, Layout};
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -69,10 +71,6 @@ pub const BAD: Handle = usize::MAX;
 
 #[link(name = "kernel32")]
 extern "system" {
-    pub fn HeapAlloc(h: usize, flags: u32, n: usize) -> *mut u8;
-    pub fn HeapReAlloc(h: usize, flags: u32, p: *mut u8, n: usize) -> *mut u8;
-    pub fn HeapFree(h: usize, flags: u32, p: *mut u8) -> i32;
-    pub fn HeapSize(h: usize, flags: u32, p: *const u8) -> usize;
     pub fn GetProcessHeap() -> usize;
     pub fn GetLastError() -> u32;
     pub fn SetLastError(e: u32);
@@ -118,6 +116,8 @@ extern "system" {
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     pub fn HaikuFault(to: usize);
+    pub fn HaikuAlloc(flags: u32, n: usize) -> *mut u8;
+    pub fn HaikuFree(p: *mut u8) -> i32;
     pub fn HaikuLoad(name: *const u16, how: usize, list: *mut usize) -> usize;
     pub fn HaikuDie(code: u32, at: usize, a: usize, b: usize) -> !;
 }
