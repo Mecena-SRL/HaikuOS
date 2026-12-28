@@ -2,6 +2,7 @@
 
 pub mod cascade;
 pub mod grid;
+pub mod made;
 pub mod media;
 pub mod motion;
 pub mod play;

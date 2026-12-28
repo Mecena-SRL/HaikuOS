@@ -618,6 +618,8 @@ pub struct ComputedStyle {
     pub soft: [bool; 2],
     /// `content-visibility: hidden`.
     pub skips: bool,
+    /// Un'immagine che manca: al suo posto si impagina quello che ha dentro (`made::stand_in`).
+    pub stand: bool,
     pub opacity: f32,
     pub shadows: Vec<Shadow>,
     pub anim: Own<Plan>,
@@ -772,6 +774,7 @@ impl ComputedStyle {
             list_image: None,
             soft: [false; 2],
             skips: false,
+            stand: false,
             list_inside: false,
             opacity: 1.0,
             shadows: Vec::new(),

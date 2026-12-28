@@ -3,8 +3,9 @@
 use super::*;
 use crate::css::cascade::{Origin, StyleEngine, Styles, Stylesheet, Viewport, UA_CSS};
 use crate::css::play::Who;
+use crate::css::made::{Was, LOST, SIGN};
 use crate::css::style::{ComputedStyle, Display, Position};
-use crate::image::ImageCache;
+use crate::image::{ImageCache, Pic};
 use crate::dom::Namespace;
 use crate::layout::{layout_document, resolve, ApproxMeasure, Input, Item, Page, Rect, TextMeasure, View};
 use crate::raster::{mul, M};
@@ -80,13 +81,21 @@ impl Show {
     }
 }
 
-/// Toglie dal documento le caselle di `::before` e `::after`: per chi clicca e misura sono il loro elemento. Torna
-/// i loro stili.
+/// Toglie dal documento i nodi aggiunti per impaginare: per chi clicca e misura sono il loro elemento. Torna gli stili di
+/// `::before` e `::after`.
 fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(NodeId, bool), Rc<ComputedStyle>> {
-    let (mut own, mut looks): (BTreeMap<NodeId, (NodeId, bool)>, _) = (BTreeMap::new(), BTreeMap::new());
-    for (n, up, after) in core::mem::take(&mut st.made) {
-        looks.extend(st.styles[n].clone().map(|s| ((up, after), s)));
-        own.extend(doc.descendants(n).into_iter().map(|k| (k, (up, after))));
+    let (mut own, mut looks): (BTreeMap<NodeId, (NodeId, u8)>, _) = (BTreeMap::new(), BTreeMap::new());
+    while let Some((n, was)) = st.was.pop() {
+        match was {
+            Was::Look(s) => st.styles[n] = Some(s),
+            Was::Text(t) => doc.nodes[n].data = NodeData::Text(t),
+        }
+    }
+    for (n, up, kind) in core::mem::take(&mut st.made) {
+        looks.extend(st.styles[n].clone().filter(|_| kind < 2).map(|s| ((up, kind == 1), s)));
+        // la lettera può stare in una casella aggiunta
+        let up = own.get(&up).map_or(up, |o| o.0);
+        own.extend(doc.descendants(n).into_iter().map(|k| (k, (up, kind))));
         doc.detach(n);
     }
     if own.is_empty() {
@@ -97,7 +106,8 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(Nod
     for i in &mut page.items {
         let Item::Layer { spec: Some(l) } = i else { continue };
         if let Some(o) = own.get(&l.who) {
-            l.who = layer((o.0, o.1 as u8 + 1));
+            // chi non è uno pseudo-elemento non si muove
+            l.who = if o.1 < 2 { layer((o.0, o.1 + 1)) } else { NodeId::MAX };
         }
     }
     for k in own.into_keys() {
@@ -187,7 +197,7 @@ impl Host {
         let left = self.doc.fuel.get();
         self.sheets();
         let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
-        let Host { doc, show, moves, limit, .. } = self;
+        let Host { doc, show, moves, limit, load, .. } = self;
         let limit = *limit;
         // quello di prima e quello nuovo devono starci insieme; se no il primo si butta subito
         let old = show.engine.as_ref().map_or(0, StyleEngine::weight) + show.page.items.len() * ITEM;
@@ -200,10 +210,15 @@ impl Host {
         (engine.limit, images.free, moves.free) = (limit, limit.free, limit.free);
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
+        load.lost.retain(|n| doc.element(*n).is_some_and(|e| e.name == "img"));
+        if !load.lost.is_empty() && images.find(LOST).is_none() {
+            images.free.room(1 << 12).then(|| Pic::load(SIGN.into(), *fonts, limit)).flatten().into_iter().for_each(|p| images.insert(LOST.into(), p));
+        }
         let mut again = true;
         loop {
             let mut styles = engine.compute(doc, &state, Some(moves));
             engine.pseudos(doc, &state, &mut styles, Some(moves));
+            styles.stand_in(doc, &load.lost, limit);
             let mut sizes = BTreeMap::new();
             let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_deref(), images, viewport, focus, limit }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
@@ -271,6 +286,17 @@ impl Host {
         let b = &self.show.page.boxes;
         Some(b[b.binary_search_by_key(&n, |b| b.0).ok()?].1)
     }
+    /// Un elemento con una misura sua, anche se sta in riga.
+    pub fn solid(&self, n: NodeId) -> bool {
+        self.doc.element(n).is_some_and(|e| matches!(&*e.name, "img" | "video" | "canvas" | "svg" | "iframe" | "embed" | "input" | "textarea" | "select" | "button"))
+    }
+    /// L'immagine di un elemento non c'è (`gone`), o potrebbe ancora esserci.
+    pub fn lose(&mut self, n: NodeId, gone: bool) {
+        let gone = gone && self.doc.element(n).is_some_and(|e| e.name == "img");
+        if (if gone { self.load.lost.insert(n) } else { self.load.lost.remove(&n) }) && self.show.styles.get(n).is_some() {
+            self.touch();
+        }
+    }
     /// L'elemento che fa le veci della finestra.
     fn is_view(&self, n: NodeId) -> bool {
         Some(n) == if self.doc.quirks == crate::dom::QuirksMode::Quirks { self.body() } else { self.html() }
@@ -335,8 +361,7 @@ impl Interp {
         self.host.layout();
         let h = &self.host;
         let (Some(r), Some(s)) = (h.bare(n), h.show.styles.get(n)) else { return [0.0; 6] };
-        let solid = h.doc.element(n).is_some_and(|e| matches!(&*e.name, "img" | "video" | "canvas" | "svg" | "iframe" | "input" | "textarea" | "select" | "button"));
-        if s.display == Display::Inline && !solid {
+        if s.display == Display::Inline && !h.solid(n) {
             return [0.0; 6];
         }
         let room = h.room(n, s)[2];
@@ -378,7 +403,7 @@ impl Interp {
             return (h.viewport.0 as i32, h.viewport.1 as i32);
         }
         let (Some(r), Some(s)) = (h.bare(n), h.show.styles.get(n)) else { return (0, 0) };
-        if s.display == Display::Inline {
+        if s.display == Display::Inline && !h.solid(n) {
             return (0, 0);
         }
         ((r.w - s.border(1) - s.border(3) + 0.5) as i32, (r.h - s.border(0) - s.border(2) + 0.5) as i32)

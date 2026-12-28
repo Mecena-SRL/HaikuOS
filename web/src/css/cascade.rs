@@ -9,6 +9,7 @@ pub use super::media::{media_matches, Viewport};
 pub use super::props::rotation;
 pub use super::sheet::{imports, Origin, Stylesheet};
 pub use super::style::*;
+use super::made::{made, Made, Was};
 use super::media::{container_matches, container_name};
 use super::play::{Fx, Key, Moves};
 use super::props::{apply, expand, global, Decl, P};
@@ -22,7 +23,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 
 macro_rules! svg_css {
     () => {
@@ -96,7 +97,7 @@ mark { background-color: yellow; color: black; }
 hr { border: 1px inset #eee; margin: .5em auto; color: gray; overflow: hidden; }
 fieldset { border: 2px groove #efefef; margin: 0 2px; padding: .35em .75em .625em; min-width: min-content; }
 legend { padding: 0 2px; }
-img, input, button, select, textarea, video, canvas, iframe, object, embed, svg { display: inline-block; }
+input, button, select, textarea { display: inline-block; }
 iframe { border: 2px inset #eee; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; margin: auto; border: 2px solid black; padding: 1em; background-color: white; color: black; }
 dialog:modal { position: fixed; top: 0; bottom: 0; height: fit-content; max-width: calc(100% - 38px); max-height: calc(100% - 38px); overflow: auto; }
@@ -138,15 +139,16 @@ pub struct Styles {
     pub plain: ComputedStyle,
     /// Il testo dei `::marker` che ne danno uno.
     pub marks: BTreeMap<NodeId, String>,
-    /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
-    pub made: Vec<(NodeId, NodeId, bool)>,
+    /// Nodi aggiunti al documento, e quello che si è cambiato, solo per impaginare.
+    pub made: Vec<Made>,
+    pub was: Vec<(NodeId, Was)>,
     /// Non c'era posto per tutti: gli ultimi elementi non hanno uno stile.
     pub short: bool,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), marks: BTreeMap::new(), made: Vec::new(), short: false }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), marks: BTreeMap::new(), made: Vec::new(), was: Vec::new(), short: false }
     }
 }
 
@@ -880,6 +882,7 @@ impl StyleEngine {
         // Prima si trovano le regole (documento fermo), poi si aggiungono i nodi.
         let nodes = doc.descendants(Document::ROOT);
         let mut found: Vec<(NodeId, usize, Rc<ComputedStyle>)> = Vec::new();
+        let mut letters: Vec<(NodeId, Vec<u32>)> = Vec::new();
         {
             let m = Matcher::new(doc, state, &places).all();
             let mut hits: Vec<Hit> = Vec::new();
@@ -903,6 +906,7 @@ impl StyleEngine {
                         2 => parent.display != Display::ListItem,
                         3 => !matches!(e.name.as_str(), "input" | "textarea"),
                         4 => !parent.scrolls(),
+                        5 => input || !matches!(shown.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell | Display::Caption),
                         _ => input || matches!(e.name.as_str(), "img" | "textarea" | "select" | "video" | "canvas" | "iframe" | "br" | "svg"),
                     };
                     if skip {
@@ -922,6 +926,9 @@ impl StyleEngine {
                     let mut order: Vec<u32> = hits.iter().map(|h| h.4).collect();
                     // Distingue in memoria lo pseudo-elemento dall'elemento.
                     order.push(HINTS - 16 + 2 * kind as u32);
+                    if kind == 5 {
+                        letters.push((n, order.clone()));
+                    }
                     let (own, new) = self.style(&mut cache, order, String::new(), "", &parent, root_font, false);
                     self.cached += new as usize;
                     let mut style = own.style.clone();
@@ -943,7 +950,6 @@ impl StyleEngine {
                 }
             }
         }
-        self.cache = cache;
         if let Some(m) = moves {
             m.settle(true);
         }
@@ -979,6 +985,12 @@ impl StyleEngine {
                 }
             }
         }
+        // dall'ultimo: di due blocchi uno dentro l'altro, la lettera è di quello dentro
+        let marks = OnceCell::new();
+        for (n, order) in letters.into_iter().rev() {
+            st.letter(doc, n, &marks, lim, |up| self.style(&mut cache, order, String::new(), "", up, root_font, false).0.style.clone());
+        }
+        self.cache = cache;
     }
 }
 
@@ -1112,8 +1124,6 @@ impl Counters {
 
 /// Aggiunge al documento la casella di uno pseudo-elemento.
 fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &mut Counters, lim: Limit) {
-    let attr = |name: &str, value: &str| crate::html::tokenizer::Attribute { name: name.into(), value: value.into() };
-    let el = |name: &str, attrs| NodeData::Element(Element { name: name.into(), ns: crate::dom::Namespace::Html, attrs, template_contents: None });
     let content = style.content.clone().unwrap_or_default();
     let text = counters.text(&content, doc, st, n, lim);
     st.short |= !lim.room(st.styles.len() * 16);
@@ -1125,26 +1135,17 @@ fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style
         Cv::Func(f, a) if f == "url" => a.iter().find_map(|c| match c { Cv::Tok(Tok::Str(u)) => Some(u.clone()), _ => None }),
         _ => None,
     });
-    let node = doc.create(el("span", alloc::vec![attr("data-hk-pseudo", kind)]));
-    st.styles.resize(doc.nodes.len(), None);
+    let (after, next) = (kind == "after", doc.children(n).first().copied());
+    let node = st.add(doc, n, next.filter(|_| !after), made("span", kind, None), Some(style.clone()));
     if let Some(u) = url {
         // `content: url(…)`: un'immagine dentro la casella.
-        let img = doc.create(el("img", alloc::vec![attr("src", &u)]));
-        doc.append(node, img);
-        st.styles.resize(doc.nodes.len(), None);
-        st.styles[img] = Some(Rc::new(ComputedStyle { display: Display::InlineBlock, ..ComputedStyle::inherit_from(&ComputedStyle::initial(), &style) }));
+        let look = ComputedStyle::inherit_from(&st.plain, &style);
+        st.add(doc, node, None, made("img", kind, Some(&u)), Some(Rc::new(look)));
     }
     if !text.is_empty() {
-        let t = doc.create(NodeData::Text(text));
-        doc.append(node, t);
+        st.add(doc, node, None, NodeData::Text(text), None);
     }
-    match (kind, doc.children(n).first().copied()) {
-        ("before", Some(first)) => doc.insert_before(n, node, first),
-        _ => doc.append(n, node),
-    }
-    st.styles.resize(doc.nodes.len(), None);
-    st.styles[node] = Some(style);
-    st.made.push((node, n, kind == "after"));
+    st.made.push((node, n, after as u8));
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).

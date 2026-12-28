@@ -273,7 +273,11 @@ impl Host {
     }
     pub(super) fn long(&self, n: NodeId, s: &ComputedStyle, p: P) -> String {
         use P::*;
-        let r = self.bare(n).filter(|_| !matches!(s.display, crate::css::style::Display::Inline | crate::css::style::Display::Contents));
+        let r = self.bare(n).filter(|_| match s.display {
+            crate::css::style::Display::Inline => self.solid(n),
+            crate::css::style::Display::Contents => false,
+            _ => true,
+        });
         let base = self.base();
         let i4 = |list: [P; 4]| list.iter().position(|x| *x == p).unwrap_or(0);
         let yes = |v: bool, a: &str, b: &str| if v { a } else { b }.to_string();

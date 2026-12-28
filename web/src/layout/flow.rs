@@ -703,12 +703,6 @@ impl<'a> Layout<'a> {
         if nat.is_some() {
             out.h = h;
             out.hdep = true;
-            if self.name(n) == "img" && nat.is_some_and(|x| x.ratio.is_none() && x.h == Some(h)) && h > 0.0 {
-                // Al posto di un'immagine che manca c'è il suo testo, in riga con quello intorno.
-                let (a, d) = self.metrics(s);
-                let y = e[0] + (h - a - d) / 2.0 + a;
-                out.base = Some((y, y));
-            }
             if matches!(self.name(n), "input" | "select") && s.display != Display::None {
                 let y = match self.i.doc.element(n).and_then(|x| x.attr("type")).unwrap_or("") {
                     "checkbox" | "radio" | "range" => Some(e[0] + h + e[2]),
@@ -1532,14 +1526,11 @@ impl<'a> Layout<'a> {
                 let r = crate::svg::View::of(e).map(|v| v.b[2] / v.b[3]).or_else(|| Some(w? / h?)).filter(|r| r.is_finite() && *r > 0.0);
                 Some(Nat { w: w.or_else(|| Some(h? * r?)).or(if r.is_none() { Some(300.0) } else { None }), h: h.or_else(|| Some(w? / r?)).or(if r.is_none() { Some(150.0) } else { None }), ratio: r })
             }
+            "img" if s.stand => None,
             "img" => match self.picture(n).and_then(|p| p.1) {
                 Some(i) => pic(i),
-                None => {
-                    // Non caricata: il testo alternativo, o niente.
-                    let alt = e.attr("alt").unwrap_or("").trim();
-                    let w = if alt.is_empty() { 0.0 } else { self.measure_in(alt, s) + 4.0 };
-                    Some(Nat { w: Some(w), h: Some(if alt.is_empty() { 0.0 } else { lh }), ratio: s.aspect })
-                }
+                // finché non arriva non si vede
+                None => Some(Nat { w: Some(0.0), h: Some(0.0), ratio: s.aspect }),
             },
             "video" => match self.picture(n).and_then(|p| p.1) {
                 Some(i) => pic(i),

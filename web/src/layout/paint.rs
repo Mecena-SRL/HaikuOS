@@ -859,6 +859,8 @@ impl<'a> Painter<'_, 'a> {
                 let Some(img) = img else {
                     if matches!(e.name.as_str(), "img" | "input") {
                         out.push(Item::Image { rect: c, at: c, radius, src: Some(key), alt: alt.into() });
+                    }
+                    if e.name == "input" {
                         let (at, (a, d), lh) = (out.len(), self.l.metrics(s), self.l.line_h(s));
                         self.label(n, s, alt.into(), c.x, c.y + (lh - a - d) / 2.0, s.color, out);
                         group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
