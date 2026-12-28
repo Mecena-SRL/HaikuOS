@@ -662,15 +662,17 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     let schermo = fb::init();
     let mut scr = Chan::<mkdev::Screen, 8, 1>::new(mkdev::Screen);
     let mut draw = |code, arg| {
-        if schermo {
+        if schermo.is_some() {
             let _ = scr.call(code, arg, &[], &mut []);
         }
     };
-    if schermo {
+    if let Some(name) = schermo {
         draw(FILL, 0x0020_2020);
-        puts("[ok] ramfb: schermo attivo\n");
+        puts("[ok] ");
+        puts(name);
+        puts(": schermo attivo\n");
     } else {
-        puts("[info] nessun ramfb\n");
+        puts("[info] nessuno schermo\n");
     }
     puts("[ok] schermo e tocco dietro il canale mk\n");
     // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
@@ -684,9 +686,15 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
     let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
     const SFONDO: u32 = 0x0020_2020;
-    match vinput::init(fb::W as u32, fb::H as u32) {
+    #[cfg(feature = "desk")]
+    ecam::init();
+    let (w, h) = fb::size();
+    match vinput::init(w as u32, h as u32) {
         #[cfg(feature = "desk")]
-        Some(tablet) if schermo => {
+        tablet if schermo.is_some() => {
+            if tablet.is_none() {
+                puts("[info] nessun tablet virtio-input: la scrivania si vede ma non si comanda\n");
+            }
             // Il motore del suono fa un giro al millesimo, nell'interrupt.
             TICK_MS.store(1, Ordering::Relaxed);
             snd::init();
