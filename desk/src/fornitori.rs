@@ -1,7 +1,11 @@
 //! Anteprime date dai programmi installati (docs/anteprima.md): il punto unico per app native, Linux,
 //! Windows e Mac. Ogni strato mette qui la sua funzione: fa girare il programma **in sandbox**, senza
 //! finestra, con davanti il solo file in lettura, e riporta un PNG o JPEG della prima pagina.
+use crate::fs::{Fs, Id};
+use crate::linux::Run;
 use crate::paint::Bitmap;
+use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy)]
@@ -26,27 +30,72 @@ pub fn aggiungi(f: Fornitore) {
     }
 }
 
-/// Una richiesta in corso; lasciarla cadere ferma il programma.
-pub struct Richiesta(Fornitore, u32);
+enum Chi {
+    Strato(Fornitore, u32),
+    /// Le app Linux le fa girare la scrivania, un turno per fotogramma.
+    Linux(Box<Run>),
+}
+
+/// Una richiesta in corso; lasciarla cadere ferma il programma. `app`: chi ci lavora, se si sa.
+pub struct Richiesta {
+    chi: Chi,
+    pub app: String,
+}
+
+/// La prima pagina: già disegnata, o un PDF che disegna l'app isolata.
+pub enum Pagina {
+    Punti(Bitmap),
+    Pdf(Vec<u8>),
+}
+
+/// Millisecondi che si aspettano: un programma grande ci mette a partire.
+pub const ATTESA: u32 = 30_000;
 
 impl Richiesta {
-    pub fn nuova(nome: &str, byte: &[u8]) -> Option<Richiesta> {
+    pub fn nuova(fs: &mut Fs, f: Id) -> Option<Richiesta> {
+        if let Some((r, app)) = Run::per_anteprima(fs, f) {
+            return Some(Richiesta { chi: Chi::Linux(Box::new(r)), app });
+        }
+        let (nome, byte) = (&fs.node(f).name, crate::pacchetti::byte(fs, f)?);
         // SAFETY: vedi `aggiungi`.
         let tutti = unsafe { *core::ptr::addr_of!(TUTTI) };
-        tutti.into_iter().flatten().find_map(|f| Some(Richiesta(f, (f.avvia)(nome, byte)?)))
+        tutti.into_iter().flatten().find_map(|f| Some(Richiesta { chi: Chi::Strato(f, (f.avvia)(nome, &byte)?), app: String::new() }))
     }
 
     /// `None`: non ancora; `Some(None)`: non ce n'è una buona.
-    pub fn pronta(&self) -> Option<Option<Bitmap>> {
-        let b = (self.0.prendi)(self.1)?;
+    pub fn pronta(&mut self, fs: &mut Fs) -> Option<Option<Pagina>> {
+        let b = match &mut self.chi {
+            Chi::Strato(f, n) => (f.prendi)(*n)?,
+            Chi::Linux(r) => {
+                r.step(fs, 10_000_000);
+                r.code()?;
+                r.foto().unwrap_or_default()
+            }
+        };
+        if b.starts_with(b"%PDF") {
+            return Some(Some(Pagina::Pdf(b)));
+        }
         // Quel che torna è di un programma non fidato: poco e di misura ragionevole.
-        let ok = b.len() <= 4 << 20 && prisma::probe::probe(&b).is_some_and(|i| (1..=2048).contains(&i.w) && (1..=2048).contains(&i.h));
-        Some(ok.then(|| prisma::image::decode(&b).ok()).flatten().map(|i| Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.into() }))
+        let ok = b.len() <= 8 << 20 && prisma::probe::probe(&b).is_some_and(|i| (1..=4096).contains(&i.w) && (1..=4096).contains(&i.h) && i.w * i.h <= 6 << 20);
+        let b = ok.then(|| prisma::image::decode(&b).ok()).flatten().map(|i| Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.into() });
+        Some(b.map(|b| Pagina::Punti(if b.w.max(b.h) > 1600 { b.downscale(b.w * 1600 / b.w.max(b.h), b.h * 1600 / b.w.max(b.h)) } else { b })))
+    }
+}
+
+impl Richiesta {
+    /// Un altro turno al programma, nel tempo che avanza.
+    pub fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        match &mut self.chi {
+            Chi::Linux(r) => r.avanza(fs, ns),
+            _ => false,
+        }
     }
 }
 
 impl Drop for Richiesta {
     fn drop(&mut self) {
-        (self.0.lascia)(self.1);
+        if let Chi::Strato(f, n) = &self.chi {
+            (f.lascia)(*n);
+        }
     }
 }

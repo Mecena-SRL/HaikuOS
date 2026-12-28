@@ -65,8 +65,17 @@ finestra: `iso::RAPIDA`) e di Carta, Word, ODT e fogli di calcolo (come si stamp
 **Programmi installati**: per i file che il sistema non sa mostrare, la barra spaziatrice chiede a
 `desk/src/fornitori.rs`. Ogni strato (nativo, Linux, Windows, Mac) registra con `fornitori::aggiungi` tre
 funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra, col solo file in lettura;
-`prendi` riporta un PNG o JPEG (al più 4 MB e 2048 punti di lato); `lascia` lo ferma. Aspetta 10 secondi.
-Per Linux la strada naturale sono i file `.thumbnailer` di freedesktop. Nessuno strato lo fa ancora.
+`prendi` riporta un PNG, un JPEG (al più 8 MB e 6 milioni di punti) o un PDF; `lascia` lo ferma. Aspetta 30 secondi.
+Lo strato Windows e quello del Mac non lo fanno ancora.
+
+**App Linux installate**: Installa scrive nel pacchetto (`apps/officina/src/anteprime.rs`) quali file l'app sa mostrare: quelli dei
+suoi `.thumbnailer`, più una tabella corta per i programmi che lo sanno fare e non lo dicono (Calibre, Blender, LibreCAD, VLC,
+Inkscape, LibreOffice). Alla barra spaziatrice `Run::per_anteprima` (`desk/src/linux.rs`) fa girare l'app in un mondo che poi sparisce:
+vede solo quel file, in lettura, senza rete, finestre, suono né i suoi salvataggi; aspetta 30 secondi. Se ne esce un PDF lo disegna
+il programma isolato dei PDF. Le ultime otto pagine restano in memoria. Un'app installata prima del 28/12/2026 va reinstallata.
+Sul banco (il sistema vero non è misurato): Blender, LibreCAD ed Evince (fumetti, PostScript, TIFF) 2 s, Inkscape 3, Calibre e VLC 4,
+LibreOffice 21 (1,3 fuori dal banco). Il doppio clic segue la stessa strada (`opens`): apre l'app installata se il sistema
+non ne ha una apposta; la scelta della persona («Usa sempre») vale e resta.
 
 **Immagini** (`apps/anteprima`): menu Strumenti con Ritaglia (Ctrl K) e Disegna (Ctrl D, pennarello rosso),
 Invio o Ctrl S salva; «Salva più piccola» (lato lungo 1600) ed «Esporta come JPEG / PNG». L'originale non si tocca:

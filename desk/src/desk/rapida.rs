@@ -18,6 +18,8 @@ pub(super) struct Rapida {
     pdf: Option<Pdf>,
     /// Un programma installato che la sta disegnando, e da quando.
     altro: Option<(crate::fornitori::Richiesta, u32)>,
+    /// Le ultime fatte da un programma, che ci mette: file, sua data, pagina.
+    fatte: Vec<(Id, u32, crate::paint::Bitmap)>,
 }
 
 pub(super) struct Pdf {
@@ -79,9 +81,11 @@ impl Desk {
             self.ql.pdf = Some(Pdf { app, px: Vec::new(), chiesta: false, da: self.now });
         } else if matches!(n.kind, Kind::Rich(_)) || matches!(n.kind, Kind::Office(_)) && ha(&[".docx", ".odt", ".xlsx", ".ods", ".csv"]) {
             self.ql.pagina = crate::stampa::prima_pagina(&self.fs, f, FOGLIO.2, &mut self.fonts, &self.th);
-        } else if matches!(n.kind, Kind::Office(_) | Kind::Archive) {
-            // Quel che il sistema non sa mostrare lo chiede a un programma installato.
-            self.ql.altro = crate::pacchetti::byte(&self.fs, f).and_then(|b| crate::fornitori::Richiesta::nuova(&n.name, &b)).map(|r| (r, self.now));
+        } else if let Some(b) = self.ql.fatte.iter().find(|x| (x.0, x.1) == (f, n.mtime)) {
+            self.ql.pagina = Some(b.2.clone());
+        } else if matches!(n.kind, Kind::Office(_) | Kind::Archive | Kind::Text(_) | Kind::Code(_)) {
+            // Quel che il sistema non sa mostrare, o mostra solo come testo (i disegni DXF), lo chiede a un programma installato.
+            self.ql.altro = crate::fornitori::Richiesta::nuova(&mut self.fs, f).map(|r| (r, self.now));
         }
         let dur = apps::music::secs(&self.fs, f) * 1000;
         if dur > 0 {
@@ -114,12 +118,25 @@ impl Desk {
         }
         if p.px.len() >= (w * h) as usize {
             p.px.truncate((w * h) as usize);
-            self.ql.pagina = Some(crate::paint::Bitmap { w, h, px: p.px.into() });
-            self.scene_ok = false;
+            self.ql_fatta(crate::paint::Bitmap { w, h, px: p.px.into() });
         } else if self.now.wrapping_sub(p.da) < 10_000 {
             // Chiede la password o non si legge: resta l'icona.
             self.ql.pdf = Some(p);
         }
+    }
+
+    pub(super) fn ql_avanza(&mut self, ns: u64) -> bool {
+        self.ql.altro.as_mut().is_some_and(|a| a.0.avanza(&mut self.fs, ns))
+    }
+
+    /// La pagina è pronta; si tiene, per quando si ripassa di qui.
+    fn ql_fatta(&mut self, b: crate::paint::Bitmap) {
+        if let Some(f) = self.ql.f {
+            self.ql.fatte.truncate(7);
+            self.ql.fatte.insert(0, (f, self.fs.node(f).mtime, b.clone()));
+        }
+        self.ql.pagina = Some(b);
+        self.scene_ok = false;
     }
 
     pub(super) fn ql_prendi_pdf(&mut self) -> Option<Pdf> {
@@ -141,11 +158,19 @@ impl Desk {
             self.ql.altro = None;
             return false;
         }
-        if let Some((r, t0)) = &self.ql.altro {
-            let fatto = r.pronta();
-            if fatto.is_some() || self.now.wrapping_sub(*t0) > 10_000 {
-                (self.ql.pagina, self.ql.altro) = (fatto.flatten(), None);
+        if let Some((r, t0)) = &mut self.ql.altro {
+            let fatto = r.pronta(&mut self.fs);
+            if fatto.is_some() || self.now.wrapping_sub(*t0) > crate::fornitori::ATTESA {
+                self.ql.altro = None;
                 self.scene_ok = false;
+            }
+            match (fatto.flatten(), self.ql.f) {
+                (Some(crate::fornitori::Pagina::Punti(b)), _) => self.ql_fatta(b),
+                (Some(crate::fornitori::Pagina::Pdf(b)), Some(f)) if apps::iso::ready() => {
+                    let app = alloc::boxed::Box::new(apps::iso::Iso::with_dati(f, b));
+                    self.ql.pdf = Some(Pdf { app, px: Vec::new(), chiesta: false, da: self.now });
+                }
+                _ => {}
             }
         }
         let m = &mut self.ql.m;
@@ -176,6 +201,11 @@ impl Desk {
     /// La cosa mostrata adesso.
     pub fn ql_file(&self) -> Option<Id> {
         self.ql.f
+    }
+
+    /// Un programma sta facendo la pagina; la pagina c'è. Per le prove.
+    pub fn ql_stato(&self) -> (bool, bool) {
+        (self.ql.altro.is_some(), self.ql.pagina.is_some())
     }
 
     /// Quel che suona nell'anteprima, per le prove.
@@ -349,7 +379,7 @@ impl Desk {
                 let b = self.thumbs.get(&self.fs, f, d.w.clamp(1, 1600), d.h.clamp(1, 1000)).clone();
                 p.image(&b, ir, rad - 10);
             }
-            Kind::Text(t) | Kind::Code(t) => {
+            Kind::Text(t) | Kind::Code(t) if self.ql.pagina.is_none() => {
                 let oc = p.clip_to(body);
                 let face = if matches!(n.kind, Kind::Code(_)) { crate::text::Face::Mono } else { crate::text::Face::Ui };
                 for (i, l) in t.lines().enumerate().take((body.h / (th.fs + 6)) as usize + 1) {
@@ -367,7 +397,9 @@ impl Desk {
             _ => {
                 let s = (body.h * 6 / 10).min(128);
                 draw_app(p, &mut self.icons, icona_di(&self.fs, f), Rect::new(body.cx() - s / 2, body.cy() - s * 5 / 8, s, s));
-                let info = if n.is_dir() { format!("{} · {}", crate::lang::tr("Cartella"), human_size(self.fs.size(f))) } else { format!("{} · {}", crate::lang::tr(n.type_name()), human_size(n.size)) };
+                let info = if let Some((r, _)) = self.ql.altro.as_ref().filter(|a| !a.0.app.is_empty()) {
+                    format!("{} {}", r.app, crate::lang::say("prepara l'anteprima…", "is preparing the preview…"))
+                } else if n.is_dir() { format!("{} · {}", crate::lang::tr("Cartella"), human_size(self.fs.size(f))) } else { format!("{} · {}", crate::lang::tr(n.type_name()), human_size(n.size)) };
                 p.text_center(Rect::new(body.x, body.cy() + s / 2, body.w, th.fs + 8), th.fs, &info, th.text2, Weight::Regular);
             }
         }

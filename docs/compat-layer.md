@@ -135,7 +135,7 @@ vanno meno d'accordo: 24.04, 18.04, poi anche Ubuntu 5.10 del 2005 (GTK 1.2, lib
 `EPOCA` e i pacchetti controllati con l'MD5 scritto lì. Quale pacchetto porta una libreria, oggi e allora, lo dicono il nome o
 `src/librerie.txt` (4.000 righe fatte da `apps/officina/librerie.py` con gli elenchi dei file di Ubuntu): vale anche per i programmi a 64 bit.
 Il suono di prima di ALSA è `/dev/dsp` (scrittura e `mmap`, come i giochi di id Software) e `/dev/mixer`, sullo stesso motore di PulseAudio.
-Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1, Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
+Sul banco si aprono XMMS 1.2.10 (suona da OSS), Adobe Reader 7.0.1 (fino alla licenza: nessun PDF aperto), Maelstrom, Apache 1.3 del 2002 (`.tar.gz`), 2.0 e 2.2 dai `.rpm` del 2004 e 2006, il compilatore gcc 2.7 del 1997 e un programma
 libc5 fatto con lui. **Non vale la pena:** a.out (servono librerie che non si trovano più), libc5 con le finestre (idem, e Installa lo dice).
 
 La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:

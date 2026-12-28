@@ -1602,22 +1602,11 @@ impl Desk {
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
     /// estensione (se la sa aprire), se no quella del sistema.
     pub fn apps_per(&self, f: Id) -> Vec<AppKind> {
-        if let Some(n) = crate::pacchetti::di(&self.fs, f) {
-            return vec![AppKind::Pkg(n)];
-        }
-        let n = self.fs.node(f);
-        let mut v = apps_for_file(&n.kind, &n.name);
-        let e = estensione(&n.name);
-        if let Some(i) = self.predefinite.iter().find(|p| p.0 == e).and_then(|p| v.iter().position(|&a| a == p.1)) {
-            let a = v.remove(i);
-            v.insert(0, a);
-        }
-        v
+        apps_di(&self.fs, f, &self.predefinite)
     }
 
     pub fn app_per(&self, f: Id) -> AppKind {
-        let n = self.fs.node(f);
-        crate::pacchetti::di(&self.fs, f).map_or_else(|| app_predefinita(&n.kind, &n.name, &self.predefinite), AppKind::Pkg)
+        self.apps_per(f)[0]
     }
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
@@ -2309,7 +2298,10 @@ impl Desk {
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
-        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(match a {
+            AppKind::Pkg(n) => format!("apri {e} {}\n", crate::pacchetti::chiave(*n)),
+            a => format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?),
+        })).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.ricerche.iter().filter_map(|(a, t)| Some(format!("ricerca {} {t}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
@@ -2384,8 +2376,9 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("sfondo ") {
                 self.sfondo = self.fs.resolve(crate::fs::ROOT, r);
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
-                if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
-                    self.predefinita(e.into(), Some(a));
+                let a = k.parse::<usize>().map_or_else(|_| crate::pacchetti::con_chiave(&self.fs, k).map(AppKind::Pkg), |k| ALL_APPS.get(k).copied());
+                if a.is_some() {
+                    self.predefinita(e.into(), a);
                 }
             } else if let Some((a, v)) = l.strip_prefix("posti ").and_then(|r| r.split_once(' ')) {
                 let mut v = v.split(' ').map(|n| n.parse().unwrap_or(0));
@@ -3196,7 +3189,7 @@ impl Desk {
     pub fn avanza(&mut self, ns: u64) -> bool {
         let n = self.wins.len();
         self.giro = self.giro.wrapping_add(1);
-        (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
+        self.ql_avanza(ns) || (0..n).any(|i| self.wins[(self.giro + i) % n].app.avanza(&mut self.fs, ns))
     }
 
     /// Avanza il tempo. Ritorna true se serve ridisegnare.
