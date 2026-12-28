@@ -430,6 +430,8 @@ impl Iso {
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
+            // Solo a Foto: le persone nella foto.
+            let pers = if which == 1 { crate::volti::di(cx.fs, id) } else { 0 };
             let n = cx.fs.node(id);
             let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
                 Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
@@ -470,6 +472,9 @@ impl Iso {
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
             let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
             r.push(if t == 3 { 0 } else { cats });
+            if which == 1 {
+                r.extend_from_slice(&pers.to_le_bytes());
+            }
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
                 let b = cut(s, 120);
@@ -800,6 +805,12 @@ impl Iso {
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
             // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 && h == 1 {
+                // Accende o spegne le persone: 1 accese, 0 spente, 2 manca il modello.
+                let si = !cx.fs.persone.acceso;
+                let r = if crate::volti::accendi(cx.fs, si) { si as u8 } else { 2 };
+                return Some(alloc::vec![r]);
+            }
             if op == 9 {
                 return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
             }
