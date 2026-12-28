@@ -16,7 +16,7 @@ pub const HISTORY_TOTAL: usize = 200;
 pub const DTAG: char = '\u{4}';
 
 impl Messaggi {
-    fn push_wire(&mut self, to: &str, text: &str) -> bool {
+    pub(crate) fn push_wire(&mut self, to: &str, text: &str) -> bool {
         match self.vault.as_mut().and_then(|v| v.seal(to, text)) {
             Some(w) => {
                 self.out.push((Chan::Trama, to.into(), w));
@@ -192,7 +192,7 @@ impl Messaggi {
                 if c.msgs.iter().any(|m| m.t == t && m.text == text && m.mine == (mine == "1")) {
                     return true;
                 }
-                c.msgs.push(Msg { mine: mine == "1", text: text.to_string(), t, seen: true, att: 0 });
+                c.msgs.push(Msg { mine: mine == "1", text: text.to_string(), t, seen: true, ..Msg::default() });
                 c.msgs.sort_by_key(|m| m.t);
                 self.refresh();
                 true
@@ -231,8 +231,9 @@ impl Messaggi {
             Some('S') if self.own_others().iter().any(|d| d == from) => {
                 let Some((peer, text)) = body.split_once(DTAG) else { return false };
                 let now = self.now;
+                let (id, reply, text) = atti::unframe(text);
                 match self.chats.iter_mut().find(|c| c.peer == peer) {
-                    Some(c) => c.msgs.push(Msg { mine: true, text: text.to_string(), t: now, seen: true, att: 0 }),
+                    Some(c) => c.msgs.push(Msg { mine: true, text: text.to_string(), t: now, seen: true, id, reply, ..Msg::default() }),
                     None => return false,
                 }
                 self.refresh();

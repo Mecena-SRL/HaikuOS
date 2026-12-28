@@ -81,7 +81,13 @@ Non serve scegliere una cartella: i record dei file si scrivono con Zstd (livell
 `COMP_ZSTD` nel puntatore di blocco); i nodi dell'albero restano LZ. A record da 64 KB, contando i blocchi da 4 KB
 su disco: testi e sorgenti dal 63% al 36%, programmi dal 78% al 59%; scrittura 157 MB/s contro 191 di LZ, lettura
 più veloce (un core, fuori dal sistema). Ciò che non si comprime (foto, video) resta com'è. I file scritti prima
-restano LZ finché non si riscrivono. Un sistema più vecchio (ritorno allo slot precedente) non legge i record Zstd.
+restano LZ finché non si riscrivono.
+
+Un sistema più vecchio non legge Zstd, quindi la scrittura si accende solo quando **ogni slot con un sistema** lo legge
+(`boot/formato.txt` nello slot, `slots::all_read`, `update::zstd_ok`; [aggiornamenti.md](aggiornamenti.md)): dopo un
+aggiornamento da una versione vecchia resta LZ finché non è aggiornata anche l'altra copia, cioè fino all'aggiornamento
+successivo. Senza slot (chiavetta live) è accesa. Il segno sta nello slot e non nel pool perché il sistema vecchio non
+saprebbe leggerne uno nuovo. Resta fuori chi monta il disco con una chiavetta vecchia.
 
 ## Sicurezza
 
