@@ -751,6 +751,7 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
 - 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
+- 28/12, Contatti: CardDAV (`apps/contatticore/src/sync.rs` sopra `davcore` e `accountcore`), permesso di rete; `x86/scripts/test-contatti.sh` usa `tools/dav-prova.py` in TLS.
 - 28/12: `apps/x86cpu` (nuovo): processore x86 a 16/32 bit nostro (`Cpu`, `step`, `Bus`), per DOS, Windows 3.1 e x86 su Arm.
 - Ramo claude/project-thread-0ee9ps: `docs/traduttori.md` (principio e piano dei traduttori tra processori; `mk/src/cpu_runtime.rs`, `apps/a64`).
 - 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
@@ -758,5 +759,7 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/user.rs` (app in ring 3), `elfload` (`parse_app`, DT_REL), `apps/bin/ciao-i686.elf`.
 - 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.
+- 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.
 - 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
 - Ramo claude/project-thread-0ee9ps: scrivania sul kernel i686 (`x86/kernel32/src/desk.rs`, `x86/kernel/src/mouse.rs`, loader LZ4 per kernel32).
+- 28/12: chiave `site` nel manifesto dei pacchetti (`pkg/src/manifest.rs`, `App.site` in `desk/src/pacchetti.rs`): un sito come app.

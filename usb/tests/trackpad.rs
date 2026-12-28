@@ -24,7 +24,7 @@ fn muove_scorre_e_tocca() {
     };
     // Un dito a destra e in alto: dx positivo, dy HID negativo.
     feed(&[(0, 0)], false, 0);
-    assert_eq!(feed(&[(120, 240)], false, 10_000), [[0, 10, -20i8 as u8, 0]]);
+    assert_eq!(feed(&[(120, 240)], false, 10_000), [[0, 25, -50i8 as u8, 0]]);
     feed(&[], false, 500_000);
     // Due dita in su: rotella in giù, puntatore fermo.
     feed(&[(0, 0), (900, 0)], false, 1_000_000);
@@ -46,4 +46,24 @@ fn muove_scorre_e_tocca() {
     feed(&tre(1000), false, 4_000_000);
     assert_eq!(feed(&tre(0), false, 4_010_000), [[64, 0, 0, 0]]);
     assert_eq!(feed(&tre(-1000), false, 4_020_000), [[0, 0, 0, 0]]);
+    feed(&[], false, 4_500_000);
+    // Di lato con due dita.
+    feed(&[(0, 0), (900, 0)], false, 5_000_000);
+    assert_eq!(feed(&[(-500, 0), (400, 0)], false, 5_010_000), [[128, 0, 0, -2i8 as u8]]);
+    // Alzate di slancio continua da sé, rallentando, e un tocco lo ferma senza cliccare.
+    assert_eq!(feed(&[], false, 5_020_000), [[0, 0, 0, 0]]);
+    let mut dopo = Vec::new();
+    p.tick(5_040_000, |m| dopo.push(m));
+    assert!(matches!(dopo[..], [[128, 0, 0, z]] if (z as i8) < 0));
+    let mut tocco = Vec::new();
+    p.feed(&report(&[(0, 0)], false), 5_050_000, |m| tocco.push(m));
+    p.feed(&report(&[], false), 5_060_000, |m| tocco.push(m));
+    p.tick(5_200_000, |m| tocco.push(m));
+    assert_eq!(tocco, [[0; 4], [0; 4]]);
+    // Si preme con un dito e si trascina con l'altro: resta il sinistro e segue quello che si muove.
+    let mut got = Vec::new();
+    p.feed(&report(&[(0, 0)], true), 6_000_000, |m| got.push(m));
+    p.feed(&report(&[(0, 0), (900, 0)], true), 6_010_000, |m| got.push(m));
+    p.feed(&report(&[(0, 0), (1140, 0)], true), 6_020_000, |m| got.push(m));
+    assert_eq!(got, [[1, 0, 0, 0], [1, 0, 0, 0], [1, 39, 0, 0]]);
 }

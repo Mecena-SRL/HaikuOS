@@ -1372,6 +1372,7 @@ impl Desk {
             AppKind::Tools => Box::new(apps::tools::Tools::new()),
             AppKind::Phone => Box::new(apps::phone::PhoneApp::new()),
             AppKind::Messages => Box::new(apps::messages::Messages::new()),
+            AppKind::Assistente => Box::new(apps::assistente::Assistente::new()),
             AppKind::Camera => Box::new(apps::camera::Camera::new()),
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
@@ -5407,6 +5408,12 @@ impl Desk {
             return;
         }
         if let Some(i) = self.win_at(self.mx, self.my) {
+            if self.mods.shift {
+                let (x, y) = (self.mx, self.my);
+                let m = self.meta(i);
+                let mut cx = ctx!(self);
+                return self.wins[i].app_in(m, x, y).wheel_x(&mut cx, x, y, d);
+            }
             if self.rotella_schede(i, d) {
                 return;
             }
@@ -9534,6 +9541,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Tools => "GPS, mappa, radio, bussola, rete",
         AppKind::Phone => "Chiamate, filtro dello spam, registrazione",
         AppKind::Messages => "SMS e conversazioni",
+        AppKind::Assistente => "L'IA del computer",
         AppKind::Camera => "Foto, video e Pro",
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",
