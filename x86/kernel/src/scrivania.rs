@@ -2,6 +2,7 @@
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
 use core::alloc::Layout;
 use haiku_elfload::{parse64, PF_W};
+use kintsugi::service::Mode;
 
 use crate::{console, fb, paging, rtc, timer, user};
 
@@ -112,17 +113,34 @@ fn docs(va: u64, len: u64) -> u64 {
     need as u64
 }
 
-/// Salva un documento: `[lunghezza del nome, bit 31 = sostituisci][nome][dati]`.
-fn salva(va: u64, len: u64) -> Option<u64> {
-    let m = bytes(va, len)?;
-    let head = u32::from_le_bytes(m.get(..4)?.try_into().ok()?);
-    let n = (head & 0x7fff_ffff) as usize;
-    let name = core::str::from_utf8(m.get(4..4usize.checked_add(n)?)?).ok()?;
-    let ok = crate::kfs::carta_write(name, &m[4 + n..], head >> 31 != 0);
-    console::puts(if ok { "[scrivania] salvato " } else { "[avviso] scrivania: non salvato " });
-    console::puts(name);
-    console::puts("\n");
-    Some(ok as u64)
+/// `open(modo, percorso)`: il primo byte è il modo (0 leggi, 1 nuovo, 2 sostituisci, 3 modifica).
+fn apri(va: u64, len: u64) -> Option<u64> {
+    let (&m, path) = bytes(va, len.min(512))?.split_first()?;
+    let mode = [Mode::Read, Mode::New, Mode::Replace, Mode::Modify].into_iter().nth(m as usize)?;
+    let path = core::str::from_utf8(path).ok()?;
+    let h = crate::kfs::file_open(path, mode)?;
+    if mode != Mode::Read {
+        console::puts("[scrivania] scrivo ");
+        console::puts(path);
+        console::puts("\n");
+    }
+    Some(h as u64)
+}
+
+/// `read` (`scrivi` falso) e `write`: `args` punta a `[da, indirizzo, lunghezza]`. Torna i byte fatti.
+fn pezzo(h: u64, args: u64, scrivi: bool) -> Option<u64> {
+    let a = bytes(args, 24)?;
+    let v = |i: usize| u64::from_le_bytes(core::array::from_fn(|k| a[8 * i + k]));
+    let (off, buf) = (v(0), bytes(v(1), v(2))?);
+    crate::kfs::files(|f, p, _| {
+        if scrivi {
+            return f.write(p, h as usize, off, buf).ok().map(|n| n as u64);
+        }
+        let got = f.read(p, h as usize, off, buf.len()).ok()?;
+        // SAFETY: `got` non supera `buf`, che è memoria del processo, fermo in questa chiamata.
+        unsafe { core::ptr::copy_nonoverlapping(got.as_ptr(), buf.as_ptr() as *mut u8, got.len()) };
+        Some(got.len() as u64)
+    })?
 }
 
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
@@ -162,7 +180,12 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
             0
         }
         0x110 => docs(a, b),
-        0x111 => salva(a, b).unwrap_or(0),
+        // Servizio dei file a pezzi (docs/servizio-file.md). Errore = `u64::MAX`.
+        0x120 => apri(a, b).unwrap_or(u64::MAX),
+        0x121 => pezzo(a, b, false).unwrap_or(u64::MAX),
+        0x122 => pezzo(a, b, true).unwrap_or(u64::MAX),
+        0x123 => crate::kfs::files(|f, p, _| f.close(p, a as usize, b != 0).is_ok()).map_or(0, u64::from),
+        0x124 => crate::kfs::files(|f, p, _| f.size(p, a as usize).ok()).flatten().unwrap_or(u64::MAX),
         _ => u64::MAX,
     }
 }
