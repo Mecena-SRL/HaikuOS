@@ -11,13 +11,15 @@
 extern crate alloc;
 
 pub mod draw;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
+pub use haiku_dav::Filo;
+pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS, TIPI};
 use haiku_testo::draw::{S_CAMPANA, S_CHIAMA, S_ETICHETTA, S_POSTA, S_STELLA};
 use haiku_testo::{canc, filtri, filtro, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
@@ -53,13 +55,10 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Chiave d'ordine; per cognome l'ultima parola va davanti.
-fn key(name: &str, surname: bool) -> String {
-    let n = name.trim();
-    fold(&match n.rsplit_once(' ') {
-        Some((a, b)) if surname => format!("{b} {a}"),
-        _ => n.into(),
-    })
+/// Chiave d'ordine; per cognome va davanti il cognome.
+fn key(c: &Contact, surname: bool) -> String {
+    let (f, n) = c.split();
+    fold(&if surname && !n.is_empty() { format!("{f} {n}") } else { c.name.trim().into() })
 }
 
 /// Iniziali: la prima lettera della prima e dell'ultima parola.
@@ -136,6 +135,7 @@ enum Hit {
     Row(usize),
     Find,
     Field(usize),
+    Label(usize),
     Done,
     Cancel,
     New,
@@ -151,7 +151,8 @@ enum Hit {
 /// Persona aperta nel modulo: campi (tipo da `FIELDS`, testo), campo col fuoco, numero
 /// (0 = nuova), preferito.
 pub struct Edit {
-    pub f: Vec<(u8, String)>,
+    /// (campo, testo, etichetta di `TIPI`).
+    pub f: Vec<(u8, String, u8)>,
     pub at: usize,
     pub id: u32,
     pub fav: bool,
@@ -159,11 +160,11 @@ pub struct Edit {
 
 impl Edit {
     fn of(c: &Contact) -> Edit {
-        let mut f = alloc::vec![(0u8, c.name.clone()), (1, c.org.clone())];
+        let mut f = alloc::vec![(0u8, c.name.clone(), 0), (1, c.org.clone(), 0)];
         for (k, v) in [(2u8, &c.phones), (3, &c.emails)] {
-            f.extend(v.iter().map(|s| (k, s.clone())));
+            f.extend(v.iter().map(|s| (k, s.clone(), c.kind(s))));
             if v.len() < MAX_FIELDS {
-                f.push((k, String::new()));
+                f.push((k, String::new(), 0));
             }
         }
         let (y, m, d) = (c.bday / 10000, c.bday / 100 % 100, c.bday % 100);
@@ -172,7 +173,7 @@ impl Edit {
             (_, 0) => format!("{d:02}/{m:02}"),
             _ => format!("{d:02}/{m:02}/{y}"),
         };
-        f.extend([(4, c.addr.clone()), (5, b), (6, c.web.clone()), (7, c.note.clone()), (8, c.groups.join(", "))]);
+        f.extend([(4, c.addr.clone(), 0), (5, b, 0), (6, c.web.clone(), 0), (7, c.note.clone(), 0), (8, c.groups.join(", "), 0)]);
         Edit { f, at: 0, id: c.id, fav: c.fav }
     }
 
@@ -180,13 +181,24 @@ impl Edit {
     fn grow(&mut self) {
         let k = self.f[self.at].0;
         if matches!(k, 2 | 3) && self.f.get(self.at + 1).is_none_or(|f| f.0 != k) && self.f.iter().filter(|f| f.0 == k).count() < MAX_FIELDS {
-            self.f.insert(self.at + 1, (k, String::new()));
+            self.f.insert(self.at + 1, (k, String::new(), 0));
         }
     }
 
     /// I testi di un tipo, senza spazi ai lati e senza i vuoti.
     fn all(&self, k: u8) -> impl Iterator<Item = &str> {
         self.f.iter().filter(move |f| f.0 == k).map(|f| f.1.trim()).filter(|s| !s.is_empty())
+    }
+
+    /// Etichetta dopo per il numero o l'indirizzo `i` (gli indirizzi mail non sono cellulari).
+    fn label(&mut self, i: usize) {
+        if let Some(f) = self.f.get_mut(i).filter(|f| matches!(f.0, 2 | 3)) {
+            f.2 = (f.2 + 1) % TIPI.len() as u8;
+            if f.0 == 3 && f.2 == 1 {
+                f.2 = 2;
+            }
+            self.at = i;
+        }
     }
 
     fn one(&self, k: u8) -> String {
@@ -235,6 +247,12 @@ pub struct Rubrica {
     /// Gruppo mostrato nell'elenco, pagina dei doppioni aperta, coppie dette «non sono la stessa».
     pub group: Option<String>,
     pub dup: bool,
+    /// CardDAV; gli account del cassetto (li dà chi ospita) e quello da salvarci.
+    pub sync: sync::Sync,
+    pub conti: String,
+    pub salva_conto: Option<(String, String)>,
+    /// Modulo «Collega un account»: indirizzo, password, server, e il campo col fuoco.
+    pub conto: Option<([String; 3], usize)>,
     /// Dove andare dalla scheda (0 chiama, 1 scrive un messaggio, 2 scrive una mail) e a chi: lo prende chi ospita il cuore.
     pub go: Option<(u8, String)>,
     apart: Vec<(u32, u32)>,
@@ -275,6 +293,10 @@ impl Rubrica {
             undo_merge: None,
             group: None,
             dup: false,
+            sync: Default::default(),
+            conti: String::new(),
+            salva_conto: None,
+            conto: None,
             go: None,
             apart: Vec::new(),
             top: 0,
@@ -294,11 +316,55 @@ impl Rubrica {
     /// La rubrica salvata (vCard).
     pub fn load(&mut self, s: &str) {
         self.book.read_vcard(s);
+        self.sync.load(s);
         self.refresh();
     }
 
     pub fn save(&self) -> String {
-        self.book.to_vcard()
+        self.book.to_vcard() + &self.sync.save()
+    }
+
+    /// Un passo della sincronizzazione (ms d'orologio, `now` per gli UID): vero se c'è da ridisegnare,
+    /// e da salvare se la rubrica è cambiata.
+    pub fn giro(&mut self, filo: &mut dyn haiku_dav::Filo, ms: u32, now: u64) -> bool {
+        // Non sotto le mani di chi sta scrivendo.
+        if self.ed.is_some() || !self.sync.giro(&mut self.book, filo, &self.conti, ms, now) {
+            return false;
+        }
+        self.refresh();
+        true
+    }
+
+    /// «Collega un account»: parte dal primo account di posta che c'è già.
+    fn collega(&mut self) {
+        let c = self.conti.split('\x1e').filter_map(haiku_account::Conto::leggi).next().unwrap_or_default();
+        let (i, s) = if self.sync.attivo() { (self.sync.indirizzo.clone(), self.sync.server.clone()) } else { (c.indirizzo.clone(), String::new()) };
+        let p = self.conti.split('\x1e').filter_map(haiku_account::Conto::leggi).find(|c| c.indirizzo == i).map_or(String::new(), |c| c.segreto);
+        (self.conto, self.ed, self.dup, self.page) = (Some(([i, p, s], 0)), None, false, true);
+    }
+
+    fn collegato(&mut self) {
+        let Some(([i, p, s], _)) = self.conto.clone() else { return };
+        let i = String::from(i.trim());
+        if !i.contains('@') || p.is_empty() {
+            self.note = "Scrivi l'indirizzo e la password per le app".into();
+            return;
+        }
+        if s.trim().is_empty() && (i.ends_with("@gmail.com") || i.ends_with("@googlemail.com")) {
+            self.note = "Google vuole l'accesso dal browser: non ancora possibile".into();
+            return;
+        }
+        let mut c = self.conti.split('\x1e').filter_map(haiku_account::Conto::leggi).find(|c| c.indirizzo == i).unwrap_or_else(|| {
+            let (imap, smtp) = haiku_account::Conto::consigliati(&i);
+            haiku_account::Conto { indirizzo: i.clone(), imap, smtp, ..Default::default() }
+        });
+        if c.segreto != p {
+            c.segreto = p;
+            self.salva_conto = Some((i.clone(), c.salva()));
+            self.conti = c.salva() + "\x1e" + &self.conti;
+        }
+        self.sync.collega(&i, s.trim());
+        (self.conto, self.page, self.dirty) = (None, false, true);
     }
 
     /// Un `.vcf` dato dall'utente: si aggiunge chi non c'è già.
@@ -343,7 +409,7 @@ impl Rubrica {
         let hit = |c: &Contact| {
             g.as_ref().is_none_or(|g| c.groups.contains(g)) && filtri.iter().all(|f| passa(c, f)) && (q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits)))
         };
-        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(&c.name, self.surname), c.id)).collect();
+        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(c, self.surname), c.id)).collect();
         v.sort();
         self.rows.clear();
         let mut last = None;
@@ -396,8 +462,14 @@ impl Rubrica {
             self.note = "Compleanno: scrivi giorno/mese/anno, come 15/03/1990".into();
             return;
         };
+        let pulito = |k: u8, s: &str| -> String { if k == 2 { s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect() } else { s.trim().into() } };
+        // Quel che il modulo non mostra resta.
+        let prima = self.book.get(ed.id).cloned().unwrap_or_default();
         let c = Contact {
             id: ed.id,
+            family: if ed.one(0) == prima.name { prima.family } else { String::new() },
+            kinds: ed.f.iter().filter(|f| f.2 != 0).map(|f| (pulito(f.0, &f.1), f.2)).collect(),
+            rest: prima.rest,
             name: ed.one(0),
             org: ed.one(1),
             phones: ed.all(2).map(|s| s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect()).collect(),
@@ -547,7 +619,8 @@ impl Rubrica {
 
     /// Esc e ←: sugli schermi stretti dalla scheda all'elenco.
     fn back(&mut self) -> bool {
-        let b = self.narrow() && self.page || self.dup;
+        let b = self.narrow() && self.page || self.dup || self.conto.is_some();
+        self.conto = None;
         (self.page, self.dup) = (false, false);
         b
     }
@@ -584,12 +657,20 @@ impl Rubrica {
                 }
             }
             Hit::Field(k) => {
-                if let Some(ed) = &mut self.ed {
+                if let Some(c) = &mut self.conto {
+                    c.1 = k;
+                } else if let Some(ed) = &mut self.ed {
                     ed.at = k;
                 }
             }
+            Hit::Label(k) => {
+                if let Some(ed) = &mut self.ed {
+                    ed.label(k);
+                }
+            }
+            Hit::Done if self.conto.is_some() => self.collegato(),
             Hit::Done => self.done(),
-            Hit::Cancel => self.ed = None,
+            Hit::Cancel => (self.ed, self.conto) = (None, None),
             Hit::New => self.new_contact(),
             Hit::Group(i) => {
                 self.group = i.checked_sub(1).and_then(|i| self.groups().get(i).cloned());
@@ -642,6 +723,20 @@ impl Rubrica {
         let (ctrl, alt, shift) = (k & K_CTRL != 0, k & K_ALT != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if let Some((f, at)) = &mut self.conto {
+            match b {
+                13 => self.collegato(),
+                27 => self.conto = None,
+                9 | K_DOWN => *at = (*at + if shift { 2 } else { 1 }) % 3,
+                K_UP => *at = (*at + 2) % 3,
+                8 | K_PAROLA | K_TUTTO => canc(&mut f[*at], b),
+                _ => match ch.filter(|_| !ctrl && f[*at].len() < 200) {
+                    Some(c) => f[*at].push(c),
+                    None => return false,
+                },
+            }
+            return true;
+        }
         if self.ed.is_some() {
             return self.edit_key(b, ch, ctrl, shift);
         }
@@ -662,6 +757,7 @@ impl Rubrica {
             (_, Some('d')) if ctrl => self.fav(),
             (_, Some('z')) if ctrl => self.restore(),
             (_, Some('g')) if ctrl => self.next_group(),
+            (_, Some('k')) if ctrl => self.collega(),
             (13, _) if ctrl => self.goto(0),
             _ if ctrl || alt => return false,
             // Si scrive e si cerca, come in GNOME.
@@ -700,6 +796,11 @@ impl Rubrica {
             (27, _) => self.ed = None,
             (K_DEL, _) if ctrl => self.delete(),
             (_, Some('d' | 'D')) if ctrl => self.fav(),
+            (_, Some('t' | 'T')) if ctrl => {
+                if let Some(ed) = &mut self.ed {
+                    ed.label(ed.at);
+                }
+            }
             _ => {
                 let Some(ed) = &mut self.ed else { return false };
                 let n = ed.f.len();
@@ -737,8 +838,16 @@ impl Rubrica {
             14 => self.next_group(),
             20..=22 => self.goto(id as u8 - 20),
             33 => _ = self.back(),
+            15 => self.collega(),
+            16 => self.sync.ora(),
+            17 => {
+                self.sync.scollega();
+                self.dirty = true;
+                self.note = "Scollegato: i contatti restano qui".into();
+            }
+            30 if self.conto.is_some() => self.collegato(),
             30 => self.done(),
-            31 => self.ed = None,
+            31 => (self.ed, self.conto) = (None, None),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -749,6 +858,9 @@ impl Rubrica {
     pub fn status(&self) -> String {
         if !self.note.is_empty() {
             return self.note.clone();
+        }
+        if self.sync.stato.starts_with("Sincronizz") && !self.sync.stato.starts_with("Sincronizzato") {
+            return self.sync.stato.clone();
         }
         if self.ed.is_some() {
             return "Invio salva, Esc annulla, Tab passa al campo dopo".into();

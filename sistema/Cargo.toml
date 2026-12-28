@@ -7,3 +7,6 @@ edition = "2021"
 [features]
 # Accesa dal kernel x86: `grande!` non include il file, lo prende dal pacco montato all'avvio.
 pacco = []
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }

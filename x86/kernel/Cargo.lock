@@ -599,9 +599,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-conn"
+version = "0.1.0"
+dependencies = [
+ "haiku-net",
+ "rustls",
+ "web",
+]
+
+[[package]]
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-phonecore",
  "haiku-testo",
 ]
@@ -622,6 +633,10 @@ dependencies = [
  "haiku-sistema",
  "hdraw",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-debpkg"
@@ -817,6 +832,7 @@ dependencies = [
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
+ "haiku-conn",
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",
@@ -1075,6 +1091,9 @@ dependencies = [
 [[package]]
 name = "haiku-sistema"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "haiku-sshd"
