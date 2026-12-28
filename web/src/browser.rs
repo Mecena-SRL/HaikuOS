@@ -551,6 +551,19 @@ impl Browser {
             self.active = i;
         }
     }
+    /// Una pagina nuova nella scheda davanti che si carica solo quando la si guarda, come una che dormiva.
+    pub fn lay(&mut self, url: Url) {
+        self.leave(self.active);
+        let t = &mut self.tabs[self.active];
+        (t.address, t.editing) = (url.as_string(), false);
+        t.entries.truncate(t.index + 1);
+        t.entries.push(Entry::new(url.as_string(), None, Security::Internal));
+        t.index = t.entries.len() - 1;
+    }
+    /// Niente in viaggio e nessun worker al lavoro: se non c'è una pagina da guardare, `tick` non serve.
+    pub fn idle(&self) -> bool {
+        self.asks.is_empty() && self.news.is_empty() && self.out.is_empty() && !self.workers.busy() && self.tabs.iter().all(|t| t.coming.is_none())
+    }
     /// Addormenta le schede: via le pagine vive (restano indirizzo, titolo e sorgente). Vero se si è liberato qualcosa;
     /// si riaprono da sole al primo `tick`. Se qualcosa sta arrivando si aspetta.
     pub fn nap(&mut self) -> bool {
@@ -1134,8 +1147,14 @@ impl Browser {
     /// aspettare quello che ha chiesto.
     pub fn stop(&mut self) {
         let t = &mut self.tabs[self.active];
-        if t.coming.is_some() {
-            return t.stay();
+        if let Some(c) = &t.coming {
+            let name = escape_html(&c.url);
+            t.stay();
+            // dietro non c'era una pagina: si dice com'è andata, se no quella che dorme si caricherebbe di nuovo
+            if let Some(e) = t.entries.get_mut(t.index).filter(|e| e.live.is_none() && e.source.is_none()) {
+                e.source = Some(format!("<title>Caricamento interrotto</title><h1>Caricamento interrotto</h1><p><a href=\"{name}\"><code>{name}</code></a></p>"));
+            }
+            return;
         }
         if let Some(it) = t.page_mut() {
             let p = it.host.page;

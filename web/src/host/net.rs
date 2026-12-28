@@ -226,6 +226,10 @@ impl Load {
     pub fn busy(&self) -> usize {
         self.open.len()
     }
+    /// Quante risposte sono arrivate, e quante cose la pagina ha chiesto finora.
+    pub fn progress(&self) -> (u32, u32) {
+        (self.next - self.open.len() as u32, self.next)
+    }
     /// Qualcuno aspetta ancora la risposta a questa?
     pub fn waits(&self, id: u32) -> bool {
         self.open.contains_key(&id)
