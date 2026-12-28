@@ -609,6 +609,8 @@ const EN: &[(&str, &str)] = &[
     ("Elimina la traccia", "Delete track"),
     ("Elimina per sempre", "Delete forever"),
     ("Elimina questa frase", "Delete this phrase"),
+    ("Eliminare per sempre? Non si torna indietro", "Delete forever? This cannot be undone"),
+    ("Eliminati per sempre", "Deleted forever"),
     ("Eliminato per sempre", "Deleted forever"),
     ("Eliminazione annullata.", "Deletion cancelled."),
     ("Elimina…", "Delete…"),

@@ -596,3 +596,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.

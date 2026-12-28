@@ -691,7 +691,8 @@ impl Files {
             if fs.exists(id) && fs.bloccato(id).is_none() && crate::pacchetti::di(fs, id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
-                // Cursore prima dell'estensione.
+                // Scelto il nome senza estensione: scrivendo lo si cambia subito (Dolphin, Explorer, Finder).
+                tf.tutto();
                 if let Some(dot) = name.rfind('.') {
                     if dot > 0 && !fs.node(id).is_dir() {
                         tf.cur = name[..dot].chars().count();
@@ -737,9 +738,17 @@ impl Files {
         }
     }
 
+    /// Per sempre (Maiusc+Canc, o Canc nel Cestino): il sistema chiede prima.
+    fn elimina(&mut self, cx: &mut Ctx) {
+        if !self.pane().sel.is_empty() {
+            cx.reqs.push(Req::Elimina(self.pane().sel.clone()));
+        }
+    }
+
     fn trash_sel(&mut self, cx: &mut Ctx) {
-        if self.pane().dir == cx.fs.trash {
-            return;
+        // Nel Cestino Canc elimina (Dolphin, Explorer, GNOME).
+        if self.pane().sel.iter().any(|&i| cx.fs.exists(i) && cx.fs.nel_cestino(i)) {
+            return self.elimina(cx);
         }
         let sel = core::mem::take(&mut self.pane_mut().sel);
         let moved: Vec<Id> = sel.into_iter().filter(|&id| cx.fs.trash_it(id).map_err(|e| self.err = Some((e.into(), cx.now_ms))).is_ok()).collect();
@@ -888,7 +897,7 @@ impl Files {
         let p = self.pane();
         let cur = p.sel.last().and_then(|s| items.iter().position(|i| i == s));
         let ni = match cur {
-            None => 0,
+            None => if dx > 1 { items.len() - 1 } else { 0 },
             Some(c) if dy != 0 && p.view == View::Icons => {
                 // Su e giù nella griglia, anche tra i gruppi: la cella più vicina della riga accanto.
                 let r = p.cells.iter().find(|x| x.0 == items[c]).map_or(Rect::default(), |x| x.1);
@@ -901,16 +910,32 @@ impl Files {
             }
             Some(c) => (c as i32 + dx + dy).clamp(0, items.len() as i32 - 1) as usize,
         };
-        let id = items[ni];
         if extend {
-            let p = self.pane_mut();
-            if !p.sel.contains(&id) {
-                p.sel.push(id);
-            }
+            self.fino_a(&items, ni);
         } else {
-            self.select_only(id);
+            self.select_only(items[ni]);
         }
-        self.ensure_visible(id);
+        self.ensure_visible(items[ni]);
+    }
+
+    /// Maiusc: l'intervallo dall'àncora a `items[ni]`, che resta in coda (è da lì che si riparte).
+    fn fino_a(&mut self, items: &[Id], ni: usize) {
+        let p = self.pane_mut();
+        let a = p.anchor.filter(|a| p.sel.contains(a)).or(p.sel.last().copied()).and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(ni);
+        p.anchor = Some(items[a]);
+        p.sel = items[a.min(ni)..=a.max(ni)].to_vec();
+        if ni < a {
+            p.sel.reverse();
+        }
+    }
+
+    /// Pag↑ e Pag↓: quante righe stanno in una schermata, meno una.
+    fn pagina(&mut self, cx: &mut Ctx, dy: i32, extend: bool) {
+        let p = self.pane();
+        let n = p.cells.first().map_or(1, |c| p.rect.h / c.1.h.max(1) - 1).max(1);
+        for _ in 0..n {
+            self.move_sel(cx, 0, dy, extend);
+        }
     }
 
     fn ensure_visible(&mut self, id: Id) {
@@ -934,7 +959,7 @@ impl Files {
         self.last_key.1.push(c);
         let pre = crate::fs::lower(&self.last_key.1);
         let items = self.items(cx.fs);
-        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(&cx.fs.node(i).name).starts_with(&pre)) {
+        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(cx.fs.label(i)).starts_with(&pre)) {
             self.select_only(id);
             self.ensure_visible(id);
         }
@@ -2252,13 +2277,16 @@ impl App for Files {
                         Some(i) => {
                             p.sel.remove(i);
                         }
-                        None => p.sel.push(id),
+                        None => {
+                            p.sel.push(id);
+                            p.anchor = Some(id);
+                        }
                     }
                 } else if m.shift {
                     let items = self.items(cx.fs);
-                    let a = self.pane().anchor.and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(0);
-                    let b = items.iter().position(|&i| i == id).unwrap_or(0);
-                    self.pane_mut().sel = items[a.min(b)..=a.max(b)].to_vec();
+                    if let Some(b) = items.iter().position(|&i| i == id) {
+                        self.fino_a(&items, b);
+                    }
                 } else {
                     if !self.pane().sel.contains(&id) {
                         self.select_only(id);
@@ -2590,6 +2618,10 @@ impl App for Files {
             Key::Right => self.move_sel(cx, 1, 0, m.shift),
             Key::Up => self.move_sel(cx, 0, -1, m.shift),
             Key::Down => self.move_sel(cx, 0, 1, m.shift),
+            Key::Home => self.move_sel(cx, -(1 << 20), 0, m.shift),
+            Key::End => self.move_sel(cx, 1 << 20, 0, m.shift),
+            Key::PgUp => self.pagina(cx, -1, m.shift),
+            Key::PgDn => self.pagina(cx, 1, m.shift),
             Key::Enter => {
                 if let Some(&s) = sel.first() {
                     self.open_item(cx, s);
@@ -2603,6 +2635,7 @@ impl App for Files {
                     cx.reqs.push(Req::QuickLook(s));
                 }
             }
+            Key::Delete if m.shift => self.elimina(cx),
             Key::Backspace | Key::Delete if cmd || k == Key::Delete => self.trash_sel(cx),
             // Indietro (Dolphin, Windows).
             Key::Backspace => self.back(),
@@ -2847,6 +2880,7 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
+            217 => self.elimina(cx),
             216 => {
                 if let Some((a, b)) = self.paragonabili {
                     cx.reqs.push(Req::Confronta(a, b));
@@ -2929,6 +2963,7 @@ impl App for Files {
                 v.push(MenuItem::sep());
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
+                    v.push(MenuItem::new("Elimina per sempre", "Canc", 217).sym(Sym::Trash));
                 } else {
                     v.push(MenuItem::new("Taglia", "Ctrl X", 110).sym(Sym::Cut));
                     v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Copy));
