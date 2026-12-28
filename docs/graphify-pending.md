@@ -663,13 +663,22 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
+- Processo isolato per i driver: `x86/kernel/src/{processo,driver}.rs`, `drv/abi.rs`, `paging::big_space` (anche registri a 4 KB), `user::run_driver`, `apps/driver-prova/`, `x86/scripts/test-driver.sh`, `docs/driver-processo.md`.
 - APFS controllo/formato/scrittura (`fs/mac/src/apfs_*.rs`), XFS formato e riparazione (`fs/linux/src/xfs/`), Btrfs riparazione, ext2/3 `format_as`.
 - 2026-12-28 Pizzico a due dita: `usb/src/trackpad.rs` (PIZZICO), `desk/src/desk/dita.rs`, `x86/kernel/src/usbhid.rs` (Ctrl e rotella); a Foto col bit 8 di `rotella` (`apps/iso.rs`).
 - 2026-12-28 App Linux e Windows su tutti i core (docs/compat-layer.md §0, «Su tutti i core»): `cushion/src/lib.rs` (`Session::{tables,drive}`, `Task::{hot,trap}`, `Machine::{crew,together}`), `x86/kernel/src/linux.rs` (`turn`, `job`, `Cpu3::together`, `speed`), pagine per core sempre nella finestra (`kpti::{window,entry}`), `unimem::AWAY` un bit a core; prova `apps/linux/coro.s`.
 
 - USB: tasti multimediali «consumer» (`hid::media` e `extra_if` in `usb/src/hid.rs`, secondo endpoint della tastiera in `x86/kernel/src/usbhid.rs`).
 - 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
+- 2026-12-28 Testo: `apps/testocore/src/forma.rs` (codifiche UTF-8/UTF-16/Windows-1252, CRLF, binari e file oltre 1 MB non aperti); `desk/src/importa.rs::di_testo` manda i testi in altre codifiche a Testo.
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
+- 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
+- 28/12: `apps/avventura` (nuova): `games/rpg` come app in finestra con `apps/gioco.rs` (salvataggio della posizione e della squadra), in «Giochi».
+- 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
+
+- `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.

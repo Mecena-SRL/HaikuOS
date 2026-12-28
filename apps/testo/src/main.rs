@@ -13,6 +13,7 @@ mod pila;
 mod kit;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_testo::forma::{leggi, MAX_FILE};
 use haiku_testo::Testo;
 use kit::*;
 
@@ -56,20 +57,23 @@ fn ask(out: &mut Out, op: u8, h: u8, off: u32) -> Option<&[u8]> {
     Some(&out.cmds[..n])
 }
 
-/// Legge tutto il file `h` dato dall'utente.
-fn load(out: &mut Out, h: u8) -> Option<String> {
+/// Legge tutto il file `h` dato dall'utente (non oltre quel che Testo apre).
+fn load(out: &mut Out, h: u8) -> Option<Vec<u8>> {
     let mut v = Vec::new();
     loop {
         let b = ask(out, 1, h, v.len() as u32)?;
         v.extend_from_slice(b);
-        if b.len() < 4096 {
-            return String::from_utf8(v).ok();
+        if b.len() < 4096 || v.len() > MAX_FILE {
+            return Some(v);
         }
     }
 }
 
 /// Salva: al primo salvataggio senza file ne crea uno nuovo in Documenti.
-fn save(out: &mut Out, t: &Testo, doc: &mut Doc) {
+fn save(out: &mut Out, t: &mut Testo, doc: &mut Doc) {
+    if t.muto {
+        return;
+    }
     if doc.h == 0 {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
         d.req(5, 0, "Senza titolo.txt".as_bytes(), 0, &[], &mut out.reply);
@@ -78,9 +82,9 @@ fn save(out: &mut Out, t: &Testo, doc: &mut Doc) {
             _ => return,
         }
     }
-    let t = t.text();
+    let v = t.bytes();
     let mut off = 0;
-    for part in t.as_bytes().chunks(4000).chain(t.is_empty().then_some(&b""[..])) {
+    for part in v.chunks(4000).chain(v.is_empty().then_some(&b""[..])) {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
         d.req(2, doc.h, b"", off, part, &mut out.reply);
         if d.file_wait(&mut out.reply).is_none() {
@@ -90,7 +94,7 @@ fn save(out: &mut Out, t: &Testo, doc: &mut Doc) {
     }
     doc.dirty = false;
     if doc.base.is_some() {
-        doc.base = Some(t);
+        doc.base = Some(t.text());
     }
 }
 
@@ -115,7 +119,7 @@ extern "C" fn vai() -> ! {
         }
         let Some(k) = next_key(&mut out.reply) else {
             if doc.dirty && now(&mut out.reply).wrapping_sub(doc.at) > 800 {
-                save(out, &t, &mut doc);
+                save(out, &mut t, &mut doc);
             }
             call(&IDLE, &mut out.reply);
             redraw = false;
@@ -124,7 +128,8 @@ extern "C" fn vai() -> ! {
         let volte = t.esegui;
         if k == K_OPEN | doc.h as u32 && doc.base.is_some() {
             // L'altra metà del foglio diviso ha salvato lo stesso documento.
-            if let Some(text) = load(out, doc.h) {
+            if let Some(Ok((text, forma))) = load(out, doc.h).map(leggi) {
+                t.forma = forma;
                 let base = doc.base.take().filter(|_| doc.dirty).map(|b| Testo::new(&b, ""));
                 t.riprendi(&Testo::new(&text, ""), base.as_ref());
                 doc.base = Some(text);
@@ -133,15 +138,20 @@ extern "C" fn vai() -> ! {
             // Il file scelto dall'utente (anche mentre ne ha già uno: prima salva quello); il
             // nome dice la lingua del codice.
             if doc.dirty {
-                save(out, &t, &mut doc);
+                save(out, &mut t, &mut doc);
             }
             doc.h = k as u8;
-            let text = load(out, doc.h).unwrap_or_default();
-            doc.base = doc.base.map(|_| text.clone());
+            let bytes = load(out, doc.h);
             let name = ask(out, 3, doc.h, 0).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
             let m = t.m;
             let (suggerisce, rivede, dorme) = (t.suggerisce, t.rivede, t.dorme);
-            t = Testo::new(&text, &name);
+            // Se la lettura non riesce non si scrive sopra quel che c'è.
+            t = match bytes {
+                Some(b) => Testo::apri(b, &name),
+                None => Testo::chiuso("Non riesco a leggere questo file."),
+            };
+            let text = t.text();
+            doc.base = doc.base.map(|_| text.clone());
             t.segna(text);
             (t.suggerisce, t.rivede, t.dorme, t.esegui) = (suggerisce, rivede, dorme, volte);
             t.resize(m);
@@ -150,13 +160,13 @@ extern "C" fn vai() -> ! {
         } else if k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
             // Si va a scrivere altrove, o si chiude: si salva subito.
             if doc.dirty {
-                save(out, &t, &mut doc);
+                save(out, &mut t, &mut doc);
             }
             doc.base.get_or_insert_with(|| t.text());
         }
         if t.esegui != volte && doc.dirty {
             // Il sistema esegue quel che trova nel file.
-            save(out, &t, &mut doc);
+            save(out, &mut t, &mut doc);
         }
         redraw = true;
     }

@@ -26,7 +26,8 @@ mkfs.hfsplus -v MELA build/usb-hfs.img >/dev/null || { echo "FALLITO mkfs.hfsplu
 for k in ntfs ext4 btrfs hfs; do
   CHIAVETTE+=(-drive "file=build/usb-$k.img,format=raw,if=none,id=$k" -device "usb-storage,bus=xhci.0,drive=$k,id=u$k")
 done
-sha256sum build/usb-{fat12,fat16,fat32,exfat,ntfs,ext4,btrfs,hfs}.img >build/usb-file.sha
+# Su exFAT, NTFS, ext4 e HFS+ il servizio scrive un file; le altre restano identiche.
+sha256sum build/usb-{fat12,fat16,fat32,btrfs}.img >build/usb-file.sha
 cp build/usb-fat32.img build/usb-dopo.img
 
 timeout 400 qemu-system-x86_64 -smp 4 -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot -nic none \
@@ -81,7 +82,7 @@ EOF
 kill "$QEMU_PID" 2>/dev/null
 wait "$QEMU_PID" 2>/dev/null
 
-grep -aE "^\[usb\] (volume|chiavetta|staccat|aperto|letto|non letto)|PANIC|ECCEZIONE" $F
+grep -aE "^\[usb\] (volume|chiavetta|staccat|aperto|letto|non letto|scrittura|riletta)|PANIC|ECCEZIONE" $F
 echo "--- verifica ---"
 fail=0
 check() { # $1 = riga attesa, $2 = volte almeno
@@ -114,6 +115,16 @@ for n, b in [("Leggimi.txt", "Ciao dalla chiavetta.\nPerché no?\n".encode()),
     print(f"[usb] letto {n} byte {len(b)} somma {fnv(b):08x}")
 EOF
 )
+for v in "Chiavetta è" WINDOWS LINUX MELA; do check "[usb] scrittura $v: fatta"; done
+check "[usb] scrittura BTR: rifiutata"
+python3 -c 'import sys; sys.stdout.buffer.write(bytes((i // 512 + 1) & 255 for i in range(100000)))' >build/scritto.bin
+ok() { if "${@:2}" >/dev/null 2>&1; then echo "OK    $1"; else echo "FALLITO $1"; fail=1; fi; }
+# exFAT sta in GPT: fsck vuole la sola partizione.
+python3 -c 'import struct; d=open("build/usb-exfat.img","rb").read(); a,b=struct.unpack_from("<QQ",d,1056); open("build/usb-p.img","wb").write(d[a*512:(b+1)*512])'
+ok "exFAT sano" fsck.exfat -n build/usb-p.img
+ok "NTFS sano e uguale" sh -c 'ntfsfix -n build/usb-ntfs.img && ntfscat build/usb-ntfs.img scritto.bin | cmp - build/scritto.bin'
+ok "ext4 sano e uguale" sh -c 'e2fsck -fn build/usb-ext4.img && debugfs -R "cat /scritto.bin" build/usb-ext4.img | cmp - build/scritto.bin'
+ok "HFS+ sano" fsck.hfsplus -fn build/usb-hfs.img
 if sha256sum --quiet -c build/usb-file.sha; then echo "OK    chiavette non modificate"; else echo "FALLITO chiavette modificate"; fail=1; fi
 if grep -aqE "PANIC|ECCEZIONE" $F; then echo "FALLITO panico"; fail=1; fi
 # Immagine normale per gli altri test.

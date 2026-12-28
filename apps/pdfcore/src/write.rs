@@ -51,7 +51,7 @@ pub fn put(out: &mut Vec<u8>, o: &Obj, depth: u8) {
     }
 }
 
-struct W<'a>(&'a mut Vec<u8>);
+pub struct W<'a>(pub &'a mut Vec<u8>);
 impl Write for W<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.0.extend_from_slice(s.as_bytes());

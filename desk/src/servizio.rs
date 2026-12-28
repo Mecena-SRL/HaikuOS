@@ -10,7 +10,7 @@ pub enum Modo {
     Modifica,
 }
 
-/// Percorsi `casa:/Documents/a.txt`. Un pezzo è al più 1 MB; `scrivi` in `Nuovo` e `Sostituisci` va
+/// Percorsi `casa:/Documents/a.txt` o `<volume>:/…` (chiavette). Un pezzo è al più 1 MB; `scrivi` in `Nuovo` e `Sostituisci` va
 /// solo in coda, e il file compare solo con `chiudi(h, true)`.
 #[derive(Clone, Copy)]
 pub struct Servizio {
@@ -20,6 +20,6 @@ pub struct Servizio {
     pub scrivi: fn(u64, u64, &[u8]) -> bool,
     pub misura: fn(u64) -> Option<u64>,
     pub chiudi: fn(u64, bool) -> bool,
-    /// (liberi, totali) del volume di casa.
-    pub spazio: fn() -> Option<(u64, u64)>,
+    /// (liberi, totali) di un volume: `casa:` o `<volume>:`.
+    pub spazio: fn(&str) -> Option<(u64, u64)>,
 }
