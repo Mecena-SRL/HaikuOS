@@ -1,0 +1,11 @@
+[package]
+name = "a32"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Il processore ARM7TDMI (ARMv4T: ARM e Thumb) fatto da noi, un'istruzione alla volta. Serve ai giochi del Game Boy Advance."
+
+[profile.release]
+opt-level = 3
+
+[workspace]

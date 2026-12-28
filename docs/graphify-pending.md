@@ -802,6 +802,7 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 - 28/12 Anteprima: documents::docx, File op 28 (PDF in Word), voce «Esporta in Word» in apps/pagine.
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
+- 28/12 Console d'epoca: `apps/a32` (ARM7TDMI), `apps/retro` (Game Boy Advance, `psg.rs`), `apps/console`, `AppKind::Console` (`desk` app.rs, exe.rs `is_console`, apps/iso.rs `CONSOLE`), `docs/console.md`.
 - 28/12: AAC per le cuffie Bluetooth: `Codec` in `bt/src/classic.rs`, `Music` in `haudio/src/blue.rs`, `AacEncoder::{push,step}` in `prisma/src/audio/aac/enc.rs`; `haudio` ora dipende sempre da `prisma` (tolta la feature `gm`).
 - Stato di rete e VPN fuori dal kernel: `desk/src/net.rs` (`in_testo`/`da_testo`), chiamata 0x13D.
 - 28/12: `apps/dos/src/win16.rs` (nuovo): caricatore NE e le prime funzioni di Windows 3.1; `exe::is_dos` prende anche i NE.

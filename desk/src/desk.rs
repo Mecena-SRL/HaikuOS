@@ -1351,6 +1351,7 @@ impl Desk {
             // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
             AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
             AppKind::Dos => Box::new(apps::iso::Iso::with_file(apps::iso::DOS, file)),
+            AppKind::Console => Box::new(apps::iso::Iso::with_file(apps::iso::CONSOLE, file)),
             AppKind::Chess => Box::new(apps::iso::Iso::with_file(15, None)),
             AppKind::Cards => Box::new(apps::iso::Iso::with_file(16, None)),
             AppKind::Wilkanoid => Box::new(apps::iso::Iso::with_file(17, None)),
@@ -9573,6 +9574,7 @@ fn app_desc(k: AppKind) -> &'static str {
     match k {
         AppKind::Files => "Gestore di file",
         AppKind::Dos => "Programmi e giochi del DOS",
+        AppKind::Console => "I giochi delle console d'epoca",
         AppKind::Photos => "Galleria fotografica",
         AppKind::Music => "Lettore audio e video",
         AppKind::Preview => "Visualizzatore di immagini",
