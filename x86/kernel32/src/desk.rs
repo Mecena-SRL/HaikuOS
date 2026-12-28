@@ -12,11 +12,17 @@ fn now() -> Time {
     Time { year, month, day, hour, min, sec }
 }
 
-pub fn run(fb: Fb) -> ! {
+pub fn run(fb: Fb, salva: bool) -> ! {
     let mut dec = Ps2::new();
     dec.wheel = init_ps2();
     let mut d = Desk::new(fb.w as i32, fb.h as i32, if fb.w >= 2560 { 512 } else { 256 });
     d.set_time(now());
+    if salva {
+        d.office_store = Some(crate::disco::write);
+        for (name, data) in crate::disco::files() {
+            d.fs.documento(name, data);
+        }
+    }
     let mut px = vec![0u32; fb.w * fb.h];
     serial("[ok] scrivania avviata\r\n");
     let (mut next, mut sec, mut shown) = (0u32, 60, false);

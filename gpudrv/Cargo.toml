@@ -10,8 +10,15 @@ haiku-nvgr = { path = "../nvgr" }
 haiku-virtio = { path = "../virtio" }
 
 [dev-dependencies]
+# Il motore 2D: le schede finte dipingono anche la scrivania.
+hdraw = { path = "../hdraw" }
+hvideo = { path = "../hvideo" }
 h3d = { path = "../h3d" }
 haudio = { path = "../haudio" }
 blake2 = { version = "0.10", default-features = false }
 
 [workspace]
+
+# Le schede finte eseguono programmi veri: senza ottimizzare ci mettono minuti. I controlli sui conti restano.
+[profile.dev]
+opt-level = 2

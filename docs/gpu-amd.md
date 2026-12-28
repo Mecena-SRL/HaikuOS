@@ -98,7 +98,7 @@ Da verificare sulla scheda: se sul MacBook il processore di sicurezza è ancora 
 QEMU non imita nessuna GPU AMD: il banco è una scheda finta, severa, per 48 modelli: cinque di RDNA 1, otto di RDNA 2, tre Vega, sei Ryzen dal 2000 al 5000 e ventisei prima delle Vega (`tests/amd/early.rs`, e `first.rs` per i sei della prima GCN).
 
 - Il processore di sicurezza vuole ogni firmware al momento giusto e nel posto giusto. Ciò che la CPU scrive nella memoria della scheda arriva solo quando lo si spinge. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. Comandi e registri si leggono dai bit, e i programmi girano nel simulatore del §3.
-- Dodici prove: le dieci uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
+- Quindici prove: le tredici uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
 - 950 guasti messi apposta nel driver, uno per volta: 880 scoperti. Per gli altri o si è tolto codice che non serviva, o si sono rese più severe le prove: ora si vedono tutti, tranne dieci che non cambiano niente.
 - I valori attesi dei registri vengono dai nomi e dai campi di Linux, non dal driver.
 - In QEMU il kernel apre i sei archivi e ne riconosce le impronte: da 0,02 a 0,5 secondi ciascuno, sull'emulatore.

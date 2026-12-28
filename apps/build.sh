@@ -58,6 +58,9 @@ for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos
     n=${g%-finestra} # dos-finestra si chiama dos
     cp $g/target/x86_64-scrivania/release/$n bin/$n-x86_64.elf
 done
+# Proiettore: come i giochi, coi codec di sistema.
+(cd proiettore && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
+cp proiettore/target/x86_64-scrivania/release/proiettore bin/proiettore-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 for p in "ciao -T linux/linux.ld" muro eco vettori coro; do
     set -- $p

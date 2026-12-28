@@ -122,3 +122,4 @@ Verifica hardware del microkernel (9/12/2026): `docs/kernel-audit.md` §8, mappa
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 28/12, Contatti: CardDAV (`apps/contatticore/src/sync.rs` sopra `davcore` e `accountcore`), permesso di rete; `x86/scripts/test-contatti.sh` usa `tools/dav-prova.py` in TLS.
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
+- 28/12, Contatti: `testata`/`posa` (`apps/testocore`): foglio basso e stretto con tre o più comandi → vanno sotto il nome (Contatti, Telefono, Messaggi); la rete di Contatti è quella comune `apps/rete.rs`.
