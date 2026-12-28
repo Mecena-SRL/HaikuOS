@@ -1,6 +1,6 @@
 //! Il processore x86 a 16 e 32 bit: modo reale e segmenti protetti. Solo il processore: memoria e porte le dà `Bus`,
 //! tutto il resto (BIOS, DOS, schede) sta fuori. `step` esegue un'istruzione e dice quando serve chi lo ospita.
-//! Non ci sono: virgola mobile (D8-DF danno `Fault(7)`), paginazione, istruzioni di sistema, controllo dei limiti.
+//! Non ci sono: virgola mobile (D8-DF non fanno niente, come senza coprocessore), paginazione, istruzioni di sistema, controllo dei limiti.
 #![no_std]
 
 mod ops;
@@ -20,7 +20,7 @@ pub enum Stop {
     Int(u8),
     /// `HLT`: aspetta un'interruzione.
     Halt,
-    /// Errore (0 divisione, 6 istruzione sconosciuta, 7 virgola mobile, 11 e 13 segmento): `ip` resta sull'istruzione.
+    /// Errore (0 divisione, 6 istruzione sconosciuta, 11 e 13 segmento): `ip` resta sull'istruzione.
     Fault(u8),
 }
 pub type Step = Result<(), Stop>;
