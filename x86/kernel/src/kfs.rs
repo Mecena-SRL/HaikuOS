@@ -10,7 +10,7 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::usbvol;
-use crate::atadisk::{blank, AtaDisk};
+use crate::atadisk::{classify, AtaDisk, Place, Role};
 use crate::carta::{self, name_ok as carta_name, CARTA, CARTA_MAX};
 use crate::{blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
@@ -25,7 +25,6 @@ use kintsugi::dev::DevError;
 use kintsugi::acl;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
-use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
 use haiku_desk::apps::diapason::{consegna, nastri, suoni};
 use core::cell::{Cell, RefCell};
@@ -236,49 +235,6 @@ fn seed() -> Vec<u8> {
     s
 }
 
-/// Ruolo di un dispositivo (disco intero o partizione) per il pool di sistema.
-enum Role {
-    /// Contiene già un pool Kintsugi.
-    Member(Box<dyn BlockDevice>),
-    /// Vuoto: si può formattare.
-    Blank(Box<dyn BlockDevice>),
-    /// Dati sconosciuti: non si tocca.
-    Foreign,
-}
-
-/// Dove sta un dispositivo candidato: disco (indice in `disks`) e partizione (GUID) o disco intero.
-type Place = (usize, Option<[u8; 16]>);
-
-/// Esamina un disco: partizioni Kintsugi della GPT, oppure disco intero.
-fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
-    let gpt = part::read_gpt(&mut **e.dev.borrow_mut());
-    if let Some(parts) = gpt {
-        for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.is_kintsugi()) {
-            let Some(mut s) = Slice::new(e.dev.clone(), p) else { continue };
-            let label = format!("{}p{}", e.name, i + 1);
-            let place = (idx, Some(p.guid));
-            if part::has_pool(&mut s) {
-                out.push((label, place, Role::Member(Box::new(s))));
-            } else if blank(&mut s) {
-                out.push((label, place, Role::Blank(Box::new(s))));
-            } else {
-                out.push((label, place, Role::Foreign));
-            }
-        }
-        return;
-    }
-    let blocks = e.dev.borrow().blocks();
-    let mut s = Slice { dev: e.dev.clone(), start: 0, blocks };
-    let place = (idx, None);
-    if part::has_pool(&mut s) {
-        out.push((e.name.clone(), place, Role::Member(Box::new(s))));
-    } else if blank(&mut s) {
-        out.push((e.name.clone(), place, Role::Blank(Box::new(s))));
-    } else {
-        out.push((e.name.clone(), place, Role::Foreign));
-    }
-}
-
 /// Monta il pool di sistema dai dispositivi che ne fanno parte. Se non c'è, lo crea su **un**
 /// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
@@ -317,7 +273,7 @@ pub fn boot() {
     let t0 = timer::now_us();
     let mut roles = Vec::new();
     for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
-        classify(i, e, &mut roles);
+        classify(i, &e.name, &e.dev, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
     let foreign = names(|r| matches!(r, Role::Foreign), &roles);
@@ -2179,22 +2135,7 @@ pub fn home(name: &str, op: HomeOp) -> Home {
     let s = st();
     let Some(p) = s.pool.as_mut() else { return Home::Opened };
     let (fs, dir) = (s.fs, format!("/Users/{}", name));
-    let r = match op {
-        HomeOp::Open(pw) => match p.vault_slots(fs, &dir) {
-            Ok(_) => p.unlock(fs, &dir, pw.as_bytes()).map(|_| None),
-            Err(_) => home_create(p, fs, &dir, pw),
-        },
-        HomeOp::Reset { key, new } => p
-            .unlock(fs, &dir, key.as_bytes())
-            .or_else(|e| normalize(key).ok_or(e).and_then(|k| p.unlock(fs, &dir, k.as_bytes())))
-            .and_then(|_| p.rekey_vault(fs, &dir, 0, new.as_bytes()))
-            .map(|_| None),
-        HomeOp::Password(pw) => match p.vault_slots(fs, &dir) {
-            Ok(n) => p.rekey_vault(fs, &dir, 0, pw.as_bytes()).and_then(|_| if n < 2 && !pw.is_empty() { recovery(p, fs, &dir).map(Some) } else { Ok(None) }),
-            Err(_) => home_create(p, fs, &dir, pw),
-        },
-    };
-    let r = r.and_then(|k| p.save().map(|_| k));
+    let r = carta::casa(p, fs, &dir, op);
     match r {
         Ok(k) => {
             kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
@@ -2211,32 +2152,6 @@ pub fn home(name: &str, op: HomeOp) -> Home {
             Home::Refused
         }
     }
-}
-
-/// Crea la casa cifrata. Alla prima casa i documenti di prima (`/carta`) entrano nella casa.
-fn home_create(p: &mut Pool, fs: DsId, dir: &str, pw: &str) -> Result<Option<String>, Error> {
-    p.mkdir_all(fs, dir)?;
-    p.seal(fs, dir, pw.as_bytes(), None)?;
-    let docs = format!("{}/Documents", dir);
-    p.mkdir(fs, &docs)?;
-    for e in p.readdir(fs, CARTA).unwrap_or_default() {
-        let old = format!("{}/{}", CARTA, e.name);
-        if let Ok(b) = p.read_file(fs, &old) {
-            p.write_file(fs, &format!("{}/{}", docs, e.name), &b)?;
-            p.unlink(fs, &old)?;
-        }
-    }
-    kprintln!(&format!("[ok] {} creata e cifrata", dir));
-    if pw.is_empty() { Ok(None) } else { recovery(p, fs, dir).map(Some) }
-}
-
-/// Chiave di recupero nuova nel posto 1 della casa (mai scritta in chiaro, né sulla seriale).
-fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
-    let mut b = [0u8; 15];
-    b.copy_from_slice(&crate::rng::bytes32()[..15]);
-    let k = haiku_accounts::recovery::format(&b);
-    p.rekey_vault(fs, dir, 1, normalize(&k).unwrap_or_default().as_bytes())?;
-    Ok(k)
 }
 
 // --------------------------------------------------------------------- manutenzione
