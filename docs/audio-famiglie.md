@@ -37,7 +37,7 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 |---|---|---|---|---|---|
 | Dentro il PC | Intel HDA con Realtek, Conexant, Analog Devices, IDT, VIA, C-Media | no | FreeBSD, OpenBSD, Haiku-OS | tutto | fatto |
 | Dentro il PC | AC97 Intel, SiS, NVIDIA, AMD | no | OpenBSD | tutto | fatto |
-| Dentro il PC | HDMI e DisplayPort | no | nouveau, i915 e amdgpu di Linux (MIT) | tutto | NVIDIA 2012-2017, Intel 2012-2023 e AMD 2012-2024 fatti; GTX 16, RTX e RX 9000 2 |
+| Dentro il PC | HDMI e DisplayPort | no | nouveau, i915 e amdgpu di Linux (MIT) | tutto | NVIDIA 2012-2022, Intel 2012-2023 e AMD 2012-2024 fatti; RTX 40 e RX 9000 2 |
 | Dentro il PC | Cirrus CS4206 e CS4208 dei Mac, 2009-2017 | no | FreeBSD, OpenBSD, manuale pubblico; Linux, fatti | tutto | fatto |
 | Dentro il PC | Cirrus CS8409 dei Mac 2016-2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
 | Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | 2 |

@@ -704,3 +704,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12: `apps/citta` (nuova, «Impero»): `games/citybuilder` in finestra, salvato come seme e mosse; `apps/mate.rs` per le funzioni con la virgola.
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
+- 28/12 Suono dei monitor su GTX 16, RTX 20 e RTX 30: `Map` (`KEPLER`, `VOLTA`) in `gpudrv/src/nvidia/sound.rs`; `rom.rs` legge anche la ROM di Ampere.
