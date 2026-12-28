@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, nel formato di `desk/src/apps/iso.rs` (`paint_cmds`,
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{item, label, line, menu, put_str, rect, tasto, verb, CIFRA, FIELD, INCAVATO, RED, TEXT, TEXT2, TEXT3};
+use haiku_testo::draw::{appunti, COPIA, INCOLLA, item, label, line, menu, put_str, rect, tasto, verb, CIFRA, FIELD, INCAVATO, RED, TEXT, TEXT2, TEXT3};
 
 /// Che cosa fa un tasto.
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +18,8 @@ pub enum Act {
     Angle,
     /// Memoria: 0 azzera, 1 richiama, 2 aggiunge, 3 toglie.
     Mem(u8),
+    /// Base del programmatore.
+    Base(u32),
 }
 use Act::*;
 
@@ -37,6 +39,27 @@ const SCI: [[(&str, Act); 2]; 20] = [
     [("ln", Fun("ln")), ("e^x", Ins("e^("))], [("log", Fun("log")), ("10^x", Ins("10^("))], [("√", Fun("√")), ("cbrt", Fun("cbrt"))], [("x²", Ins("²")), ("x³", Ins("³"))],
     [("x^y", Ins("^")), ("x^y", Ins("^"))], [("1/x", Ins("^(−1)")), ("1/x", Ins("^(−1)"))], [("π", Ins("π")), ("π", Ins("π"))], [("e", Ins("e")), ("e", Ins("e"))],
     [("MC", Mem(0)), ("MC", Mem(0))], [("MR", Mem(1)), ("MR", Mem(1))], [("M+", Mem(2)), ("M+", Mem(2))], [("M−", Mem(3)), ("M−", Mem(3))],
+];
+
+/// Le righe del programmatore: nome e base.
+pub const BASES: [(&str, u32); 4] = [("HEX", 16), ("DEC", 10), ("OCT", 8), ("BIN", 2)];
+
+/// La tastiera del programmatore, sei colonne (le lettere scrivono solo in base 16); «=» ne prende tre.
+const PROG: [(&str, Act, u8); 34] = [
+    ("AND", Ins(" AND "), 3), ("OR", Ins(" OR "), 3), ("XOR", Ins(" XOR "), 3), ("NOT", Ins("NOT "), 3), ("<<", Ins("<<"), 3), (">>", Ins(">>"), 3),
+    ("A", Ins("A"), 0), ("B", Ins("B"), 0), ("(", Ins("("), 3), (")", Ins(")"), 3), ("mod", Ins(" mod "), 3), ("÷", Ins("÷"), 1),
+    ("C", Ins("C"), 0), ("D", Ins("D"), 0), ("7", Ins("7"), 0), ("8", Ins("8"), 0), ("9", Ins("9"), 0), ("×", Ins("×"), 1),
+    ("E", Ins("E"), 0), ("F", Ins("F"), 0), ("4", Ins("4"), 0), ("5", Ins("5"), 0), ("6", Ins("6"), 0), ("−", Ins("−"), 1),
+    ("AC", Clear, 3), ("⌫", Back, 3), ("1", Ins("1"), 0), ("2", Ins("2"), 0), ("3", Ins("3"), 0), ("+", Ins("+"), 1),
+    ("±", Neg, 3), ("00", Ins("00"), 0), ("0", Ins("0"), 0), ("=", Eval, 2),
+];
+
+/// Le conversioni del menu «Converti»: da, a, parola.
+pub const CONVERT: [(&str, &str, &str); 14] = [
+    ("km", "mi", "Chilometri in miglia"), ("mi", "km", "Miglia in chilometri"), ("cm", "pollici", "Centimetri in pollici"), ("pollici", "cm", "Pollici in centimetri"),
+    ("kg", "lb", "Chili in libbre"), ("lb", "kg", "Libbre in chili"), ("°c", "°f", "Gradi Celsius in Fahrenheit"), ("°f", "°c", "Gradi Fahrenheit in Celsius"),
+    ("l", "gal", "Litri in galloni"), ("kmh", "mph", "km/h in miglia orarie"), ("mq", "ha", "Metri quadri in ettari"), ("gb", "gib", "GB in GiB"),
+    ("bar", "psi", "Bar in psi"), ("kwh", "kcal", "kWh in kcal"),
 ];
 
 pub struct Cell {
@@ -72,8 +95,12 @@ impl Calcolatrice {
         let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
         let row = self.m.lh + 2;
         // Una o due tastiere: affiancate se c'è posto, se no una sopra l'altra.
-        let side = self.sci && w >= 440;
-        let r = if self.sci && !side { 10 } else { 5 };
+        let side = self.view == 1 && w >= 440;
+        let r = match self.view {
+            1 if !side => 10,
+            2 => 6,
+            _ => 5,
+        };
         // Margine, spazio fra i tasti, margine in alto nel quadro, margine dell'espressione e corpo
         // grande dell'espressione (l'altezza del quadro non cambia scrivendo). Se i tasti non ci
         // stanno a 16 punti si stringe tutto.
@@ -91,9 +118,12 @@ impl Calcolatrice {
         let pref = fs * 3;
         let spare = rest - (r * pref + (r - 1) * gk);
         // Sei righe di cronologia se ci stanno; i tasti crescono fino al doppio, poi cresce la cronologia.
-        let mut rows = if spare >= 2 * row { (spare / row).min(6) } else { 0 };
+        // Il programmatore mostra sempre le quattro basi (il binario anche su due righe), se i
+        // tasti restano almeno di 8 punti.
+        let prog = self.view == 2 && rest - 5 * row - (r - 1) * gk >= r * 8;
+        let mut rows = if prog { 5 } else if self.view != 2 && spare >= 2 * row { (spare / row).min(6) } else { 0 };
         let kh = ((rest - rows * row - (r - 1) * gk) / r).clamp(8, pref * 2);
-        if kh == pref * 2 {
+        if kh == pref * 2 && self.view != 2 {
             rows = ((rest - r * kh - (r - 1) * gk) / row).clamp(rows, 14);
         }
         let rows = rows as usize;
@@ -103,30 +133,38 @@ impl Calcolatrice {
         // Le tastiere.
         let y0 = card[1] + card[3] + gk;
         let mut keys = Vec::new();
-        let mut panel = |px: i32, py: i32, pw: i32, sci: bool, inv: bool, rad: bool| {
-            let kw = (pw - 3 * gk) / 4;
-            for i in 0..20usize {
-                let (c, k) = ((i % 4) as i32, (i / 4) as i32);
-                let r = [px + c * (kw + gk), py + k * (kh + gk), if c == 3 { px + pw - (px + c * (kw + gk)) } else { kw }, kh];
-                let (text, act, tone) = if sci {
-                    let (text, act) = SCI[i][inv as usize];
-                    let text = if act == Angle && rad { "Rad" } else { text };
-                    (text, act, if act == Inv && inv { 2 } else { 3 })
-                } else {
-                    PAD[i]
+        let mut panel = |px: i32, py: i32, pw: i32, kind: u8, inv: bool, rad: bool| {
+            let cols: usize = if kind == 2 { 6 } else { 4 };
+            let n = cols as i32;
+            let kw = (pw - (n - 1) * gk) / n;
+            for i in 0..if kind == 2 { PROG.len() } else { 20 } {
+                let (c, k) = ((i % cols) as i32, (i / cols) as i32);
+                // L'ultimo di ogni riga (e l'«=» del programmatore) arriva al bordo.
+                let last = c == n - 1 || kind == 2 && i + 1 == PROG.len();
+                let r = [px + c * (kw + gk), py + k * (kh + gk), if last { pw - c * (kw + gk) } else { kw }, kh];
+                let (text, act, tone) = match kind {
+                    2 => PROG[i],
+                    1 => {
+                        let (text, act) = SCI[i][inv as usize];
+                        let text = if act == Angle && rad { "Rad" } else { text };
+                        (text, act, if act == Inv && inv { 2 } else { 3 })
+                    }
+                    _ => PAD[i],
                 };
                 keys.push(Cell { r, act, text, tone });
             }
         };
-        if side {
-            let pw = (w - 2 * pad - 2 * gk) / 2;
-            panel(pad, y0, pw, true, self.inv, self.rad);
-            panel(pad + pw + 2 * gk, y0, w - 2 * pad - pw - 2 * gk, false, false, false);
-        } else if self.sci {
-            panel(pad, y0, w - 2 * pad, true, self.inv, self.rad);
-            panel(pad, y0 + 5 * (kh + gk), w - 2 * pad, false, false, false);
-        } else {
-            panel(pad, y0, w - 2 * pad, false, false, false);
+        match self.view {
+            1 if side => {
+                let pw = (w - 2 * pad - 2 * gk) / 2;
+                panel(pad, y0, pw, 1, self.inv, self.rad);
+                panel(pad + pw + 2 * gk, y0, w - 2 * pad - pw - 2 * gk, 0, false, false);
+            }
+            1 => {
+                panel(pad, y0, w - 2 * pad, 1, self.inv, self.rad);
+                panel(pad, y0 + 5 * (kh + gk), w - 2 * pad, 0, false, false);
+            }
+            v => panel(pad, y0, w - 2 * pad, v, false, false),
         }
         Lay { card, hist_y, rows, row, prev_y, ent, efs, keys }
     }
@@ -150,11 +188,28 @@ impl Calcolatrice {
         rect(o, l.card, 10, FIELD);
         // Cronologia: in basso la più recente; a sinistra l'espressione, a destra il risultato.
         let end = self.hist.len().saturating_sub(self.back);
-        let n = end.min(l.rows);
+        let n = if self.view == 2 { 0 } else { end.min(l.rows) };
         for (j, h) in self.hist[end - n..end].iter().enumerate() {
             let y = l.hist_y + (l.rows - n + j) as i32 * l.row + 1;
             label(o, cx + 10, y, cw * 55 / 100 - 10, fs, TEXT3, 8 | 4, &h.expr);
             label(o, cx + cw * 55 / 100, y, cw * 45 / 100 - 10, fs, TEXT2, 2 | 4, &format!("= {}", self.show(h.val, h.unit)));
+        }
+        // Programmatore: lo stesso valore nelle quattro basi, quella che si scrive in evidenza.
+        if self.view == 2 && l.rows == 5 {
+            let v = self.int();
+            for (j, &(name, base)) in BASES.iter().enumerate() {
+                let y = l.hist_y + j as i32 * l.row + 1;
+                let c = if base == self.base { TEXT } else { TEXT3 };
+                label(o, cx + 10, y, 40, fs, c, (base == self.base) as u8 | 4, name);
+                let t = v.map_or_else(|| "—".into(), |v| crate::prog::grouped(v, base));
+                // I 64 bit che non ci stanno vanno su due righe (il binario è l'ultima).
+                let mut cut = 0;
+                if base == 2 && self.tw(t.len(), self.m.fs) > cw - 62 {
+                    cut = t[..t.len() / 2 + 1].rfind(' ').map_or(0, |i| i + 1);
+                    label(o, cx + 52, y + l.row, cw - 62, fs, c, 2 | 4, &t[cut..]);
+                }
+                label(o, cx + 52, y, cw - 62, fs, c, 2 | 4, if cut > 0 { &t[..cut - 1] } else { &t });
+            }
         }
         // Sopra l'espressione: l'errore, quello che ha dato il risultato, o il risultato in anteprima.
         let (msg, c, st) = match (&self.err, self.fresh) {
@@ -185,17 +240,25 @@ impl Calcolatrice {
         o.clear();
         o.push(6);
         let on = |b: bool| (b as u8) << 1;
+        menu(o, "Modifica");
+        item(o, COPIA, 0, "Ctrl C", "Copia");
+        item(o, INCOLLA, 0, "Ctrl V", "Incolla");
         menu(o, "Vista");
-        item(o, 1, on(!self.sci), "Ctrl 1", "Base");
-        item(o, 2, on(self.sci), "Ctrl 2", "Scientifica");
+        item(o, 1, on(self.view == 0), "Ctrl 1", "Base");
+        item(o, 2, on(self.view == 1), "Ctrl 2", "Scientifica");
+        item(o, 5, on(self.view == 2), "Ctrl 3", "Programmatore");
+        menu(o, "Converti");
+        for (i, c) in CONVERT.iter().enumerate() {
+            item(o, 50 + i as u16, 0, "", c.2);
+        }
         menu(o, "Angoli");
         item(o, 3, on(!self.rad), "", "Gradi");
         item(o, 4, on(self.rad), "", "Radianti");
         menu(o, "Memoria");
         item(o, 10, 0, "Ctrl M", "Aggiungi (M+)");
         item(o, 11, 0, "Ctrl Maiusc M", "Togli (M−)");
-        item(o, 12, (self.mem == 0.0) as u8, "Ctrl R", "Richiama (MR)");
-        item(o, 13, (self.mem == 0.0) as u8, "", "Azzera (MC)");
+        item(o, 12, self.mem.is_zero() as u8, "Ctrl R", "Richiama (MR)");
+        item(o, 13, self.mem.is_zero() as u8, "", "Azzera (MC)");
         menu(o, "Cronologia");
         item(o, 20, self.hist.is_empty() as u8, "Ctrl L", "Cancella la cronologia");
         menu(o, "Numeri");
@@ -208,5 +271,6 @@ impl Calcolatrice {
         verb(o, 41, self.redo.is_empty() as u8, 1, "Ctrl Maiusc Z", "Ripeti");
         o.push(4);
         put_str(o, &self.status());
+        appunti(o, &self.copy());
     }
 }
