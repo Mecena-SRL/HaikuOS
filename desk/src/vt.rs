@@ -36,6 +36,8 @@ enum At {
     Osc,
     /// Scelta dei caratteri (`ESC ( 0`).
     Set(u8),
+    /// `ESC #`: solo `8`, lo schermo di prova pieno di E.
+    Hash,
 }
 
 pub struct Vt {
@@ -62,6 +64,10 @@ pub struct Vt {
     /// Senza a capo da solo (`?7l`) e scrittura che sposta il resto (`4h`).
     nowrap: bool,
     insert: bool,
+    /// Righe contate dalla zona che scorre (`?6h`).
+    origin: bool,
+    /// Fermate di Tab, una per colonna.
+    tabs: Vec<bool>,
     /// Caratteri a linee (G0, G1) e quale dei due è in uso.
     lines: [bool; 2],
     shift: bool,
@@ -78,7 +84,7 @@ pub struct Vt {
 impl Vt {
     pub fn new(cols: usize, rows: usize) -> Vt {
         let (cols, rows) = (cols.max(2), rows.max(2));
-        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, mouse: 0, sgr: false, nowrap: false, insert: false, lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, gone: Vec::new(), reply: Vec::new() }
+        Vt { cols, rows, grid: alloc::vec![alloc::vec![VUOTA; cols]; rows], x: 0, y: 0, wrap: false, pen: Pen::default(), saved: Default::default(), area: (0, rows - 1), other: None, cursor: true, app_keys: false, paste: false, mouse: 0, sgr: false, nowrap: false, insert: false, origin: false, tabs: (0..cols).map(|x| x % 8 == 0).collect(), lines: [false; 2], shift: false, at: At::Text, seq: Vec::new(), utf: Vec::new(), used: 1, gone: Vec::new(), reply: Vec::new() }
     }
 
     /// Schermo a parte: la storia sopra non c'entra.
@@ -99,6 +105,8 @@ impl Vt {
             }
             self.y -= 1;
         }
+        self.tabs.extend((self.tabs.len()..cols).map(|x| x % 8 == 0));
+        self.tabs.truncate(cols);
         let fit = |g: &mut Vec<Vec<Cell>>| {
             g.resize(rows, Vec::new());
             g.iter_mut().for_each(|r| r.resize(cols, VUOTA));
@@ -149,12 +157,20 @@ impl Vt {
                 self.at = At::Text;
                 return;
             }
+            At::Hash => {
+                if c == b'8' {
+                    self.grid.iter_mut().for_each(|r| r.fill(('E', Pen::default())));
+                    (self.area, self.x, self.y, self.used) = ((0, self.rows - 1), 0, 0, self.rows);
+                }
+                self.at = At::Text;
+                return;
+            }
             _ => {}
         }
         match c {
             27 => (self.at, self.seq) = (At::Esc, Vec::new()),
             8 => (self.x, self.wrap) = (self.x.saturating_sub(1), false),
-            9 => self.x = (self.x / 8 * 8 + 8).min(self.cols - 1),
+            9 => self.tab(1),
             10..=12 => self.down(),
             13 => (self.x, self.wrap) = (0, false),
             14 | 15 => self.shift = c == 14,
@@ -217,6 +233,20 @@ impl Vt {
         self.used = self.used.max(self.y + 1);
     }
 
+    /// Avanti (o indietro) di `n` fermate.
+    fn tab(&mut self, n: isize) {
+        for _ in 0..n.unsigned_abs().min(self.cols) {
+            let mut x = self.x;
+            while if n > 0 { x + 1 < self.cols } else { x > 0 } {
+                x = x.wrapping_add_signed(n.signum());
+                if self.tabs[x] {
+                    break;
+                }
+            }
+            self.x = x;
+        }
+    }
+
     fn blank(&self) -> Vec<Cell> {
         alloc::vec![self.void(); self.cols]
     }
@@ -274,6 +304,8 @@ impl Vt {
             b'(' | b')' => self.at = At::Set(c - b'('),
             b'7' => self.saved = (self.x, self.y, self.pen),
             b'8' => (self.x, self.y, self.pen, self.wrap) = (self.saved.0.min(self.cols - 1), self.saved.1.min(self.rows - 1), self.saved.2, false),
+            b'#' => self.at = At::Hash,
+            b'H' => self.tabs[self.x] = true,
             b'D' => self.down(),
             b'E' => {
                 self.x = 0;
@@ -327,8 +359,12 @@ impl Vt {
             b'E' => (self.x, self.y) = (0, (self.y + n).min(h - 1)),
             b'F' => (self.x, self.y) = (0, self.y.saturating_sub(n)),
             b'G' | b'`' => self.x = (n - 1).min(w - 1),
-            b'd' => (self.y, self.used) = ((n - 1).min(h - 1), h),
-            b'H' | b'f' => (self.x, self.y, self.used) = ((p(1).max(1) - 1).min(w - 1), (n - 1).min(h - 1), h),
+            b'd' => (self.y, self.used) = (self.line(n), h),
+            b'H' | b'f' => (self.x, self.y, self.used) = ((p(1).max(1) - 1).min(w - 1), self.line(n), h),
+            b'I' => self.tab(n.min(w) as isize),
+            b'Z' => self.tab(-(n.min(w) as isize)),
+            b'g' if p(0) == 0 => self.tabs[self.x] = false,
+            b'g' if p(0) == 3 => self.tabs.fill(false),
             b'J' => {
                 let v = self.void();
                 let (x, y) = (self.x, self.y);
@@ -384,7 +420,7 @@ impl Vt {
             b'r' => {
                 let (t, b) = (n - 1, if p(1) == 0 { h } else { p(1).min(h) } - 1);
                 if t < b {
-                    (self.area, self.x, self.y) = ((t, b), 0, 0);
+                    (self.area, self.x, self.y) = ((t, b), 0, if self.origin { t } else { 0 });
                 }
             }
             b's' => self.saved = (self.x, self.y, self.pen),
@@ -396,9 +432,23 @@ impl Vt {
         }
     }
 
+    /// La riga `n` (da 1) di un posizionamento.
+    fn line(&self, n: usize) -> usize {
+        if self.origin { (self.area.0 + n - 1).min(self.area.1) } else { (n - 1).min(self.rows - 1) }
+    }
+
     fn mode(&mut self, m: usize, on: bool) {
         match m {
             1 => self.app_keys = on,
+            // 80 o 132 colonne: la finestra non cambia, ma lo schermo si pulisce come in Konsole.
+            3 => {
+                self.grid.iter_mut().for_each(|r| r.fill(VUOTA));
+                (self.area, self.x, self.y, self.wrap, self.used) = ((0, self.rows - 1), 0, 0, false, self.rows);
+            }
+            6 => {
+                self.origin = on;
+                (self.x, self.y, self.wrap) = (0, self.line(1), false);
+            }
             7 => self.nowrap = !on,
             25 => self.cursor = on,
             1000 | 1002 | 1003 => self.mouse = if on { m as u16 } else { 0 },
@@ -642,6 +692,15 @@ mod tests {
         assert_eq!(v.click(32, 0, 0, true).unwrap(), b"\x1b[M@!!");
         v.feed(b"ac\x1b[1;2H\x1b[4hb\x1b[4l\r\n\x1b[?7labcdefgh\x1b[?7h\r\n\xe4\xb8\xadx");
         assert_eq!(text(&v), ["abc", "abcdeh", "\u{4e2d} x"]);
+    }
+
+    #[test]
+    fn fermate_zona_e_prova() {
+        let mut v = Vt::new(20, 4);
+        v.feed(b"\x1b[3g\x1b[5G\x1bH\r\ta\x1b[Zb\r\x1b[2;3r\x1b[?6h\x1b[1;1Hc\x1b[9;1Hd\x1b[?6l\x1b[r");
+        assert_eq!(text(&v), ["    b", "c", "d", ""]);
+        v.feed(b"\x1b#8");
+        assert!(text(&v).iter().all(|r| r == &"E".repeat(20)));
     }
 
     #[test]

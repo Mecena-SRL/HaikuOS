@@ -41,6 +41,19 @@ fn tint(th: &Theme, t: u8) -> Color {
     }
 }
 
+/// Testo sulla griglia da (x, y), celle larghe `cw`/64: il grassetto e i segni non ASCII hanno un altro
+/// passo, quindi vanno una cella alla volta, se no le colonne scivolano.
+#[allow(clippy::too_many_arguments)]
+fn griglia(p: &mut Painter, x: i32, y: i32, size: i32, cw: i32, s: &str, c: Color, w: Weight) {
+    if w == Weight::Regular && s.is_ascii() {
+        p.text_ex(x, y, size, s, c, Face::Mono, w);
+        return;
+    }
+    for (i, ch) in s.chars().enumerate().filter(|c| c.1 != ' ') {
+        p.text_ex(x + i as i32 * cw / 64, y, size, ch.encode_utf8(&mut [0; 4]), c, Face::Mono, w);
+    }
+}
+
 /// `t` contiene `n` (minuscolo), senza badare alle maiuscole.
 fn has(t: &str, n: &str) -> bool {
     !n.is_empty() && t.to_ascii_lowercase().contains(n)
@@ -458,12 +471,12 @@ impl Terminal {
                 if pen.how & vt::UNDER != 0 {
                     p.fill(Rect::new(col(a), y + lh - 2, col(b) - col(a), 1), fg);
                 }
-                p.text_ex(col(a), y, size, &seg(a, b), fg, Face::Mono, if pen.how & vt::BOLD != 0 { Weight::Bold } else { Weight::Regular });
+                griglia(p, col(a), y, size, cw, &seg(a, b), fg, if pen.how & vt::BOLD != 0 { Weight::Bold } else { Weight::Regular });
                 a = b;
             }
             if i < old || busy {
                 if runs.is_empty() {
-                    p.text_ex(area.x, y, size, &seg(0, usize::MAX), v.lines.get(i).map_or(th.text, |l| tint(&th, l.1)), Face::Mono, Weight::Regular);
+                    griglia(p, area.x, y, size, cw, &seg(0, usize::MAX), v.lines.get(i).map_or(th.text, |l| tint(&th, l.1)), Weight::Regular);
                 }
             } else {
                 p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
