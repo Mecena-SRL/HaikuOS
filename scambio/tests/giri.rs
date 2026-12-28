@@ -173,7 +173,8 @@ fn file_rovinati() {
     };
     for (nome, byte) in campioni() {
         // L'indice di un AAF sta in fondo: si tiene intero.
-        let aaf = nome.ends_with(".aaf");
+        // Come quello di uno zip.
+        let aaf = nome.ends_with(".aaf") || nome.ends_with(".drp");
         let byte = &byte[..byte.len().min(if aaf { usize::MAX } else { 8000 })];
         for _ in 0..if aaf { 60 } else { 600 } {
             let mut b = byte[..caso(byte.len()) + 1].to_vec();
