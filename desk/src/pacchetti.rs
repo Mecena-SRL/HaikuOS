@@ -55,6 +55,9 @@ impl App {
         if self.a_pezzi {
             return crate::lang::say("questo computer, coi pacchetti di Ubuntu", "this computer, from Ubuntu packages").into();
         }
+        if self.site.is_some() && self.dev == [0; 32] {
+            return crate::lang::say("nessuna firma: è il collegamento a un sito", "unsigned: it is a link to a site").into();
+        }
         if self.dev == [0; 32] {
             return crate::lang::say("nessuna firma: dentro c'è solo un gioco", "unsigned: it only holds a game").into();
         }
@@ -276,8 +279,8 @@ pub fn perche(e: Error) -> &'static str {
 fn app_di(p: &Package, m: &Manifest) -> App {
     let icon = m.icon.and_then(|i| p.files().find(|f| f.path == i)).and_then(|f| icona(f.data));
     let (files, size) = p.files().fold((0, 0), |(n, z), f| (n + 1, z + f.data.len() as u64));
-    // Un gioco non ha uno sviluppatore: la firma non c'entra.
-    let dev = if m.entry.ends_with(".hgame") { [0; 32] } else { *p.dev_key };
+    // Un gioco o un sito non hanno uno sviluppatore: la firma non c'entra.
+    let dev = if m.entry.ends_with(".hgame") || m.entry == "sito" && m.site.is_some() { [0; 32] } else { *p.dev_key };
     App { files, size, icon, ..del_manifest(m, dev) }
 }
 
@@ -296,7 +299,7 @@ pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> 
 }
 
 /// Icona del pacchetto: PNG fino a 512 punti, tenuta a 256, o un disegno SVG.
-fn icona(png: &[u8]) -> Option<Bitmap> {
+pub(crate) fn icona(png: &[u8]) -> Option<Bitmap> {
     if !png.starts_with(b"\x89PNG") {
         const L: i32 = 256;
         let m = web::mem::Meter::new(crate::apps::web::libera(), (L * L) as usize);
@@ -326,7 +329,7 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
         return Err(perche(Error::TooBig));
     }
     let p = Package::parse(b).map_err(perche)?;
-    let m = match p.gioco() {
+    let m = match p.gioco().or_else(|| p.sito()) {
         Some(m) => m,
         None => p.verify(&root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.")?).map_err(perche)?,
     };
@@ -338,7 +341,11 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
         return Err("Usa il nome di un'app del sistema.");
     }
     gira(m.origin)?;
-    let elf = p.files().find(|f| f.path == m.entry).ok_or("Nel pacchetto manca il programma.")?.data;
+    let elf = match p.files().find(|f| f.path == m.entry) {
+        Some(f) => f.data,
+        None if m.entry == "sito" && m.site.is_some() => &[],
+        None => return Err("Nel pacchetto manca il programma."),
+    };
     Ok((app_di(&p, &m), elf))
 }
 

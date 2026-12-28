@@ -630,6 +630,8 @@ pub struct Desk {
     pub can_sleep: bool,
     /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
     pub mac: bool,
+    /// C'è un trackpad che conta le dita (lo dice il kernel).
+    pub trackpad: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -799,6 +801,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
             ctrl: $s.mods.ctrl,
+            trackpad: $s.trackpad,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             siti: &$s.siti,
@@ -993,6 +996,7 @@ impl Desk {
             power: None,
             can_sleep: false,
             mac: false,
+            trackpad: false,
             sleep: false,
             battery: None,
             reset_pw: None,
@@ -1386,7 +1390,10 @@ impl Desk {
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
-            AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            AppKind::Pkg(n) => match crate::pacchetti::app(n).and_then(|a| a.site) {
+                Some(url) => Box::new(apps::web::Web::sito(n, &url)),
+                None => Box::new(apps::iso::Iso::pacchetto(n, fs)),
+            },
         }
     }
 

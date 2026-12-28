@@ -1,13 +1,12 @@
 //! GDT nostra (quella del loader sta in RAM che poi si riusa), eccezioni (chi sbaglia si legge sulla seriale)
-//! e interruzioni del PIC: timer a 100 Hz e tastiera PS/2.
-use crate::{hex, inb, outb, serial, user};
+//! e interruzioni del PIC: solo il timer a 100 Hz (tastiera e mouse si leggono in polling, come a 64 bit).
+use crate::{hex, outb, serial, user};
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// Battiti del timer (10 ms l'uno) e ultimo codice di tasto premuto (0 = nessuno).
+/// Battiti del timer (10 ms l'uno).
 pub static TICKS: AtomicU32 = AtomicU32::new(0);
-pub static KEY: AtomicU32 = AtomicU32::new(0);
 
 /// Indirizzo da cui riprendere se l'accesso provato da `probe` fallisce. 0 = nessuna prova in corso.
 static mut PROBE: u32 = 0;
@@ -73,12 +72,6 @@ extern "C" fn handler(f: &mut Frame) {
     if f.vector >= 32 {
         match f.vector {
             32 => _ = TICKS.fetch_add(1, Relaxed),
-            33 => {
-                let k = inb(0x60);
-                if k < 0x80 {
-                    KEY.store(k as u32, Relaxed); // rilascio (bit 7): si ignora
-                }
-            }
             _ => {}
         }
         if (40..48).contains(&f.vector) {
@@ -142,7 +135,7 @@ pub fn init() {
         asm!("lidt [{}]", in(reg) &idt);
     }
     // I due PIC sui vettori 32..47, aperti solo timer e tastiera.
-    for (port, v) in [(0x20, 0x11), (0xA0, 0x11), (0x21, 32), (0xA1, 40), (0x21, 4), (0xA1, 2), (0x21, 1), (0xA1, 1), (0x21, 0xFC), (0xA1, 0xFF)] {
+    for (port, v) in [(0x20, 0x11), (0xA0, 0x11), (0x21, 32), (0xA1, 40), (0x21, 4), (0xA1, 2), (0x21, 1), (0xA1, 1), (0x21, 0xFE), (0xA1, 0xFF)] {
         outb(port, v);
     }
     // PIT, canale 0: 1193182 / 11932 = 100 Hz.

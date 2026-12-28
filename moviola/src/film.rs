@@ -453,6 +453,13 @@ impl Film {
         }
         (!g.avanti.is_empty()).then_some(g)
     }
+    /// Diventa un altro film (un progetto aperto), con un gesto che si annulla come gli altri.
+    pub fn diventa(&mut self, f: Film) {
+        let v: Vec<Id> = self.cose.keys().chain(f.cose.keys()).copied().collect();
+        v.into_iter().for_each(|i| self.ricorda(i));
+        self.ultimo = self.ultimo.max(f.ultimo);
+        self.cose = f.cose;
+    }
     /// Butta il gesto in corso: il film torna com'era quando è cominciato.
     pub fn disfa(&mut self) {
         for (id, c) in core::mem::take(&mut self.prima) {
