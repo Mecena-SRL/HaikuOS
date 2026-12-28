@@ -593,7 +593,7 @@ impl App for Terminal {
         };
         (self.sel, self.dragging) = (Some((k, (l, a), (l, b))), clicks < 2);
     }
-    fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         if self.held {
             self.mouse(32, x, y, true);
             return;
