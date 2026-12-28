@@ -17,6 +17,8 @@ pub trait Rete {
     /// Gli account nel cassetto cifrato (`Conto::salva`, separati da `\x1e`) e come si salva il proprio.
     fn conti(&mut self) -> String;
     fn salva_conto(&mut self, indirizzo: &str, dati: &str);
+    /// Un allegato in Download.
+    fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool;
 }
 
 /// Messaggi più recenti presi per cartella; «Carica altri» ne aggiunge altrettanti.
@@ -39,7 +41,7 @@ pub struct Linea {
     lette: Vec<u8>,
     anticipati: u16,
     /// Testo chiesto (cartella, uid).
-    corpo: Option<(u8, u32)>,
+    pub(crate) corpo: Option<(u8, u32)>,
     /// Il comando della copia in Inviata, da scrivere al prossimo giro.
     appeso: Vec<u8>,
     /// La password è stata rifiutata: si aspetta che l'utente la cambi.
@@ -192,7 +194,7 @@ impl Posta {
                     m.body = p.text;
                     (m.att, m.pronto, self.dirty) = (p.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect(), true, true);
                     if self.open == Some(i) {
-                        self.allegati = p.att;
+                        (self.allegati, self.allegati_di) = (p.att, (self.msgs[i].srv.0, uid));
                     }
                 }
             }
@@ -239,6 +241,12 @@ impl Posta {
     /// La prossima cosa da chiedere al server, una per volta.
     fn prossimo(&mut self, ora: u32) -> Option<Lavoro> {
         let leggi = |p: &Posta, f: u8| Some(Lavoro::Elenco { cartella: p.sul_server(f)?.into(), salta: 0, quante: PAGINA.saturating_mul(p.pagine as u32) });
+        if let Some((f, uid, _)) = self.da_salvare {
+            if self.allegati_di != (f, uid) && self.linea.corpo != Some((f, uid)) {
+                self.linea.corpo = Some((f, uid));
+                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
+            }
+        }
         if let Some(i) = self.open {
             let m = &self.msgs[i];
             if !m.pronto && m.uid > 0 && self.linea.corpo != Some((m.srv.0, m.uid)) {
@@ -286,6 +294,12 @@ impl Posta {
             }
             (0..2).for_each(|k| rete.chiudi(k));
             self.linea = Linea::nuova();
+        }
+        if let Some((_, _, n)) = self.da_salvare.filter(|d| (d.0, d.1) == self.allegati_di) {
+            self.da_salvare = None;
+            let fatto = self.allegati.get(n).is_some_and(|a| rete.salva_file(&a.nome, &a.dati));
+            self.note = if fatto { "Allegato salvato in Download" } else { "Non è stato possibile salvare l'allegato" };
+            self.dirty = true;
         }
         let Some(conto) = self.conto.clone() else { return false };
         let prima = (self.linea.stato.clone(), self.dirty, self.msgs.len());

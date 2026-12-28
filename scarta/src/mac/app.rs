@@ -3,6 +3,7 @@
 use super::plist::{self, Valore};
 use super::*;
 use alloc::borrow::ToOwned;
+use haiku_pkg::EXEC;
 
 /// Comandi che un'app dichiara al massimo.
 const COMANDI: usize = 64;
@@ -78,14 +79,14 @@ pub fn programma(a: Aperto) -> Esito<Programma> {
         let q = q.strip_prefix("private/").map_or(q.clone(), Into::into);
         if via(&q) { continue; }
         let c = match c {
-            Cosa::File { byte, esegue } => match intel(&byte) {
-                None => Cosa::File { byte, esegue },
-                Some(Err(e)) => { if esegue { perche = e; } continue; }
+            Cosa::File { byte, segni } => match intel(&byte) {
+                None => Cosa::File { byte, segni },
+                Some(Err(e)) => { if segni & EXEC != 0 { perche = e; } continue; }
                 Some(Ok(b)) => {
                     if let Some(m) = mach(b).filter(|m| m.tipo == 2) { buoni.push((q.clone(), b.len(), grafica(&m))); }
                     // Di un programma per più processori basta la parte che gira qui.
                     let byte = if b.len() < byte.len() { b.to_vec() } else { byte };
-                    Cosa::File { byte, esegue: true }
+                    Cosa::File { byte, segni: segni | EXEC }
                 }
             },
             l => l,

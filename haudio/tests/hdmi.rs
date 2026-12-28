@@ -73,6 +73,16 @@ const HASWELL: &[Node] = &[
     (0x08, 0x00F0_0000, &[], 0, 0),
 ];
 
+/// AMD dal 2012: ogni presa ha il suo convertitore, e del monitor si parla con altri comandi.
+const RADEON: &[Node] = &[
+    (0x02, 0x0000_0221, &[], 0, 0),
+    (0x03, 0x0040_0381, &[2], 0x94, 0x1856_00F0),
+    (0x04, 0x0000_0221, &[], 0, 0),
+    (0x05, 0x0040_0381, &[4], 0x94, 0x1856_00F0),
+    (0x06, 0x0000_0221, &[], 0, 0),
+    (0x07, 0x0040_0381, &[6], 0x94, 0x5856_00F0),
+];
+
 struct Model {
     id: u32,
     nodes: &'static [Node],
@@ -97,9 +107,36 @@ impl Model {
     fn r(&self, o: usize) -> u32 {
         *self.regs.get(&o).unwrap_or(&0)
     }
+    /// I comandi delle AMD. La tabella la dà a pezzi, come ce li ha messi la scheda video (`gpudrv`).
+    fn amd(&self, nid: u8, hi: u32, d: u32) -> Option<u32> {
+        let get = |k| self.set.get(&(nid, k)).copied().unwrap_or(0);
+        let table = self.seen.get(&nid);
+        Some(match (hi, d) {
+            (0xF00, 2) if nid == 0 => 0x0010_0700,
+            (0xF00, 0xA) => 0x0002_0070,
+            (0xF2E..=0xF2F, _) => 0,
+            (0x730..=0x734, _) => panic!("comando {hi:x} a una AMD"),
+            (0xF70, _) if nid % 2 == 1 => table.map_or(0, |t| t[7] as u32 | if t[5] >> 2 & 1 == 1 { 0x200 } else { 0x100 }),
+            // Un formato solo, quello con più canali; in fondo le frequenze buone per due.
+            (0xF76, _) => table.map_or(0, |t| {
+                let sads = || t[20 + (t[4] & 31) as usize..].chunks_exact(3).take(t[5] as usize >> 4).filter(|s| s[0] >> 3 == get(0x776) as u8 >> 3);
+                let two = sads().fold(0, |v, s| v | s[1]);
+                sads().max_by_key(|s| s[0] & 7).map_or(0, |s| u32::from_le_bytes([s[0] & 7, s[1], s[2], two]))
+            }),
+            (0xF81, _) => table.map_or(0, |t| match get(0x780) as usize {
+                2 => (t[4] & 31) as u32 + 1, // con lo zero in fondo
+                i @ 5..23 if i - 5 < (t[4] & 31) as usize => t[15 + i] as u32,
+                _ => 0,
+            }),
+            _ => return None,
+        })
+    }
     fn answer(&mut self, v: u32) -> u32 {
         let (nid, hi, d) = ((v >> 20 & 0x7F) as u8, v >> 8 & 0xFFF, v & 0xFF);
         let intel = self.id >> 16 == 0x8086;
+        if let Some(v) = (self.id == AMD).then(|| self.amd(nid, hi, d)).flatten() {
+            return v;
+        }
         let w = self.nodes.iter().find(|w| w.0 == nid).copied();
         let w = w.map(|w| if intel && self.open & 2 == 0 && matches!(nid, 5 | 7) { (nid, 0x00F0_0000, &[][..], 0, 0) } else { w });
         let pin = w.is_some_and(|w| w.1 >> 20 & 15 == 4);
@@ -168,9 +205,14 @@ impl Model {
         let table = self.seen.get(&nid)?;
         let conv = self.nodes.iter().find(|w| w.0 == nid)?.2[get(nid, 0x701) as usize];
         let tag = get(conv, 0x706);
-        let (_, b, on) = self.notice.get(&nid)?;
         let flows = tag >> 4 != 0 && tag & 15 == 0 && self.run.keys().any(|sd| self.r(sd + 2) >> 4 == tag >> 4) && get(conv, 0x70D) & 1 != 0;
         let ch = (get(conv, 2) & 15) as u8 + 1;
+        if self.id == AMD {
+            assert_eq!((get(nid, 0x772), get(nid, 0x789), get(conv, 0x770)), (0, 1, 180));
+            let place = [0x777, 0x785, 0x778, 0x786, 0x779, 0x787, 0x77A, 0x788].map(|k| get(nid, k)).map(|v| if v & 1 == 1 { v as u8 >> 4 } else { 15 });
+            return (flows && get(nid, 0x707) & 0x40 != 0 && get(conv, 0x72D) as u8 + 1 == ch).then_some((ch, get(nid, 0x771) as u8, place));
+        }
+        let (_, b, on) = self.notice.get(&nid)?;
         if !flows || !on || get(nid, 0x707) & 0x40 == 0 || get(conv, 0x72D) as u8 + 1 != ch {
             return None;
         }
@@ -258,6 +300,7 @@ fn card(id: u32, nodes: &'static [Node], seen: &[(u8, Vec<u8>)]) -> (Fake, Hda) 
 
 const GP106: u32 = 0x10DE_0083;
 const HSW: u32 = 0x8086_2807;
+const AMD: u32 = 0x1002_AA01;
 
 #[test]
 fn ogni_monitor_col_suo_formato() {
@@ -273,16 +316,18 @@ fn ogni_monitor_col_suo_formato() {
         // Due formati: vale ciò che va bene con tutti i canali.
         (eld("Due", false, 0x4F, &[[0x09, 0x7F, 0x07], [0x0F, 0x07, 0x07]]), Config::new(48_000, 8, Fmt::S32), 0x13),
     ] {
-        let (f, mut h) = card(GP106, NVIDIA, &[(5, t)]);
-        let on: Vec<_> = h.ports().iter().map(|p| (p.kind, p.plugged)).collect();
-        assert_eq!(on, [(Kind::Hdmi, false), (Kind::Hdmi, true)]);
-        let c = h.ports()[1].fit(film).unwrap();
-        assert_eq!(c, want);
-        h.open(1, c).unwrap();
-        assert_eq!(f.0.lock().unwrap().heard(5), Some((c.ch, place, slots(c.ch))), "{c:?}");
-        h.close(1);
-        let m = f.0.lock().unwrap();
-        assert!(m.heard(5).is_none() && !m.notice[&5].2);
+        for (id, nodes) in [(GP106, NVIDIA), (AMD, RADEON)] {
+            let (f, mut h) = card(id, nodes, &[(5, t.clone())]);
+            let on: Vec<_> = h.ports().iter().map(|p| (p.kind, p.plugged)).collect();
+            assert_eq!(on, [(Kind::Hdmi, false), (Kind::Hdmi, true)]);
+            let c = h.ports()[1].fit(film).unwrap();
+            assert_eq!(c, want);
+            h.open(1, c).unwrap();
+            assert_eq!(f.0.lock().unwrap().heard(5), Some((c.ch, place, slots(c.ch))), "{c:?}");
+            h.close(1);
+            let m = f.0.lock().unwrap();
+            assert!(m.heard(5).is_none() && (id == AMD || !m.notice[&5].2));
+        }
     }
 }
 
@@ -337,6 +382,8 @@ fn monitor_senza_tabella() {
         h.open(i, c).unwrap();
         assert!(f.0.lock().unwrap().notice[&6].2);
     }
+    let (_, h) = card(AMD, RADEON, &[(3, eld("Muto", false, 1, &[]))]);
+    assert_eq!(h.ports()[0].fit(Config::new(192_000, 8, Fmt::F32)), Some(Config::new(48_000, 2, Fmt::S16)));
 }
 
 /// Le uscite nascoste compaiono, anche dopo la sospensione, e nessuna spenta sta sul convertitore di un'altra.

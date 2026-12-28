@@ -54,6 +54,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 | Prima delle Vega | `amd/early.rs` | chi governa la corrente, che lì fa partire tutto il resto; i firmware scritti a mano; le tabelle a 2 livelli; l'orologio, misurato |
 | La prima GCN | `amd/first.rs` | i comandi passano da chi disegna: le code, l'avvio, come si butta via un lancio senza fine |
 | Accensione, differenze tra i modelli | `amd/chip.rs` | regolazioni di fabbrica in una tabella, unità spente lette dai fusibili, la coda |
+| Suono dei monitor | `amd/sound.rs` | dalla prima GCN alle RDNA 3, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
 | Comandi | `amd.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 
 - **Firmware.** Sono di AMD, chiusi e firmati: senza, la scheda non esegue niente. Ivan li ha permessi, nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/amdgpu`, un archivio per generazione, 1,8 MB in tutto (la prima GCN ne pesa 12 KB, la seconda 19); la licenza permette di darli insieme al sistema e vieta di guardarci dentro. Il kernel ne controlla l'impronta e apre solo l'archivio della scheda che trova.

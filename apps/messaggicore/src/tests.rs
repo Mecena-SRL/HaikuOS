@@ -958,3 +958,24 @@ fn consegna_letto_rinvio_e_azioni() {
     let (x, y) = (&a.chats[0].msgs, &a2.chats[0].msgs);
     assert!(x.iter().zip(y).all(|(p, q)| p.id == q.id && p.reply == q.reply && p.wait == q.wait && p.reacts == q.reacts));
 }
+
+#[test]
+fn allegato_con_un_pezzo_perso_riparte_e_si_conferma() {
+    let (mut a, mut b) = (trama(1), trama(2));
+    meet(&mut a, &mut b);
+    let ab = b.vault.as_ref().unwrap().address();
+    let id = a.chats.iter().find(|c| c.peer == ab).unwrap().id;
+    a.sel = Some(id);
+    a.tick(100);
+    a.out.clear();
+    assert!(a.attach("mare.jpg", &vec![7u8; 10_000]));
+    a.out.remove(1);
+    deliver(&mut a, &mut [&mut b]);
+    assert!(b.inbox.is_empty());
+    assert!(a.tick(200), "senza conferma riparte");
+    deliver(&mut a, &mut [&mut b]);
+    assert_eq!(b.inbox.len(), 1);
+    deliver(&mut b, &mut [&mut a]);
+    assert!(a.chats.iter().find(|c| c.id == id).unwrap().msgs.last().unwrap().wait.is_empty());
+    assert!(!a.tick(5000));
+}
