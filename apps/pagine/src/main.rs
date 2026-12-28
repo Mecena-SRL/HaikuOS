@@ -33,6 +33,8 @@ const M_THUMBS: u32 = 34;
 const M_TOC: u32 = 35;
 const M_COPY: u32 = 36;
 const M_FIND: u32 = 37;
+const M_MARK: u32 = 38;
+const M_UNDO: u32 = 39;
 const K_F9: u32 = K_UP + 16 + 8;
 const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// Larghezza del pannello laterale e spazio fra le pagine, in punti.
@@ -101,6 +103,23 @@ struct App {
     /// Prossima pagina da cercare.
     next: usize,
     close: bool,
+    /// Il file dato, e quanto era lungo prima di ogni evidenziatura (per annullarla).
+    file: u16,
+    undo: Vec<usize>,
+    /// Frase sull'ultima cosa non riuscita.
+    note: &'static str,
+}
+
+/// I riquadri di una fila di lettere, uno per riga.
+fn runs(c: &[Char]) -> Vec<[f32; 4]> {
+    let mut v: Vec<[f32; 4]> = Vec::new();
+    for c in c {
+        match v.last_mut() {
+            Some(r) if c.r[1] < r[3] && c.r[3] > r[1] && c.r[0] >= r[0] && c.r[0] - r[2] < (r[3] - r[1]) * 2.0 => r[2] = r[2].max(c.r[2]),
+            _ => v.push(c.r),
+        }
+    }
+    v
 }
 
 impl App {
@@ -227,6 +246,66 @@ impl App {
             d.file_wait(&mut out.reply);
             at = end;
         }
+    }
+
+    /// Evidenzia la scelta, scrivendola in coda al file.
+    fn highlight(&mut self, out: &mut Out) {
+        let Some((p, a, b)) = self.sel else { return };
+        let i = self.letters(p);
+        let c = &self.letters[i].2;
+        let rects = runs(&c[a.min(b).min(c.len())..(a.max(b) + 1).min(c.len())]);
+        let Some(d) = self.doc.as_ref() else { return };
+        let old = d.data().len();
+        let Some(tail) = d.highlight(p, &rects) else {
+            self.note = "Questo PDF protetto non si può modificare.";
+            return;
+        };
+        let mut data = Vec::new();
+        if data.try_reserve_exact(old + tail.len()).is_err() {
+            return;
+        }
+        data.extend_from_slice(d.data());
+        data.extend_from_slice(&tail);
+        if self.write(out, old, &tail) {
+            self.undo.push(old);
+            self.sel = None;
+            self.reload(data);
+        }
+    }
+
+    fn undo(&mut self, out: &mut Out) {
+        let Some(len) = self.undo.pop() else { return };
+        let Some(data) = self.doc.as_ref().map(|d| d.data()[..len].to_vec()) else { return };
+        if self.write(out, len, &[]) {
+            self.reload(data);
+        }
+    }
+
+    /// Scrive `tail` nel file da `from` in poi (il resto si taglia), a pezzi da pochi KB.
+    fn write(&mut self, out: &mut Out, from: usize, tail: &[u8]) -> bool {
+        let mut at = 0;
+        loop {
+            let end = (at + 4000).min(tail.len());
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(2, self.file, b"", (from + at) as u32, &tail[at..end], &mut out.reply);
+            if d.file_wait(&mut out.reply).is_none() {
+                self.note = "Il file non si può scrivere.";
+                return false;
+            }
+            at = end;
+            if at >= tail.len() {
+                return true;
+            }
+        }
+    }
+
+    /// Il file è cambiato: si riapre, lasciando vista e zoom dove sono.
+    fn reload(&mut self, data: Vec<u8>) {
+        self.doc = None;
+        self.doc = Doc::open(data, &self.password).ok();
+        self.tiles.clear();
+        self.thumbs.clear();
+        self.note = "";
     }
 
     /// Nuova parola da cercare: le pagine si guardano una per giro, senza fermare la finestra.
@@ -362,6 +441,10 @@ impl App {
             45 if ctrl => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
             48 if ctrl => self.set_zoom(100, false),
             102 if ctrl => self.typing = true,
+            104 if ctrl => self.highlight(out),
+            122 if ctrl => self.undo(out),
+            _ if c == K_MENU | M_MARK => self.highlight(out),
+            _ if c == K_MENU | M_UNDO => self.undo(out),
             99 if ctrl => self.copy(out),
             97 if ctrl => {
                 let i = self.letters(at);
@@ -403,6 +486,7 @@ impl App {
     }
 
     fn click(&mut self, x: i32, y: i32, extend: bool) {
+        self.note = "";
         if self.ask || self.doc.is_none() {
             return;
         }
@@ -546,6 +630,7 @@ fn load(a: &mut App, out: &mut Out, h: u16) {
         a.error = "Il file non si legge.";
         n.filter(|&n| n >= 4).map(|_| u32::from_le_bytes([d.b[0], d.b[1], d.b[2], d.b[3]]) as usize)
     };
+    a.file = h;
     let Some(len) = read(a, &mut []) else { return };
     let mut data = Vec::new();
     // Il file e una sua copia (per riprovare la password) devono stare nella memoria dell'app.
@@ -593,28 +678,14 @@ fn paint(d: &mut Cmds, a: &mut App) {
         let (x, y, ..) = a.place(p);
         let i = a.letters(p);
         let side = a.side_w();
-        // Le lettere di una riga fanno un rettangolo solo.
-        let mut run: Option<[f32; 4]> = None;
-        let put = |r: [f32; 4], d: &mut Cmds| {
+        let c = &a.letters[i].2;
+        for r in runs(&c[from.min(c.len())..(to + 1).min(c.len())]) {
             let s = a.scale;
             let (x0, y0) = ((x + (r[0] * s) as i32).max(side), (y + (r[1] * s) as i32).max(0));
             let (x1, y1) = (x + (r[2] * s) as i32, y + (r[3] * s) as i32);
             if x1 > x0 && y1 > y0 && y0 < h as i32 && x0 < w as i32 {
                 d.rect(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16, 0, color);
             }
-        };
-        for c in a.letters[i].2.iter().take(to + 1).skip(from) {
-            match &mut run {
-                Some(r) if c.r[1] < r[3] && c.r[3] > r[1] && c.r[0] >= r[0] && c.r[0] - r[2] < (r[3] - r[1]) * 2.0 => r[2] = r[2].max(c.r[2]),
-                Some(r) => {
-                    put(*r, d);
-                    *r = c.r;
-                }
-                None => run = Some(c.r),
-            }
-        }
-        if let Some(r) = run {
-            put(r, d);
         }
     };
     if let Some((p, x, y)) = a.sel {
@@ -625,6 +696,10 @@ fn paint(d: &mut Cmds, a: &mut App) {
         mark(d, a, p, x as usize, y as usize, if k == a.hit { 14 } else { 13 });
     }
     side_panel(d, a, h);
+    if !a.note.is_empty() {
+        d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 340, 32, 6, T_FIELD);
+        d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 340, 0, T_RED, false, a.note.as_bytes());
+    }
 }
 
 fn side_panel(d: &mut Cmds, a: &App, h: u16) {
@@ -675,6 +750,13 @@ fn declare(d: &mut Cmds, a: &App) {
     d.menu(b"Modifica");
     d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
     d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");
+    d.sep();
+    d.item(M_MARK as u16, a.sel.is_none() as u8, b"Ctrl H", b"Evidenzia");
+    d.item(M_UNDO as u16, a.undo.is_empty() as u8, b"Ctrl Z", b"Annulla");
+    if a.doc.is_some() {
+        // Il segno 11 dei verbi è la matita.
+        d.verb(M_MARK as u16, a.sel.is_none() as u8, 11, b"Ctrl H", b"Evidenzia");
+    }
     d.page(a.name.as_bytes());
     if a.doc.is_none() {
         return;

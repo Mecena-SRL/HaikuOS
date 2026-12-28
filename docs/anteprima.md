@@ -27,9 +27,10 @@ il sistema mostra sopra lo sfondo (immagine con handle 0); testi, pannello ed ev
 
 **C'è**: scorrimento continuo, zoom (Ctrl + e −, Ctrl 0, pagina intera), miniature (F9) e sommario, password,
 cerca nel titolo (spazi e maiuscole non contano), selezione col mouse, Copia (senza scelta: la pagina), Ctrl A,
-collegamenti interni, giorno e sera.
+collegamenti interni, evidenzia (Ctrl H o la matita: scritta in coda al file, la vedono anche gli altri lettori),
+Annulla (Ctrl Z, finché la finestra è aperta), giorno e sera.
 
-**Manca**: evidenzia, annota, firma, moduli; stampa; riordina e unisci; segnalibri e presentazione (l'Anteprima
+**Manca**: togliere un'evidenziatura vecchia, evidenziare un PDF protetto, note, firma, moduli; stampa delle pagine vere; riordina e unisci; segnalibri e presentazione (l'Anteprima
 interna, per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100%
 (la bitmap è in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
 
