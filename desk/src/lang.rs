@@ -497,6 +497,7 @@ const EN: &[(&str, &str)] = &[
     ("Copia qui", "Copy Here"),
     ("Copia tripla", "Triple copy"),
     ("Copiato", "Copied"),
+    ("Copiato: l'originale resta dov'era", "Copied: the original stays where it was"),
     ("Corpo", "Body"),
     ("Correggi", "Fix"),
     ("Correggi la formula", "Fix the formula"),

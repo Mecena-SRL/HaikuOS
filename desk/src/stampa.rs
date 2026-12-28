@@ -85,8 +85,13 @@ const BORDO: i32 = 18;
 /// Righe di stampa per giro.
 const FASCIA: u32 = 64;
 
+/// Righe di una fascia disegnata dall'app (PDF): le stesse di `apps/pagine`.
+const BANDA: u32 = 256;
+
 /// Quello che si stampa.
 enum Cosa {
+    /// Un PDF: le pagine le disegna l'app isolata che lo tiene aperto, qui non si legge niente.
+    App(usize),
     Doc(Box<Doc>),
     Foto(Bitmap),
     Foglio(Box<crate::apps::griglia_carta::Carta>),
@@ -118,6 +123,7 @@ impl Cosa {
     /// Quante pagine A4. Le righe vanno a capo come sulla carta, a ogni misura dello schermo.
     fn pagine(&mut self, fonts: &mut Fonts) -> usize {
         match self {
+            Cosa::App(n) => *n,
             Cosa::Foto(_) => 1,
             Cosa::Foglio(c) => c.pagine(),
             Cosa::Doc(d) => {
@@ -155,20 +161,28 @@ pub struct Lavoro {
     px: Vec<u32>,
     righe: Vec<u8>,
     out: Vec<u8>,
+    /// Il foglio da cui arrivano le fasce, il suo file, e da quando se ne aspetta una.
+    pub app: Option<(u32, Id)>,
+    pub attesa: Option<u32>,
 }
 
 impl Lavoro {
     /// Prepara la stampa di `f`. `None` se il file non si stampa o la stampante non prende raster.
-    pub fn nuovo(fs: &Fs, f: Id, s: Stampante, colore: bool, fonts: &mut Fonts) -> Option<Lavoro> {
+    /// `app`: il foglio che disegna da sé, e quante pagine ha.
+    pub fn nuovo(fs: &Fs, f: Id, app: Option<(u32, usize)>, s: Stampante, colore: bool, fonts: &mut Fonts) -> Option<Lavoro> {
         let Plan::Raster { format, dpi, kind } = s.caps.plan(colore, DPI) else { return None };
-        let mut cosa = Cosa::di(fs, f)?;
+        let mut cosa = match app {
+            Some((_, n)) => Cosa::App(n),
+            None => Cosa::di(fs, f)?,
+        };
+        let fascia = if app.is_some() { BANDA } else { FASCIA };
         let pagine = cosa.pagine(fonts);
         let page = Page { total_pages: pagine as u32, ..Page::a4(dpi, kind) };
-        let bpl = page.bytes_per_line() as usize * FASCIA as usize;
-        let px = alloc::vec![0u32; page.width as usize * FASCIA as usize];
+        let bpl = page.bytes_per_line() as usize * fascia as usize;
+        let px = alloc::vec![0u32; page.width as usize * fascia as usize];
         // Il caso peggiore della compressione cresce di un terzo, più un byte per riga.
-        let out = alloc::vec![0u8; bpl * 3 / 2 + FASCIA as usize * 2 + raster::PWG_HEADER_LEN + 64];
-        Some(Lavoro { nome: fs.get(f)?.name.clone(), stampante: s, cosa, formato: format, page, pagine, pagina: 0, y: u32::MAX, ferma: false, aperto: false, chiuso: false, piena_da: None, now: 0, px, righe: alloc::vec![0; bpl], out })
+        let out = alloc::vec![0u8; bpl * 3 / 2 + fascia as usize * 2 + raster::PWG_HEADER_LEN + 64];
+        Some(Lavoro { nome: fs.get(f)?.name.clone(), stampante: s, cosa, formato: format, page, pagine, pagina: 0, y: u32::MAX, ferma: false, aperto: false, chiuso: false, piena_da: None, now: 0, px, righe: alloc::vec![0; bpl], out, app: app.map(|(w, _)| (w, f)), attesa: None })
     }
 
     pub fn percento(&self) -> u8 {
@@ -188,7 +202,7 @@ impl Lavoro {
     }
 
     /// Un giro: dà alla stampante quello che prende. `Some` quando il lavoro è finito, bene o male.
-    pub fn passo(&mut self, now: u32, fonts: &mut Fonts, th: &Theme) -> Option<Result<(), &'static str>> {
+    pub fn passo(&mut self, now: u32, fonts: &mut Fonts, th: &Theme, fasce: &mut dyn FnMut(usize, u32, u32, bool) -> Option<Vec<u8>>) -> Option<Result<(), &'static str>> {
         self.now = now;
         let Some(g) = ganci() else { return Some(Err("La stampante non c'è più")) };
         let id = self.stampante.id;
@@ -216,7 +230,7 @@ impl Lavoro {
                 Punto::Pronta if self.chiuso => return None,
                 Punto::Pronta => {
                     self.piena_da = None;
-                    let n = self.prossimi(fonts, th);
+                    let Some(n) = self.prossimi(fonts, th, fasce) else { return None };
                     (g.scrivi)(id, (n > 0).then_some(&self.out[..n]));
                     self.chiuso = n == 0;
                 }
@@ -225,10 +239,22 @@ impl Lavoro {
         None
     }
 
-    /// I prossimi byte del documento in `out`; 0 = finito.
-    fn prossimi(&mut self, fonts: &mut Fonts, th: &Theme) -> usize {
+    /// I prossimi byte del documento in `out`; 0 = finito, `None` = la fascia dell'app non c'è ancora.
+    /// `fasce(pagina, n, dpi, chiedi)` la chiede o la ritira.
+    fn prossimi(&mut self, fonts: &mut Fonts, th: &Theme, fasce: &mut dyn FnMut(usize, u32, u32, bool) -> Option<Vec<u8>>) -> Option<usize> {
         if self.pagina >= self.pagine {
-            return 0;
+            return Some(0);
+        }
+        let mut pronta = None;
+        if matches!(self.cosa, Cosa::App(_)) && self.y != u32::MAX && !self.ferma {
+            let (n, dpi) = (self.y / BANDA, self.page.dpi);
+            if self.attesa.is_none() {
+                fasce(self.pagina, n, dpi, true);
+                self.attesa = Some(self.now);
+                return None;
+            }
+            pronta = Some(fasce(self.pagina, n, dpi, false)?);
+            self.attesa = None;
         }
         let mut o = Out::new(&mut self.out);
         // `out` è misurato sul caso peggiore: gli errori di spazio non capitano.
@@ -236,13 +262,16 @@ impl Lavoro {
             self.y = 0;
             testa(&mut o, self.formato, &self.page, self.pagina == 0)
         } else {
-            let n = FASCIA.min(self.page.height - self.y);
+            let n = if matches!(self.cosa, Cosa::App(_)) { BANDA } else { FASCIA }.min(self.page.height - self.y);
             let fascia = Page { height: n, ..self.page };
             let b = &mut self.righe[..fascia.bytes_per_line() as usize * n as usize];
             if self.ferma {
                 b.fill(self.page.white());
             } else {
-                disegna(&self.cosa, self.pagina, self.y, &fascia, &mut self.px, fonts, th);
+                match pronta {
+                    Some(v) => self.px.iter_mut().zip(v.chunks_exact(4)).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                    None => disegna(&self.cosa, self.pagina, self.y, &fascia, &mut self.px, fonts, th),
+                }
                 converti(&self.px, &fascia, self.y, b);
             }
             self.y += n;
@@ -253,7 +282,7 @@ impl Lavoro {
         if self.y != u32::MAX && self.y >= self.page.height {
             (self.pagina, self.y) = (if self.ferma { self.pagine } else { self.pagina + 1 }, u32::MAX);
         }
-        n
+        Some(n)
     }
 }
 
@@ -279,6 +308,7 @@ fn disegna(cosa: &Cosa, k: usize, y0: u32, f: &Page, px: &mut [u32], fonts: &mut
     p.oy = -(y0 as i32);
     let foglio = Rect::new(0, 0, A4.0, A4.1);
     match cosa {
+        Cosa::App(_) => {}
         Cosa::Doc(d) => {
             // Una riga in più sopra e sotto: le lettere sporgono.
             let vista = Rect::new(0, y0 as i32 * 256 / s - 1, A4.0, h * 256 / s + 3);

@@ -194,6 +194,7 @@ impl Desk {
     /// Sposta o copia sulla scrivania (o da lì), e lo dice con «Annulla» per 8 s.
     fn sposta(&mut self, ids: Vec<Id>, d: Id, copia: bool) {
         let (mut nuovi, mut mossi, min) = (Vec::new(), Vec::new(), self.now_min());
+        let copia = copia || ids.first().is_some_and(|&i| self.fs.altro_disco(i, d));
         for f in ids {
             let da = self.fs.node(f).parent;
             let r = if copia { self.fs.copy_to(f, d, min).map(|n| nuovi.push(n)) } else { self.fs.move_to(f, d).map(|_| mossi.push((f, da))) };
@@ -202,7 +203,7 @@ impl Desk {
             }
         }
         let n = nuovi.len() + mossi.len();
-        if n > 0 {
+        if n > 0 && !self.fs.si_scrive(d) {
             if copia { self.segna(Passo::Nuovi(nuovi), "Copia") } else { self.segna(Passo::Spostati(mossi), "Sposta") }
             self.avviso = Some((spostati(n, copia), self.now));
         }
