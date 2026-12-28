@@ -151,6 +151,8 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 
 Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G).
 
+**Tasti di ogni giorno** (28/12/2026, come Dolphin, Esplora file e Finder): F2 sceglie il nome senza estensione; Inizio, Fine, Pag↑ e Pag↓; Maiusc allarga e restringe l'intervallo; scrivendo si salta al nome che si vede; Maiusc+Canc, o Canc nel Cestino, elimina per sempre dopo il biglietto «Elimina». Se copiando o spostando un nome c'è già, si tengono entrambi («nome 2») e il biglietto offre «Sostituisci»: il vecchio va nel Cestino (Ctrl+Z due volte rimette tutto). Niente domande che fermano.
+
 ### Testo come Kate (KDE)
 
 Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app di lavoro guardano KDE, quelle per guardare GNOME). Prima c'erano due Testo diversi e minimi (app isolata e app della scrivania); ora c'è un cuore solo, `apps/testocore` (`haiku-testo`, no_std + alloc), usato da tutti e due: lo stesso disegno a comandi, lo stesso ☰, gli stessi tasti.

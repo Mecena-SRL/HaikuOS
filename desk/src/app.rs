@@ -326,6 +326,8 @@ pub enum Req {
     Riapri,
     /// Svuotare il Cestino: non torna, quindi il sistema chiede prima.
     Svuota,
+    /// Eliminare per sempre questi file: il sistema chiede prima.
+    Elimina(Vec<Id>),
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
