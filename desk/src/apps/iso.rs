@@ -735,6 +735,33 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 62 {
+            // Foto di una persona (solo Contatti): `h` = il file da cui prenderla, o a pezzi (`off` = byte in
+            // tutto, 0 = via); `off` = MAX: il nome nuovo di chi si chiamava come il pezzo.
+            if self.info().kind != AppKind::Contacts {
+                return None;
+            }
+            let nome = name?;
+            let pezzo = d.get(1 + nome.len()..)?;
+            if off == u32::MAX {
+                crate::rubrica_dati::rinomina_foto(core::str::from_utf8(pezzo).ok()?, nome);
+                return Some(alloc::vec::Vec::new());
+            }
+            let dati = if h != 0 {
+                let f = *self.files.get(h as usize - 1).filter(|&&f| cx.fs.exists(f))?;
+                crate::importa::jpeg_of(cx.fs, f)?.1
+            } else {
+                if off > 4 << 20 {
+                    return None;
+                }
+                self.allegato.extend_from_slice(pezzo);
+                if self.allegato.len() < off as usize {
+                    return Some(alloc::vec::Vec::new());
+                }
+                core::mem::take(&mut self.allegato)
+            };
+            return crate::rubrica_dati::metti_foto(nome, &dati).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 60 | 61) {
             // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
             // 61 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
