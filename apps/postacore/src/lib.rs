@@ -118,6 +118,8 @@ enum Hit {
     Togli(usize),
     /// Mostra Cc e Ccn.
     Copie,
+    /// Il `n`-esimo account.
+    Account(usize),
 }
 
 const TESTI_SALVATI: usize = 512 << 10;
@@ -163,6 +165,11 @@ pub struct Posta {
     /// In fondo a quel che si scrive; si cambia nel modulo dell'account.
     pub firma: String,
     chiedi_conto: bool,
+    /// Tutti gli account del cassetto e l'indirizzo di quello di cui si vede la posta.
+    pub(crate) conti: Vec<Conto>,
+    attivo: String,
+    /// Si passa a un altro account (con la sua firma, se appena scritta): l'app cambia file e chiama `cambia`.
+    pub cambio: Option<(Conto, Option<String>)>,
     salva_conto: bool,
     linea: sync::Linea,
     /// Cartelle del server: quelle con un uso, e le altre (indici da `ALTRE`).
@@ -256,7 +263,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, firma: String::new(), chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, firma: String::new(), chiedi_conto: true, conti: Vec::new(), attivo: String::new(), cambio: None, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), uscite: Vec::new(), uscite_nuove: false, bozze_su: Vec::new(), scegli_file: false, avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
     /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
@@ -266,6 +273,10 @@ impl Posta {
             let f: Vec<&str> = r.split('\x1f').collect();
             let g = |i: usize| f.get(i).copied().unwrap_or("");
             let n = |i: usize| g(i).parse::<u32>().unwrap_or(0);
+            if g(0) == "A" {
+                self.attivo = g(1).into();
+                continue;
+            }
             if g(0) == "F" {
                 firma = g(1).into();
                 continue;
@@ -308,7 +319,8 @@ impl Posta {
         });
         let b = self.bozze_su.iter().map(|b| format!("B\x1f{}\x1f{}\x1e", pulito(&b.0), b.1));
         let f = Some(format!("F\x1f{}\x1e", pulito(&self.firma))).filter(|_| !self.firma.is_empty());
-        c.chain(f).chain(b).chain(m).collect()
+        let a = self.conto.as_ref().map(|c| format!("A\x1f{}\x1e", pulito(&c.indirizzo)));
+        c.chain(a).chain(f).chain(b).chain(m).collect()
     }
 
     /// Salvato: `giro` non lo richiede più.
@@ -325,6 +337,32 @@ impl Posta {
         let mut v: Vec<u8> = IN_FILA.into_iter().filter(|&f| matches!(f, ARRIVO | USCITA | BOZZE | CESTINO | ARCHIVIO) || self.conto.is_some() && self.sul_server(f).is_some()).collect();
         v.extend((0..self.cartelle.len()).map(|k| ALTRE + k as u8));
         v
+    }
+
+    /// Passa all'account `c`; `salvato` è il suo file (vuoto se è nuovo).
+    pub fn cambia(&mut self, c: Conto, firma: Option<String>, salvato: &str) {
+        self.msgs.clear();
+        (self.cartelle_fisse, self.cartelle, self.validita, self.totale) = Default::default();
+        (self.open, self.compose, self.nuovo, self.find, self.finding, self.page) = (None, None, None, None, false, false);
+        (self.folder, self.top, self.pagine, self.trovati, self.da_salvare, self.avviso) = (ARRIVO, 0, 1, Default::default(), None, None);
+        self.firma.clear();
+        self.bozze_su.clear();
+        self.via.clear();
+        self.allegati.clear();
+        self.dimentica();
+        self.load(salvato);
+        if let Some(f) = firma {
+            self.firma = f;
+        }
+        self.attivo = c.indirizzo.clone();
+        (self.conto, self.salva_conto, self.dirty) = (Some(c), true, true);
+        self.linea.stato = "Collegamento…".into();
+    }
+
+    /// Il modulo per un account in più, vuoto.
+    pub fn altro_conto(&mut self) {
+        self.nuovo_conto();
+        self.nuovo = Some((Default::default(), 0));
     }
 
     /// Il modulo dell'account, già compilato se ce n'è uno.
@@ -354,8 +392,13 @@ impl Posta {
         }
         let (pi, ps) = Conto::consigliati(a);
         let c = Conto { indirizzo: a.into(), segreto: p.clone(), imap: if i.is_empty() { pi } else { i.clone() }, smtp: if s.is_empty() { ps } else { s.clone() } };
-        // Un account diverso: la posta di quello di prima (o gli esempi) non resta.
-        if self.conto.as_ref().is_none_or(|x| x.indirizzo != c.indirizzo) {
+        // Un account in più: quello di prima tiene la sua posta nel suo file.
+        if self.conto.as_ref().is_some_and(|x| x.indirizzo != c.indirizzo) {
+            (self.cambio, self.nuovo) = (Some((c, Some(firma))), None);
+            return;
+        }
+        // Il primo account: gli esempi non restano.
+        if self.conto.is_none() {
             self.msgs.retain(|m| m.folder == BOZZE || m.folder == USCITA);
             (self.cartelle_fisse, self.cartelle, self.validita, self.totale, self.open) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
             self.dimentica();
@@ -841,6 +884,7 @@ impl Posta {
             Hit::Salva(n) => self.salva_allegato(n),
             Hit::Allega => self.scegli_file = self.compose.is_some(),
             Hit::Copie => self.copie(),
+            Hit::Account(k) => self.cambio = self.conti.get(k).map(|c| (c.clone(), None)),
             Hit::Togli(n) => {
                 if let Some(c) = self.compose.as_mut().filter(|c| n < c.att.len()) {
                     c.att.remove(n);
@@ -999,6 +1043,7 @@ impl Posta {
             9 => self.sposta(self.quali(), self.archivia()),
             40..=299 => self.go_folder((id - 40) as u8),
             17 => self.nuovo_conto(),
+            35 => self.altro_conto(),
             18 => self.accedi(),
             19 => self.nuovo = None,
             15 => self.scelti.clear(),

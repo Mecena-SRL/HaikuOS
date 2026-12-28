@@ -549,6 +549,11 @@ impl Iso {
                 }
             }
             // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            // `off` 2 riscrive l'inizio (la testa di un 7z, che si sa alla fine).
+            26 if off == 2 => {
+                self.pezzi.get_mut(..d.len() - n)?.copy_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             26 => {
                 if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
                     self.pezzi = alloc::vec::Vec::new();

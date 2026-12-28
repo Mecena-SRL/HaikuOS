@@ -9,7 +9,7 @@ use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
 use crate::lato::Segno;
-use crate::officina::{pacchetto, Banco, Officina, Stato, ATTREZZI};
+use crate::officina::{archivio, elf, pacchetto, Banco, Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -98,7 +98,7 @@ fn sym_of(bit: u32) -> Sym {
 
 impl Installer {
     pub fn new(fs: &Fs, file: Option<Id>) -> Installer {
-        let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
+        let pacco = file.map(|f| fs.node(f)).is_some_and(|f| pacchetto(&f.name) || archivio(&f.name) || elf(&f.kind));
         let exe = file.filter(|&f| !pacco && crate::exe::is_exe(&fs.node(f).kind, &fs.node(f).name));
         // Un `.dmg` o un `.deb` non si copia: chi lo apre lo legge da dov'è.
         let bytes = file.filter(|_| !pacco && exe.is_none()).and_then(|f| match &fs.node(f).kind {

@@ -10,7 +10,7 @@ Stato: avvio verificato in QEMU 8.2 con BIOS e con firmware UEFI (OVMF), seriale
 - Suite documenti: DOCUMENTI (DOC), sola lettura. Con ←/→ scegli tra quattro documenti inclusi (`office/tests/fixtures/`): `sample.docx`, `sample.pdf` (testo), `sample.pptx` (diapositive separate da `---`), `sample.xlsx` (come CSV). Scorrimento con ↑/↓.
 - Giochi: SCACCHI (gioco a due, cursore con le frecce, Invio per muovere). Regole da `gba/src/chess.rs`: niente arrocco né en passant, promozione automatica a donna.
 - Non incluso: modifica dei documenti, scrittura nei formati office, apertura di file scelti dall'utente (nella ISO non c'è un disco).
-- Kernel: circa 24 MB (28/12/2026), compresso nella ISO (`lz4 -l`), più 17 di pacco dei file in coda (`docs/file-di-sistema.md`). Il loader (a 76 MB) lo scioglie a 1 MB. In memoria il limite è 76 MB; il disco di prova (`build.sh`) tiene kernel e pacco fino a 108 MB (`mkimage.py`, `FS_LBA`).
+- Kernel: circa 24 MB (28/12/2026), compresso nella ISO (`lz4 -l`), più 17 di pacco dei file in coda (`docs/file-di-sistema.md`). Il loader (a 68 MB) lo scioglie a 1 MB. In memoria il limite è 68 MB; il disco di prova (`build.sh`) tiene kernel e pacco fino a 108 MB (`mkimage.py`, `FS_LBA`).
 
 ## Come si crea
 
