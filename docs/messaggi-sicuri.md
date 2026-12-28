@@ -223,3 +223,14 @@ Menu «Copia il mio invito Trama» e «Invita con un SMS»; un invito incollato 
 
 ### 11.r Consegna e azioni sul messaggio (28/12)
 Ogni messaggio Trama ha un numero. Chi riceve conferma la consegna (`✓`) e, se le conferme di lettura sono accese (menu), la lettura (`✓✓`). Senza conferma il messaggio riparte dopo 1, 5, 30, 120 minuti e poi ogni 6 ore, per 14 giorni, anche dopo un riavvio (`…` = non ancora consegnato): così non si perde se il relay è spento o i suoi datagrammi si perdono. Un tocco sul messaggio (o Alt+freccia) apre le azioni: reazioni (a parole, finché il sistema non ha le emoji), Rispondi, Copia, Inoltra, Modifica, Elimina per tutti, Elimina per me. Limiti: modifiche, cancellazioni e reazioni non si rimandano se la busta si perde; chi ha un programma modificato può ignorare una cancellazione; nei gruppi da 8 membri in su non ci sono né conferme né azioni condivise.
+
+### 11.q Cosa c'è e cosa manca rispetto a Signal, Messaggi del Mac, Telegram, WhatsApp (28/12)
+
+**C'è:** chat cifrate a due e di gruppo senza numero di telefono né server centrale; consegna con rinvio e conferme; risposte, reazioni a parole, modifica, cancellazione, inoltro; foto e file fino a 512 KB; ricerca; fissate e cartelle; messaggi che spariscono; silenzia e blocca; avvisi a finestra chiusa; numero di sicurezza; più dispositivi; carte e adesivi; SMS nello stesso elenco.
+
+**Manca:** messaggi vocali; chiamate e videochiamate; file grandi e video; nome e foto del profilo (un contatto nuovo si chiama «Persona nuova» finché non si scrive `/nome`); emoji (le porta il lavoro su Caratteri); copia di sicurezza e ripristino (passare a un dispositivo nuovo con `/collega` porta solo gli ultimi 30 messaggi per chat); «sta scrivendo»; QR a schermo da inquadrare; l'ora del messaggio è quella di arrivo; nei gruppi da 8 in su niente conferme né azioni; gli allegati si rinviano solo finché chi manda resta acceso.
+
+**Scelto di non fare:** numero di telefono come identità, elenco centrale degli utenti, «ultimo accesso», storie, canali pubblici e bot, copie di sicurezza in chiaro nel cloud.
+
+**Sicurezza:** vale solo quanto scritto nei «Limiti dichiarati» di §11; il protocollo non è stato verificato da terzi.
+

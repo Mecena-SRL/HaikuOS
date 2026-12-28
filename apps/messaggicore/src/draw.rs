@@ -160,7 +160,12 @@ impl Messaggi {
         }
         let trama = c.chan == Chan::Trama;
         // In testa una riga; con un tocco si allarga nella testata della persona.
-        let sub = if trama { if c.verified { "Trama · verificata" } else { "Trama · cifrata" } } else { "SMS · non cifrata" };
+        let sub = match c.quiet {
+            2 => "Bloccata",
+            1 => "Senza avvisi",
+            _ if trama => if c.verified { "Trama · verificata" } else { "Trama · cifrata" },
+            _ => "SMS · non cifrata",
+        };
         let mut top = y;
         if self.head_open {
             let mut verbi = vec![(3, (S_STELLA, if c.pinned { "Fissata" } else { "Fissa" }, c.pinned)), (8, (S_OROLOGIO, "A tempo", c.timer > 0)), (4, (S_CESTINO, "Elimina", false))];
@@ -433,6 +438,9 @@ impl Messaggi {
         item(o, 12, none, "", "Rinomina");
         item(o, 14, !group as u8, "", "Esci dal gruppo");
         item(o, 15, 0, "", if self.receipts { "Conferme di lettura: spegni" } else { "Conferme di lettura: accendi" });
+        let quiet = self.cur().map_or(0, |c| c.quiet);
+        item(o, 16, none | (quiet == 2) as u8, "", if quiet == 1 { "Riattiva gli avvisi" } else { "Silenzia" });
+        item(o, 17, none | group as u8, "", if quiet == 2 { "Sblocca" } else { "Blocca" });
         item(o, 3, none, "", if pin { "Non fissare" } else { "Fissa in cima" });
         item(o, 5, none, "Ctrl I", "Dettagli");
         item(o, 60, self.requests.is_empty() as u8, "", "Accetta la richiesta");
