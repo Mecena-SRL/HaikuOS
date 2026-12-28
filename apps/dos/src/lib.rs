@@ -1,0 +1,273 @@
+//! Un PC col DOS (docs/compat-layer.md §0.5): il processore è `x86cpu`, il resto è qui e gira fuori dal kernel.
+//! Chi lo usa gli dà i file (`add`), lancia un programma (`start`), lo fa andare a fette (`run`), gli porta tasti e
+//! mouse e legge l'immagine (`frame`). Il tempo è contato in istruzioni, quindi le prove si ripetono uguali.
+//! BIOS e DOS sono nostri: la tabella dei vettori punta a tappi (`HLT; IRET`) in F000, e lì risponde Rust.
+//! Non ci sono ancora: XMS/EMS, DPMI, EXEC.
+#![no_std]
+extern crate alloc;
+
+mod bios;
+mod dos;
+mod sound;
+mod vga;
+
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use x86cpu::*;
+pub use sound::RATE;
+
+/// Un file della macchina: percorso senza `C:\`, maiuscolo.
+pub struct File {
+    pub name: String,
+    pub data: Vec<u8>,
+    /// Il programma l'ha scritto: va salvato.
+    pub dirty: bool,
+}
+
+/// Quello che sta sul bus: memoria, scheda video, porte.
+pub struct Hw {
+    pub ram: Vec<u8>,
+    pub vga: vga::Vga,
+    /// Microsecondi passati dall'accensione.
+    pub time: u64,
+    /// Interruzioni delle schede in attesa e in servizio (un bit per linea).
+    irr: u8,
+    isr: u8,
+    imr: u8,
+    /// Canale 0 del temporizzatore: divisore e quando scatta di nuovo (in 1/1193182 di secondo).
+    pit_div: u32,
+    pit_next: u64,
+    pit_half: Option<u8>,
+    pit_latch: Option<u16>,
+    pit_read_high: bool,
+    scans: VecDeque<u8>,
+    port61: u8,
+    /// L'ultimo codice della tastiera, sulla porta 60h.
+    port60: u8,
+    sound: sound::Sound,
+}
+
+impl Hw {
+    fn ticks(&self) -> u64 { self.time * 1_193_182 / 1_000_000 }
+}
+
+impl Bus for Hw {
+    fn read(&mut self, a: u32) -> u8 {
+        let a = a as usize & 0xf_ffff;
+        if (0xa0000..0xb0000).contains(&a) { self.vga.read(a - 0xa0000) } else { self.ram[a] }
+    }
+    fn write(&mut self, a: u32, v: u8) {
+        let a = a as usize & 0xf_ffff;
+        if (0xa0000..0xb0000).contains(&a) { self.vga.write(a - 0xa0000, v) } else if a < 0xf0000 { self.ram[a] = v }
+    }
+    fn input(&mut self, port: u16, size: u32) -> u32 {
+        if size > 1 { return self.input(port, 1) | self.input(port + 1, 1) << 8; }
+        (match port {
+            0x20 => self.irr,
+            0x21 => self.imr,
+            0x40 => {
+                let v = self.pit_latch.unwrap_or_else(|| (self.pit_div as u64 - self.ticks() % self.pit_div as u64) as u16);
+                self.pit_read_high = !self.pit_read_high;
+                if !self.pit_read_high { self.pit_latch = None; }
+                if self.pit_read_high { v as u8 } else { (v >> 8) as u8 }
+            }
+            0x60 => self.port60,
+            0x61 => { self.port61 ^= 0x10; self.port61 }
+            0x3c0..=0x3df => self.vga.input(port, self.time),
+            0x02 | 0x03 | 0x22a..=0x22e | 0x228 | 0x388 => self.sound.input(port, self.time),
+            _ => 0xff,
+        }) as u32
+    }
+    fn output(&mut self, port: u16, size: u32, v: u32) {
+        if size > 1 {
+            self.output(port, 1, v & 0xff);
+            return self.output(port + 1, 1, v >> 8 & 0xff);
+        }
+        let v = v as u8;
+        match port {
+            // Fine interruzione: si chiude quella più urgente.
+            0x20 if v & 0x20 != 0 => self.isr &= self.isr.wrapping_sub(1),
+            0x21 => self.imr = v,
+            0x43 if v >> 6 == 0 => {
+                if v & 0x30 == 0 {
+                    self.pit_latch = Some((self.pit_div as u64 - self.ticks() % self.pit_div as u64) as u16);
+                }
+                self.pit_half = None;
+                self.pit_read_high = false;
+            }
+            0x40 => match self.pit_half.take() {
+                None => self.pit_half = Some(v),
+                Some(low) => {
+                    let d = low as u32 | (v as u32) << 8;
+                    self.pit_div = if d == 0 { 0x10000 } else { d };
+                    self.pit_next = self.ticks() + self.pit_div as u64;
+                }
+            },
+            0x43 if v >> 6 == 2 => {}
+            0x61 => self.port61 = v,
+            0x02 | 0x03 | 0x0a..=0x0c | 0x42 | 0x83 | 0x226 | 0x228 | 0x229 | 0x22c | 0x388 | 0x389 => self.sound.output(port, v, self.time),
+            0x3c0..=0x3df => self.vga.output(port, v),
+            _ => {}
+        }
+    }
+}
+
+/// Perché `run` si è fermato.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State {
+    /// Il tempo chiesto è passato.
+    Running,
+    /// Il programma è finito, con questo codice.
+    Exited(u8),
+    /// Ha chiesto qualcosa che il processore non ha.
+    Crashed { cs: u16, ip: u16, fault: u8 },
+}
+
+pub struct Pc {
+    pub cpu: Cpu,
+    pub hw: Hw,
+    pub files: Vec<File>,
+    /// Istruzioni per microsecondo: quanto va veloce la macchina.
+    pub speed: u32,
+    pub state: State,
+    dos: dos::Dos,
+    mouse: bios::Mouse,
+}
+
+/// Segmento dei tappi di BIOS e DOS.
+const ROM: u16 = 0xf000;
+
+impl Default for Pc {
+    fn default() -> Self { Pc::new() }
+}
+
+impl Pc {
+    pub fn new() -> Pc {
+        let mut hw = Hw {
+            ram: alloc::vec![0; 1 << 20], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
+            pit_div: 0x10000, pit_next: 0x10000, pit_half: None, pit_latch: None, pit_read_high: false,
+            scans: VecDeque::new(), port61: 0, port60: 0, sound: sound::Sound::new(),
+        };
+        // Ogni vettore ha il suo tappo di 8 byte: HLT, IRET. Quello dell'orologio chiama anche INT 1Ch.
+        for n in 0..256usize {
+            hw.ram[n * 4..n * 4 + 4].copy_from_slice(&[(n * 8) as u8, (n * 8 >> 8) as u8, 0, (ROM >> 8) as u8]);
+            let at = 0xf0000 + n * 8;
+            let stub: &[u8] = if n == 8 { &[0xf4, 0xcd, 0x1c, 0xcf] } else { &[0xf4, 0xcf] };
+            hw.ram[at..at + stub.len()].copy_from_slice(stub);
+        }
+        hw.ram[0xffffe] = 0xfc; // un AT
+        // Area dati del BIOS: porte, memoria, colonne, righe.
+        for (a, v) in [(0x400, 0x3f8), (0x410, 0x21), (0x413, 640), (0x44a, 80), (0x463, 0x3d4)] {
+            hw.ram[a..a + 2].copy_from_slice(&u16::to_le_bytes(v));
+        }
+        hw.ram[0x484] = 24;
+        hw.ram[0x485] = 16;
+        let mut pc = Pc {
+            cpu: Cpu::default(), hw, files: Vec::new(), speed: 8, state: State::Exited(0),
+            dos: dos::Dos::new(), mouse: Default::default(),
+        };
+        pc.set_mode(3);
+        pc
+    }
+
+    /// Mette un file sul disco (`C:`), sostituendo quello con lo stesso nome.
+    pub fn add(&mut self, name: &str, data: Vec<u8>) {
+        let name = name.to_ascii_uppercase().replace('/', "\\");
+        match self.files.iter_mut().find(|f| f.name == name) {
+            Some(f) => f.data = data,
+            None => self.files.push(File { name, data, dirty: false }),
+        }
+    }
+
+    /// Un tasto premuto o lasciato: codice di scansione (tastiera americana XT) e carattere (0 se non ne ha).
+    pub fn key(&mut self, scan: u8, ascii: u8, down: bool) {
+        self.hw.scans.push_back(if down { scan } else { scan | 0x80 });
+        // Il buffer del BIOS tiene 15 tasti.
+        if down && self.dos.typed.len() < 15 { self.dos.typed.push_back((scan, ascii)); }
+        self.hw.irr |= 2;
+    }
+
+    /// Il mouse: spostamento in punti dello schermo e tasti (bit 0 sinistro, 1 destro).
+    pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
+        self.mouse.moved(dx, dy, buttons);
+    }
+
+    /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
+    pub fn audio(&mut self) -> Vec<i16> {
+        core::mem::take(&mut self.hw.sound.out)
+    }
+
+    /// L'immagine com'è adesso: larghezza, altezza e punti `0x00RRGGBB`.
+    pub fn frame(&self) -> (usize, usize, Vec<u32>) {
+        self.hw.vga.frame(&self.hw.ram, self.hw.time)
+    }
+
+    /// Le righe dello schermo in modo testo (per le prove).
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        for row in self.hw.ram[0xb8000..0xb8000 + 4000].chunks(160) {
+            s.extend(row.chunks(2).map(|c| if c[0] < 32 { ' ' } else { c[0] as char }));
+            s.truncate(s.trim_end().len());
+            s.push('\n');
+        }
+        s
+    }
+
+    /// Fa andare la macchina per `us` microsecondi.
+    pub fn run(&mut self, us: u64) -> State {
+        let end = self.hw.time + us;
+        while self.state == State::Running && self.hw.time < end {
+            self.interrupts();
+            for _ in 0..self.speed * 20 {
+                match self.cpu.step(&mut self.hw) {
+                    Ok(()) => {
+                        if self.hw.irr != 0 && self.cpu.flags & IF != 0 { self.interrupts(); }
+                    }
+                    Err(Stop::Int(n)) => self.cpu.interrupt(&mut self.hw, n),
+                    // Un HLT in F000 è un tappo: risponde chi sta qui. Altrove si aspetta un'interruzione.
+                    Err(Stop::Halt) if self.cpu.seg[CS].sel == ROM => {
+                        let n = ((self.cpu.ip - 1) / 8) as u8;
+                        if !self.service(n) {
+                            // Non è ancora ora: si resta sul tappo, con le interruzioni aperte.
+                            self.cpu.ip -= 1;
+                            self.cpu.flags |= IF;
+                            break;
+                        }
+                        if self.state != State::Running { return self.state; }
+                    }
+                    Err(Stop::Halt) => break,
+                    Err(Stop::Fault(0)) => self.cpu.interrupt(&mut self.hw, 0),
+                    Err(Stop::Fault(fault)) => {
+                        self.state = State::Crashed { cs: self.cpu.seg[CS].sel, ip: self.cpu.ip as u16, fault };
+                        return self.state;
+                    }
+                }
+            }
+            self.hw.time += 20;
+            let now = self.hw.ticks();
+            if now >= self.hw.pit_next {
+                self.hw.irr |= 1;
+                self.hw.pit_next = (self.hw.pit_next + self.hw.pit_div as u64).max(now);
+            }
+            if !self.hw.scans.is_empty() { self.hw.irr |= 2; }
+            while self.hw.sound.done < self.hw.time * RATE as u64 / 1_000_000 {
+                if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
+            }
+        }
+        self.state
+    }
+
+    /// Porta al processore l'interruzione più urgente, se le ascolta.
+    fn interrupts(&mut self) {
+        let ready = self.hw.irr & !self.hw.imr;
+        if ready == 0 || self.cpu.flags & IF == 0 { return; }
+        let line = ready.trailing_zeros() as u8;
+        // Una linea aspetta che finiscano lei e quelle più urgenti.
+        if self.hw.isr & (2u16.pow(line as u32 + 1) - 1) as u8 != 0 { return; }
+        self.hw.irr &= !(1 << line);
+        self.hw.isr |= 1 << line;
+        if line == 1 { self.hw.port60 = self.hw.scans.pop_front().unwrap_or(0); }
+        self.cpu.interrupt(&mut self.hw, 8 + line);
+    }
+}

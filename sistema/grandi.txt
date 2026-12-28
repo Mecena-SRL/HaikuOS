@@ -1,0 +1,1 @@
+# File troppo grandi per il pacco: nome byte radice. Una riga la scrive x86/scripts/grandi.py.

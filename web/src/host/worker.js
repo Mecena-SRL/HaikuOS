@@ -99,8 +99,8 @@ Object.assign(W, {
     $.skip();
   },
   importScripts(...v) {
-    for (const u of v.map((u) => $.resolve(`${u}`))) {
-      const t = $.imported(u);
+    // quelli che mancano si chiedono tutti insieme
+    for (const [u, t] of v.map((u) => $.resolve(`${u}`)).map((u) => [u, $.imported(u)])) {
       if (t === undefined) throw new DOMException(`Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${u}' failed to load.`, "NetworkError");
       $.runText(t, u);
     }

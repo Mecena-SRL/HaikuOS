@@ -140,6 +140,11 @@ impl Fonts {
         Fonts { ui: Font::parse(INTER), semi: Font::parse(INTER_SEMI), ..Self::empty() }
     }
 
+    /// Anche quello a passo fisso, per i timecode: i programmi grandi isolati.
+    pub fn banco() -> Fonts {
+        Fonts { mono: Font::parse(mono()), ..Self::interfaccia() }
+    }
+
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
         Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cifre: None, cassa: Cassa { dove: Vec::new(), v: Vec::new() }, riserva: Riserva::nuova(), mostra: None, celle: None }

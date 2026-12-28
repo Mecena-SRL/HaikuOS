@@ -735,11 +735,25 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 `docs/brevetti.md`: licenze H.264 e AAC per chi distribuisce (scelta aperta di Ivan).
 - 28/12 Anteprima: togliendo un'annotazione il PDF si riscrive senza versioni precedenti (`pages::clean`).
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
+- 2026-12-28 Browser, rete che non ferma la scrivania: `web/src/client.rs` (`Client::{start, poll, cancel}`, `Stream::{ready, send, recv, quiet}`), `h2.rs` con più richieste per collegamento; crate nuovo `conn/` (`Conn` nome → gara IPv6/IPv4 → `tls::Tls`, `names::Names` DNS cifrato su un collegamento solo); `x86/kernel/src/netio.rs` (`KStream`, `KSys`, `KWay`, `KConnector::{svelto, posta}`), `tlsio::Uso`, `flussi.rs` (Posta: risponde l'app quando è fatto, `giro`), `update::auto` a passi. `browser.rs` `Tab.coming` (la pagina di prima resta viva), `sw.rs` a passi.
+- Ramo claude/project-thread-459o1y (sveglia): `desk/src/squillo.rs` (suoni, ripetizione), `cfg.sveglia_vol/suono`, `Desk::volume_uscita`, Impostazioni › Suono.
 2026-12-28 Archivi a pezzi: `Archivio::estrai_su`, `crea_su`, File op 26; byte_cow.
 Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su x86, testi salvati fino a 512 KB.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+- 2026-12-28 File grandi (docs/file-di-sistema.md): `sistema/src/grandi.rs`, `sistema/grandi.txt`, `x86/kernel/src/grandi.rs`, `haiku_disks::install::dati`, `x86/scripts/{grandi.py,test-grandi.sh}`.
 - 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- 28/12 Moviola: `moviola/src/piano.rs` (che cosa si vede e si sente in un istante) e `apps/moviola` nuova: `pellicola.rs` (fotogramma e suono esatti da un file), `componi.rs` (strati e fusioni), `mescola.rs` (suono a ogni velocità). prisma: `Reader::places`/`time`, `Track::turns`, `wav::open`. desk: funzione `snella`, `Fonts::banco`.
+- 28/12 Anteprima: barra spaziatrice con la prima pagina (`iso::RAPIDA`, `stampa::prima_pagina`, `desk/src/desk/rapida.rs`).
+- 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
+- Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
+- 28/12: `apps/x86cpu` (nuovo): processore x86 a 16/32 bit nostro (`Cpu`, `step`, `Bus`), per DOS, Windows 3.1 e x86 su Arm.
+- Ramo claude/project-thread-0ee9ps: `docs/traduttori.md` (principio e piano dei traduttori tra processori; `mk/src/cpu_runtime.rs`, `apps/a64`).
+- 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
+- 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
+- Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
+- 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.

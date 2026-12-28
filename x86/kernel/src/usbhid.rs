@@ -212,6 +212,21 @@ impl State {
     }
 
     fn mouse(&mut self, r: &[u8]) {
+        // Tre dita: come i tasti di macOS, ⌃↑ e ⌃←/→ (li traduce la scrivania).
+        use haiku_usb::trackpad::{DESTRA, SINISTRA, SU};
+        // Il bit alto dice «col prefisso E0».
+        let gesto: &[u8] = match r[0] & (SU | SINISTRA | DESTRA) {
+            SU => &[0x1D, 0x48 | 0x80],
+            SINISTRA => &[0x1D, 0x4B | 0x80],
+            DESTRA => &[0x1D, 0x4D | 0x80],
+            _ => &[],
+        };
+        for &c in gesto {
+            self.key(c, false);
+        }
+        for &c in gesto.iter().rev() {
+            self.key(c, true);
+        }
         // Il pizzico del trackpad arriva alla scrivania come Ctrl e rotella.
         let pizzico = r[0] & haiku_usb::trackpad::PIZZICO != 0 && self.wheel;
         if pizzico {

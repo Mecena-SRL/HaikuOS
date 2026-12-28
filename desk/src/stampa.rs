@@ -134,6 +134,17 @@ impl Cosa {
     }
 }
 
+/// La prima pagina di un documento (Carta, Word, ODT, fogli di calcolo) a `dpi`, per l'anteprima rapida.
+/// I PDF no: li legge solo l'app isolata.
+pub fn prima_pagina(fs: &Fs, f: Id, dpi: u32, fonts: &mut Fonts, th: &Theme) -> Option<Bitmap> {
+    let mut cosa = Cosa::di(fs, f)?;
+    cosa.pagine(fonts);
+    let page = Page::a4(dpi, RasterType::Srgb8);
+    let mut px = alloc::vec![0u32; (page.width * page.height) as usize];
+    disegna(&cosa, 0, 0, &page, &mut px, fonts, th);
+    Some(Bitmap { w: page.width as i32, h: page.height as i32, px: px.into() })
+}
+
 /// Se `f` si può stampare, quante pagine sono.
 pub fn pagine(fs: &Fs, f: Id, fonts: &mut Fonts) -> Option<usize> {
     Some(Cosa::di(fs, f)?.pagine(fonts))

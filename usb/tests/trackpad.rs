@@ -40,4 +40,10 @@ fn muove_scorre_e_tocca() {
     feed(&[], false, 2_900_000);
     // Premuto: clic sinistro.
     assert_eq!(feed(&[(0, 0)], true, 3_000_000), [[1, 0, 0, 0]]);
+    feed(&[], false, 3_500_000);
+    // Tre dita a sinistra: un solo gesto, verso il tavolo di destra.
+    let tre = |x: i16| [(x, 0), (x + 900, 0), (x + 1800, 0)];
+    feed(&tre(1000), false, 4_000_000);
+    assert_eq!(feed(&tre(0), false, 4_010_000), [[64, 0, 0, 0]]);
+    assert_eq!(feed(&tre(-1000), false, 4_020_000), [[0, 0, 0, 0]]);
 }

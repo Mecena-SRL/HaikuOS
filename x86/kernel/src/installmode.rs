@@ -103,6 +103,9 @@ impl Installer {
                     self.paint(f);
                 };
                 let r = haiku_disks::install::install(&dev, &files, &seed, mode, &user, take, &mut step);
+                if r.is_ok() {
+                    crate::grandi::copia(&dev);
+                }
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
                     Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),
