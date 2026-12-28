@@ -1553,6 +1553,7 @@ fn finestra_installa() {
         println!("{} {}", t.0.fs.path(i), b.len());
         if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
+    ascolto();
 }
 
 /// Con `SUONO=file.wav` salva quello che si è sentito.

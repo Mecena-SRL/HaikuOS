@@ -38,7 +38,7 @@ pesa 1 MB di codice (misurato il 28/12): ci sta. Il resto oggi non regge un film
 ## 3. Il film
 
 - **Il tempo è esatto.** Un secondo sono 254.016.000.000 tacche in un intero a 64 bit: ci stanno senza resto tutti i fotogrammi (23,976, 24, 25, 29,97, 50, 59,94, 120) e tutti i campioni (44,1, 48, 96 kHz). È anche l'unità di Premiere.
-- **Ogni cosa è una riga di testo** con un numero suo che non cambia mai: film, traccia, pezzo, ripresa, passaggio, segno, effetto. Un campo che non si conosce si tiene e si riscrive.
+- **Ogni cosa è una riga di testo** con un numero suo che non cambia mai: film, traccia, pezzo, ripresa, passaggio, segno, effetto (`moviola/src/film.rs`). Un campo che non si conosce si tiene e si riscrive.
 - **Immagine e suono sono due pezzi legati**, ognuno sulla sua traccia: così entra senza forzature ciò che arriva da Avid e Premiere. Semplice ne disegna uno.
 - **Il sigillo**: un effetto di un altro programma resta attaccato al suo pezzo, col nome, i valori e i dati com'erano. Non lo si vede agire, ma tornando di là si ritrova. Resolve fa lo stesso ([manuale](https://www.steakunderwater.com/VFXPedia/__man/Resolve18-6/DaVinciResolve18_Manual_files/part1322.htm)).
 
