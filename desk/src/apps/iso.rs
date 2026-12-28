@@ -683,6 +683,17 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if matches!(op, 40 | 41) {
+            // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if op == 41 {
+                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+            }
+            let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
             cx.reqs.push(crate::app::Req::CloseMe);
