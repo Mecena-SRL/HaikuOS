@@ -2252,8 +2252,8 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
 }
@@ -2337,8 +2337,8 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
 #[test]
@@ -2355,6 +2355,16 @@ fn messaggi_miniature_sopravvivono_al_riavvio() {
     b.c.have.clear();
     b.load_thumbs(&t);
     assert_eq!(b.c.have, vec![key]);
+}
+
+#[test]
+fn messaggi_un_file_ricevuto_finisce_in_documenti() {
+    let mut d = desk(800, 500);
+    let docs = d.fs.docs;
+    for name in ["../../nota.pdf", "nota.pdf"] {
+        haiku_desk::apps::messages::save_file(&mut d.fs, None, name, b"%PDF\xff".to_vec());
+    }
+    assert!(d.fs.lookup(docs, "nota.pdf").is_some() && d.fs.lookup(docs, "nota 2.pdf").is_some());
 }
 
 #[test]
