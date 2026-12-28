@@ -46,9 +46,15 @@ impl Rom {
     }
 
     fn load(r: impl Fn(usize) -> u32, one: bool) -> Option<Rom> {
-        // Davanti alle immagini può esserci un'intestazione, che dice dove cominciano.
+        let r = |at: usize| if at < MAX && at % 4 == 0 { r(at) } else { !0 };
+        // Davanti alle immagini può esserci un'intestazione, che dice dove cominciano; da Ampere dice dov'è un indice
+        // che lo dice (`kernel_gsp_vbios_tu102.c` di open-gpu-kernel-modules, Copyright 2021-2023 NVIDIA, licenza MIT).
         let skip = match (r(0), r(4)) {
             (0x4947_564e, v) if matches!(v >> 8 & 0xff, 1 | 2) => r((v >> 16 & 0x7ffc) as usize + 4) as usize,
+            (0x4947_564e, v) if v >> 8 & 0xff == 3 => {
+                let list = r((r(8) & 0xf_ffff) as usize) as usize + 4096;
+                (r(list) == 0x4452_4652).then(|| r(list + 8) as usize)?
+            }
             (0x4947_564e, _) => return None,
             _ => 0,
         };

@@ -20,6 +20,8 @@ const DOCS: u64 = 0x110;
 const OPEN: u64 = 0x120;
 const WRITE: u64 = 0x122;
 const CLOSE: u64 = 0x123;
+const SIZE: u64 = 0x124;
+const READ: u64 = 0x121;
 /// Dove il kernel mappa il buffer di schermo.
 const FB: usize = 0x80_2000_0000;
 
@@ -83,13 +85,14 @@ fn docs(d: &mut Desk) {
     }
 }
 
-/// Salva a pezzi col servizio dei file: il documento vecchio resta finché il nuovo non è intero.
+/// Un documento (`Desk::office_store`).
 fn salva(name: &str, data: &[u8], replace: bool) -> bool {
-    let m = [&[1 + replace as u8][..], b"casa:/Documents/", name.as_bytes()].concat();
-    let h = call(OPEN, m.as_ptr() as u64, m.len() as u64);
-    if h == u64::MAX {
-        return false;
-    }
+    scrivi(&alloc::format!("casa:/Documents/{name}"), data, replace)
+}
+
+/// Salva a pezzi col servizio dei file: il vecchio resta finché il nuovo non è intero.
+fn scrivi(percorso: &str, data: &[u8], replace: bool) -> bool {
+    let Some(h) = apri(1 + replace as u8, percorso) else { return false };
     let ok = data.chunks(1 << 20).enumerate().all(|(i, c)| {
         let args = [(i << 20) as u64, c.as_ptr() as u64, c.len() as u64];
         call(WRITE, h, args.as_ptr() as u64) == c.len() as u64
@@ -97,6 +100,35 @@ fn salva(name: &str, data: &[u8], replace: bool) -> bool {
     let ok = call(CLOSE, h, ok as u64) == 1 && ok;
     log(if ok { "[scrivania] salvato\n" } else { "[avviso] scrivania: non salvato\n" });
     ok
+}
+
+fn apri(modo: u8, percorso: &str) -> Option<u64> {
+    let m = [&[modo][..], percorso.as_bytes()].concat();
+    Some(call(OPEN, m.as_ptr() as u64, m.len() as u64)).filter(|&h| h != u64::MAX)
+}
+
+/// Le impostazioni salvate (al più 1 MB l'una).
+fn impostazioni() {
+    for v in &haiku_desk::salvate::VOCI {
+        let Some(h) = apri(0, &alloc::format!("impostazioni:/{}", v.nome)) else { continue };
+        let mut buf = alloc::vec![0u8; call(SIZE, h, 0).min(1 << 20) as usize];
+        let args = [0, buf.as_mut_ptr() as u64, buf.len() as u64];
+        if call(READ, h, args.as_ptr() as u64) == buf.len() as u64 {
+            if let Ok(t) = core::str::from_utf8(&buf) {
+                (v.carica)(t);
+            }
+        }
+        call(CLOSE, h, 0);
+    }
+}
+
+/// Riscrive quelle cambiate.
+fn salva_impostazioni() {
+    for v in &haiku_desk::salvate::VOCI {
+        if let Some(t) = (v.prendi)() {
+            scrivi(&alloc::format!("impostazioni:/{}", v.nome), t.as_bytes(), true);
+        }
+    }
 }
 
 /// `arg`: larghezza, altezza (16 bit), riga del buffer (16 bit), rotella.
@@ -109,6 +141,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
     let px = unsafe { core::slice::from_raw_parts_mut(FB as *mut u32, stride * h as usize) };
     log("[scrivania] avviata fuori dal kernel\n");
     let mut d = Desk::new(w, h, if w >= 2560 { 512 } else { 256 });
+    impostazioni();
     docs(&mut d);
     d.office_store = Some(salva);
     let mut dec = Ps2::new();
@@ -143,6 +176,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
         if t.sec != sec {
             sec = t.sec;
             d.set_time(t);
+            salva_impostazioni();
         }
         if d.tick((now / 1000) as u32) || moved {
             moved = false;

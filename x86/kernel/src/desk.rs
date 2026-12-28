@@ -494,6 +494,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
         }
+        // La rete di Messaggi va anche a scrivania ferma.
+        crate::trama_net::tick();
         // Chiavette USB collegate o staccate: un passo per giro, a scrivania aperta.
         if !locked {
             let (gen, now_min) = (d.fs.gen, d.now_min());
@@ -575,7 +577,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
-            crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
             if let Some(v) = crate::system::files() {
@@ -668,20 +669,9 @@ const ACCOUNTS: &str = "/Library/Accounts";
 const PASSWORD: &str = "/sistema/password";
 /// Condivisioni e servizi del Server.
 const SERVER: &str = "/sistema/server";
-/// Permessi concessi alle app isolate (`haiku_desk::perms`).
-const PERMS: &str = "/Library/Permissions";
 /// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
 const VPN: &str = "/Library/Vpn";
 const WIFI: &str = "/Library/Wifi";
-/// Dispositivi Bluetooth abbinati: del computer, perché la tastiera serve già all'accesso.
-const BLUETOOTH: &str = "/Library/Bluetooth";
-const SOUND: &str = "/Library/Sound";
-/// Preferenze di rete per app (`haiku_desk::vie`).
-const VIE: &str = "/Library/NetworkPreferences";
-const INDIRIZZI: &str = "/Library/NetworkAddresses";
-const SETUP: &str = "/Library/Setup";
-/// Lingua dell'interfaccia (`haiku_desk::lang`).
-const LANG: &str = "/Library/Language";
 /// Chiavi di Trama e conversazioni di Messaggi (`haiku_desk::messaggi_dati`).
 const MESSAGES: &str = "/Library/Messages";
 
@@ -756,6 +746,15 @@ fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
     haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
     haiku_desk::password_dati::set_random(crate::rng::bytes32());
+    // Prova a più macchine (`scripts/duo.py`): identità, appunti e relay li dà QEMU.
+    #[cfg(feature = "duo-test")]
+    for (nome, dati) in crate::fwcfg::file("duo-") {
+        match nome.as_str() {
+            "seme" => haiku_desk::messaggi_dati::set_random(core::array::from_fn(|i| dati[i % dati.len()])),
+            _ => d.clip = String::from_utf8_lossy(&dati).into_owned(),
+        }
+        haiku_desk::messaggi_dati::set_relay([10, 0, 2, 2], 4651);
+    }
     if !crate::kfs::ready() {
         return;
     }
@@ -767,11 +766,13 @@ fn accounts_load(d: &mut Desk) {
         d.load_server(&t);
         console::puts("[ok] condivisioni e servizi del Server caricati\n");
     }
-    if let Some(t) = read_text(LANG) {
-        haiku_desk::lang::load(&t);
-    }
-    if let Some(t) = read_text(PERMS) {
-        haiku_desk::perms::load(&t);
+    for v in &haiku_desk::salvate::VOCI {
+        if let Some(t) = read_text(&alloc::format!("/Library/{}", v.nome)) {
+            (v.carica)(&t);
+            if v.nome == "NetworkPreferences" {
+                console::puts("[ok] preferenze di rete per app caricate\n");
+            }
+        }
     }
     if let Some(t) = read_text(VPN) {
         haiku_desk::vpn::load(&t);
@@ -780,24 +781,8 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(WIFI) {
         haiku_desk::wifi::load(&t);
     }
-    if let Some(t) = read_text(BLUETOOTH) {
-        haiku_desk::bluetooth::load(&t);
-    }
-    if let Some(t) = read_text(SOUND) {
-        haiku_desk::porte::load(&t);
-    }
-    if let Some(t) = read_text(INDIRIZZI) {
-        haiku_desk::net::load(&t);
-    }
-    if let Some(t) = read_text(VIE) {
-        haiku_desk::vie::load(&t);
-        console::puts("[ok] preferenze di rete per app caricate\n");
-    }
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
-    }
-    if let Some(t) = read_text(SETUP) {
-        haiku_desk::setup::load(&t);
     }
     if let Some(t) = read_text(MESSAGES) {
         haiku_desk::messaggi_dati::load(&t);
@@ -882,11 +867,13 @@ fn setup_save() {
     }
     if let Some(t) = haiku_desk::messaggi_dati::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
+        #[cfg(feature = "duo-test")]
+        for r in t.lines().filter(|l| l.starts_with("M\t") || l.starts_with("C\t") || l.starts_with("X\t")) {
+            console::puts("[duo] ");
+            console::puts(r);
+            console::puts("\n");
+        }
         console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });
-    }
-    if let Some(t) = haiku_desk::setup::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(SETUP, t.as_bytes());
-        console::puts(if ok { "[ok] primo avvio salvato\n" } else { "[avviso] primo avvio non salvato: disco non pronto\n" });
     }
 }
 
@@ -942,32 +929,11 @@ fn suoi_save() {
 
 fn server_save(d: &mut Desk) {
     suoi_save();
-    if let Some(t) = haiku_desk::lang::take_change() {
-        if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
-            console::puts("[avviso] lingua non salvata: disco non pronto\n");
-        } else {
-            console::puts("[ok] lingua salvata\n");
+    for v in &haiku_desk::salvate::VOCI {
+        if let Some(t) = (v.prendi)() {
+            let ok = crate::kfs::ready() && crate::kfs::write(&alloc::format!("/Library/{}", v.nome), t.as_bytes());
+            console::puts(&if ok { alloc::format!("[ok] {}\n", v.salvata) } else { alloc::format!("[avviso] {} non salvato: disco non pronto\n", v.nome) });
         }
-    }
-    if let Some(t) = haiku_desk::net::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(INDIRIZZI, t.as_bytes());
-        console::puts(if ok { "[ok] indirizzi a mano salvati\n" } else { "[avviso] indirizzi a mano non salvati: disco non pronto\n" });
-    }
-    if let Some(t) = haiku_desk::vie::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
-        console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
-    }
-    if let Some(t) = haiku_desk::bluetooth::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(BLUETOOTH, t.as_bytes());
-        console::puts(if ok { "[ok] bluetooth: dispositivi salvati\n" } else { "[avviso] bluetooth: dispositivi non salvati: disco non pronto\n" });
-    }
-    if let Some(t) = haiku_desk::porte::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(SOUND, t.as_bytes());
-        console::puts(if ok { "[ok] suono: scelta salvata\n" } else { "[avviso] suono: scelta non salvata: disco non pronto\n" });
-    }
-    if let Some(t) = haiku_desk::perms::take_change() {
-        let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
-        console::puts(if ok { "[ok] permessi salvati in /Library/Permissions\n" } else { "[avviso] permessi non salvati: disco non pronto\n" });
     }
     if let Some(t) = d.take_server_change() {
         if !(crate::kfs::ready() && crate::kfs::write(SERVER, t.as_bytes())) {
