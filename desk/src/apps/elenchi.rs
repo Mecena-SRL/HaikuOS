@@ -17,8 +17,9 @@ pub(super) fn tags(x: &[u8]) -> impl Iterator<Item = (usize, usize, &[u8])> {
 }
 
 pub(super) fn attr<'a>(t: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    let p = t.windows(key.len()).position(|w| w == key.as_bytes())? + key.len();
-    let v = t[p..].strip_prefix(b"=\"")?;
+    // Il nome intero: `w:line` non è `w:lineRule`.
+    let p = t.windows(key.len() + 2).position(|w| w.starts_with(key.as_bytes()) && &w[key.len()..] == b"=\"")? + key.len() + 2;
+    let v = &t[p..];
     Some(&v[..v.iter().position(|&b| b == b'"')?])
 }
 

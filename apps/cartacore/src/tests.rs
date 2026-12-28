@@ -306,7 +306,7 @@ fn due_clic_la_parola_tre_il_paragrafo() {
 fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
     let mut c = carta("Perché (no)\nseconda");
     c.pages = Some(false);
-    let p = c.pdf([b"ttf", b"ttf"]);
+    let p = c.pdf([b"ttf", b"ttf", b"ttf"]);
     let t = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
     assert!(t(b"%PDF-1.4") && t(b"/Count 1 ") && t(b"(Perch\xE9 \\(no\\)) Tj") && t(b"%%EOF"));
     assert_eq!(c.pages, Some(false));
@@ -324,7 +324,7 @@ fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
     let mut o = Vec::new();
     c.paint(&mut o);
     assert_eq!((c.figure.len(), c.figure[0].2[2], c.figure[0].2[3]), (1, 200, 100));
-    let p = c.pdf([b"t", b"t"]);
+    let p = c.pdf([b"t", b"t", b"t"]);
     assert!(p.windows(8).any(|w| w == b"/Im0 Do "));
     c.allarga(0, 100);
     c.paint(&mut o);
@@ -352,4 +352,28 @@ fn una_tabella_si_scrive_cella_per_cella() {
     assert!(c.t.lines.iter().take(3).all(|l| l.matches('\u{F100}').count() == 4), "{:?}", c.t.lines);
     c.key(K_MENU | 91);
     assert_eq!(c.t.lines.iter().filter(|l| l.starts_with('\u{F100}')).count(), 2);
+}
+
+#[test]
+fn barrato_grandezza_interlinea_e_margini_si_salvano() {
+    let mut c = carta("grande barrato\nsotto");
+    c.paint(&mut Vec::new());
+    let h = c.lay[0].h;
+    for id in [100, 101, 106, 112] {
+        c.key(K_MENU | 6);
+        c.key(K_MENU | id);
+    }
+    c.paint(&mut Vec::new());
+    assert!(c.lay[0].h > h * 3 / 2, "{} {h}", c.lay[0].h);
+    c.key(K_MENU | 120);
+    keys(&mut c, "Testata");
+    c.key(13);
+    c.key(K_MENU | 122);
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!(d.t.side.runs, c.t.side.runs);
+    assert_eq!((d.t.side.testa.as_str(), d.t.side.numeri, d.t.lines.clone()), ("Testata", true, c.t.lines.clone()));
+    let k = d.t.side.runs[0][0];
+    assert_eq!((k & rich::RUN_S != 0, (k & rich::RUN_F) >> 17, (k & rich::RUN_G) >> 19, (k & rich::RUN_L) >> 23), (true, 2, 6, 2));
+    let p = c.pdf([b"t", b"t", b"t"]);
+    assert!(p.windows(9).any(|w| w == b"(Testata)"));
 }
