@@ -59,6 +59,13 @@ pub fn ext4(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
     haiku_ext::format(&mut slice(d, p), label, serial)
 }
 
+pub fn hfs(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
+    haiku_macfs::format(&mut slice(d, p), label, serial)
+}
+pub fn btrfs(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
+    haiku_linuxfs::btrfs::format(&mut slice(d, p), label, serial)
+}
+
 /// Il controllo tiene tabelle e record in memoria: oltre questa misura non si prova.
 fn limit(fs: &Fs) -> u64 {
     match fs {
@@ -80,6 +87,11 @@ pub fn check(d: &Dev, p: &Part, fs: &Fs, fix: bool) -> Option<Result<Report, Err
         Fs::Ntfs => haiku_ntfs::check(&mut s),
         Fs::Ext if fix => haiku_ext::repair(&mut s),
         Fs::Ext => haiku_ext::check(&mut s),
+        Fs::HfsPlus if fix => haiku_macfs::repair(&mut s),
+        Fs::HfsPlus => haiku_macfs::check(&mut s),
+        // Btrfs e XFS: solo controllo.
+        Fs::Btrfs if !fix => haiku_linuxfs::btrfs::check(&mut s),
+        Fs::Xfs if !fix => haiku_linuxfs::xfs::check(&mut s),
         _ => return None,
     })
 }

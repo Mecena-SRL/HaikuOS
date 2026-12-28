@@ -27,6 +27,25 @@ impl Kind {
 /// Byte di una cartella al massimo: 65536 voci FAT; exFAT ne ammette di più, qui no.
 pub(crate) const DIR_MAX: u64 = 2 << 20;
 
+/// Riempie `out` dal byte `at` del file mappato da `Volume::map`; oltre i byte scritti vale zero.
+pub fn read_from<B: Blocks>(d: &mut Disk<B>, map: &[(u64, u64)], mut at: u64, out: &mut [u8]) -> Result<(), Error> {
+    let mut fatti = 0;
+    for &(off, len) in map {
+        if at >= len {
+            at -= len;
+            continue;
+        }
+        let n = (len - at).min((out.len() - fatti) as u64) as usize;
+        d.read_at(off + at, &mut out[fatti..fatti + n])?;
+        (fatti, at) = (fatti + n, 0);
+        if fatti == out.len() {
+            break;
+        }
+    }
+    out[fatti..].fill(0);
+    Ok(())
+}
+
 /// Un volume riconosciuto. Non tiene il disco: lo si passa a ogni lettura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
@@ -106,14 +125,20 @@ impl Volume {
             return Err(Error::TooBig);
         }
         let mut out = alloc::vec![0u8; e.size as usize];
-        let valid = e.valid.min(e.size) as usize;
-        let mut at = 0usize;
-        for (off, len) in self.runs(d, e, valid as u64)? {
-            let n = (len.min((valid - at) as u64)) as usize;
-            d.read_at(off, &mut out[at..at + n])?;
-            at += n;
-        }
+        let map = self.map(d, e)?;
+        read_from(d, &map, 0, &mut out)?;
         Ok(out)
+    }
+
+    /// Dove stanno su disco i byte scritti di `e`, per leggerlo a pezzi con `read_from` senza rifare la catena.
+    pub fn map<B: Blocks>(&self, d: &mut Disk<B>, e: &Entry) -> Result<Vec<(u64, u64)>, Error> {
+        let mut valid = e.valid.min(e.size);
+        let mut map = self.runs(d, e, valid)?;
+        for r in &mut map {
+            r.1 = r.1.min(valid);
+            valid -= r.1;
+        }
+        Ok(map)
     }
 
     fn at(&self, c: u32) -> Result<u64, Error> {

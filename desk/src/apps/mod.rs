@@ -19,6 +19,7 @@ pub mod diapason;
 pub mod documents;
 mod elenchi;
 mod tabelle;
+mod carattere;
 mod figure;
 pub mod editor;
 pub mod fonts;

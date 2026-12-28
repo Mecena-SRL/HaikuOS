@@ -1,7 +1,7 @@
 //! ZIP (APPNOTE di PKWARE): indice in fondo, anche ZIP64; metodi 0, 8, 9, 12, 14, 93, 95, 98; password
 //! AES (AE-1/AE-2 di WinZip) e, in sola lettura, la vecchia ZipCrypto. Si scrive Deflate e AES-256.
 use crate::cripto::{ctr_zip, hmac_sha1, pbkdf2};
-use crate::{crc32, a_dos, codec, da_dos, fetta, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_VOCI};
+use crate::{crc32, a_dos, codec, da_dos, leggi, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_VOCI};
 use alloc::string::String;
 use alloc::vec::Vec;
 use compcol::Algorithm;
@@ -9,7 +9,7 @@ use hmac::Hmac;
 use sha1::Sha1;
 
 struct Pos {
-    da: u64,
+    locale: u64,
     csize: u64,
     metodo: u64,
     segni: u64,
@@ -40,25 +40,27 @@ fn extra(mut x: &[u8], id: u64) -> Option<&[u8]> {
 
 impl Zip {
     pub fn apri(b: Dati, pass: Option<&str>) -> Esito<Zip> {
-        let basso = b.len().saturating_sub(22 + 65535);
-        let fine = (basso..=b.len().checked_sub(22).ok_or(Errore::Rotto)?).rev().find(|&i| b[i..i + 4] == *b"PK\x05\x06").ok_or(Errore::Rotto)?;
-        let (mut n, mut at) = (u16le(&b, fine + 10)?, u32le(&b, fine + 16)?);
-        if fine >= 20 && b[fine - 20..fine - 16] == *b"PK\x06\x07" {
-            let z = u64le(&b, fine - 12)? as usize;
-            if fetta(&b, z as u64, 4)? != b"PK\x06\x06" {
+        // La coda dell'archivio: l'indice finale, col commento e il localizzatore ZIP64.
+        let lunga = b.lungo().min(22 + 65535 + 20);
+        let t = leggi(&b, b.lungo() - lunga, lunga)?;
+        let fine = (0..=t.len().checked_sub(22).ok_or(Errore::Rotto)?).rev().find(|&i| t[i..i + 4] == *b"PK\x05\x06").ok_or(Errore::Rotto)?;
+        let (mut n, mut at) = (u16le(&t, fine + 10)?, u32le(&t, fine + 16)?);
+        if fine >= 20 && t[fine - 20..fine - 16] == *b"PK\x06\x07" {
+            let z = leggi(&b, u64le(&t, fine - 12)?, 56)?;
+            if z[..4] != *b"PK\x06\x06" {
                 return Err(Errore::Rotto);
             }
-            (n, at) = (u64le(&b, z + 32)?, u64le(&b, z + 48)?);
+            (n, at) = (u64le(&z, 32)?, u64le(&z, 48)?);
         }
         let (mut voci, mut pos) = (Vec::new(), Vec::new());
         for _ in 0..n.min(MAX_VOCI as u64) {
-            let h = fetta(&b, at, 46)?;
+            let h = &leggi(&b, at, 46)?;
             if h[..4] != *b"PK\x01\x02" {
                 return Err(Errore::Rotto);
             }
             let (nl, xl, cl) = (u16le(h, 28)?, u16le(h, 30)?, u16le(h, 32)?);
-            let nome = fetta(&b, at + 46, nl)?;
-            let x = fetta(&b, at + 46 + nl, xl)?;
+            let nx = leggi(&b, at + 46, nl + xl)?;
+            let (nome, x) = nx.split_at(nl as usize);
             let (mut csize, mut size, mut locale) = (u32le(h, 20)?, u32le(h, 24)?, u32le(h, 42)?);
             if let Some(z) = extra(x, 1) {
                 let mut k = 0;
@@ -80,12 +82,10 @@ impl Zip {
             // I nomi senza il segno UTF-8 sono spesso UTF-8 lo stesso; se no Latin-1.
             let testo = core::str::from_utf8(nome).map_or_else(|_| nome.iter().map(|&c| c as char).collect(), String::from);
             let ora = u32le(h, 12)?;
-            let l = fetta(&b, locale, 30)?;
-            let da = locale + 30 + u16le(l, 26)? + u16le(l, 28)?;
             if let Some(nome) = pulito(&testo).filter(|n| !n.starts_with("__MACOSX")) {
                 let cartella = testo.ends_with(['/', '\\']);
                 voci.push(Voce { nome, cartella, size, mtime: da_dos(ora as u32), cifrata: segni & 1 != 0 });
-                pos.push(Pos { da, csize, metodo, segni, crc: u32le(h, 16)?, ora, aes });
+                pos.push(Pos { locale, csize, metodo, segni, crc: u32le(h, 16)?, ora, aes });
             }
             at += 46 + nl + xl + cl;
         }
@@ -93,7 +93,9 @@ impl Zip {
     }
 
     fn chiaro(&self, p: &Pos) -> Esito<Vec<u8>> {
-        let d = fetta(&self.b, p.da, p.csize)?;
+        // L'intestazione locale si legge solo ora: l'elenco non salta per tutto l'archivio.
+        let l = leggi(&self.b, p.locale, 30)?;
+        let d = &leggi(&self.b, p.locale + 30 + u16le(&l, 26)? + u16le(&l, 28)?, p.csize)?[..];
         if p.segni & 1 == 0 {
             return Ok(d.to_vec());
         }

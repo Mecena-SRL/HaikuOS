@@ -1404,8 +1404,14 @@ fn app_riaperta() {
     let id = d.open(AppKind::Pkg(n), None);
     let mut t = T(d, id, 1000);
     drop(disegna(&mut t, 2));
-    // Quanto serve, anche su un computer occupato.
-    let vuoto = |t: &mut T, nome: &str| (0..60).any(|_| { drop(disegna(t, 1)); t.file(nome).is_empty() });
+    // Quanto serve, anche su un computer occupato: quello che scrive arriva ogni mezzo secondo vero (`Run::step`).
+    let vuoto = |t: &mut T, nome: &str| {
+        let da = Instant::now();
+        while !t.file(nome).is_empty() && da.elapsed().as_secs() < 20 {
+            drop(disegna(t, 1));
+        }
+        t.file(nome).is_empty()
+    };
     // Il primo gira ancora; il secondo copia nel file quello che legge, cioè niente, e finisce.
     assert_eq!(t.0.open(AppKind::Pkg(n), Some(f)), id);
     vuoto(&mut t, "nota.txt");
