@@ -701,6 +701,8 @@ pub struct Desk {
     pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
+    /// Cookie e dati dei siti della persona: li dà il sistema quando la sua casa si apre; se no finiscono con la sessione.
+    pub siti: web::storage::Storage,
     /// Suonava quando lo schermo si è bloccato: il player resta anche in pausa.
     suonava: bool,
     /// Foglio del giorno: mesi avanti o indietro da questo, giorno scelto (dal 2000).
@@ -765,6 +767,7 @@ macro_rules! ctx {
             menu: $s.overlay == Overlay::Context,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
+            siti: &$s.siti,
             mouse: ($s.mx, $s.my),
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
@@ -1001,6 +1004,7 @@ impl Desk {
             burst: Vec::new(),
             lente: 4,
             memo: String::new(),
+            siti: Default::default(),
             suonava: false,
             foglio_mese: 0,
             foglio_giorno: None,
@@ -1482,7 +1486,7 @@ impl Desk {
             return;
         }
         // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
-        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f) } else { Some(f) };
+        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f, false) } else { Some(f) };
         if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
             let k = self.app_per(f);
             self.open(k, Some(f));
@@ -1490,9 +1494,10 @@ impl Desk {
     }
 
     /// Estrae l'archivio `f` accanto a sé (Ctrl+Z lo toglie); se non si legge lo dice.
-    fn estrai(&mut self, f: Id) -> Option<Id> {
+    fn estrai(&mut self, f: Id, a_pezzi: bool) -> Option<Id> {
         let now = self.now_min();
-        let n = crate::archivi::estrai(&mut self.fs, f, now);
+        let fai = if a_pezzi { crate::archivi::estrai_a_pezzi } else { crate::archivi::estrai };
+        let n = fai(&mut self.fs, f, now);
         match n {
             Some(n) => self.segna(Passo::Nuovo(n), "Estrai qui"),
             None => self.notify(AppKind::Files, "Archivio illeggibile", &self.fs.node(f).name.clone()),
@@ -1625,7 +1630,7 @@ impl Desk {
                     self.desk_sel = Some(n);
                 }
             }
-            ESTRAI => self.desk_sel = self.estrai(f).or(self.desk_sel),
+            ESTRAI => self.desk_sel = self.estrai(f, true).or(self.desk_sel),
             PROPRIETA | 918 => self.proprieta(f, id == 918),
             _ => self.file_clip = (alloc::vec![f], id == 919),
         }

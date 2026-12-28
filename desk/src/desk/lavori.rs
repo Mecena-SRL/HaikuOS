@@ -57,7 +57,7 @@ impl Desk {
         let a = &self.fs.arrivi;
         if !a.fila.is_empty() {
             let testo = format!("{} {} {}", a.quanti - a.fila.len(), crate::lang::tr("di"), a.quanti);
-            let l = Lavoro { nome: crate::lang::tr("Copia").into(), testo, percento: (a.fatti * 100 / a.byte.max(1)) as u8 };
+            let l = Lavoro { nome: crate::lang::tr(if a.zip.is_empty() { "Copia" } else { "Estrazione" }).into(), testo, percento: (a.fatti * 100 / a.byte.max(1)) as u8 };
             let (t0, p0) = self.lavori.iter().find(|o| o.id == 0 && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
             v.push(Visto { id: 0, n: 0, l, t0, p0 });
         }

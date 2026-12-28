@@ -6,6 +6,8 @@
 //! `TRACCIA=file` scrive ogni comando e stato letto, da confrontare con le descrizioni di Mesa.
 
 mod banco;
+#[path = "intel/seven.rs"]
+mod seven;
 #[path = "../../hgpu/tests/sim/mod.rs"]
 mod sim;
 
@@ -16,19 +18,23 @@ use std::io::Write;
 use std::rc::Rc;
 
 use banco::caso::Rng;
-use banco::{lines, until, HIGH, PITCH, WIDE};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
+use banco::{all, lines, run, until, words, HIGH, PITCH, WIDE};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Part, Span, Work};
 use haiku_gpu::host::{Dma, Host};
+use haiku_gpu::Program;
 use haiku_gpudrv::intel::{Card, Intel, Regs};
 use haiku_gpudrv::Frame;
 use sim::{read, Ins, Ram, Thread, SYNC};
 
 banco!(Fake);
 
-const BAR: u32 = 16 << 20;
 const PAGE: u64 = 4096;
-/// Lo schermo del firmware: dove sta nella tabella globale, e la sua misura.
-const FRAME: Frame = Frame { at: 0x20_0100, pitch: PITCH, w: WIDE, h: HIGH };
+
+/// Lo schermo del firmware: dove sta nella tabella globale (su una scheda oltre i primi 256 MB), e la sua
+/// misura.
+fn frame(k: &Kind) -> Frame {
+    Frame { at: if k.name == "Haswell GT2" { 0x1800_0100 } else { 0x20_0100 }, pitch: PITCH, w: WIDE, h: HIGH }
+}
 
 /// Una scheda da imitare e ciò che il driver ne deve capire.
 struct Kind {
@@ -39,29 +45,37 @@ struct Kind {
     fixed: &'static [(u32, u32)],
     eus: u32,
     threads: u32,
+    /// Quanti ne ha la sottofetta più piccola; un blocco non ne vuole più di 64.
+    team: u32,
     power: u32,
     tick: u32,
     speeds: [u32; 2],
     apart: bool,
 }
 
-const BIG: Kind = Kind { name: "Skylake GT2", ver: 9, gmch: 3 << 6, fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 24, threads: 168, power: 0x8000_0088, tick: 83333, speeds: [18 << 23, 69 << 23], apart: false };
-const LOW: Kind = Kind { name: "Apollo Lake", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 0xc0c0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 18, threads: 108, power: 0x8000_0b88, tick: 52083, speeds: [6 << 23, 45 << 23], apart: true, ..BIG };
+const BIG: Kind = Kind { name: "Skylake GT2", ver: 9, gmch: 3 << 6, fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 24, threads: 168, team: 56, power: 0x8000_0088, tick: 83333, speeds: [18 << 23, 69 << 23], apart: false };
+const LOW: Kind = Kind { name: "Apollo Lake", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 0xc0c0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 18, threads: 108, team: 36, power: 0x8000_0b88, tick: 52083, speeds: [6 << 23, 45 << 23], apart: true, ..BIG };
 const OLD: Kind = Kind { name: "Broadwell GT2", ver: 8, fixed: &[(0x9120, 1 << 25), (0x145998, 6 << 16 | 19)], power: 0, tick: 80000, speeds: [6 << 24, 19 << 24], ..BIG };
 const NEW: Kind = Kind { name: "Ice Lake", ver: 11, fixed: &[(0x9138, 1), (0xd00, 0x14), (0x145998, 2 << 16 | 22)], eus: 64, threads: 448, power: 0x8004_2088, tick: 52083, speeds: [6 << 23, 66 << 23], ..BIG };
-const XE: Kind = Kind { name: "Tiger Lake GT2", ver: 12, fixed: &[(0x913c, 0x3f), (0xd00, 0x14), (0x145998, 2 << 16 | 26)], eus: 96, threads: 672, power: 0x8004_1000, tick: 52083, speeds: [6 << 23, 78 << 23], ..BIG };
+const XE: Kind = Kind { name: "Tiger Lake GT2", ver: 12, fixed: &[(0x913c, 0x3f), (0xd00, 0x14), (0x145998, 2 << 16 | 26)], eus: 96, threads: 672, team: 64, power: 0x8004_1000, tick: 52083, speeds: [6 << 23, 78 << 23], ..BIG };
 
-const KINDS: [Kind; 15] = [
+const KINDS: [Kind; 20] = [
+    seven::IVY,
+    Kind { name: "Ivy Bridge GT1", gmch: 1 << 8 | 9 << 3, fixed: &[(0x145998, 7 << 16 | 21)], eus: 6, threads: 36, team: 36, speeds: [7 << 25, 21 << 25], ..seven::IVY },
+    seven::HAS,
+    Kind { name: "Haswell GT1", fixed: &[(0x911c, 0xfffc_ffff), (0x145998, 4 << 16 | 21)], eus: 10, threads: 70, speeds: [4 << 24, 21 << 24], ..seven::HAS },
+    // Due unità spente in ogni sottofetta.
+    Kind { name: "Haswell GT2", fixed: &[(0x911c, 1 << 16), (0x145998, 4 << 16 | 22)], eus: 16, threads: 112, team: 56, ..seven::HAS },
     OLD,
     // Un'unità spenta, nella terza sottofetta della seconda fetta.
-    Kind { name: "Broadwell GT3", fixed: &[(0x9120, 3 << 25), (0x9138, 1 << 8), (0x145998, 6 << 16 | 19)], eus: 47, threads: 329, ..OLD },
+    Kind { name: "Broadwell GT3", fixed: &[(0x9120, 3 << 25), (0x9138, 1 << 8), (0x145998, 6 << 16 | 19)], eus: 47, threads: 329, team: 49, ..OLD },
     Kind { name: "Cherry Trail", gmch: 1 << 8, fixed: &[(0x182168, 0)], eus: 16, threads: 112, speeds: [0; 2], apart: true, ..OLD },
     BIG,
     Kind { name: "Skylake GT4", fixed: &[(0x9120, 7 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 72, threads: 504, power: 0x8005_8088, ..BIG },
     LOW,
     Kind { name: "Kaby Lake GT2", ..BIG },
     Kind { name: "Gemini Lake", fixed: &[(0x9120, 1 << 25 | 12 << 20), (0x9134, 0xc0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 12, threads: 72, power: 0x8000_0a88, ..LOW },
-    Kind { name: "Coffee Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 1 << 3), (0xa26c, 4), (0x145998, 7 << 16 | 23)], eus: 23, threads: 161, speeds: [21 << 23, 69 << 23], ..BIG },
+    Kind { name: "Coffee Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 1 << 3), (0xa26c, 4), (0x145998, 7 << 16 | 23)], eus: 23, threads: 161, team: 49, speeds: [21 << 23, 69 << 23], ..BIG },
     // L'orologio diviso da un cristallo a parte: 24 MHz + 1/2.
     Kind { name: "Comet Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 1), (0x44074, 1 << 12 | 23), (0x145998, 7 << 16 | 23)], tick: 40816, speeds: [21 << 23, 69 << 23], ..BIG },
     NEW,
@@ -100,9 +114,13 @@ struct State {
     paint: bool,
     gpgpu: bool,
     based: bool,
+    /// Da dove si contano gli indirizzi degli stati.
+    base: u32,
     /// Gli indirizzi di partenza sono cambiati, e le cache ricordano quelli di prima.
     stale: bool,
-    vfe: bool,
+    /// Registri che un lancio può portare; un lancio non ancora chiuso.
+    vfe: u32,
+    walked: bool,
     /// Le unità della 12ª ognuna per sé.
     alone: bool,
     curbe: Vec<u32>,
@@ -116,6 +134,9 @@ struct Dev {
     blocks: BTreeMap<u64, Block>,
     next: u64,
     regs: HashMap<u32, u32>,
+    /// La tabella globale, seconda metà della BAR; e se ciò che vi è stato scritto vale già.
+    table: Vec<u32>,
+    flushed: bool,
     /// Ciò che succederà: quando, registro, bit da togliere e da mettere.
     later: Vec<(u64, u32, u32, u32)>,
     /// Il contesto in corso, la tabella più alta, l'anello, e a che punto è.
@@ -139,6 +160,10 @@ struct Dev {
     st: State,
     saved: bool,
     tlb: HashMap<u64, u64>,
+    /// Le costanti già lette, che valgono finché non si dice di dimenticarle; e se la 9ª ha avuto il
+    /// comando vuoto che vuole prima.
+    vf: HashMap<u32, u32>,
+    null: bool,
     /// L'ultimo comando, se era un `PIPE_CONTROL`.
     last: u32,
     /// Scritture ancora in cache; cache senza roba vecchia; può cambiare contesto.
@@ -154,6 +179,8 @@ struct Dev {
     /// Non risponde quando la si sveglia.
     deaf: bool,
     launches: u32,
+    /// Fili per thread dell'ultimo lancio.
+    lanes: u32,
     /// Memoria del blocco dell'ultimo lancio.
     slm: u32,
     lite: u32,
@@ -175,7 +202,8 @@ impl Dev {
     fn new(k: &'static Kind) -> Dev {
         let trace = std::env::var("TRACCIA").ok().map(|f| std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap());
         // Nel primo c'è ciò che vi ha lasciato il firmware.
-        let regs = FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain([(0xfdc, !0)]).chain(k.fixed.iter().copied()).collect();
+        let mut regs: HashMap<u32, u32> = if k.ver == 7 { seven::regs(k) } else { FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain([(0xfdc, !0)]).chain(k.fixed.iter().copied()).collect() };
+        regs.insert(0x43208, 5 | ((k.name != "Cherry Trail") as u32) << 31);
         Dev {
             k,
             now: 1000,
@@ -183,6 +211,9 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             regs,
+            // Ciò che il firmware ha messo lì per conto suo.
+            table: (0..if k.ver == 7 { 512 << 10 } else { 2 << 20 }).map(|i| i << 12 | 1).collect(),
+            flushed: false,
             later: vec![],
             ctx: None,
             root: 0,
@@ -200,6 +231,8 @@ impl Dev {
             st: State::default(),
             saved: false,
             tlb: HashMap::new(),
+            vf: HashMap::new(),
+            null: false,
             last: 0,
             dirty: false,
             clean: false,
@@ -209,6 +242,7 @@ impl Dev {
             count: (0, 0),
             deaf: false,
             launches: 0,
+            lanes: 0,
             slm: 0,
             lite: 0,
             single: 0,
@@ -261,16 +295,26 @@ impl Dev {
         self.regs.get(&at).copied().unwrap_or(0)
     }
 
+    /// Byte della BAR 0.
+    fn bar(&self) -> u32 {
+        8 * self.table.len() as u32
+    }
+
     fn global(&self, at: u32) -> u64 {
-        let e = |k| self.regs.get(&(BAR / 2 + 8 * (at / 4096) + k)).copied().unwrap_or(0);
-        assert!(e(0) & 0xfff == 1 && e(4) < 0x80, "tabella globale: {:#x} {:#x}", e(4), e(0));
-        (e(4) as u64) << 32 | (e(0) & !0xfff) as u64 | (at % 4096) as u64
+        if self.k.ver == 7 {
+            return self.entry(at / 4096).0 | (at % 4096) as u64;
+        }
+        let i = at as usize / 4096 * 2;
+        let (lo, hi) = (self.table[i], self.table[i + 1]);
+        assert!(self.flushed && lo & 0xfff == 1 && hi < 0x80, "tabella globale: {hi:#x} {lo:#x}");
+        (hi as u64) << 32 | (lo & !0xfff) as u64 | (at % 4096) as u64
     }
 
     /// Indirizzo in RAM di uno della scheda, e se è senza cache.
     fn local(&mut self, va: u64) -> (u64, bool) {
         let pte = match self.tlb.get(&(va / PAGE)) {
             Some(e) => *e,
+            None if self.k.ver == 7 => self.walk7(va),
             None => {
                 assert!(va < 1 << 48);
                 // Come usano la cache le voci 4 (con) e 3 (senza) della tabella PAT.
@@ -298,7 +342,10 @@ impl Dev {
 
     /// Pagine che la scheda vede, oltre a quella che c'è dove non c'è niente.
     fn seen(&mut self) -> usize {
-        let blank = self.local(1 << 40).0;
+        if self.k.ver == 7 {
+            return self.seen7();
+        }
+        let blank = self.blank();
         let (mut list, mut done, mut n) = (vec![(self.root, 3)], HashSet::new(), 0);
         while let Some((t, level)) = list.pop() {
             for i in 0..512 {
@@ -318,16 +365,22 @@ impl Dev {
     }
 
     fn write(&mut self, what: &str, w: &[u32]) {
-        let ver = self.k.ver;
+        let ver = if self.k.ver == 7 { 75 - 5 * seven::ivy(self.k) as u32 } else { self.k.ver };
         if let Some(f) = &mut self.trace {
             let line = format!("{ver} {what} {}\n", w.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" "));
             f.write_all(line.as_bytes()).unwrap();
         }
     }
 
+    /// La pagina di dove non c'è niente; sulla 7ª sta in fondo alla tabella.
+    fn blank(&mut self) -> u64 {
+        if self.k.ver == 7 { self.entry(self.top() - 1).0 } else { self.local(1 << 40).0 }
+    }
+
     /// Le richieste di sveglia e dove risponde la scheda.
     fn wakes(&self) -> &'static [(u32, u32)] {
         match (self.k.name, self.k.ver) {
+            (_, 7) => seven::wakes(self.k),
             ("Cherry Trail", _) => &[(0x1300b0, 0x1300b4), (0x1300b8, 0x1300bc)],
             (_, 8) => &[(0xa188, 0x130044)],
             (_, 9) => &[(0xa278, 0xd84), (0xa188, 0x130044), (0xa270, 0xd88)],
@@ -336,12 +389,21 @@ impl Dev {
     }
 
     fn get(&mut self, at: u32) -> u32 {
-        assert!(at % 4 == 0 && at < BAR);
-        let open = at >= BAR / 2 || matches!(at, 0x941c | 0x10_1008 | 0x145998 | 0x138170 | 0x182168) || self.wakes().iter().any(|w| w.1 == at);
-        if !open {
-            let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
+        assert!(at % 4 == 0 && at < self.bar());
+        if at >= self.bar() / 2 {
+            return self.table[(at - self.bar() / 2) as usize / 4];
+        }
+        let open = matches!(at, 0x941c | 0x10_1008 | 0x145998 | 0x138170 | 0x182168) || self.wakes().iter().any(|w| w.1 == at);
+        let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
+        if at == 0xa180 && !up {
+            return 0; // Ivy Bridge, addormentata: non dice quale richiesta vuole
+        }
+        if !open && !(self.k.ver == 7 && self.open7(at)) {
             assert!(up, "registro {at:#x} mentre la scheda dorme");
             assert!(self.known(at), "registro {at:#x} che non c'è");
+            if self.reg(0x13805c) != 0 {
+                return 0; // la 7ª, sveglia a metà
+            }
         }
         self.calm |= at == 0x23a0;
         self.reg(at)
@@ -350,6 +412,8 @@ impl Dev {
     fn known(&self, at: u32) -> bool {
         let v = self.k.ver;
         match at {
+            0x43208 => self.k.name != "Cherry Trail",
+            _ if v == 7 => seven::known(self.k, at),
             0x2370..=0x23a0 => true,
             0x23c0..=0x23ef | 0x8000 | 0xa2a0 => v > 9,
             0xb020..=0xb09f => v > 8,
@@ -362,6 +426,10 @@ impl Dev {
         }
     }
 
+    fn halves(&self, at: u32) -> bool {
+        MASKED.contains(&at) || self.k.ver == 7 && seven::MASKED.contains(&at)
+    }
+
     /// Un registro a maschera cambia solo i bit che dice la metà alta.
     fn masked(old: u32, v: u32) -> u32 {
         assert_eq!(v & !(v >> 16) & 0xffff, 0, "bit senza maschera: {v:#x}");
@@ -370,6 +438,14 @@ impl Dev {
 
     fn set(&mut self, at: u32, v: u32) {
         let n = self.now;
+        if at >= self.bar() / 2 {
+            let i = (at - self.bar() / 2) as usize / 4;
+            (self.table[i], self.flushed) = (v, false);
+            return;
+        }
+        if self.k.ver == 7 && self.set7(at, v) {
+            return;
+        }
         if let Some(w) = self.wakes().iter().find(|w| w.0 == at) {
             assert!(v >> 16 != 0);
             self.later.retain(|l| l.1 != w.1);
@@ -381,7 +457,7 @@ impl Dev {
         }
         match at {
             0x941c => {
-                assert!(self.regs[&0x20d0] & 6 != 0, "riavvio senza permesso");
+                assert!(self.k.ver == 7 || self.regs[&0x20d0] & 6 != 0, "riavvio senza permesso");
                 assert!(self.regs[&0x209c] & 1 << 8 != 0, "riavvio con l'anello acceso");
                 let waits = self.reg(0x8000) & !self.reg(0xa2a0) << 9;
                 assert!(self.k.ver < 11 || self.regs[&0x229c] & 1 << 10 != 0 && waits >> 9 & 31 == 0, "riavvio con i comandi ancora in moto");
@@ -407,10 +483,10 @@ impl Dev {
                 assert!(self.ctx.is_none() && v >> 16 == 0xffff);
                 self.event = (v & 0xff) as usize;
             }
-            _ if at >= BAR / 2 || at == 0x10_1008 => _ = self.regs.insert(at, v),
+            0x10_1008 => self.flushed = v == 1,
             _ => {
                 let old = self.get(at);
-                let v = if MASKED.contains(&at) { Self::masked(old, v) } else { v };
+                let v = if self.halves(at) { Self::masked(old, v) } else { v };
                 // Un bit che il firmware della 12ª può essersi tenuto.
                 self.regs.insert(at, if (at, self.k.ver) == (0x9424, 12) { v | 2 } else { v });
                 if at == 0x209c && v & 1 << 8 != 0 && !self.hung {
@@ -453,18 +529,23 @@ impl Dev {
             self.poke(self.count.0, self.count.1 as u32 + 1 + self.tail.wrapping_sub(self.head) % 4096 / 256);
         }
         self.resets += 1;
-        // Chi ferma il motore resta com'è, e sveglia; tutto il resto no, tabelle comprese.
+        // Chi ferma il motore resta com'è, e sveglia, e lo schermo; tutto il resto no, tabelle comprese.
         let fixed: Vec<u32> = self.k.fixed.iter().map(|f| f.0).chain([0x10_1008]).collect();
         let woke: Vec<u32> = self.wakes().iter().map(|w| w.1).collect();
-        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc) || *r >= BAR / 2 || fixed.contains(r) || woke.contains(r));
-        for r in FREE.iter().chain(MASKED) {
-            self.regs.entry(*r).or_insert(0);
+        // La 7ª può anche tenersi l'anello com'era.
+        let keeps = self.k.ver == 7 && self.dice.next() % 2 == 0;
+        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc | 0x43208) || keeps && matches!(r, 0x2030 | 0x2034 | 0x203c) || fixed.contains(r) || woke.contains(r));
+        if self.k.ver == 7 {
+            seven::regs(self.k).into_iter().for_each(|(r, v)| _ = self.regs.entry(r).or_insert(v));
+        } else {
+            FREE.iter().chain(MASKED).for_each(|r| _ = self.regs.entry(*r).or_insert(0));
         }
         (self.ctx, self.asked, self.batch, self.late, self.hung, self.saved) = (None, None, None, None, false, false);
         (self.st, self.last, self.dirty, self.clean, self.eager, self.calm) = (State::default(), 0, false, false, true, true);
         self.elsp.clear();
         self.news.clear();
         self.tlb.clear();
+        self.vf.clear();
         self.later.clear();
     }
 
@@ -492,6 +573,9 @@ impl Dev {
         }
         if self.hung || self.dice.next() % 4 == 0 {
             return;
+        }
+        if self.k.ver == 7 {
+            return self.step7();
         }
         if let Some(low) = self.asked.take() {
             return self.take(low & !0xfff, low & 1 << 2 != 0);
@@ -642,54 +726,76 @@ impl Dev {
                 assert!(ring && ver == 12);
                 (self.eager, self.last) = (c & 1 == 0, last);
             }
-            0x0400_0000 | 0x0400_0001 => assert!(ring),
+            0x0400_0000 | 0x0400_0001 => assert!(ring && ver > 7),
             0x0500_0000 => {
                 assert!(!ring);
                 self.batch = None;
             }
-            0x1880_0101 => {
+            0x1880_0101 | 0x1880_0000 => {
+                assert_eq!(c & 1 == 0, ver == 7);
                 assert!(ring && w[1] % 64 == 0 && self.clean && self.eager);
-                self.batch = Some(w[1] as u64 | (w[2] as u64) << 32);
+                self.batch = Some(w[1] as u64 | (w.get(2).copied().unwrap_or(0) as u64) << 32);
             }
+            0x7a00_0003 if ver == 7 => self.pipe7(&w, last),
             0x7a00_0004 => self.pipe(&w, last),
             0x7a00_0204 if ver == 12 => self.pipe(&w, last),
-            0x780e_0000 => assert!(ver < 11 && w[1] == 0),
+            0x780e_0000 => assert!(ver > 7 && ver < 11 && w[1] == 0),
             _ if c >> 16 == 0x6904 => {
                 let gpgpu = c & 3 == 2;
-                assert_eq!(c & !2, 0x6904_0000 | [0, 0x300, 0, 0x300, 0x1310][ver as usize - 8]);
+                assert_eq!(c & !2, 0x6904_0000 | [0, 0, 0x300, 0, 0x300, 0x1310][ver as usize - 7]);
                 assert!(self.clean && !self.dirty, "si cambia motore a cache vuote");
                 // La 12ª passa dal disegno, per gli indirizzi, e ne esce con le sue cache vuote.
                 let empty = 1 << 20 | 1 << 13 | 1 << 12 | 1 << 5 | 1;
                 assert!(if gpgpu { ver < 12 || self.st.based && last & empty == empty } else { ver == 12 && !self.st.based });
                 (self.st.paint, self.st.gpgpu) = (!gpgpu, gpgpu);
             }
-            0x7000_0007 => {
+            0x7000_0006 | 0x7000_0007 => {
                 assert!(last & 1 << 20 != 0 && self.st.gpgpu && !self.st.stale, "MEDIA_VFE_STATE senza aspettare");
-                assert_eq!((w[1], w[2], w[4], w[6], w[7], w[8]), (0, 0, 0, 0, 0, 0));
+                if ver == 7 {
+                    return self.st = State { vfe: self.vfe7(&w), curbe: vec![], desc: 0, ..std::mem::take(&mut self.st) };
+                }
+                assert_eq!((c & 1, w[1], w[2], w[4], w[6], w[7], w[8]), (1, 0, 0, 0, 0, 0, 0));
                 let alone = ver == 12 && w[3] & 1 << 6 != 0;
                 assert_eq!(w[3], (self.k.threads - 1) << 16 | 2 << 8 | if ver < 11 { 1 << 7 } else { 0 } | if ver == 8 || alone { 1 << 6 } else { 0 });
                 assert_eq!(w[5], 2 << 16 | 70);
                 // I registri e il descrittore di prima non valgono più.
-                self.st = State { vfe: true, alone, curbe: vec![], desc: 0, ..std::mem::take(&mut self.st) };
+                self.st = State { vfe: 70, alone, curbe: vec![], desc: 0, ..std::mem::take(&mut self.st) };
             }
             0x7001_0002 => {
-                assert!(self.st.vfe && w[1] == 0 && w[2] % 64 == 0 && w[2] <= 70 * 32 && w[3] % 64 == 0);
-                self.st.curbe = (0..w[2] / 4).map(|i| self.load((w[3] + 4 * i) as u64)).collect();
+                assert!(w[1] == 0 && w[2] % 64 == 0 && w[2] <= self.st.vfe * 32 && w[3] % 64 == 0);
+                let at = self.st.base + w[3];
+                self.st.curbe = (at..at + w[2]).step_by(4).map(|a| self.vf.get(&a).copied().unwrap_or_else(|| self.load(a as u64))).collect();
+                self.vf.extend((at..).step_by(4).zip(self.st.curbe.iter().copied()));
                 self.write("registri", &self.st.curbe.clone());
             }
             0x7002_0002 => {
-                assert!(self.st.based && w[1] == 0 && w[2] == 32 && w[3] % 64 == 0);
-                self.st.desc = w[3];
+                assert!(self.st.based && !self.st.walked && w[1] == 0 && w[2] == 32 && w[3] % 64 == 0);
+                self.st.desc = self.st.base + w[3];
             }
-            0x7105_000d => self.walk(&w),
-            0x7004_0000 => assert_eq!(w[1], 0),
+            0x7105_0009 if ver == 7 => {
+                assert_eq!((w[1], w[5], w[6], w[7], w[8], w[10]), (0, 0, 1, 0, 1, !0));
+                self.walk([w[2], w[3], w[4], w[9]]);
+            }
+            0x7105_000d => {
+                assert_eq!((w[1], w[2], w[3], w[6], w[8], w[9], w[10], w[11], w[12], w[14]), (0, 0, 0, 0, 0, 0, 1, 0, 1, !0));
+                self.walk([w[4], w[5], w[7], w[13]]);
+            }
+            0x7004_0000 => {
+                assert_eq!(w[1], 0);
+                self.st.walked = false;
+            }
             _ if c >> 8 == 0x11_0000 => {
                 assert!(ring && len % 2 == 1);
                 for r in w[1..].chunks(2) {
                     assert!(self.known(r[0]), "registro {:#x} che non c'è", r[0]);
                     let old = self.st.regs.get(&r[0]).copied().unwrap_or(0);
-                    self.st.regs.insert(r[0], if MASKED.contains(&r[0]) { Self::masked(old, r[1]) } else { r[1] });
+                    self.st.regs.insert(r[0], if self.halves(r[0]) { Self::masked(old, r[1]) } else { r[1] });
                 }
+            }
+            0x6101_0008 if ver == 7 => {
+                let at = w[2] & !0xfff;
+                assert_eq!(w[1..], [0x111, at | 0x101, at | 0x101, 0x101, 0x101, 0xffff_f001, 0xffff_f001, 0, 0xffff_f001]);
+                (self.st.based, self.st.stale, self.st.base) = (true, true, at);
             }
             _ if c >> 16 == 0x6101 => {
                 assert_eq!(len, [16, 19, 0, 22, 22][ver as usize - 8]);
@@ -712,7 +818,11 @@ impl Dev {
     fn pipe(&mut self, w: &[u32], last: u32) {
         let (f, at, v) = (w[1], w[2] as u64 | (w[3] as u64) << 32, w[4] as u64 | (w[5] as u64) << 32);
         let (ver, hdc) = (self.k.ver, w[0] & 1 << 9 != 0);
-        let known = 1 | 1 << 2 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24;
+        if ver == 9 && f == 0 {
+            self.null = true;
+            return assert_eq!((at, v), (0, 0));
+        }
+        let known = 1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24;
         let more = [1 << 3, 1 << 3, 0, 1 << 3 | 1 << 28 | 1 << 29, 1 << 13 | 1 << 29][ver as usize - 8];
         assert!(f & !(known | more) == 0 && f & 1 << 20 != 0, "PIPE_CONTROL {f:#x}");
         assert!(ver != 8 || f & (1 | 1 << 5 | 1 << 12 | 3 << 14) != 0, "aspettare da solo non vale sulla 8ª");
@@ -724,6 +834,10 @@ impl Dev {
         }
         if f & 1 << 18 != 0 {
             self.tlb.clear();
+        }
+        if f & 1 << 4 != 0 {
+            assert!(ver != 9 || std::mem::take(&mut self.null), "manca il comando vuoto di prima");
+            self.vf.clear();
         }
         // Le costanti la 12ª le dimentica svuotando ciò che scrivono i programmi.
         let old = 1 << 2 | 1 << 10 | 1 << 11 | if ver < 12 { 1 << 3 } else { 0 };
@@ -758,10 +872,12 @@ impl Dev {
         self.poke(to + 4, (v >> 32) as u32);
     }
 
-    fn walk(&mut self, w: &[u32]) {
-        let ver = self.k.ver;
-        assert!(self.st.gpgpu && self.st.based && self.st.vfe && self.clean);
-        assert_eq!((w[1], w[2], w[3], w[6], w[8], w[9], w[10], w[11], w[12], w[14]), (0, 0, 0, 0, 0, 0, 1, 0, 1, !0));
+    /// Un lancio: corsie e thread di un gruppo, primo gruppo e quello dopo l'ultimo, corsie accese
+    /// dell'ultimo thread.
+    fn walk(&mut self, [how, from, to, on]: [u32; 4]) {
+        let (ver, ivy) = (self.k.ver, seven::ivy(self.k));
+        assert!(self.st.gpgpu && self.st.based && self.st.vfe > 0 && self.clean);
+        self.st.walked = true;
         if let Some(f) = &mut self.fuse {
             *f -= 1;
             if *f == 0 {
@@ -772,48 +888,64 @@ impl Dev {
         self.launches += 1;
         self.dirty = true;
         let desc = self.st.desc as u64;
-        let d: Vec<u32> = (0..8).map(|i| self.load(desc + 4 * i)).collect();
+        let mut d: Vec<u32> = (0..8).map(|i| self.load(desc + 4 * i)).collect();
         self.write("descrittore", &d);
-        let (lanes, teams) = (8 << (w[4] >> 30), (w[4] & 63) + 1);
-        assert!(lanes < 32 && w[4] & 0x3fff_ffc0 == 0 && w[5] < w[7]);
-        assert_eq!((d[2], d[3], d[4] & 0xffff_001f, d[5]), (1 << 19 | if ver == 12 { 1 << 20 } else { 0 }, 0, 0, 1 << 16));
+        if ver == 7 {
+            // La stessa cosa, con l'indirizzo in una parola sola.
+            assert_eq!(d[7], 0);
+            d.insert(1, 0);
+        }
+        let (lanes, teams) = (8 << (how >> 30), (how & 63) + 1);
+        assert!(lanes < 32 && how & 0x3fff_ffc0 == 0 && from < to && teams <= self.k.team);
+        self.lanes = lanes;
+        assert_eq!((d[2], d[3], d[4] & 0xffff_001f, d[5] & 0xffff), (match ver { 7 => 0, 12 => 3 << 19, _ => 1 << 19 }, 0, 0, 0));
         assert_eq!((d[6] & 0x3ff, d[6] & 0xffc0_fc00), (teams, 0));
-        let same = d[7];
-        assert!(same * 8 + teams * 8 <= self.st.curbe.len() as u32);
-        let (at, v) = [(0x7034, 0x6000_0021), (0x7034, 0x6000_0021), (0, 0), (0x7034, 0x8000_0640), (0xb134, 0xd000_0020)][ver as usize - 8];
-        assert_eq!(self.st.regs[&at], v);
+        // Registri uguali per tutti i thread, e di ognuno: solo Ivy Bridge ne vuole più di uno.
+        let (same, own) = (d[7], d[5] >> 16);
+        assert!((same == 0 || !ivy) && (own == 1 || ivy) && 8 * (same + teams * own) <= self.st.curbe.len() as u32);
+        if ver == 7 {
+            self.ready7();
+        } else {
+            let (at, v) = [(0x7034, 0x6000_0021), (0x7034, 0x6000_0021), (0, 0), (0x7034, 0x8000_0640), (0xb134, 0xd000_0020)][ver as usize - 8];
+            assert_eq!(self.st.regs[&at], v);
+        }
         assert!(ver < 12 || self.st.regs.get(&0x20d8) == Some(&(1 << 6)), "una richiesta che si fida delle cache");
         let slm = match d[6] >> 16 & 31 {
             0 => 0,
-            n if ver == 8 && n.is_power_of_two() => 4096 * n,
+            n if ver <= 8 && n.is_power_of_two() => 4096 * n,
             n if ver > 8 && n < 8 => 512 << n,
             n => panic!("memoria del blocco {n}"),
         };
         self.slm = slm;
-        // Il programma, fino al messaggio che lo chiude; oltre la fine ci deve essere qualcosa.
+        // Il programma, fino al messaggio che lo chiude.
         let (mut code, mut at) = (vec![], d[0] as u64 | (d[1] as u64) << 32);
         assert!(at % 64 == 0);
         // La 12ª legge anche l'istruzione dopo l'ultima.
         while !code.iter().rev().nth((ver == 12) as usize).is_some_and(|i: &Ins| i.eot) {
             let i = (0..4).fold(0, |v, k| v | (self.load(at + 4 * k) as u128) << (32 * k));
-            code.push(read(i, ver));
+            code.push(read(i, ver, ivy));
             at += 16;
         }
-        self.local(at + PAGE);
+        // Poi una pagina vuota, la stessa che si trova dove le tabelle non hanno niente, a ogni livello.
+        for far in [PAGE, 4 << 20, 2 << 30].into_iter().take(if ver == 7 { 2 } else { 3 }) {
+            assert_eq!(self.local((at - 16) / PAGE * PAGE + far).0 & !0xfff, self.blank(), "{far:#x} oltre il programma");
+        }
         assert_eq!(d[6] >> 21 & 1 == 1, code.iter().any(|i| i.op == 48 || i.op == SYNC && i.cond == 14), "barriera");
         let mut views = [None; 8];
-        for i in code.iter().filter(|i| i.cond == 12 && matches!(i.op, 49 | 51) && i.desc & 0xff != 0xfe) {
+        // Ivy Bridge ha la memoria su un'altra porta, insieme ad altro.
+        let port = |i: &&Ins| if ivy { i.cond == 10 && matches!(i.desc >> 14 & 15, 5 | 6 | 13) } else { i.cond == 12 };
+        for i in code.iter().filter(port).filter(|i| matches!(i.op, 49 | 51) && i.desc & 0xff != 0xfe) {
             let b = (i.desc & 0xff) as usize;
             if views[b].is_none() {
-                let s = self.load((d[4] + 4 * b as u32) as u64);
+                let s = self.load((self.st.base + d[4] + 4 * b as u32) as u64);
                 assert!(s % 64 == 0 && s > 0);
-                views[b] = Some(self.view(s));
+                views[b] = Some(if ver == 7 { self.view7(self.st.base + s) } else { self.view(s) });
             }
         }
         let (st, alone) = (std::mem::take(&mut self.st.curbe), self.st.alone);
         assert!(!alone || d[6] >> 21 & 1 == 1, "unità ognuna per sé senza bisogno");
         self.single += alone as u32;
-        for group in w[5]..w[7] {
+        for group in from..to {
             let mut all: Vec<Thread> = (0..teams)
                 .map(|t| {
                     let mut r: Vec<u8> = (0..4096u32).map(|b| (b * 37 + 11 * t) as u8).collect();
@@ -821,8 +953,8 @@ impl Dev {
                     set(4, group);
                     set(8, 0x0500_0077);
                     (0..8 * same).for_each(|i| set(32 + 4 * i, st[i as usize]));
-                    (0..8).for_each(|i| set(32 * (1 + same) + 4 * i, st[(8 * (same + t) + i) as usize]));
-                    let on = if t + 1 == teams { w[13] } else { !0 };
+                    (0..8 * own).for_each(|i| set(32 * (1 + same) + 4 * i, st[(8 * (same + own * t) + i) as usize]));
+                    let on = if t + 1 == teams { on } else { !0 };
                     let new = Thread::new(r, on & ((1u64 << lanes) - 1) as u32, group % 2 == 0);
                     // Appaiato a un thread che può fare tutt'altra strada.
                     let pair = if alone { 0 } else { (group * 64 + t + 1) as u64 * 0x9e37_79b9_7f4a_7c15 };
@@ -955,13 +1087,18 @@ impl banco::Fake for Fake {
         let px = self.lend((PITCH as usize * HIGH as usize + 4096) / 4);
         px.fill(7);
         let bus = self.bus(px.as_ptr() as usize, 4).unwrap();
-        for i in 0..px.len() as u32 / 1024 {
-            let at = BAR / 2 + 8 * (FRAME.at as u32 / 4096 + i);
-            let v = bus + i as u64 * PAGE | 1;
-            self.0.borrow_mut().regs.extend([(at, v as u32), (at + 4, (v >> 32) as u32)]);
+        for i in 0..px.len() / 1024 {
+            let (at, v) = (frame(k).at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
+            let t = &mut self.0.borrow_mut().table;
+            if k.ver == 7 {
+                t[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(k) { 2 } else { 1 << 11 };
+            } else {
+                t[2 * at..][..2].copy_from_slice(&[v as u32, (v >> 32) as u32]);
+            }
         }
         self.0.borrow_mut().px = px;
-        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar: BAR, screen: Some(FRAME) })?;
+        let bar = self.0.borrow().bar();
+        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar, screen: Some(frame(k)) })?;
         assert_eq!((g.info().units as u32, g.info().tick_ps), (k.eus, k.tick));
         Ok(g)
     }
@@ -977,7 +1114,8 @@ impl banco::Fake for Fake {
     }
 
     fn pixels(&self) -> Vec<u32> {
-        self.0.borrow().px[FRAME.at as usize % 4096 / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
+        let d = self.0.borrow();
+        d.px[frame(d.k).at as usize % 4096 / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
     }
 
     fn fuse(&self, n: u32) {
@@ -1017,15 +1155,18 @@ impl banco::Fake for Fake {
 
     fn group(&self, bytes: u32) {
         let d = self.0.borrow();
-        assert_eq!(d.slm, bytes.next_power_of_two().max(if d.k.ver == 8 { 4096 } else { 1024 }))
+        assert_eq!(d.slm, bytes.next_power_of_two().max(if d.k.ver <= 8 { 4096 } else { 1024 }))
     }
 }
 
 #[test]
 fn frequenza_e_silenzio() {
     for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
+        let (f, lines, fault) = (Fake::new(k), lines(), if k.ver == 12 { 0xcec4 } else { 0x4094 });
+        // Un errore rimasto dal firmware non deve sembrare nostro.
+        f.0.borrow_mut().regs.insert(fault, 1);
         let mut g = banco::Fake::power(&f, lines).unwrap();
+        assert_eq!(f.0.borrow().regs[&fault], 0);
         let m = g.alloc(4096, Heap::Local).unwrap();
         for _ in 0..2 {
             let p = lines.next(0);
@@ -1042,7 +1183,76 @@ fn frequenza_e_silenzio() {
     // Una scheda che non si sveglia, e una che non c'è.
     let f = Fake::new(&BIG);
     f.0.borrow_mut().deaf = true;
-    let card = Card { name: BIG.name, gmch: BIG.gmch, bar: BAR, screen: None };
+    let card = Card { name: BIG.name, gmch: BIG.gmch, bar: 16 << 20, screen: None };
     assert_eq!(G::new(f.clone(), f.clone(), lines(), card).err(), Some(Error::Lost));
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
+}
+
+/// Ciò che il firmware ha messo nella tabella globale, dove la vede anche la CPU, resta com'è; ciò che
+/// ha acceso e ci darebbe noia si spegne.
+#[test]
+fn tabella_del_firmware() {
+    for k in &KINDS {
+        let f = Fake::new(k);
+        banco::Fake::power(&f, lines()).unwrap();
+        let (d, words, at) = (f.0.borrow(), if k.ver == 7 { 1 } else { 2 }, frame(k).at);
+        let screen = |i: usize| (at / PAGE..(at + (PITCH * HIGH as u32) as u64).div_ceil(PAGE)).contains(&((i / words) as u64));
+        for (i, e) in d.table[..words << 16].iter().enumerate().filter(|e| !screen(e.0)) {
+            assert_eq!(*e, (i as u32) << 12 | 1, "{}", k.name);
+        }
+        let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
+        assert_eq!(d.table[(at / PAGE) as usize * words] & !0xfff, bus as u32, "{}", k.name);
+        // Lo schermo non passa più dalla copia compressa.
+        assert_eq!(d.regs[&0x43208], 5, "{}", k.name);
+        // La 7ª ha solo questa: ciò che resta è del driver, fino in fondo.
+        assert!(k.ver > 7 || d.blocks.contains_key(&d.entry(d.top() - 1).0), "{}", k.name);
+    }
+}
+
+/// Un programma pieno di registri va a 8 fili per thread; un blocco che non sta in una sottofetta lo
+/// prende un'altra scheda; oltre l'ultimo indirizzo non si va.
+#[test]
+fn limiti() {
+    for k in &KINDS {
+        let (f, lines) = (Fake::new(k), lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        let m = g.alloc(4096, Heap::Shared).unwrap();
+        for (block, n) in [(64, 70), (1024, 1)] {
+            let mut p = Program::<512>::new();
+            p.block = block;
+            let (l, four) = (p.lid(), p.konst(4));
+            let at = p.mul(l, four);
+            let v: Vec<_> = (0..n)
+                .map(|i| {
+                    let i = p.konst(4 * i);
+                    let at = p.add(at, i);
+                    p.load(0, at)
+                })
+                .collect();
+            p.barrier();
+            let sum = v.into_iter().fold(l, |a, b| p.add(a, b));
+            p.store(0, at, sum);
+            let pipe = match g.pipeline(p.code().unwrap()) {
+                Err(e) => {
+                    assert!(e == Error::Program(haiku_gpu::Error::TooBig) && block > 16 * k.team, "{}: {e:?}", k.name);
+                    continue;
+                }
+                Ok(pipe) => pipe,
+            };
+            run(&mut g, lines, &[Cmd::Fill { dst: all(m, 1024), value: 3 }, Cmd::Barrier { after: Work::ALL, before: Work::ALL }]);
+            run(&mut g, lines, &[Cmd::Dispatch { pipe, params: &[], bufs: &[all(m, 1024)], first: 0, threads: block }]);
+            assert_eq!(words(&mut g, lines, m, block as usize), (0..block).map(|i| i + 3 * n).collect::<Vec<_>>(), "{}", k.name);
+            assert_eq!(f.0.borrow().lanes, if n > 1 { 8 } else { 16 });
+        }
+        if k.ver == 7 {
+            // Gli stessi 16 MB, visti da tanti posti.
+            let ram = banco::Fake::lend(&f, 4 << 20);
+            let part = Part { addr: ram.as_ptr() as usize, len: 16 << 20 };
+            // SAFETY: `ram` resta fino alla fine.
+            let n = (0..).take_while(|_| unsafe { g.import(&[part]) }.is_ok()).count();
+            // Tutta la tabella, meno 256 MB o più del firmware, 32 di programmi e ciò che serve al driver.
+            let top = (f.0.borrow().top() as usize * 4096 - (frame(k).at as usize).max(256 << 20) - (32 << 20)) >> 24;
+            assert!((top - 2..=top).contains(&n), "{}: {n} su {top}", k.name);
+        }
+    }
 }
