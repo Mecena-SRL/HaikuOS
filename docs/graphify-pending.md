@@ -647,3 +647,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
 - 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
+- 2026-12-28 Diapason e MIDI: `suite/src/diapason/scambio.rs` (`Song::midi`, `Song::da_midi`), `haudio::smf::tracks`, `Mix::Note`, `.mid` in Apri con (docs/diapason.md §12).
