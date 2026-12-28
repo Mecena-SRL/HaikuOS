@@ -240,6 +240,7 @@ impl Posta {
 
     /// Le modifiche fatte qui e non ancora sul server.
     fn allinea(&mut self, imap: &mut Imap, out: &mut Vec<u8>) {
+        self.allinea_bozze(imap, out);
         for (f, uid) in core::mem::take(&mut self.via) {
             if let Some(c) = self.sul_server(f) {
                 imap.chiedi(Lavoro::Elimina { cartella: c.into(), uids: [uid].into() }, out);
@@ -266,6 +267,30 @@ impl Posta {
                 }
             }
         }
+    }
+
+    /// La cartella Bozze del server rispecchia le bozze scritte qui: la copia cambiata si rifà, quella
+    /// di una bozza partita o buttata si toglie. Quelle scritte altrove non si toccano.
+    fn allinea_bozze(&mut self, imap: &mut Imap, out: &mut Vec<u8>) {
+        let Some(c) = self.cartelle_fisse.iter().find(|c| c.uso == Uso::Bozze).map(|c| c.server.clone()) else { return };
+        let ora: Vec<(usize, u32)> = (0..self.msgs.len()).filter(|&i| self.msgs[i].folder == BOZZE && !self.msgs[i].mid.is_empty()).map(|i| (i, impronta(&self.msgs[i]))).collect();
+        let via: Vec<String> = self.bozze_su.iter().filter(|b| !ora.iter().any(|&(i, h)| self.msgs[i].mid == b.0 && h == b.1)).map(|b| b.0.clone()).collect();
+        for mid in &via {
+            imap.chiedi(Lavoro::Scarta { cartella: c.clone(), mid: mid.clone() }, out);
+        }
+        self.bozze_su.retain(|b| !via.contains(&b.0));
+        for (i, h) in ora {
+            let m = &self.msgs[i];
+            if self.bozze_su.iter().any(|b| b.0 == m.mid) {
+                continue;
+            }
+            let att = self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1);
+            let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: &m.cc, subj: &m.subj, body: &m.body, att, quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            imap.chiedi(Lavoro::Aggiungi { cartella: c.clone(), segni: "\\Draft \\Seen", dati }, out);
+            self.bozze_su.push((m.mid.clone(), h));
+            self.dirty = true;
+        }
+        self.dirty |= !via.is_empty();
     }
 
     /// La prossima cosa da chiedere al server, una per volta.
@@ -471,4 +496,10 @@ impl Posta {
         self.uscite.retain(|u| u.0 != mid);
         self.uscite_nuove |= prima != self.uscite.len();
     }
+}
+
+/// Cambia se cambia quel che la copia sul server deve avere (FNV-1a).
+fn impronta(m: &Msg) -> u32 {
+    let att = m.att.iter().flat_map(|a| a.0.bytes());
+    [&m.to, &m.cc, &m.subj, &m.body].iter().flat_map(|s| s.bytes().chain([0])).chain(att).fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }

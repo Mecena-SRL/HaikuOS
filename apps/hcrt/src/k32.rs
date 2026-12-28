@@ -811,6 +811,34 @@ unsafe fn fra(when: *const i64) -> u32 {
 
 // ---- Il sistema e il programma ----
 k! {
+    // Le pagine di codici sono tutte UTF-8. Un byte che non va diventa `U+FFFD`, o con `f & 8` fa dire di no a chi ha chiesto proprio UTF-8.
+    fn MultiByteToWideChar(cp: u32, f: u32, p: *const u8, n: i32, o: *mut u16, room: i32) -> i32 {
+        if p.is_null() || n == 0 { return err(87) as i32; }
+        let (room, mut k) = (room.max(0) as usize, 0);
+        let mut put = |c: u16| { if k < room { *o.add(k) = c; } k += 1; };
+        for c in core::slice::from_raw_parts(p, if n < 0 { string::strlen(p) + 1 } else { n as usize }).utf8_chunks() {
+            c.valid().encode_utf16().for_each(&mut put);
+            if !c.invalid().is_empty() {
+                if f & 8 != 0 && cp == 65001 { return err(1113) as i32; }
+                put(0xFFFD);
+            }
+        }
+        if room != 0 && k > room { return err(122) as i32; }
+        k as i32
+    }
+    fn WideCharToMultiByte(_cp: u32, _f: u32, p: *const u16, n: i32, o: *mut u8, room: i32, _c: usize, manca: *mut i32) -> i32 {
+        if p.is_null() || n == 0 { return err(87) as i32; }
+        let (room, mut k, mut b) = (room.max(0) as usize, 0, [0; 4]);
+        for c in char::decode_utf16(core::slice::from_raw_parts(p, if n < 0 { string::wcslen(p) + 1 } else { n as usize }).iter().copied()) {
+            for &x in c.unwrap_or('\u{FFFD}').encode_utf8(&mut b).as_bytes() {
+                if k < room { *o.add(k) = x; }
+                k += 1;
+            }
+        }
+        if !manca.is_null() { *manca = 0; }
+        if room != 0 && k > room { return err(122) as i32; }
+        k as i32
+    }
     fn GetStartupInfoA(o: *mut u8) { core::ptr::write_bytes(o, 0, 104); *o = 104; }
     fn GetEnvironmentVariableA(k: *const u8, o: *mut u8, n: u32) -> u32 { let k = w(k); via(o, n, |b, n| GetEnvironmentVariableW(k.p(), b, n)) }
     fn SetEnvironmentVariableA(k: *const u8, v: *const u8) -> i32 { SetEnvironmentVariableW(w(k).p(), w(v).p()) }
