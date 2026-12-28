@@ -1395,8 +1395,13 @@ impl Interp {
         let k2 = self.key_val(k);
         let name = self.show_key(&k2);
         let t2 = self.show_obj(t);
+        // di chi è la proprietà: sua, o del prototipo
+        let (mut at, mut own) = (t.obj(), None);
+        while let (Some(o), None) = (at, &own) {
+            (own, at) = (self.own(o, k)?, self.heap[o].proto);
+        }
         let own = match t {
-            Value::Obj(o) => self.own(*o, k)?,
+            Value::Obj(_) => own,
             _ => return self.fail("TypeError", &brief!("Cannot create property '{name}' on {} '{}'", self.type_of(t), self.show(t).trim_matches('"').to_string())),
         };
         match own {

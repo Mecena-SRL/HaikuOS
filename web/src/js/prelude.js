@@ -886,7 +886,7 @@ class DOMException {
   constructor(message = "", name = "Error") {
     this.#m = `${message}`;
     this.#n = `${name}`;
-    defineProperty(this, "stack", { value: new Error(this.#m).stack, writable: true, configurable: true });
+    defineProperty(this, "stack", { value: new Error(this.#m).stack.replace("Error", () => this.#n), writable: true, configurable: true });
   }
   get name() {
     return this.#n;

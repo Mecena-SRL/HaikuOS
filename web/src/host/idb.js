@@ -14,14 +14,19 @@ const fail = (name, text) => {
   throw new DOMException(text, name);
 };
 const at = (f, C) => `Failed to execute '${f}' on '${C}': `;
-const own = (k) => {
-  if (k !== NEW) throw new T("Illegal constructor");
+/** Le classi nascono solo da qui. */
+const own = (k, C) => {
+  if (k !== NEW) throw new T(`Failed to construct '${C.name}': Illegal constructor`);
+};
+/** Gli argomenti obbligatori. */
+const need = (w, a, n) => {
+  if (a.length < n) throw new T(`${w}${n} argument${n > 1 ? "s" : ""} required, but only ${a.length} present.`);
 };
 
 class DOMStringList {
   #v;
   constructor(k, v) {
-    own(k);
+    own(k, new.target);
     this.#v = [...v].sort();
     this.#v.forEach((s, i) => defineProperty(this, i, { value: s, enumerable: true, configurable: true }));
   }
@@ -46,7 +51,7 @@ class IDBKeyRange {
   #lo;
   #hi;
   constructor(k, lo, hi, lowerOpen, upperOpen) {
-    own(k);
+    own(k, new.target);
     [this.#lo, this.#hi] = [lo, hi];
     const get = (k, v) => defineProperty(this, k, { value: v, configurable: true });
     get("lower", lo && $.idbVal(lo));
@@ -114,7 +119,7 @@ const inject = (v, path, k) => {
 
 /** Le transazioni vive della pagina, quelle nate in questo giro, gli eventi da consegnare. */
 const live = new Set(), mail = [];
-let born = [], busy = false, due = false, count = 0;
+let born = [], busy = false, due = false;
 const soon = () => {
   if (due || busy) return;
   due = true;
@@ -143,11 +148,13 @@ const go = () => {
   }
   soon();
 };
-/** La richiesta più vecchia fra quelle che possono partire. */
+/** La prossima richiesta, della transazione più vecchia che può andare avanti. */
 const next = () => {
   let x;
-  for (const t of live) if (t.queue.length && !(x && x.queue[0].n < t.queue[0].n) && ready(t)) x = t;
+  for (const t of live) if (!x && t.queue.length && ready(t)) x = t;
   if (!x) return;
+  // chi ne fa tante di fila lascia passare le altre
+  if (++x.turns % 100 === 0) live.delete(x), live.add(x);
   const { r, run } = x.queue[0];
   let v, wrong = null;
   try {
@@ -178,7 +185,7 @@ const heard = (x, threw, wrong) => {
   else close(x);
 };
 const begin = (d, scope, mode, strict) => {
-  const x = { d, scope, mode, strict, queue: [], made: new Map(), active: true, error: null };
+  const x = { d, scope, mode, strict, queue: [], turns: 0, made: new Map(), active: true, error: null };
   x.id = $.idbBegin(d.id, scope.map((n) => d.meta.stores.get(n).id), mode !== "readonly");
   x.obj = new IDBTransaction(NEW, x);
   live.add(x);
@@ -210,10 +217,7 @@ const abort = (x, e) => {
   mail.push({ path: [x.obj, x.d.obj], type: "abort", flags: BUBBLES, after: () => x.end?.(false) });
   soon();
 };
-const refuse = (r, e, ...up) => {
-  [r.done, r.result, r.error] = [true, undefined, e];
-  mail.push({ path: [r.obj, ...up], type: "error", flags: BUBBLES | CANCEL });
-};
+const refuse = (r, e, ...up) => mail.push({ path: [r.obj, ...up], type: "error", flags: BUBBLES | CANCEL, on: () => ([r.done, r.result, r.error] = [true, undefined, e]) });
 const over = (x) => {
   [x.done, x.active, x.now] = [true, false, null];
   live.delete(x);
@@ -224,14 +228,16 @@ const over = (x) => {
 const ask = (x, source, run, r = { source, x }) => {
   if (r && !r.obj) new IDBRequest(NEW, r);
   if (r) r.done = false;
-  x.queue.push({ r, run, n: count++ });
+  x.queue.push({ r, run });
   soon();
   return r?.obj;
 };
+/** Finita, o la pagina ha detto che non chiede altro. */
+const ended = (x) => x.done || x.last;
 /** Si può ancora chiedere qualcosa a questo magazzino, o indice? */
 const alive = (w, { x, s, i }, write) => {
   if (s.gone || i?.gone) fail("InvalidStateError", `${w}The ${i ? "index or its " : ""}object store has been deleted.`);
-  if (!x.active) fail("TransactionInactiveError", `${w}The transaction ${x.done ? "has finished" : "is not active"}.`);
+  if (!x.active) fail("TransactionInactiveError", `${w}The transaction ${ended(x) ? "has finished" : "is not active"}.`);
   if (write && x.mode === "readonly") fail("ReadOnlyError", `${w}The transaction is read-only.`);
 };
 
@@ -240,7 +246,7 @@ const alive = (w, { x, s, i }, write) => {
 class IDBRequest extends EventTarget {
   #r;
   constructor(k, r) {
-    own(k);
+    own(k, new.target);
     super();
     this.#r = r;
     r.obj = this;
@@ -285,6 +291,7 @@ const toDir = (w, d = "next") => {
 const reads = (C, of) => {
   const one = (name, what) => function (q) {
     const w = at(name, C.name), o = of(this);
+    need(w, arguments, 1);
     alive(w, o);
     const p = pane(o, span(w, q, true));
     return ask(o.x, this, () => $.idbScan(p, 1, what)[0]);
@@ -294,7 +301,8 @@ const reads = (C, of) => {
     alive(w, o);
     let dir;
     if (wrap || (isObj(q) && !(q instanceof IDBKeyRange) && !$.idbKey(q))) ({ query: q, count: n, direction: dir } = q ?? {});
-    let left = n === undefined || n === null ? 2 ** 32 : n >>> 0 || 2 ** 32;
+    if (n !== undefined && !(n > -1 && n < 2 ** 32)) throw new T(`${w}Value is outside the 'unsigned long' value range.`);
+    let left = Math.trunc(n ?? 0) || 2 ** 32;
     const p = pane(o, span(w, q), toDir(w, dir)), r = [], wide = wrap ? 3 : 1;
     return ask(o.x, this, () => {
       const v = $.idbScan(p, Math.min(SLICE, left), what), n = v.length / wide;
@@ -325,15 +333,15 @@ const reads = (C, of) => {
 };
 class IDBRecord {
   constructor(k, key, primaryKey, value) {
-    own(k);
+    own(k, new.target);
     $.read(this, { key: () => key, primaryKey: () => primaryKey, value: () => value });
   }
 }
 
 /** Porta un cursore avanti di `n` voci, o fino a una chiave. */
 const step = (c, n, k, p) => {
-  const what = KEY | PRIMARY | RAW | (c.only ? 0 : VALUE), v = $.idbScan(c.p, n, what, k, p).slice(c.only ? -4 : -5);
-  c.got = v.length > 0 && c.skip !== true;
+  const wide = c.only ? 4 : 5, all = $.idbScan(c.p, n, KEY | PRIMARY | RAW | (c.only ? 0 : VALUE), k, p), v = all.length < n * wide ? [] : all.slice(-wide);
+  c.got = v.length > 0;
   [c.key, c.primary] = v;
   c.value = c.only ? undefined : v[2];
   [c.rawKey, c.rawPrimary] = v.slice(-2);
@@ -343,7 +351,7 @@ let curOf;
 class IDBCursor {
   #c;
   constructor(k, c) {
-    own(k);
+    own(k, new.target);
     this.#c = c;
   }
   static {
@@ -448,7 +456,7 @@ const put = (w, { x, s }, source, v, k, add, mine) => {
   if (inside) {
     const found = $.idbAt(b, path);
     if (mine) {
-      if (!found || $.idbCmp(found, mine)) fail("DataError", `${w}The effective object store of this cursor uses in-line keys and evaluating the key path results in a different value than the cursor's effective key.`);
+      if (!found || $.idbCmp(found, mine)) fail("DataError", `${w}The effective object store of this cursor uses in-line keys and evaluating the key path of the value parameter results in a different value than the cursor's effective key.`);
     } else if (found === null) fail("DataError", `${w}Evaluating the object store's key path yielded a value that is not a valid key.`);
     else if (found === undefined) {
       if (!s.auto) fail("DataError", `${w}Evaluating the object store's key path did not yield a value.`);
@@ -491,7 +499,7 @@ class IDBObjectStore {
   #o;
   #name;
   constructor(k, o, name) {
-    own(k);
+    own(k, new.target);
     [this.#o, this.#name] = [o, name];
   }
   static {
@@ -520,16 +528,19 @@ class IDBObjectStore {
   }
   put(v, k) {
     const w = at("put", "IDBObjectStore");
+    need(w, arguments, 1);
     alive(w, this.#o, true);
     return put(w, this.#o, this, v, k, false);
   }
   add(v, k) {
     const w = at("add", "IDBObjectStore");
+    need(w, arguments, 1);
     alive(w, this.#o, true);
     return put(w, this.#o, this, v, k, true);
   }
   delete(q) {
     const w = at("delete", "IDBObjectStore");
+    need(w, arguments, 1);
     alive(w, this.#o, true);
     return ask(this.#o.x, this, wipe(this.#o, span(w, q, true)));
   }
@@ -543,13 +554,14 @@ class IDBObjectStore {
   index(n) {
     const w = at("index", "IDBObjectStore"), { x, s, made = (this.#o.made = new Map()) } = this.#o, i = s.indexes.get(`${n}`);
     if (s.gone) fail("InvalidStateError", `${w}The object store has been deleted.`);
-    if (x.done) fail("InvalidStateError", `${w}The transaction has finished.`);
+    if (ended(x)) fail("InvalidStateError", `${w}The transaction has finished.`);
     if (!i) fail("NotFoundError", `${w}The specified index was not found.`);
     if (!made.has(i)) made.set(i, new IDBIndex(NEW, { x, s, i }, this, `${n}`));
     return made.get(i);
   }
   createIndex(n, p, o) {
     const w = at("createIndex", "IDBObjectStore"), { x, s } = this.#o, name = `${n}`, path = toPath(p), { unique, multiEntry } = o ?? {};
+    need(w, arguments, 2);
     if (!x.up || x.done) upgrading(w);
     alive(w, this.#o);
     if (s.indexes.has(name)) fail("ConstraintError", `${w}An index with the specified name already exists.`);
@@ -577,7 +589,7 @@ class IDBIndex {
   #store;
   #name;
   constructor(k, o, store, name) {
-    own(k);
+    own(k, new.target);
     [this.#o, this.#store, this.#name] = [o, store, name];
   }
   static {
@@ -610,7 +622,7 @@ class IDBIndex {
 class IDBTransaction extends EventTarget {
   #x;
   constructor(k, x) {
-    own(k);
+    own(k, new.target);
     super();
     this.#x = x;
   }
@@ -632,7 +644,7 @@ class IDBTransaction extends EventTarget {
   }
   objectStore(n) {
     const w = at("objectStore", "IDBTransaction"), x = this.#x, name = `${n}`;
-    if (x.done) fail("InvalidStateError", `${w}The transaction has finished.`);
+    if (ended(x)) fail("InvalidStateError", `${w}The transaction has finished.`);
     const s = (x.up || x.scope.includes(name)) && x.d.meta.stores.get(name);
     if (!s) fail("NotFoundError", `${w}The specified object store was not found.`);
     if (!x.made.has(name)) x.made.set(name, new IDBObjectStore(NEW, { x, s }, name));
@@ -640,13 +652,13 @@ class IDBTransaction extends EventTarget {
   }
   commit() {
     const x = this.#x;
-    if (!x.active) fail("InvalidStateError", `${at("commit", "IDBTransaction")}The transaction ${x.done ? "has already finished" : "is not active"}.`);
+    if (!x.active) fail("InvalidStateError", `${at("commit", "IDBTransaction")}The transaction ${ended(x) ? "has finished" : "is not active"}.`);
     [x.active, x.last] = [false, true];
     close(x);
   }
   abort() {
     const x = this.#x;
-    if (x.done) fail("InvalidStateError", `${at("abort", "IDBTransaction")}The transaction has finished.`);
+    if (ended(x)) fail("InvalidStateError", `${at("abort", "IDBTransaction")}The transaction has finished.`);
     abort(x, null);
   }
 }
@@ -669,7 +681,7 @@ const connect = (name, meta) => {
 class IDBDatabase extends EventTarget {
   #d;
   constructor(k, d) {
-    own(k);
+    own(k, new.target);
     super();
     this.#d = d;
   }
@@ -687,6 +699,7 @@ class IDBDatabase extends EventTarget {
   }
   transaction(v, mode = "readonly", o) {
     const w = at("transaction", "IDBDatabase"), d = this.#d, scope = [...new Set(isObj(v) && v[Symbol.iterator] ? [...v].map((n) => `${n}`) : [`${v}`])], strict = o?.durability;
+    need(w, arguments, 1);
     if (!["readonly", "readwrite", "versionchange"].includes(`${mode}`)) throw new T(`${w}The provided value '${mode}' is not a valid enum value of type IDBTransactionMode.`);
     if (strict !== undefined && !["default", "strict", "relaxed"].includes(strict)) throw new T(`${w}Failed to read the 'durability' property from 'IDBTransactionOptions': The provided value '${strict}' is not a valid enum value of type IDBTransactionDurability.`);
     if (d.up) fail("InvalidStateError", `${w}A version change transaction is running.`);
@@ -789,13 +802,18 @@ const advance = (a) => {
   soon();
 };
 class IDBFactory {
+  constructor(k) {
+    own(k, IDBFactory);
+  }
   open(n, v) {
     const w = at("open", "IDBFactory"), name = `${n}`;
-    if (v !== undefined && !(v > -1 && v <= 2 ** 53)) throw new T(`${w}Value is outside the 'unsigned long long' value range.`);
+    need(w, arguments, 1);
+    if (v !== undefined && !(v > -1 && v < 2 ** 53)) throw new T(`${w}Value is ${Number.isFinite(+v) ? "outside the 'unsigned long long' value range" : "not of type 'unsigned long long'"}.`);
     if (v !== undefined && v < 1) throw new T(`${w}The version provided must not be 0.`);
     return want(name, v === undefined ? undefined : Math.trunc(v));
   }
   deleteDatabase(n) {
+    need(at("deleteDatabase", "IDBFactory"), arguments, 1);
     return want(`${n}`, 0);
   }
   async databases() {
@@ -805,11 +823,12 @@ class IDBFactory {
   }
   cmp(a, b) {
     const w = at("cmp", "IDBFactory");
+    need(w, arguments, 2);
     return $.idbCmp(key(w, a), key(w, b));
   }
 }
 
-give({ DOMStringList, IDBFactory, IDBDatabase, IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBRecord, IDBKeyRange, IDBRequest, IDBOpenDBRequest, indexedDB: new IDBFactory() });
+give({ DOMStringList, IDBFactory, IDBDatabase, IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBRecord, IDBKeyRange, IDBRequest, IDBOpenDBRequest, indexedDB: new IDBFactory(NEW) });
 return {
   /** Fine di un giro: le transazioni nate adesso non accettano altro finché non arriva una risposta. */
   idbRest() {

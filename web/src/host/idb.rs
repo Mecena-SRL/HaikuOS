@@ -340,7 +340,7 @@ fn read(it: &mut Interp, st: &Shared, s: Spot) -> Result<Vec<u8>, Value> {
     b.map_or_else(|| it.dom_error("UnknownError", "Failed to read the value."), Ok)
 }
 fn taken(it: &mut Interp, x: &Index) -> Value {
-    let name = it.show(&x.name);
+    let name = x.name.str().map_or("", |s| s.as_str());
     it.dom_error::<()>("ConstraintError", &brief!("Unable to add key to index '{name}': at least one key does not satisfy the uniqueness requirements.")).unwrap_err()
 }
 /// Un'altra voce ha già questa chiave nell'indice?
@@ -463,7 +463,8 @@ fn scan(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 fn open(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let h = head(&[int(it, a, 0)?, int(it, a, 1)?, int(it, a, 2)?]);
     let end = |it: &Interp, i: usize, past: bool| [&h[..], &raw(it, a, i), if past { &[PAST] } else { &[] }].concat();
-    let (lo, hi) = (end(it, 3, truthy(arg(a, 5))), end(it, 4, !truthy(arg(a, 6))));
+    let none = |i: usize| arg(a, i).is_undef();
+    let (lo, hi) = (end(it, 3, !none(3) && truthy(arg(a, 5))), end(it, 4, none(4) || !truthy(arg(a, 6))));
     let o = it.new_obj();
     for (k, b) in [("lo", lo), ("hi", hi)] {
         let b = it.new_view(U8, b);
