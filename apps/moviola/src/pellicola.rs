@@ -558,17 +558,24 @@ impl Suono {
             return None;
         }
         let mut s = Suono { traccia: t, hz, canali, lungo: 0, posti, avvio, passo, tutto: None };
-        s.lungo = s.dove(&ultimo) + dopo;
+        let tutto = s.dove(&ultimo) + dopo;
+        // La coda dell'ultimo pacchetto può non essere suono. Una fine che toglie più di un secondo è scritta male.
+        let fine = s.traccia.end.map_or(tutto, |e| s.campione(e, 0)).min(tutto);
+        s.lungo = if tutto - fine < hz as i64 { fine.max(0) } else { tutto };
         Some(s)
     }
-    /// A che campione comincia un pacchetto. L'avvio di alcuni formati sta prima dello zero.
+    /// A che campione comincia un pacchetto.
     fn dove(&self, p: &Place) -> i64 {
+        self.campione(p.pts, self.passo)
+    }
+    /// A che campione cade un tempo del file. L'avvio di alcuni formati sta prima dello zero.
+    fn campione(&self, pts: i64, passo: i64) -> i64 {
         let primo = self.posti[0].pts;
         let campioni = |t: i64| (t as i128 * self.hz as i128).div_euclid(self.traccia.timescale.max(1) as i128) as i64;
         let da = campioni(if self.avvio > 0 { primo.max(0) } else { primo }) - self.avvio;
-        let mut x = campioni(p.pts - primo);
-        if self.passo > 0 {
-            let y = (x + self.passo / 2).div_euclid(self.passo) * self.passo;
+        let mut x = campioni(pts - primo);
+        if passo > 0 {
+            let y = (x + passo / 2).div_euclid(passo) * passo;
             x = if (x - y).abs() <= self.hz as i64 / 500 { y } else { x };
         }
         da + x
