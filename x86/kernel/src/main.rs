@@ -82,6 +82,7 @@ mod fpu;
 mod smp;
 mod snd;
 mod sndhw;
+mod sndpci;
 mod synth;
 mod system;
 mod cpumk;

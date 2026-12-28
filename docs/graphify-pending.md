@@ -661,3 +661,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
 - 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
+- PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
