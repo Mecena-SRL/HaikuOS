@@ -1,4 +1,4 @@
-//! Le schede NVIDIA Maxwell 2 e Pascal, dalla GTX 950 alla GTX 1080 Ti (docs/gpu-nvidia.md): microkernel di
+//! Le schede NVIDIA da Maxwell 2 ad Ampere, dalla GTX 950 alle RTX 30 (docs/gpu-nvidia.md): microkernel di
 //! risorsa `gpu-nvidia`. Qui solo PCI, registri e firmware; il driver è `haiku_gpudrv::nvidia`, e da lì in poi è
 //! una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
 
@@ -20,7 +20,7 @@ pub const MANIFEST: Manifest = Manifest {
     kind: Kind::Gpu,
     archs: &[Arch::X86_64],
     required: false,
-    bytes: 556 << 10,
+    bytes: 588 << 10,
     queue_depth: 8,
     deps: &[Kind::Memory],
 };

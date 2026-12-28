@@ -305,7 +305,8 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Prepara la scheda: niente interruzioni, tutto acceso, le tabelle nel formato di `pages`. `blank` è una
     /// pagina di RAM a perdere, `spare` due della sua memoria.
     pub fn open(&mut self, blank: u64, spare: u64) {
-        for at in [0x180, 0x184, 0x200] {
+        // Le Ampere hanno le interruzioni solo più sotto, e i motori accesi in due posti.
+        for at in [0x180, 0x184].into_iter().filter(|_| self.gen < Ampere).chain([0x200]) {
             self.io.w32(at, !0);
         }
         self.motors(!0, true);
@@ -353,9 +354,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
     pub fn cut(&mut self, busy: bool) {
         let (list, new) = (self.main.list, self.gen >= Ampere);
         if new {
+            // Qui la fila non si spegne col motore: chi legge i comandi lascia la coda, che poi torna nuova. Se
+            // un lancio è fermo la lascia solo dopo, a motore spento.
             self.set(list + 0x94, 0, 1);
-            self.io.w32(self.chan, 3);
             self.io.w32(list + 0x98, 0);
+            self.io.w32(self.chan, 3);
+            self.left(100_000);
         } else {
             self.set(0x2630, 0, 1 << list);
             self.set(self.chan, 0, 1 << 11);
@@ -369,10 +373,14 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         self.power(false);
         if new {
-            // Qui la fila non si spegne col motore: chi legge i comandi lascia la coda, che poi torna nuova.
-            self.until(WAIT, |h| h.io.r32(list + 0x98) & 3 << 20 == 0 && h.io.r32(h.reader + 0x15c) & 7 << 13 == 0);
+            self.left(WAIT);
             self.io.w32(self.chan, !0);
         }
+    }
+
+    /// Aspetta che chi legge i comandi di un'Ampere abbia lasciato la coda.
+    fn left(&mut self, us: u64) {
+        self.until(us, |h| h.io.r32(h.main.list + 0x98) & 3 << 20 == 0 && h.io.r32(h.reader + 0x15c) & 7 << 13 == 0);
     }
 
     /// La coda e il motore di calcolo, accesi o spenti.
@@ -398,6 +406,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             }
             self.set(list + 0x300, 0, 1 << 31);
             self.set(list + 0x94, 1, 0);
+            self.until(WAIT, |h| h.io.r32(list + 0x8c) >> 15 & 1 == 0);
             for q in [0x10, 0x14].map(|at| self.io.r32(list + at)).into_iter().filter(|q| q >> 31 != 0) {
                 for at in [0x108, 0x148, 0x170, 0x180] {
                     self.io.w32((q & 0x3ff_fc00) + at, !0);

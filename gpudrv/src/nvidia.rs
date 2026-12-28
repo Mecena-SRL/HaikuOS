@@ -7,8 +7,8 @@
 //! nella memoria della scheda, che la CPU scrive un MB per volta passando dai registri.
 //!
 //! Registri, comandi e ordine da nouveau (Linux e Mesa, licenza MIT; `chip`, `pages`, `falcon` e `rom`
-//! dicono da dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h`, `clc1c0.h`, `clc46f.h` e `clc5c0.h`,
-//! licenza MIT). Mai provato su una scheda vera: `tests/nvidia.rs` ne imita una.
+//! dicono da dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h`, `clc1c0.h`, `clc46f.h`, `clc5c0.h`,
+//! `clc56f.h` e `clc7c0.h`, licenza MIT). Mai provato su una scheda vera: `tests/nvidia.rs` ne imita una.
 
 mod chip;
 mod falcon;
@@ -83,11 +83,12 @@ pub struct Card<'f> {
     pub firmware: &'f dyn Fn(&str) -> Option<&'static [u8]>,
 }
 
-/// Un programma: dove sta fra i programmi, da dove dice di cominciare un lancio, e come si lancia (`k`, senza
-/// più il codice).
+/// Un programma: dove sta fra i programmi, da dove dice di cominciare un lancio, il comando che lo fa partire,
+/// e come si lancia (`k`, senza più il codice).
 pub struct Prog {
     at: u64,
     start: u64,
+    go: u32,
     k: nv::Kernel,
 }
 
@@ -100,7 +101,7 @@ impl Pen<Prog> for Sheet<'_> {
         let (head, table) = w.split_at_mut(64);
         head.copy_from_slice(&k.launch(p.start, at + 256, threads.div_ceil(k.width)));
         k.args(table, args, threads, bufs.iter().map(|b| (b.va, b.len as u32)));
-        self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, 0x2bc, 1), 3])
+        self.put(&[cmd(GRID, 0x2b4, 1), (at >> 8) as u32, cmd(GRID, p.go, 1), 3])
     }
 
     fn barrier(&mut self) -> Result<(), Error> {
@@ -282,9 +283,10 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
             self.hw.put(self.at + CODE + at + 4 * i, w);
         }
         self.hw.land();
-        // Dalle Turing serve l'indirizzo intero.
+        // Dalle Turing serve l'indirizzo intero; dalle Ampere il lancio è un altro comando, con le stesse parole.
         let start = if arch >= Arch::Turing { OWN + self.at + CODE + at } else { at };
-        Ok(Prog { at, start, k })
+        let go = if arch >= Arch::Ampere { 0x2c0 } else { 0x2bc };
+        Ok(Prog { at, start, go, k })
     }
 
     fn discard(&mut self, p: Prog) {
