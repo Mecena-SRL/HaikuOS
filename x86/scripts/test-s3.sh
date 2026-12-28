@@ -20,11 +20,12 @@ for pc in "$@"; do
   read -r m n <<<"$pc"
   # Con più CPU virtuali che core veri la misura breve della frequenza dopo il risveglio balla (anche col
   # kernel che ne usava 8): lì contano le sette riproduzioni e registrazioni da 2 s.
-  scusa="vuoti"; [ "$n" -gt 4 ] && scusa='vuoti\|"frequenza"'
+  # Lì lo schermo passa da virtio-gpu, che non si risveglia: deve restare la parte VGA.
+  scusa="vuoti"; video="VGA,vgamem_mb=64"; [ "$n" -gt 4 ] && { scusa='vuoti\|"frequenza"'; video=virtio-vga; }
   rm -f build/s3.log build/s3.sock build/s3-w.sock
   python3 scripts/usb-radio-finta.py build/s3-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw >build/s3-wifi.log 2>&1 & w=$!
   for _ in $(seq 50); do [ -S build/s3-w.sock ] && break; sleep 0.1; done
-  timeout 120 qemu-system-x86_64 -M $m -smp $n -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
+  timeout 120 qemu-system-x86_64 -M $m -smp $n -m 512M -display none -device $video -no-reboot \
     -drive file=build/haikuos.img,format=raw,if=none,id=b -device ide-hd,drive=b,bus=ide.0,bootindex=0 -serial file:build/s3.log \
     -drive file=build/s3-nvme.img,format=raw,if=none,id=d0,discard=unmap -device nvme,serial=s3,drive=d0 \
     -drive file=build/s3-sata.img,format=raw,if=none,id=d1,discard=unmap -device ahci,id=ah -device ide-hd,drive=d1,bus=ah.0 \
@@ -47,9 +48,15 @@ def cmd(c, **a):
     while True:
         r = json.loads(f.readline())
         if "return" in r or "error" in r: return r.get("return")
+def hmp(line): return cmd("human-monitor-command", **{"command-line": line}).split()[-1:]
 def shot(name):
+    # Anche i registri della scheda: QEMU tiene l'ultima immagine pure quando lo schermo è spento.
     cmd("screendump", filename=name)
-    return open(name, "rb").read()
+    regs = []
+    for i in (1, 2, 3, 6):
+        hmp(f"o /h 0x1ce {i}"); regs += hmp("i /h 0x1cf")
+    hmp("i /b 0x3da")
+    return open(name, "rb").read(), regs, hmp("i /b 0x3c0")
 def after(what):
     for _ in range(300):
         if what in open("build/s3.log", "rb").read().partition(b"sospensione S3")[2]: break
@@ -60,7 +67,7 @@ for _ in range(900):
     if cmd("query-status")["status"] == "suspended":
         before = shot("build/s3-prima.ppm")
         time.sleep(1); cmd("system_wakeup"); after(b"risveglio")
-        same = shot("build/s3-dopo.ppm") == before and len(set(before[64:])) > 2
+        same = shot("build/s3-dopo.ppm") == before and len(set(before[0][64:])) > 2
         after(b"registrati"); break
     time.sleep(0.1)
 time.sleep(2)
