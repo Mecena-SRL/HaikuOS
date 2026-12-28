@@ -3,12 +3,14 @@
 name: effetti
 on:
   pull_request:
-    paths: ['effetti/**', '.github/workflows/effetti.yml']
+    paths: ['effetti/**', 'desk/src/apps/diapason/finestra.rs', '.github/workflows/effetti.yml']
   push:
     branches: [main]
     paths: ['effetti/VERSIONE']
   workflow_dispatch:
 permissions: { contents: read }
+# Un cambio nuovo ferma la prova di quello vecchio.
+concurrency: { group: 'effetti-${{ github.ref }}', cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 jobs:
   pacchi:
     strategy:
@@ -27,6 +29,9 @@ jobs:
       - run: effetti/prova.sh
       - uses: actions/upload-artifact@v4
         with: { name: 'effetti-${{ runner.os }}', path: effetti/target/pacchi/* }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'foto-${{ runner.os }}', path: effetti/target/foto/*, if-no-files-found: ignore }
   release:
     if: ${{ github.event_name == 'push' && github.repository == 'Mecena-SRL/HaikuOS' }}
     needs: pacchi
@@ -35,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: pacchi, merge-multiple: true }
+        with: { path: pacchi, pattern: 'effetti-*', merge-multiple: true }
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           V=effetti-$(cat effetti/VERSIONE)

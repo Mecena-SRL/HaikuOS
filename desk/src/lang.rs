@@ -210,6 +210,7 @@ const EN: &[(&str, &str)] = &[
     ("Artista", "Artist"),
     ("Artisti", "Artists"),
     ("Ascolta", "Listen"),
+    ("Ascolta un'altra traccia", "Listen to another track"),
     ("Ascoltati dal vivo", "Hear yourself live"),
     ("Aspetto", "Appearance"),
     ("Atmosfera", "Atmosphere"),
