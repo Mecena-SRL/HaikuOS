@@ -40,6 +40,9 @@ cp suono/target/x86_64-unknown-none/release/suono bin/suono-x86_64.elf
 # La finestra File del sistema nelle app GTK 3: una libreria Linux senza libc.
 (cd hgtk && cargo build -q --release --target x86_64-unknown-linux-gnu)
 cp hgtk/target/x86_64-unknown-linux-gnu/release/libhgtk.so bin/hgtk-x86_64.so
+# Anche per i programmi a 32 bit (`rustup target add i686-unknown-linux-gnu`).
+(cd hgtk && RUSTFLAGS="-Clinker-flavor=ld -Clink-arg=-melf_i386" cargo build -q --release --target i686-unknown-linux-gnu)
+cp hgtk/target/i686-unknown-linux-gnu/release/libhgtk.so bin/hgtk-i386.so
 # L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
 (cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
 gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
@@ -55,12 +58,18 @@ for g in scacchi carte wilkanoid ottone kart avventura flipper taverna citta dos
     n=${g%-finestra} # dos-finestra si chiama dos
     cp $g/target/x86_64-scrivania/release/$n bin/$n-x86_64.elf
 done
+# Proiettore: come i giochi, coi codec di sistema.
+(cd proiettore && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
+cp proiettore/target/x86_64-scrivania/release/proiettore bin/proiettore-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 for p in "ciao -T linux/linux.ld" muro eco vettori coro; do
     set -- $p
     as "linux/$1.s" -o linux/p.o
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
 done
+# Lo stesso, a 32 bit.
+as --32 linux/vecchio.s -o linux/p.o
+ld -m elf_i386 --build-id=none -s -z noexecstack linux/p.o -o bin/linux-vecchio-i386.elf
 # La pagina dell'ora che ogni programma Linux trova in memoria (`Session::clock`): 4096 byte giusti.
 as linux/vdso.s -o linux/p.o
 ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
