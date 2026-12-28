@@ -349,21 +349,63 @@ pub unsafe fn fell(regs: *mut u64) -> bool {
     true
 }
 
+/// I permessi di una pagina come li vuole chi traduce: il testo si legge soltanto.
+pub fn text(p: i32) -> i32 { if on() && p & 4 != 0 { p & 3 | 1 } else { p & 7 } }
+/// Memoria nuova dove poteva esserci del testo, e forse ce n'è ancora; memoria che se ne va; testo riscritto.
+pub unsafe fn fresh(a: usize, n: usize, p: i32) { changed(a, n); if p & 4 != 0 { jit::cover(a as u64, n.next_multiple_of(4) as u64); } }
+pub unsafe fn lost(a: usize, n: usize) { if on() { jit::gone(me().cpu, a as u64, n as u64); } }
+pub unsafe fn changed(a: usize, n: usize) { if on() { jit::forget(me().cpu, a as u64, n as u64); } }
+
+/// Il programma è già sulla sua pila per i segnali?
+pub unsafe fn aside() -> bool { ((*me().cpu).x[31] as usize).wrapping_sub(me().alt[0]) < me().alt[1] }
+
 /// Arriva un segnale: chi risponde usa lo stesso processore, su un pezzo libero della pila del programma; poi si rimette tutto.
 pub struct Pause(core::mem::MaybeUninit<Cpu>, bool);
 impl Pause {
-    pub unsafe fn new(regs: *const u64) -> Pause {
+    pub unsafe fn new(regs: *const u64, apart: bool) -> Pause {
         let mut p = Pause(core::mem::MaybeUninit::uninit(), !me().cpu.is_null());
         if p.1 {
             let c = me().cpu;
             core::ptr::copy_nonoverlapping(c, p.0.as_mut_ptr(), 1);
             // Sotto la pila un programma può usare ancora 128 byte.
-            (*c).x[31] = (if jit::guest(*regs.add(16)) { *regs.add(7) } else { (*c).x[31] }) - 128 & !15;
+            if jit::guest(*regs.add(16)) { (*c).x[31] = *regs.add(7); }
+            (*c).x[31] = if apart && me().alt[1] != 0 && !aside() { (me().alt[0] + me().alt[1]) as u64 } else { (*c).x[31] - 128 } & !15;
         }
         p
     }
 }
 impl Drop for Pause { fn drop(&mut self) { if self.1 { unsafe { core::ptr::copy_nonoverlapping(self.0.as_ptr(), me().cpu, 1); } } } }
+
+/// I registri interrotti da un segnale come li racconta il Mac, in parole da 8 byte: errore, x0-x30, pila, pc, segni, v0-v31.
+pub type Context = [u64; 102];
+/// Dove tiene `jit` i registri che non sono in `Cpu`: quale x, e il suo posto nel contesto di Linux.
+const LIVE: [(usize, usize); 11] = [(0, 8), (1, 9), (2, 0), (3, 1), (8, 2), (9, 3), (19, 11), (20, 4), (21, 5), (22, 6), (31, 7)];
+pub unsafe fn context(regs: *const u64, at: u64) -> Context {
+    let (c, rip, mut m) = (&*me().cpu, *regs.add(16), [0; 102]);
+    m[0] = at;
+    // Un dato che non c'è, in lettura o in scrittura.
+    m[1] = 0x9200_0006 | (*regs.add(19) & 2) << 5;
+    m[2..34].copy_from_slice(&c.x);
+    m[34] = if c.busy != 0 { c.busy } else { c.x[30] };
+    m[35] = (c.flags >> 14 & 3) << 30 | (c.flags >> 8 & 1) << 29 | (c.flags & 1) << 28;
+    core::ptr::copy_nonoverlapping(c.v.as_ptr() as *const u64, m.as_mut_ptr().add(36), 64);
+    m[100] = c.fpcr << 32;
+    if jit::guest(rip) {
+        for (x, k) in LIVE { m[2 + x] = *regs.add(k); }
+        if let Some(pc) = jit::origin(rip) { m[34] = pc; }
+        let xmm = (*regs.add(23) + 160) as *const u64;
+        for k in 0..12 { core::ptr::copy_nonoverlapping(xmm.add(k * 2), m.as_mut_ptr().add(36 + if k < 8 { k } else { k + 8 } * 2), 2); }
+    }
+    m
+}
+/// Chi ha risposto al segnale ha cambiato i registri: si va avanti da lì.
+pub unsafe fn resume(regs: *mut u64, m: &Context) {
+    let c = &mut *me().cpu;
+    c.x.copy_from_slice(&m[2..34]);
+    core::ptr::copy_nonoverlapping(m.as_ptr().add(36), c.v.as_mut_ptr() as *mut u64, 64);
+    (c.pc, c.flags, c.top, c.busy) = (m[34], (m[35] >> 30 & 3) << 14 | (m[35] >> 29 & 1) << 8 | m[35] >> 28 & 1, c.base, 0);
+    (*regs.add(8), *regs.add(16)) = (c as *mut Cpu as u64, jit::jump as *const () as u64);
+}
 
 /// Per chi cerca un difetto: dov'è caduto il programma.
 pub unsafe fn tell(regs: *const u64, at: u64) {
@@ -372,10 +414,11 @@ pub unsafe fn tell(regs: *const u64, at: u64) {
     say!("spia: rdi {:x} rsi {:x} rdx {:x} rcx {:x} rax {:x}; x19 {:x} x20 {:x} x21 {:x} x22 {:x} sp {:x}\n", *regs.add(8), *regs.add(9), *regs.add(12), *regs.add(14), *regs.add(13), *regs.add(11), *regs.add(4), *regs.add(5), *regs.add(6), *regs.add(7));
     if me().cpu.is_null() { return; }
     let c = &*me().cpu;
+    if c.busy != 0 { say!("spia: con step, {:08x} a {}\n", *(c.busy as *const u32), dyld::where_is(c.busy as usize)); }
     if let Some(pc) = jit::origin(*regs.add(16)) { say!("spia: nel programma a {}\n", dyld::where_is(pc as usize)); }
     say!("spia: ultima chiamata a noi da {}\n", dyld::where_is((*c).x[30] as usize));
     let mut f = (*c).x[29] as *const u64;
-    for _ in 0..12 { if (f as u64) < 4096 || f as u64 & 7 != 0 { break; } say!("spia:   da {}\n", dyld::where_is(*f.add(1) as usize)); f = *f as *const u64; }
+    for _ in 0..24 { if raw!(21, f, 0) == -14 || f as u64 & 7 != 0 { break; } say!("spia:   da {}\n", dyld::where_is(*f.add(1) as usize)); f = *f as *const u64; }
 }
 /// I ganci: 16 byte ognuno, a pagine; `HOOKS` dice di chi sono.
 const MOST: usize = 1 << 17;

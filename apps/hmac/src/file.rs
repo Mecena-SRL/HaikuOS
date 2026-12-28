@@ -434,10 +434,26 @@ c! {
 
     fn mmap(a: usize, n: usize, p: i32, f: i32, fd: i32, o: i64) -> usize {
         let l = f & 0x13 | if f & 0x1000 != 0 { 0x20 } else { 0 } | if f & 0x40 != 0 { 0x4000 } else { 0 };
-        call!(9, a, n, p & 7, l, if f & 0x1000 != 0 { -1 } else { fd }, o) as usize
+        let fd = if f & 0x1000 != 0 { -1 } else { fd };
+        if !arm::on() { return call!(9, a, n, p & 7, l, fd, o) as usize; }
+        if f & 0x10 != 0 {
+            let r = call!(9, a, n, arm::text(p), l, fd, o) as usize;
+            if r != usize::MAX { arm::fresh(a, n, p); }
+            return r;
+        }
+        // Pagine da 16 KB: si prende un posto più largo e si lascia quello che avanza.
+        let (page, n) = (mach::page(), n.next_multiple_of(mach::page()));
+        let r = call!(9, a, n + page - 4096, 0, 0x4022, -1isize, 0) as usize;
+        if r == usize::MAX { return r; }
+        let at = r.next_multiple_of(page);
+        if at > r { raw!(11, r, at - r); }
+        if at - r < page - 4096 { raw!(11, at + n, page - 4096 - (at - r)); }
+        let r = call!(9, at, n, arm::text(p), l | 0x10, fd, o) as usize;
+        if r == usize::MAX { raw!(11, at, n); } else { arm::fresh(at, n, p); }
+        r
     }
-    fn munmap(a: usize, n: usize) -> i32 { call!(11, a, n) as i32 }
-    fn mprotect(a: usize, n: usize, p: i32) -> i32 { call!(10, a, n, p & 7) as i32 }
+    fn munmap(a: usize, n: usize) -> i32 { let n = n.next_multiple_of(mach::page()); arm::lost(a, n); call!(11, a, n) as i32 }
+    fn mprotect(a: usize, n: usize, p: i32) -> i32 { let r = call!(10, a, n, arm::text(p)) as i32; if r == 0 && arm::on() && p & 4 != 0 { a64::jit::cover(a as u64, n.next_multiple_of(4) as u64); } r }
     fn msync(a: usize, n: usize, f: i32) -> i32 { call!(26, a, n, if f & 1 != 0 { 1 } else { 4 } | f & 2) as i32 }
     // Dal 5 in poi sono consigli del Mac: si può sempre non seguirli.
     fn madvise(a: usize, n: usize, h: i32) -> i32 { match h { 0..=3 => call!(28, a, n, h) as i32, 5 | 7 => { raw!(28, a, n, 8); 0 } _ => 0 } }

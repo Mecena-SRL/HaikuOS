@@ -9,7 +9,7 @@ use core::ptr::{null, null_mut};
 /// Quello che descrive un tipo: la tabella di funzioni dice di che genere è, poi il nome, poi le cose di quel genere.
 #[repr(C)]
 pub struct Type { kind: *const usize, name: *const u8, more: [*const u8; 2] }
-type Drop = unsafe extern "C" fn(*mut u8);
+type Drop = unsafe extern "C" fn(*mut u8) -> *mut u8;
 
 /// Sta subito prima dell'oggetto lanciato.
 #[repr(C, align(16))]
@@ -39,7 +39,11 @@ unsafe fn mine(e: *mut Thrown) -> bool { (*e).class >> 8 == MINE >> 8 }
 
 // I tipi.
 unsafe fn is(t: *const Type, k: *const Table) -> bool { (*t).kind == at(k) }
-unsafe fn same(a: *const Type, b: *const Type) -> bool { a == b || (*a).name == (*b).name || string::strcmp((*a).name, (*b).name) == 0 }
+impl Type {
+    /// Su Apple Silicon il bit più alto dice che lo stesso nome può stare in più librerie.
+    fn name(&self) -> *const u8 { (self.name as usize & !(1 << 63)) as *const u8 }
+}
+unsafe fn same(a: *const Type, b: *const Type) -> bool { a == b || (*a).name() == (*b).name() || string::strcmp((*a).name(), (*b).name()) == 0 }
 /// Passa in rassegna `t` e tutte le sue classi di base: tipo, posto nell'oggetto `p`, e se ci si arriva solo per vie pubbliche.
 unsafe fn bases(t: *const Type, p: *mut u8, open: bool, f: &mut dyn FnMut(*const Type, *mut u8, bool)) {
     f(t, p, open);
@@ -139,7 +143,7 @@ static mut UNEXPECTED: Option<extern "C" fn()> = None;
 static mut NEW: Option<extern "C" fn()> = None;
 /// Il nome di un tipo com'è scritto nel sorgente, per i casi semplici.
 unsafe fn pretty(t: *const Type) -> alloc::string::String {
-    let n = text((*t).name);
+    let n = text((*t).name());
     let mut s = n.trim_start_matches(['N', 'K']);
     let mut o = alloc::string::String::new();
     loop {
@@ -349,7 +353,8 @@ pub struct Table(#[allow(dead_code)] [*const u8; 8]);
 // SAFETY: tabelle fisse, mai scritte.
 unsafe impl Sync for Table {}
 unsafe impl Sync for Type {}
-unsafe extern "C" fn nothing(_p: *mut u8) {}
+/// Su Arm chi fa e chi disfa un oggetto lo rende.
+unsafe extern "C" fn nothing(p: *mut u8) -> *mut u8 { p }
 /// Un genere di tipo: conta solo il suo indirizzo, il resto non lo chiama nessuno.
 macro_rules! kinds { ($($v:ident $t:ident $n:literal;)*) => { $(
     static $v: Table = Table([null(), &raw const $t as *const u8, nothing as *const u8, nothing as *const u8, nothing as *const u8, nothing as *const u8, nothing as *const u8, nothing as *const u8]);
@@ -392,9 +397,10 @@ macro_rules! classes { ($($v:ident $t:ident $n:literal $($base:ident)?: $end:ide
     (@kind) => { at(&raw const CLASS) }; (@kind $b:ident) => { at(&raw const ONE) };
     (@base) => { null() }; (@base $b:ident) => { &raw const $b as *const u8 };
 }
-unsafe extern "C" fn unshare(p: *mut u8) {
+unsafe extern "C" fn unshare(p: *mut u8) -> *mut u8 {
     let count = (*(p as *const *mut u8).add(1)).sub(8).cast::<i32>();
     if core::sync::atomic::AtomicI32::from_ptr(count).fetch_sub(1, core::sync::atomic::Ordering::AcqRel) <= 0 { malloc::free(count.byte_sub(16).cast()); }
+    p
 }
 unsafe extern "C" fn unshare_free(p: *mut u8) { unshare(p); malloc::free(p); }
 unsafe extern "C" fn said(p: *const *const u8) -> *const u8 { *p.add(1) }
@@ -419,7 +425,7 @@ classes! {
     VT_overflow TI_overflow "14overflow_error" TI_runtime: unshare unshare_free said;
     VT_underflow TI_underflow "15underflow_error" TI_runtime: unshare unshare_free said;
 }
-macro_rules! makers { ($($f:ident $n:literal $v:ident;)*) => { $( unsafe extern "C" fn $f(p: *mut *const usize) { *p = at(&raw const $v); } export!(concat!("_ZNSt", $n, "C1Ev") => $f); export!(concat!("_ZNSt", $n, "C2Ev") => $f); )* } }
+macro_rules! makers { ($($f:ident $n:literal $v:ident;)*) => { $( unsafe extern "C" fn $f(p: *mut *const usize) -> *mut *const usize { *p = at(&raw const $v); p } export!(concat!("_ZNSt", $n, "C1Ev") => $f); export!(concat!("_ZNSt", $n, "C2Ev") => $f); )* } }
 makers! { m_alloc "9bad_alloc" VT_bad_alloc; m_len "20bad_array_new_length" VT_bad_length; m_cast "8bad_cast" VT_bad_cast; m_type "10bad_typeid" VT_bad_typeid; }
 data! { _ZSt7nothrow: u64 = 0; __cxa_new_handler: usize = 0; __cxa_terminate_handler: usize = 0; __cxa_unexpected_handler: usize = 0; }
 

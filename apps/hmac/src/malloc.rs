@@ -123,7 +123,7 @@ c! {
         0
     }
     fn aligned_alloc(al: usize, n: usize) -> *mut u8 { let mut p = null_mut(); let e = posix_memalign(&mut p, al.max(8), n); if e != 0 { sys::fail(e); } p }
-    fn valloc(n: usize) -> *mut u8 { aligned_alloc(4096, n) }
+    fn valloc(n: usize) -> *mut u8 { aligned_alloc(mach::page(), n) }
     fn malloc_good_size(n: usize) -> usize { if n > TOP { (n + 16 + 4095 & !4095) - 16 } else { size(class(n)) } }
 
     // Le «zone» del Mac: una sola, la nostra.
@@ -136,7 +136,7 @@ c! {
         }
         z.as_mut_ptr()
     }
-    fn malloc_zone_valloc(_z: usize, n: usize) -> *mut u8 { aligned_alloc(4096, n) }
+    fn malloc_zone_valloc(_z: usize, n: usize) -> *mut u8 { aligned_alloc(mach::page(), n) }
     fn malloc_create_zone(_n: usize, _f: u32) -> *mut usize { malloc_default_zone() }
     fn malloc_destroy_zone(_z: usize) {}
     fn malloc_set_zone_name(_z: usize, _n: *const u8) {}

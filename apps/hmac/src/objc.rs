@@ -577,7 +577,7 @@ pub unsafe fn name_of(o: Ref) -> String { if o == 0 { "nil".into() } else { text
 
 /// Un'eccezione è l'oggetto e, accanto, il suo tipo per chi la prende.
 unsafe extern "C" fn throw(o: Ref, r: *const unwind::Regs) -> ! {
-    unsafe extern "C" fn over(p: *mut u8) { objc_release(*(p as *const Ref)) }
+    unsafe extern "C" fn over(p: *mut u8) -> *mut u8 { objc_release(*(p as *const Ref)); p }
     let p = cxx::__cxa_allocate_exception(8 + size_of::<Type>()) as *mut Ref;
     let (t, c) = (p.add(1) as *mut Type, if o == 0 { &raw const NSObject.class as *mut Class } else { *(o as *const *mut Class) });
     *p = objc_retain(o);

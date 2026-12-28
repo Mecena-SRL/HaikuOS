@@ -345,19 +345,20 @@ unsafe fn find(name: &str, from: &str, rpaths: &[(String, String)]) -> Result<Li
 }
 
 /// Le librerie libere che il Mac ha in `/usr/lib`, portate dentro di noi così come sono (`libere/LEGGIMI.md`): si aprono come un file.
-type Free = (&'static str, &'static str, &'static [u8]);
-static CXX: &[u8] = include_bytes!("../libere/libc++.1.dylib");
+/// Una per Intel e una per Apple Silicon.
+type Free = (&'static str, &'static str, [&'static [u8]; 2]);
+const CXX: [&[u8]; 2] = [include_bytes!("../libere/libc++.1.dylib"), include_bytes!("../libere/libc++.1.arm64.dylib")];
+const ZLIB: [&[u8]; 2] = [include_bytes!("../libere/libz.1.dylib"), include_bytes!("../libere/libz.1.arm64.dylib")];
 static FREE: [Free; 4] = [
     ("libc++.1.dylib", "/usr/lib/libc++.1.dylib", CXX), ("libc++.dylib", "/usr/lib/libc++.1.dylib", CXX),
     ("libz.1.dylib", "/usr/lib/libz.1.dylib", ZLIB), ("libz.dylib", "/usr/lib/libz.1.dylib", ZLIB),
 ];
-static ZLIB: &[u8] = include_bytes!("../libere/libz.1.dylib");
 /// Mette in memoria il file `path` con tutte le sue librerie, e collega tutto.
 unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
     let bad = |w: &str| Err(alloc::format!("«{path}» {w}"));
     let real = file::canon(path).unwrap_or(path.to_string());
     if let Some(i) = images().iter().position(|i| i.path == real) { return Ok(Lib::Image(i)); }
-    let fd = if let Some(l) = FREE.iter().find(|l| l.1 == path) { let f = raw!(319, c"libera".as_ptr(), 1); raw!(1, f, l.2.as_ptr(), l.2.len()); f } else { raw!(2, [path, "\0"].concat().as_ptr(), 0x80000, 0) };
+    let fd = if let Some(l) = FREE.iter().find(|l| l.1 == path) { let f = raw!(319, c"libera".as_ptr(), 1); let b = l.2[arm::on() as usize]; raw!(1, f, b.as_ptr(), b.len()); f } else { raw!(2, [path, "\0"].concat().as_ptr(), 0x80000, 0) };
     if fd < 0 { return bad("non si apre"); }
     let done = |r| { raw!(3, fd); r };
     let mut h = [0u8; 4096];
@@ -376,7 +377,7 @@ unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
     let magic: u32 = rd(h.as_ptr() as usize);
     if magic != 0xFEED_FACF { return done(bad(if magic == 0xFEED_FACE { "è a 32 bit" } else { "non è un programma del Mac" })); }
     match rd::<u32>(h.as_ptr() as usize + 4) as usize {
-        ARM if !arm::on() && images().is_empty() => arm::start(exports().iter().map(|e| (e.1 as usize, e.2)).chain(objc::typed())),
+        ARM if !arm::on() && images().is_empty() => { arm::start(exports().iter().map(|e| (e.1 as usize, e.2)).chain(objc::typed())); mach::silicon(); }
         k if k == if arm::on() { ARM } else { INTEL } => {}
         _ => return done(bad("è per un altro processore")),
     }
@@ -527,7 +528,6 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
         name = *argv;
     }
     stdlib::first(envp);
-    mach::common_page();
     let path = text(name);
     EXE = file::canon(&path).unwrap_or(path.clone()).into_bytes();
     (ARGC, ARGV) = (argc as i32, argv);
@@ -536,6 +536,7 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
         say!("{}\n", e);
         sys::quit(126);
     }
+    mach::common_page();
     // L'ingresso: `main`, o per Go un indirizzo che trova tutto sullo stack.
     let i = &images()[0];
     let (mut p, mut main, mut raw_start) = (i.head + 32, 0, 0);
@@ -545,15 +546,16 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
     }
     (*&raw mut ADDED).clear();
     start(0);
-    if main != 0 {
-        let f: extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *const *const u8) -> i32 = core::mem::transmute(arm::to(main));
-        proc::exit(f(ARGC, ARGV, stdlib::environ, &raw const APPLE as *const *const u8))
-    }
     let mut s: Vec<usize> = alloc::vec![argc];
     s.extend((0..=argc).map(|i| *argv.add(i) as usize));
     let mut e = stdlib::environ;
     while !(*e).is_null() { s.push(*e as usize); e = e.add(1); }
     s.extend([0, APPLE[0] as usize, 0, 0]);
+    if main != 0 {
+        // Tutto in fila come lo mette il Mac: Go va a cercare quello che viene dopo gli argomenti.
+        let (f, v): (extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *mut *mut u8) -> i32, _) = (core::mem::transmute(arm::to(main)), s.leak().as_mut_ptr() as *mut *mut u8);
+        proc::exit(f(ARGC, v.add(1), v.add(argc + 2), v.add(e.offset_from(stdlib::environ) as usize + argc + 3)))
+    }
     // Sotto a noi sullo stack, che è quello che il programma si aspetta di usare.
     asm!("sub rsp, {n}", "and rsp, -16", "mov rdi, rsp", "rep movsb", "xor ebp, ebp", "jmp {f}", n = in(reg) s.len() * 8, f = in(reg) raw_start, in("rcx") s.len() * 8, in("rsi") s.as_ptr(), options(noreturn))
 }
@@ -595,7 +597,7 @@ c! {
         a.unwrap_or_else(|| note(alloc::format!("dlsym: manca {}", &name[1..])))
     }
     fn _dyld_shared_cache_contains_path(_p: usize) -> bool { false }
-    fn NXGetLocalArchInfo() -> *const Arch { static A: Arch = Arch(c"x86_64h".as_ptr(), 0x100_0007, 8, 1, c"Intel x86-64h".as_ptr()); &A }
+    fn NXGetLocalArchInfo() -> *const Arch { static A: [Arch; 2] = [Arch(c"x86_64h".as_ptr(), 0x100_0007, 8, 1, c"Intel x86-64h".as_ptr()), Arch(c"arm64e".as_ptr(), 0x100_000C, 2, 1, c"ARM64E".as_ptr())]; &A[arm::on() as usize] }
     fn dlclose(_h: usize) -> i32 { 0 }
     fn dlerror() -> *const u8 { match (*&raw mut ERROR).take() { Some(e) => { let t = me(); put(t.text.as_mut_ptr(), 256, e.trim_end_matches('\0').as_bytes()); t.text.as_ptr() } None => null() } }
     fn dladdr(a: usize, o: *mut Info) -> i32 {

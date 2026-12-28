@@ -7,6 +7,7 @@
 //! chiamata lascia l'indirizzo a cui tornare: se il ritorno è quello giusto basta un `ret`.
 use crate::x86::{Code, Hole, Rm, Rm::*, AX, BP, CX, DX};
 use crate::{bits, int, sext, step, Cpu, Stop, C, N, NEAR, V, Z};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::arch::{asm, naked_asm};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::*};
@@ -16,8 +17,9 @@ const MAP: [u8; 32] = [7, 6, 8, 9, NOT, NOT, NOT, NOT, 10, 11, NOT, NOT, NOT, NO
 const VMAP: [u8; 32] = [0, 1, 2, 3, 4, 5, 6, 7, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT, 8, 9, 10, 11, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT, NOT];
 /// rbp sta 128 byte dentro `Cpu`: così i registri interi si raggiungono con un byte solo.
 const MID: i32 = 128;
-/// Istruzioni tradotte per volta.
+/// Istruzioni tradotte per volta: di un file, e di codice scritto mentre il programma gira, che cambia a pezzetti.
 const PART: usize = 1024;
+const FRESH: usize = 256;
 /// Un indirizzo che non esiste: chi ci torna ha finito, e si torna a chi aveva chiamato `enter`.
 pub const EXIT: u64 = 0x7FFF_FFFF_F000;
 
@@ -38,7 +40,12 @@ pub struct Area {
     walk: u64,
     far: u64,
     table: u64,
+    part: usize,
     done: Vec<AtomicBool>,
+    /// Le strade per ritradurre un pezzo cambiato, dieci byte per istruzione.
+    again: BTreeMap<usize, u64>,
+    /// Quanto era lungo il testo, se non c'è più.
+    size: u64,
 }
 
 static AREAS: [AtomicPtr<Area>; 4096] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 4096];
@@ -112,7 +119,11 @@ unsafe extern "C" fn one(c: &mut Cpu, i: u32) -> bool {
     #[cfg(feature = "conta")]
     SLOW[i as usize >> 10].fetch_add(1, Relaxed);
     let next = c.pc + 4;
+    c.busy = c.pc;
+    // `ic ivau`: il programma ha riscritto una riga del suo testo.
+    if i & !31 == 0xD50B_7520 { let a = if i & 31 == 31 { 0 } else { c.x[i as usize & 31] } & !63; forget(c, a, 64); }
     if let Err(s) = step(c, i) { (c.trouble)(c, s); }
+    c.busy = 0;
     c.pc == next
 }
 unsafe extern "C" fn here(c: &mut Cpu) { let i = *(c.pc as *const u32); one(c, i); }
@@ -128,7 +139,7 @@ unsafe extern "C" fn find(p: *mut Cpu, sp: u64) -> To {
         if c.pc == *sp.add(1) { return To(*sp, sp.add(1) as u64); }
         if c.pc == EXIT { return To(*(c.base as *const u64), c.base + 8); }
         let pc = c.pc;
-        let (slot, to) = if let Some(a) = area(pc) { let to = (*a).entry(c); (&raw const *(*a).slot((pc - (*a).start) as usize / 4) as u64, to) } else {
+        let (slot, to) = if let Some(a) = area(pc) { let Some(to) = (*a).entry(c) else { continue }; (&raw const *(*a).slot((pc - (*a).start) as usize / 4) as u64, to) } else {
             let s = (c.call)(c);
             if s.is_null() { continue; }
             (s as u64, *s as u64)
@@ -252,17 +263,35 @@ pub fn thunk(ints: usize, ret: usize) -> *const usize {
 }
 
 /// Prepara la traduzione del testo fra `start` e `start + len`.
-pub unsafe fn add(start: u64, len: u64) {
+pub unsafe fn add(start: u64, len: u64) { let _g = Turn::take(); lay(start, len, PART); }
+/// Il programma vuole eseguire questa memoria, che si scrive da sé: quello che non è già di un'area ne prende una.
+pub unsafe fn cover(start: u64, len: u64) {
     let _g = Turn::take();
+    let (mut at, end) = (start, start + len);
+    while at < end {
+        if let Some(a) = area(at) { at = (*a).start + (*a).len; continue; }
+        let to = areas().map(|a| (*a).start).filter(|s| *s > at && area(*s).is_some()).min().unwrap_or(end).min(end);
+        match areas().find(|a| (**a).size != 0 && ((**a).start, (**a).size) == (at, to - at)) { Some(a) => (*a).len = core::mem::take(&mut (*a).size), _ => lay(at, to - at, FRESH) }
+        at = to;
+    }
+}
+/// Quella memoria non c'è più.
+pub unsafe fn gone(c: *mut Cpu, start: u64, len: u64) {
+    forget(c, start, len);
+    let _g = Turn::take();
+    for a in areas().map(|a| &mut *a).filter(|a| a.len != 0 && a.start >= start && a.start + a.len <= start + len) { a.size = core::mem::take(&mut a.len); }
+}
+unsafe fn lay(start: u64, len: u64, part: usize) {
     let table = (size_of::<Area>() + 4095) & !4095;
     let room = table + (len as usize * 2 + 4095 & !4095);
-    let all = room + (len as usize * 9 + 65536 & !4095);
+    // Da una fine all'altra si salta con 32 bit. Il testo che cambia lascia dietro di sé le traduzioni vecchie.
+    let all = (room + (len as usize * if part == PART { 9 } else { 64 } + 65536 & !4095)).min(0x7FF0_0000);
     let p = system(9, 0, all, 0, 0x4022);
     assert!(p > 0, "a64: memoria finita");
     system(10, p as usize, room, 3, 0);
     let a = p as *mut Area;
     let code = p as u64 + room as u64;
-    a.write(Area { start, len, ways: [miss as *const () as usize, once as *const () as usize, walk as *const () as usize], consts: crate::vec::CONSTS, next: code, end: p as u64 + all as u64, leap: 0, step: 0, walk: 0, far: 0, table: p as u64 + table as u64, done: (0..(len as usize / 4).div_ceil(PART)).map(|_| AtomicBool::new(false)).collect() });
+    a.write(Area { start, len, ways: [miss as *const () as usize, once as *const () as usize, walk as *const () as usize], consts: crate::vec::CONSTS, next: code, end: p as u64 + all as u64, leap: 0, step: 0, walk: 0, far: 0, table: p as u64 + table as u64, part, done: (0..(len as usize / 4).div_ceil(part)).map(|_| AtomicBool::new(false)).collect(), again: BTreeMap::new(), size: 0 });
     let a = &mut *a;
     let mut c = Code { buf: Vec::new(), base: code };
     let way = |k: usize| P(&a.ways[k] as *const usize as u64);
@@ -293,17 +322,22 @@ pub unsafe fn add(start: u64, len: u64) {
     MANY.store(k + 1, Release);
 }
 /// Il testo è cambiato: si traduce di nuovo quando ci si torna.
-pub unsafe fn forget(start: u64, len: u64) {
+pub unsafe fn forget(c: *mut Cpu, start: u64, len: u64) {
     let _g = Turn::take();
-    for a in AREAS[..MANY.load(Acquire)].iter().map(|a| &mut *a.load(Relaxed)) {
+    for a in areas().map(|a| &mut *a) {
         let (lo, hi) = (start.max(a.start), (start + len).min(a.start + a.len));
-        if lo >= hi { continue; }
-        for k in (lo - a.start) as usize / 4 / PART..=(hi - 1 - a.start) as usize / 4 / PART {
-            if !a.done[k].swap(false, AcqRel) { continue; }
-            for j in k * PART..((k + 1) * PART).min(a.len as usize / 4) { (*((a.table as *const AtomicUsize).add(j))).store(0, Release); }
-        }
+        if lo < hi { a.lose((lo - a.start) as usize / 4 / a.part..(hi - 1 - a.start) as usize / 4 / a.part + 1); }
+    }
+    // Anche chi deve ancora tornare lì ci troverà il testo nuovo.
+    if c.is_null() || (*c).base == 0 { return; }
+    let mut p = (*c).top as *mut u64;
+    while (p as u64) < (*c).base {
+        let to = *p.add(1);
+        if to.wrapping_sub(start) < len { if let Some(a) = area(to) { *p = (*a).slot((to - (*a).start) as usize / 4).load(Relaxed) as u64; } }
+        p = p.add(2);
     }
 }
+fn areas() -> impl Iterator<Item = *mut Area> { AREAS[..MANY.load(Acquire)].iter().map(|a| a.load(Relaxed)) }
 
 /// Traduce uno per volta, e senza segnali: chi arriva con uno può aver bisogno di tradurre.
 struct Turn(u64);
@@ -320,6 +354,21 @@ static ALL: u64 = !0;
 impl Drop for Turn { fn drop(&mut self) { BUSY.store(false, Release); unsafe { system(14, 2, &raw const self.0 as usize, 0, 8); } } }
 
 impl Area {
+    /// Dimentica dei pezzi: chi ci salta trova la strada per farli tradurre di nuovo.
+    unsafe fn lose(&mut self, parts: core::ops::Range<usize>) {
+        for k in parts {
+            if !self.done[k].swap(false, AcqRel) { continue; }
+            let all = k * self.part..((k + 1) * self.part).min(self.done.len() * self.part);
+            let stubs = match self.again.get(&k) { Some(&p) => p, _ => {
+                let mut c = Code { buf: Vec::new(), base: self.next };
+                for j in all.clone() { c.b(&[0xB9]); c.d(j as u32); c.go(self.far); }
+                self.put(&c.buf);
+                self.again.insert(k, c.base);
+                c.base
+            } };
+            for j in all { if j < (self.len.max(self.size) / 4) as usize { self.slot(j).store(stubs as usize + (j - k * self.part) * 10, Release); } }
+        }
+    }
     /// Mette del codice finito in pagine sue, poi le chiude in scrittura.
     unsafe fn put(&mut self, v: &[u8]) {
         let n = v.len() + 4095 & !4095;
@@ -330,20 +379,29 @@ impl Area {
         self.next += n as u64;
     }
     unsafe fn slot(&self, k: usize) -> &AtomicUsize { &*(self.table as *const AtomicUsize).add(k) }
-    unsafe fn entry(&mut self, c: &mut Cpu) -> u64 {
+    /// Niente se il testo ha cambiato area.
+    unsafe fn entry(&mut self, c: &mut Cpu) -> Option<u64> {
         if c.pc & 3 != 0 { (c.trouble)(c, Stop::Undefined); }
         let k = (c.pc - self.start) as usize / 4;
-        if !self.done[k / PART].load(Acquire) {
+        let p = k / self.part;
+        if !self.done[p].load(Acquire) {
             let _g = Turn::take();
-            if !self.done[k / PART].load(Relaxed) { self.translate(k / PART); self.done[k / PART].store(true, Release); }
+            // Il posto è finito, ma nelle traduzioni vecchie qualcuno può essere ancora dentro: se ne comincia un'altra.
+            if self.next + (self.part * 200) as u64 + self.len * 5 > self.end && self.part == FRESH {
+                self.lose(0..self.done.len());
+                let len = core::mem::take(&mut self.len);
+                lay(self.start, len, FRESH);
+                return None;
+            }
+            if !self.done[p].load(Relaxed) { self.translate(p); self.done[p].store(true, Release); }
         }
-        self.slot(k).load(Acquire) as u64
+        Some(self.slot(k).load(Acquire) as u64)
     }
     unsafe fn translate(&mut self, part: usize) {
         let text = core::slice::from_raw_parts(self.start as *const u32, self.len as usize / 4);
-        let from = part * PART;
-        let to = (from + PART).min(text.len());
-        let mut g = Gen { a: self, text, from, to, x: Code { buf: Vec::with_capacity(PART * 12), base: self.next }, at: Vec::with_capacity(PART), join: alloc::vec![false; PART + 1], fix: Vec::new(), later: Vec::new(), hot: None, until: 0, skip: 0, k: 0 };
+        let from = part * self.part;
+        let to = (from + self.part).min(text.len());
+        let mut g = Gen { a: self, text, from, to, x: Code { buf: Vec::with_capacity(self.part * 12), base: self.next }, at: Vec::with_capacity(self.part), join: alloc::vec![false; self.part + 1], fix: Vec::new(), later: Vec::new(), hot: None, until: 0, skip: 0, k: 0 };
         g.run();
         let Gen { x, at, .. } = g;
         let base = self.next;
@@ -1016,9 +1074,9 @@ impl Gen<'_> {
                     let v = self.pc(self.k).wrapping_add(sext((i & 0x3FF_FFFF) as u64, 26) << 2);
                     if i >> 31 != 0 { self.link(CX); }
                     self.x.set(AX, v);
-                    let out = unsafe { P(&(*self.a).ways[0] as *const usize as u64) };
-                    self.x.op(0, false, &[0xFF], if i >> 31 != 0 { 2 } else { 4 }, out, 0);
-                    if i >> 31 != 0 { self.unlink(); }
+                    let leap = unsafe { (*self.a).leap };
+                    self.x.go(leap);
+                    if i >> 31 != 0 { let at = self.x.here() - 5; self.x.buf[at] = 0xE8; self.unlink(); }
                     return true;
                 };
                 if i >> 31 == 0 { self.go(to); return true; }

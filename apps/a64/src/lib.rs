@@ -39,6 +39,8 @@ pub struct Cpu {
     /// La nostra pila all'ultimo ingresso (`jit::enter`), e dov'è adesso: chi cambia questi due salta fuori da più chiamate.
     pub base: u64,
     pub top: u64,
+    /// L'istruzione che `step` sta facendo, o 0: serve a chi arriva con un segnale.
+    pub busy: u64,
     /// Gli indirizzi già trovati fuori dall'area di chi salta: indirizzo, e posto da cui leggere la traduzione.
     pub near: [[u64; 2]; NEAR],
 }
@@ -58,7 +60,7 @@ pub const V: u64 = 1;
 
 impl Cpu {
     pub const fn new(clock: fn() -> u64) -> Cpu {
-        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock, call: nobody, trouble: lost, base: 0, top: 0, near: [[0; 2]; NEAR] }
+        Cpu { x: [0; 32], v: [0; 32], pc: 0, flags: 0, fpcr: 0, tls: [0; 2], hold: (0, 0), clock, call: nobody, trouble: lost, base: 0, top: 0, busy: 0, near: [[0; 2]; NEAR] }
     }
     pub(crate) fn r(&self, n: u32) -> u64 { if n == 31 { 0 } else { self.x[n as usize] } }
     pub(crate) fn set(&mut self, n: u32, wide: bool, v: u64) { if n != 31 { self.x[n as usize] = if wide { v } else { v as u32 as u64 }; } }

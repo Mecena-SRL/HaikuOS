@@ -17,6 +17,8 @@ pub struct Thread {
     pub errno: i32,
     /// Un segnale è arrivato a una funzione del programma: chi aspettava si deve fermare.
     pub called: bool,
+    /// La pila per i segnali di un programma tradotto (`sigaltstack`): sta nella sua memoria, e noi restiamo sulla nostra.
+    pub alt: [usize; 3],
     pub tid: i32,
     /// `pthread_cancel`: 1 chiesto, 2 rimandato, 4 il thread è in un'attesa che si può interrompere.
     halt: AtomicU32,
