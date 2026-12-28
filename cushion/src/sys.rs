@@ -2224,6 +2224,13 @@ impl Session {
                 self.m(t)?.write(a[0], &b)?;
                 Ok(n as u64)
             }
+            // `getcpu`: un processore vale l'altro.
+            309 => {
+                for p in a[..2].iter().filter(|p| **p != 0) {
+                    self.m(t)?.write(*p, &[0; 4])?;
+                }
+                Ok(0)
+            }
             // Attributi estesi: non ce ne sono.
             188..=199 => Err(Halt::E(EOPNOTSUPP)),
             _ => {

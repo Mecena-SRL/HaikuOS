@@ -51,7 +51,7 @@ fn micro(x: f64) -> i32 {
 }
 
 fn code(e: &str) -> bool {
-    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go")
+    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go" | "pyw" | "pl" | "rb" | "tcl" | "lua" | "php")
 }
 
 /// Il nome dice che è un file di testo, in qualunque codifica.
