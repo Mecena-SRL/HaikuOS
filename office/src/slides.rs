@@ -209,6 +209,8 @@ pub struct Stile<'a> {
     pub segni: &'a [u8],
     pub grande: i8,
     pub allinea: u8,
+    /// La famiglia scelta per il campo (vuoto: quella del tema), com'è scritta nell'XML.
+    pub carattere: &'a str,
 }
 
 /// Le grandezze del testo, in centesimi di quella del campo: `grande` va da -3 a 5.
@@ -407,7 +409,13 @@ impl W<'_> {
             self.s(if m & RUN_I != 0 { b" i=\"1\"" } else { b"" })?;
             self.s(if m & RUN_U != 0 { b" u=\"sng\"" } else { b"" })?;
             self.s(b">")?;
-            self.s(dentro)?;
+            if st.carattere.is_empty() {
+                self.s(dentro)?;
+            } else {
+                self.s(b"<a:latin typeface=\"")?;
+                self.esc(st.carattere.as_bytes())?;
+                self.s(b"\"/>")?;
+            }
             self.s(b"</a:rPr><a:t xml:space=\"preserve\">")?;
             self.esc(&riga[a..b])?;
             self.s(b"</a:t></a:r>")?;
@@ -1295,7 +1303,7 @@ pub fn read_pptx_objects(
         }
         let segni = &segni[..len.min(segni.len())];
         let segni = if segni.iter().all(|&m| m == 0) { &segni[..0] } else { segni };
-        f(Oggetto { forma, x, y, w, h, colore: colore.unwrap_or(0), testo: &text[..len], media, stile: Stile { segni, grande, allinea } });
+        f(Oggetto { forma, x, y, w, h, colore: colore.unwrap_or(0), testo: &text[..len], media, stile: Stile { segni, grande, allinea, carattere: carattere_di(e) } });
     }
     Ok(())
 }
@@ -1349,6 +1357,20 @@ fn leggi_grafico(xml: &[u8], out: &mut [u8]) -> Option<(u32, usize)> {
 }
 
 /// Grandezza (in passi da `base`) e allineamento del primo paragrafo che li dice.
+fn carattere_di(xml: &[u8]) -> &str {
+    let mut nome = "";
+    let _ = for_tags(xml, |tag, close, raw| {
+        if !close && tag == b"a:latin" && nome.is_empty() {
+            // Quelli del tema («+mj-lt») non sono una scelta.
+            let n = attr(raw, b"typeface").filter(|n| !n.starts_with(b"+"));
+            let n = n.and_then(|n| xml.windows(n.len()).position(|w| w == n).and_then(|i| xml.get(i..i + n.len())));
+            nome = n.and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("");
+        }
+        Ok(())
+    });
+    nome
+}
+
 fn stile_di(xml: &[u8], base: i64) -> (i8, u8) {
     let (mut sz, mut algn) = (None, 0);
     let _ = for_tags(xml, |name, close, raw| {
@@ -1398,7 +1420,7 @@ fn leggi_tabella(xml: &[u8], out: &mut [u8], segni: &mut [u8]) -> Option<(Option
 
 /// Lo stile di titolo e testo della diapositiva `i`; in `segni` i segni, allineati al testo di `read_pptx_slides`.
 /// Ritorna (grandezza, allineamento) dei due.
-pub fn read_pptx_stili(pptx: &[u8], i: usize, scratch: &mut [u8], segni: &mut [u8]) -> Result<[(i8, u8); 2], Error> {
+pub fn read_pptx_stili(pptx: &[u8], i: usize, scratch: &mut [u8], segni: &mut [u8], carattere: &mut dyn FnMut(usize, &str)) -> Result<[(i8, u8); 2], Error> {
     let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
     let id = *ids[..total].get(i).ok_or(Error::Corrupt)?;
     let mut path = [0; 32];
@@ -1421,6 +1443,7 @@ pub fn read_pptx_stili(pptx: &[u8], i: usize, scratch: &mut [u8], segni: &mut [u
         if campo < 2 {
             let base = [if cover { 4800 } else { 4000 }, if cover { 2600 } else { 2400 }][campo];
             stili[campo] = stile_di(e, base);
+            carattere(campo, carattere_di(e));
         }
         campo += 1;
     }
@@ -1528,7 +1551,7 @@ mod section_tests {
     #[test]
     fn stili_e_tabella_vanno_e_tornano() {
         let segni = [RUN_B, RUN_B, 0, 0, 0, 0, RUN_I | RUN_U];
-        let st = Stile { segni: &segni, grande: 2, allinea: 3 };
+        let st = Stile { segni: &segni, grande: 2, allinea: 3, carattere: "Comic Neue" };
         let o = Oggetto { forma: TABELLA, x: 100, y: 100, w: 400, h: 100, colore: 0x208F5A, testo: b"ab\tcd\nef\t", media: b"", stile: st };
         let (mut xml, mut out, mut work, mut text) = (std::vec![0; 1 << 17], std::vec![0; 1 << 17], std::vec![0; 1 << 17], [0; 256]);
         let n = write_pptx_objects(&[b"Uno\nDue"], &[b""], &[&[o]], &[[st, Stile::default()]], &[0], SIGILLO, &mut xml, &mut out).unwrap();
@@ -1540,7 +1563,7 @@ mod section_tests {
         })
         .unwrap();
         let mut segni = [9; 16];
-        let stili = read_pptx_stili(&out[..n], 0, &mut work, &mut segni).unwrap();
+        let stili = read_pptx_stili(&out[..n], 0, &mut work, &mut segni, &mut |k, c| assert_eq!(c, if k == 0 { "Comic Neue" } else { "" })).unwrap();
         assert_eq!((visto, stili[0], &segni[..7]), (1, (2, 3), &[RUN_B, RUN_B, 0, 0, 0, 0, 0][..]));
     }
 

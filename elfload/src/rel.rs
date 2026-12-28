@@ -111,7 +111,13 @@ fn up(v: usize, a: usize) -> Result<usize, Error> {
 
 /// Carica `d` in `mem`, che il programma vedrà all'indirizzo `base` (multiplo di pagina).
 /// `import` è chiamata una volta per ogni simbolo mancante; `None` ferma tutto.
-pub fn load<'a>(d: &'a [u8], base: u64, mem: &mut [u8], mut import: impl FnMut(&str) -> Option<Import>) -> Result<Loaded<'a>, Error> {
+pub fn load<'a>(d: &'a [u8], base: u64, mem: &mut [u8], import: impl FnMut(&str) -> Option<Import>) -> Result<Loaded<'a>, Error> {
+    load_aligned(d, base, mem, PAGE, import)
+}
+
+/// Come `load`, con le tre zone a multipli di `page` (una potenza di due: la grandezza delle pagine con cui
+/// chi carica le protegge).
+pub fn load_aligned<'a>(d: &'a [u8], base: u64, mem: &mut [u8], page: usize, mut import: impl FnMut(&str) -> Option<Import>) -> Result<Loaded<'a>, Error> {
     let secs = sections(d)?;
     let syms = symbols(d, &secs)?;
     mem.fill(0);
@@ -120,8 +126,9 @@ pub fn load<'a>(d: &'a [u8], base: u64, mem: &mut [u8], mut import: impl FnMut(&
     // Zone: 0 codice, 1 sola lettura, 2 scrivibile. In coda al codice i salti, ai dati gli import.
     let mut zones: [Range<usize>; 3] = [0..0, 0..0, 0..0];
     let mut got: Vec<u64> = alloc::vec![0; syms.len()];
+    let mut data: Vec<Option<u64>> = alloc::vec![None; syms.len()];
     for zone in 0..3 {
-        at = up(at, PAGE)?;
+        at = up(at, page)?;
         let start = at;
         for (i, s) in secs.iter().enumerate() {
             let z = if s.flags & 4 != 0 { 0 } else if s.flags & 1 != 0 { 2 } else { 1 };
@@ -151,25 +158,25 @@ pub fn load<'a>(d: &'a [u8], base: u64, mem: &mut [u8], mut import: impl FnMut(&
                         got[i] = base + at as u64;
                         at += VENEER;
                     }
-                    // Segnaposto: l'indirizzo vero si assegna nella zona dei dati.
-                    Some(Import::Data(len)) => got[i] = len | 1 << 63,
+                    // L'indirizzo si assegna nella zona dei dati.
+                    Some(Import::Data(len)) => data[i] = Some(len),
                     None => return Err(Error::Missing),
                 }
             }
-            if zone == 2 && (common || got[i] >> 63 == 1) {
+            if zone == 2 && (common || data[i].is_some()) {
                 // Nei simboli comuni `value` è l'allineamento e la misura sta nel campo dopo.
                 let (len, align) = if common {
                     let tab = secs.iter().find(|s| s.kind == 2).ok_or(Error::BadSegment)?;
                     (u64_at(d, tab.off + i * 24 + 16)?, s.value.max(1) as usize)
                 } else {
-                    (got[i] & !(1 << 63), 16)
+                    (data[i].unwrap_or(0), 16)
                 };
                 at = up(at, align.min(PAGE))?;
                 got[i] = base + at as u64;
                 at = usize::try_from(len).ok().and_then(|n| at.checked_add(n)).filter(|&e| e <= mem.len()).ok_or(Error::OutOfRange)?;
             }
         }
-        zones[zone] = start..up(at, PAGE)?;
+        zones[zone] = start..up(at, page)?;
     }
     // Indirizzo di ogni simbolo.
     for (i, s) in syms.iter().enumerate() {

@@ -83,7 +83,7 @@ pub(crate) fn rows(p: Code<'_>) -> Plan {
     let fixed = |r: R| writes[r.0 as usize] == 1;
     let mut parts = [const { Ops::new() }; 3];
     // La riga: numero del filo più qualcosa, diviso per un valore uguale per tutti.
-    let s = shape::of(p, Near::Row(None));
+    let mut s = shape::of(p, Near::Row(None));
     let at = |r: R| s.regs[r.0 as usize];
     // Per ogni registro: 0 si conta per il lancio, 1 per la riga, 2 per ogni vettore; 3 non si può contare prima del suo posto.
     let mut level = vec![3u8; writes.len()];
@@ -109,8 +109,11 @@ pub(crate) fn rows(p: Code<'_>) -> Plan {
             parts[l.min(2) as usize].push((*op, i));
         }
     }
-    if let Some(plan) = (row.is_none() && p.block() % 8 == 0).then(|| hinge(p, &s)).flatten() {
-        return plan;
+    if row.is_none() && p.block() % 8 == 0 {
+        s = shape::of(p, Near::Vector(None));
+        if let Some(plan) = hinge(p, &s) {
+            return plan;
+        }
     }
     let mut shapes = if row.is_some() { shape::of(p, Near::Row(row)) } else { s };
     // Per scegliere la riga serve il dividendo del primo filo: una copia di ciò che lo calcola.
@@ -159,7 +162,7 @@ fn hinge(p: Code<'_>, any: &Shapes) -> Option<Plan> {
         depth += matches!(o, Op::If(_) | Op::Loop) as i32 - matches!(o, Op::EndIf | Op::EndLoop) as i32;
         depth == 0 && idle(o) && matches!(o, Op::Load(_, _, a) if shape(any, *a).step == 4)
     });
-    let (_, at, mut shapes) = row.map(|(i, _)| (i, shape::of(p, Near::Row(Some(i))))).map(|(i, s)| (far(&s), i, s)).filter(|h| h.0 <= all).min_by_key(|h| h.0)?;
+    let (_, at, mut shapes) = row.map(|(i, _)| (i, shape::of(p, Near::Vector(Some(i))))).map(|(i, s)| (far(&s), i, s)).filter(|h| h.0 <= all).min_by_key(|h| h.0)?;
     let v = ops[at].dst()?;
     // Ciò che serve per leggerlo.
     let (mut need, mut lead) = (vec![false; writes.len()], vec![false; ops.len()]);
