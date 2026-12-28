@@ -13,6 +13,8 @@ mod pacco;
 mod grandi;
 mod update;
 mod ata;
+mod atadisk;
+mod carta;
 mod fb;
 mod comp;
 mod input;
@@ -24,6 +26,7 @@ mod docs;
 mod fs;
 mod e820;
 mod mem;
+mod mouse;
 mod microcode;
 #[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
 mod fwcfg;

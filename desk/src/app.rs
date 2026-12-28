@@ -82,12 +82,16 @@ pub enum AppKind {
     Flipper,
     /// Assistente: la chat dell'IA locale; in fondo, i numeri salvati non cambiano.
     Assistente,
+    /// Il DOS in finestra (`apps/dos-finestra`): si apre da un file, fuori da `ALL_APPS`.
+    Dos,
+    /// Proiettore (docs/manuali/proiettore.md): i filmati, coi codec di sistema (`apps/proiettore`, solo fuori dal kernel).
+    Proiettore,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 41] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente];
+pub const ALL_APPS: [AppKind; 42] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente, AppKind::Proiettore];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -138,6 +142,8 @@ impl AppKind {
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
+            AppKind::Dos => "DOS",
+            AppKind::Proiettore => "Proiettore",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -164,6 +170,8 @@ impl AppKind {
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
+            AppKind::Dos => AppIcon::Terminal,
+            AppKind::Proiettore => AppIcon::Proiettore,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -194,6 +202,7 @@ impl AppKind {
     pub fn keywords(self) -> &'static str {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
+            AppKind::Dos => "dos giochi programmi com exe",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -237,6 +246,7 @@ impl AppKind {
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
+            AppKind::Proiettore => "proiettore film filmato video guarda player mp4 mkv webm mov avi quicktime vlc cinema",
             AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
@@ -257,6 +267,11 @@ pub fn app_for(k: &Kind) -> AppKind {
     }
 }
 
+/// Un filmato vero, dal nome: i byte sono in memoria (`Office`) o ancora sul volume (`Doc`).
+pub fn filmato(k: &Kind, name: &str) -> bool {
+    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(name).as_str(), "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "ts" | "m2ts" | "mts" | "ogv" | "ivf" | "y4m")
+}
+
 /// Keep the old kind-only routing for callers without a filename. Office
 /// variants share a byte-backed kind but are routed by their extension.
 pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
@@ -266,11 +281,15 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("pptx") || ext.eq_ignore_ascii_case("odp")) {
         AppKind::Scena
+    } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
+        AppKind::Dos
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
         AppKind::Archivi
+    } else if crate::apps::iso::ready() && filmato(k, name) {
+        AppKind::Proiettore
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Office(_)) && crate::riserva::e_carattere(name) {
@@ -306,6 +325,10 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
+    // Uno zip può essere un gioco del DOS.
+    if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && estensione(name) == "zip" {
+        v.push(AppKind::Dos);
+    }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
@@ -342,6 +365,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Audio { .. } => AppIcon::Audio,
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Office(_) if app_for_file(k, name) == AppKind::Fonts => AppIcon::Fonts,
+        _ if filmato(k, name) => AppIcon::Movie,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Diapason => AppIcon::Diapason,
@@ -371,6 +395,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// La finestra di chi chiede prende la forma del video `w`×`h`, al più tre quarti dello schermo.
+    Forma(i32, i32),
     /// Archivi, per farne un archivio di questi (della stessa cartella).
     Comprimi(Vec<Id>),
     OpenWith(AppKind, Id),
@@ -621,6 +647,9 @@ pub struct Media {
     pub cmd: u8,
     /// Punto del brano scelto sul cursore del tempo (ms).
     pub vai: Option<u32>,
+    /// Il programma isolato che suona (`iso::PROGS`): i comandi vanno a lui. Se parte un altro, `basta` gli dice di fermarsi.
+    pub chi: Option<u8>,
+    pub basta: Option<u8>,
 }
 
 /// Save only after the platform has committed the document. For a new file
@@ -679,6 +708,8 @@ pub struct Ctx<'a> {
     pub menu: bool,
     /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
     pub ctrl: bool,
+    /// C'è un trackpad che conta le dita: le Impostazioni ne mostrano le scelte.
+    pub trackpad: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -1053,6 +1084,11 @@ pub trait App {
     /// Il foglio sta al buio, coi colori della sera a ogni ora (un video che si guarda).
     fn buio(&self) -> bool {
         false
+    }
+    /// L'app riempie il foglio anche sotto l'intestazione, che le sta sopra e si vede quanto dice (0..=255): il video di
+    /// Proiettore, col titolo che compare insieme ai tasti.
+    fn sotto_testa(&self) -> Option<i32> {
+        None
     }
     /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
     fn head_color(&self) -> Option<u32> {

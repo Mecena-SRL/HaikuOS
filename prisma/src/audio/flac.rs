@@ -281,6 +281,33 @@ impl Reader {
 }
 
 /// Intestazione di un fotogramma: primo campione, quanti sono, come sono messi i canali, bit.
+/// FLAC dentro un filmato: un fotogramma per pacchetto.
+pub(crate) struct FlacPackets(Reader);
+
+impl FlacPackets {
+    pub(crate) fn new(cp: &[u8]) -> Result<FlacPackets> {
+        let mut r = Reader::new(cp)?;
+        // Quanti ne dichiara l'intestazione non conta: decidono i pacchetti.
+        r.m.frames = 0;
+        Ok(FlacPackets(r))
+    }
+}
+
+impl crate::codec::AudioDecoder for FlacPackets {
+    fn rate(&self) -> u32 {
+        self.0.m.rate
+    }
+    fn channels(&self) -> u16 {
+        self.0.m.channels
+    }
+    fn samples(&self, p: &[u8]) -> usize {
+        self.0.head(&mut Bits { b: p, pos: 0 }).map_or(0, |h| h.bs)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        self.0.frame(&mut Bits { b: p, pos: 0 }, out).map(drop)
+    }
+}
+
 struct Head {
     first: u64,
     bs: usize,

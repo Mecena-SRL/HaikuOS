@@ -57,6 +57,11 @@ funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra,
 `prendi` riporta un PNG o JPEG (al più 4 MB e 2048 punti di lato); `lascia` lo ferma. Aspetta 10 secondi.
 Per Linux la strada naturale sono i file `.thumbnailer` di freedesktop. Nessuno strato lo fa ancora.
 
+**Immagini** (`apps/anteprima`): menu Strumenti con Ritaglia (Ctrl K) e Disegna (Ctrl D, pennarello rosso),
+Invio o Ctrl S salva; «Salva più piccola» (lato lungo 1600) ed «Esporta come JPEG / PNG». L'originale non si tocca:
+il sistema (`desk/src/ritocca.rs`, `File` op 19) salva «nome (modificata)» in Immagini, con la data e l'EXIF.
+Mancano forme, frecce, testo, colori e correzione colore (quella sta in Foto).
+
 **Manca** (non fatto, in ordine di utilità): spostare quel che si è aggiunto, modificare un PDF protetto, campi
 su più righe, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima interna,
 per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100% (la bitmap è

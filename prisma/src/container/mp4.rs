@@ -403,6 +403,12 @@ fn esds(d: &[u8]) -> (u8, &[u8]) {
 }
 
 impl Trak {
+    /// Da capo.
+    fn rewind(&mut self) {
+        (self.s, self.chunk, self.sc, self.left, self.off, self.dts) = (0, 0, 0, 0, 0, 0);
+        (self.tt, self.tt_left, self.ct, self.ct_left, self.ss) = (0, 0, 0, 0, 0);
+    }
+
     /// Offset del prossimo campione (carica il chunk se serve).
     fn peek(&mut self) -> Option<u64> {
         if self.s >= self.count {
@@ -462,6 +468,36 @@ impl Trak {
 }
 
 impl Cursor {
+    /// D'ora in poi solo la traccia `id`.
+    pub(super) fn only(&mut self, id: u32) {
+        self.t.retain(|t| t.id == id);
+    }
+
+    /// Porta ogni traccia all'ultimo campione chiave che si vede entro `ms` (il primo, se non ce n'è): solo tabelle, il file
+    /// non si legge.
+    pub(super) fn seek(&mut self, scale: impl Fn(u32) -> u32, ms: u64) {
+        for t in &mut self.t {
+            let to = (ms as i128 * scale(t.id) as i128 / 1000).min(1 << 60) as i64;
+            let mut walk = |stop: Option<u32>| {
+                t.rewind();
+                let mut best = 0;
+                while stop.is_none_or(|s| t.s < s) && t.peek().is_some() {
+                    let s = t.s;
+                    let (.., dts, cto, key) = t.take();
+                    if stop.is_none() && dts.wrapping_sub(t.shift) > to {
+                        break;
+                    }
+                    if key && dts.wrapping_add(cto).wrapping_sub(t.shift) <= to {
+                        best = s;
+                    }
+                }
+                best
+            };
+            let best = walk(None);
+            walk(Some(best));
+        }
+    }
+
     /// Il prossimo pacchetto in ordine di file: dove sta.
     pub(super) fn place(&mut self) -> Option<Place> {
         let mut best: Option<(usize, u64)> = None;

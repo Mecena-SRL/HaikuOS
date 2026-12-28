@@ -27,6 +27,8 @@ apps/bin/anteprima-x86_64.elf
 apps/bin/dizionario-x86_64.elf
 apps/bin/punto-x86_64.elf
 apps/bin/citta-x86_64.elf
+apps/bin/dos-x86_64.elf
+apps/bin/proiettore-x86_64.elf
 voce/dati/voce.bin
 fonts/CJK/Cjk.woff2
 fonts/Twemoji/Twemoji.ttf
@@ -47,3 +49,4 @@ fonts/Liberation/Serif-Regular.ttf
 fonts/Liberation/Serif-Bold.ttf
 fonts/Liberation/Serif-Italic.ttf
 fonts/Liberation/Serif-BoldItalic.ttf
+apps/bin/ia-x86_64.elf
