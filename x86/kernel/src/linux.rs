@@ -5,18 +5,20 @@
 //! nella parte alta, senza bit utente, con quello che serve alla CPU per tornare indietro: gli ingressi
 //! delle trappole, GDT e TSS, una IDT e uno stack. L'ingresso salva i registri, rimette le tabelle del
 //! kernel e torna a chi aveva chiamato `linux_enter`: da qui in poi è codice Rust normale.
-//! Tutto sul core 0, dal ciclo della scrivania; il timer ferma il programma ogni millesimo.
+//! Si comanda tutto dal core 0, nel ciclo della scrivania; il timer ferma il programma ogni millesimo. Chi
+//! calcola gira anche sugli altri core (`together`): la finestra è la stessa, dati e stack uno per core.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
 use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World};
 
 use crate::fpu::{fpu_load, fpu_poison, fpu_save};
 use crate::unimem::{phys, virt};
-use crate::{idt, paging};
+use crate::{idt, kpti, paging, smp};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
 pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
@@ -47,11 +49,12 @@ global_asm!(
     "jmp win_trap",
     ".set win_v, win_v + 1",
     ".endr",
-    // Dal ring 3, con le tabelle del programma: registri sullo stack della finestra, poi il kernel.
+    // Dal ring 3, con le tabelle del programma: registri sullo stack della finestra, poi il kernel. I dati del
+    // core stanno in fondo alla pagina del suo stack.
     "win_trap:",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
-    "movabs rbx, {data}",
+    "mov rbx, rsp", "and rbx, -4096",
     "mov rax, [rbx]",
     "mov cr3, rax",
     "mov rsp, [rbx + 8]",
@@ -64,19 +67,19 @@ global_asm!(
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
     "win_go:",
     // Buffer interni della CPU svuotati (MDS), come `to_user`.
-    "movabs rbx, {data}",
+    "mov rbx, rsp", "and rbx, -4096",
     "verw word ptr [rbx + 16]",
     "mov cr3, r8",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "iretq",
     ".balign 4096",
-    // linux_enter(registri, cr3, vettoriali): torna alla trappola successiva. Interruzioni spente.
+    // linux_enter(registri, cr3, vettoriali, dati del core): torna alla trappola successiva. Interruzioni spente.
     ".global linux_enter",
     "linux_enter:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
     "push rdx",
-    "movabs rbx, {data}",
+    "mov rbx, rcx",
     "mov [rbx + 8], rsp",
     "mov r8, rsi",
     "mov rsi, rdi",
@@ -94,12 +97,11 @@ global_asm!(
     "add rax, rcx",
     crate::spectre::retpoline_jmp!("rax"),
     win = const WIN,
-    data = const DATA,
 );
 
 extern "C" {
     static win_code: u8;
-    fn linux_enter(regs: *const u64, cr3: u64, fpu: *mut Fpu);
+    fn linux_enter(regs: *const u64, cr3: u64, fpu: *mut Fpu, data: u64);
 }
 
 #[repr(C, align(4096))]
@@ -176,13 +178,84 @@ impl Space {
 /// Gli spazi dei processi Linux. Uno solo nel sistema: vedi `machine`.
 pub struct Cpu3 {
     spaces: Vec<Option<Space>>,
+    /// Quanti core per i programmi: quelli liberi al primo che si apre, poi non cambia (i programmi lo chiedono una volta).
+    crew: usize,
 }
-static mut CPU3: Cpu3 = Cpu3 { spaces: Vec::new() };
+static mut CPU3: Cpu3 = Cpu3 { spaces: Vec::new(), crew: 0 };
+/// Core al massimo.
+const CREW: usize = 8;
+/// Chi gira insieme (un bit a core), e che uno si è già fermato: gli altri tornano subito.
+static TEAM: AtomicU64 = AtomicU64::new(0);
+static STOP: AtomicBool = AtomicBool::new(false);
 
 /// La macchina, se il sistema può far girare programmi Linux. Solo dal core 0.
 pub fn machine() -> Option<&'static mut Cpu3> {
     // SAFETY: usata solo dal ciclo della scrivania sul core 0, mai da un'interruzione.
-    unsafe { (*addr_of!(SLOT) != 0).then(|| &mut *addr_of_mut!(CPU3)) }
+    let m = unsafe { (*addr_of!(SLOT) != 0).then(|| &mut *addr_of_mut!(CPU3)) }?;
+    if m.crew == 0 {
+        m.crew = if kpti::window() { 1 + (1..smp::count() as usize).filter(|&c| !smp::POOL.busy(c)).take(CREW - 1).count() } else { 1 };
+    }
+    Some(m)
+}
+
+/// Un programma da far girare su un core: tabelle, numero per la barriera, registri. Poi vettore, errore e indirizzo del
+/// guasto della trappola che l'ha fermato.
+struct Turn {
+    cr3: u64,
+    id: u64,
+    cpu: *mut Cpu,
+    out: (u64, u64, u64),
+}
+
+/// Lo fa girare su questo core finché si ferma. Con `team` non parte nemmeno se un altro si è già fermato.
+///
+/// # Safety
+/// `cpu` valido e di nessun altro; le tabelle restano come sono finché non torna.
+unsafe fn turn(g: &mut Turn, team: bool) {
+    let cpu = &mut *g.cpu;
+    let c = idt::cpu();
+    let data = if c == 0 { DATA } else { kpti::entry(c) };
+    let flags: u64;
+    asm!("pushfq", "pop {}", "cli", out(reg) flags);
+    // Dopo `cli`: se l'avviso arriva adesso resta in sospeso e ferma il programma appena entra.
+    if !(team && STOP.load(SeqCst)) {
+        if c != 0 {
+            (data as *mut [u64; 3]).write_volatile([paging::kernel_cr3(), 0, idt::KERNEL_DS as u64]);
+        }
+        asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
+        // GS è di Windows (`TEB`); il kernel non lo usa.
+        asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
+        idt::set_rsp0(data + 4096);
+        crate::spectre::enter(g.id);
+        crate::unimem::away();
+        idt::load_table(TABLE);
+        linux_enter(cpu.regs.as_ptr(), g.cr3, &mut cpu.fpu, data);
+        let cr2: u64;
+        asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
+        idt::load_idt();
+        crate::unimem::back();
+        // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
+        let f = (data as *const u64).add(512 - 22).cast::<[u64; 22]>().read_volatile();
+        cpu.regs[..15].copy_from_slice(&f[..15]);
+        cpu.regs[15..].copy_from_slice(&f[17..]);
+        g.out = (f[15], f[16], cr2);
+        if team && !STOP.swap(true, SeqCst) {
+            haiku_sched::cores::each(TEAM.load(SeqCst) & !(1 << c)).for_each(|c| smp::wake_one(c as u32));
+        }
+        if f[15] >= 32 || f[15] == 2 || f[15] == 18 {
+            redeliver(idt::handler(f[15] as usize));
+        }
+    }
+    if flags & 0x200 != 0 {
+        asm!("sti", options(nomem, nostack));
+    }
+}
+
+/// `turn` come lavoro per un altro core.
+fn job(g: usize) -> usize {
+    // SAFETY: `together` aspetta che sia finito prima di toccare il suo `Turn`.
+    unsafe { turn(&mut *(g as *mut Turn), true) };
+    0
 }
 
 /// Rifà a mano la chiamata del gestore `h`, come se l'interruzione fosse arrivata qui nel kernel.
@@ -244,39 +317,60 @@ impl Machine for Cpu3 {
     }
 
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap {
-        let Some(Some(sp)) = self.spaces.get_mut(s as usize) else { return Trap::Killed };
+        let Some(mut g) = self.turn(s, cpu) else { return Trap::Killed };
+        // SAFETY: core 0; `cpu` è solo di chi chiama.
+        unsafe { turn(&mut g, false) };
+        self.why(s, cpu, g.out)
+    }
+
+    fn crew(&self) -> usize {
+        self.crew
+    }
+
+    fn together(&mut self, jobs: &mut [(u32, &mut Cpu, Trap)]) {
+        let mut v: Vec<Turn> = Vec::with_capacity(jobs.len());
+        for j in jobs.iter_mut() {
+            let Some(g) = self.turn(j.0, j.1) else { return };
+            v.push(g);
+        }
+        let Some((mine, others)) = v.split_first_mut() else { return };
+        let free = (1..smp::count() as usize).filter(|&c| !smp::POOL.busy(c)).take(others.len()).fold(0, |m, c| m | 1u64 << c);
+        TEAM.store(free | 1, SeqCst);
+        STOP.store(false, SeqCst);
+        // Chi non trova un core non gira: gli tocca la prossima volta.
+        let mut gone = 0;
+        for (c, g) in haiku_sched::cores::each(free).zip(others) {
+            if smp::POOL.submit(c, job, g as *mut Turn as usize) {
+                gone |= 1u64 << c;
+                smp::wake_one(c as u32);
+            }
+        }
+        // SAFETY: core 0; ogni `Turn` è di un core solo, e si aspettano tutti.
+        unsafe { turn(mine, true) };
+        for c in haiku_sched::cores::each(gone) {
+            while smp::POOL.take(c).is_none() {
+                core::hint::spin_loop();
+            }
+        }
+        for (j, g) in jobs.iter_mut().zip(&v) {
+            j.2 = self.why(j.0, j.1, g.out);
+        }
+    }
+}
+
+impl Cpu3 {
+    /// Il programma dello spazio `s`, pronto a girare con questi registri.
+    fn turn(&mut self, s: u32, cpu: &mut Cpu) -> Option<Turn> {
+        let sp = self.spaces.get(s as usize)?.as_ref()?;
         let r = &mut cpu.regs;
+        // Selettori e bit che un programma non può scegliersi; `cpu.fs` e `rip` sono indirizzi utente (li controlla il cuscinetto).
         (r[16], r[17], r[19]) = (idt::USER_CS as u64, r[17] & USER_FLAGS | 0x202, idt::USER_DS as u64);
-        // SAFETY: core 0; interruzioni spente finché la IDT del kernel non è tornata; `cpu.fs` e `rip`
-        // sono indirizzi utente (li controlla il cuscinetto); i registri letti sono quelli della trappola.
-        let (v, error, cr2) = unsafe {
-            let flags: u64;
-            asm!("pushfq", "pop {}", "cli", out(reg) flags);
-            asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
-            // GS è di Windows (`TEB`); il kernel non lo usa.
-            asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
-            idt::set_rsp0(DATA + 4096);
-            crate::spectre::enter(sp.id);
-            crate::unimem::away();
-            idt::load_table(TABLE);
-            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64), &mut cpu.fpu);
-            let cr2: u64;
-            asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
-            idt::load_idt();
-            crate::unimem::back();
-            // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
-            let f: [u64; 22] = addr_of!(SHARED).cast::<u64>().add(512 - 22).cast::<[u64; 22]>().read_volatile();
-            cpu.regs[..15].copy_from_slice(&f[..15]);
-            cpu.regs[15..].copy_from_slice(&f[17..]);
-            let (v, error) = (f[15], f[16]);
-            if v >= 32 || v == 2 || v == 18 {
-                redeliver(idt::handler(v as usize));
-            }
-            if flags & 0x200 != 0 {
-                asm!("sti", options(nomem, nostack));
-            }
-            (v, error, cr2)
-        };
+        Some(Turn { cr3: phys(entries(&sp.top) as u64), id: sp.id, cpu, out: (u64::MAX, 0, 0) })
+    }
+
+    /// Perché si è fermato.
+    fn why(&mut self, s: u32, cpu: &Cpu, (v, error, cr2): (u64, u64, u64)) -> Trap {
+        let Some(Some(sp)) = self.spaces.get_mut(s as usize) else { return Trap::Killed };
         let rip = cpu.regs[15];
         match v {
             6 if sp.byte(rip) == Some(0x0F) && sp.byte(rip + 1) == Some(0x05) => Trap::Syscall,
@@ -292,12 +386,14 @@ impl Machine for Cpu3 {
 }
 
 /// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
-static PROVE: [(&[u8], &[u8], i32); 4] = [
+static PROVE: [(&[u8], &[u8], i32); 5] = [
     (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
     (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
     // Due processi coi loro valori nei registri vettoriali, attraverso chiamate e turni del timer.
     (include_bytes!("../../../apps/bin/linux-vettori-x86_64.elf"), b"registri vettoriali intatti\n", 0),
+    // Quattro thread di un processo che contano insieme, su più core.
+    (include_bytes!("../../../apps/bin/linux-coro-x86_64.elf"), b"quattro contano insieme\n", 0),
     // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
@@ -306,7 +402,7 @@ static PROVE: [(&[u8], &[u8], i32); 4] = [
 fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
     let cwd = files.dirs("/x")?;
     let mono = || crate::timer::now_us() * 1000;
-    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None, audio: None };
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: m.crew() as u32, ram_mb: 256, net: None, audio: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
     s.limit(max);
@@ -318,6 +414,24 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
     let r = (core::mem::take(&mut s.term.out), core::mem::take(&mut s.err), s.code.unwrap_or(999));
     s.close(m);
     Ok(r)
+}
+
+/// Quanto fa più in fretta il conto a quattro con tutti i core invece che con uno, in decimi, e quanti core sono.
+pub fn speed() -> Option<(u32, u32)> {
+    let m = machine()?;
+    let crew = m.crew;
+    let mut time = |n: usize| {
+        m.crew = n;
+        let mut files = Tree::default();
+        files.dirs("/tmp").ok()?;
+        files.put("/prova", What::File, PROVE[3].0.to_vec(), true).ok()?;
+        let da = crate::timer::now_us();
+        let r = giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), crate::mem::frames_free() / 4 * 3);
+        r.is_ok_and(|r| r.2 == 0).then(|| crate::timer::now_us() - da)
+    };
+    let (one, all) = (time(1), time(crew));
+    machine()?.crew = crew;
+    Some(((one? * 10 / all?.max(1)) as u32, crew as u32))
 }
 
 /// Li esegue e controlla uscita, stato e che la memoria torni tutta.

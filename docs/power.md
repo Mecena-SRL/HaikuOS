@@ -23,7 +23,7 @@ Prova: `x86/scripts/test-s3.sh`. QEMU pc e q35 con 4 e 12 core: dorme, lo script
 Limiti noti:
 
 - **Schermo**: il firmware non lo riaccende. Torna nelle macchine virtuali, e sui portatili Intel coi Core dalla 3ª alla 5ª generazione, MacBook Pro 13" 2013 compreso ([gpu-intel.md](gpu-intel.md) §4): questi provati solo su un pannello finto. Su ogni altro PC `can_suspend` dice di no.
-- **La prima volta su un computer vero** salvare tutto prima: se lo schermo resta nero si può solo spegnere tenendo premuto il tasto. La scrivania non offre ancora «Sospendi».
+- **La prima volta su un computer vero** salvare tutto prima: se lo schermo resta nero si può solo spegnere tenendo premuto il tasto. La scrivania offre «Sospendi» (menu di sistema e Ctrl Alt Canc) e dorme alla chiusura del coperchio: prima salva, blocca lo schermo e scrive tutto, così se lo schermo restasse nero non si perde niente. Al risveglio si rimette anche il controller PS/2. Il coperchio non è provato nemmeno in emulatore.
 - **Rete su core dedicato** (`nic::start_core`): il core riparte ma il suo lavoro fisso no.
 - **q35 con SeaBIOS**: al risveglio PMBASE dell'ICH9 resta spento, quindi dopo S3 lo spegnimento ACPI non funziona. È un limite di SeaBIOS: su PC veri lo ripristina il firmware.
 - **UEFI (OVMF)**: `can_suspend` dice di no, perché OVMF tiene il codice del suo risveglio a 8 MB, sotto il kernel. In più QEMU senza KVM sbaglia l'ultimo salto del suo firmware (un indirizzo tagliato a 16 bit). Aggirati dall'esterno i due ostacoli, il kernel dorme e si risveglia, schermo compreso, con VGA e con virtio-vga.

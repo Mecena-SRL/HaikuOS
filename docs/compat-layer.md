@@ -98,6 +98,15 @@ volta, poi si rilegge l'input); se nessuno ne ha bisogno la CPU si ferma. Dentro
 qualcosa o scade il suo termine, e comunque ogni 4 ms (`Session::moves`); chi chiede «hai finito?» (`kill` 0, `sched_yield`) cede il turno. Il
 limite di memoria conta una volta sola le pagine in comune fra i processi (`Session::over`).
 
+**Su tutti i core.** I thread che calcolano a lungo (`Task::hot`: più di 50 µs senza chiedere niente) girano insieme, uno per core, fino a 8
+(`Session::drive`, `Machine::together`). Appena uno si ferma si fermano tutti, e le richieste si servono una alla volta sul core 0: mentre
+girano nessuno tocca tabelle, file o memoria, quindi il resto del cuscinetto non ha serrature. Chi si è fermato fuori turno tiene da parte il
+motivo coi suoi registri; se nel frattempo i registri cambiano (un segnale) si butta, e l'istruzione si ferma di nuovo da sola. I core sono
+quelli della squadra del sistema (`smp::POOL`); la CPU ci entra dalla stessa finestra, con dati e stack uno per core (`kpti::entry`). Prova:
+`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: un
+disegno ogni 10 secondi invece di 26, pista pronta in meno di 3 minuti invece di 4. I core lavorano per il gioco tre quarti del tempo. Per
+giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore è finto e disegna tutto lui.
+
 **Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
 i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
 con l'indice in `ymm4` (lo prende per «nessun indice») e il disegno di Chromium cade: per le app Chromium usare `-cpu max,-avx2`.

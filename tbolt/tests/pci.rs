@@ -1,5 +1,5 @@
 //! Albero PCI finto: un dispositivo risponde solo se i ponti sopra instradano il suo bus, come il vero.
-use haiku_tbolt::pci::{assign, Cfg};
+use haiku_tbolt::pci::{assign, root, Cfg};
 
 struct Node {
     slot: u16,
@@ -40,15 +40,41 @@ impl Tree {
     }
 }
 
+impl Node {
+    fn put(&mut self, reg: u8, v: u32) {
+        let i = reg as usize / 4;
+        let bar = (4..10).contains(&i) && self.regs[3] >> 16 & 1 == 0;
+        self.regs[i] = if bar { v & self.mask[i - 4] } else { v };
+    }
+}
+
 impl Cfg for Tree {
     fn read(&mut self, bdf: u16, reg: u8) -> u32 {
         self.at(bdf).map_or(!0, |n| n.regs[reg as usize / 4])
     }
     fn write(&mut self, bdf: u16, reg: u8, v: u32) {
-        let Some(n) = self.at(bdf) else { return };
-        let i = reg as usize / 4;
-        let bar = (4..10).contains(&i) && n.regs[3] >> 16 & 1 == 0;
-        n.regs[i] = if bar { v & n.mask[i - 4] } else { v };
+        self.at(bdf).into_iter().for_each(|n| n.put(reg, v));
+    }
+}
+
+/// Un computer intero: le schede sul bus 0.
+struct Pc(Vec<Node>);
+
+impl Pc {
+    fn at(&mut self, bdf: u16) -> Option<&mut Node> {
+        match bdf >> 8 {
+            0 => self.0.iter_mut().find(|n| n.slot == bdf),
+            b => self.0.iter_mut().find_map(|n| Tree::find(n, b as u8, bdf & 0xFF)),
+        }
+    }
+}
+
+impl Cfg for Pc {
+    fn read(&mut self, bdf: u16, reg: u8) -> u32 {
+        self.at(bdf).map_or(!0, |n| n.regs[reg as usize / 4])
+    }
+    fn write(&mut self, bdf: u16, reg: u8, v: u32) {
+        self.at(bdf).into_iter().for_each(|n| n.put(reg, v));
     }
 }
 
@@ -81,4 +107,18 @@ fn senza_spazio_o_senza_riserva_resta_spento() {
     assert_eq!(t.at(0x500).unwrap().regs[1], 0);
     t.0.regs[8] = 0;
     assert_eq!(assign(&mut t, 0x100), 0);
+}
+
+#[test]
+fn senza_firmware_si_parte_dal_bus_zero() {
+    let new = || Pc(vec![node(0, false, &[], vec![]), node(0x08, false, &[0x4000], vec![]), node(0x10, true, &[], vec![node(0, false, &[0x1000], vec![])])]);
+    let mut pc = new();
+    assert_eq!(root(&mut pc, (0x1000_0000, 0x2000_0000), 255), 2);
+    assert_eq!((pc.at(0x08).unwrap().regs[4], pc.at(0x08).unwrap().regs[1] & 6), (0x1000_0000, 6));
+    // Dietro il ponte: bus 1, e la sua finestra comincia al megabyte dopo.
+    assert_eq!((pc.at(0x10).unwrap().regs[6], pc.at(0x100).unwrap().regs[4]), (1 << 8 | 1 << 16, 0x1010_0000));
+    // Il firmware ha già dato un indirizzo: resta tutto com'è.
+    let mut pc = new();
+    pc.at(0x08).unwrap().regs[4] = 0x3000_0000;
+    assert_eq!((root(&mut pc, (0x1000_0000, 0x2000_0000), 255), pc.at(0x10).unwrap().regs[6]), (0, 0));
 }

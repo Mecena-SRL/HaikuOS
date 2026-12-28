@@ -1,0 +1,839 @@
+//! Anteprima isolata, parte dei PDF (ring 3): il file è un dato non fidato e lo legge solo qui dentro, senza
+//! permessi oltre a schermo e tasti. Le pagine le disegna `haiku_pdf` in una bitmap consegnata al sistema
+//! (`Pixels`); testi, evidenziature e pannello sono comandi sopra di lei (docs/anteprima.md).
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../heap.rs"]
+mod heap;
+#[path = "../../kit.rs"]
+#[allow(dead_code)]
+mod kit;
+#[path = "../../pila.rs"]
+mod pila;
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use haiku_pdf::{Char, Doc, Error, Heading, Link};
+use kit::*;
+
+const K_SYS: u32 = 0x8000_0000;
+const SYS_FONT: u32 = 1 << 24;
+const SYS_WHEEL: u32 = 1 << 25;
+const SYS_CERCA: u32 = 1 << 28;
+const K_ENTER: u32 = 13;
+const K_ESC: u32 = 27;
+const M_IN: u32 = 30;
+const M_OUT: u32 = 31;
+const M_FIT: u32 = 32;
+const M_PAGE: u32 = 33;
+const M_THUMBS: u32 = 34;
+const M_TOC: u32 = 35;
+const M_COPY: u32 = 36;
+const M_FIND: u32 = 37;
+const M_MARK: u32 = 38;
+const M_UNDO: u32 = 39;
+const K_F9: u32 = K_UP + 16 + 8;
+const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// Larghezza del pannello laterale e spazio fra le pagine, in punti.
+const SIDE: i32 = 140;
+const GAP: i32 = 12;
+const THUMB: i32 = 92;
+/// Fin qui si tiene la pagina intera disegnata; oltre, solo il pezzo in vista.
+const WHOLE: i64 = 2_500_000;
+
+#[repr(C)]
+struct Out {
+    cmds: [u8; 16384],
+    reply: [u8; 16],
+}
+/// Manifest: schermo e tasti soltanto.
+#[used]
+#[link_section = ".note.haiku"]
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
+#[link_section = ".bss.app"]
+static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
+
+/// Un pezzo di pagina già disegnato: pagina, scala, origine e misure in pixel.
+struct Tile {
+    page: usize,
+    scale: f32,
+    at: (i32, i32),
+    size: (i32, i32),
+    px: Vec<u32>,
+}
+
+#[derive(Default)]
+struct App {
+    doc: Option<Doc>,
+    /// Il file, tenuto finché serve la password.
+    data: Vec<u8>,
+    name: String,
+    /// Frase quando non c'è niente da mostrare.
+    error: &'static str,
+    ask: bool,
+    wrong: bool,
+    password: String,
+    area: (i32, i32),
+    /// Percento della larghezza della finestra (`fit` 0) o della pagina intera.
+    zoom: i32,
+    fit_page: bool,
+    scroll: i32,
+    pan: i32,
+    /// 0 niente, 1 miniature, 2 sommario.
+    side: u8,
+    side_off: i32,
+    toc: Vec<Heading>,
+    scale: f32,
+    /// Inizio di ogni pagina nel nastro, in punti dello schermo; l'ultimo è la fine.
+    tops: Vec<i32>,
+    widest: f32,
+    tiles: Vec<Tile>,
+    thumbs: BTreeMap<usize, Tile>,
+    /// Lettere delle ultime pagine guardate, riquadri in punti.
+    letters: Vec<(usize, String, Vec<Char>)>,
+    /// Pagina, lettera dove si è cominciato e lettera dove si è arrivati.
+    sel: Option<(usize, usize, usize)>,
+    typing: bool,
+    query: String,
+    hits: Vec<(usize, u32, u32)>,
+    hit: usize,
+    /// Prossima pagina da cercare.
+    next: usize,
+    close: bool,
+    /// Il file dato, e quanto era lungo prima di ogni evidenziatura (per annullarla).
+    file: u16,
+    undo: Vec<usize>,
+    /// Frase sull'ultima cosa non riuscita.
+    note: &'static str,
+}
+
+/// I riquadri di una fila di lettere, uno per riga.
+fn runs(c: &[Char]) -> Vec<[f32; 4]> {
+    let mut v: Vec<[f32; 4]> = Vec::new();
+    for c in c {
+        match v.last_mut() {
+            Some(r) if c.r[1] < r[3] && c.r[3] > r[1] && c.r[0] >= r[0] && c.r[0] - r[2] < (r[3] - r[1]) * 2.0 => r[2] = r[2].max(c.r[2]),
+            _ => v.push(c.r),
+        }
+    }
+    v
+}
+
+impl App {
+    fn pages(&self) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.pages())
+    }
+
+    fn side_w(&self) -> i32 {
+        if self.side != 0 && self.area.0 > 420 { SIDE } else { 0 }
+    }
+
+    /// Scala e posizioni delle pagine dopo un cambio di area o di zoom: la pagina in vista resta lì.
+    fn layout(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let (at, part) = (self.current(), self.scroll - self.tops.get(self.current()).copied().unwrap_or(0));
+        let old = self.scale;
+        let (w, h) = d.size(at);
+        let room = (self.area.0 - self.side_w() - 2 * GAP).max(40) as f32;
+        let mut s = room / self.widest;
+        if self.fit_page {
+            s = (room / w).min((self.area.1 - 2 * GAP).max(40) as f32 / h);
+        }
+        self.scale = (s * self.zoom as f32 / 100.0).clamp(0.05, 12.0);
+        self.tops.clear();
+        let mut y = 0;
+        for p in 0..d.pages() {
+            self.tops.push(y);
+            y += (d.size(p).1 * self.scale) as i32 + GAP;
+        }
+        self.tops.push(y);
+        if old > 0.0 {
+            self.scroll = self.tops[at] + (part as f32 * self.scale / old) as i32;
+        }
+        self.clamp();
+    }
+
+    fn clamp(&mut self) {
+        let end = self.tops.last().copied().unwrap_or(0) + GAP - self.area.1;
+        self.scroll = self.scroll.min(end).max(0);
+        let over = ((self.widest * self.scale) as i32 - (self.area.0 - self.side_w() - 2 * GAP)).max(0) / 2;
+        self.pan = self.pan.clamp(-over, over);
+    }
+
+    /// La pagina a un terzo dell'altezza.
+    fn current(&self) -> usize {
+        self.tops.partition_point(|&t| t <= self.scroll + self.area.1 / 3).saturating_sub(1).min(self.pages().saturating_sub(1))
+    }
+
+    /// Dove sta la pagina `p` nella finestra: angolo in alto a sinistra e misure, in punti.
+    fn place(&self, p: usize) -> (i32, i32, i32, i32) {
+        let (w, h) = self.doc.as_ref().map_or((1.0, 1.0), |d| d.size(p));
+        let (w, h) = ((w * self.scale) as i32, (h * self.scale) as i32);
+        let x0 = self.side_w();
+        (x0 + (self.area.0 - x0 - w) / 2 + self.pan, GAP + self.tops[p] - self.scroll, w.max(1), h.max(1))
+    }
+
+    fn visible(&self) -> core::ops::Range<usize> {
+        let first = self.tops.partition_point(|&t| t <= self.scroll - GAP).saturating_sub(1);
+        let last = self.tops.partition_point(|&t| t < self.scroll + self.area.1);
+        first..last.min(self.pages())
+    }
+
+    fn go(&mut self, p: usize) {
+        if let Some(&t) = self.tops.get(p.min(self.pages().saturating_sub(1))) {
+            self.scroll = t;
+            self.clamp();
+        }
+    }
+
+    fn set_zoom(&mut self, z: i32, fit_page: bool) {
+        (self.zoom, self.fit_page) = (z.clamp(25, 800), fit_page);
+        self.layout();
+    }
+
+    /// Le lettere della pagina `p`, tenute per le ultime quattro chieste.
+    fn letters(&mut self, p: usize) -> usize {
+        if let Some(i) = self.letters.iter().position(|l| l.0 == p) {
+            return i;
+        }
+        if self.letters.len() >= 4 {
+            self.letters.remove(0);
+        }
+        let (t, c) = self.doc.as_ref().map(|d| d.letters(p)).unwrap_or_default();
+        self.letters.push((p, t, c));
+        self.letters.len() - 1
+    }
+
+    /// La pagina sotto (x, y) e la lettera più vicina al punto.
+    fn pick(&mut self, x: i32, y: i32) -> Option<(usize, usize, bool)> {
+        let p = self.visible().find(|&p| {
+            let r = self.place(p);
+            y >= r.1 && y < r.1 + r.3
+        })?;
+        let r = self.place(p);
+        let (px, py) = ((x - r.0) as f32 / self.scale, (y - r.1) as f32 / self.scale);
+        let i = self.letters(p);
+        let far = |c: &Char| {
+            let dx = (c.r[0] - px).max(px - c.r[2]).max(0.0);
+            let dy = (c.r[1] - py).max(py - c.r[3]).max(0.0);
+            dx + dy * 4.0
+        };
+        let best = self.letters[i].2.iter().enumerate().map(|(k, c)| (k, far(c))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Preso anche chi sfiora: fra le righe e al bordo di una lettera.
+        Some((p, best.0, best.1 < 6.0))
+    }
+
+    fn copy(&mut self, out: &mut Out) {
+        let (p, a, b) = match self.sel {
+            Some((p, a, b)) => (p, a.min(b), a.max(b) + 1),
+            None => (self.current(), 0, usize::MAX),
+        };
+        let i = self.letters(p);
+        let (_, t, c) = &self.letters[i];
+        let s = haiku_pdf::testo(t, &c[a.min(c.len())..b.min(c.len())]);
+        let mut at = 0;
+        // A pezzi: la richiesta porta pochi KB.
+        for k in 0..s.len().div_ceil(4000).min(64) {
+            let mut end = (at + 4000).min(s.len());
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(23, 0, b"", k as u32, &s.as_bytes()[at..end], &mut out.reply);
+            d.file_wait(&mut out.reply);
+            at = end;
+        }
+    }
+
+    /// Evidenzia la scelta, scrivendola in coda al file.
+    fn highlight(&mut self, out: &mut Out) {
+        let Some((p, a, b)) = self.sel else { return };
+        let i = self.letters(p);
+        let c = &self.letters[i].2;
+        let rects = runs(&c[a.min(b).min(c.len())..(a.max(b) + 1).min(c.len())]);
+        let Some(d) = self.doc.as_ref() else { return };
+        let old = d.data().len();
+        let Some(tail) = d.highlight(p, &rects) else {
+            self.note = "Questo PDF protetto non si può modificare.";
+            return;
+        };
+        let mut data = Vec::new();
+        if data.try_reserve_exact(old + tail.len()).is_err() {
+            return;
+        }
+        data.extend_from_slice(d.data());
+        data.extend_from_slice(&tail);
+        if self.write(out, old, &tail) {
+            self.undo.push(old);
+            self.sel = None;
+            self.reload(data);
+        }
+    }
+
+    fn undo(&mut self, out: &mut Out) {
+        let Some(len) = self.undo.pop() else { return };
+        let Some(data) = self.doc.as_ref().map(|d| d.data()[..len].to_vec()) else { return };
+        if self.write(out, len, &[]) {
+            self.reload(data);
+        }
+    }
+
+    /// Scrive `tail` nel file da `from` in poi (il resto si taglia), a pezzi da pochi KB.
+    fn write(&mut self, out: &mut Out, from: usize, tail: &[u8]) -> bool {
+        let mut at = 0;
+        loop {
+            let end = (at + 4000).min(tail.len());
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(2, self.file, b"", (from + at) as u32, &tail[at..end], &mut out.reply);
+            if d.file_wait(&mut out.reply).is_none() {
+                self.note = "Il file non si può scrivere.";
+                return false;
+            }
+            at = end;
+            if at >= tail.len() {
+                return true;
+            }
+        }
+    }
+
+    /// Il file è cambiato: si riapre, lasciando vista e zoom dove sono.
+    fn reload(&mut self, data: Vec<u8>) {
+        self.doc = None;
+        self.doc = Doc::open(data, &self.password).ok();
+        self.tiles.clear();
+        self.thumbs.clear();
+        self.note = "";
+    }
+
+    /// Nuova parola da cercare: le pagine si guardano una per giro, senza fermare la finestra.
+    fn find(&mut self) {
+        self.hits.clear();
+        (self.hit, self.next) = (0, 0);
+    }
+
+    /// Cerca in una pagina ancora da guardare; vero se ha lavorato. Spazi e maiuscole non contano.
+    fn scan(&mut self) -> bool {
+        if self.query.is_empty() || self.next >= self.pages() || self.hits.len() >= 2000 {
+            return false;
+        }
+        let p = self.next;
+        self.next += 1;
+        let want: String = self.query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+        let Some((t, c)) = self.doc.as_ref().map(|d| d.letters(p)) else { return false };
+        let (mut s, mut idx) = (String::new(), Vec::new());
+        for (k, ch) in c.iter().enumerate() {
+            for l in t.get(ch.at as usize..ch.at as usize + ch.len as usize).unwrap_or("").chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase) {
+                s.push(l);
+                idx.resize(s.len(), k as u32);
+            }
+        }
+        let first = self.hits.is_empty();
+        if !want.is_empty() {
+            for (at, m) in s.match_indices(want.as_str()) {
+                self.hits.push((p, idx[at], idx[at + m.len() - 1]));
+            }
+        }
+        if first && !self.hits.is_empty() {
+            self.show_hit();
+        }
+        true
+    }
+
+    fn show_hit(&mut self) {
+        let Some(&(p, a, _)) = self.hits.get(self.hit) else { return };
+        let i = self.letters(p);
+        let y = self.letters[i].2.get(a as usize).map_or(0.0, |c| c.r[1]);
+        let at = self.tops.get(p).copied().unwrap_or(0) + (y * self.scale) as i32;
+        if at < self.scroll || at > self.scroll + self.area.1 - 60 {
+            self.scroll = at - self.area.1 / 3;
+            self.clamp();
+        }
+    }
+
+    fn step_hit(&mut self, d: i32) {
+        if !self.hits.is_empty() {
+            self.hit = (self.hit as i32 + d).rem_euclid(self.hits.len() as i32) as usize;
+            self.show_hit();
+        }
+    }
+
+    fn open(&mut self) {
+        match Doc::open(self.data.clone(), &self.password) {
+            Ok(d) => {
+                self.data = Vec::new();
+                self.widest = (0..d.pages()).map(|p| d.size(p).0).fold(1.0, f32::max);
+                self.toc = d.outline();
+                self.doc = Some(d);
+                (self.ask, self.scale, self.zoom) = (false, 0.0, 100);
+                self.side = (self.pages() > 1) as u8;
+                self.layout();
+            }
+            Err(Error::Password) => {
+                self.wrong = !self.password.is_empty();
+                (self.ask, self.password) = (true, String::new());
+            }
+            Err(Error::NotPdf) => (self.data, self.error) = (Vec::new(), "Il file non è un PDF leggibile."),
+        }
+    }
+
+    fn key(&mut self, out: &mut Out, k: u32) {
+        if k & K_SYS != 0 {
+            if k & SYS_WHEEL != 0 && k & (SYS_FONT | SYS_CERCA) == 0 {
+                let (x, d) = (((k >> 12) & 0xFFF) as i32, k as u8 as i8 as i32);
+                if x < self.side_w() {
+                    self.side_off = (self.side_off - d * 48).max(0);
+                } else {
+                    self.scroll -= d * 48;
+                    self.clamp();
+                }
+            } else if k & SYS_CERCA != 0 && k & SYS_WHEEL == 0 {
+                self.typing = k & 1 != 0;
+            } else if k & 0x7F00_0000 == 0 {
+                self.area = (((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32);
+                self.layout();
+            }
+            return;
+        }
+        if k & 0xF800_0000 == K_OPEN {
+            return load(self, out, (k & 0xFFFF) as u16);
+        }
+        let ctrl = k & K_CTRL != 0;
+        let shift = k & K_SHIFT != 0;
+        let c = if k & K_MENU != 0 { k } else { k & !(K_CTRL | K_SHIFT) };
+        if self.ask {
+            match c {
+                K_ENTER => self.open(),
+                K_ESC => self.close = true,
+                8 => {
+                    self.password.pop();
+                }
+                32..=0x10_FFFF if !ctrl && self.password.len() < 127 => self.password.extend(char::from_u32(c)),
+                _ => {}
+            }
+            return;
+        }
+        if self.typing && !ctrl && k & K_MENU == 0 {
+            match c {
+                K_ENTER => return self.step_hit(if shift { -1 } else { 1 }),
+                K_ESC => {
+                    self.typing = false;
+                    self.query.clear();
+                    return self.find();
+                }
+                8 => {
+                    self.query.pop();
+                    return self.find();
+                }
+                32..=0x10_FFFF => {
+                    self.query.extend(char::from_u32(c));
+                    return self.find();
+                }
+                _ => {}
+            }
+        }
+        let page = self.area.1 - 40;
+        let at = self.current();
+        match c {
+            43 | 61 if ctrl => self.set_zoom(self.zoom * 5 / 4, self.fit_page),
+            45 if ctrl => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
+            48 if ctrl => self.set_zoom(100, false),
+            102 if ctrl => self.typing = true,
+            104 if ctrl => self.highlight(out),
+            122 if ctrl => self.undo(out),
+            _ if c == K_MENU | M_MARK => self.highlight(out),
+            _ if c == K_MENU | M_UNDO => self.undo(out),
+            99 if ctrl => self.copy(out),
+            97 if ctrl => {
+                let i = self.letters(at);
+                self.sel = self.letters[i].2.len().checked_sub(1).map(|n| (at, 0, n));
+            }
+            K_F9 => self.panel(if self.side == 0 { 1 } else { 0 }),
+            K_ESC if self.sel.is_some() || !self.query.is_empty() => {
+                self.sel = None;
+                self.query.clear();
+                self.find();
+            }
+            K_ESC => self.close = true,
+            K_UP => self.scroll -= 48,
+            K_DOWN => self.scroll += 48,
+            K_PGUP => self.scroll -= page,
+            K_PGDN => self.scroll += page,
+            32 => self.scroll += if shift { -page } else { page },
+            K_LEFT | K_RIGHT if (self.widest * self.scale) as i32 > self.area.0 - self.side_w() => self.pan += if c == K_LEFT { 48 } else { -48 },
+            K_LEFT => return self.go(at.saturating_sub(1)),
+            K_RIGHT => return self.go(at + 1),
+            K_HOME => self.scroll = 0,
+            K_END => self.scroll = i32::MAX / 2,
+            _ if c == K_MENU | M_IN => self.set_zoom(self.zoom * 5 / 4, self.fit_page),
+            _ if c == K_MENU | M_OUT => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
+            _ if c == K_MENU | M_FIT => self.set_zoom(100, false),
+            _ if c == K_MENU | M_PAGE => self.set_zoom(100, true),
+            _ if c == K_MENU | M_THUMBS => self.panel(if self.side == 1 { 0 } else { 1 }),
+            _ if c == K_MENU | M_TOC => self.panel(if self.side == 2 { 0 } else { 2 }),
+            _ if c == K_MENU | M_COPY => self.copy(out),
+            _ if c == K_MENU | M_FIND => self.typing = true,
+            _ => {}
+        }
+        self.clamp();
+    }
+
+    fn panel(&mut self, side: u8) {
+        (self.side, self.side_off) = (side, 0);
+        self.layout();
+    }
+
+    fn click(&mut self, x: i32, y: i32, extend: bool) {
+        self.note = "";
+        if self.ask || self.doc.is_none() {
+            return;
+        }
+        if x < self.side_w() {
+            if extend {
+            } else if self.side == 2 {
+                if let Some(p) = self.toc.get(((y + self.side_off - 8).max(0) / 30) as usize).map(|h| h.page) {
+                    self.go(p);
+                }
+            } else {
+                let mut top = 8 - self.side_off;
+                for p in 0..self.pages() {
+                    top += self.thumb_h(p) + 24;
+                    if y < top {
+                        return self.go(p);
+                    }
+                }
+            }
+            return;
+        }
+        let Some((p, i, inside)) = self.pick(x, y) else { return };
+        if extend {
+            if let Some(s) = self.sel.as_mut().filter(|s| s.0 == p) {
+                s.2 = i;
+            }
+            return;
+        }
+        let r = self.place(p);
+        let (px, py) = ((x - r.0) as f32 / self.scale, (y - r.1) as f32 / self.scale);
+        let link = self.doc.as_ref().and_then(|d| d.links(p).into_iter().find(|(a, _)| px >= a[0] && px <= a[2] && py >= a[1] && py <= a[3]));
+        match link {
+            Some((_, Link::Page(to))) => self.go(to),
+            // Un clic a vuoto lascia la scelta; sul testo ne comincia una nuova.
+            _ => self.sel = inside.then_some((p, i, i)),
+        }
+    }
+
+    fn thumb_h(&self, p: usize) -> i32 {
+        let (w, h) = self.doc.as_ref().map_or((1.0, 1.0), |d| d.size(p));
+        ((h * THUMB as f32 / w) as i32).clamp(8, 240)
+    }
+
+    /// Il pezzo disegnato della pagina `p` che serve adesso: quello tenuto, o uno nuovo.
+    fn tile(&mut self, p: usize) -> Option<usize> {
+        let (x, y, w, h) = self.place(p);
+        let (at, size) = if w as i64 * h as i64 <= WHOLE {
+            ((0, 0), (w, h))
+        } else {
+            // A blocchi di 256: scorrendo poco il pezzo resta buono.
+            let snap = |v: i32| v.max(0) / 256 * 256;
+            let at = (snap(-x), snap(-y));
+            (at, ((w - at.0).min(self.area.0 + 256), (h - at.1).min(self.area.1 + 256)))
+        };
+        if size.0 <= 0 || size.1 <= 0 {
+            return None;
+        }
+        if let Some(i) = self.tiles.iter().position(|t| t.page == p && t.scale == self.scale && t.at == at && t.size == size) {
+            return Some(i);
+        }
+        let shown = self.visible();
+        let scale = self.scale;
+        self.tiles.retain(|t| t.scale == scale && t.page != p && (shown.contains(&t.page) || t.page.abs_diff(shown.start) < 2));
+        let px = self.doc.as_ref()?.render(p, self.scale, at.0, at.1, size.0, size.1).px;
+        self.tiles.push(Tile { page: p, scale: self.scale, at, size, px });
+        Some(self.tiles.len() - 1)
+    }
+
+    /// Le pagine in vista (e le miniature) nella bitmap, trasparente dove c'è la finestra.
+    fn compose(&mut self, px: &mut [u32]) {
+        px.fill(0);
+        let (w, h) = self.area;
+        if self.doc.is_none() {
+            return;
+        }
+        let side = self.side_w();
+        for p in self.visible() {
+            let Some(i) = self.tile(p) else { continue };
+            let (x, y, ..) = self.place(p);
+            let t = &self.tiles[i];
+            blit(px, (w, h), side, &t.px, t.size, (x + t.at.0, y + t.at.1));
+        }
+        if side == 0 || self.side != 1 {
+            return;
+        }
+        let mut y = 8 - self.side_off;
+        for p in 0..self.pages() {
+            let th = self.thumb_h(p);
+            if y + th > 0 && y < h {
+                if !self.thumbs.contains_key(&p) {
+                    if self.thumbs.len() >= 80 {
+                        self.thumbs.clear();
+                    }
+                    let d = self.doc.as_ref();
+                    let s = d.map_or(1.0, |d| THUMB as f32 / d.size(p).0);
+                    let px = d.map(|d| d.render(p, s, 0, 0, THUMB, th).px).unwrap_or_default();
+                    self.thumbs.insert(p, Tile { page: p, scale: s, at: (0, 0), size: (THUMB, th), px });
+                }
+                if let Some(t) = self.thumbs.get(&p) {
+                    blit(px, (w, h), 0, &t.px, t.size, ((SIDE - THUMB) / 2, y));
+                }
+            }
+            y += th + 24;
+            if y >= h {
+                break;
+            }
+        }
+    }
+}
+
+/// Copia `src` in `dst` con l'angolo in `at`, tagliando ai bordi e a sinistra di `left`.
+fn blit(dst: &mut [u32], (w, h): (i32, i32), left: i32, src: &[u32], (sw, sh): (i32, i32), at: (i32, i32)) {
+    let (x0, x1) = (at.0.max(left), (at.0 + sw).min(w));
+    if x1 <= x0 {
+        return;
+    }
+    for y in at.1.max(0)..(at.1 + sh).min(h) {
+        let s = ((y - at.1) * sw + x0 - at.0) as usize;
+        let d = (y * w + x0) as usize;
+        for (d, s) in dst[d..d + (x1 - x0) as usize].iter_mut().zip(&src[s..]) {
+            *d = s | 0xFF00_0000;
+        }
+    }
+}
+
+/// Il file dato dal sistema, intero in memoria con una richiesta sola (op 17), e il suo nome.
+fn load(a: &mut App, out: &mut Out, h: u16) {
+    *a = App { area: a.area, ..App::default() };
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.req16(3, h, b"", 0, &[], &mut out.reply);
+    if let Some(n) = d.file_wait(&mut out.reply) {
+        a.name = String::from_utf8_lossy(&d.b[..n]).into_owned();
+    }
+    // Prima a mani vuote, per sapere quanto è grande.
+    let mut read = |a: &mut App, into: &mut [u8]| -> Option<usize> {
+        let mut req = [0u8; 12];
+        req[..8].copy_from_slice(&(into.as_mut_ptr() as u64).to_le_bytes());
+        req[8..].copy_from_slice(&(into.len() as u32).to_le_bytes());
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(17, h, b"", 0, &req, &mut out.reply);
+        let n = d.file_wait(&mut out.reply);
+        a.error = "Il file non si legge.";
+        n.filter(|&n| n >= 4).map(|_| u32::from_le_bytes([d.b[0], d.b[1], d.b[2], d.b[3]]) as usize)
+    };
+    a.file = h;
+    let Some(len) = read(a, &mut []) else { return };
+    let mut data = Vec::new();
+    // Il file e una sua copia (per riprovare la password) devono stare nella memoria dell'app.
+    if len > 16 << 20 || data.try_reserve_exact(len).is_err() {
+        a.error = "Il PDF è troppo grande per Anteprima.";
+        return;
+    }
+    data.resize(len, 0);
+    if read(a, &mut data) == Some(len) {
+        (a.data, a.error) = (data, "");
+        a.open();
+    }
+}
+
+/// Pannello, evidenziature e, se serve, la richiesta della password.
+fn paint(d: &mut Cmds, a: &mut App) {
+    let (w, h) = (a.area.0.max(0) as u16, a.area.1.max(0) as u16);
+    d.rect(0, 0, w, h, 0, T_SIDEBAR);
+    if a.ask {
+        let x = (w.saturating_sub(280)) / 2;
+        let y = h / 3;
+        d.text(x, y, 280, 1, T_TEXT, true, "Il PDF è protetto".as_bytes());
+        d.rect(x, y + 36, 280, 32, 6, T_FIELD);
+        let dots: String = a.password.chars().map(|_| '•').collect();
+        if dots.is_empty() {
+            d.text(x, y + 44, 280, 0, T_TEXT3, false, b"Password, poi Invio");
+        } else {
+            d.text(x, y + 44, 280, 0, T_TEXT, false, dots.as_bytes());
+        }
+        if a.wrong {
+            d.text(x, y + 76, 280, 0, T_RED, false, "Password sbagliata".as_bytes());
+        }
+        return;
+    }
+    if a.doc.is_none() {
+        d.vuoto([0, 0, w, h], 41, if a.error.is_empty() { "Nessun documento" } else { "Non si apre" }, a.error);
+        return;
+    }
+    d.image(0, 0, w, h, 0, 0, false);
+    let shown = a.visible();
+    let mark = |d: &mut Cmds, a: &mut App, p: usize, from: usize, to: usize, color: u8| {
+        if !shown.contains(&p) {
+            return;
+        }
+        let (x, y, ..) = a.place(p);
+        let i = a.letters(p);
+        let side = a.side_w();
+        let c = &a.letters[i].2;
+        for r in runs(&c[from.min(c.len())..(to + 1).min(c.len())]) {
+            let s = a.scale;
+            let (x0, y0) = ((x + (r[0] * s) as i32).max(side), (y + (r[1] * s) as i32).max(0));
+            let (x1, y1) = (x + (r[2] * s) as i32, y + (r[3] * s) as i32);
+            if x1 > x0 && y1 > y0 && y0 < h as i32 && x0 < w as i32 {
+                d.rect(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16, 0, color);
+            }
+        }
+    };
+    if let Some((p, x, y)) = a.sel {
+        mark(d, a, p, x.min(y), x.max(y), 14);
+    }
+    for k in 0..a.hits.len() {
+        let (p, x, y) = a.hits[k];
+        mark(d, a, p, x as usize, y as usize, if k == a.hit { 14 } else { 13 });
+    }
+    side_panel(d, a, h);
+    if !a.note.is_empty() {
+        d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 340, 32, 6, T_FIELD);
+        d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 340, 0, T_RED, false, a.note.as_bytes());
+    }
+}
+
+fn side_panel(d: &mut Cmds, a: &App, h: u16) {
+    if a.side_w() == 0 {
+        return;
+    }
+    let cur = a.current();
+    d.rect(SIDE as u16 - 1, 0, 1, h, 0, T_SEP);
+    if a.side == 2 {
+        if a.toc.is_empty() {
+            d.text(0, 12, SIDE as u16, 0, T_TEXT3, false, b"Nessun sommario");
+        }
+        let first = (a.side_off / 30) as usize;
+        for (k, t) in a.toc.iter().enumerate().skip(first).take(h as usize / 30 + 2) {
+            let y = 8 + k as i32 * 30 - a.side_off;
+            if y >= 0 {
+                let x = 8 + t.level.min(4) as u16 * 10;
+                d.text_st(x, y as u16 + 6, SIDE as u16 - x - 6, 0, if t.page == cur { T_ACCENT } else { T_TEXT }, 4 | 8, t.title.as_bytes());
+            }
+        }
+        return;
+    }
+    let mut y = 8 - a.side_off;
+    for p in 0..a.pages() {
+        let th = a.thumb_h(p);
+        if y >= 0 && y + th + 20 <= h as i32 {
+            let mut b = [0u8; 10];
+            let n = num(&mut b, 0, p as u32 + 1, 1);
+            d.text(0, (y + th + 4) as u16, SIDE as u16, 0, if p == cur { T_ACCENT } else { T_TEXT2 }, p == cur, &b[..n]);
+        }
+        y += th + 24;
+        if y >= h as i32 {
+            break;
+        }
+    }
+}
+
+fn declare(d: &mut Cmds, a: &App) {
+    d.sys();
+    d.menu(b"Vista");
+    d.item(M_IN as u16, 0, b"Ctrl +", b"Zoom avanti");
+    d.item(M_OUT as u16, 0, b"Ctrl -", b"Zoom indietro");
+    d.item(M_FIT as u16, if a.fit_page || a.zoom != 100 { 0 } else { 2 }, b"Ctrl 0", "Adatta alla larghezza".as_bytes());
+    d.item(M_PAGE as u16, if a.fit_page && a.zoom == 100 { 2 } else { 0 }, b"", "Pagina intera".as_bytes());
+    d.sep();
+    d.item(M_THUMBS as u16, if a.side == 1 { 2 } else { 0 }, b"F9", b"Miniature");
+    d.item(M_TOC as u16, if a.side == 2 { 2 } else { 0 }, b"", b"Sommario");
+    d.menu(b"Modifica");
+    d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
+    d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");
+    d.sep();
+    d.item(M_MARK as u16, a.sel.is_none() as u8, b"Ctrl H", b"Evidenzia");
+    d.item(M_UNDO as u16, a.undo.is_empty() as u8, b"Ctrl Z", b"Annulla");
+    if a.doc.is_some() {
+        // Il segno 11 dei verbi è la matita.
+        d.verb(M_MARK as u16, a.sel.is_none() as u8, 11, b"Ctrl H", b"Evidenzia");
+    }
+    d.page(a.name.as_bytes());
+    if a.doc.is_none() {
+        return;
+    }
+    let mut b = [0u8; 32];
+    let mut i = num(&mut b, 0, a.current() as u32 + 1, 1);
+    b[i] = b'/';
+    i = num(&mut b, i + 1, a.pages() as u32, 1);
+    b[i..i + 4].copy_from_slice(" · ".as_bytes());
+    i = num(&mut b, i + 4, (a.scale * 100.0) as u32, 1);
+    b[i] = b'%';
+    d.status(&b[..i + 1]);
+    let mut st = [0u8; 24];
+    let mut n = 0;
+    if !a.hits.is_empty() {
+        n = num(&mut st, 0, a.hit as u32 + 1, 1);
+        st[n] = b'/';
+        n = num(&mut st, n + 1, a.hits.len() as u32, 1);
+    } else if !a.query.is_empty() && a.next >= a.pages() {
+        st[0] = b'0';
+        n = 1;
+    }
+    d.cerca(a.typing, a.query.as_bytes(), &st[..n]);
+}
+
+#[no_mangle]
+extern "C" fn vai() -> ! {
+    // SAFETY: un solo thread; `OUT` è nella pagina dati dell'app.
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+    call(&WANT, &mut out.reply);
+    let mut a = App::default();
+    let mut surf = [Vec::<u32>::new(), Vec::new()];
+    let (mut back, mut dirty) = (0, true);
+    loop {
+        if dirty {
+            let (w, h) = a.area;
+            if w > 0 && h > 0 && a.doc.is_some() {
+                let buf = &mut surf[back];
+                buf.resize((w * h) as usize, 0);
+                a.compose(buf);
+                out.cmds[..8].copy_from_slice(&(buf.as_ptr() as u64).to_le_bytes());
+                out.cmds[8..12].copy_from_slice(&(w as u32).to_le_bytes());
+                out.cmds[12..14].copy_from_slice(&(w as u16).to_le_bytes());
+                out.cmds[14..16].copy_from_slice(&(h as u16).to_le_bytes());
+                call(&PIXELS, &mut out.reply);
+                back ^= 1;
+            }
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            declare(&mut d, &a);
+            d.declare(&mut out.reply);
+            paint(&mut d, &mut a);
+            d.send(&mut out.reply);
+        }
+        if a.close {
+            a.close = false;
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(15, 0, b"", 0, &[], &mut out.reply);
+            d.file_wait(&mut out.reply);
+        }
+        let Some(k) = next_key(&mut out.reply) else {
+            let before = a.hits.len();
+            dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages());
+            call(&IDLE, &mut out.reply);
+            continue;
+        };
+        if k & CLICK != 0 && k & K_SYS == 0 {
+            a.click(((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+        } else {
+            a.key(out, k);
+        }
+        dirty = true;
+    }
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    let mut r = [0u8; 16];
+    call(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut r);
+    loop {}
+}

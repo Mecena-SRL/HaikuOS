@@ -441,6 +441,7 @@ fn btrfs_guasto_non_va_in_panico() {
             walk_all(&mut fs, "", 0, &mut 60);
         }
         let _ = btrfs::check(&mut View(img));
+        let _ = btrfs::repair(&mut haiku_vol::test::Mem::new(img.to_vec()));
     });
 }
 
@@ -470,5 +471,188 @@ fn xfs_guasto_non_va_in_panico() {
             walk_all(&mut fs, "", 0, &mut 60);
         }
         let _ = xfs::check(&mut View(img));
+        let _ = xfs::repair(&mut haiku_vol::test::Mem::new(img.to_vec()));
     });
+}
+
+// ---- XFS formattato da noi ----
+
+#[test]
+fn xfs_formattato_da_noi() {
+    use haiku_vol::test::Mem;
+    for (mib, label) in [(300, "nuovo"), (1027, "dodici-lett.")] {
+        let t = Temp::new(&format!("xf-{mib}"));
+        let img = t.at("img");
+        // Sopra resti di un altro volume.
+        let mut mem = Mem::new(vec![0xA5; mib << 20]);
+        xfs::format(&mut mem, label, 0x1234_5678_9ABC).unwrap();
+        std::fs::write(&img, &mem.data).unwrap();
+        run("xfs_repair", &["-n", &img]);
+        healthy(xfs::check(&mut View(&mem.data)));
+        let mut fs = xfs::Xfs::open(View(&mem.data)).unwrap();
+        let i = fs.info().unwrap();
+        assert_eq!((i.label.as_str(), i.read_only), (label, Some(Why::NotYet)));
+        assert!(fs.list("/").unwrap().is_empty());
+        if !mount(&t, &img, "loop") {
+            return;
+        }
+        let mnt = t.0.join("mnt");
+        let mut files = populate(&mnt);
+        kernel_files(&mnt, &mut files);
+        run("umount", &[&t.at("mnt")]);
+        run("xfs_repair", &["-n", &img]);
+        let data = std::fs::read(&img).unwrap();
+        compare(&mut xfs::Xfs::open(View(&data)).unwrap(), &files);
+        healthy(xfs::check(&mut View(&data)));
+    }
+    assert_eq!(xfs::format(&mut Mem::new(vec![0; 256 << 20]), "", 1), Err(Error::Full));
+    assert_eq!(xfs::format(&mut Mem::new(vec![0; 300 << 20]), "tredici-lette", 1), Err(Error::Name));
+}
+
+// ---- Riparazione ----
+
+type Fix = fn(&mut haiku_vol::test::Mem) -> Result<Report, Error>;
+
+/// Ripara `bad`, anche con la corrente tolta a ogni settore scritto: rilanciando si arriva sempre
+/// a un volume che lo strumento originale accetta.
+fn repaired(t: &Temp, bad: &[u8], repair: Fix, tool: &[&str], what: &str) -> Vec<u8> {
+    use haiku_vol::test::Mem;
+    let p = t.at("rip");
+    let accept = |data: &[u8]| {
+        std::fs::write(&p, data).unwrap();
+        let mut a = tool[1..].to_vec();
+        a.push(&p);
+        run(tool[0], &a);
+    };
+    let mut m = Mem::new(bad.to_vec());
+    let r = repair(&mut m).unwrap();
+    assert!(!r.ok() && r.problems.iter().all(|p| p.fixable), "{what}: {r:?}");
+    accept(&m.data);
+    let again = repair(&mut m).unwrap();
+    assert!(again.ok(), "{what}: {again:?}");
+    let total = m.written;
+    for power in 0..total {
+        let mut cut = Mem::new(bad.to_vec());
+        cut.power = power;
+        assert!(repair(&mut cut).is_err(), "{what}@{power}");
+        cut.power = u64::MAX;
+        repair(&mut cut).unwrap();
+        assert!(repair(&mut cut).unwrap().ok(), "{what}@{power}");
+        accept(&cut.data);
+    }
+    eprintln!("{what}: {total} settori, {:?}", r.problems.iter().map(|p| &p.what).collect::<Vec<_>>());
+    m.data
+}
+
+/// Un guasto che non si sa trattare: non si scrive un solo settore.
+fn untouched(bad: &[u8], repair: Fix, what: &str) {
+    let mut m = haiku_vol::test::Mem::new(bad.to_vec());
+    let r = repair(&mut m);
+    assert!(m.written == 0 && r.as_ref().map_or(true, |r| r.problems.iter().any(|p| !p.fixable)), "{what}: {r:?}");
+}
+
+/// Cambia un campo big-endian di un'intestazione e rimette il checksum.
+fn poke(img: &mut [u8], at: usize, crc: usize, field: usize, v: u32) {
+    img[at + field..at + field + 4].copy_from_slice(&v.to_be_bytes());
+    restamp(img, Meta { at, len: 512, crc, from: 0 });
+}
+
+#[test]
+fn xfs_riparazione() {
+    let t = Temp::new("xr");
+    let (img, files) = mkxfs(&t, &[]);
+    let tool = ["xfs_repair", "-n"];
+    let agblocks = u32::from_be_bytes(img[84..88].try_into().unwrap()) as usize;
+    let ag = |n: usize| n * agblocks * 4096;
+    let same = |data: &[u8]| compare(&mut xfs::Xfs::open(View(data)).unwrap(), &files);
+
+    let mut bad = img.clone();
+    bad[..512].fill(0);
+    assert!(xfs::Xfs::open(View(&bad)).is_err());
+    assert!(!xfs::check(&mut View(&bad)).unwrap().ok());
+    same(&repaired(&t, &bad, |d| xfs::repair(d), &tool, "superblocco azzerato"));
+
+    let mut bad = img.clone();
+    bad[60] ^= 1; // la radice, senza checksum giusto
+    same(&repaired(&t, &bad, |d| xfs::repair(d), &tool, "superblocco guasto"));
+
+    // Conti sbagliati: totali, gruppo 0 (spazio e inode), copia del gruppo 2.
+    let mut bad = img.clone();
+    poke(&mut bad, 0, 224, 148, 7);
+    poke(&mut bad, 0, 224, 140, 9999);
+    poke(&mut bad, 512, 216, 52, 3);
+    poke(&mut bad, 512, 216, 56, 2);
+    poke(&mut bad, 1024, 312, 28, 1);
+    bad[ag(2) + 9] ^= 0xFF;
+    same(&repaired(&t, &bad, |d| xfs::repair(d), &tool, "conteggi e copia"));
+
+    // Con un guasto in più che non si sa trattare non si tocca niente.
+    let root = xfs_root(&img);
+    bad[root + 56] ^= 1;
+    untouched(&bad, |d| xfs::repair(d), "radice rotta");
+    // Senza le intestazioni del primo gruppo non si indovina.
+    let mut bad = img.clone();
+    bad[..1024].fill(0);
+    untouched(&bad, |d| xfs::repair(d), "senza AGF");
+    // Sopra un XFS è stato fatto un ext4: non si resuscita.
+    let p = t.at("ext");
+    std::fs::write(&p, &img).unwrap();
+    run("mke2fs", &["-q", "-F", "-t", "ext4", &p]);
+    untouched(&std::fs::read(&p).unwrap(), |d| xfs::repair(d), "riformattato ext4");
+}
+
+fn xfs_root(img: &[u8]) -> usize {
+    u64::from_be_bytes(img[56..64].try_into().unwrap()) as usize * 512
+}
+
+#[test]
+fn btrfs_riparazione() {
+    let t = Temp::new("br");
+    let (img, files) = mkbtrfs(&t, &["-m", "dup"]);
+    let tool = ["btrfs", "check"];
+    let same = |data: &[u8]| compare(&mut btrfs::Btrfs::open(View(data)).unwrap(), &files);
+    const SB: usize = 0x1_0000;
+
+    let mut bad = img.clone();
+    bad[SB + 0x12B] ^= 1; // il nome, checksum sbagliato
+    same(&repaired(&t, &bad, |d| btrfs::repair(d), &tool, "superblocco guasto"));
+    let mut bad = img.clone();
+    bad[SB..SB + 48].fill(0xEE); // resta la firma
+    same(&repaired(&t, &bad, |d| btrfs::repair(d), &tool, "testa del superblocco"));
+    let mut bad = img.clone();
+    bad[SB..SB + 4096].fill(0);
+    bad[SB + 32..SB + 48].copy_from_slice(&img[SB + 32..SB + 48]); // resta l'identificativo
+    same(&repaired(&t, &bad, |d| btrfs::repair(d), &tool, "superblocco quasi azzerato"));
+    let mut bad = img.clone();
+    bad[0x400_0000 + 100] ^= 1;
+    same(&repaired(&t, &bad, |d| btrfs::repair(d), &tool, "copia del superblocco"));
+
+    // I blocchi d'albero in doppia copia: stesso indirizzo logico in due posti.
+    let fsid = img[SB + 32..SB + 48].to_vec();
+    let mut blocks: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for at in (0x10_0000..img.len() - 16384).step_by(4096) {
+        if img[at + 32..at + 48] == fsid[..] && at != SB && at != 0x400_0000 && crc32c(&img[at + 32..at + 16384]).to_le_bytes() == img[at..at + 4] {
+            blocks.entry(u64::from_le_bytes(img[at + 48..at + 56].try_into().unwrap())).or_default().push(at);
+        }
+    }
+    // Solo quelli della generazione in uso (gli altri sono avanzi): la radice degli alberi.
+    let root = u64::from_le_bytes(img[SB + 80..SB + 88].try_into().unwrap());
+    let copies = blocks[&root].clone();
+    assert_eq!(copies.len(), 2);
+    for c in &copies {
+        let mut bad = img.clone();
+        bad[c + 200] ^= 1;
+        same(&repaired(&t, &bad, |d| btrfs::repair(d), &tool, "una copia di un blocco"));
+    }
+    let mut bad = img.clone();
+    copies.iter().for_each(|c| bad[c + 200] ^= 1);
+    bad[0x400_0000 + 100] ^= 1;
+    untouched(&bad, |d| btrfs::repair(d), "tutte le copie del blocco");
+    let mut bad = img.clone();
+    bad[SB..SB + 4096].fill(0);
+    untouched(&bad, |d| btrfs::repair(d), "superblocco cancellato");
+    let p = t.at("ext");
+    std::fs::write(&p, &img).unwrap();
+    run("mke2fs", &["-q", "-F", "-t", "ext4", &p]);
+    untouched(&std::fs::read(&p).unwrap(), |d| btrfs::repair(d), "riformattato ext4");
 }

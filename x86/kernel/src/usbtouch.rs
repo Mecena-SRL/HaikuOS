@@ -20,6 +20,8 @@ const MAX_ASK: usize = 4;
 enum What {
     Screen(Layout, Assembler, Tracker),
     Point(Pointer),
+    /// Controller di gioco: i campi del report e i tasti tenuti.
+    Pad(Vec<Field>, u8),
 }
 
 /// Un'interfaccia che dice dove, non di quanto.
@@ -68,6 +70,14 @@ pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Ve
         let mut f = alloc::vec![Field::default(); 256];
         let Ok(n) = haiku_hid::parse(&desc, &mut f) else { continue };
         f.truncate(n);
+        if haiku_usb::pad::e_un_pad(&desc) {
+            let longest = touch::longest(&f, |f| f.input);
+            if longest <= MAX_REPORT && at.2 as usize <= MAX_REPORT {
+                let t = Touch { what: What::Pad(f.clone(), 0), len: (longest as u32).max(at.2) };
+                return Some((at, Box::new(t), f));
+            }
+            continue;
+        }
         let what = match Layout::screen(&desc, &f) {
             Ok(l) => What::Screen(l, Assembler::new(), Tracker::new()),
             Err(_) => match Pointer::new(&desc, &f) {
@@ -88,6 +98,10 @@ pub fn find(hc: &mut Hc, d: &mut Dev, c: &[u8]) -> Option<(Place, Box<Touch>, Ve
 impl Touch {
     /// A configurazione attiva: qualche schermo parte facendo il mouse, e va messo nel modo a più dita.
     pub fn start(&self, hc: &mut Hc, d: &mut Dev, iface: u8, fields: &[Field]) {
+        if let What::Pad(..) = &self.what {
+            crate::kprintln!("[ok] controller di gioco USB");
+            return;
+        }
         let What::Screen(l, ..) = &self.what else {
             crate::kprintln!("[ok] puntatore assoluto USB");
             return;
@@ -110,6 +124,20 @@ impl Touch {
         }
     }
 
+    /// Un report di un controller: i tasti (set 1) che cambiano, con vero se rilasciati.
+    pub fn tasti(&mut self, r: &[u8], mut on: impl FnMut(u8, bool)) -> bool {
+        let What::Pad(campi, tenuti) = &mut self.what else { return false };
+        if let Some(t) = haiku_usb::pad::tasti(campi, r) {
+            for (k, &code) in haiku_usb::pad::TASTI.iter().enumerate() {
+                if (t ^ *tenuti) >> k & 1 != 0 {
+                    on(code, t >> k & 1 == 0);
+                }
+            }
+            *tenuti = t;
+        }
+        true
+    }
+
     /// Un report arrivato: che cosa hanno fatto le dita.
     pub fn report(&mut self, r: &[u8], mut on: impl FnMut(Dito)) {
         match &mut self.what {
@@ -118,6 +146,7 @@ impl Touch {
                     on(Dito::Punta { x: q.x, y: q.y, sinistro: q.buttons & 1 != 0, destro: q.buttons & 2 != 0, ruota: q.wheel.clamp(-8, 8) });
                 }
             }
+            What::Pad(..) => {}
             What::Screen(l, a, t) => {
                 let Ok(Some(f)) = a.push(l, r) else { return };
                 let mut out = [Event::Up { id: 0, x: 0, y: 0 }; MAX_EVENTS];

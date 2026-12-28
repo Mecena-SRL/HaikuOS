@@ -1,7 +1,8 @@
-//! APFS in sola lettura ("Apple File System Reference"): contenitore, un volume, il suo albero com'è
+//! APFS ("Apple File System Reference"), la lettura: contenitore, un volume, il suo albero com'è
 //! all'ultimo salvataggio completo (senza istantanee). Ogni struttura letta ha la sua somma di
 //! controllo verificata. Cifrati, sigillati e Fusion si rifiutano; i file compressi non si leggono.
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,21 +12,31 @@ use haiku_vol::{Disk, Entry, Error, Fs, Info, Why};
 
 use crate::{name, parts};
 
-fn le16(b: &[u8], o: usize) -> Result<usize, Error> {
+pub(crate) fn le16(b: &[u8], o: usize) -> Result<usize, Error> {
     Ok(u16::from_le_bytes(take(b, o)?) as usize)
 }
-fn le32(b: &[u8], o: usize) -> Result<u32, Error> {
+pub(crate) fn le32(b: &[u8], o: usize) -> Result<u32, Error> {
     Ok(u32::from_le_bytes(take(b, o)?))
 }
-fn le64(b: &[u8], o: usize) -> Result<u64, Error> {
+pub(crate) fn le64(b: &[u8], o: usize) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(take(b, o)?))
 }
 fn take<const N: usize>(b: &[u8], o: usize) -> Result<[u8; N], Error> {
     b.get(o..).and_then(|s| s.first_chunk::<N>()).copied().ok_or(Error::Corrupt)
 }
 
+/// Scrive la somma al suo posto.
+pub(crate) fn seal(b: &mut [u8]) {
+    let s = sum(b);
+    b[..8].copy_from_slice(&s.to_le_bytes());
+}
+
+pub(crate) fn sealed(b: &[u8]) -> bool {
+    le64(b, 0) == Ok(sum(b))
+}
+
 /// Fletcher-64 di un oggetto, saltando il posto della somma.
-fn sealed(b: &[u8]) -> bool {
+fn sum(b: &[u8]) -> u64 {
     const M: u64 = 0xFFFF_FFFF;
     let (mut a, mut c) = (0u64, 0u64);
     for w in b[8..].chunks_exact(4) {
@@ -33,7 +44,7 @@ fn sealed(b: &[u8]) -> bool {
         c = (c + a) % M;
     }
     let low = M - (a + c) % M;
-    le64(b, 0) == Ok((M - (a + low) % M) << 32 | low)
+    (M - (a + low) % M) << 32 | low
 }
 
 /// Dove si trova un albero: la cima e, se i figli sono oggetti virtuali, la mappa che li traduce.
@@ -51,7 +62,13 @@ struct Inode {
 }
 
 pub struct Apfs<D: Disk> {
-    d: D,
+    pub(crate) d: D,
+    /// Lo stato per scrivere, letto e controllato alla prima modifica.
+    pub(crate) w: Option<Box<crate::apfs_ops::State>>,
+    /// Quale volume (`None`: quello dei dati).
+    index: Option<usize>,
+    /// Si sa già che non si scrive (volumi, istantanee).
+    pub(crate) refused: Option<Why>,
     bs: u64,
     xid: u64,
     tree: Tree,
@@ -74,7 +91,17 @@ impl<D: Disk> Apfs<D> {
         Self::open_with(d, Some(index))
     }
 
-    fn open_with(mut d: D, index: Option<usize>) -> Result<Apfs<D>, Error> {
+    fn open_with(d: D, index: Option<usize>) -> Result<Apfs<D>, Error> {
+        let mut s = Apfs { d, w: None, index, refused: None, bs: 0, xid: 0, tree: Tree { root: 0, omap: None }, hashed: false, insensitive: false, label: String::new(), total: 0, free: 0, extents: (0, Vec::new()) };
+        s.mount()?;
+        Ok(s)
+    }
+
+    /// Legge (di nuovo) l'ultimo salvataggio.
+    pub(crate) fn mount(&mut self) -> Result<(), Error> {
+        let index = self.index;
+        let s = self;
+        let d = &mut s.d;
         let mut first = [0; 4096];
         d.read(0, &mut first).map_err(|_| Error::Format)?;
         if &first[32..36] != b"NXSB" {
@@ -84,7 +111,8 @@ impl<D: Disk> Apfs<D> {
         if !bs.is_power_of_two() || !(4096..=65536).contains(&bs) {
             return Err(Error::Corrupt);
         }
-        let mut s = Apfs { d, bs, xid: 0, tree: Tree { root: 0, omap: None }, hashed: false, insensitive: false, label: String::new(), total: 0, free: 0, extents: (0, Vec::new()) };
+        s.bs = bs;
+        s.extents = (0, Vec::new());
         // La copia più nuova e intera sta fra i salvataggi.
         let block0 = s.block(0)?;
         let (count, base) = (le32(&block0, 104)?, le64(&block0, 112)?);
@@ -135,12 +163,14 @@ impl<D: Disk> Apfs<D> {
         if le64(&v, 264)? & 1 == 0 {
             return Err(Error::ReadOnly(Why::Encrypted));
         }
+        let simple = n == 1 && le64(&v, 216)? == 0 && features & !9 == 0;
+        s.refused = if !simple { Some(Why::UnknownFeature) } else { (!crate::apfs_vol::proven(&v)).then_some(Why::NotYet) };
         s.insensitive = features & 1 != 0;
         s.hashed = features & 9 != 0;
         s.label = String::from_utf8_lossy(v[704..960].split(|&c| c == 0).next().unwrap_or_default()).into_owned();
         let omap = s.omap_root(le64(&v, 128)?)?;
         s.tree = Tree { root: s.lookup(omap, le64(&v, 136)?)?, omap: Some(omap) };
-        Ok(s)
+        Ok(())
     }
 
     fn block(&mut self, at: u64) -> Result<Vec<u8>, Error> {
@@ -327,7 +357,7 @@ impl<D: Disk> Apfs<D> {
 
 impl<D: Disk> Fs for Apfs<D> {
     fn info(&mut self) -> Result<Info, Error> {
-        Ok(Info { kind: "APFS", label: self.label.clone(), total: self.total, free: self.free, read_only: Some(Why::NotYet) })
+        Ok(Info { kind: "APFS", label: self.label.clone(), total: self.total, free: self.free, read_only: self.read_only() })
     }
 
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, Error> {
@@ -405,5 +435,36 @@ impl<D: Disk> Fs for Apfs<D> {
             self.d.read(from, &mut buf[(a - off) as usize..(z - off) as usize])?;
         }
         Ok(want)
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+        let h = self.create(path, true, Some(data.len() as u64))?;
+        let r = self.append(h, data);
+        let c = self.close(h, r.is_ok());
+        r.and(c)
+    }
+
+    fn create(&mut self, path: &str, replace: bool, size: Option<u64>) -> Result<u64, Error> {
+        self.state()?.create(path, replace, size)
+    }
+
+    fn append(&mut self, h: u64, data: &[u8]) -> Result<(), Error> {
+        self.put(h, data)
+    }
+
+    fn close(&mut self, h: u64, keep: bool) -> Result<(), Error> {
+        self.end(h, keep)
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<(), Error> {
+        self.change(|s| s.mkdir(path))
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), Error> {
+        self.change(|s| s.remove(path))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Error> {
+        self.change(|s| s.rename(from, to))
     }
 }
