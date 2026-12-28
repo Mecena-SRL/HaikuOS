@@ -94,6 +94,11 @@ unsafe fn duplicate(a: &[u16], b: &[u16], dir: bool) -> u32 {
     if attr(b).is_none() && CreateDirectoryW(z(b).as_ptr(), 0) == 0 { return GetLastError(); }
     expand(&join(a, &[42])).into_iter().map(|(q, d)| duplicate(&q, &join(b, last(&q)), d)).find(|&e| e != 0).unwrap_or(0)
 }
+/// Copia `a` in `b`, o ce lo sposta.
+pub unsafe fn carry(a: &[u16], b: &[u16], dir: bool, copy: bool) -> u32 {
+    if !copy && MoveFileExW(z(a).as_ptr(), z(b).as_ptr(), 3) != 0 { return 0; }
+    match duplicate(a, b, dir) { 0 if !copy => remove(a, dir), e => e }
+}
 /// Un elenco di percorsi, ognuno con lo zero in fondo; dopo l'ultimo un altro zero.
 unsafe fn paths(mut p: usize, wide: bool) -> Vec<Vec<u16>> {
     let mut v = Vec::new();
@@ -130,10 +135,7 @@ unsafe fn operate(p: usize, wide: bool) -> i32 {
             let into = how & 1 == 0 && what != 4 && (list.len() > 1 || attr(t).is_some_and(|a| a & DIR != 0));
             if into && attr(t).is_none() { CreateDirectoryW(z(t).as_ptr(), 0); }
             let t = if into { join(t, last(q)) } else { t.clone() };
-            match what {
-                2 => duplicate(q, &t, *dir),
-                _ => match done(MoveFileExW(z(q).as_ptr(), z(&t).as_ptr(), 3)) { 0 => 0, _ => match duplicate(q, &t, *dir) { 0 => remove(q, *dir), e => e } },
-            }
+            carry(q, &t, *dir, what == 2)
         };
         if e != 0 { return e as i32; }
     }

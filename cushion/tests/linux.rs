@@ -24,6 +24,17 @@ fn same(args: &[&str], input: &str) -> Done {
 
 const SH: &str = "/bin/sh";
 
+/// `/dev/binder` con le strutture vere di Linux: qui non c'è un Linux con cui confrontare, il nostro è l'unico.
+#[test]
+fn binder() {
+    let out = std::env::temp_dir().join(format!("binder-{}", std::process::id()));
+    let c = Command::new("gcc").args(["-O1", "-static", "-o"]).arg(&out).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/binder.c")).status();
+    assert!(c.is_ok_and(|c| c.success()));
+    let d = run(&mut Real::new(), "/tmp", &[out.to_str().unwrap()], "", None, |_| {});
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!((d.out.as_str(), d.code), ("codice 42 da figlio: ciao\nrisposta eccomi\ndal descrittore passato\n", 0), "{} {}", d.err, d.missing);
+}
+
 #[test]
 fn comandi() {
     for c in ["echo ciao", "ls -s sub", "ls -R", "cat a.txt sub/b.txt", "sort a.txt", "sort -u -r a.txt", "uniq -c a.txt", "wc a.txt", "head -2 a.txt", "tail -1 a.txt", "cut -c1-2 a.txt", "grep -n mela a.txt", "grep -r due sub", "find . -name b*", "sed s/mela/kiwi/ a.txt", "awk {print$1,length($1)} a.txt", "od -c a.txt", "md5sum a.txt", "sha256sum a.txt", "stat -c %s,%F,%a a.txt", "seq 1 5", "expr 6 * 7", "date -u -d @0", "uname -s", "id -u", "pwd", "basename /a/b", "ls nonce", "cat nonce", "false", "true", "sleep 0.05", "readlink -f sub/../a.txt", "du -b a.txt", "tr -d e", "tac a.txt", "nl a.txt", "base64 a.txt", "diff a.txt sub/b.txt", "cmp a.txt a.txt", "factor 1234567", "xargs echo", "bc"] {
@@ -360,6 +371,7 @@ fn senza_libc() {
     for p in ["ciao", "muro", "coro"] {
         same(&[&format!("{}/../apps/bin/linux-{p}-x86_64.elf", env!("CARGO_MANIFEST_DIR"))], "");
     }
+    same(&[&format!("{}/../apps/bin/linux-vecchio-i386.elf", env!("CARGO_MANIFEST_DIR"))], "");
 }
 
 /// Col terminale: riga corretta, eco, a capo, Ctrl+C, Ctrl+D, e la shell interattiva coi suoi tasti.

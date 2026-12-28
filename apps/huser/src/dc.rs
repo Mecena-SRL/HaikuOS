@@ -16,7 +16,21 @@ pub enum Gdi {
     Region(Region),
 }
 
-/// Punti di un'immagine. `bits` è di `_own`, o della memoria del programma (`CreateDIBSection` con un file).
+#[link(name = "kernel32")]
+extern "system" {
+    fn MapViewOfFile(h: usize, how: u32, hi: u32, lo: u32, n: usize) -> *mut u8;
+    fn UnmapViewOfFile(p: *const u8) -> i32;
+}
+/// Memoria in comune, finché serve.
+struct View(*const u8);
+impl Drop for View {
+    fn drop(&mut self) {
+        // SAFETY: l'ha data `MapViewOfFile` in `CreateDIBSection`.
+        unsafe { UnmapViewOfFile(self.0) };
+    }
+}
+
+/// Punti di un'immagine. `bits` è di `_own`, della memoria del programma, o di `_view` (`CreateDIBSection` con un file).
 pub struct Bitmap {
     pub w: i32,
     pub h: i32,
@@ -24,6 +38,7 @@ pub struct Bitmap {
     step: isize,
     pub bits: *mut u8,
     _own: Vec<u128>,
+    _view: Option<View>,
     /// La prima riga in memoria è quella in basso.
     up: bool,
     dib: bool,
@@ -43,7 +58,7 @@ impl Bitmap {
         own.try_reserve_exact(n as usize / 16 + 1).ok()?;
         own.resize(n as usize / 16 + 1, 0u128);
         let pal = if bpp <= 8 { (0..256).map(|i| if bpp == 1 { i * 0xFF_FFFF & 0xFF_FFFF } else { i * 0x01_0101 }).collect() } else { Vec::new() };
-        Some(Bitmap { w: w.max(1), h: h.max(1), bpp, step: step as isize, bits: own.as_mut_ptr() as *mut u8, _own: own, up, dib, pal })
+        Some(Bitmap { w: w.max(1), h: h.max(1), bpp, step: step as isize, bits: own.as_mut_ptr() as *mut u8, _own: own, _view: None, up, dib, pal })
     }
     pub fn surf(&self) -> Surf {
         let end = self.step * (self.h - 1) as isize;
@@ -604,9 +619,16 @@ w! {
         let g = |o: usize| (p.add(o) as *const i32).read_unaligned();
         CreateBitmap(g(4), g(8), 1, g(16) as u32 >> 16, (p.add(24) as *const *const u8).read_unaligned())
     }
-    fn CreateDIBSection(_h: usize, p: *const u8, rgb: u32, out: *mut *mut u8, _f: usize, _o: u32) -> usize {
+    fn CreateDIBSection(_h: usize, p: *const u8, rgb: u32, out: *mut *mut u8, file: usize, at: u32) -> usize {
         let Some((w, h, bpp, _, pal)) = info(p, rgb) else { return 0 };
-        let Some(mut b) = Bitmap::new(w, h.saturating_abs(), bpp, h > 0, true) else { return 0 };
+        let b = if file != 0 { over_bits(p, core::ptr::null(), rgb, None) } else { Bitmap::new(w, h.saturating_abs(), bpp, h > 0, true) };
+        let Some(mut b) = b else { return 0 };
+        // Chrome disegna le finestre trasparenti in una memoria in comune. Una vista comincia solo ogni 64 KB.
+        if file != 0 {
+            let v = MapViewOfFile(file, 6, 0, at & !0xFFFF, (at & 0xFFFF) as usize + b.bytes());
+            if v.is_null() { return 0; }
+            (b.bits, b._view) = (v.add((at & 0xFFFF) as usize), Some(View(v)));
+        }
         if bpp <= 8 {
             b.pal = pal;
         }

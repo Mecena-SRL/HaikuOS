@@ -173,6 +173,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, copies: crate::kfs::copies, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
+    // SAFETY: un solo thread, prima che la scrivania disegni.
+    unsafe { haiku_desk::ritocca::ARCHIVIO = Some(crate::kfs::photo_write) };
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
@@ -282,6 +284,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
         let sposta = haiku_desk::orologio::SHIFT.swap(0, core::sync::atomic::Ordering::Relaxed);
         if sposta != 0 {
             rtc::shift(sposta);
+        }
+        d.trackpad = crate::usbhid::trackpad();
+        if d.trackpad {
+            let c = &d.cfg;
+            crate::usbhid::scelte(haiku_usb::trackpad::Scelte {
+                velocita: c.tp_pct,
+                tocco: c.tp_tocco,
+                destro: c.tp_destro,
+                // La scrivania gira già la rotella se il mouse è «naturale»: qui si compensa.
+                naturale: c.tp_naturale != c.naturale,
+                inerzia: c.tp_inerzia,
+                zoom: c.tp_zoom,
+                tre: c.tp_tre,
+            });
         }
         if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
             ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
@@ -449,6 +465,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         let dir = d.fs.mkdirs(d.fs.music, &cartella, 0);
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
+                    for (nome, h, size) in crate::kfs::film_files() {
+                        let dir = d.fs.movies;
+                        d.fs.add_remote(dir, &nome, Some(h), size, 0);
+                    }
                     crate::usbvol::reset(&mut d.fs);
                     crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
@@ -524,6 +544,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             if d.fs.gen != brani {
                 brani = d.fs.gen;
                 crate::kfs::musica_segui(&d.fs);
+                crate::kfs::film_segui(&d.fs);
             }
             if let Some(t) = d.take_tables_change() {
                 console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
@@ -715,11 +736,15 @@ fn apps_load(d: &mut Desk) {
         // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
         let b = include_bytes!("../../../prisma/tests/data/nota.m4a");
         d.fs.add(d.fs.downloads, "Collaudo.m4a", haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+        // Una nota sola tagliata in due file, lontano da uno zero: suonati di fila, il taglio non si deve sentire.
         let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
-        let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
-        if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
-            let (dl, n) = (d.fs.downloads, b.len() as u64);
-            d.fs.add(dl, "Riprova.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+        let taglio = 44_100 * 6 + 10;
+        for (nome, da, a) in [("Riprova 1.flac", 0, taglio), ("Riprova 2.flac", taglio, 44_100 * 12)] {
+            let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: (da..a).map(|i| one[i % 441]).collect() };
+            if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
+                let (dir, n) = (d.fs.music, b.len() as u64);
+                d.fs.add(dir, nome, haiku_desk::fs::Kind::Office(b), n, 0);
+            }
         }
     }
 }

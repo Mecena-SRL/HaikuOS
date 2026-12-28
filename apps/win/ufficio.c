@@ -25,6 +25,8 @@ static int trova(const WCHAR *p) {
 }
 
 static LONG fatti;
+static void CALLBACK chiamata(void *x, BOOLEAN tardi) { SetEvent(x); }
+static void CALLBACK tocca(PTP_CALLBACK_INSTANCE i, void *x, PTP_WAIT w, TP_WAIT_RESULT r) { SetEvent(x); }
 static VOID CALLBACK lavoro(PTP_CALLBACK_INSTANCE i, PVOID x, PTP_WORK w) { InterlockedExchangeAdd(&fatti, *(int *)x); }
 
 // Un oggetto con del testo, che si fa vivo solo quando glielo chiedono.
@@ -70,6 +72,22 @@ int main(void) {
     WaitForThreadpoolWorkCallbacks(w, FALSE);
     CloseThreadpoolWork(w);
     printf("lavori %ld\n", fatti);
+
+    // Tante attese una dopo l'altra: ognuna libera il posto che ha preso.
+    HANDLE pronto = CreateEventW(0, TRUE, TRUE, 0), prima = CreateEventW(0, 0, 0, 0), q;
+    for (int i = 0; i < 300; i++) {
+        RegisterWaitForSingleObject(&q, pronto, chiamata, prima, INFINITE, WT_EXECUTEONLYONCE);
+        if (i % 2) WaitForSingleObject(prima, INFINITE);
+        UnregisterWaitEx(q, INVALID_HANDLE_VALUE);
+    }
+    int posti = ((char *)CreateEventW(0, 0, 0, 0) - (char *)prima) / 4;
+    PTP_WAIT pw = CreateThreadpoolWait(tocca, prima, 0);
+    SetThreadpoolWait(pw, pronto, 0);
+    DWORD arriva = WaitForSingleObject(prima, INFINITE);
+    SetThreadpoolWait(pw, 0, 0);
+    WaitForThreadpoolWaitCallbacks(pw, TRUE);
+    CloseThreadpoolWait(pw);
+    printf("attese %d %lu\n", posti < 30, arriva);
 
     MSG m;
     PeekMessageW(&m, 0, WM_USER, WM_USER, PM_NOREMOVE);

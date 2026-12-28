@@ -207,3 +207,82 @@ impl Crypt {
         }
     }
 }
+
+fn cbc_encrypt(key: &[u8], iv: [u8; 16], data: &mut [u8]) {
+    let Ok(c) = aes::Aes256Enc::new_from_slice(key) else { return };
+    let mut prev = iv;
+    for block in data.chunks_exact_mut(16) {
+        block.iter_mut().zip(prev).for_each(|(x, p)| *x ^= p);
+        c.encrypt_block(GenericArray::from_mut_slice(block));
+        prev.copy_from_slice(block);
+    }
+}
+
+/// Chi cifra un file che si protegge (revisione 6, AES-256): la chiave e un IV nuovo per ogni pezzo.
+pub(crate) struct Lock {
+    key: [u8; 32],
+    seed: [u8; 32],
+    n: u64,
+}
+
+impl Lock {
+    fn draw(seed: &[u8; 32], label: &[u8], n: u64) -> [u8; 32] {
+        Sha256::new().chain_update(seed).chain_update(label).chain_update(n.to_le_bytes()).finalize().into()
+    }
+
+    /// La serratura e il dizionario `Encrypt` per la password `pw`; `seed` deve essere casuale.
+    pub fn new(pw: &[u8], seed: [u8; 32]) -> (Lock, Dict) {
+        let pw = &pw[..pw.len().min(127)];
+        let key = Self::draw(&seed, b"chiave", 0);
+        // Per chi apre (`U`) e per il proprietario (`O`): la stessa password.
+        let wrap = |label: &[u8], extra: &[u8]| {
+            let salt = Self::draw(&seed, label, 0);
+            let mut check = hash6(pw, &salt[..8], extra, 6).to_vec();
+            check.extend_from_slice(&salt[..16]);
+            let mut enc = key.to_vec();
+            cbc_encrypt(&hash6(pw, &salt[8..16], extra, 6), [0; 16], &mut enc);
+            (check, enc)
+        };
+        let (u, ue) = wrap(b"utente", &[]);
+        let (o, oe) = wrap(b"proprietario", &u);
+        // Tutto permesso (-4); la copia cifrata dei permessi la vogliono i lettori.
+        let mut perms = [0xFCu8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, b'T', b'a', b'd', b'b', 0, 0, 0, 0];
+        perms[12..].copy_from_slice(&Self::draw(&seed, b"permessi", 0)[..4]);
+        if let Ok(c) = aes::Aes256Enc::new_from_slice(&key) {
+            c.encrypt_block(GenericArray::from_mut_slice(&mut perms));
+        }
+        let e = |k: &str, v: Obj| (k.as_bytes().to_vec(), v);
+        let text = |v: &[u8]| Obj::Str(Rc::new(v.to_vec()));
+        let name = |v: &str| Obj::Name(Rc::new(v.as_bytes().to_vec()));
+        let std = alloc::vec![e("CFM", name("AESV3")), e("Length", Obj::Num(32.0))];
+        let cf = alloc::vec![e("StdCF", Obj::Dict(Rc::new(std)))];
+        let dict = alloc::vec![
+            e("Filter", name("Standard")), e("V", Obj::Num(5.0)), e("R", Obj::Num(6.0)), e("Length", Obj::Num(256.0)), e("P", Obj::Num(-4.0)),
+            e("CF", Obj::Dict(Rc::new(cf))), e("StmF", name("StdCF")), e("StrF", name("StdCF")),
+            e("U", text(&u)), e("UE", text(&ue)), e("O", text(&o)), e("OE", text(&oe)), e("Perms", text(&perms)),
+        ];
+        (Lock { key, seed, n: 0 }, dict)
+    }
+
+    pub fn encrypt(&mut self, data: &[u8]) -> Vec<u8> {
+        self.n += 1;
+        let iv: [u8; 16] = Self::draw(&self.seed, b"iv", self.n)[..16].try_into().unwrap_or([0; 16]);
+        let pad = 16 - data.len() % 16;
+        let mut out = Vec::with_capacity(16 + data.len() + pad);
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(data);
+        out.resize(16 + data.len() + pad, pad as u8);
+        cbc_encrypt(&self.key, iv, &mut out[16..]);
+        out
+    }
+
+    /// Cifra le stringhe di un oggetto diretto.
+    pub fn strings(&mut self, o: &mut Obj) {
+        match o {
+            Obj::Str(s) => *s = Rc::new(self.encrypt(s)),
+            Obj::Arr(a) => Rc::make_mut(a).iter_mut().for_each(|o| self.strings(o)),
+            Obj::Dict(d) => Rc::make_mut(d).iter_mut().for_each(|e| self.strings(&mut e.1)),
+            _ => {}
+        }
+    }
+}

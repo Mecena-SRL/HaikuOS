@@ -2,7 +2,7 @@
 use alloc::{collections::BTreeMap, format, string::String};
 use haiku_moviola::film::{Film, Pezzo, Ripresa, Serie, Titolo, Traccia, TITOLO};
 use haiku_moviola::valori::Mappa;
-use haiku_moviola::{Id, Tempo};
+use haiku_moviola::{Cadenza, Id, Tempo};
 
 /// Oltre questi pezzi un file è rotto o ostile.
 pub const MASSIMO: usize = 100_000;
@@ -113,4 +113,9 @@ pub fn principale(film: &Film, serie: impl Iterator<Item = Id>) -> Option<Id> {
 /// Il nome del file in fondo a un percorso o a un indirizzo.
 pub fn base(p: &str) -> &str {
     p.rsplit(['/', '\\']).next().unwrap_or(p)
+}
+
+/// Un timecode letto da un file: con campi enormi (file rovinato) il conto del film traboccherebbe.
+pub fn leggi_tc(c: Cadenza, s: &str) -> Option<Tempo> {
+    s.split([':', ';', ',', '.']).all(|x| x.trim().trim_start_matches(['-', '+', '0']).len() < 4).then(|| c.leggi(s)).flatten()
 }

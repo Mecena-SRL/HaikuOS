@@ -127,6 +127,9 @@ signall build/iso
 # File troppo grandi per il pacco (modelli dell'IA, docs/file-di-sistema.md): quelli di sistema/grandi.txt che
 # stanno in HAIKU_GRANDI (cartella) vanno in /sistema della ISO. Dopo le firme: li verifica il kernel.
 python3 scripts/grandi.py iso "${HAIKU_GRANDI_LISTA:-../sistema/grandi.txt}" "${HAIKU_GRANDI:-build/grandi}" build/iso/sistema
+# Segno di questa ISO: il GRUB di UEFI la riconosce tra i dischi (sotto).
+segno=/boot/haikuos-$(date +%s%N).id
+: > "build/iso$segno"
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
     --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain smbios reboot halt gcry_rsa gcry_sha256 gcry_sha512" \
@@ -134,8 +137,16 @@ grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts
 rm -rf build/iso
 efi="build/haikuos.iso@@$(( $(xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null \
     | awk '/boot img :.*UEFI/{print $NF}') * 2048 ))"
+# Il GRUB di grub-mkrescue cerca la ISO con le firme già obbligatorie: `search` allora non trova
+# niente e da chiavetta (UEFI, anche i Mac) si ferma a «grub>». Il nostro cerca a firme spente, che
+# guarda solo se il file c'è, e le riaccende prima di leggere qualunque cosa (test-iso-usb.sh).
+printf '%s\n' 'set check_signatures=no' "search --no-floppy --file --set=root $segno" 'set check_signatures=enforce' \
+    'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/sb/iso.cfg
 for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
-    mcopy -n -i "$efi" "$f" build/sb/boot.efi
+    case "${f,,}" in *ia32*) piattaforma=i386-efi ;; *) piattaforma=x86_64-efi ;; esac
+    grub-mkimage -O $piattaforma -c build/sb/iso.cfg -k build/boot.pub --disable-shim-lock -p /boot/grub -o build/sb/boot.efi \
+        part_msdos part_gpt part_apple iso9660 fat normal configfile search test loadenv regexp echo multiboot2 all_video \
+        gfxterm gfxmenu png font chain smbios reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
     sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/sb/boot.efi build/sb/boot.efi >/dev/null
     mcopy -o -i "$efi" build/sb/boot.efi "$f"
 done
