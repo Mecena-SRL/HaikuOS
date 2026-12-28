@@ -62,6 +62,7 @@ mod usbnet;
 mod usbradio;
 mod usbhid;
 mod usbprint;
+mod usbtouch;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
