@@ -22,6 +22,8 @@ prisma = { path = "../../prisma" }
 [features]
 # Scrive ogni messaggio la prima volta che una classe lo riceve: per capire dove si ferma un'app.
 spia = []
+# All'uscita dice quali istruzioni Apple Silicon hanno chiesto l'interprete.
+conta = ["a64/conta"]
 
 [profile.release]
 opt-level = "s"

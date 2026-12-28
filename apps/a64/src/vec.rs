@@ -5,6 +5,7 @@ use crate::x86::{Hole, Rm, Rm::*, AX, CX, DX};
 use crate::{bits, fp, simd};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+mod media;
 
 /// Registri di passaggio.
 const T: u8 = 12;
@@ -21,7 +22,8 @@ pub const CONSTS: [u128; 24] = [
     0x0D0C_0F0E_0908_0B0A_0504_0706_0100_0302, 0x0908_0B0A_0D0C_0F0E_0100_0302_0504_0706,
     // 12-13: quanti uni in mezzo byte, e la maschera; 14 per `tbl`; 15 i byte bassi di ogni mezza parola.
     0x0403_0302_0302_0201_0302_0201_0201_0100, all(0x0F0F_0F0F_0F0F_0F0F), all(0x7070_7070_7070_7070), all(0x00FF_00FF_00FF_00FF),
-    0, 0, 0, 0, 0, 0, 0, 0,
+    // 16-17: i pezzi bassi di ogni parola, di ogni parola doppia; 18 il più piccolo delle mezze parole.
+    all(0x0000_FFFF_0000_FFFF), all(0x0000_0000_FFFF_FFFF), all(0x8000_8000_8000_8000), 0, 0, 0, 0, 0,
 ];
 
 /// Il processore sa fare a × b + c con un arrotondamento solo?
@@ -154,6 +156,7 @@ impl Gen<'_> {
                 for r in [T, U] { self.p38(0x00, r, k); }
                 self.p(0x6C, T, R(U));
             }
+            1 | 2 if e < 3 => return self.braid(q, two, i >> 12 & 1 == 0, e, d, n, m),
             _ => return false,
         }
         self.vput(d, T);
@@ -473,7 +476,8 @@ impl Gen<'_> {
             (23, false) if e == 3 => 0xD4,
             (20, true) if e == 0 => 0xDE,
             (21, true) if e == 0 => 0xDA,
-            _ => return false,
+            (23, false) if e == 0 => 0xFC,
+            _ => return q < 2 && self.pairs(q, u, e, op, d, n, m),
         };
         let go = |g: &mut Self, r: u8, m: Rm| if code > 0xFF { g.p38(code as u8, r, m) } else { g.p(code as u8, r, m) };
         match op {
@@ -493,7 +497,7 @@ impl Gen<'_> {
                 if u { self.mv(U, a); self.p([0, 0xF9, 0xFA][z], U, R(T)); self.mv(T, R(U)); } else { self.p([0, 0xFD, 0xFE][z], T, a); }
             }
             23 if e == 3 => { self.mv(T, x); self.mv(U, x); self.p(0x6C, T, y); self.p(0x6D, U, y); go(self, T, R(U)); }
-            20 | 21 => {
+            20 | 21 | 23 if e == 0 => {
                 // I byte pari e i dispari, separati, poi stretti di nuovo.
                 let k = self.fixed(15);
                 self.mv(T, x);
@@ -650,7 +654,7 @@ impl Gen<'_> {
                 self.hard(alloc::vec![h]);
                 return true;
             }
-            _ => return false,
+            _ => return q < 2 && self.lone(q, u, e, op, d, n),
         }
         self.cut(q, T);
         self.vput(d, T);
@@ -659,7 +663,7 @@ impl Gen<'_> {
     /// xmm12, i pezzi pari di misura `e` stretti nella metà che dice `q`, in vD.
     fn narrow(&mut self, e: u32, q: u32, d: u32) {
         if e == 2 { self.si(0x66, false, &[0x70], T, R(T), Some(0x08)); } else { let k = self.fixed(5 + e as usize); self.p38(0x00, T, k); }
-        if q == 0 { self.cut(0, T); self.vput(d, T); } else { self.vcopy(U, d); self.p(0x6C, U, R(T)); self.vput(d, U); }
+        self.half(q, d);
     }
     /// La metà `q` di vN allargata al doppio in `r`.
     fn widen_half(&mut self, q: u32, u: bool, e: u32, n: u32, r: u8) {
@@ -703,29 +707,19 @@ impl Gen<'_> {
         let w = 8 << e;
         let (right, left) = ((2 * w - by) as u8, (by - w) as u8);
         let x = self.vrm(n);
-        let group = [0, 0x71, 0x72, 0x73][e as usize];
         if e == 3 && q == 0 { return false; }
         match op {
-            0 | 2 if e > 0 && (u || e < 3) => {
-                self.mv(T, x);
-                self.si(0x66, false, &[group], if u { 2 } else { 4 }, R(T), Some(right));
-                if op == 2 { let a = self.vrm(d); self.p([0, 0xFD, 0xFE, 0xD4][e as usize], T, a); }
-            }
-            10 if !u && e > 0 => { self.mv(T, x); self.si(0x66, false, &[group], 6, R(T), Some(left)); }
             // `shrn`.
-            16 if !u && e < 3 => { self.mv(T, x); self.si(0x66, false, &[0x71 + e as u8], 2, R(T), Some(right)); self.narrow(e, q, d); return true; }
+            16 if !u && e < 3 => { self.mv(T, x); self.si(0x66, false, &[0x71 + e as u8], 2, R(T), Some(right)); self.narrow(e, q, d); true }
             // `sshll`, `ushll`.
             20 if e < 3 => {
                 self.widen_half(q, u, e, n, T);
                 if left != 0 { self.si(0x66, false, &[0x71 + e as u8], 6, R(T), Some(left)); }
                 self.vput(d, T);
-                return true;
+                true
             }
-            _ => return false,
+            _ => self.shifts(q, u, op, e, right, left, d, n),
         }
-        self.cut(q, T);
-        self.vput(d, T);
-        true
     }
 
     fn longer(&mut self, q: u32, u: bool, e: u32, op: u32, d: u32, n: u32, m: u32) -> bool {
@@ -746,7 +740,7 @@ impl Gen<'_> {
                 if op == 8 { self.p(add, T, a); }
                 if op == 10 { self.mv(U, a); self.p(sub, U, R(T)); self.mv(T, R(U)); }
             }
-            _ => return false,
+            _ => return self.gaps(q, u, e, op, d, n, m),
         }
         self.vput(d, T);
         true
@@ -754,7 +748,7 @@ impl Gen<'_> {
 
     fn by_element(&mut self, i: u32, q: u32, u: bool, size: u32, d: u32, n: u32) -> bool {
         let (op, h, l, m) = (bits(i, 12, 4), i >> 11 & 1, i >> 21 & 1, bits(i, 16, 5));
-        if u || size < 2 || !matches!(op, 1 | 5 | 9) { return false; }
+        if u || size < 2 || !matches!(op, 1 | 5 | 9) { return self.by_piece(i, q, u, size, d, n); }
         let (e, k) = if size == 2 { (2, h << 1 | l) } else { (3, h) };
         if e == 3 && (q == 0 || l != 0) || op != 9 && !fma() { return false; }
         let y = self.vrm(m);

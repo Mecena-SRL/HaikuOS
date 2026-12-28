@@ -49,7 +49,10 @@ impl Dice {
 struct State { v: [u128; 32], x: [u64; 32], nzcv: u64, how: u64, area: u64, home: [u64; 13] }
 
 /// Gruppi di istruzioni che a caso non escono quasi mai: i bit fissi e quelli liberi.
-const RARE: [(u32, u32); 26] = [
+const RARE: [(u32, u32); 34] = [
+    // Le tre righe di chi lavora su immagini e suoni.
+    (0x0C00_0000, 0x40DF_FFFF), (0x0D00_0000, 0x40FF_FFFF), (0x0F00_0400, 0x607F_FBFF), (0x0F00_0000, 0x60FF_FBFF), (0x0E00_0800, 0x40DF_73FF),
+    (0x0E20_0400, 0x60DF_FBFF), (0x0E20_0000, 0x60DF_F3FF), (0x0E20_4400, 0x60DF_1BFF),
     (0x4E28_4800, 0x3000 | 0x3FF), (0x5E28_0800, 0x3000 | 0x3FF), (0x5E00_0000, 0x7000 | 0x1F_03FF), (0xCE60_8000, 0xC00 | 0x1F_03FF), (0xCEC0_8000, 0x3FF),
     (0xCE00_0000, 0x3F_7FFF), (0xCE80_0000, 0x1F_FFFF), (0x9AC0_4000, 0x8000_0000 | 0x1F_1FFF), (0x5AC0_0000, 0x8000_1FFF), (0x1E20_0000, 0x80DF_03FF | 0x1F_0000),
     (0x1E20_4000, 0xDF_83FF), (0x1E20_2000, 0xDF_03F8), (0x0E20_0800, 0x60C1_F3FF), (0x0E30_0800, 0x60C1_F3FF), (0x5E20_0800, 0x20C1_F3FF),
@@ -73,6 +76,8 @@ fn pick(d: &mut Dice) -> u32 {
             if i >> 27 & 7 == 3 && i >> 24 & 3 == 0 || i >> 24 == 0xD9 || i >> 24 & 0x3B == 0x19 && i & 0x20_0C00 != 0 { continue; }
             // `prfm`, `ldraa`, `ld64b`.
             if i >> 30 == 3 && i >> 26 & 1 == 0 && (i >> 27 & 7 == 7 && (i >> 22 & 3 == 2 || i & 0x20_0400 == 0x20_0400)) { continue; }
+            // Due caricamenti nello stesso registro: Arm non dice chi vince.
+            if i >> 27 & 7 == 5 && i >> 22 & 1 != 0 && i & 31 == i >> 10 & 31 { continue; }
             // Spostamento vicino.
             let i = if i >> 27 & 7 == 7 && i >> 24 & 3 == 1 { i & !(0xFF << 14) } else { i };
             return i;

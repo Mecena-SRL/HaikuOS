@@ -45,6 +45,8 @@ pub unsafe fn shout(b: &[u8]) {
     raw!(1, 2, b.as_ptr(), b.len());
 }
 pub unsafe fn quit(code: i32) -> ! {
+    #[cfg(feature = "conta")]
+    for (k, n) in a64::jit::SLOW.iter().enumerate() { let n = n.load(core::sync::atomic::Ordering::Relaxed); if n > 999 { say!("conta {n} {:08x}\n", k << 10); } }
     raw!(231, code);
     loop { asm!("ud2") }
 }

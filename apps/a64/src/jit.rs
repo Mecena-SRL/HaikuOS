@@ -470,7 +470,7 @@ impl Gen<'_> {
         if n == 31 { self.x.set(t, 0); return t; }
         match self.rm(n) { R(r) => r, m => { self.x.load(true, t, m); t } }
     }
-    fn base(&mut self, n: u32, t: u8) -> u8 { if n == 31 { MAP[31] } else { self.src(n, t) } }
+    pub fn base(&mut self, n: u32, t: u8) -> u8 { if n == 31 { MAP[31] } else { self.src(n, t) } }
     /// Dove scrivere xN: il suo registro, o `t` che poi `put` porta a posto.
     pub fn dst(&self, n: u32, t: u8) -> u8 { if n != 31 && MAP[n as usize] != NOT { MAP[n as usize] } else { t } }
     pub fn put(&mut self, n: u32, r: u8) { if n != 31 && self.rm(n) != R(r) { let m = self.rm(n); self.x.store(true, r, m); } }
@@ -1231,6 +1231,7 @@ impl Gen<'_> {
                 self.address(AX, at);
                 if fp { self.one_mem(true, 2 + size, 1, t, M(AX, 0)) } else { self.one_mem(false, if size == 1 { 3 } else { 2 }, if size == 2 { 2 } else { 1 }, t, M(AX, 0)) }
             }
+            (1, 0 | 1) if fp => self.lists(i),
             // `ldxr`, `stxr`: quello che c'era si ricorda, e si scrive solo se c'è ancora.
             (1, 0) if !fp && i >> 23 & 1 == 0 && i >> 21 & 1 == 0 => {
                 let (at, was) = (M(BP, core::mem::offset_of!(Cpu, hold.0) as i32 - MID), M(BP, core::mem::offset_of!(Cpu, hold.1) as i32 - MID));
