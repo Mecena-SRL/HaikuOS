@@ -11,7 +11,8 @@ fn slow() {
     v.sort_by_key(|a| std::cmp::Reverse(a.1));
     for (k, n) in v.iter().take(40) { eprintln!("{n:>12} {:08x}", k << 10); }
 }
-unsafe fn trouble(c: &mut Cpu, s: Stop) {
+unsafe fn trouble(c: *mut Cpu, s: Stop) {
+    let c = &mut *c;
     #[cfg(feature = "conta")]
     if c.x[8] == 94 { slow(); }
     let Stop::Svc(0) = s else { panic!("{s:?} a {:x}: {:08x}", c.pc, *(c.pc as *const u32)) };
@@ -23,7 +24,7 @@ unsafe fn trouble(c: &mut Cpu, s: Stop) {
     };
     c.pc += 4;
 }
-unsafe fn out(c: &mut Cpu) -> *const usize { panic!("salto a {:x} da {:x}", c.pc, c.x[30]) }
+unsafe fn out(c: *mut Cpu) -> *const usize { let c = &*c; panic!("salto a {:x} da {:x}", c.pc, c.x[30]) }
 
 pub fn main(a: &[String]) {
     let f = std::fs::read(&a[0]).unwrap();

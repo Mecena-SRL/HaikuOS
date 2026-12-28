@@ -403,8 +403,7 @@ c! {
     fn SSLGetBufferedReadSize(s: Ref, o: *mut usize) -> i32 { ssl(s).map_or(-50, |s| { *o = s.plain.len() - s.at; 0 }) }
 }
 
-/// Le sole cose che `getrandom` chiede alla libc: la chiamata di sistema dei numeri a caso e il suo errore, senza parole.
-#[no_mangle]
+// Le sole cose che `getrandom` chiede alla libc: la chiamata di sistema dei numeri a caso e il suo errore, senza parole.
 instead!(syscall, 8 + 1, syscall);
 unsafe extern "C" fn syscall(n: usize, a: usize, b: usize, c: usize) -> isize { let r = raw!(n, a, b, c); if r < 0 { ERR = -r as i32; -1 } else { r as isize } }
 static mut ERR: i32 = 0;

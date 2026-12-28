@@ -26,12 +26,13 @@ fn near(d: &mut Dice, left: u64) -> u32 {
     }
 }
 
-unsafe fn end(c: &mut Cpu, s: Stop) {
+unsafe fn end(c: *mut Cpu, s: Stop) {
+    let c = &mut *c;
     assert!(s == Stop::Svc(0), "{s:?} a {:x}", c.pc);
     c.hold.0 = 0;
     c.pc = jit::EXIT;
 }
-unsafe fn out(c: &mut Cpu) -> *const usize { panic!("salto a {:x}", c.pc) }
+unsafe fn out(c: *mut Cpu) -> *const usize { let c = &*c; panic!("salto a {:x}", c.pc) }
 extern "C" fn trouble(n: i32, i: *const libc::siginfo_t, c: *const libc::ucontext_t) {
     unsafe { eprintln!("segnale {n} a {:x} su {:x}, prova {}", (*c).uc_mcontext.gregs[16], (*i).si_addr() as u64, { NOW }); libc::_exit(1) }
 }

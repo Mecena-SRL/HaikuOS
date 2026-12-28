@@ -1,6 +1,6 @@
 //! Le cose che i programmi per Mac di una volta usano ancora: griglie di celle (`NSMatrix`), caselle con l'elenco (`NSComboBox`), avvisi in
 //! una riga (`NSRunAlertPanel`), foglietti che rispondono con un metodo e non con un blocco, `Gestalt`.
-use crate::app::{self, NSApp};
+use crate::app;
 use crate::cf::string;
 use crate::coll::{self, field, listing, things};
 use crate::found::{auto, words, Point, Rect, Size};

@@ -129,13 +129,16 @@ impl Session {
         let alt = x.alt;
         let on = alt[2] > 0 && r[RSP].wrapping_sub(alt[0]) < alt[2];
         let top = if flags & 0x0800_0000 != 0 && alt[2] > 0 && !on { alt[0] + alt[2] } else { r[RSP].wrapping_sub(128) };
-        let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
+        let sp = (top.wrapping_sub(440 + 512) & !15).wrapping_sub(8);
         let mut f = alloc::vec![back, 0, 0, alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]];
         f.extend(ORDER.map(|i| r[i]));
-        f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, x.held.take().unwrap_or(x.mask)]);
+        f.extend([0x33, 0, 0, 0, addr, sp + 440, 0, 0, 0, 0, 0, 0, 0, 0, x.held.take().unwrap_or(x.mask)]);
         f.extend([sig, code, addr]);
         f.resize(55, 0);
-        // Lo stato della FPU resta qui: il programma non può guastarlo e farlo ricaricare al kernel.
+        let mut f = words(&f);
+        // I registri vettoriali il programma li può leggere, ma lo stato della FPU da rimettere resta qui: non può guastarlo e farlo
+        // ricaricare al kernel.
+        f.extend(&x.cpu.fpu.0[..512]);
         x.saved.push((sp, Box::new(x.cpu.fpu.clone())));
         if x.saved.len() > 16 {
             x.saved.remove(0);
@@ -145,7 +148,7 @@ impl Session {
         if flags & 0x8000_0000 != 0 {
             p.actions.remove(&sig);
         }
-        if p.mem.write(sp, &words(&f)).is_err() {
+        if p.mem.write(sp, &f).is_err() {
             self.kill(pid, 11);
             return true;
         }

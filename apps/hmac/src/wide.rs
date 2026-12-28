@@ -285,7 +285,7 @@ c! {
         let (t, mut odd) = (&mut *t, 0);
         if i.is_null() || (*i).is_null() { return 0; }
         let mut b = [0u8; 4];
-        let mut put = |b: &[u8]| { if b.len() > *room { return false; } core::ptr::copy_nonoverlapping(b.as_ptr(), *o, b.len()); *o = (*o).add(b.len()); *room -= b.len(); true };
+        let put = |b: &[u8]| { if b.len() > *room { return false; } core::ptr::copy_nonoverlapping(b.as_ptr(), *o, b.len()); *o = (*o).add(b.len()); *room -= b.len(); true };
         // UTF-16 senza dire quale comincia col segno dell'ordine.
         if t.head && *left > 0 { let n = t.to.write('\u{FEFF}', &mut b).unwrap_or(0); if !put(&b[..n]) { return fail(7) as isize; } t.head = false; }
         while *left > 0 {

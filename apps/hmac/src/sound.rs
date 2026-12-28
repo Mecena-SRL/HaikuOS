@@ -25,9 +25,9 @@ struct Form { hz: f64, kind: u32, flags: u32, packet: u32, frames: u32, frame: u
 /// Numeri con la virgola, uno accanto all'altro: il formato dell'uscita.
 const OURS: Form = Form { hz: HZ, kind: q(b"lpcm"), flags: 9, packet: 8, frames: 1, frame: 8, ch: 2, bits: 32, _z: 0 };
 /// `AudioTimeStamp`.
-#[repr(C)] struct Stamp { sample: f64, host: u64, rate: f64, _word: u64, _smpte: [u32; 6], flags: u32, _z: u32 }
+#[repr(C)] pub struct Stamp { sample: f64, host: u64, rate: f64, _word: u64, _smpte: [u32; 6], flags: u32, _z: u32 }
 /// `AudioBufferList`, con posto per tutti i canali.
-#[repr(C)] struct Bufs { n: u32, _z: u32, b: [Buf; 8] }
+#[repr(C)] pub struct Bufs { n: u32, _z: u32, b: [Buf; 8] }
 #[repr(C)] #[derive(Clone, Copy)]
 struct Buf { ch: u32, bytes: u32, at: *mut u8 }
 
