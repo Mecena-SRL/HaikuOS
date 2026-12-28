@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 20] = [
+pub const PROGS: [Prog; 22] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -52,6 +52,8 @@ pub const PROGS: [Prog; 20] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -1150,6 +1152,12 @@ impl App for Iso {
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
+    }
+    /// Il tasto tornato su, alle app a bitmap: i giochi vogliono sapere cosa è tenuto.
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, m: Mods) {
+        if let Some(c) = k.and_then(|k| code(k, m)).filter(|_| self.info().pix && self.d.sys && self.ask == 0) {
+            self.send(KEY_SYS | c & 0x00FF_FFFF);
+        }
     }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         if self.info().pix && self.d.sys && self.ask == 0 {
