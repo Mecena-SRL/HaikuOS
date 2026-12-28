@@ -1106,7 +1106,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let tinta = core::cell::Cell::new(th.text);
     let col = |i: u8| match i {
         38 => tinta.get(),
-        39 => mix(th.window, th.yellow, 70),
+        39 => super::commenti::evidenza(th.window, th),
         0 => th.window,
         1 => th.text,
         2 => th.text2,

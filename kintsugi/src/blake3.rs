@@ -155,7 +155,7 @@ fn parent(l: [u32; 8], r: [u32; 8], key: [u32; 8], flags: u32) -> Output {
 
 /// Quattro chunk interi in parallelo con SSE2 (sempre presente su x86-64): ogni registro tiene
 /// la stessa parola di stato dei quattro chunk.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 fn hash4(chunks: [&[u8]; 4], key: &[u32; 8], counter: u64, flags: u32) -> [[u32; 8]; 4] {
     use core::arch::x86_64::*;
     // SAFETY: SSE2 fa parte dell'architettura x86-64 di base; nessun accesso fuori dai limiti
@@ -226,7 +226,7 @@ fn hash4(chunks: [&[u8]; 4], key: &[u32; 8], counter: u64, flags: u32) -> [[u32;
 }
 
 /// Otto compressioni in parallelo con AVX2: ogni registro tiene la stessa parola di otto stati.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub(crate) mod avx2 {
     use super::*;
     use core::arch::x86_64::*;
@@ -442,11 +442,11 @@ pub(crate) mod avx2 {
 }
 
 /// Fino a quanti chunk si fa l'impronta in un colpo solo: 128 KB, il record più comune.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const ONE_SHOT: usize = 128;
 
 /// L'ordine delle parole del messaggio in ogni giro (`PERM` ripetuta).
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const SCHEDULE: [[usize; 16]; 7] = {
     let mut s = [[0; 16]; 7];
     let mut r = 0;
@@ -509,7 +509,7 @@ impl Hasher {
         while !input.is_empty() {
             // Via veloce con AVX2, mai con l'ultimo chunk dell'input: sottoalberi interi di 16 o 8 chunk, o
             // qualche chunk di fila fino al prossimo multiplo di otto.
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             if self.chunk.len() == 0 && input.len() > 2 * CHUNK_LEN && crate::simd::avx2() {
                 let c = self.chunk.counter;
                 let whole = (input.len() - 1) / CHUNK_LEN;
@@ -537,7 +537,7 @@ impl Hasher {
                 continue;
             }
             // Via veloce: quattro chunk interi (non gli ultimi dell'input) in parallelo con SIMD.
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             if self.chunk.len() == 0 && input.len() > 4 * CHUNK_LEN {
                 let c = self.chunk.counter;
                 let cvs = hash4(
@@ -590,7 +590,7 @@ impl Default for Hasher {
 }
 
 pub fn hash(data: &[u8]) -> [u8; 32] {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if data.len() > CHUNK_LEN && data.len() <= ONE_SHOT * CHUNK_LEN && crate::simd::avx2() {
         let mut out = [0u8; 32];
         // SAFETY: `simd::avx2` ha controllato la CPU e il sistema.
