@@ -38,7 +38,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Appunti | Interna | In parte | da studiare | P (`appunticore` c'è) |
 | Gestionale e Officina | Interna | In parte | vedi `docs/gestionale.md` | P (`gestionalecore` c'è) |
 | Informazioni | Interna | Sì | temperature, frequenze, nomi delle schede | P |
-| Caratteri | Interna | Sì | aprire e installare caratteri | P |
+| Caratteri | Interna | Sì | fatto (`docs/carta-e-luce.md`); resta la scelta nei menu di Carta e Scena | P |
 | Server (Cockpit) | Interna | Sì | permessi per servizio non applicati; 2 servizi su 6 collegati | G |
 | Dischi (GNOME Dischi) | Interna | Sì | **ha un thread** | G |
 | Diapason | Interna | Sì (banco suo) | **ha un thread** | G |
