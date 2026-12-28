@@ -13,6 +13,8 @@ mod pacco;
 mod grandi;
 mod update;
 mod ata;
+mod atadisk;
+mod carta;
 mod fb;
 mod comp;
 mod input;

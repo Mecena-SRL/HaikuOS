@@ -1159,6 +1159,7 @@ static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 2] = [
     || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/dos-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/proiettore-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto; l'anteprima
 /// rapida è il programma dei PDF.

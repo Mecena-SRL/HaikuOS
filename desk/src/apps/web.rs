@@ -138,6 +138,8 @@ const SHOW_MARKS: u16 = 1411;
 const SHOW_HIST: u16 = 1412;
 const SIDE: u16 = 1426;
 const GOT: u16 = 1427;
+const INSTALLA_SITO: u16 = 1436;
+const NEL_BROWSER: u16 = 1437;
 const CLEAR: u16 = 1413;
 const LINK: u16 = 1414;
 const LINK_TAB: u16 = 1415;
@@ -361,6 +363,14 @@ pub struct Web {
     keys: Keys,
     /// Ha già preso cookie e dati dei siti della persona (`Desk::siti`), gli stessi di ogni altra finestra.
     siti: bool,
+    /// La finestra di un sito installato (`crate::sito`): senza barra dell'indirizzo, con cookie e dati suoi.
+    sito: Option<Sito>,
+}
+
+/// Il sito di una finestra: numero dell'app e indirizzo di partenza.
+struct Sito {
+    n: u8,
+    avvio: String,
 }
 
 /// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di scrivere
@@ -440,10 +450,21 @@ impl Web {
             stat: String::new(),
             keys: Keys::default(),
             siti: false,
+            sito: None,
         };
         w.go(HOME);
         // Nuova scheda: si scrive subito l'indirizzo, come in GNOME Web.
         w.bar.on = true;
+        w
+    }
+
+    /// Il sito installato come app numero `n`, che parte da `avvio`.
+    pub fn sito(n: u8, avvio: &str) -> Web {
+        let mut w = Web::new();
+        let i = w.b.active;
+        w.b.tabs[i] = Default::default();
+        w.sito = Some(Sito { n, avvio: avvio.into() });
+        w.restore(avvio);
         w
     }
 
@@ -516,6 +537,15 @@ impl Web {
     /// Quello che la pagina chiede al sistema: un'altra scheda, gli appunti, due parole, un menu, dei file.
     fn servi(&mut self, cx: &mut Ctx) {
         for u in core::mem::take(&mut self.b.wanted) {
+            // Da un sito installato: il suo resta qui, il resto va nel Browser.
+            if let Some(s) = self.sito.as_ref().filter(|_| u.starts_with("http")) {
+                if crate::sito::host(&u) == crate::sito::host(&s.avvio) {
+                    self.go(&u);
+                } else {
+                    cx.reqs.push(Req::To(AppKind::Browser, u));
+                }
+                continue;
+            }
             cx.reqs.push(match u.split_once(':').map_or(("", ""), |p| (p.0, p.1)) {
                 ("mailto", a) => {
                     let a = a.split('?').next().unwrap_or(a);
@@ -591,6 +621,9 @@ impl Web {
 
     /// Si scrive nella barra con l'indirizzo tutto scelto, come Ctrl+L.
     fn edit(&mut self) {
+        if self.sito.is_some() {
+            return;
+        }
         let u = if self.view() == View::Page { String::from(self.url()) } else { String::new() };
         self.bar.text.set(&u);
         self.bar.text.tutto();
@@ -621,7 +654,8 @@ impl Web {
 
     /// Legge i cambi del promemoria (anche di altre finestre) e scrive la pagina appena aperta.
     fn sync(&mut self, cx: &mut Ctx) -> bool {
-        if let Some(e) = self.b.tab().current().filter(|e| !self.b.tab().private && !self.b.asleep() && (e.url != self.vista.0 || e.title != self.vista.1)) {
+        // Quello che si guarda in un sito installato non entra nella cronologia del Browser.
+        if let Some(e) = self.b.tab().current().filter(|e| self.sito.is_none() && !self.b.tab().private && !self.b.asleep() && (e.url != self.vista.0 || e.title != self.vista.1)) {
             record(cx.memo, &e.url, &e.title, cx.now_min, e.url != self.vista.0);
             self.vista = (e.url.clone(), e.title.clone());
         }
@@ -1206,6 +1240,29 @@ impl Web {
         MenuItem::new(label, "Ctrl D", MARK).sym(Sym::Star).enabled(self.view() == View::Page)
     }
 
+    fn zoom_items(&self) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Zoom avanti", "Ctrl +", ZIN).sym(Sym::Plus).enabled(self.zoom + 1 < ZOOMS.len()),
+            MenuItem::new("Zoom indietro", "Ctrl -", ZOUT).sym(Sym::Minus).enabled(self.zoom > 0),
+            MenuItem::new("Grandezza normale", "Ctrl 0", Z100).enabled(self.zoom != NORMAL),
+        ]
+    }
+
+    /// «Installa come app»: il pacchetto del sito va in Scaricati e si apre la sua scheda di installazione.
+    fn installa_sito(&mut self, cx: &mut Ctx) {
+        match crate::sito::pacco(self.url()) {
+            Ok(b) => {
+                let sito = crate::sito::host(self.url()).trim_start_matches("www.");
+                let dir = cx.fs.downloads;
+                let nome = cx.fs.free_name(dir, &format!("{sito}.hpk"));
+                let len = b.len() as u64;
+                let f = cx.fs.add(dir, &nome, Kind::Office(b), len, cx.now_min);
+                cx.reqs.push(Req::Open(f));
+            }
+            Err(e) => cx.reqs.push(Req::Eco(tr(e).into())),
+        }
+    }
+
     fn find_copy(&self) -> [MenuItem; 2] {
         let page = self.view() == View::Page;
         [
@@ -1217,7 +1274,8 @@ impl Web {
     /// Tasti: la pagina li sente per prima (tranne quelli delle schede nuove), poi quelli di GNOME Web, la barra,
     /// Trova o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        let cmd = shortcut(k, m);
+        // In un sito installato niente schede, segnalibri o pannelli.
+        let cmd = shortcut(k, m).filter(|&c| self.sito.is_none() || !matches!(c, TAB | PRIVATE | MARK | SHOW_MARKS | SHOW_HIST | SIDE));
         if k == Key::Esc && core::mem::take(&mut self.shield.open) {
             return true;
         }
@@ -1406,7 +1464,7 @@ fn shortcut(k: Key, m: Mods) -> Option<u16> {
 
 impl App for Web {
     fn kind(&self) -> AppKind {
-        AppKind::Browser
+        self.sito.as_ref().map_or(AppKind::Browser, |s| AppKind::Pkg(s.n))
     }
 
     fn restore(&mut self, saved: &str) {
@@ -1436,11 +1494,15 @@ impl App for Web {
     }
 
     fn keep(&self) -> Option<String> {
+        // Un sito installato riparte sempre dal suo inizio.
         let u = self.chiesto();
-        (u != HOME && !u.contains(char::is_control) && !self.b.tab().private).then(|| u.into())
+        (self.sito.is_none() && u != HOME && !u.contains(char::is_control) && !self.b.tab().private).then(|| u.into())
     }
 
     fn title(&self, _fs: &Fs) -> String {
+        if let Some(s) = &self.sito {
+            return crate::pacchetti::nome(s.n).into();
+        }
         if self.chiesto() != self.url() {
             return host(self.chiesto()).into();
         }
@@ -1473,7 +1535,8 @@ impl App for Web {
         let tight = r.h < 360 || r.w < 560;
         self.bar.focus = focus;
         let inhead = core::mem::take(&mut self.bar.head).w > 0;
-        let bh = if inhead { 0 } else if tight { 38 } else { 48 };
+        let riga = !inhead && self.sito.is_none();
+        let bh = if !riga && self.find.is_none() { 0 } else if tight { 38 } else { 48 };
         let mut body = Rect::new(r.x, r.y + bh, r.w, r.h - bh);
         if let Some(f) = self.find.as_mut() {
             let fh = bh - 14;
@@ -1510,7 +1573,7 @@ impl App for Web {
             View::Home => self.draw_home(cx, p, body, tight),
             View::List(t) => self.draw_list(cx, p, body, t, tight, focus),
         }
-        if !inhead {
+        if riga {
             let row = Rect::new(r.x, r.y, r.w, bh);
             p.fill(row, th.toolbar);
             p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
@@ -1670,7 +1733,11 @@ impl App for Web {
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if !core::mem::replace(&mut self.siti, true) {
-            (self.b.storage, self.client.cookies) = (cx.siti.clone(), Some(cx.siti.jar()));
+            let siti = match &self.sito {
+                Some(s) => cx.siti.dentro(&format!("app.{}", crate::pacchetti::app(s.n).map_or_else(String::new, |a| a.id))),
+                None => cx.siti.clone(),
+            };
+            (self.client.cookies, self.b.storage) = (Some(siti.jar()), siti);
         }
         // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
         let via = crate::vie::get(crate::vie::BROWSER);
@@ -1774,7 +1841,7 @@ impl App for Web {
     }
 
     fn has_toolbar(&self) -> bool {
-        true
+        self.sito.is_none()
     }
 
     fn tile(&self) -> Option<(String, u32, u32)> {
@@ -1783,7 +1850,7 @@ impl App for Web {
     }
 
     fn head_tool(&self) -> bool {
-        true
+        self.sito.is_none()
     }
 
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
@@ -1816,7 +1883,7 @@ impl App for Web {
     }
 
     fn lead_w(&self) -> i32 {
-        if self.tasti { 0 } else { 64 }
+        if self.tasti || self.sito.is_some() { 0 } else { 64 }
     }
 
     fn toolbar_lead(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
@@ -1897,6 +1964,13 @@ impl App for Web {
         self.bar.on.then_some(Suggeriti { sotto: self.bar.r, id: SUGG, primo: false, voci })
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        if self.sito.is_some() {
+            let mut page = self.nav();
+            page.push(MenuItem::new("Pagina iniziale", "Alt Home", GO_HOME).sym(Sym::Home));
+            page.extend(self.find_copy());
+            page.push(MenuItem::new("Apri nel Browser", "", NEL_BROWSER).sym(Sym::Tabs));
+            return vec![("Pagina", page), ("Vista", self.zoom_items())];
+        }
         let mut marks = vec![self.mark_item(), MenuItem::new("Mostra i segnalibri", "Ctrl Alt D", SHOW_MARKS)];
         let mut hist: Vec<MenuItem> = self.nav().into_iter().take(2).collect();
         hist.push(MenuItem::new("Mostra la cronologia", "Ctrl H", SHOW_HIST).sym(Sym::Clock));
@@ -1918,18 +1992,14 @@ impl App for Web {
             MenuItem::new("Pagina iniziale", "Alt Home", GO_HOME).sym(Sym::Home),
         ];
         page.extend(self.find_copy());
+        let url = self.url();
+        page.push(MenuItem::new("Installa come app", "", INSTALLA_SITO).sym(Sym::Download).enabled(self.view() == View::Page && crate::sito::indirizzo(url)));
+        let mut vista = self.zoom_items();
+        vista.push(MenuItem::sep());
+        vista.push(MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader.is_some()).enabled(self.view() == View::Page));
         vec![
             ("Pagina", page),
-            (
-                "Vista",
-                vec![
-                    MenuItem::new("Zoom avanti", "Ctrl +", ZIN).sym(Sym::Plus).enabled(self.zoom + 1 < ZOOMS.len()),
-                    MenuItem::new("Zoom indietro", "Ctrl -", ZOUT).sym(Sym::Minus).enabled(self.zoom > 0),
-                    MenuItem::new("Grandezza normale", "Ctrl 0", Z100).enabled(self.zoom != NORMAL),
-                    MenuItem::sep(),
-                    MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader.is_some()).enabled(self.view() == View::Page),
-                ],
-            ),
+            ("Vista", vista),
             (
                 "Protezione",
                 vec![
@@ -1949,6 +2019,12 @@ impl App for Web {
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {
+            INSTALLA_SITO => self.installa_sito(cx),
+            NEL_BROWSER => cx.reqs.push(Req::To(AppKind::Browser, self.url().into())),
+            GO_HOME if self.sito.is_some() => {
+                let u = self.sito.as_ref().map_or_else(String::new, |s| s.avvio.clone());
+                self.go(&u);
+            }
             BACK | FWD => {
                 if if id == BACK { self.b.back(&mut self.client) } else { self.b.forward(&mut self.client) } {
                     // non è un'altra visita

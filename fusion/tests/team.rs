@@ -1000,6 +1000,34 @@ fn tratti_caldi_imparati() {
     assert!(second.local * 100 >= best * 98, "{second:?} {best}");
 }
 
+/// La scheda ha posto per la matrice e basta. Il vettore, letto da ogni fascia ma riscritto a ogni giro, non
+/// scaccia nessuna fascia.
+#[test]
+fn ingressi_nuovi_a_ogni_giro() {
+    let w = World::new(11);
+    let (mut t, _) = team(w, &[FAST]);
+    const BANDS: u32 = 4;
+    let mut z = Zone::new((BANDS * (BAND + 1) + 1) as usize, 64);
+    matrix(&mut z, BANDS);
+    let (prog, mut s) = (matvec(&mut t), Share::default());
+    s.set_room((BANDS * BAND) as u64 * PAGE);
+    for turn in 0..12u32 {
+        s.changed(&mut t, &mut z, &w.lines, Tile { at: BANDS * BAND, pages: 1 }).unwrap();
+        z.px[(BANDS * BAND) as usize * WORDS..][..WORDS].fill(turn.wrapping_mul(0x0123_4567));
+        let before = s.stats();
+        for b in 0..BANDS {
+            let p = launch(&mut s, &mut t, w, &mut z, &band(&prog, &tiles(BANDS, b)));
+            wait(&mut t, w, p);
+            assert!(right(&z, BANDS, b), "giro {turn} fascia {b}");
+        }
+        s.collect(&mut t, &mut z, &w.lines);
+        let now = s.stats();
+        if turn > 1 {
+            assert_eq!((now.local - before.local, now.copies), ((BANDS * BAND) as u64 * PAGE, before.copies), "giro {turn}");
+        }
+    }
+}
+
 /// Chi scrive un tratto fa buttare la copia: né le schede né la CPU leggono mai dati vecchi.
 #[test]
 fn tratti_scritti_e_copie_vecchie() {

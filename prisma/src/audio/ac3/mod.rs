@@ -340,9 +340,9 @@ impl Shared {
     }
 }
 
-/// Un numero col segno di `n` bit, tra -1 e 1.
+/// Un numero col segno di `n` bit, tra -1 e 1; 0 se un file rovinato ne dichiara nessuno.
 fn signed(r: &mut Bits, n: u32) -> f32 {
-    ((r.get(n) << (32 - n)) as i32) as f32 / 2_147_483_648.0
+    (r.get(n).checked_shl(32 - n).unwrap_or(0) as i32) as f32 / 2_147_483_648.0
 }
 
 /// La coda e lo stato di un flusso di canali.

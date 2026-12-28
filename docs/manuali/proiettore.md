@@ -66,7 +66,24 @@ I codec non stanno in Proiettore: sono nel **registro dei codec di sistema** (`p
 nuovo si aggiunge lì e Proiettore, Musica, Moviola e le altre app lo usano subito, senza aggiornamenti.
 - **Microfono e fotocamera**: il registratore li accetta, ma la scrivania non li collega ancora.
 - Riproduzione all'indietro, schermo intero, registrazione di una sola finestra con audio di sistema.
-- Gira nella scrivania di anteprima (`creative-desk/`), non ancora nell'immagine avviabile `desk/`.
+- **Nel sistema avviabile** (`desk/`) c'è il player, su x86-64: vedi sotto. Taglio, modifica, registrazione, velocità e
+  sottotitoli stanno per ora solo nella scrivania di anteprima (`creative-desk/`).
 
-Logica: `suite/src/proiettore`. Finestra: `creative-desk/src/apps/proiettore.rs`.
+## Nel sistema avviabile
+
+- Un filmato (MP4, M4V, MOV, MKV, WebM, AVI, TS, OGV, IVF, Y4M) si apre da File o dalla ricerca. La prima volta Proiettore
+  chiede di poter suonare; con «Non consentire» il film si vede muto.
+- Si guarda da dov'è, anche su una chiavetta, e lungo quanto si vuole: il file si legge a pezzi, senza copiarlo. AVI, TS,
+  OGV, IVF e Y4M invece si leggono interi, quindi solo se stanno in memoria.
+- La finestra ha le proporzioni del video e nessuna barra del titolo: semafori, nome e tasti compaiono muovendo il
+  puntatore, e se ne vanno dopo due secondi. Si sposta tirandola dall'alto.
+- Spazio: pausa. ← →: cinque secondi. Ctrl ← →: filmato prima o dopo, fra quelli aperti. ↑ ↓: volume. M: muto. F o doppio
+  clic: schermo intero, Esc per uscirne. In pausa, il punto va avanti di un fotogramma.
+- Se parte la Musica il film si ferma, e viceversa.
+- I filmati in `Movies`, nella casa di chi entra, stanno in Filmati.
+
+L'app è `apps/proiettore`, isolata dal kernel: un file fatto male ferma al più lei. Decodifica con `prisma::film`.
+Prova: `x86/scripts/test-proiettore.sh` (QEMU: immagine e suono insieme, pausa, salto), `desk/tests/proiettore.rs`.
+
+Logica della versione completa: `suite/src/proiettore`. Finestra: `creative-desk/src/apps/proiettore.rs`.
 Test: `cd suite && cargo test proiettore`; `cd creative-desk && cargo test --test proiettore`.
