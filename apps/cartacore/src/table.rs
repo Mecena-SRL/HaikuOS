@@ -133,8 +133,8 @@ impl Carta {
 
     /// I dati della tabella del cursore per un grafico: il titolo (l'intestazione della colonna dei numeri)
     /// e poi «nome numero» per riga. La colonna è la prima, dopo quella dei nomi, che ha dei numeri.
-    fn dati(&self) -> Option<String> {
-        let mut a = self.t.cur.row;
+    pub(crate) fn dati(&self, qui: usize) -> Option<String> {
+        let mut a = qui;
         while a > 0 && self.e_riga(a - 1) {
             a -= 1;
         }
@@ -160,7 +160,7 @@ impl Carta {
     /// Il grafico va subito sotto la tabella: il cursore ci va.
     pub fn chiedi_grafico(&mut self) -> Option<(u32, String)> {
         let tipo = self.grafico.take()?;
-        let dati = self.dati()?;
+        let dati = self.dati(self.t.cur.row)?;
         let mut r = self.t.cur.row;
         while self.e_riga(r + 1) {
             r += 1;

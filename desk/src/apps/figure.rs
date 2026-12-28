@@ -23,7 +23,7 @@ pub fn pronta(mut i: prisma::Image, largo: u16) -> Option<Immagine> {
     };
     i.px = (0..w * h).map(|k| su_bianco(i.px[(k / w * passo * i.w + k % w * passo) as usize])).collect();
     (i.w, i.h) = (w, h);
-    Some(Immagine { jpg: encode(&i, Format::Jpeg, 80).ok()?, w: w.min(65535) as u16, h: h.min(65535) as u16, largo })
+    Some(Immagine { jpg: encode(&i, Format::Jpeg, 80).ok()?, w: w.min(65535) as u16, h: h.min(65535) as u16, largo, grafico: None })
 }
 
 fn trova(x: &[u8], cosa: &str) -> Option<usize> {
