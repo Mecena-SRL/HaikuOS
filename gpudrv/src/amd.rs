@@ -15,6 +15,7 @@ mod early;
 mod first;
 mod pages;
 mod psp;
+mod sound;
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;
@@ -31,6 +32,7 @@ use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE,
 use chip::{Hw, Model, Queue, Roots};
 use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK};
 use psp::{twos, Desk, MB};
+pub use sound::sound;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 
