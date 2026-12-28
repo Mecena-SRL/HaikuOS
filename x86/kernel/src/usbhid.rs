@@ -29,6 +29,8 @@ struct Ep {
     pad: Option<alloc::boxed::Box<haiku_usb::trackpad::Pad>>,
     /// Schermo a tocco o puntatore assoluto, coi report suoi e non quelli boot.
     touch: Option<alloc::boxed::Box<crate::usbtouch::Touch>>,
+    /// Tasti multimediali (interfaccia HID in più della tastiera): report descriptor e tasti giù.
+    media: Option<(Vec<u8>, u8)>,
 }
 
 /// Un hub: le sue porte sono posti come quelle del controller (`place`).
@@ -149,7 +151,12 @@ impl State {
                 self.key(m, new[0] >> b & 1 == 0);
             }
         }
-        let code = |u: u8| if (4..=0x65).contains(&u) { SET1[u as usize - 4] } else { 0 };
+        let code = |u: u8| match u {
+            4..=0x65 => SET1[u as usize - 4],
+            // Muto e volume dalla pagina della tastiera.
+            0x7F..=0x81 => [0xA0, 0xB0, 0xAE][u as usize - 0x7F],
+            _ => 0,
+        };
         for &u in &old[2..] {
             if code(u) != 0 && !new[2..].contains(&u) {
                 self.key(code(u), true);
@@ -169,6 +176,23 @@ impl State {
             }
         }
         self.last_kbd = new;
+    }
+
+    /// I tasti multimediali passati da `old` a `new` (bit di `hid::MEDIA`), come quelli della tastiera.
+    fn media(&mut self, old: u8, new: u8) {
+        for (b, &(_, code)) in haiku_usb::hid::MEDIA.iter().enumerate() {
+            if (old ^ new) >> b & 1 != 0 {
+                let up = new >> b & 1 == 0;
+                self.key(code, up);
+                // Si ripete solo il volume: play tenuto giù non deve alternare.
+                if !up && matches!(code, 0xB0 | 0xAE) {
+                    self.held = code;
+                    self.at = crate::timer::now_us() + DELAY.load(Relaxed) as u64;
+                } else if self.held == code {
+                    self.held = 0;
+                }
+            }
+        }
     }
 
     fn mouse(&mut self, r: &[u8]) {
@@ -305,6 +329,7 @@ impl State {
         if seen && (!on || moved) {
             host.drop_at(p);
             // I tasti che aveva giù non restano premuti.
+            self.held = 0;
             self.keyboard([0; 8], false);
             self.dita.push_back(Dito::Via);
         }
@@ -516,7 +541,15 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
         let pad = apple.filter(|_| mouse).and_then(haiku_usb::trackpad::pad).map(alloc::boxed::Box::new);
         // Accanto a uno schermo a tocco ognuno ha lo spazio di un suo report.
         let buf = (d.at(DEV_BUF) + if pad.is_some() { 0x200 } else if touch.is_some() { crate::usbtouch::MAX_REPORT * k } else { 64 * k }) as u64;
-        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, touch: None });
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, touch: None, media: None });
+    }
+    // Con la sola tastiera il secondo anello è libero: i tasti multimediali stanno in un'interfaccia a parte.
+    let extra = (apple.is_none() && touch.is_none() && ifs.len() == 1 && !ifs[0].1).then(|| haiku_usb::hid::extra_if(c, &[ifs[0].0])).flatten();
+    if let Some((_, addr, mps, int, _)) = extra {
+        let ring = Ring::new(d.at(EP_RING[1]));
+        cfg.push((addr, 7, mps, crate::xhci::interval(hs, int), ring.base() as u64));
+        let buf = (d.at(DEV_BUF) + 64) as u64;
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse: false, apple: false, pad: None, touch: None, media: Some((Vec::new(), 0)) });
     }
     if !hc.configure(&mut d, config, &cfg) {
         hc.disable(d);
@@ -527,7 +560,15 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
         if e.pad.as_ref().is_some_and(|p| p.switch) && !raw_mode(hc, &mut d) {
             e.pad = None;
         }
-        if let Some((t, fields)) = touch.take() {
+        if let Some(m) = &mut e.media {
+            if let Some((intf, .., n)) = extra {
+                // Il report descriptor, poi rapporti solo quando cambiano.
+                if let Some(got) = hc.control(&mut d, 0x81, 6, 0x2200, intf as u16, n.min(1024)) {
+                    m.0 = hc.ctrl_buf(got).to_vec();
+                }
+                let _ = hc.control(&mut d, 0x21, 0x0A, 0, intf as u16, 0);
+            }
+        } else if let Some((t, fields)) = touch.take() {
             t.start(hc, &mut d, ifs[k].0, &fields);
             e.touch = Some(t);
         } else if e.pad.is_none() {
@@ -555,6 +596,7 @@ impl Ep {
         match (&self.pad, &self.touch) {
             (Some(_), _) => haiku_usb::trackpad::BUF as u32,
             (_, Some(t)) => t.len,
+            _ if self.media.is_some() => 64,
             _ => 8,
         }
     }
@@ -736,6 +778,20 @@ fn poll(s: &mut State) {
                 continue;
             }
             let len = ep.len();
+            if let Some((desc, down)) = &mut ep.media {
+                let mut new = None;
+                if matches!(e.code(), 1 | 13) {
+                    // SAFETY: buffer DMA di questo endpoint, 64 byte; il controller ha finito di scriverlo.
+                    let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
+                    new = haiku_usb::hid::media(desc, r);
+                }
+                let old = *down;
+                *down = new.unwrap_or(old);
+                ep.ring.push(ep.buf, len, TRB_NORMAL << 10 | ISP | IOC);
+                host.hc.ring_db(d.slot, ep.dci);
+                new.into_iter().for_each(|new| s.media(old, new));
+                continue;
+            }
             if let Some(t) = &mut ep.touch {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA di questo endpoint, `MAX_REPORT` byte; il controller ha finito di scriverlo.
