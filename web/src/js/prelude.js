@@ -3,7 +3,7 @@
 // `$call(f, this, …)` chiama con quel `this`, `$put(o, k, v)` crea una proprietà senza guardare i prototipi.
 (($) => {
 "use strict";
-const { def, ctor, isCtor, obj, show, key, speciesOf, blank, kind, now, len, species, gather, sortText, scatter, list, valid, typedSpecies, typedCreate, sortNum, clone, settled, load, TA } = $;
+const { def, ctor, isCtor, obj, show, key, speciesOf, blank, now, len, species, gather, sortText, scatter, list, valid, typedSpecies, typedCreate, sortNum, clone, settled, load, TA } = $;
 const G = globalThis, A = Array, AP = A.prototype, P = Promise, M = Map, S = Set, SP = S.prototype, O = Object, T = TypeError, R = RangeError, Agg = AggregateError;
 const iter = Symbol.iterator, asyncIter = Symbol.asyncIterator, tag = Symbol.toStringTag;
 const { isArray } = A, { setPrototypeOf, defineProperty, create, is } = O, NO = {};
@@ -911,69 +911,7 @@ for (let i = 0; i < CODES.length; i++) {
 defineProperty(G, "DOMException", { value: DOMException, writable: true, configurable: true });
 const domError = (name, msg) => new DOMException(msg, name);
 
-const ERR = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }, hasOwn = O.prototype.hasOwnProperty, viewCopy = ArrayBuffer.prototype.slice, empty = ArrayBuffer.prototype.transfer;
-const timeOf = Date.prototype.getTime, valueOf = O.prototype.valueOf;
-const copyOf = (v, seen) => {
-  if (typeof v === "symbol" || typeof v === "function") throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v)} could not be cloned.`);
-  if (!isObj(v)) return v;
-  const old = $call(mapGet, seen, v);
-  if (old) return old;
-  const keep = (r) => ($call(mapSet, seen, v, r), r);
-  let r;
-  switch (kind(v)) {
-    case "Array":
-      r = keep([]);
-      r.length = v.length;
-      break;
-    case "Date":
-      return keep(new Date($call(timeOf, v)));
-    case "RegExp":
-      return keep(new RegExp(v.source, v.flags));
-    case "Prim":
-      return keep(O($.prim(v)));
-    case "ArrayBuffer":
-      return keep($call(viewCopy, v, 0));
-    case "TypedArray":
-      r = copyOf(v.buffer, seen);
-      return keep(new v.constructor(r, v.byteOffset, v.length));
-    case "DataView":
-      r = copyOf(v.buffer, seen);
-      return keep(new DataView(r, v.byteOffset, v.byteLength));
-    case "Map": {
-      r = keep(new M());
-      const all = [];
-      $call(mapEach, v, (x, k) => $put(all, all.length, { k, x }));
-      for (let i = 0; i < all.length; i++) $call(mapSet, r, copyOf(all[i].k, seen), copyOf(all[i].x, seen));
-      return r;
-    }
-    case "Set": {
-      r = keep(new S());
-      const s = copy(v);
-      eachOf(s, (x) => {
-        $call(setAdd, r, copyOf(x, seen));
-      });
-      return r;
-    }
-    case "Error": {
-      const C = $call(hasOwn, ERR, v.name) ? ERR[v.name] : Error;
-      r = keep(new C(v.message));
-      if (v.stack !== undefined) r.stack = `${v.stack}`;
-      if ($call(hasOwn, v, "cause")) defineProperty(r, "cause", { value: copyOf(v.cause, seen), writable: true, configurable: true });
-      return r;
-    }
-    case "Object":
-      r = keep({});
-      break;
-    default:
-      throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v).replace(/^#<(.*)>$/, "$1 object")} could not be cloned.`);
-  }
-  // quanti elementi di fila, poi le altre chiavi
-  const ks = $.names(v);
-  for (let i = 0; i < ks[0]; i++) if (i in v) $put(r, i, copyOf(v[i], seen));
-  for (let i = 1; i < ks.length; i++) $put(r, ks[i], copyOf(v[ks[i]], seen));
-  return r;
-};
-
+const timeOf = Date.prototype.getTime;
 const since = () => now() - $.origin();
 const marks = [];
 class PerformanceEntry {
@@ -1019,12 +957,9 @@ const at = (k, def) => {
 };
 const shared = {
   structuredClone(v, o = undefined) {
-    if (arguments.length === 0) throw new T("structuredClone requires at least 1 argument");
-    const t = o?.transfer === undefined ? [] : list(o.transfer);
-    for (let i = 0; i < t.length; i++) if (kind(t[i]) !== "ArrayBuffer" || t[i].detached) throw domError("DataCloneError", `Value at index ${i} does not have a transferable type.`);
-    const r = copyOf(v, new M());
-    for (let i = 0; i < t.length; i++) $call(empty, t[i], 0);
-    return r;
+    const who = "Failed to execute 'structuredClone' on 'Window'";
+    if (arguments.length === 0) throw new T(`${who}: 1 argument required, but only 0 present.`);
+    return $.copy(v, o?.transfer === undefined ? [] : list(o.transfer), who);
   },
   reportError(e) {
     $.report(e);
@@ -1093,5 +1028,5 @@ def(Date.prototype, {
   },
 });
 
-return { asyncFromSync, awaitDone: async (value) => ({ value: await value, done: true }), domError };
+return { asyncFromSync, awaitDone: async (value) => ({ value: await value, done: true }), domError, "<DOMException": (e) => [e.message, e.name], ">DOMException": (m, n) => new DOMException(m, n) };
 })

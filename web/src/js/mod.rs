@@ -17,6 +17,7 @@ pub mod array;
 pub mod base64;
 pub mod bigint;
 pub mod builtins;
+pub mod clone;
 pub mod coll;
 pub mod compile;
 pub mod date;

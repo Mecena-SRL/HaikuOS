@@ -1015,21 +1015,21 @@ impl Browser {
         let used = it.host.ruled || self.used(&store);
         let mut w = take(&mut self.workers);
         let mut wire = Wire { b: self, client, here: seen(it) };
-        for (id, text) in take(&mut it.host.mail) {
-            w.letter(&mut wire, &store, id, it.host.page, &text);
+        for (id, b) in take(&mut it.host.mail) {
+            w.letter(&mut wire, &store, id, it.host.page, b);
         }
         w.turn(&mut wire, &store, used);
         self.console.append(&mut w.log);
         for l in w.taken() {
             let all = self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut());
             for it in all.chain([&mut *it]).filter(|it| (l.to == 0 || l.to == it.host.page) && it.host.store.as_ref().is_some_and(|o| Rc::ptr_eq(o, &l.store))) {
-                it.host.ruled |= l.text == "c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
-                it.host.inbox.push((l.from, l.text.clone()));
+                it.host.ruled |= l.bytes == b"c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
+                it.host.inbox.push((l.from, l.bytes.clone()));
             }
         }
         self.workers = w;
         for (id, m) in take(&mut it.host.inbox) {
-            it.letter(id, &m);
+            it.letter(id, m);
         }
     }
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.

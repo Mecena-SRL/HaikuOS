@@ -184,7 +184,7 @@ pub static TOOLS: &[Def] = &[
         Ok(it.new_array(v))
     }),
     // posta: dalla pagina a un worker, o da un worker a una pagina (il numero di chi la riceve)
-    Def("mail", 2, |it, _, a| { let (n, s) = (it.to_num(arg(a, 0))?, it.arg_str(a, 1)?); it.host.mail.push((n as u32, s.as_str().into())); Ok(Value::Undef) }),
+    Def("mail", 2, |it, _, a| { let (n, b) = (it.to_num(arg(a, 0))?, it.bytes_of(arg(a, 1)).unwrap_or(b"c").to_vec()); it.host.mail.push((n as u32, b)); Ok(Value::Undef) }),
     // dentro un worker: chi è, non vuole aspettare, gli script che importa
     Def("me", 0, |it, _, _| Ok(Value::Int(it.host.worker as i32))),
     Def("skip", 0, |it, _, _| { it.host.skip = true; Ok(Value::Undef) }),

@@ -236,8 +236,8 @@ pub struct Host {
     /// Per un worker: le pagine aperte del suo sito.
     pub pages: Vec<Seen>,
     /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
-    pub mail: Vec<(u32, String)>,
-    pub inbox: Vec<(u32, String)>,
+    pub mail: Vec<(u32, Vec<u8>)>,
+    pub inbox: Vec<(u32, Vec<u8>)>,
     /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
     pub skip: bool,
     pub missing: Option<String>,
@@ -255,6 +255,10 @@ pub struct Host {
 }
 
 impl Host {
+    /// È il prototipo di una classe della pagina (`EventTarget`…)?
+    pub fn is_face(&self, p: O) -> bool {
+        self.faces.iter().flatten().any(|f| f.0 == p)
+    }
     pub fn mark_of(&self, n: NodeId) -> u8 {
         self.marks.get(n).copied().unwrap_or(0)
     }
@@ -511,10 +515,11 @@ impl Interp {
     /// Chiama una funzione scritta in JavaScript nel pezzo `i`.
     pub fn js(&mut self, i: usize, name: &str, this: &Value, args: &[Value]) -> Res {
         self.load_js(i)?;
-        match self.helpers.iter().find(|h| h.0.as_str() == name).map(|h| h.1) {
-            Some(f) => self.call(&f.into(), this, args),
-            None => Ok(Value::Undef),
-        }
+        self.helper(name).map_or(Ok(Value::Undef), |f| self.call(&f, this, args))
+    }
+    /// Carica il pezzo in JavaScript che ha una classe.
+    pub fn publisher(&mut self, class: &str) -> Result<(), Value> {
+        JS.iter().position(|j| j.0.split_ascii_whitespace().any(|n| n == class)).map_or(Ok(()), |i| self.load_js(i))
     }
 
     /// Il risultato di una nativa che può aver cambiato il documento: prima partono gli avvisi.

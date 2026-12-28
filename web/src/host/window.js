@@ -2,7 +2,7 @@
 // fogli di stile come oggetti, caratteri.
 (($) => {
 "use strict";
-const { give, encode, isCtor, task, emit, ons, Promise: P, DOMException, setTimeout, clearTimeout, structuredClone } = $;
+const { give, encode, isCtor, task, emit, ons, Promise: P, DOMException, setTimeout, clearTimeout } = $;
 const { defineProperty, defineProperties, keys, assign, freeze, setPrototypeOf, getOwnPropertyDescriptor } = Object, iter = Symbol.iterator, T = TypeError, W = globalThis, EventTarget = $.face("EventTarget").constructor;
 const deny = (name, msg) => P.reject(new DOMException(msg, name));
 /** Proprietà che si leggono soltanto: il valore, o la funzione che lo dà. */
@@ -277,10 +277,10 @@ class History {
     if (v === "manual" || v === "auto") $.ownScroll(v === "manual");
   }
   pushState(s, _, url) {
-    $.visit(structuredClone(s), url, false);
+    $.visit($.copy(s, [], onto("History", "pushState")), url, false);
   }
   replaceState(s, _, url) {
-    $.visit(structuredClone(s), url, true);
+    $.visit($.copy(s, [], onto("History", "replaceState")), url, true);
   }
   go(n = 0) {
     task($.step, +n);
@@ -318,19 +318,9 @@ for (const k of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveK
 // ── Messaggi ────────────────────────────────────────────────────────────────────────────────────
 
 const message = (to, data, more) => emit(to, "MessageEvent", "message", { data, origin: "", lastEventId: "", source: null, ports: [], ...more }, 0);
-/** Chi viene passato (`[porta]`, `{ transfer: [porta] }`) e quello che si copia. */
-const send = (data, o) => {
-  const t = Array.isArray(o) ? o : o?.transfer ?? [], ports = t.filter((x) => x instanceof MessagePort);
-  // una porta passa così com'è: nella copia prende il posto di un segno
-  return { data: ports.length ? swap(data, ports) : structuredClone(data, { transfer: t }), ports: freeze(ports) };
-};
-const swap = (v, ports) => {
-  if (ports.includes(v)) return v;
-  if (v === null || typeof v !== "object" || ![Object.prototype, Array.prototype, null].includes(Object.getPrototypeOf(v))) return structuredClone(v);
-  const r = Array.isArray(v) ? [] : {};
-  for (const k of keys(v)) r[k] = swap(v[k], ports);
-  return r;
-};
+const ceded = (o) => (Array.isArray(o) ? o : [...(o?.transfer ?? [])]), isPort = (x) => x instanceof MessagePort, onto = (name, f = "postMessage") => `Failed to execute '${f}' on '${name}'`;
+/** I dati copiati, e le porte che passano. */
+const send = (data, o, name) => ({ data: $.copy(data, ceded(o), onto(name)), ports: freeze(ceded(o).filter(isPort)) });
 let join;
 class MessagePort extends EventTarget {
   #to = null;
@@ -346,7 +336,8 @@ class MessagePort extends EventTarget {
     else task(message, this, m.data, { ports: m.ports });
   }
   postMessage(data, o) {
-    this.#to?.#take(send(data, o));
+    const m = send(data, o, "MessagePort");
+    this.#to?.#take(m);
   }
   start() {
     const v = this.#wait ?? [];
@@ -366,23 +357,26 @@ class MessageChannel {
     join(this.port1, this.port2);
   }
 }
-/** Posta verso un altro interprete: un testo. Le porte che passano restano qui, legate per numero a quelle di là. */
+/** Posta verso un altro interprete, in byte. Le porte che passano restano qui, legate per numero a quelle di là. */
 const far = new Map(), bind = (id, port, mail) => {
   far.set(id, port);
-  port.onmessage = (e) => mail(JSON.stringify({ i: id, d: e.data }));
+  port.onmessage = (e) => mail($.letter(e.data, e.ports, mail, "MessagePort", id));
   return id;
 };
-$.letter = (data, o, mail) => JSON.stringify({ d: data, p: (Array.isArray(o) ? o : o?.transfer ?? []).filter((x) => x instanceof MessagePort).map((p) => bind($.uuid(), p, mail)) });
+$.letter = (data, o, mail, name, to) => {
+  const t = ceded(o), ports = t.filter(isPort), b = $.pack(data, ports, t.filter((x) => !isPort(x)), onto(name));
+  return $.pack([b, ports.map((p) => bind($.uuid(), p, mail)), to], [], [], "");
+};
 /** Apre una lettera: dati e porte; niente = era per una porta, e l'ha già avuta. */
-$.unseal = (text, mail) => {
-  const m = JSON.parse(text);
-  if (m.i) return far.get(m.i)?.postMessage(m.d);
-  const ports = m.p.map((id) => {
+$.unseal = ([b, ids, to], mail) => {
+  const ports = ids.map((id) => {
     const c = new MessageChannel();
     bind(id, c.port1, mail);
     return c.port2;
   });
-  return { data: m.d, ports };
+  const data = $.unpack(b, ports);
+  if (to) return far.get(to)?.postMessage(data, ports);
+  return { data, ports };
 };
 const rooms = new Map();
 class BroadcastChannel extends EventTarget {
@@ -393,7 +387,8 @@ class BroadcastChannel extends EventTarget {
     rooms.get(this.name).add(this);
   }
   postMessage(data) {
-    for (const c of rooms.get(this.name)) if (c !== this) task(message, c, structuredClone(data), { origin: location.origin });
+    const b = $.pack(data, [], [], onto("BroadcastChannel"));
+    for (const c of rooms.get(this.name)) if (c !== this) task(message, c, $.unpack(b, []), { origin: location.origin });
   }
   close() {
     rooms.get(this.name).delete(this);
@@ -1057,7 +1052,7 @@ return {
     const at = typeof to === "object" ? to?.targetOrigin ?? "/" : `${to ?? "/"}`;
     if (at !== "*" && at !== "/" && !URL.canParse(at)) throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${at}' in a call to 'postMessage'.`, "SyntaxError");
     if (at !== "*" && at !== "/" && new URL(at).origin !== location.origin) return;
-    const m = send(data, transfer ?? (typeof to === "object" ? to : undefined));
+    const m = send(data, transfer ?? (typeof to === "object" ? to : undefined), "Window");
     task(message, W, m.data, { origin: location.origin, source: W, ports: m.ports });
   },
   idle(f, o) {

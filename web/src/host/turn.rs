@@ -164,8 +164,12 @@ impl Interp {
         });
     }
     /// Una lettera di un service worker, col suo numero.
-    pub fn letter(&mut self, id: u32, text: &str) {
-        self.outside(|it| it.said(window::JS_STORAGE, "mail", &[Value::Int(id as i32), text.into()]));
+    pub fn letter(&mut self, id: u32, b: Vec<u8>) {
+        self.outside(|it| {
+            let b = it.new_view(typed::U8, b);
+            it.hold(&b);
+            it.said(window::JS_STORAGE, "mail", &[Value::Int(id as i32), b])
+        });
     }
 
     // ── Dentro un worker ──────────────────────────────────────────────────────────────────
