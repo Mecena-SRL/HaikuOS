@@ -79,17 +79,22 @@ pub struct Pad {
 
 impl Pad {
     pub fn new(l: &Layout) -> Pad {
+        Pad::with(l.x_range(), l.y_range(), l.um)
+    }
+
+    /// Dagli estremi delle coordinate (y in giù) e dalla misura in micrometri.
+    pub fn with(x: (i32, i32), y: (i32, i32), um: (u32, u32)) -> Pad {
         let one = |(a, b): (i32, i32), um: u32| {
             let span = (b as i64 - a as i64).max(1);
             (span, um as i64 * 256 / span)
         };
-        let (w, h) = (one(l.x_range(), l.um.0), one(l.y_range(), l.um.1));
+        let (w, h) = (one(x, um.0), one(y, um.1));
         // Misure mancanti o assurde (fuori da 2..40 cm): 100 mm di larghezza, unità quadrate.
         let sane = |um: u32| (20_000..400_000).contains(&um);
-        let scale = if sane(l.um.0) && sane(l.um.1) { (w.1, h.1) } else { (100_000 * 256 / w.0, 100_000 * 256 / w.0) };
+        let scale = if sane(um.0) && sane(um.1) { (w.1, h.1) } else { (100_000 * 256 / w.0, 100_000 * 256 / w.0) };
         Pad {
             scale: (scale.0.max(1), scale.1.max(1)),
-            min: (l.x_range().0, l.y_range().0),
+            min: (x.0, y.0),
             fingers: [None; MAX_CONTACTS],
             tap: Tap::Idle,
             soft: 0,

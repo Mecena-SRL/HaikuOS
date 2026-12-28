@@ -12,11 +12,18 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use haiku_desk::input::Dito;
 use haiku_gamepad::nav::Nav;
+use haiku_touch::apple::{Switch, Trackpad};
 use haiku_usb::hub::Hub;
 
 use crate::pci;
 use crate::usbatom::Port;
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_PORT, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+
+/// L'ultimo tasto premuto su una tastiera di Apple (µs): i palmi sul trackpad.
+pub static TYPED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Il rapporto feature 2 che chiede i dati grezzi ai trackpad nuovi.
+pub const NEW_MODE: [u8; 2] = [2, 1];
 
 /// Un'interfaccia HID boot: endpoint interrupt IN con il suo anello.
 struct Ep {
@@ -26,8 +33,10 @@ struct Ep {
     mouse: bool,
     /// Di Apple: i tasti speciali del Mac (`mac.rs`).
     apple: bool,
-    /// Trackpad del MacBook in modalità grezza.
-    pad: Option<alloc::boxed::Box<haiku_usb::trackpad::Pad>>,
+    /// Trackpad Apple coi dati grezzi delle dita.
+    pad: Option<alloc::boxed::Box<Trackpad>>,
+    /// La sua interfaccia.
+    intf: u8,
     /// Schermo a tocco o puntatore assoluto, coi report suoi e non quelli boot.
     touch: Option<alloc::boxed::Box<crate::usbtouch::Touch>>,
 }
@@ -175,6 +184,9 @@ impl State {
                 if apple && new[0] == 0 && crate::mac::key(u) {
                     continue;
                 }
+                if apple {
+                    TYPED.store(crate::timer::now_us(), Relaxed);
+                }
                 self.key(code(u), false);
                 self.held = code(u);
                 self.at = crate::timer::now_us() + DELAY.load(Relaxed) as u64;
@@ -262,7 +274,10 @@ impl Host {
             }
         }
         while let Some(k) = self.devs.iter().position(|d| d.0.port == p) {
-            let (d, _eps) = self.devs.remove(k);
+            let (d, mut eps) = self.devs.remove(k);
+            for p in eps.iter_mut().filter_map(|e| e.pad.as_mut()) {
+                p.release(&mut |m| self.up.push(Nav::Mouse(m)));
+            }
             self.hc.disable(d);
         }
         while let Some(k) = self.cams.iter().position(|c| c.d.port == p) {
@@ -408,7 +423,7 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
             4 if len >= 9 => cur = (x[5] == 3 && x[6] == 1 && matches!(x[7], 1 | 2)).then_some((x[2], x[7] == 2)),
             5 if len >= 7 && x[2] & 0x80 != 0 && x[3] & 3 == 3 => {
                 if let Some((intf, mouse)) = cur.take() {
-                    let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 64) as u32;
+                    let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF).clamp(1, 1024) as u32;
                     ifs.push((intf, mouse, x[2], mps, x[6]));
                 }
             }
@@ -571,13 +586,13 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     let hs = d.high();
     let mut eps = Vec::new();
     let mut cfg = Vec::new();
-    for (k, &(_, mouse, addr, mps, int)) in ifs.iter().enumerate() {
+    for (k, &(intf, mouse, addr, mps, int)) in ifs.iter().enumerate() {
         let ring = Ring::new(d.at(EP_RING[k]));
         cfg.push((addr, 7, mps, crate::xhci::interval(hs, int), ring.base() as u64));
-        let pad = apple.filter(|_| mouse).and_then(haiku_usb::trackpad::pad).map(alloc::boxed::Box::new);
+        let pad = apple.filter(|_| mouse).and_then(Trackpad::new).map(alloc::boxed::Box::new);
         // Accanto a uno schermo a tocco ognuno ha lo spazio di un suo report.
         let buf = (d.at(DEV_BUF) + if pad.is_some() { 0x200 } else if touch.is_some() { crate::usbtouch::MAX_REPORT * k } else { 64 * k }) as u64;
-        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, touch: None });
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, intf, touch: None });
     }
     if !hc.configure(&mut d, config, &cfg) {
         hc.disable(d);
@@ -585,8 +600,11 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     }
     for (k, e) in eps.iter_mut().enumerate() {
         // Il trackpad grezzo; se non ci sta, resta un mouse come gli altri.
-        if e.pad.as_ref().is_some_and(|p| p.switch) && !raw_mode(hc, &mut d) {
-            e.pad = None;
+        // Un modello nuovo può rispondere più tardi: ci si riprova al primo rapporto, che è da mouse.
+        if let Some(s) = e.pad.as_ref().map(|p| p.switch) {
+            if !raw_mode(hc, &mut d, s, e.intf) && s == Switch::Old {
+                e.pad = None;
+            }
         }
         if let Some((t, fields)) = touch.take() {
             t.start(hc, &mut d, ifs[k].0, &fields);
@@ -602,19 +620,31 @@ fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], appl
     Some(Found::Hid(d, eps))
 }
 
-/// Trackpad del MacBook: nel rapporto feature 0 il primo byte a 1 chiede i dati grezzi.
-fn raw_mode(hc: &mut Hc, d: &mut Dev) -> bool {
-    if hc.control(d, 0xA1, 0x01, 0x0300, 0, 8) != Some(8) {
-        return false;
+/// Chiede i dati grezzi al trackpad (`haiku_touch::apple`).
+fn raw_mode(hc: &mut Hc, d: &mut Dev, s: Switch, intf: u8) -> bool {
+    match s {
+        Switch::None => true,
+        // Prima il modo mouse (8) e poi quello grezzo (1): dopo un reset uno solo non sempre basta.
+        Switch::Old => [8, 1].into_iter().all(|m| {
+            if hc.control(d, 0xA1, 0x01, 0x0300, 0, 8) != Some(8) {
+                return false;
+            }
+            hc.ctrl_buf_mut(8)[0] = m;
+            let ok = hc.control(d, 0x21, 0x09, 0x0300, 0, 8).is_some();
+            crate::blkdev::wait_until(1_000, || false);
+            ok
+        }),
+        Switch::New => {
+            hc.ctrl_buf_mut(2).copy_from_slice(&NEW_MODE);
+            hc.control(d, 0x21, 0x09, 0x0302, intf as u16, 2).is_some()
+        }
     }
-    hc.ctrl_buf_mut(8)[0] = 1;
-    hc.control(d, 0x21, 0x09, 0x0300, 0, 8).is_some()
 }
 
 impl Ep {
     fn len(&self) -> u32 {
         match (&self.pad, &self.touch) {
-            (Some(_), _) => haiku_usb::trackpad::BUF as u32,
+            (Some(_), _) => haiku_touch::apple::BUF as u32,
             (_, Some(t)) => t.len,
             _ => 8,
         }
@@ -808,7 +838,8 @@ fn poll(s: &mut State) {
                 if matches!(e.code(), 1 | 13) {
                     // SAFETY: buffer DMA del trackpad, `got` byte scritti dal controller.
                     let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
-                    pad.feed(r, crate::timer::now_us(), |m| out.push(m));
+                    pad.typing(TYPED.load(Relaxed));
+                    pad.feed(r, crate::timer::now_us(), &mut |m| out.push(m));
                 }
                 ep.ring.push(ep.buf, ep.len(), TRB_NORMAL << 10 | ISP | IOC);
                 host.hc.ring_db(d.slot, ep.dci);
@@ -851,6 +882,14 @@ fn poll(s: &mut State) {
         }
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);
+        }
+        for (d, eps) in &mut h.devs {
+            for e in eps {
+                let Some(p) = &mut e.pad else { continue };
+                if p.tick(now, &mut |m| nav.push(Nav::Mouse(m))) && !raw_mode(&mut h.hc, d, p.switch, e.intf) {
+                    p.switch = Switch::None;
+                }
+            }
         }
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
         for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {

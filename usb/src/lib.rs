@@ -22,7 +22,6 @@ pub mod msc;
 pub mod pipe;
 pub mod registry;
 pub mod setup;
-pub mod trackpad;
 
 #[cfg(test)]
 mod tests;

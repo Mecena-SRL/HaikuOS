@@ -92,7 +92,7 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | Parte | Stato |
 |---|---|
 | SSD | driver AHCI (SATA sul 10,2, PCIe Samsung o SanDisk sull'11,1); in QEMU trovato anche dietro un ponte PCIe |
-| Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), un dito muove, due scorrono, tocco e clic (`usb/src/trackpad.rs`) |
+| Tastiera e trackpad interni | USB: porte passate dall'EHCI all'xHCI (`xhci.rs`), trackpad coi dati delle dita e gli stessi gesti di ogni touchpad (`touch/src/apple.rs`, prova `x86/scripts/test-trackpad.sh`) |
 | Luminosità, luce dei tasti | F1/F2 e F5/F6 (`x86/kernel/src/mac.rs`); con un modificatore restano tasti F |
 | Schermo Retina | quello del firmware UEFI, scala intera |
 | Scheda grafica | HD 4000 (10,2) e Iris 5100 (11,1): il driver calcola e copia sullo schermo ([gpu-intel.md](gpu-intel.md)), provato solo su schede finte |
@@ -110,7 +110,8 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
 - **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Driver scritto il 22/12/2026, provato solo su una scheda finta: [gpu-nvidia.md](gpu-nvidia.md).
-- **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
+- **Gesti Mac:** il trackpad dei Mac col T2 (2018-2020) si mette nel modo coi dati di tutte le dita, e i gesti sono quelli di ogni altro touchpad (`touch/src/apple.rs`, formati da t2linux). Se rifiuta resta un mouse, e il log lo dice: `[bce] trackpad …: niente dati delle dita`. **Da verificare** su un Mac vero.
+- **Altri trackpad Apple:** MacBook dal 2009 al 2015 e Magic Trackpad 2 col cavo. I MacBook del 2008 (0223-0225, 0230-0232) hanno il pulsante su un endpoint a parte: restano mouse a un dito.
 
 ## 9. Obiettivi del 9/12/2026: macchine e mappa dei driver
 

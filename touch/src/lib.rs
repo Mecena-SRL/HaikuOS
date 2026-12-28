@@ -12,6 +12,7 @@
 //! - Un solo report id di tocco per dispositivo.
 #![cfg_attr(not(test), no_std)]
 
+pub mod apple;
 pub mod pad;
 
 use haiku_hid::Field;

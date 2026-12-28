@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Un controller di gioco USB che non esiste, attaccato a QEMU col protocollo usbredir: `x360` (Xbox 360 col
 cavo), `pro` (Switch Pro, con la stretta di mano e la memoria da leggere) o `hid` (senza marca: si descrive da
-sé, e ha solo l'endpoint d'ingresso). Lo muove chi scrive sullo standard input, una riga per volta:
+sé, e ha solo l'endpoint d'ingresso). O un trackpad di Apple: `mac` (MacBook Pro Retina 2012) e `magic` (Magic
+Trackpad 2, che la prima volta rifiuta i dati grezzi). Lo muove chi scrive sullo standard input, una riga per volta:
 
     premi NOMI | leva X Y | destra X Y | lascia     (NOMI: a b x y su giu sin des lb rb rt guida; X e Y da -1 a 1)
+    dita PULSANTE X,Y X,Y ...                       (i trackpad: coordinate loro, y in su)
 
     usb-pad-finto.py x360 presa.sock
     qemu ... -chardev socket,id=t,path=presa.sock -device usb-redir,chardev=t
@@ -12,13 +14,14 @@ import os, select, socket, struct, sys
 
 kind, sock = sys.argv[1:]
 eps = [(0x81, 32, 4), (0x01, 32, 8)] if kind == "x360" else [(0x81, 64, 8), (0x01, 64, 8)] if kind == "pro" else [(0x81, 64, 4)]
-vid, pid = {"x360": (0x045E, 0x028E), "pro": (0x057E, 0x2009), "hid": (0x1209, 0x0004)}[kind]
+PAD = kind in ("mac", "magic")
+vid, pid = {"x360": (0x045E, 0x028E), "pro": (0x057E, 0x2009), "hid": (0x1209, 0x0004), "mac": (0x05AC, 0x0262), "magic": (0x05AC, 0x0265)}[kind]
 NAMES = ["", "Haiku", "Controller di prova"]
 REPORT = bytes([5, 1, 9, 5, 0xA1, 1, 9, 0x30, 9, 0x31, 9, 0x32, 9, 0x35, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 4, 0x81, 2, 9, 0x39, 0x25, 7, 0x75, 4, 0x95, 1, 0x81, 0x42,
                 5, 9, 0x19, 1, 0x29, 13, 0x25, 1, 0x75, 1, 0x95, 13, 0x81, 2, 0x75, 7, 0x95, 1, 0x81, 3, 0xC0])
-cls = (0xFF, 0x5D, 1) if kind == "x360" else (3, 0, 0)
+cls = (0xFF, 0x5D, 1) if kind == "x360" else (3, 1, 2) if PAD else (3, 0, 0)
 BODY = bytes([9, 4, 0, 0, len(eps), *cls, 0]) + (b"" if kind == "x360" else bytes([9, 0x21, 0x11, 1, 0, 1, 0x22]) + struct.pack("<H", len(REPORT))) \
-    + b"".join(bytes([7, 5, a, 3, m, 0, i]) for a, m, i in eps)
+    + b"".join(struct.pack("<4BHB", 7, 5, a, 3, m, i) for a, m, i in eps)
 CONFIG = bytes([9, 2]) + struct.pack("<H", len(BODY) + 9) + bytes([1, 1, 0, 0x80, 250]) + BODY
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, vid, pid, 0x100, 1, 2, 0, 1)
 
@@ -26,7 +29,7 @@ srv = socket.socket(socket.AF_UNIX)
 if os.path.exists(sock): os.unlink(sock)
 srv.bind(sock); srv.listen(1)
 io = srv.accept()[0]
-ready = listening = False
+ready = listening = raw = refused = False
 held, down, left, right, count = [], set(), (0, 0), (0, 0), 0
 say = lambda *x: print("[pad]", *x, flush=True)
 
@@ -43,7 +46,14 @@ def tables():
     send(4, 0, struct.pack("<I", 1) + bytes(32) + c + bytes(64))
     send(5, 0, bytes(t + every + bytearray(32)) + struct.pack("<32H", *size))
 
-def control(req, typ, val, idx, n):
+def control(req, typ, val, idx, n, data):
+    global raw, refused
+    if PAD and (typ, req) == (0xA1, 1): return bytes([1 if raw else 8]) + bytes(7)
+    if PAD and (typ, req) == (0x21, 9):
+        if kind == "magic" and not refused: refused = True; say("rifiuta"); return None
+        raw = data == b"\2\1" if kind == "magic" else val == 0x300 and idx == 0 and data[0] == 1
+        say("modo", "grezzo" if raw else "mouse")
+        return b""
     if (typ, req) == (0x80, 6):
         k, i = val >> 8, val & 255
         if k == 1: return DEVICE
@@ -59,7 +69,9 @@ def control(req, typ, val, idx, n):
 
 def flush():
     while listening and held:
-        d = held.pop(0); send(103, 0, struct.pack("<BBH", 0x81, 0, len(d)), d)
+        d = held.pop(0)
+        # Un pacchetto per volta: QEMU riunisce fino a quello corto.
+        for p in (d[i:i + 64] for i in range(0, len(d), 64)): send(103, 0, struct.pack("<BBH", 0x81, 0, len(p)), p)
 
 def bits(order): return sum(1 << k for n, k in order.items() if n in down)
 def half(v): return max(-32768, min(32767, int(v * 32767)))
@@ -83,6 +95,15 @@ def state():
         hat = {(0, -1): 0, (1, -1): 1, (1, 0): 2, (1, 1): 3, (0, 1): 4, (-1, 1): 5, (-1, 0): 6, (-1, -1): 7}.get((x, y), 8)
         b = bits({"a": 0, "b": 1, "x": 3, "y": 4, "lb": 6, "rb": 7, "rt": 9, "guida": 12})
         held.append(bytes([int(127.5 + 127.5 * v) for v in (*left, *right)]) + struct.pack("<I", hat | b << 4)[:3])
+    flush()
+
+def fingers(button, at):
+    at = [tuple(int(v) for v in p.split(",")) for p in at]
+    if not raw: held.append(bytes([2, button, 1, 1, 0, 0, 0, 0] if kind == "magic" else [button, 1, 1, 0, 0, 0, 0, 0]))
+    elif kind == "mac":
+        held.append(bytes(15) + bytes([button]) + bytes(14) + b"".join(struct.pack("<3h10xh10x", 0, x, y, 80) for x, y in at))
+    else:
+        held.append(bytes([2, button]) + bytes(10) + b"".join(struct.pack("<I", x & 0x1FFF | (y & 0x1FFF) << 13 | 1 << 31) + bytes([9, 9, 20, 30, k + 1]) for k, (x, y) in enumerate(at)))
     flush()
 
 CAL = [0x600, 0x600, 0x800, 0x800, 0x600, 0x600]
@@ -116,7 +137,7 @@ def packet(k, id, b):
         send(17, id, bytes([0, b[0]])); flush()
     elif k == 100:
         ep, req, typ, _, val, idx, n = struct.unpack("<BBBBHHH", b[:10])
-        r = control(req, typ, val, idx, n)
+        r = control(req, typ, val, idx, n, b[10:])
         r = None if r is None else r[:n]
         send(100, id, struct.pack("<BBBBHHH", ep, req, typ, 4 if r is None else 0, val, idx, n if typ < 0x80 and r is not None else len(r or b"")), r or b"")
     elif k == 103:
@@ -134,6 +155,7 @@ try:
             while b"\n" in line:
                 l, line = line.split(b"\n", 1)
                 w = l.decode().split()
+                if w[0] == "dita": fingers(int(w[1]), w[2:]); continue
                 if w[0] == "premi": down = set(w[1:])
                 elif w[0] == "leva": left = (float(w[1]), float(w[2]))
                 elif w[0] == "destra": right = (float(w[1]), float(w[2]))
