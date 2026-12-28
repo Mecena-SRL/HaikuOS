@@ -49,6 +49,9 @@ campi su più righe nei moduli, incollare in un campo, scrivere caratteri fuori 
 interna, per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100%
 (la bitmap è in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
 
+**Scelto di non fare**: firma digitale con certificato, modifica del testo già stampato nel PDF, programmi
+(JavaScript) dentro il PDF. Word, ODT e testo non si spostano qui: escono dal kernel insieme alla scrivania.
+
 Provato in QEMU il 28/12/2026: apertura, password AES-256, cerca, selezione, copia e incolla, zoom, F9, sera. Poi stampa (stampante USB
 finta, 3 pagine a 300 dpi), finestra stretta, Fine, Inizio e cerca.
 

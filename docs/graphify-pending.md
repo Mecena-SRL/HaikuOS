@@ -705,3 +705,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
+- 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
