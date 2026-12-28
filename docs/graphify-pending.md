@@ -746,6 +746,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- 28/12: Calendario sincronizza CalDAV (`apps/calendariocore/src/sync.rs`, `conto.rs`) sopra `apps/davcore`; `apps/rete.rs` = rete comune delle app isolate (op File 30-34, 40-41); prova `x86/scripts/test-calendario.sh`.
 - 28/12 Moviola: `moviola/src/piano.rs` (che cosa si vede e si sente in un istante) e `apps/moviola` nuova: `pellicola.rs` (fotogramma e suono esatti da un file), `componi.rs` (strati e fusioni), `mescola.rs` (suono a ogni velocità). prisma: `Reader::places`/`time`, `Track::turns`, `wav::open`. desk: funzione `snella`, `Fonts::banco`.
 - 28/12 Anteprima: barra spaziatrice con la prima pagina (`iso::RAPIDA`, `stampa::prima_pagina`, `desk/src/desk/rapida.rs`).
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
