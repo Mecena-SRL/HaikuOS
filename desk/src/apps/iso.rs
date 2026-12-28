@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 19] = [
+pub const PROGS: [Prog; 20] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -50,15 +50,24 @@ pub const PROGS: [Prog; 19] = [
     Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
+    // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
-/// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
-pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
-    ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
+/// I PDF di Anteprima.
+pub const PAGINE: u8 = 19;
+/// Il programma di Anteprima isolata per `file`: immagini e PDF (gli altri documenti restano interni).
+pub fn preview_for(fs: &Fs, file: Option<Id>) -> Option<u8> {
+    let n = fs.node(file.filter(|&f| ready() && fs.exists(f))?);
+    match n.kind {
+        Kind::Image { .. } => Some(12),
+        Kind::Office(_) if n.name.to_ascii_lowercase().ends_with(".pdf") => Some(PAGINE),
+        _ => None,
+    }
 }
 /// Programma di Musica: riceve i comandi del Centro di controllo.
 const MUSICA: u8 = 11;
@@ -541,6 +550,76 @@ impl Iso {
         }
     }
 
+    /// Playlist M3U per Musica (col permesso «Musica»). 23: scrive in Documenti `nome.m3u` coi brani
+    /// `h` (u16) e i percorsi relativi. 24: legge il file `h` e torna nome (n u8) e gli `h` dei brani
+    /// che ci sono in raccolta: un M3U non dà accesso a niente di più.
+    fn m3u(&mut self, cx: &mut Ctx, op: u8, h: u16, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        if self.permessi().0 & haiku_caps::Caps::MUSIC.bits() == 0 {
+            return None;
+        }
+        if op == 23 {
+            let n = *d.first()? as usize;
+            let nome = core::str::from_utf8(d.get(1..1 + n)?).ok()?.replace('/', "-");
+            let docs = cx.fs.docs;
+            let mut out = String::from("#EXTM3U\n");
+            for c in d.get(1 + n..)?.chunks_exact(2) {
+                let Some(&f) = (u16::from_le_bytes([c[0], c[1]]) as usize).checked_sub(1).and_then(|i| self.files.get(i)) else { continue };
+                if let Some(Kind::Audio { title, artist, secs, .. }) = cx.fs.get(f).map(|n| &n.kind) {
+                    let (mia, sua) = (cx.fs.chain(docs), cx.fs.chain(f));
+                    let comuni = mia.iter().zip(&sua).take_while(|(a, b)| a == b).count();
+                    let su = core::iter::repeat_n("..", mia.len() - comuni);
+                    let giu = sua[comuni..].iter().map(|&i| cx.fs.node(i).name.as_str());
+                    out += &alloc::format!("#EXTINF:{secs},{artist} - {title}\n{}\n", su.chain(giu).collect::<alloc::vec::Vec<_>>().join("/"));
+                }
+            }
+            let file = alloc::format!("{nome}.m3u");
+            let f = match cx.fs.lookup(docs, &file) {
+                Some(f) => f,
+                None => cx.fs.add(docs, &file, Kind::Text(String::new()), 0, cx.now_min),
+            };
+            if cx.office_store.is_some_and(|w| !w(&file, out.as_bytes(), true)) {
+                cx.reqs.push(Req::Notify { app: self.info().kind, title: file.clone(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+            }
+            let node = cx.fs.node_mut(f);
+            (node.size, node.mtime, node.kind) = (out.len() as u64, cx.now_min, Kind::Text(out));
+            cx.reqs.push(Req::Notify { app: self.info().kind, title: file, body: "In Documenti.".into() });
+            return Some(alloc::vec![1]);
+        }
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let (nome, dir) = (cx.fs.node(f).name.clone(), cx.fs.node(f).parent);
+        let ext = nome.rsplit_once('.')?;
+        if !ext.1.eq_ignore_ascii_case("m3u") && !ext.1.eq_ignore_ascii_case("m3u8") {
+            return None;
+        }
+        let testo = String::from_utf8_lossy(cx.fs.testo(f)).into_owned();
+        let mut brani = cx.fs.all_of(cx.fs.music, |k| matches!(k, Kind::Audio { .. }));
+        brani.extend(self.files.iter().copied().filter(|&i| matches!(cx.fs.get(i).map(|n| &n.kind), Some(Kind::Audio { .. }))));
+        let mut out = alloc::vec::Vec::new();
+        let n = cut(ext.0, 48);
+        out.push(n.len() as u8);
+        out.extend_from_slice(n);
+        for riga in testo.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            let riga = riga.trim_start_matches('\u{feff}').replace('\\', "/");
+            // Il percorso, o almeno lo stesso nome di file (playlist di un altro computer).
+            let base = riga.rsplit('/').next().unwrap_or(&riga);
+            let id = cx.fs.resolve(dir, &riga).filter(|i| brani.contains(i)).or_else(|| brani.iter().copied().find(|&i| cx.fs.node(i).name == base));
+            let Some(id) = id else { continue };
+            let k = match self.files.iter().position(|&x| x == id) {
+                Some(k) => k + 1,
+                None => {
+                    self.files.push(id);
+                    self.files.len()
+                }
+            };
+            self.told = self.told.max(k);
+            if out.len() + 2 > 4096 {
+                break;
+            }
+            out.extend_from_slice(&(k as u16).to_le_bytes());
+        }
+        Some(out)
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -559,6 +638,9 @@ impl Iso {
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if (23..=24).contains(&op) && self.prog == MUSICA {
+            return self.m3u(cx, op, h, &d);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -663,6 +745,15 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
+        if op == 23 && self.prog == PAGINE {
+            // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
+            let t = core::str::from_utf8(d.get(1..)?).ok()?;
+            if off == 0 {
+                cx.clip.clear();
+            }
+            cx.clip.push_str(t);
+            return Some(alloc::vec::Vec::new());
+        }
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let off = off as usize;
         let node = cx.fs.node(f);
@@ -672,7 +763,8 @@ impl Iso {
             _ => return None,
         };
         match op {
-            1 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
+            // 17: il file intero, dritto nella memoria dell'app (i PDF).
+            1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
             2 if off <= bytes.len() => {
                 let mut v = bytes[..off].to_vec();
@@ -835,8 +927,12 @@ impl App for Iso {
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
             let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
             let mut icons = core::mem::take(cx.icons);
+            let foto = &self.pix.foto;
             let mut img = |p: &mut Painter, h: u16, rc, rad, fit, ed| {
-                if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
+                // 0: la bitmap consegnata dall'app.
+                if h == 0 && !foto.px.is_empty() {
+                    p.image(foto, rc, rad);
+                } else if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
                     draw_file(p, cx, id, rc, rad, fit, ed, cache);
                 }
             };
@@ -1034,7 +1130,7 @@ impl App for Iso {
             return true;
         }
         // Il suono è del sistema: Ctrl ↑↓ volume e M muto in ogni app che suona (bibbia §7).
-        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) {
+        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) && !self.sent.3.nel_foglio() {
             match k {
                 Key::Up | Key::Down if m.ctrl => {
                     cx.media.volume = (cx.media.volume + if k == Key::Up { 50 } else { -50 }).clamp(0, 1000);
@@ -1223,6 +1319,8 @@ impl App for Iso {
         // App a bitmap: c'è un disegno nuovo se il numero dell'ultima consegna è cambiato.
         let fresh = self.alive && hooks().is_some_and(|h| {
             let nuova = (h.seq)(self.prog).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
+            // Un'app a comandi usa la bitmap sopra i suoi fondi: dove è trasparente si vede la finestra.
+            let opaco = if PROGS.get(self.prog as usize).is_some_and(|p| !p.pix) { 0 } else { 0xFF00_0000 };
             let foto = &mut self.pix.foto;
             nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, _| {
                 let (w, sh) = (sw as usize, sh as usize);
@@ -1230,7 +1328,7 @@ impl App for Iso {
                     *foto = crate::paint::Bitmap::new(w as i32, sh as i32, 0);
                 }
                 for (d, s) in foto.px.chunks_exact_mut(w.max(1)).zip(px.chunks(stride.max(1))) {
-                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | 0xFF00_0000);
+                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | opaco);
                 }
             })
         });

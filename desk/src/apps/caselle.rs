@@ -133,6 +133,10 @@ impl Casella {
 }
 
 impl Caselle {
+    /// C'è una casella nel foglio: le lettere sono sue.
+    pub fn nel_foglio(&self) -> bool {
+        self.n > 0
+    }
     /// Da chiamare prima e dopo il disegno dei comandi.
     pub fn inizio(&mut self) {
         self.n = 0;

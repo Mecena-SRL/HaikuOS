@@ -399,6 +399,13 @@ impl Cmds<'_> {
         self.put(&[11, seg, k[0], k[1], parola.len() as u8]);
         self.put(parola);
     }
+    /// Una cosa appena fatta (record 17): il sistema la dice con «Annulla», che manda la voce `id`.
+    #[allow(dead_code)]
+    pub fn fatto(&mut self, id: u16, n: u8, frase: &[u8]) {
+        let k = id.to_le_bytes();
+        self.put(&[17, k[0], k[1], n, frase.len() as u8]);
+        self.put(frase);
+    }
     pub fn sep(&mut self) {
         self.put(&[3]);
     }

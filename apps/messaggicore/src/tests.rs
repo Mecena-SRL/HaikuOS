@@ -850,3 +850,51 @@ fn data_breve_oltre_un_giorno() {
     assert_eq!(super::when(5000 * 1440, 4 * 1440 + 90), "5 gen");
     assert_eq!(super::when(1440 + 5, 1440), "00:00");
 }
+
+#[test]
+fn invito_incollato_arrivato_e_gruppo_dall_elenco() {
+    let (mut a, mut b, mut c) = (person(1), person(2), person(3));
+    // Incollato in Cerca + Invio: nasce la chat cifrata; l'invito arrivato per SMS si tocca.
+    let inv = b.invite().unwrap();
+    type_(&mut a, &inv);
+    a.key(13);
+    assert_eq!(a.cur().unwrap().chan, Chan::Trama);
+    type_(&mut a, "/nome Bruno");
+    a.key(13);
+    assert_eq!(a.cur().unwrap().name, "Bruno");
+    let sms = format!("Scrivimi qui: {}", c.invite().unwrap());
+    a.receive(Chan::Sms, "+39333", "Carla", &sms);
+    let id = a.chats.iter().find(|c| c.peer == "+39333").unwrap().id;
+    a.open(id);
+    paint(&mut a);
+    let (r, _) = *a.hits.iter().find(|h| matches!(h.1, Hit::Invito(_))).expect("carta dell'invito");
+    a.key(K_CLICK | ((r[0] + 2) as u32) << 12 | (r[1] + 2) as u32);
+    assert_eq!((a.cur().unwrap().chan, a.cur().unwrap().name.as_str()), (Chan::Trama, "Carla"));
+    // Nuovo gruppo: si scelgono le due persone cifrate e Invio.
+    a.menu(13);
+    assert_eq!(a.rows.len(), 2, "{:?} {:?}", a.picking, a.chats.iter().map(|c| (c.chan, c.peer.len(), c.name.clone())).collect::<Vec<_>>());
+    for n in 0..2 {
+        paint(&mut a);
+        let (r, _) = *a.hits.iter().find(|h| h.1 == Hit::Row(n)).unwrap();
+        a.key(K_CLICK | ((r[0] + 40) as u32) << 12 | (r[1] + 5) as u32);
+    }
+    a.key(13);
+    assert_eq!(a.cur().unwrap().members.len(), 2);
+    // Il nome nuovo arriva a tutti col messaggio seguente; chi esce sparisce dagli elenchi.
+    type_(&mut a, "/nome Gita");
+    a.key(13);
+    type_(&mut a, "ciao");
+    a.key(13);
+    deliver(&mut a, &mut [&mut b, &mut c]);
+    b.accept();
+    c.accept();
+    let g = b.chats.iter().position(|x| x.peer.starts_with("g:")).expect("gruppo da B");
+    assert_eq!((b.chats[g].name.as_str(), b.chats[g].members.len()), ("Gita", 2));
+    assert!(!b.news.is_empty(), "B è avvisato");
+    let gid = b.chats[g].id;
+    b.open(gid);
+    b.menu(14);
+    deliver(&mut b, &mut [&mut a, &mut c]);
+    let g = a.chats.iter().find(|x| x.peer.starts_with("g:")).unwrap();
+    assert_eq!(g.members.len(), 1, "B non c'è più");
+}

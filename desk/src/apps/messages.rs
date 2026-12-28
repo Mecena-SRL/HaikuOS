@@ -257,6 +257,14 @@ impl Messages {
     }
 }
 
+impl Messages {
+    fn to_clip(&mut self, cx: &mut Ctx) {
+        if let Some(t) = self.c.copy.take() {
+            *cx.clip = t;
+        }
+    }
+}
+
 impl App for Messages {
     fn go(&mut self, to: &str) {
         self.c.go(to);
@@ -393,6 +401,9 @@ impl App for Messages {
         for (peer, text) in news {
             self.c.receive(Chan::Sms, &peer, &peer, &text);
         }
+        for (title, body) in core::mem::take(&mut self.c.news) {
+            cx.reqs.push(Req::Notify { app: AppKind::Messages, title, body });
+        }
         self.pump();
         if self.changed && self.c.compose.is_empty() {
             self.changed = false;
@@ -429,9 +440,19 @@ impl App for Messages {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Incolla: il testo entra dove si sta scrivendo (messaggio o Cerca).
+        if m.ctrl && k == Key::Char('v') {
+            let text = cx.clip.clone();
+            for c in text.chars().take(1000) {
+                // Un a capo incollato non deve far partire il messaggio.
+                self.send(if c.is_control() { ' ' } else { c } as u32);
+            }
+            return true;
+        }
         let f = self.d.fuoco();
         let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
+        self.to_clip(cx);
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -469,6 +490,7 @@ impl App for Messages {
             let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
             self.d.segui(f, cx.reqs);
+            self.to_clip(cx);
         }
     }
 }

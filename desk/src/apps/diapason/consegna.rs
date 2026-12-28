@@ -57,6 +57,13 @@ pub struct Lavoro {
     pub come: Come,
 }
 
+impl Lavoro {
+    /// Quanto peserà; le note non pesano.
+    pub(super) fn byte(&self, s: &Song) -> u64 {
+        if self.mix == Mix::Note { 0 } else { self.come.byte(s, self.parte) }
+    }
+}
+
 pub(super) struct Aperto {
     pub l: Lavoro,
     pub u: Uscita,
@@ -159,7 +166,7 @@ const SCELTE: [(Sym, &str, &str); 4] = [
     (Sym::Music, "La canzone", "Leggera, si apre ovunque"),
     (Sym::Disk, "Alla massima qualità", "Per lo stereo e per i negozi di musica"),
     (Sym::MicOff, "La base", "Senza voce, per cantarci sopra"),
-    (Sym::Coro, "Le tracce", "Per chi la mixa o la suona con te"),
+    (Sym::Coro, "Le tracce", "Con le note, per chi la mixa o la continua altrove"),
 ];
 
 /// Un nome che può stare in una cartella.
@@ -203,16 +210,17 @@ impl Diapason {
                 let n = (0..=i).filter(|&i| self.song.ha(Mix::Traccia(i), (0, u32::MAX))).count();
                 format!("{t}, {}/{n:02} {}", dice("tracce"), pulito(&self.song.tracks[i].name))
             }
+            Mix::Note => format!("{t}, {}/{}", dice("tracce"), dice("Note")),
             Mix::Film(g) => format!("{t}, {}/{}", dice("film"), dice(["Ritmo", "Gli altri strumenti", "Voci"][g as usize % 3])),
         };
         if !parte.is_empty() {
             nome += &format!(", {}", pulito(parte));
         }
-        Lavoro { nome: nome + if come.mp3 { ".mp3" } else { ".wav" }, mix, parte: tick, come }
+        Lavoro { nome: nome + if mix == Mix::Note { ".mid" } else if come.mp3 { ".mp3" } else { ".wav" }, mix, parte: tick, come }
     }
-    /// Uno per traccia.
+    /// Uno per traccia, e le note di tutte.
     pub(super) fn separate(&self) -> Vec<Mix> {
-        (0..self.song.tracks.len()).map(Mix::Traccia).collect()
+        (0..self.song.tracks.len()).map(Mix::Traccia).chain([Mix::Note]).collect()
     }
     /// I file di una delle quattro scelte.
     fn lavori(&self, k: u8) -> Vec<Lavoro> {
@@ -560,7 +568,7 @@ impl Diapason {
                 draw_sym(p, cx.icons, Sym::Check, Rect::new(r.r() - 16, y + 18, 16, 16), b.ink);
             }
             if !v.is_empty() {
-                let peso = grande(v.iter().map(|l| l.come.byte(&self.song, l.parte)).sum());
+                let peso = grande(v.iter().map(|l| l.byte(&self.song)).sum());
                 let peso = if v.len() > 1 { format!("{}, {peso}", quanti(v.len())) } else { peso };
                 let pw = p.width_raw(b.t[1], &peso, Face::Ui, Weight::Regular);
                 b.vero(p, Rect::new(r.r() - 30 - pw, y, pw + 2, 52), 1, &peso, b.ink3, false);
@@ -748,8 +756,13 @@ mod tests {
         // Le tracce, una per una, nella loro cartella: lunghe uguali.
         premi(&mut d, id, Cosa::Scelta(3));
         let v = salva(&mut d);
-        assert_eq!((v.len(), &*v[0].1), (2, "Sale, tracce/01 Chitarra.wav"));
-        assert!(v.iter().all(|f| d.fs.node(f.0).size == d.fs.node(v[0].0).size));
+        assert_eq!((v.len(), &*v[0].1, &*v[2].1), (3, "Sale, tracce/01 Chitarra.wav", "Sale, tracce/Note.mid"));
+        assert_eq!(d.fs.node(v[1].0).size, d.fs.node(v[0].0).size);
+        // Le note sono un brano anche per chi le riceve: Musica le suona, Diapason le apre con i suoi strumenti.
+        let n = d.fs.node(v[2].0);
+        assert!(crate::app::apps_for_file(&n.kind, &n.name).starts_with(&[AppKind::Music, AppKind::Diapason]));
+        let a = Diapason::new(&d.fs, Some(v[2].0));
+        assert_eq!((a.song.tracks.len(), &*a.song.tracks[0].name, &*a.nome, a.file), (2, "Chitarra", "Note", None));
         let quanti = DISCO.lock().unwrap().len();
         // Lasciata a metà.
         premi(&mut d, id, Cosa::Scelta(1));
