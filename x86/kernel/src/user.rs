@@ -1281,12 +1281,22 @@ fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
     // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
     // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
-    if matches!(op, 17 | 18 | 20) {
+    if matches!(op, 17 | 18 | 20 | 22) {
         let at = 1 + d.first().copied().unwrap_or(0) as usize;
         let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
         let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));
+        let punto = d.get(at + 12..at + 20).and_then(|x| <[u8; 8]>::try_from(x).ok());
         d.truncate(at);
-        if op == 17 {
+        if op == 22 {
+            // Alla scrivania vanno il punto e quanto ne serve.
+            let Some(punto) = punto else { return iso_answer(prog, None) };
+            d.extend_from_slice(&punto);
+            d.extend_from_slice(&n.to_le_bytes());
+            if n > 0 {
+                // SAFETY: solo il core 0 (ciclo della scrivania).
+                unsafe { (*addr_of_mut!(BULK))[prog as usize] = Some((va, n)) };
+            }
+        } else if op == 17 {
             // SAFETY: solo il core 0 (ciclo della scrivania).
             unsafe { (*addr_of_mut!(BULK))[prog as usize] = Some((va, n)) };
         } else {
