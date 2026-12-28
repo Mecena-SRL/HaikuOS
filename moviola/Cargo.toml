@@ -1,0 +1,10 @@
+[package]
+name = "haiku-moviola"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Il cuore di Moviola: il film, i gesti di montaggio, il diario (docs/moviola.md). Puro: niente finestra, niente sistema.
+[dependencies]
+
+[workspace]
