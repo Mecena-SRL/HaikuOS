@@ -54,3 +54,25 @@ fn testo_firma_e_moduli() {
     assert!(ink(20, 20, 180, 40) > 50 && ink(20, 70, 30, 80) == 100 && ink(20, 100, 120, 116) > 40 && ink(20, 168, 120, 172) > 90, "{} {} {} {}", ink(20, 20, 180, 40), ink(20, 70, 30, 80), ink(20, 100, 120, 116), ink(20, 168, 120, 172));
     assert!(p.text.contains("Ciao (mondo)"), "{}", p.text);
 }
+
+#[test]
+fn riordina_togli_e_unisci() {
+    let pdf = |words: &[&str]| {
+        let mut s = format!("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count {}/MediaBox[0 0 200 100]/Resources<</Font<</F 3 0 R>>>>/Kids[", words.len());
+        (0..words.len()).for_each(|i| s.push_str(&format!("{} 0 R ", 4 + i * 2)));
+        s.push_str("]>>endobj\n3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n");
+        for (i, w) in words.iter().enumerate() {
+            let c = format!("BT /F 20 Tf 20 40 Td ({w}) Tj ET");
+            s.push_str(&format!("{} 0 obj<</Type/Page/Parent 2 0 R/Contents {} 0 R>>endobj\n{} 0 obj<</Length {}>>\nstream\n{c}\nendstream endobj\n", 4 + i * 2, 5 + i * 2, 5 + i * 2, c.len()));
+        }
+        s.push_str("trailer<</Root 1 0 R>>\n%%EOF\n");
+        Doc::open(s.into_bytes(), "").unwrap()
+    };
+    let (a, b) = (pdf(&["uno", "segreto", "tre"]), pdf(&["quattro"]));
+    let out = haiku_pdf::compose(&[&a, &b], &[(0, 2, 90), (0, 0, 0), (1, 0, 0)]).unwrap();
+    // La pagina tolta non resta nel file.
+    assert!(!out.windows(7).any(|w| w == b"segreto"));
+    let d = Doc::open(out, "").unwrap();
+    assert_eq!((d.pages(), d.size(0), d.size(1)), (3, (100.0, 200.0), (200.0, 100.0)));
+    assert_eq!([0, 1, 2].map(|p| d.letters(p).0), ["tre", "uno", "quattro"]);
+}

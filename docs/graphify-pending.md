@@ -677,6 +677,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
 - 2026-12-28 Ottone (platformer) e Kart in finestra: `apps/ottone`, `apps/kart`, `AppKind::{Ottone,Kart}`; tasti rilasciati alle app a pixel (`iso.rs::su`, `Gioco::su`).
 - 2026-12-28 Moviola, giro 14 e ultimo: `design/banco/moviola-{indice,gruppo,storia,comandi}.js` (`guaiIx`, `vediA`, `vediM`; `M.gruppi` e `c.gp`, `c.pv` le prove, il velo; `cheSt`, `menoSt`, `V.rami`; `PAROLE_KO`, `cercaKo`, `V.tasKo`, `V.botKo`, `V.mieKo`), sedici film e testi in `moviola-studio-14.js`, 35 gesti in `moviola-mostra.js`, «Da decidere» (`CONTANO`, `DOMANDE`) in `moviola-studio-pagina.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#indice.
+- 28/12 Anteprima: pagine (`pdfcore/src/pages.rs`, `compose`), op 18 per scrivere i PDF, immagini e PDF in finestre distinte (`desk.rs`).
 - 28/12: `apps/avventura` (nuova): `games/rpg` come app in finestra con `apps/gioco.rs` (salvataggio della posizione e della squadra), in «Giochi».
 - 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
 

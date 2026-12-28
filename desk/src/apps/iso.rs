@@ -787,7 +787,8 @@ impl Iso {
             // 17: il file intero, dritto nella memoria dell'app (i PDF).
             1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
-            2 if off <= bytes.len() + self.resto.len() => {
+            // 18: lo stesso, dalla memoria dell'app in un colpo solo (i PDF).
+            2 | 18 if off <= bytes.len() + self.resto.len() => {
                 // `resto`: la lettera che il pezzo di prima ha spezzato a metà.
                 let resto = core::mem::take(&mut self.resto);
                 let mut v = if off <= bytes.len() { bytes[..off].to_vec() } else if off == bytes.len() + resto.len() { [bytes, &resto[..]].concat() } else { return None };
