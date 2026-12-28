@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 20] = [
+pub const PROGS: [Prog; 22] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -52,6 +52,8 @@ pub const PROGS: [Prog; 20] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -111,6 +113,8 @@ const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 pub const APP_IDS: u16 = 4000;
 /// «Indietro» quando è su il riproduttore intero: è del sistema, non dell'app.
 const GIU: u16 = APP_IDS - 1;
+/// Voci di «Manda a…»: 13 numeri da qui.
+const MANDA: u16 = 3800;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -286,6 +290,9 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// «Manda a…»: le conversazioni del menu aperto.
+    persone: [u32; 12],
+    chiedi: Option<Chiede>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
@@ -329,7 +336,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, persone: [0; 12], chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -734,7 +741,19 @@ impl Iso {
             let f = *self.files.get((h as usize).checked_sub(1)?)?;
             let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
             crate::messaggi_dati::share(name, data);
-            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            // La persona la sceglie qui, da un menu del sistema: l'app non vede la rubrica. Senza conversazioni
+            // si apre Messaggi, come prima.
+            let persone = crate::messaggi_dati::persone(12);
+            if persone.is_empty() {
+                cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            } else {
+                let mut v: alloc::vec::Vec<_> = persone.into_iter().enumerate().map(|(k, (id, nome))| {
+                    self.persone[k] = id;
+                    crate::app::MenuItem::vera(alloc::format!("Manda a {nome}"), MANDA + k as u16)
+                }).collect();
+                v.push(crate::app::MenuItem::new("Altra conversazione…", "", MANDA + 12));
+                self.chiedi = Some(Chiede::Menu(v, self.at.0 + 160, self.at.1 + 8));
+            }
             return Some(alloc::vec::Vec::new());
         }
         if op == 7 {
@@ -953,6 +972,9 @@ impl App for Iso {
             }
         }
     }
+    fn chiede(&mut self) -> Option<Chiede> {
+        self.chiedi.take()
+    }
     fn chiede_permessi(&self) -> bool {
         self.ask != 0
     }
@@ -1094,7 +1116,13 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
+            if let Some(&chat) = self.persone.get(k as usize) {
+                crate::messaggi_dati::share_to(chat);
+            }
+            return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+        }
         match id.checked_sub(APP_IDS) {
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
@@ -1151,6 +1179,12 @@ impl App for Iso {
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
     }
+    /// Il tasto tornato su, alle app a bitmap: i giochi vogliono sapere cosa è tenuto.
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, m: Mods) {
+        if let Some(c) = k.and_then(|k| code(k, m)).filter(|_| self.info().pix && self.d.sys && self.ask == 0) {
+            self.send(KEY_SYS | c & 0x00FF_FFFF);
+        }
+    }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         if self.info().pix && self.d.sys && self.ask == 0 {
             self.pix.ptr = None;
@@ -1176,14 +1210,15 @@ impl App for Iso {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         if self.player.intero() {
             // Il dito che tira giù lo abbassa.
             if d > 0 {
                 self.player.chiudi();
             }
         } else if self.d.sys {
-            self.send(rotella(x - self.at.0, d));
+            // Il bit 8: con Ctrl, o pizzico.
+            self.send(rotella(x - self.at.0, d) | (cx.ctrl as u32) << 8);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {

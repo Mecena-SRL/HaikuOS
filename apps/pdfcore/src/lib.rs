@@ -7,6 +7,7 @@ extern crate alloc;
 mod canvas;
 mod color;
 mod crypt;
+mod edit;
 mod filter;
 mod font;
 mod glyphs;
@@ -14,6 +15,7 @@ mod image;
 mod names;
 mod obj;
 mod render;
+mod write;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -25,6 +27,7 @@ use obj::{get, Dict, File, Obj};
 use render::{then, Matrix, Render};
 
 pub use canvas::Canvas as Pixmap;
+pub use edit::{Field, Kind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -149,6 +152,11 @@ impl Doc {
 
     pub fn pages(&self) -> usize {
         self.pages.len()
+    }
+
+    /// I byte del file.
+    pub fn data(&self) -> &[u8] {
+        &self.file.data
     }
 
     /// Larghezza e altezza della pagina in punti, già ruotata.

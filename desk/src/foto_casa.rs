@@ -72,9 +72,9 @@ pub fn miniatura(fs: &mut Fs) -> Option<(u64, Vec<u8>)> {
 
 /// Una riga di testo coi dati dello scatto (campi separati da tabulazioni, vuoti se mancano) e poi il JPEG.
 fn scrivi((w, h): (u32, u32), m: &PhotoMeta, mini: &[u8]) -> Vec<u8> {
-    let due = |v: Option<(u32, u32)>| v.map_or_default(|(a, b)| format!("{a} {b}"));
+    let due = |v: Option<(u32, u32)>| v.map(|(a, b)| format!("{a} {b}")).unwrap_or_default();
     let pulito = |s: &str| s.replace(['\t', '\n'], " ");
-    let shot = m.shot.map_or_default(|(y, mo, d, h, mi)| format!("{y} {mo} {d} {h} {mi}"));
+    let shot = m.shot.map(|(y, mo, d, h, mi)| format!("{y} {mo} {d} {h} {mi}")).unwrap_or_default();
     let mut out = format!(
         "{w} {h}\t{}\t{}\t{shot}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         pulito(&m.make),
@@ -82,9 +82,9 @@ fn scrivi((w, h): (u32, u32), m: &PhotoMeta, mini: &[u8]) -> Vec<u8> {
         due(m.exposure),
         due(m.fnumber),
         due(m.focal),
-        m.iso.map_or_default(|v| format!("{v}")),
-        m.gps.map_or_default(|(a, b)| format!("{a} {b}")),
-        m.alt.map_or_default(|v| format!("{v}")),
+        m.iso.map(|v| format!("{v}")).unwrap_or_default(),
+        m.gps.map(|(a, b)| format!("{a} {b}")).unwrap_or_default(),
+        m.alt.map(|v| format!("{v}")).unwrap_or_default(),
     )
     .into_bytes();
     out.extend_from_slice(mini);

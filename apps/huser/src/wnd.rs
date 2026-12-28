@@ -222,6 +222,7 @@ unsafe fn screen(h: Hwnd) {
         HaikuWindow(h as u32, 2, text.as_ptr() as usize, text.len());
         st(|s| { if let Some(w) = s.wnds.get_mut(h) { w.open = true; } moved(s, h) });
         menu::bar(h);
+        drag::known(h);
     } else {
         HaikuWindow(h as u32, 1, 0, 0);
         st(|s| if let Some(w) = s.wnds.get_mut(h) { w.open = false; });
@@ -392,6 +393,7 @@ unsafe fn kill(h: Hwnd) {
         s.caret = s.caret.filter(|c| c.wnd != h);
         s.epoch = s.epoch.wrapping_add(1);
         msg::forget(s, h);
+        drag::gone(s, h);
     });
 }
 
@@ -955,7 +957,6 @@ w! {
     fn ClipCursor(_r: *const Rect) -> i32 { 1 }
     fn TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { st(|s| if (*p).1 & 2 != 0 { s.leave = if (*p).1 & 0x8000_0000 != 0 { 0 } else { (*p).2 } }); 1 }
     fn _TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { TrackMouseEvent(p) }
-    fn DragDetect(_h: Hwnd, _p: u64) -> i32 { 0 }
 
     // ---- Schermo ----
     fn GetSystemMetrics(i: i32) -> i32 {
