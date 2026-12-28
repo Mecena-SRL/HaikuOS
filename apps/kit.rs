@@ -284,6 +284,22 @@ impl Cmds<'_> {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
     }
+    /// Riga di un elenco (comando 14, pezzo 2, lo stesso `lato::Voce` di File): segno, nome (dell'utente),
+    /// coda a destra; `scelta` accesa.
+    #[allow(dead_code)]
+    pub fn riga(&mut self, r: [u16; 4], seg: u8, nome: &[u8], coda: &[u8], scelta: bool) {
+        let n = nome.len().min(200);
+        if self.n + 15 + n + coda.len() <= self.b.len() {
+            self.put(&[14, 2]);
+            for v in r {
+                self.put(&v.to_le_bytes());
+            }
+            self.put(&[seg, 0, 2 | scelta as u8, n as u8]);
+            self.put(&nome[..n]);
+            self.put(&[coda.len() as u8]);
+            self.put(coda);
+        }
+    }
     /// Niente da mostrare (record 16, `ui::vuoto`): segno, che cosa manca, una frase; in mezzo alla zona.
     #[allow(dead_code)]
     pub fn vuoto(&mut self, r: [u16; 4], seg: u8, titolo: &str, frase: &str) {

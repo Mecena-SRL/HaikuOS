@@ -7618,3 +7618,28 @@ fn schermo_che_si_blocca_da_solo_e_rotella_naturale() {
     let x = { e.pointer(100, 100); e.event(Event::Motion(1, 0)); e.event(Event::Motion(1, 0)); e.mx };
     assert_eq!(x, 101, "a metà velocità due passi fanno un punto");
 }
+
+#[test]
+fn nelle_impostazioni_le_frecce_scorrono_oltre_l_ultima_riga() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Settings, None);
+    d.key(Key::Esc, Mods::NONE);
+    let tasti = haiku_desk::apps::settings::pane_names().position(|n| n == "Tasti").unwrap() as u16;
+    d.menu_action(1000 + tasti);
+    let mut b = vec![0u32; 1280 * 800];
+    let mut foto = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut b, 1280);
+        b.clone()
+    };
+    for _ in 0..3 {
+        d.key(Key::Down, Mods::NONE);
+        foto(&mut d);
+    }
+    let prima = foto(&mut d);
+    for _ in 0..4 {
+        d.key(Key::Down, Mods::NONE);
+        foto(&mut d);
+    }
+    assert!(prima != foto(&mut d), "l'elenco delle scorciatoie si legge anche da tastiera");
+}

@@ -6,9 +6,12 @@ cd "$(dirname "$0")"
 # Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
 x86="-C relocation-model=pie -Zcf-protection=branch"
 arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
-for app in ciao punto calc orologio dizionario calendario contatti posta telefono strumenti-iso testo foto musica anteprima; do
+for app in ciao punto calc orologio dizionario calendario contatti posta telefono strumenti-iso testo foto musica anteprima archivi; do
     for t in x86_64 aarch64; do
         if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
+        # Archivi: AES senza istruzioni vettoriali (le app isolate sono senza virgola mobile), e solo x86-64:
+        # ARM64 tiene le app in pagine troppo piccole per lui.
+        if [ "$app" = archivi ]; then [ "$t" = aarch64 ] && continue; f="$f --cfg aes_force_soft"; fi
         # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
         std=""
         if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
