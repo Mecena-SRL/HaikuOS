@@ -84,6 +84,12 @@ massimo 256 MB) che resta al sistema, e l'app vede lo spazio vero. In memoria ci
 scrive è al sicuro ogni 10 secondi e quando si chiude. Svuotando il Cestino se ne va con l'app. Un'app aperta senza installarla
 tiene tutto in memoria. Prova: `SCRIVI=… RILEGGI=… x86/scripts/test-app-linux.sh busybox-static`, `files::tests::sul_disco`.
 
+**Aperta due volte, l'app è una sola.** Aprire di nuovo un'app Linux con le finestre che gira già, con un file o senza, avvia il suo
+comando un'altra volta **dentro la stessa sessione** (`Session::again`): come su Linux, decide lei se passare il file a chi c'era
+(Firefox apre una linguetta, LibreOffice un documento) o aprire un'altra finestra. Due sessioni separate scriverebbero sullo stesso
+profilo. L'app finisce quando ha finito l'ultimo avviato. Prove: `riaperta` (`cushion/tests/linux.rs`), `app_riaperta`
+(`desk/tests/linux.rs`), il passo `n comando` di `cushion/tests/way.rs`.
+
 | Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
 |---|---|---|
 | htop, nano | 9 MB | 7 s |

@@ -4,7 +4,7 @@
 //! una data fissa e avanza col timer. Provata in QEMU ARM64 (parte, disegna, risponde al tocco, ma lenta:
 //! un fotogramma impiega secondi nell emulatore); su una macchina vera non è mai stata provata.
 use crate::multitouch::Contact;
-use crate::{fb, timer, vinput};
+use crate::{fb, snd, timer, vinput};
 use haiku_desk::input::Event;
 use haiku_desk::{Desk, Time};
 
@@ -16,8 +16,18 @@ fn clock(secs: u64) -> Time {
 
 pub fn run(mut tablet: vinput::VInput) -> ! {
     haiku_desk::sysinfo::set(crate::sysinfo);
+    haiku_desk::suono::set_apri(snd::open);
+    haiku_desk::porte::set(&snd::PORTS);
     let mut d = Desk::new(fb::W as i32, fb::H as i32, 256);
     d.set_time(clock(0));
+    // Musica con un brano vero (`test-audio.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
+    #[cfg(feature = "audio-test")]
+    let mut prova = {
+        let b = include_bytes!("../../prisma/tests/data/nota.m4a");
+        let f = d.fs.add(d.fs.downloads, "Collaudo.m4a", haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+        d.open_file(f);
+        true
+    };
     // Si dipinge in RAM: sullo schermo si vedrebbero i disegni a metà.
     let (screen, mut px) = (fb::pixels(), alloc::vec![0u32; fb::W * fb::H]);
     let freq = timer::freq().max(1);
@@ -25,8 +35,20 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
     let mut next = 0u32;
     let mut last_sec = u64::MAX;
     let mut moved = true;
+    // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve.
+    let mut voce: Option<snd::Out> = None;
     loop {
         crate::cpumk::organize();
+        snd::poll();
+        snd::volume(d.media.volume);
+        if d.voce_attiva() {
+            voce = voce.or_else(snd::Out::new);
+            if let Some(c) = voce.as_mut() {
+                c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
+            }
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
+        }
         tablet.poll(&mut |c| {
             moved = true;
             match *c {
@@ -50,6 +72,11 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
             d.set_time(clock(sec));
         }
         let dirty = d.tick(ms);
+        #[cfg(feature = "audio-test")]
+        if prova && d.media.pos > 9_000 {
+            prova = false;
+            kprintln!(&alloc::format!("[ok] Musica: {} a {} ms", d.media.title, d.media.pos));
+        }
         if dirty || moved {
             for r in d.frame(&mut px, fb::W) {
                 for a in (r.y..r.b()).map(|y| y as usize * fb::W + r.x as usize) {

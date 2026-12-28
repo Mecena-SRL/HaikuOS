@@ -106,14 +106,17 @@ impl Uscita {
         let w: Vec<_> = (0..self.formato.parole()).map(|k| mem.at(posto + k)).collect();
         self.formato.leggi(g, &w).map(|v| v.bits())
     }
-    /// Scrive un pixel. I valori fuori dalla maschera restano quelli che erano, bit per bit.
-    pub fn scrivi<'a>(&self, g: &'a Writer, mem: Buf<'a>, posto: U<'a>, c: [F<'a>; 4]) {
-        for (k, (w, bit)) in self.formato.scrivi(g, c.map(|v| v.bits()), self.maschera).into_iter().enumerate() {
-            let p = posto + k as u32;
+    /// Le parole di un pixel di quel colore, e i bit che cambiano: quelli fuori dalla maschera restano com'erano.
+    pub fn parole<'a>(&self, g: &'a Writer, c: [F<'a>; 4]) -> Vec<(U<'a>, u32)> {
+        self.formato.scrivi(g, c.map(|v| v.bits()), self.maschera)
+    }
+    pub fn metti<'a>(&self, mem: Buf<'a>, posto: U<'a>, parole: &[(U<'a>, u32)]) {
+        for (k, (w, bit)) in (0..).zip(parole) {
+            let p = posto + k;
             if self.maschera == 15 {
-                mem.put(p, w);
-            } else if bit != 0 {
-                mem.put(p, mem.at(p) & !bit | w);
+                mem.put(p, *w);
+            } else if *bit != 0 {
+                mem.put(p, mem.at(p) & !bit | *w);
             }
         }
     }

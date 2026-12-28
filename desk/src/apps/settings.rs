@@ -6,7 +6,7 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -52,7 +52,7 @@ const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
     (Pane::Dock, Sym::Dock, "Orizzonte", "Barra, Indice, fogli aperti"),
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
-    (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
+    (Pane::Keys, Sym::Keyboard, "Tasti", "Mouse e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
     (Pane::Sound, Sym::Volume, "Suono", "Volume, uscita e microfono"),
     (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
@@ -74,12 +74,12 @@ pub const PANE_WORDS: [&str; 18] = [
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi",
-    "schermo testo carattere dimensione forma telefono tablet console risoluzione",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella",
+    "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
     "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
-    "password persone utenti sicurezza",
+    "password persone utenti sicurezza blocco blocca schermo inattività",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
@@ -92,6 +92,15 @@ pub const PANE_WORDS: [&str; 18] = [
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
 pub fn pane_names() -> impl Iterator<Item = &'static str> {
     PANES.iter().map(|p| p.2)
+}
+
+/// Dopo quanto lo schermo si blocca da solo, in minuti.
+const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
+
+/// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
+fn allarga(c: Rect, area: Rect) -> Rect {
+    let l = (c.x - area.x - 170).clamp(0, 200);
+    Rect::new(c.x - l, c.y, c.w + l, c.h)
 }
 
 /// Atmosfere (docs/carta-e-luce.md §3): luce, accento e sfondo insieme.
@@ -154,7 +163,8 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale";
+    Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
 }
@@ -757,6 +767,8 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            182 => c.naturale = !c.naturale,
+            183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
@@ -778,6 +790,8 @@ impl Settings {
             101 => c.dock_size = 32 + v * 48 / 1000,
             102 => c.text_pct = 100 + v * 100 / 1000,
             104 => return (cx.media.volume, cx.media.muto) = (v, 0),
+            105 => return *cx.brightness = 150 + v * 850 / 1000,
+            106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -827,6 +841,12 @@ impl Settings {
         let q = Rect::new(r.x, r.y + (r.h - 28) / 2, r.w, 28);
         let parole: Vec<&str> = opts.iter().map(|o| o.0).collect();
         let sel = opts.iter().position(|o| o.2).unwrap_or(opts.len());
+        // Finestra stretta: un pulsante con la scelta di adesso, che passa alla successiva.
+        if parole.len() > 1 && parole.iter().map(|t| p.text_w(cx.th.fs, t) + 12).sum::<i32>() > r.w {
+            let b = Rect::new(r.r() - 120.min(r.w), q.y + 1, 120.min(r.w), 26);
+            ui::button(p, b, parole[sel.min(parole.len() - 1)], false, cx.th);
+            return self.hit(b, opts[(sel + 1) % opts.len()].1, false);
+        }
         for (z, o) in ui::segmenti(p, q, &parole, sel, cx.mouse, cx.th).into_iter().zip(opts) {
             self.hit(z, o.1, o.2);
         }
@@ -1008,6 +1028,30 @@ impl Settings {
             }
             y = sotto;
         } else {
+            // Suggerimenti: solo quando qualcosa non va, con il bottone che porta alla cura.
+            let mut sug: Vec<(&str, String, Pane)> = Vec::new();
+            if matches!(self.updates.status, Status::Available(_) | Status::Ready(_)) {
+                sug.push(("Aggiornamento pronto", updates::describe(&self.updates.status), Pane::Updates));
+            }
+            if crate::net::schede().is_empty() {
+                sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), Pane::Network));
+            }
+            let vecchie = cx.fs.prunable();
+            if vecchie >= 50 {
+                sug.push(("Versioni vecchie da togliere", format!("{vecchie} occupano spazio"), Pane::Disks));
+            }
+            if !sug.is_empty() {
+                let rh = gruppo::alta(&th);
+                let g = gruppo::riquadro(p, area.x, y, area.w, sug.len() as i32, rh, &th);
+                for (k, (l, sub, pn)) in sug.iter().enumerate() {
+                    let r = Rect::new(area.x, g.y + k as i32 * rh, area.w, rh);
+                    let c = gruppo::riga(p, cx.icons, r, &Riga::new(*l, sub.as_str()).fine(Fine::Posto(96)), &th);
+                    let b = Rect::new(c.r() - 96, c.y + (c.h - 26) / 2, 96, 26);
+                    ui::button(p, b, "Risolvi", true, &th);
+                    self.hit(b, 1000 + *pn as u16, false);
+                }
+                y = g.b() + 14;
+            }
             let (tw_min, h) = if small { (180, th.row_h + 18) } else { (200, 40 + th.fs + th.fs_small + 28) };
             let cols = ((area.w + 14) / (tw_min + 14)).max(1);
             self.cols = cols as usize;
@@ -1076,24 +1120,6 @@ impl Settings {
                 for k in 0..8 {
                     self.quick(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), k);
                 }
-                // Suggerimenti: solo quando qualcosa non va, con il bottone che porta alla cura.
-                let mut sug: Vec<(&str, String, u16)> = Vec::new();
-                if crate::net::schede().is_empty() {
-                    sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), 1000 + Pane::Network as u16));
-                }
-                let vecchie = cx.fs.prunable();
-                if vecchie > 0 {
-                    sug.push(("Versioni vecchie da togliere", format!("{vecchie} occupano spazio"), 1000 + Pane::Disks as u16));
-                }
-                if !sug.is_empty() {
-                    let g = group!(sug.len() as i32);
-                    for (k, (l, sub, id)) in sug.iter().enumerate() {
-                        let c = line!(g, k as i32, l, sub);
-                        let b = Rect::new(c.r() - 90.min(c.w), c.y + (c.h - 26) / 2, 90.min(c.w), 26);
-                        ui::button(p, b, "Risolvi", true, &th);
-                        self.hit(b, *id, false);
-                    }
-                }
             }
             Pane::Appearance => {
                 let (w, h) = cards(3);
@@ -1133,7 +1159,7 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
                 let c = line!(g, 0, "Barre e isole", "In alto e in basso");
-                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                self.choice(p, cx, allarga(c, area), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto", 40);
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
                 let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto", 40);
@@ -1145,34 +1171,45 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
             }
             Pane::Dock => {
-                let g = group!(4);
-                let c = line!(g, 0, "Posizione", "");
+                // Come KDE: si vedono solo le voci che valgono per la posizione scelta.
+                let oriz = cfg.dock == DockPos::Horizon;
                 let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
-                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Orizzonte", 28, cfg.dock == DockPos::Horizon), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
-                let c = line!(g, 1, "Staccato dai bordi", "Barra fluttuante con margine", 40);
-                self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
-                let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro", 40);
-                self.toggle_at(p, cx, c, cfg.dock_start, 71);
-                let c = line!(g, 3, "Dimensione", "");
-                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
-                let g = group!(2);
-                let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore", 40);
-                self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = line!(g, 1, "Quanto ingrandire", "");
-                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
+                let g = group!(1 + i32::from(bottom) + 2 * i32::from(!oriz));
+                let mut k = 0;
+                let c = line!(g, k, "Posizione", "");
+                self.choice(p, cx, allarga(c, area), &[("Orizzonte", 28, oriz), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
+                if bottom {
+                    k += 1;
+                    let c = line!(g, k, "Staccato dai bordi", "Barra fluttuante con margine", 40);
+                    self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
+                }
+                if !oriz {
+                    let c = line!(g, k + 1, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro", 40);
+                    self.toggle_at(p, cx, c, cfg.dock_start, 71);
+                    let c = line!(g, k + 2, "Dimensione", "");
+                    self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
+                    let g = group!(2);
+                    let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore", 40);
+                    self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
+                    let c = line!(g, 1, "Quanto ingrandire", "");
+                    self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
+                }
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
-                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
-                let g = group!(5);
-                let c = line!(g, 4, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app", 40);
-                self.toggle_at(p, cx, c, cfg.nomi, 92);
-                let c = line!(g, 0, "Indicatore dei fogli aperti", "");
-                self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
-                let c = line!(g, 1, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento", 40);
-                self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
-                let c = line!(g, 2, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app", 40);
-                self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
-                let c = line!(g, 3, "Cestino nella barra", "", 40);
+                self.choice(p, cx, allarga(c, area), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
+                let g = group!(if oriz { 2 } else { 4 });
+                if oriz {
+                    let c = line!(g, 0, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app", 40);
+                    self.toggle_at(p, cx, c, cfg.nomi, 92);
+                } else {
+                    let c = line!(g, 0, "Indicatore dei fogli aperti", "");
+                    self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
+                    let c = line!(g, 2, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento", 40);
+                    self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
+                    let c = line!(g, 3, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app", 40);
+                    self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
+                }
+                let c = line!(g, 1, "Cestino nella barra", "", 40);
                 self.toggle_at(p, cx, c, cfg.dock_trash, 78);
                 p.text_fit(area.x + 4, y, th.fs_small, "Trascina un'icona della barra per riordinarla, fuori per toglierla", th.text2, area.w - 8, Weight::Regular);
                 y += th.fs + 12;
@@ -1213,9 +1250,13 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Keys => {
-                let g = group!(1);
+                let g = group!(3);
                 let c = line!(g, 0, "Mano", "Con la sinistra i tasti del mouse si scambiano");
                 self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
+                let c = line!(g, 1, "Velocità del puntatore", "");
+                self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
+                let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
+                self.toggle_at(p, cx, c, cfg.naturale, 182);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1234,18 +1275,20 @@ impl Settings {
                 }
             }
             Pane::Display => {
-                let g = group!(5);
+                let g = group!(6);
                 let c = line!(g, 0, "Risoluzione", "");
                 let s = format!("{} × {} {}", cx.screen.0, cx.screen.1, tr("punti"));
                 let sw = p.text_w(th.fs, &s);
                 p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
-                let c = line!(g, 1, "Forma", cx.forma.nome());
+                let c = line!(g, 1, "Luminosità", "");
+                self.slider(p, cx, c, (*cx.brightness - 150) * 1000 / 850, &format!("{}%", *cx.brightness / 10), 105);
+                let c = line!(g, 2, "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
-                let c = line!(g, 2, "Dimensione del testo", "");
+                let c = line!(g, 3, "Dimensione del testo", "");
                 self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
-                line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata", 0);
-                let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti", 40);
+                line!(g, 4, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata", 0);
+                let c = line!(g, 5, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti", 40);
                 self.toggle_at(p, cx, c, cfg.barra, 84);
             }
             Pane::Updates => {
@@ -1285,6 +1328,10 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
+                let g = group!(1);
+                let c = line!(g, 0, "Blocca lo schermo dopo", if cx.has_password { "Senza toccare niente" } else { "Vale quando c'è una password" });
+                let v: Vec<(&str, u16, bool)> = BLOCCHI.iter().enumerate().map(|(i, b)| (b.0, 183 + i as u16, cfg.blocco == b.1)).collect();
+                self.choice(p, cx, c, &v);
                 let g = group!(2);
                 let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
                 line!(g, 0, "Password di accesso", st, 0);
@@ -1470,14 +1517,6 @@ impl Settings {
                     let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * N_VIE + i) as u16, s.0 == ora)).collect();
                     // Cinque scelte: la zona si allarga verso l'etichetta, se c'è posto.
                     let largo = (area.w - c.w - 200).clamp(0, 134);
-                    // Finestra stretta (480×272, telefono): un pulsante con la scelta di adesso, che passa alla dopo.
-                    if c.w + largo < 300 {
-                        let i = ora as usize;
-                        let b = Rect::new(c.r() - 110.min(c.w), c.cy() - 13, 110.min(c.w), 26);
-                        ui::button(p, b, crate::vie::SCELTE[i].1, false, &th);
-                        self.hit(b, VIE + (k * N_VIE + (i + 1) % N_VIE) as u16, false);
-                        continue;
-                    }
                     self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
                 }
                 y = gruppo::nota(p, area.x, y, area.w, "Vale per le connessioni nuove. Con Cavo, Wi-Fi e VPN l'app usa solo quella: se manca, resta senza rete.", &th);
@@ -1740,7 +1779,9 @@ impl Settings {
             }
             return self.pw.key(k, m);
         }
-        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
+        let sul_campo = self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == 120));
+        if self.pane == Pane::Security && sul_campo && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;

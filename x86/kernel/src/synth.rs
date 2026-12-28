@@ -129,7 +129,7 @@ impl State {
 
     /// Fa partire i brani che hanno di che suonare. Senza memoria per i suoni partono lo stesso.
     fn start(&mut self) {
-        let short = crate::mem::heap_free() < SPARE;
+        let short = crate::sndhw::heap_free() < SPARE;
         let bank = &self.bank;
         for (id, miss) in self.songs.iter_mut().filter(|s| !s.1.is_empty()) {
             miss.retain(|&k| !short && !bank.iter().any(|b| b.0 == gm::base(k) && !b.1.is_empty()));
@@ -154,7 +154,7 @@ impl State {
                 let key = gm::base(k);
                 // Già fatto, o da cominciare: chi lo aspetta lo riceve a mano a mano.
                 let ready = self.bank.iter().find(|b| b.0 == key).map(|b| b.1.clone());
-                if ready.is_none() && crate::mem::heap_free() < SPARE {
+                if ready.is_none() && crate::sndhw::heap_free() < SPARE {
                     return;
                 }
                 self.each(|s| {
@@ -171,7 +171,7 @@ impl State {
             }
         };
         let arg = (key as usize) << 16 | n;
-        match (1..crate::idt::CPUS).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
+        match (1..crate::sndhw::CPUS).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
             Some(c) => {
                 smp::wake_one(c as u32);
                 self.job = Some((key, n, c));

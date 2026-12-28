@@ -40,7 +40,7 @@ fn main() {
             b.manda(&r);
             meglio.iter_mut().zip(TEMPI.lock().unwrap().iter()).for_each(|(m, t)| *m = t.0.min(*m));
         }
-        let ms: Vec<String> = meglio.iter().zip(["triangoli", "visibile", "vertici", "colori"]).map(|(t, n)| format!("{n} {:.2}", *t as f64 / 1e6)).collect();
+        let ms: Vec<String> = meglio.iter().zip(["vertici", "colori", "triangoli", "visibile"]).map(|(t, n)| format!("{n} {:.2}", *t as f64 / 1e6)).collect();
         println!("{nome}: {} ms", ms.join(", "));
     }
 }

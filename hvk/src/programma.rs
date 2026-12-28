@@ -21,6 +21,17 @@ pub enum Sfuma {
     Piatto,
 }
 
+/// In che punto del pixel arriva, se un pixel ha più campioni.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Punto {
+    #[default]
+    Centro,
+    /// Uno che il triangolo copre di sicuro.
+    Coperto,
+    /// In ogni campione: il programma gira una volta per ognuno.
+    Campione,
+}
+
 /// Un numero che entra nel programma o ne esce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Numero {
@@ -29,6 +40,7 @@ pub struct Numero {
     /// Se no, il suo posto: quattro numeri per `Location`.
     pub posto: u32,
     pub sfuma: Sfuma,
+    pub punto: Punto,
 }
 
 /// Una risorsa che il programma nomina.
@@ -117,6 +129,10 @@ impl<'m> Programma<'m> {
     }
     pub fn entrano(&self) -> impl Iterator<Item = Numero> + '_ {
         self.entrano.iter().filter(|e| self.studio.letto(e.0)).map(|e| e.1)
+    }
+    /// Tutto ciò che dice che può entrare, anche se poi non lo legge.
+    pub fn dichiara(&self) -> impl Iterator<Item = Numero> + '_ {
+        self.entrano.iter().map(|e| e.1)
     }
     /// Quelli a cui dà un valore: chi scrive un vertice di solito dichiara anche le distanze da chi taglia, e non le tocca.
     pub fn escono(&self) -> impl Iterator<Item = Numero> + '_ {
@@ -290,10 +306,10 @@ impl<'m> Programma<'m> {
     /// I numeri di una variabile che entra o esce, uno per uno.
     fn numera(&self, t: u32, id: u32, numeri: &mut Vec<Numero>) -> Esito<()> {
         let d = |q| self.m.deco(id, q);
-        let sfuma = if d(deco::PIATTO).is_some() { Sfuma::Piatto } else if d(deco::SENZA_PROSPETTIVA).is_some() { Sfuma::Dritto } else { Sfuma::Liscio };
+        let numero = come(d, Numero::default());
         match d(deco::INTERNO) {
-            Some(q) => numeri.extend((0..self.larghi(t)?).map(|k| Numero { interno: Some((q, k)), posto: 0, sfuma })),
-            None => self.cammina(t, &mut Numero { interno: None, posto: d(deco::POSTO).unwrap_or(0) * 4 + d(deco::PEZZO).unwrap_or(0), sfuma }, numeri)?,
+            Some(q) => numeri.extend((0..self.larghi(t)?).map(|k| Numero { interno: Some((q, k)), ..numero })),
+            None => self.cammina(t, &mut Numero { posto: d(deco::POSTO).unwrap_or(0) * 4 + d(deco::PEZZO).unwrap_or(0), ..numero }, numeri)?,
         }
         Ok(())
     }
@@ -319,24 +335,28 @@ impl<'m> Programma<'m> {
                         numeri.extend((0..self.larghi(e)?).map(|k| Numero { interno: Some((q, k)), ..*da }));
                         continue;
                     }
-                    let prima = da.sfuma;
+                    let prima = *da;
                     if let Some(l) = d(deco::POSTO) {
                         da.posto = l * 4;
                     }
                     da.posto += d(deco::PEZZO).unwrap_or(0);
-                    if d(deco::PIATTO).is_some() {
-                        da.sfuma = Sfuma::Piatto;
-                    } else if d(deco::SENZA_PROSPETTIVA).is_some() {
-                        da.sfuma = Sfuma::Dritto;
-                    }
+                    *da = come(d, *da);
                     self.cammina(e, da, numeri)?;
-                    da.sfuma = prima;
+                    (da.sfuma, da.punto) = (prima.sfuma, prima.punto);
                 }
             }
             _ => return Err(Errore::Manca("una variabile di questo tipo", t)),
         }
         Ok(())
     }
+}
+
+/// `n`, che va dai vertici ai pixel come dicono le decorazioni di chi lo dichiara, se ne ha.
+fn come(d: impl Fn(u32) -> Option<u32>, n: Numero) -> Numero {
+    let trova = |q: u32| d(q).is_some();
+    let sfuma = if trova(deco::PIATTO) { Sfuma::Piatto } else if trova(deco::SENZA_PROSPETTIVA) { Sfuma::Dritto } else { n.sfuma };
+    let punto = if trova(deco::CAMPIONE) { Punto::Campione } else if trova(deco::COPERTO) { Punto::Coperto } else { n.punto };
+    Numero { sfuma, punto, ..n }
 }
 
 /// Un mondo in cui tutto vale zero: basta per studiare un programma e per contare le sue costanti.

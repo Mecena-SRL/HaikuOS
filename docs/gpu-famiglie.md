@@ -71,6 +71,7 @@ Ogni GPU moderna è fatta degli stessi pezzi. Un driver nostro è una traduzione
 
 | Famiglia | Memoria | Coda dei comandi | Istruzioni |
 |---|---|---|---|
+| Intel Gen7 | una tabella sola, 2 GB, in comune con lo schermo | anello nei registri | EU, 128 bit, da 8 a 16 fili |
 | Intel Gen8+ | tabelle a 4 livelli, 48 bit; una tabella globale per lo schermo | anello più «execlist»; motori disegno, copia, video | EU, 128 bit, da 8 a 32 fili |
 | AMD GCN, RDNA | tabelle a 4 livelli, 48 bit | anelli PM4 (disegno, calcolo) e SDMA (copie), campanello | registri scalari e vettoriali, 64 o 32 fili |
 | NVIDIA Fermi+ | tabelle da 2 a 5 livelli | canali con lista di comandi, semafori; motori GR, CE, video | SM50…: 64 bit fino a Pascal, 128 da Volta |

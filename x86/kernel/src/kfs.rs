@@ -1452,7 +1452,7 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
 /// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
 const CARTA: &str = "/carta";
-const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_MAX: u64 = 4 << 20;
 const CARTA_FILES: usize = 64;
 
 /// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
@@ -1515,6 +1515,62 @@ pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
     p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
+}
+
+/// Cookie e dati dei siti di chi ha la casa aperta adesso, in `~/Library/Web`. La cartella si decide qui: quello che
+/// resta da scrivere quando entra un'altra persona non finisce in casa sua.
+struct Siti(String);
+
+pub fn siti() -> web::storage::Storage {
+    let casa = st().home.as_ref();
+    casa.map_or_else(Default::default, |h| web::storage::Storage::on(Rc::new(Siti(format!("{h}/Library/Web")))))
+}
+
+impl Siti {
+    fn con<T>(&self, nome: &str, f: impl FnOnce(&mut Pool, DsId, &str) -> Result<T, Error>) -> Option<T> {
+        let s = st();
+        f(s.pool.as_mut()?, s.fs, &format!("{}/{}", self.0, nome)).ok()
+    }
+}
+
+impl web::vault::Disk for Siti {
+    fn list(&self, head: &str) -> Vec<(String, u64)> {
+        let v = self.con("", |p, fs, _| {
+            let v = p.readdir(fs, &self.0)?.into_iter().filter(|e| e.name.starts_with(head));
+            v.map(|e| Ok((e.name, p.stat(fs, e.ino)?.size))).collect()
+        });
+        v.unwrap_or_default()
+    }
+    fn read(&self, nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+        self.con(nome, |p, fs, path| p.lookup(fs, path).and_then(|i| p.read(fs, i, at, n)))
+    }
+    fn write(&self, nome: &str, at: u64, b: &[u8]) -> bool {
+        let r = self.con(nome, |p, fs, path| {
+            let ino = match p.lookup(fs, path) {
+                Err(Error::NotFound) => {
+                    p.mkdir_all(fs, &self.0)?;
+                    p.create(fs, path)?
+                }
+                i => i?,
+            };
+            match p.stat(fs, ino)?.size {
+                n if n < at => return Err(Error::Invalid),
+                n if n > at => p.truncate(fs, ino, at)?,
+                _ => {}
+            }
+            p.write(fs, ino, at, b)
+        });
+        r.is_some()
+    }
+    fn remove(&self, nome: &str) {
+        self.con(nome, |p, fs, path| p.unlink(fs, path));
+    }
+    fn sync(&self) -> bool {
+        self.con("", |p, _, _| p.sync()).is_some()
+    }
+    fn room(&self) -> u64 {
+        self.con("", |p, fs, _| p.available(fs)).unwrap_or(0)
+    }
 }
 
 /// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.

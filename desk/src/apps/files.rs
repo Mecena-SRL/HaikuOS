@@ -218,6 +218,10 @@ pub struct Files {
     /// Avviso in basso con «Annulla» dopo il Cestino.
     toast: Option<(String, u32)>,
     toast_r: Rect,
+    /// (arrivato, c'era già): tenuti entrambi, il biglietto offre «Sostituisci».
+    doppi: Vec<(Id, Id)>,
+    /// Ricerca nei testi già fatta, per (`Fs::gen`, parole): `elenca` passa di qui a ogni disegno.
+    nel_testo: core::cell::RefCell<(u32, String, Vec<Id>)>,
     /// Pannello Informazioni: pallini, stelle e commento del file mostrato.
     tag_r: Vec<(Rect, u8)>,
     star_r: Vec<(Rect, u8)>,
@@ -307,6 +311,8 @@ impl Files {
             redo: Vec::new(),
             toast: None,
             toast_r: Rect::default(),
+            doppi: Vec::new(),
+            nel_testo: Default::default(),
             tag_r: Vec::new(),
             star_r: Vec::new(),
             note_r: Rect::default(),
@@ -510,7 +516,11 @@ impl Files {
             let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
-                v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
+                let mut c = self.nel_testo.borrow_mut();
+                if c.0 != fs.gen || c.1 != q {
+                    *c = (fs.gen, q.into(), fs.search_content(q, usize::MAX).into_iter().map(|h| h.0).collect());
+                }
+                v.extend(c.2.iter().copied().filter(|&i| fs.is_within(i, base)).take(300));
             }
             let filtri: Vec<_> = filtri.iter().map(|f| haiku_testo::filtro(f)).collect();
             v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
@@ -691,7 +701,8 @@ impl Files {
             if fs.exists(id) && fs.bloccato(id).is_none() && crate::pacchetti::di(fs, id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
-                // Cursore prima dell'estensione.
+                // Scelto il nome senza estensione: scrivendo lo si cambia subito (Dolphin, Explorer, Finder).
+                tf.tutto();
                 if let Some(dot) = name.rfind('.') {
                     if dot > 0 && !fs.node(id).is_dir() {
                         tf.cur = name[..dot].chars().count();
@@ -737,15 +748,24 @@ impl Files {
         }
     }
 
+    /// Per sempre (Maiusc+Canc, o Canc nel Cestino): il sistema chiede prima.
+    fn elimina(&mut self, cx: &mut Ctx) {
+        if !self.pane().sel.is_empty() {
+            cx.reqs.push(Req::Elimina(self.pane().sel.clone()));
+        }
+    }
+
     fn trash_sel(&mut self, cx: &mut Ctx) {
-        if self.pane().dir == cx.fs.trash {
-            return;
+        // Nel Cestino Canc elimina (Dolphin, Explorer, GNOME).
+        if self.pane().sel.iter().any(|&i| cx.fs.exists(i) && cx.fs.nel_cestino(i)) {
+            return self.elimina(cx);
         }
         let sel = core::mem::take(&mut self.pane_mut().sel);
         let moved: Vec<Id> = sel.into_iter().filter(|&id| cx.fs.trash_it(id).map_err(|e| self.err = Some((e.into(), cx.now_ms))).is_ok()).collect();
         if !moved.is_empty() {
             let t = if moved.len() == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
             self.toast = Some((t, cx.now_ms));
+            self.doppi.clear();
             self.record(Op::Trash(moved));
         }
     }
@@ -789,6 +809,7 @@ impl Files {
         };
         self.pane_mut().sel = ids;
         self.toast = None;
+        self.doppi.clear();
         inv
     }
 
@@ -809,16 +830,19 @@ impl Files {
     /// Copia o sposta in `dir` (Incolla, rilascio, Maiusc+F5/F6) e lo ricorda per Ctrl+Z.
     fn transfer(&mut self, cx: &mut Ctx, ids: &[Id], dir: Id, copy: bool) -> Vec<Id> {
         let (mut out, mut moved) = (Vec::new(), Vec::new());
+        self.doppi.clear();
         for &id in ids {
             if !cx.fs.exists(id) || (!copy && cx.fs.node(id).parent == dir) {
                 continue;
             }
             let from = cx.fs.node(id).parent;
+            let gia = cx.fs.lookup(dir, &cx.fs.node(id).name).filter(|_| from != dir);
             let r = if copy { cx.fs.copy_to(id, dir, cx.now_min) } else { cx.fs.move_to(id, dir).map(|_| id) };
             match r {
                 Ok(n) => {
                     out.push(n);
                     moved.push((n, from));
+                    self.doppi.extend(gia.map(|g| (n, g)));
                 }
                 Err(e) => self.err = Some((e.into(), cx.now_ms)),
             }
@@ -826,7 +850,39 @@ impl Files {
         if !out.is_empty() {
             self.record(if copy { Op::Made(out.clone()) } else { Op::Move(moved) });
         }
+        if let Some(&(_, g)) = self.doppi.first() {
+            let t = if self.doppi.len() == 1 { format!("«{}» c'era già: tenuti entrambi", cx.fs.label(g)) } else { format!("{} c'erano già: tenuti entrambi", self.doppi.len()) };
+            self.toast = Some((t, cx.now_ms));
+        }
         out
+    }
+
+    /// Il vecchio va nel Cestino e il nuovo prende il suo nome: Ctrl+Z, due volte, rimette tutto.
+    fn sostituisci(&mut self, cx: &mut Ctx) {
+        let (mut vecchi, mut nomi) = (Vec::new(), Vec::new());
+        for (nuovo, vecchio) in core::mem::take(&mut self.doppi) {
+            if !cx.fs.exists(nuovo) || !cx.fs.exists(vecchio) {
+                continue;
+            }
+            let nome = cx.fs.node(vecchio).name.clone();
+            if let Err(e) = cx.fs.trash_it(vecchio) {
+                self.err = Some((e.into(), cx.now_ms));
+                continue;
+            }
+            vecchi.push(vecchio);
+            let era = cx.fs.node(nuovo).name.clone();
+            match cx.fs.rename(nuovo, &nome) {
+                Ok(()) => nomi.push((nuovo, era)),
+                Err(e) => self.err = Some((e.into(), cx.now_ms)),
+            }
+        }
+        if !vecchi.is_empty() {
+            self.record(Op::Trash(vecchi));
+        }
+        if !nomi.is_empty() {
+            self.record(Op::Rename(nomi));
+        }
+        self.toast = None;
     }
 
     fn paste(&mut self, cx: &mut Ctx) {
@@ -888,7 +944,7 @@ impl Files {
         let p = self.pane();
         let cur = p.sel.last().and_then(|s| items.iter().position(|i| i == s));
         let ni = match cur {
-            None => 0,
+            None => if dx > 1 { items.len() - 1 } else { 0 },
             Some(c) if dy != 0 && p.view == View::Icons => {
                 // Su e giù nella griglia, anche tra i gruppi: la cella più vicina della riga accanto.
                 let r = p.cells.iter().find(|x| x.0 == items[c]).map_or(Rect::default(), |x| x.1);
@@ -901,16 +957,32 @@ impl Files {
             }
             Some(c) => (c as i32 + dx + dy).clamp(0, items.len() as i32 - 1) as usize,
         };
-        let id = items[ni];
         if extend {
-            let p = self.pane_mut();
-            if !p.sel.contains(&id) {
-                p.sel.push(id);
-            }
+            self.fino_a(&items, ni);
         } else {
-            self.select_only(id);
+            self.select_only(items[ni]);
         }
-        self.ensure_visible(id);
+        self.ensure_visible(items[ni]);
+    }
+
+    /// Maiusc: l'intervallo dall'àncora a `items[ni]`, che resta in coda (è da lì che si riparte).
+    fn fino_a(&mut self, items: &[Id], ni: usize) {
+        let p = self.pane_mut();
+        let a = p.anchor.filter(|a| p.sel.contains(a)).or(p.sel.last().copied()).and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(ni);
+        p.anchor = Some(items[a]);
+        p.sel = items[a.min(ni)..=a.max(ni)].to_vec();
+        if ni < a {
+            p.sel.reverse();
+        }
+    }
+
+    /// Pag↑ e Pag↓: quante righe stanno in una schermata, meno una.
+    fn pagina(&mut self, cx: &mut Ctx, dy: i32, extend: bool) {
+        let p = self.pane();
+        let n = p.cells.first().map_or(1, |c| p.rect.h / c.1.h.max(1) - 1).max(1);
+        for _ in 0..n {
+            self.move_sel(cx, 0, dy, extend);
+        }
     }
 
     fn ensure_visible(&mut self, id: Id) {
@@ -934,7 +1006,7 @@ impl Files {
         self.last_key.1.push(c);
         let pre = crate::fs::lower(&self.last_key.1);
         let items = self.items(cx.fs);
-        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(&cx.fs.node(i).name).starts_with(&pre)) {
+        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(cx.fs.label(i)).starts_with(&pre)) {
             self.select_only(id);
             self.ensure_visible(id);
         }
@@ -1656,7 +1728,7 @@ impl App for Files {
             return self.trash_sel(cx);
         }
         let new = self.transfer(cx, ids, dir, copia);
-        if !new.is_empty() {
+        if !new.is_empty() && self.doppi.is_empty() {
             self.toast = Some((crate::desk::spostati(new.len(), copia), cx.now_ms));
         }
         if self.pane().dir == dir {
@@ -1730,7 +1802,13 @@ impl App for Files {
         if gone {
             self.toast = None;
         }
-        core::mem::take(&mut self.dirty) | gone
+        // Se ciò che si poteva sostituire non c'è più, il suo biglietto se ne va.
+        let vano = !self.doppi.is_empty() && !self.doppi.iter().any(|d| cx.fs.exists(d.0) && !cx.fs.nel_cestino(d.0));
+        if vano {
+            self.doppi.clear();
+            self.toast = None;
+        }
+        core::mem::take(&mut self.dirty) | gone | vano
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
@@ -2081,7 +2159,11 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::biglietto(p, main, t, true, &th);
+            self.toast_r = if self.doppi.is_empty() {
+                ui::biglietto(p, main, t, true, &th)
+            } else {
+                ui::biglietto_verbo(p, main, t, Some(crate::lang::tr("Sostituisci")), &th)
+            };
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
@@ -2095,7 +2177,11 @@ impl App for Files {
         self.mouse = (x, y);
         self.now = cx.now_min;
         if self.toast_r.contains(x, y) {
-            self.undo(cx);
+            if self.doppi.is_empty() {
+                self.undo(cx);
+            } else {
+                self.sostituisci(cx);
+            }
             return;
         }
         if self.tipo_giu(x, y) {
@@ -2252,13 +2338,16 @@ impl App for Files {
                         Some(i) => {
                             p.sel.remove(i);
                         }
-                        None => p.sel.push(id),
+                        None => {
+                            p.sel.push(id);
+                            p.anchor = Some(id);
+                        }
                     }
                 } else if m.shift {
                     let items = self.items(cx.fs);
-                    let a = self.pane().anchor.and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(0);
-                    let b = items.iter().position(|&i| i == id).unwrap_or(0);
-                    self.pane_mut().sel = items[a.min(b)..=a.max(b)].to_vec();
+                    if let Some(b) = items.iter().position(|&i| i == id) {
+                        self.fino_a(&items, b);
+                    }
                 } else {
                     if !self.pane().sel.contains(&id) {
                         self.select_only(id);
@@ -2590,6 +2679,10 @@ impl App for Files {
             Key::Right => self.move_sel(cx, 1, 0, m.shift),
             Key::Up => self.move_sel(cx, 0, -1, m.shift),
             Key::Down => self.move_sel(cx, 0, 1, m.shift),
+            Key::Home => self.move_sel(cx, -(1 << 20), 0, m.shift),
+            Key::End => self.move_sel(cx, 1 << 20, 0, m.shift),
+            Key::PgUp => self.pagina(cx, -1, m.shift),
+            Key::PgDn => self.pagina(cx, 1, m.shift),
             Key::Enter => {
                 if let Some(&s) = sel.first() {
                     self.open_item(cx, s);
@@ -2603,6 +2696,7 @@ impl App for Files {
                     cx.reqs.push(Req::QuickLook(s));
                 }
             }
+            Key::Delete if m.shift => self.elimina(cx),
             Key::Backspace | Key::Delete if cmd || k == Key::Delete => self.trash_sel(cx),
             // Indietro (Dolphin, Windows).
             Key::Backspace => self.back(),
@@ -2658,6 +2752,7 @@ impl App for Files {
             MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
             MenuItem::new("Ordina per dimensione", "", 128).on(self.sort == Sort::Size),
             MenuItem::new("Ordina per tipo", "", 129).on(self.sort == Sort::Kind),
+            MenuItem::new("Ordine inverso", "", 172).on(self.desc),
             MenuItem::sep(),
         ];
         vista.extend(GROUPS.iter().enumerate().map(|(i, (g, n))| MenuItem::new(n, "", 161 + i as u16).on(self.group == *g)));
@@ -2832,6 +2927,7 @@ impl App for Files {
                 self.side_over &= !self.info;
             }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
+            172 => self.desc = !self.desc,
             130 => self.back(),
             131 => self.forward(),
             132 => self.go_up(cx.fs),
@@ -2847,6 +2943,7 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
+            217 => self.elimina(cx),
             216 => {
                 if let Some((a, b)) = self.paragonabili {
                     cx.reqs.push(Req::Confronta(a, b));
@@ -2929,6 +3026,7 @@ impl App for Files {
                 v.push(MenuItem::sep());
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
+                    v.push(MenuItem::new("Elimina per sempre", "Canc", 217).sym(Sym::Trash));
                 } else {
                     v.push(MenuItem::new("Taglia", "Ctrl X", 110).sym(Sym::Cut));
                     v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Copy));

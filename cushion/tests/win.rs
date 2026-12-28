@@ -113,7 +113,7 @@ fn eco() -> u16 {
 fn rete() {
     let port = eco();
     let go = |net: Option<&dyn haiku_cushion::net::Net>| {
-        let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_| {});
+        let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_, _| {});
         (r.out, r.code, r.err)
     };
     let (out, code, err) = go(Some(&Wire::new(port)));
@@ -125,7 +125,7 @@ fn rete() {
 /// Le operazioni sovrapposte (`apps/win/coda.c`).
 #[test]
 fn coda() {
-    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_| {});
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_, _| {});
     let attesa = "1 1\n0\ncollega 0 997\ncollegato 1 5 7 0\n0\nletto 1 5 7 0\nprima\nlegge -1 997, 0 996\nmandato 1 4 7 0\nletto 1 4 7 0\ntanti 150000 150000\nevento 258 0 1 3\nannulla 1 0\nannullato 0 0 7 995\nfine 1 5 7 0\nfine 1 0 7 0\nrifiutato 0 0 9 1225\ndoppia 1 1 0 109\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }

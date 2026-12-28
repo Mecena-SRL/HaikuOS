@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::iso;
+use super::{elenchi, iso, note_office};
 use crate::app::*;
 use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_carta::{note, rich, slot_char, Carta, SLOTS};
-use haiku_office::rich::{read_comments, read_docx_notes, read_odt_colors, write_comment, write_docx_notes, write_odt_colors, Comments};
+use haiku_office::rich::{read_comments, read_docx_notes, read_odt_notes, write_comment, write_docx_notes, write_odt_notes, Comments};
 use haiku_office::zip;
 use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIGA};
 
@@ -28,12 +28,15 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     let (text, segni) = rich::flat(&c.t.lines, &c.t.side.runs);
     let runs: Vec<u8> = segni.iter().map(|&k| k as u8).collect();
     let (tags, col) = (&c.t.side.tags, &c.t.side.colori);
-    let com = if odt { None } else { commenti(&c.t.side.note, &text, &segni) };
+    let di = di_chi(&text, &segni);
+    let com = if odt { None } else { commenti(&c.t.side.note, &di) };
+    let ann = if odt { note_office::in_odt(&c.t.side.note) } else { Vec::new() };
+    let ann: Vec<(&[u8], &[u8])> = ann.iter().map(|a| (a.0.as_bytes(), a.1.as_bytes())).collect();
     let turns = runs.windows(2).filter(|w| w[0] != w[1]).count();
-    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024 + com.as_ref().map_or(0, |c| c.2.len() + 4096);
+    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024 + com.as_ref().map_or(0, |c| c.1.len() + 4096) + ann.iter().map(|a| a.0.len() + a.1.len()).sum::<usize>();
     let (mut xml, mut z) = (vec![0u8; cap], vec![0u8; cap]);
-    let n = if odt { write_odt_colors(text.as_bytes(), tags, &runs, col, &mut xml, &mut z) } else {
-        let com = com.as_ref().map_or(Comments::default(), |c| Comments { at: &c.0, ids: &c.1, xml: &c.2 });
+    let n = if odt { write_odt_notes(text.as_bytes(), tags, &runs, col, &di, &ann, &mut xml, &mut z) } else {
+        let com = com.as_ref().map_or(Comments::default(), |c| Comments { at: &di, ids: &c.0, xml: &c.1 });
         write_docx_notes(text.as_bytes(), tags, &runs, col, &com, &mut xml, &mut z)
     }
     .ok()?;
@@ -41,22 +44,25 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     Some(z)
 }
 
-/// I commenti per Word: quale per ogni byte del testo, i numeri delle loro frasi e `comments.xml`.
-fn commenti(note: &[Vec<note::Voce>], text: &str, segni: &[rich::Segno]) -> Option<(Vec<u8>, Vec<(u16, u16)>, Vec<u8>)> {
+/// Per ogni byte del testo quale commento, da 1 (0 = nessuno). L'a capo fra due parole dello stesso è suo.
+fn di_chi(text: &str, segni: &[rich::Segno]) -> Vec<u8> {
     let mut di: Vec<u8> = segni.iter().map(|&k| rich::nota(k) as u8).collect();
-    // L'a capo fra due parole dello stesso commento è suo.
     for i in (1..di.len().saturating_sub(1)).filter(|&i| text.as_bytes()[i] == b'\n') {
         let dopo = di[i + 1..].iter().zip(&text.as_bytes()[i + 1..]).find(|x| *x.1 != b'\n').map_or(0, |x| *x.0);
         di[i] = if di[i - 1] == dopo { dopo } else { 0 };
     }
+    di
+}
+
+/// I commenti per Word: i numeri delle frasi di ognuno e `comments.xml`; `di` è di `di_chi`.
+fn commenti(note: &[Vec<note::Voce>], di: &[u8]) -> Option<(Vec<(u16, u16)>, Vec<u8>)> {
     let (mut ids, mut n, mut o) = (Vec::new(), 0, 0);
     let mut xml = vec![0u8; 1024 + note.iter().flatten().map(|v| (v.testo.len() + v.chi.len()) * 6 + 400 + v.testo.matches('\n').count() * 64).sum::<usize>()];
     for (k, voci) in note.iter().enumerate() {
         let quante = if di.contains(&(k as u8 + 1)) { voci.len() as u16 } else { 0 };
         ids.push((n, quante));
         for v in &voci[..quante as usize] {
-            let (d, m, y, h, mi) = date_of(v.quando);
-            o = write_comment(&mut xml, o, n, &v.chi, &format!("{y:04}-{:02}-{d:02}T{h:02}:{mi:02}:00", m + 1), Some(&v.testo))?;
+            o = write_comment(&mut xml, o, n, &v.chi, &note_office::data(v.quando), Some(&v.testo))?;
             n += 1;
         }
     }
@@ -65,7 +71,7 @@ fn commenti(note: &[Vec<note::Voce>], text: &str, segni: &[rich::Segno]) -> Opti
     }
     let o = write_comment(&mut xml, o, 0, "", "", None)?;
     xml.truncate(o);
-    Some((di, ids, xml))
+    Some((ids, xml))
 }
 
 /// I commenti di un docx: le frasi di ognuno, coi numeri che `di` e `of` dicono (`read_docx_notes`).
@@ -75,10 +81,7 @@ fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::V
     let mut v: Vec<(u8, Vec<note::Voce>)> = Vec::new();
     read_comments(&xml[..d], &mut buf, |id, chi, quando, s| {
         let Some(&k) = of.get(id as usize + 1).filter(|&&k| k > 0) else { return };
-        // «2026-12-22T10:30:00Z»
-        let n: Vec<u32> = quando.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
-        let quando = if let (true, [y, m, d, h, mi, ..]) = (n.first() >= Some(&2026), &n[..]) { crate::fs::mins_of(*d, m.saturating_sub(1), *y, *h, *mi) } else { 0 };
-        let voce = note::Voce { chi: chi.into(), quando, testo: s.into() };
+        let voce = note::Voce { chi: chi.into(), quando: note_office::quando(quando), testo: s.into() };
         match v.iter_mut().find(|x| x.0 == k) {
             Some(x) => x.1.push(voce),
             None => v.push((k, vec![voce])),
@@ -88,14 +91,47 @@ fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::V
     Some(v.into_iter().map(|x| x.1).collect())
 }
 
+/// Una parte del pacchetto, lunga quanto dice l'indice dello ZIP (al più 4 MB); vuota se manca.
+fn parte(data: &[u8], nome: &str) -> Option<Vec<u8>> {
+    let mut size = None;
+    zip::voci(data, |v| {
+        size = (v.nome == nome.as_bytes()).then_some(v.size);
+        size.is_some()
+    })?;
+    let Some(size) = size else { return Some(Vec::new()) };
+    let mut b = vec![0u8; (size <= 4 << 20).then_some(size)?];
+    let n = zip::extract(data, nome.as_bytes(), &mut b).ok()?;
+    b.truncate(n);
+    Some(b)
+}
+
 /// Legge un docx o un odt. None se il file non è leggibile.
 pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
-    const CAP: usize = 256 * 1024;
-    let (mut xml, mut out, mut fm, mut runs) = (vec![0u8; CAP], vec![0u8; CAP], vec![0u8; CAP / 4], vec![0u8; CAP]);
-    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { CAP }], [0u8; 256]);
-    let d = zip::extract(data, if odt { &b"content.xml"[..] } else { b"word/document.xml" }, &mut xml).ok()?;
-    let (k, n) = if odt { read_odt_colors(&xml[..d], &mut out, &mut fm, &mut runs, &mut col) } else { read_docx_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, &mut di, &mut of) }.ok()?;
-    let note = if odt { None } else { rileggi(data, &mut di[..k], &of) }.unwrap_or_default();
+    let styles = parte(data, if odt { "styles.xml" } else { "word/styles.xml" })?;
+    let xml = parte(data, if odt { "content.xml" } else { "word/document.xml" })?;
+    if xml.is_empty() {
+        return None;
+    }
+    let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
+    // Il testo è sempre più corto del suo XML.
+    let (d, cap) = (xml.len(), xml.len() + 1);
+    let (mut out, mut fm, mut runs) = (vec![0u8; cap], vec![0u8; cap / 4 + 64], vec![0u8; cap]);
+    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { cap }], [0u8; 256]);
+    // Le frasi di un odt: ognuna dice dove comincia, e poi dove finisce.
+    let mut frasi: Vec<(Vec<u8>, usize, Option<usize>, note::Voce)> = Vec::new();
+    let (k, n) = if odt {
+        read_odt_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, |nome, at, d| match d {
+            Some([chi, q, t]) => frasi.push((nome.into(), at, None, note::Voce { chi: chi.into(), quando: note_office::quando(q), testo: t.into() })),
+            None => frasi.iter_mut().filter(|f| f.0 == nome).for_each(|f| f.2 = Some(at)),
+        })
+    } else { read_docx_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, &mut di, &mut of) }.ok()?;
+    let note = if odt {
+        let (d, note) = note_office::da_odt(&out[..k], frasi);
+        di = d;
+        note
+    } else {
+        rileggi(data, &mut di[..k], &of).unwrap_or_default()
+    };
     let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u16 | if note.is_empty() { 0 } else { (di[i] as u16) << 8 }).collect();
     let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &segni);
     lines.truncate(n.max(1));
@@ -123,6 +159,8 @@ pub struct Documents {
     area: Rect,
     /// Millisecondi dell'ultimo giro.
     ora: u32,
+    /// Dove si è fatto il doppio clic: il trascinamento lì vicino non disfa la scelta.
+    doppio: Option<(i32, i32)>,
     /// Come si chiama finché non ha un file.
     nome: &'static str,
 }
@@ -145,21 +183,14 @@ fn modelli() -> [&'static str; 3] {
     ]
 }
 
-/// Da quanto è stato scritto un commento (0 = non si sa: prima del 2026).
-fn quanto_fa(m: u32, ora: u32) -> String {
-    match ora.saturating_sub(m) {
-        _ if m == 0 => String::new(),
-        0 => crate::lang::tr("Adesso").into(),
-        n @ 1..=59 => format!("{n} min"),
-        _ => crate::fs::date_str(m, ora),
-    }
-}
-
 impl Documents {
     fn leggi(fs: &Fs, file: Option<Id>) -> Carta {
         match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
-            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
+            // Mai un foglio bianco al posto di un file che non si è capito.
+            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| {
+                Carta::from_hdoc(say("BQuesto documento non si apre\n@Il file è intatto: non è stato toccato.", "BThis document can't be opened\n@The file is untouched."))
+            }),
             _ => Carta::from_hdoc(""),
         }
     }
@@ -168,7 +199,7 @@ impl Documents {
         let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, nome: "Senza titolo" };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, nome: "Senza titolo" };
         d.sync();
         d
     }
@@ -221,9 +252,6 @@ impl Documents {
         if odt && self.c.t.side.tags.iter().any(|&t| (t & rich::BREAK) >= rich::SECT_NEXT) {
             Self::fail(cx, "ODT non conserva ancora le sezioni: salva in .hdoc o esporta in DOCX.");
             return;
-        }
-        if odt && !self.c.commenti().is_empty() {
-            cx.reqs.push(Req::Eco(crate::lang::tr("I commenti restano in questo documento: per portarli con te esporta in Word").into()));
         }
         let Some(data) = package(&self.c, odt) else {
             Self::fail(cx, "Esportazione non riuscita. Il documento originale è invariato.");
@@ -319,7 +347,7 @@ impl App for Documents {
             fresh = true;
         }
         (self.at, self.area) = ((r.x, r.y), r);
-        (self.c.ora, self.c.quando) = (cx.now_min, quanto_fa);
+        (self.c.ora, self.c.quando) = (cx.now_min, super::commenti::quanto_fa);
         if self.c.chi != cx.user.0 {
             self.c.chi = cx.user.0.into();
         }
@@ -389,11 +417,20 @@ impl App for Documents {
         let ms = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(50);
         self.c.anima(ms, cx.cfg.anim_ms)
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+    /// Due clic scelgono la parola, tre il paragrafo.
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, m: Mods) {
         self.click(x, y, m.shift);
+        self.doppio = None;
+        if c > 1 && !m.shift && self.c.scegli(c > 2) {
+            self.doppio = Some((x, y));
+            self.sync();
+        }
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
-        self.click(x, y, true);
+        if self.doppio.is_none_or(|d| (x - d.0).abs() > 4 || (y - d.1).abs() > 4) {
+            self.doppio = None;
+            self.click(x, y, true);
+        }
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         self.send(iso::rotella(x - self.at.0, d));
@@ -567,8 +604,7 @@ mod tests {
         a.t.side.note[0].push(note::Voce { chi: "Anna & C.".into(), quando: 400_000, testo: "Sei.\nContate.".into() });
         let b = unpack(&package(&a, false).unwrap(), false).unwrap();
         assert_eq!((&b.t.lines, &b.t.side.runs, &b.t.side.note), (&a.t.lines, &a.t.side.runs, &a.t.side.note));
-        // In OpenDocument le parole restano, i commenti no.
         let o = unpack(&package(&a, true).unwrap(), true).unwrap();
-        assert!(o.t.lines == a.t.lines && o.commenti().is_empty());
+        assert_eq!((&o.t.lines, &o.t.side.runs, &o.t.side.note), (&a.t.lines, &a.t.side.runs, &a.t.side.note));
     }
 }

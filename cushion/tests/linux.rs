@@ -176,6 +176,20 @@ u, v = socket.socketpair(); f = u.getsockopt(1, 77); print(f > 2, os.readlink(f"
 "#], "");
 }
 
+/// Riaperta mentre gira, l'app è una sola: chi arriva parla con chi c'era, e finché ne resta uno non è finita.
+#[test]
+fn riaperta() {
+    let sh = |c: &str| vec![b"sh".to_vec(), b"-c".to_vec(), c.as_bytes().to_vec()];
+    let mut poi = Some(sh("echo ciao; echo per te >riaperta; sleep 0.3; echo secondo; exit 4"));
+    let r = run_net(&mut Real::new(), "/tmp", &[SH, "-c", "rm -f riaperta; mkfifo riaperta; echo primo; cat riaperta; rm riaperta"], "", None, None, |s, w| {
+        if s.term.out.ends_with(b"primo\n") {
+            poi.take().into_iter().for_each(|a| s.again(w, SH, a).unwrap());
+        }
+    });
+    // Quello che scrive chi arriva sta con gli errori: l'uscita è di chi c'era.
+    assert_eq!((r.out.as_str(), r.err.as_str(), r.code), ("primo\nper te\n", "ciao\nsecondo\n", 4));
+}
+
 /// Un lucchetto in memoria comune, tenuto da chi muore: gli altri lo sanno (`EOWNERDEAD`) e vanno avanti.
 #[test]
 fn lucchetto_di_chi_muore() {
@@ -242,7 +256,7 @@ s.close(); print(errno.errorcode[socket.socket().connect_ex((h, p))])
 a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab"); a.bind(("127.0.0.1", 0)); b.sendto(b"posta", a.getsockname())
 d, da = a.recvfrom(99); print(d, da == ("127.0.0.1", b.getsockname()[1]))
 "#;
-    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_| {});
+    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_, _| {});
     assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\n[['0100007F:P', '00000000:0000', '0A', True], ['0100007F:P', '0100007F:Q', '01', True], ['0100007F:Q', '0100007F:P', '01', True]]\n[True, True, True]\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
 }
 
@@ -327,7 +341,7 @@ fn prova() {
     let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
     // Con `RETE=1` in rete davvero; 192.0.2.1 è questo computer, alla porta `GITHUB_FINTO`.
     let net = std::env::var_os("RETE").map(|_| Wire::new(0));
-    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_| {});
+    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_, _| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
 
@@ -435,7 +449,7 @@ fn rete() {
     });
     let net = Wire::new(port);
     let go = |net: Option<&Wire>, args: &[&str]| {
-        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_| {});
+        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_, _| {});
         println!("{:>5} ms {args:?} -> {} {}", r.ms, r.code, r.missing);
         if r.code != 0 {
             println!("{}", r.err);
