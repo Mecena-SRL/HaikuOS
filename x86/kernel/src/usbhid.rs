@@ -87,7 +87,7 @@ struct State {
     /// Ultimo rapporto della tastiera (una sola tastiera alla volta).
     last_kbd: [u8; 8],
     /// Configurazione PCI dei controller durante S3.
-    kept: Vec<(pci::Dev, [u32; 3])>,
+    kept: Vec<(pci::Dev, pci::Kept)>,
 }
 
 static mut STATE: Option<State> = None;
@@ -411,7 +411,7 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     };
     if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
         let id = (f.dev.vendor, f.dev.product);
-        if crate::ar9271::is(id) || crate::btusb::is((f.dev.class, f.dev.sub, f.dev.proto), &c) {
+        if crate::ar9271::is(id) || crate::btusb::is(id.0, (f.dev.class, f.dev.sub, f.dev.proto), &c) {
             crate::usbatom::record(f, pl, &[]);
             return Some(Found::Radio(d, c, id));
         }

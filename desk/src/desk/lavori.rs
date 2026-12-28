@@ -53,6 +53,14 @@ impl Desk {
                 v.push(Visto { id: w.id, n, l, t0, p0 });
             }
         }
+        // Le copie dai volumi: le fa il sistema (foglio 0).
+        let a = &self.fs.arrivi;
+        if !a.fila.is_empty() {
+            let testo = format!("{} {} {}", a.quanti - a.fila.len(), crate::lang::tr("di"), a.quanti);
+            let l = Lavoro { nome: crate::lang::tr("Copia").into(), testo, percento: (a.fatti * 100 / a.byte.max(1)) as u8 };
+            let (t0, p0) = self.lavori.iter().find(|o| o.id == 0 && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
+            v.push(Visto { id: 0, n: 0, l, t0, p0 });
+        }
         if v.len() != self.lavori.len() || v.iter().zip(&self.lavori).any(|(a, b)| a.id != b.id || a.l != b.l) {
             self.scene_ok = false;
         }
@@ -142,6 +150,15 @@ impl Desk {
 
     fn lavoro_premi(&mut self, k: usize, ferma: bool) {
         let Some((id, n)) = self.lavori.get(k).map(|v| (v.id, v.n)) else { return };
+        if id == 0 {
+            if ferma {
+                self.fs.arrivi_ferma();
+                self.lavori_t = self.now.wrapping_sub(250);
+                self.lavori_tick();
+                self.scene_ok = false;
+            }
+            return;
+        }
         if !ferma {
             self.overlay = Overlay::None;
             return self.focus_id(id);

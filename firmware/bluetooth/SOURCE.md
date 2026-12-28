@@ -17,7 +17,7 @@
 | `mt7961`, `mt7922`, `mt7925` | MT7921, MT7922 (AMD RZ616), MT7925 (RZ717) | `mediatek/` | `LICENCE.mediatek` |
 | `qualcomm` | QCA6174, QCA9377, WCN6855, WCN7850 | `qca/` | `LICENSE.QualcommAtheros-ath10k`, `NOTICE.qca` |
 
-- Fuori: gli Atheros AR3012 (2011-2014), i MediaTek MT7668, MT7902 e MT7920, gli Intel che prendono il programma in due tempi (BE201 e dopo), i Broadcom (licenza da chiarire).
+- Fuori: gli Atheros AR3012 (2011-2014), i MediaTek MT7668, MT7902 e MT7920, gli Intel che prendono il programma in due tempi (BE201 e dopo), i Broadcom dei PC (i loro `.hcd` non hanno una licenza che permetta di ridistribuirli; quelli dei Mac non ne vogliono).
 - Rifare un archivio, dalla cartella coi suoi file: `tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 --sort=name -cf - * | xz --format=lzma --lzma1=preset=9e,lc=0,lp=2,pb=2 > NOME.tar.lzma`.
 - Misure e impronte (BLAKE2s-256) stanno in `x86/kernel/src/fwbox.rs`; le confronta la prova `elenco` di `bt/tests/vendor.rs`, che apre gli archivi come il kernel.
 

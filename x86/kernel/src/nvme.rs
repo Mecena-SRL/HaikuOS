@@ -97,7 +97,7 @@ pub struct Nvme {
     cid: u16,
     pci: pci::Dev,
     /// Comando e BAR0: S3 li cancella.
-    cfg: [u32; 3],
+    cfg: pci::Kept,
     /// `blkdev::sleeps()` visto all'ultimo avvio del controller.
     slept: u32,
     /// Attesa massima per accendere o spegnere il controller (CAP.TO), µs.

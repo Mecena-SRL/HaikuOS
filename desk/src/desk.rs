@@ -1441,6 +1441,8 @@ impl Desk {
     /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
     /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice). Un brano di casa no: è già suo.
     fn locale(&mut self, f: Id) -> Option<Id> {
+        // Una copia ancora in viaggio si legge subito, se la si apre.
+        let _ = self.fs.arriva(f);
         if !self.fs.is_remote(f) || !self.fs.read_only(f) {
             return Some(f);
         }
@@ -3029,6 +3031,9 @@ impl Desk {
             busy = true;
         }
         busy |= self.porta_tick();
+        if let Some(e) = self.fs.arrivi_passo() {
+            self.notify(AppKind::Files, "Copia non riuscita", e);
+        }
         if !self.locked() {
             self.sigilli_tick(false);
         }
