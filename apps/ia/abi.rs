@@ -8,6 +8,12 @@ pub const PREPARA: u64 = 1; // apre il modello
 pub const CHIEDI: u64 = 2; // `testo` è la domanda
 pub const PASSO: u64 = 3; // in `testo` il pezzo di risposta; esito `ALTRO` o `FINE`
 
+/// Un core in più: prende lavori dal passo `giro` e torna quando è finito.
+pub const AIUTA: u64 = 4;
+/// Core oltre al primo, ognuno col suo stack di `PILA` byte sotto quello principale.
+pub const AIUTANTI: usize = 7;
+pub const PILA: u64 = 256 << 10;
+
 pub const FINE: u64 = 0;
 pub const ALTRO: u64 = 1;
 pub const ROTTO: u64 = 2; // il modello non è leggibile
@@ -27,5 +33,8 @@ pub struct Richiesta {
     pub modello: u64,
     pub memoria: u64,
     pub len: u64,
+    /// Il numero del passo (cresce) e quanti core in più gli sono stati dati.
+    pub giro: u64,
+    pub aiutanti: u64,
     pub testo: [u8; TESTO],
 }

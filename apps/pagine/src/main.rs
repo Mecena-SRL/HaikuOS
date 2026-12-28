@@ -50,6 +50,7 @@ const M_MERGE: u32 = 47;
 const M_DELETE: u32 = 48;
 const M_SHRINK: u32 = 49;
 const M_LOCK: u32 = 50;
+const M_WORD: u32 = 51;
 const K_DEL: u32 = K_UP + 8;
 /// Altezza di una voce dei menu a tendina, e quante se ne vedono.
 const ROW: i32 = 24;
@@ -370,6 +371,38 @@ impl App {
             self.reload(data);
             self.layout_new();
         }
+    }
+
+    /// Il testo di tutte le pagine in un file Word in Documenti (senza impaginazione né figure).
+    fn word(&mut self, out: &mut Out) {
+        let mut s = String::new();
+        for p in 0..self.pages() {
+            let Some((t, c)) = self.doc.as_ref().map(|d| d.letters(p)) else { return };
+            s.push_str(&haiku_pdf::testo(&t, &c));
+            s.push('\n');
+            if s.len() > 500 << 10 {
+                break;
+            }
+        }
+        if s.trim().is_empty() {
+            self.note = "Qui non c'è testo: è una scansione?";
+            return;
+        }
+        let (mut at, mut k) = (0, 0);
+        let mut ok = true;
+        while ok && at < s.len() {
+            let mut end = (at + 4000).min(s.len());
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(28, self.file, b"", k, &s.as_bytes()[at..end], &mut out.reply);
+            ok = d.file_wait(&mut out.reply).is_some();
+            (at, k) = (end, k + 1);
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(28, self.file, b"", u32::MAX, &[], &mut out.reply);
+        self.note = if ok && d.file_wait(&mut out.reply).is_some() { "Salvato in Documenti come file Word." } else { "Non riesco a esportarlo." };
     }
 
     /// Cifra il file con la password scritta; Annulla rimette quello di prima.
@@ -841,6 +874,7 @@ impl App {
             117 if ctrl => self.start(Tool::Merge),
             _ if c == K_MENU | M_MERGE => self.start(Tool::Merge),
             _ if c == K_MENU | M_SHRINK => self.shrink(out),
+            _ if c == K_MENU | M_WORD => self.word(out),
             _ if c == K_MENU | M_LOCK => {
                 if self.doc.as_ref().is_some_and(|d| d.writable()) {
                     (self.ask, self.locking, self.wrong) = (true, true, false);
@@ -1388,6 +1422,7 @@ fn declare(d: &mut Cmds, a: &App) {
     d.item(M_MERGE as u16, if a.tool == Tool::Merge { 2 } else { 0 }, b"Ctrl U", "Unisci un PDF…".as_bytes());
     d.item(M_SHRINK as u16, 0, b"", "Riduci il peso".as_bytes());
     d.item(M_LOCK as u16, 0, b"", "Proteggi con password…".as_bytes());
+    d.item(M_WORD as u16, 0, b"", b"Esporta in Word");
     d.menu(b"Modifica");
     d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
     d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");
