@@ -6,6 +6,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+haiku-sistema = { path = "../../sistema", features = ["pacco"] }
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
@@ -20,6 +21,7 @@ haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }
 haiku-virtio = { path = "../../virtio" }
 haiku-net = { path = "../../net" }
+haiku-conn = { path = "../../conn" }
 haiku-router = { path = "../../router" }
 haiku-wg = { path = "../../wg" }
 # TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),

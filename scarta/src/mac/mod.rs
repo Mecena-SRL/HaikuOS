@@ -71,7 +71,7 @@ const FILE_MAX: usize = 200_000;
 
 fn b16(b: &[u8], at: usize) -> Option<usize> { b.get(at..at.checked_add(2)?).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize) }
 fn b32(b: &[u8], at: usize) -> Option<usize> { b.get(at..at.checked_add(4)?).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize) }
-fn b64(b: &[u8], at: usize) -> Option<usize> { Some(b32(b, at)? << 32 | b32(b, at + 4)?) }
+fn b64(b: &[u8], at: usize) -> Option<usize> { usize::try_from((b32(b, at)? as u64) << 32 | b32(b, at + 4)? as u64).ok() }
 fn l16(b: &[u8], at: usize) -> Option<usize> { b.get(at..at.checked_add(2)?).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize) }
 fn l32(b: &[u8], at: usize) -> Option<usize> { b.get(at..at.checked_add(4)?).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize) }
 fn l64(b: &[u8], at: usize) -> Option<u64> { Some(l32(b, at)? as u64 | (l32(b, at + 4)? as u64) << 32) }

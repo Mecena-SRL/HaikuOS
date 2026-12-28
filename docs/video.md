@@ -115,4 +115,16 @@ Prova (`cargo test --lib dnx`): ffmpeg apre il file senza errori. A 1080p con ru
 suo codificatore `dnxhd`: LB 35,6 dB (ffmpeg 35,5), SQ 38,6 (38,4), HQ 41,7 (41,5). Con 4 processori: 24-53
 fotogrammi al secondo (HQ-LB). Non ancora provato dentro Avid, Resolve o Premiere veri.
 
-Prova a mano: `cargo run --release --example esporta -- entrata.mp4 uscita.mov hq`.
+`container::mxf::mux` mette lo stesso video in **MXF OP1a** (SMPTE ST 377-1 e ST 2019-4) con suono PCM a 24 bit,
+timecode e indice, anche a 29,97. La prova (`cargo test --lib mxf`) rilegge con ffmpeg immagine e suono byte per byte.
+Non c'è l'OP-Atom dei media di Avid, né la lettura. Il suono resta alla frequenza di partenza: per la televisione
+serve 48 kHz.
+
+Prova a mano: `cargo run --release --example esporta -- entrata.mp4 uscita.mov hq` (o `uscita.mxf`).
+
+## Leggere ProRes
+
+`prisma::video::prores` legge ProRes 422 e 4444, anche interlacciato, dalla norma
+[SMPTE RDD 36](https://pub.smpte.org/pub/rdd36/rdd36-2022.pdf), in MOV e MKV, su più processori. Esce a 8 bit 4:2:0
+come ogni decoder di prisma: i 10 bit e l'alfa del file si perdono. Confronto con ffmpeg (`cargo test --lib prores`):
+differenza massima di 1 su 255. Scriverlo richiede il permesso di Apple e non c'è.

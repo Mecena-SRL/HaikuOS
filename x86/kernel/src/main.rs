@@ -9,6 +9,7 @@ mod chessmode;
 mod studiomode;
 mod diskmode;
 mod installmode;
+mod pacco;
 mod update;
 mod ata;
 mod fb;
@@ -20,6 +21,7 @@ mod rtc;
 mod boot;
 mod docs;
 mod fs;
+mod e820;
 mod mem;
 mod microcode;
 #[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "driver-prova", feature = "wl-prova", feature = "duo-test"))]
@@ -35,6 +37,7 @@ mod desk;
 #[cfg(feature = "scrivania-fuori")]
 mod scrivania;
 mod driver;
+mod ia;
 mod processo;
 mod kfs;
 mod idt;
@@ -203,6 +206,9 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::write_volatile(kmain as usize as *mut u8, 0xC3);
     }
     mem::init_heap();
+    if !pacco::monta() {
+        senza_pacco();
+    }
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);
@@ -944,6 +950,23 @@ fn halt() -> ! {
     loop {
         unsafe { asm!("hlt", options(nomem, nostack)) };
     }
+}
+
+/// Il pacco dei file manca o non è di questo kernel: si dice e ci si ferma. Lo slot in prova non
+/// viene confermato, quindi al riavvio torna la versione di prima.
+fn senza_pacco() -> ! {
+    use haiku_gui::{layout::Rect, palette::Tok, render::Canvas};
+    const RIGHE: [&str; 3] = ["File di sistema mancanti o rovinati.", "Spegni e riaccendi: se hai appena aggiornato,", "torna la versione di prima. Se no, reinstalla HaikuOS."];
+    kprintln!("[ERRORE] file di sistema mancanti o rovinati: sistema fermo");
+    if let Some(f) = fb::init() {
+        let mut c = f.canvas(0);
+        c.fill(Rect::new(0, 0, f.w / f.scale, f.h / f.scale), Tok::T0);
+        for (i, r) in RIGHE.iter().enumerate() {
+            c.text(24, 24 + 20 * i as i32, r, Tok::T3);
+        }
+        f.flush();
+    }
+    halt()
 }
 
 /// Scrive `core::fmt` sulla console: serve al panic per stampare il messaggio.

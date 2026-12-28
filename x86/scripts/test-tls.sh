@@ -26,11 +26,14 @@ printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --manifest-path ../de
 srv=$!
 (cd "$D" && exec openssl s_server -accept 127.0.0.1:8444 -cert ../tlstest/srv-bad.pem -key ../tlstest/srv.key -WWW -quiet) > build/tls-server-bad.log 2>&1 &
 bad=$!
-vm() { # $1 log
+vm() { # $1 log; si spegne dopo l'ultima riga attesa
   rm -f "$1"
   timeout 300 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
     -m 512M -display none -no-reboot -serial file:"$1" -device VGA,vgamem_mb=16 \
-    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1
+    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
+  local pid=$!
+  while kill -0 $pid 2>/dev/null && ! grep -qaE "tls: (certificato|errore)|PANIC|ECCEZIONE" "$1"; do sleep 1; done
+  sleep 2; kill $pid 2>/dev/null; wait $pid 2>/dev/null
 }
 check() { if grep -qaF "$2" "$1"; then echo "OK    $2"; else echo "FALLITO $2 ($1)"; fail=1; fi; }
 for mode in dot doh; do

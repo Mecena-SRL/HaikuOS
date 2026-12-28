@@ -533,6 +533,17 @@ Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): so
 Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` con `apps/mac/comandi.m`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max,avx2=off,vaes=off x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
+## 0.5 DOS e i vecchi Windows (28/12/2026)
+
+Un processore a 64 bit non esegue il modo reale del DOS, e su Arm non c'è niente di x86: per i programmi d'epoca il
+processore lo facciamo noi (`apps/x86cpu`, Rust `no_std`, 16 e 32 bit, un'istruzione alla volta). Intorno, fuori dal
+kernel e in una sandbox: BIOS, DOS, VGA, tastiera, Sound Blaster e AdLib; poi Windows 3.1 (caricatore NE e funzioni
+Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno nel layer Windows (§0.1).
+
+- **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
+  (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
+- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; BIOS, DOS, schermo e suono.
+
 ## 1. Proposta raccomandata
 
 Compatibilità **a strati, dal più realistico al meno**, sempre come **programmi utente** sopra la sandbox esistente

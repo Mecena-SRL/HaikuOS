@@ -405,6 +405,8 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
+    /// Fa sentire un attimo la sveglia (Impostazioni › Suono).
+    ProvaSveglia,
     /// Il menu che l'app apre riguarda questo file (o cartella): le voci del sistema del menu del
     /// file (`desk::APRI_CON`, `SFONDO`, `COPIA_PERCORSO`, `PROPRIETA`) lavorano su di lui.
     MenuDi(Id),
