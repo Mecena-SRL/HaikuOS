@@ -1032,8 +1032,8 @@ pub fn test() {
             *note = play(1300);
             8
         }
-        // La nota è partita: per un secondo nessuno passa di qui.
-        8 if note.as_ref().is_some_and(|(id, _)| with(|e| e.taken(*id)).is_some_and(|n| n > 0)) => {
+        // La nota si sente: più di quanto sta pronto prima che si sveglino. Per un secondo nessuno passa di qui.
+        8 if note.as_ref().is_some_and(|(id, _)| with(|e| e.taken(*id)).is_some_and(|n| n > RATE as u64 * 3 / 10)) => {
             let d = note.as_ref().and_then(|(id, _)| with(|e| e.status(*id))?).map_or(0, |s| s.delay_us / 1000);
             freeze(1000);
             puts(&format!("[bt] prova nota: ciclo fermo per un secondo, ritardo {d} ms\n"));
