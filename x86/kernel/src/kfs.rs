@@ -122,10 +122,12 @@ struct State {
     brani: Vec<String>,
     /// Le foto di casa che la scrivania conosce (`photo_files`).
     foto: Vec<String>,
+    /// I filmati di casa (`film_files`).
+    film: Vec<String>,
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(),
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), film: Vec::new(),
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -1146,6 +1148,8 @@ pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).
 pub const DI_CASA: u64 = 1 << 63;
 /// Con `DI_CASA`: è una foto, non un brano.
 pub const DI_FOTO: u64 = 1 << 62;
+/// Con `DI_CASA`: è un filmato.
+pub const DI_FILM: u64 = 1 << 61;
 /// Quante foto di casa si elencano (quante ne tiene l'app Foto).
 const FOTO_MAX: usize = 32768;
 /// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
@@ -1711,6 +1715,64 @@ pub fn photo_files() -> Vec<(String, u64, u64)> {
         if out.len() == FOTO_MAX { break; }
     }
     out
+}
+
+/// I filmati in `Movies` di chi ha la casa aperta: nome, numero e grandezza. Non se ne legge niente: si guardano a pezzi.
+pub fn film_files() -> Vec<(String, u64, u64)> {
+    let s = st();
+    s.film.clear();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{h}/Movies")) else { return Vec::new() };
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in p.readdir(s.fs, &dir).unwrap_or_default() {
+        if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || !haiku_desk::app::filmato(&haiku_desk::fs::Kind::Doc, &e.name) || out.len() == 512 {
+            continue;
+        }
+        let Ok(size) = p.stat(s.fs, e.ino).map(|f| f.size) else { continue };
+        s.film.push(format!("{dir}/{}", e.name));
+        out.push((e.name, DI_CASA | DI_FILM | (s.film.len() - 1) as u64, size));
+    }
+    out
+}
+
+/// Un filmato cancellato o rinominato sulla scrivania lo è anche sul disco; nel Cestino, o spostato altrove, sul disco resta
+/// dov'è.
+pub fn film_segui(fs: &haiku_desk::fs::Fs) {
+    let s = st();
+    let (Some(p), Some(casa)) = (s.pool.as_mut(), s.home.as_ref()) else { return };
+    for (i, era) in s.film.iter_mut().enumerate().filter(|f| !f.1.is_empty()) {
+        let fatto = match fs.di_casa(DI_CASA | DI_FILM | i as u64) {
+            None => p.unlink(s.fs, era).map(|_| era.clear()),
+            Some(f) if fs.node(f).parent == fs.movies => {
+                let ora = format!("{casa}/Movies/{}", fs.node(f).name);
+                if ora == *era {
+                    continue;
+                }
+                p.rename(s.fs, era, &ora).map(|_| *era = ora)
+            }
+            _ => continue,
+        };
+        let _ = fatto.and_then(|_| p.sync());
+    }
+}
+
+/// Riempie `o` dal byte `at` del file di casa numero `h`.
+pub fn casa_pezzo(h: u64, at: u64, o: &mut [u8]) -> Result<(), &'static str> {
+    let n = (h & !(DI_CASA | DI_FOTO | DI_FILM)) as usize;
+    let path = if h & DI_FILM != 0 {
+        st().film.get(n).cloned()
+    } else if h & DI_FOTO != 0 {
+        foto_path(h)
+    } else {
+        st().brani.get(n).map(|n| in_musica(n))
+    };
+    let path = path.ok_or("Il file non c'è più")?;
+    let s = st();
+    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
+    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
+    let b = p.read(s.fs, ino, at, o.len()).ok().filter(|b| b.len() == o.len()).ok_or("Il disco non risponde")?;
+    o.copy_from_slice(&b);
+    Ok(())
 }
 
 fn foto_path(h: u64) -> Option<String> {
