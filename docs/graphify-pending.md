@@ -731,3 +731,4 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 Stampare dai programmi Windows (docs/compat-layer.md §0.1): nuovi `apps/huser/src/print.rs` (stampante unica, pagine, PDF a strisce) e `d2d.rs` (Direct2D su un contesto GDI); `plus.rs` con trasformazioni intere, tratteggi e `GdipDrawImagePointsRect`; `HaikuWindow` 19, `Screen::print`, `finestre::stampato`, `Req::Stampa`; prova `stampa` in `cushion/tests/win.rs` con `apps/win/stampa.c`.
 Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su x86, testi salvati fino a 512 KB.
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
+- 2026-12-28 File grandi (docs/file-di-sistema.md): `sistema/src/grandi.rs`, `sistema/grandi.txt`, `x86/kernel/src/grandi.rs`, `haiku_disks::install::dati`, `x86/scripts/{grandi.py,test-grandi.sh}`.

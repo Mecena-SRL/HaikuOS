@@ -22,5 +22,19 @@ Gli altri build (test, programmi a parte, ARM) includono il file come con `inclu
 
 ## Limiti
 - Pacco fino a 34 MB (oggi 17): in memoria sta fra il kernel e il loader (76 MB).
-- Tutto in RAM dall'avvio, come prima. **Non è il posto per i modelli dell'IA**: serve un file a
-  parte letto a richiesta (ISO e disco, verificato, legato allo slot), ancora da fare.
+- Tutto in RAM dall'avvio, come prima. I file più grossi (modelli dell'IA) sono qui sotto.
+
+## File grandi, letti solo quando servono
+Per i file che non stanno nel pacco: restano sul disco e si leggono a pezzi da 4 MB, ognuno verificato.
+
+- Nel kernel: `grandi::apri("modello.gguf")` → `len()`, `pezzi()`, `leggi(n, &mut buf)`. Solo dal core 0;
+  `apri` non legge il file.
+- Cerca in `/sistema/grandi/` sul volume di sistema, poi in `/sistema/` sulla chiavetta (ISO9660).
+- Aggiungerne uno: `python3 x86/scripts/grandi.py riga FILE` dà la riga per `sistema/grandi.txt`
+  (nome, byte, radice SHA-256); il file va in `x86/build/grandi/` (o `HAIKU_GRANDI`) prima di `mkiso.sh`,
+  che lo mette nella ISO con `NOME.SHA`. Nome fino a 30 caratteri, parti sotto i 2 GB.
+- L'installer li copia sul disco. La lista sta nel kernel, quindi segue lo slot A/B; un file nuovo
+  va però con un nome nuovo, perché gli aggiornamenti non scaricano ancora i file grandi.
+- Dal CD non si leggono (manca ATAPI): serve la chiavetta. GitHub accetta al massimo 2 GB per file
+  di una release, quindi una ISO con tutti i modelli va spezzata.
+- Prova: `x86/scripts/test-grandi.sh`.
