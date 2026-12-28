@@ -64,6 +64,55 @@ impl Pc {
             if let Some(c) = color { self.hw.ram[at + 1] = c; }
         }
     }
+    /// La console del DOS, con le sequenze `ESC [ … ` di ANSI.SYS: posizione, cancellazione, colori.
+    pub(crate) fn console(&mut self, ch: u8) {
+        if self.esc.is_empty() {
+            return if ch == 27 && !self.graphic() { self.esc.push(ch) } else { self.teletype(ch) };
+        }
+        if self.esc.len() == 1 && ch != b'[' {
+            self.esc.clear();
+            return self.teletype(ch);
+        }
+        if !ch.is_ascii_alphabetic() || self.esc.len() == 1 {
+            if self.esc.len() < 32 { self.esc.push(ch); } else { self.esc.clear(); }
+            return;
+        }
+        let seq = core::mem::take(&mut self.esc);
+        let mut n = [0u8; 8];
+        let mut count = 1;
+        for &c in &seq[2..] {
+            match c {
+                b'0'..=b'9' => n[count - 1] = n[count - 1].saturating_mul(10).saturating_add(c - b'0'),
+                b';' if count < 8 => count += 1,
+                _ => {}
+            }
+        }
+        let (col, row) = (self.hw.ram[0x450], self.hw.ram[0x451]);
+        let step = n[0].max(1);
+        match ch {
+            b'H' | b'f' => self.cursor(n[1].max(1).min(80) - 1, step.min(25) - 1),
+            b'A' => self.cursor(col, row.saturating_sub(step)),
+            b'B' => self.cursor(col, row.saturating_add(step).min(24)),
+            b'C' => self.cursor(col.saturating_add(step).min(79), row),
+            b'D' => self.cursor(col.saturating_sub(step), row),
+            b'J' => { self.scroll(0, self.pen, (0, 0), (79, 24), true); self.cursor(0, 0); }
+            b'K' => for x in col..80 { self.put(b' ', Some(self.pen), x, row) },
+            b'm' => for &v in &n[..count] {
+                // I colori ANSI hanno rosso e blu al contrario di quelli della VGA.
+                let swap = |c: u8| (c & 2) | (c & 1) << 2 | c >> 2;
+                self.pen = match v {
+                    0 => 7,
+                    1 => self.pen | 8,
+                    5 => self.pen | 0x80,
+                    7 => self.pen >> 4 & 7 | self.pen << 4 & 0x70,
+                    30..=37 => self.pen & 0xf8 | swap(v - 30),
+                    40..=47 => self.pen & 0x8f | swap(v - 40) << 4,
+                    _ => self.pen,
+                };
+            },
+            _ => {}
+        }
+    }
     /// Scrive un carattere come un telescrivente: va a capo e scorre.
     pub(crate) fn teletype(&mut self, ch: u8) {
         let (mut col, mut row) = (self.hw.ram[0x450], self.hw.ram[0x451]);
@@ -74,7 +123,7 @@ impl Pc {
             10 => row += 1,
             13 => col = 0,
             _ => {
-                self.put(ch, None, col, row);
+                self.put(ch, Some(self.pen), col, row);
                 col += 1;
             }
         }
@@ -114,11 +163,14 @@ impl Pc {
                 self.poke(0x46c, 4, t);
                 self.hw.isr &= !1;
             }
-            // La tastiera: il carattere è già in coda, qui si chiude solo l'interruzione.
-            0x09..=0x0f => self.hw.isr &= !(1 << (n - 8)),
+            // La tastiera: il tasto premuto va nel buffer del BIOS, quello che i programmi leggono.
+            9 => self.pressed(),
+            0x0a..=0x0f => self.hw.isr &= !(1 << (n - 8)),
             0x10 => self.video(),
             0x11 => self.set(AX, 0x21),
             0x12 => self.set(AX, 640),
+            // L'offerta del tasto: si lascia tutto com'è.
+            0x15 if self.ah() == 0x4f => {}
             0x15 => { self.cpu.r[AX] = self.cpu.r[AX] & !0xff00 | 0x8600; self.answer(CF, true); }
             0x16 => return self.keyboard(),
             0x1a => match self.ah() {
@@ -139,19 +191,45 @@ impl Pc {
         true
     }
 
+    /// Il buffer dei tasti è un anello di 16 posti in 40:1E, con testa in 40:1A e coda in 40:1C.
+    pub(crate) fn typed(&mut self) -> Option<u16> {
+        let head = self.peek(0x41a, 2);
+        (head != self.peek(0x41c, 2)).then(|| self.peek(0x400 + head, 2) as u16)
+    }
+    pub(crate) fn untype(&mut self) {
+        let head = self.peek(0x41a, 2) + 2;
+        self.poke(0x41a, 2, if head >= 0x3e { 0x1e } else { head });
+    }
+    fn pressed(&mut self) {
+        let (scan, ascii) = (self.al(), self.hw.ascii);
+        // Maiuscole, Ctrl e Alt: un bit in 40:17 finché il tasto è giù.
+        let bit = match scan & 0x7f { 0x36 => 1, 0x2a => 2, 0x1d => 4, 0x38 => 8, _ => 0 };
+        if bit != 0 {
+            if scan & 0x80 == 0 { self.hw.ram[0x417] |= bit; } else { self.hw.ram[0x417] &= !bit; }
+        } else if scan & 0x80 == 0 {
+            let tail = self.peek(0x41c, 2);
+            let next = if tail + 2 >= 0x3e { 0x1e } else { tail + 2 };
+            if next != self.peek(0x41a, 2) {
+                self.poke(0x400 + tail, 2, (scan as u32) << 8 | ascii as u32);
+                self.poke(0x41c, 2, next);
+            }
+        }
+    }
+
     fn keyboard(&mut self) -> bool {
         let f = self.ah();
-        let key = self.dos.typed.front().map(|&(s, a)| (s as u16) << 8 | a as u16);
+        let key = self.typed();
         match f {
             0 | 0x10 => {
                 let Some(k) = key else { return false };
-                self.dos.typed.pop_front();
+                self.untype();
                 self.set(AX, k);
             }
             1 | 0x11 => {
                 self.answer(ZF, key.is_none());
                 if let Some(k) = key { self.set(AX, k); }
             }
+            2 | 0x12 => { let v = self.hw.ram[0x417]; self.set_al(v); }
             _ => self.set_al(0),
         }
         true
