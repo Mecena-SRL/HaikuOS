@@ -56,9 +56,9 @@ fn cerca_nei_messaggi_e_nuovo_dal_testo() {
     a.key(27);
     assert_eq!(a.rows.len(), 2);
     a.key(K_CTRL | 'f' as u32);
-    type_(&mut a, "zzz");
+    type_(&mut a, "3331234567");
     a.key(13);
-    assert_eq!(a.cur().unwrap().peer, "zzz");
+    assert_eq!(a.cur().unwrap().peer, "3331234567");
     assert_eq!(a.cur().unwrap().chan, Chan::Sms);
 }
 
@@ -705,7 +705,7 @@ fn carta_arriva_su_trama() {
     assert!(a.accept_invite(&b.invite().unwrap(), "B"));
     type_(&mut a, "/luogo Bar | via Roma");
     a.key(13);
-    assert_eq!(deliver(&mut a, &mut [&mut b]), 1);
+    assert_eq!(deliver(&mut a, &mut [&mut b]), 2, "la prechiave e la carta");
     b.accept();
     assert_eq!(super::card(&b.chats[0].msgs[0].text), Some(("luogo", "Bar", "via Roma")));
 }
@@ -978,4 +978,58 @@ fn allegato_con_un_pezzo_perso_riparte_e_si_conferma() {
     deliver(&mut b, &mut [&mut a]);
     assert!(a.chats.iter().find(|c| c.id == id).unwrap().msgs.last().unwrap().wait.is_empty());
     assert!(!a.tick(5000));
+}
+
+/// Consegna tutto quello che c'è in uscita, finché non resta niente.
+fn consegna(all: &mut [Messaggi]) {
+    let addr: Vec<String> = all.iter().map(|m| m.vault.as_ref().unwrap().address()).collect();
+    loop {
+        let wires: Vec<_> = all.iter_mut().flat_map(|m| core::mem::take(&mut m.out)).collect();
+        if wires.is_empty() {
+            return;
+        }
+        for (_, to, w) in wires {
+            let i = addr.iter().position(|a| *a == to).unwrap();
+            all[i].receive_wire(&w);
+        }
+    }
+}
+
+#[test]
+fn gruppo_fra_chi_non_si_conosce() {
+    let mut p = [trama(1), trama(2), trama(3)];
+    // Bob e Carla incollano l'invito di Alice; fra loro non si sono mai scritti.
+    let code = p[0].invite().unwrap();
+    for i in [1, 2] {
+        assert!(p[i].accept_invite(&code, "Alice"));
+        type_(&mut p[i], "ciao");
+        p[i].key(13);
+        consegna(&mut p);
+        p[0].accept();
+    }
+    let peers: Vec<String> = [1, 2].iter().map(|&i| p[i].vault.as_ref().unwrap().address()).collect();
+    let g = p[0].new_group("Gita", &[&peers[0], &peers[1]]).unwrap();
+    p[0].sel = Some(g);
+    type_(&mut p[0], "si parte");
+    p[0].key(13);
+    consegna(&mut p);
+    // Bob e Carla rispondono insieme, prima di aver ricevuto niente l'uno dall'altra.
+    for (i, t) in [(1, "vengo"), (2, "anch'io")] {
+        p[i].sel = p[i].chats.iter().find(|c| c.peer.starts_with("g:")).map(|c| c.id);
+        type_(&mut p[i], t);
+        p[i].key(13);
+    }
+    consegna(&mut p);
+    for i in [1, 2] {
+        type_(&mut p[i], "a dopo");
+        p[i].key(13);
+        consegna(&mut p);
+    }
+    for m in &p {
+        let c = m.chats.iter().find(|c| c.peer.starts_with("g:")).unwrap();
+        let all: String = c.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("|");
+        assert!(all.contains("vengo") && all.contains("anch'io") && all.matches("a dopo").count() == 2, "{all}");
+        assert!(c.msgs.iter().filter(|m| m.mine).all(|m| m.wait.is_empty()), "consegne confermate");
+        assert!(m.requests.is_empty());
+    }
 }
