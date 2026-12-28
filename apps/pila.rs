@@ -1,7 +1,8 @@
 //! Una pila vera per le app che usano `alloc`: il kernel ne dà una pagina, e chi scende oltre scrive sui propri dati
 //! senza accorgersene (ordinare un elenco ne vuole già più di quattro KB). Si include con
 //! `#[path = "../../pila.rs"] mod pila;`; l'app comincia da `extern "C" fn vai() -> !`.
-const PILA: usize = 64 * 1024;
+#[allow(unexpected_cfgs)]
+const PILA: usize = if cfg!(feature = "pila-grande") { 512 * 1024 } else { 64 * 1024 };
 #[repr(C, align(16))]
 struct Pila([u8; PILA]);
 static mut P: Pila = Pila([0; PILA]);
