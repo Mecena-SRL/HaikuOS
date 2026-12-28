@@ -5,6 +5,7 @@
 //! - errore del disco, niente in volo: si riporta e basta;
 //! - errore con richieste in volo: si azzera il controller, poi si riporta;
 //! - disco muto o controller guasto: si azzera e si riprova **una** volta;
+//! - ha perso corrente (sospensione): si rimette in servizio prima di usarlo;
 //! - di nuovo muto, o azzeramento fallito: disco fuori servizio, ogni chiamata torna subito.
 
 use crate::Error;
@@ -36,6 +37,9 @@ pub fn action(e: Error, in_flight: bool, attempt: u32) -> Action {
 pub trait Recover {
     fn offline(&self) -> bool;
     fn in_flight(&self) -> bool;
+    /// Il disco ha perso corrente o è stato addormentato dall'ultimo `reset`: i suoi registri non
+    /// valgono più, e un comando mandato così può sembrare riuscito senza aver fatto nulla.
+    fn stale(&self) -> bool;
     /// Ferma ogni DMA e rimette il disco in servizio. `false`: non riuscito.
     fn reset(&mut self) -> bool;
     /// Ferma ogni DMA e segna il disco fuori servizio.
@@ -45,6 +49,10 @@ pub trait Recover {
 /// Esegue `op` con la regola qui sopra.
 pub fn guarded<D: Recover>(d: &mut D, mut op: impl FnMut(&mut D) -> Result<(), Error>) -> Result<(), Error> {
     if d.offline() {
+        return Err(Error::Controller);
+    }
+    if d.stale() && !d.reset() {
+        d.shut();
         return Err(Error::Controller);
     }
     let mut attempt = 0;
@@ -71,6 +79,7 @@ mod tests {
         script: Vec<(Result<(), Error>, bool)>,
         reset_ok: bool,
         flying: bool,
+        stale: bool,
         off: bool,
         resets: u32,
         calls: u32,
@@ -83,9 +92,13 @@ mod tests {
         fn in_flight(&self) -> bool {
             self.flying
         }
+        fn stale(&self) -> bool {
+            self.stale
+        }
         fn reset(&mut self) -> bool {
             self.resets += 1;
             if self.reset_ok {
+                self.stale = false;
                 self.flying = false;
             }
             self.reset_ok
@@ -100,7 +113,7 @@ mod tests {
     use std::{vec, vec::Vec};
 
     fn go(script: Vec<(Result<(), Error>, bool)>, reset_ok: bool) -> (Result<(), Error>, Fake) {
-        let mut f = Fake { script, reset_ok, flying: false, off: false, resets: 0, calls: 0 };
+        let mut f = Fake { script, reset_ok, flying: false, stale: false, off: false, resets: 0, calls: 0 };
         let r = guarded(&mut f, |d| {
             assert!(!d.flying, "nuovo tentativo con richieste vecchie in volo");
             let (r, fl) = d.script.remove(0);
@@ -138,6 +151,22 @@ mod tests {
         assert_eq!((r, f.calls, f.off), (Err(Error::Timeout), 2, true));
         // Da qui ogni chiamata torna subito, senza toccare il disco.
         assert_eq!(guarded(&mut f, |_| panic!("disco spento")), Err(Error::Controller));
+    }
+
+    #[test]
+    fn dopo_la_sospensione_si_riaccende_prima_di_usarlo() {
+        let fake = |reset_ok| Fake { script: vec![], reset_ok, flying: false, stale: true, off: false, resets: 0, calls: 0 };
+        let mut f = fake(true);
+        let op = |d: &mut Fake| {
+            assert!(!d.stale, "comando a un disco non riacceso");
+            Ok(())
+        };
+        assert_eq!(guarded(&mut f, op), Ok(()));
+        assert_eq!(guarded(&mut f, op), Ok(()));
+        assert_eq!(f.resets, 1);
+        let mut f = fake(false);
+        assert_eq!(guarded(&mut f, op), Err(Error::Controller));
+        assert!(f.off);
     }
 
     #[test]

@@ -3,8 +3,7 @@
 use super::lex::{p, word, Kw, Lex, Tok, T};
 use super::regex::Regex;
 use super::value::{Atoms, Props, Str, Value, NO_IDX};
-use super::here;
-use crate::mem::Free;
+use crate::mem::here;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -269,19 +268,28 @@ pub struct Later {
     cx: u16,
     own: Option<Str>,
 }
-/// Fin dove si può arrivare: la pila non scende sotto `floor`, e deve restare memoria.
-#[derive(Clone, Copy)]
-pub struct Limit {
-    pub floor: usize,
-    pub free: Free,
-}
+pub use crate::mem::Limit;
 impl Limit {
     /// C'è posto per altri `n` byte?
-    pub fn room(&self, n: usize) -> R<()> {
+    pub fn fit(&self, n: usize) -> R<()> {
         if self.free.room(n) { Ok(()) } else { Err("Out of memory: the script is too large".into()) }
     }
+    /// Aggiunge a una lista, se la memoria basta anche quando la lista raddoppia.
+    pub fn add<X>(self, v: &mut Vec<X>, x: X) -> R<()> {
+        if v.len() == v.capacity() {
+            self.fit(v.len() * size_of::<X>() * 2)?;
+        }
+        v.push(x);
+        Ok(())
+    }
+    /// Lo stesso per una tabella di nomi.
+    pub fn name(self, p: &mut Props, k: Str, v: Value, f: u8) -> R<()> {
+        self.fit(p.need())?;
+        p.add(k, v, f);
+        Ok(())
+    }
     pub fn check(&self) -> R<()> {
-        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.room(0) }
+        if here() < self.floor { Err("Maximum call stack size exceeded".into()) } else { self.fit(0) }
     }
 }
 
@@ -317,8 +325,10 @@ pub enum Export {
     Local(Str, Str),
     /// nome esportato, richiesta, nome là (`None` = tutto il modulo)
     From(Str, usize, Option<Str>),
-    Star(usize),
 }
+
+/// Quanti moduli può chiedere una pagina.
+pub const MODULES: usize = 10_000;
 
 #[derive(Default)]
 pub struct ModInfo {
@@ -327,6 +337,11 @@ pub struct ModInfo {
     /// richiesta, nome là (`None` = tutto il modulo), nome qui
     pub imports: Vec<(usize, Option<Str>, Str)>,
     pub exports: Vec<Export>,
+    /// Il posto in `exports` di ogni nome, e le richieste di `export *`.
+    pub by: Props,
+    pub stars: Vec<usize>,
+    /// Il posto in `reqs` di ogni modulo chiesto.
+    at: Props,
     pub tla: bool,
     /// I nomi privati che il codice di un `eval` usa senza dichiararli.
     pub privs: Vec<Str>,
@@ -384,6 +399,8 @@ pub struct Parser<'a> {
     cx: u16,
     no_in: bool,
     lim: Limit,
+    /// Una tabella di nomi non è potuta crescere: la lettura si ferma al prossimo simbolo.
+    full: bool,
     /// Una funzione che comincia qui si chiama subito: `(function(){…})()`, `!function(){…}()`.
     hot: u32,
     /// Byte di testo lasciati da rileggere.
@@ -443,7 +460,7 @@ pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, lim: Limit) -> R<(B<Func>
     p.lines = (goal == Goal::Steps).then_some((0, 1));
     let r = p.program(goal);
     // il codice di quello che è rimasto in mano
-    let r = r.and_then(|f| lim.room((src.len() - p.left as usize) * 8).map(|_| f));
+    let r = r.and_then(|f| lim.fit((src.len() - p.left as usize) * 8).map(|_| f));
     r.map(|f| (f, core::mem::take(&mut p.mi))).map_err(|e| {
         let line = src[..(p.lx.k.pos as usize).min(src.len())].matches('\n').count() + 1;
         format!("{e} (line {line})")
@@ -462,7 +479,7 @@ pub fn again(src: &str, atoms: &mut Atoms, l: &Later, fl: u16, lim: Limit) -> R<
     p.lx.k.i = l.at as usize;
     p.next()?;
     let f = p.func(l.own.clone(), fl, true, l.at)?;
-    lim.room((f.end - l.at - p.left) as usize * 8)?;
+    lim.fit((f.end - l.at - p.left) as usize * 8)?;
     Ok(f)
 }
 
@@ -493,6 +510,7 @@ fn bound(q: &Pat, out: &mut Vec<Str>) {
 
 /// `Function(a, b, corpo)`: controlla che parametri e corpo stiano in piedi da soli.
 pub fn function(params: &str, body: &str, fl: u16, atoms: &mut Atoms, lim: Limit) -> R<(B<Func>, String)> {
+    lim.fit((params.len() + body.len()) * 4)?;
     let kind = format!("({}function{}", if fl & ASYNC != 0 { "async " } else { "" }, if fl & GEN != 0 { "*" } else { "" });
     // il nome serve solo a mostrarla: dentro non si vede
     let src = format!("{kind} anonymous({params}\n) {{\n{body}\n}})");
@@ -506,7 +524,7 @@ impl<'a> Parser<'a> {
     fn new(src: &'a str, atoms: &'a mut Atoms, module: bool, lim: Limit) -> Parser<'a> {
         let (this, args) = (atoms.get("this"), atoms.get("arguments"));
         Parser {
-            lx: Lex::new(src, atoms, module), sc: Vec::new(), strict: false, cx: 0, no_in: false, lim, hot: u32::MAX, left: 0, labels: Vec::new(), loops: 0, switches: 0, arrows: Vec::new(), scanned: 0,
+            lx: Lex::new(src, atoms, module), sc: Vec::new(), strict: false, cx: 0, no_in: false, lim, full: false, hot: u32::MAX, left: 0, labels: Vec::new(), loops: 0, switches: 0, arrows: Vec::new(), scanned: 0,
             paren: 0, keys: 0, label_fn: false, mi: ModInfo::default(), priv_ok: false, anon: false, this, args, lines: None,
         }
     }
@@ -532,6 +550,8 @@ impl<'a> Parser<'a> {
         self.lx.k.pos as usize + n
     }
     fn next(&mut self) -> R<()> {
+        // i nomi nuovi e i pezzi piccoli si contano qui
+        self.lim.fit(if self.full { usize::MAX } else { 0 })?;
         self.lx.next()
     }
     #[inline]
@@ -571,13 +591,8 @@ impl<'a> Parser<'a> {
     fn deeper(&self) -> R<()> {
         self.lim.check()
     }
-    /// Aggiunge a una lista, se la memoria basta anche quando la lista raddoppia.
     fn add<X>(&self, v: &mut Vec<X>, x: X) -> R<()> {
-        if v.len() == v.capacity() {
-            self.lim.room(v.len() * size_of::<X>() * 2)?;
-        }
-        v.push(x);
-        Ok(())
+        self.lim.add(v, x)
     }
 
     // ── Ambiti ────────────────────────────────────────────────────────────────────────────
@@ -596,7 +611,7 @@ impl<'a> Parser<'a> {
         let at = self.lx.k.end as i32;
         if let Some(s) = self.sc.last_mut() {
             if s.refs.find(n).is_none() {
-                s.refs.add(n.clone(), Value::Int(at), 0);
+                self.full |= self.lim.name(&mut s.refs, n.clone(), Value::Int(at), 0).is_err();
             }
         }
     }
@@ -644,10 +659,10 @@ impl<'a> Parser<'a> {
                 let f = r.f | if s.func { R_IN } else { 0 };
                 match up.refs.get_mut(n) {
                     Some(x) => x.f |= f,
-                    None => up.refs.add(n.clone(), r.v.clone(), f),
+                    None => self.lim.name(&mut up.refs, n.clone(), r.v.clone(), f)?,
                 }
             } else if n.as_str().starts_with('#') {
-                self.mi.privs.push(n.clone());
+                self.lim.add(&mut self.mi.privs, n.clone())?;
                 if !self.priv_ok {
                     return Err(no_field(n));
                 }
@@ -655,18 +670,17 @@ impl<'a> Parser<'a> {
         }
         Ok(s.s)
     }
-    fn put(s: &mut Scope, name: &Str, kind: Dk, end: u32) {
+    fn put(lim: Limit, s: &mut Scope, name: &Str, kind: Dk, end: u32) -> R<()> {
+        lim.fit(s.map.need())?;
         s.map.set(name, Value::Int(s.vars.len() as i32), 0);
-        s.vars.push(Decl { name: name.clone(), kind, cap: s.eval, end, early: false, soft: false });
+        lim.add(&mut s.vars, Decl { name: name.clone(), kind, cap: s.eval, end, early: false, soft: false })
     }
     /// Variabile interna dell'ambito corrente, se manca.
-    fn hidden(s: &mut Ps, name: &Str, kind: Dk) {
-        if s.s.map.find(name).is_none() {
-            Self::put(&mut s.s, name, kind, 0);
-        }
+    fn hidden(lim: Limit, s: &mut Ps, name: &Str, kind: Dk) -> R<()> {
+        if s.s.map.find(name).is_none() { Self::put(lim, &mut s.s, name, kind, 0) } else { Ok(()) }
     }
     fn declare(&mut self, name: &Str, kind: Dk, end: u32) -> R<()> {
-        let again = || Err(format!("Identifier '{name}' has already been declared"));
+        let again = || Err(brief!("Identifier '{name}' has already been declared"));
         let n = self.sc.len() - 1;
         let s = &mut self.sc[n].s;
         if let (true, Some(Value::Int(i))) = (lexical(kind), s.map.get(name).map(|p| p.v.clone())) {
@@ -693,11 +707,11 @@ impl<'a> Parser<'a> {
                 if last {
                     break;
                 }
+                self.lim.fit(self.sc[i].thru.need())?;
                 self.sc[i].thru.set(name, Value::Undef, 0);
                 i -= 1;
             }
-            Self::put(&mut self.sc[i].s, name, kind, 0);
-            return Ok(());
+            return Self::put(self.lim, &mut self.sc[i].s, name, kind, 0);
         }
         if let Some(k) = old(&self.sc[n]) {
             if !(kind == Dk::BlockFn && k == Dk::BlockFn && !self.strict) && kind != Dk::Param && k != Dk::Own {
@@ -710,11 +724,10 @@ impl<'a> Parser<'a> {
         if lexical(kind) && self.sc[n].body && old(&self.sc[n - 1]) == Some(Dk::Param) {
             return again();
         }
-        if lexical(kind) && (self.sc[n].thru.find(name).is_some() || (n > 0 && self.sc[n - 1].s.vars.iter().any(|d| d.kind == Dk::Catch) && old(&self.sc[n - 1]).is_some())) {
+        if lexical(kind) && (self.sc[n].thru.find(name).is_some() || (n > 0 && self.sc[n - 1].s.vars.first().is_some_and(|d| d.kind == Dk::Catch) && old(&self.sc[n - 1]).is_some())) {
             return again();
         }
-        Self::put(&mut self.sc[n].s, name, kind, end);
-        Ok(())
+        Self::put(self.lim, &mut self.sc[n].s, name, kind, end)
     }
     /// Le variabili dichiarate da `mark` in poi ora sono inizializzate.
     fn ready(&mut self, mark: usize) {
@@ -749,13 +762,19 @@ impl<'a> Parser<'a> {
         if !matches!(goal, Goal::Eval(cx, _) if cx & A_DIRECT != 0) {
             self.pseudo(fl, None)?;
         }
-        if let Some(s) = self.sc.last_mut() {
-            for e in &self.mi.exports {
-                if let Export::Local(_, l) = e {
-                    match s.s.map.get(l).map(|p| &p.v) {
-                        Some(Value::Int(i)) => s.s.vars[*i as usize].cap = true,
-                        _ => return Err(format!("Export '{l}' is not defined in module")),
-                    }
+        if let (Some(s), true) = (self.sc.last_mut(), module) {
+            // di ogni variabile, quanti nomi importati ci sono fin lì
+            let mut n = 0;
+            let imps: Vec<usize> = s.s.vars.iter().map(|d| { n += (d.kind == Dk::Import) as usize; n }).collect();
+            for e in &mut self.mi.exports {
+                let Export::Local(n, l) = e else { continue };
+                let Some(Value::Int(i)) = s.s.map.get(l).map(|p| &p.v) else { return Err(brief!("Export '{l}' is not defined in module")) };
+                let d = &mut s.s.vars[*i as usize];
+                d.cap = true;
+                // un nome importato e riesportato è quello del modulo da cui viene
+                if d.kind == Dk::Import {
+                    let (r, there, _) = &self.mi.imports[imps[*i as usize] - 1];
+                    *e = Export::From(n.clone(), *r, there.clone());
                 }
             }
         }
@@ -796,7 +815,7 @@ impl<'a> Parser<'a> {
             let n = if n == "this" { self.this.clone() } else if n == "arguments" { self.args.clone() } else { self.lx.atoms.get(n) };
             let top_args = n.same(&self.args) && fl & (TOP | FIELDS) != 0;
             if (s.refs.find(&n).is_some() || (s.s.eval && fl & TOP == 0)) && !top_args {
-                Self::hidden(s, &n, Dk::Hidden);
+                Self::hidden(self.lim, s, &n, Dk::Hidden)?;
                 // `var arguments` non copre l'oggetto
                 if let (true, Some(Value::Int(i))) = (n.same(&self.args), s.s.map.get(&n).map(|p| &p.v)) {
                     let d = &mut s.s.vars[*i as usize];
@@ -808,7 +827,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(n) = own {
             if s.refs.find(n).is_some() || s.s.eval {
-                Self::hidden(s, n, Dk::Own);
+                Self::hidden(self.lim, s, n, Dk::Own)?;
             }
         }
         Ok(())
@@ -834,7 +853,7 @@ impl<'a> Parser<'a> {
         let mut names = Vec::new();
         if arrow && !self.is("(") {
             let n = self.bind_name(Dk::Param, 0)?;
-            names.push(n.0.clone());
+            self.lim.add(&mut names, n.0.clone())?;
             params.push((Pat::Id(n.0, n.1), None));
             self.ready(0);
         } else {
@@ -850,7 +869,7 @@ impl<'a> Parser<'a> {
                 let q = self.bind_pat(Dk::Param, &mut names)?;
                 let d = if self.eat("=")? { Some(self.assign()?) } else { None };
                 simple &= d.is_none() && matches!(q, Pat::Id(..));
-                params.push((q, d));
+                self.lim.add(&mut params, (q, d))?;
                 self.ready(mark);
                 if !self.is(")") {
                     self.want(",")?;
@@ -898,10 +917,10 @@ impl<'a> Parser<'a> {
         let end = if fl & EXPR != 0 { self.lx.k.end } else { self.lx.k.pos + 1 };
         // i nomi si controllano adesso: il corpo può essere strict
         if self.strict || !simple || fl & (ARROW | METHOD) != 0 {
-            for (i, n) in names.iter().enumerate() {
-                if names[..i].iter().any(|m| m.same(n)) {
-                    return self.err("Duplicate parameter name not allowed in this context");
-                }
+            let mut v: Vec<_> = names.iter().map(Str::ptr).collect();
+            v.sort_unstable();
+            if v.windows(2).any(|w| w[0] == w[1]) {
+                return self.err("Duplicate parameter name not allowed in this context");
             }
         }
         if self.strict {
@@ -917,12 +936,12 @@ impl<'a> Parser<'a> {
         let mut inner = None;
         if split && fl & EXPR == 0 {
             if let Some(s) = self.sc.last_mut().filter(|s| s.ev && !self.strict) {
-                Self::hidden(s, &vo, Dk::Hidden);
+                Self::hidden(self.lim, s, &vo, Dk::Hidden)?;
             }
             inner = Some(self.close()?);
         }
         if let Some(s) = self.sc.last_mut().filter(|s| s.ev && !self.strict) {
-            Self::hidden(s, if peval { &po } else { &vo }, Dk::Hidden);
+            Self::hidden(self.lim, s, if peval { &po } else { &vo }, Dk::Hidden)?;
         }
         self.pseudo(fl, own.as_ref())?;
         if !self.strict && simple && !arrow && !params.is_empty() {
@@ -988,7 +1007,7 @@ impl<'a> Parser<'a> {
             let (mut v, mut rest) = (Vec::new(), None);
             while !self.is("]") {
                 if self.eat(",")? {
-                    v.push(None);
+                    self.lim.add(&mut v, None)?;
                     continue;
                 }
                 if self.eat("...")? {
@@ -997,7 +1016,7 @@ impl<'a> Parser<'a> {
                 }
                 let mark = self.nvars();
                 let q = self.bind_pat(kind, names)?;
-                v.push(Some((q, self.default()?)));
+                self.lim.add(&mut v, Some((q, self.default()?)))?;
                 self.ready(mark);
                 if !self.is("]") {
                     self.want(",")?;
@@ -1011,7 +1030,7 @@ impl<'a> Parser<'a> {
             while !self.is("}") {
                 if self.eat("...")? {
                     let n = self.bind_name(kind, end)?;
-                    names.push(n.0.clone());
+                    self.lim.add(names, n.0.clone())?;
                     rest = Some(Box::new(Pat::Id(n.0, n.1)));
                     break;
                 }
@@ -1019,8 +1038,8 @@ impl<'a> Parser<'a> {
                 let mark = self.nvars();
                 if short {
                     let n = self.bind_name(kind, end)?;
-                    names.push(n.0.clone());
-                    v.push((PKey::Name(n.0.clone()), Pat::Id(n.0, n.1), self.default()?));
+                    self.lim.add(names, n.0.clone())?;
+                    self.lim.add(&mut v, (PKey::Name(n.0.clone()), Pat::Id(n.0, n.1), self.default()?))?;
                 } else {
                     if let T::Priv(_) = self.lx.k.t {
                         return self.bad();
@@ -1028,7 +1047,7 @@ impl<'a> Parser<'a> {
                     let k = self.key()?;
                     self.want(":")?;
                     let q = self.bind_pat(kind, names)?;
-                    v.push((k, q, self.default()?));
+                    self.lim.add(&mut v, (k, q, self.default()?))?;
                 }
                 self.ready(mark);
                 if !self.is("}") {
@@ -1039,7 +1058,7 @@ impl<'a> Parser<'a> {
             return Ok(Pat::Obj(v, rest));
         }
         let n = self.bind_name(kind, end)?;
-        names.push(n.0.clone());
+        self.lim.add(names, n.0.clone())?;
         Ok(Pat::Id(n.0, n.1))
     }
     fn default(&mut self) -> R<Option<Expr>> {
@@ -1220,7 +1239,7 @@ impl<'a> Parser<'a> {
         loop {
             self.next()?;
             let c = self.cond_in_parens()?;
-            v.push((c, self.branch()?));
+            self.lim.add(&mut v, (c, self.branch()?))?;
             if !self.eat_kw(Kw::Else)? {
                 break;
             }
@@ -1250,7 +1269,7 @@ impl<'a> Parser<'a> {
             let n = self.name()?.0;
             match self.labels.iter().rev().find(|x| x.0.same(&n)) {
                 Some((_, lp)) if *lp || k == Kw::Break => {}
-                _ => return self.err(format!("Undefined label '{n}'")),
+                _ => return self.err(brief!("Undefined label '{n}'")),
             }
             l = Some(n);
         } else if self.loops == 0 && (k == Kw::Continue || self.switches == 0) {
@@ -1312,9 +1331,9 @@ impl<'a> Parser<'a> {
             self.want(":")?;
             let mut v = Vec::new();
             while !self.is("}") && !matches!(self.lx.kw(), Kw::Case | Kw::Default) {
-                v.push(self.stmt(true)?);
+                self.lim.add(&mut v, self.stmt(true)?)?;
             }
-            cases.push((t, v));
+            self.lim.add(&mut cases, (t, v))?;
         }
         self.switches -= 1;
         let scope = self.close()?;
@@ -1352,11 +1371,13 @@ impl<'a> Parser<'a> {
             let n = &self.name()?.0;
             self.next()?;
             if self.labels.iter().any(|l| l.0.same(n)) {
-                return self.err(format!("Label '{n}' has already been declared"));
+                return self.err(brief!("Label '{n}' has already been declared"));
             }
             // l'etichetta è di un ciclo se dopo le altre etichette ce n'è uno
             let k = self.lx.k.clone();
-            while let (T::Id(_), Kw::No | Kw::Await | Kw::Async | Kw::Of | Kw::Get | Kw::Set | Kw::Let | Kw::Yield) = (&self.lx.k.t, self.lx.kw()) {
+            // (più di mille etichette in fila non stanno nella pila)
+            for _ in 0..1000 {
+                let (T::Id(_), Kw::No | Kw::Await | Kw::Async | Kw::Of | Kw::Get | Kw::Set | Kw::Let | Kw::Yield) = (&self.lx.k.t, self.lx.kw()) else { break };
                 self.next()?;
                 if !self.eat(":")? {
                     break;
@@ -1434,7 +1455,7 @@ impl<'a> Parser<'a> {
             }
         }
         let f = self.func(Some(name.clone()), fl | DECL | if gen { GEN } else { 0 }, false, pos)?;
-        self.sc[n].s.fns.push(f);
+        self.lim.add(&mut self.sc[n].s.fns, f)?;
         if top || self.strict || !plain {
             return Ok(Stmt::Empty);
         }
@@ -1452,7 +1473,7 @@ impl<'a> Parser<'a> {
             }
             if self.sc[i].vars {
                 if k.is_none() {
-                    Self::put(&mut self.sc[i].s, &name, Dk::Var, 0);
+                    Self::put(self.lim, &mut self.sc[i].s, &name, Dk::Var, 0)?;
                     if let Some(d) = self.sc[i].s.vars.last_mut() {
                         d.soft = true;
                     }
@@ -1482,7 +1503,7 @@ impl<'a> Parser<'a> {
             if e.is_none() && !(in_for && v.is_empty() && (self.is_kw(Kw::Of) || self.is_kw(Kw::In))) && (kind == Dk::Const || !matches!(q, Pat::Id(..))) {
                 return self.err(if kind == Dk::Const { "Missing initializer in const declaration" } else { "Missing initializer in destructuring declaration" });
             }
-            v.push((q, e));
+            self.lim.add(&mut v, (q, e))?;
             if !self.eat(",")? {
                 return Ok(Stmt::Var(kind, v));
             }
@@ -1612,7 +1633,8 @@ impl<'a> Parser<'a> {
         let (mut ctor, mut members) = (None, Vec::new());
         // campi: due funzioni sole, una per l'istanza e una per la classe; i loro ambiti si riaprono a ogni campo
         let mut fld: [(Option<Ps>, Vec<Stmt>); 2] = [(None, Vec::new()), (None, Vec::new())];
-        let mut seen: Vec<(Str, u8, bool)> = Vec::new();
+        // nome privato: di che tipo è (più 4 se statico), o -1 quando ha già sia lettura sia scrittura
+        let (mut seen, mut hold) = (Props::default(), Vec::new());
         while !self.is("}") {
             if self.eat(";")? {
                 continue;
@@ -1649,14 +1671,15 @@ impl<'a> Parser<'a> {
                 if n.as_str() == "#constructor" {
                     return self.err("Classes may not have a private field named '#constructor'");
                 }
-                let kd = if self.is("(") { kind } else { 3 };
-                if seen.iter().any(|(m, k, s)| m.same(n) && !(*s == stat && matches!((*k, kd), (M_GET, M_SET) | (M_SET, M_GET)))) || seen.iter().filter(|x| x.0.same(n)).count() > 1 {
-                    return self.err(format!("Identifier '{n}' has already been declared"));
+                let kd = (if self.is("(") { kind } else { 3 }) as i32 | (stat as i32) << 2;
+                match seen.get(n).and_then(|p| p.v.as_num()) {
+                    None => {
+                        self.declare(n, Dk::Hidden, 0)?;
+                        self.lim.name(&mut seen, n.clone(), Value::Int(kd), 0)?;
+                    }
+                    Some(k) if matches!(kind, M_GET | M_SET) && k == (kd ^ 3) as f64 => seen.set(n, Value::Int(-1), 0),
+                    _ => return self.err(brief!("Identifier '{n}' has already been declared")),
                 }
-                if !seen.iter().any(|x| x.0.same(n)) {
-                    self.declare(n, Dk::Hidden, 0)?;
-                }
-                seen.push((n.clone(), kd, stat));
             }
             let is = |k: &PKey, s: &str| matches!(k, PKey::Name(n) if n.as_str() == s);
             if self.is("(") {
@@ -1677,11 +1700,11 @@ impl<'a> Parser<'a> {
                 match key {
                     PKey::Priv(n) if !stat => {
                         let h = self.fresh("%m")?;
-                        fld[0].1.insert(0, Stmt::PrivFn(n.clone(), h.clone(), kind));
+                        self.lim.add(&mut hold, Stmt::PrivFn(n.clone(), h.clone(), kind))?;
                         self.fields_ref(&mut fld[0], &[&n, &h]);
-                        members.push(Member::Hold(n, h, kind, f));
+                        self.lim.add(&mut members, Member::Hold(n, h, kind, f))?;
                     }
-                    key => members.push(Member::Fn { stat, key, kind, f }),
+                    key => self.lim.add(&mut members, Member::Fn { stat, key, kind, f })?,
                 }
                 continue;
             }
@@ -1691,7 +1714,7 @@ impl<'a> Parser<'a> {
             let key = match key {
                 PKey::Comp(e) => {
                     let h = self.fresh("%k")?;
-                    members.push(Member::Key(h.clone(), e));
+                    self.lim.add(&mut members, Member::Key(h.clone(), e))?;
                     self.fields_ref(&mut fld[stat as usize], &[&h]);
                     PKey::Comp(Expr::Id(h, 0))
                 }
@@ -1704,10 +1727,14 @@ impl<'a> Parser<'a> {
             }
             let init = if self.eat("=")? { Some(self.in_field(A_SUPER | A_NT | A_NOARGS, Self::assign)?) } else { None };
             slot.0 = self.sc.pop();
-            slot.1.push(Stmt::Field(key, init));
+            self.lim.add(&mut slot.1, Stmt::Field(key, init))?;
             self.semi()?;
         }
         let end = self.lx.k.pos + 1;
+        // i metodi privati ci sono prima di ogni campo
+        self.lim.fit((hold.len() + fld[0].1.len()) * size_of::<Stmt>() * 2)?;
+        hold.append(&mut fld[0].1);
+        fld[0].1 = hold;
         let mut done = Vec::new();
         for (ps, body) in fld {
             done.push(match ps {
@@ -1780,13 +1807,13 @@ impl<'a> Parser<'a> {
         let v = self.in_field(A_SUPER | A_NT | A_NOARGS | A_NOAWAIT, |s| {
             let mut v = Vec::new();
             while !s.is("}") {
-                v.push(s.stmt(true)?);
+                s.lim.add(&mut v, s.stmt(true)?)?;
             }
             Ok(v)
         })?;
         let c = self.close()?;
         slot.0 = self.sc.pop();
-        slot.1.push(Stmt::Block(Box::new((c, v))));
+        self.lim.add(&mut slot.1, Stmt::Block(Box::new((c, v))))?;
         self.next()
     }
 
@@ -1813,10 +1840,10 @@ impl<'a> Parser<'a> {
                 self.want(":")?;
                 let T::Str(v) = &self.lx.k.t else { return self.bad() };
                 if k.as_str() != "type" || json {
-                    return self.err(format!("Unsupported or duplicate import attribute '{k}'"));
+                    return self.err(brief!("Unsupported or duplicate import attribute '{k}'"));
                 }
                 if v.as_str() != "json" {
-                    return self.err(format!("Module type '{v}' is not supported"));
+                    return self.err(brief!("Module type '{v}' is not supported"));
                 }
                 json = true;
                 self.next()?;
@@ -1825,10 +1852,17 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(self.mi.reqs.iter().position(|r| r.0 == s && r.1 == json).unwrap_or_else(|| {
-            self.mi.reqs.push((s, json));
-            self.mi.reqs.len() - 1
-        }))
+        let key = if json { self.lx.atoms.get(&format!("json {s}")) } else { self.lx.atoms.of(&s) };
+        if let Some(Value::Int(i)) = self.mi.at.get(&key).map(|p| &p.v) {
+            return Ok(*i as usize);
+        }
+        let n = self.mi.reqs.len();
+        if n == MODULES {
+            return self.err("Too many modules");
+        }
+        self.mi.at.add(key, Value::Int(n as i32), 0);
+        self.mi.reqs.push((s, json));
+        Ok(n)
     }
     fn mod_name(&mut self) -> R<Str> {
         match &self.lx.k.t {
@@ -1851,11 +1885,11 @@ impl<'a> Parser<'a> {
         self.export_as(name.clone(), Export::Local(name, local))
     }
     fn export_as(&mut self, name: Str, e: Export) -> R<()> {
-        if self.mi.exports.iter().any(|e| matches!(e, Export::Local(n, _) | Export::From(n, ..) if n.same(&name))) {
-            return self.err(format!("Duplicate export of '{name}'"));
+        if self.mi.by.find(&name).is_some() {
+            return self.err(brief!("Duplicate export of '{name}'"));
         }
-        self.mi.exports.push(e);
-        Ok(())
+        self.lim.name(&mut self.mi.by, name, Value::Int(self.mi.exports.len() as i32), 0)?;
+        self.lim.add(&mut self.mi.exports, e)
     }
     fn item(&mut self) -> R<Stmt> {
         if self.is_kw(Kw::Import) && !self.peek(|s| s.is("(") || s.is("."))? {
@@ -1878,7 +1912,7 @@ impl<'a> Parser<'a> {
                     return self.bad();
                 }
                 let n = self.bind_name(Dk::Import, 0)?.0;
-                names.push((None, n));
+                self.lim.add(&mut names, (None, n))?;
             } else if self.eat("{")? {
                 while !self.eat("}")? {
                     let k = self.lx.k.clone();
@@ -1887,7 +1921,7 @@ impl<'a> Parser<'a> {
                         self.lx.k = k;
                         self.bind_name(Dk::Import, 0)?.0
                     };
-                    names.push((Some(n), l));
+                    self.lim.add(&mut names, (Some(n), l))?;
                     if !self.is("}") {
                         self.want(",")?;
                     }
@@ -1895,7 +1929,9 @@ impl<'a> Parser<'a> {
             }
             let r = self.from()?;
             self.semi()?;
-            self.mi.imports.extend(names.into_iter().map(|(a, b)| (r, a, b)));
+            for (a, b) in names {
+                self.lim.add(&mut self.mi.imports, (r, a, b))?;
+            }
             return Ok(Stmt::Empty);
         }
         if !self.is_kw(Kw::Export) {
@@ -1909,7 +1945,7 @@ impl<'a> Parser<'a> {
                 self.export_as(n.clone(), Export::From(n, r, None))?;
             } else {
                 let r = self.from()?;
-                self.mi.exports.push(Export::Star(r));
+                self.lim.add(&mut self.mi.stars, r)?;
             }
             self.semi()?;
             return Ok(Stmt::Empty);
@@ -1920,7 +1956,7 @@ impl<'a> Parser<'a> {
                 let quoted = matches!(self.lx.k.t, T::Str(_));
                 let l = self.mod_name()?;
                 let n = if self.eat_kw(Kw::As)? { self.mod_name()? } else { l.clone() };
-                v.push((n, l, quoted));
+                self.lim.add(&mut v, (n, l, quoted))?;
                 if !self.is("}") {
                     self.want(",")?;
                 }
@@ -2236,7 +2272,7 @@ impl<'a> Parser<'a> {
                 T::P(x) => {
                     let x = *x;
                     if x == p("(") || x == p("[") || x == p("{") {
-                        st.push((x as u8, self.lx.k.pos));
+                        self.add(&mut st, (x as u8, self.lx.k.pos))?;
                     } else if x == p("}") && st.last().is_some_and(|s| s.0 == b'`') {
                         if self.lx.tpl_next().is_err() {
                             break;
@@ -2251,7 +2287,9 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         if o == b'(' {
-                            self.arrows.push((pos, self.is("=>")));
+                            let (mut v, x) = (core::mem::take(&mut self.arrows), (pos, self.is("=>")));
+                            self.add(&mut v, x)?;
+                            self.arrows = v;
                         }
                         if st.is_empty() {
                             break;
@@ -2261,7 +2299,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                T::Tpl(_, _, false) => st.push((b'`', 0)),
+                T::Tpl(_, _, false) => self.add(&mut st, (b'`', 0))?,
                 _ => {}
             }
             before = self.lx.k.t.clone();
@@ -2683,14 +2721,14 @@ impl<'a> Parser<'a> {
                 return self.err("Invalid escape sequence in template");
             }
             let end = *end;
-            c.push(cooked.clone());
-            r.push(raw.clone());
+            self.lim.add(&mut c, cooked.clone())?;
+            self.lim.add(&mut r, raw.clone())?;
             self.next()?;
             if end {
                 self.no_in = n;
                 return Ok((c, r, v));
             }
-            v.push(self.expr()?);
+            self.lim.add(&mut v, self.expr()?)?;
             if !self.is("}") {
                 return self.bad();
             }
@@ -2707,7 +2745,7 @@ impl<'a> Parser<'a> {
     fn regex(&mut self) -> R<Expr> {
         self.lx.regex()?;
         let T::Re(s, f) = &self.lx.k.t else { return self.bad() };
-        let r = Regex::new(s.as_str(), f.as_str())?;
+        let r = Regex::new(s.as_str(), f.as_str(), self.lim)?;
         self.next()?;
         Ok(Expr::Re(Rc::new(r)))
     }
@@ -2838,7 +2876,7 @@ impl<'a> Parser<'a> {
         while !self.is("}") {
             if self.eat("...")? {
                 let e = self.assign1()?;
-                v.push(Prop::Spread(if self.is(",") { Expr::Seq(alloc::vec![e]) } else { e }));
+                self.lim.add(&mut v, Prop::Spread(if self.is(",") { Expr::Seq(alloc::vec![e]) } else { e }))?;
             } else {
                 let start = self.lx.k.pos;
                 let (mut fl, mut kind) = (METHOD, M_FN);
@@ -2862,7 +2900,7 @@ impl<'a> Parser<'a> {
                 }
                 if self.is("(") {
                     let f = self.method(&key, fl, kind, start)?;
-                    v.push(Prop::Fn(key, kind, f));
+                    self.lim.add(&mut v, Prop::Fn(key, kind, f))?;
                 } else if fl != METHOD || kind != M_FN {
                     return self.bad();
                 } else if self.eat(":")? {
@@ -2870,7 +2908,7 @@ impl<'a> Parser<'a> {
                     match &key {
                         PKey::Name(n) if n.as_str() == "__proto__" => {
                             proto += 1;
-                            v.push(Prop::Proto(e));
+                            self.lim.add(&mut v, Prop::Proto(e))?;
                         }
                         _ => self.add(&mut v, Prop::Kv(key, e))?,
                     }
@@ -2884,9 +2922,9 @@ impl<'a> Parser<'a> {
                     }
                     self.refer(&n);
                     if self.eat("=")? {
-                        v.push(Prop::Cover(n, at, self.assign()?));
+                        self.lim.add(&mut v, Prop::Cover(n, at, self.assign()?))?;
                     } else {
-                        v.push(Prop::Kv(key, Expr::Id(n, at)));
+                        self.lim.add(&mut v, Prop::Kv(key, Expr::Id(n, at)))?;
                     }
                 }
             }

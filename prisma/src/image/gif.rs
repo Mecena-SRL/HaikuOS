@@ -1,18 +1,9 @@
 //! GIF 87a/89a: decodifica con animazione (ritardi, trasparenza, smaltimento 1/2/3,
 //! interlacciamento) e codifica LZW, anche animata, con quantizzazione median cut.
-use super::{check_dims, check_frames, quant, u16le, zlib::Bits, Frame};
+use super::reel::{Film, Head, Step, Then};
+use super::{quant, u16le, zlib::Bits, Frame};
 use crate::{Error, Image, Result};
 use alloc::{borrow::Cow, vec, vec::Vec};
-
-/// Primo fotogramma.
-pub fn decode(b: &[u8]) -> Result<Image> {
-    Ok(frames(b, true)?.swap_remove(0).img)
-}
-
-/// Tutti i fotogrammi, già composti sulla tela.
-pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
-    frames(b, false)
-}
 
 fn table(b: &[u8], p: &mut usize, flags: u8) -> Result<Vec<u32>> {
     if flags & 0x80 == 0 {
@@ -38,76 +29,80 @@ fn blocks(b: &[u8], p: &mut usize) -> Result<Vec<u8>> {
     }
 }
 
-fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
+pub(crate) fn open(b: &[u8]) -> Result<Head> {
     if b.len() < 13 || &b[..3] != b"GIF" {
         return Err(Error::Format);
     }
-    let (cw, ch) = (u16le(b, 6)? as u32, u16le(b, 8)? as u32);
-    check_dims(cw, ch)?;
     let mut p = 13;
-    let gct = table(b, &mut p, b[10])?;
-    let mut canvas = vec![0u32; (cw * ch) as usize];
-    let mut out = Vec::new();
-    let (mut delay, mut transp, mut dispose) = (0u32, None::<u8>, 0u8);
+    let pal = table(b, &mut p, b[10])?;
+    let start = p;
+    // quante volte ripeterla lo dice un'estensione prima del primo fotogramma; se manca, una sola
+    let mut turns = 1;
+    while b.get(p) == Some(&0x21) {
+        let netscape = matches!(b.get(p + 1..p + 14), Some([0xFF, 11, b'N', b'E', b'T', ..] | [0xFF, 11, b'A', b'N', b'I', ..]));
+        p += if netscape { 14 } else { 2 };
+        if let (true, [1, lo, hi, ..]) = (netscape, &blocks(b, &mut p)?[..]) {
+            turns = match u16::from_le_bytes([*lo, *hi]) as u32 { 0 => 0, n => n + 1 };
+        }
+    }
+    let still = !follows(b, p).unwrap_or(false);
+    Ok(Head { w: u16le(b, 6)? as u32, h: u16le(b, 8)? as u32, turns, film: Film::Gif(pal), start, still })
+}
+
+/// Dopo il fotogramma in `p` ce n'è un altro?
+fn follows(b: &[u8], mut p: usize) -> Result<bool> {
+    let flags = *b.get(p + 9).ok_or(Error::Eof)?;
+    p += 10;
+    table(b, &mut p, flags)?;
+    p += 1;
+    blocks(b, &mut p)?;
+    while b.get(p) == Some(&0x21) {
+        p += 2;
+        blocks(b, &mut p)?;
+    }
+    Ok(b.get(p) == Some(&0x2C))
+}
+
+/// Il prossimo fotogramma da `p`; `gct` i colori comuni, `most` i pixel della tela.
+pub(crate) fn step(b: &[u8], p: &mut usize, gct: &[u32], most: usize) -> Result<Option<Step>> {
+    let (mut ms, mut transp, mut then) = (0, None::<u8>, Then::Stay);
     loop {
-        match b.get(p).copied() {
+        match b.get(*p) {
             Some(0x21) => {
-                let label = *b.get(p + 1).ok_or(Error::Eof)?;
-                p += 2;
-                let d = blocks(b, &mut p)?;
+                let label = *b.get(*p + 1).ok_or(Error::Eof)?;
+                *p += 2;
+                let d = blocks(b, p)?;
                 if label == 0xF9 && d.len() >= 4 {
-                    dispose = (d[0] >> 2) & 7;
-                    delay = u16::from_le_bytes([d[1], d[2]]) as u32 * 10;
-                    transp = if d[0] & 1 != 0 { Some(d[3]) } else { None };
+                    then = match d[0] >> 2 & 7 { 2 => Then::Clear, 3 => Then::Back, _ => Then::Stay };
+                    ms = u16::from_le_bytes([d[1], d[2]]) as u32 * 10;
+                    transp = (d[0] & 1 != 0).then_some(d[3]);
                 }
             }
             Some(0x2C) => {
-                let (fx, fy, fw, fh) = (u16le(b, p + 1)? as u32, u16le(b, p + 3)? as u32, u16le(b, p + 5)? as u32, u16le(b, p + 7)? as u32);
-                let flags = *b.get(p + 9).ok_or(Error::Eof)?;
-                p += 10;
-                let lct = table(b, &mut p, flags)?;
-                let pal = if lct.is_empty() { &gct } else { &lct };
-                let min = *b.get(p).ok_or(Error::Eof)?;
-                p += 1;
-                let data = blocks(b, &mut p)?;
+                let v = |i: usize| u16le(b, *p + i).map(|v| v as u32);
+                let (x, y, w, h) = (v(1)?, v(3)?, v(5)?, v(7)?);
+                let flags = *b.get(*p + 9).ok_or(Error::Eof)?;
+                *p += 10;
+                let lct = table(b, p, flags)?;
+                let pal = if lct.is_empty() { gct } else { &lct };
+                let min = *b.get(*p).ok_or(Error::Eof)?;
+                *p += 1;
+                let data = blocks(b, p)?;
+                let n = w as usize * h as usize;
                 // un riquadro più grande dell'intera tela è solo un modo di sprecare memoria
-                if min > 11 || fw as u64 * fh as u64 > cw as u64 * ch as u64 {
+                if min > 11 || n > most {
                     return Err(Error::Corrupt);
                 }
-                if !first_only {
-                    check_frames(out.len() + 1, cw, ch)?;
-                }
-                let mut idx = lzw_decode(&data, min, (fw * fh) as usize)?;
+                let mut idx = lzw_decode(&data, min, n);
                 if flags & 0x40 != 0 {
-                    idx = deinterlace(&idx, fw as usize, fh as usize);
+                    idx = deinterlace(&idx, w as usize, h as usize);
                 }
-                let saved = if dispose == 3 { Some(canvas.clone()) } else { None };
-                for y in 0..fh.min(ch.saturating_sub(fy)) {
-                    for x in 0..fw.min(cw.saturating_sub(fx)) {
-                        let i = idx[(y * fw + x) as usize];
-                        if Some(i) != transp {
-                            canvas[((fy + y) * cw + fx + x) as usize] = pal.get(i as usize).copied().unwrap_or(0xFF00_0000);
-                        }
-                    }
-                }
-                if first_only {
-                    return Ok(vec![Frame { img: Image { w: cw, h: ch, px: canvas }, delay_ms: delay }]);
-                }
-                out.push(Frame { img: Image { w: cw, h: ch, px: canvas.clone() }, delay_ms: delay });
-                match dispose {
-                    2 => {
-                        for y in fy.min(ch)..(fy + fh).min(ch) {
-                            canvas[(y * cw + fx.min(cw)) as usize..(y * cw + (fx + fw).min(cw)) as usize].fill(0);
-                        }
-                    }
-                    3 => canvas = saved.unwrap(),
-                    _ => {}
-                }
-                (delay, transp, dispose) = (0, None, 0);
+                let color = |i: u8| if Some(i) == transp { 0 } else { pal.get(i as usize).copied().unwrap_or(0xFF00_0000) };
+                let img = Image { w, h, px: idx.iter().map(|&i| color(i)).collect() };
+                return Ok(Some(Step { img, x, y, blend: true, ms, then }));
             }
-            Some(0x3B) | None if !out.is_empty() => return Ok(out),
-            None => return Err(Error::Eof),
-            _ => return Err(Error::Corrupt),
+            // la fine, o byte che non c'entrano: quel che c'è si vede lo stesso
+            _ => return Ok(None),
         }
     }
 }
@@ -125,8 +120,8 @@ fn deinterlace(idx: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Decodifica LZW a `n` indici; dati troncati lasciano zeri (come i browser).
-fn lzw_decode(d: &[u8], min: u8, n: usize) -> Result<Vec<u8>> {
+/// Decodifica LZW a `n` indici; dati troncati o rovinati lasciano zeri (come i browser).
+fn lzw_decode(d: &[u8], min: u8, n: usize) -> Vec<u8> {
     let min = min.max(2) as u32;
     let clear = 1u16 << min;
     let mut prefix = [0u16; 4096];
@@ -152,7 +147,7 @@ fn lzw_decode(d: &[u8], min: u8, n: usize) -> Result<Vec<u8>> {
         }
         let Some(pv) = prev else {
             if code >= clear {
-                return Err(Error::Corrupt);
+                break;
             }
             out.push(code as u8);
             prev = Some(code);
@@ -161,7 +156,7 @@ fn lzw_decode(d: &[u8], min: u8, n: usize) -> Result<Vec<u8>> {
         let f = match code {
             c if c < next => first[c as usize],
             c if c == next => first[pv as usize],
-            _ => return Err(Error::Corrupt),
+            _ => break,
         };
         if next < 4096 {
             prefix[next as usize] = pv;
@@ -184,7 +179,7 @@ fn lzw_decode(d: &[u8], min: u8, n: usize) -> Result<Vec<u8>> {
         prev = Some(code);
     }
     out.resize(n, 0);
-    Ok(out)
+    out
 }
 
 // ---------------------------------------------------------------- encode
@@ -349,6 +344,7 @@ fn write(frames: &[(&Image, u32)], quality: u8, anim: bool) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::{decode, decode_frames};
     use crate::image::testutil::{maxdiff, pattern};
 
     #[test]
@@ -362,7 +358,7 @@ mod tests {
             .collect();
         for min in [4, 8] {
             let e = lzw_encode(&data, min);
-            assert_eq!(lzw_decode(&e, min, data.len()).unwrap(), data);
+            assert_eq!(lzw_decode(&e, min, data.len()), data);
         }
     }
 

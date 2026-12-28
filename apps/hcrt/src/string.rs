@@ -219,6 +219,17 @@ c! {
         if !d.is_null() { core::ptr::copy_nonoverlapping(w.as_ptr(), d, w.len().min(n)); return (w.len() - 1).min(n); }
         w.len() - 1
     }
+    fn mbstowcs_s(o: *mut usize, d: *mut u16, len: usize, s: *const u8, n: usize) -> i32 {
+        let w = wide(bytes(s));
+        let k = (w.len() - 1).min(n);
+        if !o.is_null() { *o = k + 1; }
+        if d.is_null() { return 0; }
+        if k >= len { if len > 0 { *d = 0; } return 34; }
+        core::ptr::copy_nonoverlapping(w.as_ptr(), d, k);
+        *d.add(k) = 0;
+        0
+    }
+    fn __strncnt(s: *const u8, n: usize) -> usize { (0..n).find(|&i| *s.add(i) == 0).unwrap_or(n) }
     fn wcstombs(d: *mut u8, s: *const u16, n: usize) -> usize {
         let mut b = narrow(units(s));
         b.push(0);
@@ -226,6 +237,18 @@ c! {
         b.len() - 1
     }
 
+    fn wcstombs_s(got: *mut usize, d: *mut u8, size: usize, s: *const u16, n: usize) -> i32 {
+        let k = wcstombs(core::ptr::null_mut(), s, 0);
+        let k = if n == usize::MAX { k.min(size.saturating_sub(1)) } else { k.min(n) };
+        if !got.is_null() { *got = k + 1; }
+        if d.is_null() { return 0; }
+        if k >= size { if size > 0 { *d = 0; } fail(34); return 34; }
+        wcstombs(d, s, k);
+        *d.add(k) = 0;
+        0
+    }
+    fn __sys_nerr() -> *const i32 { &_sys_nerr }
+    fn __sys_errlist() -> *const u8 { (&raw const _sys_errlist).cast() }
     fn strerror(e: i32) -> *const u8 { strcpy(thread().text.as_mut_ptr(), message(e).as_ptr()) }
     fn strerror_s(d: *mut u8, n: usize, e: i32) -> i32 { strncpy_s(d, n, message(e).as_ptr(), usize::MAX) }
     fn _errno() -> *mut i32 { &mut thread().errno }
@@ -234,7 +257,21 @@ c! {
     fn _get_errno(e: *mut i32) -> i32 { *e = thread().errno; 0 }
 }
 
-fn message(e: i32) -> &'static str {
+/// Gli stessi messaggi in fila, per chi (VLC) li legge da sé.
+#[repr(transparent)]
+pub struct Text(*const u8);
+unsafe impl Sync for Text {}
+#[no_mangle]
+pub static _sys_errlist: [Text; 43] = {
+    let mut v = [const { Text(core::ptr::null()) }; 43];
+    let mut i = 0;
+    while i < 43 { v[i] = Text(message(i as i32).as_ptr()); i += 1; }
+    v
+};
+#[no_mangle]
+pub static _sys_nerr: i32 = 43;
+
+const fn message(e: i32) -> &'static str {
     match e {
         0 => "No error\0",
         1 => "Operation not permitted\0",

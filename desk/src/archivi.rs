@@ -4,6 +4,7 @@
 //! generati, gli esempi) porta anche la ricetta nel campo extra «HK»: in HaikuOS torna identico.
 use crate::app::estensione;
 use crate::fs::{date_of, mins_of, Fs, Id, Kind, Sort};
+use alloc::rc::Rc;
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::image::zlib::{crc32, deflate};
 use prisma::image::Format;
@@ -11,12 +12,36 @@ use prisma::image::Format;
 /// Oltre questa misura una voce non si estrae, e l'archivio intero non va oltre il doppio: la memoria è poca.
 const MAX: usize = 32 << 20;
 /// Estensioni dei testi e del codice; gli altri file restano byte, come quelli letti dal disco.
-const TESTI: [&str; 10] = ["", "txt", "md", "canvas", "hbase", "csv", "ics", "vcf", "conf", "log"];
+const TESTI: [&str; 11] = ["", "txt", "md", "canvas", "hbase", "diapason", "csv", "ics", "vcf", "conf", "log"];
 const CODICE: [&str; 10] = ["rs", "c", "h", "py", "js", "sh", "toml", "json", "html", "css"];
+
+/// Un nome da archivio, di quelli che l'app Archivi apre.
+pub fn archivio(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "zip" | "ori" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lzma" | "tgz" | "txz" | "tbz2")
+}
 
 /// Un archivio ZIP (a byte, letto dal disco o fatto da «Comprimi»).
 pub fn zip(fs: &Fs, f: Id) -> bool {
     fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Office(_)) && estensione(&n.name) == "zip")
+}
+
+/// I byte di un file, comunque il sistema lo tenga.
+pub(crate) fn byte_di(fs: &Fs, f: Id) -> Vec<u8> {
+    let n = fs.node(f);
+    match &n.kind {
+        Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
+        Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
+        Kind::Image { .. } => {
+            let fmt = match estensione(&n.name).as_str() {
+                "png" => Format::Png,
+                "gif" => Format::Gif,
+                "bmp" => Format::Bmp,
+                _ => Format::Jpeg,
+            };
+            crate::importa::file_of(fs, f, fmt).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Comprime `items` (della stessa cartella) in «Nome.zip» accanto a loro, o «Archivio.zip» se sono più d'uno.
@@ -52,27 +77,14 @@ impl Zip {
         let n = fs.node(f);
         let nome = format!("{pre}{}", n.name);
         let ricetta = ricetta(&n.kind, n.size).map(|r| [&b"HK"[..], &(r.len() as u16).to_le_bytes(), r.as_bytes()].concat()).unwrap_or_default();
-        let dati = match &n.kind {
-            Kind::Folder => {
-                self.voce(&format!("{nome}/"), &[], &[], n.mtime);
-                for c in fs.sorted_ex(f, Sort::Name, false, true) {
-                    self.metti(fs, c, &format!("{nome}/"));
-                }
-                return;
+        if n.is_dir() {
+            self.voce(&format!("{nome}/"), &[], &[], n.mtime);
+            for c in fs.sorted_ex(f, Sort::Name, false, true) {
+                self.metti(fs, c, &format!("{nome}/"));
             }
-            Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
-            Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
-            Kind::Image { .. } => {
-                let fmt = match estensione(&n.name).as_str() {
-                    "png" => Format::Png,
-                    "gif" => Format::Gif,
-                    "bmp" => Format::Bmp,
-                    _ => Format::Jpeg,
-                };
-                crate::importa::file_of(fs, f, fmt).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+            return;
+        }
+        let dati = byte_di(fs, f);
         self.voce(&nome, &dati, &ricetta, n.mtime);
     }
 
@@ -163,11 +175,40 @@ fn campo_hk(mut x: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Una voce letta: percorso pulito, cartella sì o no, byte, ricetta, minuti dal 1/1/2026.
-type Letta = (Vec<String>, bool, Vec<u8>, Option<String>, u32);
+/// Una voce letta: percorso pulito, cartella sì o no, i byte ancora chiusi, ricetta, minuti dal 1/1/2026.
+type Letta = (Vec<String>, bool, Pezzo, Option<String>, u32);
 
-/// Le voci di un archivio, senza «..», senza i resti del Mac e senza le voci rovinate (CRC sbagliato).
-fn leggi(z: &[u8], now: u32) -> Option<Vec<Letta>> {
+/// Un file dentro l'archivio: si apre quando serve.
+pub struct Pezzo {
+    z: Rc<[u8]>,
+    da: usize,
+    n: usize,
+    metodo: usize,
+    pub size: usize,
+    crc: u32,
+}
+
+impl Pezzo {
+    /// I byte veri; niente se la voce è rovinata (CRC sbagliato).
+    fn apri(&self) -> Option<Vec<u8>> {
+        let dati = self.z.get(self.da..self.da + self.n)?;
+        let o = match self.metodo {
+            0 => dati.to_vec(),
+            8 => {
+                let mut o = vec![0; self.size];
+                if haiku_office::inflate::inflate(dati, &mut o) != Some(self.size) {
+                    return None;
+                }
+                o
+            }
+            _ => return None,
+        };
+        (crc32(0, &o) == self.crc).then_some(o)
+    }
+}
+
+/// Le voci di un archivio, senza «..» e senza i resti del Mac.
+fn leggi(z: &Rc<[u8]>, now: u32) -> Option<Vec<Letta>> {
     let (mut v, mut tot) = (Vec::new(), 0);
     haiku_office::zip::voci(z, |e| {
         let nome = String::from_utf8_lossy(e.nome);
@@ -176,31 +217,39 @@ fn leggi(z: &[u8], now: u32) -> Option<Vec<Letta>> {
         if parti.is_empty() || parti[0] == "__MACOSX" || e.size > MAX {
             return tot > 2 * MAX;
         }
-        let dati = match e.metodo {
-            0 => e.dati.to_vec(),
-            8 => {
-                let mut o = vec![0; e.size];
-                if haiku_office::inflate::inflate(e.dati, &mut o) != Some(e.size) {
-                    return false;
-                }
-                o
-            }
-            _ => return false,
+        // Data MS-DOS; prima del 2026 (il minuto zero del sistema) vale il 2026, senza data adesso.
+        let (d, t) = (e.quando >> 16, e.quando & 0xFFFF);
+        let quando = match (d >> 9) + 1980 {
+            _ if d == 0 => now,
+            a if a < 2026 => 0,
+            a => mins_of(d & 31, ((d >> 5) & 15).clamp(1, 12) - 1, a, t >> 11, (t >> 5) & 63),
         };
-        if crc32(0, &dati) == e.crc {
-            // Data MS-DOS; prima del 2026 (il minuto zero del sistema) vale il 2026, senza data adesso.
-            let (d, t) = (e.quando >> 16, e.quando & 0xFFFF);
-            let quando = match (d >> 9) + 1980 {
-                _ if d == 0 => now,
-                a if a < 2026 => 0,
-                a => mins_of(d & 31, ((d >> 5) & 15).clamp(1, 12) - 1, a, t >> 11, (t >> 5) & 63),
-            };
-            let r = campo_hk(e.extra).and_then(|r| core::str::from_utf8(r).ok()).map(String::from);
-            v.push((parti, nome.ends_with('/'), dati, r, quando));
-        }
+        let r = campo_hk(e.extra).and_then(|r| core::str::from_utf8(r).ok()).map(String::from);
+        let da = e.dati.as_ptr() as usize - z.as_ptr() as usize;
+        let p = Pezzo { z: z.clone(), da, n: e.dati.len(), metodo: e.metodo, size: e.size, crc: e.crc };
+        v.push((parti, nome.ends_with('/'), p, r, quando));
         tot > 2 * MAX
     })?;
     Some(v)
+}
+
+/// Scrive in `d` il file uscito: dalla ricetta, come foto, o dal nome e dai byte.
+pub(crate) fn metti(fs: &mut Fs, d: Id, nome: &str, dati: Vec<u8>, r: Option<&str>, quando: u32) -> Id {
+    if let Some((k, size)) = r.and_then(|r| da_ricetta(fs, r)) {
+        return fs.add(d, nome, k, size, quando);
+    }
+    match crate::importa::import_photo(fs, d, nome, &dati, quando) {
+        Ok(id) => id,
+        Err(_) => {
+            let size = dati.len() as u64;
+            fs.add(d, nome, tipo(nome, dati), size, quando)
+        }
+    }
+}
+
+/// Apre un pezzo rimasto in coda (`Fs::arriva`); il file nuovo è accanto a quello che lo aspetta.
+pub(crate) fn scrivi(fs: &mut Fs, d: Id, nome: &str, p: &Pezzo, r: Option<&str>, quando: u32) -> Option<Id> {
+    Some(metti(fs, d, nome, p.apri()?, r, quando))
 }
 
 /// Il tipo di un file uscito da un archivio d'altri, dal nome e dai byte.
@@ -219,14 +268,24 @@ fn tipo(nome: &str, dati: Vec<u8>) -> Kind {
 /// com'è, se no tutto va in una cartella col nome dell'archivio. Torna quel che è uscito; `None` se
 /// l'archivio non si legge.
 pub fn estrai(fs: &mut Fs, z: Id, now: u32) -> Option<Id> {
+    estrai_con(fs, z, now, false)
+}
+
+/// Come `estrai`, ma un archivio grosso esce un pezzo per giro (`Fs::arrivi`), con l'avanzamento.
+pub fn estrai_a_pezzi(fs: &mut Fs, z: Id, now: u32) -> Option<Id> {
+    estrai_con(fs, z, now, true)
+}
+
+fn estrai_con(fs: &mut Fs, z: Id, now: u32, a_pezzi: bool) -> Option<Id> {
     let Kind::Office(b) = &fs.node(z).kind else { return None };
-    let voci = leggi(b, now).filter(|v| !v.is_empty())?;
+    let voci = leggi(&Rc::from(b.as_slice()), now).filter(|v| !v.is_empty())?;
     let dir = fs.node(z).parent;
     let una = voci.iter().all(|v| v.0[0] == voci[0].0[0]);
     let cima = una.then(|| fs.free_name(dir, &voci[0].0[0]));
     let nome: String = stem(&fs.node(z).name).into();
     let base = if una { dir } else { fs.mkdir(dir, &nome, now) };
-    for (mut parti, cartella, dati, r, quando) in voci {
+    let a_pezzi = a_pezzi && voci.iter().map(|v| v.2.size as u64).sum::<u64>() > crate::fs::SUBITO;
+    for (mut parti, cartella, pezzo, r, quando) in voci {
         if let Some(c) = &cima {
             parti[0] = c.clone();
         }
@@ -237,11 +296,10 @@ pub fn estrai(fs: &mut Fs, z: Id, now: u32) -> Option<Id> {
             continue;
         }
         let nome = fs.free_name(d, &nome);
-        let size = dati.len() as u64;
-        if let Some((k, size)) = r.and_then(|r| da_ricetta(fs, &r)) {
-            fs.add(d, &nome, k, size, quando);
-        } else if crate::importa::import_photo(fs, d, &nome, &dati, quando).is_err() {
-            fs.add(d, &nome, tipo(&nome, dati), size, quando);
+        if a_pezzi {
+            fs.in_coda(d, &nome, pezzo, r, quando);
+        } else if let Some(dati) = pezzo.apri() {
+            metti(fs, d, &nome, dati, r.as_deref(), quando);
         }
     }
     match cima {

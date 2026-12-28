@@ -40,6 +40,19 @@ pub enum Key {
     Print,
     /// Tasto Menu: la lista del tasto destro per l'oggetto scelto (come Maiusc+F10).
     Menu,
+    /// Tasti multimediali: li usa il sistema, mai le app.
+    Suono(Tono),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tono {
+    Suona,
+    Ferma,
+    Succ,
+    Prec,
+    Muto,
+    Su,
+    Giu,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +163,13 @@ impl Ps2 {
                 // Stamp: E0 2A E0 37 (il finto Maiusc E0 2A si ignora).
                 0x37 => Key::Print,
                 0x5D => Key::Menu,
+                0x22 => Key::Suono(Tono::Suona),
+                0x24 => Key::Suono(Tono::Ferma),
+                0x19 => Key::Suono(Tono::Succ),
+                0x10 => Key::Suono(Tono::Prec),
+                0x20 => Key::Suono(Tono::Muto),
+                0x30 => Key::Suono(Tono::Su),
+                0x2E => Key::Suono(Tono::Giu),
                 _ => return None,
             }
         } else {
@@ -222,6 +242,22 @@ impl Ps2 {
                 // Nel pacchetto (PS/2, e USB portato a quello) su è negativo; per il sistema su è positivo.
                 out[2] = Some(Event::Wheel(-z));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tasti_multimediali() {
+        let mut p = Ps2::new();
+        for (code, t) in [(0x22, Tono::Suona), (0x19, Tono::Succ), (0x10, Tono::Prec), (0x30, Tono::Su), (0x2E, Tono::Giu), (0x20, Tono::Muto)] {
+            assert_eq!(p.key(0xE0), None);
+            assert_eq!(p.key(code), Some(Event::Key(Key::Suono(t), Mods::NONE)));
+            p.key(0xE0);
+            p.key(code | 0x80);
         }
     }
 }

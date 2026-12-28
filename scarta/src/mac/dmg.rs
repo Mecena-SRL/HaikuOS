@@ -75,7 +75,7 @@ impl<'a> Udif<'a> {
                 0x8000_0004 => adc(d, lungo).ok_or(ROTTO)?,
                 0x8000_0005 => inflate::zlib_decompress(d, lungo).map_err(|_| ROTTO)?,
                 0x8000_0006 => crate::bz::intero(d, lungo).ok_or(ROTTO)?,
-                0x8000_0007 => zfs::lzfse(d, lungo).ok_or(ROTTO)?,
+                0x8000_0007 => lzfse::lzfse(d, lungo).ok_or(ROTTO)?,
                 0x8000_0008 => pkg::xz(d, lungo).ok_or(ROTTO)?,
                 _ => return Err("L'immagine disco è compressa in un modo che non si conosce."),
             };

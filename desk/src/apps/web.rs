@@ -21,13 +21,14 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security};
 use web::dom::NodeId;
 use web::host::input::{Act, Ask, Mods as Insieme};
 use web::host::window::Go;
+use web::mem::Free;
 use web::http::{Client, Connector, HttpError, Stream};
 use web::js::Interp;
 use web::layout::Item;
@@ -64,6 +65,8 @@ pub struct Motore {
     pub ora: fn() -> f64,
     /// Prepara l'interprete di ogni pagina: fuso orario, numeri a caso, memoria libera, pila.
     pub prepara: fn(&mut Interp),
+    /// Contatore dei byte liberi.
+    pub libera: fn() -> &'static AtomicUsize,
 }
 
 static MOTORE: AtomicPtr<Motore> = AtomicPtr::new(core::ptr::null_mut());
@@ -75,6 +78,11 @@ pub fn set_motore(m: &'static Motore) {
 fn motore() -> Option<&'static Motore> {
     // SAFETY: arriva solo da `set_motore`, con un riferimento `'static`.
     unsafe { MOTORE.load(Ordering::Relaxed).as_ref() }
+}
+
+/// La memoria che resta a chi legge pagine e disegni.
+pub fn libera() -> Free {
+    motore().map_or(Free::default(), |m| Free((m.libera)()))
 }
 
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
@@ -349,9 +357,8 @@ pub struct Web {
     pick_files: Vec<Id>,
     stat: String,
     keys: Keys,
-    /// Dati dei siti (localStorage, cache, worker): letti all'avvio da `~/Library/Web/dati-siti.txt`,
-    /// riscritti quando cambiano (ultimo controllo, testo salvato). Le schede private non vi entrano.
-    store: (Option<u32>, String),
+    /// Ha già preso cookie e dati dei siti della persona (`Desk::siti`), gli stessi di ogni altra finestra.
+    siti: bool,
 }
 
 /// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di scrivere
@@ -396,7 +403,7 @@ impl Web {
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0),
             film: false,
-            pages: Pages::default(),
+            pages: Pages::paced(2),
             gen: 0,
             zero: None,
             giro: 0,
@@ -429,7 +436,7 @@ impl Web {
             pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
-            store: (None, String::new()),
+            siti: false,
         };
         w.go(HOME);
         // Nuova scheda: si scrive subito l'indirizzo, come in GNOME Web.
@@ -630,39 +637,6 @@ impl Web {
         self.seen.clone_from(cx.memo);
         (self.marks, self.visits, self.got) = (rows(cx.memo, '*'), rows(cx.memo, '~'), rows(cx.memo, 'v'));
         true
-    }
-
-    /// Dati dei siti: li legge la prima volta, poi ogni 5 secondi li riscrive se sono cambiati.
-    fn sync_store(&mut self, cx: &mut Ctx) {
-        const FILE: &str = "dati-siti.txt";
-        let dir = cx.fs.lookup(cx.fs.home, "Library").filter(|&d| cx.fs.node(d).is_dir()).and_then(|l| cx.fs.lookup(l, "Web"));
-        let file = dir.and_then(|d| cx.fs.lookup(d, FILE));
-        match self.store.0 {
-            None => {
-                if let Some(Kind::Text(t)) = file.map(|f| &cx.fs.node(f).kind) {
-                    self.b.import_storage(t);
-                }
-                self.store = (Some(cx.now_ms), self.b.export_storage());
-            }
-            Some(t) if cx.now_ms.wrapping_sub(t) >= 5000 => {
-                let now = self.b.export_storage();
-                if now != self.store.1 {
-                    let d = dir.unwrap_or_else(|| cx.fs.mkdirs(cx.fs.home, "Library/Web", cx.now_min));
-                    let size = now.len() as u64;
-                    match file {
-                        Some(f) => {
-                            let n = cx.fs.node_mut(f);
-                            (n.kind, n.size, n.mtime) = (Kind::Text(now.clone()), size, cx.now_min);
-                        }
-                        None => {
-                            cx.fs.add(d, FILE, Kind::Text(now.clone()), size, cx.now_min);
-                        }
-                    }
-                }
-                self.store = (Some(cx.now_ms), now);
-            }
-            _ => {}
-        }
     }
 
     /// File arrivati dal motore: nella cartella Download, nella lista Scaricati e in una notifica;
@@ -1353,6 +1327,7 @@ fn nome(k: Key) -> String {
         Key::PgDn => "PageDown",
         Key::Print => "PrintScreen",
         Key::Menu => "ContextMenu",
+        Key::Suono(_) => "MediaPlayPause",
     }
     .into()
 }
@@ -1682,7 +1657,9 @@ impl App for Web {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        self.sync_store(cx);
+        if !core::mem::replace(&mut self.siti, true) {
+            (self.b.storage, self.client.cookies) = (cx.siti.clone(), Some(cx.siti.jar()));
+        }
         // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
         let via = crate::vie::get(crate::vie::BROWSER);
         if self.via != via {
@@ -1705,6 +1682,9 @@ impl App for Web {
                     self.found();
                 }
                 redraw = true;
+            }
+            if self.pages.more() && !self.bg.0 {
+                (self.film, redraw) = (true, true);
             }
             if self.url() != prima {
                 (self.slim, self.hover, self.pick) = (false, None, None);
@@ -2005,13 +1985,8 @@ impl App for Web {
                 self.gen += 1;
             }
             SCRIPTS => self.b.scripts = !self.b.scripts,
-            COOKIES => {
-                if let Some(c) = self.client.cookies.as_mut() {
-                    *c = web::net::CookieJar::new();
-                }
-                // anche memoria locale, cache e service worker dei siti
-                self.b.storage.clear("*");
-            }
+            // anche memoria locale, cache e service worker dei siti
+            COOKIES => self.b.storage.clear("*"),
             BLOCK => {
                 self.b.blocker = if self.b.blocker.is_some() { None } else { Some(web::adblock::Blocker::with_defaults()) };
             }

@@ -579,7 +579,7 @@ fn new_line(out: &mut [u8], o: &mut usize, fmts: &mut [u8], line: &mut usize, ke
 
 // ---------- ODT ----------
 
-const ODT_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\"><office:automatic-styles>";
+const ODT_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:automatic-styles>";
 const ODT_TAIL: &[u8] = b"</office:text></office:body></office:document-content>";
 const ODT_MANIFEST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
 
@@ -591,12 +591,19 @@ pub fn write_odt_fmt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out:
 
 /// Come `write_odt_fmt`, coi colori dei segni.
 pub fn write_odt_colors(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_odt_notes(text, fmts, runs, colors, &[], &[], xml, out)
+}
+
+/// Come `write_odt_colors`, coi commenti: `at` dice per ogni byte del testo quale, da 1 (0 = nessuno); `notes` per
+/// ognuno l'XML che lo apre (`office:annotation`) e quello che lo chiude (`office:annotation-end`).
+#[allow(clippy::too_many_arguments)]
+pub fn write_odt_notes(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], at: &[u8], notes: &[(&[u8], &[u8])], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     if fmts.iter().take(count).any(|&f| Fmt(f).break_before().section()) {
         return Err(Error::UnsupportedLayout);
     }
-    write_odt_opt(text, fmts, runs, colors, xml, out).ok_or(Error::BufferTooSmall)
+    write_odt_opt(text, fmts, runs, colors, (at, notes), xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Proprietà ODT di un segno di carattere.
@@ -614,7 +621,7 @@ fn odt_run(xml: &mut [u8], o: &mut usize, k: u8, colors: &[u32]) -> Option<()> {
     Some(())
 }
 
-fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], notes: Notes, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     let mut used = [false; 128];
     for i in 0..count {
@@ -664,7 +671,7 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mu
         }
     }
     put(xml, &mut o, b"</office:automatic-styles><office:body><office:text>")?;
-    let mut at = 0;
+    let (mut at, mut open) = (0, 0);
     for (i, line) in text.split(|&b| b == b'\n').enumerate() {
         let f = fmt_at(fmts, i);
         let c = f;
@@ -674,17 +681,17 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mu
             put(xml, &mut o, b"\" text:outline-level=\"")?;
             push(xml, &mut o, b'0' + (f & HEAD))?;
             put(xml, &mut o, b"\">")?;
-            spans(xml, &mut o, line, at, runs)?;
+            spans(xml, &mut o, line, at, runs, notes, &mut open)?;
             put(xml, &mut o, b"</text:h>")?;
         } else if c == 0 {
             put(xml, &mut o, b"<text:p>")?;
-            spans(xml, &mut o, line, at, runs)?;
+            spans(xml, &mut o, line, at, runs, notes, &mut open)?;
             put(xml, &mut o, b"</text:p>")?;
         } else {
             put(xml, &mut o, b"<text:p text:style-name=\"Haiku")?;
             num(xml, &mut o, c)?;
             put(xml, &mut o, b"\">")?;
-            spans(xml, &mut o, line, at, runs)?;
+            spans(xml, &mut o, line, at, runs, notes, &mut open)?;
             put(xml, &mut o, b"</text:p>")?;
         }
         at += line.len() + 1;
@@ -693,18 +700,41 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mu
     zip::write(&[(b"mimetype", b"application/vnd.oasis.opendocument.text"), (b"META-INF/manifest.xml", ODT_MANIFEST), (b"content.xml", &xml[..o])], out).ok()
 }
 
-/// Testo di una riga con i pezzi segnati dentro `text:span`.
-fn spans(xml: &mut [u8], o: &mut usize, line: &[u8], at: usize, runs: &[u8]) -> Option<()> {
+/// I commenti di `write_odt_notes`.
+type Notes<'a> = (&'a [u8], &'a [(&'a [u8], &'a [u8])]);
+
+/// Testo di una riga con i pezzi segnati dentro `text:span`, tagliati anche dove comincia o finisce un commento; `open`
+/// è quello aperto, che può passare alla riga dopo.
+fn spans(xml: &mut [u8], o: &mut usize, line: &[u8], at: usize, runs: &[u8], (whose, notes): Notes, open: &mut u8) -> Option<()> {
+    let note = |i: usize| whose.get(i).copied().unwrap_or(0);
+    let tag_of = |n: u8| notes.get((n as usize).wrapping_sub(1)).copied().unwrap_or_default();
+    let mut i = at;
     for (piece, k) in pieces(line, at, runs, 0) {
-        if k == 0 {
-            esc(xml, o, piece)?;
-            continue;
+        let mut rest = piece;
+        while !rest.is_empty() {
+            let n = note(i);
+            if n != *open {
+                put(xml, o, tag_of(*open).1)?;
+                put(xml, o, tag_of(n).0)?;
+                *open = n;
+            }
+            let l = (1..rest.len()).find(|&l| note(i + l) != n).unwrap_or(rest.len());
+            if k == 0 {
+                esc(xml, o, &rest[..l])?;
+            } else {
+                put(xml, o, b"<text:span text:style-name=\"HaikuT")?;
+                num(xml, o, k)?;
+                put(xml, o, b"\">")?;
+                esc(xml, o, &rest[..l])?;
+                put(xml, o, b"</text:span>")?;
+            }
+            (rest, i) = (&rest[l..], i + l);
         }
-        put(xml, o, b"<text:span text:style-name=\"HaikuT")?;
-        num(xml, o, k)?;
-        put(xml, o, b"\">")?;
-        esc(xml, o, piece)?;
-        put(xml, o, b"</text:span>")?;
+    }
+    // Finisce con la riga se l'a capo non è suo.
+    if *open > 0 && note(i) != *open {
+        put(xml, o, tag_of(*open).1)?;
+        *open = 0;
     }
     Some(())
 }
@@ -717,7 +747,57 @@ pub fn read_odt_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]
 
 /// Come `read_odt_fmt`, coi colori come in `read_docx_colors`.
 pub fn read_odt_colors(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32]) -> Result<(usize, usize), Error> {
-    read_odt_opt(xml, out, fmts, runs, colors).ok_or(Error::Corrupt)
+    read_odt_notes(xml, out, fmts, runs, colors, |_, _, _| {})
+}
+
+/// Come `read_odt_colors`; `f` riceve ogni commento, dove comincia nel testo, col suo nome e chi, quando, che cosa, e
+/// poi di nuovo il nome (senza il resto) dove finisce, se è su un tratto.
+pub fn read_odt_notes(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32], f: impl FnMut(&[u8], usize, Option<[&str; 3]>)) -> Result<(usize, usize), Error> {
+    read_odt_opt(xml, out, fmts, runs, colors, f).ok_or(Error::Corrupt)
+}
+
+/// Una frase di commento, da `office:annotation` fino alla sua fine: (chi, quando, che cosa) in `buf`, e dove finisce.
+fn annotation<'a>(xml: &[u8], mut i: usize, buf: &'a mut [u8]) -> Option<([&'a str; 3], usize)> {
+    // Dove va il testo che si incontra: 1 chi, 2 quando, 3 che cosa (che può venire solo dopo).
+    let (mut o, mut to, mut ends, mut paras) = (0, 0, [0; 2], 0);
+    loop {
+        if xml.get(i)? != &b'<' {
+            let next = i + xml[i..].iter().position(|&b| b == b'<')?;
+            if to > 0 {
+                text(&xml[i..next], buf, &mut o)?;
+            }
+            i = next;
+            continue;
+        }
+        let (name, close, selfclose, next) = tag(xml, i)?;
+        i = next;
+        match name {
+            b"office:annotation" if close => break,
+            b"dc:creator" | b"dc:date" => {
+                to = if close || selfclose { 0 } else { 1 };
+                // Quel che non c'è resta vuoto.
+                if close && name == b"dc:creator" {
+                    ends = [o, o];
+                } else if close {
+                    ends[1] = o;
+                }
+            }
+            b"text:p" => {
+                if !close {
+                    if paras > 0 {
+                        push(buf, &mut o, b'\n')?;
+                    }
+                    paras += 1;
+                }
+                to = (!close && !selfclose) as u8;
+            }
+            b"text:s" if to > 0 => push(buf, &mut o, b' ')?,
+            b"text:line-break" if to > 0 => push(buf, &mut o, b'\n')?,
+            _ => {}
+        }
+    }
+    let s = core::str::from_utf8(&buf[..o]).ok()?;
+    Some(([&s[..ends[0]], &s[ends[0]..ends[1]], &s[ends[1]..]], i))
 }
 
 /// Stili di testo automatici (nome, segno), di Writer o di questo modulo; al massimo 64.
@@ -748,7 +828,7 @@ fn text_styles<'a>(xml: &'a [u8], colors: &mut [u32]) -> [(&'a [u8], u8); 64] {
     v
 }
 
-fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32]) -> Option<(usize, usize)> {
+fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32], mut f: impl FnMut(&[u8], usize, Option<[&str; 3]>)) -> Option<(usize, usize)> {
     let (mut o, mut i, mut line, mut paras, mut depth) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let styles = text_styles(xml, colors);
     // Segni degli span aperti (al massimo 8 annidati).
@@ -797,6 +877,14 @@ fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], co
                     push(out, &mut o, b' ')?;
                 }
             }
+            // Il testo del commento non è del documento: passa per il fondo di `out`.
+            b"office:annotation" if !close && !selfclose => {
+                let (d, fine) = annotation(xml, next, out.get_mut(o..)?)?;
+                f(attr(t, b"office:name=\"").unwrap_or(b""), o, Some(d));
+                i = fine;
+                continue;
+            }
+            b"office:annotation-end" => f(attr(t, b"office:name=\"").unwrap_or(b""), o, None),
             b"text:tab" if depth > 0 => push(out, &mut o, b'\t')?,
             b"text:line-break" if depth > 0 => new_line(out, &mut o, fmts, &mut line, true)?,
             _ => {}
@@ -981,6 +1069,29 @@ mod tests_libreoffice {
         // Gli stili di testo automatici di Writer (T1, T2...) diventano segni sulle parole.
         assert_eq!(runs[7] & RUN_B, RUN_B);
         assert_eq!(runs[24] & RUN_I, RUN_I);
+    }
+
+    #[test]
+    fn i_commenti_vanno_in_writer_e_tornano() {
+        let t = "Il preventivo è pronto.\nSi parte lunedì.".as_bytes();
+        let (mut at, mut runs) = ([0u8; 64], [0u8; 64]);
+        // Il primo prende «preventivo», mezzo in grassetto; il secondo passa da una riga all'altra.
+        at[3..13].fill(1);
+        runs[8..13].fill(RUN_B);
+        at[17..27].fill(2);
+        let una = "<office:annotation office:name=\"a\"><dc:creator>Anna &amp; C.</dc:creator><dc:date>2026-12-28T01:48:00</dc:date><text:p>Quanto?</text:p><text:p>Sette</text:p></office:annotation>";
+        let due = "<office:annotation office:name=\"b\"><dc:creator>Ivan</dc:creator><text:p>Ok</text:p></office:annotation>";
+        let note = [(una.as_bytes(), b"<office:annotation-end office:name=\"a\"/>".as_slice()), (due.as_bytes(), b"<office:annotation-end office:name=\"b\"/>")];
+        let (mut xml, mut z) = ([0u8; 8192], [0u8; 8192]);
+        let n = write_odt_notes(t, &[], &runs, &[], &at, &note, &mut xml, &mut z).unwrap();
+        let d = zip::extract(&z[..n], b"content.xml", &mut xml).unwrap();
+        let (mut out, mut f, mut r, mut k) = ([0u8; 256], [0u8; 8], [0u8; 64], 0);
+        let attesi = [("a", 3, Some(["Anna & C.", "2026-12-28T01:48:00", "Quanto?\nSette"])), ("a", 13, None), ("b", 17, Some(["Ivan", "", "Ok"])), ("b", 27, None)];
+        let (n, righe) = read_odt_notes(&xml[..d], &mut out, &mut f, &mut r, &mut [], |nome, dove, d| {
+            assert_eq!((core::str::from_utf8(nome).unwrap(), dove, d), attesi[k]);
+            k += 1;
+        }).unwrap();
+        assert_eq!((k, righe, &out[..n], &r[..n]), (4, 2, t, &runs[..n]));
     }
 
     #[test]

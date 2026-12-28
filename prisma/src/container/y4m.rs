@@ -55,14 +55,14 @@ pub(crate) fn header(b: &[u8]) -> Result<Head<'_>> {
     Ok(Head { w, h, fps, c, n, tag, at: e + 1 })
 }
 
-pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
+pub(crate) fn demux(b: &[u8], free: Free) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
     let Head { w, h, fps, c, n, tag, at: mut p } = header(b)?;
     let mut ps = Vec::new();
     while b.get(p..p + 5) == Some(b"FRAME") {
         let Some(l) = b[p..].iter().position(|&c| c == b'\n') else { break };
         let Some(d) = b.get(p + l + 1..p + l + 1 + n) else { break };
         let pts = ps.len() as i64 * fps.1 as i64;
-        ps.push(Packet { track: 0, pts, dts: pts, key: true, data: d.to_vec() });
+        add(&mut ps, free, Packet { pts, dts: pts, key: true, ..Default::default() }, d)?;
         p += l + 1 + n;
     }
     let ms = (ps.len() as u64 * fps.1 as u64).saturating_mul(1000) / fps.0 as u64;

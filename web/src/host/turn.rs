@@ -5,15 +5,22 @@ use event::BUBBLES;
 use net::Answer;
 
 /// Tempo di calcolo di un giro, in millisecondi: quello che resta aspetta il prossimo.
-const BUDGET: f64 = 12.0;
+pub(super) const BUDGET: f64 = 12.0;
+/// Quanto può durare l'addio di una pagina che sta ancora scrivendo nel suo archivio.
+const LAST: f64 = 50.0;
+/// Una pagina che in un giro spende così tanti passi in stili e impaginazione (più di un decimo di secondo) si rifà più di
+/// rado: intanto il resto del sistema va avanti. Il riposo è tre volte il tempo speso.
+const DEAR: i64 = 1 << 22;
+const REST: f64 = 8192.0;
 
 impl Interp {
     /// Un giro all'ora `now` (millisecondi). Vero = c'è qualcosa di nuovo da disegnare.
     pub fn turn(&mut self, now: f64) -> bool {
-        let dt = (now - self.now_ms).max(0.0);
+        let dt = (now - self.real).max(0.0);
         let base = self.temps.len();
         self.set_clock(now);
-        let end = now + BUDGET;
+        let end = self.clock() + BUDGET;
+        self.host.show.still = self.real < self.calm;
         self.motions();
         while self.halt.is_none_or(|h| h == LATE) && self.clock() < end {
             if self.load_step(false) {
@@ -24,7 +31,13 @@ impl Interp {
                 break;
             }
         }
+        // quello che è servito agli script non toglie niente al fotogramma
+        let used = core::mem::take(&mut self.host.show.spent);
         let new = self.paint(dt as u32);
+        let used = used + core::mem::take(&mut self.host.show.spent);
+        if used > DEAR {
+            self.calm = self.real + used as f64 / REST;
+        }
         self.host.moves.launch();
         if core::mem::take(&mut self.host.moves.ask) {
             self.said(window::JS_DOM, "launched", &[]);
@@ -52,7 +65,8 @@ impl Interp {
                 self.tell(*n, ty, if *n == Document::ROOT { BUBBLES } else { 0 });
             }
         }
-        let film = self.run_media(dt);
+        let gifs = !self.host.hidden && self.host.show.images.advance(dt);
+        let film = self.run_media(dt) || gifs;
         self.host.layout();
         // chi si muove senza rifare la pagina si guarda ogni tanto
         let lit = core::mem::take(&mut self.host.show.lit);
@@ -85,7 +99,7 @@ impl Interp {
         new || film
     }
     /// Chiama un aiuto di un pezzo in JavaScript, se la pagina lo usa; vero se ha avuto qualcosa da dire.
-    pub(super) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
+    pub(crate) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
         if self.host.loaded >> i & 1 == 0 {
             return false;
         }
@@ -120,8 +134,12 @@ impl Interp {
             self.outside(|it| it.tell_window("Event", if on { "online" } else { "offline" }, &[]));
         }
     }
-    /// La pagina esce di scena (e intanto può salvare), o ci torna com'era.
-    pub fn pass(&mut self, back: bool) {
+    /// La pagina esce di scena (e intanto può salvare), o ci torna com'era. Falso = non può tornare: teneva qualcosa che
+    /// serve alle altre schede del sito, o mentre dormiva è successo qualcosa che doveva sapere.
+    pub fn pass(&mut self, back: bool) -> bool {
+        if back && self.host.seat.as_ref().is_some_and(|s| !s.sleep(false)) {
+            return false;
+        }
         self.outside(|it| {
             if back {
                 it.wake_media();
@@ -136,8 +154,18 @@ impl Interp {
                 let doc = it.wrap(Document::ROOT);
                 let e = it.new_event("PageTransitionEvent", "pageshow", 0, &[("persisted", true.into())]);
                 it.dispatch_as(e, it.global, doc);
+                return;
+            }
+            // le transazioni cominciate finiscono, se fanno in fretta
+            let end = it.clock() + LAST;
+            while it.halt.is_none() && it.host.seat.as_ref().is_some_and(|s| s.busy()) && it.clock() < end {
+                it.fresh();
+                if !it.fire(it.vclock, false) {
+                    break;
+                }
             }
         });
+        back || self.host.seat.as_ref().is_none_or(|s| s.sleep(true))
     }
     /// Un altro punto della stessa pagina.
     pub fn go_to(&mut self, url: &str) {
@@ -152,8 +180,12 @@ impl Interp {
         });
     }
     /// Una lettera di un service worker, col suo numero.
-    pub fn letter(&mut self, id: u32, text: &str) {
-        self.outside(|it| it.said(window::JS_STORAGE, "mail", &[Value::Int(id as i32), text.into()]));
+    pub fn letter(&mut self, id: u32, b: Vec<u8>) {
+        self.outside(|it| {
+            let b = it.new_view(typed::U8, b);
+            it.hold(&b);
+            it.said(window::JS_STORAGE, "mail", &[Value::Int(id as i32), b])
+        });
     }
 
     // ── Dentro un worker ──────────────────────────────────────────────────────────────────
@@ -214,6 +246,6 @@ impl Interp {
         let [status, reason, url, h, body, moved, kind] = &v[..] else { return None };
         let text = |v: &Value| v.str().map_or(String::new(), |s| s.as_str().into());
         let h: Vec<String> = self.list(h).ok()?.iter().map(text).collect();
-        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).unwrap_or_default(), moved: crate::js::truthy(moved), kind: text(kind) })
+        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).map_or(Vec::new(), |b| b.to_vec()), moved: crate::js::truthy(moved), kind: text(kind) })
     }
 }

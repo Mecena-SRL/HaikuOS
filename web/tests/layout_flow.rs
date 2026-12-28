@@ -255,7 +255,8 @@ fn flex_column_footer_after_content_and_at_bottom() {
 #[test]
 fn background_position_in_px_for_sprites() {
     let mut images = web::image::ImageCache::default();
-    images.insert(String::from("s.png"), web::image::Image { width: 20, height: 300, pixels: vec![0; 20 * 300] });
+    let png = prisma::image::encode(&prisma::Image { w: 20, h: 300, px: vec![0; 20 * 300] }, prisma::image::Format::Png, 0).unwrap();
+    images.insert(String::from("s.png"), web::image::Pic::load(png, &ApproxMeasure, Default::default()).unwrap());
     let html = "<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>";
     let p = web::render_html_with_images(html, None, &[], &images, (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { tile, .. }, .. } if (tile.x, tile.y) == (8.0, 8.0 - 261.0))));
@@ -267,4 +268,23 @@ fn replaced_respects_max_width() {
     let r: Vec<(f32, f32)> = p.items.iter().filter_map(|i| match i { Item::Image { rect, .. } => Some((rect.w, rect.h)), _ => None }).collect();
     // Senza immagine e senza testo alternativo non c'è altezza da tenere.
     assert_eq!(r, [(100.0, 0.0)]);
+}
+
+#[test]
+fn grid_lines_and_tracks_like_chromium() {
+    let g = |css: &str, kids: &str| page(&format!("<!DOCTYPE html><style>body{{margin:0}}div{{display:grid;width:300px;justify-content:start;{css}}}</style><div>{kids}</div>"));
+    // le bacheche a mattoni usano migliaia di righe da un pixel
+    let p = g("grid-auto-rows:1px", "<p style='grid-row-end:span 2360;margin:0'>a</p><p style='margin:0'>b</p>");
+    assert_eq!(text_pos(&p, "b").1 - text_pos(&p, "a").1, 2360.0);
+    // una linea prima della griglia la allunga da quella parte
+    let p = g("grid-template-columns:20px 20px;grid-auto-columns:15px", "<i style='grid-column:-4'>a</i><i style='grid-area:1/1'>b</i>");
+    assert_eq!((text_pos(&p, "a").0, text_pos(&p, "b").0), (0.0, 15.0));
+    // chi copre lo stesso numero di tracce le allarga insieme agli altri, non dopo
+    let p = g("grid-template-columns:repeat(3,auto)", "<i style='grid-column:2/4;width:100px'>c</i><i style='grid-column:1/3;width:100px'></i>");
+    assert_eq!(text_pos(&p, "c").0, 50.0);
+    // in una riga fissa si va solo avanti, tranne con `dense`
+    for (flow, x) in [("row", 40.0), ("row dense", 0.0)] {
+        let p = g(&format!("grid-auto-columns:10px;grid-auto-flow:{flow}"), "<i style='grid-area:1/2'></i><i style='grid-row:1;grid-column:span 2'></i><i style='grid-row:1'>c</i>");
+        assert_eq!(text_pos(&p, "c").0, x);
+    }
 }

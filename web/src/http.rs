@@ -14,6 +14,7 @@
 //! Mancano: HTTP/3, pipelining, proxy, autenticazione, `zstd`.
 
 use crate::inflate;
+use crate::mem::Free;
 use crate::url::Url;
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
@@ -209,6 +210,8 @@ pub struct ResponseParser {
     pub headers: Headers,
     pub body: Vec<u8>,
     framing: Framing,
+    /// Byte che il corpo può avere.
+    pub most: usize,
 }
 
 impl ResponseParser {
@@ -223,6 +226,7 @@ impl ResponseParser {
             headers: Headers::default(),
             body: Vec::new(),
             framing: Framing::None,
+            most: MAX_BODY_BYTES,
         }
     }
 
@@ -290,7 +294,7 @@ impl ResponseParser {
                         }
                     }
                     _ => {
-                        if self.body.len() + rest.len() > MAX_BODY_BYTES {
+                        if self.body.len() + rest.len() > self.most {
                             return Err(HttpError::BodyTooLarge);
                         }
                         self.body.extend_from_slice(rest);
@@ -299,7 +303,7 @@ impl ResponseParser {
                 },
                 Phase::ChunkData(left) => {
                     let take = rest.len().min(left);
-                    if self.body.len() + take > MAX_BODY_BYTES {
+                    if self.body.len() + take > self.most {
                         return Err(HttpError::BodyTooLarge);
                     }
                     self.body.extend_from_slice(&rest[..take]);
@@ -371,19 +375,14 @@ impl ResponseParser {
     }
 
     fn status_line(&mut self, line: &[u8]) -> Result<(), HttpError> {
-        let s = core::str::from_utf8(line).map_err(|_| HttpError::BadStatusLine)?;
-        let rest = s.strip_prefix("HTTP/").ok_or(HttpError::BadStatusLine)?;
-        let b = rest.as_bytes();
-        if b.len() < 7 || !b[0].is_ascii_digit() || b[1] != b'.' || !b[2].is_ascii_digit() || b[3] != b' ' {
+        let b = line.strip_prefix(b"HTTP/").ok_or(HttpError::BadStatusLine)?;
+        let digit = |i: usize| b.get(i).filter(|c| c.is_ascii_digit()).map(|c| c - b'0').ok_or(HttpError::BadStatusLine);
+        if b.get(1) != Some(&b'.') || b.get(3) != Some(&b' ') || b.get(7).is_some_and(|c| *c != b' ') {
             return Err(HttpError::BadStatusLine);
         }
-        self.version = (b[0] - b'0', b[2] - b'0');
-        let code = &rest[4..7];
-        if !code.bytes().all(|c| c.is_ascii_digit()) || (b.len() > 7 && b[7] != b' ') {
-            return Err(HttpError::BadStatusLine);
-        }
-        self.status = code.parse().map_err(|_| HttpError::BadStatusLine)?;
-        self.reason = rest.get(8..).unwrap_or("").to_string();
+        self.version = (digit(0)?, digit(2)?);
+        self.status = digit(4)? as u16 * 100 + digit(5)? as u16 * 10 + digit(6)? as u16;
+        self.reason = String::from_utf8_lossy(b.get(8..).unwrap_or_default()).into();
         Ok(())
     }
 
@@ -419,7 +418,7 @@ impl ResponseParser {
                 }
             }
             let n = len.unwrap_or(0);
-            if n > MAX_BODY_BYTES {
+            if n > self.most {
                 return Err(HttpError::BodyTooLarge);
             }
             Framing::Length(n)
@@ -439,19 +438,19 @@ fn is_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// Applica `Content-Encoding` (ultima codifica prima).
-pub fn decode_body(headers: &Headers, body: Vec<u8>) -> Result<Vec<u8>, HttpError> {
+/// Applica `Content-Encoding` (ultima codifica prima), fino a `most` byte.
+pub fn decode_body(headers: &Headers, body: Vec<u8>, most: usize) -> Result<Vec<u8>, HttpError> {
     let mut data = body;
     for enc in headers.tokens("content-encoding").iter().rev() {
         data = match enc.as_str() {
             "identity" => data,
-            "gzip" | "x-gzip" => inflate::gzip_decompress(&data, MAX_BODY_BYTES).map_err(HttpError::Decode)?,
+            "gzip" | "x-gzip" => inflate::gzip_decompress(&data, most).map_err(HttpError::Decode)?,
             // "deflate" dovrebbe essere zlib, ma alcuni server mandano DEFLATE grezzo.
-            "deflate" => match inflate::zlib_decompress(&data, MAX_BODY_BYTES) {
+            "deflate" => match inflate::zlib_decompress(&data, most) {
                 Ok(d) => d,
-                Err(_) => inflate::inflate_raw(&data, MAX_BODY_BYTES).map_err(HttpError::Decode)?.0,
+                Err(_) => inflate::inflate_raw(&data, most).map_err(HttpError::Decode)?.0,
             },
-            "br" => crate::brotli::decompress(&data, MAX_BODY_BYTES).map_err(HttpError::Brotli)?,
+            "br" => crate::brotli::decompress(&data, most).map_err(HttpError::Brotli)?,
             other => return Err(HttpError::UnsupportedEncoding(other.to_string())),
         };
     }
@@ -521,7 +520,7 @@ pub struct Client<C: Connector> {
     /// Richieste andate davvero in rete.
     pub sent: usize,
     /// Politiche opzionali (vedi [`crate::net`]): cookie, HSTS, cache. `None` = spente.
-    pub cookies: Option<crate::net::CookieJar>,
+    pub cookies: Option<crate::net::Jar>,
     pub hsts: Option<crate::net::Hsts>,
     pub cache: Option<crate::net::HttpCache>,
     /// Ora corrente in secondi Unix (la dà il sistema).
@@ -530,6 +529,8 @@ pub struct Client<C: Connector> {
     pub context: crate::net::Context,
     /// Percorso di rete delle richieste (vedi [`Connector::connect_via`]).
     pub route: u32,
+    /// Memoria che c'è per le risposte.
+    pub free: Free,
 }
 
 impl<C: Connector> Client<C> {
@@ -551,6 +552,7 @@ impl<C: Connector> Client<C> {
             now: 0,
             context: crate::net::Context::SameSite,
             route: 0,
+            free: Free::default(),
         }
     }
 
@@ -560,7 +562,7 @@ impl<C: Connector> Client<C> {
 
     /// Accende cookie, HSTS e cache con i valori di base.
     pub fn with_policies(mut self) -> Self {
-        self.cookies = Some(crate::net::CookieJar::new());
+        self.cookies = Some(Default::default());
         self.hsts = Some(crate::net::Hsts::default());
         self.cache = Some(crate::net::HttpCache::default());
         self
@@ -603,7 +605,7 @@ impl<C: Connector> Client<C> {
             }
             if let Some(j) = &self.cookies {
                 if req.headers.get("cookie").is_none() {
-                    let v = j.header_for(&req.url, now, self.context);
+                    let v = j.borrow().header_for(&req.url, now, self.context);
                     if !v.is_empty() {
                         req.headers.set("Cookie", &v);
                         auto_cookie = true;
@@ -621,10 +623,12 @@ impl<C: Connector> Client<C> {
                 }
                 secure = false;
             }
-            let p = self.exchange(&req)?;
+            // il corpo cresce raddoppiando, e quello decodificato anche
+            let most = self.free.share(4).min(MAX_BODY_BYTES);
+            let p = self.exchange(&req, most)?;
             let status = p.status;
-            if let Some(j) = self.cookies.as_mut() {
-                j.store(&req.url, &p.headers, now, self.context);
+            if let Some(j) = &self.cookies {
+                j.borrow_mut().store(&req.url, &p.headers, now, self.context);
             }
             if let Some(h) = self.hsts.as_mut() {
                 h.store(&req.url, &p.headers, now);
@@ -667,7 +671,7 @@ impl<C: Connector> Client<C> {
             }
             let raw = p.body.len();
             let enc = p.headers.get("content-encoding").unwrap_or("").to_string();
-            let body = decode_body(&p.headers, p.body)?;
+            let body = decode_body(&p.headers, p.body, most)?;
             let resp = Response {
                 status,
                 reason: p.reason,
@@ -681,7 +685,7 @@ impl<C: Connector> Client<C> {
             };
             trace(&resp, &enc, raw);
             if req.method == "GET" && !downgraded {
-                if let Some(c) = self.cache.as_mut() {
+                if let Some(c) = self.cache.as_mut().filter(|_| self.free.room(resp.body.len() * 4)) {
                     c.store(&resp, now);
                 }
             }
@@ -689,7 +693,7 @@ impl<C: Connector> Client<C> {
         }
     }
 
-    fn exchange(&mut self, req: &Request) -> Result<ResponseParser, HttpError> {
+    fn exchange(&mut self, req: &Request, most: usize) -> Result<ResponseParser, HttpError> {
         self.sent += 1;
         let tls = req.url.scheme() == "https";
         let host = req.url.host_str();
@@ -702,7 +706,7 @@ impl<C: Connector> Client<C> {
         // e non abbiamo ricevuto nulla, si riprova una volta con una connessione nuova.
         if let Some(i) = self.pool.iter().position(|p| p.key == key) {
             let conn = self.pool.swap_remove(i);
-            match self.run(conn, req, &bytes, head) {
+            match self.run(conn, req, &bytes, head, most) {
                 Ok(r) => return Ok(r),
                 Err((HttpError::UnexpectedEof | HttpError::Transport(_), false)) => {}
                 Err((e, _)) => return Err(e),
@@ -718,13 +722,13 @@ impl<C: Connector> Client<C> {
         if tls && conn.stream.alpn() == Some(b"h2") {
             conn.h2 = Some(crate::h2::Conn::start(&mut *conn.stream)?);
         }
-        self.run(conn, req, &bytes, head).map_err(|(e, _)| e)
+        self.run(conn, req, &bytes, head, most).map_err(|(e, _)| e)
     }
 
     /// Errore con `true` se si erano già ricevuti byte della risposta (non si può riprovare).
-    fn run(&mut self, mut conn: Pooled, req: &Request, bytes: &[u8], head: bool) -> Result<ResponseParser, (HttpError, bool)> {
+    fn run(&mut self, mut conn: Pooled, req: &Request, bytes: &[u8], head: bool, most: usize) -> Result<ResponseParser, (HttpError, bool)> {
         if let Some(h) = conn.h2.as_mut() {
-            let (status, headers, body) = h.request(&mut *conn.stream, req, head)?;
+            let (status, headers, body) = h.request(&mut *conn.stream, req, head, most)?;
             if h.alive {
                 self.pool.push(conn);
             }
@@ -733,7 +737,7 @@ impl<C: Connector> Client<C> {
             return Ok(p);
         }
         conn.stream.write_all(bytes).map_err(|e| (e, false))?;
-        let mut p = ResponseParser::new(head);
+        let mut p = ResponseParser { most, ..ResponseParser::new(head) };
         let mut got_any = false;
         let mut pending = core::mem::take(&mut conn.leftover);
         let mut buf = alloc::vec![0u8; 8192];

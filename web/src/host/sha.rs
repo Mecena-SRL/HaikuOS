@@ -25,11 +25,11 @@ const H: [[u64; 8]; 2] = [[
     0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
 ]];
 
-/// Il messaggio con la sua coda, multiplo di `n` byte: un bit acceso, zeri, e quanti bit erano.
-fn padded(b: &[u8], n: usize) -> Vec<u8> {
-    let mut v = b.to_vec();
+/// L'ultimo pezzo del messaggio con la sua coda, multiplo di `n` byte: un bit acceso, zeri, e quanti bit erano.
+fn tail(b: &[u8], n: usize) -> Vec<u8> {
+    let mut v = b[b.len() / n * n..].to_vec();
     v.push(0x80);
-    v.resize((b.len() + 1 + n / 8).next_multiple_of(n), 0);
+    v.resize((v.len() + n / 8).next_multiple_of(n), 0);
     let at = v.len() - 8;
     v[at..].copy_from_slice(&(b.len() as u64 * 8).to_be_bytes());
     v
@@ -39,7 +39,7 @@ macro_rules! sha2 {
         fn $name(b: &[u8], mut h: [$w; 8]) -> Vec<u8> {
             let turn = |x: $w, r: [u32; 3]| x.rotate_right(r[0]) ^ x.rotate_right(r[1]) ^ x.rotate_right(r[2]);
             let mix = |x: $w, r: [u32; 3]| x.rotate_right(r[0]) ^ x.rotate_right(r[1]) ^ x >> r[2];
-            for c in padded(b, $size).chunks_exact($size) {
+            for c in b.chunks_exact($size).chain(tail(b, $size).chunks_exact($size)) {
                 let mut w = [0; $rounds];
                 w.iter_mut().zip(c.chunks_exact($size / 16)).for_each(|(w, c)| *w = c.iter().fold(0, |v, b| v << 8 | *b as $w));
                 for i in 16..$rounds {
@@ -62,7 +62,7 @@ sha2!(big u64, 128, 80, |i: usize| K[i], [1, 8, 7], [19, 61, 6], [28, 34, 39], [
 
 fn sha1(b: &[u8]) -> Vec<u8> {
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
-    for c in padded(b, 64).chunks_exact(64) {
+    for c in b.chunks_exact(64).chain(tail(b, 64).chunks_exact(64)) {
         let mut w = [0u32; 80];
         w.iter_mut().zip(c.chunks_exact(4)).for_each(|(w, c)| *w = c.iter().fold(0, |v, b| v << 8 | *b as u32));
         for i in 16..80 {

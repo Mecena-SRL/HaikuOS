@@ -85,7 +85,7 @@ fn opus(t: &Track) -> Sound {
 }
 
 fn vorbis(t: &Track) -> Sound {
-    Ok(Box::new(audio::vorbis::VorbisPackets::new(&t.codec_private)?))
+    Ok(Box::new(audio::vorbis::VorbisPackets::new(&t.codec_private, t.free)?))
 }
 
 /// I decoder di sistema.

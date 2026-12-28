@@ -84,8 +84,8 @@ class ServiceWorker extends EventTarget {
     read(this, { scriptURL });
   }
   postMessage(data, o) {
-    const to = [...made].find((m) => m[1] === this)[0], mail = (text) => $.mail(to, text);
-    mail(letter(data, o, mail));
+    const to = [...made].find((m) => m[1] === this)[0], mail = (b) => $.mail(to, b);
+    mail(letter(data, o, mail, "ServiceWorker"));
   }
 }
 ons(ServiceWorker.prototype, "statechange error");
@@ -213,14 +213,15 @@ class ServiceWorkerContainer extends EventTarget {
     emit(this, "Event", "controllerchange", null, 0);
   }
   /** Una lettera del worker `id`: `s` = ha cambiato stato, `c` = ha preso le pagine. */
-  _mail(id, text) {
+  _mail(id, b) {
     for (const s of new Set([...known.keys(), ...now().map((w) => w.scope)])) of(s)._look();
     task(() => {
       told();
-      if (text.length < 2) return;
-      const { g } = JSON.parse(text);
-      if (g) return void (location.href = g);
-      const m = unseal(text, (t) => $.mail(id, t));
+      if (b.length < 2) return;
+      const v = $.unpack(b, []);
+      // un testo solo = l'indirizzo dove andare
+      if (typeof v === "string") return void (location.href = v);
+      const m = unseal(v, (t) => $.mail(id, t));
       if (m) emit(this, "MessageEvent", "message", { ...m, origin: location.origin, source: made.get(id) ?? null, lastEventId: "" }, 0);
     });
   }
@@ -234,7 +235,7 @@ $.mine = () => of(now().find((w) => w.id === me)?.scope ?? "/", true);
 $.covers = (u) => now().find((w) => w.id === me)?.scope === cover(new URL(u).pathname);
 
 return {
-  mail: (id, text) => $.workers?._mail(id, text),
+  mail: (id, b) => $.workers?._mail(id, b),
   /** La pagina è pronta: chi la serve controlla se è cambiato. */
   renew: () => setTimeout(() => of(cover(location.pathname) ?? "/", true).update().catch(() => {}), 1000),
 };

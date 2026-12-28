@@ -18,7 +18,7 @@ static mut L2: [Table; L2N] = [EMPTY; L2N];
 static mut USED: usize = 0;
 /// I primi `L3N` x 2 MB dell'immagine del kernel (linker.ld), a pagine da 4 KB: con la scrivania
 /// testo e rodata superano i 2 MB. Oltre, la RAM resta a blocchi da 2 MB (scrivibili, non eseguibili).
-const L3N: usize = 8;
+const L3N: usize = 16;
 static mut L3: [Table; L3N] = [EMPTY; L3N];
 
 extern "C" {

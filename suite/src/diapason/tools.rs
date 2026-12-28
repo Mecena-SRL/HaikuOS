@@ -842,7 +842,7 @@ mod tests {
         call(&mut s, "diapason_track_add", r#"{"kind":"batterista"}"#).unwrap();
         call(&mut s, "diapason_region_add", r#"{"track":1,"at":1,"bars":2,"type":"batterista"}"#).unwrap();
         call(&mut s, "diapason_drummer", r#"{"track":1,"region":0,"who":"Theo","x":80,"y":30,"parts":["cassa","percussioni"]}"#).unwrap();
-        assert_eq!(s.song.tracks[1].regions[0].body, Body::Drums(Groove { who: 4, x: 80, y: 30, parts: KICK | PERC, fill: 40, swing: 0 }));
+        assert_eq!(s.song.tracks[1].regions[0].body, Body::Drums(Groove { who: 4, x: 80, y: 30, parts: KICK | PERC, fill: 40, swing: 0, ..Default::default() }));
         call(&mut s, "diapason_region_add", r#"{"track":0,"at":1}"#).unwrap();
         call(&mut s, "diapason_notes", r#"{"track":0,"region":0,"notes":[[280,480,60,90],[1000,480,64]]}"#).unwrap();
         call(&mut s, "diapason_quantize", r#"{"track":0,"region":0,"grid":240}"#).unwrap();

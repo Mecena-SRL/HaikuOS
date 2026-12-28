@@ -37,7 +37,7 @@ import array, sys
 b = open(sys.argv[1], "rb").read()
 ch, hz = b[22], int.from_bytes(b[24:28], "little")
 x = array.array("h", b[44 : 44 + (len(b) - 44) // 4 * 4])[::ch]
-# Pezzi con suono, separati da almeno un secondo di silenzio; il primo è la nota di collaudo all'avvio.
+# Pezzi con suono, separati da almeno un secondo di silenzio. Quelli corti sono le note di collaudo all'avvio.
 w = hz // 20
 on = [max(map(abs, x[i : i + w])) > 60 for i in range(0, len(x) - w, w)]
 runs, gap = [], 99
@@ -46,11 +46,13 @@ for i, v in enumerate(on):
     if v: runs[-1][1] = i
     gap = 0 if v else gap + 1
 print("suono:", ", ".join(f"da {a / 20:.1f} a {z / 20:.1f} s" for a, z in runs))
+runs = [r for r in runs if r[1] - r[0] > 60]
+if len(runs) != 3: sys.exit("i pezzi lunghi dovevano essere tre")
 a, z = runs[-1]
 seg = x[(a + 20) * w : (a + 60) * w]
 f = sum(1 for p, q in zip(seg, seg[1:]) if p < 0 <= q) * hz / len(seg)
 jump = max(abs(p - q) for p, q in zip(seg, seg[1:])) / max(seg)
 print(f"M4A: {f:.1f} Hz, salto massimo {jump:.3f} del picco")
-sys.exit(not (len(runs) == 4 and all(z - a > 60 for a, z in runs[1:]) and abs(f - 1000) < 5 and jump < 0.2))
+sys.exit(not (abs(f - 1000) < 5 and jump < 0.2))
 P
 [ $? = 0 ] && echo "[ok] Musica suona" || { echo "[ERRORE] Musica"; exit 1; }

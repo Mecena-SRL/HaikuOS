@@ -4,6 +4,7 @@
 use super::sound::{patch, render_at, Voice, PATCHES};
 use super::studio::{diatonic, Chord, Player, STYLES};
 use super::mano::{self, Aria, Mano, Presa, S};
+use super::musicisti::rifinisci;
 use super::{Body, Groove, Kind, Marker, Note, Region, Song, BATTUTA, G, HATS, KICK, PERC, TOMS, TPQ};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::Pcm;
@@ -91,9 +92,12 @@ pub fn guida(song: &Song, t: u32) -> Option<(&'static Presa, u32)> {
 /// La battuta della presa che suona sulla battuta `b` di una regione di `bars`: le frasi vanno di otto in otto, e
 /// l'ultima battuta è quella della rullata, se se ne vogliono.
 fn battuta(p: &Presa, g: &Groove, b: u32, bars: u32, at0: u32) -> u32 {
-    p.frase(at0 / 8 + b / 8, g.y > 60) + match b % 8 {
+    // Un'altra idea: l'altra frase, poi le stesse battute da un altro punto.
+    let idea = g.modo.idea as u32;
+    p.frase(at0 / 8 + b / 8 + idea, g.y > 60) + match b % 8 {
         _ if b + 1 == bars && bars >= 4 && g.fill >= 20 => 7,
         7 if g.fill < 20 => 5,
+        q @ 0..=5 => (q + idea / 2 * 2) % 6,
         q => q,
     }
 }
@@ -107,6 +111,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     };
     let (x, y) = (g.x.min(100) as u32, g.y.min(100) as u32);
     let steps = (bar / (6 * G)).max(1);
+    let idea = g.modo.idea as u32 * 64;
     let mut v = Vec::new();
     let mut extra = Vec::new();
     let mut put = |b: u32, s: u32, key: u8, vel: u32| {
@@ -117,7 +122,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     let base = 45 + y * 75 / 100;
     for b in 0..bars {
         let phrase = (at0 + b) % 4;
-        let fill_bar = (phrase == 3 || b + 1 == bars) && g.fill as u32 > h(at0 + b) % 100 / 2;
+        let fill_bar = (phrase == 3 || b + 1 == bars) && g.fill as u32 > h(at0 + b + idea) % 100 / 2;
         let fill_from = if fill_bar { steps - if g.fill > 70 { 8 } else { 4 }.min(steps) } else { steps };
         for s in 0..steps {
             let i = (s % 16) as usize;
@@ -144,7 +149,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                     put(b, s, 39, base * p / 100);
                 }
                 // più complesso: cassa in più sui sedicesimi, decisa dalla battuta
-                if x > 80 && cassa[i] == b'.' && s % 2 == 1 && h(b * 31 + s) % 100 < (x - 80) * 2 {
+                if x > 80 && cassa[i] == b'.' && s % 2 == 1 && h((b + idea) * 31 + s) % 100 < (x - 80) * 2 {
                     put(b, s, 36, base * 70 / 100);
                 }
             }
@@ -155,7 +160,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                         if s % 2 == 0 {
                             put(b, s, 42, base * if s % 4 == 0 { 85 } else { 65 } / 100);
                         }
-                        if x > 40 && s % 8 == 6 && h(b * 13 + s) % 3 != 0 {
+                        if x > 40 && s % 8 == 6 && h((b + idea) * 13 + s) % 3 != 0 {
                             for k in 0..3 {
                                 extra.push(Note::new((b * bar + (s * 6 + k * 4) * G) as i64, 3 * G as i64, 42, (base * (55 + k * 12) / 100) as i64));
                             }
@@ -183,7 +188,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
             if g.parts & PERC != 0 && (s % 2 == 1 || x > 60) {
                 put(b, s, 70, base * 45 / 100);
             }
-            if g.parts & TOMS != 0 && x > 85 && s % 8 == 7 && h(b + s) % 3 == 0 {
+            if g.parts & TOMS != 0 && x > 85 && s % 8 == 7 && h(b + s + idea) % 3 == 0 {
                 put(b, s, 45, base * 75 / 100);
             }
         }
@@ -525,7 +530,7 @@ pub fn loop_notes(l: &Loop) -> Vec<Note> {
     let var = (l.id % VARS) as u8;
     if l.inst == 0 {
         let who = [3, 4, 0, 2, 6, 1, 11, 10][l.genre as usize];
-        let g = Groove { who, x: 25 + var % 3 * 30, y: 45 + var / 3 * 30, parts: KICK | HATS | if var % 3 == 2 { PERC } else { 0 }, fill: 0, swing: 0 };
+        let g = Groove { who, x: 25 + var % 3 * 30, y: 45 + var / 3 * 30, parts: KICK | HATS | if var % 3 == 2 { PERC } else { 0 }, fill: 0, ..Groove::default() };
         return groove(&g, BATTUTA, l.bars, 0);
     }
     part(l.genre, l.inst, l.key.unwrap_or(0), l.minor, l.bars, var)
@@ -554,7 +559,7 @@ pub fn notes(song: &Song, r: &Region) -> Vec<Note> {
 fn intere(song: &Song, r: &Region) -> Vec<Note> {
     match &r.body {
         Body::Midi(n) => n.clone(),
-        Body::Drums(g) => groove(g, song.bar(), r.len.div_ceil(song.bar()), r.at / song.bar()),
+        Body::Drums(g) => rifinisci(song, r, groove(g, song.bar(), r.len.div_ceil(song.bar()), r.at / song.bar())),
         Body::Loop(id) => {
             let l = loop_at(*id);
             let (one, len) = (loop_notes(&l), l.bars * BATTUTA);
@@ -565,7 +570,7 @@ fn intere(song: &Song, r: &Region) -> Vec<Note> {
             }
             v
         }
-        Body::Session(p) => super::studio::session_notes(song, r, p),
+        Body::Session(p) => rifinisci(song, r, super::studio::session_notes(song, r, p)),
         Body::Steps(st) => st.notes(r.len),
         Body::Audio(_) => Vec::new(),
     }
@@ -640,12 +645,12 @@ fn track(s: &mut Song, kind: Kind, p: &str, name: &str, skip: &[usize], body: im
 }
 
 fn drums(who: u8, x: u8, y: u8, parts: u8) -> Body {
-    Body::Drums(Groove { who, x, y, parts, fill: 45, swing: 0 })
+    Body::Drums(Groove { who, x, y, parts, fill: 45, ..Groove::default() })
 }
 
 /// Un musicista che segue accordi e batterista: lo stile (`studio::STYLES`), quanto riempie, quanto spinge.
 fn suona(style: u8, x: u8, y: u8) -> Body {
-    Body::Session(Player { kind: STYLES[style as usize].0, style, x, y })
+    Body::Session(Player { style, x, y, ..Player::new(STYLES[style as usize].0) })
 }
 
 /// Gli accordi del genere `g`, uno per battuta: tutti suonano gli stessi.

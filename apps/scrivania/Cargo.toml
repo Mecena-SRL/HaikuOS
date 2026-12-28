@@ -1,0 +1,18 @@
+[package]
+name = "scrivania"
+version = "0.1.0"
+edition = "2021"
+
+# La scrivania come programma a sé, fuori dal kernel (docs/scrivania-fuori.md).
+[dependencies]
+haiku-desk = { path = "../../desk" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

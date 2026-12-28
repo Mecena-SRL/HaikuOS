@@ -36,10 +36,49 @@ struct Filo {
     colpi: Queue<(u32, [u8; 3])>,
 }
 
-struct Mani(Direct, Arc<Filo>);
+/// Chi c'è davvero sui due canali di un ingresso: su un'interfaccia da studio il microfono è attaccato a uno solo.
+#[derive(Default)]
+struct Canali {
+    /// Quanto è forte ognuno, sull'ultimo secondo, e se finora sono stati diversi.
+    e: [f32; 2],
+    diversi: bool,
+}
+
+impl Canali {
+    fn senti(&mut self, q31: &[i32]) {
+        let n = q31.len() / 2;
+        let mut e = [0.0; 2];
+        for f in q31.chunks_exact(2) {
+            self.diversi |= f[0] != f[1];
+            (0..2).for_each(|c| e[c] += (f[c] as f32 / 2147483648.0) * (f[c] as f32 / 2147483648.0));
+        }
+        let k = (n as f32 / FREQ as f32).min(1.0);
+        (0..2).for_each(|c| self.e[c] += e[c] / FREQ as f32 - self.e[c] * k);
+    }
+    /// È già entrato qualcosa più forte di −60 dB: di chi è si può dire.
+    fn si_sente(&self) -> bool {
+        self.e[0].max(self.e[1]) > 1e-6
+    }
+    /// Il canale solo, se è uno: l'altro è uguale, o è più debole di trenta decibel.
+    fn solo(&self) -> Option<usize> {
+        (0..2).find(|&c| !self.diversi || self.e[c] > 1000.0 * self.e[1 - c])
+    }
+}
+
+/// Chi suona dal vivo; per una voce, i canali di ciò che entra e quanto si è già messa in mezzo.
+struct Mani(Direct, Arc<Filo>, Option<(Canali, f32)>);
 
 impl Play for Mani {
     fn play(&mut self, q31: &mut [i32], _: usize) -> bool {
+        if let Some((c, m)) = &mut self.2 {
+            c.senti(q31);
+            let solo = c.solo();
+            let da = solo.unwrap_or((c.e[1] > c.e[0]) as usize);
+            for f in q31.chunks_exact_mut(2) {
+                *m += (solo.is_some() as u32 as f32 - *m) * 0.01;
+                f[1 - da] += ((f[da] as f32 - f[1 - da] as f32) * *m) as i32;
+            }
+        }
         self.0.fill(q31);
         self.1.ora.fetch_add(q31.len() as u32 / 2, Relaxed);
         true
@@ -67,12 +106,30 @@ struct Vivo {
     filo: Arc<Filo>,
     /// Di quanto l'orologio del brano è avanti su quello dei colpi: la media degli ultimi passi.
     scarto: Option<i32>,
-    /// Le è stato aperto l'ingresso, perché il suo suono è una voce o una chitarra vera.
-    canta: bool,
+    /// Il suo suono è una voce o una chitarra vera: ciò che entra, da registrare.
+    canta: Option<Orecchio>,
+}
+
+/// Ciò che entra dal microfono, intero, dalla parte di chi registra.
+struct Orecchio {
+    voce: Box<dyn Voce>,
+    canali: Canali,
+    picco: [f32; 2],
+    /// Quanti fotogrammi se ne sono presi, e di quanto il brano è avanti su di loro: la media degli ultimi passi.
+    presi: i64,
+    scarto: Option<(f64, f64)>,
+}
+
+/// Un tratto di ciò che è entrato: a che punto del brano comincia (come `sentito`), sinistro e destro.
+pub struct Entrato {
+    pub da: i64,
+    pub q31: Vec<i32>,
+    /// Il canale solo, se è uno; `None` finché non si è sentito abbastanza per dirlo.
+    pub solo: Option<Option<usize>>,
 }
 
 pub struct Motore {
-    bank: Bank,
+    pub bank: Bank,
     apri: Apri,
     voce: Option<(Box<dyn Voce>, Remote)>,
     muto: bool,
@@ -149,6 +206,7 @@ impl Motore {
         (self.suona, self.da, self.passati, self.conta, self.sentito) = (true, da, 0, 0, 0);
         if let Some(v) = &mut self.vivo {
             v.scarto = None;
+            v.canta.iter_mut().for_each(|o| o.scarto = None);
         }
         if let Some((v, r)) = &mut self.voce {
             r.seek(da);
@@ -184,6 +242,31 @@ impl Motore {
         core::iter::from_fn(|| v.filo.colpi.pop()).map(|(t, m)| (t.wrapping_add(scarto) as i32 as i64 - conta, m)).collect()
     }
 
+    /// Che cosa è entrato dal microfono dal passo prima.
+    pub fn entrato(&mut self) -> Option<Entrato> {
+        let o = self.vivo.as_mut()?.canta.as_mut()?;
+        let mut q31 = Vec::new();
+        let (n, us) = o.voce.raccogli(&mut q31)?;
+        o.canali.senti(&q31);
+        let mut p = [0u32; 2];
+        q31.chunks_exact(2).for_each(|f| (0..2).for_each(|c| p[c] = p[c].max(f[c].unsigned_abs())));
+        if !q31.is_empty() {
+            o.picco = p.map(|p| prisma::audio::math::to_db(p as f32 / 2147483648.0));
+        }
+        // Il fotogramma `n` è entrato `us` fa; adesso si sente `sentito`.
+        if self.suona {
+            let s = (self.sentito as i64 - us as i64 * FREQ as i64 / 1_000_000 - n as i64) as f64;
+            // La scheda dice il tempo a millesimi: la media lo dice meglio.
+            o.scarto = Some(match o.scarto {
+                Some((k, o)) if (o - s).abs() < FREQ as f64 / 10.0 => (k + 1.0, o + (s - o) / (k + 1.0).min(400.0)),
+                _ => (1.0, s),
+            });
+        }
+        let da = o.presi + o.scarto.map_or(0, |s| s.1 as i64) - self.conta as i64;
+        o.presi += q31.len() as i64 / 2;
+        Some(Entrato { da, q31, solo: o.canali.si_sente().then(|| o.canali.solo()) })
+    }
+
     pub fn ferma(&mut self) {
         self.suona = false;
         (self.livelli, self.bus, self.probe) = (SILENZIO, [[-120.0; 2]; 2], None);
@@ -200,21 +283,26 @@ impl Motore {
             return true;
         };
         let canta = canta(song, t);
-        if let Some(v) = self.vivo.as_mut().filter(|v| v.canta == canta) {
+        if let Some(v) = self.vivo.as_mut().filter(|v| v.canta.is_some() == canta) {
             v.traccia = t;
             return self.segui(song);
         }
         self.vivo = None;
+        let orecchio = |voce| Orecchio { voce, canali: Canali::default(), picco: [-120.0; 2], presi: 0, scarto: None };
+        let orecchio = if canta { (self.apri)(Cosa::Ascolta(FREQ)).map(orecchio) } else { None };
+        if canta && orecchio.is_none() {
+            return false;
+        }
         let (capo, d) = Engine::direct(song, t, FREQ, &mut self.bank);
         let filo = Arc::new(Filo { giu: Default::default(), ora: AtomicU32::new(0), colpi: Queue::new(1024) });
-        self.vivo = (self.apri)(Cosa::Viva(FREQ, Box::new(Mani(d, filo.clone())), canta)).map(|voce| Vivo { traccia: t, voce, capo, filo, scarto: None, canta });
+        self.vivo = (self.apri)(Cosa::Viva(FREQ, Box::new(Mani(d, filo.clone(), canta.then(Default::default))), canta)).map(|voce| Vivo { traccia: t, voce, capo, filo, scarto: None, canta: orecchio });
         self.vivo.is_some()
     }
 
     /// A ogni passo, anche da fermi: la traccia dal vivo prende le modifiche del brano. Falso: si è spenta.
     pub fn segui(&mut self, song: &Song) -> bool {
         let Some(v) = &mut self.vivo else { return false };
-        if v.traccia >= song.tracks.len() || v.canta != canta(song, v.traccia) {
+        if v.traccia >= song.tracks.len() || v.canta.is_some() != canta(song, v.traccia) {
             let t = Some(v.traccia).filter(|&t| t < song.tracks.len());
             return self.vivo(song, t) && t.is_some();
         }
@@ -240,11 +328,12 @@ impl Motore {
         self.vivo.as_mut()?.voce.ritardo()
     }
 
-    /// Il picco di ciò che si suona dal vivo, in decibel, e gli effetti saltati perché farebbero aspettare.
+    /// Il picco di ciò che si suona o che entra, in decibel, e gli effetti saltati perché farebbero aspettare.
     pub fn dal_vivo(&mut self) -> Option<([f32; 2], &[&'static str])> {
         let v = self.vivo.as_mut()?;
         let l = v.capo.heard(u64::MAX).and_then(|m| m.tracks.first().copied()).unwrap_or([-120.0; 2]);
-        Some((l, v.capo.slow()))
+        // Di una voce conta quanto è forte ciò che si registra, anche se per non fischiare non si riascolta.
+        Some((v.canta.as_ref().map_or(l, |o| o.picco), v.capo.slow()))
     }
 
     /// Un passo della scrivania, `dt` millisecondi dopo il precedente: il tick che si sente.
@@ -410,6 +499,9 @@ pub(super) mod tests {
 
     pub fn diretta() -> Motore {
         let apri: Apri = |c| {
+            if let Cosa::Ascolta(FREQ) = c {
+                return Some(Box::new(Microfono(i64::MAX, 0)));
+            }
             let Cosa::Viva(FREQ, d, ear) = c else { return None };
             MANI.set(Some(d));
             Some(Box::new(Diretta(ear)))
@@ -417,7 +509,39 @@ pub(super) mod tests {
         Motore { apri, ..Motore::default() }
     }
 
-    /// Tutte e due insieme, sullo stesso orologio: il brano, e chi suona sopra.
+    std::thread_local!(static ADESSO: core::cell::Cell<i64> = const { core::cell::Cell::new(0) });
+    /// Quanto ci mette ciò che entra ad arrivare al programma, in millesimi.
+    const ARRIVA: i64 = 5;
+    /// Il microfono finto, attaccato al secondo canale: qualcuno che sente il brano e batte un colpo a ogni mezzo secondo.
+    struct Microfono(i64, u64);
+    impl Voce for Microfono {
+        fn posto(&self) -> usize {
+            0
+        }
+        fn scrivi(&mut self, _: &[i32]) {}
+        fn ms(&mut self) -> u32 {
+            0
+        }
+        fn vai(&mut self, _: u32) {}
+        fn suona(&mut self, _: bool) {}
+        fn vuota(&self) -> bool {
+            false
+        }
+        fn raccogli(&mut self, q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+            let ora = (ADESSO.get() - ARRIVA) * FREQ as i64 / 1000;
+            // Prima che il brano partisse era già aperto.
+            if self.0 > ora {
+                self.0 = ora - 777;
+            }
+            let colpo = |f: i64| if f.rem_euclid(FREQ as i64 / 2) < 96 { 1 << 29 } else { (f as i32 & 7) << 8 };
+            q31.extend((self.0..ora).flat_map(|f| [0, colpo(f)]));
+            self.1 += (ora - self.0) as u64;
+            self.0 = ora;
+            Some((self.1, ARRIVA as u32 * 1000))
+        }
+    }
+
+    /// Tutte e due insieme, sullo stesso orologio: il brano, e chi suona o canta sopra.
     pub fn insieme() -> Motore {
         struct Banda(Finta);
         impl Voce for Banda {
@@ -430,9 +554,11 @@ pub(super) mod tests {
             }
             fn vai(&mut self, ms: u32) {
                 self.0.vai(ms);
+                ADESSO.set(ms as i64);
             }
             fn suona(&mut self, si: bool) {
                 self.0.suona(si);
+                ADESSO.set(self.0 .0 as i64);
                 MANI.with_borrow_mut(|d| if let (true, Some(d)) = (si, d) { (0..64).for_each(|_| _ = d.play(&mut [0; 24], 2)) });
             }
             fn vuota(&self) -> bool {
@@ -441,6 +567,7 @@ pub(super) mod tests {
         }
         let apri: Apri = |c| match c {
             Cosa::Fonte(_, _, f) => Some(Box::new(Banda(Finta(0, 0, Some(f))))),
+            Cosa::Ascolta(FREQ) => Some(Box::new(Microfono(i64::MAX, 0))),
             c => (diretta().apri)(c),
         };
         Motore { apri, ..Motore::default() }

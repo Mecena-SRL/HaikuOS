@@ -651,6 +651,15 @@ fn misure_giuste() {
     let y: Vec<f32> = x.iter().map(|x| -x).collect();
     m.push(&x, &y);
     near("fase opposta", m.phase(), -1.0, 0.001);
+    // Quanto sta ai lati: niente se i due canali sono uguali, metà se uno tace, tutto se sono opposti.
+    let zero = vec![0.0; x.len()];
+    for (r, side) in [(&x, 0.0), (&zero, 0.5), (&y, 1.0)] {
+        let mut m = Measures::new(RATE);
+        m.push(&x, r);
+        let mut b = [(0.0, 0.0); 96];
+        m.bands(&mut b);
+        near("ai lati", b[at].1 / b[at].0, side, 0.001);
+    }
     // L'accordatore, dalla corda più grave del basso a un do acuto, con molte armoniche e un po' di rumore.
     for (hz, key) in [(30.87f32, 23), (41.2, 28), (82.41, 40), (110.0, 45), (329.63, 64), (440.0, 69), (1046.5, 84)] {
         for cents in [0.0f32, 23.0, -31.0] {

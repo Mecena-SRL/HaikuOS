@@ -86,8 +86,10 @@ fn python() {
 fn processi() {
     let d = run(&mut Real::new(), "/tmp", &["/bin/sh", "-c", "sleep 5 & ls /proc | tr '\\n' ' '; ls /proc/self/task | wc -l; cd /; cat proc/$$/comm /proc/$!/comm; ls /proc/$$/fd | head -3 | tr '\\n' ' '; ls /proc/99999; cut -d' ' -f1-4 /proc/$!/stat; head -c 4 /proc/stat"], "", None, |_| {});
     let righe: Vec<&str> = d.out.lines().collect();
-    assert!(righe[0].starts_with("100 101 ") && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
-    assert_eq!(righe[1..], ["sh", "sleep", "0 1 2 101 (sleep) S 100", "cpu "], "{}", d.err);
+    // Il primo numero cambia a ogni avvio (`numeri_nuovi`).
+    let n: i32 = righe[0].split(' ').next().unwrap().parse().unwrap();
+    assert!(righe[0].starts_with(&format!("{n} {} ", n + 1)) && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
+    assert_eq!(righe[1..], ["sh", "sleep", &format!("0 1 2 {} (sleep) S {n}", n + 1), "cpu "], "{}", d.err);
     assert!(d.err.contains("99999"));
 }
 
@@ -114,6 +116,130 @@ os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
 "#], "");
 }
 
+/// Memoria in comune chiusa coi sigilli: senza, Firefox rifiuta quella che gli passano gli altri suoi processi.
+#[test]
+fn sigilli() {
+    same(&["/usr/bin/python3", "-c", r#"
+import fcntl as c, mmap, os
+def prova(f, *a, **k):
+    try: return f(*a, **k) and 1
+    except OSError as e: return e.errno
+no = os.memfd_create("a"); f = os.memfd_create("b", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC); os.write(f, b"x" * 4096)
+print(c.fcntl(no, c.F_GET_SEALS), prova(c.fcntl, no, c.F_ADD_SEALS, 2), prova(c.fcntl, 0, c.F_GET_SEALS), c.fcntl(f, c.F_GET_SEALS))
+c.fcntl(f, c.F_ADD_SEALS, c.F_SEAL_SHRINK | c.F_SEAL_GROW); print(c.fcntl(f, c.F_GET_SEALS), prova(os.ftruncate, f, 0), prova(os.ftruncate, f, 8192), prova(os.ftruncate, f, 4096))
+print(prova(os.pwrite, f, b"yy", 4095), prova(os.pwrite, f, b"yy", 0), prova(os.posix_fallocate, f, 0, 9999))
+c.fcntl(f, c.F_ADD_SEALS, c.F_SEAL_WRITE | c.F_SEAL_SEAL); print(prova(os.pwrite, f, b"yy", 0), prova(c.fcntl, f, c.F_ADD_SEALS, 0), prova(mmap.mmap, f, 4096), len(mmap.mmap(f, 4096, prot=1)))
+"#], "");
+}
+
+/// Segnali letti da un descrittore (`signalfd`).
+#[test]
+fn segnali_letti() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, os, select, signal, struct
+c = ctypes.CDLL(None, use_errno=True)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGCHLD, signal.SIGUSR1, signal.SIGTERM])
+m = ctypes.c_uint64(1 << signal.SIGCHLD - 1 | 1 << signal.SIGUSR1 - 1); f = c.signalfd(-1, ctypes.byref(m), os.O_NONBLOCK)
+def leggi():
+    try: b = os.read(f, 999); return [struct.unpack_from("I", b, i)[0] for i in range(0, len(b), 128)]
+    except OSError as e: return e.errno
+print(select.select([f], [], [], 0)[0] == [], leggi())
+if os.fork() == 0: os._exit(3)
+p = select.epoll(); p.register(f, 1); print(p.poll() == [(f, 1)], leggi(), os.wait()[1] >> 8, leggi())
+os.kill(os.getpid(), signal.SIGUSR1); os.kill(os.getpid(), signal.SIGTERM); print(leggi(), signal.sigpending())
+m.value = 1 << signal.SIGTERM - 1; print(c.signalfd(f, ctypes.byref(m), 0) == f, leggi(), signal.sigpending())
+"#], "");
+}
+
+/// Un processo tenuto in mano (`pidfd`): si aspetta come un file, gli si scrive, e se ne chiede la fine.
+#[test]
+fn processi_in_mano() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, os, select, signal
+c = ctypes.CDLL(None, use_errno=True)
+def giri(f, p):
+    print(select.select([f], [], [], 0)[0], os.readlink(f"/proc/self/fd/{f}"), os.get_inheritable(f))
+    signal.pidfd_send_signal(f, signal.SIGTERM); print(select.select([f], [], [], 5)[0] == [f]); r = os.waitid(os.P_PIDFD, f, os.WEXITED); print(r.si_pid == p, r.si_status, r.si_code)
+    for g in (lambda: signal.pidfd_send_signal(f, 0), lambda: os.waitid(os.P_PIDFD, f, os.WEXITED), lambda: os.read(f, 8), lambda: os.pidfd_open(p)):
+        try: print(g())
+        except OSError as e: print(e.errno)
+p = os.fork()
+if p == 0: signal.pause()
+giri(os.pidfd_open(p), p)
+f = ctypes.c_int(-1); p = c.syscall(56, 0x1000 | signal.SIGCHLD, 0, ctypes.byref(f), 0, 0)
+if p == 0: signal.pause()
+giri(f.value, p)
+print(c.syscall(247, 3, 0x7fffffff, 0, 5, 0), ctypes.get_errno())
+p = os.fork()
+if p == 0: sum(range(2000000)); os._exit(3)
+u = (ctypes.c_long * 18)(*[-1] * 18); print(c.syscall(61, p, None, 0, u) == p, u[0] < 60, 0 < u[0] * 10**6 + u[1], u[3] < 10**6)
+import socket
+u, v = socket.socketpair(); f = u.getsockopt(1, 77); print(f > 2, os.readlink(f"/proc/self/fd/{f}"), [r for r in open(f"/proc/self/fdinfo/{f}") if r.startswith("Pid:")] == [f"Pid:\t{os.getpid()}\n"])
+"#], "");
+}
+
+/// Ogni avvio ha numeri di processo suoi: Steam, spento di colpo, si ritrovava nel suo `steam.pid` e si credeva già aperto.
+#[test]
+fn numeri_nuovi() {
+    let n = || run(&mut Real::new(), "/tmp", &[SH, "-c", "echo $$"], "", None, |_| {}).out;
+    assert!((0..3).any(|_| n() != n()));
+}
+
+/// Riaperta mentre gira, l'app è una sola: chi arriva parla con chi c'era, e finché ne resta uno non è finita.
+#[test]
+fn riaperta() {
+    let sh = |c: &str| vec![b"sh".to_vec(), b"-c".to_vec(), c.as_bytes().to_vec()];
+    let mut poi = Some(sh("echo ciao; echo per te >riaperta; sleep 0.3; echo secondo; exit 4"));
+    let r = run_net(&mut Real::new(), "/tmp", &[SH, "-c", "rm -f riaperta; mkfifo riaperta; echo primo; cat riaperta; rm riaperta"], "", None, None, |s, w| {
+        if s.term.out.ends_with(b"primo\n") {
+            poi.take().into_iter().for_each(|a| s.again(w, SH, a).unwrap());
+        }
+    });
+    // Quello che scrive chi arriva sta con gli errori: l'uscita è di chi c'era.
+    assert_eq!((r.out.as_str(), r.err.as_str(), r.code), ("primo\nper te\n", "ciao\nsecondo\n", 4));
+}
+
+/// Un lucchetto in memoria comune, tenuto da chi muore: gli altri lo sanno (`EOWNERDEAD`) e vanno avanti.
+#[test]
+fn lucchetto_di_chi_muore() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, mmap, os, time
+c = ctypes.CDLL(None); m = mmap.mmap(-1, 4096); b = ctypes.addressof(ctypes.c_char.from_buffer(m)); a = ctypes.create_string_buffer(64)
+c.pthread_mutexattr_init(a); c.pthread_mutexattr_setpshared(a, 1); c.pthread_mutexattr_setrobust(a, 1); k = ctypes.c_void_p(b); print(c.pthread_mutex_init(k, a))
+for dorme in (0, 0.2):
+    r, w = os.pipe()
+    if os.fork() == 0:
+        c.pthread_mutex_lock(k); os.write(w, b"x"); time.sleep(dorme); os._exit(0)
+    os.read(r, 1)
+    if not dorme: os.wait()
+    print(c.pthread_mutex_lock(k), c.pthread_mutex_consistent(k), c.pthread_mutex_unlock(k), c.pthread_mutex_lock(k), c.pthread_mutex_unlock(k))
+h, n = ctypes.c_uint64(), ctypes.c_uint64(); print(c.syscall(274, 0, ctypes.byref(h), ctypes.byref(n)), h.value != 0, n.value)
+"#], "");
+}
+
+/// Pipe con un nome.
+#[test]
+fn pipe_con_nome() {
+    same(&["/usr/bin/python3", "-c", r#"
+import os, stat, select
+def prova(f, *a):
+    try: return f(*a)
+    except OSError as e: return e.errno
+os.mkfifo("p", 0o600); print(stat.S_ISFIFO(os.stat("p").st_mode), prova(os.mkfifo, "p"), prova(os.open, "p", os.O_WRONLY | os.O_NONBLOCK))
+r = os.open("p", os.O_RDONLY | os.O_NONBLOCK); print(select.select([r], [], [], 0)[0]); w = os.open("p", os.O_WRONLY | os.O_NONBLOCK)
+print(prova(os.read, r, 9)); os.close(w); print(os.read(r, 9)); os.close(r)
+r = os.open("p", os.O_RDONLY | os.O_NONBLOCK); print(os.read(r, 9)); w = os.open("p", os.O_WRONLY | os.O_NONBLOCK); print(prova(os.read, r, 9)); os.write(w, b"ciao"); print(os.read(r, 9)); os.close(w); print(os.read(r, 9)); os.close(r)
+print(prova(os.open, "p", os.O_WRONLY | os.O_NONBLOCK))
+for i in range(2):
+    if os.fork() == 0:
+        w = os.open("p", os.O_WRONLY); os.write(w, b"dal figlio"); os._exit(0)
+    print(open("p").read()); os.wait()
+d = os.open("p", os.O_RDWR); os.write(d, b"da solo"); print(os.read(d, 99)); os.close(d)
+os.unlink("p"); os.mknod("p"); print(stat.S_ISREG(os.stat("p").st_mode))
+"#], "");
+    same(&["/bin/bash", "-c", "mkfifo p; cat p & echo uno > p; wait; (echo due; echo tre) > p & while read a; do echo \"[$a]\"; done < p"], "");
+}
+
 /// Un'app che si parla da sola in rete: ascolta su una porta, si collega, e sa con chi parla.
 #[test]
 fn porte() {
@@ -129,12 +255,18 @@ print(v[0][0] == v[0][1] == c.getsockname(), *v[0][2:])
 s2 = socket.socket()
 try: s2.bind((h, p))
 except OSError as e: print(errno.errorcode[e.errno])
+# Chi c'è dall'altra parte, come lo cerca `lsof`: dalla porta al numero del socket, e da lì al programma.
+import os, stat
+c = socket.create_connection((h, p)); d, _ = s.accept(); q = c.getsockname()[1]
+v = sorted(l.split()[1:4] + [l.split()[9] in (f"{os.fstat(x.fileno()).st_ino}" for x in (s, c, d))] for l in open("/proc/net/tcp").readlines()[1:] if f":{p:04X}" in l)
+print([[a.replace(f"{p:04X}", "P").replace(f"{q:04X}", "Q"), b.replace(f"{p:04X}", "P").replace(f"{q:04X}", "Q"), st, mio] for a, b, st, mio in v if st in ("01", "0A")])
+print([os.readlink(f"/proc/{os.getpid()}/fd/{x.fileno()}") == f"socket:[{os.fstat(x.fileno()).st_ino}]" and stat.S_ISSOCK(os.stat(f"/proc/self/fd/{x.fileno()}").st_mode) for x in (s, c, d)])
 s.close(); print(errno.errorcode[socket.socket().connect_ex((h, p))])
 a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab"); a.bind(("127.0.0.1", 0)); b.sendto(b"posta", a.getsockname())
 d, da = a.recvfrom(99); print(d, da == ("127.0.0.1", b.getsockname()[1]))
 "#;
-    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_| {});
-    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
+    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_, _| {});
+    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\n[['0100007F:P', '00000000:0000', '0A', True], ['0100007F:P', '0100007F:Q', '01', True], ['0100007F:Q', '0100007F:P', '01', True]]\n[True, True, True]\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
 }
 
 #[test]
@@ -218,7 +350,7 @@ fn prova() {
     let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
     // Con `RETE=1` in rete davvero; 192.0.2.1 è questo computer, alla porta `GITHUB_FINTO`.
     let net = std::env::var_os("RETE").map(|_| Wire::new(0));
-    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_| {});
+    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_, _| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
 
@@ -326,7 +458,7 @@ fn rete() {
     });
     let net = Wire::new(port);
     let go = |net: Option<&Wire>, args: &[&str]| {
-        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_| {});
+        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_, _| {});
         println!("{:>5} ms {args:?} -> {} {}", r.ms, r.code, r.missing);
         if r.code != 0 {
             println!("{}", r.err);

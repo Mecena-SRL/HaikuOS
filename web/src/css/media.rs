@@ -1,6 +1,6 @@
 //! Condizioni di `@media`, `@supports` e `@container` (Media Queries 4, Conditional Rules 3).
 
-use super::props::supported;
+use super::props::Probe;
 use super::syntax::{Cv, Declaration, Tok};
 use super::values::{parse_lp, parse_num, split_commas, UnitCtx};
 use alloc::string::String;
@@ -185,7 +185,7 @@ pub fn supports(prelude: &[Cv]) -> bool {
                 [Cv::Tok(Tok::Ident(n)), Cv::Tok(Tok::Colon), ..] => {
                     let i = inner.iter().position(|c| *c == Cv::Tok(Tok::Colon))?;
                     let value: Vec<Cv> = inner[i + 1..].iter().skip_while(|c| **c == Cv::Tok(Tok::Ws)).cloned().collect();
-                    Some(!value.is_empty() && supported(Declaration { name: if n.starts_with("--") { n.clone() } else { n.to_ascii_lowercase() }, value, important: false }))
+                    Some(!value.is_empty() && Probe::default().supported(&Declaration { name: if n.starts_with("--") { n.clone() } else { n.to_ascii_lowercase() }, value, important: false }))
                 }
                 _ => None,
             }
