@@ -241,11 +241,11 @@ impl<'a> Lex<'a> {
             self.k.i = i;
             return Ok(self.atoms.get(&self.s[s..i]));
         }
-        let mut n = String::from(&self.s[s..i]);
-        loop {
-            let Some(mut c) = self.chr(i) else { break };
-            let mut len = c.len_utf8();
-            if c == '\\' {
+        // con le fughe il nome si riscrive: `n` arriva fino a `from`
+        let (mut n, mut from) = (String::new(), s);
+        while let Some(mut c) = self.chr(i) {
+            let (esc, mut len) = (c == '\\', c.len_utf8());
+            if esc {
                 self.k.esc = true;
                 self.k.i = i + 1;
                 if self.at(i + 1) != b'u' {
@@ -258,16 +258,24 @@ impl<'a> Lex<'a> {
                     return self.err("Invalid Unicode escape sequence");
                 }
             }
-            if !(if n.is_empty() { id_start(c) } else { id_part(c) }) {
+            if !(if i == s { id_start(c) } else { id_part(c) }) {
                 break;
             }
-            n.push(c);
+            if esc {
+                n.push_str(&self.s[from..i]);
+                n.push(c);
+                from = i + len;
+            }
             i += len;
         }
-        if n.is_empty() {
+        if i == s {
             return self.err("Invalid or unexpected token");
         }
         self.k.i = i;
+        if from == s {
+            return Ok(self.atoms.get(&self.s[s..i]));
+        }
+        n.push_str(&self.s[from..i]);
         Ok(self.atoms.get(&n))
     }
 
@@ -306,6 +314,8 @@ impl<'a> Lex<'a> {
             b'b' => 2,
             _ => 10,
         };
+        // leggere un `BigInt` costa il quadrato delle cifre: sedicimila bastano a chi li scrive a mano
+        let big = |it: &Self, i: usize| if i - s > 1 << 14 { it.err("Invalid BigInt syntax") } else { Ok(T::Big(it.s[s..i].replace('_', "").into())) };
         let t;
         if self.b[s] == b'0' && self.at(s + 1) == b'_' {
             return self.err("Numeric separator can not be used after leading 0");
@@ -317,7 +327,7 @@ impl<'a> Lex<'a> {
             }
             let txt = &self.s[s + 2..i];
             if self.at(i) == b'n' {
-                t = T::Big(self.s[s..i].replace('_', "").into());
+                t = big(self, i)?;
                 i += 1;
             } else {
                 t = T::Num(txt.bytes().filter(|c| *c != b'_').fold(0.0, |v, c| v * radix as f64 + (c as char).to_digit(radix).unwrap_or(0) as f64));
@@ -341,7 +351,7 @@ impl<'a> Lex<'a> {
         } else {
             i = digits(self, i, 10)?;
             if self.at(i) == b'n' {
-                t = T::Big(self.s[s..i].replace('_', "").into());
+                t = big(self, i)?;
                 i += 1;
             } else {
                 if self.at(i) == b'.' {
@@ -524,6 +534,9 @@ impl<'a> Lex<'a> {
             }
         }
         let f = i;
+        if f - s > 1 << 20 {
+            return self.err("Invalid regular expression: Regular expression too large");
+        }
         while let Some(c) = self.chr(i).filter(|c| id_part(*c)) {
             i += c.len_utf8();
         }

@@ -13,10 +13,11 @@ pub use shape::Glyph;
 pub use woff::sfnt;
 
 use crate::css::style::ComputedStyle;
-use crate::css::syntax::{parse_declarations, Cv, Tok};
+use crate::css::syntax::{parse_declarations, weight, Cv, Tok};
 use crate::css::values::{split_commas, Color};
 use crate::layout::TextMeasure;
 use crate::math::floor;
+use crate::mem::Free;
 use crate::svg::path::Path;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -37,7 +38,7 @@ pub struct Family {
 // --- Regole ---------------------------------------------------------------------------------------
 
 /// Da dove viene un carattere.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     Url(String),
     /// Nome di un carattere di sistema.
@@ -82,8 +83,13 @@ impl Rule {
     }
 }
 
+/// Regole `@font-face` di una pagina: le altre non si guardano.
+pub const MANY: usize = 5000;
+/// Modi diversi di scrivere (famiglia, peso, assi…) che si tengono pronti.
+pub const FACES: usize = 500;
+
 /// Le regole `@font-face` di un foglio che hanno una sorgente leggibile.
-pub fn rules(css: &str) -> Vec<Rule> {
+pub fn rules(css: &str, free: Free) -> Vec<Rule> {
     let mut out = Vec::new();
     let mut rest = css;
     while let Some(i) = rest.find("@font-face") {
@@ -92,6 +98,9 @@ pub fn rules(css: &str) -> Vec<Rule> {
         let Some(open) = rest[..end].find('{') else { continue };
         let body = &rest[open + 1..end];
         rest = &rest[end..];
+        if out.len() == MANY || !free.room(weight(body)) {
+            break;
+        }
         out.extend(rule(body));
     }
     out
@@ -275,8 +284,9 @@ impl FontSet {
 
     /// Le stesse regole di prima tengono i caratteri che hanno già.
     pub fn renew(&self, rules: Vec<Rule>) -> FontSet {
+        let old: BTreeMap<_, _> = self.rules.iter().map(|o| ((&o.src, &o.family), o)).collect();
         for r in &rules {
-            if let Some(o) = self.rules.iter().find(|o| o.src == r.src && o.family == r.family) {
+            if let Some(o) = old.get(&(&r.src, &r.family)) {
                 *r.state.borrow_mut() = o.state.borrow().clone();
             }
         }
@@ -330,7 +340,12 @@ impl FontSet {
             return f.clone();
         }
         let f = Rc::new(self.build(m.families(), w));
-        self.faces.borrow_mut().push(f.clone());
+        let mut all = self.faces.borrow_mut();
+        // un movimento ne chiede uno nuovo a ogni fotogramma
+        if all.len() == FACES {
+            all.clear();
+        }
+        all.push(f.clone());
         f
     }
 
@@ -346,7 +361,7 @@ impl FontSet {
                 cuts.push(Cut::new(&w, font, (c.0, c.1), c.2, (100.0, 100.0)));
             }
         };
-        for fam in w.families.iter().map(|f| f.to_ascii_lowercase()) {
+        for fam in w.families.iter().take(100).map(|f| f.to_ascii_lowercase()) {
             let own = || self.rules.iter().enumerate().filter(|(_, r)| r.family == fam);
             if let Some((_, best)) = own().min_by_key(|(_, r)| distance(&w, r.stretch, r.italic, r.weight)) {
                 // I pezzi dello stesso carattere si dividono i segni: vince l'ultimo scritto.

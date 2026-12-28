@@ -98,7 +98,11 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
         it.rng = crate::rng::u64() | 1;
         it.host.random = Some(crate::rng::fill);
         it.set_stack(3 << 20);
+        // nell'emulatore delle prove, decine di volte più lento, gli script si fermano solo a passi
+        it.time = (!cfg!(feature = "web-test")).then_some(PAGINE.ora);
+        it.pulse = &crate::apic::APIC_TICKS;
     },
+    libera: crate::mem::heap_counter,
 };
 
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
@@ -117,7 +121,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::apps::web::set_motore(&PAGINE);
     static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
     hvideo::set_team(&CORES);
-    web::video::set_room(crate::mem::heap_free);
+    prisma::mem::set_free(crate::mem::heap_counter());
     if cfg!(feature = "web-test") {
         // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
         web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{} MB liberi, {s}", crate::mem::heap_free() >> 20)));

@@ -89,7 +89,7 @@ pub fn render(
         let mut styles = engine.compute(doc, state, None);
         engine.pseudos(doc, state, &mut styles, None);
         let mut sizes = alloc::collections::BTreeMap::new();
-        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport, focus: state.focus }, again.then_some(&mut sizes));
+        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport, focus: state.focus, limit: Default::default() }, again.then_some(&mut sizes));
         if !again || sizes == engine.containers {
             return page;
         }

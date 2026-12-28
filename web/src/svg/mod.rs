@@ -6,7 +6,7 @@ mod draw;
 pub mod fx;
 pub mod path;
 
-pub use build::{clip, filter, inline, measure, Sprite};
+pub use build::{clip, filter, inline, measure, Sprite, WORK};
 pub use draw::cover;
 
 use crate::css::style::Filter;
@@ -14,7 +14,7 @@ use crate::css::values::Color;
 use crate::dom::Element;
 use crate::image::Pic;
 use crate::font::Face;
-use crate::raster::{mul, put, Gradient, M};
+use crate::raster::{mul, put, Gradient, ID, M};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -30,6 +30,8 @@ pub struct Svg {
     pub view: View,
     /// `overflow: visible`: il disegno può uscire dal riquadro.
     pub open: bool,
+    /// Passi serviti a leggerlo: due disegni uguali ne hanno altrettanti.
+    pub cost: usize,
     pub kids: Vec<Node>,
 }
 
@@ -95,7 +97,15 @@ pub enum Node {
 pub struct Shape {
     pub m: M,
     pub path: Rc<Path>,
+    /// Riquadro del contorno, nel suo spazio.
+    pub area: Option<[f32; 4]>,
     pub ink: Ink,
+}
+
+impl Shape {
+    fn new(m: M, path: Path, ink: Ink) -> Node {
+        Node::Shape(Shape { m, area: path.extent(&ID), path: Rc::new(path), ink })
+    }
 }
 
 /// Con che cosa si riempie e si traccia una forma.
@@ -200,7 +210,7 @@ fn join(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> Option<[f32; 4]> {
 pub fn bounds(nodes: &[Node], m: &M) -> Option<[f32; 4]> {
     nodes.iter().fold(None, |a, n| {
         join(a, match n {
-            Node::Shape(s) => s.path.extent(&mul(m, &s.m)),
+            Node::Shape(s) => s.area.map(|b| turned(b, &mul(m, &s.m))),
             Node::Text(t) => Some(turned(t.area, &mul(m, &t.m))),
             Node::Image { m: im, size, .. } => Some(turned([0.0, 0.0, size.0, size.1], &mul(m, im))),
             Node::Group(g) => bounds(&g.kids, m),

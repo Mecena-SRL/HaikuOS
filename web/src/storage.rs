@@ -72,7 +72,7 @@ impl Origin {
     }
 
     pub fn cache_size(&self) -> usize {
-        self.caches.iter().flat_map(|c| &c.1).map(Cached::size).sum()
+        self.caches.iter().map(|c| c.0.len() + 100 + c.1.iter().map(Cached::size).sum::<usize>()).sum()
     }
 
     fn is_empty(&self) -> bool {

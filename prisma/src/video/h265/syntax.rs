@@ -618,7 +618,6 @@ pub struct SliceHeader {
     pub beta_off: i32,
     pub tc_off: i32,
     pub lf_across_slices: bool,
-    pub entry_points: Vec<u32>,
     /// Byte (nel RBSP originale con emulazione) dove inizia il dato di fetta.
     pub data_bit: usize,
     pub nal_type: u8,
@@ -658,7 +657,6 @@ impl SliceHeader {
             h.address = address;
             h.pps = pps_id;
             h.nal_type = nt;
-            h.entry_points = Vec::new();
         } else {
             b.bits(pps.extra_bits);
             h.kind = match b.ue()? {
@@ -806,9 +804,8 @@ impl SliceHeader {
                 if len > 32 {
                     return Err(Error::Corrupt);
                 }
-                for _ in 0..n {
-                    h.entry_points.push(b.bits(len).saturating_add(1));
-                }
+                // dove comincia ogni riga: qui si trova leggendo
+                b.pos += (n * len) as usize;
             }
         }
         if pps.header_ext {

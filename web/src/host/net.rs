@@ -2,6 +2,7 @@
 //! richieste con `next_fetch` e ridà le risposte ad `arrived`; qui stanno l'ordine degli script, l'attesa dei fogli,
 //! `DOMContentLoaded` e `load`.
 use super::event::{BUBBLES, CANCEL};
+use super::turn::BUDGET;
 use super::*;
 use crate::adblock::Kind as Sort;
 use crate::charset::decode;
@@ -10,6 +11,7 @@ use crate::font::{sfnt, Font};
 use crate::image::Pic;
 use crate::layout::{Item, Paint};
 use crate::url::Url;
+use alloc::collections::{BTreeSet, VecDeque};
 
 /// Una richiesta da mandare.
 pub struct Fetch {
@@ -121,7 +123,8 @@ struct Script {
 
 #[derive(Default)]
 pub struct Load {
-    queue: Vec<Fetch>,
+    /// Prima quello che tiene ferma la pagina (`rank`).
+    queue: [VecDeque<Fetch>; 5],
     open: BTreeMap<u32, What>,
     next: u32,
     scripts: Vec<Script>,
@@ -129,8 +132,10 @@ pub struct Load {
     pub writing: bool,
     /// Immagini in arrivo: elemento e indirizzo.
     pics: BTreeMap<NodeId, String>,
-    /// Immagini già chieste una volta.
-    asked: Vec<String>,
+    /// Gli elementi che aspettano un'immagine (o l'aspettavano).
+    fans: BTreeMap<String, Vec<NodeId>>,
+    /// Immagini già chieste una volta: vero se stanno arrivando.
+    asked: BTreeMap<String, bool>,
     /// Quelle che si chiedono solo quando stanno per vedersi.
     lazy: Vec<NodeId>,
     /// `img.decode()` che aspettano la loro immagine.
@@ -146,6 +151,16 @@ const MAX_FILM: usize = 24 << 20;
 /// Oltre queste, le immagini si chiedono solo quando stanno per vedersi.
 const EAGER: usize = 40;
 
+fn rank(s: Sort) -> usize {
+    match s {
+        Sort::Stylesheet => 0,
+        Sort::Script => 1,
+        Sort::Xhr => 2,
+        Sort::Font => 3,
+        _ => 4,
+    }
+}
+
 /// Rende assoluti gli `url()` di un foglio esterno: nel documento varrebbero rispetto alla pagina.
 fn rebase_urls(css: String, base: &Url) -> String {
     if !css.contains("url(") {
@@ -153,7 +168,9 @@ fn rebase_urls(css: String, base: &Url) -> String {
     }
     let mut out = String::with_capacity(css.len());
     let mut rest = &*css;
-    while let Some(i) = rest.find("url(") {
+    // chi si gonfia troppo non è un foglio vero: il resto rimane com'è
+    let most = css.len() * 2 + (1 << 20);
+    while let Some(i) = rest.find("url(").filter(|_| out.len() < most) {
         out.push_str(&rest[..i + 4]);
         rest = &rest[i + 4..];
         let Some(end) = rest.find(')') else { break };
@@ -185,7 +202,7 @@ fn script_type(e: &crate::dom::Element) -> Option<bool> {
 }
 
 impl Load {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.open.values().filter_map(|w| if let What::Js(o) = w { Some(*o) } else { None }));
         st.extend(self.scripts.iter().filter_map(|s| s.run));
         st.extend(self.decoding.iter().map(|d| d.1));
@@ -194,9 +211,6 @@ impl Load {
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         let open = self.open.values().filter_map(|w| if let What::Script(n) | What::Sheet(n, _) | What::Media(n, _) = w { Some(*n) } else { None });
         open.chain(self.scripts.iter().map(|s| s.node)).chain(self.pics.keys().copied())
-    }
-    fn has_image(&self, url: &str) -> bool {
-        self.open.values().any(|w| matches!(w, What::Image(u) if u == url))
     }
     /// L'immagine di un elemento sta ancora arrivando?
     pub fn coming(&self, n: NodeId) -> bool {
@@ -212,7 +226,7 @@ impl Load {
     }
     fn drop(&mut self, id: u32) {
         self.open.remove(&id);
-        self.queue.retain(|f| f.id != id);
+        self.queue.iter_mut().for_each(|q| q.retain(|f| f.id != id));
     }
 }
 
@@ -221,12 +235,11 @@ impl Host {
         let l = &mut self.load;
         l.next += 1;
         l.open.insert(l.next, what);
-        l.queue.push(Fetch { id: l.next, cors, creds: !cors, ..Fetch::get(url, sort) });
+        l.queue[rank(sort)].push_back(Fetch { id: l.next, cors, creds: !cors, ..Fetch::get(url, sort) });
         l.next
     }
     fn ask_image(&mut self, url: String) {
-        if !self.load.has_image(&url) {
-            self.load.asked.push(url.clone());
+        if self.load.asked.insert(url.clone(), true) != Some(true) {
             self.ask(&url.clone(), Sort::Image, false, What::Image(url));
         }
     }
@@ -256,11 +269,16 @@ impl Host {
     }
     /// Una risposta che non passa dalla rete: indirizzi `data:` e `blob:`.
     pub fn local(&self, url: &str) -> Option<Result<Answer, String>> {
-        let (kind, body) = if url.starts_with("data:") {
+        let (kind, body) = if !self.limit.free.room(url.len() * 4) {
+            return Some(Err("memoria esaurita".into()));
+        } else if url.starts_with("data:") {
             let Some((kind, body)) = crate::url::data(url) else { return Some(Err("Invalid URL".into())) };
             (kind.to_string(), body)
         } else if url.starts_with("blob:") {
             let Some((kind, body)) = self.blobs.get(url.split('#').next().unwrap_or("")) else { return Some(Err("Not found".into())) };
+            if !self.limit.free.room(body.len() * 2) {
+                return Some(Err("memoria esaurita".into()));
+            }
             (kind.clone(), body.clone())
         } else {
             return None;
@@ -271,28 +289,22 @@ impl Host {
 }
 
 impl Interp {
-    /// La prossima richiesta da mandare: prima quello che tiene ferma la pagina.
+    /// La prossima richiesta da mandare. Quelle che hanno già la risposta si servono qui, finché c'è tempo in questo giro.
     pub fn next_fetch(&mut self) -> Option<Fetch> {
-        loop {
-            let q = &mut self.host.load.queue;
-            let i = (0..q.len()).min_by_key(|i| match q[*i].sort {
-                Sort::Stylesheet => 0,
-                Sort::Script => 1,
-                Sort::Xhr => 2,
-                Sort::Font => 3,
-                _ => 4,
-            })?;
-            let f = q.remove(i);
+        let end = self.clock() + BUDGET;
+        while self.clock() < end {
+            let f = self.host.load.queue.iter_mut().find_map(VecDeque::pop_front)?;
             match self.host.local(&f.url) {
                 Some(r) => self.arrived(f.id, r),
                 None => return Some(f),
             }
         }
+        None
     }
     /// La richiesta di uno script della pagina.
     pub fn send_js(&mut self, f: Fetch, to: O) -> u32 {
         let id = self.host.ask(&f.url, Sort::Xhr, f.cors, What::Js(to));
-        if let Some(q) = self.host.load.queue.last_mut() {
+        if let Some(q) = self.host.load.queue[rank(Sort::Xhr)].back_mut() {
             *q = Fetch { id, ..f };
         }
         id
@@ -303,8 +315,8 @@ impl Interp {
     }
     /// È arrivata una risposta, o il motivo per cui non arriva.
     pub fn arrived(&mut self, id: u32, r: Result<Answer, String>) {
-        let Some(w) = self.host.load.open.remove(&id) else { return };
         self.fresh();
+        let Some(w) = self.host.load.open.remove(&id) else { return };
         let base = self.temps.len();
         let good = r.as_ref().ok().filter(|a| a.ok());
         match w {
@@ -336,14 +348,14 @@ impl Interp {
                 None => self.module_text(&u, Err(&alloc::format!("Failed to fetch dynamically imported module: {u}"))),
             },
             What::Sheet(n, id) => {
-                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 3, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url)));
+                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 8, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url).ok().and_then(Url::into_base)));
                 drop(r);
                 let css = css.map(|(t, u)| match u {
-                    Ok(u) => {
+                    Some(u) => {
                         self.host.imports(n, &t, &u, Some(id));
                         rebase_urls(t, &u)
                     }
-                    Err(_) => t,
+                    None => t,
                 });
                 let ok = css.is_some();
                 let Some(v) = self.host.show.linked.get_mut(&n) else { return };
@@ -357,17 +369,18 @@ impl Interp {
                 }
             }
             What::Image(u) => {
-                let pic = good.and_then(|a| Pic::load(&a.body, self.host.show.fonts));
+                let pic = r.ok().filter(Answer::ok).and_then(|a| Pic::load(a.body, self.host.show.fonts, self.host.limit));
                 self.picture_in(u, pic);
             }
             What::Sprite(u) => {
-                if let Some(s) = good.and_then(|a| crate::svg::Sprite::load(&a.body)) {
+                if let Some(s) = good.and_then(|a| crate::svg::Sprite::load(&a.body, self.host.limit)) {
                     self.host.show.images.sprites.push((u, Rc::new(s)));
                     self.host.touch();
                 }
             }
             What::Font(v, i) => {
-                let f = good.and_then(|a| Font::open(sfnt(&a.body, MAX_FONT)?));
+                let fits = self.host.limit.room(8 * MAX_FONT);
+                let f = good.filter(|a| fits && a.body.len() <= MAX_FONT).and_then(|a| Font::open(sfnt(&a.body, MAX_FONT)?));
                 let next = v.get(i + 1).filter(|_| f.is_none()).and_then(|u| self.host.resolve(u));
                 if let Some(u) = next {
                     self.host.ask(&u.as_string(), Sort::Font, true, What::Font(v, i + 1));
@@ -575,6 +588,7 @@ impl Interp {
         let Some(e) = h.doc.element(n) else { return };
         h.rev += 1;
         if e.name == "style" {
+            h.doc.sheets.remove(&n);
             let css = h.doc.text_content(n);
             if css.contains("@import") && !h.show.linked.contains_key(&n) {
                 if let Some(b) = h.base() {
@@ -598,6 +612,7 @@ impl Interp {
         if h.show.linked.get(&n).is_some_and(|v| v.iter().any(|p| p.main && p.url == url)) {
             return;
         }
+        h.doc.sheets.remove(&n);
         let id = h.ask(&url, Sort::Stylesheet, false, What::Sheet(n, h.load.next + 1));
         h.show.linked.insert(n, alloc::vec![Part { id, url, main: true, media: String::new(), text: None }]);
     }
@@ -612,11 +627,12 @@ impl Interp {
             return;
         }
         let known = h.show.images.find(&url).is_some();
-        if known || (h.load.asked.contains(&url) && !h.load.has_image(&url)) {
+        if known || h.load.asked.get(&url) == Some(&false) {
             h.load.pics.remove(&n);
             return self.later(n, if known { "load" } else { "error" });
         }
         h.load.pics.insert(n, url.clone());
+        h.load.fans.entry(url.clone()).or_default().push(n);
         let lazy = h.attr(n, "loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy")) || h.load.asked.len() >= EAGER;
         if lazy && !url.starts_with("data:") {
             h.load.lazy.push(n);
@@ -626,13 +642,14 @@ impl Interp {
     }
     /// È arrivata un'immagine: la sanno tutti gli elementi che la mostrano.
     fn picture_in(&mut self, url: String, pic: Option<Pic>) {
-        let ok = pic.is_some();
-        let v: Vec<NodeId> = self.host.load.pics.iter().filter(|p| *p.1 == url).map(|p| *p.0).collect();
+        let (ok, l) = (pic.is_some(), &mut self.host.load);
+        let v = l.fans.remove(&url).unwrap_or_default();
+        l.done.extend(v.into_iter().filter(|n| l.pics.get(n) == Some(&url)).map(|n| (n, ok)));
+        l.asked.insert(url.clone(), false);
         if let Some(p) = pic {
             self.host.show.images.insert(url, p);
             self.host.touch();
         }
-        self.host.load.done.extend(v.into_iter().map(|n| (n, ok)));
     }
     /// Gli avvisi delle immagini arrivate. Mentre la pagina aspetta uno script stanno fermi: nella lettura vera gli
     /// elementi dopo di lui non ci sarebbero ancora.
@@ -675,23 +692,22 @@ impl Interp {
         }
         let lazy = core::mem::take(&mut h.load.lazy);
         let (top, bottom) = (h.show.scroll - h.viewport.1, h.show.scroll + 2.0 * h.viewport.1);
+        let (mut near, mut far) = (Vec::new(), BTreeSet::new());
         for n in lazy {
-            let near = h.show.page.box_of(n, &h.view()).is_some_and(|r| r.y < bottom && r.bottom() > top);
-            match h.load.pics.get(&n).cloned() {
-                Some(u) if near => want.push(u),
-                Some(u) => {
-                    want.retain(|w| *w != u);
-                    h.load.lazy.push(n);
-                }
-                None => {}
+            let Some(u) = h.load.pics.get(&n).cloned() else { continue };
+            if h.show.page.box_of(n, &h.view()).is_some_and(|r| r.y < bottom && r.bottom() > top) {
+                near.push(u);
+            } else {
+                far.insert(u);
+                h.load.lazy.push(n);
             }
         }
-        for u in want {
-            if !h.load.asked.contains(&u) && h.show.images.find(&u).is_none() {
+        for u in want.into_iter().filter(|u| !far.contains(u)).chain(near) {
+            if !h.load.asked.contains_key(&u) && h.show.images.find(&u).is_none() {
                 h.ask_image(u);
             }
         }
-        for (_, src) in h.show.images.fonts.wanted() {
+        for (_, src) in h.show.images.fonts.wanted().into_iter().take(64) {
             if !h.load.open.values().any(|w| matches!(w, What::Font(v, _) if *v == src)) {
                 match src.first().and_then(|u| h.resolve(u)) {
                     Some(u) => drop(h.ask(&u.as_string(), Sort::Font, true, What::Font(src, 0))),
@@ -701,8 +717,7 @@ impl Interp {
         }
         if let Some(b) = h.base() {
             for u in crate::sprite_links(&h.doc, &b).into_iter().take(8).map(|u| u.as_string()) {
-                if !h.load.asked.contains(&u) {
-                    h.load.asked.push(u.clone());
+                if h.load.asked.insert(u.clone(), false).is_none() {
                     h.ask(&u.clone(), Sort::Image, false, What::Sprite(u));
                 }
             }

@@ -1,11 +1,15 @@
 //! Contorni: dati di `path`, forme semplici, spianatura in spezzate, tratto e tratteggio.
 
 use crate::math::{atan2, ceil, cos, hypot, sin, sqrt};
+use crate::mem::Limit;
 use crate::raster::{put, Raster, M};
 use alloc::vec::Vec;
 use core::f32::consts::{PI, TAU};
 
 pub type P = (f32, f32);
+
+/// Punti in cui si spianano le curve di un contorno, al più.
+const MANY: usize = 1 << 18;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Seg {
@@ -109,14 +113,15 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// Dati di `d`; al primo errore vale quello letto fin lì.
-pub fn parse(d: &str) -> Path {
+/// Dati di `d`; al primo errore, o quando finisce la memoria, vale quello letto fin lì.
+pub fn parse(d: &str, limit: Limit) -> Path {
     let mut p = Path::default();
-    commands(&mut Scan::new(d), &mut p);
+    commands(&mut Scan::new(d), &mut p, limit);
+    p.0.shrink_to_fit();
     p
 }
 
-fn commands(s: &mut Scan, out: &mut Path) -> Option<()> {
+fn commands(s: &mut Scan, out: &mut Path, limit: Limit) -> Option<()> {
     let (mut at, mut start): (P, P) = ((0.0, 0.0), (0.0, 0.0));
     // Punto di controllo da riflettere e grado della curva che l'ha lasciato.
     let mut ctl: (P, u8) = (at, 0);
@@ -130,7 +135,7 @@ fn commands(s: &mut Scan, out: &mut Path) -> Option<()> {
         } else if cmd == 0 || cmd | 32 == b'z' {
             return None;
         }
-        if out.0.is_empty() && cmd | 32 != b'm' {
+        if out.0.is_empty() && cmd | 32 != b'm' || !limit.fits(&out.0, 8) {
             return None;
         }
         let o = if cmd >= b'a' { at } else { (0.0, 0.0) };
@@ -462,6 +467,9 @@ impl Path {
     pub fn pour(&self, r: &mut Raster, m: &M) {
         let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
         for s in &self.0 {
+            if r.left < 0 {
+                return;
+            }
             match *s {
                 Seg::Move(p) => {
                     r.line(at.0, at.1, start.0, start.1);
@@ -494,26 +502,45 @@ impl Path {
 
     /// Spezzate nello spazio del contorno, fitte per un ingrandimento `k`.
     pub fn flatten(&self, k: f32) -> Vec<Poly> {
-        let mut out: Vec<Poly> = Vec::new();
+        let mut all = Vec::new();
+        self.lines(k, &mut |p| {
+            all.push(p);
+            true
+        });
+        all
+    }
+
+    /// Byte che servono, al più, a spianarlo.
+    pub fn cost(&self) -> usize {
+        24 * (self.0.len() + (self.0.len() * 96).min(MANY))
+    }
+
+    /// Le spezzate, una per volta a `out` finché ne vuole; dopo tanti punti le curve diventano corde.
+    fn lines(&self, k: f32, out: &mut dyn FnMut(Poly) -> bool) {
+        let mut pts = 0;
+        let mut few = |n: f32, most: f32| {
+            let n = if pts > MANY { 1.0 } else { ceil(n).clamp(1.0, most) };
+            pts += n as usize;
+            n as usize
+        };
         let mut cur = Poly::default();
         let mut done = |p: &mut Poly, closed: bool| {
-            let mut p = core::mem::take(p);
-            p.closed = closed;
-            if !p.pts.is_empty() {
-                out.push(p);
-            }
+            let p = Poly { closed, ..core::mem::take(p) };
+            p.pts.is_empty() || out(p)
         };
         for s in &self.0 {
             let at = cur.pts.last().copied().unwrap_or((0.0, 0.0));
             match *s {
                 Seg::Move(p) => {
-                    done(&mut cur, false);
+                    if !done(&mut cur, false) {
+                        return;
+                    }
                     cur.pts.push(p);
                 }
                 Seg::Line(p) => cur.pts.push(p),
                 Seg::Quad(c, p) => {
                     let d = hypot(at.0 - 2.0 * c.0 + p.0, at.1 - 2.0 * c.1 + p.1) * k;
-                    let n = ceil(sqrt(d * 1.5)).clamp(1.0, 64.0) as usize;
+                    let n = few(sqrt(d * 1.5), 64.0);
                     cur.pts.extend((1..=n).map(|i| {
                         let t = i as f32 / n as f32;
                         let u = 1.0 - t;
@@ -524,7 +551,7 @@ impl Path {
                 Seg::Cubic(a, b, p) => {
                     let bend = |a: P, b: P, c: P| hypot(a.0 - 2.0 * b.0 + c.0, a.1 - 2.0 * b.1 + c.1);
                     let d = bend(at, a, b).max(bend(a, b, p)) * k;
-                    let n = ceil(sqrt(d * 7.5)).clamp(1.0, 96.0) as usize;
+                    let n = few(sqrt(d * 7.5), 96.0);
                     cur.pts.extend((1..=n).map(|i| {
                         let t = i as f32 / n as f32;
                         let u = 1.0 - t;
@@ -532,11 +559,14 @@ impl Path {
                         (v(at.0, a.0, b.0, p.0), v(at.1, a.1, b.1, p.1))
                     }));
                 }
-                Seg::Close => done(&mut cur, true),
+                Seg::Close => {
+                    if !done(&mut cur, true) {
+                        return;
+                    }
+                }
             }
         }
         done(&mut cur, false);
-        out
     }
 }
 
@@ -553,53 +583,47 @@ pub struct Pen {
     pub dash_at: f32,
 }
 
-/// Contorno pieno del tratto, nello spazio del percorso; `k` ingrandimento del disegno.
-pub fn stroke(path: &Path, pen: &Pen, k: f32) -> Path {
+/// Contorni pieni del tratto, nello spazio del percorso: a `out` i punti, e niente alla fine di ognuno (falso: basta così).
+/// `k`: ingrandimento del disegno.
+pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> bool) {
     let r = pen.width / 2.0;
     // Passo degli archi: la corda si scosta di un decimo di pixel.
     let step = (0.9 / sqrt((r * k).max(0.01))).clamp(0.05, 1.0);
-    let mut out = Path::default();
-    let mut lines = path.flatten(k);
-    if pen.dash.iter().any(|d| *d > 0.0) && pen.dash.iter().all(|d| *d >= 0.0) {
-        lines = lines.iter().flat_map(|p| dashes(p, pen, k)).collect();
-    }
-    for p in &mut lines {
+    let mut one = |mut p: Poly| {
         p.pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5);
         while p.closed && p.pts.len() > 1 && p.pts.first() == p.pts.last() {
             p.pts.pop();
         }
-        let n = p.pts.len();
+        let mut add = |p| _ = out(Some(p));
+        let (n, c) = (p.pts.len(), p.pts[0]);
         if n == 1 {
             // Un punto solo: si vede l'estremo tondo o quadrato.
-            let c = p.pts[0];
             match pen.cap {
-                1 => out.0.extend(ellipse(c.0, c.1, r, r).0),
-                2 => out.0.extend(rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r, 0.0, 0.0).0),
-                _ => {}
+                1 => {
+                    add((c.0 + r, c.1));
+                    fan(c, r, 0.0, TAU, step / 2.0, &mut add);
+                }
+                2 => [(-r, -r), (r, -r), (r, r), (-r, r)].into_iter().for_each(|d| add((c.0 + d.0, c.1 + d.1))),
+                _ => return true,
             }
-            continue;
+            return out(None);
         }
         let closed = p.closed && n > 2;
-        let mut line = Vec::new();
-        side(&p.pts, closed, r, pen, step, &mut line);
-        if closed {
-            close(&mut out, &mut line);
-        } else {
-            cap(p.pts[n - 2], p.pts[n - 1], r, pen.cap, step, &mut line);
+        for back in [false, true] {
+            let mut add = |p| _ = out(Some(p));
+            side(&p.pts, closed, r, pen, step, &mut add);
+            if !closed {
+                cap(p.pts[n - 2], p.pts[n - 1], r, pen.cap, step, &mut add);
+            }
+            if (closed || back) && !out(None) {
+                return false;
+            }
+            p.pts.reverse();
         }
-        p.pts.reverse();
-        side(&p.pts, closed, r, pen, step, &mut line);
-        if !closed {
-            cap(p.pts[n - 2], p.pts[n - 1], r, pen.cap, step, &mut line);
-        }
-        close(&mut out, &mut line);
-    }
-    out
-}
-
-fn close(out: &mut Path, line: &mut Vec<P>) {
-    out.0.extend(line.drain(..).enumerate().map(|(i, p)| if i == 0 { Seg::Move(p) } else { Seg::Line(p) }));
-    out.0.push(Seg::Close);
+        true
+    };
+    let dashed = pen.dash.iter().any(|d| *d > 0.0) && pen.dash.iter().all(|d| *d >= 0.0);
+    path.lines(k, &mut |p| if dashed { dashes(p, pen, k, &mut one) } else { one(p) });
 }
 
 /// Direzione da `a` a `b`.
@@ -610,81 +634,84 @@ fn dir(a: P, b: P) -> P {
 }
 
 /// Lato sinistro della spezzata, a distanza `r`, con gli angoli.
-fn side(pts: &[P], closed: bool, r: f32, pen: &Pen, step: f32, out: &mut Vec<P>) {
+fn side(pts: &[P], closed: bool, r: f32, pen: &Pen, step: f32, out: &mut dyn FnMut(P)) {
     let n = pts.len();
     let off = |p: P, d: P| (p.0 + d.1 * r, p.1 - d.0 * r);
     let segs = if closed { n } else { n - 1 };
     let d = |i: usize| dir(pts[i % n], pts[(i + 1) % n]);
     let mut a = d(0);
-    out.push(off(pts[0], a));
+    out(off(pts[0], a));
     for i in 1..=segs {
         let p = pts[i % n];
         if i == segs && !closed {
-            out.push(off(p, a));
+            out(off(p, a));
             break;
         }
         let b = d(i);
         let (cross, dot) = (a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1);
-        out.push(off(p, a));
+        out(off(p, a));
         if cross < 0.0 {
             // Lato interno della curva: si passa dal vertice, così non restano buchi.
-            out.push(p);
+            out(p);
         } else if dot < 0.999 {
             // Dentro una curva spianata gli angoli sono piccoli: a punta, come se fosse liscia.
             let miter = pen.join == 0 && (2.0 / (1.0 + dot).max(1e-6)) <= pen.miter * pen.miter;
             if miter || (dot > 0.9 && pen.join != 1) {
                 let q = r / (1.0 + dot);
-                out.push((p.0 + (a.1 + b.1) * q, p.1 - (a.0 + b.0) * q));
+                out((p.0 + (a.1 + b.1) * q, p.1 - (a.0 + b.0) * q));
             } else if pen.join == 1 {
                 let t0 = atan2(-a.0, a.1);
                 fan(p, r, t0, atan2(cross, dot), step, out);
             }
         }
-        out.push(off(p, b));
+        out(off(p, b));
         a = b;
     }
 }
 
 /// Punti interni di un arco di `dt` radianti attorno a `c`.
-fn fan(c: P, r: f32, t0: f32, dt: f32, step: f32, out: &mut Vec<P>) {
+fn fan(c: P, r: f32, t0: f32, dt: f32, step: f32, out: &mut dyn FnMut(P)) {
     let n = ceil(dt.abs() / step).max(1.0) as usize;
-    out.extend((1..n).map(|i| {
+    for i in 1..n {
         let t = t0 + dt * i as f32 / n as f32;
-        (c.0 + cos(t) * r, c.1 + sin(t) * r)
-    }));
+        out((c.0 + cos(t) * r, c.1 + sin(t) * r));
+    }
 }
 
 /// Estremo di una linea che arriva in `p` da `from`.
-fn cap(from: P, p: P, r: f32, kind: u8, step: f32, out: &mut Vec<P>) {
+fn cap(from: P, p: P, r: f32, kind: u8, step: f32, out: &mut dyn FnMut(P)) {
     let d = dir(from, p);
     match kind {
         1 => fan(p, r, atan2(-d.0, d.1), PI, step, out),
-        2 => out.extend([(p.0 + (d.1 + d.0) * r, p.1 + (d.1 - d.0) * r), (p.0 + (d.0 - d.1) * r, p.1 + (d.1 + d.0) * r)]),
+        2 => {
+            out((p.0 + (d.1 + d.0) * r, p.1 + (d.1 - d.0) * r));
+            out((p.0 + (d.0 - d.1) * r, p.1 + (d.1 + d.0) * r));
+        }
         _ => {}
     }
 }
 
-/// Tratti pieni di una linea tratteggiata.
-fn dashes(p: &Poly, pen: &Pen, k: f32) -> Vec<Poly> {
-    let total: f32 = pen.dash.iter().sum::<f32>() * if pen.dash.len() % 2 == 1 { 2.0 } else { 1.0 };
-    let mut pts = p.pts.clone();
-    if p.closed {
-        pts.extend(p.pts.first().copied());
-    }
-    let len: f32 = pts.windows(2).map(|w| hypot(w[1].0 - w[0].0, w[1].1 - w[0].1)).sum();
+/// Dà a `out` i tratti pieni di una linea tratteggiata; falso se si è fermato lui.
+fn dashes(p: Poly, pen: &Pen, k: f32, out: &mut dyn FnMut(Poly) -> bool) -> bool {
+    let (m, total) = (pen.dash.len(), pen.dash.iter().sum::<f32>() * if pen.dash.len() % 2 == 1 { 2.0 } else { 1.0 });
     // Tratti più fitti del pixel (o migliaia): la linea si vede intera.
-    if total * k < 0.3 || len / total > 20_000.0 {
-        return alloc::vec![p.clone()];
+    if total * k < 0.3 || p.len() / total * m as f32 > 40_000.0 {
+        return out(p);
     }
-    let m = pen.dash.len();
+    let mut pts = p.pts;
+    if p.closed {
+        pts.extend(pts.first().copied());
+    }
     let mut at = pen.dash_at - crate::math::floor(pen.dash_at / total) * total;
+    if !(0.0..=total).contains(&at) {
+        at = 0.0;
+    }
     let mut i = 0;
     while at >= pen.dash[i % m] {
         at -= pen.dash[i % m];
         i += 1;
     }
     let mut left = pen.dash[i % m] - at;
-    let mut out = Vec::new();
     let mut cur = Poly { pts: alloc::vec![pts[0]], closed: false };
     for w in pts.windows(2) {
         let (a, l) = (w[0], hypot(w[1].0 - w[0].0, w[1].1 - w[0].1));
@@ -695,7 +722,9 @@ fn dashes(p: &Poly, pen: &Pen, k: f32) -> Vec<Poly> {
             let q = (a.0 + d.0 * done, a.1 + d.1 * done);
             if i % 2 == 0 {
                 cur.pts.push(q);
-                out.push(core::mem::take(&mut cur));
+                if !out(core::mem::take(&mut cur)) {
+                    return false;
+                }
             }
             cur.pts = alloc::vec![q];
             i += 1;
@@ -706,16 +735,17 @@ fn dashes(p: &Poly, pen: &Pen, k: f32) -> Vec<Poly> {
             cur.pts.push(w[1]);
         }
     }
-    if i % 2 == 0 && cur.pts.len() > 1 {
-        out.push(cur);
-    }
-    out
+    i % 2 != 0 || cur.pts.len() < 2 || out(cur)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse as within, *};
     use crate::raster::ID;
+
+    fn parse(d: &str) -> Path {
+        within(d, Limit::default())
+    }
 
     /// Area coperta, in pixel.
     fn area(p: &Path) -> f32 {
@@ -743,13 +773,29 @@ mod tests {
         near(area(&ellipse(30.0, 30.0, 20.0, 10.0)), PI * 200.0);
         near(area(&parse("M10 30a20 20 0 1 1 40 0a20 20 0 1 1-40 0z")), PI * 400.0);
         let pen = Pen { width: 4.0, cap: 0, join: 0, miter: 4.0, dash: Vec::new(), dash_at: 0.0 };
-        near(area(&stroke(&parse("M10 10H50"), &pen, 1.0)), 160.0);
-        near(area(&stroke(&parse("M10 10H50"), &Pen { cap: 2, ..pen.clone() }, 1.0)), 176.0);
-        near(area(&stroke(&parse("M10 10H50"), &Pen { cap: 1, ..pen.clone() }, 1.0)), 160.0 + PI * 4.0);
+        let line = |p: Path, pen: &Pen| {
+            let mut all = Path::default();
+            stroke(&p, pen, 1.0, &mut |p| {
+                all.0.push(match (p, all.0.last()) {
+                    (None, _) => Seg::Close,
+                    (Some(p), None | Some(Seg::Close)) => Seg::Move(p),
+                    (Some(p), _) => Seg::Line(p),
+                });
+                true
+            });
+            area(&all)
+        };
+        near(line(parse("M10 10H50"), &pen), 160.0);
+        near(line(parse("M10 10H50"), &Pen { cap: 2, ..pen.clone() }), 176.0);
+        near(line(parse("M10 10H50"), &Pen { cap: 1, ..pen.clone() }), 160.0 + PI * 4.0);
+        // Un punto solo mostra il suo estremo.
+        near(line(parse("M30 30h0"), &Pen { cap: 1, width: 20.0, ..pen.clone() }), PI * 100.0);
         // Un quadrato a punta è la differenza di due quadrati; un cerchio resta vuoto in mezzo.
-        near(area(&stroke(&rect(10.0, 10.0, 30.0, 30.0, 0.0, 0.0), &pen, 1.0)), 34.0 * 34.0 - 26.0 * 26.0);
-        near(area(&stroke(&ellipse(30.0, 30.0, 20.0, 20.0), &pen, 1.0)), PI * (22.0 * 22.0 - 18.0 * 18.0));
-        let dash = Pen { dash: alloc::vec![5.0], ..pen };
-        near(area(&stroke(&parse("M10 10H50"), &dash, 1.0)), 80.0);
+        near(line(rect(10.0, 10.0, 30.0, 30.0, 0.0, 0.0), &pen), 34.0 * 34.0 - 26.0 * 26.0);
+        near(line(ellipse(30.0, 30.0, 20.0, 20.0), &pen), PI * (22.0 * 22.0 - 18.0 * 18.0));
+        // Il tratteggio, anche con uno spostamento senza senso.
+        for at in [0.0, -1e30] {
+            near(line(parse("M10 10H50"), &Pen { dash: alloc::vec![5.0], dash_at: at, ..pen.clone() }), 80.0);
+        }
     }
 }

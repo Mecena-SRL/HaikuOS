@@ -1,6 +1,6 @@
 //! Moduli ES: grafo delle dipendenze, legami vivi, `await` di primo livello e `import()`. Il motore chiede gli
 //! indirizzi in `Loader::wants`, chi lo ospita porta i testi con `module_text`.
-use super::parse::{Export, ModInfo};
+use super::parse::{Export, ModInfo, MODULES};
 use super::value::*;
 use super::*;
 use alloc::vec::Vec;
@@ -33,7 +33,7 @@ pub struct Mod {
     gen: Option<O>,
     env: Option<O>,
     /// Posto nell'ambiente delle variabili esportabili.
-    names: Vec<(Str, u16)>,
+    names: Props,
     /// `import * as x`: l'oggetto, e un ambiente che lo contiene.
     ns: Option<(O, O)>,
     /// Non si è potuto leggere (`bad`), o è finito con un errore (`err`).
@@ -65,7 +65,7 @@ impl Default for Loader {
     }
 }
 impl Loader {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.waiting.iter().map(|x| x.1));
     }
     /// A quel modulo manca ancora qualche testo, suo o di quelli che importa?
@@ -74,7 +74,7 @@ impl Loader {
     }
 }
 impl Mod {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.gen.iter().chain(&self.env).chain(&self.prom));
         st.extend(self.ns.iter().flat_map(|x| [x.0, x.1]));
         self.bad.iter().chain(&self.err).for_each(|v| vm::mark(v, st));
@@ -129,7 +129,7 @@ impl Interp {
     fn module_url(&mut self, name: &str, base: &str) -> Result<String, Value> {
         match (self.loader.resolve)(self, name, base) {
             Some(u) => Ok(u),
-            None => self.fail("TypeError", &format!("Failed to resolve module specifier '{name}'")),
+            None => self.fail("TypeError", &brief!("Failed to resolve module specifier '{name}'")),
         }
     }
     /// È arrivato il testo di un modulo (o il motivo per cui non arriva).
@@ -154,19 +154,24 @@ impl Interp {
             let v = self.json_parse(&inside(text))?;
             let k = self.atoms.get("default");
             let env = self.one(v);
-            let m = &mut self.modules[i];
-            m.info = ModInfo { exports: alloc::vec![Export::Local(k.clone(), k.clone())], ..ModInfo::default() }.into();
-            (m.names, m.env) = (alloc::vec![(k, 0)], Some(env));
+            let (mut info, m) = (ModInfo::default(), &mut self.modules[i]);
+            info.exports.push(Export::Local(k.clone(), k.clone()));
+            info.by.add(k.clone(), Value::Int(0), 0);
+            m.names.add(k, Value::Int(0), 0);
+            (m.info, m.env) = (info.into(), Some(env));
             return Ok(());
         }
         let (code, info) = self.compile(Self::source(&inside(text), &url), Goal::Module, None)?;
         let mut deps = Vec::new();
+        if self.modules.len() + info.reqs.len() > MODULES {
+            return self.fail("RangeError", "Too many modules");
+        }
         for (n, json) in &info.reqs {
             let u = self.module_url(n.as_str(), &url)?;
             deps.push(self.module_at(&u, *json));
         }
         let m = &mut self.modules[i];
-        m.names = code.evals.last().map_or(Vec::new(), |e| e.scope.names().map(|(n, i)| (n.clone(), i)).collect());
+        code.evals.iter().rev().take(1).flat_map(|e| e.scope.names()).for_each(|(n, i)| m.names.add(n.clone(), Value::Int(i as i32), 0));
         (m.code, m.info, m.deps) = (Some(code), info.into(), deps);
         Ok(())
     }
@@ -232,8 +237,8 @@ impl Interp {
             let (k, v) = (self.show_key(&k), self.show_key(&v));
             match (k.as_str(), v.as_str()) {
                 ("type", "json") => json = true,
-                ("type", _) => return self.fail("TypeError", &format!("\"{v}\" is not a valid module type")),
-                _ => return self.fail("TypeError", &format!("Invalid import attribute key \"{k}\"")),
+                ("type", _) => return self.fail("TypeError", &brief!("\"{v}\" is not a valid module type")),
+                _ => return self.fail("TypeError", &brief!("Invalid import attribute key \"{k}\"")),
             }
         }
         Ok(json)
@@ -342,8 +347,8 @@ impl Interp {
         let from = &info.reqs[r].0;
         match self.find_export(d, n, &mut Vec::new()) {
             Ok(Some(x)) => Ok(x),
-            Ok(None) => self.fail("SyntaxError", &format!("The requested module '{from}' does not provide an export named '{n}'")),
-            Err(()) => self.fail("SyntaxError", &format!("The requested module '{from}' contains conflicting star exports for name '{n}'")),
+            Ok(None) => self.fail("SyntaxError", &brief!("The requested module '{from}' does not provide an export named '{n}'")),
+            Err(()) => self.fail("SyntaxError", &brief!("The requested module '{from}' contains conflicting star exports for name '{n}'")),
         }
     }
     /// Dove sta la variabile esportata con un nome; `Err` = due stelle danno cose diverse.
@@ -353,14 +358,10 @@ impl Interp {
         }
         seen.push((m, n.clone()));
         let x = &self.modules[m];
-        let hit = x.info.exports.iter().find_map(|e| match e {
-            // un nome importato e riesportato è quello del modulo da cui viene
-            Export::Local(k, l) if k.same(n) => Some(match x.info.imports.iter().find(|i| i.2.same(l)) {
-                Some((r, there, _)) => Ok((x.deps[*r], there.clone())),
-                None => Err(x.names.iter().find(|s| s.0.same(l)).map(|s| s.1)),
-            }),
-            Export::From(k, r, there) if k.same(n) => Some(Ok((x.deps[*r], there.clone()))),
-            _ => None,
+        let slot = |t: &Props, k: &Str| t.get(k).and_then(|p| p.v.as_num()).map(|i| i as usize);
+        let hit = slot(&x.info.by, n).map(|i| match &x.info.exports[i] {
+            Export::Local(_, l) => Err(slot(&x.names, l).map(|i| i as u16)),
+            Export::From(_, r, there) => Ok((x.deps[*r], there.clone())),
         });
         match hit {
             Some(Err(slot)) => return Ok(x.env.zip(slot)),
@@ -382,7 +383,7 @@ impl Interp {
     }
     fn stars(&self, m: usize) -> Vec<usize> {
         let x = &self.modules[m];
-        x.info.exports.iter().filter_map(|e| if let Export::Star(r) = e { Some(x.deps[*r]) } else { None }).collect()
+        x.info.stars.iter().map(|r| x.deps[*r]).collect()
     }
     /// L'oggetto con tutto quello che un modulo esporta, e un ambiente che lo contiene.
     fn namespace(&mut self, m: usize) -> (O, O) {
@@ -399,16 +400,11 @@ impl Interp {
                 continue;
             }
             seen.push(x);
-            for e in &self.modules[x].info.exports {
-                if let Export::Local(n, _) | Export::From(n, ..) = e {
-                    if (x == m || n.as_str() != "default") && !names.iter().any(|y| y.same(n)) {
-                        names.push(n.clone());
-                    }
-                }
-            }
+            names.extend(self.modules[x].info.by.iter().map(|p| p.0.clone()).filter(|n| x == m || n.as_str() != "default"));
             st.extend(self.stars(x));
         }
         names.sort_by(str_cmp);
+        names.dedup_by(|a, b| a.same(b));
         let v: Vec<(Str, O, u16)> = names.into_iter().filter_map(|n| self.find_export(m, &n, &mut Vec::new()).ok().flatten().map(|x| (n, x.0, x.1))).collect();
         self.heap[o].kind = Kind::Ns(v.into());
         self.set_raw(o, "@@toStringTag", "Module".into(), 0);
