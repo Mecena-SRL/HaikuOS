@@ -219,7 +219,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         random: crate::rng::u64,
         free: || (crate::mem::frames_free(), crate::mem::heap_free()),
         net: crate::linuxnet::new,
-        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
+        officina: haiku_sistema::grande!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
