@@ -278,7 +278,7 @@ impl Host {
         let i4 = |list: [P; 4]| list.iter().position(|x| *x == p).unwrap_or(0);
         let yes = |v: bool, a: &str, b: &str| if v { a } else { b }.to_string();
         let bg = |l: &Layers, p: P| match p {
-            BackgroundImage | MaskImage => all(&l.image, "none", |i| image(i, base.as_ref())),
+            BackgroundImage | MaskImage => all(&l.image, "none", |i| image(i, base.as_deref())),
             BackgroundSize | MaskSize => all(&l.size, "auto", |z| match z {
                 BgSize::Fit(cover) => yes(*cover, "cover", "contain"),
                 BgSize::Wh(w, h) => {

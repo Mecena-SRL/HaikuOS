@@ -1,9 +1,10 @@
 //! `<video>`: riproduzione a tempo, col suono. I codec si provano in `hvideo` e `prisma`.
 use prisma::container;
+use web::mem::Free;
 use web::video::Player;
 
 fn open(f: &str) -> Player {
-    Player::open("v".into(), &std::fs::read(format!("{}/testdata/video/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap()
+    Player::open("v".into(), &std::fs::read(format!("{}/testdata/video/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap(), Free::default()).unwrap()
 }
 
 fn shot(p: &Player) -> Option<std::sync::Arc<prisma::video::Shot>> {
@@ -39,7 +40,7 @@ fn player_segue_il_tempo() {
         }
         assert!(p.playing && p.pos == 100 && shot(&p) == all[1], "{f} {}", p.pos);
     }
-    assert!(Player::open("v".into(), b"niente").is_none());
+    assert!(Player::open("v".into(), b"niente", Free::default()).is_none());
 }
 
 /// Audio del video alla sua frequenza (Opus a 48 kHz, Vorbis a 44,1): seno a 440 Hz, 1 s.
@@ -70,7 +71,7 @@ fn mp4_con_immagini_e_suono() {
     let (mut d, a) = (container::demux(&data("h264_main.mp4")).unwrap(), container::demux(&data("aac_lc.m4a")).unwrap());
     d.tracks.push(container::Track { id: 9, ..a.tracks[0].clone() });
     d.packets.extend(a.packets.into_iter().map(|p| container::Packet { track: 9, ..p }));
-    let mut p = Player::open("v".into(), &container::mux_mp4(&d.tracks, &d.packets, &d.meta).unwrap()).unwrap();
+    let mut p = Player::open("v".into(), &container::mux_mp4(&d.tracks, &d.packets, &d.meta).unwrap(), Free::default()).unwrap();
     let m = p.movie.as_ref().unwrap();
     assert_eq!((m.w, m.h), (128, 96));
     let a = p.audio.as_mut().unwrap();

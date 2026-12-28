@@ -2,11 +2,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod caso;
 mod exec;
-use caso::{blocchi, caso, Taste};
-use exec::{levels, Exec};
-use haiku_gpu::jit::Level;
+use caso::{blocchi, caso, numeri::numeri, Caso, Taste, DUE, UNO};
+use exec::{levels, Exec, Quattro};
+use haiku_gpu::jit::{Level, Prog};
 use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 
 #[test]
 fn programmi_a_caso_come_l_interprete() {
@@ -15,13 +16,13 @@ fn programmi_a_caso_come_l_interprete() {
     for seed in one.map_or(0..900, |s| s..s + 1) {
         let c = caso(seed, Taste { wild: true, loose: true, div: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
         for threads in [64, 192] {
-            let want = c.want(threads);
+            let want = [c.want_as(DUE, &c.params(threads), threads), Some(c.want(threads))];
             for level in levels() {
                 let e = Exec::new(c.p.code().unwrap(), level);
                 let [mut out, mut all] = c.start(threads);
                 // In due pezzi, come farebbero due core.
                 let r = [(64, threads - 64), (0, 64)].map(|(first, n)| e.run(&c.params(threads), &mut [&mut c.input.clone(), &mut out, &mut all], first, n));
-                let d = c.differ(&want, &[out, all], 0.0);
+                let d = c.differ(come(&want, level).as_ref().unwrap(), &[out, all], 0.0);
                 if r != [Ok(()); 2] || d.is_some() {
                     bad += 1;
                     eprintln!("seme {seed}, {threads} fili, {level:?}: {r:?} {d:?}");
@@ -32,18 +33,35 @@ fn programmi_a_caso_come_l_interprete() {
     assert_eq!(bad, 0);
 }
 
-/// Programmi a blocchi: gli stessi bit, e chi legge fuori posto si nota solo se qualcuno ci passa davvero.
+/// Programmi a blocchi, e a righe col perno: gli stessi bit, e chi legge fuori posto si nota solo se qualcuno ci passa davvero.
 #[test]
 fn blocchi_a_caso_come_l_interprete() {
+    a_caso(blocchi::blocchi);
+}
+#[test]
+fn perni_a_caso_come_l_interprete() {
+    a_caso(blocchi::perno);
+}
+#[test]
+fn numeri_a_caso_come_l_interprete() {
+    a_caso(numeri);
+}
+/// Quello che ci si aspetta da chi fa `FMad` in due conti, o in uno solo.
+fn come<T>(want: &[T; 2], level: Level) -> &T {
+    &want[(level >= Level::Avx2) as usize]
+}
+fn a_caso(fai: fn(u64) -> Caso) {
     let one = std::env::var("SEME").ok().map(|s| s.parse::<u64>().unwrap());
     let (mut bad, mut out_of) = (0, 0u64);
     let seeds = std::env::var("SEMI").ok().map_or(1500, |s| s.parse().unwrap());
     for seed in one.map_or(0..seeds, |s| s..s + 1) {
-        let c = blocchi::blocchi(seed);
+        let c = fai(seed);
         let (block, threads) = (c.p.block, 3 * c.p.block);
-        let want = blocchi::want(&c, threads);
-        out_of += want.is_none() as u64;
+        // Sul programma senza le letture che nessuno usa: niente se un filo legge fuori posto.
+        let want = [DUE, UNO].map(|t| c.want_as(t, &c.params, threads));
+        out_of += want[0].is_none() as u64;
         for level in levels() {
+            let want = come(&want, level);
             let e = Exec::new(c.p.code().unwrap(), level);
             let [mut out, mut all] = c.start(threads);
             let r = [(block, 2 * block), (0, block)].map(|(first, n)| e.run(&c.params, &mut [&mut c.input.clone(), &mut out, &mut all], first, n));
@@ -56,7 +74,7 @@ fn blocchi_a_caso_come_l_interprete() {
         }
     }
     assert_eq!(bad, 0);
-    assert!(one.is_some() || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
+    assert!(one.is_some() || out_of == 0 || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
 }
 
 /// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa o ognuno la sua, anche fuori
@@ -87,7 +105,7 @@ fn fuori_dai_buffer() {
             p.end_if();
         }
         let e = Exec::new(p.code().unwrap(), level);
-        let lanes = if level == Level::Avx2 { 8 } else { 4 };
+        let lanes = if level >= Level::Avx2 { 8 } else { 4 };
         for from in [0u32, 4, 8, 12, 16, 30, 40, 56, 60, 1, 2, !0 - 7] {
             let mut mem: Vec<u32> = (0..15).map(|i| 1000 + i).collect();
             let mut out = vec![7u32; N as usize];
@@ -280,5 +298,38 @@ fn atomiche_tra_core() {
             }
         });
         assert_eq!(mem.map(|m| m.load(Relaxed)), [40_000, 39_999]);
+    }
+}
+
+/// Fra tanti core un programma dà gli stessi numeri, e basta un filo che sbaglia in un tratto qualsiasi perché si sappia.
+#[test]
+fn un_programma_diviso_fra_i_core() {
+    static CASA: Quattro = Quattro(Mutex::new(Vec::new()));
+    for (block, first, threads) in [(1u32, 0, 5u32), (1, 3, 9001), (48, 96, 30_000), (64, 0, 1 << 19)] {
+        // Il filo `param(0)` scrive fuori posto, il filo `param(1)` non finisce mai.
+        let mut p = Program::<64>::new();
+        p.block = block;
+        let (g, l, two) = (p.gid(), p.lid(), p.konst(2));
+        let v = p.mad(g, g, l);
+        let (a, bad) = (p.shl(g, two), p.param(0));
+        let out = p.eq(g, bad);
+        let at = p.or(a, out);
+        p.store(0, at, v);
+        let k = p.param(1);
+        let go = p.ne(g, k);
+        p.begin_loop();
+        p.break_if(go);
+        p.end_loop();
+        let prog = Prog::new(p.code().unwrap(), &CASA).unwrap();
+        assert_eq!(CASA.0.lock().unwrap().len(), 1);
+        let n = (first + threads.next_multiple_of(block)) as usize;
+        let want = |i: u32| if i < first { 7 } else { i.wrapping_mul(i).wrapping_add(i % block) };
+        for (params, r) in [([!0, !0], Ok(())), ([n as u32 - 1, !0], Err(Error::OutOfBounds)), ([first, n as u32 - 1], Err(Error::Budget)), ([n as u32 - 1, first], Err(Error::Budget))] {
+            let mut mem = vec![7u32; n];
+            assert_eq!(prog.run(&params, &[cpu::atoms(&mut mem)], first, threads), r, "blocco {block}, {params:?}");
+            assert!(r.is_err() || mem.iter().zip(0..).all(|(v, i)| *v == want(i)), "blocco {block}");
+        }
+        drop(prog);
+        assert_eq!(CASA.0.lock().unwrap().len(), 0);
     }
 }

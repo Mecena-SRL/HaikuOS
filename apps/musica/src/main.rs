@@ -1,5 +1,5 @@
 //! Musica isolata (ring 3 / EL0): album, artisti, brani e filmati della raccolta Musica (permesso
-//! «Musica», `File` op 6). L'app tiene la coda e la posizione; copertine e fotogrammi li disegna
+//! «Musica», `File` op 6). L'app tiene la coda, la posizione e i preferiti (op 12); copertine e fotogrammi li disegna
 //! il sistema per handle; il player in fondo è del sistema (record 12): l'app gli dice cosa suona
 //! (`File` op 14) e riceve i suoi tasti.
 #![no_std]
@@ -7,6 +7,7 @@
 
 #[path = "../../kit.rs"]
 mod kit;
+use core::cmp::Ordering::{Greater, Less};
 use kit::*;
 
 /// Area in punti: all'inizio quella della finestra, poi quella che manda il sistema (`K_SYS`).
@@ -29,15 +30,31 @@ const BASSA: u16 = 76;
 /// Titoli delle colonne, sopra i brani: un clic ordina, un altro rovescia. Dove comincia ognuna, in centesimi.
 const TESTA: u16 = 34;
 const COLONNE: [(&str, u16); 4] = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 100)];
-const MAX: usize = 512;
-/// Viste: Album, Artisti, Brani, Video, nel titolo coi loro segni (`SEGNI` del sistema, più 12).
-const VIEWS: [(&str, u8); 4] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44)];
+const MAX: usize = 4096;
+/// Viste nel titolo coi loro segni (`SEGNI` del sistema, più 12; 6 = la stella).
+const VIEWS: [(&str, u8); 5] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44), ("Preferiti", 6)];
+const ARTISTI: usize = 1;
+const VIDEO: usize = 3;
+const PREFERITI: usize = 4;
+/// La casella di Cerca del titolo prende o lascia i tasti (`K_SYS`); la rotella.
+const SYS_CERCA: u32 = 1 << 28;
+const SYS_WHEEL: u32 = 1 << 25;
+/// Cancellare una parola o tutto, nelle caselle (come `haiku_testo`).
+const K_PAROLA: u32 = 23;
+const K_TUTTO: u32 = 21;
+/// Il tasto destro su una voce: la sceglie soltanto (poi il sistema apre il menu senza nome).
+const DESTRO: u32 = 1 << 25 | K_SHIFT;
 const M_PLAY: u32 = 20;
 const M_NEXT: u32 = 21;
 const M_PREV: u32 = 22;
 const M_SHUF: u32 = 23;
 const M_REP: u32 = 24;
 const M_BACK: u32 = 25;
+const M_DOPO: u32 = 26;
+const M_CODA: u32 = 27;
+const M_FAV: u32 = 28;
+/// Vista, casuale e ripeti, brano e punto: si riprende da lì.
+const STATO: &[u8] = b"stato";
 // Tasti del player del sistema: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro, 4 casuale, 5 ripeti).
 
 #[repr(C)]
@@ -45,10 +62,10 @@ struct Out {
     cmds: [u8; 16384],
     reply: [u8; 16],
 }
-/// Manifest: schermo, tasti e raccolta Musica (`haiku-caps`). Nota ELF `Haiku`, tipo 1.
+/// Manifest: schermo, tasti, raccolta Musica e sottofondo (ridotta, continua a passare i brani) (`haiku-caps`). Nota ELF `Haiku`, tipo 1.
 #[used]
 #[link_section = ".note.haiku"]
-static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03 | 1 << 10];
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x83 | 1 << 10];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
@@ -58,14 +75,15 @@ type Txt = (u16, u8);
 struct Track {
     h: u16,
     video: bool,
+    fav: bool,
     secs: u16,
     title: Txt,
     artist: Txt,
     album: Txt,
 }
-const NONE: Track = Track { h: 0, video: false, secs: 0, title: (0, 0), artist: (0, 0), album: (0, 0) };
+const NONE: Track = Track { h: 0, video: false, fav: false, secs: 0, title: (0, 0), artist: (0, 0), album: (0, 0) };
 static mut TRACKS: [Track; MAX] = [NONE; MAX];
-static mut NAMES: [u8; 24576] = [0; 24576];
+static mut NAMES: [u8; 196608] = [0; 196608];
 
 fn tracks() -> &'static mut [Track; MAX] {
     // SAFETY: un solo thread per app.
@@ -79,13 +97,23 @@ fn txt(t: Txt) -> &'static [u8] {
 
 struct App {
     n: usize,
-    /// Indici di `tracks()` nella vista, in ordine; `album` = album aperto.
+    /// Indici di `tracks()` nella vista, in ordine; `album` = album (o artista) aperto.
     list: [u16; MAX],
     shown: usize,
     view: usize,
     sel: usize,
     top: usize,
     album: Option<Txt>,
+    /// Dove comincia in `list` ogni copertina (album o artista), e quante sono.
+    heads: [u16; MAX],
+    nh: usize,
+    /// Ricerca: la parola, e se la casella del titolo ha i tasti.
+    q: [u8; 64],
+    qn: usize,
+    cerca: bool,
+    ruota: i32,
+    /// Ultimo stato salvato (orologio).
+    saved: u32,
     /// Colonna che ordina i brani, più 4 se dal fondo (`None`: album e titolo).
     ordine: Option<u8>,
     denied: bool,
@@ -100,6 +128,8 @@ struct App {
     told: u32,
     shuffle: bool,
     repeat: bool,
+    /// Il brano scelto va messo o tolto dai preferiti.
+    fav: bool,
     /// Il sistema va avvisato del brano.
     tell: bool,
     /// Un video aperto: lo mostra il sistema (record 13).
@@ -118,6 +148,13 @@ static mut APP: App = App {
     sel: 0,
     top: 0,
     album: None,
+    heads: [0; MAX],
+    nh: 0,
+    q: [0; 64],
+    qn: 0,
+    cerca: false,
+    ruota: 0,
+    saved: 0,
     ordine: None,
     denied: false,
     queue: [0; MAX],
@@ -129,6 +166,7 @@ static mut APP: App = App {
     told: 0,
     shuffle: false,
     repeat: false,
+    fav: false,
     tell: false,
     watching: false,
     kbd: false,
@@ -148,7 +186,7 @@ fn load(a: &mut App, out: &mut Out) {
         let (b, mut i, before) = (&out.cmds[..len], 0, from);
         while i + 21 <= len {
             let u16_at = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]);
-            let (h, t, secs) = (u16_at(i), b[i + 2], u16_at(i + 7));
+            let (h, t, secs, fav) = (u16_at(i), b[i + 2], u16_at(i + 7), b[i + 17] != 0);
             i += 19;
             let mut tx = [(0u16, 0u8); 5];
             for k in 0..if t == 3 { 5 } else { 2 } {
@@ -165,12 +203,12 @@ fn load(a: &mut App, out: &mut Out) {
             from += 1;
             if t != 1 && a.n < MAX {
                 let tr = if t == 3 {
-                    Track { h, video: false, secs, title: tx[2], artist: tx[3], album: tx[4] }
+                    Track { h, video: false, fav, secs, title: tx[2], artist: tx[3], album: tx[4] }
                 } else {
                     // Filmato: titolo = nome senza «.mp4».
                     let nm = txt(tx[0]);
                     let cut = if nm.ends_with(b".mp4") { 4 } else { 0 };
-                    Track { h, video: true, secs, title: (tx[0].0, tx[0].1 - cut), artist: (0, 0), album: (0, 0) }
+                    Track { h, video: true, fav, secs, title: (tx[0].0, tx[0].1 - cut), artist: (0, 0), album: (0, 0) }
                 };
                 tracks()[a.n] = tr;
                 a.n += 1;
@@ -197,21 +235,40 @@ fn before(v: usize, o: Option<u8>, x: &Track, y: &Track) -> bool {
 }
 
 impl App {
+    /// Il nome che raggruppa le copertine della vista: artista o album.
+    fn gruppo(&self, t: &Track) -> &'static [u8] {
+        txt(if self.view == ARTISTI { t.artist } else { t.album })
+    }
     fn filter(&mut self) {
         self.shown = 0;
         let ordine = self.ordine.filter(|_| self.tabella());
+        let q = &self.q[..self.qn];
+        let ha = |t: Txt| q.is_empty() || txt(t).windows(q.len()).any(|w| w.eq_ignore_ascii_case(q));
         for i in 0..self.n {
             let t = &tracks()[i];
-            if t.video != (self.view == 3) || self.album.is_some_and(|al| txt(t.album) != txt(al)) {
+            let vista = match self.view {
+                PREFERITI => t.fav,
+                v => t.video == (v == VIDEO),
+            };
+            if !vista || self.album.is_some_and(|al| self.gruppo(t) != txt(al)) || !(ha(t.title) || ha(t.artist) || ha(t.album)) {
                 continue;
             }
-            let mut j = self.shown;
-            while j > 0 && before(self.view, ordine, t, &tracks()[self.list[j - 1] as usize]) {
-                self.list[j] = self.list[j - 1];
-                j -= 1;
-            }
-            self.list[j] = i as u16;
+            self.list[self.shown] = i as u16;
             self.shown += 1;
+        }
+        let v = self.view;
+        self.list[..self.shown].sort_unstable_by(|&x, &y| {
+            let (a, b) = (&tracks()[x as usize], &tracks()[y as usize]);
+            if before(v, ordine, a, b) { Less } else if before(v, ordine, b, a) { Greater } else { x.cmp(&y) }
+        });
+        self.nh = 0;
+        if self.cards() {
+            for k in 0..self.shown {
+                if k == 0 || self.gruppo(self.tr(k)) != self.gruppo(self.tr(k - 1)) {
+                    self.heads[self.nh] = k as u16;
+                    self.nh += 1;
+                }
+            }
         }
         (self.sel, self.top) = (0, 0);
     }
@@ -221,37 +278,21 @@ impl App {
     fn now(&self) -> Option<&'static Track> {
         (self.nq > 0).then(|| &tracks()[self.queue[self.qi] as usize])
     }
-    /// Album come copertine: vista Album fuori dalla scheda di un album.
+    /// Copertine: viste Album e Artisti, fuori dalla scheda.
     fn cards(&self) -> bool {
-        self.view == 0 && self.album.is_none()
+        self.view <= ARTISTI && self.album.is_none()
     }
-    /// Brani coi titoli delle colonne: fuori dagli album.
+    /// Brani coi titoli delle colonne: fuori dalle copertine e dalle schede.
     fn tabella(&self) -> bool {
-        self.view > 0 && self.album.is_none()
+        self.view > ARTISTI && self.album.is_none()
     }
-    /// Voci visibili: album distinti (copertine) o brani.
+    /// Voci visibili: copertine o brani.
     fn items(&self) -> usize {
-        if !self.cards() {
-            return self.shown;
-        }
-        (0..self.shown).filter(|&k| k == 0 || txt(self.tr(k).album) != txt(self.tr(k - 1).album)).count()
+        if self.cards() { self.nh } else { self.shown }
     }
     /// L'`i`-esima voce: indice in `list`.
     fn item(&self, i: usize) -> usize {
-        if !self.cards() {
-            return i;
-        }
-        let (mut n, mut k) = (0, 0);
-        while k < self.shown {
-            if k == 0 || txt(self.tr(k).album) != txt(self.tr(k - 1).album) {
-                if n == i {
-                    return k;
-                }
-                n += 1;
-            }
-            k += 1;
-        }
-        0
+        if self.cards() { self.heads[i] as usize } else { i }
     }
     fn cell(&self) -> u16 {
         if ww() < 640 { 96 } else { 150 }
@@ -294,6 +335,29 @@ impl App {
         (self.nq, self.qi, self.pos, self.playing, self.tell) = (self.shown, k, 0, true, true);
         self.watching = self.tr(k).video;
     }
+    /// Il brano scelto subito dopo quello in corso, o in fondo alla coda.
+    fn accoda(&mut self, subito: bool) {
+        if self.cards() || self.sel >= self.shown {
+            return;
+        }
+        if self.nq == 0 {
+            return self.play(self.sel);
+        }
+        if self.nq < MAX {
+            let dove = if subito { self.qi + 1 } else { self.nq };
+            self.queue.copy_within(dove..self.nq, dove + 1);
+            self.queue[dove] = self.list[self.sel];
+            self.nq += 1;
+        }
+    }
+    /// La rotella scorre senza spostare la scelta.
+    fn rotella(&mut self, d: i32) {
+        self.ruota += d;
+        let (passo, step) = (self.ruota / 3, if self.cards() { self.cols() } else { 1 });
+        self.ruota %= 3;
+        let max = self.items().saturating_sub(self.fit()).div_ceil(step) * step;
+        self.top = (self.top as i32 - passo * step as i32).clamp(0, max as i32) as usize;
+    }
     fn step(&mut self, d: i32) {
         if self.nq == 0 {
             return;
@@ -313,17 +377,24 @@ impl App {
     /// Ascolta (o guarda) il file dato dal sistema.
     fn listen(&mut self, h: u16) {
         if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
-            (self.view, self.album) = (if tracks()[i].video { 3 } else { 2 }, None);
+            (self.view, self.album, self.qn) = (if tracks()[i].video { VIDEO } else { 2 }, None, 0);
             self.filter();
             if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
                 self.sel = p;
                 self.play(p);
+                self.scroll();
             }
         }
     }
     /// Un tasto o un comando del sistema.
     fn key(&mut self, k: u32) {
+        if k & (K_SYS | SYS_CERCA | SYS_VAI) == K_SYS | SYS_CERCA {
+            return self.cerca = k & 1 != 0;
+        }
         if k & K_SYS != 0 {
+            if k & SYS_WHEEL != 0 && k & SYS_VAI == 0 {
+                return self.rotella(k as u8 as i8 as i32);
+            }
             if k & SYS_VAI != 0 {
                 (self.pos, self.tell) = ((k & 0xFF_FFFF) * 10, true);
             } else if k & 0x0F00_0000 == 0 {
@@ -336,7 +407,36 @@ impl App {
             self.open = (k & 0xFFFF) as u16;
             return;
         }
+        if self.cerca && k < 0x11_0000 && k != 13 && k != 9 {
+            // Si scrive nella casella: ⌫ toglie, Esc svuota e lascia.
+            match k {
+                27 => (self.qn, self.cerca) = (0, false),
+                8 => {
+                    while self.qn > 0 {
+                        self.qn -= 1;
+                        if self.q[self.qn] & 0xC0 != 0x80 {
+                            break;
+                        }
+                    }
+                }
+                K_PAROLA | K_TUTTO => self.qn = 0,
+                _ => match char::from_u32(k) {
+                    Some(c) if k >= 32 && self.qn + c.len_utf8() <= self.q.len() => self.qn += c.encode_utf8(&mut self.q[self.qn..]).len(),
+                    _ => return,
+                },
+            }
+            return self.filter();
+        }
+        const F: u32 = K_CTRL | b'f' as u32;
+        const AVANTI: u32 = K_CTRL | K_RIGHT;
+        const INDIETRO: u32 = K_CTRL | K_LEFT;
         let k = match k {
+            F => return (self.cerca, self.watching) = (true, false),
+            AVANTI => K_MENU | M_NEXT,
+            INDIETRO => K_MENU | M_PREV,
+            46 => K_MENU | M_FAV,
+            97 => K_MENU | M_CODA,
+            100 => K_MENU | M_DOPO,
             0x4000_FD01 => K_MENU | M_PLAY,
             0x4000_FD02 => K_MENU | M_NEXT,
             0x4000_FD03 => K_MENU | M_PREV,
@@ -347,8 +447,8 @@ impl App {
             112 => K_MENU | M_PREV,
             115 => K_MENU | M_SHUF,
             114 => K_MENU | M_REP,
-            // Alt+1..4: le viste.
-            0x0200_0031..=0x0200_0034 => K_MENU | (k & 0xF),
+            // Alt+1..5: le viste.
+            0x0200_0031..=0x0200_0035 => K_MENU | (k & 0xF),
             _ => k,
         };
         let last = self.items().saturating_sub(1);
@@ -360,6 +460,9 @@ impl App {
             _ if k == K_MENU | M_SHUF => (self.shuffle, self.tell) = (!self.shuffle, true),
             _ if k == K_MENU | M_REP => (self.repeat, self.tell) = (!self.repeat, true),
             _ if k == K_MENU | M_BACK => self.back(),
+            _ if k == K_MENU | M_FAV => self.fav = !self.cards() && self.sel < self.shown,
+            _ if k == K_MENU | M_DOPO => self.accoda(true),
+            _ if k == K_MENU | M_CODA => self.accoda(false),
             _ if k & K_MENU != 0 && (k & 0xFF) as usize <= VIEWS.len() && k & 0xFF > 0 => {
                 (self.view, self.album, self.watching) = ((k & 0xFF) as usize - 1, None, false);
                 self.filter();
@@ -368,7 +471,10 @@ impl App {
                 (self.view, self.album) = ((self.view + 1) % VIEWS.len(), None);
                 self.filter();
             }
-            13 if self.items() > 0 => self.pick(self.sel),
+            13 if self.items() > 0 => {
+                self.cerca = false;
+                self.pick(self.sel);
+            }
             27 => self.back(),
             K_LEFT => self.sel = self.sel.saturating_sub(1),
             K_RIGHT => self.sel = (self.sel + 1).min(last),
@@ -380,6 +486,9 @@ impl App {
             K_END => self.sel = last,
             _ => {}
         }
+        if matches!(k, K_LEFT | K_RIGHT | K_UP | K_DOWN | K_PGUP | K_PGDN | K_HOME | K_END) {
+            self.scroll();
+        }
     }
     /// Chiude il video, o torna agli album.
     fn back(&mut self) {
@@ -388,20 +497,35 @@ impl App {
         } else if self.album.is_some() {
             self.album = None;
             self.filter();
+        } else if self.qn > 0 {
+            self.qn = 0;
+            self.filter();
         }
     }
     /// Invio o clic: apre l'album, o suona il brano.
     fn pick(&mut self, i: usize) {
         let k = self.item(i);
         if self.cards() {
-            self.album = Some(self.tr(k).album);
+            let t = self.tr(k);
+            (self.album, self.qn) = (Some(if self.view == ARTISTI { t.artist } else { t.album }), 0);
             self.filter();
         } else {
             self.play(k);
         }
     }
+    /// La voce sotto il punto.
+    fn sotto(&self, x: u16, y: u16) -> Option<usize> {
+        let y = y.checked_sub(self.y0())?;
+        let i = if self.cards() {
+            let col = (x.saturating_sub(16) / (self.cell() + 16)) as usize;
+            self.top + (y / (self.cell() + 48)) as usize * self.cols() + col.min(self.cols() - 1)
+        } else {
+            self.top + (y / ROW) as usize
+        };
+        (i < self.items() && i < self.top + self.fit()).then_some(i)
+    }
     fn click(&mut self, x: u16, y: u16) {
-        self.kbd = false;
+        (self.kbd, self.cerca) = (false, false);
         let y0 = self.y0();
         if y < y0 && self.tabella() {
             // Le colonne: la stessa rovescia l'ordine.
@@ -418,17 +542,61 @@ impl App {
             }
             return;
         }
-        let (n, fit) = (self.items(), self.fit());
-        let i = if self.cards() {
-            let c = self.cell() + 16;
-            self.top + ((y - y0) / (self.cell() + 48)) as usize * self.cols() + (x.saturating_sub(16) / c) as usize
-        } else {
-            self.top + ((y - y0) / ROW) as usize
-        };
-        if i < n && i < self.top + fit {
+        if let Some(i) = self.sotto(x, y) {
             self.sel = i;
             self.pick(i);
         }
+    }
+    /// Preferito sì o no per il brano scelto (`File` op 12: lo tiene il sistema col file).
+    fn preferito(&mut self, d: &mut Cmds, reply: &mut [u8; 16]) {
+        let i = self.list[self.sel] as usize;
+        d.req16(12, tracks()[i].h, b"", 0, &[], reply);
+        if d.file_wait(reply).is_some_and(|n| n > 0) {
+            tracks()[i].fav = d.b[0] != 0;
+            if self.view == PREFERITI {
+                let (sel, top) = (self.sel, self.top);
+                self.filter();
+                (self.sel, self.top) = (sel.min(self.shown.saturating_sub(1)), top.min(self.shown.saturating_sub(1)));
+            }
+        }
+    }
+    /// Scrive vista, casuale, ripeti, brano e punto nella cartella dell'app.
+    fn salva(&mut self, d: &mut Cmds, reply: &mut [u8; 16]) {
+        let mut b = [0u8; 520];
+        let p = self.pos.to_le_bytes();
+        b[..6].copy_from_slice(&[self.view as u8, self.shuffle as u8 | (self.repeat as u8) << 1, p[0], p[1], p[2], p[3]]);
+        let mut n = 6;
+        for s in self.now().map_or([&[][..]; 2], |t| [txt(t.title), txt(t.album)]) {
+            b[n] = s.len() as u8;
+            b[n + 1..n + 1 + s.len()].copy_from_slice(s);
+            n += 1 + s.len();
+        }
+        d.file(true, STATO, 0, &b[..n], reply);
+        d.file_wait(reply);
+        self.saved = self.clock;
+    }
+    /// Riprende da dove si era: stessa vista, stesso brano, in pausa.
+    fn riprendi(&mut self, d: &mut Cmds, reply: &mut [u8; 16]) {
+        d.file(false, STATO, 0, &[], reply);
+        let Some(len) = d.file_wait(reply) else { return };
+        let b = &d.b[..len];
+        if len < 8 || b[0] as usize >= VIEWS.len() || len < 8 + b[6] as usize || len < 8 + b[6] as usize + b[7 + b[6] as usize] as usize {
+            return;
+        }
+        let (titolo, album) = (&b[7..7 + b[6] as usize], &b[8 + b[6] as usize..][..b[7 + b[6] as usize] as usize]);
+        (self.view, self.shuffle, self.repeat) = (b[0] as usize, b[1] & 1 != 0, b[1] & 2 != 0);
+        let pos = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
+        let Some(i) = tracks()[..self.n].iter().position(|t| txt(t.title) == titolo && txt(t.album) == album) else { return };
+        // La coda è l'album del brano.
+        let t = tracks()[i];
+        let (view, ordine) = (self.view, self.ordine.take());
+        (self.view, self.album) = (if t.video { VIDEO } else { 0 }, (!t.video).then_some(t.album));
+        self.filter();
+        if let Some(k) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
+            self.play(k);
+            (self.pos, self.playing, self.watching) = (pos, false, false);
+        }
+        (self.view, self.album, self.ordine) = (view, None, ordine);
     }
 }
 
@@ -459,43 +627,55 @@ fn paint(d: &mut Cmds, a: &App) {
         return; // Il video lo mostra il sistema.
     }
     let y0 = a.y0();
-    if y0 >= BASSA && a.shown > 0 {
+    if a.album.is_some() && y0 >= BASSA && a.shown > 0 {
         let (t, bassa) = (a.tr(0), y0 == BASSA);
         let [x, k] = if bassa { [16, 44] } else { [(ww() - 120) / 2, 120] };
-        d.image(x, 12, k, k, t.h, 6, false);
+        let artista = a.view == ARTISTI;
+        d.image(x, 12, k, k, t.h, if artista { (k / 2) as u8 } else { 6 }, false);
         // Una riga sola: artista, quanti brani, quanto durano.
         let secs: u32 = (0..a.shown).map(|k| a.tr(k).secs as u32).sum();
-        let (mut b, ar) = ([0u8; 160], txt(t.artist));
+        let (mut b, ar) = ([0u8; 160], if artista { b"" as &[u8] } else { txt(t.artist) });
         let mut i = ar.len().min(100);
         while i < ar.len() && ar[i] & 0xC0 == 0x80 {
             i -= 1;
         }
         b[..i].copy_from_slice(&ar[..i]);
-        i = scrivi(&mut b, i, " · ");
+        if !artista {
+            i = scrivi(&mut b, i, " · ");
+        }
         i = num(&mut b, i, a.shown as u32, 1);
         i = scrivi(&mut b, i, " brani · ");
         i = num(&mut b, i, (secs + 30) / 60, 1);
         i = scrivi(&mut b, i, " min");
-        d.testata(16, 12, ww() - 32, bassa, txt(t.album), &b[..i], &[(26, b"Riproduci"), (51, b"Casuale")]);
+        d.testata(16, 12, ww() - 32, bassa, a.gruppo(t), &b[..i], &[(26, b"Riproduci"), (51, b"Casuale")]);
     }
     if a.denied {
         d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 25, "Musica non vede la tua musica", "Concedi «Musica» in Impostazioni › Privacy e permessi.");
     } else if a.items() == 0 {
-        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 31, "Niente qui", "");
+        let (titolo, frase) = match a.view {
+            _ if a.qn > 0 => ("Nessun risultato", ""),
+            PREFERITI => ("Nessun preferito", "Scegli un brano e premi il punto."),
+            _ => ("Niente qui", ""),
+        };
+        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 31, titolo, frase);
     } else if a.cards() {
         let (c, cols) = (a.cell(), a.cols());
         for i in a.top..(a.top + a.fit()).min(a.items()) {
             let (r, col) = ((i - a.top) / cols, (i - a.top) % cols);
             let (x, y, t) = (16 + col as u16 * (c + 16), y0 + r as u16 * (c + 48), a.tr(a.item(i)));
+            let artista = a.view == ARTISTI;
+            let rad = if artista { (c / 2) as u8 } else { 6 };
             if i == a.sel && a.kbd {
-                d.pezzo(7, [x, y, c, c], 6, 0);
+                d.pezzo(7, [x, y, c, c], rad as u16, 0);
             }
-            d.image(x, y, c, c, t.h, 6, false);
-            d.text_st(x, y + c + 6, c, 0, T_TEXT, 1 | 4 | 8, txt(t.album));
-            d.text_st(x, y + c + 26, c, 12, T_TEXT2, 4 | 8, txt(t.artist));
+            d.image(x, y, c, c, t.h, rad, false);
+            d.text_st(x, y + c + 6, c, 0, T_TEXT, 1 | 4 | 8, a.gruppo(t));
+            if !artista {
+                d.text_st(x, y + c + 26, c, 12, T_TEXT2, 4 | 8, txt(t.artist));
+            }
         }
     } else {
-        for (c, (nome, _)) in COLONNE.iter().enumerate().filter(|(c, _)| a.tabella() && (a.view < 3 || c % 3 == 0)) {
+        for (c, (nome, _)) in COLONNE.iter().enumerate().filter(|(c, _)| a.tabella() && (a.view != VIDEO || c % 3 == 0)) {
             let (x, su) = (dove(c), a.ordine.filter(|o| o & 3 == c as u8));
             d.text_st(x, 10, 0, 12, if su.is_some() { T_TEXT } else { T_TEXT2 }, su.is_some() as u8, nome.as_bytes());
             if let Some(o) = su {
@@ -509,7 +689,10 @@ fn paint(d: &mut Cmds, a: &App) {
             d.pezzo(3, [6, y, ww() - 12, ROW - 2], 255, (i == a.sel && a.kbd) as u8);
             let tc = if on { T_ACCENT } else { T_TEXT };
             let mut b = [0u8; 8];
-            if a.album.is_some() {
+            if t.fav {
+                d.sym(ww() - 100, y + 13, 13, 16, T_ACCENT);
+            }
+            if a.album.is_some() && a.view == 0 {
                 // Nella scheda dell'album copertina e artista sono già in alto: qui il numero.
                 let e = num(&mut b, 0, i as u32 + 1, 1);
                 d.text_st(14, y + 11, ROW - 8, 12, T_TEXT3, 4, &b[..e]);
@@ -542,10 +725,32 @@ fn declare(d: &mut Cmds, a: &App) {
     if a.watching || a.album.is_some() {
         d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
     } else {
-        for (i, v) in VIEWS.iter().enumerate() {
+        // Nel titolo ne stanno quattro: l'ultima è Preferiti, o Video mentre si guardano (Alt+4, ☰ › Vista).
+        for i in [0, 1, 2, if a.view == VIDEO { VIDEO } else { PREFERITI }] {
+            let v = VIEWS[i];
             d.verb(i as u16 + 1, if i == a.view { 2 } else { 0 }, v.1, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
         }
     }
+    let (sel, coda) = (!a.cards() && a.sel < a.shown, a.nq == 0);
+    let fav = if sel && a.tr(a.sel).fav { 2 } else { (!sel) as u8 };
+    if !a.watching {
+        // La casella di Cerca nel titolo.
+        let mut b = [0u8; 24];
+        let i = num(&mut b, 0, a.items() as u32, 1);
+        let i = scrivi(&mut b, i, " trovati");
+        let stato: &[u8] = match a.items() {
+            _ if a.qn == 0 => b"",
+            0 => b"Nessun risultato",
+            1 => b"1 trovato",
+            _ => &b[..i],
+        };
+        d.cerca(a.cerca, &a.q[..a.qn], stato);
+    }
+    // Il menu del tasto destro (senza nome).
+    d.menu(b"");
+    d.item(M_DOPO as u16, (!sel) as u8, b"D", b"Riproduci dopo");
+    d.item(M_CODA as u16, (!sel) as u8, b"A", b"Aggiungi alla coda");
+    d.item(M_FAV as u16, fav, b".", b"Preferito");
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
         d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
@@ -556,6 +761,10 @@ fn declare(d: &mut Cmds, a: &App) {
     d.item(M_PREV as u16, (a.nq == 0) as u8, b"P", b"Precedente");
     d.item(M_SHUF as u16, if a.shuffle { 2 } else { 0 }, b"S", b"Casuale");
     d.item(M_REP as u16, if a.repeat { 2 } else { 0 }, b"R", b"Ripeti");
+    d.sep();
+    d.item(M_DOPO as u16, (!sel || coda) as u8, b"D", b"Riproduci dopo");
+    d.item(M_CODA as u16, (!sel || coda) as u8, b"A", b"Aggiungi alla coda");
+    d.item(M_FAV as u16, fav, b".", b"Preferito");
     let mut b = [0u8; 24];
     let i = num(&mut b, 0, a.n as u32, 1);
     b[i..i + 6].copy_from_slice(b" brani");
@@ -571,11 +780,11 @@ extern "C" fn _start() -> ! {
     let a = unsafe { &mut *core::ptr::addr_of_mut!(APP) };
     call(&WANT, &mut out.reply);
     load(a, out);
+    a.riprendi(&mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
     a.filter();
     let mut dirty = true;
     loop {
         if dirty {
-            a.scroll();
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             declare(&mut d, a);
             d.declare(&mut out.reply);
@@ -589,6 +798,10 @@ extern "C" fn _start() -> ! {
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             d.req16(14, h, b"", a.pos, &[p], &mut out.reply);
             d.file_wait(&mut out.reply);
+            // Cambiato brano, pausa o modo: subito; mentre suona ogni 10 s.
+            if !a.playing || a.pos == 0 || a.clock.wrapping_sub(a.saved) >= 10_000 {
+                a.salva(&mut d, &mut out.reply);
+            }
             a.told = a.clock;
         }
         let Some(k) = next_key(&mut out.reply) else {
@@ -596,7 +809,7 @@ extern "C" fn _start() -> ! {
             // La posizione avanza con l'orologio; a fine brano si passa al prossimo.
             call(&TIME, &mut out.reply);
             let ms = u32_at(&out.reply, 1).max(1);
-            let dt = if a.clock == 0 { 0 } else { ms.wrapping_sub(a.clock).min(500) };
+            let dt = if a.clock == 0 { 0 } else { ms.wrapping_sub(a.clock).min(5000) };
             a.clock = ms;
             dirty = false;
             if a.playing && dt > 0 {
@@ -616,12 +829,18 @@ extern "C" fn _start() -> ! {
             }
             continue;
         };
-        if k & (K_SYS | CLICK | K_SHIFT) == CLICK | K_SHIFT {
+        if k & (K_SYS | CLICK) == CLICK && k & DESTRO == DESTRO {
+            (a.kbd, a.cerca) = (true, false);
+            a.sel = a.sotto(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16).unwrap_or(a.sel);
+        } else if k & (K_SYS | CLICK | K_SHIFT) == CLICK | K_SHIFT {
             continue;
         } else if k & (K_SYS | CLICK) == CLICK {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
+        }
+        if core::mem::take(&mut a.fav) {
+            a.preferito(&mut Cmds { b: &mut out.cmds, n: 0 }, &mut out.reply);
         }
         if a.open != 0 {
             // Può stare fuori dalla cartella Musica: la raccolta si rilegge con lui dentro.

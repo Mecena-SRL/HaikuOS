@@ -117,6 +117,7 @@ impl Interp {
         // oggetti e array aperti, con la chiave in attesa del valore
         let mut st: Vec<(O, Option<Str>)> = Vec::new();
         let v = 'out: loop {
+            self.tick()?;
             let c = r.next();
             let mut v = match c {
                 b'{' | b'[' => {
@@ -126,6 +127,7 @@ impl Interp {
                         r.i += 1;
                         Some(Value::Obj(o))
                     } else {
+                        self.room((st.len() + 1).next_power_of_two() * 24 * (st.len() == st.capacity()) as usize, "memoria esaurita")?;
                         st.push((o, None));
                         None
                     }
@@ -155,7 +157,6 @@ impl Interp {
                 };
                 let (o, arr) = (*o, matches!(self.heap[*o].kind, Kind::Array(_)));
                 if let Some(x) = v.take() {
-                    self.tick()?;
                     if arr {
                         self.grow(o, 1)?;
                         self.heap[o].elems.push(x);
@@ -329,17 +330,21 @@ impl Interp {
             Value::Str(s) => {
                 let s = s.as_str();
                 if s.len() > BIG / 8 {
-                    let long = s.bytes().filter(|b| *b < 32 || matches!(b, b'"' | b'\\')).count();
-                    self.fits(w.out.len() + s.len() + long * 5)?;
+                    // un segno nascosto diventa `\\u0001`, mezzo carattere (qui 4 byte) `\\ud800`
+                    let long = s.bytes().filter(|b| *b < 32 || matches!(b, b'"' | b'\\' | 0xf4)).count();
+                    let n = s.len() + long * 5 + 2;
+                    self.fits(w.out.len() + n)?;
+                    w.out.reserve(n);
                 }
                 quote(&mut w.out, s);
             }
             Value::Num(n) if !n.is_finite() => w.out.push_str("null"),
             Value::Big(_) => return self.fail("TypeError", "Do not know how to serialize a BigInt"),
             Value::Obj(o) => {
+                self.host.doc.toil(st.len() / 8);
                 if st.iter().any(|x| x.o == *o) {
                     let s = self.show_obj(v);
-                    return self.fail("TypeError", &format!("Converting circular structure to JSON\n    --> starting at object with constructor '{}'\n    --- property closes the circle", s.trim_start_matches("#<").trim_end_matches('>')));
+                    return self.fail("TypeError", &brief!("Converting circular structure to JSON\n    --> starting at object with constructor '{}'\n    --- property closes the circle", s.trim_start_matches("#<").trim_end_matches('>')));
                 }
                 if st.len() > 20_000 {
                     return self.fail("RangeError", "Maximum call stack size exceeded");
@@ -400,6 +405,7 @@ impl Interp {
                 w.out.push(if arr { ']' } else { '}' });
                 continue;
             }
+            self.tick()?;
             let i = t.i;
             t.i += 1;
             let (o, some) = (t.o, t.some);
@@ -453,6 +459,8 @@ fn stringify(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
             if ok {
                 let s = it.to_str(&v)?;
                 let k = it.key_str(&s);
+                it.host.doc.toil(keys.len() / 8);
+                it.tick()?;
                 if !keys.iter().any(|x| x.same(&k)) {
                     keys.push(k);
                 }

@@ -101,6 +101,17 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
     }
 }
 
+/// La stessa cosa da un file di `size` byte di cui si ha solo l'inizio: la durata è quella che il file dichiara, o in
+/// proporzione ai byte.
+pub fn meta_testa(b: &[u8], size: u64) -> Result<Meta> {
+    let mut m = meta(b)?;
+    if (b.len() as u64) < size {
+        let (dice, da) = if sniff(b) == Some(Format::Mp3) { mp3::dichiara(b) } else { (None, 0) };
+        m.frames = dice.unwrap_or(m.frames.saturating_mul(size.saturating_sub(da)) / (b.len() as u64).saturating_sub(da).max(1));
+    }
+    Ok(m)
+}
+
 /// Tag del brano (ID3, commenti Vorbis); stringhe vuote e 0 dove mancano.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tags {

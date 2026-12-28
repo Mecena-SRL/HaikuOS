@@ -422,6 +422,15 @@ fn coda_piena_ed_errori_dell_host() {
 }
 
 #[test]
+fn sonno() {
+    let lines = Lines::new();
+    let (mut g, dev) = card(&lines, true);
+    g.sleep();
+    assert!(!dev.borrow().off);
+    assert_eq!((g.wake(), g.poll(), dev.borrow().off), (Err(Error::Lost), Err(Error::Lost), true));
+}
+
+#[test]
 fn host_muto() {
     let lines = Lines::new();
     let (mut g, dev) = card(&lines, true);

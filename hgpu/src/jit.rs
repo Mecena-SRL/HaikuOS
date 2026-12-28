@@ -15,7 +15,7 @@ use crate::shape::{Same, Shape, Shapes};
 use crate::x86::{Rm::{I, L, M}, *};
 use crate::{AtomOp, BinOp as B, Code, Error, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, DEPTH, PARAMS, R};
 use alloc::{vec, vec::Vec};
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub use crate::x86::Level;
 
@@ -31,6 +31,7 @@ const ROUNDS: i32 = 16;
 const WET: i32 = 20; // qualcuno ha scritto nella memoria del blocco
 const QUIT: i32 = 24; // il blocco esce dal ciclo che sta attorno al pezzo
 const START: i32 = 32; // indirizzo del quadro del primo vettore, e di quello dopo l'ultimo intero
+const LAST: i32 = START; // a righe: l'ultimo perno, e un bit per dire che c'è
 const FINISH: i32 = 40;
 const TABLE: i32 = 48; // indirizzo, byte, limite per un vettore intero
 const PRM: i32 = TABLE + 16 * (BUFS as i32 + 1);
@@ -70,10 +71,12 @@ pub struct Native {
     own: usize,
 }
 
-fn target(level: Level) -> Target {
+/// Le operazioni che `level` ha: `opt::tune` con questo dà il programma che si compila.
+pub fn target(level: Level) -> Target {
     let native: fn(&Op) -> bool = match level {
         Level::Sse2 => |o| base(o) && !matches!(o, Op::Un(U::FFloor | U::FCeil | U::FTrunc | U::FRound, ..) | Op::Bin(B::Min | B::Max | B::IMin | B::IMax, ..)),
-        _ => base,
+        Level::Sse41 => base,
+        Level::Avx2 | Level::Gather => |o| base(o) || matches!(o, Op::Tri(T::FMad, ..)),
     };
     Target { native, imm: opt::consts, flat: false }
 }
@@ -115,10 +118,9 @@ struct Gen<'a> {
     /// Il segno di ogni lettura fatta in anticipo, e dove stanno i segni.
     early: &'a [u32],
     marks: i32,
-    /// Registri scritti più volte; quelli che sono solo tutto acceso o spento; quelli mai NaN.
+    /// Registri scritti più volte; quelli che sono solo tutto acceso o spento.
     var: Vec<bool>,
     truth: Vec<bool>,
-    solid: Vec<bool>,
     pool: Vec<[u32; 8]>,
     lanes: usize,
     /// Byte del quadro di un vettore.
@@ -131,8 +133,9 @@ struct Gen<'a> {
     /// Da questo pezzo il blocco può uscire dal ciclo che gli sta attorno.
     quits: bool,
     consts: Label,
-    /// Accessi a indirizzi qualsiasi, scritti in fondo e chiamati; per le letture, se gli indirizzi sono per forza multipli di 4.
-    subs: Vec<(Op, bool, Label)>,
+    /// Accessi a indirizzi qualsiasi, scritti in fondo e chiamati; per le letture, se gli indirizzi sono per forza multipli di 4; se
+    /// qualche filo può essere spento.
+    subs: Vec<((Op, bool, bool), Label)>,
     /// Il pezzo che si sta scrivendo.
     now: usize,
     rare: Vec<Rare>,
@@ -456,6 +459,14 @@ impl Gen<'_> {
         let (m, inv) = self.truth(c, T2);
         let (new, old) = if inv { (b, a) } else { (a, b) };
         let mut t = self.out(d);
+        // Scegliere fra un valore e zero è spegnere dei bit.
+        for (keep, zero, e) in [(new, old, PAND), (old, new, PANDN)] {
+            if let Place::Konst(0) = self.place[zero.0 as usize] {
+                let keep = self.rm(keep);
+                self.a.bin(e, t, m, keep);
+                return self.put(d, t);
+            }
+        }
         let new = self.rm(new);
         if new == Rm::X(t) || m == t {
             t = T1;
@@ -465,8 +476,33 @@ impl Gen<'_> {
         self.put(d, t);
     }
 
+    /// d = a × b + c. Il risultato prende il posto di uno dei tre, e in memoria ne può stare uno solo.
+    fn mad(&mut self, d: R, a: R, b: R, c: R) {
+        let t = self.out(d);
+        let [mut a, mut b, c] = [a, b, c].map(|r| self.rm(r));
+        let here = |m: Rm| matches!(m, Rm::X(_));
+        if b == Rm::X(t) || a != Rm::X(t) && here(b) && !here(a) {
+            (a, b) = (b, a);
+        }
+        let mut reg = |m: Rm| match m {
+            Rm::X(x) => x,
+            m => {
+                self.a.mov(T2, m);
+                T2
+            }
+        };
+        let (e, from, x, y) = if a == Rm::X(t) || !here(a) && here(c) && c != Rm::X(t) {
+            if here(c) { (VFMADD132PS, a, reg(c), b) } else { (VFMADD213PS, a, reg(b), c) }
+        } else {
+            (VFMADD231PS, c, reg(a), b)
+        };
+        self.a.mov(t, from);
+        self.a.bin(e, t, x, y);
+        self.put(d, t);
+    }
+
     fn min_max(&mut self, e: Enc, d: R, a: R, b: R) {
-        if self.solid[b.0 as usize] {
+        if !self.shape(b).real.nan {
             return self.two(e, d, a, b, None);
         }
         // Con un NaN a destra vince il sinistro.
@@ -483,16 +519,22 @@ impl Gen<'_> {
     }
 
     fn to_int(&mut self, d: R, a: R) {
-        let (x, big) = (self.rm(a), self.konst(TWO31));
-        let s = &mut self.a;
-        s.un(CVTTPS2DQ, T1, x); // fuori dai limiti dà 1 << 31
-        s.mov(T2, big);
-        s.bin_i(CMPPS, T2, T2, x, 2);
-        s.bin(PXOR, T1, T1, Rm::X(T2)); // troppo grande: il massimo
-        s.mov(T2, x);
-        s.bin_i(CMPPS, T2, T2, x, 7);
-        s.bin(PAND, T1, T1, Rm::X(T2)); // NaN: zero
-        self.put(d, T1);
+        let (x, real) = (self.rm(a), self.shape(a).real);
+        let fits = real.lo >= -f32::from_bits(TWO31) && real.hi < f32::from_bits(TWO31);
+        let t = if fits && !real.nan { self.out(d) } else { T1 };
+        self.a.un(CVTTPS2DQ, t, x); // fuori dai limiti dà 1 << 31
+        if !fits {
+            let big = self.konst(TWO31);
+            self.a.mov(T2, big);
+            self.a.bin_i(CMPPS, T2, T2, x, 2);
+            self.a.bin(PXOR, T1, T1, Rm::X(T2)); // troppo grande: il massimo
+        }
+        if real.nan {
+            self.a.mov(T2, x);
+            self.a.bin_i(CMPPS, T2, T2, x, 7);
+            self.a.bin(PAND, T1, T1, Rm::X(T2)); // NaN: zero
+        }
+        self.put(d, t);
     }
 
     /// La parola del primo filo in un registro intero.
@@ -510,11 +552,12 @@ impl Gen<'_> {
     /// La routine di un accesso: una per tutti quelli uguali.
     fn routine(&mut self, mut key: Op, even: bool) -> Label {
         key.map(|_| Z);
-        if let Some(s) = self.subs.iter().find(|s| (s.0, s.1) == (key, even)) {
-            return s.2;
+        let key = (key, even, self.masked);
+        if let Some(s) = self.subs.iter().find(|s| s.0 == key) {
+            return s.1;
         }
         let l = self.a.label();
-        self.subs.push((key, even, l));
+        self.subs.push((key, l));
         l
     }
     /// Legge a indirizzi qualsiasi: il risultato è in `T1`. I fili spenti leggono la prima parola.
@@ -523,22 +566,17 @@ impl Gen<'_> {
         let rm = self.rm(at);
         if self.masked {
             self.a.bin(PAND, T1, EXEC, rm);
-            self.a.save(M(RBP, MASK), EXEC);
         } else {
-            let on = self.konst(!0);
-            self.a.mov(T2, on);
-            self.a.save(M(RBP, MASK), T2);
             self.a.mov(T1, rm);
         }
         self.a.call(sub);
     }
 
-    /// Chiama l'accesso un filo per volta: indirizzi, fili accesi e valori nel quadro.
+    /// Chiama l'accesso un filo per volta: indirizzi e valori nel quadro.
     fn slow(&mut self, op: Op) {
         let sub = self.routine(op, false);
         let mut src = op.src();
-        let on = if self.masked { Rm::X(EXEC) } else { self.konst(!0) };
-        for (at, m) in [(ADDR, src.next().map(|r| self.rm(r))), (VAL, src.next().map(|r| self.rm(r))), (RES, src.next().map(|r| self.rm(r))), (MASK, Some(on))] {
+        for (at, m) in [ADDR, VAL, RES].map(|at| (at, src.next().map(|r| self.rm(r)))) {
             let Some(m) = m else { continue };
             let x = if let Rm::X(x) = m { x } else {
                 self.a.mov(T1, m);
@@ -874,6 +912,7 @@ impl Gen<'_> {
                 B::FGe => self.two(CMPPS, d, b, a, Some(2)),
                 _ => self.div(d, a, b),
             },
+            Op::Tri(T::FMad, d, a, b, c) => self.mad(d, a, b, c),
             Op::Tri(_, d, c, a, b) => self.sel(d, c, a, b),
             Op::Load(d, _, at) => {
                 if !self.fast(op, i) {
@@ -1071,6 +1110,19 @@ impl Gen<'_> {
         }
     }
 
+    /// Un pezzo che fa un vettore solo, dei programmi a righe; `then` lo segue, coi valori ancora al loro posto.
+    fn lane(&mut self, plan: &Plan, k: usize, then: impl FnOnce(&mut Self)) {
+        let p = &plan.pieces[k];
+        self.now = k;
+        self.sit(p);
+        self.bring(&p.load[0]);
+        self.bring(&p.load[1]);
+        self.budget(&p.ops);
+        self.part(&p.ops);
+        then(self);
+        self.rise(p);
+    }
+
     /// Il codice intero: `fn(quadro) -> 1 se un ciclo ha passato il limite`.
     fn write(&mut self, plan: &Plan, block: u32) {
         self.a.bytes(&[0x53, 0x55, 0x48, 0x89, 0xfd]); // push rbx; push rbp; mov rbp, rdi
@@ -1114,6 +1166,35 @@ impl Gen<'_> {
             }
             self.a.alu_i(5, M(RBP, LEFT), 1);
             self.a.jcc(JNE, top);
+        } else if let Some(v) = plan.hinge {
+            let (w, k) = (self.lanes as i32, plan.launch);
+            let [other, same, next, end] = [(); 4].map(|_| self.a.label());
+            self.lane(plan, k, |g| {
+                g.first(v, RAX);
+                let v = g.rm(v);
+                g.a.splat(T1, v);
+                g.a.bin(PCMPEQD, T1, T1, v);
+                g.a.un(MOVMSKPS, RCX, Rm::X(T1));
+                g.a.alu_i(7, Rm::X(RCX), (1 << w) - 1);
+                g.a.jcc(JNE, other);
+                g.a.bytes(&[0x48, 0x0f, 0xba, 0xe8, 32]); // bts rax, 32
+                g.a.int(true, &[0x3b], RAX, M(RBP, LAST));
+                g.a.jcc(JE, same);
+                g.a.int(true, &[0x89], RAX, M(RBP, LAST));
+            });
+            self.piece(plan, k + 1, block);
+            self.a.place(same);
+            self.lane(plan, k + 2, |_| {});
+            self.a.place(next);
+            let by = self.konst(w as u32);
+            self.step(GID, by);
+            self.a.alu_i(5, M(RBP, LEFT), w);
+            self.a.jcc(JNE, top);
+            self.a.jmp(end);
+            self.a.place(other);
+            self.lane(plan, k + 3, |_| {});
+            self.a.jmp(next);
+            self.a.place(end);
         } else if let [_, each] = turn {
             let (w, now) = (self.lanes as i32, |g: &mut Self, k: i32| g.a.alu_i(7, M(RBP, NOW), k));
             if plan.row.is_none() {
@@ -1168,20 +1249,51 @@ impl Gen<'_> {
         }
     }
 
+    /// Salta a `odd` se un indirizzo di `T1` è fuori dal buffer o dispari; se no in `T2` sono tutti accesi, e in `T0` gli indirizzi meno
+    /// 2^31.
+    fn inside(&mut self, entry: i32, even: bool, odd: Label) {
+        let (sign, three, none) = (self.konst(SIGN), self.konst(3), self.konst(0));
+        self.a.splat(T2, M(RBP, entry + 8));
+        self.a.bin(PXOR, T2, T2, sign);
+        self.a.bin(PXOR, T0, T1, sign);
+        self.a.bin(PCMPGTD, T2, T2, Rm::X(T0));
+        self.all(T2, odd);
+        if !even {
+            self.a.bin(PAND, T2, T1, three);
+            self.a.bin(PCMPEQD, T2, T2, none);
+            self.all(T2, odd);
+        }
+    }
+    /// Salta a `to` se qualche filo di `t` è spento.
+    fn all(&mut self, t: X, to: Label) {
+        self.a.un(MOVMSKPS, RAX, Rm::X(t));
+        self.a.alu_i(7, Rm::X(RAX), (1 << self.lanes) - 1);
+        self.a.jcc(JNE, to);
+    }
+
     /// Un accesso per filo: controlla indirizzo e buffer, poi `op` sulla parola. Le letture, da `T1` a `T1`, controllano gli
     /// indirizzi tutti insieme, e un filo per volta solo se qualcuno è fuori posto.
-    fn sub(&mut self, op: Op, even: bool) {
+    fn sub(&mut self, op: Op, even: bool, masked: bool) {
         let entry = TABLE + 16 * op.mem().map_or(0, index);
         let load = matches!(op, Op::Load(..));
-        if load {
-            let (odd, many, all) = (self.a.label(), self.a.label(), (1 << self.lanes) - 1);
+        if load && self.a.level == Level::Gather {
+            let odd = self.a.label();
+            self.inside(entry, even, odd);
+            // L'indice ha il segno: quello di `inside` è 2^31 di meno.
+            self.a.load64(RSI, M(RBP, entry));
+            self.a.bytes(&[0x48, 0x81, 0xee, 0, 0, 0, 0x80]); // sub rsi, -2^31
+            self.a.bin(PXOR, T1, T1, Rm::X(T1));
+            self.a.bin(VPGATHERDD, T1, T2, I(RSI, T0));
+            self.a.bytes(&[0xc3]);
+            self.a.place(odd);
+            self.a.save(M(RBP, ADDR), T1);
+        } else if load {
+            let (odd, many) = (self.a.label(), self.a.label());
             self.a.save(M(RBP, ADDR), T1);
             // Spesso l'indirizzo è uno solo: pixel vicini dello stesso triangolo.
             self.a.splat(T2, Rm::X(T1));
             self.a.bin(PCMPEQD, T2, T2, Rm::X(T1));
-            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
-            self.a.alu_i(7, Rm::X(RAX), all);
-            self.a.jcc(JNE, many);
+            self.all(T2, many);
             self.a.word(MOVD_ST, T1, Rm::X(RCX));
             self.a.bytes(&[0xf6, 0xc1, 3]); // test cl, 3
             self.a.jcc(JNE, odd);
@@ -1191,20 +1303,7 @@ impl Gen<'_> {
             self.a.splat(T1, I(RSI, RCX));
             self.a.bytes(&[0xc3]);
             self.a.place(many);
-            let sign = self.konst(SIGN);
-            self.a.splat(T2, M(RBP, entry + 8));
-            self.a.bin(PXOR, T2, T2, sign);
-            self.a.bin(PXOR, T0, T1, sign);
-            self.a.bin(PCMPGTD, T2, T2, Rm::X(T0));
-            if !even {
-                let (three, none) = (self.konst(3), self.konst(0));
-                self.a.bin(PAND, T1, T1, three);
-                self.a.bin(PCMPEQD, T1, T1, none);
-                self.a.bin(PAND, T2, T2, Rm::X(T1));
-            }
-            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
-            self.a.alu_i(7, Rm::X(RAX), all);
-            self.a.jcc(JNE, odd);
+            self.inside(entry, even, odd);
             self.a.load64(RSI, M(RBP, entry));
             for i in 0..self.lanes {
                 self.a.load32(RCX, M(RBP, ADDR + 4 * i as i32));
@@ -1217,11 +1316,14 @@ impl Gen<'_> {
             self.a.place(odd);
         }
         // Uno per volta, solo i fili accesi: quelli che restano sono in r8d.
-        let a = &mut self.a;
+        let (a, lanes) = (&mut self.a, self.lanes);
         let (store, shared) = (matches!(op, Op::Store(..)), op.mem() == Some(Mem::Group));
         let (fault, done) = (a.label(), a.label());
-        a.mov(T2, M(RBP, MASK));
-        a.un(MOVMSKPS, 8, Rm::X(T2));
+        if masked {
+            a.un(MOVMSKPS, 8, Rm::X(EXEC));
+        } else {
+            a.bytes(&[0x41, 0xb8, 0xff >> 8 - lanes, 0, 0, 0]); // mov r8d, tutti
+        }
         let top = a.here();
         a.bytes(&[0x41, 0x0f, 0xbc, 0xd0]); // bsf edx, r8d
         a.jcc(JE, done);
@@ -1319,9 +1421,9 @@ impl Gen<'_> {
             self.a.jmp(back);
             self.rise(&plan.pieces[piece]);
         }
-        for (op, even, l) in core::mem::take(&mut self.subs) {
+        for ((op, even, masked), l) in core::mem::take(&mut self.subs) {
             self.a.place(l);
-            self.sub(op, even);
+            self.sub(op, even, masked);
         }
     }
 }
@@ -1348,20 +1450,17 @@ impl Native {
         let all: Vec<Op> = plan.pieces.iter().flat_map(|p| &p.ops).map(|o| o.0).collect();
         let mut writes = opt::writes(&all);
         writes.resize(plan.home.len(), 0);
-        let (mut truth, mut solid) = (vec![false; writes.len()], vec![false; writes.len()]);
+        let mut truth = vec![false; writes.len()];
         for op in &all {
             let Some(d) = op.dst().map(|d| d.0 as usize).filter(|d| writes[*d] == 1) else { continue };
             let t = |r: R| truth[r.0 as usize];
-            let s = |r: R| solid[r.0 as usize];
-            (truth[d], solid[d]) = match *op {
-                Op::Const(_, v) => (v == 0 || v == !0, !f32::from_bits(v).is_nan()),
-                Op::Un(U::Not, _, a) => (t(a), false),
-                Op::Un(U::IToF, ..) => (false, true),
-                Op::Bin(B::And | B::Or | B::Xor, _, a, b) => (t(a) && t(b), false),
-                Op::Bin(B::Eq | B::Ne | B::Lt | B::Ge | B::ILt | B::IGe | B::FEq | B::FNe | B::FLt | B::FGe, ..) => (true, false),
-                Op::Bin(B::FMin | B::FMax, _, a, b) => (false, s(a) || s(b)),
-                Op::Tri(T::Sel, _, _, a, b) => (t(a) && t(b), s(a) && s(b)),
-                _ => (false, false),
+            truth[d] = match *op {
+                Op::Const(_, v) => v == 0 || v == !0,
+                Op::Un(U::Not, _, a) => t(a),
+                Op::Bin(B::And | B::Or | B::Xor, _, a, b) => t(a) && t(b),
+                Op::Bin(B::Eq | B::Ne | B::Lt | B::Ge | B::ILt | B::IGe | B::FEq | B::FNe | B::FLt | B::FGe, ..) => true,
+                Op::Tri(T::Sel, _, _, a, b) => t(a) && t(b),
+                _ => false,
             };
         }
         let mut a = Asm::new(level);
@@ -1377,7 +1476,6 @@ impl Native {
             marks,
             var: writes.iter().map(|w| *w > 1).collect(),
             truth,
-            solid,
             pool: Vec::new(),
             lanes: level.lanes(),
             own: 32 * own as i32,
@@ -1420,7 +1518,8 @@ impl Native {
         let mut set = |at: i32, v: u32| frame[at as usize / 32].0[at as usize / 4 % 8] = v;
         // `blocks × block` può passare 2^32 di poco: si fa un lancio alla volta.
         set(LEFT, if self.by_block { blocks } else { blocks * self.block });
-        for (at, v) in [(START, start), (FINISH, start + 32 * self.own * (self.block / lanes) as usize)] {
+        let [start, finish] = [start, start + 32 * self.own * (self.block / lanes) as usize].map(|v| if self.by_block { v } else { 0 });
+        for (at, v) in [(START, start), (FINISH, finish)] {
             set(at, v as u32);
             set(at + 4, (v as u64 >> 32) as u32);
         }
@@ -1445,5 +1544,60 @@ impl Native {
             (0, _) => Err(Error::OutOfBounds),
             _ => Err(Error::Budget),
         }
+    }
+}
+
+/// Dove vivono i programmi compilati e i core su cui corrono: li dà il sistema.
+///
+/// # Safety
+/// `code` dà una copia esatta, allineata a 64 byte ed eseguibile, che resta com'è fino a `uncode`.
+pub unsafe trait Casa: Sync {
+    /// Mette le istruzioni in pagine che si eseguono e non si scrivono. `None` se non ci stanno.
+    fn code(&self, code: &[u8]) -> Option<*const u8>;
+    /// Riprende le pagine date da `code`: nessuno le sta eseguendo.
+    fn uncode(&self, at: *const u8);
+    /// Chiama `f(0)` … `f(n - 1)` sui core liberi, e torna quando sono finite tutte.
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync));
+}
+
+/// Un programma pronto a correre su tutti i core.
+pub struct Prog {
+    native: Native,
+    at: usize,
+    casa: &'static dyn Casa,
+}
+
+impl Prog {
+    /// `None` se il programma non si compila o non ci sta.
+    pub fn new(code: Code<'_>, casa: &'static dyn Casa) -> Option<Prog> {
+        let native = Native::new(code, Level::here()).ok()?;
+        let at = casa.code(&native.code)? as usize;
+        Some(Prog { native, at, casa })
+    }
+
+    /// Come `cpu::range`, a tratti di almeno 4096 fili: sotto conta di più svegliare i core.
+    pub fn run(&self, params: &[u32], bufs: &[&[AtomicU32]], first: u32, threads: u32) -> Result<(), Error> {
+        let step = (threads / 64).max(4096).next_multiple_of(self.native.block);
+        let bad = AtomicU32::new(0);
+        self.casa.each(threads.div_ceil(step) as usize, &|i| {
+            let at = i as u32 * step;
+            // SAFETY: il codice di `new`, nella sua casa fino a `drop`; il livello è di questa macchina.
+            match unsafe { self.native.range(self.at as *const u8, params, bufs, first.wrapping_add(at), step.min(threads - at)) } {
+                Ok(()) => {}
+                Err(Error::Budget) => bad.store(2, Relaxed),
+                Err(_) => _ = bad.fetch_max(1, Relaxed),
+            }
+        });
+        match bad.load(Relaxed) {
+            0 => Ok(()),
+            1 => Err(Error::OutOfBounds),
+            _ => Err(Error::Budget),
+        }
+    }
+}
+
+impl Drop for Prog {
+    fn drop(&mut self) {
+        self.casa.uncode(self.at as *const u8);
     }
 }

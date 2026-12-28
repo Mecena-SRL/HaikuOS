@@ -234,7 +234,7 @@ Le primitive da sole, su un core (stesso esempio, record da 64 KB):
 | Doppia parità (4+2) | 1,1-1,3 GB/s | 10-15 GB/s |
 
 - **Scelta all'avvio** (`kintsugi/src/simd.rs`): AVX2 si usa se la CPU l'ha e il sistema l'ha acceso; altrimenti resta la via di base. I byte sono identici, quindi un disco passa da un PC all'altro. La riga del pool nel registro d'avvio dice quale è in uso.
-- **LZ**: dopo molte ricerche a vuoto il passo si allunga e le copie si confrontano otto byte alla volta. Formato invariato; su sorgenti, documenti e programmi comprime un po' meglio di prima (0,4-1,2 punti) ed è più veloce del 10-35%.
+- **LZ**: dopo molte ricerche a vuoto il passo si allunga e le copie si confrontano otto byte alla volta. Formato invariato; su sorgenti, documenti e programmi comprime un po' meglio di prima (0,4-1,2 punti) ed è più veloce del 10-35%. Lo scioglimento copia i pezzi corti a blocchi di 8 e 16 byte (`hop`): stessi byte, circa metà del tempo.
 - Argon2id predefinito (19 MiB, 2 passate): 30-40 ms per tentativo.
 - Sono costi della CPU, non del disco. Restano sequenziali: allocazione, parità, inserimento nell'albero, copia nel disco in RAM.
 

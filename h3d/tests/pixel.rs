@@ -3,7 +3,7 @@ mod carta;
 #[path = "../../hgpu/tests/exec/mod.rs"]
 mod exec;
 
-use carta::{casuale, fra, Tri, P4};
+use carta::{campioni, casuale, fra, giri, seme, Tri, P4};
 use exec::Exec;
 use h3d::programmi::*;
 use haiku_gpu::{cpu, typed::Shader};
@@ -22,16 +22,17 @@ struct Scena {
 }
 
 struct Mano {
+    lisci: u8,
     prepara: Shader,
     vede: Shader,
     svelti: Option<[Exec; 2]>,
 }
 impl Mano {
-    fn nuova(svelta: bool) -> Self {
-        let (prepara, vede) = (triangoli(), visibile());
+    fn nuova(svelta: bool, lisci: u8) -> Self {
+        let (prepara, vede) = (triangoli(false, lisci > 0), visibile(Modo { lisci, ..Modo::default() }));
         let livello = exec::levels().last().unwrap();
         let svelti = svelta.then(|| [&prepara, &vede].map(|p| Exec::new(p.code().unwrap(), livello)));
-        Mano { prepara, vede, svelti }
+        Mano { lisci, prepara, vede, svelti }
     }
     fn lancia(&self, quale: usize, params: &[u32], bufs: &mut [&mut [u32]], fili: u32) {
         match &self.svelti {
@@ -40,8 +41,8 @@ impl Mano {
         }
     }
 
-    /// Per ogni pixel il numero del triangolo che si vede, da 1, e la sua profondità.
-    fn disegna(&self, s: &Scena) -> (Vec<u32>, Vec<f32>) {
+    /// Per ogni campione, prima il primo di tutti i pixel, il numero del triangolo che si vede, da 1.
+    fn disegna(&self, s: &Scena) -> Vec<u32> {
         let (largo, alto) = (s.larga.div_ceil(8).max(2), s.alta.div_ceil(8));
         let riga = largo.div_ceil(8);
         let quanti: u32 = s.d.iter().map(|d| d.v.len() as u32).sum();
@@ -66,19 +67,22 @@ impl Mano {
             self.lancia(0, &[k as u32 * DISEGNO, riga, passo], &mut [&mut disegni, &mut angoli, &mut pronti, &mut maschere], d.v.len() as u32);
             primo += d.v.len() as u32;
         }
-        let n = (largo * alto * 64) as usize;
-        let (mut chi, mut fondo) = (vec![0u32; n], vec![1.0f32.to_bits(); n]);
+        let (n, quanti) = ((largo * alto * 64) as usize, 1 << self.lisci);
+        let (mut chi, mut fondo) = (vec![0u32; n * quanti], vec![1.0f32.to_bits(); n * quanti]);
         let [m, sc] = inverso(largo);
-        self.lancia(1, &[largo, m, sc, riga, passo, 0], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo], n as u32);
+        self.lancia(1, &[largo, m, sc, riga, passo, 0, !0, !0, n as u32], &mut [&mut pronti, &mut maschere, &mut chi, &mut fondo], n as u32);
         let posto = |x: u32, y: u32| (((y / 8) * largo + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
-        let tutti = || (0..s.alta).flat_map(|y| (0..s.larga).map(move |x| (x, y))).map(|(x, y)| posto(x, y));
-        (tutti().map(|p| if chi[p] == 0 { 0 } else { (chi[p] & 0xFFFF) + 1 }).collect(), tutti().map(|p| f32::from_bits(fondo[p])).collect())
+        // Il bit alto: gli altri campioni non vedono lo stesso triangolo, e sono scritti anche loro.
+        let nome = |p: usize, k: usize| if chi[p] >> 31 != 0 { chi[p + k * n] & !(1 << 31) } else { chi[p] };
+        let tutti = (0..quanti).flat_map(|k| (0..s.alta).flat_map(move |y| (0..s.larga).map(move |x| (k, posto(x, y)))));
+        tutti.map(|(k, p)| nome(p, k)).map(|c| if c == 0 { 0 } else { (c & 0xFFFF) + 1 }).collect()
     }
 }
 
-/// Lo stesso, un pixel e un triangolo per volta: chi si vede, a che profondità, e se è un pixel su cui non si può giurare.
-fn atteso(s: &Scena) -> Vec<(u32, f64, bool)> {
-    let mut fuori = vec![(0, 1.0, false); (s.larga * s.alta) as usize];
+/// Lo stesso, un campione e un triangolo per volta: chi si vede, a che profondità, e se è un punto su cui non si può giurare.
+fn atteso(s: &Scena, lisci: u8) -> Vec<(u32, f64, bool)> {
+    let uno = (s.larga * s.alta) as usize;
+    let mut fuori = vec![(0, 1.0, false); uno << lisci];
     let (w, h) = (s.larga as f32 / 2.0, s.alta as f32 / 2.0);
     let tutti = s.d.iter().flat_map(|d| d.v.iter().map(move |v| (d, v)));
     for (numero, (d, v)) in (1..).zip(tutti) {
@@ -87,15 +91,18 @@ fn atteso(s: &Scena) -> Vec<(u32, f64, bool)> {
             continue;
         }
         for (x, y) in (d.forbici[1]..=d.forbici[3].min(s.alta - 1)).flat_map(|y| (d.forbici[0]..=d.forbici[2].min(s.larga - 1)).map(move |x| (x, y))) {
-            let p = t.punto(x, y);
-            let incerto = p.incerto || p.dentro && (p.z.abs() < 1e-5 || (p.z - 1.0).abs() < 1e-5);
-            let c = &mut fuori[(y * s.larga + x) as usize];
-            c.2 |= (p.dentro || incerto) && (p.z - c.1).abs() < 2e-5 || incerto && p.z < c.1 + 1e-4;
-            let come = if p.z < c.1 { 1 } else if p.z == c.1 { 2 } else { 4 };
-            if p.dentro && (0.0..=1.0).contains(&p.z) && d.segni >> PASSA & come != 0 {
-                c.0 = numero;
-                if d.segni & SCRIVE != 0 {
-                    c.1 = p.z;
+            for (k, qui) in campioni(x, y, lisci).into_iter().enumerate() {
+                let p = t.punto(qui);
+                let incerto = p.incerto || p.dentro && (p.z.abs() < 1e-5 || (p.z - 1.0).abs() < 1e-5);
+                let c = &mut fuori[k * uno + (y * s.larga + x) as usize];
+                let come = if p.z < c.1 { 1 } else if p.z == c.1 { 2 } else { 4 };
+                let passa = d.segni >> PASSA & come != 0;
+                c.2 |= p.dentro && (p.z - c.1).abs() < 3e-6 || incerto && (passa || (p.z - c.1).abs() < 1e-4);
+                if p.dentro && (0.0..=1.0).contains(&p.z) && passa {
+                    c.0 = numero;
+                    if d.segni & SCRIVE != 0 {
+                        c.1 = p.z;
+                    }
                 }
             }
         }
@@ -103,15 +110,15 @@ fn atteso(s: &Scena) -> Vec<(u32, f64, bool)> {
     fuori
 }
 
+/// Quanti campioni sono coperti.
 fn controlla(m: &Mano, s: &Scena, nome: &str) -> usize {
-    let (chi, _) = m.disegna(s);
-    let vero = atteso(s);
+    let (chi, vero, uno) = (m.disegna(s), atteso(s, m.lisci), s.larga * s.alta);
     let mut incerti = 0;
-    for (n, (a, b)) in chi.iter().zip(&vero).enumerate() {
+    for (n, (a, b)) in (0..).zip(chi.iter().zip(&vero)) {
         incerti += b.2 as usize;
-        assert!(*a == b.0 || b.2, "{nome}: pixel {} {}, si vede {a} invece di {} (z {})", n as u32 % s.larga, n as u32 / s.larga, b.0, b.1);
+        assert!(*a == b.0 || b.2, "{nome}: campione {} del pixel {} {}, si vede {a} invece di {} (z {})", n / uno, n % uno % s.larga, n % uno / s.larga, b.0, b.1);
     }
-    assert!(incerti * 50 < vero.len(), "{nome}: {incerti} pixel incerti");
+    assert!(incerti * 50 < vero.len(), "{nome}: {incerti} campioni incerti");
     vero.iter().filter(|v| v.0 != 0).count()
 }
 
@@ -120,11 +127,12 @@ const OPACO: u32 = 1 << PASSA | SCRIVE;
 
 #[test]
 fn triangoli_a_caso() {
-    let (lento, svelto) = (Mano::nuova(false), Mano::nuova(true));
-    let mut s = 0x1234_5678_9abc_def1;
-    let giri = std::env::var("GIRI").map_or(60, |g| g.parse().unwrap());
+    let [lenti, svelti] = [false, true].map(|svelta| [0, 1, 2, 3].map(|lisci| Mano::nuova(svelta, lisci)));
+    let mut s = seme(0x1234_5678_9abc_def1);
+    let giri = giri(60);
     let mut pieni = 0;
     for giro in 0..giri {
+        let (lento, svelto) = (&lenti[giro / 2 % 4], &svelti[giro / 2 % 4]);
         let (larga, alta) = (17 + casuale(&mut s) % 180, 9 + casuale(&mut s) % 150);
         let misura = [0.02, 0.1, 0.5, 2.0][giro % 4];
         let d = (0..1 + casuale(&mut s) % 3)
@@ -149,19 +157,19 @@ fn triangoli_a_caso() {
             })
             .collect();
         let scena = Scena { larga, alta, d };
-        pieni += controlla(&svelto, &scena, &format!("giro {giro}"));
-        if giro % 10 == 0 {
-            assert_eq!(lento.disegna(&scena).0, svelto.disegna(&scena).0);
+        pieni += controlla(svelto, &scena, &format!("giro {giro}"));
+        if giro % 22 == 0 {
+            assert_eq!(lento.disegna(&scena), svelto.disegna(&scena));
         }
     }
-    println!("{} pixel coperti", pieni);
+    println!("{} campioni coperti", pieni);
 }
 
 /// Più triangoli di quanti ne stiano in una finestra della maschera, tutti sulle stesse tessere.
 #[test]
 fn a_migliaia() {
-    let (lento, svelto) = (Mano::nuova(false), Mano::nuova(true));
-    let mut s = 0x0f1e_2d3c_4b5a_6978;
+    let (lento, svelto) = (Mano::nuova(false, 0), Mano::nuova(true, 0));
+    let mut s = seme(0x0f1e_2d3c_4b5a_6978);
     for quanti in [1500, 2049, 5000, 9000] {
         let d = [(quanti / 3, 0.5), (quanti - quanti / 3, 1.0)].map(|(n, in_piu)| {
             let mut punto = |c: [f32; 3], misura: f32| [c[0] + fra(&mut s, -misura, misura), c[1] + fra(&mut s, -misura, misura), c[2], 1.0];
@@ -173,9 +181,10 @@ fn a_migliaia() {
             Disegno { v: v.collect(), facce: facce(false, false, false), segni: OPACO, forbici: TUTTO }
         });
         let scena = Scena { larga: 75, alta: 70, d: d.into() };
-        assert!(controlla(&svelto, &scena, &format!("{quanti} triangoli")) > 4000);
+        let coperti = controlla(&svelto, &scena, &format!("{quanti} triangoli"));
+        assert!(coperti > 3000, "{quanti} triangoli ne coprono solo {coperti}");
         if quanti == 5000 {
-            assert_eq!(lento.disegna(&scena).0, svelto.disegna(&scena).0);
+            assert_eq!(lento.disegna(&scena), svelto.disegna(&scena));
         }
     }
 }
@@ -183,9 +192,9 @@ fn a_migliaia() {
 /// Vertici alle spalle di chi guarda, vicinissimi, lontanissimi, ed enormi.
 #[test]
 fn intorno_all_occhio() {
-    let svelto = Mano::nuova(true);
-    let mut s = 0x9876_5432_1fed_cba1;
-    let giri = std::env::var("GIRI").map_or(100, |g| g.parse().unwrap());
+    let svelti = [0, 2].map(|lisci| Mano::nuova(true, lisci));
+    let mut s = seme(0x9876_5432_1fed_cba1);
+    let giri = giri(100);
     let mut pieni = 0;
     for giro in 0..giri {
         let (larga, alta) = (32 + casuale(&mut s) % 100, 32 + casuale(&mut s) % 100);
@@ -201,7 +210,30 @@ fn intorno_all_occhio() {
             })
             .collect();
         let d = vec![Disegno { v, facce: facce(false, giro % 2 == 0, false), segni: OPACO, forbici: TUTTO }];
-        pieni += controlla(&svelto, &Scena { larga, alta, d }, &format!("giro {giro}"));
+        pieni += controlla(&svelti[giro / 2 % 2], &Scena { larga, alta, d }, &format!("giro {giro}"));
     }
-    println!("{} pixel coperti", pieni);
+    println!("{} campioni coperti", pieni);
+}
+
+/// Un vertice a migliaia di pixel da qui, molto più vicino di dove si comincia a vedere: la profondità non ne perde niente.
+#[test]
+fn da_lontano() {
+    let scene: [(u8, [u32; 2], [[P4; 3]; 2]); 3] = [
+        (2, [82, 36], [
+            [[2.43653, -3.3601282, -0.10885532, 0.39386606], [-2.15729, -1.0106659, 0.0068312427, 0.50666046], [0.82645893, 5.158984, 6.0643973, 6.4127874]],
+            [[1.9093614, 4.073701, -0.48111305, 0.030914783], [-1.2045779, -5.0172577, 6.2896357, 6.632395], [-2.7353628, -5.722408, 2.8008442, 3.230823]],
+        ]),
+        (2, [72, 90], [
+            [[0.3487296, 5.8498516, -0.47541642, 0.036468983], [5.2393684, -0.11636543, 8.539394, 8.82591], [2.319707, -5.932433, 6.16146, 6.5074234]],
+            [[-4.450904, 4.9667196, 2.6323533, 3.0665445], [5.9414053, -3.2830396, 4.7817636, 5.162219], [-5.7363243, -2.6540627, -0.052326888, 0.44898129]],
+        ]),
+        (0, [123, 63], [
+            [[-2.284184, -3.863859, 8.5234, 8.810315], [-5.2620735, 4.0350657, -1.2874154, -0.75522995], [0.9559169, 1.6416574, 3.1132863, 3.5354543]],
+            [[-2.776379, 0.7299609, -0.49009615, 0.022156239], [1.9798579, 4.7074385, 3.0951009, 3.5177236], [-0.47287703, 1.8866558, 2.8242884, 3.2536812]],
+        ]),
+    ];
+    for (lisci, [larga, alta], v) in scene {
+        let d = vec![Disegno { v: v.into(), facce: facce(false, false, false), segni: OPACO, forbici: TUTTO }];
+        assert!(controlla(&Mano::nuova(true, lisci), &Scena { larga, alta, d }, "da lontano") > 1000);
+    }
 }

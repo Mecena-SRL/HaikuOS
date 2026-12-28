@@ -13,8 +13,10 @@ mod tile;
 mod txfm;
 
 use super::yuv::{Colors, Matrix};
+use super::{toll, WORK};
 use crate::codec::VideoDecoder;
 use crate::container::Track;
+use crate::mem::Free;
 use crate::{Error, Result};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -44,10 +46,21 @@ pub struct Pic {
 }
 
 impl Pic {
-    fn new(w: usize, h: usize, s: &Seq) -> Pic {
+    /// Righe e colonne di luma e di croma in memoria.
+    fn sides(w: usize, h: usize, s: &Seq) -> [usize; 4] {
         // i blocchi possono uscire dal bordo fino a riempire un superblocco
         let (aw, ah) = (w.next_multiple_of(128) + 32, h.next_multiple_of(128));
-        let (cw, ch) = if s.mono { (0, 0) } else { (aw >> s.ssx, ah >> s.ssy) };
+        if s.mono { [aw, ah, 0, 0] } else { [aw, ah, aw >> s.ssx, ah >> s.ssy] }
+    }
+
+    /// Quanti byte prende.
+    fn bytes(w: usize, h: usize, s: &Seq) -> usize {
+        let [aw, ah, cw, ch] = Pic::sides(w, h, s);
+        2 * aw * ah + 4 * cw * ch
+    }
+
+    fn new(w: usize, h: usize, s: &Seq) -> Pic {
+        let [aw, ah, cw, ch] = Pic::sides(w, h, s);
         Pic { p: [vec![0; aw * ah], vec![0; cw * ch], vec![0; cw * ch]], st: [aw, cw, cw], w, h, bd: s.bd, ss: (s.ssx, s.ssy), mono: s.mono }
     }
 
@@ -138,6 +151,8 @@ pub struct Av1Decoder {
     /// Spazi di lavoro, uno per processore.
     works: Vec<Box<Work>>,
     pool: Pool,
+    /// Pixel che questo pacchetto può ancora far decodificare.
+    left: usize,
 }
 
 /// Le piastrelle decodificate da un processore.
@@ -150,20 +165,27 @@ struct Hand<'a> {
 
 /// Immagini già usate, pronte per la prossima: niente memoria nuova da azzerare a ogni fotogramma.
 #[derive(Default)]
-struct Pool(Vec<Arc<Pic>>);
+struct Pool {
+    all: Vec<Arc<Pic>>,
+    free: Free,
+}
 
 impl Pool {
     /// Un'immagine che nessun altro tiene; dentro ci sono campioni vecchi.
-    fn take(&mut self, w: usize, h: usize, s: &Seq) -> Pic {
+    fn take(&mut self, w: usize, h: usize, s: &Seq) -> Result<Pic> {
         let fits = |p: &Pic| (p.w, p.h, p.bd, p.ss, p.mono) == (w, h, s.bd, (s.ssx, s.ssy), s.mono);
-        self.0.retain(|p| Arc::strong_count(p) > 1 || fits(p));
-        let free = self.0.iter().position(|p| Arc::strong_count(p) == 1 && fits(p));
-        free.and_then(|i| Arc::try_unwrap(self.0.swap_remove(i)).ok()).unwrap_or_else(|| Pic::new(w, h, s))
+        self.all.retain(|p| Arc::strong_count(p) > 1 || fits(p));
+        let old = self.all.iter().position(|p| Arc::strong_count(p) == 1 && fits(p));
+        if let Some(p) = old.and_then(|i| Arc::try_unwrap(self.all.swap_remove(i)).ok()) {
+            return Ok(p);
+        }
+        self.free.need(Pic::bytes(w, h, s))?;
+        Ok(Pic::new(w, h, s))
     }
 
     /// Torna libera quando chi la usa la lascia.
     fn put(&mut self, p: Arc<Pic>) {
-        self.0.push(p);
+        self.all.push(p);
     }
 }
 
@@ -174,6 +196,7 @@ impl Av1Decoder {
 
     /// Tutte le OBU di un pacchetto; conta l'ultimo fotogramma mostrato.
     fn packet(&mut self, d: &[u8]) -> Result<Option<Shown>> {
+        self.left = WORK;
         let mut d = d;
         let mut out = None;
         let mut wait: Option<Pending> = None;
@@ -243,7 +266,8 @@ impl Av1Decoder {
 
     /// Sostituisce i riferimenti perduti con immagini grigie.
     fn recover(&mut self, h: &Hdr, s: &Seq) {
-        if h.lost == [None; 8] || s.max.0 * s.max.1 > MAX_AREA {
+        let (w, hh) = s.max;
+        if h.lost == [None; 8] || w * hh > MAX_AREA || toll(&mut self.left, w * hh).is_err() || !self.pool.free.room(Pic::bytes(w, hh, s)) {
             return;
         }
         let mut pic = Pic::new(s.max.0, s.max.1, s);
@@ -259,6 +283,7 @@ impl Av1Decoder {
     fn frame(&mut self, f: Pending) -> Result<Option<Shown>> {
         let s = self.seq.clone().ok_or(Error::Corrupt)?;
         let h = f.hdr;
+        toll(&mut self.left, h.up_w * h.h)?;
         let prev = if h.primary < 7 { self.slots[h.refs[h.primary as usize] as usize].clone() } else { None };
         if h.primary < 7 && prev.is_none() {
             return Err(Error::Corrupt);
@@ -283,15 +308,23 @@ impl Av1Decoder {
         let same = |p: &&Slot| p.hdr.mi_cols == h.mi_cols && p.hdr.mi_rows == h.mi_rows;
         let old_seg = prev.as_ref().filter(same).and_then(|p| p.seg.clone());
         // Le piastrelle si dividono fra i processori: ognuno ha la sua immagine, che poi si ricuce nella prima.
-        let n = hvideo::team().cores().clamp(1, f.tiles.len().max(1));
         let mut works = core::mem::take(&mut self.works);
+        let (free, cells) = (self.pool.free, (h.mi_cols + 32) * (h.mi_rows + 32));
+        let each = Pic::bytes(h.w, h.h, &s) + cells * Work::CELL + (1 << 20);
+        // con poca memoria lavorano in meno
+        let n = hvideo::team().cores().min(works.len() + free.share(2) / each).clamp(1, f.tiles.len().max(1));
         while works.len() < n {
+            free.need(1 << 20)?;
             works.push(Work::new());
         }
         let cols = h.cols.len() - 1;
         let bounds = |i: usize| Bounds { r0: h.rows[i / cols], r1: h.rows[i / cols + 1], c0: h.cols[i % cols], c1: h.cols[i % cols + 1] };
         let seg = old_seg.as_ref().map(|v| &v[..]);
-        let mut hands: Vec<Hand> = works.iter_mut().take(n).map(|k| Hand { t: Tile::new(&h, &s, &refs, &field, seg, k, self.pool.take(h.w, h.h, &s)), did: Vec::new(), last: None, bad: None }).collect();
+        let hands = works.iter_mut().take(n).map(|k| {
+            free.need(k.lacks(cells))?;
+            Ok(Hand { t: Tile::new(&h, &s, &refs, &field, seg, k, self.pool.take(h.w, h.h, &s)?), did: Vec::new(), last: None, bad: None })
+        });
+        let mut hands: Vec<Hand> = hands.collect::<Result<_>>()?;
         let next = AtomicUsize::new(0);
         hvideo::share(&mut hands, |k| {
             loop {
@@ -326,19 +359,19 @@ impl Av1Decoder {
         let restore = h.lr != [obu::Lr::None; 3];
         let mut db = None;
         if h.cdef_on && h.cdef[..1 << h.cdef_bits] != [[0; 4]; 8][..1 << h.cdef_bits] {
-            let mut out = self.pool.take(h.w, h.h, &s);
+            let mut out = self.pool.take(h.w, h.h, &s)?;
             post::cdef(&h, &s, &pic, &mut out, mi, mst, &t.cdef);
             db = Some(core::mem::replace(&mut pic, out));
         }
         if h.w != h.up_w {
             for p in [Some(&mut pic), db.as_mut().filter(|_| restore)].into_iter().flatten() {
-                let mut out = self.pool.take(h.up_w, h.h, &s);
+                let mut out = self.pool.take(h.up_w, h.h, &s)?;
                 post::upscale(&h, &s, p, &mut out);
                 *p = out;
             }
         }
         if restore {
-            let mut out = self.pool.take(h.up_w, h.h, &s);
+            let mut out = self.pool.take(h.up_w, h.h, &s)?;
             post::restore(&h, &s, db.as_ref().unwrap_or(&pic), &pic, &t.lr, &mut out);
             self.pool.put(Arc::new(core::mem::replace(&mut pic, out)));
         }
@@ -372,16 +405,21 @@ impl Av1Decoder {
         Ok(shown)
     }
 
-    fn show(&self, f: Shown) -> super::Frame {
-        let Some(s) = &self.seq else { return super::Frame::default() };
-        match &f.grain {
+    fn show(&self, f: Shown) -> Result<super::Frame> {
+        let Some(s) = &self.seq else { return Ok(super::Frame::default()) };
+        let (free, p) = (self.pool.free, &f.pic);
+        // i piani a 8 bit: tre interi, prima di ridurre quelli che non sono 4:2:0
+        free.need(p.w * p.h * if p.mono || p.ss == (1, 1) { 2 } else { 6 })?;
+        Ok(match &f.grain {
             Some(g) => {
-                let mut p = (*f.pic).clone();
+                // una copia, e le strisce di grana
+                free.need(Pic::bytes(p.w, p.h, s) + (p.w * p.h * 2) + (p.w << 10))?;
+                let mut p = (**p).clone();
                 grain::apply(g, s, &mut p);
                 to_frame(&p, s, f.key)
             }
-            None => to_frame(&f.pic, s, f.key),
-        }
+            None => to_frame(p, s, f.key),
+        })
     }
 }
 
@@ -553,7 +591,7 @@ pub fn key_size(p: &[u8]) -> Option<(u32, u32)> {
 
 impl VideoDecoder for Av1Decoder {
     fn decode(&mut self, p: &[u8]) -> Result<Option<super::Frame>> {
-        Ok(self.packet(p)?.map(|f| self.show(f)))
+        self.packet(p)?.map(|f| self.show(f)).transpose()
     }
 
     fn skip(&mut self, p: &[u8]) {
@@ -561,13 +599,14 @@ impl VideoDecoder for Av1Decoder {
     }
 
     fn reset(&mut self) {
-        let seq = self.seq.take();
-        *self = Self { seq, ..Self::default() };
+        let (seq, free) = (self.seq.take(), self.pool.free);
+        *self = Self { seq, pool: Pool { free, ..Pool::default() }, ..Self::default() };
     }
 }
 
 pub fn make(t: &Track) -> Result<Box<dyn VideoDecoder>> {
     let mut dec = Av1Decoder::new();
+    dec.pool.free = t.free;
     // `av1C`: quattro byte di riassunto e poi, se c'è, la sequenza.
     if let Some(mut d) = t.codec_private.get(4..).filter(|_| t.codec_private[0] == 0x81) {
         while let Ok(Some(o)) = next_obu(&mut d) {

@@ -3,12 +3,13 @@
 //! i registri del core di avvio, poi si conta ed esegue il lavoro della sua casella in `POOL`
 //! (haiku_sched::cores); dorme con `wfe`, si sveglia con `sev`.
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Core logici al massimo, quello di avvio compreso: quanti ne stanno in una maschera di core.
 pub const CPUS: usize = haiku_sched::cores::MASK_BITS;
 const MAX_AP: usize = CPUS - 1;
-const STACK: usize = 16 * 1024;
+/// Il brano che suona si decodifica qui (`snd::cook`).
+const STACK: usize = 64 * 1024;
 const CPU_ON: u64 = 0xC400_0003;
 
 /// MAIR, TCR, TTBR0, SCTLR del core di avvio. Letti dai core secondari a MMU spenta.
@@ -118,6 +119,51 @@ pub fn run(mask: haiku_sched::cores::Mask, job: haiku_sched::cores::Job, len: us
     })
 }
 
+/// Core accesi oltre a quello di avvio: numeri senza buchi.
+static ONLINE: AtomicU32 = AtomicU32::new(0);
+
+/// Il core `c` lavora.
+#[cfg(feature = "desk")]
+pub fn online(c: usize) -> bool {
+    c <= ONLINE.load(Ordering::SeqCst) as usize
+}
+
+/// Sveglia il core `c`, se dorme (`wfe`: li sveglia tutti, e chi non ha lavoro ci torna).
+#[cfg(feature = "desk")]
+pub fn wake_one(_: u32) {
+    // SAFETY: barriera, poi evento a tutti i core.
+    unsafe { asm!("dsb ish", "sev", options(nostack)) };
+}
+
+/// Ogni quanto `nap` si sveglia da sé su un core (µs; 0: solo con `wake_one`).
+#[cfg(feature = "desk")]
+static PACE: [AtomicU32; CPUS] = [const { AtomicU32::new(0) }; CPUS];
+
+/// Il timer di questo core, `n` volte al millesimo; 0 lo spegne.
+#[cfg(feature = "desk")]
+pub fn slice_timer(n: u32) {
+    PACE[crate::core_id() as usize].store(if n > 0 { 1000 / n } else { 0 }, Ordering::Relaxed);
+    if n == 0 {
+        crate::timer::stop();
+    }
+}
+
+/// Un core secondario dorme fino a `wake_one`, o al suo timer. A interrupt spenti: `wfi` si sveglia lo
+/// stesso, e riarmare il timer basta a farlo tacere.
+#[cfg(feature = "desk")]
+pub fn nap() {
+    let us = PACE[crate::core_id() as usize].load(Ordering::Relaxed);
+    // SAFETY: solo attese; `wfe` non perde un `sev` arrivato prima (registro di evento).
+    unsafe {
+        if us > 0 {
+            crate::timer::arm_next(us as u64);
+            asm!("wfi", options(nomem, nostack));
+        } else {
+            asm!("wfe", options(nomem, nostack));
+        }
+    }
+}
+
 /// PSCI con `smc` (kernel partito da EL2: risponde il firmware); altrimenti `hvc` (QEMU virt a EL1).
 pub static PSCI_SMC: AtomicBool = AtomicBool::new(false);
 
@@ -169,5 +215,6 @@ pub fn start() -> u32 {
         core::hint::spin_loop();
     }
     // I numeri devono essere senza buchi: si usano i core prima del primo assente.
-    1 + UP[..asked].iter().take_while(|u| u.load(Ordering::SeqCst)).count() as u32
+    ONLINE.store(UP[..asked].iter().take_while(|u| u.load(Ordering::SeqCst)).count() as u32, Ordering::SeqCst);
+    1 + ONLINE.load(Ordering::SeqCst)
 }

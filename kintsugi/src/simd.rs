@@ -24,7 +24,7 @@ pub fn set_fast(on: bool) {
     LEVEL.store(1 + (on && detect()) as u8, Ordering::Relaxed);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 fn detect() -> bool {
     #[allow(unused_unsafe)]
     // SAFETY: CPUID esiste su ogni x86-64; XGETBV si legge solo se OSXSAVE dice che è acceso.
@@ -40,7 +40,7 @@ fn detect() -> bool {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
 fn detect() -> bool {
     false
 }

@@ -1,0 +1,14 @@
+[package]
+name = "haiku-griglia"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore di Griglia (come LibreOffice Calc): fogli, celle, formati, formule, annulla, file xlsx, ods e csv; no_std + alloc, senza disegno"
+
+[dependencies]
+haiku-grafici = { path = "../grafici" }
+haiku-office = { path = "../../office" }
+libm = "0.2"
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

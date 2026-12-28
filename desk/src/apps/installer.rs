@@ -418,6 +418,9 @@ impl App for Installer {
     fn ferma(&mut self, _n: usize) {
         self.fermo("Fermata: non è cambiato niente.".into());
     }
+    fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.officina.as_mut().is_some_and(|o| o.avanza(fs, ns))
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.prepara(cx) {
             return true;

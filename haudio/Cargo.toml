@@ -11,6 +11,7 @@ description = "Motore audio di HaikuOS: formati, ricampionamento, mixer, orologi
 [dependencies]
 haiku-uac = { path = "../uac" }
 haiku-usb = { path = "../usb" }
+haiku-virtio = { path = "../virtio" }
 prisma = { path = "../prisma", optional = true }
 
 [features]

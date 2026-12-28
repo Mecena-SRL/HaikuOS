@@ -104,6 +104,22 @@ fn cookie_regole_di_sicurezza() {
 }
 
 #[test]
+fn cookie_strani_e_troppi() {
+    let mut j = CookieJar::new();
+    let (a, b) = (u("https://a.test/"), u("https://x.b.test/"));
+    assert!(j.bake(&a, "mio=1", 0));
+    // un mese scritto con lettere accentate, caratteri di controllo
+    assert!(j.bake(&a, "data=1; expires=Sun, 06 \u{e9}\u{e9} 1994 08:49:37 GMT", 0));
+    assert!(!j.bake(&a, "a=1\u{1}2", 0));
+    // un sito che ne mette troppi perde i suoi, non quelli degli altri; uno riscritto resta al suo posto
+    (0..400).for_each(|i| assert!(j.bake(&b, &format!("n{i}=1; Domain=b.test"), 0)));
+    assert!(j.bake(&b, "n300=2; Domain=b.test", 0));
+    let v = j.visible(&b, 0);
+    assert!(v.starts_with("n220=1; ") && v.ends_with("n399=1") && v.contains("n300=2; n301"), "{v}");
+    assert_eq!(j.visible(&a, 0), "mio=1; data=1");
+}
+
+#[test]
 fn hsts_porta_http_su_https() {
     let mut h = Hsts::default();
     let mut hd = web::http::Headers::default();

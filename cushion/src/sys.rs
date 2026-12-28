@@ -35,6 +35,13 @@ fn words(v: &[u64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
+/// `struct rusage` di chi ha girato per `ran`.
+fn usage(ran: u64) -> Vec<u8> {
+    let mut b = words(&[ran / 1_000_000_000, ran % 1_000_000_000 / 1000]);
+    b.resize(144, 0);
+    b
+}
+
 pub(crate) fn le(b: &[u8], o: usize, n: usize) -> u64 {
     b[o..o + n].iter().rev().fold(0, |a, &x| a << 8 | x as u64)
 }
@@ -267,7 +274,7 @@ impl Session {
             "" => return Ok(Some(Obj::Proc(String::new()))),
             "stat" => {
                 let c = |n: &str| format!("cpu{n} {} 0 0 {} 0 0 0 0 0 0\n", ran / TICK, now.saturating_sub(ran) / TICK);
-                return txt(format!("{}{}ctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n", c(" "), c("0"), w.real / 1_000_000_000, self.next - 100));
+                return txt(format!("{}{}ctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n", c(" "), c("0"), w.real / 1_000_000_000, self.next));
             }
             "mounts" => return txt("haiku / haiku rw 0 0\n".into()),
             "filesystems" => return txt("nodev\tproc\n\thaiku\n".into()),
@@ -1316,17 +1323,18 @@ impl Session {
     }
 
     /// Un figlio finito e il suo stato; `None` se con `WNOHANG` non ce n'è. Con `WNOWAIT` resta lì.
-    fn wait(&mut self, t: usize, who: i32, opts: u64) -> Result<Option<(i32, i32)>, Halt> {
+    /// Chi è finito, come, e quanto ha girato.
+    fn wait(&mut self, t: usize, who: i32, opts: u64) -> Result<Option<(i32, i32, u64)>, Halt> {
         let (me, group) = { let p = self.p(t)?; (p.pid, p.group) };
         let mut kids = self.procs.values().filter(|c| c.parent == me && match who { -1 => true, 0 => c.group == group, p if p > 0 => c.pid == p, g => c.group == -g }).peekable();
         if kids.peek().is_none() {
             return Err(Halt::E(ECHILD));
         }
-        let Some((pid, z)) = kids.find_map(|c| Some((c.pid, c.zombie?))) else { return if opts & 1 != 0 { Ok(None) } else { Err(Halt::Wait) } };
+        let Some((pid, z, ran)) = kids.find_map(|c| Some((c.pid, c.zombie?, c.ran))) else { return if opts & 1 != 0 { Ok(None) } else { Err(Halt::Wait) } };
         if opts & 0x1000000 == 0 {
             self.procs.remove(&pid);
         }
-        Ok(Some((pid, z)))
+        Ok(Some((pid, z, ran)))
     }
 
     /// Sveglia fino a `n` thread fermi su `a`.
@@ -1905,16 +1913,19 @@ impl Session {
                 Err(Halt::Gone)
             }
             61 => {
-                let Some((pid, z)) = self.wait(t, a[0] as i32, a[2])? else { return Ok(0) };
+                let Some((pid, z, ran)) = self.wait(t, a[0] as i32, a[2])? else { return Ok(0) };
                 if a[1] != 0 {
                     self.m(t)?.write(a[1], &z.to_le_bytes())?;
+                }
+                if a[3] != 0 {
+                    self.m(t)?.write(a[3], &usage(ran))?;
                 }
                 Ok(pid as u64)
             }
             247 => {
                 let who = match a[0] { 0 => -1, 1 if a[1] != 0 => a[1] as i32, 2 => -(a[1] as i32), 3 => self.child(t, a[1])?, _ => return Err(Halt::E(EINVAL)) };
                 // `siginfo_t`: SIGCHLD, come è finito (uscito o ucciso), chi, e con che codice.
-                let (pid, z) = self.wait(t, who, a[3])?.unwrap_or_default();
+                let (pid, z, _) = self.wait(t, who, a[3])?.unwrap_or_default();
                 let (how, code) = if z & 127 == 0 { (1, z >> 8 & 255) } else { (2, z & 127) };
                 let i = if pid == 0 { [0; 7] } else { [17, 0, how, 0, pid, UID as i32, code] };
                 if a[2] != 0 {
@@ -2042,9 +2053,7 @@ impl Session {
             160 => Ok(0),
             98 => {
                 let ran = self.p(t)?.ran;
-                let mut b = words(&[ran / 1_000_000_000, ran % 1_000_000_000 / 1000]);
-                b.resize(144, 0);
-                zero(self.m(t)?.write(a[1], &b))
+                zero(self.m(t)?.write(a[1], &usage(ran)))
             }
             99 => {
                 let (all, used) = ((w.ram_mb as u64) << 20, self.ram_kb() as u64 * 1024);
@@ -2080,7 +2089,11 @@ impl Session {
                 Ok(p.pid as u64)
             }
             124 => Ok(self.root as u64),
-            137 | 138 => zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, 1 << 18, 1 << 17, 1 << 17, 1 << 16, 1 << 15, 1, 255, 4096, 0, 0, 0, 0, 0]))),
+            // Quanto posto c'è: Steam lo guarda prima di installare un gioco.
+            137 | 138 => {
+                let (free, all) = w.files.room().map_or((1 << 17, 1 << 18), |(f, a)| (f >> 12, a >> 12));
+                zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, all, free, free, 1 << 20, 1 << 19, 1, 255, 4096, 0, 0, 0, 0, 0])))
+            }
             140 => Ok(20),
             141 | 142 | 144 | 145 | 203 => Ok(0),
             // Priorità di un thread: tutti uguali (`SCHED_OTHER`).
@@ -2205,6 +2218,11 @@ impl Session {
     /// Processi e thread, con la chiamata in cui ognuno aspetta: per capire chi si è fermato.
     pub fn state(&self) -> String {
         self.tasks.iter().map(|t| format!("{} {} {} {:x?}\n", t.pid, t.tid, self.procs.get(&t.pid).map_or("", |p| &p.name), t.waiting.then_some([RAX, RDI, RSI, RDX].map(|r| t.cpu.regs[r])))).collect()
+    }
+
+    /// Quando si sveglia il primo che aspetta un'ora precisa.
+    pub fn alarm(&self) -> Option<u64> {
+        self.tasks.iter().filter(|t| t.waiting).filter_map(|t| t.until).min()
     }
 
     /// Le chiamate che mancavano al programma, da dire a chi lo ha avviato.

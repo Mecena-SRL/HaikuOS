@@ -172,7 +172,7 @@ fn graft(old: &mut Chain, new: &mut Chain) {
 }
 
 pub struct Deck {
-    mix: Mixer,
+    pub(super) mix: Mixer,
     bpm: u32,
     /// Di quanti fotogrammi il suono arriva dopo la testina, per gli effetti che guardano avanti.
     pub late: u64,
@@ -220,7 +220,7 @@ impl Deck {
     }
     /// I picchi di ogni traccia e dell'uscita, in decibel.
     /// L'effetto guardato, se c'è ancora.
-    fn watched(&mut self, w: Watch) -> Option<&mut Box<dyn Effect>> {
+    pub(super) fn watched(&mut self, w: Watch) -> Option<&mut Box<dyn Effect>> {
         if let Place::Track(i) = w.place {
             self.mix.tracks.get(i)?;
         }

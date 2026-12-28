@@ -1,6 +1,7 @@
 //! I pacchetti `.msi`: un file composto ([MS-CFB]) con dentro le tabelle di una base di dati e gli archivi `.cab`.
 use crate::{ROTTO, TROPPO, cab, giunta, n16, n32, testo, Esito, Voce};
-use alloc::collections::BTreeMap;
+use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -9,11 +10,11 @@ pub const FIRMA: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const DI_WINDOWS: [&str; 16] = ["ProgramFiles", "CommonFiles", "LocalAppData", "AppData", "CommonAppData", "System", "Windows", "Fonts", "ProgramMenu", "StartMenu", "Startup", "Desktop", "Temp", "Personal", "SendTo", "Admin"];
 
 /// I flussi del file composto, coi nomi già letti (`!` davanti alle tabelle).
-struct Composto(BTreeMap<String, Vec<u8>>);
+struct Composto<'a>(BTreeMap<String, Cow<'a, [u8]>>);
 
-impl Composto {
-    /// Gli archivi dentro si copiano: se già chiusi passano `max`, aperti non ci starebbero di sicuro.
-    fn apri(b: &[u8], max: usize) -> Option<Esito<Self>> {
+impl<'a> Composto<'a> {
+    /// Se gli archivi dentro già chiusi passano `max`, aperti non ci starebbero di sicuro.
+    fn apri(b: &'a [u8], max: usize) -> Option<Esito<Self>> {
         let lato = 1usize << n16(b, 30).filter(|s| (9..=12).contains(s))?;
         let settore = |s: u32| b.get((s as usize + 1).checked_mul(lato)?..).map(|d| &d[..d.len().min(lato)]);
         let numeri = |d: &[u8]| d.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<_>>();
@@ -29,12 +30,20 @@ impl Composto {
         for s in dove.into_iter().filter(|&s| s < 0xFFFF_FFFC) {
             fat.extend(numeri(settore(s)?));
         }
+        // I settori di un flusso; se stanno tutti in fila non si copiano.
         let catena = |da: u32| {
-            let (mut o, mut s, mut giri) = (Vec::new(), da, 0);
-            while s < 0xFFFF_FFFC && giri <= b.len() / lato {
-                o.extend(settore(s)?);
-                s = *fat.get(s as usize)?;
-                giri += 1;
+            let (mut o, mut s, mut giri) = (Cow::Borrowed(&b[..0]), da, 0);
+            while s < 0xFFFF_FFFC {
+                let inizio = (s as usize + 1).checked_mul(lato)?;
+                let fine = loop {
+                    let qui = s;
+                    s = *fat.get(s as usize)?;
+                    giri += 1;
+                    if s != qui + 1 || giri > b.len() / lato { break (qui as usize + 2) * lato; }
+                };
+                let d = b.get(inizio..fine.min(b.len()))?;
+                if o.is_empty() { o = Cow::Borrowed(d) } else { o.to_mut().extend(d) }
+                if giri > b.len() / lato { break; }
             }
             Some(o)
         };
@@ -43,7 +52,14 @@ impl Composto {
         let (soglia, mini) = (n32(b, 56)?, 1usize << n16(b, 32).filter(|&s| s <= 9)?);
         let vasca = catena(n32(&indice, 116)? as u32)?;
         let (mut m, mut tot) = (BTreeMap::new(), 0);
-        for v in indice.chunks_exact(128).filter(|v| v[66] == 2) {
+        // Solo la cartella principale: le altre sono traduzioni, con tabelle che si chiamano uguale.
+        let (mut coda, mut visti) = (alloc::vec![n32(&indice, 76)?], 0);
+        while let Some(k) = coda.pop() {
+            let Some(v) = indice.chunks_exact(128).nth(k) else { continue };
+            visti += 1;
+            if visti > indice.len() / 128 { return None; }
+            coda.extend([n32(v, 68)?, n32(v, 72)?]);
+            if v[66] != 2 { continue; }
             let nome: Vec<u16> = v[..64].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
             let (mut s, n) = (n32(v, 116)? as u32, n32(v, 120)?);
             tot += n;
@@ -55,10 +71,13 @@ impl Composto {
                     o.extend(vasca.get(s as usize * mini..(s as usize + 1) * mini)?);
                     s = *piccoli.get(s as usize)?;
                 }
-                o
+                o.into()
             };
-            if d.len() < n { return None; }
-            d.truncate(n);
+            match &mut d {
+                Cow::Borrowed(d) => *d = d.get(..n)?,
+                Cow::Owned(d) if d.len() >= n => d.truncate(n),
+                _ => return None,
+            }
             m.insert(nome_vero(&nome), d);
         }
         Some(Ok(Composto(m)))
@@ -80,16 +99,16 @@ fn nome_vero(n: &[u16]) -> String {
     o
 }
 
-struct Base {
-    c: Composto,
+struct Base<'a> {
+    c: Composto<'a>,
     parole: Vec<String>,
     /// Quanto è lungo il numero di una parola.
     largo: usize,
     /// Tabella, colonna, tipo.
     colonne: Vec<(usize, usize, usize)>,
 }
-impl Base {
-    fn apri(b: &[u8], max: usize) -> Option<Esito<Self>> {
+impl<'b> Base<'b> {
+    fn apri(b: &'b [u8], max: usize) -> Option<Esito<Self>> {
         let c = match Composto::apri(b, max)? { Ok(c) => c, Err(e) => return Some(Err(e)) };
         let (indice, dati) = (c.0.get("!_StringPool")?, c.0.get("!_StringData")?);
         let mut parole = alloc::vec![String::new()];
@@ -143,6 +162,30 @@ fn lungo(s: &str) -> &str {
     s.rsplit('|').next().unwrap_or(s)
 }
 
+/// Le lingue del sistema: di un programma che ne ha a decine si prendono queste, come fa lui installandosi.
+const LINGUE: [&str; 2] = ["en", "it"];
+
+/// I componenti che servono solo alle altre lingue. Una scelta per lingua: tante funzioni sorelle, uguali fino alla sigla (`Langpack_it`, `Langpack_pt_BR`).
+fn altre_lingue<'a>(s: &'a Base) -> BTreeSet<&'a str> {
+    let mut figlie: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for [f, su] in s.righe("Feature", ["Feature", "Feature_Parent"]) { figlie.entry(su).or_default().push(f); }
+    let mut coda = Vec::new();
+    for v in figlie.values().filter(|v| v.len() >= 10) {
+        let n = v.iter().map(|f| f.bytes().zip(v[0].bytes()).take_while(|(a, b)| a == b).count()).min().unwrap_or(0);
+        let sigla = |f: &str| f.get(n..).and_then(|f| f.split(['_', '-']).next()).unwrap_or("").to_lowercase();
+        if v.iter().all(|f| matches!(sigla(f).len(), 2..=3)) && v.iter().any(|f| sigla(f) == LINGUE[0]) {
+            coda.extend(v.iter().copied().filter(|f| !LINGUE.contains(&&*sigla(f))));
+        }
+    }
+    let mut via = BTreeSet::new();
+    while let Some(f) = coda.pop() {
+        if via.insert(f) { coda.extend(figlie.get(f).into_iter().flatten()); }
+    }
+    let di = s.righe("FeatureComponents", ["Feature_", "Component_"]);
+    let restano: BTreeSet<&str> = di.iter().filter(|r| !via.contains(r[0])).map(|r| r[1]).collect();
+    di.iter().map(|r| r[1]).filter(|c| !restano.contains(c)).collect()
+}
+
 pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
     let s = Base::apri(b, max).ok_or(ROTTO)??;
     let proprieta = |k: &str| s.righe("Property", ["Property", "Value"]).iter().find(|r| r[0] == k).map_or(String::new(), |r| r[1].into());
@@ -151,7 +194,10 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
         let (mut k, mut p) = (k, String::new());
         for _ in 0..64 {
             let Some(&(su, nome)) = cartelle.get(k) else { break };
-            if su.is_empty() || su == k || DI_WINDOWS.iter().any(|s| k.starts_with(s) && k.ends_with("Folder")) { break; }
+            // I pezzi presi da un altro pacchetto hanno il suo numero in fondo (`System64Folder.DFEF…`).
+            let corto = k.split('.').next().unwrap_or(k);
+            if DI_WINDOWS.iter().any(|s| corto.starts_with(s) && corto.ends_with("Folder")) { k = corto; break; }
+            if su.is_empty() || su == k { break; }
             if lungo(nome) != "." { p = giunta(&giunta(lungo(nome), "/"), &p); }
             k = su;
         }
@@ -159,7 +205,8 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
     };
     let pezzi: BTreeMap<&str, (&str, &str)> = s.righe("Component", ["Component", "Directory_", "KeyPath"]).iter().map(|r| (r[0], (r[1], r[2]))).collect();
     let mut posti: BTreeMap<&str, String> = BTreeMap::new();
-    for r in s.righe("File", ["File", "Component_", "FileName"]) {
+    let via = altre_lingue(&s);
+    for r in s.righe("File", ["File", "Component_", "FileName"]).into_iter().filter(|r| !via.contains(r[1])) {
         if let Some(p) = pezzi.get(r[1]) { posti.insert(r[0], giunta(&dove(p.0), lungo(r[2]))); }
     }
     let mut v = Voce { nome: proprieta("ProductName"), versione: proprieta("ProductVersion"), ..Voce::default() };
@@ -168,15 +215,24 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
         let Some(n) = r[0].strip_prefix('#') else {
             return Err("I suoi file stanno in altri archivi: per ora si aprono solo i pacchetti interi.");
         };
-        for (k, d) in cab::apri(s.c.0.get(n).ok_or(ROTTO)?, max)? {
+        for (k, d) in cab::apri(s.c.0.get(n).ok_or(ROTTO)?, max, |k| posti.contains_key(k))? {
             max = max.checked_sub(d.len()).ok_or(TROPPO)?;
-            if let Some(p) = posti.get(k.as_str()) { v.file.push((p.clone(), d)); }
+            v.file.push((posti[k.as_str()].clone(), d));
+        }
+    }
+    // Un pacchetto fatto solo per far partire l'altro programma di installazione che ha dentro.
+    if posti.is_empty() {
+        if let Some((_, b)) = s.c.0.iter().find(|(k, b)| k.starts_with("Binary.") && b.starts_with(b"MZ") && crate::riconosci(b)) {
+            return Ok(Voce { nome: v.nome, ..crate::voce(b, max)? });
         }
     }
     for r in s.righe("Shortcut", ["Component_", "Target", "Arguments"]) {
-        // `[#file]`, o il file principale del suo pezzo.
-        let f = r[1].strip_prefix("[#").and_then(|t| t.strip_suffix(']')).or(pezzi.get(r[0]).map(|p| p.1).filter(|_| !r[1].starts_with('[')));
-        if let (Some(p), true) = (f.and_then(|f| posti.get(f)), r[2].is_empty()) { v.menu.push(p.clone()); }
+        // `[#file]`, `[cartella]\nome`, o il file principale del suo pezzo.
+        let p = match r[1].strip_prefix('[').and_then(|t| t.split_once(']')) {
+            Some((k, n)) => k.strip_prefix('#').map_or_else(|| Some(giunta(&dove(k), &n.trim_start_matches('\\').replace('\\', "/"))), |f| posti.get(f).cloned()),
+            None => pezzi.get(r[0]).and_then(|p| posti.get(p.1)).cloned(),
+        };
+        if r[2].is_empty() { v.menu.extend(p); }
     }
     Ok(v)
 }

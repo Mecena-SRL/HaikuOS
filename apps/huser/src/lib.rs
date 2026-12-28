@@ -23,7 +23,16 @@ macro_rules! call {
     }};
 }
 
+/// Un oggetto di COM fatto da noi (`com.rs`): la sua tabella, e le sue funzioni.
+macro_rules! table {
+    ($($f:expr)*) => { Table([$($f as *const ()),*]) };
+}
+macro_rules! com {
+    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => { $($(#[$m])* unsafe extern "system" fn $n($($a: $t),*) $(-> $r)? $b)* };
+}
+
 mod ansi;
+mod board;
 mod chars;
 mod clip;
 mod com;
@@ -64,6 +73,7 @@ mod play;
 mod plus;
 mod shell;
 mod tabs;
+mod theme;
 mod text;
 mod tips;
 mod tools;

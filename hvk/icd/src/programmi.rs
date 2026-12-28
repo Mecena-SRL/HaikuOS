@@ -84,6 +84,10 @@ impl<T> Versioni<T> {
         let fatte = if servono.is_empty() { vec![(Vec::new(), Some(Box::new(fai()?)))] } else { Vec::new() };
         Ok(Versioni { servono, fatte: Mutex::new(fatte) })
     }
+    /// Un altro modo di tradurre lo stesso programma, che forse non servirà mai.
+    pub fn altre(&self) -> Versioni<T> {
+        Versioni { servono: self.servono.clone(), fatte: Mutex::default() }
+    }
     /// Quella per le immagini legate adesso.
     pub fn scegli(&self, d: &Dispositivo, gruppi: &[u32; GRUPPI as usize], fai: impl FnOnce(&Note) -> Result<T, Errore>) -> Option<&T> {
         let mut come: Vec<u32> = self.servono.iter().map(|&(g, p)| d.come(gruppi[g as usize] + p, p % DESCRITTORE != 0)).collect();
@@ -169,7 +173,7 @@ pub unsafe extern "system" fn vkDestroyPipeline(d: VkDevice, p: VkPipeline, _: A
         let mut gpu = di::<Dispositivo>(d as u64).gpu.clone();
         match *Box::from_raw(p as *mut Pipeline) {
             Pipeline::Calcolo(c) => c.versioni.libera(|p| _ = gpu.drop_pipeline(p)),
-            Pipeline::Disegno(g) => g.versioni.libera(|p| p.libera(&mut gpu)),
+            Pipeline::Disegno(g) => g.versioni.into_iter().for_each(|v| v.libera(|p| p.libera(&mut gpu))),
         }
     }
 }

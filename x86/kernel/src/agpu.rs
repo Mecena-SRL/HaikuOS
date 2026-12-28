@@ -1,7 +1,7 @@
-//! Le GPU AMD dalle Vega alle RDNA 2: Radeon RX Vega, 5000 e 6000, MacBook Pro, Steam Deck, Ryzen
-//! (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è
-//! `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera:
-//! QEMU non ne imita nessuna.
+//! Le GPU AMD dalla prima GCN alle RDNA 2: Radeon HD 7000, R7, R9 e Fury, RX 400, 500, Vega, 5000 e 6000, i Mac dal
+//! 2013, Steam Deck, Ryzen (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il
+//! driver è `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda
+//! vera: QEMU non ne imita nessuna.
 
 use alloc::{boxed::Box, format, vec::Vec};
 use core::cell::OnceCell;
@@ -11,7 +11,6 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_gpu::hal::Error;
 use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
-use haiku_scarta::lzma;
 
 use crate::gpus::{self, Kern};
 use crate::{blkdev, fwbox, pci};
@@ -58,9 +57,10 @@ impl Regs for Mmio {
         // SAFETY: come sopra.
         unsafe { write_volatile(self.open.wrapping_add(at as usize) as *mut u64, v) }
     }
-    fn ring(&mut self, at: u32, v: u64) {
+    fn ring(&mut self, at: u32, v: u64, wide: bool) {
+        let bell = self.bells + at as usize;
         // SAFETY: nella prima pagina dei campanelli, mappata.
-        unsafe { write_volatile((self.bells + at as usize) as *mut u64, v) }
+        unsafe { if wide { write_volatile(bell as *mut u64, v) } else { write_volatile(bell as *mut u32, v as u32) } }
     }
     fn note(&self, line: Arguments) {
         kprintln!(&format!("[amd] {line}"));
@@ -69,10 +69,7 @@ impl Regs for Mmio {
 
 /// L'archivio coi firmware di una generazione: `rdna1/navi14_sos.bin` sta in `rdna1.tar.lzma`.
 fn unpack(file: &str) -> Vec<u8> {
-    let name = format!("{}.tar.lzma", file.split('/').next().unwrap_or(file));
-    // Fra le proprietà e i dati c'è la misura, che lì non è scritta.
-    let tar = fwbox::get(fwbox::AMD, &name).and_then(|b| lzma::apri(&[&b[..5], &b[13..]].concat(), 16 << 20).ok_or_else(|| format!("{name}: rovinato")));
-    tar.unwrap_or_else(|e| {
+    fwbox::open(fwbox::AMD, file.split('/').next().unwrap_or(file)).unwrap_or_else(|e| {
         kprintln!(&format!("[amd] firmware {e}"));
         Vec::new()
     })
@@ -85,8 +82,10 @@ pub fn init() -> bool {
             return Err(Error::Unsupported);
         }
         let cfg = |reg| pci::read(d.bus, d.dev, d.func, reg);
-        let (ram, (bells, _), (regs, bytes)) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
-        let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(bells, 4096)) else { return Err(Error::Unsupported) };
+        let (ram, second, last) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
+        // La prima GCN non ha campanelli né il BAR 5: i registri stanno nel BAR 2.
+        let (regs, bytes) = if last.1 > 0 { last } else { second };
+        let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(second.0, 4096)) else { return Err(Error::Unsupported) };
         pci::wake(d);
         let tar = OnceCell::new();
         let firmware = |file: &str| fwbox::find(tar.get_or_init(|| unpack(file)), file);

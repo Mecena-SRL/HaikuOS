@@ -264,9 +264,10 @@ tokens = {
    {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio davanti, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
    {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Il foglio dietro, menu, cartellini, biglietti e Cerca.'},
    {'name': 'alone-tessera', 'value': {n: '0 2px 6px -2px rgba(0,0,0,.6)' if n in SCURE else '0 2px 6px -2px rgba(%d,%d,%d,.3)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Tessere delle app e ritagli posati sul tavolo.'}]},
- 'durata': {'note': "Il movimento è quasi fermo: niente rimbalzi; con «Riduci il movimento» tutto vale 0.", 'tokens': [
+ 'durata': {'note': "Il movimento è quasi fermo: niente rimbalzi, tranne il foglio che cresce dall’icona; con «Riduci il movimento» tutto vale 0.", 'tokens': [
    {'name': 'durata-passaggio', 'value': '80ms', 'usage': 'Velo al passaggio del puntatore.'},
-   {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio si posa (apertura, chiusura, riduzione).'},
+   {'name': 'durata-apertura', 'value': '260ms', 'usage': 'Il foglio cresce dall\'icona (apertura e ritorno).'},
+   {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio se ne va (chiusura).'},
    {'name': 'durata-foglio', 'value': '200ms', 'usage': "Fogli che salgono: Indice, menu del telefono, biglietti; l'isola dell'app che si allunga; le Regolazioni che scendono."},
    {'name': 'durata-pagina', 'value': '420ms', 'usage': "L'Indice aperto: le tre isole crescono e si saldano in una pagina; per chiudersi 300 ms."},
    {'name': 'durata-comandi', 'value': '150ms', 'usage': "I tre cerchi al passaggio: il colore si fa più profondo e il segno si muove, avanti e indietro."},

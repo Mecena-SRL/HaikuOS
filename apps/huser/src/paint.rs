@@ -465,7 +465,7 @@ fn scroll(s: &mut State, h: Hwnd, r: Rect, clip: Rect, dx: i32, dy: i32, flags: 
     if let Some(w) = s.wnds.get_mut(t) {
         if let Some(f) = &w.surf {
             let f = f.surf();
-            let p = crate::draw::Pen { s: f, clip: &good, rop: 13, org: (0, 0) };
+            let p = crate::draw::Pen { s: f, clip: &good, rop: 13, org: (0, 0), keep: false };
             blit(&p, to, f, from, false, Mix::Rop(0xCC, &Ink::None));
         }
         w.dirty = w.dirty.or(&good.bounds());
