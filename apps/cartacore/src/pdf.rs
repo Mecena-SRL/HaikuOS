@@ -29,9 +29,9 @@ fn scritta(o: &mut Vec<u8>, x: i32, y: i32, size: i32, t: &str) {
 }
 
 impl Carta {
-    /// Il documento in PDF. `fonts`: i file TrueType del testo e dei titoli, gli stessi dello schermo
-    /// (le larghezze sono quelle date con `give`).
-    pub fn pdf(&mut self, fonts: [&[u8]; 3]) -> Vec<u8> {
+    /// Il documento in PDF. `fonts`: i file del testo, dei titoli, del passo fisso e delle famiglie installate,
+    /// gli stessi dello schermo (le larghezze sono quelle date con `give`).
+    pub fn pdf(&mut self, fonts: &[&[u8]]) -> Vec<u8> {
         // Impaginato come su uno schermo largo, al 100%; poi tutto torna com'era.
         let era = (self.t.m.w, self.pages, self.zoom);
         (self.t.m.w, self.pages, self.zoom) = (4000, Some(true), Some(100));
@@ -45,8 +45,12 @@ impl Carta {
         // 1 catalogo, 2 pagine, poi per carattere (font, descrittore, file), le immagini, e per pagina
         // (pagina, contenuto).
         // I caratteri dietro il testo scelto, i titoli (serif) e il passo fisso: tutti fino all'ultimo usato.
-        let usate = self.t.side.runs.iter().flatten().map(|&k| Self::faccia(k, false)).max().unwrap_or(0);
-        let facce = 1 + usate.max(self.lay.iter().any(|v| v.head) as usize);
+        let mut usate: Vec<usize> = self.t.side.runs.iter().flatten().map(|&k| self.faccia(k, false)).filter(|&f| f < fonts.len()).collect();
+        usate.push(0);
+        usate.extend(self.lay.iter().any(|v| v.head).then_some(1));
+        usate.sort_unstable();
+        usate.dedup();
+        let facce = usate.len();
         let figure = self.t.side.figure.len();
         let base = 3 + facce * 3 + figure;
         let mut obj = |o: &mut Vec<u8>, testa: &str, flusso: Option<&[u8]>| {
@@ -61,20 +65,22 @@ impl Carta {
         };
         obj(&mut o, "<< /Type /Catalog /Pages 2 0 R >>", None);
         let kids: String = (0..n).map(|k| format!("{} 0 R ", base + k * 2)).collect();
-        let res: String = (0..facce).map(|f| format!("/F{f} {} 0 R ", 3 + f * 3)).collect();
+        let res: String = usate.iter().enumerate().map(|(i, f)| format!("/F{f} {} 0 R ", 3 + i * 3)).collect();
         let imm: String = (0..figure).map(|i| format!("/Im{i} {} 0 R ", 3 + facce * 3 + i)).collect();
         obj(&mut o, &format!("<< /Type /Pages /Count {n} /Kids [{kids}] /MediaBox [0 0 {fw} {fh}] /Resources << /Font << {res}>> /XObject << {imm}>> >> >>"), None);
-        for f in 0..facce {
-            let nome = ["Inter", "SourceSerif4", "JetBrainsMono"][f];
+        for (i, &f) in usate.iter().enumerate() {
+            let nome = ["Inter", "SourceSerif4", "JetBrainsMono"].get(f).map_or_else(|| format!("Installato{f}"), |s| String::from(*s));
             let larghe: String = (32..=255u8)
                 .map(|c| {
                     let ch = WIN.iter().find(|w| w.0 == c).map_or(if c == 0x95 { '•' } else { c as char }, |w| w.1);
-                    format!("{} ", slot(ch).and_then(|i| self.adv[f].get(i)).map_or(500, |&w| w as u32 * 1000 / 4096))
+                    format!("{} ", slot(ch).and_then(|i| self.adv.get(f)?.get(i)).map_or(500, |&w| w as u32 * 1000 / 4096))
                 })
                 .collect();
-            obj(&mut o, &format!("<< /Type /Font /Subtype /TrueType /BaseFont /{nome} /FirstChar 32 /LastChar 255 /Widths [{larghe}] /Encoding /WinAnsiEncoding /FontDescriptor {} 0 R >>", 4 + f * 3), None);
-            obj(&mut o, &format!("<< /Type /FontDescriptor /FontName /{nome} /Flags 32 /FontBBox [-600 -300 1400 1100] /ItalicAngle 0 /Ascent 969 /Descent -242 /CapHeight 727 /StemV 80 /FontFile2 {} 0 R >>", 5 + f * 3), None);
-            obj(&mut o, &format!("<< /Length {0} /Length1 {0} >>", fonts[f].len()), Some(fonts[f]));
+            let cff = fonts[f].starts_with(b"OTTO");
+            obj(&mut o, &format!("<< /Type /Font /Subtype /TrueType /BaseFont /{nome} /FirstChar 32 /LastChar 255 /Widths [{larghe}] /Encoding /WinAnsiEncoding /FontDescriptor {} 0 R >>", 4 + i * 3), None);
+            obj(&mut o, &format!("<< /Type /FontDescriptor /FontName /{nome} /Flags 32 /FontBBox [-600 -300 1400 1100] /ItalicAngle 0 /Ascent 969 /Descent -242 /CapHeight 727 /StemV 80 /{} {} 0 R >>", if cff { "FontFile3" } else { "FontFile2" }, 5 + i * 3), None);
+            let tipo = if cff { " /Subtype /OpenType" } else { "" };
+            obj(&mut o, &format!("<< /Length {0} /Length1 {0}{tipo} >>", fonts[f].len()), Some(fonts[f]));
         }
         for i in &self.t.side.figure {
             obj(&mut o, &format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>", i.w, i.h, i.jpg.len()), Some(&i.jpg));
@@ -165,7 +171,7 @@ impl Carta {
                     let grasso = if k & RUN_B != 0 { size as f32 / 22.0 } else { 0.0 };
                     let storto = if k & RUN_I != 0 { "0.21" } else { "0" };
                     let modo = if grasso > 0.0 { 2 } else { 0 };
-                    o.extend(format!("BT /F{} {} Tf {rgb} rg {rgb} RG {grasso:.2} w {modo} Tr {grasso:.2} Tc 1 0 {storto} -1 {x} {y} Tm (", Self::faccia(k, v.head), size).bytes());
+                    o.extend(format!("BT /F{} {} Tf {rgb} rg {rgb} RG {grasso:.2} w {modo} Tr {grasso:.2} Tc 1 0 {storto} -1 {x} {y} Tm (", self.faccia(k, v.head), size).bytes());
                     for &ch in &l[a..b] {
                         let c = codice(ch);
                         if matches!(c, b'(' | b')' | b'\\') {
