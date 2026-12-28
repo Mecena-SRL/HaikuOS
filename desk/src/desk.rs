@@ -2201,6 +2201,7 @@ impl Desk {
             // Il posto fra le schede sta nei bit 21-28.
             let ord = if w.stack == 0 { 0 } else { self.wins.iter().filter(|x| x.stack == w.stack && x.ord < w.ord).count().min(255) as u32 };
             t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | (w.stack & 0xF_FFFF) << 1 | ord << 21 | if w.fissa { FISSA_BIT as u32 } else { 0 }, path);
+            t += &self.divisa_testo(w);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
@@ -2244,6 +2245,7 @@ impl Desk {
         self.space = 0;
         self.load_used(None);
         let mut back = 0;
+        let mut ultimo = None;
         let wk = self.work();
         for l in text.lines() {
             if let Some(r) = l.strip_prefix("tavoli ") {
@@ -2300,7 +2302,10 @@ impl Desk {
                 if let (Some(&k), Some(t), Some(s)) = (it.next().and_then(|k| ALL_APPS.get(k.parse::<usize>().ok()?)), it.next().and_then(|t| t.parse().ok()), it.next()) {
                     self.alarms.push((k, t, s.into()));
                 }
+            } else if let Some(r) = l.strip_prefix("diviso ") {
+                ultimo.take().into_iter().for_each(|id| self.divisa_leggi(id, r));
             } else if let Some(r) = l.strip_prefix("foglio ") {
+                ultimo = None;
                 let mut it = r.splitn(8, ' ');
                 let v: Vec<i32> = it.by_ref().take(7).filter_map(|x| x.parse().ok()).collect();
                 let (Some(path), &[sp, k, x, y, w, h, min]) = (it.next(), &v[..]) else { continue };
@@ -2327,6 +2332,7 @@ impl Desk {
                     }
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
+                    ultimo = Some(id);
                 }
             }
         }
