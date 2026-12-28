@@ -494,6 +494,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
         }
+        // La rete di Messaggi va anche a scrivania ferma.
+        crate::trama_net::tick();
         // Chiavette USB collegate o staccate: un passo per giro, a scrivania aperta.
         if !locked {
             let (gen, now_min) = (d.fs.gen, d.now_min());
@@ -570,7 +572,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
-            crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
             if let Some(v) = crate::system::files() {
@@ -742,6 +743,15 @@ fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
     haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
     haiku_desk::password_dati::set_random(crate::rng::bytes32());
+    // Prova a più macchine (`scripts/duo.py`): identità, appunti e relay li dà QEMU.
+    #[cfg(feature = "duo-test")]
+    for (nome, dati) in crate::fwcfg::file("duo-") {
+        match nome.as_str() {
+            "seme" => haiku_desk::messaggi_dati::set_random(core::array::from_fn(|i| dati[i % dati.len()])),
+            _ => d.clip = String::from_utf8_lossy(&dati).into_owned(),
+        }
+        haiku_desk::messaggi_dati::set_relay([10, 0, 2, 2], 4651);
+    }
     if !crate::kfs::ready() {
         return;
     }
@@ -868,6 +878,12 @@ fn setup_save() {
     }
     if let Some(t) = haiku_desk::messaggi_dati::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
+        #[cfg(feature = "duo-test")]
+        for r in t.lines().filter(|l| l.starts_with("M\t") || l.starts_with("C\t") || l.starts_with("X\t")) {
+            console::puts("[duo] ");
+            console::puts(r);
+            console::puts("\n");
+        }
         console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::setup::take_change() {

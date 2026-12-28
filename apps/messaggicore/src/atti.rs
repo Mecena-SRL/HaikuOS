@@ -31,7 +31,7 @@ impl Messaggi {
         self.vault.as_mut().and_then(|v| u64::from_str_radix(&v.random_id(), 16).ok()).unwrap_or(0)
     }
 
-    fn event_to(&mut self, to: &str, kind: char, id: u64, more: &str) {
+    pub(crate) fn event_to(&mut self, to: &str, kind: char, id: u64, more: &str) {
         self.push_wire(to, &format!("{MTAG}{kind}{SEP}{id:x}{SEP}{more}"));
     }
 
@@ -128,11 +128,16 @@ impl Messaggi {
         for c in self.chats.iter_mut().filter(|c| c.chan == Chan::Trama) {
             let head = c.peer.strip_prefix("g:").map(|g| (g.to_string_(), c.name.clone(), c.members.clone()));
             for m in c.msgs.iter_mut().filter(|m| m.mine && !m.wait.is_empty() && now >= m.next && now.saturating_sub(m.t) < GIVE_UP) {
-                let mut body = frame(m.id, m.reply, &m.text);
-                if let Some((g, name, members)) = &head {
-                    body = group_head(g, name, self.vault.as_ref().map(|v| v.address()).unwrap_or_default(), members) + &body;
-                }
-                due.extend(m.wait.iter().map(|w| (w.clone(), body.clone())));
+                let bodies = if m.att == 0 {
+                    let mut body = frame(m.id, m.reply, &m.text);
+                    if let Some((g, name, members)) = &head {
+                        body = group_head(g, name, self.vault.as_ref().map(|v| v.address()).unwrap_or_default(), members) + &body;
+                    }
+                    vec![body]
+                } else {
+                    self.att_out.iter().find(|a| a.0 == m.id).map(|a| a.1.clone()).unwrap_or_default()
+                };
+                due.extend(m.wait.iter().flat_map(|w| bodies.iter().map(move |b| (w.clone(), b.clone()))));
                 m.next = now + RETRY[usize::from(m.tries).min(RETRY.len() - 1)];
                 m.tries = m.tries.saturating_add(1);
             }
@@ -152,7 +157,7 @@ impl Messaggi {
     pub(crate) fn act(&mut self, what: u16) {
         let (Some(i), Some(chat)) = (self.picked, self.sel) else { return };
         let Some(m) = self.picked_msg() else { return };
-        let (id, mine, text) = (m.id, m.mine, plain(&m.text));
+        let (id, mine, text, scritto) = (m.id, m.mine, plain(&m.text), m.att == 0);
         let Some(c) = self.chat(chat) else { return };
         let to: Vec<String> = if c.members.is_empty() { vec![c.peer.clone()] } else { c.members.clone() };
         match what {
@@ -163,7 +168,7 @@ impl Messaggi {
                 (self.sel, self.page) = (None, false);
                 self.note = "Scegli a chi inoltrarlo".into();
             }
-            103 if mine && id != 0 => {
+            103 if mine && id != 0 && scritto => {
                 (self.editing, self.replying) = (Some(id), None);
                 self.compose = text;
                 self.punto = usize::MAX;

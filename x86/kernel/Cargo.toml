@@ -83,6 +83,8 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 [features]
 # La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
 scrivania-fuori = []
+# Messaggi fra più HaikuOS in QEMU (`scripts/duo.py`).
+duo-test = []
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
 # Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).

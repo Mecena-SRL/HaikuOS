@@ -85,7 +85,7 @@ impl Messaggi {
         if !self.requests.is_empty() {
             let r = [x + 10, y0, w - 20, lh + 10];
             rect(o, r, 6, ACCENT);
-            label(o, r[0], self.ty(r[1], r[3]), r[2], sm, PAPER, 1 | 4, &format!("{} richieste di Trama ›", self.requests.len()));
+            label(o, r[0], self.ty(r[1], r[3]), r[2], sm, PAPER, 1 | 4, &format!("{} {} di Trama ›", self.requests.len(), if self.requests.len() == 1 { "richiesta" } else { "richieste" }));
             self.hits.push((r, Hit::Requests));
             y0 += lh + 18;
         }

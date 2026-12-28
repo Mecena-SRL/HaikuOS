@@ -1248,6 +1248,8 @@ fn declare(d: &mut Cmds, a: &App) {
         d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
         d.verb(M_FAV as u16, if p.fav { 2 } else { 0 }, 6, b"F", b"Preferito");
         d.verb(M_EDIT as u16, if a.edit { 2 } else { 0 }, 11, b"E", b"Ritocca");
+        // Nel titolo anche «Manda a…»: è da qui che passa la graffetta di Messaggi. 48 = segno Invia.
+        d.verb(M_SEND as u16, 0, 48, b"", "Manda a…".as_bytes());
         d.verb(M_INFO as u16, if a.info > 0 { 2 } else { 0 }, 31, b"I", "Proprietà".as_bytes());
         d.verb(M_TRASH as u16, 0, 5, b"Canc", b"Nel Cestino");
     } else if a.da_racc || a.mon > 0 || a.view == ALBUMS && a.alb != usize::MAX {

@@ -14,6 +14,8 @@ use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
+const DAL_2000_AL_2026_MIN: u32 = 9497 * 1440;
+
 pub struct Messages {
     pub phone: Phone<SimModem>,
     pub c: Messaggi,
@@ -300,8 +302,13 @@ impl App for Messages {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
             self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
         }
-        let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
-        let mut changed = self.c.tick(cx.now_min);
+        // `cx.now_min` conta dal 2026 ed è l'ora di casa; il cuore conta dal 2000, la rete in UTC.
+        let now = cx.now_min + DAL_2000_AL_2026_MIN;
+        let now_s = match crate::messaggi_dati::now() {
+            0 => now as u64 * 60 + cx.time.sec as u64,
+            utc => utc,
+        };
+        let mut changed = self.c.tick(now);
         crate::messaggi_dati::publish_sync(self.c.sync_min);
         if crate::messaggi_dati::take_ghost_req() {
             self.c.ghost = !self.c.ghost;

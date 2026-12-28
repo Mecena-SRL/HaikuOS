@@ -22,7 +22,7 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(any(feature = "win-test", feature = "scrivania-fuori"))]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori", feature = "duo-test"))]
 mod fwcfg;
 mod io;
 mod pci;
