@@ -2146,6 +2146,15 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Le linee di volume, con qualche punto messo a mano (dopo la testina, sulle prime corsie).
+        d.key(Key::Char('v'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_linee");
+        for (dx, t, dy) in [(20, 0, -6), (150, 0, -6), (210, 0, 14), (330, 0, 14), (380, 0, -10), (20, 3, 12), (200, 3, -12), (420, 3, -12), (60, 5, 0), (300, 5, 16)] {
+            d.click(x + dx, y + 70 + 66 * t + dy);
+            shot(&mut d, &dir, "diapason_linee");
+        }
+        d.key(Key::Char('v'), Mods::NONE);
+        d.key(Key::Char('v'), Mods::NONE);
         // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
         // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
         d.key(Key::Char('x'), Mods::NONE);

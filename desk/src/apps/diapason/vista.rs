@@ -1,6 +1,6 @@
 //! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
 //! dice anche dove si preme (`Zona`).
-use super::{armonia, suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, CREA, MIXA, INIZIO, METRONOMO, REGISTRA, REGISTRATI, SUONA, VIVO};
+use super::{LINEE_NO, LINEE_PAN, LINEE_VOL, armonia, suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, CREA, MIXA, INIZIO, METRONOMO, REGISTRA, REGISTRATI, SUONA, VIVO};
 use crate::app::Ctx;
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
 use crate::geom::{fade, rgb, Color, Rect};
@@ -286,6 +286,12 @@ impl Diapason {
             let q = b.tendina(p, cx.icons, Rect::new(q.x - 140, br.y, 124, CAPO), AGGANCI[self.aggancio].0);
             b.destra(p, Rect::new(q.x - 80, br.y, 76, CAPO), 1, "Aggancio", b.ink2);
             self.zone.push((q, Zona::Agganci));
+            // Che cosa si tocca sulle corsie: i pezzi, o una delle due linee.
+            if br.w >= 560 && !self.facile {
+                let voci = [(None, crate::lang::tr("Pezzi")), (None, crate::lang::tr("Volume")), (None, crate::lang::tr("Direzione"))];
+                let zone = b.gruppo(p, cx.icons, Rect::new(br.x + 70, br.y + 4, 0, 24), &voci, self.auto.map_or(0, |p| 1 + p as usize));
+                self.zone.extend(zone.into_iter().zip([LINEE_NO, LINEE_VOL, LINEE_PAN].map(Zona::Voce)));
+            }
         }
 
         let old = p.clip_to(Rect::new(c.x, br.y, c.w, br.h));
@@ -383,6 +389,9 @@ impl Diapason {
             self.pezzi(p, b, t, q, &mut zone, &mut mano);
             self.sulla_traccia(p, b, t, q);
             self.linee(p, b, t, q, &mut zone);
+            if !self.facile {
+                self.automazione(p, b, t, q, &mut zone);
+            }
             p.restore(dentro);
             self.testa(cx, p, b, t, Rect::new(teste.x, q.y, teste.w, q.h), &mut zone);
         }
@@ -539,7 +548,7 @@ impl Diapason {
             p.nome(q, "Prove");
             zone.push((q, Zona::Cartella(t)));
         }
-        let v = db(tr.vol);
+        let v = db(tr.vol_at(self.testina));
         let liv = self.livello(t);
         let liv = liv[0].max(liv[1]);
         let largo = su && r.w >= 200 && !self.facile;
@@ -549,7 +558,7 @@ impl Diapason {
         if largo {
             b.destra(p, Rect::new(corsa.r(), corsa.y, 44, 18), 1, &in_db(v), b.ink2);
             let q = Rect::new(r.r() - 14 - 20, corsa.y - 1, 20, 20);
-            b.pomello(p, q.cx(), q.cy(), 7, tr.pan as f32 / 50.0);
+            b.pomello(p, q.cx(), q.cy(), 7, tr.pan_at(self.testina) as f32 / 50.0);
             zone.push((q, Zona::Pan(t)));
         }
     }
@@ -687,15 +696,15 @@ impl Diapason {
             let f = Rect::new(x, r.b() - 18 - alto, 72, alto);
             p.fill(Rect::new(r.x, f.y - 18, r.w, 1), b.giunto);
             let liv = self.livello(t);
-            zone.push((b.fader(p, f, db(tr.vol), liv, true), Zona::Cursore(t)));
+            zone.push((b.fader(p, f, db(tr.vol_at(self.testina)), liv, true), Zona::Cursore(t)));
             let cx_ = f.r() + 28;
             let grande = b.t[2] * 20 / 13;
-            p.text_ex(cx_, f.y - 2, grande, &in_db(db(tr.vol)), b.ink, Face::Ui, Weight::Regular);
+            p.text_ex(cx_, f.y - 2, grande, &in_db(db(tr.vol_at(self.testina))), b.ink, Face::Ui, Weight::Regular);
             b.testo(p, Rect::new(cx_, f.y + grande + 2, 60, 18), 0, "dB", b.ink3, false);
             let q = Rect::new(cx_, f.y + grande + 30, 30, 30);
-            b.pomello(p, q.cx(), q.cy(), 13, tr.pan as f32 / 50.0);
+            b.pomello(p, q.cx(), q.cy(), 13, tr.pan_at(self.testina) as f32 / 50.0);
             zone.push((q, Zona::Pan(t)));
-            let dove = match tr.pan {
+            let dove = match tr.pan_at(self.testina) {
                 0 => "al centro".into(),
                 v if v < 0 => format!("{} a sinistra", -v),
                 v => format!("{v} a destra"),
