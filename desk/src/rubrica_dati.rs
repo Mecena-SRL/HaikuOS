@@ -1,6 +1,7 @@
 //! La rubrica di sistema, una per persona: un testo vCard (`Contacts.vcf` in `Library`, nella casa
 //! cifrata se c'è un utente). La scrive Contatti, le altre app la leggono col permesso
 //! (docs/contatti.md). Il kernel la carica e la salva quando cambia, come la rete Wi-Fi.
+use crate::paint::Bitmap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
@@ -14,11 +15,17 @@ struct Store {
     /// Scrittura a pezzi in corso.
     new: Vec<u8>,
     dirty: bool,
+    /// Foto per nome, quadrate di `LATO`: il sistema le mette nei ritratti di ogni app.
+    foto: Vec<(String, Bitmap)>,
+    foto_dirty: bool,
 }
+
+const LATO: i32 = 96;
+const MAX_FOTO: usize = 500;
 
 #[cfg(not(test))]
 fn store() -> &'static mut Store {
-    static mut STORE: Store = Store { text: String::new(), new: Vec::new(), dirty: false };
+    static mut STORE: Store = Store { text: String::new(), new: Vec::new(), dirty: false, foto: Vec::new(), foto_dirty: false };
     // SAFETY: la scrivania gira su un solo thread.
     unsafe { &mut *addr_of_mut!(STORE) }
 }
@@ -78,6 +85,61 @@ pub fn write(off: usize, piece: &[u8]) -> bool {
     true
 }
 
+pub fn foto(nome: &str) -> Option<&'static Bitmap> {
+    store().foto.iter().find(|f| f.0 == nome).map(|f| &f.1)
+}
+
+/// La foto di `nome` da un file immagine (tagliata al centro); byte vuoti = via.
+pub fn metti_foto(nome: &str, data: &[u8]) -> bool {
+    let s = store();
+    let quadro = if data.is_empty() {
+        None
+    } else {
+        let Ok((b, _)) = crate::importa::apri(data) else { return false };
+        let l = b.w.min(b.h);
+        let (x, y) = ((b.w - l) / 2, (b.h - l) / 2);
+        let px: Vec<u32> = (y..y + l).flat_map(|r| b.px[(r * b.w + x) as usize..(r * b.w + x + l) as usize].iter().copied()).collect();
+        Some(Bitmap { w: l, h: l, px: px.into() }.downscale(LATO, LATO))
+    };
+    s.foto.retain(|f| f.0 != nome);
+    if let Some(q) = quadro.filter(|_| s.foto.len() < MAX_FOTO && !nome.contains(['\t', '\n'])) {
+        s.foto.push((nome.into(), q));
+    }
+    s.foto_dirty = true;
+    true
+}
+
+/// La persona ha cambiato nome: la foto la segue.
+pub fn rinomina_foto(da: &str, a: &str) {
+    let s = store();
+    if let Some(f) = s.foto.iter_mut().find(|f| f.0 == da) {
+        (f.0, s.foto_dirty) = (a.into(), true);
+    }
+}
+
+/// Su disco (`Contacts.photos`): una riga «nome<TAB>pixel in base64» per persona.
+pub fn foto_file() -> String {
+    store().foto.iter().map(|(n, b)| {
+        let mut z = Vec::new();
+        crate::rcache::encode(&b.px, b.w as usize, &mut z);
+        alloc::format!("{n}\t{}\n", haiku_posta::mime::b64(&z))
+    }).collect()
+}
+
+pub fn foto_load(t: &str) {
+    let s = store();
+    s.foto_dirty = false;
+    s.foto = t.lines().filter_map(|l| {
+        let (n, d) = l.split_once('\t')?;
+        let (px, _) = crate::rcache::decode(&haiku_posta::mime::unb64(d.as_bytes()), LATO as usize, LATO as usize)?;
+        Some((n.into(), Bitmap { w: LATO, h: LATO, px: px.into() }))
+    }).collect();
+}
+
+pub fn foto_change() -> Option<String> {
+    core::mem::take(&mut store().foto_dirty).then(foto_file)
+}
+
 #[cfg(test)]
 mod test {
     #[test]
@@ -88,5 +150,18 @@ mod test {
         assert!(super::write(5, b""));
         assert_eq!((super::take_change().as_deref(), super::read(2, 4096)), (Some("nuova"), b"ova".to_vec()));
         assert!(!super::write(9, b"x"));
+    }
+
+    #[test]
+    fn foto_tagliata_salvata_e_ripresa() {
+        let px: alloc::vec::Vec<u32> = (0..200 * 100).map(|i| 0xFF00_0000 | (i % 251) as u32).collect();
+        let jpeg = prisma::image::encode(&prisma::Image { w: 200, h: 100, px }, prisma::image::Format::Jpeg, 90).unwrap();
+        assert!(super::metti_foto("Ada", &jpeg) && !super::metti_foto("Bo", b"non un'immagine"));
+        let t = super::foto_change().unwrap();
+        super::foto_load(&t);
+        let f = super::foto("Ada").unwrap();
+        assert_eq!((f.w, f.h), (96, 96));
+        super::rinomina_foto("Ada", "Ada Due");
+        assert!(super::foto("Ada Due").is_some() && super::metti_foto("Ada Due", b"") && super::foto("Ada Due").is_none());
     }
 }

@@ -17,8 +17,9 @@ use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 /// Selettori della GDT del kernel.
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
-const TSS_SEL: u16 = 0x18;
-/// Selettori dell'app in ring 3 (RPL 3): dati a 0x28, codice a 64 bit a 0x30.
+const TSS_SEL: u16 = 0x40;
+/// Selettori dell'app in ring 3 (RPL 3): dati a 0x28, codice a 64 bit a 0x30, a 32 bit a 0x20. Sono gli stessi numeri di Linux
+/// e di Windows, e così le tre voci del thread (`tls`): un programma può averli scritti dentro.
 pub const USER_DS: u16 = 0x28 | 3;
 pub const USER_CS: u16 = 0x30 | 3;
 
@@ -38,11 +39,14 @@ struct Stack([u8; 16 * 1024]);
 
 static mut DF_STACK: Stack = Stack([0; 16 * 1024]);
 const TSS0: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 104 };
+type Gdt = [u64; 16];
+/// Le voci del thread: selettori 0x63, 0x6B e 0x73.
+const TLS: usize = 12;
 /// GDT e TSS del core 0, da soli in una pagina: la finestra dei programmi Linux (`linux.rs`) la mostra
 /// anche a un altro indirizzo, senza portarsi dietro altro del kernel.
 #[repr(C, align(4096))]
 pub struct Head {
-    gdt: [u64; 7],
+    gdt: Gdt,
     tss: Tss,
 }
 impl Head {
@@ -50,8 +54,13 @@ impl Head {
 }
 static mut HEAD: Head = Head::NEW;
 
-/// null, codice 64 bit, dati, TSS (16 byte), dati utente, codice utente 64 bit (DPL 3).
-const GDT0: [u64; 7] = [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0, 0x00cf_f200_0000_ffff, 0x00af_fa00_0000_ffff];
+/// null, codice 64 bit, dati, poi quelli delle app (DPL 3): codice a 32 bit, dati, codice a 64 bit. Il TSS (16 byte) lo mette `load`.
+const GDT0: Gdt = {
+    let mut g = [0; 16];
+    (g[1], g[2]) = (0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff);
+    (g[4], g[5], g[6]) = (0x00cf_fb00_0000_ffff, 0x00cf_f300_0000_ffff, 0x00af_fb00_0000_ffff);
+    g
+};
 
 /// Core logici con GDT e TSS propri (il TSS non si condivide: `ltr` lo segna occupato).
 /// Il limite è quello delle maschere di core (`haiku_sched::cores::Mask`).
@@ -59,7 +68,7 @@ pub const CPUS: usize = haiku_sched::cores::MASK_BITS;
 #[repr(C, align(16))]
 struct SmallStack([u8; 4096]);
 static mut AP_TSS: [Tss; CPUS] = [TSS0; CPUS];
-static mut AP_GDT: [[u64; 7]; CPUS] = [GDT0; CPUS];
+static mut AP_GDT: [Gdt; CPUS] = [GDT0; CPUS];
 static mut AP_DF: [SmallStack; CPUS] = [const { SmallStack([0; 4096]) }; CPUS];
 
 #[repr(C, packed)]
@@ -293,18 +302,18 @@ pub extern "C" fn exception_entry(f: &mut Frame) {
 }
 
 /// GDT con il TSS di questo core, CS/DS ricaricati, `ltr`. `df_top`: stack del double fault (IST 1).
-unsafe fn load(gdt: *mut [u64; 7], tss: *mut Tss, df_top: u64) {
+unsafe fn load(gdt: *mut Gdt, tss: *mut Tss, df_top: u64) {
     (*tss).ist[0] = df_top;
     let base = tss as u64;
     let limit = core::mem::size_of::<Tss>() as u64 - 1;
     let gdt = &mut *gdt;
-    gdt[3] = (limit & 0xffff)
+    gdt[TSS_SEL as usize / 8] = (limit & 0xffff)
         | (base & 0xff_ffff) << 16
         | 0x89 << 40 // presente, TSS a 64 bit disponibile
         | ((limit >> 16) & 0xf) << 48
         | ((base >> 24) & 0xff) << 56;
-    gdt[4] = base >> 32;
-    let gp = Pointer { limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16, base: gdt.as_ptr() as u64 };
+    gdt[TSS_SEL as usize / 8 + 1] = base >> 32;
+    let gp = Pointer { limit: (core::mem::size_of::<Gdt>() - 1) as u16, base: gdt.as_ptr() as u64 };
     asm!(
         "lgdt [{gp}]",
         // Ricarica CS con un ritorno lontano, poi i segmenti dati.
@@ -407,7 +416,7 @@ pub fn cpu() -> usize {
         return c;
     }
     let first = addr_of!(AP_GDT) as u64;
-    let size = core::mem::size_of::<[u64; 7]>() as u64;
+    let size = core::mem::size_of::<Gdt>() as u64;
     if (first..first + size * CPUS as u64).contains(&base) { ((base - first) / size) as usize } else { 0 }
 }
 
@@ -430,6 +439,19 @@ fn tss() -> *mut Tss {
     }
 }
 
+/// Le tre voci del thread che sta per girare sul core che chiama. Chi le cambia ricarica FS e GS.
+///
+/// # Safety
+/// Solo descrittori di dati del ring 3 (`haiku_cushion::Cpu::tidy`).
+pub unsafe fn tls(v: &[u64; 3]) {
+    let g = &mut *match cpu() {
+        0 => addr_of_mut!(HEAD.gdt),
+        c if crate::kpti::window() => addr_of_mut!((*crate::kpti::head(c)).gdt),
+        c => addr_of_mut!(AP_GDT[c]),
+    };
+    g[TLS..TLS + 3].copy_from_slice(v);
+}
+
 /// Stack `n` (1..=7) della IST del core che chiama.
 pub fn set_ist(n: usize, top: u64) {
     // SAFETY: come `set_rsp0`; il gate che lo usa si carica dopo.
@@ -450,12 +472,13 @@ pub fn head() -> u64 {
 /// tabelle dei programmi Linux. Dal core 0, dopo `init`.
 pub fn alias(at: u64) {
     let tss = at + core::mem::offset_of!(Head, tss) as u64;
-    let gp = Pointer { limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16, base: at };
+    let gp = Pointer { limit: (core::mem::size_of::<Gdt>() - 1) as u16, base: at };
     // SAFETY: stessa memoria di prima, vista da un altro indirizzo; `ltr` vuole il TSS segnato libero.
     unsafe {
         let g = &mut (*addr_of_mut!(HEAD)).gdt;
-        g[3] = g[3] & !(0xff_ffff << 16 | 0xff << 40 | 0xff << 56) | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
-        g[4] = tss >> 32;
+        let (lo, hi) = (TSS_SEL as usize / 8, TSS_SEL as usize / 8 + 1);
+        g[lo] = g[lo] & !(0xff_ffff << 16 | 0xff << 40 | 0xff << 56) | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
+        g[hi] = tss >> 32;
         asm!("lgdt [{}]", "ltr {:x}", in(reg) &gp, in(reg) TSS_SEL as u64);
     }
 }

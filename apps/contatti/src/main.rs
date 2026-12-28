@@ -147,6 +147,25 @@ impl haiku_contatti::Filo for Rete<'_> {
     }
 }
 
+/// Foto e nomi cambiati al sistema (op 62): è lui che le disegna nei ritratti.
+fn ritratti(out: &mut Out, c: &mut Rubrica) {
+    let mut op = |nome: &str, off: u32, pezzo: &[u8]| {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(62, 0, nome.as_bytes(), off, pezzo, &mut out.reply);
+        d.file_wait(&mut out.reply).is_some()
+    };
+    for (nome, dati) in core::mem::take(&mut c.foto) {
+        for p in dati.chunks(3800).chain(dati.is_empty().then_some(&b""[..])) {
+            if !op(&nome, dati.len() as u32, p) {
+                break;
+            }
+        }
+    }
+    for (da, a) in core::mem::take(&mut c.rinomine) {
+        op(&a, u32::MAX, da.as_bytes());
+    }
+}
+
 extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
@@ -194,6 +213,7 @@ extern "C" fn vai() -> ! {
                 }
             }
         }
+        ritratti(out, &mut c);
         if redraw {
             c.paint(&mut v);
             send(out, &v, false);
@@ -206,9 +226,25 @@ extern "C" fn vai() -> ! {
             continue;
         };
         if k & 0xFF00_0000 == K_OPEN {
-            if let Ok(s) = core::str::from_utf8(&load(out, k as u8, b"")) {
-                c.import(s);
-                keep(out, &c.save());
+            // Dal primo pezzo si vede cos'è: una foto può essere più grande della memoria dell'app.
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req(1, k as u8, b"", 0, &[], &mut out.reply);
+            let n = d.file_wait(&mut out.reply).unwrap_or(0);
+            let biglietti = out.cmds[..n].windows(11).any(|w| w == b"BEGIN:VCARD");
+            let file = if biglietti { load(out, k as u8, b"") } else { Vec::new() };
+            match core::str::from_utf8(&file) {
+                Ok(s) if biglietti => {
+                    c.import(s);
+                    keep(out, &c.save());
+                }
+                // Un'immagine: è la foto della persona aperta.
+                _ => {
+                    if let Some(n) = c.cur().map(|p| p.name.clone()) {
+                        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+                        d.req(62, k as u8, n.as_bytes(), 0, &[], &mut out.reply);
+                        c.note = if d.file_wait(&mut out.reply).is_some() { "Foto messa" } else { "Questo file non è un'immagine" }.into();
+                    }
+                }
             }
         } else if k & 0xF000_0000 != K_FILE {
             let order = c.surname;

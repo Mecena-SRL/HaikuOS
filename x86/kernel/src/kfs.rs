@@ -1659,6 +1659,13 @@ pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
         Op::Togli(id, cestino) => p.unlink(s.fs, &app_file(id, cestino)),
         Op::Dati(id) => {
             togli(p, s.fs, format!("/Library/Application Support/{id}"));
+            // Cookie e dati di un sito installato (`Storage::dentro`).
+            if let Some(h) = &s.home {
+                let (dir, capo) = (format!("{h}/Library/Web"), format!("app.{id}."));
+                for e in p.readdir(s.fs, &dir).unwrap_or_default().into_iter().filter(|e| e.name.starts_with(&capo)) {
+                    togli(p, s.fs, format!("{dir}/{}", e.name));
+                }
+            }
             Ok(())
         }
     };
@@ -1801,11 +1808,6 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
         }
         f.open(p, ds, &path, mode).ok().map(|h| h as u64)
     })?
-}
-
-/// Un file di sistema (`/sistema/…`), in sola lettura: la maniglia vale per `SERVIZIO`. Le app non ci arrivano.
-pub fn sistema_apri(path: &str) -> Option<u64> {
-    files(|f, p, ds| f.open(p, ds, path, Mode::Read).ok().map(|h| h as u64))?
 }
 
 /// Le versioni di un documento rimaste nelle copie automatiche (minuti dal 1/1/2026, contenuto): al massimo 12 e

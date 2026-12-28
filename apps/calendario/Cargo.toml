@@ -13,8 +13,9 @@ haiku-memcore = { path = "../../memcore" }
 
 [features]
 # 1 MB di heap: calendari importati lunghi (`apps/heap.rs`).
-default = ["heap-big"]
-heap-big = []
+# 8 MB: un calendario di anni coi file del server in arrivo.
+default = ["heap-largo"]
+heap-largo = []
 
 [workspace]
 

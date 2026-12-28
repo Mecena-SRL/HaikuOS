@@ -157,7 +157,7 @@ impl Cal {
         } else {
             (e.from, e.to) = (0, 0);
         }
-        e.cal = self.books.iter().position(|b| !b.hidden).unwrap_or(0) as u8;
+        e.cal = self.books.iter().position(|b| !b.hidden && !b.url.is_empty()).or_else(|| self.books.iter().position(|b| !b.hidden)).unwrap_or(0) as u8;
         (self.ed, self.finding) = (Some(Edit { e, at: 0, i: None, occ: None, series: false, who: String::new() }), false);
     }
 
@@ -253,6 +253,7 @@ impl Cal {
             e.done = !e.done;
             (e.changed, e.seq, self.dirty) = (true, e.seq + 1, true);
         }
+        self.sync_soon();
     }
 
     /// Fatto: senza titolo l'evento resta aperto.
@@ -327,6 +328,7 @@ impl Cal {
             }
         };
         (self.pick, self.dirty) = (Some(i), true);
+        self.sync_soon();
     }
 
     /// Canc: elimina l'evento scelto (o quello aperto); Ctrl+Z lo rimette. Di una ripetizione toglie quella
@@ -352,6 +354,7 @@ impl Cal {
         }
         self.note = format!("Eliminato «{title}»: Ctrl+Z lo rimette");
         (self.undo, self.pick, self.ed, self.dirty) = (Some((uid, before)), None, None, true);
+        self.sync_soon();
     }
 
     fn sel_day(&self) -> i32 {
@@ -382,6 +385,7 @@ impl Cal {
         let at = self.evs.len();
         self.evs.extend(before.into_iter().map(|e| Ev { changed: true, ..e }));
         (self.pick, self.dirty) = (Some(at), true);
+        self.sync_soon();
     }
 
     /// Tasti con un evento aperto: Tab e frecce su e giù tra i campi, destra e sinistra (e lo

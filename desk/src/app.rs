@@ -82,6 +82,8 @@ pub enum AppKind {
     Flipper,
     /// Assistente: la chat dell'IA locale; in fondo, i numeri salvati non cambiano.
     Assistente,
+    /// Il DOS in finestra (`apps/dos-finestra`): si apre da un file, fuori da `ALL_APPS`.
+    Dos,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
@@ -138,6 +140,7 @@ impl AppKind {
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
+            AppKind::Dos => "DOS",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -164,6 +167,7 @@ impl AppKind {
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
+            AppKind::Dos => AppIcon::Terminal,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -194,6 +198,7 @@ impl AppKind {
     pub fn keywords(self) -> &'static str {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
+            AppKind::Dos => "dos giochi programmi com exe",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -266,6 +271,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("pptx") || ext.eq_ignore_ascii_case("odp")) {
         AppKind::Scena
+    } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
+        AppKind::Dos
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
@@ -306,6 +313,10 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 /// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
+    // Uno zip può essere un gioco del DOS.
+    if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && estensione(name) == "zip" {
+        v.push(AppKind::Dos);
+    }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
@@ -677,6 +688,8 @@ pub struct Ctx<'a> {
     pub menu: bool,
     /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
     pub ctrl: bool,
+    /// C'è un trackpad che conta le dita: le Impostazioni ne mostrano le scelte.
+    pub trackpad: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
