@@ -221,7 +221,7 @@ pub fn app_for(k: &Kind) -> AppKind {
 pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
-        || matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("xlsx") {
+        || matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("ods")) {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena

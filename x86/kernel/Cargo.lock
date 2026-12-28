@@ -624,6 +624,7 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-griglia",
  "haiku-gui",
  "haiku-md",
  "haiku-messaggi",
@@ -673,6 +674,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-fatfs"
 version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -708,6 +712,14 @@ dependencies = [
  "haiku-gpu",
  "haiku-nvgr",
  "haiku-virtio",
+]
+
+[[package]]
+name = "haiku-griglia"
+version = "0.1.0"
+dependencies = [
+ "haiku-office",
+ "libm",
 ]
 
 [[package]]
@@ -1064,6 +1076,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-voce"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-vol"
 version = "0.1.0"
 
 [[package]]
