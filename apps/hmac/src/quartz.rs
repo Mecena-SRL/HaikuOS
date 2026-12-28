@@ -59,6 +59,14 @@ c! {
     fn CGRectInset(r: Rect, x: f64, y: f64) -> Rect { r.inset(x, y) } fn CGRectIntegral(r: Rect) -> Rect { r.whole() } fn CGRectUnion(a: Rect, b: Rect) -> Rect { a.all(b) } fn CGRectIntersection(a: Rect, b: Rect) -> Rect { a.both(b) } fn CGRectOffset(r: Rect, x: f64, y: f64) -> Rect { r.moved(x, y) }
     fn CGRectContainsPoint(r: Rect, p: Point) -> bool { r.has(p) } fn CGRectContainsRect(a: Rect, b: Rect) -> bool { a.all(b) == a.plain() } fn CGRectIntersectsRect(a: Rect, b: Rect) -> bool { !a.both(b).null() }
     fn NSUnionRect(a: Rect, b: Rect) -> Rect { if a.void() { b } else if b.void() { a } else { a.all(b) } } fn NSIntersectionRect(a: Rect, b: Rect) -> Rect { let r = a.both(b); if r.void() { rect(0.0, 0.0, 0.0, 0.0) } else { r } } fn NSIntegralRect(r: Rect) -> Rect { r.whole() }
+    fn NSDivideRect(r: Rect, a: *mut Rect, b: *mut Rect, n: f64, edge: usize) { CGRectDivide(r, a, b, n, edge as u32) }
+    fn CGRectDivide(r: Rect, a: *mut Rect, b: *mut Rect, n: f64, edge: u32) {
+        let r = CGRectStandardize(r);
+        let (n, w, h) = (n.max(0.0), r.size.w, r.size.h);
+        let (x, y) = (n.min(w), n.min(h));
+        let at = |i: f64, j: f64, w: f64, h: f64| rect(r.at.x + i, r.at.y + j, w, h);
+        (*a, *b) = match edge { 0 => (at(0.0, 0.0, x, h), at(x, 0.0, w - x, h)), 1 => (at(0.0, 0.0, w, y), at(0.0, y, w, h - y)), 2 => (at(w - x, 0.0, x, h), at(0.0, 0.0, w - x, h)), _ => (at(0.0, h - y, w, y), at(0.0, 0.0, w, h - y)) };
+    }
     fn NSEqualRects(a: Rect, b: Rect) -> bool { a == b } fn NSEqualPoints(a: Point, b: Point) -> bool { a == b } fn NSEqualSizes(a: Size, b: Size) -> bool { a == b } fn NSIsEmptyRect(r: Rect) -> bool { !(r.size.w > 0.0 && r.size.h > 0.0) } fn NSInsetRect(r: Rect, x: f64, y: f64) -> Rect { rect(r.at.x + x, r.at.y + y, r.size.w - 2.0 * x, r.size.h - 2.0 * y) }
     fn NSOffsetRect(r: Rect, x: f64, y: f64) -> Rect { r.moved(x, y) } fn NSPointInRect(p: Point, r: Rect) -> bool { r.has(p) } fn NSMouseInRect(p: Point, r: Rect, _flip: bool) -> bool { r.has(p) } fn NSContainsRect(a: Rect, b: Rect) -> bool { !b.void() && a.all(b) == a } fn NSIntersectsRect(a: Rect, b: Rect) -> bool { !a.both(b).void() }
 }
@@ -430,6 +438,12 @@ fn cover<'a>(v: impl Iterator<Item = &'a [Point]> + Clone, even: bool, hard: boo
     let (x0, y0) = (r.at.x.clamp(-1e6, 1e6) as i32, r.at.y.clamp(-1e6, 1e6) as i32);
     let k = Cover { x: x0, y: y0, w: (r.right().clamp(-1e6, 1e6) as i32) - x0, h: (r.top().clamp(-1e6, 1e6) as i32) - y0, a: None }.meet(&Cover { a: None, ..within.clone() });
     if k.w <= 0 || k.h <= 0 { return none; }
+    // Un rettangolo a punti interi è già la sua misura: è il caso di quasi tutte le finestre.
+    let mut l = v.clone();
+    if let (Some([a, b, c, d]), None) = (l.next().map(|l| if l.len() == 5 && l[0] == l[4] { &l[..4] } else { l }), l.next()) {
+        let whole = |v: f64| (v - libm::rint(v)).abs() < 1e-4;
+        if [a.x, a.y, c.x, c.y].into_iter().all(whole) && (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y || a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x) { return if within.a.is_some() { k.meet(within) } else { k }; }
+    }
     let sub = if hard { 1 } else if k.h <= 64 { 16 } else { 4 };
     let mut e: Vec<[f64; 4]> = Vec::new();
     for l in v { for (i, a) in l.iter().enumerate() { let b = l[(i + 1) % l.len()]; if a.y < b.y { e.push([a.x, a.y, b.x, b.y]); } else if b.y < a.y { e.push([b.x, b.y, -a.x, a.y]); let n = e.len() - 1; e[n] = [b.x, -1e9 - b.y, a.x, a.y]; } } }
@@ -519,9 +533,14 @@ impl Canvas {
     pub fn back(&mut self) { if let Some(s) = self.old.pop() { self.s = s; } }
     pub fn turn(&mut self, m: Affine) { self.s.m = m.then(self.s.m); }
     pub fn color(&mut self, v: [f64; 4]) { self.s.fill = Ink { v, tile: 0, model: 1 }; self.s.line = self.s.fill.clone(); }
+    /// I suoi punti si possono usare così come sono.
+    fn plain(&self) -> bool { self.form == NATIVE && (self.at as usize | self.step) & 3 == 0 }
+    /// Un pezzo di riga di una tela nella nostra forma.
+    unsafe fn row(&mut self, x: i32, y: i32, n: i32) -> &mut [u32] { core::slice::from_raw_parts_mut((self.at.add(y as usize * self.step) as *mut u32).add(x as usize), n as usize) }
     unsafe fn paint(&mut self, k: &Cover, from: From) {
         let mode = self.s.mode;
         let (al, f) = ((self.s.alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u32, self.form);
+        if let (0 | 17, 255, true, None, From::Flat(c)) = (mode, al, self.plain(), &k.a, &from) { if mode == 17 || c >> 24 == 255 { for y in k.y..k.y + k.h { self.row(k.x, y, k.w).fill(*c); } return; } }
         for y in k.y..k.y + k.h {
             let row = core::slice::from_raw_parts_mut(self.at.add(y as usize * self.step), self.step);
             for x in k.x..k.x + k.w {
@@ -600,6 +619,18 @@ impl Canvas {
         let ink = dot(self.s.fill.v);
         let tint = |c: u32| if i.stencil { part(ink, c >> 24) } else { c };
         let get = |x: i32, y: i32| d[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+        // Grande uguale e al suo posto: si copia a righe.
+        if (b.a - 1.0).abs() < 1e-6 && b.b == 0.0 && b.c == 0.0 && (b.d.abs() - 1.0).abs() < 1e-6 && k.a.is_none() && self.plain() && self.s.mode == 0 && self.s.alpha >= 1.0 && !i.stencil {
+            let at = |x: i32, y: i32| { let q = b.of(p(x as f64 + 0.5, y as f64 + 0.5)); (floor(q.x) as i32, floor(q.y) as i32) };
+            let ((x, y0), (_, y1)) = (at(k.x, k.y), at(k.x, k.y + k.h - 1));
+            if (b.x - libm::rint(b.x)).abs() < 1e-3 && (b.y - libm::rint(b.y)).abs() < 1e-3 && x >= 0 && x + k.w <= w && y0.min(y1) >= 0 && y0.max(y1) < h {
+                for y in 0..k.h {
+                    let from = &d[((if y1 < y0 { y0 - y } else { y0 + y }) * w + x) as usize..][..k.w as usize];
+                    for (q, s) in self.row(k.x, k.y + y, k.w).iter_mut().zip(from) { *q = over(*q, *s); }
+                }
+                return;
+            }
+        }
         if self.s.smooth == 1 || !i.smooth || (z - 1.0).abs() < 1e-3 && b.b == 0.0 && b.c == 0.0 && (b.x - libm::rint(b.x)).abs() < 1e-3 && (b.y - libm::rint(b.y)).abs() < 1e-3 { return self.paint(&k, From::Each(&|x, y| { let q = b.of(p(x as f64 + 0.5, y as f64 + 0.5)); tint(get(floor(q.x) as i32, floor(q.y) as i32)) })); }
         // Rimpicciolita: la media dei punti che ci cadono dentro; ingrandita: fra i quattro vicini.
         let n = (1.0 / z).clamp(1.0, 16.0);
@@ -671,6 +702,8 @@ impl Canvas {
         if matches!(self.s.text, 1 | 2 | 5 | 6) { self.line(&q); }
     }
     pub unsafe fn glyphs(&mut self, f: &text::Face, size: f64, g: &[u16], at: impl Fn(usize) -> Point) { let k = size / f.em(); for (i, &g) in g.iter().enumerate() { let a = at(i); self.glyph(&f.shape(g), sized(k, k).then(moved(a.x, a.y)).then(self.tm)); } }
+    /// L'impronta dei suoi punti: cambia se cambiano.
+    pub unsafe fn mark(&self) -> usize { let n = self.step * self.h / 8; (0..n).fold(n, |h, i| (h ^ (self.at as *const usize).add(i).read_unaligned()).rotate_left(5).wrapping_mul(0x9E37_79B9_7F4A_7C15)) }
     pub unsafe fn picture(&self) -> Ref { let f = self.form; picture(self.w, self.h, (0..self.h).flat_map(|y| { let row = core::slice::from_raw_parts(self.at.add(y * self.step), self.step); (0..self.w).map(move |x| f.get(&row[x * f.step..])) }).collect()) }
 }
 

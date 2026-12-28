@@ -22,9 +22,9 @@ const DIVIDE: usize = 0x3E0;
 /// Indirizzo del registro EOI, letto dal gestore in assembly.
 #[no_mangle]
 static mut APIC_EOI_ADDR: u64 = 0;
-/// Tick del timer dall'attivazione.
+/// Tick del timer dall'attivazione: uno per millisecondo.
 #[no_mangle]
-static APIC_TICKS: AtomicU64 = AtomicU64::new(0);
+pub static APIC_TICKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicU64 = AtomicU64::new(0);
 static PER_TICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

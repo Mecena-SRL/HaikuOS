@@ -38,6 +38,7 @@ fn battery_from_ec_fields() {
     assert_eq!(a.ec_ports(), Some((0x62, 0x66)));
     assert_eq!(a.batteries(), vec![Battery { percent: 60, state: 1, rate: 1200, remaining: 3000, full: 5000 }]);
     assert_eq!(a.ac_online(), Some(true));
+    assert_eq!(a.lid_open(), None);
     // In carica: bit 1 di B0ST.
     a.host.ram[0x34] = 2;
     assert_eq!(a.batteries()[0].state, 2);

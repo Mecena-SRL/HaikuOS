@@ -27,9 +27,9 @@ struct Ctx {
     ix: Vec<Vec<bool>>,
 }
 
-pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
+pub(crate) fn demux(b: &[u8], free: Free) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
     let mut c = Ctx::default();
-    walk(b, 0, &mut c);
+    walk(b, 0, &mut c, free)?;
     if c.tracks.is_empty() {
         return Err(Error::Corrupt);
     }
@@ -45,6 +45,7 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
         };
         // H.264/H.265 in AVI sono Annex B: si portano alla forma di MP4/Matroska
         if matches!(tracks[k].codec, Codec::H264 | Codec::H265) {
+            free.need(2 * p.data.len())?;
             let (d, idr) = nal::from_annexb(&mut tracks[k], &mut ps_sets[k], &p.data);
             (p.data, p.key) = (d, p.key || idr);
         }
@@ -53,7 +54,7 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
 }
 
 /// Visita i chunk di `b`; entra in RIFF e LIST.
-fn walk(b: &[u8], depth: u32, c: &mut Ctx) {
+fn walk(b: &[u8], depth: u32, c: &mut Ctx, free: Free) -> Result<()> {
     let mut p = 0;
     while p + 8 <= b.len() && depth < 6 {
         let id = tag4(b, p);
@@ -61,15 +62,16 @@ fn walk(b: &[u8], depth: u32, c: &mut Ctx) {
         let d = &b[p + 8..(p + 8).saturating_add(n).min(b.len())];
         match &id {
             b"RIFF" | b"LIST" => match d.get(..4) {
-                Some(b"strl") => {
+                // i numeri dei flussi hanno due cifre
+                Some(b"strl") if c.tracks.len() < 100 => {
                     c.tracks.push(Track { id: c.tracks.len() as u32, ..Default::default() });
                     c.st.push(Stream::default());
                     c.idx1.push(vec![]);
                     c.ix.push(vec![]);
-                    walk(&d[4..], depth + 1, c);
+                    walk(&d[4..], depth + 1, c, free)?;
                 }
                 Some(b"INFO") => info(&d[4..], &mut c.meta),
-                Some(_) => walk(&d[4..], depth + 1, c),
+                Some(_) => walk(&d[4..], depth + 1, c, free)?,
                 None => {}
             },
             b"strh" if !c.tracks.is_empty() => {
@@ -120,8 +122,8 @@ fn walk(b: &[u8], depth: u32, c: &mut Ctx) {
                     };
                     // un chunk vuoto (fotogramma saltato) conta per il tempo e per gli indici
                     if !d.is_empty() {
-                        c.ps.push(Packet { track: k as u32, pts, dts: pts, key: false, data: d.to_vec() });
-                        c.ci.push(s.n as usize);
+                        add(&mut c.ps, free, Packet { track: k as u32, pts, dts: pts, ..Default::default() }, d)?;
+                        free.push(&mut c.ci, s.n as usize)?;
                     }
                     (s.n, s.bytes) = (s.n + 1, s.bytes + d.len() as i64);
                 }
@@ -130,6 +132,7 @@ fn walk(b: &[u8], depth: u32, c: &mut Ctx) {
         }
         p = (p + 8).saturating_add(n + (n & 1));
     }
+    Ok(())
 }
 
 fn stream_no(id: &[u8]) -> Option<usize> {

@@ -16,11 +16,12 @@ use crate::dom::{Document, NodeId};
 use crate::font::Face;
 use crate::image::ImageCache;
 use crate::math::{cos, sin};
+use crate::mem::Limit;
 use crate::raster::Gradient;
 use crate::svg::{fx::{self, Fx}, Node, Svg};
 use crate::url::Url;
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,6 +32,8 @@ mod grid;
 mod inline;
 mod paint;
 mod table;
+
+pub use inline::part;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -191,7 +194,7 @@ impl Default for LayerSpec {
 impl LayerSpec {
     /// Prende dallo stile quello che cambia da un fotogramma all'altro.
     fn pose(&mut self, s: &ComputedStyle) {
-        let (r, spread) = (self.rect, |f: &Option<Filter>| f.as_ref().map_or(0.0, fx::spread));
+        let (r, spread) = (self.rect, |f: &Option<Filter>| f.as_ref().map_or([0.0; 4], fx::spread));
         let m = s.matrix(r.w, r.h);
         self.m = [m[0], m[1], m[2], m[3]];
         self.origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
@@ -199,7 +202,8 @@ impl LayerSpec {
         self.shift = if s.moving & 2 != 0 { (m[4], m[5]) } else { (0.0, 0.0) };
         self.opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
         let was = core::mem::replace(&mut self.filter, s.filter.filter(|f| !f.clear()));
-        self.bounds = self.bounds.inset([spread(&was) - spread(&self.filter); 4]);
+        let (was, now) = (spread(&was), spread(&self.filter));
+        self.bounds = self.bounds.inset([1, 2, 3, 0].map(|i| was[i] - now[i]));
     }
 }
 
@@ -322,7 +326,8 @@ pub struct Hit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
     pub rect: Rect,
-    pub href: String,
+    /// Indice da 1 in `Page::hrefs`.
+    pub link: u32,
     pub place: u32,
 }
 
@@ -461,6 +466,8 @@ pub struct Page {
     pub caret: bool,
     /// Misure di colonne e righe di ogni griglia.
     pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
+    /// La pagina non finisce qui, ma il resto non ci stava.
+    pub short: bool,
 }
 
 impl Page {
@@ -559,14 +566,8 @@ impl Page {
 
     /// Tutti gli elementi sotto il punto, dal più in alto.
     pub fn all_at(&self, x: f32, y: f32, v: &View) -> Vec<NodeId> {
-        let pts = self.points(x, y, v);
-        let mut out = Vec::new();
-        for h in self.hits.iter().rev().filter(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y))) {
-            if !out.contains(&h.node) {
-                out.push(h.node);
-            }
-        }
-        out
+        let (pts, mut seen) = (self.points(x, y, v), BTreeSet::new());
+        self.hits.iter().rev().filter(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y)) && seen.insert(h.node)).map(|h| h.node).collect()
     }
 
     /// Riquadro che scorre più interno sotto il punto che può ancora muoversi di `(dx, dy)`.
@@ -661,10 +662,17 @@ pub struct ApproxMeasure;
 
 impl TextMeasure for ApproxMeasure {}
 
+/// Byte che servono a `resolve`: un `data:` resta com'è.
+pub fn weight(href: &str) -> usize {
+    if href.trim_start().starts_with("data:") { href.len() } else { (href.len().min(MOST) + crate::url::LONG) * 16 }
+}
+/// Oltre due milioni di lettere non è un indirizzo, se non porta i dati con sé.
+pub const MOST: usize = 2 << 20;
 /// Indirizzo completo di una risorsa: è anche la chiave di `ImageCache`.
 pub fn resolve(base: Option<&Url>, href: &str) -> String {
     let href = href.trim();
     match base.filter(|_| !href.starts_with("data:")) {
+        Some(_) if href.len() > MOST => String::new(),
         Some(b) => b.join(href).map_or_else(|_| href.into(), |u| alloc::string::ToString::to_string(&u)),
         None => href.into(),
     }
@@ -681,6 +689,7 @@ pub struct Input<'a> {
     pub viewport: (f32, f32),
     /// Il campo in cui si sta scrivendo.
     pub focus: Option<NodeId>,
+    pub limit: Limit,
 }
 
 impl Input<'_> {
@@ -693,9 +702,18 @@ impl Input<'_> {
 /// Impagina il documento alla larghezza della finestra (px CSS). Con `sizes` riceve anche le
 /// dimensioni interne dei contenitori interrogati da `@container`.
 pub fn layout_document(i: Input, sizes: Option<&mut alloc::collections::BTreeMap<NodeId, (f32, f32)>>) -> Page {
-    let mut l = flow::Layout::new(i);
+    let limit = i.limit.part(2);
+    // solo per cominciare servono 64 byte per nodo
+    if !limit.room(i.doc.nodes.len() * 100) {
+        return Page { width: i.viewport.0, height: i.viewport.1, short: true, ..Page::default() };
+    }
+    let mut l = flow::Layout::new(Input { limit, ..i });
     let root = l.root();
+    // alla fine gli elenchi del disegno si copiano: a lui basta un quarto
+    l.i.limit = i.limit.part(4);
     let mut page = paint::paint(&mut l, root);
+    page.short = l.short || i.styles.short;
+    i.doc.toil((flow::WORK - l.left.get()) / 64);
     if let Some(s) = sizes {
         for (n, r, _) in &page.boxes {
             let Some(st) = i.styles.get(*n).filter(|s| s.container > 0) else { continue };

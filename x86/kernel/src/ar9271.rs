@@ -545,6 +545,6 @@ impl Ar9271 {
 }
 
 /// È una chiavetta AR9271?
-pub fn is(vendor: u16, product: u16) -> bool {
-    htc::USB_IDS.contains(&(vendor, product))
+pub fn is(id: (u16, u16)) -> bool {
+    htc::USB_IDS.contains(&id)
 }

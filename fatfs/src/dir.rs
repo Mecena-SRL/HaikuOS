@@ -17,7 +17,7 @@ fn date(day: u16, time: u16) -> Option<Date> {
 
 /// Nome 8.3. I byte oltre l'ASCII dipendono dalla lingua di chi ha scritto: diventano '_'.
 /// `case` = bit 3 e 4 della voce: base ed estensione in minuscolo (Windows).
-fn short(b: &[u8], case: u8) -> String {
+pub(crate) fn short(b: &[u8], case: u8) -> String {
     let part = |b: &[u8], lower: bool| -> String {
         let n = b.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1);
         b[..n].iter().map(|&c| if !(0x20..0x7F).contains(&c) { '_' } else if lower { c.to_ascii_lowercase() as char } else { c as char }).collect()
@@ -31,7 +31,7 @@ fn short(b: &[u8], case: u8) -> String {
 }
 
 /// Somma del nome 8.3 che lega le voci del nome lungo al loro file.
-fn short_sum(b: &[u8]) -> u8 {
+pub(crate) fn short_sum(b: &[u8]) -> u8 {
     b.iter().fold(0u8, |s, &c| s.rotate_right(1).wrapping_add(c))
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn fat_entries(raw: &[u8]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut parts: Vec<(u8, [u16; 13])> = Vec::new();
     let mut sum = 0;
-    for e in raw.chunks_exact(32) {
+    for (i, e) in raw.chunks_exact(32).enumerate() {
         if e[0] == 0 {
             break;
         }
@@ -79,6 +79,7 @@ pub(crate) fn fat_entries(raw: &[u8]) -> Vec<Entry> {
             continue;
         }
         let name = if sum == short_sum(&e[..11]) { long(&mut parts) } else { None };
+        let longs = if name.is_some() { parts.len() } else { 0 };
         parts.clear();
         if e[11] & LABEL != 0 || e[0] == b'.' {
             continue; // etichetta, "." e ".."
@@ -94,6 +95,7 @@ pub(crate) fn fat_entries(raw: &[u8]) -> Vec<Entry> {
             first: (le16(e, 20) as u32) << 16 | le16(e, 26) as u32,
             contiguous: false,
             valid: size,
+            slot: (i - longs, longs + 1),
         });
     }
     out
@@ -106,7 +108,7 @@ pub(crate) fn ex_label(raw: &[u8]) -> Option<String> {
 }
 
 /// Somma di controllo di un gruppo di voci (salta il proprio posto, byte 2 e 3).
-fn set_sum(set: &[u8]) -> u16 {
+pub(crate) fn set_sum(set: &[u8]) -> u16 {
     set.iter().enumerate().filter(|(i, _)| !matches!(i, 2 | 3)).fold(0u16, |s, (_, &b)| s.rotate_right(1).wrapping_add(b as u16))
 }
 
@@ -125,6 +127,7 @@ pub(crate) fn ex_entries(raw: &[u8]) -> Vec<Entry> {
             i += 32;
             continue;
         }
+        let at = i / 32;
         i += n;
         let s = &e[32..64];
         let mut u: Vec<u16> = e[64..n].chunks_exact(32).take_while(|x| x[0] == 0xC1).flat_map(|x| (0..15).map(move |k| le16(x, 2 + 2 * k))).collect();
@@ -142,6 +145,7 @@ pub(crate) fn ex_entries(raw: &[u8]) -> Vec<Entry> {
             first: le32(s, 20),
             contiguous: s[1] & 2 != 0,
             valid: le64(s, 8),
+            slot: (at, n / 32),
         });
     }
     out

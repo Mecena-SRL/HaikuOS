@@ -12,6 +12,8 @@ pub enum Cosa {
     Mouse,
     /// Tastiera, mouse o tutt'e due.
     Ingresso,
+    /// Cuffie, casse, l'auto.
+    Suono,
     /// Non lo sappiamo ancora usare.
     Altro,
 }
@@ -22,6 +24,7 @@ impl Cosa {
             Cosa::Tastiera => "Tastiera",
             Cosa::Mouse => "Mouse",
             Cosa::Ingresso => "Tastiera o mouse",
+            Cosa::Suono => "Cuffie o casse",
             Cosa::Altro => "Non ancora supportato",
         }
     }
@@ -51,6 +54,18 @@ impl Dispositivo {
             _ => tr("Si collega da solo quando è acceso e vicino").into(),
         }
     }
+}
+
+/// Un tasto delle cuffie, o il loro volume (0-1000).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tasto {
+    /// Suona o pausa.
+    Suona,
+    Ferma,
+    Avanti,
+    Indietro,
+    Volume(i32),
+    Muto,
 }
 
 /// A che punto è un abbinamento.
@@ -111,6 +126,10 @@ pub struct Radio {
     /// Sì o no al numero; `false` negli altri momenti annulla, o toglie l'esito.
     pub rispondi: fn(bool),
     pub dimentica: fn(&Id),
+    /// Va a cercare un abbinato: per le cuffie già accese, che non chiamano da sole.
+    pub collega: fn(&Id),
+    /// I tasti premuti sulle cuffie, uno alla volta.
+    pub tasto: fn() -> Option<Tasto>,
     /// Le chiavi degli abbinati, una riga l'uno, e se sono cambiate dall'ultima domanda.
     pub chiavi: fn() -> Vec<String>,
     pub cambiate: fn() -> bool,
@@ -205,6 +224,14 @@ pub fn dimentica(id: &Id) {
     }
 }
 
+pub fn collega(id: &Id) {
+    con(|r| (r.collega)(id));
+}
+
+pub fn tasto() -> Option<Tasto> {
+    store().radio.and_then(|r| (r.tasto)())
+}
+
 /// Il file: `haikubt1<TAB>spento (0 o 1)`, poi una riga per abbinato.
 pub fn load(file: &str) {
     let s = store();
@@ -251,6 +278,8 @@ mod tests {
             abbina: |_| fatto("abbina".into()),
             rispondi: |s| fatto(format!("rispondi {s}")),
             dimentica: |_| fatto("dimentica".into()),
+            collega: |_| fatto("collega".into()),
+            tasto: || None,
             chiavi: || FATTI.with_borrow(|f| f.1.clone()),
             cambiate: || false,
             ricorda: |v| FATTI.with_borrow_mut(|f| f.1 = v),

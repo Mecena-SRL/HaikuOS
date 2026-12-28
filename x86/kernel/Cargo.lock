@@ -192,6 +192,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,6 +630,8 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-grafici",
+ "haiku-griglia",
  "haiku-gui",
  "haiku-md",
  "haiku-messaggi",
@@ -634,6 +642,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-print",
  "haiku-scarta",
  "haiku-server",
  "haiku-setup",
@@ -657,7 +666,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
  "haiku-gui",
+ "haiku-linuxfs",
+ "haiku-macfs",
+ "haiku-ntfs",
+ "haiku-vol",
  "kintsugi",
 ]
 
@@ -677,8 +692,18 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
 name = "haiku-fatfs"
 version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -714,6 +739,22 @@ dependencies = [
  "haiku-gpu",
  "haiku-nvgr",
  "haiku-virtio",
+]
+
+[[package]]
+name = "haiku-grafici"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "haiku-griglia"
+version = "0.1.0"
+dependencies = [
+ "haiku-grafici",
+ "haiku-office",
+ "libm",
 ]
 
 [[package]]
@@ -783,6 +824,7 @@ dependencies = [
  "haiku-ehci",
  "haiku-elfload",
  "haiku-engine",
+ "haiku-ext",
  "haiku-fatfs",
  "haiku-fusion",
  "haiku-gpu",
@@ -792,13 +834,17 @@ dependencies = [
  "haiku-hwdb",
  "haiku-i2chid",
  "haiku-iwl",
+ "haiku-linuxfs",
+ "haiku-macfs",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",
  "haiku-net",
  "haiku-nicdrv",
+ "haiku-ntfs",
  "haiku-office",
  "haiku-pkg",
+ "haiku-print",
  "haiku-profile",
  "haiku-ps2",
  "haiku-ptp",
@@ -813,6 +859,7 @@ dependencies = [
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
+ "haiku-tbolt",
  "haiku-touch",
  "haiku-trama",
  "haiku-uac",
@@ -823,6 +870,7 @@ dependencies = [
  "haiku-usbhost",
  "haiku-uvc",
  "haiku-virtio",
+ "haiku-vol",
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
@@ -838,6 +886,20 @@ dependencies = [
  "web",
  "webpki-roots",
  "wilkanoid",
+]
+
+[[package]]
+name = "haiku-linuxfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-macfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]
@@ -874,6 +936,13 @@ dependencies = [
 [[package]]
 name = "haiku-nicdrv"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-nvgr"
@@ -928,6 +997,13 @@ name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-print"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
@@ -1045,6 +1121,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-tbolt"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-telefono"
 version = "0.1.0"
 dependencies = [
@@ -1135,6 +1215,10 @@ name = "haiku-voce"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-vol"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-vram"
 version = "0.1.0"
 
@@ -1177,6 +1261,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+ "haiku-virtio",
  "prisma",
 ]
 
@@ -1278,6 +1363,9 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "compcol",
+]
 
 [[package]]
 name = "lazy_static"

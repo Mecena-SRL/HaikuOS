@@ -1,7 +1,7 @@
 //! Registrare e scegliere. Ciò che si suona sopra il brano diventa un pezzo; suonato di nuovo nello stesso punto, le
 //! prove restano tutte nella cartella della traccia (`Track::prove`, una riga per prova) e nella traccia, la voce
 //! unica, si sente quella scelta blocco per blocco (`Region::prova`).
-use super::{monta::Pezzo, Body, Note, Region, Song, MAX_BARS, TPQ};
+use super::{monta::Pezzo, segni::VERDE, Body, Note, Region, Song, MAX_BARS, TPQ};
 use alloc::vec::Vec;
 
 /// Quando è arrivato un messaggio MIDI, in tick da cima al brano senza tornare indietro a ogni giro del ciclo.
@@ -41,7 +41,24 @@ fn suonate(colpi: &[Colpo], fine: i64) -> Vec<(i64, i64, u8, u8)> {
     v
 }
 
+/// Un giro del ciclo: da dove a dove, contando i tick senza tornare indietro, e dove comincia nel brano.
+pub(super) struct Giro {
+    pub da: i64,
+    pub a: i64,
+    pub qui: u32,
+}
+
 impl Song {
+    /// Il giro `k` di chi è partito da `da`.
+    pub(super) fn giro_n(&self, da: u32, k: i64) -> Giro {
+        match self.giro_da(da) {
+            None if k > 0 => Giro { da: i64::MAX, a: i64::MAX, qui: 0 },
+            None => Giro { da: da as i64, a: i64::MAX, qui: da },
+            Some((_, b)) if k == 0 => Giro { da: da as i64, a: b as i64, qui: da },
+            Some((a, b)) => Giro { da: b as i64 + (k - 1) * (b - a) as i64, a: b as i64 + k * (b - a) as i64, qui: a },
+        }
+    }
+
     /// Il ciclo in tick, se chi parte da `da` ci gira dentro.
     pub fn giro_da(&self, da: u32) -> Option<(u32, u32)> {
         let (a, b) = (self.cycle.0 * self.bar(), self.cycle.1 * self.bar());
@@ -51,19 +68,13 @@ impl Song {
     /// Ciò che si è suonato partendo da `da` fino a `fine`, un pezzo per giro del ciclo. Un giro in cui non si è suonato
     /// niente non è una prova; l'ultimo finisce con la battuta dell'ultima nota, non dove si è fermato.
     pub fn suonato(&self, da: u32, fine: i64, colpi: &[Colpo]) -> Vec<Region> {
-        let (bar, ciclo) = (self.bar(), self.giro_da(da));
-        // Dove comincia e finisce il giro `k`, senza tornare indietro; e nel brano.
-        let posto = |k: i64| match ciclo {
-            None => (da as i64, i64::MAX, da),
-            Some((_, b)) if k == 0 => (da as i64, b as i64, da),
-            Some((a, b)) => (b as i64 + (k - 1) * (b - a) as i64, b as i64 + k * (b - a) as i64, a),
-        };
+        let bar = self.bar();
         let mut v: Vec<Region> = Vec::new();
         let mut k = 0;
         let mut note: Vec<Note> = Vec::new();
         let mut tutte = suonate(colpi, fine).into_iter().filter(|n| n.0 >= da as i64 - TPQ as i64 / 4).peekable();
         while tutte.peek().is_some() {
-            let (a, b, qui) = posto(k);
+            let Giro { da: a, a: b, qui } = self.giro_n(da, k);
             // Fermarsi appena ricominciato il giro non è una prova.
             if k > 0 && fine - a < bar as i64 {
                 break;
@@ -90,7 +101,7 @@ impl Song {
     }
 
     /// Mette nella traccia `t` ciò che si è appena suonato. Se lì c'era già qualcosa niente va perso: diventa una prova
-    /// anche quello, e si sente l'ultima.
+    /// anche quello, e si sente l'ultima, tranne dove ce n'è già una verde.
     pub fn prova(&mut self, t: usize, mut r: Region) -> Pezzo {
         self.custodisci(t);
         let k = &mut self.tracks[t];
@@ -103,7 +114,23 @@ impl Song {
             aggiungi(&mut prove, &mut r);
         }
         k.prove = prove;
-        self.metti(t, r)
+        // Una riga può averne tenuta un'altra, lì: i colori erano suoi.
+        self.pulisci(t, r.prova, r.at, r.end());
+        let (n, da, a) = (r.prova, r.at, r.end());
+        let verdi: Vec<_> = self.tracks[t].segni.iter().filter(|s| s.voto == VERDE && s.da < a && da < s.a && self.si_sente(t, s.da, s.a) == s.prova).copied().collect();
+        let mut p = self.metti(t, r);
+        for s in verdi {
+            p = self.scegli(t, s.prova, s.da.max(da), s.a.min(a)).unwrap_or(p);
+        }
+        (t, self.tracks[t].regions.iter().position(|q| q.prova == n && q.at < a && da < q.end()).unwrap_or(p.1))
+    }
+
+    /// Fa del pezzo `p`, da solo, la prima prova di una cartella.
+    pub fn in_cartella(&mut self, (t, i): Pezzo) {
+        let k = &mut self.tracks[t];
+        if let Some(r) = k.regions.get_mut(i).filter(|r| r.prova == 0) {
+            aggiungi(&mut k.prove, r);
+        }
     }
 
     /// Ciò che si è ritoccato nella voce unica si scrive nella sua prova: cambiando prova e tornando, è ancora lì.
@@ -155,12 +182,14 @@ impl Song {
         while k.prove.last().is_some_and(Vec::is_empty) {
             k.prove.pop();
         }
+        k.segni.retain(|s| s.prova != n);
         k.regions.iter_mut().filter(|r| r.prova == n).for_each(|r| r.prova = 0);
     }
 
     /// Tiene solo ciò che si sente.
     pub fn butta_prove(&mut self, t: usize) {
         self.tracks[t].prove.clear();
+        self.tracks[t].segni.clear();
         self.tracks[t].regions.iter_mut().for_each(|r| r.prova = 0);
     }
 

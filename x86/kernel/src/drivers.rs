@@ -111,6 +111,8 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         }
         "storage-sdhci" => sdhci::probe() > 0,
         "storage-ahci" => {
+                // Prima: i dischi e le schede dietro Thunderbolt devono già esserci.
+                crate::tbolt::init();
             let n = pci::report();
             puts("[ok] PCI: ");
             put_dec(n);
@@ -168,6 +170,7 @@ pub fn boot() -> Boot {
         puts("[mk] nessuna scheda prende lo schermo: resta VBE\n");
     }
     // Tastiere, mouse, audio e rete USB: dopo la memoria. La rete entra nel registro con `nic::init`.
+    crate::mac::init();
     let n = crate::usbhid::init();
     if n > 0 {
         puts("[ok] USB HID: ");
@@ -184,6 +187,7 @@ pub fn boot() -> Boot {
     crate::usbhid::radios();
     // Wi-Fi Intel o Realtek su PCI, se non c'è già una chiavetta.
     crate::wifi::init();
+    crate::bcmwl::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Touchpad, mouse e tastiere su I2C, dichiarati in ACPI.

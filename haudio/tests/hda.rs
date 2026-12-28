@@ -1,5 +1,6 @@
 //! Il driver Intel HDA contro un controller finto con un codec come quello delle schede madri da
-//! tavolo (Realtek ALC892): cinque uscite, microfoni, linea, digitale, un miscelatore di ascolto.
+//! tavolo (Realtek ALC892): cinque uscite, microfoni, linea, digitale, un miscelatore di ascolto. Poi coi codec
+//! dei MacBook Pro del 2012-2013, com'è scritto nelle copie dei loro registri che girano fra chi usa Linux.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,9 @@ const INS: &[u8] = &[0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x14, 0x15, 0x16, 0x17]
 const JACK: u32 = 0x1_133E;
 
 /// nid, tipo e capacità, ingressi, presa, uso scritto dal BIOS.
-const ALC892: &[(u8, u32, &[u8], u32, u32)] = &[
+type Node = (u8, u32, &'static [u8], u32, u32);
+
+const ALC892: &[Node] = &[
     (0x02, 0x0000_041D, &[], 0, 0),
     (0x03, 0x0000_041D, &[], 0, 0),
     (0x04, 0x0000_041D, &[], 0, 0),
@@ -43,8 +46,96 @@ const ALC892: &[(u8, u32, &[u8], u32, u32)] = &[
     (0x26, 0x0020_010B, &[0x25, 0x0B], 0, 0),
 ];
 
+/// Cirrus CS4206: MacBook Pro 10,1 (e il 13" 10,2, inizio 2013). Altoparlanti su due convertitori, un filo del codec
+/// per ogni amplificatore, microfono digitale.
+const CS4206: &[Node] = &[
+    (0x02, 0x000D_041D, &[], 0, 0),
+    (0x03, 0x000D_041D, &[], 0, 0),
+    (0x04, 0x000D_041D, &[], 0, 0),
+    (0x05, 0x0018_051B, &[0x0C, 0x12], 0, 0),
+    (0x06, 0x0018_051B, &[0x0D, 0x0E], 0, 0),
+    (0x07, 0x0018_0791, &[0x0F], 0, 0),
+    (0x08, 0x0004_0611, &[], 0, 0),
+    (0x09, 0x0041_0581, &[0x02], 0x1C, 0x002B_4020),
+    (0x0A, 0x0041_0581, &[0x03], 0x54, 0x9010_0112),
+    (0x0B, 0x0041_0101, &[0x04], 0x50, 0x9010_0110),
+    (0x0C, 0x0041_048B, &[], 0x24, 0x4000_00F0),
+    (0x0D, 0x0041_048B, &[], 0x1764, 0x4000_00F0),
+    (0x0E, 0x0041_000B, &[], 0x20, 0x90A6_0100),
+    (0x0F, 0x0041_0681, &[], 0x24, 0x4000_00F0),
+    (0x10, 0x0041_0301, &[0x08], 0x10, 0x004B_E030),
+    (0x11, 0x00F0_0040, &[], 0, 0),
+    (0x12, 0x0041_000B, &[], 0x20, 0x4000_00F0),
+    (0x13, 0x0070_0000, &[], 0, 0),
+    (0x14, 0x0004_0611, &[], 0, 0),
+    (0x15, 0x0041_0301, &[0x14], 0x10, 0x4000_00F0),
+];
+
+/// Cirrus CS4208: MacBook Pro 11,2 (e il 13" 11,1, fine 2013).
+const CS4208: &[Node] = &[
+    (0x02, 0x000D_043D, &[], 0, 0),
+    (0x03, 0x000D_043D, &[], 0, 0),
+    (0x04, 0x000D_043D, &[], 0, 0),
+    (0x05, 0x000D_043D, &[], 0, 0),
+    (0x06, 0x0018_051B, &[0x15, 0x17, 0x19], 0, 0),
+    (0x07, 0x0018_051B, &[0x16, 0x18, 0x1A], 0, 0),
+    (0x08, 0x0018_051B, &[0x1B], 0, 0),
+    (0x09, 0x0018_051B, &[0x1C], 0, 0),
+    (0x0A, 0x0004_6631, &[], 0, 0),
+    (0x0B, 0x0004_6631, &[], 0, 0),
+    (0x0C, 0x0013_6711, &[0x1F], 0, 0),
+    (0x0D, 0x0013_6711, &[0x20], 0, 0),
+    (0x0E, 0x0004_0631, &[], 0, 0),
+    (0x0F, 0x001B_0791, &[0x22], 0, 0),
+    (0x10, 0x0040_058D, &[0x02], 0x1C, 0x002B_4020),
+    (0x11, 0x0040_0581, &[0x02], 0x54, 0x4000_00F0),
+    (0x12, 0x0040_0501, &[0x03], 0x50, 0x9010_0110),
+    (0x13, 0x0040_0501, &[0x04], 0x50, 0x9010_0112),
+    (0x14, 0x0040_0501, &[0x05], 0x50, 0x4000_00F0),
+    (0x15, 0x0040_040B, &[], 0x1720, 0x4000_00F0),
+    (0x16, 0x0040_040B, &[], 0x1720, 0x4000_00F0),
+    (0x17, 0x0040_048B, &[], 0x24, 0x4000_00F0),
+    (0x18, 0x0040_048A, &[], 0x1724, 0x00AB_9040),
+    (0x19, 0x0040_000B, &[], 0x20, 0x4000_00F0),
+    (0x1A, 0x0040_000B, &[], 0x20, 0x4000_00F0),
+    (0x1B, 0x0040_000B, &[], 0x20, 0x4000_00F0),
+    (0x1C, 0x0040_000B, &[], 0x20, 0x90A6_0100),
+    (0x1D, 0x0040_6301, &[0x0A], 0x10, 0x4000_00F0),
+    (0x1E, 0x0040_6301, &[0x0B], 0x10, 0x4000_00F0),
+    (0x1F, 0x0040_6201, &[], 0x20, 0x4000_00F0),
+    (0x20, 0x0040_6201, &[], 0x20, 0x4000_00F0),
+    (0x21, 0x0040_0381, &[0x0E], 0x14, 0x004B_E030),
+    (0x22, 0x0040_0281, &[], 0x24, 0x4000_00F0),
+    (0x23, 0x0070_0200, &[], 0, 0),
+    (0x24, 0x00F0_E2C1, &[], 0, 0),
+];
+
+/// Le stesse prese appena uscite dalla fabbrica del codec, come su un Mac il cui firmware non le ha scritte.
+const RAW4206: &[(u8, u32)] = &[(0x0A, 0x0101_40F0), (0x0B, 0x9017_00F0), (0x12, 0xB7D6_003E)];
+const RAW4208: &[(u8, u32)] = &[
+    (0x10, 0x032B_401F), (0x11, 0x9017_0010), (0x12, 0x9017_0011), (0x13, 0x9017_0012), (0x14, 0x9017_0014), (0x15, 0xB7A7_0031), (0x16, 0xB7A7_0051),
+    (0x17, 0x038B_3037), (0x18, 0x03AB_4057), (0x19, 0xB7A6_003E), (0x1A, 0xB7A6_005E), (0x1B, 0xB7A6_0070), (0x1C, 0xB7A6_0090), (0x21, 0x034B_40F0),
+];
+
+/// Un Mac: numero del codec e del computer, elementi, prese diverse da quelle in elenco, e i fili dell'amplificatore
+/// delle cuffie e degli altoparlanti.
+#[derive(Clone, Copy)]
+struct Apple {
+    id: u32,
+    board: u32,
+    nodes: &'static [Node],
+    raw: &'static [(u8, u32)],
+    wires: [u32; 2],
+}
+
+const EARLY2013: Apple = Apple { id: 0x1013_4206, board: 0x106B_2800, nodes: CS4206, raw: &[], wires: [2, 8] };
+const LATE2013: Apple = Apple { id: 0x1013_4208, board: 0x106B_5D00, nodes: CS4208, raw: &[], wires: [0, 1] };
+
 #[derive(Default)]
 struct Model {
+    apple: Option<Apple>,
+    /// Registri propri del codec: (elemento, numero) → valore.
+    own: HashMap<(u8, u32), u32>,
     now: u64,
     regs: HashMap<usize, u32>,
     /// Ultimo valore di ogni comando: (nid, comando) → dato; per i volumi la chiave ha lato e ingresso.
@@ -59,9 +150,56 @@ impl Model {
     fn r(&self, o: usize) -> u32 {
         *self.regs.get(&o).unwrap_or(&0)
     }
+    /// Le risposte di un Mac dove sono diverse.
+    fn apple(&mut self, a: Apple, nid: u8, v: u32) -> Option<u32> {
+        let node = a.nodes.iter().find(|w| w.0 == nid);
+        let (pin, input) = (node.is_some_and(|w| w.1 >> 20 & 15 == 4), node.is_some_and(|w| w.1 >> 20 & 15 == 1));
+        Some(match (v >> 8, v & 0xFF) {
+            (0xF00, 0) if nid == 0 => a.id,
+            (0xF00, 4) if nid == 1 => 0x0002_0000 | a.nodes.len() as u32,
+            // Il CS4208 non ha capacità comuni: ognuno dice le sue.
+            (0xF00, 0xA | 0xD | 0x12) if nid == 1 => 0,
+            (0xF00, 0xA) => if input { 0x001E_01F5 } else { 0x001E_07F0 },
+            (0xF00, 0xD) => if input { 0x8003_3F33 } else { 0x0027_0200 },
+            (0xF00, 0x12) => if pin { 0x8003_4242 } else { 0x8001_7F73 },
+            (0xF1C, _) if a.raw.iter().any(|r| r.0 == nid) => a.raw.iter().find(|r| r.0 == nid)?.1,
+            (0xF20, _) if nid == 1 => a.board,
+            // I registri propri: prima il numero, poi il valore, e solo se l'elaborazione è accesa.
+            (hi, _) if hi >> 8 == 5 => {
+                self.set.insert((nid, 5), v & 0xFFFF);
+                0
+            }
+            (hi, _) if hi >> 8 == 4 => {
+                assert_eq!(self.set.get(&(nid, 0x703)), Some(&1), "registro scritto a elaborazione spenta");
+                self.own.insert((nid, self.set[&(nid, 5)]), v & 0xFFFF);
+                0
+            }
+            _ => return None,
+        })
+    }
+    /// Quali prese si sentono davvero: il convertitore riceve un flusso che gira, tutta la strada è accesa e non muta,
+    /// e l'amplificatore del Mac ha corrente.
+    fn heard(&self) -> Vec<u8> {
+        let a = self.apple.unwrap();
+        let get = |nid, k| self.set.get(&(nid, k)).copied().unwrap_or(0);
+        let wire = |w: u32| w == 0 || [0x715, 0x716, 0x717].iter().all(|k| get(1, *k) & w == w);
+        let sounds = |w: &&Node| {
+            let (pin, dac) = (w.0, w.2[0]);
+            let tag = get(dac, 0x706) >> 4;
+            let run = self.started.keys().any(|sd| self.r(sd + 2) >> 4 == tag);
+            let open = |nid: u8, caps: u32| caps & 4 == 0 || self.set.get(&(nid, 0x30F0)).is_some_and(|g| g & 0x80 == 0);
+            let dac_caps = a.nodes.iter().find(|x| x.0 == dac).unwrap().1;
+            let amp = wire(a.wires[(w.4 >> 20 & 15 == 1) as usize]);
+            tag != 0 && run && get(dac, 0x706) & 15 == 0 && open(dac, dac_caps) && open(pin, w.1) && get(pin, 0x707) & 0x40 != 0 && amp
+        };
+        a.nodes.iter().filter(|w| w.1 >> 20 & 15 == 4 && w.1 & 0x200 == 0 && !w.2.is_empty()).filter(sounds).map(|w| w.0).collect()
+    }
     fn answer(&mut self, v: u32) -> u32 {
         let (nid, v) = ((v >> 20 & 0x7F) as u8, v & 0xF_FFFF);
-        let w = ALC892.iter().find(|w| w.0 == nid);
+        if let Some(r) = self.apple.and_then(|a| self.apple(a, nid, v)) {
+            return r;
+        }
+        let w = self.apple.map_or(ALC892, |a| a.nodes).iter().find(|w| w.0 == nid);
         match (v >> 8, v & 0xFF) {
             (0xF00, p) => match (nid, p) {
                 (0, 0) => 0x10EC_0892,
@@ -160,8 +298,12 @@ impl Bus for Fake {
 }
 
 fn card(plugged: &[u8]) -> (Fake, Hda) {
+    build(None, plugged)
+}
+
+fn build(apple: Option<Apple>, plugged: &[u8]) -> (Fake, Hda) {
     let f = Fake(Arc::default());
-    f.0.lock().unwrap().plugged = plugged.to_vec();
+    (f.0.lock().unwrap().plugged, f.0.lock().unwrap().apple) = (plugged.to_vec(), apple);
     let h = Hda::new(Box::new(f.clone())).expect("codec");
     (f, h)
 }
@@ -261,4 +403,81 @@ fn passa_la_prova_dei_driver() {
         h.poll()
     });
     assert!(seen && h.ports()[1].plugged);
+}
+
+const MACS: [Apple; 4] = [EARLY2013, Apple { raw: RAW4206, ..EARLY2013 }, LATE2013, Apple { raw: RAW4208, ..LATE2013 }];
+
+/// Altoparlanti, cuffie, ottica e microfoni, anche quando le prese non le ha scritte nessuno.
+#[test]
+fn riconosce_i_macbook_pro_del_2013() {
+    for m in MACS {
+        let (_, h) = build(Some(m), &[]);
+        let late = m.id == LATE2013.id;
+        assert_eq!(h.name(), if late { "Cirrus Logic CS4208" } else { "Cirrus Logic CS4206" });
+        let got: Vec<_> = h.ports().iter().map(|p| (p.input, p.kind, p.ch, p.plugged)).collect();
+        let mut want = vec![(false, Kind::Speaker, 0b10, true), (false, Kind::Headphones, 0b10, false), (false, Kind::Digital, 0b10, !late), (true, Kind::Mic, 0b10, true)];
+        if late {
+            want.push((true, Kind::Mic, 0b10, false)); // quello degli auricolari
+        }
+        assert_eq!(got, want, "{:x}", m.id);
+    }
+}
+
+/// Tutti gli altoparlanti o le cuffie, mai insieme, anche dopo la sospensione; da chiuso non resta acceso niente.
+#[test]
+fn accende_gli_amplificatori_dei_mac() {
+    for m in MACS {
+        let (f, mut h) = build(Some(m), &[]);
+        let (speakers, phones) = if m.id == LATE2013.id { (vec![0x12, 0x13], vec![0x10]) } else { (vec![0x0A, 0x0B], vec![0x09]) };
+        let heard = || f.0.lock().unwrap().heard();
+        let c = h.ports()[0].fit(Config::new(48_000, 2, Fmt::F32)).unwrap();
+        for _ in 0..2 {
+            h.open(0, c).unwrap();
+            assert_eq!(heard(), speakers, "{:x}", m.id);
+            h.open(1, c).unwrap();
+            h.close(0);
+            assert_eq!(heard(), phones, "{:x}", m.id);
+            h.close(1);
+            assert_eq!((heard(), f.0.lock().unwrap().set[&(1, 0x715)]), (vec![], 0), "{:x}", m.id);
+            // Dorme: il codec dimentica tutto.
+            let mut m = f.0.lock().unwrap();
+            (m.set, m.own, m.rp) = Default::default();
+            drop(m);
+            h.wake();
+        }
+    }
+}
+
+#[test]
+fn registra_dai_microfoni_dei_mac() {
+    for m in MACS {
+        let (f, mut h) = build(Some(m), &[0x18]);
+        let late = m.id == LATE2013.id;
+        h.open(3, h.ports()[3].fit(Config::new(48_000, 1, Fmt::S16)).unwrap()).unwrap();
+        // Convertitore, ingresso scelto, presa.
+        let (adc, sel, pin) = if late { (9, 0, 0x1C) } else { (6, 1, 0x0E) };
+        {
+            let m = f.0.lock().unwrap();
+            assert_eq!([m.set[&(adc, 0x706)], m.set[&(adc, 0x30E0 | sel)], m.set[&(pin, 0x707)], m.set[&(pin, 0x30E0)]], [0x10, 0x33, 0x20, 2]);
+            if late {
+                assert_eq!((m.own[&(0x24, 0x33)], m.own[&(0x24, 0x34)]), (1, 0x1C01));
+                continue;
+            }
+            // Il piedino diviso col filo 0 è del microfono; quello diviso col filo 1, delle cuffie, no.
+            assert_eq!(m.set[&(adc, 0x701)], 1);
+            assert_eq!(m.own[&(0x11, 4)] >> 3 & 3, 1);
+        }
+    }
+}
+
+#[test]
+fn i_mac_passano_la_prova_dei_driver() {
+    for m in [EARLY2013, LATE2013] {
+        let (f, mut h) = build(Some(m), &[]);
+        let clock = || f.now_us();
+        for port in 0..h.ports().len() {
+            let r = haudio::conform::run(&mut h, port, 20, &clock).unwrap();
+            assert!(r.tried >= 4 && r.ppm < 10_000, "{r:?}");
+        }
+    }
 }

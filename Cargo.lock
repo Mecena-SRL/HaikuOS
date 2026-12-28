@@ -168,6 +168,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -558,6 +564,18 @@ name = "haiku-appeditor"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-arc"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "compcol",
+ "hmac 0.12.1",
+ "kintsugi",
+ "sha1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "haiku-caps"
 version = "0.1.0"
 
@@ -785,6 +803,7 @@ dependencies = [
 name = "kintsugi"
 version = "0.1.0"
 dependencies = [
+ "compcol",
  "kintsugi",
 ]
 
@@ -1263,6 +1282,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]

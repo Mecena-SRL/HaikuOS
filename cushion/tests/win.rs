@@ -51,7 +51,7 @@ fn dll_e_thread() {
 #[test]
 fn plugin() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-carica-x86_64.exe")], "", None, |_| {});
-    let attesa = "manca: 0 126\nnon parte: 0 1114 0\n48 49, di nuovo la stessa: 1\nthread: 49 49, di chi: 1, plugin.dll\nschermo: 1\nda leggere: 600\n";
+    let attesa = "manca: 0 126\nnon parte: 0 1114 0\n48 49, di nuovo la stessa: 1\nthread: 49 49, di chi: 1, plugin.dll\nwinmm: 1 1 1 1\nschermo: 1\nda leggere: 600\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
@@ -113,7 +113,7 @@ fn eco() -> u16 {
 fn rete() {
     let port = eco();
     let go = |net: Option<&dyn haiku_cushion::net::Net>| {
-        let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_| {});
+        let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_, _| {});
         (r.out, r.code, r.err)
     };
     let (out, code, err) = go(Some(&Wire::new(port)));
@@ -125,8 +125,8 @@ fn rete() {
 /// Le operazioni sovrapposte (`apps/win/coda.c`).
 #[test]
 fn coda() {
-    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_| {});
-    let attesa = "1 1\n0\ncollega 0 997\ncollegato 1 5 7 0\n0\nletto 1 5 7 0\nprima\nlegge -1 997, 0 996\nmandato 1 4 7 0\nletto 1 4 7 0\ntanti 150000 150000\nevento 258 0 1 3\nannulla 1 0\nannullato 0 0 7 995\nfine 1 5 7 0\nfine 1 0 7 0\nrifiutato 0 0 9 1225\ndoppia 1 1 0 109\n";
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_, _| {});
+    let attesa = "1 1\n0\ncollega 0 997\ncollegato 1 5 7 0\n0\nletto 1 5 7 0\nprima\nlegge -1 997, 0 996\nmandato 1 4 7 0\nletto 1 4 7 0\ntanti 150000 150000\nevento 258 0 1 3\nannulla 1 0\nannullato 0 0 7 995\nfine 1 5 7 0\nfine 1 0 7 0\nrifiutato 0 0 9 1225\ndoppia 1 1 0 109\n10.1.2.3:8080 10.1.2.3:8080 10.1.2.3:0 10.1.2.3:0 127.0.0.1:0 no 127.1.2.3:0 no no no no no no no 0,1,0,0 254,2,7,443 0,1,0,0 no no 100007f\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
@@ -220,6 +220,15 @@ fn chiede() {
         }
     });
     let attesa = "zona 7 5, 7, scrivere 0\nfile 1, 1 0, errore 5\nancora 0 5\nSection, posti 1\nelevato 0, livello 2000, corto 1\nblocco 1 0 1, una volta 1 0 0000000000001230\nore 1\ncom 0 1 80010106, 3\nfilo 1 1\na0 B1 c0 d0 \n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
+}
+
+/// Quello che chiede una suite da ufficio (`apps/win/ufficio.c`): errori precisi sui percorsi, codice in un blocco qualunque, lavori in
+/// disparte, la coda, gli appunti come oggetto, che si fa vivo solo quando serve, e il tema dei controlli.
+#[test]
+fn ufficio() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-ufficio-x86_64.exe")], "", None, |_| {});
+    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
 }
 

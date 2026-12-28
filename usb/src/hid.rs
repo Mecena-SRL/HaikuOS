@@ -258,6 +258,10 @@ pub fn set1(usage: u8) -> u8 {
     match usage {
         0x04..=0x65 => T[usage as usize - 4],
         0xE0..=0xE7 => MODS[usage as usize - 0xE0],
+        // Muto e volume dalla pagina della tastiera (chi usa la pagina «consumer» non è ancora letto).
+        0x7F => 0xA0,
+        0x80 => 0xB0,
+        0x81 => 0xAE,
         _ => 0,
     }
 }

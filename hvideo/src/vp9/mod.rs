@@ -251,7 +251,7 @@ struct Pic<'a> {
 /// Decodificatore di un flusso VP9: un pacchetto (anche superframe) per chiamata, in ordine.
 pub struct Decoder {
     max: usize,
-    pool: Pool,
+    pub(crate) pool: Pool,
     refs: [Option<Arc<Frame>>; 8],
     ctx: Box<[Probs; 4]>,
     seg: Seg,
@@ -451,6 +451,7 @@ impl Decoder {
         let n = mi_cols * mi_rows;
         let same = (w, h) == (self.w, self.h);
         if !same {
+            self.pool.ask(n * (2 * size_of::<Mi>() + 10))?;
             self.own = [vec![0; n], vec![0; n]];
             self.mi = [vec![Mi::default(); n], vec![Mi::default(); n]];
             self.segs = [vec![0; n], vec![0; n]];
@@ -661,7 +662,7 @@ impl Decoder {
             }
         }
 
-        let mut cur = self.pool.take(w, h, 64);
+        let mut cur = self.pool.take(w, h, 64)?;
         let mut cnt;
         {
             let f = Arc::get_mut(&mut cur).ok_or(Corrupt)?;

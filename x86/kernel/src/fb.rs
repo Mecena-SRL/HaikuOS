@@ -7,6 +7,8 @@ use haiku_gui::icons;
 use haiku_gui::palette::ACCENTS;
 use haiku_gui::Tok;
 
+use crate::io::{inb, inw, outb, outw};
+
 // Il font 3×5 è quello del GBA (solo maiuscole, puro core).
 #[path = "../../../gba/src/font.rs"]
 mod font;
@@ -457,15 +459,37 @@ impl<'a> Canvas for Scaled<'a> {
 /// VRAM della scheda in KB, letta dal registro Bochs/QEMU (`VBE_DISPI_INDEX_VIDEO_MEMORY_64K`).
 /// `None` se la scheda non è compatibile (hardware vero: da leggere dal BAR, **da verificare**).
 pub fn vram_kb() -> Option<u32> {
-    use crate::io::{inw, outw};
-    // SAFETY: porte VBE DISPI, solo lettura di registri di identità e memoria.
+    (dispi(0) & 0xFFF0 == 0xB0C0).then(|| dispi(10) as u32 * 64).filter(|n| *n > 0)
+}
+
+/// Un registro VBE DISPI, che hanno solo le schede delle macchine virtuali (Bochs, QEMU, VirtualBox).
+fn dispi(i: u16) -> u16 {
+    // SAFETY: due porte che altrove non sono di nessuno, e rispondono 0xFFFF.
     unsafe {
-        outw(0x1CE, 0);
-        if inw(0x1CF) & 0xFFF0 != 0xB0C0 {
-            return None;
+        outw(0x1CE, i);
+        inw(0x1CF)
+    }
+}
+
+/// Larghezza, altezza, bit, acceso; poi ciò che accendere azzera: riga intera e da dove comincia.
+const MODE: [u16; 7] = [1, 2, 3, 4, 6, 8, 9];
+pub type Mode = [u16; 7];
+
+/// Il modo video di una macchina virtuale: S3 lo cancella, e il firmware non lo rimette.
+pub fn mode() -> Option<Mode> {
+    (dispi(0) & 0xFFF0 == 0xB0C0).then(|| MODE.map(dispi))
+}
+
+pub fn set_mode(m: Mode) {
+    // SAFETY: le porte che ha letto `mode`, e quelle VGA della stessa scheda.
+    unsafe {
+        for (i, v) in MODE.into_iter().zip(m) {
+            outw(0x1CE, i);
+            // Senza 0x80 accendere cancella la memoria della scheda.
+            outw(0x1CF, if i == 4 { v | 0x80 } else { v });
         }
-        outw(0x1CE, 0x0A);
-        let n = inw(0x1CF) as u32;
-        (n > 0).then_some(n * 64)
+        // Appena accesa, la parte VGA tiene lo schermo spento finché non le si dice di mostrarlo.
+        inb(0x3DA);
+        outb(0x3C0, 0x20);
     }
 }

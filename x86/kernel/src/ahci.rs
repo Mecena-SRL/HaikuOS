@@ -5,6 +5,7 @@
 //! FIS, intestazioni, PRDT, IDENTIFY, tag e motore delle richieste: atomi di `haiku_blk`.
 //! Provato solo in QEMU (`-device ahci`). Hardware reale: **da verificare**.
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use haiku_blk::ata::{self as atom, AhciCap};
 use haiku_blk::dma::prdt;
@@ -34,6 +35,8 @@ const P_SACT: usize = 0x34;
 const P_CI: usize = 0x38;
 
 const CMD_ST: u32 = 1;
+/// Alimentazione e avvio del disco (senza effetto se l'HBA non li gestisce).
+const CMD_SPIN: u32 = 1 << 1 | 1 << 2;
 const CMD_FRE: u32 = 1 << 4;
 const CMD_FR: u32 = 1 << 14;
 const CMD_CR: u32 = 1 << 15;
@@ -54,6 +57,11 @@ pub struct Port {
     /// SMART presente e acceso (IDENTIFY 82 e 85). Il driver non lo accende mai da sé.
     smart: bool,
     issued: u32,
+    hba: Mmio,
+    /// Comando e BAR5: S3 li cancella.
+    cfg: [u32; 2],
+    /// `blkdev::sleeps()` visto all'ultimo avvio della porta.
+    slept: u32,
     pci: Dev,
     offline: bool,
     info: Info,
@@ -81,7 +89,7 @@ impl Port {
         ready
     }
 
-    fn init(p: Mmio, pci: Dev) -> Result<Port, Error> {
+    fn init(p: Mmio, hba: Mmio, pci: Dev) -> Result<Port, Error> {
         let mem = Dma::new(2).ok_or(Error::Controller)?;
         let empty = haiku_blk::Text::empty();
         let port = Port {
@@ -91,6 +99,9 @@ impl Port {
             trim_blocks: 1,
             smart: false,
             issued: 0,
+            hba,
+            cfg: [4, 0x24].map(|r| pci::read(pci.bus, pci.dev, pci.func, r)),
+            slept: blkdev::sleeps(),
             pci,
             offline: false,
             info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false, trim_zeroes: false },
@@ -99,33 +110,24 @@ impl Port {
         if !port.stop() {
             return Err(Error::Timeout);
         }
-        p.w64(P_CLB, port.mem.phys);
-        p.w64(P_FB, port.mem.phys + FB_OFF);
+        port.program();
         if !port.start(1_000_000) {
             return Err(Error::Timeout);
         }
         Ok(port)
     }
 
+    /// Dove l'HBA trova comandi e FIS ricevuti. Solo a porta ferma.
+    fn program(&self) {
+        self.p.w64(P_CLB, self.mem.phys);
+        self.p.w64(P_FB, self.mem.phys + FB_OFF);
+    }
+
     /// Prepara lo slot `tag`: FIS, PRDT e intestazione. Non lo emette.
     fn build(&mut self, tag: u8, fis: &[u8; 20], write: bool, buf: u64, len: usize) -> Result<(), Error> {
-        let ct = self.mem.phys + CT_OFF + tag as u64 * CT_SIZE;
         let mut prd = [[0u32; 4]; PRDT_MAX];
         let n = if len == 0 { 0 } else { prdt(buf, len, &mut prd)? };
-        for (i, c) in fis.chunks(4).enumerate() {
-            mem_w32(ct + 4 * i as u64, u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-        }
-        for (i, e) in prd[..n].iter().enumerate() {
-            for (k, w) in e.iter().enumerate() {
-                mem_w32(ct + 0x80 + 16 * i as u64 + 4 * k as u64, *w);
-            }
-        }
-        let h = atom::cmd_header(write, n as u16, ct);
-        let at = self.mem.phys + tag as u64 * 32;
-        for (k, w) in h.iter().enumerate() {
-            mem_w32(at + 4 * k as u64, *w);
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        put(self.mem.phys, tag, fis, write, &prd[..n]);
         Ok(())
     }
 
@@ -137,6 +139,28 @@ impl Port {
         self.issued |= 1 << tag;
     }
 
+    /// COMRESET: il disco dimentica le richieste in volo. Poi `det` in PxSCTL: 0 = collegamento
+    /// libero di ripartire, 4 = spento.
+    fn comreset(&self, det: u32) {
+        let ctl = self.p.r32(P_SCTL) & !0xF;
+        self.p.w32(P_SCTL, ctl | 1);
+        let t = crate::timer::now_us() + 2_000; // almeno 1 ms
+        wait_until(10_000, || crate::timer::now_us() >= t);
+        self.p.w32(P_SCTL, ctl);
+        if det != 0 {
+            self.p.w32(P_SCTL, ctl | det);
+        }
+    }
+
+    /// Porta spenta per sempre: motori fermi, richieste in volo annullate, collegamento spento. Solo
+    /// dopo si può liberare la memoria: fermare i motori da solo non annulla una lettura già partita
+    /// (visto in QEMU: scriveva in una pagina riusata). `false`: i motori non si fermano.
+    fn halt(&self) -> bool {
+        self.stop();
+        self.comreset(4);
+        self.stop()
+    }
+
     /// Ferma la porta (azzera PxCI e PxSACT) e la riavvia. `link`: azzera anche il collegamento
     /// (COMRESET). Serve dopo un errore NCQ, perché il disco rifiuta ogni comando finché non lo si
     /// azzera (o non si legge il log 10h), e quando il disco tace. `false`: porta non ripartita.
@@ -144,15 +168,13 @@ impl Port {
         let stopped = self.stop();
         if link || !stopped {
             let p = self.p;
-            let ctl = p.r32(P_SCTL) & !0xF;
-            p.w32(P_SCTL, ctl | 1);
-            let t = crate::timer::now_us() + 2_000; // almeno 1 ms
-            wait_until(10_000, || crate::timer::now_us() >= t);
-            p.w32(P_SCTL, ctl);
+            p.w32(P_CMD, p.r32(P_CMD) | CMD_SPIN);
+            self.comreset(0);
             if !wait_until(1_000_000, || atom::link_up(p.r32(P_SSTS))) || !self.stop() {
                 return false;
             }
         }
+        self.program();
         self.issued = 0;
         self.start(if link { 10_000_000 } else { 1_000_000 })
     }
@@ -222,17 +244,29 @@ impl Recover for Port {
     fn in_flight(&self) -> bool {
         self.issued != 0
     }
+    fn stale(&self) -> bool {
+        self.slept != blkdev::sleeps()
+    }
     fn reset(&mut self) -> bool {
-        blkdev::warn("ahci: il disco non risponde, azzero il collegamento");
+        if self.stale() {
+            let d = self.pci;
+            pci::write(d.bus, d.dev, d.func, 0x24, self.cfg[1]);
+            pci::write(d.bus, d.dev, d.func, 0x04, self.cfg[0] & 0xFFFF);
+            self.hba.w32(0x04, self.hba.r32(0x04) | HBA_GHC_AE);
+            self.slept = blkdev::sleeps();
+        } else {
+            blkdev::warn("ahci: il disco non risponde, azzero il collegamento");
+        }
         self.restart(true)
     }
     fn shut(&mut self) {
         // Il bus master è di tutto il controller: si toglie solo se la porta non si ferma.
-        if !self.stop() {
+        if !self.halt() {
             blkdev::no_dma(&self.pci);
         }
         self.issued = 0;
         self.offline = true;
+        forget(self.p);
         blkdev::warn("ahci: disco fuori servizio");
     }
 }
@@ -240,10 +274,57 @@ impl Recover for Port {
 /// Prima di liberare la memoria della porta il motore dei comandi deve essere fermo.
 impl Drop for Port {
     fn drop(&mut self) {
-        if !self.stop() {
+        forget(self.p);
+        if !self.halt() {
             blkdev::no_dma(&self.pci);
         }
     }
+}
+
+/// Porte in servizio (registri, memoria della porta), per svuotarle prima di togliere corrente.
+static mut LIVE: Vec<(Mmio, u64)> = Vec::new();
+
+fn live() -> &'static mut Vec<(Mmio, u64)> {
+    // SAFETY: usata solo dal core di avvio, fuori dagli interrupt (avvio, sospensione, guasti).
+    unsafe { &mut *core::ptr::addr_of_mut!(LIVE) }
+}
+
+fn forget(p: Mmio) {
+    live().retain(|l| l.0 .0 != p.0);
+}
+
+/// Ogni disco svuota la cache, poi mette a riposo le testine. Un passo alla volta su tutti insieme.
+/// Nessun trasferimento in volo: lo slot 0 è libero.
+pub fn sleep() {
+    for cmd in [atom::FLUSH_EXT, atom::STANDBY_NOW] {
+        for &(p, mem) in live().iter() {
+            put(mem, 0, &atom::fis_h2d(cmd, 0, 0, 0, 0x40), false, &[]);
+            p.w32(P_CI, 1);
+        }
+        let done = |p: Mmio| p.r32(P_CI) & 1 == 0;
+        let failed = |p: Mmio| p.r32(P_IS) & atom::IS_ERRORS != 0;
+        if !wait_until(blkdev::IO_TIMEOUT_US, || live().iter().all(|l| done(l.0) || failed(l.0))) || live().iter().any(|l| failed(l.0)) {
+            blkdev::warn("ahci: spegnimento non confermato da un disco");
+        }
+    }
+}
+
+/// Scrive lo slot `tag` nella memoria `mem` di una porta: FIS, PRDT, intestazione.
+fn put(mem: u64, tag: u8, fis: &[u8; 20], write: bool, prd: &[[u32; 4]]) {
+    let ct = mem + CT_OFF + tag as u64 * CT_SIZE;
+    for (i, c) in fis.chunks(4).enumerate() {
+        mem_w32(ct + 4 * i as u64, u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+    }
+    for (i, e) in prd.iter().enumerate() {
+        for (k, w) in e.iter().enumerate() {
+            mem_w32(ct + 0x80 + 16 * i as u64 + 4 * k as u64, *w);
+        }
+    }
+    let h = atom::cmd_header(write, prd.len() as u16, ct);
+    for (k, w) in h.iter().enumerate() {
+        mem_w32(mem + tag as u64 * 32 + 4 * k as u64, *w);
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 /// Motore di un trasferimento: tag = slot di comando (e tag NCQ).
@@ -416,9 +497,10 @@ fn probe_one(d: Dev) -> u32 {
         if sig != atom::SIG_ATA {
             continue;
         }
-        match Port::init(p, d).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
+        match Port::init(p, hba, d).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
             Ok(port) => {
                 console::puts(if port.ncq { "[ahci] NCQ attivo\n" } else { "[ahci] senza NCQ: un comando alla volta\n" });
+                live().push((port.p, port.mem.phys));
                 blkdev::register(Box::new(port));
                 dischi += 1;
             }

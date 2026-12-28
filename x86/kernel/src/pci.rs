@@ -71,14 +71,19 @@ pub struct Dev {
     pub prog_if: u8,
 }
 
-/// Ciò che S3 cancella: comando e primi due indirizzi.
-pub fn save(d: Dev) -> [u32; 3] {
-    [4, 0x10, 0x14].map(|r| read(d.bus, d.dev, d.func, r))
+/// Le sei BAR e il comando.
+const KEEP: [u8; 7] = [0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 4];
+pub type Kept = [u32; 7];
+
+/// Ciò che S3 cancella: comando e indirizzi.
+pub fn save(d: Dev) -> Kept {
+    KEEP.map(|r| read(d.bus, d.dev, d.func, r))
 }
 
-pub fn restore(d: Dev, r: [u32; 3]) {
+pub fn restore(d: Dev, mut r: Kept) {
     // Prima gli indirizzi, poi il comando che li accende. I bit alti sono stato: scriverli lo cancella.
-    for (reg, v) in [(0x10, r[1]), (0x14, r[2]), (4, r[0] & 0xFFFF)] {
+    r[6] &= 0xFFFF;
+    for (reg, v) in KEEP.into_iter().zip(r) {
         write(d.bus, d.dev, d.func, reg, v);
     }
 }

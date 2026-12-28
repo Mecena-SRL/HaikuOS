@@ -69,20 +69,13 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
-# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Wi-Fi Intel e Realtek (chiusi: SOURCE.md in
-# firmware/iwlwifi e firmware/rtw89). Quelli Wi-Fi viaggiano in .xz: il kernel li apre e ne controlla l'impronta.
-# In tutto al massimo `FW_MAX` (loader.asm e mem.rs). Il disco BIOS non cambia.
-FW_DIRS=(ath9k_htc amdgpu nvidia iwlwifi rtw89)
-for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; done
+# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
+# Wi-Fi Intel e Realtek (SOURCE.md in firmware/iwlwifi e firmware/rtw89). Il disco BIOS non cambia.
+FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi nvidia rtw89)
+(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} +)
 # Il driver Realtek è scritto a partire da codice BSD-3-Clause: l'avviso viaggia col sistema.
 cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
-rm -rf build/fw && mkdir build/fw
-for d in "${FW_DIRS[@]}"; do cp -r ../firmware/$d build/fw/; done
-find build/fw/iwlwifi build/fw/rtw89 -type f ! -name 'LICEN*' ! -name '*.md' -exec xz -9e -T1 {} +
-tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/nvfw.tar -C build/fw --exclude='*.md' "${FW_DIRS[@]}"
-# Oltre il limite il loader salta il modulo senza dirlo: niente Wi-Fi né GPU.
-[ "$(stat -c %s build/nvfw.tar)" -le $((0x800000)) ] || { echo "nvfw.tar troppo grande per il loader"; exit 1; }
+bash scripts/mkfw.sh build/nvfw.tar "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp build/kernel.lz4 build/esp/boot/kernel.bin
@@ -97,6 +90,10 @@ if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
 fi
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
+# Il loader salterebbe un modulo più grande del suo posto (`FW_MAX`, `UC_MAX` in loader.asm).
+for m in "nvfw.tar 0xf00000" "ucode.tar 0x800000"; do
+    [ "$(stat -c %s "build/esp/boot/${m% *}")" -le $((${m#* })) ] || { echo "${m% *} troppo grande per il loader"; exit 1; }
+done
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
@@ -105,9 +102,9 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
-# I firmware restano fuori (c'è solo la firma): sono già in memoria col modulo "nvfw", l'installer li prende da lì.
+# I firmware sono già in memoria col loro modulo: l'installer li prende da lì.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - --exclude=boot/nvfw.tar -C build/esp BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - -C build/esp --exclude=boot/nvfw.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
 [ "$(stat -c %s build/iso/boot/inst.tgz)" -le $((0x1c00000)) ] || { echo "inst.tgz troppo grande per il loader"; exit 1; }
 cp build/esp/boot/ucode.tar build/iso/boot/

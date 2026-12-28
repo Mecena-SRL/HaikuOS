@@ -39,24 +39,6 @@ pub fn untar(t: &[u8]) -> Vec<(&str, &[u8])> {
     v
 }
 
-/// Aggiunge in fondo a un tar un file che ha viaggiato per conto suo (i firmware, già in memoria:
-/// due volte non starebbero nella zona riservata all'archivio).
-pub fn graft(tar: &mut Vec<u8>, name: &str, data: &[u8]) {
-    let mut o = 0;
-    while let Some(h) = tar.get(o..o + 512).filter(|h| h[0] != 0) {
-        let size = core::str::from_utf8(&h[124..136]).ok().and_then(|s| usize::from_str_radix(s.trim_matches(['\0', ' ']), 8).ok()).unwrap_or(0);
-        o += 512 + size.div_ceil(512) * 512;
-    }
-    let mut h = [0u8; 512];
-    h[..name.len()].copy_from_slice(name.as_bytes());
-    h[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
-    h[156] = b'0';
-    tar.truncate(o);
-    tar.extend_from_slice(&h);
-    tar.extend_from_slice(data);
-    tar.resize(tar.len().next_multiple_of(512) + 1024, 0);
-}
-
 /// Lingua e primo utente scelti nell'installer. Senza nome non si scrive nulla: al primo avvio
 /// resta l'amministratore senza password da proteggere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,8 +177,7 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
 /// da togliere a un altro sistema se in «accanto» non c'è spazio libero (0 = il solito).
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
-    let files = untar(tar);
+pub fn install(d: &Dev, files: &[(&str, &[u8])], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
     }
@@ -229,7 +210,7 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take:
         on_efi.push((slots::ENV, &env));
     }
     fat32::write_files(d, esp, &on_efi).map_err(|e| format!("EFI: {e:?}"))?;
-    bios_boot(d, &v, &files)?;
+    bios_boot(d, &v, files)?;
     if auto {
         let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
         let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);

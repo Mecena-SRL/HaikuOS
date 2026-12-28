@@ -7,10 +7,20 @@
 //! Non implementati: parsing di frammenti (`innerHTML`), `document.write`, codifiche diverse da UTF-8
 //! (lo sniffing e la decodifica spettano a chi chiama).
 
-use super::tokenizer::{Attribute, State, Token, Tokenizer};
+use super::tokenizer::{Attribute, State, Token, Tokenizer, ATTRS};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use crate::mem::{Free, EACH};
 use alloc::string::String;
 use alloc::vec::Vec;
+
+/// Più in fondo di così gli elementi diventano fratelli, come in Chromium.
+const DEEP: usize = 512;
+/// Con tanti elementi aperti un altro tag non conta.
+const OPEN: usize = 1024;
+/// Elementi di formattazione che si riaprono in ogni paragrafo.
+const AGAIN: usize = 256;
+/// Passi nelle pile (di pochi nanosecondi): una pagina fatta apposta ne chiede il quadrato della sua lunghezza.
+const WORK: i64 = 1 << 28;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -52,10 +62,20 @@ pub fn parse(input: &str) -> Document {
 
 /// Come [`parse`] per una pagina con gli script accesi: quello che sta in `<noscript>` è solo testo.
 pub fn parse_live(input: &str) -> Document {
+    parse_within(input, true, Free::default())
+}
+
+/// Come [`parse`] o [`parse_live`], finché c'è memoria: una pagina che non ci sta resta a metà (`Document::short`).
+pub fn parse_within(input: &str, scripts: bool, free: Free) -> Document {
+    read(input, scripts, free).0
+}
+
+/// Come [`parse_within`], e quanto lavoro è costato (per il conto dello script che lo chiede).
+pub(crate) fn read(input: &str, scripts: bool, free: Free) -> (Document, usize) {
     let mut b = Builder::new(input);
-    b.scripts = true;
+    (b.scripts, b.free) = (scripts, free);
     b.run();
-    b.doc
+    (b.doc, input.len() / 4 + b.work)
 }
 
 /// Come [`parse`], restituendo anche il numero di errori di costruzione dell'albero.
@@ -66,8 +86,8 @@ pub fn parse_with_errors(input: &str) -> (Document, usize) {
     (b.doc, errs)
 }
 
-struct Builder {
-    tok: Tokenizer,
+struct Builder<'a> {
+    tok: Tokenizer<'a>,
     doc: Document,
     mode: Mode,
     original_mode: Mode,
@@ -79,11 +99,14 @@ struct Builder {
     frameset_ok: bool,
     foster: bool,
     skip_lf: bool,
-    pending_table_text: Vec<char>,
+    pending_table_text: String,
     errors: usize,
     stopped: bool,
     /// Gli script della pagina partiranno.
     scripts: bool,
+    free: Free,
+    /// Il lavoro fatto, in passi di script.
+    work: usize,
 }
 
 // --- Categorie di elementi ---------------------------------------------------------------------
@@ -231,8 +254,8 @@ fn doctype_quirks(name: &Option<String>, public: &Option<String>, system: &Optio
     QuirksMode::NoQuirks
 }
 
-impl Builder {
-    fn new(input: &str) -> Self {
+impl<'a> Builder<'a> {
+    fn new(input: &'a str) -> Self {
         Self {
             tok: Tokenizer::new(input),
             doc: Document::new(),
@@ -246,15 +269,17 @@ impl Builder {
             frameset_ok: true,
             foster: false,
             skip_lf: false,
-            pending_table_text: Vec::new(),
+            pending_table_text: String::new(),
             errors: 0,
             stopped: false,
             scripts: false,
+            free: Free::default(),
+            work: 0,
         }
     }
 
     fn run(&mut self) {
-        while !self.stopped {
+        while !self.stopped && self.doc.fuel.get() > -WORK {
             self.tok.allow_cdata = self.adjusted_current().map_or(false, |n| self.ns(n) != Namespace::Html);
             let t = self.tok.next_token();
             if self.skip_lf {
@@ -263,16 +288,24 @@ impl Builder {
                     continue;
                 }
             }
+            if self.open.len() > OPEN && matches!(t, Token::StartTag { .. }) {
+                continue;
+            }
             let eof = t == Token::Eof;
             self.dispatch(t);
             if eof {
                 break;
             }
         }
+        self.work = self.doc.fuel.replace(0).unsigned_abs() as usize / 16;
     }
 
     fn err(&mut self) {
         self.errors += 1;
+    }
+
+    fn spend(&self, n: usize) {
+        self.doc.toil(n);
     }
 
     // --- Accesso ai nodi ----------------------------------------------------------------------
@@ -300,7 +333,7 @@ impl Builder {
     fn is_special(&self, n: NodeId) -> bool {
         let e = self.el(n);
         match e.ns {
-            Namespace::Html => SPECIAL.contains(&e.name.as_str()),
+            Namespace::Html => SPECIAL.binary_search(&e.name.as_str()).is_ok(),
             Namespace::MathMl => matches!(e.name.as_str(), "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
             Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
         }
@@ -318,7 +351,15 @@ impl Builder {
         self.current()
     }
 
+    fn is_open(&self, n: NodeId) -> bool {
+        self.open.iter().rev().any(|&k| {
+            self.spend(1);
+            k == n
+        })
+    }
+
     fn in_open(&self, name: &str) -> bool {
+        self.spend(self.open.len());
         self.open.iter().any(|&n| self.is_html(n, name))
     }
 
@@ -346,6 +387,7 @@ impl Builder {
 
     fn in_scope_where(&self, scope: Scope, pred: impl Fn(&Self, NodeId) -> bool) -> bool {
         for &n in self.open.iter().rev() {
+            self.spend(1);
             if pred(self, n) {
                 return true;
             }
@@ -370,6 +412,7 @@ impl Builder {
     fn insertion_place(&self, override_target: Option<NodeId>) -> (NodeId, Option<NodeId>) {
         let target = override_target.unwrap_or_else(|| self.cur());
         let (parent, before) = if self.foster && self.is_html_in(target, &["table", "tbody", "tfoot", "thead", "tr"]) {
+            self.spend(self.open.len() * 2);
             let last_template = self.open.iter().rposition(|&n| self.is_html(n, "template"));
             let last_table = self.open.iter().rposition(|&n| self.is_html(n, "table"));
             match (last_template, last_table) {
@@ -401,6 +444,9 @@ impl Builder {
     }
 
     fn create_element(&mut self, name: &str, ns: Namespace, attrs: Vec<Attribute>) -> NodeId {
+        if !self.free.room(self.doc.nodes.len() * EACH) {
+            (self.stopped, self.doc.short) = (true, true);
+        }
         let id = self.doc.create(NodeData::Element(Element {
             name: String::from(name),
             ns,
@@ -415,7 +461,10 @@ impl Builder {
     }
 
     fn insert_element(&mut self, name: &str, ns: Namespace, attrs: Vec<Attribute>) -> NodeId {
-        let place = self.insertion_place(None);
+        let mut place = self.insertion_place(None);
+        if let (Some(up), true, None) = (self.doc.parent(place.0), self.open.len() > DEEP, place.1) {
+            place.0 = up;
+        }
         let id = self.create_element(name, ns, attrs);
         self.insert_at(place, id);
         self.open.push(id);
@@ -433,7 +482,7 @@ impl Builder {
         }
         let kids = self.doc.children(parent);
         let prev = match before {
-            Some(b) => kids.iter().position(|&k| k == b).and_then(|i| i.checked_sub(1)).map(|i| kids[i]),
+            Some(b) => kids.iter().rposition(|&k| k == b).and_then(|i| i.checked_sub(1)).map(|i| kids[i]),
             None => kids.last().copied(),
         };
         if let Some(p) = prev {
@@ -512,6 +561,7 @@ impl Builder {
             match e {
                 Afe::Marker => break,
                 Afe::El(_, n2, a2) => {
+                    self.spend(1 + attrs.len());
                     if n2 == name && a2.len() == attrs.len() && a2.iter().all(|a| attrs.contains(a)) {
                         same.push(i);
                     }
@@ -520,6 +570,8 @@ impl Builder {
         }
         if same.len() >= 3 {
             self.afe.remove(*same.last().unwrap());
+        } else if self.afe.len() >= AGAIN {
+            self.afe.remove(0);
         }
         self.afe.push(Afe::El(n, String::from(name), attrs));
     }
@@ -528,14 +580,14 @@ impl Builder {
         let Some(last) = self.afe.last() else { return };
         match last {
             Afe::Marker => return,
-            Afe::El(n, ..) if self.open.contains(n) => return,
+            Afe::El(n, ..) if self.is_open(*n) => return,
             _ => {}
         }
         let mut i = self.afe.len() - 1;
         while i > 0 {
             match &self.afe[i - 1] {
                 Afe::Marker => break,
-                Afe::El(n, ..) if self.open.contains(n) => break,
+                Afe::El(n, ..) if self.is_open(*n) => break,
                 _ => i -= 1,
             }
         }
@@ -567,6 +619,7 @@ impl Builder {
             return true;
         }
         for _outer in 0..8 {
+            self.spend(self.open.len());
             // Elemento di formattazione: l'ultimo con quel nome dopo l'ultimo marcatore.
             let mut fe_idx = None;
             for (i, e) in self.afe.iter().enumerate().rev() {
@@ -1109,7 +1162,7 @@ impl Builder {
                 let html = self.open[0];
                 let e = self.doc.element_mut(html).unwrap();
                 for a in attrs {
-                    if e.attr(&a.name).is_none() {
+                    if e.attrs.len() < ATTRS && e.attr(&a.name).is_none() {
                         e.attrs.push(a);
                     }
                 }
@@ -1126,7 +1179,7 @@ impl Builder {
                 let body = self.open[1];
                 let e = self.doc.element_mut(body).unwrap();
                 for a in attrs {
-                    if e.attr(&a.name).is_none() {
+                    if e.attrs.len() < ATTRS && e.attr(&a.name).is_none() {
                         e.attrs.push(a);
                     }
                 }
@@ -1489,6 +1542,7 @@ impl Builder {
 
     fn any_other_end_tag(&mut self, name: &str) {
         for i in (0..self.open.len()).rev() {
+            self.spend(8);
             let node = self.open[i];
             if self.is_html(node, name) {
                 self.generate_implied_end_tags(Some(name));
@@ -1614,15 +1668,15 @@ impl Builder {
             Token::Char(c) => self.pending_table_text.push(c),
             t => {
                 let chars = core::mem::take(&mut self.pending_table_text);
-                if chars.iter().any(|&c| !is_ws(c)) {
+                if chars.chars().any(|c| !is_ws(c)) {
                     self.err();
                     self.foster = true;
-                    for c in chars {
+                    for c in chars.chars() {
                         self.in_body(Token::Char(c));
                     }
                     self.foster = false;
                 } else {
-                    for c in chars {
+                    for c in chars.chars() {
                         self.insert_char(c);
                     }
                 }

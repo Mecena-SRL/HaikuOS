@@ -182,6 +182,7 @@ class! { NSFileManager: NSObject;
     - "removeFileAtPath:handler:"(_o, p: Ref, _h: Ref) -> bool { remove(&string(p)).is_ok() }
     - "moveItemAtPath:toPath:error:"(_o, a: Ref, b: Ref, err: *mut Ref) -> bool { let b = string(b); went(shift(&string(a), &b), err, &b) }
     - "moveItemAtURL:toURL:error:"(_o, a: Ref, b: Ref, err: *mut Ref) -> bool { let b = place(b); went(shift(&place(a), &b), err, &b) }
+    - "copyPath:toPath:handler:"(o, a: Ref, b: Ref, _h: Ref) -> bool { send!(o, "copyItemAtPath:toPath:error:", a, b, 0usize => bool) } - "movePath:toPath:handler:"(o, a: Ref, b: Ref, _h: Ref) -> bool { send!(o, "moveItemAtPath:toPath:error:", a, b, 0usize => bool) }
     - "copyItemAtPath:toPath:error:"(_o, a: Ref, b: Ref, err: *mut Ref) -> bool { let b = string(b); went(copy(&string(a), &b), err, &b) }
     - "copyItemAtURL:toURL:error:"(_o, a: Ref, b: Ref, err: *mut Ref) -> bool { let b = place(b); went(copy(&place(a), &b), err, &b) }
     - "replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:"(_o, a: Ref, b: Ref, _n: Ref, _h: usize, out: *mut Ref, err: *mut Ref) -> bool { if !out.is_null() { *out = a; } let (a, b) = (place(a), place(b)); let _ = remove(&a); went(shift(&b, &a), err, &a) }
@@ -299,7 +300,7 @@ class! { NSBundle: NSObject, 1;
     - "bundleURL"(o) -> Ref { auto(file_url(pack(o).path.as_bytes(), true)) }
     - "resourcePath"(o) -> Ref { words(&inner(&pack(o).path, "Resources")) }
     - "resourceURL"(o) -> Ref { auto(file_url(inner(&pack(o).path, "Resources").as_bytes(), true)) }
-    - "executablePath"(o) -> Ref { words(&pack(o).exe) }
+    - "executableArchitectures"(_o) -> Ref { listing([number(0x0100_0007)]) } - "executablePath"(o) -> Ref { words(&pack(o).exe) }
     - "executableURL"(o) -> Ref { auto(file_url(pack(o).exe.as_bytes(), false)) }
     - "privateFrameworksPath"(o) -> Ref { words(&inner(&pack(o).path, "Frameworks")) }
     - "sharedSupportPath"(o) -> Ref { words(&inner(&pack(o).path, "SharedSupport")) }

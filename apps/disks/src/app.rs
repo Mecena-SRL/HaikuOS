@@ -135,7 +135,7 @@ pub fn rows(v: &View) -> Vec<Row> {
 }
 
 /// Formati proposti nelle finestre di dialogo.
-pub const FORMATS: [&str; 4] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "Nessuno"];
+pub const FORMATS: [&str; 9] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "Nessuno"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -170,6 +170,8 @@ pub enum Dialog {
     ConfirmInit,
     /// Rapporto (primo soccorso, errori): righe di testo.
     Report(Vec<String>),
+    /// Rapporto con guasti riparabili: si ripara solo dopo conferma.
+    Repair(Vec<String>, Vec<Guid>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +276,11 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
         0 => Format::Kintsugi { compress: true, passphrase: None },
         1 => Format::Kintsugi { compress: true, passphrase: Some(pass.to_string()) },
         2 => Format::Fat32 { label: name.chars().take(11).collect() },
+        3 => Format::ExFat { label: name.chars().take(11).collect() },
+        4 => Format::Ntfs { label: name.chars().take(32).collect() },
+        5 => Format::Ext4 { label: name.chars().take(16).collect() },
+        6 => Format::Btrfs { label: name.chars().filter(|&c| c != '/').collect() },
+        7 => Format::HfsPlus { label: name.chars().collect() },
         _ => Format::Wipe,
     }
 }
@@ -577,7 +584,9 @@ impl App {
                     let f = fmt_of(*fmt, name, pass);
                     if matches!(f, Format::Kintsugi { .. }) {
                         k = Kind::Kintsugi;
-                    } else if matches!(f, Format::Fat32 { .. }) && k == Kind::Kintsugi {
+                    } else if matches!(f, Format::Ext4 { .. } | Format::Btrfs { .. }) {
+                        k = Kind::Linux;
+                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. }) && k == Kind::Kintsugi {
                         k = Kind::BasicData;
                     }
                     let g = Guid::random(&mut self.rng);
@@ -714,6 +723,10 @@ impl App {
                 keep = false;
             }
             (Dialog::Report(_), Action::Ok) => keep = false,
+            (Dialog::Repair(_, parts), Action::Ok) => {
+                let parts = parts.clone();
+                self.repair(&parts);
+            }
             _ => {}
         }
         if keep {
@@ -778,6 +791,7 @@ impl App {
         if busy {
             out.push("Disco in uso per intero dal pool di sistema: verificato all'avvio".into());
         }
+        let mut fixable = Vec::new();
         if let Some(t) = d.view.table.clone() {
             for p in &t.parts {
                 let v = &d.view.vols[&p.guid];
@@ -811,9 +825,33 @@ impl App {
                         }
                     }
                     Fs::Empty => {}
-                    ref f => out.push(format!("{label}: {} (verifica non disponibile qui)", f.name())),
+                    ref f => match crate::vols::check(&d.dev, p, f, false) {
+                        Some(Ok(r)) if r.ok() => out.push(format!("{label}: {} integro", f.name())),
+                        Some(Ok(r)) => {
+                            out.extend(r.problems.iter().map(|x| format!("{label}: {}", x.what)));
+                            if r.problems.iter().all(|x| x.fixable) {
+                                fixable.push(p.guid);
+                            }
+                        }
+                        Some(Err(e)) => out.push(format!("{label}: {} non controllabile ({e:?})", f.name())),
+                        None => out.push(format!("{label}: {} (verifica non disponibile qui)", f.name())),
+                    },
                 }
             }
+        }
+        self.dialog = if fixable.is_empty() { Dialog::Report(out) } else { Dialog::Repair(out, fixable) };
+    }
+
+    fn repair(&mut self, parts: &[Guid]) {
+        let Some(d) = self.disks.get_mut(self.disk) else { return };
+        let mut out = vec![format!("Riparazione su {}", d.info.model)];
+        for p in d.view.table.iter().flat_map(|t| &t.parts).filter(|p| parts.contains(&p.guid)) {
+            let v = &d.view.vols[&p.guid];
+            let label = if p.name.is_empty() { v.fs.name() } else { &p.name };
+            out.push(match crate::vols::check(&d.dev, p, &v.fs, true) {
+                Some(Ok(_)) => format!("{label}: riparato"),
+                _ => format!("{label}: riparazione non riuscita"),
+            });
         }
         self.dialog = Dialog::Report(out);
     }

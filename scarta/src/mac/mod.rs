@@ -11,6 +11,7 @@ pub mod plist;
 pub use pkg::xz;
 #[cfg(test)]
 mod prove;
+mod lzfse;
 mod zfs;
 
 use crate::Esito;

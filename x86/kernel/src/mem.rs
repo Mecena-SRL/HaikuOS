@@ -53,7 +53,7 @@ extern "C" {
 
 /// Prima pagina che l'allocatore può dare. Sotto restano, in uso:
 /// - 0..1 MB: IVT/BIOS, mappa E820 a 0x0A00, tabelle di pagina attive a 0x1000..0x5000,
-///   stage 2 e il suo stack a 0x90000, memoria video;
+///   lo stack di chi avvia (loader sotto 0x8F000, stage 2 sotto 0x90000), memoria video;
 /// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso.
 /// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
 /// potrebbe restituire la PML4 o il codice del kernel.
@@ -65,19 +65,21 @@ fn first_free_page() -> usize {
 /// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
 const FW_BASE: usize = 0x0500_0000;
-const FW_MAX: usize = 0x0080_0000;
+const FW_MAX: usize = 0x00f0_0000;
 
-/// (indirizzo, byte) dell'archivio firmware, se il loader l'ha lasciato.
-pub fn fw_module() -> Option<(usize, usize)> {
+/// L'archivio firmware, se il loader l'ha lasciato.
+pub fn fw_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x638);
-    (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
+    let ok = rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX;
+    // SAFETY: zona copiata dal loader e tolta all'allocatore (`init_phys`): nessuno ci scrive.
+    ok.then(|| unsafe { core::slice::from_raw_parts(FW_BASE as *const u8, len) })
 }
 
-/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 88 MB e lascia a 0x6A0
-/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
-const UC_BASE: usize = 0x0580_0000;
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 96 MB e lascia a 0x6A0
+/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio: poi lì sta il buffer di lavoro dello schermo.
+const UC_BASE: usize = 0x0600_0000;
 const UC_MAX: usize = 0x0080_0000;
 
 pub fn ucode_module() -> Option<&'static [u8]> {
@@ -85,21 +87,21 @@ pub fn ucode_module() -> Option<&'static [u8]> {
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x6A8);
     let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
-    // SAFETY: zona in identità verificata in RAM. Si legge solo prima di `init_phys`, che la dà all'allocatore.
+    // SAFETY: zona in identità verificata in RAM. Si legge solo prima che lo schermo la usi (`fb::BACK`).
     ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
 }
 
-/// L'aggiornamento scelto, copiato dopo l'archivio, da tenere sempre (serve a ogni risveglio): (inizio, fine).
+/// L'aggiornamento scelto, copiato dopo i firmware, da tenere sempre (serve a ogni risveglio): (inizio, fine).
 static mut UC_KEEP: (usize, usize) = (0, 0);
 
 /// Copia `u` in un posto suo, allineato a una pagina, e ne dà l'indirizzo. Prima di `init_phys`.
 pub fn keep_ucode(u: &[u8]) -> Option<usize> {
-    let to = (UC_BASE + ucode_module()?.len()).next_multiple_of(4096);
+    let to = (FW_BASE + fw_module().map_or(0, |m| m.len())).next_multiple_of(4096);
     let end = to + u.len();
     if end > PHYS_TOP || !ram_covers(to, end) {
         return None;
     }
-    // SAFETY: RAM oltre l'archivio, non ancora data all'allocatore; un solo core.
+    // SAFETY: RAM oltre i firmware, non ancora data all'allocatore; un solo core.
     unsafe {
         core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
         UC_KEEP = (to, end);
@@ -131,7 +133,7 @@ pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
     // Buchi in ordine di indirizzo.
-    let holes = [fw_module().map_or((0, 0), |(b, n)| (b, b + n)), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
+    let holes = [fw_module().map_or((0, 0), |m| (FW_BASE, FW_BASE + m.len())), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -214,6 +216,12 @@ fn ram_covers(a: usize, b: usize) -> bool {
     }
 }
 
+/// Vero se il firmware non tiene niente di suo dove il kernel si mette a indirizzi fissi, da 1 MB all'heap grande.
+/// Se no si lavora lo stesso, ma dopo S3 il firmware trova il kernel al posto del proprio codice (OVMF, a 8 MB).
+pub fn firmware_intact() -> bool {
+    ram_covers(0x10_0000, BIG_HEAP)
+}
+
 /// Memoria per le superfici del compositore della scrivania classica (`comp.rs`): la zona
 /// dell'heap grande, libera quando l'heap grande non c'è (poca RAM). La misura più grande fra
 /// 128, 96, 64, 48 e 32 MB coperta dalla RAM; `None` se nessuna.
@@ -260,15 +268,16 @@ pub fn big_heap() -> bool {
     ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE)
 }
 
-/// Il contatore dei byte liberi nel heap del kernel.
+/// Quanti byte del heap del kernel può chiedere chi ne lascia sempre `KEEP` (`Arena::room`).
 pub fn heap_counter() -> &'static core::sync::atomic::AtomicUsize {
     // SAFETY: un atomico in memoria statica, scritto solo come tale.
-    unsafe { &*core::ptr::addr_of!(HEAP.free) }
+    unsafe { &*core::ptr::addr_of!(HEAP.room) }
 }
 
 /// Byte liberi nel heap del kernel.
 pub fn heap_free() -> usize {
-    heap_counter().load(core::sync::atomic::Ordering::Relaxed)
+    // SAFETY: come sopra.
+    unsafe { &*core::ptr::addr_of!(HEAP.free) }.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le

@@ -49,7 +49,7 @@ impl Hw for Regs {
 /// nome e il registro dove leggere il piedino dell'interrupt (con "attivo basso").
 struct Ctl {
     path: Vec<u8>,
-    pci: Option<(pci::Dev, [u32; 3])>,
+    pci: Option<(pci::Dev, pci::Kept)>,
     /// Indirizzo fisico dei registri, se è un blocco LPSS da togliere dal reset.
     lpss: Option<u64>,
     bus: Bus<Cage<Regs>>,

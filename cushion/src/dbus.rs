@@ -414,6 +414,9 @@ impl Bus {
     /// Legge quello che è arrivato e lo porta dove deve andare. Vero se c'era qualcosa.
     fn turn(&mut self, sc: &mut Screen) -> bool {
         let mut any = false;
+        if let Some((win, n, kind)) = sc.lost() {
+            self.picked(win, n, kind, &sc.picked);
+        }
         for i in 0..self.clients.len() {
             let c = &mut self.clients[i];
             {
@@ -553,13 +556,20 @@ impl Bus {
             (BUS, _, _) => Err("UnknownMethod"),
             (DESK | ":1.0", "org.freedesktop.DBus.Properties", "Get") if s(1) == "version" && [FILES, LOOK].contains(&s(0)) => Ok(("v", o.g("u").u(if s(0) == FILES { VERSION } else { 2 }))),
             (DESK | ":1.0", "org.freedesktop.DBus.Properties", "GetAll") => Ok(("a{sv}", o.a(8, |o| if s(0) == FILES { o.s("version").g("u").u(VERSION) } else { o }))),
-            // L'aspetto lo decide il tema che il sistema dà alle app: di qui passa solo il puntatore, che GTK 3 chiede così.
-            (DESK | ":1.0", LOOK, "ReadAll") => Ok(("a{sa{sv}}", o.a(8, |o| o.s("org.gnome.desktop.interface").a(8, |o| o.s("cursor-theme").g("s").s("haiku"))))),
+            // L'aspetto lo decide il tema che il sistema dà alle app: di qui passano il puntatore, le icone e la
+            // misura delle scritte (1.0), che GTK chiede così: senza, mancano le icone di Adwaita, e Thunderbird e Firefox fanno
+            // le scritte alte zero.
+            (DESK | ":1.0", LOOK, "ReadAll") => Ok(("a{sa{sv}}", o.a(8, |o| o.s("org.gnome.desktop.interface").a(8, |o| {
+                o.s("cursor-theme").g("s").s("haiku").pad(8).s("icon-theme").g("s").s("Adwaita").pad(8).s("text-scaling-factor").g("d").pad(8).u(0).u(0x3ff0_0000)
+            })))),
             (DESK | ":1.0", LOOK, _) => Err("UnknownProperty"),
             (DESK | ":1.0", FILES, "OpenFile" | "SaveFile") => {
                 let (Some(opt), save, c) = (a.get(2), m.f[3] == "SaveFile", &mut self.clients[i]) else { return Err("InvalidArgs") };
-                let win = sc.windows.iter().rev().find(|w| w.pid == c.pid && !w.popup).map(|w| w.id);
-                let Some(win) = win.filter(|_| sc.pick.is_none()) else { return Err("Failed") };
+                if sc.pick.is_some() {
+                    return Err("Failed");
+                }
+                // 0: non ha finestre, ma può chiedere lo stesso.
+                let win = sc.windows.iter().rev().find(|w| w.pid == c.pid && !w.popup).map_or(0, |w| w.id);
                 let token: String = opt.get("handle_token").s().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", me[1..].replace('.', "_"), if token.is_empty() { "t" } else { &token });
                 sc.pick = Some((win, pick(save, s(1), opt)));
@@ -618,10 +628,22 @@ impl Session {
     pub(crate) fn launch(&mut self, w: &mut World, cmd: &str, quiet: bool) -> Result<i32, i64> {
         let args: Vec<Vec<u8>> = cmd.split_whitespace().map(|a| a.trim_matches('"').into()).collect();
         let path = String::from_utf8_lossy(args.first().ok_or(ENOENT)?).into_owned();
-        let img = self.load(w, 0, &path, args, self.env.clone(), 0)?;
+        self.spawn(w, 0, &path, args, quiet)
+    }
+
+    /// Riapre l'app mentre gira già, come su Linux: il programma nuovo passa i file a quello di prima, o apre una finestra sua.
+    pub fn again(&mut self, w: &mut World, path: &str, args: Vec<Vec<u8>>) -> Result<(), i64> {
+        let cwd = self.procs.get(&self.root).map_or(0, |p| p.cwd);
+        let pid = self.spawn(w, cwd, path, args, false)?;
+        self.tops.push(pid);
+        Ok(())
+    }
+
+    fn spawn(&mut self, w: &mut World, cwd: u64, path: &str, args: Vec<Vec<u8>>, quiet: bool) -> Result<i32, i64> {
+        let img = self.load(w, cwd, path, args, self.env.clone(), 0)?;
         let io = |obj| Some(Fd { open: Rc::new(RefCell::new(Open { obj, pos: 0, flags: 2, list: Vec::new(), tries: 0 })), cloexec: false });
         let out = || io(if quiet { Obj::Null } else { Obj::Tty(true) });
-        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), out(), out()], 0, (w.mono)()))
+        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), out(), out()], cwd, (w.mono)()))
     }
 }
 
@@ -733,6 +755,16 @@ mod tests {
         assert!(has(all(&seen), "file:///Documenti/%C3%A8%201.txt\0"));
         b.picked(3, 1, 0, &["/altro".into()]);
         assert!(all(&seen).is_empty());
+        // Chi ha appena chiuso l'ultima finestra può chiedere ancora, e riceve la risposta.
+        sc.windows.clear();
+        b.clients[0].buf = ask.clone();
+        b.turn(&mut sc);
+        assert_eq!(sc.pick.take().unwrap().0, 0);
+        all(&seen);
+        sc.picked = vec!["/uno".into()];
+        sc.send(0, screen::Event::Picked { n: 1, kind: 0 });
+        b.turn(&mut sc);
+        assert!(has(all(&seen), "file:///uno\0"));
         for i in 0..ask.len() {
             for v in [0, 1, 0x7F, 0xFF, b'a', b'(', b'v', b'g'] {
                 let mut m = ask.clone();

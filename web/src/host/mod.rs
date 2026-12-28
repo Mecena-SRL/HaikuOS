@@ -34,6 +34,7 @@ mod computed;
 pub mod event;
 pub mod faces;
 pub mod form;
+pub mod idb;
 pub mod input;
 pub mod lists;
 pub mod media;
@@ -49,11 +50,12 @@ pub mod view;
 pub mod webauthn;
 pub mod window;
 
-use crate::css::selector::{MatchState, Selector};
+use crate::css::selector::{MatchState, Places, Selector};
 use crate::dom::{Document, NodeData, NodeId};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
 use crate::js::*;
+use crate::mem::Free;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -141,6 +143,13 @@ pub struct Host {
     /// Chiavi private: quello che un oggetto della pagina si porta dietro.
     slots: Vec<(&'static str, Str)>,
     sels: Vec<(Str, Rc<Vec<Selector>>)>,
+    /// Le posizioni fra i fratelli per i selettori, finché la forma dell'albero è questa.
+    places: (u32, Places),
+    /// L'ultimo elemento di cui uno script ha toccato lo stile, il testo e le dichiarazioni.
+    inline: (NodeId, String, Vec<crate::css::syntax::Declaration>),
+    /// L'indirizzo da cui partono quelli relativi, e per quale stato della pagina (vedi `base`).
+    from: core::cell::RefCell<(Option<u32>, String, Option<Rc<crate::url::Url>>)>,
+    probe: crate::css::props::Probe,
     watch: Vec<node::Watch>,
     /// Avvisi per gli elementi con una classe loro, da mandare quando la nativa ha finito.
     todo: Vec<node::React>,
@@ -196,8 +205,9 @@ pub struct Host {
     /// Le voci della cronologia dentro questa pagina (`pushState`): indirizzo e stato; `here` = dove siamo.
     past: Vec<window::Spot>,
     here: usize,
-    /// Quante pagine ci sono prima di questa nella cronologia della scheda.
+    /// Quante pagine ci sono prima e dopo di questa nella cronologia della scheda.
     pub before: usize,
+    pub after: usize,
     /// `history.scrollRestoration = "manual"`: tornando indietro lo scorrimento lo rimette la pagina.
     own_scroll: bool,
     /// Dove la pagina ha chiesto di andare.
@@ -209,6 +219,8 @@ pub struct Host {
     /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
     pub acted: bool,
     pub media: BTreeMap<NodeId, media::Media>,
+    /// Fino a quando i filmati riposano, e i millisecondi passati intanto.
+    pub lull: (f64, u32),
     /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
     pub awake: bool,
     /// Byte a caso dal sistema.
@@ -217,6 +229,13 @@ pub struct Host {
     pub hidden: bool,
     pub online: bool,
     pub store: Option<crate::storage::Shared>,
+    /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
+    pub seat: Option<crate::common::Seat>,
+    /// Da quando la pagina aspetta che finiscano le transazioni del sito, per parlare col suo service worker.
+    pub tied: Option<f64>,
+    /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
+    pub born: bool,
+    pub threw: bool,
     pub session: Option<crate::storage::Shared>,
     /// Quando si è aperta, un service worker copriva già la pagina.
     pub ruled: bool,
@@ -226,8 +245,8 @@ pub struct Host {
     /// Per un worker: le pagine aperte del suo sito.
     pub pages: Vec<Seen>,
     /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
-    pub mail: Vec<(u32, String)>,
-    pub inbox: Vec<(u32, String)>,
+    pub mail: Vec<(u32, Vec<u8>)>,
+    pub inbox: Vec<(u32, Vec<u8>)>,
     /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
     pub skip: bool,
     pub missing: Option<String>,
@@ -238,11 +257,17 @@ pub struct Host {
     pub baked: Vec<String>,
     /// `importmap`
     imports: Vec<(String, String)>,
-    /// Quanta memoria resta.
-    pub free: crate::mem::Free,
+    /// Pila e memoria che restano.
+    pub limit: crate::mem::Limit,
+    /// La pagina non ci sta tutta: lo si è già detto.
+    pub short: bool,
 }
 
 impl Host {
+    /// È il prototipo di una classe della pagina (`EventTarget`…)?
+    pub fn is_face(&self, p: O) -> bool {
+        self.faces.iter().flatten().any(|f| f.0 == p)
+    }
     pub fn mark_of(&self, n: NodeId) -> u8 {
         self.marks.get(n).copied().unwrap_or(0)
     }
@@ -300,7 +325,7 @@ impl Host {
 
     // ── Pulizia ───────────────────────────────────────────────────────────────────────────
 
-    pub fn roots(&self, st: &mut Vec<O>) {
+    pub fn roots(&self, st: &mut Marks) {
         for (n, w) in self.wraps.iter().enumerate() {
             if self.live(n) {
                 st.extend(w);
@@ -317,7 +342,7 @@ impl Host {
         self.hand.mark(st);
     }
     /// Un nodo raggiungibile tiene vivo tutto il suo albero.
-    pub fn mark_tree(&mut self, mut n: NodeId, st: &mut Vec<O>) {
+    pub fn mark_tree(&mut self, mut n: NodeId, st: &mut Marks) {
         while let (0, Some(p)) = (self.mark_of(n) & (LIVE | KEEP), self.doc.parent(n)) {
             n = p;
         }
@@ -332,7 +357,7 @@ impl Host {
             }
         }
     }
-    pub fn mark(&mut self, x: &Ex, st: &mut Vec<O>) {
+    pub fn mark(&mut self, x: &Ex, st: &mut Marks) {
         match x {
             Ex::List(l) => l.mark(self, st),
             Ex::Tokens(n, _) | Ex::Data(n) | Ex::Attrs(n) | Ex::Attr(Some(n), ..) | Ex::Style(n) | Ex::Computed(n, _) => self.mark_tree(*n, st),
@@ -343,9 +368,9 @@ impl Host {
         }
     }
     /// Dopo i segni: gli involucri morti si dimenticano, i nodi che nessuno può più raggiungere lasciano il posto.
-    pub fn sweep(&mut self, heap: &Heap) {
-        self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !heap[o].is(MARK))).for_each(|w| *w = None);
-        let mut st: Vec<O> = Vec::new();
+    pub fn sweep(&mut self, live: &Marks) {
+        self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !live.has(o))).for_each(|w| *w = None);
+        let mut st = Marks::default();
         let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).chain(self.media.iter().filter(|m| m.1.busy()).map(|m| *m.0)).chain(self.moves.nodes()).collect();
         held.into_iter().for_each(|n| self.mark_tree(n, &mut st));
         for n in 0..self.doc.nodes.len() {
@@ -380,8 +405,8 @@ impl Host {
 /// Classi scritte in JavaScript: i nomi globali che creano, e il codice.
 static JS: &[(&str, &str)] = &[
     ("URLSearchParams Headers Request Response FormData Blob File FileList FileReader XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget TextEncoder TextDecoder WebSocket EventSource", include_str!("net.js")),
-    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus LockManager PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
-      CredentialsContainer MessagePort MessageChannel BroadcastChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
+    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
+      CredentialsContainer MessagePort MessageChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
       ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
       Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
     ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
@@ -391,6 +416,8 @@ static JS: &[(&str, &str)] = &[
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
     // solo dentro un worker
     ("", include_str!("worker.js")),
+    ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
+    ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
 ];
 
 impl Interp {
@@ -486,6 +513,7 @@ impl Interp {
         builtins::table(self, o, builtins::HELP);
         builtins::table(self, o, window::TOOLS);
         builtins::table(self, o, storage::TOOLS);
+        builtins::table(self, o, idb::TOOLS);
         builtins::table(self, o, motion::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
@@ -499,10 +527,11 @@ impl Interp {
     /// Chiama una funzione scritta in JavaScript nel pezzo `i`.
     pub fn js(&mut self, i: usize, name: &str, this: &Value, args: &[Value]) -> Res {
         self.load_js(i)?;
-        match self.helpers.iter().find(|h| h.0.as_str() == name).map(|h| h.1) {
-            Some(f) => self.call(&f.into(), this, args),
-            None => Ok(Value::Undef),
-        }
+        self.helper(name).map_or(Ok(Value::Undef), |f| self.call(&f, this, args))
+    }
+    /// Carica il pezzo in JavaScript che ha una classe.
+    pub fn publisher(&mut self, class: &str) -> Result<(), Value> {
+        JS.iter().position(|j| j.0.split_ascii_whitespace().any(|n| n == class)).map_or(Ok(()), |i| self.load_js(i))
     }
 
     /// Il risultato di una nativa che può aver cambiato il documento: prima partono gli avvisi.
@@ -571,7 +600,7 @@ impl Interp {
     pub fn arg_node(&mut self, a: &[Value], i: usize) -> Result<NodeId, Value> {
         match self.node_of(arg(a, i)) {
             Some(n) => Ok(n),
-            None => self.fail("TypeError", &alloc::format!("parameter {} is not of type 'Node'.", i + 1)),
+            None => self.fail("TypeError", &brief!("parameter {} is not of type 'Node'.", i + 1)),
         }
     }
     pub fn arg_str(&mut self, a: &[Value], i: usize) -> Result<Str, Value> {

@@ -21,7 +21,7 @@ pub use haiku_rtw89::known;
 pub fn open(d: pci::Dev, _id: u16) -> Result<Boot, String> {
     let hw = machine_mem(d, regs::BAR_LEN as u64, DMA_LEN).ok_or("registri o memoria DMA non disponibili")?.calm();
     Ok(Box::new(move || {
-        let fw = crate::fwbox::get_xz(DRIVER, FIRMWARE)?;
+        let fw = crate::fwbox::get_packed(DRIVER, FIRMWARE)?;
         // Via dalla pila: la scheda porta con sé i buffer delle trame.
         Ok(Rtw::start(Cage::new(hw, regs::POLICY), fw).map(Box::new).map_err(|e| why(e.text(), e))?)
     }))

@@ -85,17 +85,17 @@ impl Installer {
             Some(Cmd::Install(i, mode, user, take)) => {
                 self.paint(f);
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
-                let mut tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
-                if let Some(fw) = crate::fwbox::archive().filter(|_| !tar.is_empty()) {
-                    haiku_disks::install::graft(&mut tar, "boot/nvfw.tar", fw);
-                }
+                let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
+                let mut files = haiku_disks::install::untar(&tar);
+                // I firmware non ci sono due volte: sono quelli con cui è partita la chiavetta.
+                files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, &tar, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::install(&dev, &files, &seed, mode, &user, take, &mut step);
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
                     Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),

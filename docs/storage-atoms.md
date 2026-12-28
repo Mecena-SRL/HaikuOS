@@ -12,7 +12,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 
 ## 2. Atomi (crate `blk/`, `haiku-blk`)
 
-`no_std`, senza heap, solo interi. 52 test sull'host: `cd blk && cargo test`.
+`no_std`, senza heap, solo interi. 53 test sull'host: `cd blk && cargo test`.
 
 | Atomo | File | Cosa fa | Chi lo usa |
 |---|---|---|---|
@@ -104,11 +104,25 @@ Regola: **non si torna mai al chiamante con richieste in volo.** Il controller p
 
 - **NVMe**: azzerare = CC.EN a 0, RDY a 0, code vuote, code I/O ricreate. Senza novità si guarda CSTS ogni 10 ms: guasto fatale o registri a tutti 1 (tolto dal bus) si vedono subito.
 - **AHCI**: azzerare = porta ferma, COMRESET, porta riavviata. Si fa anche dopo un errore NCQ: secondo lo standard il disco rifiuta i comandi finché non lo si azzera (o non si legge il log 10h). Collegamento caduto: visto entro 10 ms.
+- **AHCI fuori servizio**: motori fermi, COMRESET, collegamento spento (PxSCTL.DET = 4). Fermare i motori da solo non basta: in QEMU una lettura già partita scriveva ancora, e una volta è finita nel codice del kernel.
 - Se un controller non si ferma, si toglie il bus master PCI. Su AHCI questo spegne tutti i dischi di quel controller: memoria integra prima di tutto.
 - Attesa peggiore prima del fuori servizio: circa 10 s più gli azzeramenti. In quel tempo chi chiama è fermo.
 - Un disco fuori servizio torna solo al riavvio.
 
 Prova: `x86/scripts/test-disk-recovery.sh` (circa 45 s), per NVMe e AHCI: disco che tace e torna, disco morto, settore con errore di I/O.
+
+## 4e. Sospensione e spegnimento
+
+In S3 i dischi perdono corrente: indirizzi, code e stato. Un comando mandato senza riaccenderli può perfino sembrare riuscito e restituire dati sbagliati (visto in QEMU su AHCI).
+
+- **Prima** (S3, S5, riavvio), `blkdev::sleep()`:
+  - NVMe: notifica di spegnimento (CC.SHN) a tutti i controller insieme, poi si aspetta CSTS.SHST. Il disco svuota la cache da sé.
+  - AHCI: FLUSH CACHE EXT, poi STANDBY IMMEDIATE (testine a riposo).
+  - Al massimo 5 s per passo. Un disco che non conferma dà un avviso, non blocca lo spegnimento.
+- **Dopo**, al primo uso: il driver vede di aver perso corrente (`Recover::stale`), rimette comando e BAR e azzera il controller. Se non riparte va fuori servizio. Nessuna chiamata al risveglio: vale anche se la sospensione fallisce.
+- IDE: ogni scrittura svuota già la cache.
+
+Prova: `test-s3.sh` sospende con un disco NVMe e uno SATA, poi scrive, rilegge e verifica. Bridge PCI e dischi reali dopo S3: **da verificare**.
 
 ## 5. Manopole nel profilo
 

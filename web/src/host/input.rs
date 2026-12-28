@@ -3,6 +3,7 @@
 use super::*;
 use crate::field;
 use crate::layout::{self, byte, units};
+use alloc::collections::BTreeSet;
 use event::{BUBBLES, CANCEL};
 
 const BOTH: u16 = BUBBLES | CANCEL;
@@ -97,7 +98,7 @@ impl Hand {
     pub fn over(&self) -> Option<NodeId> {
         self.over
     }
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         if let Drag::Thing(_, _, Some(o), ..) = self.drag {
             st.push(o);
         }
@@ -502,13 +503,8 @@ impl Interp {
     pub fn targets(&self) -> Vec<layout::Rect> {
         let h = &self.host;
         let (page, v) = (&h.show.page, h.view());
-        let mut links: Vec<&layout::Link> = Vec::new();
-        for l in &page.links {
-            if !links.iter().any(|k| k.href == l.href) {
-                links.push(l);
-            }
-        }
-        let links = links.into_iter().map(|l| {
+        let mut seen = BTreeSet::new();
+        let links = page.links.iter().filter(|l| seen.insert(&page.hrefs[l.link as usize - 1])).map(|l| {
             let d = page.shift(l.place, &v);
             layout::Rect { x: l.rect.x + d.0, y: l.rect.y + d.1, ..l.rect }
         });

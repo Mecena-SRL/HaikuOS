@@ -103,13 +103,27 @@ pub fn desk_fusione() -> alloc::vec::Vec<haiku_desk::net::Via> {
         .collect()
 }
 
-/// Schede con un indirizzo, per Impostazioni › Rete (`haiku_desk::net::set_stato`).
+/// Mette sulle schede gli indirizzi scritti a mano (Impostazioni › Rete), o le rimette al DHCP.
+pub fn manuali() {
+    for k in 0..crate::nic::all().len() {
+        crate::nic::with(k, |i| {
+            let l = haiku_desk::net::manuale(i.name).map(|m| haiku_net::Lease { ip: m.ip, prefix: m.prefix, router: m.router, dns: m.dns });
+            if l != i.link.manual {
+                i.link.set_manual(l);
+            }
+        });
+    }
+}
+
+/// Le schede, per Impostazioni › Rete (`haiku_desk::net::set_stato`): senza indirizzo è 0.0.0.0.
 pub fn desk_stato() -> alloc::vec::Vec<haiku_desk::net::Scheda> {
     let n = crate::nic::all().len();
     (0..n)
         .filter_map(|k| {
             crate::nic::with(k, |i| {
-                i.link.lease.map(|l| haiku_desk::net::Scheda { nome: i.name.into(), ip: l.ip, router: l.router, dns: l.dns })
+                let mano = !i.link.nic.port.ip_only();
+                let l = i.link.lease;
+                (mano || l.is_some()).then(|| haiku_desk::net::Scheda { nome: i.name.into(), ip: l.map_or([0; 4], |l| l.ip), router: l.and_then(|l| l.router), dns: l.and_then(|l| l.dns), mano })
             })
             .flatten()
         })
@@ -342,6 +356,12 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
     // Chi esce solo dalla VPN chiede i nomi al DNS del suo file: la domanda viaggia nel tunnel, e se lui
     // non risponde non la si ripete ad altri.
     if let Some(n) = crate::vpn::dns() {
+        let ip = nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?;
+        cache_put(host, false, Some(IpAddr::from(ip)), DNS_TTL_MS);
+        return Some((ip, DnsPath::Plain));
+    }
+    // Un DNS scritto a mano si usa com'è, in chiaro, e solo lui.
+    if let Some(n) = nic::uplink().filter(|&n| nic::with(n, |i| i.link.manual.is_some_and(|l| l.dns.is_some())) == Some(true)) {
         let ip = nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?;
         cache_put(host, false, Some(IpAddr::from(ip)), DNS_TTL_MS);
         return Some((ip, DnsPath::Plain));

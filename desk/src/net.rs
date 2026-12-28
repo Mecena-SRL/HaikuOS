@@ -10,6 +10,94 @@ pub struct Scheda {
     pub ip: [u8; 4],
     pub router: Option<[u8; 4]>,
     pub dns: Option<[u8; 4]>,
+    /// Si può scrivere l'indirizzo a mano (non è il tunnel di una VPN).
+    pub mano: bool,
+}
+
+/// Indirizzo scritto a mano per una scheda: vince sul DHCP.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mano {
+    pub ip: [u8; 4],
+    pub prefix: u8,
+    pub router: Option<[u8; 4]>,
+    pub dns: Option<[u8; 4]>,
+}
+
+impl Mano {
+    /// «192.168.1.50/24 192.168.1.1 9.9.9.9»: indirizzo (senza barra vale /24), router e DNS se ci sono.
+    pub fn leggi(t: &str) -> Option<Mano> {
+        let quad = |t: &str| -> Option<[u8; 4]> {
+            let mut p = t.split('.').map(|n| n.parse().ok());
+            let a = [p.next()??, p.next()??, p.next()??, p.next()??];
+            p.next().is_none().then_some(a)
+        };
+        let mut w = t.split_whitespace();
+        let primo = w.next()?;
+        let (a, p) = primo.split_once('/').unwrap_or((primo, "24"));
+        let prefix = p.parse().ok().filter(|p| (1..=32).contains(p))?;
+        let ip = quad(a).filter(|a| *a != [0; 4])?;
+        let router = match w.next() { Some(r) => Some(quad(r)?), None => None };
+        let dns = match w.next() { Some(r) => Some(quad(r)?), None => None };
+        w.next().is_none().then_some(Mano { ip, prefix, router, dns })
+    }
+    pub fn riga(&self) -> String {
+        let mut t = alloc::format!("{}/{}", ip(self.ip), self.prefix);
+        for a in [self.router, self.dns].into_iter().flatten() {
+            t = alloc::format!("{t} {}", ip(a));
+        }
+        t
+    }
+}
+
+struct Store {
+    schede: Vec<(String, Mano)>,
+    dirty: bool,
+    giro: u32,
+}
+
+#[cfg(not(test))]
+fn store() -> &'static mut Store {
+    static mut STORE: Store = Store { schede: Vec::new(), dirty: false, giro: 0 };
+    // SAFETY: la scrivania gira su un solo thread.
+    unsafe { &mut *core::ptr::addr_of_mut!(STORE) }
+}
+
+/// Le prove girano su più thread: a ognuna il suo.
+#[cfg(test)]
+fn store() -> &'static mut Store {
+    std::thread_local!(static S: *mut Store = Box::into_raw(Box::new(Store { schede: Vec::new(), dirty: false, giro: 0 })));
+    // SAFETY: il puntatore è di questo thread e non si libera mai.
+    unsafe { &mut *S.with(|s| *s) }
+}
+
+/// L'indirizzo a mano della scheda, o `None` se lo chiede lei (DHCP).
+pub fn manuale(nome: &str) -> Option<Mano> {
+    store().schede.iter().find(|s| s.0 == nome).map(|s| s.1)
+}
+
+pub fn set_manuale(nome: &str, m: Option<Mano>) {
+    let s = store();
+    s.schede.retain(|x| x.0 != nome);
+    s.schede.extend(m.map(|m| (nome.into(), m)));
+    (s.dirty, s.giro) = (true, s.giro.wrapping_add(1));
+}
+
+/// Cambia a ogni scelta nuova: il kernel la mette sulle schede.
+pub fn giro() -> u32 {
+    store().giro
+}
+
+/// Testo di `/Library/NetworkAddresses` (nome, tab, riga); le righe rovinate si saltano.
+pub fn load(text: &str) {
+    let s = store();
+    s.schede = text.lines().filter_map(|l| l.split_once('\t').and_then(|(n, r)| Some((n.into(), Mano::leggi(r)?)))).collect();
+    (s.dirty, s.giro) = (false, s.giro.wrapping_add(1));
+}
+
+/// Testo da salvare, se qualcosa è cambiato dall'ultima chiamata.
+pub fn take_change() -> Option<String> {
+    let s = store();
+    core::mem::take(&mut s.dirty).then(|| s.schede.iter().map(|(n, m)| alloc::format!("{n}\t{}\n", m.riga())).collect())
 }
 
 pub type StatoFn = fn() -> Vec<Scheda>;

@@ -68,10 +68,17 @@ haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
 haiku-i2chid = { path = "../../i2chid" }
 haiku-touch = { path = "../../touch" }
+haiku-tbolt = { path = "../../tbolt" }
 haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-fatfs = { path = "../../fatfs" }
+haiku-vol = { path = "../../fs/vol" }
+haiku-ntfs = { path = "../../fs/ntfs" }
+haiku-ext = { path = "../../fs/ext" }
+haiku-macfs = { path = "../../fs/mac" }
+haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
+haiku-print = { path = "../../print" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 hvideo = { path = "../../hvideo" }
@@ -86,6 +93,8 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 ehci = []
 # UHCI e OHCI (USB 1.1) con tastiere e mouse, anche dietro un hub. Spento: vedi src/usb11.rs.
 usb11 = ["ehci"]
+# La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
+scrivania-fuori = []
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
 # Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).

@@ -38,7 +38,7 @@ fn installa_su_disco_vuoto() {
     ];
     assert_eq!(install::untar(&tar(&files)).len(), 10);
     let mut steps = Vec::new();
-    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
+    install::install(&d, &install::untar(&tar(&files)), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
@@ -158,18 +158,18 @@ fn partizione_unica_e_accanto() {
     let g = Guid([7; 16]);
     let ops = [Op::NewTable { disk_guid: g }, Op::Create { guid: Guid([9; 16]), first: 2048, sectors: 2 << 20, kind: Kind::BasicData, name: "Altro".into(), format: Format::Wipe }];
     ops::apply(&d, &v, &ops, b"x").unwrap();
-    install::install(&d, &files(), b"seme", install::Mode::Free, &Default::default(), 0, &mut |_| {}).unwrap();
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Free, &Default::default(), 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     assert_eq!((t.parts[0].first, t.parts[0].name.as_str()), (2048, "Altro"));
     assert_eq!(slots::read(&d).map(|e| e.slot), Some(b'a'), "gli slot A/B ci sono anche accanto");
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
     // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
-    install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), 0, &mut |_| {}).unwrap();
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &Default::default(), 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BiosBoot, Kind::Efi, Kind::Kintsugi]);
     // E reinstalla in automatico sopra il vecchio schema.
-    install::install(&d, &files(), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
     assert_eq!(Table::read(&d).unwrap().0.parts.len(), 5);
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
 }
@@ -179,7 +179,7 @@ fn utente_e_lingua_nel_pool() {
     use kintsugi::{BlockDevice, Pool};
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
-    install::install(&d, &files(), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
+    install::install(&d, &install::untar(&files()), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
     let pd = haiku_disks::probe::part_dev(&d, p).unwrap();
@@ -228,7 +228,7 @@ fn volume_sigillato_dallo_slot() {
     let mut p = Pool::format(vec![Box::new(MemDev::new(4096))], b"p").unwrap();
     let sign = |sum: &[u8; 32]| kintsugi::blake3::keyed(&[3; 32], sum).to_vec();
     let ok = |sum: &[u8; 32], sig: &[u8]| sig == kintsugi::blake3::keyed(&[3; 32], sum);
-    install::install(&d, &tar(&[("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k")]), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
+    install::install(&d, &install::untar(&tar(&[("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k")])), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
     let part = slots::parts(&d).unwrap()[2].clone();
     let mut run = |p: &mut Pool, files: &[(&str, &[u8])]| -> Result<bool, Error> {
         slots::stage(&d, b'b', files, 2, 7).unwrap();
@@ -270,19 +270,12 @@ fn volume_sigillato_dallo_slot() {
 }
 
 #[test]
-fn firmware_da_un_altro_modulo() {
+fn firma_senza_il_suo_file() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
-    let files: [(&str, &[u8]); 3] = [("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/nvfw.tar.sig", b"firma")];
-    let mut t = tar(&files);
-    let go = |t: &[u8]| install::install(&d, t, b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {});
-    assert!(go(&t).unwrap_err().contains("boot/nvfw.tar"));
-    for n in [0usize, 1, 512, 70_001] {
-        let fw = vec![7u8; n];
-        let mut t = t.clone();
-        install::graft(&mut t, "boot/nvfw.tar", &fw);
-        let all = install::untar(&t);
-        assert_eq!((all.len(), all[1], all[3]), (4, files[1], ("boot/nvfw.tar", &fw[..])));
-    }
-    install::graft(&mut t, "boot/nvfw.tar", &[7; 9]);
-    go(&t).unwrap();
+    let mut files: Vec<(&str, &[u8])> = vec![("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/nvfw.tar.sig", b"firma")];
+    let go = |f: &[(&str, &[u8])]| install::install(&d, f, b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {});
+    assert!(go(&files).unwrap_err().contains("boot/nvfw.tar"));
+    // I firmware arrivano da un altro modulo (installmode.rs).
+    files.push(("boot/nvfw.tar", b"fw"));
+    go(&files).unwrap();
 }

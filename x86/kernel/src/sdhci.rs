@@ -54,6 +54,9 @@ impl Hw for Regs {
 struct Sd {
     card: Card<Regs>,
     pci: Dev,
+    cfg: pci::Kept,
+    /// Sospensioni viste (`blkdev::sleeps`): dopo una la scheda va riaccesa prima dell'uso.
+    slept: u32,
     offline: bool,
     info: Info,
     tuning: Tuning,
@@ -97,8 +100,17 @@ impl Recover for Sd {
     fn in_flight(&self) -> bool {
         self.card.in_flight()
     }
+    fn stale(&self) -> bool {
+        self.slept != blkdev::sleeps()
+    }
     fn reset(&mut self) -> bool {
-        blkdev::warn("sd: la scheda non risponde, la riaccendo");
+        if self.stale() {
+            // Ogni scrittura è già finita nella scheda (`settled`): spegnerla non perde niente.
+            pci::restore(self.pci, self.cfg);
+            self.slept = blkdev::sleeps();
+        } else {
+            blkdev::warn("sd: la scheda non risponde, la riaccendo");
+        }
         self.card.restart()
     }
     fn shut(&mut self) {
@@ -177,7 +189,7 @@ fn probe_one(d: Dev) -> u32 {
                 let (kind, what) = if c.media == Media::Sd { (Kind::Sd, "SD") } else { (Kind::Emmc, "eMMC") };
                 puts(&format!("[ok] scheda {what}: {} fili a {} MHz{}\n", c.wires, c.mhz, if c.read_only() { ", sola lettura" } else { "" }));
                 let info = Info { kind, sectors: c.sectors, sector_size: 512, max_depth: 1, max_req: MAX_REQ, model: c.name, serial: c.serial, rotational: Some(false), trim: false, trim_zeroes: false };
-                blkdev::register(Box::new(Sd { card: c, pci: d, offline: false, info, tuning: Tuning { depth: 1, req_bytes: 256 << 10 } }));
+                blkdev::register(Box::new(Sd { card: c, pci: d, cfg: pci::save(d), slept: blkdev::sleeps(), offline: false, info, tuning: Tuning { depth: 1, req_bytes: 256 << 10 } }));
                 cards += 1;
             }
             Err((_, e)) => puts(&format!("[sd] scheda non riconosciuta: {:?}\n", e)),

@@ -364,6 +364,15 @@ impl<H: Host> Aml<H> {
         }
     }
 
+    /// Coperchio aperto (`PNP0C0D._LID`), se c'è.
+    pub fn lid_open(&mut self) -> Option<bool> {
+        let d = self.devices("PNP0C0D").into_iter().next()?;
+        match self.child(&d, "_LID", vec![])? {
+            Ok(Obj::Int(v)) => Some(v != 0),
+            _ => None,
+        }
+    }
+
     // --- lettura del flusso ---
 
     fn byte(&mut self) -> R<u8> {
