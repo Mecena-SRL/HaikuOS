@@ -689,3 +689,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- 2026-12-28 Firmware NVIDIA in un archivio per generazione (`firmware/nvidia/{gm,gp}.tar.lzma`, `SOURCE.md`; docs/gpu-nvidia.md §5): `gpus::unpack` in `x86/kernel/src/gpus.rs` li apre per `agpu.rs` e `nvgpu.rs`; `Files::read` prende la cartella del chip, `CHIPS` non ha più le cartelle; prove comuni ad AMD e NVIDIA in `gpudrv/tests/firmware`.
