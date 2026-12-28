@@ -3,7 +3,7 @@
 //! simili finiscono accanto in blocchi indipendenti; ogni blocco sceglie il suo metodo. In fondo l'indice:
 //! per leggere un file si aprono solo i suoi blocchi. Con la password, Argon2id e poi XChaCha20 autenticato
 //! da BLAKE3 (le stesse di Kintsugi), indice e nomi compresi.
-use crate::{codec, fetta, inizio, leggi, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::{codec, fetta, inizio, leggi, pezzo, pulito, u16le, u32le, u64le, Dati, Errore, Esito, File, Formato, Uscita, Voce, MAX_INDICE, MAX_VOCI};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -181,6 +181,16 @@ struct Blocco {
 }
 
 pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32], o: Opzioni) -> Esito<Vec<u8>> {
+    let mut a = Vec::new();
+    crea_su(file, pass, seme, o, &mut |d| {
+        a.extend_from_slice(d);
+        Ok(())
+    })?;
+    Ok(a)
+}
+
+/// Scrive in coda, leggendo i file a pezzi: in memoria stanno solo i blocchi in costruzione.
+pub fn crea_su(file: &[File], pass: Option<&str>, seme: &[u8; 32], o: Opzioni, su: Uscita) -> Esito<()> {
     let mut out = Vec::from(FIRMA);
     let keys = pass.map(|p| {
         let sale: [u8; 16] = Rng::new(seme).bytes();
@@ -203,36 +213,51 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32], o: Opzioni) -> E
     const CLASSI: [u8; 4] = [MASSIMO, COPIA, X86, ARM64];
     let mut buf: [Vec<u8>; 4] = Default::default();
     let mut in_buf: [Vec<usize>; 4] = Default::default();
-    let chiudi = |buf: &mut Vec<u8>, dentro: &mut Vec<usize>, tipo: u8, pezzi: &mut Vec<(usize, usize, usize)>, blocchi: &mut Vec<Blocco>, out: &mut Vec<u8>| -> Esito<()> {
+    su(&out)?;
+    let mut scritti = out.len() as u64;
+    let chiudi = |buf: &mut Vec<u8>, dentro: &mut Vec<usize>, tipo: u8, pezzi: &mut Vec<(usize, usize, usize)>, blocchi: &mut Vec<Blocco>, scritti: &mut u64, su: &mut dyn FnMut(&[u8]) -> Esito<()>| -> Esito<()> {
         if buf.is_empty() {
             return Ok(());
         }
         let usize = buf.len();
         let (metodo, mut z) = if tipo == COPIA { (COPIA, core::mem::take(buf)) } else { comprimi(buf, o.svelto, tipo)? };
         let s = sigillo(keys.as_ref(), [blocchi.len() as u64, metodo as u64, usize as u64], &mut z);
-        blocchi.push(Blocco { da: out.len() as u64, csize: z.len(), usize, metodo, sigillo: s });
-        out.extend_from_slice(&z);
+        blocchi.push(Blocco { da: *scritti, csize: z.len(), usize, metodo, sigillo: s });
+        su(&z)?;
+        *scritti += z.len() as u64;
         dentro.drain(..).for_each(|p| pezzi[p].0 = blocchi.len() - 1);
         buf.clear();
         Ok(())
     };
     for &i in &ordine {
-        let mut d = file[i].dati;
-        let c = match macchina(d) {
-            _ if !comprimibile(d) => 1,
+        let f = file[i].dati;
+        let size = f.lungo();
+        let n = size.min(1 << 16);
+        let c = match macchina(&pezzo(f, 0, n as usize)?) {
+            _ if !comprimibile(&pezzo(f, (size - n) / 2, n as usize)?) => 1,
             X86 => 2,
             ARM64 => 3,
             _ => 0,
         };
-        while !d.is_empty() {
-            let (p, resto) = d.split_at(taglio(d));
-            d = resto;
+        // Il taglio guarda al più 256 KB: davanti se ne tengono sempre tanti.
+        let (mut d, mut at) = (Vec::new(), 0u64);
+        loop {
+            if d.len() < 256 << 10 && at < size {
+                let p = pezzo(f, at, (size - at).min(1 << 20) as usize)?;
+                at += p.len() as u64;
+                d.extend_from_slice(&p);
+            }
+            if d.is_empty() {
+                break;
+            }
+            let lungo = taglio(&d);
+            let p = &d[..lungo];
             let h = blake3::hash(p);
             let id = match visti.get(&h) {
                 Some(&id) => id,
                 None => {
                     if buf[c].len() + p.len() > o.blocco {
-                        chiudi(&mut buf[c], &mut in_buf[c], CLASSI[c], &mut pezzi, &mut blocchi, &mut out)?;
+                        chiudi(&mut buf[c], &mut in_buf[c], CLASSI[c], &mut pezzi, &mut blocchi, &mut scritti, su)?;
                     }
                     let id = pezzi.len();
                     pezzi.push((0, buf[c].len(), p.len()));
@@ -243,10 +268,11 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32], o: Opzioni) -> E
                 }
             };
             liste[i].push(id);
+            d.drain(..lungo);
         }
     }
     for c in 0..4 {
-        chiudi(&mut buf[c], &mut in_buf[c], CLASSI[c], &mut pezzi, &mut blocchi, &mut out)?;
+        chiudi(&mut buf[c], &mut in_buf[c], CLASSI[c], &mut pezzi, &mut blocchi, &mut scritti, su)?;
     }
     let mut ix = Vec::new();
     num(&mut ix, blocchi.len() as u64);
@@ -272,15 +298,14 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32], o: Opzioni) -> E
     }
     let (metodo, mut z) = comprimi(&ix, false, MASSIMO)?;
     let s = sigillo(keys.as_ref(), [u64::MAX, metodo as u64, lungo as u64], &mut z);
-    let da = out.len() as u64;
-    out.extend_from_slice(&z);
-    out.extend_from_slice(&da.to_le_bytes());
+    su(&z)?;
+    let mut out = scritti.to_le_bytes().to_vec();
     out.extend_from_slice(&(z.len() as u32).to_le_bytes());
     out.extend_from_slice(&(lungo as u32).to_le_bytes());
     out.push(metodo);
     out.extend_from_slice(&s);
     out.extend_from_slice(FINE);
-    Ok(out)
+    su(&out)
 }
 
 pub struct Origami {
@@ -373,7 +398,15 @@ impl Formato for Origami {
         &self.voci
     }
     fn estrai(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
-        let mut out = Vec::with_capacity((self.voci[i].size as usize).min(max));
+        let mut o = Vec::new();
+        o.try_reserve_exact((self.voci[i].size as usize).min(max)).map_err(|_| Errore::Troppo)?;
+        self.estrai_su(i, max, &mut |d| {
+            o.extend_from_slice(d);
+            Ok(())
+        })?;
+        Ok(o)
+    }
+    fn estrai_su(&mut self, i: usize, _: usize, out: Uscita) -> Esito<()> {
         for &p in &self.liste[i] {
             let (n, da, len) = self.pezzi[p];
             if self.cache.as_ref().is_none_or(|c| c.0 != n) {
@@ -381,12 +414,13 @@ impl Formato for Origami {
                 if b.usize > 1 << 25 {
                     return Err(Errore::Troppo);
                 }
+                self.cache = None;
                 let mut z = leggi(&self.b, b.da, b.csize as u64)?;
                 verifica(self.keys.as_ref(), [n as u64, b.metodo as u64, b.usize as u64], &b.sigillo, &mut z)?;
                 self.cache = Some((n, decomprimi(b.metodo, &z, b.usize)?));
             }
-            out.extend_from_slice(fetta(&self.cache.as_ref().ok_or(Errore::Rotto)?.1, da as u64, len as u64)?);
+            out(fetta(&self.cache.as_ref().ok_or(Errore::Rotto)?.1, da as u64, len as u64)?)?;
         }
-        Ok(out)
+        Ok(())
     }
 }

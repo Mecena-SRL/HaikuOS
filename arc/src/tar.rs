@@ -1,5 +1,5 @@
 //! tar (ustar, GNU, pax) e i file compressi con un flusso solo (gz, bz2, xz, zst, lzma).
-use crate::{codec, dentro, inizio, leggi, pulito, Archivio, Crea, Dati, Errore, Esito, File, Formato, Tipo, Voce, MAX_VOCI};
+use crate::{codec, dentro, inizio, leggi, pulito, Archivio, Crea, Dati, Errore, Esito, Formato, Intero, Tipo, Uscita, Voce, MAX_VOCI};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -56,6 +56,15 @@ impl Formato for Tar {
     }
     fn estrai(&mut self, i: usize, _: usize) -> Esito<Vec<u8>> {
         leggi(&self.b, self.da[i], self.voci[i].size)
+    }
+    fn estrai_su(&mut self, i: usize, _: usize, out: Uscita) -> Esito<()> {
+        let (mut at, size) = (0, self.voci[i].size);
+        while at < size {
+            let d = leggi(&self.b, self.da[i] + at, (size - at).min(1 << 20))?;
+            at += d.len() as u64;
+            out(&d)?;
+        }
+        Ok(())
     }
 }
 
@@ -156,7 +165,7 @@ fn voce(out: &mut Vec<u8>, nome: &[u8], tipo: u8, dati: &[u8], mtime: u64) {
     out.resize(out.len().next_multiple_of(512), 0);
 }
 
-pub fn crea(come: Crea, file: &[File]) -> Esito<Vec<u8>> {
+pub fn crea(come: Crea, file: &[Intero]) -> Esito<Vec<u8>> {
     let mut out = Vec::new();
     for f in file {
         if f.dati.len() as u64 >= 1 << 33 {
@@ -166,7 +175,7 @@ pub fn crea(come: Crea, file: &[File]) -> Esito<Vec<u8>> {
         if nome.len() > 100 {
             voce(&mut out, b"././@LongLink", b'L', nome.as_bytes(), 0);
         }
-        voce(&mut out, nome.as_bytes(), if f.cartella { b'5' } else { b'0' }, f.dati, f.mtime);
+        voce(&mut out, nome.as_bytes(), if f.cartella { b'5' } else { b'0' }, &f.dati, f.mtime);
     }
     out.resize(out.len() + 1024, 0);
     Ok(match come {
