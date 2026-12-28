@@ -273,7 +273,8 @@ Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito,
 | Durata | Valore | Cosa |
 |---|---|---|
 | `durata-passaggio` | 80 ms | Velo al passaggio del puntatore. |
-| `durata-posa` | 120 ms | Il foglio si posa: apertura, chiusura, riduzione. |
+| `durata-apertura` | 260 ms | Il foglio cresce dall'icona: apertura e ritorno. |
+| `durata-posa` | 120 ms | Il foglio se ne va: chiusura. |
 | `durata-comandi` | 150 ms | I tre comandi al passaggio: colore più profondo, il segno si muove, avanti e indietro. |
 | `durata-foglio` | 200 ms | Fogli che salgono: Indice, menu del telefono, biglietti; l'isola dell'app che si allunga; le Regolazioni che scendono. |
 | `durata-pagina` | 420 ms | L'Indice aperto: le tre isole crescono e si saldano in una pagina; per chiudersi 300 ms. |
@@ -283,7 +284,7 @@ Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito,
 | `durata-annulla` | 8 s | Biglietto «Annulla» dopo una chiusura o il Cestino. |
 | `durata-luce` | 180 s | Dissolvenza tra due luci. |
 
-Cosa arriva rallenta alla fine, cosa va via accelera, la luce scorre lineare. Niente molle, rimbalzi o zoom. Si posa così: a 0 ms il foglio è 8 punti più in basso e trasparente, a 60 ms al 65% e 3 punti, a 120 ms al suo posto. Si muovono solo rettangoli già disegnati. **Cambiando misura** (ingrandito, affiancato, rilasciato sul bordo, tornato com'era) il foglio non salta: scivola dalla cornice vecchia a quella nuova nel tempo dell'apertura, senza rimbalzo. **Riduci il movimento** porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.
+Cosa arriva rallenta alla fine, cosa va via accelera, la luce scorre lineare. Niente molle, rimbalzi o zoom, con una eccezione (Ivan, 28/12/2026): **il foglio cresce dall'icona** che hai premuto, da trasparente a pieno, con un piccolo rimbalzo in fondo, e ci torna quando lo riduci. Con Movimento «calmo» dura 180 ms e non rimbalza. Si muovono solo rettangoli già disegnati. **Cambiando misura** (ingrandito, affiancato, rilasciato sul bordo, tornato com'era) il foglio non salta: scivola dalla cornice vecchia a quella nuova nel tempo dell'apertura, senza rimbalzo. **Riduci il movimento** porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.
 
 ## 6. Icone
 
