@@ -608,3 +608,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
+- File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.

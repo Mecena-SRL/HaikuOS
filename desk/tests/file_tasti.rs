@@ -98,3 +98,21 @@ fn il_biglietto_sostituisci_se_ne_va_col_file() {
     tasto(&mut d, Key::Delete, Mods::NONE);
     assert!(d.fs.nel_cestino(copia));
 }
+
+#[test]
+fn cartelle_prima_e_mostra_nella_cartella() {
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    tasto(&mut d, Key::Enter, Mods::NONE);
+    let dir = d.fs.mkdir(d.fs.docs, "Ordine", 0);
+    let grande = d.fs.add(dir, "a.txt", haiku_desk::fs::Kind::Text("x".into()), 900, 0);
+    let sotto = d.fs.mkdir(dir, "z", 0);
+    d.open(AppKind::Files, Some(dir));
+    d.settle();
+    // Ordinando per dimensione la cartella resta prima: Inizio la sceglie, Canc la butta.
+    d.menu_action(128);
+    d.settle();
+    tasto(&mut d, Key::Home, Mods::NONE);
+    tasto(&mut d, Key::Delete, Mods::NONE);
+    assert!(d.fs.nel_cestino(sotto) && !d.fs.nel_cestino(grande));
+}
