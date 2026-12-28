@@ -147,18 +147,25 @@ struct Counted<C>(C);
 struct Count(Box<dyn Stream>);
 
 impl Stream for Count {
-    fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        self.0.write_all(data)
+    fn ready(&mut self) -> Result<bool, HttpError> {
+        self.0.ready()
     }
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        let n = self.0.read(buf)?;
+    fn send(&mut self, data: &[u8]) -> Result<usize, HttpError> {
+        self.0.send(data)
+    }
+    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, HttpError> {
+        let r = self.0.recv(buf)?;
         // SAFETY: kernel a thread singolo.
         let before = unsafe { GOT };
-        unsafe { GOT = before + n };
-        if before / 65536 != (before + n) / 65536 {
+        let now = before + r.unwrap_or(0);
+        unsafe { GOT = now };
+        if before / 65536 != now / 65536 {
             bar(false);
         }
-        Ok(n)
+        Ok(r)
+    }
+    fn quiet(&mut self) -> bool {
+        self.0.quiet()
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.0.alpn()

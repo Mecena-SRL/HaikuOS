@@ -301,6 +301,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
             crate::usbnet::test();

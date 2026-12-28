@@ -44,6 +44,20 @@ pub enum HttpError {
     UnsupportedEncoding(String),
 }
 
+/// Com'è andata, detto a una persona.
+impl core::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Transport(why) | Self::Certificate(why) => why,
+            Self::UnsupportedScheme => "questo tipo di indirizzo non si può aprire",
+            Self::UnexpectedEof => "il sito ha chiuso il collegamento prima di finire",
+            Self::TooManyRedirects | Self::BadRedirect => "il sito rimanda sempre altrove senza arrivare a una pagina",
+            Self::HeadersTooLarge | Self::BodyTooLarge => "la risposta è troppo grande",
+            _ => "la risposta del sito non si capisce",
+        })
+    }
+}
+
 /// Intestazioni in ordine di arrivo, confronto dei nomi senza maiuscole.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Headers(pub Vec<(String, String)>);

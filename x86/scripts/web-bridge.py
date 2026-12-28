@@ -79,7 +79,8 @@ def dns(conn, ctx):
         return q[:2] + b"\x81\x80" + q[4:6] + b"\x00\x01\x00\x00\x00\x00" + q[12:i] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + bytes([10, 0, 2, 2])
     try:
         t = ctx.wrap_socket(conn, server_side=True); f = t.makefile("rb")
-        r = answer(f.read(struct.unpack(">H", f.read(2))[0])); t.sendall(struct.pack(">H", len(r)) + r); t.close()
+        while (h := f.read(2)):
+            r = answer(f.read(struct.unpack(">H", h)[0])); t.sendall(struct.pack(">H", len(r)) + r)
     except Exception as e:
         print("dns:", e, flush=True)
 

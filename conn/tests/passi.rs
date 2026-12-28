@@ -507,7 +507,7 @@ fn gara_fra_ipv6_e_ipv4() {
     assert_eq!(run((900, true), (0, true), Fine, Fine, false), (Ok(false), 50 + LAG, 1), "o troppo dopo");
     assert_eq!(run((0, true), (500, true), Mute, Fine, false), (Ok(false), 500 + LAG, 2), "IPv4 si sa dopo, e serve");
     assert_eq!(run((0, true), (0, true), Fine, Fine, true).0, Ok(true));
-    assert_eq!(run((0, false), (0, false), Fine, Fine, false).0, Err(HttpError::Transport("nome non risolto: dns.test".into())));
+    assert_eq!(run((0, false), (0, false), Fine, Fine, false).0, Err(HttpError::Transport("il sito «dns.test» non si trova".into())));
     assert_eq!(run((0, true), (0, true), Shut, Shut, false).0, Err(HttpError::Transport("rifiutato".into())));
     let (r, t, _) = run((0, true), (0, true), Mute, Mute, false);
     assert_eq!(r, Err(HttpError::Transport("tempo scaduto".into())));

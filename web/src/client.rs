@@ -84,8 +84,6 @@ pub trait Connector {
     fn start(&mut self, route: u32, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
         self.connect_via(route, host, port, tls)
     }
-    /// Chi può aspettare aspetta un attimo: per ora non arriva niente.
-    fn rest(&mut self) {}
 }
 
 static TRACE: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
@@ -355,9 +353,8 @@ impl<C: Connector> Client<C> {
             let mine = all.iter().position(|d| d.0 == id).map(|i| all.remove(i).1);
             // le altre restano per chi le aspetta
             self.done = all;
-            match mine {
-                Some(r) => return r,
-                None => self.connector.rest(),
+            if let Some(r) = mine {
+                return r;
             }
         }
     }

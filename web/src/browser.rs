@@ -926,7 +926,7 @@ impl Browser {
             Err(e) => {
                 // nessun ripiego da sé su http: lo si offre come scelta
                 let plain = name.strip_prefix("https").map_or(String::new(), |rest| format!("<p>Puoi provare la versione <a href=\"http{rest}\">non cifrata (http)</a>: chiunque sulla rete potrà leggerla e modificarla.</p>"));
-                let html = format!("<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{name}</code></p><p>{}</p>{plain}", escape_html(&format!("{e:?}")));
+                let html = format!("<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{name}</code></p><p>Motivo: {}.</p>{plain}", escape_html(&format!("{e}")));
                 Some((Entry::new(c.url, Some(html), Security::Internal), None))
             }
         };

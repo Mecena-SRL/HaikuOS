@@ -105,7 +105,7 @@ impl<W: Way> Conn<W> {
             }
         }
         if self.legs.iter().all(|l| matches!(l, Leg::Out)) {
-            return Err(self.why.take().unwrap_or_else(|| HttpError::Transport(format!("nome non risolto: {}", self.host))));
+            return Err(self.why.take().unwrap_or_else(|| HttpError::Transport(format!("il sito «{}» non si trova", self.host))));
         }
         Ok(())
     }
