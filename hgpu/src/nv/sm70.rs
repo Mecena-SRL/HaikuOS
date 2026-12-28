@@ -469,9 +469,10 @@ impl W<'_, New> {
 
     /// I fili di `same` si separano: si dice dove si riuniranno. Niente se vanno insieme, o se i registri sono
     /// finiti: allora si riuniscono all'incontro più fuori. Intorno a una barriera non succede mai, perché i fili
-    /// vanno insieme e i cicli aperti, ognuno col suo giro, sono al massimo sedici.
+    /// vanno insieme e i cicli aperti, ognuno col suo giro, sono al massimo sedici. Chi va con tutto il blocco va con
+    /// tutta la fila: dove ci stanno più blocchi, il blocco è un conto come un altro.
     fn meet(&mut self, same: Same) -> Meet {
-        if same == Same::All || same == Same::Near && self.near {
+        if same != Same::No {
             return None;
         }
         let here = &mut self.chip.here;

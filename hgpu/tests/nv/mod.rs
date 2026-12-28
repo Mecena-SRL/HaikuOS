@@ -273,8 +273,8 @@ fn salti() {
     launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 256, 0);
     assert_eq!(got[0], want);
 
-    // Decide il blocco, e in una fila ci stanno più blocchi: dopo il ramo si va avanti insieme, se no il resto si fa
-    // due volte.
+    // Dopo un ramo si va avanti insieme, se no il resto si fa due volte: qui decide il blocco, e in una fila ce ne
+    // stanno due.
     let mut p = Program::<64>::new();
     p.block = 16;
     let (g, b, one, two) = (p.gid(), p.group(), p.konst(1), p.konst(2));

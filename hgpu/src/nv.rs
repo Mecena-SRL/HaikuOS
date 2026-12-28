@@ -289,8 +289,6 @@ struct W<'a, G> {
     words: u32,
     bufs: u32,
     shared: u32,
-    /// Trentadue fili in fila stanno sempre in un blocco solo.
-    near: bool,
     /// Prossimo registro d'appoggio.
     spare: u8,
     /// Il registro di cui `FLAG` dice già se è vero.
@@ -667,7 +665,6 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
         words,
         bufs,
         shared: 4 * p.group(),
-        near: many || p.block() % 32 == 0,
         spare: 0,
         flag: None,
         now: 0,
