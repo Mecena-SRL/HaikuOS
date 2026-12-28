@@ -7643,3 +7643,18 @@ fn nelle_impostazioni_le_frecce_scorrono_oltre_l_ultima_riga() {
     }
     assert!(prima != foto(&mut d), "l'elenco delle scorciatoie si legge anche da tastiera");
 }
+
+#[test]
+fn fuso_ripetizione_e_biglietti_per_app() {
+    let mut d = desk(1280, 800);
+    d.cfg.citta = 17;
+    (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) = (750, 10);
+    d.cfg.muti = 1 << 1; // Posta
+    let mut e = desk(1280, 800);
+    e.load_tables(&d.tables_text());
+    assert_eq!((e.cfg.citta, e.cfg.tasto_ritardo, e.cfg.tasto_frequenza, e.cfg.muti), (17, 750, 10, 2));
+    e.notify(AppKind::Mail, "Lettera", "");
+    assert_eq!(e.biglietti(), 0, "spenta: resta solo nell'elenco");
+    e.notify(AppKind::Messages, "Messaggio", "");
+    assert_eq!(e.biglietti(), 1);
+}

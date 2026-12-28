@@ -92,6 +92,13 @@ fn volumi_veri() {
         let c = find(&root, "Cartella");
         assert!(c.is_dir);
         assert_eq!(v.read(&mut d, c, 1), Err(Error::IsDir));
+        // A pezzi vale quanto intero, anche oltre il confine di un cluster e oltre la fine (zeri).
+        let e = find(&root, "grande.bin");
+        let (tutto, map) = (v.read(&mut d, e, 1 << 20).unwrap(), v.map(&mut d, e).unwrap());
+        let mut pezzo = [1u8; 9000];
+        haiku_fatfs::read_from(&mut d, &map, 95_000, &mut pezzo).unwrap();
+        assert_eq!(&pezzo[..5003], &tutto[95_000..]);
+        assert!(pezzo[5003..].iter().all(|&b| b == 0));
         let sub = v.list(&mut d, c).unwrap();
         assert_eq!(text(&mut d, find(&sub, "conti.csv")), "voce;euro\npane;3\n");
         let deep = v.list(&mut d, find(&sub, "Sotto")).unwrap();
