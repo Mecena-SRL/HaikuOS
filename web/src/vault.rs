@@ -64,10 +64,9 @@ const SPILL: usize = 2 << 20;
 /// Memoria di una chiave oltre ai suoi byte, e tetto delle chiavi di un sito.
 const COST: usize = 64;
 const KEYS: usize = 16 << 20;
-/// Tetto di un sito: un quarto del disco libero, fino a questo; in memoria molto meno. E quanto disco non si tocca.
+/// Tetto di un sito: un quarto del disco che i siti hanno o potrebbero avere, fino a questo; in memoria molto meno.
 const MOST: u64 = 1 << 30;
 const MOST_RAM: u64 = 16 << 20;
-const KEEP: u64 = 64 << 20;
 
 /// Righe del registro: chiave tolta, chiave messa, il gruppo è finito.
 const DEL: u8 = 0;
@@ -167,6 +166,8 @@ pub struct Vault {
     new: usize,
     keys: usize,
     most: u64,
+    /// Quanto disco resta sempre libero, anche se i siti sono tanti.
+    spare: u64,
     /// Gruppi di modifiche cominciati e non finiti (intanto non si butta niente), e quante volte è stato svuotato.
     open: u32,
     era: u32,
@@ -184,9 +185,11 @@ impl Vault {
     /// Apre l'archivio `name`: rilegge il registro, non i valori. `None` = le chiavi non stanno in memoria.
     pub fn open(disk: Rc<dyn Disk>, name: &str) -> Option<Vault> {
         let mut v = Vault::default();
-        (v.name, v.most) = (name.into(), (disk.room() / 4).min(MOST));
         let mut logs = Vec::new();
-        for (f, size) in disk.list(name) {
+        let files = disk.list("");
+        let total = disk.room() + files.iter().map(|f| f.1).sum::<u64>();
+        (v.name, v.most, v.spare) = (name.into(), (total / 4).min(MOST), total / 2);
+        for (f, size) in files.into_iter().filter(|f| f.0.starts_with(name)) {
             let n = f.get(name.len() + 1..).and_then(|n| n.parse().ok());
             match (f.as_bytes().get(name.len()), n) {
                 (Some(b'@'), Some(n)) => logs.push((n, size)),
@@ -469,7 +472,7 @@ impl Vault {
     /// Valori e registro vanno sul disco. Falso = non ci riesce: restano in memoria, e si riprova.
     fn flush(&mut self) -> bool {
         let Some(d) = self.disk.clone() else { return true };
-        if d.room() < KEEP + (self.new + self.log.new.len()) as u64 {
+        if d.room() < self.spare + (self.new + self.log.new.len()) as u64 {
             return false;
         }
         let Vault { segs, name, new, .. } = self;
@@ -741,11 +744,11 @@ mod tests {
         other.set(b"x", Some(b"y")).unwrap();
         assert!(other.save() && v.save() && d.now.borrow().len() == 2, "chi non ha niente non lascia file");
         v.set(b"a", Some(b"1")).unwrap();
-        d.room.set(KEEP);
+        d.room.set(1 << 39);
         assert!(!v.save());
         let full = (0..400).find(|i| v.set(&[*i as u8], Some(&[1; 9000])).is_err());
         assert!(full.is_some_and(|i| i > 200) && v.new + v.log.new.len() <= SPILL, "{full:?}");
-        d.room.set(1 << 30);
+        d.room.set(1 << 40);
         assert!(v.save() && !v.dirty());
         // una modifica cominciata prima di svuotare non vale più
         let mut u = v.begin();

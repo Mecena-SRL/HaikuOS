@@ -378,10 +378,14 @@ impl Storage {
     pub fn save(&self) {
         self.0.borrow_mut().save();
     }
-    /// Cancella i dati di un'origine (`"*"` = tutte), non i cookie.
+    /// Cancella i dati di un'origine; `"*"` = di tutte, e i cookie.
     pub fn clear(&self, origin: &str) {
         let mut h = self.0.borrow_mut();
         let all = origin == "*";
+        if let Some((jar, v)) = h.jar.as_mut().filter(|_| all) {
+            jar.borrow_mut().clear();
+            v.wipe();
+        }
         h.origins.retain(|n, o| {
             let it = all || n == origin;
             if it {
@@ -391,8 +395,7 @@ impl Storage {
         });
         if let Some(d) = &h.disk {
             let one = label(origin);
-            let mine = |f: &str| f.split(['@', '#']).next().is_some_and(|n| if all { n != COOKIES } else { one.as_deref() == Some(n) });
-            d.list("").iter().filter(|f| mine(&f.0)).for_each(|f| d.remove(&f.0));
+            d.list("").iter().filter(|f| all || f.0.split(['@', '#']).next() == one.as_deref()).for_each(|f| d.remove(&f.0));
             d.sync();
         }
     }

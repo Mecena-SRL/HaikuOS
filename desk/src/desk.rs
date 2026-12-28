@@ -701,6 +701,8 @@ pub struct Desk {
     pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
+    /// Cookie e dati dei siti della persona: li dà il sistema quando la sua casa si apre; se no finiscono con la sessione.
+    pub siti: web::storage::Storage,
     /// Suonava quando lo schermo si è bloccato: il player resta anche in pausa.
     suonava: bool,
     /// Foglio del giorno: mesi avanti o indietro da questo, giorno scelto (dal 2000).
@@ -765,6 +767,7 @@ macro_rules! ctx {
             menu: $s.overlay == Overlay::Context,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
+            siti: &$s.siti,
             mouse: ($s.mx, $s.my),
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
@@ -1001,6 +1004,7 @@ impl Desk {
             burst: Vec::new(),
             lente: 4,
             memo: String::new(),
+            siti: Default::default(),
             suonava: false,
             foglio_mese: 0,
             foglio_giorno: None,

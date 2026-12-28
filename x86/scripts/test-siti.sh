@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# I dati dei siti restano dopo lo spegnimento, nella casa cifrata della persona (docs/browser-roadmap.md): una pagina
+# scrive in localStorage e in un cookie, la corrente va via, e al riavvio la stessa pagina dice che cosa ha ritrovato.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+. scripts/certs.sh
+[ -f build/web-kernel.ok ] || { KERNEL_FEATURES=web-test ./scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }; cp build/haikuos.img build/web.img; touch build/web-kernel.ok; }
+python3 -u - > build/siti.log 2>/dev/null <<'P' &
+import http.server
+PAGE = b"""<!doctype html><title>Prova dei siti</title><h1>Prova dei siti</h1><p id=p></p><script>
+const giro = +localStorage.giro || 0, visto = `giro=${giro} ${document.cookie || "nessun cookie"}`;
+localStorage.giro = giro + 1;
+document.cookie = `accesso=${giro + 1}; max-age=99999`;
+document.querySelector("#p").textContent = visto;
+fetch("/visto?" + encodeURIComponent(visto));
+</script>"""
+class Sito(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/visto?"): print(__import__("urllib.parse").parse.unquote(self.path[7:]))
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(PAGE))); self.end_headers(); self.wfile.write(PAGE)
+http.server.ThreadingHTTPServer(("127.0.0.1", 8787), Sito).serve_forever()
+P
+sito=$!
+GITHUB_FINTO=8787 python3 scripts/web-bridge.py $T/srv.pem $T/srv.key > build/siti-ponte.log 2>&1 &
+ponte=$!
+trap 'kill $sito $ponte 2>/dev/null' EXIT
+rm -f build/siti.img; truncate -s 256M build/siti.img
+export QEMU_DRIVES="-drive file=build/web.img,format=raw,if=ide,index=0,media=disk,snapshot=on -drive file=build/siti.img,format=raw,if=ide,index=1,media=disk"
+export QEMU_EXTRA="-rtc base=utc -netdev user,id=n0 -device virtio-net-pci,netdev=n0"
+for giro in 1 2; do
+  python3 scripts/qemu-ui.py build/serial-siti$giro.log "wait:scrivania pronta" sleep:2 key:ret "wait:[ok] accesso: " sleep:4 \
+    key:meta_l type:browser key:ret sleep:4 key:ctrl+l type:http://github.prova/ key:ret "wait:/visto" sleep:4 shot:build/shot-siti$giro.ppm || exit 1
+done
+cat build/siti.log
+[ "$(cat build/siti.log)" = "giro=0 nessun cookie
+giro=1 accesso=1" ] && echo "OK dati dei siti e cookie ritrovati dopo il riavvio" || { echo "FALLITO dati dei siti"; exit 1; }

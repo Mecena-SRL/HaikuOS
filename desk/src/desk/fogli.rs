@@ -107,6 +107,7 @@ impl Desk {
             self.autosave(id);
         }
         self.sigilli_tick(true);
+        self.siti.save();
     }
 
     /// Ctrl+S: salva e sigilla il documento del foglio. False se il foglio non ha documenti.
