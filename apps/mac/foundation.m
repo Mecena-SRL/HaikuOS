@@ -151,9 +151,28 @@ static void tongues(void) {
     id c = [NSCalendar currentCalendar], p; [c setTimeZone:z]; p = [c components:-1UL fromDate:d]; T([p year] == 2025 && [p month] == 12 && [p day] == 23 && [p hour] == 2 && [p weekday] == 3 && [p weekOfYear] == 52); T([[c dateFromComponents:p] timeIntervalSinceDate:d] == 0); p = [[NSDateComponents new] autorelease]; [p setMonth:2]; id e = [c dateByAddingComponents:p toDate:d options:0]; p = [c components:4 | 8 | 16 fromDate:e]; T([p year] == 2026 && [p month] == 2 && [p day] == 23); p = [[NSDateComponents new] autorelease]; [p setYear:2024]; [p setMonth:1]; [p setDay:31]; e = [c dateFromComponents:p]; p = [[NSDateComponents new] autorelease]; [p setMonth:1]; e = [c dateByAddingComponents:p toDate:e options:0]; T([[c components:16 fromDate:e] day] == 29 && [c rangeOfUnit:16 inUnit:8 forDate:e].n == 29);
     p = [c components:4 | 8 | 16 fromDate:e toDate:d options:0]; T([p year] == 1 && [p month] == 9 && [p day] == 24); [c setTimeZone:[NSTimeZone timeZoneWithName:@"Europe/Rome"]]; if ([NSTimeZone timeZoneWithName:@"Europe/Rome"]) { p = [[NSDateComponents new] autorelease]; [p setYear:2025]; [p setMonth:7]; [p setDay:1]; [p setHour:12]; T([[c dateFromComponents:p] timeIntervalSince1970] == 1751364000); }
 }
+// L'OpenGL con cui Qt compone le finestre: quattro punti caricati e copiati su una vista, il rosso al posto del blu.
+typedef struct { double x, y, w, h; } Box;
+@interface NSView : NSObject - (id)initWithFrame:(Box)r; @end
+@interface NSOpenGLPixelFormat : NSObject - (id)initWithAttributes:(const unsigned *)a; @end
+@interface NSOpenGLContext : NSObject + (id)currentContext; - (id)initWithFormat:(id)f shareContext:(id)s; - (void)setView:(id)v; - (void)makeCurrentContext; - (void)flushBuffer; @end
+extern void glGenTextures(int n, unsigned *t), glBindTexture(unsigned k, unsigned t), glTexImage2D(unsigned k, int l, int i, int w, int h, int b, unsigned f, unsigned t, const void *p), glViewport(int x, int y, int w, int h), glClearColor(float r, float g, float b, float a), glClear(unsigned k);
+extern unsigned glCreateShader(unsigned k), glCreateProgram(void); extern int glGetAttribLocation(unsigned p, const char *n), glGetUniformLocation(unsigned p, const char *n);
+extern void glShaderSource(unsigned s, int n, const char **t, const int *l), glCompileShader(unsigned s), glGetShaderiv(unsigned s, unsigned k, int *v), glAttachShader(unsigned p, unsigned s), glLinkProgram(unsigned p), glGetProgramiv(unsigned p, unsigned k, int *v), glUseProgram(unsigned p);
+extern void glVertexAttribPointer(unsigned i, int n, unsigned t, BOOL z, int s, const void *p), glUniformMatrix4fv(int l, int n, BOOL t, const float *v), glUniformMatrix3fv(int l, int n, BOOL t, const float *v), glUniform1i(int l, int v), glUniform1f(int l, float v), glDrawArrays(unsigned k, int f, int n), glReadPixels(int x, int y, int w, int h, unsigned f, unsigned t, void *p);
+static void paints(void) {
+    unsigned no[] = {99, 0x3200, 0}, yes[] = {5, 8, 24, 0}; T(![[NSOpenGLPixelFormat alloc] initWithAttributes:no]); id v = [[NSView alloc] initWithFrame:(Box){0, 0, 4, 4}], c = [[NSOpenGLContext alloc] initWithFormat:[[NSOpenGLPixelFormat alloc] initWithAttributes:yes] shareContext:nil]; [c setView:v]; [c makeCurrentContext]; T([NSOpenGLContext currentContext] == c);
+    const char *t[] = {"varying vec2 uv; void main() { uv = (textureTransform * vec3(textureCoord,1.0)).xy; }", "void main() { vec4 tmpFragColor = texture2D(textureSampler, uv); }", "void main() { gl_FragColor = vec4(1.0); }"}; unsigned p = glCreateProgram(), s[3], x; int k;
+    for (int i = 0; i < 3; i++) { s[i] = glCreateShader(i ? 0x8B30 : 0x8B31); glShaderSource(s[i], 1, &t[i], 0); glCompileShader(s[i]); glGetShaderiv(s[i], 0x8B81, &k); T(k == (i < 2)); if (i < 2) glAttachShader(p, s[i]); } glLinkProgram(p); glGetProgramiv(p, 0x8B82, &k); T(k); glUseProgram(p);
+    unsigned px[] = {0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFF102030}, got[16]; glGenTextures(1, &x); glBindTexture(0x0DE1, x); glTexImage2D(0x0DE1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, px);
+    float at[] = {-1, -1, 0, -1, 1, 0, 1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0}, uv[] = {0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1}, four[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, three[9] = {1, 0, 0, 0, -1, 0, 0, 1, 1};
+    glVertexAttribPointer(glGetAttribLocation(p, "vertexCoord"), 3, 0x1406, 0, 0, at); glVertexAttribPointer(glGetAttribLocation(p, "textureCoord"), 2, 0x1406, 0, 0, uv); glUniformMatrix4fv(glGetUniformLocation(p, "vertexTransform"), 1, 0, four); glUniformMatrix3fv(glGetUniformLocation(p, "textureTransform"), 1, 0, three); glUniform1i(glGetUniformLocation(p, "swizzle"), 1); glUniform1f(glGetUniformLocation(p, "opacity"), 1);
+    glClearColor(1, 1, 1, 1); glClear(0x4000); glViewport(0, 0, 2, 2); glDrawArrays(4, 0, 6); glReadPixels(0, 0, 4, 4, 0x80E1, 0x1401, got); T(got[4] == 0xFF0000FF && got[5] == 0xFF00FF00 && got[0] == 0xFFFF0000 && got[1] == 0xFF102030 && got[2] == ~0u && got[8] == ~0u);
+    [c flushBuffer]; [v release]; [c flushBuffer]; [c release]; T(![NSOpenGLContext currentContext]);
+}
 int main(void) {
     NSAutoreleasePool *p = [NSAutoreleasePool new];
 #define S(f) do { @try { f(); } @catch (NSException *e) { bad++; printf(#f ": %s: %s\n", [[e name] UTF8String], [[e reason] UTF8String]); } } while (0)
-    S(words); S(values); S(things); S(faults); S(news); S(clocks); S(files); S(tongues);
+    S(words); S(values); S(things); S(faults); S(news); S(clocks); S(files); S(tongues); S(paints);
     [p drain]; printf("%d errori\n", bad); return bad;
 }

@@ -584,5 +584,6 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-27 Avanzamento delle copie da un volume (barra in alto): `fs::Arrivi`, `Fs::{arriva, arrivi_passo, arrivi_ferma}` in `desk/src/fs.rs`, foglio 0 in `desk/lavori.rs`; prova `desk/tests/copie.rs`.
 - 2026-12-28 Gli effetti di sistema negli altri programmi (docs/audio.md §6): `effetti/` (CLAP: `lib.rs`, `comandi.rs`, `plugin.rs`; VST3 e Audio Unit da clap-wrapper), `effetti/{pacchi,prova}.sh`, workflow `effetti`, release `effetti-N`.
 - Thunderbolt (docs/thunderbolt.md): nuovo crate `tbolt/` (`Nhi`, `pci::assign`), `x86/kernel/src/tbolt.rs`.
+- Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.

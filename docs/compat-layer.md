@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent e XLD, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -370,7 +370,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
-## 0.4 Programmi del Mac (27/12/2026)
+## 0.4 Programmi del Mac (28/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
 processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 2 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
@@ -411,6 +411,9 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 - **App più vecchie:** i `.nib` di prima (`nib.rs`), `NSMatrix`, `NSComboBox`, pannelli d'avviso di una volta (`old.rs`), viste divise, bindings
   e preferenze legate ai controlli (`split.rs`), `NSProgress` (`notes.rs`), le `stat` e `readdir` coi numeri a 32 bit (`file.rs`).
   **Mancano:** elenchi ad albero, `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, suono (CoreAudio), Metal e OpenGL.
+- **OpenGL solo per comporre** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
+  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; ogni altro disegno viene rifiutato con la ragione, e chi chiede
+  OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -429,6 +432,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | **GrandPerspective 3.4.2** (dal suo `.dmg`: app scritta per il Mac, in italiano): sceglie una cartella e ne disegna le grandezze | funziona; anche Zoom, informazioni e Preferenze | funziona (Preferenze: solo sul banco) |
 | **GrandPerspective 3.8.3**, più recente | funziona | funziona |
 | **XLD 20261212** (dal suo `.dmg`: app vera degli audiofili): da WAV a FLAC e AIFF (campioni identici), MP3, Ogg Vorbis; AAC e ALAC no (li fa CoreAudio) | funziona | funziona (WAV in FLAC) |
+| **DB Browser for SQLite 3.13.1** (dal suo `.dmg`, 45 MB: Qt 5.15), in italiano: apre un database, mostra e cambia le tabelle, salva nel file della persona; il diario di SQLite (`-journal`) resta nella sandbox | funziona | funziona |
 | **qBittorrent 4.6.3** (dal suo `.dmg`, 42 MB: Qt 6.4), in italiano: finestra, menu, Preferenze; scaricare un torrent non provato | funziona | funziona |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
@@ -484,7 +488,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent e XLD (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 
