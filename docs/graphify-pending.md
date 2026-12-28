@@ -753,3 +753,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - Ramo claude/project-thread-0ee9ps: `docs/traduttori.md` (principio e piano dei traduttori tra processori; `mk/src/cpu_runtime.rs`, `apps/a64`).
 - 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
+- 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.

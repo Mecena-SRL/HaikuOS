@@ -2,18 +2,20 @@
 //! Chi lo usa gli dà i file (`add`), lancia un programma (`start`), lo fa andare a fette (`run`), gli porta tasti e
 //! mouse e legge l'immagine (`frame`). Il tempo è contato in istruzioni, quindi le prove si ripetono uguali.
 //! BIOS e DOS sono nostri: la tabella dei vettori punta a tappi (`HLT; IRET`) in F000, e lì risponde Rust.
-//! Non ci sono ancora: suono, XMS/EMS, DPMI, EXEC.
+//! Non ci sono ancora: XMS/EMS, DPMI, EXEC.
 #![no_std]
 extern crate alloc;
 
 mod bios;
 mod dos;
+mod sound;
 mod vga;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use x86cpu::*;
+pub use sound::RATE;
 
 /// Un file della macchina: percorso senza `C:\`, maiuscolo.
 pub struct File {
@@ -43,6 +45,7 @@ pub struct Hw {
     port61: u8,
     /// L'ultimo codice della tastiera, sulla porta 60h.
     port60: u8,
+    sound: sound::Sound,
 }
 
 impl Hw {
@@ -72,6 +75,7 @@ impl Bus for Hw {
             0x60 => self.port60,
             0x61 => { self.port61 ^= 0x10; self.port61 }
             0x3c0..=0x3df => self.vga.input(port, self.time),
+            0x02 | 0x03 | 0x22a..=0x22e | 0x228 | 0x388 => self.sound.input(port, self.time),
             _ => 0xff,
         }) as u32
     }
@@ -100,7 +104,9 @@ impl Bus for Hw {
                     self.pit_next = self.ticks() + self.pit_div as u64;
                 }
             },
+            0x43 if v >> 6 == 2 => {}
             0x61 => self.port61 = v,
+            0x02 | 0x03 | 0x0a..=0x0c | 0x42 | 0x83 | 0x226 | 0x228 | 0x229 | 0x22c | 0x388 | 0x389 => self.sound.output(port, v, self.time),
             0x3c0..=0x3df => self.vga.output(port, v),
             _ => {}
         }
@@ -141,7 +147,7 @@ impl Pc {
         let mut hw = Hw {
             ram: alloc::vec![0; 1 << 20], vga: vga::Vga::new(), time: 0, irr: 0, isr: 0, imr: 0,
             pit_div: 0x10000, pit_next: 0x10000, pit_half: None, pit_latch: None, pit_read_high: false,
-            scans: VecDeque::new(), port61: 0, port60: 0,
+            scans: VecDeque::new(), port61: 0, port60: 0, sound: sound::Sound::new(),
         };
         // Ogni vettore ha il suo tappo di 8 byte: HLT, IRET. Quello dell'orologio chiama anche INT 1Ch.
         for n in 0..256usize {
@@ -185,6 +191,11 @@ impl Pc {
     /// Il mouse: spostamento in punti dello schermo e tasti (bit 0 sinistro, 1 destro).
     pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
         self.mouse.moved(dx, dy, buttons);
+    }
+
+    /// I campioni di suono (mono, `RATE` al secondo) fatti dall'ultima volta.
+    pub fn audio(&mut self) -> Vec<i16> {
+        core::mem::take(&mut self.hw.sound.out)
     }
 
     /// L'immagine com'è adesso: larghezza, altezza e punti `0x00RRGGBB`.
@@ -240,6 +251,9 @@ impl Pc {
                 self.hw.pit_next = (self.hw.pit_next + self.hw.pit_div as u64).max(now);
             }
             if !self.hw.scans.is_empty() { self.hw.irr |= 2; }
+            while self.hw.sound.done < self.hw.time * RATE as u64 / 1_000_000 {
+                if self.hw.sound.tick(&self.hw.ram, self.hw.port61) { self.hw.irr |= 0x80; }
+            }
         }
         self.state
     }
