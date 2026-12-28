@@ -349,11 +349,21 @@ impl Posta {
     pub fn giro(&mut self, rete: &mut dyn Rete, ora: u32) -> bool {
         if self.chiedi_conto {
             self.chiedi_conto = false;
-            self.conto = rete.conti().split('\x1e').find_map(Conto::leggi);
+            self.conti = rete.conti().split('\x1e').filter_map(Conto::leggi).collect();
+            let primo = self.conti.first().cloned();
+            self.conto = self.conti.iter().find(|c| c.indirizzo == self.attivo).cloned().or(primo);
+            // Quello di cui c'è il file non c'è più nel cassetto: si passa al suo posto, col suo file.
+            if let Some(c) = self.conto.clone().filter(|c| !self.attivo.is_empty() && c.indirizzo != self.attivo) {
+                (self.conto, self.cambio) = (None, Some((c, None)));
+            }
         }
         if core::mem::take(&mut self.salva_conto) {
             if let Some(c) = &self.conto {
                 rete.salva_conto(&c.indirizzo, &c.salva());
+                self.attivo = c.indirizzo.clone();
+                self.conti.retain(|x| x.indirizzo != c.indirizzo);
+                self.conti.push(c.clone());
+                self.conti.sort_by(|a, b| a.indirizzo.cmp(&b.indirizzo));
             }
             (0..2).for_each(|k| rete.chiudi(k));
             self.linea = Linea::nuova();
