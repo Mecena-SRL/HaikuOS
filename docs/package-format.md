@@ -112,6 +112,11 @@ cancella file, dati e permessi. Le app del sistema e, per chi non è amministrat
 - Un programma rovinato dentro un pacchetto firmato non ferma il kernel: prova con 40.000 ELF alterati in
   `mk/src/userland.rs`.
 
+**Giochi di Haiku Studio (senza firma).** «Esporta come app» (Ctrl+E) scrive in Documenti un `.hpk` di soli dati.
+Si accetta senza firma solo se l'`id` inizia con `gioco.`, l'`entry` è un `.hgame`, l'origine è Haiku, non chiede
+permessi oltre quelli liberi e i digest tornano (`Package::gioco`). Dentro non c'è codice: lo esegue Studio, nella
+cartella e nella sandbox dell'app. La scheda dell'installer dice «Nessun autore verificato».
+
 ## 7. Dove sta nel codice
 
 | Parte | Dove |
