@@ -95,7 +95,7 @@ fn nuovo_modifica_elimina_annulla() {
     assert_eq!(names(&c)[..4], ["*", "Anna Rossi", "Chiara Bianchi", "Élise Durand"]);
     // Modifica: Invio apre, il compleanno sbagliato lo dice.
     c.key(13);
-    assert_eq!(c.ed.as_ref().unwrap().f[7], (5, "31/01/1992".into()));
+    assert_eq!(c.ed.as_ref().unwrap().f[7], (5, "31/01/1992".into(), 0));
     c.ed.as_mut().unwrap().f[7].1 = "31/13".into();
     c.key(13);
     assert!(c.note.starts_with("Compleanno"));
@@ -272,4 +272,26 @@ fn due_omonimi_restano_due_e_reimportare_non_raddoppia() {
     assert_eq!(r.book.len(), 2);
     r.import(v);
     assert_eq!(r.book.len(), 2);
+}
+
+#[test]
+fn il_biglietto_torna_fedele_e_le_etichette_restano() {
+    let v = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:abc\r\nFN:Anna De Luca\r\nN:De Luca;Anna;;;\r\nNICKNAME:Nina\r\nTEL;TYPE=CELL,VOICE:3331112222\r\nTEL;type=WORK:021234\r\nPHOTO;ENCODING=b:AAAA\r\nitem1.X-ABLABEL:Mare\r\nEND:VCARD\r\n";
+    let mut r = Rubrica::new();
+    r.load(v);
+    // Modificare senza toccare nulla non perde niente.
+    r.menu(2);
+    r.key(13);
+    let out = r.save();
+    for x in ["UID:abc", "NICKNAME:Nina", "N:De Luca;Anna", "TEL;TYPE=CELL:3331112222", "TEL;TYPE=WORK:021234", "item1.X-ABLABEL:Mare"] {
+        assert!(out.contains(x), "{x} in {out}");
+    }
+    assert!(!out.contains("PHOTO"));
+    // Ctrl+T sul primo numero: Cellulare → Casa.
+    r.menu(2);
+    r.key(9);
+    r.key(9);
+    r.key(K_CTRL | 't' as u32);
+    r.key(13);
+    assert!(r.save().contains("TEL;TYPE=HOME:3331112222"));
 }

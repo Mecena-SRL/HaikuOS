@@ -177,8 +177,9 @@ impl Rubrica {
         self.hits.extend(zone.into_iter().zip(verbi.iter().map(|v| v.0)));
         yy += alta + 16;
         let mut props: Vec<(&str, String)> = Vec::new();
-        props.extend(c.phones.iter().map(|p| ("Telefono", tel(p))));
-        props.extend(c.emails.iter().map(|e| ("Email", e.clone())));
+        let nome = |v: &str, se: &'static str| if c.kind(v) == 0 { se } else { TIPI[c.kind(v) as usize] };
+        props.extend(c.phones.iter().map(|p| (nome(p, "Telefono"), tel(p))));
+        props.extend(c.emails.iter().map(|e| (nome(e, "Email"), e.clone())));
         if !c.addr.is_empty() {
             props.push(("Indirizzo", c.addr.clone()));
         }
@@ -245,10 +246,17 @@ impl Rubrica {
         let foot = if narrow { 0 } else { fh + 24 };
         let room = ((y + h - yy - foot) / per).clamp(1, f.len() as i32) as usize;
         let first = at.saturating_sub(room - 1).min(f.len() - room);
-        for (k, (kind, t)) in f.iter().enumerate().skip(first).take(room) {
+        for (k, (kind, t, tipo)) in f.iter().enumerate().skip(first).take(room) {
             let ry = yy + (k - first) as i32 * per;
-            if k == 0 || f[k - 1].0 != *kind {
+            // Numeri e indirizzi: il nome è l'etichetta, e si tocca per cambiarla (Ctrl+T).
+            let tocca = matches!(kind, 2 | 3);
+            if *tipo != 0 {
+                label(o, cx, self.ty(ry, fh), lw - 8, 0, ACCENT, 8, TIPI[*tipo as usize]);
+            } else if k == 0 || f[k - 1].0 != *kind {
                 label(o, cx, self.ty(ry, fh), lw - 8, 0, TEXT2, 8, FIELDS[*kind as usize]);
+            }
+            if tocca {
+                self.hits.push(([cx, ry, lw - 4, fh], Hit::Label(k)));
             }
             let fr = [cx + lw, ry, cw - lw, fh];
             self.hits.push((fr, Hit::Field(k)));

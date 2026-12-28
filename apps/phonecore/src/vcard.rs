@@ -63,6 +63,14 @@ pub fn parse_bday(s: &str) -> u32 {
     }
 }
 
+/// Riga da ridare com'è. Le foto ancora no: l'app non ha memoria per tenerle tutte.
+fn keep(c: &mut Contact, l: &str) {
+    let foto = ["PHOTO", "LOGO", "SOUND"].iter().any(|k| l.get(..k.len()).is_some_and(|x| x.eq_ignore_ascii_case(k)));
+    if !foto && c.rest.iter().map(String::len).sum::<usize>() + l.len() <= 4096 {
+        c.rest.push(l.into());
+    }
+}
+
 impl Book {
     /// Tutta la rubrica in vCard 3.0, un biglietto per contatto.
     pub fn to_vcard(&self) -> String {
@@ -77,11 +85,12 @@ impl Book {
             put("VERSION", "3.0");
             put("FN", &esc(&c.name));
             // N: cognome;nome (l'ultima parola è il cognome).
-            let (given, family) = c.name.trim().rsplit_once(' ').unwrap_or(("", c.name.trim()));
-            put("N", &format!("{};{};;;", esc(family), esc(given.trim())));
+            let (family, given) = c.split();
+            put("N", &format!("{};{};;;", esc(family), esc(given)));
             put("ORG", &esc(&c.org));
-            c.phones.iter().for_each(|p| put("TEL", p));
-            c.emails.iter().for_each(|e| put("EMAIL", e));
+            let con = |k: &str, v: &str| format!("{k}{}", ["", ";TYPE=CELL", ";TYPE=HOME", ";TYPE=WORK"][c.kind(v) as usize % 4]);
+            c.phones.iter().for_each(|p| put(&con("TEL", p), p));
+            c.emails.iter().for_each(|e| put(&con("EMAIL", e), e));
             if !c.addr.is_empty() {
                 put("ADR", &format!(";;{};;;;", esc(&c.addr)));
             }
@@ -93,6 +102,11 @@ impl Book {
             put("NOTE", &esc(&c.note));
             let cats: Vec<String> = c.fav.then(|| "Preferiti".into()).into_iter().chain(c.groups.iter().map(|g| esc(g))).collect();
             put("CATEGORIES", &cats.join(","));
+            c.rest.iter().for_each(|r| {
+                if let Some((k, v)) = r.split_once(':') {
+                    put(k, v)
+                }
+            });
             put("END", "VCARD");
         }
         o
@@ -114,6 +128,10 @@ impl Book {
         for l in &lines {
             let Some((key, val)) = l.split_once(':') else { continue };
             let name = key.split(';').next().unwrap_or("");
+            let tipo = || {
+                let k = key.to_ascii_uppercase();
+                ["CELL", "HOME", "WORK"].iter().position(|t| k.split([';', ',', '=']).any(|p| p == *t)).map_or(0, |i| i as u8 + 1)
+            };
             // Gruppi come «item1.TEL».
             let name = name.rsplit('.').next().unwrap_or(name).to_ascii_uppercase();
             if name == "BEGIN" && val.trim().eq_ignore_ascii_case("VCARD") {
@@ -128,6 +146,11 @@ impl Book {
                     if x.name.is_empty() {
                         x.name = x.org.clone();
                     }
+                    x.kinds.retain(|k| k.1 != 0);
+                    // Il cognome si tiene solo se non è quello che si direbbe da sé.
+                    if x.name.rsplit(' ').next() == Some(x.family.as_str()) {
+                        x.family.clear();
+                    }
                     let had = self.all()[..prima].iter().any(|o| o.name.to_lowercase() == x.name.to_lowercase());
                     match had {
                         true => n.1 += 1,
@@ -135,22 +158,31 @@ impl Book {
                     }
                 }
                 "FN" => x.name = parts(val).join(";"),
-                "N" if x.name.is_empty() => {
+                "N" => {
                     let p = parts(val);
-                    x.name = format!("{} {}", p.get(1).map_or("", |s| s.trim()), p[0].trim()).trim().into();
+                    x.family = p[0].trim().into();
+                    if x.name.is_empty() {
+                        x.name = format!("{} {}", p.get(1).map_or("", |s| s.trim()), p[0].trim()).trim().into();
+                    }
                 }
                 "TEL" => {
                     let t: String = val.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
                     if x.phones.len() < MAX_FIELDS && t.len() >= 3 && t.len() <= 20 && !t[1..].contains('+') {
+                        x.kinds.push((t.clone(), tipo()));
                         x.phones.push(t);
+                    } else {
+                        keep(x, l);
                     }
                 }
-                "EMAIL" if x.emails.len() < MAX_FIELDS && valid_address(val.trim()) => x.emails.push(val.trim().into()),
-                "ORG" => x.org = joined(val),
-                "ADR" => x.addr = joined(val),
+                "EMAIL" if x.emails.len() < MAX_FIELDS && valid_address(val.trim()) => {
+                    x.kinds.push((val.trim().into(), tipo()));
+                    x.emails.push(val.trim().into());
+                }
+                "ORG" if x.org.is_empty() => x.org = joined(val),
+                "ADR" if x.addr.is_empty() => x.addr = joined(val),
                 "BDAY" => x.bday = parse_bday(val),
-                "URL" => x.web = parts(val).join(";"),
-                "NOTE" => x.note = parts(val).join(";"),
+                "URL" if x.web.is_empty() => x.web = parts(val).join(";"),
+                "NOTE" if x.note.is_empty() => x.note = parts(val).join(";"),
                 "CATEGORIES" => {
                     for t in val.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
                         match t.to_lowercase().as_str() {
@@ -160,7 +192,8 @@ impl Book {
                         }
                     }
                 }
-                _ => {}
+                "VERSION" | "PRODID" | "FN" => {}
+                _ => keep(x, l),
             }
         }
         n
