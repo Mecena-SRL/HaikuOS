@@ -584,6 +584,10 @@ impl Session {
             "CONOUT$" | "CONIN$" => Obj::Tty(false),
             _ => {
                 let path = to_unix(w, cwd, raw);
+                // `nome:altro` è un secondo contenuto dello stesso file: non ne abbiamo, come una chiavetta.
+                if path.contains(':') {
+                    return Err(123);
+                }
                 let id = match Self::sought(w, cwd, &path, true) {
                     Ok(_) if how == 1 => return Err(80),
                     Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
@@ -774,7 +778,9 @@ impl Session {
                     }
                     let f = (a[3] >> 32) as u32;
                     self.screen.last += 1;
-                    let (id, owner) = (self.screen.last, self.screen.id_of(pid, a[3] as u32));
+                    let id = self.screen.last;
+                    // Può essere di un altro suo processo.
+                    let owner = match self.screen.id_of(pid, a[3] as u32) { 0 => self.screen.windows.iter().find(|x| x.own == a[3] as u32).map_or(0, |x| x.id), o => o };
                     self.screen.windows.push(screen::Window { id, own: a[0] as u32, pid, tid, owner, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
                     return Ok(1);
                 }
@@ -806,9 +812,16 @@ impl Session {
                 if a[1] == 13 {
                     let s = utf16(&self.m(t)?.get(a[2], a[3].min(LINK) * 2)?);
                     let web = a[3] < LINK && ["http://", "https://"].iter().any(|p| s.get(..p.len()).is_some_and(|x| x.eq_ignore_ascii_case(p)));
-                    if !web || s.contains(|c: char| c.is_control() || c.is_whitespace()) {
-                        return Ok(0);
-                    }
+                    // Un documento: lo apre la scrivania, se è della persona. I programmi li avvia chi chiede.
+                    let s = if web {
+                        Some(s).filter(|s| !s.contains(|c: char| c.is_control() || c.is_whitespace()))
+                    } else {
+                        let p = to_unix(w, self.p(t)?.cwd, &s);
+                        let suo = Self::walk(w, 0, &p, true, 0).ok().and_then(|i| w.files.stat(i)).is_some_and(|f| f.what == What::File);
+                        let e = p.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                        (suo && a[3] < LINK && !["exe", "com", "bat", "cmd"].contains(&&e[..])).then_some(p)
+                    };
+                    let Some(s) = s else { return Ok(0) };
                     self.screen.link = Some(s);
                     return Ok(1);
                 }
@@ -850,7 +863,9 @@ impl Session {
                         // Il nome può avere davanti la cartella.
                         let (dir, name) = p.name.rsplit_once(['\\', '/']).unwrap_or((&p.dir, &p.name));
                         (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
-                        self.screen.pick = Some((id, p));
+                        // Chi non si vede chiede dalla finestra di cui è, e la risposta torna a lui.
+                        let host = self.screen.get(id).filter(|x| x.w == 0 && x.owner != 0).map_or(id, |x| x.owner);
+                        (self.screen.pick, self.screen.asker) = (Some((host, p)), id);
                     }
                     14 => self.screen.zoom = Some((id, a[2] != 0)),
                     15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
@@ -932,29 +947,9 @@ impl Session {
             "GetCurrentThread" => THIS,
 
             // ---- Memoria ----
-            "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
-            "HeapFree" => win.release(self.m(t)?, a[2]) as u64,
-            "HeapSize" => Win::size(self.m(t)?, a[2]).map_or(BAD, |s| s.1),
-            "HeapReAlloc" => {
-                let mem = self.m(t)?;
-                let Some((room, old)) = Win::size(mem, a[2]) else { fail!(87, 0) };
-                if a[3] <= room {
-                    mem.write(a[2] - HEAD + 4, &(a[3] as u32).to_le_bytes())?;
-                    for o in (old..a[3]).step_by(CHUNK as usize).filter(|_| a[1] & 8 != 0) {
-                        mem.write(a[2] + o, &vec![0; (a[3] - o).min(CHUNK) as usize])?;
-                    }
-                    a[2]
-                } else if let Some(new) = win.alloc(mem, a[3], a[1] & 8 != 0) {
-                    for o in (0..old).step_by(CHUNK as usize) {
-                        let b = mem.get(a[2] + o, (old - o).min(CHUNK))?;
-                        mem.write(new + o, &b)?;
-                    }
-                    win.release(mem, a[2]);
-                    new
-                } else {
-                    0
-                }
-            }
+            // I pezzi piccoli non passano di qui (`apps/hcrt/src/heap.rs`).
+            "HaikuAlloc" => win.alloc(self.m(t)?, a[1], a[0] & 8 != 0).unwrap_or(0),
+            "HaikuFree" => win.release(self.m(t)?, a[0]) as u64,
             "VirtualAlloc" => {
                 let Some(p) = prot(a[3]) else { fail!(87, 0) };
                 let (at, len) = (a[0] & !(PAGE - 1), or!(mem::up(a[1].saturating_add(a[0] & (PAGE - 1))).ok_or(ENOMEM), 0));
@@ -1568,7 +1563,7 @@ impl Session {
                         o = Rc::new(RefCell::new(Open { obj, pos, flags: if write { had } else { had & !0x402 }, list: Vec::new(), tries: 0 }));
                     }
                     let i = p.fds.iter().position(Option::is_none).unwrap_or(p.fds.len());
-                    if i >= crate::sys::FOPEN {
+                    if i >= crate::sys::HANDLES {
                         fail!(4, 0);
                     }
                     if i == p.fds.len() {
@@ -2233,39 +2228,6 @@ impl Session {
                 let (all, page) = ((w.ram_mb as u64) << 20, self.max_pages as u64 * PAGE);
                 put!(a[0], &pack(&[(64, 4), (50, 4), (all, 8), (page.min(all), 8), (all, 8), (page.min(all), 8), (1 << 47, 8), (1 << 46, 8), (0, 8)]));
                 1
-            }
-            "MultiByteToWideChar" => {
-                let n = a[3] as i32;
-                let mut b = if n < 0 { self.m(t)?.cstr(a[2], 1 << 20)? } else { bytes!(a[2], n as u64) };
-                if n < 0 {
-                    b.push(0);
-                }
-                let out: Vec<u8> = String::from_utf8_lossy(&b).encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let len = out.len() as u64 / 2;
-                if a[5] as u32 != 0 {
-                    if (a[5] as u32 as u64) < len {
-                        fail!(122, 0);
-                    }
-                    put!(a[4], &out);
-                }
-                len
-            }
-            "WideCharToMultiByte" => {
-                let n = a[3] as i32;
-                let out = if n < 0 {
-                    let mut s = wstr!(a[2]).into_bytes();
-                    s.push(0);
-                    s
-                } else {
-                    utf16(&bytes!(a[2], n as u64 * 2)).into_bytes()
-                };
-                if a[5] as u32 != 0 {
-                    if (a[5] as u32 as usize) < out.len() {
-                        fail!(122, 0);
-                    }
-                    put!(a[4], &out);
-                }
-                out.len() as u64
             }
             "GetCPInfo" => {
                 put!(a[1], &pack(&[(4, 4), (0x3F, 4), (0, 8), (0, 4)]));

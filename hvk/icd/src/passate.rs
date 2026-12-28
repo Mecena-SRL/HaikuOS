@@ -119,7 +119,10 @@ impl Corso {
         let ([larga, alta], mut lati) = (self.lati, [None; FOGLI]);
         lati.iter_mut().zip(&self.colori).for_each(|(l, b)| *l = b.map(|b| b.lati));
         lati[FOGLI - 1] = self.fondo[0].or(self.fondo[1]).map(|b| b.lati);
-        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, passi, stampo, lati }
+        let mut passi_strati = [0; 10];
+        let tutte = self.colori.iter().enumerate().chain((8..).zip(&self.fondo));
+        tutte.for_each(|(k, b)| passi_strati[k] = b.map_or(0, |b| b.fetta * b.campioni));
+        Tela { larga, alta, lisci: p.lisci(), colori: self.colori.iter().map(|b| b.map_or(0, |b| b.da)).collect(), fondo, passi, stampo, lati, strati: self.strati, passi_strati }
     }
 }
 const ASPETTI: [VkImageAspectFlags; 2] = [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT];

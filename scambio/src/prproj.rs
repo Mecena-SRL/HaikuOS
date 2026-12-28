@@ -270,7 +270,8 @@ impl<'a, 'i> Lettore<'a, 'i> {
 }
 
 pub fn leggi(nome: &str, byte: &[u8]) -> Result<(Film, Resoconto), Errore> {
-    let xml = scomprimi(byte)?;
+    // I progetti vecchi sono XML in chiaro.
+    let xml = if byte.starts_with(&[0x1f, 0x8b]) { scomprimi(byte)? } else { byte.to_vec() };
     let testo = core::str::from_utf8(&xml).map_err(|_| Errore::Rotto("il progetto non è testo".into()))?;
     let doc = apri(testo)?;
     let radice = doc.root_element();
