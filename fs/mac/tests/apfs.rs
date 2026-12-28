@@ -1,6 +1,6 @@
 //! APFS: volumi vuoti di mkapfs (con le varianti dei nomi) e un volume con file composto da
 //! `scarta/tests/mac.py`, a cui qui si mettono le somme di controllo. Nessuna immagine di macOS.
-use haiku_macfs::Apfs;
+use haiku_macfs::{check_apfs, Apfs};
 use haiku_vol::test::Mem;
 use haiku_vol::{Disk, Error, Fs, Why};
 use std::os::unix::fs::FileExt;
@@ -23,7 +23,7 @@ impl Disk for File {
         self.0.read_exact_at(buf, off).map_err(|_| Error::Io)
     }
     fn write(&mut self, _: u64, _: &[u8]) -> Result<(), Error> {
-        panic!("APFS non si scrive")
+        Err(Error::Io)
     }
     fn flush(&mut self) -> Result<(), Error> {
         Ok(())
@@ -40,10 +40,9 @@ fn di_mkapfs() {
         let mut fs = Apfs::open(File(std::fs::File::open(&p).unwrap())).unwrap();
         std::fs::remove_file(&p).unwrap();
         let info = fs.info().unwrap();
-        assert_eq!((info.kind, info.label.as_str(), info.total, info.read_only), ("APFS", "Prova", SIZE, Some(Why::NotYet)));
+        assert_eq!((info.kind, info.label.as_str(), info.total, info.read_only), ("APFS", "Prova", SIZE, None));
         assert_eq!(fs.list("/").unwrap(), vec![]);
         assert_eq!(fs.read("/x", 0, &mut [0; 1]), Err(Error::NotFound));
-        assert_eq!(fs.mkdir("/x"), Err(Error::ReadOnly(Why::NotYet)));
     }
 }
 
@@ -96,7 +95,10 @@ fn all(fs: &mut impl Fs, path: &str, step: usize) -> Vec<u8> {
 fn con_file() {
     let img = composed();
     let mut fs = Apfs::open(Mem::new(img.clone())).unwrap();
-    assert_eq!(fs.info().unwrap().label, "Prova");
+    let info = fs.info().unwrap();
+    assert_eq!((info.label.as_str(), info.read_only), ("Prova", Some(Why::NotYet)));
+    // Non fatto da noi né da mkapfs: non si tocca.
+    assert_eq!(fs.mkdir("/x"), Err(Error::ReadOnly(Why::NotYet)));
     let mut root: Vec<(String, bool)> = fs.list("/").unwrap().into_iter().map(|e| (e.name, e.is_dir)).collect();
     root.sort();
     assert_eq!(root, [("Applicazioni".into(), false), ("Leggimi — così.txt".into(), false), ("Prova.app".into(), true)]);
@@ -139,6 +141,7 @@ fn rotti() {
             x[at] = if turn % 3 == 0 { 0xFF } else { rnd() as u8 };
         }
         seal_all(&mut x);
+        let _ = check_apfs(&mut Mem::new(x.clone()));
         if let Ok(mut fs) = Apfs::open(Mem::new(x)) {
             for p in ["/", "/Prova.app/Contents/Resources"] {
                 for e in fs.list(p).unwrap_or_default().iter().take(5) {
