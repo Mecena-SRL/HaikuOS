@@ -242,6 +242,8 @@ pub(super) enum Num {
     Be,
     F32,
     F64,
+    /// G.711 μ-law, un byte per campione (i vocali di Messaggi).
+    Mu,
 }
 
 /// I campioni di un file non compresso: dove stanno e il prossimo da leggere.
@@ -269,6 +271,11 @@ impl Raw {
             Num::U8 => (s[0] as i32 - 128) << 24,
             Num::Le => int(&mut s.iter()),
             Num::Be => int(&mut s.iter().rev()),
+            Num::Mu => {
+                let u = !s[0];
+                let v = ((((u & 15) as i32) << 3) + 132 << ((u >> 4) & 7)) - 132;
+                (if u & 0x80 != 0 { -v } else { v }) << 16
+            }
             Num::F32 => q31(f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64),
             Num::F64 => q31(f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])),
         }));
