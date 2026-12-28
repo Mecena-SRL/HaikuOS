@@ -310,6 +310,8 @@ pub const LUCE: u16 = 3022;
 const AL_BUIO: [(AppKind, bool); 1] = [(AppKind::Camera, true)];
 const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
+/// 45 è già «Versioni…» (`fogli::VERSIONI`).
+pub const SOSPENDI: u16 = 937;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
@@ -1986,7 +1988,7 @@ impl Desk {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
         v.push(MenuItem::sep());
-        v.push(MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep));
+        v.push(MenuItem::new("Sospendi", "", SOSPENDI).sym(Sym::Moon).enabled(self.can_sleep));
         v.push(MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()));
         v.push(MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()));
         self.open_context(v, self.w / 2 - 140, self.h / 4, None);
@@ -5857,7 +5859,7 @@ impl Desk {
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
-                MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep),
+                MenuItem::new("Sospendi", "", SOSPENDI).sym(Sym::Moon).enabled(self.can_sleep),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -6488,7 +6490,7 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 | 6 => self.lock(),
-            45 => self.ask_sleep(),
+            SOSPENDI => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
