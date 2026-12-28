@@ -1,6 +1,6 @@
 //! Calibrazioni della radio e della banda base: resistenze e condensatori (RCK), convertitori
 //! (DAC), componente continua in ricezione (RX DCK), squilibrio I/Q (IQK), oscillatore (LCK) e
-//! misura della potenza trasmessa (TSSI). La predistorsione (DPK) resta spenta e scavalcata.
+//! misura della potenza trasmessa (TSSI). La predistorsione (DPK) sta in `dpk`.
 //!
 //! Sequenze e costanti da rtw89 di Linux (`rtw8852b_rfk.c`), Copyright(c) 2019-2020 Realtek
 //! Corporation, sotto licenza BSD-3-Clause (`rtw89/LICENSE-BSD`), riscritte. La scheda ha due
@@ -275,35 +275,22 @@ impl<H: Hw> Io<H> {
         self.pw(up, 1 << 30, 0);
     }
 
-    /// Predistorsione: misura quanto arretrare e la scavalca.
+    /// Predistorsione spenta, in attesa della misura (`dpk`).
     pub fn dpk_off(&mut self) {
         if self.model == Model::S {
             return self.mask32(0xd230, 0x3_ffff, 0x2_1861);
         }
-        if self.p(0x44a0, 0x1f000) + self.p(0x44a0, 0x7f) >= 44 {
+        if self.backed_off() {
             for path in 0..PATHS as u32 {
                 self.pw(0x81bc + (path << 8), 0x7fffff, 0x7f7f7f);
             }
         }
     }
 
-    pub fn dpk_bypass(&mut self) {
-        if self.model == Model::S {
-            return self.pw(0x81bc, 0xf000_0000, 0);
-        }
-        // La taratura I/Q lascia gli orologi dei convertitori a modo suo: qui tornano a posto.
-        self.pw(0x30c, 0xff00_0000, 0x13);
-        self.pw(0x32c, 0xffff_0000, 0x41);
-        if self.model == Model::Bt {
-            self.pw(0x81bc, 1 << 24, 0);
-            return self.pw(0x82bc, 1 << 24, 0);
-        }
-        for path in 0..PATHS {
-            let order = 3 >> self.p(0x80a0, 3);
-            self.pw(0x81bc + ((path as u32) << 8), 0xff00_0000, order << 1);
-        }
+    /// La scheda trasmette già sotto il massimo: la correzione può usare tutta la scala.
+    pub(crate) fn backed_off(&mut self) -> bool {
+        self.p(0x44a0, 0x1f000) + self.p(0x44a0, 0x7f) >= 44
     }
-
     /// Calibrazione I/Q di trasmissione e ricezione. Ritorna i percorsi (bit)
     /// in cui una prova è fallita: lì resta il filtro neutro.
     pub fn iqk(&mut self, at: Chan, times: u8) -> u8 {

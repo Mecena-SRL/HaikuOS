@@ -9,3 +9,7 @@ haiku-nicdrv = { path = "../nicdrv" }
 haiku-wifi = { path = "../wifi" }
 
 [workspace]
+
+# Le prove passano centinaia di MB di registri: senza ottimizzazione durano venti volte tanto.
+[profile.dev]
+opt-level = 1

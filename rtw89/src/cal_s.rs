@@ -250,19 +250,23 @@ impl<H: Hw> Io<H> {
         }
         self.rfw(0, 5, 1, 0);
         self.rfw(0, 0, 0xf_0000, 3);
+        self.dc_s(3);
+        self.rfw(0, 5, RF, keep);
+        if tssi {
+            self.pw(0x5818, 1 << 30, 0);
+        }
+    }
+    /// La misura della componente continua, per un modo della radio (3 ricezione, 5 predistorsione).
+    pub(crate) fn dc_s(&mut self, mode: u32) {
         self.rfw(0, 0x92, 1, 0);
         self.rfw(0, 0x92, 1, 1);
         self.rf_wait(0, 0x92, 0x100, 2000, |v| v != 0);
         self.rfw(0, 0x92, 1, 0);
         let (i, q) = (self.rf(0, 0x92, 0xf_0000), self.rf(0, 0x93, 0xf_0000));
         self.rfw(0, 0xee, 0x40, 1);
-        self.rfw(0, 0x33, RF, 3);
+        self.rfw(0, 0x33, RF, mode);
         self.rfw(0, 0x3f, RF, q << 4 | i);
         self.rfw(0, 0xee, 0x40, 0);
-        self.rfw(0, 5, RF, keep);
-        if tssi {
-            self.pw(0x5818, 1 << 30, 0);
-        }
     }
 
     /// Convertitori: falso se uno non finisce.
@@ -310,7 +314,7 @@ impl<H: Hw> Io<H> {
     }
 
     /// Orologio di ricezione per le prove: normale o doppio.
-    fn rx_clock_s(&mut self, double: bool) {
+    pub(crate) fn rx_clock_s(&mut self, double: bool) {
         self.pw(0x12a0, 0x8_0000, 0);
         self.pw(0x12a0, 0x7_0000, 2 + double as u32);
         self.pw(0x12a0, 0x8_0000, 1);

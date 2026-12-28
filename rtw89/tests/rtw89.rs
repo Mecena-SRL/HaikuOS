@@ -92,27 +92,21 @@ fn avvio_e_scansione_di(model: Model) {
 
 /// Registri e radio come li lascia il driver di Linux 7.4 collegato alla stessa scheda finta:
 /// numero di valori e loro impronta, calcolati dalla sua traccia. Fuori ciò che il driver non fa di
-/// proposito (predistorsione, allineamento della potenza con trame di prova, soglie dinamiche,
+/// proposito (allineamento della potenza con trame di prova, soglie dinamiche,
 /// interruzioni, segnali al Bluetooth) e i registri di passaggio.
 #[test]
 fn stato_come_linux() {
-    const SKIP: [u32; 56] = [
+    const SKIP: [u32; 47] = [
         0x30, 0xac, 0x1a0, 0x1f4, 0x270, 0x2d4, 0x13b0, 0xdaf4, 0x10370, 0x10374, 0x10378, 0x10754, 0x10758, 0x10760,
-        0x10764, 0x1076c, 0x10770, 0x10774, 0x10988, 0x10994, 0x109c4, 0x109c8, 0x10c28, 0x14530, 0x14534, 0x14538,
-        0x1456c, 0x14570, 0x14574, 0x14578, 0x14580, 0x14588, 0x1459c, 0x145a0, 0x145a4, 0x145ac, 0x145b0, 0x145b4,
-        0x145b8, 0x14884, 0x158dc, 0x158e4, 0x178dc, 0x178e4, 0x18000, 0x1806c, 0x18078, 0x180d4, 0x181ac, 0x181c8,
-        0x182ac, 0x182c8, 0x19fe8, 0x14860, 0x14b64, 0x14b74,
+        0x10764, 0x1076c, 0x10770, 0x10774, 0x10988, 0x10994, 0x109c4, 0x109c8, 0x10c28, 0x14530, 0x14534, 0x14538, 0x1456c,
+        0x14570, 0x14574, 0x14578, 0x14580, 0x14588, 0x1459c, 0x145a0, 0x145a4, 0x145ac, 0x145b0, 0x145b4, 0x145b8,
+        0x14860, 0x14884, 0x14b64, 0x14b74, 0x158dc, 0x178dc, 0x180d4, 0x19fe8,
     ];
-    const SKIP_RF: [usize; 8] = [0x1a, 0x33, 0x3e, 0x3f, 0x42, 0x83, 0x8c, 0x9e];
-    // Tracce in più della predistorsione, che la RTL8852BT di Linux esegue.
-    const SKIP_BT: [u32; 3] = [0x1_8024, 0x1_802c, 0x1_8074];
-    const SKIP_RF_BT: [usize; 3] = [0, 0x1e, 0x98];
-    // Così anche la RTL8851BE; a 5 GHz restano poi le soglie delle velocità CCK dell'ultimo canale basso.
-    const SKIP_S: [u32; 10] =
-        [0x1_030c, 0x1_12a0, 0x1_56cc, 0x1_8068, 0x1_80f4, 0x1_81bc, 0x1_81d4, 0x1_e000, 0x1_23b0, 0x1_23b4];
+    const SKIP_RF: [usize; 4] = [0x33, 0x3e, 0x3f, 0x42];
+    // Soglie delle velocità CCK: a 5 GHz qui restano quelle dell'ultimo canale basso.
+    const SKIP_S: [u32; 2] = [0x1_23b0, 0x1_23b4];
     let digest = |model: Model, five: bool, log: &[(u8, u32, u32)]| {
-        let skip = model.pick(&[][..], &SKIP_BT, &SKIP_S[..if five { 10 } else { 8 }]);
-        let skip_rf = model.pick(&[][..], &SKIP_RF_BT, &[0]);
+        let skip = if model == Model::S && five { &SKIP_S[..] } else { &[] };
         let (mut m, mut rf) = (vec![0u8; 0x5_0000], [[0u32; 256]; 2]);
         for &(n, a, v) in log {
             m[a as usize..][..n as usize].copy_from_slice(&v.to_le_bytes()[..n as usize]);
@@ -128,43 +122,62 @@ fn stato_come_linux() {
             .map(|a| (a, u32::from_le_bytes(m[a as usize..a as usize + 4].try_into().unwrap())))
             .collect();
         for (p, r) in rf.iter().enumerate() {
-            all.extend((0..256).filter(|x| !SKIP_RF.contains(x) && !skip_rf.contains(x)).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
+            all.extend((0..256).filter(|x| !SKIP_RF.contains(x)).map(|x| ((0x10_0000 | p << 8 | x) as u32, r[x])));
         }
         all.retain(|x| x.1 != 0);
         let bytes = all.iter().flat_map(|x| [x.0.to_le_bytes(), x.1.to_le_bytes()]).flatten();
         (all.len(), bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)))
     };
-    // Versione del chip, canali, impronte a 2.4 e a 5 GHz.
+    // Segnale di prova della predistorsione (`Fake::echo`), versione del chip, canali, 802.11n e ac
+    // (larghezza e centro a 5 GHz), impronte a 2.4 e a 5 GHz.
     let b = [
-        (1, (6, 36), None, [(1713, 0xb416_12c7_fc91_3c65), (1718, 0x29a1_09ca_5d30_c34f)]),
-        (2, (11, 124), None, [(1711, 0x9ddf_b082_5df0_e345), (1717, 0x647c_f308_8dae_d6d7)]),
-        // 802.11n e ac: larghezza e centro a 5 GHz.
-        (2, (11, 124), Some((20, 124, true)), [(1712, 0x4ab4_c4ab_86f9_d318), (1718, 0x4add_5c5d_61af_f66a)]),
-        (1, (6, 36), Some((40, 38, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1725, 0x733b_8c78_38b4_34d0)]),
-        (2, (11, 136), Some((40, 134, false)), [(1712, 0x4ab4_c4ab_86f9_d318), (1724, 0x013b_c548_027f_c320)]),
-        (1, (6, 36), Some((80, 42, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x84ba_8b69_7bfa_96e7)]),
-        (1, (6, 124), Some((80, 122, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x1b34_3f74_8c65_c86a)]),
-        (2, (11, 157), Some((80, 155, true)), [(1712, 0x4ab4_c4ab_86f9_d318), (1732, 0x90f5_f529_1319_ddae)]),
+        (0, 1, (6, 36), None, [(1733, 0xab83_8a24_85b3_2aed), (1739, 0x49a0_6e99_927d_f0da)]),
+        (0, 2, (11, 124), None, [(1731, 0x323b_760b_f10d_4619), (1738, 0xb79b_b661_01db_395a)]),
+        (0, 2, (11, 124), Some((20, 124, true)), [(1732, 0x2de8_ebc1_4ef0_d790), (1739, 0x0510_049b_db3f_43f7)]),
+        (0, 1, (6, 36), Some((40, 38, true)), [(1734, 0xf1c4_b6d5_2f43_9e68), (1746, 0xf77a_106b_5bec_b223)]),
+        (0, 2, (11, 136), Some((40, 134, false)), [(1732, 0x2de8_ebc1_4ef0_d790), (1745, 0x96c9_dd41_3c4d_e58b)]),
+        (0, 1, (6, 36), Some((80, 42, true)), [(1734, 0xf1c4_b6d5_2f43_9e68), (1754, 0xadaa_e445_3e26_c9f2)]),
+        (0, 1, (6, 124), Some((80, 122, true)), [(1734, 0xf1c4_b6d5_2f43_9e68), (1754, 0xe789_e24e_f879_e9ff)]),
+        (0, 2, (11, 157), Some((80, 155, true)), [(1732, 0x2de8_ebc1_4ef0_d790), (1753, 0xbf6a_cadc_dfdc_846f)]),
+        (1, 1, (6, 36), Some((80, 42, true)), [(1729, 0x2ae1_6d9e_5743_3f4a), (1749, 0x6b0a_90ee_4008_cb11)]),
+        (1, 2, (11, 136), Some((40, 134, false)), [(1727, 0xd0a7_e8f2_165a_29ba), (1741, 0x4104_184a_deaa_6473)]),
+        (2, 1, (6, 36), Some((80, 42, true)), [(1733, 0xb58d_4f75_1a66_582d), (1754, 0x973d_ddb6_41da_d80d)]),
+        (2, 2, (11, 136), Some((40, 134, false)), [(1731, 0x6281_3a36_2b19_d2ed), (1744, 0x4448_f388_e656_e6c6)]),
+        (3, 1, (6, 36), Some((80, 42, true)), [(1733, 0x2fc1_c00d_ca5d_23b8), (1752, 0xe250_380c_2486_b04f)]),
+        (3, 2, (11, 136), Some((40, 134, false)), [(1731, 0x8933_9309_07b9_4238), (1744, 0xf632_457f_989b_9417)]),
     ];
     let bt = [
-        (0, (6, 36), Some((20, 36, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2244, 0xbbbc_8cf6_3d66_c446)]),
-        (0, (13, 36), Some((40, 38, true)), [(2237, 0xffd7_8b7f_3558_28ff), (2250, 0xed77_bcb1_a54b_3570)]),
-        (0, (11, 124), Some((40, 126, true)), [(2236, 0xfa4c_2b57_c2f1_0d93), (2250, 0xbf1f_5f06_8b71_e0e8)]),
-        (0, (6, 36), Some((80, 42, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0xfb24_3ed8_e9b0_0d6c)]),
-        (0, (6, 157), Some((80, 155, true)), [(2237, 0x4769_f4cd_d6d8_9af5), (2258, 0x2d0d_dcee_2899_a86f)]),
+        (0, 0, (6, 36), Some((20, 36, true)), [(2262, 0x5eb1_3670_1c4d_753a), (2272, 0xf056_6bf9_fe87_eb1c)]),
+        (0, 0, (13, 36), Some((40, 38, true)), [(2262, 0x94f8_0451_01e2_1df4), (2278, 0xc837_8ef6_1c5c_b3a8)]),
+        (0, 0, (11, 124), Some((40, 126, true)), [(2261, 0x422f_cfa8_065e_9e88), (2278, 0xeb43_e8da_93e5_528c)]),
+        (0, 0, (6, 36), Some((80, 42, true)), [(2262, 0x5eb1_3670_1c4d_753a), (2286, 0x1a59_043a_1c21_0a7f)]),
+        (0, 0, (6, 157), Some((80, 155, true)), [(2262, 0x5eb1_3670_1c4d_753a), (2286, 0x5589_70c2_d907_d9dc)]),
+        (1, 0, (6, 36), Some((80, 42, true)), [(2257, 0xa7e2_f71b_abbd_fd41), (2280, 0xb8fc_d520_8aa0_a4f9)]),
+        (1, 0, (13, 36), Some((40, 38, true)), [(2257, 0xeb3b_aa00_486b_b08f), (2272, 0x8e60_cf25_6080_2dd4)]),
+        (2, 0, (6, 36), Some((80, 42, true)), [(2261, 0xef4f_d938_a0ea_a912), (2286, 0x2453_12f7_ff7f_8b11)]),
+        (2, 0, (13, 36), Some((40, 38, true)), [(2261, 0x203b_7c10_7521_36e8), (2277, 0xa390_7585_5978_d0e4)]),
+        (3, 0, (6, 36), Some((80, 42, true)), [(2261, 0x3a6b_f64f_4fb3_d263), (2284, 0x6428_d91d_e932_9877)]),
+        (3, 0, (13, 36), Some((40, 38, true)), [(2261, 0x89dd_92fb_af76_544d), (2277, 0xffdc_35ee_99a0_aec9)]),
     ];
     let s = [
-        (0, (6, 36), Some((20, 36, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1744, 0x600c_c80f_6f38_033c)]),
-        (1, (13, 36), Some((40, 38, true)), [(1756, 0x9a3a_edae_832c_02d2), (1750, 0x8a65_2fb9_0e0c_fceb)]),
-        (1, (1, 124), Some((40, 126, true)), [(1756, 0xef5e_2c06_7ac5_7b20), (1752, 0xec95_549a_bcd1_8238)]),
-        (0, (6, 36), Some((80, 42, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1752, 0xf152_7064_8114_693e)]),
-        (1, (11, 60), Some((80, 58, true)), [(1756, 0xdcba_5ab5_1001_502d), (1754, 0x6a4b_5637_c6df_5724)]),
-        (0, (6, 157), Some((80, 155, true)), [(1754, 0xdd26_0311_2b3f_43b2), (1762, 0x4d5c_9982_9e7d_0814)]),
+        (0, 0, (6, 36), Some((20, 36, true)), [(1774, 0x74bc_7e49_c82e_5413), (1764, 0x9e1a_0baf_c1ca_8a17)]),
+        (0, 1, (13, 36), Some((40, 38, true)), [(1776, 0x3eb3_3d97_b769_cb8f), (1770, 0xfa19_0ae8_1ba9_09be)]),
+        (0, 1, (1, 124), Some((40, 126, true)), [(1776, 0x1db6_0341_0073_9c61), (1772, 0xa501_44f7_8aee_8771)]),
+        (0, 0, (6, 36), Some((80, 42, true)), [(1774, 0x74bc_7e49_c82e_5413), (1771, 0x5042_ad9c_6ef5_270b)]),
+        (0, 1, (11, 60), Some((80, 58, true)), [(1776, 0xc71e_ef27_8a6e_db60), (1773, 0x8791_020f_2c0a_8961)]),
+        (0, 0, (6, 157), Some((80, 155, true)), [(1774, 0x74bc_7e49_c82e_5413), (1781, 0xaf7c_82ae_cb5f_17f9)]),
+        (1, 0, (6, 36), Some((80, 42, true)), [(1770, 0xe687_7e93_7f90_0fd6), (1768, 0x77cc_1a74_19e2_bfdb)]),
+        (1, 1, (13, 36), Some((40, 38, true)), [(1772, 0x2f07_4b57_a75f_8f8a), (1767, 0x0369_574a_7579_dea2)]),
+        (2, 0, (6, 36), Some((80, 42, true)), [(1774, 0xf0b3_4545_5c63_05d8), (1771, 0x4f11_e10d_829d_6388)]),
+        (2, 1, (13, 36), Some((40, 38, true)), [(1776, 0x4a97_3f8b_f853_d754), (1770, 0x696d_fb59_0fb5_6ca5)]),
+        (3, 0, (6, 36), Some((80, 42, true)), [(1774, 0xaa04_90d1_2662_69a5), (1771, 0xb341_f36f_ae05_f11d)]),
+        (3, 1, (13, 36), Some((40, 38, true)), [(1776, 0x044a_e4d3_f912_f261), (1770, 0x7875_0468_57af_cb28)]),
     ];
     let all = b.map(|c| (Model::B, c)).into_iter().chain(bt.map(|c| (Model::Bt, c))).chain(s.map(|c| (Model::S, c)));
-    for (model, (cv, ch, wide, want)) in all {
+    for (model, (echo, cv, ch, wide, want)) in all {
         let mut f = Fake::new();
         f.model = model;
+        f.echo = echo;
         f.set(0xf0, cv << 12);
         (f.aps[0].channel, f.aps[1].channel) = ch;
         if let Some((width, center, vht)) = wide {
@@ -175,10 +188,45 @@ fn stato_come_linux() {
         w.scan().unwrap();
         for (ssid, want) in [&b"prova24"[..], b"prova50"].into_iter().zip(want) {
             w.connect(ssid, b"", [5; 96]).unwrap();
-            assert_eq!(digest(model, ssid == b"prova50", &fake(&mut w).log), want, "{model:?} versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
+            assert_eq!(digest(model, ssid == b"prova50", &fake(&mut w).log), want, "{model:?} versione {cv}, {wide:?}, prova {echo}, {}", String::from_utf8_lossy(ssid));
             w.leave();
         }
         clean(&mut w);
+    }
+}
+
+/// La predistorsione segue la temperatura mentre la rete è in uso, e si spegne se la prova fallisce.
+#[test]
+fn predistorsione() {
+    for model in [Model::B, Model::Bt, Model::S] {
+        for echo in [0, 1] {
+            let mut f = Fake::new();
+            (f.model, f.echo) = (model, echo);
+            let mut w = joined(f, 1);
+            let f = fake(&mut w);
+            let on = f.get(0x1_81bc) & model.pick(1 << 24, 1 << 24, 0xf000_0000) != 0;
+            assert_eq!(on, echo == 0, "{model:?}");
+            // Si trasmette, con l'amplificatore 6 gradi più caldo che alla prova.
+            for p in [0, 0x2000] {
+                f.set(0x1_1c60 + p, 5);
+                f.set(0x1_1c10 + p, 6 << 24);
+            }
+            f.set(0x1_81fc, 6);
+            let before = f.get(0x1_81b4);
+            let mut out = [0; 2048];
+            let end = f.now + 2_500_000;
+            while fake(&mut w).now < end {
+                assert!(w.recv(&mut out).is_none());
+            }
+            let f = fake(&mut w);
+            let got = f.get(0x1_81b4);
+            match (model, echo) {
+                (_, 1) => assert_eq!(got, before),
+                (Model::S, _) => assert_eq!(got >> 18 & 0x1ff, 0x78 - 4),
+                _ => assert_eq!((got & 0x1ff, got >> 16 & 0x1ff), (0x78 - 15, 0x78 - 15)),
+            }
+            clean(&mut w);
+        }
     }
 }
 

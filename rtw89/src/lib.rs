@@ -6,7 +6,7 @@
 //! Registri, tabelle e sequenze vengono dal driver rtw89 di Linux, preso con la sua licenza
 //! BSD-3-Clause (`LICENSE-BSD`), riscritto e confrontato scrittura per scrittura con l'originale su
 //! una scheda finta. Velocità 802.11a/b/g/n/ac/ax con due flussi (uno la RTL8851BE) e canali fino a 80 MHz (`haiku_wifi::ht`).
-//! Limiti voluti: niente risparmio energetico, niente convivenza col Bluetooth, niente predistorsione.
+//! Limiti voluti: niente risparmio energetico, niente convivenza col Bluetooth.
 //! Mai provato su una scheda vera.
 #![no_std]
 
@@ -15,6 +15,7 @@ pub mod cal;
 mod cal_bt;
 mod cal_s;
 pub mod card;
+mod dpk;
 pub mod efuse;
 pub mod file;
 pub mod io;
@@ -28,6 +29,7 @@ mod tbl_s;
 
 use bb::{Chan, Gains};
 use card::{Card, Ch, Kind, Pkt, Way, H2C_MAX, STORE, STORE_LEN};
+use dpk::Dpk;
 use efuse::Efuse;
 use file::File;
 use haiku_nicdrv::cage::Cage;
@@ -222,6 +224,7 @@ pub struct Rtw<'f, H: Hw> {
     power: Power,
     gains: Gains,
     channel: Chan,
+    dpk: Dpk,
     /// Canale su cui sta ascoltando il firmware durante una scansione.
     scan_channel: u8,
     scan_done: bool,
@@ -269,6 +272,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             power,
             gains: Gains::default(),
             channel: Chan::narrow(1),
+            dpk: Dpk::default(),
             scan_channel: 0,
             scan_done: false,
             nets: None,
@@ -320,6 +324,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
     fn boot(&mut self) -> Result<(), Error> {
         let e = Error::Step;
         let (rfe, cv) = (self.efuse.rfe, self.cv);
+        self.dpk = Dpk::default();
         let img = self.file.image(cv).ok_or(Error::Firmware)?;
         let c = &mut self.card;
         c.io.power_on(Some(&self.efuse)).map_err(e)?;
@@ -497,7 +502,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if full {
             let was = c.stop_tx();
             c.io.wait_rx_mode();
-            c.io.dpk_bypass();
+            c.io.dpk(at, &mut self.dpk);
             c.resume_tx(was);
             let mut b = [0; 20];
             for i in [0, 4, 16] {
@@ -1328,6 +1333,9 @@ impl<H: Hw> haiku_nicdrv::Nic for Rtw<'_, H> {
                 let now = self.card.io.hw.now_us();
                 if self.card.dead || self.join.as_ref().is_some_and(|j| now > j.heard + LOST_US) {
                     self.leave();
+                } else if now - self.dpk.last > dpk::TRACK_US {
+                    self.dpk.last = now;
+                    self.card.io.dpk_track(&mut self.dpk, self.channel.five());
                 }
                 return None;
             };

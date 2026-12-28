@@ -80,7 +80,7 @@ const TX: [(u32, u32, u32); 7] = [
     (0x1080, 0x1038, 0x1160),
 ];
 /// Bit che la scheda vera tiene alti e che il driver aspetta.
-const STUCK: [(u32, u32); 22] = [
+const STUCK: [(u32, u32); 21] = [
     (0x1c180, 4),
     (0x1c15c, 4),
     (0x1c164, 1 << 31),
@@ -97,7 +97,6 @@ const STUCK: [(u32, u32); 22] = [
     (0x981c, 1 << 31),
     (0x983c, 1 << 31),
     (0x1bff8, 0x55),
-    (0x180fc, 0x8000),
     (0x1c0d0, 8),
     (0x1c0c8, 8),
     (0x1c0fc, 1),
@@ -140,6 +139,10 @@ pub struct Fake {
     pub bad_crc: bool,
     pub no_boot: bool,
     pub signal: u8,
+    /// Prova di predistorsione: in corso, sul secondo percorso; che segnale torna
+    /// (0 buono, 1 niente, 2 troppo forte e senza perdite, 3 troppo debole e schiacciato).
+    test: (bool, usize),
+    pub echo: u8,
 }
 
 enum Event {
@@ -250,6 +253,8 @@ impl Fake {
             bad_crc: false,
             no_boot: false,
             signal: 110,
+            test: (false, 0),
+            echo: 0,
         };
         f.set(4, 1 << 17);
         f.set(0xf0, 1 << 12);
@@ -607,6 +612,8 @@ impl Fake {
             }
             0xce34 => self.set(w, v & !0x100),
             0xce3c => self.set(w, v & !3),
+            0x1_8000 => self.test = (true, (v >> 5 & 1) as usize),
+            0x1_8010 => self.test.0 = false,
             0x1_0370 => {
                 let (p, r) = ((v >> 28 & 1) as usize, (v >> 20 & 0xff) as usize);
                 let k = if v >> 31 != 0 { self.get(0x1_0374) & 0xf_ffff } else { 0xf_ffff };
@@ -627,6 +634,29 @@ impl Fake {
         }
         if let Some(q) = TX.iter().position(|t| t.0 == a) {
             self.kick(q);
+        }
+    }
+
+    /// Rapporto del motore di calibrazione; come cambia la perdita con la potenza, si può seguire.
+    fn echo(&self) -> u32 {
+        let (busy, p) = self.test;
+        if busy {
+            return 0x8000;
+        }
+        match self.get(0x1_80d4) >> 16 & 0x3f {
+            0 if self.echo > 0 => [0x500_4012, 0x800_b412, 0x230_b412][self.echo as usize - 1],
+            // Ampiezza: giusta solo con un certo guadagno di ricezione.
+            0 => [0x580, [0x500, 0x200][p]][(self.rf[p][0] >> 5 & 0x1f == 0x11) as usize] << 16 | 0xb412,
+            9 => 0x10_0fe0,
+            6 if self.get(0x1_80bc) >> 14 & 1 == 0 => match self.get(0x1_80c0) >> 24 {
+                0 => 0x200_0f00,
+                _ if self.echo == 2 => 0x700_0000,
+                _ => 0x1e0_0000,
+            },
+            6 if self.echo > 1 => [0, 0x80][self.echo as usize - 2],
+            6 if self.model == Model::S => match self.get(0x1_56cc) >> 21 & 0x7f { 17.. => 7 << 4, 16 => 3 << 4, _ => 0 },
+            6 => match self.get(0x1_e004 + ((p as u32) << 12)) & 0x3f { 0x38.. => 8 << 4, 0x36.. => 3 << 4, _ => 0 },
+            _ => 0,
         }
     }
 
@@ -667,6 +697,9 @@ impl Hw for Fake {
         let stuck = match (self.model, off & !3) {
             // Le pagine di memoria sono divise in altro modo.
             (Model::S, 0x8a9c) => 0x1c0,
+            (_, 0x1_80fc) => self.echo(),
+            // Gruppo dei risultati che tocca alla potenza in uso.
+            (_, 0x1_81fc) if self.get(0x1_81d4) >> 16 & 0x3f == 0x10 => 0x4000_0000,
             (_, a) => STUCK.iter().find(|s| s.0 == a).map_or(0, |s| s.1),
         };
         let v = self.get(off & !3) | pages | stuck;
