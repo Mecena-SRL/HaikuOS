@@ -8,6 +8,8 @@ description = "Cuore del Calendario (come Merkuro e KOrganizer): Mese, Settimana
 [dependencies]
 # Formato dei comandi di disegno, dichiarazione e codici dei tasti.
 haiku-testo = { path = "../testocore" }
+# Fusi delle città e ora legale.
+haiku-orologio = { path = "../orologiocore" }
 
 # Crate a sé, come apps/testocore: non fa parte del workspace principale.
 [workspace]

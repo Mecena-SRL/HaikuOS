@@ -1378,7 +1378,7 @@ impl App for Iso {
                 }
             }
         }
-        if self.prog == 2 && cx.cfg.citta != self.citta {
+        if matches!(self.prog, 2 | 4) && cx.cfg.citta != self.citta {
             self.citta = cx.cfg.citta;
             self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
