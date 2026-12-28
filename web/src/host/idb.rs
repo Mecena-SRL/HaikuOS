@@ -524,21 +524,24 @@ pub static TOOLS: &[Def] = &[
         let v: Vec<(u32, String)> = st.borrow().bases().map(|b| (b.0, b.1.into())).collect();
         Ok(it.new_array(v.into_iter().flat_map(|b| [Value::num(b.0 as f64), b.1.into()]).collect()))
     }),
+    // per nome, o per numero; se non si capisce, solo il numero
     Def("idbMeta", 1, |it, _, a| {
         let st = store(it)?;
-        // per nome si guardano tutte
         let s = if let Value::Str(n) = arg(a, 0) {
             let (n, mut seen) = (n.as_str(), 0);
-            let s = st.borrow().bases().inspect(|_| seen += 1).find(|b| b.1 == n).map(|b| b.2);
+            let s = st.borrow().bases().inspect(|_| seen += 1).find(|b| b.1 == n).map(|b| (b.0, b.2));
             it.host.doc.toil(seen);
             s
         } else {
             let id = int(it, a, 0)?;
-            st.borrow().base(id)
+            st.borrow().base(id).map(|s| (id, s))
         };
-        let Some(s) = s else { return Ok(Value::Undef) };
+        let Some((id, s)) = s else { return Ok(Value::Undef) };
         let b = read(it, &st, s)?;
-        it.thaw(&b, &[])
+        match it.thaw(&b, &[]) {
+            Err(e) if it.get(&e, "name")?.str().is_some_and(|s| s.as_str() == "DataCloneError") => Ok(Value::num(id as f64)),
+            r => r,
+        }
     }),
     Def("idbNew", 0, |it, _, _| { let st = store(it)?; let n = st.borrow_mut().new_base(); Ok(Value::num(n as f64)) }),
     Def("idbKeep", 4, |it, _, a| {

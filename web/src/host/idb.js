@@ -774,6 +774,10 @@ const advance = (a) => {
   if (!a.meta) {
     if (!$.idbFree(a.id)) return;
     a.meta = $.idbMeta(name) ?? { version: 0, next: INDEXES, stores: new Map() };
+    if (typeof a.meta === "number") {
+      if (a.version !== 0) return served(a, undefined, new DOMException("Internal error opening backing store for indexedDB.open.", "UnknownError"));
+      a.meta = { id: a.meta, version: 1 };
+    }
     a.old = a.meta.version;
     a.version ??= a.old || 1;
     a.init = { oldVersion: a.old, newVersion: a.version || null };
