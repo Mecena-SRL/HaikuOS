@@ -204,6 +204,8 @@ pub struct Pacco<'a> {
     pub quota: haiku_pkg::manifest::Quota,
     /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
     pub prova: bool,
+    /// Un gioco di Haiku Studio (`elf` è vuoto): lo esegue Studio, che lo trova nella sua cartella.
+    pub gioco: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -370,7 +372,12 @@ impl Iso {
             let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
             let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
-            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
+            let gioco = a.entry.ends_with(".hgame").then_some(elf);
+            if gioco.is_some() {
+                (info.w, info.h, info.pix) = (960, 640, true);
+            }
+            let elf = if gioco.is_some() { &[][..] } else { elf };
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova, gioco })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
@@ -654,7 +661,9 @@ impl Iso {
             let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
             let docs = cx.fs.docs;
             let n = cx.fs.free_name(docs, name);
-            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            // Un pacchetto (il gioco esportato da Studio) è fatto di byte, non di testo.
+            let vuoto = if n.ends_with(".hpk") { Kind::Office(alloc::vec::Vec::new()) } else { Kind::Text(String::new()) };
+            let f = cx.fs.add(docs, &n, vuoto, 0, cx.now_min);
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
@@ -954,7 +963,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
