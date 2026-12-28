@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 pub struct Avi {
     w: u16,
     h: u16,
-    pub fps: u16,
+    /// Fotogrammi al secondo, come frazione.
+    ritmo: (u32, u32),
     /// Audio: campioni al secondo, canali, bit.
     audio: Option<(u32, u16, u16)>,
     movi: Vec<u8>,
@@ -38,7 +39,7 @@ fn list(o: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
 
 impl Avi {
     pub fn new(w: u16, h: u16, fps: u16, audio: Option<(u32, u16, u16)>) -> Avi {
-        Avi { w, h, fps: fps.max(1), audio, movi: Vec::new(), idx: Vec::new(), frames: 0, campioni: 0, max: 0 }
+        Avi { w, h, ritmo: (fps.max(1) as u32, 1), audio, movi: Vec::new(), idx: Vec::new(), frames: 0, campioni: 0, max: 0 }
     }
 
     /// Byte accodati finora (per fermarsi prima di riempire la memoria).
@@ -70,18 +71,24 @@ impl Avi {
         }
     }
 
+    /// Quanto è durata la ripresa: i fotogrammi arrivati si spargono lì, esatti, così il suono resta a tempo.
+    pub fn durata(&mut self, ms: u32) {
+        self.ritmo = (self.frames.max(1).saturating_mul(1000), ms.max(1));
+    }
+
     pub fn fine(self) -> Vec<u8> {
-        let (w, h, fps) = (self.w as u32, self.h as u32, self.fps as u32);
+        let (w, h, (num, den)) = (self.w as u32, self.h as u32, self.ritmo);
+        let us = (den as u64 * 1_000_000 / num as u64) as u32;
         let streams = 1 + self.audio.is_some() as u32;
         let mut hdrl = Vec::new();
         let mut avih = Vec::new();
-        put(&mut avih, &[1_000_000 / fps, self.max * fps, 0, 0x10, self.frames, 0, streams, self.max, w, h, 0, 0, 0, 0]);
+        put(&mut avih, &[us, (self.max as u64 * num as u64 / den as u64) as u32, 0, 0x10, self.frames, 0, streams, self.max, w, h, 0, 0, 0, 0]);
         chunk(&mut hdrl, b"avih", &avih);
         // Video: strh + BITMAPINFOHEADER.
         let mut s = Vec::new();
         let mut strh = Vec::new();
         strh.extend_from_slice(b"vidsMJPG");
-        put(&mut strh, &[0, 0, 0, 1, fps, 0, self.frames, self.max, u32::MAX, 0, 0, w | h << 16]);
+        put(&mut strh, &[0, 0, 0, den, num, 0, self.frames, self.max, u32::MAX, 0, 0, w | h << 16]);
         chunk(&mut s, b"strh", &strh);
         let mut bih = Vec::new();
         put(&mut bih, &[40, w, h, 24 << 16 | 1]);
@@ -94,7 +101,7 @@ impl Avi {
             let mut s = Vec::new();
             let mut strh = Vec::new();
             strh.extend_from_slice(b"auds");
-            put(&mut strh, &[0, 0, 0, blocco, hz * blocco, 0, self.campioni, hz * blocco, u32::MAX, blocco, 0, 0]);
+            put(&mut strh, &[0, 0, 0, 0, blocco, hz * blocco, 0, self.campioni, hz * blocco, u32::MAX, blocco, 0, 0]);
             chunk(&mut s, b"strh", &strh);
             let mut wf = Vec::new();
             let tag = if bit == 32 { 3u32 } else { 1 };

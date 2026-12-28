@@ -139,6 +139,8 @@ pub struct Chat {
     pub peer_min: u32,
     /// Gruppo (`peer` = «g:…»): gli indirizzi degli altri membri; il messaggio parte a ciascuno.
     pub members: Vec<String>,
+    /// 0 normale, 1 senza avvisi, 2 bloccata (quello che manda si butta).
+    pub quiet: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -384,7 +386,7 @@ impl Messaggi {
     pub fn add(&mut self, chan: Chan, name: &str, peer: &str) -> u32 {
         let id = self.next;
         self.next += 1;
-        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new(), endpoint: String::new(), window: 0, peer_min: 0, members: Vec::new() });
+        self.chats.push(Chat { id, name: name.into(), peer: peer.into(), chan, msgs: Vec::new(), unread: 0, pinned: false, folder: 0, style: None, timer: 0, verified: false, safety: String::new(), endpoint: String::new(), window: 0, peer_min: 0, members: Vec::new(), quiet: 0 });
         self.refresh();
         id
     }
@@ -404,6 +406,9 @@ impl Messaggi {
 
     /// Un messaggio arrivato; crea la conversazione se non c'è (come `chan`).
     pub fn receive(&mut self, chan: Chan, peer: &str, name: &str, text: &str) {
+        if self.blocked(peer) {
+            return;
+        }
         let id = match self.chats.iter().find(|c| c.peer == peer && c.chan == chan) {
             Some(c) => c.id,
             None => self.add(chan, name, peer),
@@ -412,7 +417,7 @@ impl Messaggi {
         if let Some(c) = self.chat_mut(id) {
             c.msgs.push(Msg { mine: false, text: text.into(), t: now, seen: false, att: 0, ..Msg::default() });
             c.unread += !open as u32;
-            if !open {
+            if !open && c.quiet == 0 {
                 let preview = if invite_in(text).is_some() { "Invito a scrivere cifrato".into() } else { plain(text) };
                 let name = c.name.clone();
                 self.news.push((name, preview));
@@ -471,6 +476,10 @@ impl Messaggi {
             } else {
                 self.note = "Gruppo: mancano ancora le chiavi, riprova tra poco".into();
             }
+            return;
+        }
+        if c.quiet == 2 {
+            self.note = "È bloccata: sbloccala per scrivere".into();
             return;
         }
         let group = c.peer.strip_prefix("g:").map(|g| (g.to_string_(), c.name.clone(), c.members.clone()));
@@ -541,15 +550,21 @@ impl Messaggi {
         }
         // Un dispositivo di una persona che conosco: è come se scrivesse lei.
         let addr = self.alts.iter().find(|a| a.1 == addr).map_or(addr, |a| a.0.clone());
+        // Di una persona bloccata non entra niente, e non riceve conferme.
+        if self.blocked(&addr) {
+            return true;
+        }
         if let Some(rest) = text.strip_prefix(ATAG) {
             // Un allegato conta solo da chi è già nell'elenco (niente spam dagli sconosciuti).
-            let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
+            let name = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()).or_else(|| self.fellow(&addr));
             return name.is_some_and(|n| self.receive_att(&addr, &n, rest));
         }
         if let Some(rest) = text.strip_prefix(atti::MTAG).filter(|r| !r.starts_with('m')) {
             return self.event(&addr, rest);
         }
-        let Some(name) = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone()) else {
+        let known = self.chats.iter().find(|c| c.peer == addr).map(|c| c.name.clone());
+        // Chi è con me in un gruppo non è uno sconosciuto, per quello che scrive lì.
+        let Some(name) = known.or_else(|| self.fellow(&addr).filter(|_| text.starts_with(GTAG))) else {
             // Sconosciuto: una richiesta, non una conversazione (niente spam, scegli tu).
             if !self.requests.iter().any(|r| r.0 == addr) {
                 self.requests.push((addr, text));
@@ -565,6 +580,15 @@ impl Messaggi {
             self.safety_of(id);
         }
         true
+    }
+
+    fn blocked(&self, peer: &str) -> bool {
+        self.chats.iter().any(|c| c.peer == peer && c.quiet == 2)
+    }
+
+    /// Il nome di chi sta con me in un gruppo anche se non ci scriviamo a tu per tu.
+    fn fellow(&self, addr: &str) -> Option<String> {
+        self.chats.iter().any(|c| c.members.iter().any(|m| m == addr)).then(|| format!("Trama {}", &addr[..8.min(addr.len())]))
     }
 
     /// Spedisce un file nella conversazione aperta (solo Trama, da persona a persona): parte a pezzi,
@@ -708,6 +732,13 @@ impl Messaggi {
         }
         let c = self.add(Chan::Trama, name, &alloc::format!("g:{id}"));
         self.chat_mut(c)?.members = members.iter().map(|m| String::from(*m)).collect();
+        // Ognuno riceve le prechiavi degli altri, così può scrivere anche a chi non conosce.
+        for m in members {
+            let keys: Vec<String> = members.iter().filter(|o| *o != m).filter_map(|o| self.vault.as_ref()?.invite_of(o)).collect();
+            if !keys.is_empty() {
+                self.wire_to(m, &format!("{}B{}", groups::KTAG, keys.join(" ")));
+            }
+        }
         self.open(c);
         Some(c)
     }
@@ -728,7 +759,7 @@ impl Messaggi {
         let refs: Vec<&str> = peers.iter().map(String::as_str).collect();
         if peers.len() < 2 {
             self.note = "Per un gruppo servono almeno due persone".into();
-        } else if self.new_group(&names.join(", "), &refs).is_none() {
+        } else if self.new_group(&format!("Gruppo di {}", peers.len() + 1), &refs).is_none() {
             self.note = "Gruppo non creato: servono conversazioni Trama".into();
         }
     }
@@ -798,6 +829,10 @@ impl Messaggi {
             Some(i) => i,
             None => self.add(Chan::Trama, name, &addr),
         };
+        // Gli do anche la mia prechiave: in un gruppo la passa a chi non mi conosce.
+        if let Some(mine) = self.invite() {
+            self.wire_to(&addr, &alloc::format!("{}B{mine}", groups::KTAG));
+        }
         self.open(id);
         true
     }
@@ -992,11 +1027,12 @@ impl Messaggi {
             let code = code.to_string_();
             self.find.clear();
             self.join(&code, "");
-        } else if !p.is_empty() {
+        } else if p.bytes().any(|b| b.is_ascii_digit()) && p.bytes().all(|b| b.is_ascii_digit() || b"+ -()*#".contains(&b)) {
             self.find.clear();
             self.go(&p);
         } else {
-            (self.finding, self.page, self.note) = (true, false, "Scrivi il nome o il numero e premi Invio".into());
+            // Una parola qualsiasi non è un destinatario: diventava un SMS a «sono carla».
+            (self.finding, self.page, self.note) = (true, false, "Scrivi un numero o incolla un invito e premi Invio".into());
         }
     }
 
@@ -1184,6 +1220,12 @@ impl Messaggi {
             13 => (self.picking, self.page, self.folder) = (Some(Vec::new()), false, 0),
             14 => self.leave(),
             15 => self.receipts ^= true,
+            16 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.quiet = u8::from(c.quiet == 0)),
+            17 => self.sel.and_then(|i| self.chat_mut(i)).filter(|c| c.members.is_empty()).iter_mut().for_each(|c| {
+                c.quiet = if c.quiet == 2 { 0 } else { 2 };
+                // Niente rinvii a chi si blocca.
+                c.msgs.iter_mut().for_each(|m| m.wait.clear());
+            }),
             100..=114 => self.act(id),
             60 => self.accept(),
             61 => self.refuse(),
@@ -1244,6 +1286,10 @@ impl Messaggi {
         for c in &self.chats {
             let (stl, ch) = (c.style.as_ref().map_or(String::from("-\t-\t-\t-"), st), c.chan as u8);
             o += &format!("C\t{}\t{ch}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.id, c.pinned as u8, c.folder, c.timer, c.verified as u8, c.unread, esc(&c.name), esc(&c.peer), stl, esc(&c.endpoint), c.window, c.peer_min, c.members.join(","));
+            if c.quiet != 0 {
+                o.truncate(o.len() - 1);
+                o += &format!("\t{}\n", c.quiet);
+            }
             for m in &c.msgs {
                 o += &format!("M\t{}\t{}\t{}\t{}\n", m.mine as u8, m.t, m.seen as u8, esc(&m.text));
                 if m.id != 0 {
@@ -1307,7 +1353,7 @@ impl Messaggi {
                     let id = id.parse().unwrap_or(0);
                     self.next = self.next.max(id + 1);
                     let num = |s: &str| s.parse::<u32>().unwrap_or(0);
-                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new(), endpoint: unesc(f.get(14).unwrap_or(&"")), window: num(f.get(15).unwrap_or(&"")), peer_min: num(f.get(16).unwrap_or(&"")), members: f.get(17).map_or(Vec::new(), |m| m.split(',').filter(|s| !s.is_empty()).map(String::from).collect()) };
+                    let c = Chat { id, name: unesc(name), peer: unesc(peer), chan: if ch == "0" { Chan::Trama } else { Chan::Sms }, msgs: vec![], unread: num(un), pinned: pin == "1", folder: num(fo) as u8, style: style(&f[10..]), timer: num(ti), verified: ve == "1", safety: String::new(), endpoint: unesc(f.get(14).unwrap_or(&"")), window: num(f.get(15).unwrap_or(&"")), peer_min: num(f.get(16).unwrap_or(&"")), members: f.get(17).map_or(Vec::new(), |m| m.split(',').filter(|s| !s.is_empty()).map(String::from).collect()), quiet: num(f.get(18).unwrap_or(&"")) as u8 };
                     self.chats.push(c);
                 }
                 ["M", mine, t, seen, ..] => {

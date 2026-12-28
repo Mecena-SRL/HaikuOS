@@ -118,3 +118,13 @@ fn filtri_della_ricerca() {
     let f = p.filtri().into_iter().find(|f| f.2.starts_with("da:")).unwrap();
     assert_eq!((f.2.as_str(), f.1), ("da:Giulia Rossi", n(&mut p, "non:letti da:Giulia\u{a0}Rossi ")));
 }
+
+#[test]
+fn salva_solo_i_testi_recenti() {
+    let mut p = ready();
+    p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();
+    let s = p.save();
+    assert!(s.len() < 600_000);
+    p.load(&s);
+    assert!(p.msgs.iter().any(|m| m.t == 99 && m.pronto) && p.msgs.iter().any(|m| m.t == 0 && !m.pronto && m.body.is_empty()));
+}

@@ -7,7 +7,9 @@ use core::ptr::addr_of_mut;
 use kit::*;
 
 /// Pixel al massimo di una bitmap: una finestra più grande si disegna più piccola e la scrivania la ingrandisce.
-const BUDGET: usize = 1_100_000;
+/// Chi ha poco spazio (`punti-vga`, il DOS) tiene bitmap da 640×480.
+#[allow(unexpected_cfgs)]
+const BUDGET: usize = if cfg!(feature = "punti-vga") { 640 * 480 } else { 1_100_000 };
 /// Pila propria (quella utente è una pagina).
 const STACK: usize = 512 * 1024;
 const KEY_SYS: u32 = 0x8000_0000;
@@ -21,6 +23,13 @@ const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 pub trait Gioco {
     /// Nuova misura del disegno, in pixel.
     fn misura(&mut self, _w: i32, _h: i32) {}
+    /// L'utente ha dato il file `h` (Apri con): si legge con le richieste `File`.
+    fn apri(&mut self, _h: u8, _cmds: &mut [u8], _reply: &mut [u8; 16]) {}
+    /// Suono a pezzi (16 bit mono a 22050 Hz): scrive in `b` e dice quanti byte; `presi` dice quanti sono partiti.
+    fn campioni(&mut self, _b: &mut [u8]) -> usize {
+        0
+    }
+    fn presi(&mut self, _byte: usize) {}
     /// Un tasto (`kit::K_*` o un carattere).
     fn tasto(&mut self, k: u32);
     /// Un tasto tornato su, per chi vuole sapere cosa è tenuto.
@@ -128,6 +137,8 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
             if k & KEY_SYS == 0 {
                 if k & 0xFF00_0000 == K_MENU {
                     g.voce(k as u16);
+                } else if k & 0xFF00_0000 == K_OPEN {
+                    g.apri(k as u8, &mut m.cmds, &mut m.reply);
                 } else if k & 0xF800_0000 == 0 {
                     g.tasto(k);
                 }
@@ -172,6 +183,14 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
         if let Some((hz, t)) = g.suono() {
             if let Some(s) = casse.get_or_insert_with(|| Suono::apri(CASSE, HZ, 1, S16, 100)) {
                 suona(s, &mut m.cmds, hz, t);
+            }
+        }
+        let n = g.campioni(&mut m.cmds);
+        if n > 0 {
+            if let Some(s) = casse.get_or_insert_with(|| Suono::apri(CASSE, HZ, 1, S16, 100)) {
+                if let Some((presi, ..)) = s.dati(n) {
+                    g.presi(presi);
+                }
             }
         }
         // Si salva da sé, al più due volte al secondo e solo se è cambiato qualcosa.

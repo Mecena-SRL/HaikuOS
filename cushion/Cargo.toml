@@ -10,6 +10,7 @@ description = "Cuscinetto Linux: processi, memoria e syscall x86-64 di Linux sop
 trace = []
 
 [dependencies]
+haiku-sistema = { path = "../sistema" }
 haiku-caps = { path = "../caps" }
 # I pixel delle finestre: la scrivania li disegna senza copiarli.
 hdraw = { path = "../hdraw" }

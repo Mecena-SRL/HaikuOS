@@ -48,6 +48,8 @@ const HIDDEN: usize = 3;
 const CATS0: usize = 4;
 /// La pagina delle Raccolte (carte): dopo le viste.
 const RACC: usize = 12;
+const PEOPLE: usize = CATS0 + 7;
+const M_PEOPLE: u32 = 33;
 const M_BACK: u32 = 32;
 /// Colonna dell'ispettore (`stile::ISPETTORE`), larghezza utile, prima riga dei ritocchi e passo.
 const LATO: u16 = 280;
@@ -114,12 +116,14 @@ struct Pic {
     hid: bool,
     /// Raccolte (bit k = `VIEWS[CATS0 + k]`).
     cats: u8,
+    /// Le persone nella foto (un bit ciascuna), se la persona ha acceso il raggruppamento.
+    pers: u16,
     /// Nel Cestino (Ctrl+Z la rimette).
     gone: bool,
     /// Scelta con le altre.
     su: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, mese: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, mese: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, pers: 0, gone: false, su: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; NOMI] = [0; NOMI];
 const NOMI: usize = 1 << 20;
@@ -152,6 +156,8 @@ struct App {
     da: usize,
     send: bool,
     faces: bool,
+    /// Raggruppa per persona: chiesto al sistema.
+    persone: bool,
     /// Richiesta al sistema (`File` op 10-13) sulle foto scelte o su quella davanti, e foto mandate nel
     /// Cestino: il bit 15 segna la prima di un gruppo, che Ctrl+Z rimette intero.
     ask: u8,
@@ -194,7 +200,7 @@ struct App {
 /// Fuori da `App`, che non è tutta a zero: dentro finirebbero nel programma invece che in memoria vuota.
 static mut LIST: [u16; MAX] = [0; MAX];
 static mut TRASHED: [u16; MAX] = [0; MAX];
-static mut APP: App = App { n: 0, list: unsafe { &mut *core::ptr::addr_of_mut!(LIST) }, shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: unsafe { &mut *core::ptr::addr_of_mut!(TRASHED) }, nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
+static mut APP: App = App { n: 0, list: unsafe { &mut *core::ptr::addr_of_mut!(LIST) }, shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, persone: false, ask: 0, trashed: unsafe { &mut *core::ptr::addr_of_mut!(TRASHED) }, nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -249,12 +255,13 @@ fn load(a: &mut App, out: &mut Out) {
             return;
         };
         let (b, mut i, before) = (&out.cmds[..len], 0, from);
-        while i + 21 <= len {
+        while i + 23 <= len {
             let u16_at = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]);
             let (t, secs, min, fav) = (b[i + 2], u16_at(i + 7), u32::from_le_bytes([b[i + 9], b[i + 10], b[i + 11], b[i + 12]]), b[i + 17] & 1 != 0);
             let (h, cats) = (u16_at(i), b[i + 18]);
             let wh = (u16_at(i + 3), u16_at(i + 5));
-            i += 19;
+            let pers = u16_at(i + 19);
+            i += 21;
             let mut nm = [(0u32, 0u8); 2];
             for k in 0..if t == 3 { 5 } else { 2 } {
                 let n = *b.get(i).unwrap_or(&0) as usize;
@@ -270,7 +277,7 @@ fn load(a: &mut App, out: &mut Out) {
                 pics()[a.n] = Pic { h, video: t == 2, fav, secs, wh, min, mese: {
                     let (m, y, _) = month(min);
                     y * 12 + m as u32 + 1
-                }, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false, su: false };
+                }, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, pers, gone: false, su: false };
                 a.n += 1;
             }
         }
@@ -311,7 +318,7 @@ impl App {
     fn filter(&mut self) {
         self.shown = 0;
         self.lascia();
-        if self.view != ALBUMS {
+        if self.view != ALBUMS && self.view != PEOPLE {
             self.alb = usize::MAX;
         }
         if self.view != HIDDEN {
@@ -323,6 +330,8 @@ impl App {
                 0 => true,
                 FAVS => p.fav,
                 ALBUMS => self.alb == usize::MAX || dir(p) == dir(&pics()[self.alb]),
+                PEOPLE if self.alb < 16 => p.pers & 1 << self.alb != 0,
+                PEOPLE => p.pers != 0 || p.cats & 1 << 7 != 0,
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
             if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) && (self.mon == 0 || mkey(p) == self.mon) } {
@@ -372,11 +381,27 @@ impl App {
     }
     /// Elenco degli album: si vede quando la vista è Album e non se ne è aperto uno.
     fn cards(&self) -> bool {
-        self.view == ALBUMS && self.alb == usize::MAX && self.qn == 0
+        (self.view == ALBUMS || self.view == PEOPLE && pics()[..self.n].iter().any(|p| p.pers != 0)) && self.alb == usize::MAX && self.qn == 0
+    }
+    /// Apre la carta `k`: un album prende il nome da una sua foto, una persona è il suo numero.
+    fn apri_carta(&mut self, k: usize) {
+        self.alb = if self.view == PEOPLE { self.albs[k].0 as usize >> 12 } else { self.list[self.albs[k].0 as usize] as usize };
+        self.filter();
     }
     /// Gli album dalle foto della vista (dal più recente): una carta per cartella.
     fn albums(&mut self) {
         self.nalb = 0;
+        if self.view == PEOPLE {
+            // La copertina sta nei 12 bit bassi: fra le prime 4096 della vista, che sono le più recenti.
+            for b in 0..16 {
+                let mut suoi = (0..self.shown).filter(|&k| self.pic(k).pers & 1 << b != 0);
+                if let Some(k) = suoi.next() {
+                    self.albs[self.nalb] = ((b << 12 | k.min(4095)) as u16, 1 + suoi.count() as u16);
+                    self.nalb += 1;
+                }
+            }
+            return;
+        }
         for k in 0..self.shown {
             let d = dir(self.pic(k));
             match self.albs[..self.nalb].iter().position(|a| dir(self.pic(a.0 as usize)) == d) {
@@ -686,7 +711,7 @@ impl App {
                 return self.ns = self.shown;
             }
         }
-        let dentro = self.mon > 0 || self.view == ALBUMS && self.alb != usize::MAX || self.da_racc && self.view != RACC;
+        let dentro = self.mon > 0 || (self.view == ALBUMS || self.view == PEOPLE) && self.alb != usize::MAX || self.da_racc && self.view != RACC;
         if (k == 27 && self.qn == 0 || k == K_MENU | M_BACK) && !self.open && dentro {
             if self.da_racc && self.view != RACC {
                 self.view = RACC;
@@ -718,6 +743,10 @@ impl App {
         }
         if k == K_MENU | M_SEND && self.open {
             self.send = true;
+            return;
+        }
+        if k == K_MENU | M_PEOPLE {
+            self.persone = true;
             return;
         }
         if k == K_MENU | M_FACES {
@@ -763,10 +792,7 @@ impl App {
             101 if self.open => (self.edit, self.row) = (true, 1),
             _ if k == K_MENU | M_EDIT && self.open => (self.edit, self.row) = (true, 1),
             _ if k == K_MENU | M_RESET && self.open => pics()[self.list[self.sel] as usize].ed = [0; 6],
-            13 if self.cards() && self.sel < self.nalb => {
-                self.alb = self.list[self.albs[self.sel].0 as usize] as usize;
-                self.filter();
-            }
+            13 if self.cards() && self.sel < self.nalb => self.apri_carta(self.sel),
             13 if self.shown > 0 => self.open = true,
             27 | 8 => self.open = false,
             9 => {
@@ -921,8 +947,7 @@ impl App {
             let k = first + ((y - TOP) / (c + 24)) as usize * n + (x.saturating_sub(16) / c) as usize;
             if k < self.nalb {
                 self.sel = k;
-                self.alb = self.list[self.albs[k].0 as usize] as usize;
-                self.filter();
+                self.apri_carta(k);
             }
             return;
         }
@@ -1002,12 +1027,15 @@ fn cards(d: &mut Cmds, a: &App) {
         if y + c > wh() {
             break;
         }
-        let p = a.pic(a.albs[k].0 as usize);
+        let persona = a.view == PEOPLE;
+        let p = a.pic(a.albs[k].0 as usize & if persona { 0xFFF } else { 0xFFFF });
         if k == a.sel {
             d.pezzo(7, [x, y, cell(), cell()], 8, 0);
         }
         d.image(x, y, cell(), cell(), p.h, 8, false);
-        d.text_st(x, y + cell() + 4, cell(), 0, T_TEXT, 1 | 8, dir(p));
+        let mut nome = *b"Persona    ";
+        let fine = num(&mut nome, 8, (a.albs[k].0 >> 12) as u32 + 1, 1);
+        d.text_st(x, y + cell() + 4, cell(), 0, T_TEXT, 1 | 8, if persona { &nome[..fine] } else { dir(p) });
         let mut b = [0u8; 8];
         let e = num(&mut b, 0, a.albs[k].1 as u32, 1);
         d.text_st(x, y + cell() + 4, cell(), 12, T_TEXT2, 2, &b[..e]);
@@ -1049,7 +1077,7 @@ fn paint(d: &mut Cmds, a: &App) {
         let (k, t, f) = match a.view {
             _ if a.qn > 0 => (17, "Nessuna foto trovata", "Prova con un'altra parola."),
             0 => (30, "Nessuna foto", "Quelle che metti in Immagini stanno qui."),
-            v if v == CATS0 + 7 => (15, "Niente qui", "☰ › Trova volti le cerca sul dispositivo."),
+            v if v == CATS0 + 7 => (15, "Niente qui", "Vista › Raggruppa per persona, tutto sul dispositivo."),
             _ => (30, "Niente qui", ""),
         };
         d.vuoto([0, 0, ww(), wh()], k, t, f);
@@ -1282,7 +1310,7 @@ fn declare(d: &mut Cmds, a: &App) {
         d.verb(M_SEND as u16, 0, 48, b"", "Manda a…".as_bytes());
         d.verb(M_INFO as u16, if a.info > 0 { 2 } else { 0 }, 31, b"I", "Proprietà".as_bytes());
         d.verb(M_TRASH as u16, 0, 5, b"Canc", b"Nel Cestino");
-    } else if a.da_racc || a.mon > 0 || a.view == ALBUMS && a.alb != usize::MAX {
+    } else if a.da_racc || a.mon > 0 || (a.view == ALBUMS || a.view == PEOPLE) && a.alb != usize::MAX {
         d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
     } else {
         for (i, (v, seg)) in [(0, 42), (ALBUMS, 45), (FAVS, 6), (RACC, 59)].into_iter().enumerate() {
@@ -1309,6 +1337,7 @@ fn declare(d: &mut Cmds, a: &App) {
     d.item(M_TRASH as u16, off, b"Canc", b"Nel Cestino");
     d.item(M_UNDO as u16, (a.nt == 0) as u8, b"Ctrl+Z", b"Annulla");
     d.item(M_FACES as u16, 0, b"", b"Trova volti");
+    d.item(M_PEOPLE as u16, 0, b"", "Raggruppa per persona (s\u{ec}/no)".as_bytes());
     d.item(M_HIDE as u16, off, b"H", if a.view == HIDDEN { b"Mostra in Libreria" } else { b"Nascondi" });
     if a.ns > 0 && !a.open {
         d.scelti(a.ns, M_LASCIA as u16, [0, 0, ww(), wh()]);
@@ -1382,7 +1411,7 @@ extern "C" fn _start() -> ! {
             }
             continue;
         };
-        let was = a.edit;
+        let (was, prima) = (a.edit, a.view);
         segui = k & (K_SYS | SYS_WHEEL) != K_SYS | SYS_WHEEL;
         if a.open && k & CLICK != 0 {
             call(&TIME, &mut out.reply);
@@ -1469,16 +1498,27 @@ extern "C" fn _start() -> ! {
             d.req16(8, h, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
         }
+        if a.persone {
+            a.persone = false;
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(9, 1, b"", 0, &[], &mut out.reply);
+            let stato = d.file_wait(&mut out.reply).map_or(2, |_| out.cmds[0] as usize);
+            let testo = ["Persone spente: impronte dei volti cancellate", "Persone accese: le impronte restano nella tua casa cifrata", "Manca il modello dei volti"][stato.min(2)];
+            a.nn = testo.len();
+            a.note[..a.nn].copy_from_slice(testo.as_bytes());
+            rileggi(a, out);
+        }
         if a.faces {
             // Il sistema cerca i volti; poi si rilegge la raccolta (le Persone sono cambiate).
             a.faces = false;
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             d.req16(9, 0, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
-            a.n = 0;
-            load(a, out);
-            load_edits(a, out);
-            a.filter();
+            rileggi(a, out);
+        }
+        // Entrando in Persone si rilegge: il sistema guarda le foto in sottofondo.
+        if a.view == PEOPLE && prima != PEOPLE {
+            rileggi(a, out);
         }
         if was && !a.edit || a.dirty {
             save_edits(a, out);
@@ -1492,6 +1532,14 @@ extern "C" fn _start() -> ! {
         }
         dirty = true;
     }
+}
+
+/// Rilegge la raccolta dal sistema.
+fn rileggi(a: &mut App, out: &mut Out) {
+    a.n = 0;
+    load(a, out);
+    load_edits(a, out);
+    a.filter();
 }
 
 #[panic_handler]

@@ -1,6 +1,6 @@
 //! La scrivania di HaikuOS su ARM64 (feature `desk`): lo stesso `haiku-desk` dell'x86-64,
-//! disegnato nel framebuffer ramfb e comandato dal tablet virtio-input (tocco = puntatore col
-//! pulsante sinistro). Non c'è ancora la tastiera, né rete, disco o orologio vero: l'ora parte da
+//! disegnato sullo schermo del firmware o ramfb e comandato dal tablet virtio-input (tocco = puntatore
+//! col pulsante sinistro); senza tablet si vede soltanto. Non c'è ancora la tastiera, né rete, disco o orologio vero: l'ora parte da
 //! una data fissa e avanza col timer. Provata in QEMU ARM64 (parte, disegna, risponde al tocco, ma lenta:
 //! un fotogramma impiega secondi nell emulatore); su una macchina vera non è mai stata provata.
 use crate::multitouch::Contact;
@@ -14,11 +14,12 @@ fn clock(secs: u64) -> Time {
     Time { year: 2026, month: 12, day: 14 + (t / 86_400) as u32, hour: ((t / 3600) % 24) as u32, min: ((t / 60) % 60) as u32, sec: (t % 60) as u32 }
 }
 
-pub fn run(mut tablet: vinput::VInput) -> ! {
+pub fn run(mut tablet: Option<vinput::VInput>) -> ! {
+    let (w, h) = fb::size();
     haiku_desk::sysinfo::set(crate::sysinfo);
     haiku_desk::suono::set_apri(snd::open);
     haiku_desk::porte::set(&snd::PORTS);
-    let mut d = Desk::new(fb::W as i32, fb::H as i32, 256);
+    let mut d = Desk::new(w as i32, h as i32, 256);
     d.set_time(clock(0));
     // Musica con un brano vero (`test-audio.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
     #[cfg(feature = "audio-test")]
@@ -29,7 +30,7 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
         true
     };
     // Si dipinge in RAM: sullo schermo si vedrebbero i disegni a metà.
-    let (screen, mut px) = (fb::pixels(), alloc::vec![0u32; fb::W * fb::H]);
+    let mut px = alloc::vec![0u32; w * h];
     let freq = timer::freq().max(1);
     let t0 = timer::count();
     let mut next = 0u32;
@@ -40,7 +41,7 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
     loop {
         crate::cpumk::organize();
         snd::poll();
-        snd::volume(d.media.volume);
+        snd::volume(d.volume_uscita());
         if d.voce_attiva() {
             voce = voce.or_else(snd::Out::new);
             if let Some(c) = voce.as_mut() {
@@ -49,7 +50,7 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
         } else if voce.as_ref().is_some_and(|c| !c.busy()) {
             voce = None;
         }
-        tablet.poll(&mut |c| {
+        let _ = tablet.as_mut().map(|t| t.poll(&mut |c| {
             moved = true;
             match *c {
                 Contact::Down { x, y, .. } => {
@@ -59,7 +60,7 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
                 Contact::Move { x, y, .. } => d.pointer(x, y),
                 Contact::Up { .. } => d.event(Event::Button { left: false, right: false, middle: false }),
             }
-        });
+        }));
         let ticks = timer::count() - t0;
         let ms = (ticks.saturating_mul(1000) / freq) as u32;
         if ms < next {
@@ -78,10 +79,8 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
             kprintln!(&alloc::format!("[ok] Musica: {} a {} ms", d.media.title, d.media.pos));
         }
         if dirty || moved {
-            for r in d.frame(&mut px, fb::W) {
-                for a in (r.y..r.b()).map(|y| y as usize * fb::W + r.x as usize) {
-                    screen[a..a + r.w as usize].copy_from_slice(&px[a..a + r.w as usize]);
-                }
+            for r in d.frame(&mut px, w) {
+                fb::show(&px, (r.x as usize, r.y as usize, r.w as usize, r.h as usize));
             }
             moved = false;
         }

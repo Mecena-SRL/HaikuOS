@@ -120,22 +120,27 @@ pub fn names() -> Vec<String> {
     with(|e| e.cards().map(String::from).collect()).unwrap_or_default()
 }
 
-/// Il motore, dal ciclo principale. `None` se non ci sono schede.
-pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+/// `f` coi giri del motore fermi, dal ciclo principale.
+pub fn hold<R>(f: impl FnOnce() -> R) -> R {
     let was = BUSY.swap(true, SeqCst);
     while TURNING.load(SeqCst) {
         core::hint::spin_loop();
     }
-    // SAFETY: core 0, e con `BUSY` acceso i giri non lo toccano.
-    let r = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() }.map(|e| {
+    let r = f();
+    BUSY.store(was, SeqCst);
+    r
+}
+
+/// Il motore, dal ciclo principale. `None` se non ci sono schede.
+pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+    // SAFETY: core 0, e coi giri fermi non lo tocca nessun altro.
+    hold(|| unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() }.map(|e| {
         let r = f(e);
         if MISSED.swap(false, Relaxed) {
             turn(e);
         }
         r
-    });
-    BUSY.store(was, SeqCst);
-    r
+    }))
 }
 
 fn turn(e: &mut Engine) {
@@ -666,6 +671,7 @@ pub fn selftest() {
     let t0 = timer::now_us();
     while timer::now_us() < t0 + 2_000_000 {
         on.iter().flatten().for_each(|x| x.4.clear());
+        poll();
         sndhw::idle();
     }
     let n = TURNS.load(Relaxed).max(1);

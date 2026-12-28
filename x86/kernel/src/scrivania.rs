@@ -1,6 +1,10 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
+use alloc::boxed::Box;
+use core::arch::asm;
 use haiku_desk::servizio::Modo;
+use web::http::Stream;
+use haiku_desk::suono::{Cosa, Voce};
 use crate::kfs::SERVIZIO;
 
 use crate::processo::Processo;
@@ -84,6 +88,114 @@ fn pezzo(h: u64, args: u64, scrivi: bool) -> Option<u64> {
     (SERVIZIO.leggi)(h, off, buf).map(|n| n as u64)
 }
 
+/// I suoni aperti dal processo (solo campioni: chi calcola il suono o suona dal vivo resta muto).
+static mut VOCI: [Option<alloc::boxed::Box<dyn Voce>>; 8] = [const { None }; 8];
+
+/// 0x130 apri(hz, canali), 0x131 scrivi(maniglia | campioni << 32, indirizzo), 0x132 (maniglia,
+/// cosa | valore << 8): 0 posto, 1 ms, 2 vai, 3 suona, 4 vuota, 5 chiudi.
+fn suono(nr: u64, a: u64, b: u64) -> Option<u64> {
+    // SAFETY: un thread solo.
+    let voci = unsafe { &mut *core::ptr::addr_of_mut!(VOCI) };
+    if nr == 0x130 {
+        let i = voci.iter().position(Option::is_none)?;
+        voci[i] = Some(crate::snd::open(Cosa::Campioni(u32::try_from(a).ok()?, u8::try_from(b).ok()?))?);
+        return Some(i as u64);
+    }
+    let posto = voci.get_mut((a & 0xffff_ffff) as usize)?;
+    let v = posto.as_mut()?;
+    if nr == 0x131 {
+        let m = bytes(b, (a >> 32) * 4)?;
+        let q: alloc::vec::Vec<i32> = m.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        v.scrivi(&q);
+        return Some(0);
+    }
+    let x = (b >> 8) as u32;
+    Some(match b & 0xff {
+        0 => v.posto() as u64,
+        1 => v.ms() as u64,
+        2 => {
+            v.vai(x);
+            0
+        }
+        3 => {
+            v.suona(x != 0);
+            0
+        }
+        4 => v.vuota() as u64,
+        _ => {
+            *posto = None;
+            0
+        }
+    })
+}
+
+/// 0x134: le porte come testo in `[a, a+b)`, torna i byte che servono.
+fn porte(a: u64, b: u64) -> u64 {
+    let t = haiku_desk::porte::in_testo(&(crate::snd::PORTS.porte)());
+    if let Some(m) = bytes(a, t.len() as u64).filter(|_| t.len() as u64 <= b) {
+        // SAFETY: memoria del processo, fermo in questa chiamata.
+        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), m.as_ptr() as *mut u8, t.len()) };
+    }
+    t.len() as u64
+}
+
+/// 0x135: `[a, a+len)` è `numero\tscheda`, vuoto = fa il motore; `b` bit 32 = ingresso.
+fn scegli(a: u64, b: u64) {
+    let t = bytes(a, (b & 0xffff_ffff).min(256)).and_then(|t| core::str::from_utf8(t).ok()).unwrap_or("");
+    let s = t.split_once('\t').and_then(|(n, s)| Some((s.into(), n.parse().ok()?)));
+    (crate::snd::PORTS.scegli)(b >> 32 != 0, s.as_ref());
+}
+
+/// Le connessioni aperte dal processo. La rete resta nel kernel finché non è un servizio a sé.
+static mut RETE: [Option<Box<dyn Stream>>; 16] = [const { None }; 16];
+
+/// TCP e TLS vogliono più pila dei 16 KB di una trappola: se la prestano da qui.
+#[repr(align(16))]
+struct Pila([u8; 256 << 10]);
+static mut PILA: Pila = Pila([0; 256 << 10]);
+
+fn su_pila<F: FnMut()>(mut f: F) {
+    extern "C" fn salta<F: FnMut()>(f: &mut F) {
+        f()
+    }
+    // SAFETY: un thread solo e nessuna chiamata dentro l'altra; `r12` si salva per la chiamata.
+    unsafe {
+        let top = core::ptr::addr_of!(PILA) as u64 + size_of::<Pila>() as u64;
+        // Interrupt accesi, come nella scrivania interna: la rete conta sul timer e sulle schede.
+        asm!("mov r12, rsp", "mov rsp, {top}", "sti", "call {f}", "cli", "mov rsp, r12",
+            top = in(reg) top, f = sym salta::<F>, in("rdi") &mut f, out("r12") _, clobber_abi("C"));
+    }
+}
+
+/// 0x138 apri(«chi\thost\tporta\ttls»), 0x139 scrivi e 0x13A leggi (maniglia | byte << 32, indirizzo),
+/// 0x13B chiudi, 0x13C è HTTP/2?
+fn rete(nr: u64, a: u64, b: u64) -> Option<u64> {
+    // SAFETY: un thread solo.
+    let flussi = unsafe { &mut *core::ptr::addr_of_mut!(RETE) };
+    if nr == 0x138 {
+        let i = flussi.iter().position(Option::is_none)?;
+        let mut c = core::str::from_utf8(bytes(a, b.min(512))?).ok()?.split('\t');
+        let (chi, host, porta, tls) = (c.next()?, c.next()?, c.next()?.parse().ok()?, c.next()? == "1");
+        flussi[i] = Some(crate::netio::desk_connect(chi, host, porta, tls).ok()?);
+        return Some(i as u64);
+    }
+    let posto = flussi.get_mut((a & 0xffff_ffff) as usize)?;
+    let s = posto.as_mut()?;
+    match nr {
+        0x139 => s.write_all(bytes(b, a >> 32)?).ok().map(|()| 0),
+        0x13A => {
+            let m = bytes(b, a >> 32)?;
+            // SAFETY: memoria del processo, fermo in questa chiamata; nessun altro la guarda.
+            s.read(unsafe { core::slice::from_raw_parts_mut(m.as_ptr() as *mut u8, m.len()) }).ok().map(|n| n as u64)
+        }
+        0x13B => {
+            *posto = None;
+            Some(0)
+        }
+        _ => Some(u64::from(s.alpn() == Some(b"h2"))),
+    }
+}
+
 /// Le chiamate del processo (gli stessi numeri in `apps/scrivania`). Arriva con gli interrupt spenti.
 pub fn call(nr: u64, a: u64, b: u64) -> u64 {
     match nr {
@@ -107,6 +219,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         }
         // Niente da fare: il lavoro periodico del kernel, poi CPU ferma fino al prossimo tick.
         0x104 => {
+            crate::snd::poll();
             crate::nic::poll_all();
             crate::cpumk::organize();
             crate::unimem::idle();
@@ -127,6 +240,21 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         0x122 => pezzo(a, b, true).unwrap_or(u64::MAX),
         0x123 => u64::from((SERVIZIO.chiudi)(a, b != 0)),
         0x124 => (SERVIZIO.misura)(a).unwrap_or(u64::MAX),
+        0x130..=0x132 => suono(nr, a, b).unwrap_or(u64::MAX),
+        0x133 => {
+            crate::snd::volume(a.min(100) as i32);
+            0
+        }
+        0x134 => porte(a, b),
+        0x138..=0x13C => {
+            let mut r = None;
+            su_pila(|| r = rete(nr, a, b));
+            r.unwrap_or(u64::MAX)
+        }
+        0x135 => {
+            scegli(a, b);
+            0
+        }
         _ => u64::MAX,
     }
 }
