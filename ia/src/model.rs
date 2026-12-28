@@ -64,7 +64,7 @@ fn sigmoid(x: f32) -> f32 {
 fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
-fn scalar(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn scalar(a: &[f32], b: &[f32]) -> f32 {
     // Otto somme separate: il compilatore ne fa un vettore.
     let mut s = [0.0f32; 8];
     let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));

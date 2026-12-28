@@ -14,6 +14,7 @@ mod chip;
 mod falcon;
 mod pages;
 mod rom;
+mod sound;
 
 use core::fmt::Arguments;
 use core::mem::take;
@@ -30,6 +31,8 @@ use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE,
 use chip::{Hw, Unit, TURN};
 use falcon::{Desk, Files, ROOM};
 use pages::{Pages, BIG, BLOCK, CODE, DOOR, HELPER, OWN, REACH, SIGNED, SPARE, STACKS, WINDOW};
+
+pub use sound::sound;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 
