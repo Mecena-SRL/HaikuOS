@@ -182,10 +182,12 @@ pub struct Vista {
 #[derive(Clone, Copy)]
 pub struct Bersaglio {
     pub aspetto: VkImageAspectFlags,
+    pub formato: VkFormat,
     pub t: Tessuto,
-    /// Da che parola comincia, e quante ne ha uno strato.
+    /// Da che parola comincia, e quante ne ha un campione di uno strato: ogni strato ne ha tanti, di seguito.
     pub da: u32,
     pub fetta: u32,
+    pub campioni: u32,
     pub lati: [u32; 2],
 }
 impl Vista {
@@ -194,7 +196,8 @@ impl Vista {
         let p = m.piano(aspetto).filter(|_| m.righe.is_none())?;
         let (_, t) = piani(self.formato).into_iter().find(|p| p.0 == aspetto)?;
         let ([larga, alta, _], fetta) = (p.m.lati(self.livello), p.m.fetta(self.livello));
-        Some(Bersaglio { aspetto, t, da: (m.inizio(p) + p.m.livello(self.livello) + fetta * self.strato as u64) as u32, fetta: fetta as u32, lati: [larga, alta] })
+        let da = m.inizio(p) + p.m.livello(self.livello) + fetta * (self.strato * p.m.campioni) as u64;
+        Some(Bersaglio { aspetto, formato: self.formato, t, da: da as u32, fetta: fetta as u32, campioni: p.m.campioni, lati: [larga, alta] })
     }
 }
 /// Di un lettore e di una memoria letta a pixel basta sapere da che parola comincia chi li descrive.
@@ -321,7 +324,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
 pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties2(s: VkPhysicalDevice, f: VkFormat, p: *mut VkFormatProperties2) {
     vkGetPhysicalDeviceFormatProperties(s, f, &mut (*p).formatProperties);
 }
-pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhysicalDevice, f: VkFormat, tipo: VkImageType, posa: VkImageTiling, uso: VkImageUsageFlags, _: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
+pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhysicalDevice, f: VkFormat, tipo: VkImageType, posa: VkImageTiling, uso: VkImageUsageFlags, altro: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
     p.write_bytes(0, 1);
     let mut c = std::mem::zeroed();
     vkGetPhysicalDeviceFormatProperties(s, f, &mut c);
@@ -345,7 +348,9 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhys
         VK_IMAGE_TYPE_3D => (e(2048, 2048, 2048), 12, 1),
         _ => (e(lato, lato, 1), 15, 2048),
     };
-    *p = VkImageFormatProperties { maxExtent, maxMipLevels, maxArrayLayers, sampleCounts: VK_SAMPLE_COUNT_1_BIT, maxResourceSize: 1 << 31 };
+    let ci_si_disegna = sa & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    let tanti = ci_si_disegna && !righe && tipo == VK_IMAGE_TYPE_2D && altro & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT == 0 && uso & VK_IMAGE_USAGE_STORAGE_BIT == 0;
+    *p = VkImageFormatProperties { maxExtent, maxMipLevels, maxArrayLayers, sampleCounts: if tanti { crate::istanza::CAMPIONI } else { VK_SAMPLE_COUNT_1_BIT }, maxResourceSize: 1 << 31 };
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties2(s: VkPhysicalDevice, i: *const VkPhysicalDeviceImageFormatInfo2, p: *mut VkImageFormatProperties2) -> VkResult {
