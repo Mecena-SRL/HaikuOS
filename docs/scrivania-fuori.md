@@ -25,7 +25,7 @@ Più avanti le app interne escono anche dalla scrivania, una per una (`docs/app-
 2. Kernel: processo grande, schermo e ingresso. **Fatto in prova** (`x86/scripts/test-scrivania.sh`, feature `scrivania-fuori`, programma passato da QEMU); di norma resta la scrivania interna. Il processo sta nello slot 0, su un core, senza prelazione; dipinge il processore.
 3. File e salvataggi (**fatto**: documenti letti all'avvio e salvati, chiamate 0x110 e 0x120-0x124); poi rete, audio, impostazioni, aggiornamenti, app isolate, programmi Linux/Windows/Mac.
 4. Passaggio: di norma parte quella fuori; quella interna si toglie dal kernel.
-5. Poi, senza altre domande: dischi, rete e driver escono come servizi isolati, uno per volta, d'accordo con chi li scrive (GPU, audio, file system).
+5. Poi, senza altre domande: dischi, rete e driver escono come servizi isolati, uno per volta, d'accordo con chi li scrive (GPU, audio, file system). Il processo per i driver c'è: `docs/driver-processo.md`.
 
 ## Per chi tocca un'app o la scrivania
 
