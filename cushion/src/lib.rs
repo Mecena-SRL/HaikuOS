@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod input;
 pub mod files;
 pub mod finto;
 pub mod mem;
@@ -209,6 +210,9 @@ pub(crate) enum Obj {
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
+    /// `/dev/input`, e un controller di gioco lì dentro.
+    Inputs,
+    Input(Rc<input::Input>),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
 }
@@ -395,6 +399,8 @@ pub struct Session {
     pub asks_net: bool,
     /// Le finestre aperte dai programmi.
     pub screen: screen::Screen,
+    /// I controller di gioco.
+    pub pads: input::Pads,
     way: wayland::Way,
     bus: dbus::Bus,
     ipc: ipc::Ipc,
@@ -419,7 +425,7 @@ impl Session {
         // Ogni avvio ha numeri suoi: chi lascia scritto il suo nella casa (Steam, Firefox) e viene spento di colpo, la volta
         // dopo non deve ritrovarsi lì e credersi già aperto.
         let root = 300 + ((w.random)() % 29_700) as i32;
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, moves: 0, looked: 0, served: 0, quiet: false, next: root, root, tops: Vec::new(), cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, root), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), swept: 0, twice: 0, socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), pads: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;

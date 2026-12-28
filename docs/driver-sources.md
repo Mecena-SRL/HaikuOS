@@ -46,7 +46,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
-| Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid scritto (sotto), Deck da fare |
+| Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e controller di gioco scritti (sotto) |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
 
@@ -203,6 +203,17 @@ Crate `i2chid/` (controller e protocollo, sans-io), `touch/src/pad.rs` (gesti), 
 - **Rotella**: prima quella USB funzionava solo se c'era anche un mouse PS/2 con rotella. Ora sempre, e i pacchetti di dispositivi diversi non si mescolano (`input.rs`).
 - **Provato**: 10 test contro un controller e un chip finti che controllano l'ordine di ogni registro, 9 sui gesti, 4 sull'AML; in QEMU solo la ricerca (`x86/scripts/test-touchpad.sh`), che non emula il controller. **Mai su un portatile vero.**
 - **Manca**: tocchi nelle app a schermo intero e con lo schermo ruotato, `AMDI0019` (bus condiviso col processore di sicurezza), Bay Trail e Cherry Trail, risveglio dal touchpad, regolazioni nelle Impostazioni.
+
+## Controller di gioco (28/12/2026)
+
+Crate `gamepad/` (protocolli, sans-io) e `x86/kernel/src/usbpad.rs`. Fatti da Linux 7.4 (`drivers/input/joystick/xpad.c`, `drivers/hid/hid-playstation.c`, `hid-nintendo.c`, `hid-steam.c`), tutti GPL-2.0: letti, non copiati.
+
+- **Quali**: Xbox 360 col filo e col ricevitore (quattro), Xbox One e Series, DualShock 4, DualSense, Switch Pro, controller della Steam Deck, Steam Controller, e qualunque HID che si dichiari «Joystick» o «Game Pad».
+- **Uno stato solo** (`Pad`): pulsanti per posizione, due leve, due grilletti, due superfici a tocco. Vibrazione a due motori su tutti, tranne lo Steam Controller e gli HID comuni, dove il formato non è uguale per tutti.
+- **Scrivania, installazione e giochi nostri**: `nav.rs` ne fa tastiera e mouse. Croce e leva sinistra sono le frecce, `A` Invio, `B` Esc, `X` Spazio, `Y` il tasto Menu, i dorsali Tab, il centrale il tasto Super, la leva destra il puntatore, i grilletti i suoi pulsanti.
+- **Programmi Linux e Windows** (`cushion/src/input.rs`): `/dev/input/eventN` con le richieste di evdev, XInput, `joyGetPosEx`. Li ha solo il programma davanti; finché li tiene non fanno da tastiera, tranne il centrale, che apre sempre l'Indice.
+- **Provato**: 12 test contro controller finti e rapporti a caso, un gioco Linux e due Windows di prova, e in QEMU tre controller finti (`x86/scripts/test-controller.sh`). **Mai con un controller vero.**
+- **Manca**: Bluetooth, giroscopio, audio dei controller, DirectInput, i Joy-Con, i programmi Mac, la tastiera a schermo per scrivere col controller.
 
 ## Interrupt ARM64: GICv3 (23/12/2026)
 

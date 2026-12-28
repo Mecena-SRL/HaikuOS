@@ -591,6 +591,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-gamepad",
  "haiku-office",
  "haiku-servertls",
  "hdraw",
@@ -615,7 +616,18 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
+
+[[package]]
 name = "haiku-gpu"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-hid"
 version = "0.1.0"
 
 [[package]]

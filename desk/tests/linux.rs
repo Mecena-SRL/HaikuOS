@@ -12,7 +12,7 @@ use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
@@ -168,6 +168,11 @@ fn cassa(c: haiku_desk::suono::Cosa) -> Option<Box<dyn haiku_desk::suono::Voce>>
 /// Byte liberi nella memoria del sistema.
 static HEAP: AtomicUsize = AtomicUsize::new(64 << 20);
 
+/// Il controller di gioco finto, se un programma l'ha preso, e le vibrazioni chieste.
+static GIOCO: Mutex<Option<haiku_cushion::input::Pad>> = Mutex::new(None);
+static PRESI: AtomicBool = AtomicBool::new(false);
+static TREMA: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
+
 fn ganci(officina: &'static [u8]) {
     haiku_desk::suono::set_apri(cassa);
     set_hooks(Hooks {
@@ -183,6 +188,11 @@ fn ganci(officina: &'static [u8]) {
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
         free: || std::env::var("PAGINE").map_or_else(|_| (65536, HEAP.load(Ordering::Relaxed)), |p| p.parse().map(|p: usize| (p, p << 12)).unwrap()),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
+        pads: |take| {
+            PRESI.fetch_or(take, Ordering::Relaxed);
+            GIOCO.lock().unwrap().iter().map(|p| (5, *p)).collect()
+        },
+        rumble: |_, a, b| TREMA.lock().unwrap().push((a, b)),
     });
     disco();
 }
@@ -1005,6 +1015,35 @@ fn suono_windows() {
     prendi();
     gira(&mut t, 300);
     assert_eq!((prendi().1.len(), titoli(&mut t)), (0, vec!["fermo 0 0".to_string()]));
+}
+
+/// Un gioco coi controller (`apps/win/gioco.c`): li vede solo mentre è davanti e la scrivania non lo copre, e allora
+/// sono suoi; quando va dietro, la vibrazione che aveva lasciato smette.
+#[test]
+fn controller_windows() {
+    use haiku_cushion::input::Pad;
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    *GIOCO.lock().unwrap() = Some(Pad { lx: 99, ..Pad::default() });
+    let (mut t, _) = apri(include_bytes!("../../apps/bin/win-gioco-x86_64.exe"));
+    t.disegna();
+    gira(&mut t, 600);
+    t.disegna();
+    gira(&mut t, 100);
+    assert_eq!(titoli(&mut t), ["0 99"]);
+    assert!(PRESI.swap(false, Ordering::Relaxed) && TREMA.lock().unwrap().is_empty());
+    *GIOCO.lock().unwrap() = Some(Pad { buttons: 1, lx: -7, ..Pad::default() });
+    gira(&mut t, 200);
+    assert_eq!((titoli(&mut t), std::mem::take(&mut *TREMA.lock().unwrap())), (vec!["1000 -7".to_string()], vec![(0x4000, 0x8000)]));
+    t.0.open(AppKind::Terminal, None);
+    gira(&mut t, 400);
+    t.disegna();
+    PRESI.store(false, Ordering::Relaxed);
+    gira(&mut t, 200);
+    assert_eq!((&titoli(&mut t)[0][..], std::mem::take(&mut *TREMA.lock().unwrap())[0]), ("0 0", (0, 0)));
+    assert!(!PRESI.load(Ordering::Relaxed));
+    *GIOCO.lock().unwrap() = None;
+    gira(&mut t, 200);
+    assert_eq!(titoli(&mut t)[0], "manca");
 }
 
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci

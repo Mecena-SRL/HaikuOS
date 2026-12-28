@@ -32,7 +32,7 @@ Priorità: **P1** avvio e uso base; **P2** sistema utilizzabile; **P3** più ava
 | **Virtualizzazione** | CPUID (VMX/SVM), ID ARM (EL2) | Nessuna necessità per avviare; rilevamento e stato | KVM-like: solo dopo P2 | P3 | No |
 | **Tastiera** | USB HID, PS/2 (i8042), UEFI Simple Text Input | HID boot protocol (standard) | Layout per lingua (tabelle dati, non codice) | P1 | Eventi: sì (`input.rs`) |
 | **Mouse / touchpad** | USB HID, PS/2 | HID boot protocol | Precisione touchpad (multi-touch HID) | P1 mouse, P2 touchpad | Eventi: sì |
-| **Controller / GBA pulsanti** | Fisso | Registri tasti | Gamepad USB HID | P1 (GBA), P2 (USB) | Sì |
+| **Controller / GBA pulsanti** | Fisso | Registri tasti | Xbox, PlayStation, Switch Pro, Steam, HID via USB ([driver-sources.md](driver-sources.md)) | P1 (GBA), P2 (USB) | Sì |
 | **USB (host)** | PCI: xHCI (0x0C03 30) | xHCI, EHCI/OHCI solo se servono | Hub e dispositivi via HID/classi standard | P1 | No |
 | **Stampanti** | USB Printer Class, rete (IPP Everywhere) | IPP Everywhere via rete (standard) | Driver PCL/PostScript solo se IPP non basta | P2 | No |
 | **Schermi touch** | USB HID, I2C-HID | HID standard | Per controller | P3 | No |
@@ -133,6 +133,6 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dalla 7ª alla 12ª generazione grafica, cioè dai Core del 2012 a quelli del 2024 ([gpu-intel.md](gpu-intel.md)), AMD Radeon HD 7000, R7, R9 e Fury, RX da 400 a 6000, Steam Deck e la grafica degli A8 e A10 dal 2014 e dei Ryzen dal 2000 al 9000 ([gpu-amd.md](gpu-amd.md)) e NVIDIA Maxwell 2 e Pascal, da GTX 950 a GTX 1080 Ti ([gpu-nvidia.md](gpu-nvidia.md)), tutte e tre per calcolo e copia sullo schermo, mai su una scheda vera; più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, Arc e Core Ultra; AMD: frequenza ed energia, modi video, le famiglie prima delle Vega e dopo RDNA 2; NVIDIA prima del 2014 e dopo il 2018 |
 | Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore, Mac col T2 solo contro un T2 finto ([audio.md](audio.md)) | telefoni |
 | USB | xHCI, hub, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default (hub USB 2, solo all'avvio) | chiavette e dischi USB, webcam |
-| Input | PS/2, USB HID, tastiera del T2, touchpad I2C-HID coi gesti e schermi a tocco I2C-HID (mai provati su hardware vero) | schermi a tocco USB, Touch Bar |
+| Input | PS/2, USB HID, tastiera del T2, touchpad I2C-HID coi gesti e schermi a tocco I2C-HID e controller di gioco USB (mai provati su hardware vero) | controller via Bluetooth, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
 | ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | seriale 16550, ACPI, schermo e dischi delle schede vere ([arm64-avvio.md](arm64-avvio.md)) |

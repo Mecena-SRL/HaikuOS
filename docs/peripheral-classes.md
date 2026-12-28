@@ -169,3 +169,15 @@ Limiti:
 Prove: `desk/tests/dita.rs` per i gesti; `x86/scripts/test-tocco.sh` in QEMU con lo schermo finto `usb-tocco-finto.py` e con `usb-tablet`, che è di QEMU.
 
 **Da verificare**: mai provato uno schermo vero.
+
+## 11. Controller di gioco nel kernel x86-64
+
+`x86/kernel/src/usbpad.rs` li accende e li segue; i protocolli sono nel crate `gamepad/` ([driver-sources.md](driver-sources.md)). Molti non seguono la classe HID: si riconoscono da vendor e prodotto, o dalla classe dell'interfaccia per quelli Xbox. Solo a loro si mandano i comandi del loro protocollo. Uno sconosciuto conta solo se si descrive da sé, e non se è anche una tastiera o un mouse.
+
+- Le uscite partono una per volta, dopo la risposta di quella prima; le vibrazioni non più di una ogni 50 ms.
+- Un errore si riprova dieci volte, a un decimo di secondo l'una dall'altra.
+- Un controller staccato con un tasto giù lo lascia.
+
+Prove: `gamepad/tests/pads.rs`, `cushion/tests/pad.rs`, `controller_windows` in `desk/tests/linux.rs`; `x86/scripts/test-controller.sh` in QEMU coi controller finti `usb-pad-finto.py`.
+
+**Da verificare**: mai provato un controller vero.

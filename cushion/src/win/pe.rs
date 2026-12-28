@@ -71,17 +71,22 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
     if is_crt(dll) { Some(("hcrt.dll", HCRT)) } else if is_gui(dll) { Some(("huser.dll", HUSER)) } else { None }
 }
 
+/// I controller di gioco: `xinput1_1` … `xinput1_4`, `xinput9_1_0`.
+fn is_xinput(dll: &str) -> bool {
+    dll.starts_with("xinput1_") || dll.starts_with("xinput9_")
+}
+
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 62] = [
+    const S: [&str; 63] = [
         "opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock",
         "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32",
         "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi",
         "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet", "bthprops", "cfgmgr32", "credui",
         "cryptui", "d2d1", "d3d11", "d3d12", "dcomp", "dhcpcsvc", "dxgi", "esent", "hid", "mf", "mfplat", "mfreadwrite", "mmdevapi",
-        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb",
+        "ndfapi", "pdh", "tbs", "uiautomationcore", "urlmon", "wer", "mfsensorgroup", "wevtapi", "winhttp", "winusb", "xinputuap",
     ];
-    dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
+    dll.starts_with("api-ms-win-") || is_xinput(dll) || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
 /// Quelle di sistema che in parte stanno con le finestre, nella nostra `huser`.
@@ -171,6 +176,16 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
         ("shell32", 155) => "ILFree",
         ("shell32", 165) => "SHCreateDirectory",
         ("shell32", 680) => "IsUserAnAdmin",
+        (d, _) if is_xinput(d) => match ord {
+            2 => "XInputGetState",
+            3 => "XInputSetState",
+            4 => "XInputGetCapabilities",
+            5 => "XInputEnable",
+            7 => "XInputGetBatteryInformation",
+            8 => "XInputGetKeystroke",
+            100 => "XInputGetStateEx",
+            _ => return None,
+        },
         _ => return None,
     })
 }

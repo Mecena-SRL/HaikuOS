@@ -248,6 +248,8 @@ impl Session {
                 },
                 "ptmx" => self.pty(d).ok_or(EIO)?,
                 _ if d.starts_with("pts/") => self.pty(d).ok_or(ENOENT)?,
+                "input" | "input/" => Obj::Inputs,
+                _ if d.starts_with("input/") => Obj::Input(d[6..].strip_prefix("event").and_then(|n| n.parse().ok()).and_then(|n| self.pads.open(n)).ok_or(ENOENT)?),
                 "stdin" => self.open_of(t, 0)?.borrow().obj.clone(),
                 "stdout" => self.open_of(t, 1)?.borrow().obj.clone(),
                 "stderr" => self.open_of(t, 2)?.borrow().obj.clone(),
@@ -370,6 +372,7 @@ impl Session {
         match self.open_of(t, dir).as_ref().map(|o| o.borrow()) {
             Ok(o) if !path.starts_with('/') => match &o.obj {
                 Obj::Proc(d) => format!("/proc/{d}/{path}"),
+                Obj::Inputs => format!("/dev/input/{path}"),
                 _ => path.into(),
             },
             _ => path.into(),
@@ -449,6 +452,8 @@ impl Session {
             Obj::Text(_) => dev(0o100444, 0),
             // Chi conta i suoi thread guarda quante cartelle ci sono dentro.
             Obj::Proc(d) => Meta { links: self.proc_list(d).iter().filter(|x| x.2 == 4).count() as u64, ..dev(0o40555, 0) },
+            Obj::Inputs => Meta { time: w.real + self.pads.turns * 1_000_000_000, links: 2, ..dev(0o40755, 0) },
+            Obj::Input(p) => dev(0o20660, 0xD00 | (64 + p.id as u64) & 0xFF),
             Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Event(..) | Obj::Timer(_) | Obj::Signals(_) | Obj::Child(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
@@ -629,7 +634,11 @@ impl Session {
                 v
             }
             Obj::Text(x) => x.iter().skip(at as usize).take(n).copied().collect(),
-            Obj::Dir(_) | Obj::Proc(_) => return Err(Halt::E(EISDIR)),
+            Obj::Dir(_) | Obj::Proc(_) | Obj::Inputs => return Err(Halt::E(EISDIR)),
+            Obj::Input(p) => match p.read(n, w.real)? {
+                Some(v) => v,
+                None => return Err(wait),
+            },
             Obj::Null => Vec::new(),
             Obj::Zero => alloc::vec![0; n],
             Obj::Random => random(w, n),
@@ -765,6 +774,7 @@ impl Session {
                 return r?.map(|k| k as u64).ok_or(wait);
             }
             Obj::Null | Obj::Zero | Obj::Random => {}
+            Obj::Input(p) => p.write(b, (w.mono)(), &mut self.pads.rumble)?,
             Obj::Event(c, _) if b.len() == 8 => c.set(c.get().saturating_add(le(b, 0, 8))),
             _ => return Err(Halt::E(EBADF)),
         }
@@ -831,6 +841,11 @@ impl Session {
             if o.pos == 0 {
                 o.list = self.proc_list(d);
             }
+        } else if let Obj::Inputs = o.obj {
+            if o.pos == 0 {
+                o.list = alloc::vec![(".".into(), 1 << 43, 4), ("..".into(), 1 << 43 | 1, 4)];
+                o.list.extend(self.pads.names().map(|n| (format!("event{n}"), 1 << 43 | 64 + n as u64, 2)));
+            }
         } else {
             let Obj::Dir(d) = o.obj else { return Err(Halt::E(ENOTDIR)) };
             if o.pos == 0 {
@@ -863,7 +878,7 @@ impl Session {
         let size = match &o.obj {
             Obj::File(i) => w.files.stat(*i).ok_or(EIO)?.size as i64,
             Obj::Text(x) => x.len() as i64,
-            Obj::Dir(_) | Obj::Proc(_) => o.list.len() as i64,
+            Obj::Dir(_) | Obj::Proc(_) | Obj::Inputs => o.list.len() as i64,
             Obj::Null | Obj::Zero | Obj::Random => return Ok(0),
             _ => return Err(Halt::E(ESPIPE)),
         };
@@ -1011,6 +1026,7 @@ impl Session {
             Obj::Child(_, c) => (c.get() != 0) as u64,
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
+            Obj::Input(p) => p.ready(),
             Obj::Unix(n) => n.borrow().ready(),
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.news(w, x, &o).1))) as u64,
             _ => 5,
@@ -1022,6 +1038,7 @@ impl Session {
         let come = match &o.obj {
             Obj::Pipe(Some(End(p, _)), _) => p.borrow().got + p.borrow().buf.len() as u64,
             Obj::Event(c, _) => c.get(),
+            Obj::Input(p) => p.waiting(),
             Obj::Pty(p, _, true) => p.term.borrow().out.len() as u64,
             Obj::Pty(p, ..) => p.term.borrow().input.len() as u64,
             _ => 0,
@@ -1487,6 +1504,13 @@ impl Session {
             (0x541B, Obj::Sock(s)) => {
                 let n = s.borrow_mut().have(w) as u32;
                 return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
+            }
+            // Le richieste di evdev sono di tipo `E`; quanti byte ci stanno lo dice la richiesta.
+            (_, Obj::Input(p)) if req >> 8 & 0xFF == 0x45 => {
+                let arg = if req >> 31 == 0 && req & 0xFF != 0x81 { self.m(t)?.get(a, (req >> 16 & 0x3FFF).min(48) as u64)? } else { Vec::new() };
+                let (b, r) = p.ctl(req, a, &arg, &mut self.pads.rumble)?;
+                self.m(t)?.write(a, &b)?;
+                return Ok(r);
             }
             (_, Obj::Pty(..)) => {}
             (_, Obj::Tty(_)) if self.term.tty.is_some() => {}

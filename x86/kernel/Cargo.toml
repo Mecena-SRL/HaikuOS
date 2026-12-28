@@ -83,6 +83,7 @@ haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
 haiku-hid = { path = "../../hid" }
+haiku-gamepad = { path = "../../gamepad" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 hvideo = { path = "../../hvideo" }

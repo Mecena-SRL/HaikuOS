@@ -389,6 +389,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-gamepad",
  "haiku-office",
  "hdraw",
 ]
@@ -486,6 +487,13 @@ name = "haiku-fotocamera"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-gamepad"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
 ]
 
 [[package]]

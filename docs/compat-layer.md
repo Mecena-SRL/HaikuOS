@@ -282,6 +282,10 @@ disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
 
+**I controller di gioco** (`cushion/src/input.rs`). Per i programmi Linux `/dev/input/eventN`, che SDL cerca da sé perché `udev` non c'è; per quelli Windows
+XInput (tutte le versioni, anche per numero) e `joyGetPosEx`. Il programma vede sempre un Xbox 360, qualunque sia quello vero. Li ha solo chi è davanti: gli
+altri li vedono fermi, e la loro vibrazione smette. Prove: `cushion/tests/pad.rs`, `controller_windows` (`apps/win/controller.c`, `gioco.c`). **Manca** DirectInput.
+
 **I programmi che si disegnano i controlli da sé** (LibreOffice, Qt, WinRAR in parte) chiedono a Windows l'aspetto di ogni pezzo con i
 temi (`uxtheme`): `theme.rs` risponde col nostro, per 17 tipi di controllo (pulsanti, caselle, schede, barre, menu, cursori, elenchi).
 Un tipo che non conosciamo non ha tema, e il programma fa come farebbe senza. Colori, carattere e forme delle lettere vengono sempre da

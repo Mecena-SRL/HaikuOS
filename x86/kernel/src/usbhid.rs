@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use haiku_desk::input::Dito;
+use haiku_gamepad::nav::Nav;
 use haiku_usb::hub::Hub;
 
 use crate::pci;
@@ -70,6 +71,10 @@ struct Host {
     /// Fotocamere e telefoni con la sessione aperta.
     ptps: Vec<crate::usbptp::Ptp>,
     prints: Vec<crate::usbprint::Printer>,
+    /// Controller di gioco.
+    pads: Vec<crate::usbpad::Pads>,
+    /// I tasti rimasti giù di un controller staccato, da lasciare.
+    up: Vec<Nav>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -178,6 +183,24 @@ impl State {
         self.last_kbd = new;
     }
 
+    /// Un controller di gioco usato come tastiera e mouse.
+    fn nav(&mut self, n: Nav) {
+        match n {
+            Nav::Mouse(m) => self.mouse(&m),
+            Nav::Key(k, up) => {
+                self.key(k, up);
+                // Le frecce si ripetono, come sulla tastiera.
+                if matches!(k, 0xC8 | 0xD0 | 0xCB | 0xCD) {
+                    if !up {
+                        (self.held, self.at) = (k, crate::timer::now_us() + DELAY.load(Relaxed) as u64);
+                    } else if self.held == k {
+                        self.held = 0;
+                    }
+                }
+            }
+        }
+    }
+
     fn mouse(&mut self, r: &[u8]) {
         let (dx, dy) = (r[1] as i8, (r[2] as i8).saturating_neg());
         let b0 = 0x08 | r[0] & 7 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
@@ -193,7 +216,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), pads: Vec::new(), up: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -260,6 +283,11 @@ impl Host {
             let c = self.prints.remove(k);
             self.hc.free_slot(c.d.slot);
         }
+        while let Some(k) = self.pads.iter().position(|c| c.d.port == p) {
+            let mut c = self.pads.remove(k);
+            c.gone(&mut |n| self.up.push(n));
+            self.hc.free_slot(c.d.slot);
+        }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
             crate::usbnet::stop(&mut self.hc, n.1);
@@ -310,7 +338,10 @@ impl State {
         // Una scheda di rete ferma si spegne e si riaccende.
         let moved = moved || host.nets.iter().any(|n| n.0 == p && n.2.load(Relaxed));
         if seen && (!on || moved) {
+            // I tasti che un controller di gioco teneva giù tornano su.
             host.drop_at(p);
+            let nav = core::mem::take(&mut host.up);
+            nav.into_iter().for_each(|n| self.nav(n));
             // I tasti che aveva giù non restano premuti.
             self.keyboard([0; 8], false);
             self.dita.push_back(Dito::Via);
@@ -326,7 +357,8 @@ impl State {
         host.seen.insert(p);
         // Al primo giro qualche dispositivo non risponde.
         let Some(d) = host.open(p).or_else(|| host.open(p)) else { return };
-        match attach(&mut host.hc, d) {
+        let player = host.pads.iter().map(|p| p.count()).sum::<usize>() as u8;
+        match attach(&mut host.hc, d, player) {
             Some(Found::Hid(d, eps)) => host.devs.push((d, eps)),
             Some(Found::Hub(x)) => {
                 host.moved.extend((1..=x.hub.ports as usize).map(|q| place(x.d.slot, q)));
@@ -337,6 +369,7 @@ impl State {
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c)) => host.ptps.push(c),
             Some(Found::Print(c)) => host.prints.push(c),
+            Some(Found::Pads(c)) => host.pads.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
@@ -393,6 +426,7 @@ enum Found {
     Disk(crate::usbatom::Msc),
     Ptp(crate::usbptp::Ptp),
     Print(crate::usbprint::Printer),
+    Pads(crate::usbpad::Pads),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
@@ -422,7 +456,7 @@ fn hub(hc: &mut Hc, mut d: Dev, e: haiku_usb::desc::Endpoint, config: u8) -> Opt
 }
 
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse), un hub, una rete o una webcam.
-fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
+fn attach(hc: &mut Hc, mut d: Dev, player: u8) -> Option<Found> {
     let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
@@ -435,11 +469,31 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         crate::usbatom::record(f, pl, &[]);
         return hub(hc, d, e, c[5]).map(Found::Hub);
     }
+    // Controller di gioco. Quelli conosciuti prima di tutto: qualcuno fa anche tastiera e mouse, o audio.
+    // Quelli che si descrivono da sé dopo gli schermi a tocco, e mai al posto di una tastiera.
+    let pads = plan.as_ref().map(|(f, _)| haiku_gamepad::find((f.dev.vendor, f.dev.product), &c)).unwrap_or_default();
+    let (mine, plain): (Vec<_>, Vec<_>) = pads.into_iter().partition(|p| !p.kind.described());
+    let game = |hc: &mut Hc, d: Dev, v: &[haiku_gamepad::Found]| {
+        let Some((f, pl)) = plan.as_ref().filter(|_| !v.is_empty()) else { return Err(d) };
+        let p = crate::usbpad::open(hc, d, c[5], (f.dev.vendor, f.dev.product), v, player)?;
+        crate::usbatom::record(f, pl, &[]);
+        Ok(Found::Pads(p))
+    };
+    d = match game(hc, d, &mine) {
+        Ok(p) => return Some(p),
+        Err(d) => d,
+    };
     if let Some((f, pl)) = &plan {
         if let Some((at, t, fields)) = crate::usbtouch::find(hc, &mut d, &c) {
             crate::usbatom::record(f, pl, &[]);
             return boot(hc, d, &c, &boot_ifs(&c), None, Some((at, t, fields)));
         }
+    }
+    if boot_ifs(&c).is_empty() {
+        d = match game(hc, d, &plain) {
+            Ok(p) => return Some(p),
+            Err(d) => d,
+        };
     }
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
@@ -730,6 +784,10 @@ fn poll(s: &mut State) {
                 p.event(&mut host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.pads.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&mut host.hc, &e);
+                continue;
+            }
             if let Some(x) = host.hubs.iter_mut().find(|x| x.d.slot == e.slot() && x.dci == e.ep()) {
                 x.idle = true;
                 x.halted = !matches!(e.code(), 1 | 13);
@@ -786,7 +844,11 @@ fn poll(s: &mut State) {
         }
     }
     let now = crate::timer::now_us();
+    let mut nav = Vec::new();
     for h in &mut s.hosts {
+        for p in &mut h.pads {
+            p.tick(&mut h.hc, now, &mut |n| nav.push(n));
+        }
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);
         }
@@ -797,6 +859,7 @@ fn poll(s: &mut State) {
             }
         }
     }
+    nav.into_iter().for_each(|n| s.nav(n));
     for h in 0..s.hosts.len() {
         s.look(h);
     }
@@ -838,6 +901,11 @@ pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -
     let h = state()?.hosts.iter_mut().find(|h| h.disks.iter().any(|m| m.id == id))?;
     let m = h.disks.iter_mut().find(|m| m.id == id)?;
     Some(f(&mut h.hc, m))
+}
+
+/// Tutti i controller di gioco attaccati.
+pub fn pads(f: impl FnMut(&mut crate::usbpad::Pads)) {
+    state().into_iter().flat_map(|s| &mut s.hosts).flat_map(|h| &mut h.pads).for_each(f);
 }
 
 /// Tutte le stampanti attaccate, ognuna con il suo controller.

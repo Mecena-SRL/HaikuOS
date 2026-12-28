@@ -3107,6 +3107,7 @@ impl Desk {
     pub fn tick(&mut self, now_ms: u32) -> bool {
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
+        crate::linux::coperta(self.overlay != Overlay::None);
         self.segui_app();
         let dur = self.cfg.anim_ms.max(1);
         // Conto alla rovescia sulla schermata di blocco dopo troppi errori.

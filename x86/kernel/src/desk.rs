@@ -215,6 +215,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         random: crate::rng::u64,
         free: || (crate::mem::frames_free(), crate::mem::heap_free()),
         net: crate::linuxnet::new,
+        pads: crate::usbpad::pads,
+        rumble: crate::usbpad::rumble,
         officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });

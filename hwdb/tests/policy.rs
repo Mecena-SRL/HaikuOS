@@ -133,6 +133,12 @@ fn storage_and_usb_by_class() {
 }
 
 #[test]
+fn xbox_by_interface_class() {
+    let id = Id { usb: Some(Usb { vid: 0x1BAD, pid: 0xF016, class: 0xFF, sub: 0x5D, proto: 1 }), ..Default::default() };
+    assert_eq!(names(&id), ["input-gamepad-xbox"]);
+}
+
+#[test]
 fn steam_deck_controller_then_generic_hid() {
     let id = Id { usb: Some(Usb { vid: 0x28DE, pid: 0x1205, class: 0x03, sub: 0, proto: 0 }), ..Default::default() };
     assert_eq!(names(&id), ["input-steam-deck", "input-usb-hid"]);
