@@ -624,6 +624,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Impostazioni: fuso orario (CITIES dell'Orologio, `rtc::zone/shift`, `SYS_QUI`), ripetizione tasti (`usbhid::repeat`, PS/2 0xF3), biglietti per app (`desk::SUBITO`, `cfg.muti`).
 - Chiavette NTFS/ext in `x86/kernel/src/usbvol.rs`; scrittura a pezzi in `fs/vol` e `fatfs/src/rw.rs`; `apps/disks/src/vols.rs`.
 - 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Giochi in finestra: `apps/gioco.rs` (parte comune delle app a pixel), `apps/{scacchi,carte,wilkanoid}`, `AppKind::{Chess,Cards,Wilkanoid}`.
 - 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.
 - `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
 - Foto (28/12): ingrandimento nel visore (rotella, doppio clic, + - 0, trascina); `apps/kit.rs::zona` (comando 15).

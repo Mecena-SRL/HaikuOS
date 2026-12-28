@@ -27,6 +27,9 @@ pub enum AppIcon {
     Browser,
     Clock,
     Chess,
+    /// Carte da gioco e, per Wilkanoid, il muro di mattoni.
+    Cards,
+    Bricks,
     /// Haiku Studio: croce direzionale e pulsanti su carta.
     Studio,
     Logo,
@@ -724,6 +727,20 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 rr(&mut p, r, 30, 42, 8, 20, 2, rgb(GLICINE));
                 circ(&mut p, r, 64, 46, 6, rgb(0xFF6A4D));
                 circ(&mut p, r, 74, 56, 6, rgb(0x33C8F5));
+            }
+            AppIcon::Cards => {
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 22, 26, 36, 52, 6, rgb(0xF6EEDD));
+                rr(&mut p, r, 42, 18, 36, 52, 6, white);
+                circ(&mut p, r, 60, 44, 10, rgb(0xC8881F));
+            }
+            AppIcon::Bricks => {
+                let r = plate(&mut p, n, GLICINE);
+                for (j, i) in (0..3).flat_map(|j| (0..3).map(move |i| (j, i))) {
+                    rr(&mut p, r, 18 + i * 21, 20 + j * 13, 18, 10, 2, white);
+                }
+                circ(&mut p, r, 52, 66, 6, rgb(0xFF6A4D));
+                rr(&mut p, r, 30, 76, 36, 8, 4, white);
             }
             AppIcon::Chess => {
                 let r = plate(&mut p, n, SABBIA);

@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 16] = [
+pub const PROGS: [Prog; 19] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -44,12 +44,16 @@ pub const PROGS: [Prog; 16] = [
     // Haiku Studio: l'editor di giochi disegna a pixel (solo col heap grande del kernel: `big`).
     Prog { title: "Haiku Studio", w: 1040, h: 700, kind: AppKind::Studio, vec: true, pix: true },
     Prog { title: "Archivi", w: 720, h: 520, kind: AppKind::Archivi, vec: true, pix: false },
+    // I giochi (`apps/gioco.rs`), a pixel come Studio.
+    Prog { title: "Scacchi", w: 900, h: 640, kind: AppKind::Chess, vec: true, pix: true },
+    Prog { title: "Carte", w: 960, h: 660, kind: AppKind::Cards, vec: true, pix: true },
+    Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
-pub const TESTO_BIS: u8 = 15;
+pub const TESTO_BIS: u8 = 18;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
 /// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
