@@ -3,7 +3,9 @@
 //! riceve i tasti; un'app Linux installata è una finestra di queste, col suo programma dentro. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
 //! e PagGiù), vista divisa (Ctrl+( e Ctrl+)), scelta col mouse e appunti del sistema (Ctrl+Maiusc+C
 //! e V), Cerca (Ctrl+Maiusc+F, F3), testo più grande (Ctrl + e −), Maiusc+PagSu e PagGiù per
-//! scorrere. Colori del tema: carta di giorno, inchiostro di notte.
+//! scorrere, rotella (con Ctrl ingrandisce; nei programmi a schermo intero scorre loro), mouse ai
+//! programmi che lo chiedono (Maiusc per scegliere comunque), Ctrl+clic apre indirizzi e file, un file
+//! trascinato scrive il suo nome, Ctrl+R cerca fra i comandi dati. Colori del tema: carta di giorno, inchiostro di notte.
 use crate::app::*;
 use super::sh::{Sh, Shown};
 use crate::officina::{Officina, Stato};
@@ -39,6 +41,19 @@ fn tint(th: &Theme, t: u8) -> Color {
     }
 }
 
+/// Testo sulla griglia da (x, y), celle larghe `cw`/64: il grassetto e i segni non ASCII hanno un altro
+/// passo, quindi vanno una cella alla volta, se no le colonne scivolano.
+#[allow(clippy::too_many_arguments)]
+fn griglia(p: &mut Painter, x: i32, y: i32, size: i32, cw: i32, s: &str, c: Color, w: Weight) {
+    if w == Weight::Regular && s.is_ascii() {
+        p.text_ex(x, y, size, s, c, Face::Mono, w);
+        return;
+    }
+    for (i, ch) in s.chars().enumerate().filter(|c| c.1 != ' ') {
+        p.text_ex(x + i as i32 * cw / 64, y, size, ch.encode_utf8(&mut [0; 4]), c, Face::Mono, w);
+    }
+}
+
 /// `t` contiene `n` (minuscolo), senza badare alle maiuscole.
 fn has(t: &str, n: &str) -> bool {
     !n.is_empty() && t.to_ascii_lowercase().contains(n)
@@ -54,6 +69,8 @@ pub struct Shell {
     pub lines: Vec<(String, u8, Vec<Tratto>)>,
     pub input: TextField,
     hpos: usize,
+    /// La parola di Ctrl+R.
+    seek: String,
     /// Righe scorse all'indietro dal fondo.
     scroll: i32,
     /// Dall'ultimo disegno: riquadro del testo, righe a schermo (riga, prima colonna; le lunghe
@@ -76,6 +93,12 @@ pub struct Terminal {
     /// Scelta col mouse: vista, inizio, fine.
     sel: Option<(usize, Pos, Pos)>,
     dragging: bool,
+    /// Il tasto è giù in un programma che vuole il mouse.
+    held: bool,
+    /// File lasciati sulla finestra.
+    given: Vec<Id>,
+    /// Appunti di più righe già segnalati: incollarli di nuovo li esegue.
+    warned: String,
     /// Barra di Cerca: parola e riga trovata.
     pub find: Option<(TextField, Option<usize>)>,
     /// Pannello di File (F4): niente schede né finestre nuove.
@@ -86,7 +109,7 @@ pub struct Terminal {
 
 impl Shell {
     fn new(cwd: Id) -> Shell {
-        Shell { sh: Sh::new(cwd), lines: Vec::new(), input: TextField::default(), hpos: 0, scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80 }
+        Shell { sh: Sh::new(cwd), lines: Vec::new(), input: TextField::default(), hpos: 0, seek: String::new(), scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80 }
     }
 
     fn out(&mut self, s: &str, c: u8) {
@@ -97,6 +120,10 @@ impl Shell {
     }
 
     fn push(&mut self, l: (String, u8, Vec<Tratto>)) {
+        // Chi sta leggendo indietro resta dov'è.
+        if self.scroll > 0 {
+            self.scroll += l.0.chars().count().max(1).div_ceil(self.cols) as i32;
+        }
         self.lines.push(l);
         if self.lines.len() > 2000 {
             self.lines.drain(..500);
@@ -263,7 +290,7 @@ impl Terminal {
     pub fn new(fs: &Fs) -> Terminal {
         let mut s = Shell::new(fs.home);
         s.out("HaikuOS — terminale. Scrivi 'help' per i comandi.", DIM);
-        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, panel: false, app: None }
+        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, held: false, warned: String::new(), given: Vec::new(), panel: false, app: None }
     }
 
     /// La finestra dell'app Linux installata `n`, coi file `dati`.
@@ -322,6 +349,49 @@ impl Terminal {
         let row = ((y - v.area.y).max(0) / lh.max(1)) as usize;
         let (i, c0) = v.vis.get(row).or(v.vis.last()).copied().unwrap_or_default();
         (i, c0 + (((x - v.area.x) * 64 + cw / 2).max(0) / cw.max(1)) as usize)
+    }
+
+    /// Il mouse al programma in corso, se lo vuole: falso se resta al Terminale.
+    fn mouse(&mut self, b: u8, x: i32, y: i32, press: bool) -> bool {
+        let k = self.at;
+        let (l, _) = self.pos(k, x, y);
+        let (cw, lh) = self.cell;
+        let v = &mut self.views[k];
+        let (old, a) = (v.lines.len(), v.area);
+        let Some(w) = &mut v.sh.wait else { return false };
+        let Some(t) = &w.run.vt else { return false };
+        let col = ((x - a.x).max(0) * 64 / cw.max(1)) as usize;
+        let row = if t.alone() { ((y - a.y).max(0) / lh.max(1)) as usize } else { l.saturating_sub(old) };
+        let bytes = match t.click(b, col, row, press) {
+            Some(s) => s,
+            // Schermo intero senza mouse (`less`, `man`): la rotella vale come le frecce.
+            None if t.alone() && b >= 64 => {
+                let k = if b == 64 { Key::Up } else { Key::Down };
+                t.key(k, Mods::NONE).unwrap_or_default().repeat(3)
+            }
+            None => return false,
+        };
+        w.run.type_in(&bytes);
+        true
+    }
+
+    /// Ctrl+clic: l'indirizzo va al Browser, un file o una cartella si aprono.
+    fn follow(&self, cx: &mut Ctx, x: i32, y: i32) {
+        let v = &self.views[self.at];
+        let (l, c) = self.pos(self.at, x, y);
+        let t: Vec<char> = v.line(cx.fs, l).chars().collect();
+        let stop = |c: &char| c.is_whitespace() || "\"'<>()[]{}|".contains(*c);
+        if t.get(c).is_none_or(stop) {
+            return;
+        }
+        let a = t[..c].iter().rposition(stop).map_or(0, |i| i + 1);
+        let w: String = t[a..].iter().take_while(|c| !stop(c)).collect();
+        let w = w.trim_end_matches(['.', ',', ':', ';']);
+        if w.starts_with("http://") || w.starts_with("https://") {
+            cx.reqs.push(Req::To(AppKind::Browser, w.into()));
+        } else if let Some(f) = v.sh.file_at(cx.fs, w) {
+            cx.reqs.push(Req::Open(f));
+        }
     }
 
     /// Cerca verso le righe vecchie (`back`) o verso le nuove, a partire da quella trovata.
@@ -401,12 +471,12 @@ impl Terminal {
                 if pen.how & vt::UNDER != 0 {
                     p.fill(Rect::new(col(a), y + lh - 2, col(b) - col(a), 1), fg);
                 }
-                p.text_ex(col(a), y, size, &seg(a, b), fg, Face::Mono, if pen.how & vt::BOLD != 0 { Weight::Bold } else { Weight::Regular });
+                griglia(p, col(a), y, size, cw, &seg(a, b), fg, if pen.how & vt::BOLD != 0 { Weight::Bold } else { Weight::Regular });
                 a = b;
             }
             if i < old || busy {
                 if runs.is_empty() {
-                    p.text_ex(area.x, y, size, &seg(0, usize::MAX), v.lines.get(i).map_or(th.text, |l| tint(&th, l.1)), Face::Mono, Weight::Regular);
+                    griglia(p, area.x, y, size, cw, &seg(0, usize::MAX), v.lines.get(i).map_or(th.text, |l| tint(&th, l.1)), Weight::Regular);
                 }
             } else {
                 p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
@@ -506,9 +576,16 @@ impl App for Terminal {
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text
     }
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         let Some(k) = (0..self.views.len()).find(|&k| self.views[k].area.inset(-8).contains(x, y)) else { return };
         self.at = k;
+        if m.ctrl {
+            return self.follow(cx, x, y);
+        }
+        if !m.shift && self.mouse(0, x, y, true) {
+            (self.sel, self.held) = (None, true);
+            return;
+        }
         let (l, c) = self.pos(k, x, y);
         // Due clic: la parola; tre: la riga.
         let t: Vec<char> = self.views[k].line(cx.fs, l).chars().collect();
@@ -530,11 +607,23 @@ impl App for Terminal {
         (self.sel, self.dragging) = (Some((k, (l, a), (l, b))), clicks < 2);
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if self.held {
+            self.mouse(32, x, y, true);
+            return;
+        }
+        // Trascinando oltre il bordo la vista scorre e la scelta si allunga.
+        if let Some((k, ..)) = self.sel.filter(|_| self.dragging) {
+            let v = &mut self.views[k];
+            v.scroll = (v.scroll + (y < v.area.y) as i32 - (y >= v.area.b()) as i32).max(0);
+        }
         if let Some((k, a, _)) = self.sel.filter(|_| self.dragging) {
             self.sel = Some((k, a, self.pos(k, x, y)));
         }
     }
-    fn up(&mut self, cx: &mut Ctx, _x: i32, y: i32) {
+    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if core::mem::take(&mut self.held) {
+            self.mouse(0, x, y, false);
+        }
         self.dragging = false;
         // Nella riga che si scrive è la scelta (o il cursore) del campo: le lettere vanno lì.
         if let Some((k, a, b)) = self.sel {
@@ -551,7 +640,13 @@ impl App for Terminal {
             self.sel = None;
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if cx.ctrl {
+            return self.menu(cx, if d > 0 { 714 } else { 715 });
+        }
+        if self.mouse(if d > 0 { 64 } else { 65 }, x, y, true) {
+            return;
+        }
         let v = &mut self.views[self.at];
         v.scroll = (v.scroll + d).max(0);
     }
@@ -565,6 +660,13 @@ impl App for Terminal {
             v.smetti();
         }
     }
+    /// Un file trascinato qui: il suo nome finisce nella riga (al prossimo giro, che ha i file).
+    fn give(&mut self, f: Id) -> bool {
+        // La finestra di un'app Linux no: il file ne apre un'altra.
+        let mio = f != 0 && self.app.is_none();
+        self.given.extend(mio.then_some(f));
+        mio
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'app parte quando si sa quanto è grande la finestra, e la chiude quando finisce se era tutta sua.
         if let Some((n, dati, false)) = self.app.clone().filter(|_| self.views[0].sh.size.0 > 0) {
@@ -576,7 +678,16 @@ impl App for Terminal {
         if self.app.is_some() && self.views.len() == 1 && self.views[0].sh.wait.as_ref().is_some_and(|w| w.pieno && w.run.code() == Some(0)) {
             cx.reqs.push(Req::CloseMe);
         }
-        self.views.iter_mut().fold(false, |new, v| v.step(cx) | new)
+        let dati = core::mem::take(&mut self.given);
+        for &f in dati.iter().filter(|&&f| cx.fs.exists(f)) {
+            let v = &mut self.views[self.at];
+            let nome = v.sh.name_for(cx.fs, f);
+            match &mut v.sh.wait {
+                Some(w) => w.run.type_in(nome.as_bytes()),
+                None => v.input.incolla(&nome),
+            }
+        }
+        self.views.iter_mut().fold(!dati.is_empty(), |new, v| v.step(cx) | new)
     }
     /// Ctrl e una lettera sono della shell e dei suoi programmi, come in ogni terminale (Ctrl+W in nano cerca).
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -600,7 +711,7 @@ impl App for Terminal {
             Key::Char('f') if m.ctrl && m.shift => 708,
             Key::Char('k') if m.ctrl && m.shift => 701,
             Key::Char('n') if m.ctrl && m.shift => 700,
-            Key::Char('+') if m.ctrl => 714,
+            Key::Char('+' | '=') if m.ctrl => 714,
             Key::Char('-') if m.ctrl => 715,
             Key::Char('0') if m.ctrl => 716,
             Key::Tab if m.ctrl => 707,
@@ -680,6 +791,27 @@ impl App for Terminal {
             711 => {
                 let clip = cx.clip.clone();
                 let v = &mut self.views[self.at];
+                if v.sh.wait.is_none() && clip.trim_end_matches('\n').contains('\n') {
+                    // Più righe sono più comandi: si dice, e si eseguono solo incollando di nuovo.
+                    if self.warned != clip {
+                        let n = clip.trim_end_matches('\n').split('\n').count();
+                        v.out(&format!("{n} {}", crate::lang::say("righe negli appunti: incolla di nuovo per eseguirle", "lines in the clipboard: paste again to run them")), DIM);
+                        self.warned = clip;
+                        return;
+                    }
+                    self.warned.clear();
+                    for l in clip.trim_end_matches('\n').split('\n') {
+                        let v = &mut self.views[self.at];
+                        if v.sh.wait.is_some() || v.sh.officina.is_some() {
+                            break;
+                        }
+                        v.input.incolla(l.trim_end_matches('\r'));
+                        let l = core::mem::take(&mut v.input.text);
+                        v.input.set("");
+                        v.run(cx, &l);
+                    }
+                    return;
+                }
                 if let Some(w) = &mut v.sh.wait {
                     let b = w.run.vt.as_ref().map_or(Vec::new(), |t| t.pasted(&clip));
                     return w.run.type_in(&b);
@@ -779,6 +911,19 @@ impl Terminal {
                 v.input.set("");
             }
             Key::Tab => v.complete(cx.fs),
+            // Come in bash: il comando più recente che contiene quel che è scritto; di nuovo, il precedente.
+            Key::Char('r') if m.ctrl => {
+                let h = &v.sh.hist;
+                let again = h.get(v.hpos).is_some_and(|c| *c == v.input.text);
+                if !again {
+                    v.seek = v.input.text.clone();
+                }
+                if let Some(i) = h[..if again { v.hpos } else { h.len() }].iter().rposition(|c| c.contains(&v.seek)) {
+                    v.hpos = i;
+                    let c = h[i].clone();
+                    v.input.set(&c);
+                }
+            }
             Key::Char('l') if m.ctrl => v.lines.clear(),
             Key::Char('c') if m.ctrl => {
                 let pr = v.prompt(cx.fs);
