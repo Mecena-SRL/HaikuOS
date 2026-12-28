@@ -1,0 +1,16 @@
+[package]
+name = "x86cpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Il processore x86 a 16 e 32 bit fatto da noi: esegue un'istruzione alla volta. Serve ai programmi d'epoca (DOS, Windows 3.1) e a x86 su Arm."
+
+[dependencies]
+
+[dev-dependencies]
+libc = "0.2" # solo per il confronto col processore vero
+
+[profile.release]
+opt-level = 3
+
+[workspace]
