@@ -331,6 +331,12 @@ pub fn release(app: u8) {
     with(|s| s.apps.resize(&mut s.fed, &mut s.links, app, 0));
 }
 
+/// Il core `c` passa a chi suona (`away`), o torna alle app: i loro thread che ci girano si spostano.
+#[cfg(feature = "desk")]
+pub fn lend(c: usize, away: bool) {
+    with(|s| if away { s.fed.core_off(&mut s.links, c as u16) } else { s.fed.core_on(&mut s.links, c as u16) });
+}
+
 /// Riga `[cpu]` coi core dati all'app `app` e su quanti processori stanno.
 pub fn report(app: u8) {
     with(|s| s.apps.report(&s.fed, app, &mut puts));

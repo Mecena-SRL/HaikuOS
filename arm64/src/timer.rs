@@ -15,6 +15,18 @@ pub fn count() -> u64 {
     c
 }
 
+/// Dall'accensione, in ns e in µs.
+#[cfg(feature = "desk")]
+pub fn now_ns() -> u64 {
+    let (c, f) = (count(), freq().max(1));
+    c / f * 1_000_000_000 + c % f * 1_000_000_000 / f
+}
+
+#[cfg(feature = "desk")]
+pub fn now_us() -> u64 {
+    now_ns() / 1000
+}
+
 /// Attesa di `ms` millisecondi con il contatore. Ritorna i tick misurati.
 pub fn busy_wait_ms(ms: u64) -> u64 {
     let start = count();
@@ -40,10 +52,29 @@ pub fn stop() {
     unsafe { asm!("msr cntv_ctl_el0, {}", in(reg) 0u64) };
 }
 
+/// Scatta `us` microsecondi dopo l'ultima volta, non da adesso: chi si sveglia in ritardo non perde il passo.
+#[cfg(feature = "desk")]
+pub fn arm_next(us: u64) {
+    let (step, now, last) = (freq() * us / 1_000_000, count(), {
+        let v: u64;
+        unsafe { asm!("mrs {}, cntv_cval_el0", out(reg) v) };
+        v
+    });
+    let from = if now.wrapping_sub(last) < 4 * step { last } else { now };
+    unsafe {
+        asm!("msr cntv_cval_el0, {}", in(reg) from + step);
+        asm!("msr cntv_ctl_el0, {}", "isb", in(reg) 1u64);
+    }
+}
+
 /// Scatta fra `ms` millisecondi, una volta: chi riceve l'interrupt riarma.
 pub fn arm_tick(ms: u64) {
+    arm_us(ms * 1000);
+}
+
+fn arm_us(us: u64) {
     unsafe {
-        asm!("msr cntv_tval_el0, {}", in(reg) freq() / 1000 * ms);
+        asm!("msr cntv_tval_el0, {}", in(reg) freq() * us / 1_000_000);
         asm!("msr cntv_ctl_el0, {}", in(reg) 1u64); // ENABLE=1, IMASK=0
     }
 }

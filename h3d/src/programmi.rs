@@ -2,7 +2,7 @@
 //! [`mescola`]. Il primo e gli ultimi due portano dentro il programma dell'app ([`Fase`]).
 use crate::miscela::Uscita;
 use alloc::vec::Vec;
-use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
+use haiku_gpu::typed::{Buf, Shader, Var, Word, Writer, V};
 use haiku_gpu::AtomOp::{Add, Or};
 
 pub type U<'a> = V<'a, u32>;
@@ -87,6 +87,8 @@ const NOME: u32 = 27;
 /// I suoi limiti della profondità, se è [`OLTRE`]; lo stampo della faccia che si vede.
 const FONDO: u32 = 28;
 const STAMPO: u32 = 30;
+/// Se un pixel ha più campioni, nei 24 bit bassi: quanto manca a ogni lato, in 256esimi. Lo stampo ha gli altri.
+const RESTI: u32 = 31;
 
 /// Una tessera è di 2⁶×2⁶ pixel. Ha una parola con un bit per finestra che ha qualcosa, poi le finestre: 2048 triangoli l'una, un bit
 /// per triangolo. Quelli in fila stanno in parole diverse: le parole si dividono fra i fili, e chi sta vicino di solito è in fila.
@@ -111,6 +113,32 @@ pub struct Modo {
     /// Si contano i pixel che passano.
     pub conta: bool,
     pub forma: Forma,
+    /// Quante volte raddoppiano i campioni di un pixel, da 0 a 3: più sono, più i bordi sono lisci. Ogni campione ha la sua immagine,
+    /// una dopo l'altra.
+    pub lisci: u8,
+    /// Di solito un pixel si colora una volta, per tutti i campioni che il triangolo copre: qui, una volta per campione.
+    pub ogni: bool,
+    /// Quanti campioni si coprono lo dice anche l'alfa del primo colore. La soglia cambia un poco fra un pixel e i suoi tre vicini
+    /// ([`soglia`]): così le sfumature sono quattro volte tante.
+    pub alfa: bool,
+    /// I campioni in cui non si disegna, un bit l'uno.
+    pub esclusi: u8,
+}
+/// Dove sta ogni campione dentro il pixel, in orizzontale e in verticale: una cifra l'uno, in sedicesimi. Gli stessi posti per tutte le
+/// schede.
+const POSTI: [[u32; 2]; 4] = [[0x8, 0x8], [0x4C, 0x4C], [0xA2E6, 0xEA62], [0xFB13_5D79, 0x1F7D_39B5]];
+impl Modo {
+    pub fn campioni(self) -> u32 {
+        1 << self.lisci
+    }
+    /// Quanto è lontano dal centro ogni campione, in sedicesimi di pixel.
+    fn posti(self) -> impl Iterator<Item = [i32; 2]> {
+        (0..self.campioni()).map(move |s| POSTI[self.lisci as usize].map(|p| (p >> (4 * s) & 15) as i32 - 8))
+    }
+    /// Dove sta il campione `s`, da 0 a 1.
+    fn posto<'a>(self, g: &'a Writer, s: U<'a>) -> [F<'a>; 2] {
+        POSTI[self.lisci as usize].map(|p| (g.k(p) >> (s << 2) & 15).f() * (1.0 / 16.0))
+    }
 }
 /// Di che cosa è fatto un disegno.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -174,14 +202,18 @@ fn incontra<'a>(a: U<'a>, b: U<'a>, [primo, ultimo]: [U<'a>; 2]) -> B<'a> {
     (((b | G) - primo) & (ultimo - a) & G).eq(G)
 }
 
-/// Un rettangolo di pixel può toccare il triangolo? Ogni lato si guarda dall'angolo che gli sta più dentro.
-fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1]: [U<'a>; 4]) -> B<'a> {
+/// Un rettangolo di pixel può toccare il triangolo? Ogni lato si guarda dall'angolo che gli sta più dentro: il centro di un pixel, o se
+/// ha più campioni (`lisci`) un angolo del pixel.
+fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1]: [U<'a>; 4], lisci: bool) -> B<'a> {
     let esatto = || {
-        let e = lati.map(|[a, b, c]| i(a).gt(0).sel(x1, x0) * a + i(b).gt(0).sel(y1, y0) * b + c);
+        let e = lati.map(|[a, b, c]| {
+            let e = i(a).gt(0).sel(x1, x0) * a + i(b).gt(0).sel(y1, y0) * b + c;
+            if lisci { e + (u(i(a).abs() + i(b).abs()) >> 1) + 1 } else { e }
+        });
         i(e[0] | e[1] | e[2]).ge(0).sel(1u32, 0u32)
     };
     let mobile = || {
-        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v.f());
+        let [x0, y0, x1, y1] = [(x0, -0.5), (y0, -0.5), (x1, 0.5), (y1, 0.5)].map(|(v, mezzo)| if lisci { v.f() + mezzo } else { v.f() });
         let e = [0, 1, 2].map(|k| {
             let ([a, b, c], giro) = (lati[k].map(f), (stato & 1 << (GIRO + k as u32)).ne(0));
             let (x, y) = ((a.gt(0.0) ^ giro).sel(x1, x0), (b.gt(0.0) ^ giro).sel(y1, y0));
@@ -196,11 +228,11 @@ fn tocca<'a>(g: &'a Writer, stato: U<'a>, lati: [[U<'a>; 3]; 3], [x0, y0, x1, y1
 ///
 /// Memorie: 0 i disegni, 1 gli angoli, 2 i triangoli pronti, 3 le maschere.
 ///
-/// `sottili`: non triangoli, ma linee, punti e contorni, ognuno fatto di due triangoli.
-pub fn triangoli(sottili: bool) -> Shader {
-    Shader::write(BLOCCO, |g| prepara(g, sottili))
+/// `sottili`: non triangoli, ma linee, punti e contorni, ognuno fatto di due triangoli. `lisci`: un pixel ha più campioni.
+pub fn triangoli(sottili: bool, lisci: bool) -> Shader {
+    Shader::write(BLOCCO, |g| prepara(g, sottili, lisci))
 }
-fn prepara<'a>(g: &'a Writer, sottili: bool) {
+fn prepara<'a>(g: &'a Writer, sottili: bool, lisci: bool) {
     let [disegno, riga, passo] = g.params();
     let [disegni, angoli, pronti, maschere] = [0, 1, 2, 3].map(|k| g.buf(k));
     let p = |k: u32| disegni.at(disegno + k);
@@ -236,10 +268,11 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
         let misura = |a: I<'a>, b: I<'a>| (u(b - a) >> 8) + 9;
         let esatto = davanti & grande.lt(limite) & (misura(r[0], r[2]) * misura(r[1], r[3])).lt(1 << 23);
 
-        // I pixel il cui centro può starci dentro, fra le forbici. Chi passa dalle spalle può essere ovunque.
-        let forbici = [p(FORBICI), p(FORBICI + 1)];
-        let primo = |v: I<'a>, forbici: U<'a>| davanti.sel((v + 127) >> 8, 0).max(i(forbici & 0x7FFF));
-        let ultimo = |v: I<'a>, forbici: U<'a>| davanti.sel((v - 129) >> 8, 0x7FFF).min(i(forbici & 0x7FFF));
+        // I pixel il cui centro può starci dentro, fra le forbici. Chi passa dalle spalle può essere ovunque. Un campione arriva a sette
+        // sedicesimi dal centro.
+        let (forbici, largo_a) = ([p(FORBICI), p(FORBICI + 1)], if lisci { 7 * 16 } else { 0 });
+        let primo = |v: I<'a>, forbici: U<'a>| davanti.sel((v + 127 - largo_a) >> 8, 0).max(i(forbici & 0x7FFF));
+        let ultimo = |v: I<'a>, forbici: U<'a>| davanti.sel((v - 129 + largo_a) >> 8, 0x7FFF).min(i(forbici & 0x7FFF));
         let (x0, y0) = (primo(r[0], forbici[0]), primo(r[1], forbici[0] >> 16));
         let (x1, y1) = (ultimo(r[2], forbici[1]), ultimo(r[3], forbici[1] >> 16));
         g.stop_if(x0.gt(x1) | y0.gt(y1));
@@ -249,6 +282,7 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
         let piano = |k: u32, v: [F<'a>; 3]| v.into_iter().enumerate().for_each(|(j, v)| scrivi(k + j as u32, v.bits()));
         let segni = g.var(suoi);
         let lati = [[(); 3]; 3].map(|r| r.map(|_| g.var(0u32)));
+        let resti = lisci.then(|| g.var(0u32));
         let accendi = |c: B<'a>, bit: u32| segni.set(segni.get() | c.sel(bit, 0u32));
         // Da che parte gira: se quella faccia si butta non c'è altro da fare.
         let facce = p(FACCE);
@@ -278,13 +312,17 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
             let (fx, fy, ix, iy) = (128 - (px[0] & 255), 128 - (py[0] & 255), px[0] >> 8, py[0] >> 8);
             let lato = |k: usize, a: I<'a>, b: I<'a>, area: Option<(U<'a>, U<'a>)>| {
                 let h = a * fx + b * fy - tiene!(a, b, 0).sel(0, 1);
-                let c = match area {
-                    None => h >> 8,
+                let (c, basso) = match area {
+                    None => (h >> 8, u(h)),
                     Some((basso, alto)) => {
                         let s = basso + u(h);
-                        i((alto + u(h >> 31) + s.lt(basso).sel(1u32, 0u32)) << 24 | s >> 8)
+                        (i((alto + u(h >> 31) + s.lt(basso).sel(1u32, 0u32)) << 24 | s >> 8), s)
                     }
                 };
+                // Fuori dal centro serve anche ciò che la divisione butta.
+                if let Some(r) = resti {
+                    r.set(r.get() | (basso & 255) << (8 * k as u32));
+                }
                 [a, b, c - a * ix - b * iy].into_iter().zip(lati[k]).for_each(|(v, l)| l.set(u(v)));
             };
             lato(0, ay - by, bx - ax, Some((basso, alto)));
@@ -295,7 +333,16 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
             let (b, c2) = ([by.f() * k, -bx.f() * k], [-ay.f() * k, ax.f() * k]);
             let scelto = |v: [F<'a>; 3]| [v[0], c.sel(v[2], v[1]), c.sel(v[1], v[2])];
             let (iw, zs) = (scelto(iw), scelto([0, 1, 2].map(|k| z[k] * iw[k] * kz + oz)));
-            let insieme = |v: [F<'a>; 3]| [v[0], b[0] * (v[1] - v[0]) + c2[0] * (v[2] - v[0]), b[1] * (v[1] - v[0]) + c2[1] * (v[2] - v[0])];
+            // Un vertice può stare a migliaia di pixel da qui, con numeri cento volte più grandi: ciò che resta quando si cancellano
+            // non deve perdere niente. Si ripesca quanto il primo prodotto ha arrotondato (Kahan).
+            let croce = |a: I<'a>, b: F<'a>, c: I<'a>, d: F<'a>| {
+                let p = c.f() * d;
+                a.f().mad(b, -p) + (-c.f()).mad(d, p)
+            };
+            let insieme = |v: [F<'a>; 3]| {
+                let [v1, v2] = [v[1] - v[0], v[2] - v[0]];
+                [v[0], croce(by, v1, ay, v2) * k, croce(ax, v2, bx, v1) * k]
+            };
             let zero = g.k(0.0f32);
             scrivi(DA, (px[0].f() * (1.0 / 256.0) - 0.5).bits());
             scrivi(DA + 1, (py[0].f() * (1.0 / 256.0) - 0.5).bits());
@@ -381,9 +428,13 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
             let prima = ferma.sel(0.0, spinta);
             limiti.into_iter().enumerate().for_each(|(k, v)| scrivi(FONDO + k as u32, (v + prima).bits()));
         });
+        let resti = resti.map(|r| r.get());
+        resti.into_iter().for_each(|r| scrivi(RESTI, r));
         g.when((suoi & STAMPA).ne(0), || {
             let faccia = STAMPI + (segni.get() & RETRO).ne(0).sel(2u32, 0u32);
-            [0, 1].into_iter().for_each(|k| scrivi(STAMPO + k, disegni.at(disegno + faccia + k)));
+            let [a, b] = [0, 1].map(|k| disegni.at(disegno + faccia + k));
+            scrivi(STAMPO, a);
+            scrivi(STAMPO + 1, resti.map_or(b, |r| b | r));
         });
         let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(u);
         let (stato, lati) = (segni.get(), lati.map(|l| l.map(|v| v.get())));
@@ -407,7 +458,7 @@ fn prepara<'a>(g: &'a Writer, sottili: bool) {
             ty.set(b + fine.sel(1u32, 0u32));
             let (a0, b0) = (a << LATO, b << LATO);
             let qui = [a0.max(x0), b0.max(y0), (a0 + 63).min(x1), (b0 + 63).min(y1)];
-            g.when(tante, || g.next_if(!tocca(g, stato, lati, qui)));
+            g.when(tante, || g.next_if(!tocca(g, stato, lati, qui, lisci)));
             let t = (b * riga + a) * passo;
             maschere.atom(Or, t + 1 + finestra * 64 + parola, bit);
             maschere.atom(Or, t, g.k(1u32) << finestra);
@@ -454,6 +505,11 @@ fn sottile<'a>(g: &'a Writer, p: impl Fn(u32) -> U<'a>, angoli: Buf<'a>, t: U<'a
     let (dietro, inclinato) = (g.var(false), g.var(0.0f32));
     g.when(contorno, || {
         let intera = [0, 1, 2].map(|k| leggi(g.k(k)));
+        // Di un triangolo tutto fuori dalla vista non si vede nemmeno il contorno, per quanto largo.
+        for c in [0, 1] {
+            let oltre = |parte: f32| tutti(intera.map(|v| (v[c] * parte).gt(v[3])));
+            g.stop_if(oltre(1.0) | oltre(-1.0));
+        }
         // Il volume di tre colonne; con le parti tutte positive, quanto erano grandi i numeri che si cancellano.
         let volume = |[a, b, c]: [[F<'a>; 4]; 3], [k, i, j]: [usize; 3], segno: f32| {
             let per = |a: [F<'a>; 4], b: [F<'a>; 4]| a[i] * b[j] + b[i] * a[j] * segno;
@@ -518,17 +574,20 @@ fn sottile<'a>(g: &'a Writer, p: impl Fn(u32) -> U<'a>, angoli: Buf<'a>, t: U<'a
     Sottile { dove, v, pesi, dietro: dietro.get(), inclinato: inclinato.get() }
 }
 
-/// Dove sta un filo: il primo pixel del suo blocco, e il suo.
+/// Dove sta un filo: il primo pixel del suo blocco, e il suo. Anche in virgola mobile: si fa una volta sola, fuori dai cicli.
+#[derive(Clone, Copy)]
 struct Qui<'a> {
     blocco: [U<'a>; 2],
     x: U<'a>,
     y: U<'a>,
+    punto: [F<'a>; 2],
 }
 /// Il filo `l` del blocco `b` in un'immagine a blocchi di 8×8 pixel, `largo` per riga: `b / largo` si fa con [`inverso`].
 fn qui<'a>(b: U<'a>, l: U<'a>, [largo, molti, scorri]: [U<'a>; 3]) -> Qui<'a> {
     let riga = b.mul_hi(molti) >> scorri;
     let blocco = [(b - riga * largo) << 3, riga << 3];
-    Qui { blocco, x: blocco[0] + (l & 7), y: blocco[1] + (l >> 3 & 7) }
+    let (x, y) = (blocco[0] + (l & 7), blocco[1] + (l >> 3 & 7));
+    Qui { blocco, x, y, punto: [i(x).f(), i(y).f()] }
 }
 /// Due numeri con cui `v / d` diventa `(v · m >> 32) >> s`, per `v` sotto 2²⁷ e `d` da 2 in su (Granlund e Montgomery).
 pub fn inverso(d: u32) -> [u32; 2] {
@@ -543,15 +602,104 @@ impl<'a> Qui<'a> {
     }
 }
 
-/// Passa in ordine i triangoli che coprono il pixel, e per ognuno chiama `f1` col suo posto e i suoi segni: lì dentro `next_if` va
-/// al prossimo. I fili del blocco si dividono i triangoli della tessera e segnano quelli che lo toccano, poi li guardano tutti
-/// insieme: perché chi compila lo veda, nel tratto in cui si guardano nessuno scrive nella memoria del blocco. Nella tessera c'è
-/// almeno un triangolo.
-fn passa<'a>(g: &'a Writer, pronti: Buf<'a>, maschere: Buf<'a>, t: U<'a>, q: &Qui<'a>, f1: impl FnOnce(U<'a>, U<'a>)) {
+/// Quali campioni di un pixel copre un triangolo. Con un campione solo non serve tenerlo: se non lo copre si va al prossimo triangolo.
+struct Coperti<'a> {
+    g: &'a Writer,
+    quali: Vec<Var<'a, bool>>,
+}
+impl<'a> Coperti<'a> {
+    fn nuovi(g: &'a Writer, quali: Vec<B<'a>>) -> Self {
+        if let [uno] = quali[..] {
+            g.next_if(!uno);
+            return Coperti { g, quali: Vec::new() };
+        }
+        let coperti = Coperti { g, quali: quali.into_iter().map(|c| g.var(c)).collect() };
+        coperti.basta();
+        coperti
+    }
+    /// Il campione `s` non è coperto, se `c`.
+    fn togli(&self, s: usize, c: B<'a>) {
+        match self.quali.get(s) {
+            Some(v) => v.set(v.get() & !c),
+            None => self.g.next_if(c),
+        }
+    }
+    /// Non ne resta nessuno? Al prossimo.
+    fn basta(&self) {
+        let qualcuno = self.quali.iter().map(|v| v.get()).reduce(|a, b| a | b);
+        qualcuno.into_iter().for_each(|c| self.g.next_if(!c));
+    }
+    /// `a` se il campione `s` è coperto, se no `b`.
+    fn sel<T: Word>(&self, s: usize, a: V<'a, T>, b: V<'a, T>) -> V<'a, T> {
+        self.quali.get(s).map_or(a, |v| v.get().sel(a, b))
+    }
+    /// Un bit per campione.
+    fn maschera(&self) -> U<'a> {
+        maschera(self.g, self.quali.iter().map(|v| v.get()))
+    }
+    /// Chiama `f` una volta per tutti, o una volta per ognuno, col suo numero: lì dentro `next_if` va al prossimo.
+    fn turni(&self, ogni: bool, f: impl FnOnce(&Coperti<'a>, Option<U<'a>>)) {
+        if !ogni || self.quali.is_empty() {
+            return f(self, None);
+        }
+        campioni(self.g, self.maschera(), |s, _| {
+            let quali = (0..self.quali.len() as u32).map(|k| self.g.var(s.eq(k))).collect();
+            f(&Coperti { g: self.g, quali }, Some(s))
+        });
+    }
+}
+fn maschera<'a>(g: &'a Writer, quali: impl Iterator<Item = B<'a>>) -> U<'a> {
+    (0..).zip(quali).map(|(k, c)| c.sel(1u32 << k, 0u32)).reduce(|a, b| a | b).unwrap_or(g.k(1))
+}
+/// `f` per ogni bit acceso, finché ce n'è: ha il primo, e ciò che resta da guardare.
+fn campioni<'a>(g: &'a Writer, quali: U<'a>, f: impl FnOnce(U<'a>, Var<'a, u32>)) {
+    let resta = g.var(quali);
+    g.repeat(|| {
+        let r = resta.get();
+        g.stop_if(r.eq(0));
+        resta.set(r & (r - 1));
+        f(r.lsb(), resta);
+    });
+}
+
+/// Quali campioni di un pixel stanno dentro i lati di un triangolo.
+fn dentro<'a>(g: &'a Writer, modo: Modo, r: impl Fn(u32) -> U<'a>, q: &Qui<'a>) -> Vec<B<'a>> {
+    let (stato, lato) = (r(STATO), |i: u32| [0, 1, 2].map(|k| r(LATI + i * 3 + k)));
+    // Un numero per campione: è negativo se sta fuori.
+    let esatto = || {
+        let (lati, resti) = ([0, 1, 2].map(lato), r(RESTI));
+        let e = lati.map(|[a, b, c]| q.x * a + q.y * b + c);
+        let fuori = |[x, y]: [i32; 2]| {
+            let e = [0, 1, 2].map(|k| {
+                let (resto, [a, b, _]) = (resti >> (8 * k as u32) & 255, lati[k].map(i));
+                if [x, y] == [0; 2] { e[k] } else { e[k] + u((i(resto) + a * (16 * x) + b * (16 * y)) >> 8) }
+            });
+            i(e[0] | e[1] | e[2])
+        };
+        modo.posti().map(fuori).collect()
+    };
+    let mobile = || {
+        let fuori = |posto: [i32; 2]| {
+            let [x, y] = [0, 1].map(|k| if posto[k] == 0 { q.punto[k] } else { q.punto[k] + posto[k] as f32 / 16.0 });
+            let e = [0, 1, 2].map(|i| {
+                let [a, b, c] = lato(i).map(f);
+                (a * x + b * y + c).ge(0.0) ^ (stato & 1 << (GIRO + i)).ne(0)
+            });
+            tutti(e).sel(0, -1)
+        };
+        modo.posti().map(fuori).collect()
+    };
+    g.either_all((stato & MOBILE).eq(0), esatto, mobile).into_iter().map(|e| e.ge(0)).collect()
+}
+
+/// Passa in ordine i triangoli che coprono il pixel, e per ognuno chiama `f1` col suo posto, i suoi segni e i campioni che copre: lì
+/// dentro `next_if` va al prossimo. I fili del blocco si dividono i triangoli della tessera e segnano quelli che lo toccano, poi li
+/// guardano tutti insieme: perché chi compila lo veda, nel tratto in cui si guardano nessuno scrive nella memoria del blocco. Nella
+/// tessera c'è almeno un triangolo.
+fn passa<'a>(g: &'a Writer, modo: Modo, [pronti, maschere]: [Buf<'a>; 2], t: U<'a>, q: &Qui<'a>, f1: impl FnOnce(U<'a>, U<'a>, &Coperti<'a>)) {
     let l = g.lid();
     let [bx, by] = q.blocco;
     let (primo, ultimo) = (bx | by << 16, (bx | by << 16) + 0x7_0007);
-    let (xf, yf) = (q.x.f(), q.y.f());
     let (segnati, parole) = (g.shared(FINESTRA / 32), g.shared(2));
     let finestre = g.var(maschere.at(t));
     let togli = |v: Var<'a, u32>| {
@@ -573,7 +721,7 @@ fn passa<'a>(g: &'a Writer, pronti: Buf<'a>, maschere: Buf<'a>, t: U<'a>, q: &Qu
             let lati = [0, 1, 2].map(|i| [0, 1, 2].map(|k| r(LATI + i * 3 + k)));
             let (basso, alto) = (|v: U<'a>| v & 0x7FFF, |v: U<'a>| v >> 16 & 0x7FFF);
             let dentro = [bx.max(basso(e[0])), by.max(alto(e[0])), (bx + 7).min(basso(e[1])), (by + 7).min(alto(e[1]))];
-            g.next_if(!tocca(g, r(STATO), lati, dentro));
+            g.next_if(!tocca(g, r(STATO), lati, dentro, modo.lisci > 0));
             segnati.atom(Or, n >> 5, g.k(1u32) << n);
             parole.atom(Or, n >> 10, g.k(1u32) << (n >> 5));
         });
@@ -592,24 +740,12 @@ fn passa<'a>(g: &'a Writer, pronti: Buf<'a>, maschere: Buf<'a>, t: U<'a>, q: &Qu
                 let posto = (base + (parola << 5) + togli(bit)) * TRI;
                 let r = |k: u32| pronti.at(posto + k);
                 let stato = r(STATO);
-                let lato = |i: u32| [0, 1, 2].map(|k| r(LATI + i * 3 + k));
-                let esatto = || {
-                    let e = [0, 1, 2].map(|i| lato(i)).map(|[a, b, c]| q.x * a + q.y * b + c);
-                    (e[0] | e[1] | e[2]) >> 31
-                };
-                let mobile = || {
-                    let e = [0, 1, 2].map(|i| {
-                        let [a, b, c] = lato(i).map(f);
-                        (a * xf + b * yf + c).ge(0.0) ^ (stato & 1 << (GIRO + i)).ne(0)
-                    });
-                    tutti(e).sel(0u32, 1u32)
-                };
-                g.next_if(g.either((stato & MOBILE).eq(0), esatto, mobile).ne(0));
+                let coperti = Coperti::nuovi(g, dentro(g, modo, r, q));
                 g.when((stato & TAGLIO).ne(0), || {
                     let p = q.x | q.y << 16;
                     g.next_if(!incontra(p, p, [r(RETTANGOLO), r(RETTANGOLO + 1)]));
                 });
-                f1(posto, stato);
+                f1(posto, stato, &coperti);
             });
         });
         // Altre finestre? Si ricomincia da memorie vuote.
@@ -621,84 +757,100 @@ fn passa<'a>(g: &'a Writer, pronti: Buf<'a>, maschere: Buf<'a>, t: U<'a>, q: &Qu
     });
 }
 
-/// La profondità e lo stampo in un pixel: ciò che c'è adesso, se c'è un'immagine per tenerlo.
+/// La profondità e lo stampo in un pixel, campione per campione: ciò che c'è adesso, se c'è un'immagine per tenerlo.
 struct Fondo<'a> {
     g: &'a Writer,
     mem: Buf<'a>,
     modo: Modo,
-    posto: U<'a>,
     ce: B<'a>,
-    ora: Var<'a, f32>,
-    stampo: Option<Timbro<'a>>,
+    ora: Vec<(U<'a>, Var<'a, f32>)>,
+    stampi: Vec<Timbro<'a>>,
     /// Quante volte un triangolo è passato.
     passati: Var<'a, u32>,
 }
-/// Lo stampo di un pixel: dove sta, com'era e com'è.
+/// Lo stampo di un campione: dove sta, com'era e com'è.
 struct Timbro<'a> {
     posto: U<'a>,
     prima: U<'a>,
     ora: Var<'a, u32>,
 }
 impl<'a> Fondo<'a> {
-    /// `da`: dove cominciano la profondità e lo stampo.
-    fn leggi(g: &'a Writer, mem: Buf<'a>, modo: Modo, da: [U<'a>; 2], n: U<'a>) -> Self {
-        let [(ce, posto, ora), (_, suo, prima)] = da.map(|da| {
-            let (ce, posto) = (da.ne(NESSUNO), da + n);
-            (ce, posto, g.either(ce, || mem.at(posto), || 0u32))
+    /// `da`: dove cominciano la profondità e lo stampo. Il pixel `n`, con un'immagine ogni `fetta` parole.
+    fn leggi(g: &'a Writer, mem: Buf<'a>, modo: Modo, da: [U<'a>; 2], n: U<'a>, fetta: U<'a>) -> Self {
+        let [(ce, fondo), (_, stampo)] = da.map(|da| {
+            let (ce, posti) = (da.ne(NESSUNO), (0..modo.campioni()).map(|s| da + n + fetta * s).collect::<Vec<_>>());
+            let ora = g.either_all(ce, || posti.iter().map(|p| mem.at(*p)).collect(), || posti.iter().map(|_| g.k(0)).collect());
+            (ce, posti.into_iter().zip(ora))
         });
-        let stampo = modo.stampo.then(|| Timbro { posto: suo, prima, ora: g.var(prima) });
-        Fondo { g, mem, modo, posto, ce, ora: g.var(f(ora)), stampo, passati: g.var(0u32) }
+        let stampi = stampo.filter(|_| modo.stampo).map(|(posto, prima)| Timbro { posto, prima, ora: g.var(prima) }).collect();
+        Fondo { g, mem, modo, ce, ora: fondo.map(|(posto, ora)| (posto, g.var(f(ora)))).collect(), stampi, passati: g.var(0u32) }
     }
-    /// Quella di un triangolo. Se lì è fuori dai limiti si va al prossimo.
-    fn triangolo(&self, r: impl Fn(u32) -> U<'a>, stato: U<'a>, q: &Qui<'a>) -> F<'a> {
-        let (dx, dy) = (q.x.f() - f(r(DA)), q.y.f() - f(r(DA + 1)));
-        let z = f(r(Z + 2)).mad(dy, f(r(Z + 1)).mad(dx, f(r(Z))));
-        self.g.either(
-            (stato & OLTRE).ne(0),
-            || {
-                let [a, b] = [0, 1].map(|k| f(r(FONDO + k)));
-                self.g.next_if((stato & FERMA).eq(0) & (z.lt(a) | z.gt(b)));
-                z.clamp(a, b).clamp(0.0, 1.0)
-            },
-            || z,
-        )
+    /// Quella di un triangolo. Dove è fuori dai limiti non copre niente.
+    fn triangolo(&self, r: impl Fn(u32) -> U<'a>, stato: U<'a>, q: &Qui<'a>, coperti: &Coperti<'a>) -> Vec<F<'a>> {
+        let (g, [z, zx, zy]) = (self.g, [0, 1, 2].map(|k| f(r(Z + k))));
+        let [dx, dy] = [0, 1].map(|k| q.punto[k] - f(r(DA + k as u32)));
+        let qui = zy.mad(dy, zx.mad(dx, z));
+        let z: Vec<F<'a>> = self.modo.posti().map(|p| if p == [0; 2] { qui } else { qui + zy.mad(p[1] as f32 / 16.0, zx * (p[0] as f32 / 16.0)) }).collect();
+        let limita = || {
+            let ([a, b], sparisce) = ([0, 1].map(|k| f(r(FONDO + k))), (stato & FERMA).eq(0));
+            z.iter().enumerate().for_each(|(s, z)| coperti.togli(s, sparisce & (z.lt(a) | z.gt(b))));
+            z.iter().map(|z| z.clamp(a, b).clamp(0.0, 1.0)).collect()
+        };
+        let z = g.either_all((stato & OLTRE).ne(0), limita, || z.clone());
+        coperti.basta();
+        z.into_iter().map(|z| self.tenuta(z)).collect()
     }
-    /// Prova la profondità e lo stampo, che può cambiare anche se non si passa: allora si va al prossimo.
-    fn prova(&self, z: F<'a>, stato: U<'a>, r: impl Fn(u32) -> U<'a>) {
-        let (g, ora) = (self.g, self.ora.get());
-        let come = z.lt(ora).sel(1u32 << PASSA, z.eq(ora).sel(2u32 << PASSA, 4u32 << PASSA));
-        let passa = (stato & come).ne(0);
-        if let Some(t) = &self.stampo {
+    /// Prova la profondità e lo stampo, che può cambiare anche dove non si passa. Se non passa niente si va al prossimo.
+    fn prova(&self, z: &[F<'a>], stato: U<'a>, r: impl Fn(u32) -> U<'a>, coperti: &Coperti<'a>) {
+        let g = self.g;
+        let passa: Vec<B<'a>> = z
+            .iter()
+            .zip(&self.ora)
+            .map(|(z, (_, ora))| {
+                let ora = ora.get();
+                (stato & z.lt(ora).sel(1u32 << PASSA, z.eq(ora).sel(2u32 << PASSA, 4u32 << PASSA))).ne(0)
+            })
+            .collect();
+        if !self.stampi.is_empty() {
             g.when((stato & STAMPA).ne(0), || {
-                let (a, b, c) = (r(STAMPO), r(STAMPO + 1), t.ora.get());
+                let (a, b) = (r(STAMPO), r(STAMPO + 1));
                 let (valore, guarda, scrive) = (a & 255, a >> 8 & 255, a >> 16 & 255);
-                let (suo, ce) = (valore & guarda, c & guarda);
-                let qui = (a & suo.lt(ce).sel(1u32 << 24, suo.eq(ce).sel(2u32 << 24, 4u32 << 24))).ne(0);
-                let mossa = qui.sel(passa.sel(b >> 27, b >> 24), a >> 27) & 7;
-                let (piu, meno) = (c + 1, c - 1);
-                let tutte = [g.k(0u32), valore, piu.min(255), c.max(1) - 1, c ^ 255, piu & 255, meno & 255];
-                let nuovo = tutte.into_iter().zip(1u32..).fold(c, |v, (m, k)| mossa.eq(k).sel(m, v));
-                t.ora.set(c & (scrive ^ 255) | nuovo & scrive);
-                g.next_if(!qui);
+                for (s, (t, passa)) in self.stampi.iter().zip(&passa).enumerate() {
+                    let (c, suo) = (t.ora.get(), valore & guarda);
+                    let ce = c & guarda;
+                    let qui = (a & suo.lt(ce).sel(1u32 << 24, suo.eq(ce).sel(2u32 << 24, 4u32 << 24))).ne(0);
+                    let mossa = qui.sel(passa.sel(b >> 27, b >> 24), a >> 27) & 7;
+                    let (piu, meno) = (c + 1, c - 1);
+                    let tutte = [g.k(0u32), valore, piu.min(255), c.max(1) - 1, c ^ 255, piu & 255, meno & 255];
+                    let nuovo = tutte.into_iter().zip(1u32..).fold(c, |v, (m, k)| mossa.eq(k).sel(m, v));
+                    t.ora.set(coperti.sel(s, c & (scrive ^ 255) | nuovo & scrive, c));
+                    coperti.togli(s, !qui);
+                }
             });
         }
-        g.next_if(!passa);
+        passa.into_iter().enumerate().for_each(|(s, p)| coperti.togli(s, !p));
+        coperti.basta();
     }
     /// La profondità come la tiene l'immagine.
     fn tenuta(&self, z: F<'a>) -> F<'a> {
         if self.modo.sedici { (z.clamp(0.0, 1.0) * 65535.0).round() * (1.0 / 65535.0) } else { z }
     }
     /// È passato.
-    fn segna(&self, z: F<'a>, stato: U<'a>) {
-        self.ora.set((stato & SCRIVE).ne(0).sel(z, self.ora.get()));
-        self.passati.set(self.passati.live() + 1);
+    fn segna(&self, z: &[F<'a>], stato: U<'a>, coperti: &Coperti<'a>) {
+        let scrive = (stato & SCRIVE).ne(0);
+        for (s, (z, (_, v))) in z.iter().zip(&self.ora).enumerate() {
+            let ora = v.get();
+            v.set(coperti.sel(s, scrive.sel(*z, ora), ora));
+            self.passati.set(self.passati.live() + coperti.sel(s, self.g.k(1u32), self.g.k(0u32)));
+        }
     }
-    fn scrivi(&self) {
-        self.g.when(self.ce, || self.mem.put(self.posto, self.ora.get()));
+    fn scrivi(&self, s: usize) {
+        let (posto, ora) = self.ora[s];
+        self.g.when(self.ce, || self.mem.put(posto, ora.get()));
     }
     /// Lo stampo cambia anche dove non si vede niente di nuovo.
     fn timbra(&self) {
-        if let Some(t) = &self.stampo {
+        for t in &self.stampi {
             let ora = t.ora.get();
             self.g.when(ora.ne(t.prima), || self.mem.put(t.posto, ora));
         }
@@ -720,28 +872,37 @@ impl<'a> Fondo<'a> {
 pub fn visibile(modo: Modo) -> Shader {
     Shader::write(BLOCCO, |g| vede(g, modo))
 }
+/// I campioni di un pixel vedono triangoli diversi: di solito è uno solo, e basta scrivere il primo.
+const DIVERSI: u32 = 1 << 31;
 fn vede<'a>(g: &'a Writer, modo: Modo) {
-    let [largo, molti, scorri, riga, passo, fondo, stampo, dove] = g.params();
+    let [largo, molti, scorri, riga, passo, fondo, stampo, dove, fetta] = g.params();
     let [pronti, maschere, chi, mem] = [0, 1, 2, 3].map(|k| g.buf(k));
     let (n, q) = (g.gid(), qui(g.block(), g.lid(), [largo, molti, scorri]));
     let t = q.tessera(riga, passo);
-    let nome = g.var(0u32);
+    let nomi: Vec<_> = modo.posti().map(|_| g.var(0u32)).collect();
     g.when(maschere.at(t).ne(0), || {
-        let fondo = Fondo::leggi(g, mem, modo, [fondo, stampo], n);
-        passa(g, pronti, maschere, t, &q, |posto, stato| {
+        let fondo = Fondo::leggi(g, mem, modo, [fondo, stampo], n, fetta);
+        passa(g, modo, [pronti, maschere], t, &q, |posto, stato, coperti| {
             let r = |k: u32| pronti.at(posto + k);
-            let z = fondo.tenuta(fondo.triangolo(r, stato, &q));
-            fondo.prova(z, stato, r);
-            fondo.segna(z, stato);
-            nome.set(r(NOME));
+            let z = fondo.triangolo(r, stato, &q, coperti);
+            fondo.prova(&z, stato, r, coperti);
+            fondo.segna(&z, stato, coperti);
+            nomi.iter().enumerate().for_each(|(s, nome)| nome.set(coperti.sel(s, r(NOME), nome.get())));
         });
-        g.when(nome.get().ne(0), || fondo.scrivi());
+        nomi.iter().enumerate().for_each(|(s, nome)| g.when(nome.get().ne(0), || fondo.scrivi(s)));
         fondo.timbra();
         if modo.conta {
             fondo.conta(dove);
         }
     });
-    chi.put(n, nome.get());
+    let nomi: Vec<U<'a>> = nomi.iter().map(|n| n.get()).collect();
+    match nomi[1..].iter().map(|v| v.ne(nomi[0])).reduce(|a, b| a | b) {
+        None => chi.put(n, nomi[0]),
+        Some(diversi) => {
+            chi.put(n, nomi[0] | diversi.sel(DIVERSI, 0));
+            g.when(diversi, || (1..).zip(&nomi[1..]).for_each(|(s, nome)| chi.put(n + fetta * s, *nome)));
+        }
+    }
 }
 
 /// Un programma dell'app: che cosa fa di un vertice e di un pixel.
@@ -763,19 +924,27 @@ pub trait Fase {
     fn presto(&self) -> bool {
         false
     }
-    /// Se [`presto`](Fase::presto): salta con `next_if` i pixel che il triangolo non copre davvero.
-    fn copre(&self, _: &Pixel) {}
+    /// Vuole girare una volta per campione, non per pixel?
+    fn campione(&self) -> bool {
+        false
+    }
+    /// Dove il triangolo è tagliato, oltre che dai suoi lati: si chiede per ogni campione, e vuole [`scarta`](Fase::scarta).
+    fn taglia<'a>(&self, _: &Pixel<'a>) -> Option<B<'a>> {
+        None
+    }
     /// Colorare scrive anche nella memoria dell'app: i pixel fuori dalla tela, che di solito finiscono nel resto dei blocchi, si notano.
     fn scrive(&self) -> bool {
         false
     }
 }
 
-/// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, la sua profondità.
+/// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, quali campioni si tengono (un
+/// bit l'uno), la sua profondità.
 #[derive(Default)]
 pub struct Tinta<'a> {
     pub colori: Vec<[F<'a>; 4]>,
     pub scarta: Option<B<'a>>,
+    pub maschera: Option<U<'a>>,
     pub fondo: Option<F<'a>>,
 }
 
@@ -952,14 +1121,20 @@ pub struct Pixel<'a> {
     pub y: U<'a>,
     /// Si vede la faccia davanti?
     pub davanti: B<'a>,
-    /// Il centro del pixel.
+    /// Il punto che si colora: il centro del pixel, o un campione. E dove sta nel pixel, da 0 a 1.
     pub qui: Punto<'a>,
+    pub dentro: [F<'a>; 2],
+    /// Il numero del campione, se è uno.
+    pub quale: Option<U<'a>>,
     piani: [[F<'a>; 3]; 3],
     fondo: [F<'a>; 3],
     lontano: [F<'a>; 2],
     angoli: Buf<'a>,
     dove: [U<'a>; 3],
-    forma: Forma,
+    modo: Modo,
+    pronti: Buf<'a>,
+    posto: U<'a>,
+    pixel: Qui<'a>,
 }
 /// Un punto del triangolo: quanto c'è del secondo e del terzo vertice, e quanto vale 1/w.
 #[derive(Clone, Copy)]
@@ -975,12 +1150,13 @@ impl<'a> Punto<'a> {
     }
 }
 impl<'a> Pixel<'a> {
-    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli, viva]: [Buf<'a>; 5], primo: U<'a>, valori: u32, forma: Forma, posto: U<'a>, q: &Qui<'a>) -> Self {
+    /// Del triangolo che sta in `posto`, dei disegni che cominciano da `primo`.
+    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli, viva]: [Buf<'a>; 5], primo: U<'a>, valori: u32, modo: Modo, posto: U<'a>, q: &Qui<'a>, quale: Option<U<'a>>) -> Self {
         let r = |k: u32| pronti.at(posto + k);
         let (stato, dove) = (r(STATO), r(DOVE));
         let passo = 4 + valori;
         // Gli angoli che non ci sono non contano: si legge il primo.
-        let dove = match forma {
+        let dove = match modo.forma {
             Forma::Punti => [dove; 3],
             Forma::Linee => [dove, dove + passo, dove],
             Forma::Triangoli => {
@@ -988,6 +1164,11 @@ impl<'a> Pixel<'a> {
                 [dove, altro.sel(terzo, secondo), altro.sel(secondo, terzo)]
             }
         };
+        let dentro = quale.map(|s| modo.posto(g, s));
+        let mut lontano = [0, 1].map(|k| q.punto[k] - f(r(DA + k as u32)));
+        if let Some(d) = dentro {
+            (0..2).for_each(|k| lontano[k] = lontano[k] + (d[k] - 0.5));
+        }
         let mut p = Pixel {
             g,
             mem,
@@ -997,12 +1178,17 @@ impl<'a> Pixel<'a> {
             y: q.y,
             davanti: (stato & RETRO).eq(0),
             qui: Punto { secondo: g.k(0.0), terzo: g.k(0.0), q: g.k(0.0) },
+            dentro: dentro.unwrap_or([g.k(0.5); 2]),
+            quale,
             piani: [0, 1, 2].map(|i| [0, 1, 2].map(|k| f(r(PESI + i * 3 + k)))),
             fondo: [0, 1, 2].map(|k| f(r(Z + k))),
-            lontano: [q.x.f() - f(r(DA)), q.y.f() - f(r(DA + 1))],
+            lontano,
             angoli,
             dove,
-            forma,
+            modo,
+            pronti,
+            posto,
+            pixel: *q,
         };
         p.qui = p.punto(None, None);
         p
@@ -1023,6 +1209,27 @@ impl<'a> Pixel<'a> {
         let ([b, c, q], w) = (self.piani(self.piani, [dx, dy]), |k: usize| f(self.angoli.at(self.dove[k] + 3)));
         Punto { secondo: b * w(1), terzo: c * w(2), q }
     }
+    /// I campioni che il triangolo copre, un bit l'uno, senza quelli esclusi: se se ne colora uno solo, quello.
+    pub fn coperti(&self) -> U<'a> {
+        self.quale.map_or_else(|| self.tocca() & !(self.modo.esclusi as u32), |s| self.g.k(1u32) << s)
+    }
+    fn tocca(&self) -> U<'a> {
+        let g = self.g;
+        if self.modo.lisci == 0 { g.k(1) } else { maschera(g, dentro(g, self.modo, |k| self.pronti.at(self.posto + k), &self.pixel).into_iter()) }
+    }
+    /// Quanto è lontano da qui il campione `s`.
+    pub fn campione(&self, s: U<'a>) -> [F<'a>; 2] {
+        let dove = self.modo.posto(self.g, s.min(self.modo.campioni() - 1));
+        [0, 1].map(|k| dove[k] - self.dentro[k])
+    }
+    /// Un punto che il triangolo copre di sicuro: il centro, se copre tutti i campioni, se no il primo di quelli che copre.
+    pub fn coperto(&self) -> [F<'a>; 2] {
+        if self.modo.lisci == 0 || self.quale.is_some() {
+            return [self.g.k(0.0); 2];
+        }
+        let (tutti, primo) = (self.tocca().eq((1 << self.modo.campioni()) - 1), self.campione(self.coperti().lsb()));
+        primo.map(|p| tutti.sel(0.0, p))
+    }
     /// La profondità in quel punto.
     pub fn fondo(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> F<'a> {
         self.piani([self.fondo], [dx, dy])[0]
@@ -1042,7 +1249,7 @@ impl<'a> Pixel<'a> {
     }
     /// Il valore `i` in un punto.
     pub fn valore(&self, i: u32, p: Punto<'a>) -> F<'a> {
-        if self.forma == Forma::Punti {
+        if self.modo.forma == Forma::Punti {
             return f(self.angolo(i, 0));
         }
         let [a, b, c] = [0, 1, 2].map(|k| f(self.angolo(i, k)));
@@ -1052,14 +1259,15 @@ impl<'a> Pixel<'a> {
 
 /// I parametri di [`colori`] e [`mescola`]: blocchi per riga e il loro [`inverso`], numero del programma, tessere per riga, parole di
 /// una tessera, dove comincia la profondità (`!0` = non c'è), dove comincia ogni immagine su cui si disegna, il colore fisso, il primo
-/// disegno del tratto, dove comincia lo stampo (`!0` = non c'è) e dove si contano i pixel passati.
-struct Lancio<'a>([U<'a>; 22]);
+/// disegno del tratto, dove comincia lo stampo (`!0` = non c'è), dove si contano i pixel passati, e quanti pixel ha un'immagine: ogni
+/// campione ha la sua.
+struct Lancio<'a>([U<'a>; 23]);
 impl<'a> Lancio<'a> {
     fn griglia(&self) -> [U<'a>; 3] {
         [self.0[0], self.0[1], self.0[2]]
     }
-    fn uscita(&self, k: usize, u: &Uscita, n: U<'a>) -> U<'a> {
-        self.0[7 + k] + n * u.formato.parole()
+    fn uscita(&self, k: usize, u: &Uscita, n: U<'a>, s: u32) -> U<'a> {
+        self.0[7 + k] + (n + self.0[22] * s) * u.formato.parole()
     }
     fn fisso(&self) -> [F<'a>; 4] {
         [15, 16, 17, 18].map(|k| f(self.0[k]))
@@ -1074,15 +1282,43 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         let l = Lancio(g.params());
         let memorie = [0, 1, 2, 3, 5].map(|k| g.buf(k));
         let (chi, mem, n) = (g.buf(4), memorie[4], g.gid());
-        let v = chi.at(n);
-        g.when((v >> 16).eq(l.0[3]), || {
-            let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo.forma, (v & 0xFFFF) * TRI, &qui(n >> 6, n, l.griglia()));
+        // Colora un punto di un triangolo, e mette il colore nei campioni che lo vogliono.
+        let tinge = |nome: U<'a>, quale: Option<U<'a>>, vogliono: &[B<'a>]| {
+            let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, (nome & 0xFFFF) * TRI, &qui(n >> 6, n, l.griglia()), quale);
             for (k, (c, u)) in app.colore(&p).colori.into_iter().zip(uscite).enumerate() {
-                u.scrivi(g, mem, l.uscita(k, u, n), c);
+                let parole = u.parole(g, c);
+                match vogliono {
+                    [] => u.metti(mem, l.uscita(k, u, n, 0), &parole),
+                    _ => (0..).zip(vogliono).for_each(|(s, c)| g.when(*c, || u.metti(mem, l.uscita(k, u, n, s), &parole))),
+                }
             }
+        };
+        let (primo, suo) = (chi.at(n), |nome: U<'a>| (nome >> 16).eq(l.0[3]));
+        if modo.lisci == 0 {
+            return g.when(suo(primo), || tinge(primo, None, &[]));
+        }
+        // Ogni campione può vedere un triangolo suo: si colora una volta per triangolo.
+        let altri = || (1..modo.campioni()).map(|s| chi.at(n + l.0[22] * s));
+        let nomi = g.either_all(primo.lt(DIVERSI), || modo.posti().map(|_| primo).collect(), || [primo & !DIVERSI].into_iter().chain(altri()).collect());
+        campioni(g, maschera(g, nomi.iter().map(|n| suo(*n))), |s, resta| {
+            let numeri = (0..modo.campioni()).zip(&nomi);
+            let nome = numeri.clone().skip(1).fold(nomi[0], |v, (k, n)| s.eq(k).sel(*n, v));
+            if modo.ogni || app.campione() {
+                return tinge(nome, Some(s), &numeri.map(|(k, _)| s.eq(k)).collect::<Vec<_>>());
+            }
+            let vogliono: Vec<B<'a>> = nomi.iter().map(|n| n.eq(nome)).collect();
+            resta.set(resta.get() & !maschera(g, vogliono.iter().copied()));
+            tinge(nome, None, &vogliono);
         });
     }
     Shader::write(BLOCCO, |g| corpo(g, app, uscite, modo))
+}
+
+/// Da quanta alfa in su si copre il campione `s`: in un quadrato di 2×2 pixel ognuno comincia un quarto di passo dopo l'altro.
+fn soglia<'a>(g: &'a Writer, s: u32, tanti: u32) -> F<'a> {
+    let (x, y) = (g.lid(), g.lid() >> 3);
+    let turno = ((x ^ y) << 1 & 2) | (y & 1);
+    (turno.f() * 0.25 + (s as f32 + 0.125)) * (1.0 / tanti as f32)
 }
 
 /// Come [`colori`], per chi ha bisogno dell'ordine: chi si mescola a ciò che c'è sotto, chi butta dei pixel, chi decide la profondità.
@@ -1097,49 +1333,72 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Shader {
         let q = qui(g.block(), g.lid(), l.griglia());
         let t = q.tessera(l.0[4], l.0[5]);
         g.when(maschere.at(t).ne(0), || {
-            let fondo = Fondo::leggi(g, mem, modo, [l.0[6], l.0[20]], n);
+            let fondo = Fondo::leggi(g, mem, modo, [l.0[6], l.0[20]], n, l.0[22]);
             // Lo stampo cambia anche per chi non passa, ma non per un pixel che poi si butta: si aspetta di saperlo.
-            let tardi = app.tardi() || modo.stampo && app.scarta() && !app.presto();
-            let posto = |k: usize| l.uscita(k, &uscite[k], n);
-            let sotto: Vec<[Var<'a, f32>; 4]> = uscite.iter().enumerate().map(|(k, u)| if u.miscela.is_some() { u.leggi(g, mem, posto(k)).map(|v| g.var(v)) } else { [0.0; 4].map(|v: f32| g.var(v)) }).collect();
-            let toccato = g.var(false);
-            passa(g, pronti, maschere, t, &q, |dove, stato| {
+            let tardi = app.tardi() || modo.stampo && (app.scarta() || modo.alfa) && !app.presto();
+            // Di ogni campione: che cosa c'è in ogni immagine, e se è cambiato.
+            let sotto = |s: u32, (k, u): (usize, &Uscita)| {
+                let posto = l.uscita(k, u, n, s);
+                (posto, if u.miscela.is_some() { u.leggi(g, mem, posto) } else { [g.k(0.0); 4] }.map(|v| g.var(v)))
+            };
+            let sotto: Vec<Vec<_>> = (0..modo.campioni()).map(|s| uscite.iter().enumerate().map(|u| sotto(s, u)).collect()).collect();
+            let toccati: Vec<Var<'a, bool>> = modo.posti().map(|_| g.var(false)).collect();
+            passa(g, modo, [pronti, maschere], t, &q, |dove, stato, coperti| {
                 let r = |k: u32| pronti.at(dove + k);
-                let z = fondo.tenuta(fondo.triangolo(r, stato, &q));
-                let pixel = || Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo.forma, dove, &q);
-                if app.presto() {
-                    app.copre(&pixel());
+                let pixel = |quale| Pixel::nuovo(g, memorie, l.0[19], app.valori(), modo, dove, &q, quale);
+                for s in 0..modo.campioni() {
+                    if modo.esclusi >> s & 1 != 0 {
+                        coperti.togli(s as usize, g.k(true));
+                    }
+                    let taglia = app.taglia(&pixel((modo.lisci > 0).then(|| g.k(s))));
+                    taglia.into_iter().for_each(|c| coperti.togli(s as usize, c));
                 }
+                let z = fondo.triangolo(r, stato, &q, coperti);
                 if !tardi {
-                    fondo.prova(z, stato, r);
+                    fondo.prova(&z, stato, r, coperti);
                 }
                 if app.presto() {
-                    fondo.segna(z, stato);
+                    fondo.segna(&z, stato, coperti);
                 }
-                let tinta = app.colore(&pixel());
-                if let Some(c) = tinta.scarta {
-                    g.next_if(c);
-                }
-                let z = tinta.fondo.map_or(z, |z| fondo.tenuta(g.either((stato & FERMA).ne(0), || z.clamp(f(r(FONDO)), f(r(FONDO + 1))), || z.clamp(0.0, 1.0))));
-                if tardi {
-                    fondo.prova(z, stato, r);
-                }
-                if !app.presto() {
-                    fondo.segna(z, stato);
-                }
-                for ((c, u), s) in tinta.colori.into_iter().zip(uscite).zip(&sotto) {
-                    u.sopra(g, c, s.map(|v| v.get()), l.fisso()).into_iter().zip(s).for_each(|(v, s)| s.set(v));
-                }
-                toccato.set(true);
+                coperti.turni(modo.ogni || app.campione(), |coperti, quale| {
+                    let tinta = app.colore(&pixel(quale));
+                    if let Some(c) = tinta.scarta {
+                        g.next_if(c);
+                    }
+                    let alfa = tinta.colori.first().filter(|_| modo.alfa).map(|c| c[3]);
+                    let tanti = modo.campioni();
+                    for s in 0..tanti {
+                        tinta.maschera.into_iter().for_each(|m| coperti.togli(s as usize, (m & 1 << s).eq(0)));
+                        alfa.into_iter().for_each(|a| coperti.togli(s as usize, !a.gt(soglia(g, s, tanti))));
+                    }
+                    coperti.basta();
+                    let sua = |z: F<'a>| fondo.tenuta(g.either((stato & FERMA).ne(0), || z.clamp(f(r(FONDO)), f(r(FONDO + 1))), || z.clamp(0.0, 1.0)));
+                    let z = tinta.fondo.map_or(z, |z| alloc::vec![sua(z); tanti as usize]);
+                    if tardi {
+                        fondo.prova(&z, stato, r, coperti);
+                    }
+                    if !app.presto() {
+                        fondo.segna(&z, stato, coperti);
+                    }
+                    for (s, sotto) in sotto.iter().enumerate() {
+                        for ((c, u), (_, v)) in tinta.colori.iter().zip(uscite).zip(sotto) {
+                            let prima = v.map(|v| v.get());
+                            u.sopra(g, *c, prima, l.fisso()).into_iter().zip(prima).zip(v).for_each(|((c, prima), v)| v.set(coperti.sel(s, c, prima)));
+                        }
+                        toccati[s].set(coperti.sel(s, g.k(true), toccati[s].get()));
+                    }
+                });
             });
-            g.when(toccato.get(), || {
-                uscite.iter().zip(&sotto).enumerate().for_each(|(k, (u, s))| u.scrivi(g, mem, posto(k), s.map(|v| v.get())));
-                if !app.presto() {
-                    fondo.scrivi();
+            for (s, sotto) in sotto.iter().enumerate() {
+                g.when(toccati[s].get(), || {
+                    uscite.iter().zip(sotto).for_each(|(u, (posto, v))| u.metti(mem, *posto, &u.parole(g, v.map(|v| v.get()))));
+                    if !app.presto() {
+                        fondo.scrivi(s);
+                    }
+                });
+                if app.presto() {
+                    fondo.scrivi(s);
                 }
-            });
-            if app.presto() {
-                fondo.scrivi();
             }
             fondo.timbra();
             if modo.conta {
