@@ -401,7 +401,13 @@ impl Film {
         if let Some(t) = tracce.iter().filter(|(i, t)| adatta(*i, t)).min_by_key(|t| t.1.posto) {
             return t.0;
         }
-        let (n, posto) = tracce.iter().filter(|t| t.1.specie == specie).fold((1, 0), |(n, p), (_, t)| (n + t.nome.starts_with(nome) as u32, p.max(t.posto + 1)));
+        let (n, mut posto) = tracce.iter().filter(|t| t.1.specie == specie).fold((1, 0), |(n, p), (_, t)| (n + t.nome.starts_with(nome) as u32, p.max(t.posto + 1)));
+        // La musica resta in fondo.
+        if let Some(p) = tracce.iter().filter(|t| t.1.specie == specie && t.1.ferma).map(|t| t.1.posto).min() {
+            posto = p;
+            let giu: Vec<Id> = tracce.iter().filter(|t| t.1.specie == specie && t.1.posto >= p).map(|t| t.0).collect();
+            giu.into_iter().for_each(|i| self.cambia::<Traccia>(i).unwrap().posto += 1);
+        }
         let nome = if n > 1 { format!("{nome} {n}") } else { nome.into() };
         self.metti(Traccia { serie, specie: specie.into(), posto, nome, colore: colore.into(), ..Default::default() })
     }

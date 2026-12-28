@@ -124,6 +124,19 @@ pub fn con_finestre(fs: &Fs, f: Id) -> bool {
     byte(fs, f).and_then(Pe::apri).is_some_and(|p| finestre(&p, &vicini) == Ok(true))
 }
 
+/// È un programma del DOS? Un `.com`, o un `.exe` senza le intestazioni dei sistemi venuti dopo (PE, NE).
+pub fn is_dos(k: &Kind, nome: &str) -> bool {
+    let Kind::Office(b) = k else { return false };
+    match estensione(nome).as_str() {
+        "com" => !b.is_empty() && b.len() < 0xff00,
+        "exe" if b.starts_with(b"MZ") && b.len() >= 0x40 => {
+            let at = u32::from_le_bytes([b[0x3c], b[0x3d], b[0x3e], b[0x3f]]) as usize;
+            !matches!(b.get(at..at.saturating_add(2)), Some(b"PE" | b"NE" | b"LE"))
+        }
+        _ => false,
+    }
+}
+
 /// È un programma Windows o del Mac, o il pacchetto di uno, dal nome e dai primi byte?
 pub fn is_exe(k: &Kind, nome: &str) -> bool {
     matches!(k, Kind::Office(b) if match estensione(nome).as_str() { "exe" => b.starts_with(b"MZ"), "msi" => haiku_scarta::riconosci(b), "dmg" | "pkg" => mac::riconosci(b), _ => haiku_cushion::is_mac(b) })

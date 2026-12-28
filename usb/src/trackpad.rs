@@ -15,8 +15,29 @@ pub const DI_LATO: u8 = 128;
 /// Passo dell'inerzia, in µs.
 const PASSO: u64 = 16_000;
 
+/// Le scelte delle Impostazioni › Trackpad.
+#[derive(Clone, Copy)]
+pub struct Scelte {
+    /// Velocità del puntatore, in percento.
+    pub velocita: i32,
+    pub tocco: bool,
+    pub destro: bool,
+    /// Il contenuto segue le dita.
+    pub naturale: bool,
+    pub inerzia: bool,
+    pub zoom: bool,
+    pub tre: bool,
+}
+
+impl Default for Scelte {
+    fn default() -> Scelte {
+        Scelte { velocita: 100, tocco: true, destro: true, naturale: true, inerzia: true, zoom: true, tre: true }
+    }
+}
+
 #[derive(Default)]
 pub struct Pad {
+    pub scelte: Scelte,
     /// Dove stanno il bottone e il primo dito: dipende dal modello.
     button: usize,
     fingers: usize,
@@ -80,7 +101,7 @@ impl Pad {
         // Con due dita il clic è quello di destra; premuto, resta quello con cui è cominciato.
         self.premuto = match (press, self.premuto) {
             (false, _) => 0,
-            (true, 0) => if n >= 2 { 2 } else { 1 },
+            (true, 0) => if n >= 2 && self.scelte.destro { 2 } else { 1 },
             (true, p) => p,
         };
         b[0] = self.premuto;
@@ -100,7 +121,7 @@ impl Pad {
                 self.moved += dx.abs() + dy.abs();
                 let apre = via - prima;
                 // Si allontanano più di quanto il primo dito scorra: un dito fermo e l'altro che si muove, o tutti e due.
-                if n == 2 && !press && apre.abs() > (dx.abs() + dy.abs()) * 3 / 2 {
+                if self.scelte.zoom && n == 2 && !press && apre.abs() > (dx.abs() + dy.abs()) * 3 / 2 {
                     self.moved += apre.abs();
                     self.rest.3 += apre;
                     b[3] = (self.rest.3 / 400).clamp(-8, 7) as i8 as u8;
@@ -109,7 +130,7 @@ impl Pad {
                     if b[3] != 0 {
                         b[0] = PIZZICO;
                     }
-                } else if n >= 3 && !press {
+                } else if self.scelte.tre && n >= 3 && !press {
                     let (sx, sy, fatto) = &mut self.swipe;
                     (*sx, *sy) = (*sx + dx, *sy + dy);
                     if !*fatto && sx.abs().max(sy.abs()) > 800 {
@@ -121,7 +142,7 @@ impl Pad {
                     // Scorrimento «naturale» come sul Mac: il contenuto segue le dita.
                     if dx != 0 || dy != 0 {
                         let lato = *self.lato.get_or_insert(dx.abs() > dy.abs());
-                        let d = if lato { dx } else { dy };
+                        let d = if lato { dx } else { dy } * if self.scelte.naturale { 1 } else { -1 };
                         self.v = (self.v + d.clamp(-2_000, 2_000) * PASSO as i32 / dt) / 2;
                         self.scorso = now;
                         b = self.scorri(d);
@@ -135,7 +156,7 @@ impl Pad {
                         }
                     }
                     // Accelerazione: piano per mirare, veloce per attraversare lo schermo (dal 75% al 250%).
-                    let gain = (75 + (dx.abs() + dy.abs()) * 5_000 / dt).min(250);
+                    let gain = (75 + (dx.abs() + dy.abs()) * 5_000 / dt).min(250) * self.scelte.velocita / 100;
                     (self.rest.0, self.rest.1) = (self.rest.0 + dx * gain, self.rest.1 + dy * gain);
                     b[1] = (self.rest.0 / 1200).clamp(-127, 127) as i8 as u8;
                     b[2] = (self.rest.1 / 1200).clamp(-127, 127) as i8 as u8;
@@ -146,11 +167,11 @@ impl Pad {
             out(b);
         } else {
             // Tocco breve e fermo: clic (due dita: destro).
-            if self.most > 0 && !self.clicked && !press && now - self.start < 200_000 && self.moved < 200 {
-                out([if self.most >= 2 { 2 } else { 1 }, 0, 0, 0]);
+            if self.scelte.tocco && self.most > 0 && !self.clicked && !press && now - self.start < 200_000 && self.moved < 200 {
+                out([if self.most >= 2 && self.scelte.destro { 2 } else { 1 }, 0, 0, 0]);
             }
             // Due dita alzate di slancio: lo scorrimento continua.
-            if self.most == 2 && self.lato.is_some() && now.saturating_sub(self.scorso) < 80_000 && self.v.abs() > 40 {
+            if self.scelte.inerzia && self.most == 2 && self.lato.is_some() && now.saturating_sub(self.scorso) < 80_000 && self.v.abs() > 40 {
                 self.inerzia = Some(now + PASSO);
             }
             (self.last, self.most) = (None, 0);

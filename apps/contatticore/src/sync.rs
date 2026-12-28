@@ -44,6 +44,8 @@ pub struct Sync {
     prossimo: u32,
     fatto: bool,
     pub stato: String,
+    /// Foto arrivate dal server (nome, byte).
+    pub foto: Vec<(String, Vec<u8>)>,
 }
 
 /// FNV-1a.
@@ -277,6 +279,7 @@ impl Sync {
         }
         for v in core::mem::take(&mut self.scaricate) {
             let Some(mut nuova) = scheda(&v.dati) else { continue };
+            self.foto.extend(foto_di(&v.dati));
             let vecchio = self.legami.iter().position(|l| l.href == v.href);
             let mut qui = vecchio.and_then(|i| trova(book, &self.legami[i].uid));
             let cambiata_la = vecchio.is_none_or(|i| self.legami[i].etag != v.etag);

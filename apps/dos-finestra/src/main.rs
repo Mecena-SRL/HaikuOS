@@ -1,0 +1,192 @@
+//! Il DOS in una finestra: la macchina di `apps/dos` chiusa nella sandbox. Vede solo il file che le si dà.
+//! Si apre un `.com`, un `.exe` del DOS o uno `.zip` (parte il programma che porta il suo nome, o il primo).
+//! Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt premuti da soli, mouse, joystick.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../heap.rs"]
+mod heap;
+#[macro_use]
+#[path = "../../gioco.rs"]
+mod gioco;
+mod zip;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use gioco::kit::*;
+
+/// La macchina: quanto è veloce (istruzioni per microsecondo).
+const SPEED: u32 = 8;
+const K_ALT: u32 = 1 << 25;
+const K_SHIFT: u32 = 1 << 26;
+
+#[derive(Default)]
+struct Finestra {
+    pc: Option<dos::Pc>,
+    /// Ultima volta che la macchina è andata avanti.
+    ms: u32,
+    /// Suono fatto e non ancora preso dalle casse.
+    audio: Vec<i16>,
+    /// Il messaggio quando non c'è niente che giri.
+    avviso: &'static str,
+    nuovo: bool,
+}
+
+/// Il tasto della scrivania come lo manda una tastiera XT: scansione e carattere.
+fn tasto_xt(k: u32) -> Option<(u8, u8)> {
+    let c = k & 0x00FF_FFFF;
+    let extra = |s| Some((s, 0));
+    match c {
+        13 => return Some((0x1c, 13)),
+        27 => return Some((0x01, 27)),
+        8 => return Some((0x0e, 8)),
+        9 => return Some((0x0f, 9)),
+        32 => return Some((0x39, 32)),
+        _ => {}
+    }
+    if c >= K_UP {
+        return match c {
+            K_UP => extra(0x48),
+            K_DOWN => extra(0x50),
+            K_LEFT => extra(0x4b),
+            K_RIGHT => extra(0x4d),
+            K_PGUP => extra(0x49),
+            K_PGDN => extra(0x51),
+            K_HOME => extra(0x47),
+            K_END => extra(0x4f),
+            K_DEL => extra(0x53),
+            f if (K_UP + 16..K_UP + 26).contains(&f) => extra(0x3b + (f - K_UP - 16) as u8),
+            _ => None,
+        };
+    }
+    let ch = u8::try_from(c).ok().filter(u8::is_ascii_graphic)?;
+    // Tastiera americana: le file di tasti e la scansione della prima di ognuna.
+    for (row, first) in [("1234567890-=", 2u8), ("qwertyuiop[]", 0x10), ("asdfghjkl;'`", 0x1e), ("\\zxcvbnm,./", 0x2b)] {
+        if let Some(i) = row.bytes().position(|b| b == ch.to_ascii_lowercase()) {
+            let ascii = if k & K_CTRL != 0 && ch.is_ascii_alphabetic() { ch & 31 } else if k & K_ALT != 0 { 0 } else { ch };
+            return Some((first + i as u8, ascii));
+        }
+    }
+    Some((0, ch))
+}
+
+impl Finestra {
+    fn avvia(&mut self, nome: &str, dati: Vec<u8>) -> Result<(), &'static str> {
+        let mut pc = dos::Pc::new();
+        pc.speed = SPEED;
+        let programma = if dati.starts_with(b"PK\x03\x04") {
+            zip::estrai(&dati, &mut pc, nome).ok_or("Nello zip non c'è un programma del DOS.")?
+        } else {
+            // Il DOS vuole nomi 8+3.
+            let (base, ext) = nome.rsplit_once('.').unwrap_or((nome, "com"));
+            let base: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(8).collect();
+            let breve = alloc::format!("{}.{ext}", if base.is_empty() { "PROG" } else { &base });
+            pc.add(&breve, dati);
+            breve
+        };
+        pc.start(&programma, "")?;
+        self.pc = Some(pc);
+        Ok(())
+    }
+}
+
+impl gioco::Gioco for Finestra {
+    fn apri(&mut self, h: u8, cmds: &mut [u8], reply: &mut [u8; 16]) {
+        let mut chiedi = |op: u8, off: u32| -> Option<Vec<u8>> {
+            let mut d = Cmds { b: &mut cmds[..], n: 0 };
+            d.req(op, h, b"", off, &[], reply);
+            let n = d.file_wait(reply)?;
+            Some(cmds[..n].to_vec())
+        };
+        let nome = chiedi(3, 0).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dati = Vec::new();
+        while let Some(b) = chiedi(1, dati.len() as u32) {
+            let fine = b.len() < 4096;
+            // Due mega: il resto dello heap serve alla macchina.
+            if dati.len() + b.len() > 2 << 20 { return self.avviso = "Il file è troppo grande."; }
+            dati.extend_from_slice(&b);
+            if fine { break; }
+        }
+        self.pc = None;
+        self.avviso = self.avvia(&nome, dati).err().unwrap_or("");
+        self.nuovo = true;
+    }
+
+    fn tasto(&mut self, k: u32) {
+        if let (Some(pc), Some((scan, ascii))) = (&mut self.pc, tasto_xt(k)) {
+            if k & K_SHIFT != 0 && k & 0x00FF_FFFF >= K_UP { pc.key(0x2a, 0, true); }
+            pc.key(scan, ascii, true);
+        }
+    }
+    fn su(&mut self, k: u32) {
+        if let (Some(pc), Some((scan, _))) = (&mut self.pc, tasto_xt(k)) {
+            pc.key(scan, 0, false);
+            if k & 0x00FF_FFFF >= K_UP { pc.key(0x2a, 0, false); }
+        }
+    }
+    fn clic(&mut self, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    fn campioni(&mut self, b: &mut [u8]) -> usize {
+        let n = self.audio.len().min(b.len() / 2);
+        for (d, s) in b.chunks_exact_mut(2).zip(&self.audio[..n]) { d.copy_from_slice(&s.to_le_bytes()); }
+        2 * n
+    }
+    fn presi(&mut self, byte: usize) {
+        self.audio.drain(..(byte / 2).min(self.audio.len()));
+    }
+
+    fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool {
+        let passati = ms.wrapping_sub(self.ms);
+        let Some(pc) = &mut self.pc else {
+            self.ms = ms;
+            // Senza programma: fondo nero (l'avviso è nel titolo del menu).
+            let fai = nuovo || core::mem::take(&mut self.nuovo);
+            if fai { px.fill(0xFF00_0000); }
+            return fai;
+        };
+        // Al più 70 immagini al secondo; se si resta indietro non si rincorre.
+        if passati < 14 && !nuovo { return false; }
+        self.ms = ms;
+        pc.run(passati.min(50) as u64 * 1000);
+        self.audio.extend(pc.audio());
+        // Mai più di un quinto di secondo di ritardo.
+        let troppo = self.audio.len().saturating_sub(dos::RATE as usize / 5);
+        self.audio.drain(..troppo);
+        if pc.state != dos::State::Running && self.avviso.is_empty() {
+            self.avviso = if matches!(pc.state, dos::State::Exited(_)) { "Il programma è finito." } else { "Il programma si è fermato." };
+        }
+        // Lo schermo del DOS è 4:3 qualunque sia il modo: si allarga lì dentro.
+        let (dw, dh, img) = pc.frame();
+        let (vw, vh) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) };
+        let (x0, y0) = ((w - vw) / 2, (h - vh) / 2);
+        px.fill(0xFF00_0000);
+        for y in 0..vh {
+            let riga = &img[y as usize * dh / vh as usize * dw..][..dw];
+            let dove = &mut px[((y + y0) * w + x0) as usize..][..vw as usize];
+            for (x, p) in dove.iter_mut().enumerate() { *p = 0xFF00_0000 | riga[x * dw / vw as usize]; }
+        }
+        true
+    }
+
+    fn barra(&self, d: &mut Cmds) {
+        d.menu(b"DOS");
+        d.item(1, 0, b"", if self.avviso.is_empty() { b"Ferma il programma" } else { self.avviso.as_bytes() });
+    }
+    fn voce(&mut self, id: u16) {
+        if id == 1 && self.avviso.is_empty() {
+            self.pc = None;
+            self.avviso = "Il programma è fermo.";
+            self.nuovo = true;
+        }
+    }
+    fn stato(&self) -> u32 {
+        self.avviso.len() as u32
+    }
+}
+
+fn run() -> ! {
+    let mut f = Finestra { avviso: "Apri un programma del DOS.", nuovo: true, ..Default::default() };
+    gioco::gira(&mut f)
+}
+
+avvio!(run);

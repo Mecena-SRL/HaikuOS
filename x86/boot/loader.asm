@@ -446,7 +446,24 @@ boot32:
     sub ecx, esi
     jbe halt
     mov edi, 0x100000
+    cmp dword [esi], LZ4_MAGIC
+    jne .raw
+    ; Compresso, come quello a 64 bit: subito sotto il loader, poi si scioglie in basso.
+    mov edi, K_TOP
+    sub edi, ecx
+    and edi, ~0xfff
+    mov ebp, edi
+    add ebp, ecx
+    push edi
     call memmove
+    pop esi
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+    jmp .go
+.raw:
+    call memmove
+.go:
     lgdt [gdt_desc]
     jmp 0x08:.cs32
 .cs32:
