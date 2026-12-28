@@ -1,6 +1,6 @@
-"""Cuffie classiche per `usb_radio_le.py`: chiavi, canali, suono (A2DP, solo SBC), tasti e volume (AVRCP); il microfono
-è in `usb_radio_voce.py`. Il suono di ogni ascolto finisce, com'è, in un file (`…-musica-N.sbc`), e si dice quanti
-pacchetti erano e il buco più lungo fra due."""
+"""Cuffie classiche per `usb_radio_le.py`: chiavi, canali, suono (A2DP: SBC, e con `aac` anche AAC), tasti e volume (AVRCP); il microfono
+è in `usb_radio_voce.py`. Il suono di ogni ascolto finisce, com'è, in un file (`…-musica-N.sbc`, o `.aac` coi messaggi LATM e
+davanti a ognuno due byte di lunghezza), e si dice quanti pacchetti erano e il buco più lungo fra due."""
 import os, struct, time
 from usb_radio_voce import CARD, Voce
 
@@ -10,8 +10,8 @@ w = lambda *x: struct.pack(f"<{len(x)}H", *x)
 
 class Cuffie:
     addr = ME
-    def __init__(s, le, base):
-        s.voce = Voce(s, base)
+    def __init__(s, le, base, aac):
+        s.aac, s.codec = aac, 0; s.voce = Voce(s, base)
         s.le, s.base, s.songs, s.key, s.scan = le, base, 0, None, 0; s.drop()
 
     def drop(s):
@@ -78,10 +78,11 @@ class Cuffie:
         h, sig, p = m[0], m[1], m[2:]
         if h & 3: return
         r = b""
-        if sig == 1: r = b"\x04\x08"
+        if sig == 1: r = b"\x04\x08" + (b"\x08\x08" if s.aac else b"")
+        elif sig in (2, 12) and p[0] >> 2 == 2: r = bytes([1, 0, 7, 8, 0, 2, 0xC0, 1, 0x8C, 0x83, 0xE8, 0, 8, 0])
         elif sig in (2, 12): r = bytes([1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53, 8, 0])
-        elif sig == 3: s.say("suono scelto", p[8:12].hex())
-        elif sig == 7: s.plays = [0, 0, 0, None]; s.lost = 0; s.songs += 1; s.file = f"{s.base}-musica-{s.songs}.sbc"; open(s.file, "wb").close()
+        elif sig == 3: s.codec = p[7]; s.say("suono scelto", "AAC" if s.codec else "SBC", p[8:6 + p[5]].hex())
+        elif sig == 7: s.plays = [0, 0, 0, None]; s.lost = 0; s.songs += 1; s.file = f"{s.base}-musica-{s.songs}.{'aac' if s.codec else 'sbc'}"; open(s.file, "wb").close()
         elif sig == 9: s.stop()
         s.send(ours, bytes([h | 2, sig]) + r)
         if sig == 6: s.send(ours, b"\x50\x0D\x04\x07\x08")
@@ -96,7 +97,8 @@ class Cuffie:
         n, last, gap, was = s.plays
         if n: s.lost += seq - was - 1 & 0xFFFF; gap = max(gap, now - last)
         s.plays = [n + 1, now, gap, seq]
-        open(s.file, "ab").write(m[13:])
+        if m[1] != (0xE0 if s.codec else 0x60): s.le.die("tipo RTP")
+        open(s.file, "ab").write(struct.pack(">H", len(m) - 12) + m[12:] if s.codec else m[13:])
         if n == 20: s.press(0x4B)
 
     def press(s, k):
