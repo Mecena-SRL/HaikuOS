@@ -88,6 +88,8 @@ const SYS_DITO: u32 = 1 << 30;
 const SYS_PTR: u32 = 1 << 27;
 const PTR_LEFT: u32 = 1 << 29;
 const SYS_AREA: u32 = 1 << 28;
+/// Tema per le app a bitmap: `scuro << 24 | accento`.
+const SYS_TEMA: u32 = 1 << 30;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
@@ -307,6 +309,8 @@ struct Pix {
     foto: crate::paint::Bitmap,
     area: (i32, i32),
     scale: i32,
+    /// Ultimo tema mandato (`SYS_TEMA`).
+    tema: u32,
     ptr: Option<(i32, i32, bool)>,
 }
 
@@ -316,7 +320,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -771,6 +775,11 @@ impl App for Iso {
             if self.d.sys && self.pix.area != area {
                 self.pix.area = area;
                 self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
+            }
+            let tema = (th.dark as u32) << 24 | th.accent & 0xFF_FFFF;
+            if self.d.sys && self.pix.tema != tema {
+                self.pix.tema = tema;
+                self.send(KEY_SYS | SYS_PTR | SYS_TEMA | tema);
             }
             p.fill(r, th.window);
             if !self.pix.foto.px.is_empty() {
