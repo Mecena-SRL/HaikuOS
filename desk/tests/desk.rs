@@ -7587,3 +7587,16 @@ fn removable_volume_is_read_only_and_opens_copies() {
     }
     assert!(d.fs.mounted().is_empty() && !d.fs.is_remote(txt) && d.fs.exists(copy));
 }
+
+#[test]
+fn volume_luminosita_e_silenzio_restano_dopo_il_riavvio() {
+    let mut d = desk(1280, 800);
+    assert!(!d.tables_text().contains("livelli"), "di serie non si scrive niente");
+    (d.media.volume, d.brightness, d.focus_mode) = (300, 500, true);
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((e.media.volume, e.brightness, e.focus_mode), (300, 500, true));
+    e.load_tables("");
+    assert_eq!((e.media.volume, e.brightness, e.focus_mode), (650, 1000, false), "un'altra persona parte da capo");
+}

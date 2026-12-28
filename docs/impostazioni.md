@@ -84,7 +84,7 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Orizzonte | Posizione, allineamento, dimensione, ingrandimento, nascondi, indicatore, rimbalzo, fogli ridotti, Cestino |
 | Fogli | Pulsanti (lato e stile Sigillo, Simboli, Riquadri), titolo, movimento, affiancare, simboli |
 | Tasti | Mano e scorciatoie |
-| Schermo | Forma e dimensione del testo |
+| Schermo | Luminosità, forma e dimensione del testo |
 | Suono | Volume, uscita e microfono da usare, o «Automatica» ([audio.md](audio.md) §2 quinquies; prova `x86/scripts/test-suono.sh`) |
 | Avvisi | Silenzio (gli avvisi restano nell'elenco, senza biglietto) e quanti ce ne sono; `Req::Silence`, prova `x86/scripts/test-avvisi.sh` |
 | Permessi | Cosa possono fare le app isolate |
@@ -101,7 +101,10 @@ sta in `/Library/Setup` (`desk/src/setup.rs`, prova `x86/scripts/test-impostazio
 
 Funzioni di KDE: Cerca porta alla voce (riga a fuoco), «Evidenzia le modifiche», «Predefiniti» per
 pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavoli della persona
-(`~/Library/Tables`, righe `scelta`) e tornano al suo accesso.
+(`~/Library/Tables`, righe `scelta`; volume, luminosità e Silenzio nella riga `livelli`) e tornano al suo accesso.
+Orizzonte mostra solo le voci che valgono per la posizione scelta. Dove le parole di una scelta non ci stanno resta un
+pulsante che passa alla successiva. I suggerimenti con «Risolvi» stanno in cima all'apertura.
 
-Mancano ancora: Avvisi con la carta quieta (appuntamenti 9, 16, 19, per app), suggerimenti con «Risolvi» (fase 3), Rete modificabile (Wi-Fi, scelta della scheda),
+Mancano ancora: blocco automatico dello schermo, velocità del puntatore e scorrimento naturale, ripetizione dei tasti, data, ora e fuso,
+Avvisi per app, IP e DNS a mano in Rete,
 lato della barra e profilo dei tasti, GBA.
