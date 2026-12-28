@@ -806,3 +806,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
+- Alimentazione fuori dal kernel: chiamate 0x106 (batteria, coperchio) e 0x107 (spegni, riavvia, sospendi); tavoli in `casa:/Library/Tables`.

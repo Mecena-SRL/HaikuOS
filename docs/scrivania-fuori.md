@@ -38,8 +38,8 @@ Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi 
 ## Cosa fa la scrivania interna e quella fuori ancora no
 
 Prima di avviare quella fuori di norma (`x86/kernel/src/desk.rs`, `run`):
-- utenti e accesso (blocco, password, casa cifrata, messaggi, VPN e Wi-Fi salvati);
-- Wi-Fi, Bluetooth, batteria, coperchio, sospensione, spegnimento;
+- utenti e accesso, in un programma piccolo isolato a parte (blocco, password, casa cifrata, messaggi, VPN e Wi-Fi salvati);
+- Wi-Fi e Bluetooth (batteria, coperchio, sospensione, spegnimento e tavoli fatti: 0x106-0x107);
 - dischi, chiavette, telefoni, fotocamere, webcam, stampanti;
 - aggiornamenti, programmi installati, Server, IA, programmi Linux, Windows e Mac;
 - secondo schermo, GPU (thread Lanterna), installazione dalla chiavetta, scrivania in caratteri sulla seriale.
