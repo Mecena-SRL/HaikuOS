@@ -1336,6 +1336,8 @@ impl Desk {
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
+            // Solo fuori dal kernel: senza, gli archivi li estrae la scrivania.
+            AppKind::Archivi => Box::new(apps::iso::Iso::with_file(apps::iso::ARCHIVI, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
@@ -1513,7 +1515,8 @@ impl Desk {
             return;
         }
         // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
-        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f, false) } else { Some(f) };
+        // Con Archivi (app isolata) invece si sfoglia senza estrarre.
+        let f = if !apps::iso::ready() && crate::archivi::zip(&self.fs, f) { self.estrai(f, false) } else { Some(f) };
         if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
             let k = self.app_per(f);
             self.open(k, Some(f));
@@ -1575,7 +1578,13 @@ impl Desk {
         if matches!(n.kind, Kind::Image { .. }) {
             v.push(MenuItem::new("Imposta come sfondo", "", SFONDO).sym(Sym::Desktop));
         }
-        v.push(if crate::archivi::zip(&self.fs, f) { MenuItem::new("Estrai qui", "", ESTRAI) } else { MenuItem::new("Comprimi", "", COMPRIMI) }.sym(Sym::Archivio));
+        if crate::archivi::zip(&self.fs, f) {
+            v.push(MenuItem::new("Estrai qui", "", ESTRAI).sym(Sym::Archivio));
+        } else if !apps::iso::ready() {
+            v.push(MenuItem::new("Comprimi", "", COMPRIMI).sym(Sym::Archivio));
+        } else if !crate::archivi::archivio(&n.name) {
+            v.push(MenuItem::new("Comprimi…", "", COMPRIMI).sym(Sym::Archivio));
+        }
         v.extend([MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy), MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
         v
     }
@@ -1650,6 +1659,9 @@ impl Desk {
                 self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Imposta come sfondo");
                 (self.sfondo, self.cfg.wallpaper, self.wall) = (Some(f), Wallpaper::Photo, None);
                 self.scene_ok = false;
+            }
+            COMPRIMI if apps::iso::ready() => {
+                self.open(AppKind::Archivi, Some(f));
             }
             COMPRIMI => {
                 if let Some(n) = crate::archivi::comprimi(&mut self.fs, &[f], now) {
@@ -2953,6 +2965,14 @@ impl Desk {
             let r = self.reqs.remove(0);
             match r {
                 Req::Open(f) => self.open_file(f),
+                Req::Comprimi(v) => {
+                    if let Some((&primo, altri)) = v.split_first() {
+                        let id = self.open(AppKind::Archivi, Some(primo));
+                        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                            altri.iter().for_each(|&f| _ = w.app.give(f));
+                        }
+                    }
+                }
                 Req::OpenWith(k, f) => {
                     self.open(k, Some(f));
                 }
@@ -9281,6 +9301,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
         AppKind::Diapason => "Scrivere, registrare e mixare musica",
+        AppKind::Archivi => "Aprire e creare archivi compressi",
         AppKind::Installer => "Installa e apre le app scaricate",
         AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Proprieta => "Tipo, app, posizione e dettagli di un file",

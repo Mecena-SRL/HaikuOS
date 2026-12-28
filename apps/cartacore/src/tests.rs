@@ -311,3 +311,23 @@ fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
     assert!(t(b"%PDF-1.4") && t(b"/Count 1 ") && t(b"(Perch\xE9 \\(no\\)) Tj") && t(b"%%EOF"));
     assert_eq!(c.pages, Some(false));
 }
+
+#[test]
+fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
+    let mut c = carta("prima");
+    c.key(K_END);
+    let i = figure::Immagine { jpg: vec![0xFF, 0xD8, 1, 2, 3], w: 200, h: 100, largo: 0 };
+    assert!(c.inserisci_figura(i.clone()));
+    assert_eq!(c.t.lines, ["prima", "\u{F000}", ""]);
+    let d = Carta::from_hdoc(&c.hdoc());
+    assert_eq!((&d.t.lines, &d.t.side.figure), (&c.t.lines, &vec![i]));
+    let mut o = Vec::new();
+    c.paint(&mut o);
+    assert_eq!((c.figure.len(), c.figure[0].2[2], c.figure[0].2[3]), (1, 200, 100));
+    let p = c.pdf([b"t", b"t"]);
+    assert!(p.windows(8).any(|w| w == b"/Im0 Do "));
+    c.allarga(0, 100);
+    c.paint(&mut o);
+    assert_eq!(c.figure[0].2[3], 50);
+    assert_eq!(rich::da_righe(&rich::righe(&c.hdoc())), c.hdoc());
+}

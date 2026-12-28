@@ -6,6 +6,7 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use crate::figure::{self, figura, Immagine};
 use crate::note::Voce;
 use haiku_testo::{Pos, Side};
 
@@ -34,6 +35,8 @@ const INK: u32 = 0xE100;
 const NOTA: u32 = 0xE200;
 const DETTA: u32 = 0xE300;
 const FINE: char = '\u{E400}';
+/// `U+E500 + n`, prima che si usi, dice l'immagine `n` (`figure::scrivi`) fino a `FINE`.
+const FIGURA: u32 = 0xE500;
 const CAMPO: char = '\u{E401}';
 const ACAPO: char = '\u{E402}';
 const ALTRA: char = '\u{E403}';
@@ -55,6 +58,8 @@ pub struct Rich {
     pub colori: Vec<u32>,
     /// I commenti: le frasi di ognuno, dalla prima. Uno tolto resta, se no Annulla non lo troverebbe.
     pub note: Vec<Vec<Voce>>,
+    /// Le immagini del documento (`figure`).
+    pub figure: Vec<Immagine>,
 }
 
 /// Stili di un pezzo di testo: i paragrafi toccati e un segno per lettera (0 per gli a capo).
@@ -190,6 +195,7 @@ impl Side for Rich {
 /// Testo nativo: stile del paragrafo e segni dentro le righe.
 pub fn encode(lines: &[String], q: &Rich) -> String {
     let (mut s, mut detti, mut dette) = (String::new(), 0u32, [false; 256]);
+    let mut viste = [false; 256];
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
             s.push('\n');
@@ -222,6 +228,13 @@ pub fn encode(lines: &[String], q: &Rich) -> String {
                 s.push(char::from_u32(MARK + (r & !RUN_N) as u32).unwrap_or(' '));
                 k = r;
             }
+            if let Some((n, i)) = figura(c).and_then(|n| Some((n, q.figure.get(n)?))) {
+                if !core::mem::replace(&mut viste[n], true) {
+                    s.push(char::from_u32(FIGURA + n as u32).unwrap_or(' '));
+                    figure::scrivi(&mut s, i);
+                    s.push(FINE);
+                }
+            }
             s.push(c);
         }
     }
@@ -249,6 +262,12 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
                     };
                     q.note.resize(q.note.len().max(n), Vec::new());
                     q.note[n - 1] = s.split(ALTRA).filter_map(voce).collect();
+                }
+                m @ 0xE500..=0xE5FF => {
+                    let n = (m - FIGURA) as usize;
+                    let s: String = cs.by_ref().take_while(|&c| c != FINE).collect();
+                    q.figure.resize(q.figure.len().max(n + 1), Immagine::default());
+                    q.figure[n] = figure::leggi(&s).unwrap_or_default();
                 }
                 m @ 0xE101..=0xE11F => {
                     let c = cs.by_ref().take(6).fold(0, |a, c| a << 4 | c.to_digit(16).unwrap_or(0));
@@ -298,7 +317,9 @@ pub fn righe(text: &str) -> Vec<String> {
         let (mut q, mut r) = (Rich { tags: vec![t], ..Default::default() }, r.clone());
         q.prendi(&d, &mut r);
         q.runs = vec![r];
-        encode(core::slice::from_ref(l), &q)
+        let mut l = [l.clone()];
+        figure::prendi(&mut q.figure, &d.figure, &mut l);
+        encode(&l, &q)
     };
     lines.iter().zip(&d.tags).zip(&d.runs).map(una).collect()
 }
@@ -307,9 +328,10 @@ pub fn righe(text: &str) -> Vec<String> {
 pub fn da_righe(righe: &[String]) -> String {
     let (mut lines, mut q) = (Vec::new(), Rich::default());
     for r in righe {
-        let (l, mut d) = decode(r);
+        let (mut l, mut d) = decode(r);
         let mut runs = core::mem::take(&mut d.runs);
         runs.iter_mut().for_each(|r| q.prendi(&d, r));
+        figure::prendi(&mut q.figure, &d.figure, &mut l);
         lines.extend(l);
         q.tags.extend(d.tags);
         q.runs.extend(runs);
