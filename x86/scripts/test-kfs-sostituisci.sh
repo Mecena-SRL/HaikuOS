@@ -194,10 +194,11 @@ check build/sost14.log "[ok] Kintsugi: volume Sistema: i nomi ignorano le maiusc
 absent build/sost14.log "[PANIC]"
 absent build/sost14.log "manca il disco"
 echo "--- avvio 15: un disco tace a sistema acceso, senza sparire ---"
-# Sta su nbd-lento.py: dal segnale in poi ogni risposta arriva dopo 60 s. Il pool deve andare avanti senza.
+# Sta su nbd-lento.py: dal segnale in poi ogni risposta arriva dopo 7 s, più di quanto aspetta il driver
+# (QEMU, azzerando la porta, aspetta le richieste in volo: con ritardi lunghi si fermerebbe lui).
 immagini
 rm -f build/sost.nbd
-python3 scripts/nbd-lento.py build/sost.nbd build/spec-b.img 60 0 & nbd=$!
+python3 scripts/nbd-lento.py build/sost.nbd build/spec-b.img 7 0 & nbd=$!
 for _ in $(seq 50); do [ -S build/sost.nbd ] && break; sleep 0.1; done
 boot build/sost15.log -drive file=build/spec-a.img,format=raw,if=ide,index=1,media=disk,snapshot=off \
   -drive "file=nbd:unix:$PWD/build/sost.nbd,format=raw,if=none,id=s1,werror=report,rerror=report" -device ide-hd,drive=s1,bus=ahci0.0
