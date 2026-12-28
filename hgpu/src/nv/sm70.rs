@@ -78,8 +78,6 @@ const BSSY: u128 = op(0x945) | 7 << 87;
 const BSYNC: u128 = op(0x941) | 7 << 87;
 /// La sua condizione è un predicato che legge, come `SEL`.
 const BREAK: u128 = op(0x942);
-/// Tutti e 32 i fili si aspettano qui.
-const WARPSYNC: u128 = op(0x948) | 0xffff_ffff << 32 | 7 << 87;
 // Memoria: `G` i buffer, un registro più una coppia uguale per tutti i fili, `S` la memoria del blocco.
 const FAR: u128 = 1 << 72 | 1 << 84 | 1 << 91;
 const NEAR: u128 = 1 << 91;
@@ -114,9 +112,6 @@ struct Here {
     busy: u16,
     /// Registri usati da quando si è aperto l'ultimo ramo o ciclo.
     seen: u16,
-    /// I fili si sono separati senza un incontro, perché i registri erano finiti: possono essere in due
-    /// punti qualunque, e due incontri con lo stesso registro si confonderebbero.
-    alone: bool,
 }
 
 /// Un ramo o un ciclo aperto.
@@ -138,11 +133,8 @@ pub struct New {
     here: Here,
     /// Buffer che nessuno cambia.
     still: u8,
-    /// Da qualche parte i fili restano separati: dove possono riunirsi prima di aspettare gli altri.
-    lost: bool,
     /// Il predicato dell'ultima lettura.
     turn: u64,
-    calls: Vec<usize>,
 }
 
 impl Chip for New {
@@ -367,8 +359,6 @@ impl Chip for New {
                     w.rest(FLUSH, 11);
                 }
                 w.rest(MEMBAR | if bufs { 2 << 76 } else { 0 }, 6);
-                let i = w.stop(NOP);
-                w.chip.calls.push(i);
                 let i = w.rest(BAR, 6);
                 w.code[i].1 |= 1 << 4; // intanto lavorano gli altri
                 if bufs {
@@ -419,7 +409,7 @@ impl Chip for New {
                     o.out = vec![i];
                     if o.meet.is_some() {
                         // Le due metà vanno avanti un po' per uno.
-                        w.chip.here = Here { busy: before.busy | before.seen, alone: false, ..before };
+                        w.chip.here.busy |= before.seen;
                     }
                     return w.chip.open.push(o);
                 }
@@ -431,8 +421,7 @@ impl Chip for New {
                 }
                 w.land(&o.out);
                 w.join(o.meet);
-                let alone = if o.meet.is_some() { o.before.alone } else { before.alone };
-                w.chip.here = Here { busy: o.before.busy, seen: o.before.seen | before.seen, alone };
+                w.chip.here = Here { busy: o.before.busy, seen: o.before.seen | before.seen };
             }
         }
     }
@@ -442,9 +431,6 @@ impl Chip for New {
     }
 
     fn pack(mut w: W<Self>) -> Option<Vec<u32>> {
-        if w.chip.lost {
-            w.chip.calls.iter().for_each(|i| w.code[*i].0 = WARPSYNC);
-        }
         w.code.last_mut()?.1 |= Self::JUMP as u64;
         let words = |(word, wait): &(u128, u64)| {
             let v = word | (*wait as u128) << 105;
@@ -485,16 +471,16 @@ impl W<'_, New> {
         all.iter().for_each(|i| self.aim(*i, self.code.len()));
     }
 
-    /// I fili di `same` si separano: si dice dove si riuniranno. Niente se vanno insieme, o se non c'è più
-    /// un registro.
+    /// I fili di `same` si separano: si dice dove si riuniranno. Niente se vanno insieme, o se i registri sono
+    /// finiti: allora si riuniscono all'incontro più fuori. Intorno a una barriera non succede mai, perché i fili
+    /// vanno insieme e i cicli aperti, ognuno col suo giro, sono al massimo sedici.
     fn meet(&mut self, same: Same) -> Meet {
         if same == Same::All || same == Same::Near && self.near {
             return None;
         }
         let here = &mut self.chip.here;
         let b = here.busy.trailing_ones() as u8;
-        if here.alone || b > 15 {
-            (here.alone, self.chip.lost) = (true, true);
+        if b > 15 {
             return None;
         }
         here.busy |= 1 << b;

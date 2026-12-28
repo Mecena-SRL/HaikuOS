@@ -239,6 +239,40 @@ fn salti() {
     launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 64, 0);
     assert_eq!(got[0], want);
 
+    // Chi salta da dentro due rami: intanto gli altri ne aprono altri due.
+    let mut p = Program::<96>::new();
+    let (g, one, two, three) = (p.gid(), p.konst(1), p.konst(2), p.konst(3));
+    let (at, n, v) = (p.shl(g, two), p.reg(), p.reg());
+    let bits = [1, 3, 5, 2, 4].map(|k| {
+        let k = p.konst(k);
+        p.and(g, k)
+    });
+    let zero = p.konst(0);
+    p.set(n, zero);
+    p.set(v, g);
+    p.begin_loop();
+    let stop = p.ge(n, three);
+    p.break_if(stop);
+    let next = p.add(n, one);
+    p.set(n, next);
+    p.begin_if(bits[0]);
+    p.begin_if(bits[1]);
+    p.next_if(bits[2]);
+    p.end_if();
+    p.end_if();
+    p.begin_if(bits[3]);
+    p.begin_if(bits[4]);
+    let w = p.mad(v, three, next);
+    p.set(v, w);
+    p.end_if();
+    p.end_if();
+    p.end_loop();
+    p.store(0, at, v);
+    let (mut got, mut want) = ([vec![0; 256]], vec![0; 256]);
+    cpu::run(&p, &[], &mut [&mut want], 256).unwrap();
+    launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 256, 0);
+    assert_eq!(got[0], want);
+
     let make = |n: u32| {
         let mut p = Box::new(Program::<40000>::new());
         let (g, two, one) = (p.gid(), p.konst(2), p.konst(1));
@@ -303,6 +337,47 @@ fn barriere() {
         launch(&emit(p.code().unwrap()).unwrap(), block, &[], &mut got, 0, 256, 0);
         assert!(got == want, "{block} {group} {whole}");
     }
+
+    // Quanti cicli uno dentro l'altro si può: in fondo ci si aspetta, e a ogni giro di ognuno qualcuno salta la fine.
+    fn nest(p: &mut Program<1024>, deep: u32, v: R, g: R) {
+        let (one, three) = (p.konst(1), p.konst(3));
+        if deep == 16 {
+            let (two, half) = (p.konst(2), p.konst(256));
+            let mine = p.shl(g, two);
+            let yours = p.xor(mine, half);
+            p.store(0, mine, v);
+            p.barrier();
+            let w = p.load(0, yours);
+            let w = p.mad(v, three, w);
+            p.set(v, w);
+            return p.barrier();
+        }
+        let (n, zero, end, k) = (p.reg(), p.konst(0), p.konst(1 + deep / 14), p.konst(deep % 7));
+        p.set(n, zero);
+        p.begin_loop();
+        let stop = p.ge(n, end);
+        p.break_if(stop);
+        let next = p.add(n, one);
+        p.set(n, next);
+        nest(p, deep + 1, v, g);
+        let bits = p.shr(g, k);
+        let odd = p.and(bits, one);
+        p.next_if(odd);
+        let w = p.mad(v, three, next);
+        p.set(v, w);
+        p.end_loop();
+    }
+    let mut p = Box::new(Program::<1024>::new());
+    p.block = 128;
+    let (g, v, two) = (p.gid(), p.reg(), p.konst(2));
+    p.set(v, g);
+    nest(&mut p, 0, v, g);
+    let at = p.shl(g, two);
+    p.store(0, at, v);
+    let (mut got, mut want) = ([vec![0; 256]], vec![0; 256]);
+    cpu::run(&p, &[], &mut [&mut want], 256).unwrap();
+    launch(&emit(p.code().unwrap()).unwrap(), 128, &[], &mut got, 0, 256, 0);
+    assert_eq!(got[0], want);
 }
 
 /// Un indirizzo qualunque: fuori dai limiti si legge zero e non si scrive, uno storto vale per la

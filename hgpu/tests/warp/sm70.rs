@@ -187,7 +187,6 @@ const OTHERS: &[(&str, u128, &str, u128, Pace)] = &[
     ("nop", 0x918, "", 0, Fixed),
     ("bra", 0x947 | 7 << 87, "", f(34, 48), Stop),
     ("exit", 0x94d | 7 << 87, "", 0, Stop),
-    ("warpsync", 0x948 | 0xffff_ffff << 32 | 7 << 87, "", 0, Stop),
     ("bar", 0xb1d, "", 0, Stop),
     ("membar", 0x992, "", f(76, 3), Stop),
     ("cctl", 0x98f | 255 << 24, "", f(87, 4), Stop),
@@ -638,7 +637,7 @@ impl Warp {
         let (all, pc) = (team.on, team.pc);
         let on = all & self.yes(i.guard);
         assert!(i.reads.iter().chain(&i.writes).all(|r| *r >= PRED || *r < self.v.len()), "registri fuori dal numero chiesto");
-        assert!(i.guard == PT || !matches!(i.name, "bclear" | "bssy" | "bsync" | "break" | "nop" | "warpsync" | "bar" | "membar" | "cctl" | "uldc"));
+        assert!(i.guard == PT || !matches!(i.name, "bclear" | "bssy" | "bsync" | "break" | "nop" | "bar" | "membar" | "cctl" | "uldc"));
         let meet = i.get(16, 4);
         match i.name {
             "nop" => {}
@@ -667,7 +666,6 @@ impl Warp {
                 assert_eq!(off & !*who, 0, "{i}: chi se ne va non era atteso");
                 *who &= !off;
             }
-            "warpsync" => self.teams[t].wait = Some(16),
             "bra" if on == all => self.teams[t].pc = i.to,
             "bra" => {
                 if on != 0 {
@@ -710,18 +708,17 @@ impl Warp {
             _ => self.calc(i, on, m),
         }
         // Chi se ne va può essere l'ultimo che mancava.
-        if matches!(i.name, "bsync" | "break" | "exit" | "warpsync") {
-            for b in 0..17 {
+        if matches!(i.name, "bsync" | "break" | "exit") {
+            for b in 0..16 {
                 let here = self.teams.iter().filter(|t| t.wait == Some(b)).fold(0, |m, t| m | t.on);
-                let who = if b == 16 { self.alive } else { self.meets[b].map_or(0, |b| b.0) };
-                if here != 0 && here == who {
+                if here != 0 && self.meets[b].is_some_and(|(who, _)| who == here) {
                     let (wait, rest) = std::mem::take(&mut self.teams).into_iter().partition(|t| t.wait == Some(b));
                     self.teams = rest;
                     let wait: Vec<Team> = wait;
                     let mut one = wait.into_iter().reduce(|mut a, b| { a.join(b); a }).unwrap();
                     one.wait = None;
                     self.teams.push(one);
-                    self.meets.iter_mut().nth(b).into_iter().for_each(|b| *b = None);
+                    self.meets[b] = None;
                 }
             }
         }
