@@ -375,6 +375,10 @@ impl<H: Host, R: Regs> Hw<H, R> {
         if new {
             self.left(WAIT);
             self.io.w32(self.chan, !0);
+            // La fila resta vuota, e libera di andare.
+            self.io.w32(list + 0x88, 0);
+            self.set(list + 0x94, 1, 0);
+            self.until(WAIT, |h| h.io.r32(list + 0x8c) >> 15 & 1 == 0);
         }
     }
 
@@ -399,14 +403,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
     /// Prepara la fila delle code. La CPU dice fin dove ha scritto a `door`, nella sua finestra.
     pub fn queues(&mut self, door: u64) {
         if self.gen >= Ampere {
-            // Vuota, senza interruzioni, col campanello che suona; poi libera di andare.
+            // Senza interruzioni, e col campanello che suona.
             let list = self.main.list;
-            for (at, v) in [(0x88, 0), (0x98, 0), (0x100, !0), (0x140, !0), (0x148, !0)] {
-                self.io.w32(list + at, v);
+            for at in [0x100, 0x140, 0x148] {
+                self.io.w32(list + at, !0);
             }
             self.set(list + 0x300, 0, 1 << 31);
-            self.set(list + 0x94, 1, 0);
-            self.until(WAIT, |h| h.io.r32(list + 0x8c) >> 15 & 1 == 0);
             for q in [0x10, 0x14].map(|at| self.io.r32(list + at)).into_iter().filter(|q| q >> 31 != 0) {
                 for at in [0x108, 0x148, 0x170, 0x180] {
                     self.io.w32((q & 0x3ff_fc00) + at, !0);
