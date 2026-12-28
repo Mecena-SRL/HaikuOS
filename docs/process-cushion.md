@@ -73,6 +73,8 @@ layer, con una libreria di sistema scritta da noi ([compat-layer.md](compat-laye
 
 ## 5. Android: cosa è realistico
 
+**Superato il 28/12/2026:** Android gira dentro il cuscinetto Linux, senza VM ([android.md](android.md)). Sotto resta lo studio.
+
 | Pezzo | Cos'è | Realismo |
 |---|---|---|
 | APK | ZIP firmato con `classes.dex`, risorse, `lib/<abi>/*.so` | Leggerlo: alto (ZIP già in `office/`) |
@@ -139,7 +141,7 @@ con `Proc::win` ha le funzioni di Windows al posto delle chiamate di Linux.
 4. **Fatta:** app `.hlw` ([compat-layer.md](compat-layer.md) §0).
 5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
 6. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
-7. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
+7. Android: senza VM, piano in [android.md](android.md) (binder fatto).
 8. Windows: layer nativo, non VM (decisione di Ivan, 21/12/2026).
 
 ## 8. Da verificare
