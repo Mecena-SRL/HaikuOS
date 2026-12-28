@@ -2655,6 +2655,9 @@ impl Desk {
 
     /// Passa dal Cestino, così valgono gli stessi divieti (file di sistema, app).
     fn elimina(&mut self, f: Id) -> bool {
+        if self.fs.exists(f) && self.fs.si_scrive(f) {
+            return self.fs.togli(f).map_err(|e| self.notify(AppKind::Files, "Non eliminato", e)).is_ok();
+        }
         let via = self.fs.exists(f) && (self.fs.nel_cestino(f) || self.fs.trash_it(f).is_ok()) && self.fs.bloccato(f).is_none();
         if via {
             self.fs.remove(f);

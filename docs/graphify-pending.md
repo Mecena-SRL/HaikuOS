@@ -685,7 +685,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 «Manda a…» con la persona: menu di sistema in `desk/src/apps/iso.rs` (op 8), `messaggi_dati::persone/share_to`, `apps/messages.rs`.
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
+- `desk/src/chiavette.rs` (nuovo): File scrive sulle chiavette (copia a pezzi in `Fs::arrivi`, cartelle, rinomina, elimina, «Espelli») tramite `Servizio`; `x86/kernel/src/usbvol.rs`: un volume aperto per volta in scrittura (`Slot`).
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+2026-12-28 ISO: microcodice non più doppio in inst.tgz (installer lo scrive dalla memoria); `limite` in mkiso.sh, workflow iso.yml sulle PR.
+- 2026-12-28 Testo: `apps/testocore/src/col.rs` (Tab e caratteri larghi), comandi di Kate, `Aperto` per i colori su più righe, barra di scorrimento; elenco in `docs/testo.md`.
+- IOMMU per i driver isolati: `iommu::confine`, `driver::avvia(.., rischio)`, `test-driver.sh` su q35 + intel-iommu.
 - apps/wl (driver wl nel processo dei driver: dati, alto, SIGILLA; elfload load_aligned)
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
