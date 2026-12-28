@@ -618,3 +618,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.
 - 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
+- Chiavette NTFS/ext in `x86/kernel/src/usbvol.rs`; scrittura a pezzi in `fs/vol` e `fatfs/src/rw.rs`; `apps/disks/src/vols.rs`.
