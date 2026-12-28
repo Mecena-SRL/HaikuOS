@@ -187,7 +187,7 @@ pub unsafe fn draw(h: usize, text: &[u16], r: &mut Rect, how: u32, tab: i32) -> 
 fn metrics(s: &mut State, f: &Face) -> ([i32; 11], u8) {
     let (ave, max) = (s.fonts.average(f), s.fonts.adv(f, 'W' as u32));
     let inner = (f.asc + f.desc - f.px).max(0);
-    ([f.asc + f.desc, f.asc, f.desc, inner, 0, ave, max, if f.bold { 700 } else { 400 }, 0, 96, 96], if f.file == 1 { 0x36 } else { 0x27 })
+    ([f.asc + f.desc, f.asc, f.desc, inner, 0, ave, max, if f.bold { 700 } else { 400 }, 0, 96, 96], if f.file == 1 || s.fonts.near(f).is_some_and(|d| d.mono) { 0x36 } else { 0x27 })
 }
 
 unsafe fn outline(h: usize, n: u32, to: *mut u8, wide: bool) -> u32 {
@@ -382,7 +382,7 @@ w! {
     fn GetFontUnicodeRanges(_h: usize, _p: *mut u8) -> u32 { 0 }
     fn GetTextCharset(_h: usize) -> i32 { 0 }
     fn GetKerningPairsW(_h: usize, _n: u32, _p: *mut u8) -> u32 { 0 }
-    fn AddFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
+    fn AddFontResourceExW(p: *const u16, _f: u32, _r: usize) -> i32 { let p = units(p).to_vec(); st(|s| s.fonts.add(&p)) as i32 }
     fn RemoveFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
 
     fn ExtTextOutW(h: usize, x: i32, y: i32, how: u32, r: *const Rect, t: *const u16, n: u32, dx: *const i32) -> i32 {
@@ -451,32 +451,41 @@ w! {
     fn EnumFontFamiliesW(h: usize, face: *const u16, f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize) -> i32 { let mut l = [0u8; 92]; copy(units(face), l.as_mut_ptr().add(28) as *mut u16, 32); EnumFontFamiliesExW(h, &l, f, arg, 0) }
     fn EnumFontFamiliesExW(_h: usize, l: *const [u8; 92], f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize, _x: u32) -> i32 {
         let want = lower(units(l.cast::<u16>().add(14)));
+        // Nome, forma, peso, inclinato: di ogni famiglia uno solo, o tutti quelli della famiglia chiesta.
+        let mut all: Vec<(Vec<u16>, u8, u32, bool)> = Vec::new();
+        for (n, pitch) in FAMILIES {
+            all.push((n.encode_utf16().collect(), pitch, 400, false));
+            if pitch == 0x22 && !want.is_empty() { all.push((n.encode_utf16().collect(), pitch, 700, false)); }
+        }
+        st(|s| for (n, v) in s.fonts.own() {
+            all.extend(v.iter().take(if want.is_empty() { 1 } else { v.len() }).map(|d| (n.clone(), if d.mono { 0x31 } else { 0x22 }, d.weight, d.italic)));
+        });
+        all.retain(|f| want.is_empty() || want == lower(&f.0));
         let mut r = 1;
-        for (name, pitch) in FAMILIES {
-            let n: Vec<u16> = name.encode_utf16().collect();
-            if !want.is_empty() && want != lower(&n) {
-                continue;
-            }
+        for (n, pitch, weight, tilt) in all {
+            let bold = weight >= 600;
             // `ENUMLOGFONTEXW`: il carattere, poi nome intero, stile e scrittura.
             let mut e = [0u8; 348];
             e[..4].copy_from_slice(&16i32.to_le_bytes());
             e[4..8].copy_from_slice(&7i32.to_le_bytes());
-            e[16..20].copy_from_slice(&400i32.to_le_bytes());
+            e[16..20].copy_from_slice(&weight.to_le_bytes());
+            e[20] = tilt as u8;
             e[27] = pitch;
-            for (k, c) in n.iter().enumerate() {
+            for (k, c) in n.iter().take(31).enumerate() {
                 [28, 92].into_iter().for_each(|o| e[o + 2 * k..o + 2 * k + 2].copy_from_slice(&c.to_le_bytes()));
             }
-            for (o, t) in [(220, "Regular"), (284, "Western")] {
+            for (o, t) in [(220, ["Regular", "Italic", "Bold", "Bold Italic"][2 * bold as usize + tilt as usize]), (284, "Western")] {
                 t.bytes().enumerate().for_each(|(k, c)| e[o + 2 * k] = c);
             }
             let mut m = [0u8; 104];
-            for (k, v) in [16, 13, 3, 3, 0, 7, 14, 400, 0, 96, 96].into_iter().enumerate() {
+            for (k, v) in [16, 13, 3, 3, 0, 7, 14, weight as i32, 0, 96, 96].into_iter().enumerate() {
                 m[4 * k..4 * k + 4].copy_from_slice(&i32::to_le_bytes(v));
             }
             // Com'è fatto (dritto, il suo quadrato), e che scritture sa: latino, greco, cirillico.
-            for (o, v) in [(60, 0x40), (64, 2048), (68, 2478), (72, 1000), (76, 0x2000_028F), (92, 0x1F)] {
+            for (o, v) in [(60, if bold { 0x20 } else { 0x40 * !tilt as i32 } | tilt as i32), (64, 2048), (68, 2478), (72, 1000), (76, 0x2000_028F), (92, 0x1F)] {
                 m[o..o + 4].copy_from_slice(&i32::to_le_bytes(v));
             }
+            m[52] = tilt as u8;
             m[55] = pitch & 0xF0 | 6 | (pitch & 3 == 2) as u8;
             r = f(e.as_ptr(), m.as_ptr(), 4, arg);
             if r == 0 {

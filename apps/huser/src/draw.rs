@@ -151,6 +151,8 @@ pub struct Pen<'a> {
     pub rop: u8,
     /// Origine dei disegni ripetuti.
     pub org: (i32, i32),
+    /// In un'immagine a 32 bit si segna anche quanto ogni punto è coperto.
+    pub keep: bool,
 }
 
 impl Pen<'_> {
@@ -164,7 +166,7 @@ impl Pen<'_> {
                 // SAFETY: `clip` è dentro la superficie.
                 unsafe {
                     if let (Ink::Solid(c), 32, 13) = (ink, self.s.bpp, self.rop) {
-                        core::slice::from_raw_parts_mut((self.s.row(y) as *mut u32).add(r.l as usize), r.w() as usize).fill(*c);
+                        core::slice::from_raw_parts_mut((self.s.row(y) as *mut u32).add(r.l as usize), r.w() as usize).fill(if self.keep { *c | 0xFF00_0000 } else { *c });
                         continue;
                     }
                     for x in r.l..r.r {
@@ -200,8 +202,8 @@ impl Pen<'_> {
                     // SAFETY: come sopra.
                     unsafe {
                         if self.rop == 13 {
-                            let d = if a == 255 { 0 } else { self.s.get(x, y) };
-                            self.s.set(x, y, over(d, c | 0xFF00_0000, a) & 0xFF_FFFF);
+                            let d = if a == 255 { 0 } else if self.keep { self.s.raw(x, y) } else { self.s.get(x, y) };
+                            self.s.set(x, y, over(d, c | 0xFF00_0000, a) & if self.keep { !0 } else { 0xFF_FFFF });
                         } else if a >= 128 {
                             self.s.set(x, y, rop2(self.rop, c, self.s.get(x, y)));
                         }

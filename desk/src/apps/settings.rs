@@ -6,7 +6,8 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::desk::ease;
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -32,60 +33,74 @@ pub enum Pane {
     Windows,
     Keys,
     Display,
+    Sound,
     Alerts,
     Privacy,
     Security,
     Updates,
     Network,
+    Bluetooth,
     Messages,
     Disks,
     Apps,
-    Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 16] = [
+const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
     (Pane::Dock, Sym::Dock, "Orizzonte", "Barra, Indice, fogli aperti"),
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
-    (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
+    (Pane::Keys, Sym::Keyboard, "Tasti", "Mouse e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
+    (Pane::Sound, Sym::Volume, "Suono", "Volume, uscita e microfono"),
     (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
     (Pane::Privacy, Sym::Control, "Permessi", "Cosa possono fare le app"),
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
+    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere e mouse senza filo"),
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
-    (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 16] = [
+pub const PANE_WORDS: [&str; 17] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi",
-    "schermo testo carattere dimensione forma telefono tablet console risoluzione",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella ripetizione ripeti attesa",
+    "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
+    "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
-    "password persone utenti sicurezza",
-    "aggiornamenti sistema versione lingua",
+    "password persone utenti sicurezza blocco blocca schermo inattività",
+    "aggiornamenti sistema versione lingua fuso orario data ora",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
+    "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
-    "avanzate configuratore",
 ];
 
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
 pub fn pane_names() -> impl Iterator<Item = &'static str> {
     PANES.iter().map(|p| p.2)
+}
+
+/// Dopo quanto lo schermo si blocca da solo, in minuti.
+/// «Modifica» dell'indirizzo di una scheda: `MANO` + riga.
+const MANO: u16 = 650;
+const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
+
+/// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
+fn allarga(c: Rect, area: Rect) -> Rect {
+    let l = (c.x - area.x - 170).clamp(0, 200);
+    Rect::new(c.x - l, c.y, c.w + l, c.h)
 }
 
 /// Atmosfere (docs/carta-e-luce.md §3): luce, accento e sfondo insieme.
@@ -148,7 +163,8 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale"; Keys tasto_ritardo "Attesa prima di ripetere"; Keys tasto_frequenza "Velocità di ripetizione"; Alerts muti "Biglietti per app"; Updates citta "Fuso orario";
+    Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
 }
@@ -199,8 +215,17 @@ const MARK: u16 = 1103;
 const FOUND: u16 = 4000;
 /// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
 const LUCI: u16 = 2200;
+/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini.
+const BT: u16 = 2100;
+/// Suono: uscita automatica e poi le uscite, da 50 lo stesso per il microfono.
+const SUONO: u16 = 1200;
+const SUONO_IN: u16 = SUONO + 50;
 
 pub struct Settings {
+    /// Ciò che si sta muovendo (id dell'interruttore, 0 = il pannello che entra) e da quando.
+    moto: Option<(u16, u32)>,
+    /// Il fuoco si è appena mosso: il disegno scorre per mostrarlo (se no la rotella resta libera).
+    segui: bool,
     pub pane: Pane,
     /// Riga scelta nell'elenco del telefono a tasti.
     tsel: usize,
@@ -219,6 +244,8 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
+    /// La scheda di cui si scrive l'indirizzo (in `pw`), e se la riga non si capiva.
+    mano: Option<(String, bool)>,
     /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
     /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
@@ -260,6 +287,11 @@ pub struct Settings {
     radio: Option<(u32, Option<bool>)>,
     /// La rete collegata com'è disegnata.
     wifi: (bool, Option<crate::wifi::Stato>),
+    /// Il Bluetooth com'è disegnato, e l'abbinato di cui «Dimentica» aspetta la conferma.
+    bt: (bool, Option<crate::bluetooth::Stato>),
+    bt_via: Option<crate::bluetooth::Id>,
+    /// Il volume e le porte del suono come sono disegnati.
+    suono: (i32, Vec<crate::porte::Porta>),
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -402,13 +434,16 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None) }
+        Settings { moto: None, segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()), mano: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
     /// cambio, così verbi e ☰ sono già giusti prima del disegno.
     /// La radio ha finito, o la rete è cambiata da sola? Vero se c'è da ridisegnare.
     fn radio_tick(&mut self) -> bool {
+        if !self.home && self.pane == Pane::Bluetooth && (crate::bluetooth::acceso(), crate::bluetooth::stato()) != self.bt {
+            return true;
+        }
         let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && (crate::wifi::acceso(), crate::wifi::stato()) != self.wifi };
         let Some(r) = crate::wifi::esito(id) else { return false };
         self.radio = None;
@@ -449,7 +484,7 @@ impl Settings {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
         (self.vpn_via, self.vpn_err) = (false, "");
-        self.rete = None;
+        (self.rete, self.mano) = (None, None);
         self.kbd |= !mark.is_empty();
         self.da = None;
         self.q.set("");
@@ -480,9 +515,12 @@ impl Settings {
 
     /// Comandi di navigazione, poi le scelte.
     fn act(&mut self, cx: &mut Ctx, id: u16) {
+        let naviga = matches!(id, ALL | FOUND..) || (1000..1000 + PANES.len() as u16).contains(&id);
+        self.moto = Some((if naviga { 0 } else { id }, cx.now_ms));
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL => (self.home, self.scroll) = (true, 0),
+            // Tornando all'apertura le frecce ripartono dalla categoria lasciata, come in KDE.
+            ALL => (self.home, self.scroll, self.sel, self.segui) = (true, 0, self.pane as usize, true),
             SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
@@ -622,6 +660,37 @@ impl Settings {
                 }
                 return;
             }
+            BT..=2199 => {
+                use crate::bluetooth as b;
+                let s = b::stato().unwrap_or_default();
+                let via = self.bt_via.take();
+                match id - BT {
+                    0 => b::accendi(!b::acceso()),
+                    1 => b::cerca(),
+                    n @ (2 | 3) => b::rispondi(n == 2),
+                    n @ 10..=39 => {
+                        if let Some(d) = s.abbinati.get(n as usize - 10) {
+                            if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
+                        }
+                    }
+                    n @ 80.. => {
+                        if let Some(d) = s.abbinati.get(n as usize - 80) {
+                            b::collega(&d.id);
+                        }
+                    }
+                    n => {
+                        if let Some(d) = s.vicini.get((n as usize).wrapping_sub(40)) {
+                            b::abbina(&d.id);
+                        }
+                    }
+                }
+                return;
+            }
+            SUONO..=1299 => {
+                use crate::porte as s;
+                let (entra, k) = (id >= SUONO_IN, (id - SUONO) as usize % 50);
+                return s::scegli(entra, self.suono.1.iter().filter(|q| q.ingresso == entra).nth(k.wrapping_sub(1)));
+            }
             603 => {
                 crate::wifi::accendi(!crate::wifi::acceso());
                 (self.rete, self.esito) = (None, String::new());
@@ -634,8 +703,29 @@ impl Settings {
                 return;
             }
             600 | 601 => return,
+            MANO..=659 => {
+                if let Some(s) = crate::net::schede().get((id - MANO) as usize) {
+                    self.pw.set(&crate::net::manuale(&s.nome).map_or(String::new(), |m| m.riga()));
+                    (self.mano, self.rete) = (Some((s.nome.clone(), false)), None);
+                    // Il fuoco va sul campo appena aperto, se no i tasti restano alla riga cliccata.
+                    self.mark = "Indirizzo a mano";
+                }
+                return;
+            }
+            604 => {
+                let Some((nome, _)) = self.mano.take() else { return };
+                let m = crate::net::Mano::leggi(&self.pw.text);
+                if m.is_none() && !self.pw.text.trim().is_empty() {
+                    self.mano = Some((nome, true));
+                } else {
+                    crate::net::set_manuale(&nome, m);
+                    self.pw.set("");
+                }
+                return;
+            }
             n if (2000..2100).contains(&n) => {
-                self.rete = Some((n - 2000) as usize);
+                (self.rete, self.mano) = (Some((n - 2000) as usize), None);
+                self.mark = "Password della rete";
                 self.pw.set("");
                 self.esito.clear();
                 return;
@@ -707,6 +797,20 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            182 => c.naturale = !c.naturale,
+            200..=207 => c.muti ^= 1 << (id - 200),
+            210..=213 => c.tasto_ritardo = 250 * (id - 209) as u32,
+            214..=216 => c.tasto_frequenza = 10 * (id - 213) as u32,
+            220 | 221 => {
+                let n = haiku_orologio::CITIES.len() as u32;
+                c.citta = (c.citta + if id == 221 { 1 } else { n - 1 }) % n;
+            }
+            222..=227 => {
+                const PASSI: [i32; 6] = [-86_400, 86_400, -3600, 3600, -60, 60];
+                haiku_orologio::SHIFT.fetch_add(PASSI[(id - 222) as usize], core::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
@@ -727,6 +831,9 @@ impl Settings {
             103 => c.magnify = 100 + v * 100 / 1000,
             101 => c.dock_size = 32 + v * 48 / 1000,
             102 => c.text_pct = 100 + v * 100 / 1000,
+            104 => return (cx.media.volume, cx.media.muto) = (v, 0),
+            105 => return *cx.brightness = 150 + v * 850 / 1000,
+            106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -747,7 +854,7 @@ impl Settings {
     /// Le frecce passano da qui; prende il fuoco se è la voce cercata.
     fn voce(&mut self, r: Rect, label: &str) {
         if self.mark == label {
-            (self.focus, self.mark) = (Some(self.rows.len()), "");
+            (self.focus, self.mark, self.segui) = (Some(self.rows.len()), "", true);
         }
         self.rows.push(r);
     }
@@ -776,6 +883,12 @@ impl Settings {
         let q = Rect::new(r.x, r.y + (r.h - 28) / 2, r.w, 28);
         let parole: Vec<&str> = opts.iter().map(|o| o.0).collect();
         let sel = opts.iter().position(|o| o.2).unwrap_or(opts.len());
+        // Finestra stretta: un pulsante con la scelta di adesso, che passa alla successiva.
+        if parole.len() > 1 && parole.iter().map(|t| p.text_w(cx.th.fs, t) + 12).sum::<i32>() > r.w {
+            let b = Rect::new(r.r() - 120.min(r.w), q.y + 1, 120.min(r.w), 26);
+            ui::button(p, b, parole[sel.min(parole.len() - 1)], false, cx.th);
+            return self.hit(b, opts[(sel + 1) % opts.len()].1, false);
+        }
         for (z, o) in ui::segmenti(p, q, &parole, sel, cx.mouse, cx.th).into_iter().zip(opts) {
             self.hit(z, o.1, o.2);
         }
@@ -783,8 +896,17 @@ impl Settings {
 
     fn toggle_at(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, on: bool, id: u16) {
         let tr = Rect::new(r.r() - 40, r.y, 40, r.h);
-        ui::toggle(p, tr, on, cx.th);
+        let t = self.passo(cx, id);
+        ui::toggle_moto(p, tr, on, t, cx.th);
         self.hit(tr, id, on);
+    }
+
+    /// A che punto è il movimento di `id` (0..=1024); con «Fermo» è subito arrivato.
+    fn passo(&self, cx: &Ctx, id: u16) -> i32 {
+        match self.moto {
+            Some((m, t0)) if m == id && cx.cfg.anim_ms > 0 => ease((cx.now_ms.wrapping_sub(t0) * 1024 / cx.cfg.anim_ms).min(1024) as i32, false),
+            _ => 1024,
+        }
     }
 
     /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
@@ -957,6 +1079,30 @@ impl Settings {
             }
             y = sotto;
         } else {
+            // Suggerimenti: solo quando qualcosa non va, con il bottone che porta alla cura.
+            let mut sug: Vec<(&str, String, Pane)> = Vec::new();
+            if matches!(self.updates.status, Status::Available(_) | Status::Ready(_)) {
+                sug.push(("Aggiornamento pronto", updates::describe(&self.updates.status), Pane::Updates));
+            }
+            if crate::net::schede().iter().all(|s| s.ip == [0; 4]) {
+                sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), Pane::Network));
+            }
+            let vecchie = cx.fs.prunable();
+            if vecchie >= 50 {
+                sug.push(("Versioni vecchie da togliere", format!("{vecchie} occupano spazio"), Pane::Disks));
+            }
+            if !sug.is_empty() {
+                let rh = gruppo::alta(&th);
+                let g = gruppo::riquadro(p, area.x, y, area.w, sug.len() as i32, rh, &th);
+                for (k, (l, sub, pn)) in sug.iter().enumerate() {
+                    let r = Rect::new(area.x, g.y + k as i32 * rh, area.w, rh);
+                    let c = gruppo::riga(p, cx.icons, r, &Riga::new(*l, sub.as_str()).fine(Fine::Posto(96)), &th);
+                    let b = Rect::new(c.r() - 96, c.y + (c.h - 26) / 2, 96, 26);
+                    ui::button(p, b, "Risolvi", true, &th);
+                    self.hit(b, 1000 + *pn as u16, false);
+                }
+                y = g.b() + 14;
+            }
             let (tw_min, h) = if small { (180, th.row_h + 18) } else { (200, 40 + th.fs + th.fs_small + 28) };
             let cols = ((area.w + 14) / (tw_min + 14)).max(1);
             self.cols = cols as usize;
@@ -965,7 +1111,8 @@ impl Settings {
                 let tr = Rect::new(area.x + (i as i32 % cols) * (tw + 14), y + (i as i32 / cols) * (h + 14), tw, h);
                 self.rows.push(tr);
                 let on = self.kbd && self.sel == i;
-                p.rrect(tr, 6, if on { th.accent } else { th.sel_soft });
+                let caldo = [0, 14, 28][p.tocco(tr) as usize];
+                p.rrect(tr, 6, if on { th.accent } else { mix(th.sel_soft, th.text, caldo) });
                 let (ink, ink2) = if on { (rgb(0xFFFFFF), rgb(0xFFFFFF)) } else { (th.text, th.text2) };
                 // Tessera piena del pigmento della famiglia (manuale di design, 2ª ed.) col segno sopra.
                 let pig = rgb(if th.dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0x93A0B2] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0x5A6A80] }[i % 5]);
@@ -1025,24 +1172,6 @@ impl Settings {
                 for k in 0..8 {
                     self.quick(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), k);
                 }
-                // Suggerimenti: solo quando qualcosa non va, con il bottone che porta alla cura.
-                let mut sug: Vec<(&str, String, u16)> = Vec::new();
-                if crate::net::schede().is_empty() {
-                    sug.push(("Nessuna rete", "Il sistema non ha un indirizzo".into(), 1000 + Pane::Network as u16));
-                }
-                let vecchie = cx.fs.prunable();
-                if vecchie > 0 {
-                    sug.push(("Versioni vecchie da togliere", format!("{vecchie} occupano spazio"), 1000 + Pane::Disks as u16));
-                }
-                if !sug.is_empty() {
-                    let g = group!(sug.len() as i32);
-                    for (k, (l, sub, id)) in sug.iter().enumerate() {
-                        let c = line!(g, k as i32, l, sub);
-                        let b = Rect::new(c.r() - 90.min(c.w), c.y + (c.h - 26) / 2, 90.min(c.w), 26);
-                        ui::button(p, b, "Risolvi", true, &th);
-                        self.hit(b, *id, false);
-                    }
-                }
             }
             Pane::Appearance => {
                 let (w, h) = cards(3);
@@ -1082,7 +1211,7 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
                 let c = line!(g, 0, "Barre e isole", "In alto e in basso");
-                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                self.choice(p, cx, allarga(c, area), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto", 40);
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
                 let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto", 40);
@@ -1094,34 +1223,45 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
             }
             Pane::Dock => {
-                let g = group!(4);
-                let c = line!(g, 0, "Posizione", "");
+                // Come KDE: si vedono solo le voci che valgono per la posizione scelta.
+                let oriz = cfg.dock == DockPos::Horizon;
                 let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
-                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Orizzonte", 28, cfg.dock == DockPos::Horizon), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
-                let c = line!(g, 1, "Staccato dai bordi", "Barra fluttuante con margine", 40);
-                self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
-                let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro", 40);
-                self.toggle_at(p, cx, c, cfg.dock_start, 71);
-                let c = line!(g, 3, "Dimensione", "");
-                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
-                let g = group!(2);
-                let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore", 40);
-                self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = line!(g, 1, "Quanto ingrandire", "");
-                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
+                let g = group!(1 + i32::from(bottom) + 2 * i32::from(!oriz));
+                let mut k = 0;
+                let c = line!(g, k, "Posizione", "");
+                self.choice(p, cx, allarga(c, area), &[("Orizzonte", 28, oriz), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
+                if bottom {
+                    k += 1;
+                    let c = line!(g, k, "Staccato dai bordi", "Barra fluttuante con margine", 40);
+                    self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
+                }
+                if !oriz {
+                    let c = line!(g, k + 1, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro", 40);
+                    self.toggle_at(p, cx, c, cfg.dock_start, 71);
+                    let c = line!(g, k + 2, "Dimensione", "");
+                    self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
+                    let g = group!(2);
+                    let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore", 40);
+                    self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
+                    let c = line!(g, 1, "Quanto ingrandire", "");
+                    self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
+                }
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
-                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
-                let g = group!(5);
-                let c = line!(g, 4, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app", 40);
-                self.toggle_at(p, cx, c, cfg.nomi, 92);
-                let c = line!(g, 0, "Indicatore dei fogli aperti", "");
-                self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
-                let c = line!(g, 1, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento", 40);
-                self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
-                let c = line!(g, 2, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app", 40);
-                self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
-                let c = line!(g, 3, "Cestino nella barra", "", 40);
+                self.choice(p, cx, allarga(c, area), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
+                let g = group!(if oriz { 2 } else { 4 });
+                if oriz {
+                    let c = line!(g, 0, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app", 40);
+                    self.toggle_at(p, cx, c, cfg.nomi, 92);
+                } else {
+                    let c = line!(g, 0, "Indicatore dei fogli aperti", "");
+                    self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
+                    let c = line!(g, 2, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento", 40);
+                    self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
+                    let c = line!(g, 3, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app", 40);
+                    self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
+                }
+                let c = line!(g, 1, "Cestino nella barra", "", 40);
                 self.toggle_at(p, cx, c, cfg.dock_trash, 78);
                 p.text_fit(area.x + 4, y, th.fs_small, "Trascina un'icona della barra per riordinarla, fuori per toglierla", th.text2, area.w - 8, Weight::Regular);
                 y += th.fs + 12;
@@ -1162,9 +1302,20 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Keys => {
-                let g = group!(1);
+                let g = group!(3);
                 let c = line!(g, 0, "Mano", "Con la sinistra i tasti del mouse si scambiano");
                 self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
+                let c = line!(g, 1, "Velocità del puntatore", "");
+                self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
+                let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
+                self.toggle_at(p, cx, c, cfg.naturale, 182);
+                let g = group!(2);
+                let c = line!(g, 0, "Attesa prima di ripetere", "Tenendo giù un tasto");
+                let r = cfg.tasto_ritardo;
+                self.choice(p, cx, c, &[("Breve", 210, r <= 250), ("Media", 211, r == 500), ("Lunga", 212, r == 750), ("Molto lunga", 213, r >= 1000)]);
+                let c = line!(g, 1, "Velocità di ripetizione", "");
+                let f = cfg.tasto_frequenza;
+                self.choice(p, cx, c, &[("Lenta", 214, f <= 10), ("Media", 215, f == 20), ("Veloce", 216, f >= 30)]);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1183,24 +1334,45 @@ impl Settings {
                 }
             }
             Pane::Display => {
-                let g = group!(5);
+                let g = group!(6);
                 let c = line!(g, 0, "Risoluzione", "");
                 let s = format!("{} × {} {}", cx.screen.0, cx.screen.1, tr("punti"));
                 let sw = p.text_w(th.fs, &s);
                 p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
-                let c = line!(g, 1, "Forma", cx.forma.nome());
+                let c = line!(g, 1, "Luminosità", "");
+                self.slider(p, cx, c, (*cx.brightness - 150) * 1000 / 850, &format!("{}%", *cx.brightness / 10), 105);
+                let c = line!(g, 2, "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
-                let c = line!(g, 2, "Dimensione del testo", "");
+                let c = line!(g, 3, "Dimensione del testo", "");
                 self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
-                line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata", 0);
-                let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti", 40);
+                line!(g, 4, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata", 0);
+                let c = line!(g, 5, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti", 40);
                 self.toggle_at(p, cx, c, cfg.barra, 84);
             }
             Pane::Updates => {
                 let g = group!(1);
                 let c = line!(g, 0, "Lingua", "");
                 self.lingua(p, cx, c);
+                let g = group!(4);
+                let c = line!(g, 0, "Fuso orario", haiku_orologio::qui().land);
+                let w = c.w.min(200);
+                let (meno, piu) = (Rect::new(c.r() - w, c.cy() - 13, 28, 26), Rect::new(c.r() - 28, c.cy() - 13, 28, 26));
+                ui::button(p, meno, "<", false, &th);
+                ui::button(p, piu, ">", false, &th);
+                p.text_fit(meno.r() + 8, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, haiku_orologio::CITIES[cfg.citta as usize].name, th.text, w - 72, Weight::Regular);
+                self.hit(meno, 220, false);
+                self.hit(piu, 221, false);
+                let t = cx.time;
+                let ora = [("Giorno", format!("{}/{}/{}", t.day, t.month, t.year), 222), ("Ora", format!("{:02}", t.hour), 224), ("Minuti", format!("{:02}", t.min), 226)];
+                for (i, (nome, v, id)) in ora.into_iter().enumerate() {
+                    let c = line!(g, i as i32 + 1, nome, &v, 80);
+                    for (k, segno) in ["−", "+"].iter().enumerate() {
+                        let b = Rect::new(c.r() - 62 + 34 * k as i32, c.cy() - 13, 28, 26);
+                        ui::button(p, b, segno, false, &th);
+                        self.hit(b, id + k as u16, false);
+                    }
+                }
                 // Isola degli aggiornamenti: versione, stato, un solo verbo per stato, ritorno indietro.
                 let slots = self.updates.slots();
                 let g = group!(4);
@@ -1234,6 +1406,10 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
+                let g = group!(1);
+                let c = line!(g, 0, "Blocca lo schermo dopo", if cx.has_password { "Senza toccare niente" } else { "Vale quando c'è una password" });
+                let v: Vec<(&str, u16, bool)> = BLOCCHI.iter().enumerate().map(|(i, b)| (b.0, 183 + i as u16, cfg.blocco == b.1)).collect();
+                self.choice(p, cx, c, &v);
                 let g = group!(2);
                 let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
                 line!(g, 0, "Password di accesso", st, 0);
@@ -1251,6 +1427,41 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.pw_online, 620);
                 y = gruppo::nota(p, area.x, y, area.w, "Acceso: escono solo i primi 5 caratteri dell'impronta di ogni password (mai la password) verso api.pwnedpasswords.com.", &th);
             }
+            Pane::Sound => {
+                use crate::porte as s;
+                self.suono = (cx.media.volume, s::porte());
+                let (volume, porte) = self.suono.clone();
+                let g = group!(1);
+                let c = line!(g, 0, "Volume", "");
+                self.slider(p, cx, c, volume, &format!("{}%", volume.clamp(0, 1000) / 10), 104);
+                for (entra, nome, id) in [(false, "Uscita", SUONO), (true, "Microfono", SUONO_IN)] {
+                    let v: Vec<_> = porte.iter().filter(|q| q.ingresso == entra).take(48).collect();
+                    y = gruppo::titolo(p, area.x, y, area.w, nome, &th);
+                    if v.is_empty() {
+                        let g = group!(1);
+                        line!(g, 0, if entra { "Nessun microfono" } else { "Nessuna scheda audio" }, "Appena si collega, compare qui", 0);
+                        continue;
+                    }
+                    let (auto, come) = if entra { ("Automatico", "Quello del computer o USB; quello delle cuffie Bluetooth se non ce n'è un altro") } else { ("Automatica", "Le cuffie appena ci sono, se no gli altoparlanti") };
+                    let mut righe = vec![Riga::new(auto, come).segno(Segno::Sym(Sym::Sliders)).scelta(s::voluta(entra).is_none())];
+                    righe.extend(v.iter().map(|q| {
+                        let (nome, vera) = q.nome();
+                        let r = Riga::new(nome, q.nota()).segno(Segno::Sym(q.segno())).scelta(s::scelta(q));
+                        let r = if vera { r.vera() } else { r };
+                        match (q.collegata, q.usata) {
+                            (false, _) => r.fine(Fine::Pillole(vec![(tr("Non collegato").into(), th.text2)])),
+                            (_, true) => r.fine(Fine::Pillole(vec![(tr("In uso").into(), th.accent)])),
+                            _ => r,
+                        }
+                    }));
+                    let (zone, giu) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &righe, &th);
+                    y = giu;
+                    for (k, (r, _)) in zone.into_iter().enumerate() {
+                        self.rows.push(r);
+                        self.hit(r, id + k as u16, righe[k].scelto());
+                    }
+                }
+            }
             Pane::Alerts => {
                 let g = group!(3);
                 let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto", 40);
@@ -1259,6 +1470,13 @@ impl Settings {
                 let q = cfg.quiet;
                 self.choice(p, cx, c, &[("No", 190, q == 0), ("22-7", 191, q == 1), ("21-8", 192, q == 2), ("23-6", 193, q == 3)]);
                 line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs), 0);
+                // Chi può mettere un biglietto sullo schermo; spente, restano nell'elenco.
+                y = gruppo::titolo(p, area.x, y, area.w, "Biglietti per app", &th);
+                let g = group!(crate::desk::SUBITO.len() as i32);
+                for (i, a) in crate::desk::SUBITO.iter().enumerate() {
+                    let c = line!(g, i as i32, a.name(), "", 40);
+                    self.toggle_at(p, cx, c, cfg.muti & 1 << i == 0, 200 + i as u16);
+                }
             }
             Pane::Network => {
                 let schede = crate::net::schede();
@@ -1275,7 +1493,27 @@ impl Settings {
                         if let Some(d) = sc.dns {
                             sub = format!("{sub} · DNS {}", crate::net::ip(d));
                         }
-                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Scheda", &format!("{} · {sub}", sc.nome));
+                        if sc.ip == [0; 4] {
+                            sub = String::from("nessun indirizzo");
+                        }
+                        let a_mano = crate::net::manuale(&sc.nome).is_some();
+                        let testo = format!("{} · {sub}{}", sc.nome, if a_mano { " · a mano" } else { "" });
+                        let c = self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), if sc.mano { 96 } else { 0 }, "Scheda", &testo);
+                        if sc.mano {
+                            let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                            ui::button(p, b, "Modifica", false, &th);
+                            self.hit(b, MANO + k as u16, false);
+                        }
+                    }
+                    if let Some((nome, errore)) = self.mano.clone() {
+                        let g = group!(1);
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        let nota = if errore { "non si capisce" } else { "vuoto = automatico" };
+                        let c = self.row(p, cx, row, (area.w / 2).max(286), "Indirizzo a mano", &format!("{nome} · {}", crate::lang::tr(nota)));
+                        let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                        self.pw.campo(p, Rect::new(c.x, b.y, b.x - 8 - c.x, 26), "IP/24 router DNS", false, true, cx.th);
+                        ui::button(p, b, "Applica", true, &th);
+                        self.hit(b, 604, false);
                     }
                 }
                 // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
@@ -1384,14 +1622,6 @@ impl Settings {
                     let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * N_VIE + i) as u16, s.0 == ora)).collect();
                     // Cinque scelte: la zona si allarga verso l'etichetta, se c'è posto.
                     let largo = (area.w - c.w - 200).clamp(0, 134);
-                    // Finestra stretta (480×272, telefono): un pulsante con la scelta di adesso, che passa alla dopo.
-                    if c.w + largo < 300 {
-                        let i = ora as usize;
-                        let b = Rect::new(c.r() - 110.min(c.w), c.cy() - 13, 110.min(c.w), 26);
-                        ui::button(p, b, crate::vie::SCELTE[i].1, false, &th);
-                        self.hit(b, VIE + (k * N_VIE + (i + 1) % N_VIE) as u16, false);
-                        continue;
-                    }
                     self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
                 }
                 y = gruppo::nota(p, area.x, y, area.w, "Vale per le connessioni nuove. Con Cavo, Wi-Fi e VPN l'app usa solo quella: se manca, resta senza rete.", &th);
@@ -1402,6 +1632,95 @@ impl Settings {
                     for (k, t) in senza.iter().take(n as usize).enumerate() {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Senza driver", t);
                     }
+                }
+            }
+            Pane::Bluetooth => {
+                use crate::bluetooth::{Cosa, Passo};
+                let segno = |c: Cosa| Segno::Sym(match c {
+                    Cosa::Tastiera => Sym::Keyboard,
+                    Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
+                    Cosa::Suono => Sym::Volume,
+                    Cosa::Altro => Sym::Bluetooth,
+                });
+                let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
+                self.bt = (crate::bluetooth::acceso(), crate::bluetooth::stato());
+                let (on, stato) = self.bt.clone();
+                if let Some(s) = stato {
+                    let g = group!(1);
+                    let c = line!(g, 0, "Bluetooth", if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
+                    self.toggle_at(p, cx, c, on, BT);
+                    if let Some((nome, passo)) = s.abbina.as_ref().filter(|_| on) {
+                        y = gruppo::titolo(p, area.x, y, area.w, if nome.is_empty() { "Abbinamento" } else { nome }, &th);
+                        let g = group!(1);
+                        let (si, no) = match passo {
+                            Passo::Confronta(_) => (Some("Sì"), "No"),
+                            x if x.finito() => (None, "Fine"),
+                            _ => (None, "Annulla"),
+                        };
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        self.rows.push(row);
+                        let n = passo.numero();
+                        let v = match (&n, passo) {
+                            (Some(n), _) => Riga::new(n.as_str(), passo.testo()).vera(),
+                            (_, Passo::Fallito(e)) => Riga::new("Non abbinato", *e),
+                            _ => Riga::new(passo.testo(), ""),
+                        };
+                        let c = gruppo::riga(p, cx.icons, row, &v.fine(Fine::Posto(if si.is_some() { 200 } else { 96 })), &th);
+                        ui::button(p, bottone(c, 0), no, si.is_none() && passo.finito(), &th);
+                        self.hit(bottone(c, 0), BT + 3, false);
+                        if let Some(si) = si {
+                            ui::button(p, bottone(c, 1), si, true, &th);
+                            self.hit(bottone(c, 1), BT + 2, false);
+                        }
+                    }
+                    if !s.abbinati.is_empty() {
+                        y = gruppo::titolo(p, area.x, y, area.w, "I tuoi dispositivi", &th);
+                        let n = s.abbinati.len().min(30);
+                        let g = group!(n as i32);
+                        for (k, d) in s.abbinati.iter().take(n).enumerate() {
+                            let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                            self.rows.push(row);
+                            let via = self.bt_via == Some(d.id);
+                            // Tastiere e mouse tornano da soli; cuffie già accese aspettano di essere chiamate.
+                            let chiama = on && !via && d.cosa == Cosa::Suono && !d.collegato && !d.da_rifare;
+                            let testo = if via { tr("Sicuro? Per usarlo andrà abbinato di nuovo").into() } else if on { d.testo() } else { String::new() };
+                            let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
+                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(if chiama { 200 } else { 96 })), &th);
+                            if chiama {
+                                ui::button(p, bottone(c, 1), "Collega", false, &th);
+                                self.hit(bottone(c, 1), BT + 80 + k as u16, false);
+                            }
+                            ui::button(p, bottone(c, 0), if via { "Sì, togli" } else { "Dimentica" }, via, &th);
+                            self.hit(bottone(c, 0), BT + 10 + k as u16, false);
+                        }
+                    }
+                    if on {
+                        y = gruppo::titolo(p, area.x, y, area.w, "Nelle vicinanze", &th);
+                        let n = s.vicini.len().min(32);
+                        let g = group!(n as i32 + 1);
+                        let c = line!(g, 0, "Dispositivi nuovi", if s.cerca { "Cerco…" } else { "Mettilo in abbinamento, poi cercalo" }, 96);
+                        let libera = s.abbina.as_ref().is_none_or(|a| a.1.finito());
+                        if !s.cerca && libera {
+                            ui::button(p, bottone(c, 0), "Cerca", s.vicini.is_empty(), &th);
+                            self.hit(bottone(c, 0), BT + 1, false);
+                        }
+                        for (k, d) in s.vicini.iter().take(n).enumerate() {
+                            let row = Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh);
+                            self.rows.push(row);
+                            let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
+                            let usabile = d.cosa != Cosa::Altro && libera;
+                            let v = Riga::new(nome, tr(d.cosa.nome())).vera().segno(segno(d.cosa));
+                            let c = gruppo::riga(p, cx.icons, row, &if usabile { v.fine(Fine::Posto(96)) } else { v }, &th);
+                            if usabile {
+                                ui::button(p, bottone(c, 0), "Abbina", true, &th);
+                                self.hit(bottone(c, 0), BT + 40 + k as u16, false);
+                            }
+                        }
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE, cuffie e casse. Il microfono delle cuffie si usa quando il computer non ne ha un altro, o se lo scegli in Suono.", &th);
+                    }
+                } else {
+                    let g = group!(1);
+                    line!(g, 0, "Nessun controller Bluetooth", "Il computer non ce l'ha, o non lo sappiamo usare: prova un adattatore USB", 0);
                 }
             }
             Pane::Messages => {
@@ -1474,22 +1793,6 @@ impl Settings {
                     self.choice(p, cx, c, &[("Usa quella del sistema", 700 + k as u16, false)]);
                 }
             }
-            Pane::Configurator => {
-                y = gruppo::nota(p, area.x, y, area.w, "Scelte del configuratore incorporate (design/configurator/defaults.json)", &th);
-                let mut cat = "";
-                for (_, c, q, a) in QUESTIONS.iter() {
-                    if *c != cat {
-                        cat = c;
-                        y += 6;
-                        y = gruppo::titolo(p, area.x, y, area.w, c, &th);
-                    }
-                    if y > area.y - 40 && y < area.b() + 20 {
-                        p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
-                    }
-                    y += th.fs_small + 8;
-                }
-            }
         }
         self.content_h = y + self.scroll - area.y + 20;
     }
@@ -1540,6 +1843,7 @@ impl Settings {
             let (n, cols) = if typed { (self.found.len(), 1) } else { (PANES.len(), self.cols.max(1)) };
             let first = !self.kbd && !typed;
             self.kbd |= matches!(k, Key::Up | Key::Down | Key::Left | Key::Right);
+            self.segui = true;
             match k {
                 _ if first && self.kbd => {}
                 Key::Right if !typed => self.sel = (self.sel + 1) % n,
@@ -1558,14 +1862,24 @@ impl Settings {
             }
             return true;
         }
-        if self.pane == Pane::Network && self.rete.is_some() && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
+        let campo = |id| self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == id));
+        let (rete, persone) = (campo(601), campo(120));
+        if self.pane == Pane::Network && self.mano.is_some() && campo(604) && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+            if k == Key::Enter {
+                self.apply(cx, 604);
+                return true;
+            }
+            return self.pw.key(k, m);
+        }
+        if self.pane == Pane::Network && self.rete.is_some() && rete && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 601);
                 return true;
             }
             return self.pw.key(k, m);
         }
-        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        if self.pane == Pane::Security && persone && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;
@@ -1579,8 +1893,17 @@ impl Settings {
         self.kbd = true;
         match k {
             Key::Down | Key::Up if ctl.is_empty() => self.scroll = (self.scroll + if k == Key::Down { 48 } else { -48 }).clamp(0, (self.content_h - self.view.h).max(0)),
-            Key::Down => self.focus = Some(ctl[at.map_or(0, |i| if shown { (i + 1).min(ctl.len() - 1) } else { i })]),
-            Key::Up => self.focus = Some(ctl[at.map_or(0, |i| if shown { i.saturating_sub(1) } else { i })]),
+            // Oltre la prima e l'ultima riga comandabile le frecce scorrono il foglio (l'elenco dei tasti).
+            Key::Down if shown && at == Some(ctl.len() - 1) => self.scroll = (self.scroll + 48).min((self.content_h - self.view.h).max(0)),
+            Key::Up if shown && at == Some(0) => self.scroll = (self.scroll - 48).max(0),
+            Key::Down | Key::Up => {
+                let i = at.map_or(0, |i| match (shown, k) {
+                    (false, _) => i,
+                    (_, Key::Down) => (i + 1).min(ctl.len() - 1),
+                    _ => i.saturating_sub(1),
+                });
+                (self.focus, self.segui) = (Some(ctl[i]), true);
+            }
             Key::Left | Key::Right => {
                 if let Some(f) = self.focus {
                     self.nudge(cx, f, if k == Key::Right { 1 } else { -1 });
@@ -1647,7 +1970,9 @@ impl App for Settings {
             self.lato.righe(cx, p, l.y + 6, &els);
         }
         let side = self.hits.len();
-        let area = Rect::new(r.x + sb, r.y, r.w - sb, r.h).inset_xy(20, 8);
+        // Il pannello entra da destra, di poco.
+        let entra = (1024 - self.passo(cx, 0)) * 24 / 1024;
+        let area = Rect::new(r.x + sb + entra, r.y, r.w - sb, r.h).inset_xy(20, 8);
         self.view = area;
         let old = p.clip_to(Rect::new(area.x - 20, area.y - 8, area.w + 40, area.h + 16));
         // Il fuoco si fa vedere: se è fuori, si scorre e si ridisegna (una volta).
@@ -1670,12 +1995,15 @@ impl App for Settings {
             if self.kbd && !self.home {
                 p.stroke(f.inset(1), 6, 2, th.accent);
             }
-            let dy = if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
+            let dy = if !self.segui {
+                0
+            } else if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
             if dy == 0 || again {
                 break;
             }
             self.scroll = (self.scroll + dy).clamp(0, (self.content_h - area.h).max(0));
         }
+        self.segui = false;
         ui::scrollbar(p, area.inset_xy(-14, 0), self.content_h, area.h, self.scroll, &th);
         p.restore(old);
     }
@@ -1768,7 +2096,10 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
-        let radio = self.radio_tick();
+        // Il movimento in corso, con un ultimo disegno a movimento finito.
+        let moto = self.moto.is_some();
+        self.moto = self.moto.filter(|m| cx.now_ms.wrapping_sub(m.1) < cx.cfg.anim_ms);
+        let radio = moto | self.radio_tick() || !self.home && self.pane == Pane::Sound && (cx.media.volume, crate::porte::porte()) != self.suono;
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {
@@ -1798,6 +2129,8 @@ impl App for Settings {
             "scrivanie" | "tavoli" => Pane::Spaces,
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
+            "bluetooth" => Pane::Bluetooth,
+            "suono" => Pane::Sound,
             "sicurezza" | "password" => Pane::Security,
             "privacy" | "permessi" => Pane::Privacy,
             "sistema" | "aggiornamenti" => Pane::Updates,

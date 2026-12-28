@@ -4,6 +4,9 @@ use haiku_desk::apps::terminal::Terminal;
 use haiku_desk::input::{Key, Mods};
 use haiku_desk::Desk;
 
+/// Le prove delle radio girano una alla volta: la scrivania ne ha una sola per tutto il processo.
+static RADIO_IN_PROVA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct T(Desk, u32);
 
 impl T {
@@ -15,6 +18,10 @@ impl T {
     }
     /// Le righe scritte da `l` (senza il prompt).
     fn run(&mut self, l: &str) -> String {
+        self.run_e(l, 0)
+    }
+    /// Come `run`, poi `giri` della scrivania: per le righe che aspettano la radio.
+    fn run_e(&mut self, l: &str, giri: u32) -> String {
         for c in l.chars() {
             self.0.key(Key::Char(c), Mods::NONE);
         }
@@ -23,6 +30,9 @@ impl T {
         let te = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) };
         let n = te(&mut self.0).views[0].lines.len();
         self.0.key(Key::Enter, Mods::NONE);
+        for _ in 0..giri {
+            self.0.tick(self.0.now + 20);
+        }
         let v = &te(&mut self.0).views[0].lines;
         v.get(n + 1..).unwrap_or(&[]).iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n")
     }
@@ -150,9 +160,89 @@ fn comando_vpn() {
     assert_eq!(t.run("vpn togli"), "nessuna VPN: vpn importa file.conf");
 }
 
+/// Il comando `bluetooth`: cerca, abbina dicendo il numero da scrivere, elenca, dimentica.
+#[test]
+fn comando_bluetooth() {
+    let _fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::bluetooth::{self, Cosa, Dispositivo, Passo, Radio, Stato};
+    use std::sync::Mutex;
+    static S: Mutex<Option<Stato>> = Mutex::new(None);
+    fn su(f: impl FnOnce(&mut Stato)) {
+        f(S.lock().unwrap().get_or_insert_default());
+    }
+    static RADIO: Radio = Radio {
+        // A ogni domanda un passo avanti: la ricerca finisce, il numero si scrive.
+        stato: || {
+            let mut s = S.lock().unwrap();
+            let r = s.clone();
+            if let Some(s) = &mut *s {
+                s.cerca = false;
+                match &mut s.abbina {
+                    Some((_, p @ Passo::Scrivi(_))) => *p = Passo::Fatto,
+                    Some((_, p @ Passo::Lavoro)) => *p = Passo::Fallito("non risponde"),
+                    _ => {}
+                }
+            }
+            r
+        },
+        accendi: |_| {},
+        cerca: || su(|s| {
+            let d = |n: u8, nome: &str, cosa| Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato: false, batteria: None, da_rifare: false };
+            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro)]);
+        }),
+        abbina: |id| {
+            let id = *id;
+            su(|s| {
+                let d = s.vicini.iter().find(|d| d.id == id).unwrap().clone();
+                s.abbina = Some((d.nome.clone(), if id[0] == 1 { Passo::Scrivi(42) } else { Passo::Lavoro }));
+                if id[0] == 1 {
+                    s.abbinati.push(Dispositivo { collegato: true, batteria: Some(77), ..d });
+                }
+            })
+        },
+        rispondi: |_| su(|s| s.abbina = None),
+        dimentica: |id| {
+            let id = *id;
+            su(|s| s.abbinati.retain(|d| d.id != id))
+        },
+        collega: |id| {
+            let id = *id;
+            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = true))
+        },
+        tasto: || None,
+        chiavi: || vec![],
+        cambiate: || false,
+        ricorda: |_| {},
+    };
+    let mut t = T::new();
+    assert!(t.run("bluetooth").contains("nessun controller Bluetooth"));
+    bluetooth::set(&RADIO);
+    su(|_| {});
+    assert_eq!(t.run("bluetooth"), "acceso");
+    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato");
+    assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
+    assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
+    assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
+    assert!(t.run_e("bluetooth abbina Stampante", 6).contains("non sappiamo ancora usarlo"));
+    assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));
+    assert!(t.run("bluetooth dimentica Boh").contains("non è fra gli abbinati"));
+    su(|s| s.abbinati[0].collegato = false);
+    assert!(!t.run("bluetooth").contains('*'));
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble"));
+    assert!(t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
+    t.run("bluetooth dimentica Pebble");
+    assert_eq!(t.run("bluetooth"), "acceso");
+    t.run("bluetooth spegni");
+    assert_eq!(t.run("bluetooth"), "spento");
+    assert!(t.run_e("bluetooth cerca", 6).contains("è spento"));
+    t.run("bluetooth accendi");
+}
+
 /// Il comando `wifi`: la riga aspetta la radio, il resto della scrivania no.
 #[test]
 fn comando_wifi() {
+    let _fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::wifi::{self, Lavoro, Radio, Rete, Stato};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
     static PRONTA: AtomicBool = AtomicBool::new(true);
@@ -198,4 +288,58 @@ fn comando_wifi() {
     t.0.key(Key::Char('x'), Mods::NONE);
     t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
     assert_eq!(t.run("echo libero"), "libero");
+}
+
+#[test]
+fn incolla_piu_righe_ctrl_r_e_file_trascinato() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo primo > nota.txt");
+    t.run("echo 'due parole' > 'mia nota'");
+    let id = t.1;
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    let v = Key::Char('v');
+    let m = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    // Due righe: la prima volta avvisa e non esegue, la seconda le esegue.
+    t.0.clip = "echo a\necho b\n".into();
+    let n = te(&mut t.0).views[0].lines.len();
+    t.0.key(v, m);
+    assert_eq!(te(&mut t.0).views[0].lines.len(), n + 1);
+    t.0.key(v, m);
+    let out: Vec<String> = te(&mut t.0).views[0].lines[n + 1..].iter().map(|l| l.0.clone()).collect();
+    assert_eq!((out[1].as_str(), out[3].as_str()), ("a", "b"));
+    // Ctrl+R: il comando più recente che contiene «nota», poi quello prima.
+    "nota".chars().for_each(|c| drop(t.0.key(Key::Char(c), Mods::NONE)));
+    let r = Mods { ctrl: true, ..Mods::NONE };
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo 'due parole' > 'mia nota'");
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo primo > nota.txt");
+    // Un file lasciato sulla finestra scrive il suo nome, fra apici se serve.
+    te(&mut t.0).views[0].input.set("cat ");
+    let f = t.0.fs.resolve(t.0.fs.home, "mia nota").unwrap();
+    te(&mut t.0).give(f);
+    t.0.tick(t.0.now + 20);
+    assert_eq!(te(&mut t.0).views[0].input.text, "cat 'mia nota' ");
+}
+
+#[test]
+fn una_finestra_nuova_ricorda_comandi_e_testo_e_salva() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo ricordami");
+    t.0.key(Key::Char('+'), Mods { ctrl: true, ..Mods::NONE });
+    t.0.key(Key::Char('s'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    let f = t.0.fs.resolve(t.0.fs.docs, "Terminale.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(f).kind, haiku_desk::fs::Kind::Text(s) if s.contains("ricordami\n")));
+    let id = t.0.open(AppKind::Terminal, None);
+    let mut buf = vec![0u32; 1280 * 800];
+    for i in 1..30 {
+        t.0.tick(1000 + i * 50);
+        drop(t.0.frame(&mut buf, 1280));
+    }
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = unsafe { &mut *(t.0.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    assert_eq!((te.zoom, te.views[0].sh.hist.last().map(String::as_str)), (2, Some("echo ricordami")));
 }

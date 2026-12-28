@@ -133,7 +133,7 @@ impl Interp {
     /// Si sta per eseguire la riga di `a`: ci si ferma?
     #[inline(never)]
     pub(super) fn riga(&mut self, a: &Site, env: Option<O>) -> Result<(), Value> {
-        self.fuel -= 10;
+        self.host.doc.toil(10);
         let fondo = self.frames.len() as u32;
         let Some(s) = self.sosta.as_deref_mut() else { return Ok(()) };
         (s.n, s.riga) = (s.n + 1, a.line);

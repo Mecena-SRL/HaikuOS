@@ -32,7 +32,7 @@ pub type Mouth = Box<dyn FnMut(u64, &mut [u8]) + Send>;
 
 impl Soft {
     pub fn new(now: Arc<AtomicU64>, ppm: i64, burst: u64) -> Soft {
-        let p = |input| Port { input, kind: Kind::Virtual, ch: u32::MAX, rates: ((1u32 << RATES.len()) - 1) as u16, fmts: u8::MAX, plugged: true, fifo: 0 };
+        let p = |input| Port { input, kind: Kind::Virtual, ch: u32::MAX, loose: false, rates: ((1u32 << RATES.len()) - 1) as u16, fmts: u8::MAX, plugged: true, fifo: 0 };
         Soft { now, ppm, burst, ports: [p(false), p(true)], open: [None, None] }
     }
 

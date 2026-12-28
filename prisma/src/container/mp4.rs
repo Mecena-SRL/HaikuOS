@@ -78,24 +78,26 @@ fn table(b: &[u8], skip: usize, w: usize) -> impl Iterator<Item = &[u8]> {
     b.get(skip..).unwrap_or(&[]).chunks_exact(w).take(n)
 }
 
-pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
+pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cursor)> {
     let mut off = 0;
     let moov = loop {
-        let h = fetch(read, len, off, (len - off).min(16) as usize)?;
+        let h = fetch(read, f, off, (f.len - off).min(16) as usize)?;
         let (mut n, mut hl) = (be(&h, 0, 4), 8);
         if n == 1 {
             (n, hl) = (be(&h, 8, 8), 16);
         } else if n == 0 {
-            n = len - off;
+            n = f.len - off;
         }
         if n < hl || h.len() < 8 {
             return Err(Error::Corrupt);
         }
         if &h[4..8] == b"moov" {
-            break fetch(read, len, off + hl, (n - hl) as usize)?;
+            break fetch(read, f, off + hl, (n - hl) as usize)?;
         }
-        off = off.checked_add(n).filter(|&o| o + 8 <= len).ok_or(Error::Corrupt)?;
+        off = off.checked_add(n).filter(|&o| o + 8 <= f.len).ok_or(Error::Corrupt)?;
     };
+    // le tabelle prendono al più il doppio, le configurazioni dei codec altrettanto di ciò che c'è scritto
+    f.free.need(3 * moov.len())?;
     let mvhd = child(&moov, b"mvhd").ok_or(Error::Corrupt)?;
     let movie_ts = if be(mvhd, 0, 1) == 1 { be(mvhd, 20, 4) } else { be(mvhd, 12, 4) } as u32;
     let mut meta = Meta::default();
@@ -112,8 +114,8 @@ pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cur
         ilst(m).for_each(|(ty, x)| set(&mut meta, &ty, x));
     }
     let (mut tracks, mut traks) = (Vec::new(), Vec::new());
-    for (_, b) in boxes(&moov).filter(|x| &x.0 == b"trak") {
-        if let Some((t, k)) = trak(b, movie_ts) {
+    for (_, b) in boxes(&moov).filter(|x| &x.0 == b"trak").take(MOST) {
+        if let Some((t, k)) = trak(b, movie_ts, f.free) {
             tracks.push(t);
             traks.push(k);
         }
@@ -150,7 +152,7 @@ pub(crate) fn album(b: &[u8]) -> (u32, u32, Option<Vec<u8>>) {
     r
 }
 
-fn trak(b: &[u8], movie_ts: u32) -> Option<(Track, Trak)> {
+fn trak(b: &[u8], movie_ts: u32, free: Free) -> Option<(Track, Trak)> {
     let tkhd = child(b, b"tkhd")?;
     let mdia = child(b, b"mdia")?;
     let mdhd = child(mdia, b"mdhd")?;
@@ -179,14 +181,14 @@ fn trak(b: &[u8], movie_ts: u32) -> Option<(Track, Trak)> {
                 }
             }
             b"stz2" => {
-                let bits = be(d, 7, 1) as usize;
-                k.count = be(d, 8, 4) as u32;
+                let bits = Some(be(d, 7, 1) as usize).filter(|b| matches!(b, 4 | 8 | 16))?;
                 let raw = d.get(12..).unwrap_or(&[]);
+                k.count = be(d, 8, 4).min((raw.len() * 8 / bits) as u64) as u32;
+                free.need(4 * k.count as usize).ok()?;
                 k.sizes = (0..k.count as usize)
-                    .map_while(|i| match bits {
-                        4 => raw.get(i / 2).map(|&x| if i % 2 == 0 { x >> 4 } else { x & 15 } as u32),
-                        8 | 16 => raw.get(i * bits / 8..(i + 1) * bits / 8).map(|s| be(s, 0, s.len()) as u32),
-                        _ => None,
+                    .map(|i| match bits {
+                        4 => raw[i / 2] as u32 >> (4 - i % 2 * 4) & 15,
+                        _ => be(raw, i * bits / 8, bits / 8) as u32,
                     })
                     .collect();
             }
@@ -267,6 +269,7 @@ fn entry(ty: [u8; 4], b: &[u8], t: &mut Track) -> u32 {
         b"Opus" => Opus,
         b"fLaC" => Flac,
         b"ac-3" => Ac3,
+        b"ec-3" => Eac3,
         b"sowt" | b"twos" | b"raw " | b"in24" | b"in32" | b"ipcm" | b"lpcm" => Pcm,
         _ => Unknown,
     };
@@ -412,7 +415,7 @@ impl Trak {
 }
 
 impl Cursor {
-    pub(crate) fn next(&mut self, len: u64, read: &mut ReadAt) -> Result<Option<Packet>> {
+    pub(super) fn next(&mut self, f: File, read: &mut ReadAt) -> Result<Option<Packet>> {
         let mut best: Option<(usize, u64)> = None;
         for (k, t) in self.t.iter_mut().enumerate() {
             if let Some(o) = t.peek() {
@@ -424,11 +427,14 @@ impl Cursor {
         let Some((k, _)) = best else { return Ok(None) };
         let t = &mut self.t[k];
         let (off, size, dts, cto, key) = t.take();
-        if size > len {
+        if size > f.len {
             return Ok(None);
         }
-        // file troncato: finisce qui
-        let Ok(data) = fetch(read, len, off, size as usize) else { return Ok(None) };
+        let data = match fetch(read, f, off, size as usize) {
+            // file troncato: finisce qui
+            Err(Error::Eof) => return Ok(None),
+            d => d?,
+        };
         Ok(Some(Packet { track: t.id, pts: dts.wrapping_add(cto).wrapping_sub(t.shift), dts: dts.wrapping_sub(t.shift), key, data }))
     }
 }

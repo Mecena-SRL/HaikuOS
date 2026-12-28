@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{content, draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, MAX_FILE, MAX_SURF};
+use crate::sandbox::{content, draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, Sound, CALL_BYTES, KEY_FILE, MAX_FILE, MAX_SURF};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -43,7 +43,7 @@ impl Page {
 /// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
 /// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
 /// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
-pub const MAX_SPACE: usize = 4096;
+pub const MAX_SPACE: usize = 16384;
 pub const MAX_CODE: usize = 1024;
 
 /// Pagine di codice e di dati di un eseguibile ELF64 PIE a base 0: codice dall'inizio, dati dalla
@@ -354,11 +354,21 @@ pub struct Monolith {
     cpu: [(u16, bool); MAX_APPS],
     /// Thread chiesti dall'app (`SYS_THREAD_START`) e non ancora finiti, un bit a testa.
     extra: [u32; MAX_APPS],
+    /// Chi suona per le app, coi permessi già controllati: lo mette il kernel che ha un motore audio.
+    pub sound: Player,
+}
+
+/// App, chiamata e pagina dati (campioni all'inizio).
+pub type Player = fn(u8, Sound, &mut [u8]) -> Reply;
+
+/// Nessun motore: l'app resta muta.
+fn mute(_: u8, _: Sound, _: &mut [u8]) -> Reply {
+    Reply::Denied(Deny::Quota)
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS] }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS], sound: mute }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -378,6 +388,7 @@ impl Monolith {
         addr_of_mut!((*p).front).write_bytes(0, 1);
         addr_of_mut!((*p).cpu).write_bytes(0, 1);
         addr_of_mut!((*p).extra).write_bytes(0, 1);
+        addr_of_mut!((*p).sound).write(mute);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -474,6 +485,11 @@ impl Monolith {
                 Some(Reply::Ok) => self.present(app, sp, len),
                 Some(r) => r,
             },
+            Some(c @ Call::Sound(s)) => match self.sb.caps(app).map(|caps| content(caps, c)) {
+                None => Reply::Denied(Deny::UnknownApp),
+                Some(Reply::Ok) => (self.sound)(app, s, sp.bytes(sp.data_va(), sp.data * PAGE, true).unwrap_or(&mut [])),
+                Some(r) => r,
+            },
             Some(Call::File { op, h, off, len }) if self.sb.caps(app).is_some() && len <= MAX_FILE => {
                 let page = sp.bytes(sp.data_va(), sp.data * PAGE, true).unwrap_or(&mut []);
                 let f = &mut self.files[app as usize];
@@ -485,7 +501,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=16 => match crate::sandbox::first(page, len as usize) {
+                    1..=24 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);
@@ -624,6 +640,10 @@ pub const GRANDE_SUM_AT: u64 = 32;
 /// Pagina dati di `apps/fili`, a parole da 8 byte: fase, somma da sola, somma insieme, thread visti (bit),
 /// rifiuti giusti, conti dei tre thread senza fine.
 pub const FILI: [u64; 8] = [0, 8, 16, 24, 32, 40, 48, 56];
+
+/// Pagina dati di `apps/suono`, dopo i campioni, a parole da 8 byte: fase, fotogrammi suonati, ritardo (µs), volte che il
+/// tubo si è vuotato, fotogrammi registrati, quota rispettata.
+pub const SUONO: u64 = 16384;
 
 /// Somma attesa di `apps/grande`: per ogni pagina `k`, byte 7 per `k + 1` più byte 4095.
 pub fn grande_sum() -> u64 {

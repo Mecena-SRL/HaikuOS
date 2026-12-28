@@ -267,12 +267,25 @@ pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
     }
 }
 
-/// I processori per il motore video (`hvideo::set_team`): pezzi di fotogramma decodificati e dipinti insieme.
+/// I processori per chi divide il lavoro: video e pittura (`hvideo::set_team`), programmi compilati (`jit::Prog`).
 pub struct Squadra;
 
 impl hvideo::Team for Squadra {
     fn cores(&self) -> usize {
         ONLINE.load(Ordering::Relaxed) as usize + 1
+    }
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        each(n, f)
+    }
+}
+
+// SAFETY: `paging::code` copia in pagine sue, che nessuno scrive fino a `uncode`.
+unsafe impl haiku_gpu::jit::Casa for Squadra {
+    fn code(&self, code: &[u8]) -> Option<*const u8> {
+        crate::paging::code(code)
+    }
+    fn uncode(&self, at: *const u8) {
+        crate::paging::uncode(at)
     }
     fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
         each(n, f)
@@ -512,6 +525,11 @@ fn fs_worker(_: usize) -> usize {
 }
 
 impl kintsugi::par::Executor for FsExec {
+    /// Al massimo un ottavo dell'heap libero: senza l'heap grande (poca RAM) sono pochi lavori per volta.
+    fn batch(&self, each: usize) -> usize {
+        (crate::mem::heap_free() / 8 / each).clamp(1, 256)
+    }
+
     fn run<'a>(&self, jobs: alloc::vec::Vec<kintsugi::par::Job<'a>>) {
         // Core secondari accesi e senza un lavoro fisso (rete, thread di app).
         // Ognuno tiene circa 200 KB di appoggio (tabella di lz, copia del record): al massimo un

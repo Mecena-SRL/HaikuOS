@@ -31,7 +31,7 @@ Gfx8	AMD	GCN 3 e 4, RX 400-500	2014-2018	linux:drivers/gpu/drm/amd, mesa:src/gal
 Gfx9	AMD	Vega e Ryzen	2017-2021	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	33
 Cdna	AMD	CDNA, Instinct MI	2020-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	19
 Gfx10	AMD	RDNA 1, RX 5000	2019-2020	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	21
-Gfx103	AMD	RDNA 2, RX 6000 e Steam Deck	2020-2023	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	47
+Gfx103	AMD	RDNA 2, RX 6000 e Steam Deck	2020-2023	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	48
 Gfx11	AMD	RDNA 3, RX 7000	2022-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	29
 Gfx12	AMD	RDNA 4, RX 9000	2025-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	3
 Riva	NVIDIA	Riva 128 e TNT	1997-1999	linux:drivers/video/fbdev/riva	6878	GPL 91%, MIT 8%	no	schermo	4

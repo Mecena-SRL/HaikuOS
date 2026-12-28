@@ -2,8 +2,9 @@
 //! per uno. Una vista e un lettore sono poche parole che i programmi leggono da sé.
 use crate::istanza::Dispositivo;
 use crate::memoria::{a_parte, richiesta, Buffer, Memoria};
+use crate::schermo::Catena;
 use crate::vk::*;
-use crate::{butta, di, fila, nuovo, Ali};
+use crate::{attaccata, butta, di, fila, nuovo, Ali};
 use h3d::formati::{Formato, Numeri};
 use h3d::immagini::{come, descrivi, Bordo, Lettura, Misure, DESCRITTA, LETTORE};
 
@@ -64,7 +65,7 @@ pub struct Immagine {
     /// Pixel in fila riga per riga, come li vede il processore: quanti byte ha una riga. Si può solo copiare.
     pub righe: Option<u32>,
     pub piani: Vec<Piano>,
-    lunga: u64,
+    pub lunga: u64,
 }
 impl Immagine {
     pub fn piano(&self, aspetti: VkImageAspectFlags) -> Option<&Piano> {
@@ -75,7 +76,7 @@ impl Immagine {
         self.da / 4 + p.da
     }
 }
-unsafe fn immagine(i: &VkImageCreateInfo) -> Immagine {
+pub fn immagine(i: &VkImageCreateInfo) -> Immagine {
     let (e, solida) = (i.extent, i.imageType == VK_IMAGE_TYPE_3D);
     let mut lunga = 0;
     let piani: Vec<_> = piani(i.format)
@@ -132,8 +133,12 @@ pub unsafe extern "system" fn vkBindImageMemory(_: VkDevice, m: VkImage, v: VkDe
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkBindImageMemory2(d: VkDevice, n: u32, i: *const VkBindImageMemoryInfo) -> VkResult {
-    for i in fila(i, n).iter().filter(|i| i.memory != 0) {
-        vkBindImageMemory(d, i.image, i.memory, i.memoryOffset);
+    for i in fila(i, n) {
+        if let Some(s) = attaccata::<VkBindImageMemorySwapchainInfoKHR>(i.pNext, VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR) {
+            di::<Immagine>(i.image).da = di::<Immagine>(di::<Catena>(s.swapchain).immagini[s.imageIndex as usize]).da;
+        } else {
+            vkBindImageMemory(d, i.image, i.memory, i.memoryOffset);
+        }
     }
     VK_SUCCESS
 }
@@ -164,7 +169,38 @@ impl Dispositivo {
         Some(posto)
     }
 }
-/// Di una vista, di un lettore e di una memoria letta a pixel basta sapere da che parola comincia chi li descrive.
+/// Una vista: da che parola comincia chi la descrive, e di che cosa è.
+pub struct Vista {
+    pub posto: u32,
+    immagine: VkImage,
+    formato: VkFormat,
+    livello: u32,
+    /// Il primo strato, o la prima fetta.
+    strato: u32,
+}
+/// Un'immagine su cui si disegna: un livello, dallo strato di una vista in poi.
+#[derive(Clone, Copy)]
+pub struct Bersaglio {
+    pub aspetto: VkImageAspectFlags,
+    pub formato: VkFormat,
+    pub t: Tessuto,
+    /// Da che parola comincia, e quante ne ha un campione di uno strato: ogni strato ne ha tanti, di seguito.
+    pub da: u32,
+    pub fetta: u32,
+    pub campioni: u32,
+    pub lati: [u32; 2],
+}
+impl Vista {
+    pub unsafe fn bersaglio(&self, aspetto: VkImageAspectFlags) -> Option<Bersaglio> {
+        let m = di::<Immagine>(self.immagine);
+        let p = m.piano(aspetto).filter(|_| m.righe.is_none())?;
+        let (_, t) = piani(self.formato).into_iter().find(|p| p.0 == aspetto)?;
+        let ([larga, alta, _], fetta) = (p.m.lati(self.livello), p.m.fetta(self.livello));
+        let da = m.inizio(p) + p.m.livello(self.livello) + fetta * (self.strato * p.m.campioni) as u64;
+        Some(Bersaglio { aspetto, formato: self.formato, t, da: da as u32, fetta: fetta as u32, campioni: p.m.campioni, lati: [larga, alta] })
+    }
+}
+/// Di un lettore e di una memoria letta a pixel basta sapere da che parola comincia chi li descrive.
 unsafe fn tieni(d: VkDevice, parole: &[u32], dove: *mut u64) -> VkResult {
     let Some(posto) = di::<Dispositivo>(d as u64).cassetto(parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
     *dove = nuovo(posto);
@@ -197,10 +233,15 @@ pub unsafe extern "system" fn vkCreateImageView(d: VkDevice, i: *const VkImageVi
     });
     let Some(come) = come(&t.f, t.f.parole() * 4, volta, livelli[1] == 1, t.sedici) else { return VK_ERROR_FORMAT_NOT_SUPPORTED };
     let parole = descrivi(&p.m, m.inizio(p) as u32, come, livelli, fette);
-    tieni(d, &parole, v)
+    let Some(posto) = di::<Dispositivo>(d as u64).cassetto(&parole) else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
+    *v = nuovo(Vista { posto, immagine: i.image, formato: i.format, livello: livelli[0], strato: fette[0] });
+    VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyImageView(d: VkDevice, v: VkImageView, _: Ali) {
-    butta_posto(d, v);
+    if v != 0 {
+        di::<Dispositivo>(d as u64).cassetti.lock().unwrap().0.push(di::<Vista>(v).posto);
+        butta::<Vista>(v);
+    }
 }
 /// Una memoria letta a pixel.
 pub unsafe extern "system" fn vkCreateBufferView(d: VkDevice, i: *const VkBufferViewCreateInfo, _: Ali, v: *mut VkBufferView) -> VkResult {
@@ -263,7 +304,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
             blocchi = COPIA | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | if intero { 0 } else { VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT };
             memorie |= VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
             if t.f.numeri != Numeri::Condiviso {
-                blocchi |= VK_FORMAT_FEATURE_BLIT_DST_BIT;
+                blocchi |= VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | if intero { 0 } else { VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT };
             }
             if scrive {
                 blocchi |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
@@ -276,14 +317,14 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalD
         }
     } else if let Some((aspetto, _)) = piani(f).first() {
         let sfuma = if *aspetto == VK_IMAGE_ASPECT_DEPTH_BIT { VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT } else { 0 };
-        blocchi = COPIA | sfuma | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        blocchi = COPIA | sfuma | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
     *p = VkFormatProperties { linearTilingFeatures: righe, optimalTilingFeatures: blocchi, bufferFeatures: memorie };
 }
 pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties2(s: VkPhysicalDevice, f: VkFormat, p: *mut VkFormatProperties2) {
     vkGetPhysicalDeviceFormatProperties(s, f, &mut (*p).formatProperties);
 }
-pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhysicalDevice, f: VkFormat, tipo: VkImageType, posa: VkImageTiling, uso: VkImageUsageFlags, _: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
+pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhysicalDevice, f: VkFormat, tipo: VkImageType, posa: VkImageTiling, uso: VkImageUsageFlags, altro: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
     p.write_bytes(0, 1);
     let mut c = std::mem::zeroed();
     vkGetPhysicalDeviceFormatProperties(s, f, &mut c);
@@ -307,7 +348,9 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(s: VkPhys
         VK_IMAGE_TYPE_3D => (e(2048, 2048, 2048), 12, 1),
         _ => (e(lato, lato, 1), 15, 2048),
     };
-    *p = VkImageFormatProperties { maxExtent, maxMipLevels, maxArrayLayers, sampleCounts: VK_SAMPLE_COUNT_1_BIT, maxResourceSize: 1 << 31 };
+    let ci_si_disegna = sa & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    let tanti = ci_si_disegna && !righe && tipo == VK_IMAGE_TYPE_2D && altro & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT == 0 && uso & VK_IMAGE_USAGE_STORAGE_BIT == 0;
+    *p = VkImageFormatProperties { maxExtent, maxMipLevels, maxArrayLayers, sampleCounts: if tanti { crate::istanza::CAMPIONI } else { VK_SAMPLE_COUNT_1_BIT }, maxResourceSize: 1 << 31 };
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties2(s: VkPhysicalDevice, i: *const VkPhysicalDeviceImageFormatInfo2, p: *mut VkImageFormatProperties2) -> VkResult {

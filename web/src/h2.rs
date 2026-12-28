@@ -10,7 +10,7 @@
 //! Il risultato entra nella [`crate::http::Response`] di sempre: redirect, cookie, cache e
 //! `decode_body` non sanno nulla di HTTP/2.
 
-use crate::http::{Headers, HttpError, Request, Stream, MAX_BODY_BYTES, MAX_HEADER_BYTES};
+use crate::http::{Headers, HttpError, Request, Stream, MAX_HEADER_BYTES};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -66,6 +66,8 @@ struct St {
     send: i64,
     unacked: u32,
     got: bool,
+    /// Byte che il corpo può avere.
+    most: usize,
 }
 
 fn frame(out: &mut Vec<u8>, t: u8, flags: u8, id: u32, payload: &[u8]) {
@@ -96,21 +98,21 @@ impl Conn {
 
     /// Una richiesta completa: (stato, intestazioni, corpo ancora codificato). Errore con `true`
     /// se il server aveva già risposto qualcosa su questo flusso (non si può riprovare).
-    pub fn request(&mut self, s: &mut dyn Stream, req: &Request, head: bool) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
+    pub fn request(&mut self, s: &mut dyn Stream, req: &Request, head: bool, most: usize) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
         let id = self.next_id;
         self.next_id += 2;
         if self.next_id > 0x7fff_ffff {
             self.alive = false;
         }
-        let r = self.exchange(s, req, head, id);
+        let r = self.exchange(s, req, head, id, most);
         if r.is_err() {
             self.alive = false;
         }
         r
     }
 
-    fn exchange(&mut self, s: &mut dyn Stream, req: &Request, head: bool, id: u32) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
-        let mut st = St { id, status: 0, headers: Headers::default(), body: Vec::new(), done: false, block: None, send: self.peer_init, unacked: 0, got: false };
+    fn exchange(&mut self, s: &mut dyn Stream, req: &Request, head: bool, id: u32, most: usize) -> Result<(u16, Headers, Vec<u8>), (HttpError, bool)> {
+        let mut st = St { id, status: 0, headers: Headers::default(), body: Vec::new(), done: false, block: None, send: self.peer_init, unacked: 0, got: false, most };
         let block = encode_request(req);
         let body = &req.body;
         let mut out = Vec::new();
@@ -204,7 +206,7 @@ impl Conn {
                 let n = p.len() as u32;
                 self.unacked += n;
                 if id == st.id && !st.done {
-                    if st.body.len() + p.len() > MAX_BODY_BYTES {
+                    if st.body.len() + p.len() > st.most {
                         return Err((HttpError::BodyTooLarge, true));
                     }
                     st.body.extend_from_slice(&p);

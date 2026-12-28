@@ -15,7 +15,9 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; } + (id)alloc;
 @interface NSURL : NSObject - (id)path; @end
 @interface NSSavePanel : NSWindow + (id)savePanel; - (void)setAllowedFileTypes:(id)t; - (NI)runModal; - (NSURL *)URL; @end
 @interface NSAlert : NSObject - (void)setMessageText:(id)t; - (void)setInformativeText:(id)t; - (id)addButtonWithTitle:(id)t; - (NI)runModal; - (void)beginSheetModalForWindow:(id)w completionHandler:(void (^)(NI))b; @end
-@interface NSApplication : NSObject + (id)sharedApplication; - (void)run; - (void)setDelegate:(id)d; - (void)terminate:(id)s; @end
+@interface NSMenuItem : NSObject + (id)separatorItem; - (void)setSubmenu:(id)m; - (void)setTarget:(id)t; - (void)setKeyEquivalentModifierMask:(NU)m; - (NI)state; - (void)setState:(NI)s; - (id)title; @end
+@interface NSMenu : NSObject - (id)initWithTitle:(id)t; - (NSMenuItem *)addItemWithTitle:(id)t action:(SEL)a keyEquivalent:(id)k; - (void)addItem:(id)i; @end
+@interface NSApplication : NSObject - (void)setMainMenu:(id)m; + (id)sharedApplication; - (void)run; - (void)setDelegate:(id)d; - (void)terminate:(id)s; @end
 extern id NSApp;
 static R r4(double x, double y, double w, double h) { R r = {x, y, w, h}; return r; }
 
@@ -27,8 +29,21 @@ static R r4(double x, double y, double w, double h) { R r = {x, y, w, h}; return
 - (SI)acceptsFirstResponder { return 1; }
 - (void)keyDown:(id)e { if (*[[e characters] UTF8String] < ' ') [super keyDown:e]; else [capo dice:[NSString stringWithFormat:@"tasto %@", [e characters]]]; }
 @end
+static NSMenu *dentro(NSMenu *m, id nome) { NSMenu *d = [[NSMenu alloc] initWithTitle:nome]; [[m addItemWithTitle:nome action:0 keyEquivalent:@""] setSubmenu:d]; return d; }
 @implementation Capo
+// Il primo menu è quello del programma: il nome glielo dà il sistema.
+- (void)menu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@""], *d = dentro(m, @"");
+    [[d addItemWithTitle:@"Informazioni su Comandi" action:@selector(voce:) keyEquivalent:@""] setTarget:self]; [d addItem:[NSMenuItem separatorItem]];
+    [d addItemWithTitle:@"Esci da Comandi" action:@selector(terminate:) keyEquivalent:@"q"];
+    d = dentro(m, @"Vista"); [[d addItemWithTitle:@"Griglia" action:@selector(voce:) keyEquivalent:@"g"] setTarget:self]; [d addItemWithTitle:@"Di nessuno" action:@selector(nessuno:) keyEquivalent:@""];
+    d = dentro(d, @"Zoom"); [[d addItemWithTitle:@"Doppio" action:@selector(voce:) keyEquivalent:@"D"] setTarget:self];
+    [d addItem:[NSMenuItem separatorItem]]; [[d addItemWithTitle:@"Vicino" action:@selector(voce:) keyEquivalent:@"+"] setTarget:self];
+    [NSApp setMainMenu:m];
+}
+- (void)voce:(id)v { [v setState:![v state]]; [self dice:[NSString stringWithFormat:@"voce %@ %ld", [v title], [v state]]]; }
 - (void)applicationDidFinishLaunching:(id)n {
+    [self menu];
     w = [[NSWindow alloc] initWithContentRect:r4(0, 0, 460, 300) styleMask:7 backing:2 defer:0];
     [w setTitle:@"Comandi"];
     NSView *v = [w contentView];

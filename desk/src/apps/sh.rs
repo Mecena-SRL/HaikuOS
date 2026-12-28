@@ -21,6 +21,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -204,6 +205,8 @@ pub struct Radio {
     pub testo: String,
     /// Collegamento: il nome della rete.
     nome: Option<String>,
+    /// È il Bluetooth: `poi` è il dispositivo da abbinare, `nome` quello che si sta abbinando.
+    bt: bool,
     resto: Option<Resto>,
 }
 
@@ -407,7 +410,7 @@ fn regex(p: &str, ere: bool, icase: bool) -> Result<Regex, String> {
     }
     // Un'emoji nel modello è un carattere solo.
     let far = s.contains(|c| c > '\u{ffff}');
-    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }).map_err(|e| format!("espressione non valida: {e}"))
+    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }, web::mem::Limit::new(0, super::web::libera())).map_err(|e| format!("espressione non valida: {e}"))
 }
 
 /// Conto intero di `$((...))` ed `expr`: + - * / % ( ) e confronti.
@@ -555,7 +558,9 @@ fn lines(b: &[u8]) -> Vec<String> {
 /// Le variabili che ogni programma trova.
 pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
     let user = &fs.node(fs.home).name;
-    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
+    // Il fuso con la sua regola: quello scelto nelle Impostazioni, e così nessuno deve cercare un archivio dei fusi.
+    let tz = haiku_orologio::qui().posix();
+    [("TZ", tz.as_str()), ("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
 }
 
 impl Sh {
@@ -614,6 +619,9 @@ impl Sh {
 
     /// La radio ha finito? Allora riprende la riga.
     pub fn radio_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        if self.radio.as_ref()?.bt {
+            return self.bt_tick(cx);
+        }
         let e = crate::wifi::esito(self.radio.as_ref()?.id)?;
         let mut w = self.radio.take()?;
         let mut r = w.resto.take()?;
@@ -622,7 +630,7 @@ impl Sh {
             if let Some((nome, pw)) = w.poi.take() {
                 let rete = v.iter().find(|x| x.nome == nome).ok_or("rete non trovata")?;
                 let id = crate::wifi::collega(rete, &pw, crate::apps::passwords::unix(cx.time) * 1000)?;
-                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), resto: None }));
+                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), bt: false, resto: None }));
             }
             match w.nome {
                 Some(n) => r.io.say(&format!("collegata a {n}")),
@@ -654,6 +662,110 @@ impl Sh {
         Some(v)
     }
 
+    /// Il Bluetooth va avanti: la riga dice cosa fare, e finita riprende.
+    fn bt_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        use crate::bluetooth::{self as b, Cosa, Passo};
+        let w = self.radio.as_mut()?;
+        let s = b::stato().filter(|_| b::acceso());
+        let fine: Result<Vec<String>, String> = match s {
+            None => Err("il Bluetooth si è spento".into()),
+            Some(s) => match (&w.nome, &w.poi) {
+                (Some(n), _) => match s.abbina.map(|a| a.1) {
+                    Some(Passo::Fatto) => Ok(alloc::vec![format!("{n}: abbinato")]),
+                    Some(Passo::Fallito(e)) => Err(format!("{n}: {e}")),
+                    Some(p) => {
+                        w.testo = p.numero().map_or(crate::lang::tr(p.testo()).into(), |x| format!("{x}  {}", crate::lang::tr(p.testo())));
+                        if matches!(p, Passo::Confronta(_)) {
+                            w.testo.push_str(" (rispondi in Impostazioni › Bluetooth)");
+                        }
+                        return None;
+                    }
+                    None => Err("annullato".into()),
+                },
+                (_, Some((nome, _))) => match s.vicini.iter().find(|d| d.nome == *nome) {
+                    Some(d) if d.cosa == Cosa::Altro => Err(format!("{nome}: non sappiamo ancora usarlo")),
+                    Some(d) => {
+                        b::abbina(&d.id);
+                        w.nome = Some(nome.clone());
+                        return None;
+                    }
+                    None if s.cerca => return None,
+                    None => Err(format!("{nome}: non si fa trovare")),
+                },
+                _ if s.cerca => return None,
+                _ if s.vicini.is_empty() => Ok(alloc::vec!["nessun dispositivo nuovo".into()]),
+                _ => Ok(s.vicini.iter().map(|d| format!("{}  {}", if d.nome.is_empty() { "?" } else { &d.nome }, crate::lang::tr(d.cosa.nome()))).collect()),
+            },
+        };
+        let mut w = self.radio.take()?;
+        if w.nome.is_some() {
+            b::rispondi(false);
+        }
+        let mut r = w.resto.take()?;
+        self.status = match fine {
+            Ok(v) => {
+                v.iter().for_each(|l| r.io.say(l));
+                0
+            }
+            Err(e) => {
+                r.io.name = "bluetooth".into();
+                r.io.fail(&e);
+                1
+            }
+        };
+        let mut v = Vec::new();
+        self.riprendi(cx, r, false, &mut v);
+        Some(v)
+    }
+
+    /// `bluetooth`: gli abbinati; `cerca` e `abbina` aspettano la radio come `wifi`.
+    fn bluetooth(&mut self, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        use crate::bluetooth as b;
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let s = b::stato().ok_or("nessun controller Bluetooth")?;
+        let (poi, testo) = match a[..] {
+            [] => {
+                io.say(if b::acceso() { "acceso" } else { "spento" });
+                s.abbinati.iter().for_each(|d| io.say(&format!("{} {}  {}", if d.collegato { "*" } else { " " }, d.nome, d.testo())));
+                return Ok(0);
+            }
+            ["accendi" | "spegni"] => {
+                b::accendi(a[0] == "accendi");
+                return Ok(0);
+            }
+            ["annulla"] => {
+                b::rispondi(false);
+                return Ok(0);
+            }
+            ["dimentica", nome] => {
+                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
+                b::dimentica(&d.id);
+                return Ok(0);
+            }
+            ["collega", nome] => {
+                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
+                b::collega(&d.id);
+                return Ok(0);
+            }
+            ["cerca"] => (None, "Cerco…"),
+            ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
+            ["abbina" | "collega" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            _ => return Err(format!("uso: {}", usage("bluetooth"))),
+        };
+        if !fore {
+            return Err("si usa solo dalla riga di comando: la radio ci mette qualche secondo".into());
+        }
+        if !b::acceso() {
+            return Err("è spento: «bluetooth accendi»".into());
+        }
+        if s.abbina.is_some_and(|x| !x.1.finito()) {
+            return Err("un abbinamento è già in corso: «bluetooth annulla»".into());
+        }
+        b::cerca();
+        self.radio = Some(Radio { id: 0, poi, testo: crate::lang::tr(testo).into(), nome: None, bt: true, resto: None });
+        Ok(0)
+    }
+
     /// `wifi`: la riga aspetta la radio senza fermare la scrivania.
     fn wifi(&mut self, a: &[String], fore: bool) -> Result<i32, String> {
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -675,7 +787,7 @@ impl Sh {
         if !fore {
             return Err("si usa solo dalla riga di comando: la radio ci mette qualche secondo".into());
         }
-        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, resto: None });
+        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, bt: false, resto: None });
         Ok(0)
     }
 
@@ -851,6 +963,7 @@ impl Sh {
         let r = match self.program(cx, &a[0]) {
             Some(p) => self.launch(cx, p, a, io, fore),
             None if a[0] == "wifi" => self.wifi(&a[1..], fore),
+            None if a[0] == "bluetooth" => self.bluetooth(&a[1..], io, fore),
             None => self.cmd(cx, &a[0], &a[1..], io),
         };
         self.status = r.unwrap_or_else(|e| {
@@ -879,8 +992,13 @@ impl Sh {
         // Ha le finestre: si apre come dal dock, o come il suo file.
         if let Some(r) = match &p {
             Prog::App(n, _) if crate::pacchetti::app(*n).is_some_and(|a| a.window.is_some()) => {
-                let (k, f) = (AppKind::Pkg(*n), a.get(1).and_then(|x| cx.fs.resolve(self.cwd, x)));
-                Some(f.map_or(Req::Launch(k), |f| Req::OpenWith(k, f)))
+                let (k, file) = (AppKind::Pkg(*n), |x: &String| cx.fs.resolve(self.cwd, x));
+                Some(match &a[1..] {
+                    [] => Req::Launch(k),
+                    [x] if file(x).is_some() => Req::OpenWith(k, file(x).unwrap_or(0)),
+                    // Opzioni e indirizzi com'erano scritti, i file col loro percorso intero.
+                    v => Req::To(k, v.iter().map(|x| file(x).map_or(x.clone(), |f| cx.fs.path(f))).collect::<Vec<_>>().join("\0")),
+                })
             }
             Prog::File(i) if crate::exe::con_finestre(cx.fs, *i) => Some(Req::Open(*i)),
             _ => None,
@@ -2427,6 +2545,21 @@ impl Sh {
     }
 
     /// Completa la riga: il comando alla prima parola, poi i percorsi. Più scelte: l'elenco.
+    /// Il file `w` scritto in un comando, da dove si è.
+    pub fn file_at(&self, fs: &Fs, w: &str) -> Option<Id> {
+        let (dir, p) = match w.strip_prefix("~/") {
+            Some(p) => (fs.home, p),
+            None => (self.cwd, w),
+        };
+        fs.resolve(dir, p)
+    }
+
+    /// Come si scrive `f` in un comando: il nome se sta qui, se no tutta la via; fra apici se serve.
+    pub fn name_for(&self, fs: &Fs, f: Id) -> String {
+        let s = if fs.node(f).parent == self.cwd { fs.node(f).name.clone() } else { fs.path(f) };
+        if s.chars().all(|c| c.is_alphanumeric() || "-_./~".contains(c)) { s + " " } else { format!("'{}' ", s.replace('\'', "'\\''")) }
+    }
+
     pub fn complete(&self, fs: &Fs, line: &str) -> Result<String, Vec<String>> {
         let (head, last) = line.rfind([' ', '|', ';', '&', '>', '<']).map_or(("", line), |i| line.split_at(i + 1));
         let (dir, pre) = last.rfind('/').map_or(("", last), |i| last.split_at(i + 1));

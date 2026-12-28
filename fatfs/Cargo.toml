@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "haiku-fatfs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-vol = { path = "../fs/vol" }
+
+[dev-dependencies]
+haiku-vol = { path = "../fs/vol", features = ["test"] }

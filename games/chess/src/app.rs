@@ -8,6 +8,7 @@ use crate::pgn::{self, Tags};
 use crate::position::Position;
 use crate::search::{self, Limits, SearchResult, TimeSource, TtEntry};
 use crate::text::Text;
+use crate::theme::Tinte;
 use crate::types::*;
 use core::fmt::Write;
 
@@ -129,6 +130,11 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(w: i32, h: i32) -> Layout {
+        Layout::con(w, h, true)
+    }
+
+    /// `pulsanti` falso: in finestra li tiene il sistema (titolo e menu).
+    pub fn con(w: i32, h: i32, pulsanti: bool) -> Layout {
         let landscape = w * 10 >= h * 13;
         let m = (w.min(h) / 32).max(4);
         let (board_px, bx, by, panel);
@@ -161,7 +167,7 @@ impl Layout {
         let btn_h = if compact { font * 8 / 5 } else { font * 2 };
         let gap = font / 2;
         let cols = if inner.w >= font * 30 { 6 } else if inner.w >= font * 18 { 4 } else { 3 };
-        let rows = 12 / cols;
+        let rows = if pulsanti { 12 / cols } else { 0 };
         let buttons_top = inner.y + inner.h - rows * btn_h - (rows - 1) * gap;
         let status_h = if compact { font * 8 / 5 } else { font * 2 };
         let status = Rect::new(inner.x, buttons_top - gap - status_h, inner.w, status_h);
@@ -170,7 +176,7 @@ impl Layout {
         let moves = Rect::new(inner.x, card_top.y + card_h + gap, inner.w, card_bottom.y - gap - (card_top.y + card_h + gap));
         let mut buttons = [Rect::new(0, 0, 0, 0); 12];
         let bw = (inner.w - (cols - 1) * gap) / cols;
-        for (i, b) in buttons.iter_mut().enumerate() {
+        for (i, b) in buttons.iter_mut().enumerate().filter(|_| pulsanti) {
             let (c, r) = (i as i32 % cols, i as i32 / cols);
             *b = Rect::new(inner.x + c * (bw + gap), buttons_top + r * (btn_h + gap), bw, btn_h);
         }
@@ -202,6 +208,9 @@ pub struct App {
     pub w: i32,
     pub h: i32,
     pub layout: Layout,
+    pub tinte: Tinte,
+    /// In finestra di sistema: niente titolo né pulsanti dentro.
+    pub ospite: bool,
 }
 
 impl App {
@@ -227,6 +236,8 @@ impl App {
             w,
             h,
             layout: Layout::new(w, h),
+            tinte: Tinte::default(),
+            ospite: false,
         };
         a.set_message("Nuova partita. Muove il bianco.");
         a
@@ -235,7 +246,7 @@ impl App {
     pub fn resize(&mut self, w: i32, h: i32) {
         self.w = w;
         self.h = h;
-        self.layout = Layout::new(w, h);
+        self.layout = Layout::con(w, h, !self.ospite);
     }
 
     pub fn set_message(&mut self, s: &str) {

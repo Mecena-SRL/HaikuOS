@@ -20,24 +20,26 @@ pub(super) struct Dita {
     pub su: bool,
     pub sordo: bool,
     /// La traccia aperta nel motore, se le è stato aperto l'ingresso, e quando si è provata l'ultima nota.
-    aperta: Option<usize>,
+    pub aperta: Option<usize>,
     voce: bool,
     prova: u32,
     /// I tasti del computer giù: quale, che nota fa, quando si è ripetuto. E la nota sotto il puntatore.
     giu: Vec<(char, u8, u32)>,
     punta: Option<u8>,
+    /// Un accordo toccato nel suo pannello.
+    insieme: Vec<u8>,
     ottava: i32,
     forza: u8,
     ritardo: Option<u32>,
     letto: u32,
-    livello: [f32; 2],
+    pub(super) livello: [f32; 2],
     saltati: String,
     accesi: u128,
 }
 
 impl Default for Dita {
     fn default() -> Dita {
-        Dita { su: false, sordo: false, aperta: None, voce: false, prova: 0, giu: Vec::new(), punta: None, ottava: 0, forza: 90, ritardo: None, letto: 0, livello: [-120.0; 2], saltati: String::new(), accesi: 0 }
+        Dita { su: false, sordo: false, aperta: None, voce: false, prova: 0, giu: Vec::new(), punta: None, insieme: Vec::new(), ottava: 0, forza: 90, ritardo: None, letto: 0, livello: [-120.0; 2], saltati: String::new(), accesi: 0 }
     }
 }
 
@@ -47,7 +49,7 @@ pub(super) fn avorio(b: &Banco) -> (Color, Color) {
 }
 
 /// Quanti tasti bianchi ci sono prima di questo.
-fn bianchi(k: i32) -> i32 {
+pub(super) fn bianchi(k: i32) -> i32 {
     k / 12 * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][(k % 12) as usize]
 }
 
@@ -58,7 +60,7 @@ impl Diapason {
     }
     /// Il Do da cui partono i tasti del computer: i bassi e le chitarre più giù.
     fn primo_do(&self) -> i32 {
-        let cat = self.song.tracks.get(self.traccia).map_or(0, |t| t.patch().cat);
+        let cat = self.song.tracks.get(self.viva()).map_or(0, |t| t.patch().cat);
         12 * (match cat { 4 => 3, 3 => 4, _ => 5 } + self.dita.ottava).clamp(1, 8)
     }
     /// Si vede la tastiera in fondo.
@@ -84,7 +86,7 @@ impl Diapason {
     }
     /// Tutte le note tornano su.
     pub(super) fn lascia(&mut self) {
-        for n in core::mem::take(&mut self.dita.giu).into_iter().map(|g| g.1).chain(self.dita.punta.take()) {
+        for n in core::mem::take(&mut self.dita.giu).into_iter().map(|g| g.1).chain(self.dita.punta.take()).chain(core::mem::take(&mut self.dita.insieme)) {
             self.motore.nota(n, 0);
         }
     }
@@ -94,12 +96,17 @@ impl Diapason {
         let Some(t) = self.dita.aperta else { return false };
         let (ora, d) = (self.prima, &self.dita);
         let strumento = |t: usize| t < self.song.tracks.len() && !suona::canta(&self.song, t);
-        if d.su && t != self.traccia {
+        if d.su && t != self.viva() {
             // La mano segue la traccia scelta, ma un microfono si apre solo quando lo si chiede.
             self.dal_vivo(!d.voce && strumento(self.traccia));
             return true;
         }
-        let finita = !d.su && d.punta.is_none() && ora.wrapping_sub(d.prova) > 4000;
+        // Le corde pizzicate e lasciate si spengono dopo un poco.
+        if self.gesto == Gesto::No && !d.insieme.is_empty() && ora.wrapping_sub(d.prova) > 2500 {
+            self.tocca(t, None);
+            return true;
+        }
+        let finita = !d.su && d.punta.is_none() && d.insieme.is_empty() && ora.wrapping_sub(d.prova) > 4000;
         if finita || d.voce == strumento(t) || !self.motore.segui(&self.song) {
             self.dal_vivo(false);
             return true;
@@ -116,6 +123,9 @@ impl Diapason {
             nuovo |= r != self.dita.ritardo;
             (self.dita.ritardo, self.dita.letto) = (r, ora);
         }
+        if self.a_tasti() && accesi.count_ones() > self.dita.accesi.count_ones() && self.dita.insieme.is_empty() {
+            self.ascolta_accordo(accesi);
+        }
         (self.dita.accesi, self.dita.livello, self.dita.saltati) = (accesi, l, saltati);
         nuovo
     }
@@ -125,7 +135,11 @@ impl Diapason {
     /// Un tasto del computer, mentre si suona; falso se non è suo.
     pub(super) fn tasto_vivo(&mut self, k: Key, m: Mods) -> bool {
         if k == Key::Esc && self.dita.su {
-            self.dal_vivo(false);
+            if self.presa.su {
+                self.smetti();
+            } else {
+                self.dal_vivo(false);
+            }
             return true;
         }
         let Key::Char(c) = k else { return false };
@@ -137,7 +151,7 @@ impl Diapason {
             g.2 = ora;
             return true;
         }
-        let colpi = self.a_colpi(self.traccia);
+        let colpi = self.a_colpi(self.viva());
         if let Some(i) = if colpi { COLPI } else { PIANO }.chars().position(|x| x == c) {
             let n = if colpi { RITMO[i].0 } else { (self.primo_do() + i as i32).min(127) as u8 };
             // Col Maiusc più forte.
@@ -170,6 +184,7 @@ impl Diapason {
     }
     /// Il puntatore su una nota della traccia `t` (altezza e forza): si sente quella, e tace quella di prima.
     pub(super) fn tocca(&mut self, t: usize, nota: Option<(u8, u8)>) {
+        core::mem::take(&mut self.dita.insieme).into_iter().for_each(|n| self.motore.nota(n, 0));
         if nota.map(|n| n.0) == self.dita.punta {
             return;
         }
@@ -177,18 +192,48 @@ impl Diapason {
             self.motore.nota(n, 0);
         }
         let Some((n, f)) = nota else { return };
+        if self.apri_traccia(t) {
+            self.dita.punta = Some(n);
+            self.motore.nota(n, f.max(1));
+        }
+    }
+    /// Le note `v` tutte insieme sulla traccia `t`, finché non se ne tocca un'altra o si lascia.
+    pub(super) fn tocca_insieme(&mut self, t: usize, v: &[u8]) {
+        self.tocca(t, None);
+        if self.apri_traccia(t) {
+            self.dita.insieme = v.into();
+            v.iter().for_each(|&n| self.motore.nota(n, 84));
+        }
+    }
+    /// Altre note sulle stesse dita: quelle di prima suonano ancora.
+    pub(super) fn aggiungi(&mut self, t: usize, v: &[u8]) {
+        if self.apri_traccia(t) {
+            for &n in v {
+                self.motore.nota(n, 0);
+                self.motore.nota(n, 88);
+                self.dita.insieme.push(n);
+            }
+        }
+    }
+    pub(super) fn dita_su(&self, t: usize) -> bool {
+        self.dita.aperta == Some(t)
+    }
+    /// La traccia `t` risponde a ciò che si tocca nella finestra, almeno per un momento.
+    fn apri_traccia(&mut self, t: usize) -> bool {
         if self.dita.aperta != Some(t) {
             if suona::canta(&self.song, t) || !self.motore.vivo(&self.song, Some(t)) {
-                return;
+                return false;
             }
             (self.dita.aperta, self.dita.voce) = (Some(t), false);
         }
         self.dita.prova = self.prima;
-        self.dita.punta = Some(n);
-        self.motore.nota(n, f.max(1));
+        true
     }
     /// Il puntatore su un tasto disegnato: più giù si preme, più forte suona.
     pub(super) fn tocca_tasto(&mut self, x: i32, y: i32) {
+        if let Some((_, Zona::Stru(z))) = self.zona(x, y) {
+            return self.pizzica(z);
+        }
         if let Some((r, Zona::Tasto(t, n))) = self.zona(x, y) {
             let f = if r.h > 24 { 45 + 80 * (y - r.y) / r.h } else { self.dita.forza as i32 };
             self.tocca(t, Some((n, f as u8)));
@@ -223,10 +268,45 @@ impl Diapason {
         v
     }
 
+    /// Un tratto di tastiera di `n` tasti bianchi da `da`; `giu` quelli premuti, del colore `c`. Con `primo` ognuno ha la
+    /// lettera del computer che lo suona, senza i premuti dicono che nota sono.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn tasti(&self, p: &mut Painter, b: &Banco, r: Rect, (da, n): (i32, i32), primo: Option<i32>, giu: u128, c: Color, t: usize, zone: &mut Vec<(Rect, Zona)>) {
+        let (bianco, nero) = avorio(b);
+        let scuro = rgb(0x0E141C);
+        let lettera = |i: i32| PIANO.chars().nth(i.max(0) as usize).filter(|_| i >= 0).map(|c| c.to_uppercase().collect::<String>());
+        let a = |j: i32| r.x + (j - da) * r.w / n;
+        let old = p.clip_to(r);
+        for e_nero in [false, true] {
+            for k in 21..=108 {
+                let j = bianchi(k);
+                if matches!(k % 12, 1 | 3 | 6 | 8 | 10) != e_nero || !(da..da + n + e_nero as i32).contains(&j) {
+                    continue;
+                }
+                let su = giu >> k & 1 == 1;
+                let largo = r.w / n * 3 / 5;
+                let z = if e_nero { Rect::new(a(j) - largo / 2, r.y, largo, r.h * 3 / 5) } else { Rect::new(a(j), r.y, a(j + 1) - a(j) - 1, r.h - 1) };
+                // Tondi solo in fondo.
+                p.rrect(Rect::new(z.x, z.y - 6, z.w, z.h + 6), 4, if su { c } else if e_nero { nero } else { bianco });
+                let col = if su { scuro } else if e_nero { rgb(0xC4C9CF) } else { rgb(0x3A4048) };
+                let mut y = z.b() - if primo.is_some() { 18 } else { 24 };
+                if let Some(l) = primo.and_then(|q| lettera(k - q)) {
+                    p.center_ex(Rect::new(z.x, y, z.w, 16), b.t[0], &l, col, Face::Ui, Weight::Bold);
+                    y -= 14;
+                }
+                if k % 12 == 0 || su && primo.is_none() {
+                    p.center_ex(Rect::new(z.x - 4, y, z.w + 8, 16), b.t[0], &name(k as u8), if su { scuro } else { rgb(0x868D96) }, Face::Ui, if su { Weight::Bold } else { Weight::Regular });
+                }
+                zone.push((z.intersect(&r), Zona::Tasto(t, k as u8)));
+            }
+        }
+        p.restore(old);
+    }
+
     /// La tastiera in fondo alla finestra: i tasti che si suonano col computer hanno la loro lettera, quelli giù
     /// (anche da una tastiera MIDI) il colore della traccia. Per la batteria, un riquadro per tamburo.
     pub(super) fn tastiera(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
-        let t = self.traccia;
+        let t = self.viva();
         let Some(tr) = self.song.tracks.get(t) else { return };
         let c = vista::aspetto(tr).1;
         let (testa, corpo) = r.split_top(TITOLO);
@@ -264,34 +344,9 @@ impl Diapason {
                 zone.push((z, Zona::Tasto(t, k)));
             }
         } else {
-            let (bianco, nero) = avorio(b);
             let n = (r.w / 32).clamp(15, 52);
             let da = (bianchi(primo) - (n - 11) / 2).clamp(bianchi(21), bianchi(108) + 1 - n);
-            let a = |j: i32| corpo.x + (j - da) * corpo.w / n;
-            let old = p.clip_to(corpo);
-            for e_nero in [false, true] {
-                for k in 21..=108 {
-                    let j = bianchi(k);
-                    if matches!(k % 12, 1 | 3 | 6 | 8 | 10) != e_nero || !(da..da + n + e_nero as i32).contains(&j) {
-                        continue;
-                    }
-                    let largo = corpo.w / n * 3 / 5;
-                    let z = if e_nero { Rect::new(a(j) - largo / 2, corpo.y, largo, corpo.h * 3 / 5) } else { Rect::new(a(j), corpo.y, a(j + 1) - a(j) - 1, corpo.h - 1) };
-                    // Tondi solo in fondo.
-                    p.rrect(Rect::new(z.x, z.y - 6, z.w, z.h + 6), 4, if giu(k as u8) { c } else if e_nero { nero } else { bianco });
-                    let col = if giu(k as u8) { scuro } else if e_nero { rgb(0xC4C9CF) } else { rgb(0x3A4048) };
-                    let mut y = z.b() - 18;
-                    if let Some(l) = lettera(PIANO, k - primo) {
-                        p.center_ex(Rect::new(z.x, y, z.w, 16), b.t[0], &l, col, Face::Ui, Weight::Bold);
-                        y -= 14;
-                    }
-                    if k % 12 == 0 {
-                        p.center_ex(Rect::new(z.x, y, z.w, 16), b.t[0], &name(k as u8), if giu(k as u8) { scuro } else { rgb(0x868D96) }, Face::Ui, Weight::Regular);
-                    }
-                    zone.push((z.intersect(&corpo), Zona::Tasto(t, k as u8)));
-                }
-            }
-            p.restore(old);
+            self.tasti(p, b, corpo, (da, n), Some(primo), self.dita.accesi, c, t, &mut zone);
         }
         self.zone.extend(zone);
     }

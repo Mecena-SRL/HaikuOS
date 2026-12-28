@@ -12,16 +12,20 @@
 | Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
+| Mac prima del T2 | `Mac` in `haudio/src/hda.rs` | I codec Cirrus CS4206 e CS4208 (2009-2017): amplificatori accesi a parte, microfoni digitali ([audio-mac.md](audio-mac.md)). |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
+| virtio-sound | `haudio/src/virtio.rs` | Macchine virtuali, su PCI o su indirizzi fissi (ARM): fino a 384 kHz e 32 bit. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
-| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
+| Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/{classic,voice}.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, microfono, tasti e volume (§2 quater). |
+| Nel kernel | `x86/kernel/src/snd.rs`, `sndhw.rs` | Lo stesso `snd.rs` per i PC e per ARM64: ognuno dei due kernel ha il suo `sndhw.rs`, che trova le schede (sul PCI, o dove dice il device tree) e fa dormire i core. Fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
 | File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
 | Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
+| Scrittura MP3 | `prisma/src/audio/mp3/enc.rs` | A pezzi, da 128 a 320 kbit/s, 32, 44,1 e 48 kHz, con titolo, autore e copertina. La usa Diapason ([diapason.md](diapason.md) §12). |
 | Lettura dei file | `prisma/src/audio/stream.rs` | WAV e AIFF da 8 a 32 bit (WAV anche a 32 e 64 in virgola mobile), FLAC, MP3, Vorbis, Opus: a pezzi, con tutti i bit del file, e salti esatti. |
 | Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare, e il suono dei video nel Browser. `Nastro` tiene una voce al passo con chi mostra le immagini: l'orologio è quello della scheda. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
 | Brani d'esempio | `desk/src/brani.rs` | I dieci brani di Musica, composti dal sistema: ogni melodia è un haiku, versi di cinque, sette e cinque note. |
@@ -31,7 +35,8 @@
 
 - **Un giro ogni millisecondo, dentro l'interrupt del timer.** Un disegno lento o un'app bloccata non fermano il suono.
 - **Solo numeri interi**, anche ora che il kernel x86 ha la virgola mobile: il risultato è lo stesso su ogni macchina. Un campione è a 32 bit e le somme a 64: un suono fino a 32 bit interi esce identico, bit per bit, se è solo e a volume pieno.
-- **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona (errore a -100 dB, banda fino a 20 kHz a 44,1).
+- **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona: errore a -138 dB o meno, piatto fino a 20 kHz anche a 44,1, ciò che non ci sta più ripiega a -141 dB (§4).
+- **Ogni canale al suo posto.** L'ordine è quello dei file WAV: sinistra, destra, centro, bassi, dietro, lati, fino a 7.1. Se le casse sono meno dei canali, chi non ha la sua va nelle più vicine e la somma non satura mai. Se si collegano altre casse a suono partito, la porta si riapre coi canali giusti. Un'interfaccia da studio con le uscite solo numerate non è un impianto: ciò che non la riempie tutta va sulle prime due.
 - **La rete non passa davanti.** Il lavoro della rete nello stesso interrupt gira con gli interrupt accesi: il giro del suono lo interrompe.
 - **L'anticipo sulla scheda si regola da solo:** una volta e mezza il salto più lungo visto di recente. Se la macchina balbetta si allarga, poi torna stretto.
 - **Un brano o un filmato ha 25 ms di scorta,** perché nessuno li suona dal vivo (`Engine::calm`): un ritardo della macchina non si sente. Appena sulla stessa uscita si suona dal vivo la scorta torna stretta.
@@ -72,6 +77,51 @@ Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia ve
 
 **Un'altra app** apre `Cosa::Viva(frequenza, chi suona, vero se vuole l'ingresso)`: chi suona è un `haudio::engine::Play`, che riceve pochi fotogrammi già pieni di ciò che entra e li cambia sul posto, senza chiedere memoria.
 
+## 2 ter. Le app isolate
+
+Un'app nella sua sandbox suona, registra e ascolta le tastiere con una chiamata sola, `Call::Sound` ([app-sandbox.md](app-sandbox.md) §4). Così le tre parti si parlano:
+
+- **L'app** (`apps/kit.rs`, `Suono`) dà o prende campioni dalla sua pagina dati, nel formato e alla frequenza che vuole. Non vede schede né porte.
+- **Il monolite** controlla permesso e misure prima di tutto: `AUDIO` per suonare, `MIC` per ascoltare un ingresso. Quota fissa per app: 4 suoni aperti e 1 MB in tutto.
+- **Il motore** ha i tubi, che sono del kernel: la memoria di un'app può stare fuori dalla RAM, e l'interrupt del suono non la tocca mai. L'app, da qualunque core, scrive solo nel suo tubo; al motore lo attacca il ciclo principale (`x86/kernel/src/usersnd.rs`).
+- **L'app dorme finché serve.** L'interrupt la sveglia quando il tubo è mezzo vuoto, o ha qualcosa per lei. Un'app che non risponde non si chiama due volte.
+- **Tolto il permesso, il suono si chiude** al fotogramma dopo; un'app in sottofondo senza `BACKGROUND` tace e riprende da dove era.
+- **Il microfono acceso si vede.** Se qualcuno ascolta un ingresso (oggi le app isolate e Diapason), nella barra compare il segno ambra accanto a quello della fotocamera: lo dice il motore (`Engine::recording`), non l'app.
+
+Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 20 ms su un altro core, senza un vuoto. Manca: ARM64, dove Musica suona ma la chiamata delle app isolate risponde ancora di no.
+
+## 2 quater. Cuffie e casse Bluetooth
+
+Si abbinano da Impostazioni › Bluetooth (o `bluetooth abbina NOME`). Da lì in poi sono una scheda come le altre: appena ci sono, il suono si sposta su di loro.
+
+- **Il suono non passa dalla scrivania.** Il giro del motore codifica in SBC e scrive pacchetti già pronti in un tubo (`blue.rs`); a mandarli è ancora il giro (`btusb::kick`). Se il ciclo principale si ferma per un secondo, alle cuffie non manca niente.
+- **Qualità:** SBC al massimo che le cuffie accettano, di solito 328 kbit/s a 44,1 kHz. Il codificatore è nostro, a interi, e a parità di bit è un po' più fedele di quello di ffmpeg. AAC, aptX e LDAC non ci sono ancora: senza, ogni cuffia ascolta comunque, perché SBC è obbligatorio.
+- **Il ritardo c'è e si sa:** 0,2 secondi circa, tra la scorta in aria e ciò che le cuffie dicono di tenersi (`Card::after`). Musica e video ne tengono conto, quindi le labbra vanno a tempo. Per suonare dal vivo servono cuffie col filo.
+- **Il volume è uno solo:** se le cuffie sanno regolarsi, il cursore del computer muove il loro e i loro tasti muovono il cursore (`Card::own_volume`). Quando se ne vanno torna il volume di prima.
+- **I tasti** (suona, pausa, avanti, indietro, muto) comandano ciò che si sente.
+- **Riposo:** tre secondi dopo l'ultimo suono la radio smette di trasmettere, e al prossimo le cuffie si svegliano.
+- **Il Bluetooth dei portatili** vuole un programma del produttore a ogni accensione: Intel dal 2013 al Wi-Fi 7, Realtek, MediaTek e Qualcomm lo ricevono dalla sandbox dei firmware in circa un secondo ([rete-driver-linux.md](rete-driver-linux.md) §8).
+- **Tornano da sole** quando si accendono, dopo un riavvio o uno stacco. Chi non chiama da sé si va a prendere con «Collega».
+
+**Il microfono** (`bt/src/voice.rs`, profilo HFP: per le cuffie il computer è un telefono, e la voce è una telefonata).
+
+- **Una scheda sola.** Quando qualcuno apre il microfono le cuffie passano dalla musica alla voce, e quando nessuno ascolta più tornano indietro, in circa tre decimi di secondo. Chi suona e chi registra non se ne accorgono: i loro tubi restano come sono.
+- **Intanto la musica si sente come al telefono:** 16 kHz e un canale solo (mSBC, il codec lo fa il computer) o 8 kHz con le cuffie più vecchie (CVSD, lo fa il controller). È un limite del Bluetooth classico, uguale su ogni sistema. Perciò, se il computer ha un altro microfono collegato, è quello che si usa (`Engine::default_port`).
+- **Il passo lo dà la radio.** Per ogni pezzo di voce che arriva ne parte uno uguale, e l'orologio dell'uscita insegue quello delle cuffie: nessun vuoto e nessun ritardo che cresce. Un pezzo perso si copre con quello prima.
+- **Sul filo USB** la voce ha due pipe isocrone sue: il pezzo intero in un pacchetto se il controller lo permette (63 byte), se no a pezzetti da 9. Accese solo finché qualcuno ascolta.
+- **La batteria** delle cuffie arriva da qui, e si legge in Impostazioni › Bluetooth.
+
+Manca: le cuffie con la sola voce (senza musica), le telefonate vere, AAC, aptX e LDAC, due cuffie insieme, il passaggio automatico fra computer e telefono, Bluetooth LE Audio.
+
+## 2 quinquies. Quale uscita e quale microfono
+
+Il motore sceglie da sé: per suonare Bluetooth, USB e cuffie prima degli altoparlanti; per ascoltare il Bluetooth per ultimo. Chi vuole altro lo dice in Impostazioni › Suono (`desk/src/porte.rs`, che chiama `Engine::choose`).
+
+- **La scelta vale subito**, anche per ciò che sta già suonando o registrando: il suono si sposta senza fermarsi.
+- **Vale finché il dispositivo c'è.** Se si stacca si torna alla regola di prima, e quando si riattacca riprende il suo posto.
+- **Vale per chi chiede «l'uscita» o «il microfono»** (`To::Out`, `To::In`): tutte le app. Chi ha scelto una porta precisa (`To::Port`) se la tiene.
+- **È del computer, non della persona:** sta in `/Library/Sound`, col nome della scheda e il numero della porta. Due schede con lo stesso nome non si distinguono: vince la prima.
+
 ## 3. Regole per un driver
 
 1. Codice puro in `haudio/`, registri dietro un tratto, provato sull'host con una scheda finta.
@@ -87,15 +137,36 @@ Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia ve
 | Scheda finta, tempo finto (`cargo test --manifest-path haudio/Cargo.toml`) | dal tubo dell'app alla scheda | 1,7 ms |
 | | dal microfono all'uscita, stessa scheda, con quattro giri per millesimo | 0,85 ms (1,9 con uno) |
 | | dal microfono all'uscita di un'altra scheda con pacchetti da un millesimo e l'orologio storto, senza un vuoto | 2,8 ms |
-| Un core a 2,1 GHz | costo del giro, un suono alla frequenza della scheda | 0,3 µs |
-| | costo del giro, un suono ricampionato | circa 10 µs |
-| | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
+| Un core a 2,1 GHz | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
 | | intonazione del sintetizzatore su tutta la tastiera | entro 0,2 centesimi di semitono |
 | | i 128 suoni, tutti | intonati entro 30 centesimi (vibrato compreso), stesso volume entro 10 dB |
 | QEMU (`x86/scripts/test-audio.sh`) | dal motore alla scheda | 7-10 ms |
 | | dal tasto della tastiera USB al pianoforte che esce dalla scheda USB | 6 ms di solito |
 | | dalla tastiera collegata al pianoforte tutto pronto | 1,4 s (l'emulatore è molto più lento di un PC) |
 | | costo del giro con quattro ingressi e quattro uscite USB aperti | 0,15 ms |
+
+Costo del motore per ogni millesimo di suono, in milionesimi di secondo di un core a 2,1 GHz (10 = 1%), il 23/12/2026 prima e dopo l'ottimizzazione. Mediana di 25 giri alternati; si rifà con `cargo run --release --example misure` in `haudio/`:
+
+| Che cosa suona | Prima | Dopo |
+|---|---|---|
+| uno stereo alla frequenza della scheda | 0,38 | 0,24 |
+| otto stereo a 16 bit col volume abbassato | 1,90 | 1,15 |
+| uno da 44,1 a 48 kHz | 5,65 | 2,04 |
+| otto da 44,1 a 48 kHz | 43,8 | 14,8 |
+| uno da 96 a 48 kHz | 14,8 | 2,9 |
+| un 7.1 da 44,1 kHz su otto casse | 19,7 | 6,1 |
+| 32 canali a 96 kHz, in uscita | 9,4 | 5,3 |
+| 32 canali a 96 kHz, registrati | 8,5 | 5,4 |
+
+| Cambio di frequenza | Prima | Dopo |
+|---|---|---|
+| errore su una nota da 997 Hz | da -103 a -111 dB | da -139 a -147 dB |
+| errore sugli acuti | da -93 a -96 dB | da -138 a -145 dB |
+| livello a 20 kHz, da 44,1 a 48 | -0,62 dB | 0,00 dB |
+| ciò che ripiega, da 96 a 48 | -97 dB | -141,6 dB |
+| attesa | 0,7 ms | 1,0-1,1 ms (l'ascolto dal vivo non passa di qui) |
+
+I lettori dei file, un minuto di musica stereo su un core, quante volte più svelti del tempo reale: MP3 327, AAC 338, FLAC 431, Vorbis 291, Opus 208, Apple Lossless 291, Dolby Digital 462, Digital Plus 485. ffmpeg sulla stessa macchina va da 194 a 417.
 
 In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, e l'anticipo li copre. Su una scheda vera la posizione avanza di pochi fotogrammi per volta e ci si aspetta il valore della scheda finta. **Da verificare su un PC vero**: la prova è la stessa (`KERNEL_FEATURES=audio-test`), i numeri escono sulla seriale.
 
@@ -105,17 +176,21 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 |---|---|---|
 | Scheda finta | tutto | host |
 | Intel HDA | uscite e ingressi, fino a 8 canali e 192 kHz, 16-32 bit, prese che si collegano e si tolgono | codec finto tipo Realtek ALC892 sull'host, QEMU (`hda-output`, `hda-micro`); mai su un PC vero |
+| Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
-| virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
+| virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
+| Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
 
 **Musica, che cosa apre:** MP3, FLAC, WAV, AIFF, Ogg (Vorbis, Opus, FLAC), M4A con AAC o Apple Lossless, MKA, AAC con ADTS e MIDI, coi titoli e la copertina. AAC (`prisma/src/audio/aac.rs`) è solo Low Complexity, fino a 7.1: confrontato con ffmpeg su 26 file da 8 a 96 kHz, la differenza più grande è un cinquantesimo di gradino a 16 bit. Di un file HE-AAC suona la base, senza gli acuti ricostruiti. Apple Lossless (`alac.rs`, 16-32 bit) esce identico bit per bit, provato a 16 e 24 bit fino a 7 canali. I codec a pacchetti (AAC, Apple Lossless, Opus, Vorbis nei filmati) stanno nel registro di sistema `prisma::codec`, escono a 32 bit e li usano tutte le app; `audio::Stream::open` apre un brano o il suono di un filmato. Non provati: gli impulsi di AAC, la finestra Kaiser-Bessel sui blocchi corti, ALAC a 20 e 32 bit (nessun codificatore a portata li scrive).
+
+**Dolby Digital e Digital Plus** (`prisma/src/audio/ac3/`): brani `.ac3`, `.eac3`, `.ec3` e il suono dei filmati MKV, MP4 e TS, fino a 7.1, ogni canale al suo posto. Un film in Atmos per lo streaming è un Digital Plus con in più gli oggetti: si sente tutta la base a 5.1 o 7.1, gli oggetti no ([TS 103 420](https://www.etsi.org/deliver/etsi_TS/103400_103499/103420/01.02.01_60/ts_103420v010201p.pdf); i brevetti sono probabilmente validi, da verificare). I brevetti dei due formati di base risultano scaduti ([2017](https://gigazine.net/gsc_news/en/20170321-ac-3-patent-expired), [gennaio 2026](https://www.phoronix.com/news/Dolby-Digital-Plus-E-AC3-2026)), ma non è un parere legale; «Dolby» resta un marchio e non si usa come nome di una funzione del sistema. Scritto dallo standard pubblico [A/52:2018](https://www.atsc.org/wp-content/uploads/2015/03/A52-2018.pdf); una parte delle tabelle viene da `oxideav` (MIT, licenza accanto). Mancano «enhanced coupling» e la correzione prima dei colpi; e poi TrueHD, DTS e il passaggio diretto al sintoamplificatore.
 
 **Musica, che cosa manca:** MP3 e Ogg Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
 
@@ -155,8 +230,20 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Ampli | valvole in fila, circuito dei toni calcolato dai componenti, cinque casse, tre microfoni, stanza | i toni sono quelli del circuito risolto nodo per nodo, entro 0,05 dB |
 | Intonazione | trova la nota, taglia la voce onda per onda e la ricuce (PSOLA): cambia la nota, non chi canta; sette scale, vibrato, robot | con una voce finta: nota giusta entro 3 centesimi, timbro fermo entro 0,8 dB spostando di sette semitoni; sulla voce del lettore di schermo la nota va dove si chiede entro 3 centesimi da -7 a +12 semitoni, con 1-2 dB in meno verso l'acuto; consonanti e respiri passano identici; ritardo 42 ms (26 per la voce acuta) |
 | Pulizia | per ogni altezza stima quanto è sporco e quanto è voce; impara lo sporco da un silenzio (anche con `sound`); ronzio trovato da solo, a 50 o 60 Hz anche un po' storti: ne impara forza e fase e lo sottrae, così la voce resta intera; colpetti rifatti da ciò che hanno accanto | con una voce finta, nelle pause: fruscio -17 dB, ronzio -29, stanza -12, vento -32; un colpetto torna silenzioso in 68 posti su 70 dell'onda, nei 2 dove copre proprio il colpo di voce si dimezza soltanto; una voce già pulita non cambia (-62 dB di differenza); sulla voce del lettore di schermo il ronzio passa da 17 a 31 dB sotto la voce; ritardo 43 ms, 63 con i colpetti |
-| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
+| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | `bands` dà anche quanto sta ai lati per altezza; accordatore entro 1,5 centesimi da 31 a 1046 Hz |
 
 Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria. Un brano intero a quattro tracce, strumenti compresi, a 44,1 kHz: dal 2,6 al 5,8% di un processore, 10% con tre amplificatori per chitarra; coi vecchi effetti, più semplici, era fra il 2 e il 4%.
+
+### Negli altri programmi
+
+`effetti/` porta gli stessi quattordici effetti in Logic, GarageBand, Cubase, Reaper, Bitwig e gli altri: ogni effetto è un plugin CLAP e `clap-wrapper` (MIT/Apache, dentro c'è il VST3 di Steinberg, MIT) ne fa VST3 e Audio Unit. Per AAX (Pro Tools) serve un contratto con Avid: non c'è.
+
+- **Dove si prende:** la release `effetti-N`. Sul Mac è un installatore solo (Intel e Apple, da macOS 10.13); su Windows `Diapason.vst3` va in `C:\Program Files\Common Files\VST3`, `Diapason.clap` in `…\Common Files\CLAP`; su Linux in `~/.vst3` e `~/.clap`. Non è firmato: la prima volta il Mac lo blocca e si apre da Impostazioni › Privacy e sicurezza.
+- **Un comando si riconosce dal nome** (`soglia`, `2.soglia`, `cornice.quanto`): il numero che vede il programma è l'impronta del nome, e il progetto salvato è una riga per comando. Cambiare il nome di un comando rompe i progetti; aggiungerne uno no. Le frequenze e i tempi si girano a ottave.
+- **Chi suona non chiede memoria.** I comandi che allungano il giro del suono (`pesa` in `comandi.rs`, che la prova confronta coi cuori) li prepara il filo della finestra; il nuovo effetto si riempie in silenzio ed entra in dissolvenza. Se cambia il ritardo si chiede al programma di ripartire. Finché lavora i numeri minuscoli valgono zero: costano dieci volte tanto.
+- **La finestra** è quella di Diapason: `Finestra` in `desk/src/apps/diapason/finestra.rs` disegna e capisce la mano senza sapere di chi è l'effetto; `effetti/src/vista.rs` le porta valori e misure e dice al programma ciò che la mano muove (comincia, vale, finisce); `effetti/src/vetro/` è il pezzo di ogni sistema, che sa solo mostrare pixel: una vista su macOS, una finestra su Windows e su X11. Si allarga, è sempre scura come chi la ospita, e quando c'è silenzio non ridisegna. Con tutto dentro il file è di 2 MB. Una cosa cambiata in Diapason arriva anche qui; I modelli pronti (`prisma/src/audio/fx/models.rs`, una riga per modello) si scorrono con le frecce nella testata, qui e in Diapason; la prova `i_modelli_suonano` controlla che nessuno suoni molto più forte o muto. `Vede::sola` dice che non c'è il sistema intorno (niente ×, i menu li fa lei).
+- **Audio Unit** tiene quattro effetti per file: cinque file, uno per famiglia. Il programma dentro è lo stesso: quale famiglia mostrare lo capisce dalla cartella in cui sta («Diapason Voce.component»), che quindi non va rinominata.
+- **Si prova** con `effetti/pacchi.sh && effetti/prova.sh`: controllo ufficiale di CLAP, di Steinberg per VST3 (Linux), di Apple per Audio Unit (Mac); `pluginval` apre le finestre mentre suona, `examples/ospite.rs` ci tira un cursore come una mano e lascia una foto in `target/foto`. Il workflow `effetti` lo fa sui tre sistemi a ogni PR che tocca la cartella; alzando `effetti/VERSIONE` esce la release.
+- **Manca:** la firma di Apple; i modelli non si vedono nell'elenco del programma ospite, solo nella nostra finestra.
 
 **Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia sono provate sulla voce del lettore di schermo (pezzi di parlato), non ancora su una persona che canta o parla in una stanza. All'ascolto prima e dopo (22/12/2026) per Ivan vanno tutti bene; il giudizio vero lo dà nel sistema, su registrazioni e non su note. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

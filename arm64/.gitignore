@@ -1,2 +1,4 @@
+build-*.log
+build-*.wav
 target/
-build-serial.log
+build-kernel.img

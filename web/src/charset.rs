@@ -1,6 +1,7 @@
 //! Dai byte al testo: le codifiche che il web usa ancora (standard Encoding). I siti nuovi sono in UTF-8, quelli
 //! vecchi hanno un byte per lettera e una tabella per lingua.
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Codifiche a un byte: le lettere da 0x80 in su. Lo spazio vuol dire «il carattere con lo stesso numero».
 #[rustfmt::skip]
@@ -64,6 +65,14 @@ pub fn decode(b: &[u8], set: Option<&str>) -> String {
     b.iter().map(|b| if *b < 128 { *b as char } else { table[*b as usize - 128] }).collect()
 }
 
+/// Come `decode`, senza una copia quando i byte sono già il testo.
+pub fn text(b: Vec<u8>, set: Option<&str>) -> String {
+    if set.is_some_and(|s| label(s) != Some("utf-8")) || b.starts_with(&[0xef, 0xbb, 0xbf]) || b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]) {
+        return decode(&b, set);
+    }
+    String::from_utf8(b).unwrap_or_else(|e| decode(e.as_bytes(), set))
+}
+
 /// La codifica scritta nella pagina (`<meta charset>`), cercata all'inizio.
 pub fn sniff(b: &[u8]) -> Option<&'static str> {
     let head: String = b[..b.len().min(1024)].iter().map(|b| (*b as char).to_ascii_lowercase()).collect();
@@ -82,6 +91,7 @@ mod tests {
         assert_eq!(decode(&[0x63, 0x61, 0x66, 0xe8, 0x80], Some("windows-1252")), "cafè€");
         assert_eq!(decode(&[0x63, 0x61, 0x66, 0xe8], None), "cafè");
         assert_eq!(decode("già".as_bytes(), None), "già");
+        assert_eq!([text(b"caf\xc3\xa8".into(), None), text(b"caf\xe8".into(), None), text(b"caf\xe8".into(), Some("latin1"))], ["cafè"; 3]);
         assert_eq!(decode(&[0xef, 0xbb, 0xbf, b'a'], Some("latin1")), "a");
         assert_eq!(decode(&[0xff, 0xfe, 0xe8, 0], None), "è");
         assert_eq!(decode(&[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], Some("CP1251")), "Привет");

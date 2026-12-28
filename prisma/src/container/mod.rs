@@ -16,13 +16,14 @@ pub mod avi;
 pub mod ivf;
 pub mod mkv;
 pub mod mp4;
-mod nal;
+pub(crate) mod nal;
 pub mod ogg;
 pub mod ts;
 pub mod y4m;
 #[cfg(test)]
 mod tests;
 
+use crate::mem::Free;
 use crate::{Error, Result};
 use alloc::{string::String, vec, vec::Vec};
 
@@ -50,6 +51,7 @@ pub enum Codec {
     Flac,
     Alac,
     Ac3,
+    Eac3,
     Pcm,
     PcmBe,
     PcmF32,
@@ -68,6 +70,8 @@ pub enum Format {
     Ts,
     /// AAC da solo, un'intestazione ADTS davanti a ogni pacchetto.
     Adts,
+    /// Dolby Digital (Plus) da solo.
+    Ac3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -91,6 +95,8 @@ pub struct Track {
     pub lang: String,
     /// Fourcc originale (AVI, IVF, MP4) o formato dei pixel per `Raw`.
     pub tag: [u8; 4],
+    /// La memoria che resta a chi la decodifica.
+    pub free: Free,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -157,17 +163,23 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         [b'Y', b'U', b'V', b'4', b'M', b'P', b'E', b'G', b'2', ..] => Format::Y4m,
         _ if ts::sync(b).is_some() => Format::Ts,
         _ if ts::adts(b).and_then(|(_, n)| ts::adts(b.get(n..)?)).is_some() => Format::Adts,
+        [0x0B, 0x77, ..] if crate::audio::ac3::unit(b).is_some_and(|u| b.len() == u.0 || crate::audio::ac3::unit(&b[u.0..]).is_some()) => Format::Ac3,
         _ => return None,
     })
 }
 
 /// Separa tutto il file in tracce e pacchetti.
 pub fn demux(b: &[u8]) -> Result<Demuxed> {
+    demux_within(b, Free::default())
+}
+
+/// `demux` con la memoria che resta: `Unsupported` se non basta. Ne tengono conto anche i decoder delle sue tracce.
+pub fn demux_within(b: &[u8], free: Free) -> Result<Demuxed> {
     let f = sniff(b).ok_or(Error::Format)?;
-    let (tracks, packets, meta) = match f {
+    let (mut tracks, packets, meta) = match f {
         Format::Mp4 | Format::Mkv => {
             let mut read = from_slice(b);
-            let mut r = Reader::open(b.len() as u64, &mut read)?;
+            let mut r = Reader::within(b.len() as u64, free, &mut read)?;
             let (mut ps, mut total) = (Vec::new(), 0);
             while let Some(p) = r.next(&mut read)? {
                 // tabelle ostili possono rileggere gli stessi byte all'infinito
@@ -175,18 +187,38 @@ pub fn demux(b: &[u8]) -> Result<Demuxed> {
                 if total > 8 * b.len() + (1 << 20) {
                     return Err(Error::Corrupt);
                 }
-                ps.push(p);
+                free.push(&mut ps, p)?;
             }
             (r.tracks, ps, r.meta)
         }
-        Format::Ogg => ogg::demux(b)?,
-        Format::Avi => avi::demux(b)?,
-        Format::Ivf => ivf::demux(b)?,
-        Format::Y4m => y4m::demux(b)?,
-        Format::Ts => ts::demux(b)?,
-        Format::Adts => ts::demux_adts(b),
+        Format::Ogg => ogg::demux(b, free)?,
+        Format::Avi => avi::demux(b, free)?,
+        Format::Ivf => ivf::demux(b, free)?,
+        Format::Y4m => y4m::demux(b, free)?,
+        Format::Ts => ts::demux(b, free)?,
+        Format::Adts => ts::demux_adts(b, free)?,
+        Format::Ac3 => ts::demux_ac3(b, free)?,
     };
+    tracks.iter_mut().for_each(|t| t.free = free);
     Ok(Demuxed { format: f, tracks, packets, meta })
+}
+
+/// Toglie da `ps` i pacchetti di una traccia, in ordine di file.
+pub(crate) fn take(ps: &mut Vec<Packet>, t: &Track) -> Result<Vec<Packet>> {
+    let n = ps.iter().filter(|p| p.track == t.id).count();
+    t.free.need(n * size_of::<Packet>())?;
+    let mut v = Vec::with_capacity(n);
+    v.extend(ps.extract_if(.., |p| p.track == t.id));
+    Ok(v)
+}
+
+/// Tracce al più: le altre non si leggono.
+const MOST: usize = 64;
+
+/// Un pacchetto in fondo all'elenco, coi byte `d`.
+fn add(ps: &mut Vec<Packet>, free: Free, p: Packet, d: &[u8]) -> Result<()> {
+    free.need(d.len())?;
+    free.push(ps, Packet { data: d.to_vec(), ..p })
 }
 
 pub use avi::mux as mux_avi;
@@ -207,8 +239,15 @@ pub struct Reader {
     pub format: Format,
     pub tracks: Vec<Track>,
     pub meta: Meta,
-    len: u64,
+    f: File,
     st: State,
+}
+
+/// Il file che si legge: quanto è lungo, e la memoria che resta.
+#[derive(Clone, Copy)]
+struct File {
+    len: u64,
+    free: Free,
 }
 
 enum State {
@@ -219,26 +258,32 @@ enum State {
 impl Reader {
     /// `len`: lunghezza del file.
     pub fn open(len: u64, read: &mut ReadAt) -> Result<Reader> {
-        let head = fetch(read, len, 0, len.min(64) as usize)?;
+        Reader::within(len, Free::default(), read)
+    }
+
+    /// `open` con la memoria che resta: `Unsupported` se non basta, anche per un pacchetto.
+    pub fn within(len: u64, free: Free, read: &mut ReadAt) -> Result<Reader> {
+        let f = File { len, free };
+        let head = fetch(read, f, 0, len.min(64) as usize)?;
         let (format, tracks, meta, st) = match sniff(&head) {
             Some(Format::Mp4) => {
-                let (t, m, c) = mp4::open(len, read)?;
+                let (t, m, c) = mp4::open(f, read)?;
                 (Format::Mp4, t, m, State::Mp4(c))
             }
             Some(Format::Mkv) => {
-                let (t, m, c) = mkv::open(len, read)?;
+                let (t, m, c) = mkv::open(f, read)?;
                 (Format::Mkv, t, m, State::Mkv(c))
             }
             _ => return Err(Error::Format),
         };
-        Ok(Reader { format, tracks, meta, len, st })
+        Ok(Reader { format, tracks, meta, f, st })
     }
 
     /// Il prossimo pacchetto in ordine di file; `None` alla fine.
     pub fn next(&mut self, read: &mut ReadAt) -> Result<Option<Packet>> {
         match &mut self.st {
-            State::Mp4(c) => c.next(self.len, read),
-            State::Mkv(c) => c.next(self.len, read),
+            State::Mp4(c) => c.next(self.f, read),
+            State::Mkv(c) => c.next(self.f, read),
         }
     }
 }
@@ -254,10 +299,11 @@ pub fn from_slice(b: &[u8]) -> impl FnMut(u64, &mut [u8]) -> usize + '_ {
 }
 
 /// `n` byte da `off`; oltre la fine del file è `Eof` (e niente allocazioni enormi).
-pub(crate) fn fetch(read: &mut ReadAt, len: u64, off: u64, n: usize) -> Result<Vec<u8>> {
-    if off.checked_add(n as u64).is_none_or(|e| e > len) {
+fn fetch(read: &mut ReadAt, f: File, off: u64, n: usize) -> Result<Vec<u8>> {
+    if off.checked_add(n as u64).is_none_or(|e| e > f.len) {
         return Err(Error::Eof);
     }
+    f.free.need(n)?;
     let mut v = vec![0; n];
     if read(off, &mut v) < n {
         return Err(Error::Eof);
@@ -280,8 +326,9 @@ pub(crate) fn tag4(b: &[u8], o: usize) -> [u8; 4] {
     b.get(o..o + 4).map_or([0; 4], |s| [s[0], s[1], s[2], s[3]])
 }
 
+/// Un testo del file: finisce allo zero, o a 64 KB.
 pub(crate) fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into()
+    String::from_utf8_lossy(b[..b.len().min(1 << 16)].split(|&c| c == 0).next().unwrap_or(&[])).into()
 }
 
 /// Indice della traccia con quell'`id`.

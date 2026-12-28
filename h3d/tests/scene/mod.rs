@@ -7,13 +7,10 @@ use h3d::programmi::*;
 use h3d::quadro::{Disegno, Misure, Motore, Programma, Registro, Tela};
 use haiku_gpu::hal::{Gpu, Heap, Lines, Span};
 
-pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
+pub fn disegno(figure: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
     Disegno {
-        triangoli,
+        figure,
         istanze: 1,
-        prima_istanza: 0,
-        vertice: 0,
-        indici: None,
         costanti,
         vista: [0.0, 0.0, w as f32, h as f32],
         limiti: [0.0, 1.0],
@@ -21,7 +18,7 @@ pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
         facce: facce(false, false, false),
         passa: 1,
         scrive: true,
-        fisso: [0.0; 4],
+        ..Default::default()
     }
 }
 
@@ -153,13 +150,13 @@ pub fn quadro<G: Gpu>(g: &mut G, linee: &Lines, [w, h]: [u32; 2]) -> Vec<u32> {
 
     let come = Lettura { bordo: [Bordo::Ripete; 3], ..Lettura::default() };
     let uscita = Uscita::nuova(Formato::RGBA8);
-    let cubi = Programma::nuovo(g, &Cubo(come), Fila::Sciolti, &[uscita]).unwrap();
-    let vetro = Programma::nuovo(g, &Colorati, Fila::Sciolti, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }]).unwrap();
-    let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(colore + pixel) }, Misure::default());
+    let cubi = Programma::nuovo(g, &Cubo(come), &[uscita], Modo::default()).unwrap();
+    let vetro = Programma::nuovo(g, &Colorati, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }], Modo::default()).unwrap();
+    let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(colore + pixel), ..Tela::default() }, Misure::default());
     r.disegna(&cubi, &Disegno { facce: facce(false, true, false), istanze: 9, prima_istanza: 9, ..disegno(12, 0, [w, h]) });
     r.disegna(&vetro, &Disegno { scrive: false, ..disegno(3, vetri as u32, [w, h]) });
     r.chiudi();
-    let (mut motore, p) = (Motore::nuovo(g).unwrap(), linee.next(0));
+    let (mut motore, p) = (Motore::default(), linee.next(0));
     motore.manda(g, &r, app, 0, &[], p).unwrap();
     while !linee.reached(p) {
         g.poll().unwrap();

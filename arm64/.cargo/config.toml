@@ -2,4 +2,6 @@
 target = "aarch64-unknown-none"
 
 [target.aarch64-unknown-none]
-rustflags = ["-C", "link-arg=-Tlinker.ld"]
+# Rilocabile: gira a qualunque indirizzo lo metta il firmware (docs/arm64-avvio.md). `notext`: anche la
+# sola lettura ha indirizzi da correggere, prima che la MMU la protegga.
+rustflags = ["-C", "link-arg=-Tlinker.ld", "-C", "relocation-model=pie", "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker", "-C", "link-arg=-znotext"]

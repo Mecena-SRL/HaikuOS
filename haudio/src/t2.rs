@@ -314,7 +314,7 @@ impl T2 {
         }
         // Chi ha più di due altoparlanti riceve stereo: li divide il filtro, o suona solo la prima coppia.
         let ports = if input { ch } else { ch.min(2) };
-        self.ports.push(Port { input, kind, ch: 1 << (ports - 1), rates: rates(&[rate]), fmts: if input { fmt } else { Fmt::S32 }.bit(), plugged, fifo: ahead as u16 });
+        self.ports.push(Port { input, kind, ch: 1 << (ports - 1), loose: false, rates: rates(&[rate]), fmts: if input { fmt } else { Fmt::S32 }.bit(), plugged, fifo: ahead as u16 });
         self.units.push(Unit { id, input, rate, ch, fmt, ring, size, jack, ask: false, run: None });
         self.hush(self.units.len() - 1);
         Some(())

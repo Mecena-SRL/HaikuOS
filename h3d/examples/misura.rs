@@ -20,7 +20,7 @@ fn main() {
         let pixel = (w.next_multiple_of(8) * h.next_multiple_of(8)) as usize;
         let (colore, fondo, immagine) = (1 << 22, 1 << 23, 1 << 16);
         let mut b = Banco::nuovo(1 << 24, 1 << 26, true);
-        let p = Programma::nuovo(&mut b.gpu, &Cubo(come), Fila::Sciolti, &[Uscita::nuova(Formato::BGRA8)]).unwrap();
+        let p = Programma::nuovo(&mut b.gpu, &Cubo(come), &[Uscita::nuova(Formato::BGRA8)], Modo::default()).unwrap();
         let mem = b.mem();
         let d = scacchiera(mem, immagine, 128);
         mem[..16].copy_from_slice(&matrice(0.7, 0.5, lontano, w as f32 / h as f32).map(f32::to_bits));
@@ -29,7 +29,7 @@ fn main() {
         cubo().iter().zip(&mut mem[CUBI as usize + 1..]).for_each(|(v, m)| *m = v.to_bits());
         mem[colore as usize..][..pixel].fill(0xFF30_2820);
         mem[fondo as usize..][..pixel].fill(1.0f32.to_bits());
-        let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(fondo) }, Misure::default());
+        let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(fondo), ..Tela::default() }, Misure::default());
         r.disegna(&p, &Disegno { facce: facce(false, true, false), istanze: quanti, ..disegno(12, 0, [w, h]) });
         r.chiudi();
         // Il giro più svelto di ognuno: gli altri li disturba il resto del computer.
@@ -40,7 +40,7 @@ fn main() {
             b.manda(&r);
             meglio.iter_mut().zip(TEMPI.lock().unwrap().iter()).for_each(|(m, t)| *m = t.0.min(*m));
         }
-        let ms: Vec<String> = meglio.iter().zip(["triangoli", "visibile", "vertici", "colori"]).map(|(t, n)| format!("{n} {:.2}", *t as f64 / 1e6)).collect();
+        let ms: Vec<String> = meglio.iter().zip(["vertici", "colori", "triangoli", "visibile"]).map(|(t, n)| format!("{n} {:.2}", *t as f64 / 1e6)).collect();
         println!("{nome}: {} ms", ms.join(", "));
     }
 }

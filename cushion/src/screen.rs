@@ -73,16 +73,19 @@ pub struct Item {
     pub line: bool,
     /// Ha un menu dentro.
     pub sub: bool,
+    /// È il menu del programma, quello che sul Mac porta il suo nome.
+    pub app: bool,
 }
 
 impl Item {
-    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro), il testo.
+    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro, 32 è il menu
+    /// del programma), il testo.
     pub(crate) fn all(s: &str) -> Vec<Item> {
         s.lines().take(ITEMS).filter_map(|l| {
             let mut c = l.chars();
             let (level, how) = (c.next()?.to_digit(10)? as u8, c.next()? as u32);
             let (label, key) = c.as_str().split_once('\t').unwrap_or((c.as_str(), ""));
-            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0 })
+            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0, app: how & 32 != 0 })
         }).collect()
     }
 }
@@ -176,8 +179,9 @@ pub struct Window {
     pub(crate) tid: i32,
     /// La finestra a cui appartiene (0: nessuna).
     pub owner: u32,
-    /// Può cambiare misura.
+    /// Può cambiare misura, ma non scendere sotto questa (0: non l'ha detta).
     pub sizable: bool,
+    pub least: (i32, i32),
     /// Un menu o simile: senza titolo, sopra a chi la possiede.
     pub popup: bool,
     /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
@@ -261,7 +265,8 @@ impl Screen {
     }
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
-        let Some(wake) = self.get(id).map(|w| w.wake.clone()) else { return };
+        // La risposta a `pick` arriva anche a chi non ha più finestre: la passa D-Bus.
+        let Some(wake) = self.get(id).map(|w| w.wake.clone()).or(matches!(e, Event::Picked { .. }).then_some(None)) else { return };
         if let (Event::Push { x, y }, Some((w, Event::Push { x: a, y: b }))) = (e, self.events.back_mut()) {
             if *w == id {
                 (*a, *b) = (a.saturating_add(x), b.saturating_add(y));
@@ -283,6 +288,13 @@ impl Screen {
     /// Un evento come `e` per `id` aspetta ancora che il programma lo prenda.
     pub fn waiting(&self, id: u32, e: Event) -> bool {
         self.events.iter().any(|x| x.0 == id && discriminant(&x.1) == discriminant(&e))
+    }
+    /// La risposta a `pick` per una finestra che non c'è (mai avuta, o chiusa nel frattempo): finestra, quanti file, tipo.
+    pub(crate) fn lost(&mut self) -> Option<(u32, u16, u16)> {
+        let v = &self.windows;
+        let i = self.events.iter().position(|e| matches!(e.1, Event::Picked { .. }) && v.iter().all(|w| w.id != e.0))?;
+        let Some((id, Event::Picked { n, kind })) = self.events.remove(i) else { return None };
+        Some((id, n, kind))
     }
     /// Il prossimo evento per il thread `tid`. Quelli di finestre che non ci sono più si buttano.
     pub(crate) fn take(&mut self, tid: i32) -> Option<[i32; 6]> {

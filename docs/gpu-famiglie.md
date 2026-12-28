@@ -5,7 +5,7 @@
 
 ## 1. In breve
 
-- **85 famiglie, 1658 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
+- **85 famiglie, 1659 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
 - **Traguardo «tutto»** (schermo, copie, calcolo, grafica) per 49 famiglie: Intel, AMD, NVIDIA, Adreno, Mali, PowerVR, Apple M1 e M2, Raspberry Pi, Vivante, macchine virtuali.
 - **Traguardo «schermo»** (schermo, copie, riempimenti) per 31: schede vecchie che non sanno calcolare, schede dei server, alcune cinesi.
 - **Solo il nome** per 5: Moore Threads, Lisuan e simili, Huawei Maleoon, Samsung Xclipse, Apple da M3 in poi. Non esistono né documenti né driver aperti: resta lo schermo preparato dal firmware d'avvio.
@@ -71,6 +71,7 @@ Ogni GPU moderna è fatta degli stessi pezzi. Un driver nostro è una traduzione
 
 | Famiglia | Memoria | Coda dei comandi | Istruzioni |
 |---|---|---|---|
+| Intel Gen7 | una tabella sola, 2 GB, in comune con lo schermo | anello nei registri | EU, 128 bit, da 8 a 16 fili |
 | Intel Gen8+ | tabelle a 4 livelli, 48 bit; una tabella globale per lo schermo | anello più «execlist»; motori disegno, copia, video | EU, 128 bit, da 8 a 32 fili |
 | AMD GCN, RDNA | tabelle a 4 livelli, 48 bit | anelli PM4 (disegno, calcolo) e SDMA (copie), campanello | registri scalari e vettoriali, 64 o 32 fili |
 | NVIDIA Fermi+ | tabelle da 2 a 5 livelli | canali con lista di comandi, semafori; motori GR, CE, video | SM50…: 64 bit fino a Pascal, 128 da Volta |

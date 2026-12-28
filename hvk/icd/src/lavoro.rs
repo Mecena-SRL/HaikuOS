@@ -110,6 +110,12 @@ impl Squadra {
     }
 }
 
+/// Un tratto di memoria, 64 KB per volta.
+fn a_pezzi(parole: usize, f: impl Fn(std::ops::Range<usize>) + Sync) {
+    const PEZZO: usize = 16 << 10;
+    squadra().dividi(parole.div_ceil(PEZZO) as u32, &|k| f(k as usize * PEZZO..((k as usize + 1) * PEZZO).min(parole)));
+}
+
 // ---- I programmi.
 
 type Corre = dyn Fn(&[u32], &[&[AtomicU32]], u32, u32) -> Result<(), haiku_gpu::Error> + Send + Sync;
@@ -136,6 +142,12 @@ impl Pagine {
         let p = unsafe { mmap(std::ptr::null_mut(), quante, 3, 0x4022, -1, 0) };
         (p as isize != -1).then_some(Pagine(p, quante))
     }
+    /// Le pagine di un file che guarda anche qualcun altro.
+    pub fn comuni(file: i32, quante: usize) -> Option<Pagine> {
+        // SAFETY: pagine nuove; MAP_SHARED.
+        let p = unsafe { mmap(std::ptr::null_mut(), quante, 3, 1, file, 0) };
+        (p as isize != -1).then_some(Pagine(p, quante))
+    }
     /// Le ridà al sistema: chi le tocca di nuovo le trova a zero.
     pub fn svuota(&self, da: usize, quante: usize) {
         // SAFETY: dentro le nostre pagine; MADV_DONTNEED.
@@ -152,14 +164,7 @@ impl Drop for Pagine {
 #[cfg(target_arch = "x86_64")]
 fn compila(c: Code<'_>) -> Option<Box<Corre>> {
     use haiku_gpu::jit::{Level, Native};
-    let livello = if is_x86_feature_detected!("avx2") {
-        Level::Avx2
-    } else if is_x86_feature_detected!("sse4.1") {
-        Level::Sse41
-    } else {
-        Level::Sse2
-    };
-    let n = Native::new(c, livello).ok()?;
+    let n = Native::new(c, Level::here()).ok()?;
     let p = Pagine::nuove(n.code.len())?;
     // SAFETY: pagine nuove, scritte prima di renderle eseguibili.
     unsafe {
@@ -227,9 +232,13 @@ impl Processore {
             Cmd::Copy { src, dst } => {
                 let (s, d) = (self.parole(src)?, self.parole(dst)?);
                 // SAFETY: due tratti lunghi uguali che non si toccano.
-                unsafe { (d.as_ptr() as *mut u32).copy_from_nonoverlapping(s.as_ptr() as *const u32, s.len()) };
+                a_pezzi(s.len(), |r| unsafe { (d[r.clone()].as_ptr() as *mut u32).copy_from_nonoverlapping(s[r.clone()].as_ptr() as *const u32, r.len()) });
             }
-            Cmd::Fill { dst, value } => self.parole(dst)?.iter().for_each(|w| w.store(value, Relaxed)),
+            Cmd::Fill { dst, value } => {
+                let d = self.parole(dst)?;
+                // SAFETY: ognuno riempie il suo pezzo, e intanto nessun altro lo guarda.
+                a_pezzi(d.len(), |r| unsafe { std::slice::from_raw_parts_mut(d[r.clone()].as_ptr() as *mut u32, r.len()) }.fill(value));
+            }
             Cmd::CopyRect { src, sp, dst, dp, line, rows } => {
                 let (s, d) = (self.parole(src)?, self.parole(dst)?);
                 for y in 0..if line == 0 { 0 } else { rows as usize } {

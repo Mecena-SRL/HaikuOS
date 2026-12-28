@@ -54,6 +54,8 @@ pub fn cpus(dtb: &[u8], out: &mut [DtCpu]) -> usize {
     let mut depth = 0usize;
     let mut addr_cells = 1u32;
     let mut n = 0usize;
+    // Il nodo CPU aperto non sta in `out`: le sue proprietà non sono dell'ultima presa.
+    let mut over = false;
     // Posizione in costruzione dentro cpu-map.
     let (mut socket, mut cluster, mut core, mut thread) = (0u16, 0u16, 0u16, 0u8);
     let mut maps: [(u32, Loc); MAX_DT_CPUS] = [(0, Loc::default()); MAX_DT_CPUS];
@@ -70,9 +72,12 @@ pub fn cpus(dtb: &[u8], out: &mut [DtCpu]) -> usize {
                 }
                 depth += 1;
                 let in_cpus = depth >= 2 && stack[1] == b"cpus";
-                if in_cpus && depth == 3 && (name == b"cpu" || name.starts_with(b"cpu@")) && n < out.len() {
-                    out[n] = DtCpu::default();
-                    n += 1;
+                if in_cpus && depth == 3 && (name == b"cpu" || name.starts_with(b"cpu@")) {
+                    over = n == out.len();
+                    if !over {
+                        out[n] = DtCpu::default();
+                        n += 1;
+                    }
                 }
                 if in_cpus && depth >= 4 && stack[2] == b"cpu-map" {
                     if let Some(i) = idx(name, b"socket") {
@@ -110,7 +115,7 @@ pub fn cpus(dtb: &[u8], out: &mut [DtCpu]) -> usize {
                 let w = |i: usize| be32(v, i * 4).unwrap_or(0);
                 if depth == 2 && pname == b"#address-cells" {
                     addr_cells = w(0);
-                } else if depth == 3 && n > 0 && (stack[2] == b"cpu" || stack[2].starts_with(b"cpu@")) {
+                } else if depth == 3 && n > 0 && !over && (stack[2] == b"cpu" || stack[2].starts_with(b"cpu@")) {
                     let c = &mut out[n - 1];
                     match pname {
                         b"reg" => c.reg = if addr_cells >= 2 { (w(0) as u64) << 32 | w(1) as u64 } else { w(0) as u64 },

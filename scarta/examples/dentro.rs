@@ -28,7 +28,7 @@ fn main() {
         }
         return;
     }
-    let d = match haiku_scarta::apri(&b, 1 << 30) {
+    let d = match haiku_scarta::apri(&b, 3 << 30) {
         Ok(d) => d,
         Err(e) => return println!("no: {e}"),
     };

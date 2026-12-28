@@ -9,13 +9,19 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 cargo build --release || exit 1
 fail=0
+MACHINE=
 
 boot() { # $1 = nome, $2 = CPU, poi gli argomenti di QEMU
   local name=$1 cpu=$2 log=build-cpu-$1.log
   shift 2
   rm -f "$log"
-  timeout 15 qemu-system-aarch64 -M virt -cpu "$cpu" "$@" -nographic \
-    -kernel target/aarch64-unknown-none/release/haiku-arm64 > "$log" 2>&1 </dev/null
+  timeout 60 qemu-system-aarch64 -M "virt$MACHINE" -cpu "$cpu" "$@" -nographic \
+    -kernel target/aarch64-unknown-none/release/haiku-arm64 > "$log" 2>&1 </dev/null &
+  local pid=$!
+  # Il kernel non si spegne: si chiude QEMU all'ultima riga delle prove d'avvio.
+  while kill -0 $pid 2>/dev/null && ! grep -qF "tablet virtio-input" "$log"; do sleep 0.2; done
+  kill $pid 2>/dev/null
+  wait $pid 2>/dev/null
   echo "--- $name ---"
   grep -F "[cpu]" "$log"
 }
@@ -72,4 +78,40 @@ check a55 "\[cpu\] 1 pacchetto, 4 CPU logiche, 4 core fisici, nodi NUMA 1"
 if grep -qF " E)" build-cpu-a55.log; then echo "FALLITO a55: core piccoli segnati come E"; fail=1; fi
 check a55 "organizzatore, 4 thread in corso \([0-9]+ spostamenti, [1-9][0-9]* turni\)" # 4 thread, 3 core
 common a55
+
+# Un core solo: l'avvio arriva in fondo e i thread fanno turni.
+boot a72-1 cortex-a72 -smp 1 -m 128M
+check a72-1 "\[ok\] app sicure in EL0"
+check a72-1 "tablet virtio-input"
+common a72-1
+
+# 5. Oltre gli 8 core serve il GICv3; Aff0 si ripete nei cluster e il numero logico no.
+# Server partito da EL2 (GICv3 e chiavi PAC da aprire a EL1), poi 64 core, poi più di quanti ne usa.
+MACHINE=,gic-version=3,virtualization=on
+boot n2-24 neoverse-n2 -smp 24,sockets=2,cores=12 -m 256M
+check n2-24 "\[ok\] avvio da EL2"
+check n2-24 "\[ok\] core attivi: 24"
+check n2-24 "\[cpu\] device tree: 24 CPU, 24 con posizione da cpu-map"
+check n2-24 "\[cpu\] 2 pacchetti, 24 CPU logiche, 24 core fisici"
+check n2-24 "organizzatore, .*processore [0-3] guasto, liberato in [0-9]+ ms e thread ripresi sugli altri; ripartito"
+common n2-24
+MACHINE=,gic-version=3
+for n in 64 96; do
+  boot n1-$n neoverse-n1 -smp $n,sockets=2,cores=$((n / 2)) -m 512M
+  check n1-$n "\[ok\] core attivi: 64"
+  check n1-$n "\[cpu\] device tree: 64 CPU, 64 con posizione da cpu-map"
+  check n1-$n "\[cpu\] 2 pacchetti, 64 CPU logiche, 64 core fisici"
+  check n1-$n "\[cpu\] scheduler delle app: 60 core per le app"
+  check n1-$n "organizzatore, .*processore [0-3] guasto, liberato in [0-9]+ ms e thread ripresi sugli altri; ripartito"
+  common n1-$n
+done
+# Registri del GICv3 nella CPU ma GICv2 nella macchina (A64FX in QEMU), anche da EL2.
+MACHINE=,virtualization=on
+boot a64fx-el2 a64fx -smp 4,sockets=2,cores=2 -m 256M
+common a64fx-el2
+MACHINE=,gic-version=3
+# Pochi core col GICv3: i thread fanno turni, quindi il timer ferma le app su ogni core.
+boot n2-4 neoverse-n2 -smp 4 -m 256M
+check n2-4 "organizzatore, 4 thread in corso \([0-9]+ spostamenti, [1-9][0-9]* turni\)"
+common n2-4
 exit $fail

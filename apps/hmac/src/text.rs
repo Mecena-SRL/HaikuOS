@@ -30,6 +30,8 @@ pub fn open(b: Vec<u8>, at: &str) -> Option<Face> {
     let style = name(d, 17).or_else(|| name(d, 2)).unwrap_or_else(|| "Regular".into());
     let os = ttf::table(d, b"OS/2").unwrap_or(d.len());
     let weight = match be(d, os + 4) { 0 => 400, w => w as i64 };
+    // Il nostro neretto dice di essere «Regular» come l'altro: chi sceglie per nome prenderebbe l'ultimo dei due.
+    let style = match weight { 700.. if style == "Regular" => "Bold".into(), 600.. if style == "Regular" => "Semibold".into(), _ => style };
     let post = ttf::table(d, b"post").unwrap_or(d.len());
     Some(Face { f, ps: name(d, 6).unwrap_or_else(|| [&*family, "-", &*style].concat().replace(' ', "")), slant: be(d, os + 62) & 1 != 0 || style.contains("Italic"), mono: d.get(post + 12..post + 16).is_some_and(|b| b != [0; 4]), family, style, weight, at: at.into() })
 }
@@ -175,6 +177,12 @@ unsafe fn lay(l: &mut Line, t: &[u16], from: usize, f: Ref, attrs: Ref) {
     }
     l.range = (l.range.0, l.range.1 + t.len() as isize);
 }
+impl Line {
+    pub fn span(&self) -> (usize, usize) { (self.range.0 as usize, (self.range.0 + self.range.1) as usize) }
+    /// Dove comincia la lettera `i`, e la lettera più vicina a `x`.
+    pub unsafe fn x(&self, i: isize) -> f64 { self.runs.iter().filter_map(|&r| inside::<Run>(r, &CTRun)).flat_map(|r| r.from.iter().zip(&r.at)).find(|e| *e.0 >= i).map_or(self.w, |e| e.1.x) }
+    pub unsafe fn near(&self, x: f64) -> isize { for r in self.runs.iter().filter_map(|&r| inside::<Run>(r, &CTRun)) { for i in 0..r.g.len() { if x < r.at[i].x + r.by[i].w / 2.0 { return r.from[i]; } } } self.range.0 + self.range.1 }
+}
 pub unsafe fn plain(t: &[u16], f: Ref) -> Line { let mut l = Line::default(); lay(&mut l, t, 0, f, 0); l }
 pub unsafe fn wide(t: &str, f: Ref) -> f64 { plain(&t.encode_utf16().collect::<Vec<_>>(), f).w }
 /// La disegna con la linea di base in `at`; ogni pezzo col suo colore, se ne ha uno.
@@ -277,8 +285,8 @@ c! {
     fn CTLineCreateWithAttributedString(s: Ref) -> Ref { thing(&CTLine, line_of(s, 0, usize::MAX / 2)) }
     fn CTLineGetGlyphRuns(l: Ref) -> Ref { listing(kid(l).runs.iter().copied()) } fn CTLineGetGlyphCount(l: Ref) -> isize { kid(l).runs.iter().map(|&r| CTRunGetGlyphCount(r)).sum() } fn CTLineGetStringRange(l: Ref) -> Range { let l = kid(l); Range { at: l.range.0, n: l.range.1 } } fn CTLineGetTrailingWhitespaceWidth(l: Ref) -> f64 { kid(l).blank }
     fn CTLineGetTypographicBounds(l: Ref, a: *mut f64, d: *mut f64, g: *mut f64) -> f64 { let l = kid(l); put!(a, l.asc); put!(d, l.desc); put!(g, l.gap); l.w } fn CTLineGetBoundsWithOptions(l: Ref, _o: usize) -> Rect { let l = kid(l); rect(0.0, -l.desc, l.w, l.asc + l.desc) } fn CTLineGetImageBounds(l: Ref, _c: Ref) -> Rect { CTLineGetBoundsWithOptions(l, 0) }
-    fn CTLineGetOffsetForStringIndex(l: Ref, i: isize, b: *mut f64) -> f64 { let l = kid(l); let x = l.runs.iter().filter_map(|&r| inside::<Run>(r, &CTRun)).flat_map(|r| r.from.iter().zip(&r.at)).find(|e| *e.0 >= i).map_or(l.w, |e| e.1.x); put!(b, x); x }
-    fn CTLineGetStringIndexForPosition(l: Ref, p: Point) -> isize { let l = kid(l); for r in l.runs.iter().filter_map(|&r| inside::<Run>(r, &CTRun)) { for i in 0..r.g.len() { if p.x < r.at[i].x + r.by[i].w / 2.0 { return r.from[i]; } } } l.range.0 + l.range.1 }
+    fn CTLineGetOffsetForStringIndex(l: Ref, i: isize, b: *mut f64) -> f64 { let x = kid(l).x(i); put!(b, x); x }
+    fn CTLineGetStringIndexForPosition(l: Ref, p: Point) -> isize { kid(l).near(p.x) }
     fn CTLineCreateTruncatedLine(l: Ref, _w: f64, _k: u32, _t: Ref) -> Ref { objc_retain(l) } fn CTLineCreateJustifiedLine(l: Ref, _f: f64, _w: f64) -> Ref { objc_retain(l) }
     fn CTLineDraw(l: Ref, c: Ref) { let at = ctx(c).map_or(Point { x: 0.0, y: 0.0 }, |_| Point { x: 0.0, y: 0.0 }); show(kid(l), c, at) }
     fn CTRunGetGlyphCount(r: Ref) -> isize { inside::<Run>(r, &CTRun).map_or(0, |r| r.g.len() as isize) } fn CTRunGetAttributes(r: Ref) -> Ref { inside::<Run>(r, &CTRun).map_or(0, |r| { let d = auto(if r.attrs == 0 { empty_map() } else { send!(r.attrs, "mutableCopy") }); set(d, kCTFontAttributeName, r.font); d }) } fn CTRunGetStatus(_r: Ref) -> u32 { 0 } fn CTRunGetStringRange(r: Ref) -> Range { inside::<Run>(r, &CTRun).map_or(Range::default(), |r| r.range) } fn CTRunGetTextMatrix(_r: Ref) -> Affine { SAME }
@@ -353,17 +361,20 @@ class! { NSFontManager: NSObject, 2;
 }
 
 // I testi con gli attributi: ogni pezzo dice dove finisce e che cosa porta.
-#[derive(Default)] struct Rich { text: Vec<u16>, rows: Vec<(usize, Ref)> }
+#[derive(Default)] struct Rich { text: Vec<u16>, rows: Vec<(usize, Ref)>, own: Ref }
 impl Drop for Rich { fn drop(&mut self) { for r in &self.rows { unsafe { objc_release(r.1) } } } }
 unsafe fn rich<'a>(o: Ref) -> &'a mut Rich { state::<Rich>(o, 1) }
 unsafe fn rows(o: Ref) -> Vec<(usize, Ref)> { if is_rich(o) { return rich(o).rows.clone(); } let (n, mut v, mut i) = (send!(o, "length"), Vec::new(), 0); while i < n { let mut r = Range::default(); let d = send!(o, "attributesAtIndex:effectiveRange:", i, &mut r as *mut Range); i = ((r.at + r.n) as usize).max(i + 1); v.push((i, d)); } v }
+/// La vista che mostra un testo, avvisata quando cambia.
+pub unsafe fn own(o: Ref, v: Ref) { if is_rich(o) { rich(o).own = v; } }
+pub unsafe fn owner(o: Ref) -> Ref { if is_rich(o) { rich(o).own } else { 0 } }
 unsafe fn is_rich(o: Ref) -> bool { is_kind(o, &NSAttributedString.class) && (**(o as *const *const Class)).ours() }
 impl Rich {
     // Il pezzo che copre `i`: quale, e dove comincia.
     fn at(&self, i: usize) -> Option<(usize, usize)> { let k = self.rows.iter().position(|r| r.0 > i)?; Some((k, if k == 0 { 0 } else { self.rows[k - 1].0 })) }
     // Fa cominciare un pezzo in `i`.
     unsafe fn cut(&mut self, i: usize) { if let Some((k, _)) = self.at(i).filter(|k| k.1 < i) { let d = objc_retain(self.rows[k].1); self.rows.insert(k, (i, d)); } }
-    unsafe fn change(&mut self, r: Range, f: impl Fn(Ref) -> Ref) { let (a, z) = (r.at.max(0) as usize, ((r.at + r.n).max(0) as usize).min(self.text.len())); if a >= z { return; } self.cut(a); self.cut(z); for k in self.rows.iter_mut().filter(|k| k.0 > a && k.0 <= z) { let n = f(k.1); objc_release(core::mem::replace(&mut k.1, n)); } }
+    unsafe fn change(&mut self, r: Range, f: impl Fn(Ref) -> Ref) { let (a, z) = (r.at.max(0) as usize, ((r.at + r.n).max(0) as usize).min(self.text.len())); if a >= z { return; } self.cut(a); self.cut(z); for k in self.rows.iter_mut().filter(|k| k.0 > a && k.0 <= z) { let n = f(k.1); objc_release(core::mem::replace(&mut k.1, n)); } if self.own != 0 { write::stirred(self.own); } }
     unsafe fn swap(&mut self, r: Range, t: &[u16], with: Vec<(usize, Ref)>) {
         let (a, z) = ((r.at.max(0) as usize).min(self.text.len()), ((r.at + r.n).max(0) as usize).min(self.text.len()));
         self.cut(a); self.cut(z);
@@ -376,6 +387,7 @@ impl Rich {
         n.extend(with.into_iter().map(|w| (a + w.0, w.1)));
         for k in old { if k.0 > z { n.push((k.0 - (z - a) + t.len(), k.1)); } else if k.0 > a { objc_release(k.1); } }
         self.rows = n;
+        if self.own != 0 { write::stirred(self.own); }
     }
 }
 unsafe fn attributed(c: Ref, t: Vec<u16>, d: Ref) -> Ref { let o = make(c as *mut Class, 0); let r = rich(o); if !t.is_empty() { r.rows.push((t.len(), if d == 0 { empty_map() } else { send!(d, "copy") })); } r.text = t; o }

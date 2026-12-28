@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod calcolo;
+pub mod disegno;
 mod matematica;
 pub mod modulo;
 pub mod programma;

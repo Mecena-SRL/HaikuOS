@@ -34,7 +34,6 @@ const TAG0: Id = VIRT + 8;
 /// `hot` sui Luoghi, non su un riquadro.
 const SIDE: usize = usize::MAX;
 /// Disco usato, in percento (Dispositivi e barra di stato).
-const USED: i32 = 59;
 
 /// Tipi di «Cerca» (Dolphin): Documenti, Immagini, Audio, Video.
 /// I filtri della ricerca (`App::filtri`).
@@ -218,6 +217,10 @@ pub struct Files {
     /// Avviso in basso con «Annulla» dopo il Cestino.
     toast: Option<(String, u32)>,
     toast_r: Rect,
+    /// (arrivato, c'era già): tenuti entrambi, il biglietto offre «Sostituisci».
+    doppi: Vec<(Id, Id)>,
+    /// Ricerca nei testi già fatta, per (`Fs::gen`, parole): `elenca` passa di qui a ogni disegno.
+    nel_testo: core::cell::RefCell<(u32, String, Vec<Id>)>,
     /// Pannello Informazioni: pallini, stelle e commento del file mostrato.
     tag_r: Vec<(Rect, u8)>,
     star_r: Vec<(Rect, u8)>,
@@ -307,6 +310,8 @@ impl Files {
             redo: Vec::new(),
             toast: None,
             toast_r: Rect::default(),
+            doppi: Vec::new(),
+            nel_testo: Default::default(),
             tag_r: Vec::new(),
             star_r: Vec::new(),
             note_r: Rect::default(),
@@ -510,7 +515,11 @@ impl Files {
             let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
-                v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
+                let mut c = self.nel_testo.borrow_mut();
+                if c.0 != fs.gen || c.1 != q {
+                    *c = (fs.gen, q.into(), fs.search_content(q, usize::MAX).into_iter().map(|h| h.0).collect());
+                }
+                v.extend(c.2.iter().copied().filter(|&i| fs.is_within(i, base)).take(300));
             }
             let filtri: Vec<_> = filtri.iter().map(|f| haiku_testo::filtro(f)).collect();
             v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
@@ -524,7 +533,7 @@ impl Files {
         } else if p.dir >= TAG0 {
             fs.tagged(p.dir - TAG0)
         } else if fs.exists(p.dir) {
-            fs.sorted_ex(p.dir, self.sort, self.desc, self.hidden)
+            self.in_ordine(fs, p.dir)
         } else {
             Vec::new()
         };
@@ -565,11 +574,18 @@ impl Files {
         (out, gruppi, fuori)
     }
 
+    /// Il contenuto di `dir` nell'ordine scelto, cartelle sempre prima (Dolphin).
+    fn in_ordine(&self, fs: &Fs, dir: Id) -> Vec<Id> {
+        let mut v = fs.sorted_ex(dir, self.sort, self.desc, self.hidden);
+        v.sort_by_key(|&i| !fs.node(i).is_dir());
+        v
+    }
+
     /// `id` e, se è una cartella aperta, quello che ha dentro.
     fn rami(&self, fs: &Fs, id: Id, aperte: &[Id], out: &mut Vec<Id>) {
         out.push(id);
         if aperte.contains(&id) && fs.node(id).is_dir() {
-            for c in fs.sorted_ex(id, self.sort, self.desc, self.hidden) {
+            for c in self.in_ordine(fs, id) {
                 self.rami(fs, c, aperte, out);
             }
         }
@@ -646,8 +662,8 @@ impl Files {
             return;
         }
         // Un archivio si apre estraendolo qui (GNOME File); se ne esce un altro archivio, resta scelto.
-        let zip = self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
-        let Some(id) = (if zip { self.estrai(cx, id) } else { Some(id) }) else { return };
+        let zip = !crate::apps::iso::ready() && self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
+        let Some(id) = (if zip { self.estrai(cx, id, false) } else { Some(id) }) else { return };
         if cx.fs.node(id).is_dir() {
             self.go(id);
         } else if self.scelta.is_some() {
@@ -659,8 +675,9 @@ impl Files {
     }
 
     /// Estrae l'archivio `z` qui e sceglie quel che n'esce (Ctrl+Z lo toglie); se non si legge lo dice.
-    fn estrai(&mut self, cx: &mut Ctx, z: Id) -> Option<Id> {
-        let n = crate::archivi::estrai(cx.fs, z, cx.now_min);
+    fn estrai(&mut self, cx: &mut Ctx, z: Id, a_pezzi: bool) -> Option<Id> {
+        let fai = if a_pezzi { crate::archivi::estrai_a_pezzi } else { crate::archivi::estrai };
+        let n = fai(cx.fs, z, cx.now_min);
         match n {
             Some(n) => {
                 self.record(Op::Made(vec![n]));
@@ -690,7 +707,8 @@ impl Files {
             if fs.exists(id) && fs.bloccato(id).is_none() && crate::pacchetti::di(fs, id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
-                // Cursore prima dell'estensione.
+                // Scelto il nome senza estensione: scrivendo lo si cambia subito (Dolphin, Explorer, Finder).
+                tf.tutto();
                 if let Some(dot) = name.rfind('.') {
                     if dot > 0 && !fs.node(id).is_dir() {
                         tf.cur = name[..dot].chars().count();
@@ -736,15 +754,24 @@ impl Files {
         }
     }
 
+    /// Per sempre (Maiusc+Canc, o Canc nel Cestino): il sistema chiede prima.
+    fn elimina(&mut self, cx: &mut Ctx) {
+        if !self.pane().sel.is_empty() {
+            cx.reqs.push(Req::Elimina(self.pane().sel.clone()));
+        }
+    }
+
     fn trash_sel(&mut self, cx: &mut Ctx) {
-        if self.pane().dir == cx.fs.trash {
-            return;
+        // Nel Cestino Canc elimina (Dolphin, Explorer, GNOME).
+        if self.pane().sel.iter().any(|&i| cx.fs.exists(i) && cx.fs.nel_cestino(i)) {
+            return self.elimina(cx);
         }
         let sel = core::mem::take(&mut self.pane_mut().sel);
         let moved: Vec<Id> = sel.into_iter().filter(|&id| cx.fs.trash_it(id).map_err(|e| self.err = Some((e.into(), cx.now_ms))).is_ok()).collect();
         if !moved.is_empty() {
             let t = if moved.len() == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
             self.toast = Some((t, cx.now_ms));
+            self.doppi.clear();
             self.record(Op::Trash(moved));
         }
     }
@@ -788,6 +815,7 @@ impl Files {
         };
         self.pane_mut().sel = ids;
         self.toast = None;
+        self.doppi.clear();
         inv
     }
 
@@ -808,16 +836,19 @@ impl Files {
     /// Copia o sposta in `dir` (Incolla, rilascio, Maiusc+F5/F6) e lo ricorda per Ctrl+Z.
     fn transfer(&mut self, cx: &mut Ctx, ids: &[Id], dir: Id, copy: bool) -> Vec<Id> {
         let (mut out, mut moved) = (Vec::new(), Vec::new());
+        self.doppi.clear();
         for &id in ids {
             if !cx.fs.exists(id) || (!copy && cx.fs.node(id).parent == dir) {
                 continue;
             }
             let from = cx.fs.node(id).parent;
+            let gia = cx.fs.lookup(dir, &cx.fs.node(id).name).filter(|_| from != dir);
             let r = if copy { cx.fs.copy_to(id, dir, cx.now_min) } else { cx.fs.move_to(id, dir).map(|_| id) };
             match r {
                 Ok(n) => {
                     out.push(n);
                     moved.push((n, from));
+                    self.doppi.extend(gia.map(|g| (n, g)));
                 }
                 Err(e) => self.err = Some((e.into(), cx.now_ms)),
             }
@@ -825,7 +856,39 @@ impl Files {
         if !out.is_empty() {
             self.record(if copy { Op::Made(out.clone()) } else { Op::Move(moved) });
         }
+        if let Some(&(_, g)) = self.doppi.first() {
+            let t = if self.doppi.len() == 1 { format!("«{}» c'era già: tenuti entrambi", cx.fs.label(g)) } else { format!("{} c'erano già: tenuti entrambi", self.doppi.len()) };
+            self.toast = Some((t, cx.now_ms));
+        }
         out
+    }
+
+    /// Il vecchio va nel Cestino e il nuovo prende il suo nome: Ctrl+Z, due volte, rimette tutto.
+    fn sostituisci(&mut self, cx: &mut Ctx) {
+        let (mut vecchi, mut nomi) = (Vec::new(), Vec::new());
+        for (nuovo, vecchio) in core::mem::take(&mut self.doppi) {
+            if !cx.fs.exists(nuovo) || !cx.fs.exists(vecchio) {
+                continue;
+            }
+            let nome = cx.fs.node(vecchio).name.clone();
+            if let Err(e) = cx.fs.trash_it(vecchio) {
+                self.err = Some((e.into(), cx.now_ms));
+                continue;
+            }
+            vecchi.push(vecchio);
+            let era = cx.fs.node(nuovo).name.clone();
+            match cx.fs.rename(nuovo, &nome) {
+                Ok(()) => nomi.push((nuovo, era)),
+                Err(e) => self.err = Some((e.into(), cx.now_ms)),
+            }
+        }
+        if !vecchi.is_empty() {
+            self.record(Op::Trash(vecchi));
+        }
+        if !nomi.is_empty() {
+            self.record(Op::Rename(nomi));
+        }
+        self.toast = None;
     }
 
     fn paste(&mut self, cx: &mut Ctx) {
@@ -860,6 +923,10 @@ impl Files {
         if dir >= VIRT || !cx.fs.exists(dir) {
             return;
         }
+        if cx.fs.read_only(dir) {
+            self.err = Some((crate::fs::READ_ONLY.into(), cx.now_ms));
+            return;
+        }
         if cx.fs.sigillata(dir) {
             self.err = Some((crate::fs::SIGILLATA.into(), cx.now_ms));
             return;
@@ -883,7 +950,7 @@ impl Files {
         let p = self.pane();
         let cur = p.sel.last().and_then(|s| items.iter().position(|i| i == s));
         let ni = match cur {
-            None => 0,
+            None => if dx > 1 { items.len() - 1 } else { 0 },
             Some(c) if dy != 0 && p.view == View::Icons => {
                 // Su e giù nella griglia, anche tra i gruppi: la cella più vicina della riga accanto.
                 let r = p.cells.iter().find(|x| x.0 == items[c]).map_or(Rect::default(), |x| x.1);
@@ -896,16 +963,32 @@ impl Files {
             }
             Some(c) => (c as i32 + dx + dy).clamp(0, items.len() as i32 - 1) as usize,
         };
-        let id = items[ni];
         if extend {
-            let p = self.pane_mut();
-            if !p.sel.contains(&id) {
-                p.sel.push(id);
-            }
+            self.fino_a(&items, ni);
         } else {
-            self.select_only(id);
+            self.select_only(items[ni]);
         }
-        self.ensure_visible(id);
+        self.ensure_visible(items[ni]);
+    }
+
+    /// Maiusc: l'intervallo dall'àncora a `items[ni]`, che resta in coda (è da lì che si riparte).
+    fn fino_a(&mut self, items: &[Id], ni: usize) {
+        let p = self.pane_mut();
+        let a = p.anchor.filter(|a| p.sel.contains(a)).or(p.sel.last().copied()).and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(ni);
+        p.anchor = Some(items[a]);
+        p.sel = items[a.min(ni)..=a.max(ni)].to_vec();
+        if ni < a {
+            p.sel.reverse();
+        }
+    }
+
+    /// Pag↑ e Pag↓: quante righe stanno in una schermata, meno una.
+    fn pagina(&mut self, cx: &mut Ctx, dy: i32, extend: bool) {
+        let p = self.pane();
+        let n = p.cells.first().map_or(1, |c| p.rect.h / c.1.h.max(1) - 1).max(1);
+        for _ in 0..n {
+            self.move_sel(cx, 0, dy, extend);
+        }
     }
 
     fn ensure_visible(&mut self, id: Id) {
@@ -929,7 +1012,7 @@ impl Files {
         self.last_key.1.push(c);
         let pre = crate::fs::lower(&self.last_key.1);
         let items = self.items(cx.fs);
-        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(&cx.fs.node(i).name).starts_with(&pre)) {
+        if let Some(&id) = items.iter().find(|&&i| crate::fs::lower(cx.fs.label(i)).starts_with(&pre)) {
             self.select_only(id);
             self.ensure_visible(id);
         }
@@ -1032,7 +1115,16 @@ impl Files {
         let mut v = vec![(Some("Luoghi"), fs.home)];
         v.extend([fs.apps, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
         v.push((None, fs.trash));
-        v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3), (Some("Dispositivi"), ROOT)]);
+        // Con una chiavetta montata i Dispositivi salgono: è lì che si va a cercarla.
+        let up = !fs.mounted().is_empty();
+        if up {
+            v.push((Some("Dispositivi"), ROOT));
+            v.extend(fs.mounted().iter().map(|&d| (None, d)));
+        }
+        v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3)]);
+        if !up {
+            v.push((Some("Dispositivi"), ROOT));
+        }
         let used = fs.used_tags();
         let mut head = Some("Etichette");
         for i in (0..TAGS.len()).filter(|i| used & (1 << i) != 0) {
@@ -1044,7 +1136,7 @@ impl Files {
     /// Icona a colori dei Luoghi e delle schede (Dolphin), simbolo per le voci virtuali.
     fn place_icon(&self, cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect) {
         let th = *cx.th;
-        if id == ROOT {
+        if id == ROOT || cx.fs.mounted().contains(&id) {
             draw_app(p, cx.icons, AppIcon::Disk, r);
         } else if id == cx.fs.trash {
             draw_app(p, cx.icons, if cx.fs.count(id) > 0 { AppIcon::TrashFull } else { AppIcon::Trash }, r);
@@ -1074,7 +1166,12 @@ impl Files {
                 els.push(El::Occhiello(h.into()));
             }
             let v = Voce::new(id, Segno::Altro, &Self::dir_name(cx.fs, id), cur == id).fitta();
-            els.push(El::Voce(if id == ROOT { v.barra(USED) } else { v }));
+            // La barra c'è solo se il dato è vero.
+            let uso = (id == ROOT).then(crate::sysinfo::disco).flatten();
+            els.push(El::Voce(match uso {
+                Some((_, pct)) => v.barra(pct as i32),
+                None => v,
+            }));
         }
         let mut lato = core::mem::take(&mut self.lato);
         lato.sul(r);
@@ -1642,7 +1739,7 @@ impl App for Files {
             return self.trash_sel(cx);
         }
         let new = self.transfer(cx, ids, dir, copia);
-        if !new.is_empty() {
+        if !new.is_empty() && self.doppi.is_empty() {
             self.toast = Some((crate::desk::spostati(new.len(), copia), cx.now_ms));
         }
         if self.pane().dir == dir {
@@ -1716,7 +1813,13 @@ impl App for Files {
         if gone {
             self.toast = None;
         }
-        core::mem::take(&mut self.dirty) | gone
+        // Se ciò che si poteva sostituire non c'è più, il suo biglietto se ne va.
+        let vano = !self.doppi.is_empty() && !self.doppi.iter().any(|d| cx.fs.exists(d.0) && !cx.fs.nel_cestino(d.0));
+        if vano {
+            self.doppi.clear();
+            self.toast = None;
+        }
+        core::mem::take(&mut self.dirty) | gone | vano
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
@@ -2045,6 +2148,10 @@ impl App for Files {
         self.trovati = items.len();
         let (conto, peso) = self.totale(cx.fs, self.pane(), &items);
         self.status = if self.pane().sel.is_empty() { conto } else { format!("{conto} ({peso})") };
+        // Spazio libero (Dolphin), non sui volumi: di quelli non si sa.
+        if let Some((liberi, _)) = crate::sysinfo::disco().filter(|_| self.pane().sel.is_empty() && !cx.fs.read_only(self.pane().dir)) {
+            self.status = format!("{} · {} {}", self.status, human_size(liberi), crate::lang::say("liberi", "free"));
+        }
         // Foglio stretto: F9 apre la barra laterale sopra il contenuto, con un velo.
         let sotto_riga = Rect::new(r.x, r.y + 1, r.w, r.h - 1);
         if self.side_over {
@@ -2067,7 +2174,11 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::biglietto(p, main, t, true, &th);
+            self.toast_r = if self.doppi.is_empty() {
+                ui::biglietto(p, main, t, true, &th)
+            } else {
+                ui::biglietto_verbo(p, main, t, Some(crate::lang::tr("Sostituisci")), &th)
+            };
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
@@ -2081,7 +2192,11 @@ impl App for Files {
         self.mouse = (x, y);
         self.now = cx.now_min;
         if self.toast_r.contains(x, y) {
-            self.undo(cx);
+            if self.doppi.is_empty() {
+                self.undo(cx);
+            } else {
+                self.sostituisci(cx);
+            }
             return;
         }
         if self.tipo_giu(x, y) {
@@ -2238,13 +2353,16 @@ impl App for Files {
                         Some(i) => {
                             p.sel.remove(i);
                         }
-                        None => p.sel.push(id),
+                        None => {
+                            p.sel.push(id);
+                            p.anchor = Some(id);
+                        }
                     }
                 } else if m.shift {
                     let items = self.items(cx.fs);
-                    let a = self.pane().anchor.and_then(|a| items.iter().position(|&i| i == a)).unwrap_or(0);
-                    let b = items.iter().position(|&i| i == id).unwrap_or(0);
-                    self.pane_mut().sel = items[a.min(b)..=a.max(b)].to_vec();
+                    if let Some(b) = items.iter().position(|&i| i == id) {
+                        self.fino_a(&items, b);
+                    }
                 } else {
                     if !self.pane().sel.contains(&id) {
                         self.select_only(id);
@@ -2542,8 +2660,7 @@ impl App for Files {
                     true
                 }
                 Key::Backspace if cmd && m.shift => {
-                    let n = cx.fs.empty_trash();
-                    cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
+                    cx.reqs.push(Req::Svuota);
                     true
                 }
                 _ => false,
@@ -2577,6 +2694,10 @@ impl App for Files {
             Key::Right => self.move_sel(cx, 1, 0, m.shift),
             Key::Up => self.move_sel(cx, 0, -1, m.shift),
             Key::Down => self.move_sel(cx, 0, 1, m.shift),
+            Key::Home => self.move_sel(cx, -(1 << 20), 0, m.shift),
+            Key::End => self.move_sel(cx, 1 << 20, 0, m.shift),
+            Key::PgUp => self.pagina(cx, -1, m.shift),
+            Key::PgDn => self.pagina(cx, 1, m.shift),
             Key::Enter => {
                 if let Some(&s) = sel.first() {
                     self.open_item(cx, s);
@@ -2590,6 +2711,7 @@ impl App for Files {
                     cx.reqs.push(Req::QuickLook(s));
                 }
             }
+            Key::Delete if m.shift => self.elimina(cx),
             Key::Backspace | Key::Delete if cmd || k == Key::Delete => self.trash_sel(cx),
             // Indietro (Dolphin, Windows).
             Key::Backspace => self.back(),
@@ -2645,6 +2767,7 @@ impl App for Files {
             MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
             MenuItem::new("Ordina per dimensione", "", 128).on(self.sort == Sort::Size),
             MenuItem::new("Ordina per tipo", "", 129).on(self.sort == Sort::Kind),
+            MenuItem::new("Ordine inverso", "", 172).on(self.desc),
             MenuItem::sep(),
         ];
         vista.extend(GROUPS.iter().enumerate().map(|(i, (g, n))| MenuItem::new(n, "", 161 + i as u16).on(self.group == *g)));
@@ -2806,10 +2929,7 @@ impl App for Files {
                 let d = self.ctx_id.take();
                 self.user_places.retain(|&p| Some(p) != d);
             }
-            157 => {
-                let n = cx.fs.empty_trash();
-                cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
-            }
+            157 => cx.reqs.push(Req::Svuota),
             167 => {
                 cx.reqs.push(Req::Riapri);
             }
@@ -2822,6 +2942,7 @@ impl App for Files {
                 self.side_over &= !self.info;
             }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
+            172 => self.desc = !self.desc,
             130 => self.back(),
             131 => self.forward(),
             132 => self.go_up(cx.fs),
@@ -2837,11 +2958,20 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
+            217 => self.elimina(cx),
+            218 => {
+                if let Some(s) = first.filter(|&s| cx.fs.exists(s)) {
+                    self.close_search();
+                    self.go(cx.fs.node(s).parent);
+                    self.select_only(s);
+                }
+            }
             216 => {
                 if let Some((a, b)) = self.paragonabili {
                     cx.reqs.push(Req::Confronta(a, b));
                 }
             }
+            211 if crate::apps::iso::ready() => cx.reqs.push(Req::Comprimi(sel.clone())),
             211 => {
                 if let Some(n) = crate::archivi::comprimi(cx.fs, &sel, self.now) {
                     self.record(Op::Made(vec![n]));
@@ -2852,7 +2982,7 @@ impl App for Files {
             }
             212 => {
                 if let Some(s) = first {
-                    self.estrai(cx, s);
+                    self.estrai(cx, s, true);
                 }
             }
             214 => self.pane_mut().sel.clear(),
@@ -2919,6 +3049,7 @@ impl App for Files {
                 v.push(MenuItem::sep());
                 if in_trash {
                     v.push(MenuItem::new("Ripristina", "", 208).sym(Sym::Back));
+                    v.push(MenuItem::new("Elimina per sempre", "Canc", 217).sym(Sym::Trash));
                 } else {
                     v.push(MenuItem::new("Taglia", "Ctrl X", 110).sym(Sym::Cut));
                     v.push(MenuItem::new("Copia", "Ctrl C", 206).sym(Sym::Copy));
@@ -2928,6 +3059,11 @@ impl App for Files {
                 }
                 // Al massimo 12 voci: Duplica qui resta a Ctrl+D e nel menu Modifica, il terminale a F4,
                 // «Sigilla ora» nelle Proprietà. Comprimi vale per tutti i file scelti.
+                // In Cerca e nei Recenti: andare dove sta (Dolphin «Apri percorso»), al posto di Comprimi.
+                let altrove = self.searching || self.pane().dir >= VIRT;
+                if altrove {
+                    v.push(MenuItem::new("Mostra nella cartella", "", 218).sym(Sym::Folder));
+                }
                 if !in_trash {
                     if matches!(cx.fs.node(id).kind, Kind::Image { .. }) {
                         v.push(MenuItem::new("Imposta come sfondo", "", crate::desk::SFONDO).sym(Sym::Desktop));
@@ -2935,7 +3071,15 @@ impl App for Files {
                     if self.paragonabili.is_some() {
                         v.push(MenuItem::new("Confronta", "", 216).sym(Sym::Split));
                     }
-                    v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
+                    if !altrove {
+                        if crate::archivi::zip(cx.fs, id) {
+                            v.push(MenuItem::new("Estrai qui", "", 212).sym(Sym::Archivio));
+                        } else if !crate::apps::iso::ready() {
+                            v.push(MenuItem::new("Comprimi", "", 211).sym(Sym::Archivio));
+                        } else if !crate::archivi::archivio(&cx.fs.node(id).name) {
+                            v.push(MenuItem::new("Comprimi…", "", 211).sym(Sym::Archivio));
+                        }
+                    }
                 }
                 v.push(MenuItem::new("Copia percorso", "", crate::desk::COPIA_PERCORSO).sym(Sym::Copy));
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {

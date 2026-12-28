@@ -105,7 +105,7 @@ fn programmi_a_caso() {
         }
         // Anche lanci che non riempiono l'ultimo gruppo.
         let threads = [64u32, 100, 128][seed as usize % 3].next_multiple_of(c.p.block);
-        let want = c.want(threads);
+        let want = c.want_as(caso::DUE, &c.params(threads), threads).unwrap(); // `mad.f32` arrotonda due volte
         let [out, all] = c.start(threads);
         let mut bufs = [c.input.clone(), out, all];
         // Il driver taglia i lanci lunghi: ogni tanto in due pezzi.

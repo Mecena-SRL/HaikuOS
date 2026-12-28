@@ -499,3 +499,30 @@ fn a_volume_starts_and_stops_ignoring_case() {
     assert_eq!(p.read_file(fs, "/Lavoro/A").unwrap(), b"2");
     clean(&mut p);
 }
+
+/// La chiusura prepara i nodi di tutti i volumi su più core, ma i posti si danno in fila: il disco che ne
+/// esce è identico, byte per byte, a quello scritto da un core solo.
+#[test]
+fn parallel_commit_writes_the_same_disk() {
+    let image = |threads: usize| {
+        let d = Shared::new(64 * 256);
+        let mut p = Pool::format(vec![Box::new(d.clone())], b"uguali").unwrap();
+        p.set_executor(Box::new(kintsugi::par::Threads::new(threads)));
+        let kdf = Some(kintsugi::argon2::Params { t: 1, m: 64, p: 1 });
+        let v: Vec<DsId> = (0..4).map(|i| p.create_fs(&format!("v{i}"), FsOpts { passphrase: (i % 2 == 1).then_some(&b"chiave"[..]), kdf, ..Default::default() }).unwrap()).collect();
+        for round in 0..3usize {
+            for i in 0..1200 {
+                p.write_file(v[i % 4], &format!("/f{}", i * 7 % 900), format!("{round} {i} ").repeat(1 + i % 60).as_bytes()).unwrap();
+            }
+            p.write_file(v[round], "/grande", &(0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect::<Vec<u8>>()).unwrap();
+            p.sync().unwrap();
+        }
+        let r = p.verify().unwrap();
+        assert!(r.errors.is_empty() && r.free_but_used == 0 && r.leaked == 0, "{r:?}");
+        drop(p);
+        let mut out = vec![0; 64 << 20];
+        d.clone().read(0, &mut out).unwrap();
+        out
+    };
+    assert!(image(1) == image(4));
+}

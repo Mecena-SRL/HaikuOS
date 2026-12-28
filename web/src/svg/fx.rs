@@ -1,13 +1,13 @@
 //! Filtri su pixel premoltiplicati: le funzioni di `filter` e i passi di `<filter>`.
 
-use super::build::length;
+use super::build::{length, Build};
 use super::path::Scan;
 use super::turned;
 use crate::css::style::{Filter, BLENDS};
 use crate::css::values::Color;
 use crate::dom::{Element, NodeId};
-use crate::layout::Input;
 use crate::math::{pow, sincos};
+use crate::mem::Meter;
 use crate::raster::{blend, blur_px, mul, over, premul, scale, scale_of, M};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -32,6 +32,20 @@ struct Step {
     /// Conti fatti in luce lineare (`color-interpolation-filters`).
     linear: bool,
 }
+
+/// Quanto un filtro allarga il disegno a sinistra, in alto, a destra e in basso.
+pub type Halo = [f32; 4];
+
+fn halo(dx: f32, dy: f32, x: f32, y: f32) -> Halo {
+    [x - dx, y - dy, x + dx, y + dy].map(|v| v.max(0.0))
+}
+
+pub fn both(a: Halo, b: Halo) -> Halo {
+    core::array::from_fn(|i| a[i] + b[i])
+}
+
+/// Passi di un filtro, al più.
+const STEPS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum In {
@@ -62,7 +76,8 @@ const LUM: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 impl Fx {
     /// Legge il filtro `n` per un elemento col riquadro `[x, y, larghezza, altezza]`.
-    pub(super) fn read(i: Input, n: NodeId, m: &M, r: [f32; 4]) -> Option<Fx> {
+    pub(super) fn read(b: &Build, n: NodeId, m: &M, r: [f32; 4]) -> Option<Fx> {
+        let i = b.i;
         let e = i.doc.element(n).filter(|e| e.name == "filter")?;
         let user = e.attr("filterUnits") == Some("userSpaceOnUse");
         let side = |k: &str, d: f32, o: f32, whole: f32| match e.attr(k) {
@@ -75,6 +90,10 @@ impl Fx {
         let mut fx = Fx { m: *m, area: [x, y, x + w, y + h], steps: Vec::new() };
         let mut names: Vec<(&str, usize)> = Vec::new();
         for &k in i.doc.children(n) {
+            let inner = i.doc.children(k).len();
+            if !b.spend(100 + 20 * inner) || !i.limit.room(48 * inner) {
+                return None;
+            }
             let Some(p) = i.doc.element(k) else { continue };
             let last = fx.steps.len().checked_sub(1).map_or(In::Source, In::Step);
             let input = |e: &Element, k: &str| match e.attr(k) {
@@ -122,6 +141,9 @@ impl Fx {
                 _ => continue,
             };
             let space = p.attr("color-interpolation-filters").or(e.attr("color-interpolation-filters"));
+            if fx.steps.len() == STEPS {
+                break;
+            }
             fx.steps.push(Step { a: input(p, "in"), b: input(p, "in2"), op, linear: space != Some("sRGB") });
             if let Some(r) = p.attr("result") {
                 names.push((r, fx.steps.len() - 1));
@@ -131,26 +153,40 @@ impl Fx {
     }
 
     /// Quanto può allargarsi il disegno, in unità di chi è filtrato.
-    pub fn spread(&self) -> f32 {
+    pub fn spread(&self) -> Halo {
         self.steps.iter().map(|s| match s.op {
-            Op::Blur(x, y) => x.max(y) * 3.0,
-            Op::Offset(x, y) => x.abs().max(y.abs()),
-            Op::Shadow(dx, dy, x, y, _) => dx.abs().max(dy.abs()) + x.max(y) * 3.0,
-            Op::Morph(_, x, y) => x.max(y),
-            _ => 0.0,
-        }).sum()
+            Op::Blur(x, y) => halo(0.0, 0.0, x * 3.0, y * 3.0),
+            Op::Offset(x, y) => halo(x, y, 0.0, 0.0),
+            Op::Shadow(dx, dy, x, y, _) => halo(dx, dy, x * 3.0, y * 3.0),
+            Op::Morph(_, x, y) => halo(0.0, 0.0, x, y),
+            _ => [0.0; 4],
+        }).fold([0.0; 4], both)
     }
 
-    /// Filtra `px` (largo `w`), un foglio che vede la scena con `to`.
-    pub fn run(&self, px: &mut [u32], w: usize, to: &M) {
+    /// Filtra `px` (largo `w`), un foglio che vede la scena con `to`. Se memoria o tempo non bastano resta com'era.
+    pub fn run(&self, px: &mut [u32], w: usize, to: &M, meter: &Meter) {
         let m = mul(to, &self.m);
         let (k, h) = (scale_of(&m), px.len() / w.max(1));
         let vec = |x: f32, y: f32| (m[0] * x + m[2] * y, m[1] * x + m[3] * y);
         let luts = [curve(false), curve(true)];
+        if !meter.limit.room(px.len() * 20) {
+            return;
+        }
         let source: Px = Rc::new(px.to_vec());
         // Ogni risultato, e se è in luce lineare.
         let mut done: Vec<(Px, bool)> = Vec::new();
-        for s in &self.steps {
+        // Il passo dopo il quale un risultato non serve più.
+        let last = |i: usize| self.steps.iter().rposition(|s| [s.a, s.b].contains(&In::Step(i)) || matches!(&s.op, Op::Merge(l) if l.contains(&In::Step(i))));
+        for (j, s) in self.steps.iter().enumerate() {
+            let cost = match &s.op {
+                Op::Blur(..) | Op::Shadow(..) => 20,
+                Op::Morph(_, x, y) => 4 + ((x + y) * k * 2.0).min(256.0) as usize,
+                Op::Merge(l) => 2 + l.len(),
+                _ => 4,
+            };
+            if !meter.limit.room(px.len() * 16) || !meter.spend(px.len() * cost) {
+                return;
+            }
             let get = |i: In| {
                 let (p, l) = match i {
                     In::Source => (source.clone(), false),
@@ -219,6 +255,11 @@ impl Fx {
                 }
             };
             done.push((Rc::new(out), s.linear));
+            for i in 0..j {
+                if last(i).is_none_or(|l| l <= j) {
+                    done[i].0 = Px::default();
+                }
+            }
         }
         let Some((out, linear)) = done.pop() else { return px.fill(0) };
         let out = if linear { Rc::new(recolor(&out, &luts[0])) } else { out };
@@ -374,8 +415,9 @@ pub fn css(f: &Filter, px: &mut [u32], w: usize, k: f32) {
 }
 
 /// Quanto si allarga il disegno con queste funzioni, in px.
-pub fn spread(f: &Filter) -> f32 {
-    f.blur * 3.0 + f.shadow.map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur * 3.0)
+pub fn spread(f: &Filter) -> Halo {
+    let b = f.blur * 3.0;
+    both([b; 4], f.shadow.map_or([0.0; 4], |s| halo(s.dx, s.dy, s.blur * 3.0, s.blur * 3.0)))
 }
 
 /// Filtri di colore di un livello, ridotti a una matrice sola.

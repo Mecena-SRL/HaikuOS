@@ -23,7 +23,16 @@ macro_rules! call {
     }};
 }
 
+/// Un oggetto di COM fatto da noi (`com.rs`): la sua tabella, e le sue funzioni.
+macro_rules! table {
+    ($($f:expr)*) => { Table([$($f as *const ()),*]) };
+}
+macro_rules! com {
+    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => { $($(#[$m])* unsafe extern "system" fn $n($($a: $t),*) $(-> $r)? $b)* };
+}
+
 mod ansi;
+mod board;
 mod chars;
 mod clip;
 mod com;
@@ -37,6 +46,7 @@ mod ctl;
 mod dc;
 mod dlg;
 mod files;
+mod folder;
 mod draw;
 mod dsound;
 mod dwrite;
@@ -54,6 +64,7 @@ mod msg;
 mod paint;
 mod region;
 mod res;
+mod rich;
 mod scroll;
 mod sfnt;
 mod sheet;
@@ -62,6 +73,7 @@ mod play;
 mod plus;
 mod shell;
 mod tabs;
+mod theme;
 mod text;
 mod tips;
 mod tools;
@@ -201,6 +213,8 @@ impl<T> Table<T> {
 
 pub struct State {
     pub wnds: Table<wnd::Wnd>,
+    /// La finestra che su Windows è la scrivania (`GetDesktopWindow`), da quando qualcuno la chiede: c'è, ma non fa niente.
+    pub desk: usize,
     pub classes: Vec<wnd::Class>,
     pub gdi: Table<dc::Gdi>,
     pub icons: Table<res::Icon>,
@@ -246,6 +260,7 @@ pub struct State {
 static LOCK: AtomicU32 = AtomicU32::new(0);
 static mut STATE: State = State {
     wnds: Table::new(2),
+    desk: 0,
     classes: Vec::new(),
     gdi: Table::new(1),
     icons: Table::new(0),

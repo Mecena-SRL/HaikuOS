@@ -146,31 +146,54 @@ impl Banco {
         }
     }
 
+    /// Una corsa da 0 a 1 col suo pomello.
+    pub fn cursa(&self, p: &mut Painter, r: Rect, v: f32) {
+        let k = r.x + ((r.w as f32 * v) as i32).clamp(4, r.w - 4);
+        p.rrect(Rect::new(r.x, r.cy() - 1, r.w, 3), 1, self.linea);
+        p.rrect(Rect::new(r.x, r.cy() - 1, k - r.x, 3), 1, self.ink3);
+        p.rrect(Rect::new(k - 4, r.cy() - 6, 8, 13), 3, if self.notte { self.pomo } else { self.ink });
+    }
+    /// Un bottone con una parola: pieno d'accento se è la cosa da fare.
+    pub fn bottone(&self, p: &mut Painter, r: Rect, s: &str, pieno: bool) {
+        let sopra = p.tocco(r) > 0;
+        p.rrect(r, 8, if pieno { self.accento } else if sopra { self.riga } else { self.incavo });
+        if !pieno {
+            p.stroke(r, 8, 1, self.linea);
+        }
+        p.center_ex(r, self.t[2], s, if pieno { self.su_accento } else { self.ink }, Face::Ui, if pieno { Weight::Bold } else { Weight::Regular });
+    }
+
     /// Il cursore in piedi con la sua scala e i misuratori accanto; torna il binario.
     pub fn fader(&self, p: &mut Painter, r: Rect, vol: f32, liv: [f32; 2], scala: bool) -> Rect {
+        self.fader_di(p, r, vol, liv, scala, None)
+    }
+    /// Lo stesso; del colore della traccia, `col`, è più grande.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fader_di(&self, p: &mut Painter, r: Rect, vol: f32, liv: [f32; 2], scala: bool, col: Option<Color>) -> Rect {
         let y = |db: f32| r.b() - (r.h as f32 * posto(db)) as i32;
         for (db, s) in [(0.0, "0"), (-12.0, "12"), (-24.0, "24"), (-99.0, "∞")].into_iter().filter(|_| scala) {
             self.destra(p, Rect::new(r.x, y(db).min(r.b() - 6) - 8, 18, 16), 0, s, self.ink3);
         }
         let bin = Rect::new(r.x + 34, r.y, 2, r.h);
         p.rrect(bin, 1, self.forte);
+        let (w, h, m) = if col.is_some() { (36, 46, 5) } else { (20, 32, 3) };
         for (i, l) in liv.into_iter().enumerate() {
-            let q = Rect::new(r.x + 54 + 4 * i as i32, r.y, 3, r.h);
+            let q = Rect::new(bin.cx() + 1 + (w - m) / 2 + (m + 1) * i as i32 + if m > 3 { 16 } else { 10 }, r.y, m, r.h);
             p.rrect(q, 1, self.linea);
             let (su, caldo) = (y(l), y(-6.0));
             if su < r.b() {
                 let t = su.max(caldo);
-                p.fill(Rect::new(q.x, t, 3, r.b() - t), self.ink2);
-                p.fill(Rect::new(q.x, su, 3, (caldo - su).max(0)), if l > 0.0 { self.sigillo } else { self.ambra });
+                p.fill(Rect::new(q.x, t, m, r.b() - t), self.ink2);
+                p.fill(Rect::new(q.x, su, m, (caldo - su).max(0)), if l > 0.0 { self.sigillo } else { self.ambra });
             }
         }
-        let k = Rect::new(bin.cx() - 10, (y(vol) - 16).min(r.b() - 32), 20, 32);
+        let k = Rect::new(bin.cx() - w / 2, (y(vol) - h / 2).min(r.b() - h), w, h);
         let (a, b) = if self.notte { (0xC9CDD2, 0x9AA0A8) } else { (0xFFFFFF, 0xF4F5F7) };
         p.shadow(k, 5, 4, 1, crate::geom::rgba(0, 70));
         p.rrect_grad(k, 5, rgb(a), rgb(b));
         p.stroke(k, 5, 1, if self.notte { rgb(0x6F757D) } else { self.forte });
-        p.fill(Rect::new(k.x, k.cy() - 1, k.w, 2), rgb(0x17202B));
-        Rect::new(r.x + 20, r.y, 32, r.h)
+        p.fill(Rect::new(k.x, k.cy() - 1, k.w, 2), col.unwrap_or(rgb(0x17202B)));
+        Rect::new(bin.cx() - w / 2 - 5, r.y, w + 12, r.h)
     }
 
     /// Un effetto nel vano di un canale: la piastra col punto che lo accende. Torna la zona del punto.
@@ -206,6 +229,11 @@ impl Banco {
 
     /// Una manopola: `v` da -1 a 1, l'arco acceso dal centro a dov'è.
     pub fn pomello(&self, p: &mut Painter, cx: i32, cy: i32, rag: i32, v: f32) {
+        self.manopola(p, cx, cy, rag, 0.0, v, self.accento);
+    }
+    /// Lo stesso con l'arco acceso da `da` a `v`, del colore `c`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn manopola(&self, p: &mut Painter, cx: i32, cy: i32, rag: i32, da: f32, v: f32, c: Color) {
         let a = |v: f32| (v * 384.0) as i32 - 256;
         let pt = |g: i32, rag: i32| (cx * 16 + cos1024(g) * rag * 16 / 1024, cy * 16 + sin1024(g) * rag * 16 / 1024);
         let arco = |p: &mut Painter, g0: i32, g1: i32, w: i32, c: Color| {
@@ -217,8 +245,8 @@ impl Banco {
         };
         let w = (rag * 16 / 6).max(24);
         arco(p, a(-1.0), a(1.0), w, self.forte);
-        if v.abs() > 0.01 {
-            arco(p, a(0.0), a(v), w, self.accento);
+        if (v - da).abs() > 0.01 {
+            arco(p, a(da), a(v), w, c);
         }
         let (q0, q1) = (pt(a(v), rag / 5), pt(a(v), rag * 3 / 4));
         p.seg(q0.0, q0.1, q1.0, q1.1, w, self.ink);

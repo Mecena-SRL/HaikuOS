@@ -10,6 +10,9 @@ use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::f32::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
+mod enc;
+pub use enc::{id3, Mp3Encoder};
+
 // ---------------------------------------------------------------- intestazione
 
 #[derive(Clone, Copy)]
@@ -107,8 +110,11 @@ pub(crate) struct Bits<'a> {
 impl Bits<'_> {
     pub fn peek(&self) -> u32 {
         let i = self.pos >> 3;
-        let w = (0..5).fold(0u64, |w, k| w << 8 | *self.b.get(i + k).unwrap_or(&0) as u64);
-        (w << (24 + (self.pos & 7)) >> 32) as u32
+        let w = match self.b.get(i..i + 8) {
+            Some(b) => u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+            None => (0..8).fold(0, |w, k| w << 8 | *self.b.get(i + k).unwrap_or(&0) as u64),
+        };
+        (w << (self.pos & 7) >> 32) as u32
     }
     pub fn get(&mut self, n: u32) -> u32 {
         if n == 0 {
@@ -844,6 +850,8 @@ pub struct Mp3Decoder<B: AsRef<[u8]>> {
     pub channels: u16,
     key: u32,
     free: usize,
+    /// Volte che si può ancora cercare la lunghezza di un formato libero: ognuna legge 4 KB.
+    tries: u32,
     /// Campioni per canale da scartare all'inizio e ancora da emettere.
     skip: usize,
     left: u64,
@@ -864,6 +872,7 @@ impl<B: AsRef<[u8]>> Mp3Decoder<B> {
             channels: 0,
             key: 0,
             free: 0,
+            tries: 1000,
             skip: 0,
             left: u64::MAX,
             start: (0, 0, 0, 0),
@@ -907,7 +916,8 @@ impl<B: AsRef<[u8]>> Mp3Decoder<B> {
         let mut p = self.pos;
         while p + 4 <= b.len() {
             if let Some(h) = Hdr::parse(&b[p..]).filter(|_| self.key == 0 || key(&b[p..]) == self.key) {
-                if h.kbps == 0 && self.free == 0 {
+                if h.kbps == 0 && self.free == 0 && self.tries > 0 {
+                    self.tries -= 1;
                     self.free = free_len(b, p, &h);
                 }
                 let (len, q) = (h.len(self.free), p + h.len(self.free));
@@ -1029,6 +1039,11 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         frames += d.trim(h.spf()).1 as u64;
     }
     Ok(Meta { rate: d.rate, channels: d.channels, bits: 16, frames })
+}
+
+/// Quanto il file dice di durare, in campioni, e dove comincia il suono.
+pub(super) fn dichiara(b: &[u8]) -> (Option<u64>, u64) {
+    (Mp3Decoder::new(b).ok().map(|d| d.left).filter(|&n| n < u64::MAX), id3v2_end(b) as u64)
 }
 
 // ---------------------------------------------------------------- tag ID3

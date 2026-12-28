@@ -1,7 +1,8 @@
 //! Intel High Definition Audio (specifica pubblica Intel, 1.0a): il suono di quasi tutti i PC dal
 //! 2004, delle uscite HDMI e delle macchine virtuali. Il controller muove i campioni, il codec li
 //! converte. Il codec si descrive da solo: qui si legge il suo schema e si cerca la strada da ogni
-//! presa al suo convertitore, senza un elenco di modelli.
+//! presa al suo convertitore, senza un elenco di modelli. Fanno eccezione i Mac, che oltre al codec hanno un
+//! amplificatore da accendere a parte ([`Mac`]).
 //!
 //! Una porta è un gruppo di prese che suonano insieme (davanti, centro, dietro). Nessun interrupt:
 //! la posizione la chiede il giro del motore.
@@ -58,17 +59,98 @@ impl Widget {
     }
 }
 
+/// Quello che il codec Cirrus di un Mac (2009-2017) non dice da solo. Fatti raccolti da FreeBSD (`hdaa_patches.c`,
+/// BSD-2-Clause), dal manuale del CS4207 e dal comportamento di Linux; il codice è nostro.
+struct Mac {
+    /// Quale filo del codec (GPIO) accende l'amplificatore delle cuffie e quale quello degli altoparlanti, un bit
+    /// l'uno. Senza, il codec suona e non si sente niente.
+    phones: u32,
+    speaker: u32,
+    /// Registri propri: elemento, e per ognuno numero e valore.
+    vendor: u8,
+    regs: &'static [(u32, u32)],
+    /// Prese com'escono dalla fabbrica del codec (elemento e valore): se sono ancora così il firmware del Mac non le ha
+    /// scritte, e valgono quelle di `pins`. Chi non è in elenco non è collegato.
+    raw: (u8, u32),
+    pins: &'static [(u8, u32)],
+}
+
+/// CS4206 e CS4207, fino all'inizio del 2013. Il registro 4 dà al microfono digitale i due piedini che divide coi fili.
+const CS4206: Mac = Mac {
+    phones: 1 << 1,
+    speaker: 1 << 3,
+    vendor: 0x11,
+    regs: &[(4, 0x0F)],
+    raw: (0x12, 0xB7D6_003E),
+    pins: &[(0x09, 0x002B_4020), (0x0A, 0x9010_0112), (0x0B, 0x9010_0110), (0x0E, 0x90A6_0100), (0x10, 0x004B_E030)],
+};
+
+/// CS4208, dalla fine del 2013: le cuffie non hanno bisogno di niente.
+const CS4208: Mac = Mac {
+    phones: 0,
+    speaker: 1 << 0,
+    vendor: 0x24,
+    regs: &[(0x33, 0x0001), (0x34, 0x1C01)],
+    raw: (0x11, 0x9017_0010),
+    pins: &[(0x10, 0x002B_4020), (0x12, 0x9010_0110), (0x13, 0x9010_0112), (0x18, 0x00AB_9040), (0x1C, 0x90A6_0100), (0x21, 0x004B_E030)],
+};
+
+impl Mac {
+    /// Dal numero del codec e da quello del computer (Apple è 106b).
+    fn find(codec: u32, board: u32) -> Option<&'static Mac> {
+        match (codec, board >> 16, board >> 8 & 0xFF) {
+            // iMac del 2011 e del 2013: le cuffie sono sul filo 2.
+            (0x1013_4206 | 0x1013_4207, 0x106B, 0x06 | 0x09 | 0x20) => Some(&Mac { phones: 1 << 2, ..CS4206 }),
+            (0x1013_4206 | 0x1013_4207, 0x106B, _) => Some(&CS4206),
+            (0x1013_4208, 0x106B, _) => Some(&CS4208),
+            _ => None,
+        }
+    }
+}
+
 /// Un passaggio della strada: elemento e quale dei suoi ingressi usare.
 type Hop = (u8, u8);
 
-/// Le prese di una porta, ognuna con la strada fino al convertitore (l'ultimo; per gli ingressi il primo).
+/// Una presa, con la strada fino al convertitore (l'ultimo; per gli ingressi il primo).
+struct Jack {
+    nid: u8,
+    way: Vec<Hop>,
+    /// Sa dire se c'è qualcosa collegato, e se c'era l'ultima volta.
+    sense: bool,
+    on: bool,
+}
+
+/// Le prese di una porta.
 struct Way {
     codec: u8,
     /// Il gruppo audio del codec: dà le capacità a chi non ne ha di sue.
     afg: u8,
-    pins: Vec<(u8, Vec<Hop>)>,
-    /// La presa sa dire se c'è qualcosa collegato.
-    sense: bool,
+    pins: Vec<Jack>,
+    /// Altoparlanti dentro il computer: suonano tutti gli stessi due canali.
+    built_in: bool,
+    mac: Option<&'static Mac>,
+}
+
+impl Way {
+    /// Le prese da accendere, nell'ordine dei canali. Chi ha fatto la scheda madre le mette in fila così: davanti,
+    /// centro e bassi, dietro, lati (se sono due: davanti e dietro). Dove non c'è niente non si manda niente: la
+    /// voce di un film non deve finire in una presa vuota.
+    fn live(&self) -> Vec<usize> {
+        let n = self.pins.len();
+        if self.built_in {
+            return (0..n).collect();
+        }
+        let on = |k: &usize| self.pins[*k].on;
+        let mut v = vec![0];
+        let back: Vec<usize> = (if n == 2 { 1 } else { 2 }..n).filter(on).collect();
+        v.extend(Some(1).filter(|k| n > 2 && on(k) && !back.is_empty()));
+        v.extend(&back[..back.len().min(v.len())]);
+        v
+    }
+
+    fn channels(&self) -> u32 {
+        if self.built_in { 0b10 } else { 0b10 | 1 << (2 * self.live().len() - 1) }
+    }
 }
 
 struct Run {
@@ -196,8 +278,12 @@ impl Hda {
                 }
             }
             let n = self.param(c, afg, 4);
-            let ws: Vec<Widget> = (n >> 16 & 0xFF..).take(n as usize & 0xFF).map(|n| self.widget(c, n as u8)).collect();
-            self.map(c, afg, &ws);
+            let mut ws: Vec<Widget> = (n >> 16 & 0xFF..).take(n as usize & 0xFF).map(|n| self.widget(c, n as u8)).collect();
+            let mac = self.verb(c, afg, 0xF2000).and_then(|board| Mac::find(id, board));
+            if let Some(m) = mac.filter(|m| ws.iter().any(|w| (w.nid, w.cfg) == m.raw)) {
+                ws.iter_mut().for_each(|w| w.cfg = m.pins.iter().find(|p| p.0 == w.nid).map_or(0x4000_00F0, |p| p.1));
+            }
+            self.map(c, afg, &ws, mac);
         }
         // Il nome lo dà il primo codec che ha delle prese.
         if self.name.is_empty() && !self.ports.is_empty() {
@@ -233,7 +319,7 @@ impl Hda {
     }
 
     /// Dalle prese collegate alle porte.
-    fn map(&mut self, c: u8, afg: u8, ws: &[Widget]) {
+    fn map(&mut self, c: u8, afg: u8, ws: &[Widget], mac: Option<&'static Mac>) {
         let mut pins: Vec<&Widget> = ws.iter().filter(|w| w.kind() == PIN && w.cfg >> 30 != 1 && use_of(w).is_some()).collect();
         // Prima le uscite, in ordine di gruppo e di posto nel gruppo; altoparlanti e linee prima delle cuffie.
         pins.sort_by_key(|w| (use_of(w).map(|u| u.0), w.cfg >> 20 & 0xF, w.cfg & 0xFF));
@@ -253,12 +339,12 @@ impl Hda {
             let conv = if input { way[0].0 } else { way[way.len() - 1].0 };
             let fresh = !used.contains(&conv);
             used.push(conv);
+            let sense = w.pin & 4 != 0 && w.cfg >> 8 & 1 == 0 && w.cfg >> 30 != 2;
             // Stesso gruppo della presa prima: due canali in più.
             let group = (w.cfg >> 20 & 0xF, w.cfg >> 4 & 0xF);
             if !input && fresh && last == Some(group) && !matches!(group.1, 0 | 0xF) {
-                let (p, y) = (self.ports.last_mut().unwrap(), self.ways.last_mut().unwrap());
-                y.pins.push((w.nid, way));
-                p.ch |= 1 << (2 * y.pins.len() - 1);
+                let y = self.ways.last_mut().unwrap();
+                y.pins.push(Jack { nid: w.nid, way, sense, on: false });
                 continue;
             }
             last = Some(group);
@@ -271,36 +357,57 @@ impl Hda {
             const HZ: [u32; 12] = [8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000];
             let r = HZ.iter().enumerate().filter(|(i, _)| pcm >> i & 1 != 0).fold(0, |m, (_, hz)| m | rates(&[*hz]));
             let fmts = (pcm >> 17 & 1) as u8 * Fmt::S16.bit() | (pcm >> 18 & 7 != 0) as u8 * Fmt::S32.bit();
-            let sense = w.pin & 4 != 0 && w.cfg >> 8 & 1 == 0 && w.cfg >> 30 != 2;
-            self.ports.push(Port { input, kind, ch: 0b10, rates: r, fmts, plugged: true, fifo: 0 });
-            self.ways.push(Way { codec: c, afg, pins: vec![(w.nid, way)], sense });
+            self.ports.push(Port { input, kind, ch: 0b10, loose: false, rates: r, fmts, plugged: true, fifo: 0 });
+            self.ways.push(Way { codec: c, afg, pins: vec![Jack { nid: w.nid, way, sense, on: true }], built_in: !input && w.cfg >> 30 == 2, mac });
         }
-        for i in 0..self.ports.len() {
-            self.ports[i].plugged = self.sense(i);
+        for (i, k) in self.jacks() {
+            self.sense(i, k);
         }
     }
 
-    fn sense(&mut self, port: usize) -> bool {
-        let w = &self.ways[port];
-        let (c, pin) = (w.codec, w.pins[0].0);
-        !w.sense || self.verb(c, pin, 0xF0900).is_some_and(|s| s >> 31 != 0)
+    /// Tutte le prese: porta e posto nella porta.
+    fn jacks(&self) -> Vec<(usize, usize)> {
+        self.ways.iter().enumerate().flat_map(|(i, w)| (0..w.pins.len()).map(move |k| (i, k))).collect()
+    }
+
+    /// Guarda una presa, se sa dire che cosa ha collegato. Vero: è cambiata.
+    fn sense(&mut self, i: usize, k: usize) -> bool {
+        let (c, Jack { nid, sense, on, .. }) = (self.ways[i].codec, &self.ways[i].pins[k]);
+        let (nid, was) = (*nid, *on);
+        if *sense {
+            self.ways[i].pins[k].on = self.verb(c, nid, 0xF0900).is_some_and(|s| s >> 31 != 0);
+        }
+        let w = &self.ways[i];
+        (self.ports[i].plugged, self.ports[i].ch) = (w.pins[0].on, w.channels());
+        w.pins[k].on != was
     }
 
     /// Volume a 0 dB e audio acceso su un elemento: `side` 15 uscita, 14 ingresso numero `i`.
-    fn amp(&mut self, (c, afg): (u8, u8), nid: u8, side: u32, i: u8, on: bool) {
+    fn amp(&mut self, (c, afg, mac): (u8, u8, bool), nid: u8, side: u32, i: u8, on: bool) {
         let caps = self.param(c, nid, 9);
         if caps >> (side - 13) & 1 == 0 {
             return;
         }
-        let zero = self.param(c, if caps & 8 != 0 { nid } else { afg }, if side == 15 { 0x12 } else { 0xD }) & 0x7F;
+        let range = self.param(c, if caps & 8 != 0 { nid } else { afg }, if side == 15 { 0x12 } else { 0xD });
+        // I microfoni dei Mac dicono di stare a 0 dB, ma arrivano 20 dB sotto: due scatti da 10.
+        let mic = mac && side == 14 && caps >> 20 & 0xF == PIN;
+        let zero = if mic { (range >> 8 & 0x7F).min(2) } else { range & 0x7F };
         self.verb(c, nid, 0x3_0000 | 1 << side | 3 << 12 | (i as u32) << 8 | if on { zero } else { 0x80 });
     }
 
     /// Accende la strada di una presa.
     fn light(&mut self, port: usize, k: usize) {
         let (c, input, kind) = (self.ways[port].codec, self.ports[port].input, self.ports[port].kind);
-        let (at, (pin, way)) = ((c, self.ways[port].afg), self.ways[port].pins[k].clone());
+        let mac = self.ways[port].mac;
+        let (at, pin, way) = ((c, self.ways[port].afg, mac.is_some()), self.ways[port].pins[k].nid, self.ways[port].pins[k].way.clone());
         self.verb(c, at.1, 0x70500);
+        if let Some(m) = mac {
+            self.verb(c, m.vendor, 0x70301); // i registri propri contano
+            for &(n, v) in m.regs {
+                self.verb(c, m.vendor, 0x5_0000 | n);
+                self.verb(c, m.vendor, 0x4_0000 | v);
+            }
+        }
         for &(nid, sel) in &way {
             let caps = self.param(c, nid, 9);
             if caps & 1 << 10 != 0 {
@@ -332,17 +439,36 @@ impl Hda {
         }
     }
 
+    /// Accende gli amplificatori delle porte aperte su un Mac, e spegne gli altri.
+    fn power(&mut self, port: usize) {
+        let w = &self.ways[port];
+        let (c, afg, Some(m)) = (w.codec, w.afg, w.mac) else { return };
+        let on = (0..self.ports.len()).filter(|i| self.runs[*i].is_some() && self.ways[*i].codec == c).fold(0, |v, i| {
+            v | match self.ports[i].kind {
+                Kind::Speaker => m.speaker,
+                Kind::Headphones => m.phones,
+                _ => 0,
+            }
+        });
+        // Quali fili si usano, che sono uscite, e quanto valgono.
+        for v in [0x71600 | m.speaker | m.phones, 0x71700 | m.speaker | m.phones, 0x71500 | on] {
+            self.verb(c, afg, v);
+        }
+    }
+
     /// Lega (o scioglie, con `tag` 0) i convertitori della porta al flusso `tag`.
     fn bind(&mut self, port: usize, tag: u32, fmt: u32, ch: u8) {
         let w = &self.ways[port];
         let (c, input) = (w.codec, self.ports[port].input);
-        let convs: Vec<u8> = w.pins.iter().map(|(_, y)| if input { y[0].0 } else { y[y.len() - 1].0 }).collect();
+        let (live, same) = (w.live(), w.built_in);
+        let convs: Vec<u8> = w.pins.iter().map(|j| if input { j.way[0].0 } else { j.way[j.way.len() - 1].0 }).collect();
         for (k, nid) in convs.into_iter().enumerate() {
-            let on = tag != 0 && 2 * k < ch as usize;
+            let place = live.iter().position(|l| *l == k).map(|p| if same { 0 } else { 2 * p as u32 });
+            let on = tag != 0 && place.is_some_and(|p| p < ch as u32);
             if on {
                 self.verb(c, nid, 0x2_0000 | fmt);
             }
-            self.verb(c, nid, 0x70600 | if on { tag << 4 | 2 * k as u32 } else { 0 });
+            self.verb(c, nid, 0x70600 | if on { tag << 4 | place.unwrap() } else { 0 });
             if on && self.param(c, nid, 9) & 1 << 9 != 0 {
                 self.verb(c, nid, 0x70D01); // convertitore digitale acceso
                 self.verb(c, nid, 0x72D00 | ch as u32 - 1);
@@ -441,7 +567,7 @@ impl Card for Hda {
         let sd = (first..first + n).map(|i| SD + 0x20 * i).find(|sd| !self.runs.iter().flatten().any(|r| r.sd == *sd)).ok_or(Error::NoSpace)?;
         let index = (sd - SD) / 0x20;
         // Il convertitore dichiara 20, 24 o 32 bit veri: si dà il massimo che ha.
-        let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].1.iter().map(|h| h.0).collect::<Vec<_>>());
+        let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].way.iter().map(|h| h.0).collect::<Vec<_>>());
         let pcm = self.param(codec, if input { conv[0] } else { conv[conv.len() - 1] }, 0xA);
         let bits = if pcm >> 20 & 1 != 0 { 32 } else if pcm >> 19 & 1 != 0 || pcm == 0 { 24 } else { 20 };
         let word = format_word(c, bits).ok_or(Error::Unsupported)?;
@@ -481,11 +607,14 @@ impl Card for Hda {
         self.bus.write(sd + SD_CTL, 1, 2);
         self.ports[port].fifo = if input { 0 } else { ((self.bus.read(sd + SD_FIFOS, 2) as usize + 1) / c.frame()) as u16 };
         self.runs[port] = Some(Run { sd, buf, size: 2 * half, frame: c.frame(), lap: Lap::default() });
+        self.power(port);
         Ok(())
     }
 
     fn close(&mut self, port: usize) {
         if let Some(r) = self.runs[port].take() {
+            // Prima l'amplificatore: chi si ferma dopo non fa «toc».
+            self.power(port);
             self.bind(port, 0, 0, 0);
             self.stop(r.sd);
             self.bus.free(r.buf);
@@ -514,15 +643,14 @@ impl Card for Hda {
     }
 
     fn poll(&mut self) -> bool {
-        // Una porta per volta: il giro del motore aspetta chi interroga il codec.
-        let now = self.bus.now_us();
-        if self.ports.is_empty() || now < self.polled.0 {
+        // Una presa per volta: il giro del motore aspetta chi interroga il codec.
+        let (now, all) = (self.bus.now_us(), self.jacks());
+        if all.is_empty() || now < self.polled.0 {
             return false;
         }
-        let i = self.polled.1 % self.ports.len();
-        self.polled = (now + 60_000, i + 1);
-        let s = self.sense(i);
-        core::mem::replace(&mut self.ports[i].plugged, s) != s
+        let (i, k) = all[self.polled.1 % all.len()];
+        self.polled = (now + 40_000, self.polled.1 + 1);
+        self.sense(i, k)
     }
 }
 

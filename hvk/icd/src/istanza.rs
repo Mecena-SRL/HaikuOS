@@ -6,6 +6,7 @@ use crate::lavoro::{Pagine, Processore};
 use crate::memoria::PAGINA;
 use crate::vk::*;
 use crate::{attaccata, butta, catena, di, elenca, elenca_con, nome, nuovo, Ali, CARICATORE};
+use h3d::quadro::Motore;
 use haiku_gpu::hal::{Gpu, Mem, Part, Pipe, Space};
 use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI};
 use std::collections::BTreeMap;
@@ -26,6 +27,12 @@ const DELL_ISTANZA: &[(&str, u32)] = &[
     ("VK_KHR_external_memory_capabilities", 1),
     ("VK_KHR_external_semaphore_capabilities", 1),
     ("VK_KHR_external_fence_capabilities", 1),
+    ("VK_KHR_get_surface_capabilities2", 1),
+    ("VK_KHR_surface", 25),
+    ("VK_KHR_wayland_surface", 6),
+    ("VK_KHR_xcb_surface", 6),
+    ("VK_KHR_xlib_surface", 6),
+    ("VK_EXT_headless_surface", 1),
 ];
 const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_bind_memory2", 1),
@@ -35,6 +42,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_dedicated_allocation", 3),
     ("VK_KHR_descriptor_update_template", 1),
     ("VK_KHR_device_group", 4),
+    ("VK_KHR_draw_indirect_count", 1),
     ("VK_KHR_external_fence", 1),
     ("VK_KHR_external_memory", 1),
     ("VK_KHR_external_semaphore", 1),
@@ -46,8 +54,10 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_maintenance4", 2),
     ("VK_KHR_relaxed_block_layout", 1),
     ("VK_KHR_sampler_mirror_clamp_to_edge", 3),
+    ("VK_KHR_shader_draw_parameters", 1),
     ("VK_KHR_spirv_1_4", 1),
     ("VK_KHR_storage_buffer_storage_class", 1),
+    ("VK_KHR_swapchain", 70),
     ("VK_KHR_synchronization2", 1),
     ("VK_KHR_timeline_semaphore", 2),
     ("VK_KHR_uniform_buffer_standard_layout", 1),
@@ -130,6 +140,21 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.shaderStorageBufferArrayDynamicIndexing,
         &mut f.shaderSampledImageArrayDynamicIndexing,
         &mut f.shaderStorageImageArrayDynamicIndexing,
+        &mut f.independentBlend,
+        &mut f.sampleRateShading,
+        &mut f.fullDrawIndexUint32,
+        &mut f.multiDrawIndirect,
+        &mut f.drawIndirectFirstInstance,
+        &mut f.vertexPipelineStoresAndAtomics,
+        &mut f.fragmentStoresAndAtomics,
+        &mut f.shaderClipDistance,
+        &mut f.shaderCullDistance,
+        &mut f.depthClamp,
+        &mut f.depthBiasClamp,
+        &mut f.occlusionQueryPrecise,
+        &mut f.fillModeNonSolid,
+        &mut f.wideLines,
+        &mut f.largePoints,
     ] {
         *v = VK_TRUE;
     }
@@ -150,7 +175,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES => si!(p, VkPhysicalDeviceVariablePointersFeatures:),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES => si!(p, VkPhysicalDeviceProtectedMemoryFeatures:),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES => si!(p, VkPhysicalDeviceSamplerYcbcrConversionFeatures:),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => si!(p, VkPhysicalDeviceShaderDrawParametersFeatures:),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES => si!(p, VkPhysicalDeviceShaderDrawParametersFeatures: shaderDrawParameters),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES => si!(p, VkPhysicalDeviceTimelineSemaphoreFeatures: timelineSemaphore),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES => si!(p, VkPhysicalDeviceHostQueryResetFeatures: hostQueryReset),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES => si!(p, VkPhysicalDeviceScalarBlockLayoutFeatures: scalarBlockLayout),
@@ -166,15 +191,16 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
 
 /// Il lato più lungo di un'immagine.
 pub const LATO: u32 = 16384;
+/// Quanti campioni può avere un pixel.
+pub const CAMPIONI: VkSampleCountFlags = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT;
 const FASI: u32 = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
 pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceProperties) {
     p.write_bytes(0, 1);
     let p = &mut *p;
     (p.apiVersion, p.driverVersion, p.vendorID, p.deviceID, p.deviceType) = (VERSIONE, 1, MARCA, MODELLO, VK_PHYSICAL_DEVICE_TYPE_CPU);
-    p.deviceName = nome("HaikuOS");
+    p.deviceName = nome("Lanterna");
     p.pipelineCacheUUID = std::mem::transmute::<[u32; 4], [u8; 16]>(IMPRONTA);
     let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, LATO);
-    let campioni = VK_SAMPLE_COUNT_1_BIT;
     p.limits = VkPhysicalDeviceLimits {
         maxImageDimension1D: lato,
         maxImageDimension2D: lato,
@@ -241,27 +267,29 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxFramebufferWidth: lato,
         maxFramebufferHeight: lato,
         maxFramebufferLayers: 2048,
-        framebufferColorSampleCounts: campioni,
-        framebufferDepthSampleCounts: campioni,
-        framebufferStencilSampleCounts: campioni,
-        framebufferNoAttachmentsSampleCounts: campioni,
+        framebufferColorSampleCounts: CAMPIONI,
+        framebufferDepthSampleCounts: CAMPIONI,
+        framebufferStencilSampleCounts: CAMPIONI,
+        framebufferNoAttachmentsSampleCounts: CAMPIONI,
         maxColorAttachments: 8,
-        sampledImageColorSampleCounts: campioni,
-        sampledImageIntegerSampleCounts: campioni,
-        sampledImageDepthSampleCounts: campioni,
-        sampledImageStencilSampleCounts: campioni,
-        storageImageSampleCounts: campioni,
+        sampledImageColorSampleCounts: CAMPIONI,
+        sampledImageIntegerSampleCounts: CAMPIONI,
+        sampledImageDepthSampleCounts: CAMPIONI,
+        sampledImageStencilSampleCounts: CAMPIONI,
+        storageImageSampleCounts: VK_SAMPLE_COUNT_1_BIT,
         maxSampleMaskWords: 1,
         timestampComputeAndGraphics: VK_TRUE,
         timestampPeriod: 1.0,
-        maxClipDistances: 0,
-        maxCullDistances: 0,
-        maxCombinedClipAndCullDistances: 0,
+        maxClipDistances: 8,
+        maxCullDistances: 8,
+        maxCombinedClipAndCullDistances: 8,
         discreteQueuePriorities: 2,
-        pointSizeRange: [1.0, 1.0],
-        lineWidthRange: [1.0, 1.0],
-        pointSizeGranularity: 0.0,
-        lineWidthGranularity: 0.0,
+        pointSizeRange: [1.0, h3d::programmi::GROSSO],
+        lineWidthRange: [1.0, 64.0],
+        pointSizeGranularity: 1.0 / 128.0,
+        lineWidthGranularity: 1.0 / 128.0,
+        // Una linea è un rettangolo, comunque sia girata.
+        strictLines: VK_TRUE,
         standardSampleLocations: VK_TRUE,
         optimalBufferCopyOffsetAlignment: 4,
         optimalBufferCopyRowPitchAlignment: 4,
@@ -357,6 +385,7 @@ pub struct Dispositivo {
     pub cassetti: Mutex<Cassetti>,
     /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
     pub interni: Mutex<BTreeMap<Interno, Pipe>>,
+    pub motore: Mutex<Motore>,
     pub coda: Coda,
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.
@@ -382,7 +411,7 @@ pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDe
     let mut spazio = Box::new(Space::new(lunga));
     // La prima pagina resta vuota: lì porta un descrittore mai scritto.
     spazio.alloc(PAGINA, PAGINA);
-    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), coda: Coda::default(), filo: None, robusta });
+    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), motore: Mutex::default(), coda: Coda::default(), filo: None, robusta });
     let filo = std::thread::Builder::new().name("hvk coda".into()).spawn(move || {
         let d = &*(v as *const Dispositivo);
         d.coda.gira(d);

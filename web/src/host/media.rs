@@ -1,6 +1,7 @@
 //! `<video>` e `<audio>`: il lettore di ogni elemento, e quello che gli script vedono e comandano.
 use super::*;
-use crate::video::Player;
+use crate::mem::Free;
+use crate::video::{Player, MOST};
 
 pub struct Media {
     /// La sorgente scelta (la chiave del fotogramma fra le immagini), e il suo posto fra quelle dell'elemento.
@@ -34,7 +35,7 @@ impl Default for Media {
     }
 }
 impl Media {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(&self.waits);
     }
     /// Sta suonando, o suonerà: la pulizia lo tiene anche fuori dal documento.
@@ -48,13 +49,16 @@ impl Media {
 
 /// Un tipo come `video/mp4; codecs="avc1.42E01E"` si può aprire? No (""), forse, probabilmente.
 pub fn can_play(t: &str) -> &'static str {
+    if t.len() > 4096 {
+        return "";
+    }
     let t = t.to_ascii_lowercase();
     let (kind, rest) = t.split_once(';').unwrap_or((&t, ""));
     const KINDS: &str = " video/mp4 video/webm video/x-m4v video/quicktime video/x-matroska audio/mpeg audio/mp3 audio/mp4 audio/m4a audio/x-m4a audio/aac audio/ogg audio/opus audio/webm audio/wav audio/x-wav audio/wave audio/flac audio/x-flac ";
     if kind.trim().is_empty() || !KINDS.contains(&alloc::format!(" {} ", kind.trim())) {
         return "";
     }
-    const CODECS: &[&str] = &["avc1", "avc3", "hvc1", "hev1", "vp8", "vp08", "vp9", "vp09", "av01", "mp4a.40", "mp4a.67", "mp4a.69", "mp4a.6b", "mp3", "opus", "vorbis", "flac", "1"];
+    const CODECS: &[&str] = &["avc1", "avc3", "hvc1", "hev1", "vp8", "vp08", "vp9", "vp09", "av01", "mp4a.40", "mp4a.67", "mp4a.69", "mp4a.6b", "ac-3", "ec-3", "mp3", "opus", "vorbis", "flac", "1"];
     match rest.split_once("codecs") {
         None => "maybe",
         Some((_, c)) if c.trim_matches([' ', '=', '"', '\'']).split(',').all(|c| CODECS.iter().any(|k| c.trim().starts_with(k))) => "probably",
@@ -119,8 +123,9 @@ impl Interp {
     }
     /// Senza memoria per un altro filmato resta la locandina: meglio che fermare il sistema.
     fn ask_media(&mut self, n: NodeId) {
+        let room = crate::video::roomy(Free(self.free));
         let m = self.media(n);
-        if !m.asked && !m.url.is_empty() && crate::video::roomy() {
+        if !m.asked && !m.url.is_empty() && room {
             m.asked = true;
             let (url, new) = (m.url.clone(), !m.ready);
             if new {
@@ -132,10 +137,11 @@ impl Interp {
     /// La pagina non si vede più: i decoder si spengono, e se la si è lasciata (`gone`) o la memoria è poca si chiudono
     /// anche i file.
     pub fn rest_media(&mut self, gone: bool) {
+        let free = Free(self.free);
         for m in self.host.media.values_mut() {
             let Some(p) = &mut m.player else { continue };
             p.rest();
-            if gone || crate::video::crowded() {
+            if gone || crate::video::crowded(free) {
                 (m.left, m.asked, m.player) = (Some(p.pos), false, None);
             }
         }
@@ -163,7 +169,8 @@ impl Interp {
         if self.host.media.get(&n).is_none_or(|m| m.url != url) {
             return;
         }
-        let player = body.and_then(|b| Player::open(url.into(), &b));
+        let (player, used) = timed(self.time, || body.and_then(|b| Player::open(url.into(), &b, Free(self.free))));
+        self.tired(used);
         let (more, poster) = (sources(&self.host.doc, n).len(), self.host.attr(n, "poster").is_some());
         let m = self.media(n);
         if player.is_none() {
@@ -312,8 +319,20 @@ impl Interp {
             self.later(n, "waiting");
         }
     }
+    /// I filmati hanno tenuto fermo il sistema `used` millisecondi: se sono tanti, poi riposano altrettanto.
+    fn tired(&mut self, used: f64) {
+        if used > HEAVY {
+            self.host.lull.0 = self.clock() + used;
+        }
+    }
     /// Passano `dt` millisecondi; vero se c'è un fotogramma nuovo.
     pub fn run_media(&mut self, dt: u32) -> bool {
+        let dt = self.host.lull.1.saturating_add(dt);
+        let rest = self.clock() < self.host.lull.0;
+        self.host.lull.1 = if rest { dt } else { 0 };
+        if rest {
+            return false;
+        }
         let busy = |p: &Player| p.playing || p.seeking();
         // se uno che deve andare aspetta la memoria, la cedono quelli in pausa
         let (all, shown) = (&mut self.host.media, !self.host.hidden);
@@ -321,7 +340,7 @@ impl Interp {
             all.values_mut().filter_map(|m| m.player.as_mut()).filter(|p| !busy(p)).for_each(Player::rest);
         }
         let on: Vec<NodeId> = all.iter().filter(|m| m.1.player.as_ref().map_or(m.1.going && !m.1.asked, busy)).map(|m| *m.0).collect();
-        let mut new = false;
+        let (mut new, mut all, now) = (false, 0.0, self.time);
         for n in on {
             let looped = self.host.attr(n, "loop").is_some();
             let m = self.media(n);
@@ -331,7 +350,9 @@ impl Interp {
             };
             p.looped = looped;
             let (was, seek, from) = (p.playing, p.seeking(), p.pos);
-            let shot = p.advance((dt as f64 * m.rate) as u32, shown);
+            let (shot, used) = timed(now, || p.advance((dt as f64 * m.rate) as u32, shown));
+            p.most = if used > HEAVY { 1 } else { (p.most * 2).min(MOST) };
+            all += used;
             let (pos, over, again) = (p.pos, was && !p.playing, looped && p.pos < from);
             let found = again || seek && !p.seeking();
             let tell = over || found || pos.abs_diff(m.told) >= 250;
@@ -352,13 +373,14 @@ impl Interp {
                 self.checkpoint();
             }
         }
+        self.tired(all);
         new
     }
     /// Un numero vero, o `TypeError`.
     fn finite(&mut self, v: &Value, what: &str) -> Result<f64, Value> {
         match self.to_num(v)? {
             x if x.is_finite() => Ok(x),
-            _ => self.fail("TypeError", &alloc::format!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")),
+            _ => self.fail("TypeError", &brief!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")),
         }
     }
     fn ranges(&mut self, n: NodeId) -> Res {
@@ -368,6 +390,17 @@ impl Interp {
     fn film_size(&mut self, n: NodeId) -> (u32, u32) {
         self.media(n).player.as_ref().and_then(|p| p.movie.as_ref()).map_or((0, 0), |m| (m.w, m.h))
     }
+}
+
+/// Millisecondi di un passo dei filmati oltre i quali la scrivania è ferma davvero (un processore lento, con un film a
+/// 1080 righe, ne prende 225).
+const HEAVY: f64 = 250.0;
+
+/// Fa un lavoro e dice quanti millisecondi ha preso (zero se manca l'orologio).
+fn timed<T>(now: Option<fn() -> f64>, f: impl FnOnce() -> T) -> (T, f64) {
+    let now = || now.map_or(0.0, |n| n());
+    let (t, r) = (now(), f());
+    (r, now() - t)
 }
 
 const NOT_ALLOWED: (&str, &str) = ("NotAllowedError", "play() failed because the user didn't interact with the document first.");
@@ -389,7 +422,7 @@ pub static MEDIA: &[Def] = &[
     def!(set el "volume" |it, n, v| {
         let x = it.finite(v, "volume")?;
         if !(0.0..=1.0).contains(&x) {
-            return it.dom_error("IndexSizeError", &alloc::format!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
+            return it.dom_error("IndexSizeError", &brief!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
         }
         let was = core::mem::replace(&mut it.media(n).volume, x);
         it.changed_media(n, "volumechange", was != x)

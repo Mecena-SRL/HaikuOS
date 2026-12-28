@@ -12,7 +12,6 @@ pub const H: usize = 800;
 pub const W: usize = 640;
 #[cfg(not(feature = "tablet"))]
 pub const H: usize = 480;
-const FWCFG: u64 = 0x0902_0000;
 const FW_CFG_FILE_DIR: u16 = 0x19;
 const DMA_SELECT: u32 = 0x08;
 const DMA_WRITE: u32 = 0x10;
@@ -30,12 +29,17 @@ struct DmaAcc {
 static mut DMA: DmaAcc = DmaAcc { control: 0, length: 0, address: 0 };
 static mut CFG: [u8; 28] = [0; 28];
 
+/// Base di fw_cfg: chi la usa è passato da `init`, che senza si ferma.
+fn fwcfg() -> u64 {
+    crate::board::get().fwcfg.unwrap_or(0)
+}
+
 fn select(sel: u16) {
-    unsafe { wv((FWCFG + 8) as *mut u16, sel.to_be()) }
+    unsafe { wv((fwcfg() + 8) as *mut u16, sel.to_be()) }
 }
 
 fn read_byte() -> u8 {
-    unsafe { rv(FWCFG as *const u8) }
+    unsafe { rv(fwcfg() as *const u8) }
 }
 
 fn read_be32() -> u32 {
@@ -68,7 +72,7 @@ fn dma_write(sel: u16, cfg: &[u8]) -> bool {
         wv(addr_of_mut!((*d).control), ((sel as u32) << 16 | DMA_SELECT | DMA_WRITE).to_be());
         wv(addr_of_mut!((*d).length), (cfg.len() as u32).to_be());
         wv(addr_of_mut!((*d).address), (cfg.as_ptr() as u64).to_be());
-        wv((FWCFG + 0x10) as *mut u64, (addr_of!(DMA) as u64).to_be());
+        wv((fwcfg() + 0x10) as *mut u64, (addr_of!(DMA) as u64).to_be());
         loop {
             let c = u32::from_be(rv(addr_of!((*d).control)));
             if c & DMA_ERROR != 0 {
@@ -83,6 +87,10 @@ fn dma_write(sel: u16, cfg: &[u8]) -> bool {
 
 /// Attiva lo schermo: indica a QEMU dove sta il framebuffer. Ritorna false se ramfb manca.
 pub fn init() -> bool {
+    crate::board::get().fwcfg.is_some_and(|_| ramfb())
+}
+
+fn ramfb() -> bool {
     let Some(sel) = find_file(b"etc/ramfb") else { return false };
     let addr = addr_of!(PIX) as u64;
     let fields: [u32; 5] = [FOURCC_XRGB8888, 0, W as u32, H as u32, (W * 4) as u32];

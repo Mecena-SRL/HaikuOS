@@ -79,12 +79,12 @@ unsafe fn sleb(p: &mut usize) -> isize {
 }
 
 /// Una delle nostre funzioni. Il nome arriva col trattino basso davanti e può finire con `$INODE64`, `$NOCANCEL`…: le
-/// nostre sono già quelle di oggi.
+/// nostre sono già quelle di oggi. Le quattro `$32` sono le forme corte di prima di `$INODE64`.
 unsafe fn ours(name: &str) -> Option<usize> {
     let t = &*&raw const TABLE;
     let n = name.strip_prefix('_')?;
     let get = |n: &str| t.binary_search_by(|e| e.0.cmp(n)).ok().map(|i| t[i].1);
-    get(n).or_else(|| get(n.split_once('$')?.0))
+    match n { "stat" => get("stat$32"), "lstat" => get("lstat$32"), "fstat" => get("fstat$32"), "readdir" => get("readdir$32"), _ => get(n).or_else(|| get(n.split_once('$')?.0)) }
 }
 unsafe fn table() {
     #[allow(improper_ctypes)]
@@ -103,7 +103,7 @@ impl Image {
         let (mut p, mut rest) = (start, name.as_bytes());
         loop {
             let size = uleb(&mut p);
-            // Un nome che comincia come un altro può stare qui, o dietro un ramo vuoto.
+            // Un nome che comincia come un altro può stare qui, o dietro un ramo vuoto (che si prende solo se non ce n'è di migliori).
             if rest.is_empty() && size != 0 {
                 let flags = uleb(&mut p);
                 if flags & 8 != 0 {
@@ -126,7 +126,7 @@ impl Image {
                 let e = bytes(q as *const u8);
                 q += e.len() + 1;
                 let to = uleb(&mut q);
-                if rest.starts_with(e) && e.is_empty() == rest.is_empty() { next = Some((start + to, &rest[e.len()..])); break; }
+                if rest.starts_with(e) { next = Some((start + to, &rest[e.len()..])); if !e.is_empty() { break; } }
             }
             let Some(n) = next.filter(|n| n.0 < start + len) else { break };
             (p, rest) = n;
@@ -157,8 +157,13 @@ unsafe fn anywhere(name: &str) -> Option<usize> {
 
 /// Le parole fisse di Apple (`kC…`, `NS…Key`): un testo che i programmi confrontano solo con sé stesso. Se non è fra i nostri, dice il suo nome.
 unsafe fn word(name: &str) -> Option<usize> {
+    // Non testi ma oggetti: il registro di sempre e quello spento, i tipi di file.
+    if matches!(name, "_os_log_default" | "_os_log_disabled") { return Some(notes::new(&desk::OS_os_log)); }
+    if let Some(t) = name.strip_prefix("UTType") { return Some(give(&[desk::kind(desk::known(t))]) as usize); }
     let k = name.strip_prefix('k').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
-    let n = name.starts_with("NS") && ["Name", "Key", "Notification", "Attribute", "Role", "Subrole", "Action", "Domain", "Type", "Mode", "Identifier", "Description", "ColorSpace", "Option", "Error", "Appearance", "Language", "Scheme"].iter().any(|e| name.ends_with(e));
+    let n = name.starts_with("NS") && ["Name", "Key", "Notification", "Attribute", "Role", "Subrole", "Action", "Domain", "Type", "Mode", "Identifier", "Description", "ColorSpace", "Option", "Error", "Appearance", "Language", "Scheme", "Code", "Item", "Operation"].iter().any(|e| name.ends_with(e)) || name.starts_with("NSPasteboardType") || name.starts_with("NSProgressKind");
+    // Di masterizzare non si parla, ma i nomi delle voci servono.
+    let n = n || name == "NSImageCompressionFactor" || name.strip_prefix("DR").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()) && ["Key", "CDSAO", "Free", "Data"].iter().any(|e| r.ends_with(e)));
     if !k && !n { return None; }
     static mut WORDS: Vec<(String, usize)> = Vec::new();
     let w = &mut *&raw mut WORDS;
@@ -181,14 +186,17 @@ unsafe fn resolve(who: usize, lib: isize, name: &str, weak: bool) -> usize {
         }
     };
     if let Some(a) = found { return a; }
-    if weak { return 0; }
-    // Una classe che non c'è ancora: al suo posto una vuota, che dice il suo nome quando le si chiede qualcosa.
     let name = name.strip_prefix('_').unwrap_or(name);
+    if weak {
+        #[cfg(feature = "spia")] if word(name).is_none() { say!("spia: senza «{}» (facoltativo)\n", name); }
+        return word(name).unwrap_or(0);
+    }
+    // Una classe che non c'è ancora: al suo posto una vuota, che dice il suo nome quando le si chiede qualcosa.
     if let Some(n) = name.strip_prefix("OBJC_CLASS_$_") { return objc::absent(n) as usize; }
     if let Some(n) = name.strip_prefix("OBJC_METACLASS_$_") { return (*objc::absent(n)).isa as usize; }
     if let Some(a) = word(name) { return a; }
     let g = &mut *&raw mut GAPS;
-    let i = g.iter().position(|x| x == name).unwrap_or_else(|| { g.push(name.to_string()); g.len() - 1 });
+    let i = g.iter().position(|x| x == name).unwrap_or_else(|| { #[cfg(feature = "spia")] say!("spia: senza «{}»\n", name); g.push(name.to_string()); g.len() - 1 });
     gap as *const () as usize + i.min(HOLES - 1) * 10
 }
 
@@ -488,6 +496,7 @@ unsafe fn start(who: usize) {
 
 pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *mut u8) -> ! {
     table();
+    cf::voids();
     let (mut name, mut argc, mut argv) = (name, argc, argv);
     // Avviato per nome da Linux: il programma è il primo argomento.
     let mut h = [0u8; 4];
@@ -500,6 +509,7 @@ pub unsafe fn run(name: *const u8, argc: usize, argv: *mut *mut u8, envp: *mut *
         name = *argv;
     }
     stdlib::first(envp);
+    mach::common_page();
     let path = text(name);
     EXE = file::canon(&path).unwrap_or(path.clone()).into_bytes();
     (ARGC, ARGV) = (argc as i32, argv);

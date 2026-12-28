@@ -3,17 +3,8 @@
 // per 135: ogni numero e ogni disegno qui sotto viene da lì.
 const COLO = () => ({ vale: 'Pezzo', nodiV: 'disegno', quota: 33, stelleL: [], cartL: 0, oscN: 0, osc4: ['Parata', 'Onda', 'Vettori', 'Istogramma'] });
 Object.assign(V, COLO(), { provaG: null, mira: '', cercaL: '', quattro: null, zebra: 0, prende: 0, canC: 'cu', hud: '', chiO: null, P0: null, vedC: false });
-const inVista = id => !!N[id] && !N[id].hidden, vedeC = () => V.m === 'Semplice' ? /^(colore|stile)$/.test(V.verbo) : ['ruote', 'curve', 'uncolore', 'maschere', 'nodi', 'lut'].some(inVista), confC = () => vedeC() ? conf1('col') : [1, 0];
+const inVista = id => !!N[id] && !N[id].hidden, vedeC = () => V.m === 'Semplice' ? /^(colore|stile)$/.test(V.verbo) : ['ruote', 'curve', 'uncolore', 'maschere', 'nodi', 'lut'].some(inVista), confC = () => conCf() === 'era' ? dueCf() : [1, 0], doveC = f => () => vedeC() ? f() : dice('Si fa dove si lavora il colore');
 const arnC = (k, segno, nome, dice, x = '') => '<span class="arn-c' + x + '" data-clic="' + k + '" data-nome="' + nome + '" data-dice="' + dice + '">' + S(segno, 14) + '<span>' + nome + '</span></span>', vociC = (k, v, nome, si, x = '') => '<div class="voce" data-clic="' + k + '" data-v="' + v + '">' + (si ? S('fatto') : '<i style="width:16px"></i>') + nome + x + '</div>';
-
-// ---- Prima, Dopo e Differenza sull'immagine. Quella scelta tiene due terzi, l'altra si vede oltre una riga che si tira; Prima sta sempre a sinistra.
-function altra1(fa) {
-  const [o, x] = confC(), solo = V.soloD === 'col', e = q('.altra', quadro), r = q('.quota', quadro), u = o ? V.quota : 100 - V.quota; fa(0); e.style.display = x || solo ? '' : 'none'; r.style.display = x && !solo ? '' : 'none'; quadro.classList.toggle('solo-d', solo);
-  if (!x && !solo) return; V.inv = 1; fa(4); V.inv = 0; e.style.clipPath = solo ? '' : o ? 'inset(0 ' + (100 - u) + '% 0 0)' : 'inset(0 0 0 ' + u + '%)'; r.style.left = u + '%'; r.dataset.u = u < 14 ? 'sx' : u > 86 ? 'dx' : '';
-}
-TOCCA.quota = e => { const r = quadro.getBoundingClientRect(), o = confC()[0]; gesto(e, { cursore: 'ew-resize', mossa(dx, dy, ev) { const u = stringi((ev.clientX - r.left) / r.width * 100, 2, 98); V.quota = o ? u : 100 - u; fatta('differenza'); mostra(); } }); }; CLIC.quota = () => { V.quota = 33; mostra(); };
-const doveC = f => () => vedeC() ? f() : dice('Prima e dopo: dove si lavora il colore');
-COM.push(['prima-dopo', 'Colore: prima e dopo', 'D', doveC(() => CLIC['prima-f']({ dataset: { v: 'col' } }))], ['differenza-c', 'Colore: una sopra l\'altra', 'Maiusc+D', doveC(() => { const [o, x] = conf1('col'); V.conf.col = [o, +!x]; rifaiF(); })]);
 
 // ---- L'immagine letta punto per punto, e una fila di nodi applicata a tutti i punti insieme: tre tabelle e una miscela per nodo, così si rifà mentre tiri.
 const OW = 240, OH = 135, OQ = OW * OH, LETTE = {}, TINTI = new Map(), MASCHE = new Map(), ultimi = (m, k, v, n) => { m.set(k, v); if (m.size > n) m.delete(m.keys().next().value); return v; }, tavolaO = () => { const t = document.createElement('canvas'); t.width = OW; t.height = OH; return t; };
@@ -60,7 +51,7 @@ CLIC.auto = () => { const c = inMano(), g = c && daSolo(c); if (!g) return; fatt
 // Dove finisce un punto dell'immagine nel quadro: prima la culla, poi lo spostamento del pezzo.
 const trI = (i = inMano()?.tr === 'sopra' ? 2 : 0) => { const p = liv[i].firstChild, m = x => new DOMMatrix(getComputedStyle(x).transform); return m(p).multiply(m(q('svg', p))); };
 const puntoI = e => { const im = e.target.closest?.('.visore > .img'), c = inMano(); if (!im || !c || V.coppia) return null; const r = quadro.getBoundingClientRect(), [W, H] = V.q, p = trI().inverse().transformPoint(new DOMPoint((e.clientX - r.left) / Z - W / 2, (e.clientY - r.top) / Z - H / 2)), u = p.x / W + .5, v = p.y / H + .5; return u < 0 || v < 0 || u >= 1 || v >= 1 ? null : [u, v, ((v * OH | 0) * OW + (u * OW | 0)) * 4]; };
-const sottoC = e => { const x = e.target.closest?.('.ritagli [data-c], .clip'), a = clip(x?.dataset.c || x?.dataset.id), c = inMano(); return a && visiva(a) && a !== c && FONTI[a.src][4] ? [a, x.dataset.c ? a.in + largo(a) / 2 : a.in + (alTempo(e) - a.a) * vel(a)] : null; };
+const sottoC = e => { const x = e.target.closest?.('.ritagli [data-c], .clip'), a = clip(x?.dataset.c || x?.dataset.id), c = inMano(); return a && visiva(a) && a !== c && FONTI[a.src][4] ? [a, alla(a, x.dataset.c ? a.d / 2 : alTempo(e) - a.a)] : null; };
 const MIRE = {
   bianco: ['Tocca una cosa che dev\'essere bianca', e => { const p = puntoI(e), c = inMano(), d = p && lettura(scenaDi()); return d ? [bianco1(c, d.slice(p[2], p[2] + 4)), g => 'Bianco: ' + parolaG(g)] : null; }],
   uguale: ['Passa su un altro pezzo: il tuo diventa come lui', e => { const s = sottoC(e), c = inMano(); if (!s) return null; const [a, f] = s; V.coppia = Object.assign([a, f, c, nelTempo(c)], { et: '<span>«' + puro(a.nome) + '»</span><span></span><span>Il tuo, uguale</span>' }); const g = V.ugu?.[0] === a.id ? V.ugu[1] : comeLui(c, a); V.ugu = g && [a.id, g]; return [g, () => 'Uguale a «' + puro(a.nome) + '»']; }] };

@@ -118,11 +118,14 @@ struct Doctype {
     force_quirks: bool,
 }
 
-pub struct Tokenizer {
-    input: Vec<char>,
+/// Attributi di un tag, al massimo: gli altri non contano.
+pub const ATTRS: usize = 1000;
+
+pub struct Tokenizer<'a> {
+    input: &'a str,
     pos: usize,
-    /// L'ultimo `consume` ha restituito EOF (il "reconsume" non deve arretrare).
-    at_eof: bool,
+    /// Dove comincia l'ultimo carattere letto (il "reconsume" torna lì).
+    last: usize,
     pub state: State,
     queue: VecDeque<Token>,
     tag: Tag,
@@ -167,25 +170,12 @@ fn lookup_entity(name: &str) -> Option<&'static str> {
     ENTITIES.binary_search_by(|(k, _)| (*k).cmp(name)).ok().map(|i| ENTITIES[i].1)
 }
 
-impl Tokenizer {
-    pub fn new(input: &str) -> Self {
-        // Pre-elaborazione del flusso: CRLF e CR diventano LF (§13.2.3.5).
-        let mut chars = Vec::with_capacity(input.len());
-        let mut it = input.chars().peekable();
-        while let Some(c) = it.next() {
-            if c == '\r' {
-                if it.peek() == Some(&'\n') {
-                    it.next();
-                }
-                chars.push('\n');
-            } else {
-                chars.push(c);
-            }
-        }
+impl<'a> Tokenizer<'a> {
+    pub fn new(input: &'a str) -> Self {
         Self {
-            input: chars,
+            input,
             pos: 0,
-            at_eof: false,
+            last: 0,
             state: State::Data,
             queue: VecDeque::new(),
             tag: Tag::default(),
@@ -207,40 +197,36 @@ impl Tokenizer {
         self.last_start_tag = String::from(name);
     }
 
+    /// CRLF e CR si leggono come LF (§13.2.3.5).
     fn consume(&mut self) -> Option<char> {
-        match self.input.get(self.pos) {
-            Some(&c) => {
-                self.pos += 1;
-                self.at_eof = false;
-                Some(c)
-            }
-            None => {
-                self.at_eof = true;
-                None
-            }
+        self.last = self.pos;
+        let c = self.input[self.pos..].chars().next()?;
+        self.pos += c.len_utf8();
+        if c != '\r' {
+            return Some(c);
         }
+        self.pos += (self.byte(self.pos) == Some(b'\n')) as usize;
+        Some('\n')
     }
 
     fn reconsume(&mut self, s: State) {
-        if !self.at_eof {
-            self.pos -= 1;
-        }
+        self.pos = self.last;
         self.state = s;
     }
 
+    fn byte(&self, i: usize) -> Option<u8> {
+        self.input.as_bytes().get(i).copied()
+    }
+
     fn peek_matches(&self, s: &str, ci: bool) -> bool {
-        let mut i = self.pos;
-        for c in s.chars() {
-            match self.input.get(i) {
-                Some(&x) if x == c || (ci && x.to_ascii_lowercase() == c) => i += 1,
-                _ => return false,
-            }
-        }
-        true
+        let t = self.input.as_bytes().get(self.pos..self.pos + s.len());
+        t.is_some_and(|t| if ci { t.eq_ignore_ascii_case(s.as_bytes()) } else { t == s.as_bytes() })
     }
 
     fn err(&mut self, e: &'static str) {
-        self.errors.push(e);
+        if self.errors.len() < 1000 {
+            self.errors.push(e);
+        }
     }
 
     fn emit(&mut self, t: Token) {
@@ -274,7 +260,7 @@ impl Tokenizer {
             let value = core::mem::take(&mut self.attr_value);
             if self.tag.attrs.iter().any(|a| a.name == name) {
                 self.err("duplicate-attribute");
-            } else {
+            } else if self.tag.attrs.len() < ATTRS {
                 self.tag.attrs.push(Attribute { name, value });
             }
         }
@@ -330,37 +316,23 @@ impl Tokenizer {
     /// Riferimento a carattere dopo `&` (già consumato). Restituisce il testo da emettere.
     fn char_ref(&mut self, in_attr: bool) -> String {
         let mut out = String::new();
-        match self.input.get(self.pos) {
-            Some(&c) if c.is_ascii_alphanumeric() => {
+        match self.byte(self.pos) {
+            Some(c) if c.is_ascii_alphanumeric() => {
+                let (text, at) = (self.input, self.pos);
+                let name = text.as_bytes()[at..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                let ends = |n: usize| text.as_bytes().get(at + n) == Some(&b';');
                 // Corrispondenza più lunga nella tabella (nomi lunghi al massimo 32 caratteri).
-                let mut cand = String::new();
-                let mut best: Option<(usize, &'static str)> = None;
-                for i in 0..32 {
-                    match self.input.get(self.pos + i) {
-                        Some(&x) if x.is_ascii_alphanumeric() || x == ';' => {
-                            cand.push(x);
-                            if let Some(v) = lookup_entity(&cand) {
-                                best = Some((cand.len(), v));
-                            }
-                            if x == ';' {
-                                break;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
+                let best = (1..=(name + ends(name) as usize).min(32)).rev().find_map(|n| Some((n, lookup_entity(&text[at..at + n])?)));
                 match best {
                     Some((len, value)) => {
-                        let ends_semicolon = self.input[self.pos + len - 1] == ';';
-                        let next = self.input.get(self.pos + len).copied();
-                        if in_attr && !ends_semicolon && matches!(next, Some(n) if n == '=' || n.is_ascii_alphanumeric())
+                        let ends_semicolon = ends(len - 1);
+                        let next = self.byte(at + len);
+                        if in_attr && !ends_semicolon && matches!(next, Some(n) if n == b'=' || n.is_ascii_alphanumeric())
                         {
                             // Forma storica dentro un attributo: resta testo (`?a=1&copy=2`).
                             out.push('&');
-                            for _ in 0..len {
-                                out.push(self.input[self.pos]);
-                                self.pos += 1;
-                            }
+                            out.push_str(&text[at..at + len]);
+                            self.pos += len;
                             return out;
                         }
                         if !ends_semicolon {
@@ -372,27 +344,23 @@ impl Tokenizer {
                     None => {
                         // "Ambiguous ampersand": il testo resta com'è.
                         out.push('&');
-                        let mut i = self.pos;
-                        while matches!(self.input.get(i), Some(c) if c.is_ascii_alphanumeric()) {
-                            i += 1;
-                        }
-                        if self.input.get(i) == Some(&';') {
+                        if ends(name) {
                             self.err("unknown-named-character-reference");
                         }
                     }
                 }
             }
-            Some('#') => {
+            Some(b'#') => {
                 let start = self.pos;
                 self.pos += 1;
-                let hex = matches!(self.input.get(self.pos), Some('x' | 'X'));
+                let hex = matches!(self.byte(self.pos), Some(b'x' | b'X'));
                 if hex {
                     self.pos += 1;
                 }
                 let radix = if hex { 16 } else { 10 };
                 let mut value: u32 = 0;
                 let mut digits = 0;
-                while let Some(d) = self.input.get(self.pos).and_then(|c| c.to_digit(radix)) {
+                while let Some(d) = self.byte(self.pos).and_then(|c| (c as char).to_digit(radix)) {
                     value = value.saturating_mul(radix).saturating_add(d).min(0x11_0000);
                     self.pos += 1;
                     digits += 1;
@@ -403,7 +371,7 @@ impl Tokenizer {
                     out.push('&');
                     return out;
                 }
-                if self.input.get(self.pos) == Some(&';') {
+                if self.byte(self.pos) == Some(b';') {
                     self.pos += 1;
                 } else {
                     self.err("missing-semicolon-after-character-reference");
@@ -1048,7 +1016,7 @@ impl Tokenizer {
                     } else {
                         self.err("invalid-character-sequence-after-doctype-name");
                         self.doctype.force_quirks = true;
-                        self.pos += 1;
+                        self.consume();
                         self.state = S::BogusDoctype;
                     }
                 }

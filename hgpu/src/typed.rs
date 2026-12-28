@@ -49,6 +49,10 @@ impl Shader {
         }
         Code::new(&self.ops, self.regs as u32, self.block, self.group)
     }
+    /// Le operazioni così come sono state scritte, anche se insieme non fanno un programma giusto.
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
 }
 
 /// Chi scrive: raccoglie le operazioni nell'ordine in cui le funzioni le chiedono.
@@ -251,15 +255,17 @@ impl Writer {
     }
     /// Il valore di un ramo o dell'altro. Se costano poco: `V::sel`.
     pub fn either<'a, T: Word, A: Arg<'a, T>, B: Arg<'a, T>>(&'a self, c: V<bool>, a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> V<'a, T> {
-        let r = self.reg();
+        let v = |r: R| alloc::vec![V { w: self, r, t: PhantomData }];
+        self.either_all(c, || v(a().reg(self)), || v(b().reg(self)))[0]
+    }
+    /// Lo stesso per tanti valori insieme, quanti ne dà il primo ramo.
+    pub fn either_all<'a, T: Word>(&'a self, c: V<bool>, a: impl FnOnce() -> Vec<V<'a, T>>, b: impl FnOnce() -> Vec<V<'a, T>>) -> Vec<V<'a, T>> {
         self.push(Op::If(c.r));
-        let v = a().reg(self);
-        self.push(Op::Un(UnOp::Mov, r, v));
+        let r: Vec<V<'a, T>> = a().into_iter().map(|v| self.un(UnOp::Mov, v.r)).collect();
         self.push(Op::Else);
-        let v = b().reg(self);
-        self.push(Op::Un(UnOp::Mov, r, v));
+        b().into_iter().zip(&r).for_each(|(v, r)| self.push(Op::Un(UnOp::Mov, r.r, v.r)));
         self.push(Op::EndIf);
-        V { w: self, r, t: PhantomData }
+        r
     }
     /// Ripete finché `stop_if` non esce; `next_if` passa al giro dopo.
     pub fn repeat(&self, f: impl FnOnce()) {
@@ -431,6 +437,10 @@ impl<'a, T: Word> V<'a, T> {
     /// È proprio lo stesso registro?
     pub fn same(self, b: Self) -> bool {
         self.r == b.r
+    }
+    /// Il numero del registro.
+    pub fn id(self) -> u32 {
+        self.r.0
     }
 }
 #[allow(clippy::should_implement_trait)]

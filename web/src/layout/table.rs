@@ -8,6 +8,9 @@ use crate::dom::NodeId;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+/// Colonne di una tabella: ogni cella può coprirne mille, e quelle vuote non si vedono.
+const MOST: usize = 10_000;
+
 enum What {
     Node(NodeId),
     /// Contenuto che non è una cella: sta in una cella anonima.
@@ -135,7 +138,7 @@ impl<'a> Layout<'a> {
                     let inner: Vec<NodeId> = inner.iter().copied().filter(|&c| !self.is_text(c)).collect();
                     for c in if inner.is_empty() { alloc::vec![k] } else { inner } {
                         let w = self.style(c).width;
-                        m.cols.extend(core::iter::repeat(w).take(num(c, "span").unwrap_or(1).clamp(1, 1000)));
+                        m.cols.extend(core::iter::repeat(w).take(num(c, "span").unwrap_or(1).clamp(1, 1000).min(MOST - m.cols.len())));
                     }
                 }
                 Display::TableGroup | Display::TableHead | Display::TableFoot => {
@@ -183,8 +186,11 @@ impl<'a> Layout<'a> {
                     while until.get(c).is_some_and(|&u| u > r) {
                         c += 1;
                     }
+                    if c >= MOST || self.full(c) {
+                        break;
+                    }
                     let (cs, rs) = match what {
-                        What::Node(k) => (num(k, "colspan").unwrap_or(1).clamp(1, 1000), match num(k, "rowspan") { Some(0) => end - r, v => v.unwrap_or(1).clamp(1, end - r) }),
+                        What::Node(k) => (num(k, "colspan").unwrap_or(1).clamp(1, 1000).min(MOST - c), match num(k, "rowspan") { Some(0) => end - r, v => v.unwrap_or(1).clamp(1, end - r) }),
                         _ => (1, 1),
                     };
                     if until.len() < c + cs {
@@ -200,6 +206,7 @@ impl<'a> Layout<'a> {
         if m.n > 0 {
             m.n = m.n.max(m.cols.len());
         }
+        self.full(m.n * 100 + m.cells.iter().map(|c| c.cs * 10).sum::<usize>());
         m
     }
 
@@ -431,6 +438,9 @@ impl<'a> Layout<'a> {
         let mut tall: Vec<(&Cell, f32)> = m.cells.iter().zip(&first).filter(|(c, _)| c.rs > 1).map(|(c, f)| (c, f.0)).collect();
         tall.sort_by_key(|c| c.0.rs);
         for (c, h) in tall {
+            if self.full(c.rs) {
+                break;
+            }
             let end = c.r + c.rs - 1;
             let have = hs[c.r..=end].iter().sum::<f32>() + (c.r..end).map(between).sum::<f32>();
             hs[end] += (h - have).max(0.0);

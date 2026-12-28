@@ -49,34 +49,36 @@ impl Song {
         r.fade_in = r.fade_in.min(r.len);
     }
 
-    /// Fa posto fra `a` e `b` nella traccia `t`.
-    fn libera(&mut self, t: usize, a: u32, b: u32) {
-        let mut v = Vec::new();
-        for r in core::mem::take(&mut self.tracks[t].regions) {
-            if r.at < a {
-                let mut s = r.clone();
+    /// Mette `r` fra i pezzi `v`, che gli fanno posto, e dice dove è finito.
+    pub(super) fn posa(&self, v: &mut Vec<Region>, r: Region) -> usize {
+        let (a, b) = (r.at, r.end());
+        let mut i = 0;
+        for x in core::mem::take(v) {
+            if x.at < a {
+                let mut s = x.clone();
                 s.len = s.len.min(a - s.at);
-                s.fade_out = if r.end() > a { 0 } else { s.fade_out };
+                s.fade_out = if x.end() > a { 0 } else { s.fade_out };
                 v.push(s);
+                i = v.len();
             }
-            if r.end() > b && r.at < b {
-                let mut d = r;
+            if x.end() > b && x.at < b {
+                let mut d = x;
                 self.inizio(&mut d, b);
                 d.fade_in = 0;
                 v.push(d);
-            } else if r.at >= b {
-                v.push(r);
+            } else if x.at >= b {
+                v.push(x);
             }
         }
-        self.tracks[t].regions = v;
+        v.insert(i, r);
+        i
     }
 
     /// Mette un pezzo al suo posto nella traccia `t` e dice quale è diventato.
     pub fn metti(&mut self, t: usize, r: Region) -> Pezzo {
-        self.libera(t, r.at, r.end());
-        let v = &mut self.tracks[t].regions;
-        let i = v.partition_point(|x| x.at < r.at);
-        v.insert(i, r);
+        let mut v = core::mem::take(&mut self.tracks[t].regions);
+        let i = self.posa(&mut v, r);
+        self.tracks[t].regions = v;
         (t, i)
     }
 
@@ -104,7 +106,18 @@ impl Song {
         }
         r
     }
-    pub fn rifila(&mut self, p: Pezzo, da: bool, at: u32) -> Pezzo {
+    /// Fra due prove attaccate il confine è uno solo: una finisce dove comincia l'altra.
+    pub fn rifila(&mut self, p: Pezzo, da: bool, mut at: u32) -> Pezzo {
+        let i = if da { p.1.wrapping_sub(1) } else { p.1 };
+        if let Some([a, b]) = self.tracks.get(p.0).and_then(|t| t.regions.get(i..i.checked_add(2)?)) {
+            if a.end() == b.at && a.prova > 0 && b.prova > 0 {
+                at = at.clamp((a.at + 1).max(b.at.saturating_sub(b.skip)), b.end() - 1);
+                let (a, b) = (self.rifilato(a, false, at), self.rifilato(b, true, at));
+                let v = &mut self.tracks[p.0].regions;
+                (v[i], v[i + 1]) = (a, b);
+                return p;
+            }
+        }
         let Some(r) = self.pezzo(p).map(|r| self.rifilato(r, da, at)) else { return p };
         self.tracks[p.0].regions.remove(p.1);
         self.metti(p.0, r)
@@ -126,6 +139,8 @@ impl Song {
         }
         let messi: Vec<(usize, u32)> = presi.into_iter().map(|(t, mut r)| {
             r.at = (r.at as i64 + dt) as u32;
+            // Altrove non è più una prova di quel punto.
+            r.prova = if dt == 0 && (di == 0 || !di_ok) { r.prova } else { 0 };
             let (t, at) = (if di_ok { su(t) } else { t }, r.at);
             self.metti(t, r);
             (t, at)

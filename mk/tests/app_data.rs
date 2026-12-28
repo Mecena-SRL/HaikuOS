@@ -57,7 +57,7 @@ fn senza_permesso_nessuna_copia() {
     let (sb, _q, _bus) = setup();
     let mut fs = Fs(b"segreto".to_vec());
     let mut page = vec![0u8; DATA_BYTES];
-    let r = content_with_data(&sb, &mut fs, 1, Call::Play { ms: 10 }, &mut page);
+    let r = content_with_data(&sb, &mut fs, 1, Call::Send { len: 10 }, &mut page);
     assert_eq!(r, Reply::Denied(Deny::NoPerm));
     assert!(page.iter().all(|&b| b == 0));
 }

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 pub fn to_desc(it: &mut Interp, v: &Value) -> Result<Desc, Value> {
     let Value::Obj(o) = *v else {
         let s = it.show(v);
-        return it.fail("TypeError", &format!("Property description must be an object: {s}"));
+        return it.fail("TypeError", &brief!("Property description must be an object: {s}"));
     };
     let mut d = Desc::default();
     let field = |it: &mut Interp, k: &str| -> Result<Option<Value>, Value> {
@@ -22,7 +22,7 @@ pub fn to_desc(it: &mut Interp, v: &Value) -> Result<Desc, Value> {
         let Some(f) = field(it, k)? else { continue };
         if !f.is_undef() && !it.is_callable(&f) {
             let s = it.show(&f);
-            return it.fail("TypeError", &format!("{} must be a function: {s}", if k == "get" { "Getter" } else { "Setter" }));
+            return it.fail("TypeError", &brief!("{} must be a function: {s}", if k == "get" { "Getter" } else { "Setter" }));
         }
         *if s { &mut d.set } else { &mut d.get } = Some(f.obj());
     }
@@ -84,11 +84,12 @@ fn create(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         Value::Null => None,
         v => {
             let s = it.show(v);
-            return it.fail("TypeError", &format!("Object prototype may only be an Object or null: {s}"));
+            return it.fail("TypeError", &brief!("Object prototype may only be an Object or null: {s}"));
         }
     };
     let o = it.new_obj();
-    it.set_proto(o, p)?;
+    p.into_iter().for_each(|p| it.watch(p));
+    it.heap[o].proto = p;
     if !arg(a, 1).is_undef() {
         define_all(it, o, arg(a, 1))?;
     }
@@ -126,7 +127,7 @@ fn own_descs(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     Ok(r.into())
 }
 /// Le proprietà visibili con nome: 0 chiavi, 1 valori, 2 coppie.
-fn list<const K: u8>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+pub fn list<const K: u8>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let o = it.to_object(arg(a, 0))?;
     let mut out = Vec::new();
     for k in it.own_keys(o)?.into_iter().filter(|k| !k.is_sym()) {
@@ -134,6 +135,7 @@ fn list<const K: u8>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         if f & E == 0 {
             continue;
         }
+        it.more(&out)?;
         let kv = it.key_val(&k);
         if K == 0 {
             out.push(kv);
@@ -169,7 +171,7 @@ fn set_proto_of(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         Value::Null => None,
         v => {
             let s = it.show(v);
-            return it.fail("TypeError", &format!("Object prototype may only be an Object or null: {s}"));
+            return it.fail("TypeError", &brief!("Object prototype may only be an Object or null: {s}"));
         }
     };
     if let Value::Obj(o) = arg(a, 0) {
@@ -195,7 +197,7 @@ fn from_entries(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     it.iterate(arg(a, 0), &mut |it, x| {
         if x.obj().is_none() {
             let s = it.show(&x);
-            return it.fail("TypeError", &format!("Iterator value {s} is not an entry object"));
+            return it.fail("TypeError", &brief!("Iterator value {s} is not an entry object"));
         }
         let (k, v) = (it.get(&x, "0")?, it.get(&x, "1")?);
         let k = it.to_key(&k)?;
@@ -417,19 +419,19 @@ fn symbol(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 fn symbol_for(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let k = it.to_str(arg(a, 0))?;
-    if let Some(x) = it.registry.iter().find(|x| x.0 == k) {
-        return Ok(Value::Sym(x.1.clone()));
+    if let Some(s) = it.registry.get(k.as_str()) {
+        return Ok(Value::Sym(s.clone()));
     }
     let s = Str::symbol(Some(k.as_str()), ATOM);
-    it.registry.push((k, s.clone()));
+    it.registry.insert(k.as_str().into(), s.clone());
     Ok(Value::Sym(s))
 }
 fn key_for(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let Value::Sym(s) = arg(a, 0) else {
         let s = it.show(arg(a, 0));
-        return it.fail("TypeError", &format!("{s} is not a symbol"));
+        return it.fail("TypeError", &brief!("{s} is not a symbol"));
     };
-    Ok(it.registry.iter().find(|x| x.1.same(s)).map_or(Value::Undef, |x| x.0.clone().into()))
+    Ok(if it.registry.get(s.as_str()).is_some_and(|x| x.same(s)) { s.as_str().into() } else { Value::Undef })
 }
 fn this_symbol(it: &mut Interp, t: &Value) -> Result<Str, Value> {
     match t {
@@ -445,7 +447,8 @@ fn this_symbol(it: &mut Interp, t: &Value) -> Result<Str, Value> {
 }
 fn symbol_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let s = this_symbol(it, t)?;
-    Ok(format!("Symbol({s})").into())
+    let s = it.cat(&"Symbol(".into(), &s.as_str().into())?;
+    Ok(it.cat(&s, &")".into())?.into())
 }
 fn symbol_value(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     this_symbol(it, t).map(Value::Sym)
@@ -466,7 +469,7 @@ fn error(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let mut head = String::from(name);
     if !msg.is_undef() {
         let s = it.to_str(msg)?;
-        head += &format!(": {s}");
+        head += &brief!(": {s}");
         it.set_raw(o, "message", s.into(), WC);
     }
     if let Value::Obj(x) = opt {
@@ -501,7 +504,11 @@ fn error_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let n = if n.is_undef() { "Error".into() } else { it.to_str(&n)? };
     let m = it.get(t, "message")?;
     let m = if m.is_undef() { "".into() } else { it.to_str(&m)? };
-    Ok(if m.units() == 0 { n.into() } else if n.units() == 0 { m.into() } else { format!("{n}: {m}").into() })
+    if m.units() == 0 || n.units() == 0 {
+        return Ok(if m.units() == 0 { n } else { m }.into());
+    }
+    let n = it.cat(&n, &": ".into())?;
+    Ok(it.cat(&n, &m)?.into())
 }
 fn is_error(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     Ok(matches!(arg(a, 0), Value::Obj(o) if matches!(it.heap[*o].kind, Kind::Error)).into())

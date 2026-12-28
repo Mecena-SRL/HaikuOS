@@ -203,14 +203,26 @@ fn dash(b: BorderStyle) -> u8 {
 }
 
 /// Colore di un lato in rilievo: un terzo più scuro se è in ombra, un terzo più chiaro se è in luce.
+/// Un colore quasi nero prima si schiarisce, uno quasi bianco in luce resta com'è.
 fn relief(c: Color, shade: bool) -> Color {
-    let m = c.r.max(c.g).max(c.b) as i32;
-    if m == 0 && !shade {
-        return Color { a: c.a, ..Color::rgb(84, 84, 84) };
+    let step = |c: Color, d: f32| {
+        let m = c.r.max(c.g).max(c.b) as f32 / 255.0;
+        if m == 0.0 {
+            return Color { a: c.a, ..Color::rgb(84, 84, 84) };
+        }
+        let k = (m + d).clamp(0.0, 1.0) / m * (255.999 / 255.0);
+        let f = |v: u8| (v as f32 * k) as u8;
+        Color { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
+    };
+    let sq = |v: u8| v as f32 * v as f32 / 65025.0;
+    let light = 0.2126 * sq(c.r) + 0.7152 * sq(c.g) + 0.0722 * sq(c.b);
+    let c = if light < 0.0165 { step(c, 0.33) } else { c };
+    match shade {
+        true if light < 0.0165 => c,
+        true => step(c, -0.33),
+        false if light > 0.851 => c,
+        false => step(c, 0.33),
     }
-    let to = if shade { (m - 84).max(0) } else { (m + 84).min(255) };
-    let f = |v: u8| (v as i32 * to / m.max(1)) as u8;
-    Color { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
 }
 
 /// Fermate di una sfumatura lunga `len` px: posizioni in 0..1, crescenti, quelle mancanti a metà strada.
@@ -380,6 +392,9 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
 
 impl<'a> Painter<'_, 'a> {
     fn frag(&mut self, f: &Frag, mut x: f32, mut y: f32, mut env: Env, cx: &mut Ctx) {
+        if self.l.full(100) {
+            return;
+        }
         let n = f.node;
         match &f.kind {
             Kind::Text(t) => return self.text(f, t, x, y, env, &mut cx.fg),
@@ -515,15 +530,15 @@ impl<'a> Painter<'_, 'a> {
     fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, b: Rect) -> LayerSpec {
         let i = self.l.i;
         let side = [r.x, r.y, r.w, r.h];
-        let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side));
-        let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side));
-        let more = fx.as_ref().map_or(0.0, |f| f.spread());
+        let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side, &self.l.left));
+        let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side, &self.l.left));
+        let more = fx.as_ref().map_or([0.0; 4], |f| f.spread());
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
         let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
         let who = if s.moving > 0 { n } else { NodeId::MAX };
-        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([-more; 4]), ..LayerSpec::default() };
+        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([1, 2, 3, 0].map(|i| -more[i])), ..LayerSpec::default() };
         l.pose(s);
         l
     }
@@ -602,7 +617,13 @@ impl<'a> Painter<'_, 'a> {
         }
         let pb = r.inset(bw);
         if shown {
-            if part { self.strip(f, s, r, &mut own) } else { self.decor(s, r, bw, rad, f.pad, self.canvas == Some(n), &mut own) }
+            if part { self.strip(f, s, r, &mut own) } else {
+                // Il bordo di sopra di un `<fieldset>` passa a metà del titolo, e lì si interrompe.
+                let title = self.l.legend(n).and_then(|t| f.kids.iter().rev().find(|k| k.f.node == t));
+                let low = title.map_or(r, |k| r.inset([((k.y + k.f.h - bw[0]) / 2.0).max(0.0), 0.0, 0.0, 0.0]));
+                let gap = title.filter(|_| bw[0] > 0.0).map(|k| Rect::new(r.x + k.x, r.y, k.f.w, (k.y + k.f.h).max(bw[0])));
+                self.decor(s, low, gap, bw, rad, f.pad, self.canvas == Some(n), &mut own);
+            }
         }
         join(match slot { Slot::Own => &mut cx.own, Slot::Bg => &mut cx.bg, Slot::Fg => &mut cx.fg }, own);
         if matches!(f.kind, Kind::Box) && !part {
@@ -653,7 +674,7 @@ impl<'a> Painter<'_, 'a> {
 
     /// Ombre, sfondo e bordi del riquadro `r`; `bare`: lo sfondo copre già tutta la pagina.
     #[allow(clippy::too_many_arguments)]
-    fn decor(&self, s: &ComputedStyle, r: Rect, bw: [f32; 4], rad: Radii, pad: [f32; 4], bare: bool, out: &mut Vec<Item>) {
+    fn decor(&self, s: &ComputedStyle, r: Rect, gap: Option<Rect>, bw: [f32; 4], rad: Radii, pad: [f32; 4], bare: bool, out: &mut Vec<Item>) {
         let pb = r.inset(bw);
         for h in s.shadows.iter().rev().filter(|h| !h.inset) {
             let rect = Rect { x: r.x + h.dx, y: r.y + h.dy, ..r }.inset([-h.spread; 4]);
@@ -675,7 +696,14 @@ impl<'a> Painter<'_, 'a> {
             let ir = inner(rad, bw);
             out.push(Item::Shadow { rect, radius: outer(ir, -h.spread), blur: h.blur, color: h.color, inset: true, cut: (pb, ir) });
         }
-        borders(s, r, rad, bw, out);
+        let Some(g) = gap else { return borders(s, r, rad, bw, out) };
+        for c in [Rect { w: g.x - r.x, ..r }, Rect { x: g.right(), w: r.right() - g.right(), ..r }, Rect { y: g.bottom(), h: r.bottom() - g.bottom(), ..g }] {
+            if c.w > 0.0 && c.h > 0.0 {
+                out.push(Item::Clip { rect: Some((c, SHARP)) });
+                borders(s, r, rad, bw, out);
+                out.push(Item::Clip { rect: None });
+            }
+        }
     }
 
     /// Immagini e sfumature di sfondo, dalla più lontana: ritagliate in `clip`, distese su `area`.
@@ -695,7 +723,7 @@ impl<'a> Painter<'_, 'a> {
             BgImage::Grad(_) => (String::new(), None),
             BgImage::Url(u) => {
                 let k = self.l.resolve(u);
-                let Some((_, img)) = self.l.i.images.find(&k) else {
+                let Some(img) = self.l.i.images.find(&k) else {
                     // Non ancora caricata: il browser legge da qui cosa scaricare.
                     return Some(Paint::Image { src: k, tile: a, repeat });
                 };
@@ -762,7 +790,7 @@ impl<'a> Painter<'_, 'a> {
         let own = self.l.style(f.node);
         let s = if t.mark { self.l.i.styles.extra.get(&(f.node, 2)).map_or(own, |m| m) } else { own };
         let lines = t.deco.under || t.deco.strike;
-        if s.visibility_hidden || (!lines && t.text.bytes().all(|b| b == b' ')) {
+        if s.visibility_hidden || (!lines && t.text.bytes().all(|b| b == b' ')) || !self.l.room(t.text.len() * 2) {
             return;
         }
         let fill = self.fills.get((env.fill as usize).wrapping_sub(1)).filter(|_| s.color.a == 0).cloned();
@@ -813,7 +841,7 @@ impl<'a> Painter<'_, 'a> {
         let mid = c.y + self.l.mid(c.h, s);
         match (e.name.as_str(), kind.as_str()) {
             ("svg", _) => {
-                let svg = svg::inline(self.l.i, n, c.w, c.h);
+                let svg = svg::inline(self.l.i, n, c.w, c.h, &self.l.left);
                 if !svg.kids.is_empty() {
                     out.push(Item::Vector { node: n, rect: c, radius, svg: Rc::new(svg) });
                 }
@@ -847,7 +875,8 @@ impl<'a> Painter<'_, 'a> {
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
-                    tick(c, kind == "radio", self.l.i.doc.checked(n), blue, out);
+                    let d = c.w.min(c.h);
+                    tick(Rect::new(c.x + (c.w - d) / 2.0, c.y + (c.h - d) / 2.0, d, d), kind == "radio", self.l.i.doc.checked(n), blue, out);
                 }
             }
             ("input", "range") if !s.no_appearance => {
@@ -902,6 +931,9 @@ impl<'a> Painter<'_, 'a> {
         let (area, own) = (e.name == "textarea", doc.fields.get(&n));
         let date = crate::field::date(kind, &doc.value(n), own.map_or("", |f| &f.part));
         let value = doc.written(n);
+        if !self.l.room(value.len() * 16) {
+            return;
+        }
         let empty = value.is_empty();
         // ogni carattere di una password è un punto, uno per unità: così i posti restano gli stessi
         let value = date.clone().unwrap_or_else(|| if kind == "password" { "•".repeat(units(&value) as usize) } else { value.into_owned() });
@@ -971,7 +1003,14 @@ impl<'a> Painter<'_, 'a> {
     /// Righe di un'area di testo larga `w`: il primo carattere di ognuna (UTF-16) e il suo testo.
     fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<(u32, String)> {
         let (mut out, mut at) = (Vec::new(), 0);
+        // di ogni riga serviranno il testo, il posto e il disegno
+        let lim = self.l.i.limit.part(8);
         for l in text.split('\n') {
+            if !lim.push(&mut out, (at, String::new())) {
+                self.l.short = true;
+                break;
+            }
+            out.pop();
             let (mut line, mut from, mut used) = (String::new(), at, 0.0);
             for word in l.split_inclusive(' ') {
                 let bare = self.l.measure_in(word.trim_end_matches(' '), s);
@@ -984,7 +1023,10 @@ impl<'a> Painter<'_, 'a> {
                     for c in word.chars() {
                         let cw = self.l.measure_in(c.encode_utf8(&mut [0; 4]), s);
                         if used + cw > w && c != ' ' && !line.is_empty() {
-                            out.push((from, core::mem::take(&mut line)));
+                            if !lim.push(&mut out, (from, core::mem::take(&mut line))) {
+                                self.l.short = true;
+                                return out;
+                            }
                             (from, used) = (at, 0.0);
                         }
                         line.push(c);
@@ -1048,7 +1090,7 @@ impl<'a> Painter<'_, 'a> {
         for mut i in items {
             let how = match &i {
                 Item::Hit { rect, node: NodeId::MAX, link, .. } => {
-                    page.links.push(Link { rect: *rect, href: page.hrefs[*link as usize - 1].clone(), place: at });
+                    page.links.push(Link { rect: *rect, link: *link, place: at });
                     continue;
                 }
                 Item::Hit { rect, node, link, live } => {

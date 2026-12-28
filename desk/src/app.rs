@@ -68,12 +68,18 @@ pub enum AppKind {
     Proprieta,
     /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
     Diapason,
+    /// Sfoglia gli archivi come cartelle e ne crea (`apps/archivi`, solo fuori dal kernel).
+    Archivi,
+    /// I giochi in finestra (app isolate, `apps/gioco.rs`); i numeri salvati non cambiano.
+    Chess,
+    Cards,
+    Wilkanoid,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 30] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
+pub const ALL_APPS: [AppKind; 34] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -88,6 +94,9 @@ impl AppKind {
             AppKind::Calculator => "Calcolatrice",
             AppKind::Dictionary => "Dizionario",
             AppKind::Studio => "Haiku Studio",
+            AppKind::Chess => "Scacchi",
+            AppKind::Cards => "Carte",
+            AppKind::Wilkanoid => "Wilkanoid",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
@@ -113,6 +122,7 @@ impl AppKind {
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
+            AppKind::Archivi => "Archivi",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -129,11 +139,15 @@ impl AppKind {
             AppKind::Calculator => AppIcon::Calculator,
             AppKind::Dictionary => AppIcon::Book,
             AppKind::Studio => AppIcon::Studio,
+            AppKind::Chess => AppIcon::Chess,
+            AppKind::Cards => AppIcon::Cards,
+            AppKind::Wilkanoid => AppIcon::Bricks,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
+            AppKind::Archivi => AppIcon::Archivi,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -173,6 +187,9 @@ impl AppKind {
             AppKind::Editor => "testo editor note scrivere",
             AppKind::Calculator => "calcolatrice conti numeri",
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
+            AppKind::Chess => "scacchi gioco partita chess",
+            AppKind::Cards => "carte napoletane scopa briscola scopone gioco",
+            AppKind::Wilkanoid => "wilkanoid mattoni palla gioco arcade",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
@@ -197,6 +214,7 @@ impl AppKind {
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
+            AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
@@ -221,13 +239,15 @@ pub fn app_for(k: &Kind) -> AppKind {
 pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
-        || matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("xlsx") {
+        || matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("ods")) {
         AppKind::Griglia
-    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
+    } else if matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("pptx") || ext.eq_ignore_ascii_case("odp")) {
         AppKind::Scena
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
+    } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
+        AppKind::Archivi
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
@@ -243,6 +263,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
         AppKind::Contacts
+    } else if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("hgame") {
+        // Un gioco di Haiku Studio.
+        AppKind::Studio
     } else {
         app_for(k)
     }
@@ -315,6 +338,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// Archivi, per farne un archivio di questi (della stessa cartella).
+    Comprimi(Vec<Id>),
     OpenWith(AppKind, Id),
     Launch(AppKind),
     /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
@@ -324,6 +349,10 @@ pub enum Req {
     Tab(AppKind, String),
     /// Riapre l'ultima scheda chiusa, nel fascicolo di chi lo chiede (Ctrl+Maiusc+T).
     Riapri,
+    /// Svuotare il Cestino: non torna, quindi il sistema chiede prima.
+    Svuota,
+    /// Eliminare per sempre questi file: il sistema chiede prima.
+    Elimina(Vec<Id>),
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -408,6 +437,10 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
 }
 
 impl Thumbs {
+    pub(crate) fn dimentica(&mut self, id: Id) {
+        self.map.retain(|k, _| k.0 != id);
+    }
+
     pub fn get(&mut self, fs: &Fs, id: Id, w: i32, h: i32) -> &Bitmap {
         self.frame(fs, id, w, h, 0)
     }
@@ -507,10 +540,10 @@ impl Thumbs {
 }
 
 /// La miniatura dal file: per le foto vere legge tutti i pixel, per le copertine apre il brano.
-fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
+pub(crate) fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
     let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
     match fs.get(id).map(|n| &n.kind) {
-        Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
+        Some(Kind::Image { cap, .. }) if *cap > 0 => crate::foto_casa::pixel(fs, id, *cap, w.max(h)).map_or_else(|| Bitmap::new(w, h, 0xFF808080), |b| b.downscale(w, h)),
         Some(Kind::Video { cap, frames, .. }) if *cap > 0 => scatto(*cap as usize - 1 + (t / 16).max(0) as usize % (*frames).max(1) as usize),
         Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
         Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
@@ -597,17 +630,23 @@ pub struct Ctx<'a> {
     pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
+    /// Luminosità dello schermo, 150..=1000.
+    pub brightness: &'a mut i32,
     /// Avvisi nell'elenco.
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
     /// È aperto un menu a lista.
     pub menu: bool,
+    /// Ctrl tenuto giù (Ctrl e rotella nel Terminale).
+    pub ctrl: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
     /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
     pub memo: &'a mut String,
+    /// Cookie e dati dei siti della persona, comuni a tutte le finestre del Browser.
+    pub siti: &'a web::storage::Storage,
     /// Il puntatore, per ciò che si accende al passaggio (la × di Cerca).
     pub mouse: (i32, i32),
     pub now_ms: u32,
@@ -619,6 +658,8 @@ pub struct Ctx<'a> {
     pub screen: (i32, i32),
     /// C'è un altro schermo, per chi guarda (`App::fuori`).
     pub altro: bool,
+    /// Scala dello schermo in 1/256 (256 = un punto per pixel): per le app che disegnano a pixel veri.
+    pub scale: i32,
     /// L'utente della sessione ha una password.
     pub has_password: bool,
     /// Utente della sessione: nome, amministratore.
@@ -1036,6 +1077,11 @@ pub trait App {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         Vec::new()
     }
+    /// Il menu col nome dell'app, se ne ha uno suo (le app del Mac): si apre premendo il nome nell'isola, e con gli altri
+    /// menu dell'app prende il posto di quelli del sistema.
+    fn menu_nome(&self) -> Option<Vec<MenuItem>> {
+        None
+    }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
     /// I menu del foglio si stanno aprendo: chi ospita un programma glieli fa rimettere a posto.
     fn menu_apre(&mut self) {}
@@ -1100,6 +1146,15 @@ pub trait App {
     }
     /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
     fn attesa(&self) -> bool {
+        false
+    }
+    /// Il tempo che avanza prima del prossimo fotogramma (al massimo `ns`), per chi fa girare programmi e ha ancora da fare.
+    /// Falso se non gli serve.
+    fn avanza(&mut self, _fs: &mut Fs, _ns: u64) -> bool {
+        false
+    }
+    /// L'app aspetta il consenso ai suoi permessi: Invio è di quella domanda.
+    fn chiede_permessi(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).

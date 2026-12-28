@@ -93,7 +93,7 @@ static mut MONO: core::mem::MaybeUninit<Monolith> = core::mem::MaybeUninit::unin
 static MONO_READY: AtomicBool = AtomicBool::new(false);
 
 /// Monolite sotto lucchetto: i thread delle app possono chiamarlo da più core.
-fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
+pub(crate) fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
     while LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
@@ -358,7 +358,7 @@ pub const PREEMPTED: u64 = u64::MAX - 1;
 pub const WAITING: u64 = u64::MAX - 3;
 /// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
 static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
-/// Il thread ha detto `Idle` e da allora non ha ricevuto tasti: lascia il core al prossimo tick.
+/// Il thread ha detto `Idle` e da allora non ha avuto da fare: lascia il core al prossimo tick.
 static IDLE: [[AtomicBool; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicBool::new(false) }; MAX_THREADS] }; MAX_APPS];
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
@@ -379,7 +379,10 @@ fn close(app: u8) {
 fn free(app: u8) {
     // SAFETY: nessun thread dell'app è vivo.
     unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
-    with_mono(|m| m.fault(app));
+    with_mono(|m| {
+        crate::usersnd::end(app);
+        m.fault(app);
+    });
 }
 
 /// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
@@ -398,6 +401,10 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
         let (a, t) = (*((top - 16) as *const u64) as usize, *((top - 24) as *const u64) as usize);
         if c == 0 {
             apic_tick_rust();
+        }
+        // La scrivania fuori dal kernel (slot 0) tiene il core di avvio: niente turni.
+        if a == 0 && cfg!(feature = "scrivania-fuori") {
+            return;
         }
         if LIFE.dying(a as u8) {
             user_leave(KILLED);
@@ -435,6 +442,10 @@ fn current_app() -> u8 {
 
 #[no_mangle]
 extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
+    #[cfg(feature = "scrivania-fuori")]
+    if current_app() == 0 {
+        return crate::scrivania::call(nr, msg, reply);
+    }
     match nr {
         // SAFETY: `user_enter` ha salvato lo stato del kernel in cima a questo stack.
         SYS_THREAD_END => unsafe { user_leave(EXITED) },
@@ -455,13 +466,20 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: come sopra.
         unsafe { user_leave(KILLED) };
     }
-    let ((r, exited), op, key) = with_mono(|m| {
+    let ((r, exited), op, busy) = with_mono(|m| {
         let byte = |va| space(app).bytes(va, 1, false).map_or(0, |b| b[0]);
-        let op = byte(msg); // prima della chiamata: la risposta può stare nello stesso posto
-        (m.call(app, &mut space(app), msg, reply), op, op == 8 && byte(reply) == 0x85)
+        let (op, sub) = (byte(msg), byte(msg + 1)); // prima della chiamata: la risposta può stare nello stesso posto
+        let r = m.call(app, &mut space(app), msg, reply);
+        // Dopo `Idle` ha di nuovo da fare: un tasto, o un suono (tranne un tubo da cui non passa niente).
+        let busy = match op {
+            8 => byte(reply) == 0x85,
+            17 => sub != 2 || byte(reply) != 0x87 || byte(reply + 2) | byte(reply + 3) != 0,
+            _ => false,
+        };
+        (r, op, busy)
     });
     let c = idt::cpu();
-    if op == 2 || key {
+    if op == 2 || busy {
         // SAFETY: numero del thread scritto da `run_slice` in cima a questo stack.
         let t = unsafe { *((ktop_here() - 24) as *const u64) } as usize;
         IDLE[app as usize][t].store(op == 2, Ordering::Relaxed);
@@ -483,6 +501,9 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
 /// usata), ora presente. Falso: è un guasto dell'app.
 pub fn page_in(va: u64) -> bool {
     let app = current_app() as usize;
+    if app == 0 && cfg!(feature = "scrivania-fuori") {
+        return false;
+    }
     va.checked_sub(BASES[app].load(Ordering::Relaxed)).is_some_and(|o| crate::unimem::app_fault(app, (o / 4096) as usize))
 }
 
@@ -496,7 +517,9 @@ pub fn doom(app: u8) {
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     let app = current_app();
-    close(app);
+    if app != 0 {
+        close(app);
+    }
     crate::console::puts("[sandbox] app fermata: vettore ");
     crate::console::put_dec(vector as u32);
     crate::console::puts(" rip=");
@@ -572,6 +595,28 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         free(app);
     }
     r
+}
+
+/// La scrivania fuori dal kernel: un thread in ring 3 nello slot 0, da `rip` con lo stack a `rsp`.
+/// Torna solo se si guasta.
+#[cfg(feature = "scrivania-fuori")]
+pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
+    // SAFETY: lo slot 0 non è di nessuna app: stack del kernel e tabelle sono solo suoi.
+    unsafe {
+        let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = 0;
+        *((top - 24) as *mut u64) = 0;
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, cr3)
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            0
+        };
+        let r = user_enter(rip, rsp, arg, top, 0x202);
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        r
+    }
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
@@ -847,6 +892,7 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u64)> {
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
     MONO_READY.store(true, Ordering::Release);
+    with_mono(|m| m.sound = crate::usersnd::player);
     // SAFETY: simboli delle app di prova definiti sopra.
     let (good, peek, cli, bad) = unsafe {
         ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_cli, &app_cli_end), (&app_badptr, &app_badptr_end))
@@ -1027,6 +1073,11 @@ static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/foto-x86_64.elf"),
     include_bytes!("../../../apps/bin/musica-x86_64.elf"),
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
+    include_bytes!("../../../apps/bin/studio-x86_64.elf"),
+    include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
+    include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
+    include_bytes!("../../../apps/bin/carte-x86_64.elf"),
+    include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1191,6 +1242,11 @@ type Req = Option<(u8, u16, u32, alloc::vec::Vec<u8>)>;
 /// Richieste `File` per la scrivania (file dati dall'utente), una per programma.
 static mut DESK_REQ: [Req; ISO_TOT] = [const { None }; ISO_TOT];
 
+/// Lettura intera in corso (op 17): dove l'app la vuole, `(indirizzo, capienza)`.
+static mut BULK: [Option<(u64, u32)>; ISO_TOT] = [None; ISO_TOT];
+/// Misura massima di un file passato intero fra app e scrivania.
+const MAX_BULK: usize = 48 << 20;
+
 /// Richiesta `File` del programma `prog` da servire nella scrivania.
 pub fn iso_req(prog: u8) -> Req {
     // SAFETY: solo il core 0 (ciclo della scrivania).
@@ -1200,6 +1256,23 @@ pub fn iso_req(prog: u8) -> Req {
 /// Risposta della scrivania a `iso_req` (`None` = errore).
 pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
     if let Some(app) = iso_slot(prog) {
+        // SAFETY: solo il core 0 (ciclo della scrivania).
+        let bulk = unsafe { (*addr_of_mut!(BULK))[prog as usize].take() };
+        let len;
+        let r = match (bulk, r) {
+            (Some((va, cap)), Some(d)) if d.len() <= MAX_BULK => {
+                // Il file va dritto nella memoria dell'app; se non ci sta, l'app sa solo quanto è grande.
+                if d.len() <= cap as usize {
+                    if let Some(out) = space(app).bytes(va, d.len(), true) {
+                        out.copy_from_slice(d);
+                    }
+                }
+                len = (d.len() as u32).to_le_bytes();
+                Some(&len[..])
+            }
+            (Some(_), _) => None,
+            (None, r) => r,
+        };
         with_mono(|m| m.file_answer(app, r));
         crate::cpumk::wake(app);
     }
@@ -1208,7 +1281,37 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 /// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
-    let Some((op, h, off, d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
+    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
+    // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
+    if matches!(op, 17 | 18 | 20 | 22) {
+        let at = 1 + d.first().copied().unwrap_or(0) as usize;
+        let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
+        let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));
+        let punto = d.get(at + 12..at + 20).and_then(|x| <[u8; 8]>::try_from(x).ok());
+        d.truncate(at);
+        if op == 22 {
+            // Alla scrivania vanno il punto e quanto ne serve.
+            let Some(punto) = punto else { return iso_answer(prog, None) };
+            d.extend_from_slice(&punto);
+            d.extend_from_slice(&n.to_le_bytes());
+            if n > 0 {
+                // SAFETY: solo il core 0 (ciclo della scrivania).
+                unsafe { (*addr_of_mut!(BULK))[prog as usize] = Some((va, n)) };
+            }
+        } else if op == 17 {
+            // SAFETY: solo il core 0 (ciclo della scrivania).
+            unsafe { (*addr_of_mut!(BULK))[prog as usize] = Some((va, n)) };
+        } else {
+            let mut s = space(app);
+            // Un file vuoto (o una cartella) non ha un indirizzo da guardare.
+            let letto = if n == 0 { Some(&mut [][..]) } else { (n as usize <= MAX_BULK).then(|| s.bytes(va, n as usize, false)).flatten() };
+            let Some(data) = letto.filter(|b| d.try_reserve_exact(b.len()).is_ok()) else {
+                return iso_answer(prog, None);
+            };
+            d.extend_from_slice(data);
+        }
+    }
     if h != 0 || op >= 3 {
         // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).
         // SAFETY: solo il core 0 (ciclo della scrivania).
@@ -1276,6 +1379,7 @@ pub fn iso_close(prog: u8) {
         (*addr_of_mut!(ISO_ENTRY))[prog as usize] = 0;
         (*addr_of_mut!(ISO_SLOT))[prog as usize] = 0;
         (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
+        (*addr_of_mut!(BULK))[prog as usize] = None;
     }
     iso_end(app);
     crate::console::puts("[iso] app isolata chiusa\n");
@@ -1352,6 +1456,52 @@ pub fn fili_selftest() -> Result<(u32, u64, u64), &'static str> {
         return Err("chiusura");
     }
     r
+}
+
+/// App di prova per il suono (`apps/suono`).
+static SUONO: &[u8] = include_bytes!("../../../apps/bin/suono-x86_64.elf");
+
+/// Un'app isolata suona per un secondo da un tubo di venti millisecondi, svegliata dalla scheda, e poi registra: senza
+/// il permesso del microfono non ci riesce, e nessuna delle due volte va oltre la sua quota. Restituisce il ritardo
+/// (µs), quante volte il tubo si è vuotato e i fotogrammi registrati, o il passo mancato.
+pub fn suono_selftest() -> Result<(u64, u64, u64), &'static str> {
+    use haiku_caps::Caps;
+    const APP: u8 = 2;
+    let at = |i: usize| userland::data_u64(&mut space(APP), userland::SUONO + 8 * i as u64);
+    let run = |caps: Caps| {
+        let lay = userland::layout(SUONO, haiku_elfload::EM_X86_64).ok_or("file")?;
+        // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+        if !load_at(APP, "suono", &AppManifest { caps, ..TEST_APP }, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
+            return Err("memoria");
+        }
+        let entry = space(APP).load_elf(SUONO, haiku_elfload::EM_X86_64, &[0xCC]).ok_or("file")?;
+        if !crate::cpumk::launch(APP, 1, entry) {
+            return Err("non parte");
+        }
+        let t0 = crate::timer::now_us();
+        while at(0) != 9 {
+            crate::cpumk::organize();
+            crate::snd::poll();
+            if crate::timer::now_us() > t0 + 10_000_000 {
+                return Err(["non apre", "non suona", "non registra", "quota", "non finisce"][at(0).min(4) as usize]);
+            }
+        }
+        if at(1) != 48_000 || at(5) != 1 {
+            return Err(if at(5) != 1 { "oltre la quota" } else { "fotogrammi" });
+        }
+        Ok((at(2), at(3), at(4)))
+    };
+    let mut both = || {
+        if run(Caps::AUDIO)?.2 != 0 {
+            return Err("microfono senza permesso");
+        }
+        iso_end(APP);
+        run(Caps::AUDIO.union(Caps::MIC))
+    };
+    let r = both();
+    iso_end(APP);
+    crate::snd::poll();
+    if r.is_ok() && !(crate::usersnd::quiet() && idle()) { Err("chiusura") } else { r }
 }
 
 /// Prova d'avvio di un'app isolata vera (`apps/punto`) come la usa la scrivania: disegna senza occupare il

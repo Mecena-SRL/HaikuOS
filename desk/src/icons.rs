@@ -27,6 +27,9 @@ pub enum AppIcon {
     Browser,
     Clock,
     Chess,
+    /// Carte da gioco e, per Wilkanoid, il muro di mattoni.
+    Cards,
+    Bricks,
     /// Haiku Studio: croce direzionale e pulsanti su carta.
     Studio,
     Logo,
@@ -47,6 +50,7 @@ pub enum AppIcon {
     Officina,
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
+    Archivi,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -174,6 +178,7 @@ pub enum Sym {
     VolumeLow,
     Gear,
     Capture,
+    Print,
     // Tasti di sistema dell'intestazione: barra laterale e ispettore (Ivan 21/12/2026).
     Lato,
     Ispettore,
@@ -202,6 +207,7 @@ pub enum Sym {
     Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
+    Mouse,
 }
 
 pub struct Icons {
@@ -353,7 +359,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -527,6 +533,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Archivi => {
+                // La scatola col coperchio e la linguetta.
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 20, 36, 60, 44, 5, white);
+                rr(&mut p, r, 16, 22, 68, 18, 5, white);
+                rr(&mut p, r, 40, 48, 20, 8, 4, rgba(SABBIA, 170));
             }
             AppIcon::Diapason => {
                 let r = plate(&mut p, n, GLICINE);
@@ -715,6 +728,20 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 circ(&mut p, r, 64, 46, 6, rgb(0xFF6A4D));
                 circ(&mut p, r, 74, 56, 6, rgb(0x33C8F5));
             }
+            AppIcon::Cards => {
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 22, 26, 36, 52, 6, rgb(0xF6EEDD));
+                rr(&mut p, r, 42, 18, 36, 52, 6, white);
+                circ(&mut p, r, 60, 44, 10, rgb(0xC8881F));
+            }
+            AppIcon::Bricks => {
+                let r = plate(&mut p, n, GLICINE);
+                for (j, i) in (0..3).flat_map(|j| (0..3).map(move |i| (j, i))) {
+                    rr(&mut p, r, 18 + i * 21, 20 + j * 13, 18, 10, 2, white);
+                }
+                circ(&mut p, r, 52, 66, 6, rgb(0xFF6A4D));
+                rr(&mut p, r, 30, 76, 36, 8, 4, white);
+            }
             AppIcon::Chess => {
                 let r = plate(&mut p, n, SABBIA);
                 for j in 0..4 {
@@ -818,6 +845,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Wifi => "wifi",
         Sym::WifiSpento => "wifi-assente",
         Sym::Bluetooth => "bluetooth",
+        Sym::Mouse => "mouse",
         Sym::Battery => "batteria",
         Sym::Moon => "luna",
         Sym::Sun => "sole",
@@ -878,6 +906,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::VolumeLow => "volume-basso",
         Sym::Gear => "impostazioni",
         Sym::Capture => "cattura",
+        Sym::Print => "stampa",
         Sym::Bubble => "messaggio",
         Sym::Lato => "pannello",
         Sym::Ispettore => "ispettore",
@@ -1028,7 +1057,7 @@ mod tests {
 
     #[test]
     fn un_glifo_per_segno() {
-        assert_eq!(GLIFI.chars().count(), Sym::Ferma as usize + 1);
+        assert_eq!(GLIFI.chars().count(), Sym::Mouse as usize + 1);
     }
 
     #[test]

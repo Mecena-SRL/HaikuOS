@@ -1,7 +1,11 @@
 //! Programmi a caso, sempre validi: tutte le operazioni, rami e cicli annidati, memoria del blocco,
 //! barriere e atomiche. Servono a confrontare due esecutori sullo stesso lavoro.
 #![allow(dead_code)]
-use haiku_gpu::{cpu, AtomOp, BinOp, Mem, Op, Program, TriOp, UnOp, R};
+use haiku_gpu::opt::{consts, tune, Target};
+use haiku_gpu::{cpu, AtomOp, BinOp, Code, Mem, Op, Program, TriOp, UnOp, R};
+
+pub mod blocchi;
+pub mod numeri;
 
 pub const OPS: usize = 2048;
 /// Parole del buffer d'ingresso (0), d'uscita per filo (1) e comuni a tutti (2).
@@ -65,6 +69,10 @@ pub const TASTES: [Taste; 3] = [
     Taste { wild: true, loose: true, div: true, group: true, rows: false },
     Taste { wild: true, loose: true, div: true, group: false, rows: true },
 ];
+
+/// Chi per `FMad` fa un conto solo, e chi ne fa due.
+pub const UNO: Target = Target { native: |_| true, imm: consts, flat: false };
+pub const DUE: Target = Target { native: |o| !matches!(o, Op::Tri(TriOp::FMad, ..)), ..UNO };
 
 pub struct Caso {
     pub p: Box<Program<OPS>>,
@@ -418,10 +426,16 @@ impl Caso {
 
     /// Il risultato dell'interprete.
     pub fn want(&self, threads: u32) -> [Vec<u32>; 2] {
+        self.run(self.p.code().unwrap(), &self.params(threads), threads).unwrap()
+    }
+    /// Quello di chi ha solo ciò che dice `t`; niente se un filo legge fuori posto.
+    pub fn want_as(&self, t: Target, params: &[u32], threads: u32) -> Option<[Vec<u32>; 2]> {
+        self.run(tune(self.p.code().unwrap(), t).unwrap().code(), params, threads)
+    }
+    fn run(&self, p: Code<'_>, params: &[u32], threads: u32) -> Option<[Vec<u32>; 2]> {
         let [mut out, mut all] = self.start(threads);
-        let mut input = self.input.clone();
-        cpu::run(&self.p, &self.params(threads), &mut [&mut input, &mut out, &mut all], threads).unwrap();
-        [out, all]
+        cpu::run_code(p, params, &mut [&mut self.input.clone(), &mut out, &mut all], threads).ok()?;
+        Some([out, all])
     }
 
     /// Prima uscita diversa: stessi bit, due NaN, o float vicini entro `slack` (relativo).
@@ -449,9 +463,10 @@ const HARD: [u32; 32] = [
 
 /// Gli angoli che il caso trova di rado: ogni operazione coi valori scomodi, in registri, parametri e
 /// costanti; i numeri sul limite di ciò che regge un'istruzione corta; condizioni usate lontano da dove
-/// nascono, o come valori; il valore che torna dalle atomiche. `run` esegue un programma col traduttore
-/// in prova; `div`: anche le divisioni tra float.
-pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
+/// nascono, o come valori; conti fatti solo da qualche filo; il valore che torna dalle atomiche. `run` esegue un programma col traduttore
+/// in prova. `esatta`: la scheda divide i float come l'interprete, e moltiplica e somma arrotondando una
+/// volta sola; se no niente divisioni, e in `FMad` va bene anche chi arrotonda due volte.
+pub fn angoli(esatta: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
     use {BinOp::*, UnOp::*};
     let n = HARD.len();
     let threads = (n * n) as u32;
@@ -459,12 +474,15 @@ pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u3
     let mut check = |name: &str, float: bool, p: &Program<OPS>, params: &[u32]| {
         let mut want = [pairs(|a, _| a), pairs(|_, b| b), pairs(|a, b| 7 * a + 3 * b + 1), vec![0; 64 * n * n]];
         let mut got = want.clone();
-        let [a, b, c, d] = &mut want;
-        cpu::run(p, params, &mut [a, b, c, d], threads).unwrap();
+        let mut two = want.clone();
+        let split = tune(p.code().unwrap(), DUE).unwrap();
+        for (p, [a, b, c, d]) in [(p.code().unwrap(), &mut want), (split.code(), &mut two)] {
+            cpu::run_code(p, params, &mut [a, b, c, d], threads).unwrap();
+        }
         run(p, params, &mut got, threads);
-        for (i, (x, y)) in want.iter().flatten().zip(got.iter().flatten()).enumerate() {
+        for (i, ((x, z), y)) in want.iter().flatten().zip(two.iter().flatten()).zip(got.iter().flatten()).enumerate() {
             let nan = float && f32::from_bits(*x).is_nan() && f32::from_bits(*y).is_nan();
-            assert!(x == y || nan, "{name}, parola {i}: {x:#x}, non {y:#x}");
+            assert!(x == y || nan || !esatta && y == z, "{name}, parola {i}: {x:#x}, non {y:#x}");
         }
     };
     type P = Program<OPS>;
@@ -491,7 +509,7 @@ pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u3
     ];
     let z = R(0);
     let ops = un.iter().enumerate().map(|(i, o)| (Op::Un(*o, z, z), i > 8)).chain(bin.iter().enumerate().map(|(i, o)| (Op::Bin(*o, z, z, z), i > 28)));
-    let ops = ops.filter(|o| div || !matches!(o.0, Op::Bin(FDiv, ..)));
+    let ops = ops.filter(|o| esatta || !matches!(o.0, Op::Bin(FDiv, ..)));
     for (o, float) in ops.chain([TriOp::Mad, TriOp::Sel, TriOp::FMad].map(|o| (Op::Tri(o, z, z, z, z), o == TriOp::FMad))) {
         let put = |p: &mut P, a: R, b: R, c: R| match o {
             Op::Un(o, ..) => p.un(o, a),
@@ -508,6 +526,14 @@ pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u3
                 let less = p.lt(b, c);
                 let r = put(p, c, a, b);
                 out.push(p.sel(less, r, a));
+                // Solo per qualche filo, sparso: gli altri tengono ciò che avevano.
+                let (one, keep) = (p.konst(1), p.un(Mov, c));
+                let some = p.and(c, one);
+                p.begin_if(some);
+                let r = put(p, b, c, a);
+                p.set(keep, r);
+                p.end_if();
+                out.push(keep);
                 out
             });
             check(&name, float, &p, &[HARD[k], HARD[(k + 13) % n]]);
@@ -758,10 +784,11 @@ pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u3
     }
 }
 
-/// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app.
+/// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app; quella
+/// chiesta c'è tutta.
 pub fn pulita(run: impl FnOnce(&Program<OPS>, &mut [Vec<u32>])) {
     let mut p = Box::new(Program::new());
-    p.group = 10;
+    p.group = 300;
     let (l, two, five) = (p.lid(), p.konst(2), p.konst(5));
     let at = p.shl(l, two);
     let far = p.shl(at, five);
@@ -769,7 +796,13 @@ pub fn pulita(run: impl FnOnce(&Program<OPS>, &mut [Vec<u32>])) {
         let v = p.gload(a);
         p.store(k as u8, at, v);
     }
-    let mut bufs = [vec![1; 64], vec![1; 64]];
+    p.barrier();
+    let last = p.konst(4 * (300 - 64));
+    let last = p.add(at, last);
+    p.gstore(last, l);
+    let v = p.gload(last);
+    p.store(2, at, v);
+    let mut bufs = [vec![1; 64], vec![1; 64], vec![1; 64]];
     run(&p, &mut bufs);
-    assert_eq!(bufs, [vec![0; 64], vec![0; 64]]);
+    assert_eq!(bufs, [vec![0; 64], vec![0; 64], (0..64).collect()]);
 }

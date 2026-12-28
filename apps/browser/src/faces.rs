@@ -1,8 +1,10 @@
 //! Caratteri delle pagine: quelli di sistema e la maschera di ogni segno.
 
-use crate::sheet::ceil;
+use crate::sheet::{ceil, meet};
+use haiku_gui::layout::Rect;
 use web::font::{Face, Family, Glyph};
 use web::layout::TextMeasure;
+use web::mem::Meter;
 use web::raster::{Mask, Raster};
 
 /// Famiglie di sistema date da chi usa il Browser.
@@ -68,17 +70,18 @@ impl TextMeasure for Faces {
     }
 }
 
-/// Maschera di un segno a `px` pixel per em con la penna spostata di `dx` px; `(0, 0)` è la penna
-/// sulla linea di base.
-pub fn mask(face: &Face, g: &Glyph, px: f32, dx: f32) -> Mask {
+/// Maschera di un segno a `px` pixel per em con la penna spostata di `dx` px, solo per la parte in `seen`; `(0, 0)` è la
+/// penna sulla linea di base. `None` se non c'è memoria.
+pub fn mask(face: &Face, g: &Glyph, px: f32, dx: f32, seen: Rect, k: &Meter) -> Option<Mask> {
     let path = face.outline(g);
-    let Some(b) = path.bounds(&[px, 0.0, 0.0, px, dx, 0.0]) else { return Mask::default() };
-    let (ox, oy) = (-ceil(-b[0]) - 1, -ceil(-b[1]) - 1);
-    let (w, h) = (ceil(b[2]) - ox + 1, ceil(b[3]) - oy + 1);
-    if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
-        return Mask::default();
+    let Some(b) = path.bounds(&[px, 0.0, 0.0, px, dx, 0.0]) else { return Some(Mask::default()) };
+    let (x, y) = (-ceil(-b[0]) - 1, -ceil(-b[1]) - 1);
+    let r = meet(Rect::new(x, y, ceil(b[2]) - x + 1, ceil(b[3]) - y + 1), seen);
+    let (n, cost) = (r.w as usize * r.h as usize, path.cost());
+    if !k.limit.room(n * 5 + cost) || !k.spend(n * 4 + cost / 16 + 1000) {
+        return None;
     }
-    let mut r = Raster::new(w as usize, h as usize);
-    path.pour(&mut r, &[px, 0.0, 0.0, px, dx - ox as f32, -oy as f32]);
-    r.mask(ox, oy)
+    let mut m = Raster::new(r.w as usize, r.h as usize);
+    path.pour(&mut m, &[px, 0.0, 0.0, px, dx - r.x as f32, -r.y as f32]);
+    Some(m.mask(r.x, r.y))
 }
