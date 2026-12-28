@@ -360,6 +360,7 @@ fn senza_libc() {
     for p in ["ciao", "muro", "coro"] {
         same(&[&format!("{}/../apps/bin/linux-{p}-x86_64.elf", env!("CARGO_MANIFEST_DIR"))], "");
     }
+    same(&[&format!("{}/../apps/bin/linux-vecchio-i386.elf", env!("CARGO_MANIFEST_DIR"))], "");
 }
 
 /// Col terminale: riga corretta, eco, a capo, Ctrl+C, Ctrl+D, e la shell interattiva coi suoi tasti.
