@@ -611,3 +611,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
 - Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
+- 2026-12-28 App Archivi (docs/archivi.md): `apps/archivi` (isolata, usa `arc/`), File op 17-21 in `desk/src/apps/iso.rs`, passaggio di file interi in `x86/kernel/src/user.rs`, `MAX_SPACE` 64 MB (`mk/src/userland.rs`).

@@ -68,12 +68,14 @@ pub enum AppKind {
     Proprieta,
     /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
     Diapason,
+    /// Sfoglia gli archivi come cartelle e ne crea (`apps/archivi`, solo fuori dal kernel).
+    Archivi,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 30] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
+pub const ALL_APPS: [AppKind; 31] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -113,6 +115,7 @@ impl AppKind {
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
+            AppKind::Archivi => "Archivi",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -134,6 +137,7 @@ impl AppKind {
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
+            AppKind::Archivi => AppIcon::Archivi,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -197,6 +201,7 @@ impl AppKind {
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
+            AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
@@ -228,6 +233,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
+    } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
+        AppKind::Archivi
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
@@ -315,6 +322,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// Archivi, per farne un archivio di questi (della stessa cartella).
+    Comprimi(Vec<Id>),
     OpenWith(AppKind, Id),
     Launch(AppKind),
     /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
