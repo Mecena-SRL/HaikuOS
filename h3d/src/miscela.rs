@@ -48,7 +48,7 @@ impl Miscela {
         Miscela::Pesi([(Peso::Alfa(Chi::Nuovo), sotto, Conto::Somma), (Peso::Uno, sotto, Conto::Somma)])
     };
 
-    /// `limita` tiene nuovo, fisso, pesi e risultato fra i numeri che l'immagine sa tenere.
+    /// `limita` tiene nuovo, fisso e risultato fra i numeri che l'immagine sa tenere. I pesi no: con un segno, il resto a 1 arriva a 2.
     fn mescola<'a>(&self, g: &'a Writer, formato: &Formato, s: [F<'a>; 4], d: [F<'a>; 4], fisso: [F<'a>; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
         let pesi = match self {
             Miscela::Pesi(p) => p,
@@ -77,7 +77,7 @@ impl Miscela {
                 Peso::MenoAlfa(c) => Some(1.0 - di(c)[3]),
                 Peso::Satura => Some(if k == 3 { g.k(1.0f32) } else { s[3].min(1.0 - d[3]) }),
             };
-            let per = |v: F<'a>, p: Peso| peso(p).map_or(g.k(0.0f32), |p| v * limita(p));
+            let per = |v: F<'a>, p: Peso| peso(p).map_or(g.k(0.0f32), |p| v * p);
             match conto {
                 Conto::Somma => limita(per(s[k], a) + per(d[k], b)),
                 Conto::Meno => limita(per(s[k], a) - per(d[k], b)),

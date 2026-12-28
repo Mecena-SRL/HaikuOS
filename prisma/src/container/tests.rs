@@ -436,7 +436,7 @@ fn remux_more() {
         }
     };
     let d = demux(&data("ct_h264_aac.mp4")).unwrap();
-    let b = mp4::mux_with(&d.tracks, &d.packets, &d.meta, true).unwrap();
+    let b = mp4::mux_with(&d.tracks, &d.packets, &d.meta, true, None).unwrap();
     assert!(b.windows(4).any(|w| w == b"co64"));
     assert_eq!(demux(&b).unwrap().packets, d.packets);
     ok(&b, "co64.mp4");

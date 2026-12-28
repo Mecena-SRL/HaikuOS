@@ -23,6 +23,10 @@ const K_SYS: u32 = 0x8000_0000;
 const SYS_FONT: u32 = 1 << 24;
 const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CERCA: u32 = 1 << 28;
+/// Stampa: il sistema chiede una fascia del foglio A4 (`dpi` << 20 | pagina << 8 | fascia).
+const SYS_STAMPA: u32 = 1 << 29;
+/// Righe di una fascia: le stesse di `desk/src/stampa.rs`.
+const BANDA: i32 = 256;
 const K_ENTER: u32 = 13;
 const K_ESC: u32 = 27;
 const M_IN: u32 = 30;
@@ -43,6 +47,11 @@ const M_UP: u32 = 44;
 const M_DOWN: u32 = 45;
 const M_REMOVE: u32 = 46;
 const M_MERGE: u32 = 47;
+const M_DELETE: u32 = 48;
+const K_DEL: u32 = K_UP + 8;
+/// Altezza di una voce dei menu a tendina, e quante se ne vedono.
+const ROW: i32 = 24;
+const ROWS: usize = 8;
 /// Il file più grande che si apre (e quello che un'unione può dare).
 const LIMIT: usize = 16 << 20;
 /// Il riquadro dove si disegna la firma, e quanto è grande quella posata (in punti del PDF).
@@ -108,7 +117,11 @@ struct Tile {
 
 #[derive(Default)]
 struct App {
+    /// Restano miniature da disegnare.
+    more: bool,
     doc: Option<Doc>,
+    /// Le pagine dette al sistema.
+    told: usize,
     /// Il file, tenuto finché serve la password.
     data: Vec<u8>,
     name: String,
@@ -158,6 +171,10 @@ struct App {
     /// Il riquadro della firma è aperto, con quel che ci si è disegnato.
     pad: Option<Strokes>,
     sign: Strokes,
+    /// Quel che si è aggiunto e si è cliccato (Canc lo toglie).
+    mark: Option<(usize, u32, [f32; 4])>,
+    /// Menu a tendina aperto: pagina, campo, voce accesa.
+    list: Option<(usize, Field, usize)>,
 }
 
 /// I riquadri di una fila di lettere, uno per riga.
@@ -431,6 +448,33 @@ impl App {
         self.apply(out, tail);
     }
 
+    /// Dove si apre il menu a tendina: angolo, larghezza e prima voce mostrata.
+    fn list_at(&self) -> Option<(i32, i32, i32, usize)> {
+        let (p, f, hot) = self.list.as_ref()?;
+        let (x, y, ..) = self.place(*p);
+        let at = |v: f32| (v * self.scale) as i32;
+        let h = ROWS.min(f.options.len()) as i32 * ROW;
+        let below = y + at(f.r[3]);
+        let top = if below + h > self.area.1 { (y + at(f.r[1]) - h).max(0) } else { below };
+        Some((x + at(f.r[0]), top, at(f.r[2] - f.r[0]).max(160), hot.saturating_sub(ROWS - 1)))
+    }
+
+    /// Sceglie la voce `i` del menu aperto.
+    fn choose(&mut self, out: &mut Out, i: usize) {
+        let Some((p, f, _)) = self.list.take() else { return };
+        let tail = f.options.get(i).filter(|o| o.0 != f.value).and_then(|o| self.doc.as_ref()?.set_field(p, f.id, &o.0));
+        if tail.is_some() {
+            self.apply(out, tail);
+        }
+    }
+
+    fn delete(&mut self, out: &mut Out) {
+        let Some((p, id, _)) = self.mark.take() else { return };
+        self.sel = None;
+        let tail = self.doc.as_ref().and_then(|d| d.remove(p, id));
+        self.apply(out, tail);
+    }
+
     fn fields(&mut self, p: usize) -> &[Field] {
         let d = &self.doc;
         self.fields.entry(p).or_insert_with(|| d.as_ref().map(|d| d.fields(p)).unwrap_or_default())
@@ -543,6 +587,7 @@ impl App {
         self.tiles.clear();
         self.thumbs.clear();
         self.fields.clear();
+        (self.mark, self.list) = (None, None);
         self.note = "";
     }
 
@@ -617,8 +662,42 @@ impl App {
         }
     }
 
+    /// La fascia `n` della pagina `p` sul foglio A4 a `dpi`: la pagina intera, centrata; se è larga si gira.
+    fn band(&mut self, out: &mut Out, p: usize, n: i32, dpi: i32) {
+        let Some(doc) = &self.doc else { return };
+        // Le misure di `haiku_print::raster::Page::a4`.
+        let (w, h) = (8268 * dpi / 1000, 11693 * dpi / 1000);
+        let y0 = n * BANDA;
+        let rows = BANDA.min(h - y0).max(0);
+        let (pw, ph) = doc.size(p);
+        let turn = pw > ph;
+        let (sw, sh) = if turn { (ph, pw) } else { (pw, ph) };
+        let z = (w as f32 / sw).min(h as f32 / sh);
+        let (fw, fh) = ((sw * z) as i32, (sh * z) as i32);
+        let (ox, oy) = ((w - fw) / 2, (h - fh) / 2);
+        let mut px = alloc::vec![0x00FF_FFFFu32; (w * rows) as usize];
+        // Il pezzo di pagina (già girata) che cade nella fascia.
+        let (top, bottom) = ((y0 - oy).max(0), (y0 + rows - oy).min(fh));
+        if top < bottom {
+            // Girata: la colonna x del foglio è la riga fw-1-x della pagina.
+            let t = if turn { doc.render(p, z, top, 0, bottom - top, fw).px } else { doc.render(p, z, 0, top, fw, bottom - top).px };
+            for y in 0..bottom - top {
+                let at = ((top + oy - y0 + y) * w + ox) as usize;
+                for x in 0..fw {
+                    px[at + x as usize] = t[if turn { ((fw - 1 - x) * (bottom - top) + y) as usize } else { (y * fw + x) as usize }];
+                }
+            }
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(18, 0, b"", 0, &region(px.as_ptr() as *const u8, px.len() * 4), &mut out.reply);
+        d.file_wait(&mut out.reply);
+    }
+
     fn key(&mut self, out: &mut Out, k: u32) {
         if k & K_SYS != 0 {
+            if k & SYS_STAMPA != 0 {
+                return self.band(out, (k >> 8 & 0xFFF) as usize, (k & 0xFF) as i32, (k >> 20 & 0x1FF) as i32);
+            }
             if k & SYS_WHEEL != 0 && k & (SYS_FONT | SYS_CERCA) == 0 {
                 let (x, d) = (((k >> 12) & 0xFFF) as i32, k as u8 as i8 as i32);
                 if x < self.side_w() {
@@ -661,6 +740,18 @@ impl App {
                 K_ESC => self.pad = None,
                 8 => self.pad = Some(Vec::new()),
                 _ => {}
+            }
+            return;
+        }
+        if let Some((_, f, hot)) = &mut self.list {
+            match c {
+                K_UP => *hot = hot.saturating_sub(1),
+                K_DOWN => *hot = (*hot + 1).min(f.options.len().saturating_sub(1)),
+                K_ENTER => {
+                    let i = *hot;
+                    self.choose(out, i);
+                }
+                _ => self.list = None,
             }
             return;
         }
@@ -710,6 +801,9 @@ impl App {
             _ if c == K_MENU | M_SIGN => self.start(Tool::Sign),
             _ if c == K_MENU | M_NEWSIGN => (self.pad, self.tool) = (Some(Vec::new()), Tool::Read),
             K_ESC if self.tool != Tool::Read => self.tool = Tool::Read,
+            K_DEL | 8 if self.mark.is_some() => self.delete(out),
+            _ if c == K_MENU | M_DELETE => self.delete(out),
+            K_ESC if self.mark.is_some() => self.mark = None,
             99 if ctrl => self.copy(out),
             97 if ctrl => {
                 let i = self.letters(at);
@@ -773,6 +867,19 @@ impl App {
             }
             return;
         }
+        if let Some((lx, ly, w, first)) = self.list_at() {
+            if !extend {
+                let inside = x >= lx && x < lx + w && y >= ly && y < ly + ROWS as i32 * ROW;
+                match inside {
+                    true => self.choose(out, first + ((y - ly) / ROW) as usize),
+                    false => self.list = None,
+                }
+            }
+            return;
+        }
+        if !extend {
+            self.mark = None;
+        }
         if x < self.side_w() {
             if extend {
             } else if self.side == 2 {
@@ -833,8 +940,17 @@ impl App {
             }
             t @ (Tool::Read | Tool::Merge) => {
                 self.tool = t;
-                let Some(f) = self.fields(page).iter().find(|f| px >= f.r[0] && px <= f.r[2] && py >= f.r[1] && py <= f.r[3]).cloned() else { return false };
-                if f.kind == Kind::Text {
+                let hit = |r: &[f32; 4]| px >= r[0] && px <= r[2] && py >= r[1] && py <= r[3];
+                let Some(f) = self.fields(page).iter().find(|f| hit(&f.r)).cloned() else {
+                    // L'ultima aggiunta sta sopra. Il clic vale anche per il testo sotto: si può sceglierlo.
+                    let marks = self.doc.as_ref().map(|d| d.marks(page)).unwrap_or_default();
+                    self.mark = marks.iter().rev().find(|m| hit(&m.0)).map(|&(r, id)| (page, id, r));
+                    return false;
+                };
+                if f.kind == Kind::Choice {
+                    let hot = f.options.iter().position(|o| o.0 == f.value).unwrap_or(0);
+                    self.list = Some((page, f, hot));
+                } else if f.kind == Kind::Text {
                     self.edit = Some(Typing { page, r: f.r, field: Some(f.id), text: f.value });
                 } else {
                     let tail = self.doc.as_ref().and_then(|d| d.set_field(page, f.id, ""));
@@ -879,6 +995,7 @@ impl App {
     /// Le pagine in vista (e le miniature) nella bitmap, trasparente dove c'è la finestra.
     fn compose(&mut self, px: &mut [u32]) {
         px.fill(0);
+        self.more = false;
         let (w, h) = self.area;
         if self.doc.is_none() {
             return;
@@ -925,11 +1042,17 @@ impl App {
 
     fn compose_thumbs(&mut self, px: &mut [u32]) {
         let (w, h) = self.area;
+        // Una miniatura nuova per giro: con le scansioni ognuna costa, e la finestra non deve fermarsi.
+        let mut made = false;
         let mut y = 8 - self.side_off;
         for p in 0..self.pages() {
             let th = self.thumb_h(p);
             if y + th > 0 && y < h {
-                if !self.thumbs.contains_key(&p) {
+                if !self.thumbs.contains_key(&p) && made {
+                    self.more = true;
+                    blit(px, (w, h), 0, &alloc::vec![0xFFFF_FFFF; (THUMB * th) as usize], (THUMB, th), ((SIDE - THUMB) / 2, y));
+                } else if !self.thumbs.contains_key(&p) {
+                    made = true;
                     if self.thumbs.len() >= 80 {
                         self.thumbs.clear();
                     }
@@ -1078,9 +1201,40 @@ fn paint(d: &mut Cmds, a: &mut App) {
         d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 260, 32, 6, T_FIELD);
         d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 260, 0, T_TEXT, false, hint.as_bytes());
     }
+    popup(d, a);
     if !a.note.is_empty() {
         d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 340, 32, 6, T_FIELD);
         d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 340, 0, T_RED, false, a.note.as_bytes());
+    }
+}
+
+/// La cornice di quel che si è scelto (Canc lo toglie) e il menu a tendina aperto.
+fn popup(d: &mut Cmds, a: &App) {
+    let (w, h, side) = (a.area.0, a.area.1, a.side_w());
+    let mut bar = |x: i32, y: i32, bw: i32, bh: i32, rad: u8, c: u8| {
+        let (x1, y1) = ((x + bw).min(w), (y + bh).min(h));
+        let (x, y) = (x.max(side), y.max(0));
+        if x1 > x && y1 > y {
+            d.rect(x as u16, y as u16, (x1 - x) as u16, (y1 - y) as u16, rad, c);
+        }
+    };
+    if let Some((p, _, r)) = a.mark {
+        let (x, y, ..) = a.place(p);
+        let at = |v: f32| (v * a.scale) as i32;
+        let (x0, y0, x1, y1) = (x + at(r[0]) - 2, y + at(r[1]) - 2, x + at(r[2]) + 2, y + at(r[3]) + 2);
+        for (x, y, w, h) in [(x0, y0, x1 - x0, 2), (x0, y1 - 2, x1 - x0, 2), (x0, y0, 2, y1 - y0), (x1 - 2, y0, 2, y1 - y0)] {
+            bar(x, y, w, h, 0, T_RED);
+        }
+    }
+    let (Some((x, y, bw, first)), Some((_, f, hot))) = (a.list_at(), &a.list) else { return };
+    let shown = f.options.iter().enumerate().skip(first).take(ROWS);
+    bar(x, y, bw, shown.len() as i32 * ROW, 4, T_FIELD);
+    bar(x, y + (*hot - first) as i32 * ROW, bw, ROW, 4, 14);
+    for (i, (_, (_, o))) in shown.enumerate() {
+        let ty = y + i as i32 * ROW + 4;
+        if x >= side && ty >= 0 && ty + 16 < h {
+            d.text(x as u16 + 8, ty as u16, (bw - 16) as u16, 0, T_TEXT, false, o.as_bytes());
+        }
     }
 }
 
@@ -1174,6 +1328,7 @@ fn declare(d: &mut Cmds, a: &App) {
     d.sep();
     d.item(M_MARK as u16, a.sel.is_none() as u8, b"Ctrl H", b"Evidenzia");
     d.item(M_UNDO as u16, a.undo.is_empty() as u8, b"Ctrl Z", b"Annulla");
+    d.item(M_DELETE as u16, a.mark.is_none() as u8, b"Canc", b"Togli quel che hai scelto");
     let on = |t: Tool| if a.tool == t { 2 } else { 0 };
     d.item(M_TEXT as u16, on(Tool::Text), b"Ctrl T", b"Aggiungi testo");
     d.item(M_SIGN as u16, on(Tool::Sign), b"Ctrl M", b"Firma");
@@ -1217,7 +1372,26 @@ extern "C" fn vai() -> ! {
     let mut a = App::default();
     let mut surf = [Vec::<u32>::new(), Vec::new()];
     let (mut back, mut dirty) = (0, true);
+    let mut handled = 0;
     loop {
+        // Prima si prendono i tasti in coda (al più 8) e poi si disegna una volta sola: su una
+        // macchina lenta ridimensionare e scorrere restano pronti.
+        if let Some(k) = if handled < 8 { next_key(&mut out.reply) } else { None } {
+            if k & CLICK != 0 && k & K_SYS == 0 {
+                a.click(out, ((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            } else {
+                a.key(out, k);
+            }
+            (handled, dirty) = (handled + 1, true);
+            continue;
+        }
+        // Il sistema deve sapere quante pagine sono, per la stampa.
+        if a.told != a.pages() {
+            a.told = a.pages();
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(18, 0, b"", a.told as u32, &region(core::ptr::null(), 0), &mut out.reply);
+            d.file_wait(&mut out.reply);
+        }
         if dirty {
             let (w, h) = a.area;
             if w > 0 && h > 0 && a.doc.is_some() {
@@ -1243,18 +1417,13 @@ extern "C" fn vai() -> ! {
             d.req16(15, 0, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
         }
-        let Some(k) = next_key(&mut out.reply) else {
+        if handled == 0 {
             let before = a.hits.len();
-            dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages());
+            dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages()) || a.more;
             call(&IDLE, &mut out.reply);
-            continue;
-        };
-        if k & CLICK != 0 && k & K_SYS == 0 {
-            a.click(out, ((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
         } else {
-            a.key(out, k);
+            (handled, dirty) = (0, false);
         }
-        dirty = true;
     }
 }
 

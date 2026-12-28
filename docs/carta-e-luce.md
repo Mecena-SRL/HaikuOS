@@ -383,7 +383,7 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 | Avvisi | Solo a Orologio aperto | Li tiene il sistema: sveglie e timer avvisano anche a Orologio chiuso, dopo un riavvio e con «Non disturbare» |
 | Intestazione | Titolo | Verbi per vista (Aggiungi città; Nuova e Modifica; Nuovo timer; Ferma e Rimanda quando suona); riga in fondo con ora solare o legale, prossima sveglia, giri, quando finisce il prossimo timer |
 
-Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti: niente suono (la scrivania non ha ancora suoni di sistema), 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
+Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti (il resto e il suono, arrivato dopo, in `docs/orologio.md`): 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
 
 ### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
 
@@ -433,12 +433,12 @@ Ivan (28/12/2026): un thread per app, per renderla perfetta. Prima tappa (21/12)
 - I sette dell'interfaccia e i tre di riserva, ognuno con un saggio nei suoi segni.
 - «Simboli ed emoji»: undici gruppi; clic o frecce e Invio copiano (vassoio Super+V), Tab cambia gruppo.
 - File TTF, OTF, WOFF, WOFF2: si aprono da File, si provano, si installano (Invio) in `Documenti/Caratteri` e si rimuovono (Canc). Fino a 4 MB l'uno; restano dopo il riavvio. Gli installati valgono anche come ripiego per tutte le app.
-- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`.
+- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`. Griglia: menu Carattere, per le celle scelte, a schermo e sulla carta.
+- Il nome del carattere resta nei file Word, Writer, PowerPoint, Excel e Calc; aprendo un file Impress non si perde.
 - File rovinati: stesso lettore del Browser, provato con 2 milioni di file alterati a caso (`file_rovinati`, `GIRI=2000000`).
 
 **Manca**
-- Scegliere un carattere installato in Griglia.
-- Carta: esportando in `.docx` o `.odt` il carattere installato torna quello normale. Scena: non per singole parole.
+- Scena: la famiglia non si sceglie per singole parole.
 - Il grassetto di una famiglia senza il suo file grassetto è finto; il corsivo è sempre inclinato a mano.
 - Ricerca di un simbolo per nome (servirebbe la tabella dei nomi Unicode).
 - Nel testo scritto in ebraico o arabo il cursore segue l'ordine di scrittura, non quello che si vede; algoritmo bidirezionale ridotto.

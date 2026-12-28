@@ -33,12 +33,14 @@ fn driver() -> Option<&'static mut Driver> {
 }
 
 /// Carica `elf` e gli concede la scheda `d`. Ogni scheda resta spenta (niente DMA) finché non c'è.
-pub fn avvia(elf: &[u8], d: pci::Dev) -> Option<()> {
-    avvia_con(elf, d, None)
+///
+/// Senza IOMMU il DMA del driver arriva ovunque: parte solo se la persona l'ha accettato (`rischio`).
+pub fn avvia(elf: &[u8], d: pci::Dev, rischio: bool) -> Option<()> {
+    avvia_con(elf, d, None, rischio)
 }
 
 /// Come `avvia`, dando al driver anche `dati` e la memoria dove caricarli come codice.
-pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>) -> Option<()> {
+pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>, rischio: bool) -> Option<()> {
     // Le BAR di memoria, in fila nella finestra dei registri.
     let (mut bar, mut reg, mut n, mut at) = ([Zona::default(); 6], [(0u64, 0usize); 6], 0, 0usize);
     let mut i = 0;
@@ -93,10 +95,13 @@ pub fn avvia_con(elf: &[u8], d: pci::Dev, dati: Option<&[u8]>) -> Option<()> {
         }
         c = (head >> 8) as u8 & 0xFC;
     }
-    #[cfg(feature = "iommu")]
-    let confinato = crate::iommu::grant((d.bus as u16) << 8 | (d.dev as u16) << 3 | d.func as u16, dma as u64, DMA as u64, true);
-    #[cfg(not(feature = "iommu"))]
-    let confinato = false;
+    // Spenta mentre cambia il suo dominio.
+    pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) & !4);
+    let confinato = crate::iommu::confine(d.bus, d.dev, d.func, dma as u64, DMA as u64);
+    console::puts(if confinato { "[driver] IOMMU: la scheda vede solo la sua memoria\n" } else { "[driver] niente IOMMU: DMA non confinato\n" });
+    if !confinato && !rischio {
+        return None;
+    }
     let info = Concessione {
         op: 0,
         arg: 0,
@@ -180,7 +185,7 @@ pub fn prova() {
             edu = Some(d);
         }
     });
-    if edu.and_then(|d| avvia(&elf, d)).is_none() {
+    if edu.and_then(|d| avvia(&elf, d, false)).is_none() {
         console::puts("[driver] non si avvia\n[driver] prova finita\n");
         return;
     }
@@ -189,6 +194,14 @@ pub fn prova() {
     if r != Some(15) {
         console::put_dec(r.unwrap_or(99) as u32);
     }
+    // Il driver ordina alla scheda di scrivere in una pagina del kernel: l'IOMMU la ferma.
+    static mut SPIA: [u64; 512] = [7; 512];
+    while crate::iommu::take_fault().is_some() {}
+    let spia = core::ptr::addr_of!(SPIA) as u64;
+    chiama(3, spia);
+    // SAFETY: solo la prova la tocca.
+    let intatta = unsafe { core::ptr::read_volatile(spia as *const u64) } == 7;
+    console::puts(if intatta && crate::iommu::take_fault().is_some() { "[driver] DMA fuori zona bloccato\n" } else { "[driver] ERRORE: DMA fuori zona passato\n" });
     console::puts(if chiama(2, 0).is_none() && chiama(1, 0).is_none() { "[driver] fuori dal suo spazio: fermato\n" } else { "[driver] ERRORE: non fermato\n" });
     console::puts("[driver] prova finita\n");
 }
@@ -205,7 +218,7 @@ pub fn prova_wl() {
             edu = Some(d);
         }
     });
-    if edu.and_then(|d| avvia_con(&elf, d, Some(&blob))).is_none() {
+    if edu.and_then(|d| avvia_con(&elf, d, Some(&blob), true)).is_none() {
         console::puts("[wl] non si avvia\n[wl] prova finita\n");
         return;
     }

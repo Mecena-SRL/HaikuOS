@@ -11,42 +11,8 @@ mod heap;
 #[path = "../../../games/pinball/src/screen.rs"]
 mod screen;
 
-/// Le funzioni con la virgola che `core` non ha.
-mod mate {
-    pub trait Mate {
-        fn sqrt(self) -> f32;
-        fn floor(self) -> f32;
-        fn ceil(self) -> f32;
-        fn sin(self) -> f32;
-        fn cos(self) -> f32;
-    }
-    impl Mate for f32 {
-        fn sqrt(self) -> f32 {
-            // SAFETY: SSE è di ogni x86-64.
-            unsafe {
-                use core::arch::x86_64::*;
-                _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(self)))
-            }
-        }
-        fn floor(self) -> f32 {
-            let t = self as i32 as f32;
-            t - (t > self) as i32 as f32
-        }
-        fn ceil(self) -> f32 {
-            -Mate::floor(-self)
-        }
-        /// Parabola raddrizzata: errore sotto lo 0,1%, per disegnare basta.
-        fn sin(self) -> f32 {
-            use core::f32::consts::{PI, TAU};
-            let x = self - TAU * Mate::floor((self + PI) / TAU);
-            let y = 4.0 / PI * x - 4.0 / (PI * PI) * x * x.abs();
-            0.225 * (y * y.abs() - y) + y
-        }
-        fn cos(self) -> f32 {
-            Mate::sin(self + core::f32::consts::FRAC_PI_2)
-        }
-    }
-}
+#[path = "../../mate.rs"]
+mod mate;
 
 use gioco::kit::*;
 use pinball::{Input, Pinball, State};
@@ -118,6 +84,16 @@ impl gioco::Gioco for Flipper {
         d.menu(b"Partita");
         d.item(1, 0, b"", b"Nuova");
         d.item(2, 0, b"", b"Classifica");
+        d.status(match self.ui.screen {
+            Screen::Title => b"Frecce: scegli \xc2\xb7 Invio: conferma",
+            Screen::Play => b"Z e M o frecce: palette \xc2\xb7 tieni Spazio per lanciare \xc2\xb7 Esc: pausa",
+            Screen::Pause => b"Pausa \xc2\xb7 Invio: riprendi",
+            Screen::Over => b"Partita finita \xc2\xb7 Invio: ricomincia \xc2\xb7 Esc: titolo",
+            Screen::Scores => b"Classifica \xc2\xb7 un tasto per tornare",
+        });
+    }
+    fn stato(&self) -> u32 {
+        self.ui.screen as u32
     }
     fn voce(&mut self, id: u16) {
         match id {

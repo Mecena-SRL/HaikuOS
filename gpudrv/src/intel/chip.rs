@@ -11,11 +11,11 @@ use super::Regs;
 
 /// Famiglie, un bit l'una.
 pub const BDW: u16 = 1; // Broadwell
-const CHV: u16 = 1 << 1; // Cherry Trail
+pub const CHV: u16 = 1 << 1; // Cherry Trail
 const SKL: u16 = 1 << 2; // Skylake
 const BXT: u16 = 1 << 3; // Apollo Lake
 const KBL: u16 = 1 << 4; // Kaby Lake
-const GLK: u16 = 1 << 5; // Gemini Lake
+pub const GLK: u16 = 1 << 5; // Gemini Lake
 const CFL: u16 = 1 << 6; // Coffee e Comet Lake
 const ICL: u16 = 1 << 7; // Ice Lake
 const EHL: u16 = 1 << 8; // Elkhart e Jasper Lake

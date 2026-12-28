@@ -201,7 +201,7 @@ impl Form {
         if self.alpha != 0 { p[self.at[3]] = a as u8; }
     }
 }
-pub struct Image { pub w: usize, pub h: usize, depth: usize, bits: usize, step: usize, space: Ref, info: u32, from: Ref, stencil: bool, flip: bool, smooth: bool, veil: Ref, seen: Option<Rc<Vec<u32>>> }
+pub struct Image { pub w: usize, pub h: usize, depth: usize, bits: usize, step: usize, space: Ref, info: u32, from: Ref, pub stencil: bool, flip: bool, smooth: bool, veil: Ref, seen: Option<Rc<Vec<u32>>> }
 impl Drop for Image { fn drop(&mut self) { unsafe { objc_release(self.space); objc_release(self.from); objc_release(self.veil); } } }
 impl Image {
     // I suoi punti, tutti nella nostra forma. Uno stampo dà quanto copre.

@@ -14,6 +14,12 @@ const CORPO: i32 = 9;
 /// Una colonna normale, in punti.
 const LARGA: i32 = 62;
 
+/// Il carattere di una cella, se è fra quelli installati.
+pub(crate) fn faccia(p: &Painter, book: &Book, st: haiku_griglia::Style) -> Face {
+    let scelto = book.font_name(st.font).and_then(|n| p.fonts.as_ref()?.famiglie().iter().position(|f| f.nome == n));
+    scelto.map_or(Face::Ui, |i| Face::File(i as u8))
+}
+
 pub struct Carta {
     book: Book,
     /// Per pagina: le colonne (numero, x, larghezza) e le righe.
@@ -69,7 +75,8 @@ impl Carta {
                 if s.is_empty() { continue; }
                 let wt = if st.bold { Weight::Bold } else { Weight::Regular };
                 let destra = st.align == Align::Right || st.align == Align::Auto && matches!(b.value(0, r, c), Value::Num(_));
-                let tw = p.width_raw(CORPO, &s, Face::Ui, wt);
+                let face = faccia(p, b, st);
+                let tw = p.width_raw(CORPO, &s, face, wt);
                 let tw = if destra || st.align == Align::Center { tw.min(w - 4) } else { tw };
                 let tx = if st.align == Align::Center { x + (w - tw) / 2 } else if destra { x + w - 3 - tw } else { x + 2 };
                 p.slant = if st.italic { 200 } else { 0 };
@@ -81,7 +88,7 @@ impl Carta {
                         largo += k.2;
                     }
                 }
-                p.fit_raw(tx, y + 2, CORPO, &s, if st.color != 0 { rgb(st.color & 0xFF_FFFF) } else { ink }, largo - 4, Face::Ui, wt);
+                p.fit_raw(tx, y + 2, CORPO, &s, if st.color != 0 { rgb(st.color & 0xFF_FFFF) } else { ink }, largo - 4, face, wt);
                 p.slant = 0;
                 if st.underline { p.fill(Rect::new(tx, y + 13, tw, 1), ink); }
             }

@@ -15,7 +15,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 |---|---|---|---|---|
 | Testo (Kate) | Isolata | Sì | più schede e vista divisa da studiare | F |
 | Calcolatrice (GNOME) | Isolata | Sì | appunti, modi Programmatore e Finanza, valute | F |
-| Orologio (GNOME Orologi) | Isolata | Sì | suono degli avvisi e il resto dei limiti in carta-e-luce §6 | F |
+| Orologio (GNOME Orologi) | Isolata | Sì | studiata a fondo: vedi [orologio.md](orologio.md) | F |
 | Calendario (Merkuro) | Isolata | Sì | sincronizzazione; ripetizioni solo semplici, niente attività | F |
 | Contatti (GNOME) | Isolata | Sì | foto, gruppi, più rubriche | F |
 | Posta (KMail) | Isolata | Sì | posta vera in rete da verificare | F |
@@ -50,13 +50,12 @@ Questi li prende il thread «Portare Haiku Studio e i giochi in finestra», tran
 
 | Programma | Dove gira | Finestra | Mattoni | Cosa manca | Uscita |
 |---|---|---|---|---|---|
-| Haiku Studio | App isolata a pixel (`apps/studio`) | Sì | No (disegna l'interno da sé) | colori e barre di sistema, Nuovo/Apri, traduzioni, audio | M |
-| Wilkanoid | App isolata a pixel (`apps/wilkanoid`) | Sì | No | record e salvataggi, audio, controller | S |
-| Scacchi | App isolata a pixel (`apps/scacchi`) | Sì | No | salvare le partite (PGN), colori di sistema | S |
-| Carte napoletane | App isolata a pixel (`apps/carte`) | Sì | No | punteggi salvati, colori di sistema | S |
+| Haiku Studio | App isolata a pixel (`apps/studio`) | Sì | Colori di sistema | Nuovo/Apri, traduzioni, suoni | M |
+| Scacchi, Carte napoletane, Wilkanoid | App isolate a pixel | Sì | Colori e menu | rifiniture | S |
+| Ottone, Kart, Avventura, Flipper, Taverna, Impero | App isolate a pixel (i giochi di `games/`) | Sì | Menu | colori di sistema, traduzioni | S |
 | Installa HaikuOS | Kernel (`installmode.rs`), solo da chiavetta | No | In parte | resta a parte: parte prima della scrivania | M |
 
-Kart, platformer, rpg, gwent, pinball, carte e gestionale di città (`games/`) non sono nel kernel: nel sistema non si aprono.
+I giochi stanno nella cartella «Giochi» dell'Indice. `games/cards` è una libreria di mazzi, non un gioco.
 
 La «vecchia scrivania» (`gui/`, ciclo in `x86/kernel/src/main.rs`) parte solo sui computer con poca memoria: è lì che i giochi girano senza l'interfaccia di oggi.
 

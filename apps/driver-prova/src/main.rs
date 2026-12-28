@@ -1,6 +1,6 @@
 //! Driver di prova del processo isolato: il dispositivo `edu` di QEMU (1234:11e8). Op 1: registri,
 //! configurazione PCI e DMA avanti e indietro, un bit per prova. Op 2: legge fuori dal suo spazio e
-//! dev'essere fermato.
+//! dev'essere fermato. Op 3: DMA dalla scheda a `arg`, fuori dalla sua memoria: l'IOMMU deve fermarlo.
 #![no_std]
 #![no_main]
 
@@ -51,7 +51,18 @@ fn prova(c: &abi::Concessione) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn _start(c: &abi::Concessione) -> ! {
-    let esito = if c.op == 2 {
+    let esito = if c.op == 3 {
+        let bar = c.bar[0].va as usize;
+        // SAFETY: registri della scheda.
+        unsafe {
+            for (o, v) in [(0x80, 0x40000), (0x88, c.arg), (0x90, 64), (0x98, 3)] {
+                write_volatile((bar + o) as *mut u64, v);
+            }
+            let t = call(abi::ORA_US, 0, 0);
+            while read_volatile((bar + 0x98) as *const u32) & 1 != 0 && call(abi::ORA_US, 0, 0) - t < 500_000 {}
+        }
+        0
+    } else if c.op == 2 {
         // SAFETY: indirizzo del kernel: il guasto è la prova.
         unsafe { read_volatile(0x10_0000 as *const u64) }
     } else {

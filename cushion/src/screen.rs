@@ -246,6 +246,8 @@ pub struct Screen {
     pub dropped: Vec<String>,
     /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
     pub link: Option<String>,
+    /// Quello che il programma ha stampato: il nome e il PDF. Dove va lo decide la persona.
+    pub print: Option<(String, Vec<u8>)>,
     /// Quello che il programma fa sentire. Lo dà al motore del suono la scrivania.
     pub sound: Option<Sound>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.

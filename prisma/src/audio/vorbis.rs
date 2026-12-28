@@ -555,8 +555,8 @@ impl Mdct {
         }
     }
 
-    /// y[i] = Σ x[k] cos(2π/n (i + 1/2 + n/4)(k + 1/2)), senza normalizzazione.
-    pub fn inverse(&self, x: &[f32], y: &mut [f32]) {
+    /// c[k] = Σ x[n] cos(π/M (n + 1/2)(k + 1/2)): è l'inversa di sé stessa, a meno di 2/M.
+    fn dct4(&self, x: &[f32]) -> Vec<f32> {
         let mm = x.len();
         let h = mm / 2;
         // DCT-IV: c[2j] = Re W[j], c[M−1−2j] = −Im W[j], W = rotazioni ∘ FFT ∘ rotazioni
@@ -573,6 +573,21 @@ impl Mdct {
             c[2 * j] = re * co + im * si;
             c[mm - 1 - 2 * j] = re * si - im * co;
         }
+        c
+    }
+
+    /// X[k] = Σ z[i] cos(2π/n (i + 1/2 + n/4)(k + 1/2)) con `z` lungo n: la diretta, per chi codifica.
+    pub fn forward(&self, z: &[f32], x: &mut [f32]) {
+        let mm = x.len();
+        let h = mm / 2;
+        let u: Vec<f32> = (0..mm).map(|i| if i < h { -z[3 * h - 1 - i] - z[3 * h + i] } else { z[i - h] - z[3 * h - 1 - i] }).collect();
+        x.copy_from_slice(&self.dct4(&u));
+    }
+
+    /// y[i] = Σ x[k] cos(2π/n (i + 1/2 + n/4)(k + 1/2)), senza normalizzazione.
+    pub fn inverse(&self, x: &[f32], y: &mut [f32]) {
+        let h = x.len() / 2;
+        let c = self.dct4(x);
         // IMDCT dalla DCT-IV con le sue simmetrie
         for (i, v) in y.iter_mut().enumerate() {
             *v = match i {

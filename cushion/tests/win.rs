@@ -333,6 +333,33 @@ portato 40101 0
     assert_eq!(t, attesa);
 }
 
+/// Stampare, provato da `apps/win/stampa.c`: due pagine diventano un PDF; il lavoro lasciato a metà, niente.
+#[test]
+fn stampa() {
+    let (mut r, mut fatto) = (Real::new(), None);
+    let d = run(&mut r, "/tmp", &[&bin("win-stampa-x86_64.exe")], "", None, |s| if let Some(p) = s.screen.print.take() { assert!(fatto.replace(p).is_none()) });
+    assert_eq!(d.out.replace("\r\n", "\n"), "1 Stampa di HaikuOS
+1 1
+Stampa di HaikuOS, HAIKU:, foglio 9
+A4 A3 A5 Letter Legal 
+dialogo 1 100
+foglio 2480 x 3508, 300 per pollice, 210 x 297 mm, tipo 2
+prima: -1, 1 1
+fine pagina 1
+foglio 3508 x 2480, 300 per pollice, 297 x 210 mm, tipo 2
+1 1
+1 1 1
+-1
+", "{} {}", d.err, d.missing);
+    let (nome, pdf) = fatto.expect("il PDF");
+    assert_eq!(nome, "C:\\casa\\Prova.txt");
+    if let Ok(p) = std::env::var("FOTO") { std::fs::write(p + "/stampa.pdf", &pdf).unwrap(); }
+    let t = String::from_utf8_lossy(&pdf);
+    assert!(t.starts_with("%PDF-1.4") && t.contains("/Count 2/") && t.contains("/MediaBox[0 0 841.92 595.20]"));
+    // A strisce: 16 nella prima pagina, 11 nella seconda, dove il rosso ne tocca tre.
+    assert_eq!((t.matches("/DeviceGray").count(), t.matches("/DeviceRGB").count()), (24, 3));
+}
+
 /// Controlli e dialoghi, provati da `apps/win/controlli.c`: ogni passo è quello che farebbe una persona.
 #[test]
 fn controlli() {
