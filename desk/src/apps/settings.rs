@@ -6,7 +6,7 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -52,7 +52,7 @@ const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
     (Pane::Dock, Sym::Dock, "Orizzonte", "Barra, Indice, fogli aperti"),
     (Pane::Windows, Sym::Window, "Fogli", "Pulsanti, titolo, movimento"),
-    (Pane::Keys, Sym::Keyboard, "Tasti", "Mano e scorciatoie"),
+    (Pane::Keys, Sym::Keyboard, "Tasti", "Mouse e scorciatoie"),
     (Pane::Display, Sym::Display, "Schermo", "Forma e dimensione del testo"),
     (Pane::Sound, Sym::Volume, "Suono", "Volume, uscita e microfono"),
     (Pane::Alerts, Sym::Bell, "Avvisi", "Silenzio e avvisi trattenuti"),
@@ -74,12 +74,12 @@ pub const PANE_WORDS: [&str; 18] = [
     "tavoli scrivanie spazi angolo",
     "orizzonte dock barra indice launchpad",
     "finestre fogli sigillo pulsanti titolo animazioni",
-    "tastiera scorciatoie tasti mouse mano comandi",
+    "tastiera scorciatoie tasti mouse mano comandi puntatore velocità scorrimento naturale rotella",
     "schermo luminosità luminosita testo carattere dimensione forma telefono tablet console risoluzione",
     "suono audio volume uscita ingresso microfono cuffie casse altoparlanti scheda usb bluetooth hdmi",
     "avvisi notifiche silenzio non disturbare biglietti",
     "permessi privacy fotocamera microfono",
-    "password persone utenti sicurezza",
+    "password persone utenti sicurezza blocco blocca schermo inattività",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "bluetooth tastiera mouse cuffie casse senza fili abbina dispositivi accoppia batteria",
@@ -93,6 +93,9 @@ pub const PANE_WORDS: [&str; 18] = [
 pub fn pane_names() -> impl Iterator<Item = &'static str> {
     PANES.iter().map(|p| p.2)
 }
+
+/// Dopo quanto lo schermo si blocca da solo, in minuti.
+const BLOCCHI: [(&str, u32); 4] = [("5 min", 5), ("10 min", 10), ("30 min", 30), ("Mai", 0)];
 
 /// La zona di una scelta con tante parole si allarga verso il nome, senza coprirlo.
 fn allarga(c: Rect, area: Rect) -> Rect {
@@ -160,7 +163,8 @@ voci! {
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
-    Keys left_hand "Mano";
+    Keys left_hand "Mano"; Keys mouse_pct "Velocità del puntatore"; Keys naturale "Scorrimento naturale";
+    Security blocco "Blocca lo schermo dopo";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
     Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
 }
@@ -763,6 +767,8 @@ impl Settings {
             143 | 144 => c.left_hand = id == 144,
             621 => crate::messaggi_dati::request_ghost(),
             620 => c.pw_online = !c.pw_online,
+            182 => c.naturale = !c.naturale,
+            183..=186 => c.blocco = BLOCCHI[(id - 183) as usize].1,
             190..=193 => c.quiet = (id - 190) as u32,
             610..=615 => crate::messaggi_dati::request_sync(haiku_messaggi::finestre_intervalli()[(id - 610) as usize]),
             150..=153 => {
@@ -785,6 +791,7 @@ impl Settings {
             102 => c.text_pct = 100 + v * 100 / 1000,
             104 => return (cx.media.volume, cx.media.muto) = (v, 0),
             105 => return *cx.brightness = 150 + v * 850 / 1000,
+            106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -1243,9 +1250,13 @@ impl Settings {
                 y += th.fs + 12;
             }
             Pane::Keys => {
-                let g = group!(1);
+                let g = group!(3);
                 let c = line!(g, 0, "Mano", "Con la sinistra i tasti del mouse si scambiano");
                 self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
+                let c = line!(g, 1, "Velocità del puntatore", "");
+                self.slider(p, cx, c, (cfg.mouse_pct - MOUSE.0) * 1000 / (MOUSE.1 - MOUSE.0), &format!("{}%", cfg.mouse_pct), 106);
+                let c = line!(g, 2, "Scorrimento naturale", "La rotella muove il foglio come un dito", 40);
+                self.toggle_at(p, cx, c, cfg.naturale, 182);
                 let mut cat = "";
                 for (c2, k, d) in SHORTCUTS.iter() {
                     if *c2 != cat {
@@ -1317,6 +1328,10 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
+                let g = group!(1);
+                let c = line!(g, 0, "Blocca lo schermo dopo", if cx.has_password { "Senza toccare niente" } else { "Vale quando c'è una password" });
+                let v: Vec<(&str, u16, bool)> = BLOCCHI.iter().enumerate().map(|(i, b)| (b.0, 183 + i as u16, cfg.blocco == b.1)).collect();
+                self.choice(p, cx, c, &v);
                 let g = group!(2);
                 let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
                 line!(g, 0, "Password di accesso", st, 0);
@@ -1764,7 +1779,9 @@ impl Settings {
             }
             return self.pw.key(k, m);
         }
-        if self.pane == Pane::Security && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
+        let sul_campo = self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == 120));
+        if self.pane == Pane::Security && sul_campo && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;

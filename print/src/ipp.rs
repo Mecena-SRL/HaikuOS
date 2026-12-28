@@ -140,6 +140,35 @@ pub fn print_job(
     r.finish()
 }
 
+/// Come stampare: vanno nel gruppo «job» di Print-Job. Una stampante che non conosce un attributo
+/// lo ignora, perché non si chiede fedeltà assoluta (RFC 8011 §4.1.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobOptions<'a> {
+    pub copies: u32,
+    /// Nome PWG del foglio («iso_a4_210x297mm»).
+    pub media: &'a str,
+    pub color: bool,
+    pub duplex: bool,
+}
+
+/// Il foglio A4.
+pub const MEDIA_A4: &str = "iso_a4_210x297mm";
+
+/// Come [`print_job`], con le opzioni.
+pub fn print_job_with(buf: &mut [u8], request_id: u32, uri: &str, user: &str, name: &str, format: Format, o: &JobOptions) -> Result<usize, Error> {
+    let mut r = Request::new(buf, OP_PRINT_JOB, request_id)?;
+    r.operation_preamble(uri)?;
+    r.text(TAG_NAME, "requesting-user-name", user)?;
+    r.text(TAG_NAME, "job-name", name)?;
+    r.text(TAG_MIME, "document-format", format.mime())?;
+    r.group(GROUP_JOB)?;
+    r.integer(TAG_INTEGER, "copies", o.copies.clamp(1, 999) as i32)?;
+    r.text(TAG_KEYWORD, "sides", if o.duplex { "two-sided-long-edge" } else { "one-sided" })?;
+    r.text(TAG_KEYWORD, "media", o.media)?;
+    r.text(TAG_KEYWORD, "print-color-mode", if o.color { "color" } else { "monochrome" })?;
+    r.finish()
+}
+
 /// Un attributo letto da una risposta. Per i valori aggiuntivi `name` è quello del precedente.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attr<'a> {
@@ -546,6 +575,17 @@ mod tests {
             [&b"attributes-charset"[..], b"attributes-natural-language", b"printer-uri", b"requesting-user-name", b"job-name", b"document-format"]
         );
         assert_eq!(r.trailing().unwrap(), &[] as &[u8]);
+    }
+
+    #[test]
+    fn lavoro_con_opzioni() {
+        let mut buf = [0u8; 512];
+        let o = JobOptions { copies: 2, media: MEDIA_A4, color: false, duplex: false };
+        let n = print_job_with(&mut buf, 3, "ipp://p/ipp/print", "utente", "prova", Format::Urf, &o).unwrap();
+        let r = Response::parse(&buf[..n]).unwrap();
+        let job: Vec<_> = r.attrs().map(|a| a.unwrap()).filter(|a| a.group == GROUP_JOB).collect();
+        assert_eq!(job.iter().map(|a| a.name).collect::<Vec<_>>(), [&b"copies"[..], b"sides", b"media", b"print-color-mode"]);
+        assert_eq!((job[0].int(), job[2].value, job[3].value), (Some(2), MEDIA_A4.as_bytes(), &b"monochrome"[..]));
     }
 
     #[test]

@@ -553,6 +553,9 @@ pub struct Desk {
     /// Isola dello stato allungata coi segni accesi dietro la freccia (Ivan 21/12/2026).
     stato_lungo: bool,
     /// Le attività lunghe viste, quando si è guardato e il bordo destro della loro isola.
+    /// La fascia di stampa aperta e le stampe in coda (`desk/stampa.rs`).
+    proposta: Option<stampa::Proposta>,
+    stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
     lavori_x: i32,
@@ -669,6 +672,10 @@ pub struct Desk {
     /// Qualcuno ascolta il microfono (`suono::registra`).
     ascolta: bool,
     ptr_mosso: u32,
+    /// L'ultimo tasto, clic o movimento (per il blocco automatico) e il resto del puntatore rallentato.
+    toccato: u32,
+    rientro: bool,
+    resto: (i32, i32),
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
     /// Il nome dei tasti a solo segno dentro i fogli (`Painter::nome`), per il cartellino.
@@ -794,6 +801,7 @@ mod porta;
 mod prova;
 mod rapida;
 mod spiega;
+mod stampa;
 mod comandi;
 mod posto;
 mod schede;
@@ -919,6 +927,8 @@ impl Desk {
             velo: Default::default(),
             nude: Default::default(),
             stato_lungo: false,
+            proposta: None,
+            stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
             lavori_x: 0,
@@ -988,6 +998,9 @@ impl Desk {
             ptr_hide: false,
             ascolta: false,
             ptr_mosso: 0,
+            toccato: 0,
+            rientro: false,
+            resto: (0, 0),
             caldi: Vec::new(),
             nomi: Vec::new(),
             spiega: None,
@@ -1334,6 +1347,8 @@ impl Desk {
     pub fn take_external(&mut self) -> Option<AppKind> {
         let k = self.external.take();
         if k.is_some() {
+            // Studio e installazione girano fuori di qui: al rientro il tempo passato non conta come fermo.
+            self.rientro = true;
             self.invalidate();
         }
         k
@@ -3082,6 +3097,15 @@ impl Desk {
         if !self.locked() {
             self.sigilli_tick(false);
         }
+        // Blocco automatico: solo con una password, e non sopra un video o una presentazione.
+        if core::mem::take(&mut self.rientro) {
+            self.toccato = now;
+        }
+        let fermo = now.wrapping_sub(self.toccato);
+        if self.cfg.blocco > 0 && !self.locked() && fermo >= self.cfg.blocco * 60_000 && self.has_password() && !(self.ql_pieno() || self.bare_top()) {
+            self.lock();
+            busy = true;
+        }
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
@@ -3202,6 +3226,7 @@ impl Desk {
             self.media.cmd = 0;
         }
         self.process_reqs();
+        self.stampa_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;
@@ -3586,6 +3611,7 @@ impl Desk {
     // ---------------------------------------------------------------- input
 
     pub fn event(&mut self, ev: Event) {
+        self.toccato = self.now;
         if !matches!(ev, Event::Motion(..)) {
             self.cambiato = Some(self.now); // può far partire un'animazione
         }
@@ -3651,9 +3677,12 @@ impl Desk {
             // Un gioco che ha fermato il puntatore: il movimento è suo.
             Event::Motion(dx, dy) if self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.spinge(dx, dy)) => {}
             Event::Motion(dx, dy) => {
-                let s = self.scale.max(1);
-                let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
-                let y = (self.my + dy * 256 / s).clamp(0, self.h - 1);
+                // Velocità scelta: il resto della divisione si tiene, così i passi piccoli non si perdono.
+                let s = self.scale.max(1) * 100;
+                let (ax, ay) = (dx * 256 * self.cfg.mouse_pct + self.resto.0, dy * 256 * self.cfg.mouse_pct + self.resto.1);
+                self.resto = (ax % s, ay % s);
+                let x = (self.mx + ax / s).clamp(0, self.w - 1);
+                let y = (self.my + ay / s).clamp(0, self.h - 1);
                 self.pointer(x, y);
             }
             Event::Button { left, right, .. } => {
@@ -3680,7 +3709,7 @@ impl Desk {
                     self.release(self.mx, self.my);
                 }
             }
-            Event::Wheel(d) => self.wheel(d * 3),
+            Event::Wheel(d) => self.wheel(if self.cfg.naturale { -d * 3 } else { d * 3 }),
         }
     }
 
@@ -4325,6 +4354,7 @@ impl Desk {
             v.insert(0, MenuItem::new("Sigilla una versione", "Ctrl S", 44).sym(Sym::Check));
             v.insert(1, self.voce_versioni(f));
         }
+        v.extend(self.voce_stampa(i));
         v
     }
 
@@ -5627,6 +5657,10 @@ impl Desk {
             if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
                 return;
             }
+            // Ctrl+P: il sistema stampa il documento o la foto.
+            if self.stampa_key(id, k, m) || (cmd && !m.shift && !m.alt && k == Key::Char('p') && self.stampa_apri(id)) {
+                return;
+            }
             // Ctrl+Maiusc+S: le sue versioni sul filo del tempo.
             if cmd && m.shift && !m.alt && matches!(k, Key::Char('s' | 'S')) && self.versioni(id, None) {
                 return;
@@ -6424,6 +6458,11 @@ impl Desk {
             prova::COPIA => {
                 if let Some(p) = tgt.and_then(|t| self.index(t)).and_then(|i| self.wins[i].prova.as_ref()) {
                     self.clip = p.testo();
+                }
+            }
+            stampa::STAMPA => {
+                if let Some(t) = tgt {
+                    self.stampa_apri(t);
                 }
             }
             fogli::VERSIONI => {

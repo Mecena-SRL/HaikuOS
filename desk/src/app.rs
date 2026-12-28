@@ -221,7 +221,7 @@ pub fn app_for(k: &Kind) -> AppKind {
 pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
-        || matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("xlsx") {
+        || matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("ods")) {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
@@ -511,7 +511,7 @@ impl Thumbs {
 }
 
 /// La miniatura dal file: per le foto vere legge tutti i pixel, per le copertine apre il brano.
-fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
+pub(crate) fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
     let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
@@ -1113,6 +1113,10 @@ pub trait App {
     }
     /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
     fn attesa(&self) -> bool {
+        false
+    }
+    /// L'app aspetta il consenso ai suoi permessi: Invio è di quella domanda.
+    fn chiede_permessi(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).
