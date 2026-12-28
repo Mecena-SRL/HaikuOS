@@ -49,6 +49,7 @@ mod nvgpu;
 mod fwbox;
 mod ar9271;
 mod iwlwifi;
+mod mt7921;
 mod rtw89;
 mod fibra;
 mod wifi;

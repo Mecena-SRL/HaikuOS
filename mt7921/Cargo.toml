@@ -1,0 +1,11 @@
+[package]
+name = "haiku-mt7921"
+version = "0.1.0"
+edition = "2021"
+description = "Driver sans-io delle Wi-Fi MediaTek MT7921 e MT7922 (Filogic 310/330)"
+
+[dependencies]
+haiku-nicdrv = { path = "../nicdrv" }
+haiku-wifi = { path = "../wifi" }
+
+[workspace]

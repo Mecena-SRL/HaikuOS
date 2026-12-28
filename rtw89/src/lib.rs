@@ -5,9 +5,9 @@
 //!
 //! Registri, tabelle e sequenze vengono dal driver rtw89 di Linux, preso con la sua licenza
 //! BSD-3-Clause (`LICENSE-BSD`), riscritto e confrontato scrittura per scrittura con l'originale su
-//! una scheda finta. Velocità 802.11a/b/g/n/ac con due flussi e canali fino a 80 MHz (`haiku_wifi::ht`).
-//! Limiti voluti: niente 802.11ax, niente risparmio energetico, niente convivenza col Bluetooth, niente predistorsione. Mai provato su una scheda
-//! vera.
+//! una scheda finta. Velocità 802.11a/b/g/n/ac/ax con due flussi e canali fino a 80 MHz (`haiku_wifi::ht`).
+//! Limiti voluti: niente risparmio energetico, niente convivenza col Bluetooth, niente predistorsione.
+//! Mai provato su una scheda vera.
 #![no_std]
 
 pub mod bb;
@@ -1095,7 +1095,8 @@ impl<'f, H: Hw> Rtw<'f, H> {
         let (tid, open) = match a {
             Ask::Open { tid, first, token, params } => (tid, Some((first, token, params))),
             Ask::Close { tid } => (tid, None),
-            Ask::Granted { tid: 0, token, window } => {
+            Ask::Granted { tid: 0, token, window, .. } => {
+                let window = window.min(WINDOW);
                 if let Groups::Asked { tries, .. } = j.groups {
                     if token == tries {
                         j.groups = if window > 1 { Groups::On(window) } else { Groups::Off(ASKS) };
@@ -1163,7 +1164,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         j.groups = Groups::Asked { tries: tries + 1, since: now };
         let (bssid, first) = (j.bss.bssid, j.turn);
         let protect = j.tk.is_some() && j.bss.security == Security::Wpa3;
-        self.action(bssid, ht::request(tries + 1, 0, first), protect);
+        self.action(bssid, ht::request(tries + 1, 0, first, WINDOW, false), protect);
         None
     }
 

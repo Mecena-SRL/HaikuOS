@@ -839,6 +839,7 @@ dependencies = [
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",
+ "haiku-mt7921",
  "haiku-net",
  "haiku-nicdrv",
  "haiku-ntfs",
@@ -924,6 +925,14 @@ version = "0.1.0"
 dependencies = [
  "haiku-caps",
  "haiku-elfload",
+]
+
+[[package]]
+name = "haiku-mt7921"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
 ]
 
 [[package]]

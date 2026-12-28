@@ -159,9 +159,12 @@ fn richieste_dell_ap() {
     assert_eq!(ask(&[3, 2, 0, 0x58, 1, 0]), Some(Ask::Close { tid: 5 }));
     assert_eq!((ask(&[3, 2, 0, 0x50, 1, 0]), ask(&[8, 0, 1, 2]), ask(&[3, 0, 1])), (Some(Ask::Stop { tid: 5 }), None, None));
     // Verso opposto: la nostra richiesta e la risposta dell'AP, che rifiuta o accorcia.
-    assert_eq!(request(9, 0, 0x57), [3, 0, 9, 2, 0x10, 0, 0, 0x70, 5]);
-    assert_eq!(ask(&[3, 1, 9, 0, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 32 }));
-    assert_eq!(ask(&[3, 1, 9, 37, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 0 }));
+    assert_eq!(request(9, 0, 0x57, 64, false), [3, 0, 9, 2, 0x10, 0, 0, 0x70, 5]);
+    assert_eq!(ask(&[3, 1, 9, 0, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 32, joined: false }));
+    assert_eq!(ask(&[3, 1, 9, 37, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 0, joined: false }));
+    // 256 trame, anche con pacchetti riuniti.
+    assert_eq!(request(1, 0, 0, 256, true), [3, 0, 1, 3, 0x40, 0, 0, 0, 0]);
+    assert_eq!(ask(&[3, 1, 1, 0, 0, 3, 0x40, 0, 0]), Some(Ask::Granted { tid: 0, token: 1, window: 256, joined: true }));
 }
 
 /// Elementi 802.11ax: capacità con la tabella delle code, funzionamento, attese su invito.

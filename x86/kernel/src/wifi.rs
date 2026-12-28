@@ -1,5 +1,5 @@
 //! Le radio Wi-Fi viste da Impostazioni › Rete e dal Terminale (`haiku_desk::wifi`): la chiavetta AR9271
-//! (`ar9271.rs`) o una scheda PCI (Intel `iwlwifi.rs`, Realtek `rtw89.rs`). Una alla volta: a chi è attaccata
+//! (`ar9271.rs`) o una scheda PCI (Intel `iwlwifi.rs`, MediaTek `mt7921.rs`, Realtek `rtw89.rs`). Una alla volta: a chi è attaccata
 //! all'avvio una chiavetta, la scheda interna resta spenta. Collegata, la radio è una scheda della rete unica
 //! (`nic.rs`); se la rete cade ci si ricollega da soli.
 //!
@@ -30,7 +30,7 @@ use crate::nicpci::quiet;
 use crate::timer::now_us;
 use crate::usbradio::CALM;
 use crate::xhci::{Dev, Hc};
-use crate::{fibra, iwlwifi, pci, rtw89};
+use crate::{fibra, iwlwifi, mt7921, pci, rtw89};
 
 /// Una scheda Wi-Fi PCI avviata: porta i dati (`Nic`), cerca reti e si collega. Aspetta girando a vuoto.
 pub trait Radio: Nic {
@@ -60,6 +60,8 @@ fn driver((vendor, device): (u16, u16)) -> Option<Open> {
         Some(iwlwifi::open)
     } else if rtw89::known(vendor, device) {
         Some(rtw89::open)
+    } else if mt7921::known(vendor, device) {
+        Some(mt7921::open)
     } else {
         None
     }

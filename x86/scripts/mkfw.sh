@@ -20,4 +20,5 @@ if [ -d "$T/iwlwifi" ]; then
     wait $a; wait $b
 fi
 [ ! -d "$T/rtw89" ] || (pack rtw89 rtw8852b 'rtw8852b_fw-*.bin')
+[ ! -d "$T/mt7921" ] || (pack mt7921 mt7921 'WIFI_*.bin')
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cf "$OUT" -C "$T" --exclude='*.md' "$@"

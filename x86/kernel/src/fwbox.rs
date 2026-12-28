@@ -18,10 +18,11 @@ pub const AR: &str = "wifi-ar9271";
 pub const BLUETOOTH: &str = "bluetooth";
 pub const IW: &str = "wifi-iwlwifi";
 pub const RT: &str = "wifi-rtw89";
+pub const MT: &str = "wifi-mt7921";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 96] = [
+const LIST: [(&str, &str, usize, &str); 100] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -34,7 +35,11 @@ const LIST: [(&str, &str, usize, &str); 96] = [
     (AMD, "vega.tar.lzma", 489081, "f1f9e58440a2a00a0b2559210935b20054bf0e3e5a39fb70a8e1c4fd8bdacb0c"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
-    // Wi-Fi: i file originali, che viaggiano negli archivi di `family` (firmware/iwlwifi/SOURCE.md, firmware/rtw89/SOURCE.md).
+    // Wi-Fi: i file originali, che viaggiano negli archivi di `family` (firmware/iwlwifi/SOURCE.md, firmware/rtw89/SOURCE.md, firmware/mt7921/SOURCE.md).
+    (MT, "WIFI_MT7961_patch_mcu_1_2_hdr.bin", 92192, "e090101dc92246b2eedbbcf160a6d47a0f7092626d54daf6fd14afc3e20b0ac1"),
+    (MT, "WIFI_RAM_CODE_MT7961_1.bin", 888788, "b55b0b9251c7c186c94bb04d3752643562c6efe4030deda41eff512a18ad472e"),
+    (MT, "WIFI_MT7922_patch_mcu_1_1_hdr.bin", 137632, "34079d97d9cf63599d0f6c35876bec798e06663dbb997a8b2dd94fe793caae5a"),
+    (MT, "WIFI_RAM_CODE_MT7922_1.bin", 1234260, "7076bb469ee1f3e71a6ca2d60a99b12082c88e8dde1a1150fda7cd413b8c01eb"),
     (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
@@ -150,6 +155,7 @@ fn dir(driver: &str, path: &str) -> (&'static str, &'static str) {
         BLUETOOTH => ("bluetooth", "LICENCE.rtlwifi-firmware.txt"),
         IW => ("iwlwifi", "LICENCE.iwlwifi-firmware"),
         RT => ("rtw89", "LICENCE.rtlwifi-firmware.txt"),
+        MT => ("mt7921", "LICENCE.mediatek"),
         NVIDIA => ("nvidia", "LICENCE.nvidia"),
         AMD => ("amdgpu", "LICENSE.amdgpu"),
         ADRENO => ("qcom", "LICENSE.qcom"),
@@ -212,6 +218,7 @@ fn unpack(b: &[u8], name: &str) -> Result<alloc::vec::Vec<u8>, String> {
 fn family(path: &str) -> &'static str {
     match path {
         p if p.starts_with("rtw8852b") => "rtw8852b",
+        p if p.starts_with("WIFI_") => "mt7921",
         p if p.starts_with("iwlwifi-ty") || p.starts_with("iwlwifi-so") => "ax210",
         _ => "ax200",
     }

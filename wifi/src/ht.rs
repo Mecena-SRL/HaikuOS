@@ -49,6 +49,8 @@ pub struct Air {
     /// Gruppi che l'AP riceve (8 KB per 2 elevato a questo) e distanza minima tra le trame.
     pub group: u8,
     pub spacing: u8,
+    /// Accetta trame da 8 KB (più pacchetti riuniti), non solo da 4.
+    pub big: bool,
     /// Protezione chiesta dall'AP per le schede vecchie (0 nessuna, 2 solo per i canali larghi).
     pub protect: u8,
     pub he: Option<He>,
@@ -105,6 +107,7 @@ impl Air {
             stbc: info >> 8 & 3 != 0,
             group: cap[2] & 3,
             spacing: cap[2] >> 2 & 7,
+            big: false,
             protect: op[2] & 3,
             he: None,
         };
@@ -128,6 +131,7 @@ impl Air {
             a.mode = Mode::Vht;
             a.mcs = [vht_mcs(map, 0), vht_mcs(map, 1)];
             a.short_gi |= (info >> 5 & 1) as u8 * 4;
+            a.big = info & 3 != 0;
             a.ldpc |= info & 1 << 4 != 0;
             a.stbc |= info >> 8 & 7 != 0;
             a.group = a.group.max((info >> 23 & 7) as u8);
@@ -311,16 +315,18 @@ pub enum Ask {
     /// L'AP vuole mandarci gruppi per `tid`, da `first`. Va risposto con [`BlockAck::answer`].
     Open { tid: u8, first: u16, token: u8, params: u16 },
     Close { tid: u8 },
-    /// Risposta a [`request`]: finestra concessa da chi riceve, 0 se rifiuta.
-    Granted { tid: u8, token: u8, window: u16 },
+    /// Risposta a [`request`]: finestra concessa da chi riceve, 0 se rifiuta; `joined`: anche con più
+    /// pacchetti riuniti in una trama.
+    Granted { tid: u8, token: u8, window: u16, joined: bool },
     /// L'AP non riceve più i nostri gruppi.
     Stop { tid: u8 },
 }
 
-/// Corpo della richiesta di mandare gruppi per `tid`, a partire dal numero `first`.
-pub fn request(token: u8, tid: u8, first: u16) -> [u8; 9] {
-    // Un pacchetto per trama, conferma immediata.
-    let (p, s) = ((2 | (tid as u16) << 2 | WINDOW << 6).to_le_bytes(), (first << 4).to_le_bytes());
+/// Corpo della richiesta di mandare gruppi fino a `window` trame per `tid`, a partire dal numero
+/// `first`; `joined`: anche con più pacchetti riuniti in una trama.
+pub fn request(token: u8, tid: u8, first: u16, window: u16, joined: bool) -> [u8; 9] {
+    // Conferma immediata.
+    let (p, s) = ((joined as u16 | 2 | (tid as u16) << 2 | window << 6).to_le_bytes(), (first << 4).to_le_bytes());
     [3, 0, token, p[0], p[1], 0, 0, s[0], s[1]]
 }
 
@@ -333,8 +339,8 @@ pub fn ask(b: &[u8]) -> Option<Ask> {
         }
         [3, 1, token, s, t, a, c, ..] => {
             let p = u16::from_le_bytes([a, c]);
-            let window = if [s, t] == [0, 0] { (p >> 6).min(WINDOW) } else { 0 };
-            Some(Ask::Granted { tid: (p >> 2 & 15) as u8, token, window })
+            let window = if [s, t] == [0, 0] { p >> 6 } else { 0 };
+            Some(Ask::Granted { tid: (p >> 2 & 15) as u8, token, window, joined: p & 1 != 0 })
         }
         // Chi chiude: chi trasmette (bit 11) o chi riceve.
         [3, 2, a, c, ..] => {
