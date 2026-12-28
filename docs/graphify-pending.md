@@ -650,6 +650,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Traduttore NVIDIA per GTX 16, RTX 20 e RTX 30 (docs/gpu-nvidia.md §2): `hgpu/src/nv/sm70.rs` (`New`: istruzioni da 128 bit, incontri `meet`/`join`), `hgpu/src/nv.rs` (`Arch::{Turing, Ampere}`, `Kernel::{size, args, launch}` coi descrittori 2.2 e 3.0); prove comuni `hgpu/tests/nv/mod.rs`, lanciate da `hgpu/tests/{sm50,sm70}.rs`, simulatore con fili separati `hgpu/tests/warp/sm70.rs`. Manca il driver.
 - 2026-12-28 Zstd solo se ogni slot lo legge: `slots::all_read`, `boot/formato.txt`, `update::zstd_ok`, `Pool::set_zstd`.
 - Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
 
