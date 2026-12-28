@@ -9,6 +9,14 @@ mod mem;
 mod paging;
 mod user;
 mod desk;
+mod disco;
+#[path = "../../kernel/src/ata.rs"]
+#[allow(dead_code)]
+mod ata;
+#[path = "../../kernel/src/atadisk.rs"]
+mod atadisk;
+#[path = "../../kernel/src/carta.rs"]
+mod carta;
 #[path = "../../kernel/src/io.rs"]
 #[allow(dead_code)]
 mod io;
@@ -153,6 +161,8 @@ extern "C" fn kmain() -> ! {
     serial("HaikuOS 0.1 - kernel i686 avviato in modo protetto\r\n");
     idt::init();
     let fb = Fb::from_loader(); // info a 0x600 e mappa memoria a 0x0A00: pagina 0, assente dopo il paging
+    // SAFETY: come sopra; il loader scrive "INST" a 0x680 se c'è l'archivio d'installazione.
+    let live = unsafe { core::ptr::read_volatile(0x680 as *const u32) } == u32::from_le_bytes(*b"INST");
     let mb = mem::init();
     paging::init();
     serial("[ok] paging PAE con NX: testo RX, dati RW+NX, pagina 0 assente\r\n");
@@ -195,9 +205,10 @@ extern "C" fn kmain() -> ! {
     }
     serial("[ok] timer 100 Hz\r\n");
     user::selftest(total);
+    let salva = disco::init(live);
     serial("pronto\r\n");
     match screen {
-        Some(fb) => desk::run(fb),
+        Some(fb) => desk::run(fb, salva),
         None => loop {
             unsafe { asm!("hlt") };
         },
