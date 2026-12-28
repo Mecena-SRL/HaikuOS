@@ -665,6 +665,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
+- 2026-12-28 VLC per Mac: nuovi `apps/hmac/src/{sound.rs,pdf.rs,table/outline.rs}` (CoreAudio in uscita, icone PDF, `NSOutlineView`), `gl.rs` (video YUV e sottotitoli), `view::night` (aspetto scuro per vista), `knobs::fitted`; `haiku_pkg::{datato,data}` (data dei file nel flag), `scarta::mac::Cosa::File { byte, segni }`, `thread::point` (attese che `pthread_cancel` interrompe); `linux::Root::mostra` e `Officina::nuova(fs, cosa, Option<Id>)` (un file grande si legge da dov'è); docs/compat-layer.md §0.4.
 - Processo isolato per i driver: `x86/kernel/src/{processo,driver}.rs`, `drv/abi.rs`, `paging::big_space` (anche registri a 4 KB), `user::run_driver`, `apps/driver-prova/`, `x86/scripts/test-driver.sh`, `docs/driver-processo.md`.
 - APFS controllo/formato/scrittura (`fs/mac/src/apfs_*.rs`), XFS formato e riparazione (`fs/linux/src/xfs/`), Btrfs riparazione, ext2/3 `format_as`.
 - 2026-12-28 Pizzico a due dita: `usb/src/trackpad.rs` (PIZZICO), `desk/src/desk/dita.rs`, `x86/kernel/src/usbhid.rs` (Ctrl e rotella); a Foto col bit 8 di `rotella` (`apps/iso.rs`).
@@ -705,3 +706,6 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola 0.1.0, il piano: `docs/moviola.md` (cuore `moviola/`, programma isolato `apps/moviola/`, scambio `scambio/`, diario dei salvataggi, tabella dei formati di Final Cut, Premiere, Avid e Resolve, consegne, sette tappe); `docs/apps-media.md` §Moviola descrive solo il motore di prima.
 - 28/12 Anteprima: miniature una per giro, tasti in coda prima di ridisegnare (apps/pagine).
 - 2026-12-28 Esportazione (moviola §6): `prisma/src/video/h264/enc.rs` (`H264Encoder`, `Config`), esempio `prisma/examples/esporta.rs`; limiti in docs/video.md.
+- 2026-12-28 Moviola, il cuore (`moviola/`, crate `haiku-moviola`, puro): `tempo.rs` (`SECONDO` in tacche, `Cadenza`, timecode), `film.rs` (`Film`, `Cosa` = `Titolo` `Serie` `Traccia` `Raccolta` `Ripresa` `Pezzo` `Passaggio` `Segno` `Effetto`, una riga per cosa, `gesto`/`disfa`/`applica`), `valori.rs` (`Par`, `Valori`, punti nel tempo, `Mappa` della velocità).
+- 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
+- 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».

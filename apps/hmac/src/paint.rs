@@ -35,7 +35,7 @@ macro_rules! colors { ($($n:literal $c:literal $a:literal;)*) => { more! { NSCol
 colors! {
     "blackColor" 0x000000 1.0; "whiteColor" 0xFFFFFF 1.0; "grayColor" 0x808080 1.0; "darkGrayColor" 0x555555 1.0; "lightGrayColor" 0xAAAAAA 1.0; "redColor" 0xFF0000 1.0; "greenColor" 0x00FF00 1.0; "blueColor" 0x0000FF 1.0; "cyanColor" 0x00FFFF 1.0; "yellowColor" 0xFFFF00 1.0; "magentaColor" 0xFF00FF 1.0; "orangeColor" 0xFF8000 1.0; "purpleColor" 0x800080 1.0; "brownColor" 0x996633 1.0; "clearColor" 0x000000 0.0;
     "controlTextColor" 0x0D1B2E 1.0; "labelColor" 0x0D1B2E 1.0; "textColor" 0x0D1B2E 1.0; "windowFrameTextColor" 0x0D1B2E 1.0; "headerTextColor" 0x0D1B2E 1.0; "selectedTextColor" 0x0D1B2E 1.0; "selectedControlTextColor" 0x0D1B2E 1.0; "unemphasizedSelectedTextColor" 0x0D1B2E 1.0; "secondaryLabelColor" 0x505966 1.0; "tertiaryLabelColor" 0x636A75 1.0; "placeholderTextColor" 0x636A75 1.0; "quaternaryLabelColor" 0xA6A9AD 1.0; "disabledControlTextColor" 0xA6A9AD 1.0;
-    "windowBackgroundColor" 0xFFFCF7 1.0; "controlColor" 0xFFFCF7 1.0; "underPageBackgroundColor" 0xF2ECE4 1.0; "headerColor" 0xF2ECE4 1.0; "unemphasizedSelectedContentBackgroundColor" 0xE0DFDD 1.0; "unemphasizedSelectedTextBackgroundColor" 0xE0DFDD 1.0; "textBackgroundColor" 0xFFFFFF 1.0; "controlBackgroundColor" 0xFFFFFF 1.0; "gridColor" 0xE0DFDD 1.0; "separatorColor" 0xE0DFDD 1.0; "scrollBarColor" 0xF2ECE4 1.0; "windowFrameColor" 0xE0DFDD 1.0;
+    "windowBackgroundColor" 0xFFFCF7 1.0; "controlColor" 0xFFFCF7 1.0; "underPageBackgroundColor" 0xF2ECE4 1.0; "headerColor" 0x848990 1.0; "unemphasizedSelectedContentBackgroundColor" 0xE0DFDD 1.0; "unemphasizedSelectedTextBackgroundColor" 0xE0DFDD 1.0; "textBackgroundColor" 0xFFFFFF 1.0; "controlBackgroundColor" 0xFFFFFF 1.0; "gridColor" 0xE0DFDD 1.0; "separatorColor" 0xE0DFDD 1.0; "scrollBarColor" 0xF2ECE4 1.0; "windowFrameColor" 0xE0DFDD 1.0;
     "controlAccentColor" 0x2B59E8 1.0; "selectedContentBackgroundColor" 0x2B59E8 1.0; "alternateSelectedControlColor" 0x2B59E8 1.0; "selectedMenuItemColor" 0x2B59E8 1.0; "linkColor" 0x2B59E8 1.0; "keyboardFocusIndicatorColor" 0x2B59E8 0.5; "selectedControlColor" 0xC8D5FA 1.0; "selectedTextBackgroundColor" 0xC8D5FA 1.0; "alternateSelectedControlTextColor" 0xFFFFFF 1.0; "selectedMenuItemTextColor" 0xFFFFFF 1.0; "highlightColor" 0xFFFFFF 1.0; "findHighlightColor" 0xEFCE8C 1.0; "shadowColor" 0x000000 1.0; "knobColor" 0x848990 1.0; "controlHighlightColor" 0xFFFFFF 1.0; "controlLightHighlightColor" 0xFFFFFF 1.0; "controlShadowColor" 0x848990 1.0; "controlDarkShadowColor" 0x505966 1.0;
     "systemRedColor" 0xC03A20 1.0; "systemOrangeColor" 0xC97C14 1.0; "systemYellowColor" 0xD9A441 1.0; "systemGreenColor" 0x208F5A 1.0; "systemMintColor" 0x0F7768 1.0; "systemTealColor" 0x0F7768 1.0; "systemCyanColor" 0x33C8F5 1.0; "systemBlueColor" 0x2B59E8 1.0; "systemIndigoColor" 0x2B6FD8 1.0; "systemPurpleColor" 0x7653D6 1.0; "systemPinkColor" 0xC03A20 1.0; "systemBrownColor" 0xB8955A 1.0; "systemGrayColor" 0x848990 1.0;
 }
@@ -120,8 +120,11 @@ class! { NSParagraphStyle: NSObject, 6;
     - "copyWithZone:"(o, _z: usize) -> Ref { let n = notes::new(&NSMutableParagraphStyle); for i in 1..=6 { coll::write(n, i, field(o, i)); } n } - "mutableCopyWithZone:"(o, _z: usize) -> Ref { send!(o, "copy") }
 }
 class! { NSMutableParagraphStyle: NSParagraphStyle, 0; - "setAlignment:"(o, a: usize) { coll::write(o, 1, a) } - "setLineBreakMode:"(o, a: usize) { coll::write(o, 2, a) } - "setLineSpacing:"(o, a: f64) { coll::write(o, 3, a.to_bits() as usize) } - "setParagraphSpacing:"(o, a: f64) { coll::write(o, 4, a.to_bits() as usize) } - "setHeadIndent:"(o, a: f64) { coll::write(o, 5, a.to_bits() as usize) } - "setFirstLineHeadIndent:"(o, a: f64) { coll::write(o, 6, a.to_bits() as usize) } - "setTailIndent:"(_o, _a: f64) {} - "setTabStops:"(_o, _a: Ref) {} - "setMinimumLineHeight:"(_o, _a: f64) {} - "setMaximumLineHeight:"(_o, _a: f64) {} - "setBaseWritingDirection:"(_o, _a: isize) {} - "setLineHeightMultiple:"(_o, _a: f64) {} - "setDefaultTabInterval:"(_o, _a: f64) {} }
+data! { NSBlack: f64 = 0.0; NSDarkGray: f64 = 1.0 / 3.0; NSLightGray: f64 = 2.0 / 3.0; NSWhite: f64 = 1.0; }
 c! {
     fn NSRectFill(r: Rect) { NSRectFillUsingOperation(r, 1) } fn NSRectFillUsingOperation(r: Rect, k: usize) { let c = here(); quartz::CGContextSaveGState(c); quartz::CGContextSetBlendMode(c, mode(k)); quartz::CGContextFillRect(c, r); quartz::CGContextRestoreGState(c) } fn NSRectFillList(r: *const Rect, n: isize) { for i in 0..n { NSRectFill(*r.offset(i)) } } fn NSRectFillListWithColors(r: *const Rect, k: *const Ref, n: isize) { for i in 0..n { send!(*k.offset(i), "setFill" => ()); NSRectFill(*r.offset(i)) } }
+    fn NSDrawThreePartImage(r: Rect, a: Ref, b: Ref, c: Ref, down: bool, k: usize, alpha: f64, flip: bool) { three(r, [a, b, c], down, k, alpha, flip) }
+    fn NSDisableScreenUpdates() {} fn NSEnableScreenUpdates() {}
     fn NSEraseRect(r: Rect) { send!(named("whiteColor", 0xFFFFFF, 1.0), "setFill" => ()); NSRectFill(r) } fn NSFrameRect(r: Rect) { NSFrameRectWithWidth(r, 1.0) } fn NSFrameRectWithWidth(r: Rect, w: f64) { for k in [rect(r.at.x, r.at.y, r.size.w, w), rect(r.at.x, r.top() - w, r.size.w, w), rect(r.at.x, r.at.y, w, r.size.h), rect(r.right() - w, r.at.y, w, r.size.h)] { NSRectFill(k) } } fn NSFrameRectWithWidthUsingOperation(r: Rect, w: f64, _k: usize) { NSFrameRectWithWidth(r, w) }
     fn NSRectClip(r: Rect) { quartz::CGContextClipToRect(here(), r) } fn NSRectClipList(r: *const Rect, n: isize) { quartz::CGContextClipToRects(here(), r, n.max(0) as usize) } fn NSDrawWindowBackground(r: Rect) { send!(named("windowBackgroundColor", 0xFFFCF7, 1.0), "setFill" => ()); NSRectFill(r) } fn NSSetFocusRingStyle(_k: usize) {}
     fn NSBestDepth(_n: Ref, _s: isize, _p: isize, _l: bool, _e: *mut bool) -> i32 { 520 } fn NSBitsPerSampleFromDepth(_d: i32) -> isize { 8 } fn NSBitsPerPixelFromDepth(_d: i32) -> isize { 24 } fn NSColorSpaceFromDepth(_d: i32) -> Ref { NSCalibratedRGBColorSpace as *const _ as Ref } fn NSPlanarFromDepth(_d: i32) -> bool { false } fn NSNumberOfColorComponents(n: Ref) -> isize { let t = string(n); if t.contains("White") { 1 } else if t.contains("CMYK") { 4 } else { 3 } }
@@ -132,6 +135,10 @@ class! { NSGradient: NSObject, 1 dies die1;
     - "drawInRect:angle:"(o, r: Rect, a: f64) { let c = here(); quartz::CGContextSaveGState(c); quartz::CGContextClipToRect(c, r); let (s, k) = libm::sincos(a.to_radians()); let (mx, my) = (r.at.x + r.size.w / 2.0, r.at.y + r.size.h / 2.0); let l = (r.size.w * k.abs() + r.size.h * s.abs()) / 2.0; quartz::CGContextDrawLinearGradient(c, field(o, 1), Point { x: mx - k * l, y: my - s * l }, Point { x: mx + k * l, y: my + s * l }, 3); quartz::CGContextRestoreGState(c) }
     - "drawInBezierPath:angle:"(o, p: Ref, a: f64) { let c = here(); quartz::CGContextSaveGState(c); send!(p, "addClip" => ()); let r = quartz::CGPathGetBoundingBox(field(p, 1)); send!(o, "drawInRect:angle:", r, a => ()); quartz::CGContextRestoreGState(c) } - "drawFromPoint:toPoint:options:"(o, a: Point, b: Point, k: usize) { quartz::CGContextDrawLinearGradient(here(), field(o, 1), a, b, k as u32) }
 }
+/// Colori e punti, uno dopo l'altro, fino al primo colore che manca.
+unsafe extern "C" fn v_gradient(o: Ref, _s: Sel, mut c: Ref, va: fmt::Va) -> Ref { let (mut v, mut at) = (Vec::new(), Vec::new()); while c != 0 { v.push(rgba(c)); at.push(fmt::real_arg(va, false)); c = fmt::next(va) as Ref; } if !v.is_empty() { coll::write(o, 1, quartz::blendings(&v, |i| at[i])); } o }
+variadic! { _hmac_gradient 3 v_gradient; }
+crate::found::loose! { NSGradient; - "initWithColorsAndLocations:" "@;Ref" _hmac_gradient; }
 unsafe extern "C" fn die1(o: Ref) { objc_release(field(o, 1)) }
 
 // I tracciati: un `CGPath`, e come si disegna la linea.
@@ -162,7 +169,7 @@ class! { NSAffineTransform: NSObject, 6;
 
 // Le immagini.
 /// La misura, i pezzi (`NSImageRep`), il nome, se è un disegno di sistema (si colora da sé), la tela mentre ci si disegna, il blocco che la disegna.
-#[derive(Default)] struct Pic { size: Size, reps: Vec<Ref>, name: Ref, template: bool, canvas: Ref, flip: bool, draw: usize }
+#[derive(Default)] struct Pic { size: Size, reps: Vec<Ref>, name: Ref, template: bool, canvas: Ref, flip: bool, draw: usize, caps: [f64; 4] }
 impl Drop for Pic { fn drop(&mut self) { unsafe { for &r in &self.reps { objc_release(r); } objc_release(self.name); objc_release(self.canvas); if self.draw != 0 { block::_Block_release(self.draw as *mut _); } } } }
 unsafe fn pic<'a>(o: Ref) -> &'a mut Pic { state::<Pic>(o, 1) }
 unsafe extern "C" fn gone_pic(o: Ref) { lose::<Pic>(o, 1) }
@@ -189,7 +196,7 @@ pub unsafe fn bits(o: Ref) -> Ref {
 unsafe fn add_rep(o: Ref, g: Ref) { let r = rep(g); pic(o).reps.push(r); let k = pic(o); if k.size.w == 0.0 { k.size = Size { w: quartz::CGImageGetWidth(g) as f64, h: quartz::CGImageGetHeight(g) as f64 }; } }
 /// Legge un file d'immagine: per ora PNG, ICNS e BMP (gli altri: `None`).
 pub unsafe fn decode(b: &[u8]) -> Option<Ref> { let (w, h, v) = shots::read(b)?; Some(picture(w, h, v)) }
-unsafe fn load(o: Ref, b: &[u8]) -> Ref { match decode(b) { Some(g) => { add_rep(o, g); objc_release(g); o } None => { objc_release(o); 0 } } }
+unsafe fn load(o: Ref, b: &[u8]) -> Ref { if b.starts_with(b"%PDF") { if let Some((s, g)) = pdf::page(b) { pic(o).size = s; add_rep(o, g); objc_release(g); return o; } } match decode(b) { Some(g) => { add_rep(o, g); objc_release(g); o } None => { objc_release(o); 0 } } }
 /// Un simbolo di sistema chiesto per nome. Se non lo conosciamo: un tondo quando `any`, che il programma ci conta, se no niente.
 unsafe fn symbol(n: &str, any: bool) -> Ref {
     let ring: &[i16] = &[1, 12, 384, 256, 367, 320, 320, 367, 256, 384, 192, 367, 145, 320, 128, 256, 145, 192, 192, 145, 256, 128, 320, 145, 367, 192];
@@ -209,7 +216,7 @@ class! { NSImage: NSObject, 1 dies gone_pic;
         let t = string(n);
         if let Some(e) = (*&raw const IMAGES).iter().find(|e| e.0 == t) { return e.1; }
         let p = folder::main_pack();
-        let find = |t: &str| ["png", "icns", "tiff", "jpg", "bmp"].iter().find_map(|x| { let r = send!(p, "pathForResource:ofType:", words(t), words(x)); (r != 0).then(|| string(r)) });
+        let find = |t: &str| ["png", "icns", "pdf", "tiff", "jpg", "bmp"].iter().find_map(|x| { let r = send!(p, "pathForResource:ofType:", words(t), words(x)); (r != 0).then(|| string(r)) });
         // L'icona del programma sta nel suo `Info.plist`.
         let f = if t == "NSApplicationIcon" { let i = send!(p, "objectForInfoDictionaryKey:", words("CFBundleIconFile")); if i == 0 { None } else { find(string(i).trim_end_matches(".icns")) } } else { find(&t).or_else(|| find(found::cut_ext(&t).0)) };
         if f.is_none() {
@@ -231,12 +238,12 @@ class! { NSImage: NSObject, 1 dies gone_pic;
     + "imageWithSize:flipped:drawingHandler:"(_c, s: Size, f: bool, b: usize) -> Ref { let o = auto(notes::new(&NSImage)); let p = pic(o); (p.size, p.flip, p.draw) = (s, f, block::_Block_copy(b as *mut _) as usize); o } + "imageWithSystemSymbolName:accessibilityDescription:"(_c, n: Ref, _d: Ref) -> Ref { symbol(&string(n), true) } + "imageWithSystemSymbolName:variableValue:accessibilityDescription:"(_c, n: Ref, _v: f64, _d: Ref) -> Ref { symbol(&string(n), true) } + "imageWithSymbolName:bundle:variableValue:"(_c, n: Ref, _b: Ref, _v: f64) -> Ref { symbol(&string(n), true) } - "imageWithSymbolConfiguration:"(o, _k: Ref) -> Ref { o } + "imageTypes"(_c) -> Ref { listing([words("public.png"), words("com.apple.icns"), words("com.microsoft.bmp")]) } + "imageFileTypes"(_c) -> Ref { listing([words("png"), words("icns"), words("bmp")]) } + "imageUnfilteredTypes"(c) -> Ref { send!(c, "imageTypes") } + "canInitWithPasteboard:"(_c, _p: Ref) -> bool { false }
     - "init"(o) -> Ref { pic(o); o } - "initWithSize:"(o, s: Size) -> Ref { pic(o).size = s; o } - "initWithCGImage:size:"(o, g: Ref, s: Size) -> Ref { pic(o).size = s; if g != 0 { add_rep(o, g); } o } - "initWithData:"(o, d: Ref) -> Ref { load(o, data(d)) } - "initWithContentsOfFile:"(o, p: Ref) -> Ref { match folder::slurp(&string(p)) { Ok(b) => load(o, &b), Err(_) => { objc_release(o); 0 } } } - "initByReferencingFile:"(o, p: Ref) -> Ref { send!(o, "initWithContentsOfFile:", p) } - "initWithContentsOfURL:"(o, u: Ref) -> Ref { send!(o, "initWithContentsOfFile:", send!(u, "path")) } - "initWithPasteboard:"(o, _p: Ref) -> Ref { objc_release(o); 0 }
     - "size"(o) -> Size { pic(o).size } - "setSize:"(o, s: Size) { pic(o).size = s } - "isTemplate"(o) -> bool { pic(o).template } - "setTemplate:"(o, t: bool) { pic(o).template = t } - "name"(o) -> Ref { pic(o).name } - "setName:"(o, n: Ref) -> bool { objc_storeStrong(&mut pic(o).name, n); if n != 0 { (*&raw mut IMAGES).push((string(n), objc_retain(o))); } true } - "representations"(o) -> Ref { listing(pic(o).reps.iter().copied()) } - "addRepresentation:"(o, r: Ref) { pic(o).reps.push(objc_retain(r)); if pic(o).size.w == 0.0 { pic(o).size = send!(r, "size" => Size); } } - "addRepresentations:"(o, l: Ref) { for r in things(l) { send!(o, "addRepresentation:", r => ()) } } - "removeRepresentation:"(o, r: Ref) { if let Some(i) = pic(o).reps.iter().position(|x| *x == r) { objc_release(pic(o).reps.remove(i)); } } - "bestRepresentationForRect:context:hints:"(o, _r: Rect, _c: Ref, _h: Ref) -> Ref { bits(o); pic(o).reps.last().copied().unwrap_or(0) }
-    - "isValid"(o) -> bool { bits(o) != 0 || pic(o).size.w > 0.0 } - "isFlipped"(o) -> bool { pic(o).flip } - "setFlipped:"(o, f: bool) { pic(o).flip = f } - "setCacheMode:"(_o, _m: usize) {} - "setScalesWhenResized:"(_o, _m: bool) {} - "setMatchesOnMultipleResolution:"(_o, _m: bool) {} - "setAccessibilityDescription:"(_o, _d: Ref) {} - "accessibilityDescription"(_o) -> Ref { 0 } - "recache"(_o) {} - "alignmentRect"(o) -> Rect { let s = pic(o).size; rect(0.0, 0.0, s.w, s.h) } - "setAlignmentRect:"(_o, _r: Rect) {} - "capInsets"(_o) -> [f64; 4] { [0.0; 4] } - "delegate"(_o) -> Ref { 0 } - "setDelegate:"(_o, _d: Ref) {}
+    - "isValid"(o) -> bool { bits(o) != 0 || pic(o).size.w > 0.0 } - "isFlipped"(o) -> bool { pic(o).flip } - "setFlipped:"(o, f: bool) { pic(o).flip = f } - "setCacheMode:"(_o, _m: usize) {} - "capInsets"(o) -> [f64; 4] { pic(o).caps } - "setCapInsets:"(o, c: Rect) { pic(o).caps = [c.at.x, c.at.y, c.size.w, c.size.h] } - "setResizingMode:"(_o, _m: isize) {} - "resizingMode"(_o) -> isize { 1 } - "setScalesWhenResized:"(_o, _m: bool) {} - "setMatchesOnMultipleResolution:"(_o, _m: bool) {} - "setAccessibilityDescription:"(_o, _d: Ref) {} - "accessibilityDescription"(_o) -> Ref { 0 } - "recache"(_o) {} - "alignmentRect"(o) -> Rect { let s = pic(o).size; rect(0.0, 0.0, s.w, s.h) } - "setAlignmentRect:"(_o, _r: Rect) {} - "delegate"(_o) -> Ref { 0 } - "setDelegate:"(_o, _d: Ref) {}
     - "TIFFRepresentation"(o) -> Ref { let g = bits(o); if g == 0 { 0 } else { auto(made(Data(shots::png(g)))) } } - "CGImageForProposedRect:context:hints:"(o, _r: usize, _c: Ref, _h: Ref) -> Ref { bits(o) } - "layerContentsForContentsScale:"(o, _s: f64) -> Ref { bits(o) } - "recommendedLayerContentsScale:"(_o, s: f64) -> f64 { s }
     - "lockFocus"(o) { let p = pic(o); let (w, h) = (libm::ceil(p.size.w).max(1.0) as usize, libm::ceil(p.size.h).max(1.0) as usize); let g = bits(o); let c = sheet(core::ptr::null_mut(), w, h); if g != 0 { quartz::CGContextDrawImage(c, rect(0.0, 0.0, w as f64, h as f64), g); } objc_release(core::mem::replace(&mut p.canvas, c)); (*&raw mut OLD).push(objc_retain(NOW)); objc_storeStrong(&raw mut NOW, send!(&raw const NSGraphicsContext as Ref, "graphicsContextWithCGContext:flipped:", c, false)); } - "lockFocusFlipped:"(o, _f: bool) { send!(o, "lockFocus" => ()) }
     - "unlockFocus"(o) { let p = pic(o); if p.canvas == 0 { return; } for r in p.reps.drain(..) { objc_release(r); } let g = quartz::CGBitmapContextCreateImage(p.canvas); objc_release(core::mem::take(&mut p.canvas)); add_rep(o, g); objc_release(g); if let Some(g) = (*&raw mut OLD).pop() { objc_storeStrong(&raw mut NOW, g); objc_release(g); } }
     - "drawInRect:fromRect:operation:fraction:respectFlipped:hints:"(o, r: Rect, from: Rect, k: usize, a: f64, f: bool, _h: Ref) { draw(o, r, from, k, a, f && flipped()) } - "drawInRect:fromRect:operation:fraction:"(o, r: Rect, from: Rect, k: usize, a: f64) { draw(o, r, from, k, a, false) } - "drawInRect:"(o, r: Rect) { draw(o, r, rect(0.0, 0.0, 0.0, 0.0), 2, 1.0, flipped()) } - "drawAtPoint:fromRect:operation:fraction:"(o, p: Point, from: Rect, k: usize, a: f64) { let s = if from.size.w > 0.0 { from.size } else { pic(o).size }; draw(o, Rect { at: p, size: s }, from, k, a, false) } - "compositeToPoint:operation:"(o, p: Point, k: usize) { draw(o, Rect { at: p, size: pic(o).size }, rect(0.0, 0.0, 0.0, 0.0), k, 1.0, flipped()) } - "drawRepresentation:inRect:"(o, _r: Ref, r: Rect) -> bool { draw(o, r, rect(0.0, 0.0, 0.0, 0.0), 2, 1.0, false); true }
-    - "copyWithZone:"(o, _z: usize) -> Ref { let n = notes::new(&NSImage); let (a, b) = (pic(n), pic(o)); (a.size, a.template, a.flip) = (b.size, b.template, b.flip); a.reps = b.reps.iter().map(|&r| objc_retain(r)).collect(); if b.draw != 0 { a.draw = block::_Block_copy(b.draw as *mut _) as usize; } n }
+    - "copyWithZone:"(o, _z: usize) -> Ref { let n = notes::new(&NSImage); let (a, b) = (pic(n), pic(o)); (a.size, a.template, a.flip, a.caps) = (b.size, b.template, b.flip, b.caps); a.reps = b.reps.iter().map(|&r| objc_retain(r)).collect(); if b.draw != 0 { a.draw = block::_Block_copy(b.draw as *mut _) as usize; } n }
 }
 /// Disegna la parte `from` (vuota: tutta) in `r`; `flip` la tiene dritta dove le y vanno in giù.
 unsafe fn draw(o: Ref, r: Rect, from: Rect, k: usize, a: f64, flip: bool) {
@@ -248,8 +255,30 @@ unsafe fn draw(o: Ref, r: Rect, from: Rect, k: usize, a: f64, flip: bool) {
     c.save();
     quartz::CGContextSetBlendMode(here(), mode(k));
     if a < 1.0 { quartz::CGContextSetAlpha(here(), a); }
-    c.image(r, i, f, flip);
+    let p = pic(o).caps;
+    if from.void() && p != [0.0; 4] {
+        // I bordi tengono la loro misura, si allunga il mezzo: nove pezzi, contati dall'alto a sinistra.
+        let cuts = |a: f64, z: f64, all: f64| [0.0, a, (all - z).max(a), all];
+        let (x, y, dx, dy) = (cuts(p[1], p[3], s.w), cuts(p[0], p[2], s.h), cuts(p[1], p[3], r.size.w), cuts(p[0], p[2], r.size.h));
+        for n in 0..9 {
+            let (a, b) = (n % 3, n / 3);
+            let (w, h) = (dx[a + 1] - dx[a], dy[b + 1] - dy[b]);
+            let to = rect(r.at.x + dx[a], if flip { r.at.y + dy[b] } else { r.top() - dy[b + 1] }, w, h);
+            let of = rect(x[a] * kx, y[b] * ky, (x[a + 1] - x[a]) * kx, (y[b + 1] - y[b]) * ky);
+            if !to.void() && !of.void() { c.image(to, i, of, flip); }
+        }
+    } else { c.image(r, i, f, flip); }
     c.back();
+}
+/// Tre immagini in fila (o in colonna): i capi come sono, quella di mezzo allungata.
+unsafe fn three(r: Rect, v: [Ref; 3], down: bool, k: usize, a: f64, flip: bool) {
+    let long = |o: Ref| if o == 0 { 0.0 } else if down { pic(o).size.h } else { pic(o).size.w };
+    let (s, e, all) = (long(v[0]), long(v[2]), if down { r.size.h } else { r.size.w });
+    for (o, at, n) in [(v[0], 0.0, s), (v[1], s, all - s - e), (v[2], all - e, e)] {
+        if o == 0 || n <= 0.0 { continue; }
+        let to = if down { rect(r.at.x, if flip { r.at.y + at } else { r.top() - at - n }, r.size.w, n) } else { rect(r.at.x + at, r.at.y, n, r.size.h) };
+        draw(o, to, rect(0.0, 0.0, 0.0, 0.0), k, a, flip);
+    }
 }
 /// Un `NSBitmapImageRep`: l'immagine (1), o la tela (2) se il programma ci scrive. L'immagine si rifà
 /// dalla tela solo se i punti sono cambiati (3, la loro impronta): chi disegna può farlo a pezzi, mentre già si vede.

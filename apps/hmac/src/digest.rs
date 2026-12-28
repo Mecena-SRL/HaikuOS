@@ -114,17 +114,49 @@ digests! {
     CC_SHA384_Init CC_SHA384_Update CC_SHA384_Final CC_SHA384 sha512 u64, 8 128 16 48 to_be_bytes H[1];
     CC_SHA512_Init CC_SHA512_Update CC_SHA512_Final CC_SHA512 sha512 u64, 8 128 16 64 to_be_bytes H[0];
 }
+/// Un'impronta con la chiave (HMAC) a metà, nei 384 byte che il Mac le dà: il conto, la chiave per la fine, il tipo.
+#[repr(C)]
+struct Keyed { sum: [u64; 25], key: [u8; 128], kind: u32 }
+type Steps = (unsafe extern "C" fn(*mut u64) -> i32, unsafe extern "C" fn(*mut u64, *const u8, u32) -> i32, unsafe extern "C" fn(*mut u8, *mut u64) -> i32, usize, usize);
+unsafe fn steps(kind: u32) -> Steps {
+    macro_rules! of { ($i:ident $u:ident $f:ident $b:literal $o:literal) => { (core::mem::transmute($i as *const ()), core::mem::transmute($u as *const ()), core::mem::transmute($f as *const ()), $b, $o) } }
+    match kind { 0 => of!(CC_SHA1_Init CC_SHA1_Update CC_SHA1_Final 64 20), 1 => of!(CC_MD5_Init CC_MD5_Update CC_MD5_Final 64 16), 2 => of!(CC_SHA256_Init CC_SHA256_Update CC_SHA256_Final 64 32), 3 => of!(CC_SHA384_Init CC_SHA384_Update CC_SHA384_Final 128 48), 4 => of!(CC_SHA512_Init CC_SHA512_Update CC_SHA512_Final 128 64), _ => of!(CC_SHA224_Init CC_SHA224_Update CC_SHA224_Final 64 28) }
+}
 c! {
-    fn CCHmac(kind: u32, key: *const u8, n: usize, p: *const u8, len: usize, o: *mut u8) {
-        type One = unsafe extern "C" fn(*const u8, u32, *mut u8) -> *mut u8;
-        let (f, block, out): (One, usize, usize) = match kind { 0 => (CC_SHA1, 64, 20), 1 => (CC_MD5, 64, 16), 2 => (CC_SHA256, 64, 32), 3 => (CC_SHA384, 128, 48), 4 => (CC_SHA512, 128, 64), _ => (CC_SHA224, 64, 28) };
+    fn CCHmacInit(h: *mut Keyed, kind: u32, key: *const u8, n: usize) {
+        let (h, (init, more, last, block, _)) = (&mut *h, steps(kind));
         let mut k = [0u8; 128];
-        if n > block { f(key, n as u32, k.as_mut_ptr()); } else { core::ptr::copy_nonoverlapping(key, k.as_mut_ptr(), n); }
-        let with = |x: u8, b: &[u8]| k[..block].iter().map(|c| c ^ x).chain(b.iter().copied()).collect::<alloc::vec::Vec<u8>>();
-        let inner = with(0x36, if len == 0 { &[] } else { core::slice::from_raw_parts(p, len) });
-        let mut h = [0u8; 64];
-        f(inner.as_ptr(), inner.len() as u32, h.as_mut_ptr());
-        let outer = with(0x5C, &h[..out]);
-        f(outer.as_ptr(), outer.len() as u32, o);
+        init(h.sum.as_mut_ptr());
+        if n > block { more(h.sum.as_mut_ptr(), key, n as u32); last(k.as_mut_ptr(), h.sum.as_mut_ptr()); init(h.sum.as_mut_ptr()); } else if n > 0 { core::ptr::copy_nonoverlapping(key, k.as_mut_ptr(), n); }
+        more(h.sum.as_mut_ptr(), k.map(|c| c ^ 0x36).as_ptr(), block as u32);
+        (h.key, h.kind) = (k.map(|c| c ^ 0x5C), kind);
+    }
+    fn CCHmacUpdate(h: *mut Keyed, p: *const u8, n: usize) { steps((*h).kind).1((&raw mut (*h).sum).cast(), p, n as u32); }
+    fn CCHmacFinal(h: *mut Keyed, o: *mut u8) {
+        let (h, (init, more, last, block, out)) = (&mut *h, steps((*h).kind));
+        let (mut half, s) = ([0u8; 64], h.sum.as_mut_ptr());
+        last(half.as_mut_ptr(), s); init(s); more(s, h.key.as_ptr(), block as u32); more(s, half.as_ptr(), out as u32); last(o, s);
+    }
+    fn CCHmac(kind: u32, key: *const u8, n: usize, p: *const u8, len: usize, o: *mut u8) {
+        let mut h = Keyed { sum: [0; 25], key: [0; 128], kind };
+        CCHmacInit(&mut h, kind, key, n); CCHmacUpdate(&mut h, p, len); CCHmacFinal(&mut h, o);
+    }
+    // PBKDF2: una chiave da una password, ripetendo l'impronta `rounds` volte.
+    fn CCKeyDerivationPBKDF(_how: u32, pass: *const u8, np: usize, salt: *const u8, ns: usize, prf: u32, rounds: u32, o: *mut u8, n: usize) -> i32 {
+        if !(1..6).contains(&prf) || rounds == 0 { return -4300; }
+        let kind = [0, 0, 5, 2, 3, 4][prf as usize];
+        let mut start = Keyed { sum: [0; 25], key: [0; 128], kind };
+        CCHmacInit(&mut start, kind, pass, np);
+        for (i, part) in core::slice::from_raw_parts_mut(o, n).chunks_mut(steps(kind).4).enumerate() {
+            let (mut u, mut all) = ([0u8; 64], [0u8; 64]);
+            for r in 0..rounds {
+                let mut h = Keyed { sum: start.sum, key: start.key, kind };
+                if r == 0 { CCHmacUpdate(&mut h, salt, ns); CCHmacUpdate(&mut h, (i as u32 + 1).to_be_bytes().as_ptr(), 4); } else { CCHmacUpdate(&mut h, u.as_ptr(), steps(kind).4); }
+                CCHmacFinal(&mut h, u.as_mut_ptr());
+                for (a, b) in all.iter_mut().zip(u) { *a ^= b; }
+            }
+            part.copy_from_slice(&all[..part.len()]);
+        }
+        0
     }
 }
