@@ -25,4 +25,4 @@
 | | `picasso` | `mec rlc rlc_am4` | uguale (`mec` è quello di `raven`) |
 
 - Rifare un archivio, da una cartella coi file già rinominati: `tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 --sort=name -cf - vega/*.bin | xz --format=lzma --lzma1=preset=9e,lc=0,lp=2,pb=2 > vega.tar.lzma`.
-- Misure e impronte (BLAKE2s-256) stanno in `x86/kernel/src/fwbox.rs`; le confronta la prova `firmware_veri` di `gpudrv/tests/amd.rs`, che apre gli archivi come il kernel.
+- Misure e impronte (BLAKE2s-256) stanno in `x86/kernel/src/fwbox.rs`; le confronta `gpudrv/tests/firmware`, che apre gli archivi come il kernel.

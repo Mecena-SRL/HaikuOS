@@ -14,7 +14,7 @@ const SIZE: usize = if cfg!(feature = "heap-enorme") {
     48 << 20
 } else if cfg!(feature = "heap-largo") {
     8 << 20
-} else if cfg!(feature = "heap-huge") {
+} else if cfg!(all(feature = "heap-huge", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
     4 * 1024 * 1024
 } else if cfg!(feature = "heap-big") {
     1024 * 1024

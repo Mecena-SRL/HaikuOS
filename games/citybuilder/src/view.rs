@@ -1,6 +1,11 @@
 //! Rendering vettoriale: mappa isometrica di poligoni, edifici come figure vettoriali, HUD e menu
 //! con testo vettoriale (`gui::vfont`). Legge soltanto lo stato di `Game`; nessuna immagine di base.
 
+#[cfg(target_os = "none")]
+use crate::mate::Mate as _;
+use alloc::format;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 use crate::menu::Screen;
 use crate::raster::{rgb, Frame, Rgb};
 use crate::{Building, Game, Terrain};
@@ -350,6 +355,17 @@ pub fn level_region(mw: usize, mh: usize, level: u8, x: usize, y: usize) -> (f32
         if py < ym { y1 = ym } else { y0 = ym }
     }
     (x0, y0, x1, y1)
+}
+
+/// La casella della mappa sotto il punto (`px`, `py`) di una vista intera `w`×`h`.
+pub fn casella(g: &Game, w: usize, h: usize, px: f32, py: f32) -> Option<(usize, usize)> {
+    let (mw, mh) = (g.map.w as f32, g.map.h as f32);
+    let (wf, scene) = (w as f32, h as f32 - (h as f32 * 0.15).round());
+    let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96;
+    let u = (px - wf / 2.0) / (tw / 2.0) + mw / 2.0 - mh / 2.0;
+    let v = (py - scene / 2.0) / (tw / 4.0) + (mw + mh) / 2.0;
+    let (x, y) = ((u + v) / 2.0, (v - u) / 2.0);
+    (x >= 0.0 && y >= 0.0 && x < mw && y < mh).then(|| (x as usize, y as usize))
 }
 
 /// Vista di una regione della mappa (in coordinate di tessera) riempita sullo schermo.
