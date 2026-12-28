@@ -155,6 +155,8 @@ struct Seat {
 struct Stream {
     id: u32,
     app: u16,
+    /// Per chi suona: vedi `whose`.
+    who: u8,
     /// Dove vuole stare. Se la porta non c'è più va su quella normale, e quando torna ci torna.
     to: To,
     input: bool,
@@ -557,7 +559,7 @@ impl Engine {
         }
         let seat = self.seat(dev, cfg)?;
         self.next += 1;
-        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, calm: false, tap: None, frames: 0, starved: 0, fed: false, done: false });
+        self.streams.push(Stream { id: self.next, app, who: app as u8, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, calm: false, tap: None, frames: 0, starved: 0, fed: false, done: false });
         Ok(self.next)
     }
 
@@ -615,6 +617,19 @@ impl Engine {
                 self.detach(from);
             }
         }
+    }
+
+    /// Il suono `id` è per `who`, un numero di chi tiene i conti del tempo (di suo, quello dell'app).
+    pub fn own(&mut self, id: u32, who: u8) {
+        if let Some(s) = self.stream(id) {
+            s.who = who;
+        }
+    }
+
+    /// Per chi lavora il giro adesso: chi suona, se è uno solo; se no 0, il sistema.
+    pub fn whose(&self) -> u8 {
+        let mut v = self.streams.iter().filter(|s| !s.still()).map(|s| s.who);
+        v.next().filter(|&a| v.all(|b| b == a)).unwrap_or(0)
     }
 
     /// Volume di un suono, Q16 (`UNITY` = com'è).

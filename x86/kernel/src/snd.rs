@@ -14,7 +14,7 @@ use haudio::fmt::Fmt;
 use haudio::hal::{Card, Config};
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
-use haiku_desk::misure::{conto, luogo, qui};
+use haiku_desk::misure::{chi, conto, luogo, qui};
 use haiku_desk::suono::{Cosa, Fonte, Voce};
 
 use crate::smp::{self, POOL};
@@ -151,7 +151,9 @@ fn turn(e: &mut Engine) {
     let t0 = timer::now_ns();
     let last = LAST.swap(t0, Relaxed);
     let dt = if last == 0 { 1000 } else { t0.saturating_sub(last) / 1000 };
+    let conto = conto(e.whose(), luogo::MK_AUDIO);
     e.tick(dt);
+    drop(conto);
     let ns = timer::now_ns() - t0;
     TURNS.fetch_add(1, Relaxed);
     SPENT.fetch_add(ns, Relaxed);
@@ -280,6 +282,13 @@ pub fn wake() {
     BUSY.store(false, Relaxed); // da `sleep`
 }
 
+/// Un suono del sistema, per conto di chi lo chiede (`Engine::whose`).
+pub fn attach(e: &mut Engine, to: To, cfg: Config, src: Source) -> Option<u32> {
+    let id = e.attach(SYSTEM, to, cfg, src).ok()?;
+    e.own(id, chi());
+    Some(id)
+}
+
 /// Un'uscita per chi disegna e suona nello stesso ciclo (voce del lettore, Studio): stereo a 16 bit.
 /// Tiene nel tubo quanto basta per la pausa più lunga di recente fra due `pump`.
 pub struct Out {
@@ -295,7 +304,7 @@ impl Out {
     pub fn new() -> Option<Out> {
         let pipe = Pipe::new(RATE as usize * 4);
         let src = Source::Pipe(pipe.clone());
-        let id = with(|e| e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S16), src).ok())??;
+        let id = with(|e| attach(e, To::Out, Config::new(RATE, 2, Fmt::S16), src))??;
         Some(Out { id, pipe, pcm: Vec::new(), last: timer::now_us(), pause: 40_000 })
     }
 
@@ -412,6 +421,7 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
             let cfg = Config::new(hz, 2, Fmt::S32);
             let id = with(|e| {
                 let id = if ear { e.monitor(SYSTEM, To::In, To::Out, cfg, by) } else { e.attach(SYSTEM, To::Out, cfg, Source::Live(by)) }.ok()?;
+                e.own(id, chi());
                 if !ear {
                     e.listen(SYSTEM, None, Ear::Live(id)).ok();
                 }
@@ -424,7 +434,7 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
         Cosa::Ascolta(hz) => {
             let cfg = Config::new(hz, 2, Fmt::S32);
             let pipe = Pipe::new((hz as usize * cfg.frame() * 3 / 2).min(1 << 20));
-            let id = with(|e| e.attach(SYSTEM, To::In, cfg, Source::Pipe(pipe.clone())).ok())??;
+            let id = with(|e| attach(e, To::In, cfg, Source::Pipe(pipe.clone())))??;
             Some(Box::new(Taken { id, pipe, lost: 0 }))
         }
     }
@@ -518,7 +528,7 @@ fn tape(hz: u32, ch: u8, src: Option<Box<dyn Fonte>>) -> Option<Tape> {
     let ahead = if src.is_none() { hz } else if smp::online(1) { hz / 24 } else { hz / 6 };
     let pipe = Pipe::new((ahead as usize * cfg.frame()).min(1 << 19));
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, cfg, Source::Pipe(pipe.clone())).ok()?;
+        let id = attach(e, To::Out, cfg, Source::Pipe(pipe.clone()))?;
         e.calm(id);
         Some(id)
     })??;

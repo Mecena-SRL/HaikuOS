@@ -16,6 +16,16 @@ impl Win {
 }
 
 impl Desk {
+    /// Per chi suona il lettore del sistema: la finestra dell'app che ha avviato il brano.
+    pub(super) fn suona_per(&self) -> u8 {
+        let sua = |w: &&Win| match (w.app.guscio(), self.media.chi) {
+            (Guscio::Nativo(p), Some(chi)) => p == chi,
+            (g, None) => !matches!(g, Guscio::Nativo(_)) && w.app.kind() == AppKind::Music,
+            _ => false,
+        };
+        self.wins.iter().find(sua).filter(|_| self.media.track.is_some()).map_or(0, |w| w.posto.0)
+    }
+
     pub(super) fn conti(&self, g: &Ganci, o: &mut String) {
         for (i, w) in self.wins.iter().enumerate() {
             let k = w.app.kind();

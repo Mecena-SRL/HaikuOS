@@ -26,6 +26,9 @@ percentuali di app, servizi e microkernel sono di **tutto** il computer.
 Niente campioni: la somma dei conti è il tempo che i core hanno lavorato, e la prova lo controlla. Quello che non si misura è
 «–», mai un numero inventato.
 
+Il suono è di chi suona: il lettore del sistema e il giro del motore audio vanno sul conto dell'app che ha avviato il brano
+(`Engine::whose` in `haudio`); se suonano in più d'una, il giro resta al sistema.
+
 Per chi scrive codice:
 - lavoro nuovo in un luogo: `let _c = crate::misure::qui(luogo::RETE);` (per conto di chi c'è già) o `conto(chi, luogo)`,
   finché `_c` vive. Nella scrivania e nei file comuni ad altre macchine si usa `haiku_desk::misure`, che senza agganci non fa niente.

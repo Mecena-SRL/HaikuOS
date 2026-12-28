@@ -297,6 +297,7 @@ pub static GANCI: Ganci = Ganci {
         prima
     },
     rendi: |prima| drop(Conto(prima)),
+    chi,
     tempi,
     azzera,
     isolata,

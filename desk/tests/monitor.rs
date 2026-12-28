@@ -29,6 +29,7 @@ static GANCI: Ganci = Ganci {
         prima as u16
     },
     rendi: |p| CHI.store(p as u8, Relaxed),
+    chi: || CHI.load(Relaxed),
     tempi: |chi, n| {
         for (l, v) in VOLTE[chi as usize].iter().enumerate() {
             (n[l], n[LUOGHI + l]) = (v.load(Relaxed) * 10, v.load(Relaxed));
@@ -80,6 +81,21 @@ fn ogni_finestra_ha_il_suo_conto() {
     d.close(f);
     avanti(&mut d, 2000);
     assert!(Foto::leggi(&misure::testo().unwrap()).di(Tipo::App).all(|a| a.n(APP_FIN) != Some(f as u64)));
+}
+
+/// Il brano lo suona il sistema, ma per conto dell'app che lo ha avviato.
+#[test]
+fn il_suono_e_di_chi_suona() {
+    let (mut d, _fila) = scrivania();
+    let brano = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+    let m = d.open(AppKind::Music, None);
+    let c = d.open(AppKind::Monitor, None);
+    let suo = |s: String| Foto::leggi(&misure::testo().unwrap()).una(Tipo::Uso, &s).unwrap().o0(luogo::SUONO);
+    avanti(&mut d, 3000);
+    assert_eq!(suo(format!("w{m}")), 0, "aperta e zitta");
+    d.open(AppKind::Music, Some(brano));
+    avanti(&mut d, 3000);
+    assert!(suo(format!("w{m}")) > 0 && suo(format!("w{c}")) == 0);
 }
 
 #[test]

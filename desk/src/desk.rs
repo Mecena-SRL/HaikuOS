@@ -3430,9 +3430,11 @@ impl Desk {
             self.ql_pdf(p);
             busy = true;
         }
-        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
+        let ql = self.overlay == Overlay::QuickLook && self.ql_media().track.is_some();
+        let chi = if ql { 0 } else { self.suona_per() };
+        let m = if ql { self.ql.suona() } else { &mut self.media };
         {
-            let _t = crate::misure::conto(0, luogo::SUONO);
+            let _t = crate::misure::conto(chi, luogo::SUONO);
             self.suono.passo(&self.fs, m, dt, self.cfg.volume_pari);
         }
         crate::misure::passo(now as u64, |g, o| self.conti(g, o));

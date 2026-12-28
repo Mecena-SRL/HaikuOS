@@ -22,6 +22,8 @@ pub struct Ganci {
     /// Apre il conto di `chi` in un luogo e dà quello di prima, che `rendi` riapre.
     pub apri: fn(u8, usize) -> u16,
     pub rendi: fn(u16),
+    /// Di chi è il conto aperto adesso.
+    pub chi: fn() -> u8,
     /// µs di ogni luogo, poi le volte; dà i µs di scheda grafica.
     pub tempi: fn(u8, &mut [u64; 2 * LUOGHI]) -> u64,
     /// Il conto passa a qualcun altro.
@@ -59,6 +61,11 @@ pub struct Conto(Option<(&'static Ganci, u16)>);
 
 pub fn conto(chi: u8, luogo: usize) -> Conto {
     Conto(ganci().map(|g| (g, (g.apri)(chi, luogo))))
+}
+
+/// Per chi si sta lavorando.
+pub fn chi() -> u8 {
+    ganci().map_or(0, |g| (g.chi)())
 }
 
 /// Il conto di chi c'è già, in un altro luogo.

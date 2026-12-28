@@ -224,7 +224,12 @@ impl Monitor {
             label(o, x + 118, ys[i] + 8, w - 130 - largo, self.nota(), if acceso { TEXT } else { TEXT3 }, 8, s.breve());
             if largo > 0 {
                 // I primi quattro insieme fanno l'ultimo.
-                label(o, x + w - 172, ys[i] + 8, 160, self.nota(), TEXT2, 4 | 2, &format!("{}{} del processore", if s == Strato::Hardware { "in tutto " } else { "" }, quanto[i]));
+                label(o, x + w - 172, ys[i] + 8, 160, self.nota(), TEXT2, 4 | 2, &match s {
+                    // Ogni app dice il suo totale, in tutti gli strati; qui c'è solo quel che fa da sé.
+                    Strato::App => format!("{} nel loro codice", quanto[i]),
+                    Strato::Hardware => format!("in tutto {} del processore", quanto[i]),
+                    _ => format!("{} del processore", quanto[i]),
+                });
             }
             self.hits.push(([x, ys[i], w, TESTA], Hit::Sel(Sel::Strato(s))));
             let y = ys[i] + TESTA;
