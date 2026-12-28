@@ -77,12 +77,15 @@ pub enum AppKind {
     Ottone,
     Kart,
     Avventura,
+    Impero,
+    Taverna,
+    Flipper,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 37] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura];
+pub const ALL_APPS: [AppKind; 40] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -103,6 +106,9 @@ impl AppKind {
             AppKind::Ottone => "Ottone",
             AppKind::Kart => "Kart",
             AppKind::Avventura => "Avventura",
+            AppKind::Impero => "Impero",
+            AppKind::Taverna => "Taverna",
+            AppKind::Flipper => "Flipper",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
@@ -148,7 +154,7 @@ impl AppKind {
             AppKind::Chess => AppIcon::Chess,
             AppKind::Cards => AppIcon::Cards,
             AppKind::Wilkanoid => AppIcon::Bricks,
-            AppKind::Ottone | AppKind::Kart | AppKind::Avventura => AppIcon::Studio,
+            AppKind::Ottone | AppKind::Kart | AppKind::Avventura | AppKind::Impero | AppKind::Taverna | AppKind::Flipper => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
@@ -200,6 +206,9 @@ impl AppKind {
             AppKind::Ottone => "ottone platformer salti monete livelli gioco",
             AppKind::Kart => "kart corsa gara pista macchine gioco",
             AppKind::Avventura => "avventura ruolo rpg creature sfide mappa gioco",
+            AppKind::Impero => "impero città citta costruire strategia gioco",
+            AppKind::Taverna => "taverna carte gwent mazzo duello gioco",
+            AppKind::Flipper => "flipper pinball pallina gioco lamplight",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",

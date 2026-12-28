@@ -46,7 +46,7 @@ fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
     }
     #[allow(unused_mut)]
     let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    #[cfg(feature = "tls-test")]
+    #[cfg(any(feature = "tls-test", feature = "posta-test"))]
     roots
         .add(rustls::pki_types::CertificateDer::from(&include_bytes!("../../build/tlstest/ca.der")[..]))
         .map_err(|e| HttpError::Certificate(format!("{e:?}")))?;
@@ -129,8 +129,22 @@ pub struct TlsStream {
 impl TlsStream {
     /// Handshake sopra un socket TCP già connesso sulla scheda `idx`.
     pub fn open(host: &str, idx: usize, h: Handle, web: bool, wait: i64) -> Result<TlsStream, HttpError> {
+        Self::open_with(host, config(web), idx, h, wait)
+    }
+
+    /// Per la posta: niente ALPN (un server che non conosce «http/1.1» rifiuterebbe).
+    pub fn open_mail(host: &str, idx: usize, h: Handle) -> Result<TlsStream, HttpError> {
+        let c = config(false).map(|c| {
+            let mut c = (*c).clone();
+            c.alpn_protocols.clear();
+            Arc::new(c)
+        });
+        Self::open_with(host, c, idx, h, 10_000)
+    }
+
+    fn open_with(host: &str, c: Result<Arc<ClientConfig>, HttpError>, idx: usize, h: Handle, wait: i64) -> Result<TlsStream, HttpError> {
         let conn = match ServerName::try_from(String::from(host)) {
-            Ok(name) => config(web).and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
+            Ok(name) => c.and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
             Err(_) => Err(HttpError::Certificate(String::from("nome host non valido"))),
         };
         let conn = match conn {
@@ -144,6 +158,31 @@ impl TlsStream {
         let mut s = TlsStream { conn, io: Io { idx, h, out: vec![0; 4096], used: 0, wait }, inc: vec![0; 16 * 1024 + 256], inc_used: 0, plain: VecDeque::new(), closed: false };
         s.run(None, false)?;
         Ok(s)
+    }
+
+    /// Quel che c'è adesso, senza aspettare. `Err` = connessione chiusa o guasta.
+    pub fn poll_read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
+        if self.plain.is_empty() && !self.closed && nic::with(self.io.idx, |i| {
+            i.link.poll(clock());
+            i.link.tcp(self.io.h).recv_queue() > 0
+        }) == Some(true)
+        {
+            // I biglietti di sessione di TLS 1.3 arrivano senza dati: allora non si aspetta altro.
+            let wait = core::mem::replace(&mut self.io.wait, 0);
+            let r = self.run(None, true);
+            self.io.wait = wait;
+            if let Err(e) = r {
+                if !format!("{e:?}").contains("Timeout") {
+                    return Err(e);
+                }
+            }
+        }
+        let n = buf.len().min(self.plain.len());
+        for (b, v) in buf.iter_mut().zip(self.plain.drain(..n)) {
+            *b = v;
+        }
+        let finita = n == 0 && (self.closed || nic::with(self.io.idx, |i| !i.link.tcp(self.io.h).may_recv()) == Some(true));
+        if finita { Err(HttpError::Transport(String::from("connessione chiusa"))) } else { Ok(n) }
     }
 
     /// Fa avanzare la connessione: handshake, invio di `send`, ricezione se `need_read` e non

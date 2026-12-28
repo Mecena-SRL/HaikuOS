@@ -12,12 +12,13 @@ Un driver (nostro o chiuso) gira in ring 3, in uno spazio suo. Vede **solo** la 
 |---|---|
 | `bar[n]` | le BAR di memoria, senza cache; fino a 8 MB in tutto, da 4 KB in su |
 | `dma` | 4 MB contigui: indirizzo per il programma (`va`) e per la scheda (`pa`) |
+| `dati`, `alto` | per un driver chiuso: il suo file in sola lettura, e 16 MB negli ultimi 2 GB dove caricarlo; `SIGILLA` li rende codice e costanti |
 | `confinato` | vero se l'IOMMU chiude la scheda dentro `dma` |
 | chiamate | `CFG_LEGGI`, `CFG_SCRIVI` (non le BAR, la ROM, MSI e MSI-X), `ORA_US`, `SCRIVI` |
 
 ## Limiti della prima versione
 
-- **Senza IOMMU il DMA non è confinato:** la scheda, comandata dal driver, può scrivere in tutta la memoria. L'IOMMU oggi è solo con la feature `iommu` e solo per i bus che il kernel nega (PCIe esterno): per le schede interne `confinato` è falso. È il prossimo lavoro prima di fidarsi di un driver chiuso.
+- **DMA:** con Intel VT-d la scheda vede solo `dma` (`confinato` vero), anche se è interna; l'unità si accende alla prima richiesta. Senza (AMD-Vi manca ancora, o il firmware non la dichiara) il driver **non parte**, salvo `rischio` accettato dalla persona. Restano possibili interruzioni finte dalla scheda (manca il rimappaggio). Il MacBook Pro 13" 2013 ha un processore con VT-d; che il firmware di Apple la dichiari è **da verificare** sul Mac.
 - Un driver alla volta, sul core 0, senza interruzioni: si interroga la scheda.
 - Ogni `chiama` deve tornare entro 1 secondo, se no il driver è fermato e la scheda perde il DMA. Intanto la scrivania aspetta: i lavori lunghi vanno a pezzi.
 - Non si riavvia da solo.

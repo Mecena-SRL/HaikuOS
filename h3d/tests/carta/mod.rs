@@ -1,5 +1,6 @@
 //! Un triangolo guardato un pixel per volta, con interi a 64 bit e float a 64: scritto a parte dal motore, per confrontarli.
 #![allow(dead_code)]
+use h3d::programmi::Tipo;
 
 pub type P4 = [f32; 4];
 
@@ -49,8 +50,9 @@ pub struct Tri {
     fondo: [f64; 2],
 }
 
-/// Una linea o un punto: ciò che sta entro metà della sua larghezza dal pezzo che si vede.
+/// Una linea o un punto: ciò che sta entro metà della sua larghezza dal pezzo che si vede. O una linea a gradini, o sfumata.
 pub struct Sottile {
+    tipo: Tipo,
     /// I due capi prima della divisione per w, in pixel: `x`, `y`, `w`, `z`. In un punto sono lo stesso.
     capi: [[f64; 4]; 2],
     quali: [usize; 2],
@@ -72,6 +74,9 @@ pub struct Punto {
     pub nel_punto: [f64; 2],
     /// Di quanto possono essere diversi i pesi: i vertici di una linea stanno sui 256esimi di pixel, e una corta se ne accorge.
     pub mossi: f64,
+    /// Di una linea: quanta strada c'è da dove comincia, in pixel. E se è sfumata il pezzo che ne sta nel pixel, e quanto è spesso lì.
+    pub strada: f64,
+    pub copre: [f64; 3],
 }
 /// Quanto può essere lontano un vertice da dove dovrebbe, in pixel.
 const PASSO: f64 = 0.004;
@@ -95,8 +100,8 @@ pub fn intero(v: &[P4; 3], [kx, ky, kz, ..]: [f32; 6]) -> Option<(f64, [f64; 2])
 }
 
 impl Sottile {
-    /// Fra due degli angoli di una figura. Se `ferma` non si taglia dove la profondità esce dai limiti.
-    pub fn nuovo(v: &[P4; 3], quali: [usize; 2], largo: f32, vista: [f32; 6], ferma: bool) -> Option<Sottile> {
+    /// Fra due degli angoli di una figura. Se è `intera` non si taglia dove la profondità esce dai limiti.
+    pub fn nuovo(v: &[P4; 3], quali: [usize; 2], largo: f32, vista: [f32; 6], intera: bool, tipo: Tipo) -> Option<Sottile> {
         let [kx, ky, kz, ox, oy, oz] = vista.map(|v| v as f64);
         let capi = quali.map(|k| v[k].map(|c| c as f64)).map(|[x, y, z, w]| [x * kx + w * ox, y * ky + w * oy, w, z * kz + w * oz]);
         let mezzo = largo as f64 / 2.0;
@@ -104,7 +109,7 @@ impl Sottile {
         let dentro = quali.map(|k| {
             let [x, y, z, w] = v[k].map(|c| c as f64);
             let [lx, ly] = [kx, ky].map(|k| 1.0 + (mezzo + 1.0) / k.abs());
-            [w - 1e-20, if ferma { 1.0 } else { z }, if ferma { 1.0 } else { w - z }, w * lx + x, w * lx - x, w * ly + y, w * ly - y]
+            [w - 1e-20, if intera { 1.0 } else { z }, if intera { 1.0 } else { w - z }, w * lx + x, w * lx - x, w * ly + y, w * ly - y]
         });
         let mut pezzo = [0.0f64, 1.0];
         for (a, b) in dentro[0].iter().zip(dentro[1]) {
@@ -116,7 +121,7 @@ impl Sottile {
             }
         }
         let z = pezzo.map(|t| { let [_, _, w, z] = Sottile::fra(&capi, t); (z / w).abs() });
-        (pezzo[0] < pezzo[1]).then_some(Sottile { capi, quali, pezzo, mezzo, vago: 1e-5 + 1e-6 * z[0].max(z[1]) })
+        (pezzo[0] < pezzo[1]).then_some(Sottile { tipo, capi, quali, pezzo, mezzo, vago: 1e-5 + 1e-6 * z[0].max(z[1]) })
     }
     fn fra([a, b]: &[[f64; 4]; 2], t: f64) -> [f64; 4] {
         core::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
@@ -131,14 +136,18 @@ impl Sottile {
             let fuori = lontano[0].abs().max(lontano[1].abs()) - self.mezzo;
             pesi[self.quali[0]] = 1.0;
             let nel_punto = lontano.map(|d| d / (2.0 * self.mezzo) + 0.5);
-            return Punto { dentro: fuori < 0.0, incerto: fuori.abs() < PASSO, z: a[3] / a[2], vago: self.vago, pesi, nel_punto, mossi: PASSO / self.mezzo };
+            return Punto { dentro: fuori < 0.0, incerto: fuori.abs() < PASSO, z: a[3] / a[2], vago: self.vago, pesi, nel_punto, mossi: PASSO / self.mezzo, strada: 0.0, copre: [0.0, 1.0, 1.0] };
         }
         // La retta che passa per i due capi, anche se uno sta alle spalle, e il suo punto più vicino al pixel.
         let l = [a[1] * b[2] - b[1] * a[2], b[0] * a[2] - a[0] * b[2], a[0] * b[1] - b[0] * a[1]];
         let lunga = l[0].hypot(l[1]);
         let (n, lontano) = ([l[0] / lunga, l[1] / lunga], (l[0] * c[0] + l[1] * c[1] + l[2]) / lunga);
-        let piede = [c[0] - lontano * n[0], c[1] - lontano * n[1]];
+        let mut piede = [c[0] - lontano * n[0], c[1] - lontano * n[1]];
         let k = if n[1].abs() > n[0].abs() { 0 } else { 1 };
+        // A gradini conta solo la colonna, o la riga.
+        if self.tipo == Tipo::Gradini {
+            piede[k] = c[k];
+        }
         let quanto = |c: f64| (c * a[2] - a[k]) / ((b[k] - a[k]) - c * (b[2] - a[2]));
         let z = |t: f64| { let [_, _, w, z] = Sottile::fra(&self.capi, t); z / w };
         let (t, altro) = (quanto(piede[k]), quanto(piede[k] + PASSO));
@@ -149,13 +158,47 @@ impl Sottile {
         let corta = distanza(capi[0], capi[1]);
         if corta < 0.01 {
             let incerto = corta > 0.0 && distanza(capi[0], c) < self.mezzo * 1.5 + 0.1;
-            return Punto { dentro: false, incerto, z: self.capi[0][3] / self.capi[0][2], vago: 1.0, pesi: [1.0, 0.0, 0.0], nel_punto: [0.0; 2], mossi: 1.0 };
+            return Punto { dentro: false, incerto, z: self.capi[0][3] / self.capi[0][2], vago: 1.0, pesi: [1.0, 0.0, 0.0], nel_punto: [0.0; 2], mossi: 1.0, strada: 0.0, copre: [0.0, 1.0, 1.0] };
         }
         pesi[self.quali[0]] = 1.0 - t;
         pesi[self.quali[1]] = t;
         let dentro = lontano.abs() < self.mezzo && (self.pezzo[0]..=self.pezzo[1]).contains(&t);
         let incerto = !((lontano.abs() - self.mezzo).abs() > PASSO && capo[0].min(capo[1]) > PASSO);
-        Punto { dentro, incerto, z: z(t), vago: self.vago + 2.0 * (z(altro) - z(t)).abs(), pesi, nel_punto: [0.0; 2], mossi: 2.0 * (altro - t).abs() }
+        let mut p = Punto { dentro, incerto, z: z(t), vago: self.vago + 2.0 * (z(altro) - z(t)).abs(), pesi, nel_punto: [0.0; 2], mossi: 2.0 * (altro - t).abs(), strada: 0.0, copre: [0.0, 1.0, 1.0] };
+        // Lungo la linea, dal primo capo, e quanto è lunga.
+        let lungo = if self.tipo == Tipo::Gradini { (c[k] - capi[0][k]) * (capi[1][k] - capi[0][k]).signum() } else { (0..2).map(|k| (c[k] - capi[0][k]) * (capi[1][k] - capi[0][k]) / corta).sum() };
+        p.strada = lungo.max(0.0);
+        match self.tipo {
+            Tipo::Dritta => {}
+            Tipo::Gradini => (p.dentro, p.incerto) = self.gradini(capi, k, c),
+            Tipo::Sfumata => {
+                let parte = |v: f64, a: f64, b: f64| [(v - 0.5).max(a), (v + 0.5).min(b)];
+                let ([da, a], [su, giu]) = (parte(lungo, 0.0, corta), parte(lontano, -self.mezzo, self.mezzo));
+                p.copre = [da, a.max(da), (giu - su).clamp(0.0, 1.0)];
+                let bordo = (self.mezzo + 0.5 - lontano.abs()).min(lungo + 0.5).min(corta + 0.5 - lungo);
+                (p.dentro, p.incerto) = (bordo > 0.0, bordo.abs() < 2.0 * PASSO);
+                // Fuori dalla linea i suoi numeri sono quelli dei capi, ma non la profondità.
+                let t = if lungo < 0.0 { self.pezzo[0] } else if lungo > corta { self.pezzo[1] } else { t };
+                (p.pesi[self.quali[0]], p.pesi[self.quali[1]]) = (1.0 - t, t);
+            }
+        }
+        p
+    }
+    /// La linea esce dal rombo di quel pixel, alto e largo uno? Se è più larga, in ogni colonna ce ne sono altri sopra (Vulkan,
+    /// «Bresenham Line Segment Rasterization»).
+    fn gradini(&self, capi: [[f64; 2]; 2], k: usize, c: [f64; 2]) -> (bool, bool) {
+        let largo = (self.mezzo * 2.0).round_ties_even().max(1.0);
+        let (mut dentro, mut incerto) = (false, false);
+        for riga in 0..largo as u32 {
+            let mut qui = c;
+            qui[1 - k] += (largo - 1.0) / 2.0 - riga as f64;
+            let rombo = |t: f64| (0..2).map(|k| (capi[0][k] + (capi[1][k] - capi[0][k]) * t - qui[k]).abs()).sum::<f64>();
+            // Il punto della linea più dentro al rombo: un capo, o dove passa per una delle sue diagonali.
+            let piu_dentro = [0.0, 1.0].into_iter().chain((0..2).map(|k| ((qui[k] - capi[0][k]) / (capi[1][k] - capi[0][k])).clamp(0.0, 1.0)).filter(|t| !t.is_nan())).map(rombo).fold(f64::MAX, f64::min);
+            dentro |= piu_dentro < 0.5 && rombo(1.0) >= 0.5;
+            incerto |= (piu_dentro - 0.5).abs() < 0.012 || piu_dentro < 0.5 && (rombo(1.0) - 0.5).abs() < 0.012;
+        }
+        (dentro, incerto)
     }
 }
 
@@ -221,13 +264,14 @@ impl Tri {
         };
         let q: f64 = n.iter().sum();
         let z = (0..3).map(|i| n[i] * self.v[i][2]).sum::<f64>() * k;
-        let vago = if self.esatto {
-            1e-5
+        let (vago, mossi) = if self.esatto {
+            (1e-5, 0.0)
         } else {
-            let (lati, volume) = self.grandi;
-            let suo: f64 = (0..3).map(|i| (lati[i][0] * cx + lati[i][1] * cy + lati[i][2]) * self.v[i][2].abs()).sum();
-            1e-5 + 1.2e-7 * (suo * k.abs() + volume * z.abs()) / self.volume.abs()
+            let ((lati, volume), e) = (self.grandi, 1.2e-7 / self.volume.abs());
+            let suoi = lati.map(|l| l[0] * cx + l[1] * cy + l[2]);
+            let suo: f64 = (0..3).map(|i| suoi[i] * self.v[i][2].abs()).sum();
+            (1e-5 + e * (suo * k.abs() + volume * z.abs()), e * (suoi.iter().sum::<f64>() / q.abs() + volume))
         };
-        Punto { dentro, incerto, z: z + o, vago, pesi: n.map(|n| n / q), nel_punto: [0.0; 2], mossi: 0.0 }
+        Punto { dentro, incerto, z: z + o, vago, pesi: n.map(|n| n / q), nel_punto: [0.0; 2], mossi, strada: 0.0, copre: [0.0, 1.0, 1.0] }
     }
 }

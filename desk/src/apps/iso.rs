@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 23] = [
+pub const PROGS: [Prog; 26] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -55,6 +55,9 @@ pub const PROGS: [Prog; 23] = [
     Prog { title: "Ottone", w: 800, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
     Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
     Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
+    Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
+    Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
+    Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -685,6 +688,17 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if matches!(op, 40 | 41) {
+            // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if op == 41 {
+                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+            }
+            let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
             cx.reqs.push(crate::app::Req::CloseMe);
@@ -1285,6 +1299,10 @@ impl App for Iso {
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
+            // Testo: il doppio clic sceglie la parola, il triplo la riga.
+            if clicks > 1 && p.kind == AppKind::Editor {
+                self.send(KEY_MENU | if clicks == 2 { 8 } else { 9 });
+            }
         }
     }
     /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
@@ -1614,6 +1632,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
     // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
     let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    let mut scelto = None;
     while let Some(&op) = c.first() {
         match (op, c.len()) {
             (1, 11..) => {
@@ -1804,6 +1823,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
                 c = &c[19..];
             }
+            (26, 2..) => {
+                scelto = Some(c[1]);
+                c = &c[2..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1885,6 +1908,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
                 use crate::text::{Face, Weight};
                 let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let face = scelto.take().map_or(face, Face::File);
                 let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
                 // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.

@@ -8,6 +8,7 @@ description = "Cuore di Posta (come KMail): cartelle, discussioni, lettura, scri
 [dependencies]
 # Formato dei comandi di disegno, dichiarazione e codici dei tasti.
 haiku-testo = { path = "../testocore" }
+haiku-account = { path = "../accountcore" }
 
 # Crate a sé, come apps/testocore: non fa parte del workspace principale.
 [workspace]
