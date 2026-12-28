@@ -3,6 +3,7 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md): gira in ring 3, disegna nel buffer di
 //! schermo che il kernel le mappa e chiede il resto con `int 0x80` (`x86/kernel/src/scrivania.rs`).
 extern crate alloc;
+mod iso;
 mod rete;
 mod suono;
 use core::alloc::{GlobalAlloc, Layout};
@@ -148,6 +149,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
     haiku_desk::suono::set_apri(suono::apri);
     impostazioni();
     haiku_desk::apps::web::set_net(rete::apri);
+    haiku_desk::apps::iso::set_hooks(iso::HOOKS);
     docs(&mut d);
     d.office_store = Some(salva);
     let mut dec = Ps2::new();
