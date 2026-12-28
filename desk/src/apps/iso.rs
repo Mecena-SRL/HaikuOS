@@ -204,6 +204,8 @@ pub struct Pacco<'a> {
     pub quota: haiku_pkg::manifest::Quota,
     /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
     pub prova: bool,
+    /// Un gioco di Haiku Studio (`elf` è vuoto): lo esegue Studio, che lo trova nella sua cartella.
+    pub gioco: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -370,7 +372,12 @@ impl Iso {
             let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
             let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
-            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
+            let gioco = a.entry.ends_with(".hgame").then_some(elf);
+            if gioco.is_some() {
+                (info.w, info.h, info.pix) = (960, 640, true);
+            }
+            let elf = if gioco.is_some() { &[][..] } else { elf };
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova, gioco })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
