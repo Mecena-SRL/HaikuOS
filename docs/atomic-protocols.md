@@ -154,7 +154,16 @@ Formati che si leggono e si scrivono: [filesystems.md](filesystems.md) §1. Cosa
 - Limiti: 2000 voci per chiavetta, 16 livelli, file fino a 16 MB. Oltre, un avviso lo dice. I file nascosti e di sistema non si mostrano.
 - Rinominare non sostituisce mai un file che c'è già, nemmeno uno nascosto o fuori dall'elenco.
 
-**Scritture.** Quelle attaccate partono insieme, fino a 1 MB, ma mai oltre uno svuotamento: l'ordine che protegge dal distacco resta quello del formato. Ogni operazione finisce con uno svuotamento, quindi dopo non c'è niente in sospeso (`fatfs/tests/modello.rs`). Un comando muove fino a 256 KB in TRB concatenati da 64 KB, e gli endpoint SuperSpeed usano la raffica dichiarata (`bMaxBurst`).
+**Scritture.** Quelle attaccate partono insieme, fino a 1 MB, ma mai oltre uno svuotamento: l'ordine che protegge dal distacco resta quello del formato. Ogni operazione finisce con uno svuotamento, quindi dopo non c'è niente in sospeso (`fatfs/tests/modello.rs`). Un comando muove fino a 256 KB in TRB concatenati da 64 KB, e gli endpoint SuperSpeed usano la raffica dichiarata (`bMaxBurst`). Chi legge in fila ha 256 KB in anticipo.
+
+| In QEMU, file da 8 MB (MB/s) | scrittura prima | dopo | lettura prima | dopo |
+|---|---|---|---|---|
+| exFAT | 14 | 190 | 54 | 165 |
+| FAT32 (cluster piccoli) | 2 | 37 | 8 | 126 |
+| ext4 | 150 | 164 | 142 | 134 |
+| NTFS | 201 | 266 | 201 | 197 |
+
+Media di due giri, a macchina libera. Su una chiavetta vera: **da verificare**.
 
 **Un trasferimento mai finito** (10 s) spegne il disco finché non lo si ricollega: il controller potrebbe avere ancora in coda i suoi pezzi, e riusare la memoria manderebbe al disco dati sbagliati.
 
