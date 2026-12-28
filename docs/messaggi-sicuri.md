@@ -212,3 +212,6 @@ Controllo in quattro forme (scena `preview … messaggi`): il testo delle bolle 
 
 ### 11.t Ritocchi dal controllo qualità (21/12)
 Sfondo spento di default; niente coda quadrata sulle bolle con bordo; orari oltre un giorno = data breve («12 gen»); riga selezionata dell'elenco col colore PICK come Appunti e Password.
+
+### 11.s Cominciare una chat e un gruppo dall'app (28/12)
+Menu «Copia il mio invito Trama» e «Invita con un SMS»; un invito incollato in Cerca (o toccato quando arriva) apre la conversazione cifrata. «Nuovo gruppo» sceglie le persone dall'elenco; «/nome …» rinomina (nel gruppo il nome e i membri seguono il messaggio di chi ne fa parte), «Esci dal gruppo» avvisa gli altri, i file mandati in un gruppo arrivano nel gruppo. I messaggi arrivano e avvisano anche con la finestra chiusa (se Messaggi è già stato aperto una volta).
