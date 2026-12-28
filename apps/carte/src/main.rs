@@ -11,17 +11,18 @@ use haiku_gui::layout::Rect;
 use haiku_gui::Tok;
 use napoletane::app::{App, Key};
 
-const TEMA: [u32; 4] = [0x08_10_31, 0xFF_FF_FF, 0xFF_84_00, 0x00_A5_FF];
+/// Inchiostro, carta e sigillo di «Carta e luce»; il quarto è l'accento del sistema.
+const TEMA: [u32; 4] = [0x0D_1B_2E, 0xFF_FC_F7, 0xC0_3A_20, 0x95_AC_F3];
 
 /// Il `Canvas` della vista sopra la bitmap: un pixel logico per pixel.
-struct Foglio<'a>(&'a mut [u32], i32, i32);
+struct Foglio<'a>(&'a mut [u32], i32, i32, u32);
 
-fn col(t: Tok) -> u32 {
+fn col(t: Tok, accento: u32) -> u32 {
     match t {
         Tok::T0 => TEMA[0],
         Tok::T1 => TEMA[1],
         Tok::T2 => TEMA[2],
-        Tok::T3 => TEMA[3],
+        Tok::T3 => accento,
         Tok::A(k) => ACCENTS[k as usize % ACCENTS.len()],
     }
 }
@@ -33,7 +34,7 @@ impl Canvas for Foglio<'_> {
     fn blend(&mut self, x: i32, y: i32, a: u8, t: Tok) {
         if x >= 0 && y >= 0 && x < self.1 && y < self.2 {
             let p = &mut self.0[(y * self.1 + x) as usize];
-            let (c, a) = (col(t), a as u32 + (a as u32 >> 7));
+            let (c, a) = (col(t, self.3), a as u32 + (a as u32 >> 7));
             let m = |s: u32| ((c >> s & 255) * a + (*p >> s & 255) * (256 - a)) >> 8 << s;
             *p = m(16) | m(8) | m(0);
         }
@@ -43,7 +44,7 @@ impl Canvas for Foglio<'_> {
         for y in r.y.max(0)..(r.y + r.h).min(self.2) {
             let o = (y * self.1) as usize;
             if x0 < x1 {
-                self.0[o + x0 as usize..o + x1 as usize].fill(col(t));
+                self.0[o + x0 as usize..o + x1 as usize].fill(col(t, self.3));
             }
         }
     }
@@ -67,11 +68,25 @@ impl Canvas for Foglio<'_> {
 
 struct Carte {
     a: App,
+    accento: u32,
     visto: (u32, u8, bool),
     sporco: bool,
 }
 
 impl gioco::Gioco for Carte {
+    fn tema(&mut self, _scuro: bool, accento: u32) {
+        // Schiarito: si legge sul panno e sulla riga scura.
+        self.accento = (accento >> 1 & 0x7F_7F_7F) + 0x7F_7F_7F;
+    }
+    fn barra(&self, d: &mut Cmds) {
+        d.menu(b"Partita");
+        d.item(100, 0, b"Esc", b"Menu delle carte");
+        d.item(101, 0, b"Backspace", b"Indietro");
+    }
+    fn voce(&mut self, id: u16) {
+        self.a.key(if id == 100 { Key::Menu } else { Key::Back });
+        self.sporco = true;
+    }
     fn tasto(&mut self, k: u32) {
         self.a.key(match k {
             K_UP => Key::Up,
@@ -96,12 +111,12 @@ impl gioco::Gioco for Carte {
             return false;
         }
         (self.visto, self.sporco) = (ora, false);
-        napoletane::view::draw(&mut Foglio(px, w, h), &self.a, w, h);
+        napoletane::view::draw(&mut Foglio(px, w, h, self.accento), &self.a, w, h);
         true
     }
 }
 
 extern "C" fn run() -> ! {
-    gioco::gira(&mut Carte { a: App::new(gioco::ms() | 1), visto: (0, 0, false), sporco: true })
+    gioco::gira(&mut Carte { a: App::new(gioco::ms() | 1), accento: TEMA[3], visto: (0, 0, false), sporco: true })
 }
 gioco::avvio!(run);

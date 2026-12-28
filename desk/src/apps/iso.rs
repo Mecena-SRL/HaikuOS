@@ -88,6 +88,8 @@ const SYS_DITO: u32 = 1 << 30;
 const SYS_PTR: u32 = 1 << 27;
 const PTR_LEFT: u32 = 1 << 29;
 const SYS_AREA: u32 = 1 << 28;
+/// Tema per le app a bitmap: `scuro << 24 | accento`.
+const SYS_TEMA: u32 = 1 << 30;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
@@ -307,6 +309,8 @@ struct Pix {
     foto: crate::paint::Bitmap,
     area: (i32, i32),
     scale: i32,
+    /// Ultimo tema mandato (`SYS_TEMA`).
+    tema: u32,
     ptr: Option<(i32, i32, bool)>,
 }
 
@@ -316,7 +320,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -407,13 +411,17 @@ impl Iso {
                     self.files.len()
                 }
             };
-            self.told = self.told.max(h);
+            // Anche quello che non entra in questa risposta: se no parte un «Apri con» non chiesto.
+            self.told = self.told.max(self.files.len());
             r.extend_from_slice(&(h as u16).to_le_bytes());
             r.push(t);
             for v in [w.min(65535) as u16, hh.min(65535) as u16, secs.min(65535) as u16] {
                 r.extend_from_slice(&v.to_le_bytes());
             }
-            r.extend_from_slice(&n.mtime.to_le_bytes());
+            // Foto: il giorno dello scatto (EXIF), in minuti dal 1970, se no quelle di prima del 2026
+            // non hanno un posto. Musica: la data del file.
+            let data = if which == 1 { da_1970(crate::apps::fotocat::taken(cx.fs, id)) } else { n.mtime };
+            r.extend_from_slice(&data.to_le_bytes());
             r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
             r.push(n.fav as u8);
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
@@ -869,6 +877,11 @@ impl App for Iso {
             if self.d.sys && self.pix.area != area {
                 self.pix.area = area;
                 self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
+            }
+            let tema = (th.dark as u32) << 24 | th.accent & 0xFF_FFFF;
+            if self.d.sys && self.pix.tema != tema {
+                self.pix.tema = tema;
+                self.send(KEY_SYS | SYS_PTR | SYS_TEMA | tema);
             }
             p.fill(r, th.window);
             if !self.pix.foto.px.is_empty() {
@@ -1385,6 +1398,13 @@ pub fn di_lato(at: (i32, i32), destra: bool) -> u32 {
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
     paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {}, None)
+}
+
+/// Minuti dal 1/1/1970 di `(anno, mese 0-11, giorno, ore, minuti)`.
+fn da_1970((y, m, d, h, mi): (u32, u32, u32, u32, u32)) -> u32 {
+    let (y, m) = (y as u64 - (m < 2) as u64, (m as u64 + 10) % 12);
+    let giorni = (y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d as u64).saturating_sub(719_469);
+    (giorni * 1440 + h as u64 * 60 + mi as u64).min(u32::MAX as u64) as u32
 }
 
 /// Primi `n` byte di `t` senza spezzare una lettera.

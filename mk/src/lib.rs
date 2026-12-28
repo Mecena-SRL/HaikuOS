@@ -51,6 +51,8 @@ pub enum Kind {
     Radio,
     /// SIM / UICC: APDU ISO 7816 e file.
     Sim,
+    /// Dispositivo su un bus (PCIe) senza una classe nota: registrato, ma senza driver di classe.
+    Bus,
 }
 
 /// Dichiarazione di un microkernel: cosa è, dove gira, quanto costa.

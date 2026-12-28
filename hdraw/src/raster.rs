@@ -92,7 +92,8 @@ impl Raster {
             let x1c = ceilf(xb);
             let x1i = x1c as isize;
             let mut add = |i: isize, v: f32| {
-                if i >= 0 && i <= wl {
+                // La colonna `w` è fuori: scritta, sporcherebbe la riga dopo.
+                if i >= 0 && i < wl {
                     let k = (ls + i) as usize;
                     if k < self.acc.len() {
                         self.acc[k] += v;
@@ -167,6 +168,21 @@ impl Raster {
                 acc += self.acc[y * self.w + x];
                 let v = acc.abs().min(1.0);
                 a[y * self.w + x] = (v * 255.0 + 0.5) as u8;
+            }
+        }
+        Mask::new(ox, oy, self.w as i32, self.h as i32, a)
+    }
+
+    /// Copertura con la regola pari-dispari (i buchi dei tracciati `f*` del PDF).
+    pub fn mask_pari(&self, ox: i32, oy: i32) -> Mask {
+        let mut a = vec![0u8; self.w * self.h];
+        for y in 0..self.h {
+            let mut acc = 0.0f32;
+            for x in 0..self.w {
+                acc += self.acc[y * self.w + x];
+                let v = acc.abs();
+                let v = v - floorf(v / 2.0) * 2.0;
+                a[y * self.w + x] = (v.min(2.0 - v) * 255.0 + 0.5) as u8;
             }
         }
         Mask::new(ox, oy, self.w as i32, self.h as i32, a)
