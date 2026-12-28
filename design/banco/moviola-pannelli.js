@@ -2,7 +2,7 @@
 // sta e quanto è grande lo decide il banco. vivo = si rifà a ogni cambiamento, batte = segue la testina, segue = parla del pezzo scelto,
 // misura = dipende da quanto è grande, mis = quanto è grande da finestra libera.
 const nomeP = (id, sotto = '') => { const [n] = trova(k => k.s?.includes(id)); return !pro() && n?.s.length > 1 ? segm('scheda', n.s.map(k => [k, PAN[k].c || PAN[k].n]), id) : (pro() ? '' : '<b>' + PAN[id].n + '</b>') + (sotto ? '<small>' + sotto + '</small>' : ''); }, schedeP = id => { const [n] = trova(k => k.s?.includes(id)); return !pro() && n?.s.length > 1 ? '<div class="cima-c testa-p">' + nomeP(id) + '</div>' : ''; }, SENZA = () => '<div class="niente-p">Scegli un pezzo del film.</div>', suo = () => clip(V.ferma) || capoGp() || scelti()[0], interr = (k, si, n = '', x = '') => '<span class="int" data-clic="' + k + '"' + x + '><span class="interruttore' + (si ? ' si' : '') + '"></span>' + n + '</span>', attr = (k, v) => ' data-v="' + puro(v) + '"' + (k ? ' data-k="' + k + '"' : '');
-const scenaDi = () => { const c = inMano(); return c && FONTI[c.src][2] || 'tramonto'; }, disegnoC = (k, posto, v) => '<svg style="filter:' + filtro(posto, v) + '"><use href="#sc-' + k + '" width="100%" height="100%"/></svg>';
+const scenaDi = () => { let c = inMano(); if (c?.tr === 'velo') c = sotto1(); return c && FONTI[c.src][2] || 'tramonto'; }, disegnoC = (k, posto, v) => '<svg style="filter:' + filtro(posto, v) + '"><use href="#sc-' + k + '" width="100%" height="100%"/></svg>';
 
 CLIC.scheda = x => { const [n] = trova(k => k.s?.includes(x.dataset.v)); n.q = n.s.indexOf(x.dataset.v); posa(); tutto(); };
 

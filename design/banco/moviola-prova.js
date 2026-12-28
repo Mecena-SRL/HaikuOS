@@ -300,7 +300,7 @@ function muovi(e, c) {
     piano.classList.remove('muove'); buco(); if (no) daPrima(p); if (vivo && !no) { fatta('sposta'); if (V.forza) fatta(V.forza === 'Libero' ? 'copre' : 'spinge'); if (tr !== 'film' || modo() !== 'Spinge') fatePosto(tr, ids.map(clip)); con.forEach(([id]) => fatePosto(clip(id).tr, [clip(id)])); inStoria(tr !== tr0 ? tr === 'sopra' ? 'Porta sopra' : 'Porta nel film' : 'Sposta', p); } else if (!vivo && ev && !(ev.ctrlKey || ev.metaKey || ev.shiftKey)) { V.scelti = new Set([c.id]); if (!V.suona && !ev.altKey) vai(alTempo(ev)); } V.forza = ''; piano.offsetWidth; requestAnimationFrame(() => { V.su.clear(); tutto(); });
   } });
 }
-const vicino = (c, lato) => film().find(x => x !== c && c.tr === 'film' && (lato === 'dx' ? x.a === c.a + c.d : x.a + x.d === c.a)), seVede = c => c && FONTI[c.src]?.[2], restaS = c => restaV(c, -1), restaD = c => restaV(c, 1);
+const vicino = (c, lato) => film().find(x => x !== c && c.tr === 'film' && (lato === 'dx' ? x.a === c.a + c.d : x.a + x.d === c.a)), seVede = c => c && c.tr !== 'velo' && FONTI[c.src]?.[2], restaS = c => restaV(c, -1), restaD = c => restaV(c, 1);
 const giunti = () => { const f = film(); return f.filter((c, i) => f[i + 1]?.a === c.a + c.d && !dentroGp(c, f[i + 1])); }, giunto1 = () => giunti().sort((x, y) => Math.abs(x.a + x.d - V.t) - Math.abs(y.a + y.d - V.t))[0];
 // Il suono può passare al pezzo dopo un po' prima o un po' dopo dell'immagine: un numero solo per ogni taglio, sul pezzo che esce.
 const coda = c => { const n = c?.cs && vicino(c, 'dx'); return n?.id === c?.cs?.[0] && n ? stringi(c.cs[1], Math.max(5 - c.d, -restaS(n)), Math.min(n.d - 5, restaD(c))) : 0; }, suonoDi = c => c.tr === 'film' ? [c.a + coda(vicino(c, 'sx')), c.a + c.d + coda(c)] : [c.a, c.a + c.d];
