@@ -2261,8 +2261,15 @@ impl Far for Eye<'_> {
         if let Some(v) = self.near.as_ref().unwrap_or(&self.d.near).get(&at) {
             return *v;
         }
+        // Ne arrivano 32 byte: con la parola chiesta, anche ciò che altri stanno cambiando lì accanto.
         let v = self.d.fetch(self.top, at, How::Read);
-        self.near.as_mut().unwrap_or(&mut self.d.near).insert(at, v);
+        for at in (at & !31..).step_by(4).take(8) {
+            let v = match self.d.place(self.top, at, How::Read) {
+                Own(i) => self.d.peek(i),
+                p => self.d.load(p),
+            };
+            self.near.as_mut().unwrap_or(&mut self.d.near).insert(at, v);
+        }
         v
     }
     /// Le atomiche si fanno in memoria, dove le vedono tutti.
