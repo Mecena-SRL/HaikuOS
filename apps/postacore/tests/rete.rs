@@ -83,7 +83,7 @@ fn riceve_e_manda() {
     assert!(t[1].stella && t[1].letta && !t[4].letta);
 
     // Il corpo: HTML senza script né immagini, allegato intero.
-    let corpo = |c: &mut Casella, uid| match c.fai(Lavoro::Corpo { cartella: "INBOX".into(), uid }) {
+    let corpo = |c: &mut Casella, uid| match c.fai(Lavoro::Corpo { cartella: "INBOX".into(), uid, max: 1 << 20 }) {
         Evento::Corpo { p, .. } => p,
         e => panic!("{e:?}"),
     };

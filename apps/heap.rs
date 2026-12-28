@@ -10,7 +10,7 @@ use haiku_memcore::heap::Heap;
 /// `heap-largo` (Testo: file di 1 MB con la storia e il salvataggio); 48 MB con
 /// `heap-enorme` (Archivi: l'archivio, il file aperto e il compressore).
 #[allow(unexpected_cfgs)]
-const SIZE: usize = if cfg!(feature = "heap-enorme") {
+const SIZE: usize = if cfg!(all(feature = "heap-enorme", any(target_arch = "x86_64", not(feature = "heap-solo-x86")))) {
     48 << 20
 } else if cfg!(feature = "heap-largo") {
     8 << 20
