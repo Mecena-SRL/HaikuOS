@@ -714,3 +714,4 @@ Posta: op File 42 (allegato a pezzi in Download, desk/src/apps/iso.rs), Posta::s
 - 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
 - 2026-12-28 Moviola, lo scambio (`scambio/`, crate `haiku-scambio`, no_std): `leggi`/`scrivi`/`riconosci` in `lib.rs`, `cantiere.rs` (chi legge costruisce il `Film` di `moviola/`), `edl.rs`, `ale.rs`, `xmeml.rs` (XML di Final Cut 7), `fcpxml.rs`, `otio.rs`; prove `tests/giri.rs` con file di altri programmi in `tests/campioni/`; `cargo run --example leggi -- file`.
+Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica le testate mancanti).

@@ -213,6 +213,18 @@ fn la_casella_intera() {
     let i = p.open.unwrap();
     assert!(p.msgs[i].pronto && !p.msgs[i].body.is_empty());
 
+    // Un messaggio mai scaricato: lo trova il server.
+    let k = p.msgs.iter().position(|m| m.subj == "Il libro è arrivato").unwrap();
+    let libro = p.msgs.remove(k);
+    p.open = None;
+    p.key(K_CTRL | 'f' as u32);
+    scrivi(&mut p, "libro");
+    p.key(13);
+    gira(&mut p, &mut cavo);
+    assert!(p.rows().iter().any(|r| p.msgs[r.0].subj == libro.subj && p.msgs[r.0].uid == libro.uid));
+    p.key(27);
+    let i = p.msgs.iter().position(|m| m.pronto && m.folder == ARRIVO).unwrap();
+
     // L'allegato si salva com'è.
     let foto = p.msgs.iter().position(|m| m.subj == "Foto della gita").unwrap();
     p.open = Some(foto);
