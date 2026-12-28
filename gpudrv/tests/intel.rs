@@ -205,7 +205,8 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             regs,
-            table: vec![0; if k.ver == 7 { 512 << 10 } else { 2 << 20 }],
+            // Ciò che il firmware ha messo lì per conto suo.
+            table: (0..if k.ver == 7 { 512 << 10 } else { 2 << 20 }).map(|i| i << 12 | 1).collect(),
             flushed: false,
             later: vec![],
             ctx: None,
@@ -385,6 +386,9 @@ impl Dev {
             let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
             assert!(up, "registro {at:#x} mentre la scheda dorme");
             assert!(self.known(at), "registro {at:#x} che non c'è");
+            if self.reg(0x13805c) != 0 {
+                return 0; // la 7ª, sveglia a metà
+            }
         }
         self.calm |= at == 0x23a0;
         self.reg(at)
@@ -512,7 +516,9 @@ impl Dev {
         // Chi ferma il motore resta com'è, e sveglia; tutto il resto no, tabelle comprese.
         let fixed: Vec<u32> = self.k.fixed.iter().map(|f| f.0).chain([0x10_1008]).collect();
         let woke: Vec<u32> = self.wakes().iter().map(|w| w.1).collect();
-        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc) || fixed.contains(r) || woke.contains(r));
+        // La 7ª può anche tenersi l'anello com'era.
+        let keeps = self.k.ver == 7 && self.dice.next() % 2 == 0;
+        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc) || keeps && matches!(r, 0x2030 | 0x2034 | 0x203c) || fixed.contains(r) || woke.contains(r));
         if self.k.ver == 7 {
             seven::regs(self.k).into_iter().for_each(|(r, v)| _ = self.regs.entry(r).or_insert(v));
         } else {
@@ -1065,7 +1071,7 @@ impl banco::Fake for Fake {
             let (at, v) = (frame(k).at as usize / 4096 + i, bus + i as u64 * PAGE | 1);
             let t = &mut self.0.borrow_mut().table;
             if k.ver == 7 {
-                t[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(k) { 2 } else { 0 };
+                t[at] = v as u32 | (v >> 32 << 4) as u32 | if seven::ivy(k) { 2 } else { 1 << 11 };
             } else {
                 t[2 * at..][..2].copy_from_slice(&[v as u32, (v >> 32) as u32]);
             }
@@ -1111,7 +1117,7 @@ impl banco::Fake for Fake {
 
     fn silent(&self) -> bool {
         let d = self.0.borrow();
-        d.ctx.is_none() && d.asked.is_none() && d.elsp.is_empty() && d.regs[&0x209c] & 1 << 8 != 0 && (d.k.ver > 7 || d.regs[&0x203c] == 0)
+        d.ctx.is_none() && d.asked.is_none() && d.elsp.is_empty() && d.regs[&0x209c] & 1 << 8 != 0
     }
 
     fn notes(&self) -> Vec<String> {
@@ -1171,9 +1177,11 @@ fn schermo_del_firmware() {
             f.0.borrow_mut().regs.extend([(0x10_0018, lo), (0x10_001c, hi | (PITCH / 128 - 1))]);
             let g = banco::Fake::power(&f, lines()).unwrap();
             assert_eq!(g.screens().len(), screens, "{}", k.name);
-            let bus = f.bus(f.0.borrow().px.as_ptr() as usize, 4).unwrap();
-            let n = if k.ver == 7 { 1 } else { 2 };
-            assert_eq!(f.0.borrow().table[n * (from / 4096) as usize] & !0xfff, bus as u32, "{}", k.name);
+            let (d, words) = (f.0.borrow(), if k.ver == 7 { 1 } else { 2 });
+            let (from, to) = ((from / 4096) as usize * words, (to / 4096 + 1) as usize * words);
+            assert!((0..words << 16).filter(|i| !(from..to).contains(i)).all(|i| d.table[i] == (i as u32) << 12 | 1), "{}", k.name);
+            let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
+            assert_eq!(d.table[from] & !0xfff, bus as u32, "{}", k.name);
         }
     }
 }

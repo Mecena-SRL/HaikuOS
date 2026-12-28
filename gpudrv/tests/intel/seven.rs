@@ -84,6 +84,7 @@ impl Dev {
     /// Una voce della tabella globale: l'indirizzo, e se passa dalla cache del processore.
     pub fn entry(&self, i: u32) -> (u64, bool) {
         assert!(self.flushed, "una voce che la scheda può non vedere ancora");
+        assert!(i < self.top(), "oltre la fine della tabella globale");
         let (e, ivy) = (self.table[i as usize], ivy(self.k));
         // Su Haswell il bit 11 è del modo, non dell'indirizzo.
         let (high, how) = if ivy { (e >> 4 & 0xff, e & 0xf) } else { (e >> 4 & 0x7f, e & 0x80f) };
@@ -106,11 +107,11 @@ impl Dev {
         e
     }
 
-    /// In fondo alla tabella c'è una pagina vuota, la stessa di dove non c'è niente.
     fn top(&self) -> u32 {
         (self.k.gmch >> 8 & 3) << 18
     }
 
+    /// In fondo alla tabella c'è una pagina vuota, la stessa di dove non c'è niente.
     pub fn seen7(&self) -> usize {
         let top = self.top();
         let blank = self.table[top as usize - 1];
@@ -124,6 +125,8 @@ impl Dev {
         if ivy(self.k) && matches!(at, 0xa188 | 0xa18c) {
             let (ask, ack) = self.wakes()[0];
             assert!(v >> 16 != 0 || (at, v) == (0xa18c, 0));
+            assert!(at == 0xa18c || self.regs.get(&0xa18c) == Some(&0), "prima si spegne la richiesta vecchia");
+            self.regs.insert(at, v);
             if at != ask {
                 return true;
             }
@@ -140,31 +143,37 @@ impl Dev {
         if ivy(self.k) && matches!(at, 0xa188 | 0xa18c) {
             return true;
         }
-        let on = self.reg(0x203c) & 1 == 1;
+        let (on, stop) = (self.reg(0x203c) & 1 == 1, self.reg(0x209c) & 1 << 8 != 0);
         match at {
-            0x2030 if on => {
+            0x2030 if on && !stop => {
                 assert!(v < 4096 && v % 8 == 0 && v != self.tail, "TAIL {v:#x}");
                 self.lite += (self.head != self.tail) as u32;
                 (self.tail, self.calm) = (v, true);
             }
             0x2034 => {
-                assert!(!on, "HEAD con l'anello acceso");
+                assert!(!on || stop, "HEAD con l'anello in moto");
                 // Appena dato l'indirizzo dell'anello può non prenderla.
                 if self.reg(0x2038) != 0 && self.dice.next() % 2 == 0 {
                     return true;
                 }
             }
-            0x2038 => assert!(!on && v % 4096 == 0 && v > 0 && self.reg(0x4080) != 0 && self.reg(0x20c0) & 1 << 5 == 0),
+            0x4080 => {
+                assert!(!on && v % 4096 == 0);
+                // Finché non si svuota, ricorda quella di prima.
+                self.event = 0;
+            }
+            0x2038 => assert!(!on && v % 4096 == 0 && v > 0 && self.event == 1 && self.reg(0x20c0) & 1 << 5 == 0),
             0x203c if v == 0 => assert_eq!(self.reg(0x2034), self.reg(0x2030), "anello spento da pieno"),
             0x203c => {
                 assert_eq!((v, self.reg(0x2030), self.reg(0x2034)), (1, 0, 0));
-                assert!(self.reg(0x2038) != 0 && self.reg(0x209c) & 1 << 8 != 0);
+                assert!(self.reg(0x2038) != 0 && stop);
                 (self.ring, self.head, self.tail) = (self.reg(0x2038), 0, 0);
                 self.later.push((n + 9, at, 0, 1));
                 return true;
             }
             0x20c0 if v & 1 << 5 != 0 => {
                 assert!(!on && self.reg(0x209c) & 1 << 9 != 0 && v == 0x0220_0220, "svuotare la pagina di stato con l'anello in moto");
+                self.event = 1;
                 self.later.push((n + 6, at, 1 << 5 | 1 << 9, 0));
             }
             _ => {}
