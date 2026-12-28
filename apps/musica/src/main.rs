@@ -1194,6 +1194,8 @@ extern "C" fn _start() -> ! {
                     } else {
                         (a.playing, a.pos, a.tell) = (false, 0, true);
                     }
+                    // Il brano in corso cambia anche nell'elenco e nel titolo.
+                    dirty = true;
                 }
                 // Il tempo e il video li disegna il sistema, che lo sa ogni secondo.
                 if ms.wrapping_sub(a.told) >= 1000 {

@@ -1597,8 +1597,8 @@ impl App for Iso {
                 self.told += 1;
                 self.send(KEY_OPEN | self.told as u32);
             }
-            if self.riapri > 0 {
-                self.send(KEY_OPEN | core::mem::take(&mut self.riapri) as u32);
+            if let h @ 1.. = core::mem::take(&mut self.riapri) {
+                self.send(KEY_OPEN | h as u32);
             }
             if let Some(r) = (h.req)(self.prog) {
                 let a = self.serve(cx, r);
