@@ -444,6 +444,9 @@ pub fn days_in(y: u32, m: u32) -> u32 {
     }
 }
 
+/// Le app che avvisano subito col biglietto; nelle Impostazioni si spengono una per una.
+pub const SUBITO: [AppKind; 8] = [AppKind::Messages, AppKind::Mail, AppKind::Phone, AppKind::Calendar, AppKind::Files, AppKind::Settings, AppKind::Installer, AppKind::Disks];
+
 pub struct Desk {
     pub cfg: Config,
     pub th: Theme,
@@ -2649,6 +2652,11 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Quanti biglietti ci sono sullo schermo.
+    pub fn biglietti(&self) -> usize {
+        self.toasts.len()
+    }
+
     pub fn notify(&mut self, app: AppKind, title: &str, body: &str) {
         // Lo stesso avviso di fila (un disco che non risponde a ogni salvataggio) si mostra una volta.
         if self.notifs.first().is_some_and(|o| o.app == app && o.title == title && o.body == body) {
@@ -2658,7 +2666,7 @@ impl Desk {
         // Carta quieta (docs/carta-e-luce.md §4): le persone e le risposte ai gesti (File,
         // Impostazioni) e un disco che si rompe subito con un biglietto; il resto aspetta l'appuntamento. Una raffica (3 in un
         // minuto) fa tacere la fonte per 2 minuti. Silenzio trattiene e non cancella mai.
-        let subito = matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone | AppKind::Calendar | AppKind::Files | AppKind::Settings | AppKind::Installer | AppKind::Disks);
+        let subito = SUBITO.iter().position(|&a| a == app).is_some_and(|i| self.cfg.muti & 1 << i == 0);
         let now = self.now;
         self.burst.retain(|b| now.wrapping_sub(b.1) < if b.2 >= 3 { 180_000 } else { 60_000 });
         let raffica = match self.burst.iter_mut().find(|b| b.0 == app) {

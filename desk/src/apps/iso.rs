@@ -276,6 +276,8 @@ pub struct Iso {
     nuovi: bool,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
+    /// Il fuso già detto all'Orologio.
+    citta: u32,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
@@ -310,7 +312,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -1081,6 +1083,10 @@ impl App for Iso {
                     self.send(KEY_MENU | 0xFD00 | c as u32);
                 }
             }
+        }
+        if self.prog == 2 && cx.cfg.citta != self.citta {
+            self.citta = cx.cfg.citta;
+            self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
         }
         if let Some(h) = hooks() {
             let q = self.coda.get_mut();

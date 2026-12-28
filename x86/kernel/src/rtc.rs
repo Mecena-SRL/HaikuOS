@@ -1,6 +1,7 @@
-//! Orologio di sistema: RTC CMOS (porte 0x70/0x71) in UTC, convertito in ora locale Europa/Roma
-//! (CET +1, CEST +2 con ora legale UE: ultima domenica di marzo 01:00 UTC → ultima domenica di ottobre 01:00 UTC).
+//! Orologio di sistema: RTC CMOS (porte 0x70/0x71) in UTC, convertito nell'ora del fuso scelto
+//! (le regole dell'ora legale sono quelle dell'Orologio, `apps/orologiocore`).
 use crate::io::{inb, outb};
+use haiku_desk::orologio::{days, qui, ymd};
 
 fn read(reg: u8) -> u8 {
     unsafe {
@@ -21,74 +22,50 @@ fn utc() -> (u32, u32, u32, u32, u32, u32) {
     (2000 + y, mo.clamp(1, 12), d, h, mi, s)
 }
 
-/// Ore da aggiungere all'ora universale, adesso.
-pub fn zone() -> u32 {
-    let (y, mo, d, h, ..) = utc();
-    1 + dst(y, mo, d, h) as u32
+/// Secondi dal 1° gennaio 2000, ora universale.
+fn secs() -> i64 {
+    let (y, mo, d, h, mi, s) = utc();
+    days(y as i32, mo, d) as i64 * 86_400 + (h * 3600 + mi * 60 + s) as i64
+}
+
+fn civil(t: i64) -> (u32, u32, u32, u32, u32, u32) {
+    let (y, mo, d) = ymd(t.div_euclid(86_400) as i32);
+    let s = t.rem_euclid(86_400) as u32;
+    (y as u32, mo, d, s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Minuti da aggiungere all'ora universale, adesso, nel fuso scelto.
+pub fn zone() -> i32 {
+    (qui().offset(secs()) / 60) as i32
 }
 
 /// Ore e minuti locali.
 pub fn time() -> (u8, u8) {
-    let (.., h, mi, _) = utc();
-    (((h + zone()) % 24) as u8, mi as u8)
-}
-
-/// Giorno della settimana, 0 = domenica (algoritmo di Sakamoto).
-fn dow(y: u32, m: u32, d: u32) -> u32 {
-    const T: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = if m < 3 { y - 1 } else { y };
-    (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d) % 7
-}
-
-/// Giorno del mese dell'ultima domenica di marzo (m = 3) o ottobre (m = 10).
-fn last_sunday(y: u32, m: u32) -> u32 {
-    31 - dow(y, m, 31)
-}
-
-/// Ora legale in Europa, data e ora UTC.
-fn dst(y: u32, mo: u32, d: u32, h: u32) -> bool {
-    match mo {
-        4..=9 => true,
-        3 => d > last_sunday(y, 3) || (d == last_sunday(y, 3) && h >= 1),
-        10 => d < last_sunday(y, 10) || (d == last_sunday(y, 10) && h < 1),
-        _ => false,
-    }
+    let (.., h, mi, _) = datetime();
+    (h as u8, mi as u8)
 }
 
 /// Data e ora locali: (anno, mese 1..12, giorno, ore, minuti, secondi).
 pub fn datetime() -> (u32, u32, u32, u32, u32, u32) {
-    let (mut y, mut mo, mut d, mut h, mi, s) = utc();
-    h += 1 + dst(y, mo, d, h) as u32;
-    if h >= 24 {
-        h -= 24;
-        d += 1;
-        let dim = match mo {
-            2 => if y % 4 == 0 { 29 } else { 28 },
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        };
-        if d > dim {
-            d = 1;
-            mo += 1;
-            if mo > 12 {
-                mo = 1;
-                y += 1;
-            }
-        }
+    civil(secs() + zone() as i64 * 60)
+}
+
+/// Sposta l'orologio della macchina di `delta` secondi (Impostazioni › Sistema).
+pub fn shift(delta: i32) {
+    let (y, mo, d, h, mi, s) = civil(secs() + delta as i64);
+    let b = read(0x0B);
+    let write = |reg: u8, v: u8| unsafe {
+        outb(0x70, reg);
+        outb(0x71, v);
+    };
+    write(0x0B, b | 0x80); // fermo mentre si scrive
+    for (reg, v) in [(0x00, s), (0x02, mi), (0x04, h), (0x07, d), (0x08, mo), (0x09, y % 100)] {
+        write(reg, if b & 0x04 != 0 { v } else { v / 10 * 16 + v % 10 } as u8);
     }
-    (y, mo, d.max(1), h, mi, s)
+    write(0x0B, b & 0x7F);
 }
 
 /// Secondi Unix (UTC) dall'RTC. Serve al timestamp dell'handshake WireGuard.
 pub fn unix() -> u64 {
-    let (y, mo, d, h, mi, s) = utc();
-    let [y, mo, d, h, mi, s] = [y, mo, d, h, mi, s].map(u64::from);
-    // Giorni dal 1970-01-01 (algoritmo di Howard Hinnant).
-    let (y, mo) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
-    let era = y / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * mo + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    days * 86_400 + h * 3600 + mi * 60 + s
+    (secs() + 946_684_800) as u64
 }
