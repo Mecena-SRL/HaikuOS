@@ -39,6 +39,15 @@ chk "anna crea un file nella cartella riservata" "$(st $C -X PUT --data-binary s
 chk "carla non legge nemmeno quello nuovo (404)" "$(st $K $U/Solo-anna/n.txt)" 404
 chk "anna sposta un file nella cartella in sola lettura" "$(st $C -X MOVE -H "Destination: $U/Lettura/c.txt" $U/c.txt)" 201
 chk "carla ora lo legge soltanto (403)" "$(st $K -X PUT --data-binary x $U/Lettura/c.txt)" 403
+# Limiti di spazio di Kintsugi: la cartella Stretta tiene 1000 byte, carla 3000 in tutto il volume.
+B() { head -c "$1" /dev/zero | tr '\0' x; }
+chk "nella cartella col limite ci sta" "$(B 900 | st $C -X PUT --data-binary @- $U/Stretta/a)" 201
+chk "oltre il limite della cartella (507)" "$(B 200 | st $C -X PUT --data-binary @- $U/Stretta/b)" 507
+chk "il file che c'era resta" "$($C $U/Stretta/a | wc -c)" 900
+chk "spostarci dentro un file che non ci sta (507)" "$(B 500 | st $C -X PUT --data-binary @- $U/grande; st $C -X MOVE -H "Destination: $U/Stretta/g" $U/grande)" 201507
+chk "carla scrive fino al suo limite" "$(B 2900 | st $K -X PUT --data-binary @- $U/di-carla)" 201
+chk "carla oltre il suo limite (507)" "$(B 200 | st $K -X PUT --data-binary @- $U/di-carla2)" 507
+chk "anna no" "$(B 5000 | st $C -X PUT --data-binary @- $U/di-anna)" 201
 # Firewall acceso: una porta senza servizio non risponde (timeout, exit 28), non rifiuta (exit 7).
 curl -s -m 6 http://127.0.0.1:8081/ >/dev/null 2>&1; chk "firewall: porta chiusa scartata (exit 28)" "$?" 28
 # VPN server: il dispositivo abbinato («Prova», chiave [1; 32]) entra nel tunnel e raggiunge solo i servizi accesi.

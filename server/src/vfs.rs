@@ -33,10 +33,11 @@ pub trait Store {
     fn stat(&mut self, path: &str) -> Option<Entry>;
     fn list(&mut self, path: &str) -> Option<Vec<Entry>>;
     fn read(&mut self, path: &str) -> Option<Vec<u8>>;
-    fn write(&mut self, path: &str, data: &[u8]) -> bool;
-    fn mkdir(&mut self, path: &str) -> bool;
+    /// Un file nuovo è di `who` (`None` = ospite): conta nel suo limite.
+    fn write(&mut self, path: &str, data: &[u8], who: Option<Uid>) -> Result<(), FsError>;
+    fn mkdir(&mut self, path: &str, who: Option<Uid>) -> Result<(), FsError>;
     fn remove(&mut self, path: &str) -> bool;
-    fn rename(&mut self, from: &str, to: &str) -> bool;
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError>;
     /// Le regole di accesso del file system lo permettono a `who` (`None` = ospite)? Per `AddFile` e
     /// `AddDir` il percorso è la cartella. Chi non ha regole lascia decidere alla condivisione.
     fn may(&mut self, path: &str, acc: &Accounts, who: Option<Uid>, op: Op) -> bool;
@@ -50,6 +51,8 @@ pub enum FsError {
     Forbidden,
     BadPath,
     Exists,
+    /// Il disco è pieno, o la cartella o l'utente hanno raggiunto il loro limite.
+    Full,
     Failed,
 }
 
@@ -175,7 +178,7 @@ impl<'a, S: Store> Gate<'a, S> {
             }
             None => self.check_new(&abs, Op::AddFile)?,
         }
-        if self.store.write(&abs, data) { Ok(()) } else { Err(FsError::Failed) }
+        self.store.write(&abs, data, self.who)
     }
 
     pub fn mkdir(&mut self, path: &str) -> Result<(), FsError> {
@@ -186,7 +189,7 @@ impl<'a, S: Store> Gate<'a, S> {
         if depth == 0 || self.store.stat(&abs).is_some() {
             return Err(FsError::Exists);
         }
-        if self.store.mkdir(&abs) { Ok(()) } else { Err(FsError::Failed) }
+        self.store.mkdir(&abs, self.who)
     }
 
     /// Non si toglie mai la condivisione stessa da qui: solo ciò che c'è dentro.
@@ -213,7 +216,7 @@ impl<'a, S: Store> Gate<'a, S> {
         if self.store.stat(&b).is_some() {
             return Err(FsError::Exists);
         }
-        if self.store.rename(&a, &b) { Ok(()) } else { Err(FsError::Failed) }
+        self.store.rename(&a, &b)
     }
 }
 
@@ -244,19 +247,22 @@ pub mod tests {
         fn read(&mut self, p: &str) -> Option<Vec<u8>> {
             self.0.get(p)?.clone()
         }
-        fn write(&mut self, p: &str, d: &[u8]) -> bool {
+        fn write(&mut self, p: &str, d: &[u8], _: Option<Uid>) -> Result<(), FsError> {
+            if d == b"troppo" {
+                return Err(FsError::Full);
+            }
             self.0.insert(p.into(), Some(d.to_vec()));
-            true
+            Ok(())
         }
-        fn mkdir(&mut self, p: &str) -> bool {
+        fn mkdir(&mut self, p: &str, _: Option<Uid>) -> Result<(), FsError> {
             self.0.insert(p.into(), None);
-            true
+            Ok(())
         }
         fn remove(&mut self, p: &str) -> bool {
             self.0.remove(p).is_some()
         }
-        fn rename(&mut self, a: &str, b: &str) -> bool {
-            self.0.remove(a).map(|v| self.0.insert(b.into(), v)).is_some()
+        fn rename(&mut self, a: &str, b: &str) -> Result<(), FsError> {
+            self.0.remove(a).map(|v| self.0.insert(b.into(), v)).map(|_| ()).ok_or(FsError::Failed)
         }
         fn may(&mut self, p: &str, _: &Accounts, who: Option<Uid>, op: Op) -> bool {
             !self.1.iter().any(|(at, w, o)| *w == who && o.map_or(true, |o| o == op) && (p == *at || p.strip_prefix(at).is_some_and(|r| r.starts_with('/'))))
@@ -308,6 +314,7 @@ pub mod tests {
         let mut g = Gate::new(&a, &sh, &mut m, Some(mamma));
         g.mkdir("/Foto/2026").unwrap();
         g.write("/Foto/2026/a.txt", b"ciao").unwrap();
+        assert_eq!(g.write("/Foto/b", b"troppo"), Err(FsError::Full));
         assert_eq!(g.mkdir("/Foto/2026"), Err(FsError::Exists));
         assert_eq!(g.remove("/Foto"), Err(FsError::BadPath), "la condivisione non si toglie da qui");
         assert_eq!(g.write("/Foto", b"x"), Err(FsError::BadPath));

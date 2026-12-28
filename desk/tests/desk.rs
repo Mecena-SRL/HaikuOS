@@ -2709,10 +2709,16 @@ fn server_panel_shares() {
 #[test]
 fn server_cartella_riservata() {
     use haiku_desk::app::App;
-    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS};
+    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS, SPAZIO, SPAZIO_U};
     use haiku_server::Access;
     static FATTE: std::sync::Mutex<Vec<(String, Riservata)>> = std::sync::Mutex::new(Vec::new());
+    static LIMITI: std::sync::Mutex<Vec<(String, Option<u32>, u64)>> = std::sync::Mutex::new(Vec::new());
     static R: Regole = Regole {
+        spazio: |p, u| (700, LIMITI.lock().unwrap().iter().rev().find(|x| x.0 == p && x.1 == u).map_or(0, |x| x.2)),
+        limita: |p, u, n| {
+            LIMITI.lock().unwrap().push((p.into(), u, n));
+            true
+        },
         cartelle: |p| {
             let f = FATTE.lock().unwrap();
             ["Conti", "Vacanze"].iter().map(|n| (n.to_string(), f.iter().rev().find(|x| x.0 == format!("{p}/{n}")).and_then(|x| x.1.clone()))).collect()
@@ -2755,6 +2761,17 @@ fn server_cartella_riservata() {
         assert!(last().1.unwrap().iter().any(|x| x.1 == Access::Read));
         click(&mut d, RIS);
         assert_eq!(last().1, None);
+        // Il limite di spazio: due volte su, una giù; sotto il più piccolo, nessuno.
+        LIMITI.lock().unwrap().clear();
+        for z in [1, 1, 0, 0] {
+            click(&mut d, SPAZIO + z);
+        }
+        let conti = "/dischi/dati/foto/Conti".to_string();
+        assert_eq!(*LIMITI.lock().unwrap(), [1, 5, 1, 0].map(|g| (conti.clone(), None, g * 1_000_000_000)));
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) }.show(8, false);
+        click(&mut d, 200);
+        click(&mut d, SPAZIO_U + 1);
+        assert_eq!(LIMITI.lock().unwrap().last().unwrap().1, Some(1000));
     }
 }
 

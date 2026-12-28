@@ -287,7 +287,7 @@ Dati di Synology dalle pagine [Btrfs](https://www.synology.com/en-us/dsm/Btrfs),
 | Snapshot bloccati a tempo | ? | sì |
 | Deduplica | sui volumi di soli SSD; sui dischi rigidi per cartella | per volume, su qualunque disco |
 | Cache SSD | sì, circa 400 KB di RAM per GB di cache | metadati e file piccoli stanno sull'SSD (tiering); la RAM non dipende dalla taglia dell'SSD |
-| Limiti | per cartella condivisa | per volume, con spazio garantito. **Mancano** per cartella e per utente |
+| Limiti | per cartella condivisa | per volume (con spazio garantito), per cartella, anche annidate, e per utente |
 | Usura diversa fra SSD (RAID F1) | sì | **manca** |
 | Provato per anni su macchine vere | sì | **no**: solo prove automatiche e macchine virtuali |
 
@@ -391,6 +391,13 @@ Prossimi, ordinati per beneficio diviso costo:
   - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.
   - Non ci sono le voci «proprietario» e «gruppo del file» di NFSv4, né i segni «solo file» o «un livello solo». Un file con più nomi (hard link) in cartelle diverse tiene le regole dell'ultima che le ha cambiate.
   - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati.
+- **Limiti di cartelle e utenti (`Pool::set_dir_limit`, `set_user_limit`):**
+  - contano i byte dei file come li vede chi li usa: compressione, copie condivise (`clone_file`) e buchi non fanno sconti;
+  - ogni file sa sotto quale cartella col limite sta (`Stat::zone`), quindi scrivere costa uguale in fondo a mille cartelle. Una cartella col limite può stare dentro un'altra: valgono tutti e due;
+  - spostare un file dentro è come scriverlo: se non ci sta, resta dov'era. Un file con più nomi non può averne uno dentro e uno fuori (`Invalid`, come i project quota di XFS);
+  - i conti stanno nell'albero del volume: registro, snapshot e replica li portano con sé. Tornare a uno snapshot riporta anche i limiti di allora;
+  - `verify` li rifà da zero e li confronta (`tests/limiti.rs`). Un sistema di prima di questa funzione non li tiene: `Pool::recount_limits` li rifà, ogni settimana con la verifica;
+  - l'utente è chi ha creato il file dalla rete (WebDAV, SFTP); chi scrive dalla scrivania del computer non ha ancora un limite. Si scelgono dall'app Server; chi li supera riceve 507.
 - **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
 - **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.

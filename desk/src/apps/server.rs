@@ -10,7 +10,7 @@
 use super::about::{mem, since};
 use super::mini::Hits;
 use crate::app::*;
-use crate::fs::Fs;
+use crate::fs::{human_size, Fs};
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_sym, Sym};
@@ -58,6 +58,9 @@ const ONLY: u16 = 1200; // 1200..=1299: utente da aggiungere o togliere da «chi
 const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
 pub const DIR: u16 = 1300; // 1300..=1399: cartella della condivisione
 pub const RIS: u16 = 1400;
+/// Meno e più del limite di spazio: della cartella (1401, 1402) e dell'utente (1403, 1404).
+pub const SPAZIO: u16 = 1401;
+pub const SPAZIO_U: u16 = 1403;
 pub const DACC: u16 = 1410; // 1410..=1599: utente * 3 + livello nella cartella
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
@@ -85,7 +88,14 @@ pub struct Regole {
     /// Le cartelle dentro un percorso, con chi può usarle.
     pub cartelle: fn(&str) -> Vec<(String, Riservata)>,
     pub cambia: fn(&str, Riservata) -> bool,
+    /// Byte occupati e limite (0: nessuno) di una cartella, o di un utente nel disco che la contiene.
+    pub spazio: fn(&str, Option<Uid>) -> (u64, u64),
+    pub limita: fn(&str, Option<Uid>, u64) -> bool,
 }
+
+/// I limiti da scegliere: nessuno, poi in GB.
+const SPAZI: [u64; 12] = [0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000];
+const GB: u64 = 1_000_000_000;
 
 static REGOLE: AtomicPtr<Regole> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -351,6 +361,59 @@ impl Server {
         self.dir_sel = self.dirs.iter().position(|d| d.0 == name);
     }
 
+    /// Il percorso di cui si mostra il limite: la cartella scelta, o per un utente la prima condivisione di
+    /// ogni volume.
+    fn dove_spazio(&self, uid: Option<Uid>) -> Vec<String> {
+        if uid.is_none() {
+            let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+            return sh.zip(self.dir_sel.and_then(|i| self.dirs.get(i))).map(|(s, d)| format!("{}/{}", s.path.trim_end_matches('/'), d.0)).into_iter().collect();
+        }
+        let volume = |p: &str| p.strip_prefix("/volumi/").map_or(String::new(), |r| r.split('/').next().unwrap_or("").into());
+        let mut v: Vec<(String, String)> = Vec::new();
+        for s in self.shares.list() {
+            if !v.iter().any(|x| x.0 == volume(&s.path)) {
+                v.push((volume(&s.path), s.path.clone()));
+            }
+        }
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Occupati (il volume più pieno) e limite.
+    fn spazio(&self, uid: Option<Uid>) -> (u64, u64) {
+        let Some(r) = regole() else { return (0, 0) };
+        self.dove_spazio(uid).iter().map(|p| (r.spazio)(p, uid)).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+
+    fn cambia_spazio(&mut self, uid: Option<Uid>, piu: bool) {
+        let Some(r) = regole() else { return };
+        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+            self.note = "Serve un amministratore".into();
+            return;
+        }
+        let max = self.spazio(uid).1;
+        // Da «nessuno» si sale al più piccolo; dal più piccolo si torna a «nessuno».
+        let new = if piu { SPAZI.iter().find(|g| **g * GB > max).copied() } else { SPAZI.iter().rev().find(|g| **g * GB < max).copied() };
+        let Some(new) = new.map(|g| g * GB) else { return };
+        let ok = self.dove_spazio(uid).iter().fold(true, |ok, p| (r.limita)(p, uid, new) && ok);
+        self.note = if ok { "Limite di spazio cambiato" } else { "Non riuscito" }.into();
+    }
+
+    /// La riga del limite di spazio, con meno e più. Dà il fondo.
+    fn riga_spazio(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, y: i32, uid: Option<Uid>, base: u16) -> i32 {
+        let th = *cx.th;
+        let (usati, max) = self.spazio(uid);
+        let testo = if max == 0 { String::from(tr("Nessun limite")) } else { format!("{} {} {}", human_size(usati), say("di", "of"), human_size(max)) };
+        let v = [Riga::new("Spazio al massimo", testo).fine(Fine::Posto(64))];
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        let c = zone[0].1;
+        for (k, segno) in ["−", "+"].iter().enumerate() {
+            let b = Rect::new(c.r() - 64 + k as i32 * 34, c.cy() - 14, 30, 28);
+            ui::tasto(p, b, segno, ui::Peso::Normale, false, &th);
+            self.hits.area(b, base + k as u16);
+        }
+        sotto
+    }
+
     fn set_dir_level(&mut self, idx: usize, level: usize) {
         let Some(uid) = self.acc.users().get(idx).map(|u| u.uid) else { return };
         let Some(mut v) = self.dir_sel.and_then(|i| self.dirs.get(i)).and_then(|d| d.1.clone()) else { return };
@@ -455,7 +518,19 @@ impl Server {
                 r
             }
             OFF => self.acc.set_disabled(u.0, !u.2),
-            _ => self.acc.remove_user(u.0).map(|_| self.sel = None),
+            _ => {
+                let r = self.acc.remove_user(u.0);
+                // Il suo limite se ne va con lui: il numero potrebbe toccare a un altro.
+                if let (Ok(_), Some(g)) = (&r, regole()) {
+                    self.sel = None;
+                    for d in self.dove_spazio(Some(u.0)) {
+                        if (g.spazio)(&d, Some(u.0)).1 > 0 {
+                            (g.limita)(&d, Some(u.0), 0);
+                        }
+                    }
+                }
+                r.map(|_| self.sel = None)
+            }
         };
         self.done(r, "Fatto");
     }
@@ -524,6 +599,8 @@ impl Server {
                 let was = self.dir_sel.and_then(|i| self.dirs.get(i)).is_some_and(|d| d.1.is_some());
                 self.set_dir(if was { None } else { Some(vec![(self.actor, Access::ReadWrite)]) });
             }
+            s @ 1401..=1402 => self.cambia_spazio(None, s == SPAZIO + 1),
+            s @ 1403..=1404 if self.sel.is_some() => self.cambia_spazio(self.sel, s == SPAZIO_U + 1),
             a @ 1410..=1599 => self.set_dir_level(((a - DACC) / 3) as usize, ((a - DACC) % 3) as usize),
             s @ 100..=199 => self.toggle_service((s - SVC) as usize),
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
@@ -856,7 +933,7 @@ impl Server {
             return y;
         }
         let th = *cx.th;
-        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle riservate", &th);
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle", &th);
         let v: Vec<Riga> = self.dirs.iter().enumerate().map(|(i, (n, r))| {
             let (txt, col) = match r {
                 Some(l) => (format!("{} {}", say("riservata a", "only for"), l.iter().filter(|x| x.1 != Access::None).count()), rgb(0xD9813B)),
@@ -875,7 +952,7 @@ impl Server {
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         ui::toggle(p, zone[0].1, r.is_some(), &th);
         self.hits.area(zone[0].1, RIS);
-        y = sotto - 6;
+        y = self.riga_spazio(cx, p, area, sotto - 6, None, SPAZIO) - 6;
         if let Some(l) = r {
             let now: Vec<Option<Access>> = users.iter().map(|u| Some(l.iter().find(|x| x.0 == u.1).map_or(Access::None, |x| x.1))).collect();
             y = self.levels(cx, p, area, y, users, &now, DACC) + 12;
@@ -1061,6 +1138,10 @@ impl Server {
                 self.hits.area(b, *id);
             }
             y += if roomy { 46 } else { 38 * 3 + 8 };
+            if regole().is_some() && !self.shares.list().is_empty() {
+                // Contano i file che ha messo lui nelle condivisioni, in ogni disco per conto suo.
+                y = self.riga_spazio(cx, p, area, y, self.sel, SPAZIO_U);
+            }
         }
         // Nuovo utente / nuova password.
         y = gruppo::titolo(p, area.x, y, area.w, "Nuovo utente o nuova password", &th);

@@ -816,7 +816,7 @@ fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
 fn why(e: Error) -> String {
     match e {
         Error::NoSpace => "lo spazio non basta".into(),
-        Error::Quota => "il volume ha raggiunto il suo limite".into(),
+        Error::Quota => "il limite di spazio è raggiunto".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
         Error::Held => "la copia è bloccata fino alla sua data".into(),
         e => format!("{:?}", e),
@@ -2017,6 +2017,8 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
 /// Un volume cifrato non sbloccato non si apre: le richieste ricevono «non trovato».
 pub struct PoolStore;
 
+use haiku_server::vfs::FsError;
+
 impl PoolStore {
     /// Il volume `name` esiste nel pool.
     pub fn volume(name: &str) -> Option<DsId> {
@@ -2033,6 +2035,16 @@ impl PoolStore {
             return Some((p.find(name)?, inner));
         }
         Some((st().fs, String::from(path)))
+    }
+
+    /// Una modifica a nome di `who`, salvata.
+    fn change(path: &str, who: Option<haiku_server::Uid>, f: impl FnOnce(&mut Pool, DsId, &str) -> Result<(), Error>) -> Result<(), FsError> {
+        let (ds, path) = Self::route(path).ok_or(FsError::Failed)?;
+        let p = st().pool.as_mut().ok_or(FsError::Failed)?;
+        p.set_owner(who.unwrap_or(0));
+        let r = f(p, ds, &path).and_then(|_| p.save());
+        p.set_owner(0);
+        r.map(|_| ()).map_err(|e| if matches!(e, Error::Quota | Error::NoSpace) { FsError::Full } else { FsError::Failed })
     }
 }
 
@@ -2060,15 +2072,11 @@ impl haiku_server::vfs::Store for PoolStore {
         let (ds, path) = Self::route(path)?;
         st().pool.as_mut()?.read_file(ds, &path).ok()
     }
-    fn write(&mut self, path: &str, data: &[u8]) -> bool {
-        let Some((ds, path)) = Self::route(path) else { return false };
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.write_file(ds, &path, data).and_then(|_| p.save()).is_ok()
+    fn write(&mut self, path: &str, data: &[u8], who: Option<haiku_server::Uid>) -> Result<(), FsError> {
+        Self::change(path, who, |p, ds, path| p.write_file(ds, path, data).map(|_| ()))
     }
-    fn mkdir(&mut self, path: &str) -> bool {
-        let Some((ds, path)) = Self::route(path) else { return false };
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.mkdir(ds, &path).and_then(|_| p.save()).is_ok()
+    fn mkdir(&mut self, path: &str, who: Option<haiku_server::Uid>) -> Result<(), FsError> {
+        Self::change(path, who, |p, ds, path| p.mkdir(ds, path).map(|_| ()))
     }
     fn remove(&mut self, path: &str) -> bool {
         let Some((ds, path)) = Self::route(path) else { return false };
@@ -2081,13 +2089,9 @@ impl haiku_server::vfs::Store for PoolStore {
         };
         r.and_then(|_| p.save()).is_ok()
     }
-    fn rename(&mut self, from: &str, to: &str) -> bool {
-        let (Some((a, from)), Some((b, to))) = (Self::route(from), Self::route(to)) else { return false };
-        if a != b {
-            return false;
-        }
-        let Some(p) = st().pool.as_mut() else { return false };
-        p.rename(a, &from, &to).and_then(|_| p.save()).is_ok()
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        let (a, from) = Self::route(from).ok_or(FsError::Failed)?;
+        Self::change(to, None, |p, b, to| if a == b { p.rename(a, &from, to) } else { Err(Error::Invalid) })
     }
     fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
         use haiku_server::vfs::Op;
@@ -2130,6 +2134,39 @@ pub fn folder_rules(path: &str) -> Vec<(String, haiku_desk::apps::server::Riserv
         out.push((e.name, (!own.is_empty()).then(|| who.collect())));
     }
     out
+}
+
+/// Limite di una cartella (`uid` vuoto) o di un utente nel volume che la contiene: occupati e massimo, in
+/// byte (massimo 0: nessuno).
+pub fn space_limit(path: &str, uid: Option<u32>) -> (u64, u64) {
+    let get = || -> Option<(u64, u64)> {
+        let (ds, inner) = PoolStore::route(path)?;
+        let p = st().pool.as_mut()?;
+        let of = match uid {
+            Some(u) => kintsugi::LimitOf::User(u),
+            None => kintsugi::LimitOf::Dir(p.lookup(ds, &inner).ok()?),
+        };
+        p.limits(ds).ok()?.iter().find(|l| l.of == of).map(|l| (l.used, l.max))
+    };
+    get().unwrap_or_default()
+}
+
+pub fn set_space_limit(path: &str, uid: Option<u32>, max: u64) -> bool {
+    let Some((ds, inner)) = PoolStore::route(path) else { return false };
+    let Some(p) = st().pool.as_mut() else { return false };
+    let r = match uid {
+        Some(u) => p.set_user_limit(ds, u, max),
+        None => p.set_dir_limit(ds, &inner, max),
+    };
+    let who = uid.map_or(String::from("cartella"), |u| format!("utente {u}"));
+    match r.and_then(|_| p.save()) {
+        Ok(_) => crate::console::puts(&format!("[ok] Kintsugi: {path}, {who}: limite {} MB\n", max >> 20)),
+        Err(e) => {
+            crate::console::puts(&format!("[errore] Kintsugi: limite di {path}, {who}: {}\n", why(e)));
+            return false;
+        }
+    }
+    true
 }
 
 /// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
@@ -2438,8 +2475,22 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         if !scrub_due(last_scrub(), days(y, m, d)) {
             return;
         }
+        recount_limits();
         if let Err(e) = start_check(false) {
             kprintln!(&format!("[errore] Kintsugi: verifica programmata non riuscita: {}", e));
+        }
+    }
+}
+
+/// I conti dei limiti di spazio, rifatti dai file: un sistema più vecchio, avviato dall'altro slot, non li tiene.
+fn recount_limits() {
+    let Some(p) = st().pool.as_mut() else { return };
+    let vols: Vec<(DsId, String)> = p.datasets().iter().filter(|d| d.kind == kintsugi::DsKind::Fs && !p.is_locked(d.id)).map(|d| (d.id, d.name.clone())).collect();
+    for (ds, name) in vols {
+        match p.recount_limits(ds) {
+            Ok(false) => {}
+            Ok(true) => kprintln!(&format!("[ok] Kintsugi: volume {name}: limiti di spazio ricontati")),
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: volume {name}: limiti di spazio non ricontati: {}", why(e))),
         }
     }
 }

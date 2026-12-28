@@ -3141,7 +3141,7 @@ fn main() {
     if want("server_riservata") {
         use haiku_desk::apps::server::{set_regole, Regole, Server};
         use haiku_server::Access;
-        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true };
+        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true, spazio: |_, _| (31_400_000_000, 50_000_000_000), limita: |_, _, _| true };
         set_regole(&R);
         let mut d = new(10);
         let id = d.open(AppKind::Server, None);
