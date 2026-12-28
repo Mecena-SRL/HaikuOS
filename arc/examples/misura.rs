@@ -25,7 +25,7 @@ fn main() {
         let b = ori::crea(&file, None, &[0; 32], o).unwrap();
         let scrivi = t.elapsed();
         let n = b.len();
-        let dati: haiku_arc::Dati = b.into();
+        let dati: haiku_arc::Dati = std::rc::Rc::new(b);
         // Venti file a caso, ognuno da un archivio appena aperto.
         let t = Instant::now();
         for k in 0..20 {

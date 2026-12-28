@@ -289,7 +289,7 @@ impl Real {
         let r = Real::default();
         // `RADICE=cartella`: il programma vede quella come tutto il disco (un'app già spacchettata).
         r.from.borrow_mut().insert(0, std::env::var("RADICE").unwrap_or("/".into()).into());
-        r.tree.borrow_mut().max = 1 << 30;
+        r.tree.borrow_mut().max = 3 << 30;
         r
     }
     fn warm(&self, id: u64) {

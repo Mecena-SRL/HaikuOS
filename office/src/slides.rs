@@ -3,6 +3,7 @@
 //! La via a sezioni conserva ordine e separatori letterali, non oggetti o formattazione.
 //! Solo `core`, nessuna allocazione.
 
+use crate::rich::{RUN_B, RUN_I, RUN_U};
 use crate::formats::{tag, text};
 use crate::text::Error;
 use crate::zip;
@@ -195,6 +196,37 @@ pub const ELLISSE: u8 = 3;
 pub const LINEA: u8 = 4;
 pub const FRECCIA: u8 = 5;
 pub const IMMAGINE: u8 = 6;
+/// Un grafico vero (colonne, barre, linee, torta: in `colore`); il testo è il titolo, poi «etichetta numero».
+pub const GRAFICO: u8 = 7;
+
+/// Una tabella: nel testo le righe, e in ogni riga le celle separate da tabulazioni; `colore` è la prima riga.
+pub const TABELLA: u8 = 8;
+
+/// Lo stile di un campo: un segno per byte del testo (`rich::RUN_B`, `RUN_I`, `RUN_U`; vuoto = nessuno),
+/// di quanti passi è più grande (`SCALA`) e l'allineamento (0 = il suo, 1 sinistra, 2 centro, 3 destra).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Stile<'a> {
+    pub segni: &'a [u8],
+    pub grande: i8,
+    pub allinea: u8,
+}
+
+/// Le grandezze del testo, in centesimi di quella del campo: `grande` va da -3 a 5.
+pub const SCALA: [i32; 9] = [70, 80, 90, 100, 115, 130, 150, 175, 200];
+const ALGN: [&[u8]; 4] = [b"", b" algn=\"l\"", b" algn=\"ctr\"", b" algn=\"r\""];
+
+/// Una riga dei dati di un grafico: etichetta e numero (con virgola o punto), com'è scritto.
+pub fn voce(riga: &str) -> Option<(&str, &str, f64)> {
+    let riga = riga.trim();
+    let da = riga.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let n = &riga[da..];
+    let mut b = [0u8; 24];
+    let b = b.get_mut(..n.len()).filter(|b| !b.is_empty())?;
+    b.copy_from_slice(n.as_bytes());
+    b.iter_mut().filter(|c| **c == b',').for_each(|c| *c = b'.');
+    let v: f64 = core::str::from_utf8(b).ok()?.parse().ok().filter(|v: &f64| v.is_finite())?;
+    Some((riga[..da].trim_end(), n, v))
+}
 const PRST: [&[u8]; 6] = [b"rect", b"rect", b"roundRect", b"ellipse", b"line", b"line"];
 /// Come si arriva sulla diapositiva: niente, dissolvenza, spinta, tendina.
 pub const PASSAGGI: [&[u8]; 4] = [b"", b"<p:fade/>", b"<p:push dir=\"l\"/>", b"<p:wipe dir=\"r\"/>"];
@@ -214,6 +246,7 @@ pub struct Oggetto<'a> {
     pub testo: &'a [u8],
     /// I byte dell'immagine (JPEG o PNG).
     pub media: &'a [u8],
+    pub stile: Stile<'a>,
 }
 
 fn png(b: &[u8]) -> bool {
@@ -264,6 +297,26 @@ impl W<'_> {
     }
     /// L'oggetto `k` della diapositiva; `rid` è la relazione della sua immagine.
     fn oggetto(&mut self, o: &Oggetto, k: usize, rid: usize) -> Option<()> {
+        if o.forma == GRAFICO {
+            self.s(b"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"")?;
+            self.num(10 + k)?;
+            self.s(b"\" name=\"Oggetto ")?;
+            self.num(1 + k)?;
+            self.s(b"\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"")?;
+            self.emu(o.x)?;
+            self.s(b"\" y=\"")?;
+            self.emu(o.y)?;
+            self.s(b"\"/><a:ext cx=\"")?;
+            self.emu(o.w.abs())?;
+            self.s(b"\" cy=\"")?;
+            self.emu(o.h.abs())?;
+            self.s(b"\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"rId")?;
+            self.num(rid)?;
+            return self.s(b"\"/></a:graphicData></a:graphic></p:graphicFrame>");
+        }
+        if o.forma == TABELLA {
+            return self.tabella(o, k);
+        }
         let pic = o.forma == IMMAGINE;
         self.s(if pic { b"<p:pic><p:nvPicPr><p:cNvPr id=\"" } else { b"<p:sp><p:nvSpPr><p:cNvPr id=\"" })?;
         self.num(10 + k)?;
@@ -321,23 +374,176 @@ impl W<'_> {
             // Sul fondo scuro le parole chiare.
             let c = o.colore;
             let scuro = pieno && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400;
+            let mut da = 0;
             for line in o.testo.split(|&b| b == b'\n') {
-                self.s(if pieno { b"<a:p><a:pPr algn=\"ctr\"/>" } else { b"<a:p>" })?;
+                self.s(b"<a:p><a:pPr")?;
+                self.s(if o.stile.allinea == 0 { if pieno { b" algn=\"ctr\"" } else { b"" } } else { ALGN[o.stile.allinea.min(3) as usize] })?;
+                self.s(b"/>")?;
                 if line.is_empty() {
                     self.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
                 } else {
-                    self.s(b"<a:r><a:rPr lang=\"it-IT\" sz=\"2400\"><a:solidFill><a:srgbClr val=\"")?;
-                    self.s(if scuro { b"F7EFE7" } else { b"102139" })?;
-                    self.s(b"\"/></a:solidFill></a:rPr><a:t xml:space=\"preserve\">")?;
-                    self.esc(line)?;
-                    self.s(b"</a:t></a:r>")?;
+                    let inchiostro: &[u8] = if scuro { b"<a:solidFill><a:srgbClr val=\"F7EFE7\"/></a:solidFill>" } else { b"<a:solidFill><a:srgbClr val=\"102139\"/></a:solidFill>" };
+                    self.parole(line, da, o.stile, 2400, inchiostro)?;
                 }
                 self.s(b"</a:p>")?;
+                da += line.len() + 1;
             }
             self.s(b"</p:txBody>")?;
         }
         self.s(b"</p:sp>")
     }
+    /// Le parole di un paragrafo, che comincia al byte `da` del suo campo: un pezzo per ogni segno diverso.
+    fn parole(&mut self, riga: &[u8], da: usize, st: Stile, base: i32, dentro: &[u8]) -> Option<()> {
+        let segno = |i: usize| st.segni.get(da + i).copied().unwrap_or(0) & (RUN_B | RUN_I | RUN_U);
+        let sz = base * SCALA[(st.grande.clamp(-3, 5) + 3) as usize] / 100;
+        let mut a = 0;
+        while a < riga.len() {
+            let m = segno(a);
+            let b = (a + 1..riga.len()).find(|&i| segno(i) != m && riga[i] & 0xC0 != 0x80).unwrap_or(riga.len());
+            self.s(b"<a:r><a:rPr lang=\"it-IT\" sz=\"")?;
+            self.num(sz as usize)?;
+            self.s(b"\"")?;
+            self.s(if m & RUN_B != 0 { b" b=\"1\"" } else { b"" })?;
+            self.s(if m & RUN_I != 0 { b" i=\"1\"" } else { b"" })?;
+            self.s(if m & RUN_U != 0 { b" u=\"sng\"" } else { b"" })?;
+            self.s(b">")?;
+            self.s(dentro)?;
+            self.s(b"</a:rPr><a:t xml:space=\"preserve\">")?;
+            self.esc(&riga[a..b])?;
+            self.s(b"</a:t></a:r>")?;
+            a = b;
+        }
+        Some(())
+    }
+
+    /// Una tabella vera: colonne e righe uguali, la prima col colore.
+    fn tabella(&mut self, o: &Oggetto, k: usize) -> Option<()> {
+        let righe = || o.testo.split(|&b| b == b'\n');
+        let colonne = righe().map(|r| r.split(|&b| b == b'\t').count()).max().unwrap_or(1);
+        self.s(b"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"")?;
+        self.num(10 + k)?;
+        self.s(b"\" name=\"Oggetto ")?;
+        self.num(1 + k)?;
+        self.s(b"\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"")?;
+        self.emu(o.x)?;
+        self.s(b"\" y=\"")?;
+        self.emu(o.y)?;
+        self.s(b"\"/><a:ext cx=\"")?;
+        self.emu(o.w.abs())?;
+        self.s(b"\" cy=\"")?;
+        self.emu(o.h.abs())?;
+        self.s(b"\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"1\"/><a:tblGrid>")?;
+        for _ in 0..colonne {
+            self.s(b"<a:gridCol w=\"")?;
+            self.emu(o.w.abs() / colonne as i32)?;
+            self.s(b"\"/>")?;
+        }
+        self.s(b"</a:tblGrid>")?;
+        let c = o.colore;
+        let scuro = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400;
+        let alta = o.h.abs() / righe().count() as i32;
+        let mut da = 0;
+        for (i, riga) in righe().enumerate() {
+            self.s(b"<a:tr h=\"")?;
+            self.emu(alta)?;
+            self.s(b"\">")?;
+            let mut celle = riga.split(|&b| b == b'\t');
+            for _ in 0..colonne {
+                let cella = celle.next();
+                self.s(b"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr")?;
+                self.s(ALGN[o.stile.allinea.min(3) as usize])?;
+                self.s(b"/>")?;
+                match cella.filter(|c| !c.is_empty()) {
+                    Some(t) => {
+                        let inchiostro: &[u8] = if i == 0 && scuro { b"<a:solidFill><a:srgbClr val=\"F7EFE7\"/></a:solidFill>" } else { b"<a:solidFill><a:srgbClr val=\"102139\"/></a:solidFill>" };
+                        self.parole(t, da, o.stile, 2000, inchiostro)?;
+                    }
+                    None => self.s(b"<a:endParaRPr lang=\"it-IT\"/>")?,
+                }
+                self.s(b"</a:p></a:txBody><a:tcPr>")?;
+                for l in [&b"lnL"[..], b"lnR", b"lnT", b"lnB"] {
+                    self.s(b"<a:")?;
+                    self.s(l)?;
+                    self.s(b" w=\"12700\"><a:solidFill><a:srgbClr val=\"C9C3BC\"/></a:solidFill></a:")?;
+                    self.s(l)?;
+                    self.s(b">")?;
+                }
+                self.s(b"<a:solidFill><a:srgbClr val=\"")?;
+                if i == 0 {
+                    self.hex(o.colore)?;
+                } else {
+                    self.s(b"FFFFFF")?;
+                }
+                self.s(b"\"/></a:solidFill></a:tcPr></a:tc>")?;
+                da += cella.map_or(0, |c| c.len() + 1);
+            }
+            self.s(b"</a:tr>")?;
+        }
+        self.s(b"</a:tbl></a:graphicData></a:graphic></p:graphicFrame>")
+    }
+
+    /// La parte `chart`: i numeri stanno scritti dentro, senza un foglio di calcolo a parte.
+    fn grafico(&mut self, o: &Oggetto) -> Option<()> {
+        let testo = core::str::from_utf8(o.testo).unwrap_or("");
+        let righe = || testo.lines().filter_map(voce);
+        let n = righe().count();
+        self.s(HEAD)?;
+        self.s(b"<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart>")?;
+        match testo.lines().next().filter(|l| voce(l).is_none() && !l.is_empty()) {
+            Some(t) => {
+                self.s(b"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>")?;
+                self.esc(t.as_bytes())?;
+                self.s(b"</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>")?;
+            }
+            None => self.s(b"<c:autoTitleDeleted val=\"1\"/>")?,
+        }
+        let tipo = o.colore.min(3);
+        self.s(b"<c:plotArea><c:layout/>")?;
+        self.s(match tipo {
+            0 => b"<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>",
+            1 => b"<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/>",
+            2 => b"<c:lineChart><c:grouping val=\"standard\"/>",
+            _ => b"<c:pieChart><c:varyColors val=\"1\"/>",
+        })?;
+        self.s(b"<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/>")?;
+        // Lo stesso blu che si vede in Scena (la torta prende i colori del tema di chi apre).
+        self.s(match tipo {
+            0 | 1 => b"<c:spPr><a:solidFill><a:srgbClr val=\"2A5BD7\"/></a:solidFill></c:spPr>",
+            2 => b"<c:spPr><a:ln w=\"28575\"><a:solidFill><a:srgbClr val=\"2A5BD7\"/></a:solidFill></a:ln></c:spPr>",
+            _ => b"",
+        })?;
+        for (apre, chiude, numeri) in [(&b"<c:cat><c:strLit>"[..], &b"</c:strLit></c:cat>"[..], false), (b"<c:val><c:numLit>", b"</c:numLit></c:val>", true)] {
+            self.s(apre)?;
+            self.s(b"<c:ptCount val=\"")?;
+            self.num(n)?;
+            self.s(b"\"/>")?;
+            for (i, (nome, numero, _)) in righe().enumerate() {
+                self.s(b"<c:pt idx=\"")?;
+                self.num(i)?;
+                self.s(b"\"><c:v>")?;
+                if numeri {
+                    for &c in numero.as_bytes() {
+                        self.s(&[if c == b',' { b'.' } else { c }])?;
+                    }
+                } else {
+                    self.esc(nome.as_bytes())?;
+                }
+                self.s(b"</c:v></c:pt>")?;
+            }
+            self.s(chiude)?;
+        }
+        self.s(b"</c:ser>")?;
+        if tipo == 3 {
+            self.s(b"</c:pieChart>")?;
+        } else {
+            self.s(if tipo == 2 { b"<c:marker val=\"1\"/>" } else { b"" })?;
+            self.s(b"<c:axId val=\"1\"/><c:axId val=\"2\"/>")?;
+            self.s(if tipo == 2 { b"</c:lineChart>" } else { b"</c:barChart>" })?;
+            self.s(b"<c:catAx><c:axId val=\"1\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:majorGridlines/><c:crossAx val=\"1\"/></c:valAx>")?;
+        }
+        self.s(b"</c:plotArea><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>")
+    }
+
     fn esc(&mut self, t: &[u8]) -> Option<()> {
         for &b in t {
             match b {
@@ -358,7 +564,7 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", &[], &[], SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", &[], &[], &[], SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
@@ -373,17 +579,17 @@ pub fn write_pptx_color(slides: &[&[u8]], color: u32, xml: &mut [u8], out: &mut 
 
 /// Come sopra con le note di chi presenta, una per diapositiva (vuota o assente: nessuna nota).
 pub fn write_pptx_notes(slides: &[&[u8]], notes: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
-    write_pptx_objects(slides, notes, &[], &[], color, xml, out)
+    write_pptx_objects(slides, notes, &[], &[], &[], color, xml, out)
 }
 
 /// Come sopra con gli oggetti di ogni diapositiva (immagini, forme, caselle). `xml` non deve contenere le
 /// immagini: vanno dritte in `out`. `trans` è il passaggio di ognuna (`PASSAGGI`).
-pub fn write_pptx_objects(slides: &[&[u8]], notes: &[&[u8]], objs: &[&[Oggetto]], trans: &[u8], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
-    let images = objs.iter().flat_map(|o| o.iter()).filter(|o| o.forma == IMMAGINE).count();
+pub fn write_pptx_objects(slides: &[&[u8]], notes: &[&[u8]], objs: &[&[Oggetto]], stili: &[[Stile; 2]], trans: &[u8], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    let images = objs.iter().flat_map(|o| o.iter()).filter(|o| matches!(o.forma, IMMAGINE | GRAFICO)).count();
     if slides.is_empty() || slides.len() > MAX_SLIDES || images > MAX_IMAGES {
         return Err(Error::Full);
     }
-    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), objs, trans, color, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), objs, stili, trans, color, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 fn write_pptx_opt<'a>(
@@ -391,6 +597,7 @@ fn write_pptx_opt<'a>(
     slide_at: impl Fn(usize) -> Option<&'a [u8]>,
     note_at: impl Fn(usize) -> &'a [u8],
     objs: &[&[Oggetto]],
+    stili: &[[Stile; 2]],
     trans: &[u8],
     color: u32,
     xml: &mut [u8],
@@ -436,6 +643,15 @@ fn write_pptx_opt<'a>(
         }
         if noted {
             w.s(b"<Override PartName=\"/ppt/notesMasters/notesMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml\"/><Override PartName=\"/ppt/theme/theme2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>")?;
+        }
+        for k in 1..=n {
+            for (j, _) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == GRAFICO) {
+                w.s(b"<Override PartName=\"/ppt/charts/chart")?;
+                w.num(k)?;
+                w.s(b"_")?;
+                w.num(j)?;
+                w.s(b".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>")?;
+            }
         }
         w.s(b"</Types>")
     });
@@ -521,15 +737,14 @@ fn write_pptx_opt<'a>(
             let pick = |a: &'static [u8], b: &'static [u8]| if c { a } else { b };
             w.s(b"<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Titolo\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
             w.s(pick(b"<a:off x=\"609600\" y=\"1851660\"/><a:ext cx=\"10972800\" cy=\"1851660\"/>", b"<a:off x=\"609600\" y=\"411480\"/><a:ext cx=\"10972800\" cy=\"1234440\"/>"))?;
-            w.s(b"</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\" bIns=\"114300\" anchor=\"b\"/><a:lstStyle/><a:p>")?;
-            w.s(pick(b"<a:pPr algn=\"ctr\"/>", b""))?;
+            w.s(b"</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\" bIns=\"114300\" anchor=\"b\"/><a:lstStyle/><a:p><a:pPr")?;
+            let [st_t, st_c] = stili.get(k - 1).copied().unwrap_or_default();
+            w.s(if st_t.allinea == 0 { pick(b" algn=\"ctr\"", b"") } else { ALGN[st_t.allinea.min(3) as usize] })?;
+            w.s(b"/>")?;
             if title.is_empty() {
                 w.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
             } else {
-                w.s(pick(b"<a:r><a:rPr lang=\"it-IT\" sz=\"4800\">", b"<a:r><a:rPr lang=\"it-IT\" sz=\"4000\">"))?;
-                w.s(b"<a:latin typeface=\"+mj-lt\"/></a:rPr><a:t xml:space=\"preserve\">")?;
-                w.esc(title)?;
-                w.s(b"</a:t></a:r>")?;
+                w.parole(title, 0, st_t, if c { 4800 } else { 4000 }, b"<a:latin typeface=\"+mj-lt\"/>")?;
             }
             w.s(b"</a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Filo\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
             w.s(pick(b"<a:off x=\"5486400\" y=\"3771900\"/>", b"<a:off x=\"609600\" y=\"1783080\"/>"))?;
@@ -538,24 +753,24 @@ fn write_pptx_opt<'a>(
                 w.s(b"<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Testo\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
                 w.s(pick(b"<a:off x=\"609600\" y=\"3977640\"/><a:ext cx=\"10972800\" cy=\"2057400\"/>", b"<a:off x=\"609600\" y=\"1988820\"/><a:ext cx=\"10972800\" cy=\"4457700\"/>"))?;
                 w.s(b"</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\"><a:normAutofit/></a:bodyPr><a:lstStyle/>")?;
+                let mut da = 0;
                 for line in body.split(|&b| b == b'\n') {
-                    w.s(b"<a:p>")?;
+                    w.s(b"<a:p><a:pPr")?;
+                    w.s(if st_c.allinea == 0 { pick(b" algn=\"ctr\"", b"") } else { ALGN[st_c.allinea.min(3) as usize] })?;
                     if c {
-                        w.s(b"<a:pPr algn=\"ctr\"/>")
+                        w.s(b"/>")
                     } else if line.is_empty() {
-                        w.s(b"<a:pPr><a:buNone/></a:pPr>")
+                        w.s(b"><a:buNone/></a:pPr>")
                     } else {
-                        w.tinta(b"<a:pPr marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>", color)
+                        w.tinta(b" marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>", color)
                     }?;
                     if line.is_empty() {
                         w.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
                     } else {
-                        w.s(pick(b"<a:r><a:rPr lang=\"it-IT\" sz=\"2600\"/>", b"<a:r><a:rPr lang=\"it-IT\" sz=\"2400\"/>"))?;
-                        w.s(b"<a:t xml:space=\"preserve\">")?;
-                        w.esc(line)?;
-                        w.s(b"</a:t></a:r>")?;
+                        w.parole(line, da, st_c, if c { 2600 } else { 2400 }, b"")?;
                     }
                     w.s(b"</a:p>")?;
+                    da += line.len() + 1;
                 }
                 w.s(b"</p:txBody></p:sp>")?;
             }
@@ -589,8 +804,29 @@ fn write_pptx_opt<'a>(
                 w.num(j)?;
                 w.s(if png(o.media) { b".png\"/>" } else { b".jpeg\"/>" })?;
             }
+            for (j, _) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == GRAFICO) {
+                w.s(b"<Relationship Id=\"rId")?;
+                w.num(10 + j)?;
+                w.s(b"\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\" Target=\"../charts/chart")?;
+                w.num(k)?;
+                w.s(b"_")?;
+                w.num(j)?;
+                w.s(b".xml\"/>")?;
+            }
             w.s(b"</Relationships>")
         });
+        for (j, o) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == GRAFICO) {
+            let st = w.o;
+            w.s(b"ppt/charts/chart")?;
+            w.num(k)?;
+            w.s(b"_")?;
+            w.num(j)?;
+            w.s(b".xml")?;
+            let name = w.o;
+            w.grafico(o)?;
+            parts[np] = (st, name, w.o);
+            np += 1;
+        }
         for (j, o) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == IMMAGINE) {
             let st = w.o;
             w.s(b"ppt/media/image")?;
@@ -800,7 +1036,7 @@ fn slide_number(rels: &[u8], id: &[u8]) -> Result<usize, Error> {
     result.ok_or(Error::Corrupt)
 }
 
-fn for_tags<'x>(
+pub(crate) fn for_tags<'x>(
     xml: &'x [u8], mut f: impl FnMut(&'x [u8], bool, &'x [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut i = 0;
@@ -813,7 +1049,7 @@ fn for_tags<'x>(
     Ok(())
 }
 
-fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let i = tag.iter().position(u8::is_ascii_whitespace)?;
     let mut src = &tag[i..];
     let trim = |s: &'a [u8]| &s[s.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
@@ -877,6 +1113,8 @@ struct Dati<'a> {
     ext: (i64, i64),
     flip: (bool, bool),
     pic: bool,
+    grafico: bool,
+    tabella: bool,
     freccia: bool,
     ph: bool,
     vuoto: bool,
@@ -884,11 +1122,13 @@ struct Dati<'a> {
 
 /// `tema`: i sei accenti, per i colori che un file dà per nome.
 fn dati<'a>(e: &'a [u8], tema: &[u32; 6]) -> Result<Dati<'a>, Error> {
-    let mut d = Dati { name: b"", prst: b"", embed: b"", colore: None, off: (0, 0), ext: (0, 0), flip: (false, false), pic: e.starts_with(b"<p:pic>"), freccia: false, ph: false, vuoto: false };
+    let mut d = Dati { name: b"", prst: b"", embed: b"", colore: None, off: (0, 0), ext: (0, 0), flip: (false, false), pic: e.starts_with(b"<p:pic>"), grafico: false, tabella: false, freccia: false, ph: false, vuoto: false };
     let (mut in_pr, mut in_ln, mut in_ref, mut stile) = (false, false, 0, [None; 2]);
     for_tags(e, |t, close, raw| {
         match t {
-            b"p:spPr" => in_pr = !close,
+            b"p:spPr" | b"p:xfrm" => in_pr = !close,
+            b"a:tbl" => d.tabella = true,
+            b"c:chart" => (d.grafico, d.embed) = (true, attr(raw, b"r:id").unwrap_or(b"")),
             b"a:ln" => in_ln = !close && !raw.ends_with(b"/"),
             // Lo stile della forma: il riempimento (1) e il filo (2) che valgono se non ne ha di suoi.
             b"a:fillRef" => in_ref = u8::from(!close),
@@ -929,6 +1169,12 @@ fn dati<'a>(e: &'a [u8], tema: &[u32; 6]) -> Result<Dati<'a>, Error> {
 /// Che oggetto è; `None`: non lo è, le sue parole restano nel testo.
 fn forma(d: &Dati, parole: bool) -> Option<u8> {
     let nostro = d.name.starts_with(b"Oggetto ");
+    if d.tabella {
+        return (d.ext != (0, 0)).then_some(TABELLA);
+    }
+    if d.grafico {
+        return (d.ext != (0, 0)).then_some(GRAFICO);
+    }
     if d.pic {
         return (d.ext != (0, 0)).then_some(IMMAGINE);
     }
@@ -1006,9 +1252,10 @@ pub fn read_pptx_objects(
         at = end;
         let e = &xml[start..end];
         let d = dati(e, &tema)?;
-        let len = read_text(e, text).unwrap_or(0);
+        let mut segni = [0u8; 4096];
+        let mut len = leggi_testo(e, text, &mut segni).unwrap_or(0);
         let Some(forma) = forma(&d, len > 0) else { continue };
-        let Dati { embed, colore, off, ext, flip, pic, .. } = d;
+        let Dati { embed, mut colore, off, ext, flip, pic, .. } = d;
         let to = |v: i64, of: i64, side: i64| (v.clamp(-4 * of, 4 * of) * side / of) as i32;
         let (mut x, mut y, mut w, mut h) = (to(off.0, size.0, 960), to(off.1, size.1, 540), to(ext.0, size.0, 960), to(ext.1, size.1, 540));
         if flip.0 && forma >= LINEA && !pic {
@@ -1017,8 +1264,16 @@ pub fn read_pptx_objects(
         if flip.1 && forma >= LINEA && !pic {
             (y, h) = (y + h, -h);
         }
+        let (mut grande, mut allinea) = stile_di(e, if forma == TABELLA { 2000 } else { 2400 });
+        if forma == TABELLA {
+            let Some((c, n)) = leggi_tabella(e, text, &mut segni) else { continue };
+            (colore, len) = (Some(c.unwrap_or(SIGILLO)), n);
+        }
+        if forma == GRAFICO {
+            (grande, allinea) = (0, 0);
+        }
         let mut media: &[u8] = b"";
-        if pic {
+        if pic || forma == GRAFICO {
             let mut target: &[u8] = b"";
             for_tags(&rels[..rn], |t, _, raw| {
                 if t == b"Relationship" && attr(raw, b"Id") == Some(embed) {
@@ -1031,11 +1286,145 @@ pub fn read_pptx_objects(
             dst.copy_from_slice(target);
             full[..4].copy_from_slice(b"ppt/");
             let Ok(m) = zip::extract(pptx, &full[..4 + target.len()], rest) else { continue };
-            media = &rest[..m];
+            if pic {
+                media = &rest[..m];
+            } else {
+                let Some((tipo, n)) = leggi_grafico(&rest[..m], text) else { continue };
+                (colore, len) = (Some(tipo), n);
+            }
         }
-        f(Oggetto { forma, x, y, w, h, colore: colore.unwrap_or(0), testo: &text[..len], media });
+        let segni = &segni[..len.min(segni.len())];
+        let segni = if segni.iter().all(|&m| m == 0) { &segni[..0] } else { segni };
+        f(Oggetto { forma, x, y, w, h, colore: colore.unwrap_or(0), testo: &text[..len], media, stile: Stile { segni, grande, allinea } });
     }
     Ok(())
+}
+
+/// Tipo e dati (titolo, poi «etichetta numero») della prima serie di un grafico.
+fn leggi_grafico(xml: &[u8], out: &mut [u8]) -> Option<(u32, usize)> {
+    let has = |x: &[u8]| xml.windows(x.len()).any(|w| w == x);
+    let tipo = match () {
+        _ if has(b"<c:pieChart") || has(b"<c:pie3DChart") || has(b"<c:doughnutChart") => 3,
+        _ if has(b"<c:lineChart") => 2,
+        _ if has(b"<c:barDir val=\"bar\"") => 1,
+        _ if has(b"<c:barChart") || has(b"<c:bar3DChart") => 0,
+        _ => return None,
+    };
+    let fra = |a: &[u8], b: &[u8]| {
+        let i = xml.windows(a.len()).position(|w| w == a)?;
+        let j = xml[i..].windows(b.len()).position(|w| w == b)?;
+        Some(&xml[i..i + j])
+    };
+    let mut o = fra(b"<c:title>", b"</c:title>").map_or(0, |t| read_text(t, out).unwrap_or(0));
+    let (cat, val) = (fra(b"<c:cat>", b"</c:cat>").unwrap_or(b""), fra(b"<c:val>", b"</c:val>")?);
+    // I punti di un elenco: (indice, testo).
+    fn punto<'a>(x: &'a [u8], idx: usize) -> Option<&'a [u8]> {
+        let mut da = 0;
+        while let Some(i) = x[da..].windows(11).position(|w| w == b"<c:pt idx=\"") {
+            da += i + 11;
+            let n = x[da..].iter().take_while(|c| c.is_ascii_digit()).fold(0usize, |n, &c| n.saturating_mul(10) + (c - b'0') as usize);
+            if n == idx {
+                let v = da + x[da..].windows(5).position(|w| w == b"<c:v>")? + 5;
+                return Some(&x[v..v + x[v..].iter().position(|&b| b == b'<')?]);
+            }
+        }
+        None
+    }
+    for i in 0..24 {
+        let Some(v) = punto(val, i) else { break };
+        let nome = punto(cat, i).unwrap_or(b"");
+        if o + nome.len() + v.len() + 2 > out.len() {
+            break;
+        }
+        if o > 0 {
+            crate::formats::push(out, &mut o, b'\n')?;
+        }
+        text(nome, out, &mut o)?;
+        if !nome.is_empty() {
+            crate::formats::push(out, &mut o, b' ')?;
+        }
+        text(v, out, &mut o)?;
+    }
+    Some((tipo, o))
+}
+
+/// Grandezza (in passi da `base`) e allineamento del primo paragrafo che li dice.
+fn stile_di(xml: &[u8], base: i64) -> (i8, u8) {
+    let (mut sz, mut algn) = (None, 0);
+    let _ = for_tags(xml, |name, close, raw| {
+        if !close && name == b"a:rPr" {
+            sz = sz.or_else(|| value(raw, b"sz"));
+        } else if !close && name == b"a:pPr" && algn == 0 {
+            algn = match attr(raw, b"algn") { Some(b"l") => 1, Some(b"ctr") => 2, Some(b"r") => 3, _ => 0 };
+        }
+        Ok(())
+    });
+    let grande = sz.map_or(0, |sz| (0..SCALA.len()).min_by_key(|&k| (base * SCALA[k] as i64 / 100 - sz).abs()).unwrap_or(3) as i8 - 3);
+    (grande, algn)
+}
+
+/// Le celle di una tabella (righe su righe, celle divise da tabulazioni) e il colore della prima riga.
+fn leggi_tabella(xml: &[u8], out: &mut [u8], segni: &mut [u8]) -> Option<(Option<u32>, usize)> {
+    let fine = |x: &[u8], p: &[u8]| x.windows(p.len()).position(|w| w == p);
+    let (mut o, mut i, mut righe, mut celle, mut colore) = (0, 0, 0, 0, None);
+    while let Some(p) = xml[i..].iter().position(|&b| b == b'<') {
+        i += p;
+        if xml[i..].starts_with(b"<a:tr ") || xml[i..].starts_with(b"<a:tr>") {
+            if righe > 0 {
+                crate::formats::push(out, &mut o, b'\n')?;
+            }
+            (righe, celle) = (righe + 1, 0);
+        } else if xml[i..].starts_with(b"<a:tc>") || xml[i..].starts_with(b"<a:tc ") {
+            let c = &xml[i..i + fine(&xml[i..], b"</a:tc>")?];
+            if celle > 0 {
+                crate::formats::push(out, &mut o, b'\t')?;
+            }
+            celle += 1;
+            let n = leggi_testo(c, &mut out[o..], segni.get_mut(o..).unwrap_or(&mut [])).ok()?;
+            out[o..o + n].iter_mut().filter(|b| **b == b'\n' || **b == b'\t').for_each(|b| *b = b' ');
+            o += n;
+            if righe == 1 && colore.is_none() {
+                // Il riempimento della cella viene dopo i suoi fili.
+                let pr = c.get(fine(c, b"<a:tcPr")?..).unwrap_or(b"");
+                let pr = pr.get(fine(pr, b"</a:lnB>").unwrap_or(0)..).unwrap_or(b"");
+                colore = fine(pr, b"<a:srgbClr val=\"").and_then(|a| u32::from_str_radix(core::str::from_utf8(pr.get(a + 16..a + 22)?).ok()?, 16).ok());
+            }
+            i += c.len();
+        }
+        i += 1;
+    }
+    (righe > 0).then_some((colore, o))
+}
+
+/// Lo stile di titolo e testo della diapositiva `i`; in `segni` i segni, allineati al testo di `read_pptx_slides`.
+/// Ritorna (grandezza, allineamento) dei due.
+pub fn read_pptx_stili(pptx: &[u8], i: usize, scratch: &mut [u8], segni: &mut [u8]) -> Result<[(i8, u8); 2], Error> {
+    let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
+    let id = *ids[..total].get(i).ok_or(Error::Corrupt)?;
+    let mut path = [0; 32];
+    let pn = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+    let n = zip::extract(pptx, &path[..pn], scratch)?;
+    let (xml, resto) = scratch[..].split_at_mut(n);
+    let cover = i == 0;
+    let (mut o, mut at, mut campo) = (0, 0, 0);
+    let mut stili = [(0, 0); 2];
+    segni.fill(0);
+    while let Some((a, b)) = element(&xml[at..]).map(|(a, b)| (at + a, at + b)) {
+        at = b;
+        let e = &xml[a..b];
+        if forma(&dati(e, &[0; 6])?, read_text(e, resto) != Ok(0)).is_some() || e.windows(5).all(|w| w != b"<a:p>" && w != b"<a:p ") {
+            continue;
+        }
+        // Gli stessi passi di `read_slide_text`: un a capo fra un pezzo e l'altro.
+        let n = leggi_testo(e, resto, segni.get_mut(o..).unwrap_or(&mut []))?;
+        o += n + 1;
+        if campo < 2 {
+            let base = [if cover { 4800 } else { 4000 }, if cover { 2600 } else { 2400 }][campo];
+            stili[campo] = stile_di(e, base);
+        }
+        campo += 1;
+    }
+    Ok(stili)
 }
 
 /// Il passaggio di ogni diapositiva (`PASSAGGI`); uno che qui non c'è diventa la dissolvenza.
@@ -1057,7 +1446,7 @@ pub fn read_pptx_transitions(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) ->
 
 /// Il prossimo `<p:sp>`, `<p:pic>` o `<p:cxnSp>` intero.
 fn element(xml: &[u8]) -> Option<(usize, usize)> {
-    const TAGS: [(&[u8], &[u8]); 3] = [(b"<p:sp>", b"</p:sp>"), (b"<p:pic>", b"</p:pic>"), (b"<p:cxnSp>", b"</p:cxnSp>")];
+    const TAGS: [(&[u8], &[u8]); 4] = [(b"<p:sp>", b"</p:sp>"), (b"<p:pic>", b"</p:pic>"), (b"<p:cxnSp>", b"</p:cxnSp>"), (b"<p:graphicFrame>", b"</p:graphicFrame>")];
     let (start, close) = (0..xml.len()).find_map(|i| TAGS.iter().find(|t| xml[i..].starts_with(t.0)).map(|t| (i, t.1)))?;
     let end = xml[start..].windows(close.len()).position(|w| w == close)?;
     Some((start, start + end + close.len()))
@@ -1069,18 +1458,36 @@ fn value(tag: &[u8], name: &[u8]) -> Option<i64> {
 
 /// Il testo dei paragrafi, uno per riga.
 fn read_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let (mut o, mut i, mut para, mut in_t) = (0, 0, 0, false);
+    leggi_testo(xml, out, &mut [])
+}
+
+/// Come `read_text`, e in `segni` (se c'è posto) il grassetto, corsivo e sottolineato di ogni byte.
+fn leggi_testo(xml: &[u8], out: &mut [u8], segni: &mut [u8]) -> Result<usize, Error> {
+    let (mut o, mut i, mut para, mut in_t, mut segno) = (0, 0, 0, false, 0);
     while i < xml.len() {
         if xml[i] != b'<' {
             let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
             if in_t {
+                let da = o;
                 text(&xml[i..next], out, &mut o).ok_or(Error::BufferTooSmall)?;
+                if let Some(s) = segni.get_mut(da..o) {
+                    s.fill(segno);
+                }
             }
             i = next;
             continue;
         }
         let (name, close, selfclose, next) = tag(xml, i).ok_or(Error::Corrupt)?;
+        if let Some(s) = segni.get_mut(o) {
+            *s = 0;
+        }
         match name {
+            b"a:r" => segno = 0,
+            b"a:rPr" if !close => {
+                let raw = &xml[i + 1..next - 1];
+                let si = |n: &[u8]| attr(raw, n).is_some_and(|v| v == b"1" || v == b"true");
+                segno = if si(b"b") { RUN_B } else { 0 } | if si(b"i") { RUN_I } else { 0 } | if attr(raw, b"u").is_some_and(|v| v != b"none") { RUN_U } else { 0 };
+            }
             b"a:p" if !close => {
                 if para > 0 {
                     crate::formats::push(out, &mut o, b'\n').ok_or(Error::BufferTooSmall)?;
@@ -1116,6 +1523,40 @@ mod section_tests {
         let d = dati(due.as_bytes(), &[1, 2, 3, 4, 5, 6]).unwrap();
         assert_eq!((d.colore, forma(&d, false)), (Some(2), Some(ELLISSE)));
         assert_eq!(forma(&dati(e("rect", "<a:noFill/>", "x").as_bytes(), &[0; 6]).unwrap(), true), Some(TESTO));
+    }
+
+    #[test]
+    fn stili_e_tabella_vanno_e_tornano() {
+        let segni = [RUN_B, RUN_B, 0, 0, 0, 0, RUN_I | RUN_U];
+        let st = Stile { segni: &segni, grande: 2, allinea: 3 };
+        let o = Oggetto { forma: TABELLA, x: 100, y: 100, w: 400, h: 100, colore: 0x208F5A, testo: b"ab\tcd\nef\t", media: b"", stile: st };
+        let (mut xml, mut out, mut work, mut text) = (std::vec![0; 1 << 17], std::vec![0; 1 << 17], std::vec![0; 1 << 17], [0; 256]);
+        let n = write_pptx_objects(&[b"Uno\nDue"], &[b""], &[&[o]], &[[st, Stile::default()]], &[0], SIGILLO, &mut xml, &mut out).unwrap();
+        let mut visto = 0;
+        read_pptx_objects(&out[..n], 0, &mut work, &mut text, |g| {
+            assert_eq!((g.forma, g.colore, g.testo, g.stile.grande, g.stile.allinea), (TABELLA, 0x208F5A, &b"ab\tcd\nef\t"[..], 2, 3));
+            assert_eq!(g.stile.segni, &[RUN_B, RUN_B, 0, 0, 0, 0, RUN_I | RUN_U, 0, 0]);
+            visto += 1;
+        })
+        .unwrap();
+        let mut segni = [9; 16];
+        let stili = read_pptx_stili(&out[..n], 0, &mut work, &mut segni).unwrap();
+        assert_eq!((visto, stili[0], &segni[..7]), (1, (2, 3), &[RUN_B, RUN_B, 0, 0, 0, 0, 0][..]));
+    }
+
+    #[test]
+    fn un_grafico_va_e_torna() {
+        let o = Oggetto { forma: GRAFICO, x: 100, y: 100, w: 400, h: 300, colore: 1, testo: "Vendite\nNord & Sud 12,5\nEst 7".as_bytes(), media: b"", stile: Stile::default() };
+        let (mut xml, mut out, mut work, mut text) = (std::vec![0; 1 << 17], std::vec![0; 1 << 17], std::vec![0; 1 << 17], [0; 256]);
+        let n = write_pptx_objects(&[b"Uno"], &[b""], &[&[o]], &[], &[0], SIGILLO, &mut xml, &mut out).unwrap();
+        let mut visto = 0;
+        read_pptx_objects(&out[..n], 0, &mut work, &mut text, |g| {
+            assert_eq!((g.forma, g.colore, g.x, g.w, core::str::from_utf8(g.testo).unwrap()), (GRAFICO, 1, 100, 400, "Vendite\nNord & Sud 12.5\nEst 7"));
+            visto += 1;
+        })
+        .unwrap();
+        assert_eq!(visto, 1);
+        assert_eq!(voce("  solo parole "), None);
     }
 
     #[test]
@@ -1200,9 +1641,9 @@ mod section_tests {
         let (mut xml, mut z) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
         let (mut scratch, mut out, mut ends) = (vec![0u8; 64 * 1024], vec![0u8; 4096], [0usize; MAX_SLIDES]);
         let jpg = [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
-        let o = |forma, w, h, testo: &'static [u8], media| Oggetto { forma, x: 100, y: 200, w, h, colore: if forma == IMMAGINE || forma == TESTO { 0 } else { 0x208F5A }, testo, media };
+        let o = |forma, w, h, testo: &'static [u8], media| Oggetto { forma, x: 100, y: 200, w, h, colore: if forma == IMMAGINE || forma == TESTO { 0 } else { 0x208F5A }, testo, media, stile: Stile::default() };
         let objs = [o(TESTO, 300, 60, b"Ciao <tu>\ndue", b""), o(TONDO, 200, 100, b"dentro", b""), o(FRECCIA, -90, -40, b"", b""), o(IMMAGINE, 320, 180, b"", &jpg), o(LINEA, 50, 0, b"", b"")];
-        let n = write_pptx_objects(&[b"Uno", b"Due\nPunto"], &[], &[&[], &objs], &[2, 0], SIGILLO, &mut xml, &mut z).unwrap();
+        let n = write_pptx_objects(&[b"Uno", b"Due\nPunto"], &[], &[&[], &objs], &[], &[2, 0], SIGILLO, &mut xml, &mut z).unwrap();
         let mut t = [9u8; 2];
         read_pptx_transitions(&z[..n], &mut scratch, &mut t).unwrap();
         assert_eq!(t, [2, 0]);

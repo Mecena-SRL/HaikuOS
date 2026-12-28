@@ -449,10 +449,12 @@ pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8
     let mut comp = COMP_NONE;
     let lsize = payload.len();
     let mut body = None;
+    // I record dei file con Zstd (molto più piccoli), i nodi con LZ.
+    let zstd = kind == KIND_DATA && clear == 0;
     if compress && secret.len() >= 256 {
-        let c = lz::compress(secret);
-        if blocks_of(clear + c.len()) < blocks_of(payload.len()) {
-            comp = COMP_LZ;
+        let c = if zstd { crate::zs::compress(secret) } else { Some(lz::compress(secret)) };
+        if let Some(c) = c.filter(|c| blocks_of(clear + c.len()) < blocks_of(payload.len())) {
+            comp = if zstd { COMP_ZSTD } else { COMP_LZ };
             body = Some(c);
         }
     }
@@ -492,6 +494,8 @@ pub fn decode(p: &BlockPtr, mut stored: Vec<u8>, crypt: Option<&Keys>) -> Result
     let out = if p.comp == COMP_LZ {
         let n = (p.lsize as usize).checked_sub(clear).ok_or(Error::Corrupt)?;
         lz::decompress_after(&stored[..clear], &stored[clear..], n).ok_or(Error::Corrupt)?
+    } else if p.comp == COMP_ZSTD && clear == 0 {
+        crate::zs::decompress(&stored, p.lsize as usize).ok_or(Error::Corrupt)?
     } else {
         stored
     };

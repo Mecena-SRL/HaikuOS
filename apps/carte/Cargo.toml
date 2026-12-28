@@ -1,0 +1,20 @@
+[package]
+name = "carte"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Il gioco in finestra, app isolata a pixel (`apps/gioco.rs`). Solo x86-64, si compila con `apps/build.sh`.
+[dependencies]
+napoletane = { path = "../../games/napoletane" }
+haiku-gui = { path = "../../gui", features = ["wide-font"] }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -41,6 +41,18 @@ fn mouse_cmd(b: u8) -> Option<u8> {
     read_byte()
 }
 
+/// Ripetizione dei tasti: sulla tastiera PS/2 la fa lei (comando 0xF3), su USB la facciamo noi.
+fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
+    crate::usbhid::repeat(ritardo_ms, al_secondo);
+    // Bit 5-6 l'attesa a passi di 250 ms, bit 0-4 la frequenza (30, 20, 10 al secondo).
+    let v = ((ritardo_ms / 250 - 1).min(3) << 5) as u8 | match al_secondo { 30.. => 0x00, 20.. => 0x04, _ => 0x0C };
+    for b in [0xF3, v] {
+        wait_write();
+        unsafe { outb(DATA, b) };
+        read_byte();
+    }
+}
+
 /// Attiva mouse e, se c'è, la rotella IntelliMouse (sequenza 200, 100, 80, poi ID = 3).
 fn init_ps2() -> bool {
     unsafe {
@@ -95,7 +107,7 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
     ora: || (linux_real() / 1000 + timer::now_us()) as f64 / 1000.0,
     prepara: |it| {
         it.free = crate::mem::heap_counter();
-        it.tz = rtc::zone() as i32 * 60;
+        it.tz = rtc::zone();
         it.rng = crate::rng::u64() | 1;
         it.host.random = Some(crate::rng::fill);
         it.set_stack(3 << 20);
@@ -247,6 +259,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut locked = true;
     // Dischi è una finestra: la seriale dice quando compare e quando sparisce (prove in QEMU).
     let mut dischi = false;
+    let mut ripeti = (500, 30);
+    // Indirizzi a mano: scelta e numero di schede già visti (una USB può arrivare dopo).
+    let mut indirizzi = (u32::MAX, 0);
     // Persona della sessione. Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
@@ -293,6 +308,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::cpumk::organize();
         crate::snd::poll();
         crate::snd::volume(d.media.volume);
+        let ora = (haiku_desk::net::giro(), crate::nic::all().len());
+        if ora != indirizzi {
+            indirizzi = ora;
+            crate::netio::manuali();
+        }
+        // Fuso, ora rimessa e ripetizione dei tasti scelti nelle Impostazioni.
+        haiku_desk::orologio::set_qui(d.cfg.citta);
+        let sposta = haiku_desk::orologio::SHIFT.swap(0, core::sync::atomic::Ordering::Relaxed);
+        if sposta != 0 {
+            rtc::shift(sposta);
+        }
+        if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
+            ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
+            ripetizione(ripeti.0, ripeti.1);
+        }
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -385,9 +415,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         let now = timer::now_us();
         if now < next {
-            crate::unimem::idle();
-            // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
-            crate::apic::idle();
+            // Il tempo che avanza è dei programmi che hanno ancora da fare; ogni 2 ms si rilegge l'input.
+            if !d.avanza((next - now).min(2_000) * 1000) {
+                crate::unimem::idle();
+                // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
+                crate::apic::idle();
+            }
             continue;
         }
         next = now + 16_000;
@@ -573,6 +606,7 @@ const BLUETOOTH: &str = "/Library/Bluetooth";
 const SOUND: &str = "/Library/Sound";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
+const INDIRIZZI: &str = "/Library/NetworkAddresses";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
@@ -679,6 +713,9 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(SOUND) {
         haiku_desk::porte::load(&t);
+    }
+    if let Some(t) = read_text(INDIRIZZI) {
+        haiku_desk::net::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -839,6 +876,10 @@ fn server_save(d: &mut Desk) {
         } else {
             console::puts("[ok] lingua salvata\n");
         }
+    }
+    if let Some(t) = haiku_desk::net::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(INDIRIZZI, t.as_bytes());
+        console::puts(if ok { "[ok] indirizzi a mano salvati\n" } else { "[avviso] indirizzi a mano non salvati: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::vie::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());

@@ -2,7 +2,7 @@
 
 Un solo servizio per tutti (scrivania, app isolate, Archivi, programmi di altri sistemi), sopra Kintsugi e sopra i volumi esterni (`fs/vol`, `fatfs/`). **Nessun file intero in memoria**: si legge e si scrive a pezzi, le dimensioni sono `u64`.
 
-Stato: contratto. Oggi la scrivania tiene i file interi in memoria.
+Stato: il cuore è `kintsugi/src/service.rs` (maniglie, pezzi, chiusura atomica) e la scrivania fuori dal kernel salva così (0x120 `open`, 0x121 `read`, 0x122 `write`, 0x123 `close`, 0x124 `size`). Mancano: le altre operazioni, i volumi esterni, le app isolate. La scrivania tiene ancora i file interi in memoria.
 
 ## Operazioni
 

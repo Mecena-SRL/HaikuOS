@@ -8,10 +8,13 @@ use haiku_carta::figure::{figura, metti, segno, Immagine};
 use haiku_office::zip;
 use prisma::image::{decode, encode, Format};
 
-/// Il file di un'immagine come lo tiene Carta: JPEG su bianco, lato al più 1600.
+/// Il file di un'immagine come lo tiene Carta: JPEG su bianco, lato al più 1200 (in un documento ce ne stanno una ventina).
 pub fn immagine(file: &[u8], largo: u16) -> Option<Immagine> {
-    let mut i = decode(file).ok()?;
-    let passo = i.w.max(i.h).div_ceil(1600).max(1);
+    pronta(decode(file).ok()?, largo)
+}
+
+pub fn pronta(mut i: prisma::Image, largo: u16) -> Option<Immagine> {
+    let passo = i.w.max(i.h).div_ceil(1200).max(1);
     let (w, h) = ((i.w / passo).max(1), (i.h / passo).max(1));
     let su_bianco = |p: u32| {
         let a = p >> 24;
@@ -20,7 +23,7 @@ pub fn immagine(file: &[u8], largo: u16) -> Option<Immagine> {
     };
     i.px = (0..w * h).map(|k| su_bianco(i.px[(k / w * passo * i.w + k % w * passo) as usize])).collect();
     (i.w, i.h) = (w, h);
-    Some(Immagine { jpg: encode(&i, Format::Jpeg, 85).ok()?, w: w.min(65535) as u16, h: h.min(65535) as u16, largo })
+    Some(Immagine { jpg: encode(&i, Format::Jpeg, 80).ok()?, w: w.min(65535) as u16, h: h.min(65535) as u16, largo })
 }
 
 fn trova(x: &[u8], cosa: &str) -> Option<usize> {

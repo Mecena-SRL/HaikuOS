@@ -42,6 +42,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
     } else if haiku_scarta::riconosci(&b) {
         d = haiku_scarta::apri(&b, MAX)?;
+        drop(b);
     } else {
         d.file.push((nome.into(), b));
     }

@@ -14,6 +14,7 @@
 
 mod chip;
 mod pages;
+mod screen;
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;
@@ -28,6 +29,7 @@ use haiku_gpu::{eu, Code, BUFS};
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, PAGE, SLOTS};
 use chip::{mask, Hw, Model, Units};
 use pages::{Pages, CACHED, PLAIN};
+pub use screen::Panel;
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 /// Parole di uno slot: i comandi dall'inizio, gli stati dalla fine.
@@ -73,6 +75,8 @@ pub trait Regs {
 pub struct Card {
     /// Nome nel catalogo.
     pub name: &'static str,
+    /// Il suo numero nella configurazione PCI.
+    pub device: u16,
     /// Parola 0x50 della configurazione PCI.
     pub gmch: u32,
     /// Byte del BAR 0.
@@ -241,6 +245,8 @@ pub struct Render<H: Host, R: Regs> {
     /// Frequenza bassa e alta, e quale si è chiesta.
     speeds: [u32; 2],
     fast: bool,
+    /// Le nostre voci della tabella globale, mentre il computer dorme.
+    kept: Vec<u32>,
 }
 
 impl<'a, H: Host, R: Regs> Intel<'a, H, R> {
@@ -293,12 +299,19 @@ impl<'a, H: Host, R: Regs> Intel<'a, H, R> {
         let chip = eu::Chip { ver: model.ver, ivy: model.ivy(), mul32: model.mul32(), threads: units.group, lanes: 16 };
         let speeds = hw.speeds();
         let at = at * PAGE as u32;
-        let engine = Render { hw, units, chip, own, at, room, base: base as u32, pages, tail: 0, told: 0, pending: false, fresh: true, event: 0, speeds, fast: false };
+        let engine = Render { hw, units, chip, own, at, room, base: base as u32, pages, tail: 0, told: 0, pending: false, fresh: true, event: 0, speeds, fast: false, kept: Vec::new() };
         Board::power(engine, lines, info, screen)
     }
 }
 
 impl<H: Host, R: Regs> Render<H, R> {
+    /// I registri che tengono le nostre voci della tabella globale: la 7ª ci mette tutto.
+    fn mine(&self) -> impl Iterator<Item = u32> + use<H, R> {
+        let (from, size) = if self.hw.model.ver == 7 { (self.base, 4) } else { (self.at, 8) };
+        let (page, end) = (PAGE as u32, self.at / PAGE as u32 + 64);
+        (self.hw.table + from / page * size..self.hw.table + end * size).step_by(4)
+    }
+
     fn status(&self, i: usize) -> *mut u32 {
         (self.own.at() + 4 * i) as *mut u32
     }
@@ -599,6 +612,19 @@ impl<H: Host, R: Regs> Engine for Render<H, R> {
 
     fn stop(&mut self) {
         self.hw.reset();
+    }
+
+    fn sleep(&mut self) {
+        self.kept = self.mine().map(|at| self.hw.io.r32(at)).collect();
+    }
+
+    fn wake(&mut self) -> Result<(), Error> {
+        self.hw.wake()?;
+        for (at, v) in self.mine().zip(take(&mut self.kept)) {
+            self.hw.io.w32(at, v);
+        }
+        self.hw.flush();
+        Ok(())
     }
 
     fn speed(&mut self, fast: bool) {

@@ -138,7 +138,6 @@ w! {
     fn mixerSetControlDetails(_o: usize, _p: usize, _f: u32) -> u32 { 6 }
     fn PlaySoundW(_n: usize, _m: usize, _f: u32) -> i32 { 0 }
 
-    fn timeGetTime() -> u32 { GetTickCount64() as u32 }
     /// Un orologio preciso: ogni `ms` (o una volta sola, se `how` è pari) chiama `to` o accende un evento. Un thread per uno.
     fn timeSetEvent(ms: u32, _near: u32, to: usize, arg: usize, how: u32) -> u32 {
         let stop = CreateEventW(0, 1, 0, 0);

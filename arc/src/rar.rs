@@ -2,7 +2,7 @@
 //! nota tecnica di rarlab e dal lettore di libarchive (BSD); la decompressione è di `compcol`.
 //! Password: AES-256 (RAR 5) e AES-128 (RAR 4), anche coi nomi cifrati. Non si leggono i multi-volume.
 use crate::cripto::{cbc_apri, pbkdf2};
-use crate::{crc32, codec, da_dos, fetta, pulito, u16le, u32le, Dati, Errore, Esito, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::{crc32, codec, da_dos, dentro, fetta, inizio, leggi, pulito, u16le, u32le, Dati, Errore, Esito, Formato, Voce, MAX_INDICE, MAX_VOCI};
 use alloc::string::String;
 use alloc::vec::Vec;
 use compcol::Decoder;
@@ -130,13 +130,13 @@ fn nome4(b: &[u8]) -> Option<String> {
 
 impl Rar {
     pub fn apri(b: Dati, pass: Option<&str>) -> Esito<Rar> {
-        let cinque = b.get(6..8) == Some(&[1, 0]);
+        let cinque = inizio(&b, 8)?.get(6..8) == Some(&[1, 0]);
         let mut r = Rar { b, voci: Vec::new(), pos: Vec::new(), cinque, cache: None };
         if cinque {
             r.indice5(pass)?
         } else {
             // Intestazioni cifrate e password sbagliata: rumore.
-            let cifrate = r.b.get(10).is_some_and(|f| f & 0x80 != 0);
+            let cifrate = inizio(&r.b, 11)?.get(10).is_some_and(|f| f & 0x80 != 0);
             r.indice4(pass).map_err(|e| if cifrate && e == Errore::Rotto { Errore::Password } else { e })?
         }
         Ok(r)
@@ -157,29 +157,30 @@ impl Rar {
         let b = self.b.clone();
         let mut at = 8u64;
         let mut chiave_indice: Option<[u8; 32]> = None;
-        while at + 7 < b.len() as u64 {
+        while at + 7 < b.lungo() {
             // Con le intestazioni cifrate: 16 byte di vettore, poi l'intestazione a blocchi.
             let chiaro;
-            let (testa, dopo): (&[u8], u64) = match chiave_indice {
+            let (testa, dopo): (Vec<u8>, u64) = match chiave_indice {
                 None => {
-                    let mut n = Numeri(fetta(&b, at + 4, (b.len() as u64 - at - 4).min(10))?);
+                    let primi = leggi(&b, at + 4, (b.lungo() - at - 4).min(10))?;
+                    let mut n = Numeri(&primi);
                     let prima = n.0.len();
                     let lungo = n.v()?;
                     let tutto = 4 + (prima - n.0.len()) as u64 + lungo.min(MAX_INDICE as u64);
-                    (fetta(&b, at, tutto)?, at + tutto)
+                    (leggi(&b, at, tutto)?, at + tutto)
                 }
                 Some(k) => {
-                    let iv = fetta(&b, at, 16)?;
-                    let uno = cbc_apri(&k, iv, fetta(&b, at + 16, 16)?);
+                    let iv = &leggi(&b, at, 16)?[..];
+                    let uno = cbc_apri(&k, iv, &leggi(&b, at + 16, 16)?);
                     let mut n = Numeri(&uno[4..]);
                     let lungo = n.v()?.min(MAX_INDICE as u64);
                     let tutto = (16 - n.0.len()) as u64 + lungo;
                     let cifrato = tutto.next_multiple_of(16);
-                    chiaro = cbc_apri(&k, iv, fetta(&b, at + 16, cifrato)?);
-                    (fetta(&chiaro, 0, tutto)?, at + 16 + cifrato)
+                    chiaro = cbc_apri(&k, iv, &leggi(&b, at + 16, cifrato)?);
+                    (fetta(&chiaro, 0, tutto)?.to_vec(), at + 16 + cifrato)
                 }
             };
-            if crc32(&testa[4..]) as u64 != u32le(testa, 0)? {
+            if crc32(&testa[4..]) as u64 != u32le(&testa, 0)? {
                 return Err(if chiave_indice.is_some() { Errore::Password } else { Errore::Rotto });
             }
             let mut n = Numeri(&testa[4..]);
@@ -187,7 +188,7 @@ impl Rar {
             let (tipo, segni) = (n.v()?, n.v()?);
             let extra = if segni & 1 != 0 { n.v()? } else { 0 };
             let dati = if segni & 2 != 0 { n.v()? } else { 0 };
-            fetta(&b, dopo, dati)?;
+            dentro(&b, dopo, dati)?;
             at = dopo + dati;
             match tipo {
                 1 => {
@@ -272,28 +273,29 @@ impl Rar {
         let b = self.b.clone();
         let mut at = 7u64;
         let mut cifrate = false;
-        while at + 7 <= b.len() as u64 {
+        while at + 7 <= b.lungo() {
             let chiaro;
-            let (h, dopo): (&[u8], u64) = if cifrate {
-                let (k, iv) = chiavi4(pass.ok_or(Errore::Password)?, fetta(&b, at, 8)?);
-                let uno = cbc_apri(&k, &iv, fetta(&b, at + 8, 16)?);
+            let (h, dopo): (Vec<u8>, u64) = if cifrate {
+                let (k, iv) = chiavi4(pass.ok_or(Errore::Password)?, &leggi(&b, at, 8)?);
+                let uno = cbc_apri(&k, &iv, &leggi(&b, at + 8, 16)?);
                 let lungo = u16le(&uno, 5)?;
                 let cifrato = lungo.next_multiple_of(16);
-                chiaro = cbc_apri(&k, &iv, fetta(&b, at + 8, cifrato)?);
-                (fetta(&chiaro, 0, lungo)?, at + 8 + cifrato)
+                chiaro = cbc_apri(&k, &iv, &leggi(&b, at + 8, cifrato)?);
+                (fetta(&chiaro, 0, lungo)?.to_vec(), at + 8 + cifrato)
             } else {
-                let lungo = u16le(&b, at as usize + 5)?;
-                (fetta(&b, at, lungo)?, at + lungo)
+                let lungo = u16le(&leggi(&b, at, 7)?, 5)?;
+                (leggi(&b, at, lungo)?, at + lungo)
             };
-            if h.len() < 7 || crc32(&h[2..]) as u64 & 0xFFFF != u16le(h, 0)? {
+            if h.len() < 7 || crc32(&h[2..]) as u64 & 0xFFFF != u16le(&h, 0)? {
                 return Err(if cifrate { Errore::Password } else { Errore::Rotto });
             }
+            let h = &h[..];
             let (tipo, segni) = (h[2], u16le(h, 3)?);
             let mut dati = if segni & 0x8000 != 0 || tipo == 0x74 { u32le(h, 7)? } else { 0 };
             if tipo == 0x74 && segni & 0x100 != 0 {
                 dati |= u32le(h, 32)? << 32;
             }
-            fetta(&b, dopo, dati)?;
+            dentro(&b, dopo, dati)?;
             at = dopo + dati;
             match tipo {
                 0x73 => {
@@ -340,11 +342,11 @@ impl Rar {
 
     /// I byte compressi della voce, decifrati.
     fn compressi(&self, p: &Pos) -> Esito<Vec<u8>> {
-        let d = fetta(&self.b, p.da, p.n)?;
+        let d = leggi(&self.b, p.da, p.n)?;
         Ok(match &p.chiave {
-            None => d.to_vec(),
+            None => d,
             Some((k, _)) if k.is_empty() => return Err(Errore::Password),
-            Some((k, iv)) => cbc_apri(k, iv, d),
+            Some((k, iv)) => cbc_apri(k, iv, &d),
         })
     }
 
