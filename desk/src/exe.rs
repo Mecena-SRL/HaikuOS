@@ -124,6 +124,11 @@ pub fn con_finestre(fs: &Fs, f: Id) -> bool {
     byte(fs, f).and_then(Pe::apri).is_some_and(|p| finestre(&p, &vicini) == Ok(true))
 }
 
+/// È la cartuccia di una console che `apps/console` sa far girare? I volumi la danno come documento.
+pub fn is_console(k: &Kind, nome: &str) -> bool {
+    matches!(k, Kind::Office(_) | Kind::Doc) && matches!(estensione(nome).as_str(), "gba" | "agb")
+}
+
 /// È un programma del DOS? Un `.com`, o un `.exe` senza le intestazioni dei sistemi venuti dopo (PE, NE).
 pub fn is_dos(k: &Kind, nome: &str) -> bool {
     let Kind::Office(b) = k else { return false };
