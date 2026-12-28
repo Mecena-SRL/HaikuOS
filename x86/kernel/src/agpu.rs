@@ -9,7 +9,7 @@ use core::fmt::Arguments;
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_gpu::hal::Error;
-use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
+use haiku_gpudrv::amd::{knows, sound, Amd, Card, Regs};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::gpus::{self, Kern};
@@ -70,19 +70,22 @@ impl Regs for Mmio {
 /// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
 pub fn init() -> bool {
     gpus::each(0x1002, "amd", |d, name| {
-        if !knows(name) {
-            return Err(Error::Unsupported);
-        }
         let cfg = |reg| pci::read(d.bus, d.dev, d.func, reg);
         let (ram, second, last) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
         // La prima GCN non ha campanelli né il BAR 5: i registri stanno nel BAR 2.
         let (regs, bytes) = if last.1 > 0 { last } else { second };
         let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(second.0, 4096)) else { return Err(Error::Unsupported) };
         pci::wake(d);
+        let mmio = || Mmio { regs, bells, ram, open: 0 };
+        // Il suono dei monitor non dipende dal calcolo: c'è anche su schede che per il resto non si conoscono.
+        sound(Kern, mmio(), name);
+        if !knows(name) {
+            return Err(Error::Unsupported);
+        }
         // Un archivio per generazione: `rdna1/navi14_sos.bin` sta in `rdna1.tar.lzma`.
         let tar = OnceCell::new();
         let firmware = |file: &str| fwbox::find(tar.get_or_init(|| gpus::unpack(fwbox::AMD, file.split('/').next().unwrap_or(file))), file);
         let card = Card { name, device: (cfg(0) >> 16) as u16, revision: cfg(8) as u8, screen: gpus::screen(ram), firmware: &firmware };
-        Ok(Box::new(Amd::new(Kern, Mmio { regs, bells, ram, open: 0 }, &gpus::LINES, card)?))
+        Ok(Box::new(Amd::new(Kern, mmio(), &gpus::LINES, card)?))
     })
 }

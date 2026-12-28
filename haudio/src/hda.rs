@@ -10,7 +10,7 @@
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 
 use crate::catalog;
-use crate::eld::{slots, Eld};
+use crate::eld::{layout, slots, Eld};
 use crate::fmt::Fmt;
 use crate::hal::{rates, wait, Bus, Card, Config, Error, Kind, Lap, Mem, Port};
 
@@ -188,6 +188,8 @@ pub struct Hda {
     polled: (u64, usize),
     /// Codec ed elemento della grafica Intel che nasconde le uscite.
     own: Option<(u8, u8)>,
+    /// Codec delle schede video AMD, un bit l'uno: parlano del monitor con comandi loro.
+    amd: u16,
 }
 
 impl Hda {
@@ -199,7 +201,7 @@ impl Hda {
             return None;
         }
         let (cmd, bdl) = (bus.dma(4096)?, bus.dma(4096)?);
-        let mut h = Hda { bus, name: String::new(), cmd, bdl, wp: 0, rp: 0, ports: vec![], ways: vec![], runs: vec![], streams: (cap >> 8 & 15, cap >> 12), polled: (0, 0), own: None };
+        let mut h = Hda { bus, name: String::new(), cmd, bdl, wp: 0, rp: 0, ports: vec![], ways: vec![], runs: vec![], streams: (cap >> 8 & 15, cap >> 12), polled: (0, 0), own: None, amd: 0 };
         let codecs = h.start()?;
         for c in (0..15).filter(|c| codecs >> c & 1 != 0) {
             h.codec(c);
@@ -270,7 +272,9 @@ impl Hda {
     }
 
     fn param(&mut self, codec: u8, nid: u8, p: u32) -> u32 {
-        self.verb(codec, nid, 0xF_0000 | p).unwrap_or(0)
+        let v = self.verb(codec, nid, 0xF_0000 | p).unwrap_or(0);
+        // Le AMD dichiarano da 32 a 48 kHz e 16 bit, ma arrivano a 192 e a 24.
+        if p == 0xA && self.amd >> codec & 1 == 1 { v | 0xE_07F0 } else { v }
     }
 
     /// Legge lo schema di un codec e ne ricava le porte.
@@ -279,6 +283,10 @@ impl Hda {
         let nodes = self.param(c, 0, 4);
         if id == 0 || id == u32::MAX {
             return;
+        }
+        // Le prime, fino al 2011, facevano in un altro modo ancora.
+        if id == 0x1002_AA01 && self.param(c, 0, 2) >> 8 & 0xFF >= 3 {
+            self.amd |= 1 << c;
         }
         for afg in (nodes >> 16 & 0xFF..).take(nodes as usize & 0xFF).map(|n| n as u8) {
             if self.param(c, afg, 5) & 0xFF != 1 {
@@ -470,16 +478,52 @@ impl Hda {
 
     /// Legge che cosa accetta il monitor, un byte per comando.
     fn eld(&mut self, c: u8, pin: u8) -> Option<Eld> {
+        if self.amd >> c & 1 == 1 {
+            return self.amd_eld(c, pin);
+        }
         let n = self.verb(c, pin, 0xF2E08)? & 0xFF;
         let b: Vec<u8> = (0..n).map_while(|i| self.verb(c, pin, 0xF2F00 | i).filter(|v| v >> 31 != 0)).map(|v| v as u8).collect();
-        // Le AMD hanno comandi loro, e nelle Intel più nuove la tabella può non passare di qui.
+        // Nelle Intel più nuove la tabella può non passare di qui.
         if b.iter().all(|v| *v == 0) { Some(Eld::least()) } else { Eld::parse(&b) }
+    }
+
+    /// Lo stesso da una AMD, che dà un pezzo per comando: casse, suono non compresso, nome. Qui la tabella si ricompone.
+    fn amd_eld(&mut self, c: u8, pin: u8) -> Option<Eld> {
+        let places = self.verb(c, pin, 0xF7000)?;
+        self.verb(c, pin, 0x77600 | 1 << 3);
+        let pcm = self.verb(c, pin, 0xF7600)?;
+        if pcm >> 8 & 0x7F == 0 {
+            return Some(Eld::least());
+        }
+        let mut text = |i: u8| {
+            self.verb(c, pin, 0x78000 | i as u32);
+            self.verb(c, pin, 0xF8100).unwrap_or(0) as u8
+        };
+        let len = text(2).min(18);
+        let mut b = vec![0; 20];
+        (b[0], b[4], b[5], b[7]) = (2 << 3, len, 1 << 4 | ((places >> 9 & 1) as u8) << 2, (places as u8 & 0x7F).max(1));
+        b.extend((5..5 + len).map(&mut text));
+        b.extend([1 << 3 | pcm as u8 & 7, (pcm >> 8) as u8, (pcm >> 16) as u8]);
+        b.resize(b.len().next_multiple_of(4), 0);
+        b[2] = (b.len() / 4 - 1) as u8;
+        Eld::parse(&b)
     }
 
     /// Dice al monitor che suono arriva, e mette ogni canale al suo posto nel cavo. Zero canali: smette.
     fn announce(&mut self, port: usize, ch: u8) {
         let w = &self.ways[port];
         let (c, pin, Some(s)) = (w.codec, w.pins[0].nid, &w.hdmi) else { return };
+        if self.amd >> c & 1 == 1 {
+            // L'avviso lo compone la scheda: le bastano la disposizione delle casse e un canale per posto.
+            self.verb(c, pin, 0x77200);
+            self.verb(c, pin, 0x77100 | layout(ch.max(1)) as u32);
+            self.verb(c, pin, 0x78901);
+            for (at, k) in slots(ch).into_iter().enumerate() {
+                let to = if at % 2 == 0 { 0x77700 } else { 0x78500 } + ((at as u32 / 2) << 8);
+                self.verb(c, pin, to | if k < 8 { (k as u32) << 4 | 1 } else { 0 });
+            }
+            return;
+        }
         let notice = s.eld.clone().unwrap_or_default().notice(ch.max(1));
         self.verb(c, pin, 0x73000);
         self.verb(c, pin, 0x73200);
@@ -588,6 +632,9 @@ impl Hda {
             if on && self.param(c, nid, 9) & 1 << 9 != 0 {
                 self.verb(c, nid, 0x70D01); // convertitore digitale acceso
                 self.verb(c, nid, 0x72D00 | ch as u32 - 1);
+                if self.amd >> c & 1 == 1 {
+                    self.verb(c, nid, 0x77000 | 180); // quanto in fretta sale all'inizio
+                }
             }
         }
         self.announce(port, if tag != 0 { ch } else { 0 });

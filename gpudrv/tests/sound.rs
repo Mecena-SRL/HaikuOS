@@ -9,6 +9,8 @@ use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::sound::{sink, Block};
 use haudio::eld::Eld;
 
+#[path = "sound/amd.rs"]
+mod amd;
 #[path = "sound/intel.rs"]
 mod intel;
 #[path = "sound/nvidia.rs"]
