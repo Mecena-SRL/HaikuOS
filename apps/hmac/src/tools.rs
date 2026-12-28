@@ -1,9 +1,9 @@
 //! Attrezzi di Foundation e AppKit che servono a leggere e ricordare: testi a pezzi (`NSScanner`), XML (`NSXMLParser`), elenchi di colori
 //! (`NSColorList`), documenti recenti (`NSDocumentController`), animazioni (`NSAnimationContext`: qui si arriva subito alla fine).
-use crate::cf::{chars, string};
+use crate::cf::{chars, names, string};
 use crate::coll::{empty_map, field, keep, listing, things, write};
 use crate::folder::only;
-use crate::found::{auto, words};
+use crate::found::{auto, words, Rect};
 use crate::objc::*;
 use crate::view::{responds, NSView, NSWindow};
 use crate::*;
@@ -182,3 +182,51 @@ class! { NSAnimationContext: NSObject, 2;
 unsafe fn done(b: usize) { gcd::dispatch_async(gcd::main_queue(), b); block::_Block_release(b as *mut _); }
 more! { NSView; - "animator"(o) -> Ref { o } - "animations"(_o) -> Ref { listing([]) } - "setAnimations:"(_o, _d: Ref) {} - "animationForKey:"(_o, _k: Ref) -> Ref { 0 } }
 more! { NSWindow; - "animator"(o) -> Ref { o } }
+
+// Le animazioni a sé, per finestre e viste: anche queste arrivano subito alla fine, ma il programma lo viene a sapere al giro dopo, come sul Mac.
+// Campi: 1 chi la segue, 2 quelle che partono dopo, 3 va adesso, 4 quanto dura, 5 se chi la avvia aspetta, 6 che cosa cambia.
+unsafe extern "C" fn gone_show(o: Ref) { objc_release(field(o, 2)); objc_release(field(o, 6)) }
+names! { NSViewAnimationTargetKey "NSViewAnimationTargetKey"; NSViewAnimationStartFrameKey "NSViewAnimationStartFrameKey"; NSViewAnimationEndFrameKey "NSViewAnimationEndFrameKey"; NSViewAnimationEffectKey "NSViewAnimationEffectKey"; NSViewAnimationFadeInEffect "NSViewAnimationFadeInEffect"; NSViewAnimationFadeOutEffect "NSViewAnimationFadeOutEffect"; }
+class! { NSAnimation: NSObject, 6 dies gone_show;
+    - "initWithDuration:animationCurve:"(o, d: f64, _c: usize) -> Ref { send!(o, "setDuration:", d => ()); o }
+    - "duration"(o) -> f64 { f64::from_bits(field(o, 4) as u64) } - "setDuration:"(o, d: f64) { write(o, 4, d.to_bits() as usize) }
+    - "animationBlockingMode"(o) -> usize { field(o, 5) } - "setAnimationBlockingMode:"(o, m: usize) { write(o, 5, m) }
+    - "frameRate"(_o) -> f32 { 30.0 } - "setFrameRate:"(_o, _r: f32) {} - "setAnimationCurve:"(_o, _c: usize) {} - "setProgressMarks:"(_o, _m: Ref) {} - "addProgressMark:"(_o, _p: f32) {}
+    - "delegate"(o) -> Ref { field(o, 1) } - "setDelegate:"(o, d: Ref) { write(o, 1, d) } - "isAnimating"(o) -> bool { field(o, 3) != 0 }
+    - "currentProgress"(o) -> f32 { (field(o, 3) == 0) as u8 as f32 } - "currentValue"(o) -> f32 { send!(o, "currentProgress" => f32) } - "setCurrentProgress:"(_o, _p: f32) {}
+    - "startWhenAnimation:reachesProgress:"(o, a: Ref, _p: f32) { if a == 0 { return; } if field(a, 2) == 0 { write(a, 2, send!(&raw const crate::coll::NSMutableArray as Ref, "new")); } send!(field(a, 2), "addObject:", o => ()) }
+    - "stopWhenAnimation:reachesProgress:"(_o, _a: Ref, _p: f32) {} - "clearStartAnimation"(_o) {} - "clearStopAnimation"(_o) {}
+    - "startAnimation"(o) {
+        let d = field(o, 1);
+        if field(o, 3) != 0 || responds(d, sel!("animationShouldStart:")) && !send!(d, "animationShouldStart:", o => bool) { return; }
+        write(o, 3, 1);
+        if field(o, 5) == 0 { send!(o, "_ends" => ()) } else { send!(o, "performSelector:withObject:afterDelay:", sel!("_ends"), 0usize, 0.0f64 => ()) }
+    }
+    - "stopAnimation"(o) { let d = field(o, 1); if field(o, 3) != 0 { write(o, 3, 0); if responds(d, sel!("animationDidStop:")) { send!(d, "animationDidStop:", o => ()) } } }
+    - "_ends"(o) {
+        if field(o, 3) == 0 { return; }
+        objc_retain(o);
+        send!(o, "setCurrentProgress:", 1.0f32 => ());
+        write(o, 3, 0);
+        let (d, next) = (field(o, 1), field(o, 2));
+        write(o, 2, 0);
+        if responds(d, sel!("animationDidEnd:")) { send!(d, "animationDidEnd:", o => ()); }
+        if next != 0 { for a in things(next) { send!(a, "startAnimation" => ()); } objc_release(next); }
+        objc_release(o);
+    }
+}
+class! { NSViewAnimation: NSAnimation, 0;
+    - "initWithViewAnimations:"(o, v: Ref) -> Ref { write(o, 6, send!(v, "copy")); send!(o, "setDuration:", 0.5f64 => ()); o }
+    - "viewAnimations"(o) -> Ref { field(o, 6) } - "setViewAnimations:"(o, v: Ref) { let v = send!(v, "copy"); objc_release(field(o, 6)); write(o, 6, v) }
+    - "setCurrentProgress:"(o, _p: f32) {
+        for k in if field(o, 6) == 0 { Vec::new() } else { things(field(o, 6)) } {
+            let get = |n: &str| send!(k, "objectForKey:", words(n));
+            let (t, r, fade) = (get("NSViewAnimationTargetKey"), get("NSViewAnimationEndFrameKey"), get("NSViewAnimationEffectKey"));
+            let window = is_kind(t, &NSWindow.class);
+            if r != 0 { let r = ask!(r, "rectValue" => Rect); if window { send!(t, "setFrame:display:", r, true => ()) } else { send!(t, "setFrame:", r => ()) } }
+            if fade == 0 { continue; }
+            let show = string(fade).ends_with("InEffect");
+            if !window { send!(t, "setHidden:", !show => ()); } else if show { send!(t, "setAlphaValue:", 1.0f64 => ()); send!(t, "orderFront:", 0usize => ()); } else { send!(t, "orderOut:", 0usize => ()); }
+        }
+    }
+}

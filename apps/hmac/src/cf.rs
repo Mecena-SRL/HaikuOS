@@ -351,7 +351,16 @@ c! {
     fn CFStringGetCStringPtr(r: Ref, code: u32) -> *const u8 {
         if fixed(r) { let f = &*(r as *const Fixed); return if f.form & 0x10 == 0 { f.at } else { core::ptr::null() }; }
         let t = chars(r);
-        match body(r) { Text(_, c) => { *c = match encode(&t, code, 0) { Some(b) => [&b[..], b"\0"].concat(), None => return core::ptr::null() }; c.as_ptr() } _ => core::ptr::null() }
+        let Text(_, c) = body(r) else { return core::ptr::null() };
+        let Some(mut b) = encode(&t, code, 0) else { return core::ptr::null() };
+        b.push(0);
+        // Due thread possono chiederla insieme, e chi l'ha avuta prima la usa ancora: si rifà solo se è cambiata.
+        static ONE: thread::Lock = thread::Lock::new();
+        ONE.take();
+        if *c != b { core::mem::swap(c, &mut b); }
+        let p = c.as_ptr();
+        ONE.leave();
+        p
     }
     fn CFStringGetCString(r: Ref, o: *mut u8, n: isize, code: u32) -> u8 { match encode(&chars(r), code, 0) { Some(b) if (b.len() as isize) < n => { put(o, n as usize, &b); 1 } _ => 0 } }
     fn CFStringGetFileSystemRepresentation(r: Ref, o: *mut u8, n: isize) -> u8 { CFStringGetCString(r, o, n, 0x0800_0100) }
@@ -477,6 +486,7 @@ c! {
     fn CFDateCompare(a: Ref, b: Ref, _c: usize) -> i64 { CFDateGetAbsoluteTime(a).total_cmp(&CFDateGetAbsoluteTime(b)) as i64 }
 
     fn CFUUIDCreate(_a: usize) -> Ref { let mut u = [0u8; 16]; raw!(318, u.as_mut_ptr(), 16, 0); u[6] = u[6] & 15 | 0x40; u[8] = u[8] & 0x3F | 0x80; made(Uuid(u)) }
+    fn CFUUIDGetConstantUUIDWithBytes(_a: usize, b0: u8, b1: u8, b2: u8, b3: u8, b4: u8, b5: u8, b6: u8, b7: u8, b8: u8, b9: u8, b10: u8, b11: u8, b12: u8, b13: u8, b14: u8, b15: u8) -> Ref { made(Uuid([b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15])) }
     fn CFUUIDCreateFromUUIDBytes(_a: usize, u: u128) -> Ref { made(Uuid(u.to_le_bytes())) }
     fn CFUUIDCreateString(_a: usize, r: Ref) -> Ref { new(&shown(r)) }
     fn CFUUIDGetUUIDBytes(r: Ref) -> u128 { match body(r) { Uuid(u) => u128::from_le_bytes(*u), _ => 0 } }
@@ -549,6 +559,8 @@ unsafe extern "C" fn append_format(r: Ref, o: Ref, f: Ref, va: fmt::Va) { CFStri
 // SystemConfiguration: nessun proxy.
 c! {
     fn SCDynamicStoreCopyProxies(_s: Ref) -> Ref { made(Dict(Map::new(usual(), usual()))) }
+    fn CFNetworkCopySystemProxySettings() -> Ref { SCDynamicStoreCopyProxies(0) }
+    fn CFLocaleCopyAvailableLocaleIdentifiers() -> Ref { made(List([new(&lang())].into(), usual())) }
     fn SCDynamicStoreCopyProxiesWithOptions(_s: Ref, _o: Ref) -> Ref { SCDynamicStoreCopyProxies(0) }
     // Chi vuole sapere quando la rete cambia si registra, e non lo chiama nessuno.
     fn SCDynamicStoreCreate(_a: usize, _n: Ref, _f: usize, _c: usize) -> Ref { made(Dict(Map::new(usual(), usual()))) } fn SCDynamicStoreCopyValue(_s: Ref, _k: Ref) -> Ref { 0 } fn SCDynamicStoreSetNotificationKeys(_s: Ref, _k: Ref, _p: Ref) -> u8 { 1 } fn SCDynamicStoreSetDispatchQueue(_s: Ref, _q: Ref) -> u8 { 1 } fn SCDynamicStoreCreateRunLoopSource(_a: usize, _s: Ref, _o: isize) -> Ref { 0 }

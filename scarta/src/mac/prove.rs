@@ -11,18 +11,23 @@ const PROG: &[u8] = include_bytes!("../../../apps/bin/mac-cpp-x86_64");
 const POSTO: usize = 1 << 20;
 
 fn file<'a>(r: &'a Roba, p: &str) -> &'a Cosa { &r.iter().find(|f| f.0 == p).unwrap_or_else(|| panic!("manca {p}")).1 }
-fn prog() -> Cosa { Cosa::File { byte: PROG.into(), esegue: true } }
-fn testo() -> Cosa { Cosa::File { byte: (0..9000u32).map(|i| format!("riga {}\n", i * i)).collect::<String>().into(), esegue: false } }
+fn prog() -> Cosa { Cosa::File { byte: PROG.into(), segni: 1 } }
+fn testo() -> Cosa { Cosa::File { byte: (0..9000u32).map(|i| format!("riga {}\n", i * i)).collect::<String>().into(), segni: 0 } }
 
 #[test]
 fn dischi() {
-    for b in [HFS, APFS] {
+    for (b, data) in [(HFS, Some(1_797_974_976)), (APFS, None)] {
         dmg::sciogli(b);
-        let a = apri(b, POSTO).unwrap();
+        let mut a = apri(b, POSTO).unwrap();
+        for (_, c) in &mut a.roba {
+            let Cosa::File { segni, .. } = c else { continue };
+            assert_eq!(haiku_pkg::data(*segni), data);
+            *segni &= 1;
+        }
         assert_eq!((a.nome.as_str(), a.roba.len()), ("Prova", 7));
         assert_eq!(*file(&a.roba, "Prova.app/Contents/MacOS/prova"), prog());
         assert_eq!(*file(&a.roba, "Prova.app/Contents/Resources/testo.txt"), testo());
-        assert_eq!(*file(&a.roba, "Leggimi — così.txt"), Cosa::File { byte: b"ciao\n".into(), esegue: false });
+        assert_eq!(*file(&a.roba, "Leggimi — così.txt"), Cosa::File { byte: b"ciao\n".into(), segni: 0 });
         assert_eq!(*file(&a.roba, "Applicazioni"), Cosa::Link("/Applications".into()));
         let p = app::programma(a).unwrap();
         assert_eq!((p.nome.as_str(), p.versione.as_str(), p.prog.as_str(), p.finestre), ("Prova", "1.2.3", "Applications/Prova.app/Contents/MacOS/prova", false));
@@ -46,7 +51,7 @@ fn pacchetto() {
 /// Un'app per Apple Silicon si riconosce, e di una per tutti e due si tiene la parte per Intel.
 #[test]
 fn processori() {
-    let app = |byte: Vec<u8>| app::programma(Aperto { nome: "x".into(), roba: [("x".into(), Cosa::File { byte, esegue: true })].into(), ..Aperto::default() });
+    let app = |byte: Vec<u8>| app::programma(Aperto { nome: "x".into(), roba: [("x".into(), Cosa::File { byte, segni: 1 })].into(), ..Aperto::default() });
     let mut arm = PROG.to_vec();
     arm[4] = 12;
     assert!(app(arm.clone()).unwrap_err().contains("Apple"));

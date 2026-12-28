@@ -20,7 +20,7 @@ pub unsafe fn next(v: Va) -> u64 {
     v.over = v.over.add(8);
     (v.over.sub(8) as *const u64).read()
 }
-unsafe fn real_arg(v: Va, long: bool) -> f64 {
+pub unsafe fn real_arg(v: Va, long: bool) -> f64 {
     let l = &mut *v;
     if long {
         let p = (l.over as usize + 15 & !15) as *const u8;

@@ -118,7 +118,8 @@ unsafe fn vec(n: usize, fd: i32, v: usize, k: i32) -> isize {
 c! {
     fn open(p: *const u8, f: i32, m: u32) -> i32 { openat(-2, p, f, m) }
     fn openat(d: i32, p: *const u8, f: i32, m: u32) -> i32 {
-        let fd = call!(257, at(d), p, f & 3 | to(&OPEN, f), m & 0xFFFF) as i32;
+        let mut fd = call!(257, at(d), p, f & 3 | to(&OPEN, f), m & 0xFFFF) as i32;
+        if fd < 0 && f & 3 == 0 { if let Some(p) = crate::text::stand_in(&crate::text(p)) { fd = call!(257, 0, p.as_ptr(), 0, 0) as i32; } }
         // `O_SHLOCK` e `O_EXLOCK`: aperto e già chiuso agli altri.
         if fd >= 0 && f & 0x30 != 0 { let r = call!(73, fd, (if f & 0x20 != 0 { 2 } else { 1 }) | f & 4); if r < 0 { raw!(3, fd); return -1; } }
         fd

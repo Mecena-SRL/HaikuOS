@@ -1,5 +1,6 @@
 //! Quello che i programmi chiedono al nucleo del Mac: com'è fatta la macchina (`sysctl`), memoria, e poche cose di Mach.
 use core::ptr::null_mut;
+use core::sync::atomic::Ordering::SeqCst;
 use crate::sys::fail;
 use crate::*;
 use alloc::string::String;
@@ -151,6 +152,7 @@ c! {
         for (i, s) in v.iter().enumerate() { put((*o).0[i].as_mut_ptr(), 256, s.as_bytes()); }
         0
     }
+    fn SCDynamicStoreCopyComputerName(_s: usize, e: *mut u32) -> usize { if !e.is_null() { *e = 0x0800_0100; } cf::new(&host()) }
     fn gethostname(b: *mut u8, n: usize) -> i32 { put(b, n, host().as_bytes()); 0 }
     fn getdomainname(b: *mut u8, n: i32) -> i32 { put(b, n as usize, b""); 0 }
     fn gethostuuid(b: *mut u8, _t: usize) -> i32 { core::ptr::write_bytes(b, 7, 16); 0 }
@@ -253,6 +255,27 @@ c! {
     fn _availability_version_check(_n: u32, v: *const [u32; 2]) -> bool { (*v)[1] <= 26 << 16 }
     fn __isPlatformVersionAtLeast(_p: u32, a: u32, b: u32, _c: u32) -> i32 { ((a, b) <= (26, 0)) as i32 }
     fn __isOSVersionAtLeast(a: i32, b: i32, _c: i32) -> i32 { ((a, b) <= (26, 0)) as i32 }
+}
+// I conti in un colpo solo del Mac di una volta (`OSAtomic…`), con e senza barriera, e i suoi lucchetti.
+c! {
+    fn OSAtomicAdd32(n: i32, p: *const core::sync::atomic::AtomicI32) -> i32 { (*p).fetch_add(n, SeqCst).wrapping_add(n) }
+    fn OSAtomicAdd64(n: i64, p: *const core::sync::atomic::AtomicI64) -> i64 { (*p).fetch_add(n, SeqCst).wrapping_add(n) }
+    fn OSAtomicIncrement32(p: *const core::sync::atomic::AtomicI32) -> i32 { OSAtomicAdd32(1, p) }
+    fn OSAtomicDecrement32(p: *const core::sync::atomic::AtomicI32) -> i32 { OSAtomicAdd32(-1, p) }
+    fn OSAtomicIncrement64(p: *const core::sync::atomic::AtomicI64) -> i64 { OSAtomicAdd64(1, p) }
+    fn OSAtomicDecrement64(p: *const core::sync::atomic::AtomicI64) -> i64 { OSAtomicAdd64(-1, p) }
+    fn OSAtomicCompareAndSwap32(a: i32, b: i32, p: *const core::sync::atomic::AtomicI32) -> bool { (*p).compare_exchange(a, b, SeqCst, SeqCst).is_ok() }
+    fn OSAtomicCompareAndSwap64(a: i64, b: i64, p: *const core::sync::atomic::AtomicI64) -> bool { (*p).compare_exchange(a, b, SeqCst, SeqCst).is_ok() }
+    fn OSMemoryBarrier() { core::sync::atomic::fence(SeqCst) }
+    fn OSSpinLockTry(p: *const core::sync::atomic::AtomicI32) -> bool { OSAtomicCompareAndSwap32(0, 1, p) }
+    fn OSSpinLockLock(p: *const core::sync::atomic::AtomicI32) { while !OSSpinLockTry(p) { thread::sched_yield(); } }
+    fn OSSpinLockUnlock(p: *const core::sync::atomic::AtomicI32) { (*p).store(0, SeqCst) }
+}
+also! {
+    "OSAtomicAdd32Barrier" OSAtomicAdd32; "OSAtomicAdd64Barrier" OSAtomicAdd64; "OSAtomicIncrement32Barrier" OSAtomicIncrement32; "OSAtomicDecrement32Barrier" OSAtomicDecrement32;
+    "OSAtomicIncrement64Barrier" OSAtomicIncrement64; "OSAtomicDecrement64Barrier" OSAtomicDecrement64; "OSAtomicCompareAndSwap32Barrier" OSAtomicCompareAndSwap32; "OSAtomicCompareAndSwap64Barrier" OSAtomicCompareAndSwap64;
+    "OSAtomicCompareAndSwapInt" OSAtomicCompareAndSwap32; "OSAtomicCompareAndSwapIntBarrier" OSAtomicCompareAndSwap32; "OSAtomicCompareAndSwapLong" OSAtomicCompareAndSwap64; "OSAtomicCompareAndSwapLongBarrier" OSAtomicCompareAndSwap64;
+    "OSAtomicCompareAndSwapPtr" OSAtomicCompareAndSwap64; "OSAtomicCompareAndSwapPtrBarrier" OSAtomicCompareAndSwap64;
 }
 also! { "host_statistics" host_statistics64; "mach_vm_allocate" vm_allocate; "mach_vm_deallocate" vm_deallocate; "mach_vm_protect" vm_protect; }
 

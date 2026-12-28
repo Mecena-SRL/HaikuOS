@@ -2,6 +2,9 @@
 use super::*;
 use alloc::collections::BTreeMap;
 
+/// Le date di HFS+ partono dal 1904.
+const DAL_1904: u64 = 2_082_844_800;
+
 /// Dove sta un file: lunghezza e gruppi di blocchi (inizio, quanti).
 #[derive(Clone, Default)]
 struct Fork { n: u64, blocchi: Vec<[u64; 2]> }
@@ -105,7 +108,7 @@ pub fn apri(d: &mut dyn Disco, max: usize) -> Esito<Aperto> {
         if b.is_empty() { if let Some(c) = stretti.get(&id) { let s = h.leggi(id, 0xFF, &fork(r, 168).ok_or(ROTTO)?)?; b = zfs::apri(c, &s, max)?; } }
         tot += b.len();
         if tot > max { return Err(crate::TROPPO); }
-        a.roba.push((p, if modo & 0xF000 == 0xA000 { Cosa::Link(String::from_utf8_lossy(&b).into_owned()) } else { Cosa::File { byte: b, esegue: modo & 0o111 != 0 } }));
+        a.roba.push((p, if modo & 0xF000 == 0xA000 { Cosa::Link(String::from_utf8_lossy(&b).into_owned()) } else { Cosa::file(b, modo, (b32(r, 16).ok_or(ROTTO)? as u64).saturating_sub(DAL_1904)) }));
     }
     Ok(a)
 }

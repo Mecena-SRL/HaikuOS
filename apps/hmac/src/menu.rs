@@ -80,14 +80,36 @@ class! { NSMenuItem: NSObject, 1 dies gone_item;
     - "image"(o) -> Ref { item(o).image } - "setImage:"(o, i: Ref) { objc_storeStrong(&mut item(o).image, i) } - "setOnStateImage:"(_o, _i: Ref) {} - "setOffStateImage:"(_o, _i: Ref) {} - "setMixedStateImage:"(_o, _i: Ref) {} - "toolTip"(o) -> Ref { item(o).tip } - "setToolTip:"(o, t: Ref) { copy(&mut item(o).tip, t) } - "representedObject"(o) -> Ref { item(o).rep } - "setRepresentedObject:"(o, r: Ref) { objc_storeStrong(&mut item(o).rep, r) } - "indentationLevel"(o) -> isize { item(o).indent } - "setIndentationLevel:"(o, n: isize) { item(o).indent = n } - "view"(o) -> Ref { item(o).view } - "setView:"(o, v: Ref) { objc_storeStrong(&mut item(o).view, v) } - "isAlternate"(o) -> bool { item(o).alt } - "setAlternate:"(o, a: bool) { item(o).alt = a } - "isHighlighted"(o) -> bool { (*&raw const OPEN).iter().any(|p| p.rows.get(p.hot as usize).is_some_and(|r| r.0 == o)) } - "identifier"(o) -> Ref { item(o).id } - "setIdentifier:"(o, i: Ref) { copy(&mut item(o).id, i) } - "setAllowsKeyEquivalentWhenHidden:"(_o, _a: bool) {} - "setAllowsAutomaticKeyEquivalentLocalization:"(_o, _a: bool) {} - "setAllowsAutomaticKeyEquivalentMirroring:"(_o, _a: bool) {} - "setMnemonicLocation:"(_o, _n: usize) {} - "setTitleWithMnemonic:"(o, t: Ref) { let t = string(t).replacen('&', "", 1); send!(o, "setTitle:", words(&t) => ()) }
     - "copyWithZone:"(o, _z: usize) -> Ref { let i = item(o); let n = send!(send!(runtime::object_getClass(o), "alloc"), "initWithTitle:action:keyEquivalent:", i.title, i.act, i.key); let k = item(n); (k.to, k.mods, k.tag, k.off, k.hidden, k.state, k.line, k.indent, k.alt) = (i.to, i.mods, i.tag, i.off, i.hidden, i.state, i.line, i.indent, i.alt); (k.image, k.rep) = (objc_retain(i.image), objc_retain(i.rep)); if i.sub != 0 { let s = send!(i.sub, "copy"); send!(n, "setSubmenu:", s => ()); objc_release(s); } n }
 }
+/// Una voce fatta di comandi (un cursore) nella barra di sistema non ci sta: porta la loro prima scritta, e li apre in una finestrella.
+unsafe fn made(i: Ref) -> bool { let k = item(i); k.view != 0 && k.act == 0 && k.sub == 0 }
+/// La scritta più in alto a sinistra: di solito dice a che cosa serve.
+unsafe fn first(v: Ref, at: Point) -> Option<(f64, f64, String)> {
+    view::view(v).kids.iter().filter_map(|&k| {
+        let r = view::view(k).frame;
+        let at = Point { x: at.x + r.at.x, y: at.y + r.at.y };
+        if !knobs::is_label(k) { return first(k, at); }
+        Some((at.y + r.size.h, at.x, string(send!(k, "stringValue")))).filter(|t| !t.2.is_empty())
+    }).reduce(|a, b| if (b.0, -b.1) > (a.0, -a.1) { b } else { a })
+}
+unsafe fn unfold(i: Ref) {
+    static mut BOX: Ref = 0;
+    let (v, t) = (item(i).view, title(i));
+    let size = view::view(v).frame.size;
+    if BOX == 0 { BOX = send!(send!(&raw const view::NSPanel as Ref, "alloc"), "initWithContentRect:styleMask:backing:defer:", rect(0.0, 0.0, size.w, size.h), 19usize, 2usize, false); send!(BOX, "setReleasedWhenClosed:", false => ()); }
+    let inner = send!(BOX, "contentView");
+    for k in view::view(inner).kids.clone() { send!(k, "removeFromSuperview" => ()); }
+    send!(BOX, "setTitle:", words(&t) => ()); send!(BOX, "setContentSize:", size => ());
+    send!(v, "setFrameOrigin:", Point { x: 0.0, y: 0.0 } => ()); send!(inner, "addSubview:", v => ());
+    send!(BOX, "center" => ()); send!(BOX, "makeKeyAndOrderFront:", 0usize => ());
+}
 /// Sceglie una voce.
-unsafe fn fire(i: Ref) { let k = item(i); if k.act == 0 || k.off { return; } let m = k.menu; tell("NSMenuWillSendActionNotification", m, 0); send!(NSApp, "sendAction:to:from:", k.act, k.to, i => bool); tell("NSMenuDidSendActionNotification", m, 0); }
+unsafe fn fire(i: Ref) { let k = item(i); if made(i) { return unfold(i); } if k.act == 0 || k.off { return; } let m = k.menu; tell("NSMenuWillSendActionNotification", m, 0); send!(NSApp, "sendAction:to:from:", k.act, k.to, i => bool); tell("NSMenuDidSendActionNotification", m, 0); }
 /// Quali voci si possono scegliere adesso.
 unsafe fn refresh(m: Ref) {
     if menu(m).hand { return; }
     for i in menu(m).items.clone() {
         let k = item(i);
-        if k.line || k.sub != 0 || k.act == 0 { if k.act == 0 && k.sub == 0 { k.off = true; } continue; }
+        if k.line || k.sub != 0 || k.act == 0 { if k.act == 0 && k.sub == 0 { k.off = !made(i); } continue; }
         let t = send!(NSApp, "targetForAction:to:from:", k.act, k.to, i);
         let on = t != 0 && if responds(t, sel!("validateMenuItem:")) { send!(t, "validateMenuItem:", i => bool) } else if responds(t, sel!("validateUserInterfaceItem:")) { send!(t, "validateUserInterfaceItem:", i => bool) } else { true };
         item(i).off = !on;
@@ -136,7 +158,7 @@ static mut UNDER: usize = usize::MAX;
 static mut FROM: (Ref, usize) = (0, usize::MAX);
 static mut HOVER: (Ref, usize) = (0, usize::MAX);
 unsafe fn font(bold: bool) -> Ref { static mut F: [Ref; 2] = [0; 2]; let p = &raw mut F[bold as usize]; if *p == 0 { let c = &raw const text::NSFont as Ref; *p = objc_retain(if bold { send!(c, "boldSystemFontOfSize:", 13.0f64) } else { send!(c, "systemFontOfSize:", 13.0f64) }); } *p }
-unsafe fn title(i: Ref) -> String { let t = item(i).title; if t == 0 { String::new() } else { string(t) } }
+unsafe fn title(i: Ref) -> String { if made(i) { if let Some(t) = first(item(i).view, Point { x: 0.0, y: 0.0 }) { return t.2; } } let t = item(i).title; if t == 0 { String::new() } else { string(t) } }
 /// Come si scrive la scorciatoia: coi tasti del PC.
 unsafe fn combo(i: &Item) -> String {
     if i.key == 0 { return String::new(); }
@@ -292,7 +314,7 @@ unsafe fn list(m: Ref, deep: usize, fresh: bool, t: &mut String, v: &mut Vec<Ref
         if k.line { gap = if any { i } else { 0 }; continue; }
         if gap != 0 { *t += &alloc::format!("{deep}D\n"); v.push(objc_retain(gap)); gap = 0; }
         let name = title(i);
-        let name = if name.is_empty() && k.sub != 0 { let s = menu(k.sub).title; if s == 0 { name } else { string(s) } } else { name };
+        let name = if (deep == 0 || name.is_empty()) && k.sub != 0 { let s = menu(k.sub).title; if s == 0 || string(s).is_empty() { name } else { string(s) } } else { name };
         // Il primo menu è quello del programma.
         let how = (k.off && k.sub == 0 || modal() != 0) as u8 | (k.state != 0) as u8 * 2 | (k.sub != 0) as u8 * 8 | (deep == 0 && !any) as u8 * 32;
         *t += &alloc::format!("{deep}{}{}\t{}\n", (b'@' + how) as char, name.replace(['\t', '\n'], " "), combo(k));
@@ -301,6 +323,7 @@ unsafe fn list(m: Ref, deep: usize, fresh: bool, t: &mut String, v: &mut Vec<Ref
         if k.sub != 0 && deep < 8 { list(k.sub, deep + 1, fresh, t, v); }
     }
 }
+#[cfg(feature = "spia")] pub unsafe fn walk() { let mut t = String::new(); list(main_menu(), 0, true, &mut t, &mut Vec::new()); say!("{t}"); }
 pub unsafe fn publish(fresh: bool) {
     if !way::bar() || !fresh && !STALE { return; }
     let m = main_menu();
@@ -322,7 +345,7 @@ unsafe fn boxes(_w: Ref) -> Vec<(f64, f64, Ref, String)> {
     let mut x = 6.0;
     menu(m).items.iter().copied().filter(|&i| !item(i).hidden && item(i).sub != 0).enumerate().map(|(n, i)| {
         // La prima è quella del programma: porta il suo nome.
-        let t = if n == 0 { let b = send!(folder::main_pack(), "objectForInfoDictionaryKey:", words("CFBundleName")); string(if b != 0 { b } else { send!(send!(&raw const notes::NSProcessInfo as Ref, "processInfo"), "processName") }) } else { let s = menu(item(i).sub).title; let t = title(i); if t.is_empty() && s != 0 { string(s) } else { t } };
+        let t = if n == 0 { let b = send!(folder::main_pack(), "objectForInfoDictionaryKey:", words("CFBundleName")); string(if b != 0 { b } else { send!(send!(&raw const notes::NSProcessInfo as Ref, "processInfo"), "processName") }) } else { let s = menu(item(i).sub).title; let t = if s == 0 { String::new() } else { string(s) }; if t.is_empty() { title(i) } else { t } };
         let w = text::wide(&t, font(n == 0)) + 18.0;
         let r = (x, x + w, i, t);
         x += w;

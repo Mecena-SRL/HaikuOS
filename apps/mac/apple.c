@@ -40,7 +40,8 @@ static void core(void) {
     Ref e = CFErrorCreate(0, S("NSPOSIXErrorDomain"), 2, 0); T(CFErrorGetCode(e) == 2 && is(CFErrorCopyDescription(e), "No such file or directory"));
 }
 
-typedef unsigned char *Sum(const void *, unsigned, unsigned char *); Sum CC_MD5, CC_SHA1, CC_SHA224, CC_SHA256, CC_SHA384, CC_SHA512; void CCHmac(unsigned, const void *, size_t, const void *, size_t, void *);
+typedef unsigned char *Sum(const void *, unsigned, unsigned char *); Sum CC_MD5, CC_SHA1, CC_SHA224, CC_SHA256, CC_SHA384, CC_SHA512; void CCHmac(unsigned, const void *, size_t, const void *, size_t, void *), CCHmacInit(void *, unsigned, const void *, size_t), CCHmacUpdate(void *, const void *, size_t), CCHmacFinal(void *, void *);
+int CCKeyDerivationPBKDF(unsigned, const char *, size_t, const char *, size_t, unsigned, unsigned, unsigned char *, size_t), OSAtomicAdd32Barrier(int, int *); _Bool OSAtomicCompareAndSwap32(int, int, int *);
 int CC_SHA256_Init(void *), CC_SHA256_Update(void *, const void *, unsigned), CC_SHA256_Final(void *, void *);
 static int sum(const unsigned char *o, const char *want) { char b[129]; int n = (int)strlen(want) / 2; for (int i = 0; i < n; i++) sprintf(b + i * 2, "%02x", o[i]); return !strcmp(b, want); }
 static void sums(void) {
@@ -52,6 +53,9 @@ static void sums(void) {
     // Un pezzo per volta, di ogni misura, dà lo stesso di tutto insieme.
     unsigned char w[32]; CC_SHA256(long_, 1000, w); CC_SHA256_Init(c); for (int i = 0, k = 1; i < 1000; i += k, k = k % 90 + 1) CC_SHA256_Update(c, long_ + i, k < 1000 - i ? k : 1000 - i); CC_SHA256_Final(o, c); T(!memcmp(o, w, 32));
     CCHmac(2, "key", 3, "The quick brown fox jumps over the lazy dog", 43, o); T(sum(o, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"));
+    unsigned long h[48]; CCHmacInit(h, 2, "key", 3); CCHmacUpdate(h, "The quick brown fox ", 20); CCHmacUpdate(h, "jumps over the lazy dog", 23); CCHmacFinal(h, o); T(sum(o, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"));
+    T(!CCKeyDerivationPBKDF(2, "password", 8, "salt", 4, 1, 3, o, 50) && sum(o, "6b4e26125c25cf21ae35ead955f479ea2e71f6ff9e400029f04810eece31355533bb2ed348e604da707cc4562f85fe120c5c") && !CCKeyDerivationPBKDF(2, "password", 8, "salt", 4, 5, 50, o, 64) && sum(o, "0872259b55ef1e4baed06e960abdc6bd0cbf2b9e6aae84a525f0f74656feaa67998696d459e0ec24a91b9dfe4a9223dfa313fc8abed5467bc92c8e2ca61e0778"));
+    int q = 5; T(OSAtomicAdd32Barrier(3, &q) == 8 && !OSAtomicCompareAndSwap32(5, 6, &q) && OSAtomicCompareAndSwap32(8, 6, &q) && q == 6);
 }
 
 typedef struct kind { size_t size; unsigned short align, kind; struct kind **parts; } Kind; typedef struct { int abi; unsigned n; Kind **args, *ret; unsigned bytes, flags; } Call;

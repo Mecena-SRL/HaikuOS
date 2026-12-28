@@ -24,7 +24,7 @@ pub fn apri(d: &mut dyn Disco, max: usize) -> Esito<Aperto> {
             if let Some(l) = v.link { a.roba.push((p, Cosa::Link(l))); continue; }
             tot += v.n;
             if tot > max { return Err(crate::TROPPO); }
-            a.roba.push((p, Cosa::File { byte: d.leggi(v.at as u64 * 2048, v.n)?, esegue: v.esegue }));
+            a.roba.push((p, Cosa::file(d.leggi(v.at as u64 * 2048, v.n)?, v.esegue as usize, 0)));
         }
     }
     Ok(a)

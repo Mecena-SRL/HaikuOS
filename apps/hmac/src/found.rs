@@ -565,6 +565,7 @@ class! { NSLocale: NSObject;
     + "systemLocale"(_c) -> Ref { CFLocaleGetSystem() }
     + "localeWithLocaleIdentifier:"(_c, n: Ref) -> Ref { auto(CFLocaleCreate(0, n)) }
     + "preferredLanguages"(_c) -> Ref { auto(CFLocaleCopyPreferredLanguages()) }
+    + "characterDirectionForLanguage:"(_c, n: Ref) -> usize { let t = string(n); 1 + ["ar", "he", "fa", "ur", "yi"].contains(&t.split(['-', '_']).next().unwrap_or("")) as usize }
     + "availableLocaleIdentifiers"(_c) -> Ref { auto(made(List(alloc::vec![cf::new(&lang())], usual()))) }
     - "initWithLocaleIdentifier:"(o, n: Ref) -> Ref { fill(o, Locale(string(n))) }
     - "localeIdentifier"(o) -> Ref { CFLocaleGetIdentifier(o) }

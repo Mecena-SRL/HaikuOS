@@ -103,6 +103,11 @@ names! {
 }
 data! { NSFontWeightUltraLight: f64 = -0.8; NSFontWeightThin: f64 = -0.6; NSFontWeightLight: f64 = -0.4; NSFontWeightRegular: f64 = 0.0; NSFontWeightMedium: f64 = 0.23; NSFontWeightSemibold: f64 = 0.3; NSFontWeightBold: f64 = 0.4; NSFontWeightHeavy: f64 = 0.56; NSFontWeightBlack: f64 = 0.62; NSFontIdentityMatrix: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; }
 
+/// Chi apre per nome un carattere di ogni Mac («/System/Library/Fonts/HelveticaNeue.dfont») trova il nostro più vicino.
+pub unsafe fn stand_in(p: &str) -> Option<String> {
+    let n = p.strip_prefix("/System").unwrap_or(p).strip_prefix("/Library/Fonts/")?;
+    Some(choose(n.rsplit('/').next()?.split('.').next()?, false, false, false).at).filter(|p| !p.is_empty()).map(|p| p + "\0")
+}
 /// Un carattere con la sua misura.
 pub struct Font { pub face: Face, pub size: f64, m: Affine, graph: Ref }
 /// Come lo si chiede: gli attributi, e il carattere se già si sa.
@@ -264,9 +269,16 @@ c! {
         if let Some(f) = &o.face { return listed([desc_of(f)].into()); }
         let ask = |k| { let v = get(o.attrs, k); (v != 0).then(|| string(v).to_lowercase()) };
         let (n, m, s) = (ask(kCTFontNameAttribute), ask(kCTFontFamilyNameAttribute), ask(kCTFontStyleNameAttribute));
+        // Le famiglie che ogni Mac ha: qui risponde la nostra che le sostituisce.
+        const ALWAYS: [&str; 13] = ["helvetica neue", "helvetica", "arial", "lucida grande", "geneva", "verdana", "tahoma", "menlo", "monaco", "courier", "courier new", "times", "times new roman"];
+        let m = m.map(|m| if ALWAYS.contains(&&*m) { choose(&m, false, false, false).family.to_lowercase() } else { m });
         let v: Vec<Ref> = faces().iter().filter(|f| n.as_ref().is_none_or(|n| f.ps.to_lowercase() == *n) && m.as_ref().is_none_or(|m| f.family.to_lowercase() == *m) && s.as_ref().is_none_or(|s| f.style.to_lowercase() == *s)).map(|f| desc_of(f)).collect();
         if v.is_empty() { 0 } else { listed(v) }
     }
+    // Una raccolta è l'elenco di quello che si cerca.
+    fn CTFontCollectionCreateWithFontDescriptors(v: Ref, _o: Ref) -> Ref { if v == 0 { listed(Vec::new()) } else { objc_retain(v) } } fn CTFontCollectionCreateFromAvailableFonts(_o: Ref) -> Ref { listed(faces().iter().map(|f| desc_of(f)).collect()) }
+    fn CTFontCollectionCreateMatchingFontDescriptors(c: Ref) -> Ref { listed(list(c).0.iter().flat_map(|&d| list(auto(CTFontDescriptorCreateMatchingFontDescriptors(d, 0))).0.iter().map(|&k| objc_retain(k)).collect::<Vec<_>>()).collect()) }
+    fn CTFontGetVerticalTranslationsForGlyphs(_f: Ref, _g: usize, out: *mut Size, n: usize) { for i in 0..n { out.add(i).write(Size { w: 0.0, h: 0.0 }); } }
     fn CTFontDescriptorCopyAttribute(d: Ref, k: Ref) -> Ref { let Some(o) = inside::<Desc>(d, &NSFontDescriptor) else { return 0 }; let v = cf::CFDictionaryGetValue(o.attrs, k); if v != 0 { return objc_retain(v); } objc_retain(attr(&found(d), None, k)) }
     fn CTFontDescriptorCopyLocalizedAttribute(d: Ref, k: Ref, l: *mut Ref) -> Ref { put!(l, 0); CTFontDescriptorCopyAttribute(d, k) }
     fn CTFontDescriptorCopyAttributes(d: Ref) -> Ref { inside::<Desc>(d, &NSFontDescriptor).map_or(0, |o| send!(o.attrs, "copy")) }

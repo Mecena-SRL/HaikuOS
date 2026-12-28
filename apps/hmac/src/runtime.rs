@@ -110,6 +110,7 @@ c! {
     fn class_conformsToProtocol(c: Ptr, p: *const Protocol) -> bool { !c.is_null() && !p.is_null() && rw(c).protocols.iter().any(|&q| follows(q, p)) }
     fn class_copyProtocolList(c: Ptr, n: *mut u32) -> *mut usize { array(&if c.is_null() { Vec::new() } else { rw(c).protocols.iter().map(|&p| p as usize).collect() }, n) }
     fn class_addProtocol(c: Ptr, p: *const Protocol) -> bool { if class_conformsToProtocol(c, p) { return false; } rw(c).protocols.push(p); true }
+    fn class_addProperty(c: Ptr, n: *const u8, a: *const [*const u8; 2], k: u32) -> bool { if c.is_null() || !class_getProperty(c, n).is_null() { return false; } let how: Vec<alloc::string::String> = (0..k as usize).map(|i| { let q = &*a.add(i); [text(q[0]), text(q[1])].concat() }).collect(); rw(c).props.push(Prop { name: alloc::boxed::Box::leak([bytes(n), &[0]].concat().into_boxed_slice()).as_ptr(), how: alloc::boxed::Box::leak((how.join(",") + "\0").into_bytes().into_boxed_slice()).as_ptr() }); true }
     fn class_getProperty(c: Ptr, n: *const u8) -> *const Prop { let n = bytes(n); line(c).find_map(|c| rw(c).props.iter().find(|p| bytes(p.name) == n)).map_or(null(), |p| p) }
     fn class_copyPropertyList(c: Ptr, n: *mut u32) -> *mut usize { array(&if c.is_null() { Vec::new() } else { rw(c).props.iter().map(|p| p as *const Prop as usize).collect() }, n) }
 

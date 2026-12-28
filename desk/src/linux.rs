@@ -151,7 +151,7 @@ impl Root {
                 to.truncate(n);
                 self.tree.put(&p, What::Link, to, false)
             } else {
-                self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0)
+                self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0).inspect(|&i| if let Some(s) = haiku_pkg::data(v.flags) { self.tree.touch(i, s * 1_000_000_000) })
             };
         }
     }

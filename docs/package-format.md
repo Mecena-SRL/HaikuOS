@@ -31,7 +31,7 @@ u32 versione_formato      = 1
 u32 lunghezza_manifest
 manifest                  testo TOML (vedi sotto)
 u32 numero_file
-per file: percorso, u64 dimensione, sha256, u32 flag (eseguibile)
+per file: percorso, u64 dimensione, sha256, u32 flag (eseguibile, collegamento, data)
 dati dei file, in ordine
 firma Ed25519             64 byte, sul SHA-256 di tutto ciò che precede
 catena certificato        chiave dello sviluppatore + firma della chiave radice HaikuOS

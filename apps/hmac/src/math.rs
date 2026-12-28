@@ -41,7 +41,7 @@ c! {
     fn lroundf(x: f32) -> i64 { libm::roundf(x) as i64 }
     fn lrint(x: f64) -> i64 { libm::rint(x) as i64 }
     fn lrintf(x: f32) -> i64 { libm::rintf(x) as i64 }
-    fn nan(_t: *const u8) -> f64 { f64::NAN }
+    fn nan(_t: *const u8) -> f64 { f64::NAN } fn nanf(_t: *const u8) -> f32 { f32::NAN }
     fn __exp10(x: f64) -> f64 { libm::exp10(x) }
     fn __exp10f(x: f32) -> f32 { libm::exp10f(x) }
     fn __sincos_stret(x: f64) -> Pair { let (s, c) = libm::sincos(x); Pair(s, c) }

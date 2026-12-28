@@ -333,6 +333,9 @@ c! {
     fn rand() -> i32 { random_value() as i32 }
     fn rand_r(s: *mut u32) -> i32 { *s = (*s).wrapping_mul(1103515245).wrapping_add(12345); (*s >> 1) as i32 }
     fn drand48() -> f64 { random_value() as f64 / 2147483648.0 }
+    fn jrand48(x: *mut [u16; 3]) -> i64 { let v = &mut *x; let n = (v[0] as u64 | (v[1] as u64) << 16 | (v[2] as u64) << 32).wrapping_mul(0x5_DEEC_E66D).wrapping_add(11); *v = [n as u16, (n >> 16) as u16, (n >> 32) as u16]; (n >> 16) as i32 as i64 }
+    fn nrand48(x: *mut [u16; 3]) -> i64 { (jrand48(x) as u32 >> 1) as i64 }
+    fn erand48(x: *mut [u16; 3]) -> f64 { jrand48(x); let v = &*x; (v[0] as u64 | (v[1] as u64) << 16 | (v[2] as u64) << 32) as f64 / 281474976710656.0 }
     fn srandomdev() { srandom(arc4random()) }
 
     fn getenv(k: *const u8) -> *const u8 { let k = bytes(k); find(k).map_or(null(), |i| (*environ.add(i)).add(k.len() + 1)) }

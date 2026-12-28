@@ -20,9 +20,16 @@ use alloc::vec::Vec;
 /// Un file con il suo percorso dalla cima, senza `/` davanti.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cosa {
-    File { byte: Vec<u8>, esegue: bool },
+    /// `segni`: quelli di un pacchetto, se si esegue e la data.
+    File { byte: Vec<u8>, segni: u32 },
     /// Porta a un altro percorso.
     Link(String),
+}
+impl Cosa {
+    /// Un file coi permessi `modo` di Unix, cambiato l'ultima volta a `unix`.
+    fn file(byte: Vec<u8>, modo: usize, unix: u64) -> Cosa {
+        Cosa::File { byte, segni: haiku_pkg::datato((modo & 0o111 != 0) as u32 * haiku_pkg::EXEC, unix) }
+    }
 }
 pub type Roba = Vec<(String, Cosa)>;
 

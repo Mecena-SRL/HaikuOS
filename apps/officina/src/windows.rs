@@ -37,7 +37,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     } else if b.starts_with(b"PK") {
         d = sciolto(&b, nome)?;
         if !d.file.iter().any(|f| f.0.to_lowercase().ends_with(".exe")) && d.file.iter().any(|f| haiku_scarta::is_mac(&f.1)) {
-            let roba = d.file.drain(..).map(|f| (f.0, Cosa::File { byte: f.1, esegue: false })).collect();
+            let roba = d.file.drain(..).map(|f| (f.0, Cosa::File { byte: f.1, segni: 0 })).collect();
             dal_mac = Some(mac::Aperto { nome: app::dal_nome(nome).0, roba, ..Default::default() });
         }
     } else if haiku_scarta::riconosci(&b) {

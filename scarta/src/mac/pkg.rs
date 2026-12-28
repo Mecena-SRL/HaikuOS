@@ -120,7 +120,7 @@ fn cpio(b: &[u8], casa: &str, o: &mut Roba) -> Option<()> {
     let mut i = 0;
     while b.get(i..i + 6)? == b"070707" {
         let num = |at: usize, k: usize| b.get(i + at..i + at + k)?.iter().try_fold(0usize, |a, c| (b'0'..=b'7').contains(c).then(|| a << 3 | (c - b'0') as usize));
-        let (modo, nn, n) = (num(18, 6)?, num(59, 6)?, num(65, 11)?);
+        let (modo, data, nn, n) = (num(18, 6)?, num(48, 11)?, num(59, 6)?, num(65, 11)?);
         let nome = String::from_utf8_lossy(b.get(i + 76..i + 76 + nn.checked_sub(1)?)?).into_owned();
         if nome == "TRAILER!!!" { return Some(()); }
         let da = i + 76 + nn;
@@ -131,7 +131,7 @@ fn cpio(b: &[u8], casa: &str, o: &mut Roba) -> Option<()> {
         if o.len() >= FILE_MAX { return None; }
         let nome = if casa.is_empty() { nome.into() } else { [casa, "/", nome].concat() };
         match modo & 0xF000 {
-            0x8000 => o.push((nome, Cosa::File { byte: d.into(), esegue: modo & 0o111 != 0 })),
+            0x8000 => o.push((nome, Cosa::file(d.into(), modo, data as u64))),
             0xA000 => o.push((nome, Cosa::Link(String::from_utf8_lossy(d).into_owned()))),
             _ => {}
         }

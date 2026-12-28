@@ -507,3 +507,26 @@ c! {
     fn CFBundleGetPackageInfoInDirectory(_u: Ref, k: *mut u32, w: *mut u32) -> u8 { if !k.is_null() { (*k, *w) = (0x4150_504C, 0x3F3F_3F3F); } 0 }
     fn CFLocaleCopyDisplayNameForPropertyValue(_l: Ref, _k: Ref, v: Ref) -> Ref { held(v) }
 }
+
+/// Un file, o dei dati, letti un pezzo alla volta (`NSInputStream`, che è anche `CFReadStream`).
+#[derive(Default)]
+struct Flow { path: String, bytes: Option<Vec<u8>>, at: usize, state: isize }
+unsafe fn flow<'a>(o: Ref) -> &'a mut Flow { state::<Flow>(o, 1) }
+unsafe extern "C" fn gone_flow(o: Ref) { lose::<Flow>(o, 1) }
+class! { NSInputStream: NSObject, 1 dies gone_flow;
+    + "inputStreamWithFileAtPath:"(c, p: Ref) -> Ref { objc_autorelease(send!(objc_alloc(c), "initWithFileAtPath:", p)) } + "inputStreamWithData:"(c, d: Ref) -> Ref { objc_autorelease(send!(objc_alloc(c), "initWithData:", d)) } + "inputStreamWithURL:"(c, u: Ref) -> Ref { objc_autorelease(send!(objc_alloc(c), "initWithURL:", u)) }
+    - "initWithFileAtPath:"(o, p: Ref) -> Ref { flow(o).path = string(p); o } - "initWithURL:"(o, u: Ref) -> Ref { flow(o).path = string(send!(u, "path")); o } - "initWithData:"(o, d: Ref) -> Ref { flow(o).bytes = Some(cf::data(d).to_vec()); o }
+    - "open"(o) { let f = flow(o); if f.bytes.is_none() { f.bytes = slurp(&f.path).ok(); } f.state = if f.bytes.is_some() { 2 } else { 7 }; }
+    - "close"(o) { flow(o).state = 6; }
+    - "read:maxLength:"(o, to: *mut u8, n: usize) -> isize { let f = flow(o); let (2 | 5, Some(b)) = (f.state, &f.bytes) else { return -1 }; let k = n.min(b.len() - f.at); core::ptr::copy_nonoverlapping(b.as_ptr().add(f.at), to, k); f.at += k; if k == 0 && n > 0 { f.state = 5; } k as isize }
+    - "hasBytesAvailable"(o) -> bool { flow(o).state == 2 } - "streamStatus"(o) -> isize { flow(o).state } - "streamError"(_o) -> Ref { 0 } - "setDelegate:"(_o, _d: Ref) {} - "delegate"(_o) -> Ref { 0 }
+    - "scheduleInRunLoop:forMode:"(_o, _l: Ref, _m: Ref) {} - "removeFromRunLoop:forMode:"(_o, _l: Ref, _m: Ref) {} - "propertyForKey:"(_o, _k: Ref) -> Ref { 0 } - "setProperty:forKey:"(_o, _v: Ref, _k: Ref) -> bool { false }
+}
+c! {
+    fn CFReadStreamCreateWithFile(_a: usize, u: Ref) -> Ref { send!(objc_alloc(&raw const NSInputStream as Ref), "initWithURL:", u) }
+    fn CFReadStreamOpen(o: Ref) -> bool { if o == 0 { return false; } send!(o, "open" => ()); flow(o).state == 2 }
+    fn CFReadStreamRead(o: Ref, to: *mut u8, n: isize) -> isize { if o == 0 { return -1; } send!(o, "read:maxLength:", to, n => isize) }
+    fn CFReadStreamClose(o: Ref) { if o != 0 { send!(o, "close" => ()) } }
+    fn CFReadStreamGetStatus(o: Ref) -> isize { if o == 0 { 7 } else { flow(o).state } }
+    fn CFReadStreamHasBytesAvailable(o: Ref) -> bool { o != 0 && flow(o).state == 2 }
+}
