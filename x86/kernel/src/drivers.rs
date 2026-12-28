@@ -179,6 +179,7 @@ pub fn boot() -> Boot {
     crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
     crate::usbhid::radios();
+    crate::bcmwl::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.

@@ -585,3 +585,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Gli effetti di sistema negli altri programmi (docs/audio.md §6): `effetti/` (CLAP: `lib.rs`, `comandi.rs`, `plugin.rs`; VST3 e Audio Unit da clap-wrapper), `effetti/{pacchi,prova}.sh`, workflow `effetti`, release `effetti-N`.
 - Thunderbolt (docs/thunderbolt.md): nuovo crate `tbolt/` (`Nhi`, `pci::assign`), `x86/kernel/src/tbolt.rs`.
 - 2026-12-28 La finestra di Diapason negli altri programmi (docs/audio.md §6): `diapason::finestra::{Finestra, Vede, Vuole}` staccata da `Diapason`, `effetti/src/{vista.rs, vetro/}`, `effetti/examples/ospite.rs`.
+- Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
+- Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
+- 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
+- 2026-12-28 Estrazione ZIP un pezzo per giro, con avanzamento e Ferma: `archivi.rs` (`Pezzo`, `estrai_a_pezzi`), `fs.rs` (`Fs::in_coda`, `Arrivi`), prova `desk/tests/copie.rs`.
+
+- docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
+- 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
+- wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)

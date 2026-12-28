@@ -26,11 +26,11 @@ unsafe extern "C" fn gone_res(o: Ref) { objc_release(field(o, 2)) }
 passes! { "mouseDown:" "rightMouseDown:" "otherMouseDown:" "mouseUp:" "rightMouseUp:" "otherMouseUp:" "mouseDragged:" "rightMouseDragged:" "otherMouseDragged:" "mouseMoved:" "mouseEntered:" "mouseExited:" "cursorUpdate:" "scrollWheel:" "keyDown:" "keyUp:" "flagsChanged:" "tabletPoint:" "tabletProximity:" "magnifyWithEvent:" "rotateWithEvent:" "swipeWithEvent:" "smartMagnifyWithEvent:" "beginGestureWithEvent:" "endGestureWithEvent:" "touchesBeganWithEvent:" "touchesMovedWithEvent:" "touchesEndedWithEvent:" "touchesCancelledWithEvent:" "pressureChangeWithEvent:" "helpRequested:" }
 
 // Le viste.
-pub struct View { pub frame: Rect, bounds: Option<Rect>, pub up: Ref, pub kids: Vec<Ref>, win: Ref, pub hidden: bool, dirty: Rect, layer: Ref, wants: bool, mask: usize, resizes: bool, areas: Vec<Ref>, posts: (bool, bool), pub tag: isize, tip: Ref, alpha: f64, policy: isize, layout: bool, id: Ref, pub free: bool, pub ties: Vec<Ref>, pub hug: [f32; 2], pub stiff: [f32; 2], pub after: Ref }
+pub struct View { pub frame: Rect, bounds: Option<Rect>, pub up: Ref, pub kids: Vec<Ref>, win: Ref, pub hidden: bool, dirty: Rect, layer: Ref, wants: bool, mask: usize, resizes: bool, areas: Vec<Ref>, posts: (bool, bool), pub tag: isize, tip: Ref, alpha: f64, policy: isize, layout: bool, id: Ref, pub free: bool, pub ties: Vec<Ref>, pub hug: [f32; 2], pub stiff: [f32; 2], pub after: Ref, gl: Ref }
 impl View { pub fn win(&self) -> Ref { self.win } pub fn set_bounds(&mut self, b: Option<Rect>) { self.bounds = b; } pub fn mask_all(&mut self) { self.mask = 18; } }
-impl Default for View { fn default() -> View { let z = rect(0.0, 0.0, 0.0, 0.0); View { frame: z, bounds: None, up: 0, kids: Vec::new(), win: 0, hidden: false, dirty: NONE, layer: 0, wants: false, mask: 0, resizes: true, areas: Vec::new(), posts: (false, false), tag: -1, tip: 0, alpha: 1.0, policy: 2, layout: false, id: 0, free: false, ties: Vec::new(), hug: [250.0; 2], stiff: [750.0; 2], after: 0 } } }
+impl Default for View { fn default() -> View { let z = rect(0.0, 0.0, 0.0, 0.0); View { frame: z, bounds: None, up: 0, kids: Vec::new(), win: 0, hidden: false, dirty: NONE, layer: 0, wants: false, mask: 0, resizes: true, areas: Vec::new(), posts: (false, false), tag: -1, tip: 0, alpha: 1.0, policy: 2, layout: false, id: 0, free: false, ties: Vec::new(), hug: [250.0; 2], stiff: [750.0; 2], after: 0, gl: 0 } } }
 pub unsafe fn view<'a>(o: Ref) -> &'a mut View { state::<View>(o, 3) }
-unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); split::free(o, None); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id] { objc_release(r); } lose::<View>(o, 3); }
+unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); split::free(o, None); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id, v.gl] { objc_release(r); } lose::<View>(o, 3); }
 pub unsafe fn flip(o: Ref) -> bool { o != 0 && send!(o, "isFlipped" => bool) }
 pub unsafe fn bounds(o: Ref) -> Rect { let v = view(o); v.bounds.unwrap_or(rect(0.0, 0.0, v.frame.size.w, v.frame.size.h)) }
 /// Dalle misure di una vista a quelle di chi la contiene.
@@ -237,10 +237,10 @@ unsafe fn paint_layer(o: Ref, c: Ref, m: Affine, seen: Rect) {
 }
 
 /// `IOSurface`: memoria per immagini che più parti del sistema vedono senza copiarla.
-pub struct Surface { at: *mut u8, n: usize, w: usize, h: usize, step: usize, bytes: usize, format: u32, solid: bool, props: Ref, seed: u32, used: i32 }
+pub struct Surface { pub at: *mut u8, n: usize, pub w: usize, pub h: usize, pub step: usize, bytes: usize, format: u32, solid: bool, props: Ref, seed: u32, used: i32 }
 impl Drop for Surface { fn drop(&mut self) { unsafe { raw!(11, self.at, self.n); objc_release(self.props); } } }
 class! { IOSurface: NSObject, 1 dies quartz::gone::<Surface>; - "width"(o) -> isize { surface(o).map_or(0, |s| s.w as isize) } - "height"(o) -> isize { surface(o).map_or(0, |s| s.h as isize) } - "baseAddress"(o) -> *mut u8 { IOSurfaceGetBaseAddress(o) } - "bytesPerRow"(o) -> isize { surface(o).map_or(0, |s| s.step as isize) } - "initWithProperties:"(o, d: Ref) -> Ref { objc_release(o); IOSurfaceCreate(d) } - "lockWithOptions:seed:"(o, k: u32, s: *mut u32) -> i32 { IOSurfaceLock(o, k, s) } - "unlockWithOptions:seed:"(o, k: u32, s: *mut u32) -> i32 { IOSurfaceUnlock(o, k, s) } }
-unsafe fn surface<'a>(o: Ref) -> Option<&'a mut Surface> { quartz::inside(o, &IOSurface) }
+pub unsafe fn surface<'a>(o: Ref) -> Option<&'a mut Surface> { quartz::inside(o, &IOSurface) }
 names! { kIOSurfaceWidth "IOSurfaceWidth"; kIOSurfaceHeight "IOSurfaceHeight"; kIOSurfaceBytesPerRow "IOSurfaceBytesPerRow"; kIOSurfaceBytesPerElement "IOSurfaceBytesPerElement"; kIOSurfaceAllocSize "IOSurfaceAllocSize"; kIOSurfacePixelFormat "IOSurfacePixelFormat"; kIOSurfaceElementWidth "IOSurfaceElementWidth"; kIOSurfaceElementHeight "IOSurfaceElementHeight"; kIOSurfaceIsGlobal "IOSurfaceIsGlobal"; kIOSurfaceColorSpace "IOSurfaceColorSpace"; kIOSurfaceCacheMode "IOSurfaceCacheMode"; kIOSurfaceName "IOSurfaceName"; }
 c! {
     fn IOSurfaceCreate(d: Ref) -> Ref {
@@ -344,9 +344,23 @@ unsafe fn compose(o: Ref, c: Ref, r: Rect) {
         DRAWN = (0, NONE);
         if let Some(k) = ctx(c) { k.back(); }
     }
+    if let Some(s) = surface(view(o).gl) { if let Some(k) = ctx(c) { k.lay(s.at as *const u32, s.w, s.h, s.step / 4, rect(0.0, 0.0, 1.0, 1.0), m.frame(bounds(o)), true); } }
     for k in view(o).kids.clone() { compose(k, c, r); }
     if let Some(k) = ctx(c) { k.back(); }
 }
+/// La vista mostra una tela che il programma ha riempito da sé (`gl.rs`): subito, senza chiederle di ridisegnarsi.
+pub unsafe fn flash(o: Ref, s: Ref) {
+    objc_storeStrong(&mut view(o).gl, s);
+    if DRAWN.0 != 0 || view(o).win == 0 || veiled(o) { return; }
+    let (c, r) = (canvas(view(o).win), place(o).frame(seen(o)));
+    if let (Some(k), Some(s)) = (ctx(c), surface(s)) { k.save(); k.clip_rect(r); k.lay(s.at as *const u32, s.w, s.h, s.step / 4, rect(0.0, 0.0, 1.0, 1.0), place(o).frame(bounds(o)), true); k.back(); }
+    for k in view(o).kids.clone() { compose(k, c, r); }
+    let w = win(view(o).win);
+    w.damage = w.damage.all(r);
+    w.needs = true;
+}
+/// Una `IOSurface` di quattro byte per punto.
+pub unsafe fn sheet_of(w: usize, h: usize) -> Ref { let step = (w * 4).next_multiple_of(64); let n = (step * h).next_multiple_of(4096); let at = raw!(9, 0, n, 3, 0x22, -1isize, 0) as isize; if at < 0 { return 0; } thing(&IOSurface, Surface { at: at as *mut u8, n, w, h, step, bytes: 4, format: 0, solid: true, props: coll::empty_map(), seed: 0, used: 0 }) }
 /// Le parti segnate di tutte le viste, e chi ha uno strato suo lo rifaccia.
 unsafe fn gather(o: Ref, m: &mut Rect) {
     let v = view(o);

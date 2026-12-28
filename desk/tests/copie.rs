@@ -40,3 +40,23 @@ fn la_copia_lunga_arriva_un_pezzo_per_giro() {
     d.fs.arrivi_ferma();
     assert!(!d.fs.exists(a));
 }
+
+#[test]
+fn lo_zip_grosso_esce_un_pezzo_per_giro() {
+    use haiku_desk::archivi::{comprimi, estrai_a_pezzi};
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let cosa = d.fs.mkdir(d.fs.docs, "cosa", 0);
+    for h in 0..6 {
+        d.fs.add(cosa, &format!("{h}.txt"), haiku_desk::fs::Kind::Text("a".repeat(600 << 10)), 600 << 10, 0);
+    }
+    let z = comprimi(&mut d.fs, &[cosa], 0).unwrap();
+    let out = estrai_a_pezzi(&mut d.fs, z, 0).unwrap();
+    let pieni = |d: &Desk| (0..6).filter(|h| d.fs.lookup(out, &format!("{h}.txt")).is_some_and(|f| d.fs.testo(f).len() == 600 << 10)).count();
+    assert_eq!((pieni(&d), d.fs.arrivi.fila.len()), (0, 6));
+    d.tick(d.now + 300);
+    assert_eq!(pieni(&d), 2, "due per giro");
+    d.fs.arrivi_ferma();
+    assert_eq!((pieni(&d), d.fs.arrivi.fila.len()), (2, 0), "Ferma tiene ciò che è uscito");
+    assert!(d.fs.lookup(out, "5.txt").is_none());
+}
