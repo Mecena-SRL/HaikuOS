@@ -515,6 +515,9 @@ impl App for Installer {
             // Nessuno l'ha firmato per noi: lo garantisce solo chi l'ha dato alla persona.
             let t = tr(if self.prima.is_some() { "Prende il posto, i file e i permessi di quella che hai" } else { "Il programma viene da te" });
             rows.push((Sym::User, th.seal, t, tr("Installa solo se ti fidi di chi te l'ha dato")));
+        } else if a.dev == [0; 32] {
+            // Un gioco di soli dati (Haiku Studio): non c'è un autore da riconoscere.
+            rows.push((Sym::User, th.seal, tr("Nessun autore verificato"), tr("Installa solo se ti fidi di chi te l'ha dato")));
         } else if self.prima.is_some() {
             rows.push((Sym::Rotate, th.accent, tr("Aggiornamento, dallo stesso sviluppatore"), upd.as_str()));
         } else if self.note > 0 {
@@ -527,6 +530,8 @@ impl App for Installer {
                 rows.push((Sym::Folder, th.accent, tr(if self.aperto { "Il programma di installazione non viene eseguito" } else { "Dentro c'è tutta la sua cartella" }), c.as_str()));
             }
             rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
+        } else if a.dev == [0; 32] {
+            rows.push((Sym::Shield, ok, tr("Dentro c'è solo un gioco, nella sua sandbox"), tr("Nessun programma: lo esegue Haiku Studio")));
         } else {
             rows.push((Sym::Shield, ok, tr("Firmata, intera, nella sua sandbox"), dev.as_str()));
         }

@@ -661,7 +661,9 @@ impl Iso {
             let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
             let docs = cx.fs.docs;
             let n = cx.fs.free_name(docs, name);
-            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            // Un pacchetto (il gioco esportato da Studio) è fatto di byte, non di testo.
+            let vuoto = if n.ends_with(".hpk") { Kind::Office(alloc::vec::Vec::new()) } else { Kind::Text(String::new()) };
+            let f = cx.fs.add(docs, &n, vuoto, 0, cx.now_min);
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
@@ -951,7 +953,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music) && !fs.node(f).name.ends_with(".hpk")) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }

@@ -283,7 +283,9 @@ impl Studio {
         let n = nome.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
         let manifest = alloc::format!("id = \"gioco.{slug}-{n:08x}\"\nname = \"{}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"gioco.hgame\"\n", nome.replace(['"', '\\', '#'], "'"));
         let testo = haiku_studio::format::write(p);
-        let esito = haiku_pkg::pack(&manifest, &[("gioco.hgame", testo.as_bytes(), 0)], &[0; 32], &[0; 64]).ok().and_then(|b| {
+        // La coda firmata c'è per formato e non conta: un gioco di soli dati non ha autore da verificare
+        // (il seme di soli zeri però non è una chiave).
+        let esito = haiku_pkg::pack(&manifest, &[("gioco.hgame", testo.as_bytes(), 0)], &[1; 32], &[0; 64]).ok().and_then(|b| {
             let h = create(m, &alloc::format!("{nome}.hpk"))?;
             write(m, h, &b).then_some(())
         });
