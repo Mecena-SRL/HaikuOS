@@ -57,7 +57,7 @@ fn finestra() {
 
 /// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
 /// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
-/// `t testo` scrive, `k codice mod` preme, `h codice giù` tiene un tasto (1) o lo lascia (0), `g x y` spinge il mouse, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `q` smette, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
+/// `t testo` scrive, `k codice mod` preme, `h codice giù` tiene un tasto (1) o lo lascia (0), `g x y` spinge il mouse, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `n comando` riapre l'app mentre gira, `q` smette, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
 #[test]
 #[ignore]
 fn prova() {
@@ -78,7 +78,7 @@ fn prova() {
     }
     let t0 = std::time::Instant::now();
     let rete = std::env::var_os("RETE").map(|_| host::Wire::new(0));
-    let r = host::run_net(&mut Real::new(), "/tmp", &args, "", None, rete.as_ref().map(|r| r as _), |s| {
+    let r = host::run_net(&mut Real::new(), "/tmp", &args, "", None, rete.as_ref().map(|r| r as _), |s, w| {
         let ora = s.screen.windows.iter().fold(0u32, |a, w| a.wrapping_mul(31).wrapping_add(w.shown ^ w.id << 20));
         calmo = if ora == visto { calmo + 1 } else { 0 };
         visto = ora;
@@ -109,7 +109,7 @@ fn prova() {
         }
         let id = s.screen.windows.get(i.unwrap_or(usize::MAX)).or(s.screen.windows.last()).unwrap().id;
         let k = |i: usize| v.get(i).map_or(0, |v| v.parse::<i32>().unwrap());
-        let (x, y) = if matches!(v[0], "t" | "a" | "f") { (0, 0) } else { (k(1), k(2)) };
+        let (x, y) = if matches!(v[0], "t" | "a" | "f" | "n") { (0, 0) } else { (k(1), k(2)) };
         let mut b = |which, down| s.screen.send(id, Event::Button { x, y, which, down });
         match v[0] {
             "m" => s.screen.send(id, Event::Move { x, y }),
@@ -124,6 +124,7 @@ fn prova() {
             "g" => s.screen.send(id, Event::Push { x, y }),
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
+            "n" => s.again(w, "/bin/sh", ["sh", "-c", &v[1..].join(" ")].map(|a| a.as_bytes().to_vec()).into()).unwrap(),
             "q" => {
                 println!("{}\n--- errori\n{}\n--- stato aperto in {} ms, mancanti: {}", String::from_utf8_lossy(&s.term.out), String::from_utf8_lossy(&s.err), t0.elapsed().as_millis(), s.missing());
                 std::process::exit(0)
