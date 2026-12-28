@@ -153,7 +153,7 @@ impl Air {
         }
         self.he = self.he.filter(|h| c.he.is_some() && (self.mode == Mode::Vht && c.vht || channel <= 14) && (h.ldpc() || self.width == 20));
         if let Some(h) = self.he {
-            (self.mode, self.mcs, self.short_gi) = (Mode::He, h.mcs, 0);
+            (self.mode, self.mcs) = (Mode::He, h.mcs);
             (self.ldpc, self.stbc) = (h.ldpc(), h.stbc());
             self.group += h.group();
             if self.width > 20 && !h.wide() {

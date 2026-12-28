@@ -16,6 +16,8 @@ pub struct He {
     pub pad: [[[u8; 2]; 4]; 2],
     /// Colore della rete, 0 se spento.
     pub color: u8,
+    /// L'AP accetta trame a portata lunga, su 20 MHz.
+    pub far: bool,
     /// Coda delle risposte su invito (4 µs) e durata oltre cui chiedere il permesso (32 µs, 1023 = mai).
     pub tail: u8,
     pub rts: u16,
@@ -56,6 +58,7 @@ impl He {
         op.get(5)?;
         h.color = if color >> 7 != 0 { 0 } else { color & 0x3f };
         (h.tail, h.rts) = ((p & 7) as u8, (p >> 4 & 0x3ff) as u16);
+        h.far = p >> 16 & 1 == 0;
         h.waits = waits.filter(|w| w.len() >= 13).map(|w| [1, 4, 7, 10].map(|i| [w[i], w[i + 1], w[i + 2]]));
         Some(h)
     }

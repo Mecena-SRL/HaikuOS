@@ -29,6 +29,7 @@ use file::File;
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::Hw;
 use haiku_wifi::ccmp;
+use haiku_wifi::he::He;
 use haiku_wifi::ht::{self, Ask, BlockAck, Caps, Held, Mode, Plan, Put, POOL, WINDOW};
 use haiku_wifi::mac::{self as wlan, parse_bss_on, Bss, Fail, Link, Mac, Scan, Security, Step};
 use haiku_wifi::wpa::Gtk;
@@ -130,6 +131,13 @@ const EAPOL: [u8; 2] = [0x88, 0x8e];
 
 /// Cosa sa fare la scheda.
 const CAPS: Caps = Caps { streams: 2, width: 80, vht: true, ldpc: true, stbc: true, he: None };
+
+/// `CAPS` più 802.11ax come lo dichiara Linux, meno quello che qui non si fa: campo di controllo nelle
+/// trame, pacchetti riuniti, risposte per puntare le antenne.
+fn caps(channel: u8) -> Caps {
+    let wide = if channel > 14 { 4 } else { 2 };
+    Caps { he: Some([0, 8, 2, 0x10, 0, 0x80, wide, 0x70, 0x1c, 0x1f, 0, 0, 0x20, 6, 0x91, 0xbd, 0]), ..CAPS }
+}
 /// Quante volte si chiede all'AP di ricevere gruppi, e quanto si aspetta la risposta.
 const ASKS: u8 = 3;
 const ASK_US: u64 = 1_000_000;
@@ -395,8 +403,8 @@ impl<'f, H: Hw> Rtw<'f, H> {
         c.h2c(id::PAUSE, true, false, &pause)?;
         c.h2c(id::ROLE, false, true, &[0, 0x20, 0, 0])?;
         c.h2c(id::JOIN, false, true, &[0, 1, 0, 4])?;
-        self.address(None)?;
-        self.control(None)?;
+        self.address(None, None)?;
+        self.control(None, Plan::default())?;
         self.access(false)?;
         self.card.io.w32(0xce20, FILTER);
         self.tune(Chan::narrow(1))?;
@@ -454,7 +462,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
     }
 
     /// Dice alla scheda chi siamo e, con una rete, chi è l'AP e che numero ci ha dato (0: nessuno).
-    fn address(&mut self, ap: Option<(Mac, u16)>) -> Result<(), Error> {
+    fn address(&mut self, ap: Option<(Mac, u16)>, he: Option<He>) -> Result<(), Error> {
         let mut b = [0u8; 60];
         let own = self.efuse.mac;
         let (bssid, aid) = ap.unwrap_or(([0; 6], 0));
@@ -466,16 +474,19 @@ impl<'f, H: Hw> Rtw<'f, H> {
         b[11] = bssid.iter().fold(0, |a, v| a ^ v);
         b[16..22].copy_from_slice(&own);
         b[22..28].copy_from_slice(&bssid);
+        // Una volta dentro, si risponde agli inviti 802.11ax a trasmettere.
+        b[33] = ((aid != 0 && he.is_some()) as u8) << 6;
         b[36..38].copy_from_slice(&aid.to_le_bytes());
         b[38] = 2;
         b[50] = 8;
         b[52] = 0xfd;
+        b[53] = he.map_or(0, |h| h.color);
         b[54..60].copy_from_slice(&bssid);
         self.card.h2c(id::ADDRESS, false, true, &b)
     }
 
     /// Regole di trasmissione della stazione; `Some(cinque)`: collegata, a 5 GHz o no.
-    fn control(&mut self, linked: Option<bool>) -> Result<(), Error> {
+    fn control(&mut self, linked: Option<bool>, plan: Plan) -> Result<(), Error> {
         let mut b = [0u8; 68];
         b[0] = 0x80;
         // Prima i valori, dalla parola 9 in poi le maschere dei campi scritti.
@@ -502,6 +513,14 @@ impl<'f, H: Hw> Rtw<'f, H> {
             // La velocità minima a 5 GHz è 6 Mbit/s: il CCK non esiste.
             b[11] = 0x40;
         }
+        if let Some(h) = plan.he {
+            // Code di 802.11ax per 20, 40, 80 e 160 MHz (0, 8 o 16 µs), e code d'attesa contate alla sua maniera.
+            let p = h.pad[plan.streams() as usize - 1].map(|[short, long]| if long != 7 && short == 7 { 2 } else { (short != 7) as u8 });
+            b[25] = 0x20;
+            b[30] |= p[0] << 4 | p[1] << 6;
+            b[31] = p[2] << 6;
+            b[35] = p[3] << 4;
+        }
         self.card.h2c(id::CONTROL, false, true, &b)
     }
 
@@ -520,6 +539,22 @@ impl<'f, H: Hw> Rtw<'f, H> {
             self.card.h2c(id::ACCESS, false, true, &b)?;
         }
         Ok(())
+    }
+
+    /// 802.11ax: colore della rete e attese dopo aver trasmesso su invito.
+    fn invited(&mut self, he: Option<He>, aid: u16, five: bool) {
+        let io = &mut self.card.io;
+        let Some(h) = he else { return };
+        io.mask32(0xc6a0, 0x3f, h.color as u32);
+        let own = 1 << 28 | (h.color as u32) << 22 | (aid as u32 & 0x7ff) << 11;
+        let v = io.r32(0x1_43b0) & !0x1fff_f800 | own;
+        io.w32(0x1_43b0, v);
+        let (slot, sifs) = if five { (9, 16) } else { (20, 10) };
+        for (i, w) in h.waits.iter().flatten().enumerate() {
+            let n = (w[0] & 0xf) as u32;
+            io.w32(0xc350 + 4 * i as u32, (w[2] as u32) << 24 | (w[1] as u32) << 8 | if n == 0 { 0 } else { n * slot + sifs });
+            io.w16(0xc370, 0x11);
+        }
     }
 
     /// Smista un pacchetto che non è per chi sta aspettando.
@@ -874,10 +909,12 @@ impl<'f, H: Hw> Rtw<'f, H> {
             }
         }
         self.card.h2c(id::JOIN, false, true, &[0, 1, 0, 4])?;
-        self.address(None)?;
-        self.control(None)?;
+        self.address(None, None)?;
+        self.control(None, Plan::default())?;
         self.access(false)?;
         self.card.io.port(false, 100);
+        // Le attese su invito erano di quella rete.
+        self.card.io.w16(0xc370, 0);
         Ok(())
     }
 
@@ -887,7 +924,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         let mut plan = Plan::default();
         // Il più largo che l'AP, la scheda e i limiti di potenza del paese permettono.
         for width in [80, 40, 20] {
-            plan = bss.air.plan(&CAPS, bss.channel, width);
+            plan = bss.air.plan(&caps(bss.channel), bss.channel, width);
             if plan.mode != Mode::Legacy {
                 at = Chan { ch: bss.channel, center: plan.center, width: plan.width };
             }
@@ -895,7 +932,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
                 break;
             }
         }
-        link.fast(plan, CAPS);
+        link.fast(plan, caps(bss.channel));
         let heard = self.card.io.hw.now_us();
         self.join = Some(Join {
             link,
@@ -912,7 +949,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             up: false,
         });
         self.tune(at)?;
-        self.address(Some((bss.bssid, 0)))?;
+        self.address(Some((bss.bssid, 0)), plan.he)?;
         self.calibrate(true)?;
 
         let Step::Send(n) = first else { return Err(Error::Join(Fail::Unsupported)) };
@@ -961,18 +998,23 @@ impl<'f, H: Hw> Rtw<'f, H> {
         j.numbered = true;
         let five = bss.channel > 14;
         self.access(true)?;
-        self.control(Some(five))?;
-        self.card.h2c(id::JOIN, false, true, &[0, 0, 0, 6])?;
-        self.address(Some((bss.bssid, aid)))?;
+        self.control(Some(five), plan)?;
+        self.card.h2c(id::JOIN, false, true, &[0, (plan.he.is_some() as u8) << 4, 0, 6])?;
+        self.address(Some((bss.bssid, aid)), plan.he)?;
         // Il firmware sceglie fra CCK e OFDM a 2.4 GHz, solo OFDM a 5.
         let mut b = [0u8; 16];
         b[..4].copy_from_slice(&[if five { 4 } else { 6 }, 0, 0x14, 0]);
         let mut rates = if five { 0xff0u64 } else { 0xfff };
         if plan.mode != Mode::Legacy {
             let bw = (plan.width / 40) as u32;
-            b[0] |= if plan.mode == Mode::Vht { 16 } else { 8 } | (bw as u8) << 6;
+            b[0] |= match plan.mode { Mode::He => 32, Mode::Vht => 16, _ => 8 } | (bw as u8) << 6;
             b[2] |= (plan.short_gi >> bw & 1) << 5 | (plan.ldpc as u8) << 6 | (plan.stbc as u8) << 7;
             b[3] = plan.streams() - 1;
+            if let Some(h) = &plan.he {
+                b[2] |= h.dcm() as u8 | (h.far as u8) << 1;
+                // Sempre 0,8 µs fra i simboli.
+                b[13] = 0x38;
+            }
             // Delle velocità vecchie restano le più basse, come ripiego: 1 e 5,5 Mbit/s CCK, 6 OFDM.
             self.card.io.mask8(0xc612, 0xff, WINDOW as u8 - 1);
             rates = rates & 0x15 | (plan.mcs[0] as u64) << 12 | (plan.mcs[1] as u64) << 24;
@@ -980,6 +1022,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         b[4..12].copy_from_slice(&rates.to_le_bytes());
         self.card.h2c(id::RATES, false, false, &b)?;
         self.card.io.port(true, 100);
+        self.invited(plan.he, aid, five);
         self.card.io.w32(0xce20, FILTER);
         Ok(())
     }

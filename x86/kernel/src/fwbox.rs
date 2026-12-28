@@ -120,7 +120,8 @@ const LIST: [(&str, &str, usize, &str); 90] = [
     (NVIDIA, "gp108/gr/gpccs_sig.bin", 192, "a52bd9737ec7b048dd827b52ad7c735f7000b4edbcde209151b6a6e89f772018"),
 ];
 
-fn archive() -> Option<&'static [u8]> {
+/// Il modulo intero, com'è arrivato.
+pub fn archive() -> Option<&'static [u8]> {
     let (base, len) = crate::mem::fw_module()?;
     // SAFETY: zona copiata dal loader e tolta all'allocatore (`mem::init_phys`): nessuno ci scrive.
     Some(unsafe { core::slice::from_raw_parts(base as *const u8, len) })

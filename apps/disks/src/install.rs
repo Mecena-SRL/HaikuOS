@@ -39,6 +39,24 @@ pub fn untar(t: &[u8]) -> Vec<(&str, &[u8])> {
     v
 }
 
+/// Aggiunge in fondo a un tar un file che ha viaggiato per conto suo (i firmware, già in memoria:
+/// due volte non starebbero nella zona riservata all'archivio).
+pub fn graft(tar: &mut Vec<u8>, name: &str, data: &[u8]) {
+    let mut o = 0;
+    while let Some(h) = tar.get(o..o + 512).filter(|h| h[0] != 0) {
+        let size = core::str::from_utf8(&h[124..136]).ok().and_then(|s| usize::from_str_radix(s.trim_matches(['\0', ' ']), 8).ok()).unwrap_or(0);
+        o += 512 + size.div_ceil(512) * 512;
+    }
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    h[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+    h[156] = b'0';
+    tar.truncate(o);
+    tar.extend_from_slice(&h);
+    tar.extend_from_slice(data);
+    tar.resize(tar.len().next_multiple_of(512) + 1024, 0);
+}
+
 /// Lingua e primo utente scelti nell'installer. Senza nome non si scrive nulla: al primo avvio
 /// resta l'amministratore senza password da proteggere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -181,6 +199,10 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take:
     let files = untar(tar);
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
+    }
+    // Una firma senza il suo file: il disco partirebbe monco.
+    if let Some((n, _)) = files.iter().find(|(n, _)| n.strip_suffix(".sig").is_some_and(|f| files.iter().all(|x| x.0 != f))) {
+        return Err(format!("archivio d'installazione senza {}", &n[..n.len() - 4]));
     }
     let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
     let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();

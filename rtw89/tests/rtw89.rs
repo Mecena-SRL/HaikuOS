@@ -510,6 +510,40 @@ fn ac_a_80_mhz() {
 }
 
 #[test]
+fn wifi_6_come_linux() {
+    // Gli stessi elementi dati al driver di Linux: code a 20 e 80 MHz, colore 42, attese su invito.
+    let ax = [
+        &[255, 30, 35, 1, 0x08, 0xa0, 0x08, 0, 0, 0x0c, 0x20, 8, 0x18, 0, 0, 0x80, 0, 0, 0x40, 0, 0xfa, 0xff, 0xfa, 0xff, 0xaa, 0xff, 0xaa, 0xff][..],
+        &(1u32 | 5 << 3 | 0o1605_2413 << 7).to_le_bytes()[..],
+        &[255, 7, 36, 0xf4, 0x3f, 0, 0x2a, 0xfc, 0xff, 255, 14, 38, 0, 3, 0xa4, 8, 0x27, 0xa4, 9, 0x42, 0x43, 10, 0x62, 0x32, 11],
+    ]
+    .concat();
+    let mut f = protected(1, false);
+    let ch = f.aps[1].channel;
+    f.aps[1].fast = [fast(ch, 80, 42, true), ax].concat();
+    let mut w = joined(f, 1);
+    let p = w.plan();
+    assert_eq!((p.mode, p.width, p.top()), (Mode::He, 80, 1201));
+    assert_eq!(last(&mut w, (2, 1, 0)), [0xa4, 0, 0xf7, 1, 0x10, 0xf0, 0xff, 0xff, 0xf, 0, 0, 0, 0, 0x38, 0, 0]);
+    let control = last(&mut w, (1, 5, 2));
+    // 8 µs a 20 e 80 MHz; dove l'AP tace noi 16, Linux 8.
+    assert_eq!((control[25], control[30], control[31], control[35]), (0x20, 2 | 1 << 4 | 2 << 6, 1 << 6, 2 << 4));
+    assert_eq!(last(&mut w, (1, 8, 0)), [0, 0x10, 0, 6]);
+    let address = last(&mut w, (1, 6, 0));
+    assert_eq!((address[33], address[53]), (0x40, 0x2a));
+    let reg = |f: &Fake, a: u32| f.log.iter().rfind(|x| x.1 == a).unwrap().2;
+    let f = fake(&mut w);
+    assert_eq!([0xc350, 0xc354, 0xc358, 0xc35c].map(|a| reg(f, a)), [0x800_a42b, 0x900_a44f, 0xa00_4322, 0xb00_3222]);
+    assert_eq!((reg(f, 0xc370), reg(f, 0xc6a0), reg(f, 0x1_43b0)), (0x11, 0x2a, 0x1a80_0800));
+    let asked = f.aps[1].got.iter().find(|g| g[0] == 0).unwrap().clone();
+    let at = asked.windows(3).position(|x| x == [255, 22, 35]).unwrap();
+    assert_eq!((asked[at + 3], asked[at + 9], &asked[at + 20..at + 24]), (0, 4, &[0xfa, 0xff, 0xfa, 0xff][..]));
+    w.leave();
+    assert_eq!(reg(fake(&mut w), 0xc370), 0);
+    clean(&mut w);
+}
+
+#[test]
 fn gruppi_rifiutati_o_senza_risposta() {
     let e = [&[9; 6], &OWN[..], &[8, 0], &[1; 100]].concat();
     for (window, asks) in [(Some(0), 1), (None, 3), (Some(16), 1)] {

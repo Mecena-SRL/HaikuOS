@@ -187,11 +187,11 @@ fn wifi_6() {
     let all = |ch, more: Vec<_>| air(ch, &[ap(1, (ch > 14).then_some((1, 42)), true), more].concat());
     let a = all(44, ax(true));
     let h = a.he.unwrap();
-    assert_eq!((a.mode, h.mcs, h.color, h.tail, h.rts), (Mode::Vht, [0xfff; 2], 0x2a, 4, 1023));
+    assert_eq!((a.mode, h.mcs, h.color, h.tail, h.rts, h.far), (Mode::Vht, [0xfff; 2], 0x2a, 4, 1023, true));
     assert_eq!(h.pad, [[[1, 3], [7, 0], [2, 4], [7, 0]], [[0, 5], [7, 0], [1, 6], [7, 0]]]);
     assert_eq!(h.waits.unwrap(), [[3, 0xa4, 8], [0x27, 0xa4, 9], [0x42, 0x43, 10], [0x62, 0x32, 11]]);
     let p = a.plan(&card, 44, 80);
-    assert_eq!((p.mode, p.width, p.group, p.short_gi, p.ldpc, p.stbc, p.top()), (Mode::He, 80, 8, 0, true, true, 1201));
+    assert_eq!((p.mode, p.width, p.group, p.short_gi, p.ldpc, p.stbc, p.top()), (Mode::He, 80, 8, 7, true, true, 1201));
     assert_eq!(a.plan(&card, 44, 20).top(), 287);
     // Scheda, o paese, senza 802.11ax: come prima.
     let old = a.plan(&CARD, 44, 80);

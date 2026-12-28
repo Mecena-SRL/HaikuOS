@@ -24,10 +24,11 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 9] = [
+    let files: [(&str, &[u8]); 10] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
         ("boot/kernel.bin.sig", b"firma"),
+        ("boot/kernel32.bin", b"k32"),
         ("boot/kernel32.bin.sig", b"firma32"),
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
@@ -35,7 +36,7 @@ fn installa_su_disco_vuoto() {
         ("BIOS/mbr.bin", &[0xEB; 440]),
         ("BIOS/core.bin", &big[..70_000]),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 9);
+    assert_eq!(install::untar(&tar(&files)).len(), 10);
     let mut steps = Vec::new();
     install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
@@ -266,4 +267,22 @@ fn volume_sigillato_dallo_slot() {
     assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), bad);
     let v = p.verify().unwrap();
     assert!(v.errors.is_empty() && v.leaked == 0 && v.free_but_used == 0, "{v:?}");
+}
+
+#[test]
+fn firmware_da_un_altro_modulo() {
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let files: [(&str, &[u8]); 3] = [("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/nvfw.tar.sig", b"firma")];
+    let mut t = tar(&files);
+    let go = |t: &[u8]| install::install(&d, t, b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {});
+    assert!(go(&t).unwrap_err().contains("boot/nvfw.tar"));
+    for n in [0usize, 1, 512, 70_001] {
+        let fw = vec![7u8; n];
+        let mut t = t.clone();
+        install::graft(&mut t, "boot/nvfw.tar", &fw);
+        let all = install::untar(&t);
+        assert_eq!((all.len(), all[1], all[3]), (4, files[1], ("boot/nvfw.tar", &fw[..])));
+    }
+    install::graft(&mut t, "boot/nvfw.tar", &[7; 9]);
+    go(&t).unwrap();
 }

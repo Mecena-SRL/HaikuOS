@@ -311,7 +311,7 @@ pub fn rates(channel: u8, antennas: u8, p: &Plan) -> Buf<28> {
     let mut b = Buf::new();
     b.w8(6, antennas).w16(10, if channel <= 14 { 0xfff } else { 0xff0 });
     if p.mode != Mode::Legacy {
-        b.w8(4, p.width / 40).w8(5, p.mode as u8).w8(7, p.short_gi).w16(8, p.stbc as u16 | (p.ldpc as u16) << 1 | (p.he.is_some_and(|h| h.dcm()) as u16) << 3);
+        b.w8(4, p.width / 40).w8(5, p.mode as u8).w8(7, if p.mode == Mode::He { 0 } else { p.short_gi }).w16(8, p.stbc as u16 | (p.ldpc as u16) << 1 | (p.he.is_some_and(|h| h.dcm()) as u16) << 3);
         b.w16(12, p.mcs[0]).w16(18, p.mcs[1]);
     }
     b

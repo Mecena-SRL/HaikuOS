@@ -105,8 +105,9 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
+# I firmware restano fuori (c'è solo la firma): sono già in memoria col modulo "nvfw", l'installer li prende da lì.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - -C build/esp BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - --exclude=boot/nvfw.tar -C build/esp BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
 [ "$(stat -c %s build/iso/boot/inst.tgz)" -le $((0x1c00000)) ] || { echo "inst.tgz troppo grande per il loader"; exit 1; }
 cp build/esp/boot/ucode.tar build/iso/boot/
