@@ -17,14 +17,17 @@ use alloc::vec::Vec;
 /// `kind`: 0 si preme, 3 casella, 4 scelta fra più d'uno, 5 a tendina, 9 scritta. `on`: spento, bordo, sfondo, si scrive, si sceglie, una riga
 /// sola, stato misto, manda sempre, trasparente, nel mezzo in altezza, manda quando si smette di scrivere, manda a ogni lettera. `host`: la vista di una cella; `cell`: la cella di un comando, se non è lui.
 #[derive(Default)]
-pub struct Knob { users: usize, pub host: Ref, pub cell: Ref, pub lit: bool, range: [f64; 3], text: Ref, rich: Ref, alt: Ref, hint: Ref, font: Ref, color: Ref, back: Ref, pub image: Ref, key: Ref, value: Ref, shape: Ref, menu: Ref, to: Ref, del: Ref, act: Sel, kind: usize, pub look: usize, pub align: usize, cut: usize, size: usize, place: usize, mods: usize, state: isize, pick: isize, pulls: bool, down: bool, on: [bool; 12] }
+pub struct Knob { users: usize, pub host: Ref, pub cell: Ref, pub lit: bool, range: [f64; 3], text: Ref, rich: Ref, alt: Ref, hint: Ref, font: Ref, color: Ref, back: Ref, pub image: Ref, other: Ref, swaps: bool, key: Ref, value: Ref, shape: Ref, menu: Ref, to: Ref, del: Ref, act: Sel, kind: usize, pub look: usize, pub align: usize, cut: usize, size: usize, place: usize, mods: usize, state: isize, pick: isize, pulls: bool, down: bool, on: [bool; 12] }
 impl Knob { pub fn range(&mut self) -> &mut [f64; 3] { &mut self.range } pub fn on_off(&self) -> bool { self.on[0] } pub fn enabled(&self) -> bool { !self.on[0] } pub fn edits(&self) -> bool { self.on[3] } pub fn picks(&self) -> bool { self.on[4] } pub fn single(&self) -> bool { self.on[5] } pub fn middle(&mut self) { self.on[9] = true; } pub fn at_end(&self) -> bool { self.on[10] } pub fn each(&self) -> bool { self.on[11] || self.on[7] } pub fn set_each(&mut self, e: bool) { self.on[11] = e; } pub fn side(&self) -> usize { self.align } pub fn delegate(&self) -> Ref { self.del } pub fn listen(&mut self, d: Ref) { self.del = d; } pub fn acts(&self) -> Sel { self.act } pub fn target(&self) -> Ref { self.to } pub fn marks(&self) -> isize { if self.kind == 9 { 0 } else { self.pick } } pub fn set_marks(&mut self, n: isize) { self.pick = n; } }
 pub unsafe fn knob<'a>(o: Ref) -> &'a mut Knob { state::<Knob>(o, 4) }
-unsafe extern "C" fn gone_knob(o: Ref) { let k = knob(o); if k.cell != 0 && k.cell != o { objc_release(core::mem::take(&mut k.cell)); } if k.users > 0 { k.users -= 1; if k.host == o { k.host = 0; } coll::write(o, 4, 0); return; } for r in [k.text, k.rich, k.alt, k.hint, k.font, k.color, k.back, k.image, k.key, k.value, k.shape, k.menu] { objc_release(r); } lose::<Knob>(o, 4) }
+unsafe extern "C" fn gone_knob(o: Ref) { let k = knob(o); if k.cell != 0 && k.cell != o { objc_release(core::mem::take(&mut k.cell)); } if k.users > 0 { k.users -= 1; if k.host == o { k.host = 0; } coll::write(o, 4, 0); return; } for r in [k.text, k.rich, k.alt, k.hint, k.font, k.color, k.back, k.image, k.other, k.key, k.value, k.shape, k.menu] { objc_release(r); } lose::<Knob>(o, 4) }
 /// Va ridisegnato: una cella lo dice alla vista dove sta.
-pub unsafe fn redo(o: Ref) { let h = knob(o).host; let v = if h != 0 { h } else { o }; mark(v, bounds(v)) }
+pub unsafe fn redo(o: Ref) { let v = holder(o); if v != 0 { mark(v, bounds(v)) } }
+/// La tabella che sta riempiendo una casella per disegnarla: quello che cambia lì non chiede un altro disegno, se no non finisce mai.
+pub static mut FILL: Ref = 0;
+unsafe fn holder(o: Ref) -> Ref { let h = knob(o).host; let v = if h != 0 { h } else { o }; if v == FILL { 0 } else { v } }
 /// È cambiato anche lo spazio che gli serve.
-unsafe fn regrow(o: Ref) { redo(o); let h = knob(o).host; let v = if h != 0 { h } else { o }; if view(v).free { fit::loosen(v); } }
+unsafe fn regrow(o: Ref) { redo(o); let v = holder(o); if v != 0 && view(v).free { fit::loosen(v); } }
 pub unsafe fn font(o: Ref) -> Ref { let k = knob(o); if k.font == 0 { k.font = objc_retain(send!(&raw const text::NSFont as Ref, "systemFontOfSize:", 13.0f64)); } k.font }
 pub unsafe fn tint(c: [f64; 4]) -> Ref { send!(&raw const paint::NSColor as Ref, "colorWithSRGBRed:green:blue:alpha:", c[0], c[1], c[2], c[3]) }
 /// La scritta coi suoi caratteri, pronta da disegnare.
@@ -163,12 +166,15 @@ pub unsafe fn absorb(o: Ref, r: Reader) {
     let mark: alloc::string::String = ["NSNormalImage", "NSAlternateImage"].into_iter().filter_map(|k| r.peek(k)).filter(|(_, c)| c == "NSButtonImageSource").filter_map(|(i, _)| r.inside(i, || r.text("NSImageName"))).collect();
     let kind = if r.has("NSAuxButtonType") { r.int("NSAuxButtonType") as usize } else if mark.contains("Switch") { 3 } else if mark.contains("Radio") { 4 } else { 7 };
     let menu = k.kind == 5;
-    if !menu { k.kind = match kind { 0 | 5 | 7 => 0, k => k }; }
-    (k.on[1], k.on[8], k.look) = (bit(0x80_0000) && !matches!(k.kind, 3 | 4), bit(0x8000), r.int("NSBezelStyle") as usize);
+    if !menu { k.kind = match kind { 0 | 5 | 7 => 0, k => k }; k.pick = [2, 3, 0, 1][r.int("NSButtonFlags2") as usize >> 6 & 3]; }
+    (k.on[1], k.on[8], k.look) = (bit(0x80_0000) && !matches!(k.kind, 3 | 4), bit(0x8000), { let f = r.int("NSButtonFlags2") as usize; r.or("NSBezelStyle", (f & 7 | (f & 32) >> 2) as f64) as usize });
     // Dove sta l'immagine: sola, sopra, a sinistra, a destra, sotto.
     k.place = match (bit(0x40_0000), bit(0x8_0000)) { (true, true) => 6, (true, false) => 1, (false, true) => match (bit(0x20_0000), bit(0x10_0000)) { (true, true) => 2, (true, false) => 3, (false, true) => 4, _ => 5 }, _ => 0 };
     let i = r.get("NSNormalImage");
     if is_kind(i, &paint::NSImage.class) { objc_storeStrong(&mut k.image, i); }
+    let i = r.get("NSAlternateImage");
+    if is_kind(i, &paint::NSImage.class) { objc_storeStrong(&mut k.other, i); }
+    k.swaps = kind == 2;
     copy(&mut k.alt, r.get("NSAlternateContents"));
     copy(&mut k.key, r.get("NSKeyEquivalent"));
     k.mods = (r.int("NSButtonFlags2") as usize >> 8 << 8) & 0x1E0000;
@@ -207,9 +213,9 @@ unsafe fn made(c: Ref, title: Ref, kind: usize, to: Ref, act: Sel) -> Ref { let 
 class! { NSButton: NSControl, 0;
     + "buttonWithTitle:target:action:"(c, t: Ref, o: Ref, s: Sel) -> Ref { made(c, t, 7, o, s) } + "checkboxWithTitle:target:action:"(c, t: Ref, o: Ref, s: Sel) -> Ref { made(c, t, 3, o, s) } + "radioButtonWithTitle:target:action:"(c, t: Ref, o: Ref, s: Sel) -> Ref { made(c, t, 4, o, s) } + "buttonWithImage:target:action:"(c, i: Ref, o: Ref, s: Sel) -> Ref { let b = made(c, 0, 7, o, s); send!(b, "setImage:", i => ()); send!(b, "sizeToFit" => ()); b }
     - "intValue"(o) -> i32 { knob(o).state as i32 } - "integerValue"(o) -> isize { knob(o).state } - "doubleValue"(o) -> f64 { knob(o).state as f64 } - "setIntValue:"(o, v: i32) { send!(o, "setState:", v as isize => ()) } - "setIntegerValue:"(o, v: isize) { send!(o, "setState:", v => ()) } - "objectValue"(o) -> Ref { found::number(knob(o).state as i64) } - "setObjectValue:"(o, v: Ref) { send!(o, "setState:", found::int(v) as isize => ()) }
-    - "title"(o) -> Ref { let t = knob(o).text; if t == 0 { words("") } else { t } } - "setTitle:"(o, t: Ref) { let k = knob(o); copy(&mut k.text, t); objc_storeStrong(&mut k.rich, 0); regrow(o) } - "alternateTitle"(o) -> Ref { knob(o).alt } - "setAlternateTitle:"(o, t: Ref) { copy(&mut knob(o).alt, t) } - "attributedTitle"(o) -> Ref { send!(o, "attributedStringValue") } - "setAttributedTitle:"(o, t: Ref) { send!(o, "setAttributedStringValue:", t => ()) } - "alternateImage"(_o) -> Ref { 0 } - "setAlternateImage:"(_o, _i: Ref) {}
-    - "setButtonType:"(o, k: usize) { let b = knob(o); b.kind = match k { 0 | 5 | 7 => 0, k => k }; if matches!(k, 3 | 4) { b.align = 0; b.on[1] = false; } redo(o) } - "imagePosition"(o) -> usize { knob(o).place } - "setImagePosition:"(o, p: usize) { knob(o).place = p; redo(o) } - "imageScaling"(_o) -> usize { 0 } - "setImageScaling:"(_o, _s: usize) {} - "imageHugsTitle"(_o) -> bool { true } - "setImageHugsTitle:"(_o, _s: bool) {}
-    - "isTransparent"(o) -> bool { knob(o).on[8] } - "setTransparent:"(o, t: bool) { knob(o).on[8] = t; redo(o) } - "showsBorderOnlyWhileMouseInside"(_o) -> bool { false } - "setShowsBorderOnlyWhileMouseInside:"(_o, _s: bool) {} - "setHighlightsBy:"(_o, _s: usize) {} - "setShowsStateBy:"(_o, _s: usize) {} - "setSound:"(_o, _s: Ref) {} - "setHasDestructiveAction:"(_o, _s: bool) {} - "setBezelColor:"(_o, _s: Ref) {} - "setContentTintColor:"(_o, _s: Ref) {} - "setPeriodicDelay:interval:"(_o, _a: f32, _b: f32) {} - "setGradientType:"(_o, _g: usize) {}
+    - "title"(o) -> Ref { let t = knob(o).text; if t == 0 { words("") } else { t } } - "setTitle:"(o, t: Ref) { let k = knob(o); copy(&mut k.text, t); objc_storeStrong(&mut k.rich, 0); regrow(o) } - "alternateTitle"(o) -> Ref { knob(o).alt } - "setAlternateTitle:"(o, t: Ref) { copy(&mut knob(o).alt, t) } - "attributedTitle"(o) -> Ref { send!(o, "attributedStringValue") } - "setAttributedTitle:"(o, t: Ref) { send!(o, "setAttributedStringValue:", t => ()) } - "alternateImage"(o) -> Ref { knob(o).other } - "setAlternateImage:"(o, i: Ref) { objc_storeStrong(&mut knob(o).other, i); redo(o) }
+    - "setButtonType:"(o, k: usize) { let b = knob(o); b.kind = match k { 0 | 5 | 7 => 0, k => k }; b.swaps = k == 2; if matches!(k, 3 | 4) { b.align = 0; b.on[1] = false; } redo(o) } - "imagePosition"(o) -> usize { knob(o).place } - "setImagePosition:"(o, p: usize) { knob(o).place = p; redo(o) } - "imageScaling"(o) -> isize { knob(o).pick } - "setImageScaling:"(o, s: isize) { knob(o).pick = s; redo(o) } - "imageHugsTitle"(_o) -> bool { true } - "setImageHugsTitle:"(_o, _s: bool) {}
+    - "isTransparent"(o) -> bool { knob(o).on[8] } - "setTransparent:"(o, t: bool) { knob(o).on[8] = t; redo(o) } - "showsBorderOnlyWhileMouseInside"(_o) -> bool { false } - "setShowsBorderOnlyWhileMouseInside:"(_o, _s: bool) {} - "setHighlightsBy:"(_o, _s: usize) {} - "setShowsStateBy:"(o, s: usize) { knob(o).swaps = s & 1 != 0; redo(o) } - "showsStateBy"(o) -> usize { knob(o).swaps as usize } - "setSound:"(_o, _s: Ref) {} - "setHasDestructiveAction:"(_o, _s: bool) {} - "setBezelColor:"(_o, _s: Ref) {} - "setContentTintColor:"(_o, _s: Ref) {} - "setPeriodicDelay:interval:"(_o, _a: f32, _b: f32) {} - "setGradientType:"(_o, _g: usize) {}
     - "keyEquivalent"(o) -> Ref { let k = knob(o).key; if k == 0 { words("") } else { k } } - "setKeyEquivalent:"(o, k: Ref) { copy(&mut knob(o).key, k); redo(o) } - "keyEquivalentModifierMask"(o) -> usize { knob(o).mods } - "setKeyEquivalentModifierMask:"(o, m: usize) { knob(o).mods = m }
     - "performKeyEquivalent:"(o, e: Ref) -> bool { let (k, e) = (knob(o), app::ev(e)); if k.on[0] || k.key == 0 || view(o).hidden { return false; } let t = string(k.key); let hit = !t.is_empty() && alloc::string::String::from_utf16_lossy(&e.bare) == t && e.mods & 0x1C0000 == k.mods & 0x1C0000; if hit { press(o); } hit }
     - "mouseDown:"(o, _e: Ref) { if !knob(o).on[0] && track(o) { press(o); } }
@@ -218,7 +224,7 @@ class! { NSButton: NSControl, 0;
         if helps(k) { return Size { w: 28.0, h: 28.0 }; }
         let t = if k.place == 1 { Size { w: 0.0, h: 0.0 } } else { measure(styled(o, k.text, tint(INK)), 1e6) };
         let i = if k.image == 0 { t } else { let i = send!(k.image, "size" => Size); Size { w: i.w + if t.w > 0.0 { t.w + 6.0 } else { 0.0 }, h: i.h.max(t.h) } };
-        match k.kind { 3 | 4 => Size { w: i.w + 24.0, h: i.h.max(18.0) }, _ if !k.on[1] => i, _ => Size { w: (i.w + 28.0).max(64.0), h: i.h.max(16.0) + 12.0 } }
+        match k.kind { 3 | 4 => Size { w: i.w + 24.0, h: i.h.max(18.0) }, _ if !k.on[1] => i, _ if k.look == 15 => Size { w: i.w + 14.0, h: 17.0 }, _ => Size { w: (i.w + 28.0).max(64.0), h: i.h.max(16.0) + 12.0 } }
     }
     - "drawRect:"(o, _r: Rect) {
         if custom(o) { return; }
@@ -230,6 +236,12 @@ class! { NSButton: NSControl, 0;
             pill(r, if k.kind == 3 { 4.0 } else { 7.5 }, if on { if k.on[0] { PALE } else { LIGHT } } else if k.down { LINE } else { CARD }, if on { None } else { Some(PALE) });
             if on { if k.kind == 4 { pill(r.inset(5.0, 5.0), 2.5, CARD, None) } else if k.state < 0 { strokes(&[(6.0, r.at.y + 7.5), (13.0, r.at.y + 7.5)], CARD, 1.8) } else { strokes(&[(5.5, r.at.y + 7.5), (8.5, r.at.y + 10.5), (13.5, r.at.y + 4.5)], CARD, 1.8) } }
             return label(o, k.text, if k.on[0] { PALE } else { INK }, rect(23.0, 0.0, b.size.w - 23.0, b.size.h));
+        }
+        // Il bollino in fondo a una riga: grigio e scritto in chiaro, al contrario sulla riga scelta.
+        if k.look == 15 && k.on[1] {
+            let (h, w) = (b.size.h.min(17.0), measure(styled(o, k.text, tint(INK)), 1e6).w);
+            pill(rect(0.0, libm::floor(mid - h / 2.0), b.size.w, h), h / 2.0, if k.lit { CARD } else { PALE }, None);
+            return label(o, k.text, if k.lit { INK } else { CARD }, rect(libm::floor((b.size.w - w) / 2.0), 0.0, w + 2.0, b.size.h));
         }
         let main = k.key != 0 && string(k.key) == "\r" && !k.on[0];
         let lit = k.kind != 0 && k.kind != 5 && k.state != 0;
@@ -243,17 +255,34 @@ class! { NSButton: NSControl, 0;
         if helps(k) { let w = measure(styled(o, words("?"), tint(INK)), 1e6).w; return label(o, words("?"), ink, rect((b.size.w - w) / 2.0, 0.0, w + 2.0, b.size.h)); }
         let mut r = b.inset(if k.on[1] { 10.0 } else { 0.0 }, 0.0);
         if k.kind == 5 { r = rect(12.0, 0.0, b.size.w - 36.0, b.size.h); let x = b.size.w - 16.0; strokes(&[(x - 4.0, mid - 2.0), (x, mid + 2.0), (x + 4.0, mid - 2.0)], ink, 1.5); }
-        if k.image != 0 {
-            let z = send!(k.image, "size" => Size);
-            let alone = k.place == 1 || k.text == 0 || string(k.text).is_empty();
+        // Acceso può avere un'altra immagine e un'altra scritta.
+        let on = k.swaps && k.state != 0;
+        let pic = if on && k.other != 0 { k.other } else { k.image };
+        let said = if on && k.alt != 0 && !string(k.alt).is_empty() { k.alt } else { k.text };
+        if pic != 0 {
+            let alone = k.place == 1 || said == 0 || string(said).is_empty();
+            let z = fitted(send!(pic, "size" => Size), b.size, k.pick);
             let at = rect(if alone { (b.size.w - z.w) / 2.0 } else { r.at.x }, (b.size.h - z.h) / 2.0, z.w, z.h);
-            if let (Some(c), Some(g)) = (ctx(paint::here()), image(paint::bits(k.image))) { let part = rect(0.0, 0.0, g.w as f64, g.h as f64); c.image(at, g, part, true); }
+            // La cella di un programma può voler disegnare l'immagine a modo suo.
+            if is_kind(o, &NSCell.class) { send!(o, "drawImage:withFrame:inView:", pic, at, k.host => ()) } else { put(o, pic, at) }
             if alone { return; }
             r = rect(r.at.x + z.w + 6.0, 0.0, r.size.w - z.w - 6.0, b.size.h);
         }
-        if !r.null() && k.place != 1 { label(o, k.text, ink, r) }
+        if !r.null() && k.place != 1 { label(o, said, ink, r) }
     }
 }
+/// La misura di un'immagine in un riquadro: 0 al più rimpicciolita, 1 stirata, 2 com'è, 3 grande quanto ci sta.
+pub fn fitted(z: Size, b: Size, how: isize) -> Size { let f = (b.w / z.w.max(1e-3)).min(b.h / z.h.max(1e-3)); let f = match how { 1 => return b, 2 => 1.0, 3 => f, _ => f.min(1.0) }; Size { w: z.w * f, h: z.h * f } }
+unsafe fn put(o: Ref, i: Ref, r: Rect) {
+    // Un'immagine che è solo una sagoma prende il colore delle scritte.
+    if send!(i, "isTemplate" => bool) {
+        let (k, h) = (knob(o), knob(o).host);
+        let mut v = if view::night(if h != 0 { h } else { o }) { CARD } else { INK };
+        if k.on[0] { v[3] = 0.4; }
+        if let (Some(c), Some(g)) = (ctx(paint::here()), image(paint::bits(i))) { let was = core::mem::replace(&mut g.stencil, true); c.save(); c.color(v); c.image(r, g, rect(0.0, 0.0, g.w as f64, g.h as f64), true); c.back(); g.stencil = was; }
+        return;
+    }
+    send!(i, "drawInRect:fromRect:operation:fraction:respectFlipped:hints:", r, rect(0.0, 0.0, 0.0, 0.0), 2usize, if knob(o).on[0] { 0.4f64 } else { 1.0 }, true, 0usize => ()) }
 /// Il tondo col punto interrogativo.
 fn helps(k: &Knob) -> bool { k.look == 9 && k.on[1] && !matches!(k.kind, 3..=5) }
 /// Quello che mostra una tendina: la voce scelta, o la prima se è un menu di azioni.
@@ -311,7 +340,6 @@ class! { NSTextField: NSControl, 0;
 // vista in più, 6 la finestra, 7 il delegato, 8 lo stile.
 class! { NSAlert: NSObject, 8 dies gone_alert;
     + "alertWithError:"(c, e: Ref) -> Ref { let a = auto(send!(c, "new")); send!(a, "setMessageText:", send!(e, "localizedDescription") => ()); a }
-    + "alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:"(_c, t: Ref, x: Ref, y: Ref, z: Ref, f: Ref) -> Ref { old::panel(t, f, [x, y, z]) }
     - "init"(o) -> Ref { coll::write(o, 4, send!(&raw const coll::NSMutableArray as Ref, "new")); o } - "messageText"(o) -> Ref { coll::field(o, 1) } - "setMessageText:"(o, t: Ref) { coll::keep(o, 1, t) } - "informativeText"(o) -> Ref { coll::field(o, 2) } - "setInformativeText:"(o, t: Ref) { coll::keep(o, 2, t) } - "icon"(o) -> Ref { coll::field(o, 3) } - "setIcon:"(o, i: Ref) { coll::keep(o, 3, i) } - "buttons"(o) -> Ref { coll::field(o, 4) } - "accessoryView"(o) -> Ref { coll::field(o, 5) } - "setAccessoryView:"(o, v: Ref) { coll::keep(o, 5, v) } - "window"(o) -> Ref { dress(o); coll::field(o, 6) }
     - "delegate"(o) -> Ref { coll::field(o, 7) } - "setDelegate:"(o, d: Ref) { coll::write(o, 7, d) } - "alertStyle"(o) -> usize { coll::field(o, 8) } - "setAlertStyle:"(o, s: usize) { coll::write(o, 8, s) } - "showsHelp"(_o) -> bool { false } - "setShowsHelp:"(_o, _s: bool) {} - "setHelpAnchor:"(_o, _s: Ref) {} - "showsSuppressionButton"(_o) -> bool { false } - "setShowsSuppressionButton:"(_o, _s: bool) {} - "suppressionButton"(_o) -> Ref { 0 }
     - "addButtonWithTitle:"(o, t: Ref) -> Ref {
@@ -364,13 +392,13 @@ unsafe fn dress(o: Ref) {
 class! { NSCell: NSObject, 5 dies gone_cell;
     + "prefersTrackingUntilMouseUp"(_c) -> bool { false } + "defaultMenu"(_c) -> Ref { 0 } + "defaultFocusRingType"(_c) -> usize { 0 }
     - "init"(o) -> Ref { start(o); o } - "initTextCell:"(o, t: Ref) -> Ref { let o = send!(o, "init"); if o != 0 { copy(&mut knob(o).text, t); } o } - "initImageCell:"(o, i: Ref) -> Ref { let o = send!(o, "init"); if o != 0 { objc_storeStrong(&mut knob(o).image, i); } o } - "initWithCoder:"(o, c: Ref) -> Ref { start(o); absorb(o, Reader(c)); o } - "cell"(o) -> Ref { o }
-    - "copyWithZone:"(o, _z: usize) -> Ref { let n = send!(runtime::object_getClass(o) as Ref, "alloc"); let (a, b) = (knob(n), knob(o)); *a = Knob { users: 0, host: b.host, cell: 0, lit: b.lit, range: b.range, text: objc_retain(b.text), rich: objc_retain(b.rich), alt: objc_retain(b.alt), hint: objc_retain(b.hint), font: objc_retain(b.font), color: objc_retain(b.color), back: objc_retain(b.back), image: objc_retain(b.image), key: objc_retain(b.key), value: objc_retain(b.value), shape: objc_retain(b.shape), menu: objc_retain(b.menu), to: b.to, del: b.del, act: b.act, kind: b.kind, look: b.look, align: b.align, cut: b.cut, size: b.size, place: b.place, mods: b.mods, state: b.state, pick: b.pick, pulls: b.pulls, down: false, on: b.on }; view(n).tag = view(o).tag; n }
+    - "copyWithZone:"(o, _z: usize) -> Ref { let n = send!(runtime::object_getClass(o) as Ref, "alloc"); let (a, b) = (knob(n), knob(o)); *a = Knob { users: 0, host: b.host, cell: 0, lit: b.lit, range: b.range, text: objc_retain(b.text), rich: objc_retain(b.rich), alt: objc_retain(b.alt), hint: objc_retain(b.hint), font: objc_retain(b.font), color: objc_retain(b.color), back: objc_retain(b.back), image: objc_retain(b.image), other: objc_retain(b.other), swaps: b.swaps, key: objc_retain(b.key), value: objc_retain(b.value), shape: objc_retain(b.shape), menu: objc_retain(b.menu), to: b.to, del: b.del, act: b.act, kind: b.kind, look: b.look, align: b.align, cut: b.cut, size: b.size, place: b.place, mods: b.mods, state: b.state, pick: b.pick, pulls: b.pulls, down: false, on: b.on }; view(n).tag = view(o).tag; n }
     - "drawWithFrame:inView:"(o, r: Rect, v: Ref) { let s = sel!("drawInteriorWithFrame:inView:"); if runtime::class_getMethodImplementation(runtime::object_getClass(o) as _, s) != runtime::class_getMethodImplementation(&raw const NSCell.class as *mut Class as _, s) { if knob(o).on[1] { let k = knob(o); let (t, i) = (core::mem::take(&mut k.text), core::mem::take(&mut k.image)); within(o, r, v); let k = knob(o); (k.text, k.image) = (t, i); } send!(o, "drawInteriorWithFrame:inView:", r, v => ()) } else { within(o, r, v) } }
     - "drawInteriorWithFrame:inView:"(o, r: Rect, v: Ref) { let b = core::mem::take(&mut knob(o).on[1]); within(o, r, v); knob(o).on[1] = b; } - "drawingRectForBounds:"(o, r: Rect) -> Rect { if knob(o).on[1] { r.inset(3.0, 3.0) } else { r } } - "titleRectForBounds:"(_o, r: Rect) -> Rect { r } - "imageRectForBounds:"(_o, r: Rect) -> Rect { r } - "highlight:withFrame:inView:"(o, h: bool, r: Rect, v: Ref) { knob(o).down = h; send!(o, "drawWithFrame:inView:", r, v => ()) } - "highlightColorWithFrame:inView:"(_o, _r: Rect, _v: Ref) -> Ref { tint(LIGHT) } - "drawFocusRingMaskWithFrame:inView:"(_o, _r: Rect, _v: Ref) {} - "calcDrawInfo:"(_o, _r: Rect) {}
     - "trackMouse:inRect:ofView:untilMouseUp:"(o, _e: Ref, r: Rect, v: Ref, _u: bool) -> bool { knob(o).host = v; held(o, r, v) } - "startTrackingAt:inView:"(_o, _p: Point, _v: Ref) -> bool { true } - "continueTracking:at:inView:"(_o, _p: Point, _q: Point, _v: Ref) -> bool { true } - "stopTracking:at:inView:mouseIsUp:"(_o, _p: Point, _q: Point, _v: Ref, _u: bool) {} - "hitTestForEvent:inRect:ofView:"(_o, _e: Ref, _r: Rect, _v: Ref) -> usize { 1 } - "resetCursorRect:inView:"(_o, _r: Rect, _v: Ref) {} - "editWithFrame:inView:editor:delegate:event:"(_o, _r: Rect, _v: Ref, _t: Ref, _d: Ref, _e: Ref) {} - "selectWithFrame:inView:editor:delegate:start:length:"(_o, _r: Rect, _v: Ref, _t: Ref, _d: Ref, _s: isize, _l: isize) {} - "setUpFieldEditorAttributes:"(_o, t: Ref) -> Ref { t } - "endEditing:"(_o, _t: Ref) {} - "expansionFrameWithFrame:inView:"(_o, _r: Rect, _v: Ref) -> Rect { rect(0.0, 0.0, 0.0, 0.0) }
     - "type"(o) -> usize { if knob(o).image != 0 && knob(o).text == 0 { 2 } else { 1 } } - "setType:"(_o, _t: usize) {} - "hasValidObjectValue"(_o) -> bool { true } - "setCellAttribute:to:"(_o, _a: usize, _v: isize) {} - "cellAttribute:"(_o, _a: usize) -> isize { 0 } - "showsFirstResponder"(_o) -> bool { false } - "setShowsFirstResponder:"(_o, _s: bool) {} - "wantsNotificationForMarkedText"(_o) -> bool { false } - "setImportsGraphics:"(_o, _i: bool) {} - "setMenu:"(o, m: Ref) { keep(o, 2, m) } - "menu"(o) -> Ref { field(o, 2) } - "acceptsFirstResponder"(_o) -> bool { true }
 }
-class! { NSActionCell: NSCell, 0; } class! { NSButtonCell: NSActionCell, 0; } class! { NSTextFieldCell: NSActionCell, 0; } class! { NSMenuItemCell: NSButtonCell, 0; } class! { NSPopUpButtonCell: NSMenuItemCell, 0; }
+class! { NSActionCell: NSCell, 0; } class! { NSButtonCell: NSActionCell, 0; - "drawImage:withFrame:inView:"(o, i: Ref, r: Rect, _v: Ref) { put(o, i, r) } } class! { NSTextFieldCell: NSActionCell, 0; } class! { NSMenuItemCell: NSButtonCell, 0; } class! { NSPopUpButtonCell: NSMenuItemCell, 0; }
 unsafe extern "C" fn gone_cell(o: Ref) { objc_release(field(o, 2)); lose::<view::View>(o, 3); if field(o, 4) != 0 { gone_knob(o); } }
 /// Chi presta i metodi a chi: ogni cella prende quelli del suo comando, la prima di tutte anche quelli di una vista.
 pub static LOANS: &[(&Pair, &[&Pair])] = &[(&NSCell, &[&NSControl, &NSView, &view::NSResponder]), (&NSButtonCell, &[&NSButton]), (&NSTextFieldCell, &[&NSTextField]), (&old::NSComboBoxCell, &[&NSTextField]), (&write::NSSecureTextFieldCell, &[&NSTextField]), (&write::NSSearchFieldCell, &[&write::NSSearchField, &NSTextField]), (&NSPopUpButtonCell, &[&NSPopUpButton]), (&pages::NSImageCell, &[&pages::NSImageView]), (&pages::NSSegmentedCell, &[&pages::NSSegmentedControl]), (&pages::NSSliderCell, &[&pages::NSSlider])];

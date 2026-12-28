@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod adb;
 pub mod art;
 pub mod bidi;
 pub mod banco;
@@ -50,6 +51,7 @@ pub mod apps;
 pub mod desk;
 pub mod exe;
 pub mod fs;
+pub mod salvate;
 pub mod servizio;
 pub mod figure;
 pub mod foto_casa;

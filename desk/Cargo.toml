@@ -46,6 +46,8 @@ haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 # Stampa senza driver: IPP e pagine raster (docs/peripheral-classes.md §9).
 haiku-print = { path = "../print" }
+# Il comando `adb` del Terminale (src/adb.rs).
+haiku-adb = { path = "../adb" }
 haiku-office = { path = "../office" }
 # Cuore di Griglia: fogli, formule, xlsx/ods/csv.
 haiku-griglia = { path = "../apps/grigliacore" }

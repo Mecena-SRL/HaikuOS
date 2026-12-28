@@ -37,7 +37,7 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 |---|---|---|---|---|---|
 | Dentro il PC | Intel HDA con Realtek, Conexant, Analog Devices, IDT, VIA, C-Media | no | FreeBSD, OpenBSD, Haiku-OS | tutto | fatto |
 | Dentro il PC | AC97 Intel, SiS, NVIDIA, AMD | no | OpenBSD | tutto | fatto |
-| Dentro il PC | HDMI e DisplayPort | no | nouveau e i915 di Linux (MIT) | tutto | NVIDIA 2012-2017 e Intel 2012-2023 fatti; AMD, GTX 16 e RTX 2 |
+| Dentro il PC | HDMI e DisplayPort | no | nouveau, i915 e amdgpu di Linux (MIT) | tutto | NVIDIA 2012-2022, Intel 2012-2023 e AMD 2012-2024 fatti; RTX 40 e RX 9000 2 |
 | Dentro il PC | Cirrus CS4206 e CS4208 dei Mac, 2009-2017 | no | FreeBSD, OpenBSD, manuale pubblico; Linux, fatti | tutto | fatto |
 | Dentro il PC | Cirrus CS8409 dei Mac 2016-2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
 | Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | 2 |
@@ -68,7 +68,7 @@ Passi: 1 adesso, 2 il resto dei PC comuni, 3 esterne particolari, da studio e AR
 | Macchina virtuale | HDA, AC97, virtio-sound | Va. |
 | Desktop Intel i5 | Intel HDA, quasi di certo Realtek; HDMI della GTX 1060 | Il driver è pronto, da provare, anche per il monitor in HDMI o DisplayPort. |
 | MacBook Pro 13" 2013 | Intel HDA, Cirrus CS4206 o CS4208 | Il driver è pronto, da provare: altoparlanti, cuffie, ottica, microfoni ([audio-mac.md](audio-mac.md)). |
-| MacBook Pro 16" 2019 | dietro il chip T2 | Il driver è pronto, da provare: cuffie, altoparlanti col loro filtro, microfoni ([audio-t2.md](audio-t2.md)). |
+| MacBook Pro 16" 2019 | dietro il chip T2; i monitor dalla Radeon Pro | Il driver è pronto, da provare: cuffie, altoparlanti col loro filtro, microfoni ([audio-t2.md](audio-t2.md)), e i monitor collegati prima di accendere. |
 | Nexus 7 2013 | processore audio Qualcomm Q6, codec WCD9310 su SLIMbus | Difficile: Linux ufficiale non ha questo codec, e il firmware del Q6 è firmato e sta sul tablet. Intanto suona da una cuffia o DAC USB. |
 
 ## 6. Che cosa hanno in comune

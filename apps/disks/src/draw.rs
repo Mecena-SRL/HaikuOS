@@ -589,6 +589,16 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.body.y + m.font + m.pad + m.small * 3 / 2, m.small, "Vale anche per i file già scritti, che restano scritti come sono.", dl.body.w, MUTED);
             if *on { ("Ignorare le maiuscole?", "Ignora") } else { ("Distinguere le maiuscole?", "Distingui") }
         }
+        Dialog::Copies { name, every, hold } => {
+            label(c, dl.kind, "Copie");
+            button(c, dl.kind, every.name(), m.font, INK, BG);
+            if *every != crate::pool::Every::Never {
+                label(c, dl.format, "Bloccate");
+                button(c, dl.format, &if *hold == 0 { String::from("No") } else { format!("{hold} giorni") }, m.font, INK, BG);
+            }
+            text(c, dl.body.x, dl.name.y, m.small, &format!("Volume «{name}». {}", every.explain()), dl.body.w, MUTED);
+            ("Copie automatiche", "Cambia")
+        }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);

@@ -1553,6 +1553,7 @@ fn finestra_installa() {
         println!("{} {}", t.0.fs.path(i), b.len());
         if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
+    ascolto();
 }
 
 /// Con `SUONO=file.wav` salva quello che si è sentito.
@@ -1693,6 +1694,12 @@ fn prova_exe() {
         println!("{p}: {:?}", titoli(&mut t));
     }
     ascolto();
+    // Quello che ha stampato.
+    for i in t.0.fs.children(t.0.fs.docs).into_iter().filter(|_| std::env::var("FOTO").is_ok()) {
+        if let Kind::Office(b) = &t.0.fs.node(i).kind {
+            std::fs::write(format!("{}/{}", std::env::var("FOTO").unwrap(), t.0.fs.node(i).name), b).unwrap();
+        }
+    }
     let nulla = haiku_desk::fs::Fs::default();
     for id in t.0.window_ids() {
         for (n, v) in t.0.app_of(id).unwrap().menus(&nulla) {

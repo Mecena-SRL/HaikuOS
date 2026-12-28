@@ -15,7 +15,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 |---|---|---|---|---|
 | Testo (Kate) | Isolata | Sì | più schede e vista divisa da studiare | F |
 | Calcolatrice (GNOME) | Isolata | Sì | elenco chiuso, vedi [calcolatrice.md](calcolatrice.md) | F |
-| Orologio (GNOME Orologi) | Isolata | Sì | suono degli avvisi e il resto dei limiti in carta-e-luce §6 | F |
+| Orologio (GNOME Orologi) | Isolata | Sì | studiata a fondo: vedi [orologio.md](orologio.md) | F |
 | Calendario (Merkuro) | Isolata | Sì | sincronizzazione; ripetizioni solo semplici, niente attività | F |
 | Contatti (GNOME) | Isolata | Sì | foto, gruppi, più rubriche | F |
 | Posta (KMail) | Isolata | Sì | posta vera in rete da verificare | F |

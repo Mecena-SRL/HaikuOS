@@ -38,6 +38,7 @@ pub const VK_COMPONENT_SWIZZLE_ZERO: i32 = 1;
 pub const VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR: u32 = 1 << 3;
 pub const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: u32 = 1 << 0;
 pub const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: u32 = 1 << 1;
+pub const VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT: u32 = 1 << 0;
 pub const VK_CULL_MODE_BACK_BIT: u32 = 1 << 1;
 pub const VK_CULL_MODE_FRONT_BIT: u32 = 1 << 0;
 pub const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: i32 = 1;
@@ -203,6 +204,8 @@ pub const VK_QUERY_RESULT_64_BIT: u32 = 1 << 0;
 pub const VK_QUERY_RESULT_PARTIAL_BIT: u32 = 1 << 3;
 pub const VK_QUERY_RESULT_WAIT_BIT: u32 = 1 << 1;
 pub const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: u32 = 1 << 2;
+pub const VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT: i32 = 1000382000;
+pub const VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT: i32 = 1000028004;
 pub const VK_QUEUE_COMPUTE_BIT: u32 = 1 << 1;
 pub const VK_QUEUE_GRAPHICS_BIT: u32 = 1 << 0;
 pub const VK_QUEUE_TRANSFER_BIT: u32 = 1 << 2;
@@ -235,6 +238,7 @@ pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS: i32 = 1000127000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES: i32 = 1000083000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT: i32 = 1000340000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT: i32 = 1000411000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT: i32 = 1000081001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT: i32 = 1000287002;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT: i32 = 1000287001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT: i32 = 1000355000;
@@ -266,6 +270,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES: i32 = 1000053001
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES: i32 = 1000053002;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES: i32 = 1000297000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES: i32 = 1000117000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT: i32 = 1000382000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES: i32 = 1000295000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_FEATURES: i32 = 1000145001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES: i32 = 1000145002;
@@ -286,6 +291,8 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES: i3
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES: i32 = 1000314007;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: i32 = 1000207000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES: i32 = 1000207001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT: i32 = 1000028000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT: i32 = 1000028001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES: i32 = 1000253000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES: i32 = 1000120000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT: i32 = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR;
@@ -350,6 +357,7 @@ pub type VkCompareOp = i32;
 pub type VkComponentSwizzle = i32;
 pub type VkCompositeAlphaFlagBitsKHR = u32;
 pub type VkCompositeAlphaFlagsKHR = VkFlags;
+pub type VkConditionalRenderingFlagsEXT = VkFlags;
 pub type VkCullModeFlags = VkFlags;
 pub type VkDependencyFlags = VkFlags;
 pub type VkDescriptorPool = u64;
@@ -605,6 +613,9 @@ pub struct VkComponentMapping { pub r: VkComponentSwizzle, pub g: VkComponentSwi
 pub struct VkComputePipelineCreateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkPipelineCreateFlags, pub stage: VkPipelineShaderStageCreateInfo, pub layout: VkPipelineLayout, pub basePipelineHandle: VkPipeline, pub basePipelineIndex: i32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkConditionalRenderingBeginInfoEXT { pub sType: VkStructureType, pub pNext: *const c_void, pub buffer: VkBuffer, pub offset: VkDeviceSize, pub flags: VkConditionalRenderingFlagsEXT }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkConformanceVersion { pub major: u8, pub minor: u8, pub subminor: u8, pub patch: u8 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -830,6 +841,9 @@ pub struct VkPhysicalDevice4444FormatsFeaturesEXT { pub sType: VkStructureType, 
 pub struct VkPhysicalDeviceBorderColorSwizzleFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub borderColorSwizzle: VkBool32, pub borderColorSwizzleFromImage: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceConditionalRenderingFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub conditionalRendering: VkBool32, pub inheritedConditionalRendering: VkBool32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceCustomBorderColorFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub customBorderColors: VkBool32, pub customBorderColorWithoutFormat: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -950,6 +964,9 @@ pub struct VkPhysicalDevicePipelineCreationCacheControlFeatures { pub sType: VkS
 pub struct VkPhysicalDevicePointClippingProperties { pub sType: VkStructureType, pub pNext: *mut c_void, pub pointClippingBehavior: VkPointClippingBehavior }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub primitivesGeneratedQuery: VkBool32, pub primitivesGeneratedQueryWithRasterizerDiscard: VkBool32, pub primitivesGeneratedQueryWithNonZeroStreams: VkBool32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkPhysicalDevicePrivateDataFeatures { pub sType: VkStructureType, pub pNext: *mut c_void, pub privateData: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1026,6 +1043,12 @@ pub struct VkPhysicalDeviceTimelineSemaphoreProperties { pub sType: VkStructureT
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceToolProperties { pub sType: VkStructureType, pub pNext: *mut c_void, pub name: [c_char; VK_MAX_EXTENSION_NAME_SIZE as usize], pub version: [c_char; VK_MAX_EXTENSION_NAME_SIZE as usize], pub purposes: VkToolPurposeFlags, pub description: [c_char; VK_MAX_DESCRIPTION_SIZE as usize], pub layer: [c_char; VK_MAX_EXTENSION_NAME_SIZE as usize] }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTransformFeedbackFeaturesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub transformFeedback: VkBool32, pub geometryStreams: VkBool32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTransformFeedbackPropertiesEXT { pub sType: VkStructureType, pub pNext: *mut c_void, pub maxTransformFeedbackStreams: u32, pub maxTransformFeedbackBuffers: u32, pub maxTransformFeedbackBufferSize: VkDeviceSize, pub maxTransformFeedbackStreamDataSize: u32, pub maxTransformFeedbackBufferDataSize: u32, pub maxTransformFeedbackBufferDataStride: u32, pub transformFeedbackQueries: VkBool32, pub transformFeedbackStreamsLinesTriangles: VkBool32, pub transformFeedbackRasterizationStreamSelect: VkBool32, pub transformFeedbackDraw: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceUniformBufferStandardLayoutFeatures { pub sType: VkStructureType, pub pNext: *mut c_void, pub uniformBufferStandardLayout: VkBool32 }
@@ -1294,15 +1317,19 @@ pub type PFN_vkBindBufferMemory = unsafe extern "system" fn(device: VkDevice, bu
 pub type PFN_vkBindBufferMemory2 = unsafe extern "system" fn(device: VkDevice, bindInfoCount: u32, pBindInfos: *const VkBindBufferMemoryInfo) -> VkResult;
 pub type PFN_vkBindImageMemory = unsafe extern "system" fn(device: VkDevice, image: VkImage, memory: VkDeviceMemory, memoryOffset: VkDeviceSize) -> VkResult;
 pub type PFN_vkBindImageMemory2 = unsafe extern "system" fn(device: VkDevice, bindInfoCount: u32, pBindInfos: *const VkBindImageMemoryInfo) -> VkResult;
+pub type PFN_vkCmdBeginConditionalRenderingEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pConditionalRenderingBegin: *const VkConditionalRenderingBeginInfoEXT);
 pub type PFN_vkCmdBeginQuery = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, flags: VkQueryControlFlags);
+pub type PFN_vkCmdBeginQueryIndexedEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, flags: VkQueryControlFlags, index: u32);
 pub type PFN_vkCmdBeginRenderPass = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pRenderPassBegin: *const VkRenderPassBeginInfo, contents: VkSubpassContents);
 pub type PFN_vkCmdBeginRenderPass2 = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pRenderPassBegin: *const VkRenderPassBeginInfo, pSubpassBeginInfo: *const VkSubpassBeginInfo);
 pub type PFN_vkCmdBeginRendering = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pRenderingInfo: *const VkRenderingInfo);
+pub type PFN_vkCmdBeginTransformFeedbackEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstCounterBuffer: u32, counterBufferCount: u32, pCounterBuffers: *const VkBuffer, pCounterBufferOffsets: *const VkDeviceSize);
 pub type PFN_vkCmdBindDescriptorSets = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pipelineBindPoint: VkPipelineBindPoint, layout: VkPipelineLayout, firstSet: u32, descriptorSetCount: u32, pDescriptorSets: *const VkDescriptorSet, dynamicOffsetCount: u32, pDynamicOffsets: *const u32);
 pub type PFN_vkCmdBindDescriptorSets2KHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pBindDescriptorSetsInfo: *const VkBindDescriptorSetsInfoKHR);
 pub type PFN_vkCmdBindIndexBuffer = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, indexType: VkIndexType);
 pub type PFN_vkCmdBindIndexBuffer2KHR = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, size: VkDeviceSize, indexType: VkIndexType);
 pub type PFN_vkCmdBindPipeline = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pipelineBindPoint: VkPipelineBindPoint, pipeline: VkPipeline);
+pub type PFN_vkCmdBindTransformFeedbackBuffersEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const VkDeviceSize, pSizes: *const VkDeviceSize);
 pub type PFN_vkCmdBindVertexBuffers = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const VkDeviceSize);
 pub type PFN_vkCmdBindVertexBuffers2 = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstBinding: u32, bindingCount: u32, pBuffers: *const VkBuffer, pOffsets: *const VkDeviceSize, pSizes: *const VkDeviceSize, pStrides: *const VkDeviceSize);
 pub type PFN_vkCmdBlitImage = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, srcImage: VkImage, srcImageLayout: VkImageLayout, dstImage: VkImage, dstImageLayout: VkImageLayout, regionCount: u32, pRegions: *const VkImageBlit, filter: VkFilter);
@@ -1327,11 +1354,15 @@ pub type PFN_vkCmdDrawIndexed = unsafe extern "system" fn(commandBuffer: VkComma
 pub type PFN_vkCmdDrawIndexedIndirect = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, drawCount: u32, stride: u32);
 pub type PFN_vkCmdDrawIndexedIndirectCount = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, countBuffer: VkBuffer, countBufferOffset: VkDeviceSize, maxDrawCount: u32, stride: u32);
 pub type PFN_vkCmdDrawIndirect = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, drawCount: u32, stride: u32);
+pub type PFN_vkCmdDrawIndirectByteCountEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, instanceCount: u32, firstInstance: u32, counterBuffer: VkBuffer, counterBufferOffset: VkDeviceSize, counterOffset: u32, vertexStride: u32);
 pub type PFN_vkCmdDrawIndirectCount = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, countBuffer: VkBuffer, countBufferOffset: VkDeviceSize, maxDrawCount: u32, stride: u32);
+pub type PFN_vkCmdEndConditionalRenderingEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer);
 pub type PFN_vkCmdEndQuery = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32);
+pub type PFN_vkCmdEndQueryIndexedEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, index: u32);
 pub type PFN_vkCmdEndRenderPass = unsafe extern "system" fn(commandBuffer: VkCommandBuffer);
 pub type PFN_vkCmdEndRenderPass2 = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, pSubpassEndInfo: *const VkSubpassEndInfo);
 pub type PFN_vkCmdEndRendering = unsafe extern "system" fn(commandBuffer: VkCommandBuffer);
+pub type PFN_vkCmdEndTransformFeedbackEXT = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, firstCounterBuffer: u32, counterBufferCount: u32, pCounterBuffers: *const VkBuffer, pCounterBufferOffsets: *const VkDeviceSize);
 pub type PFN_vkCmdExecuteCommands = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, commandBufferCount: u32, pCommandBuffers: *const VkCommandBuffer);
 pub type PFN_vkCmdFillBuffer = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, dstBuffer: VkBuffer, dstOffset: VkDeviceSize, size: VkDeviceSize, data: u32);
 pub type PFN_vkCmdNextSubpass = unsafe extern "system" fn(commandBuffer: VkCommandBuffer, contents: VkSubpassContents);
@@ -1558,15 +1589,19 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkBindBufferMemory2", unsafe { std::mem::transmute::<PFN_vkBindBufferMemory2, Funzione>(crate::memoria::vkBindBufferMemory2) }),
     ("vkBindImageMemory", unsafe { std::mem::transmute::<PFN_vkBindImageMemory, Funzione>(crate::immagini::vkBindImageMemory) }),
     ("vkBindImageMemory2", unsafe { std::mem::transmute::<PFN_vkBindImageMemory2, Funzione>(crate::immagini::vkBindImageMemory2) }),
+    ("vkCmdBeginConditionalRenderingEXT", unsafe { std::mem::transmute::<PFN_vkCmdBeginConditionalRenderingEXT, Funzione>(crate::comandi::vkCmdBeginConditionalRenderingEXT) }),
     ("vkCmdBeginQuery", unsafe { std::mem::transmute::<PFN_vkCmdBeginQuery, Funzione>(crate::comandi::vkCmdBeginQuery) }),
+    ("vkCmdBeginQueryIndexedEXT", unsafe { std::mem::transmute::<PFN_vkCmdBeginQueryIndexedEXT, Funzione>(crate::comandi::vkCmdBeginQueryIndexedEXT) }),
     ("vkCmdBeginRenderPass", unsafe { std::mem::transmute::<PFN_vkCmdBeginRenderPass, Funzione>(crate::passate::vkCmdBeginRenderPass) }),
     ("vkCmdBeginRenderPass2", unsafe { std::mem::transmute::<PFN_vkCmdBeginRenderPass2, Funzione>(crate::passate::vkCmdBeginRenderPass2) }),
     ("vkCmdBeginRendering", unsafe { std::mem::transmute::<PFN_vkCmdBeginRendering, Funzione>(crate::passate::vkCmdBeginRendering) }),
+    ("vkCmdBeginTransformFeedbackEXT", unsafe { std::mem::transmute::<PFN_vkCmdBeginTransformFeedbackEXT, Funzione>(crate::comandi::vkCmdBeginTransformFeedbackEXT) }),
     ("vkCmdBindDescriptorSets", unsafe { std::mem::transmute::<PFN_vkCmdBindDescriptorSets, Funzione>(crate::comandi::vkCmdBindDescriptorSets) }),
     ("vkCmdBindDescriptorSets2KHR", unsafe { std::mem::transmute::<PFN_vkCmdBindDescriptorSets2KHR, Funzione>(crate::comandi::vkCmdBindDescriptorSets2KHR) }),
     ("vkCmdBindIndexBuffer", unsafe { std::mem::transmute::<PFN_vkCmdBindIndexBuffer, Funzione>(crate::disegni::vkCmdBindIndexBuffer) }),
     ("vkCmdBindIndexBuffer2KHR", unsafe { std::mem::transmute::<PFN_vkCmdBindIndexBuffer2KHR, Funzione>(crate::disegni::vkCmdBindIndexBuffer2KHR) }),
     ("vkCmdBindPipeline", unsafe { std::mem::transmute::<PFN_vkCmdBindPipeline, Funzione>(crate::comandi::vkCmdBindPipeline) }),
+    ("vkCmdBindTransformFeedbackBuffersEXT", unsafe { std::mem::transmute::<PFN_vkCmdBindTransformFeedbackBuffersEXT, Funzione>(crate::comandi::vkCmdBindTransformFeedbackBuffersEXT) }),
     ("vkCmdBindVertexBuffers", unsafe { std::mem::transmute::<PFN_vkCmdBindVertexBuffers, Funzione>(crate::disegni::vkCmdBindVertexBuffers) }),
     ("vkCmdBindVertexBuffers2", unsafe { std::mem::transmute::<PFN_vkCmdBindVertexBuffers2, Funzione>(crate::disegni::vkCmdBindVertexBuffers2) }),
     ("vkCmdBlitImage", unsafe { std::mem::transmute::<PFN_vkCmdBlitImage, Funzione>(crate::copie::vkCmdBlitImage) }),
@@ -1591,11 +1626,15 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkCmdDrawIndexedIndirect", unsafe { std::mem::transmute::<PFN_vkCmdDrawIndexedIndirect, Funzione>(crate::disegni::vkCmdDrawIndexedIndirect) }),
     ("vkCmdDrawIndexedIndirectCount", unsafe { std::mem::transmute::<PFN_vkCmdDrawIndexedIndirectCount, Funzione>(crate::disegni::vkCmdDrawIndexedIndirectCount) }),
     ("vkCmdDrawIndirect", unsafe { std::mem::transmute::<PFN_vkCmdDrawIndirect, Funzione>(crate::disegni::vkCmdDrawIndirect) }),
+    ("vkCmdDrawIndirectByteCountEXT", unsafe { std::mem::transmute::<PFN_vkCmdDrawIndirectByteCountEXT, Funzione>(crate::disegni::vkCmdDrawIndirectByteCountEXT) }),
     ("vkCmdDrawIndirectCount", unsafe { std::mem::transmute::<PFN_vkCmdDrawIndirectCount, Funzione>(crate::disegni::vkCmdDrawIndirectCount) }),
+    ("vkCmdEndConditionalRenderingEXT", unsafe { std::mem::transmute::<PFN_vkCmdEndConditionalRenderingEXT, Funzione>(crate::comandi::vkCmdEndConditionalRenderingEXT) }),
     ("vkCmdEndQuery", unsafe { std::mem::transmute::<PFN_vkCmdEndQuery, Funzione>(crate::comandi::vkCmdEndQuery) }),
+    ("vkCmdEndQueryIndexedEXT", unsafe { std::mem::transmute::<PFN_vkCmdEndQueryIndexedEXT, Funzione>(crate::comandi::vkCmdEndQueryIndexedEXT) }),
     ("vkCmdEndRenderPass", unsafe { std::mem::transmute::<PFN_vkCmdEndRenderPass, Funzione>(crate::passate::vkCmdEndRenderPass) }),
     ("vkCmdEndRenderPass2", unsafe { std::mem::transmute::<PFN_vkCmdEndRenderPass2, Funzione>(crate::passate::vkCmdEndRenderPass2) }),
     ("vkCmdEndRendering", unsafe { std::mem::transmute::<PFN_vkCmdEndRendering, Funzione>(crate::passate::vkCmdEndRendering) }),
+    ("vkCmdEndTransformFeedbackEXT", unsafe { std::mem::transmute::<PFN_vkCmdEndTransformFeedbackEXT, Funzione>(crate::comandi::vkCmdEndTransformFeedbackEXT) }),
     ("vkCmdExecuteCommands", unsafe { std::mem::transmute::<PFN_vkCmdExecuteCommands, Funzione>(crate::comandi::vkCmdExecuteCommands) }),
     ("vkCmdFillBuffer", unsafe { std::mem::transmute::<PFN_vkCmdFillBuffer, Funzione>(crate::comandi::vkCmdFillBuffer) }),
     ("vkCmdNextSubpass", unsafe { std::mem::transmute::<PFN_vkCmdNextSubpass, Funzione>(crate::passate::vkCmdNextSubpass) }),

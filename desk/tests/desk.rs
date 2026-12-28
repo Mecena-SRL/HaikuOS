@@ -1754,9 +1754,20 @@ fn orologio_come_gnome() {
     assert!(d.memo.contains("oro sveglia 450 0 1 10 ") && d.tables_text().contains(&format!("avviso 4 {t} Sveglia delle 07:30")));
     // A Orologio chiuso suona lo stesso: l'avviso è del sistema.
     d.close(id);
+    d.settle();
     d.set_time(at(7, 30));
     d.tick(d.now + 100);
     assert!(d.alarms.is_empty() && d.notifs[0].title == "Sveglia delle 07:30");
+    // Suona e Orologio torna davanti; un tasto (dopo il primo secondo) zittisce.
+    let mut pcm = [0i16; 512];
+    d.voce_pcm(&mut pcm);
+    assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
+    d.tick(d.now + 2000);
+    d.event(Event::Key(Key::Enter, Mods::NONE));
+    assert!(!d.voce_attiva());
+    let id = d.window_ids()[0];
+    d.close(id);
+    d.settle();
     // Riaperto alle 8: la sveglia d'una volta è passata e si è spenta.
     d.set_time(at(8, 0));
     let id = d.open(AppKind::Clock, None);
@@ -2375,7 +2386,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, copies: |_, _, _| Ok(()), pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2553,6 +2564,17 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ignora")), "{:?}", m.status);
+    // Copie automatiche: si accendono ogni ora e bloccate per 7 giorni, e la finestra lo spiega.
+    use haiku_desk::apps::dischi::COPIES;
+    use haiku_disks::pool::Every;
+    dclick(&mut d, id, COPIES);
+    for a in [D_PROT, D_FMT, D_FMT] {
+        dclick(&mut d, id, a);
+    }
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Copies { every: Every::Hour, hold: 7, .. }));
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ogni ora")), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
@@ -7719,6 +7741,40 @@ fn indirizzo_scritto_a_mano() {
     load(&testo);
     assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
     set_manuale("cavo", None);
+}
+
+/// Le versioni rimaste nelle copie automatiche del disco stanno sul filo finché si guarda; una riportata resta.
+#[test]
+fn le_copie_del_disco_stanno_sul_filo_delle_versioni() {
+    let mut d = desk(1280, 800);
+    let maiusc = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    let (docs, ora) = (d.fs.docs, d.now_min().max(300));
+    let t = |s: &str| Kind::Rich(s.into());
+    let f = d.fs.add(docs, "Nota.hdoc", t("AAdesso"), 0, ora);
+    d.fs.seals.push((f, 150, t("AUna")));
+    let id = d.open(AppKind::Documents, Some(f));
+    d.settle();
+    d.copie_disco = Some(|n| {
+        assert_eq!(n, "Nota.hdoc");
+        // Dalla più recente: una uguale ad adesso, una già sigillata, una non testo, due nuove.
+        [(200, "AAdesso"), (190, "AUna"), (180, "\u{0}"), (170, "ADopo"), (100, "APrima")].iter().map(|&(m, s)| (m, if s == "\u{0}" { vec![0xFF, 0xFE] } else { s.into() })).collect()
+    });
+    d.key(Key::Char('S'), maiusc);
+    render(&mut d);
+    assert_eq!(d.fs.seals_of(f).iter().rev().map(|s| s.1).collect::<Vec<_>>(), [100, 150, 170]);
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.fs.seals_of(f).len(), 1, "chiuso il filo, restano solo quelle sigillate");
+    // Riporta la più recente: com'era adesso resta fra le versioni.
+    d.key(Key::Char('S'), maiusc);
+    render(&mut d);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.fs.node(f).kind, t("ADopo"));
+    assert!(d.fs.seals.iter().any(|s| s.2 == t("AAdesso")) && !d.fs.seals.iter().any(|s| s.2 == t("APrima")));
+    let _ = id;
 }
 
 #[test]

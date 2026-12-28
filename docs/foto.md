@@ -169,8 +169,8 @@ scorrimento continuo invece che a righe; volti raggruppati per persona.
 
 **Miniature su disco (28/12):** le foto di `Pictures` restano sul disco (`desk/src/foto_casa.rs`). In memoria c'è una
 miniatura JPEG di 320 punti; la foto intera si legge solo quando si guarda grande, si manda o si ritocca. Le miniature stanno
-in `~/Library/Thumbnails`, dentro la casa cifrata: si fanno una volta, una per giro a computer fermo, e al riavvio non si
-rileggono le foto. Prima se ne caricavano al più 64, tutte decodificate all'accesso; ora fino a 4096. In QEMU, 40 foto:
+in `~/Library/Thumbnails` (indice in `Thumbnails.index`), dentro la casa cifrata: si fanno una volta, una per giro a computer fermo, e al riavvio non si
+rileggono le foto. Prima se ne caricavano al più 64, tutte decodificate all'accesso; ora fino a 32 768. In QEMU, 40 foto:
 primo accesso 373 ms (più le miniature in sottofondo), i successivi 37 ms.
 
 **Pizzico (28/12):** due dita che si allargano o si stringono arrivano alla scrivania come Ctrl e rotella, dal trackpad dei
@@ -181,7 +181,10 @@ non fa niente. Provato in QEMU con Ctrl e rotella e con le prove delle dita; su 
 scelta, con la foto allegata; «Altra conversazione…» come prima. L'app Foto non vede i nomi. Provato in QEMU con due
 conversazioni finte e Trama spenta: si apre la conversazione giusta; l'invio vero con Trama accesa no.
 
-**Molte foto (28/12):** provata con 3000 foto finte in QEMU: si apre, scorre e cerca; l'app ne tiene 4096. Le date prima del 2026
-si vedono col loro anno. I file del sistema però segnano il tempo dal 2026: vale per tutto HaikuOS, non solo per Foto.
+**Molte foto (28/12):** l'app e il sistema ne tengono 32 768 (prima 4096, e le altre sparivano senza dirlo; prima ancora
+il kernel ne caricava 64). Le miniature stanno in due file, i JPEG e un indice piccolo: all'accesso si legge solo
+l'indice. Provato in QEMU con 6000 foto piccole: la prima volta 14 s all'accesso, poi le miniature si fanno da sole a
+computer fermo (qualche centinaio al minuto, qui); riaprendo, 0,7 s. Oltre le 6000 non è provato. Restano fuori le
+cartelle dentro `Pictures`. Le date prima del 2026 si vedono col loro anno.
 
 **Scelto di non fare:** nuvola, ritocchi generativi, «mi piace».

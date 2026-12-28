@@ -54,12 +54,54 @@ pub struct Gic {
     pub cpu: Few<Area, 8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UartKind {
+    Pl011,
+    /// 16550 e parenti: registri ogni `1 << shift` byte, da leggere e scrivere a `width` byte.
+    Ns16550 { shift: u8, width: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uart {
+    pub kind: UartKind,
+    pub base: u64,
+    /// Numero dell'interrupt per il GIC; 0 se non si sa.
+    pub irq: u32,
+}
+
 /// Bus PCI Express con la configurazione in memoria (ECAM) e il DMA che passa dalle cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pci {
     pub ecam: Area,
-    /// Dove mettere i registri delle schede, sotto i 4 GB del bus: indirizzo sul bus, per la CPU, byte.
-    pub mem: (u64, u64, u64),
+    /// Dove stanno i registri delle schede.
+    pub mem: Few<Window, 4>,
+}
+
+/// Finestra di memoria di un bus PCI: indirizzo sul bus, per la CPU, byte.
+pub type Window = (u64, u64, u64);
+
+/// Schermo già acceso dal firmware, a 32 bit per punto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub base: u64,
+    pub w: u32,
+    pub h: u32,
+    /// Byte da una riga alla prossima.
+    pub stride: u32,
+    /// Rosso nel byte più basso, invece del blu.
+    pub rgb: bool,
+}
+
+/// Lo schermo di un nodo `simple-framebuffer`, se i numeri tornano.
+fn screen(n: &Node, a: Area) -> Option<Screen> {
+    let [w, h, stride] = n.dim;
+    let rgb = match n.format {
+        b"x8r8g8b8" | b"a8r8g8b8" => false,
+        b"x8b8g8r8" | b"a8b8g8r8" => true,
+        _ => return None,
+    };
+    let ok = (1..=16384).contains(&w) && (1..=16384).contains(&h) && stride >= w * 4 && stride % 4 == 0 && a.0 % 4 == 0;
+    (ok && stride as u64 * h as u64 <= a.1).then_some(Screen { base: a.0, w, h, stride, rgb })
 }
 
 /// La scheda vista dal kernel ARM64: dove stanno RAM, GIC, seriale e il resto che serve all'avvio.
@@ -69,8 +111,8 @@ pub struct Board {
     /// Zone da non mappare affatto (`/reserved-memory` con `no-map`: firmware sicuro).
     pub hidden: Few<Area, 32>,
     pub gic: Option<Gic>,
-    /// Seriale PL011: quella di `stdout-path`, se no la prima. Base e numero dell'interrupt.
-    pub uart: Option<(u64, u32)>,
+    /// Seriale: quella di `stdout-path`, se no la prima.
+    pub uart: Option<Uart>,
     /// Interrupt del timer virtuale.
     pub timer: Option<u32>,
     /// PSCI con `smc` (vero) o `hvc`.
@@ -78,6 +120,7 @@ pub struct Board {
     pub virtio: Few<u64, 64>,
     pub fwcfg: Option<u64>,
     pub pci: Option<Pci>,
+    pub screen: Option<Screen>,
 }
 
 impl Board {
@@ -92,6 +135,7 @@ impl Board {
             virtio: Few::new(0),
             fwcfg: None,
             pci: None,
+            screen: None,
         }
     }
     pub fn ram_bytes(&self) -> u64 {
@@ -121,6 +165,11 @@ struct Node<'a> {
     sc: usize,
     irq_cells: usize,
     redist: usize,
+    shift: Option<u8>,
+    width: Option<u8>,
+    /// Schermo: larghezza, altezza, byte per riga; formato dei punti.
+    dim: [u32; 3],
+    format: &'a [u8],
     off: bool,
     no_map: bool,
     coherent: bool,
@@ -139,6 +188,10 @@ const NODE: Node = Node {
     sc: 1,
     irq_cells: 3,
     redist: 1,
+    shift: None,
+    width: None,
+    dim: [0; 3],
+    format: &[],
     off: false,
     no_map: false,
     coherent: false,
@@ -191,15 +244,25 @@ fn outside(path: &[Node], at: usize, mut a: u64) -> Option<u64> {
     Some(a)
 }
 
-/// La finestra di memoria a 32 bit di un bus PCI, dalle sue `ranges`.
-fn pci_mem(path: &[Node], at: usize) -> Option<(u64, u64, u64)> {
+/// Le finestre di memoria di un bus PCI, dalle sue `ranges`.
+fn pci_mem(path: &[Node], at: usize) -> Option<Few<Window, 4>> {
     let (n, up) = (&path[at], path.get(at.checked_sub(1)?)?);
-    let (r, e) = (n.ranges?, 3 + up.ac + n.sc);
-    // La prima cella dice che cos'è: 2 = memoria con indirizzi a 32 bit.
-    let i = (0..r.len() / (e * 4)).find(|i| be32(r, i * e * 4).is_some_and(|k| k >> 24 & 3 == 2)).filter(|_| n.ac == 3)?;
-    let (bus, cpu, len) = (cells(r, i * e + 1, 2)?, cells(r, i * e + 3, up.ac)?, cells(r, i * e + 3 + up.ac, n.sc)?);
-    let cpu = outside(path, at, cpu)?;
-    (len > 0 && bus.checked_add(len)? <= 1 << 32 && cpu.checked_add(len).is_some()).then_some((bus, cpu, len))
+    let (r, e) = (n.ranges.filter(|_| n.ac == 3)?, 3 + up.ac + n.sc);
+    let mut out = Few::new((0, 0, 0));
+    (0..r.len() / (e * 4))
+        .filter_map(|i| {
+            let (kind, bus, cpu, len) = (cells(r, i * e, 1)?, cells(r, i * e + 1, 2)?, cells(r, i * e + 3, up.ac)?, cells(r, i * e + 3 + up.ac, n.sc)?);
+            // La prima cella dice che cos'è: 2 = memoria con indirizzi a 32 bit, 3 = a 64 bit.
+            let top = match kind >> 24 & 3 {
+                2 => 1 << 32,
+                3 => u64::MAX,
+                _ => return None,
+            };
+            let cpu = outside(path, at, cpu)?;
+            (len > 0 && bus.checked_add(len)? <= top && cpu.checked_add(len).is_some()).then_some((bus, cpu, len))
+        })
+        .for_each(|w| out.push(w));
+    (!out.is_empty()).then_some(out)
 }
 
 /// Il percorso `want` (`/soc/serial@1000`) è quello dei nodi aperti?
@@ -256,6 +319,12 @@ fn walk<'a>(b: &'a [u8], prop: &mut dyn FnMut(&[Node<'a>], &'a [u8], &'a [u8]), 
                     b"#size-cells" => n.sc = num.min(4),
                     b"#interrupt-cells" => n.irq_cells = num.clamp(1, 8),
                     b"#redistributor-regions" => n.redist = num.max(1),
+                    b"reg-shift" => n.shift = Some(num.min(4) as u8),
+                    b"reg-io-width" => n.width = Some(if num == 4 { 4 } else { 1 }),
+                    b"width" => n.dim[0] = num as u32,
+                    b"height" => n.dim[1] = num as u32,
+                    b"stride" => n.dim[2] = num as u32,
+                    b"format" => n.format = cstr(v),
                     b"status" => n.off = !matches!(cstr(v), b"okay" | b"ok"),
                     b"no-map" => n.no_map = true,
                     b"dma-coherent" => n.coherent = true,
@@ -286,6 +355,18 @@ fn irq(v: &[u8], i: usize, cells: usize) -> Option<u32> {
     }
 }
 
+/// Di che tipo è la seriale descritta dal nodo; `None` se non è una seriale che conosciamo.
+fn uart_kind(n: &Node) -> Option<UartKind> {
+    if n.is(&[b"arm,pl011", b"arm,sbsa-uart"]) {
+        return Some(UartKind::Pl011);
+    }
+    if n.is(&[b"brcm,bcm2835-aux-uart"]) {
+        return Some(UartKind::Ns16550 { shift: 2, width: 4 }); // Raspberry Pi: il suo nodo non lo dice
+    }
+    n.is(&[b"ns16550a", b"ns16550", b"ns8250", b"snps,dw-apb-uart"])
+        .then(|| UartKind::Ns16550 { shift: n.shift.unwrap_or(0), width: n.width.unwrap_or(1) })
+}
+
 /// Legge la scheda dal device tree. `None` se il blob è rotto o non dice dov'è la RAM.
 pub fn board(b: &[u8]) -> Option<Board> {
     // La console di `/chosen`: un percorso o un alias, con le opzioni dopo i due punti.
@@ -312,7 +393,7 @@ pub fn board(b: &[u8]) -> Option<Board> {
         out = alias;
     }
     let mut r = Board::new();
-    let (mut uart, mut console, mut timer, mut icells): (Option<(u64, &[u8])>, bool, &[u8], usize) = (None, false, &[], 3);
+    let (mut uart, mut console, mut timer, mut icells): (Option<(UartKind, u64, &[u8])>, bool, &[u8], usize) = (None, false, &[], 3);
     walk(b, &mut |_, _, _| {}, &mut |p| {
         let at = p.len() - 1;
         let n = &p[at];
@@ -332,10 +413,10 @@ pub fn board(b: &[u8]) -> Option<Board> {
                 icells = n.irq_cells;
                 r.gic = Some(Gic { v3, dist, cpu });
             }
-        } else if n.is(&[b"arm,pl011", b"arm,sbsa-uart"]) {
+        } else if let Some(kind) = uart_kind(n) {
             let named = !out.is_empty() && same_path(p, out);
             if let (true, Some(a)) = (!console && (named || uart.is_none()), area(p, at, 0)) {
-                uart = Some((a.0, n.irq));
+                uart = Some((kind, a.0, n.irq));
                 console = named;
             }
         } else if n.is(&[b"arm,armv8-timer", b"arm,armv7-timer"]) {
@@ -348,11 +429,13 @@ pub fn board(b: &[u8]) -> Option<Board> {
             }
         } else if n.is(&[b"qemu,fw-cfg-mmio"]) {
             r.fwcfg = area(p, at, 0).map(|a| a.0);
+        } else if n.is(&[b"simple-framebuffer"]) && r.screen.is_none() {
+            r.screen = area(p, at, 0).and_then(|a| screen(n, a));
         } else if n.is(&[b"pci-host-ecam-generic"]) && n.coherent && r.pci.is_none() {
             r.pci = area(p, at, 0).zip(pci_mem(p, at)).map(|(ecam, mem)| Pci { ecam, mem });
         }
     })?;
-    r.uart = uart.map(|(a, i)| (a, irq(i, 0, icells).unwrap_or(0)));
+    r.uart = uart.map(|(kind, base, i)| Uart { kind, base, irq: irq(i, 0, icells).unwrap_or(0) });
     r.timer = irq(timer, 2, icells); // sicuro, non sicuro, virtuale, hypervisor
     (!r.ram.is_empty()).then_some(r)
 }
@@ -486,10 +569,68 @@ mod tests {
         let g = r.gic.unwrap();
         assert_eq!((g.v3, g.dist), (true, (0xff80_0000, 0x1_0000)));
         assert_eq!(&g.cpu[..], [(0xff90_0000, 0x4_0000), (0xffa0_0000, 0x4_0000)]);
-        assert_eq!(r.uart, Some((0xff1a_0000, 0x1a + 32))); // quella dell'alias, non la prima
+        assert_eq!(r.uart, Some(Uart { kind: UartKind::Pl011, base: 0xff1a_0000, irq: 0x1a + 32 })); // quella dell'alias, non la prima
         assert_eq!((r.timer, r.psci_smc, r.fwcfg), (Some(27), Some(true), None));
         assert!(r.virtio.is_empty());
-        assert_eq!(r.pci, Some(Pci { ecam: (0xffc0_0000, 0x10_0000), mem: (0x4000_0000, 0xffe0_0000, 0x10_0000) }));
+        let p = r.pci.unwrap();
+        assert_eq!(p.ecam, (0xffc0_0000, 0x10_0000));
+        assert_eq!(&p.mem[..], [(0x4000_0000, 0xffe0_0000, 0x10_0000), (8 << 32, 0xfff0_0000, 0x1000)]);
+    }
+
+    #[test]
+    fn schermo_del_firmware() {
+        let one = |w: u32, h: u32, stride: u32, format: &[u8]| {
+            let mut b = W::default();
+            b.node("", |b| {
+                b.c("#address-cells", &[1]);
+                b.c("#size-cells", &[1]);
+                b.node("memory", |b| {
+                    b.p("device_type", b"memory\0");
+                    b.c("reg", &[0, 0x1000_0000]);
+                });
+                b.node("framebuffer", |b| {
+                    b.p("compatible", b"simple-framebuffer\0");
+                    b.c("reg", &[0x8000_0000, 0x30_0000]);
+                    [("width", w), ("height", h), ("stride", stride)].iter().for_each(|(n, v)| b.c(n, &[*v]));
+                    b.p("format", format);
+                });
+            });
+            board(&b.done()).unwrap().screen
+        };
+        let s = Screen { base: 0x8000_0000, w: 1024, h: 768, stride: 4096, rgb: false };
+        assert_eq!(one(1024, 768, 4096, b"x8r8g8b8\0"), Some(s));
+        assert_eq!(one(1024, 768, 4096, b"a8b8g8r8\0"), Some(Screen { rgb: true, ..s }));
+        // Colori a 16 bit, righe più corte dello schermo, memoria troppo piccola, misure assurde.
+        assert_eq!(one(1024, 768, 4096, b"r5g6b5\0"), None);
+        assert_eq!(one(1024, 768, 2048, b"x8r8g8b8\0"), None);
+        assert_eq!(one(1024, 769, 4096, b"x8r8g8b8\0"), None);
+        assert_eq!(one(!0, 1, !0, b"x8r8g8b8\0"), None);
+    }
+
+    #[test]
+    fn seriale_16550() {
+        let one = |compat: &[u8], extra: &[(&str, u32)]| {
+            let mut w = W::default();
+            w.node("", |w| {
+                w.c("#address-cells", &[1]);
+                w.c("#size-cells", &[1]);
+                w.node("memory", |w| {
+                    w.p("device_type", b"memory\0");
+                    w.c("reg", &[0, 0x1000_0000]);
+                });
+                w.node("serial@fe660000", |w| {
+                    w.p("compatible", compat);
+                    w.c("reg", &[0xfe66_0000, 0x100]);
+                    extra.iter().for_each(|(n, v)| w.c(n, &[*v]));
+                });
+            });
+            board(&w.done()).unwrap().uart.map(|u| (u.base, u.kind))
+        };
+        let ns = |shift, width| Some((0xfe66_0000, UartKind::Ns16550 { shift, width }));
+        assert_eq!(one(b"rockchip,rk3568-uart\0snps,dw-apb-uart\0", &[("reg-shift", 2), ("reg-io-width", 4)]), ns(2, 4));
+        assert_eq!(one(b"ns16550a\0", &[]), ns(0, 1));
+        assert_eq!(one(b"brcm,bcm2835-aux-uart\0", &[]), ns(2, 4));
+        assert_eq!(one(b"altra\0", &[]), None);
     }
 
     #[test]

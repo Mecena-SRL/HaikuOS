@@ -162,6 +162,8 @@ unsafe fn word(name: &str) -> Option<usize> {
     if let Some(t) = name.strip_prefix("UTType") { return Some(give(&[desk::kind(desk::known(t))]) as usize); }
     let k = name.strip_prefix('k').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
     let n = name.starts_with("NS") && ["Name", "Key", "Notification", "Attribute", "Role", "Subrole", "Action", "Domain", "Type", "Mode", "Identifier", "Description", "ColorSpace", "Option", "Error", "Appearance", "Language", "Scheme", "Code", "Item", "Operation"].iter().any(|e| name.ends_with(e)) || name.starts_with("NSPasteboardType") || name.starts_with("NSProgressKind");
+    // I nomi che finiscono in un altro modo, e quello che un lettore racconta al sistema.
+    let n = n || ["NSAppearanceName", "NSImageName", "MPMediaItemProperty", "MPNowPlayingInfoProperty"].iter().any(|p| name.starts_with(p));
     // Di masterizzare non si parla, ma i nomi delle voci servono.
     let n = n || name == "NSImageCompressionFactor" || name.strip_prefix("DR").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()) && ["Key", "CDSAO", "Free", "Data"].iter().any(|e| r.ends_with(e)));
     if !k && !n { return None; }
@@ -547,6 +549,9 @@ unsafe fn note(e: String) -> usize {
 #[repr(C)]
 pub struct Info { pub file: *const u8, base: usize, name: *const u8, at: usize }
 
+/// `NXArchInfo`: nome, processore, tipo, ordine dei byte, descrizione.
+#[repr(C)] pub struct Arch(*const core::ffi::c_char, i32, i32, i32, *const core::ffi::c_char);
+unsafe impl Sync for Arch {}
 c! {
     fn dlopen(p: *const u8, how: i32) -> usize {
         if p.is_null() { return usize::MAX - 1; }
@@ -565,6 +570,7 @@ c! {
         a.unwrap_or_else(|| note(alloc::format!("dlsym: manca {}", &name[1..])))
     }
     fn _dyld_shared_cache_contains_path(_p: usize) -> bool { false }
+    fn NXGetLocalArchInfo() -> *const Arch { static A: Arch = Arch(c"x86_64h".as_ptr(), 0x100_0007, 8, 1, c"Intel x86-64h".as_ptr()); &A }
     fn dlclose(_h: usize) -> i32 { 0 }
     fn dlerror() -> *const u8 { match (*&raw mut ERROR).take() { Some(e) => { let t = me(); put(t.text.as_mut_ptr(), 256, e.trim_end_matches('\0').as_bytes()); t.text.as_ptr() } None => null() } }
     fn dladdr(a: usize, o: *mut Info) -> i32 {
@@ -612,4 +618,17 @@ pub unsafe fn module(a: usize, name: &str) -> Option<(usize, usize, usize)> {
     let i = images().iter().find(|i| i.holds(a))?;
     let s = i.sections.iter().find(|s| s.name == name);
     Some((i.head, s.map_or(0, |s| s.at), s.map_or(0, |s| s.len)))
+}
+
+/// Per la spia: che cosa c'era in quel pezzo, e gli indirizzi di codice che si trovano sullo stack.
+#[cfg(feature = "spia")]
+pub unsafe fn trace(p: *mut u8) {
+    let me = trace as *const () as usize;
+    let sp: *const usize;
+    core::arch::asm!("mov {}, rsp", out(reg) sp);
+    say!("spia: pezzo {:x?}\nspia: io {me:x} filo principale {}\n", core::slice::from_raw_parts(p.cast::<usize>().sub(2), 10), thread::pthread_main_np());
+    for i in 0..600 {
+        let a = *sp.add(i);
+        if let Some(m) = images().iter().find(|m| m.holds(a)) { say!("spia: {} {:x}\n", m.path.rsplit('/').next().unwrap_or(""), a - m.head); } else if a.abs_diff(me) < 6 << 20 { say!("spia: hmac {:x}\n", a.wrapping_sub(me) as isize); }
+    }
 }
