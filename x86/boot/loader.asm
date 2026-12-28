@@ -16,6 +16,7 @@ UC_MAX equ 0x00800000                              ; fino al buffer video a 96 (
 IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
 TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli
+STACK equ 0x8f000                                  ; verso il basso: la pagina sopra è del firmware per il risveglio da S3 (Mac)
 
 section .text
 align 8
@@ -36,7 +37,7 @@ mb2_end:
 global _start
 _start:
     cli
-    mov esp, 0x90000
+    mov esp, STACK
     push ebx                                       ; ebx = info Multiboot, la CPUID lo sovrascrive
     ; Controllo CPU: CPUID presente, SSE2; poi long mode, oppure PAE + NX (kernel i686).
     pushfd
@@ -433,7 +434,7 @@ boot32:
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov esp, 0x90000
+    mov esp, STACK
     mov eax, 0x100000
     jmp eax
 
@@ -530,7 +531,7 @@ lm64:
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov rsp, 0x90000
+    mov rsp, STACK
     mov rax, 0x100000
     jmp rax
 

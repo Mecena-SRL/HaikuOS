@@ -92,6 +92,7 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 - Ordine dei comandi: QEMU li esegue in ordine. Altri host virtio (crosvm, cloud-hypervisor) **da verificare**.
 - `Present` legge solo memoria vista anche dalla CPU (`Heap::Shared` o importata). Niente orologio della scheda (`Timestamp`).
 - Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo se si ridisegna prima che l'host abbia finito.
+- Dopo la sospensione la scheda non riparte: spenta, lascia lo schermo alla parte VGA (`virtio-vga`), e il 3D si ferma fino al riavvio. Senza parte VGA la macchina non si sospende.
 - Niente EDID, niente ridimensionamento a caldo. Il secondo schermo si vede solo se c'è all'avvio: una seconda scheda (`-device virtio-gpu-pci` due volte; in UTM un secondo schermo) o la seconda uscita già accesa. Provato in QEMU con due schede, 1280×800 e 1920×1080: diapositiva, nero e ritorno a riposo.
 
 ## 7. Prossimi passi (**da verificare**)
