@@ -72,6 +72,8 @@ class Programmi:
         dolci = [t for t in fr if t[0] == 'v']
         if dolci and r.random() < 0.3: s.deriva = True; fr += [f'{r.choice(["dFdx", "dFdy", "fwidth"])}({r.choice(dolci)})' for _ in range(2)]
         else: s.deriva = False
+        # La pendenza di una pendenza: qui conti esatti, fra numeri interi.
+        if r.random() < 0.05: fr += [f'{t} * floor(gl_FragCoord.y)){c}' for t, c in (('dFdx(dFdy(floor(gl_FragCoord.x)', ') * 0.3'), ('dFdy(floor(gl_FragCoord.x)', ' * 0.011'))] * 3
         R = lambda fr=fr: f'{r.choice(fr)} * {r.uniform(-0.6, 1.2):.3f} + {r.choice(fr)} * {r.uniform(-0.3, 0.8):.3f}'; I = lambda: f'({r.choice(fi)} ^ {r.randrange(64)}u) + {r.choice(fi)}'
         corpo = []; s.scritti = []; s.alfa = s.maschera = False; s.butta = r.random() < 0.2; s.profondo = bool(fondo) and r.random() < 0.15; s.presto = r.random() < 0.15; s.conta = r.random() < 0.15 and not (prova and s.presto); s.firma = r.random() < (0.1 if uscite else 1) and not (prova and s.presto)
         if s.presto: p.append('layout(early_fragment_tests) in;')

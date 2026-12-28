@@ -104,7 +104,7 @@ extern "system" {
     fn GetFileSizeEx(h: usize, n: *mut u64) -> i32;
 }
 /// I byte di un file, guardati dov'è: si legge solo quello che serve. Restano per sempre, il programma usa pochi caratteri.
-fn look(path: &[u16]) -> Option<&'static [u8]> {
+pub fn look(path: &[u16]) -> Option<&'static [u8]> {
     let p: Vec<u16> = path.iter().copied().chain([0]).collect();
     // SAFETY: percorso finito da zero; la vista è lunga quanto il file e non si toglie più.
     unsafe {

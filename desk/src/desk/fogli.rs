@@ -248,7 +248,7 @@ impl Desk {
 
     /// «Versioni…»: spenta finché non ce n'è una.
     pub(super) fn voce_versioni(&self, f: Id) -> MenuItem {
-        MenuItem::new("Versioni…", "Ctrl Maiusc S", VERSIONI).sym(Sym::Clock).enabled(!self.fs.seals_of(f).is_empty())
+        MenuItem::new("Versioni…", "Ctrl Maiusc S", VERSIONI).sym(Sym::Clock).enabled(self.copie_disco.is_some() || !self.fs.seals_of(f).is_empty())
     }
 
     /// Il filo delle versioni del foglio `id`, o il confronto con `altro`: prende il posto dell'app finché non si
@@ -262,12 +262,19 @@ impl Desk {
             return true;
         }
         self.scene_ok = false;
+        let mut prestate = Vec::new();
+        if let (None, Some(copie), Some(n)) = (altro, self.copie_disco, self.fs.rel(self.fs.docs, f)) {
+            // Solo versioni dello stesso tipo: un testo illeggibile non prende il posto di uno buono.
+            let ora = core::mem::discriminant(&self.fs.node(f).kind);
+            let v = copie(&n).into_iter().map(|(at, b)| (at, crate::fs::Kind::dal_disco(&n, b))).filter(|v| core::mem::discriminant(&v.1) == ora).collect();
+            prestate = self.fs.presta_sigilli(f, v);
+        }
         if altro.is_none() && self.fs.seals_of(f).is_empty() {
             self.eco(id, crate::lang::say("Ancora nessuna versione: Ctrl S ne sigilla una", "No versions yet: Ctrl S seals one").into());
             return true;
         }
         let app = core::mem::replace(&mut self.wins[i].app, Box::new(apps::about::About::new()));
-        self.wins[i].app = Box::new(apps::versioni::Versioni::new(app, f, altro, &mut self.fs));
+        self.wins[i].app = Box::new(apps::versioni::Versioni::new(app, f, altro, prestate, &mut self.fs));
         self.wins[i].cerca = false;
         true
     }

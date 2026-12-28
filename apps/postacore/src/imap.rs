@@ -167,6 +167,8 @@ pub struct Testata {
     pub p: Parsed,
 }
 
+const TESTATE: &str = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT MESSAGE-ID)])";
+
 #[derive(Debug)]
 pub enum Lavoro {
     Cartelle,
@@ -178,6 +180,8 @@ pub enum Lavoro {
     Elimina { cartella: String, uids: Vec<u32> },
     Aggiungi { cartella: String, segni: &'static str, dati: Vec<u8> },
     Cerca { cartella: String, parola: String },
+    /// Le testate di messaggi precisi (quelli trovati dalla ricerca).
+    Testate { cartella: String, uids: Vec<u32> },
 }
 
 #[derive(Debug)]
@@ -188,6 +192,7 @@ pub enum Evento {
     Elenco { cartella: String, totale: u32, validita: u32, testate: Vec<Testata> },
     Corpo { cartella: String, uid: u32, p: Parsed },
     Trovati { cartella: String, uids: Vec<u32> },
+    Testate { cartella: String, testate: Vec<Testata> },
     Fatto,
     Errore(String),
     /// Password rifiutata: non si riprova da soli.
@@ -257,7 +262,7 @@ impl Imap {
             Lavoro::Cartelle | Lavoro::Aggiungi { .. } => None,
             // Sempre di nuovo: dice quanti messaggi ci sono adesso.
             Lavoro::Elenco { cartella, .. } => Some(cartella.clone()),
-            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
+            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } | Lavoro::Testate { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
         };
         self.ora = Some((l, 0));
         match c {
@@ -285,7 +290,11 @@ impl Imap {
                     self.ora = Some((l, 1));
                     return self.chiuso(true, "", out);
                 }
-                format!("FETCH {}:{fine} (UID FLAGS BODY.PEEK[HEADER.FIELDS (DATE FROM TO CC SUBJECT MESSAGE-ID)])", fine.saturating_sub(*quante) + 1)
+                format!("FETCH {}:{fine} {TESTATE}", fine.saturating_sub(*quante) + 1)
+            }
+            (Lavoro::Testate { uids, .. }, _) => {
+                self.testate.clear();
+                format!("UID FETCH {} {TESTATE}", lista(uids))
             }
             (Lavoro::Corpo { uid, .. }, _) => format!("UID FETCH {uid} (BODY.PEEK[])"),
             (Lavoro::Segni { uids, segno, metti, .. }, _) => format!("UID STORE {} {}FLAGS.SILENT ({segno})", lista(uids), if *metti { '+' } else { '-' }),
@@ -331,6 +340,7 @@ impl Imap {
         self.eventi.push(match l {
             Lavoro::Cartelle => Evento::Cartelle(core::mem::take(&mut self.cartelle)),
             Lavoro::Elenco { cartella, .. } => Evento::Elenco { cartella, totale: self.totale, validita: self.validita, testate: core::mem::take(&mut self.testate) },
+            Lavoro::Testate { cartella, .. } => Evento::Testate { cartella, testate: core::mem::take(&mut self.testate) },
             Lavoro::Cerca { cartella, .. } => Evento::Trovati { cartella, uids: core::mem::take(&mut self.trovati) },
             _ => Evento::Fatto,
         });
@@ -484,7 +494,7 @@ impl Imap {
             }
         }
         match (&self.ora, testa, corpo) {
-            (Some((Lavoro::Elenco { .. }, _)), Some(d), _) if uid > 0 => self.testate.push(Testata { uid, letta, stella, p: leggi(d, self.tz) }),
+            (Some((Lavoro::Elenco { .. } | Lavoro::Testate { .. }, _)), Some(d), _) if uid > 0 => self.testate.push(Testata { uid, letta, stella, p: leggi(d, self.tz) }),
             (Some((Lavoro::Corpo { cartella, uid: u }, _)), _, Some(d)) => {
                 let e = Evento::Corpo { cartella: cartella.clone(), uid: *u, p: leggi(d, self.tz) };
                 self.eventi.push(e);

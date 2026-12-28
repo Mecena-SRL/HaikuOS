@@ -42,6 +42,9 @@ pub struct Linea {
     anticipati: u16,
     /// Testo chiesto (cartella, uid).
     pub(crate) corpo: Option<(u8, u32)>,
+    /// La ricerca da chiedere al server (cartella, parola) e le testate che mancano.
+    pub(crate) cerca: Option<(u8, String)>,
+    mancanti: Option<(u8, Vec<u32>)>,
     /// Il comando della copia in Inviata, da scrivere al prossimo giro.
     appeso: Vec<u8>,
     /// La password è stata rifiutata: si aspetta che l'utente la cambi.
@@ -136,6 +139,14 @@ impl Posta {
             }
         }
         let prima = self.linea.lette.contains(&f);
+        self.aggiungi(f, testate, prima);
+        if !prima {
+            self.linea.lette.push(f);
+        }
+    }
+
+    /// Le testate arrivate dal server; `avvisa`: un non letto nuovo in Arrivo si dice.
+    fn aggiungi(&mut self, f: u8, testate: Vec<Testata>, avvisa: bool) {
         for t in testate {
             let segni = if t.letta { READ } else { 0 } | if t.stella { STAR } else { 0 };
             let qui = self.msgs.iter().position(|m| m.srv.0 == f && (m.uid == t.uid || m.uid == 0 && !t.p.id.is_empty() && m.mid == t.p.id));
@@ -150,7 +161,7 @@ impl Posta {
                     (m.uid, m.srv.1) = (t.uid, segni);
                 }
                 None => {
-                    if prima && f == ARRIVO && !t.letta {
+                    if avvisa && f == ARRIVO && !t.letta {
                         self.avviso = Some((self.secondi, format!("{}: {}", name(&t.p.from), t.p.subj)));
                     }
                     let to = if t.p.cc.is_empty() { t.p.to } else { format!("{}, {}", t.p.to, t.p.cc) };
@@ -158,9 +169,6 @@ impl Posta {
                     self.dirty = true;
                 }
             }
-        }
-        if !prima {
-            self.linea.lette.push(f);
         }
     }
 
@@ -204,7 +212,21 @@ impl Posta {
                 self.nuovo_conto();
             }
             Evento::Errore(e) => self.linea.stato = format!("Il server dice: {e}"),
-            Evento::Trovati { .. } | Evento::Fatto => {}
+            Evento::Trovati { cartella, mut uids } => {
+                let Some(f) = self.di_cartella(&cartella) else { return };
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                uids.truncate(PAGINA as usize);
+                self.trovati.1 = uids.iter().map(|&u| (f, u)).collect();
+                uids.retain(|&u| !self.msgs.iter().any(|m| m.srv.0 == f && m.uid == u));
+                self.linea.mancanti = Some((f, uids)).filter(|m| !m.1.is_empty());
+                (self.note, self.dirty) = ("Cercato anche sul server", true);
+            }
+            Evento::Testate { cartella, testate } => {
+                if let Some(f) = self.di_cartella(&cartella) {
+                    self.aggiungi(f, testate, false);
+                }
+            }
+            Evento::Fatto => {}
         }
     }
 
@@ -246,6 +268,14 @@ impl Posta {
                 self.linea.corpo = Some((f, uid));
                 return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
             }
+        }
+        if let Some((f, parola)) = self.linea.cerca.take() {
+            if let Some(c) = self.sul_server(f) {
+                return Some(Lavoro::Cerca { cartella: c.into(), parola });
+            }
+        }
+        if let Some((f, uids)) = self.linea.mancanti.take() {
+            return Some(Lavoro::Testate { cartella: self.sul_server(f)?.into(), uids });
         }
         if let Some(i) = self.open {
             let m = &self.msgs[i];

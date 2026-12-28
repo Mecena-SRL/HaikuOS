@@ -5,6 +5,7 @@ extern crate alloc;
 
 pub mod diario;
 pub mod film;
+pub mod taglio;
 pub mod tempo;
 pub mod valori;
 

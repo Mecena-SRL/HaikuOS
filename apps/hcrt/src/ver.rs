@@ -60,12 +60,6 @@ k! {
     fn VerQueryValueA(p: *const u8, path: *const u8, o: *mut *const u8, n: *mut u32) -> i32 { VerQueryValueW(p, wide(bytes(path)).as_ptr(), o, n) }
 
     // ---- Stampanti: nessuna ----
-    fn OpenPrinterW(_n: *const u16, h: *mut usize, _d: usize) -> i32 { *h = 0; err(1801) as i32 }
-    fn ClosePrinter(_h: usize) -> i32 { 1 }
-    fn GetJobW(_h: usize, _j: u32, _l: u32, _o: usize, _n: u32, need: *mut u32) -> i32 { *need = 0; err(1801) as i32 }
-    fn DocumentPropertiesW(_w: usize, _h: usize, _n: usize, _o: usize, _i: usize, _f: u32) -> i32 { -1 }
-    fn EnumPrintersW(_f: u32, _n: usize, _l: u32, _o: usize, _k: u32, need: *mut u32, n: *mut u32) -> i32 { (*need, *n) = (0, 0); 1 }
-    fn GetDefaultPrinterW(_o: usize, _n: *mut u32) -> i32 { err(2) as i32 }
     fn OleUIBusyW(_p: usize) -> u32 { 116 }
 
     // ---- Proprietà dei documenti (`propsys`): nessuna ----

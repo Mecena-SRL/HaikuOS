@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod adb;
 pub mod art;
 pub mod bidi;
 pub mod banco;

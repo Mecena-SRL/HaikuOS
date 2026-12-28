@@ -15,13 +15,14 @@ use web::js::regex::Regex;
 
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
+    ("adb", "adb devices | shell comando... | pull file-del-telefono [file] | push file percorso-del-telefono | install app.apk"),
     ("alias", "alias [nome=comando]"),
     ("apt", "apt install programma... (di Ubuntu o Flathub) | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh, .flatpakref) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | scollega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -207,8 +208,23 @@ pub struct Radio {
     nome: Option<String>,
     /// È il Bluetooth: `poi` è il dispositivo da abbinare, `nome` quello che si sta abbinando.
     bt: bool,
+    /// È un telefono sul cavo (`adb`), e che cosa fare quando ha finito.
+    adb: Option<(crate::adb::Lavoro, Dopo)>,
     resto: Option<Resto>,
 }
+
+/// Dopo un lavoro di `adb`.
+enum Dopo {
+    /// Si scrive quello che ha detto.
+    Mostra,
+    /// Si salva nel file.
+    Salva(String),
+    /// Il pacchetto è arrivato: si installa. Vero: è già quello che si sta facendo.
+    Installa(bool),
+}
+
+/// Dove passa un'app da installare.
+const APK: &str = "/data/local/tmp/haikuos.apk";
 
 /// Testo scritto e vero se è un errore.
 pub type Shown = Vec<(String, bool)>;
@@ -622,6 +638,9 @@ impl Sh {
         if self.radio.as_ref()?.bt {
             return self.bt_tick(cx);
         }
+        if self.radio.as_ref()?.adb.is_some() {
+            return self.adb_tick(cx);
+        }
         let e = crate::wifi::esito(self.radio.as_ref()?.id)?;
         let mut w = self.radio.take()?;
         let mut r = w.resto.take()?;
@@ -630,7 +649,7 @@ impl Sh {
             if let Some((nome, pw)) = w.poi.take() {
                 let rete = v.iter().find(|x| x.nome == nome).ok_or("rete non trovata")?;
                 let id = crate::wifi::collega(rete, &pw, crate::apps::passwords::unix(cx.time) * 1000)?;
-                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), bt: false, resto: None }));
+                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), bt: false, adb: None, resto: None }));
             }
             match w.nome {
                 Some(n) => r.io.say(&format!("collegata a {n}")),
@@ -737,19 +756,18 @@ impl Sh {
                 b::rispondi(false);
                 return Ok(0);
             }
-            ["dimentica", nome] => {
+            [fai @ ("collega" | "scollega" | "dimentica"), nome] => {
                 let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::dimentica(&d.id);
-                return Ok(0);
-            }
-            ["collega", nome] => {
-                let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::collega(&d.id);
+                match fai {
+                    "dimentica" => b::dimentica(&d.id),
+                    _ if !b::acceso() => return Err("è spento: «bluetooth accendi»".into()),
+                    _ => b::collega(&d.id, fai == "collega"),
+                }
                 return Ok(0);
             }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "collega" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "dimentica" | "collega" | "scollega"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {
@@ -762,8 +780,111 @@ impl Sh {
             return Err("un abbinamento è già in corso: «bluetooth annulla»".into());
         }
         b::cerca();
-        self.radio = Some(Radio { id: 0, poi, testo: crate::lang::tr(testo).into(), nome: None, bt: true, resto: None });
+        self.radio = Some(Radio { id: 0, poi, testo: crate::lang::tr(testo).into(), nome: None, bt: true, adb: None, resto: None });
         Ok(0)
+    }
+
+    /// `adb`: un telefono Android sul cavo. La riga aspetta il telefono senza fermare la scrivania.
+    fn adb(&mut self, cx: &mut Ctx, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        use crate::adb::{telefoni, Job, Lavoro};
+        let v = telefoni();
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let nessuno = || String::from("nessun telefono: accendi «Debug USB» nelle Opzioni sviluppatore e collega il cavo");
+        let (job, dopo) = match a[..] {
+            ["devices"] => {
+                if v.is_empty() {
+                    return Err(nessuno());
+                }
+                v.iter().for_each(|t| io.say(&format!("{}  {}", t.nome, crate::lang::tr(if t.collegato { "collegato" } else if t.da_autorizzare { "da autorizzare sul telefono" } else { "pronto" }))));
+                return Ok(0);
+            }
+            ["shell", ref c @ ..] if !c.is_empty() => (Job::Shell(c.join(" ")), Dopo::Mostra),
+            ["pull", f] | ["pull", f, "."] => (Job::Pull(f.into()), Dopo::Salva(f.rsplit('/').next().unwrap_or(f).into())),
+            ["pull", f, qui] => {
+                let dir = cx.fs.resolve(self.cwd, qui).is_some_and(|i| cx.fs.node(i).is_dir());
+                let nome = if dir { format!("{}/{}", qui.trim_end_matches('/'), f.rsplit('/').next().unwrap_or(f)) } else { qui.into() };
+                (Job::Pull(f.into()), Dopo::Salva(nome))
+            }
+            ["push", f, la] => {
+                let i = self.at(cx, f)?;
+                let b = bytes(cx.fs, i).ok_or(format!("{f}: non si legge"))?;
+                // Una cartella del telefono, scritta con la barra in fondo.
+                let la = if la.ends_with('/') { format!("{la}{}", cx.fs.node(i).name) } else { la.into() };
+                (Job::Push(la, b, 0o644, crate::apps::passwords::unix(cx.time) as u32), Dopo::Mostra)
+            }
+            ["install", f] => {
+                let b = bytes(cx.fs, self.at(cx, f)?).filter(|b| b.starts_with(b"PK")).ok_or(format!("{f}: non è un pacchetto Android"))?;
+                (Job::Push(APK.into(), b, 0o644, crate::apps::passwords::unix(cx.time) as u32), Dopo::Installa(false))
+            }
+            _ => return Err(format!("uso: {}", usage("adb"))),
+        };
+        let [t] = &v[..] else { return Err(if v.is_empty() { nessuno() } else { "più di un telefono: lasciane attaccato uno".into() }) };
+        if !fore {
+            return Err("si usa solo dalla riga di comando: il telefono ci mette un momento".into());
+        }
+        if io.input.is_some() {
+            return Err("non legge da «|» né da «<»: usa «adb push»".into());
+        }
+        let l = Lavoro::nuovo(t.id, job).ok_or("il telefono è occupato, o non risponde: stacca e riattacca il cavo")?;
+        self.radio = Some(Radio { id: 0, poi: None, testo: String::new(), nome: None, bt: false, adb: Some((l, dopo)), resto: None });
+        Ok(0)
+    }
+
+    /// Il telefono lavora: la riga dice a che punto è, e finita riprende.
+    fn adb_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        use crate::adb::{Job, Lavoro, Passo};
+        let tr = crate::lang::tr;
+        let w = self.radio.as_mut()?;
+        let (l, dopo) = w.adb.as_mut()?;
+        let fine = match l.passo() {
+            Passo::Chiave => {
+                w.testo = tr("Preparo la chiave di questo computer, solo la prima volta…").into();
+                return None;
+            }
+            Passo::Consenso => {
+                w.testo = tr("Tocca «Consenti» sul telefono").into();
+                return None;
+            }
+            Passo::Fa(n) => {
+                w.testo = if matches!(dopo, Dopo::Installa(true)) { tr("Installo…").into() } else if n < 1 << 20 { String::new() } else { human_size(n as u64) };
+                return None;
+            }
+            Passo::Fatto(r) => r,
+        };
+        let id = l.id();
+        let mut w = self.radio.take()?;
+        let (lavoro, dopo) = w.adb.take()?;
+        // Prima si lascia questo, poi se ne può cominciare un altro.
+        drop(lavoro);
+        let mut r = w.resto.take()?;
+        r.io.name = "adb".into();
+        let e = match (fine, dopo) {
+            (Ok(_), Dopo::Installa(false)) => match Lavoro::nuovo(id, Job::Shell(format!("pm install -r {APK}; e=$?; rm {APK}; exit $e"))) {
+                Some(l) => {
+                    self.radio = Some(Radio { adb: Some((l, Dopo::Installa(true))), resto: Some(r), ..w });
+                    return None;
+                }
+                None => Err("il telefono non risponde".into()),
+            },
+            (Ok(o), Dopo::Salva(f)) => {
+                r.io.say(&format!("{f}: {}", human_size(o.uscita.len() as u64)));
+                self.save(cx, &f, o.uscita, false).map(|_| 0)
+            }
+            (Ok(o), _) => {
+                // I telefoni vecchi finiscono le righe con \r\n.
+                r.io.out.extend(o.uscita.into_iter().filter(|&c| c != b'\r'));
+                r.io.err.extend(lines(&o.errori));
+                Ok(o.codice as i32)
+            }
+            (Err(e), _) => Err(e),
+        };
+        self.status = e.unwrap_or_else(|e| {
+            r.io.fail(&e);
+            1
+        });
+        let mut v = Vec::new();
+        self.riprendi(cx, r, false, &mut v);
+        Some(v)
     }
 
     /// `wifi`: la riga aspetta la radio senza fermare la scrivania.
@@ -787,7 +908,7 @@ impl Sh {
         if !fore {
             return Err("si usa solo dalla riga di comando: la radio ci mette qualche secondo".into());
         }
-        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, bt: false, resto: None });
+        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, bt: false, adb: None, resto: None });
         Ok(0)
     }
 
@@ -964,6 +1085,7 @@ impl Sh {
             Some(p) => self.launch(cx, p, a, io, fore),
             None if a[0] == "wifi" => self.wifi(&a[1..], fore),
             None if a[0] == "bluetooth" => self.bluetooth(&a[1..], io, fore),
+            None if a[0] == "adb" => self.adb(cx, &a[1..], io, fore),
             None => self.cmd(cx, &a[0], &a[1..], io),
         };
         self.status = r.unwrap_or_else(|e| {
