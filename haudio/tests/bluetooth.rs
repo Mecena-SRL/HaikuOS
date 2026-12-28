@@ -1,13 +1,14 @@
-//! Il codec SBC e la scheda delle cuffie Bluetooth, contro una cuffia finta.
+//! Il codec SBC e la scheda delle cuffie Bluetooth, in SBC e in AAC, contro una cuffia finta.
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Arc;
 
-use haudio::blue::{Air, Blue, Path};
+use haudio::blue::{Air, Blue, Music, Path};
 use haudio::engine::{Dev, Engine, Source, To};
 use haudio::fmt::Fmt;
 use haudio::hal::{Config, Kind};
 use haudio::pipe::Pipe;
 use haudio::sbc::*;
+use prisma::audio::aac::{enc::DELAY, AacDecoder};
 
 mod cuffia;
 use cuffia::*;
@@ -116,13 +117,41 @@ fn estremi() {
 
 static KICKS: AtomicUsize = AtomicUsize::new(0);
 
+/// Conta la memoria presa da ogni filo: in un giro del motore non se ne prende.
+struct Count;
+thread_local!(static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+unsafe impl std::alloc::GlobalAlloc for Count {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        _ = TAKEN.try_with(|t| t.set(t.get() + 1));
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static COUNT: Count = Count;
+
+/// Come vuole la musica la cuffia finta.
+#[derive(Clone, Copy)]
+enum Want {
+    Sbc(Conf),
+    Aac([u8; 6]),
+}
+/// 44,1 kHz stereo, fino a 256 kbit/s.
+const AAC: Want = Want::Aac([0x80, 1, 4, 0x83, 0xE8, 0]);
+
 struct Bench {
     now: Arc<AtomicU64>,
     e: Engine,
     air: Arc<Air>,
     path: Path,
-    conf: Conf,
+    want: Want,
     r: Reader,
+    aac: Option<AacDecoder>,
+    /// Il messaggio più lungo, e quanti byte in tutto.
+    long: usize,
+    all: usize,
     part: Vec<u8>,
     seq: Option<u16>,
     /// Suono letto, e messaggi saltati.
@@ -133,16 +162,22 @@ struct Bench {
 const OUT: Dev = Dev { card: 0, port: 0 };
 
 impl Bench {
-    fn new(conf: Conf, mtu: usize, acl: usize) -> Bench {
+    fn new(want: Want, mtu: usize, acl: usize) -> Bench {
+        let music = match want {
+            Want::Sbc(c) => Music::sbc(c),
+            Want::Aac(b) => Music::aac(b, mtu).unwrap(),
+        };
         let (now, air, path) = (Arc::new(AtomicU64::new(5_000_000)), Air::new(), Path { handle: 0x2A, cid: 0x41, mtu, acl });
         let mut e = Engine::new();
         let t = now.clone();
-        e.add_card(Box::new(Blue::new("Cuffie".into(), conf, path, air.clone(), Box::new(move || t.load(Relaxed)), || _ = KICKS.fetch_add(1, Relaxed))));
-        Bench { now, e, air, path, conf, r: Reader::new(), part: Vec::new(), seq: None, got: Vec::new(), lost: 0 }
+        e.add_card(Box::new(Blue::new("Cuffie".into(), music, path, air.clone(), Box::new(move || t.load(Relaxed)), || _ = KICKS.fetch_add(1, Relaxed))));
+        Bench { now, e, air, path, want, r: Reader::new(), aac: None, long: 0, all: 0, part: Vec::new(), seq: None, got: Vec::new(), lost: 0 }
     }
     fn tick(&mut self) {
         self.now.fetch_add(1000, Relaxed);
+        let was = TAKEN.get();
         self.e.tick(1000);
+        assert_eq!(TAKEN.get(), was, "memoria presa in un giro");
     }
     /// La cuffia prende tutto quello che c'è nel tubo.
     fn hear(&mut self) {
@@ -160,14 +195,23 @@ impl Bench {
                 continue;
             }
             let m = std::mem::take(&mut self.part);
-            assert!(m.len() == 4 + len && len <= self.path.mtu && m[2..6] == [0x41, 0, 0x80, 96]);
+            let sbc = matches!(self.want, Want::Sbc(_));
+            assert!(m.len() == 4 + len && len <= self.path.mtu && m[2..6] == [0x41, 0, 0x80, if sbc { 96 } else { 0x80 | 96 }]);
+            (self.long, self.all) = (self.long.max(len), self.all + len);
             let seq = u16::from_be_bytes([m[6], m[7]]);
             self.lost += self.seq.map_or(0, |s| seq.wrapping_sub(s + 1) as usize);
             self.seq = Some(seq);
+            let Want::Sbc(conf) = self.want else {
+                let (asc, data) = latm(&m[16..]).expect("messaggio rovinato");
+                let mut out = Vec::new();
+                self.aac.get_or_insert_with(|| AacDecoder::new(&asc).unwrap()).decode(&data, &mut out).unwrap();
+                self.got.extend(unit(&out));
+                continue;
+            };
             let mut at = 17;
             for _ in 0..m[16] {
                 let (c, x, n) = self.r.frame(&m[at..]).expect("blocco rovinato");
-                assert_eq!(c, self.conf);
+                assert_eq!(c, conf);
                 self.got.extend(x);
                 at += n;
             }
@@ -181,8 +225,9 @@ const JOINT: Conf = Conf { rate: 44_100, mode: Mode::Joint, blocks: 16, bitpool:
 #[test]
 fn dal_motore_alla_cuffia() {
     // Controller con pacchetti grandi, e uno che spezza.
-    for acl in [1021, 310] {
-        let mut b = Bench::new(JOINT, 895, acl);
+    for (want, acl) in [(Want::Sbc(JOINT), 1021), (Want::Sbc(JOINT), 310), (AAC, 1021), (AAC, 310)] {
+        let sbc = matches!(want, Want::Sbc(_));
+        let mut b = Bench::new(want, 895, acl);
         let d = b.e.default_port(false).unwrap();
         assert_eq!((d, b.e.ports().next().unwrap().2.kind), (OUT, Kind::Bluetooth));
         let pcm = notes(44_100, 2, 44_100);
@@ -203,12 +248,17 @@ fn dal_motore_alla_cuffia() {
             b.hear();
         }
         // Il ritardo dichiarato conta la cuffia e il messaggio da riempire, non solo l'anticipo del motore.
-        assert!((190_000..240_000).contains(&b.e.status(id).unwrap().delay_us), "{:?}", b.e.status(id));
+        let own = if sbc { 0 } else { 45_000 };
+        assert!((190_000 + own..240_000 + own).contains(&b.e.status(id).unwrap().delay_us), "{:?}", b.e.status(id));
         assert_eq!((b.lost, b.e.health(OUT).unwrap().xruns), (0, 0));
         // Dove comincia: il silenzio prima del suono è l'anticipo del motore.
         let from = b.got.iter().position(|x| x.abs() > 0.02).unwrap() / 2;
-        let best = (from.saturating_sub(90)..from + 10).map(|l| snr(&unit(&pcm)[..40_000 * 2], &b.got, 2, l, 500)).fold(f64::MIN, f64::max);
-        assert!(best > 50.0, "{best:.1} dB");
+        let best = (from.saturating_sub(90)..from + 90).map(|l| snr(&unit(&pcm)[..40_000 * 2], &b.got, 2, l, 500)).fold(f64::MIN, f64::max);
+        assert!(best > if sbc { 50.0 } else { 40.0 }, "{best:.1} dB");
+        if !sbc {
+            // Il silenzio prima della nota è quello del codec e dell'anticipo; e un blocco sta in una trasmissione.
+            assert!((DELAY..DELAY + 1024).contains(&from) && b.long <= 895 && b.all / 675 < b.got.len() / 2048, "{from} {} {}", b.long, b.all);
+        }
         b.e.detach(id);
         for _ in 0..5000 {
             b.tick();
@@ -222,7 +272,7 @@ fn dal_motore_alla_cuffia() {
 /// La radio si ferma per un secondo: si perde quel secondo e basta, senza ritardo in più.
 #[test]
 fn radio_ferma() {
-    let mut b = Bench::new(JOINT, 895, 1021);
+    let mut b = Bench::new(Want::Sbc(JOINT), 895, 1021);
     b.air.live.store(true, Relaxed);
     let p = Pipe::new(4096);
     b.e.attach(1, To::Port(OUT), Config::new(44_100, 2, Fmt::S32), Source::Pipe(p.clone())).unwrap();
@@ -335,8 +385,9 @@ fn bent(v: &[f64], n: usize) -> usize {
 
 #[test]
 fn dalla_musica_alla_voce_e_ritorno() {
-    for (wide, size, ppm) in [(true, 24, 300), (true, 60, -300), (false, 48, 300), (false, 48, -300)] {
-        let mut b = Bench::new(JOINT, 895, 1021);
+    let sbc = Want::Sbc(JOINT);
+    for (want, wide, size, ppm) in [(sbc, true, 24, 300), (sbc, true, 60, -300), (sbc, false, 48, 300), (sbc, false, 48, -300), (AAC, true, 60, 300), (AAC, false, 48, -300)] {
+        let mut b = Bench::new(want, 895, 1021);
         // Senza microfono la porta c'è ma è vuota.
         assert!(b.e.ports().any(|(_, _, p)| p.input && !p.plugged) && !b.e.rest());
         b.air.mic.store(true, Relaxed);
@@ -445,7 +496,7 @@ fn dalla_musica_alla_voce_e_ritorno() {
 #[test]
 fn la_voce_arriva_a_mucchi() {
     for (wide, size) in [(true, 24), (true, 60), (false, 48)] {
-        let mut b = Bench::new(JOINT, 895, 1021);
+        let mut b = Bench::new(Want::Sbc(JOINT), 895, 1021);
         (b.air.mic.store(true, Relaxed), b.air.live.store(true, Relaxed));
         b.e.rest();
         let note = Pipe::new(1 << 20);
@@ -468,4 +519,41 @@ fn la_voce_arriva_a_mucchi() {
         let bad: Vec<usize> = (40 * hz..r.got.len()).filter(|&i| (r.got[i] - r.got[i - hz]).abs() > 0.02).collect();
         assert!(bad.is_empty() && r.got.len() > 1900 * hz, "{wide} {size}: {} storti, il primo a {:?}, {} in ritardo, {} suoni", bad.len(), bad.first(), r.late, r.got.len());
     }
+}
+
+/// I nostri messaggi AAC letti da ffmpeg, se c'è: la stessa nota.
+#[test]
+fn latm_come_ffmpeg() {
+    use std::process::Command;
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    let mut b = Bench::new(AAC, 895, 1021);
+    b.air.live.store(true, Relaxed);
+    let pcm = notes(44_100, 2, 44_100);
+    let p = Pipe::new(pcm.len() * 4);
+    p.write(&pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    b.e.attach(1, To::Port(OUT), Config::new(44_100, 2, Fmt::S32), Source::Pipe(p)).unwrap();
+    let mut file = Vec::new();
+    for _ in 0..1100 {
+        b.tick();
+        while !b.air.pipe.is_empty() {
+            let mut h = [0; 4];
+            b.air.pipe.read(&mut h);
+            let mut m = vec![0; u16::from_le_bytes([h[2], h[3]]) as usize];
+            b.air.pipe.read(&mut m);
+            // In un file, davanti a ogni messaggio: 11 bit di segno e 13 di lunghezza (LOAS).
+            let m = &m[16..];
+            file.extend([0x56, 0xE0 | (m.len() >> 8) as u8, m.len() as u8]);
+            file.extend(m);
+        }
+    }
+    let name = std::env::temp_dir().join(format!("haudio-latm-{}", std::process::id()));
+    std::fs::write(&name, file).unwrap();
+    let o = Command::new("ffmpeg").args(["-v", "error", "-xerror", "-f", "loas", "-i"]).arg(&name).args(["-f", "f64le", "-"]).output().unwrap();
+    _ = std::fs::remove_file(&name);
+    assert!(o.status.success() && o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<f64> = o.stdout.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect();
+    let best = (0..3 * 1024).map(|l| snr(&unit(&pcm)[..38_000 * 2], &got, 2, l, 500)).fold(f64::MIN, f64::max);
+    assert!(best > 40.0, "{best:.1} dB");
 }

@@ -13,7 +13,9 @@ const H: u16 = 0x0B;
 const V: u16 = 0x101;
 /// SBC: che cosa legge la cuffia (tutto, fino a 53 bit) e che cosa ci si aspetta di scegliere.
 const CAN: [u8; 4] = [0xFF, 0xFF, 2, 53];
-const PICK: [u8; 4] = [0x21, 0x15, 53, 53];
+const PICK: Codec = Codec::Sbc([0x21, 0x15, 53, 53]);
+/// AAC come lo dicono molte cuffie: due tipi, 44,1 e 48 kHz, uno o due canali, bit variabili fino a 256 kbit/s.
+const AAC: [u8; 6] = [0xC0, 0x01, 0x8C, 0x83, 0xE8, 0x00];
 
 fn rnd() -> [u8; 32] {
     [7; 32]
@@ -31,6 +33,9 @@ struct Kind {
     key: Option<[u8; 16]>,
     key_size: u8,
     can: [u8; 4],
+    /// Legge anche l'AAC; e lo rifiuta quando glielo si chiede.
+    aac: Option<[u8; 6]>,
+    fickle: bool,
     /// Sa prendere il volume da qui.
     volume: bool,
     /// Uscita già presa da un altro.
@@ -43,7 +48,7 @@ struct Kind {
 
 impl Default for Kind {
     fn default() -> Kind {
-        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, volume: true, busy: false, vague: false, mic: None }
+        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, aac: None, fickle: false, volume: true, busy: false, vague: false, mic: None }
     }
 }
 
@@ -71,7 +76,7 @@ struct World {
     part: Vec<u8>,
     id: u8,
     log: Vec<&'static str>,
-    set: Option<[u8; 4]>,
+    set: Option<Codec>,
     /// Risposte ai suoi comandi AVDTP, e messaggi AVRCP arrivati.
     replies: Vec<Vec<u8>>,
     keys: Vec<Vec<u8>>,
@@ -304,19 +309,28 @@ impl World {
         let (h, p) = (m[0], &m[2..]);
         let yes = |d: &[u8]| [&[h | 2, m[1]], d].concat();
         let r = match m[1] {
-            // Un'uscita che non legge SBC, poi quella buona.
-            1 => yes(&[1 << 2, 8, 2 << 2 | (self.k.busy as u8) << 1, 8]),
+            // Un'uscita con un codec che non sappiamo, quella SBC, e forse quella AAC.
+            1 => yes(&[1 << 2, 8, 2 << 2 | (self.k.busy as u8) << 1, 8, 3 << 2, 8][..if self.k.aac.is_some() { 6 } else { 4 }]),
             12 if self.k.old => vec![h | 1, 12],
-            2 | 12 if p[0] >> 2 == 1 => yes(&[1, 0, 7, 8, 0, 2, 0x80, 1, 0x8C, 0x84, 0xE2, 0]),
-            2 | 12 => yes(&[&[1, 0, 7, 6, 0, 0], &self.k.can[..], &[8, 0][..if m[1] == 12 { 2 } else { 0 }]].concat()),
+            2 | 12 if p[0] >> 2 == 1 => yes(&[1, 0, 7, 8, 0, 0xFF, 0x2D, 1, 0, 0, 0xAA, 0]),
+            2 | 12 => {
+                let codec = if p[0] >> 2 == 2 { [&[7, 6, 0, 0], &self.k.can[..]].concat() } else { [&[7, 8, 0, 2], &self.k.aac.unwrap()[..]].concat() };
+                yes(&[&[1, 0], &codec[..], &[8, 0][..if m[1] == 12 { 2 } else { 0 }]].concat())
+            }
+            3 if p[0] >> 2 == 3 && self.k.fickle => vec![h | 3, 3, 7, 0x29],
             3 => {
-                assert_eq!(p[..8], [2 << 2, 1 << 2, 1, 0, 7, 6, 0, 0]);
-                self.set = Some(p[8..12].try_into().unwrap());
-                assert_eq!(p.len(), if self.k.old { 12 } else { 14 });
+                let late: &[u8] = if self.k.old { &[] } else { &[8, 0] };
+                let (codec, rest) = match p {
+                    [8, 4, 1, 0, 7, 6, 0, 0, rest @ ..] => (Codec::Sbc(rest[..4].try_into().unwrap()), &rest[4..]),
+                    [12, 8, 1, 0, 7, 8, 0, 2, rest @ ..] => (Codec::Aac(rest[..6].try_into().unwrap()), &rest[6..]),
+                    _ => panic!("{p:?}"),
+                };
+                assert_eq!(rest, late);
+                self.set = Some(codec);
                 yes(&[])
             }
             6 | 7 | 9 => {
-                assert_eq!(p, [if self.log.contains(&"suo") { 3 << 2 } else { 2 << 2 }]);
+                assert_eq!(p, [if self.log.contains(&"suo") || matches!(self.set, Some(Codec::Aac(_))) { 3 << 2 } else { 2 << 2 }]);
                 self.log.push(["apri", "suona", "", "ferma"][m[1] as usize - 6]);
                 yes(&[])
             }
@@ -483,7 +497,7 @@ fn abbina_e_suona() {
         assert_eq!(w.pair(), Step::Done);
         let b = w.h.bonds()[0].clone();
         assert_eq!((b.addr, b.what, b.name.as_str(), w.h.changed()), (HIM, What::Sound, "Cuffia", true));
-        assert_eq!((w.set, w.sound()), (Some(PICK), Some(Sound { handle: H, cid: w.chan(0x19, 1).unwrap().his, mtu: 895, sbc: PICK })));
+        assert_eq!((w.set, w.sound()), (Some(PICK), Some(Sound { handle: H, cid: w.chan(0x19, 1).unwrap().his, mtu: 895, codec: PICK })));
         w.plays();
         assert_eq!(w.h.play(&HIM, false).1, (!old).then_some(180_000));
         // Spenta e riaccesa: chiama lei, e torna. Da spento nessuno ascolta.
@@ -546,20 +560,24 @@ fn fa_tutto_lei() {
         w.on(0x19, m);
         w.replies.pop().unwrap()
     };
-    assert_eq!(ask(&mut w, &[0x10, 1]), [0x12, 1, 4, 0]);
+    assert_eq!(ask(&mut w, &[0x10, 1]), [0x12, 1, 8, 0, 4, 0]);
     assert_eq!(ask(&mut w, &[0x20, 12, 4]), [0x22, 12, 1, 0, 7, 6, 0, 0, 0x3F, 0xF5, 2, 53, 8, 0]);
-    assert_eq!(ask(&mut w, &[0x20, 2, 8])[0], 0x23);
+    assert_eq!(ask(&mut w, &[0x20, 12, 8]), [0x22, 12, 1, 0, 7, 8, 0, 2, 0xC0, 1, 0x8C, 0x84, 0xE2, 0, 8, 0]);
+    assert_eq!(ask(&mut w, &[0x20, 2, 12])[0], 0x23);
+    // AAC alla sorgente SBC, e due frequenze insieme.
+    assert_eq!(ask(&mut w, &[0x30, 3, 4, 3 << 2, 1, 0, 7, 8, 0, 2, 0x80, 1, 4, 0x83, 0xE8, 0]), [0x33, 3, 7, 0x29]);
+    assert_eq!(ask(&mut w, &[0x30, 3, 8, 3 << 2, 1, 0, 7, 8, 0, 2, 0x80, 1, 0x84, 0x83, 0xE8, 0]), [0x33, 3, 7, 0x29]);
     // Bande che non sappiamo fare, poi una scelta buona: 48 kHz stereo.
     assert_eq!(ask(&mut w, &[0x30, 3, 4, 3 << 2, 1, 0, 7, 6, 0, 0, 0x12, 0x19, 2, 40]), [0x33, 3, 7, 0x29]);
     assert_eq!(ask(&mut w, &[0x30, 3, 4, 3 << 2, 1, 0, 7, 6, 0, 0, 0x12, 0x15, 2, 40]), [0x32, 3]);
-    assert_eq!(ask(&mut w, &[0x40, 1]), [0x42, 1, 6, 0]);
+    assert_eq!(ask(&mut w, &[0x40, 1]), [0x42, 1, 10, 0, 6, 0]);
     // Il canale del suono solo dopo «apri».
     w.open(0x19);
     assert_eq!(w.log.pop(), Some("rifiutato"));
     assert_eq!(ask(&mut w, &[0x50, 6, 4]), [0x52, 6]);
     w.open(0x19);
     w.until("suono", |w| w.sound().is_some());
-    assert_eq!(w.sound().unwrap().sbc, [0x12, 0x15, 40, 40]);
+    assert_eq!(w.sound().unwrap().codec, Codec::Sbc([0x12, 0x15, 40, 40]));
     w.plays();
     // Una telefonata: ferma lei, e non si insiste subito.
     w.until("suona", |w| w.h.play(&HIM, true).0);
@@ -578,6 +596,47 @@ fn fa_tutto_lei() {
     assert_eq!(w.sound(), None);
     w.until("rifatto", |w| w.sound().is_some());
     assert_eq!(ask(&mut w, &[0x70, 0x3E])[0], 0x71);
+}
+
+/// Chi legge l'AAC lo riceve: 44,1 kHz stereo, coi bit che dice. Se poi lo rifiuta, SBC.
+#[test]
+fn aac() {
+    for (aac, fickle, pick) in [
+        (AAC, false, Codec::Aac([0x80, 0x01, 0x04, 0x83, 0xE8, 0x00])),
+        // Solo MPEG-4, 48 kHz, un canale, bit fissi; e non dice quanti.
+        ([0x40, 0, 0x88, 0, 0, 0], false, Codec::Aac([0x40, 0, 0x88, 0x04, 0xE2, 0])),
+        (AAC, true, PICK),
+        // Solo 32 kHz: non fa per noi.
+        ([0x80, 0x02, 0x0C, 0x83, 0xE8, 0], false, PICK),
+    ] {
+        let mut w = paired(Kind { aac: Some(aac), fickle, ..Kind::default() });
+        assert_eq!((w.set, w.sound().unwrap().codec), (Some(pick), pick));
+        w.plays();
+    }
+    // Lo sceglie lei, alla nostra seconda sorgente.
+    let mut w = paired(Kind::default());
+    w.leave();
+    w.turn();
+    w.call();
+    w.turn();
+    w.crypt = true;
+    w.ev(8, &[&[0], &H.to_le_bytes(), &[1]]);
+    w.open(0x19);
+    w.until("canale", |w| w.chan(0x19, 0).is_some());
+    w.log.push("suo");
+    let ask = |w: &mut World, m: &[u8]| {
+        w.on(0x19, m);
+        w.replies.pop().unwrap()
+    };
+    assert_eq!(ask(&mut w, &[0x30, 3, 8, 3 << 2, 1, 0, 7, 8, 0, 2, 0x80, 0, 0x84, 0x82, 0xEE, 0]), [0x32, 3]);
+    assert_eq!(ask(&mut w, &[0x40, 4, 8]), [0x42, 4, 1, 0, 7, 8, 0, 2, 0x80, 0, 0x84, 0x82, 0xEE, 0]);
+    // L'altra sorgente non è quella del flusso.
+    assert_eq!(ask(&mut w, &[0x50, 6, 4])[0], 0x53);
+    assert_eq!(ask(&mut w, &[0x50, 6, 8]), [0x52, 6]);
+    w.open(0x19);
+    w.until("suono", |w| w.sound().is_some());
+    assert_eq!(w.sound().unwrap().codec, Codec::Aac([0x80, 0, 0x84, 0x82, 0xEE, 0]));
+    w.plays();
 }
 
 #[test]
@@ -662,7 +721,7 @@ fn guasti() {
     assert_eq!(fails(Kind { can: [0xFF, 0xFA, 2, 53], ..Kind::default() }), Step::Failed("non ha un'uscita per la musica"));
     // Bit più bassi, un canale solo.
     let w = paired(Kind { can: [0x18, 0x55, 2, 20], ..Kind::default() });
-    assert_eq!(w.set, Some([0x18, 0x15, 20, 20]));
+    assert_eq!(w.set, Some(Codec::Sbc([0x18, 0x15, 20, 20])));
     // Ha dimenticato la chiave: non si insiste, e abbinandola di nuovo torna.
     let mut w = paired(Kind::default());
     let b = w.h.bonds().to_vec();
