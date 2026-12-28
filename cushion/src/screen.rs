@@ -242,9 +242,12 @@ pub struct Screen {
     pub zoom: Option<(u32, bool)>,
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
+    /// Chi l'ha chiesto davvero, se non è quella finestra (0: è lei).
+    pub(crate) asker: u32,
     pub picked: Vec<String>,
     pub dropped: Vec<String>,
-    /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
+    /// Un indirizzo del web, o un file (un percorso, da `/`), che il programma vuole aprire: lo decide la persona, e il programma
+    /// non sa come va a finire.
     pub link: Option<String>,
     /// Quello che il programma ha stampato: il nome e il PDF. Dove va lo decide la persona.
     pub print: Option<(String, Vec<u8>)>,
@@ -273,6 +276,7 @@ impl Screen {
     }
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
+        let id = if matches!(e, Event::Picked { .. }) && self.asker != 0 { core::mem::take(&mut self.asker) } else { id };
         // La risposta a `pick` arriva anche a chi non ha più finestre: la passa D-Bus.
         let Some(wake) = self.get(id).map(|w| w.wake.clone()).or(matches!(e, Event::Picked { .. }).then_some(None)) else { return };
         if let (Event::Push { x, y }, Some((w, Event::Push { x: a, y: b }))) = (e, self.events.back_mut()) {

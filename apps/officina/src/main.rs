@@ -14,6 +14,7 @@ mod progetto;
 mod rete;
 mod rpm;
 mod script;
+mod sito;
 mod steam;
 mod windows;
 
@@ -49,6 +50,7 @@ fn main() {
         a.remove(0);
     }
     let r = match &a[..] {
+        [cosa] if sito::suo(cosa) => sito::fai(chiedi),
         [cosa] if windows::suo(cosa) => windows::fai(cosa, chiedi),
         [cosa] => app::fai(cosa, chiedi),
         _ => Err("si usa così: officina nome, officina file.deb, oppure officina link".into()),

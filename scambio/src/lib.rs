@@ -9,6 +9,7 @@ mod ale;
 mod avb;
 mod cantiere;
 mod cfb;
+mod drp;
 mod edl;
 mod fcpxml;
 mod otio;
@@ -77,6 +78,8 @@ pub enum Formato {
     Prproj,
     /// Il contenitore di Avid. Solo lettura.
     Avb,
+    /// Il progetto di DaVinci Resolve. Solo lettura.
+    Drp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +107,8 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
         Some(Formato::Prproj)
     } else if byte.get(2..8) == Some(b"Domain") {
         Some(Formato::Avb)
+    } else if byte.starts_with(b"PK\x03\x04") {
+        Some(Formato::Drp)
     } else if t.starts_with("Heading") {
         Some(Formato::Ale)
     } else if t.starts_with('{') && (est == "otio" || t.contains("OTIO_SCHEMA")) {
@@ -112,6 +117,8 @@ pub fn riconosci(nome: &str, byte: &[u8]) -> Option<Formato> {
         Some(Formato::Edl)
     } else if t.starts_with('<') && t.contains("<xmeml") {
         Some(Formato::Xmeml)
+    } else if t.starts_with('<') && t.contains("<PremiereData") {
+        Some(Formato::Prproj)
     } else if t.starts_with('<') && t.contains("<fcpxml") {
         Some(Formato::Fcpxml)
     } else {
@@ -133,6 +140,7 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
         Formato::Aaf => aaf::leggi(base, byte)?,
         Formato::Prproj => prproj::leggi(base, byte)?,
         Formato::Avb => avb::leggi(base, byte)?,
+        Formato::Drp => drp::leggi(base, byte)?,
     };
     Ok(Letto { formato, film, resoconto })
 }
@@ -140,7 +148,7 @@ pub fn leggi(nome: &str, byte: &[u8], fps: Option<Cadenza>) -> Result<Letto, Err
 /// La sequenza `serie` del film nel formato chiesto. `None` = quel formato si legge soltanto.
 pub fn scrivi(film: &Film, serie: Id, formato: Formato) -> Option<(Vec<u8>, Resoconto)> {
     let (s, r) = match formato {
-        Formato::Aaf | Formato::Prproj | Formato::Avb => return None,
+        Formato::Aaf | Formato::Prproj | Formato::Avb | Formato::Drp => return None,
         Formato::Edl => edl::scrivi(film, serie),
         Formato::Ale => ale::scrivi(film),
         Formato::Xmeml => xmeml::scrivi(film, serie),
