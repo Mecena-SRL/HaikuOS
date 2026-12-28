@@ -133,7 +133,7 @@ pub fn rows(v: &View) -> Vec<Row> {
 }
 
 /// Formati proposti nelle finestre di dialogo.
-pub const FORMATS: [&str; 7] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Nessuno"];
+pub const FORMATS: [&str; 9] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "Nessuno"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -277,6 +277,8 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
         3 => Format::ExFat { label: name.chars().take(11).collect() },
         4 => Format::Ntfs { label: name.chars().take(32).collect() },
         5 => Format::Ext4 { label: name.chars().take(16).collect() },
+        6 => Format::Btrfs { label: name.chars().filter(|&c| c != '/').collect() },
+        7 => Format::HfsPlus { label: name.chars().collect() },
         _ => Format::Wipe,
     }
 }
@@ -580,9 +582,9 @@ impl App {
                     let f = fmt_of(*fmt, name, pass);
                     if matches!(f, Format::Kintsugi { .. }) {
                         k = Kind::Kintsugi;
-                    } else if matches!(f, Format::Ext4 { .. }) {
+                    } else if matches!(f, Format::Ext4 { .. } | Format::Btrfs { .. }) {
                         k = Kind::Linux;
-                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. }) && k == Kind::Kintsugi {
+                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. }) && k == Kind::Kintsugi {
                         k = Kind::BasicData;
                     }
                     let g = Guid::random(&mut self.rng);

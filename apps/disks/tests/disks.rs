@@ -911,13 +911,13 @@ fn a_changing_protection_can_be_changed_again() {
 
 #[test]
 fn formatta_e_controlla_i_volumi_altrui() {
-    let d = mem(512);
+    let d = mem(1100);
     let mut t = Table::new(sector::sectors(&d), g("11111111-2222-3333-4444-555555555555"));
-    let ids: Vec<Guid> = (1..=3).map(|k| g(&format!("C0000000-0000-4000-8000-00000000000{k}"))).collect();
-    let formats = [Format::ExFat { label: "SCAMBIO".into() }, Format::Ntfs { label: "Windows".into() }, Format::Ext4 { label: "linux".into() }];
+    let ids: Vec<Guid> = (1..=5).map(|k| g(&format!("C0000000-0000-4000-8000-00000000000{k}"))).collect();
+    let formats = [Format::ExFat { label: "SCAMBIO".into() }, Format::Ntfs { label: "Windows".into() }, Format::Ext4 { label: "linux".into() }, Format::Btrfs { label: "linux2".into() }, Format::HfsPlus { label: "Mac".into() }];
     for (k, id) in ids.iter().enumerate() {
-        let first = 2048 + k as u64 * 100 * MB;
-        t.parts.push(Part { kind: Kind::BasicData, guid: *id, first, last: first + 64 * MB - 1, attrs: 0, name: String::new() });
+        let first = 2048 + k as u64 * 200 * MB;
+        t.parts.push(Part { kind: Kind::BasicData, guid: *id, first, last: first + 140 * MB - 1, attrs: 0, name: String::new() });
     }
     t.write(&d).unwrap();
     let v = View::load(&d, BTreeSet::new()).0;
@@ -925,9 +925,9 @@ fn formatta_e_controlla_i_volumi_altrui() {
     ops::apply(&d, &v, &plan, b"prova").unwrap();
     let v = View::load(&d, BTreeSet::new()).0;
     let fs: Vec<Fs> = ids.iter().map(|id| v.vols[id].fs.clone()).collect();
-    assert_eq!(fs, [Fs::ExFat, Fs::Ntfs, Fs::Ext]);
+    assert_eq!(fs, [Fs::ExFat, Fs::Ntfs, Fs::Ext, Fs::Btrfs, Fs::HfsPlus]);
     let mut app = App::new(vec![Disk::new(DiskInfo { model: "Prova".into(), bus: Bus::Usb }, d, BTreeSet::new())], b"x");
     app.handle(Action::Tool(Tool::FirstAid));
     let Dialog::Report(r) = &app.dialog else { panic!("{:?}", app.dialog) };
-    assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 3, "{r:?}");
+    assert_eq!(r.iter().filter(|l| l.ends_with("integro")).count(), 5, "{r:?}");
 }
