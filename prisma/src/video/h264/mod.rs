@@ -5,6 +5,7 @@
 //! diretta spaziale e temporale, più riferimenti con riordino e MMCO, filtro anti-blocchi.
 //! Non coperti (si risponde `Unsupported`): interlacciato (PAFF/MBAFF), FMO/ASO, fette ridondanti
 //! e partizionate, SVC/MVC (si decodifica solo lo strato base), 4:2:2/4:4:4 e profondità oltre 8 bit.
+pub mod enc;
 mod deblock;
 mod dsp;
 pub(crate) mod entropy;

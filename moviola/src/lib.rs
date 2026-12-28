@@ -1,8 +1,9 @@
-//! Il cuore di Moviola (docs/moviola.md): il film, il suo tempo e i suoi valori.
+//! Il cuore di Moviola (docs/moviola.md): il film e il diario che non perde niente.
 //! Puro: chi lo usa gli dà i file e l'ora.
 #![no_std]
 extern crate alloc;
 
+pub mod diario;
 pub mod film;
 pub mod tempo;
 pub mod valori;

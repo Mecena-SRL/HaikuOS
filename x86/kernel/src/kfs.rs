@@ -1534,11 +1534,17 @@ fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R)
 
 /// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
 fn file_open(path: &str, modo: Modo) -> Option<u64> {
-    let rel = path.strip_prefix("casa:/")?;
-    if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
-        return None;
-    }
-    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let path = match path.strip_prefix("impostazioni:/") {
+        // Solo i nomi di `salvate::VOCI`, in `/Library`.
+        Some(n) => format!("/Library/{}", haiku_desk::salvate::VOCI.iter().find(|v| v.nome == n)?.nome),
+        None => {
+            let rel = path.strip_prefix("casa:/")?;
+            if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
+                return None;
+            }
+            format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel)
+        }
+    };
     let mode = match modo {
         Modo::Leggi => Mode::Read,
         Modo::Nuovo => Mode::New,
