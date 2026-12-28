@@ -78,11 +78,9 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Timer e interruzioni |
-| Memoria PAE con W^X | `mk`, `sched`, `caps` |
-| Eccezioni, mappa E820, pagine libere (fino a 1 GB), heap | Più core |
-| | App in sandbox e chiamate di sistema |
-| | Driver e scrivania |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Scheduler e processi |
+| Memoria PAE con W^X | App in sandbox e chiamate di sistema |
+| Eccezioni, mappa E820, pagine libere (fino a 1 GB), heap | Più core, driver, scrivania |
 
 È ancora piccolo rispetto alle 35.000 righe del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
 Non dipende dai traduttori.
