@@ -64,15 +64,20 @@ const fn op(code: u128) -> u128 {
 const fn when(word: u128, p: u64) -> u128 {
     word ^ ((PT ^ p) as u128) << 12
 }
+/// Il registro che riceve.
+const fn to(d: u8) -> u128 {
+    (d as u128) << 16
+}
 const S2R: u128 = op(0x919);
 const NOP: u128 = op(0x918);
 const BRA: u128 = op(0x947) | 7 << 87;
 const EXIT: u128 = op(0x94d) | 7 << 87;
 /// Un incontro: vuoto, i fili che ci sono adesso, l'attesa, chi se ne va.
-const BCLEAR: u128 = op(0x355) | (RZ as u128) << 16 | 1 << 84;
+const BCLEAR: u128 = op(0x355) | to(RZ) | 1 << 84;
 const BSSY: u128 = op(0x945) | 7 << 87;
 const BSYNC: u128 = op(0x941) | 7 << 87;
-const BREAK: u128 = op(0x942) | 7 << 87;
+/// La sua condizione è un predicato che legge, come `SEL`.
+const BREAK: u128 = op(0x942);
 /// Tutti e 32 i fili si aspettano qui.
 const WARPSYNC: u128 = op(0x948) | 0xffff_ffff << 32 | 7 << 87;
 // Memoria: `G` i buffer, un registro più una coppia uguale per tutti i fili, `S` la memoria del blocco.
@@ -85,7 +90,7 @@ const LDS: u128 = op(0x984) | NEAR | WORD | 63 << 32;
 const STS: u128 = op(0x988) | NEAR | WORD | 63 << 64;
 const ATOMG: u128 = op(0x9a8) | FAR | 7 << 81;
 /// Senza il valore di prima.
-const REDG: u128 = op(0x98e) | FAR | (RZ as u128) << 16;
+const REDG: u128 = op(0x98e) | FAR | to(RZ);
 const ATOMS: u128 = op(0x98c) | NEAR | 63 << 64;
 /// L'indirizzo è una coppia di registri.
 const CASG: u128 = op(0x3a9) | 1 << 72 | 1 << 84 | 7 << 81;
@@ -135,13 +140,15 @@ pub struct New {
     still: u8,
     /// Da qualche parte i fili restano separati: dove possono riunirsi prima di aspettare gli altri.
     lost: bool,
+    /// Il predicato dell'ultima lettura.
+    turn: u64,
     calls: Vec<usize>,
 }
 
 impl Chip for New {
     const GUARD: u32 = 12;
     const JUMP: u32 = 5;
-    const SOON: u32 = 6;
+    const SOON: u32 = 5;
     const AGAIN: u32 = 2;
     const REUSE: u32 = 2;
     const KEPT: u32 = 2;
@@ -167,7 +174,7 @@ impl Chip for New {
     }
 
     fn who(w: &mut W<Self>, d: u8, what: u32) {
-        w.raw(S2R | (d as u128) << 16 | (what as u128) << 72, Late, &[d as usize], &[]);
+        w.raw(S2R | to(d) | (what as u128) << 72, Late, &[d as usize], &[]);
     }
 
     fn mov(w: &mut W<Self>, d: u8, a: Arg) {
@@ -299,31 +306,33 @@ impl Chip for New {
             Op::Load(d, m, a) => {
                 let d = w.out(d);
                 if let Mem::Buf(b) = m {
-                    // A chi è fuori dai limiti la scheda dà zero da sé.
-                    let (a, p) = w.reach(m, a, RZ);
-                    let word = LDG | w.order(b) | (b as u128) << 33 | ((PT ^ p) as u128) << 64;
+                    // A chi è fuori dai limiti la scheda dà zero da sé. Ognuna col suo predicato: rifarlo vuol
+                    // dire aspettare chi lo sta leggendo.
+                    w.chip.turn = (w.chip.turn + 1) % 5;
+                    let (a, p) = w.reach(m, a, RZ, OVER + w.chip.turn);
+                    let word = LDG | to(d) | w.order(b) | (b as u128) << 33 | ((PT ^ p) as u128) << 64;
                     w.touch(word, m, a, d, &[PRED + p as usize]);
                 } else {
-                    let (a, p) = w.reach(m, a, d);
-                    w.touch(when(LDS, p), m, a, d, &[]);
+                    let (a, p) = w.reach(m, a, d, TEST);
+                    w.touch(when(LDS | to(d), p), m, a, d, &[]);
                 }
             }
             Op::Store(m, a, v) => {
                 let v = w.hold(w.arg(v));
-                let (a, p) = w.reach(m, a, RZ);
+                let (a, p) = w.reach(m, a, RZ, TEST);
                 let word = if let Mem::Buf(b) = m { STG | w.order(b) | (b as u128) << 65 } else { STS };
                 w.touch(when(word | (v as u128) << 32, p), m, a, RZ, &[v as usize]);
             }
             Op::Atom(o, d, m, a, v) => {
                 let d = if w.reads[d.0 as usize] > 0 { w.out(d) } else { RZ };
                 let v = w.apart(w.arg(v), d);
-                let (a, p) = w.reach(m, a, d);
+                let (a, p) = w.reach(m, a, d, TEST);
                 let code = [0, 5, 6, 7, 1, 2, 1, 2, 8][o as usize] << 87 | (matches!(o, AtomOp::IMin | AtomOp::IMax) as u128) << 73;
                 let word = match m {
-                    Mem::Group => ATOMS | code,
+                    Mem::Group => ATOMS | to(d) | code,
                     Mem::Buf(b) => {
                         w.order(b) | (b as u128) << 65 | if d != RZ {
-                            ATOMG | code
+                            ATOMG | to(d) | code
                         } else if o == AtomOp::Swap {
                             STG
                         } else {
@@ -336,7 +345,7 @@ impl Chip for New {
             Op::Cas(d, m, a, old, new) => {
                 let d = w.out(d);
                 let (old, new) = (w.apart(w.arg(old), d), w.apart(w.arg(new), d));
-                let (mut a, p) = w.reach(m, a, d);
+                let (mut a, p) = w.reach(m, a, d, TEST);
                 let word = if let Mem::Buf(b) = m {
                     let (t, at) = (w.temp(2), w.buffer(b).0);
                     w.form(IADD3, t, Some(a), C(at), Some(V(RZ)), add(OVER, NONE));
@@ -350,7 +359,7 @@ impl Chip for New {
                 if let Mem::Buf(_) = m {
                     s.push(a as usize + 1);
                 }
-                w.touch(when(word | (old as u128) << 32 | (new as u128) << 64, p), Mem::Group, a, d, &s);
+                w.touch(when(word | to(d) | (old as u128) << 32 | (new as u128) << 64, p), Mem::Group, a, d, &s);
             }
             _ => {
                 let bufs = w.bufs > 0;
@@ -394,7 +403,8 @@ impl Chip for New {
                 let turn = w.chip.open[at].turn.filter(|_| quit);
                 let left: Vec<u8> = w.chip.open[at + 1..].iter().map(|o| o.meet).chain([turn]).flatten().map(|m| m.1).collect();
                 for b in left {
-                    w.raw(when(BREAK | (b as u128) << 16, FLAG), Fixed, &[], &[]);
+                    w.raw(BREAK | to(b) | (FLAG as u128) << 87, Stop, &[], &[PRED + FLAG as usize]);
+                    w.hold = 1;
                 }
                 let i = w.stop(when(BRA, FLAG));
                 let o = &mut w.chip.open[at];
@@ -489,13 +499,13 @@ impl W<'_, New> {
         here.busy |= 1 << b;
         here.seen |= 1 << b;
         self.raw(BCLEAR | (b as u128) << 24, Fixed, &[], &[]);
-        Some((self.raw(BSSY | (b as u128) << 16, Fixed, &[], &[]), b))
+        Some((self.raw(BSSY | to(b), Fixed, &[], &[]), b))
     }
 
     /// Qui ci si aspetta, e si va avanti insieme.
     fn join(&mut self, m: Meet) {
         if let Some((from, b)) = m {
-            let i = self.raw(BSYNC | (b as u128) << 16, Fixed, &[], &[]);
+            let i = self.raw(BSYNC | to(b), Fixed, &[], &[]);
             self.code[i].1 |= 1 << 4; // intanto lavorano gli altri
             self.hold = New::JUMP;
             self.land(&[from]);
@@ -534,7 +544,7 @@ impl W<'_, New> {
             }
             _ => {}
         }
-        let word = self::op(op) | form << 9 | (d as u128) << 16 | (a.unwrap_or(0) as u128) << 24 | rest | more;
+        let word = self::op(op) | form << 9 | to(d) | (a.unwrap_or(0) as u128) << 24 | rest | more;
         self.raw(word, if op < FLO { Fixed } else { Late }, &out, &s);
     }
 
@@ -551,8 +561,8 @@ impl W<'_, New> {
         code << 77
     }
 
-    /// L'indirizzo `at` di `m` e il predicato che dice se è nei limiti: se no in `d` resta zero.
-    fn reach(&mut self, m: Mem, at: R, d: u8) -> (u8, u64) {
+    /// L'indirizzo `at` di `m` e il predicato, `p`, che dice se è nei limiti: se no in `d` resta zero.
+    fn reach(&mut self, m: Mem, at: R, d: u8, p: u64) -> (u8, u64) {
         let i = self.whole(at);
         let size = match m {
             Mem::Buf(b) => C(self.buffer(b).1),
@@ -560,21 +570,18 @@ impl W<'_, New> {
             Mem::Group => K(self.shared),
         };
         let i = self.apart(V(i), d);
-        New::check(self, false, ILT, TEST, i, size);
+        New::check(self, false, ILT, p, i, size);
         New::mov(self, d, V(RZ));
-        (i, TEST)
+        (i, p)
     }
 
-    /// Un accesso alla memoria: `word` va completata con l'indirizzo e con chi riceve, `s` è ciò che legge
-    /// oltre all'indirizzo.
+    /// Un accesso alla memoria: `word` va completata con l'indirizzo, `s` è ciò che legge oltre a quello.
     fn touch(&mut self, word: u128, m: Mem, a: u8, d: u8, s: &[usize]) {
         let mut all = vec![a as usize];
         all.extend(s);
         if let Mem::Buf(b) = m {
             all.extend([0, 1].map(|k| UREG + 2 * b as usize + k));
         }
-        // Chi scrive e basta non ha un registro che riceve.
-        let to = if d == RZ { 0 } else { (d as u128) << 16 };
-        self.raw(word | to | (a as u128) << 24, Late, &[d as usize], &all);
+        self.raw(word | (a as u128) << 24, Late, &[d as usize], &all);
     }
 }

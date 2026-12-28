@@ -164,46 +164,50 @@ const ROWS: &[Row] = &[
     }),
 ];
 
-const D: u128 = f(16, 8);
-const A: u128 = f(24, 8);
-const DATA: u128 = f(32, 8);
-/// Il secondo dato di chi confronta e cambia.
-const NEXT: u128 = f(64, 8);
-/// Una coppia uguale per tutti: in fondo a chi legge, più su in chi scrive.
-const BASE: u128 = f(32, 6);
-const BASE2: u128 = f(64, 6);
-const ORDER: u128 = f(77, 4);
-/// Un incontro e un posto.
-const MEET: u128 = f(16, 4);
-const JUMP: u128 = f(34, 48);
 const FAR: u128 = 1 << 72 | 1 << 84 | 1 << 91;
 const NEAR: u128 = 1 << 91;
 const WORD: u128 = 4 << 73;
-/// Le altre: nome, bit sempre uguali, bit liberi oltre al predicato.
-const OTHERS: &[(&str, u128, u128, Pace)] = &[
-    ("s2r", 0x919, D | f(72, 8), Late),
-    ("uldc", 0xab9 | 5 << 73, f(16, 6) | f(40, 14), Fixed),
-    ("ldg", 0x981 | FAR | WORD | 7 << 81, D | A | BASE | f(64, 4) | ORDER, Late),
-    ("stg", 0x986 | FAR | WORD, A | DATA | BASE2 | ORDER, Late),
-    ("lds", 0x984 | NEAR | WORD | 63 << 32, D | A, Late),
-    ("sts", 0x988 | NEAR | WORD | 63 << 64, A | DATA, Late),
-    ("atom", 0x9a8 | FAR | 7 << 81, D | A | DATA | BASE2 | ORDER | 1 << 73 | f(87, 4), Late),
-    ("red", 0x98e | FAR | 255 << 16, A | DATA | BASE2 | ORDER | 1 << 73 | f(87, 3), Late),
-    ("atoms", 0x98c | NEAR | 63 << 64, D | A | DATA | 1 << 73 | f(87, 4), Late),
-    ("cas", 0x3a9 | 1 << 72 | 7 << 81 | 1 << 84, D | A | DATA | NEXT | ORDER, Late),
-    ("cass", 0x38d, D | A | DATA | NEXT, Late),
-    ("bclear", 0x355 | 255 << 16 | 1 << 84, f(24, 4), Fixed),
-    ("bssy", 0x945 | 7 << 87, MEET | f(34, 30), Fixed),
-    ("bsync", 0x941 | 7 << 87, MEET, Fixed),
-    ("break", 0x942, MEET | f(87, 4), Fixed),
-    ("nop", 0x918, 0, Fixed),
-    ("bra", 0x947 | 7 << 87, JUMP, Stop),
-    ("exit", 0x94d | 7 << 87, 0, Stop),
-    ("warpsync", 0x948 | 0xffff_ffff << 32 | 7 << 87, 0, Stop),
-    ("bar", 0xb1d, 0, Stop),
-    ("membar", 0x992, f(76, 3), Stop),
-    ("cctl", 0x98f | 255 << 24, f(87, 4), Stop),
+/// Le altre: nome, bit sempre uguali, che cosa hanno (`place`), bit dei modi.
+const OTHERS: &[(&str, u128, &str, u128, Pace)] = &[
+    ("s2r", 0x919, "d", f(72, 8), Late),
+    ("uldc", 0xab9 | 5 << 73, "", f(16, 6) | f(40, 14), Fixed),
+    ("ldg", 0x981 | FAR | WORD | 7 << 81, "dauo", f(64, 4), Late),
+    ("stg", 0x986 | FAR | WORD, "abUo", 0, Late),
+    ("lds", 0x984 | NEAR | WORD | 63 << 32, "da", 0, Late),
+    ("sts", 0x988 | NEAR | WORD | 63 << 64, "ab", 0, Late),
+    ("atom", 0x9a8 | FAR | 7 << 81, "dabUo", 1 << 73 | f(87, 4), Late),
+    ("red", 0x98e | FAR | 255 << 16, "abUo", 1 << 73 | f(87, 3), Late),
+    ("atoms", 0x98c | NEAR | 63 << 64, "dab", 1 << 73 | f(87, 4), Late),
+    ("cas", 0x3a9 | 1 << 72 | 7 << 81 | 1 << 84, "dabco", 0, Late),
+    ("cass", 0x38d, "dabc", 0, Late),
+    ("bclear", 0x355 | 255 << 16 | 1 << 84, "", f(24, 4), Fixed),
+    ("bssy", 0x945 | 7 << 87, "m", f(34, 30), Fixed),
+    ("bsync", 0x941 | 7 << 87, "m", 0, Fixed),
+    ("break", 0x942, "mq", 0, Fixed),
+    ("nop", 0x918, "", 0, Fixed),
+    ("bra", 0x947 | 7 << 87, "", f(34, 48), Stop),
+    ("exit", 0x94d | 7 << 87, "", 0, Stop),
+    ("warpsync", 0x948 | 0xffff_ffff << 32 | 7 << 87, "", 0, Stop),
+    ("bar", 0xb1d, "", 0, Stop),
+    ("membar", 0x992, "", f(76, 3), Stop),
+    ("cctl", 0x98f | 255 << 24, "", f(87, 4), Stop),
 ];
+/// Dove sta ogni cosa: registro che riceve, indirizzo, dato, ciò che chi confronta e cambia mette al suo posto, una
+/// coppia uguale per tutti (`U` in chi scrive), ordine, incontro, predicato.
+fn place(c: char) -> (u32, u32) {
+    match c {
+        'd' => (16, 8),
+        'a' => (24, 8),
+        'b' => (32, 8),
+        'c' => (64, 8),
+        'u' => (32, 6),
+        'U' => (64, 6),
+        'o' => (77, 4),
+        'm' => (16, 4),
+        'q' => (87, 4),
+        c => panic!("{c}"),
+    }
+}
 
 /// Bit sempre uguali e bit liberi di un'istruzione di calcolo in una sua forma.
 fn shape(r: &Row, form: u128) -> (u128, u128) {
@@ -211,7 +215,7 @@ fn shape(r: &Row, form: u128) -> (u128, u128) {
     let low = [0, f(32, 8), f(32, 32), f(40, 14), f(32, 32), f(40, 14)][form as usize];
     let (b, c) = if form / 2 == 1 { (f(64, 8), low) } else { (low, f(64, 8)) };
     let sign = 1 << 72 | (form % 2) << 63 | (has("c") as u128) << 75;
-    let all = [("dD", D), ("a", A), ("b", b), ("cC", c), ("po", f(81, 3)), ("q", f(87, 4)), ("-", sign)];
+    let all = [("dD", f(16, 8)), ("a", f(24, 8)), ("b", b), ("cC", c), ("po", f(81, 3)), ("q", f(87, 4)), ("-", sign)];
     (r.code | form << 9 | r.fixed, all.iter().filter(|(s, _)| has(s)).fold(r.mods, |m, (_, k)| m | k))
 }
 
@@ -234,7 +238,7 @@ fn read(w: u128, at: usize, new: bool) -> Ins {
             let (b, c) = ((low, form % 2 == 1 && get(63, 1) == 1), (Reg(get(64, 8)), get(75, 1) == 1));
             let (b, c) = if form / 2 == 1 { (c, b) } else { (b, c) };
             let all = [("a", (Reg(get(24, 8)), get(72, 1) == 1)), ("b", b), ("cC", c)];
-            for (k, (slot, (s, neg))) in all.into_iter().enumerate().filter(|(_, (slot, _))| has(slot)) {
+            for (k, (_, (s, neg))) in all.into_iter().enumerate().filter(|(_, (slot, _))| has(slot)) {
                 (i.s[k], i.neg[k]) = (s, has("-") && neg);
             }
             if has("dD") {
@@ -259,30 +263,35 @@ fn read(w: u128, at: usize, new: bool) -> Ins {
             (i.name, i.eval, i.pace) = (r.name, r.eval, if r.code < 0x100 { Fixed } else { Late });
         }
     }
-    for (name, fixed, free, pace) in OTHERS.iter().filter(|o| is((o.1, o.2))) {
+    for (name, fixed, slots, mods, pace) in OTHERS {
+        if !is((*fixed, slots.chars().map(place).fold(*mods, |m, (at, n)| m | f(at, n)))) {
+            continue;
+        }
         found.push(name);
         (i.name, i.pace) = (name, *pace);
-        let has = |m: u128| free & m == m;
-        if has(D) {
-            i.d = get(16, 8);
-            i.writes.push(i.d);
-        }
-        for (k, (m, r)) in [(A, get(24, 8)), (DATA, get(32, 8)), (NEXT, get(64, 8))].into_iter().enumerate() {
-            if has(m) {
-                i.s[k] = Reg(r);
+        for c in slots.chars() {
+            let v = get(place(c).0, place(c).1);
+            match c {
+                'd' => {
+                    i.d = v;
+                    i.writes.push(v);
+                }
+                'a' => i.s[0] = Reg(v),
+                'b' => i.s[1] = Reg(v),
+                'c' => i.s[2] = Reg(v),
+                'u' | 'U' => {
+                    assert!(v % 2 == 0 && v < 62, "coppia storta");
+                    i.to = v;
+                    i.reads.extend([UREG + v, UREG + v + 1]);
+                }
+                // Da una copia vicina, o fino a tutta la scheda; chi scrive sempre così.
+                'o' => assert!(v == if new { 7 } else { 10 } || *name == "ldg" && v == 4, "{name}: ordine {v}"),
+                'q' => {
+                    i.flag = v;
+                    i.reads.push(PRED + (v & 7));
+                }
+                _ => {}
             }
-        }
-        // La coppia uguale per tutti, da un posto pari.
-        for (at, m) in [(32, BASE), (64, BASE2)] {
-            if has(m) && fixed & FAR == FAR {
-                i.to = get(at, 6);
-                assert!(i.to % 2 == 0 && i.to < 62);
-                i.reads.extend([UREG + i.to, UREG + i.to + 1]);
-            }
-        }
-        if has(ORDER) {
-            // Da una copia vicina, o fino a tutta la scheda; chi scrive sempre così.
-            assert!(get(77, 4) == if new { 7 } else { 10 } || *name == "ldg" && get(77, 4) == 4, "{name}: ordine {}", get(77, 4));
         }
         match *name {
             "uldc" => {
@@ -299,10 +308,6 @@ fn read(w: u128, at: usize, new: bool) -> Ins {
                 let a = get(24, 8);
                 assert!(a % 2 == 0 && a < RZ, "indirizzo di 64 bit in r{a}");
                 i.reads.push(a + 1);
-            }
-            "break" => {
-                i.flag = get(87, 4);
-                i.reads.push(PRED + (i.flag & 7));
             }
             "membar" => assert!([0, 2].contains(&get(76, 3))),
             "cctl" => assert!([4, 7].contains(&get(87, 4))),
