@@ -42,8 +42,11 @@ cmd("qmp_capabilities")
 # Il menu di GRUB esce anche sulla seriale: terza voce.
 if wait(b"protezione DMA", 60):
     key("down"); key("down"); key("ret")
-if wait(b"con desktop", 200):
-    time.sleep(5)
+# Si esce dall'installazione: la prova vale nel ciclo della scrivania.
+if wait("installazione aperta".encode(), 200):
+    time.sleep(3); key("esc")
+if wait("installazione chiusa".encode(), 30):
+    time.sleep(8)
     cmd("device_add", driver="nvme", id="ext0", serial="esterno", drive="nv", bus="rp1")
     if wait(b"[ok] disco esterno", 30):
         time.sleep(3); cmd("screendump", filename=sys.argv[3], format="png")
@@ -52,7 +55,7 @@ cmd("quit")
 PY
   wait $q
   echo "--- $fw ---"; grep -aE "IOMMU|hotplug|esterno|Thunder|PANIC|ECCEZ" $L
-  for p in "[ok] IOMMU: " "DMA esterno: IOMMU attiva" "[ok] disco esterno" "driver fermo, finestre revocate 1" "slot vuoto"; do
+  for p in "[ok] IOMMU: " "DMA esterno: IOMMU attiva" "[ok] installazione chiusa" "[ok] disco esterno" "driver fermo, finestre revocate 1" "slot vuoto"; do
     if grep -qaF -- "$p" $L; then echo "OK    $p"; else echo "FALLITO $p"; fail=1; fi
   done
   if grep -qaE "PANIC|ECCEZIONE\]|ancora in uso" $L; then echo "FALLITO errori nel log"; fail=1; fi
