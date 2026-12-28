@@ -50,6 +50,16 @@ fn micro(x: f64) -> i32 {
     (x * 1_000_000.0 + if x < 0.0 { -0.5 } else { 0.5 }) as i32
 }
 
+fn code(e: &str) -> bool {
+    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go")
+}
+
+/// Il nome dice che è un file di testo, in qualunque codifica.
+pub fn di_testo(name: &str) -> bool {
+    let e = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+    code(&e) || matches!(e.as_str(), "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "diapason" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg")
+}
+
 /// Aggiunge un file vero (byte) nella cartella `dir`, col tipo che dicono nome e contenuto: foto,
 /// testo, documento Rich, o byte per le app d'ufficio e gli archivi.
 pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mtime: u32) -> Id {
@@ -58,10 +68,8 @@ pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mti
     }
     let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
     let size = data.len() as u64;
-    let text = |e: &str| matches!(e, "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "diapason" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg");
-    let code = |e: &str| matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go");
     let kind = match ext.as_str() {
-        e if e == "hdoc" || text(e) || code(e) => match String::from_utf8(data) {
+        e if e == "hdoc" || di_testo(name) => match String::from_utf8(data) {
             Ok(t) if e == "hdoc" => Kind::Rich(t),
             Ok(t) if code(e) => Kind::Code(t),
             Ok(t) => Kind::Text(t),
@@ -146,36 +154,19 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
 
 /// La foto `id` come file nel formato `f` (lato lungo al più 1024 px): per mandarla e per gli archivi.
 pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>> {
-    codifica(fs, id, f, 1024, 75)
-}
-
-/// La foto `id` alla misura che ha qui, per una chiavetta: nome e byte. JPEG se lo era, altrimenti PNG
-/// (e il nome lo dice).
-pub fn intera(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
-    let name = &fs.node(id).name;
-    let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
-    let (f, name) = match ext.as_str() {
-        "jpg" | "jpeg" => (image::Format::Jpeg, name.clone()),
-        "png" => (image::Format::Png, name.clone()),
-        _ => (image::Format::Png, name.clone() + ".png"),
-    };
-    Some((name, codifica(fs, id, f, i32::MAX, 92)?))
-}
-
-fn codifica(fs: &Fs, id: Id, f: image::Format, max: i32, q: u8) -> Option<alloc::vec::Vec<u8>> {
     let Kind::Image { scene, seed, w, h, cap } = fs.node(id).kind else { return None };
     let mut b = if cap > 0 {
-        crate::foto_casa::pixel(fs, id, cap, max.min(MAX_SIDE))?.into_owned()
+        crate::foto_casa::pixel(fs, id, cap, 1024)?.into_owned()
     } else {
         let k = 1024.min(w.max(h) as i32).max(16);
         let (bw, bh) = if w >= h { (k, (k * h as i32 / w.max(1) as i32).max(1)) } else { ((k * w as i32 / h.max(1) as i32).max(1), k) };
         crate::art::photo(scene, seed, bw, bh, 0)
     };
-    if b.w.max(b.h) > max {
-        let k = max * 1000 / b.w.max(b.h);
+    if b.w.max(b.h) > 1024 {
+        let k = 1024_000 / b.w.max(b.h);
         b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
     }
-    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, q).ok()
+    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, 75).ok()
 }
 
 /// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha

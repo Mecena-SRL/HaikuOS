@@ -1,9 +1,8 @@
 //! File delle chiavette USB nella scrivania (docs/atomic-protocols.md, §8): colla tra il disco
 //! (`usbhid::with_disk`), i lettori FAT ed exFAT (`haiku-fatfs`), NTFS (`haiku-ntfs`), ext (`haiku-ext`),
 //! Btrfs e XFS (`haiku-linuxfs`), HFS+ e APFS (`haiku-macfs`), e l'albero dei file.
-//! Si scrive solo su richiesta di chi usa la scrivania (`volume`): alla prima modifica il volume si
-//! riapre in scrittura (FAT16, FAT32, exFAT, ext4, HFS+; NTFS no, vedi `sa_scrivere`), se il disco non è protetto e il volume è
-//! in ordine; se no resta in sola lettura. Le chiavette si collegano e si staccano a macchina accesa: di una nuova si leggono
+//! La scrivania le legge soltanto; scrive solo il servizio dei file (`apri` e gli altri, in fondo),
+//! su FAT32, exFAT, NTFS, ext e HFS+ sani. Le chiavette si collegano e si staccano a macchina accesa: di una nuova si leggono
 //! nomi e misure, una cartella per giro; il contenuto di un file solo quando lo si apre o lo si
 //! copia (`fetch`). Come l'ingresso, solo dal core 0.
 use alloc::boxed::Box;
@@ -12,9 +11,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use haiku_desk::fs::{mins_of, Fs, Id, VolOp, ESISTE};
+use haiku_desk::fs::{mins_of, Fs, Id};
+use haiku_desk::servizio::Modo;
 use haiku_fatfs::{parts, read_from, volumes, Blocks, Date, Disk, Entry, Error, Volume};
-use haiku_vol::{Error as VErr, Fs as Vfs, Why};
+use haiku_vol::Fs as Vfs;
 
 /// Voci mostrate al massimo per chiavetta, e cartelle una dentro l'altra.
 const MAX_ENTRIES: usize = 2000;
@@ -46,57 +46,48 @@ impl Blocks for Src {
     }
 }
 
-impl Src {
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
-        match crate::usbhid::with_disk(self.id, |hc, m| m.write(hc, lba, buf)) {
-            Some(Ok(())) => Ok(()),
-            _ => Err(Error::Io),
-        }
-    }
-    fn flush(&mut self) -> Result<(), Error> {
-        match crate::usbhid::with_disk(self.id, |hc, m| m.flush(hc)) {
-            Some(Ok(())) => Ok(()),
-            _ => Err(Error::Io),
-        }
-    }
-}
-
-/// Una partizione, a byte. Le scritture attaccate si uniscono e partono insieme: a uno svuotamento, o
-/// quando se ne fa una altrove. L'ordine tra scritture staccate resta quello di chi scrive.
+/// Una partizione. Senza `rw` non c'è modo di scriverci. Le scritture attaccate si uniscono e partono
+/// insieme: a uno svuotamento, o quando se ne fa una altrove. L'ordine tra scritture staccate resta
+/// quello di chi scrive.
 struct Part {
     src: Src,
     at: u64,
     len: u64,
-    /// Se si può scrivere: aprire un volume per guardarlo non deve cambiarlo (ext ripassa il giornale).
-    scrive: bool,
+    rw: bool,
     /// In attesa: da dove, e i byte.
     coda: (u64, Vec<u8>),
 }
 
+/// Quanto aspetta al massimo in `Part::coda`.
 const CODA: usize = 1 << 20;
 
 impl Part {
-    /// Settori interi intorno a `off..off + n`: il primo, e quanti byte prima di `off`.
+    /// I settori interi intorno a `off..off + n`: il primo, i byte prima di `off`, e lo spazio per tutti.
     fn intorno(&self, off: u64, n: usize) -> (u64, usize, Vec<u8>) {
         let (ss, at) = (self.src.sector as u64, self.at + off);
         let tot = (at + n as u64).div_ceil(ss) - at / ss;
         (at / ss, (at % ss) as usize, alloc::vec![0u8; (tot * ss) as usize])
     }
 
-    fn spingi(&mut self) -> Result<(), VErr> {
+    fn spingi(&mut self) -> Result<(), haiku_vol::Error> {
         if self.coda.1.is_empty() {
             return Ok(());
         }
-        let (off, dati) = core::mem::take(&mut self.coda);
-        let io = |_| VErr::Io;
+        let (off, data) = core::mem::take(&mut self.coda);
         let ss = self.src.sector as u64;
-        if (self.at + off) % ss == 0 && dati.len() as u64 % ss == 0 {
-            return self.src.write((self.at + off) / ss, &dati).map_err(io);
+        let (first, all) = if (self.at + off) % ss == 0 && data.len() as u64 % ss == 0 {
+            ((self.at + off) / ss, data)
+        } else {
+            // Un settore toccato a metà si rilegge.
+            let (first, k, mut all) = self.intorno(off, data.len());
+            Blocks::read(&mut self.src, first, &mut all).map_err(|_| haiku_vol::Error::Io)?;
+            all[k..k + data.len()].copy_from_slice(&data);
+            (first, all)
+        };
+        match crate::usbhid::with_disk(self.src.id, |hc, m| m.write(hc, first, &all)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(haiku_vol::Error::Io),
         }
-        let (lba, k, mut all) = self.intorno(off, dati.len());
-        Blocks::read(&mut self.src, lba, &mut all).map_err(io)?;
-        all[k..k + dati.len()].copy_from_slice(&dati);
-        self.src.write(lba, &all).map_err(io)
     }
 }
 
@@ -104,24 +95,24 @@ impl haiku_vol::Disk for Part {
     fn len(&self) -> u64 {
         self.len
     }
-    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), VErr> {
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), haiku_vol::Error> {
         if off.checked_add(buf.len() as u64).is_none_or(|e| e > self.len) {
-            return Err(VErr::Io);
+            return Err(haiku_vol::Error::Io);
         }
         if off < self.coda.0 + self.coda.1.len() as u64 && self.coda.0 < off + buf.len() as u64 {
             self.spingi()?;
         }
-        let (lba, k, mut all) = self.intorno(off, buf.len());
-        Blocks::read(&mut self.src, lba, &mut all).map_err(|_| VErr::Io)?;
+        let (first, k, mut all) = self.intorno(off, buf.len());
+        Blocks::read(&mut self.src, first, &mut all).map_err(|_| haiku_vol::Error::Io)?;
         buf.copy_from_slice(&all[k..k + buf.len()]);
         Ok(())
     }
-    fn write(&mut self, off: u64, data: &[u8]) -> Result<(), VErr> {
-        if !self.scrive {
-            return Err(VErr::ReadOnly(Why::NotYet));
+    fn write(&mut self, off: u64, data: &[u8]) -> Result<(), haiku_vol::Error> {
+        if !self.rw {
+            return Err(haiku_vol::Error::ReadOnly(haiku_vol::Why::NotYet));
         }
         if off.checked_add(data.len() as u64).is_none_or(|e| e > self.len) {
-            return Err(VErr::Io);
+            return Err(haiku_vol::Error::Io);
         }
         if off != self.coda.0 + self.coda.1.len() as u64 || self.coda.1.len() + data.len() > CODA {
             self.spingi()?;
@@ -130,122 +121,67 @@ impl haiku_vol::Disk for Part {
         self.coda.1.extend_from_slice(data);
         Ok(())
     }
-    fn flush(&mut self) -> Result<(), VErr> {
+    /// Ciò che è in coda, poi la memoria del disco: tutto sul supporto quando torna.
+    fn flush(&mut self) -> Result<(), haiku_vol::Error> {
         self.spingi()?;
-        self.src.flush().map_err(|_| VErr::Io)
-    }
-}
-
-/// I formati che la scrivania scrive. NTFS no: quando la libreria rifiuta una modifica può non riuscire
-/// ad annullarla, e il volume resta da controllare (`fatfs/tests/modello.rs`).
-fn sa_scrivere(i: &haiku_vol::Info) -> bool {
-    i.read_only.is_none() && i.kind != "NTFS"
-}
-
-/// Un volume aperto. FAT ed ext vogliono sapere che ora è.
-enum Aperto {
-    Fat(haiku_fatfs::Vol<Part>),
-    Ext(haiku_ext::Ext<Part>),
-    Altro(Box<dyn Vfs>),
-}
-
-impl Aperto {
-    fn vfs(&mut self) -> &mut dyn Vfs {
-        match self {
-            Aperto::Fat(v) => v,
-            Aperto::Ext(v) => v,
-            Aperto::Altro(v) => &mut **v,
+        match crate::usbhid::with_disk(self.src.id, |hc, m| m.flush(hc)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(haiku_vol::Error::Io),
         }
     }
+}
 
-    fn adesso(&mut self) {
-        match self {
-            Aperto::Fat(v) => {
-                let (y, mo, d, h, mi, s) = crate::rtc::datetime();
-                v.stamp = (y.clamp(1980, 2107) - 1980) << 25 | mo << 21 | d << 16 | h << 11 | mi << 5 | s / 2;
-            }
-            Aperto::Ext(v) => v.now = crate::rtc::unix() as u32,
-            Aperto::Altro(_) => {}
-        }
-    }
+fn boxed<T: Vfs + 'static, E>(r: Result<T, E>) -> Option<Box<dyn Vfs>> {
+    r.ok().map(|v| Box::new(v) as Box<dyn Vfs>)
 }
 
 /// Il primo lettore che riconosce la partizione.
-fn open_other(part: &dyn Fn() -> Part) -> Option<Aperto> {
-    fn boxed<T: Vfs + 'static, E>(r: Result<T, E>) -> Option<Aperto> {
-        r.ok().map(|v| Aperto::Altro(Box::new(v)))
-    }
+fn open_other(part: &dyn Fn() -> Part) -> Option<Box<dyn Vfs>> {
     boxed(haiku_ntfs::Ntfs::open(part()))
-        .or_else(|| haiku_ext::Ext::open(part()).ok().map(Aperto::Ext))
+        .or_else(|| boxed(haiku_ext::Ext::open(part())))
         .or_else(|| boxed(haiku_linuxfs::btrfs::Btrfs::open(part())))
         .or_else(|| boxed(haiku_linuxfs::xfs::Xfs::open(part())))
         .or_else(|| boxed(haiku_macfs::Hfs::open(part())))
         .or_else(|| boxed(haiku_macfs::Apfs::open(part())))
 }
 
-/// Un volume mostrato.
-struct Mostrato {
-    node: Id,
-    at: u64,
-    len: u64,
-    /// Il lettore dei FAT: per i nomi e i contenuti non serve la tabella in memoria.
-    fat: Option<Volume>,
-    /// Aperto per leggere (non i FAT) o, dopo la prima modifica, per scrivere.
-    aperto: Option<Aperto>,
-    scrive: bool,
-    /// Non si può scrivere: lo si dice alla scrivania al prossimo giro.
-    guasto: bool,
-}
-
-impl Mostrato {
-    fn part(&self, src: &Src, scrive: bool) -> Part {
-        Part { src: Src { id: src.id, sector: src.sector, sectors: src.sectors }, at: self.at, len: self.len, scrive, coda: (0, Vec::new()) }
-    }
-
-    /// Per leggere, anche dopo una scrittura andata male.
-    fn legge(&mut self, src: &Src) -> Result<&mut dyn Vfs, &'static str> {
-        if self.aperto.is_none() {
-            self.aperto = open_other(&|| self.part(src, false));
-        }
-        self.aperto.as_mut().map(Aperto::vfs).ok_or("File rovinato")
-    }
-
-    /// Per scrivere: la prima volta il volume si riapre, si controlla ed ext ripassa il suo giornale.
-    fn per_scrivere(&mut self, src: &Src) -> Result<&mut dyn Vfs, VErr> {
-        if !self.scrive {
-            if crate::mem::heap_free() < SPARE + self.fat.map_or(0, |v| v.clusters() as usize * 13) {
-                return Err(VErr::Unsupported("Memoria insufficiente"));
-            }
-            self.aperto = None;
-            let mut a = match self.fat {
-                Some(_) => Aperto::Fat(haiku_fatfs::Vol::open(self.part(src, true))?),
-                None => open_other(&|| self.part(src, true)).ok_or(VErr::Corrupt)?,
-            };
-            if let Some(w) = a.vfs().info()?.read_only {
-                return Err(VErr::ReadOnly(w));
-            }
-            (self.aperto, self.scrive) = (Some(a), true);
-        }
-        let a = self.aperto.as_mut().ok_or(VErr::Io)?;
-        a.adesso();
-        Ok(a.vfs())
-    }
+/// Come `open_other`, per il servizio: c'è anche FAT, e Btrfs, XFS e APFS non si aprono in scrittura.
+fn open_volume(part: &dyn Fn() -> Part) -> Option<Box<dyn Vfs>> {
+    boxed(haiku_fatfs::Vol::open(part()))
+        .or_else(|| boxed(haiku_ntfs::Ntfs::open(part())))
+        .or_else(|| boxed(haiku_ext::Ext::open(part())))
+        .or_else(|| boxed(haiku_macfs::Hfs::open(part())))
+        .or_else(|| if part().rw { None } else { open_other(part) })
 }
 
 /// Dove sta un file mostrato.
 enum At {
     Fat(Volume, Entry),
-    /// Numero del volume in `Usb::vols`, percorso e byte.
+    /// Numero del volume in `Usb::others`, percorso e byte.
     Path(usize, String, u64),
+}
+
+/// Un volume mostrato: dove sta, e il lettore (o scrittore) aperto quando serve.
+struct Slot {
+    at: u64,
+    len: u64,
+    view: Option<Box<dyn Vfs>>,
+    /// `view` può scrivere: aperta alla prima modifica, poi legge anche.
+    rw: bool,
+    free: Option<(u64, u64)>,
 }
 
 /// Una chiavetta collegata.
 struct Usb {
-    vols: Vec<Mostrato>,
+    vols: Vec<Slot>,
     /// Cartelle dei volumi non FAT da leggere.
     paths: VecDeque<(usize, String, Id, u8)>,
     disk: Disk<Src>,
+    /// Le cartelle dei suoi volumi, e i loro nomi (uno per `vols`).
+    roots: Vec<Id>,
     names: Vec<String>,
+    /// Espulsa: non si rimonta finché non si stacca.
+    ejected: bool,
     /// Cartelle da leggere: volume, voce, nodo della scrivania, profondità.
     todo: VecDeque<(Volume, Entry, Id, u8)>,
     files: usize,
@@ -255,26 +191,29 @@ struct Usb {
     /// Partizioni già guardate, avviso già dato.
     open: bool,
     told: bool,
-    /// Il disco si lascia scrivere.
-    scrive: bool,
-    /// Chi la usa l'ha espulsa.
-    espulsa: bool,
 }
 
 struct State {
     usbs: Vec<Usb>,
-    /// Dischi da non guardare: misura di settore che non si sa leggere, o espulsi.
+    /// Dischi con una misura di settore che non si sa leggere.
     odd: Vec<u32>,
-    /// Ultimo controllo delle copie da riportare.
-    visto: u64,
     /// I file mostrati, con il numero del loro disco: il posto è il numero che la scrivania dà a
     /// `fetch`. Quelli di una chiavetta staccata diventano `None`; i posti non si riusano.
     files: Vec<Option<(u32, At)>>,
     /// Dove sta su disco l'ultimo file FAT letto a pezzi (numero, tratti).
     map: (u64, Vec<(u64, u64)>),
+    /// I file aperti dal servizio (la maniglia è il posto).
+    open: Vec<Option<Open>>,
+    error: &'static str,
 }
 
-static mut STATE: State = State { usbs: Vec::new(), odd: Vec::new(), visto: 0, files: Vec::new(), map: (u64::MAX, Vec::new()) };
+impl State {
+    const fn new() -> State {
+        State { usbs: Vec::new(), odd: Vec::new(), files: Vec::new(), map: (u64::MAX, Vec::new()), open: Vec::new(), error: "" }
+    }
+}
+
+static mut STATE: State = State::new();
 
 fn state() -> &'static mut State {
     // SAFETY: solo il ciclo della scrivania (core 0) arriva qui, e nessuno tiene il riferimento
@@ -336,7 +275,7 @@ fn fetch_at(h: u64, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
             }
             read_from(&mut u.disk, &s.map.1, at, out).map_err(err)
         }
-        At::Path(k, path, _) => match u.vols[*k].legge(&u.disk.blocks)?.read(path, at, out) {
+        At::Path(k, path, _) => match u.view(*k).ok_or("La chiavetta non risponde")?.read(path, at, out) {
             Ok(n) if n == out.len() => Ok(()),
             Err(haiku_vol::Error::Io) => Err("La chiavetta non risponde"),
             _ => Err("File rovinato"),
@@ -364,7 +303,7 @@ fn load(h: u64) -> Result<Vec<u8>, &'static str> {
         })?,
         At::Path(k, path, _) => {
             let mut b = alloc::vec![0u8; size as usize];
-            match u.vols[*k].legge(&u.disk.blocks)?.read(path, 0, &mut b) {
+            match u.view(*k).ok_or("La chiavetta non risponde")?.read(path, 0, &mut b) {
                 Ok(n) if n == b.len() => b,
                 Err(haiku_vol::Error::Io) => return Err("La chiavetta non risponde"),
                 Err(haiku_vol::Error::Unsupported(_)) => return Err("File compresso o cifrato: non si legge ancora"),
@@ -381,129 +320,11 @@ fn load(h: u64) -> Result<Vec<u8>, &'static str> {
     Ok(b)
 }
 
-fn dire(e: VErr) -> &'static str {
-    match e {
-        VErr::Io => "La chiavetta non risponde",
-        VErr::Full => "La chiavetta è piena",
-        VErr::Exists | VErr::IsDir => ESISTE,
-        VErr::NotFound | VErr::NotDir => "Sulla chiavetta non c'è più",
-        VErr::NotEmpty => "La cartella non è vuota",
-        VErr::Name => "Nome non valido per questa chiavetta",
-        VErr::Busy => "La chiavetta è occupata",
-        VErr::Unsupported("Memoria insufficiente") => "Memoria insufficiente",
-        VErr::ReadOnly(Why::Dirty) | VErr::Corrupt | VErr::Format => "La chiavetta non è in ordine: si può solo leggere",
-        VErr::ReadOnly(_) => "Il volume è in sola lettura",
-        VErr::Unsupported(_) => "Questa chiavetta non lo permette",
-    }
-}
-
-/// La voce FAT di `path`, com'è adesso sul disco.
-fn voce(d: &mut Disk<Src>, v: &Volume, path: &[String]) -> Result<Entry, Error> {
-    path.iter().try_fold(v.root(), |e, n| v.list(d, &e)?.into_iter().find(|c| c.name == *n).ok_or(Error::Corrupt))
-}
-
-/// Un'operazione chiesta dalla scrivania sul volume `node`. Rende il numero per `fetch` (`Write`).
-fn volume(node: Id, path: &[String], op: VolOp) -> Result<u64, &'static str> {
-    let s = state();
-    let via = "La chiavetta non c'è più";
-    let u = s.usbs.iter_mut().find(|u| u.vols.iter().any(|v| v.node == node)).ok_or(via)?;
-    if matches!(op, VolOp::Eject) {
-        // Ogni operazione ha già svuotato la cache: qui solo la conferma.
-        u.disk.blocks.flush().map_err(|_| "La chiavetta non risponde")?;
-        u.espulsa = true;
-        return Ok(0);
-    }
-    let k = u.vols.iter().position(|v| v.node == node).ok_or(via)?;
-    let (disk, w) = (&mut u.disk, &mut u.vols[k]);
-    let intero = |p: &[String]| p.iter().fold(String::new(), |a, n| a + "/" + n);
-    let p = intero(path);
-    let r = w.per_scrivere(&disk.blocks).and_then(|v| match &op {
-        VolOp::New(b) => {
-            let h = v.create(&p, false, Some(b.len() as u64))?;
-            let r = v.append(h, b);
-            let fine = v.close(h, r.is_ok());
-            r.and(fine)
-        }
-        VolOp::Write(b) => v.write(&p, b),
-        VolOp::Mkdir => v.mkdir(&p),
-        VolOp::Remove => togli(v, &p, 0),
-        VolOp::Rename(to) => {
-            // NTFS ed ext4 sostituirebbero ciò che c'è: qui no, nemmeno se cambiano solo le maiuscole.
-            let (n, su) = to.split_last().ok_or(VErr::Name)?;
-            let (vecchio, casa) = path.split_last().ok_or(VErr::Name)?;
-            let su = if su.is_empty() { "/".into() } else { intero(su) };
-            let casa = if casa.is_empty() { "/".into() } else { intero(casa) };
-            if v.list(&su)?.iter().any(|e| e.name.to_lowercase() == n.to_lowercase() && !(su == casa && e.name == *vecchio)) {
-                return Err(VErr::Exists);
-            }
-            v.rename(&p, &intero(to))
-        }
-        VolOp::Eject => Ok(()),
-    });
-    // Il lettore dei FAT e i tratti ricordati sono di prima della scrittura.
-    disk.changed();
-    s.map.0 = u64::MAX;
-    if let Err(e) = r {
-        // Quello che c'è davvero sul disco non è più certo: alla prossima si riapre e si controlla.
-        if matches!(e, VErr::Io | VErr::Corrupt) {
-            (w.aperto, w.scrive) = (None, false);
-        }
-        w.guasto |= matches!(e, VErr::Corrupt | VErr::ReadOnly(_));
-        say(&format!("[usb] scrittura non riuscita ({e:?})"));
-        return Err(dire(e));
-    }
-    let id = disk.blocks.id;
-    match op {
-        VolOp::New(b) | VolOp::Write(b) => {
-            let f = match w.fat {
-                Some(v) => At::Fat(v, voce(disk, &v, path).map_err(|_| "La chiavetta non risponde")?),
-                None => At::Path(k, p, b.len() as u64),
-            };
-            s.files.push(Some((id, f)));
-            Ok(s.files.len() as u64 - 1)
-        }
-        VolOp::Rename(to) => {
-            // Chi si legge per percorso segue il nome nuovo, suo o di una cartella sopra.
-            let to = intero(to);
-            for f in s.files.iter_mut().flatten().filter(|f| f.0 == id) {
-                if let At::Path(n, q, _) = &mut f.1 {
-                    if let Some(resto) = q.strip_prefix(p.as_str()).filter(|r| *n == k && (r.is_empty() || r.starts_with('/'))) {
-                        *q = format!("{to}{resto}");
-                    }
-                }
-            }
-            Ok(0)
-        }
-        _ => Ok(0),
-    }
-}
-
-/// Toglie una voce con tutto quello che contiene, anche i file nascosti.
-fn togli(v: &mut dyn Vfs, path: &str, depth: u8) -> Result<(), VErr> {
-    match v.remove(path) {
-        Err(VErr::NotEmpty) if depth < 2 * MAX_DEPTH => {
-            for c in v.list(path)? {
-                togli(v, &format!("{path}/{}", c.name), depth + 1)?;
-            }
-            v.remove(path)
-        }
-        r => r,
-    }
-}
-
 /// Un'altra persona alla scrivania (i nodi di prima sono già stati tolti): si ricomincia.
 pub fn reset(fs: &mut Fs) {
-    *state() = State { usbs: Vec::new(), odd: Vec::new(), visto: 0, files: Vec::new(), map: (u64::MAX, Vec::new()) };
+    *state() = State::new();
     fs.fetch = Some(fetch);
     fs.fetch_at = Some(fetch_at);
-    fs.volume = Some(volume);
-}
-
-/// Una copia cambiata torna sulla chiavetta. Un avviso solo se non riesce.
-fn riporta(fs: &mut Fs, now: u32) -> Option<Option<(String, String)>> {
-    let (name, r) = fs.riporta(false, now)?;
-    say(&format!("[usb] riportato {name}: {r:?}"));
-    Some(r.err().map(|e| ("Non salvato sulla chiavetta".into(), format!("{name}: {}. La copia in Download è aggiornata.", haiku_desk::lang::tr(e)))))
 }
 
 /// Un passo per giro: una chiavetta staccata o nuova, le sue partizioni, o una cartella. Rende il
@@ -511,46 +332,46 @@ fn riporta(fs: &mut Fs, now: u32) -> Option<Option<(String, String)>> {
 pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
     let s = state();
     let here = crate::usbhid::disks();
-    if let Some(k) = s.usbs.iter().position(|u| here.iter().all(|h| h.0 != u.disk.blocks.id)) {
-        let u = s.usbs.remove(k);
-        u.smonta(fs);
-        for f in s.files.iter_mut().filter(|f| f.as_ref().is_some_and(|f| f.0 == u.disk.blocks.id)) {
+    let gone = |u: &Usb| here.iter().all(|h| h.0 != u.disk.blocks.id);
+    // Staccata, o espulsa con le cartelle ancora in mostra.
+    if let Some(k) = s.usbs.iter().position(|u| gone(u) || u.ejected && !u.roots.is_empty()) {
+        let detached = gone(&s.usbs[k]);
+        let id = s.usbs[k].disk.blocks.id;
+        let roots = core::mem::take(&mut s.usbs[k].roots);
+        for r in roots {
+            if fs.exists(r) {
+                fs.remove(r);
+            }
+        }
+        for f in s.files.iter_mut().filter(|f| f.as_ref().is_some_and(|f| f.0 == id)) {
             *f = None;
         }
-        let names = u.names.join(", ");
-        say(&format!("[usb] staccata la chiavetta {names}"));
-        return u.told.then(|| (format!("Chiavetta staccata: {names}"), "Le copie in Download restano.".into()));
-    }
-    if let Some(k) = s.usbs.iter().position(|u| u.espulsa) {
-        let u = s.usbs.remove(k);
-        u.smonta(fs);
-        s.odd.push(u.disk.blocks.id);
-        s.files.iter_mut().filter(|f| f.as_ref().is_some_and(|f| f.0 == u.disk.blocks.id)).for_each(|f| *f = None);
-        let names = u.names.join(", ");
-        say(&format!("[usb] espulsa la chiavetta {names}"));
-        return Some(("Chiavetta espulsa".into(), format!("Ora puoi staccare {names}.")));
-    }
-    for w in s.usbs.iter_mut().flat_map(|u| &mut u.vols).filter(|w| w.guasto) {
-        w.guasto = false;
-        fs.solo_leggere(w.node);
-    }
-    let t = crate::timer::now_us();
-    if t > s.visto + 2_000_000 {
-        s.visto = t;
-        // Qui dentro si passa da `volume`, che usa lo stesso stato: `s` si riprende dopo.
-        if let Some(r) = riporta(fs, now) {
-            return r;
+        let writing = s.open.iter().flatten().any(|o| o.id == id && o.w.is_some());
+        for o in s.open.iter_mut().filter(|o| o.as_ref().is_some_and(|o| o.id == id)) {
+            *o = None;
         }
+        let u = &s.usbs[k];
+        let names = u.names.join(", ");
+        let (told, ejected) = (u.told, u.ejected);
+        if detached {
+            s.usbs.remove(k);
+            say(&format!("[usb] staccata la chiavetta {names}"));
+            if writing {
+                return Some((format!("Chiavetta staccata durante la copia: {names}"), "Il file a metà non c'è, il resto è com'era.".into()));
+            }
+            return (told && !ejected).then(|| (format!("Chiavetta staccata: {names}"), "Le copie in Download restano.".into()));
+        }
+        say(&format!("[usb] espulsa la chiavetta {names}"));
+        return Some((format!("Puoi staccare la chiavetta: {names}"), "Per rivederla, staccala e ricollegala.".into()));
     }
-    let s = state();
     if let Some(&(id, sector, sectors)) = here.iter().find(|h| !s.odd.contains(&h.0) && s.usbs.iter().all(|u| u.disk.blocks.id != h.0)) {
         match Disk::new(Src { id, sector, sectors }) {
-            Some(disk) => s.usbs.push(Usb { vols: Vec::new(), paths: VecDeque::new(), disk, names: Vec::new(), todo: VecDeque::new(), files: 0, dirs: 0, cut: false, open: false, told: false, scrive: false, espulsa: false }),
+            Some(disk) => s.usbs.push(Usb::new(disk)),
             None => s.odd.push(id),
         }
         return None;
     }
-    let u = s.usbs.iter_mut().find(|u| !u.told)?;
+    let u = s.usbs.iter_mut().find(|u| !u.told && !u.ejected)?;
     if !u.open {
         u.open = true;
         u.partitions(fs, now);
@@ -565,34 +386,75 @@ pub fn step(fs: &mut Fs, now: u32) -> Option<(String, String)> {
         return None;
     }
     u.told = true;
-    for w in &u.vols {
-        fs.raccogli(w.node);
-    }
     if u.names.is_empty() {
         return Some(("Chiavetta non leggibile".into(), "Si leggono i formati di Windows, Linux e Mac non cifrati. Non è stata modificata.".into()));
     }
     let names = u.names.join(", ");
     say(&format!("[usb] chiavetta {names}: {} file e {} cartelle{}", u.files, u.dirs, if u.cut { ", elenco incompleto" } else { "" }));
-    let si = u.vols.iter().any(|w| !fs.read_only(w.node));
-    let body = format!("{} file{}. Si aprono come copie in Download{}.{}", u.files, if si { "" } else { ", in sola lettura" }, if si { ", e le modifiche tornano qui" } else { "" }, if u.cut { " Elenco incompleto: troppe voci o cartelle illeggibili." } else { "" });
+    let rw = u.roots.iter().any(|&r| fs.si_scrive(r));
+    let body = format!("{} file{}{}", u.files, if rw { ". Prima di staccarla: Espelli." } else { ", in sola lettura. Si aprono come copie in Download." }, if u.cut { " Elenco incompleto: troppe voci o cartelle illeggibili." } else { "" });
     if cfg!(feature = "usb-test") {
-        let (id, node) = (u.disk.blocks.id, u.vols[0].node);
+        let (id, names, roots) = (u.disk.blocks.id, u.names.clone(), u.roots.clone());
         sums(id);
-        prova(fs, node, &names, now);
+        for (n, r) in names.iter().zip(roots) {
+            speed_test(fs, n, r);
+            write_test(n);
+            file_test(fs, n, r);
+        }
     }
     Some((format!("Chiavetta: {names}"), body))
 }
 
 impl Usb {
-    fn smonta(&self, fs: &mut Fs) {
-        for w in self.vols.iter().filter(|w| fs.exists(w.node)).map(|w| w.node).collect::<Vec<_>>() {
-            fs.remove(w);
+    fn new(disk: Disk<Src>) -> Usb {
+        Usb { vols: Vec::new(), paths: VecDeque::new(), disk, roots: Vec::new(), names: Vec::new(), todo: VecDeque::new(), files: 0, dirs: 0, cut: false, open: false, told: false, ejected: false }
+    }
+
+    /// Un'istanza del volume `k` per scrivere o leggere.
+    fn open_slot(&self, k: usize, rw: bool) -> Option<Box<dyn Vfs>> {
+        let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
+        let (at, len) = (self.vols[k].at, self.vols[k].len);
+        open_volume(&|| Part { src: Src { id, sector, sectors }, at, len, rw, coda: (0, Vec::new()) })
+    }
+
+    fn view(&mut self, k: usize) -> Option<&mut Box<dyn Vfs>> {
+        if self.vols[k].view.is_none() {
+            self.vols[k].view = self.open_slot(k, false);
         }
+        self.vols[k].view.as_mut()
+    }
+
+    /// Il volume `k` pronto a cambiare. Dopo, ciò che si era letto del disco va riletto.
+    fn writer(&mut self, k: usize) -> Result<&mut Box<dyn Vfs>, &'static str> {
+        if !self.vols[k].rw {
+            let mut v = self.open_slot(k, true).ok_or("La chiavetta non risponde")?;
+            if let Some(why) = v.info().map_err(reason)?.read_only {
+                return Err(reason(haiku_vol::Error::ReadOnly(why)));
+            }
+            (self.vols[k].view, self.vols[k].rw) = (Some(v), true);
+        }
+        self.vols[k].free = None;
+        let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
+        self.disk = Disk::new(Src { id, sector, sectors }).ok_or("La chiavetta non risponde")?;
+        self.vols[k].view.as_mut().ok_or("La chiavetta non risponde")
+    }
+
+    /// Cartella del volume appena montata: File ci scrive, o sa perché no.
+    fn writability(&mut self, fs: &mut Fs, node: Id) {
+        let k = self.vols.len() - 1;
+        // L'interruttore della chiavetta: una domanda sola (MODE SENSE), non scrive niente.
+        if !crate::usbhid::with_disk(self.disk.blocks.id, |hc, m| m.enable_write(hc)).unwrap_or(false) {
+            return fs.montato(node, Some("La chiavetta è protetta dalla scrittura"));
+        }
+        let why = match self.view(k).map(|v| v.info()) {
+            Some(Ok(i)) if matches!(i.kind, "Btrfs" | "XFS" | "APFS") => Some("Questo formato si legge soltanto"),
+            Some(Ok(i)) => i.read_only.map(|w| reason(haiku_vol::Error::ReadOnly(w))),
+            _ => Some("Questo formato si legge soltanto"),
+        };
+        fs.montato(node, why);
     }
 
     fn partitions(&mut self, fs: &mut Fs, now: u32) {
-        // Solo una domanda al disco (MODE SENSE): non scrive niente.
-        self.scrive = crate::usbhid::with_disk(self.disk.blocks.id, |hc, m| m.enable_write(hc)).unwrap_or(false);
         let vols = match volumes(&mut self.disk) {
             Ok(v) => v,
             Err(e) => return say(&format!("[usb] chiavetta: partizioni non lette ({e:?})")),
@@ -606,9 +468,13 @@ impl Usb {
                 }
             };
             let label = v.label(&mut self.disk).ok().flatten().unwrap_or_else(|| "Chiavetta USB".into());
-            // FAT12 si legge soltanto. Il resto lo dice il controllo, alla prima scrittura.
-            let node = self.mostra(fs, &label, (v.kind.name(), v.bytes), v.kind != haiku_fatfs::Kind::Fat12, now);
-            self.vols.push(Mostrato { node, at: v.start, len: v.bytes, fat: Some(v), aperto: None, scrive: false, guasto: false });
+            let node = fs.mount(&label, now);
+            let label = fs.display_name(node);
+            say(&format!("[usb] volume {} ({}, {} MB) in sola lettura", label, v.kind.name(), v.bytes >> 20));
+            self.names.push(label);
+            self.roots.push(node);
+            self.vols.push(Slot { at: v.start, len: v.bytes, view: None, rw: false, free: None });
+            self.writability(fs, node);
             self.todo.push_back((v, v.root(), node, 0));
         }
         self.other_volumes(fs, now);
@@ -621,28 +487,23 @@ impl Usb {
     fn other_volumes(&mut self, fs: &mut Fs, now: u32) {
         let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
         for (at, len) in parts(&mut self.disk).unwrap_or_default() {
-            let part = || Part { src: Src { id, sector, sectors }, at, len, scrive: false, coda: (0, Vec::new()) };
+            let part = || Part { src: Src { id, sector, sectors }, at, len, rw: false, coda: (0, Vec::new()) };
             let Some(mut v) = open_other(&part) else { continue };
-            let Ok(info) = v.vfs().info() else { continue };
+            let Ok(info) = v.info() else { continue };
             let label = if info.label.is_empty() { info.kind } else { &info.label };
-            let node = self.mostra(fs, label, (info.kind, info.total), sa_scrivere(&info), now);
+            let node = fs.mount(label, now);
+            let label = fs.display_name(node);
+            say(&format!("[usb] volume {} ({}, {} MB) in sola lettura", label, info.kind, info.total >> 20));
+            self.names.push(label);
+            self.roots.push(node);
             self.paths.push_back((self.vols.len(), String::new(), node, 0));
-            self.vols.push(Mostrato { node, at, len, fat: None, aperto: Some(v), scrive: false, guasto: false });
+            self.vols.push(Slot { at, len, view: Some(v), rw: false, free: None });
+            self.writability(fs, node);
         }
     }
 
-    /// Mette il volume in File, con l'etichetta ripulita.
-    fn mostra(&mut self, fs: &mut Fs, label: &str, (kind, bytes): (&str, u64), sa_scrivere: bool, now: u32) -> Id {
-        let scrive = self.scrive && sa_scrivere;
-        let node = fs.mount(label, scrive, now);
-        let label = fs.display_name(node);
-        say(&format!("[usb] volume {} ({}, {} MB) {}", label, kind, bytes >> 20, if scrive { "in lettura e scrittura" } else { "in sola lettura" }));
-        self.names.push(label);
-        node
-    }
-
     fn path(&mut self, fs: &mut Fs, files: &mut Vec<Option<(u32, At)>>, (k, dir, node, depth): (usize, String, Id, u8)) {
-        let Ok(list) = self.vols[k].legge(&self.disk.blocks).and_then(|v| v.list(if dir.is_empty() { "/" } else { &dir }).map_err(dire)) else {
+        let Some(Ok(list)) = self.view(k).map(|v| v.list(if dir.is_empty() { "/" } else { &dir })) else {
             self.cut = true;
             return;
         };
@@ -700,6 +561,308 @@ impl Usb {
     }
 }
 
+/// Il bit che dice «questa maniglia è di una chiavetta» (docs/servizio-file.md).
+pub const MANIGLIA: u64 = 1 << 62;
+
+/// Cartelle una dentro l'altra che `togli` percorre.
+const DEEP: u8 = 32;
+
+/// Un file aperto dal servizio.
+struct Open {
+    id: u32,
+    k: usize,
+    path: String,
+    /// Misura del file letto, o byte scritti finora.
+    len: u64,
+    /// La scrittura in corso (una sola per volume: la seconda risponde `Busy`).
+    w: Option<u64>,
+}
+
+/// La frase per la persona.
+fn reason(e: haiku_vol::Error) -> &'static str {
+    use haiku_vol::{Error as E, Why};
+    match e {
+        E::Io => "La chiavetta è stata staccata o non risponde",
+        E::Full => "La chiavetta è piena",
+        E::Exists => "Sulla chiavetta c'è già un elemento con questo nome",
+        E::Name => "La chiavetta non accetta questo nome",
+        E::Busy => "La chiavetta sta già scrivendo un file",
+        E::NotFound => "Sulla chiavetta non c'è più",
+        E::ReadOnly(Why::Dirty) => "In sola lettura: non è stata espulsa bene, va controllata da Dischi",
+        E::ReadOnly(Why::Hibernated) => "In sola lettura: Windows è ibernato",
+        E::ReadOnly(Why::Encrypted) => "In sola lettura: è cifrata",
+        E::ReadOnly(_) => "La chiavetta si può solo leggere",
+        E::Unsupported(_) => "Sulla chiavetta questo non si può fare",
+        _ => "La chiavetta è rovinata: controllala da Dischi",
+    }
+}
+
+fn failed<T>(why: &'static str) -> Result<T, &'static str> {
+    state().error = why;
+    if cfg!(feature = "usb-test") {
+        say(&format!("[usb] errore: {why}"));
+    }
+    Err(why)
+}
+
+/// `volume:/percorso`: la chiavetta, il numero del volume e il percorso `/…`.
+fn place(path: &str) -> Option<(&'static mut Usb, usize, String)> {
+    let (volume, rest) = path.split_once(":/")?;
+    if !rest.is_empty() && rest.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return None;
+    }
+    let u = state().usbs.iter_mut().find(|u| !u.ejected && u.names.iter().any(|n| n == volume))?;
+    let k = u.names.iter().position(|n| n == volume)?;
+    Some((u, k, format!("/{rest}")))
+}
+
+/// La voce di `path` nella sua cartella.
+fn entry(v: &mut Box<dyn Vfs>, path: &str) -> Result<haiku_vol::Entry, haiku_vol::Error> {
+    let (dir, name) = path.rsplit_once('/').ok_or(haiku_vol::Error::NotFound)?;
+    v.list(if dir.is_empty() { "/" } else { dir })?.into_iter().find(|e| e.name == name).ok_or(haiku_vol::Error::NotFound)
+}
+
+/// In lettura, in un file nuovo o al posto di uno che c'è. La cartella deve esistere; `modifica`
+/// sulle chiavette non c'è.
+pub fn apri(path: &str, modo: Modo) -> Option<u64> {
+    let r = (|| {
+        let (u, k, path) = place(path).ok_or("La chiavetta non c'è più")?;
+        if modo == Modo::Modifica || path == "/" {
+            return Err("Sulla chiavetta questo non si può fare");
+        }
+        let id = u.disk.blocks.id;
+        let (len, w) = if modo == Modo::Leggi {
+            let e = entry(u.view(k).ok_or("La chiavetta non risponde")?, &path).map_err(reason)?;
+            (e.size, None)
+        } else {
+            (0, Some(u.writer(k)?.create(&path, modo == Modo::Sostituisci, None).map_err(reason)?))
+        };
+        Ok(Open { id, k, path, len, w })
+    })();
+    let s = state();
+    match r {
+        Ok(o) => {
+            let h = s.open.iter().position(Option::is_none).unwrap_or_else(|| {
+                s.open.push(None);
+                s.open.len() - 1
+            });
+            s.open[h] = Some(o);
+            Some(MANIGLIA | h as u64)
+        }
+        Err(why) => {
+            s.error = why;
+            None
+        }
+    }
+}
+
+/// Il file aperto `h` e il volume dove sta.
+fn opened(h: u64) -> Option<(&'static mut Open, &'static mut Box<dyn Vfs>)> {
+    let s = state();
+    let o = s.open.get_mut((h & !MANIGLIA) as usize)?.as_mut()?;
+    let u = s.usbs.iter_mut().find(|u| u.disk.blocks.id == o.id)?;
+    let v = u.view(o.k)?;
+    Some((o, v))
+}
+
+pub fn leggi(h: u64, off: u64, buf: &mut [u8]) -> Option<usize> {
+    let (o, v) = opened(h)?;
+    let n = (buf.len() as u64).min(1 << 20).min(o.len.saturating_sub(off)) as usize;
+    if o.w.is_some() || n == 0 {
+        return o.w.is_none().then_some(0);
+    }
+    v.read(&o.path, off, &mut buf[..n]).ok()
+}
+
+pub fn scrivi(h: u64, off: u64, data: &[u8]) -> bool {
+    if cfg!(feature = "usb-test") && off == 1 << 20 {
+        say("[usb] copia al primo MB");
+    }
+    let r = match opened(h) {
+        Some((o, v)) => match o.w.filter(|_| off == o.len && data.len() <= 1 << 20) {
+            Some(w) => v.append(w, data).map(|()| o.len += data.len() as u64).map_err(reason),
+            None => Err("Sulla chiavetta questo non si può fare"),
+        },
+        None => Err("La chiavetta è stata staccata o non risponde"),
+    };
+    r.or_else(failed::<()>).is_ok()
+}
+
+pub fn misura(h: u64) -> Option<u64> {
+    state().open.get((h & !MANIGLIA) as usize)?.as_ref().map(|o| o.len)
+}
+
+pub fn chiudi(h: u64, keep: bool) -> bool {
+    let r = opened(h).map(|(o, v)| o.w.map_or(Ok(()), |w| v.close(w, keep).map_err(reason)));
+    if let Some(o) = state().open.get_mut((h & !MANIGLIA) as usize) {
+        *o = None;
+    }
+    r.unwrap_or(Err("La chiavetta è stata staccata o non risponde")).or_else(failed::<()>).is_ok()
+}
+
+pub fn cartella(path: &str) -> Result<(), &'static str> {
+    let Some((u, k, path)) = place(path) else { return failed("La chiavetta non c'è più") };
+    u.writer(k)?.mkdir(&path).map_err(reason).or_else(failed)
+}
+
+/// Dentro lo stesso volume.
+pub fn rinomina(from: &str, to: &str) -> Result<(), &'static str> {
+    let (Some((u, k, from)), Some((w, l, to))) = (place(from), place(to).map(|p| (p.0.disk.blocks.id, p.1, p.2))) else {
+        return failed("La chiavetta non c'è più");
+    };
+    let id = u.disk.blocks.id;
+    if (id, k) != (w, l) || from == "/" {
+        return failed("Sulla chiavetta questo non si può fare");
+    }
+    let v = u.writer(k)?;
+    // ext sostituirebbe ciò che c'è, come Unix; File non vede i nomi nascosti né quelli oltre il limite.
+    if from != to && entry(v, &to).is_ok() {
+        return failed(reason(haiku_vol::Error::Exists));
+    }
+    v.rename(&from, &to).map_err(reason).or_else(failed)?;
+    // I file già mostrati si leggono dal posto nuovo.
+    for f in state().files.iter_mut().flatten().filter(|f| f.0 == id) {
+        if let At::Path(j, p, _) = &mut f.1 {
+            if *j == k {
+                if let Some(rest) = p.strip_prefix(&from[..]).filter(|r| r.is_empty() || r.starts_with('/')) {
+                    *p = format!("{to}{rest}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wipe(v: &mut Box<dyn Vfs>, path: &str, deep: u8) -> Result<(), haiku_vol::Error> {
+    if entry(v, path)?.is_dir {
+        if deep == 0 {
+            return Err(haiku_vol::Error::Unsupported("cartelle troppo in fondo"));
+        }
+        for e in v.list(path)? {
+            wipe(v, &format!("{path}/{}", e.name), deep - 1)?;
+        }
+    }
+    v.remove(path)
+}
+
+/// File, o cartella con tutto quello che contiene.
+pub fn togli(path: &str) -> Result<(), &'static str> {
+    let Some((u, k, path)) = place(path).filter(|p| p.2 != "/") else { return failed("La chiavetta non c'è più") };
+    wipe(u.writer(k)?, &path, DEEP).map_err(reason).or_else(failed)
+}
+
+/// Il numero con cui la scrivania legge un file appena scritto.
+pub fn voce(path: &str) -> Option<u64> {
+    let (u, k, path) = place(path)?;
+    let size = entry(u.view(k)?, &path).ok()?.size;
+    let files = &mut state().files;
+    files.push(Some((u.disk.blocks.id, At::Path(k, path, size))));
+    Some(files.len() as u64 - 1)
+}
+
+/// Ogni scrittura è già sul supporto: si chiudono i volumi e la chiavetta sparisce.
+pub fn espelli(volume: &str) -> bool {
+    let s = state();
+    let Some(u) = s.usbs.iter_mut().find(|u| u.names.iter().any(|n| volume.strip_suffix(':') == Some(n))) else { return false };
+    if s.open.iter().flatten().any(|o| o.id == u.disk.blocks.id && o.w.is_some()) {
+        return false;
+    }
+    u.vols.iter_mut().for_each(|v| v.view = None);
+    u.ejected = true;
+    true
+}
+
+pub fn errore() -> &'static str {
+    state().error
+}
+
+/// (liberi, totali) del volume `<volume>:`.
+pub fn spazio(volume: &str) -> Option<(u64, u64)> {
+    let (u, k, _) = place(&format!("{volume}/"))?;
+    if u.vols[k].free.is_none() {
+        u.vols[k].free = u.view(k)?.info().ok().map(|i| (i.free, i.total));
+    }
+    u.vols[k].free
+}
+
+/// Prova in QEMU: un file di 100 000 byte in due pezzi, riletto; lo script poi controlla il disco.
+fn write_test(volume: &str) {
+    if !["Chiavetta è", "WINDOWS", "LINUX", "MELA", "BTR"].contains(&volume) {
+        return;
+    }
+    let s = crate::kfs::SERVIZIO;
+    let path = format!("{volume}:/scritto.bin");
+    let data: Vec<u8> = (0..100_000u32).map(|i| (i / 512 + 1) as u8).collect();
+    let ok = (s.apri)(&path, Modo::Nuovo).is_some_and(|h| {
+        let ok = (s.scrivi)(h, 0, &data[..60_001]) && (s.scrivi)(h, 60_001, &data[60_001..]);
+        (s.chiudi)(h, ok) && ok
+    });
+    let back = ok
+        && (s.apri)(&path, Modo::Leggi).is_some_and(|h| {
+            let mut got = alloc::vec![0u8; data.len()];
+            let same = (s.leggi)(h, 0, &mut got) == Some(data.len()) && got == data;
+            (s.chiudi)(h, false) && same
+        });
+    say(&format!("[usb] scrittura {volume}: {}", if back { "fatta" } else { "rifiutata" }));
+}
+
+/// Prova in QEMU (scripts/test-usb-scrivi.sh): 8 MB in pezzi da 256 KB come li manda File, tre volte; poi
+/// il motivo di una chiavetta protetta.
+fn speed_test(fs: &Fs, volume: &str, root: Id) {
+    if volume == "PROTETTA" {
+        return say(&format!("[usb] protetta: {}", if fs.si_scrive(root) { "si scrive" } else { fs.perche(root) }));
+    }
+    if volume != "VELOCE" {
+        return;
+    }
+    let (s, us) = (crate::kfs::SERVIZIO, crate::timer::now_us);
+    let data: Vec<u8> = (0..8u32 << 20).map(|i| (i >> 9).wrapping_mul(7) as u8 ^ i as u8).collect();
+    for k in 1..=3 {
+        let path = format!("VELOCE:/{k}.bin");
+        let t = us();
+        let ok = (s.apri)(&path, Modo::Nuovo).is_some_and(|h| {
+            let ok = data.chunks(256 << 10).enumerate().all(|(i, b)| (s.scrivi)(h, (i as u64) << 18, b));
+            (s.chiudi)(h, ok) && ok
+        });
+        let scritto = us() - t;
+        let mut got = alloc::vec![0u8; data.len()];
+        let t = us();
+        let letto = (s.apri)(&path, Modo::Leggi).is_some_and(|h| {
+            let ok = got.chunks_mut(256 << 10).enumerate().all(|(i, b)| (s.leggi)(h, (i as u64) << 18, b) == Some(b.len()));
+            (s.chiudi)(h, false) && ok
+        });
+        let mbs = |us: u64| data.len() as u64 / us.max(1);
+        say(&format!("[usb] velocita' {k}: {}, scrittura {} MB/s, lettura {} MB/s", if ok && letto && got == data { "uguale" } else { "ERRORE" }, mbs(scritto), mbs(us() - t)));
+    }
+}
+
+/// Prova in QEMU di ciò che fa File, e su LINUX una copia grossa durante la quale lo script stacca.
+fn file_test(fs: &mut Fs, volume: &str, root: Id) {
+    if !["Chiavetta è", "WINDOWS", "LINUX", "MELA"].contains(&volume) {
+        return;
+    }
+    let text = haiku_desk::fs::Kind::Text("copiato da File\n".into());
+    let done = (|| {
+        let d = fs.nuova_cartella(root, "Nuova", 0)?;
+        fs.rename(d, "Foto 2")?;
+        let src = fs.add(fs.downloads, "nota.txt", text, 16, 0);
+        let c = fs.copy_to(src, d, 0)?;
+        fs.arriva(c)?;
+        let t = fs.nuovo_file(root, "via.txt", 0)?;
+        fs.togli(t)
+    })();
+    say(&format!("[usb] da File {volume}: {}", done.err().unwrap_or("fatto")));
+    if volume == "Chiavetta è" {
+        say(&format!("[usb] Espelli: {}", fs.espelli(root).err().unwrap_or("fatto")));
+    }
+    if volume == "LINUX" {
+        let big = haiku_desk::fs::Kind::Text("x".repeat(20 << 20));
+        let src = fs.add(fs.downloads, "grossa.txt", big, 20 << 20, 0);
+        let r = fs.copy_to(src, root, 0);
+        say(&format!("[usb] copia in corso: {}", r.err().unwrap_or("avviata")));
+    }
+}
+
 /// Prova in QEMU (scripts/test-usb-file.sh): legge ogni file come farebbe la scrivania.
 fn sums(id: u32) {
     for h in 0..state().files.len() {
@@ -710,64 +873,4 @@ fn sums(id: u32) {
             Err(e) => say(&format!("[usb] non letto {name}: {e}")),
         }
     }
-}
-
-/// Prova di scrittura in QEMU (scripts/test-usb-scrivi.sh), con le stesse chiamate di File. Solo sulle
-/// chiavette dai nomi fatti per questo: SCRIVI (tutto il giro, poi si espelle) e STRAPPO (scrive finché
-/// non la staccano).
-fn prova(fs: &mut Fs, v: Id, name: &str, now: u32) {
-    let big = |k: usize| (0..8usize << 20).map(|i| (i >> 9).wrapping_mul(k + 7) as u8 ^ i as u8).collect::<Vec<u8>>();
-    match name {
-        "SCRIVI" if fs.lookup(v, "Prova").is_none() => {
-            let r = giro(fs, v, &big(0), now);
-            say(&format!("[usb] prova di scrittura: {r:?}"));
-        }
-        "STRAPPO" if fs.lookup(v, "strappo.bin").is_none() => {
-            let Ok(f) = fs.crea(v, "strappo.bin", Some(big(0)), now) else { return say("[usb] strappo: non scrive") };
-            say("[usb] strappo: scrivo finche' non mi staccano");
-            for k in 1..200 {
-                if let Err(e) = fs.riscrivi(f, &big(k), now) {
-                    return say(&format!("[usb] strappo: fermato alla scrittura {k}: {e}"));
-                }
-            }
-            say("[usb] strappo: nessuno mi ha staccato");
-        }
-        "PROTETTA" => say(&format!("[usb] prova su protetta: {:?}", fs.crea(v, "x", None, now))),
-        _ => {}
-    }
-}
-
-fn giro(fs: &mut Fs, v: Id, big: &[u8], now: u32) -> Result<(), &'static str> {
-    let dir = fs.crea(v, "Prova", None, now)?;
-    let us = crate::timer::now_us;
-    // Prima la preparazione (bitmap, controllo): non conta nella velocità.
-    let t = us();
-    let f = fs.crea(dir, "Un file grande.bin", Some(big.to_vec()), now)?;
-    let scritto = us() - t;
-    let t = us();
-    let letto = fs.leggi(f).ok_or("non si rilegge")?;
-    let dt = us() - t;
-    if letto != big {
-        return Err("riletto diverso");
-    }
-    let mbs = |us: u64| big.len() as u64 / us.max(1);
-    say(&format!("[usb] velocita' su {} MB: scrittura {} MB/s, lettura {} MB/s", big.len() >> 20, mbs(scritto), mbs(dt)));
-    // Dalla scrivania alla chiavetta, un nome accentato, una riscrittura piu' corta.
-    let doc = fs.add(fs.docs, "Perché no.txt", haiku_desk::fs::Kind::Text("dalla scrivania\n".into()), 16, now);
-    fs.copy_to(doc, dir, now)?;
-    fs.trash_it(doc)?;
-    let t = fs.crea(v, "testo.txt", Some(b"prima versione, lunga".to_vec()), now)?;
-    fs.riscrivi(t, b"seconda\n", now)?;
-    fs.rename(t, "Testo rinominato.txt")?;
-    fs.move_to(t, dir)?;
-    // Buttato e ripreso; buttato e svuotato.
-    let via = fs.crea(v, "via.txt", Some(b"via".to_vec()), now)?;
-    fs.trash_it(via)?;
-    fs.restore(via);
-    fs.rename(via, "ripreso.txt")?;
-    let addio = fs.crea(v, "Addio", None, now)?;
-    fs.crea(addio, "dentro.txt", Some(b"dentro".to_vec()), now)?;
-    fs.trash_it(addio)?;
-    fs.empty_trash();
-    fs.espelli(v, now)
 }

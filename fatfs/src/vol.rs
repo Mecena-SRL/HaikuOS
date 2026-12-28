@@ -50,9 +50,8 @@ pub fn read_from<B: Blocks>(d: &mut Disk<B>, map: &[(u64, u64)], mut at: u64, ou
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub kind: Kind,
-    /// Byte del volume.
+    /// Byte del volume, e dove comincia sul disco.
     pub bytes: u64,
-    /// Primo byte del volume sul disco.
     pub start: u64,
     /// Inizio della FAT e dell'area dei cluster, in byte dall'inizio del disco.
     pub(crate) fat: u64,
@@ -70,11 +69,6 @@ pub(crate) enum Root {
 }
 
 impl Volume {
-    /// Quanti cluster ha: `Vol` tiene la loro tabella in memoria.
-    pub fn clusters(&self) -> u32 {
-        self.clusters
-    }
-
     /// Legge il settore di avvio del volume che sta in `len` byte da `base`.
     pub fn mount<B: Blocks>(d: &mut Disk<B>, base: u64, len: u64) -> Result<Volume, Error> {
         let mut b = [0u8; 512];

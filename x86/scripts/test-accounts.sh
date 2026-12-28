@@ -11,8 +11,8 @@ rm -f build/kintsugi.img && truncate -s 64M build/kintsugi.img
 UI=scripts/qemu-ui.py
 python3 $UI build/serial-acc1.log "wait:utenti salvati in /Library/Accounts" key:ret \
   "wait:/Users/admin creata e cifrata" "wait:[ok] accesso: admin" "wait:cassaforte nella casa cifrata" sleep:2 \
-  key:meta_l+spc sleep:3 type:impostazioni key:ret sleep:8 \
-  key:down key:down key:down key:down key:down key:down key:down sleep:3 type:segreta1 key:ret \
+  key:meta_l+spc sleep:3 type:impostazioni key:ret sleep:8 key:esc sleep:4 type:persone sleep:3 key:ret sleep:4 \
+  type:segreta1 key:ret \
   "wait:utenti salvati in /Library/Accounts" "wait:casa di admin aperta, chiave di recupero nuova" sleep:4 \
   shot:build/shot-recupero.ppm key:ret "wait:[ok] accesso: admin"
 python3 $UI build/serial-acc2.log "wait:utenti caricati da /Library/Accounts" "wait:scrivania pronta" sleep:3 \

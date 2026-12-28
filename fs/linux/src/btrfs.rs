@@ -3,7 +3,7 @@
 mod format;
 pub use format::format;
 
-use crate::{bytes, crc32c, le, load, parts, R};
+use crate::{bytes, crc32c, le, load, parts, Over, R};
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -61,11 +61,12 @@ fn chunk(k: Key, b: &[u8]) -> R<Chunk> {
     Ok(Chunk { at: k.2, len, phys: (0..n).map(|i| le(b, 48 + i * 32 + 8, 8)).collect() })
 }
 
-/// Un albero: indirizzo logico e livello della radice.
+/// Un albero: indirizzo logico, livello e generazione della radice.
 #[derive(Clone, Copy)]
 struct Root {
     at: u64,
     level: u8,
+    gen: u64,
 }
 
 struct Vol<D: Disk> {
@@ -99,14 +100,16 @@ impl<D: Disk> Vol<D> {
         Ok(())
     }
 
-    /// La copia `i` di un blocco d'albero è integra e sta dove dice.
-    fn copy(&mut self, at: u64, level: u8, i: usize) -> R<Vec<u8>> {
+    /// La copia `i` di un blocco d'albero è integra, sta dove dice ed è quella attesa (una copia
+    /// vecchia ha il checksum giusto ma la generazione no).
+    fn copy(&mut self, r: Root, i: usize) -> R<(u64, Vec<u8>)> {
+        let Root { at, level, gen } = r;
         let (c, o) = self.phys(at, self.nodesize as u64)?;
         let p = c.phys.get(i).and_then(|p| p.checked_add(o)).ok_or(Error::Corrupt)?;
         let b = load(&mut self.disk, p, self.nodesize)?;
         let n = le(&b, 96, 4) as usize;
         let max = (self.nodesize - HDR) / if level == 0 { 25 } else { 33 };
-        if !sum_ok(&b) || b[32..48] != self.fsid || le(&b, 48, 8) != at || b[100] != level || level > 7 || n > max {
+        if !sum_ok(&b) || b[32..48] != self.fsid || le(&b, 48, 8) != at || le(&b, 80, 8) != gen || b[100] != level || level > 7 || n > max {
             return Err(Error::Corrupt);
         }
         // Chiavi strettamente crescenti: nessun blocco si visita due volte.
@@ -114,21 +117,20 @@ impl<D: Disk> Vol<D> {
         if (1..n).any(|i| key(&b, HDR + (i - 1) * size) >= key(&b, HDR + i * size)) {
             return Err(Error::Corrupt);
         }
-        Ok(b)
+        Ok((p, b))
     }
 
-    fn node(&mut self, at: u64, level: u8) -> R<Vec<u8>> {
-        let first = self.copy(at, level, 0);
-        match first {
-            Ok(b) => Ok(b),
-            Err(e) => self.copy(at, level, 1).map_err(|_| e),
+    fn node(&mut self, r: Root) -> R<Vec<u8>> {
+        match self.copy(r, 0) {
+            Ok(b) => Ok(b.1),
+            Err(e) => self.copy(r, 1).map(|b| b.1).map_err(|_| e),
         }
     }
 
     /// Figlio `i` di un nodo: la sua prima chiave deve essere quella scritta nel padre.
     fn child(&mut self, b: &[u8], i: usize) -> R<Vec<u8>> {
         let p = HDR + i * 33;
-        let c = self.node(le(b, p + 17, 8), b[100] - 1)?;
+        let c = self.node(Root { at: le(b, p + 17, 8), level: b[100] - 1, gen: le(b, p + 25, 8) })?;
         if le(&c, 96, 4) == 0 || key(&c, HDR) != key(b, p) {
             return Err(Error::Corrupt);
         }
@@ -137,7 +139,7 @@ impl<D: Disk> Vol<D> {
 
     /// Le voci con chiave in `lo..=hi`, in ordine; `f` torna `false` per fermarsi.
     fn scan(&mut self, root: Root, lo: Key, hi: Key, f: &mut dyn FnMut(Key, &[u8]) -> R<bool>) -> R<()> {
-        let b = self.node(root.at, root.level)?;
+        let b = self.node(root)?;
         self.scan_in(&b, lo, hi, f).map(drop)
     }
 
@@ -172,7 +174,7 @@ impl<D: Disk> Vol<D> {
 
     /// L'ultima chiave `<= k`.
     fn floor(&mut self, root: Root, k: Key) -> R<Option<Key>> {
-        let mut b = self.node(root.at, root.level)?;
+        let mut b = self.node(root)?;
         loop {
             let size = if b[100] == 0 { 25 } else { 33 };
             let n = le(&b, 96, 4) as usize;
@@ -210,7 +212,54 @@ fn root_item(d: &[u8]) -> R<Root> {
     if d.len() < 239 {
         return Err(Error::Corrupt);
     }
-    Ok(Root { at: le(d, 176, 8), level: d[238] })
+    Ok(Root { at: le(d, 176, 8), level: d[238], gen: le(d, 160, 8) })
+}
+
+/// Le radici scritte nel superblocco: (albero delle radici, albero dei pezzi).
+fn sb_roots(sb: &[u8]) -> (Root, Root) {
+    (Root { at: le(sb, 0x50, 8), level: sb[0xC6], gen: le(sb, 72, 8) }, Root { at: le(sb, 0x58, 8), level: sb[0xC7], gen: le(sb, 0xA4, 8) })
+}
+
+/// La copia `i` del superblocco, se è integra e al suo posto.
+fn mirror<D: Disk>(disk: &mut D, i: usize) -> R<Option<Vec<u8>>> {
+    if SB_AT[i] + 4096 > disk.len() {
+        return Ok(None);
+    }
+    let c = load(disk, SB_AT[i], 4096)?;
+    Ok((sum_ok(&c) && bytes(&c, 64, 8) == MAGIC && le(&c, 48, 8) == SB_AT[i]).then_some(c))
+}
+
+/// Riporta `sb` al posto `i`.
+fn moved(sb: &[u8], i: usize) -> Vec<u8> {
+    let mut b = sb.to_vec();
+    b[48..56].copy_from_slice(&SB_AT[i].to_le_bytes());
+    let c = !crc32c(!0, &b[32..]);
+    b[..4].copy_from_slice(&c.to_le_bytes());
+    b
+}
+
+/// Il superblocco principale rifatto dalla copia più recente. Solo se il principale è ancora
+/// riconoscibile (firma o identificativo: un'altra formattazione li avrebbe cancellati), non
+/// dichiara una generazione più nuova della copia e la copia non ha un registro da rigiocare.
+fn rebuilt<D: Disk>(disk: &mut D) -> R<Option<Vec<u8>>> {
+    if disk.len() < SB_AT[0] + 4096 {
+        return Ok(None);
+    }
+    let old = load(disk, SB_AT[0], 4096)?;
+    let mut best: Option<Vec<u8>> = None;
+    for i in 1..SB_AT.len() {
+        if let Some(c) = mirror(disk, i)? {
+            if best.as_ref().is_none_or(|b| le(&c, 72, 8) > le(b, 72, 8)) {
+                best = Some(c);
+            }
+        }
+    }
+    Ok(best.and_then(|c| {
+        let magic = bytes(&old, 64, 8) == MAGIC;
+        let ours = magic || old[32..48] == c[32..48];
+        let newer = magic && le(&old, 72, 8) > le(&c, 72, 8);
+        (ours && !newer && le(&c, 0x60, 8) == 0).then(|| moved(&c, 0))
+    }))
 }
 
 /// Il superblocco principale, con checksum e geometria verificati.
@@ -247,7 +296,7 @@ fn open_vol<D: Disk>(mut disk: D) -> R<(Vol<D>, Vec<u8>)> {
     let id = if le(&sb, 0xBC, 8) & 0x400 != 0 { 0x23B } else { 32 };
     let mut fsid = [0; 16];
     fsid.copy_from_slice(&sb[id..id + 16]);
-    let mut v = Vol { disk, fsid, nodesize: le(&sb, 0x94, 4) as usize, chunks: Vec::new(), tree: Root { at: le(&sb, 0x50, 8), level: sb[0xC6] } };
+    let mut v = Vol { disk, fsid, nodesize: le(&sb, 0x94, 4) as usize, chunks: Vec::new(), tree: sb_roots(&sb).0 };
     // Prima i pezzi di sistema dal superblocco, con cui si legge l'albero dei pezzi.
     let sys = bytes(&sb, 0x32B, le(&sb, 0xA0, 4) as usize);
     let mut p = 0;
@@ -257,7 +306,7 @@ fn open_vol<D: Disk>(mut disk: D) -> R<(Vol<D>, Vec<u8>)> {
         v.chunks.push(chunk(k, bytes(sys, p + 17, n))?);
         p += 17 + n;
     }
-    let root = Root { at: le(&sb, 0x58, 8), level: sb[0xC7] };
+    let root = sb_roots(&sb).1;
     let mut all = Vec::new();
     v.scan(root, (0, CHUNK, 0), (u64::MAX, CHUNK, u64::MAX), &mut |k, d| {
         if k.1 == CHUNK {
@@ -434,46 +483,82 @@ impl<D: Disk> Fs for Btrfs<D> {
 /// Controlla superblocchi e ogni blocco d'albero (tutte le copie). Non scrive.
 /// I checksum dei dati non si controllano.
 pub fn check<D: Disk>(disk: &mut D) -> R<Report> {
+    run(disk, false)
+}
+
+/// Ripara solo ciò che ha una copia buona: superblocco principale, sue copie e copie dei blocchi
+/// d'albero. Se resta un solo guasto che non sa trattare non scrive niente. Non è `btrfs check
+/// --repair`: un blocco perso in tutte le copie, o i conti dello spazio, restano a Linux.
+pub fn repair<D: Disk>(disk: &mut D) -> R<Report> {
+    run(disk, true)
+}
+
+fn run<D: Disk>(disk: &mut D, fix: bool) -> R<Report> {
     let mut rep = Report::default();
+    let mut over = Over::new(disk);
+    if let Err(e) = superblock(&mut over) {
+        if !matches!(e, Error::Format | Error::Corrupt) {
+            return Err(e);
+        }
+        let Some(new) = rebuilt(&mut over)? else { return Err(e) };
+        over.patches.push((SB_AT[0], new));
+        rep.push("Superblocco principale guasto: si rifà da una copia.", true);
+    }
+    let patches = analyze(&mut over, &mut rep)?;
+    over.patches.extend(patches);
+    if fix && !rep.ok() && rep.problems.iter().all(|p| p.fixable) {
+        over.apply()?;
+    }
+    Ok(rep)
+}
+
+/// Cerca i guasti; torna le correzioni per quelli riparabili.
+fn analyze<D: Disk>(disk: &mut D, rep: &mut Report) -> R<Vec<(u64, Vec<u8>)>> {
+    let mut patches = Vec::new();
     let sb = superblock(disk)?;
+    let clean = le(&sb, 0x60, 8) == 0;
     for (i, &at) in SB_AT.iter().enumerate().skip(1) {
-        if at + 4096 <= disk.len() {
-            let c = load(disk, at, 4096)?;
-            if !sum_ok(&c) || bytes(&c, 64, 8) != MAGIC || le(&c, 48, 8) != at || c[32..48] != sb[32..48] {
-                rep.push(format!("La copia {i} del superblocco è guasta."), false);
-            }
+        if at + 4096 <= disk.len() && mirror(disk, i)?.is_none_or(|c| c[32..48] != sb[32..48]) {
+            rep.push(format!("La copia {i} del superblocco è guasta."), clean);
+            patches.push((at, moved(&sb, i)));
         }
     }
-    if le(&sb, 0x60, 8) != 0 {
+    if !clean {
         rep.push("Il volume non è stato chiuso bene (registro da rigiocare): smontalo da Linux.", false);
     }
     let (mut v, sb) = match open_vol(disk) {
         Ok(x) => x,
         Err(Error::Corrupt) => {
             rep.push("La mappa dello spazio (albero dei pezzi) è guasta.", false);
-            return Ok(rep);
+            return Ok(patches);
         }
         Err(e) => return Err(e),
     };
-    let mut todo: Vec<(u64, u64, Root)> = vec![
-        (ROOT_TREE, 0, v.tree),
-        (3, 0, Root { at: le(&sb, 0x58, 8), level: sb[0xC7] }),
-    ];
+    let mut todo: Vec<(u64, Root)> = vec![(ROOT_TREE, v.tree), (3, sb_roots(&sb).1)];
     let mut seen = BTreeSet::new();
-    while let Some((tree, _, r)) = todo.pop() {
-        // Albero in ampiezza: (indirizzo, livello, chiave attesa).
-        let mut blocks: Vec<(u64, u8, Option<Key>)> = vec![(r.at, r.level, None)];
-        while let Some((at, level, first)) = blocks.pop() {
+    while let Some((tree, r)) = todo.pop() {
+        // Albero in ampiezza: (blocco atteso, chiave attesa).
+        let mut blocks: Vec<(Root, Option<Key>)> = vec![(r, None)];
+        while let Some((r, first)) = blocks.pop() {
+            let (at, level) = (r.at, r.level);
             if !seen.insert(at) {
                 continue; // condiviso tra istantanee
             }
             let copies = v.phys(at, 1).map_or(1, |(c, _)| c.phys.len());
-            let mut good = None;
+            let (mut good, mut bad) = (None, Vec::new());
             for i in 0..copies {
-                match v.copy(at, level, i) {
-                    Ok(b) => good = Some(b),
+                match v.copy(r, i) {
+                    Ok(b) => good = Some(b.1),
                     Err(Error::Io) => return Err(Error::Io),
-                    Err(_) => rep.push(format!("Albero {tree}: blocco {at} guasto (copia {}).", i + 1), false),
+                    Err(_) => bad.push(i),
+                }
+            }
+            // Una copia guasta si riscrive da quella buona, se ce n'è una.
+            for i in bad {
+                rep.push(format!("Albero {tree}: blocco {at} guasto (copia {}).", i + 1), good.is_some() && clean);
+                let p = v.phys(at, v.nodesize as u64).ok().and_then(|(c, o)| c.phys.get(i)?.checked_add(o));
+                if let (Some(p), Some(b)) = (p, &good) {
+                    patches.push((p, b.clone()));
                 }
             }
             let Some(b) = good else { continue };
@@ -484,13 +569,14 @@ pub fn check<D: Disk>(disk: &mut D) -> R<Report> {
             for i in 0..n {
                 if level > 0 {
                     let p = HDR + i * 33;
-                    blocks.push((le(&b, p + 17, 8), level - 1, Some(key(&b, p))));
+                    let child = Root { at: le(&b, p + 17, 8), level: level - 1, gen: le(&b, p + 25, 8) };
+                    blocks.push((child, Some(key(&b, p))));
                 } else if tree == ROOT_TREE {
                     let p = HDR + i * 25;
                     let k = key(&b, p);
                     if k.1 == ROOT_ITEM {
                         match root_item(bytes(&b, HDR + le(&b, p + 17, 4) as usize, le(&b, p + 21, 4) as usize)) {
-                            Ok(r) => todo.push((k.0, k.2, r)),
+                            Ok(r) => todo.push((k.0, r)),
                             Err(_) => rep.push(format!("Albero {}: radice illeggibile.", k.0), false),
                         }
                     }
@@ -498,5 +584,5 @@ pub fn check<D: Disk>(disk: &mut D) -> R<Report> {
             }
         }
     }
-    Ok(rep)
+    Ok(patches)
 }

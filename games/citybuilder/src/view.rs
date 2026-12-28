@@ -1,6 +1,11 @@
 //! Rendering vettoriale: mappa isometrica di poligoni, edifici come figure vettoriali, HUD e menu
 //! con testo vettoriale (`gui::vfont`). Legge soltanto lo stato di `Game`; nessuna immagine di base.
 
+#[cfg(target_os = "none")]
+use crate::mate::Mate as _;
+use alloc::format;
+use alloc::string::ToString;
+use alloc::vec::Vec;
 use crate::menu::Screen;
 use crate::raster::{rgb, Frame, Rgb};
 use crate::{Building, Game, Terrain};
@@ -352,6 +357,17 @@ pub fn level_region(mw: usize, mh: usize, level: u8, x: usize, y: usize) -> (f32
     (x0, y0, x1, y1)
 }
 
+/// La casella della mappa sotto il punto (`px`, `py`) di una vista intera `w`×`h`.
+pub fn casella(g: &Game, w: usize, h: usize, px: f32, py: f32) -> Option<(usize, usize)> {
+    let (mw, mh) = (g.map.w as f32, g.map.h as f32);
+    let (wf, scene) = (w as f32, h as f32 - (h as f32 * 0.15).round());
+    let tw = (2.0 * wf / (mw + mh)).min(scene / ((mw + mh) / 4.0 + 0.6)) * 0.96;
+    let u = (px - wf / 2.0) / (tw / 2.0) + mw / 2.0 - mh / 2.0;
+    let v = (py - scene / 2.0) / (tw / 4.0) + (mw + mh) / 2.0;
+    let (x, y) = ((u + v) / 2.0, (v - u) / 2.0);
+    (x >= 0.0 && y >= 0.0 && x < mw && y < mh).then(|| (x as usize, y as usize))
+}
+
 /// Vista di una regione della mappa (in coordinate di tessera) riempita sullo schermo.
 /// Con `split` si disegna la suddivisione 2x2 della regione, con il conteggio per quadrante.
 pub fn render_region(
@@ -613,9 +629,11 @@ pub fn render_region(
     ];
     // Etichetta del livello, grande e su fondo scuro, leggibile a qualsiasi zoom.
     let px = (hf / 30.0) as i32;
-    let larghezza = nomi[livello as usize].chars().count() as i32 * px * 6 / 10 + 24;
-    f.fill(Rect::new(12, 12, larghezza, px * 2), Tok::T0);
-    f.text_px(24, 12 + px / 2, px, nomi[livello as usize], Tok::T3);
+    if livello > 0 {
+        let larghezza = nomi[livello as usize].chars().count() as i32 * px * 6 / 10 + 24;
+        f.fill(Rect::new(12, 12, larghezza, px * 2), Tok::T0);
+        f.text_px(24, 12 + px / 2, px, nomi[livello as usize], Tok::T3);
+    }
     hud_bar(&mut f, g, scene as i32, hud);
     f
 }
@@ -683,7 +701,19 @@ fn hud_bar(f: &mut Frame, g: &Game, top: i32, hud: f32) {
     let info = format!("TURNO {}   IA {}", g.turns, g.rival.citizens);
     let size = label_px;
     let adv = vfont::advance(size, &info);
+    f.fill(Rect::new(w - adv - 20, 4, adv + 16, size + 10), Tok::T0);
     vfont::draw_text(f, w - adv - 12, 8, size, &info, Tok::T2);
+}
+
+/// Il cartello di fine partita: esito e come ricominciare.
+pub fn cartello(f: &mut Frame, esito: &str) {
+    let scene = (f.h as f32 - (f.h as f32 * 0.15).round()) as usize;
+    f.dim_rows(0, scene);
+    let fs = ((f.h as f32 * 0.06).max(12.0)) as i32;
+    let p = Rect::new(f.w as i32 / 5, f.h as i32 / 4, f.w as i32 * 3 / 5, fs * 4);
+    f.fill(p, Tok::T0);
+    f.text_px(p.x + fs, p.y + fs / 2, fs, esito, Tok::A(1));
+    f.text_px(p.x + fs, p.y + fs * 2 + fs / 4, fs * 2 / 3, "Invio: nuova partita", Tok::T2);
 }
 
 /// Sovrappone il menu di avvio o di pausa: fondo scurito, pannello, titolo e voci (la prima selezionata).

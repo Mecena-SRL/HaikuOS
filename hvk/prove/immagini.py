@@ -14,7 +14,7 @@ GENERALE = vk.VK_IMAGE_LAYOUT_GENERAL
 
 COLORI = [f for f, (n, c) in vk.FORMATI.items() if n in (1, 2, 4, 8, 16) and 'BLOCK' not in f and 'PLANE' not in f and all(k in 'RGBA' and b < 64 for k, b, _ in c) and not c[0][2].endswith('SCALED')
           and all(x not in f for x in ('X6', 'X4', '420', '422', 'BOOL'))]
-FONDI = ['VK_FORMAT_D16_UNORM', 'VK_FORMAT_D32_SFLOAT', 'VK_FORMAT_S8_UINT', 'VK_FORMAT_D32_SFLOAT_S8_UINT', 'VK_FORMAT_D16_UNORM_S8_UINT']
+FONDI = ['VK_FORMAT_D16_UNORM', 'VK_FORMAT_X8_D24_UNORM_PACK32', 'VK_FORMAT_D32_SFLOAT', 'VK_FORMAT_S8_UINT', 'VK_FORMAT_D24_UNORM_S8_UINT', 'VK_FORMAT_D32_SFLOAT_S8_UINT', 'VK_FORMAT_D16_UNORM_S8_UINT']
 def aspetti(f): return [a for a, s in ((1, 'RGBA'), (2, 'D'), (4, 'S')) if any(c[0] in s for c in vk.FORMATI[f][1])]
 @lru_cache(None)
 def pezzo(f, a):
@@ -22,7 +22,7 @@ def pezzo(f, a):
     v, k = [], 0
     for c, b, n in vk.FORMATI[f][1]:
         if a == 1 or (c == 'D') == (a == 2): v.append((c, k, b, 'EFLOAT' if n == 'UFLOAT' and b == 9 else n)); k += b
-    return (vk.FORMATI[f][0] if a == 1 else k // 8), v
+    return (vk.FORMATI[f][0] if a == 1 else {24: 4}.get(k, k // 8)), v
 def genere(f, a=1): n = pezzo(f, a)[1][0][3]; return {'UINT': 'u', 'SINT': 'i'}.get(n, '')
 def bit(v, da, n):
     v = v.reshape(len(v), -1)
@@ -64,9 +64,9 @@ def finezza(f, a=1):
 
 TIPI = {'1D': (0, 0), '2D': (1, 1), '3D': (2, 2), 'Cube': (1, 3), '1DArray': (0, 4), '2DArray': (1, 5), 'CubeArray': (1, 6)}
 class Figura:
-    def __init__(s, r, d, f, tipo, uso, livelli=None, lato=None, righe=False):
+    def __init__(s, r, d, f, tipo, uso, livelli=None, lato=None, righe=False, lati=None):
         s.d, s.f, s.tipo = d, f, tipo; n = lato or r.choice([4, 9, 17, 40])
-        x, y, z = [r.randint(1, n) for _ in range(3)]; s.strati = 1
+        x, y, z = lati or [r.randint(1, n) for _ in range(3)]; s.strati = 1
         if tipo[:2] == '1D': y = 1
         if tipo[:2] != '3D': z = 1
         else: z = min(z, 7)
@@ -159,7 +159,7 @@ def cade_bene(u, lati, quanto):
     x = u * lati + quanto; return np.abs(x - np.round(x)) > 0.03
 def legge(r, d, i):
     ombra = r.random() < 0.2; tipo = r.choice(['1D', '2D', 'Cube', '1DArray', '2DArray', 'CubeArray'] if ombra else list(TIPI))
-    f = r.choice(FONDI[:2] if ombra else i.leggibili); a = aspetti(f)[0]; q = genere(f, a)
+    f = r.choice(FONDI[:3] if ombra else i.leggibili); a = aspetti(f)[0]; q = genere(f, a)
     m = Figura(r, d, f, tipo, U('SAMPLED', 'TRANSFER_DST')); m.carica(r, a)
     # La vista: alcuni livelli, alcuni strati, i colori girati.
     n = {'1D': 1, '2D': 2, '3D': 3, 'Cu': 3}[tipo[:2]]; cubo, fila = tipo[:4] == 'Cube', 'Array' in tipo
@@ -385,7 +385,7 @@ class Insieme:
         tutti = lambda *n, campo='optimalTilingFeatures': [f for f, v in p.items() if all(getattr(v, campo) & b(k) for v in v for k in n)]
         s.leggibili, s.lisci, s.scrivibili, s.stirabili, s.copiabili = tutti('SAMPLED_IMAGE'), tutti('SAMPLED_IMAGE_FILTER_LINEAR'), tutti('STORAGE_IMAGE'), tutti('BLIT_SRC', 'BLIT_DST'), tutti('TRANSFER_SRC', 'TRANSFER_DST')
         s.memorie, s.solo_leggibili, s.a_righe = tutti('STORAGE_TEXEL_BUFFER', campo='bufferFeatures'), tutti('UNIFORM_TEXEL_BUFFER', campo='bufferFeatures'), tutti('TRANSFER_SRC', 'TRANSFER_DST', campo='linearTilingFeatures')
-        s.leggibili = [f for f in s.leggibili if f not in FONDI[3:]]; s.tanti = [f for f in tutti('COLOR_ATTACHMENT', 'SAMPLED_IMAGE') if all(campioni(d, f) & 4 for d in schede)]
+        s.leggibili = [f for f in s.leggibili if f not in FONDI[4:]]; s.tanti = [f for f in tutti('COLOR_ATTACHMENT', 'SAMPLED_IMAGE') if all(campioni(d, f) & 4 for d in schede)]
 
 if __name__ == '__main__':
     seme, quante = int(sys.argv[1]), int(sys.argv[2]); solo = sys.argv[3:]

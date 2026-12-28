@@ -223,13 +223,13 @@ c! {
     fn connect(s: i32, a: *const u8, n: u32) -> i32 { let b = addr_in(a, n); call!(42, s, b.as_ptr(), n) as i32 }
     fn bind(s: i32, a: *const u8, n: u32) -> i32 { let b = addr_in(a, n); call!(49, s, b.as_ptr(), n) as i32 }
     fn listen(s: i32, n: i32) -> i32 { call!(50, s, n) as i32 }
-    fn accept(s: i32, a: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 128], 128u32); let r = call!(43, s, b.as_mut_ptr(), &mut k as *mut u32) as i32; if r >= 0 { addr_out(&b, k, a, n); } r }
+    fn accept(s: i32, a: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 128], 128u32); let r = thread::point(|| call!(43, s, b.as_mut_ptr(), &mut k as *mut u32) as i32); if r <= 0 { thread::pthread_testcancel(); } if r >= 0 { addr_out(&b, k, a, n); } r }
     fn getsockname(s: i32, a: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 128], 128u32); let r = call!(51, s, b.as_mut_ptr(), &mut k as *mut u32) as i32; if r >= 0 { addr_out(&b, k, a, n); } r }
     fn getpeername(s: i32, a: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 128], 128u32); let r = call!(52, s, b.as_mut_ptr(), &mut k as *mut u32) as i32; if r >= 0 { addr_out(&b, k, a, n); } r }
     fn shutdown(s: i32, h: i32) -> i32 { call!(48, s, h) as i32 }
     fn sendto(s: i32, b: *const u8, n: usize, f: i32, a: *const u8, k: u32) -> isize { let t = if a.is_null() { [0; 128] } else { addr_in(a, k) }; call!(44, s, b, n, flags(f), if a.is_null() { null() } else { t.as_ptr() }, k) }
     fn send(s: i32, b: *const u8, n: usize, f: i32) -> isize { sendto(s, b, n, f, null(), 0) }
-    fn recvfrom(s: i32, b: *mut u8, n: usize, f: i32, a: *mut u8, k: *mut u32) -> isize { let (mut t, mut m) = ([0; 128], 128u32); let r = call!(45, s, b, n, flags(f), t.as_mut_ptr(), &mut m as *mut u32); if r >= 0 { addr_out(&t, m, a, k); } r }
+    fn recvfrom(s: i32, b: *mut u8, n: usize, f: i32, a: *mut u8, k: *mut u32) -> isize { let (mut t, mut m) = ([0; 128], 128u32); let r = thread::point(|| call!(45, s, b, n, flags(f), t.as_mut_ptr(), &mut m as *mut u32)); if r <= 0 { thread::pthread_testcancel(); } if r >= 0 { addr_out(&t, m, a, k); } r }
     fn recv(s: i32, b: *mut u8, n: usize, f: i32) -> isize { recvfrom(s, b, n, f, null_mut(), null_mut()) }
     fn sendmsg(s: i32, m: *const u64, f: i32) -> isize {
         let (mut a, mut c) = (if *m == 0 { [0; 128] } else { addr_in(*m as *const u8, *m.add(1) as u32) }, [0; 34]);
@@ -274,8 +274,8 @@ c! {
     }
     fn sendfile(from: i32, to: i32, off: i64, n: *mut i64, _h: usize, _f: i32) -> i32 { let mut o = off; let r = call!(40, to, from, &mut o as *mut i64, if *n == 0 { 0x7FFF_F000 } else { *n }); *n = r.max(0) as i64; if r < 0 { -1 } else { 0 } }
 
-    fn poll(p: *mut u8, n: u32, ms: i32) -> i32 { call!(7, p, n, ms) as i32 }
-    fn select(n: i32, r: usize, w: usize, e: usize, t: *const i64) -> i32 { let k = if t.is_null() { [0; 2] } else { [*t, *(t.add(1) as *const i32) as i64] }; call!(23, n, r, w, e, if t.is_null() { null() } else { k.as_ptr() }) as i32 }
+    fn poll(p: *mut u8, n: u32, ms: i32) -> i32 { let r = thread::point(|| call!(7, p, n, ms) as i32); thread::pthread_testcancel(); r }
+    fn select(n: i32, r: usize, w: usize, e: usize, t: *const i64) -> i32 { let k = if t.is_null() { [0; 2] } else { [*t, *(t.add(1) as *const i32) as i64] }; let r = thread::point(|| call!(23, n, r, w, e, if t.is_null() { null() } else { k.as_ptr() }) as i32); thread::pthread_testcancel(); r }
     fn pselect(n: i32, r: usize, w: usize, e: usize, t: usize, m: *const u32) -> i32 { let s = if m.is_null() { 0 } else { sys::mask_linux(*m) }; let k = [if m.is_null() { 0 } else { &s as *const u64 as usize }, 8]; let mut t2 = if t == 0 { [0; 2] } else { *(t as *const [i64; 2]) }; call!(270, n, r, w, e, if t == 0 { null_mut() } else { t2.as_mut_ptr() }, k.as_ptr()) as i32 }
     fn __darwin_check_fd_set_overflow(n: i32, _s: usize, _u: i32) -> i32 { ((n as u32) < 1024) as i32 }
 
@@ -321,7 +321,8 @@ c! {
             while i < l.len() && k < max as usize {
                 let w = l[i];
                 i += 1;
-                if w.q != q || w.flags & 8 != 0 || !(w.aux == fd || w.aux < 0 && w.id == fd as usize) || bits & if w.kind == -2 { 0x1C } else { 0x2019 } == 0 { continue; }
+                // Un figlio finito lo dice il giro qui sopra: qui si sa solo che ce n'è uno.
+                if w.kind == -5 || w.q != q || w.flags & 8 != 0 || !(w.aux == fd || w.aux < 0 && w.id == fd as usize) || bits & if w.kind == -2 { 0x1C } else { 0x2019 } == 0 { continue; }
                 let mut n = 0i64;
                 match w.kind { -1 => { raw!(16, fd, 0x541B, &mut n as *mut i64); } -2 => n = 65536, -7 => { raw!(0, w.aux, &mut n as *mut i64, 8); } _ => { let mut v = 0u64; raw!(0, w.aux, &mut v as *mut u64, 8); } }
                 let end = if w.aux < 0 && bits & if w.kind == -1 { 0x2018 } else { 0x18 } != 0 { 0x8000 } else { 0 };

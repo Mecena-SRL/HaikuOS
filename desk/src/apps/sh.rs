@@ -518,8 +518,7 @@ pub fn bytes(fs: &Fs, f: Id) -> Option<Vec<u8>> {
     match &fs.node(f).kind {
         Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes().to_vec()),
         Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).map(|b| b.into_owned()),
-        // Su una chiavetta: si legge adesso.
-        _ => fs.leggi(f),
+        _ => None,
     }
 }
 
@@ -1185,9 +1184,6 @@ impl Sh {
                 guard(cx, i)?;
                 let mut all = if append { bytes(cx.fs, i).ok_or(format!("{p}: non si legge come testo"))? } else { Vec::new() };
                 all.extend(data);
-                if cx.fs.su_volume(i) {
-                    return cx.fs.riscrivi(i, &all, now).map_err(|e| format!("{p}: {e}"));
-                }
                 let n = cx.fs.node_mut(i);
                 (n.size, n.mtime) = (all.len() as u64, now);
                 n.kind = match (&n.kind, String::from_utf8(all)) {
@@ -1199,9 +1195,6 @@ impl Sh {
             None => {
                 let (d, n) = self.place(cx, p)?;
                 let size = data.len() as u64;
-                if cx.fs.su_volume(d) {
-                    return cx.fs.crea(d, n, Some(data), now).map(|_| ()).map_err(|e| format!("{p}: {e}"));
-                }
                 cx.fs.add(d, n, kind_for(n, data), size, now);
             }
         }
@@ -1267,7 +1260,7 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(self.at(cx, &n)?) } else { None };
         self.officina = Some(Officina::nuova(cx.fs, &n, file)?);
         Ok(true)
     }
@@ -1684,7 +1677,7 @@ impl Sh {
                                 Some(_) => return Err(format!("{p}: c'è già un file")),
                                 None => {
                                     guard(cx, at)?;
-                                    cx.fs.crea(at, part, None, now).map_err(|e| format!("{p}: {e}"))?
+                                    cx.fs.mkdir(at, part, now)
                                 }
                             };
                         }
@@ -1693,7 +1686,7 @@ impl Sh {
                         if cx.fs.lookup(d, n).is_some() {
                             return Err(format!("{p}: esiste già"));
                         }
-                        cx.fs.crea(d, n, None, now).map_err(|e| format!("{p}: {e}"))?;
+                        cx.fs.mkdir(d, n, now);
                     }
                 }
             }
@@ -1766,12 +1759,12 @@ impl Sh {
                         if cx.fs.node(src).parent == dir {
                             cx.fs.rename(src, &n).map_err(e)?;
                         } else {
-                            let c = cx.fs.move_to(src, dir).map_err(e)?;
-                            cx.fs.nomina(c, n).map_err(e)?;
+                            cx.fs.move_to(src, dir).map_err(e)?;
+                            cx.fs.node_mut(src).name = n;
                         }
                     } else {
                         let c = cx.fs.copy_to(src, dir, now).map_err(e)?;
-                        cx.fs.nomina(c, n).map_err(e)?;
+                        cx.fs.node_mut(c).name = n;
                     }
                 }
             }

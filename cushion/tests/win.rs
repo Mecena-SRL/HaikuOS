@@ -228,7 +228,7 @@ fn chiede() {
 #[test]
 fn ufficio() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-ufficio-x86_64.exe")], "", None, |_| {});
-    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
+    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42, misura 64 70, 42 0\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
 }
 
@@ -286,6 +286,78 @@ fn finestra() {
     assert_eq!(titolo, "Cliccato");
     let id = r.child(0, "finestra.txt").unwrap();
     assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ntasto 231\ncomando 7\nmisura 500 300\nchiusa\n");
+}
+
+/// Trascinare, provato da `apps/win/trascina.c`: file lasciati su chi riceve oggetti e su chi vuole solo i nomi, e una parola portata
+/// da una parte all'altra; poi si preme senza muoversi, e si rinuncia con Esc.
+#[test]
+fn trascina() {
+    let click = |x, y, down| Event::Button { x, y, which: 0, down };
+    let muove = |x, y| Event::Move { x, y };
+    let mut passi: std::collections::VecDeque<Vec<Event>> = [
+        vec![Event::Focus(true)],
+        vec![Event::Drop { x: 50, y: 60 }],
+        vec![Event::Drop { x: 250, y: 60 }],
+        vec![Event::Drop { x: 190, y: 60 }],
+        vec![muove(20, 20), click(20, 20, true)], vec![muove(40, 40)], vec![muove(60, 70)], vec![click(60, 70, false)],
+        vec![click(20, 20, true)], vec![click(20, 20, false)],
+        vec![click(20, 20, true)], vec![muove(40, 40)], vec![Event::Key { code: 27, char: 27, down: true, mods: 0 }], vec![click(40, 40, false)],
+        vec![Event::Close],
+    ].into();
+    let (mut r, mut calmo) = (Real::new(), 0);
+    let d = run(&mut r, "/tmp", &[&bin("win-trascina-x86_64.exe"), "/trascina.txt"], "", None, |s| {
+        let Some(w) = s.screen.windows.first().filter(|w| w.shown > 0) else { return };
+        calmo += 1;
+        if calmo < 100 { return; }
+        let id = w.id;
+        assert!(w.drops);
+        s.screen.dropped = vec!["/casa/uno.txt".into(), "/casa/due è.txt".into()];
+        passi.pop_front().into_iter().flatten().for_each(|e| s.screen.send(id, e));
+        calmo = 0;
+    });
+    assert_eq!((d.out.as_str(), d.code), ("", 0), "{} {}", d.err, d.missing);
+    let id = r.child(0, "trascina.txt").unwrap();
+    let t = String::from_utf8_lossy(&r.tree.borrow().data(id)).replace("\r\n", "\n");
+    let attesa = "0 80040101
+entra 50 60 con 1, si puo' 5
+lascia dopo 1: 15 C:\\casa\\uno.txt 17 C:\\casa\\due è.txt
+nomi in 49 59: 15 C:\\casa\\uno.txt 17 C:\\casa\\due è.txt
+entra 40 40 con 1, si puo' 3
+lascia dopo 2: «mela»
+portato 40100 1
+solo un clic
+entra 40 40 con 1, si puo' 3
+esce
+portato 40101 0
+";
+    assert_eq!(t, attesa);
+}
+
+/// Stampare, provato da `apps/win/stampa.c`: due pagine diventano un PDF; il lavoro lasciato a metà, niente.
+#[test]
+fn stampa() {
+    let (mut r, mut fatto) = (Real::new(), None);
+    let d = run(&mut r, "/tmp", &[&bin("win-stampa-x86_64.exe")], "", None, |s| if let Some(p) = s.screen.print.take() { assert!(fatto.replace(p).is_none()) });
+    assert_eq!(d.out.replace("\r\n", "\n"), "1 Stampa di HaikuOS
+1 1
+Stampa di HaikuOS, HAIKU:, foglio 9
+A4 A3 A5 Letter Legal 
+dialogo 1 100
+foglio 2480 x 3508, 300 per pollice, 210 x 297 mm, tipo 2
+prima: -1, 1 1
+fine pagina 1
+foglio 3508 x 2480, 300 per pollice, 297 x 210 mm, tipo 2
+1 1
+1 1 1
+-1
+", "{} {}", d.err, d.missing);
+    let (nome, pdf) = fatto.expect("il PDF");
+    assert_eq!(nome, "C:\\casa\\Prova.txt");
+    if let Ok(p) = std::env::var("FOTO") { std::fs::write(p + "/stampa.pdf", &pdf).unwrap(); }
+    let t = String::from_utf8_lossy(&pdf);
+    assert!(t.starts_with("%PDF-1.4") && t.contains("/Count 2/") && t.contains("/MediaBox[0 0 841.92 595.20]"));
+    // A strisce: 16 nella prima pagina, 11 nella seconda, dove il rosso ne tocca tre.
+    assert_eq!((t.matches("/DeviceGray").count(), t.matches("/DeviceRGB").count()), (24, 3));
 }
 
 /// Controlli e dialoghi, provati da `apps/win/controlli.c`: ogni passo è quello che farebbe una persona.

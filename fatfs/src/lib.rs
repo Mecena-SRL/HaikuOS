@@ -102,11 +102,6 @@ impl<B: Blocks> Disk<B> {
         self.blocks.sectors() * self.blocks.sector_size() as u64
     }
 
-    /// Butta la finestra: il disco è stato scritto per un'altra via (`Vol`).
-    pub fn changed(&mut self) {
-        self.at = None;
-    }
-
     pub(crate) fn read_at(&mut self, mut off: u64, mut out: &mut [u8]) -> Result<(), Error> {
         let ss = self.blocks.sector_size() as u64;
         let end = off.checked_add(out.len() as u64).ok_or(Error::Corrupt)?;

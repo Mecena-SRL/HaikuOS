@@ -8,7 +8,7 @@ fn la_copia_lunga_arriva_un_pezzo_per_giro() {
     d.tick(1000);
     d.event(Event::Key(Key::Enter, Mods::NONE));
     d.fs.fetch = Some(|h| if h == 9 { Err("La chiavetta non risponde") } else { Ok(vec![b'a'; 600 << 10]) });
-    let v = d.fs.mount("CHIAVE", false, 0);
+    let v = d.fs.mount("CHIAVE", 0);
     let foto = d.fs.add_remote(v, "cose", None, 0, 0);
     for h in 0..6 {
         d.fs.add_remote(foto, &format!("{h}.txt"), Some(h), 600 << 10, 0);

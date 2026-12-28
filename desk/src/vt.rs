@@ -6,6 +6,20 @@ use crate::theme::Theme;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// La seconda cella di un carattere largo: non si disegna e non si copia.
+pub const SEGUE: char = '\0';
+
+/// Ideogrammi ed emoji valgono due colonne, come li contano i programmi (`wcwidth`).
+pub fn largo(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x231A..=0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE | 0x2614..=0x2615 | 0x2648..=0x2653
+        | 0x267F | 0x2693 | 0x26A1 | 0x26AA..=0x26AB | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3
+        | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A..=0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797
+        | 0x27B0 | 0x27BF | 0x2B1B..=0x2B1C | 0x2B50 | 0x2B55 | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A | 0x1F200..=0x1F2FF | 0x1F300..=0x1F64F
+        | 0x1F680..=0x1F6FF | 0x1F7E0..=0x1F7EB | 0x1F90C..=0x1F9FF | 0x1FA70..=0x1FAFF | 0x20000..=0x3FFFD)
+}
+
 /// Colore: 0 quello di base, 1..=256 la tavolozza xterm (+1), con `RGB` 24 bit.
 const RGB: u32 = 1 << 24;
 pub const BOLD: u8 = 1;
@@ -228,12 +242,11 @@ impl Vt {
             self.fold();
         }
         let c = if self.lines[self.shift as usize] { linea(c) } else { c };
-        // Ideogrammi ed emoji valgono due colonne, come li contano i programmi: la seconda resta vuota.
-        let wide = matches!(c, '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FF60}' | '\u{1F300}'..='\u{1F64F}' | '\u{1F900}'..='\u{1F9FF}' | '\u{20000}'..='\u{3FFFD}');
+        let wide = largo(c);
         if wide && self.x + 1 == self.cols && !self.nowrap {
             self.fold();
         }
-        for c in [Some(c), wide.then_some(' ')].into_iter().flatten() {
+        for c in [Some(c), wide.then_some(SEGUE)].into_iter().flatten() {
             if self.insert {
                 self.grid[self.y][self.x..].rotate_right(1);
             }
@@ -716,7 +729,7 @@ mod tests {
         v.feed(b"\x1b[?1002h\x1b[?1006l");
         assert_eq!(v.click(32, 0, 0, true).unwrap(), b"\x1b[M@!!");
         v.feed(b"ac\x1b[1;2H\x1b[4hb\x1b[4l\r\n\x1b[?7labcdefgh\x1b[?7h\r\n\xe4\xb8\xadx");
-        assert_eq!(text(&v), ["abc", "abcdeh", "\u{4e2d} x"]);
+        assert_eq!(text(&v), ["abc", "abcdeh", "\u{4e2d}\0x"]);
     }
 
     #[test]

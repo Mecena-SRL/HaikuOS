@@ -1754,9 +1754,20 @@ fn orologio_come_gnome() {
     assert!(d.memo.contains("oro sveglia 450 0 1 10 ") && d.tables_text().contains(&format!("avviso 4 {t} Sveglia delle 07:30")));
     // A Orologio chiuso suona lo stesso: l'avviso è del sistema.
     d.close(id);
+    d.settle();
     d.set_time(at(7, 30));
     d.tick(d.now + 100);
     assert!(d.alarms.is_empty() && d.notifs[0].title == "Sveglia delle 07:30");
+    // Suona e Orologio torna davanti; un tasto (dopo il primo secondo) zittisce.
+    let mut pcm = [0i16; 512];
+    d.voce_pcm(&mut pcm);
+    assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
+    d.tick(d.now + 2000);
+    d.event(Event::Key(Key::Enter, Mods::NONE));
+    assert!(!d.voce_attiva());
+    let id = d.window_ids()[0];
+    d.close(id);
+    d.settle();
     // Riaperto alle 8: la sveglia d'una volta è passata e si è spenta.
     d.set_time(at(8, 0));
     let id = d.open(AppKind::Clock, None);
@@ -1859,8 +1870,9 @@ fn caratteri_come_gnome() {
     d.frame(&mut buf, 1280);
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     // Giù e su cambiano carattere; Ctrl+C ne copia il nome (nel vassoio Super+V).
+    // La prima voce è la mappa dei simboli: si parte da Inter.
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
     d.key(Key::Char('c'), ctrl);
     d.settle();
     assert_eq!(d.tray()[0], "Atkinson Hyperlegible");
@@ -1896,7 +1908,15 @@ fn caratteri_come_gnome() {
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
+    // La mappa: le frecce scelgono il simbolo, Invio lo copia.
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Left, Mods::NONE);
+    d.frame(&mut buf, 480);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    assert_eq!((v.sel, d.tray()[0].as_str()), (0, "😁"));
 }
 
 #[test]
@@ -7375,6 +7395,43 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     assert!(d.fs.testo(g).starts_with(b"7,"));
 }
 
+/// Spento e riacceso, il foglio diviso si ritrova com'era: i due documenti, il verso, il filo e la metà dove si scriveva.
+#[test]
+fn il_foglio_diviso_si_ritrova() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let [a, b] = ["Uno due.txt", "Due.txt"].map(|n| d.fs.add(docs, n, Kind::Text(format!("{n}\n")), 0, ora));
+    d.open(AppKind::Editor, Some(b));
+    let id = d.open(AppKind::Editor, Some(a));
+    calma(&mut d);
+    let com_era = |d: &Desk| d.window_ids().into_iter().filter_map(|w| d.divisa_di(w)).collect::<Vec<_>>();
+    d.menu_action(46);
+    d.menu_action(47);
+    d.menu_action(3040 + 1);
+    calma(&mut d);
+    let (m, ..) = d.divisa_di(id).unwrap();
+    d.drag_mouse(m[0].cx(), m[0].b(), m[0].cx(), m[0].b() - 60);
+    d.key(Key::F(6), Mods::NONE);
+    calma(&mut d);
+    let era = com_era(&d);
+    assert!(era.len() == 1 && era[0].1 && era[0].2 == ["Uno due.txt", "Due.txt"] && era[0].0[0].h + 60 < era[0].0[1].h, "{era:?}");
+    let t = d.tables_text();
+    d.load_tables("");
+    d.load_tables(&t);
+    calma(&mut d);
+    assert_eq!(com_era(&d), era);
+    assert_eq!(d.tables_text(), t);
+    // Le due metà sono vive: si scrive di qua e di là.
+    d.type_text("A");
+    d.key(Key::F(6), Mods::NONE);
+    d.type_text("B");
+    d.tick(d.now + 1600);
+    assert_eq!((d.fs.testo(a), d.fs.testo(b)), (&b"AUno due.txt\n"[..], &b"BDue.txt\n"[..]));
+    // Senza più l'altro documento il foglio resta intero.
+    d.load_tables(&t.replace("/Due.txt", "/Sparito.txt"));
+    assert!(com_era(&d).is_empty() && d.window_ids().len() == 1);
+}
+
 #[test]
 fn il_codice_dice_che_cosa_e_cambiato() {
     let mut d = desk(1280, 800);
@@ -7527,7 +7584,7 @@ fn removable_volume_is_read_only_and_opens_copies() {
         8 => Ok(include_bytes!("../../fatfs/tests/quadro.png").to_vec()),
         _ => Err("Il disco non risponde"),
     });
-    let v = d.fs.mount("HAIKUUSB", false, 0);
+    let v = d.fs.mount("HAIKUUSB", 0);
     let dir = d.fs.add_remote(v, "Cartella", None, 0, 0);
     let txt = d.fs.add_remote(dir, "nota.txt", Some(7), 20, 5);
     let png = d.fs.add_remote(v, "quadro.png", Some(8), 100, 5);
@@ -7579,173 +7636,7 @@ fn removable_volume_is_read_only_and_opens_copies() {
         d.tick(5100);
         let _ = d.frame(&mut px, 1280);
     }
-    assert!(d.fs.mounted().next().is_none() && !d.fs.is_remote(txt) && d.fs.exists(copy));
-}
-
-/// Una chiavetta finta: percorso → contenuto (`None`: cartella). Dentro `volume` si comporta come
-/// il disco: nomi senza maiuscole, spazio finito.
-mod chiavetta {
-    use haiku_desk::fs::{VolOp, ESISTE};
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-
-    #[derive(Default)]
-    pub struct Disco {
-        pub cose: BTreeMap<String, Option<Vec<u8>>>,
-        pub letti: Vec<Vec<u8>>,
-        pub scritture: usize,
-        pub piena: bool,
-        pub fuori: bool,
-    }
-    std::thread_local!(pub static D: RefCell<Disco> = RefCell::default());
-
-    pub fn fetch(h: u64) -> Result<Vec<u8>, &'static str> {
-        D.with_borrow(|d| d.letti.get(h as usize).cloned().ok_or("Il disco non risponde"))
-    }
-    pub fn op(_: usize, path: &[String], op: VolOp) -> Result<u64, &'static str> {
-        D.with_borrow_mut(|d| {
-            let p = path.join("/");
-            let preso = |d: &Disco, p: &str| d.cose.keys().any(|k| k.to_lowercase() == p.to_lowercase());
-            d.scritture += 1;
-            match op {
-                VolOp::New(_) | VolOp::Write(_) if d.piena => return Err("La chiavetta è piena"),
-                VolOp::New(_) if preso(d, &p) => return Err(ESISTE),
-                VolOp::New(b) | VolOp::Write(b) => {
-                    d.cose.insert(p, Some(b.to_vec()));
-                    d.letti.push(b.to_vec());
-                    return Ok(d.letti.len() as u64 - 1);
-                }
-                VolOp::Mkdir if preso(d, &p) => return Err(ESISTE),
-                VolOp::Mkdir => _ = d.cose.insert(p, None),
-                VolOp::Remove => {
-                    assert!(d.cose.contains_key(&p), "non c'è {p}");
-                    d.cose.retain(|k, _| *k != p && !k.starts_with(&format!("{p}/")));
-                }
-                VolOp::Rename(to) => {
-                    let to = to.join("/");
-                    if preso(d, &to) && to.to_lowercase() != p.to_lowercase() {
-                        return Err(ESISTE);
-                    }
-                    assert!(d.cose.contains_key(&p), "non c'è {p}");
-                    d.cose = std::mem::take(&mut d.cose).into_iter().map(|(k, v)| (if k == p || k.starts_with(&format!("{p}/")) { format!("{to}{}", &k[p.len()..]) } else { k }, v)).collect();
-                }
-                VolOp::Eject => d.fuori = true,
-            }
-            Ok(0)
-        })
-    }
-    pub fn c(p: &str) -> Option<Vec<u8>> {
-        D.with_borrow(|d| d.cose.get(p).cloned().flatten())
-    }
-    pub fn nomi() -> Vec<String> {
-        D.with_borrow(|d| d.cose.keys().cloned().collect())
-    }
-}
-
-#[test]
-fn removable_volume_writes_for_real() {
-    use chiavetta::{c, nomi, D};
-    let mut d = desk(1280, 800);
-    d.fs.fetch = Some(chiavetta::fetch);
-    d.fs.volume = Some(chiavetta::op);
-    let v = d.fs.mount("PENNA", true, 0);
-    let docs = d.fs.docs;
-    // Copiare dentro: file, cartella intera, foto (alla sua misura).
-    let cart = d.fs.mkdir(docs, "Progetto", 0);
-    d.fs.add(cart, "uno.txt", Kind::Text("uno".into()), 3, 0);
-    let foto = haiku_desk::importa::add_file(&mut d.fs, cart, "quadro.png", include_bytes!("../../fatfs/tests/quadro.png").to_vec(), 0);
-    let su = d.fs.copy_to(cart, v, 0).unwrap();
-    assert_eq!(nomi(), ["Progetto", "Progetto/quadro.png", "Progetto/uno.txt"]);
-    let i = prisma::probe::probe(&c("Progetto/quadro.png").unwrap()).unwrap();
-    assert_eq!((i.w, i.h), (64, 48));
-    assert!(d.fs.exists(foto));
-    // Una cosa senza contenuto vero non si copia, e non lascia mezze cartelle.
-    d.fs.add(cart, "finto.zip", Kind::Archive, 9, 0);
-    let altra = d.fs.mkdir(docs, "Altra", 0);
-    d.fs.add(altra, "a.txt", Kind::Text("a".into()), 1, 0);
-    d.fs.add(altra, "finto.zip", Kind::Archive, 9, 0);
-    assert!(d.fs.copy_to(altra, v, 0).is_err());
-    assert!(!nomi().iter().any(|n| n.starts_with("Altra")) && d.fs.lookup(v, "Altra").is_none());
-    // Un nome che per la chiavetta è lo stesso: il file che c'era resta intatto.
-    let gemello = d.fs.crea(su, "UNO.TXT", Some(b"altro".to_vec()), 0).unwrap();
-    assert_eq!((d.fs.node(gemello).name.as_str(), c("Progetto/uno.txt").as_deref()), ("UNO 2.TXT", Some(&b"uno"[..])));
-    // Nomi e spostamenti.
-    let uno = d.fs.lookup(su, "uno.txt").unwrap();
-    d.fs.rename(uno, "due.txt").unwrap();
-    assert_eq!(d.fs.move_to(uno, v), Ok(uno));
-    assert_eq!(c("due.txt").as_deref(), Some(&b"uno"[..]));
-    assert!(d.fs.rename(v, "x").is_err() && d.fs.trash_it(v).is_err());
-    // Aprire non scrive niente; cambiare la copia la riporta, una volta ferma.
-    d.open_file(uno);
-    let copia = d.fs.lookup(d.fs.downloads, "due.txt").unwrap();
-    let prima = D.with_borrow(|d| d.scritture);
-    assert!(d.fs.riporta(false, 1).is_none() && d.fs.riporta(true, 1).is_none());
-    d.fs.metti(copia, Kind::Text("nuovo".into()), 2);
-    assert!(d.fs.riporta(false, 2).is_none(), "sta ancora scrivendo");
-    assert_eq!(d.fs.riporta(false, 2), Some(("due.txt".into(), Ok(()))));
-    assert!(d.fs.riporta(true, 2).is_none());
-    assert_eq!((c("due.txt").as_deref(), D.with_borrow(|d| d.scritture)), (Some(&b"nuovo"[..]), prima + 1));
-    assert_eq!(d.fs.leggi(uno).as_deref(), Some(&b"nuovo"[..]));
-    // Piena: lo dice una volta, la copia resta.
-    D.with_borrow_mut(|d| d.piena = true);
-    d.fs.metti(copia, Kind::Text("ancora".into()), 3);
-    assert!(matches!(d.fs.riporta(true, 3), Some((_, Err(_)))) && d.fs.riporta(true, 3).is_none());
-    assert_eq!((c("due.txt").as_deref(), &d.fs.node(copia).kind), (Some(&b"nuovo"[..]), &Kind::Text("ancora".into())));
-    D.with_borrow_mut(|d| d.piena = false);
-    // Cestino: resta sulla chiavetta, torna indietro, si svuota davvero.
-    d.fs.trash_it(uno).unwrap();
-    assert_eq!((c("due.txt"), c(".Cestino/due.txt").as_deref()), (None, Some(&b"nuovo"[..])));
-    d.fs.restore(uno);
-    assert_eq!((d.fs.node(uno).parent, c("due.txt").as_deref()), (v, Some(&b"nuovo"[..])));
-    d.fs.trash_it(uno).unwrap();
-    d.fs.trash_it(su).unwrap();
-    d.fs.empty_trash();
-    assert_eq!(nomi(), [".Cestino"]);
-    // Spostare da un posto all'altro: copia, e l'originale nel Cestino.
-    let f = d.fs.add(docs, "lettera.txt", Kind::Text("ciao".into()), 4, 0);
-    let n = d.fs.move_to(f, v).unwrap();
-    assert_ne!(n, f);
-    assert_eq!((c("lettera.txt").as_deref(), d.fs.node(f).parent), (Some(&b"ciao"[..]), d.fs.trash));
-    let g = d.fs.move_to(n, docs).unwrap();
-    assert_eq!((&d.fs.node(g).kind, nomi()), (&Kind::Text("ciao".into()), vec![".Cestino".to_string(), ".Cestino/lettera 2.txt".into()]));
-    // I programmi ospitati (Linux, Windows) lì non scrivono.
-    assert!(!haiku_desk::linux::puo(&d.fs, v));
-    // Diventata di sola lettura, poi espulsa: quello che è nel suo Cestino se ne va con lei.
-    assert!(d.fs.espelli(v, 5).is_ok() && D.with_borrow(|d| d.fuori));
-    d.fs.solo_leggere(v);
-    assert_eq!(d.fs.crea(v, "x.txt", Some(vec![]), 0), Err(haiku_desk::fs::READ_ONLY));
-    d.fs.remove(v);
-    assert!(!d.fs.exists(n) && d.fs.exists(g) && d.fs.exists(f));
-    // Ricollegata, ciò che era nel suo Cestino si ritrova lì.
-    let v = d.fs.mount("PENNA", true, 0);
-    let cest = d.fs.add_remote(v, ".Cestino", None, 0, 0);
-    let l = d.fs.add_remote(cest, "lettera 2.txt", Some(0), 4, 0);
-    d.fs.raccogli(v);
-    assert_eq!(d.fs.node(l).parent, d.fs.trash);
-    d.fs.restore(l);
-    assert_eq!((d.fs.node(l).parent, c("lettera 2.txt").as_deref()), (v, Some(&b"ciao"[..])));
-}
-
-#[test]
-fn removable_volume_is_ejected_from_files() {
-    let mut d = desk(1280, 800);
-    d.fs.fetch = Some(chiavetta::fetch);
-    d.fs.volume = Some(chiavetta::op);
-    let v = d.fs.mount("PENNA", true, 0);
-    d.fs.crea(v, "foto di gita.txt", Some(b"mare".to_vec()), 0).unwrap();
-    let id = d.open(AppKind::Files, Some(v));
-    d.settle();
-    let mut px = vec![0u32; 1280 * 800];
-    let _ = d.frame(&mut px, 1280);
-    if let Ok(f) = std::env::var("FIGURA") {
-        let mut o = format!("P6 1280 800 255\n").into_bytes();
-        o.extend(px.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8]));
-        std::fs::write(f, o).unwrap();
-    }
-    let (t, [b, _]) = d.fascia_di(id).unwrap();
-    assert_eq!(t, "Espellila prima di staccarla.");
-    d.click(b.cx(), b.cy());
-    assert!(chiavetta::D.with_borrow(|d| d.fuori), "il pulsante espelle");
+    assert!(d.fs.mounted().is_empty() && !d.fs.is_remote(txt) && d.fs.exists(copy));
 }
 
 #[test]
@@ -7839,4 +7730,25 @@ fn indirizzo_scritto_a_mano() {
     load(&testo);
     assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
     set_manuale("cavo", None);
+}
+
+#[test]
+fn in_testo_il_doppio_clic_sceglie_la_parola() {
+    let mut d = desk(1280, 800);
+    let f = d.fs.add(d.fs.docs, "parole.txt", Kind::Text("alfa beta gamma".into()), 15, 0);
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    let r = d.frame_of(id).unwrap();
+    // Un punto sulla prima riga, dentro «beta».
+    let y = r.y + 40 + 14;
+    for x in (r.x + 40..r.x + 200).step_by(8) {
+        d.double_click(x, y);
+        d.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    }
+    d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    d.tick(d.now + 1600);
+    let t = String::from_utf8_lossy(d.fs.testo(f)).into_owned();
+    assert!(["alfaalfa", "gammagamma", "gammabeta", "gammaalfa"].iter().any(|s| t.ends_with(s)), "{t}");
 }

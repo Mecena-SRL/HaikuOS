@@ -83,6 +83,12 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 [features]
 # La scrivania fuori dal kernel, in prova: il programma arriva da QEMU (`scripts/test-scrivania.sh`).
 scrivania-fuori = []
+# Messaggi fra più HaikuOS in QEMU (`scripts/duo.py`).
+duo-test = []
+# Prova del processo isolato per i driver col dispositivo `edu` di QEMU (`scripts/test-driver.sh`).
+driver-prova = []
+# Il driver Broadcom nel processo isolato, con `edu` al posto della scheda (`scripts/test-wl.sh`).
+wl-prova = []
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
 # Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).
@@ -141,6 +147,8 @@ ipv6-test = []
 tls-test = ["dns-test"]
 # Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
 web-test = ["tls-test"]
+# La CA di prova e basta: Posta contro `tools/posta-prova.py` (scripts/test-posta.sh).
+posta-test = []
 # Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
 dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

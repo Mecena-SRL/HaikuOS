@@ -2,7 +2,8 @@
 //! prova: operazioni a caso contro un modello, riapertura, e alla fine il giudizio degli strumenti
 //! originali (se mancano, quel giudizio si salta).
 use haiku_vol::test::Mem;
-use haiku_vol::{Error, Fs};
+use haiku_vol::{Disk, Error, Fs};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::process::Command;
 
@@ -45,7 +46,29 @@ fn nuovo(f: F) -> Vec<u8> {
     m.data
 }
 
-fn apri(f: F, m: &mut Mem) -> Box<dyn Fs + '_> {
+/// Sa se è rimasto scritto qualcosa senza uno svuotamento: dal kernel resterebbe in coda, e chi stacca
+/// la chiavetta lo perderebbe.
+struct Sorveglia<'a>(&'a mut Mem, &'a Cell<bool>);
+
+impl Disk for Sorveglia<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), Error> {
+        self.0.read(off, buf)
+    }
+    fn write(&mut self, off: u64, data: &[u8]) -> Result<(), Error> {
+        self.1.set(true);
+        self.0.write(off, data)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.1.set(false);
+        self.0.flush()
+    }
+}
+
+fn apri<'a>(f: F, m: &'a mut Mem, sospeso: &'a Cell<bool>) -> Box<dyn Fs + 'a> {
+    let m = Sorveglia(m, sospeso);
     match f {
         F::Fat16 | F::Fat32 | F::ExFat => Box::new(haiku_fatfs::Vol::open(m).unwrap()),
         F::Ntfs => Box::new(haiku_ntfs::Ntfs::open(m).unwrap()),
@@ -221,10 +244,12 @@ fn prova(f: F) {
         let mut rifiuti = 0;
         for giro in 0..8 {
             // Riaperto da capo dice le stesse cose.
-            let mut v = apri(f, &mut m);
+            let sospeso = Cell::new(false);
+            let mut v = apri(f, &mut m, &sospeso);
             assert!(tree(&mut *v) == t, "{f:?} {seed}: riaperto al giro {giro}");
             for _ in 0..60 {
                 rifiuti += step(f, &mut *v, &mut t, &mut r) as u32;
+                assert!(!sospeso.get(), "{f:?} {seed}: un'operazione finisce senza svuotare");
                 // NTFS: a volte non riesce nemmeno ad annullare, e il volume resta sporco. Per questo la
                 // scrivania lo apre solo per leggere. Può restare una voce doppia, ma non manca niente.
                 if f == F::Ntfs && v.info().unwrap().read_only.is_some() {
@@ -264,33 +289,4 @@ fn ext4() {
 #[test]
 fn hfs() {
     prova(F::Hfs);
-}
-
-/// La scrivania legge i FAT con `Disk` e li scrive con `Vol`: dopo `changed` il lettore vede il nuovo.
-#[test]
-fn il_lettore_vede_le_scritture() {
-    use haiku_fatfs::{volumes, Blocks, Disk};
-    struct Vista(std::rc::Rc<std::cell::RefCell<Mem>>);
-    impl Blocks for Vista {
-        fn sector_size(&self) -> u32 {
-            512
-        }
-        fn sectors(&self) -> u64 {
-            self.0.borrow().data.len() as u64 / 512
-        }
-        fn read(&mut self, lba: u64, b: &mut [u8]) -> Result<(), haiku_fatfs::Error> {
-            b.copy_from_slice(&self.0.borrow().data[lba as usize * 512..][..b.len()]);
-            Ok(())
-        }
-    }
-    for f in [F::Fat32, F::ExFat] {
-        let m = std::rc::Rc::new(std::cell::RefCell::new(Mem::new(nuovo(f))));
-        let mut d = Disk::new(Vista(m.clone())).unwrap();
-        let v = volumes(&mut d).unwrap().remove(0).unwrap();
-        assert!(v.list(&mut d, &v.root()).unwrap().is_empty());
-        apri(f, &mut m.borrow_mut()).write("/nuovo.txt", b"ecco").unwrap();
-        d.changed();
-        let l = v.list(&mut d, &v.root()).unwrap();
-        assert_eq!((l.len(), v.read(&mut d, &l[0], 99).unwrap()), (1, b"ecco".to_vec()));
-    }
 }
