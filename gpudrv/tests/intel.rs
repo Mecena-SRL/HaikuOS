@@ -18,9 +18,10 @@ use std::io::Write;
 use std::rc::Rc;
 
 use banco::caso::Rng;
-use banco::{lines, until, HIGH, PITCH, WIDE};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
+use banco::{all, lines, run, until, words, HIGH, PITCH, WIDE};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Part, Span, Work};
 use haiku_gpu::host::{Dma, Host};
+use haiku_gpu::Program;
 use haiku_gpudrv::intel::{Card, Intel, Regs};
 use haiku_gpudrv::Frame;
 use sim::{read, Ins, Ram, Thread, SYNC};
@@ -44,35 +45,37 @@ struct Kind {
     fixed: &'static [(u32, u32)],
     eus: u32,
     threads: u32,
+    /// Quanti ne ha la sottofetta più piccola; un blocco non ne vuole più di 64.
+    team: u32,
     power: u32,
     tick: u32,
     speeds: [u32; 2],
     apart: bool,
 }
 
-const BIG: Kind = Kind { name: "Skylake GT2", ver: 9, gmch: 3 << 6, fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 24, threads: 168, power: 0x8000_0088, tick: 83333, speeds: [18 << 23, 69 << 23], apart: false };
-const LOW: Kind = Kind { name: "Apollo Lake", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 0xc0c0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 18, threads: 108, power: 0x8000_0b88, tick: 52083, speeds: [6 << 23, 45 << 23], apart: true, ..BIG };
+const BIG: Kind = Kind { name: "Skylake GT2", ver: 9, gmch: 3 << 6, fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 24, threads: 168, team: 56, power: 0x8000_0088, tick: 83333, speeds: [18 << 23, 69 << 23], apart: false };
+const LOW: Kind = Kind { name: "Apollo Lake", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 0xc0c0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 18, threads: 108, team: 36, power: 0x8000_0b88, tick: 52083, speeds: [6 << 23, 45 << 23], apart: true, ..BIG };
 const OLD: Kind = Kind { name: "Broadwell GT2", ver: 8, fixed: &[(0x9120, 1 << 25), (0x145998, 6 << 16 | 19)], power: 0, tick: 80000, speeds: [6 << 24, 19 << 24], ..BIG };
 const NEW: Kind = Kind { name: "Ice Lake", ver: 11, fixed: &[(0x9138, 1), (0xd00, 0x14), (0x145998, 2 << 16 | 22)], eus: 64, threads: 448, power: 0x8004_2088, tick: 52083, speeds: [6 << 23, 66 << 23], ..BIG };
-const XE: Kind = Kind { name: "Tiger Lake GT2", ver: 12, fixed: &[(0x913c, 0x3f), (0xd00, 0x14), (0x145998, 2 << 16 | 26)], eus: 96, threads: 672, power: 0x8004_1000, tick: 52083, speeds: [6 << 23, 78 << 23], ..BIG };
+const XE: Kind = Kind { name: "Tiger Lake GT2", ver: 12, fixed: &[(0x913c, 0x3f), (0xd00, 0x14), (0x145998, 2 << 16 | 26)], eus: 96, threads: 672, team: 64, power: 0x8004_1000, tick: 52083, speeds: [6 << 23, 78 << 23], ..BIG };
 
 const KINDS: [Kind; 20] = [
     seven::IVY,
-    Kind { name: "Ivy Bridge GT1", gmch: 1 << 8 | 9 << 3, fixed: &[(0x145998, 7 << 16 | 21)], eus: 6, threads: 36, speeds: [7 << 25, 21 << 25], ..seven::IVY },
+    Kind { name: "Ivy Bridge GT1", gmch: 1 << 8 | 9 << 3, fixed: &[(0x145998, 7 << 16 | 21)], eus: 6, threads: 36, team: 36, speeds: [7 << 25, 21 << 25], ..seven::IVY },
     seven::HAS,
     Kind { name: "Haswell GT1", fixed: &[(0x911c, 0xfffc_ffff), (0x145998, 4 << 16 | 21)], eus: 10, threads: 70, speeds: [4 << 24, 21 << 24], ..seven::HAS },
     // Due unità spente in ogni sottofetta.
-    Kind { name: "Haswell GT2", fixed: &[(0x911c, 1 << 16), (0x145998, 4 << 16 | 22)], eus: 16, threads: 112, ..seven::HAS },
+    Kind { name: "Haswell GT2", fixed: &[(0x911c, 1 << 16), (0x145998, 4 << 16 | 22)], eus: 16, threads: 112, team: 56, ..seven::HAS },
     OLD,
     // Un'unità spenta, nella terza sottofetta della seconda fetta.
-    Kind { name: "Broadwell GT3", fixed: &[(0x9120, 3 << 25), (0x9138, 1 << 8), (0x145998, 6 << 16 | 19)], eus: 47, threads: 329, ..OLD },
+    Kind { name: "Broadwell GT3", fixed: &[(0x9120, 3 << 25), (0x9138, 1 << 8), (0x145998, 6 << 16 | 19)], eus: 47, threads: 329, team: 49, ..OLD },
     Kind { name: "Cherry Trail", gmch: 1 << 8, fixed: &[(0x182168, 0)], eus: 16, threads: 112, speeds: [0; 2], apart: true, ..OLD },
     BIG,
     Kind { name: "Skylake GT4", fixed: &[(0x9120, 7 << 25 | 8 << 20), (0xa26c, 4), (0x145998, 6 << 16 | 23)], eus: 72, threads: 504, power: 0x8005_8088, ..BIG },
     LOW,
     Kind { name: "Kaby Lake GT2", ..BIG },
     Kind { name: "Gemini Lake", fixed: &[(0x9120, 1 << 25 | 12 << 20), (0x9134, 0xc0c0), (0xa26c, 6), (0x138170, 45 << 16 | 6)], eus: 12, threads: 72, power: 0x8000_0a88, ..LOW },
-    Kind { name: "Coffee Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 1 << 3), (0xa26c, 4), (0x145998, 7 << 16 | 23)], eus: 23, threads: 161, speeds: [21 << 23, 69 << 23], ..BIG },
+    Kind { name: "Coffee Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0x9134, 1 << 3), (0xa26c, 4), (0x145998, 7 << 16 | 23)], eus: 23, threads: 161, team: 49, speeds: [21 << 23, 69 << 23], ..BIG },
     // L'orologio diviso da un cristallo a parte: 24 MHz + 1/2.
     Kind { name: "Comet Lake GT2", fixed: &[(0x9120, 1 << 25 | 8 << 20), (0xa26c, 1), (0x44074, 1 << 12 | 23), (0x145998, 7 << 16 | 23)], tick: 40816, speeds: [21 << 23, 69 << 23], ..BIG },
     NEW,
@@ -176,6 +179,8 @@ struct Dev {
     /// Non risponde quando la si sveglia.
     deaf: bool,
     launches: u32,
+    /// Fili per thread dell'ultimo lancio.
+    lanes: u32,
     /// Memoria del blocco dell'ultimo lancio.
     slm: u32,
     lite: u32,
@@ -236,6 +241,7 @@ impl Dev {
             count: (0, 0),
             deaf: false,
             launches: 0,
+            lanes: 0,
             slm: 0,
             lite: 0,
             single: 0,
@@ -338,7 +344,7 @@ impl Dev {
         if self.k.ver == 7 {
             return self.seen7();
         }
-        let blank = self.local(1 << 40).0;
+        let blank = self.blank();
         let (mut list, mut done, mut n) = (vec![(self.root, 3)], HashSet::new(), 0);
         while let Some((t, level)) = list.pop() {
             for i in 0..512 {
@@ -365,6 +371,11 @@ impl Dev {
         }
     }
 
+    /// La pagina di dove non c'è niente; sulla 7ª sta in fondo alla tabella.
+    fn blank(&mut self) -> u64 {
+        if self.k.ver == 7 { self.entry(self.top() - 1).0 } else { self.local(1 << 40).0 }
+    }
+
     /// Le richieste di sveglia e dove risponde la scheda.
     fn wakes(&self) -> &'static [(u32, u32)] {
         match (self.k.name, self.k.ver) {
@@ -382,8 +393,11 @@ impl Dev {
             return self.table[(at - self.bar() / 2) as usize / 4];
         }
         let open = matches!(at, 0x941c | 0x10_1008 | 0x145998 | 0x138170 | 0x182168) || self.wakes().iter().any(|w| w.1 == at);
+        let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
+        if at == 0xa180 && !up {
+            return 0; // Ivy Bridge, addormentata: non dice quale richiesta vuole
+        }
         if !open && !(self.k.ver == 7 && self.open7(at)) {
-            let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
             assert!(up, "registro {at:#x} mentre la scheda dorme");
             assert!(self.known(at), "registro {at:#x} che non c'è");
             if self.reg(0x13805c) != 0 {
@@ -880,7 +894,8 @@ impl Dev {
             d.insert(1, 0);
         }
         let (lanes, teams) = (8 << (how >> 30), (how & 63) + 1);
-        assert!(lanes < 32 && how & 0x3fff_ffc0 == 0 && from < to);
+        assert!(lanes < 32 && how & 0x3fff_ffc0 == 0 && from < to && teams <= self.k.team);
+        self.lanes = lanes;
         assert_eq!((d[2], d[3], d[4] & 0xffff_001f, d[5] & 0xffff), (match ver { 7 => 0, 12 => 3 << 19, _ => 1 << 19 }, 0, 0, 0));
         assert_eq!((d[6] & 0x3ff, d[6] & 0xffc0_fc00), (teams, 0));
         // Registri uguali per tutti i thread, e di ognuno: solo Ivy Bridge ne vuole più di uno.
@@ -909,7 +924,7 @@ impl Dev {
             code.push(read(i, ver, ivy));
             at += 16;
         }
-        self.local(at + PAGE);
+        assert_eq!(self.local((at - 16) / PAGE * PAGE + PAGE).0 & !0xfff, self.blank(), "dopo il programma ci vuole una pagina vuota");
         assert_eq!(d[6] >> 21 & 1 == 1, code.iter().any(|i| i.op == 48 || i.op == SYNC && i.cond == 14), "barriera");
         let mut views = [None; 8];
         // Ivy Bridge ha la memoria su un'altra porta, insieme ad altro.
@@ -1178,5 +1193,55 @@ fn tabella_del_firmware() {
         }
         let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
         assert_eq!(d.table[(at / PAGE) as usize * words] & !0xfff, bus as u32, "{}", k.name);
+        // La 7ª ha solo questa: ciò che resta è del driver, fino in fondo.
+        assert!(k.ver > 7 || d.blocks.contains_key(&d.entry(d.top() - 1).0), "{}", k.name);
+    }
+}
+
+/// Un programma pieno di registri va a 8 fili per thread; un blocco che non sta in una sottofetta lo
+/// prende un'altra scheda; oltre l'ultimo indirizzo non si va.
+#[test]
+fn limiti() {
+    for k in &KINDS {
+        let (f, lines) = (Fake::new(k), lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        let m = g.alloc(4096, Heap::Shared).unwrap();
+        for (block, n) in [(64, 70), (1024, 1)] {
+            let mut p = Program::<512>::new();
+            p.block = block;
+            let (l, four) = (p.lid(), p.konst(4));
+            let at = p.mul(l, four);
+            let v: Vec<_> = (0..n)
+                .map(|i| {
+                    let i = p.konst(4 * i);
+                    let at = p.add(at, i);
+                    p.load(0, at)
+                })
+                .collect();
+            p.barrier();
+            let sum = v.into_iter().fold(l, |a, b| p.add(a, b));
+            p.store(0, at, sum);
+            let pipe = match g.pipeline(p.code().unwrap()) {
+                Err(e) => {
+                    assert!(e == Error::Program(haiku_gpu::Error::TooBig) && block > 16 * k.team, "{}: {e:?}", k.name);
+                    continue;
+                }
+                Ok(pipe) => pipe,
+            };
+            run(&mut g, lines, &[Cmd::Fill { dst: all(m, 1024), value: 3 }, Cmd::Barrier { after: Work::ALL, before: Work::ALL }]);
+            run(&mut g, lines, &[Cmd::Dispatch { pipe, params: &[], bufs: &[all(m, 1024)], first: 0, threads: block }]);
+            assert_eq!(words(&mut g, lines, m, block as usize), (0..block).map(|i| i + 3 * n).collect::<Vec<_>>(), "{}", k.name);
+            assert_eq!(f.0.borrow().lanes, if n > 1 { 8 } else { 16 });
+        }
+        if k.ver == 7 {
+            // Gli stessi 16 MB, visti da tanti posti.
+            let ram = banco::Fake::lend(&f, 4 << 20);
+            let part = Part { addr: ram.as_ptr() as usize, len: 16 << 20 };
+            // SAFETY: `ram` resta fino alla fine.
+            let n = (0..).take_while(|_| unsafe { g.import(&[part]) }.is_ok()).count();
+            // Tutta la tabella, meno 256 MB o più del firmware, 32 di programmi e ciò che serve al driver.
+            let top = (f.0.borrow().top() as usize * 4096 - (frame(k).at as usize).max(256 << 20) - (32 << 20)) >> 24;
+            assert!((top - 2..=top).contains(&n), "{}: {n} su {top}", k.name);
+        }
     }
 }

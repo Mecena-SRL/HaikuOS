@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub const IVY: Kind = Kind { name: "Ivy Bridge GT2", ver: 7, gmch: 2 << 8 | 9 << 3, fixed: &[(0xa180, 1 << 5), (0x145998, 7 << 16 | 23)], eus: 16, threads: 128, power: 0, tick: 80000, speeds: [7 << 25, 23 << 25], apart: false };
+pub const IVY: Kind = Kind { name: "Ivy Bridge GT2", ver: 7, gmch: 2 << 8 | 9 << 3, fixed: &[(0xa180, 1 << 5), (0x145998, 7 << 16 | 23)], eus: 16, threads: 128, team: 64, power: 0, tick: 80000, speeds: [7 << 25, 23 << 25], apart: false };
 pub const HAS: Kind = Kind { name: "Haswell GT3", fixed: &[(0x911c, 0), (0x145998, 4 << 16 | 22)], eus: 40, threads: 280, speeds: [4 << 24, 22 << 24], ..IVY };
 
 /// Ciò che il firmware lascia nei registri che il driver corregge, e come devono stare quando si lancia:
@@ -107,7 +107,7 @@ impl Dev {
         e
     }
 
-    fn top(&self) -> u32 {
+    pub fn top(&self) -> u32 {
         (self.k.gmch >> 8 & 3) << 18
     }
 
@@ -162,7 +162,11 @@ impl Dev {
                 // Finché non si svuota, ricorda quella di prima.
                 self.event = 0;
             }
-            0x2038 => assert!(!on && v % 4096 == 0 && v > 0 && self.event == 1 && self.reg(0x20c0) & 1 << 5 == 0),
+            0x2038 => {
+                assert!(!on && v % 4096 == 0 && v > 0 && self.event == 1 && self.reg(0x20c0) & 1 << 5 == 0);
+                // La testa può tornare dov'era.
+                self.regs.insert(0x2034, self.dice.next() as u32 % 2 * 0x40);
+            }
             0x203c if v == 0 => assert_eq!(self.reg(0x2034), self.reg(0x2030), "anello spento da pieno"),
             0x203c => {
                 assert_eq!((v, self.reg(0x2030), self.reg(0x2034)), (1, 0, 0));
@@ -235,7 +239,7 @@ impl Dev {
             (1, 0xd0) => (self.global(at), v),
             (1, 0x100) => {
                 // Il numero di un invio finito, scritto da chi svuota.
-                assert!(f & (1 << 5 | 1 << 7) == 1 << 5 | 1 << 7 && !self.dirty);
+                assert!(f & 0x10a1 == 0x10a1 && !self.dirty);
                 self.clean = false;
                 self.count = (self.global(at), v);
                 self.count
