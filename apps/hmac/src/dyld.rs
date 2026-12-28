@@ -629,6 +629,6 @@ pub unsafe fn trace(p: *mut u8) {
     say!("spia: pezzo {:x?}\nspia: io {me:x} filo principale {}\n", core::slice::from_raw_parts(p.cast::<usize>().sub(2), 10), thread::pthread_main_np());
     for i in 0..600 {
         let a = *sp.add(i);
-        if a.abs_diff(me) < 6 << 20 { say!("spia: hmac {:x}\n", a.wrapping_sub(me) as isize); } else if let Some(m) = images().iter().find(|m| m.holds(a)) { say!("spia: {} {:x}\n", m.path.rsplit('/').next().unwrap_or(""), a - m.head); }
+        if let Some(m) = images().iter().find(|m| m.holds(a)) { say!("spia: {} {:x}\n", m.path.rsplit('/').next().unwrap_or(""), a - m.head); } else if a.abs_diff(me) < 6 << 20 { say!("spia: hmac {:x}\n", a.wrapping_sub(me) as isize); }
     }
 }
