@@ -79,9 +79,11 @@ fn main() {
     let ms = |t: Instant| t.elapsed().as_micros() as f32 / 1000.0;
     for url in a {
         let mut b = Browser::new((w, h), &SYSTEM);
-        let mut net = Client::new(Net);
+        let mut net = Client::new(Net).with_policies();
         let t = Instant::now();
         b.now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as f64;
+        // come nel sistema: uno script che non finisce mai si ferma
+        b.setup = Some(|it| it.time = Some(|| std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as f64));
         b.tabs[0].address = url.clone();
         b.submit_address(&mut net);
         b.settle(&mut net, var("T", 1000.0) as f64);
@@ -138,7 +140,7 @@ fn main() {
         if std::env::var("SALVA").is_ok() {
             let it = b.page_mut().unwrap();
             let mut boxes = String::new();
-            for n in it.host.doc.descendants(0) {
+            for n in it.host.doc.descendants(0).collect::<Vec<_>>() {
                 let r = it.rect(n);
                 let Some(e) = it.host.doc.element(n) else { continue };
                 boxes += &format!("{}#{}.{} {} {} {} {}\n", e.name, e.id().unwrap_or(""), e.attr("class").unwrap_or("").replace(char::is_whitespace, "."), r[0], r[1], r[2], r[3]);

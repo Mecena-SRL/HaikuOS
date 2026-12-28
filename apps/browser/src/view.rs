@@ -579,7 +579,9 @@ impl<'p> Run<'p> {
                 sh.rect(cut, Rect::new(r.x, r.y, r.w.max(1), r.h), premul(*color));
             }
             Item::Bullet { x, y, size, kind, color } => {
-                let r = map.rect(&web::layout::Rect::new(*x, *y, *size, *size));
+                // un cerchio vuoto ha il tratto a cavallo del bordo
+                let ring = if *kind == BulletKind::Circle { 0.5 } else { 0.0 };
+                let r = map.rect(&web::layout::Rect::new(*x - ring, *y - ring, *size + 2.0 * ring, *size + 2.0 * ring));
                 let (d, ink) = (r.w.max(1), Ink::Flat(premul(*color)));
                 let r = Rect::new(r.x, r.y, d, d);
                 let n = d as usize * d as usize;
@@ -591,14 +593,18 @@ impl<'p> Run<'p> {
                     BulletKind::Square => sh.fill(cut, &Shape::plain(r), &ink),
                     BulletKind::Disc => sh.fill(cut, &self.p.rounded(r, round, self.m), &ink),
                     BulletKind::Circle => {
-                        let w = (d / 7).max(1);
+                        let w = ((d as f32 / (size + 1.0) + 0.5) as i32).max(1);
                         let out = self.p.rounded(r, round, self.m);
                         let inn = self.p.rounded(grow(r, -w), round.map(|v| (v.0 - w as f32, v.1 - w as f32)), self.m);
                         sh.border(cut, &out, &inn, [Side { c: premul(*color), dash: 0 }; 4]);
                     }
-                    BulletKind::Right | BulletKind::Down => {
+                    BulletKind::Right | BulletKind::Down | BulletKind::Arrow => {
                         let f = d as f32;
-                        let p = if *kind == BulletKind::Down { [(0.0, 0.2), (1.0, 0.2), (0.5, 0.85)] } else { [(0.2, 0.0), (0.85, 0.5), (0.2, 1.0)] };
+                        let p = match kind {
+                            BulletKind::Right => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
+                            BulletKind::Down => [(0.0, 0.07), (1.0, 0.07), (0.5, 0.93)],
+                            _ => [(0.0, 0.2), (1.0, 0.2), (0.5, 0.85)],
+                        };
                         let mut m = Raster::new(d as usize + 1, d as usize + 1);
                         for i in 0..3 {
                             let (a, b) = (p[i], p[(i + 1) % 3]);
