@@ -427,7 +427,7 @@ pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks | AppKind::Messages)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -466,6 +466,8 @@ pub struct Desk {
     pub office_store: Option<crate::app::OfficeStore>,
     /// Dove restano le versioni dei documenti dopo lo spegnimento (`sigilli.rs`).
     pub seals_store: Option<crate::sigilli::Scrive>,
+    /// Le versioni di un documento (nome sotto Documenti) nelle copie automatiche del disco: minuti e contenuto.
+    pub copie_disco: Option<fn(&str) -> Vec<(u32, Vec<u8>)>>,
     pub thumbs: Thumbs,
     pub media: Media,
     suono: crate::suono::Suono,
@@ -714,6 +716,8 @@ pub struct Desk {
     held: u32,
     /// Lettore di schermo: l'ultima frase detta (anche come sottotitolo in fondo).
     pub detto: String,
+    /// Sveglia o timer che suona: da quando (ms) e campioni usciti. Al più un minuto.
+    pub(crate) squillo: Option<(u32, u32)>,
     /// Voce del lettore (`haiku_voce`, 16 kHz mono) e quanti campioni a 48 kHz sono già usciti.
     parla: Vec<i16>,
     parla_pos: usize,
@@ -877,6 +881,7 @@ impl Desk {
             fs: Fs::new(),
             office_store: None,
             seals_store: None,
+            copie_disco: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             suono: Default::default(),
@@ -1048,6 +1053,7 @@ impl Desk {
             foglio_mese: 0,
             foglio_giorno: None,
             alarms: Vec::new(),
+            squillo: None,
             predefinite: Vec::new(),
             nascosti: Vec::new(),
             ricerche: Vec::new(),
@@ -2461,6 +2467,11 @@ impl Desk {
         let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(passato);
         self.alarms = rest;
         for (app, _, s) in due.into_iter().filter(|a| !intero(a) && now - a.1 < 600) {
+            // Sveglie e timer: suonano finché non si tocca qualcosa, e Orologio viene davanti.
+            if app == AppKind::Clock {
+                self.squillo = Some((self.now, 0));
+                self.open(app, None);
+            }
             let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
             let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
             self.toasts.push((n.clone(), self.now));
@@ -3042,6 +3053,10 @@ impl Desk {
                 Req::OpenWith(k, f) => {
                     self.open(k, Some(f));
                 }
+                Req::Stampa(f) => {
+                    let id = self.open(self.app_per(f), Some(f));
+                    self.stampa_apri(id);
+                }
                 Req::Launch(k) => {
                     self.avvia(k);
                 }
@@ -3088,7 +3103,9 @@ impl Desk {
                     self.scene_ok = false;
                 }
                 Req::Alarms(app, v) => {
-                    self.alarms.retain(|a| a.0 != app);
+                    // Quelli arrivati restano: li suona `ring_alarms`, anche se l'app l'ha visto prima del sistema.
+                    let now = self.adesso();
+                    self.alarms.retain(|a| a.0 != app || a.1 <= now);
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
                     self.rinfresca_cartellini();
                 }
@@ -3731,6 +3748,10 @@ impl Desk {
 
     pub fn event(&mut self, ev: Event) {
         self.toccato = self.now;
+        // Un tasto o un clic zittisce la sveglia (non nel primo secondo: si può star scrivendo).
+        if matches!(ev, Event::Key(..) | Event::Button { left: true, .. }) && self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) > 1500) {
+            self.squillo = None;
+        }
         if !matches!(ev, Event::Motion(..)) {
             self.cambiato = Some(self.now); // può far partire un'animazione
         }
@@ -7250,6 +7271,23 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Un tasto del suono, da tastiere e telecomandi (usage HID «consumer»). Il volume va anche a schermo bloccato; un
+    /// passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        use crate::bluetooth::Tasto::*;
+        let suona = self.media.playing;
+        self.cuffie(match usage {
+            0xE9 | 0xEA => Volume((self.media.volume + if usage == 0xE9 { 50 } else { -50 }).clamp(0, 1000)),
+            0xE2 => Muto,
+            0xCD => Suona,
+            0xB0 if !suona => Suona,
+            0xB1 | 0xB7 => Ferma,
+            0xB5 => Avanti,
+            0xB6 => Indietro,
+            _ => return,
+        });
+    }
+
     /// Un tasto delle cuffie: va a ciò che si sente, l'anteprima rapida o il brano; il volume è quello del computer.
     fn cuffie(&mut self, t: crate::bluetooth::Tasto) {
         use crate::bluetooth::Tasto::*;
@@ -9020,7 +9058,7 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        self.squillo.is_some_and(|s| self.now.wrapping_sub(s.0) < 60_000) || !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
@@ -9037,6 +9075,15 @@ impl Desk {
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
             lr.fill(v as i16);
             self.parla_pos += 1;
+            // Quattro bip ogni secondo e mezzo: onda triangolare a 880 Hz, senza file.
+            if let Some((_, n)) = &mut self.squillo {
+                let t = *n % 72_000;
+                if t < 38_400 && t % 9600 < 4800 {
+                    let f = (t * 880 % 48_000) as i32;
+                    lr.fill(((f - 24_000).abs() - 12_000) as i16);
+                }
+                *n = n.wrapping_add(1);
+            }
         }
     }
 

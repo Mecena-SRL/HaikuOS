@@ -17,6 +17,8 @@ pub trait Rete {
     /// Gli account nel cassetto cifrato (`Conto::salva`, separati da `\x1e`) e come si salva il proprio.
     fn conti(&mut self) -> String;
     fn salva_conto(&mut self, indirizzo: &str, dati: &str);
+    /// Un allegato in Download.
+    fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool;
 }
 
 /// Messaggi più recenti presi per cartella; «Carica altri» ne aggiunge altrettanti.
@@ -39,7 +41,10 @@ pub struct Linea {
     lette: Vec<u8>,
     anticipati: u16,
     /// Testo chiesto (cartella, uid).
-    corpo: Option<(u8, u32)>,
+    pub(crate) corpo: Option<(u8, u32)>,
+    /// La ricerca da chiedere al server (cartella, parola) e le testate che mancano.
+    pub(crate) cerca: Option<(u8, String)>,
+    mancanti: Option<(u8, Vec<u32>)>,
     /// Il comando della copia in Inviata, da scrivere al prossimo giro.
     appeso: Vec<u8>,
     /// La password è stata rifiutata: si aspetta che l'utente la cambi.
@@ -134,6 +139,14 @@ impl Posta {
             }
         }
         let prima = self.linea.lette.contains(&f);
+        self.aggiungi(f, testate, prima);
+        if !prima {
+            self.linea.lette.push(f);
+        }
+    }
+
+    /// Le testate arrivate dal server; `avvisa`: un non letto nuovo in Arrivo si dice.
+    fn aggiungi(&mut self, f: u8, testate: Vec<Testata>, avvisa: bool) {
         for t in testate {
             let segni = if t.letta { READ } else { 0 } | if t.stella { STAR } else { 0 };
             let qui = self.msgs.iter().position(|m| m.srv.0 == f && (m.uid == t.uid || m.uid == 0 && !t.p.id.is_empty() && m.mid == t.p.id));
@@ -148,7 +161,7 @@ impl Posta {
                     (m.uid, m.srv.1) = (t.uid, segni);
                 }
                 None => {
-                    if prima && f == ARRIVO && !t.letta {
+                    if avvisa && f == ARRIVO && !t.letta {
                         self.avviso = Some((self.secondi, format!("{}: {}", name(&t.p.from), t.p.subj)));
                     }
                     let to = if t.p.cc.is_empty() { t.p.to } else { format!("{}, {}", t.p.to, t.p.cc) };
@@ -156,9 +169,6 @@ impl Posta {
                     self.dirty = true;
                 }
             }
-        }
-        if !prima {
-            self.linea.lette.push(f);
         }
     }
 
@@ -192,7 +202,7 @@ impl Posta {
                     m.body = p.text;
                     (m.att, m.pronto, self.dirty) = (p.att.iter().map(|a| (a.nome.clone(), a.dati.len() as u32)).collect(), true, true);
                     if self.open == Some(i) {
-                        self.allegati = p.att;
+                        (self.allegati, self.allegati_di) = (p.att, (self.msgs[i].srv.0, uid));
                     }
                 }
             }
@@ -202,7 +212,21 @@ impl Posta {
                 self.nuovo_conto();
             }
             Evento::Errore(e) => self.linea.stato = format!("Il server dice: {e}"),
-            Evento::Trovati { .. } | Evento::Fatto => {}
+            Evento::Trovati { cartella, mut uids } => {
+                let Some(f) = self.di_cartella(&cartella) else { return };
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                uids.truncate(PAGINA as usize);
+                self.trovati.1 = uids.iter().map(|&u| (f, u)).collect();
+                uids.retain(|&u| !self.msgs.iter().any(|m| m.srv.0 == f && m.uid == u));
+                self.linea.mancanti = Some((f, uids)).filter(|m| !m.1.is_empty());
+                (self.note, self.dirty) = ("Cercato anche sul server", true);
+            }
+            Evento::Testate { cartella, testate } => {
+                if let Some(f) = self.di_cartella(&cartella) {
+                    self.aggiungi(f, testate, false);
+                }
+            }
+            Evento::Fatto => {}
         }
     }
 
@@ -239,6 +263,20 @@ impl Posta {
     /// La prossima cosa da chiedere al server, una per volta.
     fn prossimo(&mut self, ora: u32) -> Option<Lavoro> {
         let leggi = |p: &Posta, f: u8| Some(Lavoro::Elenco { cartella: p.sul_server(f)?.into(), salta: 0, quante: PAGINA.saturating_mul(p.pagine as u32) });
+        if let Some((f, uid, _)) = self.da_salvare {
+            if self.allegati_di != (f, uid) && self.linea.corpo != Some((f, uid)) {
+                self.linea.corpo = Some((f, uid));
+                return Some(Lavoro::Corpo { cartella: self.sul_server(f)?.into(), uid });
+            }
+        }
+        if let Some((f, parola)) = self.linea.cerca.take() {
+            if let Some(c) = self.sul_server(f) {
+                return Some(Lavoro::Cerca { cartella: c.into(), parola });
+            }
+        }
+        if let Some((f, uids)) = self.linea.mancanti.take() {
+            return Some(Lavoro::Testate { cartella: self.sul_server(f)?.into(), uids });
+        }
         if let Some(i) = self.open {
             let m = &self.msgs[i];
             if !m.pronto && m.uid > 0 && self.linea.corpo != Some((m.srv.0, m.uid)) {
@@ -286,6 +324,12 @@ impl Posta {
             }
             (0..2).for_each(|k| rete.chiudi(k));
             self.linea = Linea::nuova();
+        }
+        if let Some((_, _, n)) = self.da_salvare.filter(|d| (d.0, d.1) == self.allegati_di) {
+            self.da_salvare = None;
+            let fatto = self.allegati.get(n).is_some_and(|a| rete.salva_file(&a.nome, &a.dati));
+            self.note = if fatto { "Allegato salvato in Download" } else { "Non è stato possibile salvare l'allegato" };
+            self.dirty = true;
         }
         let Some(conto) = self.conto.clone() else { return false };
         let prima = (self.linea.stato.clone(), self.dirty, self.msgs.len());

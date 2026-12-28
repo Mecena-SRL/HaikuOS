@@ -76,3 +76,22 @@ fn riordina_togli_e_unisci() {
     assert_eq!((d.pages(), d.size(0), d.size(1)), (3, (100.0, 200.0), (200.0, 100.0)));
     assert_eq!([0, 1, 2].map(|p| d.letters(p).0), ["tre", "uno", "quattro"]);
 }
+
+#[test]
+fn scelta_e_togli() {
+    let mut pdf = Vec::from(&b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R]>>endobj\n4 0 obj<</Type/Annot/Subtype/Widget/FT/Ch/Ff 131072/T(citta)/Rect[20 160 180 180]/Opt[[(mi)(Milano)][(rm)(Roma)]]/V(mi)>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"[..]);
+    let apply = |pdf: &mut Vec<u8>, f: &dyn Fn(&Doc) -> Option<Vec<u8>>| {
+        let tail = f(&Doc::open(pdf.clone(), "").unwrap()).unwrap();
+        pdf.extend_from_slice(&tail);
+    };
+    apply(&mut pdf, &|d| d.set_field(0, 4, "rm"));
+    apply(&mut pdf, &|d| d.add_text(0, (20.0, 100.0), "da togliere", 12.0));
+    let d = Doc::open(pdf.clone(), "").unwrap();
+    let f = &d.fields(0)[0];
+    assert_eq!((f.value.as_str(), f.options.len()), ("rm", 2));
+    let (r, id) = d.marks(0)[0];
+    assert_eq!((r[0], r[1]), (20.0, 100.0));
+    apply(&mut pdf, &|d| d.remove(0, id));
+    let d = Doc::open(pdf, "").unwrap();
+    assert!(d.marks(0).is_empty() && d.fields(0).len() == 1);
+}

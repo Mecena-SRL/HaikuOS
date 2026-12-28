@@ -329,6 +329,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-adb"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
 name = "haiku-appunti"
 version = "0.1.0"
 dependencies = [
@@ -406,6 +413,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-adb",
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",

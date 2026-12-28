@@ -70,10 +70,14 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     if haiku_cushion::is_mac(b) {
         return da_mac(mac_solo(&fs.node(f).name, b))?.intero();
     }
-    if mac::riconosci(b) {
+    let (del_mac, setup) = (mac::riconosci(b), haiku_scarta::riconosci(b));
+    if (del_mac || setup) && b.len() > max {
+        return Err(haiku_scarta::TROPPO.into());
+    }
+    if del_mac {
         return da_mac(mac::apri(b, max)?)?.intero();
     }
-    if haiku_scarta::riconosci(b) {
+    if setup {
         // Fra i file sciolti e il pacchetto serve circa tre volte lo spazio.
         return da_installare(&haiku_scarta::apri(b, max)?)?.intero();
     }

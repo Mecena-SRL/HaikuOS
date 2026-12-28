@@ -94,6 +94,8 @@ pub struct Dc {
     pub only: Option<Region>,
     pub a: Attr,
     pub saved: Vec<Attr>,
+    /// La stampante (`print.rs`).
+    pub paper: Option<alloc::boxed::Box<print::Paper>>,
 }
 
 impl Dc {
@@ -101,7 +103,7 @@ impl Dc {
         let [pen, brush, font] = [7, 0, 13].map(|i| stock(s, i));
         let bmp = if wnd == 0 { stock(s, 21) } else { 0 };
         let a = Attr { pen, brush, font, fg: 0, bg: 0xFF_FFFF, opaque: true, align: 0, rop: 13, pos: (0, 0), clip: None, brush_org: (0, 0), stretch: 1, fill: 1, extra: 0, mode: 1, wo: (0, 0), we: (1, 1), vo: (0, 0), ve: (1, 1) };
-        Dc { wnd, bmp, org: (0, 0), vis: Region::default(), epoch: u32::MAX, flags: 0, only: None, a, saved: Vec::new() }
+        Dc { wnd, bmp, org: (0, 0), vis: Region::default(), epoch: u32::MAX, flags: 0, only: None, a, saved: Vec::new(), paper: None }
     }
     pub fn p(&self, x: i32, y: i32) -> (i32, i32) {
         let a = &self.a;
@@ -398,10 +400,6 @@ w! {
     fn CreateCompatibleDC(_h: usize) -> usize {
         st(|s| { let mut d = Dc::new(s, 0); d.vis = Region::of(Rect::size(1 << 15, 1 << 15)); s.dcs.add(d) })
     }
-    fn CreateDCW(_a: *const u16, _b: *const u16, _c: *const u16, _d: usize) -> usize { CreateCompatibleDC(0) }
-    fn CreateDCA(_a: *const u8, _b: *const u8, _c: *const u8, _d: usize) -> usize { CreateCompatibleDC(0) }
-    fn CreateICW(_a: *const u16, _b: *const u16, _c: *const u16, _d: usize) -> usize { CreateCompatibleDC(0) }
-    fn CreateICA(_a: *const u8, _b: *const u8, _c: *const u8, _d: usize) -> usize { CreateCompatibleDC(0) }
     fn DeleteDC(h: usize) -> i32 { st(|s| s.dcs.remove(h).is_some() as i32) }
     fn SaveDC(h: usize) -> i32 {
         st(|s| s.dcs.get_mut(h).map_or(0, |d| { let a = d.a.clone(); d.saved.push(a); d.saved.len() as i32 }))
@@ -458,7 +456,7 @@ w! {
             Some(Gdi::Font(..)) => 6,
             Some(Gdi::Bitmap(_)) => 7,
             Some(Gdi::Region(_)) => 8,
-            None => s.dcs.get(o).map_or(0, |d| if d.wnd == 0 { 10 } else { 3 }),
+            None => s.dcs.get(o).map_or(0, |d| if d.wnd == 0 && d.paper.is_none() { 10 } else { 3 }),
         })
     }
     fn GetObjectW(o: usize, n: i32, to: *mut u8) -> i32 {
@@ -519,9 +517,6 @@ w! {
     fn SetROP2(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).filter(|_| (1..=16).contains(&m)).map_or(0, |d| core::mem::replace(&mut d.a.rop, m))) }
     fn GetROP2(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.rop)) }
     fn GetPolyFillMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.fill)) }
-    // La stampa non c'è: chi chiede che cosa sa fare la stampante riceve «niente».
-    fn Escape(_h: usize, _k: i32, _n: i32, _i: usize, _o: usize) -> i32 { 0 }
-    fn SetAbortProc(_h: usize, _f: usize) -> i32 { -1 }
     fn CopyMetaFileW(_m: usize, _p: usize) -> usize { 0 }
     fn SetPolyFillMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.fill, m))) }
     fn SetStretchBltMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.stretch, m))) }
@@ -534,9 +529,10 @@ w! {
     fn GetLayout(_h: usize) -> u32 { 0 }
     fn SetMapMode(h: usize, m: i32) -> i32 {
         st(|s| s.dcs.get_mut(h).map_or(0, |d| {
-            // Punti su un foglio a 96 per pollice, con l'alto positivo; le altre due le misura il programma.
+            // Punti su un foglio, con l'alto positivo; le altre due le misura il programma.
+            let dpi = d.paper.as_ref().map_or(96, |p| p.caps(88));
             let per = match m { 2 => 254, 3 => 2540, 4 => 100, 5 => 1000, 6 => 1440, _ => 1 };
-            (d.a.we, d.a.ve) = if per > 1 { ((per, per), (96, -96)) } else { ((1, 1), (1, 1)) };
+            (d.a.we, d.a.ve) = if per > 1 { ((per, per), (dpi, -dpi)) } else { ((1, 1), (1, 1)) };
             core::mem::replace(&mut d.a.mode, m)
         }))
     }
@@ -565,7 +561,8 @@ w! {
     fn DPtoLP(h: usize, p: *mut (i32, i32), n: i32) -> i32 {
         st(|s| s.dcs.get(h).map_or(0, |d| { (0..n.max(0) as usize).for_each(|i| *p.add(i) = d.back((*p.add(i)).0, (*p.add(i)).1)); 1 }))
     }
-    fn GetDeviceCaps(_h: usize, i: i32) -> i32 {
+    fn GetDeviceCaps(h: usize, i: i32) -> i32 {
+        if let Some(v) = st(|s| Some(s.dcs.get(h)?.paper.as_ref()?.caps(i))) { return v; }
         let (w, h) = msg::screen();
         match i { 0 => 0x4000, 2 => 1, 4 => w * 254 / 960, 6 => h * 254 / 960, 8 | 118 => w, 10 | 117 => h, 12 => 32, 14 => 1, 24 => -1, 26 => 0, 28 => 0x1FF, 30 | 32 => 0xFF, 34 => 0x7807, 36 => 1, 38 => 0x7E99, 40 | 42 => 36, 44 => 51, 88 | 90 => 96, 116 => 60, 120 => 255, _ => 0 }
     }

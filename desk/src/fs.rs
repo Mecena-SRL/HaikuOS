@@ -88,6 +88,20 @@ pub struct Node {
     pub from: Option<Id>,
 }
 
+impl Kind {
+    /// Il contenuto di un documento letto dal disco. Un testo che non è UTF-8 resta a byte.
+    pub fn dal_disco(name: &str, data: Vec<u8>) -> Kind {
+        if ![".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e)) {
+            return Kind::Office(data);
+        }
+        match String::from_utf8(data) {
+            Ok(text) if name.ends_with(".hdoc") => Kind::Rich(text),
+            Ok(text) => Kind::Text(text),
+            Err(e) => Kind::Office(e.into_bytes()),
+        }
+    }
+}
+
 impl Node {
     pub fn is_dir(&self) -> bool {
         self.kind == Kind::Folder
@@ -739,13 +753,8 @@ impl Fs {
     /// un documento di esempio con lo stesso nome lascia il posto.
     pub fn documento(&mut self, name: String, data: Vec<u8>) {
         let size = data.len() as u64;
-        let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
         // Un testo che non è UTF-8 (un'altra codifica) resta a byte: non sparisce.
-        let kind = match testo.then(|| String::from_utf8(data.clone())) {
-            Some(Ok(text)) if name.ends_with(".hdoc") => Kind::Rich(text),
-            Some(Ok(text)) => Kind::Text(text),
-            _ => Kind::Office(data),
-        };
+        let kind = Kind::dal_disco(&name, data);
         let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
         let docs = self.mkdirs(self.docs, &folders, 0);
         match self.lookup(docs, &name) {
@@ -1095,6 +1104,29 @@ impl Fs {
             self.copy_to(c, new, now)?;
         }
         Ok(new)
+    }
+
+    /// Aggiunge al filo di `f` le versioni ritrovate altrove (minuti, contenuto), quelle che mancano e finché ce n'è
+    /// posto. Ritorna quelle messe: finito di guardare si tolgono con [`Fs::togli_sigilli`].
+    pub fn presta_sigilli(&mut self, f: Id, v: Vec<(u32, Kind)>) -> Vec<(Id, u32, Kind)> {
+        let mut messe = Vec::new();
+        for (at, k) in v {
+            let suoi = self.seals.iter().filter(|s| s.0 == f);
+            if suoi.clone().count() >= 15 {
+                break; // al sedicesimo `seal` ne butterebbe via una vera
+            }
+            if self.node(f).kind == k || suoi.clone().any(|s| s.2 == k) {
+                continue;
+            }
+            let i = self.seals.iter().position(|s| s.0 == f && s.1 > at).unwrap_or(self.seals.len());
+            self.seals.insert(i, (f, at, k.clone()));
+            messe.push((f, at, k));
+        }
+        messe
+    }
+
+    pub fn togli_sigilli(&mut self, v: &[(Id, u32, Kind)]) {
+        self.seals.retain(|s| !v.contains(s));
     }
 
     /// Sigilla il contenuto di `f`: false se è uguale all'ultimo sigillo o se `f` è una cartella.

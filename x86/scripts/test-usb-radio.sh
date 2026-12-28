@@ -2,7 +2,7 @@
 # Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
-# Bluetooth trova e abbina una tastiera e un mouse LE e delle cuffie, che tornano da soli dopo spento, stacco e
+# Bluetooth trova e abbina una tastiera e un mouse LE, una tastiera classica e delle cuffie, che tornano da soli dopo spento, stacco e
 # riavvio; è un Intel al primo avvio e un Realtek al secondo, che partono solo col loro firmware, e al terzo quello dei Mac (Broadcom), che non ne vuole; alle cuffie arriva una nota intera anche se la scrivania è ferma, e
 # dal loro microfono un'altra, a 16 kHz (pacchetti grandi con l'Intel, piccoli col Realtek) e a 8 kHz dopo lo stacco. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
@@ -86,13 +86,16 @@ c "spento per 5 s, ritorni 0" "Wi-Fi spento: non ci riprova da solo"
 c "Studio salutata" "Wi-Fi spento: saluta l'access point" $W
 aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
 aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
-c "prova trovati: .*Tastiera finta \(Tastiera\)" "Bluetooth: ricerca, LE"
-c "prova trovati: .*Cuffie \(Cuffie o casse\)" "Bluetooth: ricerca, classici"
+c "prova trovati: Tastiera finta \(Tastiera\), Mouse finto \(Mouse\), Cuffie \(Cuffie o casse\), Tastiera classica \(Tastiera\), Stampante \(Non ancora supportato\)" "Bluetooth: ricerca, LE e classici"
 c "prova abbinato: Tastiera finta" "Bluetooth: tastiera abbinata scrivendo il numero"
 c "prova abbinato: Mouse finto" "Bluetooth: mouse abbinato (modo vecchio)"
 c "tastiera: rapporto \[00, 00, 05, 00\]" "Bluetooth: un tasto arriva"
 c "mouse: rapporto \[00, 7f, fd, 00\]" "Bluetooth: il mouse si muove"
-c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Cuffie Cuffie o casse Some\(90\)" "Bluetooth: batterie"
+c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Tastiera classica Tastiera None, Cuffie Cuffie o casse Some\(90\)" "Bluetooth: batterie"
+c "prova abbinato: Tastiera classica" "Bluetooth classico: tastiera abbinata scrivendo il numero"
+c "tastiera: rapporto \[00, 00, 39, 00\]" "Bluetooth classico: un tasto arriva"
+c "tasto del suono e9 true" "Bluetooth classico: tasti del suono"
+c "luci a20102" "Bluetooth classico: si accende Bloc Maiusc" $B
 c "prova abbinato: Cuffie" "Cuffie: abbinate"
 c "prova nota: ciclo fermo" "Cuffie: la nota parte"
 c "ascolto finito: [0-9]+ pacchetti, buco più lungo [0-9]{1,2} ms, persi 0$" "Cuffie: nessun buco con la scrivania ferma" $B
@@ -132,7 +135,7 @@ kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
 L3=build/usb-radio-3.log; rm -f $L3; accendi $L3 build/usb-wifi-3.log build/usb-bt-3.log Apple
 L=$L3
 aspetta "bluetooth: a0:02:03:04:05:06, HCI 6, produttore 15" 1 60; esito $? "Bluetooth: quello di un Mac"
-aspetta "prova dopo il riavvio: tornati" 1 60; esito $? "Bluetooth di un Mac: tastiera, mouse e cuffie tornano da soli"
+aspetta "prova dopo il riavvio: tornati" 1 60; esito $? "Bluetooth di un Mac: tastiere, mouse e cuffie tornano da soli"
 aspetta "$M" 1 20; esito $? "Bluetooth di un Mac: il microfono delle cuffie"
 kill $vm; wait $vm 2>/dev/null
 for l in $L2 $L3; do grep -aE "wifi|bluetooth" $l; if grep -qaE "PANIC|ECCEZIONE" $l; then echo "FALLITO eccezione al riavvio ($l)"; fail=1; fi; done

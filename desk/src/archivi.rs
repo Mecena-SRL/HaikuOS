@@ -253,7 +253,7 @@ pub(crate) fn scrivi(fs: &mut Fs, d: Id, nome: &str, p: &Pezzo, r: Option<&str>,
 }
 
 /// Il tipo di un file uscito da un archivio d'altri, dal nome e dai byte.
-fn tipo(nome: &str, dati: Vec<u8>) -> Kind {
+pub(crate) fn tipo(nome: &str, dati: Vec<u8>) -> Kind {
     let e = estensione(nome);
     match String::from_utf8(dati) {
         Ok(t) if e == "hdoc" => Kind::Rich(t),

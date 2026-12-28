@@ -6,6 +6,7 @@ use crate::traduci::{Giro, Mondo, Studio, Vuoto};
 use crate::U;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{sync::Arc, vec, vec::Vec};
+use h3d::programmi::SALVATE;
 use haiku_gpu::typed::{Shader, Writer};
 use haiku_gpu::{cpu, GROUP};
 
@@ -57,6 +58,8 @@ pub struct Risorsa {
 
 /// I numeri che stanno in un tipo, da 32 bit l'uno. Chi non è fatto di numeri ne ha [`OPACO`].
 pub(crate) const OPACO: u32 = !0;
+/// Modo di un programma: ciò che esce va anche in memoria.
+const SALVA: u32 = 11;
 /// Numeri che un programma può tenere fra le sue variabili.
 const VARIABILI: u32 = 1 << 16;
 
@@ -71,6 +74,9 @@ pub struct Programma<'m> {
     escono: Vec<(u32, Numero)>,
     /// I posti di ciò che esce con un valore già dall'inizio.
     valgono: BTreeSet<u32>,
+    /// Ciò che esce e va anche in memoria: il suo posto, in quale memoria, a che parola di ogni vertice. E quante ne ha un vertice.
+    salvati: Vec<(u32, [u32; 2])>,
+    passi: [u32; SALVATE],
     /// Il primo posto delle variabili di tutto il programma, e quanti posti sono.
     pub(crate) posti: BTreeMap<u32, u32>,
     pub(crate) molti: u32,
@@ -92,6 +98,8 @@ impl<'m> Programma<'m> {
             entrano: Vec::new(),
             escono: Vec::new(),
             valgono: BTreeSet::new(),
+            salvati: Vec::new(),
+            passi: [0; SALVATE],
             posti: BTreeMap::new(),
             molti: 1,
             divise: BTreeMap::new(),
@@ -140,6 +148,11 @@ impl<'m> Programma<'m> {
     }
     pub(crate) fn usciti(&self) -> impl Iterator<Item = &(u32, Numero)> {
         self.escono.iter().filter(|e| self.valgono.contains(&e.0) || self.studio.scritto(e.0))
+    }
+    /// I numeri da salvare in memoria: quale di [`Programma::escono`] (niente, se nessuno gli dà un valore), in quale memoria e a che
+    /// parola di ogni vertice. E quante parole ha un vertice in ogni memoria.
+    pub fn salvati(&self) -> (Vec<(Option<usize>, [u32; 2])>, [u32; SALVATE]) {
+        (self.salvati.iter().map(|s| (self.usciti().position(|e| e.0 == s.0), s.1)).collect(), self.passi)
     }
     /// Il programma può buttare dei pixel?
     pub fn butta(&self) -> bool {
@@ -288,7 +301,12 @@ impl<'m> Programma<'m> {
                     if self.m.di(i).len() > 1 {
                         self.valgono.extend(da..da + n);
                     }
-                    if c == classe::ENTRA { self.entrano.extend(numeri) } else { self.escono.extend(numeri) }
+                    if c == classe::ENTRA {
+                        self.entrano.extend(numeri);
+                    } else {
+                        self.escono.extend(numeri);
+                        self.salva(i.id, t, da)?;
+                    }
                 }
             }
             classe::BLOCCO => {
@@ -299,6 +317,40 @@ impl<'m> Programma<'m> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Ciò che di una variabile che esce va in memoria: chi dice da che byte comincia, un numero dopo l'altro.
+    fn salva(&mut self, var: u32, t: u32, da: u32) -> Esito<()> {
+        let m = self.m;
+        if m.modo(self.ingresso.funzione, SALVA).is_none() || self.larghi(t)? == 0 {
+            return Ok(());
+        }
+        let mut metti = |d: &dyn Fn(u32) -> Option<u32>, fila: u32, [posto, n]: [u32; 2]| {
+            let (Some(byte), Some(passo)) = (d(deco::DA), d(deco::SALVA_PASSO).filter(|p| *p > 0)) else { return Ok(()) };
+            let quale = d(deco::SALVA_IN).unwrap_or(0).saturating_add(fila);
+            *self.passi.get_mut(quale as usize).ok_or(Errore::Rotto("una memoria di troppo per i vertici"))? = passo / 4;
+            self.salvati.extend((0..n).map(|k| (posto + k, [quale, byte / 4 + k])));
+            Ok(())
+        };
+        let suo = |q| m.deco(var, q);
+        if suo(deco::DA).is_some() {
+            return metti(&suo, 0, [da, self.larghi[t as usize]]);
+        }
+        // Una struttura, o una fila di strutture: ognuna va nella memoria dopo.
+        let (mut uno, mut quante) = (t, 1);
+        while let Tipo::Array(e, n) = *m.tipo(uno)? {
+            (uno, quante) = (e, quante * self.costanti[n as usize].as_ref().map_or(0, |c| c[0]));
+        }
+        let Tipo::Struttura(membri) = m.tipo(uno)? else { return Ok(()) };
+        let mut posto = da;
+        for fila in 0..quante {
+            for (k, &e) in (0..).zip(membri) {
+                let n = self.larghi[e as usize];
+                metti(&|q| m.deco_membro(uno, k, q).or_else(|| m.deco(uno, q)).or_else(|| suo(q)), fila, [posto, n])?;
+                posto += n;
+            }
         }
         Ok(())
     }
