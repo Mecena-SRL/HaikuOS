@@ -93,6 +93,8 @@ struct Fake {
     reply: Vec<u8>,
     csw: Option<[u8; 13]>,
     stall_data_once: bool,
+    /// WRITE(10) in attesa dei dati: byte dove vanno.
+    writing: Option<usize>,
     // CDC.
     line: Option<[u8; 7]>,
     lines: u16,
@@ -113,6 +115,7 @@ impl Fake {
             reply: Vec::new(),
             csw: None,
             stall_data_once: false,
+            writing: None,
             line: None,
             lines: 0,
             sent: Vec::new(),
@@ -158,13 +161,18 @@ impl Fake {
                 let n = u16::from_be_bytes([cb[7], cb[8]]) as usize;
                 self.disk[lba * 512..(lba + n) * 512].to_vec()
             }
+            msc::WRITE_10 => {
+                self.writing = Some(u32::from_be_bytes([cb[2], cb[3], cb[4], cb[5]]) as usize * 512);
+                vec![]
+            }
+            msc::SYNCHRONIZE_CACHE_10 => vec![],
             _ => {
                 status = 1;
                 vec![]
             }
         };
         self.reply.truncate(len);
-        let residue = (len - self.reply.len()) as u32;
+        let residue = if self.writing.is_some() { 0 } else { (len - self.reply.len()) as u32 };
         self.csw = Some(Fake::csw(tag, residue, status));
     }
 }
@@ -246,6 +254,8 @@ impl Pipes for Fake {
     fn bulk_out(&mut self, _ep: u8, data: &[u8]) -> Result<usize, XferError> {
         if data.len() == 31 && data[..4] == 0x4342_5355u32.to_le_bytes() {
             self.scsi(data);
+        } else if let Some(at) = self.writing.take() {
+            self.disk[at..at + data.len()].copy_from_slice(data);
         } else {
             self.sent.extend_from_slice(data);
         }
@@ -370,6 +380,18 @@ fn stallo_nella_fase_dati_si_riprende() {
     assert_eq!(disk.read(&mut f, 0, &mut s), Err(msc::Error::Failed(None)));
     // Dopo lo stallo il dispositivo risponde ancora.
     assert_eq!(disk.read(&mut f, 0, &mut s), Ok(512));
+}
+
+#[test]
+fn scrittura_su_disco() {
+    let mut f = Fake::new(device(0, 0x200, 1, 1), msc_config());
+    let mut disk = msc::open(&mut f, 0, 0x81, 0x02).unwrap();
+    disk.write(&mut f, 5, &[9; 1024]).unwrap();
+    disk.flush(&mut f).unwrap();
+    assert_eq!(&f.disk[5 * 512..7 * 512], &[9; 1024][..]);
+    assert_eq!(disk.write(&mut f, 63, &[0; 1024]), Err(msc::Error::Short));
+    // La scoperta resta in sola lettura.
+    assert_eq!(disk.bot.command(&mut f, &[msc::WRITE_10, 0, 0, 0, 0, 0, 0, 0, 1, 0], msc::Data::None), Err(msc::Error::Refused));
 }
 
 #[test]

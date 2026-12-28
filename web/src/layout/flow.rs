@@ -1,6 +1,7 @@
 //! Albero dei frammenti: misure dei box, flusso a blocchi, margini che collassano, float, box
 //! assoluti, elementi sostituiti e contorni degli elenchi.
 
+use super::flex::Unit;
 use super::{BulletKind, Face, Input, Rect};
 use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, TextAlign, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
@@ -359,9 +360,20 @@ impl<'a> Layout<'a> {
             let first = out.iter().copied().find(|k| self.name(*k) == "summary");
             out.retain(|k| Some(*k) == first || self.i.doc.element(*k).is_some_and(|e| e.attr("data-hk-pseudo").is_some()));
         }
+        if let Some(t) = self.legend(n) {
+            out.retain(|k| *k != t);
+        }
         let k = Rc::new(out);
         self.kids[n] = Some(k.clone());
         k
+    }
+
+    /// Titolo di un `<fieldset>`: sta a cavallo del bordo di sopra, fuori dal contenuto.
+    pub fn legend(&self, n: NodeId) -> Option<NodeId> {
+        if self.name(n) != "fieldset" {
+            return None;
+        }
+        self.i.doc.children(n).iter().copied().find(|&k| self.name(k) == "legend" && self.i.styles.get(k).is_some_and(|s| !s.float && !is_abs(s) && s.display != Display::None))
     }
 
     /// `<details>` chiuso: se ne vede solo il titolo, e il resto (vuoto) gli sta comunque sotto.
@@ -405,6 +417,7 @@ impl<'a> Layout<'a> {
     pub fn new_context(&self, n: NodeId, s: &ComputedStyle) -> bool {
         s.flow_root || s.clips() || s.float || is_abs(s) || !matches!(s.display, Display::Block | Display::ListItem) || s.columns != (0, 0.0)
             || (s.align_content != Justify::Stretch && s.align_content != Justify::Start) || self.i.doc.parent(n) == Some(Document::ROOT)
+            || matches!(self.name(n), "button" | "fieldset")
     }
 
     /// Impagina il box di `n` con i vincoli `c`; i risultati si tengono e si riusano.
@@ -586,7 +599,7 @@ impl<'a> Layout<'a> {
                     Size::Fill => avail,
                     Size::Auto => match s.aspect {
                         Some(r) if h != FREE => if s.border_box { (h + ey) * r - ex } else { h * r },
-                        _ if c.shrink || matches!(s.display, Display::Table | Display::InlineTable) => fit(self),
+                        _ if c.shrink || self.snug(n, s) => fit(self),
                         _ => avail,
                     },
                 }
@@ -613,15 +626,39 @@ impl<'a> Layout<'a> {
         }
         // Nelle pagine senza doctype le percentuali attraversano i blocchi con altezza `auto`.
         let quirk = self.i.doc.quirks == QuirksMode::Quirks && h == FREE && matches!(s.display, Display::Block | Display::TableCell) && c.cbh != FREE;
-        let sp = Space { x: e[3], y: e[0], w, h: if quirk { (c.cbh - ey).max(0.0) } else { h }, min_h, max_h };
+        // Il titolo di un `<fieldset>` sta in mezzo al bordo di sopra, e il contenuto comincia sotto.
+        let title = self.legend(n).map(|k| {
+            let ks = self.style(k);
+            let f = self.layout(k, Cx::fit(w, FREE));
+            let (l, r) = (mar(ks.margin[3], w), mar(ks.margin[1], w));
+            let side = match (ks.margin[3] == Size::Auto, ks.margin[1] == Size::Auto, ks.text_align) {
+                (true, true, _) | (false, false, TextAlign::Center) => 0.5,
+                (true, false, _) | (false, false, TextAlign::Right) => 1.0,
+                _ => 0.0,
+            };
+            let y = ((s.border(0) - f.h) / 2.0).max(0.0);
+            let down = (y + f.h + mar(ks.margin[2], w) - s.border(0)).max(0.0);
+            let (dx, dy) = self.nudge(ks, w, FREE);
+            (e[3] + l + (w - f.w - l - r).max(0.0) * side + dx, y + dy, f, down)
+        });
+        let down = title.as_ref().map_or(0.0, |t| t.3);
+        let less = |v: f32| if v == FREE || v == f32::MAX { v } else { (v - down).max(0.0) };
+        let sp = Space { x: e[3], y: e[0] + down, w, h: less(if quirk { (c.cbh - ey).max(0.0) } else { h }), min_h: less(min_h), max_h: less(max_h) };
         let mut out = Out::default();
         if nat.is_some() {
             out.h = h;
             out.hdep = true;
+            if self.name(n) == "img" && nat.is_some_and(|x| x.ratio.is_none() && x.h == Some(h)) && h > 0.0 {
+                // Al posto di un'immagine che manca c'è il suo testo, in riga con quello intorno.
+                let (a, d) = self.metrics(s);
+                let y = e[0] + (h - a - d) / 2.0 + a;
+                out.base = Some((y, y));
+            }
             if matches!(self.name(n), "input" | "select") && s.display != Display::None {
                 let y = match self.i.doc.element(n).and_then(|x| x.attr("type")).unwrap_or("") {
                     "checkbox" | "radio" | "range" => Some(e[0] + h + e[2]),
-                    "color" => Some(e[0] + h - 3.0),
+                    "color" => Some(e[0] + h + e[2] - 6.0),
+                    "date" | "time" | "month" | "week" | "datetime-local" => Some(e[0] + ceil(self.mid(h, s)) + self.metrics(s).0),
                     "image" => None,
                     _ => Some(e[0] + self.mid(h, s) + self.metrics(s).0),
                 };
@@ -645,6 +682,7 @@ impl<'a> Layout<'a> {
                 self.marker(n, s, &sp, &mut out);
             }
         }
+        out.h += down;
         let mut ch = if h != FREE { h } else { out.h.min(max_h).max(min_h) };
         if soft && out.h > h {
             ch = out.h.min(max_h);
@@ -654,6 +692,9 @@ impl<'a> Layout<'a> {
             if dy > 0.0 {
                 out.shift(dy);
             }
+        }
+        if let Some((x, y, f, _)) = title {
+            out.put(x, y, f);
         }
         if out.base.is_none() && self.name(n) == "button" {
             out.base = Some((e[0] + ch, e[0] + ch));
@@ -868,7 +909,7 @@ impl<'a> Layout<'a> {
             let f;
             if !self.floats.v.is_empty() && (self.new_context(k, ks) || self.natural(k, ks).is_some()) {
                 // Un contesto proprio non passa sotto i float: si restringe o scende.
-                let auto = ks.width == Size::Auto && ks.display != Display::Table && self.natural(k, ks).is_none();
+                let auto = ks.width == Size::Auto && !self.snug(k, ks);
                 let (ml, mr) = (mar(ks.margin[3], w), mar(ks.margin[1], w));
                 let mut got;
                 let mut tries = 0;
@@ -945,7 +986,7 @@ impl<'a> Layout<'a> {
     /// Larghezza del bordo che avrà un blocco nel flusso.
     fn border_width(&mut self, k: NodeId, s: &'a ComputedStyle, w: f32) -> f32 {
         let edge = s.padding[1].resolve(w) + s.padding[3].resolve(w) + s.border(1) + s.border(3);
-        if self.natural(k, s).is_some() || matches!(s.width, Size::Min | Size::Max | Size::Fit) || s.display == Display::Table {
+        if self.snug(k, s) || matches!(s.width, Size::Min | Size::Max | Size::Fit) {
             return self.layout(k, Cx::fill(w, FREE)).w;
         }
         let (min, max) = self.width_limits(k, s, w, edge);
@@ -1052,7 +1093,7 @@ impl<'a> Layout<'a> {
             let (l, r, t, b) = (len(s.left, cb.w), len(s.right, cb.w), len(s.top, cb.h), len(s.bottom, cb.h));
             let m = s.margin.map(|v| mar(v, cb.w));
             let auto = s.margin.map(|v| v == Size::Auto);
-            let nat = self.natural(o.node, s).is_some();
+            let nat = self.replaced(&Unit::Node(o.node), s);
             let tall = t.is_some() && b.is_some();
             let mut c = Cx::fit(cb.w, cb.h);
             if s.width == Size::Auto && !nat {
@@ -1083,11 +1124,12 @@ impl<'a> Layout<'a> {
             }
             let f = self.layout(o.node, c);
             // Una posizione per asse: lati, margini `auto`, posizione statica.
-            let place = |lo: Option<f32>, hi: Option<f32>, at: f32, size: f32, len: f32, ma: f32, mb: f32, aa: bool, ab: bool, st: f32, frac: f32| match (lo, hi) {
+            let place = |lo: Option<f32>, hi: Option<f32>, at: f32, size: f32, len: f32, ma: f32, mb: f32, aa: bool, ab: bool, st: f32, frac: f32, least: f32| match (lo, hi) {
                 (Some(a), Some(z)) => {
                     let free = size - a - z - len - ma - mb;
                     at + a + ma + match (aa, ab) {
-                        (true, true) => if free > 0.0 { free / 2.0 } else { 0.0 },
+                        // Solo in verticale può sporgere da tutte e due le parti.
+                        (true, true) => (free / 2.0).max(least),
                         (true, false) => free,
                         _ => 0.0,
                     }
@@ -1096,8 +1138,8 @@ impl<'a> Layout<'a> {
                 (None, Some(z)) => at + size - z - mb - len,
                 (None, None) => st + ma - frac * (len + ma + mb),
             };
-            let x = place(l, r, cb.x, cb.w, f.w, m[3], m[1], auto[3], auto[1], o.x, o.ax);
-            let y = place(t, b, cb.y, cb.h, f.h, m[0], m[2], auto[0], auto[2], o.y, o.ay);
+            let x = place(l, r, cb.x, cb.w, f.w, m[3], m[1], auto[3], auto[1], o.x, o.ax, 0.0);
+            let y = place(t, b, cb.y, cb.h, f.h, m[0], m[2], auto[0], auto[2], o.y, o.ay, f32::MIN);
             out.put(x, y, f);
         }
         if fixed && !out.oof.is_empty() {
@@ -1147,7 +1189,8 @@ impl<'a> Layout<'a> {
                 }
             }
         };
-        let w = (w.0, w.1.max(w.0));
+        let t = self.legend(n).map_or((0.0, 0.0), |k| self.outer_widths(k));
+        let w = (w.0.max(t.0), w.1.max(w.0).max(t.1));
         self.widths[n] = Some(w);
         w
     }
@@ -1382,6 +1425,17 @@ impl<'a> Layout<'a> {
         if self.i.limit.room(super::weight(href)) { super::resolve(self.i.base, href) } else { String::new() }
     }
 
+    /// Immagini, filmati e cornici tengono la loro misura anche dove c'è più posto; i campi dei moduli si allungano.
+    pub fn replaced(&mut self, u: &Unit, s: &'a ComputedStyle) -> bool {
+        let Unit::Node(n) = *u else { return false };
+        self.natural(n, s).is_some_and(|x| x.ratio.is_some() || !matches!(self.name(n), "input" | "select" | "textarea" | "progress" | "meter"))
+    }
+
+    /// Con `width: auto` è largo quanto quello che contiene, non quanto il posto che ha.
+    fn snug(&mut self, n: NodeId, s: &'a ComputedStyle) -> bool {
+        matches!(s.display, Display::Table | Display::InlineTable) || self.name(n) == "button" || self.natural(n, s).is_some()
+    }
+
     pub fn natural(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Nat> {
         let e = self.i.doc.element(n)?;
         let num = |k: &str| e.attr(k).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v >= 0.0);
@@ -1409,28 +1463,29 @@ impl<'a> Layout<'a> {
             },
             "video" => match self.picture(n).and_then(|p| p.1) {
                 Some(i) => pic(i),
-                None => Some(Nat { w: Some(300.0), h: Some(150.0), ratio: s.aspect.or(Some(2.0)) }),
+                None => ctl(300.0, 150.0),
             },
             "canvas" => fix(num("width").unwrap_or(300.0), num("height").unwrap_or(150.0)),
             "object" if self.picture(n).map_or(true, |p| p.1.is_none()) => None,
             "object" => self.picture(n).and_then(|p| p.1).and_then(pic),
             "iframe" | "embed" => ctl(300.0, 150.0),
             "audio" => ctl(300.0, 40.0),
-            "progress" => ctl(s.font_size * 10.0, s.font_size),
-            "meter" => ctl(s.font_size * 5.0, s.font_size),
+            // La loro misura sta nel foglio di sistema.
+            "progress" | "meter" => ctl(0.0, 0.0),
             "input" => {
                 let t = e.attr("type").unwrap_or("text").to_ascii_lowercase();
                 match t.as_str() {
+                    "checkbox" | "radio" if s.no_appearance => ctl(0.0, 0.0),
                     "checkbox" | "radio" => ctl(13.0, 13.0),
                     "range" => ctl(129.0, 16.0),
-                    "color" => ctl(42.0, 21.0),
+                    "color" => ctl(6.0, 10.0),
                     "submit" | "button" | "reset" => {
                         let label = e.attr("value").unwrap_or(match t.as_str() { "reset" => "Reset", "submit" => "Invia", _ => "" });
                         ctl(self.measure_in(label, s), lh)
                     }
                     "image" => match self.picture(n).and_then(|p| p.1) {
                         Some(i) => pic(i),
-                        None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh),
+                        None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh + 1.0),
                     },
                     "file" => {
                         let v = self.i.doc.value(n);
@@ -1438,7 +1493,7 @@ impl<'a> Layout<'a> {
                         ctl(ceil(text.max(self.measure_in("0", s) * 34.0)), lh + 6.0)
                     }
                     k => match crate::field::date(k, "", "") {
-                        Some(t) => ctl(self.measure_in(&t, s) + 45.0, self.field_h(s) + 3.0),
+                        Some(t) => ctl(self.measure_in(&t, s) + 45.0, self.field_h(s) + 5.0),
                         None => ctl(self.field_w(num("size").filter(|v| *v > 0.0).unwrap_or(20.0), s, true), self.field_h(s)),
                     },
                 }

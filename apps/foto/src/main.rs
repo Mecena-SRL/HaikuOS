@@ -29,14 +29,15 @@ fn cols() -> usize {
     ((ww().saturating_sub(24)) / (cell() + GAP)).max(1) as usize
 }
 const K_SYS: u32 = 0x8000_0000;
+const SYS_WHEEL: u32 = 1 << 25;
 const F5: u32 = K_UP + 20;
 const F9: u32 = K_UP + 24;
 const GAP: u16 = 8;
-const TOP: u16 = 52;
+const TOP: u16 = 12;
 /// Altezza della striscia dei Ricordi in cima alla Libreria.
 const STRIP: u16 = 156;
 const HEAD: u16 = 36;
-const MAX: usize = 1024;
+const MAX: usize = 4096;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 /// Viste: le prime tre, poi le Raccolte automatiche decise dal sistema (`fotocat::CATS`, stesso ordine).
 const VIEWS: [&str; 12] = ["Libreria", "Album", "Preferiti", "Nascoste", "Schermate", "Video", "Panorami", "Verticali", "Quadrate", "Recenti", "Luoghi", "Persone"];
@@ -44,6 +45,9 @@ const ALBUMS: usize = 1;
 const FAVS: usize = 2;
 const HIDDEN: usize = 3;
 const CATS0: usize = 4;
+/// La pagina delle Raccolte (carte): dopo le viste.
+const RACC: usize = 12;
+const M_BACK: u32 = 32;
 /// Colonna dell'ispettore (`stile::ISPETTORE`), larghezza utile, prima riga dei ritocchi e passo.
 const LATO: u16 = 280;
 const PW: u16 = 240;
@@ -95,10 +99,14 @@ struct Pic {
     video: bool,
     fav: bool,
     secs: u16,
+    /// Larghezza e altezza: la griglia tiene le proporzioni.
+    wh: (u16, u16),
     min: u32,
-    name: (u16, u8),
+    /// Mese (`mkey`), calcolato una volta: la griglia lo chiede di continuo.
+    mese: u32,
+    name: (u32, u8),
     /// Cartella (l'album), nello stesso deposito dei nomi.
-    dir: (u16, u8),
+    dir: (u32, u8),
     /// Ritocchi: quarti di giro, esposizione, contrasto, saturazione, calore, filtro.
     ed: [i16; 6],
     /// Nascosta: solo in Nascoste, dopo la password della persona.
@@ -110,10 +118,13 @@ struct Pic {
     /// Scelta con le altre.
     su: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, wh: (0, 0), min: 0, mese: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false, su: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
-static mut NAMES: [u8; 32768] = [0; 32768];
+static mut NAMES: [u8; NOMI] = [0; NOMI];
+const NOMI: usize = 128 * 1024;
 static mut INFO: [u8; 4096] = [0; 4096];
+/// Altezze delle righe della griglia (una per foto e una per mese, al più).
+static mut ALTE: [u16; 2 * MAX] = [0; 2 * MAX];
 
 struct App {
     n: usize,
@@ -162,22 +173,36 @@ struct App {
     nalb: usize,
     /// Lato delle miniature scelto con Ctrl+più/meno (0 = secondo lo schermo).
     zoom: u16,
+    /// Le carte delle Raccolte (vista, copertina, quante), lo scatto di rotella non ancora usato e
+    /// l'inizio del dito nel visore.
+    rac: [(u8, u16, u16); 9],
+    nrac: usize,
+    ruota: i32,
+    dito: Option<(u16, u16)>,
+    /// Dalla pagina delle Raccolte: Indietro ci torna.
+    da_racc: bool,
+    /// Visore: ingrandimento in centesimi (100 = intera) e spostamento dal centro; ora dell'ultimo
+    /// clic al centro (due vicini ingrandiscono) e la foto a cui tutto questo si riferisce.
+    z: u16,
+    pan: (i32, i32),
+    ora: u32,
+    clic_a: u32,
+    zfoto: u16,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: [0; MAX], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0 };
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: [0; MAX], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
     unsafe { &mut *core::ptr::addr_of_mut!(PICS) }
 }
-fn names() -> &'static mut [u8; 32768] {
+fn names() -> &'static mut [u8; NOMI] {
     // SAFETY: un solo thread per app.
     unsafe { &mut *core::ptr::addr_of_mut!(NAMES) }
 }
 /// Mese della foto: anno × 12 + mese + 1.
 fn mkey(p: &Pic) -> u32 {
-    let (m, y, _) = month(p.min);
-    y * 12 + m as u32 + 1
+    p.mese
 }
 fn dir(p: &Pic) -> &'static [u8] {
     &names()[p.dir.0 as usize..p.dir.0 as usize + p.dir.1 as usize]
@@ -186,9 +211,9 @@ fn name(p: &Pic) -> &'static [u8] {
     &names()[p.name.0 as usize..p.name.0 as usize + p.name.1 as usize]
 }
 
-/// Mese (0-11) e anno dai minuti dal 1/1/2026 (come `haiku_desk::fs::date_of`).
+/// Mese (0-11), anno e giorno dai minuti dal 1/1/1970 (la data dello scatto).
 fn month(min: u32) -> (usize, u32, u32) {
-    let (mut d, mut y) = (min / 1440, 2026);
+    let (mut d, mut y) = (min / 1440, 1970);
     loop {
         let n = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
         if d < n {
@@ -224,20 +249,24 @@ fn load(a: &mut App, out: &mut Out) {
             let u16_at = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]);
             let (t, secs, min, fav) = (b[i + 2], u16_at(i + 7), u32::from_le_bytes([b[i + 9], b[i + 10], b[i + 11], b[i + 12]]), b[i + 17] & 1 != 0);
             let (h, cats) = (u16_at(i), b[i + 18]);
+            let wh = (u16_at(i + 3), u16_at(i + 5));
             i += 19;
-            let mut nm = [(0u16, 0u8); 2];
+            let mut nm = [(0u32, 0u8); 2];
             for k in 0..if t == 3 { 5 } else { 2 } {
                 let n = *b.get(i).unwrap_or(&0) as usize;
                 if k < 2 && pool + n <= names().len() && i + 1 + n <= len {
                     names()[pool..pool + n].copy_from_slice(&b[i + 1..i + 1 + n]);
-                    nm[k] = (pool as u16, n as u8);
+                    nm[k] = (pool as u32, n as u8);
                     pool += n;
                 }
                 i += 1 + n;
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false, su: false };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, wh, min, mese: {
+                    let (m, y, _) = month(min);
+                    y * 12 + m as u32 + 1
+                }, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false, su: false };
                 a.n += 1;
             }
         }
@@ -266,7 +295,7 @@ impl App {
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
             if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) && (self.mon == 0 || mkey(p) == self.mon) } {
-                // Inserimento dal più recente (al massimo 1024 foto).
+                // Inserimento dal più recente (4096 foto: pochi millisecondi).
                 let mut j = self.shown;
                 while j > 0 && pics()[self.list[j - 1] as usize].min < p.min {
                     self.list[j] = self.list[j - 1];
@@ -277,6 +306,21 @@ impl App {
             }
         }
         (self.sel, self.top) = (0, 0);
+        self.nrac = 0;
+        if self.view == RACC {
+            for v in (CATS0..VIEWS.len()).chain([HIDDEN]) {
+                let c = v.wrapping_sub(CATS0);
+                let mut it = pics()[..self.n].iter().filter(|p| !p.gone && if v == HIDDEN { p.hid } else { !p.hid && p.cats & 1 << c != 0 });
+                let h = it.clone().max_by_key(|p| p.min).map_or(0, |p| p.h);
+                let n = it.by_ref().count() as u16;
+                // Le Nascoste ci sono sempre, senza copertina né numero.
+                if v == HIDDEN || n > 0 {
+                    self.rac[self.nrac] = (v as u8, h, n);
+                    self.nrac += 1;
+                }
+            }
+            self.shown = 0;
+        }
         if self.cards() {
             self.albums();
         }
@@ -360,11 +404,12 @@ impl App {
     /// Ogni filtro in testa alla ricerca risponde; ogni altra parola è nel nome, nel mese, nell'anno o nel nome di una raccolta.
     fn found(&self, p: &Pic) -> bool {
         let (m, y, _) = month(p.min);
-        let mut yb = [0u8; 4];
-        num(&mut yb, 0, y, 4);
+        // Una data assurda non deve fermare l'app: c'è posto per ogni anno.
+        let mut yb = [0u8; 10];
+        let ye = num(&mut yb, 0, y, 4);
         let parola = |w: &[u8]| {
             let has = |s: &[u8]| s.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
-            has(name(p)) || has(MONTHS[m].as_bytes()) || has(&yb) || (0..8).any(|k| p.cats & 1 << k != 0 && has(VIEWS[CATS0 + k].as_bytes()))
+            has(name(p)) || has(MONTHS[m].as_bytes()) || has(&yb[..ye]) || (0..8).any(|k| p.cats & 1 << k != 0 && has(VIEWS[CATS0 + k].as_bytes()))
         };
         // Un filtro vale quando lo chiude uno spazio: mentre lo si scrive è una parola come le altre.
         let q = &self.q[..self.qn];
@@ -374,23 +419,121 @@ impl App {
     fn pic(&self, k: usize) -> &'static Pic {
         &pics()[self.list[k] as usize]
     }
-    /// Righe della griglia: `(primo, quanti, intestazione)`, una riga per mese che cambia.
-    fn rows(&self, mut f: impl FnMut(usize, usize, bool) -> bool) {
+    /// La riga che comincia dalla foto `k` (stesso mese): quante foto e quanto alta. Ognuna tiene
+    /// le sue proporzioni; la riga piena si stringe quanto basta a stare nella larghezza.
+    fn row(&self, k: usize) -> (usize, u16) {
+        let (base, w) = (cell(), ww().saturating_sub(32) as u32);
+        let m = self.pic(k).mese;
+        let (mut n, mut sum) = (0, 0u32);
+        while k + n < self.shown && self.pic(k + n).mese == m {
+            sum += larga(self.pic(k + n), base) as u32;
+            n += 1;
+            let gaps = GAP as u32 * (n as u32 - 1);
+            if sum + gaps >= w {
+                return (n, (base as u32 * w.saturating_sub(gaps) / sum).min(base as u32) as u16);
+            }
+        }
+        (n, base)
+    }
+    /// Righe della griglia: `(primo, quanti, altezza)`; le intestazioni dei mesi hanno 0 foto.
+    fn rows(&self, mut f: impl FnMut(usize, usize, u16) -> bool) {
         let mut k = 0;
         while k < self.shown {
-            let m = month(self.pic(k).min);
-            if (k == 0 || month(self.pic(k - 1).min).0 != m.0 || month(self.pic(k - 1).min).1 != m.1) && !f(k, 0, true) {
+            if (k == 0 || self.pic(k - 1).mese != self.pic(k).mese) && !f(k, 0, HEAD) {
                 return;
             }
-            let mut n = 0;
-            while n < cols() && k + n < self.shown && month(self.pic(k + n).min).0 == m.0 && month(self.pic(k + n).min).1 == m.1 {
-                n += 1;
-            }
-            if !f(k, n, false) {
+            let (n, h) = self.row(k);
+            if !f(k, n, h) {
                 return;
             }
             k += n;
         }
+    }
+    /// La foto sopra o sotto quella scelta: la più vicina di lato.
+    fn vert(&self, down: bool) -> usize {
+        let centro = |k: usize, i: usize, h: u16| (k..i).map(|j| larga(self.pic(j), h) as u32 + GAP as u32).sum::<u32>() + larga(self.pic(i), h) as u32 / 2;
+        let (mut prima, mut qui, mut dopo) = ((0, 0, 0), (0, 0, 0), (0, 0, 0));
+        self.rows(|k, n, h| {
+            if n == 0 {
+                return true;
+            }
+            if qui.1 > 0 {
+                dopo = (k, n, h);
+                return false;
+            }
+            if (k..k + n).contains(&self.sel) {
+                qui = (k, n, h);
+            } else {
+                prima = (k, n, h);
+            }
+            true
+        });
+        let (k, n, h) = if down { dopo } else { prima };
+        if n == 0 {
+            return self.sel;
+        }
+        let x = centro(qui.0, self.sel, qui.2);
+        (k..k + n).min_by_key(|&i| centro(k, i, h).abs_diff(x)).unwrap_or(k)
+    }
+    /// La rotella, o il dito che tira la griglia: una riga a scatto.
+    fn rotella(&mut self, d: i32) {
+        self.ruota += d;
+        while self.ruota.abs() >= 3 {
+            let su = self.ruota > 0;
+            self.ruota -= if su { 3 } else { -3 };
+            if self.open {
+                // Nel visore la rotella ingrandisce, come in Loupe.
+                let z = self.z as i32;
+                self.zoom_a(if su { z * 5 / 4 } else { z * 4 / 5 }, 0, 0);
+            } else if self.cards() || self.view == RACC {
+                let last = if self.view == RACC { self.nrac } else { self.nalb }.saturating_sub(1);
+                self.sel = if su { self.sel.saturating_sub(cols()) } else { (self.sel + cols()).min(last) };
+            } else {
+                let (top, mut i, mut h, mut teste) = (self.top, 0, HEAD as u32, [false; 2]);
+                let prossima = if su { top.saturating_sub(1) } else { top + 1 };
+                self.rows(|_, n, rh| {
+                    if i >= top {
+                        h += rh as u32 + GAP as u32;
+                    }
+                    if i == prossima {
+                        teste[0] = n == 0;
+                    }
+                    i += 1;
+                    true
+                });
+                if su {
+                    self.top = prossima.saturating_sub(teste[0] as usize);
+                    if self.top == 1 && self.nmemo == 0 {
+                        self.top = 0;
+                    }
+                } else if h > (wh() - self.grid0()) as u32 {
+                    self.top = prossima + teste[0] as usize;
+                }
+            }
+        }
+    }
+    /// La zona del visore e la foto intera dentro (larghezza e altezza).
+    fn visore(&self) -> (i32, i32, i32, i32) {
+        let side = if self.edit || self.info > 0 { LATO } else { 0 };
+        let (w, h) = (ww().saturating_sub(96 + side).max(1) as i32, wh().saturating_sub(TOP + 52).max(1) as i32);
+        let p = self.pic(self.sel);
+        let (mut a, mut b) = (p.wh.0.max(1) as i32, p.wh.1.max(1) as i32);
+        if p.ed[0] & 1 != 0 {
+            (a, b) = (b, a);
+        }
+        if a * h > b * w { (w, h, w, w * b / a) } else { (w, h, h * a / b, h) }
+    }
+    /// Ingrandisce tenendo fermo il punto a `(dx, dy)` dal centro, e non lascia uscire la foto.
+    fn zoom_a(&mut self, z: i32, dx: i32, dy: i32) {
+        let (z, old) = (z.clamp(100, 400), self.z as i32);
+        self.pan = (dx - (dx - self.pan.0) * z / old, dy - (dy - self.pan.1) * z / old);
+        self.z = z as u16;
+        self.sposta(0, 0);
+    }
+    fn sposta(&mut self, dx: i32, dy: i32) {
+        let (w, h, fw, fh) = self.visore();
+        let (mx, my) = ((fw * self.z as i32 / 100 - w).max(0) / 2, (fh * self.z as i32 / 100 - h).max(0) / 2);
+        self.pan = ((self.pan.0 + dx).clamp(-mx, mx), (self.pan.1 + dy).clamp(-my, my));
     }
     fn key(&mut self, k: u32) {
         let last = if self.cards() { self.nalb } else { self.shown }.saturating_sub(1);
@@ -398,6 +541,9 @@ impl App {
             return self.fuoco = k & 1 != 0;
         }
         if k & K_SYS != 0 {
+            if k & SYS_WHEEL != 0 {
+                return self.rotella(k as u8 as i8 as i32);
+            }
             if k & 0x0F00_0000 == 0 {
                 // SAFETY: un solo thread per app.
                 unsafe { *core::ptr::addr_of_mut!(AREA) = (((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16) };
@@ -408,6 +554,7 @@ impl App {
         // F5 presentazione, Ctrl+R ruota, Ctrl+più/meno miniature.
         let k = match k {
             0x0200_0031..=0x0200_0033 => K_MENU | (k & 0xF),
+            0x0200_0034 => K_MENU | (RACC as u32 + 1),
             46 if self.open || self.ns > 0 && !self.fuoco => 102,
             F9 => 105,
             F5 => K_MENU | M_SLIDE,
@@ -468,6 +615,21 @@ impl App {
             self.open &= self.shown > 0;
             return;
         }
+        if self.open && !self.edit && self.shown > 0 {
+            // Più, meno e 0; da ingrandita le frecce spostano.
+            let z = self.z as i32;
+            match k {
+                43 | 61 => return self.zoom_a(z * 5 / 4, 0, 0),
+                45 => return self.zoom_a(z * 4 / 5, 0, 0),
+                48 => return self.zoom_a(100, 0, 0),
+                K_LEFT if z > 100 => return self.sposta(80, 0),
+                K_RIGHT if z > 100 => return self.sposta(-80, 0),
+                K_UP if z > 100 => return self.sposta(0, 80),
+                K_DOWN if z > 100 => return self.sposta(0, -80),
+                27 if z > 100 => return self.zoom_a(100, 0, 0),
+                _ => {}
+            }
+        }
         self.nn = 0;
         if self.slide > 0 {
             // Un tasto qualunque ferma la presentazione.
@@ -494,9 +656,17 @@ impl App {
                 return self.ns = self.shown;
             }
         }
-        if k == 27 && !self.open && self.qn == 0 && (self.mon > 0 || self.view == ALBUMS && self.alb != usize::MAX) {
-            (self.mon, self.alb) = (0, usize::MAX);
+        let dentro = self.mon > 0 || self.view == ALBUMS && self.alb != usize::MAX || self.da_racc && self.view != RACC;
+        if (k == 27 && self.qn == 0 || k == K_MENU | M_BACK) && !self.open && dentro {
+            if self.da_racc && self.view != RACC {
+                self.view = RACC;
+            }
+            (self.mon, self.alb, self.da_racc) = (0, usize::MAX, false);
             return self.filter();
+        }
+        if k == K_MENU | M_BACK {
+            (self.open, self.edit, self.info) = (false, false, 0);
+            return;
         }
         if matches!(k, K_LEFT | K_RIGHT | 27) {
             self.info = 0;
@@ -545,6 +715,20 @@ impl App {
             }
             return self.filter();
         }
+        if self.view == RACC && !self.open {
+            let last = self.nrac.saturating_sub(1);
+            match k {
+                13 if self.sel < self.nrac => {
+                    (self.view, self.da_racc) = (self.rac[self.sel].0 as usize, true);
+                    return self.filter();
+                }
+                K_LEFT => return self.sel = self.sel.saturating_sub(1),
+                K_RIGHT => return self.sel = (self.sel + 1).min(last),
+                K_UP => return self.sel = self.sel.saturating_sub(cols()),
+                K_DOWN => return self.sel = (self.sel + cols()).min(last),
+                _ => {}
+            }
+        }
         match k & !K_CTRL {
             101 if self.open => (self.edit, self.row) = (true, 1),
             _ if k == K_MENU | M_EDIT && self.open => (self.edit, self.row) = (true, 1),
@@ -556,20 +740,21 @@ impl App {
             13 if self.shown > 0 => self.open = true,
             27 | 8 => self.open = false,
             9 => {
-                self.view = (self.view + 1) % VIEWS.len();
+                (self.view, self.da_racc) = ((self.view + 1) % VIEWS.len(), false);
                 self.filter();
             }
             K_LEFT => self.sel = self.sel.saturating_sub(1),
             K_RIGHT => self.sel = (self.sel + 1).min(last),
+            K_UP | K_DOWN if !self.open && !self.cards() => self.sel = self.vert(k == K_DOWN),
             K_UP if !self.open => self.sel = self.sel.saturating_sub(cols()),
             K_DOWN if !self.open => self.sel = (self.sel + cols()).min(last),
             K_PGUP => self.sel = self.sel.saturating_sub(cols() * 3),
             K_PGDN => self.sel = (self.sel + cols() * 3).min(last),
             K_HOME => self.sel = 0,
             K_END => self.sel = last,
-            _ if k & K_MENU != 0 && (k & 0xFF) as usize <= VIEWS.len() => {
+            _ if k & K_MENU != 0 && (k & 0xFF) as usize <= RACC + 1 => {
                 self.view = (k & 0xFF) as usize - 1;
-                self.open = false;
+                (self.open, self.da_racc) = (false, false);
                 self.filter();
             }
             _ => {}
@@ -592,31 +777,34 @@ impl App {
     }
     /// Prima riga visibile tale che la foto scelta si veda (con la sua intestazione, se c'è).
     fn scroll(&mut self) {
+        // Un giro solo sulle righe (con migliaia di foto conta): di ognuna l'altezza, 0 = un mese.
+        // SAFETY: un solo thread per app.
+        let alte = unsafe { &mut *core::ptr::addr_of_mut!(ALTE) };
         let (sel, mut row, mut first) = (self.sel, 0, 0);
-        self.rows(|k, c, head| {
-            if head {
+        self.rows(|k, c, rh| {
+            alte[row] = if c == 0 { 0 } else { rh };
+            if c == 0 {
                 first = row;
             }
             row += 1;
-            head || !(k..k + c).contains(&sel)
+            c == 0 || !(k..k + c).contains(&sel)
         });
-        let (row, first) = (row - 1, if first + 1 == row - 1 { first } else { row - 1 });
+        let Some(row) = row.checked_sub(1) else { return self.top = 0 };
+        let first = if first + 1 == row { first } else { row };
         self.top = self.top.min(first);
-        loop {
-            let (top, mut i, mut h) = (self.top, 0, 0);
-            self.rows(|_, _, head| {
-                if i >= top {
-                    // La prima riga visibile ha sempre il suo mese sopra.
-                    h += if head { HEAD } else { cell() + GAP + if i == top { HEAD } else { 0 } };
-                }
-                i += 1;
-                i <= row
-            });
-            if h <= wh() - self.grid0() || self.top >= row {
-                return;
+        // Da `row` all'insù finché ci sta, senza scendere sotto `self.top`.
+        let avail = (wh() - self.grid0()) as u32;
+        let (mut top, mut h) = (row, alte[row] as u32 + GAP as u32);
+        while top > self.top {
+            let su = if alte[top - 1] == 0 { 0 } else { alte[top - 1] as u32 + GAP as u32 };
+            // La prima riga visibile ha sempre il suo mese sopra.
+            let teste = alte[top..row].iter().filter(|&&a| a == 0).count() as u32 + (alte[top - 1] != 0) as u32;
+            if h + su + teste * HEAD as u32 > avail {
+                break;
             }
-            self.top += 1;
+            (top, h) = (top - 1, h + su);
         }
+        self.top = top;
     }
     /// Un clic, o il dito che tira (`tira`: conta solo sui cursori dei ritocchi).
     /// Nella griglia Maiusc, o tirare, sceglie fino a lì; con Ctrl (`una`) una alla volta.
@@ -630,22 +818,60 @@ impl App {
             }
             return;
         }
-        if tira && (self.open || self.cards() || y < self.grid0()) {
+        if tira && !self.open && (self.dito.is_some() || self.cards() || y < self.grid0()) {
             return;
         }
-        if y < TOP {
-            if let Some(v) = (x >= 12).then(|| ((x - 12) / tab_w()) as usize).filter(|&v| v <= CATS0) {
-                // Il quarto pulsante passa alla raccolta dopo.
-                self.view = if v < CATS0 { v } else if self.view < CATS0 || self.view + 1 == VIEWS.len() { CATS0 } else { self.view + 1 };
-                self.open = false;
-                self.filter();
+        if !tira {
+            self.dito = None;
+        }
+        if self.open {
+            let w = ww() - if self.edit || self.info > 0 { LATO } else { 0 };
+            if tira && self.z > 100 {
+                // Da ingrandita si trascina la foto.
+                if let Some((x0, y0)) = self.dito.filter(|d| d.0 != u16::MAX) {
+                    self.sposta(x as i32 - x0 as i32, y as i32 - y0 as i32);
+                    self.dito = Some((x, y));
+                }
+                return;
+            }
+            if tira {
+                // Il dito: di lato cambia foto, in giù chiude. Uno scatto per tocco.
+                if let Some((x0, y0)) = self.dito.filter(|d| d.0 != u16::MAX) {
+                    let (dx, dy) = (x as i32 - x0 as i32, y as i32 - y0 as i32);
+                    if dx.abs() > 80 || dy > 120 {
+                        // Il resto del gesto non fa altro (nemmeno nella griglia sotto).
+                        self.dito = Some((u16::MAX, 0));
+                        if dy > 120 && dy > dx.abs() {
+                            (self.open, self.edit, self.info) = (false, false, 0);
+                        } else {
+                            self.sel = if dx > 0 { self.sel.saturating_sub(1) } else { (self.sel + 1).min(self.shown - 1) };
+                        }
+                    }
+                }
+                return;
+            }
+            self.dito = Some((x, y));
+            if x < w / 5 && self.z == 100 {
+                self.sel = self.sel.saturating_sub(1);
+            } else if x > w - w / 5 && self.z == 100 {
+                self.sel = (self.sel + 1).min(self.shown - 1);
+            } else if self.ora.wrapping_sub(self.clic_a) < 500 {
+                // Due clic: ingrandisce lì, o torna intera.
+                let (dx, dy) = (x as i32 - w as i32 / 2, y as i32 - (TOP + 8) as i32 - self.visore().1 / 2);
+                self.zoom_a(if self.z > 100 { 100 } else { 250 }, dx, dy);
+                self.clic_a = 0;
+            } else {
+                self.clic_a = self.ora;
             }
             return;
         }
-        if self.open {
-            // Col pannello aperto un clic sulla foto lo chiude; senza, chiude il visore.
-            self.open = self.edit || self.info > 0;
-            (self.edit, self.info) = (false, 0);
+        if self.view == RACC {
+            let (c, n) = (cell() + GAP, cols());
+            let k = ((y.saturating_sub(TOP)) / (c + 24)) as usize * n + (x.saturating_sub(16) / c) as usize;
+            if k < self.nrac && !tira {
+                (self.view, self.sel, self.da_racc) = (self.rac[k].0 as usize, 0, true);
+                self.filter();
+            }
             return;
         }
         if y < self.grid0() {
@@ -672,21 +898,24 @@ impl App {
         }
         let (mut yy, mut row, top) = (self.grid0(), 0, self.top);
         let mut hit = None;
-        self.rows(|k, n, head| {
+        let me = &*self;
+        me.rows(|k, n, rh| {
             row += 1;
             if row <= top {
                 return true;
             }
-            if !head && row == top + 1 {
+            if n > 0 && row == top + 1 {
                 yy += HEAD;
             }
-            let h = if head { HEAD } else { cell() + GAP };
-            if !head && y >= yy && y < yy + cell() {
-                let c = (x.saturating_sub(16) / (cell() + GAP)) as usize;
-                hit = (c < n).then_some(k + c);
+            if n > 0 && y >= yy && y < yy + rh {
+                let mut xx = 16;
+                hit = (k..k + n).find(|&j| {
+                    xx += larga(me.pic(j), rh) + GAP;
+                    x < xx
+                });
                 return false;
             }
-            yy += h;
+            yy += if n == 0 { HEAD } else { rh + GAP };
             yy < wh()
         });
         match hit {
@@ -702,9 +931,35 @@ impl App {
 
 const ESC: &[u8] = " · Esc".as_bytes();
 
-/// Passo dei pulsanti delle viste: 112 punti, meno sugli schermi stretti.
-fn tab_w() -> u16 {
-    ((ww().saturating_sub(24)) / (CATS0 as u16 + 1)).min(112)
+/// Larghezza di una foto alta `h`, fra metà e due volte e mezzo (le panoramiche si ritagliano).
+fn larga(p: &Pic, h: u16) -> u16 {
+    let (mut w, mut a) = p.wh;
+    if p.ed[0] & 1 != 0 {
+        (w, a) = (a, w);
+    }
+    ((h as u32 * w.max(1) as u32 / a.max(1) as u32) as u16).clamp(h / 2, h * 5 / 2)
+}
+
+/// Le Raccolte: una carta per ognuna che ha qualcosa, e le Nascoste col lucchetto.
+fn racc(d: &mut Cmds, a: &App) {
+    let (c, n) = (cell() + GAP, cols());
+    for (k, &(v, h, quante)) in a.rac[..a.nrac].iter().enumerate() {
+        let (x, y) = (16 + (k % n) as u16 * c, TOP + (k / n) as u16 * (c + 24));
+        if k == a.sel {
+            d.pezzo(7, [x, y, cell(), cell()], 8, 0);
+        }
+        let v = v as usize;
+        if v == HIDDEN {
+            d.rect(x, y, cell(), cell(), 8, T_WINDOW);
+            d.sym(x + cell() / 2 - 16, y + cell() / 2 - 16, 32, 25, T_TEXT2);
+        } else {
+            d.image(x, y, cell(), cell(), h, 8, false);
+            let mut b = [0u8; 8];
+            let e = num(&mut b, 0, quante as u32, 1);
+            d.text_st(x, y + cell() + 4, cell(), 12, T_TEXT2, 2, &b[..e]);
+        }
+        d.text_st(x, y + cell() + 4, cell(), 0, T_TEXT, 1 | 8, VIEWS[v].as_bytes());
+    }
 }
 
 /// Album come carte: copertina, nome della cartella e numero di foto.
@@ -749,15 +1004,6 @@ fn month_name(b: &mut [u8], min: u32) -> usize {
 }
 
 fn paint(d: &mut Cmds, a: &App) {
-    // Le viste col selettore del sistema; l'ultima passa da una raccolta all'altra.
-    let mut w: [&[u8]; CATS0 + 1] = [b"Raccolte"; CATS0 + 1];
-    for (w, v) in w.iter_mut().zip(&VIEWS[..CATS0]) {
-        *w = v.as_bytes();
-    }
-    if a.view >= CATS0 {
-        w[CATS0] = VIEWS[a.view].as_bytes();
-    }
-    d.segments(12, 10, tab_w() * w.len() as u16, 30, a.view.min(CATS0), &w);
     if a.view == HIDDEN && !a.unlocked {
         d.vuoto([0, 0, ww(), wh()], 25, "Nascoste", "Scrivi la tua password per vederle.");
         return;
@@ -765,6 +1011,9 @@ fn paint(d: &mut Cmds, a: &App) {
     if a.denied {
         d.vuoto([0, 0, ww(), wh()], 25, "Foto non vede le tue immagini", "Concedi «Immagini» in Impostazioni › Privacy e permessi.");
         return;
+    }
+    if a.view == RACC && !a.open {
+        return racc(d, a);
     }
     if a.shown == 0 {
         let (k, t, f) = match a.view {
@@ -780,7 +1029,25 @@ fn paint(d: &mut Cmds, a: &App) {
         let p = a.pic(a.sel);
         let side = if a.edit || a.info > 0 { LATO } else { 0 };
         d.rect(0, TOP, ww(), wh() - TOP, 0, T_BUIO);
-        d.image_ed(8, TOP + 8, ww() - 16 - side, wh() - TOP - 52, p.h, 0, true, p.ed);
+        let (vw, vh, fw, fh) = a.visore();
+        if a.z <= 100 {
+            d.image_ed(48, TOP + 8, vw as u16, vh as u16, p.h, 0, true, p.ed);
+        } else {
+            // La foto più grande della zona, ritagliata a quella: la posizione può essere negativa.
+            let zona = [0, TOP, ww() - side, wh() - TOP - 44];
+            let (w, h) = (fw * a.z as i32 / 100, fh * a.z as i32 / 100);
+            let (x, y) = (48 + (vw - w) / 2 + a.pan.0, (TOP + 8) as i32 + (vh - h) / 2 + a.pan.1);
+            d.zona(zona);
+            d.image_ed(x as u16, y as u16, w as u16, h as u16, p.h, 0, true, p.ed);
+            d.zona([0, 0, 0, zona[3]]);
+        }
+        // Le frecce ai lati: indicano dove toccare.
+        let y = TOP + (wh() - TOP - 44) / 2;
+        for (x, seg, c) in [(8, 18, a.sel > 0), (ww() - side - 40, 23, a.sel + 1 < a.shown)] {
+            if c {
+                d.sym(x + 4, y, 24, seg, T_WHITE);
+            }
+        }
         if a.edit {
             edits(d, a, p);
         }
@@ -834,27 +1101,30 @@ fn paint(d: &mut Cmds, a: &App) {
         d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2, &b[..e + ESC.len()]);
     }
     let (mut y, mut row) = (a.grid0(), 0);
-    a.rows(|k, n, head| {
+    a.rows(|k, n, rh| {
         row += 1;
         if row <= a.top {
             return true;
         }
-        if head || row == a.top + 1 {
+        if n == 0 || row == a.top + 1 {
             let mut b = [0u8; 24];
             let e = month_name(&mut b, a.pic(k).min);
             d.text(16, y + 4, 0, 18, T_TEXT, true, &b[..e]);
             y += HEAD;
         }
-        if !head {
+        if n > 0 {
+            let mut xx = 16;
             for c in 0..n {
-                let (x, p) = (16 + c as u16 * (cell() + GAP), a.pic(k + c));
+                let p = a.pic(k + c);
+                let (x, w) = (xx, larga(p, rh).min(ww().saturating_sub(16 + xx)));
+                xx += w + GAP;
                 if if a.ns > 0 { p.su } else { k + c == a.sel } {
-                    d.pezzo(7, [x, y, cell(), cell()], 8, 0);
+                    d.pezzo(7, [x, y, w, rh], 8, 0);
                 }
-                d.image(x, y, cell(), cell(), p.h, 8, false);
+                d.image_ed(x, y, w, rh, p.h, 8, false, p.ed);
                 if a.ns > 0 {
                     // Mentre si sceglie, il tondo su ogni foto: vuoto o con la spunta.
-                    let x = x + cell() - 17;
+                    let x = x + w - 17;
                     d.circle(x, y + 17, 11, T_WHITE);
                     d.circle(x, y + 17, 9, if p.su { T_ACCENT } else { T_SEP });
                     if p.su {
@@ -866,11 +1136,11 @@ fn paint(d: &mut Cmds, a: &App) {
                     let mut i = num(&mut b, 0, p.secs as u32 / 60, 1);
                     b[i] = b':';
                     i = num(&mut b, i + 1, p.secs as u32 % 60, 2);
-                    d.rect(x + cell() - 52, y + cell() - 28, 44, 20, 6, T_BUIO);
-                    d.text(x + cell() - 52, y + cell() - 26, 44, 12, T_WHITE, false, &b[..i]);
+                    d.rect(x + w - 52, y + rh - 28, 44, 20, 6, T_BUIO);
+                    d.text(x + w - 52, y + rh - 26, 44, 12, T_WHITE, false, &b[..i]);
                 }
             }
-            y += cell() + GAP;
+            y += rh + GAP;
         }
         // L'ultima fila può restare a metà: dice che sotto ce ne sono altre.
         y + HEAD < wh()
@@ -971,6 +1241,23 @@ fn save_edits(a: &App, out: &mut Out) {
 
 fn declare(d: &mut Cmds, a: &App) {
     d.sys();
+    // Nel titolo: le viste; dentro a qualcosa «Indietro», e nel visore i comandi della foto.
+    if a.open && a.shown > 0 {
+        let p = a.pic(a.sel);
+        d.page(name(p));
+        d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
+        d.verb(M_FAV as u16, if p.fav { 2 } else { 0 }, 6, b"F", b"Preferito");
+        d.verb(M_EDIT as u16, if a.edit { 2 } else { 0 }, 11, b"E", b"Ritocca");
+        d.verb(M_INFO as u16, if a.info > 0 { 2 } else { 0 }, 31, b"I", "Proprietà".as_bytes());
+        d.verb(M_TRASH as u16, 0, 5, b"Canc", b"Nel Cestino");
+    } else if a.da_racc || a.mon > 0 || a.view == ALBUMS && a.alb != usize::MAX {
+        d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
+    } else {
+        for (i, (v, seg)) in [(0, 42), (ALBUMS, 45), (FAVS, 6), (RACC, 59)].into_iter().enumerate() {
+            let su = a.view == v || v == RACC && a.view >= HIDDEN && a.view != RACC;
+            d.verb(v as u16 + 1, if su { 2 } else { 0 }, seg, &[b'A', b'l', b't', b' ', b'1' + i as u8], VIEWS.get(v).map_or(b"Raccolte".as_slice(), |s| s.as_bytes()));
+        }
+    }
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
         if i == CATS0 {
@@ -999,7 +1286,7 @@ fn declare(d: &mut Cmds, a: &App) {
     }
     let mut b = [0u8; 32];
     let i = num(&mut b, 0, a.shown as u32, 1);
-    if !a.open {
+    if !a.open && a.view != RACC {
         // La casella nel titolo; i filtri che servono appena la si tocca, i mesi dal più recente.
         b[i..i + 8].copy_from_slice(b" trovate");
         let s: &[u8] = match a.shown {
@@ -1035,10 +1322,13 @@ extern "C" fn _start() -> ! {
     load(a, out);
     load_edits(a, out);
     a.filter();
-    let mut dirty = true;
+    let (mut dirty, mut segui) = (true, true);
     loop {
         if dirty {
-            a.scroll();
+            // La griglia segue la foto scelta, ma non quando è la rotella a muoverla.
+            if segui {
+                a.scroll();
+            }
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             declare(&mut d, a);
             d.declare(&mut out.reply);
@@ -1061,10 +1351,20 @@ extern "C" fn _start() -> ! {
             continue;
         };
         let was = a.edit;
+        segui = k & (K_SYS | SYS_WHEEL) != K_SYS | SYS_WHEEL;
+        if a.open && k & CLICK != 0 {
+            call(&TIME, &mut out.reply);
+            a.ora = u32_at(&out.reply, 1);
+        }
         if k & CLICK != 0 {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16, k & K_SHIFT != 0, k & K_CTRL != 0);
         } else {
             a.key(k);
+        }
+        // Cambiata foto o chiuso il visore: torna intera.
+        let ora = if a.open && a.shown > 0 { a.pic(a.sel).h } else { 0 };
+        if ora != a.zfoto {
+            (a.zfoto, a.z, a.pan) = (ora, 100, (0, 0));
         }
         let op = core::mem::take(&mut a.ask);
         if op > 0 {

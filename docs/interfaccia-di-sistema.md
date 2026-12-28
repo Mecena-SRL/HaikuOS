@@ -233,3 +233,6 @@ Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` n
 **Schermo bloccato** (`desk/src/desk/blocco.rs`): lo sfondo con un velo d'inchiostro e senza le finestre, data e ora in `Face::Ora` (Inter 200, solo cifre, 3 KB), gli ultimi due biglietti e il player (`Misura::Corta`) di carta, in fondo avatar e password in una capsula. Il tondo di luce entra come Invio, anche col dito; un clic sull'avatar passa all'utente dopo. Niente più vetro.
 
 Scene di prova: `preview … giorno` e `preview … blocco`.
+
+**Tasto destro nelle app isolate:** un menu dichiarato senza nome (`d.menu(b"")`) non va nel ☰: è quello del tasto destro.
+All'app arriva prima un clic con `KEY_SHIFT | 1 << 25`, per scegliere la voce lì sotto (`apps/musica`).

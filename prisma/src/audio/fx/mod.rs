@@ -19,6 +19,7 @@ mod gate;
 mod heat;
 mod limit;
 mod measure;
+mod models;
 mod movement;
 mod over;
 mod pitch;

@@ -38,9 +38,9 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array 0.4.16",
 ]
@@ -91,6 +91,12 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
 
 [[package]]
 name = "const-oid"
@@ -210,7 +216,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.2",
+ "block-buffer 0.12.3",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -427,6 +433,8 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-grafici",
+ "haiku-griglia",
  "haiku-gui",
  "haiku-md",
  "haiku-messaggi",
@@ -437,6 +445,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-print",
  "haiku-scarta",
  "haiku-server",
  "haiku-setup",
@@ -481,6 +490,22 @@ dependencies = [
 [[package]]
 name = "haiku-gpu"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-grafici"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "haiku-griglia"
+version = "0.1.0"
+dependencies = [
+ "haiku-grafici",
+ "haiku-office",
+ "libm",
+]
 
 [[package]]
 name = "haiku-gui"
@@ -567,6 +592,13 @@ name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-print"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
 ]
 
 [[package]]
@@ -762,12 +794,21 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "compcol",
+]
 
 [[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "ml-kem"
@@ -962,6 +1003,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 

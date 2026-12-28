@@ -190,7 +190,8 @@ impl Cosa {
             Cosa::Maschera { ref m, x, y, c } => una(trita_64(trita(6, &[x, y, c as i32]), m.id)),
             // Una finestra su un'immagine ferma: aprendosi non cambia ciò che già si vedeva.
             Cosa::Immagine { r, rad, come: Come::Da(x, y), .. } => (q(7, &r, &[rad, x, y]), trita(7, &[x, y])),
-            Cosa::Immagine { ref b, r, rad, .. } => una(q(8, &r, &[rad, b.w, b.h])),
+            // Anche il contenuto: un grafico ridisegnato sta dove stava, con le stesse misure.
+            Cosa::Immagine { ref b, r, rad, .. } => una(trita_64(q(8, &r, &[rad, b.w, b.h]), b.px.ver())),
             Cosa::Vetro { r, rad, tinta, f, passate, .. } => una(q(9, &r, &[rad, tinta as i32, f, passate as i32])),
             Cosa::Rendi { r, rad, .. } => una(q(10, &r, &[rad])),
             Cosa::Prendi { .. } | Cosa::Scritta { .. } => una(0),

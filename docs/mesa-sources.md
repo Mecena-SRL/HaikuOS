@@ -32,6 +32,8 @@ Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driv
 
 - `intel_uncore.c`, `gt/intel_reset.c`, `gt/intel_workarounds.c`, `gt/intel_sseu.c`, `gt/intel_mocs.c`, `gt/intel_rps.c`, `gt/intel_gt_clock_utils.c`: sveglia, riavvio, correzioni, fusibili, cache, frequenza, orologio.
 - `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
+- `display/intel_pps.c`, `intel_dp_aux.c`, `intel_dp_link_training.c`, `intel_ddi.c`, `intel_ddi_buf_trans.c`, `g4x_dp.c`, `intel_dp.c`: corrente del pannello, canale di servizio, addestramento, uscite (`intel/screen.rs`).
+- `display/intel_display.c`, `intel_display_power.c`, `intel_display_power_well.c`, `intel_cdclk.c`, `intel_pch_refclk.c`, `intel_backlight.c`, `hsw_ips.c`, `i9xx_plane.c`: ordine di accensione, orologi, luce, immagine.
 - `gt/intel_ring_submission.c`, `gt/gen6_engine_cs.c`, `gt/gen7_renderclear.c`, `intel_clock_gating.c`: tutto ciò che è solo della 7ª.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 

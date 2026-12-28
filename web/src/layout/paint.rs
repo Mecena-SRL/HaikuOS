@@ -203,14 +203,26 @@ fn dash(b: BorderStyle) -> u8 {
 }
 
 /// Colore di un lato in rilievo: un terzo più scuro se è in ombra, un terzo più chiaro se è in luce.
+/// Un colore quasi nero prima si schiarisce, uno quasi bianco in luce resta com'è.
 fn relief(c: Color, shade: bool) -> Color {
-    let m = c.r.max(c.g).max(c.b) as i32;
-    if m == 0 && !shade {
-        return Color { a: c.a, ..Color::rgb(84, 84, 84) };
+    let step = |c: Color, d: f32| {
+        let m = c.r.max(c.g).max(c.b) as f32 / 255.0;
+        if m == 0.0 {
+            return Color { a: c.a, ..Color::rgb(84, 84, 84) };
+        }
+        let k = (m + d).clamp(0.0, 1.0) / m * (255.999 / 255.0);
+        let f = |v: u8| (v as f32 * k) as u8;
+        Color { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
+    };
+    let sq = |v: u8| v as f32 * v as f32 / 65025.0;
+    let light = 0.2126 * sq(c.r) + 0.7152 * sq(c.g) + 0.0722 * sq(c.b);
+    let c = if light < 0.0165 { step(c, 0.33) } else { c };
+    match shade {
+        true if light < 0.0165 => c,
+        true => step(c, -0.33),
+        false if light > 0.851 => c,
+        false => step(c, 0.33),
     }
-    let to = if shade { (m - 84).max(0) } else { (m + 84).min(255) };
-    let f = |v: u8| (v as i32 * to / m.max(1)) as u8;
-    Color { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
 }
 
 /// Fermate di una sfumatura lunga `len` px: posizioni in 0..1, crescenti, quelle mancanti a metà strada.
@@ -605,7 +617,13 @@ impl<'a> Painter<'_, 'a> {
         }
         let pb = r.inset(bw);
         if shown {
-            if part { self.strip(f, s, r, &mut own) } else { self.decor(s, r, bw, rad, f.pad, self.canvas == Some(n), &mut own) }
+            if part { self.strip(f, s, r, &mut own) } else {
+                // Il bordo di sopra di un `<fieldset>` passa a metà del titolo, e lì si interrompe.
+                let title = self.l.legend(n).and_then(|t| f.kids.iter().rev().find(|k| k.f.node == t));
+                let low = title.map_or(r, |k| r.inset([((k.y + k.f.h - bw[0]) / 2.0).max(0.0), 0.0, 0.0, 0.0]));
+                let gap = title.filter(|_| bw[0] > 0.0).map(|k| Rect::new(r.x + k.x, r.y, k.f.w, (k.y + k.f.h).max(bw[0])));
+                self.decor(s, low, gap, bw, rad, f.pad, self.canvas == Some(n), &mut own);
+            }
         }
         join(match slot { Slot::Own => &mut cx.own, Slot::Bg => &mut cx.bg, Slot::Fg => &mut cx.fg }, own);
         if matches!(f.kind, Kind::Box) && !part {
@@ -656,7 +674,7 @@ impl<'a> Painter<'_, 'a> {
 
     /// Ombre, sfondo e bordi del riquadro `r`; `bare`: lo sfondo copre già tutta la pagina.
     #[allow(clippy::too_many_arguments)]
-    fn decor(&self, s: &ComputedStyle, r: Rect, bw: [f32; 4], rad: Radii, pad: [f32; 4], bare: bool, out: &mut Vec<Item>) {
+    fn decor(&self, s: &ComputedStyle, r: Rect, gap: Option<Rect>, bw: [f32; 4], rad: Radii, pad: [f32; 4], bare: bool, out: &mut Vec<Item>) {
         let pb = r.inset(bw);
         for h in s.shadows.iter().rev().filter(|h| !h.inset) {
             let rect = Rect { x: r.x + h.dx, y: r.y + h.dy, ..r }.inset([-h.spread; 4]);
@@ -678,7 +696,14 @@ impl<'a> Painter<'_, 'a> {
             let ir = inner(rad, bw);
             out.push(Item::Shadow { rect, radius: outer(ir, -h.spread), blur: h.blur, color: h.color, inset: true, cut: (pb, ir) });
         }
-        borders(s, r, rad, bw, out);
+        let Some(g) = gap else { return borders(s, r, rad, bw, out) };
+        for c in [Rect { w: g.x - r.x, ..r }, Rect { x: g.right(), w: r.right() - g.right(), ..r }, Rect { y: g.bottom(), h: r.bottom() - g.bottom(), ..g }] {
+            if c.w > 0.0 && c.h > 0.0 {
+                out.push(Item::Clip { rect: Some((c, SHARP)) });
+                borders(s, r, rad, bw, out);
+                out.push(Item::Clip { rect: None });
+            }
+        }
     }
 
     /// Immagini e sfumature di sfondo, dalla più lontana: ritagliate in `clip`, distese su `area`.
@@ -850,7 +875,8 @@ impl<'a> Painter<'_, 'a> {
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
-                    tick(c, kind == "radio", self.l.i.doc.checked(n), blue, out);
+                    let d = c.w.min(c.h);
+                    tick(Rect::new(c.x + (c.w - d) / 2.0, c.y + (c.h - d) / 2.0, d, d), kind == "radio", self.l.i.doc.checked(n), blue, out);
                 }
             }
             ("input", "range") if !s.no_appearance => {

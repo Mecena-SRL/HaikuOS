@@ -22,28 +22,40 @@ pub struct Prog {
     pub kind: AppKind,
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
+    /// Vero: l'app disegna a pixel e consegna una bitmap (`Call::Pixels`, Studio): la finestra la mostra
+    /// sul posto e le manda l'area, il puntatore e i tasti.
+    pub pix: bool,
 }
-pub const PROGS: [Prog; 14] = [
-    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
-    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
-    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
-    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
-    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
-    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
-    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
-    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
-    Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
-    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+pub const PROGS: [Prog; 19] = [
+    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
+    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
+    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
+    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true, pix: false },
+    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true, pix: false },
+    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true, pix: false },
+    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true, pix: false },
+    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true, pix: false },
+    Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true, pix: false },
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
-    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
-    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
-    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true },
+    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true, pix: false },
+    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true, pix: false },
+    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true, pix: false },
+    // Haiku Studio: l'editor di giochi disegna a pixel (solo col heap grande del kernel: `big`).
+    Prog { title: "Haiku Studio", w: 1040, h: 700, kind: AppKind::Studio, vec: true, pix: true },
+    Prog { title: "Archivi", w: 720, h: 520, kind: AppKind::Archivi, vec: true, pix: false },
+    // I giochi (`apps/gioco.rs`), a pixel come Studio.
+    Prog { title: "Scacchi", w: 900, h: 640, kind: AppKind::Chess, vec: true, pix: true },
+    Prog { title: "Carte", w: 960, h: 660, kind: AppKind::Cards, vec: true, pix: true },
+    Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
-    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
-pub const TESTO_BIS: u8 = 13;
+pub const TESTO_BIS: u8 = 18;
+/// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
+pub const ARCHIVI: u8 = 14;
 /// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
 pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
     ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
@@ -72,6 +84,12 @@ const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CELLS: u32 = 1 << 26;
 /// Col carattere: si tocca col dito, righe da almeno 44 punti.
 const SYS_DITO: u32 = 1 << 30;
+/// `KEY_SYS | SYS_PTR | sinistro << 29 | x << 12 | y`: puntatore in pixel dell'area (app a bitmap).
+const SYS_PTR: u32 = 1 << 27;
+const PTR_LEFT: u32 = 1 << 29;
+const SYS_AREA: u32 = 1 << 28;
+/// Tema per le app a bitmap: `scuro << 24 | accento`.
+const SYS_TEMA: u32 = 1 << 30;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
@@ -188,6 +206,14 @@ pub struct Hooks {
     pub answer: fn(u8, Option<&[u8]>),
     /// Vero se l'app ha tasti che non ha ancora letto.
     pub sorda: fn(u8) -> bool,
+    /// Numero dell'ultima bitmap consegnata dal programma (`Call::Pixels`), se ne ha una.
+    pub seq: fn(u8) -> Option<u32>,
+    /// Ultima bitmap consegnata, letta sul posto: pixel, larghezza, altezza, pixel per riga e numero.
+    /// La chiusura non deve chiamare il kernel.
+    pub surf: fn(u8, &mut dyn FnMut(&[u32], u16, u16, usize, u32)) -> bool,
+    /// Vero se il kernel ha spazio per le app grandi (heap grande): Studio gira in finestra, se no a
+    /// schermo intero nel kernel.
+    pub big: fn() -> bool,
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -195,6 +221,11 @@ static mut HOOKS: Option<Hooks> = None;
 /// Vero se il kernel ha collegato le app isolate (sull'host no: restano le app interne).
 pub fn ready() -> bool {
     hooks().is_some()
+}
+
+/// Vero se Studio può girare come app isolata in una finestra.
+pub fn studio_ok() -> bool {
+    hooks().is_some_and(|h| (h.big)())
 }
 
 /// Permessi chiesti dal programma `prog`, 0 senza kernel.
@@ -246,8 +277,13 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
+    scelti: alloc::vec::Vec<Id>,
+    nuovi: bool,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
+    /// Il fuso già detto all'Orologio.
+    citta: u32,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
@@ -260,6 +296,22 @@ pub struct Iso {
     sorda: bool,
     /// Tasti per l'app, in ordine: la coda del monolite ne tiene 16, qui aspettano gli altri (`tick`).
     coda: core::cell::RefCell<alloc::vec::Vec<u32>>,
+    /// App a bitmap (`Prog::pix`): ultima consegna vista, area mandata, scala dello schermo.
+    pix: Pix,
+}
+
+/// Stato di un'app a bitmap: l'ultima bitmap consegnata che la scrivania ha visto, l'area mandata
+/// all'app (pixel veri), la scala dello schermo (1/256) e il puntatore che aspetta il suo turno
+/// (un solo messaggio per fotogramma; il clic e il rilascio partono subito).
+struct Pix {
+    seq: u32,
+    /// Copia dell'ultima bitmap consegnata, quella che si disegna.
+    foto: crate::paint::Bitmap,
+    area: (i32, i32),
+    scale: i32,
+    /// Ultimo tema mandato (`SYS_TEMA`).
+    tema: u32,
+    ptr: Option<(i32, i32, bool)>,
 }
 
 impl Iso {
@@ -268,13 +320,13 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, partenze: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
     pub fn pacchetto(n: u8, fs: &Fs) -> Iso {
         use crate::pacchetti as pk;
-        let mut info = Prog { title: pk::nome(n), w: 680, h: 480, kind: AppKind::Pkg(n), vec: true };
+        let mut info = Prog { title: pk::nome(n), w: 680, h: 480, kind: AppKind::Pkg(n), vec: true, pix: false };
         let (chiave, prova) = (pk::chiave(n), pk::in_prova(n));
         let byte = pk::file_di(fs, n).and_then(|f| pk::byte(fs, f));
         let r = byte.as_deref().ok_or("L'app non c'è più.").and_then(pk::apri).and_then(|(a, elf)| {
@@ -307,7 +359,10 @@ impl Iso {
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
         let mut i = Iso::new(prog);
-        i.files.extend(file);
+        match file {
+            Some(f) if prog == ARCHIVI => _ = crate::app::App::give(&mut i, f),
+            _ => i.files.extend(file),
+        }
         i
     }
     /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
@@ -347,7 +402,7 @@ impl Iso {
                 Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
                 _ => continue,
             };
-            let folder = cx.fs.node(n.parent).name.as_str();
+            let folder = cx.fs.label(n.parent);
             let mut r = alloc::vec::Vec::new();
             let h = match self.files.iter().position(|&f| f == id) {
                 Some(i) => i + 1,
@@ -356,13 +411,17 @@ impl Iso {
                     self.files.len()
                 }
             };
-            self.told = self.told.max(h);
+            // Anche quello che non entra in questa risposta: se no parte un «Apri con» non chiesto.
+            self.told = self.told.max(self.files.len());
             r.extend_from_slice(&(h as u16).to_le_bytes());
             r.push(t);
             for v in [w.min(65535) as u16, hh.min(65535) as u16, secs.min(65535) as u16] {
                 r.extend_from_slice(&v.to_le_bytes());
             }
-            r.extend_from_slice(&n.mtime.to_le_bytes());
+            // Foto: il giorno dello scatto (EXIF), in minuti dal 1970, se no quelle di prima del 2026
+            // non hanno un posto. Musica: la data del file.
+            let data = if which == 1 { da_1970(crate::apps::fotocat::taken(cx.fs, id)) } else { n.mtime };
+            r.extend_from_slice(&data.to_le_bytes());
             r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
             r.push(n.fav as u8);
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
@@ -382,6 +441,176 @@ impl Iso {
         Some(out)
     }
 
+    /// Le richieste di Archivi, sempre su un file `h` avuto dall'utente (o trovato dentro di esso):
+    /// 17 tutti i suoi byte; 18 scrive `dati` nel percorso relativo `name` accanto a `h` (`off` minuti,
+    /// `name/` crea la cartella; risposta: il nome preso); 19 il nome libero più vicino a `name` accanto a
+    /// `h`; 20 scrive `dati` in una copia di passaggio e la apre; 21 l'elenco di `h` con dentro tutto, dal
+    /// record `off`: h u16, cartella u8, byte u32, minuti u32, n u8 + percorso.
+    fn archivio(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let n = 1 + *d.first()? as usize;
+        let name = core::str::from_utf8(d.get(1..n)?).ok()?;
+        // Accanto a un archivio su un volume in sola lettura non si scrive: si va in Download.
+        let dir = if cx.fs.read_only(f) { cx.fs.downloads } else { cx.fs.node(f).parent };
+        let pulito = |s: &str| !matches!(s, "" | "." | "..") && !s.contains(['/', '\\']);
+        match op {
+            17 => Some(crate::archivi::byte_di(cx.fs, f)),
+            // A pezzi: `[at u64][cap u32]`. Con `cap` 0 la misura e se il volume è in sola lettura.
+            22 => {
+                let a = d.get(n..n + 12)?;
+                let at = u64::from_le_bytes(a[..8].try_into().ok()?);
+                let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
+                let lontano = cx.fs.a_pezzi(f);
+                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
+                if cap == 0 {
+                    let mut r = lungo.to_le_bytes().to_vec();
+                    r.push(lontano as u8);
+                    return Some(r);
+                }
+                let quanti = lungo.checked_sub(at)?.min(cap as u64) as usize;
+                match intero {
+                    Some(b) => b.get(at as usize..at as usize + quanti).map(|b| b.to_vec()),
+                    None => {
+                        let mut o = alloc::vec::Vec::new();
+                        o.try_reserve_exact(quanti).ok()?;
+                        o.resize(quanti, 0);
+                        cx.fs.pezzo(f, at, &mut o).ok().map(|()| o)
+                    }
+                }
+            }
+            18 => {
+                let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
+                let ultimo = parti.pop()?;
+                if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
+                    return None;
+                }
+                let dove = cx.fs.mkdirs(dir, &parti.join("/"), cx.now_min);
+                if ultimo.is_empty() {
+                    return Some(alloc::vec![1]);
+                }
+                let nome = cx.fs.free_name(dove, ultimo);
+                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                Some(nome.into_bytes())
+            }
+            19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
+            20 => {
+                if !pulito(name) {
+                    return None;
+                }
+                let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
+                let nome = cx.fs.free_name(dove, name);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                cx.reqs.push(Req::Open(id));
+                Some(alloc::vec![1])
+            }
+            _ => {
+                // Del primo dei file dati insieme si elencano tutti.
+                let radici = if self.scelti.first() == Some(&f) { self.scelti.clone() } else { alloc::vec![f] };
+                let mut coda: alloc::vec::Vec<(Id, alloc::string::String)> = radici.iter().rev().filter(|&&r| cx.fs.exists(r)).map(|&r| (r, cx.fs.node(r).name.clone())).collect();
+                let (mut out, mut k) = (alloc::vec::Vec::new(), 0);
+                while let Some((id, path)) = coda.pop() {
+                    let nodo = cx.fs.node(id);
+                    if nodo.is_dir() {
+                        coda.extend(cx.fs.children(id).into_iter().rev().map(|c| (c, alloc::format!("{path}/{}", cx.fs.node(c).name))));
+                    }
+                    k += 1;
+                    if k <= off || path.len() > 255 {
+                        continue;
+                    }
+                    if out.len() + 12 + path.len() > 4096 {
+                        break;
+                    }
+                    let h = match self.files.iter().position(|&x| x == id) {
+                        Some(i) => i + 1,
+                        None => {
+                            self.files.push(id);
+                            self.told = self.told.max(self.files.len());
+                            self.files.len()
+                        }
+                    };
+                    out.extend_from_slice(&(h as u16).to_le_bytes());
+                    out.push(nodo.is_dir() as u8);
+                    out.extend_from_slice(&(nodo.size.min(u32::MAX as u64) as u32).to_le_bytes());
+                    out.extend_from_slice(&nodo.mtime.to_le_bytes());
+                    out.push(path.len() as u8);
+                    out.extend_from_slice(path.as_bytes());
+                }
+                Some(out)
+            }
+        }
+    }
+
+    /// Playlist M3U per Musica (col permesso «Musica»). 23: scrive in Documenti `nome.m3u` coi brani
+    /// `h` (u16) e i percorsi relativi. 24: legge il file `h` e torna nome (n u8) e gli `h` dei brani
+    /// che ci sono in raccolta: un M3U non dà accesso a niente di più.
+    fn m3u(&mut self, cx: &mut Ctx, op: u8, h: u16, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        if self.permessi().0 & haiku_caps::Caps::MUSIC.bits() == 0 {
+            return None;
+        }
+        if op == 23 {
+            let n = *d.first()? as usize;
+            let nome = core::str::from_utf8(d.get(1..1 + n)?).ok()?.replace('/', "-");
+            let docs = cx.fs.docs;
+            let mut out = String::from("#EXTM3U\n");
+            for c in d.get(1 + n..)?.chunks_exact(2) {
+                let Some(&f) = (u16::from_le_bytes([c[0], c[1]]) as usize).checked_sub(1).and_then(|i| self.files.get(i)) else { continue };
+                if let Some(Kind::Audio { title, artist, secs, .. }) = cx.fs.get(f).map(|n| &n.kind) {
+                    let (mia, sua) = (cx.fs.chain(docs), cx.fs.chain(f));
+                    let comuni = mia.iter().zip(&sua).take_while(|(a, b)| a == b).count();
+                    let su = core::iter::repeat_n("..", mia.len() - comuni);
+                    let giu = sua[comuni..].iter().map(|&i| cx.fs.node(i).name.as_str());
+                    out += &alloc::format!("#EXTINF:{secs},{artist} - {title}\n{}\n", su.chain(giu).collect::<alloc::vec::Vec<_>>().join("/"));
+                }
+            }
+            let file = alloc::format!("{nome}.m3u");
+            let f = match cx.fs.lookup(docs, &file) {
+                Some(f) => f,
+                None => cx.fs.add(docs, &file, Kind::Text(String::new()), 0, cx.now_min),
+            };
+            if cx.office_store.is_some_and(|w| !w(&file, out.as_bytes(), true)) {
+                cx.reqs.push(Req::Notify { app: self.info().kind, title: file.clone(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+            }
+            let node = cx.fs.node_mut(f);
+            (node.size, node.mtime, node.kind) = (out.len() as u64, cx.now_min, Kind::Text(out));
+            cx.reqs.push(Req::Notify { app: self.info().kind, title: file, body: "In Documenti.".into() });
+            return Some(alloc::vec![1]);
+        }
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let (nome, dir) = (cx.fs.node(f).name.clone(), cx.fs.node(f).parent);
+        let ext = nome.rsplit_once('.')?;
+        if !ext.1.eq_ignore_ascii_case("m3u") && !ext.1.eq_ignore_ascii_case("m3u8") {
+            return None;
+        }
+        let testo = String::from_utf8_lossy(cx.fs.testo(f)).into_owned();
+        let mut brani = cx.fs.all_of(cx.fs.music, |k| matches!(k, Kind::Audio { .. }));
+        brani.extend(self.files.iter().copied().filter(|&i| matches!(cx.fs.get(i).map(|n| &n.kind), Some(Kind::Audio { .. }))));
+        let mut out = alloc::vec::Vec::new();
+        let n = cut(ext.0, 48);
+        out.push(n.len() as u8);
+        out.extend_from_slice(n);
+        for riga in testo.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            let riga = riga.trim_start_matches('\u{feff}').replace('\\', "/");
+            // Il percorso, o almeno lo stesso nome di file (playlist di un altro computer).
+            let base = riga.rsplit('/').next().unwrap_or(&riga);
+            let id = cx.fs.resolve(dir, &riga).filter(|i| brani.contains(i)).or_else(|| brani.iter().copied().find(|&i| cx.fs.node(i).name == base));
+            let Some(id) = id else { continue };
+            let k = match self.files.iter().position(|&x| x == id) {
+                Some(k) => k + 1,
+                None => {
+                    self.files.push(id);
+                    self.files.len()
+                }
+            };
+            self.told = self.told.max(k);
+            if out.len() + 2 > 4096 {
+                break;
+            }
+            out.extend_from_slice(&(k as u16).to_le_bytes());
+        }
+        Some(out)
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -395,8 +624,14 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
+        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+            return self.archivio(cx, (op, h, off, d));
+        }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if (23..=24).contains(&op) && self.prog == MUSICA {
+            return self.m3u(cx, op, h, &d);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -548,6 +783,21 @@ impl Iso {
             q.push(k);
         }
     }
+    /// Punto (x, y) della scrivania in pixel dell'area dell'app a bitmap.
+    fn at_px(&self, x: i32, y: i32) -> (i32, i32) {
+        let (ox, oy, _) = self.at;
+        ((((x - ox) * self.pix.scale) >> 8).clamp(0, 4095), (((y - oy) * self.pix.scale) >> 8).clamp(0, 4095))
+    }
+    /// Manda all'app a bitmap il puntatore in (x, y) con o senza il tasto sinistro.
+    fn send_ptr(&self, (x, y): (i32, i32), left: bool) {
+        self.send(KEY_SYS | SYS_PTR | (left as u32 * PTR_LEFT) | (x as u32) << 12 | y as u32);
+    }
+    /// Manda l'ultimo puntatore che aspettava (prima di un clic o di un tasto, per l'ordine).
+    fn flush_ptr(&mut self) {
+        if let Some((x, y, left)) = self.pix.ptr.take() {
+            self.send_ptr((x, y), left);
+        }
+    }
 }
 
 impl Drop for Iso {
@@ -571,7 +821,7 @@ impl App for Iso {
     }
     /// Il nome del file dato (Musica dice brano o album); il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        if matches!(self.info().kind, AppKind::Preview | AppKind::Music) {
+        if matches!(self.info().kind, AppKind::Preview | AppKind::Music | AppKind::Archivi) {
             if let Some(t) = self.d.pagina.clone().filter(|t| !t.is_empty()) {
                 return t;
             }
@@ -618,6 +868,27 @@ impl App for Iso {
         if self.d.guarda {
             return self.vis.draw(cx, p, r);
         }
+        if self.info().pix {
+            // L'app disegna a pixel veri: le si dice la misura dell'area (non quella rimpicciolita
+            // dall'animazione di apertura) e la sua bitmap si copia sul posto, ingrandita se è più piccola.
+            self.at = (r.x, r.y, 1);
+            self.pix.scale = cx.scale.max(1);
+            let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
+            if self.d.sys && self.pix.area != area {
+                self.pix.area = area;
+                self.send(KEY_SYS | SYS_PTR | SYS_AREA | (area.0 as u32) << 12 | area.1 as u32);
+            }
+            let tema = (th.dark as u32) << 24 | th.accent & 0xFF_FFFF;
+            if self.d.sys && self.pix.tema != tema {
+                self.pix.tema = tema;
+                self.send(KEY_SYS | SYS_PTR | SYS_TEMA | tema);
+            }
+            p.fill(r, th.window);
+            if !self.pix.foto.px.is_empty() {
+                p.image(&self.pix.foto, r, 0);
+            }
+            return;
+        }
         if self.info().vec {
             // Il player lo tiene il sistema, in fondo: all'app resta quel che c'è sopra.
             let foglio = r;
@@ -659,6 +930,9 @@ impl App for Iso {
             }
         }
     }
+    fn chiede_permessi(&self) -> bool {
+        self.ask != 0
+    }
     fn is_iso(&self) -> bool {
         true
     }
@@ -672,6 +946,13 @@ impl App for Iso {
         if !self.files.contains(&f) {
             self.files.push(f);
         }
+        if self.prog == ARCHIVI {
+            if !core::mem::replace(&mut self.nuovi, true) {
+                self.scelti.clear();
+            }
+            self.scelti.push(f);
+            return true;
+        }
         let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
         self.told = self.told.min(h - 1);
         if self.info().kind == AppKind::Editor {
@@ -680,13 +961,28 @@ impl App for Iso {
         true
     }
     fn typing(&self) -> bool {
-        self.info().kind == AppKind::Editor
+        self.info().kind == AppKind::Editor || self.info().pix
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.info().pix && self.d.sys && self.ask == 0 {
+            let (px, py) = self.at_px(x, y);
+            self.pix.ptr = Some((px, py, false));
+        }
         if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
     }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
-        self.d.menus.clone()
+        // Il menu senza nome è quello del tasto destro.
+        self.d.menus.iter().filter(|m| !m.0.is_empty()).cloned().collect()
+    }
+    /// Tasto destro: l'app sceglie la voce lì sotto (clic con Maiusc e `SYS_DESTRO`) e il sistema
+    /// apre il suo menu senza nome.
+    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<alloc::vec::Vec<MenuItem>> {
+        let items = self.d.menus.iter().find(|m| m.0.is_empty())?.1.clone();
+        let (ox, oy, k) = self.at;
+        if self.ask == 0 && x >= ox && y >= oy {
+            self.send(clic(((x - ox) / k, (y - oy) / k), Mods { shift: true, ..Mods::NONE }) | SYS_DESTRO);
+        }
+        Some(items)
     }
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
         if self.player.intero() {
@@ -783,9 +1079,9 @@ impl App for Iso {
         }
     }
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
-    /// Ctrl+S (chiudi, esci, sigilla), Ctrl+Maiusc+S (versioni) restano al sistema.
+    /// Ctrl+S (chiudi, esci, sigilla), Ctrl+P (stampa), Ctrl+Maiusc+S (versioni) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's' | 'S')) || m.alt && matches!(k, Key::Char('1'..='5')) || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && (!matches!(k, Key::Char('w' | 'q' | 's' | 'S')) || self.info().pix && matches!(k, Key::Char('s' | 'S'))) && !(k == Key::Char('p') && !m.shift) || m.alt && matches!(k, Key::Char('1'..='5')) || matches!(k, Key::F(n) if n != 11))
     }
     fn status(&self) -> Option<&str> {
         (!self.d.status.is_empty() && !self.d.guarda).then_some(self.d.status.as_str())
@@ -798,6 +1094,10 @@ impl App for Iso {
             self.player.chiudi();
             return true;
         }
+        // F11 è del sistema: mette e toglie lo schermo intero (Esc esce se l'app non lo usa).
+        if k == Key::F(11) {
+            return false;
+        }
         if self.ask != 0 {
             match k {
                 Key::Enter => self.answer(true),
@@ -806,14 +1106,33 @@ impl App for Iso {
             }
             return true;
         }
+        // Il suono è del sistema: Ctrl ↑↓ volume e M muto in ogni app che suona (bibbia §7).
+        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) && !self.sent.3.nel_foglio() {
+            match k {
+                Key::Up | Key::Down if m.ctrl => {
+                    cx.media.volume = (cx.media.volume + if k == Key::Up { 50 } else { -50 }).clamp(0, 1000);
+                    return true;
+                }
+                Key::Char('m' | 'M') if !m.ctrl => {
+                    cx.media.muta();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
+        self.flush_ptr();
         v.into_iter().for_each(|c| self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT }));
         true
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
     }
-    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+    fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if self.info().pix && self.d.sys && self.ask == 0 {
+            self.pix.ptr = None;
+            self.send_ptr(self.at_px(x, y), false);
+        }
         self.player.up();
         self.vis.up();
     }
@@ -823,6 +1142,13 @@ impl App for Iso {
             return;
         }
         let (ox, oy, _) = self.at;
+        if self.info().pix {
+            if self.d.sys && self.ask == 0 {
+                let (px, py) = self.at_px(x, y);
+                self.pix.ptr = Some((px, py, true));
+            }
+            return;
+        }
         if self.d.sys && self.ask == 0 {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
@@ -844,6 +1170,13 @@ impl App for Iso {
             }
             return;
         }
+        if self.info().pix {
+            if self.d.sys {
+                self.pix.ptr = None;
+                self.send_ptr(self.at_px(x, y), true);
+            }
+            return;
+        }
         if self.d.guarda {
             return self.vis.down(cx, x, y, clicks);
         }
@@ -858,6 +1191,7 @@ impl App for Iso {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
         }
     }
+    /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
     fn background(&mut self, bg: bool) {
         self.bg = bg;
     }
@@ -890,11 +1224,20 @@ impl App for Iso {
                 }
             }
         }
+        if self.prog == 2 && cx.cfg.citta != self.citta {
+            self.citta = cx.cfg.citta;
+            self.send(KEY_SYS | haiku_orologio::SYS_QUI | self.citta);
+        }
         if let Some(h) = hooks() {
             let q = self.coda.get_mut();
             let n = q.iter().take_while(|&&k| (h.key)(self.prog, k)).count();
             q.drain(..n);
             (self.sent.3.ora, self.sent.3.coda) = (cx.now_ms.max(1), !q.is_empty());
+        }
+        // Il puntatore di un'app a bitmap aspetta che lei abbia letto tutto: chi disegna piano salta i
+        // movimenti di mezzo, non i clic.
+        if self.pix.ptr.is_some() && hooks().is_some_and(|h| !(h.sorda)(self.prog)) {
+            self.flush_ptr();
         }
         let old = self.px.clone();
         let allow = self.permessi().0;
@@ -916,6 +1259,12 @@ impl App for Iso {
         }
         self.sorda = cx.now_ms.wrapping_sub(self.letto) >= 2000;
         if let Some(h) = hooks().filter(|_| self.alive) {
+            if core::mem::take(&mut self.nuovi) {
+                self.told = self.files.len();
+                if let Some(h) = self.scelti.first().and_then(|f| self.files.iter().position(|x| x == f)) {
+                    self.send(KEY_OPEN | (h + 1) as u32);
+                }
+            }
             while self.told < self.files.len() {
                 self.told += 1;
                 self.send(KEY_OPEN | self.told as u32);
@@ -944,7 +1293,21 @@ impl App for Iso {
             cx.media.pos = (cx.media.pos + dt).min(cx.media.dur);
         }
         let muove = self.player.muove(cx.now_ms) || self.d.guarda && (cx.media.playing || self.vis.muove(false, cx.now_ms));
-        old != self.px || muove || self.sent.3.scaduta() || self.d.player && prima != suona(cx.media)
+        // App a bitmap: c'è un disegno nuovo se il numero dell'ultima consegna è cambiato.
+        let fresh = self.alive && hooks().is_some_and(|h| {
+            let nuova = (h.seq)(self.prog).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
+            let foto = &mut self.pix.foto;
+            nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, _| {
+                let (w, sh) = (sw as usize, sh as usize);
+                if (foto.w, foto.h) != (w as i32, sh as i32) {
+                    *foto = crate::paint::Bitmap::new(w as i32, sh as i32, 0);
+                }
+                for (d, s) in foto.px.chunks_exact_mut(w.max(1)).zip(px.chunks(stride.max(1))) {
+                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | 0xFF00_0000);
+                }
+            })
+        });
+        old != self.px || fresh || muove || self.sent.3.scaduta() || self.d.player && prima != suona(cx.media)
     }
 }
 
@@ -1014,6 +1377,9 @@ const SEGNI: [Sym; 54] = [
     Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
 ];
 
+/// Il bit del clic col tasto destro, per chi ha un menu senza nome.
+const SYS_DESTRO: u32 = 1 << 25;
+
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
 pub fn rotella(x: i32, d: i32) -> u32 {
     KEY_SYS | SYS_WHEEL | (x.clamp(0, 0xFFF) as u32) << 12 | d.clamp(-127, 127) as i8 as u8 as u32
@@ -1032,6 +1398,13 @@ pub fn di_lato(at: (i32, i32), destra: bool) -> u32 {
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
     paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {}, None)
+}
+
+/// Minuti dal 1/1/1970 di `(anno, mese 0-11, giorno, ore, minuti)`.
+fn da_1970((y, m, d, h, mi): (u32, u32, u32, u32, u32)) -> u32 {
+    let (y, m) = (y as u64 - (m < 2) as u64, (m as u64 + 10) % 12);
+    let giorni = (y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d as u64).saturating_sub(719_469);
+    (giorni * 1440 + h as u64 * 60 + mi as u64).min(u32::MAX as u64) as u32
 }
 
 /// Primi `n` byte di `t` senza spezzare una lettera.
@@ -1424,9 +1797,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     // Grassetto battuto due volte: le colonne del monospazio restano dritte.
                     p.text_raw(x + 1, y, size, s, col(c[6]), face, Weight::Regular);
                 }
-                if let Some(f) = p.fonts.as_ref().filter(|f| st & 16 != 0 && f.celle.is_none()) {
+                // Sottolineato (bit 4) sotto la base, barrato (bit 6) a metà delle lettere.
+                if let Some(f) = p.fonts.as_ref().filter(|f| st & 80 != 0 && f.celle.is_none()) {
                     let base = y + size / 10 + f.ascent(face, size);
-                    p.fill(Rect::new(x, base + size / 12, w, (size / 14).max(1)), col(c[6]));
+                    for dy in [(16, size / 12), (64, -size * 3 / 10)].iter().filter(|x| st & x.0 != 0).map(|x| x.1) {
+                        p.fill(Rect::new(x, base + dy, w, (size / 14).max(1)), col(c[6]));
+                    }
                 }
                 if caret != 0xFFFF {
                     let pre: String = s.chars().take(caret as usize).collect();

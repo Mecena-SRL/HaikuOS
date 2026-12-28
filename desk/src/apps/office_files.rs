@@ -8,13 +8,13 @@ pub fn notify(cx: &mut Ctx, app: AppKind, body: &str) {
 }
 
 pub fn save_copy(cx: &mut Ctx, app: AppKind, source: Option<Id>, data: Vec<u8>, ext: &str) -> Option<Id> {
-    if !matches!((app, ext), (AppKind::Griglia, "xlsx" | "csv") | (AppKind::Scena, "pptx" | "pdf") | (AppKind::Notes, "pdf" | "docx" | "pptx") | (AppKind::Base, "pdf" | "csv")) {
+    if !matches!((app, ext), (AppKind::Griglia, "xlsx" | "csv" | "ods") | (AppKind::Scena, "pptx" | "pdf") | (AppKind::Notes, "pdf" | "docx" | "pptx") | (AppKind::Base, "pdf" | "csv")) {
         notify(cx, app, "Formato di destinazione non supportato.");
         return None;
     }
-    const MAX_BYTES: usize = 256 * 1024;
+    const MAX_BYTES: usize = 4 << 20;
     if data.len() > MAX_BYTES {
-        notify(cx, app, "Il file supera il limite di 256 KiB.");
+        notify(cx, app, "Il file supera il limite di 4 MB.");
         return None;
     }
     let base = source.and_then(|id| cx.fs.get(id))

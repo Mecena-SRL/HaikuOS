@@ -1,10 +1,12 @@
 // Quello che chiede una suite da ufficio (LibreOffice): errori precisi sui percorsi, codice scritto nella memoria di tutti i giorni,
-// lavori in disparte, che cosa c'è in coda, e gli appunti come oggetto.
-// x86_64-w64-mingw32-gcc -Os -s -Wl,--build-id=none -o apps/bin/win-ufficio-x86_64.exe apps/win/ufficio.c -lole32 -luuid
+// lavori in disparte, che cosa c'è in coda, gli appunti come oggetto, e il tema dei controlli.
+// x86_64-w64-mingw32-gcc -Os -s -Wl,--build-id=none -o apps/bin/win-ufficio-x86_64.exe apps/win/ufficio.c -lole32 -luuid -lgdi32 -luxtheme
 #define _WIN32_WINNT 0x0A00
 #define COBJMACROS
 #include <windows.h>
 #include <ole2.h>
+#include <uxtheme.h>
+#include <vssym32.h>
 #include <stdio.h>
 
 static int apre(const WCHAR *p) {
@@ -99,5 +101,14 @@ int main(void) {
     printf("%d\n", chiesto);
     OleFlushClipboard();
     printf("lasciato %lx\n", OleIsCurrentClipboard(&mio));
+
+    // Il tema: un pulsante su un'immagine trasparente lascia vuoti gli angoli; un tipo mai visto non ha tema.
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), 80, -24, 1, 32}}; DWORD *px; RECT o = {0, 0, 80, 24}; SIZE z;
+    HDC dc = CreateCompatibleDC(0);
+    SelectObject(dc, CreateDIBSection(dc, &bi, 0, (void **)&px, 0, 0));
+    HTHEME tema = OpenThemeData(0, L"Mai;Button");
+    r = DrawThemeBackground(tema, dc, BP_PUSHBUTTON, PBS_NORMAL, &o, 0);
+    GetThemePartSize(tema, dc, BP_CHECKBOX, CBS_CHECKEDNORMAL, 0, TS_TRUE, &z);
+    printf("tema %d %d, disegna %lx %lx %lx, casella %ld\n", IsThemeActive(), OpenThemeData(0, L"Mai") != 0, r, px[0] >> 24, px[80 * 12 + 40] >> 24, z.cx);
     return 0;
 }

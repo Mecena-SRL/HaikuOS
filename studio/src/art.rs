@@ -109,6 +109,7 @@ impl Surface for Px<'_> {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
         }
+        let rgb = crate::theme::tinta(rgb);
         let p = &mut self.px[(y * self.w + x) as usize];
         *p = if a == 255 { rgb } else { mix(*p, rgb, a as u32) };
     }
@@ -118,6 +119,7 @@ impl Surface for Px<'_> {
         if x1 <= x0 {
             return;
         }
+        let rgb = crate::theme::tinta(rgb);
         for yy in y0..y1 {
             let row = (yy * self.w) as usize;
             self.px[row + x0 as usize..row + x1 as usize].fill(rgb);

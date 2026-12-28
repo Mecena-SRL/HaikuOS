@@ -103,6 +103,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::riserva::e_carattere(&self.name) => "Carattere",
             Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
@@ -147,6 +148,9 @@ pub struct Fs {
     /// Dati dello scatto delle foto vere importate (`importa::import_photo`): una foto con `cap` > 0 che sta qui
     /// non è una schermata.
     pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
+    /// Miniature (JPEG) delle foto rimaste sul disco, e quelle ancora da fare (`foto_casa`).
+    pub mini: BTreeMap<Id, Vec<u8>>,
+    pub da_ridurre: Vec<Id>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
     /// Quando si è aperto un file (minuti dal 1/1/2026).
@@ -175,6 +179,10 @@ pub struct Fs {
     remote: BTreeMap<Id, u64>,
     /// Legge dal volume il contenuto di un file (lo mette il kernel).
     pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
+    /// Come `fetch`, solo i byte da un punto in poi: per gli archivi sul volume, grandi quanto si vuole.
+    pub fetch_at: Option<fn(u64, u64, &mut [u8]) -> Result<(), &'static str>>,
+    /// Lettura e scrittura a pezzi sul disco (lo mette il kernel).
+    pub servizio: Option<crate::servizio::Servizio>,
     /// Le copie che stanno ancora arrivando dal volume: il file c'è già, il contenuto un pezzo per giro.
     pub arrivi: Arrivi,
     /// Copie già fatte in Download dei file del volume: (file, copia).
@@ -269,7 +277,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), mini: BTreeMap::new(), da_ridurre: Vec::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, fetch_at: None, servizio: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -461,9 +469,30 @@ impl Fs {
         id
     }
 
+    /// Il contenuto di `id` è il file di casa numero `h`.
+    pub(crate) fn casa(&mut self, id: Id, h: u64) {
+        self.remote.insert(id, h);
+    }
+
+    /// Il numero del file di `id`.
+    pub(crate) fn numero(&self, id: Id) -> Option<u64> {
+        self.remote.get(&id).copied()
+    }
+
     /// Chi è adesso il file di casa numero `h`, se c'è ancora.
     pub fn di_casa(&self, h: u64) -> Option<Id> {
         self.remote.iter().find(|r| *r.1 == h).map(|r| *r.0)
+    }
+
+    /// Sul volume in sola lettura: si legge a pezzi con `pezzo`.
+    pub fn a_pezzi(&self, id: Id) -> bool {
+        self.fetch_at.is_some() && self.is_remote(id) && self.read_only(id)
+    }
+
+    /// Riempie `out` dal byte `at` di un file `a_pezzi`.
+    pub fn pezzo(&self, id: Id, at: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        let &h = self.remote.get(&id).ok_or("Il file non c'è più")?;
+        self.fetch_at.ok_or("Il disco non risponde")?(h, at, out)
     }
 
     /// Tutto un file di `add_casa`; `None` se `id` non lo è.
@@ -678,6 +707,30 @@ impl Fs {
         let c = self.chain(id);
         let k = c.iter().position(|&x| x == base)?;
         (k + 1 < c.len()).then(|| c[k + 1..].iter().map(|&x| self.node(x).name.as_str()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// Un documento salvato sul disco (`Lavoro/Nota.md`, sotto Documenti): le cartelle si rifanno e
+    /// un documento di esempio con lo stesso nome lascia il posto.
+    pub fn documento(&mut self, name: String, data: Vec<u8>) {
+        let size = data.len() as u64;
+        let testo = [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason"].iter().any(|e| name.ends_with(e));
+        let kind = if testo {
+            let Ok(text) = String::from_utf8(data) else { return };
+            if name.ends_with(".hdoc") { Kind::Rich(text) } else { Kind::Text(text) }
+        } else {
+            Kind::Office(data)
+        };
+        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
+        let docs = self.mkdirs(self.docs, &folders, 0);
+        match self.lookup(docs, &name) {
+            Some(id) => {
+                let n = self.node_mut(id);
+                (n.kind, n.size) = (kind, size);
+            }
+            None => {
+                self.add(docs, &name, kind, size, 0);
+            }
+        }
     }
 
     /// Cartella `a/b` sotto `base`, creata dove manca.
@@ -912,6 +965,8 @@ impl Fs {
         self.seals.retain(|s| s.0 != id);
         self.volumes.retain(|&v| v != id);
         self.remote.remove(&id);
+        self.mini.remove(&id);
+        self.da_ridurre.retain(|&a| a != id);
         self.arrivi.fila.retain(|&a| a != id);
         self.arrivi.zip.remove(&id);
         self.copies.retain(|&a, &mut b| a != id && b != id);

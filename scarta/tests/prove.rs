@@ -1,19 +1,21 @@
-//! I programmi di installazione fatti da `prova.nsi`, `prova.wxs` e `inno.py`: le stesse cose in sei formati, e in un RAR.
+//! I programmi di installazione fatti da `prova.nsi`, `prova.wxs`, `inno.py` e `cromo.py`: le stesse cose in otto formati, e in un RAR.
 use haiku_scarta::{apri, riconosci};
 
-const FILE: [&[u8]; 6] = [
+const FILE: [&[u8]; 8] = [
     include_bytes!("prova.msi"),
     include_bytes!("prova-lzma.exe"),
     include_bytes!("prova-zlib.exe"),
     include_bytes!("prova-bzip2.exe"),
     include_bytes!("prova-inno5.exe"),
     include_bytes!("prova-inno6.exe"),
+    include_bytes!("prova-cromo.exe"),
+    include_bytes!("prova-edge.msi"),
 ];
 
 const RAR: &[u8] = include_bytes!("prova.rar");
 
 #[test]
-fn sei_formati() {
+fn otto_formati() {
     let (ciao, testo) = (&include_bytes!("../../apps/bin/win-ciao-x86_64.exe")[..], &include_bytes!("prova.wxs")[..]);
     for (i, b) in FILE.iter().enumerate() {
         assert!(riconosci(b));
@@ -22,7 +24,9 @@ fn sei_formati() {
         let nomi: Vec<&str> = d.file.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(nomi, ["System.txt", "bin/ciao.exe", "dati/Appunti.txt", "finestra.exe", "mia.dll"], "{i}");
         assert!(d.file.iter().all(|f| f.1 == if f.0.ends_with("exe") { ciao } else { testo }), "{i}");
-        assert_eq!((d.nome.as_str(), d.versione.as_str(), &d.menu[..]), ("Prova Uno", "1.2.3", &["finestra.exe".into()][..]), "{i}");
+        // Quelli come Chrome il menu lo fanno da sé.
+        let menu = if i < 6 { &["finestra.exe".into()][..] } else { &[] };
+        assert_eq!((d.nome.as_str(), d.versione.as_str(), &d.menu[..]), ("Prova Uno", "1.2.3", menu), "{i}");
         // Con meno memoria di quella che serve si ferma.
         assert!(apri(b, 5000).is_err());
     }

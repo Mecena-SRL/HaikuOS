@@ -8,8 +8,9 @@
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
+use haiku_desk::input::Dito;
 use haiku_usb::hub::Hub;
 
 use crate::pci;
@@ -26,6 +27,8 @@ struct Ep {
     apple: bool,
     /// Trackpad del MacBook in modalità grezza.
     pad: Option<alloc::boxed::Box<haiku_usb::trackpad::Pad>>,
+    /// Schermo a tocco o puntatore assoluto, coi report suoi e non quelli boot.
+    touch: Option<alloc::boxed::Box<crate::usbtouch::Touch>>,
 }
 
 /// Un hub: le sue porte sono posti come quelle del controller (`place`).
@@ -66,6 +69,7 @@ struct Host {
     radios: Vec<(usize, usize)>,
     /// Fotocamere e telefoni con la sessione aperta.
     ptps: Vec<crate::usbptp::Ptp>,
+    prints: Vec<crate::usbprint::Printer>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -79,6 +83,8 @@ struct State {
     /// Wi-Fi e Bluetooth trovati e non ancora avviati.
     radios: Vec<(usize, Dev, Vec<u8>, (u16, u16))>,
     q: VecDeque<(u8, bool)>,
+    /// Dita e puntatori assoluti, per la scrivania.
+    dita: VecDeque<Dito>,
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
     at: u64,
@@ -91,6 +97,15 @@ struct State {
 }
 
 static mut STATE: Option<State> = None;
+
+/// Attesa e passo della ripetizione dei tasti, in microsecondi.
+static DELAY: AtomicU32 = AtomicU32::new(500_000);
+static EVERY: AtomicU32 = AtomicU32::new(33_000);
+
+pub fn repeat(ritardo_ms: u32, al_secondo: u32) {
+    DELAY.store(ritardo_ms * 1000, Relaxed);
+    EVERY.store(1_000_000 / al_secondo.max(1), Relaxed);
+}
 
 fn state() -> Option<&'static mut State> {
     // SAFETY: solo il core 0 legge l'ingresso (scrivania e shell).
@@ -113,7 +128,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), dita: VecDeque::new(), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -150,7 +165,7 @@ impl State {
                 }
                 self.key(code(u), false);
                 self.held = code(u);
-                self.at = crate::timer::now_us() + 500_000;
+                self.at = crate::timer::now_us() + DELAY.load(Relaxed) as u64;
             }
         }
         self.last_kbd = new;
@@ -171,7 +186,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -233,6 +248,11 @@ impl Host {
             let c = self.ptps.remove(k);
             self.hc.disable(c.d);
         }
+        while let Some(k) = self.prints.iter().position(|c| c.d.port == p) {
+            // Lo slot si spegne prima di liberare gli anelli e i buffer.
+            let c = self.prints.remove(k);
+            self.hc.free_slot(c.d.slot);
+        }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
             crate::usbnet::stop(&mut self.hc, n.1);
@@ -286,6 +306,7 @@ impl State {
             host.drop_at(p);
             // I tasti che aveva giù non restano premuti.
             self.keyboard([0; 8], false);
+            self.dita.push_back(Dito::Via);
         }
         if on && (!seen || moved) {
             self.plug(h, p);
@@ -308,6 +329,7 @@ impl State {
             Some(Found::Cam(c)) => host.cams.push(c),
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c)) => host.ptps.push(c),
+            Some(Found::Print(c)) => host.prints.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
@@ -363,6 +385,7 @@ enum Found {
     Cam(crate::uvc::Cam),
     Disk(crate::usbatom::Msc),
     Ptp(crate::usbptp::Ptp),
+    Print(crate::usbprint::Printer),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
@@ -405,6 +428,12 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         crate::usbatom::record(f, pl, &[]);
         return hub(hc, d, e, c[5]).map(Found::Hub);
     }
+    if let Some((f, pl)) = &plan {
+        if let Some((at, t, fields)) = crate::usbtouch::find(hc, &mut d, &c) {
+            crate::usbatom::record(f, pl, &[]);
+            return boot(hc, d, &c, &boot_ifs(&c), None, Some((at, t, fields)));
+        }
+    }
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
@@ -415,6 +444,16 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
             crate::usbatom::record(f, pl, &[]);
             return Some(Found::Radio(d, c, id));
         }
+    }
+    // Stampanti prima della rete e dei dischi: molte hanno anche lo scanner, il fax o il lettore di schede.
+    if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
+        d = match crate::usbprint::open(hc, d, &c, f.product.as_str()) {
+            Ok(p) => {
+                crate::usbatom::record(f, pl, &[]);
+                return Some(Found::Print(p));
+            }
+            Err(d) => d,
+        };
     }
     // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
     if let Some((f, pl)) = plan.as_ref().filter(|(_, pl)| ifs.is_empty() && !crate::usbatom::has_video(pl)) {
@@ -453,6 +492,19 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
             }
         };
     }
+    let apple = plan.as_ref().filter(|(f, _)| f.dev.vendor == 0x05AC).map(|(f, _)| f.dev.product);
+    boot(hc, d, &c, &ifs, apple, None)
+}
+
+type Touching = (crate::usbtouch::Place, alloc::boxed::Box<crate::usbtouch::Touch>, Vec<haiku_hid::Field>);
+
+/// Accende tastiere e mouse boot (`apple`: il prodotto, se è di Apple), e prima di loro lo schermo a tocco.
+/// Due endpoint in tutto.
+fn boot(hc: &mut Hc, mut d: Dev, c: &[u8], ifs: &[(u8, bool, u8, u32, u8)], apple: Option<u16>, touch: Option<Touching>) -> Option<Found> {
+    let mut all: Vec<_> = touch.iter().map(|t| (t.0 .0, false, t.0 .1, t.0 .2, t.0 .3)).chain(ifs.iter().copied()).collect();
+    all.truncate(EP_RING.len());
+    let ifs = all;
+    let mut touch = touch.map(|t| (t.1, t.2));
     let config = c[5];
     // Velocità dal contesto di slot: high/super speed contano l'intervallo in microframe.
     let hs = d.high();
@@ -461,10 +513,10 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     for (k, &(_, mouse, addr, mps, int)) in ifs.iter().enumerate() {
         let ring = Ring::new(d.at(EP_RING[k]));
         cfg.push((addr, 7, mps, crate::xhci::interval(hs, int), ring.base() as u64));
-        let apple = plan.as_ref().filter(|(f, _)| f.dev.vendor == 0x05AC);
-        let pad = apple.filter(|_| mouse).and_then(|(f, _)| haiku_usb::trackpad::pad(f.dev.product)).map(alloc::boxed::Box::new);
-        let buf = (d.at(DEV_BUF) + if pad.is_some() { 0x200 } else { 64 * k }) as u64;
-        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad });
+        let pad = apple.filter(|_| mouse).and_then(haiku_usb::trackpad::pad).map(alloc::boxed::Box::new);
+        // Accanto a uno schermo a tocco ognuno ha lo spazio di un suo report.
+        let buf = (d.at(DEV_BUF) + if pad.is_some() { 0x200 } else if touch.is_some() { crate::usbtouch::MAX_REPORT * k } else { 64 * k }) as u64;
+        eps.push(Ep { dci: 2 * (addr & 0xF) as u32 + 1, ring, buf, mouse, apple: apple.is_some(), pad, touch: None });
     }
     if !hc.configure(&mut d, config, &cfg) {
         hc.disable(d);
@@ -475,7 +527,10 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         if e.pad.as_ref().is_some_and(|p| p.switch) && !raw_mode(hc, &mut d) {
             e.pad = None;
         }
-        if e.pad.is_none() {
+        if let Some((t, fields)) = touch.take() {
+            t.start(hc, &mut d, ifs[k].0, &fields);
+            e.touch = Some(t);
+        } else if e.pad.is_none() {
             // Protocollo boot, rapporti solo quando cambiano (la ripetizione la facciamo noi).
             let _ = hc.control(&mut d, 0x21, 0x0B, 0, ifs[k].0 as u16, 0);
             let _ = hc.control(&mut d, 0x21, 0x0A, 0, ifs[k].0 as u16, 0);
@@ -497,7 +552,11 @@ fn raw_mode(hc: &mut Hc, d: &mut Dev) -> bool {
 
 impl Ep {
     fn len(&self) -> u32 {
-        if self.pad.is_some() { haiku_usb::trackpad::BUF as u32 } else { 8 }
+        match (&self.pad, &self.touch) {
+            (Some(_), _) => haiku_usb::trackpad::BUF as u32,
+            (_, Some(t)) => t.len,
+            _ => 8,
+        }
     }
 }
 
@@ -569,6 +628,7 @@ pub fn sleep() {
     }
     s.hosts.clear();
     s.keyboard([0; 8], false);
+    s.dita.push_back(Dito::Via);
     pci::scan(|d| if (d.class, d.sub, d.prog_if) == (0x0C, 3, 0x30) { s.kept.push((d, pci::save(d))) });
 }
 
@@ -609,6 +669,11 @@ pub fn set_wheel(on: bool) {
     }
 }
 
+/// Prossimo evento di uno schermo a tocco. Li raccoglie `byte`, che va chiamata prima.
+pub fn dito() -> Option<Dito> {
+    state()?.dita.pop_front()
+}
+
 /// Prossimo byte PS/2 dai dispositivi USB: `(byte, mouse)`.
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
@@ -639,6 +704,10 @@ fn poll(s: &mut State) {
                 c.event(&mut host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.prints.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&mut host.hc, &e);
+                continue;
+            }
             if let Some(x) = host.hubs.iter_mut().find(|x| x.d.slot == e.slot() && x.dci == e.ep()) {
                 x.idle = true;
                 x.halted = !matches!(e.code(), 1 | 13);
@@ -666,6 +735,24 @@ fn poll(s: &mut State) {
                 out.into_iter().for_each(|m| s.mouse(&m));
                 continue;
             }
+            let len = ep.len();
+            if let Some(t) = &mut ep.touch {
+                if matches!(e.code(), 1 | 13) {
+                    // SAFETY: buffer DMA di questo endpoint, `MAX_REPORT` byte; il controller ha finito di scriverlo.
+                    let r = unsafe { core::slice::from_raw_parts(ep.buf as *const u8, got) };
+                    t.report(r, |x| {
+                        // Chi non legge (un gioco, l'installazione) non fa crescere la coda: si ricomincia da capo.
+                        if s.dita.len() >= 256 {
+                            s.dita.clear();
+                            s.dita.push_back(Dito::Via);
+                        }
+                        s.dita.push_back(x);
+                    });
+                }
+                ep.ring.push(ep.buf, len, TRB_NORMAL << 10 | ISP | IOC);
+                host.hc.ring_db(d.slot, ep.dci);
+                continue;
+            }
             let mut r = [0u8; 8];
             // SAFETY: buffer DMA del dispositivo, 64 byte per endpoint.
             unsafe { core::ptr::copy_nonoverlapping(ep.buf as *const u8, r.as_mut_ptr(), 8) };
@@ -685,6 +772,9 @@ fn poll(s: &mut State) {
     }
     let now = crate::timer::now_us();
     for h in &mut s.hosts {
+        for p in &mut h.prints {
+            p.tick(&mut h.hc, now);
+        }
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
         for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {
             if h.moved.insert(n.0) {
@@ -697,7 +787,7 @@ fn poll(s: &mut State) {
     }
     if s.held != 0 && crate::timer::now_us() >= s.at {
         s.key(s.held, false);
-        s.at = crate::timer::now_us() + 33_000;
+        s.at = crate::timer::now_us() + EVERY.load(Relaxed) as u64;
     }
 }
 
@@ -733,6 +823,22 @@ pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -
     let h = state()?.hosts.iter_mut().find(|h| h.disks.iter().any(|m| m.id == id))?;
     let m = h.disks.iter_mut().find(|m| m.id == id)?;
     Some(f(&mut h.hc, m))
+}
+
+/// Tutte le stampanti attaccate, ognuna con il suo controller.
+pub fn prints(mut f: impl FnMut(&mut Hc, &mut crate::usbprint::Printer)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for p in &mut h.prints {
+            f(&mut h.hc, p);
+        }
+    }
+}
+
+/// La stampante `id`, se è ancora attaccata.
+pub fn with_print<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbprint::Printer) -> R) -> Option<R> {
+    let h = state()?.hosts.iter_mut().find(|h| h.prints.iter().any(|p| p.id == id))?;
+    let p = h.prints.iter_mut().find(|p| p.id == id)?;
+    Some(f(&mut h.hc, p))
 }
 
 /// Tutte le fotocamere accese, ognuna con il suo controller.

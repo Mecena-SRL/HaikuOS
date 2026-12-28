@@ -52,6 +52,11 @@ int main(void) {
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (char *)conta, &di);
     GetModuleFileNameA(m, p, sizeof p);
     printf("thread: %lu %lu, di chi: %d, %s\n", c, d, di == m, strrchr(p, '\\') + 1);
+    // Ora e suoni di `winmm`, a un programma che non ha finestre: noi i suoni li teniamo con quelle.
+    int prima_no = !GetModuleHandleA("winmm.dll");
+    HMODULE mm = LoadLibraryA("winmm.dll");
+    DWORD (WINAPI *ora)(void) = (void *)GetProcAddress(mm, "timeGetTime");
+    printf("winmm: %d %d %d %d\n", prima_no, GetModuleHandleA("winmm.dll") == mm, ora && ora() > 0, GetProcAddress(mm, "waveOutOpen") != 0);
     // Le finestre, a un programma che non le aveva chieste.
     HMODULE u = LoadLibraryExA("user32.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32);
     int (WINAPI *lungo)(int) = u ? (void *)GetProcAddress(u, "GetSystemMetrics") : 0;

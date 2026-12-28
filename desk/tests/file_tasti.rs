@@ -76,3 +76,43 @@ fn stesso_nome_si_tengono_entrambi_o_si_sostituisce() {
     tasto(&mut d, Key::Char('z'), ctrl);
     assert_eq!((d.fs.node(copia).name.as_str(), d.fs.node(vecchio).parent), ("n 2.txt", a));
 }
+
+#[test]
+fn il_biglietto_sostituisci_se_ne_va_col_file() {
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    tasto(&mut d, Key::Enter, Mods::NONE);
+    let dir = d.fs.mkdir(d.fs.docs, "Qui", 0);
+    let altro = d.fs.mkdir(d.fs.docs, "Altro", 0);
+    d.fs.add(dir, "n.txt", haiku_desk::fs::Kind::Text("a".into()), 1, 0);
+    d.fs.add(altro, "n.txt", haiku_desk::fs::Kind::Text("b".into()), 1, 0);
+    d.open(AppKind::Files, Some(altro));
+    d.settle();
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    tasto(&mut d, Key::Home, Mods::NONE);
+    tasto(&mut d, Key::Char('c'), ctrl);
+    d.open(AppKind::Files, Some(dir));
+    d.settle();
+    tasto(&mut d, Key::Char('v'), ctrl);
+    let copia = d.fs.lookup(dir, "n 2.txt").expect("tenuti entrambi");
+    tasto(&mut d, Key::Delete, Mods::NONE);
+    assert!(d.fs.nel_cestino(copia));
+}
+
+#[test]
+fn cartelle_prima_e_mostra_nella_cartella() {
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    tasto(&mut d, Key::Enter, Mods::NONE);
+    let dir = d.fs.mkdir(d.fs.docs, "Ordine", 0);
+    let grande = d.fs.add(dir, "a.txt", haiku_desk::fs::Kind::Text("x".into()), 900, 0);
+    let sotto = d.fs.mkdir(dir, "z", 0);
+    d.open(AppKind::Files, Some(dir));
+    d.settle();
+    // Ordinando per dimensione la cartella resta prima: Inizio la sceglie, Canc la butta.
+    d.menu_action(128);
+    d.settle();
+    tasto(&mut d, Key::Home, Mods::NONE);
+    tasto(&mut d, Key::Delete, Mods::NONE);
+    assert!(d.fs.nel_cestino(sotto) && !d.fs.nel_cestino(grande));
+}
