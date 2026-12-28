@@ -339,6 +339,15 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.r32(0x10_1008);
     }
 
+    /// Spegne la copia compressa dello schermo che il firmware può avere acceso: chi la mostra non si
+    /// accorge di ciò che nello schermo scrive la scheda.
+    pub fn plain(&mut self) {
+        let v = if self.model.is(CHV) { 0 } else { self.io.r32(0x43208) };
+        if v >> 31 != 0 {
+            self.io.w32(0x43208, v & !(1 << 31));
+        }
+    }
+
     fn rouse(&mut self, ask: u32, ack: u32) -> bool {
         self.io.w32(ask, mask(0, 1));
         let up = self.until(50_000, |r| r.r32(ack) & 1 != 0);

@@ -202,7 +202,8 @@ impl Dev {
     fn new(k: &'static Kind) -> Dev {
         let trace = std::env::var("TRACCIA").ok().map(|f| std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap());
         // Nel primo c'è ciò che vi ha lasciato il firmware.
-        let regs = if k.ver == 7 { seven::regs(k) } else { FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain([(0xfdc, !0)]).chain(k.fixed.iter().copied()).collect() };
+        let mut regs: HashMap<u32, u32> = if k.ver == 7 { seven::regs(k) } else { FREE.iter().chain(MASKED).map(|r| (*r, 0)).chain([(0xfdc, !0)]).chain(k.fixed.iter().copied()).collect() };
+        regs.insert(0x43208, 5 | ((k.name != "Cherry Trail") as u32) << 31);
         Dev {
             k,
             now: 1000,
@@ -411,6 +412,7 @@ impl Dev {
     fn known(&self, at: u32) -> bool {
         let v = self.k.ver;
         match at {
+            0x43208 => self.k.name != "Cherry Trail",
             _ if v == 7 => seven::known(self.k, at),
             0x2370..=0x23a0 => true,
             0x23c0..=0x23ef | 0x8000 | 0xa2a0 => v > 9,
@@ -527,12 +529,12 @@ impl Dev {
             self.poke(self.count.0, self.count.1 as u32 + 1 + self.tail.wrapping_sub(self.head) % 4096 / 256);
         }
         self.resets += 1;
-        // Chi ferma il motore resta com'è, e sveglia; tutto il resto no, tabelle comprese.
+        // Chi ferma il motore resta com'è, e sveglia, e lo schermo; tutto il resto no, tabelle comprese.
         let fixed: Vec<u32> = self.k.fixed.iter().map(|f| f.0).chain([0x10_1008]).collect();
         let woke: Vec<u32> = self.wakes().iter().map(|w| w.1).collect();
         // La 7ª può anche tenersi l'anello com'era.
         let keeps = self.k.ver == 7 && self.dice.next() % 2 == 0;
-        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc) || keeps && matches!(r, 0x2030 | 0x2034 | 0x203c) || fixed.contains(r) || woke.contains(r));
+        self.regs.retain(|r, _| matches!(r, 0x20d0 | 0x209c | 0x229c | 0xfdc | 0x43208) || keeps && matches!(r, 0x2030 | 0x2034 | 0x203c) || fixed.contains(r) || woke.contains(r));
         if self.k.ver == 7 {
             seven::regs(self.k).into_iter().for_each(|(r, v)| _ = self.regs.entry(r).or_insert(v));
         } else {
@@ -1186,7 +1188,8 @@ fn frequenza_e_silenzio() {
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
 }
 
-/// Ciò che il firmware ha messo nella tabella globale, dove la vede anche la CPU, resta com'è.
+/// Ciò che il firmware ha messo nella tabella globale, dove la vede anche la CPU, resta com'è; ciò che
+/// ha acceso e ci darebbe noia si spegne.
 #[test]
 fn tabella_del_firmware() {
     for k in &KINDS {
@@ -1199,6 +1202,8 @@ fn tabella_del_firmware() {
         }
         let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
         assert_eq!(d.table[(at / PAGE) as usize * words] & !0xfff, bus as u32, "{}", k.name);
+        // Lo schermo non passa più dalla copia compressa.
+        assert_eq!(d.regs[&0x43208], 5, "{}", k.name);
         // La 7ª ha solo questa: ciò che resta è del driver, fino in fondo.
         assert!(k.ver > 7 || d.blocks.contains_key(&d.entry(d.top() - 1).0), "{}", k.name);
     }

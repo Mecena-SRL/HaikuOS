@@ -66,7 +66,7 @@ Da fare, dopo la prima prova su una scheda vera:
 
 - Riposo profondo (RC6): senza, da ferma consuma di più. L'8ª e la 9ª generazione vogliono prima uno stato 3D vuoto (`gen8_renderstate.c` e `gen9_renderstate.c` in i915).
 - Dopo una sospensione la scheda si riprende solo quando scadono i 5 secondi; lo schermo di un PC vero non si riaccende da solo.
-- Modi video e cambio di pagina senza strappi: la parte schermo della scheda oggi non si tocca.
+- Modi video e cambio di pagina senza strappi: della parte schermo si spegne soltanto la copia compressa, se il firmware l'ha lasciata accesa, perché non si accorge di ciò che la scheda scrive.
 - Cherry Trail chiede la frequenza per un'altra strada: per ora resta quella del firmware. Cannon Lake non parte.
 - La 7ª ha molte cose decise dal ferro, **da verificare**: arrotondamento di `mad`, calcolo senza contesto, 128 thread insieme sulla HD 4000, velocità senza dire al processore quanto correre insieme alla grafica.
 - Alder Lake-P e Raptor Lake in Linux passano da un firmware che fa da portiere (GuC); il driver usa la coda diretta, che c'è ancora: **da verificare** proprio lì.
