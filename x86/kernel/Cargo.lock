@@ -557,6 +557,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -582,6 +583,9 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
+ "haiku-orologio",
  "haiku-testo",
 ]
 
@@ -597,9 +601,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-conn"
+version = "0.1.0"
+dependencies = [
+ "haiku-net",
+ "rustls",
+ "web",
+]
+
+[[package]]
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-phonecore",
  "haiku-testo",
 ]
@@ -617,8 +632,13 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-debpkg"
@@ -647,6 +667,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -668,6 +689,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -792,6 +814,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
+
+[[package]]
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
@@ -804,6 +834,7 @@ dependencies = [
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
+ "haiku-conn",
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",
@@ -840,6 +871,7 @@ dependencies = [
  "haiku-serial",
  "haiku-server",
  "haiku-servertls",
+ "haiku-sistema",
  "haiku-sshd",
  "haiku-studio",
  "haiku-tbolt",
@@ -1059,6 +1091,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "haiku-sshd"
 version = "0.1.0"
 dependencies = [
@@ -1166,6 +1205,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-voce"
 version = "0.1.0"
+dependencies = [
+ "haiku-sistema",
+]
 
 [[package]]
 name = "haiku-vol"

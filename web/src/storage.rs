@@ -311,6 +311,31 @@ struct House {
 
 const COOKIES: &str = "cookies";
 
+/// La parte di un disco i cui nomi cominciano tutti allo stesso modo.
+struct Dentro(Rc<dyn Disk>, String);
+
+impl Disk for Dentro {
+    fn list(&self, head: &str) -> Vec<(String, u64)> {
+        let v = self.0.list(&format!("{}{head}", self.1));
+        v.into_iter().filter_map(|(n, z)| Some((n.strip_prefix(&self.1)?.into(), z))).collect()
+    }
+    fn read(&self, name: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+        self.0.read(&format!("{}{name}", self.1), at, n)
+    }
+    fn write(&self, name: &str, at: u64, b: &[u8]) -> bool {
+        self.0.write(&format!("{}{name}", self.1), at, b)
+    }
+    fn remove(&self, name: &str) {
+        self.0.remove(&format!("{}{name}", self.1));
+    }
+    fn sync(&self) -> bool {
+        self.0.sync()
+    }
+    fn room(&self) -> u64 {
+        self.0.room()
+    }
+}
+
 /// Il nome dei file di un sito: `https+++app.test`, `http+++localhost+8080`. Quelli strani restano in memoria.
 fn label(origin: &str) -> Option<String> {
     let (scheme, host) = origin.split_once("://")?;
@@ -342,6 +367,11 @@ impl Storage {
         let s = Storage::default();
         s.0.borrow_mut().disk = Some(disk);
         s
+    }
+    /// Gli archivi di un'app a parte: stesso disco, nomi col prefisso `capo`, cookie e dati suoi.
+    pub fn dentro(&self, capo: &str) -> Storage {
+        let disk = self.0.borrow().disk.clone();
+        disk.map_or_else(Storage::default, |d| Storage::on(Rc::new(Dentro(d, format!("{capo}.")))))
     }
     /// Blocco dell'origine (creato se manca); `None` per le origini opache (`null`, `about:`).
     pub fn get(&self, origin: &str) -> Option<Shared> {

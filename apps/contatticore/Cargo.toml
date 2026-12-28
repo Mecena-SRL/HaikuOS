@@ -10,6 +10,9 @@ description = "Cuore dei Contatti (come GNOME Contatti e Merkuro): elenco con in
 haiku-phonecore = { path = "../phonecore" }
 # Formato dei comandi di disegno, dichiarazione e codici dei tasti.
 haiku-testo = { path = "../testocore" }
+# CardDAV e account comuni con Posta.
+haiku-dav = { path = "../davcore" }
+haiku-account = { path = "../accountcore" }
 
 # Crate a sé, come apps/testocore: non fa parte del workspace principale.
 [workspace]

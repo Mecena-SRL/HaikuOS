@@ -91,7 +91,12 @@ fn scelta_e_togli() {
     assert_eq!((f.value.as_str(), f.options.len()), ("rm", 2));
     let (r, id) = d.marks(0)[0];
     assert_eq!((r[0], r[1]), (20.0, 100.0));
-    apply(&mut pdf, &|d| d.remove(0, id));
+    let pdf = d.remove(0, id).unwrap();
+    // Nel file salvato non resta niente di quel che si è tolto: né il testo, né il suo disegno.
+    let hex: String = "da togliere".bytes().map(|b| format!("{b:02X}")).collect();
+    for old in ["da togliere", &hex, "/FreeText"] {
+        assert!(!pdf.windows(old.len()).any(|w| w == old.as_bytes()), "{old}");
+    }
     let d = Doc::open(pdf, "").unwrap();
     assert!(d.marks(0).is_empty() && d.fields(0).len() == 1);
 }

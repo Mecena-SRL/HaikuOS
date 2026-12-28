@@ -56,6 +56,88 @@ fn entry(k: &str, v: Obj) -> (Vec<u8>, Obj) {
     (k.as_bytes().to_vec(), v)
 }
 
+fn object(out: &mut Vec<u8>, at: &mut BTreeMap<u32, usize>, n: u32, o: &Obj, stream: Option<&[u8]>) {
+    at.insert(n, out.len());
+    let _ = writeln!(write::W(out), "{n} 0 obj");
+    write::put(out, o, 0);
+    if let Some(s) = stream {
+        out.extend_from_slice(b"\nstream\n");
+        out.extend_from_slice(s);
+        out.extend_from_slice(b"\nendstream");
+    }
+    out.extend_from_slice(b"\nendobj\n");
+}
+
+/// La tabella degli oggetti scritti (numeri sotto `size`) e la coda; `root` sono le voci del trailer.
+fn finish(mut out: Vec<u8>, at: &BTreeMap<u32, usize>, size: u32, root: Dict) -> Vec<u8> {
+    let xref = out.len();
+    let _ = write!(write::W(&mut out), "xref\n0 {size}\n0000000000 65535 f \n");
+    for n in 1..size {
+        match at.get(&n) {
+            Some(p) => {
+                let _ = writeln!(write::W(&mut out), "{p:010} 00000 n ");
+            }
+            None => out.extend_from_slice(b"0000000000 00000 f \n"),
+        }
+    }
+    out.extend_from_slice(b"trailer\n");
+    let mut t = root;
+    t.push(entry("Size", Obj::Num(size as f64)));
+    write::put(&mut out, &Obj::Dict(Rc::new(t)), 0);
+    let _ = write!(write::W(&mut out), "\nstartxref\n{xref}\n%%EOF\n");
+    out
+}
+
+const HEADER: &[u8] = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
+
+fn refs(o: &Obj, to: &mut Vec<u32>, depth: u8) {
+    match o {
+        &Obj::Ref(n) => to.push(n),
+        Obj::Arr(a) if depth < 40 => a.iter().for_each(|o| refs(o, to, depth + 1)),
+        Obj::Dict(d) if depth < 40 => d.iter().for_each(|e| refs(&e.1, to, depth + 1)),
+        _ => {}
+    }
+}
+
+/// Lo stesso documento riscritto da capo, con dentro solo quel che si raggiunge: le versioni di prima e
+/// quel che si è tolto non restano nel file. Numeri, sommario e segnalibri restano quelli.
+pub(crate) fn clean(doc: &Doc, shrink: bool) -> Option<Vec<u8>> {
+    let f = &doc.file;
+    if f.crypt.is_some() {
+        return None;
+    }
+    let root: Dict = f.trailer.iter().filter(|e| matches!(e.0.as_slice(), b"Root" | b"Info" | b"ID")).cloned().collect();
+    let mut todo = Vec::new();
+    root.iter().for_each(|e| refs(&e.1, &mut todo, 0));
+    let (mut out, mut at) = (Vec::from(HEADER), BTreeMap::new());
+    while let Some(n) = todo.pop() {
+        if n == 0 || n >= 1 << 22 || at.contains_key(&n) {
+            continue;
+        }
+        if out.len() > 64 << 20 {
+            return None;
+        }
+        match f.get(n) {
+            Obj::Stream(x, start, len, _) => {
+                let raw = f.data.get(start..start + len).unwrap_or_default();
+                let mut x = (*x).clone();
+                x.retain(|e| e.0 != b"Length");
+                let small = shrink.then(|| smaller(doc, &mut x, raw)).flatten();
+                let raw = small.as_deref().unwrap_or(raw);
+                x.push(entry("Length", Obj::Num(raw.len() as f64)));
+                x.iter().for_each(|e| refs(&e.1, &mut todo, 0));
+                object(&mut out, &mut at, n, &Obj::Dict(Rc::new(x)), Some(raw));
+            }
+            o => {
+                refs(&o, &mut todo, 0);
+                object(&mut out, &mut at, n, &o, None);
+            }
+        }
+    }
+    let size = at.keys().next_back()? + 1;
+    Some(finish(out, &at, size, root))
+}
+
 /// Il file con le pagine `pages` (documento in `docs`, pagina, gradi da aggiungere alla rotazione), in
 /// quest'ordine. `None` se non ce ne sono, o se un documento è protetto.
 pub fn compose(docs: &[&Doc], pages: &[(usize, usize, i64)]) -> Option<Vec<u8>> {
@@ -75,19 +157,8 @@ pub fn compose(docs: &[&Doc], pages: &[(usize, usize, i64)]) -> Option<Vec<u8>> 
             n
         })
         .collect();
-    let mut out = Vec::from(&b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n"[..]);
+    let mut out = Vec::from(HEADER);
     let mut at = BTreeMap::new();
-    let object = |out: &mut Vec<u8>, at: &mut BTreeMap<u32, usize>, n: u32, o: &Obj, stream: Option<&[u8]>| {
-        at.insert(n, out.len());
-        let _ = writeln!(write::W(out), "{n} 0 obj");
-        write::put(out, o, 0);
-        if let Some(s) = stream {
-            out.extend_from_slice(b"\nstream\n");
-            out.extend_from_slice(s);
-            out.extend_from_slice(b"\nendstream");
-        }
-        out.extend_from_slice(b"\nendobj\n");
-    };
     let mut fields = Vec::new();
     for (&(d, p, turn), &n) in pages.iter().zip(&numbers) {
         let (doc, page) = (docs[d], docs[d].pages.get(p)?);
@@ -150,16 +221,42 @@ pub fn compose(docs: &[&Doc], pages: &[(usize, usize, i64)]) -> Option<Vec<u8>> 
             }
         }
     }
-    let xref = out.len();
-    let _ = write!(write::W(&mut out), "xref\n0 {}\n0000000000 65535 f \n", c.next);
-    for n in 1..c.next {
-        match at.get(&n) {
-            Some(p) => {
-                let _ = writeln!(write::W(&mut out), "{p:010} 00000 n ");
-            }
-            None => out.extend_from_slice(b"0000000000 00000 f \n"),
-        }
+    Some(finish(out, &at, c.next, alloc::vec![entry("Root", Obj::Ref(1))]))
+}
+
+/// Una foto JPEG (grigi o RGB) ricompressa, col lato lungo al più 1600 pixel, se viene più piccola;
+/// `x` prende le misure nuove.
+fn smaller(doc: &Doc, x: &mut Dict, raw: &[u8]) -> Option<Vec<u8>> {
+    let f = &doc.file;
+    let filter = f.key(x, "Filter");
+    let filter = filter.arr().first().map_or(filter.name(), |o| o.name());
+    if f.key(x, "Subtype").name() != b"Image" || filter != b"DCTDecode" || f.key(x, "Filter").arr().len() > 1 || !matches!(get(x, "Decode"), Obj::Null) {
+        return None;
     }
-    let _ = write!(write::W(&mut out), "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n", c.next);
+    let cs = f.key(x, "ColorSpace");
+    let n = match cs.arr().get(1) {
+        Some(p) => f.resolve(p).dict().map_or(0.0, |d| f.key(d, "N").num()),
+        None if matches!(cs.name(), b"DeviceRGB" | b"DeviceGray") => 3.0,
+        None => 0.0,
+    };
+    if n != 1.0 && n != 3.0 {
+        return None;
+    }
+    let mut img = prisma::image::decode(raw).ok()?;
+    let l = img.w.max(img.h);
+    if l > 1600 {
+        let k = |v: u32| (v as u64 * 1600 / l as u64).max(1) as u32;
+        img = prisma::image::ops::resize(&img, k(img.w), k(img.h), prisma::image::ops::Filter::Bilinear);
+    }
+    let out = prisma::image::jpeg::encode(&img, 65).ok()?;
+    if out.len() >= raw.len() * 9 / 10 {
+        return None;
+    }
+    x.retain(|e| !matches!(e.0.as_slice(), b"Width" | b"Height" | b"ColorSpace" | b"BitsPerComponent" | b"Filter" | b"DecodeParms"));
+    for (k, v) in [("Width", img.w), ("Height", img.h), ("BitsPerComponent", 8)] {
+        x.push(entry(k, Obj::Num(v as f64)));
+    }
+    x.push(entry("ColorSpace", Obj::Name(Rc::new(b"DeviceRGB".to_vec()))));
+    x.push(entry("Filter", Obj::Name(Rc::new(b"DCTDecode".to_vec()))));
     Some(out)
 }

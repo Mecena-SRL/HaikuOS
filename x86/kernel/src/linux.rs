@@ -14,7 +14,7 @@ use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
-use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World};
+use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World, CODE32, CS};
 
 use crate::fpu::{fpu_load, fpu_poison, fpu_save};
 use crate::unimem::{phys, virt};
@@ -222,9 +222,13 @@ unsafe fn turn(g: &mut Turn, team: bool) {
         if c != 0 {
             (data as *mut [u64; 3]).write_volatile([paging::kernel_cr3(), 0, idt::KERNEL_DS as u64]);
         }
-        asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
-        // GS è di Windows (`TEB`); il kernel non lo usa.
-        asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
+        // I segmenti: il kernel non ne usa nessuno. Chi non ha un selettore ha la sua base (FS: Linux, GS: il `TEB` di Windows).
+        cpu.tidy();
+        idt::tls(&cpu.tls);
+        asm!("mov ds, {0:x}", "mov es, {0:x}", "mov fs, {1:x}", "mov gs, {2:x}", in(reg) idt::USER_DS, in(reg) cpu.seg[0], in(reg) cpu.seg[1], options(nostack));
+        for (i, base) in [cpu.fs, cpu.gs].into_iter().enumerate().filter(|x| cpu.seg[x.0] == 0) {
+            asm!("wrmsr", in("ecx") 0xC000_0100u32 + i as u32, in("eax") base as u32, in("edx") (base >> 32) as u32, options(nostack));
+        }
         idt::set_rsp0(data + 4096);
         crate::spectre::enter(g.id);
         crate::unimem::away();
@@ -238,6 +242,7 @@ unsafe fn turn(g: &mut Turn, team: bool) {
         let f = (data as *const u64).add(512 - 22).cast::<[u64; 22]>().read_volatile();
         cpu.regs[..15].copy_from_slice(&f[..15]);
         cpu.regs[15..].copy_from_slice(&f[17..]);
+        asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) cpu.seg[0], out(reg) cpu.seg[1], options(nostack, nomem));
         g.out = (f[15], f[16], cr2);
         if team && !STOP.swap(true, SeqCst) {
             haiku_sched::cores::each(TEAM.load(SeqCst) & !(1 << c)).for_each(|c| smp::wake_one(c as u32));
@@ -364,7 +369,8 @@ impl Cpu3 {
         let sp = self.spaces.get(s as usize)?.as_ref()?;
         let r = &mut cpu.regs;
         // Selettori e bit che un programma non può scegliersi; `cpu.fs` e `rip` sono indirizzi utente (li controlla il cuscinetto).
-        (r[16], r[17], r[19]) = (idt::USER_CS as u64, r[17] & USER_FLAGS | 0x202, idt::USER_DS as u64);
+        let cs = if r[CS] == CODE32 { CODE32 } else { idt::USER_CS as u64 };
+        (r[CS], r[17], r[19]) = (cs, r[17] & USER_FLAGS | 0x202, idt::USER_DS as u64);
         Some(Turn { cr3: phys(entries(&sp.top) as u64), id: sp.id, cpu, out: (u64::MAX, 0, 0) })
     }
 
@@ -374,6 +380,8 @@ impl Cpu3 {
         let rip = cpu.regs[15];
         match v {
             6 if sp.byte(rip) == Some(0x0F) && sp.byte(rip + 1) == Some(0x05) => Trap::Syscall,
+            // `int 0x80`: per il ring 3 quell'ingresso non c'è, e la CPU si ferma sull'istruzione.
+            13 if cpu.regs[CS] == CODE32 && sp.byte(rip) == Some(0xCD) && sp.byte(rip + 1) == Some(0x80) => Trap::Syscall,
             14 => Trap::Page(cr2, if error & 16 != 0 { X } else if error & 2 != 0 { W } else { haiku_cushion::mem::R }),
             0 | 16 | 19 => Trap::Signal(8),
             1 | 3 => Trap::Signal(5),
@@ -386,7 +394,7 @@ impl Cpu3 {
 }
 
 /// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
-static PROVE: [(&[u8], &[u8], i32); 5] = [
+static PROVE: [(&[u8], &[u8], i32); 6] = [
     (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
     (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
@@ -394,6 +402,8 @@ static PROVE: [(&[u8], &[u8], i32); 5] = [
     (include_bytes!("../../../apps/bin/linux-vettori-x86_64.elf"), b"registri vettoriali intatti\n", 0),
     // Quattro thread di un processo che contano insieme, su più core.
     (include_bytes!("../../../apps/bin/linux-coro-x86_64.elf"), b"quattro contano insieme\n", 0),
+    // A 32 bit: segmenti del thread, segnali, un salto nei 64 bit e ritorno.
+    (include_bytes!("../../../apps/bin/linux-vecchio-i386.elf"), b"ciao a 32 bit\n", 0),
     // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
@@ -438,7 +448,7 @@ pub fn speed() -> Option<(u32, u32)> {
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
     let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
-    let ok = PROVE.iter().all(|(elf, want, code)| {
+    let ok = PROVE.iter().enumerate().all(|(n, (elf, want, code))| {
         let mut files = Tree::default();
         if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
@@ -446,7 +456,7 @@ pub fn selftest() -> bool {
         match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3) {
             Ok((out, _, c)) if out == *want && c == *code => true,
             r => {
-                crate::console::puts(&alloc::format!("[linux] {r:?}\n"));
+                crate::console::puts(&alloc::format!("[linux] programma {n}: {r:?}\n"));
                 false
             }
         }

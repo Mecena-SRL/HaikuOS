@@ -14,7 +14,7 @@ const TAGS: u32 = 0x1254_C367;
 const SEEKHEAD: u32 = 0x114D_9B74;
 const CUES: u32 = 0x1C53_BB6B;
 
-const IDS: [(&str, Codec); 21] = [
+const IDS: [(&str, Codec); 22] = [
     ("V_MPEG4/ISO/AVC", Codec::H264),
     ("V_MPEGH/ISO/HEVC", Codec::H265),
     ("V_VP8", Codec::Vp8),
@@ -24,6 +24,7 @@ const IDS: [(&str, Codec); 21] = [
     ("V_MPEG2", Codec::Mpeg2),
     ("V_MJPEG", Codec::Mjpeg),
     ("V_THEORA", Codec::Theora),
+    ("V_PRORES", Codec::Prores),
     ("A_AAC", Codec::Aac),
     ("A_ALAC", Codec::Alac),
     ("A_MPEG/L3", Codec::Mp3),
@@ -107,6 +108,14 @@ pub struct Cursor {
     q: VecDeque<Packet>,
     /// Byte sciolti da fotogrammi zlib rotti o troppo grandi, e buttati.
     waste: usize,
+    /// Dove comincia il segmento, il primo cluster, e l'indice dei salti (`Cues`) se il file dice dov'è.
+    start: u64,
+    first: u64,
+    cues_at: Option<u64>,
+    /// L'indice: istante in tick, cluster. Si legge al primo salto; senza, un elenco dei cluster incontrati.
+    cues: Option<Vec<(i64, u64)>>,
+    /// Solo questa traccia (0 = tutte).
+    only: u64,
 }
 
 /// Pochi byte zlib ne danno mille volte tanti: oltre questi buttati il file si lascia.
@@ -126,7 +135,7 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Curs
     let start = seg + hl;
     let end = sz.map_or(len, |s| start.saturating_add(s).min(len));
     let (mut tracks, mut tks, mut meta) = (Vec::new(), Vec::new(), Meta::default());
-    let (mut scale, mut dur, mut tags_at) = (1_000_000u64, 0.0, None);
+    let (mut scale, mut dur, mut tags_at, mut cues_at) = (1_000_000u64, 0.0, None, None);
     let mut p = start;
     let mut parse = |id: u32, d: &[u8], tags_at: &mut Option<u64>| match id {
         INFO => {
@@ -155,17 +164,23 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Curs
                 if f(0x53AB) == Some(TAGS as u64) {
                     *tags_at = f(0x53AC);
                 }
+                if f(0x53AB) == Some(CUES as u64) {
+                    cues_at = f(0x53AC);
+                }
             }
         }
         _ => {}
     };
-    let mut tags_seen = false;
+    let (mut tags_seen, mut cues_seen) = (false, None);
     while p < end {
         let (id, sz, hl) = head(read, f, p)?;
         if id == CLUSTER {
             break;
         }
         let sz = sz.ok_or(Error::Corrupt)?;
+        if id == CUES {
+            cues_seen = Some(p - start);
+        }
         if matches!(id, INFO | TRACKS | TAGS | SEEKHEAD) {
             parse(id, &fetch(read, f, p + hl, sz as usize)?, &mut tags_at);
             tags_seen |= id == TAGS;
@@ -187,7 +202,7 @@ pub(super) fn open(f: File, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Curs
         k.dur /= scale as i64;
         k.delay = k.delay.saturating_add(scale as i64 / 2) / scale as i64;
     }
-    Ok((tracks, meta, Cursor { pos: p, end, tc: 0, tks, q: VecDeque::new(), waste: 0 }))
+    Ok((tracks, meta, Cursor { pos: p, end, tc: 0, tks, q: VecDeque::new(), waste: 0, start, first: p, cues_at: cues_seen.or(cues_at), cues: None, only: 0 }))
 }
 
 fn entry(e: &[u8]) -> (Track, Tk) {
@@ -266,7 +281,130 @@ fn tags(d: &[u8], m: &mut Meta) {
     }
 }
 
+/// Salti nell'elenco al più: uno al secondo per un giorno e più.
+const CUES_MOST: usize = 100_000;
+
 impl Cursor {
+    /// D'ora in poi solo la traccia `id`: delle altre non si leggono nemmeno i byte.
+    pub(super) fn only(&mut self, id: u32) {
+        self.only = id as u64;
+        self.q.retain(|p| p.track == id);
+    }
+
+    /// Si mette all'inizio di un cluster da cui, andando avanti, si trova un fotogramma chiave della traccia `num` entro
+    /// l'istante `to` (in tick).
+    pub(super) fn seek(&mut self, f: File, read: &mut ReadAt, num: u64, to: i64) -> Result<()> {
+        if self.cues.is_none() {
+            let l = self.index(f, read).filter(|l| !l.is_empty());
+            self.cues = Some(match l {
+                Some(l) => l,
+                None => self.clusters(f, read)?,
+            });
+        }
+        let l = self.cues.as_deref().unwrap_or(&[]);
+        let mut i = l.partition_point(|c| c.0 <= to);
+        self.pos = loop {
+            i = match i {
+                0 => break self.first,
+                i => i - 1,
+            };
+            if i == 0 || self.has_key(f, read, l[i].1, num, to) {
+                break l[i].1;
+            }
+        };
+        self.tc = 0;
+        self.q.clear();
+        Ok(())
+    }
+
+    /// L'elemento `Cues`: istanti e cluster, in ordine.
+    fn index(&self, f: File, read: &mut ReadAt) -> Option<Vec<(i64, u64)>> {
+        let at = self.start.checked_add(self.cues_at?)?;
+        let (id, sz, hl) = head(read, f, at).ok()?;
+        if id != CUES {
+            return None;
+        }
+        let d = fetch(read, f, at + hl, usize::try_from(sz?).ok()?).ok()?;
+        let mut v = Vec::new();
+        for (_, c) in elems(&d).filter(|e| e.0 == 0xBB).take(CUES_MOST) {
+            let t = elems(c).find(|e| e.0 == 0xB3).map(|e| uint(e.1))?;
+            let p = elems(c).filter(|e| e.0 == 0xB7).find_map(|e| elems(e.1).find(|e| e.0 == 0xF1)).map(|e| uint(e.1))?;
+            let p = self.start.checked_add(p).filter(|&p| p < self.end)?;
+            f.free.push(&mut v, (t.min(1 << 60) as i64, p)).ok()?;
+        }
+        v.sort_unstable();
+        v.dedup_by_key(|x| x.1);
+        Some(v)
+    }
+
+    /// Senza indice: i cluster del file, uno per uno, dalle loro intestazioni.
+    fn clusters(&self, f: File, read: &mut ReadAt) -> Result<Vec<(i64, u64)>> {
+        let (mut v, mut p) = (Vec::new(), self.first);
+        while p < self.end && v.len() < CUES_MOST {
+            let Ok((id, sz, hl)) = head(read, f, p) else { break };
+            match (id, sz) {
+                (CLUSTER, _) => {
+                    // L'istante è di solito il primo elemento: si guarda dentro fino a trovarlo.
+                    let (mut q, end) = (p + hl, sz.map_or(self.end, |s| p.saturating_add(hl).saturating_add(s)));
+                    for _ in 0..4 {
+                        let Ok((id, Some(n), h)) = head(read, f, q) else { break };
+                        if id == 0xE7 {
+                            let d = fetch(read, f, q + h, n.min(8) as usize)?;
+                            f.free.push(&mut v, (uint(&d).min(1 << 60) as i64, p))?;
+                            break;
+                        }
+                        q = q.saturating_add(h).saturating_add(n);
+                    }
+                    p = if sz.is_some() { end } else { p + hl };
+                }
+                (_, Some(n)) => p = p.saturating_add(hl).saturating_add(n),
+                _ => break,
+            }
+        }
+        v.sort_unstable();
+        Ok(v)
+    }
+
+    /// Nel cluster in `at` c'è un fotogramma chiave della traccia `num` entro l'istante `to`? Si leggono solo le
+    /// intestazioni dei blocchi.
+    fn has_key(&self, f: File, read: &mut ReadAt, at: u64, num: u64, to: i64) -> bool {
+        let Ok((CLUSTER, sz, hl)) = head(read, f, at) else { return false };
+        let (mut p, mut tc) = (at + hl, 0);
+        let end = sz.map_or(self.end, |s| p.saturating_add(s)).min(self.end);
+        while p < end {
+            let Ok((id, Some(sz), hl)) = head(read, f, p) else { return false };
+            let body = p + hl;
+            match id {
+                CLUSTER | CUES => return false,
+                0xE7 => tc = fetch(read, f, body, sz.min(8) as usize).map_or(0, |d| uint(&d)) as i64,
+                0xA3 => {
+                    let d = fetch(read, f, body, sz.min(12) as usize).unwrap_or_default();
+                    if let Some((_, n)) = vint(&d, 0, false).filter(|v| v.0 == num && d.len() >= v.1 + 3) {
+                        let t = tc.saturating_add(i16::from_be_bytes([d[n], d[n + 1]]) as i64);
+                        if t > to {
+                            return false;
+                        }
+                        if d[n + 2] & 0x80 != 0 {
+                            return true;
+                        }
+                    }
+                }
+                0xA0 => {
+                    let Ok(d) = fetch(read, f, body, sz as usize) else { return false };
+                    let b = elems(&d).find(|e| e.0 == 0xA1).map_or(&[][..], |e| e.1);
+                    if let Some((_, n)) = vint(b, 0, false).filter(|v| v.0 == num && b.len() >= v.1 + 3) {
+                        if tc.saturating_add(i16::from_be_bytes([b[n], b[n + 1]]) as i64) <= to && !elems(&d).any(|e| e.0 == 0xFB) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            p = body.saturating_add(sz);
+        }
+        false
+    }
+
     pub(super) fn next(&mut self, f: File, read: &mut ReadAt) -> Result<Option<Packet>> {
         loop {
             if let Some(p) = self.q.pop_front() {
@@ -283,6 +421,14 @@ impl Cursor {
                 continue;
             }
             let Some(sz) = sz else { return Ok(None) };
+            if id == 0xA3 && self.only != 0 {
+                let mut h = [0; 8];
+                let n = read(body, &mut h[..sz.min(8) as usize]).min(8);
+                if vint(&h[..n], 0, false).is_some_and(|v| v.0 != self.only) {
+                    self.pos = body.saturating_add(sz);
+                    continue;
+                }
+            }
             if matches!(id, 0xE7 | 0xA3 | 0xA0) {
                 let d = match fetch(read, f, body, sz as usize) {
                     Err(Error::Eof) => return Ok(None),
@@ -306,7 +452,7 @@ impl Cursor {
     /// Un blocco: uno o più fotogrammi (lacing) → pacchetti in coda. Uno rotto si salta.
     fn block(&mut self, d: &[u8], key: Option<bool>, free: Free) -> Result<()> {
         let Some((num, n)) = vint(d, 0, false) else { return Ok(()) };
-        let Some(t) = self.tks.iter().find(|t| t.num == num) else { return Ok(()) };
+        let Some(t) = self.tks.iter().find(|t| t.num == num && (self.only == 0 || self.only == num)) else { return Ok(()) };
         if d.len() < n + 3 {
             return Ok(());
         }

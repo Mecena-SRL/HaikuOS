@@ -160,7 +160,7 @@ impl Posta {
             o.extend_from_slice(&(bx as u16).to_le_bytes());
             o.extend_from_slice(&(y as u16).to_le_bytes());
             o.extend_from_slice(&[fs as u8, S_ALLEGA, TEXT3]);
-            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &format!("{n} · {peso} · Salva"));
+            fit(o, [bx + fs * 3 / 2, y, x + w - bx - fs * 2], sm, TEXT2, false, &if *k == 0 { format!("{n} · Salva") } else { format!("{n} · {peso} · Salva") });
             self.hits.push(([bx, y, x + w - bx, fs * 3 / 2], Hit::Salva(j)));
             y += fs * 3 / 2;
         }
@@ -200,25 +200,46 @@ impl Posta {
         let (x, w, lw) = (r[0] + 16, r[2] - 32, fs * 5);
         let f = c.f.clone();
         let at = c.at;
-        for (k, n) in ["A:", "Oggetto:"].into_iter().enumerate() {
-            let y = r[1] + 12 + k as i32 * (fh + 8);
+        let copie = c.copie;
+        let righe: &[(usize, &str)] = if copie { &[(0, "A:"), (3, "Cc:"), (4, "Ccn:"), (1, "Oggetto:")] } else { &[(0, "A:"), (1, "Oggetto:")] };
+        for (riga, &(k, n)) in righe.iter().enumerate() {
+            let y = r[1] + 12 + riga as i32 * (fh + 8);
             label(o, x, self.ty(y, fh), 0, 0, TEXT2, 0, n);
-            let fr = [x + lw, y, w - lw, fh];
-            if k == 0 {
-                campo_con(o, fr, (at == 0) as u8 | T_PERSONE, &f[0], "nome@esempio.it");
-                self.campo_a = [fr[0], fr[1], fr[2].min(fs * 30), fh];
+            // Finché non servono, Cc e Ccn stanno dietro un pulsante in fondo ad «A».
+            let fr = [x + lw, y, w - lw - if k == 0 && !copie { fs * 5 } else { 0 }, fh];
+            if k != 1 {
+                campo_con(o, fr, (at == k) as u8 | T_PERSONE, &f[k], "nome@esempio.it");
+                if at == k {
+                    self.campo_a = [fr[0], fr[1], fr[2].min(fs * 30), fh];
+                }
             } else {
                 self.field(o, fr, &f[k], "", at == k);
             }
             self.hits.push((fr, Hit::Field(k)));
+            if k == 0 && !copie {
+                let cr = [x + w - fs * 4, y, fs * 4, fh];
+                button(o, cr, false, "Cc");
+                self.hits.push((cr, Hit::Copie));
+            }
         }
-        let y = r[1] + 12 + 2 * (fh + 8);
-        let br = [x, y, w, r[1] + r[3] - y - fh - 24];
+        let y = r[1] + 12 + righe.len() as i32 * (fh + 8);
+        let n_att = self.compose.as_ref().map_or(0, |c| c.att.len()) as i32;
+        let br = [x, y, w, r[1] + r[3] - y - fh - 24 - n_att * (fs * 3 / 2)];
         self.field(o, br, &f[2], "Scrivi il messaggio", at == 2);
         self.hits.push((br, Hit::Field(2)));
         let sr = [x + w - fs * 11, r[1] + r[3] - fh - 12, fs * 11, fh];
         button(o, sr, true, "Metti in uscita");
         self.hits.push((sr, Hit::Send));
+        let ar = [x, sr[1], fs * 8, fh];
+        button(o, ar, false, "Allega");
+        self.hits.push((ar, Hit::Allega));
+        // I file allegati, sopra i pulsanti: un clic toglie.
+        let att: Vec<String> = self.compose.as_ref().map_or(Vec::new(), |c| c.att.iter().map(|a| format!("{} · {} KB · Togli", a.nome, a.dati.len().div_ceil(1024))).collect());
+        for (j, t) in att.iter().enumerate() {
+            let y = sr[1] - (att.len() - j) as i32 * (fs * 3 / 2) - 4;
+            fit(o, [x, y, w], fs as u8, TEXT2, false, t);
+            self.hits.push(([x, y, w, fs * 3 / 2], Hit::Togli(j)));
+        }
     }
 
     pub fn paint(&mut self, o: &mut Vec<u8>) {
@@ -287,6 +308,8 @@ impl Posta {
             menu(o, "Messaggio");
             item(o, 30, 0, "Ctrl Invio", "Metti in uscita");
             item(o, 31, 0, "Esc", "Tieni nelle Bozze");
+            item(o, 32, 0, "Ctrl M", "Allega un file…");
+            item(o, 34, 0, "Ctrl B", "Cc e Ccn");
             if self.narrow() {
                 let how = self.compose.as_ref().map_or(0, |c| c.how as usize);
                 pagina(o, 31, ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);

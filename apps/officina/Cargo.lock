@@ -357,6 +357,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
 
@@ -389,6 +390,13 @@ dependencies = [
  "haiku-pkg",
  "sha2",
  "web",
+]
+
+[[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

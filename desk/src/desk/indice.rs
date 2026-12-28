@@ -110,10 +110,10 @@ pub fn famiglie() -> Vec<Scaffale> {
     let s = |nome: &str, v: &[AppKind]| Scaffale { nome: nome.into(), voci: v.iter().map(|&a| Voce::App(a)).collect() };
     let mut v = vec![
         s("Scrivere e file", &[Files, Notes, Editor, Base, Dictionary, Fonts]),
-        s("Parlare", &[Mail, Messages, Phone, Browser, Contacts]),
+        s("Parlare", &[Mail, Messages, Phone, Browser, Contacts, Assistente]),
         s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords]),
-        s("Guardare e giocare", &[Photos, Music, Diapason, Camera, Preview, Isolata]),
-        s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina]),
+        s("Guardare e giocare", &[Photos, Music, Proiettore, Diapason, Camera, Preview]),
+        s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina, Isolata]),
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
     v[3].voci.push(Voce::Cartella("Giochi".into(), vec![Studio, Chess, Cards, Wilkanoid, Ottone, Kart, Avventura, Flipper, Taverna, Impero]));

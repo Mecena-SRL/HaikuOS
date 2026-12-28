@@ -83,7 +83,7 @@ struct Host {
 struct State {
     hosts: Vec<Host>,
     /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
-    sounds: Vec<(usize, Dev, Vec<u8>, Arc<AtomicBool>)>,
+    sounds: Vec<(usize, Arc<Dev>, Vec<u8>, Arc<AtomicBool>)>,
     /// Wi-Fi e Bluetooth trovati e non ancora avviati.
     radios: Vec<(usize, Dev, Vec<u8>, (u16, u16))>,
     q: VecDeque<(u8, bool)>,
@@ -113,6 +113,19 @@ static EVERY: AtomicU32 = AtomicU32::new(33_000);
 pub fn repeat(ritardo_ms: u32, al_secondo: u32) {
     DELAY.store(ritardo_ms * 1000, Relaxed);
     EVERY.store(1_000_000 / al_secondo.max(1), Relaxed);
+}
+
+/// C'è un trackpad che conta le dita?
+pub fn trackpad() -> bool {
+    state().is_some_and(|s| s.hosts.iter().any(|h| h.devs.iter().any(|d| d.1.iter().any(|e| e.pad.is_some()))))
+}
+
+/// Le scelte delle Impostazioni › Trackpad.
+pub fn scelte(c: haiku_usb::trackpad::Scelte) {
+    let pads = state().into_iter().flat_map(|s| s.hosts.iter_mut()).flat_map(|h| h.devs.iter_mut()).flat_map(|d| d.1.iter_mut());
+    for p in pads.filter_map(|e| e.pad.as_mut()) {
+        p.scelte = c;
+    }
 }
 
 fn state() -> Option<&'static mut State> {
@@ -212,10 +225,30 @@ impl State {
     }
 
     fn mouse(&mut self, r: &[u8]) {
+        // Tre dita: come i tasti di macOS, ⌃↑ e ⌃←/→ (li traduce la scrivania).
+        use haiku_usb::trackpad::{DESTRA, SINISTRA, SU};
+        // Il bit alto dice «col prefisso E0».
+        let gesto: &[u8] = match r[0] & (SU | SINISTRA | DESTRA) {
+            SU => &[0x1D, 0x48 | 0x80],
+            SINISTRA => &[0x1D, 0x4B | 0x80],
+            DESTRA => &[0x1D, 0x4D | 0x80],
+            _ => &[],
+        };
+        for &c in gesto {
+            self.key(c, false);
+        }
+        for &c in gesto.iter().rev() {
+            self.key(c, true);
+        }
         // Il pizzico del trackpad arriva alla scrivania come Ctrl e rotella.
         let pizzico = r[0] & haiku_usb::trackpad::PIZZICO != 0 && self.wheel;
         if pizzico {
             self.key(0x1D, false);
+        }
+        // Di lato è Maiusc e rotella, come su ogni sistema.
+        let lato = r[0] & haiku_usb::trackpad::DI_LATO != 0 && self.wheel;
+        if lato {
+            self.key(0x2A, false);
         }
         let (dx, dy) = (r[1] as i8, (r[2] as i8).saturating_neg());
         let b0 = 0x08 | r[0] & 7 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
@@ -228,6 +261,9 @@ impl State {
         }
         if pizzico {
             self.key(0x1D, true);
+        }
+        if lato {
+            self.key(0x2A, true);
         }
     }
 }
@@ -284,8 +320,7 @@ impl Host {
             self.hc.disable(d);
         }
         while let Some(k) = self.cams.iter().position(|c| c.d.port == p) {
-            let c = self.cams.remove(k);
-            self.hc.free_slot(c.d.slot);
+            self.cams.remove(k).end(&mut self.hc);
         }
         while let Some(k) = self.disks.iter().position(|m| m.d.port == p) {
             // Lo slot si spegne prima di liberare gli anelli e il buffer.
@@ -373,6 +408,11 @@ impl State {
         host.seen.insert(p);
         // Al primo giro qualche dispositivo non risponde.
         let Some(d) = host.open(p).or_else(|| host.open(p)) else { return };
+        let mut sound = |host: &mut Host, d, c| {
+            let here = Arc::new(AtomicBool::new(true));
+            host.sounds.push((p, here.clone()));
+            self.sounds.push((h, d, c, here));
+        };
         match attach(&mut host.hc, d) {
             Some(Found::Hid(d, eps)) => host.devs.push((d, eps)),
             Some(Found::Hub(x)) => {
@@ -380,7 +420,12 @@ impl State {
                 host.at = crate::timer::now_us() + (x.hub.wait_ms as u64 + 100) * 1000;
                 host.hubs.push(x);
             }
-            Some(Found::Cam(c)) => host.cams.push(c),
+            Some(Found::Cam(cam, c)) => {
+                if crate::usbsnd::is_audio(&c) {
+                    sound(host, cam.d.clone(), c);
+                }
+                host.cams.push(cam);
+            }
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c, x)) => {
                 host.ptps.push(c);
@@ -393,11 +438,7 @@ impl State {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
                 self.radios.push((h, d, c, id));
             }
-            Some(Found::Sound(d, c)) => {
-                let here = Arc::new(AtomicBool::new(true));
-                host.sounds.push((p, here.clone()));
-                self.sounds.push((h, d, c, here));
-            }
+            Some(Found::Sound(d, c)) => sound(host, Arc::new(d), c),
             None => {}
         }
     }
@@ -440,7 +481,8 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
 enum Found {
     Hid(Dev, Vec<Ep>),
     Hub(HubDev),
-    Cam(crate::uvc::Cam),
+    /// Con la sua configurazione: può avere anche un microfono.
+    Cam(crate::uvc::Cam, Vec<u8>),
     Disk(crate::usbatom::Msc),
     /// Fotocamera o telefono, e il suo debug USB se è acceso.
     Ptp(crate::usbptp::Ptp, Option<crate::usbadb::Phone>),
@@ -546,7 +588,7 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     }
     if ifs.is_empty() {
         return match crate::uvc::attach(hc, d, &c) {
-            Ok(cam) => Some(Found::Cam(cam)),
+            Ok(cam) => Some(Found::Cam(cam, c)),
             Err(mut d) => {
                 if crate::usbsnd::is_audio(&c) && hc.configure(&mut d, c[5], &[]) {
                     return Some(Found::Sound(d, c));
@@ -918,6 +960,13 @@ fn poll(s: &mut State) {
         }
     }
     let now = crate::timer::now_us();
+    let mut inerzia = Vec::new();
+    for h in &mut s.hosts {
+        for pad in h.devs.iter_mut().flat_map(|d| d.1.iter_mut()).filter_map(|e| e.pad.as_mut()) {
+            pad.tick(now, |m| inerzia.push(m));
+        }
+    }
+    inerzia.into_iter().for_each(|m| s.mouse(&m));
     for h in &mut s.hosts {
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);

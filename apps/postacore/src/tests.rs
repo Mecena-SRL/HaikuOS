@@ -118,3 +118,28 @@ fn filtri_della_ricerca() {
     let f = p.filtri().into_iter().find(|f| f.2.starts_with("da:")).unwrap();
     assert_eq!((f.2.as_str(), f.1), ("da:Giulia Rossi", n(&mut p, "non:letti da:Giulia\u{a0}Rossi ")));
 }
+
+#[test]
+fn cc_e_ccn() {
+    let mut p = ready();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(K_CTRL | 'b' as u32);
+    "cc@x.it".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(9);
+    "ccn@x.it, ".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(K_CTRL | 13);
+    let s = p.save();
+    p.load(&s);
+    let m = p.msgs.iter().find(|m| m.folder == USCITA).unwrap();
+    assert_eq!((m.to.as_str(), m.cc.as_str(), m.ccn.as_str()), ("", "cc@x.it", "ccn@x.it"));
+}
+
+#[test]
+fn salva_solo_i_testi_recenti() {
+    let mut p = ready();
+    p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();
+    let s = p.save();
+    assert!(s.len() < 600_000);
+    p.load(&s);
+    assert!(p.msgs.iter().any(|m| m.t == 99 && m.pronto) && p.msgs.iter().any(|m| m.t == 0 && !m.pronto && m.body.is_empty()));
+}

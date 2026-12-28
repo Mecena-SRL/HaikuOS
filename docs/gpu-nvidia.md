@@ -10,7 +10,8 @@
 | Lo stesso, con le istruzioni nuove | Turing (GTX 16 e RTX 20, SM 7.5) e Ampere (RTX 30, SM 8.6) | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/nvidia.rs`) | Pascal: GT 1030 (GP108), GTX 1050 (GP107), 1060 (GP106), 1070 e 1080 (GP104), 1080 Ti (GP102), e le Titan X, Quadro P e MX con gli stessi chip | fatto, provato su una scheda finta |
 | Lo stesso driver | Maxwell 2: GTX 950 e 960 (GM206), 970 e 980 (GM204), 980 Ti e Titan X (GM200), e le Quadro M e le schede dei portatili con gli stessi chip | fatto, provato su una scheda finta |
-| Driver | GTX 16, RTX 20, RTX 30 | in corso |
+| Lo stesso driver | Turing: GTX 1650 (TU117), 1660 e 1650 Super (TU116), RTX 2060 e 2070 (TU106), 2070 Super e 2080 (TU104), 2080 Ti e Titan RTX (TU102), e le Quadro T e RTX e le MX450 con gli stessi chip | fatto, provato su una scheda finta |
+| Driver | Ampere: RTX 30 | in corso |
 | Driver | il Pascal dei server (GP100), le schede prima del 2014 e dopo il 2021 | da fare |
 
 **Mai provato su una scheda vera.**
@@ -52,7 +53,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 
 | Parte | File | Come |
 |---|---|---|
-| Firmware | `nvidia/falcon.rs` | un piccolo processore della scheda (SEC2, nei Maxwell il PMU) controlla le firme, li chiude in un pezzo di memoria che nessuno può più riscrivere, e carica i due che servono al motore di calcolo |
+| Firmware | `nvidia/falcon.rs` | un piccolo processore della scheda (SEC2, nei Maxwell il PMU, nelle Turing SEC2 e il GSP) controlla le firme, li chiude in un pezzo di memoria che nessuno può più riscrivere, e carica i due che servono al motore di calcolo |
 | Ventola | `nvidia/rom.rs` | solo Maxwell: legge dalla ROM della scheda il programma che la comanda |
 | Suono dei monitor | `nvidia/sound.rs` | da Kepler ad Ampere, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
 | Memoria | `nvidia/pages.rs` | tabelle a 4 livelli (2 nei Maxwell) nella memoria della scheda: da 4 GB la RAM, da 16 GB la memoria della scheda |
@@ -60,8 +61,9 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 | Comandi | `nvidia.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 
 - **Prima guardare, poi toccare.** Nome, memoria libera, firmware, elenco dei motori: se qualcosa non torna il driver rinuncia senza aver scritto niente, e resta lo schermo del firmware.
-- **Otto chip, un driver.** Da uno all'altro cambiano i firmware, una cartella per chip, e le misure del motore (`CHIPS`, `nvgr::topo::Chip`). GP107 e GP108, prima di ricevere i programmi firmati, vogliono il motore spento per 50 ms, se no poi può non rispondere: lo dice Linux.
+- **Tredici chip, un driver.** Da uno all'altro cambiano i firmware, una cartella per chip, e le misure del motore (`CHIPS`, `nvgr::topo::Chip`). GP107 e GP108, prima di ricevere i programmi firmati, vogliono il motore spento per 50 ms, se no poi può non rispondere: lo dice Linux.
 - **Maxwell e la ventola.** Il PMU, che all'accensione comanda la ventola, è anche l'unico che sa controllare le firme. Il driver lo prende in prestito, ogni volta che il motore parte, e subito dopo gli rimette il suo programma, letto dalla ROM (Linux non lo fa). Se nella ROM non lo trova, la ventola resta com'è e una riga `[nvidia]` lo dice.
+- **Turing.** La scheda finisce di accendersi da sé, e il driver aspetta che lo dica. Chi controlla le firme è in due pezzi: il primo, su SEC2, chiude la memoria; il secondo, sul GSP, ci carica SEC2. La coda guarda la fila solo quando suona un campanello. Il grande programma chiuso con cui NVIDIA fa comandare queste schede al GSP (decine di MB) non serve: si fa come Linux senza.
 - **Maxwell e la memoria.** La scheda la dice a pezzi. Si usa solo quella che tutte le cache servono alla pari: in una GTX 970, 3,5 GB su 4.
 - **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato.
 - **Memoria della scheda.** Il driver sta nel pezzo libero più grande: lascia stare lo schermo, i primi 256 KB, l'ultimo MB e ciò che le uscite video dicono di usare. Per sé tiene 38 MB. Ne mostra 16 GB, 12 in un Maxwell: di una scheda che ne ha 24 il resto non si usa.
@@ -81,23 +83,23 @@ Da verificare sulla scheda:
 
 ## 4. Prove del driver (`gpudrv/tests/nvidia.rs`)
 
-QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 8 modelli, uno per chip, con unità, memoria, uscite video, code e ROM diverse.
+QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 13 modelli, uno per chip, con unità, memoria, uscite video, code e ROM diverse.
 
 - Vuole ogni pezzo dei firmware veri al suo posto, e i registri nell'ordine di Linux. Ciò che la CPU scrive nella memoria della scheda arriva tardi, e da ogni strada si vede solo il suo. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. I comandi si leggono dai bit, e i programmi girano nel simulatore del §2. I firmware non si eseguono: si guarda solo se sono quelli, e dove stanno.
-- Sedici prove: le dieci uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 36 casi), la ventola, una scheda senza schermo, due da 24 GB, la fila degli invii che gira, i firmware veri.
-- I registri scritti per accendere il motore sono gli stessi di nouveau, compilato a parte e fatto girare con le stesse letture: 60 disposizioni di unità per GP104 e GP106, tutte e 12 quelle di GP107 e GP108, 5 di GP102, 24 per i Maxwell (`nvgr/tests`).
-- 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie. Altri 64 su ciò che cambia da un chip all'altro: scoperti tutti tranne uno, che non cambia niente. E 137 sui Maxwell: 119 scoperti subito, gli altri dopo aver tolto due righe di troppo e reso più severa la scheda finta.
-- La scheda finta ha trovato tre errori veri del driver, corretti: un indirizzo sbagliato dato a SEC2, voci vecchie delle tabelle mai fatte dimenticare, e memoria presa oltre la fine se la scheda non dice bene quanta ne ha. Un quarto stava nel driver Intel ([gpu-intel.md](gpu-intel.md) §5).
+- Diciannove prove: le tredici uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`), la ventola, le schede senza schermo, quattro da 12 e 24 GB, la fila degli invii che gira, i firmware veri.
+- I registri scritti per accendere il motore sono gli stessi di nouveau, compilato a parte e fatto girare con le stesse letture: 60 disposizioni di unità per GP104 e GP106, tutte e 12 quelle di GP107 e GP108, 5 di GP102, 24 per i Maxwell, 60 per le Turing (`nvgr/tests`).
+- 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie. Altri 64 su ciò che cambia da un chip all'altro: scoperti tutti tranne uno, che non cambia niente. E 137 sui Maxwell: 119 scoperti subito, gli altri dopo aver tolto due righe di troppo e reso più severa la scheda finta. E 149 sulle Turing: 146 scoperti; degli altri tre uno è ancora il limite degli 8 MB, due non cambiano niente.
+- La scheda finta ha trovato quattro errori veri del driver, corretti: un indirizzo sbagliato dato a SEC2, voci vecchie delle tabelle mai fatte dimenticare, memoria presa oltre la fine se la scheda non dice bene quanta ne ha, e il GSP delle Turing lasciato acceso, con le nostre tabelle, quando la scheda si ferma. Un quinto stava nel driver Intel ([gpu-intel.md](gpu-intel.md) §5).
 
 Questo dice che il driver fa ciò che fa Linux, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
 
 ## 5. Firmware
 
-Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, un archivio compresso per generazione, 80 KB in tutto, presi da linux-firmware e non modificati ([SOURCE.md](../firmware/nvidia/SOURCE.md)); il kernel ne controlla misura e impronta (`fwbox.rs`).
+Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, un archivio compresso per generazione, 180 KB in tutto, presi da linux-firmware e non modificati ([SOURCE.md](../firmware/nvidia/SOURCE.md)); il kernel ne controlla misura e impronta (`fwbox.rs`).
 
 | Per chi | File di ogni chip |
 |---|---|
-| Chi controlla le firme (ACR, su SEC2; nei Maxwell sul PMU, e con chi riapre la memoria chiusa) | `acr/*.bin` |
+| Chi controlla le firme (ACR, su SEC2; nei Maxwell sul PMU, e con chi riapre la memoria chiusa; nelle Turing metà su SEC2 e metà sul GSP) | `acr/*.bin` |
 | SEC2 | `sec2/{desc,image,sig}.bin` |
 | Motore di calcolo (FECS e GPCCS) | `gr/{fecs,gpccs}_bl.bin` chi li avvia, `_inst` i programmi, `_data` e `_sig` dati e firme |
 | Registri e stato di partenza | `gr/sw_*.bin` |

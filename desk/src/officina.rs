@@ -153,20 +153,21 @@ impl Drop for Banco {
     }
 }
 
-/// L'id di un pacchetto Ubuntu, dopo `linux.`: come lo fa `apps/officina`.
+/// L'id di un pacchetto Ubuntu, dopo `linux.`: come lo fa `apps/officina`. A 32 bit (`xfig:i386`) è lo stesso.
 pub fn id(nome: &str) -> String {
-    nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
+    nome.trim_end_matches(":i386").chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di un programma per
-/// Windows o Mac? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di WhatsApp, di un programma
+/// per Windows o Mac? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
     if t.starts_with("https://") && windows(t) {
         return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
     }
     let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
     let intero = t.matches('.').count() > 1 && t.starts_with(|c: char| c.is_ascii_lowercase()) && !t.contains('/') && !pacchetto(t) && t.split('.').next().is_some_and(|p| p.bytes().all(|c| c.is_ascii_alphabetic()));
-    (intero || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+    let wa = matches!(t.split('/').next(), Some("whatsapp.com" | "web.whatsapp.com"));
+    (intero || wa || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
 /// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).

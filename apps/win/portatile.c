@@ -24,9 +24,9 @@ int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR a, int s) {
     RegisterClassA(&c);
     HWND h = CreateWindowA("portatile", b, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, 0, 300, 120, 0, 0, i, 0);
     while (GetMessageA(&m, 0, 0, 0) > 0) {
-        // `l` apre un indirizzo, `f` un altro sé stesso, un altro tasto chiude.
+        // `l` apre un indirizzo (e un file che non c'è, che non va), `f` un altro sé stesso, un altro tasto chiude.
         if (m.message == WM_KEYDOWN && m.wParam == 'L') {
-            INT_PTR no = (INT_PTR)ShellExecuteA(0, "open", via, 0, 0, SW_SHOW), si = (INT_PTR)ShellExecuteW(0, L"open", L"https://prova.example/pagina?a=1", 0, 0, SW_SHOW);
+            INT_PTR no = (INT_PTR)ShellExecuteA(0, "open", "manca.txt", 0, 0, SW_SHOW), si = (INT_PTR)ShellExecuteW(0, L"open", L"https://prova.example/pagina?a=1", 0, 0, SW_SHOW);
             SetWindowTextA(m.hwnd, no <= 32 && si > 32 ? "aperto" : "no");
         } else if (m.message == WM_KEYDOWN && m.wParam == 'F') {
             GetModuleFileNameA(0, via, sizeof via);
