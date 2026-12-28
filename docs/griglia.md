@@ -3,6 +3,7 @@
 ## C'è
 - Fogli multipli, annulla, copia/incolla, trova e sostituisci, serie con la maniglia, righe e colonne bloccate, commenti.
 - Circa 100 funzioni (nomi italiani e inglesi): somme e conteggi anche con più condizioni, ricerche (CERCA.VERT, CERCA.X, INDICE, CONFRONTA), testo, date e ore, giorni lavorativi, SUBTOTALE.
+- Caratteri installati nelle celle (menu Carattere); il nome resta in xlsx e ods.
 - Formati numero, grassetto e colori, somma automatica, ordinamento.
 - Filtro sulle colonne (Ctrl+Maiusc+L), con ordinamento dal titolo.
 - Unisci celle; evidenziazioni pronte (negativi, sopra/sotto la media, doppioni, scala di colori, barre).

@@ -361,7 +361,8 @@ impl<'a> Vista<'a> {
                     due(0) | due(8) << 8
                 })
                 .concat();
-                let (tx, ty) = ((pesi[0] * 256.0).u(), pesi.get(1).map_or(g.k(0), |t| (*t * 256.0).u()));
+                // Arrotondati: chi è proprio su un pixel, a meno di un soffio, prende solo quello.
+                let [tx, ty] = [0, 1].map(|k| pesi.get(k).map_or(g.k(0), |t| t.mad(256.0, 0.5).u()));
                 let d = tx * ty >> 8;
                 let quattro = |w: &[U<'a>]| {
                     let pesi = [256 - tx - ty + d, tx - d, ty - d, d];
@@ -525,8 +526,8 @@ impl<'a> Vista<'a> {
         (Posto { p: [s, t, z], fetta: Some(fetta), faccia: Some(n), sposta: None, ordine: false }, lontana)
     }
 
-    /// Di quanti livelli è rimpicciolita, prima di fermarla fra quelli che ci sono.
-    fn lontana(&self, lett: &Lettore<'a>, d: &Domanda<'a>, l: Lontana<'a>) -> F<'a> {
+    /// Di quanti livelli è rimpicciolita, prima di fermarla fra quelli che ci sono; poi lo stesso senza i limiti del lettore.
+    fn lontana(&self, lett: &Lettore<'a>, d: &Domanda<'a>, l: Lontana<'a>) -> [F<'a>; 2] {
         let g = self.g;
         let mut l = match l {
             Lontana::Livello(l) => l,
@@ -543,11 +544,12 @@ impl<'a> Vista<'a> {
         if !matches!(limiti, Caso::Certo(false)) {
             l = limiti.sel(l + parola(1), l);
         }
-        l = d.piu.map_or(l, |p| l + p);
+        let libera = d.piu.map_or(l, |p| l + p);
+        l = libera;
         if !matches!(limiti, Caso::Certo(false)) {
             l = limiti.sel(l.clamp(parola(2), parola(3)), l);
         }
-        d.minimo.map_or(l, |m| l.max(m))
+        [d.minimo.map_or(l, |m| l.max(m)), libera]
     }
 
     fn guarda(&self, lett: &Lettore<'a>, d: &Domanda<'a>, fine: Fine<'a>) -> [U<'a>; 4] {
@@ -571,7 +573,7 @@ impl<'a> Vista<'a> {
         };
         let inutile = self.come.bit(UNO_SOLO).e(uguali);
         let Some(l) = lontana.filter(|_| !matches!(inutile, Caso::Certo(true))) else { return quadro(g.k(0), ing) };
-        let l = self.lontana(lett, d, l);
+        let [l, _] = self.lontana(lett, d, l);
         let vicina = l.le(0.0);
         let l = l.clamp(0.0, (self.livelli() - 1).f());
         let sfuma = match uguali {
@@ -611,9 +613,9 @@ impl<'a> Vista<'a> {
     /// Il livello che si leggerebbe, e quanto è rimpicciolita prima di fermarla fra quelli che ci sono.
     pub fn quale_livello(&self, lett: &Lettore<'a>, d: &Domanda<'a>) -> [F<'a>; 2] {
         let Some(l) = self.posto(d).1 else { return [self.g.k(0.0); 2] };
-        let l = self.lontana(lett, d, l);
+        let [l, libera] = self.lontana(lett, d, l);
         let fermo = l.clamp(0.0, (self.livelli() - 1).f());
-        [lett.stato.bit(SFUMA[2]).sel(fermo, (fermo + 0.5).ceil() - 1.0), l]
+        [lett.stato.bit(SFUMA[2]).sel(fermo, (fermo + 0.5).ceil() - 1.0), libera]
     }
 
     // ---- Un pixel per volta.

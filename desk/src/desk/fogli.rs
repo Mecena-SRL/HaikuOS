@@ -12,7 +12,7 @@ const PAUSE: u32 = 1500;
 /// I tasti di sistema dei posti: segno, nome, tasto.
 const POSTI: [(Sym, &str, &str); 3] = [(Sym::Lato, "Barra laterale", "F9"), (Sym::Ispettore, "Ispettore", "Ctrl Alt I"), (Sym::Sotto, "Pannello sotto", "")];
 /// Voce del foglietto e del menu del foglio: le versioni sul filo del tempo (`apps/versioni.rs`).
-pub(super) const VERSIONI: u16 = 45;
+pub(super) const VERSIONI: u16 = 54;
 /// Voci del fascicolo: porta davanti il foglio k (al massimo 16).
 pub(super) const STACK: u16 = 53;
 
@@ -264,7 +264,9 @@ impl Desk {
         self.scene_ok = false;
         let mut prestate = Vec::new();
         if let (None, Some(copie), Some(n)) = (altro, self.copie_disco, self.fs.rel(self.fs.docs, f)) {
-            let v = copie(&n).into_iter().filter_map(|(at, b)| Some((at, crate::fs::Kind::dal_disco(&n, b)?))).collect();
+            // Solo versioni dello stesso tipo: un testo illeggibile non prende il posto di uno buono.
+            let ora = core::mem::discriminant(&self.fs.node(f).kind);
+            let v = copie(&n).into_iter().map(|(at, b)| (at, crate::fs::Kind::dal_disco(&n, b))).filter(|v| core::mem::discriminant(&v.1) == ora).collect();
             prestate = self.fs.presta_sigilli(f, v);
         }
         if altro.is_none() && self.fs.seals_of(f).is_empty() {

@@ -339,7 +339,9 @@ impl FontSet {
         if let Some(f) = self.faces.borrow().iter().find(|f| f.want == w) {
             return f.clone();
         }
-        let f = Rc::new(self.build(m.families(), w));
+        let mut f = self.build(m.families(), w);
+        f.late = m.late();
+        let f = Rc::new(f);
         let mut all = self.faces.borrow_mut();
         // un movimento ne chiede uno nuovo a ogni fotogramma
         if all.len() == FACES {
@@ -389,7 +391,7 @@ impl FontSet {
             let one = |v: i32, i: usize| r.and_then(|r| r.line[i]).map_or(px(v), |v| v * c.scale);
             ((one(f.line.0, 0), one(f.line.1, 1), one(f.line.2, 2)), (px(f.room.0), px(f.room.1)))
         });
-        Face { want: w, rules: self.rules.clone(), cuts, line, room, rough, known: RefCell::default() }
+        Face { want: w, rules: self.rules.clone(), cuts, late: None, extra: OnceCell::new(), line, room, rough, known: RefCell::default() }
     }
 
     /// La regola `i` come carattere pronto o da scaricare; niente se non è utilizzabile.
@@ -543,6 +545,9 @@ pub struct Face {
     pub want: Want,
     rules: Rc<Vec<Rule>>,
     cuts: Vec<Cut>,
+    late: Option<crate::layout::Late>,
+    /// Il carattere di `late`, dopo il primo ideogramma: viene dopo tutti, col numero `cuts.len()`.
+    extra: OnceCell<Option<Cut>>,
     /// Sopra la linea di base, sotto, spazio in più fra due righe (em).
     pub line: (f32, f32, f32),
     /// Larghezza media di un segno e della scatola che li contiene tutti (em): i campi dei moduli
@@ -609,7 +614,22 @@ fn blank(c: char) -> Option<i32> {
 impl Face {
     /// Il carattere che disegna un segno.
     pub fn cut(&self, g: &Glyph) -> Option<&Cut> {
-        self.cuts.get(g.cut as usize)
+        self.nth(g.cut as usize)
+    }
+
+    fn nth(&self, i: usize) -> Option<&Cut> {
+        self.cuts.get(i).or_else(|| self.extra.get()?.as_ref().filter(|_| i == self.cuts.len()))
+    }
+
+    /// Cinese, giapponese e coreano, se nessun altro li ha.
+    fn ideogram(&self, c: char) -> Option<Found> {
+        if !matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef) {
+            return None;
+        }
+        let late = || Some(Cut::new(&self.want, Rc::new(Font::open((self.late?)()?)?), (400, 400), false, (100.0, 100.0)));
+        let g = self.extra.get_or_init(late).as_ref()?.font.as_ref()?.gid(c);
+        let i = self.cuts.len();
+        (g != 0).then(|| (i as u8, g, self.advance_of(i, g)))
     }
 
     /// Contorno di un segno in em, con la penna nell'origine e y verso il basso. Senza nessun
@@ -651,6 +671,9 @@ impl Face {
                 g => return (i as u8, g, self.advance_of(i, g)),
             }
         }
+        if let Some(f) = self.ideogram(c) {
+            return f;
+        }
         // Manca a tutti: uno spazio della misura giusta, un segno uguale o il riquadro vuoto del primo.
         match c {
             '\u{a0}' if first.is_some() => self.find(' ', false),
@@ -666,8 +689,7 @@ impl Face {
     }
 
     fn advance_of(&self, cut: usize, gid: u16) -> i32 {
-        let k = &self.cuts[cut];
-        k.font.as_ref().map_or(self.rough, |f| em(f.advance(gid, &k.at), f.upem, k.scale))
+        self.nth(cut).and_then(|k| Some(em(k.font.as_ref()?.advance(gid, &k.at), k.font.as_ref()?.upem, k.scale))).unwrap_or(self.rough)
     }
 
     /// Mette in fila i segni di `text`, in coda a `out`: se c'è già qualcosa, è il testo che viene
@@ -717,7 +739,7 @@ impl Face {
         while a < out.len() {
             let cut = out[a].cut;
             let mut b = a + out[a..].iter().take_while(|g| g.cut == cut).count();
-            if let Some((k, f)) = self.cuts.get(cut as usize).and_then(|k| Some((k, k.font.as_ref()?))) {
+            if let Some((k, f)) = self.nth(cut as usize).and_then(|k| Some((k, k.font.as_ref()?))) {
                 let r = k.rules(&self.want);
                 if out[a..b].iter().any(|g| g.ghost || r.starts(g.gid)) {
                     let mut part = out.split_off(a);

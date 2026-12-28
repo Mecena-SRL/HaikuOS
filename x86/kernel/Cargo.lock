@@ -511,6 +511,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
@@ -802,6 +806,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gpudrv",
  "haiku-gui",
+ "haiku-hid",
  "haiku-hnet",
  "haiku-linuxfs",
  "haiku-macfs",
@@ -827,6 +832,7 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-tbolt",
+ "haiku-touch",
  "haiku-trama",
  "haiku-uac",
  "haiku-unimem",
@@ -964,6 +970,7 @@ dependencies = [
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 
@@ -1085,6 +1092,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"
@@ -1873,6 +1887,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 

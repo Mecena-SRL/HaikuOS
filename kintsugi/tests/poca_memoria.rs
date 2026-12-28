@@ -1,5 +1,5 @@
-//! Con poca memoria (`par::set_small`) si scrive con un appoggio piccolo e si legge ciò che è già scritto con Zstd.
-//! Un test solo: la scelta vale per tutto il processo.
+//! Con poca memoria (`Pool::set_zstd(false)`) si scrive con un appoggio piccolo e si legge ciò che è già scritto con Zstd.
+//! Un test solo: la memoria si conta per tutto il processo.
 
 use kintsugi::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -41,8 +41,9 @@ fn a_small_heap_is_enough() {
         p.write(fs, f, 0, &text).unwrap();
         peak(|| p.sync().unwrap())
     };
+    p.set_zstd(true);
     let zstd = save(&mut p, "a");
-    par::set_small(true);
+    p.set_zstd(false);
     let lz = save(&mut p, "b");
     assert!(zstd > 1 << 20, "{zstd}");
     assert!(lz < 512 << 10, "{lz}");

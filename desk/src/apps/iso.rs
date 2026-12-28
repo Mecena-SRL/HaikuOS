@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 19] = [
+pub const PROGS: [Prog; 26] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -50,15 +50,30 @@ pub const PROGS: [Prog; 19] = [
     Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
+    // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    Prog { title: "Ottone", w: 640, h: 600, kind: AppKind::Ottone, vec: true, pix: true },
+    Prog { title: "Kart", w: 880, h: 560, kind: AppKind::Kart, vec: true, pix: true },
+    Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
+    Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
+    Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
+    Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
-/// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
-pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
-    ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
+/// I PDF di Anteprima.
+pub const PAGINE: u8 = 19;
+/// Il programma di Anteprima isolata per `file`: immagini e PDF (gli altri documenti restano interni).
+pub fn preview_for(fs: &Fs, file: Option<Id>) -> Option<u8> {
+    let n = fs.node(file.filter(|&f| ready() && fs.exists(f))?);
+    match n.kind {
+        Kind::Image { .. } => Some(12),
+        Kind::Office(_) if n.name.to_ascii_lowercase().ends_with(".pdf") => Some(PAGINE),
+        _ => None,
+    }
 }
 /// Programma di Musica: riceve i comandi del Centro di controllo.
 const MUSICA: u8 = 11;
@@ -95,6 +110,8 @@ pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
 /// Il bit è anche quello di `KEY_CLICK`: l'app guarda prima `KEY_SYS`.
 const SYS_VAI: u32 = 1 << 29;
+/// PDF: disegna una fascia di stampa.
+const SYS_STAMPA: u32 = 1 << 29;
 /// Le larghezze di barra laterale e ispettore scelte tirandone il bordo, a chi li dichiara (record 14).
 const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
@@ -102,6 +119,8 @@ const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 pub const APP_IDS: u16 = 4000;
 /// «Indietro» quando è su il riproduttore intero: è del sistema, non dell'app.
 const GIU: u16 = APP_IDS - 1;
+/// Voci di «Manda a…»: 13 numeri da qui.
+const MANDA: u16 = 3800;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -275,11 +294,22 @@ pub struct Iso {
     /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
     doc: usize,
     mio: u64,
+    resto: alloc::vec::Vec<u8>,
+    /// L'allegato di Posta che arriva a pezzi (op 42).
+    allegato: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// «Manda a…»: le conversazioni del menu aperto.
+    persone: [u32; 12],
+    /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
+    posti: (alloc::collections::BTreeMap<Id, usize>, usize),
+    chiedi: Option<Chiede>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
+    /// PDF: le pagine dette dall'app, e l'ultima fascia di stampa che ha disegnato.
+    fogli: usize,
+    fascia: Option<alloc::vec::Vec<u8>>,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
     /// Il fuso già detto all'Orologio.
@@ -320,7 +350,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -404,8 +434,13 @@ impl Iso {
             };
             let folder = cx.fs.label(n.parent);
             let mut r = alloc::vec::Vec::new();
-            let h = match self.files.iter().position(|&f| f == id) {
-                Some(i) => i + 1,
+            // `files` cresce e basta: la mappa si aggiorna con le voci nuove (con migliaia di foto cercare in fila costa troppo).
+            while self.posti.1 < self.files.len() {
+                self.posti.0.entry(self.files[self.posti.1]).or_insert(self.posti.1);
+                self.posti.1 += 1;
+            }
+            let h = match self.posti.0.get(&id) {
+                Some(&i) => i + 1,
                 None => {
                     self.files.push(id);
                     self.files.len()
@@ -541,6 +576,76 @@ impl Iso {
         }
     }
 
+    /// Playlist M3U per Musica (col permesso «Musica»). 23: scrive in Documenti `nome.m3u` coi brani
+    /// `h` (u16) e i percorsi relativi. 24: legge il file `h` e torna nome (n u8) e gli `h` dei brani
+    /// che ci sono in raccolta: un M3U non dà accesso a niente di più.
+    fn m3u(&mut self, cx: &mut Ctx, op: u8, h: u16, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        if self.permessi().0 & haiku_caps::Caps::MUSIC.bits() == 0 {
+            return None;
+        }
+        if op == 23 {
+            let n = *d.first()? as usize;
+            let nome = core::str::from_utf8(d.get(1..1 + n)?).ok()?.replace('/', "-");
+            let docs = cx.fs.docs;
+            let mut out = String::from("#EXTM3U\n");
+            for c in d.get(1 + n..)?.chunks_exact(2) {
+                let Some(&f) = (u16::from_le_bytes([c[0], c[1]]) as usize).checked_sub(1).and_then(|i| self.files.get(i)) else { continue };
+                if let Some(Kind::Audio { title, artist, secs, .. }) = cx.fs.get(f).map(|n| &n.kind) {
+                    let (mia, sua) = (cx.fs.chain(docs), cx.fs.chain(f));
+                    let comuni = mia.iter().zip(&sua).take_while(|(a, b)| a == b).count();
+                    let su = core::iter::repeat_n("..", mia.len() - comuni);
+                    let giu = sua[comuni..].iter().map(|&i| cx.fs.node(i).name.as_str());
+                    out += &alloc::format!("#EXTINF:{secs},{artist} - {title}\n{}\n", su.chain(giu).collect::<alloc::vec::Vec<_>>().join("/"));
+                }
+            }
+            let file = alloc::format!("{nome}.m3u");
+            let f = match cx.fs.lookup(docs, &file) {
+                Some(f) => f,
+                None => cx.fs.add(docs, &file, Kind::Text(String::new()), 0, cx.now_min),
+            };
+            if cx.office_store.is_some_and(|w| !w(&file, out.as_bytes(), true)) {
+                cx.reqs.push(Req::Notify { app: self.info().kind, title: file.clone(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+            }
+            let node = cx.fs.node_mut(f);
+            (node.size, node.mtime, node.kind) = (out.len() as u64, cx.now_min, Kind::Text(out));
+            cx.reqs.push(Req::Notify { app: self.info().kind, title: file, body: "In Documenti.".into() });
+            return Some(alloc::vec![1]);
+        }
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let (nome, dir) = (cx.fs.node(f).name.clone(), cx.fs.node(f).parent);
+        let ext = nome.rsplit_once('.')?;
+        if !ext.1.eq_ignore_ascii_case("m3u") && !ext.1.eq_ignore_ascii_case("m3u8") {
+            return None;
+        }
+        let testo = String::from_utf8_lossy(cx.fs.testo(f)).into_owned();
+        let mut brani = cx.fs.all_of(cx.fs.music, |k| matches!(k, Kind::Audio { .. }));
+        brani.extend(self.files.iter().copied().filter(|&i| matches!(cx.fs.get(i).map(|n| &n.kind), Some(Kind::Audio { .. }))));
+        let mut out = alloc::vec::Vec::new();
+        let n = cut(ext.0, 48);
+        out.push(n.len() as u8);
+        out.extend_from_slice(n);
+        for riga in testo.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            let riga = riga.trim_start_matches('\u{feff}').replace('\\', "/");
+            // Il percorso, o almeno lo stesso nome di file (playlist di un altro computer).
+            let base = riga.rsplit('/').next().unwrap_or(&riga);
+            let id = cx.fs.resolve(dir, &riga).filter(|i| brani.contains(i)).or_else(|| brani.iter().copied().find(|&i| cx.fs.node(i).name == base));
+            let Some(id) = id else { continue };
+            let k = match self.files.iter().position(|&x| x == id) {
+                Some(k) => k + 1,
+                None => {
+                    self.files.push(id);
+                    self.files.len()
+                }
+            };
+            self.told = self.told.max(k);
+            if out.len() + 2 > 4096 {
+                break;
+            }
+            out.extend_from_slice(&(k as u16).to_le_bytes());
+        }
+        Some(out)
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -559,6 +664,9 @@ impl Iso {
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if (23..=24).contains(&op) && self.prog == MUSICA {
+            return self.m3u(cx, op, h, &d);
         }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
@@ -588,6 +696,32 @@ impl Iso {
                 }
             };
             return Some(alloc::vec![r]);
+        }
+        if matches!(op, 40 | 41) {
+            // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if op == 41 {
+                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+            }
+            let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
+        if op == 42 {
+            // Allegato salvato da Posta in Download: nome, pezzo; `off` = lunghezza intera.
+            if self.info().kind != AppKind::Mail || off > 32 << 20 {
+                return None;
+            }
+            let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
+            self.allegato.extend_from_slice(d.get(1 + name.len()..)?);
+            if self.allegato.len() >= off as usize {
+                let dati = core::mem::take(&mut self.allegato);
+                let (dir, n) = (cx.fs.downloads, dati.len() as u64);
+                let libero = cx.fs.free_name(dir, name);
+                cx.fs.add(dir, &libero, crate::archivi::tipo(name, dati), n, cx.now_min);
+            }
+            return Some(alloc::vec::Vec::new());
         }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
@@ -652,7 +786,19 @@ impl Iso {
             let f = *self.files.get((h as usize).checked_sub(1)?)?;
             let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
             crate::messaggi_dati::share(name, data);
-            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            // La persona la sceglie qui, da un menu del sistema: l'app non vede la rubrica. Senza conversazioni
+            // si apre Messaggi, come prima.
+            let persone = crate::messaggi_dati::persone(12);
+            if persone.is_empty() {
+                cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            } else {
+                let mut v: alloc::vec::Vec<_> = persone.into_iter().enumerate().map(|(k, (id, nome))| {
+                    self.persone[k] = id;
+                    crate::app::MenuItem::vera(alloc::format!("Manda a {nome}"), MANDA + k as u16)
+                }).collect();
+                v.push(crate::app::MenuItem::new("Altra conversazione…", "", MANDA + 12));
+                self.chiedi = Some(Chiede::Menu(v, self.at.0 + 160, self.at.1 + 8));
+            }
             return Some(alloc::vec::Vec::new());
         }
         if op == 7 {
@@ -663,6 +809,23 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
+        if op == 18 && h == 0 && self.prog == PAGINE {
+            // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
+            match d.get(1..)? {
+                [] => self.fogli = off as usize,
+                b => self.fascia = Some(b.to_vec()),
+            }
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 23 && self.prog == PAGINE {
+            // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
+            let t = core::str::from_utf8(d.get(1..)?).ok()?;
+            if off == 0 {
+                cx.clip.clear();
+            }
+            cx.clip.push_str(t);
+            return Some(alloc::vec::Vec::new());
+        }
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let off = off as usize;
         let node = cx.fs.node(f);
@@ -672,10 +835,14 @@ impl Iso {
             _ => return None,
         };
         match op {
-            1 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
+            // 17: il file intero, dritto nella memoria dell'app (i PDF).
+            1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
-            2 if off <= bytes.len() => {
-                let mut v = bytes[..off].to_vec();
+            // 18: lo stesso, dalla memoria dell'app in un colpo solo (i PDF).
+            2 | 18 if off <= bytes.len() + self.resto.len() => {
+                // `resto`: la lettera che il pezzo di prima ha spezzato a metà.
+                let resto = core::mem::take(&mut self.resto);
+                let mut v = if off <= bytes.len() { bytes[..off].to_vec() } else if off == bytes.len() + resto.len() { [bytes, &resto[..]].concat() } else { return None };
                 v.extend_from_slice(&d[1 + d[0] as usize..]);
                 let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
                 self.mio = crate::desk::impronta(&v);
@@ -684,11 +851,21 @@ impl Iso {
                 }
                 let node = cx.fs.node_mut(f);
                 (node.size, node.mtime) = (v.len() as u64, cx.now_min);
+                let resto = &mut self.resto;
+                let mut testo = |v: alloc::vec::Vec<u8>| {
+                    String::from_utf8(v).or_else(|e| {
+                        // Solo una lettera a metà in fondo: il prossimo pezzo la finisce.
+                        let (taglio, rotta) = (e.utf8_error().valid_up_to(), e.utf8_error().error_len());
+                        let mut v = e.into_bytes();
+                        *resto = v.split_off(taglio);
+                        rotta.map_or_else(|| String::from_utf8(v).ok(), |_| None).ok_or(())
+                    })
+                };
                 node.kind = match &node.kind {
                     Kind::Office(_) => Kind::Office(v),
-                    Kind::Code(_) => Kind::Code(String::from_utf8(v).ok()?),
-                    Kind::Rich(_) => Kind::Rich(String::from_utf8(v).ok()?),
-                    _ => Kind::Text(String::from_utf8(v).ok()?),
+                    Kind::Code(_) => Kind::Code(testo(v).ok()?),
+                    Kind::Rich(_) => Kind::Rich(testo(v).ok()?),
+                    _ => Kind::Text(testo(v).ok()?),
                 };
                 Some(alloc::vec::Vec::new())
             }
@@ -740,6 +917,16 @@ impl Drop for Iso {
 }
 
 impl App for Iso {
+    fn fogli(&self) -> Option<usize> {
+        (self.prog == PAGINE).then_some(self.fogli)
+    }
+    fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
+        self.fascia = None;
+        self.send(KEY_SYS | SYS_STAMPA | (dpi.min(0x1FF)) << 20 | (pagina.min(0xFFF) as u32) << 8 | n.min(0xFF));
+    }
+    fn fascia_stampa(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        self.fascia.take()
+    }
     fn attesa(&self) -> bool {
         self.sorda
     }
@@ -835,8 +1022,12 @@ impl App for Iso {
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
             let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
             let mut icons = core::mem::take(cx.icons);
+            let foto = &self.pix.foto;
             let mut img = |p: &mut Painter, h: u16, rc, rad, fit, ed| {
-                if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
+                // 0: la bitmap consegnata dall'app.
+                if h == 0 && !foto.px.is_empty() {
+                    p.image(foto, rc, rad);
+                } else if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
                     draw_file(p, cx, id, rc, rad, fit, ed, cache);
                 }
             };
@@ -856,6 +1047,9 @@ impl App for Iso {
                 p.fill(Rect::new(ox + x * k, oy + y * k, k, k), pal[c as usize & 3]);
             }
         }
+    }
+    fn chiede(&mut self) -> Option<Chiede> {
+        self.chiedi.take()
     }
     fn chiede_permessi(&self) -> bool {
         self.ask != 0
@@ -998,7 +1192,13 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
+            if let Some(&chat) = self.persone.get(k as usize) {
+                crate::messaggi_dati::share_to(chat);
+            }
+            return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+        }
         match id.checked_sub(APP_IDS) {
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
@@ -1034,7 +1234,7 @@ impl App for Iso {
             return true;
         }
         // Il suono è del sistema: Ctrl ↑↓ volume e M muto in ogni app che suona (bibbia §7).
-        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) {
+        if self.d.player && !m.sup && !m.alt && !self.d.cerca.as_ref().is_some_and(|c| c.0) && !self.sent.3.nel_foglio() {
             match k {
                 Key::Up | Key::Down if m.ctrl => {
                     cx.media.volume = (cx.media.volume + if k == Key::Up { 50 } else { -50 }).clamp(0, 1000);
@@ -1047,6 +1247,12 @@ impl App for Iso {
                 _ => {}
             }
         }
+        // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
+        if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
+            let riga = cx.clip.lines().next().unwrap_or("").replace('\t', " ");
+            riga.chars().filter(|c| !c.is_control()).take(500).for_each(|c| self.send(c as u32));
+            return true;
+        }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();
         v.into_iter().for_each(|c| self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT }));
@@ -1054,6 +1260,12 @@ impl App for Iso {
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
+    }
+    /// Il tasto tornato su, alle app a bitmap: i giochi vogliono sapere cosa è tenuto.
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, m: Mods) {
+        if let Some(c) = k.and_then(|k| code(k, m)).filter(|_| self.info().pix && self.d.sys && self.ask == 0) {
+            self.send(KEY_SYS | c & 0x00FF_FFFF);
+        }
     }
     fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         if self.info().pix && self.d.sys && self.ask == 0 {
@@ -1080,14 +1292,15 @@ impl App for Iso {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         if self.player.intero() {
             // Il dito che tira giù lo abbassa.
             if d > 0 {
                 self.player.chiudi();
             }
         } else if self.d.sys {
-            self.send(rotella(x - self.at.0, d));
+            // Il bit 8: con Ctrl, o pizzico.
+            self.send(rotella(x - self.at.0, d) | (cx.ctrl as u32) << 8);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
@@ -1116,6 +1329,10 @@ impl App for Iso {
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
+            // Testo: il doppio clic sceglie la parola, il triplo la riga.
+            if clicks > 1 && p.kind == AppKind::Editor {
+                self.send(KEY_MENU | if clicks == 2 { 8 } else { 9 });
+            }
         }
     }
     /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
@@ -1223,6 +1440,8 @@ impl App for Iso {
         // App a bitmap: c'è un disegno nuovo se il numero dell'ultima consegna è cambiato.
         let fresh = self.alive && hooks().is_some_and(|h| {
             let nuova = (h.seq)(self.prog).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
+            // Un'app a comandi usa la bitmap sopra i suoi fondi: dove è trasparente si vede la finestra.
+            let opaco = if PROGS.get(self.prog as usize).is_some_and(|p| !p.pix) { 0 } else { 0xFF00_0000 };
             let foto = &mut self.pix.foto;
             nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, _| {
                 let (w, sh) = (sw as usize, sh as usize);
@@ -1230,7 +1449,7 @@ impl App for Iso {
                     *foto = crate::paint::Bitmap::new(w as i32, sh as i32, 0);
                 }
                 for (d, s) in foto.px.chunks_exact_mut(w.max(1)).zip(px.chunks(stride.max(1))) {
-                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | 0xFF00_0000);
+                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | opaco);
                 }
             })
         });
@@ -1443,6 +1662,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
     // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
     let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    let mut scelto = None;
     while let Some(&op) = c.first() {
         match (op, c.len()) {
             (1, 11..) => {
@@ -1633,6 +1853,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
                 c = &c[19..];
             }
+            (26, 2..) => {
+                scelto = Some(c[1]);
+                c = &c[2..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1714,6 +1938,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
                 use crate::text::{Face, Weight};
                 let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let face = scelto.take().map_or(face, Face::File);
                 let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
                 let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
                 // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.

@@ -544,6 +544,8 @@ pub struct Pool {
     now: i64,
     /// Esecutore per il lavoro parallelo (predefinito: sequenziale).
     exec: Box<dyn crate::par::Executor>,
+    /// I salvataggi vanno nel registro ([`Pool::set_log`]).
+    logging: bool,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
@@ -827,7 +829,7 @@ impl Pool {
             rng,
             now: 0,
             mounted_txg: 0,
-            exec: Box::new(crate::par::Serial),
+            exec: Box::new(crate::par::Serial), logging: true,
             damaged: Vec::new(),
             pass: None,
             replayed: 0,
@@ -1035,7 +1037,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), logging: true, damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -1073,6 +1075,19 @@ impl Pool {
             self.io.rebuild_spacemap(d, &marks[d]);
         }
         Ok(())
+    }
+
+    /// Record nuovi con Zstd invece di LZ (spento di serie): chi ospita il pool lo accende solo se ogni copia
+    /// del sistema che può avviarsi sa leggerli. Quelli già scritti si leggono sempre.
+    pub fn set_zstd(&mut self, on: bool) {
+        self.io.zstd = on;
+    }
+
+    /// Salvataggi nel registro (acceso di serie). Chi ospita il pool lo spegne se può avviarsi una copia del
+    /// sistema che non lo conosce: monterebbe il pool senza gli ultimi salvataggi. Spento, `save` è `sync`.
+    pub fn set_log(&mut self, on: bool) -> Result<(), Error> {
+        self.logging = on;
+        if on { Ok(()) } else { self.no_log() }
     }
 
     /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
@@ -1341,6 +1356,9 @@ impl Pool {
     /// una voce nel registro. Per tutto il resto (volumi, snapshot, dischi, volumi cifrati, file grandi)
     /// chiude una transazione. Vero se è bastato il registro.
     pub fn save(&mut self) -> Result<bool, Error> {
+        if !self.logging {
+            return self.sync().map(|_| false);
+        }
         // Il registro protegge quanto il volume meglio protetto.
         let want = self.infos.values().map(|i| i.goal()).map(|g| g.copies.max(g.parity + 1) as usize).max().unwrap_or(1);
         self.io.log_copies = want.min(self.io.targets()).clamp(1, crate::log::LOG_COPIES);
@@ -1475,7 +1493,7 @@ impl Pool {
             let Pool { io, heads, .. } = self;
             let h = heads.get_mut(&ds).unwrap();
             if let Some(b) = Self::apply_shape(io, h, k, s)? {
-                let mut pr = crate::io::prepare(io.txg, b, 0, KIND_DATA, 0, None, h.info.props.compress);
+                let mut pr = crate::io::prepare(io.txg, b, 0, KIND_DATA, 0, None, io.method(h.info.props.compress));
                 self.place_record(ds, k.obj, k.off, &mut pr)?;
             }
         }
@@ -1517,7 +1535,7 @@ impl Pool {
             }
         }
         // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
-        let cfg: BTreeMap<DsId, (Option<Keys>, bool)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), h.info.props.compress) })).collect();
+        let cfg: BTreeMap<DsId, (Option<Keys>, u8)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), self.io.method(h.info.props.compress)) })).collect();
         let txg = self.io.txg;
         let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
         {
@@ -1525,9 +1543,9 @@ impl Pool {
                 .iter_mut()
                 .zip(out.iter_mut())
                 .map(|((id, _, _, b), o)| {
-                    let (k, compress) = &cfg[id];
+                    let (k, method) = &cfg[id];
                     let b = core::mem::take(b);
-                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *method))) as crate::par::Job
                 })
                 .collect();
             self.exec.run(tasks);

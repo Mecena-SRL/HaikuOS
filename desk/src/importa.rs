@@ -50,6 +50,16 @@ fn micro(x: f64) -> i32 {
     (x * 1_000_000.0 + if x < 0.0 { -0.5 } else { 0.5 }) as i32
 }
 
+fn code(e: &str) -> bool {
+    matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go")
+}
+
+/// Il nome dice che è un file di testo, in qualunque codifica.
+pub fn di_testo(name: &str) -> bool {
+    let e = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
+    code(&e) || matches!(e.as_str(), "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "diapason" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg")
+}
+
 /// Aggiunge un file vero (byte) nella cartella `dir`, col tipo che dicono nome e contenuto: foto,
 /// testo, documento Rich, o byte per le app d'ufficio e gli archivi.
 pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mtime: u32) -> Id {
@@ -58,10 +68,8 @@ pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mti
     }
     let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
     let size = data.len() as u64;
-    let text = |e: &str| matches!(e, "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "diapason" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg");
-    let code = |e: &str| matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go");
     let kind = match ext.as_str() {
-        e if e == "hdoc" || text(e) || code(e) => match String::from_utf8(data) {
+        e if e == "hdoc" || di_testo(name) => match String::from_utf8(data) {
             Ok(t) if e == "hdoc" => Kind::Rich(t),
             Ok(t) if code(e) => Kind::Code(t),
             Ok(t) => Kind::Text(t),

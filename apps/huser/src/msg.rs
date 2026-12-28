@@ -117,9 +117,13 @@ pub unsafe fn send_as(h: Hwnd, m: u32, w: usize, l: isize, wide: bool) -> isize 
     if tid == me {
         return call(proc, to_wide, h, m, w, l, wide);
     }
-    // Un'altra coda: si lascia il messaggio e si aspetta, rispondendo intanto a chi lo manda a noi.
+    hand(tid, Msg { hwnd: h, msg: m, w, l, ..Msg::default() }, wide)
+}
+
+/// Un'altra coda: si lascia il messaggio e si aspetta, rispondendo intanto a chi lo manda a noi.
+unsafe fn hand(tid: u32, m: Msg, wide: bool) -> isize {
     let back = st(|s| mine(s).wake);
-    let mut x = Sent { m: Msg { hwnd: h, msg: m, w, l, ..Msg::default() }, wide, done: AtomicU32::new(0), out: 0, back };
+    let mut x = Sent { m, wide, done: AtomicU32::new(0), out: 0, back };
     let wake = st(|s| { let q = queue(s, tid); q.sent.push_back(&mut x); q.wake });
     SetEvent(wake);
     while x.done.load(Ordering::Acquire) == 0 {
@@ -132,6 +136,13 @@ pub unsafe fn send_as(h: Hwnd, m: u32, w: usize, l: isize, wide: bool) -> isize 
     x.out
 }
 
+/// Fa girare `f(x)` nel thread `tid`, e aspetta.
+pub unsafe fn run_in(tid: u32, f: unsafe fn(usize), x: usize) {
+    if tid == GetCurrentThreadId() { f(x) } else { hand(tid, Msg { msg: RUN, w: f as usize, l: x as isize, ..Msg::default() }, true); }
+}
+/// Il messaggio di `run_in`, che non è di nessuna finestra.
+const RUN: u32 = 0x8000_0000;
+
 pub unsafe fn send(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     send_as(h, m, w, l, true)
 }
@@ -140,7 +151,10 @@ pub unsafe fn send(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
 unsafe fn answer() -> bool {
     let Some(x) = st(|s| mine(s).sent.pop_front()) else { return false };
     let (m, wide, back) = ((*x).m, (*x).wide, (*x).back);
-    let out = send_as(m.hwnd, m.msg, m.w, m.l, wide);
+    let out = if (m.hwnd, m.msg) == (0, RUN) {
+        core::mem::transmute::<usize, unsafe fn(usize)>(m.w)(m.l as usize);
+        0
+    } else { send_as(m.hwnd, m.msg, m.w, m.l, wide) };
     (*x).out = out;
     // Da qui `x` può non esserci più.
     (*x).done.store(1, Ordering::Release);
@@ -165,13 +179,13 @@ const fn xy(x: i32, y: i32) -> isize {
 }
 
 /// Bit dei tasti del mouse e di Maiusc e Ctrl che accompagnano i messaggi del mouse.
-fn held(s: &State) -> usize {
+pub fn held(s: &State) -> usize {
     [(1, 1), (2, 2), (4, 0x10), (0x10, 4), (0x11, 8)].iter().filter(|(k, _)| s.down[*k] & 0x80 != 0).map(|x| x.1).sum()
 }
 
 /// La finestra più interna sotto un punto della superficie di `t`: accese, visibili, non trasparenti al mouse, e non
 /// una di `skip`.
-fn under(s: &State, t: Hwnd, x: i32, y: i32, skip: &[Hwnd]) -> Hwnd {
+pub fn under(s: &State, t: Hwnd, x: i32, y: i32, skip: &[Hwnd]) -> Hwnd {
     let Some(w) = s.wnds.get(t) else { return t };
     let (o, c) = (paint::origin(s, t), w.client());
     let (x, y) = (x - o.0, y - o.1);
@@ -248,6 +262,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 (if s.capture != 0 { s.capture } else { under(s, t, a, b, &[]) }, s.capture != 0)
             });
             let held = st(|s| held(s));
+            // Il programma sta portando qualcosa: ci pensa `DoDragDrop`.
+            if st(|s| s.carrying) { return None; }
             // Il puntatore è uscito.
             if kind == 1 && !cap && (a < 0 || b < 0) {
                 left(0);
@@ -341,6 +357,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             // Un messaggio vuoto: chi aspetta si sveglia.
             Some(Msg { hwnd: t, ..Msg::default() })
         }
+        12 => drag::dropped(t, a, b),
         _ => None,
     }
 }

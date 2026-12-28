@@ -1,6 +1,7 @@
 //! Disegno a comandi e dichiarazione, nel formato di `desk/src/apps/iso.rs` (`paint_cmds`,
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
+use crate::col::vcol;
 use crate::syntax::FUNZIONE;
 
 /// Colori del tema (`paint_cmds`).
@@ -568,12 +569,14 @@ pub fn segmenti_segni(o: &mut Vec<u8>, r: [i32; 4], sel: usize, voci: &[(u8, &st
 }
 
 /// Pezzo di riga fra due caratteri con la sua tinta; le tabulazioni come spazi.
-fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u8, t: Tint) {
-    let s = &l[byte(l, c0)..byte(l, c1)];
-    if !s.trim().is_empty() {
-        let (c, bold) = t.style();
-        line(o, x, y, fs, c, 1 | (bold as u8) << 1, u16::MAX, &s.replace('\t', " "));
-    }
+/// Scrive i caratteri da `c0` a `c1` di `l`; `x` dice dove cade ognuno.
+fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: impl Fn(usize) -> i32, y: i32, fs: u8, t: Tint) {
+    let (c, bold) = t.style();
+    crate::col::pezzi(l, c0, c1, |da, s| {
+        if !s.trim().is_empty() {
+            line(o, x(da), y, fs, c, 1 | (bold as u8) << 1, u16::MAX, s);
+        }
+    });
 }
 
 /// Record della dichiarazione: n u8 e testo (al più 255 byte, senza spezzare una lettera).
@@ -742,6 +745,7 @@ impl<S: Side> Testo<S> {
         // L'occorrenza dove sei: ambra piena al posto della selezione.
         let qui = if find && self.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.cur.row, self.vpos(self.cur).0);
+        let coppia = if self.focus.is_none() && sel.is_none() { self.coppia() } else { None };
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
         self.sbaglio = None;
         self.capsule.clear();
@@ -749,7 +753,15 @@ impl<S: Side> Testo<S> {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
             let (y, (a, e), len) = (su + 4 + i * lh, self.piece((r, s)), self.len(r));
-            let cx = |c: usize| x0 + ((c as i32 - a as i32) * adv + 32) / 64;
+            if tints.0 != r {
+                let mut a = self.aperto(r);
+                tints = (r, spans(self.lang, &self.lines[r], &mut a));
+            }
+            let sbagli = self.sbagli(r);
+            let l = &self.lines[r];
+            let inizio = if self.wrap { vcol(l, a) } else { self.left };
+            // L'a capo scelto, oltre la fine della riga, vale una cella.
+            let cx = |c: usize| x0 + (((vcol(l, c) + c.saturating_sub(len)) as i32 - inizio as i32) * adv + 32) / 64;
             let band = |o: &mut Vec<u8>, c0: usize, c1: usize, col: u8| {
                 if c0 < c1 {
                     rect(o, [cx(c0), y, cx(c1) - cx(c0), lh], 0, col);
@@ -772,27 +784,27 @@ impl<S: Side> Testo<S> {
                     band(o, c.max(a), (c + k).min(e), if qui == Some(at(r, c)) { QUI } else { MARK });
                 }
             }
+            for p in coppia.iter().flatten().filter(|p| p.row == r && (a..e).contains(&p.col)) {
+                band(o, p.col, p.col + 1, PICK);
+            }
             if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= r && r <= sb.row) {
                 // Una cella in più per l'a capo scelto, alla fine della riga.
                 let c0 = if r == sa.row { sa.col } else { 0 };
                 let c1 = if r == sb.row { sb.col } else { len + 1 };
                 band(o, c0.max(a), c1.min(if e == len { e + 1 } else { e }), PICK);
             }
-            if tints.0 != r {
-                tints = (r, spans(self.lang, &self.lines[r]));
-            }
             let l = &self.lines[r];
             let mut c = a;
             for &(s0, s1, t) in &tints.1 {
                 let (s0, s1) = (s0.max(a), s1.min(e));
                 if s0 < s1 {
-                    run(o, l, (c, s0), cx(c), y + ty, fs, Tint::Plain);
-                    run(o, l, (s0, s1), cx(s0), y + ty, fs, t);
+                    run(o, l, (c, s0), cx, y + ty, fs, Tint::Plain);
+                    run(o, l, (s0, s1), cx, y + ty, fs, t);
                     c = s1;
                 }
             }
-            run(o, l, (c, e.max(c)), cx(c), y + ty, fs, Tint::Plain);
-            for n in self.sbagli(r) {
+            run(o, l, (c, e.max(c)), cx, y + ty, fs, Tint::Plain);
+            for n in sbagli {
                 let (c0, c1) = (n.da.max(a), n.a.min(e));
                 if c0 < c1 {
                     onda(o, cx(c0), y + lh - 2, cx(c1) - cx(c0));
@@ -801,13 +813,20 @@ impl<S: Side> Testo<S> {
                     }
                 }
             }
-            self.paint_margine(o, r, y, s == 0, (e == len).then(|| cx(e)));
+            let fine = (e == len).then(|| cx(e));
+            self.paint_margine(o, r, y, s == 0, fine);
             let l = &self.lines[r];
+            let cx = |c: usize| x0 + (((vcol(l, c) + c.saturating_sub(len)) as i32 - inizio as i32) * adv + 32) / 64;
+            let band = |o: &mut Vec<u8>, c0: usize, c1: usize, col: u8| {
+                if c0 < c1 {
+                    rect(o, [cx(c0), y, cx(c1) - cx(c0), lh], 0, col);
+                }
+            };
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
                 if c0 < c1 {
                     band(o, c0, c1, QUI);
-                    run(o, l, (c0, c1), cx(c0), y + ty, fs, Tint::Qui);
+                    run(o, l, (c0, c1), cx, y + ty, fs, Tint::Qui);
                 }
             }
             if self.focus.is_none() && !self.dorme && (r, s) == cv {
@@ -817,11 +836,14 @@ impl<S: Side> Testo<S> {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     rect(o, [x, y, adv / 64, lh], 0, ACCENT);
                     let c = self.cur.col;
-                    run(o, l, (c, (c + 1).min(len)), x, y + ty, fs, Tint::Back);
+                    run(o, l, (c, (c + 1).min(len)), |_| x, y + ty, fs, Tint::Back);
                 } else {
                     rect(o, [x - 1, y + 1, 2, lh - 2], 0, ACCENT);
                 }
             }
+        }
+        if let Some((y, alto)) = self.scorri(h - su) {
+            rect(o, [m.w - 7, su + y + 2, 5, alto - 4], 2, SEP);
         }
         self.paint_bar(o, 0);
         self.paint_lato(o, [0, su, sx, h - su]);
@@ -999,17 +1021,32 @@ impl<S: Side> Testo<S> {
         item(o, 4, sel, "Ctrl C", "Copia");
         item(o, 5, self.clip.is_empty() as u8, "Ctrl V", "Incolla");
         item(o, 6, 0, "Ctrl A", "Seleziona tutto");
+        menu(o, "Righe");
+        item(o, 37, 0, "Ctrl Maiusc ↑", "Sposta in su");
+        item(o, 38, 0, "Ctrl Maiusc ↓", "Sposta in giù");
+        item(o, 35, 0, "Ctrl Maiusc D", "Duplica");
+        item(o, 36, 0, "Ctrl Maiusc K", "Elimina");
+        item(o, 39, 0, "Ctrl J", "Unisci");
+        item(o, 45, sel, "", "Ordina");
+        o.push(3);
+        item(o, 43, 0, "Ctrl U", "Maiuscolo");
+        item(o, 44, 0, "Ctrl Maiusc U", "Minuscolo");
         menu(o, "Cerca");
         item(o, 10, 0, "Ctrl F", "Cerca…");
         item(o, 11, 0, "Ctrl R", "Sostituisci…");
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
         item(o, 15, (self.case as u8) << 1, "", "Distingui maiuscole");
+        item(o, 16, (self.intere as u8) << 1, "", "Solo parole intere");
         o.push(3);
         item(o, 14, 0, "Ctrl G", "Vai alla riga…");
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        o.push(3);
+        item(o, 24, 0, "Ctrl +", "Ingrandisci");
+        item(o, 25, 0, "Ctrl -", "Riduci");
+        item(o, 26, 0, "Ctrl 0", "Misura normale");
         if self.ha_parti() {
             let (qui, tutto) = (self.parte_qui(), self.pieghe.is_empty());
             item(o, 22, qui.is_none() as u8, "Ctrl Maiusc P", if self.pieghe.iter().any(|p| Some(p.0) == qui) { "Riapri questa parte" } else { "Piega questa parte" });
@@ -1023,6 +1060,9 @@ impl<S: Side> Testo<S> {
         item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
         item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
         item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
+        o.push(3);
+        item(o, 33, (self.forma.crlf as u8) << 1, "", "Fine riga di Windows");
+        item(o, 34, (self.forma.cod == crate::forma::Codifica::Utf8) as u8, "", "Salva in UTF-8");
         if self.js {
             menu(o, "Programma");
             item(o, ESEGUI, 0, "F5", "Esegui");

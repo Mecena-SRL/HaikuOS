@@ -1,0 +1,28 @@
+[package]
+name = "flipper-finestra"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Il gioco in finestra, app isolata a pixel (`apps/gioco.rs`). Solo x86-64, si compila con `apps/build.sh`.
+[features]
+default = ["heap-largo"]
+heap-largo = []
+
+[dependencies]
+pinball = { path = "../../games/pinball" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[[bin]]
+name = "flipper"
+path = "src/main.rs"

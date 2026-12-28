@@ -79,7 +79,7 @@ sul motore 2D, da 334 a 144 operazioni a pixel:
 | CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
 | CPU (compilatore) | `hgpu/src/jit.rs`, `x86.rs` | Istruzioni vere SSE2, SSE4.1 o AVX2, tutte le operazioni, gli stessi bit dell'interprete. Per ora solo x86 a 64 bit (§4). |
 | virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
-| NVIDIA Maxwell 2 e Pascal | `hgpu/src/nv.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §2). |
+| NVIDIA da Maxwell 2 ad Ampere | `hgpu/src/nv.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §2). |
 | Qualcomm Adreno 3xx | `hgpu/src/ir3.rs` | Codice macchina, tutte le operazioni; la divisione tra float può sbagliare gli ultimi bit. Provato in un simulatore, mai su una scheda vera ([gpu-adreno.md](gpu-adreno.md)). |
 | Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
@@ -109,7 +109,7 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
   dal 2015 al 2021 una correzione di sicurezza l'ha resa lentissima: si fa una gara, 25 µs la prima volta.
 - **Registri**: pezzo per pezzo, a chi fa risparmiare di più; ciò che passa da un pezzo all'altro sta nel quadro.
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
-- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
+- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore (anche se chi è il filo lo dicono il blocco e il posto nel blocco: un vettore sta sempre in un blocco solo, quando è di 8 fili o di un loro multiplo); sparsi, un controllo e otto letture insieme, o una sola se sono uguali; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
 - **In un sistema** (`jit::Prog`): `new` compila e mette il codice nella `Casa` che il sistema dà, pagine che si eseguono e non si scrivono; `run` divide i fili tra i suoi core. Nel kernel la casa è `smp::Squadra`: `paging::code` (voce 509 della PML4, 2 MB in tutto, restituite con `uncode`) e i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 

@@ -428,3 +428,33 @@ fn peeking_writes_nothing() {
     let mut p = mount(&d);
     assert!(p.replayed == 1 && p.lookup(fs, "/g").is_err());
 }
+
+/// Spento, ogni salvataggio è una transazione: anche un sistema che non conosce il registro trova tutto.
+#[test]
+fn without_the_log_every_save_is_a_transaction() {
+    let d = [Shared::new(64 * 256)];
+    let mut p = Pool::format(boxed(&d), b"f").unwrap();
+    let fs = p.find("root").unwrap();
+    p.write_file(fs, "/a", b"uno").unwrap();
+    p.save().unwrap(); // riserva il posto
+    p.write_file(fs, "/a", b"due").unwrap();
+    assert!(p.save().unwrap() && p.logged());
+    let t = p.txg();
+    p.set_log(false).unwrap();
+    assert!(p.txg() > t && !p.logged());
+    p.write_file(fs, "/a", b"tre").unwrap();
+    assert!(!p.save().unwrap() && !p.logged());
+    let c = crash(&d, 3);
+    // Nessun superblocco nuovo parla del registro.
+    let sb = kintsugi::io::Io::scan_sbs(&mut c[0].clone()).into_iter().map(|s| s.0).max_by_key(|s| s.txg).unwrap();
+    assert!(sb.log.is_none());
+    let mut p = mount(&c);
+    assert_eq!(read_all(&mut p, fs)["/a"], b"tre");
+    clean(&mut p, "spento");
+    p.set_log(false).unwrap();
+    p.set_log(true).unwrap();
+    p.write_file(fs, "/b", b"b").unwrap();
+    p.save().unwrap();
+    p.write_file(fs, "/b", b"bb").unwrap();
+    assert!(p.save().unwrap());
+}

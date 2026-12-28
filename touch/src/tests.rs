@@ -155,7 +155,60 @@ fn errori() {
 fn tipo_e_modo() {
     assert_eq!(Kind::from_application_usage(0x05), Some(Kind::TouchPad));
     assert_eq!(Kind::from_application_usage(0x06), None);
-    let (setup, data) = device_mode_set_report(5, 0, 3);
-    assert_eq!(setup, [0x21, 0x09, 5, 3, 0, 0, 2, 0]);
-    assert_eq!(data, [5, 3]);
+    // Modo (byte 1) e identificativo del dispositivo (byte 2) nello stesso report di feature.
+    let d = [0x05, 0x0D, 0x09, 0x0E, 0xA1, 0x01, 0x85, 5, 0x09, 0x52, 0x09, 0x53, 0x15, 0, 0x25, 10, 0x75, 8, 0x95, 2, 0xB1, 2, 0xC0];
+    let mut f = [Field::default(); 4];
+    let n = parse(&d, &mut f).unwrap();
+    assert!(n == 1 && is_device_mode(&f[0]));
+    assert_eq!(longest(&f[..n], |f| f.feature), 3);
+    let mut r = [5, 0, 7];
+    set_mode(&f[0], &mut r, MODE_MULTI).unwrap();
+    assert_eq!(r, [5, 2, 7]);
+    assert_eq!(set_mode(&f[0], &mut r[..1], MODE_MULTI), Err(Error::Truncated));
+}
+
+/// Un mouse (report 2) prima del touchscreen (report 1), come in molti monitor.
+#[test]
+fn il_mouse_accanto_non_confonde() {
+    let mut d = vec![0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 2, 0x09, 0x01, 0xA1, 0x00, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 8, 0x95, 2, 0x81, 6, 0xC0, 0xC0];
+    d.extend(screen());
+    let mut f = [Field::default(); 64];
+    let n = parse(&d, &mut f).unwrap();
+    let l = Layout::screen(&d, &f[..n]).unwrap();
+    assert_eq!((l.report_id, l.slots(), l.x_range()), (1, 2, (0, 4095)));
+    // Il mouse è relativo: non è un puntatore assoluto.
+    assert!(Pointer::new(&d, &f[..n]).is_none());
+    assert!(Layout::screen(&d[..28], &f[..1]).is_err());
+}
+
+/// Tip, confidence e altri bit in un campo solo con più usage.
+#[test]
+fn piu_usage_in_un_campo() {
+    let d = [
+        0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x09, 0x22, 0xA1, 0x02, 0x09, 0x42, 0x09, 0x32, 0x09, 0x47, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 3, 0x81, 2, 0x95, 5, 0x81, 3,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x25, 0xFF, 0x75, 8, 0x95, 2, 0x81, 2, 0xC0, 0xC0,
+    ];
+    let mut f = [Field::default(); 8];
+    let n = parse(&d, &mut f).unwrap();
+    let l = Layout::screen(&d, &f[..n]).unwrap();
+    // 255 scritto in un byte.
+    assert_eq!(l.x_range(), (0, 255));
+    let c = l.decode(&[0b011, 255, 128]).unwrap().contacts[0];
+    assert_eq!((c.tip, c.confident, c.x, c.y), (true, false, 255, 128));
+}
+
+/// Il descrittore di `usb-tablet` di QEMU (hw/usb/dev-hid.c).
+#[test]
+fn puntatore_assoluto() {
+    let d = [
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x35, 0x00, 0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+        0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    ];
+    let mut f = [Field::default(); 8];
+    let n = parse(&d, &mut f).unwrap();
+    let p = Pointer::new(&d, &f[..n]).unwrap();
+    assert_eq!(p.decode(&[0b101, 0xFF, 0x7F, 0, 0x40, 0xFF]).unwrap(), Place { x: 65535, y: 32768, buttons: 5, wheel: -1 });
+    assert_eq!(longest(&f[..n], |f| f.input), 6);
+    assert!(Layout::screen(&d, &f[..n]).is_err());
 }

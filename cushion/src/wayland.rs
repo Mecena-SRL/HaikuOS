@@ -1223,7 +1223,7 @@ impl Client {
                     }
                 }
                 Event::Picked { n, kind } => bus.picked(win, n, kind, &sc.picked),
-                Event::Menu(screen::MENU_NONE) => {}
+                Event::Menu(screen::MENU_NONE) | Event::Drop { .. } => {}
                 Event::Menu(n) => for k in self.every(|o| matches!(o, Ob::Menus)) {
                     self.ev(k, (n != 0) as u32, &[n as u32][..(n != 0) as usize]);
                 },

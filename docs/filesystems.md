@@ -4,20 +4,20 @@ Richiesta di Ivan (28/12/2026): leggere, scrivere, riparare e formattare i file 
 
 ## 1. Stato
 
-"Sistema" = usabile da File e Dischi. "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
+"Sistema" = usabile nel kernel vero (File, Dischi, servizio dei file). Da File sulle chiavette scrivibili (FAT32, exFAT, NTFS, ext, HFS+) si copia, si creano cartelle e file, si rinomina, si elimina per sempre (non c'è Cestino né «Annulla»), si vede lo spazio libero e si preme «Espelli»; le altre app le vedono in sola lettura. FAT12 e FAT16 si scrivono solo se il lettore le apre in scrittura (FAT12 no). "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
 
 | Formato | Leggere | Scrivere | Riparare | Formattare |
 |---|---|---|---|---|
-| FAT16/32 | sistema (USB, sola lettura) | libreria (`fatfs/`) | Dischi | FAT32 in Dischi |
+| FAT16/32 | sistema (USB) | sistema: servizio dei file (USB) | Dischi | FAT32 in Dischi |
 | FAT12 | sistema (USB) | no | no | no |
-| exFAT | sistema (USB, sola lettura) | libreria (`fatfs/`) | Dischi | Dischi |
-| NTFS | sistema (USB, sola lettura) | libreria (`fs/ntfs`) | Dischi (fino a 32 GB) | Dischi |
-| ext4 | sistema (USB, sola lettura) | libreria (con journal ed extent) | Dischi (fino a 128 GB) | Dischi |
-| ext2/3 | sistema (USB, sola lettura) | no | Dischi (fino a 128 GB) | no |
-| Btrfs | sistema (USB, sola lettura) | no | Dischi: solo controllo | Dischi |
-| XFS | sistema (USB, sola lettura) | no | Dischi: solo controllo | no |
-| APFS | sistema (USB, sola lettura) | no | no | no |
-| HFS+ | sistema (USB, sola lettura) | libreria (`fs/mac`) | Dischi (fino a 128 GB) | Dischi |
+| exFAT | sistema (USB) | sistema: servizio dei file (USB) | Dischi | Dischi |
+| NTFS | sistema (USB) | sistema: servizio dei file (USB) | Dischi (fino a 32 GB) | Dischi |
+| ext4 | sistema (USB) | sistema: servizio dei file (USB) | Dischi (fino a 128 GB) | Dischi |
+| ext2/3 | sistema (USB) | sistema: servizio dei file (USB) | Dischi (fino a 128 GB) | Dischi |
+| Btrfs | sistema (USB, sola lettura) | no | Dischi: superblocco e copie | Dischi |
+| XFS | sistema (USB, sola lettura) | no | Dischi: superblocco e contatori | Dischi |
+| APFS | sistema (USB, sola lettura) | libreria (solo volumi nostri o di `mkapfs`) | no, solo controllo | Dischi |
+| HFS+ | sistema (USB) | sistema: servizio dei file (USB) | Dischi (fino a 128 GB) | Dischi |
 
 In Dischi, «Primo soccorso» controlla senza scrivere, elenca i guasti e ripara solo dopo «Ripara». FAT ed exFAT: fino a 128 GB.
 
@@ -30,6 +30,8 @@ Limiti della libreria:
 - Btrfs: compressi, RAID e più dischi non si leggono; il controllo verifica le somme dei metadati, non quelle dei dati. XFS: solo la versione 5.
 - HFS+: scrive nomi latini e CJK (non greco, cirillico, kana, emoji); catalogo fino a 64 MB.
 - APFS: cifrati, sigillati, Fusion e file compressi non si leggono; provato solo su un'immagine fatta a mano.
+- Riparazione che non c'è, per scelta: rifare gli alberi di Btrfs, XFS e APFS (quello che fanno `btrfs check --repair` e `xfs_repair`) non si può provare abbastanza da fidarsi. Si ripara solo ciò che ha una copia buona o si ricalcola con certezza; se c'è altro, non si scrive nulla.
+- APFS: la scrittura resta spenta sui volumi fatti o modificati da un Mac (manca un'immagine vera per provarla), e con più volumi, istantanee, cloni o cifratura. Il nostro controllo è meno severo di `apfsck`.
 - exFAT: il contenuto è controllato dal nostro lettore più `fsck.exfat`, non da un secondo lettore.
 - NTFS ed exFAT/FAT tengono in memoria tabelle e record: pesante sui volumi molto grandi.
 

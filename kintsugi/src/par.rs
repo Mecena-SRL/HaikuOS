@@ -5,18 +5,6 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-/// Poca memoria: i record si comprimono con LZ (128 KB di appoggio) e non con Zstd (circa 1,3 MB). Si leggono in
-/// ogni caso tutti e due. È della macchina, non del pool: serve già al montaggio, che riscrive i salvataggi del registro.
-static SMALL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-pub fn set_small(on: bool) {
-    SMALL.store(on, core::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn small() -> bool {
-    SMALL.load(core::sync::atomic::Ordering::Relaxed)
-}
-
 pub type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
 
 pub trait Executor {

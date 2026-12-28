@@ -7,7 +7,7 @@ Riferimento: LibreOffice Impress, con uno sguardo a Keynote e PowerPoint. Codice
 - Diapositive: miniature, nuova, duplica, elimina, sposta (anche trascinando), ordine a griglia, taglia, copia e incolla, annulla, salvataggio continuo in `.pptx`.
 - Copertina e «titolo più punti», scritti sul posto; tre modelli oltre al foglio vuoto; colore della presentazione.
 - Immagini, rettangoli, angoli tondi, ellissi, linee, frecce, caselle di testo: sposta, ridimensiona, davanti e dietro, colore, tastiera.
-- Stile del testo: grassetto, corsivo e sottolineato per parola; grandezza e allineamento per casella. Restano nel `.pptx`.
+- Stile del testo: grassetto, corsivo e sottolineato per parola; grandezza, allineamento e carattere installato per casella. Restano nel `.pptx`.
 - Tabelle: celle scritte sul posto, righe e colonne da aggiungere o togliere; vere anche in PowerPoint, lette anche da `.odp`.
 - Grafici a colonne, barre, linee, torta (modulo comune `haiku-grafici`), veri anche in PowerPoint e LibreOffice.
 - Presentazione a tutto schermo, da qui o dall'inizio, nero e bianco, salto col numero; passaggi dissolvenza, spinta, tendina.
