@@ -133,6 +133,8 @@ in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta q
 ```sh
 cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
 SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (un minuto)
+cargo test --release --test conti -- --nocapture   # quanto costa un pixel su una scheda, con un tetto; TRACCIA=1 dice dove
+cd ../gpudrv && cargo test scrivania        # le schede finte di ogni driver dipingono un foglio nella loro lingua: stessi pixel
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
