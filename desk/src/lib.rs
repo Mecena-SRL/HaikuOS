@@ -47,6 +47,7 @@ pub mod apps;
 pub mod desk;
 pub mod exe;
 pub mod fs;
+pub mod servizio;
 pub mod figure;
 pub mod importa;
 pub mod lato;
