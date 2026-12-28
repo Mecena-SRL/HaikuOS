@@ -92,6 +92,7 @@ fn vorbis(t: &Track) -> Sound {
 pub static DECODERS: &[Entry] = &[
     Entry { codec: Codec::H264, name: "H.264", kind: Kind::Video, scope: "Baseline/Main/High 8 bit 4:2:0 progressivo (CAVLC, CABAC, B-frame), su più processori", make: Make::Video(crate::video::h264::make) },
     Entry { codec: Codec::H265, name: "H.265", kind: Kind::Video, scope: "Main 8 bit 4:2:0 (CABAC, I/P/B, tile, WPP, SAO, deblocking)", make: Make::Video(crate::video::h265::make) },
+    Entry { codec: Codec::Prores, name: "ProRes", kind: Kind::Video, scope: "422 e 4444, anche interlacciato; esce a 8 bit 4:2:0, senza alfa", make: Make::Video(crate::video::prores::make) },
     Entry { codec: Codec::Vp9, name: "VP9", kind: Kind::Video, scope: "profilo 0 (8 bit 4:2:0), su più processori", make: Make::Builtin },
     Entry { codec: Codec::Av1, name: "AV1", kind: Kind::Video, scope: "profili 0, 1 e 2 (8, 10 e 12 bit), con grana di pellicola e superrisoluzione", make: Make::Video(crate::video::av1::make) },
     Entry { codec: Codec::Vp8, name: "VP8", kind: Kind::Video, scope: "completo", make: Make::Builtin },

@@ -121,3 +121,10 @@ Non c'è l'OP-Atom dei media di Avid, né la lettura. Il suono resta alla freque
 serve 48 kHz.
 
 Prova a mano: `cargo run --release --example esporta -- entrata.mp4 uscita.mov hq` (o `uscita.mxf`).
+
+## Leggere ProRes
+
+`prisma::video::prores` legge ProRes 422 e 4444, anche interlacciato, dalla norma
+[SMPTE RDD 36](https://pub.smpte.org/pub/rdd36/rdd36-2022.pdf), in MOV e MKV, su più processori. Esce a 8 bit 4:2:0
+come ogni decoder di prisma: i 10 bit e l'alfa del file si perdono. Confronto con ffmpeg (`cargo test --lib prores`):
+differenza massima di 1 su 255. Scriverlo richiede il permesso di Apple e non c'è.

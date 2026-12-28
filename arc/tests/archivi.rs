@@ -63,7 +63,7 @@ fn archivi_veri() {
 
 fn file<'a>(m: &'a BTreeMap<String, Vec<u8>>) -> Vec<File<'a>> {
     let mut v: Vec<File> = m.iter().map(|(n, d)| File { nome: n, cartella: false, dati: d, mtime: 1_800_000_000 }).collect();
-    v.push(File { nome: "cartella vuota", cartella: true, dati: &[], mtime: 1_800_000_000 });
+    v.push(File { nome: "cartella vuota", cartella: true, dati: &haiku_arc::NIENTE, mtime: 1_800_000_000 });
     v
 }
 
@@ -150,7 +150,7 @@ fn rovinati() {
 #[test]
 fn percorsi_e_bombe() {
     let zeri = vec![0u8; 1 << 22];
-    let f = [File { nome: "../../etc/passwd", cartella: false, dati: b"x", mtime: 0 }, File { nome: "C:\\zeri", cartella: false, dati: &zeri, mtime: 0 }];
+    let f = [File { nome: "../../etc/passwd", cartella: false, dati: &vec![b'x'], mtime: 0 }, File { nome: "C:\\zeri", cartella: false, dati: &zeri, mtime: 0 }];
     for come in [Crea::Origami, Crea::Zip, Crea::SetteZ, Crea::Tar] {
         let b = crea(come, &f, None, &[0; 32]).unwrap();
         let mut a = Archivio::apri(std::rc::Rc::new(b), "a", None, MAX).unwrap();
@@ -163,4 +163,43 @@ fn percorsi_e_bombe() {
     // Un flusso che si gonfia oltre il concesso si ferma.
     let b = crea(Crea::TarGz, &f, None, &[0; 32]).unwrap();
     assert_eq!(Archivio::apri(std::rc::Rc::new(b), "a.tar.gz", None, MAX).err(), Some(Errore::Troppo));
+}
+
+/// Più grande dei tetti di Archivi: entra ed esce a pezzi, anche cifrato.
+#[test]
+fn grandi_a_pezzi() {
+    // Metà testo ripetuto, metà rumore (come una foto).
+    let mut x = 1u64;
+    let grande: Vec<u8> = (0..40u32 << 20)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i < 20 << 20 { b"una riga di testo\n"[i as usize % 18] } else { x as u8 }
+        })
+        .collect();
+    let f = [File { nome: "grande.bin", cartella: false, dati: &grande, mtime: 1_800_000_000 }];
+    for (come, est) in [(Crea::Origami, "ori"), (Crea::Zip, "zip")] {
+        for pass in [None, Some("segreta")] {
+            let (mut b, mut pezzo_max) = (Vec::new(), 0);
+            haiku_arc::crea_su(come, &f, pass, &[9; 32], &mut |d| {
+                pezzo_max = pezzo_max.max(d.len());
+                b.extend_from_slice(d);
+                Ok(())
+            })
+            .unwrap();
+            assert!(pezzo_max <= 8 << 20, "{est}: pezzo da {pezzo_max}");
+            if let Ok(d) = std::env::var("HAIKU_ARC_FUORI") {
+                fs::write(format!("{d}/grande{}.{est}", if pass.is_some() { "-chiuso" } else { "" }), &b).unwrap();
+            }
+            let mut a = Archivio::apri(std::rc::Rc::new(b), "g", pass, MAX).unwrap();
+            let mut o = Vec::new();
+            a.estrai_su(0, 0, &mut |d| {
+                o.extend_from_slice(d);
+                Ok(())
+            })
+            .unwrap();
+            assert!(o == grande, "{est} {pass:?}");
+        }
+    }
 }

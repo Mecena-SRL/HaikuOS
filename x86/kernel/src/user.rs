@@ -1196,7 +1196,13 @@ fn iso_prog(prog: u8) -> Option<(&'static [u8], AppManifest)> {
 /// Prepara l'app di un pacchetto già verificato: parte al primo `iso_frame`, nella stessa sandbox
 /// delle app isolate del sistema e con al massimo le loro risorse.
 pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
-    if userland::layout(p.elf, haiku_elfload::EM_X86_64).is_none() {
+    // Un gioco di Studio porta solo i dati: il programma è Studio stesso.
+    const STUDIO: u8 = 13;
+    let elf = match p.gioco {
+        Some(_) => iso_elf(STUDIO).ok_or("Manca Haiku Studio.")?,
+        None => p.elf,
+    };
+    if userland::layout(elf, haiku_elfload::EM_X86_64).is_none() {
         return Err("Il programma non è fatto per questo sistema.");
     }
     let i = (0..OSPITI_N).find(|&i| ospite((ISO_N + i) as u8).is_some_and(|o| o.is_none())).ok_or("Troppe app aperte: chiudine una e riprova.")?;
@@ -1204,7 +1210,19 @@ pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
     // Il manifest può chiedere meno del massimo, mai di più.
     let max = Res { cpu_threads: if q.threads == 0 { t.cpu_threads } else { q.threads.min(t.cpu_threads as u32) as _ }, ram_kb: if q.ram_kb == 0 { t.ram_kb } else { q.ram_kb.min(t.ram_kb) }, ..t };
     let m = AppManifest { name: "pacchetto", caps: haiku_caps::Caps::from_bits(p.caps), max, ..TEST_APP };
-    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: p.elf.into(), id: p.id.into(), m, ram: p.prova.then(Default::default) });
+    let mut ram: Option<alloc::collections::BTreeMap<alloc::string::String, alloc::vec::Vec<u8>>> = p.prova.then(Default::default);
+    if let Some(g) = p.gioco {
+        let dir = alloc::format!("/Library/Application Support/{}", p.id);
+        match &mut ram {
+            Some(r) => _ = r.insert("gioco.hgame".into(), g.into()),
+            None => {
+                if !crate::kfs::write_in(&dir, &alloc::format!("{dir}/gioco.hgame"), g) {
+                    return Err("Il disco non risponde.");
+                }
+            }
+        }
+    }
+    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: elf.into(), id: p.id.into(), m, ram });
     crate::console::puts(&alloc::format!("[hpk] {} pronta{}\n", p.id, if p.prova { ", senza installarla" } else { "" }));
     Ok(n)
 }
@@ -1385,9 +1403,9 @@ fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<a
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
-    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
+    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file», 26 «un pezzo in più»: nella richiesta c'è solo dove sta nella
     // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
-    if matches!(op, 17 | 18 | 20 | 22) {
+    if matches!(op, 17 | 18 | 20 | 22 | 26) {
         let at = 1 + d.first().copied().unwrap_or(0) as usize;
         let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
         let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));

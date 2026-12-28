@@ -46,6 +46,8 @@ pub enum Codec {
     Theora,
     /// DNxHD/DNxHR (VC-3): per ora si scrive soltanto.
     Dnx,
+    /// Apple ProRes (RDD 36): si legge soltanto.
+    Prores,
     Aac,
     Mp3,
     Mp2,
