@@ -62,6 +62,14 @@ Quindi: **7-Zip al massimo comprime ancora un po' meglio** (4% di spazio in meno
 non cresce con l'archivio (sull'ultimo file dei 32 MB: 68 ms contro 123 ms di 7z) e gli bastano 4 MB di
 dizionario contro i 64 MB di 7z. Non provato su processori vecchi veri.
 
+## L'app Archivi (`apps/archivi`)
+
+Isolata (ring 3, solo x86-64), senza alcun permesso: vede solo i file che l'utente le dà. Doppio clic su un archivio: si sfoglia come una cartella; un file si apre in una copia di passaggio (`Download/Aperti da archivi`), «Estrai» ed «Estrai tutto» scrivono accanto all'archivio. «Comprimi…» sui file scelti fa un Origami, ZIP o 7z, con password se si vuole.
+
+- File op 17-21 (`desk/src/apps/iso.rs::archivio`): file intero, scrittura, nome libero, apri, elenco. I byte passano dritti fra kernel e app (`x86/kernel/src/user.rs::iso_file`, 48 MB al massimo).
+- Memoria fissa di 48 MB (`heap-enorme`, `MAX_SPACE` 64 MB): archivi fino a 16 MB, un file fino a 24 MB, 12 MB da comprimere in una volta. Il compressore vuole circa venti volte il blocco, per questo i blocchi sono da 1 MB.
+- Non ancora: trascinare fuori, aggiungere a un archivio esistente, archivi più grandi (serve leggere a pezzi invece che tutto in memoria), ARM64.
+
 ## Cartelle compresse in Kintsugi (proposta, non fatta)
 
 Stesso motore: `ori::comprimi(dati, svelto, tipo)` / `ori::decomprimi`. Kintsugi ha già record da 64 KB,
