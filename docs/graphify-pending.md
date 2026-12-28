@@ -814,3 +814,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
+- 28/12: `hgpu/src/eu.rs` traduce anche per le Intel 12,5 (`Chip.ver` 13, `Chip.ultra`; riga `REST` della tabella per i parametri lunghi); `hgpu/tests/caso` tre casi in più per ogni traduttore.
