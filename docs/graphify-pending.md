@@ -811,3 +811,4 @@ Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = que
 - Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
 - Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.
 - 28/12: `apps/dos/src/win16/` (era `win16.rs`; `mod`, `load`, `kernel`, `user`, `ui`, `gdi`, `res`): Windows 3.1 con menu, dialoghi, immagini e mouse (`Pc::pointer`, `Gioco::punta` in `apps/gioco.rs`); girano tre programmi veri.
+- DOS: solitario Allegro giocabile (timer a un colpo, nomi 8+3, modi VESA fino a 1280x1024, 4 MB video), accesso alla RAM più veloce (apps/dos, apps/x86cpu).
