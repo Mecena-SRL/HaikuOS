@@ -506,6 +506,7 @@ impl Host {
             UserSelect => yes(s.no_select, "none", "auto"),
             Appearance => yes(s.no_appearance, "none", "auto"),
             Isolation => yes(s.isolate, "isolate", "auto"),
+            ContentVisibility => word("visible auto hidden", s.skips as usize),
             MixBlend => crate::css::style::BLENDS[s.blend as usize].into(),
             ContainerType => word("normal inline-size size", s.container as usize),
             ContainerName => if s.container_name.is_empty() { "none".into() } else { s.container_name.join(" ") },

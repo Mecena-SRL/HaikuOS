@@ -1679,7 +1679,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             s.isolate |= strong || has("paint") || has("layout");
             s.flow_root |= strong || has("paint") || has("layout");
         }
-        ContentVisibility => s.skips = match k { "visible" | "auto" => false, "hidden" => true, _ => return None },
+        ContentVisibility => s.skips = ["visible", "auto", "hidden"].iter().position(|w| *w == k)? as u8,
         ContainerType => {
             s.container = match k { "normal" => 0, "inline-size" => 1, "size" => 2, _ => return None };
             s.flow_root |= s.container > 0;

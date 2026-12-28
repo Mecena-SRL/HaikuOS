@@ -403,7 +403,9 @@ impl<'a> Layout<'a> {
             return k.clone();
         }
         let mut out = Vec::new();
-        if self.i.doc.element(n).map_or(true, |e| e.template_contents.is_none()) {
+        // `content-visibility: hidden`: la casella c'è, e dentro è vuota
+        let s = self.style(n);
+        if self.i.doc.element(n).map_or(true, |e| e.template_contents.is_none()) && (s.skips < 2 || s.display == Display::Inline) {
             self.gather(n, &mut out);
         }
         if self.shut(n) {
@@ -465,7 +467,7 @@ impl<'a> Layout<'a> {
 
     /// Il box forma un contesto di formattazione proprio (contiene i suoi float, margini chiusi).
     pub fn new_context(&self, n: NodeId, s: &ComputedStyle) -> bool {
-        s.flow_root || s.clips() || s.float || is_abs(s) || !matches!(s.display, Display::Block | Display::ListItem) || s.columns != (0, 0.0)
+        s.flow_root || s.skips > 0 || s.clips() || s.float || is_abs(s) || !matches!(s.display, Display::Block | Display::ListItem) || s.columns != (0, 0.0)
             || (s.align_content != Justify::Stretch && s.align_content != Justify::Start) || self.i.doc.parent(n) == Some(Document::ROOT)
             || matches!(self.name(n), "button" | "fieldset")
     }
@@ -1404,6 +1406,9 @@ impl<'a> Layout<'a> {
 
     /// Il segno della voce `n`, con le misure di Chromium.
     pub fn sign(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Sign> {
+        if s.skips == 2 {
+            return None;
+        }
         let ms: &'a ComputedStyle = self.i.styles.extra.get(&(n, 2)).map_or(s, |m| m);
         let (em, a) = (ms.font_size, self.metrics(ms).0);
         let line = self.above(ms);

@@ -4,6 +4,7 @@ use super::grid::{GridLine, GridStyle};
 use super::motion::{Plan, Turn};
 use super::props::angle;
 use super::syntax::{Cv, Tok};
+use super::color::{method, modern, How, Space};
 use super::values::{parse_color, parse_lp, split_commas, Color, Lp, UnitCtx};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -186,6 +187,8 @@ pub struct Gradient {
     pub radii: (Lp, Lp),
     pub repeat: bool,
     pub stops: Vec<(Option<Lp>, Color)>,
+    /// Lo spazio in cui si sfuma, se non è sRGB.
+    pub how: Option<How>,
 }
 
 /// Strato di `background-image`.
@@ -401,14 +404,15 @@ pub(super) fn parse_pos(v: &[&Cv], ctx: &UnitCtx) -> (Lp, Lp) {
 pub(super) fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) -> Option<Gradient> {
     let kind = if f.contains("radial") { 1 } else if f.contains("conic") { 2 } else { 0 };
     let half = Lp::pct(50.0);
-    let mut g = Gradient { kind, angle: if kind == 2 { 0.0 } else { 180.0 }, corner: false, at: (half, half), circle: false, extent: 0, radii: (Lp::ZERO, Lp::ZERO), repeat: f.contains("repeating"), stops: Vec::new() };
+    let mut g = Gradient { kind, angle: if kind == 2 { 0.0 } else { 180.0 }, corner: false, at: (half, half), circle: false, extent: 0, radii: (Lp::ZERO, Lp::ZERO), repeat: f.contains("repeating"), stops: Vec::new(), how: None };
     let parts = split_commas(args);
     let mut first = 0;
     if let Some(p) = parts.first() {
         let toks: Vec<&Cv> = p.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
         let at = toks.iter().position(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("at")));
         if let Some(i) = at {
-            g.at = parse_pos(&toks[i + 1..], ctx);
+            let at = &toks[i + 1..];
+            g.at = parse_pos(at.split(|c| matches!(c, Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("in"))).next().unwrap_or(at), ctx);
             first = 1;
         }
         let head = &toks[..at.unwrap_or(toks.len())];
@@ -430,7 +434,7 @@ pub(super) fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) ->
             if word("circle") || word("ellipse") {
                 first = 1;
             }
-        } else if let Some(a) = head.iter().find_map(|c| angle(c)).filter(|_| head.len() == 1 || word("from")) {
+        } else if let Some(a) = head.iter().find_map(|c| angle(c)).filter(|_| head.len() == 1 || word("from") || word("in")) {
             g.angle = a;
             first = 1;
         } else if word("to") {
@@ -455,8 +459,8 @@ pub(super) fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) ->
                 }
             }
         }
-        // `in oklch` e simili: spazio colore ignorato.
-        if word("in") {
+        g.how = method(p);
+        if g.how.is_some() {
             first = 1;
         }
     }
@@ -471,11 +475,15 @@ pub(super) fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) ->
             }
         }
         let Some(c) = parse_color(&col, cur) else { continue };
+        if g.how.is_none() {
+            g.how = modern(&col, cur);
+        }
         g.stops.push((pos.first().copied(), c));
         if let Some(&p2) = pos.get(1) {
             g.stops.push((Some(p2), c));
         }
     }
+    g.how = g.how.filter(|h| *h != (Space::Srgb, 0));
     (g.stops.len() >= 2).then_some(g)
 }
 
@@ -616,8 +624,8 @@ pub struct ComputedStyle {
     pub list_image: Option<Rc<BgImage>>,
     /// I margini sopra e sotto sono quelli di serie, che le celle e le pagine vecchie ignorano (`qem`).
     pub soft: [bool; 2],
-    /// `content-visibility: hidden`.
-    pub skips: bool,
+    /// `content-visibility`: 0 visible, 1 auto, 2 hidden (dentro è come vuoto).
+    pub skips: u8,
     /// Un'immagine che manca: al suo posto si impagina quello che ha dentro (`made::stand_in`).
     pub stand: bool,
     pub opacity: f32,
@@ -773,7 +781,7 @@ impl ComputedStyle {
             list_style: ListStyle::Disc,
             list_image: None,
             soft: [false; 2],
-            skips: false,
+            skips: 0,
             stand: false,
             list_inside: false,
             opacity: 1.0,

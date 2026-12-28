@@ -1533,6 +1533,11 @@ pub static HTML: &[Def] = &[
     def!(set el "tabIndex" |it, n, v| { let i = to_i32(it.to_num(v)?); it.set_attr(n, "tabindex", Some(&i.to_string())) }),
     def!(get el "draggable" |it, n| it.host.doc.element(n).is_some_and(|e| match e.attr("draggable") { Some(v) => v == "true", None => e.is_html("img") || e.is_html("a") && e.attr("href").is_some() })),
     def!(set el "draggable" |it, n, v| it.set_attr(n, "draggable", Some(if truthy(v) { "true" } else { "false" }))),
+    def!(get el "hidden" |it, n| match it.host.attr(n, "hidden") { Some(v) if v.eq_ignore_ascii_case("until-found") => Value::from("until-found"), v => v.is_some().into() }),
+    def!(set el "hidden" |it, n, v| {
+        let found = matches!(v, Value::Str(s) if s.as_str().eq_ignore_ascii_case("until-found"));
+        it.set_attr(n, "hidden", truthy(v).then_some(if found { "until-found" } else { "" }))
+    }),
     def!(get el "spellcheck" |it, n| it.host.attr(n, "spellcheck") != Some("false")),
     def!(set el "spellcheck" |it, n, v| it.set_attr(n, "spellcheck", Some(if truthy(v) { "true" } else { "false" }))),
     def!(get el "translate" |it, n| it.host.attr(n, "translate") != Some("no")),

@@ -6,6 +6,7 @@ use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
 use super::{byte, direction, units, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
 use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
+use crate::css::color::steps;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
 use crate::math::{floor, sqrt};
@@ -245,7 +246,8 @@ fn stops(g: &crate::css::cascade::Gradient, len: f32) -> Vec<(f32, Color)> {
         }
         last = i;
     }
-    p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect()
+    let all = p.into_iter().zip(&g.stops).map(|(p, s)| (p.unwrap_or(0.0), s.1)).collect();
+    match g.how { Some(h) => steps(all, h), None => all }
 }
 
 /// Sfumatura distesa sulla mattonella `t`.

@@ -329,7 +329,7 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
             Some(Cv::Tok(Tok::Colon)) => {
                 if input.get(*i + 1) == Some(&Cv::Tok(Tok::Colon)) {
                     let (Some(Cv::Tok(Tok::Ident(pe))) | Some(Cv::Func(pe, _))) = input.get(*i + 2) else { return None };
-                    let pe = pe.to_ascii_lowercase();
+                    let pe = match pe.to_ascii_lowercase() { p if p == "-webkit-input-placeholder" => "placeholder".into(), p => p };
                     let known = matches!(pe.as_str(), "before" | "after" | "first-line" | "first-letter" | "selection" | "placeholder" | "marker" | "backdrop"
                         | "file-selector-button" | "part" | "slotted" | "cue" | "highlight" | "details-content" | "target-text");
                     if !known && !pe.starts_with("-webkit-") && !pe.starts_with("view-transition") {
