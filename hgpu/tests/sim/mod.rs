@@ -376,9 +376,15 @@ struct Late {
     special: bool,
     /// Core Ultra.
     ultra: bool,
+    /// L'ultima fine chiesta per i buffer (la 12,5): per il gruppo, o per chi viene dopo il lancio.
+    sent: u32,
 }
 
 const FLAGS: usize = 128;
+
+/// Le due fini dei buffer, sulle Arc e sui Core Ultra: prima di una barriera e in fondo al programma.
+const TEAM: [u32; 2] = [0x0214_161f, 0x0210_241f];
+const LAST: [u32; 2] = [0x0214_021f, 0x0210_641f];
 
 impl Late {
     /// Sa che nella fila `q` è finita anche l'istruzione `back` indietro.
@@ -455,7 +461,7 @@ impl Thread {
     /// Un thread della 12ª, appaiato a un altro se `pair` non è zero.
     pub fn late(self, pair: u64, ultra: bool) -> Thread {
         let (wrote, read) = ([[0; 129]; 2], [[0; 129]; 2]);
-        let late = Late { air: Default::default(), wrote, read, now: [0; 2], past: [0; 2], pair, dirty: [false; 2], called: false, special: false, ultra };
+        let late = Late { air: Default::default(), wrote, read, now: [0; 2], past: [0; 2], pair, dirty: [false; 2], called: false, special: false, ultra, sent: 0 };
         Thread { late: Some(late), ..self }
     }
 
@@ -682,7 +688,7 @@ impl Thread {
                         assert_eq!(self.said[0], i.ver > 7);
                         if let Some(l) = &self.late {
                             assert!(l.air.iter().all(|f| f.from.is_empty() && f.to.is_empty()) && !l.dirty[0] && code[ip + 1].op == NOP);
-                            assert!(i.ver > 12 || !l.dirty[1] && self.acc == [0; 8]);
+                            assert!(if i.ver > 12 { l.sent == LAST[l.ultra as usize] } else { !l.dirty[1] && self.acc == [0; 8] });
                         }
                         return false;
                     }
@@ -806,9 +812,9 @@ impl Thread {
                 3 => float(UnOp::FExp2.eval(bits(0))),
                 4 => float(UnOp::FSqrt.eval(bits(0))),
                 5 => float(UnOp::FRsq.eval(bits(0))),
-                9 => float(BinOp::FDiv.eval(bits(0), bits(1))),
+                9 if i.ver < 12 => float(BinOp::FDiv.eval(bits(0), bits(1))),
                 // Per zero la scheda fa a modo suo.
-                12 => {
+                12 if i.ver < 13 => {
                     assert!(i.size == 8);
                     I(bits(0).checked_div(bits(1)).unwrap_or(0x1234) as i128)
                 }
@@ -825,8 +831,13 @@ impl Thread {
         let (own, back, few) = (i.cond == 14, i.desc >> 20 & 31, i.size == 8);
         let l = self.late.as_mut().unwrap();
         if i.desc & 63 == 31 {
-            let which: &[u32] = if own { &[0x0210_001f] } else if l.ultra { &[0x0210_241f, 0x0210_641f] } else { &[0x0214_161f, 0x0214_021f] };
-            assert!(which.contains(&i.desc) && i.all && i.size == 1 && i.s[0].at == 0 && i.row == 0 && i.more == 0);
+            if own {
+                assert_eq!(i.desc, 0x0210_001f);
+            } else {
+                assert!([TEAM, LAST].iter().any(|d| d[l.ultra as usize] == i.desc));
+                l.sent = i.desc;
+            }
+            assert!(i.all && i.size == 1 && i.s[0].at == 0 && i.row == 0 && i.more == 0);
             l.air[i.wait as usize & 15].fence = Some(own as usize);
             return None;
         }
@@ -890,6 +901,7 @@ impl Thread {
                 assert_eq!((self.u32(i.s[0].at + 8), i.desc), (if i.ver > 12 { team | team >> 8 } else { team }, 0x0200_0004));
                 if let Some(l) = &mut self.late {
                     assert!(l.dirty == [false; 2] && !std::mem::replace(&mut l.called, true));
+                    assert!(i.ver < 13 || l.sent == TEAM[l.ultra as usize]);
                 }
             }
             10 => {
