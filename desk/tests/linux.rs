@@ -568,6 +568,10 @@ fn finestra_mac() {
     let premi = |t: &mut T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); clic(t, (f.x + x, f.b() - 300 + y), false); schermo(t); };
     tasto(&mut t, Key::Char('x'));
     titolo(&mut t, "tasto x");
+    // Con AltGr, premuto e lasciato prima che il programma legga.
+    t.text("@");
+    schermo(&mut t);
+    titolo(&mut t, "tasto @");
     // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
     let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
     let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };

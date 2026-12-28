@@ -192,7 +192,10 @@ impl Root {
                     n.size = b.len() as u64;
                     n.kind = match &n.kind {
                         Kind::Rich(_) => String::from_utf8(b).map_or_else(|e| Kind::Office(e.into_bytes()), Kind::Rich),
-                        _ => crate::apps::sh::kind_for(&n.name, b),
+                        _ => match crate::apps::sh::kind_for(&n.name, b) {
+                            Kind::Office(b) => crate::suono::riconosci(&n.name, b),
+                            k => k,
+                        },
                     };
                 }
             }

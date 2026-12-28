@@ -58,11 +58,13 @@ const KEYS: [u8; 128] = {
 fn holds(k: u32) -> usize { match k { 42 => 0x20002, 54 => 0x20004, 29 => 0x100008, 97 => 0x100010, 56 => 0x80020, 100 => 0x80040, 125 => 0x40001, 126 => 0x42000, _ => 0 } }
 /// Il carattere di un tasto che non ne scrive: frecce, F1, Canc…
 fn special(k: u32) -> Option<(u16, usize)> { Some(match k { 1 => (0x1B, 0), 14 => (0x7F, 0), 15 => (9, 0), 28 => (13, 0), 96 => (3, 0x200000), 57 => (32, 0), 103 => (0xF700, 0xA00000), 108 => (0xF701, 0xA00000), 105 => (0xF702, 0xA00000), 106 => (0xF703, 0xA00000), 59..=68 => (0xF704 + (k - 59) as u16, 0x800000), 87 | 88 => (0xF70E + (k - 87) as u16, 0x800000), 111 => (0xF728, 0x800000), 102 => (0xF729, 0x800000), 107 => (0xF72B, 0x800000), 104 => (0xF72C, 0x800000), 109 => (0xF72D, 0x800000), 110 => (0xF727, 0x800000), 71..=83 | 55 | 98 => (b"789-456+1230."[if k < 71 { 0 } else { (k as usize - 71).min(12) }] as u16, 0x200000), _ => return None }) }
+/// AltGr è giù, al punto dei fatti a cui si è arrivati (quello che si legge ora dallo schermo può essere già più avanti).
+static mut THIRD: bool = false;
 /// Che cosa scrive un tasto coi modi di adesso: tutto, e senza contare Command, Option e Control.
 unsafe fn typed(k: u32) -> (u16, u16, usize) {
     if let Some((c, m)) = special(k) { let c = match k { 55 => 42, 98 => 47, 15 if MODS & 0x20000 != 0 => 0x19, _ => c }; return (c, c, m); }
     let shift = MODS & 0x20000 != 0;
-    let l = |s: bool| way::letter(k, s as usize | ((way::mods() & 128 != 0) as usize) << 1);
+    let l = |s: bool| way::letter(k, s as usize | (THIRD as usize) << 1);
     let mut c = l(shift);
     if MODS & 0x10000 != 0 && c.is_alphabetic() { c = l(!shift); }
     let b = if c == '\0' { way::letter(k, shift as usize) } else { c };
@@ -96,7 +98,7 @@ unsafe fn take(e: Ev) {
         Ev::Done(p) => { let o = view::by_pane(p); if o != 0 { outside(); if win(o).seen { view::hide(o); } } }
         Ev::Focus(p, on) => { FRONT = if on { view::by_pane(p) } else { 0 }; if !on { rest(); MODS &= 0x10000; LOST = true; } else if FRONT != 0 { if win(FRONT).small { win(FRONT).small = false; report(FRONT, win(FRONT).del, "NSWindowDidDeminiaturizeNotification"); } activate(true); if KEY == 0 || win(KEY).pane == 0 || view::own(KEY) { let o = FRONT; send!(o, "makeKeyWindow" => ()); } } }
         // Di solito i tasti sono già arrivati uno per uno: qui si rimedia a quelli che mancano.
-        Ev::Mods(m) => for (b, f, sides) in [(1, 0x20000, 6), (4, 0x100000, 0x18), (8, 0x80000, 0x60), (2, 0x10000, 0)] { if m & b == 0 { MODS &= !(f | sides); } else { MODS |= f; } },
+        Ev::Mods(m) => { THIRD = m & 128 != 0; for (b, f, sides) in [(1, 0x20000, 6), (4, 0x100000, 0x18), (8, 0x80000, 0x60), (2, 0x10000, 0)] { if m & b == 0 { MODS &= !(f | sides); } else { MODS |= f; } } }
         Ev::Enter(p) => { OVER = view::by_pane(p); }
         Ev::Leave(p) => { let o = view::by_pane(p); if o != 0 && HELD == 0 { send(Event { kind: 9, who: win(o).number, at: here(o), ..Event::default() }); OVER = 0; } }
         Ev::Move(x, y) => {
