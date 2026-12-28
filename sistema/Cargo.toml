@@ -1,0 +1,9 @@
+[package]
+name = "haiku-sistema"
+version = "0.1.0"
+edition = "2021"
+# I file grandi del sistema fuori dall'immagine del kernel (docs/file-di-sistema.md).
+
+[features]
+# Accesa dal kernel x86: `grande!` non include il file, lo prende dal pacco montato all'avvio.
+pacco = []

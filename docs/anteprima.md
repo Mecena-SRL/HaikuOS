@@ -34,8 +34,9 @@ Annulla (Ctrl Z, finché la finestra è aperta), giorno e sera.
 casella o un bottone di scelta lo accende. «Aggiungi testo» (Ctrl T) scrive dove si clicca, anche sui fogli senza
 campi. «Firma» (Ctrl M): si disegna una volta (resta nella cartella dell'app) e si posa con un clic. Tutto va in
 coda al file come annotazioni standard (`apps/pdfcore/src/edit.rs`). Non è una firma digitale con certificato.
-Un clic su quel che si è aggiunto lo sceglie e Canc lo toglie, anche dopo aver riaperto il file (la versione di
-prima resta però dentro il file). I menu a tendina e gli elenchi si aprono col clic (frecce e Invio). Ctrl V
+Un clic su quel che si è aggiunto lo sceglie e Canc lo toglie, anche dopo aver riaperto il file. Togliendo, il
+file si riscrive intero (`pages::clean`): le versioni di prima non restano dentro (Annulla le tiene solo in
+memoria finché la finestra è aperta). I menu a tendina e gli elenchi si aprono col clic (frecce e Invio). Ctrl V
 incolla nei campi e nella ricerca: la prima riga degli appunti, che il sistema batte per l'app (l'app non li legge).
 
 **Pagine**: ruota (Ctrl R), sposta prima o dopo (Ctrl ↑ ↓), togli (Ctrl D), «Unisci un PDF…» (Ctrl U, poi si apre

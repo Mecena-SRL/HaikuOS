@@ -1118,32 +1118,32 @@ pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) ->
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
 const ISO_N: usize = haiku_desk::apps::iso::PROGS.len();
-static ISO_PROGS: [&[u8]; ISO_N - 1] = [
-    include_bytes!("../../../apps/bin/punto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calc-x86_64.elf"),
-    include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/dizionario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/calendario-x86_64.elf"),
-    include_bytes!("../../../apps/bin/contatti-x86_64.elf"),
-    include_bytes!("../../../apps/bin/posta-x86_64.elf"),
-    include_bytes!("../../../apps/bin/telefono-x86_64.elf"),
-    include_bytes!("../../../apps/bin/strumenti-iso-x86_64.elf"),
-    include_bytes!("../../../apps/bin/testo-x86_64.elf"),
-    include_bytes!("../../../apps/bin/foto-x86_64.elf"),
-    include_bytes!("../../../apps/bin/musica-x86_64.elf"),
-    include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
-    include_bytes!("../../../apps/bin/studio-x86_64.elf"),
-    include_bytes!("../../../apps/bin/archivi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/scacchi-x86_64.elf"),
-    include_bytes!("../../../apps/bin/carte-x86_64.elf"),
-    include_bytes!("../../../apps/bin/wilkanoid-x86_64.elf"),
-    include_bytes!("../../../apps/bin/pagine-x86_64.elf"),
-    include_bytes!("../../../apps/bin/ottone-x86_64.elf"),
-    include_bytes!("../../../apps/bin/kart-x86_64.elf"),
-    include_bytes!("../../../apps/bin/avventura-x86_64.elf"),
-    include_bytes!("../../../apps/bin/flipper-x86_64.elf"),
-    include_bytes!("../../../apps/bin/taverna-x86_64.elf"),
-    include_bytes!("../../../apps/bin/citta-x86_64.elf"),
+static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 1] = [
+    || haiku_sistema::grande!("../../../apps/bin/punto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calc-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/orologio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/dizionario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/calendario-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/contatti-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/posta-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/telefono-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/strumenti-iso-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/testo-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/foto-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/musica-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/anteprima-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/studio-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/archivi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/scacchi-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/carte-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/wilkanoid-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/pagine-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/ottone-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/kart-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/avventura-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/flipper-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1152,7 +1152,7 @@ fn iso_elf(prog: u8) -> Option<&'static [u8]> {
         TESTO_BIS => TESTO,
         p if p > TESTO_BIS => p - 1,
         p => p,
-    } as usize).copied()
+    } as usize).map(|f| f())
 }
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;

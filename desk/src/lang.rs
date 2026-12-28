@@ -2304,6 +2304,7 @@ const EN: &[(&str, &str)] = &[
     ("la porta del server non è valida", "the server port is not valid"),
     ("larga", "wide"),
     ("leggere i file", "read files"),
+    ("leggere i tuoi contatti", "read your contacts"),
     ("leggero", "light"),
     ("lento", "slow"),
     ("libero", "free"),
