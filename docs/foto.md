@@ -164,7 +164,7 @@ Provata nel sistema avviato (`x86/scripts/test-foto.sh`, `apps/foto`), di giorno
 visore coi comandi nel titolo (Indietro, Preferito, Ritocca, Proprietà, Cestino), frecce ai lati, gesti (di lato cambia,
 in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spostare), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
 
-**Manca, in ordine:** pizzico a due dita; striscia delle vicine nel visore;
+**Manca, in ordine:** striscia delle vicine nel visore;
 scorrimento continuo invece che a righe; scegliere la persona in «Manda a…»; volti raggruppati per persona.
 
 **Miniature su disco (28/12):** le foto di `Pictures` restano sul disco (`desk/src/foto_casa.rs`). In memoria c'è una
@@ -172,6 +172,10 @@ miniatura JPEG di 320 punti; la foto intera si legge solo quando si guarda grand
 in `~/Library/Thumbnails`, dentro la casa cifrata: si fanno una volta, una per giro a computer fermo, e al riavvio non si
 rileggono le foto. Prima se ne caricavano al più 64, tutte decodificate all'accesso; ora fino a 4096. In QEMU, 40 foto:
 primo accesso 373 ms (più le miniature in sottofondo), i successivi 37 ms.
+
+**Pizzico (28/12):** due dita che si allargano o si stringono arrivano alla scrivania come Ctrl e rotella, dal trackpad dei
+MacBook (`usb/src/trackpad.rs`) e dagli schermi a tocco (`desk/src/desk/dita.rs`). Nel visore ingrandisce, in griglia
+non fa niente. Provato in QEMU con Ctrl e rotella e con le prove delle dita; su un trackpad e su uno schermo veri no.
 
 **Molte foto (28/12):** provata con 3000 foto finte in QEMU: si apre, scorre e cerca; l'app ne tiene 4096. Le date prima del 2026
 si vedono col loro anno. I file del sistema però segnano il tempo dal 2026: vale per tutto HaikuOS, non solo per Foto.
