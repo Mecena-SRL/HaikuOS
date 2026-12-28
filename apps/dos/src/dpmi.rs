@@ -58,7 +58,7 @@ impl Pc {
     fn free_total(&self) -> u32 {
         (self.hw.ram.len() as u32).saturating_sub(EXT_AT) - self.dpmi.blocks.iter().map(|b| b.1).sum::<u32>()
     }
-    fn take_ext(&mut self, size: u32) -> Option<u32> {
+    pub(crate) fn take_ext(&mut self, size: u32) -> Option<u32> {
         let size = size.checked_add(0xfff)? & !0xfff;
         let (at, free) = self.gap_ext(size.max(0x1000));
         if free < size.max(0x1000) { return None; }
@@ -203,7 +203,7 @@ impl Pc {
         }
         Some((first * 8) as u16 | 7)
     }
-    fn new_desc(&mut self, base: u32, limit: u32, access: u8, big: bool) -> u16 {
+    pub(crate) fn new_desc(&mut self, base: u32, limit: u32, access: u8, big: bool) -> u16 {
         let sel = self.alloc_desc(1).unwrap_or(0);
         if sel != 0 {
             let at = self.desc(sel);
@@ -227,6 +227,15 @@ impl Pc {
             if self.cpu.load(&mut self.hw, s, sel).is_err() { let _ = self.cpu.load(&mut self.hw, s, 0); }
         }
     }
+
+    /// Una LDT vuota e il processore in modo protetto (lo usa Windows 3.1).
+    pub(crate) fn open_ldt(&mut self) {
+        self.dpmi = Dpmi { bits: 2, ..Dpmi::default() };
+        self.hw.ram[LDT_AT as usize..(LDT_AT + LDT_N * 8) as usize].fill(0);
+        self.cpu.ldt = (LDT_AT, LDT_N * 8);
+        self.cpu.protected = true;
+    }
+    pub(crate) fn base_of(&self, sel: u16) -> u32 { if self.valid(sel) { self.base(sel) } else { 0 } }
 
     /// Il programma a 16 bit chiede il modo protetto (`CALL FAR` al punto dato da INT 2Fh AX=1687h).
     pub(crate) fn enter_protected(&mut self) {

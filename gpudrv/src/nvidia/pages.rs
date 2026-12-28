@@ -43,7 +43,7 @@ const BIGS: u64 = SIGNED + (256 << 10);
 /// buffer. Poi i programmi, che nessuno può riscrivere, e le pile dei loro rami; le Turing tengono i rami nei
 /// registri, e quel posto è di un altro buffer del motore.
 pub const IMAGE: u64 = 10 * MB;
-pub const POOLS: u64 = 18 * MB;
+pub const POOLS: u64 = 16 * MB;
 pub const CODE: u64 = 26 * MB;
 pub const STACKS: u64 = 34 * MB;
 pub const BLOCK: u64 = 38 * MB;

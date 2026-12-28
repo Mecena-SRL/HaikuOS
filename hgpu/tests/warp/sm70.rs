@@ -360,12 +360,12 @@ pub fn decode(code: &[u32], new: bool) -> Vec<Ins> {
     out
 }
 
-/// Un programma per un Turing dalla memoria, come `warp::fetch`.
-pub fn fetch(mut next: impl FnMut() -> [u32; 4]) -> Vec<u32> {
+/// Un programma dalla memoria, come `warp::fetch`.
+pub fn fetch(new: bool, mut next: impl FnMut() -> [u32; 4]) -> Vec<u32> {
     let (mut code, mut far, mut end) = (vec![], 0, None);
     while end.is_none_or(|e| e < far) {
         let (w, at) = (next(), code.len() / 4);
-        let i = read(w.iter().rev().fold(0, |v, w| v << 32 | *w as u128), at, false);
+        let i = read(w.iter().rev().fold(0, |v, w| v << 32 | *w as u128), at, new);
         far = far.max(i.to * matches!(i.name, "bra" | "bssy") as usize);
         end = if i.name == "exit" && i.guard == PT { Some(at) } else { end };
         code.extend(w);

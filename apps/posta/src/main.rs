@@ -84,6 +84,12 @@ fn allega(out: &mut Out, p: &mut Posta, h: u16) {
     p.allega(nome, v[1 + nome.len()..].to_vec());
 }
 
+/// Il file della posta di un account non a vista.
+fn file_di(indirizzo: &str) -> Vec<u8> {
+    let pulito = |c: u8| if c.is_ascii_alphanumeric() || b"@.-_+".contains(&c) { c } else { b'_' };
+    b"posta-".iter().copied().chain(indirizzo.bytes().take(48).map(pulito)).collect()
+}
+
 /// La rete dell'app vista dal cuore: una richiesta `File` per volta, i byte passano dalla memoria dell'app.
 struct Filo<'a>(&'a mut Out);
 
@@ -122,8 +128,15 @@ impl Rete for Filo<'_> {
         self.chiedi(34, k, &[], 0, &[]);
     }
     fn conti(&mut self) -> String {
-        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
-        core::str::from_utf8(&self.0.cmds[..n]).unwrap_or("").into()
+        // A pezzi: coi gettoni di rinnovo gli account sono lunghi.
+        let mut v = Vec::new();
+        while let Some(n) = self.chiedi(41, 0, &[], v.len() as u32, &[]) {
+            v.extend_from_slice(&self.0.cmds[..n]);
+            if n < 4096 || v.len() > 64 << 10 {
+                break;
+            }
+        }
+        core::str::from_utf8(&v).unwrap_or("").into()
     }
     fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool {
         // Nomi lunghi: si tiene la coda, con l'estensione.
@@ -185,6 +198,16 @@ extern "C" fn vai() -> ! {
         if core::mem::take(&mut p.scegli_file) {
             // Il file lo sceglie l'utente in un menu del sistema; arriva poi col tasto `K_OPEN`.
             Filo(out).chiedi(43, 0, &[], 0, &[]);
+        }
+        if let Some((c, firma)) = p.cambio.take() {
+            // Ogni account ha il suo file; `FILE` è quello dell'account a vista.
+            if let Some(prima) = &p.conto {
+                save(out, &file_di(&prima.indirizzo), &p.save());
+            }
+            let salvato = load(out, &file_di(&c.indirizzo));
+            p.cambia(c, firma, core::str::from_utf8(&salvato).unwrap_or(""));
+            save(out, FILE, &p.save());
+            redraw = true;
         }
         if core::mem::take(&mut p.uscite_nuove) {
             save(out, USCITE, &p.salva_uscite());
