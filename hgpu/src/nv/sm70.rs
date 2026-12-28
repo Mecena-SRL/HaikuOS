@@ -399,9 +399,10 @@ impl Chip for New {
             Op::BreakIf(_) | Op::NextIf(_) => {
                 let quit = matches!(op, Op::BreakIf(_));
                 let Some(at) = w.chip.open.iter().rposition(|o| o.top.is_some()) else { return };
-                // Chi salta non arriva più agli incontri che si lascia dietro.
+                // Chi salta non arriva più agli incontri che si lascia dietro. Prima quelli più dentro: chi aspettava
+                // in uno più fuori riparte, e i registri di quelli dentro li usa di nuovo.
                 let turn = w.chip.open[at].turn.filter(|_| quit);
-                let left: Vec<u8> = w.chip.open[at + 1..].iter().map(|o| o.meet).chain([turn]).flatten().map(|m| m.1).collect();
+                let left: Vec<u8> = w.chip.open[at + 1..].iter().rev().map(|o| o.meet).chain([turn]).flatten().map(|m| m.1).collect();
                 for b in left {
                     w.raw(BREAK | to(b) | (FLAG as u128) << 87, Stop, &[], &[PRED + FLAG as usize]);
                     w.hold = 1;
