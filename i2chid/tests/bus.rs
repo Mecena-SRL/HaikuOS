@@ -474,8 +474,17 @@ fn schermo_a_tocco() {
     t.run(40);
     c.borrow_mut().queue.push_back(touch(&[], false));
     t.run(40);
-    let v: Vec<_> = t.out.iter().map(|e| if let Event::Touch(s) = e { (s.x, s.y, s.buttons) } else { panic!("{e:?}") }).collect();
-    assert_eq!(v, [(32767, 32767, 0), (32767, 32767, 1), (32767, 32767, 0)]);
+    let v: Vec<_> = t.out.iter().map(|e| if let Event::Touch(s) = e { *s } else { panic!("{e:?}") }).collect();
+    use haiku_touch::Event::{Down, Up};
+    let (id, x, y) = (1, 32767, 32767);
+    assert_eq!(v, [Down { id, x, y }, Up { id, x, y }]);
+    // Il dispositivo riparte con un dito giù: nessun tocco resta a metà.
+    c.borrow_mut().queue.push_back(touch(&[(1, 500, 300)], false));
+    t.run(40);
+    t.out.clear();
+    let out = &mut t.out;
+    t.b.restart(&mut |e| out.push(e));
+    assert_eq!(t.out, [Event::Gone]);
 }
 
 #[test]

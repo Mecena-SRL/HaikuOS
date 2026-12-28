@@ -12,6 +12,10 @@ pub struct Field {
     pub usage_page: u16,
     /// Primo usage dei campi (0 se assente).
     pub usage: u16,
+    /// Gli usage dichiarati uno per uno, al massimo 8: il valore `k` ha quello in posizione `k`. Più di
+    /// uno solo per gli elenchi e i pulsanti in fila: gli altri campi si dividono.
+    pub usages: [u16; 8],
+    pub nusages: u8,
     pub logical_min: i32,
     pub logical_max: i32,
     /// Misura fisica dell'intervallo logico in micrometri (0 se il descrittore non dà una lunghezza).
@@ -26,6 +30,19 @@ pub struct Field {
     pub constant: bool,
     /// Variabile (true): un valore per usage. Array (false): indice di usage.
     pub variable: bool,
+    /// Spostamento (true, come un mouse) o posizione (false, come un tocco).
+    pub relative: bool,
+}
+
+impl Field {
+    /// Usage del valore `k` del campo; se ne sono dichiarati meno, l'ultimo vale per gli altri (HID
+    /// 1.11, 6.2.2.8). 0 se non ne ha.
+    pub fn usage_at(&self, k: u32) -> u16 {
+        match self.nusages {
+            0 => 0,
+            n => self.usages[(k as usize).min(n as usize - 1)],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +204,8 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                         count: if k + 1 == parts { st.count - k } else { 1 },
                         usage_page: st.usage_page,
                         usage: if nusages > 0 { usages[k as usize] } else { first.unwrap_or(0) },
+                        usages: if parts > 1 { [usages[k as usize], 0, 0, 0, 0, 0, 0, 0] } else { usages },
+                        nusages: if parts > 1 { 1 } else { nusages as u8 },
                         logical_min: st.logical_min,
                         logical_max: st.max(),
                         um: st.um(),
@@ -195,10 +214,11 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                         feature: tag == 0xB0,
                         constant: val & 1 != 0,
                         variable: val & 2 != 0,
+                        relative: val & 4 != 0,
                     };
                     n += 1;
                 }
-                (nusages, first) = (0, None);
+                (usages, nusages, first) = ([0; 8], 0, None);
             }
             0xA0 => {
                 // Collection: le usage locali si consumano; quella di primo livello è l'applicazione.

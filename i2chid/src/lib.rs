@@ -20,8 +20,7 @@ use dw::Dw;
 use haiku_hid::Field;
 use haiku_nicdrv::Hw;
 use haiku_touch::pad::Pad;
-use haiku_touch::screen::{Screen, Touch as Spot};
-use haiku_touch::{Assembler, Frame, Kind, Layout};
+use haiku_touch::{Assembler, Frame, Kind, Layout, Tracker, MAX_EVENTS};
 use haiku_usb::hid::{self, KbdLayout, MouseLayout};
 
 /// `_DSM` che dà l'indirizzo del descrittore: revisione 1, funzione 1.
@@ -61,8 +60,10 @@ pub enum Event {
     Mouse([u8; 4]),
     /// Modificatori, riservato, sei tasti.
     Keys([u8; 8]),
-    /// Schermo a tocco: posizione assoluta, pulsanti, rotella.
-    Touch(Spot),
+    /// Dita su uno schermo, da 0 a 65535 nei due versi. I gesti li fa chi legge.
+    Touch(haiku_touch::Event),
+    /// Lo schermo riparte o se n'è andato: le dita non fanno più niente.
+    Gone,
 }
 
 /// Il descrittore HID (30 byte).
@@ -125,31 +126,48 @@ struct Touch {
 /// Le dita muovono il puntatore, o toccano lo schermo.
 enum Use {
     Pad(Pad),
-    Screen(Screen),
+    Screen(Tracker),
 }
 
 impl Touch {
     fn new(l: Layout) -> Touch {
         let screen = l.kind == Some(Kind::TouchScreen);
-        Touch { how: if screen { Use::Screen(Screen::new()) } else { Use::Pad(Pad::new(&l)) }, join: Assembler::new(), l }
+        Touch { how: if screen { Use::Screen(Tracker::new()) } else { Use::Pad(Pad::new(&l)) }, join: Assembler::new(), l }
     }
     fn frame(&mut self, f: &Frame, now: u64, out: &mut dyn FnMut(Event)) {
         match &mut self.how {
             Use::Pad(p) => p.frame(f, now, &mut |r| out(Event::Mouse(r))),
-            Use::Screen(s) => s.frame(&self.l, f, now, &mut |t| out(Event::Touch(t))),
+            Use::Screen(t) => {
+                use haiku_touch::Event::{self as Finger, Down, Move, Up};
+                let mut e = [Finger::Up { id: 0, x: 0, y: 0 }; MAX_EVENTS];
+                let n = t.update(f, &mut e);
+                let at = |x, y| (self.l.norm_x(x) as i32, self.l.norm_y(y) as i32);
+                for e in &e[..n] {
+                    out(Event::Touch(match *e {
+                        Down { id, x, y } => Down { id, x: at(x, y).0, y: at(x, y).1 },
+                        Move { id, x, y } => Move { id, x: at(x, y).0, y: at(x, y).1 },
+                        Up { id, x, y } => Up { id, x: at(x, y).0, y: at(x, y).1 },
+                    }));
+                }
+            }
         }
     }
     fn tick(&mut self, now: u64, out: &mut dyn FnMut(Event)) {
         match &mut self.how {
             Use::Pad(p) => p.tick(now, &mut |r| out(Event::Mouse(r))),
-            Use::Screen(s) => s.tick(now, &mut |t| out(Event::Touch(t))),
+            Use::Screen(_) => {}
         }
     }
     fn release(&mut self, out: &mut dyn FnMut(Event)) {
         self.join = Assembler::new();
         match &mut self.how {
             Use::Pad(p) => p.release(&mut |r| out(Event::Mouse(r))),
-            Use::Screen(s) => s.release(&mut |t| out(Event::Touch(t))),
+            Use::Screen(t) => {
+                if t.down() {
+                    *t = Tracker::new();
+                    out(Event::Gone);
+                }
+            }
         }
     }
     fn down(&self) -> bool {

@@ -6,7 +6,6 @@
 //!
 //! Provata in QEMU solo la ricerca (scripts/test-touchpad.sh): nessun emulatore del controller su
 //! x86. Hardware reale: **da verificare**.
-use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,7 +15,8 @@ use haiku_i2chid::dw::{lpss, Dw, POLICY};
 use haiku_i2chid::{ids, skip, Bus, Dev, Event, Role, CID, DSM};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, W};
-use haiku_touch::screen::Touch;
+use haiku_desk::input::Dito;
+use haiku_touch::Event as Finger;
 
 use crate::blkdev::{window, Mmio};
 use crate::console::puts;
@@ -58,8 +58,6 @@ struct Ctl {
 }
 
 static mut CTLS: Vec<Ctl> = Vec::new();
-/// Tocchi sullo schermo che la scrivania non ha ancora letto.
-static mut SPOTS: VecDeque<Touch> = VecDeque::new();
 
 fn ctls() -> &'static mut Vec<Ctl> {
     // SAFETY: solo il core 0, dall'avvio e dal giro dell'ingresso, che non rientrano.
@@ -190,21 +188,13 @@ fn give(e: Event) {
     match e {
         Event::Mouse(r) => usbhid::feed(true, &r),
         Event::Keys(k) => usbhid::feed(false, &k),
-        Event::Touch(t) => {
-            // SAFETY: come in `ctls`. Se nessuno legge (giochi a schermo intero) non cresce.
-            let q = unsafe { &mut *core::ptr::addr_of_mut!(SPOTS) };
-            if q.len() >= 256 {
-                q.clear();
-            }
-            q.push_back(t);
-        }
+        Event::Touch(t) => usbhid::tocca(match t {
+            Finger::Down { id, x, y } => Dito::Giu(id, x as u16, y as u16),
+            Finger::Move { id, x, y } => Dito::Muovi(id, x as u16, y as u16),
+            Finger::Up { id, .. } => Dito::Su(id),
+        }),
+        Event::Gone => usbhid::tocca(Dito::Via),
     }
-}
-
-/// Prossimo tocco sullo schermo.
-pub fn touched() -> Option<Touch> {
-    // SAFETY: come in `ctls`.
-    unsafe { (*core::ptr::addr_of_mut!(SPOTS)).pop_front() }
 }
 
 pub fn poll() {
