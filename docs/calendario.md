@@ -27,8 +27,9 @@ sistema (col permesso dei contatti, sola lettura) · «Esporta in Documenti» (`
 su un altro giorno o ora (di una serie si sposta solo quello; Ctrl+Z) · calendari nuovi e rinominati (quelli di qui).
 
 ## Manca
-Google e Outlook (vogliono l'accesso OAuth: lo fa la Posta una volta per tutti, poi si aggancia qui) · rete su
-ARM64 (non c'è ancora nel sistema).
+Outlook: non parla CalDAV, serve un secondo scambio (Microsoft Graph) con un accesso a parte (`haiku_account::oauth`,
+scope del calendario; la registrazione `CLIENT_MICROSOFT` è ancora vuota) · Google: serve l'accesso dal browser, non
+ancora scritto · rete su ARM64 (non c'è ancora nel sistema).
 
 ## Scelto di non fare
 Eventi di esempio nel sistema vero (avviserebbero e andrebbero sul server) · «Questo e i successivi» ·

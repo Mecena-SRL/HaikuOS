@@ -35,9 +35,16 @@ impl Rete<'_> {
     pub fn chiudi(&mut self, k: usize) {
         self.chiedi(34, k, &[], 0, &[]);
     }
+    /// L'elenco può passare i 4 KB (i gettoni OAuth sono lunghi): si legge a pezzi.
     pub fn conti(&mut self) -> String {
-        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
-        core::str::from_utf8(&self.0[..n]).unwrap_or("").into()
+        let mut v = alloc::vec::Vec::new();
+        loop {
+            let n = self.chiedi(41, 0, &[], v.len() as u32, &[]).unwrap_or(0);
+            v.extend_from_slice(&self.0[..n]);
+            if n < 4096 {
+                return String::from_utf8(v).unwrap_or_default();
+            }
+        }
     }
     pub fn salva_conto(&mut self, indirizzo: &str, dati: &str) -> bool {
         self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes()).is_some()
