@@ -6,7 +6,8 @@ publish = false
 description = "Moviola, il programma (docs/moviola.md). Non sa dove gira: file, suono, orologio e finestra li dà il guscio."
 
 [dependencies]
-haiku-desk = { path = "../../desk", default-features = false, features = ["snella"] }
+desk = { package = "haiku-desk", path = "../../desk", default-features = false, features = ["snella"] }
+hdraw = { path = "../../hdraw" }
 haiku-moviola = { path = "../../moviola" }
 haiku-scambio = { path = "../../scambio" }
 prisma = { path = "../../prisma" }

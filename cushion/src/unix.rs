@@ -198,19 +198,22 @@ impl Session {
 
     /// I descrittori allegati a un messaggio in partenza (`msg_control` ad `a`, lungo `n`).
     pub(crate) fn attached(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<Rc<RefCell<Open>>>, i64> {
-        let b = if a == 0 { Vec::new() } else { self.m(t)?.get(a, n.min(4096))? };
+        let m = self.m(t)?;
+        // Ogni allegato comincia con quanto è lungo (un `long`) e due numeri che dicono cos'è.
+        let l = m.long() as usize;
+        let b = if a == 0 { Vec::new() } else { m.get(a, n.min(4096))? };
         let (mut v, mut i) = (Vec::new(), 0);
-        while i + 16 <= b.len() {
-            let n = le(&b, i, 8) as usize;
-            if n < 16 || n > b.len() - i {
+        while i + l + 8 <= b.len() {
+            let n = le(&b, i, l) as usize;
+            if n < l + 8 || n > b.len() - i {
                 return Err(EINVAL);
             }
-            if le(&b, i + 8, 8) == 1 << 32 | 1 {
-                for fd in b[i + 16..i + n].chunks_exact(4) {
+            if le(&b, i + l, 8) == 1 << 32 | 1 {
+                for fd in b[i + l + 8..i + n].chunks_exact(4) {
                     v.push(self.open_of(t, le(fd, 0, 4))?);
                 }
             }
-            i += n.next_multiple_of(8);
+            i += n.next_multiple_of(l);
         }
         Ok(v)
     }
@@ -232,17 +235,18 @@ impl Session {
 
     /// Quelli arrivati, dopo chi li manda, scritti in `msg_control`: quanto ne è pieno.
     pub(crate) fn detach(&mut self, t: usize, fd: u64, a: u64, n: u64, cloexec: bool) -> Result<u64, Halt> {
-        let (mut b, mut v) = (Vec::new(), Vec::new());
+        let (mut b, mut v, l) = (Vec::new(), Vec::new(), self.m(t)?.long());
+        let head = l + 8;
         if let Obj::Pipe(Some(End(p, _)), _) = &self.open_of(t, fd)?.borrow().obj {
             let mut p = p.borrow_mut();
-            if p.pass && n >= 32 {
-                b = pack(&[(28, 8), (1, 4), (2, 4), (p.who as u64, 4), (UID, 4), (UID, 4), (0, 4)]);
+            if p.pass && n >= (head + 12).next_multiple_of(l) {
+                b = pack(&[(head + 12, l as usize), (1, 4), (2, 4), (p.who as u64, 4), (UID, 4), (UID, 4), (0, l as usize - 4)]);
             }
-            let k = p.fds.iter().take_while(|f| f.0[0] < p.got).count().min(n.saturating_sub(16 + b.len() as u64) as usize / 4);
+            let k = p.fds.iter().take_while(|f| f.0[0] < p.got).count().min(n.saturating_sub(head + b.len() as u64) as usize / 4);
             v.extend(p.fds.drain(..if a == 0 { 0 } else { k }).map(|f| f.1));
         }
         if !v.is_empty() {
-            b.extend(pack(&[(16 + 4 * v.len() as u64, 8), (1, 4), (1, 4)]));
+            b.extend(pack(&[(head + 4 * v.len() as u64, l as usize), (1, 4), (1, 4)]));
         }
         for o in v {
             b.extend((self.put_fd(t, o, cloexec, 0)? as u32).to_le_bytes());

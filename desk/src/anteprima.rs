@@ -11,6 +11,9 @@ use haiku_testo::draw::{R_ALLARME, R_NUOVA, R_PRESA, R_RITRATTO, R_SCELTA, R_STE
 
 /// Le iniziali di `nome` (o `volto`) in un tondo del suo colore, sempre lo stesso.
 pub fn ritratto(p: &mut Painter, ic: Option<&mut Icons>, q: Rect, nome: &str, volto: Option<Sym>, th: &Theme) {
+    if let (None, Some(f)) = (volto, crate::rubrica_dati::foto(nome)) {
+        return p.image(f, q, q.w / 2);
+    }
     let ini: String = nome.split_whitespace().filter_map(|w| w.chars().next().filter(|c| c.is_alphanumeric())).take(1 + (q.w >= 20) as usize).flat_map(char::to_uppercase).collect();
     if let Some(s) = volto.or(ini.is_empty().then_some(Sym::User)) {
         p.circle(q.cx(), q.cy(), q.w / 2, th.sel_soft);

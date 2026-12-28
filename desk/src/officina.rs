@@ -153,9 +153,9 @@ impl Drop for Banco {
     }
 }
 
-/// L'id di un pacchetto Ubuntu, dopo `linux.`: come lo fa `apps/officina`.
+/// L'id di un pacchetto Ubuntu, dopo `linux.`: come lo fa `apps/officina`. A 32 bit (`xfig:i386`) è lo stesso.
 pub fn id(nome: &str) -> String {
-    nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
+    nome.trim_end_matches(":i386").chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
 /// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di un programma per

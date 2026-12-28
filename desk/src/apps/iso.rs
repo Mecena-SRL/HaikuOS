@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 27] = [
+pub const PROGS: [Prog; 28] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -59,10 +59,14 @@ pub const PROGS: [Prog; 27] = [
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
     Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
+    // Il DOS (`apps/dos-finestra`): si apre con il file da eseguire.
+    Prog { title: "DOS", w: 800, h: 600, kind: AppKind::Dos, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
-pub const RAPIDA: u8 = 26;
+/// Il DOS in finestra.
+pub const DOS: u8 = 26;
+pub const RAPIDA: u8 = 27;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -730,6 +734,33 @@ impl Iso {
                 }
             };
             return Some(alloc::vec![r]);
+        }
+        if op == 62 {
+            // Foto di una persona (solo Contatti): `h` = il file da cui prenderla, o a pezzi (`off` = byte in
+            // tutto, 0 = via); `off` = MAX: il nome nuovo di chi si chiamava come il pezzo.
+            if self.info().kind != AppKind::Contacts {
+                return None;
+            }
+            let nome = name?;
+            let pezzo = d.get(1 + nome.len()..)?;
+            if off == u32::MAX {
+                crate::rubrica_dati::rinomina_foto(core::str::from_utf8(pezzo).ok()?, nome);
+                return Some(alloc::vec::Vec::new());
+            }
+            let dati = if h != 0 {
+                let f = *self.files.get(h as usize - 1).filter(|&&f| cx.fs.exists(f))?;
+                crate::importa::jpeg_of(cx.fs, f)?.1
+            } else {
+                if off > 4 << 20 {
+                    return None;
+                }
+                self.allegato.extend_from_slice(pezzo);
+                if self.allegato.len() < off as usize {
+                    return Some(alloc::vec::Vec::new());
+                }
+                core::mem::take(&mut self.allegato)
+            };
+            return crate::rubrica_dati::metti_foto(nome, &dati).then(alloc::vec::Vec::new);
         }
         if matches!(op, 60 | 61) {
             // Rubrica di sistema (docs/contatti.md): 60 la legge (`off`), col permesso dato dalla persona;
