@@ -2,6 +2,7 @@
 use super::entropy::{Cabac, Vlcs};
 use super::syntax::{Bits, Pps, SliceHeader, SliceType, Sps, ZIGZAG4};
 use super::tab::*;
+use crate::mem::Free;
 use crate::{Error, Result};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use hvideo::Hand;
@@ -127,13 +128,14 @@ pub struct Reader<'a> {
     /// Primo macroblocco che può ancora arrivare.
     next: usize,
     pub decoded: usize,
+    mem: Free,
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(mbw: usize, out: &'a [Hand<Row>], mut free: Vec<Row>) -> Reader<'a> {
+    pub fn new(mbw: usize, out: &'a [Hand<Row>], mut free: Vec<Row>, mem: Free) -> Reader<'a> {
         let mut row = free.pop().unwrap_or_default();
         row.clear(mbw);
-        Reader { mbw, mbh: out.len(), out, free, row, r: 0, next: 0, decoded: 0 }
+        Reader { mbw, mbh: out.len(), out, free, row, r: 0, next: 0, decoded: 0, mem }
     }
 
     /// Passa alla riga `r`, consegnando quelle prima; `mbh` = finito.
@@ -756,6 +758,7 @@ impl<'a, 'b> Slice<'a, 'b> {
     }
 
     pub fn decode_mb(&mut self, addr: usize) -> Result<()> {
+        self.cur.mem.grow(&self.cur.row.coef, 384)?;
         self.new_mb(addr);
         let kind = self.hdr.kind;
         let t = self.rd_mb_type()?;

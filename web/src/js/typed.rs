@@ -120,13 +120,13 @@ impl Interp {
         self.alloc(Obj::new(Some(proto), Kind::View(View { buf, ty, off: 0, len }), EXOTIC)).into()
     }
     /// I byte di un buffer o di una vista.
-    pub fn bytes_of(&self, v: &Value) -> Option<Vec<u8>> {
+    pub fn bytes_of(&self, v: &Value) -> Option<&[u8]> {
         let ob = &self.heap[v.obj()?];
         match &ob.kind {
-            Kind::Buf(b) => b.clone(),
+            Kind::Buf(b) => b.as_deref(),
             Kind::View(w) | Kind::Data(w) => {
                 let n = if let Kind::View(_) = ob.kind { TYPES[w.ty as usize].1 } else { 1 };
-                self.buf(w.buf)?.get(w.off..w.off + w.len * n).map(|b| b.to_vec())
+                self.buf(w.buf)?.get(w.off..w.off + w.len * n)
             }
             _ => None,
         }
@@ -231,13 +231,13 @@ fn abstract_ctor(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
 }
 fn new_typed<const T: u8>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let (name, size) = TYPES[T as usize];
-    let Some(nt) = it.nt else { return it.fail("TypeError", &format!("Constructor {name}Array requires 'new'")) };
+    let Some(nt) = it.nt else { return it.fail("TypeError", &brief!("Constructor {name}Array requires 'new'")) };
     let src = arg(a, 0);
     let proto = |it: &mut Interp| it.proto_or(nt, it.typed_protos[T as usize]);
     let make = |it: &mut Interp, p: O, buf: O, off: usize, len: usize| Value::Obj(it.alloc(Obj::new(Some(p), Kind::View(View { buf, ty: T, off, len }), EXOTIC)));
     let fresh = |it: &mut Interp, p: O, n: usize| -> Result<(Value, View), Value> {
         if n > MAX / size {
-            return it.fail("RangeError", &format!("Invalid typed array length: {n}"));
+            return it.fail("RangeError", &brief!("Invalid typed array length: {n}"));
         }
         let b = it.zeros(n * size)?;
         let buf = it.new_buf(b);
@@ -253,15 +253,15 @@ fn new_typed<const T: u8>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         Kind::Buf(_) => {
             let off = index(it, arg(a, 1))?;
             if off % size != 0 {
-                return it.fail("RangeError", &format!("start offset of {name}Array should be a multiple of {size}"));
+                return it.fail("RangeError", &brief!("start offset of {name}Array should be a multiple of {size}"));
             }
             let len = if arg(a, 2).is_undef() { None } else { Some(index(it, arg(a, 2))?) };
             let Some(n) = it.buf(*o).map(Vec::len) else { return detached(it) };
             let len = match len {
-                None if n % size != 0 => return it.fail("RangeError", &format!("byte length of {name}Array should be a multiple of {size}")),
-                None if off > n => return it.fail("RangeError", &format!("Start offset {off} is outside the bounds of the buffer")),
+                None if n % size != 0 => return it.fail("RangeError", &brief!("byte length of {name}Array should be a multiple of {size}")),
+                None if off > n => return it.fail("RangeError", &brief!("Start offset {off} is outside the bounds of the buffer")),
                 None => (n - off) / size,
-                Some(l) if l.saturating_mul(size).saturating_add(off) > n => return it.fail("RangeError", &format!("Invalid typed array length: {l}")),
+                Some(l) if l.saturating_mul(size).saturating_add(off) > n => return it.fail("RangeError", &brief!("Invalid typed array length: {l}")),
                 Some(l) => l,
             };
             Ok(make(it, p, *o, off, len))
@@ -314,6 +314,13 @@ fn copy(it: &mut Interp, from: &View, to: &View, at: usize) {
     }
     // il buffer d'arrivo esce un momento dal mucchio: così si legge dall'altro senza copie
     let mut b = core::mem::take(b);
+    if from.buf == to.buf && same {
+        if z.end <= b.len() {
+            b.copy_within(z, d.start);
+        }
+        it.heap[to.buf].kind = Kind::Buf(Some(b));
+        return;
+    }
     let own = if from.buf == to.buf { b.get(z.clone()).map(|b| b.to_vec()) } else { None };
     if let Some(src) = own.as_deref().or_else(|| it.buf(from.buf)?.get(z)) {
         if same {
@@ -446,32 +453,13 @@ fn includes(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     Ok(seek(it, t, a, false, true)?.is_some().into())
 }
 fn join(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
-    let (_, w) = this(it, t)?;
+    let (o, w) = this(it, t)?;
     let sep = if arg(a, 0).is_undef() { ",".into() } else { it.to_str(arg(a, 0))? };
-    let mut s = String::new();
-    for i in 0..w.len {
-        if i > 0 {
-            s.push_str(sep.as_str());
-        }
-        if let Some(v) = it.view_get(&w, i) {
-            s.push_str(it.to_str(&v)?.as_str());
-        }
-    }
-    Ok(s.into())
+    array::join_with(it, o, w.len, &sep, false)
 }
 fn to_locale_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
-    let (_, w) = this(it, t)?;
-    let mut s = String::new();
-    for i in 0..w.len {
-        if i > 0 {
-            s.push(',');
-        }
-        if let Some(v) = it.view_get(&w, i) {
-            let v = it.invoke(&v, "toLocaleString", &[])?;
-            s.push_str(it.to_str(&v)?.as_str());
-        }
-    }
-    Ok(s.into())
+    let (o, w) = this(it, t)?;
+    array::join_with(it, o, w.len, &",".into(), true)
 }
 fn set(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let to = view(it, t)?;
@@ -492,6 +480,9 @@ fn set(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
         if at + n as f64 > to.len as f64 {
             return it.fail("RangeError", "offset is out of bounds");
         }
+        if w.buf == to.buf {
+            it.room(w.len * TYPES[w.ty as usize].1, "Array buffer allocation failed")?;
+        }
         copy(it, &w, &to, at as usize);
         return Ok(Value::Undef);
     }
@@ -501,6 +492,7 @@ fn set(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
         return it.fail("RangeError", "offset is out of bounds");
     }
     for i in 0..n {
+        it.tick()?;
         let v = it.get_k(o, &Key::I(i as u32), &o.into())?;
         let v = it.elem(to.ty, &v)?;
         it.view_put(&to, at as usize + i, &v);
@@ -608,11 +600,11 @@ fn new_data(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let off = index(it, arg(a, 1))?;
     let Some(n) = it.buf(buf).map(Vec::len) else { return detached(it) };
     if off > n {
-        return it.fail("RangeError", &format!("Start offset {off} is outside the bounds of the buffer"));
+        return it.fail("RangeError", &brief!("Start offset {off} is outside the bounds of the buffer"));
     }
     let len = if arg(a, 2).is_undef() { n - off } else { index(it, arg(a, 2))? };
     if off.saturating_add(len) > n {
-        return it.fail("RangeError", &format!("Invalid DataView length {len}"));
+        return it.fail("RangeError", &brief!("Invalid DataView length {len}"));
     }
     let p = it.proto_from(nt, |p| p.dataview)?;
     if it.buf(buf).is_none() {

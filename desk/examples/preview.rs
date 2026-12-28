@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u16);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u32);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,
@@ -1055,6 +1055,18 @@ fn main() {
         go(&mut d, 2, 3);
         for _ in 0..3 { d.key(Key::Down, shift); }
         d.key(Key::Char('d'), ctrl);
+        // Formati dalla barra: intestazione e totale in grassetto con un fondo, i soldi in euro, un secondo foglio.
+        go(&mut d, 1, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.key(Key::Char('b'), ctrl);
+        d.menu_action(1270);
+        d.key(Key::PgDn, Mods { alt: true, ..Mods::NONE });
+        d.key(Key::PgUp, Mods { alt: true, ..Mods::NONE });
+        for col in [1, 3] {
+            go(&mut d, 2, col);
+            for _ in 0..4 { d.key(Key::Down, shift); }
+            d.menu_action(1237);
+        }
         // I costi scelti: nella riga in fondo somma, media e conteggio.
         go(&mut d, 2, 1);
         for _ in 0..3 { d.key(Key::Down, shift); }
@@ -1067,7 +1079,37 @@ fn main() {
         type_in(&mut d, "rip");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "griglia_cerca");
-        sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
+        // Un grafico dai costi scelti, poi a torta.
+        d.key(Key::Esc, Mods::NONE);
+        go(&mut d, 1, 0);
+        for _ in 0..4 { d.key(Key::Down, shift); }
+        d.key(Key::Right, shift);
+        d.menu_action(1280);
+        shot(&mut d, &dir, "griglia_grafico");
+        d.menu_action(1283);
+        shot(&mut d, &dir, "griglia_torta");
+        d.menu_action(1280);
+        d.tick(d.now + 1600);
+        d.settle();
+        sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
+        d.menu_action(1284);
+        // Barre nel costo, scala di colori nei giorni, filtro sui titoli e il titolo unito.
+        go(&mut d, 2, 1);
+        d.menu_action(1295);
+        go(&mut d, 2, 2);
+        d.menu_action(1294);
+        go(&mut d, 1, 0);
+        d.menu_action(1286);
+        go(&mut d, 0, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.menu_action(1287);
+        go(&mut d, 3, 1);
+        shot(&mut d, &dir, "griglia_colori");
+        go(&mut d, 1, 0);
+        if let Some((x, y)) = d.frame_of(id).map(|f| (f.x, f.y)) {
+            d.click(x + 183, y + 132);
+        }
+        shot(&mut d, &dir, "griglia_filtro");
     }
     if want("lente") {
         // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
@@ -1280,8 +1322,90 @@ fn main() {
         d.key(Key::End, ctrl);
         shot(&mut d, &dir, "scena");
         sample(&d, &dir, "Senza titolo.pptx", "Scena-demo.pptx");
-        let r = d.head_view(id).into_iter().find(|r| r.1 == "Ordine").expect("Ordine nell'intestazione").0;
-        d.click(r.cx(), r.cy());
+        // La prima: la foto dalla finestra di File, poi forme e una casella di testo.
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        let voce = |d: &mut Desk, t: &str| {
+            let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").expect("Inserisci nell'intestazione").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+            let r = d.menu_view().into_iter().find(|r| r.1 == t).expect("voce di Inserisci").0;
+            d.click(r.cx(), r.cy());
+            d.settle();
+        };
+        for (t, frecce) in [("Ellisse", [-10, 4]), ("Freccia", [2, 4]), ("Angoli tondi", [9, 3])] {
+            voce(&mut d, t);
+            for _ in 0..i32::abs(frecce[0]) {
+                d.key(if frecce[0] < 0 { Key::Left } else { Key::Right }, Mods { shift: true, ..Mods::NONE });
+            }
+            for _ in 0..frecce[1] {
+                d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+            }
+        }
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "Da qui si parte");
+        shot(&mut d, &dir, "scena_forme");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        voce(&mut d, "Immagine…");
+        shot(&mut d, &dir, "scena_scegli");
+        d.click(620, 320);
+        d.settle();
+        d.click(925, 229);
+        d.settle();
+        shot(&mut d, &dir, "scena_immagine");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Grafico a colonne");
+        for _ in 0..3 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "scena_grafico");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "scena_grafico_dati");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Tabella");
+        for (k, c) in ["Forma", "Schermo", "Quando", "Scrivania", "1280 × 800", "oggi", "Telefono", "360 × 780", "oggi"].into_iter().enumerate() {
+            if k > 0 { d.key(Key::Tab, Mods::NONE); }
+            type_in(&mut d, c);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        for _ in 0..4 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        // Nel titolo: corsivo e più grande.
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Char('i'), ctrl);
+        d.key(Key::Char('+'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "scena_tabella");
+        d.key(Key::Char('s'), ctrl);
+        d.settle();
+        sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
+        // PDF con le note (1346), poi senza (1317): si disegnano al giro dopo.
+        for (id, nome, out) in [(1346, "Senza titolo.pdf", "Scena-note.pdf"), (1317, "Senza titolo 2.pdf", "Scena.pdf")] {
+            d.menu_action(id);
+            shot(&mut d, &dir, "scena_pdf");
+            sample(&d, &dir, nome, out);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        let r = d.head_view(id).into_iter().find(|r| r.1 == "Inserisci").unwrap().0;
+        d.right(r.cx() - 500, r.cy() + 150);
+        // Sullo stretto non ci sono miniature: l'Ordine sta nel menu Vista.
+        match d.menu_view().into_iter().find(|r| r.1 == "Ordine diapositive") {
+            Some(r) => d.click(r.0.cx(), r.0.cy()),
+            None => d.key(Key::Esc, Mods::NONE),
+        }
         shot(&mut d, &dir, "scena_ordine");
         d.key(Key::Home, Mods::NONE);
         d.key(Key::Enter, Mods::NONE);
@@ -1763,13 +1887,47 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
-    if want("diapason") {
+    if want("diapason") || want("diapason_accordi") || want("diapason_musicisti") || want("diapason_suono") || want("diapason_semplice") || want("diapason_canta") || want("diapason_condividi") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
         struct Scheda(u32, Option<()>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
         // Chi suona dal vivo va avanti insieme al brano.
         std::thread_local!(static VIVA: std::cell::RefCell<Option<Box<dyn haudio::engine::Play>>> = const { std::cell::RefCell::new(None) });
+        // Chi canta nel microfono: frasi di due battute, a sillabe, a tempo col brano.
+        std::thread_local!(static ORA: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        struct Cantante(u64, u64);
+        impl haiku_desk::suono::Voce for Cantante {
+            fn posto(&self) -> usize {
+                0
+            }
+            fn scrivi(&mut self, _: &[i32]) {}
+            fn ms(&mut self) -> u32 {
+                0
+            }
+            fn vai(&mut self, _: u32) {}
+            fn suona(&mut self, _: bool) {}
+            fn vuota(&self) -> bool {
+                false
+            }
+            fn raccogli(&mut self, q31: &mut Vec<i32>) -> Option<(u64, u32)> {
+                let ora = ORA.get() as u64 * 48;
+                self.0 = self.0.min(ora);
+                q31.extend((self.0..ora).flat_map(|f| {
+                    let t = f as f32 / 48000.0;
+                    let (frase, s) = ((t / 5.1) as u32, t * 3.1);
+                    let caso = |n: u32| (n.wrapping_mul(2654435761) >> 20) as f32 / 4096.0;
+                    let (n, dentro) = (s as u32, s.fract());
+                    let canta = t % 5.1 < 3.2 + 1.6 * caso(frase) && caso(n + 7) > 0.12;
+                    let onda = (dentro * 9.0).min(1.0) * (1.0 - dentro).powf(0.6) * (0.25 + 0.6 * caso(n)) * (1.0 + 0.15 * (t * 34.0).sin());
+                    let x = if canta { onda * (t * 1382.0 * (1.0 + 0.1 * caso(n + 3))).sin() * 0.6 } else { 0.0 } + (caso(f as u32) - 0.5) * 0.002;
+                    [(x * 2147483000.0) as i32; 2]
+                }));
+                self.1 += ora - self.0;
+                self.0 = ora;
+                Some((self.1, 4000))
+            }
+        }
         impl haiku_desk::suono::Voce for Scheda {
             fn nota(&mut self, m: haudio::midi::Msg) {
                 VIVA.with_borrow_mut(|d| d.iter_mut().for_each(|d| d.midi(m)));
@@ -1786,9 +1944,13 @@ fn main() {
             }
             fn vai(&mut self, ms: u32) {
                 (self.0, self.3) = (ms, ms as u64 * 48);
+                ORA.set(ms);
             }
             fn suona(&mut self, si: bool) {
                 self.0 += si as u32 * 40;
+                if self.1.is_some() {
+                    ORA.set(self.0);
+                }
                 // Calcola come farebbe il sistema, 40 millesimi avanti: così gli strumenti si muovono.
                 let mut q = [0; 512];
                 while let Some(f) = self.2.as_mut().filter(|_| si && self.3 < (self.0 as u64 + 40) * 48) {
@@ -1804,6 +1966,7 @@ fn main() {
             }
         }
         haiku_desk::suono::set_apri(|c| Some(Box::new(match c {
+            Cosa::Ascolta(_) => return Some(Box::new(Cantante(0, 0))),
             Cosa::Viva(_, d, _) => {
                 VIVA.set(Some(d));
                 Scheda(0, None, None, 0)
@@ -1826,6 +1989,273 @@ fn main() {
             scrivi: |_, _| false,
         };
         set_disco(&DISCO);
+        // Le registrazioni restano nella memoria di questo programma.
+        use haiku_desk::apps::diapason::nastri::{set_casa, Casa};
+        set_casa(&Casa { lungo: |_| None, leggi: |_, _, _| None, scrivi: |_, _, _, _| true, libera: || 1 << 30 });
+        if want("diapason_accordi") {
+            // Gli accordi: il pannello mentre il ritornello suona, poi La minore provato al posto di Do.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('a'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            let f = d.frame_of(id).unwrap();
+            let bar = |b: i32| f.x + 232 + (f.w - 232 - 237) * b / 42;
+            d.click(bar(13) + 14, f.y + 44 + 32 + 48);
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..120 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_accordi");
+            d.key(Key::Char(' '), Mods::NONE);
+            shot(&mut d, &dir, "diapason_accordi");
+            d.click(bar(16) + 8, f.y + 44 + 32 + 26);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+            let (cx, cy) = (f.r() - 237 - 166, f.b() - 154);
+            d.click(cx - 42, cy - 73);
+            shot(&mut d, &dir, "diapason_accordi_prova");
+        }
+        if want("diapason_suono") {
+            // Lo strumento da suonare: fermo sull'accordo, poi mentre il brano va.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('u'), Mods::NONE);
+            for (t, nome) in ["batteria", "percussioni", "basso", "chitarra", "chitarra2", "pianoforte", "archi"].into_iter().enumerate() {
+                if t > 0 {
+                    d.key(Key::Down, Mods::NONE);
+                }
+                if matches!(t, 1 | 4) {
+                    continue;
+                }
+                shot(&mut d, &dir, &format!("diapason_suono_{nome}"));
+                if t == 3 {
+                    d.key(Key::Char(' '), Mods::NONE);
+                    for _ in 0..90 {
+                        d.settle();
+                    }
+                    shot(&mut d, &dir, "diapason_suono_chitarra_suona");
+                    d.key(Key::Char(' '), Mods::NONE);
+                }
+            }
+        }
+        if want("diapason_semplice") {
+            // Semplice: lo strumento, le note della scala, i giri pronti, chi suona, i passi, mixare.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.cfg.dia_facile = true;
+            d.zoom(id);
+            d.settle();
+            d.key(Key::Char('n'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_semplice_passi");
+            for (giu, tasto, nome) in [(3, 'u', "crea"), (3, 'n', "note"), (0, 'a', "accordi"), (0, 'p', "archi")] {
+                for _ in 0..giu {
+                    d.key(Key::Down, Mods::NONE);
+                }
+                d.key(Key::Char(tasto), Mods::NONE);
+                shot(&mut d, &dir, &format!("diapason_semplice_{nome}"));
+            }
+            d.key(Key::Up, Mods::NONE);
+            shot(&mut d, &dir, "diapason_semplice_musicista");
+            d.key(Key::Char('x'), Mods::NONE);
+            for _ in 0..1200 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_semplice_mixa");
+            // Un carattere: il secondo della colonna a destra.
+            let f = d.frame_of(id).unwrap();
+            d.click(f.r() - 140, f.y + 150);
+            for _ in 0..1200 {
+                d.settle();
+            }
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..500 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_semplice_caldo");
+        }
+        if want("diapason_canta") {
+            // Registra a finestra intera: una voce nuova sulla strofa, due prove, i colori, la terza che nasce.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.cfg.dia_facile = true;
+            d.zoom(id);
+            d.settle();
+            d.menu_action(4747);
+            d.menu_action(4240 + 8);
+            for _ in 0..1200 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_canta_vuota");
+            let f = d.frame_of(id).unwrap();
+            let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+                let t = d.now + 1;
+                d.tick(t);
+            });
+            // La seconda sezione, che gira, e il testo incollato.
+            d.click(f.x + 150 + (f.w - 190) * 5 / 42, f.y + 44 + 62 + 40);
+            d.key(Key::Char('c'), Mods::NONE);
+            d.clip = "Porta via le barche\ne il sale\nresta la mia voce\nsul mare\n\nTorna\nda me\n".into();
+            d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+            shot(&mut d, &dir, "diapason_canta");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 25);
+            snap(&mut d, &dir, "diapason_canta_conta");
+            passi(&mut d, 1450);
+            d.key(Key::Char(' '), Mods::NONE);
+            // L'evidenziatore sulle parole: frasi intere, mezze frasi, i tre colori.
+            shot(&mut d, &dir, "diapason_canta_prove");
+            let (cx, cw, y) = (f.x + 150, f.w - 190, f.y + 44 + 62 + if f.h > 760 { 268 } else { 207 } + 8 + 52 + 46);
+            let pennarello = |d: &mut Desk, k: i32| d.click(f.r() - 40 - 3 * 34 + 34 * k + 16, f.y + 44 + 31);
+            for (k, segni) in [(0, &[(0, 0, 100), (1, 1, 100), (2, 2, 45)][..]), (1, &[(0, 1, 100), (1, 2, 100), (2, 1, 100)]), (2, &[(1, 0, 40), (2, 0, 100), (0, 2, 100), (2, 2, 145)])] {
+                pennarello(&mut d, k);
+                for &(riga, frase, fin) in segni {
+                    shot(&mut d, &dir, "diapason_canta_prove");
+                    let (x, y) = (cx + cw * frase / 4 + 8, y + 62 * riga);
+                    let da = if fin > 100 { 60 } else { 0 };
+                    d.pointer(x + cw / 4 * da / 100, y);
+                    d.event(Event::Button { left: true, right: false, middle: false });
+                    if fin != 100 {
+                        d.pointer(x + cw / 4 * (fin % 100) / 100, y);
+                        d.event(Event::Motion(0, 0));
+                    }
+                    d.event(Event::Button { left: false, right: false, middle: false });
+                }
+            }
+            pennarello(&mut d, 0);
+            d.pointer(f.cx(), y + 62 * 3 + 40);
+            shot(&mut d, &dir, "diapason_canta_prove");
+            snap(&mut d, &dir, "diapason_canta_prove");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 330);
+            d.key(Key::Char('1'), Mods::NONE);
+            passi(&mut d, 20);
+            snap(&mut d, &dir, "diapason_canta");
+            d.key(Key::Char(' '), Mods::NONE);
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            // Una frase riscritta, in Avanzata.
+            d.menu_action(4746);
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            d.click(cx + cw / 4 + 60, y - 72);
+            " e la notte".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+            shot(&mut d, &dir, "diapason_canta_scrive");
+            d.key(Key::Esc, Mods::NONE);
+            // Un pianoforte: la tastiera in fondo.
+            d.menu_action(4753);
+            shot(&mut d, &dir, "diapason_canta_strumento");
+        }
+        if want("diapason_condividi") {
+            // Il brano che esce: una voce registrata, il foglio, le copertine, il titolo, i file che nascono.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            d.cfg.dia_facile = true;
+            let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+                let t = d.now + 1;
+                d.tick(t);
+            });
+            d.menu_action(4747);
+            d.menu_action(4240 + 8);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.key(Key::Char('r'), Mods::NONE);
+            passi(&mut d, 900);
+            d.key(Key::Char(' '), Mods::NONE);
+            d.menu_action(4853);
+            passi(&mut d, 1200);
+            let f = d.frame_of(id).unwrap();
+            let c = (f.cx() - 488 + 24, f.y + 44 + (f.h - 44) / 2 - 260 + 60);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(f.cx() + 100, c.1 + 80);
+            shot(&mut d, &dir, "diapason_condividi");
+            d.click(c.0 + 300, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_copertine");
+            d.click(c.0 + 120, c.1 + 120);
+            d.click(c.0 + 40, c.1 + 346);
+            shot(&mut d, &dir, "diapason_condividi_titolo");
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_titolo_dopo");
+            d.key(Key::Enter, Mods::NONE);
+            passi(&mut d, 20);
+            shot(&mut d, &dir, "diapason_condividi_salva");
+            d.key(Key::Esc, Mods::NONE);
+            shot(&mut d, &dir, "diapason_condividi_mixa");
+            d.cfg.dia_facile = false;
+            d.settle();
+            shot(&mut d, &dir, "diapason_condividi_avanzata");
+            // La consegna: chi mixa, più due parti; poi la fila che lavora, su un disco finto.
+            haiku_desk::apps::diapason::consegna::set_casa(&haiku_desk::apps::diapason::consegna::Casa { c_e: |_| false, scrivi: |_, _, _, _| true, numero: |_| 0, via: |_| {} });
+            d.click(f.x + 195, f.y + 60);
+            shot(&mut d, &dir, "diapason_consegna_vuota");
+            d.menu_action(4854 + 4);
+            shot(&mut d, &dir, "diapason_consegna_vuota");
+            let (w, alto) = (f.w - 237, f.y + 44 + 32);
+            let (primo, ultimo) = ((w / 5).clamp(130, 260), 60);
+            let h = f.h - 44;
+            let da = alto + if h >= 560 { h / 8 + 1 } else { 0 } + 52;
+            let alta = ((h - 32 - h / 8 - 1 - (h * 28 / 100).clamp(130, 270) - 1 - 52) / 5).clamp(20, 62);
+            for (c, r) in [(1, 2), (0, 3), (1, 3), (2, 3)] {
+                d.click(f.x + primo + (w - primo - ultimo) / 5 * c + 60, da + alta * r + alta / 2);
+                shot(&mut d, &dir, "diapason_consegna");
+            }
+            passi(&mut d, 700);
+            shot(&mut d, &dir, "diapason_consegna");
+            d.click(f.r() - 110, f.b() - 35);
+            passi(&mut d, 60);
+            shot(&mut d, &dir, "diapason_consegna_fila");
+            // Il brano finito: prima com'è, poi col carattere aperto, poi mentre suona.
+            d.click(f.x + 100, f.y + 60);
+            passi(&mut d, 900);
+            shot(&mut d, &dir, "diapason_finito_nudo");
+            d.menu_action(4869 + 2);
+            passi(&mut d, 900);
+            shot(&mut d, &dir, "diapason_finito");
+            // Un punto tirato a mano: si vede prima che la misura torni.
+            d.double_click(f.x + 420, f.y + 300);
+            shot(&mut d, &dir, "diapason_finito_mano");
+        }
+        if want("diapason_musicisti") {
+            // Chi suona: la batteria dall'alto col brano che va, poi il basso dato a qualcuno.
+            let mut d = new(21);
+            let id = d.open(AppKind::Diapason, None);
+            d.settle();
+            d.app_of(id).unwrap().modello(1, 0);
+            d.zoom(id);
+            d.settle();
+            let f = d.frame_of(id).unwrap();
+            let bar = |b: i32| f.x + 232 + (f.w - 232 - 237) * b / 42;
+            d.click(bar(13) + 14, f.y + 44 + 32 + 28);
+            d.key(Key::Char('p'), Mods::NONE);
+            shot(&mut d, &dir, "diapason_musicisti");
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..90 {
+                d.settle();
+            }
+            shot(&mut d, &dir, "diapason_musicisti");
+            d.key(Key::Char(' '), Mods::NONE);
+            d.click(f.x + 100, f.y + 44 + 32 + 47 + 66 * 2 + 20);
+            shot(&mut d, &dir, "diapason_musicisti_basso");
+            d.click(f.x + 100, f.b() - 200);
+            shot(&mut d, &dir, "diapason_musicisti_basso");
+        }
+        if !want("diapason") {
+            return;
+        }
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();
@@ -1840,6 +2270,15 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Le linee di volume, con qualche punto messo a mano (dopo la testina, sulle prime corsie).
+        d.key(Key::Char('v'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_linee");
+        for (dx, t, dy) in [(20, 0, -6), (150, 0, -6), (210, 0, 14), (330, 0, 14), (380, 0, -10), (20, 3, 12), (200, 3, -12), (420, 3, -12), (60, 5, 0), (300, 5, 16)] {
+            d.click(x + dx, y + 70 + 66 * t + dy);
+            shot(&mut d, &dir, "diapason_linee");
+        }
+        d.key(Key::Char('v'), Mods::NONE);
+        d.key(Key::Char('v'), Mods::NONE);
         // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
         // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
         d.key(Key::Char('x'), Mods::NONE);
@@ -1932,6 +2371,37 @@ fn main() {
             d.click(x + largo * j + 30, y + 40 + 66 * 7 + 44 * i + 20);
         }
         shot(&mut d, &dir, "diapason_prove");
+        // Una voce nuova sulla strofa: il microfono, la forma d'onda che nasce, tre prove.
+        d.menu_action(4240 + 8);
+        d.key(Key::Char('c'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_voce");
+        let sezione = (f.w - 232 - 237) * 5 / 42;
+        d.click(f.x + 232 + sezione, y - 10);
+        d.key(Key::Char('r'), Mods::NONE);
+        let passi = |d: &mut Desk, n: u32| (0..n).for_each(|_| {
+            let t = d.now + 1;
+            d.tick(t);
+        });
+        passi(&mut d, 1380);
+        snap(&mut d, &dir, "diapason_voce");
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "diapason_voce_prove");
+        // L'evidenziatore: verde, giallo e rosso sui blocchi, poi si rifanno solo le frasi che ne sono senza.
+        let (v, lung) = (y + 66 * 7 + 44, (f.w - 232 - 237) * 2 / 42);
+        for (j, i, k) in [(0, 1, '3'), (1, 0, '2'), (1, 1, '1'), (2, 1, '1'), (2, 0, '1'), (3, 2, '3'), (0, 0, '1')] {
+            d.pointer(x + lung * j + 20, v + 66 + 44 * i + 20);
+            shot(&mut d, &dir, "diapason_colori");
+            d.key(Key::Char(k), Mods::NONE);
+        }
+        d.pointer(x + lung + 20, v + 66 + 44 + 20);
+        shot(&mut d, &dir, "diapason_colori");
+        snap(&mut d, &dir, "diapason_colori");
+        d.menu_action(4256);
+        passi(&mut d, 330);
+        d.key(Key::Char('2'), Mods::NONE);
+        d.settle();
+        snap(&mut d, &dir, "diapason_rifai");
+        d.key(Key::Char(' '), Mods::NONE);
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }
@@ -3473,6 +3943,64 @@ fn main() {
         d.menu_action(haiku_desk::apps::iso::APP_IDS + 994);
         calma(&mut d);
         shot(&mut d, &dir, "commenti_lato");
+        // Sulla cella di Griglia e sulle parole di Scena: a riposo, aperto, mentre si scrive.
+        let mut d = new(12);
+        let docs = d.fs.docs;
+        let commenta = |d: &mut Desk, t: &str| {
+            d.key(Key::Char('m'), nota);
+            calma(d);
+            d.type_text(t);
+        };
+        let conti = "Spese della casa,Costo\nAffitto,650\nLuce,48\nGas,40\nSpesa,310\nTotale,=SUM(B2:B5)\n";
+        let f = d.fs.add(docs, "Casa.csv", Kind::Office(conti.as_bytes().to_vec()), 900, ora);
+        d.open(AppKind::Griglia, Some(f));
+        d.settle();
+        for (giu, destra, t) in [(2, 1, "Bolletta di novembre, manca dicembre."), (2, 0, "Dividiamo in tre?")] {
+            (0..giu).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+            (0..destra).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+            commenta(&mut d, t);
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            calma(&mut d);
+        }
+        d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "commenti_griglia");
+        sample(&d, &dir, "Casa.xlsx", "commenti.xlsx");
+        d.menu_action(1220);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_griglia_aperto");
+        commenta(&mut d, "Arriva a gennaio, la aggiungo io.");
+        shot(&mut d, &dir, "commenti_griglia_scrivi");
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Napoli a passo ridotto");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Un film di famiglia");
+        d.key(Key::Char('m'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("Chi parla");
+        d.key(Key::Enter, Mods::NONE);
+        for t in ["Chi ha girato i rulli", "Chi è stato ripreso", "Chi li ha ritrovati"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Backspace, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        (0..11).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+        (0..8).for_each(|_| _ = d.key(Key::Right, Mods { shift: true, ..Mods::NONE }));
+        commenta(&mut d, "Qui metterei una foto della zia.");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena_aperto");
+        sample(&d, &dir, "Senza titolo.pptx", "commenti.pptx");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena");
     }
     if want("inizio") {
         // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
@@ -3897,6 +4425,42 @@ fn main() {
         shot(&mut d, &dir, "wifi_aereo");
         haiku_desk::wifi::accendi(true);
     }
+    // Impostazioni › Suono con un motore finto: tutto automatico, poi scelto, poi senza schede.
+    if want("suono") {
+        use haiku_desk::porte::{self, Cosa, Motore, Porta};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static FASE: AtomicU32 = AtomicU32::new(0);
+        static MOTORE: Motore = Motore {
+            porte: || {
+                let f = FASE.load(Relaxed);
+                let p = |scheda: &str, numero, cosa, ingresso, collegata, usata| Porta { scheda: scheda.into(), numero, cosa, ingresso, collegata, usata };
+                let v = vec![
+                    p("Intel HDA, Realtek ALC257", 0, Cosa::Altoparlanti, false, true, f == 1),
+                    p("Intel HDA, Realtek ALC257", 1, Cosa::Microfono, true, true, f == 0),
+                    p("WH-1000XM4", 0, Cosa::Bluetooth, false, true, f == 0),
+                    p("WH-1000XM4", 1, Cosa::Bluetooth, true, true, false),
+                    p("Scarlett 2i2 USB", 0, Cosa::Usb, false, true, false),
+                    p("Scarlett 2i2 USB", 1, Cosa::Usb, true, f == 0, false),
+                ];
+                if f == 2 { vec![] } else { v }
+            },
+            scegli: |_, _| {},
+        };
+        porte::set(&MOTORE);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "suono_categorie");
+        let st = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st, haiku_desk::apps::settings::Pane::Sound);
+        shot(&mut d, &dir, "suono_da_solo");
+        porte::load("haikusuono1\n0\t0\tIntel HDA, Realtek ALC257\n1\t1\tScarlett 2i2 USB\n");
+        FASE.store(1, Relaxed);
+        shot(&mut d, &dir, "suono_scelto");
+        FASE.store(2, Relaxed);
+        porte::load("haikusuono1\n");
+        shot(&mut d, &dir, "suono_assente");
+    }
     // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
     if want("bluetooth") {
         use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Radio, Stato};
@@ -3908,9 +4472,9 @@ fn main() {
         static RADIO: Radio = Radio {
             stato: || {
                 let f = FASE.load(Relaxed);
-                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Altro, false, None, false)];
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Suono, false, None, false), d1(7, "Stampante", Cosa::Altro, false, None, false)];
                 let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
-                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1)];
+                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1), d1(3, "Cassa in cucina", Cosa::Suono, false, None, false)];
                 (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
             },
             accendi: |_| {},
@@ -3918,6 +4482,8 @@ fn main() {
             abbina: |_| {},
             rispondi: |_| {},
             dimentica: |_| {},
+            collega: |_| {},
+            tasto: || None,
             chiavi: || vec![],
             cambiate: || false,
             ricorda: |_| {},

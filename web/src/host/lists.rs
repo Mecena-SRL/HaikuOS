@@ -1,6 +1,6 @@
 //! Elenchi che leggono il documento al momento: `NodeList`, `HTMLCollection`, `classList`, `dataset`, `attributes`.
 use super::*;
-use alloc::format;
+use alloc::collections::BTreeSet;
 
 pub struct List {
     pub of: NodeId,
@@ -30,7 +30,7 @@ impl List {
     pub fn new(of: NodeId, pick: Pick, v: Vec<NodeId>) -> List {
         List { of, pick, rev: u32::MAX, v }
     }
-    pub fn mark(&self, h: &mut Host, st: &mut Vec<O>) {
+    pub fn mark(&self, h: &mut Host, st: &mut Marks) {
         match self.pick {
             Pick::Still => self.v.iter().for_each(|n| h.mark_tree(*n, st)),
             _ => h.mark_tree(self.of, st),
@@ -69,15 +69,13 @@ impl List {
     }
 }
 
-/// Le parole di un attributo, senza ripetizioni.
-fn words(v: &str) -> Vec<&str> {
-    let mut out: Vec<&str> = Vec::new();
-    for w in v.split_ascii_whitespace() {
-        if !out.contains(&w) {
-            out.push(w);
-        }
+impl Host {
+    /// Le parole di un attributo, senza ripetizioni.
+    fn words(&self, n: NodeId, a: &str) -> Vec<&str> {
+        let v = self.attr(n, a).filter(|v| self.doc.fits(v.len() * 24)).unwrap_or("");
+        let mut seen = BTreeSet::new();
+        v.split_ascii_whitespace().filter(|w| seen.insert(*w)).collect()
     }
-    out
 }
 /// `dataset.fooBar` ↔ `data-foo-bar`
 fn data_name(k: &str) -> String {
@@ -162,7 +160,7 @@ impl Interp {
                 }
                 self.named_item(o, s.as_str()).map(|n| (self.wrap(n).into(), C))
             }
-            (Ex::Tokens(n, a), Key::I(i)) => self.host.attr(*n, a).and_then(|v| words(v).get(*i as usize).map(|w| ((*w).into(), E | C))),
+            (Ex::Tokens(n, a), Key::I(i)) => self.host.words(*n, a).get(*i as usize).map(|w| ((*w).into(), E | C)),
             (Ex::Data(n), k) => {
                 let n = *n;
                 let k = data_name(&self.key_text(k));
@@ -190,9 +188,9 @@ impl Interp {
                 let v: Vec<String> = self.host.doc.element(*n).map_or(Vec::new(), |e| e.attrs.iter().filter_map(|a| data_key(&a.name)).collect());
                 return v.iter().map(|k| self.key(k)).collect();
             }
-            Ex::Tokens(n, a) => self.host.attr(*n, a).map_or(0, |v| words(v).len()),
+            Ex::Tokens(n, a) => self.host.words(*n, a).len(),
             Ex::Attrs(n) => self.host.doc.element(*n).map_or(0, |e| e.attrs.len()),
-            Ex::Style(n) => style::decls(&self.host, *n).len(),
+            Ex::Style(n) => self.host.decls(*n).len(),
             Ex::List(_) => self.list_mut(o).map_or(0, |(l, h)| l.items(h).len()),
             _ => 0,
         };
@@ -204,7 +202,7 @@ impl Interp {
         }
         let k = self.key_text(k);
         if k.as_bytes().windows(2).any(|w| w[0] == b'-' && w[1].is_ascii_lowercase()) {
-            return self.dom_error("SyntaxError", &format!("Failed to set a named property '{k}' on 'DOMStringMap': '{k}' is not a valid property name."));
+            return self.dom_error("SyntaxError", &brief!("Failed to set a named property '{k}' on 'DOMStringMap': '{k}' is not a valid property name."));
         }
         let v = self.to_str(v)?;
         self.set_attr(n, &data_name(&k), Some(v.as_str()));
@@ -227,7 +225,7 @@ fn this_list(it: &mut Interp, t: &Value) -> Result<O, Value> {
         _ => it.fail("TypeError", "Illegal invocation"),
     }
 }
-fn length(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
+pub fn length(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let o = this_list(it, t)?;
     Ok(it.list_mut(o).map_or(0, |(l, h)| l.items(h).len()).into())
 }
@@ -270,29 +268,28 @@ fn word(it: &mut Interp, v: &Value) -> Result<Str, Value> {
         return it.dom_error("SyntaxError", "The token provided must not be empty.");
     }
     if s.as_str().contains(|c: char| c.is_ascii_whitespace()) {
-        return it.dom_error("InvalidCharacterError", &format!("The token provided ('{s}') contains HTML space characters, which are not valid in tokens."));
+        return it.dom_error("InvalidCharacterError", &brief!("The token provided ('{s}') contains HTML space characters, which are not valid in tokens."));
     }
     Ok(s)
 }
 /// Aggiunge e toglie parole.
 fn change(it: &mut Interp, n: NodeId, a: &'static str, add: &[Str], del: &[Str]) -> Res {
-    let old = it.host.attr(n, a);
-    let mut v = words(old.unwrap_or(""));
-    v.retain(|w| !del.iter().any(|d| d.as_str() == *w));
-    for w in add {
-        if !v.contains(&w.as_str()) {
-            v.push(w.as_str());
-        }
+    let del: BTreeSet<&str> = del.iter().map(|s| s.as_str()).collect();
+    let mut v = it.host.words(n, a);
+    v.retain(|w| !del.contains(w));
+    if !add.is_empty() {
+        let mut seen: BTreeSet<&str> = v.iter().copied().collect();
+        v.extend(add.iter().map(|s| s.as_str()).filter(|w| seen.insert(w)));
     }
-    if old.is_some() || !v.is_empty() {
+    if it.host.attr(n, a).is_some() || !v.is_empty() {
         let s = v.join(" ");
         it.set_attr(n, a, Some(&s));
     }
     it.done()
 }
 pub static TOKENS: &[Def] = &[
-    Def("get length", 0, |it, t, _| { let (n, a) = tokens(it, t)?; Ok(it.host.attr(n, a).map_or(0, |v| words(v).len()).into()) }),
-    Def("item", 1, |it, t, a| { let (n, k) = tokens(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(it.host.attr(n, k).and_then(|v| words(v).get(i as usize).map(|w| (*w).into())).unwrap_or(Value::Null)) }),
+    Def("get length", 0, |it, t, _| { let (n, a) = tokens(it, t)?; Ok(it.host.words(n, a).len().into()) }),
+    Def("item", 1, |it, t, a| { let (n, k) = tokens(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(it.host.words(n, k).get(i as usize).map_or(Value::Null, |w| (*w).into())) }),
     Def("contains", 1, |it, t, a| { let (n, k) = tokens(it, t)?; let w = it.arg_str(a, 0)?; Ok(it.host.attr(n, k).is_some_and(|v| v.split_ascii_whitespace().any(|x| x == w.as_str())).into()) }),
     Def("add", 0, |it, t, a| { let (n, k) = tokens(it, t)?; let v = a.iter().map(|x| word(it, x)).collect::<Result<Vec<_>, _>>()?; change(it, n, k, &v, &[]) }),
     Def("remove", 0, |it, t, a| { let (n, k) = tokens(it, t)?; let v = a.iter().map(|x| word(it, x)).collect::<Result<Vec<_>, _>>()?; change(it, n, k, &[], &v) }),
@@ -307,16 +304,13 @@ pub static TOKENS: &[Def] = &[
     }),
     Def("replace", 2, |it, t, a| {
         let ((n, k), old, new) = (tokens(it, t)?, word(it, arg(a, 0))?, word(it, arg(a, 1))?);
-        let v = words(it.host.attr(n, k).unwrap_or(""));
-        let Some(i) = v.iter().position(|w| *w == old.as_str()) else { return Ok(false.into()) };
-        let mut out: Vec<&str> = Vec::new();
-        for (j, w) in v.iter().enumerate() {
-            let w = if i == j { new.as_str() } else { w };
-            if !out.contains(&w) {
-                out.push(w);
-            }
+        let (v, old, new) = (it.host.words(n, k), old.as_str(), new.as_str());
+        if !v.contains(&old) {
+            return Ok(false.into());
         }
-        let s = out.join(" ");
+        // la nuova sta al posto della prima fra le due
+        let mut done = false;
+        let s = v.iter().map(|w| if *w == old { new } else { w }).filter(|w| *w != new || !core::mem::replace(&mut done, true)).collect::<Vec<_>>().join(" ");
         it.set_attr(n, k, Some(&s));
         it.react()?;
         Ok(true.into())
@@ -361,7 +355,7 @@ fn set_named(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
 fn remove_named(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let n = attrs(it, t)?;
     let k = it.arg_str(a, a.len().min(2).max(1) - 1)?;
-    let Some(v) = it.host.attr(n, k.as_str()).map(|v| v.to_string()) else { return it.dom_error("NotFoundError", &format!("No item with name '{k}' was found.")) };
+    let Some(v) = it.host.attr(n, k.as_str()).map(|v| v.to_string()) else { return it.dom_error("NotFoundError", &brief!("No item with name '{k}' was found.")) };
     it.set_attr(n, k.as_str(), None);
     it.react()?;
     Ok(it.new_ex("Attr", Ex::Attr(None, k.as_str().into(), v)).into())

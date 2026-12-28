@@ -122,6 +122,7 @@ struct Flight {
 #[derive(Default)]
 struct Peek {
     dead: bool,
+    asleep: bool,
     /// Byte copiati tra la RAM e la scheda, e invii ricevuti.
     copied: u64,
     sent: usize,
@@ -255,6 +256,7 @@ impl Gpu for Slow {
     }
 
     fn submit(&mut self, _: usize, cmds: &[Cmd<'_>], wait: &[Point], signal: Point) -> Result<(), Error> {
+        assert!(!self.peek.borrow().asleep, "lavoro a chi dorme");
         if self.peek.borrow().dead {
             return Err(Error::Lost);
         }
@@ -299,6 +301,16 @@ impl Gpu for Slow {
             self.w.lines.signal(f.signal);
         }
         self.fault.take().map_or(Ok(()), Err)
+    }
+
+    fn sleep(&mut self) {
+        assert!(self.flying.is_empty(), "si dorme a metà di un lavoro");
+        self.peek.borrow_mut().asleep = true;
+    }
+    fn wake(&mut self) -> Result<(), Error> {
+        let mut p = self.peek.borrow_mut();
+        p.asleep = false;
+        (!p.dead).then_some(()).ok_or(Error::Lost)
     }
 }
 
@@ -696,6 +708,45 @@ fn scheda_persa() {
     assert_eq!(t.poll(), Err(Error::Lost));
     assert_eq!(t.submit(0, &cmds, &[], p), Err(Error::Lost));
     t.free(mem).unwrap();
+}
+
+/// Il computer dorme: prima si finisce tutto, poi chi non si risveglia lascia il lavoro alle altre.
+#[test]
+fn sonno() {
+    let w = World::new(12);
+    let (mut t, peeks) = team(w, &[FAST, MID, CPU]);
+    let (n, a) = (1u64 << 17, splitmix());
+    let (mem, back) = (t.alloc(8 * n, Heap::Local).unwrap(), t.alloc(8 * n, Heap::Shared).unwrap());
+    let pipe = t.pipeline(a.code().unwrap()).unwrap();
+    let run = Cmd::Dispatch { pipe, params: &[1, 2, 3, 8, !0], bufs: &[span(mem, 8 * n)], first: 0, threads: n as u32 };
+    let cmds = [run, ALL, Cmd::Copy { src: span(mem, 8 * n), dst: span(back, 8 * n) }];
+    timed(&mut t, w, &cmds);
+    let want = t.map(back).unwrap().to_vec();
+    for alive in [3, 2, 1] {
+        t.map(back).unwrap().fill(0);
+        let ps = [0; 4].map(|_| {
+            let p = w.lines.next(0);
+            while t.submit(0, &cmds, &[], p) == Err(Error::Busy) {
+                t.poll().unwrap();
+            }
+            p
+        });
+        t.sleep();
+        assert!(ps.iter().all(|&p| w.lines.reached(p) && !t.lost(p)) && t.map(back).unwrap() == want);
+        assert_eq!(peeks.iter().filter(|p| p.borrow().asleep).count(), t.cards().filter(|c| c.2).count());
+        // Le prime non si risvegliano: lo si dice una volta, e poi si va avanti.
+        peeks[..3 - alive].iter().for_each(|p| p.borrow_mut().dead = true);
+        t.wake().unwrap();
+        assert_eq!(t.poll(), if alive < 3 { Err(Error::Lost) } else { Ok(()) });
+        let before = done(&t);
+        t.map(back).unwrap().fill(0);
+        timed(&mut t, w, &cmds);
+        assert!(t.map(back).unwrap() == want && done(&t)[..3 - alive] == before[..3 - alive]);
+        assert_eq!(t.cards().filter(|c| c.2).count(), alive);
+    }
+    t.sleep();
+    peeks[2].borrow_mut().dead = true;
+    assert_eq!((t.wake(), t.submit(0, &cmds, &[], w.lines.next(0))), (Err(Error::Lost), Err(Error::Lost)));
 }
 
 /// Una scheda senza più posto lascia fare alle altre; se non c'è posto da nessuna parte l'invio

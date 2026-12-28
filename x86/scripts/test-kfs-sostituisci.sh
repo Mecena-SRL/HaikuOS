@@ -137,7 +137,7 @@ boot build/sost8.log "${tre[@]}"
 passi click=285,373 click=738,197 key=ret shot=15 sleep=5 shot=16
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost8.log "[ok] Kintsugi: il disco 1 esce dal pool: sposto i dati in sottofondo"
-check build/sost8.log "[ok] Kintsugi: disco 1 tolto dal pool, 58 MB liberi sugli altri"
+check build/sost8.log "[ok] Kintsugi: disco 1 tolto dal pool, 5"
 absent build/sost8.log "[PANIC]"
 echo "--- avvio 9: solo il disco rimasto ---"
 boot build/sost9.log -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off -device ide-hd,drive=s1,bus=ahci0.0

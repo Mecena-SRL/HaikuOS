@@ -12,16 +12,17 @@ pub use super::style::*;
 use super::media::{container_matches, container_name};
 use super::play::{Fx, Key, Moves};
 use super::props::{apply, expand, global, Decl, P};
-use super::selector::{bloom, sibling_index, token_hash, MatchState, Matcher};
+use super::selector::{bloom, token_hash, MatchState, Matcher, Places};
 use super::sheet::{declared, Entry, PSEUDO};
 use super::syntax::{Cv, Tok};
 use super::values::{keyword, UnitCtx};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
-use crate::mem::Free;
+use crate::mem::Limit;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 macro_rules! svg_css {
     () => {
@@ -51,6 +52,7 @@ col, colgroup { display: table-column; }
 tr { display: table-row; }
 td, th { display: table-cell; padding: 1px; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
+thead, tbody, tfoot, tr { border-color: inherit; }
 tr, td, th { vertical-align: inherit; }
 th { font-weight: bold; text-align: center; }
 html { color: black; }
@@ -88,11 +90,11 @@ sub { vertical-align: sub; }
 sup { vertical-align: super; }
 center { text-align: -webkit-center; }
 mark { background-color: yellow; color: black; }
-hr { border: 1px solid; border-color: #9a9a9a #eee #eee #9a9a9a; margin: .5em auto; color: gray; overflow: hidden; }
-fieldset { border: 2px groove #c0c0c0; margin: 0 2px; padding: .35em .75em .625em; min-width: min-content; }
+hr { border: 1px inset #eee; margin: .5em auto; color: gray; overflow: hidden; }
+fieldset { border: 2px groove #efefef; margin: 0 2px; padding: .35em .75em .625em; min-width: min-content; }
 legend { padding: 0 2px; }
 img, input, button, select, textarea, video, canvas, iframe, object, embed, svg { display: inline-block; }
-iframe { border: 2px inset #c0c0c0; }
+iframe { border: 2px inset #eee; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; margin: auto; border: 2px solid black; padding: 1em; background-color: white; color: black; }
 dialog:modal { position: fixed; top: 0; bottom: 0; height: fit-content; max-width: calc(100% - 38px); max-height: calc(100% - 38px); overflow: auto; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
@@ -103,13 +105,16 @@ button, select, input:is([type=submit], [type=button], [type=reset], [type=check
 input, button, select, textarea { border: 2px -hk-control #767676; padding: 1px 2px; border-radius: 3px; background-color: white; color: black; }
 button, input[type=submit], input[type=button], input[type=reset] { background-color: #efefef; padding: 1px 6px; text-align: center; }
 select { border-width: 1px; padding: 0; }
-select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; }
-textarea { border-width: 1px; padding: 2px; font-family: monospace; }
-input[type=checkbox], input[type=radio] { border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
+select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; overflow: auto; }
+textarea { border-width: 1px; padding: 2px; font-family: monospace; overflow: auto; }
+input[type=checkbox], input[type=radio] { appearance: -hk-tick; border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
 input[type=radio] { margin: 3px 3px 0 5px; }
 input[type=file], input[type=image], input[type=range] { border: 0; padding: 0; background: none; cursor: default; }
 input[type=range] { margin: 2px; }
-progress, meter { vertical-align: -.2em; }
+input:is([type=date], [type=time], [type=datetime-local], [type=month], [type=week]) { padding: 0 0 0 1px; }
+input[type=color] { width: 50px; height: 27px; border-width: 1px; }
+progress, meter { width: 10em; height: 1em; box-sizing: border-box; vertical-align: -.2em; }
+meter { width: 5em; }
 nobr { white-space: nowrap; }
 "#, svg_css!());
 
@@ -130,11 +135,13 @@ pub struct Styles {
     pub plain: ComputedStyle,
     /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
     pub made: Vec<(NodeId, NodeId, bool)>,
+    /// Non c'era posto per tutti: gli ultimi elementi non hanno uno stile.
+    pub short: bool,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new() }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new(), short: false }
     }
 }
 
@@ -165,7 +172,7 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Free::default()))).collect()
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Default::default()))).collect()
 }
 
 /// I selettori in vigore, in ordine di chiave.
@@ -226,6 +233,9 @@ const INLINE: u32 = 0xffff_fff2;
 /// Priorità di una regola trovata: rango, strato, specificità, ordine; poi la provenienza.
 type Hit = (u8, u32, u32, u32, u32);
 
+/// Byte di uno stile calcolato, con le sue dichiarazioni.
+const STYLE: usize = 2048;
+
 /// Motore degli stili di una pagina: si tiene fra un ricalcolo e l'altro (cambia solo con i fogli o
 /// con la finestra).
 pub struct StyleEngine {
@@ -243,12 +253,13 @@ pub struct StyleEngine {
     typed: Vec<String>,
     cache: Cache,
     cached: usize,
+    /// Lavoro fatto e non ancora messo in conto al documento.
+    toil: Cell<usize>,
     /// Interno dei contenitori (`container-type`), dall'ultima impaginazione.
     pub containers: BTreeMap<NodeId, (f32, f32)>,
     /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
     rooms: BTreeMap<NodeId, (Rc<Shared>, Rc<Shared>)>,
-    /// Quanta memoria resta.
-    pub free: Free,
+    pub limit: Limit,
 }
 
 impl StyleEngine {
@@ -270,15 +281,30 @@ impl StyleEngine {
         init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
             sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
-            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
-            free: Free::default(),
+            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, toil: Cell::new(0), containers: BTreeMap::new(), rooms: BTreeMap::new(),
+            limit: Limit::default(),
         };
         e.index();
         e
     }
 
+    /// Byte che chiede l'indice di questi fogli mentre nasce.
+    pub fn need(sheets: &[Rc<Stylesheet>]) -> usize {
+        sheets.iter().map(|s| (s.entries.len() * size_of::<Entry>() + s.rules.len() * size_of::<Active>()) * 4).sum()
+    }
+
     pub fn viewport(&self) -> Viewport {
         self.vp
+    }
+
+    /// Byte degli stili tenuti da parte.
+    pub fn weight(&self) -> usize {
+        self.cached * STYLE
+    }
+
+    pub fn forget(&mut self) {
+        self.cache.clear();
+        self.cached = 0;
     }
 
     fn index(&mut self) {
@@ -343,7 +369,8 @@ impl StyleEngine {
             s
         };
         let (on, off) = (with(nodes), with(&[]));
-        let (on, off) = (Matcher::new(doc, &on), Matcher::new(doc, &off));
+        let places = Places::default();
+        let (on, off) = (Matcher::new(doc, &on, &places), Matcher::new(doc, &off, &places));
         self.sheets.iter().flat_map(|s| &s.live[press as usize]).any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
     }
 
@@ -402,6 +429,7 @@ impl StyleEngine {
         for c in e.attr("class").unwrap_or("").split_ascii_whitespace() {
             key(token_hash(1, c));
         }
+        self.toil.set(self.toil.get() + hits.len() * 3);
     }
 
     /// Stile per un elenco ordinato di provenienze, dalla memoria se è già stato calcolato.
@@ -417,7 +445,7 @@ impl StyleEngine {
         if let Some(s) = slot.iter().find(|s| Rc::ptr_eq(&s.parent, parent) && s.order == order && s.extra == extra) {
             return (s.clone(), false);
         }
-        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.free));
+        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.limit.free));
         let mut new = Shared { parent: parent.clone(), order, extra, own, root_font, is_root, style: self.init.clone() };
         new.style = Rc::new(self.again(&new, parent, &[], None));
         let new = Rc::new(new);
@@ -447,6 +475,7 @@ impl StyleEngine {
     /// Rifà uno stile dentro un altro genitore, con altre dichiarazioni in cima e i valori in movimento.
     pub(super) fn again(&self, sh: &Shared, parent: &ComputedStyle, more: &[Decl], fx: Option<&Fx>) -> ComputedStyle {
         let mut list = self.list(sh);
+        self.toil.set(self.toil.get() + list.len() + sh.extra.len() / 4);
         list.extend(more.iter().chain(fx.iter().flat_map(|f| &f.vars)).map(|d| (d, false)));
         self.cascade(&list, parent, sh.root_font, sh.is_root, fx)
     }
@@ -470,7 +499,7 @@ impl StyleEngine {
 
     /// Proprietà personalizzate dell'elemento: quelle del genitore, le registrate che non si
     /// ereditano, quelle dichiarate (con i loro `var()` risolti).
-    fn customs(&self, list: &[(&Decl, bool)], parent: &ComputedStyle) -> Rc<Custom> {
+    fn customs(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, most: usize) -> Rc<Custom> {
         let decls: BTreeMap<&str, &Decl> = list.iter().filter(|(d, _)| d.id == P::Custom).map(|(d, _)| (d.name.as_str(), *d)).collect();
         let same = |a: Option<&Rc<Vec<Cv>>>, b: Option<&Rc<Vec<Cv>>>| match (a, b) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -479,6 +508,10 @@ impl StyleEngine {
         };
         let reset: Vec<_> = self.fixed.iter().filter(|(n, v)| !decls.contains_key(n.as_str()) && !same(parent.custom.get(n), v.as_ref())).collect();
         if reset.is_empty() && decls.values().all(|d| !d.var && same(parent.custom.get(&d.name), Some(&d.value))) {
+            return parent.custom.clone();
+        }
+        self.toil.set(self.toil.get() + self.fixed.len() + parent.custom.len());
+        if !self.limit.room((parent.custom.len() + decls.len()) * 128) {
             return parent.custom.clone();
         }
         let mut out = (*parent.custom).clone();
@@ -490,54 +523,77 @@ impl StyleEngine {
         }
         let mut state = BTreeMap::new();
         for n in decls.keys() {
-            self.resolve(n, &decls, &mut out, &mut state);
+            self.resolve(n, &decls, &mut out, &mut state, most);
         }
         Rc::new(out)
     }
 
-    fn resolve<'a>(&self, name: &'a str, decls: &BTreeMap<&'a str, &'a Decl>, out: &mut Custom, state: &mut BTreeMap<&'a str, bool>) {
-        match state.get(name) {
-            Some(true) => return,
-            Some(false) => {
-                // Giro chiuso: nessun valore.
-                out.remove(name);
-                return;
-            }
-            None => {}
-        }
-        let d = decls[name];
-        state.insert(name, false);
-        if d.var {
-            let mut refs = Vec::new();
-            var_names(&d.value, &mut refs);
-            for r in refs {
-                if let Some((k, _)) = decls.get_key_value(r) {
-                    self.resolve(k, decls, out, state);
+    /// Dà un valore a una variabile, dopo quelle che le servono. L'elenco sta al posto della pila: una catena può essere
+    /// lunga quanto il foglio.
+    fn resolve<'a>(&self, name: &'a str, decls: &BTreeMap<&'a str, &'a Decl>, out: &mut Custom, state: &mut BTreeMap<&'a str, bool>, most: usize) {
+        let mut line = alloc::vec![name];
+        while let Some(&name) = line.last() {
+            let (d, old, from) = (decls[name], state.get(name).copied(), line.len());
+            if old.is_none() {
+                state.insert(name, false);
+                let mut refs = Vec::new();
+                if d.var {
+                    var_names(&d.value, &mut refs);
+                }
+                for (k, _) in refs.into_iter().filter_map(|r| decls.get_key_value(r)) {
+                    match state.get(k) {
+                        None => line.push(k),
+                        // Giro chiuso: nessun valore.
+                        Some(false) => drop(out.remove(*k)),
+                        _ => {}
+                    }
                 }
             }
-            match substitute(&d.value, out) {
-                Some(v) => out.insert(name.to_string(), Rc::new(v)),
-                None => out.remove(name),
+            if line.len() > from {
+                continue;
+            }
+            line.pop();
+            if old == Some(true) {
+                continue;
+            }
+            state.insert(name, true);
+            let new = if d.var {
+                self.fill(&d.value, out, most).map(Rc::new)
+            } else if !global(&d.value) {
+                Some(d.value.clone())
+            } else if keyword(&d.value, &mut [0; 40]) == "initial" {
+                self.init.custom.get(name).cloned()
+            } else {
+                continue;
             };
-        } else if !global(&d.value) {
-            out.insert(name.to_string(), d.value.clone());
-        } else if keyword(&d.value, &mut [0; 40]) == "initial" {
-            match self.init.custom.get(name) {
-                Some(v) => out.insert(name.to_string(), v.clone()),
+            match new {
+                Some(v) => out.insert(name.to_string(), v),
                 None => out.remove(name),
             };
         }
-        state.insert(name, true);
+    }
+
+    /// Un valore con le sue `var()` al loro posto; niente anche se è troppo grande, o se questo stile costa già troppo.
+    fn fill(&self, v: &[Cv], custom: &Custom, most: usize) -> Option<Vec<Cv>> {
+        if self.toil.get() > most || !self.limit.room(0) {
+            return None;
+        }
+        let mut left = FULL;
+        let v = substitute(v, custom, &mut left, 0);
+        self.toil.set(self.toil.get() + 1 + (FULL - left) / size_of::<Cv>());
+        v
     }
 
     /// Dalle dichiarazioni in ordine di priorità allo stile calcolato; `fx`: i valori in movimento, al loro posto.
     fn cascade(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, root_font: f32, is_root: bool, fx: Option<&Fx>) -> ComputedStyle {
-        let custom = self.customs(list, parent);
+        let most = self.toil.get() + HARD;
+        let custom = self.customs(list, parent, most);
         let mut win: Vec<Option<Rc<Vec<Cv>>>> = alloc::vec![None; P::LONG.len()];
         let mut hard = alloc::vec![false; if fx.is_some() { P::LONG.len() } else { 0 }];
         let mut set = |id: P, v: Option<Rc<Vec<Cv>>>, ua: bool, imp: bool| {
-            // `revert`: il valore del foglio di sistema.
-            let v = if !ua && v.as_ref().is_some_and(|v| keyword(v, &mut [0; 40]) == "revert") {
+            // `revert`, o un `appearance` che non sia `none`: il valore del foglio di sistema.
+            let back = |k: &str| k == "revert" || (id == P::Appearance && k != "none");
+            let v = if !ua && v.as_ref().is_some_and(|v| back(keyword(v, &mut [0; 40]))) {
                 list.iter().rev().find(|(d, ua)| *ua && d.id == id).map(|(d, _)| d.value.clone())
             } else {
                 v
@@ -556,13 +612,13 @@ impl StyleEngine {
                 P::All => P::LONG.iter().for_each(|&p| set(p, Some(d.value.clone()), *ua, d.imp)),
                 P::Short => {
                     // Shorthand con `var()`: si apre adesso; se non è valido, le proprietà tornano come non dichiarate.
-                    let v = substitute(&d.value, &custom).and_then(|v| expand(&d.name, &v));
+                    let v = self.fill(&d.value, &custom, most).and_then(|v| expand(&d.name, &v));
                     match v {
                         Some(l) => l.into_iter().for_each(|(p, v)| set(p, Some(Rc::new(v)), *ua, d.imp)),
                         None => expand(&d.name, &unset()).into_iter().flatten().for_each(|(p, _)| set(p, None, *ua, d.imp)),
                     }
                 }
-                id if d.var => set(id, substitute(&d.value, &custom).map(Rc::new), *ua, d.imp),
+                id if d.var => set(id, self.fill(&d.value, &custom, most).map(Rc::new), *ua, d.imp),
                 id => set(id, Some(d.value.clone()), *ua, d.imp),
             }
         }
@@ -579,6 +635,7 @@ impl StyleEngine {
                 }
             }
             if let Some(v) = &win[i] {
+                self.toil.set(self.toil.get() + v.len() / 8);
                 let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height, room: parent.room };
                 let current = matches!(id, P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor | P::OutlineColor);
                 match keyword(v, &mut [0; 40]) {
@@ -602,15 +659,21 @@ impl StyleEngine {
 
     /// Calcola gli stili di tutti gli elementi; con `moves` si muovono: gli stili sono quelli di questo momento.
     pub fn compute(&mut self, doc: &Document, state: &MatchState, mut moves: Option<&mut Moves>) -> Styles {
-        let sib = sibling_index(doc);
-        let m = Matcher { doc, state, sib: &sib };
+        // Agli stili un terzo della memoria; prima di tutto gli elenchi con un posto per ogni nodo.
+        let whole = self.limit;
+        self.limit = whole.part(3);
+        if !self.limit.room(doc.nodes.len() * 80) {
+            self.limit = whole;
+            return Styles { short: true, ..Styles::default() };
+        }
+        let places = Places::default();
+        let m = Matcher::new(doc, state, &places).all();
         let mut st = Styles { styles: alloc::vec![None; doc.nodes.len()], ..Styles::default() };
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
-        let mut cache = core::mem::take(&mut self.cache);
         if self.cached > 20_000 {
-            cache.clear();
-            self.cached = 0;
+            self.forget();
         }
+        let mut cache = core::mem::take(&mut self.cache);
         let quirks = doc.quirks == crate::dom::QuirksMode::Quirks;
         let mut root_font = 16.0;
         let mut uses = Vec::new();
@@ -622,6 +685,10 @@ impl StyleEngine {
         // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
         for n in doc.descendants(Document::ROOT) {
             let NodeData::Element(e) = &doc.node(n).data else { continue };
+            if !self.limit.room(0) || !doc.toil(8 + e.attr("class").map_or(0, str::len) / 16 + self.toil.take()) {
+                st.short = true;
+                break;
+            }
             let up = doc.parent(n).unwrap_or(0);
             let is_root = up == Document::ROOT;
             let svg = e.ns == Namespace::Svg;
@@ -675,7 +742,7 @@ impl StyleEngine {
                 st.uses.insert(n, copy);
             }
         }
-        self.cache = cache;
+        (self.cache, self.limit) = (cache, whole);
         if let Some(mv) = moves {
             mv.base = base;
             mv.settle(false);
@@ -710,8 +777,8 @@ impl StyleEngine {
 
     /// Lo stile di un elemento che `compute` ha saltato perché sta dentro un `display: none`.
     pub fn hidden(&self, doc: &Document, state: &MatchState, st: &Styles, n: NodeId) -> Option<Rc<ComputedStyle>> {
-        let sib = sibling_index(doc);
-        let m = Matcher { doc, state, sib: &sib };
+        let places = Places::default();
+        let m = Matcher::new(doc, state, &places);
         let mut line: Vec<NodeId> = core::iter::successors(Some(n), |n| doc.parent(*n)).filter(|n| *n != Document::ROOT).collect();
         let root_font = line.last().and_then(|r| st.get(*r)).map_or(16.0, |s| s.font_size);
         let (mut cache, mut anc, mut up) = (BTreeMap::new(), 0, self.init.clone());
@@ -747,16 +814,19 @@ impl StyleEngine {
 
     /// Stili dell'elemento `t` di un altro documento, figli di uno stile di questo.
     pub fn graft(&self, doc: &Document, st: &Styles, t: NodeId, parent: &Rc<ComputedStyle>) -> Shadow {
-        let (state, sib) = (MatchState::default(), sibling_index(doc));
+        let (state, places) = (MatchState::default(), Places::default());
         // Impronte piene: il filtro degli antenati lascia passare tutto.
         let anc = alloc::vec![u128::MAX; doc.nodes.len()];
-        self.copy(&Matcher { doc, state: &state, sib: &sib }, st, &mut BTreeMap::new(), &anc, t, parent, 16.0, &mut 5_000, 0)
+        self.copy(&Matcher::new(doc, &state, &places), st, &mut BTreeMap::new(), &anc, t, parent, 16.0, &mut 5_000, 0)
     }
 
     /// Stili di `t`, a cui rimanda un `<use>`, e di ciò che contiene: figli dello stile del `<use>`.
     #[allow(clippy::too_many_arguments)]
     fn copy(&self, m: &Matcher, st: &Styles, cache: &mut Cache, anc: &[u128], t: NodeId, style: &Rc<ComputedStyle>, root_font: f32, left: &mut u32, depth: u32) -> Shadow {
         let mut out = Shadow::default();
+        if *left == 0 {
+            return out;
+        }
         for k in m.doc.descendants(t) {
             let NodeData::Element(e) = &m.doc.node(k).data else { continue };
             let up = m.doc.parent(k).unwrap_or(0);
@@ -766,7 +836,7 @@ impl StyleEngine {
                     _ => continue,
                 }
             };
-            if *left == 0 {
+            if *left == 0 || !self.limit.room(0) || !m.doc.toil(self.toil.take()) {
                 break;
             }
             *left -= 1;
@@ -787,24 +857,29 @@ impl StyleEngine {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
         let mut old = moves.as_deref_mut().map_or(BTreeMap::new(), |m| core::mem::take(&mut m.side));
-        if !counting && self.kinds == [false; 5] {
+        if st.short || !counting && self.kinds == [false; 5] {
             if let Some(m) = moves {
                 m.settle(true);
             }
             return;
         }
+        let lim = self.limit.part(3);
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
-        let sib = sibling_index(doc);
+        let places = Places::default();
         let mut cache = core::mem::take(&mut self.cache);
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
         // Prima si trovano le regole (documento fermo), poi si aggiungono i nodi.
         let nodes = doc.descendants(Document::ROOT);
         let mut found: Vec<(NodeId, usize, Rc<ComputedStyle>)> = Vec::new();
         {
-            let m = Matcher { doc, state, sib: &sib };
+            let m = Matcher::new(doc, state, &places).all();
             let mut hits: Vec<Hit> = Vec::new();
             for &n in &nodes {
                 let (Some(e), Some(shown)) = (doc.element(n), st.styles[n].clone()) else { continue };
+                if !lim.room(0) || !doc.toil(4 + self.toil.take()) {
+                    st.short = true;
+                    break;
+                }
                 let parent = moves.as_ref().and_then(|m| Some(m.base.get(n)?.as_ref()?.style.clone())).unwrap_or_else(|| shown.clone());
                 let up = anc[doc.parent(n).unwrap_or(0)];
                 anc[n] = up | own_tokens(e);
@@ -874,7 +949,7 @@ impl StyleEngine {
                 if open.last().is_some_and(|o| Some(o.0) == left) {
                     let (o, s) = open.pop().unwrap();
                     counters.enter(&path, o, &s);
-                    pseudo_node(doc, st, o, "after", s, &counters);
+                    pseudo_node(doc, st, o, "after", s, &counters, lim);
                 }
             }
             let Some(n) = n else { break };
@@ -885,7 +960,7 @@ impl StyleEngine {
             while let Some((_, kind, s)) = next.next_if(|f| f.0 == n) {
                 if kind == 0 {
                     counters.enter(&path, n, &s);
-                    pseudo_node(doc, st, n, "before", s, &counters);
+                    pseudo_node(doc, st, n, "before", s, &counters, lim);
                 } else {
                     open.push((n, s));
                 }
@@ -910,6 +985,9 @@ fn own_tokens(e: &Element) -> u128 {
     m
 }
 
+/// Nomi di contatori diversi in una pagina: ogni elemento li guarda tutti.
+const COUNTERS: usize = 1000;
+
 /// Contatori CSS: per nome, una pila di ambiti (genitore di chi li ha creati, con la profondità) e valori.
 #[derive(Default)]
 struct Counters {
@@ -928,6 +1006,9 @@ impl Counters {
             }
         }
         for (name, v) in s.counters[0].iter().flat_map(|l| l.iter()) {
+            if self.m.len() >= COUNTERS && !self.m.contains_key(name) {
+                continue;
+            }
             let stack = self.m.entry(name.clone()).or_default();
             if stack.last().is_some_and(|l| l.0 == depth && l.1 == up) {
                 stack.pop();
@@ -936,6 +1017,9 @@ impl Counters {
         }
         for i in 1..3 {
             for (name, v) in s.counters[i].iter().flat_map(|l| l.iter()) {
+                if self.m.len() >= COUNTERS && !self.m.contains_key(name) {
+                    continue;
+                }
                 let stack = self.m.entry(name.clone()).or_default();
                 if stack.is_empty() {
                     stack.push((depth, up, 0));
@@ -947,8 +1031,10 @@ impl Counters {
     }
 
     /// Testo di `content`: stringhe, `attr(x)`, contatori, virgolette.
-    fn text(&self, v: &[Cv], e: &Element) -> String {
+    fn text(&self, v: &[Cv], e: &Element, lim: Limit) -> String {
         let mut out = String::new();
+        // i testi del foglio si ripetono in ogni elemento
+        let add = |out: &mut String, t: &str| if lim.room((out.len() + t.len()) * 3) { out.push_str(t) };
         let words = |a: &[Cv]| -> Vec<String> { a.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(s) | Tok::Str(s)) => Some(s.clone()), _ => None }).collect() };
         let num = |n: i32, style: Option<&String>| match style.map(String::as_str) {
             Some("decimal-leading-zero") => alloc::format!("{n:02}"),
@@ -957,12 +1043,12 @@ impl Counters {
         };
         for c in v {
             match c {
-                Cv::Tok(Tok::Str(t)) => out.push_str(t),
+                Cv::Tok(Tok::Str(t)) => add(&mut out, t),
                 // Dopo la barra viene il testo per i lettori di schermo.
                 Cv::Tok(Tok::Delim('/')) => break,
                 Cv::Tok(Tok::Ident(i)) if i == "open-quote" => out.push('“'),
                 Cv::Tok(Tok::Ident(i)) if i == "close-quote" => out.push('”'),
-                Cv::Func(f, a) if f == "attr" => out.push_str(words(a).first().and_then(|n| e.attr(n)).unwrap_or("")),
+                Cv::Func(f, a) if f == "attr" => add(&mut out, words(a).first().and_then(|n| e.attr(n)).unwrap_or("")),
                 Cv::Func(f, a) if f == "counter" => {
                     let w = words(a);
                     let n = w.first().and_then(|n| self.m.get(n)?.last()).map_or(0, |l| l.2);
@@ -985,12 +1071,16 @@ impl Counters {
 }
 
 /// Aggiunge al documento la casella di uno pseudo-elemento.
-fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &Counters) {
+fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style: Rc<ComputedStyle>, counters: &Counters, lim: Limit) {
     let attr = |name: &str, value: &str| crate::html::tokenizer::Attribute { name: name.into(), value: value.into() };
     let el = |name: &str, attrs| NodeData::Element(Element { name: name.into(), ns: crate::dom::Namespace::Html, attrs, template_contents: None });
     let content = style.content.clone().unwrap_or_default();
     let Some(e) = doc.element(n) else { return };
-    let text = counters.text(&content, e);
+    let text = counters.text(&content, e, lim);
+    st.short |= !lim.room(st.styles.len() * 16);
+    if st.short {
+        return;
+    }
     let url = content.iter().find_map(|c| match c {
         Cv::Tok(Tok::Url(u)) => Some(u.clone()),
         Cv::Func(f, a) if f == "url" => a.iter().find_map(|c| match c { Cv::Tok(Tok::Str(u)) => Some(u.clone()), _ => None }),
@@ -1029,6 +1119,9 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
     if s.line_clamp > 0 && s.display == Display::Flex && !s.is_grid {
         s.display = Display::Block;
     }
+    if s.tick {
+        (s.padding, s.border_style) = ([crate::css::values::Lp::ZERO; 4], [BorderStyle::None; 4]);
+    }
     s.flip = s.flips() ^ (parent.preserve && parent.flip);
     // il retro che non si mostra, e `inset(50%)`: testo per i soli lettori di schermo
     s.clip_all |= (s.backface && s.flip) || matches!(s.clip_path.as_deref(), Some(ClipShape::Inset(e, _)) if e[0].pct + e[2].pct >= 100.0 || e[1].pct + e[3].pct >= 100.0);
@@ -1052,6 +1145,33 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
 
 /// Le tabelle delle pagine senza `<!doctype>` non ereditano il carattere.
 const QUIRKS_TABLE: &str = "font-size:medium;font-weight:normal;font-style:normal;line-height:normal;white-space:normal;text-align:start;";
+
+/// Numero intero all'inizio di un attributo.
+fn whole(v: &str) -> Option<u32> {
+    let v = v.trim_start().trim_start_matches('+');
+    v[..v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len())].parse().ok()
+}
+
+/// `rules` di una tabella: quali righe si vedono fra le celle.
+fn rules(e: &Element) -> Option<&'static str> {
+    let v = e.attr("rules")?;
+    ["none", "groups", "rows", "cols", "all"].into_iter().find(|k| v.eq_ignore_ascii_case(k))
+}
+
+/// `frame` di una tabella: i lati che si vedono, come `border-style`.
+fn frame(v: &str) -> Option<&'static str> {
+    Some(match &*v.to_ascii_lowercase() {
+        "void" => "hidden",
+        "above" => "solid hidden hidden",
+        "below" => "hidden hidden solid",
+        "hsides" => "solid hidden",
+        "vsides" => "hidden solid",
+        "lhs" => "hidden hidden hidden solid",
+        "rhs" => "hidden solid hidden hidden",
+        "box" | "border" => "solid",
+        _ => return None,
+    })
+}
 
 /// Attributi HTML che diventano stile (`bgcolor`, `width`, `align`, `cellpadding`…), come testo CSS.
 fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
@@ -1128,13 +1248,15 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
             push("font-size", ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"][(v.clamp(1, 7) - 1) as usize]);
         }
     }
-    let media = matches!(name, "img" | "video" | "canvas" | "iframe" | "object" | "embed" | "svg") || (name == "input" && e.attr("type") == Some("image"));
+    // Le misure di una tela sono solo quelle naturali.
+    let tela = name == "canvas";
+    let media = tela || matches!(name, "img" | "video" | "iframe" | "object" | "embed" | "svg") || (name == "input" && e.attr("type") == Some("image"));
     if media || matches!(name, "table" | "td" | "th" | "hr" | "col" | "colgroup" | "tr") {
         let (w, h) = (e.attr("width"), e.attr("height"));
-        if let Some(v) = w {
+        if let Some(v) = w.filter(|_| !tela) {
             push("width", &dim(v).unwrap_or_else(|| v.to_string()));
         }
-        if let Some(v) = h.filter(|_| !matches!(name, "col" | "colgroup")) {
+        if let Some(v) = h.filter(|_| !tela && !matches!(name, "col" | "colgroup")) {
             push("height", &dim(v).unwrap_or_else(|| v.to_string()));
         }
         // Le proporzioni valgono anche prima che arrivi l'immagine.
@@ -1145,15 +1267,14 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
         }
     }
     if name == "hr" {
-        if let Some(v) = e.attr("size").and_then(dim) {
-            push("height", &v);
+        if let Some(v) = e.attr("size").and_then(whole) {
+            // I due bordi fanno parte dell'altezza chiesta.
+            if v > 1 { push("height", &alloc::format!("{}px", v - 2)) } else { push("border-bottom-width", "0") }
         }
-        if e.attr("noshade").is_some() || e.attr("color").is_some() {
+        if let Some(c) = e.attr("color").map(color).or_else(|| e.attr("noshade").map(|_| "gray".into())) {
             push("border-style", "solid");
-            push("background-color", "currentcolor");
-        }
-        if let Some(c) = e.attr("color") {
-            push("color", &color(c));
+            push("border-color", &c);
+            push("background-color", &c);
         }
     }
     if let Some(a) = e.attr("align").map(|a| a.trim().to_ascii_lowercase()) {
@@ -1178,11 +1299,25 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
         if let Some(v) = e.attr("cellspacing").and_then(dim) {
             push("border-spacing", &v);
         }
-        if let Some(b) = e.attr("border").map(|b| b.trim().parse::<f32>().unwrap_or(1.0)).filter(|b| *b > 0.0) {
-            push("border", &alloc::format!("{b}px outset"));
-        }
-        if let Some(c) = e.attr("bordercolor") {
+        let ink = e.attr("bordercolor").filter(|c| !c.is_empty());
+        if let Some(c) = ink {
             push("border-color", &color(c));
+        }
+        if rules(e).is_some() {
+            push("border-collapse", "collapse");
+        }
+        for a in &e.attrs {
+            match &*a.name {
+                "border" => push("border-width", &alloc::format!("{}px", whole(&a.value).unwrap_or(1))),
+                "frame" => if let Some(sides) = frame(&a.value) {
+                    push("border-width", "thin");
+                    push("border-style", sides);
+                },
+                _ => {}
+            }
+        }
+        if e.attr("frame").is_none() && (ink.is_some() || e.attr("border").is_some_and(|b| whole(b) != Some(0))) {
+            push("border-style", if ink.is_some() { "solid" } else { "outset" });
         }
     }
     if cell {
@@ -1192,8 +1327,18 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
             cur = doc.parent(p);
         }
         if let Some(t) = cur.and_then(|t| doc.element(t)) {
-            if t.attr("border").is_some_and(|b| b.trim().parse::<f32>().unwrap_or(1.0) > 0.0) {
-                push("border", "1px inset");
+            let set = t.attr("border").is_some_and(|b| whole(b) != Some(0));
+            let ink = t.attr("bordercolor").is_some_and(|c| !c.is_empty());
+            if let Some((width, style)) = match rules(t) {
+                Some("all") => Some(("1px", "solid")),
+                Some("cols") => Some(("0 1px", "solid")),
+                Some("rows") => Some(("1px 0", "solid")),
+                None if set => Some(("1px", if ink { "solid" } else { "inset" })),
+                _ => None,
+            } {
+                push("border-width", width);
+                push("border-style", style);
+                push("border-color", "inherit");
             }
             if let Some(v) = t.attr("cellpadding").and_then(dim) {
                 push("padding", &v);
@@ -1240,11 +1385,33 @@ fn var_names<'a>(v: &'a [Cv], out: &mut Vec<&'a str>) {
     }
 }
 
+/// Quanto può pesare un valore con le sue variabili al loro posto, e quanto può costare lo stile di un elemento.
+const FULL: usize = 2 << 20;
+const HARD: usize = 1 << 22;
+/// Quanti blocchi, uno dentro l'altro, ci possono stare in un valore.
+const DEEP: usize = 128;
+
+/// Il peso di un valore che va messo sotto `deep` blocchi; niente se i blocchi diventano troppi.
+fn size(v: &[Cv], deep: usize) -> Option<usize> {
+    v.iter().map(|c| Some(size_of::<Cv>() + match c {
+        Cv::Func(..) | Cv::Block(..) if deep >= DEEP => return None,
+        Cv::Func(n, a) => n.len() + size(a, deep + 1)?,
+        Cv::Block(_, a) => size(a, deep + 1)?,
+        Cv::Tok(Tok::Ident(s) | Tok::Function(s) | Tok::AtKeyword(s) | Tok::Hash(s, _) | Tok::Str(s) | Tok::Url(s) | Tok::Dimension(_, s)) => s.len(),
+        _ => 0,
+    })).sum()
+}
+
 /// Sostituisce `var(--x, ripiego)` ed `env(…)`. `None` = un nome senza valore né ripiego (la
-/// proprietà vale come non dichiarata).
-fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
+/// proprietà vale come non dichiarata), o più di `left` byte.
+fn substitute(v: &[Cv], custom: &Custom, left: &mut usize, deep: usize) -> Option<Vec<Cv>> {
     let mut out = Vec::with_capacity(v.len());
     for cv in v {
+        // Contro i valori che si moltiplicano da soli.
+        let mut pay = |v: &[Cv]| {
+            *left = left.checked_sub(size(v, deep)?)?;
+            Some(())
+        };
         match cv {
             Cv::Func(f, args) if f == "var" || f == "env" => {
                 let name = match args.iter().find(|a| **a != Cv::Tok(Tok::Ws)) {
@@ -1252,11 +1419,10 @@ fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
                     _ => return None,
                 };
                 if let (true, Some(v)) = (f == "var", custom.get(name)) {
+                    pay(v)?;
                     out.extend(v.iter().cloned());
                 } else if let Some(i) = args.iter().position(|a| *a == Cv::Tok(Tok::Comma)) {
-                    let mut v = substitute(&args[i + 1..], custom)?;
-                    let lead = v.iter().take_while(|c| **c == Cv::Tok(Tok::Ws)).count();
-                    out.extend(v.drain(lead..));
+                    out.extend(substitute(&args[i + 1..], custom, left, deep)?.into_iter().skip_while(|c| *c == Cv::Tok(Tok::Ws)));
                 } else if f == "env" {
                     // `safe-area-inset-*` e simili: nessun margine da rispettare.
                     out.push(Cv::Tok(Tok::Dimension(0.0, "px".into())));
@@ -1264,13 +1430,16 @@ fn substitute(v: &[Cv], custom: &Custom) -> Option<Vec<Cv>> {
                     return None;
                 }
             }
-            Cv::Func(f, a) => out.push(Cv::Func(f.clone(), substitute(a, custom)?)),
-            Cv::Block(c, a) => out.push(Cv::Block(*c, substitute(a, custom)?)),
-            other => out.push(other.clone()),
-        }
-        // Contro i valori che si moltiplicano da soli.
-        if out.len() > 20_000 {
-            return None;
+            Cv::Func(..) | Cv::Block(..) if deep >= DEEP => return None,
+            Cv::Func(f, a) => {
+                pay(&[Cv::Tok(Tok::Comma)])?;
+                out.push(Cv::Func(f.clone(), substitute(a, custom, left, deep + 1)?));
+            }
+            Cv::Block(c, a) => out.push(Cv::Block(*c, substitute(a, custom, left, deep + 1)?)),
+            other => {
+                pay(core::slice::from_ref(other))?;
+                out.push(other.clone());
+            }
         }
     }
     Some(out)

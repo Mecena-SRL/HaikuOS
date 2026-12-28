@@ -210,6 +210,8 @@ w! {
     fn LoadCursorFromFileW(_n: *const u16) -> usize { ARROWS | 32512 }
     fn LoadBitmapW(inst: usize, n: usize) -> usize { find(inst, n, 2).filter(|_| inst != 0).map_or(0, |d| picture(d, None, false)) }
     fn LoadBitmapA(inst: usize, n: *const u8) -> usize { let k = wname(n); LoadBitmapW(inst, k.0) }
+    fn LoadIconMetric(inst: usize, n: usize, big: i32, o: *mut usize) -> u32 { let s = if big == 0 { 16 } else { 32 }; LoadIconWithScaleDown(inst, n, s, s, o) }
+    fn LoadIconWithScaleDown(inst: usize, n: usize, w: i32, h: i32, o: *mut usize) -> u32 { *o = LoadImageW(inst, n, 1, w, h, 0); if *o == 0 { 0x8007_0715 } else { 0 } }
     fn LoadImageW(inst: usize, n: usize, kind: u32, w: i32, h: i32, f: u32) -> usize {
         let want = if w != 0 { w } else if h != 0 { h } else { 32 };
         if f & 0x10 != 0 {

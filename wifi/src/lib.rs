@@ -10,6 +10,7 @@
 #![no_std]
 
 pub mod ar9271;
+pub mod bcm4331;
 pub mod ccmp;
 pub mod htc;
 pub mod mac;

@@ -31,7 +31,8 @@ fn encode(b: &[u8], url: bool, pad: bool) -> String {
 type Got = (usize, Vec<u8>, bool);
 
 fn decode(s: &Str, url: bool, last: usize, max: usize) -> Got {
-    let (n, mut read, mut out) = (s.units(), 0, Vec::new());
+    let n = s.units();
+    let (mut read, mut out) = (0, Vec::with_capacity(max.min(n / 4 * 3 + 3)));
     if max == 0 {
         return (0, out, false);
     }
@@ -98,7 +99,7 @@ fn decode(s: &Str, url: bool, last: usize, max: usize) -> Got {
     }
 }
 fn unhex(s: &Str, max: usize) -> Got {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(max.min(s.units() / 2));
     if s.units() & 1 == 1 {
         return (0, out, true);
     }
@@ -120,16 +121,22 @@ fn first(it: &mut Interp, a: &[Value]) -> Result<Str, Value> {
 }
 fn btoa(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let s = first(it, a)?;
-    let b: Option<Vec<u8>> = (0..s.units()).map(|i| u8::try_from(s.at(i)?).ok()).collect();
-    match b {
-        Some(b) => Ok(encode(&b, false, true).into()),
-        None => it.dom_error("InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range."),
+    if s.as_str().chars().any(|c| c as u32 > 255) {
+        return it.dom_error("InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range.");
     }
+    it.fits(s.units() * 2)?;
+    let mut b = Vec::with_capacity(s.units());
+    b.extend(s.as_str().chars().map(|c| c as u8));
+    Ok(encode(&b, false, true).into())
 }
 fn atob(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     let s = first(it, a)?;
     match decode(&s, false, 0, usize::MAX) {
-        (_, b, false) => Ok(Str::from_units(&b.into_iter().map(u16::from).collect::<Vec<_>>()).into()),
+        (_, b, false) => {
+            let mut out = it.text(b.len() + b.iter().filter(|b| **b > 127).count())?;
+            out.extend(b.iter().map(|b| *b as char));
+            Ok(out.into())
+        }
         _ => it.dom_error("InvalidCharacterError", "The string to be decoded is not correctly encoded."),
     }
 }
@@ -146,7 +153,7 @@ fn option(it: &mut Interp, o: &Value, (name, all): (&str, &[&str])) -> Result<us
         Value::Str(s) => all.iter().position(|x| *x == s.as_str()),
         _ => None,
     };
-    i.map_or_else(|| it.fail("TypeError", &format!("Invalid value for option '{name}'")), Ok)
+    i.map_or_else(|| it.fail("TypeError", &brief!("Invalid value for option '{name}'")), Ok)
 }
 fn text(it: &mut Interp, v: &Value) -> Result<Str, Value> {
     v.str().cloned().map_or_else(|| it.fail("TypeError", "expected input to be a string"), Ok)
@@ -203,13 +210,13 @@ fn to_base64(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let bare = arg(a, 0).obj().is_some() && truthy(&it.get(arg(a, 0), "omitPadding")?);
     let (_, w) = this(it, t)?;
     it.fits(w.len * 2)?;
-    Ok(encode(&it.bytes_of(t).unwrap_or_default(), url, !bare).into())
+    Ok(encode(it.bytes_of(t).unwrap_or(&[]), url, !bare).into())
 }
 fn to_hex(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     only_u8(it, t)?;
     let (_, w) = this(it, t)?;
     it.fits(w.len * 3)?;
-    Ok(it.bytes_of(t).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect::<String>().into())
+    Ok(it.bytes_of(t).unwrap_or(&[]).iter().map(|b| format!("{b:02x}")).collect::<String>().into())
 }
 
 pub static GLOBAL: &[Def] = &[Def("btoa", 1, btoa), Def("atob", 1, atob)];

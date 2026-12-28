@@ -151,7 +151,7 @@ pub struct DirEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Props {
-    /// Compressione LZ dei record e dei nodi.
+    /// Compressione dei record (Zstd) e dei nodi (LZ).
     pub compress: bool,
     /// Deduplica in linea dei record (per dataset, verificata byte per byte).
     pub dedup: bool,

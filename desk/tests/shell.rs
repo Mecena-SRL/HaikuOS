@@ -188,7 +188,7 @@ fn comando_bluetooth() {
         accendi: |_| {},
         cerca: || su(|s| {
             let d = |n: u8, nome: &str, cosa| Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato: false, batteria: None, da_rifare: false };
-            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Cuffie", Cosa::Altro)]);
+            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro)]);
         }),
         abbina: |id| {
             let id = *id;
@@ -205,6 +205,11 @@ fn comando_bluetooth() {
             let id = *id;
             su(|s| s.abbinati.retain(|d| d.id != id))
         },
+        collega: |id| {
+            let id = *id;
+            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = true))
+        },
+        tasto: || None,
         chiavi: || vec![],
         cambiate: || false,
         ricorda: |_| {},
@@ -214,13 +219,18 @@ fn comando_bluetooth() {
     bluetooth::set(&RADIO);
     su(|_| {});
     assert_eq!(t.run("bluetooth"), "acceso");
-    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nCuffie  Non ancora supportato");
+    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
     assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
-    assert!(t.run_e("bluetooth abbina Cuffie", 6).contains("non sappiamo ancora usarlo"));
+    assert!(t.run_e("bluetooth abbina Stampante", 6).contains("non sappiamo ancora usarlo"));
     assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));
     assert!(t.run("bluetooth dimentica Boh").contains("non è fra gli abbinati"));
+    su(|s| s.abbinati[0].collegato = false);
+    assert!(!t.run("bluetooth").contains('*'));
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble"));
+    assert!(t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     t.run("bluetooth dimentica Pebble");
     assert_eq!(t.run("bluetooth"), "acceso");
     t.run("bluetooth spegni");
@@ -278,4 +288,58 @@ fn comando_wifi() {
     t.0.key(Key::Char('x'), Mods::NONE);
     t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
     assert_eq!(t.run("echo libero"), "libero");
+}
+
+#[test]
+fn incolla_piu_righe_ctrl_r_e_file_trascinato() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo primo > nota.txt");
+    t.run("echo 'due parole' > 'mia nota'");
+    let id = t.1;
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    let v = Key::Char('v');
+    let m = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    // Due righe: la prima volta avvisa e non esegue, la seconda le esegue.
+    t.0.clip = "echo a\necho b\n".into();
+    let n = te(&mut t.0).views[0].lines.len();
+    t.0.key(v, m);
+    assert_eq!(te(&mut t.0).views[0].lines.len(), n + 1);
+    t.0.key(v, m);
+    let out: Vec<String> = te(&mut t.0).views[0].lines[n + 1..].iter().map(|l| l.0.clone()).collect();
+    assert_eq!((out[1].as_str(), out[3].as_str()), ("a", "b"));
+    // Ctrl+R: il comando più recente che contiene «nota», poi quello prima.
+    "nota".chars().for_each(|c| drop(t.0.key(Key::Char(c), Mods::NONE)));
+    let r = Mods { ctrl: true, ..Mods::NONE };
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo 'due parole' > 'mia nota'");
+    t.0.key(Key::Char('r'), r);
+    assert_eq!(te(&mut t.0).views[0].input.text, "echo primo > nota.txt");
+    // Un file lasciato sulla finestra scrive il suo nome, fra apici se serve.
+    te(&mut t.0).views[0].input.set("cat ");
+    let f = t.0.fs.resolve(t.0.fs.home, "mia nota").unwrap();
+    te(&mut t.0).give(f);
+    t.0.tick(t.0.now + 20);
+    assert_eq!(te(&mut t.0).views[0].input.text, "cat 'mia nota' ");
+}
+
+#[test]
+fn una_finestra_nuova_ricorda_comandi_e_testo_e_salva() {
+    use haiku_desk::app::App;
+    let mut t = T::new();
+    t.run("echo ricordami");
+    t.0.key(Key::Char('+'), Mods { ctrl: true, ..Mods::NONE });
+    t.0.key(Key::Char('s'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    let f = t.0.fs.resolve(t.0.fs.docs, "Terminale.txt").unwrap();
+    assert!(matches!(&t.0.fs.node(f).kind, haiku_desk::fs::Kind::Text(s) if s.contains("ricordami\n")));
+    let id = t.0.open(AppKind::Terminal, None);
+    let mut buf = vec![0u32; 1280 * 800];
+    for i in 1..30 {
+        t.0.tick(1000 + i * 50);
+        drop(t.0.frame(&mut buf, 1280));
+    }
+    // SAFETY: la finestra `id` è un Terminale.
+    let te = unsafe { &mut *(t.0.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Terminal) };
+    assert_eq!((te.zoom, te.views[0].sh.hist.last().map(String::as_str)), (2, Some("echo ricordami")));
 }

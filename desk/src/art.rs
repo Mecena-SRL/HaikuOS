@@ -301,7 +301,8 @@ pub fn photo(scene: Scene, seed: u32, w: i32, h: i32, t: i32) -> Bitmap {
                     if v < horizon {
                         if sun < 90 { 0xFFFFE2A8 } else { lerpc(sky, 0xFFD38A, (300 - sun).max(0)) }
                     } else {
-                        let streak = (u - 512).abs() < 120 - (v - horizon) / 6 && noise2(u * 20, v * 30 + t, seed) > 500;
+                        // La scia del sole: strisce distese sull'acqua, più rade lontano dal centro.
+                        let streak = noise2(u * 6, v * 64 + t, seed) > 440 + (u - 512).abs() * 3;
                         if streak { 0xFFFFC27A } else { lerpc(0x5E3A6E, 0x1E1838, (v - horizon) * 255 / 400) }
                     }
                 }

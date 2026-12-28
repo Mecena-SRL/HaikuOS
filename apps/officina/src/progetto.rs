@@ -324,33 +324,55 @@ pub fn archivio(b: &[u8], mut f: impl FnMut(&str, &[u8], u32)) -> Option<()> {
     Some(())
 }
 
-/// I file di uno ZIP: si parte dall'indice in fondo. `dove` dice dove mettere ognuno, o che non serve.
-pub fn zip(b: &[u8], dove: impl Fn(&str) -> Option<String>) -> Option<Vec<(String, Vec<u8>)>> {
+/// Un file dentro uno ZIP: dove comincia, quanto è lungo chiuso e aperto.
+pub struct Chiuso {
+    pub nome: String,
+    da: usize,
+    pieno: usize,
+    pub size: usize,
+    come: usize,
+    pub link: bool,
+}
+
+impl Chiuso {
+    /// Quello che c'è dentro; `b` è lo ZIP.
+    pub fn apri(&self, b: &[u8]) -> Option<Vec<u8>> {
+        let d = b.get(self.da..self.da + self.pieno)?;
+        match self.come {
+            0 => Some(d.to_vec()),
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(d, self.size).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// L'elenco dei file di uno ZIP, dall'indice in fondo, senza le cartelle.
+pub fn indice(b: &[u8]) -> Option<Vec<Chiuso>> {
     let n = |o: usize, k: usize| b.get(o..o + k).map(|x| x.iter().rev().fold(0usize, |a, &c| a << 8 | c as usize));
     let fine = (0..=b.len().checked_sub(22)?).rev().take(65558).find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
     let (quanti, mut p) = (n(fine + 10, 2)?, n(fine + 16, 4)?);
-    let (mut v, mut tot) = (Vec::new(), 0u64);
+    let mut v = Vec::new();
     for _ in 0..quanti {
         if !b.get(p..)?.starts_with(b"PK\x01\x02") {
             return None;
         }
-        let (come, pieno, vuoto, nl, l) = (n(p + 10, 2)?, n(p + 20, 4)?, n(p + 24, 4)?, n(p + 28, 2)?, n(p + 42, 4)?);
+        let (come, pieno, size, nl, modo, l) = (n(p + 10, 2)?, n(p + 20, 4)?, n(p + 24, 4)?, n(p + 28, 2)?, n(p + 38, 4)?, n(p + 42, 4)?);
         let nome = String::from_utf8_lossy(b.get(p + 46..p + 46 + nl)?).into_owned();
         p += 46 + nl + n(p + 30, 2)? + n(p + 32, 2)?;
-        let Some(nome) = dove(&nome).filter(|n| !n.ends_with('/')) else { continue };
-        tot += vuoto as u64;
-        if tot > TAR_MAX {
-            return None;
+        if !nome.ends_with(['/', '\\']) {
+            v.push(Chiuso { nome, da: l + 30 + n(l + 26, 2)? + n(l + 28, 2)?, pieno, size, come, link: modo >> 28 == 0o12 });
         }
-        let da = l + 30 + n(l + 26, 2)? + n(l + 28, 2)?;
-        let d = b.get(da..da + pieno)?;
-        v.push((nome, match come {
-            0 => d.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(d, vuoto).ok()?,
-            _ => return None,
-        }));
     }
     Some(v)
+}
+
+/// I file di uno ZIP. `dove` dice dove mettere ognuno, o che non serve.
+pub fn zip(b: &[u8], dove: impl Fn(&str) -> Option<String>) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut tot = 0u64;
+    indice(b)?.into_iter().filter_map(|f| Some((dove(&f.nome)?, f))).map(|(n, f)| {
+        tot += f.size as u64;
+        if tot > TAR_MAX { None } else { Some((n, f.apri(b)?)) }
+    }).collect()
 }
 
 pub enum Trovato {

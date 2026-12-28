@@ -4,6 +4,7 @@
 
 use crate::art::{round_rect, text, text_w};
 use alloc::string::String;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use haiku_engine::raster::{Path, Surface};
 use haiku_gui::layout::Rect;
 
@@ -36,6 +37,63 @@ pub const RED: u32 = 0xE5534B;
 pub const AMBER: u32 = 0xE7A83E;
 pub const VIOLET: u32 = 0xB08CFF;
 pub const TEAL: u32 = 0x3FC1C9;
+
+// In finestra la cornice dell'editor prende «Carta e luce» dal sistema: i grigi qui sopra diventano
+// miscele di carta e inchiostro del giorno o della sera. Spenta (gioco in corso, schermo intero classico)
+// non cambia niente.
+static TINTA: AtomicU32 = AtomicU32::new(0);
+
+/// `Some((scuro, accento))` accende la tinta di sistema, `None` la spegne.
+pub fn imposta(t: Option<(bool, u32)>) {
+    TINTA.store(t.map_or(0, |(scuro, a)| 1 << 31 | (scuro as u32) << 24 | a & 0xFF_FFFF), Relaxed);
+}
+
+/// Il colore com'è sotto la tinta di sistema.
+pub fn tinta(c: u32) -> u32 {
+    let t = TINTA.load(Relaxed);
+    if t == 0 {
+        return c;
+    }
+    let (carta, inchiostro) = if t & 1 << 24 != 0 { (0x12_16_1D, 0xEE_F2_F6) } else { (0xFF_FC_F7, 0x0D_1B_2E) };
+    let mix = |a: u32, b: u32, k: u32| {
+        let m = |s: u32| ((a >> s & 255) * (255 - k) + (b >> s & 255) * k) / 255 << s;
+        m(16) | m(8) | m(0)
+    };
+    let su = |k| mix(carta, inchiostro, k);
+    let accento = t & 0xFF_FFFF;
+    match c {
+        BG => su(14),
+        PANEL | POP => carta,
+        BAR => su(8),
+        LINE => su(30),
+        FIELD => su(16),
+        HOVER => su(24),
+        PRESS => su(44),
+        SHEET => su(20),
+        STAGE => su(28),
+        TEXT => inchiostro,
+        SOFT => su(200),
+        MUTED => su(150),
+        DIM => su(100),
+        ACCENT => accento,
+        ACCENT_HI => mix(accento, inchiostro, 40),
+        SEL => mix(carta, accento, 60),
+        // Codice, prosa e anteprime.
+        0x13_1418 => carta,
+        0x18_191E | 0x1A_1B20 | 0x10_1114 => su(8),
+        0x11_1216 => su(12),
+        0x1C_1E25 => su(18),
+        0x26_2830 => su(24),
+        0x3A_1D1F => mix(carta, RED, 45),
+        0xFF_8A80 => RED,
+        0xD9_B26A if t & 1 << 24 == 0 => 0x8A_5A10,
+        0x26_282F => su(16),
+        0x24_262C => su(10),
+        0x45_4955 => su(50),
+        0x4A_4F5C => su(60),
+        _ => c,
+    }
+}
 
 /// Colori delle statistiche e delle etichette, in ordine.
 pub const STAT_COLORS: [u32; 6] = [GREEN, ACCENT, RED, AMBER, VIOLET, TEAL];

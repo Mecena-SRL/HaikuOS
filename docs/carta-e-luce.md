@@ -34,7 +34,7 @@ Fogli di carta su un tavolo: carta, inchiostro e sigillo sono fissi; la luce cam
 | Ombre | Nessuna: alone morbido del colore dell'ora, calcolato una volta |
 | Caratteri | Titoli Source Serif 4, testo Atkinson Hyperlegible, codice JetBrains Mono (tutti in `fonts/`) |
 | Densità | Ariosa; compatta sotto 400 px di altezza |
-| Movimento | Quasi fermo: la finestra si posa come un foglio (0,12 s), nessun rimbalzo |
+| Movimento | Quasi fermo; solo la finestra cresce dall'icona, con un piccolo rimbalzo (manuale §5) |
 | Suoni | Pochi e discreti (carta, legno), disattivabili |
 | Icone | Tratto d'inchiostro a due tinte su carta; giochi a colori pieni |
 
@@ -71,7 +71,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Barra di stato | **Riga in fondo** in tre zone: i tasti, l'**eco** del verbo appena usato dal menu («Grassetto · Ctrl+B», 3 s), lo stato dell'app. Su GBA e PSP i tasti si vedono sempre fuori dai giochi |
 | Aiuto | **«Che cos'è?»** (Maiusc+F1 o il verbo Info): si indica un elemento e il sistema lo spiega. Super tenuto mostra i tasti sopra i verbi visibili |
 | Ctrl+S | Il lavoro è già salvato da solo; Ctrl+S **sigilla** una versione (istantanea Kintsugi) |
-| Ctrl+Alt+M (Carta) | Un **commento** sulla scelta o sulla parola |
+| Ctrl+Alt+M (Carta, Griglia, Scena) | Un **commento** sulla scelta o sulla parola; in Griglia sulla cella |
 | Ctrl+Alt+D (Testo, Carta, Griglia) | **Divide** il foglio in due metà, o le riunisce; F6 passa all'altra metà |
 | Ctrl+Maiusc+P (Testo) | **Piega** la parte di codice intorno al cursore, o la riapre |
 | F5 (Testo, programmi JavaScript) | **Esegue** il programma, o continua se è fermo; Ctrl+B mette un punto di sosta, F10 la prossima riga, F11 e Maiusc+F11 dentro e fuori dalla funzione, Maiusc+F5 lo ferma |
@@ -150,6 +150,8 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 | File nascosti | Mai | Ctrl+H o Alt+., come in KDE e GNOME |
 
 Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G).
+
+**Tasti di ogni giorno** (28/12/2026, come Dolphin, Esplora file e Finder): F2 sceglie il nome senza estensione; Inizio, Fine, Pag↑ e Pag↓; Maiusc allarga e restringe l'intervallo; scrivendo si salta al nome che si vede; Maiusc+Canc, o Canc nel Cestino, elimina per sempre dopo il biglietto «Elimina». Se copiando o spostando un nome c'è già, si tengono entrambi («nome 2») e il biglietto offre «Sostituisci»: il vecchio va nel Cestino (Ctrl+Z due volte rimette tutto). Niente domande che fermano. La ricerca nei testi si fa una volta per parola (e di nuovo solo se i file cambiano); la Vista ha «Ordine inverso» per ogni ordinamento.
 
 ### Testo come Kate (KDE)
 
@@ -314,10 +316,10 @@ Codice: `desk/src/apps/settings.rs` (`PANES`, `ATMOSFERE`, tabella `voci!` → `
 | Modifica | Canc svuota | Taglia, Copia, Incolla (riferimenti spostati; da altre app come testo a tabulazioni), Annulla e Ripeti fino a 100 passi, menu del tasto destro con la fila di segni |
 | Ordina e Cerca | No | Ordina crescente o decrescente (la riga dei titoli e i totali restano al loro posto, numeri prima del testo); Ctrl+F con «1 di 3», F3 e Maiusc+F3 |
 | Riga in fondo | Suggerimento fisso | Somma, Media e Conteggio dell'area come la barra di stato di Calc; errori di formula spiegati in parole |
-| Salvare | Copie XLSX o CSV coi pulsanti | Salvataggio continuo in `.csv` nei Documenti come Testo e Documenti (un file aperto da fuori resta com'era: nasce «Nome 2.csv»); Ctrl+S sigilla; ☰ «Esporta come Excel (.xlsx)» |
+| Salvare | Copie XLSX o CSV coi pulsanti | Salvataggio continuo in `.xlsx` nei Documenti come Testo e Documenti; un `.csv` resta `.csv` finché non ha commenti, che un CSV non tiene (allora nasce «Nome.xlsx» accanto); un file d'altri resta com'era: nasce «Nome 2.xlsx»; Ctrl+S sigilla; ☰ «Esporta come» l'altro formato |
 | Intestazione | Pulsanti XLSX e CSV | Verbi Somma, Ordina, Cerca; ☰ Archivio, Modifica, Dati |
 
-Codice: `desk/src/apps/griglia.rs` (motore `office/src/sheet.rs`, ora con `$`). Le voci del menu stanno da 1200 a 1217: il sistema tiene per sé 1-52 e 900-999 (prima «XLSX» era la voce 1 e apriva Informazioni). Corretti per tutte le app: i tavoli si salvano anche a scrivania ferma e prima di spegnere (al riavvio tornava un foglio vuoto in più) e un documento già aperto torna davanti invece di aprirsi due volte, come in LibreOffice e Kate. Limiti: 64 righe × 26 colonne, celle fino a 24 caratteri, niente formati, grafici o più fogli. PSP simulata: giro 978/758 e 578 ms, uguali. Schermate: `design/screens/identity/calc*.png`. Prossima: Scena come Impress.
+Dal 28/12/2026 il foglio sta in `apps/grigliacore` e la vista in `desk/src/apps/griglia.rs`: un milione di righe e 16 mila colonne, più fogli (linguette in basso, «+», doppio clic rinomina, Alt+PagSu/PagGiù), formati (grassetto, corsivo, sottolineato, allineamento, euro, percentuale, decimali, date, colori, bordi) dalla barra strumenti che sale nel titolo, righe e colonne da inserire, togliere, bloccare e allargare (i numeri che non stanno allargano la colonna, come Excel), Ctrl+H per sostituire, file `.xlsx`, `.ods` e `.csv`. Schede: menu Archivio, Modifica, Formato, Foglio, Dati; voci da 1200. Grafici a colonne, barre, linee e torta (tasto nella barra o menu «Grafico»), da spostare e allargare, salvati nell'xlsx e letti anche da LibreOffice; disegno in `apps/grafici`, comune a Carta e Scena (`desk/src/grafico.rs`).
 
 ### Scena come Impress (LibreOffice)
 

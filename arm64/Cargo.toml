@@ -14,10 +14,13 @@ haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
 haiku-desk = { path = "../desk", optional = true, default-features = false }
+haudio = { path = "../haudio", optional = true, features = ["gm"] }
 
 [features]
 # La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda col tablet.
-desk = ["dep:haiku-desk"]
+desk = ["dep:haiku-desk", "dep:haudio"]
+# Prova in QEMU, con `desk`: ogni porta audio suona e registra all'avvio (scripts/test-audio.sh).
+audio-test = []
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 # Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).
@@ -32,8 +35,14 @@ lto = true
 codegen-units = 1
 debug = false
 
-# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
+# `snd.rs` è anche del kernel x86-64, che ha la sospensione S3.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("prova-s3"))'] }
+
+# Video, disegno e suono: due o tre volte più veloci che a "s", per poche decine di KB.
 [profile.release.package.hvideo]
 opt-level = 3
 [profile.release.package.hdraw]
+opt-level = 3
+[profile.release.package.haudio]
 opt-level = 3

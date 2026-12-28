@@ -96,6 +96,9 @@ impl<'a> Caso<'a> {
             (Forse(a), Forse(b)) => Forse(a & b),
         }
     }
+    pub fn o(self, c: Self) -> Self {
+        self.no().e(c.no()).no()
+    }
     pub fn sel<T: Word>(self, a: V<'a, T>, b: V<'a, T>) -> V<'a, T> {
         match self {
             Certo(c) => if c { a } else { b },

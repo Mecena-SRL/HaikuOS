@@ -1141,6 +1141,7 @@ impl Dischi {
                 "Togli",
             ),
             Dialog::Report(l) => ("Primo soccorso".into(), alloc::vec![Ln::List(l.clone())], ""),
+            Dialog::Repair(l, _) => ("Primo soccorso".into(), alloc::vec![Ln::List(l.clone())], "Ripara"),
             Dialog::None => (String::new(), Vec::new(), ""),
         }
     }

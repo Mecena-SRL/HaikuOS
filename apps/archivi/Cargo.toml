@@ -1,0 +1,24 @@
+[package]
+name = "archivi"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Archivi isolato: sfoglia ZIP, RAR, 7z, tar e Origami come cartelle (`arc/`) e ne crea di nuovi.
+# Si compila con `apps/build.sh`.
+[workspace]
+
+[features]
+default = ["heap-enorme"]
+heap-enorme = []
+
+[dependencies]
+haiku-arc = { path = "../../arc" }
+haiku-memcore = { path = "../../memcore" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true

@@ -49,7 +49,7 @@ pub fn open(html: &str, url: &str, ms: u32, net: &mut dyn FnMut(&str) -> Option<
 /// Fa passare altri `ms` millisecondi, senza rete.
 pub fn pass(it: &mut Interp, ms: u32) {
     for _ in 0..ms / 5 {
-        it.turn(it.now_ms + 5.0);
+        it.turn(it.real + 5.0);
     }
 }
 /// Un'espressione nella pagina, scritta come testo.

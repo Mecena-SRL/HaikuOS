@@ -342,6 +342,12 @@ c! {
 
     fn qsort(b: *mut u8, n: usize, w: usize, f: Cmp) { sort(b, n, w, &mut |a, b| f(a, b)) }
     fn qsort_s(b: *mut u8, n: usize, w: usize, f: unsafe extern "C" fn(usize, *const u8, *const u8) -> i32, x: usize) { sort(b, n, w, &mut |a, b| f(x, a, b)) }
+    fn _lfind(k: *const u8, b: *const u8, n: *const u32, w: u32, f: Cmp) -> *const u8 {
+        (0..*n as usize).map(|i| b.add(i * w as usize)).find(|&p| f(k, p) == 0).unwrap_or(core::ptr::null())
+    }
+    fn _swab(a: *const u8, b: *mut u8, n: i32) {
+        for i in (0..n.max(0) as usize & !1).step_by(2) { let (x, y) = (*a.add(i), *a.add(i + 1)); (*b.add(i), *b.add(i + 1)) = (y, x); }
+    }
     fn bsearch(k: *const u8, b: *const u8, n: usize, w: usize, f: Cmp) -> *const u8 {
         let (mut lo, mut hi) = (0, n);
         while lo < hi {
@@ -401,6 +407,12 @@ c! {
     fn _create_locale(_c: i32, _n: *const u8) -> usize { 1 }
     fn _get_current_locale() -> usize { 1 }
     fn _free_locale(_l: usize) {}
+    // Una lingua sola, che non cambia: niente da fermare.
+    fn _lock_locales() {}
+    fn _unlock_locales() {}
+    fn ___lc_collate_cp_func() -> u32 { 0 }
+    fn ___lc_locale_name_func() -> *const usize { static NO: [usize; 6] = [0; 6]; NO.as_ptr() }
+    fn _set_new_handler(_f: usize) -> usize { 0 }
     fn ___lc_codepage_func() -> u32 { 65001 }
     fn ___mb_cur_max_func() -> i32 { 4 }
     fn __p___mb_cur_max() -> *const i32 { static N: i32 = 4; &N }

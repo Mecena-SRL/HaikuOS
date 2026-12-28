@@ -460,6 +460,7 @@
   --angolo-pillola: 999px;
   --angolo-tondo: 50%;
   --durata-passaggio: 80ms;
+  --durata-apertura: 260ms;
   --durata-posa: 120ms;
   --durata-foglio: 200ms;
   --durata-pagina: 420ms;

@@ -65,6 +65,27 @@ fn is(f: &str) -> i32 {
     let (a, b) = (core::arch::x86_64::__cpuid(1).ecx, core::arch::x86_64::__cpuid_count(7, 0).ebx);
     (match f { "avx" => a >> 28, "sse4.1" => a >> 19, "sse4.2" => a >> 20, "ssse3" => a >> 9, _ => b >> 5 } & 1) as i32
 }
+/// La pagina che ogni processo del Mac trova sempre allo stesso indirizzo: che cosa sa fare la CPU, quanti nuclei, quanta memoria. Chi è
+/// stato compilato con le librerie di Apple la legge da sé. Se il posto è preso (lo stack, raramente) si fa senza.
+pub unsafe fn common_page() {
+    const AT: usize = 0x7FFF_FFE0_0000;
+    if raw!(9, AT, 4096, 3, 0x10_0022, -1isize, 0) != AT as isize { return; }
+    let (one, seven) = (core::arch::x86_64::__cpuid(1), core::arch::x86_64::__cpuid_count(7, 0));
+    let bit = |r: u32, n: u32, to: u32| ((r >> n & 1) as u64) << to;
+    let n = cores().clamp(1, 255) as u64;
+    // MMX, SSE, SSE2, righe di cache da 64, thread, 64 bit; poi quello che c'è davvero.
+    let can = 0x2A7 | n << 16 | bit(one.ecx, 0, 3) | bit(one.ecx, 9, 8) | bit(one.ecx, 19, 10) | bit(one.ecx, 20, 11) | bit(one.ecx, 25, 12) | bit(one.ecx, 28, 24) | bit(one.ecx, 30, 25) | bit(one.ecx, 29, 26) | bit(one.ecx, 12, 28)
+        | bit(seven.ebx, 9, 27) | bit(seven.ebx, 5, 29) | bit(seven.ebx, 3, 30) | bit(seven.ebx, 8, 31) | bit(seven.ebx, 19, 34) | bit(seven.ebx, 18, 35);
+    core::ptr::copy_nonoverlapping(b"commpage 64-bit".as_ptr(), AT as *mut u8, 15);
+    *((AT + 0x10) as *mut u64) = can;
+    *((AT + 0x1E) as *mut u16) = 14;
+    *((AT + 0x20) as *mut u32) = can as u32;
+    *((AT + 0x22) as *mut u8) = n as u8;
+    *((AT + 0x26) as *mut u16) = 64;
+    for i in 0x34..0x37 { *((AT + i) as *mut u8) = n as u8; }
+    *((AT + 0x38) as *mut u64) = ram().0 as u64;
+    raw!(10, AT, 4096, 1);
+}
 /// Le stesse chiamate per numero.
 const NUMBERS: [(i32, i32, &str); 27] = [(1, 1, "kern.ostype"), (1, 2, "kern.osrelease"), (1, 3, "kern.osrevision"), (1, 4, "kern.version"), (1, 6, "kern.maxproc"), (1, 7, "kern.maxfiles"), (1, 8, "kern.argmax"), (1, 10, "kern.hostname"), (1, 18, "kern.ngroups"), (1, 21, "kern.boottime"), (1, 29, "kern.maxfilesperproc"),
     (1, 65, "kern.osversion"), (1, 134, "kern.osproductversion"), (2, 2, "vm.loadavg"), (2, 5, "vm.swapusage"), (6, 1, "hw.machine"), (6, 2, "hw.model"), (6, 3, "hw.ncpu"), (6, 4, "hw.byteorder"), (6, 7, "hw.pagesize"), (6, 15, "hw.cpufrequency"), (6, 16, "hw.cachelinesize"), (6, 17, "hw.l1icachesize"), (6, 21, "hw.l2cachesize"), (6, 24, "hw.memsize"), (6, 25, "hw.availcpu"), (6, 14, "hw.optional.floatingpoint")];
@@ -215,9 +236,8 @@ c! {
     fn notify_post(_n: usize) -> u32 { 0 }
     fn xpc_date_create_from_current() -> usize { 0 }
     fn os_log_type_enabled(_l: usize, _t: u8) -> bool { false }
-    fn os_log_create(_s: usize, _c: usize) -> usize { 1 }
-    fn _os_log_impl(_d: usize, _l: usize) {}
-    fn _os_log_default() {}
+    fn os_log_create(_s: usize, _c: usize) -> usize { notes::new(&desk::OS_os_log) }
+    fn _os_log_impl(_d: usize, _l: usize) {} fn _os_log_debug_impl(_d: usize, _l: usize) {} fn _os_log_error_impl(_d: usize, _l: usize) {} fn _os_log_fault_impl(_d: usize, _l: usize) {}
     fn _os_activity_create(_d: usize, _t: usize, _a: usize, _f: u32) -> usize { 0 }
     fn _os_activity_current() {}
     fn _os_activity_none() {}

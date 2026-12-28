@@ -191,7 +191,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
         Dialog::AddDisk { .. } | Dialog::RemoveDev(_) | Dialog::Protect { .. } | Dialog::Limits { .. } | Dialog::Names { .. } | Dialog::Copies { .. } => 3,
         Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
-        Dialog::Report(l) => text_rows(l.len()),
+        Dialog::Report(l) | Dialog::Repair(l, _) => text_rows(l.len()),
         Dialog::None => 0,
     }
 }

@@ -56,6 +56,17 @@ pub fn cap(v: u64) -> Cap {
 /// CC per abilitare il controller: NVM, pagine da 4 KB, voci SQ 64 byte e CQ 16 byte.
 pub const CC_ENABLE: u32 = 1 | 6 << 16 | 4 << 20;
 
+/// CC con la notifica di spegnimento normale (SHN = 01b): il disco svuota la cache e si prepara a
+/// perdere corrente.
+pub fn cc_shutdown(cc: u32) -> u32 {
+    cc & !(3 << 14) | 1 << 14
+}
+
+/// CSTS.SHST = 10b: spegnimento finito, si può togliere corrente.
+pub fn shutdown_done(csts: u32) -> bool {
+    csts >> 2 & 3 == 2
+}
+
 /// Stato del controller da CSTS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Csts {
@@ -273,6 +284,8 @@ mod tests {
         assert!(!csts(u32::MAX).fatal);
         assert_eq!(aqa(32, 32), 0x001F_001F);
         assert_eq!(CC_ENABLE, 0x0046_0001);
+        assert_eq!(cc_shutdown(CC_ENABLE | 2 << 14), 0x0046_4001);
+        assert!(shutdown_done(0b1001) && !shutdown_done(0b0101) && !shutdown_done(1));
     }
 
     #[test]

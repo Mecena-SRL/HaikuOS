@@ -51,9 +51,11 @@ for c in ({"execute": "qmp_capabilities"}, {"execute": "block_set_io_throttle", 
     f.write(json.dumps(c) + "\n"); f.flush(); f.readline()
 PY
     fi
-    grep -qE "\[ok\] framebuffer VBE con desktop|^\[PANIC" "$log" 2>/dev/null && break
+    grep -qE "\[ok\] framebuffer VBE con desktop|^\[PANIC|^\[ECCEZIONE\] sistema fermo" "$log" 2>/dev/null && break
     kill -0 $pid 2>/dev/null || break
   done
+  # La risposta in ritardo (7 s) arriva col disco già fuori servizio: non deve toccare la memoria.
+  [ -n "$nbd" ] && [ $m = morto ] && sleep 4
   kill -9 $pid $nbd 2>/dev/null; wait $pid $nbd 2>/dev/null
 }
 
@@ -70,6 +72,7 @@ for m in pausa morto errore; do
     check $L presente "[blk] ${k}0:"
     check $L presente "[ok] framebuffer VBE con desktop"
     check $L assente "[PANIC"
+    check $L assente "[ECCEZIONE]"
     [ $m = morto ] || check $L assente "dopo TRIM byte"
     case $m in
       pausa) check $L presente "$k: il disco non risponde"; check $L presente "[blk] ${k}0: area di prova"; check $L assente "fuori servizio" ;;

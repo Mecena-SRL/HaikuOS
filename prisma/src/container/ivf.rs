@@ -1,7 +1,7 @@
 //! IVF: il contenitore minimo di libvpx/libaom (VP8, VP9, AV1), una sola traccia video.
 use super::*;
 
-pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
+pub(crate) fn demux(b: &[u8], free: Free) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
     let hl = le(b, 6, 2) as usize;
     if b.len() < 32 || hl < 32 {
         return Err(Error::Corrupt);
@@ -21,7 +21,7 @@ pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
         let n = le(b, p, 4) as usize;
         let Some(d) = b.get(p + 12..p + 12 + n) else { break };
         let pts = (le(b, p + 4, 8) as i64).saturating_mul(num);
-        ps.push(Packet { track: 0, pts, dts: pts, key: key(codec, d), data: d.to_vec() });
+        add(&mut ps, free, Packet { pts, dts: pts, key: key(codec, d), ..Default::default() }, d)?;
         p += 12 + n;
     }
     Ok((vec![t], ps, Meta::default()))

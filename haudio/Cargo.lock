@@ -26,11 +26,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
 name = "haudio"
 version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+ "haiku-virtio",
  "prisma",
 ]
 
