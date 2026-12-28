@@ -87,7 +87,10 @@ extern "C" fn apic_tick_rust() {
     // Il suono per primo, e mai dietro la rete: mentre quella lavora (può durare) gli interrupt sono
     // accesi, e il giro annidato fa solo il suono.
     static INNER: AtomicBool = AtomicBool::new(false);
+    // Il lavoro dell'interrupt non è di chi è stato interrotto.
+    let _t = crate::misure::per(0, crate::misure::SUONO);
     crate::snd::tick();
+    let _t = crate::misure::per(0, crate::misure::RETE);
     if !INNER.swap(true, Ordering::Relaxed) {
         // SAFETY: EOI già dato; il gestore annidato trova `INNER` e non rientra nella rete.
         unsafe { asm!("sti", options(nomem, nostack)) };
@@ -158,6 +161,7 @@ pub fn init() -> bool {
 #[inline]
 pub fn idle() {
     if ON.load(Ordering::Relaxed) {
+        let _t = crate::misure::riposo();
         // SAFETY: interrupt abilitati in `init`; il timer periodico sveglia sempre la CPU.
         unsafe { asm!("hlt", options(nomem, nostack)) };
     } else {

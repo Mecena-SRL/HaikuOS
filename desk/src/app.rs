@@ -987,6 +987,17 @@ pub enum Chiede {
 /// Una scheda dell'app scelta dal «+N» del titolo: `App::menu` la riceve come `SUE` più il suo numero (`App::schede`).
 pub const SUE: u16 = 60_000;
 
+/// Dove vive un'app, per il Monitor attività (docs/monitor.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guscio {
+    /// Ancora nel sistema, insieme alla scrivania.
+    Dentro,
+    /// Isolata, col suo numero di programma.
+    Nativo(u8),
+    /// Un programma nato per un altro sistema.
+    Di(&'static str),
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -1128,6 +1139,13 @@ pub trait App {
     }
     /// Finestra ridotta (vero) o di nuovo visibile: prima di ogni `tick`.
     fn background(&mut self, _bg: bool) {}
+    fn guscio(&self) -> Guscio {
+        Guscio::Dentro
+    }
+    /// KB di memoria e fili di un programma di un altro sistema.
+    fn peso(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// Avanza le animazioni. True se serve ridisegnare.
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
         false

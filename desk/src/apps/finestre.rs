@@ -492,6 +492,12 @@ impl App for Finestra {
     fn kind(&self) -> AppKind {
         AppKind::Pkg(self.g.borrow().n)
     }
+    fn guscio(&self) -> crate::app::Guscio {
+        crate::app::Guscio::Di(crate::pacchetti::origine_nome(crate::pacchetti::origine(self.g.borrow().n)).unwrap_or("Linux"))
+    }
+    fn peso(&self) -> Option<(u64, u64)> {
+        self.g.borrow().run.as_ref().map(Run::peso)
+    }
     fn title(&self, _fs: &Fs) -> String {
         let t = self.titolo().0;
         if t.is_empty() { self.kind().name().into() } else { t }

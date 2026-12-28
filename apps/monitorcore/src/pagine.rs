@@ -64,7 +64,7 @@ impl Monitor {
         let righe: Vec<(Vec<String>, String, String)> = {
             let p = self.passo();
             self.app().iter().map(|a| {
-                (alloc::vec![a.nome.clone(), p.parte(a), manca(a.n(APP_KB), kb), manca(p.di(a, APP_DISEGNO), |u| format!("{}/s", durata(u * 1_000_000 / p.us()))), mila(self.richieste(a))], a.sigla.clone(), a.nota.clone())
+                (alloc::vec![a.nome.clone(), p.parte(a), manca(a.n(APP_KB), kb), manca(p.di_un_core(a, APP_GPU), per), mila(self.richieste(a))], a.sigla.clone(), a.nota.clone())
             }).collect()
         };
         let h = 28 + righe.len().max(1) as i32 * self.m.riga() + 8;

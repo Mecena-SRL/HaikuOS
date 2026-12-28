@@ -208,7 +208,7 @@ impl Monitor {
         v.sort_by(|a, b| {
             let k = |x: &Voce| match c {
                 2 => x.o0(APP_KB),
-                3 => p.di(x, APP_DISEGNO).unwrap_or(0),
+                3 => p.di(x, APP_GPU).unwrap_or(0),
                 4 => self.richieste(x),
                 _ => p.di(x, US).unwrap_or(0),
             };

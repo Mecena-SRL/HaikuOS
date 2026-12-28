@@ -471,7 +471,7 @@ impl Monitor {
         match c {
             strati::C_CPU => p.di(a, US).unwrap_or(0) / 100 + (a.o0(US) > 0) as u64,
             strati::C_RAM => a.o0(APP_KB),
-            strati::C_GPU => p.di(a, APP_DISEGNO).unwrap_or(0) + p.di(a, R_DISEGNO).unwrap_or(0) + a.o0(APP_VRAM),
+            strati::C_GPU => p.di(a, APP_GPU).unwrap_or(0) + p.di(a, R_DISEGNO).unwrap_or(0) + a.o0(APP_VRAM),
             strati::C_DISCO => p.di(a, R_FILE).unwrap_or(0) * 1000 + a.o0(R_FILE),
             strati::C_RETE => p.di(a, R_RETE).unwrap_or(0) * 1000 + a.o0(R_RETE),
             _ => p.di(a, R_SUONO).unwrap_or(0) * 1000 + a.o0(R_SUONO),

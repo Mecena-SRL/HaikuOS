@@ -600,6 +600,11 @@ impl Session {
         self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
     }
 
+    /// Pagine di memoria e fili di tutti i suoi processi.
+    pub fn peso(&self) -> (usize, usize) {
+        (self.pages().saturating_sub(self.twice), self.tasks.len())
+    }
+
     /// Ha passato il limite. Il conto preciso, con le pagine in comune una volta sola, si fa solo quando quello svelto lo passa.
     fn over(&mut self) -> bool {
         if self.pages().saturating_sub(self.twice) <= self.max_pages {

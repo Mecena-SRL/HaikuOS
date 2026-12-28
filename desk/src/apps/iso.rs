@@ -1047,6 +1047,9 @@ impl App for Iso {
     fn attesa(&self) -> bool {
         self.sorda
     }
+    fn guscio(&self) -> crate::app::Guscio {
+        crate::app::Guscio::Nativo(self.prog)
+    }
     fn kind(&self) -> AppKind {
         self.info().kind
     }

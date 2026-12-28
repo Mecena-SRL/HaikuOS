@@ -27,16 +27,20 @@ pub enum Tipo {
     /// Collegata, KB ricevuti, KB mandati.
     Rete,
     Audio,
+    /// Il kernel: µs, richieste ricevute.
+    Kern,
     /// Microkernel: µs, chiamate, riavvii, stato (0 fermo, 1 in funzione, 2 guasto), KB passati.
     Mk,
     /// Servizio: µs, giri, stato.
     Srv,
-    /// App o programma: µs di processore, µs per disegnarla, KB, KB sulla scheda grafica, fili, stato (`AL_…`),
-    /// finestra, poi le richieste (`RICHIESTE`).
+    /// App o programma: µs di processore, µs della scheda grafica, KB, KB sulla scheda grafica, fili, stato (`AL_…`),
+    /// finestra, le richieste (`RICHIESTE`), poi le quote che ha: fili, % di grafica, KB, KB di scheda grafica.
     App,
+    /// Da dove passa il lavoro di un'app (stessa sigla) o del sistema («sistema»): i µs di ogni luogo, poi le volte.
+    Uso,
 }
 
-pub const TIPI: [(&str, Tipo); 11] = [
+pub const TIPI: [(&str, Tipo); 13] = [
     ("ora", Tipo::Ora),
     ("cpu", Tipo::Cpu),
     ("core", Tipo::Core),
@@ -45,10 +49,66 @@ pub const TIPI: [(&str, Tipo); 11] = [
     ("disco", Tipo::Disco),
     ("rete", Tipo::Rete),
     ("audio", Tipo::Audio),
+    ("kern", Tipo::Kern),
     ("mk", Tipo::Mk),
     ("srv", Tipo::Srv),
     ("app", Tipo::App),
+    ("uso", Tipo::Uso),
 ];
+
+/// Dove il processore passa il tempo. Ogni core ha sempre un conto aperto, *per chi* lavora e *in che luogo*: la riga
+/// `uso` è il conto di uno solo, la somma di tutte è il tempo passato davvero.
+pub mod luogo {
+    /// Il codice dell'app stessa.
+    pub const SUO: usize = 0;
+    pub const GRAFICA: usize = 1;
+    pub const GUSCIO: usize = 2;
+    pub const SCRIVANIA: usize = 3;
+    pub const FILE: usize = 4;
+    pub const RETE: usize = 5;
+    pub const SUONO: usize = 6;
+    pub const IA: usize = 7;
+    pub const MESSAGGI: usize = 8;
+    pub const VPN: usize = 9;
+    pub const NAS: usize = 10;
+    pub const AGGIORNA: usize = 11;
+    pub const USB: usize = 12;
+    pub const KERNEL: usize = 13;
+    pub const MK_CPU: usize = 14;
+    pub const MK_MEM: usize = 15;
+    pub const MK_GPU: usize = 16;
+    pub const MK_DISCO: usize = 17;
+    pub const MK_RETE: usize = 18;
+    pub const MK_AUDIO: usize = 19;
+    pub const MK_DRIVER: usize = 20;
+}
+pub const LUOGHI: usize = 21;
+/// Tipo e sigla della riga che dà il totale di ogni luogo.
+pub const LUOGO: [(Tipo, &str); LUOGHI] = [
+    (Tipo::App, ""),
+    (Tipo::Srv, "grafica"),
+    (Tipo::Srv, "programmi"),
+    (Tipo::Srv, "scrivania"),
+    (Tipo::Srv, "file"),
+    (Tipo::Srv, "rete"),
+    (Tipo::Srv, "suono"),
+    (Tipo::Srv, "ia"),
+    (Tipo::Srv, "messaggi"),
+    (Tipo::Srv, "vpn"),
+    (Tipo::Srv, "nas"),
+    (Tipo::Srv, "aggiorna"),
+    (Tipo::Srv, "usb"),
+    (Tipo::Kern, "kernel"),
+    (Tipo::Mk, "cpu"),
+    (Tipo::Mk, "mem"),
+    (Tipo::Mk, "gpu"),
+    (Tipo::Mk, "disco"),
+    (Tipo::Mk, "rete"),
+    (Tipo::Mk, "audio"),
+    (Tipo::Mk, "driver"),
+];
+/// La sigla del sistema nelle righe `uso`.
+pub const SISTEMA: &str = "sistema";
 
 /// Il posto dei numeri nelle righe.
 pub const US: usize = 0;
@@ -84,7 +144,7 @@ pub const MK_RIAVVII: usize = 2;
 pub const MK_STATO: usize = 3;
 pub const MK_KB: usize = 4;
 pub const SRV_STATO: usize = 2;
-pub const APP_DISEGNO: usize = 1;
+pub const APP_GPU: usize = 1;
 pub const APP_KB: usize = 2;
 pub const APP_VRAM: usize = 3;
 pub const APP_FILI: usize = 4;
@@ -94,6 +154,7 @@ pub const APP_R: usize = 7;
 
 /// Che cosa un'app chiede al sistema, nell'ordine dei numeri da `APP_R`.
 pub const RICHIESTE: [&str; 7] = ["Disegno", "File", "Rete", "Suono", "Tempo e quote", "Tasti", "Messaggi"];
+pub const APP_Q: usize = APP_R + RICHIESTE.len();
 pub const R_DISEGNO: usize = APP_R;
 pub const R_FILE: usize = APP_R + 1;
 pub const R_RETE: usize = APP_R + 2;
@@ -185,11 +246,22 @@ impl Passo<'_> {
     pub fn us(&self) -> u64 {
         self.ora.ora.saturating_sub(self.prima.ora).max(1)
     }
-    /// Quanto è cresciuto il numero `i`; una voce nuova o un contatore ripartito contano da zero.
+    /// Quanto è cresciuto il numero `i`; una voce nuova conta da zero.
     pub fn di(&self, v: &Voce, i: usize) -> Option<u64> {
-        let ora = v.n(i)?;
-        let prima = self.prima.una(v.tipo, &v.sigla).and_then(|p| p.n(i)).unwrap_or(0);
-        Some(if prima > ora { ora } else { ora - prima })
+        Some(v.n(i)?.saturating_sub(self.prima.una(v.tipo, &v.sigla).map_or(0, |p| p.o0(i))))
+    }
+    /// Il conto di un'app, o del sistema: da dove passa il suo lavoro.
+    pub fn uso(&self, sigla: &str) -> Option<&Voce> {
+        self.ora.una(Tipo::Uso, sigla)
+    }
+    /// Il lavoro di `sigla` in un luogo: µs adesso, e se ci è mai passata.
+    pub fn in_luogo(&self, sigla: &str, l: usize) -> Option<(u64, bool)> {
+        let v = self.uso(sigla)?;
+        Some((self.di(v, l)?, v.o0(l) > 0))
+    }
+    /// Una parte di tutto il computer, in millesimi, di `us` di lavoro.
+    pub fn quota(&self, us: u64) -> u64 {
+        (us * 1000 / self.us() / self.quanti_core()).min(1000)
     }
     pub fn al_secondo(&self, v: &Voce, i: usize) -> Option<u64> {
         Some(self.di(v, i)? * 1_000_000 / self.us())
@@ -203,13 +275,17 @@ impl Passo<'_> {
     }
     /// Il tempo di processore di una voce in millesimi di tutto il computer: insieme fanno il totale.
     pub fn di_tutto(&self, v: &Voce) -> Option<u64> {
-        Some((self.di(v, US)? * 1000 / self.us() / self.quanti_core()).min(1000))
+        Some(self.quota(self.di(v, US)?))
     }
-    /// Lo stesso a parole; quel che c'è ma non arriva a un millesimo si dice.
+    /// Lo stesso a parole.
     pub fn parte(&self, v: &Voce) -> String {
-        match (self.di(v, US), self.di_tutto(v)) {
-            (Some(1..), Some(0)) => "<0,1%".into(),
-            (_, m) => m.map_or("–".into(), per),
+        self.di(v, US).map_or("–".into(), |us| self.per(us))
+    }
+    /// `us` di lavoro a parole; quel che c'è ma non arriva a un millesimo si dice.
+    pub fn per(&self, us: u64) -> String {
+        match self.quota(us) {
+            0 if us > 0 => "<0,1%".into(),
+            m => per(m),
         }
     }
     /// Il processore occupato, in millesimi.

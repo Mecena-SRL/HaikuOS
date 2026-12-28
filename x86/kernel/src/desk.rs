@@ -126,6 +126,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::ia::set_hooks(&crate::ia::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
+    haiku_desk::misure::set(&crate::misure::GANCI);
     haiku_desk::sysinfo::set_disco(crate::kfs::disco);
     if let Some(f) = fo {
         crate::update::set_fb(f);

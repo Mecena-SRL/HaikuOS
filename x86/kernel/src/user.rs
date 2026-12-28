@@ -487,6 +487,7 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: come sopra.
         unsafe { user_leave(KILLED) };
     }
+    let _t = crate::misure::qui(crate::misure::KERNEL);
     let ((r, exited), op, busy) = with_mono(|m| {
         let byte = |va| space(app).bytes(va, 1, false).map_or(0, |b| b[0]);
         let (op, sub) = (byte(msg), byte(msg + 1)); // prima della chiamata: la risposta può stare nello stesso posto
@@ -589,6 +590,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     if !LIFE.enter(app) {
         return KILLED;
     }
+    let _t = crate::misure::per(app, crate::misure::SUO);
     let ap = idt::cpu() != 0;
     if ap {
         // La richiesta del monolite (`smp::preempt`) non si azzera qui: può arrivare prima che il
@@ -833,6 +835,7 @@ fn load_at(app: u8, name: &str, m: &AppManifest, code: (&u8, &u8), base: u64, la
         return false; // un thread della vecchia app gira ancora, o manca memoria
     }
     BASES[app as usize].store(base, Ordering::Relaxed);
+    crate::misure::azzera(app);
     let len = code.1 as *const u8 as usize - code.0 as *const u8 as usize;
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
@@ -1244,6 +1247,15 @@ pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
 fn iso_slot(prog: u8) -> Option<u8> {
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_SLOT`.
     unsafe { (*addr_of!(ISO_SLOT)).get(prog as usize).copied().filter(|&a| a != 0) }
+}
+
+/// Per il Monitor attività: il posto di un'app isolata, che cosa ha chiesto finora e le quote che ha.
+pub fn iso_posto(prog: u8) -> Option<u8> {
+    iso_slot(prog)
+}
+
+pub fn iso_conta(app: u8) -> ([u32; 7], Option<Res>) {
+    with_mono(|m| (m.asks[app as usize], m.grant(app)))
 }
 
 /// Nome del programma: titolo dell'app di sistema o id del pacchetto.

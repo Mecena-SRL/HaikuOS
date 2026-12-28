@@ -233,7 +233,10 @@ unsafe fn turn(g: &mut Turn, team: bool) {
         crate::spectre::enter(g.id);
         crate::unimem::away();
         idt::load_table(TABLE);
-        linux_enter(cpu.regs.as_ptr(), g.cr3, &mut cpu.fpu, data);
+        {
+            let _t = crate::misure::qui(crate::misure::SUO);
+            linux_enter(cpu.regs.as_ptr(), g.cr3, &mut cpu.fpu, data);
+        }
         let cr2: u64;
         asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
         idt::load_idt();

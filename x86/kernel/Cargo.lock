@@ -670,6 +670,7 @@ dependencies = [
  "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
+ "haiku-monitor",
  "haiku-office",
  "haiku-orologio",
  "haiku-password",
@@ -937,6 +938,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-caps",
  "haiku-elfload",
+]
+
+[[package]]
+name = "haiku-monitor"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
 ]
 
 [[package]]
