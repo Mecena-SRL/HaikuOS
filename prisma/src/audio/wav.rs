@@ -1,6 +1,7 @@
 //! WAV (RIFF): PCM intero 8–32 bit, float 32/64, WAVE_FORMAT_EXTENSIBLE.
 use super::stream::{Num, Raw};
 use super::{to_i16, Meta};
+use crate::container::{Codec, ReadAt, Track};
 use crate::timecode::Timecode;
 use crate::{Error, Pcm, Result};
 use alloc::vec::Vec;
@@ -48,6 +49,53 @@ fn parse(b: &[u8]) -> Result<Wav<'_>> {
 
 pub fn meta(b: &[u8]) -> Result<Meta> {
     parse(b).map(|w| w.m)
+}
+
+/// Un WAV che si legge a pezzi, anche oltre i 4 GB (RF64): com'è fatto, dove cominciano i campioni e quanti byte sono, e
+/// l'ora del primo (`bext`), in campioni da mezzanotte.
+pub fn open(len: u64, read: &mut ReadAt) -> Result<(Track, u64, u64, u64)> {
+    let mut b = [0; 40];
+    let mut get = |at: u64, n: usize| {
+        b.fill(0);
+        if read(at, &mut b[..n]) < n { Err(Error::Eof) } else { Ok(b) }
+    };
+    let le = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0u64, |v, &x| v << 8 | x as u64);
+    let h = get(0, 12)?;
+    if !matches!(&h[..4], b"RIFF" | b"RF64" | b"BW64") || &h[8..12] != b"WAVE" {
+        return Err(Error::Format);
+    }
+    let (mut at, mut big, mut time, mut t) = (12, 0, 0, None);
+    while at + 8 <= len {
+        let h = get(at, 8)?;
+        let (n, body) = (le(&h, 4, 4), at + 8);
+        match &h[..4] {
+            b"ds64" => big = le(&get(body, 16)?, 8, 8),
+            b"bext" if n >= 346 => time = le(&get(body + 338, 8)?, 0, 8),
+            b"fmt " if n >= 16 => {
+                let f = get(body, n.min(40) as usize)?;
+                let (tag, bits) = (if le(&f, 0, 2) == 0xFFFE { le(&f, 24, 2) } else { le(&f, 0, 2) }, le(&f, 14, 2) as u16);
+                let codec = match (tag, bits) {
+                    (1, 1..=32) => Codec::Pcm,
+                    (3, 32) => Codec::PcmF32,
+                    _ => return Err(Error::Unsupported),
+                };
+                let rate = le(&f, 4, 4) as u32;
+                t = Some(Track { codec, rate, timescale: rate, channels: le(&f, 2, 2) as u16, bits, ..Default::default() }).filter(|t| t.rate > 0 && t.channels > 0);
+            }
+            b"data" => {
+                let mut t = t.ok_or(Error::Corrupt)?;
+                let one = t.bits.div_ceil(8) as u64 * t.channels as u64;
+                // chi registra e perde la corrente lascia una misura sbagliata: vale quella del file
+                let n = if n == u32::MAX as u64 { big } else { n }.min(len - body);
+                let n = if n == 0 { len - body } else { n } / one * one;
+                t.duration_ms = n / one * 1000 / t.rate as u64;
+                return Ok((t, body, n, time));
+            }
+            _ => {}
+        }
+        at = body + n + (n & 1);
+    }
+    Err(Error::Eof)
 }
 
 /// Dove stanno i campioni nel file e come si leggono (`stream`).
@@ -169,5 +217,9 @@ mod tests {
         let back = decode(&w).unwrap();
         assert_eq!((back.rate, back.channels, back.data.len()), (48000, 1, 301));
         assert_eq!(back.data[0], (-150i32 << 4) as i16);
+        // A pezzi si leggono le stesse cose.
+        let (t, off, len, time) = open(w.len() as u64, &mut crate::container::from_slice(&w)).unwrap();
+        assert_eq!((t.codec, t.rate, t.channels, t.bits, len, time), (Codec::Pcm, 48000, 1, 24, 903, 36000 * 48000));
+        assert_eq!(&w[off as usize - 8..][..4], b"data");
     }
 }

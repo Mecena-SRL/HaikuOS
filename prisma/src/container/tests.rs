@@ -322,6 +322,32 @@ fn reader() {
         assert_eq!(ps, all.packets, "{name}");
         let largest = all.packets.iter().map(|p| p.data.len()).max().unwrap();
         assert!(biggest < b.len() / 2 && biggest <= largest.max(4096), "{name}: letture da {biggest} byte");
+        // L'indice dice gli stessi pacchetti, senza leggerli.
+        let v = Reader::open(b.len() as u64, &mut from_slice(&b)).unwrap().places();
+        assert_eq!(v.is_none(), r.format == Format::Mkv);
+        for (p, q) in v.iter().flatten().zip(&ps) {
+            let got = (p.track, p.pts, p.dts, p.key, &b[p.off as usize..][..p.len]);
+            assert!(got == (q.track, q.pts, q.dts, q.key, &q.data[..]), "{name}");
+        }
+        assert!(v.is_none_or(|v| v.len() == ps.len()), "{name}");
+    }
+}
+
+/// Il timecode di un MOV e il verso di un filmato fatto col telefono.
+#[test]
+fn time_and_turns() {
+    let d = demux(&data("ct_h264_aac.mp4")).unwrap();
+    let time = Some(Timecode { frame: 107_892, rate: (30000, 1001), drop: true });
+    let mut b = mp4::mov(&d.tracks, &d.packets, &d.meta, time).unwrap();
+    let open = |b: &[u8]| Reader::open(b.len() as u64, &mut from_slice(b)).unwrap();
+    assert_eq!((open(&b).time, open(&b).tracks[0].turns), (time, 0));
+    let at = b.windows(4).position(|w| w == b"tkhd").unwrap() + 4;
+    let at = at + if b[at] == 1 { 52 } else { 40 };
+    for (turns, m) in [(1, [0i32, 1, 0, -1, 0]), (2, [-1, 0, 0, 0, -1]), (3, [0, -1, 0, 1, 0])] {
+        for (k, v) in m.iter().enumerate() {
+            b[at + 4 * k..][..4].copy_from_slice(&(v << 16).to_be_bytes());
+        }
+        assert_eq!(open(&b).tracks[0].turns, turns);
     }
 }
 
