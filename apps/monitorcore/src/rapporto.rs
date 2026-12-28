@@ -70,9 +70,9 @@ pub fn parti(p: &Passo) -> String {
         v.sort_by_key(|a| core::cmp::Reverse(p.di(a, US)));
         let mut r: Vec<Vec<String>> = [[titolo, "CORE", "TEMPO", "VOLTE/S", "PER VOLTA", "RIAVVII"].map(String::from).into()].into();
         for a in v {
-            let volta = p.di(a, US).zip(p.di(a, VOLTE)).filter(|x| x.1 > 0).map(|x| x.0 / x.1);
+            let volta = p.di(a, US).zip(p.di(a, VOLTE)).and_then(|(us, n)| volta(us, n)).unwrap_or("-".into());
             let riavvii = if t == Tipo::Mk { c(a.n(MK_RIAVVII), |n| format!("{n}")) } else { String::new() };
-            r.push([a.sigla.clone(), c(p.di_un_core(a, US), per), c(a.n(US), durata), c(p.al_secondo(a, VOLTE), mila), c(volta, durata), riavvii].into());
+            r.push([a.sigla.clone(), c(p.di_un_core(a, US), per), c(a.n(US), durata), c(p.al_secondo(a, VOLTE), mila), volta, riavvii].into());
         }
         tabella(&mut o, &r);
         o.push('\n');
@@ -128,11 +128,15 @@ pub fn intero(p: &Passo, storia: &[Vec<u16>; 5]) -> String {
         o.push_str(&t);
         o.push('\n');
     }
+    let n = storia.iter().map(|s| s.len()).max().unwrap_or(0);
+    if n == 0 {
+        o.pop();
+        return o;
+    }
     // Un valore al secondo; la virgola dei decimali è un punto, così lo legge anche un foglio di calcolo.
     o.push_str("STORIA (secondi fa; percento, poi KB al secondo)\nsecondi");
     SERIE.iter().for_each(|s| o.push_str(&format!("\t{s}")));
     o.push('\n');
-    let n = storia.iter().map(|s| s.len()).max().unwrap_or(0);
     for i in 0..n {
         o.push_str(&format!("{}", n - 1 - i));
         for (k, s) in storia.iter().enumerate() {

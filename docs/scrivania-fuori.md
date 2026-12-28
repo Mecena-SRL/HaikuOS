@@ -31,6 +31,7 @@ Più avanti le app interne escono anche dalla scrivania, una per una (`docs/app-
 
 - Niente ganci nuovi in `x86/kernel/src/desk.rs` senza dirlo al thread di questo lavoro: ognuno diventerà una chiamata di sistema.
 - Il codice in `desk/` deve restare `no_std` e senza accesso diretto alla macchina: compila uguale dentro e fuori.
+- Le misure del Monitor attività ([monitor.md](monitor.md)) passano da `haiku_desk::misure::Ganci`, messi dal kernel: fuori la scrivania deve tenere da sé i conti delle finestre (orologio e tabella) e chiedere il resto al kernel. Senza, il Monitor dice «Niente misure».
 - Chiamate del processo: numeri da `0x100` in `x86/kernel/src/scrivania.rs`, stessi in `apps/scrivania/src/main.rs`.
 
 Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi compilati (`haiku_gpu::jit::Prog`) sono già fuori dal kernel. Al processo basta dare loro le schede (`hdraw::Schede`: quali sono, l'orologio, le attese) e la casa (`jit::Casa`: pagine di codice e core), come fanno oggi `x86/kernel/src/{desk,smp}.rs`. Nel processo mancano un `hal::Gpu` che passi dalle chiamate (lavoro su Lanterna); finché non c'è, dipinge il processore.

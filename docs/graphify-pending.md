@@ -786,3 +786,4 @@ Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 - 28/12 Anteprima: Doc::protect (apps/pdfcore crypt.rs, pages.rs), File op 27 in desk iso.rs, voce «Proteggi con password» in apps/pagine.
 Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
+- 28/12, Monitor attività: `apps/monitorcore` (`Monitor`, `foto`, `strati`, `mappa`, `pagine`, `rapporto`), app `apps/monitor`, `x86/kernel/src/misure.rs` (conti del tempo «chi × luogo», `righe`), `desk/src/misure.rs` (`Ganci`, `conto`, `qui`, `Posto`), `desk/src/desk/misura.rs`, `File` op 50-52, comandi `monitor` `ps` `top` `kill` in `sh.rs`, `ui::andamento`, prova `x86/scripts/test-monitor.sh`; docs/monitor.md.

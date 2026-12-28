@@ -372,6 +372,11 @@ pub fn durata(us: u64) -> String {
     }
 }
 
+/// Quanto costa una volta sola, se c'è stata.
+pub fn volta(us: u64, volte: u64) -> Option<String> {
+    us.checked_div(volte).map(|v| if v == 0 && us > 0 { "<1 µs".into() } else { durata(v) })
+}
+
 /// Da quanto è acceso: «12 minuti», «2 ore e 14 minuti», «3 giorni e 4 ore».
 pub fn acceso(us: u64) -> String {
     let q = |n: u64, uno: &str, tanti: &str| format!("{n} {}", if n == 1 { uno } else { tanti });

@@ -169,6 +169,7 @@ impl BlockDevice for Contato {
         self.0.write(lba, buf)
     }
     fn flush(&mut self) -> Result<(), DevError> {
+        let _t = misure::qui(misure::MK_DISCO);
         self.0.flush()
     }
     fn rotational(&self) -> bool {

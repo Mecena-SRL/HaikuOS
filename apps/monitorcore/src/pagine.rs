@@ -236,7 +236,7 @@ impl Monitor {
                 let mut v: Vec<_> = self.foto.di(tipo).filter(|a| a.o0(US) > 0).map(|a| {
                     let (us, volte) = (p.di(a, US).unwrap_or(0), p.di(a, VOLTE).unwrap_or(0));
                     let z = strati::pezzo(strato, &a.sigla);
-                    let volta = us.checked_div(volte).map_or("–".into(), |v| if v == 0 && us > 0 { "<1 µs".into() } else { durata(v) });
+                    let volta = volta(us, volte).unwrap_or("–".into());
                     let celle = [z.map_or("Kernel", |z| z.nome).into(), manca(a.n(US), durata), durata(us * 1_000_000 / p.us()), mila(volte * 1_000_000 / p.us()), volta];
                     (us, celle.into(), z.map_or(Sel::Strato(strato), |z| Sel::Pezzo(strato, z.sigla)))
                 }).collect();

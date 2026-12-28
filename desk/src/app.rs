@@ -460,7 +460,7 @@ pub enum Req {
     Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
-    /// Solo dal Monitor attività: la finestra col suo numero si chiude (0, come con la ×), si ferma senza salvare (1), viene davanti (2).
+    /// Dal Monitor attività e da `kill` nel Terminale: la finestra col suo numero si chiude (0, come con la ×), si ferma senza salvare (1), viene davanti (2).
     Finestra(u32, u8),
 }
 

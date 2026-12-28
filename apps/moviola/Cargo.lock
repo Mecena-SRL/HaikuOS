@@ -388,6 +388,8 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-orologio",
  "haiku-testo",
 ]
@@ -407,6 +409,8 @@ dependencies = [
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-phonecore",
  "haiku-testo",
 ]
@@ -420,6 +424,10 @@ dependencies = [
  "haiku-sistema",
  "hdraw",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-debpkg"
@@ -450,6 +458,7 @@ dependencies = [
  "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
+ "haiku-monitor",
  "haiku-office",
  "haiku-orologio",
  "haiku-password",
@@ -546,6 +555,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-testo",
  "haiku-trama",
+]
+
+[[package]]
+name = "haiku-monitor"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
 ]
 
 [[package]]
@@ -656,6 +672,9 @@ dependencies = [
 [[package]]
 name = "haiku-sistema"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "haiku-strumenti"

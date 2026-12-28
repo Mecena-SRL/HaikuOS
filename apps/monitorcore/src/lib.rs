@@ -124,8 +124,6 @@ pub struct Monitor {
     /// La domanda prima di fermare: finestra e nome.
     chiede: Option<(u32, String)>,
     pub fai: Vec<Fai>,
-    /// Quanti file esportati, per il biglietto.
-    fatti: u8,
     pub(crate) hits: Vec<([i32; 4], Hit)>,
 }
 
@@ -163,7 +161,6 @@ impl Monitor {
             fondo: 0,
             chiede: None,
             fai: Vec::new(),
-            fatti: 0,
             hits: Vec::new(),
         }
     }
@@ -268,7 +265,6 @@ impl Monitor {
             }
             V_PAUSA => self.pausa = !self.pausa,
             V_ESPORTA => {
-                self.fatti = self.fatti.wrapping_add(1);
                 let t = rapporto::intero(&self.passo(), &self.storia);
                 self.fai.push(Fai::Salva("Monitor attività.txt".into(), t));
             }

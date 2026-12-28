@@ -28,6 +28,8 @@ pub struct Ganci {
     pub azzera: fn(u8),
     /// Un'app isolata, dal suo numero di programma.
     pub isolata: fn(u8) -> Option<Isolata>,
+    /// Scrive anche fuori dal computer: le prove in emulatore leggono di lì (`monitor -s`).
+    pub seriale: fn(&str),
 }
 
 pub struct Isolata {

@@ -292,6 +292,11 @@ impl Monitor {
         }
     }
 
+    /// Quanti servizi lavorano: gli altri ci sono, ma dormono.
+    fn accesi(&self) -> usize {
+        self.foto.di(Tipo::Srv).filter(|s| s.n(SRV_STATO) != Some(0)).count()
+    }
+
     fn lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
         let n = self.hits.len();
         let mut l = self.posti.barra(o, col, &self.m);
@@ -306,7 +311,7 @@ impl Monitor {
             }
             let coda = match v {
                 Vista::App => format!("{}", self.foto.di(Tipo::App).count()),
-                Vista::Servizi => format!("{}", self.foto.di(Tipo::Srv).filter(|s| s.n(SRV_STATO) != Some(0)).count()),
+                Vista::Servizi => format!("{}", self.accesi()),
                 Vista::Micro => format!("{}", self.foto.di(Tipo::Mk).filter(|s| s.n(MK_STATO) != Some(0)).count()),
                 Vista::Risorsa(0) => manca(p.cpu(), per),
                 Vista::Risorsa(1) => manca(p.memoria(), per),
@@ -535,7 +540,7 @@ impl Monitor {
                     strati::C_RETE => luogo::RETE,
                     _ => luogo::SUONO,
                 });
-                (n, !si, format!("{} al secondo", mila(n)))
+                (n, !si, format!("{} volte/s", mila(n)))
             }
         };
         if mai { (0, "non lo usa".into()) } else { (1 + v, if v == 0 { "usato prima".into() } else { dice }) }
@@ -672,6 +677,6 @@ impl Monitor {
         item(o, V_PAUSA, (self.pausa as u8) << 1, "Spazio", "Pausa");
         item(o, V_ESPORTA, 0, "", "Esporta in un file di testo");
         o.push(4);
-        put_str(o, &if self.pausa { "In pausa".into() } else { format!("{} app · {} servizi · una lettura al secondo", self.foto.di(Tipo::App).count(), self.foto.di(Tipo::Srv).count()) });
+        put_str(o, &if self.pausa { "In pausa".into() } else { format!("{} app · {} servizi accesi · una lettura al secondo", self.foto.di(Tipo::App).count(), self.accesi()) });
     }
 }

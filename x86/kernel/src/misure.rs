@@ -175,8 +175,6 @@ pub fn azzera(chi: u8) {
 
 /// Le righe del sistema (`haiku_monitor::foto`).
 fn righe(o: &mut String) {
-    assesta();
-    riga(o, "ora", "", "", "", &[timer::now_us()]);
     macchina(o);
     memoria(o);
     gpus::conta(|k, i, viva, ops| {
@@ -203,6 +201,13 @@ fn righe(o: &mut String) {
     }
     let org = cpumk::conta();
     let m = unimem::stats();
+    // Per ultimi e nello stesso momento l'ora, i core e i conti: così tornano.
+    assesta();
+    riga(o, "ora", "", "", "", &[timer::now_us()]);
+    for (c, k) in CORI.iter().enumerate().take_while(|&(c, _)| c == 0 || smp::online(c)) {
+        let ruolo = if c == 0 { 0 } else if nic::core() == Some(c) { 2 } else { 1 };
+        riga(o, "core", &format!("{c}"), "", "", &[us(k.lavoro.load(Relaxed)), ruolo]);
+    }
     for (l, &(tipo, sigla)) in LUOGO.iter().enumerate() {
         let t = |i: usize| VIA[l][i].load(Relaxed);
         let cicli = TEMPO.iter().fold(t(0), |s, c| s + c[l].load(Relaxed));
@@ -240,7 +245,7 @@ fn righe(o: &mut String) {
     }
 }
 
-/// Processore e core. Nome e istruzioni non cambiano: si chiedono una volta.
+/// Il processore. Nome e istruzioni non cambiano: si chiedono una volta.
 fn macchina(o: &mut String) {
     static VENTOLA: AtomicU64 = AtomicU64::new(MANCA);
     static GIRO: AtomicU32 = AtomicU32::new(0);
@@ -261,10 +266,6 @@ fn macchina(o: &mut String) {
     }
     let gradi = profile::temperature().map_or(MANCA, |t| t as u64);
     riga(o, "cpu", "0", cpu, note, &[timer::tsc().1 / 1_000_000, gradi, VENTOLA.load(Relaxed)]);
-    for (c, k) in CORI.iter().enumerate().take_while(|&(c, _)| c == 0 || smp::online(c)) {
-        let ruolo = if c == 0 { 0 } else if nic::core() == Some(c) { 2 } else { 1 };
-        riga(o, "core", &format!("{c}"), "", "", &[us(k.lavoro.load(Relaxed)), ruolo]);
-    }
 }
 
 fn memoria(o: &mut String) {
@@ -299,4 +300,5 @@ pub static GANCI: Ganci = Ganci {
     tempi,
     azzera,
     isolata,
+    seriale: crate::console::puts,
 };

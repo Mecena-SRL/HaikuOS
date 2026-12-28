@@ -664,13 +664,13 @@ impl Run {
         new || self.s.code.is_some()
     }
 
-    /// Un altro turno prima del prossimo fotogramma, per chi ha ancora da fare o si è svegliato. Falso se non gli serve.
     /// KB di memoria e fili, per il Monitor attività.
     pub fn peso(&self) -> (u64, u64) {
         let (pagine, fili) = self.s.peso();
         (pagine as u64 * 4, fili as u64)
     }
 
+    /// Un altro turno prima del prossimo fotogramma, per chi ha ancora da fare o si è svegliato. Falso se non gli serve.
     pub fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
         let Some(h) = hooks() else { return false };
         let si = self.code().is_none() && self.out.len() + self.err.len() < OUT_MAX / 4 && (self.lavora || self.s.alarm().is_some_and(|a| a <= (h.mono)()));
