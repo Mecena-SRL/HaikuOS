@@ -1,8 +1,10 @@
 //! Griglia: foglio di calcolo come LibreOffice Calc. Casella del nome, Σ e riga di immissione;
 //! selezioni, copia e incolla coi riferimenti che si spostano, riempimento (Ctrl+D, Ctrl+R e la
-//! maniglia), somma automatica, ordina, cerca. Si salva da sola in CSV nei Documenti; un xlsx
-//! aperto resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
+//! maniglia), somma automatica, ordina, cerca, commenti sulle celle. Si salva da sola nei Documenti in xlsx
+//! (un CSV resta CSV finché non ha commenti); un xlsx d'altri resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
 use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Prima, Req, Sbaglio, Stato, Suggeriti, Suggerito};
+use crate::apps::commenti::{self, Mossa, Nota};
+use crate::apps::note_office::{da_xlsx, in_xlsx, Celle};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::{rgb, Color, Rect};
@@ -25,8 +27,10 @@ pub(crate) type Grid = Sheet<ROWS, COLS>;
 type Area = (usize, usize, usize, usize);
 /// Una modifica (cella, prima, dopo): un gesto è un gruppo, che Annulla toglie in una volta.
 type Change = (usize, usize, Vec<u8>, Vec<u8>);
-/// Celle copiate da qui: testo negli appunti, origine, larghezza, contenuti.
-type Copied = (String, (usize, usize), usize, Vec<Vec<u8>>);
+/// Un passo di Annulla: le celle, e i commenti prima e dopo se sono cambiati.
+type Passo = (Vec<Change>, Option<(Celle, Celle)>);
+/// Celle copiate da qui: testo negli appunti, origine, larghezza, contenuti, e tagliandole i loro commenti.
+type Copied = (String, (usize, usize), usize, Vec<Vec<u8>>, Celle);
 
 // Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
 const NEW: u16 = 1200;
@@ -49,6 +53,10 @@ const NEXT: u16 = 1216;
 const PREV: u16 = 1217;
 /// Corregge la formula della cella (`rimedio`), Alt+Invio.
 const FIX: u16 = 1218;
+const COMMENTA: u16 = 1219;
+/// Va al commento dopo.
+const PROSSIMO: u16 = 1220;
+const RISOLVI: u16 = 1221;
 /// I suggerimenti (`finisci`), l'ultimo gruppo di voci.
 const SUGG: u16 = 1300;
 
@@ -95,12 +103,19 @@ pub struct Griglia {
     refpos: Option<usize>,
     find: Option<(TextField, Option<(usize, usize)>)>,
     drag: Drag,
-    undo: Vec<Vec<Change>>,
-    redo: Vec<Vec<Change>>,
+    undo: Vec<Passo>,
+    redo: Vec<Passo>,
     batch: Vec<Change>,
+    /// I commenti, e com'erano prima del gesto che li sta cambiando.
+    commenti: Celle,
+    prima: Option<Celle>,
+    /// La nota aperta, e la sua cella.
+    nota: Option<((usize, usize), Nota)>,
     copied: Option<Copied>,
     pub dirty: bool,
     import_failed: bool,
+    /// Il file è un xlsx come lo scrive Griglia: si salva al suo posto.
+    own: bool,
     /// Come si chiama finché non ha un file.
     nome: &'static str,
     note: String,
@@ -155,6 +170,11 @@ fn write(sheet: &Grid, xlsx: bool) -> Result<Vec<u8>, Error> {
     };
     out.truncate(n);
     Ok(out)
+}
+
+/// Il foglio coi suoi commenti, in xlsx.
+fn pacco(sheet: &Grid, commenti: &Celle) -> Option<Vec<u8>> {
+    in_xlsx(write(sheet, true).ok()?, commenti)
 }
 
 fn it() -> bool {
@@ -351,10 +371,18 @@ fn mid(p: &mut Painter, r: Rect, size: i32, s: &str, c: u32, wt: Weight) {
 impl Griglia {
     pub fn new(fs: &Fs, file: Option<Id>) -> Self {
         let mut sheet = Sheet::new();
+        let (mut commenti, mut own) = (Celle::new(), false);
         let err = file.and_then(|id| {
             let Some(n) = fs.get(id) else { return Some(Error::Corrupt) };
             match &n.kind {
-                Kind::Office(b) => read(&mut sheet, &n.name, b).err(),
+                Kind::Office(b) => {
+                    let e = read(&mut sheet, &n.name, b).err();
+                    if e.is_none() && n.name.to_ascii_lowercase().ends_with(".xlsx") {
+                        commenti = da_xlsx(b);
+                        own = pacco(&sheet, &commenti).as_ref() == Some(b);
+                    }
+                    e
+                }
                 Kind::Text(s) | Kind::Code(s) => read(&mut sheet, &n.name, s.as_bytes()).err(),
                 _ => Some(Error::Corrupt),
             }
@@ -390,8 +418,12 @@ impl Griglia {
             undo: Vec::new(),
             redo: Vec::new(),
             batch: Vec::new(),
+            commenti,
+            prima: None,
+            nota: None,
             copied: None,
             dirty: false,
+            own,
             import_failed: err.is_some(),
             nome: "Senza titolo",
             note: note.into(),
@@ -503,8 +535,9 @@ impl Griglia {
 
     /// Chiude il gesto: un passo da annullare.
     fn done(&mut self) {
-        if self.batch.is_empty() { return; }
-        self.undo.push(core::mem::take(&mut self.batch));
+        let note = self.prima.take().filter(|p| *p != self.commenti).map(|p| (p, self.commenti.clone()));
+        if self.batch.is_empty() && note.is_none() { return; }
+        self.undo.push((core::mem::take(&mut self.batch), note));
         if self.undo.len() > 100 { self.undo.remove(0); }
         self.redo.clear();
         self.dirty = true;
@@ -514,15 +547,59 @@ impl Griglia {
     fn undo_redo(&mut self, redo: bool) {
         let Some(b) = (if redo { self.redo.pop() } else { self.undo.pop() }) else { return };
         if redo {
-            for (r, c, _, new) in &b { let _ = self.sheet.set(*r, *c, new); }
+            for (r, c, _, new) in &b.0 { let _ = self.sheet.set(*r, *c, new); }
         } else {
-            for (r, c, old, _) in b.iter().rev() { let _ = self.sheet.set(*r, *c, old); }
+            for (r, c, old, _) in b.0.iter().rev() { let _ = self.sheet.set(*r, *c, old); }
         }
-        let (r, c) = (b[0].0, b[0].1);
-        self.go(r, c, false);
+        // Va dove qualcosa è cambiato: la prima cella, o il commento.
+        let mut dove = b.0.first().map(|b| (b.0, b.1));
+        if let Some((prima, dopo)) = &b.1 {
+            let k = prima.iter().find(|x| dopo.get(x.0) != Some(x.1)).or_else(|| dopo.iter().find(|x| prima.get(x.0) != Some(x.1)));
+            dove = dove.or(k.map(|k| *k.0));
+            self.commenti.clone_from(if redo { dopo } else { prima });
+        }
+        if let Some((r, c)) = dove { self.go(r, c, false); }
         if redo { self.undo.push(b) } else { self.redo.push(b) }
         self.dirty = true;
         self.ver += 1;
+    }
+
+    /// I commenti, per cambiarli dentro un gesto (`done`).
+    fn cambia_note(&mut self) -> &mut Celle {
+        self.prima.get_or_insert_with(|| self.commenti.clone());
+        &mut self.commenti
+    }
+
+    /// Chiude la nota; quel che si stava scrivendo resta.
+    fn lascia_nota(&mut self) {
+        if let Some(v) = self.nota.as_mut().and_then(|n| n.1.lascia()) { self.nota_fa(Mossa::Frase(v)); }
+    }
+
+    fn nota_fa(&mut self, m: Mossa) {
+        let Some(k) = self.nota.as_ref().map(|n| n.0) else { return };
+        match m {
+            Mossa::Niente => return,
+            Mossa::Frase(v) => self.cambia_note().entry(k).or_default().push(v),
+            Mossa::Risolvi => _ = self.cambia_note().remove(&k),
+        }
+        self.done();
+    }
+
+    /// Commenta la cella, o risponde al commento che c'è.
+    fn commenta(&mut self, cx: &Ctx) {
+        self.lascia_nota();
+        self.anchor = self.cur;
+        self.follow();
+        self.nota = Some((self.cur, Nota::apri(cx, !self.commenti.contains_key(&self.cur), true)));
+    }
+
+    /// Va al commento dopo la cella scelta, e dopo l'ultimo al primo.
+    fn prossimo(&mut self, cx: &Ctx) {
+        let (r, c) = self.cur;
+        let Some(&k) = self.commenti.range((r, c + 1)..).next().or(self.commenti.first_key_value()).map(|x| x.0) else { return };
+        self.lascia_nota();
+        self.go(k.0, k.1, false);
+        self.nota = Some((k, Nota::apri(cx, false, false)));
     }
 
     fn begin(&mut self, keep: bool) {
@@ -617,17 +694,25 @@ impl Griglia {
             }
         }
         cx.clip.clone_from(&text);
-        self.copied = Some((text, (r0, c0), c1 - c0 + 1, cells));
+        self.copied = Some((text, (r0, c0), c1 - c0 + 1, cells, Celle::new()));
     }
 
     /// Celle copiate da qui (coi riferimenti spostati), o testo d'altre app a schede e righe.
     fn paste(&mut self, clip: &str) {
         let (r0, c0, ..) = self.sel();
         let mut end = (r0, c0);
-        let own = self.copied.as_ref().filter(|k| k.0 == clip).map(|k| (k.1, k.2, k.3.clone()));
+        // I commenti seguono le celle tagliate, una volta sola; quelle copiate no.
+        let own = self.copied.as_mut().filter(|k| k.0 == clip).map(|k| (k.1, k.2, k.3.clone(), core::mem::take(&mut k.4)));
         let cells: Vec<((usize, usize), Vec<u8>)> = match own {
-            Some((at, w, raw)) => raw.into_iter().enumerate().map(|(k, s)| ((r0 + k / w, c0 + k % w), shift(&s, r0 as isize - at.0 as isize, c0 as isize - at.1 as isize))).collect(),
-            None => clip.lines().enumerate().flat_map(|(i, l)| l.split('\t').enumerate().map(move |(j, s)| ((r0 + i, c0 + j), norm(s).into_bytes()))).collect(),
+            Some((at, w, raw, note)) => {
+                for ((r, c), v) in note {
+                    let k = (r - at.0 + r0, c - at.1 + c0);
+                    if k.0 < ROWS && k.1 < COLS { self.cambia_note().insert(k, v); }
+                }
+                raw.into_iter().enumerate().map(|(k, s)| ((r0 + k / w, c0 + k % w), shift(&s, r0 as isize - at.0 as isize, c0 as isize - at.1 as isize))).collect()
+            }
+            // Un segno invisibile non è di un foglio, e l'xlsx non lo tiene.
+            None => clip.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "").lines().enumerate().flat_map(|(i, l)| l.split('\t').enumerate().map(move |(j, s)| ((r0 + i, c0 + j), norm(s).into_bytes())).collect::<Vec<_>>()).collect(),
         };
         for ((r, c), s) in cells {
             if r < ROWS && c < COLS {
@@ -746,7 +831,11 @@ impl Griglia {
             };
             class(a).cmp(&class(b)).then(if desc { o.reverse() } else { o })
         });
+        let note = self.commenti.clone();
+        let dentro = |k: &(usize, usize)| (r0..=r1).contains(&k.0) && (c0..=c1).contains(&k.1);
+        if note.keys().any(dentro) { self.cambia_note().retain(|k, _| !dentro(k)); }
         for (i, row) in rows.iter().enumerate() {
+            for (k, v) in note.range((row.3, c0)..=(row.3, c1)) { self.cambia_note().insert((r0 + i, k.1), v.clone()); }
             for j in 0..w {
                 let s = shift(&old[(row.3 - r0) * w + j], (r0 + i) as isize - row.3 as isize, 0);
                 self.put(r0 + i, c0 + j, &s);
@@ -767,24 +856,27 @@ impl Griglia {
         if let Some(f) = &mut self.find { f.1 = Some((i.map_or(0, |i| i + 1), hits.len())); }
     }
 
-    /// Salva in CSV nei Documenti: il proprio CSV al suo posto, il resto (xlsx, CSV d'altre
-    /// cartelle) come foglio nuovo accanto, senza toccare l'originale. La cella in modifica ci
-    /// va com'è, senza chiudere la modifica.
+    /// Salva nei Documenti: il proprio file al suo posto, il resto (un xlsx d'altri, un file d'altre cartelle, un CSV
+    /// che adesso ha dei commenti) come foglio nuovo accanto, senza toccare l'originale. La cella in modifica ci va
+    /// com'è, senza chiudere la modifica.
     fn save(&mut self, cx: &mut Ctx) {
         let (r, c) = self.cur;
         let typed = self.edit.as_ref().map(|e| norm(&e.text)).filter(|t| t.len() <= CELL_MAX && t.as_bytes() != self.sheet.get(r, c));
         let old = self.sheet.get(r, c).to_vec();
+        let era = self.file.filter(|&f| cx.fs.exists(f)).map(|f| cx.fs.node(f).name.clone());
+        let era_csv = era.as_ref().is_some_and(|n| n.to_ascii_lowercase().ends_with(".csv"));
+        let csv = era_csv && self.commenti.is_empty();
         if let Some(t) = &typed { let _ = self.sheet.set(r, c, t.as_bytes()); }
-        let data = write(&self.sheet, false);
+        let data = if csv { write(&self.sheet, false).ok() } else { pacco(&self.sheet, &self.commenti) };
         let _ = self.sheet.set(r, c, &old);
-        let Ok(data) = data else { return };
+        let Some(data) = data else { return };
         let docs = cx.fs.docs;
-        let own = self.file.filter(|&f| cx.fs.exists(f) && cx.fs.node(f).parent == docs && cx.fs.node(f).name.to_ascii_lowercase().ends_with(".csv"));
-        let name = match own {
-            Some(f) => cx.fs.node(f).name.clone(),
-            None => {
-                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or(tr(self.nome), |f| cx.fs.node(f).name.as_str());
-                cx.fs.free_name(docs, &format!("{}.csv", n.rsplit_once('.').map_or(n, |(s, _)| s)))
+        let own = self.file.filter(|&f| era.is_some() && cx.fs.node(f).parent == docs && (csv || self.own));
+        let name = match (own, &era) {
+            (Some(_), Some(n)) => n.clone(),
+            _ => {
+                let n = era.as_deref().unwrap_or(tr(self.nome));
+                cx.fs.free_name(docs, &format!("{}.{}", n.rsplit_once('.').map_or(n, |(s, _)| s), if csv { "csv" } else { "xlsx" }))
             }
         };
         if cx.office_store.is_some_and(|w| !w(&name, &data, own.is_some())) {
@@ -793,22 +885,32 @@ impl Griglia {
         }
         let f = own.unwrap_or_else(|| {
             if self.file.is_some() {
-                self.note = format!("{} {name}: {}", say("Salvato nei Documenti come", "Saved in Documents as"), say("l'originale resta com'era.", "the original stays as it was."));
+                self.note = if era_csv && !csv {
+                    format!("{} {name}: {}", say("Ora è", "Now it's"), say("un CSV non tiene i commenti.", "a CSV can't hold comments."))
+                } else {
+                    format!("{} {name}: {}", say("Salvato nei Documenti come", "Saved in Documents as"), say("l'originale resta com'era.", "the original stays as it was."))
+                };
             }
             cx.fs.add(docs, &name, Kind::Office(Vec::new()), 0, cx.now_min)
         });
         let n = cx.fs.node_mut(f);
         (n.size, n.mtime, n.kind) = (data.len() as u64, cx.now_min, Kind::Office(data));
-        self.file = Some(f);
+        (self.file, self.own) = (Some(f), !csv);
         self.dirty = typed.is_some();
     }
 
+    /// Il documento è un CSV: si esporta in Excel; se no è già Excel, e si esporta in CSV.
+    fn in_csv(&self, fs: &Fs) -> bool {
+        self.file.filter(|&f| fs.exists(f)).is_some_and(|f| fs.node(f).name.to_ascii_lowercase().ends_with(".csv"))
+    }
+
     fn export(&mut self, cx: &mut Ctx) {
-        let Ok(data) = write(&self.sheet, true) else {
+        let csv = !self.in_csv(cx.fs);
+        let Some(data) = (if csv { write(&self.sheet, false).ok() } else { pacco(&self.sheet, &self.commenti) }) else {
             self.note = say("Esportazione non riuscita.", "Export failed.").into();
             return;
         };
-        if let Some(id) = office_files::save_copy(cx, AppKind::Griglia, self.file, data, "xlsx") {
+        if let Some(id) = office_files::save_copy(cx, AppKind::Griglia, self.file, data, if csv { "csv" } else { "xlsx" }) {
             self.note = format!("{} {}", say("Esportato nei Documenti:", "Exported to Documents:"), cx.fs.node(id).name);
         }
     }
@@ -968,6 +1070,9 @@ impl App for Griglia {
             p.fill(self.span(sel), th.sel_soft);
             p.fill(cur, th.field);
         }
+        for &(r, c) in self.commenti.keys().filter(|k| (self.top..self.top + nr).contains(&k.0) && (self.left..self.left + nc).contains(&k.1)) {
+            p.fill(self.span((r, c, r, c)), commenti::evidenza(th.field, th));
+        }
         for i in 0..=nr { p.fill(Rect::new(a.x, self.cells.y + i as i32 * rh - 1, a.w, 1), th.sep); }
         for i in 0..=nc { p.fill(Rect::new(self.cells.x + i as i32 * cw - 1, a.y, 1, a.h), th.sep); }
         for i in 0..nr {
@@ -1031,6 +1136,15 @@ impl App for Griglia {
         }
         p.fill(Rect::new(a.x, a.y + rh - 1, a.w, 1), th.sep);
         p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
+        // La nota della cella; annullato il commento, o portata la cella fuori vista, non c'è più.
+        if self.nota.as_ref().is_some_and(|(k, n)| !n.nuova && n.aperta() && !self.commenti.contains_key(k)) { self.nota = None; }
+        if let Some(((r, c), mut n)) = self.nota.take() {
+            let q = self.span((r, c, r, c));
+            // Fuori vista non si disegna.
+            let zona: &[Rect] = if self.cells.contains(q.x, q.y) { &[q] } else { &[] };
+            n.disegna(cx, p, a, zona, self.commenti.get(&(r, c)).map_or(&[], |v| v), true);
+            self.nota = Some(((r, c), n));
+        }
         p.restore(oc);
 
         // Riga in fondo: avviso, modifica, o somma e media della selezione. L'errore si legge accanto alla cella.
@@ -1062,6 +1176,7 @@ impl App for Griglia {
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         if self.import_failed { return; }
+        if let Some(m) = self.nota.as_mut().and_then(|n| n.1.premi(x, y)) { return self.nota_fa(m); }
         self.note.clear();
         self.tab_col = None;
         let (a, g) = (self.area, self.cells);
@@ -1080,6 +1195,12 @@ impl App for Griglia {
             return;
         }
         if !self.commit() { return; }
+        // Un tocco sulla cella commentata apre la sua nota, un altro (o altrove) la chiude.
+        let era = self.nota.as_ref().filter(|n| n.1.aperta()).map(|n| n.0);
+        self.lascia_nota();
+        if g.contains(x, y) && clicks < 2 && !m.shift && era != Some((r, c)) && self.commenti.contains_key(&(r, c)) {
+            self.nota = Some(((r, c), Nota::apri(cx, false, false)));
+        }
         match (x < g.x, y < g.y) {
             (true, true) => {
                 self.anchor = (0, 0);
@@ -1129,7 +1250,9 @@ impl App for Griglia {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        if self.bar.contains(x, y) || self.edit.is_some() && self.viste[0].borrow().r.contains(x, y) {
+        if self.nota.as_ref().is_some_and(|n| n.1.contiene(x, y)) {
+            Cursor::Arrow
+        } else if self.bar.contains(x, y) || self.edit.is_some() && self.viste[0].borrow().r.contains(x, y) {
             Cursor::Text
         } else if self.edit.is_none() && self.handle.contains(x, y) {
             Cursor::Cross
@@ -1144,6 +1267,10 @@ impl App for Griglia {
 
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.import_failed { return false; }
+        if let Some(q) = self.nota.as_mut().and_then(|n| n.1.tasto(k, m)) {
+            self.nota_fa(q);
+            return true;
+        }
         let ctrl = m.cmd() && !m.alt;
         if self.edit.is_some() { return self.edit_key(cx, k, m); }
         if let Key::Char(c) = k {
@@ -1169,6 +1296,7 @@ impl App for Griglia {
             Key::Char('r') if ctrl => RIGHT,
             Key::Char('f') if ctrl => FIND,
             Key::Char('=') if m.alt => SUM,
+            Key::Char('m') if m.cmd() && m.alt => COMMENTA,
             Key::Char(' ') if ctrl => {
                 (self.anchor, self.cur) = ((ROWS - 1, self.cur.1), (0, self.cur.1));
                 return true;
@@ -1196,7 +1324,12 @@ impl App for Griglia {
         !self.import_failed
     }
     fn campi(&mut self) -> Vec<&mut TextField> {
-        self.edit.as_mut().into_iter().collect()
+        self.edit.as_mut().into_iter().chain(self.nota.as_mut().and_then(|n| n.1.campo())).collect()
+    }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Spostandosi coi tasti la nota si chiude.
+        if self.nota.as_ref().is_some_and(|n| n.1.aperta() && n.0 != self.cur) { self.lascia_nota(); }
+        commenti::passo(&mut self.nota, cx)
     }
 
     /// Ctrl+lettera, Alt+= e tasti F prima del sistema (come Calc); Ctrl+N, W, Q, S, Ctrl+Spazio,
@@ -1212,10 +1345,11 @@ impl App for Griglia {
         let n = Griglia::new(fs, Some(f));
         self.file = Some(f);
         if !n.import_failed {
+            *self.cambia_note() = n.commenti;
             (0..ROWS * COLS).for_each(|k| self.put(k / COLS, k % COLS, n.sheet.get(k / COLS, k % COLS)));
             self.done();
         }
-        self.dirty = false;
+        (self.dirty, self.own) = (false, n.own);
     }
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
@@ -1271,17 +1405,17 @@ impl App for Griglia {
         let s = self.sel();
         if self.cells.contains(x, y) && !((s.0..=s.2).contains(&r) && (s.1..=s.3).contains(&c)) && self.commit() { self.go(r, c, false); }
         let all: Vec<MenuItem> = self.menus(cx.fs).into_iter().flat_map(|m| m.1).collect();
-        Some([CUT, COPY, PASTE, CLEAR, 0, SUM, ASC, DESC].iter().map(|&id| all.iter().find(|i| i.id == id && id != 0).cloned().unwrap_or_else(MenuItem::sep)).collect())
+        Some([CUT, COPY, PASTE, CLEAR, 0, COMMENTA, RISOLVI, 0, SUM, ASC, DESC].iter().filter(|&&id| id != RISOLVI || self.commenti.contains_key(&self.cur)).map(|&id| all.iter().find(|i| i.id == id && id != 0).cloned().unwrap_or_else(MenuItem::sep)).collect())
     }
 
-    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+    fn menus(&self, fs: &Fs) -> Vec<Menu> {
         let ok = !self.import_failed;
         vec![
             (
                 "Archivio",
                 vec![
                     MenuItem::new("Nuovo foglio", "Ctrl N", NEW).sym(Sym::Plus),
-                    MenuItem::new("Esporta come Excel (.xlsx)", "", XLSX).enabled(ok),
+                    MenuItem::new(if self.in_csv(fs) { "Esporta come Excel (.xlsx)" } else { "Esporta come CSV (.csv)" }, "", XLSX).enabled(ok),
                 ],
             ),
             (
@@ -1300,6 +1434,10 @@ impl App for Griglia {
                     MenuItem::new("Riempi in basso", "Ctrl D", DOWN).enabled(ok),
                     MenuItem::new("Riempi a destra", "Ctrl R", RIGHT).enabled(ok),
                     MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
+                    MenuItem::sep(),
+                    MenuItem::new("Commento", "Ctrl Alt M", COMMENTA).sym(Sym::Bubble).enabled(ok),
+                    MenuItem::new("Risolvi il commento", "", RISOLVI).enabled(ok && self.commenti.contains_key(&self.cur)),
+                    MenuItem::new("Prossimo commento", "", PROSSIMO).enabled(!self.commenti.is_empty()),
                 ],
             ),
             (
@@ -1346,7 +1484,14 @@ impl App for Griglia {
             UNDO | REDO => self.undo_redo(id == REDO),
             CUT | COPY => {
                 self.copy(cx);
-                if id == CUT { self.clear(); }
+                if id == CUT {
+                    let (r0, c0, r1, c1) = self.sel();
+                    let dentro = |k: &(usize, usize)| (r0..=r1).contains(&k.0) && (c0..=c1).contains(&k.1);
+                    let sue: Celle = self.commenti.iter().filter(|k| dentro(k.0)).map(|(k, v)| (*k, v.clone())).collect();
+                    if !sue.is_empty() { self.cambia_note().retain(|k, _| !dentro(k)); }
+                    if let Some(k) = &mut self.copied { k.4 = sue; }
+                    self.clear();
+                }
             }
             PASTE => {
                 let clip = cx.clip.clone();
@@ -1377,6 +1522,14 @@ impl App for Griglia {
             ASC | DESC => self.sort(id == DESC),
             FIND => cx.reqs.push(Req::Cerca(true)),
             NEXT | PREV => self.find_step(id == PREV),
+            COMMENTA => self.commenta(cx),
+            PROSSIMO => self.prossimo(cx),
+            RISOLVI => {
+                self.lascia_nota();
+                let k = self.cur;
+                _ = self.cambia_note().remove(&k);
+                self.done();
+            }
             _ => {}
         }
     }
@@ -1409,6 +1562,35 @@ mod tests {
             assert_eq!(reread.get(1, 0), "Caffè, \"caldo\"".as_bytes());
             assert_eq!(reread.get(ROWS - 1, COLS - 1), b"fine");
         }
+    }
+
+    #[test]
+    fn i_commenti_vanno_in_excel_e_seguono_le_celle() {
+        use crate::apps::commenti::Voce;
+        let voce = |chi: &str, t: &str| Voce { chi: chi.into(), quando: 527_040 + 75, testo: t.into() };
+        let mut g = Griglia::new(&Fs::new(), None);
+        for (i, t) in ["b", "c", "a"].iter().enumerate() { g.sheet.set(i, 0, t.as_bytes()).unwrap(); }
+        g.commenti.insert((1, 0), vec![voce("Anna", "Da & <chi>?"), voce("Ivan", "Da me:\ndue righe")]);
+        g.commenti.insert((ROWS - 1, COLS - 1), vec![voce("Anna", "Vuota, ma si può")]);
+        let b = pacco(&g.sheet, &g.commenti).unwrap();
+        assert!(da_xlsx(&b) == g.commenti);
+        // Come lo scrive Griglia: riaperto si salva al suo posto.
+        let mut fs = Fs::new();
+        let f = fs.add(fs.docs, "Prova.xlsx", Kind::Office(b), 0, 0);
+        assert!(Griglia::new(&fs, Some(f)).own);
+        // Ordinando, il commento va con la sua riga; Annulla lo riporta, e Ripeti lo rimanda.
+        (g.cur, g.anchor) = ((0, 0), (2, 0));
+        g.sort(false);
+        let dove = |g: &Griglia| *g.commenti.keys().next().unwrap();
+        assert_eq!((g.sheet.get(2, 0), dove(&g)), (&b"c"[..], (2, 0)));
+        g.undo_redo(false);
+        assert_eq!((g.sheet.get(1, 0), dove(&g)), (&b"c"[..], (1, 0)));
+        g.undo_redo(true);
+        assert_eq!(dove(&g), (2, 0));
+        // «Cancella il contenuto» lo lascia dov'è.
+        (g.cur, g.anchor) = ((2, 0), (2, 0));
+        g.clear();
+        assert_eq!(dove(&g), (2, 0));
     }
 
     #[test]

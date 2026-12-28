@@ -195,14 +195,15 @@ impl Diapason {
             }
             if pan > 0 && c < n {
                 let z = Rect::new(q.cx() - 14, y_pan + 1, 28, 28);
-                b.pomello(p, z.cx(), z.cy(), 12, t.pan as f32 / 50.0);
+                b.pomello(p, z.cx(), z.cy(), 12, t.pan_at(self.testina) as f32 / 50.0);
                 zone.push((z, Zona::Pan(c)));
-                if t.pan != 0 {
-                    let s = format!("{} {}", t.pan.unsigned_abs(), crate::lang::tr(if t.pan < 0 { "sin" } else { "des" }));
+                let pan = t.pan_at(self.testina);
+                if pan != 0 {
+                    let s = format!("{} {}", pan.unsigned_abs(), crate::lang::tr(if pan < 0 { "sin" } else { "des" }));
                     p.center_ex(Rect::new(q.x, y_pan + 29, q.w, 12), b.t[0], &s, b.ink2, crate::text::Face::Ui, crate::text::Weight::Regular);
                 }
             }
-            let db = vista::db(t.vol);
+            let db = vista::db(t.vol_at(self.testina));
             p.center_ex(Rect::new(q.x, y_db, q.w, 22), b.t[2], &in_db(db), b.ink, crate::text::Face::Ui, crate::text::Weight::Regular);
             zone.push((b.fader(p, Rect::new(q.cx() - 42, corsa.y, 64, corsa.h), db, self.livelli(c), false), Zona::Cursore(c)));
             let y = area.b() - 56;

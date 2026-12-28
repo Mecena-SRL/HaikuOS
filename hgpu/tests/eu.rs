@@ -10,15 +10,17 @@ use haiku_gpu::eu::{emit, Chip, Kernel, HEAD};
 use haiku_gpu::{cpu, kernels, resize, rgba32, Error, Program};
 use sim::{read, Arg, Ins, Ram, Thread, Ty, NAMES, NOP, SYNC};
 
-const SKL: Chip = Chip { ver: 9, mul32: true, threads: 56, lanes: 16 };
-const NEW: Chip = Chip { ver: 12, mul32: false, threads: 64, lanes: 16 };
-const CHIPS: [Chip; 5] = [SKL, Chip { mul32: false, threads: 42, ..SKL }, Chip { ver: 8, ..SKL }, Chip { ver: 11, mul32: false, ..SKL }, NEW];
+const SKL: Chip = Chip { ver: 9, ivy: false, mul32: true, threads: 56, lanes: 16 };
+const NEW: Chip = Chip { ver: 12, mul32: false, threads: 64, ..SKL };
+const HSW: Chip = Chip { ver: 7, ..NEW };
+const CHIPS: [Chip; 7] =
+    [SKL, Chip { mul32: false, threads: 42, ..SKL }, Chip { ver: 8, ..SKL }, Chip { ver: 11, mul32: false, ..SKL }, NEW, HSW, Chip { ivy: true, ..HSW }];
 
 const CONDS: [&str; 7] = ["", "eq", "ne", "gt", "ge", "lt", "le"];
 
 /// L'istruzione come la scrive `iga64 -d -n -Xprint-hex-floats`, a spazi singoli.
-fn text(i: &Ins, ver: u32) -> String {
-    let mut t = String::new();
+fn text(i: &Ins) -> String {
+    let (ver, mut t) = (i.ver, String::new());
     let sign = if i.inv { "~f0.0" } else { "f0.0" };
     match (i.all, i.pred) {
         (true, false) => t += "(W) ",
@@ -49,6 +51,7 @@ fn text(i: &Ins, ver: u32) -> String {
             (_, 0) => return "null".into(),
             (_, 0x20) => "acc0".into(),
             (_, 0x30) => "f0".into(),
+            (_, 0x70) => "sr0".into(),
             (_, 0x80) => "cr0".into(),
             (_, 0x90) => "n0".into(),
             _ => panic!("registro {nr:#x}"),
@@ -56,6 +59,7 @@ fn text(i: &Ins, ver: u32) -> String {
         if sub { format!("{base}.{sub_at}") } else { base }
     };
     match i.op {
+        36 if ver == 7 => return t + &format!(" {}", i.jip * 16),
         34 | 36 | 40 | 41 => return t + &format!(" {} {}", i.jip * 16, i.uip * 16),
         37 | 39 => return t + &format!(" {}", i.jip * 16),
         NOP => {}
@@ -125,8 +129,8 @@ impl Ram for Bufs<'_> {
 }
 
 /// Un lancio come lo fa il driver: gruppi larghi `width`, l'ultimo con le corsie che restano.
-fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32) {
-    let code: Vec<Ins> = k.code.iter().map(|w| read(*w, ver)).collect();
+fn launch(k: &Kernel, chip: Chip, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32) {
+    let code: Vec<Ins> = k.code.iter().map(|w| read(*w, chip.ver, chip.ivy)).collect();
     let threads = threads.next_multiple_of(block);
     for group in 0..threads.div_ceil(k.width) {
         let mut m = Bufs { bufs, slm: vec![0xbad0_bad0; k.slm as usize / 4] };
@@ -136,7 +140,7 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
                 let mut r: Vec<u8> = (0..4096u32).map(|b| (b * 37 + 11 * t) as u8).collect();
                 let mut set = |at: usize, v: u32| r[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 set(4, group);
-                set(8, 0x0500_0077);
+                set(8, 0xf500_0077);
                 set(32, first);
                 set(36, first / block);
                 for (i, p) in params.iter().enumerate().take((8 * k.consts - HEAD) as usize) {
@@ -150,7 +154,7 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
                 let new = Thread::new(r, on, group % 2 == 0);
                 // Appaiato a un thread che può fare tutt'altra strada.
                 let pair = if k.alone { 0 } else { (group * 64 + t + 1) as u64 * 0x9e37_79b9_7f4a_7c15 };
-                if ver == 12 { new.late(pair) } else { new }
+                if chip.ver == 12 { new.late(pair) } else { new }
             })
             .collect();
         sim::group(&code, &mut all, &mut m);
@@ -159,8 +163,8 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
 
 fn cases(n: u64) -> impl Iterator<Item = (u64, Chip, Caso)> {
     let n = std::env::var("SEMI").ok().and_then(|s| s.parse().ok()).unwrap_or(n);
-    // Una su sette a 8 corsie, come i programmi che non stanno nei registri.
-    (0..n).map(|s| (s, Chip { lanes: if s % 7 == 6 { 8 } else { 16 }, ..CHIPS[s as usize / 3 % CHIPS.len()] }, caso::caso(s, TASTES[s as usize % 3])))
+    // Una su otto a 8 corsie, come i programmi che non stanno nei registri.
+    (0..n).map(|s| (s, Chip { lanes: if s % 8 == 7 { 8 } else { 16 }, ..CHIPS[s as usize / 3 % CHIPS.len()] }, caso::caso(s, TASTES[s as usize % 3])))
 }
 
 #[test]
@@ -172,10 +176,10 @@ fn programmi_a_caso() {
         let want = c.want(threads);
         let [out, all] = c.start(threads);
         let mut bufs = [c.input.clone(), out, all];
-        launch(&k, chip.ver, c.p.block, &c.params(threads), &mut bufs, 0, threads);
+        launch(&k, chip, c.p.block, &c.params(threads), &mut bufs, 0, threads);
         let [_, out, all] = bufs;
         if let Some(e) = c.differ(&want, &[out, all], 0.0) {
-            let list: Vec<String> = k.code.iter().map(|w| text(&read(*w, chip.ver), chip.ver)).collect();
+            let list: Vec<String> = k.code.iter().map(|w| text(&read(*w, chip.ver, chip.ivy))).collect();
             panic!("seme {seed}, {chip:?}, {} corsie: {e}\n{}", k.lanes, list.join("\n"));
         }
     }
@@ -185,14 +189,16 @@ fn programmi_a_caso() {
 fn angoli() {
     for chip in CHIPS {
         caso::angoli(true, |p, params, bufs, threads| {
-            launch(&emit(p.code().unwrap(), chip).unwrap(), chip.ver, p.block, params, bufs, 0, threads);
+            launch(&emit(p.code().unwrap(), chip).unwrap(), chip, p.block, params, bufs, 0, threads);
         });
     }
 }
 
 #[test]
 fn memoria_del_blocco_pulita() {
-    caso::pulita(|p, bufs| launch(&emit(p.code().unwrap(), CHIPS[0]).unwrap(), CHIPS[0].ver, p.block, &[], bufs, 0, 64));
+    for chip in CHIPS {
+        caso::pulita(|p, bufs| launch(&emit(p.code().unwrap(), chip).unwrap(), chip, p.block, &[], bufs, 0, 64));
+    }
 }
 
 /// Tanti valori vivi insieme: finché bastano 16 corsie, poi 8, poi basta.
@@ -222,10 +228,19 @@ fn registri_finiti() {
         let mut want = bufs.clone();
         let [a, b] = &mut want;
         cpu::run(&p, &[], &mut [a, b], 64).unwrap();
-        launch(&k, 9, p.block, &[], &mut bufs, 0, 64);
+        launch(&k, SKL, p.block, &[], &mut bufs, 0, 64);
         assert_eq!(bufs, want);
     }
     assert_eq!(emit(make(150).code().unwrap(), SKL).err(), Some(Error::TooBig));
+    // Alla 7ª un salto non va oltre 16384 istruzioni.
+    let mut p = Box::new(Program::<1024>::new());
+    let (g, at) = (p.gid(), p.konst(0));
+    let x = (0..1000).fold(g, |x, _| p.un(haiku_gpu::UnOp::FSin, x));
+    p.store(0, at, x);
+    for c in CHIPS {
+        let n = emit(p.code().unwrap(), c).map(|k| k.code.len());
+        assert!(if c.ver == 7 { n == Err(Error::TooBig) } else { n.is_ok_and(|n| n > 1 << 14) }, "{c:?}: {n:?}");
+    }
 }
 
 /// I programmi del sistema stanno tutti a 16 corsie, sulle schede di ogni generazione.
@@ -251,12 +266,38 @@ fn programmi_del_sistema() {
     see("ingrandire", &resize::program());
 }
 
+/// Istruzioni della 7ª dalle prove di Mesa (`src/intel/compiler/elk/tests`), coi bit che ci scrive lei:
+/// il simulatore le deve leggere così. Ivy Bridge `iga64` non la conosce.
+#[test]
+fn come_mesa() {
+    for (w, said) in [
+        (0x0002_0008_0000_0000_2000_3c84_0061_0022, "(f0.0) if (8|M0) 64 16"),
+        (0x0000_0004_008d_0000_2000_3c84_0080_0024, "else (16|M0) 32"),
+        (0x0000_0002_008d_0000_2000_3c84_0060_0025, "endif (8|M0) 16"),
+        (0x0000_fffa_008d_0000_2000_3c84_0071_0027, "(~f0.0) while (8|M0) -48"),
+        (0x000a_0004_008d_0000_2000_1c84_0080_0028, "break (16|M0) 32 80"),
+        (0x0006_0002_0060_1400_3400_1c00_0060_0029, "cont (8|M0) 16 48"),
+        (0x0000_0000_008d_0b60_4980_03ad_0080_0013, "f32to16 (16|M0) r76.0<2>:w r91.0<8;8,1>:f"),
+        (0x0000_0000_00ae_00c0_22a0_013d_0080_0014, "f16to32 (16|M0) r21.0<1>:f r6.0<16;8,2>:uw"),
+        (0x008d_0000_0000_0040_2140_73bd_0180_0038, "math.inv (16|M0) r10.0<1>:f r2.0<0;1,0>:f"),
+        (0x0547_200c_c020_6e01_191e_0000_0060_115b, "mad (8|M8) r25.0<1>:f r6.7<0;0>:f r6.3<0;0>:f r21.0<1>:f"),
+        (0xaaaa_aaab_008d_0140_2400_0c20_0060_0041, "mul (8|M0) acc0.0<1>:ud r10.0<8;8,1>:ud 0xAAAAAAAB:ud"),
+        (0xaaaa_aaab_008d_02e0_2040_0c21_1060_0249, "(W) mach (8|M0) r2.0<1>:ud r23.0<8;8,1>:ud 0xAAAAAAAB:ud {AccWrEn}"),
+        (0x0003_0003_008d_0280_22a0_3ca5_0060_0041, "mul (8|M0) r21.0<1>:d r20.0<8;8,1>:d 3:w"),
+        (0x0000_0001_0000_0044_2060_0c21_0580_0002, "sel (16|M0) (lt)f0.0 r3.0<1>:ud r2.1<0;1,0>:ud 0x1:ud"),
+        (0x0421_5e01_008d_02e0_20a0_0c29_0a80_0031, "send (16|M0) r5 r23 0xA 0x04215E01"),
+        (0x0420_5e01_008d_0040_2f00_0c29_0c80_0031, "send (16|M0) r120 r2 0xC 0x04205E01"),
+    ] {
+        assert_eq!(text(&read(w, 7, false)), said);
+    }
+}
+
 /// `iga64` sta nel pacchetto `intel-gpu-tools`/`iga64`: `cargo test --test eu -- --ignored come_iga`.
 #[test]
 #[ignore]
 fn come_iga() {
     let dir = std::env::temp_dir();
-    for ver in [9, 11, 8, 12] {
+    for ver in [9, 11, 8, 12, 7] {
         let mut words = vec![];
         for (_, chip, c) in cases(400) {
             if let (true, Ok(k)) = (chip.ver == ver, emit(c.p.code().unwrap(), chip)) {
@@ -265,7 +306,12 @@ fn come_iga() {
         }
         let file = dir.join(format!("eu{ver}.krn"));
         std::fs::write(&file, words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
-        let name = if ver == 12 { "-p=12p1".into() } else { format!("-p={ver}") };
+        // Ivy Bridge ha le istruzioni di Haswell, la 7,5: cambiano solo porta e numeri dei messaggi.
+        let name = match ver {
+            7 => "-p=7p5".into(),
+            12 => "-p=12p1".into(),
+            _ => format!("-p={ver}"),
+        };
         let out = std::process::Command::new("iga64").args([&name, "-d", "-n", "-Xprint-hex-floats"]).arg(&file).output().unwrap();
         let list = String::from_utf8(out.stdout).unwrap();
         let lines: Vec<String> = list
@@ -276,10 +322,10 @@ fn come_iga() {
         assert_eq!(lines.len(), words.len(), "{}", String::from_utf8_lossy(&out.stderr));
         let mut seen = std::collections::BTreeSet::new();
         for (l, w) in lines.iter().zip(&words) {
-            let i = read(*w, ver);
-            let ours = text(&i, ver);
+            let i = read(*w, ver, false);
+            let ours = text(&i);
             // Un messaggio dice anche il tipo del registro, che non conta.
-            let l = if matches!(i.op, 49 | 51) { l.replace(":ud", "").replace(":d", "") } else { l.clone() };
+            let l = if matches!(i.op, 49 | 51) { l.replace(":ud", "").replace(":uw", "").replace(":d", "") } else { l.clone() };
             assert_eq!(l, ours, "{w:032x}");
             seen.insert(ours.split(" (").next().unwrap().to_string() + ours.split_whitespace().last().unwrap().split(':').next_back().unwrap());
         }

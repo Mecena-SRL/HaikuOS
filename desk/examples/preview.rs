@@ -1067,7 +1067,7 @@ fn main() {
         type_in(&mut d, "rip");
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "griglia_cerca");
-        sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
+        sample(&d, &dir, "Senza titolo.xlsx", "Griglia-demo.xlsx");
     }
     if want("lente") {
         // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
@@ -2146,6 +2146,15 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Le linee di volume, con qualche punto messo a mano (dopo la testina, sulle prime corsie).
+        d.key(Key::Char('v'), Mods::NONE);
+        shot(&mut d, &dir, "diapason_linee");
+        for (dx, t, dy) in [(20, 0, -6), (150, 0, -6), (210, 0, 14), (330, 0, 14), (380, 0, -10), (20, 3, 12), (200, 3, -12), (420, 3, -12), (60, 5, 0), (300, 5, 16)] {
+            d.click(x + dx, y + 70 + 66 * t + dy);
+            shot(&mut d, &dir, "diapason_linee");
+        }
+        d.key(Key::Char('v'), Mods::NONE);
+        d.key(Key::Char('v'), Mods::NONE);
         // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
         // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
         d.key(Key::Char('x'), Mods::NONE);
@@ -3801,6 +3810,64 @@ fn main() {
         d.menu_action(haiku_desk::apps::iso::APP_IDS + 994);
         calma(&mut d);
         shot(&mut d, &dir, "commenti_lato");
+        // Sulla cella di Griglia e sulle parole di Scena: a riposo, aperto, mentre si scrive.
+        let mut d = new(12);
+        let docs = d.fs.docs;
+        let commenta = |d: &mut Desk, t: &str| {
+            d.key(Key::Char('m'), nota);
+            calma(d);
+            d.type_text(t);
+        };
+        let conti = "Spese della casa,Costo\nAffitto,650\nLuce,48\nGas,40\nSpesa,310\nTotale,=SUM(B2:B5)\n";
+        let f = d.fs.add(docs, "Casa.csv", Kind::Office(conti.as_bytes().to_vec()), 900, ora);
+        d.open(AppKind::Griglia, Some(f));
+        d.settle();
+        for (giu, destra, t) in [(2, 1, "Bolletta di novembre, manca dicembre."), (2, 0, "Dividiamo in tre?")] {
+            (0..giu).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+            (0..destra).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+            commenta(&mut d, t);
+            d.key(Key::Enter, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+            calma(&mut d);
+        }
+        d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "commenti_griglia");
+        sample(&d, &dir, "Casa.xlsx", "commenti.xlsx");
+        d.menu_action(1220);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_griglia_aperto");
+        commenta(&mut d, "Arriva a gennaio, la aggiungo io.");
+        shot(&mut d, &dir, "commenti_griglia_scrivi");
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Napoli a passo ridotto");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Un film di famiglia");
+        d.key(Key::Char('m'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("Chi parla");
+        d.key(Key::Enter, Mods::NONE);
+        for t in ["Chi ha girato i rulli", "Chi è stato ripreso", "Chi li ha ritrovati"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Backspace, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        (0..11).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+        (0..8).for_each(|_| _ = d.key(Key::Right, Mods { shift: true, ..Mods::NONE }));
+        commenta(&mut d, "Qui metterei una foto della zia.");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena_aperto");
+        sample(&d, &dir, "Senza titolo.pptx", "commenti.pptx");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_scena");
     }
     if want("inizio") {
         // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.

@@ -22,7 +22,9 @@ def crc(b):
 class Voce:
     def __init__(s, c, base):
         s.c, s.base, s.wide = c, base, True
-        s.note = [open(os.path.join(os.path.dirname(base), f"microfono.{k}"), "rb").read() for k in ("sbc", "pcm")]
+        # Le fa solo `test-usb-radio.sh`: le altre prove non aprono la voce.
+        note = [os.path.join(os.path.dirname(base), f"microfono.{k}") for k in ("sbc", "pcm")]
+        s.note = [open(f, "rb").read() for f in note if os.path.exists(f)]
         s.drop()
 
     def drop(s):
