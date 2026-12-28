@@ -1,4 +1,10 @@
-use haiku_ia::{gguf::Gguf, quant, tok::Tokenizer, Model, Solo};
+use haiku_ia::{
+    chat::{chiamata, Azione, Da, Effetto},
+    gguf::Gguf,
+    quant,
+    tok::Tokenizer,
+    Chat, Model, Solo,
+};
 
 /// Byte a caso (ripetibili) come blocchi di pesi, con scale finite.
 fn blocks(kind: u32, cols: usize, seed: u64) -> Vec<u8> {
@@ -46,7 +52,7 @@ fn file_rotto() {
     assert!(Gguf::parse(&[0x47, 0x47, 0x55, 0x46, 3, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0]).is_none());
 }
 
-/// Col modello vero: `IA_MODELLO=qwen.gguf cargo test --release -- --nocapture`.
+/// Col modello vero (azioni e compattazione vogliono il 2B: lo 0.8B non chiama le azioni): `IA_MODELLO=qwen.gguf cargo test --release -- --nocapture`.
 /// Gli attesi sono di llama.cpp (`llama-tokenize`, `llama-completion --temp 0`).
 #[test]
 fn come_llama_cpp() {
@@ -75,5 +81,48 @@ fn come_llama_cpp() {
         tok.decode(best, &mut out);
         ids = vec![best];
     }
-    assert_eq!(String::from_utf8_lossy(&out), "Roma è la capitale d'Italia.");
+    let want = if model.embd == 1024 { "Roma è la capitale d'Italia." } else { "La capitale d'Italia è Roma." };
+    assert_eq!(String::from_utf8_lossy(&out), want);
+}
+
+const AZIONI: &[Azione] = &[Azione { nome: "leggi_agenda", descrizione: "Legge gli appuntamenti di un giorno", argomenti: &[("giorno", "il giorno, per esempio domani")], effetto: Effetto::Legge }];
+
+#[test]
+fn chiamate() {
+    let testo = "<tool_call>\n<function=leggi_agenda>\n<parameter=giorno>\ndomani\n</parameter>\n</function>\n</tool_call>";
+    let c = chiamata(testo, AZIONI).unwrap();
+    assert_eq!((c.nome.as_str(), c.argomenti[0].1.as_str(), c.conferma), ("leggi_agenda", "domani", false));
+    // Nomi e argomenti inventati, o mancanti, non passano.
+    assert!(chiamata(&testo.replace("leggi_agenda", "cancella_tutto"), AZIONI).is_none());
+    assert!(chiamata(&testo.replace("=giorno", "=ora"), AZIONI).is_none());
+    assert!(chiamata("<tool_call>\n<function=leggi_agenda>\n</function>\n</tool_call>", AZIONI).is_none());
+}
+
+#[test]
+fn col_modello_azioni_e_compattazione() {
+    let Ok(path) = std::env::var("IA_MODELLO") else { return };
+    let file = std::fs::read(path).unwrap();
+    let g = Gguf::parse(&file).unwrap();
+    let (tok, model) = (Tokenizer::new(&g).unwrap(), Model::new(&g).unwrap());
+    let mut chat = Chat::new(&model, &tok, "Rispondi in italiano, breve.", AZIONI);
+    chat.temp = 0.0;
+    let r = chat.chiedi(Da::Utente, "Che appuntamenti ho domani?", &Solo, &mut |_| {}).unwrap();
+    let c = r.chiamata.expect(&r.testo);
+    assert_eq!(c.nome, "leggi_agenda");
+    let r = chat.chiedi(Da::Azione, "10:00 dentista a Como. 15:00 Marta.", &Solo, &mut |_| {}).unwrap();
+    assert!(r.testo.contains("dentista"), "{}", r.testo);
+
+    let mut chat = Chat::new(&model, &tok, "Rispondi in italiano, breve.", &[]);
+    (chat.temp, chat.limite) = (0.0, 240);
+    chat.chiedi(Da::Utente, "Il mio cane si chiama Briciola. Tienilo a mente.", &Solo, &mut |_| {}).unwrap();
+    let mut before = 0;
+    let mut compacted = false;
+    for q in ["Dimmi un colore.", "Dimmi un frutto.", "Dimmi un animale.", "Dimmi una città.", "Dimmi un numero.", "Dimmi un mese.", "Come si chiama il mio cane?"] {
+        let r = chat.chiedi(Da::Utente, q, &Solo, &mut |_| {}).unwrap();
+        println!("{q} -> {} [{}]", r.testo, chat.session.len);
+        compacted |= chat.session.len < before;
+        before = chat.session.len;
+        assert!(chat.session.len <= 240);
+    }
+    assert!(compacted);
 }
