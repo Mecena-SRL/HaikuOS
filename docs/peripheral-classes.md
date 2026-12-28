@@ -37,7 +37,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 
 | Crate | Cosa c'è | Prove |
 |---|---|---|
-| `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 22 |
+| `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 25 |
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
@@ -74,7 +74,7 @@ Il catalogo ha quattro atomi nuovi:
 | `ptp` | 06/01/01 | controllo, bulk IN, bulk OUT |
 | `adb` | FF/42/01 | controllo, bulk IN, bulk OUT |
 
-Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi esegue solo `ptp`** (§8): stampanti e ADB restano sul grezzo.
+Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi esegue `ptp`** (§8) **e `ipp-usb`** (§9). ADB resta sul grezzo; una stampante senza IPP viene solo nominata.
 
 Limiti:
 
@@ -110,3 +110,33 @@ Limiti, tutti **da verificare** su dispositivi veri:
 - Foto HEIC e oltre 16 Mpixel non si aprono.
 - La lettura di una foto ferma la scrivania per la durata del trasferimento, fino a 8 secondi se il dispositivo non risponde.
 - Una fotocamera che si presenta anche come webcam resta alla webcam.
+
+## 9. Stampa nel kernel x86-64
+
+Ctrl+P, o «Stampa…» nel ☰, stampa il documento o la foto del foglio davanti. È un comando del sistema, non delle app. Sotto il titolo compare una fascia con la stampante, le pagine e il colore: Invio stampa, Esc lascia perdere. L'avanzamento sta nell'isola delle attività; la × ferma. Il lavoro va avanti anche a foglio chiuso.
+
+Tre pezzi:
+
+- `desk/src/stampa.rs` disegna le pagine a fasce di 64 righe, le comprime e le consegna. Una pagina intera non sta mai in memoria.
+- `desk/src/desk/stampa.rs` è ciò che si vede.
+- `x86/kernel/src/usbprint.rs` parla con la stampante: IPP-over-USB, cercato in **tutte** le impostazioni alternative. Non aspetta mai: se la stampante smette di prendere dati, la scrivania va avanti.
+
+Regole:
+
+- **Scoperta in sola lettura.** All'arrivo si chiede solo Get-Printer-Attributes (o GET_DEVICE_ID, se manca IPP). Nessun comando vendor.
+- **Formato scelto da ciò che la stampante dichiara**: PWG Raster, se no URF. Fino a 300 dpi; colore, se no grigio, se no bianco e nero a trama.
+- **Si stampa** testo, codice, Markdown, Carta, Word, ODT, PDF e immagini. Le foto larghe si girano.
+- **Il nome della persona non si manda**: chi stampa è sempre `haikuos`. Il nome del file sì, come nome del lavoro.
+- **La × chiude il lavoro in ordine**: il resto della pagina esce bianco e le altre non partono. Se la stampante è ferma da 5 secondi, il lavoro si lascia a metà.
+
+Limiti:
+
+- Solo A4, una copia, una facciata, la prima stampante utilizzabile. Niente scelta di pagine.
+- Di un PDF si stampa il **testo reimpaginato**, come lo mostra Anteprima: non le figure né l'impaginazione originale.
+- Una stampante senza IPP-over-USB (solo PCL, PostScript o linguaggi del produttore) si nomina e basta.
+- Niente stampanti di rete. Niente stato della carta o dell'inchiostro: se manca la carta si legge «aspetta la stampante».
+- «Mandato alla stampante» vuol dire che ha accettato il lavoro, non che il foglio è uscito.
+
+Prova: `x86/scripts/test-stampa.sh` in QEMU, con le stampanti finte di `usb-stampante-finta.py`. I lavori si rileggono con `leggi-raster.py`, scritto senza usare il codice del sistema. Le prove della scrivania sono in `desk/tests/stampa.rs`.
+
+**Da verificare**: mai provata una stampante vera. In particolare i tempi di risposta, le stampanti che vogliono un URI diverso, i margini, e se tutte accettano l'A4 quando nel cassetto c'è altro.
