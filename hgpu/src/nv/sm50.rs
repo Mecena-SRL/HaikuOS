@@ -102,17 +102,12 @@ pub struct Old {
 }
 
 impl Chip for Old {
-    const TARGET: Target = Target {
-        // La scheda ha seno e coseno, ma perdono precisione lontano da zero.
-        native: |o| !matches!(o, Op::Un(U::FNeg | U::FAbs | U::FSin | U::FCos, ..) | Op::Bin(B::IDiv | B::Rem | B::IRem, ..)),
-        imm: |o| matches!(o, Op::Const(..) | Op::Param(..) | Op::Sys(..)),
-        flat: true,
-    };
     const GUARD: u32 = 16;
     const JUMP: u32 = 13;
     const SOON: u32 = 13;
     const AGAIN: u32 = 13;
     const REUSE: u32 = 4;
+    const KEPT: u32 = 0;
 
     fn who(w: &mut W<Self>, d: u8, what: u32) {
         w.raw(S2R | d as u64 | (what as u64) << 20, Late, &[d as usize], &[]);

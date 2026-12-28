@@ -17,6 +17,7 @@
 //! quelli di troppo si fermano subito. `Kernel::width` dice sempre quanti fili porta un gruppo.
 
 mod sm50;
+mod sm70;
 
 use crate::opt::{self, Target};
 use crate::shape::{self, Near, Shapes};
@@ -31,6 +32,14 @@ pub enum Arch {
     Turing,
     Ampere,
 }
+
+/// Ciò che le schede sanno fare da sé.
+const TARGET: Target = Target {
+    // Hanno seno e coseno, ma perdono precisione lontano da zero.
+    native: |o| !matches!(o, Op::Un(U::FNeg | U::FAbs | U::FSin | U::FCos, ..) | Op::Bin(B::IDiv | B::Rem | B::IRem, ..)),
+    imm: |o| matches!(o, Op::Const(..) | Op::Param(..) | Op::Sys(..)),
+    flat: true,
+};
 
 /// Un programma tradotto e ciò che serve a lanciarlo.
 pub struct Kernel {
@@ -221,7 +230,6 @@ struct Bar {
 
 /// Le istruzioni di una generazione, scritte in `W`.
 trait Chip: Default {
-    const TARGET: Target;
     /// Dove comincia, in un'istruzione, il predicato che decide se si esegue.
     const GUARD: u32;
     /// Cicli dopo un salto.
@@ -230,7 +238,11 @@ trait Chip: Default {
     const SOON: u32;
     const AGAIN: u32;
     const REUSE: u32;
+    /// Registri che la scheda tiene per sé.
+    const KEPT: u32;
 
+    /// Prima di tutto il resto.
+    fn start(_: &mut W<Self>) {}
     /// Il posto nel gruppo (`0x21`) o il gruppo (`0x25`) del filo.
     fn who(w: &mut W<Self>, d: u8, what: u32);
     fn mov(w: &mut W<Self>, d: u8, a: Arg);
@@ -278,6 +290,8 @@ struct W<'a, G> {
     words: u32,
     bufs: u32,
     shared: u32,
+    /// Trentadue fili in fila stanno sempre in un blocco solo.
+    near: bool,
     /// Prossimo registro d'appoggio.
     spare: u8,
     /// Il registro di cui `FLAG` dice già se è vero.
@@ -605,7 +619,7 @@ fn compare(o: B) -> Option<(bool, u64, u64)> {
 }
 
 pub fn emit(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
-    build::<sm50::Old>(p, arch)
+    if arch < Arch::Turing { build::<sm50::Old>(p, arch) } else { build::<sm70::New>(p, arch) }
 }
 
 fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
@@ -614,11 +628,11 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
     let p = Code { group: p.group().next_multiple_of(64), ..p };
     let clean = tgsi::clear(p);
     let p = clean.as_ref().map_or(p, |(ops, regs)| Code { ops, regs: *regs, ..p });
-    let ops = opt::simplify(p, Target { flat: !many, ..G::TARGET })?;
-    let real = opt::assign(&ops, G::TARGET.imm);
+    let ops = opt::simplify(p, Target { flat: !many, ..TARGET })?;
+    let real = opt::assign(&ops, TARGET.imm);
     let width = if many { p.block() } else { 128 };
     // Tutti i fili di un gruppo stanno insieme nei 65536 registri di un'unità.
-    let regs = OWN as u32 + real.temps as u32;
+    let regs = OWN as u32 + real.temps as u32 + G::KEPT;
     if regs > (65536 / width.next_multiple_of(128) & !7).min(255) {
         return Err(Error::TooBig);
     }
@@ -654,6 +668,7 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
         words,
         bufs,
         shared: 4 * p.group(),
+        near: many || p.block() % 32 == 0,
         spare: 0,
         flag: None,
         now: 0,
@@ -662,6 +677,7 @@ fn build<G: Chip>(p: Code<'_>, arch: Arch) -> Result<Kernel, Error> {
         free: [0; ALL],
         bars: Default::default(),
     };
+    G::start(&mut w);
     // Chi è il filo: il posto nel gruppo e il gruppo li dice la scheda.
     let [gid, lid, group] = [Sys::Gid, Sys::Lid, Sys::Group].map(|s| s as u8);
     if !many || uses(Sys::Lid) || uses(Sys::Gid) {
