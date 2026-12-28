@@ -109,6 +109,13 @@ impl Rete for Filo<'_> {
         let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
         core::str::from_utf8(&self.0.cmds[..n]).unwrap_or("").into()
     }
+    fn salva_file(&mut self, nome: &str, dati: &[u8]) -> bool {
+        // Nomi lunghi: si tiene la coda, con l'estensione.
+        let nome: String = nome.chars().map(|c| if c == '/' { '_' } else { c }).collect();
+        let da = nome.char_indices().rev().take_while(|(i, _)| nome.len() - i <= 120).last().map_or(0, |(i, _)| i);
+        let nome = nome[da..].trim_start_matches('.');
+        !dati.is_empty() && dati.chunks(8192).all(|p| self.chiedi(42, 0, nome.as_bytes(), dati.len() as u32, p).is_some())
+    }
     fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
         self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes());
     }
