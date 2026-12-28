@@ -11,6 +11,7 @@ use hvk::calcolo::{calcolo, Legami, Note, DESCRITTORE, GRUPPI};
 use hvk::modulo::{Errore, Modulo};
 use hvk::programma::Programma;
 use std::ffi::{c_void, CStr};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 /// Un modulo letto, o perché non va: lo si dice quando qualcuno lo usa.
@@ -20,7 +21,15 @@ pub unsafe extern "system" fn vkCreateShaderModule(_: VkDevice, i: *const VkShad
     VK_SUCCESS
 }
 unsafe fn leggi(i: &VkShaderModuleCreateInfo) -> Letto {
-    Letto(Modulo::leggi(fila(i.pCode, (i.codeSize / 4) as u32).to_vec()).map(Arc::new))
+    let parole = fila(i.pCode, (i.codeSize / 4) as u32);
+    // `HVK_SALVA` nell'ambiente: la cartella dove tenere ogni programma dell'app, per guardarlo da solo.
+    if let Some(dove) = std::env::var_os("HVK_SALVA") {
+        let mut chi = DefaultHasher::new();
+        parole.hash(&mut chi);
+        let byte: Vec<u8> = parole.iter().flat_map(|p| p.to_le_bytes()).collect();
+        _ = std::fs::write(std::path::Path::new(&dove).join(format!("{:016x}.spv", chi.finish())), byte);
+    }
+    Letto(Modulo::leggi(parole.to_vec()).map(Arc::new))
 }
 pub unsafe extern "system" fn vkDestroyShaderModule(_: VkDevice, m: VkShaderModule, _: Ali) {
     butta::<Letto>(m);
