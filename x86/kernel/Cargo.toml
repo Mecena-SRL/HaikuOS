@@ -66,6 +66,8 @@ haiku-fatfs = { path = "../../fatfs" }
 haiku-vol = { path = "../../fs/vol" }
 haiku-ntfs = { path = "../../fs/ntfs" }
 haiku-ext = { path = "../../fs/ext" }
+haiku-macfs = { path = "../../fs/mac" }
+haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
 haiku-serial = { path = "../../serial" }

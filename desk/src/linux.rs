@@ -476,6 +476,8 @@ pub struct Run {
     /// App installata: dove stanno i file suoi, e quando sono andati sul disco l'ultima volta.
     casa: Option<Rc<dyn Store>>,
     salvata: u64,
+    /// Alla fine del suo turno aveva ancora da fare.
+    lavora: bool,
 }
 
 impl Run {
@@ -505,7 +507,7 @@ impl Run {
         if let Some(b) = input {
             s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None, salvata: 0 })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None, salvata: 0, lavora: false })
     }
 
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
@@ -600,7 +602,8 @@ impl Run {
             let net = self.net.as_deref();
             let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
             // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
-            if self.s.step(m, &mut w, ns) || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {
+            self.lavora = self.s.step(m, &mut w, ns);
+            if self.lavora || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {
                 break;
             }
         }
@@ -629,6 +632,16 @@ impl Run {
             self.casa.iter().for_each(|c| c.sync());
         }
         new || self.s.code.is_some()
+    }
+
+    /// Un altro turno prima del prossimo fotogramma, per chi ha ancora da fare o si è svegliato. Falso se non gli serve.
+    pub fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        let Some(h) = hooks() else { return false };
+        let si = self.code().is_none() && self.out.len() + self.err.len() < OUT_MAX / 4 && (self.lavora || self.s.alarm().is_some_and(|a| a <= (h.mono)()));
+        if si {
+            self.step(fs, ns);
+        }
+        si
     }
 
     /// Lo fa girare finché finisce, al massimo per `ns`: lo stato d'uscita, se ce l'ha fatta.

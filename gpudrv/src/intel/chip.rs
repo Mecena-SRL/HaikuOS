@@ -10,7 +10,7 @@ use super::pages::CACHED;
 use super::Regs;
 
 /// Famiglie, un bit l'una.
-const BDW: u16 = 1; // Broadwell
+pub const BDW: u16 = 1; // Broadwell
 const CHV: u16 = 1 << 1; // Cherry Trail
 const SKL: u16 = 1 << 2; // Skylake
 const BXT: u16 = 1 << 3; // Apollo Lake
@@ -22,8 +22,8 @@ const EHL: u16 = 1 << 8; // Elkhart e Jasper Lake
 const TGL: u16 = 1 << 9; // Tiger, Rocket, Alder e Raptor Lake
 /// In più, solo Broadwell GT3.
 const GT3: u16 = 1 << 10;
-const IVB: u16 = 1 << 11; // Ivy Bridge
-const HSW: u16 = 1 << 12; // Haswell
+pub const IVB: u16 = 1 << 11; // Ivy Bridge
+pub const HSW: u16 = 1 << 12; // Haswell
 /// In più, solo Ivy Bridge GT2.
 const IV2: u16 = 1 << 13;
 
@@ -208,7 +208,7 @@ impl Model {
         Some(Model { fam: fam | more, ver, gt: name.ends_with("GT2") as u32 | (name.ends_with("GT3") as u32) << 1 })
     }
 
-    fn is(self, fam: u16) -> bool {
+    pub fn is(self, fam: u16) -> bool {
         self.fam & fam != 0
     }
 
