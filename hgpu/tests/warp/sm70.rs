@@ -312,7 +312,8 @@ fn read(w: u128, at: usize, new: bool) -> Ins {
             "cctl" => assert!([4, 7].contains(&get(87, 4))),
             "bra" | "bssy" => {
                 // Parole di 32 bit, contate dall'istruzione dopo.
-                let by = if *name == "bra" { (get(34, 48) << 16) as i64 >> 16 } else { (get(34, 30) << 34) as i64 >> 34 };
+                let out = if *name == "bra" { 16 } else { 34 };
+                let by = ((w >> 34) as i64) << out >> out;
                 let to = 4 * (at as i64 + 1) + by;
                 assert!(to >= 0 && to % 4 == 0, "salto a {to}");
                 i.to = to as usize / 4;
