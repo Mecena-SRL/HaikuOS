@@ -5,5 +5,14 @@ name = "haiku-adb"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# La chiave del computer (`rsakey`): la crittografia è del crate `rsa`.
+rsa = ["dep:rsa"]
+
 [dependencies]
 haiku-usb = { path = "../usb" }
+rsa = { version = "0.9", default-features = false, optional = true }
+
+[dev-dependencies]
+rsa = { version = "0.9", default-features = false, features = ["pem"] }
+rand_core = { version = "0.6", features = ["getrandom"] }

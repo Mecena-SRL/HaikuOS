@@ -176,6 +176,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
+    haiku_desk::adb::set_ganci(crate::usbadb::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -475,6 +476,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                         d.fs.add_casa(dir, &nome, testa, h, size, 0);
                     }
                     crate::usbvol::reset(&mut d.fs);
+                    crate::usbadb::reset();
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
                     d.siti = crate::kfs::siti();
