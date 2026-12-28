@@ -1,7 +1,7 @@
 //! Flexbox (CSS Flexible Box 1): righe, distribuzione dello spazio con i limiti di ogni elemento,
 //! allineamenti sui due assi, margini `auto`, linee di base.
 
-use super::flow::{is_abs, len, mar, Cx, Frag, Kind, Layout, Oof, Out, Space, FREE};
+use super::flow::{is_abs, len, mar, Cx, Frag, Kind, Layout, Oof, Out, Pile, Space, FREE};
 use crate::css::cascade::{Align, ComputedStyle, FlexDirection, Justify, Size};
 use crate::dom::NodeId;
 use alloc::rc::Rc;
@@ -133,9 +133,11 @@ impl<'a> Layout<'a> {
                     let (a, b) = self.run_widths(n, s, v, false);
                     b.min(c.cbw).max(a)
                 };
-                let (mut out, mut lines) = (Out::default(), 0);
+                let (mut out, mut p) = (Out::default(), Pile::new(0.0, false));
+                p.first = false;
                 let sp = Space { x: 0.0, y: 0.0, w, h: FREE, min_h: 0.0, max_h: f32::MAX };
-                let h = self.alone(|l| l.inline(n, s, v, &sp, false, &mut lines, &mut out)).unwrap_or(0.0);
+                self.alone(|l| l.inline(n, s, v, &sp, &mut p, &mut out));
+                let h = p.y;
                 Rc::new(Frag { node: n, kind: Kind::Anon, w, h: if c.h != FREE { c.h } else { h }, pad: [0.0; 4], kids: out.kids, base: out.base, over: out.over, clip: false, oof: out.oof, hdep: false })
             }
         }

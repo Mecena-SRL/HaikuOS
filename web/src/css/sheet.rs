@@ -28,9 +28,9 @@ const HEAD: usize = 200;
 /// Più lungo di così, il testo di una condizione non vale.
 const LONG: usize = 20_000;
 
-/// Le dichiarazioni di un testo, se stanno in memoria.
-pub(super) fn declared(css: &str, free: Free) -> Vec<Decl> {
-    if free.room(weight(css)) { compile(parse_declarations(css)) } else { Vec::new() }
+/// Le dichiarazioni di un testo, se stanno in memoria. `old`: di una pagina senza `<!doctype>`.
+pub(super) fn declared(css: &str, free: Free, old: bool) -> Vec<Decl> {
+    if free.room(weight(css)) { compile(parse_declarations(css), old) } else { Vec::new() }
 }
 
 /// Un pezzo del testo del foglio.
@@ -73,7 +73,7 @@ pub(super) struct Entry {
     pub mask: u128,
 }
 
-pub(super) const PSEUDO: [&str; 5] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar"];
+pub(super) const PSEUDO: [&str; 6] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar", "first-letter"];
 
 /// `@media` o `@container`, valida solo insieme a quella che la contiene.
 pub(super) struct Cond {
@@ -85,6 +85,8 @@ pub(super) struct Cond {
 
 pub struct Stylesheet {
     pub origin: Origin,
+    /// Di una pagina senza `<!doctype>`.
+    pub old: bool,
     text: Rc<str>,
     free: Free,
     pub(super) rules: Vec<StyleRule>,
@@ -102,14 +104,14 @@ pub struct Stylesheet {
 
 impl Stylesheet {
     pub fn parse(css: &str, origin: Origin) -> Self {
-        Self::parse_media(css.into(), origin, "", Free::default())
+        Self::parse_media(css.into(), origin, "", false, Free::default())
     }
 
     /// Foglio con l'attributo `media` di `<link>` o `<style>`. Le regole che non stanno in memoria si perdono.
-    pub fn parse_media(text: Rc<str>, origin: Origin, media: &str, free: Free) -> Self {
+    pub fn parse_media(text: Rc<str>, origin: Origin, media: &str, old: bool, free: Free) -> Self {
         let all = Cond { parent: 0, container: false, text: (0, 0), prelude: if media.len() < LONG { parse_values(media) } else { Vec::new() } };
         let s = Stylesheet {
-            origin, text: text.clone(), free, rules: Vec::new(), entries: Vec::new(), live: Default::default(), frames: Vec::new(),
+            origin, old, text: text.clone(), free, rules: Vec::new(), entries: Vec::new(), live: Default::default(), frames: Vec::new(),
             conds: alloc::vec![all], layers: alloc::vec![String::new()], props: Vec::new(),
         };
         let mut r = Reader { t: Tokenizer::new(&text), css: &text, s };
@@ -135,11 +137,11 @@ impl Stylesheet {
         &self.ready(rule).selectors
     }
     pub(super) fn decls(&self, rule: u32) -> &[Decl] {
-        self.ready(rule).decls.get_or_init(|| declared(self.cut(self.rules[rule as usize].body), self.free))
+        self.ready(rule).decls.get_or_init(|| declared(self.cut(self.rules[rule as usize].body), self.free, self.old))
     }
     pub(super) fn keyframes(&self, name: &str) -> Option<Rc<Vec<Key>>> {
         let (_, text, keys) = self.frames.iter().rev().find(|k| k.0 == name)?;
-        Some(keys.get_or_init(|| Rc::new(frames(self.cut(*text), self.free))).clone())
+        Some(keys.get_or_init(|| Rc::new(frames(self.cut(*text), self.free, self.old))).clone())
     }
 
     fn layer(&mut self, parent: u32, name: &str) -> u32 {
@@ -331,7 +333,7 @@ pub fn imports(css: &str) -> Vec<(String, Vec<Cv>)> {
 }
 
 /// I fotogrammi scritti in un `@keyframes`, in ordine.
-fn frames(css: &str, free: Free) -> Vec<Key> {
+fn frames(css: &str, free: Free, old: bool) -> Vec<Key> {
     let (mut t, mut keys) = (Tokenizer::new(css), Vec::<Key>::new());
     while let Some((it, r)) = t.item(false) {
         if !free.room(keys.len() * 128 + r.len().min(LONG) * HEAD) {
@@ -347,7 +349,7 @@ fn frames(css: &str, free: Free) -> Vec<Key> {
             _ => continue,
         }
         // qui `!important` non vale
-        let mut decls = declared(&css[a..t.last()], free);
+        let mut decls = declared(&css[a..t.last()], free, old);
         decls.retain(|d| !d.imp);
         let ease = decls.iter().rev().find(|d| d.id == P::AnimationTiming).and_then(|d| Ease::parse(single(&d.value)?));
         let decls = Rc::new(decls);
