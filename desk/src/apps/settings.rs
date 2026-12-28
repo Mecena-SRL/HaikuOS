@@ -1522,7 +1522,7 @@ impl Settings {
                 self.choice(p, cx, c, &voci);
                 y = gruppo::titolo(p, area.x, y, area.w, "Musica", &th);
                 let g = group!(1);
-                let c = line!(g, 0, "Volume pari", "I brani si sentono tutti forte uguale; dentro un album restano le differenze", 40);
+                let c = line!(g, 0, "Volume pari", "Tutti i brani alla stessa forza; dentro un album restano le differenze", 40);
                 self.toggle_at(p, cx, c, cfg.volume_pari, 622);
             }
             Pane::Alerts => {
