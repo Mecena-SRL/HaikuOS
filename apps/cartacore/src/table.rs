@@ -26,7 +26,7 @@ impl Carta {
             .filter(|&i| l[i] == CELLA)
             .map(|i| {
                 let fine = l[i + 1..].iter().position(|&c| c == CELLA).map_or(l.len(), |k| i + 1 + k);
-                self.wrap_fra(r, i + 1, fine, w - 2 * ARIA, w - 2 * ARIA, base.size, base.head)
+                self.wrap_fra(r, i + 1, fine, w - 2 * ARIA, w - 2 * ARIA, base.base, base.head)
             })
             .collect();
         let alte = celle.iter().map(Vec::len).max().unwrap_or(1);
@@ -35,17 +35,18 @@ impl Carta {
         for k in 0..alte {
             let imm = celle.iter().filter_map(|c| c.get(k)).flat_map(|&(a, b)| &l[a..b]);
             let alta = imm.filter_map(|&c| figure::figura(c).and_then(|n| self.misure(n))).map(|m| m.1 + 4).max().unwrap_or(0);
+            let (size, h) = celle.iter().filter_map(|c| c.get(k)).map(|&(a, b)| if self.t.m.cells { (base.base, self.t.m.lh) } else { self.alte(r, a, b, base.base, base.head) }).fold((0, 0), |m, x| (m.0.max(x.0), m.1.max(x.1)));
             for (i, c) in celle.iter().enumerate() {
                 let Some(&(a, b)) = c.get(k) else { continue };
-                let spazio = (w - 2 * ARIA) * 64 - self.measure(r, a, b, base.size, base.head).0;
+                let spazio = (w - 2 * ARIA) * 64 - self.measure(r, a, b, base.base, base.head).0;
                 let sposta = match (tag >> 2) & 3 {
                     1 => spazio / 128,
                     2 => spazio / 64,
                     _ => 0,
                 };
-                lay.push(Vis { a, b, x: i as i32 * w + ARIA + sposta.max(0), y, h: base.h.max(alta), su: (alta - base.h).max(0), cella: [i as i32 * w, w], ..base });
+                lay.push(Vis { a, b, x: i as i32 * w + ARIA + sposta.max(0), y, h: h.max(alta), su: (alta - h).max(0), size, cella: [i as i32 * w, w], ..base });
             }
-            y += base.h.max(alta);
+            y += h.max(alta);
         }
         y + ARIA / 2
     }

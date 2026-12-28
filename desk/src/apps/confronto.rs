@@ -371,7 +371,7 @@ impl Confronto {
                 }
                 let v = vista(&t[*i], self.tipo);
                 let st = self.misura(p, fs, &v);
-                let ink = |k: Segno| v.colori.get((k as usize >> 3).wrapping_sub(1)).map_or(th.text, |&c| crate::geom::rgb(c));
+                let ink = |k: Segno| v.colori.get((((k & haiku_carta::rich::RUN_C) >> 3) as usize).wrapping_sub(1)).map_or(th.text, |&c| crate::geom::rgb(c));
                 for (n, &da) in capi.iter().enumerate() {
                     let (a, x0) = (capi.get(n + 1).copied().unwrap_or(st.len() - 1), x + nw);
                     let ry = y + aria / 2 + n as i32 * lh;

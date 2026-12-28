@@ -1641,9 +1641,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     // Grassetto battuto due volte: le colonne del monospazio restano dritte.
                     p.text_raw(x + 1, y, size, s, col(c[6]), face, Weight::Regular);
                 }
-                if let Some(f) = p.fonts.as_ref().filter(|f| st & 16 != 0 && f.celle.is_none()) {
+                // Sottolineato (bit 4) sotto la base, barrato (bit 6) a metà delle lettere.
+                if let Some(f) = p.fonts.as_ref().filter(|f| st & 80 != 0 && f.celle.is_none()) {
                     let base = y + size / 10 + f.ascent(face, size);
-                    p.fill(Rect::new(x, base + size / 12, w, (size / 14).max(1)), col(c[6]));
+                    for dy in [(16, size / 12), (64, -size * 3 / 10)].iter().filter(|x| st & x.0 != 0).map(|x| x.1) {
+                        p.fill(Rect::new(x, base + dy, w, (size / 14).max(1)), col(c[6]));
+                    }
                 }
                 if caret != 0xFFFF {
                     let pre: String = s.chars().take(caret as usize).collect();
