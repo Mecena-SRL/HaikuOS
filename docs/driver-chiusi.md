@@ -9,7 +9,9 @@ suo dispositivo (dominio IOMMU dove c'è), niente file né rete, guasto = stop.
 
 1. **Caricatore** (fatto): `elfload/src/rel.rs` carica un `.o` x86-64, lega i simboli mancanti e separa codice,
    costanti e dati (W^X). Prova: `cargo test -p haiku-elfload` (con `WL_BLOB=…` carica anche il driver vero).
-2. **Ospite** (da fare): programma nostro in ring 3 che dà al driver le funzioni che chiede.
+2. **Ospite** (fatto per `wl`): `wlhost/` dà le 85 funzioni, con l'hardware dietro il tratto `Dev`. Col driver
+   vero `wlc_attach` parte, legge PCI e chip di una scheda finta e si arrende con un errore. Non ancora un
+   programma in ring 3.
 3. **Permessi del dispositivo** (da fare): registri, DMA e interrupt concessi dal kernel.
 
 ## Primo ospite: Wi-Fi BCM4360 (`wl`, Broadcom 6.30.223.271)
