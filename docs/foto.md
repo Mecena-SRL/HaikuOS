@@ -155,3 +155,17 @@ ma la scrivania oggi ha solo foto generate), Ricordi, volti, condivisione, table
 dispositivo, anche se sulle macchine deboli non c'è. Consiglio A. Nessuna delle due manda nulla fuori casa.
 
 **Volti (tappa 1, 20/12/2026).** Scelta A di Ivan: tutto sul dispositivo. `prisma::face::detect` è un rilevatore di volti frontali (cascata di Haar/Viola-Jones, 2913 moncherini, 70 KB in `prisma/data/face.bin`, ricavata dalla cascata di OpenCV con la sua licenza in `NOTICE-face.txt`), `no_std`, senza rete. Prove: trova il volto della foto di prova (NASA, pubblico dominio) e nessun volto in una foto senza. In Foto, ☰ › Immagine › **Cerca i volti** esamina le foto vere (ridotte a 480 px) e riempie la raccolta **Persone**; Proprietà mostra «Volti». Si dà il nome scrivendolo nelle note (Cerca lo trova). Prossima tappa: raggruppare i volti simili (descrittore del ritaglio) e proporre «Chi è?» per gruppo. Limiti: solo volti frontali, nessuna garanzia contro i falsi positivi/negativi; il kernel è lento nei calcoli a virgola mobile (f32 emulata), quindi la ricerca è su richiesta.
+
+## 7. Foto contro GNOME Foto, Loupe, Apple e Google (28/12/2026)
+
+Provata nel sistema avviato (`x86/scripts/test-foto.sh`, `apps/foto`), di giorno, di sera e a 640×480.
+
+**C'è:** mesi e Ricordi, griglia che tiene le proporzioni, rotella, viste nel titolo (Foto, Album, Preferiti, Raccolte),
+visore coi comandi nel titolo (Indietro, Preferito, Ritocca, Proprietà, Cestino), frecce ai lati, gesti (di lato cambia,
+in giù chiude), presentazione, ritocchi non distruttivi, Cerca con filtri, scelta multipla, Nascoste con password, volti.
+
+**Manca, in ordine:** ingrandire e spostare la foto (rotella, doppio tocco, pizzico); striscia delle vicine nel visore;
+scorrimento continuo invece che a righe; scegliere la persona in «Manda a…»; volti raggruppati per persona;
+miniature in cache e prova con migliaia di foto (oggi l'app ne tiene 1024).
+
+**Scelto di non fare:** nuvola, ritocchi generativi, «mi piace».

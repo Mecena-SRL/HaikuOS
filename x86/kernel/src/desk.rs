@@ -541,26 +541,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
 /// Documenti dell'utente della sessione (dalla sua casa) nella cartella Documenti.
 fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
-        let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") || name.ends_with(".md") || name.ends_with(".canvas") || name.ends_with(".hbase") || name.ends_with(".diapason") {
-            let Ok(text) = String::from_utf8(data) else { continue };
-            if name.ends_with(".hdoc") { haiku_desk::fs::Kind::Rich(text) } else { haiku_desk::fs::Kind::Text(text) }
-        } else {
-            haiku_desk::fs::Kind::Office(data)
-        };
-        // `Lavoro/Nota.md`: le cartelle sotto Documenti si rifanno.
-        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
-        let docs = d.fs.mkdirs(d.fs.docs, &folders, 0);
-        // Un documento di esempio salvato da questa persona prende il suo posto.
-        match d.fs.lookup(docs, &name) {
-            Some(id) => {
-                let n = d.fs.node_mut(id);
-                (n.kind, n.size) = (kind, size);
-            }
-            None => {
-                d.fs.add(docs, &name, kind, size, 0);
-            }
-        }
+        d.fs.documento(name, data);
     }
 }
 
