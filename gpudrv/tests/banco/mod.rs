@@ -228,7 +228,8 @@ pub fn senza_fine<F: Fake>() {
 }
 
 /// Molti invii di fila, ognuno sul risultato di quello prima: otto alla volta, in ordine, mentre la
-/// coda gira più volte.
+/// coda gira più volte. In ognuno una copia prima e una dopo: chi legge soltanto non deve ricordare ciò che
+/// un altro ha cambiato.
 pub fn fila_piena<F: Fake>() {
     let mut p = Program::<64>::new();
     let (g0, n, three, four) = (p.gid(), p.param(0), p.konst(3), p.konst(4));
@@ -238,13 +239,16 @@ pub fn fila_piena<F: Fake>() {
     p.store(0, at, v);
     for (f, mut g, lines) in each::<F>() {
         for heap in [Heap::Shared, Heap::Local] {
-            let (m, pipe, from) = (g.alloc(400, heap).unwrap(), g.pipeline(p.code().unwrap()).unwrap(), lines.next(0).value - 1);
-            let (mut want, mut busy) = (0u32, 0);
+            let (m, t) = (g.alloc(400, heap).unwrap(), g.alloc(800, heap).unwrap());
+            let (pipe, from) = (g.pipeline(p.code().unwrap()).unwrap(), lines.next(0).value - 1);
+            let (mut was, mut want, mut busy) = (0u32, 0u32, 0);
             let (fence, bufs) = (Cmd::Barrier { after: Work::ALL, before: Work::ALL }, [all(m, 100)]);
+            let copy = |k: u64| Cmd::Copy { src: bufs[0], dst: Span { mem: t, off: 400 * k, len: 400 } };
             for n in 1..=100u32 {
                 let params = [n, n + 7];
                 let [a, b] = [0, 1].map(|k| Cmd::Dispatch { pipe, params: &params[k..=k], bufs: &bufs, first: 0, threads: 100 });
-                let cmds = [a, fence, b];
+                let cmds = [copy(0), fence, a, fence, b, fence, copy(1)];
+                was = want;
                 want = params.iter().fold(want, |v, k| v.wrapping_mul(3).wrapping_add(*k));
                 while let Err(e) = g.submit(0, &cmds, &[], Point { line: 0, value: from + n as u64 }) {
                     assert_eq!((e, from + n as u64 - lines.next(0).value), (Error::Busy, 8));
@@ -254,6 +258,7 @@ pub fn fila_piena<F: Fake>() {
             }
             assert_eq!(until(&mut g, lines, Point { line: 0, value: from + 100 }), []);
             assert_eq!(words(&mut g, lines, m, 100), [want; 100], "{}", f.name());
+            assert_eq!(words(&mut g, lines, t, 200), [[was; 100], [want; 100]].concat(), "{}", f.name());
             assert!(busy > 0 && f.restarts() == 0);
         }
         f.busy();

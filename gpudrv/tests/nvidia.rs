@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Isa, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::conform;
 use haiku_gpudrv::nvidia::{knows, Card, Nvidia, Regs};
@@ -77,10 +77,10 @@ const MODELS: [Model; 13] = [
     Model { chip: ("GM204", 0x1240_00a1), gpcs: &[4, 3, 3, 3], says: 0, parts: &[(0, [20, 20]), (0, [20, 20]), (2, [20, 20]), (0, [20, 20])], size: 140 * MB, frame: 130 * MB + 0x300, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x9_0000, free: 84 },
     Model { chip: ("GM200", 0x1200_00a1), gpcs: &[4, 4, 4, 4, 3, 3], says: 0, parts: &[(0, [16, 16]), (!0, [77, 77]), (0, [28, 0]), (3, [9, 9]), (0, [0, 32]), (0, [0, 0]), (0, [16, 16]), (0, [16, 16])], size: 140 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 4, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x3_0400, free: 96 },
     // GTX 1650, GTX 1660 Ti, RTX 2060, RTX 2080 Super, RTX 2080 Ti.
-    Model { chip: ("TU117", 0x1670_00a1), gpcs: &[4, 3], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x7_a009, 0x7001], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x9_5000, free: 76 },
-    Model { chip: ("TU116", 0x1680_00a1), gpcs: &[4, 4, 4], says: 1 << 30 | 19 << 4 | 4, parts: &[], size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
+    Model { chip: ("TU117", 0x1670_00a1), gpcs: &[4, 3], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x7_a009, 0x8001], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x9_5000, free: 74 },
+    Model { chip: ("TU116", 0x1680_00a1), gpcs: &[4, 4, 4], says: 1 << 30 | 19 << 4 | 4, parts: &[], size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 14, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
     Model { chip: ("TU106", 0x1660_00a1), gpcs: &[5, 5, 5], says: 5 << 4 | 5, parts: &[], size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_c101], blind: false, list: 2, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x1f_2c00, free: 50 },
-    Model { chip: ("TU104", 0x1640_00a1), gpcs: &[4, 4, 4, 4, 4, 4], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 124 * MB, video: [0x5_900b, 0x5_9003, 0x2101], blind: false, list: 3, proto: true, closed: false, alone: false, queue: (1, 96), image: 0x13_2a00, free: 82 },
+    Model { chip: ("TU104", 0x1640_00a1), gpcs: &[4, 4, 4, 4, 4, 4], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 124 * MB, video: [0x5_900b, 0x5_9001, 0x2101], blind: false, list: 3, proto: true, closed: false, alone: false, queue: (1, 96), image: 0x13_2a00, free: 82 },
     Model { chip: ("TU102", 0x1620_00a1), gpcs: &[6, 6, 6, 6, 5, 5], says: 3 << 4 | 6, parts: &[], size: 192 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 9, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1a_0400, free: 148 },
 ];
 
@@ -240,6 +240,12 @@ fn is_queue(at: u32) -> bool {
 }
 fn is_grid(at: u32) -> bool {
     matches!(at, 0x40_0000..=0x41_ffff | 0x48_0000..=0x48_ffff | 0x50_0000..=0x5f_ffff)
+}
+/// Di una memoria enorme se ne tengono due pezzi: l'inizio, e da `FAR`, dove comincia il posto del driver.
+const KEPT: u64 = 300 * MB;
+const FAR: u64 = 5 << 30;
+fn spot(far: usize, i: usize) -> usize {
+    if i < KEPT as usize / 4 { i } else { i - far }
 }
 fn junk(i: usize) -> u32 {
     (i as u32).wrapping_mul(0x5bd1_e995) | 1
@@ -569,6 +575,8 @@ struct Dev {
     /// La memoria della scheda, mischiata coi resti di chi c'era prima; ciò che la CPU ci ha scritto e non è
     /// ancora arrivato, e da quale strada (vero = la finestra).
     vram: Vec<u32>,
+    /// Parole che mancano fra i due pezzi di una memoria enorme.
+    far: usize,
     wet: Vec<(usize, u32, bool)>,
     pending: HashMap<usize, u32>,
     regs: HashMap<u32, u32>,
@@ -653,8 +661,8 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             quota: None,
-            // Di una memoria enorme il driver tocca solo l'inizio.
-            vram: vec![0; m.size.min(300 * MB) as usize / 4],
+            vram: vec![0; m.size.min(2 * KEPT) as usize / 4],
+            far: if m.size > FAR { (FAR - KEPT) as usize / 4 } else { 0 },
             wet: vec![],
             pending: HashMap::new(),
             regs,
@@ -717,10 +725,10 @@ impl Dev {
     // La memoria.
 
     fn peek(&self, i: usize) -> u32 {
-        self.vram[i] ^ junk(i)
+        self.vram[spot(self.far, i)] ^ junk(i)
     }
     fn poke(&mut self, i: usize, v: u32) {
-        self.vram[i] = v ^ junk(i);
+        self.vram[spot(self.far, i)] = v ^ junk(i);
     }
 
     /// Ciò che in memoria non è del driver: l'inizio e la fine, le uscite video, il pezzo chiuso.
@@ -789,8 +797,8 @@ impl Dev {
     /// Otto voci in fila, che possono essere vecchie.
     fn voice(&mut self, top: u64, at: u64) -> u64 {
         assert!(at < self.m.size && !self.secret(at, 8), "tabella delle pagine a {at:#x}");
-        let vram = &self.vram;
-        let read = |i: usize| vram[i] ^ junk(i);
+        let (vram, far) = (&self.vram, self.far);
+        let read = |i: usize| vram[spot(far, i)] ^ junk(i);
         self.lists.entry((top, at / 64)).or_insert_with(|| core::array::from_fn(|k| { let i = (at / 64 * 16) as usize + 2 * k; pair(read(i), read(i + 1)) }))[(at / 8 % 8) as usize]
     }
 
@@ -1155,6 +1163,7 @@ impl Dev {
 
     /// Chi è acceso: chi si spegne dimentica tutto.
     fn power(&mut self, v: u32) {
+        assert!(v >> 30 & 1 == 1, "le uscite video si spengono");
         let old = self.regs[&0x200];
         let small = if self.m.old() { PMU } else if self.m.alone { NVDEC } else { SEC2 | NVDEC };
         let new = v & (0x4000_0121 | FIFO | GRID | small | 1 << 18 | 1 << 21 | 1 << 22);
@@ -1205,7 +1214,7 @@ impl Dev {
                         look(self, at + 4, 1 << 15);
                     }
                     12 => panic!("scritto {at:#x}"),
-                    _ => {}
+                    _ => assert_eq!(self.regs[&(at | 12)], 0, "la fila si sposta mentre la scheda la guarda"),
                 }
                 v
             }
@@ -1290,7 +1299,10 @@ impl Dev {
             }
             _ if !on => return,
             0x40 => f.touched = true,
-            4 => return *f.regs.get_mut(&8).unwrap() &= !v,
+            4 => {
+                assert!(v & 0x10 == 0 || !self.m.new(), "Linux qui non lo fa");
+                return *f.regs.get_mut(&8).unwrap() &= !v;
+            }
             0x184 => {
                 let p = f.regs[&0x180];
                 assert_eq!(p >> 24 & !0x10, 1);
@@ -2368,6 +2380,7 @@ impl banco::Fake for Fake {
         // In una Turing ogni unità ne ha dentro due.
         let units = d.m.gpcs.iter().sum::<u32>() * if d.m.new() { 2 } else { 1 };
         assert_eq!((g.info().units as u32, g.info().tick_ps, g.info().local), (units, 1000, d.m.free * MB));
+        assert_eq!(g.info().isa, if d.m.new() { Isa::Sm70 } else { Isa::Sm50 });
         d.seen();
         drop(d);
         Ok(g)
@@ -2583,15 +2596,16 @@ fn la_fila_gira() {
 }
 
 /// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede: 16 GB, 12 in un
-/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver. E molta RAM, che vuole più di una tabella. L'ultima è
-/// una Titan RTX, con tutte le unità: i buffer del motore al loro massimo.
+/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver, che qui sta oltre i 5 GB. E molta RAM, che vuole più di
+/// una tabella. L'ultima è una Titan RTX, con tutte le unità: i buffer del motore al loro massimo.
 #[test]
 fn memoria_enorme() {
+    let video = [(FAR >> 8) as u32 | 9; 3];
     for m in [
-        Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] },
-        Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, free: (12 << 10) - 2 - 4 - 38, ..MODELS[7] },
-        Model { parts: &[(0, [2048; 2]); 6], size: 24 << 30, free: (12 << 10) - 4 - 38, ..MODELS[7] },
-        Model { gpcs: &[6; 6], says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 4 - 38, ..MODELS[12] },
+        Model { says: 24 << 4 | 10, size: 24 << 30, video, free: (11 << 10) - 2 - 38, ..MODELS[3] },
+        Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, video, blind: false, free: (7 << 10) - 2 - 2 - 38, ..MODELS[7] },
+        Model { parts: &[(0, [2048; 2]); 6], size: 24 << 30, video, blind: false, free: (7 << 10) - 2 - 38, ..MODELS[7] },
+        Model { gpcs: &[6; 6], says: 24 << 4 | 10, size: 24 << 30, video, blind: false, free: (11 << 10) - 2 - 38, ..MODELS[12] },
     ] {
         let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(m)))))), banco::lines());
         let mut g = banco::Fake::power(&f, lines).unwrap();
