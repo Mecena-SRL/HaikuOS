@@ -72,7 +72,10 @@ per lo stesso problema.
 
 Non provato su hardware vero: tutto va provato in QEMU (x86) e sul profilo PSP per i tempi di disegno.
 
-## Com'è oggi (15/12/2026)
+## Com'è oggi (28/12/2026)
+
+La pagina «Avanzate» (l'elenco, non modificabile, delle risposte del configuratore) è stata tolta: restano in
+`design/configurator/defaults.json`.
 
 Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto alla tabella sopra:
 
@@ -83,17 +86,16 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Tavoli | Quanti, dinamici, schermo intero su un tavolo proprio, angolo attivo |
 | Orizzonte | Posizione, allineamento, dimensione, ingrandimento, nascondi, indicatore, rimbalzo, fogli ridotti, Cestino |
 | Fogli | Pulsanti (lato e stile Sigillo, Simboli, Riquadri), titolo, movimento, affiancare, simboli |
-| Tasti | Mano e scorciatoie |
-| Schermo | Forma e dimensione del testo |
+| Tasti | Mano, velocità del puntatore, scorrimento naturale, scorciatoie |
+| Schermo | Luminosità, forma e dimensione del testo |
 | Suono | Volume, uscita e microfono da usare, o «Automatica» ([audio.md](audio.md) §2 quinquies; prova `x86/scripts/test-suono.sh`) |
 | Avvisi | Silenzio (gli avvisi restano nell'elenco, senza biglietto) e quanti ce ne sono; `Req::Silence`, prova `x86/scripts/test-avvisi.sh` |
 | Permessi | Cosa possono fare le app isolate |
-| Persone | Password e accesso |
+| Persone | Password, accesso e blocco automatico (5, 10, 30 minuti o mai; solo con una password) |
 | Sistema | Lingua, versione, aggiornamenti |
-| Rete | Schede con indirizzo, router e DNS, in sola lettura (`desk/src/net.rs`, dato dal kernel; prova `x86/scripts/test-rete.sh`) |
+| Rete | Schede con indirizzo, router e DNS; Wi-Fi, VPN e rete per app (`desk/src/net.rs`, dato dal kernel; prova `x86/scripts/test-rete.sh`) |
 | Dischi e archivio | File e spazio della casa, versioni sigillate, riga che apre l'app Dischi (prova `x86/scripts/test-dischi.sh`) |
 | App predefinite | Le app scelte per un tipo di file con «Apri con ›» e «Usa sempre per i file .jpg» (righe `apri` dei tavoli, per persona); «Usa quella del sistema» toglie la scelta |
-| Avanzate | Tutte le 104 scelte del configuratore |
 
 Primo avvio (la prima volta che si aprono le Impostazioni): cinque passi con la scelta vera (Lingua, Luce,
 Mano, le quattro Atmosfere, Password che apre Persone), «Salta» e «Avanti» nell'intestazione; il segno «fatto»
@@ -101,7 +103,12 @@ sta in `/Library/Setup` (`desk/src/setup.rs`, prova `x86/scripts/test-impostazio
 
 Funzioni di KDE: Cerca porta alla voce (riga a fuoco), «Evidenzia le modifiche», «Predefiniti» per
 pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavoli della persona
-(`~/Library/Tables`, righe `scelta`) e tornano al suo accesso.
+(`~/Library/Tables`, righe `scelta`; volume, luminosità e Silenzio nella riga `livelli`) e tornano al suo accesso.
+Orizzonte mostra solo le voci che valgono per la posizione scelta. Dove le parole di una scelta non ci stanno resta un
+pulsante che passa alla successiva. I suggerimenti con «Risolvi» stanno in cima all'apertura.
 
-Mancano ancora: Avvisi con la carta quieta (appuntamenti 9, 16, 19, per app), suggerimenti con «Risolvi» (fase 3), Rete modificabile (Wi-Fi, scelta della scheda),
+Sistema ha fuso orario (le città dell'Orologio, con la loro ora legale) e data e ora a passi; Tasti la ripetizione;
+Avvisi un interruttore per ogni app che mette biglietti.
+
+Mancano ancora: IP e DNS a mano in Rete,
 lato della barra e profilo dei tasti, GBA.

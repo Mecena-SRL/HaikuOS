@@ -22,7 +22,7 @@ mod docs;
 mod fs;
 mod mem;
 mod microcode;
-#[cfg(feature = "win-test")]
+#[cfg(any(feature = "win-test", feature = "scrivania-fuori"))]
 mod fwcfg;
 mod io;
 mod pci;
@@ -31,6 +31,8 @@ mod ahci;
 mod timer;
 mod storage;
 mod desk;
+#[cfg(feature = "scrivania-fuori")]
+mod scrivania;
 mod kfs;
 mod idt;
 mod drivers;
@@ -39,7 +41,6 @@ mod blkdev;
 mod nvme;
 mod fusione;
 mod gpus;
-mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;
@@ -59,6 +60,7 @@ mod trama_net;
 mod usbnet;
 mod usbradio;
 mod usbhid;
+mod usbprint;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
@@ -75,7 +77,6 @@ mod netio;
 mod paging;
 mod apic;
 mod fpu;
-mod simd;
 mod smp;
 mod snd;
 mod sndhw;
@@ -561,6 +562,8 @@ pub extern "C" fn kmain() -> ! {
             }
             // Con l'heap grande parte la scrivania configurata; altrimenti quella classica.
             if mem::big_heap() {
+                #[cfg(feature = "scrivania-fuori")]
+                desk::run_fuori(&f);
                 desk::run(Some(&f));
             }
             let mut ps2 = boot.ps2.unwrap_or_else(input::Ps2::init);

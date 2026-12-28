@@ -2,8 +2,6 @@
 name = "scrivania"
 version = "0.1.0"
 edition = "2021"
-# PIE con lo stesso script delle app.
-build = "../build.rs"
 
 # La scrivania come programma a sé, fuori dal kernel (docs/scrivania-fuori.md).
 [dependencies]
@@ -17,3 +15,4 @@ panic = "abort"
 opt-level = 3
 lto = true
 codegen-units = 1
+strip = true

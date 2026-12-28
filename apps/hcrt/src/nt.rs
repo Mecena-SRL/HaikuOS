@@ -1,6 +1,6 @@
 //! Quello che chiede chi parla quasi direttamente col sistema (`ntdll`, processi, lavori, misure): i browser fatti con Chromium,
 //! soprattutto. Il registro è quello di `reg.rs`, con i nomi e gli errori di `ntdll`.
-use crate::k32::{err, LocalAlloc};
+use crate::k32::{err, GetModuleFileNameA, LocalAlloc};
 use crate::reg;
 use crate::stdlib::{free, malloc};
 use crate::*;
@@ -60,6 +60,17 @@ unsafe fn testo(s: &str, o: *mut u16, n: u32) -> u32 {
 
 k! {
     // ---- ntdll ----
+    fn RtlInitAnsiString(o: *mut Us, s: *mut u8) { let n = if s.is_null() { 0 } else { bytes(s).len() as u16 }; *o = Us { len: n, max: if s.is_null() { 0 } else { n + 1 }, p: s as _ }; }
+    fn RtlAnsiStringToUnicodeString(o: *mut Us, s: *const Us, new: u8) -> i32 {
+        let v: Vec<u16> = wide(core::slice::from_raw_parts((*s).p as *const u8, (*s).len as usize));
+        let n = 2 * v.len();
+        if new != 0 { *o = Us { len: 0, max: n as u16, p: malloc(n) as _ }; }
+        if ((*o).max as usize) < n { return 0x8000_0005u32 as i32; }
+        copy(v.as_ptr(), (*o).p, v.len());
+        (*o).len = n as u16 - 2;
+        0
+    }
+    fn LdrRegisterDllNotification(_f: u32, _to: usize, _x: usize, o: *mut usize) -> i32 { *o = 1; 0 }
     fn RtlInitUnicodeString(o: *mut Us, s: *mut u16) { let n = if s.is_null() { 0 } else { units(s).len() as u16 * 2 }; *o = Us { len: n, max: if s.is_null() { 0 } else { n + 2 }, p: s }; }
     fn RtlFreeUnicodeString(o: *mut Us) { if !(*o).p.is_null() { free((*o).p as _); } *o = Us { len: 0, max: 0, p: core::ptr::null_mut() }; }
     fn RtlFormatCurrentUserKeyPath(o: *mut Us) -> i32 {
@@ -145,6 +156,20 @@ k! {
         (*o, *o.add(1), *o.add(2)) = (m as usize, *(pe.add(0x50) as *const u32) as usize, m as usize + *(pe.add(0x28) as *const u32) as usize);
         1
     }
+    fn K32EnumProcessModulesEx(p: usize, o: *mut usize, n: u32, need: *mut u32, _f: u32) -> i32 { K32EnumProcessModules(p, o, n, need) }
+    fn K32EnumProcesses(o: *mut u32, n: u32, need: *mut u32) -> i32 { *need = 4; if n >= 4 { *o = GetCurrentProcessId(); } 1 }
+    fn K32GetModuleBaseNameW(_p: usize, m: usize, o: *mut u16, n: u32) -> u32 {
+        let mut b = [0; 1024];
+        let k = GetModuleFileNameW(m, b.as_mut_ptr(), 1024) as usize;
+        let v = &b[..k];
+        let v = v.rsplit(|&c| c == 92).next().unwrap_or(v);
+        let k = v.len().min((n as usize).saturating_sub(1));
+        copy(v.as_ptr(), o, k);
+        *o.add(k) = 0;
+        k as u32
+    }
+    fn K32GetProcessImageFileNameA(_p: usize, o: *mut u8, n: u32) -> u32 { GetModuleFileNameA(0, o, n) }
+    fn K32GetProcessImageFileNameW(_p: usize, o: *mut u16, n: u32) -> u32 { GetModuleFileNameW(0, o, n) }
     fn K32EnumProcessModules(_p: usize, o: *mut usize, n: u32, need: *mut u32) -> i32 { *need = 8; if n >= 8 { *o = GetModuleHandleW(core::ptr::null()); } 1 }
     fn K32GetMappedFileNameW(_p: usize, _a: usize, _o: usize, _n: u32) -> u32 { err(487) }
     fn Module32FirstW(_h: usize, _e: usize) -> i32 { err(18) as i32 }
@@ -213,7 +238,7 @@ k! {
         n
     }
     fn GetPackagePathByFullName(_n: usize, _l: usize, _o: usize) -> i32 { 1168 }
-    fn GetPackagesByPackageFamily(_n: usize, c: *mut u32, l: *mut u32, _v: usize, _b: usize) -> i32 { (*c, *l) = (0, 0); 0 }
+    fn GetPackagesByPackageFamily(_f: usize, n: *mut u32, _v: usize, len: *mut u32, _b: usize) -> u32 { (*n, *len) = (0, 0); 0 }
     fn GetConsoleDisplayMode(o: *mut u32) -> i32 { *o = 0; 1 }
     fn GetDynamicTimeZoneInformation(o: *mut u16) -> u32 {
         zero(o as _, 432);

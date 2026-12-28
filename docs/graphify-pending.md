@@ -297,6 +297,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-21 Curve: «capsule ovunque» (Ivan): angolo-pillola per pulsanti, campi a una riga, segmenti (capsule concentriche), voci di menu, cartellini, Annulla, linguette dell'Orizzonte, anche tastierino e TV; nuovo angolo-8 per i riquadri; menu, domande e Indice a 14; misura-riga 32 (colori.py → tokens, componenti.css, tavola 07 e le tavole che usano i componenti). Pallino di stato del documento nella bibbia (quieto; verde un secondo, anello ambra, mezzo luce, corallo). Scala dei testi nella bibbia (§3 «Una scala sola»), occhiello 600 anche in colori.py.
 - 2026-12-21 Tavola 15 «Elenchi e menu» rifatta dalle foto del sistema vero (barra laterale, tasto destro, isola dell'app, sottomenu «Apri con», voci spente; regole: forma, posti fissi, tasti senza +, il ☰). Nome nell'intestazione delle tavole a 13. Proposta delle barre personalizzabili in design/banco/barre.html.
 - Ramo claude/project-thread-5wm0r0: `print/`, `ptp/`, `uac/`, `touch/`, `adb/`, `gblink/` (crate puri per classi di periferiche), `docs/peripheral-classes.md`.
+- Ramo claude/project-thread-5wm0r0, stampa: `desk/src/stampa.rs`, `desk/src/desk/stampa.rs`, `x86/kernel/src/usbprint.rs`, `x86/scripts/test-stampa.sh`.
 - 2026-12-22 Fotocamere USB: `ptp/src/client.rs` (client PTP/MTP in sola lettura), `x86/kernel/src/usbptp.rs` (foto in Immagini, anche a macchina accesa), `x86/scripts/test-ptp.sh`.
 - 2026-12-21 Browser JS più forte: window = oggetto globale, var sollevati, DOM e finestra più completi (dom_prelude.js), timer con id e orologio virtuale, script aggiunti dalla pagina (in linea/esterni con load/error), defer, XHR con eventi; prove web/tests/js_siti.rs, esempio web/examples/sito.rs.
 - 2026-12-21 Browser: rotate/scale/skew/matrix, transform-origin, proprietà rotate/scale, filter (blur, grayscale, sepia, invert, brightness, contrast, saturate) come livelli `Item::Layer` disegnati a parte (nero+bianco per l'alfa) e posati con la matrice; animazioni che girano (rotelline); border-radius in percentuale; bordi arrotondati di colore diverso per lato; testo diretto nei flex non va più a capo per arrotondamento. Prove web/tests/layout_flow.rs, apps/browser/tests/layer.rs.
@@ -588,6 +589,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
+- 2026-12-28 Commenti in Griglia e Scena: `desk/src/apps/commenti.rs` (`Nota`, `Mossa`, `evidenza`), `desk/src/apps/note_office.rs` (`in_xlsx`, `da_xlsx`, `in_pptx`, `da_pptx`, `in_odt`, `da_odt`), `office/src/rich.rs` `write_odt_notes`/`read_odt_notes`, `slides::slide_files`; Griglia salva in `.xlsx`.
 - 2026-12-28 Un'app Linux aperta due volte resta una sola: `Session::again` (`cushion/src/dbus.rs`), `Run::ancora`, `Finestra::give`, `Desk::open`; docs/compat-layer.md §0.
 - GPU Intel, 7ª generazione (HD 4000 e Iris 5100 dei MacBook Pro 2013): `hgpu/src/eu.rs` `Chip.ivy`, `seven`; `gpudrv/src/intel/pages.rs` `Tree` (solo dall'8ª), `Hw::{put, entry, flush, start}`; scheda finta in `gpudrv/tests/intel/seven.rs`; prova comune `confini` in `tests/banco`.
 - Scrivania fuori dal kernel, tappa 1: apps/scrivania (haiku-desk come programma a sé), confine in docs/scrivania-fuori.md.
@@ -595,7 +597,36 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Browser, dati dei siti sul disco: `web/src/vault.rs` (`Vault`, `Disk`, `Undo`), `web/src/storage.rs` (`Storage`, `Origin`, `Local`), `web/src/net.rs` (`Jar`), `desk` `Ctx.siti`/`Desk.siti`, `x86/kernel/src/kfs.rs` (`siti`), prova `x86/scripts/test-siti.sh`.
 
 - docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
+- File system altrui: nuovi `fs/vol` (contratto `Disk`/`Fs`/`Report`), `fs/ext`, `fs/ntfs`; `fatfs/src/{rw,check,mkfs}.rs`; `docs/filesystems.md`.
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- 2026-12-28 Haiku Studio in finestra: `apps/studio` (app isolata), `desk/src/apps/iso.rs` (`Prog::pix`: bitmap dell'app, puntatore `SYS_PTR`), ganci `seq`/`surf`/`big`.
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- Scrivania fuori dal kernel, tappa 2 (in prova): `apps/scrivania/` (`scrivania.ld`, `build.rs`, `main.rs`), `x86/kernel/src/scrivania.rs`, `paging::big_space`, `user::run_desk`, feature `scrivania-fuori`, `x86/scripts/test-scrivania.sh`, `docs/scrivania-fuori.md`.
+- 2026-12-28 Stampa USB (#1383 riallineata): kernel usbprint.rs, desk/src/{stampa,desk/stampa}.rs; il lavoro 0 delle copie ha il posto ARRIVI in desk/src/desk/lavori.rs.
+- Impostazioni (28/12/2026): `desk/src/apps/settings.rs` (`allarga`, scelte strette, suggerimenti all'apertura, Luminosità), `desk/src/desk.rs` (riga `livelli` nei tavoli), `Ctx::brightness`.
+- 2026-12-28 Pittore e programmi compilati fuori dal kernel: `hdraw/src/pittore.rs` (`Pittore`, `Schede`), `hgpu/src/jit.rs` (`Prog`, `Casa`), `Desk::{set_pittore, dalla_scheda}`; tolti `x86/kernel/src/{pittore,simd}.rs`, il kernel dà solo `desk::Schede` e `smp::Squadra`; prove `il_pittore_e_chi_lo_sostituisce` (`hdraw/tests/elenco.rs`) e `un_programma_diviso_fra_i_core` (`hgpu/tests/jit.rs`).
+- File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
+- 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
+- 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
+- 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
+- File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
+- File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
+- 2026-12-28 App Archivi (docs/archivi.md): `apps/archivi` (isolata, usa `arc/`), File op 17-21 in `desk/src/apps/iso.rs`, passaggio di file interi in `x86/kernel/src/user.rs`, `MAX_SPACE` 64 MB (`mk/src/userland.rs`).
+- Impostazioni, passo 3: tolta la pagina Avanzate; `ui::toggle_moto`, movimento in `desk/src/apps/settings.rs` (`moto`, `passo`).
+- File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.
+- 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
+- Foto (28/12): griglia a proporzioni, rotella, viste nel titolo, pagina Raccolte, comandi e frecce nel visore (`apps/foto/src/main.rs`); album col nome tradotto (`desk/src/apps/iso.rs::library`).
+- Scrivania fuori, file: `desk/src/fs.rs` (`Fs::documento`), `x86/kernel/src/scrivania.rs` (chiamate 0x110 documenti, 0x111 salva), `apps/scrivania/src/main.rs`.
+- 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
+- 28/12 Impostazioni: fuso orario (CITIES dell'Orologio, `rtc::zone/shift`, `SYS_QUI`), ripetizione tasti (`usbhid::repeat`, PS/2 0xF3), biglietti per app (`desk::SUBITO`, `cfg.muti`).
+- Chiavette NTFS/ext in `x86/kernel/src/usbvol.rs`; scrittura a pezzi in `fs/vol` e `fatfs/src/rw.rs`; `apps/disks/src/vols.rs`.
+- 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Giochi in finestra: `apps/gioco.rs` (parte comune delle app a pixel), `apps/{scacchi,carte,wilkanoid}`, `AppKind::{Chess,Cards,Wilkanoid}`.
+- 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.
+- `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
+- Foto (28/12): ingrandimento nel visore (rotella, doppio clic, + - 0, trascina); `apps/kit.rs::zona` (comando 15).
+- 2026-12-28 Edge dal suo setup (docs/compat-layer.md §0.1 e §0.2): nuovi `scarta/src/sette.rs` (7z: `apri`, `bcj2`) e `cromo.rs` (setup come quello di Chrome), `lzma::esatti`, prova `scarta/tests/cromo.py`; `cushion/src/win/pe.rs` (`con_finestre`: chi carica `winmm` o `shell32` a programma avviato ha anche `huser`); `desk/src/apps/finestre.rs` (`CROMO` anche per Edge, `Programma::parole`, `Finestra::go`: le parole scritte nel Terminale); in `apps/hcrt` un centinaio di funzioni (`ws.rs`: `alla_vecchia`, `con_porta`; `timeGetTime` ora sta in `k32.rs`).
+- 2026-12-28 App Linux (docs/compat-layer.md §0): numeri di processo a caso, tempo che avanza ai programmi (`App::avanza`, `Desk::avanza`, `Run::avanza`), attese senza riprove inutili (`Session::moves/seen/served`), memoria contata una volta (`Session::over`, `Mem::each`), LZ più svelto (`kintsugi/src/lz.rs::hop`).

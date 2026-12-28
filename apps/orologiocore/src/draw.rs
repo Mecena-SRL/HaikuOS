@@ -144,13 +144,13 @@ impl Orologio {
             big(o, x + 4, y + 6, size, TEXT, &here);
             let dx = x + 4 + cells(size, &here) + 14;
             label(o, dx, y + 8, x + w - dx, 0, TEXT, 8, &self.today());
-            label(o, dx, y + 8 + lh, x + w - dx, self.small(), TEXT2, 4 | 8, CITIES[0].name);
+            label(o, dx, y + 8 + lh, x + w - dx, self.small(), TEXT2, 4 | 8, qui().name);
             y += size * 5 / 4 + 12;
         } else {
             let size = (self.m.h / 6).clamp(40, 80);
             big(o, self.m.w / 2 - cells(size, &here) / 2, y + 18, size, TEXT, &here);
             y += 18 + size * 5 / 4;
-            label(o, x, y, w, 0, TEXT2, 0, &format!("{} · {}", self.today(), CITIES[0].name));
+            label(o, x, y, w, 0, TEXT2, 0, &format!("{} · {}", self.today(), qui().name));
             y += lh + 18;
         }
         if self.cities.is_empty() {

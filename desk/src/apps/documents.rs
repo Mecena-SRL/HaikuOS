@@ -3,7 +3,12 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::iso;
+use super::{elenchi, figure, iso, note_office, tabelle};
+use super::figure::parte;
+use crate::apps::files::{Filo, Files, Scelto};
+use haiku_cushion::screen::Pick;
+use alloc::{boxed::Box, rc::Rc};
+use core::cell::RefCell;
 use crate::app::*;
 use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
@@ -19,7 +24,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_carta::{note, rich, slot_char, Carta, SLOTS};
-use haiku_office::rich::{read_comments, read_docx_notes, read_odt_colors, write_comment, write_docx_notes, write_odt_colors, Comments};
+use haiku_office::rich::{read_comments, read_docx_notes, read_odt_notes, write_comment, write_docx_notes, write_odt_notes, Comments};
 use haiku_office::zip;
 use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIGA};
 
@@ -28,35 +33,41 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     let (text, segni) = rich::flat(&c.t.lines, &c.t.side.runs);
     let runs: Vec<u8> = segni.iter().map(|&k| k as u8).collect();
     let (tags, col) = (&c.t.side.tags, &c.t.side.colori);
-    let com = if odt { None } else { commenti(&c.t.side.note, &text, &segni) };
+    let di = di_chi(&text, &segni);
+    let com = if odt { None } else { commenti(&c.t.side.note, &di) };
+    let ann = if odt { note_office::in_odt(&c.t.side.note) } else { Vec::new() };
+    let ann: Vec<(&[u8], &[u8])> = ann.iter().map(|a| (a.0.as_bytes(), a.1.as_bytes())).collect();
     let turns = runs.windows(2).filter(|w| w[0] != w[1]).count();
-    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024 + com.as_ref().map_or(0, |c| c.2.len() + 4096);
+    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024 + com.as_ref().map_or(0, |c| c.1.len() + 4096) + ann.iter().map(|a| a.0.len() + a.1.len()).sum::<usize>();
     let (mut xml, mut z) = (vec![0u8; cap], vec![0u8; cap]);
-    let n = if odt { write_odt_colors(text.as_bytes(), tags, &runs, col, &mut xml, &mut z) } else {
-        let com = com.as_ref().map_or(Comments::default(), |c| Comments { at: &c.0, ids: &c.1, xml: &c.2 });
+    let n = if odt { write_odt_notes(text.as_bytes(), tags, &runs, col, &di, &ann, &mut xml, &mut z) } else {
+        let com = com.as_ref().map_or(Comments::default(), |c| Comments { at: &di, ids: &c.0, xml: &c.1 });
         write_docx_notes(text.as_bytes(), tags, &runs, col, &com, &mut xml, &mut z)
     }
     .ok()?;
     z.truncate(n);
-    Some(z)
+    tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
 }
 
-/// I commenti per Word: quale per ogni byte del testo, i numeri delle loro frasi e `comments.xml`.
-fn commenti(note: &[Vec<note::Voce>], text: &str, segni: &[rich::Segno]) -> Option<(Vec<u8>, Vec<(u16, u16)>, Vec<u8>)> {
+/// Per ogni byte del testo quale commento, da 1 (0 = nessuno). L'a capo fra due parole dello stesso è suo.
+fn di_chi(text: &str, segni: &[rich::Segno]) -> Vec<u8> {
     let mut di: Vec<u8> = segni.iter().map(|&k| rich::nota(k) as u8).collect();
-    // L'a capo fra due parole dello stesso commento è suo.
     for i in (1..di.len().saturating_sub(1)).filter(|&i| text.as_bytes()[i] == b'\n') {
         let dopo = di[i + 1..].iter().zip(&text.as_bytes()[i + 1..]).find(|x| *x.1 != b'\n').map_or(0, |x| *x.0);
         di[i] = if di[i - 1] == dopo { dopo } else { 0 };
     }
+    di
+}
+
+/// I commenti per Word: i numeri delle frasi di ognuno e `comments.xml`; `di` è di `di_chi`.
+fn commenti(note: &[Vec<note::Voce>], di: &[u8]) -> Option<(Vec<(u16, u16)>, Vec<u8>)> {
     let (mut ids, mut n, mut o) = (Vec::new(), 0, 0);
     let mut xml = vec![0u8; 1024 + note.iter().flatten().map(|v| (v.testo.len() + v.chi.len()) * 6 + 400 + v.testo.matches('\n').count() * 64).sum::<usize>()];
     for (k, voci) in note.iter().enumerate() {
         let quante = if di.contains(&(k as u8 + 1)) { voci.len() as u16 } else { 0 };
         ids.push((n, quante));
         for v in &voci[..quante as usize] {
-            let (d, m, y, h, mi) = date_of(v.quando);
-            o = write_comment(&mut xml, o, n, &v.chi, &format!("{y:04}-{:02}-{d:02}T{h:02}:{mi:02}:00", m + 1), Some(&v.testo))?;
+            o = write_comment(&mut xml, o, n, &v.chi, &note_office::data(v.quando), Some(&v.testo))?;
             n += 1;
         }
     }
@@ -65,7 +76,7 @@ fn commenti(note: &[Vec<note::Voce>], text: &str, segni: &[rich::Segno]) -> Opti
     }
     let o = write_comment(&mut xml, o, 0, "", "", None)?;
     xml.truncate(o);
-    Some((di, ids, xml))
+    Some((ids, xml))
 }
 
 /// I commenti di un docx: le frasi di ognuno, coi numeri che `di` e `of` dicono (`read_docx_notes`).
@@ -75,10 +86,7 @@ fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::V
     let mut v: Vec<(u8, Vec<note::Voce>)> = Vec::new();
     read_comments(&xml[..d], &mut buf, |id, chi, quando, s| {
         let Some(&k) = of.get(id as usize + 1).filter(|&&k| k > 0) else { return };
-        // «2026-12-22T10:30:00Z»
-        let n: Vec<u32> = quando.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
-        let quando = if let (true, [y, m, d, h, mi, ..]) = (n.first() >= Some(&2026), &n[..]) { crate::fs::mins_of(*d, m.saturating_sub(1), *y, *h, *mi) } else { 0 };
-        let voce = note::Voce { chi: chi.into(), quando, testo: s.into() };
+        let voce = note::Voce { chi: chi.into(), quando: note_office::quando(quando), testo: s.into() };
         match v.iter_mut().find(|x| x.0 == k) {
             Some(x) => x.1.push(voce),
             None => v.push((k, vec![voce])),
@@ -90,12 +98,33 @@ fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::V
 
 /// Legge un docx o un odt. None se il file non è leggibile.
 pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
-    const CAP: usize = 256 * 1024;
-    let (mut xml, mut out, mut fm, mut runs) = (vec![0u8; CAP], vec![0u8; CAP], vec![0u8; CAP / 4], vec![0u8; CAP]);
-    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { CAP }], [0u8; 256]);
-    let d = zip::extract(data, if odt { &b"content.xml"[..] } else { b"word/document.xml" }, &mut xml).ok()?;
-    let (k, n) = if odt { read_odt_colors(&xml[..d], &mut out, &mut fm, &mut runs, &mut col) } else { read_docx_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, &mut di, &mut of) }.ok()?;
-    let note = if odt { None } else { rileggi(data, &mut di[..k], &of) }.unwrap_or_default();
+    let styles = parte(data, if odt { "styles.xml" } else { "word/styles.xml" })?;
+    let xml = parte(data, if odt { "content.xml" } else { "word/document.xml" })?;
+    if xml.is_empty() {
+        return None;
+    }
+    let mut immagini = Vec::new();
+    let xml = tabelle::leggi(figure::leggi(data, xml, odt, &mut immagini), odt);
+    let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
+    // Il testo è sempre più corto del suo XML.
+    let (d, cap) = (xml.len(), xml.len() + 1);
+    let (mut out, mut fm, mut runs) = (vec![0u8; cap], vec![0u8; cap / 4 + 64], vec![0u8; cap]);
+    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { cap }], [0u8; 256]);
+    // Le frasi di un odt: ognuna dice dove comincia, e poi dove finisce.
+    let mut frasi: Vec<(Vec<u8>, usize, Option<usize>, note::Voce)> = Vec::new();
+    let (k, n) = if odt {
+        read_odt_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, |nome, at, d| match d {
+            Some([chi, q, t]) => frasi.push((nome.into(), at, None, note::Voce { chi: chi.into(), quando: note_office::quando(q), testo: t.into() })),
+            None => frasi.iter_mut().filter(|f| f.0 == nome).for_each(|f| f.2 = Some(at)),
+        })
+    } else { read_docx_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, &mut di, &mut of) }.ok()?;
+    let note = if odt {
+        let (d, note) = note_office::da_odt(&out[..k], frasi);
+        di = d;
+        note
+    } else {
+        rileggi(data, &mut di[..k], &of).unwrap_or_default()
+    };
     let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u16 | if note.is_empty() { 0 } else { (di[i] as u16) << 8 }).collect();
     let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &segni);
     lines.truncate(n.max(1));
@@ -103,9 +132,14 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     let tags = fm.iter().copied().take(lines.len()).collect();
     let mut c = Carta::new(lines, tags, r);
     c.t.side.note = note;
+    c.t.side.figure = immagini;
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
     Some(c)
 }
+
+/// Il più grande documento che il disco accetta (`CARTA_MAX` del kernel).
+const TETTO: usize = 4 << 20;
+const PIENO: &str = "Il documento è pieno: togli qualche immagine.";
 
 pub struct Documents {
     pub file: Option<Id>,
@@ -123,6 +157,15 @@ pub struct Documents {
     area: Rect,
     /// Millisecondi dell'ultimo giro.
     ora: u32,
+    /// La finestra per scegliere un'immagine, e il suo filo.
+    apri: Option<Box<Files>>,
+    filo: Option<Rc<RefCell<Filo>>>,
+    /// I pixel delle immagini del testo, per numero.
+    pixel: Vec<Option<crate::paint::Bitmap>>,
+    /// Si sta tirando l'angolo dell'immagine: quale.
+    tira: Option<usize>,
+    /// Dove si è fatto il doppio clic: il trascinamento lì vicino non disfa la scelta.
+    doppio: Option<(i32, i32)>,
     /// Come si chiama finché non ha un file.
     nome: &'static str,
 }
@@ -145,21 +188,14 @@ fn modelli() -> [&'static str; 3] {
     ]
 }
 
-/// Da quanto è stato scritto un commento (0 = non si sa: prima del 2026).
-fn quanto_fa(m: u32, ora: u32) -> String {
-    match ora.saturating_sub(m) {
-        _ if m == 0 => String::new(),
-        0 => crate::lang::tr("Adesso").into(),
-        n @ 1..=59 => format!("{n} min"),
-        _ => crate::fs::date_str(m, ora),
-    }
-}
-
 impl Documents {
     fn leggi(fs: &Fs, file: Option<Id>) -> Carta {
         match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
-            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
+            // Mai un foglio bianco al posto di un file che non si è capito.
+            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| {
+                Carta::from_hdoc(say("BQuesto documento non si apre\n@Il file è intatto: non è stato toccato.", "BThis document can't be opened\n@The file is untouched."))
+            }),
             _ => Carta::from_hdoc(""),
         }
     }
@@ -168,7 +204,7 @@ impl Documents {
         let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, nome: "Senza titolo" };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, apri: None, filo: None, pixel: Vec::new(), tira: None, nome: "Senza titolo" };
         d.sync();
         d
     }
@@ -198,7 +234,7 @@ impl Documents {
             None => cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", self.base(cx.fs))),
         };
         if cx.office_store.is_some_and(|write| !write(&name, text.as_bytes(), own.is_some())) {
-            Self::fail(cx, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            Self::fail(cx, if text.len() > TETTO { PIENO } else { "Salvataggio su disco non riuscito. Le modifiche restano nella finestra." });
             self.errore = true;
             return;
         }
@@ -222,9 +258,6 @@ impl Documents {
             Self::fail(cx, "ODT non conserva ancora le sezioni: salva in .hdoc o esporta in DOCX.");
             return;
         }
-        if odt && !self.c.commenti().is_empty() {
-            cx.reqs.push(Req::Eco(crate::lang::tr("I commenti restano in questo documento: per portarli con te esporta in Word").into()));
-        }
         let Some(data) = package(&self.c, odt) else {
             Self::fail(cx, "Esportazione non riuscita. Il documento originale è invariato.");
             return;
@@ -236,6 +269,56 @@ impl Documents {
         }
         let (docs, size) = (cx.fs.docs, data.len() as u64);
         cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+    }
+
+    /// Il riquadro a video dell'immagine scelta (la scelta è lei sola).
+    fn scelta(&self) -> Option<(usize, Rect)> {
+        let (a, b) = self.c.t.sel()?;
+        self.c.figure.iter().find(|f| f.1 == a && b.row == a.row && b.col == a.col + 1).map(|f| (f.0, Rect::new(self.at.0 + f.2[0], self.at.1 + f.2[1], f.2[2], f.2[3])))
+    }
+
+    fn su_figura(&self, x: i32, y: i32) -> Option<haiku_testo::Pos> {
+        self.c.figure.iter().find(|f| Rect::new(self.at.0 + f.2[0], self.at.1 + f.2[1], f.2[2], f.2[3]).contains(x, y)).map(|f| f.1)
+    }
+
+    /// Le immagini sopra il testo, e la maniglia di quella scelta.
+    fn immagini(&mut self, p: &mut Painter, th: &Theme, r: Rect) {
+        if self.c.figure.is_empty() {
+            return;
+        }
+        let v = self.c.view();
+        let old = p.clip_to(Rect::new(r.x + v[0], r.y + v[1], v[2], v[3]));
+        for f in &self.c.figure {
+            let (n, q) = (f.0, Rect::new(r.x + f.2[0], r.y + f.2[1], f.2[2], f.2[3]));
+            if self.pixel.len() <= n {
+                self.pixel.resize(n + 1, None);
+            }
+            if self.pixel[n].is_none() {
+                self.pixel[n] = self.c.t.side.figure.get(n).and_then(|i| crate::oggetti::Foto::new(i.jpg.clone())).map(|f| f.b);
+            }
+            match &self.pixel[n] {
+                Some(b) => p.image(b, q, 0),
+                None => p.stroke(q, 0, 1, th.text2),
+            }
+        }
+        if let Some((_, q)) = self.scelta() {
+            p.stroke(q.inset(-2), 0, 2, th.accent);
+            p.fill(Rect::new(q.r() - 6, q.b() - 6, 12, 12), th.accent);
+        }
+        p.restore(old);
+    }
+
+    /// Il PDF nella cartella Documenti, uguale alla pagina.
+    fn pdf(&mut self, cx: &mut Ctx) {
+        let data = self.c.pdf(crate::text::per_pdf());
+        let n = cx.fs.free_name(cx.fs.docs, &format!("{}.pdf", self.base(cx.fs)));
+        if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+            Self::fail(cx, "Impossibile scrivere il file esportato su disco.");
+            return;
+        }
+        let (docs, size) = (cx.fs.docs, data.len() as u64);
+        cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+        cx.reqs.push(Req::Eco(format!("{n}: {}", crate::lang::tr("salvato in Documenti"))));
     }
 
     /// Un messaggio al cuore: vero se lo usa.
@@ -319,7 +402,7 @@ impl App for Documents {
             fresh = true;
         }
         (self.at, self.area) = ((r.x, r.y), r);
-        (self.c.ora, self.c.quando) = (cx.now_min, quanto_fa);
+        (self.c.ora, self.c.quando) = (cx.now_min, super::commenti::quanto_fa);
         if self.c.chi != cx.user.0 {
             self.c.chi = cx.user.0.into();
         }
@@ -327,6 +410,7 @@ impl App for Documents {
         let old = p.clip_to(r);
         self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
         p.restore(old);
+        self.immagini(p, &th, r);
         if fresh {
             self.sync();
         }
@@ -362,9 +446,13 @@ impl App for Documents {
         self.d.head.clone()
     }
     fn scelti(&self) -> Option<crate::app::Scelti> {
-        self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (note::COMMENTA, Some(Sym::Bubble)), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
+        // Con un'immagine scelta gli strumenti delle lettere non servono.
+        self.d.accanto(self.at, self.area, self.c.accanto().filter(|_| self.scelta().is_none()), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (note::COMMENTA, Some(Sym::Bubble)), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
     }
     fn chiede(&mut self) -> Option<Chiede> {
+        if let Some(f) = self.apri.take() {
+            return Some(Chiede::Apri(f));
+        }
         if let Some((x, y)) = self.c.puntini.take() {
             return Some(Chiede::Menu(self.c.altri.iter().map(|&id| self.d.voce(id, None)).collect(), self.at.0 + x, self.at.1 + y));
         }
@@ -382,18 +470,59 @@ impl App for Documents {
         Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        if self.c.sulla_nota(x - self.at.0, y - self.at.1) { Cursor::Arrow } else { Cursor::Text }
+        if self.su_figura(x, y).is_some() || self.c.sulla_nota(x - self.at.0, y - self.at.1) { Cursor::Arrow } else { Cursor::Text }
     }
     /// La linea di un commento esce e rientra.
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // L'immagine scelta nella finestra di File.
+        if self.filo.as_ref().is_some_and(|f| f.borrow().scelto.is_some() || Rc::strong_count(f) == 1) {
+            let scelto = self.filo.take().and_then(|f| f.borrow_mut().scelto.take());
+            if let Some(Scelto::File(v)) = scelto {
+                for id in v {
+                    match crate::importa::file_of(cx.fs, id, prisma::image::Format::Jpeg).and_then(|f| figure::immagine(&f, 0)) {
+                        // Un'immagine che non ci starebbe non entra: se no il documento non si salva più.
+                        Some(i) if self.c.hdoc().len() + i.jpg.len() * 4 / 3 + 64 > TETTO => Self::fail(cx, PIENO),
+                        Some(i) => self.dirty |= self.c.inserisci_figura(i),
+                        None => Self::fail(cx, "L'immagine non si legge."),
+                    }
+                }
+                self.sync();
+                return true;
+            }
+        }
         let ms = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(50);
         self.c.anima(ms, cx.cfg.anim_ms)
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+    /// Due clic scelgono la parola, tre il paragrafo.
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, m: Mods) {
+        self.tira = self.scelta().filter(|s| (x - s.1.r()).abs() < 12 && (y - s.1.b()).abs() < 12).map(|s| s.0);
+        if self.tira.is_some() {
+            return;
+        }
         self.click(x, y, m.shift);
+        self.doppio = None;
+        if let Some(pos) = self.su_figura(x, y) {
+            self.c.scegli_figura(pos);
+            self.doppio = Some((x, y));
+            self.sync();
+            return;
+        }
+        if c > 1 && !m.shift && self.c.scegli(c > 2) {
+            self.doppio = Some((x, y));
+            self.sync();
+        }
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
-        self.click(x, y, true);
+        if let Some(n) = self.tira {
+            if let Some((_, q)) = self.scelta() {
+                self.c.allarga(n, x - q.x);
+                self.dirty = true;
+                self.sync();
+            }
+        } else if self.doppio.is_none_or(|d| (x - d.0).abs() > 4 || (y - d.1).abs() > 4) {
+            self.doppio = None;
+            self.click(x, y, true);
+        }
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         self.send(iso::rotella(x - self.at.0, d));
@@ -439,6 +568,7 @@ impl App for Documents {
             "Archivio",
             vec![
                 MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus),
+                MenuItem::new("Esporta come PDF", "", 810),
                 MenuItem::new("Esporta come Word (.docx)", "", 808),
                 MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
             ],
@@ -450,12 +580,19 @@ impl App for Documents {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Documents)),
             808 | 809 => self.export(cx, id == 809),
+            810 => self.pdf(cx),
             _ => {
                 if let Some(id) = id.checked_sub(iso::APP_IDS) {
                     let f = self.d.fuoco();
                     self.c.t.clip_in(cx.clip);
                     self.send(K_MENU | id as u32);
                     *cx.clip = self.c.t.clip.clone();
+                    if core::mem::take(&mut self.c.chiedi_figura) {
+                        let exts = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".avif"];
+                        let q = Pick { save: false, many: true, folder: false, any: false, title: say("Inserisci un'immagine", "Insert an image").into(), dir: String::new(), name: String::new(), ext: String::new(), kinds: vec![(say("Immagini", "Images").into(), exts.iter().map(|e| String::from(*e)).collect())], kind: 0 };
+                        let (f, filo) = Files::scegli(AppKind::Documents, q, cx.fs.pictures, cx.fs);
+                        (self.apri, self.filo) = (Some(Box::new(f)), Some(filo));
+                    }
                     self.d.segui(f, cx.reqs);
                 }
             }
@@ -567,8 +704,7 @@ mod tests {
         a.t.side.note[0].push(note::Voce { chi: "Anna & C.".into(), quando: 400_000, testo: "Sei.\nContate.".into() });
         let b = unpack(&package(&a, false).unwrap(), false).unwrap();
         assert_eq!((&b.t.lines, &b.t.side.runs, &b.t.side.note), (&a.t.lines, &a.t.side.runs, &a.t.side.note));
-        // In OpenDocument le parole restano, i commenti no.
         let o = unpack(&package(&a, true).unwrap(), true).unwrap();
-        assert!(o.t.lines == a.t.lines && o.commenti().is_empty());
+        assert_eq!((&o.t.lines, &o.t.side.runs, &o.t.side.note), (&a.t.lines, &a.t.side.runs, &a.t.side.note));
     }
 }

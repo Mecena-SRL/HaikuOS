@@ -39,6 +39,7 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::Raw,
     AtomId::Hub,
     AtomId::Ptp,
+    AtomId::IppUsb,
 ];
 
 struct Out;
@@ -229,6 +230,20 @@ impl Msc {
             self.disk.read(&mut p, lba as u32 + (k * self.buf.len() / ss) as u32, part)?;
         }
         Ok(())
+    }
+
+    /// Scrive blocchi e li porta sul supporto (per il servizio dei file).
+    #[allow(dead_code)] // chi scrive arriva col servizio (docs/servizio-file.md)
+    pub fn write(&mut self, hc: &mut Hc, lba: u64, data: &[u8]) -> Result<(), msc::Error> {
+        let ss = self.disk.block_size as usize;
+        if data.len() % ss != 0 || lba + (data.len() / ss) as u64 > u32::MAX as u64 {
+            return Err(msc::Error::Short);
+        }
+        let mut p = Port { hc, d: &mut self.d, eps: Some(&mut self.eps), buf: (self.buf.phys, self.buf.len()) };
+        for (k, part) in data.chunks(self.buf.len()).enumerate() {
+            self.disk.write(&mut p, lba as u32 + (k * self.buf.len() / ss) as u32, part)?;
+        }
+        self.disk.flush(&mut p)
     }
 }
 
