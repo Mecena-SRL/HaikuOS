@@ -202,6 +202,10 @@ fn avi_con_due_fotogrammi_e_audio() {
     assert_eq!((&f[..4], u(4) as usize + 8, &f[8..12]), (&b"RIFF"[..], f.len(), &b"AVI "[..]));
     // avih: 40 ms per fotogramma, 2 fotogrammi, 2 flussi.
     assert_eq!((u(32), u(48), u(56)), (40_000, 2, 2));
+    // Le due intestazioni di flusso sono lunghe uguali; quella del suono dice quanti campioni al secondo.
+    let strh: Vec<usize> = f.windows(4).enumerate().filter(|w| w.1 == b"strh").map(|w| w.0).collect();
+    assert_eq!((u(strh[0] + 4), u(strh[1] + 4)), (56, 56));
+    assert_eq!((u(strh[1] + 32) / u(strh[1] + 28), u(strh[1] + 40)), (48_000, 1600));
     let i = f.windows(4).position(|w| w == b"idx1").unwrap();
     assert_eq!(u(i + 4), 3 * 16);
 }

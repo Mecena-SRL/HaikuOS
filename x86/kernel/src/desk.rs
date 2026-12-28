@@ -320,6 +320,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::ar9271::test();
             crate::btusb::test();
         }
+        #[cfg(feature = "audio-test")]
+        crate::uvc::test();
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
