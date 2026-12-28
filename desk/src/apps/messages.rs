@@ -159,7 +159,6 @@ impl Messages {
                         } else {
                             crate::messaggi_dati::send(mb, blob);
                         }
-                        self.c.note = "Messaggio cifrato in coda".into();
                     }
                     _ => {}
                 },

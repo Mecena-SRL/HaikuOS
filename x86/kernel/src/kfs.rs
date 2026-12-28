@@ -990,6 +990,13 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    p.set_zstd(on);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if on { "Zstd" } else { "LZ (l'altra copia del sistema non legge Zstd)" }));
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
