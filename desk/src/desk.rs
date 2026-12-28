@@ -669,6 +669,10 @@ pub struct Desk {
     /// Qualcuno ascolta il microfono (`suono::registra`).
     ascolta: bool,
     ptr_mosso: u32,
+    /// L'ultimo tasto, clic o movimento (per il blocco automatico) e il resto del puntatore rallentato.
+    toccato: u32,
+    rientro: bool,
+    resto: (i32, i32),
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
     /// Il nome dei tasti a solo segno dentro i fogli (`Painter::nome`), per il cartellino.
@@ -988,6 +992,9 @@ impl Desk {
             ptr_hide: false,
             ascolta: false,
             ptr_mosso: 0,
+            toccato: 0,
+            rientro: false,
+            resto: (0, 0),
             caldi: Vec::new(),
             nomi: Vec::new(),
             spiega: None,
@@ -1334,6 +1341,8 @@ impl Desk {
     pub fn take_external(&mut self) -> Option<AppKind> {
         let k = self.external.take();
         if k.is_some() {
+            // Studio e installazione girano fuori di qui: al rientro il tempo passato non conta come fermo.
+            self.rientro = true;
             self.invalidate();
         }
         k
@@ -3082,6 +3091,15 @@ impl Desk {
         if !self.locked() {
             self.sigilli_tick(false);
         }
+        // Blocco automatico: solo con una password, e non sopra un video o una presentazione.
+        if core::mem::take(&mut self.rientro) {
+            self.toccato = now;
+        }
+        let fermo = now.wrapping_sub(self.toccato);
+        if self.cfg.blocco > 0 && !self.locked() && fermo >= self.cfg.blocco * 60_000 && self.has_password() && !(self.ql_pieno() || self.bare_top()) {
+            self.lock();
+            busy = true;
+        }
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
@@ -3586,6 +3604,7 @@ impl Desk {
     // ---------------------------------------------------------------- input
 
     pub fn event(&mut self, ev: Event) {
+        self.toccato = self.now;
         if !matches!(ev, Event::Motion(..)) {
             self.cambiato = Some(self.now); // può far partire un'animazione
         }
@@ -3651,9 +3670,12 @@ impl Desk {
             // Un gioco che ha fermato il puntatore: il movimento è suo.
             Event::Motion(dx, dy) if self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.spinge(dx, dy)) => {}
             Event::Motion(dx, dy) => {
-                let s = self.scale.max(1);
-                let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
-                let y = (self.my + dy * 256 / s).clamp(0, self.h - 1);
+                // Velocità scelta: il resto della divisione si tiene, così i passi piccoli non si perdono.
+                let s = self.scale.max(1) * 100;
+                let (ax, ay) = (dx * 256 * self.cfg.mouse_pct + self.resto.0, dy * 256 * self.cfg.mouse_pct + self.resto.1);
+                self.resto = (ax % s, ay % s);
+                let x = (self.mx + ax / s).clamp(0, self.w - 1);
+                let y = (self.my + ay / s).clamp(0, self.h - 1);
                 self.pointer(x, y);
             }
             Event::Button { left, right, .. } => {
@@ -3680,7 +3702,7 @@ impl Desk {
                     self.release(self.mx, self.my);
                 }
             }
-            Event::Wheel(d) => self.wheel(d * 3),
+            Event::Wheel(d) => self.wheel(if self.cfg.naturale { -d * 3 } else { d * 3 }),
         }
     }
 

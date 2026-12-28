@@ -83,12 +83,12 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Tavoli | Quanti, dinamici, schermo intero su un tavolo proprio, angolo attivo |
 | Orizzonte | Posizione, allineamento, dimensione, ingrandimento, nascondi, indicatore, rimbalzo, fogli ridotti, Cestino |
 | Fogli | Pulsanti (lato e stile Sigillo, Simboli, Riquadri), titolo, movimento, affiancare, simboli |
-| Tasti | Mano e scorciatoie |
+| Tasti | Mano, velocità del puntatore, scorrimento naturale, scorciatoie |
 | Schermo | Luminosità, forma e dimensione del testo |
 | Suono | Volume, uscita e microfono da usare, o «Automatica» ([audio.md](audio.md) §2 quinquies; prova `x86/scripts/test-suono.sh`) |
 | Avvisi | Silenzio (gli avvisi restano nell'elenco, senza biglietto) e quanti ce ne sono; `Req::Silence`, prova `x86/scripts/test-avvisi.sh` |
 | Permessi | Cosa possono fare le app isolate |
-| Persone | Password e accesso |
+| Persone | Password, accesso e blocco automatico (5, 10, 30 minuti o mai; solo con una password) |
 | Sistema | Lingua, versione, aggiornamenti |
 | Rete | Schede con indirizzo, router e DNS, in sola lettura (`desk/src/net.rs`, dato dal kernel; prova `x86/scripts/test-rete.sh`) |
 | Dischi e archivio | File e spazio della casa, versioni sigillate, riga che apre l'app Dischi (prova `x86/scripts/test-dischi.sh`) |
@@ -105,6 +105,6 @@ pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavol
 Orizzonte mostra solo le voci che valgono per la posizione scelta. Dove le parole di una scelta non ci stanno resta un
 pulsante che passa alla successiva. I suggerimenti con «Risolvi» stanno in cima all'apertura.
 
-Mancano ancora: blocco automatico dello schermo, velocità del puntatore e scorrimento naturale, ripetizione dei tasti, data, ora e fuso,
+Mancano ancora: ripetizione dei tasti, data, ora e fuso,
 Avvisi per app, IP e DNS a mano in Rete,
 lato della barra e profilo dei tasti, GBA.
