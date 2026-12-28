@@ -1754,9 +1754,20 @@ fn orologio_come_gnome() {
     assert!(d.memo.contains("oro sveglia 450 0 1 10 ") && d.tables_text().contains(&format!("avviso 4 {t} Sveglia delle 07:30")));
     // A Orologio chiuso suona lo stesso: l'avviso è del sistema.
     d.close(id);
+    d.settle();
     d.set_time(at(7, 30));
     d.tick(d.now + 100);
     assert!(d.alarms.is_empty() && d.notifs[0].title == "Sveglia delle 07:30");
+    // Suona e Orologio torna davanti; un tasto (dopo il primo secondo) zittisce.
+    let mut pcm = [0i16; 512];
+    d.voce_pcm(&mut pcm);
+    assert!(d.voce_attiva() && d.active_app() == Some(AppKind::Clock) && pcm.iter().any(|&v| v != 0));
+    d.tick(d.now + 2000);
+    d.event(Event::Key(Key::Enter, Mods::NONE));
+    assert!(!d.voce_attiva());
+    let id = d.window_ids()[0];
+    d.close(id);
+    d.settle();
     // Riaperto alle 8: la sveglia d'una volta è passata e si è spenta.
     d.set_time(at(8, 0));
     let id = d.open(AppKind::Clock, None);
@@ -1859,8 +1870,9 @@ fn caratteri_come_gnome() {
     d.frame(&mut buf, 1280);
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     // Giù e su cambiano carattere; Ctrl+C ne copia il nome (nel vassoio Super+V).
+    // La prima voce è la mappa dei simboli: si parte da Inter.
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
     d.key(Key::Char('c'), ctrl);
     d.settle();
     assert_eq!(d.tray()[0], "Atkinson Hyperlegible");
@@ -1896,7 +1908,15 @@ fn caratteri_come_gnome() {
     let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Down, Mods::NONE);
-    assert_eq!(v.sel, 1);
+    assert_eq!(v.sel, 2);
+    // La mappa: le frecce scelgono il simbolo, Invio lo copia.
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Left, Mods::NONE);
+    d.frame(&mut buf, 480);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
+    assert_eq!((v.sel, d.tray()[0].as_str()), (0, "😁"));
 }
 
 #[test]
@@ -7375,6 +7395,43 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     assert!(d.fs.testo(g).starts_with(b"7,"));
 }
 
+/// Spento e riacceso, il foglio diviso si ritrova com'era: i due documenti, il verso, il filo e la metà dove si scriveva.
+#[test]
+fn il_foglio_diviso_si_ritrova() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let [a, b] = ["Uno due.txt", "Due.txt"].map(|n| d.fs.add(docs, n, Kind::Text(format!("{n}\n")), 0, ora));
+    d.open(AppKind::Editor, Some(b));
+    let id = d.open(AppKind::Editor, Some(a));
+    calma(&mut d);
+    let com_era = |d: &Desk| d.window_ids().into_iter().filter_map(|w| d.divisa_di(w)).collect::<Vec<_>>();
+    d.menu_action(46);
+    d.menu_action(47);
+    d.menu_action(3040 + 1);
+    calma(&mut d);
+    let (m, ..) = d.divisa_di(id).unwrap();
+    d.drag_mouse(m[0].cx(), m[0].b(), m[0].cx(), m[0].b() - 60);
+    d.key(Key::F(6), Mods::NONE);
+    calma(&mut d);
+    let era = com_era(&d);
+    assert!(era.len() == 1 && era[0].1 && era[0].2 == ["Uno due.txt", "Due.txt"] && era[0].0[0].h + 60 < era[0].0[1].h, "{era:?}");
+    let t = d.tables_text();
+    d.load_tables("");
+    d.load_tables(&t);
+    calma(&mut d);
+    assert_eq!(com_era(&d), era);
+    assert_eq!(d.tables_text(), t);
+    // Le due metà sono vive: si scrive di qua e di là.
+    d.type_text("A");
+    d.key(Key::F(6), Mods::NONE);
+    d.type_text("B");
+    d.tick(d.now + 1600);
+    assert_eq!((d.fs.testo(a), d.fs.testo(b)), (&b"AUno due.txt\n"[..], &b"BDue.txt\n"[..]));
+    // Senza più l'altro documento il foglio resta intero.
+    d.load_tables(&t.replace("/Due.txt", "/Sparito.txt"));
+    assert!(com_era(&d).is_empty() && d.window_ids().len() == 1);
+}
+
 #[test]
 fn il_codice_dice_che_cosa_e_cambiato() {
     let mut d = desk(1280, 800);
@@ -7673,4 +7730,25 @@ fn indirizzo_scritto_a_mano() {
     load(&testo);
     assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
     set_manuale("cavo", None);
+}
+
+#[test]
+fn in_testo_il_doppio_clic_sceglie_la_parola() {
+    let mut d = desk(1280, 800);
+    let f = d.fs.add(d.fs.docs, "parole.txt", Kind::Text("alfa beta gamma".into()), 15, 0);
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    let r = d.frame_of(id).unwrap();
+    // Un punto sulla prima riga, dentro «beta».
+    let y = r.y + 40 + 14;
+    for x in (r.x + 40..r.x + 200).step_by(8) {
+        d.double_click(x, y);
+        d.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    }
+    d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    d.tick(d.now + 1600);
+    let t = String::from_utf8_lossy(d.fs.testo(f)).into_owned();
+    assert!(["alfaalfa", "gammagamma", "gammabeta", "gammaalfa"].iter().any(|s| t.ends_with(s)), "{t}");
 }

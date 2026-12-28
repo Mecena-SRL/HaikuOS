@@ -68,7 +68,7 @@ sempre! {
         CryptAcquireCertificatePrivateKey CryptMsgGetParam CryptQueryObject CryptVerifyCertificateSignatureEx CryptUIDlgCertMgr
         CryptUIDlgViewCertificateW CryptCATAdminAcquireContext CryptCATAdminCalcHashFromFileHandle CryptCATAdminEnumCatalogFromHash
         CryptCATAdminReleaseCatalogContext CryptCATCatalogInfoFromContext WTHelperGetProvCertFromChain WTHelperGetProvSignerFromChain
-        WTHelperProvDataFromStateData EvtClose EvtCreateRenderContext EvtNext EvtQuery EvtRender GetPrinterW GetPrinterDriverW PrintWindow
+        WTHelperProvDataFromStateData EvtClose EvtCreateRenderContext EvtNext EvtQuery EvtRender PrintWindow
         GetUrlCacheEntryInfoExW HidD_FreePreparsedData HidD_GetAttributes HidD_GetPreparsedData HidD_GetProductString HidD_GetSerialNumberString
         SetupDiGetDeviceInterfaceDetailW SetupDiGetDevicePropertyW SetupDiOpenDeviceInfoW SetupDiOpenDeviceInterfaceW
         WinHttpOpen WinHttpConnect WinHttpCrackUrl WinHttpOpenRequest WinHttpAddRequestHeaders WinHttpSendRequest WinHttpReceiveResponse
@@ -82,7 +82,7 @@ sempre! {
         GetPointerDevice GetPointerType GetPointerPenInfo IsWindowArranged OpenInputDesktop CreateDesktopW CreateWindowStationW GetGuiResources
         WindowFromAccessibleObject ImmGetIMEFileNameW UiaHostProviderFromHwnd SetWaitableTimer SendInput SHChangeNotifyRegister
         SHChangeNotifyDeregister GetCurrencyFormatEx GetNumberFormatEx BeginPath EndPath CloseFigure FillPath StrokePath
-        StrokeAndFillPath SelectClipPath WidenPath PolyBezierTo SetMiterLimit SetArcDirection ExtEscape GdiComment CancelDC
+        StrokeAndFillPath SelectClipPath WidenPath PolyBezierTo SetMiterLimit SetArcDirection GdiComment CancelDC
         CreateEnhMetaFileW CloseEnhMetaFile DeleteEnhMetaFile EnumEnhMetaFile GetEnhMetaFileBits GetEnhMetaFileHeader PlayEnhMetaFile
         PlayEnhMetaFileRecord SetEnhMetaFileBits EnumFontFamiliesExA GetTextFaceA ModifyWorldTransform CreateMetaFileW CloseMetaFile
         TerminateThread OleCreatePictureIndirect ScriptStringAnalyse InternetOpenW InternetOpenA InternetConnectW InternetConnectA InternetOpenUrlW
@@ -114,7 +114,7 @@ sempre! {
         HidP_GetValueCaps;
     -1i32 as usize => JetAttachDatabase2W JetBeginSessionW JetCloseTable JetCreateInstanceW JetGetTableColumnInfoW JetInit JetMove
         JetOpenDatabaseW JetOpenTableW JetRetrieveColumn JetSetSystemParameterW JetTerm JetCloseDatabase JetDetachDatabase2W JetEndSession
-        JetGetSystemParameterW DeviceCapabilitiesW;
+        JetGetSystemParameterW;
     usize::MAX => SetupDiCreateDeviceInfoList SetupDiOpenDevRegKey;
     { err(10108); -1i32 as usize } => WSASetServiceW WSADuplicateSocketW
         WSAEnumNameSpaceProvidersW WSCEnumProtocols WSCGetProviderPath;
@@ -130,7 +130,7 @@ sempre! {
     // Nessun altro programma da comandare.
     0x8004_01E3 => GetActiveObject RegisterActiveObject;
     NIENTE_3D => CreateDXGIFactory CreateDXGIFactory1 CreateDXGIFactory2 D3D11CreateDevice D3D12CreateDevice DCompositionCreateDevice DCompositionCreateDevice3
-        DCompositionCreateSurfaceHandle D2D1CreateFactory;
+        DCompositionCreateSurfaceHandle;
     NON_C_E => RoActivateInstance RoGetActivationFactory CoGetClassObject;
     NON_FATTO => ActivateAudioInterfaceAsync SHILCreateFromPath QISearch VarCmp VariantCompare MFCreateAlignedMemoryBuffer MFCreateAsyncResult MFCreateAttributes MFCreateDXGIDeviceManager MFCreateDXGISurfaceBuffer
         MFCreateEventQueue MFCreateMediaBufferWrapper MFCreateMediaEvent MFCreateMediaType MFCreateMemoryBuffer MFCreatePresentationDescriptor
@@ -141,7 +141,7 @@ sempre! {
         GetHGlobalFromILockBytes PropVariantCopy RoGetAgileReference StgCreateDocfileOnILockBytes SHCreateAssociationRegistration
         SHGetPropertyStoreForWindow SHOpenFolderAndSelectItems SHOpenWithDialog AssocCreate CoInternetCreateSecurityManager
         NdfCreateWebIncident NdfExecuteDiagnosis DwmGetCompositionTimingInfo AccessibleChildren UiaGetReservedMixedAttributeValue
-        UiaGetReservedNotSupportedValue PrintDlgExW CreateBindCtx CreateDataAdviseHolder CreateOleAdviseHolder CreateItemMoniker
+        UiaGetReservedNotSupportedValue CreateBindCtx CreateDataAdviseHolder CreateOleAdviseHolder CreateItemMoniker
         GetRunningObjectTable OleRegEnumVerbs OleRegGetUserType DispInvoke DispGetIDsOfNames IUnknown_QueryService
         PowerRegisterForEffectivePowerModeNotifications DwmSetIconicThumbnail CoMarshalInterface CoUnmarshalInterface StgOpenStorageOnILockBytes
         PSGetPropertyDescriptionListFromString SHGetIDListFromObject SHGetKnownFolderItem SHGetNameFromIDList CreateUri CreateAppContainerProfile

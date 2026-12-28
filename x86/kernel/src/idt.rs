@@ -330,7 +330,7 @@ pub fn init_ap(cpu: usize) {
     assert!((1..CPUS).contains(&cpu));
     // SAFETY: ogni core tocca solo le proprie voci, una volta all'avvio.
     unsafe {
-        if crate::kpti::on() {
+        if crate::kpti::window() {
             // GDT e TSS dove li vede anche un'app: la CPU li legge a ogni trappola.
             let h = crate::kpti::head(cpu);
             load(addr_of_mut!((*h).gdt), addr_of_mut!((*h).tss), fault_stack(cpu));
@@ -424,7 +424,7 @@ fn tss() -> *mut Tss {
     unsafe {
         match cpu() {
             0 => addr_of_mut!(HEAD.tss),
-            c if crate::kpti::on() => addr_of_mut!((*crate::kpti::head(c)).tss),
+            c if crate::kpti::window() => addr_of_mut!((*crate::kpti::head(c)).tss),
             c => addr_of_mut!(AP_TSS[c]),
         }
     }

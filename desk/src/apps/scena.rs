@@ -79,6 +79,7 @@ const PASSA_MS: u32 = 400;
 const GRAFICI: u16 = 1347;
 /// Lo stile del testo: grassetto, corsivo, sottolineato, più grande, più piccolo, a sinistra, al centro, a destra.
 const STILE: u16 = 1351;
+const CARATTERE: u16 = 1380;
 /// Una tabella nuova; poi aggiungi riga e colonna, togli riga e colonna.
 const TABELLA_NUOVA: u16 = 1359;
 const RIGHE: u16 = 1360;
@@ -212,7 +213,7 @@ fn metti(s: &mut Slide, images: &mut usize, o: haiku_office::slides::Oggetto) {
     // L'allineamento che avrebbe comunque è «il suo».
     let suo = match o.forma { RETT | TONDO | ELLISSE => 2, _ => 1 };
     let segni = if testo.is_empty() { Vec::new() } else { o.stile.segni.to_vec() };
-    let stile = Stile { segni, grande: o.stile.grande, allinea: if o.stile.allinea == suo { 0 } else { o.stile.allinea } };
+    let stile = Stile { segni, carattere: famiglia(o.stile.carattere), grande: o.stile.grande, allinea: if o.stile.allinea == suo { 0 } else { o.stile.allinea } };
     s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto, stile });
 }
 
@@ -234,8 +235,14 @@ fn unpack_odp(odp: &[u8]) -> Option<(Vec<Slide>, u32)> {
         };
         let resta = SLIDE_BYTES.saturating_sub(s.bytes() + 1);
         match pezzo {
-            Pezzo::Titolo(t) => aggiungi(&mut s.title, t, resta),
-            Pezzo::Testo(t) => aggiungi(&mut s.body, t, resta),
+            Pezzo::Titolo(t, c) => {
+                aggiungi(&mut s.title, t, resta);
+                s.stile[0].carattere = famiglia(c);
+            }
+            Pezzo::Testo(t, c) => {
+                aggiungi(&mut s.body, t, resta);
+                s.stile[1].carattere = famiglia(c);
+            }
             Pezzo::Nota(t) => aggiungi(&mut s.note, t, resta),
             Pezzo::Oggetto(o) => metti(s, &mut images, o),
         }
@@ -295,7 +302,8 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     }
     let mut segni = vec![0; SLIDE_BYTES];
     for (i, s) in v.iter_mut().enumerate() {
-        let Ok(stili) = read_pptx_stili(pptx, i, &mut scratch, &mut segni) else { continue };
+        let mut nomi = [String::new(), String::new()];
+        let Ok(stili) = read_pptx_stili(pptx, i, &mut scratch, &mut segni, &mut |k, c| nomi[k] = nome(c)) else { continue };
         let mut da = 0;
         for (k, (grande, allinea)) in stili.into_iter().enumerate() {
             let n = [s.title.len(), s.body.len()][k];
@@ -303,7 +311,7 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
             da += n + 1;
             let suo = if i == 0 { 2 } else { 1 };
             let segni = if m.iter().all(|&m| m == 0) { Vec::new() } else { m.to_vec() };
-            s.stile[k] = Stile { segni, grande, allinea: if allinea == suo { 0 } else { allinea } };
+            s.stile[k] = Stile { segni, grande, carattere: core::mem::take(&mut nomi[k]), allinea: if allinea == suo { 0 } else { allinea } };
         }
     }
     let mut images = 0;
@@ -321,7 +329,7 @@ pub fn testo(pptx: &[u8]) -> Option<String> {
 }
 
 fn in_file(s: &Stile) -> haiku_office::slides::Stile<'_> {
-    haiku_office::slides::Stile { segni: &s.segni, grande: s.grande, allinea: s.allinea }
+    haiku_office::slides::Stile { segni: &s.segni, grande: s.grande, allinea: s.allinea, carattere: &s.carattere }
 }
 
 fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
@@ -417,8 +425,20 @@ fn ink(o: &Oggetto) -> u32 {
     if !matches!(o.forma, TESTO | GRAFICO) && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400 { PAPER } else { INK }
 }
 
-fn face(f: Field) -> Face {
-    if f == Field::Title { Face::Title } else { Face::Ui }
+/// Il nome di una famiglia di un `.odp`, senza apici.
+fn famiglia(x: &str) -> String {
+    nome(x).trim_matches('\'').into()
+}
+
+/// Un nome di famiglia com'è nell'XML.
+fn nome(x: &str) -> String {
+    x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// Il carattere di un campo: la famiglia scelta, se è installata, o quella del tema.
+fn face(p: &Painter, f: Field, st: Option<&Stile>) -> Face {
+    let scelto = st.filter(|s| !s.carattere.is_empty()).and_then(|s| p.fonts.as_ref()?.famiglie().iter().position(|x| x.nome == s.carattere));
+    scelto.map_or(if f == Field::Title { Face::Title } else { Face::Ui }, |i| Face::File(i as u8))
 }
 
 /// Va a capo per parole nel riquadro `bx`: una `Line` per riga; ritorna dove finisce il testo.
@@ -432,13 +452,13 @@ fn wrap(p: &mut Painter, t: &str, (f, base, st): (Field, usize, &Stile), bx: Rec
     let allinea = if st.allinea == 0 { 1 + u8::from(center) } else { st.allinea };
     let (mut y, mut pa) = (bx.y, 0);
     for para in t.split('\n') {
-        let mut largo = p.stops(size, para, face(f), Weight::Regular);
+        let mut largo = p.stops(size, para, face(p, f, Some(st)), Weight::Regular);
         let idx: Vec<usize> = para.char_indices().map(|(i, _)| i).chain(Some(para.len())).collect();
         let (n, bytes) = (idx.len() - 1, para.as_bytes());
         // Le lettere in grassetto sono più larghe.
         let grasso = |i: usize| st.segno(base + pa + idx[i]) & RUN_B != 0;
         if (0..n).any(grasso) {
-            let nero = p.stops(size, para, face(f), Weight::Bold);
+            let nero = p.stops(size, para, face(p, f, Some(st)), Weight::Bold);
             let magro = largo.clone();
             for i in 0..n {
                 let s = if grasso(i) { &nero } else { &magro };
@@ -538,7 +558,7 @@ fn scrivi(p: &mut Painter, l: &Line, t: &str, st: Option<&Stile>) {
         let lettere = riga[da..fino].chars().count();
         let (x, x1) = (l.x + l.stops.get(k).copied().unwrap_or(0), l.x + l.stops.get(k + lettere).or(l.stops.last()).copied().unwrap_or(0));
         let dritto = core::mem::replace(&mut p.slant, if m & RUN_I != 0 { 200 } else { 0 });
-        p.text_raw(x, l.y, l.size, &riga[da..fino], l.ink, face(l.f), if m & RUN_B != 0 { Weight::Bold } else { Weight::Regular });
+        p.text_raw(x, l.y, l.size, &riga[da..fino], l.ink, face(p, l.f, st), if m & RUN_B != 0 { Weight::Bold } else { Weight::Regular });
         p.slant = dritto;
         if m & RUN_U != 0 {
             p.fill(Rect::new(x, l.y + l.size * 11 / 10, x1 - x, (l.size / 16).max(1)), l.ink);
@@ -588,10 +608,11 @@ fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32) {
     p.fill(rule(r, cover), 0xFF << 24 | c);
     let [tb, bb] = boxes(r, cover);
     let (ts, bs) = sizes(r.w, cover);
-    let w = if ts >= 7 { p.width_raw(ts, &s.title, Face::Title, Weight::Regular) } else { s.title.chars().count() as i32 * ts / 2 }.min(tb.w);
+    let titolo = face(p, Field::Title, Some(&s.stile[0]));
+    let w = if ts >= 7 { p.width_raw(ts, &s.title, titolo, Weight::Regular) } else { s.title.chars().count() as i32 * ts / 2 }.min(tb.w);
     let x = if cover { tb.cx() - w / 2 } else { tb.x };
     if ts >= 7 {
-        p.fit_raw(x, tb.b() - ts * 29 / 20, ts, &s.title, INK, tb.w, Face::Title, Weight::Regular);
+        p.fit_raw(x, tb.b() - ts * 29 / 20, ts, &s.title, INK, tb.w, titolo, Weight::Regular);
     } else {
         p.fill(Rect::new(x, tb.b() - ts * 6 / 5, w, (ts / 2).max(1)), INK);
     }
@@ -619,6 +640,8 @@ fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32) {
 }
 
 pub struct Scena {
+    /// Le famiglie installate, per il menu Formato.
+    famiglie: Vec<String>,
     /// Documento della finestra (aperto o salvato).
     file: Option<Id>,
     /// Il `.pptx` è come lo scrive Scena: si salva al suo posto; gli altri restano com'erano.
@@ -703,7 +726,7 @@ impl Scena {
             String::new()
         };
         let (slides, tinta) = read.unwrap_or_else(|| (vec![Slide::default()], SIGILLO));
-        Self {
+        Self { famiglie: Vec::new(),
             file,
             own,
             slides,
@@ -1037,10 +1060,29 @@ impl Scena {
         }
     }
 
+    /// Il campo che i comandi di stile toccano.
+    fn campo(&self) -> Option<Field> {
+        self.edit.or_else(|| self.scelto.map(|i| Field::Obj(i as u8)))
+    }
+
+    fn di_stile(&self) -> Vec<MenuItem> {
+        di_stile(&self.famiglie, self.campo().and_then(|f| self.slides[self.cur].stile(f)))
+    }
+
+    /// La famiglia del campo: 0 quella del tema, poi le installate.
+    fn carattere(&mut self, i: u16) {
+        let Some(f) = self.campo().filter(|&f| f != Field::Note) else { return };
+        let nome = (i as usize).checked_sub(1).and_then(|i| self.famiglie.get(i).cloned()).unwrap_or_default();
+        self.snap(false);
+        if let Some(st) = self.slides[self.cur].stile_mut(f) {
+            st.carattere = nome;
+        }
+    }
+
     /// Grassetto, corsivo, sottolineato (0-2) sulle parole scelte o su tutto il campo; grandezza (3, 4) e
     /// allineamento (5-7) del campo.
     fn stile(&mut self, che: u16) {
-        let Some(f) = self.edit.or_else(|| self.scelto.map(|i| Field::Obj(i as u8))) else { return };
+        let Some(f) = self.campo() else { return };
         let (a, b) = self.sel().filter(|_| self.edit == Some(f)).unwrap_or((0, self.slides[self.cur].text(f).len()));
         if f == Field::Note || che < 3 && a == b {
             return;
@@ -1835,6 +1877,9 @@ impl App for Scena {
         let th = cx.th;
         self.thumbs.clear();
         self.fix();
+        if let Some(f) = p.fonts.as_ref().filter(|f| !f.famiglie().iter().map(|f| &f.nome).eq(&self.famiglie)) {
+            self.famiglie = f.famiglie().iter().take(20).map(|f| f.nome.clone()).collect();
+        }
         // Qui e non nel menu: per disegnare le diapositive servono i caratteri.
         if let Some(note) = self.pdf.take() {
             self.export(cx, p, note);
@@ -2237,7 +2282,7 @@ impl App for Scena {
                     voci.extend(tipi());
                 } else if self.slides[self.cur].obj[i].parlante() {
                     voci.push(MenuItem::sep());
-                    voci.extend(di_stile());
+                    voci.extend(self.di_stile());
                 }
                 if self.tabella(Field::Obj(i as u8)) {
                     voci.push(MenuItem::sep());
@@ -2262,7 +2307,7 @@ impl App for Scena {
             MenuItem::new("Nuova diapositiva", "Ctrl M", NEW).enabled(more),
         ]
         .into_iter()
-        .chain((f != Field::Note).then(|| [vec![MenuItem::sep()], di_stile()].concat()).into_iter().flatten())
+        .chain((f != Field::Note).then(|| [vec![MenuItem::sep()], self.di_stile()].concat()).into_iter().flatten())
         .collect())
     }
 
@@ -2295,7 +2340,7 @@ impl App for Scena {
             ("Inserisci", inserire().into_iter().map(|m| m.enabled(ok)).collect()),
             (
                 "Formato",
-                di_stile().into_iter().map(|m| m.enabled(ok && !matches!(self.edit, Some(Field::Note)) && (edit || self.scelto.is_some()))).collect(),
+                self.di_stile().into_iter().map(|m| m.enabled(ok && !matches!(self.edit, Some(Field::Note)) && (edit || self.scelto.is_some()))).collect(),
             ),
             (
                 "Diapositiva",
@@ -2372,6 +2417,7 @@ impl App for Scena {
             _ if (SHAPE..SHAPE + 6).contains(&id) => self.inserisci_forma((id - SHAPE) as u8),
             _ if (GRAFICI..GRAFICI + 4).contains(&id) => self.grafico(u32::from(id - GRAFICI)),
             _ if (STILE..STILE + 8).contains(&id) => self.stile(id - STILE),
+            _ if (CARATTERE..CARATTERE + 21).contains(&id) => self.carattere(id - CARATTERE),
             TABELLA_NUOVA => {
                 let mut o = Oggetto::nuovo(TABELLA, self.tinta, self.slides[self.cur].obj.len());
                 o.testo = "\t\t\n\t\t\n\t\t".into();
@@ -2442,9 +2488,15 @@ fn inserire() -> Vec<MenuItem> {
     .collect()
 }
 
-fn di_stile() -> Vec<MenuItem> {
+fn di_stile(famiglie: &[String], scelto: Option<&Stile>) -> Vec<MenuItem> {
     let v = |n, k: &'static str, i: u16| MenuItem::new(n, k, STILE + i);
-    vec![v("Grassetto", "Ctrl B", 0), v("Corsivo", "Ctrl I", 1), v("Sottolineato", "Ctrl U", 2), v("Più grande", "Ctrl +", 3), v("Più piccolo", "Ctrl -", 4), MenuItem::sep(), v("A sinistra", "Ctrl L", 5), v("Al centro", "Ctrl E", 6), v("A destra", "Ctrl R", 7)]
+    let mut voci = vec![v("Grassetto", "Ctrl B", 0), v("Corsivo", "Ctrl I", 1), v("Sottolineato", "Ctrl U", 2), v("Più grande", "Ctrl +", 3), v("Più piccolo", "Ctrl -", 4), MenuItem::sep(), v("A sinistra", "Ctrl L", 5), v("Al centro", "Ctrl E", 6), v("A destra", "Ctrl R", 7)];
+    if let Some(st) = scelto.filter(|_| !famiglie.is_empty()) {
+        voci.push(MenuItem::sep());
+        voci.push(MenuItem::new("Carattere del tema", "", CARATTERE).on(st.carattere.is_empty()));
+        voci.extend(famiglie.iter().enumerate().map(|(i, f)| MenuItem::new(crate::apps::iso::intern(f), "", CARATTERE + 1 + i as u16).on(st.carattere == *f)));
+    }
+    voci
 }
 
 fn di_tabella() -> impl Iterator<Item = MenuItem> {
@@ -2512,6 +2564,12 @@ mod tests {
         s.righe(2);
         assert_eq!(s.slides[0].obj[0].testo, "a\tb c\n\t");
         s.stile(1);
+        // La famiglia installata scelta resta nel file, anche in un titolo.
+        s.famiglie = vec!["Ditta & <c>".into()];
+        s.carattere(1);
+        (s.edit, s.scelto) = (Some(Field::Title), None);
+        s.carattere(1);
+        assert_eq!(s.slides[0].stile[0].carattere, "Ditta & <c>");
         let back = unpack(&package(&s.slides, SIGILLO).unwrap()).unwrap().0;
         assert!(back == s.slides, "{:?} {:?}", back[0].stile, back[0].obj.first().map(|o| (&o.testo, &o.stile, o.r, o.colore)));
     }

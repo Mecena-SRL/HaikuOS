@@ -9,6 +9,7 @@ description = "Logica condivisa delle app di HaikuOS (Kairos, Lumen, Diapason, M
 [dependencies]
 prisma = { path = "../prisma" }
 haiku-md = { path = "../md" }
+haudio = { path = "../haudio" }
 
 [features]
 host = []

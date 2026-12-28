@@ -133,7 +133,7 @@ pub fn rows(v: &View) -> Vec<Row> {
 }
 
 /// Formati proposti nelle finestre di dialogo.
-pub const FORMATS: [&str; 9] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "Nessuno"];
+pub const FORMATS: [&str; 13] = ["Kintsugi", "Kintsugi cifrato", "FAT32 (compatibile)", "exFAT (tutti)", "NTFS (Windows)", "ext4 (Linux)", "Btrfs (Linux)", "HFS+ (Mac)", "APFS (Mac)", "XFS (Linux)", "ext3 (Linux vecchio)", "ext2 (Linux vecchio)", "Nessuno"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -279,6 +279,10 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
         5 => Format::Ext4 { label: name.chars().take(16).collect() },
         6 => Format::Btrfs { label: name.chars().filter(|&c| c != '/').collect() },
         7 => Format::HfsPlus { label: name.chars().collect() },
+        8 => Format::Apfs { label: name.chars().collect() },
+        9 => Format::Xfs { label: name.chars().take(12).collect() },
+        10 => Format::Ext3 { label: name.chars().take(16).collect() },
+        11 => Format::Ext2 { label: name.chars().take(16).collect() },
         _ => Format::Wipe,
     }
 }
@@ -582,9 +586,9 @@ impl App {
                     let f = fmt_of(*fmt, name, pass);
                     if matches!(f, Format::Kintsugi { .. }) {
                         k = Kind::Kintsugi;
-                    } else if matches!(f, Format::Ext4 { .. } | Format::Btrfs { .. }) {
+                    } else if matches!(f, Format::Ext4 { .. } | Format::Ext3 { .. } | Format::Ext2 { .. } | Format::Btrfs { .. } | Format::Xfs { .. }) {
                         k = Kind::Linux;
-                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. }) && k == Kind::Kintsugi {
+                    } else if matches!(f, Format::Fat32 { .. } | Format::ExFat { .. } | Format::Ntfs { .. } | Format::HfsPlus { .. } | Format::Apfs { .. }) && k == Kind::Kintsugi {
                         k = Kind::BasicData;
                     }
                     let g = Guid::random(&mut self.rng);

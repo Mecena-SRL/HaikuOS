@@ -38,9 +38,9 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array 0.4.16",
 ]
@@ -91,6 +91,12 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "compcol"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbbf6bd3532a52d89b1247fce23780714c161dbd6adbaca6760517e1d61bafc"
 
 [[package]]
 name = "const-oid"
@@ -210,7 +216,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.2",
+ "block-buffer 0.12.3",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -312,6 +318,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
@@ -345,6 +355,8 @@ dependencies = [
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
+ "haiku-tbolt",
+ "haiku-virtio",
  "haudio",
 ]
 
@@ -585,6 +597,7 @@ dependencies = [
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 
@@ -640,6 +653,10 @@ version = "0.1.0"
 dependencies = [
  "haiku-gui",
 ]
+
+[[package]]
+name = "haiku-tbolt"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-telefono"
@@ -788,6 +805,9 @@ dependencies = [
 [[package]]
 name = "kintsugi"
 version = "0.1.0"
+dependencies = [
+ "compcol",
+]
 
 [[package]]
 name = "libc"
@@ -994,6 +1014,7 @@ name = "suite"
 version = "0.1.0"
 dependencies = [
  "haiku-md",
+ "haudio",
  "prisma",
 ]
 

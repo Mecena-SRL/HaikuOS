@@ -81,20 +81,25 @@ pub(crate) fn nome<const N: usize>(s: &str) -> [c_char; N] {
     v
 }
 
-/// Con `HVK_DIRE=1` nell'ambiente racconta ciò che non sa fare, con 2 anche le funzioni che l'app cerca e non ci sono.
-pub(crate) fn dire(che: impl FnOnce() -> String) {
-    if std::env::var_os("HVK_DIRE").is_some() {
+/// `HVK_DIRE` nell'ambiente: da 1 in su racconta ciò che non sa fare, con 2 le funzioni che l'app cerca e non ci sono, con 3 ogni disegno.
+static QUANTO: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("HVK_DIRE").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+pub(crate) fn racconta(quanto: u32, che: impl FnOnce() -> String) {
+    if *QUANTO == quanto {
         eprintln!("hvk: {}", che());
     }
+}
+pub(crate) fn dire(che: impl FnOnce() -> String) {
+    racconta((*QUANTO).max(1), che);
 }
 
 unsafe fn trova(cerco: *const c_char) -> Option<Funzione> {
     let n = CStr::from_ptr(cerco).to_str().ok()?;
     let cerca = |n: &str| COMANDI.binary_search_by_key(&n, |c| c.0).ok().map(|k| COMANDI[k].1);
-    // Ciò che è nato come estensione ed è entrato nella versione dopo fa la stessa cosa coi due nomi.
-    let f = cerca(n).or_else(|| cerca(n.strip_suffix("KHR").or(n.strip_suffix("EXT"))?));
-    if f.is_none() && std::env::var("HVK_DIRE").is_ok_and(|v| v == "2") {
-        dire(|| format!("manca {n}"));
+    // Ciò che è nato come estensione e poi è diventato di tutti fa la stessa cosa con ogni nome.
+    let corto = n.strip_suffix("KHR").or(n.strip_suffix("EXT")).unwrap_or(n);
+    let f = cerca(n).or_else(|| cerca(corto)).or_else(|| ["KHR", "EXT"].iter().find_map(|s| cerca(&format!("{corto}{s}"))));
+    if f.is_none() {
+        racconta(2, || format!("manca {n}"));
     }
     f
 }

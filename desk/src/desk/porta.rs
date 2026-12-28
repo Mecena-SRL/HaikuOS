@@ -11,6 +11,8 @@ pub(super) enum Posa {
     Cestino(Option<u32>),
     /// L'app che lo apre.
     Apri(AppKind),
+    /// Il foglio che se lo prende da sé, nel punto in cui cade.
+    Dai(u32),
     /// La cartella che lo riceve e il foglio di File che la mostra (nessuno: la scrivania). Vero se è
     /// una cartella sotto il puntatore, che fermandosi si apre, e non quella già aperta.
     Cartella(Id, Option<(u32, bool)>),
@@ -105,6 +107,9 @@ impl Desk {
         }
         if let Some(i) = self.win_at(x, y) {
             let w = &self.wins[i];
+            if w.app.prende(x, y) {
+                return Some((w.frame, Posa::Dai(w.id)));
+            }
             if w.app.kind() != AppKind::Files {
                 return apri(w.frame, w.app.kind());
             }
@@ -166,6 +171,13 @@ impl Desk {
                     }
                 }
             }
+            Some(Posa::Dai(w)) => {
+                self.focus_id(w);
+                if let Some(i) = self.index(w) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.molla(&mut cx, &c.ids, self.mx, self.my);
+                }
+            }
             Some(q @ (Posa::Cestino(Some(w)) | Posa::Cartella(_, Some((w, _))))) => {
                 if let Some(i) = self.index(w) {
                     let d = if let Posa::Cartella(d, _) = q { d } else { self.fs.trash };
@@ -182,6 +194,7 @@ impl Desk {
     /// Sposta o copia sulla scrivania (o da lì), e lo dice con «Annulla» per 8 s.
     fn sposta(&mut self, ids: Vec<Id>, d: Id, copia: bool) {
         let (mut nuovi, mut mossi, min) = (Vec::new(), Vec::new(), self.now_min());
+        let copia = copia || ids.first().is_some_and(|&i| self.fs.altro_disco(i, d));
         for f in ids {
             let da = self.fs.node(f).parent;
             let r = if copia { self.fs.copy_to(f, d, min).map(|n| nuovi.push(n)) } else { self.fs.move_to(f, d).map(|_| mossi.push((f, da))) };
@@ -190,7 +203,7 @@ impl Desk {
             }
         }
         let n = nuovi.len() + mossi.len();
-        if n > 0 {
+        if n > 0 && !self.fs.si_scrive(d) {
             if copia { self.segna(Passo::Nuovi(nuovi), "Copia") } else { self.segna(Passo::Spostati(mossi), "Sposta") }
             self.avviso = Some((spostati(n, copia), self.now));
         }
@@ -302,6 +315,7 @@ impl Desk {
             let tr = crate::lang::tr;
             let t = match q {
                 Posa::Cestino(_) => crate::lang::say("Nel Cestino", "To the Trash").into(),
+                Posa::Dai(w) => format!("{} {}", crate::lang::say("Lascia in", "Drop in"), self.index(w).map_or("", |i| self.wins[i].app.kind().name())),
                 Posa::Apri(k) => format!("{} {}", tr("Apri con"), k.name()),
                 Posa::Cartella(d, _) => {
                     let say = crate::lang::say;

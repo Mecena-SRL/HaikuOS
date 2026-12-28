@@ -22,7 +22,7 @@ use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, igpu, mem, nvgpu, pci, timer, unimem};
+use crate::{blkdev, fb, fwbox, igpu, mem, nvgpu, pci, timer, unimem};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -327,6 +327,14 @@ pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Re
         }
     }
     up
+}
+
+/// L'archivio `name` dei firmware di `driver`, aperto: vuoto se non va, e la riga lo dice.
+pub fn unpack(driver: &str, name: &str) -> Vec<u8> {
+    fwbox::open(driver, name).unwrap_or_else(|e| {
+        kprintln!(&format!("[{}] firmware {e}", driver.trim_start_matches("gpu-")));
+        Vec::new()
+    })
 }
 
 /// Lo schermo del firmware, se sta nella finestra di una scheda sulla sua memoria: indirizzo e byte.

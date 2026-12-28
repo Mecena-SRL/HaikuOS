@@ -357,7 +357,7 @@ fn prova() {
 /// I programmi che il kernel prova all'avvio (`x86/kernel/src/linux.rs`).
 #[test]
 fn senza_libc() {
-    for p in ["ciao", "muro"] {
+    for p in ["ciao", "muro", "coro"] {
         same(&[&format!("{}/../apps/bin/linux-{p}-x86_64.elf", env!("CARGO_MANIFEST_DIR"))], "");
     }
 }

@@ -1,5 +1,6 @@
 //! Btrfs e XFS dalla documentazione pubblica («Btrfs on-disk format», «XFS Algorithms & Data
-//! Structures»). Si leggono e si controllano; non si scrive né si ripara.
+//! Structures»). Si leggono, si controllano e si formattano; i file non si scrivono. `repair` fa solo
+//! ciò che si ricava da una copia o da un conto certo, e non scrive niente se resta un guasto.
 //! Il disco non è fidato: ogni campo si legge entro i limiti, ogni ciclo ha un tetto.
 #![cfg_attr(not(test), no_std)]
 
@@ -56,6 +57,46 @@ pub(crate) fn load<D: Disk>(d: &mut D, off: u64, len: usize) -> R<Vec<u8>> {
     let mut v = vec![0; len];
     d.read(off, &mut v)?;
     Ok(v)
+}
+
+/// Il disco come sarebbe dopo le correzioni: si controlla questo, poi le si scrive.
+pub(crate) struct Over<'a, D: Disk> {
+    disk: &'a mut D,
+    pub patches: Vec<(u64, Vec<u8>)>,
+}
+
+impl<'a, D: Disk> Over<'a, D> {
+    pub fn new(disk: &'a mut D) -> Self {
+        Over { disk, patches: Vec::new() }
+    }
+    pub fn apply(self) -> R<()> {
+        for (at, b) in &self.patches {
+            self.disk.write(*at, b)?;
+        }
+        self.disk.flush()
+    }
+}
+
+impl<D: Disk> Disk for Over<'_, D> {
+    fn len(&self) -> u64 {
+        self.disk.len()
+    }
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> R<()> {
+        self.disk.read(off, buf)?;
+        for (at, p) in &self.patches {
+            let (from, to) = (off.max(*at), (off + buf.len() as u64).min(at + p.len() as u64));
+            if from < to {
+                buf[(from - off) as usize..(to - off) as usize].copy_from_slice(&p[(from - at) as usize..(to - at) as usize]);
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> R<()> {
+        Err(Error::ReadOnly(haiku_vol::Why::NotYet))
+    }
+    fn flush(&mut self) -> R<()> {
+        Ok(())
+    }
 }
 
 /// Le parti di `/a/b`.

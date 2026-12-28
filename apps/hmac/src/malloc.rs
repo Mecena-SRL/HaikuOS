@@ -71,7 +71,7 @@ c! {
     fn free(p: *mut u8) {
         if p.is_null() { return; }
         let h = &mut *head(p);
-        if h.mark != MARK ^ h.kind { say!("free: pezzo di memoria non valido ({:p})\n", p); sys::abort(); }
+        if h.mark != MARK ^ h.kind { say!("free: pezzo di memoria non valido ({:p})\n", p); #[cfg(feature = "spia")] crate::dyld::trace(p); sys::abort(); }
         if h.kind == SKEW { return free(h.n as *mut u8); }
         if h.kind == BIG { raw!(11, h as *mut Head, h.n); return; }
         h.mark = 0;

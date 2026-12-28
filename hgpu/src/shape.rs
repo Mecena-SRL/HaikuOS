@@ -205,6 +205,8 @@ pub enum Near {
     /// I fili di una riga: chi compila tiene ferma questa operazione, una divisione del numero del
     /// filo. Con `None` la riga è il lancio intero.
     Row(Option<usize>),
+    /// I fili di un vettore, che comincia sempre da un multiplo di 8: tutti, o quelli per cui questa operazione dà lo stesso valore.
+    Vector(Option<usize>),
 }
 
 /// Quali letture della memoria del blocco danno a tutti lo stesso valore, se l'indirizzo è lo stesso: quelle che non si incontrano
@@ -274,8 +276,19 @@ fn still(ops: &[Op]) -> Vec<bool> {
     at.into_iter().map(|a| !moving[a]).collect()
 }
 
+/// Di quanti fili sono i gruppi che fanno `o` e `k` dal numero del filo, se sono fatti di vettori interi.
+fn whole(o: B, k: Shape) -> Option<u32> {
+    let k = k.known()?;
+    let k = match o {
+        B::And => k.checked_add(1).filter(|k| k.is_power_of_two())?,
+        B::Shr => 1 << (k & 31),
+        _ => k,
+    };
+    (k > 0 && k % 8 == 0).then_some(k)
+}
+
 pub fn of(p: Code<'_>, near: Near) -> Shapes {
-    let row = if let Near::Row(r) = near { r } else { None };
+    let row = if let Near::Row(r) | Near::Vector(r) = near { r } else { None };
     let ops = p.ops();
     let still = if near == Near::Block { still(ops) } else { Vec::new() };
     let mut now: Vec<Option<Shape>> = vec![None; p.regs()];
@@ -305,6 +318,11 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
                 // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola.
                 Op::Sys(_, Sys::Lid) if near != Near::Block => Shape::upto(Same::No, p.block() - 1),
                 Op::Sys(_, Sys::Group) if near != Near::Block => Shape::any(Same::No),
+                // Il posto e il numero in un gruppo di fili che contiene vettori interi.
+                Op::Bin(o @ (B::And | B::Shr | B::Rem | B::Div), _, a, b) if matches!(near, Near::Vector(_)) && matches!(def(a), Some(Op::Sys(_, Sys::Gid))) && whole(o, g(b)).is_some() => {
+                    let k = whole(o, g(b)).unwrap_or(8);
+                    if matches!(o, B::And | B::Rem) { Shape { step: 1, top: k - 1, ..Shape::any(Same::Near) } } else { Shape::upto(Same::Near, !0 / k) }
+                }
                 Op::Load(_, Mem::Buf(b), a) if !written[b as usize] => Shape::any(g(a).flat()),
                 Op::Load(_, Mem::Group, a) if still.get(i) == Some(&true) => Shape::any(g(a).flat().min(Same::Near)),
                 Op::If(c) => {

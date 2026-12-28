@@ -655,7 +655,14 @@ pub trait TextMeasure {
     fn families(&self) -> &'static [crate::font::Family] {
         &[]
     }
+    /// Il carattere degli ideogrammi, chiesto solo al primo che serve.
+    fn late(&self) -> Option<Late> {
+        None
+    }
 }
+
+/// L'sfnt di un carattere che si prepara solo quando serve.
+pub type Late = fn() -> Option<&'static [u8]>;
 
 /// Nessun carattere: ogni lettera è larga 0,5 em (0,6 monospazio), +5% in grassetto. Per le prove.
 pub struct ApproxMeasure;

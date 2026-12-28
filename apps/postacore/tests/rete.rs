@@ -129,3 +129,149 @@ fn riceve_e_manda() {
     c.fai(Lavoro::Elimina { cartella: "Trash".into(), uids: vec![u] });
     assert_eq!(c.elenco("Trash").0, 0);
 }
+
+/// La rete dell'app, qui in chiaro verso il server di prova.
+#[derive(Default)]
+struct Cavo {
+    s: [Option<TcpStream>; 2],
+    conto: String,
+    giu: bool,
+    salvati: Vec<(String, Vec<u8>)>,
+}
+
+impl haiku_posta::Rete for Cavo {
+    fn apri(&mut self, k: usize, host: &str, porta: u16, _cifrato: bool) -> bool {
+        if self.giu {
+            return false;
+        }
+        self.s[k] = TcpStream::connect((host, porta)).ok().inspect(|s| s.set_read_timeout(Some(std::time::Duration::from_millis(20))).unwrap());
+        self.s[k].is_some()
+    }
+    fn cifra(&mut self, _: usize) -> bool {
+        true
+    }
+    fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
+        !self.giu && self.s[k].as_mut().is_some_and(|s| s.write_all(d).is_ok())
+    }
+    fn leggi(&mut self, k: usize, b: &mut [u8]) -> Option<usize> {
+        if self.giu {
+            return None;
+        }
+        match self.s[k].as_mut()?.read(b) {
+            Ok(0) => None,
+            Ok(n) => Some(n),
+            Err(e) => matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut).then_some(0),
+        }
+    }
+    fn chiudi(&mut self, k: usize) {
+        self.s[k] = None;
+    }
+    fn conti(&mut self) -> String {
+        self.conto.clone()
+    }
+    fn salva_file(&mut self, n: &str, d: &[u8]) -> bool {
+        self.salvati.push((n.into(), d.to_vec()));
+        true
+    }
+    fn salva_conto(&mut self, _: &str, d: &str) {
+        self.conto = d.into();
+    }
+}
+
+#[test]
+fn la_casella_intera() {
+    use haiku_posta::{Posta, ARRIVO, CESTINO, INVIATA, K_CTRL, K_DEL, K_DOWN, K_MENU};
+    let srv = server();
+    let mut cavo = Cavo::default();
+    let mut p = Posta::new();
+    let mut ora = 1u32;
+    let mut gira = |p: &mut Posta, cavo: &mut Cavo| {
+        for _ in 0..40 {
+            ora += 1000;
+            p.giro(cavo, ora);
+        }
+    };
+    gira(&mut p, &mut cavo);
+    assert!(p.conto.is_none());
+    // Il modulo: ☰ «Aggiungi account», indirizzo, password, server.
+    p.key(K_MENU | 17);
+    let scrivi = |p: &mut Posta, s: &str| s.chars().for_each(|c| _ = p.key(c as u32));
+    for v in ["prova@haiku.test", "prova pw", &format!("127.0.0.1:{}", srv.1), &format!("127.0.0.1:{}", srv.2)] {
+        scrivi(&mut p, v);
+        p.key(9);
+    }
+    p.key(13);
+    gira(&mut p, &mut cavo);
+    assert!(cavo.conto.contains("prova pw"), "l'account va nel cassetto");
+    let in_ = |p: &Posta, f: u8| p.msgs.iter().filter(|m| m.folder == f).count();
+    assert_eq!(in_(&p, ARRIVO), 5);
+    assert!(!p.save().contains("prova pw"), "la password non va nel file delle cartelle");
+
+    // Aprire il più recente scarica il testo e lo segna letto anche sul server.
+    p.key(K_DOWN);
+    gira(&mut p, &mut cavo);
+    let i = p.open.unwrap();
+    assert!(p.msgs[i].pronto && !p.msgs[i].body.is_empty());
+
+    // Un messaggio mai scaricato: lo trova il server.
+    let k = p.msgs.iter().position(|m| m.subj == "Il libro è arrivato").unwrap();
+    let libro = p.msgs.remove(k);
+    p.open = None;
+    p.key(K_CTRL | 'f' as u32);
+    scrivi(&mut p, "libro");
+    p.key(13);
+    gira(&mut p, &mut cavo);
+    assert!(p.rows().iter().any(|r| p.msgs[r.0].subj == libro.subj && p.msgs[r.0].uid == libro.uid));
+    p.key(27);
+    let i = p.msgs.iter().position(|m| m.pronto && m.folder == ARRIVO).unwrap();
+
+    // L'allegato si salva com'è.
+    let foto = p.msgs.iter().position(|m| m.subj == "Foto della gita").unwrap();
+    p.open = Some(foto);
+    p.salva_allegato(0);
+    gira(&mut p, &mut cavo);
+    assert_eq!(cavo.salvati, [("gita.txt".into(), b"tre foto\n".repeat(50))]);
+    p.open = Some(i);
+
+    // Cestino e, dopo che il server l'ha saputo, Annulla.
+    let oggetto = p.msgs[i].subj.clone();
+    p.key(K_DEL);
+    gira(&mut p, &mut cavo);
+    assert_eq!((in_(&p, ARRIVO), in_(&p, CESTINO)), (4, 1));
+    p.key(K_CTRL | 'z' as u32);
+    gira(&mut p, &mut cavo);
+    assert_eq!((in_(&p, ARRIVO), in_(&p, CESTINO)), (5, 0));
+
+    // Senza rete: si legge, si elimina, si scrive; tutto parte al ritorno.
+    cavo.giu = true;
+    gira(&mut p, &mut cavo);
+    p.key(27);
+    p.key(K_CTRL | 'n' as u32);
+    for v in ["amico@haiku.test", "Senza rete"] {
+        scrivi(&mut p, v);
+        p.key(9);
+    }
+    scrivi(&mut p, "a dopo");
+    p.key(K_CTRL | 13);
+    let k = p.msgs.iter().position(|m| m.subj == oggetto).unwrap();
+    p.open = Some(k);
+    p.key(K_DEL);
+    let salvate = p.save();
+    // Anche dopo aver chiuso l'app.
+    let mut p = Posta::new();
+    p.load(&salvate);
+    gira(&mut p, &mut cavo);
+    cavo.giu = false;
+    ora_avanti(&mut p, &mut cavo);
+    assert_eq!((in_(&p, CESTINO), in_(&p, INVIATA)), (1, 1));
+    assert!(p.msgs.iter().any(|m| m.folder == ARRIVO && m.subj == "Senza rete"), "il server di prova lo riconsegna in Arrivo");
+    let mut nuovo = Posta::new();
+    ora_avanti(&mut nuovo, &mut cavo);
+    assert_eq!(in_(&nuovo, ARRIVO), 5, "sul server: cinque in arrivo (uno nel cestino, uno nuovo)");
+}
+
+fn ora_avanti(p: &mut haiku_posta::Posta, c: &mut Cavo) {
+    for k in 0..200u32 {
+        p.giro(c, 1_000_000 + k * 1000);
+    }
+}

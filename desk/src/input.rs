@@ -71,6 +71,18 @@ pub enum Event {
     Wheel(i32),
 }
 
+/// Un dito, o un puntatore che dice dov'è (tavolette, macchine virtuali). Le coordinate vanno da 0 a
+/// 65535 sullo schermo intero.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dito {
+    Giu(u8, u16, u16),
+    Muovi(u8, u16, u16),
+    Su(u8),
+    /// Lo schermo a tocco se n'è andato: le dita non fanno più niente.
+    Via,
+    Punta { x: u16, y: u16, sinistro: bool, destro: bool, ruota: i32 },
+}
+
 /// Decodificatore PS/2 con stato dei modificatori.
 pub struct Ps2 {
     e0: bool,

@@ -162,6 +162,7 @@ pub fn suspend() -> bool {
     // Dopo unimem, che può ancora scrivere sul disco di scambio. Al risveglio ripartono al primo uso.
     crate::blkdev::sleep();
     crate::gpus::sleep();
+    let ps2 = crate::input::sleep();
     crate::smp::arm();
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
@@ -195,6 +196,7 @@ pub fn suspend() -> bool {
     crate::gpus::wake();
     crate::snd::wake();
     crate::usbhid::wake();
+    crate::input::wake(ps2);
     crate::smp::restart();
     crate::unimem::wake();
     crate::nic::start_core(crate::smp::count());
