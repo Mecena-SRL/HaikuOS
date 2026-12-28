@@ -12,6 +12,7 @@ pub mod adblock;
 pub mod brotli;
 pub mod browser;
 pub mod charset;
+pub mod client;
 pub mod common;
 pub mod css;
 pub mod dom;

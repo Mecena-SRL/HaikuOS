@@ -6,6 +6,14 @@ version = 4
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-orologio",
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-orologio"
+version = "0.1.0"
+dependencies = [
  "haiku-testo",
 ]
 

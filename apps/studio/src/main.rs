@@ -127,6 +127,27 @@ fn demo(i: usize) -> Project {
     hg::parse(DEMOS[i % DEMOS.len()]).ok().filter(|p| !p.maps.is_empty()).or_else(|| hg::parse(&presets::starter("Nuovo gioco")).ok()).unwrap_or_default()
 }
 
+/// Un file nuovo in Documenti (op 5): il suo numero.
+fn create(m: &mut Mail, name: &str) -> Option<u8> {
+    let mut d = Cmds { b: &mut m.cmds, n: 0 };
+    d.req(5, 0, name.as_bytes(), 0, &[], &mut m.reply);
+    matches!(d.file_wait(&mut m.reply), Some(1..)).then(|| m.cmds[0])
+}
+
+/// Riscrive il file `h` con `b`.
+fn write(m: &mut Mail, h: u8, b: &[u8]) -> bool {
+    let mut off = 0;
+    for part in b.chunks(4000).chain(b.is_empty().then_some(&b[..0])) {
+        let mut d = Cmds { b: &mut m.cmds, n: 0 };
+        d.req(2, h, b"", off, part, &mut m.reply);
+        if d.file_wait(&mut m.reply).is_none() {
+            return false;
+        }
+        off += part.len() as u32;
+    }
+    true
+}
+
 struct Studio {
     sh: Shell,
     /// Area della finestra (pixel) e misura a cui si disegna (più piccola se l'area è grande).
@@ -147,6 +168,8 @@ struct Studio {
     declared: (bool, usize),
     /// Scuro e accento del sistema (`SYS_TEMA`).
     tema: (bool, u32),
+    /// Un gioco installato: si gioca e basta, senza editor.
+    lettore: bool,
 }
 
 impl Studio {
@@ -156,7 +179,7 @@ impl Studio {
         let mut sh = Shell::new(demo(0), 640, 400, RATE, 0);
         // Ogni passo di annulla è una copia del progetto: nel heap di 4 MB ne teniamo pochi.
         sh.set_undo(8);
-        Studio { sh, area: (0, 0), size: (640, 400), back: 0, h: 0, demo: 0, ms, us: 0, next: 0, dirty_since: None, declared: (false, 0), tema: (false, 0x2B_59_E8) }
+        Studio { sh, area: (0, 0), size: (640, 400), back: 0, h: 0, demo: 0, ms, us: 0, next: 0, dirty_since: None, declared: (false, 0), tema: (false, 0x2B_59_E8), lettore: false }
     }
 
     fn now(&mut self, m: &mut Mail) -> u64 {
@@ -172,10 +195,18 @@ impl Studio {
         let mut d = Cmds { b: &mut m.cmds, n: 0 };
         d.sys();
         d.menu(b"Gioco");
+        if self.lettore {
+            d.item(3, 0, b"F9", b"Ricomincia");
+            d.declare(&mut m.reply);
+            self.declared = (self.sh.playing(), self.demo);
+            return;
+        }
         d.item(1, 0, b"Ctrl+S", b"Salva");
         d.sep();
         d.item(2, 0, b"F5", b"Gioca da qui");
         d.item(3, 0, b"F9", b"Gioca dall'inizio");
+        d.sep();
+        d.item(4, 0, b"Ctrl+E", b"Esporta come app");
         d.menu(b"Esempi");
         for (i, t) in TITLES.iter().enumerate() {
             d.item(10 + i as u16, if i == self.demo { 2 } else { 0 }, if i == 0 { &b"Ctrl+O"[..] } else { &b""[..] }, t);
@@ -242,27 +273,55 @@ impl Studio {
         }
     }
 
+    /// Il gioco come app (`.hpk` di soli dati) in Documenti: doppio clic e si installa.
+    fn export(&mut self, m: &mut Mail) {
+        let p = &self.sh.ed.proj;
+        let nome = file_name(&p.game.title);
+        let nome = nome.trim_end_matches(".hgame");
+        // L'id: le lettere del titolo che il formato accetta, e un numero che distingue il resto.
+        let slug: String = nome.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        let n = nome.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        let manifest = alloc::format!("id = \"gioco.{slug}-{n:08x}\"\nname = \"{}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"gioco.hgame\"\n", nome.replace(['"', '\\', '#'], "'"));
+        let testo = haiku_studio::format::write(p);
+        // La coda firmata c'è per formato e non conta: un gioco di soli dati non ha autore da verificare
+        // (il seme di soli zeri però non è una chiave).
+        let esito = haiku_pkg::pack(&manifest, &[("gioco.hgame", testo.as_bytes(), 0)], &[1; 32], &[0; 64]).ok().and_then(|b| {
+            let h = create(m, &alloc::format!("{nome}.hpk"))?;
+            write(m, h, &b).then_some(())
+        });
+        self.sh.saved(match esito {
+            Some(()) => alloc::format!("Esportato in Documenti: {nome}.hpk"),
+            None => "Non esportato: il disco non risponde o il gioco è troppo grande.".into(),
+        });
+    }
+
+    /// Il gioco di un'app installata, dalla sua cartella.
+    fn installato(&mut self, m: &mut Mail) {
+        let mut v = Vec::new();
+        loop {
+            let mut d = Cmds { b: &mut m.cmds, n: 0 };
+            d.req(1, 0, b"gioco.hgame", v.len() as u32, &[], &mut m.reply);
+            let Some(n) = d.file_wait(&mut m.reply) else { return };
+            v.extend_from_slice(&m.cmds[..n]);
+            if n < 4000 {
+                break;
+            }
+        }
+        let Some(p) = String::from_utf8(v).ok().and_then(|t| hg::parse(&t).ok()).filter(|p| !p.maps.is_empty()) else { return };
+        self.sh.load(p);
+        self.lettore = true;
+        self.sh.key(EdKey::F(9));
+    }
+
     /// Scrive il gioco: al primo salvataggio senza file ne crea uno nuovo in Documenti.
     fn save(&mut self, m: &mut Mail, text: &str) -> bool {
         if self.h == 0 {
-            let name = file_name(&self.sh.ed.proj.game.title);
-            let mut d = Cmds { b: &mut m.cmds, n: 0 };
-            d.req(5, 0, name.as_bytes(), 0, &[], &mut m.reply);
-            match d.file_wait(&mut m.reply) {
-                Some(1..) => self.h = m.cmds[0],
-                _ => return false,
+            match create(m, &file_name(&self.sh.ed.proj.game.title)) {
+                Some(h) => self.h = h,
+                None => return false,
             }
         }
-        let mut off = 0;
-        for part in text.as_bytes().chunks(4000).chain(text.is_empty().then_some(&b""[..])) {
-            let mut d = Cmds { b: &mut m.cmds, n: 0 };
-            d.req(2, self.h, b"", off, part, &mut m.reply);
-            if d.file_wait(&mut m.reply).is_none() {
-                return false;
-            }
-            off += part.len() as u32;
-        }
-        true
+        write(m, self.h, text.as_bytes())
     }
 
     /// Un messaggio o un tasto dalla scrivania.
@@ -291,6 +350,10 @@ impl Studio {
                 1 => self.sh.key(EdKey::Ctrl('s')),
                 2 => self.sh.key(EdKey::F(5)),
                 3 => self.sh.key(EdKey::F(9)),
+                4 => {
+                    self.export(m);
+                    Out::None
+                }
                 i @ 10..=13 => {
                     self.example(i as usize - 10);
                     Out::None
@@ -300,6 +363,10 @@ impl Studio {
             self.out(m, o);
         } else if k & 0xF000_0000 != K_FILE {
             let Some(e) = edkey(k) else { return };
+            if e == EdKey::Ctrl('e') && !self.sh.playing() {
+                self.export(m);
+                return;
+            }
             if e == EdKey::Ctrl('o') && !self.sh.playing() {
                 self.example((self.demo + 1) % DEMOS.len());
                 return;
@@ -342,12 +409,16 @@ extern "C" fn run() -> ! {
     let m = unsafe { &mut *addr_of_mut!(MAIL) };
     call(&WANT, &mut m.reply);
     let mut s = Studio::new(m);
+    s.installato(m);
     s.declare(m);
     loop {
         while let Some(k) = next_key(&mut m.reply) {
             s.key(m, k);
         }
         let now = s.now(m);
+        if s.lettore && !s.sh.playing() {
+            s.sh.key(EdKey::F(9));
+        }
         if s.declared != (s.sh.playing(), s.demo) {
             s.declare(m);
         }

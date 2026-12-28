@@ -471,8 +471,12 @@ impl App {
     fn delete(&mut self, out: &mut Out) {
         let Some((p, id, _)) = self.mark.take() else { return };
         self.sel = None;
-        let tail = self.doc.as_ref().and_then(|d| d.remove(p, id));
-        self.apply(out, tail);
+        // Il file si riscrive intero; Annulla rimette quello di prima.
+        let Some((new, old)) = self.doc.as_ref().and_then(|d| Some((d.remove(p, id)?, d.data().to_vec()))) else { return };
+        if self.write(out, 0, &new) {
+            self.undo.push(Undo::Back(old));
+            self.reload(new);
+        }
     }
 
     fn fields(&mut self, p: usize) -> &[Field] {
