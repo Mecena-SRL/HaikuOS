@@ -694,3 +694,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12: `apps/flipper` (nuova): `games/pinball` in finestra (disegno di `screen.rs`, ora anche senza std); suoni per flipper e avventura.
 - 28/12: `apps/taverna` (nuova): `games/gwent` in finestra; la partita ora sta in `games/gwent/src/ui.rs`, comune a PC e app.
 - 2026-12-28 Moviola, «Da decidere» come configuratore: `moviola-studio-pagina.js` (`COME` domanda → gesto, `ADESSO` la risposta di oggi, `mostra(nome, riga, dice)`), 32 gesti per risposta `voce:numero` in `moviola-mostra.js` (`RISPO`, `chiede1`, `altraApp`).
+- 2026-12-28 File di sistema: crate `sistema/` (`grande!`, `lista.txt`, pacco `HPAK`), `x86/kernel/src/pacco.rs`, `__pak` in linker.ld, coda `PAKT` in loader.asm/build.sh/mkiso.sh; `web::font::Family::files` dà il file con una funzione; disco di prova: `FS_LBA` 221184 (docs/file-di-sistema.md).

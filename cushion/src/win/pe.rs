@@ -6,14 +6,22 @@ use super::*;
 
 /// La libreria C di Windows, scritta da noi: gira nel programma, non nel sistema.
 #[cfg(target_arch = "x86_64")]
-static HCRT: &[u8] = include_bytes!("../../../apps/bin/hcrt-x86_64.dll");
+fn hcrt() -> &'static [u8] {
+    haiku_sistema::grande!("../../../apps/bin/hcrt-x86_64.dll")
+}
 /// Finestre e disegno, anche questi nostri (`apps/huser`).
 #[cfg(target_arch = "x86_64")]
-static HUSER: &[u8] = include_bytes!("../../../apps/bin/huser-x86_64.dll");
+fn huser() -> &'static [u8] {
+    haiku_sistema::grande!("../../../apps/bin/huser-x86_64.dll")
+}
 #[cfg(not(target_arch = "x86_64"))]
-static HCRT: &[u8] = &[];
+fn hcrt() -> &'static [u8] {
+    &[]
+}
 #[cfg(not(target_arch = "x86_64"))]
-static HUSER: &[u8] = &[];
+fn huser() -> &'static [u8] {
+    &[]
+}
 /// Tetti: librerie che un programma può portarsi dietro, quante una dentro l'altra, funzioni collegate in tutto, sezioni
 /// (le stesse di Windows). Il file lo scrive chiunque, e qui lavora il sistema.
 pub(crate) const MODULES: usize = 1024;
@@ -68,7 +76,7 @@ fn is_gui(dll: &str) -> bool {
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
 fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
-    if is_crt(dll) { Some(("hcrt.dll", HCRT)) } else if is_gui(dll) { Some(("huser.dll", HUSER)) } else { None }
+    if is_crt(dll) { Some(("hcrt.dll", hcrt())) } else if is_gui(dll) { Some(("huser.dll", huser())) } else { None }
 }
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
