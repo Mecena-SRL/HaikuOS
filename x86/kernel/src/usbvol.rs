@@ -56,12 +56,21 @@ struct Part {
     rw: bool,
     /// In attesa: da dove, e i byte.
     coda: (u64, Vec<u8>),
+    /// Letti in anticipo: da dove, e i byte. Un formato chiede un cluster per volta, anche da 512 byte.
+    letti: (u64, Vec<u8>),
+    /// Dove finiva l'ultima lettura: chi continua da lì legge in fila.
+    fine: u64,
 }
 
-/// Quanto aspetta al massimo in `Part::coda`.
+/// Quanto aspetta al massimo in `Part::coda`, e quanto si legge in anticipo.
 const CODA: usize = 1 << 20;
+const ANTICIPO: usize = 256 << 10;
 
 impl Part {
+    fn new(src: Src, at: u64, len: u64, rw: bool) -> Part {
+        Part { src, at, len, rw, coda: (0, Vec::new()), letti: (0, Vec::new()), fine: u64::MAX }
+    }
+
     /// I settori interi intorno a `off..off + n`: il primo, i byte prima di `off`, e lo spazio per tutti.
     fn intorno(&self, off: u64, n: usize) -> (u64, usize, Vec<u8>) {
         let (ss, at) = (self.src.sector as u64, self.at + off);
@@ -102,9 +111,23 @@ impl haiku_vol::Disk for Part {
         if off < self.coda.0 + self.coda.1.len() as u64 && self.coda.0 < off + buf.len() as u64 {
             self.spingi()?;
         }
-        let (first, k, mut all) = self.intorno(off, buf.len());
-        Blocks::read(&mut self.src, first, &mut all).map_err(|_| haiku_vol::Error::Io)?;
-        buf.copy_from_slice(&all[k..k + buf.len()]);
+        let fine = off + buf.len() as u64;
+        let fila = core::mem::replace(&mut self.fine, fine) == off;
+        if off < self.letti.0 || fine > self.letti.0 + self.letti.1.len() as u64 {
+            // In coda può esserci qualcosa oltre `fine`: in anticipo si legge solo se è vuota.
+            let n = if fila && self.coda.1.is_empty() { (ANTICIPO as u64).min(self.len - off).max(buf.len() as u64) as usize } else { buf.len() };
+            self.letti.1 = Vec::new(); // se la lettura fallisce non vale più
+            let (first, k, mut all) = self.intorno(off, n);
+            Blocks::read(&mut self.src, first, &mut all).map_err(|_| haiku_vol::Error::Io)?;
+            if n == buf.len() {
+                buf.copy_from_slice(&all[k..k + n]);
+                return Ok(());
+            }
+            all.drain(..k);
+            self.letti = (off, all);
+        }
+        let k = (off - self.letti.0) as usize;
+        buf.copy_from_slice(&self.letti.1[k..k + buf.len()]);
         Ok(())
     }
     fn write(&mut self, off: u64, data: &[u8]) -> Result<(), haiku_vol::Error> {
@@ -118,6 +141,7 @@ impl haiku_vol::Disk for Part {
             self.spingi()?;
             self.coda.0 = off;
         }
+        self.letti.1 = Vec::new();
         self.coda.1.extend_from_slice(data);
         Ok(())
     }
@@ -414,7 +438,7 @@ impl Usb {
     fn open_slot(&self, k: usize, rw: bool) -> Option<Box<dyn Vfs>> {
         let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
         let (at, len) = (self.vols[k].at, self.vols[k].len);
-        open_volume(&|| Part { src: Src { id, sector, sectors }, at, len, rw, coda: (0, Vec::new()) })
+        open_volume(&|| Part::new(Src { id, sector, sectors }, at, len, rw))
     }
 
     fn view(&mut self, k: usize) -> Option<&mut Box<dyn Vfs>> {
@@ -487,7 +511,7 @@ impl Usb {
     fn other_volumes(&mut self, fs: &mut Fs, now: u32) {
         let (id, sector, sectors) = (self.disk.blocks.id, self.disk.blocks.sector, self.disk.blocks.sectors);
         for (at, len) in parts(&mut self.disk).unwrap_or_default() {
-            let part = || Part { src: Src { id, sector, sectors }, at, len, rw: false, coda: (0, Vec::new()) };
+            let part = || Part::new(Src { id, sector, sectors }, at, len, false);
             let Some(mut v) = open_other(&part) else { continue };
             let Ok(info) = v.info() else { continue };
             let label = if info.label.is_empty() { info.kind } else { &info.label };
