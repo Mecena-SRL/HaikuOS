@@ -103,8 +103,9 @@ limite di memoria conta una volta sola le pagine in comune fra i processi (`Sess
 girano nessuno tocca tabelle, file o memoria, quindi il resto del cuscinetto non ha serrature. Chi si è fermato fuori turno tiene da parte il
 motivo coi suoi registri; se nel frattempo i registri cambiano (un segnale) si butta, e l'istruzione si ferma di nuovo da sola. I core sono
 quelli della squadra del sistema (`smp::POOL`); la CPU ci entra dalla stessa finestra, con dati e stack uno per core (`kpti::entry`). Prova:
-`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: pista
-pronta in meno di 3 minuti invece di quasi 5. I core lavorano per il gioco tre quarti del tempo.
+`apps/linux/coro.s`; all'avvio il kernel scrive quante volte va più veloce (2,5 su 4 core in QEMU). SuperTuxKart, a 640×480 in QEMU: un
+disegno ogni 10 secondi invece di 26, pista pronta in meno di 3 minuti invece di 4. I core lavorano per il gioco tre quarti del tempo. Per
+giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore è finto e disegna tutto lui.
 
 **Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
 i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
