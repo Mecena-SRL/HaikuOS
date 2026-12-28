@@ -51,6 +51,8 @@ pub enum AppIcon {
     /// Diapason (la forchetta che dà il La, su glicine).
     Diapason,
     Archivi,
+    /// Proiettore: lo schermo acceso col fascio di luce.
+    Proiettore,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -208,6 +210,8 @@ pub enum Sym {
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
     Mouse, Pad, Cuffie,
+    /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
+    Passaggio,
 }
 
 pub struct Icons {
@@ -359,7 +363,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋◌β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘▤◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■⍜⌗∩⋈";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -534,6 +538,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
             }
+            AppIcon::Proiettore => {
+                // Lo schermo con «avvia», sul blu della sala.
+                let r = plate(&mut p, n, LAGO);
+                rr(&mut p, r, 16, 24, 68, 44, 6, white);
+                shape(&mut p, r, &[Seg::M(43.0, 34.0), Seg::L(61.0, 46.0), Seg::L(43.0, 58.0), Seg::Z], rgb(LAGO));
+                rr(&mut p, r, 34, 75, 32, 5, 2, rgba(ink, 150));
+            }
             AppIcon::Archivi => {
                 // La scatola col coperchio e la linguetta.
                 let r = plate(&mut p, n, SABBIA);
@@ -607,7 +618,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                         let m = n * 8 / 100;
                         let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
                         p.shadow(r, r.w * 26 / 100, (n / 28).max(1), n / 56, rgba(0, 55));
-                        p.image(&b, r, r.w * 26 / 100);
+                        // Una sagoma, che non arriva vicino agli angoli, sta su una tessera di carta.
+                        let c = |x: i32, y: i32| b.px[(b.h * y / 100 * b.w + b.w * x / 100) as usize] >> 24 > 200;
+                        let sagoma = [(12, 12), (87, 12), (12, 87), (87, 87)].iter().any(|&(x, y)| !c(x, y));
+                        if sagoma {
+                            p.rrect(r, r.w * 26 / 100, rgb(0xFFFFFF));
+                        }
+                        p.image(&b, if sagoma { r.inset(r.w / 12) } else { r }, if sagoma { 0 } else { r.w * 26 / 100 });
                     }
                     None => {
                         plate(&mut p, n, pigmento(crate::pacchetti::nome(k), dark));
@@ -848,6 +865,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Mouse => "mouse",
         Sym::Pad => "pad",
         Sym::Cuffie => "cuffie",
+        Sym::Passaggio => "passaggio",
         Sym::Battery => "batteria",
         Sym::Moon => "luna",
         Sym::Sun => "sole",
@@ -1059,7 +1077,7 @@ mod tests {
 
     #[test]
     fn un_glifo_per_segno() {
-        assert_eq!(GLIFI.chars().count(), Sym::Cuffie as usize + 1);
+        assert_eq!(GLIFI.chars().count(), Sym::Passaggio as usize + 1);
     }
 
     #[test]

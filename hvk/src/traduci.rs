@@ -62,6 +62,9 @@ pub trait Mondo<'a> {
     fn zero(&self, _: &'a Writer) -> Option<U<'a>> {
         None
     }
+    /// Un programma di geometria ha finito un vertice di quella fila, coi valori che [`Programma::escono`] ha adesso; o una striscia.
+    fn emette(&self, _: &'a Writer, _: u32, _: &[U<'a>]) {}
+    fn finisce(&self, _: u32) {}
 }
 
 /// Un posto dentro al pixel.
@@ -649,10 +652,10 @@ impl<'a, 'p> Giro<'a, 'p> {
         self.chiudi(c);
         Ok(arriva)
     }
-    /// Si va dall'inizio alla fine senza cicli, salti, funzioni chiamate o fili che si aspettano.
+    /// Si va dall'inizio alla fine senza cicli, salti, funzioni chiamate, vertici creati o fili che si aspettano.
     fn dritti(&self, nodi: &[Nodo]) -> bool {
         nodi.iter().all(|n| match n {
-            Nodo::Blocco(b) => self.blocchi()[*b].istr.iter().all(|x| !matches!(x.op, 57 | 224)),
+            Nodo::Blocco(b) => self.blocchi()[*b].istr.iter().all(|x| !matches!(x.op, 57 | 218..=221 | 224)),
             Nodo::Arco(..) => true,
             Nodo::Se { si, no, .. } => self.dritti(si) && self.dritti(no),
             _ => false,

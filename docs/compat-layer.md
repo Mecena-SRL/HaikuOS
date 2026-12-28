@@ -64,6 +64,15 @@ per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ub
 **Programmi grandi:** un `.deb` che aperto supera 256 MB passa in fila, senza tenerlo (`scorri`); di un AppImage i file sopra 1 MB si
 riprendono quando si scrive l'app (`Disco::file`). In memoria resta il file scaricato: per 0 A.D. (3,5 GB aperto) servono 1,8 GB liberi.
 
+**Programmi Java e script** (28/12, `apps/officina/src/script.rs`): `.jar`, `.py`, `.sh`, `.pl`, `.rb` e `.tcl` partono con un doppio clic, `.lua` e `.php`
+con «Apri con» (di solito sono pezzi di altro). Diventano un'app con dentro il file, chi lo esegue e quello che nomina. **Java:** la versione dei
+tempi in cui è stato scritto (dal numero nelle sue classi: 8, 11, 17, 21 o 25), JavaFX se la usa, i certificati nel formato di Java; un `.jar` senza
+`Main-Class` è una libreria, e lo si dice. **Python:** ogni `import` che non è della lingua diventa il suo pacchetto di Ubuntu (`PACCHETTI` dove il
+nome cambia); da PyPI niente, perché dal nome di un `import` non si sa di chi è il pacchetto. **Shell:** i comandi che chiama, col loro pacchetto. Uno
+script che non scarica e non scrive nelle cartelle di tutti non è un installer: parte e basta. Se l'installer poi non ha installato niente, idem.
+Provati sul banco: PlantUML, il visore di PDFBox, CFR, una finestra JavaFX 11, tkinter con numpy e PIL, GTK 4, pygame, zenity, bash, Perl, Ruby.
+**Mancano:** `.bat` e `.cmd` (vogliono `cmd.exe`), Python 2, i file che uno script cerca accanto a sé.
+
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
 quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
@@ -110,6 +119,22 @@ giocare davvero serve un PC vero o una scheda grafica nostra: qui il processore 
 **Steam nel sistema completo** (28/12, QEMU senza KVM): si installa (698 MB, 8 minuti), si apre e in circa 3 minuti mostra «Accedi a Steam»;
 i campi accettano la tastiera. L'accesso vero e i giochi li può provare solo chi ha un account. Trappola: QEMU 8.2.2 sbaglia `vpgatherdd`
 con l'indice in `ymm4` (lo prende per «nessun indice») e il disegno di Chromium cade: per le app Chromium usare `-cpu max,-avx2`.
+
+**Programmi a 32 bit (i386)** (28/12, `cushion/src/compat.rs`). Il processore li esegue da sé, senza traduttori. Una richiesta `int 0x80` prende il
+numero che ha a 64 bit (`TO64`) e passa dallo stesso codice; le poche strutture di misura diversa si rifanno larghe su un «tavolo» fuori dalla
+portata del programma (`Mem::lay`) e poi si ristringono. Girano nel banco shell, coreutils, Python, Perl e gcc a 32 bit (che compila e avvia i suoi programmi);
+nel kernel, a ogni avvio, `apps/linux/vecchio.s`. Tutta la memoria sta sotto i 4 GB, con un muro in cima; un programma che non
+dice niente della pila (quelli prima del 2004) può eseguire i dati, come su Linux. **Installa** prende i `.deb` i386 e, dal Terminale,
+`apt install nome:i386`: le librerie a 32 bit sono quelle di Ubuntu 24.04 o, se una non c'è più, tutte quelle di Ubuntu 18.04 (l'ultima
+completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage, `.rpm` e `.sh` a 32 bit, `modify_ldt` (thread delle glibc antiche),
+l'orologio senza fermarsi (vDSO), `clone3`.
+
+La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:
+- `cpu.regs[CS] == CODE32` (0x23) è il modo a 32 bit, ogni altro valore quello a 64. Il programma lo cambia da sé, nello stesso thread, con un salto
+  lontano fra 0x23 e 0x33; a ogni fermata si legge lì in quale stava. Trappola: QEMU 8.2 con SMAP (`-cpu max`) sbaglia la chiamata lontana
+  (`call 0x33:…`, scrive sulla pila coi permessi del kernel) e il programma gira a vuoto; il salto (`jmp 0x33:…`) va bene, e i PC veri entrambi.
+- `cpu.tls` ha tre segmenti del thread (selettori 0x63, 0x6B, 0x73; si fanno con `segment`), `cpu.seg` i selettori di FS e GS. Con 0 vale la base
+  a 64 bit (`cpu.fs`, `cpu.gs`): FS a 32 bit e GS a 64 stanno insieme. `Cpu::tidy` toglie quello che la CPU non potrebbe caricare.
 
 **Dal Terminale con altre parole.** `nome parole…` di un'app con le finestre (Linux, Windows, Mac) le dà al programma come sono scritte
 (`msedge https://…`, `vlc --fullscreen film.mp4`); quelle che sono un file diventano il suo percorso, e il programma lo può aprire
@@ -189,7 +214,8 @@ sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostr
 ed Edge: senza il disegnatore 3D di riserva, che Edge aspetta per sempre).
 - **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
   posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
-- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. La memoria piccola (fino a 1 KB, `apps/hcrt/src/heap.rs`)
+  e i cambi di alfabeto li fa `hcrt`: avviandosi WinMerge e WinRAR si fermano da noi un decimo di prima. L'ora viene dal contatore della CPU, coi numeri che
   `Win::tick` lascia nella pagina che Windows mostra a tutti.
 - **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
   com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
@@ -230,6 +256,16 @@ file o che scaricano il programma, e i valori del registro che il programma si a
 l'**officina** (§0), che gira nel layer con la memoria delle app e scrive il pacchetto a pezzi sul disco: stesso lettore (`scarta/`), stesso
 risultato (`scarta/src/app.rs`). È lei anche quando in Installa si incolla l'indirizzo `https` di un `.exe`, di un `.msi` o di uno `.zip`:
 lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup (51 MB) e Chrome (717 MB) ed Edge dai loro link.
+
+**WhatsApp** (`apps/officina/src/sito.rs`). Su Windows è web.whatsapp.com dentro Edge, e qui è uguale: in Installa o con `apt install` si scrive
+`whatsapp`, l'officina chiede al sito nome e icona, prende l'Edge di adesso da Microsoft (impronta controllata) e fa un `.hwin` con la chiave
+`site` ([package-format.md](package-format.md) §3): parte da solo su quel sito, senza indirizzi né schede, con la sua casa e i suoi permessi. Chi ha
+già Edge non occupa il posto due volte: i pezzi uguali Kintsugi li tiene una volta sola.
+
+**File scaricati e allegati.** «Scegli file» Edge lo chiede da un altro suo processo, senza finestre: la domanda compare su quella che si vede e la
+risposta torna a lui (`Screen::asker`). Quello che Chrome, Edge e WhatsApp finiscono di scaricare va in Download della persona (`Run::scarica`), con un
+nome libero; oltre 32 MB resta fra i file del programma. Un documento che un programma vuole aprire (`ShellExecute`) lo apre la scrivania con la sua
+app, dopo un sì, e solo se è della persona (`Run::vero`). La rete ha solo TCP e i nomi: HTTP/3 e le chiamate (UDP) no, e chi li prova passa ad altro.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
@@ -331,6 +367,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
 | Microsoft Edge 159 in italiano (quello ufficiale, dal suo `.msi`, 296 MB) | pagina iniziale con immagine, preferiti, schede nella barra nostra, indirizzo scritto a mano, una voce di Wikipedia dalla rete vera. Nel kernel in QEMU, con 8 GB: installato dal link ufficiale con `apt install` in circa 18 minuti, la pagina iniziale e la stessa voce di Wikipedia, aperta con `msedge it.wikipedia.org/wiki/Haiku` (3-4 minuti: l'emulatore è lento, ed Edge ogni tanto avvisa che la pagina non risponde). Non provati: Copilot, accesso a un account, video, suono, file scaricati, le app fatte con WebView2 |
+| WhatsApp (web.whatsapp.com dentro Edge 159) | solo sul banco di prova: installato scrivendo `whatsapp`, dalla rete vera, e aperto fino al codice da inquadrare; nessun telefono collegato, quindi le chat non le abbiamo viste. In una pagina di prova nostra: file scelti, trascinati e scaricati, copia e incolla di testo. Mancano microfono, telecamera e chiamate; le notifiche non sono provate |
 | VLC 3.0.24 (quello ufficiale, dal suo `.msi`) | un video e una canzone, col suono a tempo; schermo intero, menu col tasto destro, scelta dei file, preferenze; in italiano. I video li disegna il processore. Nel kernel in QEMU: installato, aperto, un video scelto con «Apri file» (a scatti: l'emulatore è lento) |
 | WinRAR 7.23 in italiano (quello ufficiale, dal suo setup) | archivio RAR e ZIP creati e riaperti, uno ZIP fatto altrove, «Estrai in» con l'albero delle cartelle, parola chiave (quella sbagliata è rifiutata), vedere un file e cercarci dentro, Assistente, configurazione; dal Terminale anche `Rar.exe`. L'avviso della versione di prova è una pagina web: per ora la sua finestra esce bianca, col solo «Ok». Nel kernel in QEMU: installato, aperto, un archivio creato |
 | LibreOffice 26.8.3 in italiano (quello ufficiale, dal suo `.msi`, 376 MB) | Writer: un documento scritto, salvato in `.odt`, riaperto, copia e incolla, esportato in PDF; Calc: numeri e una somma; Impress: una presentazione nuova. I suoi 127 caratteri per i documenti, il correttore, l'aiuto. La prima volta si riavvia da sé, come su Windows, e chiede la rete per cercare aggiornamenti: si può dire di no. Nel kernel in QEMU, con 6 GB: installato dal link ufficiale con `apt install` in circa 9 minuti, una lettera scritta e salvata. Non provati: Base, Draw, stampa, macro, oggetti di altri programmi in un documento |
@@ -340,8 +377,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede}.c`. **Mancano** la stampa, l'area di notifica
-e aprire file con altre app.
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede,sito}.c`. **Manca** l'area di notifica.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari e le figure di un trascinamento;
 di `RichEdit` i colori e i caratteri diversi nello stesso testo. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
 `finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, `SUONO=file.wav` salva quello che si sente, `RETE=porta` manda le pagine `http` a un server di prova su questo computer), `x86/scripts/test-hpk.sh` nel kernel.
@@ -397,9 +433,9 @@ Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel ke
 
 **Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
 impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
-32 bit e Proton (i giochi Windows).
+32 bit (il sistema li esegue, vanno ancora presi con le librerie di Steam) e Proton (i giochi Windows).
 
-**Cosa non parte:** i programmi a 32 bit; Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
+**Cosa non parte:** Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
 Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
@@ -546,6 +582,9 @@ Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno n
   DOS Defender vuole il joystick; i programmi DJGPP (FancyMines, Bolitaire) vogliono il DPMI.
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
+- **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
+  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt
+  premuti da soli, mouse, joystick.
 - **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
 
 ## 1. Proposta raccomandata

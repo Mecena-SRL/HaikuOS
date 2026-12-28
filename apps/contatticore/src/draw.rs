@@ -413,6 +413,7 @@ impl Rubrica {
             item(o, 2, none, "Invio", "Modifica");
             item(o, 5, none, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             item(o, 3, none, "Canc", "Elimina");
+            item(o, 18, none, "", "Togli la foto");
             let (nophone, nomail) = (self.cur().is_none_or(|c| c.phones.is_empty()) as u8, self.cur().is_none_or(|c| c.emails.is_empty()) as u8);
             item(o, 20, nophone, "Ctrl Invio", "Chiama");
             item(o, 21, nophone, "", "Scrivi un messaggio");

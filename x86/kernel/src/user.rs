@@ -634,22 +634,38 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
 
 /// La scrivania fuori dal kernel: un thread in ring 3 nello slot 0, da `rip` con lo stack a `rsp`.
 /// Torna solo se si guasta.
+#[cfg(feature = "scrivania-fuori")]
 pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
     // SAFETY: lo slot 0 non è di nessuna app: stack del kernel e tabelle sono solo suoi.
+    unsafe {
+        DESK_CR3 = cr3;
+        let top = arma_scrivania();
+        let r = user_enter(rip, rsp, arg, top, 0x202);
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        r
+    }
+}
+
+#[cfg(feature = "scrivania-fuori")]
+static mut DESK_CR3: u64 = 0;
+
+/// Stack del kernel e tabelle della scrivania: alla partenza, e dopo ogni chiamata che può aver
+/// eseguito un turno di un'app su questo core (`run_slice` cambia entrambi).
+#[cfg(feature = "scrivania-fuori")]
+pub fn arma_scrivania() -> u64 {
+    // SAFETY: core di avvio; lo slot 0 è solo della scrivania.
     unsafe {
         let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = 0;
         *((top - 24) as *mut u64) = 0;
         *((top - 32) as *mut u64) = if crate::kpti::on() {
-            crate::kpti::arm(top - 32, cr3)
+            crate::kpti::arm(top - 32, DESK_CR3)
         } else {
             idt::set_rsp0(top - 32);
-            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            asm!("mov cr3, {}", in(reg) DESK_CR3, options(nostack));
             0
         };
-        let r = user_enter(rip, rsp, arg, top, 0x202);
-        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
-        r
+        top
     }
 }
 
@@ -1154,6 +1170,8 @@ static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 2] = [
     || haiku_sistema::grande!("../../../apps/bin/flipper-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/dos-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/proiettore-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto; l'anteprima
 /// rapida è il programma dei PDF.

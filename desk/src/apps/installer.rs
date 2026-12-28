@@ -134,6 +134,13 @@ impl Installer {
             }
             return s;
         }
+        s.pacchetto(fs);
+        s
+    }
+
+    /// La scheda del pacchetto in `bytes`: chi è, cosa chiede, cosa c'è già.
+    fn pacchetto(&mut self, fs: &Fs) {
+        let (file, s) = (self.file, self);
         match pacchetti::verifica(&s.bytes).and_then(|a| file.map_or(Ok(()), |f| pacchetti::est_ok(&fs.node(f).name, &a)).map(|_| a)) {
             Ok(a) => {
                 s.asks = a.caps & !Caps::FREE.bits();
@@ -152,7 +159,6 @@ impl Installer {
             }
             Err(e) => (s.step, s.msg) = (Step::Errore, e.into()),
         }
-        s
     }
 
     fn scelte(&self, chiave: &str) {
@@ -189,6 +195,18 @@ impl Installer {
     /// L'officina va avanti. Vero se c'è qualcosa di nuovo.
     fn prepara(&mut self, cx: &mut Ctx) -> bool {
         if core::mem::take(&mut self.parti) {
+            // Il link di un sito qualsiasi (non di un progetto o di un programma): diventa un'app.
+            let t = self.nome.text.trim();
+            if self.file.is_none() && crate::sito::indirizzo(t) && !crate::officina::link(t) {
+                match crate::sito::pacco(t) {
+                    Ok(b) => {
+                        (self.bytes, self.step, self.shown, self.armed) = (b, Step::Scheda, None, false);
+                        self.pacchetto(cx.fs);
+                    }
+                    Err(e) => self.fermo(e.into()),
+                }
+                return true;
+            }
             let cosa = self.file.map_or(self.nome.text.trim().into(), |f| cx.fs.node(f).name.clone());
             match Officina::nuova(cx.fs, &cosa, self.file) {
                 Ok(o) => self.officina = Some(o),
@@ -282,7 +300,7 @@ impl Installer {
         let mut y = r.y + 32 + k;
         let titolo = match &scheda {
             Some(s) => s.nome.clone(),
-            None if self.step == Step::Cerca => tr("Un programma per Linux, Windows o Mac").into(),
+            None if self.step == Step::Cerca => tr("Un programma o un sito").into(),
             None => self.file.filter(|&f| cx.fs.exists(f)).map_or(self.nome.text.trim(), |f| &cx.fs.node(f).name).into(),
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
@@ -294,7 +312,7 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu o di Flathub, o incolla il link di un progetto GitHub o di un programma per Windows o Mac. Diventa un'app in un file solo."), th.text2) + 12;
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu o di Flathub, «whatsapp», o incolla il link di un sito, di un progetto GitHub o di un programma per Windows o Mac. Diventa un'app in un file solo."), th.text2) + 12;
                 self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
@@ -309,7 +327,7 @@ impl Installer {
             }
             _ => {
                 let Some(s) = scheda else { return };
-                y = righe(p, y, &s.cosa, th.text2) + 12;
+                y = righe(p, y, tr(&s.cosa), th.text2) + 12;
                 let (di_chi, sotto, col) = if self.file.is_some() {
                     (tr("Il pacchetto viene da te"), tr("Installalo solo se ti fidi di chi te l'ha dato"), th.seal)
                 } else if s.da == "flathub.org" {
@@ -515,6 +533,9 @@ impl App for Installer {
             // Nessuno l'ha firmato per noi: lo garantisce solo chi l'ha dato alla persona.
             let t = tr(if self.prima.is_some() { "Prende il posto, i file e i permessi di quella che hai" } else { "Il programma viene da te" });
             rows.push((Sym::User, th.seal, t, tr("Installa solo se ti fidi di chi te l'ha dato")));
+        } else if let Some(u) = &a.site {
+            // Il nome lo sceglie il sito: si mostra da dove viene davvero.
+            rows.push((Sym::User, th.seal, crate::sito::host(u), tr("Installa solo se è il sito che volevi")));
         } else if a.dev == [0; 32] {
             // Un gioco di soli dati (Haiku Studio): non c'è un autore da riconoscere.
             rows.push((Sym::User, th.seal, tr("Nessun autore verificato"), tr("Installa solo se ti fidi di chi te l'ha dato")));
@@ -530,6 +551,8 @@ impl App for Installer {
                 rows.push((Sym::Folder, th.accent, tr(if self.aperto { "Il programma di installazione non viene eseguito" } else { "Dentro c'è tutta la sua cartella" }), c.as_str()));
             }
             rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
+        } else if a.site.is_some() {
+            rows.push((Sym::Shield, ok, tr("Si apre nel Browser, con cookie e dati suoi"), tr("Dentro non c'è nessun programma")));
         } else if a.dev == [0; 32] {
             rows.push((Sym::Shield, ok, tr("Dentro c'è solo un gioco, nella sua sandbox"), tr("Nessun programma: lo esegue Haiku Studio")));
         } else {
@@ -557,7 +580,8 @@ impl App for Installer {
         let main = tr(if self.gia.is_some() { "Apri" } else if self.prima.is_some() { "Aggiorna" } else { "Installa" });
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         self.bottone(p, th, mr, main);
-        if self.gia.is_none() {
+        // «Senza installare» vuole un file da aprire.
+        if self.gia.is_none() && self.file.is_some() {
             let w = (inner.w - 142).min(210);
             self.hits.button(p, th, Rect::new(mr.x - 12 - w, by, w, bh), tr("Apri senza installare"), false, APRI);
         }

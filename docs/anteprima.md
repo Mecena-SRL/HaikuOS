@@ -43,6 +43,14 @@ incolla nei campi e nella ricerca: la prima riga degli appunti, che il sistema b
 l'altro). Il file si riscrive con dentro solo quel che resta (`pages.rs`): una pagina tolta non si recupera da lì,
 si perdono sommario e segnalibri; Annulla rimette il file di prima. Non si trascinano le miniature.
 
+**Riduci il peso** (menu): le foto JPEG dentro il PDF si ricomprimono (lato lungo al più 1600, qualità 65) e il
+file si riscrive, se viene almeno il 10% più piccolo. Ctrl Z torna a prima finché la finestra è aperta. Le immagini
+di altri formati (scansioni in bianco e nero, PNG) restano come sono.
+
+**Password** (menu «Proteggi con password…»): il file si riscrive cifrato con AES-256 (revisione 6, lo aprono anche
+gli altri lettori). Il numero casuale lo dà il sistema (`File` op 27). Ctrl Z torna a prima finché la finestra è
+aperta. Un PDF protetto non si modifica e la password non si toglie da qui.
+
 **Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
 Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
@@ -56,6 +64,11 @@ finestra: `iso::RAPIDA`) e di Carta, Word, ODT e fogli di calcolo (come si stamp
 funzioni: `avvia(nome, byte)` fa girare il programma in sandbox, senza finestra, col solo file in lettura;
 `prendi` riporta un PNG o JPEG (al più 4 MB e 2048 punti di lato); `lascia` lo ferma. Aspetta 10 secondi.
 Per Linux la strada naturale sono i file `.thumbnailer` di freedesktop. Nessuno strato lo fa ancora.
+
+**Immagini** (`apps/anteprima`): menu Strumenti con Ritaglia (Ctrl K) e Disegna (Ctrl D, pennarello rosso),
+Invio o Ctrl S salva; «Salva più piccola» (lato lungo 1600) ed «Esporta come JPEG / PNG». L'originale non si tocca:
+il sistema (`desk/src/ritocca.rs`, `File` op 19) salva «nome (modificata)» in Immagini, con la data e l'EXIF.
+Mancano forme, frecce, testo, colori e correzione colore (quella sta in Foto).
 
 **Manca** (non fatto, in ordine di utilità): spostare quel che si è aggiunto, modificare un PDF protetto, campi
 su più righe, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima interna,

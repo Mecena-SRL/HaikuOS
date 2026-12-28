@@ -40,10 +40,10 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
+/// Pagine al massimo per un'app (codice, dati e stack): 128 MB, per i fotogrammi di Proiettore. x86-64 mette quante tabelle delle
 /// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
 /// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
-pub const MAX_SPACE: usize = 16384;
+pub const MAX_SPACE: usize = 32768;
 pub const MAX_CODE: usize = 1024;
 
 /// Pagine di codice e di dati di un eseguibile ELF PIE a base 0: codice dall'inizio, dati dalla
@@ -502,7 +502,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=61 => match crate::sandbox::first(page, len as usize) {
+                    1..=62 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);
