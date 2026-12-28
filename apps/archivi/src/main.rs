@@ -15,15 +15,17 @@ mod pila;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use haiku_arc::{Archivio, Crea, Errore, File};
 use kit::*;
 
 const K_SYS: u32 = 0x8000_0000;
 const SYS_WHEEL: u32 = 1 << 25;
-/// Quanto può essere grande un archivio da leggere, e un file che ne esce o che vi entra.
-const MAX_ARC: usize = 16 << 20;
+/// L'archivio si legge a pezzi, grande quanto si vuole; un file che ne esce o che vi entra no.
+const BLOCCO: usize = 64 << 10;
 const MAX_FILE: usize = 24 << 20;
 /// Tutto insieme quello che si può comprimere in una volta.
 const MAX_IN: usize = 12 << 20;
@@ -88,6 +90,9 @@ struct App {
     /// L'archivio dato (o il primo file da comprimere) e il suo nome.
     mano: u16,
     nome: String,
+    lungo: u64,
+    /// L'archivio sta su un volume in sola lettura: si estrae in Download.
+    lontano: bool,
     dati: haiku_arc::Dati,
     arc: Option<Archivio>,
     /// Cartella in vista, con `/` in fondo (vuota = la radice).
@@ -129,6 +134,72 @@ fn leggi(out: &mut Out, h: u16, max: usize) -> Option<Vec<u8>> {
     (n == 0 || misura(out, v.as_mut_ptr() as u64, n as u32) == Some(n)).then_some(v)
 }
 
+/// I byte `[at, at + cap)` del file `h` in `va` (op 22); con `cap` 0 risponde la misura.
+fn intervallo(out: &mut Out, h: u16, va: u64, cap: u32, at: u64) -> Option<usize> {
+    let mut p = [0; 20];
+    p[..8].copy_from_slice(&va.to_le_bytes());
+    p[8..12].copy_from_slice(&cap.to_le_bytes());
+    p[12..].copy_from_slice(&at.to_le_bytes());
+    chiedi(out, 22, h, "", 0, &p)
+}
+
+/// L'archivio sul file `h`, letto a pezzi: gli ultimi blocchi restano, così l'indice non costa una domanda a voce.
+struct Disco {
+    h: u16,
+    lungo: u64,
+    blocchi: RefCell<Vec<(u64, Vec<u8>)>>,
+}
+
+impl Disco {
+    fn chiedi(&self, at: u64, o: &mut [u8]) -> haiku_arc::Esito<()> {
+        // SAFETY: un solo thread; chi legge l'archivio non tiene nulla di `OUT` mentre lo fa (le richieste
+        // partono per forza dall'inizio della pagina dati).
+        let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+        if intervallo(out, self.h, o.as_mut_ptr() as u64, o.len() as u32, at) != Some(4) || u32::from_le_bytes([out.cmds[0], out.cmds[1], out.cmds[2], out.cmds[3]]) as usize != o.len() {
+            return Err(Errore::Rotto);
+        }
+        Ok(())
+    }
+}
+
+impl haiku_arc::Sorgente for Disco {
+    fn lungo(&self) -> u64 {
+        self.lungo
+    }
+    fn in_(&self, mut da: u64, o: &mut [u8]) -> haiku_arc::Esito<()> {
+        // Un pezzo grande (i byte di un file) va dritto a destinazione.
+        if o.len() >= BLOCCO {
+            return o.chunks_mut(4 << 20).try_for_each(|p| {
+                self.chiedi(da, p)?;
+                da += p.len() as u64;
+                Ok(())
+            });
+        }
+        let mut fatti = 0;
+        while fatti < o.len() {
+            let inizio = da - da % BLOCCO as u64;
+            let mut c = self.blocchi.borrow_mut();
+            let k = match c.iter().position(|b| b.0 == inizio) {
+                Some(k) => k,
+                None => {
+                    let mut b = alloc::vec![0; (self.lungo - inizio).min(BLOCCO as u64) as usize];
+                    self.chiedi(inizio, &mut b)?;
+                    if c.len() == 4 {
+                        c.remove(0);
+                    }
+                    c.push((inizio, b));
+                    c.len() - 1
+                }
+            };
+            let b = &c[k].1[(da - inizio) as usize..];
+            let n = b.len().min(o.len() - fatti);
+            o[fatti..fatti + n].copy_from_slice(&b[..n]);
+            (fatti, da) = (fatti + n, da + n as u64);
+        }
+        Ok(())
+    }
+}
+
 /// Scrive `dati` in `path` accanto al file `h` (op 18); torna il nome preso.
 fn scrivi(out: &mut Out, h: u16, path: &str, secondi: u64, dati: &[u8]) -> Option<String> {
     let mut p = [0; 12];
@@ -143,6 +214,7 @@ fn misura(n: u64) -> String {
     match n {
         0..=999 => format!("{n} B"),
         1000..=999_999 => format!("{} KB", n / 1000),
+        1_000_000_000.. => format!("{},{} GB", n / 1_000_000_000, n / 100_000_000 % 10),
         _ => format!("{},{} MB", n / 1_000_000, n / 100_000 % 10),
     }
 }
@@ -200,7 +272,7 @@ impl App {
         }
         let Some(prima) = cose.first() else { return };
         (self.mano, self.nome) = (h, prima.path.clone());
-        (self.arc, self.dati, self.cose) = (None, Vec::new().into(), Vec::new());
+        (self.arc, self.dati, self.cose) = (None, Rc::new(Vec::new()), Vec::new());
         self.righe.clear();
         self.dove.clear();
         self.password.clear();
@@ -208,12 +280,14 @@ impl App {
         (self.serve, self.scelta, self.giu) = (false, 0, 0);
         if cose.len() == 1 && !cose[0].cartella && archivio(&self.nome) {
             self.modo = Modo::Sfoglia;
-            match leggi(out, h, MAX_ARC) {
-                Some(d) => {
-                    self.dati = d.into();
+            match intervallo(out, h, 0, 0, 0) {
+                Some(9) => {
+                    let lungo = u64::from_le_bytes(out.cmds[..8].try_into().unwrap_or_default());
+                    (self.lungo, self.lontano) = (lungo, out.cmds[8] != 0);
+                    self.dati = Rc::new(Disco { h, lungo, blocchi: RefCell::new(Vec::new()) });
                     self.indice();
                 }
-                None => self.avviso = String::from("Troppo grande per la memoria di Archivi (16 MB)."),
+                _ => self.avviso = String::from("Non riesco a leggerlo."),
             }
         } else {
             self.modo = Modo::Comprimi;
@@ -370,7 +444,7 @@ impl App {
             }
         }
         let nome = if nuova.is_empty() { cima(&pre[self.dove.len().min(pre.len())..]) } else { nuova };
-        self.avviso = if fatti == quanti { format!("Estratto accanto all'archivio: {nome}") } else { format!("Estratti {fatti} di {quanti}.") };
+        self.avviso = if fatti == quanti { format!("Estratto {}: {nome}", if self.lontano { "in Download" } else { "accanto all'archivio" }) } else { format!("Estratti {fatti} di {quanti}.") };
     }
 
     /// Fa l'archivio nuovo accanto ai file scelti.
@@ -551,7 +625,7 @@ fn disegna(out: &mut Out, a: &App) {
     d.page(a.nome.as_bytes());
     let stato = match &a.arc {
         _ if !a.avviso.is_empty() => a.avviso.clone(),
-        Some(x) if a.modo == Modo::Sfoglia => format!("{} voci · {}", x.voci().len(), misura(a.dati.len() as u64)),
+        Some(x) if a.modo == Modo::Sfoglia => format!("{} voci · {}", x.voci().len(), misura(a.lungo)),
         _ => String::new(),
     };
     d.status(&stato.as_bytes()[..stato.len().min(200)]);
@@ -619,7 +693,9 @@ extern "C" fn vai() -> ! {
         modo: Modo::Vuoto,
         mano: 0,
         nome: String::new(),
-        dati: Vec::new().into(),
+        lungo: 0,
+        lontano: false,
+        dati: Rc::new(Vec::new()),
         arc: None,
         dove: String::new(),
         righe: Vec::new(),

@@ -1368,7 +1368,7 @@ impl Desk {
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
         let file = match file {
-            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta) => match self.locale(f) {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta | AppKind::Archivi) => match self.locale(f) {
                 None => return 0,
                 c => c,
             },
@@ -1511,6 +1511,11 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        // Un archivio su un volume si sfoglia dov'è, senza copiarlo.
+        if crate::apps::iso::ready() && self.fs.a_pezzi(f) && crate::archivi::archivio(&self.fs.node(f).name) {
+            self.open(AppKind::Archivi, Some(f));
+            return;
+        }
         let Some(f) = self.locale(f) else { return };
         // Un'app installata parte; dal Cestino no: prima si rimette a posto.
         if let Some(n) = crate::pacchetti::di(&self.fs, f) {
