@@ -1340,6 +1340,7 @@ impl Desk {
             AppKind::Ottone => Box::new(apps::iso::Iso::with_file(20, None)),
             AppKind::Kart => Box::new(apps::iso::Iso::with_file(21, None)),
             AppKind::Flipper => Box::new(apps::iso::Iso::with_file(23, None)),
+            AppKind::Taverna => Box::new(apps::iso::Iso::with_file(24, None)),
             AppKind::Avventura => Box::new(apps::iso::Iso::with_file(22, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
@@ -2653,6 +2654,9 @@ impl Desk {
 
     /// Passa dal Cestino, così valgono gli stessi divieti (file di sistema, app).
     fn elimina(&mut self, f: Id) -> bool {
+        if self.fs.exists(f) && self.fs.si_scrive(f) {
+            return self.fs.togli(f).map_err(|e| self.notify(AppKind::Files, "Non eliminato", e)).is_ok();
+        }
         let via = self.fs.exists(f) && (self.fs.nel_cestino(f) || self.fs.trash_it(f).is_ok()) && self.fs.bloccato(f).is_none();
         if via {
             self.fs.remove(f);
@@ -9398,6 +9402,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Ottone => "Salti, monete e bandiera",
         AppKind::Kart => "Corsa su tre circuiti",
         AppKind::Avventura => "Mappe e sfide tra creature",
+        AppKind::Taverna => "Carte da taverna contro il computer",
         AppKind::Flipper => "Il tavolo con la leva e le palette",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
