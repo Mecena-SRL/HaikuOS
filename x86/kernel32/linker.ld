@@ -1,5 +1,5 @@
 ENTRY(_start)
-/* Tutto sotto i 2 MB: la prima tabella di pagine (paging.rs) ha pagine da 4 KB per W^X. */
+/* Tutto sotto i 64 MB: lì le tabelle (paging.rs) hanno pagine da 4 KB per W^X. */
 SECTIONS
 {
     . = 0x100000;
@@ -9,13 +9,14 @@ SECTIONS
     .rodata : ALIGN(16) { *(.rodata .rodata.*) }
     . = ALIGN(4096);
     __rodata_end = .;
-    .data : ALIGN(16) { *(.data .data.*) }
+    .data : ALIGN(16) { *(.data .data.*) *(.got .got.plt) }
     .bss (NOLOAD) : ALIGN(4096) {
         __bss_start = .;
         *(.bss .bss.*) *(COMMON)
         __bss_end = .;
     }
-    .stack (NOLOAD) : ALIGN(16) { . += 64K; __stack_top = .; }
+    .stack (NOLOAD) : ALIGN(16) { . += 512K; __stack_top = .; }
     __end = .;
-    /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) *(.got*) }
+    ASSERT(__end < 64M, "kernel oltre i 64 MB")
+    /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) }
 }
