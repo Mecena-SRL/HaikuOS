@@ -109,6 +109,8 @@ fn activate(name: &str, b: &mut Boot) -> bool {
             n > 0
         }
         "storage-ahci" => {
+                // Prima: i dischi e le schede dietro Thunderbolt devono già esserci.
+                crate::tbolt::init();
             let n = pci::report();
             puts("[ok] PCI: ");
             put_dec(n);
