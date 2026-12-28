@@ -8,7 +8,7 @@ Codice: `x86/kernel/src/acpi.rs` (tabelle, S5, S3) e `x86/kernel/src/battery.rs`
 
 ## Sospensione in RAM (S3)
 
-`acpi::can_suspend()` dice se si può: servono `_S3_` nel DSDT, la FACS (dal FADT) e uno schermo che poi si riaccende (`gpus::wakes`). Se no `suspend` non fa niente: chi offre «Sospendi» lo chieda prima. Poi `acpi::suspend()`:
+`acpi::can_suspend()` dice se si può: servono `_S3_` nel DSDT, la FACS (dal FADT), uno schermo che poi si riaccende (`gpus::wakes`) e un firmware che non tenga niente di suo nella memoria che il kernel si prende a indirizzi fissi (`mem::firmware_intact`). Se no `suspend` non fa niente: chi offre «Sospendi» lo chieda prima. Poi `acpi::suspend()`:
 
 1. ferma app, rete, USB, audio e dischi; le schede grafiche finiscono ciò che fanno e lo schermo si spegne (`gpus::sleep`);
 2. scrive nella FACS il vettore di risveglio 0x6000, cioè il trampolino dei core secondari (`smp.rs`), con CR0, CR3, CR4 ed EFER presi in quel momento (`smp::arm`);
@@ -26,7 +26,8 @@ Limiti noti:
 - **La prima volta su un computer vero** salvare tutto prima: se lo schermo resta nero si può solo spegnere tenendo premuto il tasto. La scrivania non offre ancora «Sospendi».
 - **Rete su core dedicato** (`nic::start_core`): il core riparte ma il suo lavoro fisso no.
 - **q35 con SeaBIOS**: al risveglio PMBASE dell'ICH9 resta spento, quindi dopo S3 lo spegnimento ACPI non funziona. È un limite di SeaBIOS: su PC veri lo ripristina il firmware.
-- **UEFI (OVMF)**: S3 non provato.
+- **UEFI (OVMF)**: `can_suspend` dice di no, perché OVMF tiene il codice del suo risveglio a 8 MB, sotto il kernel. In più QEMU senza KVM sbaglia l'ultimo salto del suo firmware (un indirizzo tagliato a 16 bit). Aggirati dall'esterno i due ostacoli, il kernel dorme e si risveglia, schermo compreso, con VGA e con virtio-vga.
+- **Mac del 2013**: la loro mappa della memoria (vista in un registro d'avvio di Linux di un MacBookPro11,1) lascia libero tutto da 1 MB a 2 GB, ma riserva le pagine 0x58000 e 0x8F000: il loader tiene lo stack sotto 0x8F000 per questo.
 - **Hardware vero, da provare**: vettore di risveglio a 0x6000 accettato dal firmware; TSC dopo il risveglio; core secondari (INIT-SIPI); portatili con S0ix ("Modern Standby"), che non hanno `_S3_`: lì `suspend()` restituisce falso.
 
 ## Batteria e alimentatore
