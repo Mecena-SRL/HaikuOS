@@ -1,8 +1,8 @@
 //! I file: csv (quello di sempre), xlsx (Excel) e ods (LibreOffice), in lettura e scrittura.
 //! Ci vanno fogli, valori, formule, formati, stili e larghezze; il resto di un file si perde.
 
-use crate::formula::{self, cell_name, Ref, Tok};
-use crate::{numfmt, Align, Book, Fmt, Kind, Sheet, Style, Value, CELL_MAX, MAXC, MAXR};
+use crate::formula::{self, cell_name, col_name, Ref, Tok};
+use crate::{numfmt, Align, Book, Fmt, Grafico, Kind, Sheet, Tipo, Style, Value, CELL_MAX, MAXC, MAXR};
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use haiku_office::{inflate::inflate, zip};
 
@@ -40,7 +40,7 @@ pub fn write(b: &Book, name: &str) -> Result<Vec<u8>, Bad> {
 
 /// Il csv non tiene fogli né formati: basta solo se non ce ne sono.
 pub fn fits_csv(b: &Book) -> bool {
-    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].cells.values().all(|c| c.style == Style::default() && c.note.is_none())
+    b.sheets.len() == 1 && b.sheets[0].widths.is_empty() && b.sheets[0].freeze == (0, 0) && b.sheets[0].grafici.is_empty() && b.sheets[0].cells.values().all(|c| c.style == Style::default() && c.note.is_none())
 }
 
 /// Separatore «,», o «;» se nella prima riga ce ne sono di più (i csv di Excel in italiano).
@@ -520,6 +520,7 @@ fn read_xlsx(data: &[u8]) -> Result<Vec<Sheet>, Bad> {
         let id = attr(a, "r:id").ok_or(Bad)?;
         let xml = part(data, targets.get(&id).ok_or(Bad)?).ok_or(Bad)?;
         read_sheet(&xml, &mut sheet, &shared, &styles, &mut n)?;
+        leggi_grafici(data, targets.get(&id).map_or("", |t| t.as_str()), &mut sheet);
         sheets.push(sheet);
     }
     Ok(sheets)
@@ -539,6 +540,7 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
     }
     let mut parts: Vec<(String, String)> = Vec::new();
     let (mut names, mut rels, mut types) = (String::new(), String::new(), String::new());
+    let mut quanti = 0;
     for (i, s) in b.sheets.iter().enumerate() {
         let k = i + 1;
         names.push_str(&format!("<sheet name=\"{}\" sheetId=\"{k}\" r:id=\"rId{k}\"/>", esc(&s.name)));
@@ -589,7 +591,12 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
             }
         }
         if row.is_some() { x.push_str("</row>"); }
-        x.push_str("</sheetData></worksheet>");
+        x.push_str("</sheetData>");
+        if !s.grafici.is_empty() {
+            x.push_str(&format!("<drawing xmlns:r=\"{NS}/officeDocument/2006/relationships\" r:id=\"rIdG\"/>"));
+            scrivi_grafici(s, k, &mut quanti, &mut parts, &mut types);
+        }
+        x.push_str("</worksheet>");
         parts.push((format!("xl/worksheets/sheet{k}.xml"), x));
     }
     let n = b.sheets.len();
@@ -616,6 +623,155 @@ fn write_xlsx(b: &Book) -> Result<Vec<u8>, Bad> {
     parts.push(("[Content_Types].xml".into(), format!("{HEAD}<Types xmlns=\"{NS}/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>{types}</Types>")));
     let parts: Vec<(&str, String)> = parts.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
     pack(&parts)
+}
+
+// ---- grafici in xlsx ---------------------------------------------------------------------------
+
+const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+
+/// Il disegno del foglio `k` e un file per grafico: Excel e Calc li rifanno dalle celle.
+fn scrivi_grafici(s: &Sheet, k: usize, quanti: &mut usize, parts: &mut Vec<(String, String)>, types: &mut String) {
+    let rel = |id: &str, tipo: &str, t: String| format!("<Relationship Id=\"{id}\" Type=\"{NS}/officeDocument/2006/relationships/{tipo}\" Target=\"{t}\"/>");
+    let rels = |v: &str| format!("{HEAD}<Relationships xmlns=\"{NS}/package/2006/relationships\">{v}</Relationships>");
+    let foglio = format!("'{}'!", s.name.replace('\'', "''"));
+    let (mut anchors, mut drels) = (String::new(), String::new());
+    for (i, g) in s.grafici.iter().enumerate() {
+        *quanti += 1;
+        let n = *quanti;
+        let punto = |tag: &str, r: u32, c: u16| format!("<xdr:{tag}><xdr:col>{c}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>");
+        let fine = (g.pos.0 + (g.misura.1 as u32 + 11) / 23, g.pos.1.saturating_add((g.misura.0 + 39) / 78));
+        anchors.push_str(&format!("<xdr:twoCellAnchor>{}{}<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Grafico {n}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"{DRAW}/chart\"><c:chart xmlns:c=\"{DRAW}/chart\" r:id=\"rId{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>", punto("from", g.pos.0, g.pos.1), punto("to", fine.0, fine.1), i + 2, i + 1));
+        drels.push_str(&rel(&format!("rId{}", i + 1), "chart", format!("../charts/chart{n}.xml")));
+        // Le serie come le legge `Book::serie`: riga dei nomi, colonna delle categorie.
+        let (r0, c0, r1, c1) = g.area;
+        let parola = |r: u32, c: u16| s.cells.get(&(r, c)).is_some_and(|x| x.expr.is_none() && !x.input.is_empty() && x.input.parse::<f64>().is_err());
+        let testa = r1 > r0 && (c0 + (c1 > c0) as u16..=c1).any(|c| parola(r0, c));
+        let da = r0 + testa as u32;
+        let nomi = c1 > c0 && (da..=r1).any(|r| parola(r, c0));
+        let area = |c: u16, a: u32, b: u32| format!("{}${}${}:${}${}", esc(&foglio), col_name(c), a + 1, col_name(c), b + 1);
+        let mut serie = String::new();
+        for (j, c) in (c0 + nomi as u16..=c1).filter(|&c| s.cells.range((da, c)..=(r1, c)).any(|x| x.0 .1 == c && !x.1.input.is_empty() && !parola(x.0 .0, c))).take(12).enumerate() {
+            serie.push_str(&format!("<c:ser><c:idx val=\"{j}\"/><c:order val=\"{j}\"/>"));
+            if testa { serie.push_str(&format!("<c:tx><c:strRef><c:f>{}${}${}</c:f></c:strRef></c:tx>", esc(&foglio), col_name(c), r0 + 1)); }
+            // Senza colore scritto, Calc non disegna le colonne.
+            let tinta = ["2A5BD7", "E07A2F", "2E9E5B", "6A45D0", "C8414B", "B8860B"][j % 6];
+            let pieno = format!("<a:solidFill><a:srgbClr val=\"{tinta}\"/></a:solidFill>");
+            match g.tipo {
+                Tipo::Torta => {}
+                Tipo::Linee => serie.push_str(&format!("<c:spPr><a:ln w=\"28575\">{pieno}</a:ln></c:spPr>")),
+                _ => serie.push_str(&format!("<c:spPr>{pieno}</c:spPr>")),
+            }
+            if nomi { serie.push_str(&format!("<c:cat><c:strRef><c:f>{}</c:f></c:strRef></c:cat>", area(c0, da, r1))); }
+            serie.push_str(&format!("<c:val><c:numRef><c:f>{}</c:f></c:numRef></c:val></c:ser>", area(c, da, r1)));
+        }
+        let assi = "<c:axId val=\"1\"/><c:axId val=\"2\"/>";
+        let corpo = match g.tipo {
+            Tipo::Torta => format!("<c:pieChart><c:varyColors val=\"1\"/>{serie}</c:pieChart>"),
+            Tipo::Linee => format!("<c:lineChart><c:grouping val=\"standard\"/>{serie}<c:marker val=\"1\"/>{assi}</c:lineChart>"),
+            t => format!("<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{serie}{assi}</c:barChart>", if t == Tipo::Barre { "bar" } else { "col" }),
+        };
+        let asse = |tag: &str, id: u8, altro: u8, dove: &str, griglia: &str| format!("<c:{tag}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{dove}\"/>{griglia}<c:crossAx val=\"{altro}\"/></c:{tag}>");
+        let assi = if g.tipo == Tipo::Torta { String::new() } else { format!("{}{}", asse("catAx", 1, 2, "b", ""), asse("valAx", 2, 1, "l", "<c:majorGridlines/>")) };
+        let titolo = if g.titolo.is_empty() { "<c:autoTitleDeleted val=\"1\"/>".into() } else { format!("<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:autoTitleDeleted val=\"0\"/>", esc(&g.titolo)) };
+        parts.push((format!("xl/charts/chart{n}.xml"), format!("{HEAD}<c:chartSpace xmlns:c=\"{DRAW}/chart\" xmlns:a=\"{DRAW}/main\"><c:chart>{titolo}<c:plotArea><c:layout/>{corpo}{assi}</c:plotArea><c:legend><c:legendPos val=\"b\"/><c:overlay val=\"0\"/></c:legend><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>")));
+        types.push_str(&format!("<Override PartName=\"/xl/charts/chart{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>"));
+    }
+    parts.push((format!("xl/drawings/drawing{k}.xml"), format!("{HEAD}<xdr:wsDr xmlns:xdr=\"{DRAW}/spreadsheetDrawing\" xmlns:a=\"{DRAW}/main\" xmlns:r=\"{NS}/officeDocument/2006/relationships\">{anchors}</xdr:wsDr>")));
+    parts.push((format!("xl/drawings/_rels/drawing{k}.xml.rels"), rels(&drels)));
+    parts.push((format!("xl/worksheets/_rels/sheet{k}.xml.rels"), rels(&rel("rIdG", "drawing", format!("../drawings/drawing{k}.xml")))));
+    types.push_str(&format!("<Override PartName=\"/xl/drawings/drawing{k}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>"));
+}
+
+/// I legami di una parte: identificatore → (che cosa, percorso nel pacco).
+fn legami(data: &[u8], di: &str) -> BTreeMap<String, (String, String)> {
+    let (dir, nome) = di.rsplit_once('/').unwrap_or(("", di));
+    let mut o = BTreeMap::new();
+    let Some(x) = part(data, &format!("{dir}/_rels/{nome}.rels")) else { return o };
+    for n in Xml(&x) {
+        let Node::Open(tag, a, _) = n else { continue };
+        if bare(tag) != "Relationship" { continue; }
+        let (Some(id), Some(tipo), Some(t)) = (attr(a, "Id"), attr(a, "Type"), attr(a, "Target")) else { continue };
+        let pieno = match t.strip_prefix('/') {
+            Some(t) => t.into(),
+            None => {
+                let mut v: Vec<&str> = dir.split('/').collect();
+                for p in t.split('/') {
+                    if p == ".." { v.pop(); } else { v.push(p); }
+                }
+                v.join("/")
+            }
+        };
+        o.insert(id, (tipo, pieno));
+    }
+    o
+}
+
+fn leggi_grafici(data: &[u8], foglio: &str, s: &mut Sheet) {
+    for (tipo, disegno) in legami(data, foglio).values() {
+        let Some(x) = part(data, disegno).filter(|_| tipo.ends_with("/drawing")) else { continue };
+        let grafici = legami(data, disegno);
+        let (mut punti, mut testo, mut lato) = ([(0u32, 0u16); 2], "", 0);
+        for n in Xml(&x) {
+            match n {
+                Node::Open(tag, a, _) => match bare(tag) {
+                    "from" => lato = 0,
+                    "to" => lato = 1,
+                    "col" | "row" => testo = bare(tag),
+                    "chart" => {
+                        let Some(c) = attr(a, "r:id").and_then(|id| grafici.get(&id)).and_then(|g| part(data, &g.1)) else { continue };
+                        let Some(mut g) = leggi_grafico(&c) else { continue };
+                        g.pos = punti[0];
+                        g.misura = ((punti[1].1.saturating_sub(punti[0].1) as u32 * 78).clamp(160, 2000) as u16, (punti[1].0.saturating_sub(punti[0].0) * 23).clamp(120, 1500) as u16);
+                        if s.grafici.len() < 16 { s.grafici.push(g); }
+                    }
+                    _ => testo = "",
+                },
+                Node::Text(t) => {
+                    let v: u32 = t.trim().parse().unwrap_or(0);
+                    match testo {
+                        "col" => punti[lato].1 = v.min(MAXC as u32 - 1) as u16,
+                        "row" => punti[lato].0 = v.min(MAXR - 1),
+                        _ => {}
+                    }
+                    testo = "";
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Tipo, titolo e l'area che copre tutti i riferimenti delle serie.
+fn leggi_grafico(x: &str) -> Option<Grafico> {
+    let (mut tipo, mut titolo, mut area, mut dentro, mut disegno) = (None, String::new(), None::<(u32, u16, u32, u16)>, "", false);
+    for n in Xml(x) {
+        match n {
+            Node::Open(tag, a, _) => {
+                dentro = bare(tag);
+                match dentro {
+                    "barChart" | "bar3DChart" => tipo = Some(Tipo::Colonne),
+                    "lineChart" | "areaChart" | "scatterChart" => tipo = Some(Tipo::Linee),
+                    "pieChart" | "pie3DChart" | "doughnutChart" => tipo = Some(Tipo::Torta),
+                    "barDir" if attr(a, "val").as_deref() == Some("bar") => tipo = Some(Tipo::Barre),
+                    "plotArea" => disegno = true,
+                    _ => {}
+                }
+            }
+            Node::Text(t) if dentro == "t" && !disegno => titolo.push_str(&unescape(t)),
+            Node::Text(t) if dentro == "f" => {
+                let f = unescape(t);
+                let ultimo = f.rsplit('!').next().unwrap_or("").replace('$', "");
+                for (tok, ..) in formula::lex(&ultimo).unwrap_or_default() {
+                    if let Tok::Ref(r) = tok {
+                        let q = r.area();
+                        area = Some(area.map_or(q, |v| (v.0.min(q.0), v.1.min(q.1), v.2.max(q.2), v.3.max(q.3))));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(Grafico { tipo: tipo?, area: area?, titolo, pos: (0, 0), misura: (0, 0) })
 }
 
 // ---- ods -------------------------------------------------------------------------------------

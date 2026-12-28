@@ -1,6 +1,8 @@
 //! Lettura di FAT12, FAT16, FAT32 ed exFAT a blocchi (docs/atomic-protocols.md, §8).
 //! Per chiavette e schede: si legge solo ciò che serve, non il volume intero (a differenza dei
-//! lettori di `sim/`). **Non sa scrivere**: `Blocks` non ha una scrittura.
+//! lettori di `sim/`). Da [`Blocks`] si legge soltanto; scrittura, controllo e
+//! formattazione (docs/filesystems.md) passano da `haiku_vol::Disk`: [`Vol`], [`check`], [`repair`],
+//! [`fat`] ed [`exfat`].
 //!
 //! I dati vengono da un supporto qualunque: ogni posizione e lunghezza è verificata, le catene
 //! hanno un limite, un volume rovinato dà un errore e mai un ciclo senza fine.
@@ -10,14 +12,20 @@
 
 extern crate alloc;
 
+mod check;
 mod dir;
+mod mkfs;
 mod part;
+mod rw;
 mod vol;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub use check::{check, repair};
+pub use mkfs::{exfat, fat};
 pub use part::volumes;
+pub use rw::Vol;
 pub use vol::{Kind, Volume};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +75,8 @@ pub struct Entry {
     pub(crate) contiguous: bool,
     /// exFAT: byte scritti davvero; il resto fino a `size` vale zero.
     pub(crate) valid: u64,
+    /// Posti occupati nella cartella: il primo e quanti.
+    pub(crate) slot: (usize, usize),
 }
 
 /// Finestra per le letture piccole (voci di FAT, cartelle): byte.

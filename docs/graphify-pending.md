@@ -597,10 +597,13 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Browser, dati dei siti sul disco: `web/src/vault.rs` (`Vault`, `Disk`, `Undo`), `web/src/storage.rs` (`Storage`, `Origin`, `Local`), `web/src/net.rs` (`Jar`), `desk` `Ctx.siti`/`Desk.siti`, `x86/kernel/src/kfs.rs` (`siti`), prova `x86/scripts/test-siti.sh`.
 
 - docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
+- File system altrui: nuovi `fs/vol` (contratto `Disk`/`Fs`/`Report`), `fs/ext`, `fs/ntfs`; `fatfs/src/{rw,check,mkfs}.rs`; `docs/filesystems.md`.
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- 2026-12-28 Haiku Studio in finestra: `apps/studio` (app isolata), `desk/src/apps/iso.rs` (`Prog::pix`: bitmap dell'app, puntatore `SYS_PTR`), ganci `seq`/`surf`/`big`.
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- Scrivania fuori dal kernel, tappa 2 (in prova): `apps/scrivania/` (`scrivania.ld`, `build.rs`, `main.rs`), `x86/kernel/src/scrivania.rs`, `paging::big_space`, `user::run_desk`, feature `scrivania-fuori`, `x86/scripts/test-scrivania.sh`, `docs/scrivania-fuori.md`.
 - 2026-12-28 Stampa USB (#1383 riallineata): kernel usbprint.rs, desk/src/{stampa,desk/stampa}.rs; il lavoro 0 delle copie ha il posto ARRIVI in desk/src/desk/lavori.rs.
 - Impostazioni (28/12/2026): `desk/src/apps/settings.rs` (`allarga`, scelte strette, suggerimenti all'apertura, Luminosità), `desk/src/desk.rs` (riga `livelli` nei tavoli), `Ctx::brightness`.
 - 2026-12-28 Pittore e programmi compilati fuori dal kernel: `hdraw/src/pittore.rs` (`Pittore`, `Schede`), `hgpu/src/jit.rs` (`Prog`, `Casa`), `Desk::{set_pittore, dalla_scheda}`; tolti `x86/kernel/src/{pittore,simd}.rs`, il kernel dà solo `desk::Schede` e `smp::Squadra`; prove `il_pittore_e_chi_lo_sostituisce` (`hdraw/tests/elenco.rs`) e `un_programma_diviso_fra_i_core` (`hgpu/tests/jit.rs`).
@@ -611,4 +614,7 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
 - Impostazioni, passo 2: `desk/src/config.rs` (`blocco`, `mouse_pct`, `naturale`), `desk/src/desk.rs` (blocco automatico in `tick`, velocità in `event`).
 - File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.
+- Impostazioni, passo 3: tolta la pagina Avanzate; `ui::toggle_moto`, movimento in `desk/src/apps/settings.rs` (`moto`, `passo`).
+- File, disco vero (`sysinfo::set_disco` ← `kfs::disco`), `in_ordine`, «Mostra nella cartella», `docs/file-dolphin.md`.
 - 2026-12-28 Carta: elenchi e titoli da Word/Writer (desk/src/apps/elenchi.rs), doppio e triplo clic (Carta::scegli), parti dello ZIP fino a 4 MB.
+- 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».

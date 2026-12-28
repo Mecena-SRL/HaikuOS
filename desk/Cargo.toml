@@ -49,6 +49,7 @@ haiku-print = { path = "../print" }
 haiku-office = { path = "../office" }
 # Cuore di Griglia: fogli, formule, xlsx/ods/csv.
 haiku-griglia = { path = "../apps/grigliacore" }
+haiku-grafici = { path = "../apps/grafici" }
 # Terminale: tar e sha256sum.
 haiku-debpkg = { path = "../debpkg" }
 # I programmi di installazione di Windows (src/exe.rs).
