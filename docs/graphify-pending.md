@@ -781,7 +781,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
 - 28/12, Moviola nel browser: `apps/moviola/web` (guscio, `pagina/lavora.js`), `pellicola::{Scheda, Proiettore}` (noi o la scheda video), `ricorda.rs`, `hvideo/src/sse.rs` (vettori in WebAssembly).
-- Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.
+- Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs` e `hv/{svm,vmx}.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.
 - 28/12: `apps/dos`: `saved`/`restore`, i salvataggi restano (`apps/dos-finestra`); `gioco.rs` ha `giro`.
 - 28/12, Android: `cushion/src/binder.rs` (binder: `/dev/binder`, `hwbinder`, `vndbinder`; trait `Peers`, unito in `sys.rs`), `Mem::force`, prove `binder_prove.rs` e `tests/binder.c`; piano in `docs/android.md`.
 - 28/12: `apps/officina/src/script.rs` (nuovo): `.jar`, Python, shell, Perl, Ruby, Tcl come app (`script::apri`); nella scrivania `officina::script`, `pacchetto`.
@@ -792,6 +792,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 - 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.
+- 2026-12-28 Browser, terza prova sui siti veri (43 siti accanto a Chromium): `web/src/css/color.rs` (nuovo: `Space`, `function`, `mix`, `steps`, tolti da `values.rs`), `web/src/css/made.rs` (nuovo: `Styles::{add, stand_in, letter}`, nodi che vivono solo mentre si impagina: immagini mancanti, `::first-letter`), segni degli elenchi (`ListStyle::NAMES`, `Sign`, `Kind::Picture`), blocchi dentro elementi in linea (`Kind::Cover`, `Pile` in `layout/inline.rs`), pagine senza doctype (`StyleEngine.old`, unità `qem`), `document.all` (`js/value.rs`, `host/lists.rs`), `content-visibility` e `hidden="until-found"` (`ComputedStyle.skips`), `Steps` in `dom.rs` (cammino che non fa elenchi), prova `web/tests/come_chromium.rs`.
 - 28/12: `apps/dos/src/dpmi.rs` (nuovo): XMS e DPMI; `apps/x86cpu/src/fpu.rs` (nuovo): il coprocessore; VESA in `vga.rs` e `bios.rs`; `heap-dos` in `apps/heap.rs`.
 - 28/12 Anteprima: Doc::protect (apps/pdfcore crypt.rs, pages.rs), File op 27 in desk iso.rs, voce «Proteggi con password» in apps/pagine.
 Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).

@@ -329,7 +329,7 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
             Some(Cv::Tok(Tok::Colon)) => {
                 if input.get(*i + 1) == Some(&Cv::Tok(Tok::Colon)) {
                     let (Some(Cv::Tok(Tok::Ident(pe))) | Some(Cv::Func(pe, _))) = input.get(*i + 2) else { return None };
-                    let pe = pe.to_ascii_lowercase();
+                    let pe = match pe.to_ascii_lowercase() { p if p == "-webkit-input-placeholder" => "placeholder".into(), p => p };
                     let known = matches!(pe.as_str(), "before" | "after" | "first-line" | "first-letter" | "selection" | "placeholder" | "marker" | "backdrop"
                         | "file-selector-button" | "part" | "slotted" | "cue" | "highlight" | "details-content" | "target-text");
                     if !known && !pe.starts_with("-webkit-") && !pe.starts_with("view-transition") {
@@ -559,6 +559,9 @@ pub type Places = [OnceCell<Vec<Sib>>; 2];
 
 /// Posizioni di tutto il documento, in una passata sola.
 fn sibling_index(doc: &Document) -> Vec<Sib> {
+    if !doc.fits(doc.nodes.len() * 12) {
+        return Vec::new();
+    }
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
     for nd in doc.nodes.iter() {
         let (mut i, mut prev) = (0, 0);
@@ -574,6 +577,9 @@ fn sibling_index(doc: &Document) -> Vec<Sib> {
 }
 /// Lo stesso, contando solo i fratelli con lo stesso nome.
 fn kind_index(doc: &Document) -> Vec<Sib> {
+    if !doc.fits(doc.nodes.len() * 12) {
+        return Vec::new();
+    }
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
     for nd in doc.nodes.iter() {
         let els = || nd.children.iter().filter_map(|k| Some((*k, doc.element(*k).map(|e| (&*e.name, e.ns as u8))?)));

@@ -89,9 +89,11 @@ pub enum BulletKind {
     Disc,
     Circle,
     Square,
-    /// Triangolo di `<summary>`, chiuso e aperto; freccia dei menu a tendina.
+    /// Triangolo di `<summary>`, chiuso e aperto.
     Right,
     Down,
+    /// Freccia dei menu a tendina.
+    Arrow,
 }
 
 /// Raggi degli angoli (alto sinistra, alto destra, basso destra, basso sinistra), orizzontale e
