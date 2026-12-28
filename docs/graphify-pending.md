@@ -595,3 +595,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- Scrivania fuori dal kernel, tappa 2 (in prova): `apps/scrivania/` (`scrivania.ld`, `build.rs`, `main.rs`), `x86/kernel/src/scrivania.rs`, `paging::big_space`, `user::run_desk`, feature `scrivania-fuori`, `x86/scripts/test-scrivania.sh`, `docs/scrivania-fuori.md`.

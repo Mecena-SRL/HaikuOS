@@ -402,6 +402,10 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
         if c == 0 {
             apic_tick_rust();
         }
+        // La scrivania fuori dal kernel (slot 0) tiene il core di avvio: niente turni.
+        if a == 0 && cfg!(feature = "scrivania-fuori") {
+            return;
+        }
         if LIFE.dying(a as u8) {
             user_leave(KILLED);
         }
@@ -438,6 +442,10 @@ fn current_app() -> u8 {
 
 #[no_mangle]
 extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
+    #[cfg(feature = "scrivania-fuori")]
+    if current_app() == 0 {
+        return crate::scrivania::call(nr, msg, reply);
+    }
     match nr {
         // SAFETY: `user_enter` ha salvato lo stato del kernel in cima a questo stack.
         SYS_THREAD_END => unsafe { user_leave(EXITED) },
@@ -486,6 +494,9 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
 /// usata), ora presente. Falso: è un guasto dell'app.
 pub fn page_in(va: u64) -> bool {
     let app = current_app() as usize;
+    if app == 0 && cfg!(feature = "scrivania-fuori") {
+        return false;
+    }
     va.checked_sub(BASES[app].load(Ordering::Relaxed)).is_some_and(|o| crate::unimem::app_fault(app, (o / 4096) as usize))
 }
 
@@ -499,7 +510,9 @@ pub fn doom(app: u8) {
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     let app = current_app();
-    close(app);
+    if app != 0 {
+        close(app);
+    }
     crate::console::puts("[sandbox] app fermata: vettore ");
     crate::console::put_dec(vector as u32);
     crate::console::puts(" rip=");
@@ -575,6 +588,28 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         free(app);
     }
     r
+}
+
+/// La scrivania fuori dal kernel: un thread in ring 3 nello slot 0, da `rip` con lo stack a `rsp`.
+/// Torna solo se si guasta.
+#[cfg(feature = "scrivania-fuori")]
+pub fn run_desk(cr3: u64, rip: u64, rsp: u64, arg: u64) -> u64 {
+    // SAFETY: lo slot 0 non è di nessuna app: stack del kernel e tabelle sono solo suoi.
+    unsafe {
+        let top = addr_of!((*addr_of!(KSTACKS))[0][0]) as u64 + KSTACK as u64;
+        *((top - 16) as *mut u64) = 0;
+        *((top - 24) as *mut u64) = 0;
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, cr3)
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            0
+        };
+        let r = user_enter(rip, rsp, arg, top, 0x202);
+        asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
+        r
+    }
 }
 
 /// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha

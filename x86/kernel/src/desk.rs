@@ -105,6 +105,15 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
     libera: crate::mem::heap_counter,
 };
 
+/// La scrivania fuori dal kernel, in prova: stesso mouse e stessa rotella di quella interna.
+#[cfg(feature = "scrivania-fuori")]
+pub fn run_fuori(f: &Fb) {
+    let wheel = init_ps2();
+    crate::usbhid::set_wheel(wheel);
+    // SAFETY: `run_fuori` non torna finché il processo gira; il framebuffer vive quanto il kernel.
+    crate::scrivania::run(unsafe { &*(f as *const Fb) }, wheel);
+}
+
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
 /// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
 pub fn run(fo: Option<&Fb>) -> ! {
