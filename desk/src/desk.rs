@@ -448,6 +448,8 @@ pub fn days_in(y: u32, m: u32) -> u32 {
 pub const SUBITO: [AppKind; 8] = [AppKind::Messages, AppKind::Mail, AppKind::Phone, AppKind::Calendar, AppKind::Files, AppKind::Settings, AppKind::Installer, AppKind::Disks];
 
 pub struct Desk {
+    /// Messaggi a finestra chiusa: continua a ricevere e ad avvisare.
+    messaggi_bg: Option<Box<apps::messages::Messages>>,
     pub cfg: Config,
     pub th: Theme,
     /// Schermo logico e scala (1/256).
@@ -856,6 +858,7 @@ impl Desk {
         }
         let spaces = cfg.spaces;
         Desk {
+            messaggi_bg: None,
             cfg,
             cfg_def: cfg,
             th,
@@ -3256,6 +3259,12 @@ impl Desk {
                     d.altra.background(w.min);
                     any |= d.altra.tick(&mut cx);
                 }
+            }
+            // Senza finestra di Messaggi i messaggi arrivano lo stesso (se Messaggi è già stato usato).
+            if self.wins.iter().any(|w| w.app.kind() == AppKind::Messages) || crate::messaggi_dati::text().is_empty() {
+                self.messaggi_bg = None;
+            } else {
+                any |= self.messaggi_bg.get_or_insert_with(Default::default).tick(&mut cx);
             }
             // Un foglio appena chiuso finisce di salvarsi.
             let chiuso = self.closed.iter_mut().filter(|c| now.wrapping_sub(c.1) < 1000).map(|c| &mut c.0.app);
