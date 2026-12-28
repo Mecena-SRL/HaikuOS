@@ -32,6 +32,21 @@ impl Tela for Su<'_, '_> {
     }
 }
 
+/// Il grafico di un documento, sulla carta chiara: `testo` è il titolo, poi «etichetta numero»; corpo `corpo`.
+pub fn su_carta(p: &mut Painter, r: Rect, tipo: u32, testo: &str, corpo: i32) {
+    let mut d = Dati { categorie: Vec::new(), serie: alloc::vec![(String::new(), Vec::new())] };
+    for (nome, _, v) in testo.lines().filter_map(haiku_office::slides::voce).take(24) {
+        d.categorie.push(nome.into());
+        d.serie[0].1.push(v);
+    }
+    let titolo = testo.lines().next().filter(|l| haiku_office::slides::voce(l).is_none()).unwrap_or("");
+    let st = Stile { testo: 0x102139, muto: 0x8F9299, filo: 0xE2E0DA, tinte: [0x2A5BD7, 0xE07A2F, 0x2E9E5B, 0x6A45D0, 0xC8414B, 0xB8860B], corpo };
+    let old = p.clip_to(r);
+    let numero = |v: f64| alloc::format!("{}", (v * 100.0) as i64 as f64 / 100.0).replace('.', ",");
+    haiku_grafici::disegna(&mut Su(p, corpo), (r.x, r.y, r.w, r.h), titolo, TIPI[(tipo as usize).min(3)], &d, &st, &numero);
+    p.restore(old);
+}
+
 /// Il grafico nel suo riquadro, coi colori del momento.
 pub fn disegna(p: &mut Painter, r: Rect, titolo: &str, tipo: Tipo, d: &Dati, th: &Theme, numero: &dyn Fn(f64) -> String) {
     let c = |v: crate::geom::Color| v & 0xFF_FFFF;

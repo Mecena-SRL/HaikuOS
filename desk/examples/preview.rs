@@ -1357,6 +1357,18 @@ fn main() {
         d.click(925, 229);
         d.settle();
         shot(&mut d, &dir, "scena_immagine");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        voce(&mut d, "Grafico a colonne");
+        for _ in 0..3 {
+            d.key(Key::Down, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "scena_grafico");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "scena_grafico_dati");
+        d.key(Key::Esc, Mods::NONE);
         d.key(Key::Char('s'), ctrl);
         d.settle();
         sample(&d, &dir, "Senza titolo.pptx", "Scena-oggetti.pptx");
