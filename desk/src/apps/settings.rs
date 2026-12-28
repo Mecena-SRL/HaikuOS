@@ -6,7 +6,7 @@
 //! diverse dai predefiniti e «Predefiniti» le rimette. Frecce ovunque: ↑ ↓ tra le righe, ← →
 //! cambiano il valore, Invio o Spazio, Esc torna alle categorie.
 use crate::app::*;
-use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE, QUESTIONS};
+use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, MOUSE};
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::gruppo::{self, Fine, Riga};
@@ -42,11 +42,10 @@ pub enum Pane {
     Messages,
     Disks,
     Apps,
-    Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 18] = [
+const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -64,11 +63,10 @@ const PANES: [(Pane, Sym, &str, &str); 18] = [
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
-    (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 18] = [
+pub const PANE_WORDS: [&str; 17] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -86,7 +84,6 @@ pub const PANE_WORDS: [&str; 18] = [
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
-    "avanzate configuratore",
 ];
 
 /// Nomi dei pannelli, nell'ordine delle voci di menu 1000+ (Indice e Cerca).
@@ -222,6 +219,8 @@ const SUONO: u16 = 1200;
 const SUONO_IN: u16 = SUONO + 50;
 
 pub struct Settings {
+    /// Il fuoco si è appena mosso: il disegno scorre per mostrarlo (se no la rotella resta libera).
+    segui: bool,
     pub pane: Pane,
     /// Riga scelta nell'elenco del telefono a tasti.
     tsel: usize,
@@ -428,7 +427,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
+        Settings { segui: false, pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None, suono: (0, Vec::new()) }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -511,7 +510,8 @@ impl Settings {
     fn act(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL => (self.home, self.scroll) = (true, 0),
+            // Tornando all'apertura le frecce ripartono dalla categoria lasciata, come in KDE.
+            ALL => (self.home, self.scroll, self.sel, self.segui) = (true, 0, self.pane as usize, true),
             SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
@@ -812,7 +812,7 @@ impl Settings {
     /// Le frecce passano da qui; prende il fuoco se è la voce cercata.
     fn voce(&mut self, r: Rect, label: &str) {
         if self.mark == label {
-            (self.focus, self.mark) = (Some(self.rows.len()), "");
+            (self.focus, self.mark, self.segui) = (Some(self.rows.len()), "", true);
         }
         self.rows.push(r);
     }
@@ -1688,22 +1688,6 @@ impl Settings {
                     self.choice(p, cx, c, &[("Usa quella del sistema", 700 + k as u16, false)]);
                 }
             }
-            Pane::Configurator => {
-                y = gruppo::nota(p, area.x, y, area.w, "Scelte del configuratore incorporate (design/configurator/defaults.json)", &th);
-                let mut cat = "";
-                for (_, c, q, a) in QUESTIONS.iter() {
-                    if *c != cat {
-                        cat = c;
-                        y += 6;
-                        y = gruppo::titolo(p, area.x, y, area.w, c, &th);
-                    }
-                    if y > area.y - 40 && y < area.b() + 20 {
-                        p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
-                    }
-                    y += th.fs_small + 8;
-                }
-            }
         }
         self.content_h = y + self.scroll - area.y + 20;
     }
@@ -1754,6 +1738,7 @@ impl Settings {
             let (n, cols) = if typed { (self.found.len(), 1) } else { (PANES.len(), self.cols.max(1)) };
             let first = !self.kbd && !typed;
             self.kbd |= matches!(k, Key::Up | Key::Down | Key::Left | Key::Right);
+            self.segui = true;
             match k {
                 _ if first && self.kbd => {}
                 Key::Right if !typed => self.sel = (self.sel + 1) % n,
@@ -1772,16 +1757,17 @@ impl Settings {
             }
             return true;
         }
-        if self.pane == Pane::Network && self.rete.is_some() && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
+        let campo = |id| self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == id));
+        let (rete, persone) = (campo(601), campo(120));
+        if self.pane == Pane::Network && self.rete.is_some() && rete && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 601);
                 return true;
             }
             return self.pw.key(k, m);
         }
-        // In Persone si scrive la password, salvo col fuoco su un'altra riga (lì frecce e Invio la cambiano).
-        let sul_campo = self.focus.is_none_or(|f| self.hits.iter().any(|h| h.3 == f && h.1 == 120));
-        if self.pane == Pane::Security && sul_campo && !matches!(k, Key::Up | Key::Down | Key::Esc) {
+        if self.pane == Pane::Security && persone && !matches!(k, Key::Up | Key::Down | Key::Esc) {
             if k == Key::Enter {
                 self.apply(cx, 120);
                 return true;
@@ -1795,8 +1781,17 @@ impl Settings {
         self.kbd = true;
         match k {
             Key::Down | Key::Up if ctl.is_empty() => self.scroll = (self.scroll + if k == Key::Down { 48 } else { -48 }).clamp(0, (self.content_h - self.view.h).max(0)),
-            Key::Down => self.focus = Some(ctl[at.map_or(0, |i| if shown { (i + 1).min(ctl.len() - 1) } else { i })]),
-            Key::Up => self.focus = Some(ctl[at.map_or(0, |i| if shown { i.saturating_sub(1) } else { i })]),
+            // Oltre la prima e l'ultima riga comandabile le frecce scorrono il foglio (l'elenco dei tasti).
+            Key::Down if shown && at == Some(ctl.len() - 1) => self.scroll = (self.scroll + 48).min((self.content_h - self.view.h).max(0)),
+            Key::Up if shown && at == Some(0) => self.scroll = (self.scroll - 48).max(0),
+            Key::Down | Key::Up => {
+                let i = at.map_or(0, |i| match (shown, k) {
+                    (false, _) => i,
+                    (_, Key::Down) => (i + 1).min(ctl.len() - 1),
+                    _ => i.saturating_sub(1),
+                });
+                (self.focus, self.segui) = (Some(ctl[i]), true);
+            }
             Key::Left | Key::Right => {
                 if let Some(f) = self.focus {
                     self.nudge(cx, f, if k == Key::Right { 1 } else { -1 });
@@ -1886,12 +1881,15 @@ impl App for Settings {
             if self.kbd && !self.home {
                 p.stroke(f.inset(1), 6, 2, th.accent);
             }
-            let dy = if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
+            let dy = if !self.segui {
+                0
+            } else if f.y < area.y { f.y - area.y - 6 } else if f.b() > area.b() { (f.b() - area.b() + 6).min(f.y - area.y) } else { 0 };
             if dy == 0 || again {
                 break;
             }
             self.scroll = (self.scroll + dy).clamp(0, (self.content_h - area.h).max(0));
         }
+        self.segui = false;
         ui::scrollbar(p, area.inset_xy(-14, 0), self.content_h, area.h, self.scroll, &th);
         p.restore(old);
     }
