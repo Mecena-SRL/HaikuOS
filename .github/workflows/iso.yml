@@ -1,0 +1,19 @@
+# La ISO si costruisce a ogni PR che tocca il sistema: `mkiso.sh` si ferma se un pezzo non sta più al suo posto
+# (avviso al 90%). Stessi passi di release.yml, con le chiavi di prova.
+name: iso
+on:
+  pull_request:
+    paths-ignore: ['docs/**', 'design/**', '**.md', 'graphify-out/**']
+concurrency: { group: 'iso-${{ github.ref }}', cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nasm lz4 xorriso mtools grub-pc-bin grub-efi-amd64-bin grub-common sbsigntool fonts-dejavu-core python3-pil
+          rustup component add rust-src
+          rustup target add i686-unknown-linux-gnu
+      - run: bash x86/scripts/mkiso.sh
