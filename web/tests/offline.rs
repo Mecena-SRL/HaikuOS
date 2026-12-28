@@ -1,4 +1,5 @@
-//! App offline: localStorage, Cache API, service worker, manifest, archivio su disco, isolamento per origine.
+//! App offline: localStorage, IndexedDB, Cache API, service worker, manifest, archivio su disco, isolamento per origine,
+//! schede dello stesso sito che si parlano.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -15,6 +16,33 @@ struct Canned(Vec<u8>);
 const SW: &str = "self.addEventListener('install', e => { e.waitUntil(caches.open('v1').then(c => c.addAll(['/', '/app.js']))); self.skipWaiting() });
 self.addEventListener('activate', e => e.waitUntil(clients.claim()));
 self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(r => r || fetch(e.request))));";
+
+/// Le pagine di `dati.test`: `out` scrive nella pagina, `apri` apre la base di dati `b` col magazzino `s` e l'indice `t`.
+const COMMON: &str = "const out = (...a) => document.getElementById('p').append(a.join(' ') + ';'), fine = (t) => new Promise((ok) => { t.oncomplete = () => ok('fatta'); t.onabort = () => ok('annullata') });
+const prendi = (q) => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = (e) => { e.preventDefault(); no(q.error) } });
+const apri = (v, f = (d) => d.createObjectStore('s').createIndex('t', 't')) => { const r = indexedDB.open('b', v); r.onupgradeneeded = () => f(r.result, r.transaction); r.onblocked = () => out('bloccata'); return prendi(r) };";
+const DATI: &[(&str, &str)] = &[
+    ("/copia", "const o = { d: new Date(5), m: new Map([[1, { a: 1 }]]), s: new Set('ab'), r: /a+/gi, u: undefined, n: -0, b: 12n, e: new TypeError('x'), a: [1, , 3], f: new File(['ciao'], 'f.txt') }; o.io = o;
+        const c = structuredClone(o); out(c !== o && c.io === c, c.d.getTime(), c.m.get(1).a, [...c.s].join(''), c.r, 'u' in c, Object.is(c.n, -0), c.b, c.e.name + c.e.message, 1 in c.a, c.a.length, c.f.name, await c.f.text());
+        const b = new ArrayBuffer(4), t = structuredClone({ b, v: new Uint8Array(b, 1) }, { transfer: [b] }); out(b.byteLength, t.v.buffer === t.b, t.v.length);
+        try { structuredClone({ f() {} }) } catch (e) { out(e.name) }"),
+    ("/scrivi", "const d = await apri(2), t = d.transaction('s', 'readwrite'), s = t.objectStore('s'); for (const k of [3, 'b', 1, new Date(7), [1, 'x'], 'a']) s.put({ t: typeof k, k }, k);
+        out(await fine(t)); const u = d.transaction('s', 'readwrite'); u.objectStore('s').clear(); u.objectStore('s').add(1, 1); u.objectStore('s').add(2, 1); out(await fine(u));"),
+    ("/leggi", "const d = await apri(2), s = d.transaction('s').objectStore('s'); out(d.version, (await prendi(s.getAllKeys())).map((k) => k instanceof Date ? 'data' : k).join('|'), (await prendi(s.index('t').getAll('string'))).map((v) => v.k).join(''));
+        const v = []; let c = await prendi(s.openCursor(IDBKeyRange.bound(1, 'a', true), 'prev')); while (c) { v.push(c.value.t); c.continue(); c = await prendi(c.request) } out(v.join(' '));
+        out((await indexedDB.databases()).map((b) => b.name + b.version).join(), (await prendi(s.get(new Date(7)))).k.getTime());"),
+    ("/uno", "const c = new BroadcastChannel('c'), d = await apri(1); c.onmessage = (e) => { out('uno ha', e.data.x.getTime()); c.postMessage('ciao') }; d.onversionchange = (e) => { out('cambia', e.oldVersion, e.newVersion); d.close() };
+        addEventListener('storage', (e) => out(e.key, e.oldValue, e.newValue)); navigator.locks.request('l', () => new Promise((ok) => setTimeout(ok, 150))).then(() => out('lasciata'));"),
+    ("/due", "const c = new BroadcastChannel('c'); c.onmessage = (e) => out('due ha', e.data); c.postMessage({ x: new Date(9) }); localStorage.k = 1; localStorage.k = 2;
+        out(await navigator.locks.request('l', { ifAvailable: true }, (l) => l === null)); navigator.locks.request('l', () => out('mia')); const d = await apri(2, (d) => d.createObjectStore('z')); out(d.version, [...d.objectStoreNames])"),
+    ("/esce", "const d = await apri(1); addEventListener('pagehide', () => { const s = d.transaction('s', 'readwrite').objectStore('s'); s.put('uscendo', 1).onsuccess = () => s.put('ancora', 2) }); out('pronta')"),
+    ("/uscita", "const d = await apri(1); out(await prendi(d.transaction('s').objectStore('s').getAll()))"),
+    ("/insieme", "await navigator.serviceWorker.register('/insieme.js'); await navigator.serviceWorker.ready; const d = await apri(1), t = d.transaction('s', 'readwrite'), s = t.objectStore('s');
+        const r = new Promise((ok) => s.put('della pagina', 1).onsuccess = () => { ok(fetch('/dal-worker').then((r) => r.text())); s.put('anche', 2) }); out(await fine(t), await r)"),
+    ("/modulo", "out('intanto')</script><script type=module src=/manca.js onerror=\"out('non arriva')\" onload=\"out('caricato')\"></script><script type=module>import '/manca2.js'; out('mai')"),
+];
+const INSIEME: &str = "addEventListener('activate', (e) => e.waitUntil(clients.claim())); addEventListener('install', () => skipWaiting());
+addEventListener('fetch', (e) => { if (e.request.url.endsWith('/dal-worker')) e.respondWith(apri(1).then((d) => prendi(d.transaction('s').objectStore('s').getAll())).then((v) => new Response(v.join()))) });";
 
 impl Stream for Canned {
     fn write_all(&mut self, req: &[u8]) -> Result<(), HttpError> {
@@ -36,6 +64,8 @@ impl Stream for Canned {
             ("b.test", "/leggi") => (200, "text/html", "<p id=p>x</p><script>document.getElementById('p').textContent = 'a=' + localStorage.getItem('a') + ' n=' + localStorage.length</script>".into()),
             ("quota.test", "/") => (200, "text/html", "<p id=p>x</p><script>var r = 'ok', i; try { var s = 'x'; for (var k = 0; k < 20; k++) s += s; for (var i = 0; i < 6; i++) localStorage.setItem('k' + i, s) } catch (e) { r = e.name + i } document.getElementById('p').textContent = r + localStorage.length</script>".into()),
             ("cache.test", "/") => (200, "text/html", "<p id=p>x</p><script>caches.open('c').then(c => c.put('/x', new Response('ciao', {status: 201, headers: {'x-k': 'v'}})).then(() => c.match('/x')).then(r => r.text().then(t => { document.getElementById('p').textContent = r.status + t + r.headers.get('x-k'); return caches.keys() })).then(k => { document.getElementById('p').textContent += k.join() }))</script>".into()),
+            ("dati.test", "/insieme.js") => (200, "text/javascript", format!("{COMMON}\n{INSIEME}")),
+            ("dati.test", p) if DATI.iter().any(|d| d.0 == p) => (200, "text/html", format!("<p id=p></p><script>{COMMON}</script><script type=module>{}</script>", DATI.iter().find(|d| d.0 == p).unwrap().1)),
             _ => (404, "text/html", "<title>404</title>".into()),
         };
         self.0 = format!("HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
@@ -236,3 +266,57 @@ fn cache_api_roundtrip() {
     assert!(t.ends_with('c'), "{t}");
 }
 
+
+/// Il testo di una pagina di `dati.test`.
+fn dati(b: &mut Browser, c: &mut Client<Site>, path: &str) -> String {
+    go(b, c, &format!("https://dati.test{path}"))
+}
+
+#[test]
+fn copia_strutturata() {
+    let (mut b, mut c, _) = setup();
+    assert_eq!(dati(&mut b, &mut c, "/copia"), "true 5 1 ab /a+/gi true true 12 TypeErrorx false 3 f.txt ciao;0 true 3;DataCloneError;");
+}
+
+#[test]
+fn indexeddb_resta_dopo_un_riavvio() {
+    let disk = Rc::new(Ram::default());
+    let (mut b, mut c, _) = window(&Storage::on(disk.clone()));
+    assert_eq!(dati(&mut b, &mut c, "/scrivi"), "fatta;annullata;");
+    b.storage.save();
+    let (mut b, mut c, _) = window(&Storage::on(Rc::new(Ram(disk.0.clone()))));
+    assert_eq!(dati(&mut b, &mut c, "/leggi"), "2 1|3|data|a|b|1,x ab;string object number;b2 7;");
+}
+
+#[test]
+fn due_finestre_dello_stesso_sito_si_parlano() {
+    let (mut b, mut c, _) = setup();
+    let (mut b2, mut c2, _) = window(&b.storage);
+    assert_eq!(dati(&mut b, &mut c, "/uno"), "");
+    // la seconda trova la serratura chiusa, e aspetta che la prima chiuda la base di dati
+    let read = |b: &mut Browser| b.layout().unwrap().text();
+    assert_eq!(dati(&mut b2, &mut c2, "/due"), "true;");
+    b.settle(&mut c, 100.0);
+    assert_eq!(read(&mut b), "uno ha 9;k 1;k 1 2;cambia 1 2;lasciata;");
+    b2.settle(&mut c2, 100.0);
+    assert_eq!(read(&mut b2), "true;due ha ciao;mia;2 s,z;");
+}
+
+#[test]
+fn quello_che_si_scrive_uscendo_resta() {
+    let (mut b, mut c, _) = setup();
+    assert_eq!(dati(&mut b, &mut c, "/esce"), "pronta;");
+    assert_eq!(dati(&mut b, &mut c, "/uscita"), "uscendo,ancora;");
+}
+
+#[test]
+fn pagina_e_worker_sulla_stessa_base_di_dati() {
+    let (mut b, mut c, _) = setup();
+    assert_eq!(dati(&mut b, &mut c, "/insieme"), "fatta della pagina,anche;");
+}
+
+#[test]
+fn un_modulo_che_non_arriva_da_un_errore() {
+    let (mut b, mut c, _) = setup();
+    assert_eq!(dati(&mut b, &mut c, "/modulo"), "intanto;non arriva;");
+}

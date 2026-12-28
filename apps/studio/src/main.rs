@@ -145,6 +145,8 @@ struct Studio {
     dirty_since: Option<u64>,
     /// In gioco ed esempio in vista l'ultima volta che si è dichiarato (voce spuntata).
     declared: (bool, usize),
+    /// Scuro e accento del sistema (`SYS_TEMA`).
+    tema: (bool, u32),
 }
 
 impl Studio {
@@ -154,7 +156,7 @@ impl Studio {
         let mut sh = Shell::new(demo(0), 640, 400, RATE, 0);
         // Ogni passo di annulla è una copia del progetto: nel heap di 4 MB ne teniamo pochi.
         sh.set_undo(8);
-        Studio { sh, area: (0, 0), size: (640, 400), back: 0, h: 0, demo: 0, ms, us: 0, next: 0, dirty_since: None, declared: (false, 0) }
+        Studio { sh, area: (0, 0), size: (640, 400), back: 0, h: 0, demo: 0, ms, us: 0, next: 0, dirty_since: None, declared: (false, 0), tema: (false, 0x2B_59_E8) }
     }
 
     fn now(&mut self, m: &mut Mail) -> u64 {
@@ -165,7 +167,7 @@ impl Studio {
         self.us
     }
 
-    /// Menu «Gioco» e «Esempi».
+    /// Menu «Gioco» ed «Esempi».
     fn declare(&mut self, m: &mut Mail) {
         let mut d = Cmds { b: &mut m.cmds, n: 0 };
         d.sys();
@@ -202,6 +204,8 @@ impl Studio {
         // SAFETY: un solo thread; la bitmap `back` non è quella consegnata.
         let buf = unsafe { &mut (*addr_of_mut!(SURF))[self.back] };
         let va = buf.as_ptr() as u64;
+        // Il gioco ha i suoi colori: la tinta vale solo per l'editor.
+        haiku_studio::theme::imposta((!self.sh.playing()).then_some(self.tema));
         let mut px = Px { px: &mut buf[..(w * h) as usize], w, h };
         if !self.sh.frame(now, &mut px) {
             return false;
@@ -271,7 +275,10 @@ impl Studio {
                     self.area = a;
                     self.fit();
                 }
-            } else if k & SYS_PTR != 0 && k & 1 << 30 == 0 {
+            } else if k & SYS_PTR != 0 && k & 1 << 30 != 0 {
+                self.tema = (k & 1 << 24 != 0, k & 0xFF_FFFF);
+                self.sh.resize(self.size.0, self.size.1);
+            } else if k & SYS_PTR != 0 {
                 // Puntatore e tasto sinistro, in pixel dell'area: alla misura del disegno.
                 let (x, y) = ((k >> 12 & 0xFFF) as i32 * self.size.0 / self.area.0.max(1), (k & 0xFFF) as i32 * self.size.1 / self.area.1.max(1));
                 let o = self.sh.mouse(x, y, k & PTR_LEFT != 0);

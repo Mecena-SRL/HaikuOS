@@ -34,6 +34,7 @@ mod computed;
 pub mod event;
 pub mod faces;
 pub mod form;
+pub mod idb;
 pub mod input;
 pub mod lists;
 pub mod media;
@@ -204,8 +205,9 @@ pub struct Host {
     /// Le voci della cronologia dentro questa pagina (`pushState`): indirizzo e stato; `here` = dove siamo.
     past: Vec<window::Spot>,
     here: usize,
-    /// Quante pagine ci sono prima di questa nella cronologia della scheda.
+    /// Quante pagine ci sono prima e dopo di questa nella cronologia della scheda.
     pub before: usize,
+    pub after: usize,
     /// `history.scrollRestoration = "manual"`: tornando indietro lo scorrimento lo rimette la pagina.
     own_scroll: bool,
     /// Dove la pagina ha chiesto di andare.
@@ -227,6 +229,13 @@ pub struct Host {
     pub hidden: bool,
     pub online: bool,
     pub store: Option<crate::storage::Shared>,
+    /// Il posto della pagina fra quelle aperte del suo sito, se usa IndexedDB.
+    pub seat: Option<crate::common::Seat>,
+    /// Da quando la pagina aspetta che finiscano le transazioni del sito, per parlare col suo service worker.
+    pub tied: Option<f64>,
+    /// È nata una transazione; un ascoltatore dell'ultimo evento ha sbagliato.
+    pub born: bool,
+    pub threw: bool,
     pub session: Option<crate::storage::Shared>,
     /// Quando si è aperta, un service worker copriva già la pagina.
     pub ruled: bool,
@@ -236,8 +245,8 @@ pub struct Host {
     /// Per un worker: le pagine aperte del suo sito.
     pub pages: Vec<Seen>,
     /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
-    pub mail: Vec<(u32, String)>,
-    pub inbox: Vec<(u32, String)>,
+    pub mail: Vec<(u32, Vec<u8>)>,
+    pub inbox: Vec<(u32, Vec<u8>)>,
     /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
     pub skip: bool,
     pub missing: Option<String>,
@@ -255,6 +264,10 @@ pub struct Host {
 }
 
 impl Host {
+    /// È il prototipo di una classe della pagina (`EventTarget`…)?
+    pub fn is_face(&self, p: O) -> bool {
+        self.faces.iter().flatten().any(|f| f.0 == p)
+    }
     pub fn mark_of(&self, n: NodeId) -> u8 {
         self.marks.get(n).copied().unwrap_or(0)
     }
@@ -392,8 +405,8 @@ impl Host {
 /// Classi scritte in JavaScript: i nomi globali che creano, e il codice.
 static JS: &[(&str, &str)] = &[
     ("URLSearchParams Headers Request Response FormData Blob File FileList FileReader XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget TextEncoder TextDecoder WebSocket EventSource", include_str!("net.js")),
-    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus LockManager PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
-      CredentialsContainer MessagePort MessageChannel BroadcastChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
+    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
+      CredentialsContainer MessagePort MessageChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
       ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
       Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
     ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
@@ -403,6 +416,8 @@ static JS: &[(&str, &str)] = &[
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
     // solo dentro un worker
     ("", include_str!("worker.js")),
+    ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
+    ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
 ];
 
 impl Interp {
@@ -498,6 +513,7 @@ impl Interp {
         builtins::table(self, o, builtins::HELP);
         builtins::table(self, o, window::TOOLS);
         builtins::table(self, o, storage::TOOLS);
+        builtins::table(self, o, idb::TOOLS);
         builtins::table(self, o, motion::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
@@ -511,10 +527,11 @@ impl Interp {
     /// Chiama una funzione scritta in JavaScript nel pezzo `i`.
     pub fn js(&mut self, i: usize, name: &str, this: &Value, args: &[Value]) -> Res {
         self.load_js(i)?;
-        match self.helpers.iter().find(|h| h.0.as_str() == name).map(|h| h.1) {
-            Some(f) => self.call(&f.into(), this, args),
-            None => Ok(Value::Undef),
-        }
+        self.helper(name).map_or(Ok(Value::Undef), |f| self.call(&f, this, args))
+    }
+    /// Carica il pezzo in JavaScript che ha una classe.
+    pub fn publisher(&mut self, class: &str) -> Result<(), Value> {
+        JS.iter().position(|j| j.0.split_ascii_whitespace().any(|n| n == class)).map_or(Ok(()), |i| self.load_js(i))
     }
 
     /// Il risultato di una nativa che può aver cambiato il documento: prima partono gli avvisi.

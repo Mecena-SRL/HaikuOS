@@ -697,7 +697,7 @@ mod tests {
     fn il_grafico_segue_la_tabella() {
         let mut d = crate::Desk::new(1080, 800, 256);
         let docs = d.fs.docs;
-        let f = d.fs.add(docs, "g.hdoc", Kind::Rich("@\u{F100}Mese\u{F100}Vendite\n@\u{F100}gen\u{F100}3\n@\u{F100}feb\u{F100}5\n@".into()), 0, 0);
+        let f = d.fs.add(docs, "g.hdoc", Kind::Rich("@\u{F100}Mese\u{F100}Vendite\u{F100}\n@\u{F100}gen\u{F100}3\u{F100}\n@\u{F100}feb\u{F100}5\u{F100}".into()), 0, 0);
         d.open(AppKind::Documents, Some(f));
         let mut frame = vec![0u32; d.w as usize * d.h as usize];
         let w = d.w as usize;
