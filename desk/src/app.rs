@@ -84,6 +84,8 @@ pub enum AppKind {
     Assistente,
     /// Il DOS in finestra (`apps/dos-finestra`): si apre da un file, fuori da `ALL_APPS`.
     Dos,
+    /// Le console d'epoca (`apps/console`): si apre dal file del gioco, fuori da `ALL_APPS`.
+    Console,
     /// Proiettore (docs/manuali/proiettore.md): i filmati, coi codec di sistema (`apps/proiettore`, solo fuori dal kernel).
     Proiettore,
     /// Monitor attività (docs/monitor.md): chi lavora, quanto, e la mappa del sistema; in fondo, i numeri salvati non cambiano.
@@ -146,6 +148,7 @@ impl AppKind {
             AppKind::Diapason => "Diapason",
             AppKind::Archivi => "Archivi",
             AppKind::Dos => "DOS",
+            AppKind::Console => "Console",
             AppKind::Proiettore => "Proiettore",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
@@ -174,6 +177,7 @@ impl AppKind {
             AppKind::Diapason => AppIcon::Diapason,
             AppKind::Archivi => AppIcon::Archivi,
             AppKind::Dos => AppIcon::Terminal,
+            AppKind::Console => AppIcon::Studio,
             AppKind::Proiettore => AppIcon::Proiettore,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
@@ -207,6 +211,7 @@ impl AppKind {
         match self {
             AppKind::Files => "file finder cartelle archivio dolphin",
             AppKind::Dos => "dos giochi programmi com exe",
+            AppKind::Console => "console giochi emulatore game boy advance gba",
             AppKind::Dictionary => "dizionario parole traduzione inglese italiano",
             AppKind::Photos => "foto immagini galleria album",
             AppKind::Music => "musica audio video lettore player brani",
@@ -288,6 +293,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Scena
     } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
         AppKind::Dos
+    } else if crate::apps::iso::ready() && crate::exe::is_console(k, name) {
+        AppKind::Console
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && crate::officina::script(name) && crate::officina::pronta()
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name) || crate::officina::elf(k)) {
         AppKind::Installer

@@ -28,6 +28,7 @@ apps/bin/dizionario-x86_64.elf
 apps/bin/punto-x86_64.elf
 apps/bin/citta-x86_64.elf
 apps/bin/dos-x86_64.elf
+apps/bin/console-x86_64.elf
 apps/bin/proiettore-x86_64.elf
 apps/bin/monitor-x86_64.elf
 voce/dati/voce.bin

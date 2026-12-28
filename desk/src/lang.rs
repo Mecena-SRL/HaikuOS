@@ -851,6 +851,7 @@ const EN: &[(&str, &str)] = &[
     ("I contatti del file c'erano già", "The contacts in the file were already there"),
     ("I file di sistema non si copiano", "System files can't be copied"),
     ("I fogli aperti del tavolo, uno per linguetta.", "The table's open sheets, one per tab."),
+    ("I giochi delle console d'epoca", "Classic console games"),
     ("I prossimi impegni stanno qui, giorno per giorno.", "Your upcoming events show here, day by day."),
     ("I siti più visitati e i segnalibri compaiono qui.", "Your most visited sites and bookmarks appear here."),
     ("I suoi file stanno in altri archivi: per ora si aprono solo i pacchetti interi.", "Its files are in other archives: for now only whole packages can be opened."),

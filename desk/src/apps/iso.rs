@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 30] = [
+pub const PROGS: [Prog; 31] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -64,12 +64,15 @@ pub const PROGS: [Prog; 30] = [
     Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    // Le console d'epoca (`apps/console`): si apre con il file del gioco.
+    Prog { title: "Console", w: 720, h: 520, kind: AppKind::Console, vec: true, pix: true },
     Prog { title: "Monitor attività", w: 1180, h: 740, kind: AppKind::Monitor, vec: true, pix: false },
 ];
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
+pub const CONSOLE: u8 = 29;
 pub const RAPIDA: u8 = 28;
-pub const MONITOR: u8 = 29;
+pub const MONITOR: u8 = 30;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -743,7 +746,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && self.prog == PROIETTORE {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {

@@ -406,8 +406,10 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-ext",
  "haiku-office",
  "haiku-sistema",
+ "haiku-vol",
  "hdraw",
 ]
 
@@ -472,12 +474,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-disks"
+version = "0.1.0"
+dependencies = [
+ "haiku-accounts",
+ "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
+ "haiku-gui",
+ "haiku-linuxfs",
+ "haiku-macfs",
+ "haiku-ntfs",
+ "haiku-vol",
+ "kintsugi",
+]
+
+[[package]]
 name = "haiku-elfload"
 version = "0.1.0"
 
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-fatfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fotocamera"
@@ -539,11 +571,31 @@ dependencies = [
 name = "haiku-kernel32"
 version = "0.1.0"
 dependencies = [
+ "blake2",
+ "haiku-accounts",
  "haiku-blk",
  "haiku-desk",
+ "haiku-disks",
+ "haiku-engine",
+ "haiku-gui",
  "haiku-memcore",
  "haiku-mk",
  "kintsugi",
+ "web",
+]
+
+[[package]]
+name = "haiku-linuxfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
+
+[[package]]
+name = "haiku-macfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]
@@ -575,6 +627,13 @@ name = "haiku-monitor"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
 ]
 
 [[package]]
@@ -734,6 +793,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-vol"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-wg"
 version = "0.1.0"
 dependencies = [
@@ -749,6 +812,7 @@ dependencies = [
  "haiku-uac",
  "haiku-usb",
  "haiku-virtio",
+ "prisma",
 ]
 
 [[package]]
