@@ -41,6 +41,18 @@ fn mouse_cmd(b: u8) -> Option<u8> {
     read_byte()
 }
 
+/// Ripetizione dei tasti: sulla tastiera PS/2 la fa lei (comando 0xF3), su USB la facciamo noi.
+fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
+    crate::usbhid::repeat(ritardo_ms, al_secondo);
+    // Bit 5-6 l'attesa a passi di 250 ms, bit 0-4 la frequenza (30, 20, 10 al secondo).
+    let v = ((ritardo_ms / 250 - 1).min(3) << 5) as u8 | match al_secondo { 30.. => 0x00, 20.. => 0x04, _ => 0x0C };
+    for b in [0xF3, v] {
+        wait_write();
+        unsafe { outb(DATA, b) };
+        read_byte();
+    }
+}
+
 /// Attiva mouse e, se c'è, la rotella IntelliMouse (sequenza 200, 100, 80, poi ID = 3).
 fn init_ps2() -> bool {
     unsafe {
@@ -95,7 +107,7 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
     ora: || (linux_real() / 1000 + timer::now_us()) as f64 / 1000.0,
     prepara: |it| {
         it.free = crate::mem::heap_counter();
-        it.tz = rtc::zone() as i32 * 60;
+        it.tz = rtc::zone();
         it.rng = crate::rng::u64() | 1;
         it.host.random = Some(crate::rng::fill);
         it.set_stack(3 << 20);
@@ -247,6 +259,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut locked = true;
     // Dischi è una finestra: la seriale dice quando compare e quando sparisce (prove in QEMU).
     let mut dischi = false;
+    let mut ripeti = (500, 30);
     // Persona della sessione. Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
@@ -293,6 +306,16 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::cpumk::organize();
         crate::snd::poll();
         crate::snd::volume(d.media.volume);
+        // Fuso, ora rimessa e ripetizione dei tasti scelti nelle Impostazioni.
+        haiku_desk::orologio::set_qui(d.cfg.citta);
+        let sposta = haiku_desk::orologio::SHIFT.swap(0, core::sync::atomic::Ordering::Relaxed);
+        if sposta != 0 {
+            rtc::shift(sposta);
+        }
+        if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
+            ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
+            ripetizione(ripeti.0, ripeti.1);
+        }
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
