@@ -2252,8 +2252,8 @@ fn messaggi_relay_put_e_get() {
     }
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&haiku_messaggi::cifra::hex(m))));
     bob.c.accept();
     assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
 }
@@ -2337,8 +2337,8 @@ fn messaggi_fantasma_tre_nodi_e_relay() {
     run(&mut bob, t);
     bob.net(t);
     let inbox = d::take_inbox();
-    assert_eq!(inbox.len(), 1);
-    assert!(bob.c.receive_wire(&hex(&inbox[0])));
+    assert_eq!(inbox.len(), 2, "la prechiave e il messaggio");
+    assert!(inbox.iter().all(|m| bob.c.receive_wire(&hex(m))));
 }
 
 #[test]
