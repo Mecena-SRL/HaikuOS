@@ -12,6 +12,8 @@
 //! Dai decoder esce uno [`Shot`]: diventa pixel solo quando si guarda, e nella misura in cui si vede.
 
 pub mod av1;
+pub mod dnx;
+mod dnx_tab;
 pub mod h264;
 pub mod h265;
 pub mod hkv;

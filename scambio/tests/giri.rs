@@ -210,6 +210,11 @@ fn da_un_formato_all_altro() {
         let l = leggi(&nome, &byte, None).unwrap();
         let c = l.film.get::<Serie>(serie(&l.film)).unwrap().fps;
         for (fo, est) in MONTAGGI {
+            // La dissolvenza del contenitore di prova non è centrata, e l'XML 7 non la sa dire: si avvisa e basta.
+            if fo == Formato::Xmeml && l.formato == Formato::Avb {
+                assert!(scrivi(&l.film, serie(&l.film), fo).unwrap().1.voci.iter().any(|v| v.cosa.starts_with("dissolvenza non centrata")));
+                continue;
+            }
             // Il nero e i buchi della EDL non hanno ripresa: si confrontano solo i pezzi veri.
             let (g, _) = giro(&l.film, fo, est, c);
             assert_eq!(primi(&g), primi(&l.film), "{nome} → {fo:?}");

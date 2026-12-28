@@ -14,7 +14,9 @@ cd "$ROOT"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 # Il kernel viaggia compresso (lo scioglie il loader), sempre col nome kernel.bin che GRUB e aggiornamenti conoscono.
-lz4 -l -9 -q -f build/kernel.bin build/kernel.lz4
+# Il pacco dei file resta com'è in coda (il loader lo riconosce); l'installer riceve il solo kernel.
+lz4 -l -9 -q -f build/kernel.nudo build/kernel.nudo.lz4
+cat build/kernel.nudo.lz4 build/kernel.coda > build/kernel.lz4
 nasm -f elf32 boot/loader.asm -o build/loader.o
 ld -m elf_i386 -Ttext 0x4c00000 -e _start -o build/loader.elf build/loader.o
 rustup -q target add x86_64-unknown-uefi
@@ -102,7 +104,9 @@ limite() {
 limite build/esp/boot/nvfw.tar $((0x800000)) "FW_MAX in loader.asm"
 limite build/esp/boot/ucode.tar $((0x800000)) "UC_MAX in loader.asm"
 # Disco di prova e avvio BIOS: il kernel non compresso (`FS_LBA` in mkimage.py).
-limite build/kernel.bin $((44 << 20)) "FS_LBA in mkimage.py"
+limite build/kernel.bin $((108 << 20)) "FS_LBA in mkimage.py"
+# Il pacco dei file sta in memoria sopra il kernel, sotto il loader a 76 MB (build.sh controlla la somma).
+limite build/sistema.pak $((34 << 20)) "spazio fra kernel e loader"
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
 # EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
 mkdir -p build/bios build/esp/BIOS
@@ -112,8 +116,10 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 # Firmware e microcodice sono già in memoria coi loro moduli: l'installer li prende da lì.
+# Lo stesso il pacco dei file: kernel.bin.sig firma il file intero, l'installer lo ricompone.
+rm -rf build/inst && cp -r build/esp build/inst && cp build/kernel.nudo.lz4 build/inst/boot/kernel.bin
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf - -C build/esp --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+    -cf - -C build/inst --exclude=boot/nvfw.tar --exclude=boot/ucode.tar BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
 # Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
 limite build/iso/boot/inst.tgz $((0x1c00000)) "IN_MAX in loader.asm"
 cp build/esp/boot/ucode.tar build/iso/boot/

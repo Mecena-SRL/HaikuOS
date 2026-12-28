@@ -1,0 +1,10 @@
+[package]
+name = "haiku-dav"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "CalDAV e CardDAV (scoperta, raccolte, etag, multiget, PUT/DELETE) sopra il filo dell'app; no_std + alloc, per Contatti e Calendario"
+
+[dependencies]
+
+[workspace]

@@ -27,8 +27,8 @@ pub fn apri(b: &[u8]) -> Option<web::font::Font> {
 /// I caratteri di riserva, per mostrarli in Caratteri.
 pub fn di_sistema(i: usize) -> Option<web::font::Font> {
     match i {
-        0 => web::font::Font::open(SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3),
-        1 => web::font::Font::open(SYSTEM.0.last()?.files[0].3),
+        0 => web::font::Font::open((SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3)()),
+        1 => web::font::Font::open((SYSTEM.0.last()?.files[0].3)()),
         _ => web::font::Font::open(cjk()?),
     }
 }
