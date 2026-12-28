@@ -29,12 +29,12 @@ fn main() {
         // Venti file a caso, ognuno da un archivio appena aperto.
         let t = Instant::now();
         for k in 0..20 {
-            let mut a = Archivio::apri(dati.clone(), "a.ori", None, 1 << 30).unwrap();
+            let mut a = Archivio::apri(dati.clone(), "a.ori", None).unwrap();
             let i = k * 997 % a.voci().len();
             std::hint::black_box(a.estrai(i, 1 << 30).unwrap());
         }
         let uno = t.elapsed() / 20;
-        let mut a = Archivio::apri(dati, "a.ori", None, 1 << 30).unwrap();
+        let mut a = Archivio::apri(dati, "a.ori", None).unwrap();
         let t = Instant::now();
         for i in 0..a.voci().len() {
             std::hint::black_box(a.estrai(i, 1 << 30).unwrap());

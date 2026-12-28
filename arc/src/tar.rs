@@ -1,9 +1,11 @@
 //! tar (ustar, GNU, pax) e i file compressi con un flusso solo (gz, bz2, xz, zst, lzma).
+use crate::flusso::{Cosa, Cursore, Dec, Scorre, Tratto};
 use crate::{codec, dentro, inizio, leggi, pulito, Archivio, Crea, Dati, Errore, Esito, Formato, Intero, Tipo, Uscita, Voce, MAX_VOCI};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use compcol::limit::LimitedDecoder;
 use compcol::Algorithm;
 
 /// Che flusso è, dai primi byte; `.lzma` non ha firma e si riconosce dal nome.
@@ -23,13 +25,20 @@ pub fn flusso(b: &[u8], nome: &str) -> Option<&'static str> {
     })
 }
 
-fn sciogli(b: &[u8], nome: &str, max: usize) -> Esito<Vec<u8>> {
-    match flusso(b, nome).ok_or(Errore::NonSupportato)? {
-        "gz" => codec::apri(compcol::gzip::Gzip::decoder(), b, max),
-        "bz2" => codec::apri(compcol::bzip2::Bzip2::decoder(), b, max),
-        "xz" => codec::apri(compcol::xz::Xz::decoder(), b, max),
-        "zst" => codec::apri(compcol::zstd::Zstd::decoder(), b, max),
-        _ => codec::apri(compcol::lzma::Decoder::new(), b, max),
+/// Il flusso `tipo` dell'archivio, decompresso un pezzo per volta (al più 64 GB: oltre è una bomba).
+fn sciolto(b: Dati, tipo: &'static str) -> Cosa {
+    let tratto = Tratto(b.clone(), 0, b.lungo());
+    macro_rules! con {
+        ($d:expr) => {
+            Box::new(Dec::nuovo(tratto, LimitedDecoder::new($d, 1 << 36), Vec::new()))
+        };
+    }
+    match tipo {
+        "gz" => con!(compcol::gzip::Gzip::decoder()),
+        "bz2" => con!(compcol::bzip2::Bzip2::decoder()),
+        "xz" => con!(compcol::xz::Xz::decoder()),
+        "zst" => con!(compcol::zstd::Zstd::decoder()),
+        _ => con!(compcol::lzma::Decoder::new()),
     }
 }
 
@@ -54,10 +63,7 @@ impl Formato for Tar {
     fn voci(&self) -> &[Voce] {
         &self.voci
     }
-    fn estrai(&mut self, i: usize, _: usize) -> Esito<Vec<u8>> {
-        leggi(&self.b, self.da[i], self.voci[i].size)
-    }
-    fn estrai_su(&mut self, i: usize, _: usize, out: Uscita) -> Esito<()> {
+    fn estrai_su(&mut self, i: usize, out: Uscita) -> Esito<()> {
         let (mut at, size) = (0, self.voci[i].size);
         while at < size {
             let d = leggi(&self.b, self.da[i] + at, (size - at).min(1 << 20))?;
@@ -72,7 +78,12 @@ fn indice(b: Dati) -> Esito<Tar> {
     let (mut voci, mut da, mut at) = (Vec::new(), Vec::new(), 0u64);
     let (mut lungo, mut pax_size) = (None::<String>, None::<u64>);
     while dentro(&b, at, 512).is_ok() {
-        let h = leggi(&b, at, 512)?;
+        let h = match leggi(&b, at, 512) {
+            Ok(h) => h,
+            // Di un flusso compresso non si sa la fine: ci si ferma dove finisce.
+            Err(_) if b.lungo() == u64::MAX && !voci.is_empty() => break,
+            Err(e) => return Err(e),
+        };
         if h[0] == 0 || voci.len() >= MAX_VOCI {
             break;
         }
@@ -122,21 +133,35 @@ fn indice(b: Dati) -> Esito<Tar> {
     Ok(Tar { b, voci, da })
 }
 
-pub fn apri(b: Dati, nome: &str, max: usize) -> Esito<Archivio> {
+pub fn apri(b: Dati, nome: &str) -> Esito<Archivio> {
     let h = inizio(&b, 512)?;
-    let sciolto: Dati = match flusso(&h, nome) {
-        // Un flusso compresso si scioglie tutto: non si può saltarci dentro.
-        Some(_) if h.get(257..262) != Some(b"ustar") => alloc::rc::Rc::new(sciogli(&leggi(&b, 0, b.lungo())?, nome, max)?),
-        _ => b,
+    // Un flusso compresso si scorre: non si può saltarci dentro, si legge in avanti.
+    let tipo = flusso(&h, nome).filter(|_| h.get(257..262) != Some(b"ustar"));
+    let Some(tipo) = tipo else {
+        if h.get(257..262) == Some(b"ustar") {
+            return Ok(Archivio { f: Box::new(indice(b)?), tipo: Tipo::Tar });
+        }
+        return Err(Errore::NonSupportato);
     };
-    if inizio(&sciolto, 512)?.get(257..262) == Some(b"ustar") {
-        return Ok(Archivio { f: Box::new(indice(sciolto)?), tipo: Tipo::Tar });
+    let apri = move || sciolto(b.clone(), tipo);
+    let mut testa = Vec::new();
+    let mut c = Cursore::nuovo(apri());
+    let tar = c.dai(257, 5, &mut |d| {
+        testa.extend_from_slice(d);
+        Ok(())
+    });
+    let tar = tar.is_ok() && testa == b"ustar";
+    let lungo = if tar { u64::MAX } else { Cursore::nuovo(apri()).conta()? };
+    let flusso = Scorre { cursore: core::cell::RefCell::new(Cursore::nuovo(apri())), apri: Box::new(apri), lungo };
+    let flusso: Dati = alloc::rc::Rc::new(flusso);
+    if tar {
+        return Ok(Archivio { f: Box::new(indice(flusso)?), tipo: Tipo::Tar });
     }
     // Un file solo: il nome è quello dell'archivio senza l'ultima estensione.
     let base = nome.rsplit('/').next().unwrap_or(nome);
     let base = base.rsplit_once('.').filter(|x| !x.0.is_empty()).map_or("file", |x| x.0);
-    let voce = Voce { nome: pulito(base).unwrap_or_else(|| "file".into()), size: sciolto.lungo(), ..Voce::default() };
-    let t = Tar { voci: alloc::vec![voce], da: alloc::vec![0], b: sciolto };
+    let voce = Voce { nome: pulito(base).unwrap_or_else(|| "file".into()), size: lungo, ..Voce::default() };
+    let t = Tar { voci: alloc::vec![voce], da: alloc::vec![0], b: flusso };
     Ok(Archivio { f: Box::new(t), tipo: Tipo::Uno })
 }
 

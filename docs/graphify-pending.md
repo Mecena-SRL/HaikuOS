@@ -755,6 +755,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 28/12 NVIDIA Ampere (RTX 30): `gpudrv/src/nvidia/{chip,falcon,pages}.rs` (fila di code coi registri suoi, firmware firmati presi dalla RAM), `nvgr/src/ctx.rs` (GA102-GA107), `firmware/nvidia/ga.tar.lzma`, `fwbox.rs`; il posto dei firmware passa da 8 a 16 MB (kernel fino a 68 MB, loader a 68, firmware a 72).
 - Rete del Browser fuori dal kernel: `apps/scrivania/src/rete.rs` ↔ `x86/kernel/src/scrivania.rs` (0x138-0x13C, pila propria `su_pila`).
 - 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
@@ -787,6 +788,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12 Anteprima: Doc::shrink in apps/pdfcore (edit.rs, pages.rs), voce «Riduci il peso» in apps/pagine.
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
 - 28/12: installazione sul PC a 32 bit (`x86/kernel32/src/install.rs`, loader: moduli live anche in modo protetto, `haiku_disks::install::install_live`, `atadisk::classify` comune, temi in `haiku_gui::palette`); prova `x86/scripts/test-i686-install.sh`.
+- 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
 - 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
 - 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
@@ -798,4 +800,9 @@ Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
 Posta: firma (record F, campo nel modulo account; password vuota = invariata).
 - 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
 - 28/12: accesso con password sul kernel i686 (`carta::casa` e `Fs::cambia_persona` comuni ai due kernel; `rng.rs` anche a 32 bit).
+- 28/12: `apps/dos/src/win16.rs` (nuovo): caricatore NE e le prime funzioni di Windows 3.1; `exe::is_dos` prende anche i NE.
+Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = quello a vista).
+- 28/12: Linux d'epoca: `cushion/src/pulse/oss.rs` (`Dsp`, `/dev/dsp`, `/dev/mixer`), `Task::sent` (SI_TKILL per `setuid` e `pthread_cancel`), `Catalogo::a_ritroso`, `EPOCA`, `librerie.txt` (`librerie.py`), `progetto::{di_ubuntu, a_32_bit}`, `da_file`; `officina::{elf, archivio}` in desk.
 - 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
+- Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.

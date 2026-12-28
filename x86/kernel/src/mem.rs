@@ -46,10 +46,10 @@ fn first_free_page() -> usize {
     end.max(crate::pacco::fine()).div_ceil(4096)
 }
 
-/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
+/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 72 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
-const FW_BASE: usize = 0x0500_0000;
-const FW_MAX: usize = 0x0080_0000;
+const FW_BASE: usize = 0x0480_0000;
+const FW_MAX: usize = 0x0100_0000;
 
 /// L'archivio firmware, se il loader l'ha lasciato.
 pub fn fw_module() -> Option<&'static [u8]> {

@@ -1,7 +1,7 @@
 //! Un pacchetto `.rpm` (Fedora, Red Hat, openSUSE), aperto come un progetto già pronto: i suoi file stanno dove li
 //! vuole lui, le librerie che gli mancano sono quelle di Ubuntu.
 use crate::app::sgonfia;
-use crate::progetto::{elf, troppo_nuovo, Progetto};
+use crate::progetto::{elfi, troppo_nuovo, Progetto};
 use crate::Res;
 use haiku_pkg::{EXEC, LINK};
 use sha2::{Digest, Sha256};
@@ -52,7 +52,7 @@ pub fn apri(b: &[u8]) -> Res<Progetto> {
     let (s, dati) = voci(b, fine.next_multiple_of(8)).ok_or(rotto)?;
     let una = |t: u32| s.get(&t).and_then(|v| v.first()).map_or("", String::as_str);
     let arch = una(1022);
-    if !matches!(arch, "x86_64" | "noarch") {
+    if !matches!(arch, "x86_64" | "noarch" | "i386" | "i486" | "i586" | "i686") {
         return Err(format!("È per un altro tipo di computer ({arch}): ne serve uno per x86_64."));
     }
     let vuole = s.get(&1049).map_or(&[][..], |v| v);
@@ -70,7 +70,7 @@ pub fn apri(b: &[u8]) -> Res<Progetto> {
     if s.get(&5092).is_some_and(|v| v.first() != Some(&impronta)) {
         return Err(rotto.into());
     }
-    let forma = match una(1125) { "xz" => "xz", "zstd" => "zst", "" | "gzip" => "gz", f => return Err(format!("È compresso in un modo che qui non si legge ({f}).")) };
+    let forma = match una(1125) { "xz" => "xz", "zstd" => "zst", "bzip2" => "bz2", "" | "gzip" => "gz", f => return Err(format!("È compresso in un modo che qui non si legge ({f}).")) };
     let tar = sgonfia(&b[dati..], forma).ok_or(rotto)?;
     let mut p = Progetto { nome: nome.to_ascii_lowercase(), versione: una(1001).into(), cosa: una(1004).replace(['\n', '\t', '\r'], " "), dopo: una(1024).into(), ..Progetto::default() };
     // I nomi in più dello stesso file: il contenuto è solo nell'ultimo.
@@ -96,7 +96,7 @@ pub fn apri(b: &[u8]) -> Res<Progetto> {
     // Il caricatore di Ubuntu non guarda in `usr/lib64`.
     let lib: Vec<_> = p.pezzi.iter().filter_map(|f| f.0.strip_prefix("usr/lib64/").filter(|n| !n.contains('/') && n.contains(".so")).map(|n| (format!("usr/lib/x86_64-linux-gnu/{n}"), format!("/{}", f.0).into_bytes(), LINK))).collect();
     let sue: BTreeSet<&str> = p.pezzi.iter().map(|f| f.0.rsplit('/').next().unwrap_or(&f.0)).collect();
-    for e in p.pezzi.iter().filter_map(|f| elf(&f.1)) {
+    for e in elfi(&p.pezzi) {
         troppo_nuovo(&e)?;
         p.librerie.extend(e.serve.into_iter().filter(|l| !sue.contains(l.as_str())));
     }
