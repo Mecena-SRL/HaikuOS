@@ -38,6 +38,13 @@ const M_UNDO: u32 = 39;
 const M_TEXT: u32 = 40;
 const M_SIGN: u32 = 41;
 const M_NEWSIGN: u32 = 42;
+const M_TURN: u32 = 43;
+const M_UP: u32 = 44;
+const M_DOWN: u32 = 45;
+const M_REMOVE: u32 = 46;
+const M_MERGE: u32 = 47;
+/// Il file più grande che si apre (e quello che un'unione può dare).
+const LIMIT: usize = 16 << 20;
 /// Il riquadro dove si disegna la firma, e quanto è grande quella posata (in punti del PDF).
 const PAD: (i32, i32) = (360, 140);
 const SIGN: (f32, f32) = (130.0, 50.0);
@@ -80,6 +87,14 @@ enum Tool {
     Read,
     Text,
     Sign,
+    /// Il prossimo PDF aperto si aggiunge in coda a questo.
+    Merge,
+}
+
+/// Come si annulla: tagliando quel che si è aggiunto in coda, o rimettendo il file di prima.
+enum Undo {
+    Cut(usize),
+    Back(Vec<u8>),
 }
 
 /// Un pezzo di pagina già disegnato: pagina, scala, origine e misure in pixel.
@@ -129,9 +144,11 @@ struct App {
     /// Prossima pagina da cercare.
     next: usize,
     close: bool,
-    /// Il file dato, e quanto era lungo prima di ogni evidenziatura (per annullarla).
+    /// Il file dato, e come annullare le modifiche.
     file: u16,
-    undo: Vec<usize>,
+    undo: Vec<Undo>,
+    /// La pagina scelta fra le miniature, finché non si scorre.
+    chosen: Option<usize>,
     /// Frase sull'ultima cosa non riuscita.
     note: &'static str,
     edit: Option<Typing>,
@@ -309,10 +326,97 @@ impl App {
         data.extend_from_slice(&tail);
         let done = self.write(out, old, &tail);
         if done {
-            self.undo.push(old);
+            self.undo.push(Undo::Cut(old));
             self.reload(data);
         }
         done
+    }
+
+    /// Le pagine nell'ordine `order` (documento, pagina, gradi): un file nuovo al posto di quello di prima,
+    /// che si tiene per annullare.
+    fn arrange(&mut self, out: &mut Out, other: Option<&Doc>, order: &[(usize, usize, i64)]) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let docs: Vec<&Doc> = [Some(d), other].into_iter().flatten().collect();
+        let Some(data) = haiku_pdf::compose(&docs, order) else {
+            self.note = "Questo PDF protetto non si può modificare.";
+            return;
+        };
+        let old = d.data().to_vec();
+        if self.write(out, 0, &data) {
+            // Un file intero per volta: i tagli di prima non valgono più.
+            self.undo.clear();
+            self.undo.push(Undo::Back(old));
+            self.reload(data);
+            self.layout_new();
+        }
+    }
+
+    /// Cambia la pagina scelta (o quella in vista): la gira, la sposta o la toglie.
+    fn page_change(&mut self, out: &mut Out, what: u32) {
+        let at = self.chosen.unwrap_or_else(|| self.current());
+        let mut order: Vec<(usize, usize, i64)> = (0..self.pages()).map(|p| (0, p, 0)).collect();
+        let to = match what {
+            M_TURN => {
+                order[at].2 = 90;
+                at
+            }
+            M_UP if at > 0 => {
+                order.swap(at, at - 1);
+                at - 1
+            }
+            M_DOWN if at + 1 < order.len() => {
+                order.swap(at, at + 1);
+                at + 1
+            }
+            M_REMOVE if order.len() > 1 => {
+                order.remove(at);
+                at.min(order.len() - 1)
+            }
+            M_REMOVE => {
+                self.note = "Resta almeno una pagina.";
+                return;
+            }
+            _ => return,
+        };
+        self.arrange(out, None, &order);
+        self.go(to);
+        self.chosen = Some(to);
+    }
+
+    /// Aggiunge in coda le pagine del PDF `h`.
+    fn merge(&mut self, out: &mut Out, h: u16) {
+        self.tool = Tool::Read;
+        let other = read_file(out, h).and_then(|b| {
+            let fits = self.doc.as_ref().is_some_and(|d| d.data().len() + b.len() <= LIMIT);
+            if !fits {
+                return Err("I due PDF insieme sono troppo grandi.");
+            }
+            Doc::open(b, "").map_err(|_| "Il PDF da aggiungere non si legge o ha la password.")
+        });
+        match other {
+            Ok(b) => {
+                let first = self.pages();
+                let order: Vec<_> = (0..first).map(|p| (0, p, 0)).chain((0..b.pages()).map(|p| (1, p, 0))).collect();
+                self.arrange(out, Some(&b), &order);
+                self.go(first);
+            }
+            Err(e) => self.note = e,
+        }
+    }
+
+    /// Dopo un cambio di pagine: misure, sommario e scelte si rifanno.
+    fn layout_new(&mut self) {
+        let Some(d) = &self.doc else { return };
+        self.widest = (0..d.pages()).map(|p| d.size(p).0).fold(1.0, f32::max);
+        self.toc = d.outline();
+        (self.sel, self.chosen, self.scale) = (None, None, 0.0);
+        self.letters.clear();
+        self.query.clear();
+        self.find();
+        let at = self.scroll;
+        self.layout();
+        self.scroll = at;
+        self.clamp();
     }
 
     /// Finito di scrivere sulla pagina.
@@ -404,29 +508,32 @@ impl App {
     }
 
     fn undo(&mut self, out: &mut Out) {
-        let Some(len) = self.undo.pop() else { return };
-        let Some(data) = self.doc.as_ref().map(|d| d.data()[..len].to_vec()) else { return };
-        if self.write(out, len, &[]) {
-            self.reload(data);
+        match self.undo.pop() {
+            Some(Undo::Cut(len)) => {
+                let Some(data) = self.doc.as_ref().map(|d| d.data()[..len].to_vec()) else { return };
+                if self.write(out, len, &[]) {
+                    self.reload(data);
+                }
+            }
+            Some(Undo::Back(data)) => {
+                if self.write(out, 0, &data) {
+                    self.reload(data);
+                    self.layout_new();
+                }
+            }
+            None => {}
         }
     }
 
-    /// Scrive `tail` nel file da `from` in poi (il resto si taglia), a pezzi da pochi KB.
+    /// Scrive `tail` nel file da `from` in poi (il resto si taglia), in un colpo solo dalla memoria (op 18).
     fn write(&mut self, out: &mut Out, from: usize, tail: &[u8]) -> bool {
-        let mut at = 0;
-        loop {
-            let end = (at + 4000).min(tail.len());
-            let mut d = Cmds { b: &mut out.cmds, n: 0 };
-            d.req16(2, self.file, b"", (from + at) as u32, &tail[at..end], &mut out.reply);
-            if d.file_wait(&mut out.reply).is_none() {
-                self.note = "Il file non si può scrivere.";
-                return false;
-            }
-            at = end;
-            if at >= tail.len() {
-                return true;
-            }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(18, self.file, b"", from as u32, &region(tail.as_ptr(), tail.len()), &mut out.reply);
+        let done = d.file_wait(&mut out.reply).is_some();
+        if !done {
+            self.note = "Il file non si può scrivere.";
         }
+        done
     }
 
     /// Il file è cambiato: si riapre, lasciando vista e zoom dove sono.
@@ -518,6 +625,7 @@ impl App {
                     self.side_off = (self.side_off - d * 48).max(0);
                 } else {
                     self.scroll -= d * 48;
+                    self.chosen = None;
                     self.clamp();
                 }
             } else if k & SYS_CERCA != 0 && k & SYS_WHEEL == 0 {
@@ -529,7 +637,8 @@ impl App {
             return;
         }
         if k & 0xF800_0000 == K_OPEN {
-            return load(self, out, (k & 0xFFFF) as u16);
+            let h = (k & 0xFFFF) as u16;
+            return if self.tool == Tool::Merge && self.doc.is_some() && h != self.file { self.merge(out, h) } else { load(self, out, h) };
         }
         let ctrl = k & K_CTRL != 0;
         let shift = k & K_SHIFT != 0;
@@ -580,6 +689,13 @@ impl App {
         let page = self.area.1 - 40;
         let at = self.current();
         match c {
+            K_UP if ctrl => self.page_change(out, M_UP),
+            K_DOWN if ctrl => self.page_change(out, M_DOWN),
+            114 if ctrl => self.page_change(out, M_TURN),
+            100 if ctrl => self.page_change(out, M_REMOVE),
+            _ if c >= K_MENU | M_TURN && c <= K_MENU | M_REMOVE => self.page_change(out, c & !K_MENU),
+            117 if ctrl => self.start(Tool::Merge),
+            _ if c == K_MENU | M_MERGE => self.start(Tool::Merge),
             43 | 61 if ctrl => self.set_zoom(self.zoom * 5 / 4, self.fit_page),
             45 if ctrl => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
             48 if ctrl => self.set_zoom(100, false),
@@ -606,6 +722,10 @@ impl App {
                 self.find();
             }
             K_ESC => self.close = true,
+            K_UP | K_DOWN | K_PGUP | K_PGDN | 32 | K_HOME | K_END | K_LEFT | K_RIGHT if {
+                self.chosen = None;
+                false
+            } => {}
             K_UP => self.scroll -= 48,
             K_DOWN => self.scroll += 48,
             K_PGUP => self.scroll -= page,
@@ -664,6 +784,7 @@ impl App {
                 for p in 0..self.pages() {
                     top += self.thumb_h(p) + 24;
                     if y < top {
+                        self.chosen = Some(p);
                         return self.go(p);
                     }
                 }
@@ -710,7 +831,8 @@ impl App {
                 let tail = self.doc.as_ref().and_then(|d| d.add_ink(page, at, &self.sign));
                 self.apply(out, tail);
             }
-            Tool::Read => {
+            t @ (Tool::Read | Tool::Merge) => {
+                self.tool = t;
                 let Some(f) = self.fields(page).iter().find(|f| px >= f.r[0] && px <= f.r[2] && py >= f.r[1] && py <= f.r[3]).cloned() else { return false };
                 if f.kind == Kind::Text {
                     self.edit = Some(Typing { page, r: f.r, field: Some(f.id), text: f.value });
@@ -843,7 +965,38 @@ fn blit(dst: &mut [u32], (w, h): (i32, i32), left: i32, src: &[u32], (sw, sh): (
     }
 }
 
-/// Il file dato dal sistema, intero in memoria con una richiesta sola (op 17), e il suo nome.
+/// Dove sta un pezzo di memoria dell'app, per le richieste che la leggono o la riempiono (op 17 e 18).
+fn region(p: *const u8, len: usize) -> [u8; 12] {
+    let mut r = [0u8; 12];
+    r[..8].copy_from_slice(&(p as u64).to_le_bytes());
+    r[8..].copy_from_slice(&(len as u32).to_le_bytes());
+    r
+}
+
+/// Il file `h` intero in memoria con una richiesta sola (op 17).
+fn read_file(out: &mut Out, h: u16) -> Result<Vec<u8>, &'static str> {
+    let mut read = |into: &mut [u8]| -> Result<usize, &'static str> {
+        let req = region(into.as_mut_ptr(), into.len());
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(17, h, b"", 0, &req, &mut out.reply);
+        d.file_wait(&mut out.reply).filter(|&n| n >= 4).ok_or("Il file non si legge.")?;
+        Ok(u32::from_le_bytes([d.b[0], d.b[1], d.b[2], d.b[3]]) as usize)
+    };
+    // Prima a mani vuote, per sapere quanto è grande.
+    let len = read(&mut [])?;
+    let mut data = Vec::new();
+    // Il file e una sua copia (per riprovare la password) devono stare nella memoria dell'app.
+    if len > LIMIT || data.try_reserve_exact(len).is_err() {
+        return Err("Il PDF è troppo grande per Anteprima.");
+    }
+    data.resize(len, 0);
+    if read(&mut data)? != len {
+        return Err("Il file non si legge.");
+    }
+    Ok(data)
+}
+
+/// Il file dato dal sistema, col suo nome.
 fn load(a: &mut App, out: &mut Out, h: u16) {
     *a = App { area: a.area, ..App::default() };
     let mut d = Cmds { b: &mut out.cmds, n: 0 };
@@ -851,30 +1004,14 @@ fn load(a: &mut App, out: &mut Out, h: u16) {
     if let Some(n) = d.file_wait(&mut out.reply) {
         a.name = String::from_utf8_lossy(&d.b[..n]).into_owned();
     }
-    a.load_sign(out);
-    // Prima a mani vuote, per sapere quanto è grande.
-    let mut read = |a: &mut App, into: &mut [u8]| -> Option<usize> {
-        let mut req = [0u8; 12];
-        req[..8].copy_from_slice(&(into.as_mut_ptr() as u64).to_le_bytes());
-        req[8..].copy_from_slice(&(into.len() as u32).to_le_bytes());
-        let mut d = Cmds { b: &mut out.cmds, n: 0 };
-        d.req16(17, h, b"", 0, &req, &mut out.reply);
-        let n = d.file_wait(&mut out.reply);
-        a.error = "Il file non si legge.";
-        n.filter(|&n| n >= 4).map(|_| u32::from_le_bytes([d.b[0], d.b[1], d.b[2], d.b[3]]) as usize)
-    };
     a.file = h;
-    let Some(len) = read(a, &mut []) else { return };
-    let mut data = Vec::new();
-    // Il file e una sua copia (per riprovare la password) devono stare nella memoria dell'app.
-    if len > 16 << 20 || data.try_reserve_exact(len).is_err() {
-        a.error = "Il PDF è troppo grande per Anteprima.";
-        return;
-    }
-    data.resize(len, 0);
-    if read(a, &mut data) == Some(len) {
-        (a.data, a.error) = (data, "");
-        a.open();
+    a.load_sign(out);
+    match read_file(out, h) {
+        Ok(data) => {
+            a.data = data;
+            a.open();
+        }
+        Err(e) => a.error = e,
     }
 }
 
@@ -934,6 +1071,7 @@ fn paint(d: &mut Cmds, a: &mut App) {
         _ if a.pad.is_some() => "Disegna la firma, poi Invio",
         Tool::Text => "Clicca dove scrivere",
         Tool::Sign => "Clicca dove firmare",
+        Tool::Merge => "Ora apri il PDF da aggiungere",
         Tool::Read => "",
     };
     if !hint.is_empty() {
@@ -982,7 +1120,7 @@ fn side_panel(d: &mut Cmds, a: &App, h: u16) {
     if a.side_w() == 0 {
         return;
     }
-    let cur = a.current();
+    let cur = a.chosen.unwrap_or_else(|| a.current());
     d.rect(SIDE as u16 - 1, 0, 1, h, 0, T_SEP);
     if a.side == 2 {
         if a.toc.is_empty() {
@@ -1023,6 +1161,13 @@ fn declare(d: &mut Cmds, a: &App) {
     d.sep();
     d.item(M_THUMBS as u16, if a.side == 1 { 2 } else { 0 }, b"F9", b"Miniature");
     d.item(M_TOC as u16, if a.side == 2 { 2 } else { 0 }, b"", b"Sommario");
+    d.menu(b"Pagine");
+    d.item(M_TURN as u16, 0, b"Ctrl R", b"Ruota a destra");
+    d.item(M_UP as u16, 0, "Ctrl ↑".as_bytes(), b"Sposta prima");
+    d.item(M_DOWN as u16, 0, "Ctrl ↓".as_bytes(), b"Sposta dopo");
+    d.item(M_REMOVE as u16, (a.pages() < 2) as u8, b"Ctrl D", b"Togli la pagina");
+    d.sep();
+    d.item(M_MERGE as u16, if a.tool == Tool::Merge { 2 } else { 0 }, b"Ctrl U", "Unisci un PDF…".as_bytes());
     d.menu(b"Modifica");
     d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
     d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");

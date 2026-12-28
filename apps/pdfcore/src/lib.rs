@@ -14,6 +14,7 @@ mod glyphs;
 mod image;
 mod names;
 mod obj;
+mod pages;
 mod render;
 mod write;
 
@@ -28,6 +29,7 @@ use render::{then, Matrix, Render};
 
 pub use canvas::Canvas as Pixmap;
 pub use edit::{Field, Kind};
+pub use pages::compose;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {

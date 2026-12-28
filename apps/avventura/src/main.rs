@@ -13,11 +13,21 @@ struct Avventura {
     g: Game,
     sporco: bool,
     prossimo: u32,
+    /// Suono da fare: una voce che parla o una sfida che comincia.
+    bip: Option<(u32, u32)>,
 }
 
 impl Avventura {
     fn premi(&mut self, b: Button) {
+        let prima = self.g.mode;
         self.g.press(b);
+        if self.g.mode != prima {
+            self.bip = match self.g.mode {
+                Mode::Fight => Some((440, 150)),
+                Mode::Talk => Some((660, 40)),
+                Mode::Walk => None,
+            };
+        }
         self.sporco = true;
     }
 }
@@ -26,6 +36,9 @@ impl Avventura {
 const SALVATO: usize = 25;
 
 impl gioco::Gioco for Avventura {
+    fn suono(&mut self) -> Option<(u32, u32)> {
+        self.bip.take()
+    }
     fn punti(&self) -> usize {
         600_000
     }
@@ -85,6 +98,6 @@ impl gioco::Gioco for Avventura {
 }
 
 extern "C" fn run() -> ! {
-    gioco::gira(&mut Avventura { g: Game::new(gioco::ms()), sporco: true, prossimo: 0 })
+    gioco::gira(&mut Avventura { g: Game::new(gioco::ms()), sporco: true, prossimo: 0, bip: None })
 }
 gioco::avvio!(run);
