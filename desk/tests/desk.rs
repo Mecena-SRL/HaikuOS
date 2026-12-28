@@ -7720,3 +7720,24 @@ fn indirizzo_scritto_a_mano() {
     assert_eq!((manuale("cavo"), take_change()), (Some(m), None));
     set_manuale("cavo", None);
 }
+
+#[test]
+fn in_testo_il_doppio_clic_sceglie_la_parola() {
+    let mut d = desk(1280, 800);
+    let f = d.fs.add(d.fs.docs, "parole.txt", Kind::Text("alfa beta gamma".into()), 15, 0);
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    let r = d.frame_of(id).unwrap();
+    // Un punto sulla prima riga, dentro «beta».
+    let y = r.y + 40 + 14;
+    for x in (r.x + 40..r.x + 200).step_by(8) {
+        d.double_click(x, y);
+        d.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    }
+    d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    d.tick(d.now + 1600);
+    let t = String::from_utf8_lossy(d.fs.testo(f)).into_owned();
+    assert!(["alfaalfa", "gammagamma", "gammabeta", "gammaalfa"].iter().any(|s| t.ends_with(s)), "{t}");
+}

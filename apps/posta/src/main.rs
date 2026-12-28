@@ -1,6 +1,7 @@
 //! Posta isolata (ring 3 / EL0) col cuore `haiku-posta` (come KMail), lo stesso della scrivania
 //! (`desk/src/apps/mail.rs`): disegno a comandi, ☰ e verbi dichiarati, cartelle salvate nella
-//! cartella dell'app (`Call::File`), ora da `Call::Time`.
+//! cartella dell'app (`Call::File`), ora da `Call::Time`. Rete (permesso `NET`): `File` op 30-34, account nel
+//! cassetto cifrato op 40-41.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -11,8 +12,9 @@ mod heap;
 mod pila;
 #[path = "../../kit.rs"]
 mod kit;
+use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_posta::{stamp, Posta};
+use haiku_posta::{stamp, Posta, Rete};
 use kit::*;
 
 const FILE: &[u8] = b"posta";
@@ -24,7 +26,7 @@ struct Out {
 }
 #[used]
 #[link_section = ".note.haiku"]
-static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x23];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
@@ -66,6 +68,62 @@ fn save(out: &mut Out, s: &str) {
     }
 }
 
+/// La rete dell'app vista dal cuore: una richiesta `File` per volta, i byte passano dalla memoria dell'app.
+struct Filo<'a>(&'a mut Out);
+
+impl Filo<'_> {
+    fn chiedi(&mut self, op: u8, k: usize, nome: &[u8], off: u32, dati: &[u8]) -> Option<usize> {
+        let mut d = Cmds { b: &mut self.0.cmds, n: 0 };
+        d.req16(op, k as u16, nome, off, dati, &mut self.0.reply);
+        d.file_wait(&mut self.0.reply)
+    }
+    /// Op 31 e 32: dove stanno i byte e quanti.
+    fn passa(&mut self, op: u8, k: usize, va: u64, n: usize) -> Option<usize> {
+        let mut a = [0u8; 12];
+        a[..8].copy_from_slice(&va.to_le_bytes());
+        a[8..].copy_from_slice(&(n as u32).to_le_bytes());
+        self.chiedi(op, k, &[], 0, &a)
+    }
+}
+
+impl Rete for Filo<'_> {
+    fn apri(&mut self, k: usize, host: &str, porta: u16, cifrato: bool) -> bool {
+        self.chiedi(30, k, host.as_bytes(), porta as u32 | (cifrato as u32) << 16, &[]).is_some()
+    }
+    fn cifra(&mut self, k: usize) -> bool {
+        self.chiedi(33, k, &[], 0, &[]).is_some()
+    }
+    fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
+        self.passa(31, k, d.as_ptr() as u64, d.len()).is_some()
+    }
+    fn leggi(&mut self, k: usize, b: &mut [u8]) -> Option<usize> {
+        self.passa(32, k, b.as_mut_ptr() as u64, b.len())?;
+        // La risposta sono i byte arrivati (u32). `black_box`: il kernel ha scritto in `b`.
+        core::hint::black_box(b);
+        Some(u32::from_le_bytes([self.0.cmds[0], self.0.cmds[1], self.0.cmds[2], self.0.cmds[3]]) as usize)
+    }
+    fn chiudi(&mut self, k: usize) {
+        self.chiedi(34, k, &[], 0, &[]);
+    }
+    fn conti(&mut self) -> String {
+        let n = self.chiedi(41, 0, &[], 0, &[]).unwrap_or(0);
+        core::str::from_utf8(&self.0.cmds[..n]).unwrap_or("").into()
+    }
+    fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
+        self.chiedi(40, 0, indirizzo.as_bytes(), 0, dati.as_bytes());
+    }
+}
+
+/// Millisecondi dall'avvio e secondi di qui dal 2000.
+fn orologio(r: &mut [u8; 16]) -> (u32, u32) {
+    call(&TIME, r);
+    let (y, m, d) = (2000 + r[9] as u32, r[10] as u32, r[11] as u32);
+    // Giorni dal 1° gennaio 2000 (calendario vero, come `haiku_orologio::days`).
+    let (y2, m2) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
+    let giorni = 365 * y2 + y2 / 4 - y2 / 100 + y2 / 400 + (153 * (m2 - 3) + 2) / 5 + d - 730_426;
+    (u32_at(r, 1), giorni * 86_400 + u32_at(r, 5))
+}
+
 /// Adesso dal kernel: data [anno-2000, mese, giorno] e secondi del giorno.
 fn now(r: &mut [u8; 16]) -> u32 {
     call(&TIME, r);
@@ -81,7 +139,7 @@ extern "C" fn vai() -> ! {
     if let Ok(s) = core::str::from_utf8(&load(out)) {
         p.load(s);
     }
-    let (mut v, mut redraw) = (Vec::new(), true);
+    let (mut v, mut redraw, mut ultimo_giro) = (Vec::new(), true, 0u32);
     loop {
         if redraw {
             p.now = now(&mut out.reply);
@@ -97,6 +155,16 @@ extern "C" fn vai() -> ! {
                 save(out, &p.save());
             }
             redraw = true;
+        }
+        // La rete cinque volte al secondo.
+        let (ms, secondi) = orologio(&mut out.reply);
+        if ms.wrapping_sub(ultimo_giro) >= 200 {
+            (ultimo_giro, p.secondi) = (ms, secondi);
+            if p.giro(&mut Filo(out), ms) {
+                redraw = true;
+                save(out, &p.save());
+                p.pulito();
+            }
         }
         if !redraw {
             call(&IDLE, &mut out.reply);

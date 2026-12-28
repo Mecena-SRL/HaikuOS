@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 25] = [
+pub const PROGS: [Prog; 26] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -57,6 +57,7 @@ pub const PROGS: [Prog; 25] = [
     Prog { title: "Avventura", w: 800, h: 560, kind: AppKind::Avventura, vec: true, pix: true },
     Prog { title: "Flipper", w: 440, h: 660, kind: AppKind::Flipper, vec: true, pix: true },
     Prog { title: "Taverna", w: 960, h: 570, kind: AppKind::Taverna, vec: true, pix: true },
+    Prog { title: "Impero", w: 960, h: 600, kind: AppKind::Impero, vec: true, pix: true },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
@@ -109,6 +110,8 @@ pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
 /// Il bit è anche quello di `KEY_CLICK`: l'app guarda prima `KEY_SYS`.
 const SYS_VAI: u32 = 1 << 29;
+/// PDF: disegna una fascia di stampa.
+const SYS_STAMPA: u32 = 1 << 29;
 /// Le larghezze di barra laterale e ispettore scelte tirandone il bordo, a chi li dichiara (record 14).
 const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
@@ -296,10 +299,15 @@ pub struct Iso {
     told: usize,
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
+    /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
+    posti: (alloc::collections::BTreeMap<Id, usize>, usize),
     chiedi: Option<Chiede>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
+    /// PDF: le pagine dette dall'app, e l'ultima fascia di stampa che ha disegnato.
+    fogli: usize,
+    fascia: Option<alloc::vec::Vec<u8>>,
     /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
     partenze: u8,
     /// Il fuso già detto all'Orologio.
@@ -340,7 +348,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, persone: [0; 12], chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -424,8 +432,13 @@ impl Iso {
             };
             let folder = cx.fs.label(n.parent);
             let mut r = alloc::vec::Vec::new();
-            let h = match self.files.iter().position(|&f| f == id) {
-                Some(i) => i + 1,
+            // `files` cresce e basta: la mappa si aggiorna con le voci nuove (con migliaia di foto cercare in fila costa troppo).
+            while self.posti.1 < self.files.len() {
+                self.posti.0.entry(self.files[self.posti.1]).or_insert(self.posti.1);
+                self.posti.1 += 1;
+            }
+            let h = match self.posti.0.get(&id) {
+                Some(&i) => i + 1,
                 None => {
                     self.files.push(id);
                     self.files.len()
@@ -682,6 +695,17 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if matches!(op, 40 | 41) {
+            // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
+            if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
+                return None;
+            }
+            if op == 41 {
+                return Some(cut(&crate::password_dati::conti(), 4096).to_vec());
+            }
+            let s = core::str::from_utf8(d.get(1 + *d.first()? as usize..)?).ok()?;
+            return crate::password_dati::conto_save(s, cx.now_min as u64 * 60_000).then(alloc::vec::Vec::new);
+        }
         if op == 15 {
             // Chiudi la finestra (Esc o Spazio in Anteprima).
             cx.reqs.push(crate::app::Req::CloseMe);
@@ -767,6 +791,14 @@ impl Iso {
                 cx.reqs.push(crate::app::Req::Unlock(self.info().kind));
             }
             return Some(alloc::vec![!cx.has_password as u8]);
+        }
+        if op == 18 && h == 0 && self.prog == PAGINE {
+            // Stampa: senza dati, quante pagine sono (`off`); coi dati, la fascia chiesta.
+            match d.get(1..)? {
+                [] => self.fogli = off as usize,
+                b => self.fascia = Some(b.to_vec()),
+            }
+            return Some(alloc::vec::Vec::new());
         }
         if op == 23 && self.prog == PAGINE {
             // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
@@ -868,6 +900,16 @@ impl Drop for Iso {
 }
 
 impl App for Iso {
+    fn fogli(&self) -> Option<usize> {
+        (self.prog == PAGINE).then_some(self.fogli)
+    }
+    fn chiedi_fascia(&mut self, pagina: usize, n: u32, dpi: u32) {
+        self.fascia = None;
+        self.send(KEY_SYS | SYS_STAMPA | (dpi.min(0x1FF)) << 20 | (pagina.min(0xFFF) as u32) << 8 | n.min(0xFF));
+    }
+    fn fascia_stampa(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        self.fascia.take()
+    }
     fn attesa(&self) -> bool {
         self.sorda
     }
@@ -1264,6 +1306,10 @@ impl App for Iso {
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
             self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
+            // Testo: il doppio clic sceglie la parola, il triplo la riga.
+            if clicks > 1 && p.kind == AppKind::Editor {
+                self.send(KEY_MENU | if clicks == 2 { 8 } else { 9 });
+            }
         }
     }
     /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.

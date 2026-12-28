@@ -207,3 +207,14 @@ fn filtri_unite_e_colori() {
     b.splice(0, true, 0, 1);
     assert_eq!((b.sheets[0].extra.unite[0], b.sheets[0].extra.filtro.as_ref().unwrap().area), ((6, 0, 6, 2), (1, 0, 4, 1)));
 }
+
+#[test]
+fn il_carattere_va_e_torna() {
+    let mut b = Book::new();
+    let font = font_id(&mut b.fonts, "Comic Neue");
+    b.put(0, 0, 0, "a", Style { font, ..Style::default() });
+    for nome in ["a.xlsx", "a.ods"] {
+        let l = file::read(nome, &file::write(&b, nome).unwrap()).unwrap();
+        assert_eq!(l.font_name(l.style(0, 0, 0).font), Some("Comic Neue"), "{nome}");
+    }
+}
