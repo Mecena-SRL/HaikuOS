@@ -25,6 +25,12 @@ fn giochino() {
     assert!(salva.dirty);
     assert_eq!(u16::from_le_bytes([salva.data[0], salva.data[1]]), 32000 + 10 + 3200);
     assert!(salva.data[2] >= 5, "l'orologio non batte");
+    // Il salvataggio torna in un PC nuovo.
+    assert!(pc.changed);
+    let mut dopo = Pc::new();
+    dopo.restore(&pc.saved());
+    assert_eq!(dopo.files.len(), 1);
+    assert_eq!((dopo.files[0].name.as_str(), &dopo.files[0].data), ("GIOCHI\\SALVA.DAT", &salva.data));
 }
 
 /// Un `.EXE` con una correzione di segmento, che legge un tasto e lo ripete.
@@ -66,4 +72,15 @@ fn suono() {
     // 440 Hz: in un quarto di secondo, 110 salite
     let rises = tail.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
     assert!((108..=112).contains(&rises), "{rises}");
+}
+
+/// DPMI, memoria estesa e coprocessore.
+#[test]
+fn esteso() {
+    let mut pc = Pc::new();
+    pc.extended(1 << 20);
+    pc.add("ESTESO.COM", include_bytes!("esteso.com").to_vec());
+    pc.start("ESTESO.COM", "").unwrap();
+    assert_eq!(pc.run(100_000), State::Exited(4));
+    assert!(pc.text().starts_with('4'), "{}", pc.text());
 }

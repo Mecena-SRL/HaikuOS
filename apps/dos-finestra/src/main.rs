@@ -1,6 +1,7 @@
 //! Il DOS in una finestra: la macchina di `apps/dos` chiusa nella sandbox. Vede solo il file che le si dà.
 //! Si apre un `.com`, un `.exe` del DOS o uno `.zip` (parte il programma che porta il suo nome, o il primo).
-//! Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt premuti da soli, mouse, joystick.
+//! Quello che il programma scrive resta nella cartella dell'app, un file per ogni programma aperto.
+//! Non ancora: Maiusc/Ctrl/Alt premuti da soli, mouse, joystick.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -18,6 +19,8 @@ use gioco::kit::*;
 
 /// La macchina: quanto è veloce (istruzioni per microsecondo).
 const SPEED: u32 = 8;
+/// La memoria oltre il megabyte.
+const EXT: usize = 16 << 20;
 const K_ALT: u32 = 1 << 25;
 const K_SHIFT: u32 = 1 << 26;
 
@@ -31,6 +34,9 @@ struct Finestra {
     /// Il messaggio quando non c'è niente che giri.
     avviso: &'static str,
     nuovo: bool,
+    /// Il file dei salvataggi del programma aperto, e quando si è scritto l'ultima volta.
+    salvati: String,
+    scritto: u32,
 }
 
 /// Il tasto della scrivania come lo manda una tastiera XT: scansione e carattere.
@@ -72,9 +78,26 @@ fn tasto_xt(k: u32) -> Option<(u8, u8)> {
 }
 
 impl Finestra {
-    fn avvia(&mut self, nome: &str, dati: Vec<u8>) -> Result<(), &'static str> {
+    fn salva_file(&mut self, cmds: &mut [u8], reply: &mut [u8; 16]) {
+        let Some(pc) = &mut self.pc else { return };
+        if !core::mem::take(&mut pc.changed) { return; }
+        let tutto = pc.saved();
+        let mut da = 0;
+        loop {
+            let pezzo = &tutto[da..(da + 3072).min(tutto.len())];
+            let mut d = Cmds { b: &mut cmds[..], n: 0 };
+            d.req(2, 0, self.salvati.as_bytes(), da as u32, pezzo, reply);
+            // Non scritto (disco pieno o assente): si riprova alla prossima scrittura.
+            if d.file_wait(reply).is_none() { return; }
+            da += pezzo.len();
+            if da >= tutto.len() { return; }
+        }
+    }
+
+    fn avvia(&mut self, nome: &str, dati: Vec<u8>, salvati: &[u8]) -> Result<(), &'static str> {
         let mut pc = dos::Pc::new();
         pc.speed = SPEED;
+        pc.extended(EXT);
         let programma = if dati.starts_with(b"PK\x03\x04") {
             zip::estrai(&dati, &mut pc, nome).ok_or("Nello zip non c'è un programma del DOS.")?
         } else {
@@ -85,6 +108,7 @@ impl Finestra {
             pc.add(&breve, dati);
             breve
         };
+        pc.restore(salvati);
         pc.start(&programma, "")?;
         self.pc = Some(pc);
         Ok(())
@@ -108,9 +132,29 @@ impl gioco::Gioco for Finestra {
             dati.extend_from_slice(&b);
             if fine { break; }
         }
+        // I salvataggi del programma di prima vanno scritti prima di cambiare.
+        self.salva_file(cmds, reply);
         self.pc = None;
-        self.avviso = self.avvia(&nome, dati).err().unwrap_or("");
+        self.salvati = nome.chars().filter(|c| *c != '/').take(40).collect::<String>().trim_start_matches('.').into();
+        self.salvati.push_str(".salvati");
+        let mut salvati = Vec::new();
+        loop {
+            let mut d = Cmds { b: &mut cmds[..], n: 0 };
+            d.req(1, 0, self.salvati.as_bytes(), salvati.len() as u32, &[], reply);
+            let Some(n) = d.file_wait(reply) else { break };
+            salvati.extend_from_slice(&cmds[..n]);
+            if n == 0 || salvati.len() > 4 << 20 { break; }
+        }
+        self.avviso = self.avvia(&nome, dati, &salvati).err().unwrap_or("");
         self.nuovo = true;
+    }
+
+    fn giro(&mut self, ms: u32, cmds: &mut [u8], reply: &mut [u8; 16]) {
+        // Al più una volta al secondo, e solo se il programma ha scritto.
+        if ms.wrapping_sub(self.scritto) >= 1000 {
+            self.scritto = ms;
+            self.salva_file(cmds, reply);
+        }
     }
 
     fn tasto(&mut self, k: u32) {

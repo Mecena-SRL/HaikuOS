@@ -56,6 +56,8 @@ for st in steps:
         for down in (True, False):
             cmd("input-send-event", events=[{"type": "btn", "data": {"button": "right" if op[0] == "r" else "left", "down": down}}]); time.sleep(0.2)
         time.sleep(0.6)
+    elif op == "press" or op == "release":  # tasto sinistro giù e su, per trascinare
+        cmd("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": op == "press"}}]); time.sleep(0.6)
     elif op == "shot": cmd("screendump", filename=arg)
     elif op == "wake":  # aspetta che la macchina dorma (S3), poi la sveglia
         for _ in range(100):

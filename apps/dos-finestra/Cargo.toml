@@ -13,9 +13,9 @@ haiku-memcore = { path = "../../memcore" }
 web = { path = "../../web" } # DEFLATE, per gli zip
 
 [features]
-# 4 MB di heap: la memoria del PC (1,3 MB) e i file del gioco.
-default = ["heap-huge", "punti-vga"]
-heap-huge = []
+# 32 MB di heap: la memoria del PC (1,1 MB), 16 MB di estesa, quella video e i file del gioco.
+default = ["heap-dos", "punti-vga"]
+heap-dos = []
 punti-vga = []
 
 [workspace]
