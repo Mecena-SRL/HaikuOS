@@ -242,7 +242,7 @@ fn is_grid(at: u32) -> bool {
     matches!(at, 0x40_0000..=0x41_ffff | 0x48_0000..=0x48_ffff | 0x50_0000..=0x5f_ffff)
 }
 /// Di una memoria enorme se ne tengono due pezzi: l'inizio, e da `FAR`, dove comincia il posto del driver.
-const KEPT: u64 = 300 * MB;
+const KEPT: u64 = 100 * MB;
 const FAR: u64 = 5 << 30;
 fn spot(far: usize, i: usize) -> usize {
     if i < KEPT as usize / 4 { i } else { i - far }
@@ -661,8 +661,8 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             quota: None,
-            vram: vec![0; m.size.min(2 * KEPT) as usize / 4],
-            far: if m.size > FAR { (FAR - KEPT) as usize / 4 } else { 0 },
+            vram: vec![0; if m.size > FAR { 2 * KEPT } else { m.size } as usize / 4],
+            far: if m.size > FAR { ((FAR - KEPT) / 4) as usize } else { 0 },
             wet: vec![],
             pending: HashMap::new(),
             regs,
@@ -743,11 +743,11 @@ impl Dev {
     /// La CPU scrive o legge nella memoria della scheda, da una delle due strade.
     fn write(&mut self, at: u64, v: u32, bar: bool) {
         assert!(at % 4 == 0 && !self.closed && !self.secret(at, 4), "la CPU scrive {at:#x} nella memoria della scheda");
-        self.wet.push((at as usize / 4, v, bar));
-        *self.pending.entry(at as usize / 4).or_default() += 1;
+        self.wet.push(((at / 4) as usize, v, bar));
+        *self.pending.entry((at / 4) as usize).or_default() += 1;
     }
     fn read(&self, at: u64, bar: bool) -> u32 {
-        let i = at as usize / 4;
+        let i = (at / 4) as usize;
         self.wet.iter().rev().find(|w| w.0 == i && w.2 == bar).map_or(self.peek(i), |w| w.1)
     }
 
@@ -772,7 +772,7 @@ impl Dev {
     /// La scheda legge `n` parole della sua memoria, che devono essere arrivate.
     fn own(&self, at: u64, n: usize) -> Vec<u32> {
         assert!(at % 4 == 0 && at + 4 * n as u64 <= self.m.size);
-        let i = at as usize / 4;
+        let i = (at / 4) as usize;
         assert!((i..i + n).all(|i| !self.pending.contains_key(&i)), "{at:#x} non è ancora arrivata");
         (i..i + n).map(|i| self.peek(i)).collect()
     }
@@ -897,7 +897,7 @@ impl Dev {
         assert!(e.fixed || how != How::Run, "a {va:#x} c'è un programma che gli altri possono riscrivere");
         let at = e.at + va % PAGE;
         if !e.out {
-            return Own(at as usize / 4);
+            return Own((at / 4) as usize);
         }
         let (bus, b) = self.blocks.range(..=at).next_back().expect("fuori dalla RAM");
         assert!(at - bus < b.len as u64, "la scheda tocca {at:#x}, che non è più del driver");
@@ -1227,7 +1227,7 @@ impl Dev {
             // Bit 10: via; bit 11: ferma. La scheda si segna a che punto era.
             0x80_0004 => {
                 if let (Some((_, who)), true) = (self.on, v >> 11 & 1 == 1) {
-                    (0..128).for_each(|i| self.poke(who as usize / 4 + i, 0x5555_5555));
+                    (0..128).for_each(|i| self.poke((who / 4) as usize + i, 0x5555_5555));
                 }
                 (old | v >> 10) & 1 & !(v >> 11)
             }
@@ -1508,8 +1508,8 @@ impl Dev {
         }
         self.after(SMALL[k].1, 5_000, move |d| {
             for i in 0..SHUT as usize / 4 {
-                let v = d.peek(copy as usize / 4 + i);
-                d.poke(start as usize / 4 + i, v);
+                let v = d.peek((copy / 4) as usize + i);
+                d.poke((start / 4) as usize + i, v);
             }
             if !d.hears("firma") {
                 return d.halts(k, 0x10, Job::Up);
@@ -2033,7 +2033,7 @@ impl Dev {
             self.clear = false;
             self.get = (self.get + 1) % 512;
             self.taken += 1;
-            self.poke(self.door as usize / 4 + 0x22, self.get as u32);
+            self.poke((self.door / 4) as usize + 0x22, self.get as u32);
             return;
         };
         let h = self.fetch(top, at, How::Read);
