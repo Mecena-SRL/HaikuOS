@@ -8,7 +8,7 @@ use super::tabelle::metti;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use haiku_carta::rich::{Segno, ALTO, CORPI, RUN_F, RUN_G, RUN_L, RUN_S, RUN_X};
+use haiku_carta::rich::{Segno, ALTO, CORPI, RUN_F, RUN_G, RUN_L, RUN_S, RUN_T, RUN_X};
 use haiku_carta::Carta;
 
 fn segno(k: Segno) -> char {
@@ -17,6 +17,36 @@ fn segno(k: Segno) -> char {
 
 fn alto(c: char) -> Option<Segno> {
     (ALTO..ALTO + 512).contains(&(c as u32)).then(|| ((c as u32 - ALTO) as Segno) << 16)
+}
+
+/// Il carattere installato (o di un altro programma) viaggia col suo numero in `U+EE00 + n`.
+fn segno_tipo(k: Segno) -> char {
+    char::from_u32(0xEE00 + ((k & RUN_T) >> 32) as u32).unwrap_or(' ')
+}
+
+fn tipo(c: char) -> Option<Segno> {
+    (0xEE00..0xEE40).contains(&(c as u32)).then(|| ((c as u32 - 0xEE00) as Segno) << 32)
+}
+
+/// I caratteri dietro le tre classi, e i nostri: non sono una scelta da ricordare.
+const SOLITI: [&str; 7] = ["Arial", "Times New Roman", "Courier New", "Inter", "Source Serif 4", "Atkinson Hyperlegible", "JetBrains Mono"];
+
+/// La classe del carattere `nome` e, se non è uno dei soliti, il nome stesso (in `nomi`).
+fn scelto(nome: &str, nomi: &mut Vec<String>) -> Segno {
+    let n = nome.replace("&apos;", "").replace("&quot;", "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let n = n.trim_matches([' ', '\'', '"']);
+    let classe = carattere(n);
+    if n.is_empty() || n.starts_with('+') || SOLITI.contains(&n) {
+        return classe;
+    }
+    let i = nomi.iter().position(|x| x == n).unwrap_or(nomi.len());
+    if i >= 63 {
+        return classe;
+    }
+    if i == nomi.len() {
+        nomi.push(n.into());
+    }
+    classe | (i as Segno + 1) << 32
 }
 
 fn testo(v: Option<&[u8]>) -> &str {
@@ -47,11 +77,11 @@ fn interlinea(m: f32) -> Segno {
 }
 
 /// Il segno prima di ogni testo il cui carattere cambia.
-pub fn leggi(x: Vec<u8>, odt: bool) -> Vec<u8> {
-    if odt { leggi_odt(x) } else { leggi_docx(x) }
+pub fn leggi(x: Vec<u8>, odt: bool, nomi: &mut Vec<String>) -> Vec<u8> {
+    if odt { leggi_odt(x, nomi) } else { leggi_docx(x, nomi) }
 }
 
-fn leggi_docx(x: Vec<u8>) -> Vec<u8> {
+fn leggi_docx(x: Vec<u8>, nomi: &mut Vec<String>) -> Vec<u8> {
     let (mut o, mut fatto) = (Vec::with_capacity(x.len()), 0);
     let (mut ora, mut run, mut riga, mut ppr) = (0, 0, 0, false);
     for (a, b, n) in tags(&x) {
@@ -65,11 +95,11 @@ fn leggi_docx(x: Vec<u8>) -> Vec<u8> {
             b"w:spacing" if ppr && attr(t, "w:lineRule").is_none_or(|r| r == b"auto") => riga = testo(attr(t, "w:line")).parse().map_or(0, |l: f32| interlinea(l / 240.0)),
             b"w:strike" | b"w:dstrike" if !ppr && !matches!(val(), "0" | "false" | "none") => run |= RUN_S,
             b"w:sz" if !ppr => run = run & !RUN_G | val().parse().map_or(0, |h: f32| grandezza(h / 2.0)),
-            b"w:rFonts" if !ppr => run = run & !RUN_F | carattere(testo(attr(t, "w:ascii"))),
+            b"w:rFonts" if !ppr => run = run & !(RUN_F | RUN_T) | scelto(testo(attr(t, "w:ascii")), nomi),
             b"w:t" if !t.ends_with(b"/>") && ora != run | riga => {
                 ora = run | riga;
                 o.extend_from_slice(&x[fatto..a]);
-                o.extend(format!("<w:t>{}</w:t>", segno(ora)).bytes());
+                o.extend(format!("<w:t>{}{}</w:t>", segno(ora), segno_tipo(ora)).bytes());
                 fatto = a;
             }
             _ => {}
@@ -80,7 +110,7 @@ fn leggi_docx(x: Vec<u8>) -> Vec<u8> {
 }
 
 /// Gli stili automatici di un odt che dicono carattere o interlinea: nome e segno.
-fn stili(x: &[u8]) -> Vec<(&[u8], Segno)> {
+fn stili<'a>(x: &'a [u8], nomi: &mut Vec<String>) -> Vec<(&'a [u8], Segno)> {
     let mut v: Vec<(&[u8], Segno)> = Vec::new();
     let (mut nome, mut nostro) = (None, false);
     for (a, b, n) in tags(x) {
@@ -100,7 +130,7 @@ fn stili(x: &[u8]) -> Vec<(&[u8], Segno)> {
                 if let Some(c) = corpo.filter(|_| !nostro) {
                     k |= grandezza(c);
                 }
-                k |= carattere(testo(attr(t, "style:font-name").or_else(|| attr(t, "fo:font-family"))));
+                k |= scelto(testo(attr(t, "style:font-name").or_else(|| attr(t, "fo:font-family"))), nomi);
                 k |= testo(attr(t, "fo:line-height")).strip_suffix('%').and_then(|s| s.parse().ok()).map_or(0, |p: f32| interlinea(p / 100.0));
                 if let Some(s) = nome.filter(|_| k != 0) {
                     match v.iter_mut().find(|x| x.0 == s) {
@@ -115,8 +145,8 @@ fn stili(x: &[u8]) -> Vec<(&[u8], Segno)> {
     v
 }
 
-fn leggi_odt(x: Vec<u8>) -> Vec<u8> {
-    let stili = stili(&x);
+fn leggi_odt(x: Vec<u8>, nomi: &mut Vec<String>) -> Vec<u8> {
+    let stili = stili(&x, nomi);
     if stili.is_empty() {
         return x;
     }
@@ -124,10 +154,10 @@ fn leggi_odt(x: Vec<u8>) -> Vec<u8> {
     // I segni di paragrafo e span aperti.
     let mut aperti: Vec<Segno> = Vec::new();
     for (a, b, n) in tags(&x) {
-        let k = aperti.iter().fold(0, |k, &s| [RUN_S, RUN_F, RUN_G, RUN_L].iter().fold(k, |k, m| if s & m != 0 { k & !m | s & m } else { k }));
+        let k = aperti.iter().fold(0, |k, &s| [RUN_S, RUN_F | RUN_T, RUN_G, RUN_L].iter().fold(k, |k, m| if s & m != 0 { k & !m | s & m } else { k }));
         if a > fatto && !aperti.is_empty() && ora != k {
             ora = k;
-            o.extend(segno(k).to_string().bytes());
+            o.extend([segno(k), segno_tipo(k)].into_iter().collect::<String>().bytes());
         }
         let t = &x[a..b];
         match n {
@@ -146,13 +176,14 @@ fn leggi_odt(x: Vec<u8>) -> Vec<u8> {
 pub fn applica(lines: &mut [String], runs: &mut [Vec<Segno>]) {
     let (mut ora, mut link) = (0, 0);
     for (l, r) in lines.iter_mut().zip(runs) {
-        if ora == 0 && !l.chars().any(|c| alto(c).is_some() || rimandi::link(c).is_some()) {
+        if ora == 0 && !l.chars().any(|c| alto(c).is_some() || tipo(c).is_some() || rimandi::link(c).is_some()) {
             continue;
         }
         let (mut nl, mut nr) = (String::new(), Vec::new());
         for (j, c) in l.chars().enumerate() {
             match alto(c) {
-                Some(k) => ora = k,
+                Some(k) => ora = ora & RUN_T | k,
+                None if tipo(c).is_some() => ora = ora & !RUN_T | tipo(c).unwrap_or(0),
                 None if rimandi::link(c).is_some() => link = (rimandi::link(c).unwrap_or(0) as Segno) << 25,
                 None => {
                     nl.push(c);
@@ -179,10 +210,11 @@ pub fn segnate(lines: &[String], runs: &[Vec<Segno>]) -> (Vec<String>, Vec<Vec<S
                 nl.push(char::from_u32(rimandi::LINK + l).unwrap_or(' '));
                 nr.push(k);
             }
-            if k & RUN_X & !RUN_L != ora {
-                ora = k & RUN_X & !RUN_L;
-                nl.push(segno(ora));
-                nr.push(k);
+            let v = k & (RUN_X | RUN_T) & !RUN_L;
+            if v != ora {
+                ora = v;
+                nl.extend([segno(ora), segno_tipo(ora)]);
+                nr.extend([k, k]);
             }
             nl.push(c);
             nr.push(k);
@@ -196,10 +228,10 @@ pub fn segnate(lines: &[String], runs: &[Vec<Segno>]) -> (Vec<String>, Vec<Vec<S
 }
 
 /// Le proprietà di un pezzo: quelle scritte (`base`, tag vuoti) più quelle del segno, nell'ordine di Word.
-fn rpr(base: &[u8], k: Segno) -> String {
+fn rpr(base: &[u8], k: Segno, nomi: &[String]) -> String {
     const ORDINE: [&[u8]; 8] = [b"w:rFonts", b"w:b", b"w:i", b"w:strike", b"w:color", b"w:sz", b"w:szCs", b"w:u"];
     let mut piu = String::new();
-    if let Some(f) = ["", "Arial", "Times New Roman", "Courier New"].get(((k & RUN_F) >> 17) as usize).filter(|f| !f.is_empty()) {
+    if let Some(f) = famiglia(k, nomi) {
         piu += &format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\"/>");
     }
     if k & RUN_S != 0 {
@@ -216,7 +248,14 @@ fn rpr(base: &[u8], k: Segno) -> String {
     format!("<w:rPr>{}</w:rPr>", testo(Some(&dentro)))
 }
 
-fn docx(x: &[u8], righe: &[Segno]) -> Vec<u8> {
+/// Il nome da scrivere nel file per il carattere di `k`, già pronto per l'XML.
+fn famiglia(k: Segno, nomi: &[String]) -> Option<String> {
+    let suo = (((k & RUN_T) >> 32) as usize).checked_sub(1).and_then(|i| nomi.get(i));
+    let classe = ["", "Arial", "Times New Roman", "Courier New"].get(((k & RUN_F) >> 17) as usize).filter(|f| !f.is_empty());
+    suo.map(|n| esc(n).replace('"', "&quot;")).or_else(|| classe.map(|c| c.to_string()))
+}
+
+fn docx(x: &[u8], righe: &[Segno], nomi: &[String]) -> Vec<u8> {
     let (mut o, mut fatto, mut ora, mut p) = (Vec::with_capacity(x.len() * 2), 0, 0, 0);
     let (mut base, mut in_t, mut ppr) = ((0, 0), false, false);
     for (a, b, n) in tags(x) {
@@ -224,10 +263,12 @@ fn docx(x: &[u8], righe: &[Segno]) -> Vec<u8> {
         if in_t {
             let t = testo(Some(&x[fatto..a]));
             for c in t.chars() {
+                // Ogni segno di Carta è seguito da quello del carattere: il pezzo nuovo comincia dopo i due.
                 match alto(c) {
-                    Some(k) => {
-                        ora = k;
-                        o.extend(format!("</w:t></w:r><w:r>{}<w:t xml:space=\"preserve\">", rpr(&x[base.0..base.1], k)).bytes());
+                    Some(k) => ora = k,
+                    None if tipo(c).is_some() => {
+                        ora |= tipo(c).unwrap_or(0);
+                        o.extend(format!("</w:t></w:r><w:r>{}<w:t xml:space=\"preserve\">", rpr(&x[base.0..base.1], ora, nomi)).bytes());
                     }
                     None => o.extend(c.encode_utf8(&mut [0; 4]).bytes()),
                 }
@@ -245,7 +286,7 @@ fn docx(x: &[u8], righe: &[Segno]) -> Vec<u8> {
                 in_t = !x[a..b].ends_with(b"/>");
                 if ora != 0 {
                     o.extend_from_slice(&x[fatto..a]);
-                    o.extend(format!("</w:r><w:r>{}", rpr(&x[base.0..base.1], ora)).bytes());
+                    o.extend(format!("</w:r><w:r>{}", rpr(&x[base.0..base.1], ora, nomi)).bytes());
                     fatto = a;
                 }
             }
@@ -277,13 +318,17 @@ fn docx(x: &[u8], righe: &[Segno]) -> Vec<u8> {
     o
 }
 
-fn odt(x: &[u8], righe: &[Segno]) -> Vec<u8> {
+fn odt(x: &[u8], righe: &[Segno], nomi: &[String]) -> Vec<u8> {
     let (mut o, mut fatto, mut ora, mut p) = (Vec::with_capacity(x.len() * 2), 0, 0, 0);
     let (mut dentro, mut usati, mut nuovi) = (0u32, Vec::new(), Vec::new());
     for (a, b, n) in tags(x) {
         if dentro > 0 && a > fatto {
             let mut aperto = false;
             for c in testo(Some(&x[fatto..a])).chars() {
+                if let Some(t) = tipo(c) {
+                    ora |= t;
+                    continue;
+                }
                 if let Some(k) = alto(c) {
                     ora = k;
                     if core::mem::take(&mut aperto) {
@@ -355,7 +400,7 @@ fn odt(x: &[u8], righe: &[Segno]) -> Vec<u8> {
         if k & RUN_S != 0 {
             pr += " style:text-line-through-style=\"solid\"";
         }
-        if let Some(f) = ["", "Arial", "Times New Roman", "Courier New"].get(((k & RUN_F) >> 17) as usize).filter(|f| !f.is_empty()) {
+        if let Some(f) = famiglia(k, nomi) {
             pr += &format!(" fo:font-family=\"'{f}'\"");
         }
         let g = ((k & RUN_G) >> 19) as usize;
@@ -380,7 +425,7 @@ pub fn scrivi(data: Vec<u8>, odt_: bool, c: &Carta) -> Option<Vec<u8>> {
     // Margini in twip (2, 1, 3 cm) e in cm per Writer.
     let (tw, cm) = [(1134, 2.0), (567, 1.0), (1701, 3.0)][(f & 3) as usize % 3];
     let (pw, ph, lw, lh) = if f & 4 != 0 { (16838, 11906, "29.7cm", "21cm") } else { (11906, 16838, "21cm", "29.7cm") };
-    if !bordi && f == 0 && !q.runs.iter().flatten().any(|&k| k & RUN_X != 0) {
+    if !bordi && f == 0 && !q.runs.iter().flatten().any(|&k| k & (RUN_X | RUN_T) != 0) {
         return Some(data);
     }
     let (testa, piede) = (esc(&q.testa), esc(&q.piede));
@@ -399,9 +444,9 @@ pub fn scrivi(data: Vec<u8>, odt_: bool, c: &Carta) -> Option<Vec<u8>> {
     const TIPO: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     rifai(&data, extra, |nome, b| match nome {
-        "content.xml" => *b = odt(b, &righe),
+        "content.xml" => *b = odt(b, &righe, &q.caratteri),
         "word/document.xml" => {
-            *b = docx(b, &righe);
+            *b = docx(b, &righe, &q.caratteri);
             if bordi {
                 let rif = format!("<w:headerReference xmlns:r=\"{REL}\" w:type=\"default\" r:id=\"testa\"/><w:footerReference xmlns:r=\"{REL}\" w:type=\"default\" r:id=\"piede\"/>");
                 let mut s = String::from_utf8_lossy(b).replace("<w:sectPr>", &format!("<w:sectPr>{rif}"));
@@ -507,6 +552,13 @@ mod tests {
 
     #[test]
     fn caratteri_interlinea_e_margini_vanno_e_tornano() {
+        // un carattere installato (o di un altro programma) resta col suo nome.
+        let mut suo = haiku_carta::Carta::from_hdoc("@\u{ef01}Ditta & <Sans>\u{e400}\u{ee01}ciao \u{ee00}mondo");
+        for odt in [false, true] {
+            let d = unpack(&package(&suo, odt).unwrap(), odt).unwrap();
+            assert_eq!((d.t.side.tipo_di(d.t.side.runs[0][0]), d.t.side.tipo_di(d.t.side.runs[0][5])), (Some("Ditta & <Sans>"), None), "odt {odt}");
+        }
+        suo.t.side.caratteri.clear();
         // barrato, con le grazie a 24 pt, interlinea 1,5; poi normale; poi fisso in una tabella.
         let grosso = char::from_u32(0xE600 + 1 + (2 << 1) + (10 << 3) + (2 << 7)).unwrap();
         let fisso = char::from_u32(0xE600 + (3 << 1)).unwrap();

@@ -108,7 +108,8 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     let mut immagini = Vec::new();
     let (mut link, mut piedini) = (Vec::new(), Vec::new());
     let xml = rimandi::leggi(data, xml, odt, &mut link, &mut piedini);
-    let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt), odt, &mut immagini), odt);
+    let mut caratteri = Vec::new();
+    let xml = tabelle::leggi(figure::leggi(data, carattere::leggi(xml, odt, &mut caratteri), odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
     let (d, cap) = (xml.len(), xml.len() + 1);
@@ -140,7 +141,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     c.t.side.foglio = carattere::foglio(data, odt);
     c.t.side.note = note;
     c.t.side.figure = immagini;
-    (c.t.side.link, c.t.side.piedini) = (link, piedini);
+    (c.t.side.link, c.t.side.piedini, c.t.side.caratteri) = (link, piedini, caratteri);
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
     Some(c)
 }

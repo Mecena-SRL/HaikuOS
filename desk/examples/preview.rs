@@ -3191,6 +3191,21 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "carta_carattere");
     }
+    if want("griglia_carattere") {
+        let mut d = new(10);
+        let cartella = d.fs.mkdirs(d.fs.docs, "Caratteri", 0);
+        d.fs.add(cartella, "ComicNeue.ttf", haiku_desk::fs::Kind::Office(include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf").to_vec()), 1, 0);
+        let mut b = haiku_griglia::Book::new();
+        let font = haiku_griglia::font_id(&mut b.fonts, "Comic Neue");
+        b.put(0, 0, 0, "Carattere di sempre", Default::default());
+        b.put(0, 1, 0, "Scritto con Comic Neue, città", haiku_griglia::Style { font, ..Default::default() });
+        b.put(0, 2, 0, "1234.5", haiku_griglia::Style { font, bold: true, ..Default::default() });
+        let data = haiku_griglia::file::write(&b, "Prova.xlsx").unwrap();
+        let doc = d.fs.add(d.fs.docs, "Prova.xlsx", haiku_desk::fs::Kind::Office(data), 1, 0);
+        d.open(AppKind::Griglia, Some(doc));
+        d.settle();
+        shot(&mut d, &dir, "griglia_carattere");
+    }
     for (n, sel, testo, file) in [("caratteri_scritture", 1, "Ciao! 😀👨\u{200d}👩\u{200d}👧🇮🇹 中文 日本語 한글 שלום مرحبا Γειά Привет ★♥→", false), ("caratteri_simboli", 0, "", false), ("caratteri_cjk", 10, "", false), ("caratteri_file", 0, "", true)] {
         if want(n) {
             let mut d = new(10);
