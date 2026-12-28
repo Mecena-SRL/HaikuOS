@@ -37,6 +37,9 @@ cp hgtk/target/x86_64-unknown-linux-gnu/release/libhgtk.so bin/hgtk-x86_64.so
 # L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
 (cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
 gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
+# Haiku Studio isolato: solo x86-64 (ha bisogno di 16 MB di spazio: l'heap grande del kernel).
+(cd studio && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp studio/target/x86_64-unknown-none/release/studio bin/studio-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 for p in "ciao -T linux/linux.ld" muro eco vettori; do
     set -- $p

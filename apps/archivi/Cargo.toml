@@ -10,8 +10,8 @@ publish = false
 [workspace]
 
 [features]
-default = ["heap-huge"]
-heap-huge = []
+default = ["heap-enorme"]
+heap-enorme = []
 
 [dependencies]
 haiku-arc = { path = "../../arc" }

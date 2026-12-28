@@ -25,7 +25,7 @@ impl Kind {
 }
 
 /// Byte di una cartella al massimo: 65536 voci FAT; exFAT ne ammette di più, qui no.
-const DIR_MAX: u64 = 2 << 20;
+pub(crate) const DIR_MAX: u64 = 2 << 20;
 
 /// Un volume riconosciuto. Non tiene il disco: lo si passa a ogni lettura.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,15 +34,15 @@ pub struct Volume {
     /// Byte del volume.
     pub bytes: u64,
     /// Inizio della FAT e dell'area dei cluster, in byte dall'inizio del disco.
-    fat: u64,
-    heap: u64,
-    cluster: u64,
-    clusters: u32,
-    root: Root,
+    pub(crate) fat: u64,
+    pub(crate) heap: u64,
+    pub(crate) cluster: u64,
+    pub(crate) clusters: u32,
+    pub(crate) root: Root,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Root {
+pub(crate) enum Root {
     Cluster(u32),
     /// FAT12/16: area fissa (posizione, byte).
     Fixed(u64, u64),
@@ -56,10 +56,15 @@ impl Volume {
             return Err(Error::Format);
         }
         d.read_at(base, &mut b)?;
+        Volume::parse(&b, base, len)
+    }
+
+    /// La geometria dal settore di avvio `b`.
+    pub(crate) fn parse(b: &[u8; 512], base: u64, len: u64) -> Result<Volume, Error> {
         if b[510..] != [0x55, 0xAA] {
             return Err(Error::Format);
         }
-        let v = if &b[3..11] == b"EXFAT   " { exfat(&b, base)? } else { fat(&b, base)? };
+        let v = if &b[3..11] == b"EXFAT   " { exfat(b, base)? } else { fat(b, base)? };
         // La FAT copre tutti i cluster, e l'ultimo cluster sta nella partizione.
         let end = v.heap - base + v.clusters as u64 * v.cluster;
         if end > len || end > v.bytes {
@@ -74,7 +79,7 @@ impl Volume {
             Root::Cluster(c) => c,
             Root::Fixed(..) => 0,
         };
-        Entry { name: String::new(), is_dir: true, hidden: false, size: 0, modified: None, first, contiguous: false, valid: 0 }
+        Entry { name: String::new(), is_dir: true, hidden: false, size: 0, modified: None, first, contiguous: false, valid: 0, slot: (0, 0) }
     }
 
     /// Etichetta del volume, se c'è (sta nella cartella principale).

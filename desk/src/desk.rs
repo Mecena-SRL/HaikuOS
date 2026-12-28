@@ -785,6 +785,7 @@ macro_rules! ctx {
             tiene: $s.tiene,
             screen: ($s.w, $s.h),
             altro: $s.altro.is_some(),
+            scale: $s.scale,
             has_password: $s.acc.user($s.uid).is_some_and(|u| u.has_password()),
             user: $s.acc.user($s.uid).map_or(("utente", false), |u| (u.name.as_str(), u.admin)),
             salt: $s.salt,
@@ -1310,6 +1311,8 @@ impl Desk {
             // Lo studio e l'installer non hanno finestra: `open` li passa al kernel (Dischi, senza la funzione, resta qui).
             #[cfg(not(feature = "disks"))]
             AppKind::Disks => Box::new(apps::about::About::new()),
+            // Studio: in una finestra, app isolata, se il kernel ha il heap grande; se no il kernel lo apre a schermo intero.
+            AppKind::Studio if apps::iso::studio_ok() => Box::new(apps::iso::Iso::with_file(13, file)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
@@ -1375,7 +1378,7 @@ impl Desk {
             return 0;
         }
         // Senza la funzione `disks` (ARM64) Dischi, come lo Studio e l'installer, lo prende il kernel.
-        if matches!(k, AppKind::Studio | AppKind::Setup) || (k == AppKind::Disks && !cfg!(feature = "disks")) {
+        if (k == AppKind::Studio && !apps::iso::studio_ok()) || k == AppKind::Setup || (k == AppKind::Disks && !cfg!(feature = "disks")) {
             self.external = Some(k);
             return 0;
         }
