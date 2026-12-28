@@ -415,9 +415,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         let now = timer::now_us();
         if now < next {
-            crate::unimem::idle();
-            // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
-            crate::apic::idle();
+            // Il tempo che avanza è dei programmi che hanno ancora da fare; ogni 2 ms si rilegge l'input.
+            if !d.avanza((next - now).min(2_000) * 1000) {
+                crate::unimem::idle();
+                // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
+                crate::apic::idle();
+            }
             continue;
         }
         next = now + 16_000;
