@@ -5,7 +5,7 @@ use event::BUBBLES;
 use net::Answer;
 
 /// Tempo di calcolo di un giro, in millisecondi: quello che resta aspetta il prossimo.
-pub(super) const BUDGET: f64 = 12.0;
+pub const BUDGET: f64 = 12.0;
 /// Quanto può durare l'addio di una pagina che sta ancora scrivendo nel suo archivio.
 const LAST: f64 = 50.0;
 /// Una pagina che in un giro spende così tanti passi in stili e impaginazione (più di un decimo di secondo) si rifà più di
@@ -33,7 +33,9 @@ impl Interp {
         }
         // quello che è servito agli script non toglie niente al fotogramma
         let used = core::mem::take(&mut self.host.show.spent);
-        let new = self.paint(dt as u32);
+        // il primo fotogramma aspetta i fogli di stile, ma non per sempre
+        let bare = self.host.show.drawn.is_none() && self.host.styling() && self.now_ms < self.origin + 3000.0;
+        let new = !bare && self.paint(dt as u32);
         let used = used + core::mem::take(&mut self.host.show.spent);
         if used > DEAR {
             self.calm = self.real + used as f64 / REST;
@@ -190,33 +192,51 @@ impl Interp {
 
     // ── Dentro un worker ──────────────────────────────────────────────────────────────────
 
-    /// Fa girare lo script di un worker; con un modulo torna la promessa che finisca.
-    pub fn start_worker(&mut self, script: &str, module: bool) -> Option<O> {
+    /// Fa girare lo script di un worker. Falso = non va, o manca uno script importato (`missing`): si ricomincia quando c'è. Un
+    /// modulo aspetta i suoi pezzi: quando ha finito lo dice `ended`, col numero 0.
+    pub fn start_worker(&mut self, script: &str, module: bool) -> bool {
         let url = self.host.url.clone();
-        if module {
+        let r = if module {
             let p = self.module_run(&url, Some(script));
-            // com'è finita lo dice chi la porta in fondo
-            self.promise_state(p);
-            self.ask_modules();
-            self.rest();
-            return Some(p);
-        }
-        if let Err(e) = self.run_source(script, &url, false) {
-            // manca uno script importato: si ricomincia quando c'è
-            if self.host.missing.is_none() {
+            self.until(0, p);
+            Ok(())
+        } else {
+            self.run_source(script, &url, false).map(|_| ())
+        };
+        if let Err(e) = r.as_ref().map_err(Clone::clone) {
+            if self.host.missing.is_empty() {
                 self.report(&e);
             }
         }
         self.rest();
-        None
+        r.is_ok()
     }
-    /// Manda un evento al worker; torna la promessa che aspetta chi ascolta.
-    pub fn worker_event(&mut self, name: &str, args: &[Value]) -> Option<O> {
+    /// Manda un evento al worker: quando chi ascolta ha finito lo dice `ended`, con lo stesso numero.
+    pub fn worker_event(&mut self, n: u32, name: &str, args: &[Value]) {
         args.iter().for_each(|v| self.hold(v));
-        let p = self.js(window::JS_WORKER, name, &Value::Undef, args).ok()?.obj()?;
-        self.promise_state(p);
+        let p = self.js(window::JS_WORKER, name, &Value::Undef, args).ok().and_then(|p| p.obj()).unwrap_or_else(|| {
+            let p = self.new_promise();
+            self.settle(p, false, Value::Undef);
+            p
+        });
+        self.until(n, p);
         self.rest();
-        Some(p)
+    }
+    fn until(&mut self, n: u32, p: O) {
+        // com'è andata lo guarda `ended`
+        self.promise_state(p);
+        self.host.events_on.push((n, p));
+    }
+    /// Un evento finito: il suo numero, e quello che ha risposto (`None` = è andato male).
+    pub fn ended(&mut self) -> Option<(u32, Option<Value>)> {
+        for i in 0..self.host.events_on.len() {
+            let (n, p) = self.host.events_on[i];
+            if let Some(r) = self.promise_state(p) {
+                self.host.events_on.remove(i);
+                return Some((n, r.map_err(|e| self.report(&e)).ok()));
+            }
+        }
+        None
     }
     /// Gli argomenti di `swFetch`: la richiesta di una pagina.
     pub fn worker_request(&mut self, page: u32, f: &net::Fetch) -> Vec<Value> {

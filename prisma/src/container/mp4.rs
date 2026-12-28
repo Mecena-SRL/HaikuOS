@@ -278,6 +278,7 @@ fn entry(ty: [u8; 4], b: &[u8], t: &mut Track) -> u32 {
         b"vp08" => Vp8,
         b"vp09" => Vp9,
         b"av01" => Av1,
+        b"apco" | b"apcs" | b"apcn" | b"apch" | b"ap4h" | b"ap4x" => Prores,
         b"mp4v" => Mpeg4,
         b"jpeg" | b"mjpa" | b"mjpb" => Mjpeg,
         b"png " => Png,

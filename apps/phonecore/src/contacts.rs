@@ -30,6 +30,32 @@ pub struct Contact {
     pub fav: bool,
     /// Gruppi (Famiglia, Lavoro…): fino a `MAX_FIELDS`, 24 byte l'uno.
     pub groups: Vec<String>,
+    /// Il cognome come l'ha scritto il biglietto (vuoto = l'ultima parola del nome).
+    pub family: String,
+    /// Etichetta di un numero o di un indirizzo: (valore, `TIPI`).
+    pub kinds: Vec<(String, u8)>,
+    /// Righe del biglietto che qui non si mostrano (UID, soprannome, altri indirizzi…): tornano com'erano.
+    pub rest: Vec<String>,
+}
+
+/// Etichette: 0 nessuna.
+pub const TIPI: [&str; 4] = ["", "Cellulare", "Casa", "Lavoro"];
+
+impl Contact {
+    pub fn kind(&self, v: &str) -> u8 {
+        self.kinds.iter().find(|k| k.0 == v).map_or(0, |k| k.1)
+    }
+
+    /// Cognome e nome.
+    pub fn split(&self) -> (&str, &str) {
+        let n = self.name.trim();
+        if !self.family.is_empty() {
+            if let Some(nome) = n.strip_suffix(self.family.as_str()) {
+                return (&self.family, nome.trim());
+            }
+        }
+        n.rsplit_once(' ').map_or((n, ""), |(a, b)| (b, a.trim()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +237,8 @@ impl Book {
             }
         };
         (add(&mut m.phones, &b.phones), add(&mut m.emails, &b.emails), add(&mut m.groups, &b.groups));
+        m.kinds.extend(b.kinds.iter().filter(|k| a.kind(&k.0) == 0).cloned());
+        m.rest.extend(b.rest.iter().filter(|r| !a.rest.contains(r) && !r.starts_with("UID")).cloned());
         for (x, y) in [(&mut m.org, &b.org), (&mut m.addr, &b.addr), (&mut m.web, &b.web)] {
             if x.is_empty() {
                 *x = y.clone();

@@ -12,7 +12,21 @@ pub(super) struct Rapida {
     m: Media,
     velo: Velo,
     pieno: bool,
+    /// La prima pagina di un documento.
+    pagina: Option<crate::paint::Bitmap>,
+    /// Il PDF che la sta disegnando, i pixel arrivati, se ne aspetta, e da quanto.
+    pdf: Option<Pdf>,
 }
+
+pub(super) struct Pdf {
+    pub(super) app: alloc::boxed::Box<apps::iso::Iso>,
+    px: Vec<u32>,
+    chiesta: bool,
+    da: u32,
+}
+
+/// La pagina dell'anteprima: A4 a 72 dpi (le stesse misure di `Page::a4`), a fasce di 256 righe.
+const FOGLIO: (i32, i32, u32) = (595, 841, 72);
 
 impl Rapida {
     pub(super) fn suona(&mut self) -> &mut Media {
@@ -53,7 +67,17 @@ impl Desk {
         let volume = self.media.volume;
         (self.ql.f, self.ql.m) = (f, Media { volume, ..Media::default() });
         self.ql.velo.mostra(self.now);
+        (self.ql.pagina, self.ql.pdf) = (None, None);
         let Some(f) = f else { return };
+        let n = self.fs.node(f);
+        let low = n.name.to_ascii_lowercase();
+        let ha = |e: &[&str]| e.iter().any(|e| low.ends_with(e));
+        if matches!(n.kind, Kind::Office(_)) && ha(&[".pdf"]) && apps::iso::ready() {
+            let app = alloc::boxed::Box::new(apps::iso::Iso::with_file(apps::iso::RAPIDA, Some(f)));
+            self.ql.pdf = Some(Pdf { app, px: Vec::new(), chiesta: false, da: self.now });
+        } else if matches!(n.kind, Kind::Rich(_)) || matches!(n.kind, Kind::Office(_)) && ha(&[".docx", ".odt", ".xlsx", ".ods", ".csv"]) {
+            self.ql.pagina = crate::stampa::prima_pagina(&self.fs, f, FOGLIO.2, &mut self.fonts, &self.th);
+        }
         let dur = apps::music::secs(&self.fs, f) * 1000;
         if dur > 0 {
             let (mut title, artist, album) = apps::music::meta(&self.fs, f);
@@ -65,6 +89,36 @@ impl Desk {
                 self.media.cmd = 1;
             }
         }
+    }
+
+    /// Un passo del PDF che si sta disegnando (già fatto il suo `tick`): chiede le fasce e le mette insieme.
+    pub(super) fn ql_pdf(&mut self, mut p: Pdf) {
+        let (w, h, dpi) = FOGLIO;
+        if self.overlay != Overlay::QuickLook {
+            return;
+        }
+        if p.app.fogli().is_some_and(|n| n > 0) {
+            let n = (p.px.len() / (w as usize * 256)) as u32;
+            if !p.chiesta {
+                p.app.chiedi_fascia(0, n, dpi);
+                p.chiesta = true;
+            } else if let Some(b) = p.app.fascia_stampa() {
+                p.px.extend(b.chunks_exact(4).map(|c| 0xFF00_0000 | u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+                p.chiesta = false;
+            }
+        }
+        if p.px.len() >= (w * h) as usize {
+            p.px.truncate((w * h) as usize);
+            self.ql.pagina = Some(crate::paint::Bitmap { w, h, px: p.px.into() });
+            self.scene_ok = false;
+        } else if self.now.wrapping_sub(p.da) < 10_000 {
+            // Chiede la password o non si legge: resta l'icona.
+            self.ql.pdf = Some(p);
+        }
+    }
+
+    pub(super) fn ql_prendi_pdf(&mut self) -> Option<Pdf> {
+        self.ql.pdf.take()
     }
 
     /// Il brano (o il video) accanto nella cartella.
@@ -131,6 +185,10 @@ impl Desk {
             (aw * k / 1024, ah * k / 1024)
         };
         let (w, h) = match n.kind {
+            _ if self.ql.pagina.is_some() || self.ql.pdf.is_some() => {
+                let h = mh - 50;
+                ((h * FOGLIO.0 / FOGLIO.1 + 20).max(260), h + 50)
+            }
             Kind::Video { .. } => sta(mw, mh),
             Kind::Image { .. } => {
                 let (w, h) = sta(mw - 20, mh - 50);
@@ -286,6 +344,12 @@ impl Desk {
                 p.restore(oc);
             }
             Kind::Audio { .. } | Kind::Video { .. } => {}
+            _ if self.ql.pagina.is_some() => {
+                if let Some(b) = &self.ql.pagina {
+                    let s = (body.w * 1024 / b.w.max(1)).min(body.h * 1024 / b.h.max(1));
+                    p.image(b, body.centered(b.w * s / 1024, b.h * s / 1024), 0);
+                }
+            }
             _ => {
                 let s = (body.h * 6 / 10).min(128);
                 draw_app(p, &mut self.icons, icona_di(&self.fs, f), Rect::new(body.cx() - s / 2, body.cy() - s * 5 / 8, s, s));

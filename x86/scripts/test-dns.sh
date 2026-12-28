@@ -32,8 +32,10 @@ sleep 1
 L=build/dns.log; rm -f "$L"
 timeout 240 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
   -m 512M -display none -no-reboot -serial file:"$L" -device VGA,vgamem_mb=16 \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1
-kill "$srv" "$dns" 2>/dev/null
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
+vm=$!
+while kill -0 $vm 2>/dev/null && ! grep -qaE "aggiornamento: |PANIC|ECCEZIONE" "$L"; do sleep 1; done
+sleep 2; kill $vm "$srv" "$dns" 2>/dev/null
 check() { if grep -qaF "$2" "$L"; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi; }
 check "$L" "[ok] dns: aggiornamenti.haiku.test -> 10.0.2.2 (in chiaro)"
 check "$L" "[avviso] dns: i server cifrati non rispondono su questa rete, nomi risolti in chiaro"

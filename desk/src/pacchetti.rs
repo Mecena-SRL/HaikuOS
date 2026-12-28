@@ -53,6 +53,9 @@ impl App {
         if self.a_pezzi {
             return crate::lang::say("questo computer, coi pacchetti di Ubuntu", "this computer, from Ubuntu packages").into();
         }
+        if self.dev == [0; 32] {
+            return crate::lang::say("nessuna firma: dentro c'è solo un gioco", "unsigned: it only holds a game").into();
+        }
         self.dev[..8].chunks(2).map(|c| alloc::format!("{:02x}{:02x}", c[0], c[1])).collect::<Vec<_>>().join(" ")
     }
 }
@@ -271,7 +274,9 @@ pub fn perche(e: Error) -> &'static str {
 fn app_di(p: &Package, m: &Manifest) -> App {
     let icon = m.icon.and_then(|i| p.files().find(|f| f.path == i)).and_then(|f| icona(f.data));
     let (files, size) = p.files().fold((0, 0), |(n, z), f| (n + 1, z + f.data.len() as u64));
-    App { files, size, icon, ..del_manifest(m, *p.dev_key) }
+    // Un gioco non ha uno sviluppatore: la firma non c'entra.
+    let dev = if m.entry.ends_with(".hgame") { [0; 32] } else { *p.dev_key };
+    App { files, size, icon, ..del_manifest(m, dev) }
 }
 
 fn del_manifest(m: &Manifest, dev: [u8; 32]) -> App {
@@ -315,12 +320,14 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
     if capo_len(b).is_some() {
         return Err("È stata preparata su un altro computer: qui si installa col suo nome.");
     }
-    let k = root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.")?;
     if b.len() > MAX {
         return Err(perche(Error::TooBig));
     }
     let p = Package::parse(b).map_err(perche)?;
-    let m = p.verify(&k).map_err(perche)?;
+    let m = match p.gioco() {
+        Some(m) => m,
+        None => p.verify(&root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.")?).map_err(perche)?,
+    };
     if !m.has_arch(ARCH) {
         return Err("L'app non è fatta per questo computer.");
     }

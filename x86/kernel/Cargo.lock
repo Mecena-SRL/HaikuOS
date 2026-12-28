@@ -583,6 +583,7 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-orologio",
  "haiku-testo",
 ]
 
@@ -595,6 +596,15 @@ name = "haiku-carta"
 version = "0.1.0"
 dependencies = [
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-conn"
+version = "0.1.0"
+dependencies = [
+ "haiku-net",
+ "rustls",
+ "web",
 ]
 
 [[package]]
@@ -649,6 +659,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -670,6 +681,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -794,6 +806,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
+
+[[package]]
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
@@ -806,6 +826,7 @@ dependencies = [
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
+ "haiku-conn",
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",

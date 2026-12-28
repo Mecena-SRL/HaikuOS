@@ -41,7 +41,7 @@ pub fn run(mut tablet: Option<vinput::VInput>) -> ! {
     loop {
         crate::cpumk::organize();
         snd::poll();
-        snd::volume(d.media.volume);
+        snd::volume(d.volume_uscita());
         if d.voce_attiva() {
             voce = voce.or_else(snd::Out::new);
             if let Some(c) = voce.as_mut() {
