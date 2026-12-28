@@ -542,17 +542,22 @@ fn next(p: &Pipe, head: usize, len: fn(&[u8]) -> usize) -> Option<Vec<u8>> {
 /// Le tre pipe: indirizzo, tipo xHCI, pacchetto, intervallo.
 type Pipes = [(u8, u32, u32, u8); 3];
 
+/// Chi monta moduli Broadcom, a partire da Apple (i Mac dal 2011 al 2017): il controller si dichiara «del produttore»,
+/// ma le pipe sono quelle di tutti.
+const BROADCOM: [u16; 11] = [0x05AC, 0x0A5C, 0x0489, 0x04CA, 0x050D, 0x0930, 0x0B05, 0x0BB4, 0x105B, 0x13D3, 0x413C];
+
 /// Eventi, dati in arrivo e dati in partenza, se il dispositivo è un controller Bluetooth (classe sul
 /// dispositivo o sull'interfaccia 0). Quelle della voce, su un'altra interfaccia, le trova `alts`.
-fn pipes(dev_class: (u8, u8, u8), cfg: &[u8]) -> Option<Pipes> {
-    let (mut bt, mut first, mut p, mut i) = (dev_class == USB_CLASS, false, [None; 3], 0);
+fn pipes(vid: u16, dev_class: (u8, u8, u8), cfg: &[u8]) -> Option<Pipes> {
+    let ours = |c| c == USB_CLASS || c == (0xFF, 1, 1) && BROADCOM.contains(&vid);
+    let (mut bt, mut first, mut p, mut i) = (ours(dev_class), false, [None; 3], 0);
     while i + 2 <= cfg.len() {
         let len = cfg[i] as usize;
         let x = cfg.get(i..i + len).filter(|_| len >= 2)?;
         match x[1] {
             4 if len >= 9 => {
                 first = x[2] == 0 && x[3] == 0;
-                bt |= first && (x[5], x[6], x[7]) == USB_CLASS;
+                bt |= first && ours((x[5], x[6], x[7]));
             }
             5 if len >= 7 && first => {
                 let mps = (u16::from_le_bytes([x[4], x[5]]) & 0x7FF) as u32;
@@ -574,14 +579,14 @@ fn pipes(dev_class: (u8, u8, u8), cfg: &[u8]) -> Option<Pipes> {
 }
 
 /// È un controller Bluetooth?
-pub fn is(dev_class: (u8, u8, u8), cfg: &[u8]) -> bool {
-    pipes(dev_class, cfg).is_some()
+pub fn is(vid: u16, dev_class: (u8, u8, u8), cfg: &[u8]) -> bool {
+    pipes(vid, dev_class, cfg).is_some()
 }
 
 impl BtUsb {
     fn open(host: usize, d: Dev, cfg: &[u8], (vid, pid): (u16, u16)) -> Result<BtUsb, &'static str> {
         // La classe l'ha già guardata chi l'ha trovato.
-        let parts = pipes(USB_CLASS, cfg).and_then(|p| Some((p, Dma::new(2)?, Dma::new(2)?)));
+        let parts = pipes(vid, USB_CLASS, cfg).and_then(|p| Some((p, Dma::new(2)?, Dma::new(2)?)));
         let Some((p, rings, bufs)) = parts else {
             crate::usbhid::hc(host, |hc| hc.disable(d));
             return Err("memoria");

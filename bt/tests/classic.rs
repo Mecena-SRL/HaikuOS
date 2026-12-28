@@ -708,7 +708,15 @@ fn guasti() {
 fn listens(w: &mut World, wide: bool) {
     w.until("suona", |w| w.h.play(&HIM, true).0);
     assert_eq!(w.h.talk(&HIM, false), (true, None));
-    w.until("voce", |w| (w.h.play(&HIM, true), w.h.talk(&HIM, true).1.is_some()).1);
+    let mut last = w.now;
+    w.until("voce", |w| {
+        // Da ben prima della pausa non parte più niente (un giro sono 10 ms).
+        if w.h.play(&HIM, true).0 {
+            last = w.now;
+        }
+        assert!(w.log.last() != Some(&"ferma") || w.now >= last + 20, "musica a {last}, pausa a {}", w.now);
+        w.h.talk(&HIM, true).1.is_some()
+    });
     assert_eq!(w.h.talk(&HIM, true), (true, Some(Voice { handle: V, wide })));
     assert_eq!((w.sco, w.h.play(&HIM, true).0, w.log.last()), (Some(wide), false, Some(&"ferma")));
     w.h.talk(&HIM, false);

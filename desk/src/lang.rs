@@ -454,6 +454,7 @@ const EN: &[(&str, &str)] = &[
     ("Copia l'indirizzo del collegamento", "Copy link address"),
     ("Copia l'indirizzo della pagina", "Copy page address"),
     ("Copia nell'altra vista", "Copy to Other View"),
+    ("Copia non riuscita", "Copy failed"),
     ("Copia non salvata sul disco. Le modifiche restano nella finestra.", "Copy not saved to disk. Changes stay in the window."),
     ("Copia non salvata. Le modifiche restano aperte.", "Copy not saved. Changes stay open."),
     ("Copia percorso", "Copy path"),

@@ -2,10 +2,10 @@
 """Una radio USB che non esiste, attaccata a QEMU col protocollo usbredir. SIGUSR1 la stacca e la riattacca.
 
     usb-radio-finta.py presa.sock wifi [firmware [porta-qui porta-qemu]]
-    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Realtek
+    usb-radio-finta.py presa.sock bt seriale.log chiavi.json Intel|Realtek|Apple
 
 bt: controller Bluetooth full speed; in aria ci sono una tastiera e un mouse LE (`usb_radio_le.py`), che leggono
-dalla seriale il numero da scrivere e tengono le chiavi nel file; parte solo col firmware della sua marca
+dalla seriale il numero da scrivere e tengono le chiavi nel file; parte solo col firmware della sua marca, se ne vuole uno
 (`usb_radio_firmware.py`), e l'Intel ha anche i pacchetti da 63 byte per la voce. wifi: chiavetta AR9271, con il chip
 simulato dei test (`wifi/tests/ar9271.rs`) dietro HTC e WMI; controlla che il firmware arrivi intero, e in
 aria ci sono tre reti (`usb_radio_ap.py`): «Casa» aperta, «Officina» WPA2, «Studio» WPA3. Con le porte i dati
@@ -24,7 +24,8 @@ if not WIFI:
     Brand = getattr(usb_radio_firmware, sys.argv[5])
 SPEED, MPS = (2, 512) if WIFI else (1, 64)
 VID, PID = (0x0CF3, 0x9271) if WIFI else (Brand.VID, Brand.PID)
-CLASS = (0xFF, 0, 0) if WIFI else (0xE0, 1, 1)
+CLASS = (0xFF, 0, 0) if WIFI else getattr(Brand, "CLASS", (0xE0, 1, 1))
+MORE = [] if WIFI else getattr(Brand, "MORE", [])
 # (endpoint, tipo, intervallo, misura)
 EPS = [(0x01, 2, 0, 512), (0x82, 2, 0, 512), (0x83, 3, 1, 64), (0x04, 3, 1, 64)] if WIFI else [(0x81, 3, 1, 16), (0x82, 2, 0, 64), (0x02, 2, 0, 64)]
 NAMES = ["", "Haiku", kind, "1"]
@@ -32,9 +33,13 @@ c = [9, 4, 0, 0, len(EPS), *CLASS, 0]
 for a, t, v, s in EPS: c += [7, 5, a, t, s & 255, s >> 8, v]
 VOICE = [] if WIFI else ALTS if sys.argv[5] == "Intel" else ALTS[:6]
 for k, n in enumerate(VOICE):
-    c += [9, 4, 1, k, 2, *CLASS, 0]
+    c += [9, 4, 1, k, 2, 0xE0, 1, 1, 0]
     for a in (0x83, 0x03): c += [7, 5, a, 1, n, 0, 1]
-CONFIG = bytes([9, 2]) + struct.pack("<H", len(c) + 9) + bytes([1 if WIFI else 2, 1, 0, 0x80, 50] + c)
+for k, (what, eps) in enumerate(MORE):
+    c += [9, 4, 2 + k, 0, len(eps), *what, 0]
+    for a, t, v, n in eps: c += [7, 5, a, t, n, 0, v]
+IFACES = [CLASS] if WIFI else [CLASS, (0xE0, 1, 1)] + [m[0] for m in MORE]
+CONFIG = bytes([9, 2]) + struct.pack("<H", len(c) + 9) + bytes([len(IFACES), 1, 0, 0x80, 50] + c)
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, *CLASS, 64, VID, PID, 0x108, 1, 2, 3, 1)
 
 if os.path.exists(sock): os.unlink(sock)
@@ -80,14 +85,16 @@ def flush():
 
 def tables():
     iface, cls, sub, proto = [bytearray(32) for _ in range(4)]
-    n = 1 if WIFI else 2
-    for i in range(n): iface[i] = i; cls[i], sub[i], proto[i] = CLASS
+    n = len(IFACES)
+    for i in range(n): iface[i] = i; cls[i], sub[i], proto[i] = IFACES[i]
     kinds, every, owner, size = bytearray(b"\xff" * 32), bytearray(32), bytearray(32), [0] * 32
     kinds[0] = kinds[16] = 0
     for e, t, v, s in EPS + ([(0x83, 1, 1, VOICE[alt]), (0x03, 1, 1, VOICE[alt])] if VOICE else []):
         owner[(e & 0x80) >> 3 | e & 15] = t == 1
         x = (e & 0x80) >> 3 | e & 15
         kinds[x], every[x], size[x] = t, v, s
+    for i, (_, eps) in enumerate(MORE):
+        for e, t, v, z in eps: x = (e & 0x80) >> 3 | e & 15; owner[x], kinds[x], size[x] = 2 + i, t, z
     send(4, 0, struct.pack("<I", n) + iface + cls + sub + proto)
     send(5, 0, bytes(kinds + every + owner) + struct.pack("<32H", *size))
 
@@ -252,8 +259,8 @@ try:
         if kick and chip:
             kick = False; chip.air.kick()
         if plugged: (chip.air if chip else le).tick()
-        if 0x83 in streams:
-            for p in le.cuffie.voce.due(alt): send(102, count, struct.pack("<BBH", 0x83, 0, len(p)) + p); count += 1
+        if VOICE and plugged:
+            for p in le.cuffie.voce.due(alt if 0x83 in streams else 0): send(102, count, struct.pack("<BBH", 0x83, 0, len(p)) + p); count += 1
         got = select.select([io] + ([net] if net else []), [], [], 0.002 if streams else 0.05)[0]
         while net in got:
             try: f = net.recv(4096, socket.MSG_DONTWAIT)

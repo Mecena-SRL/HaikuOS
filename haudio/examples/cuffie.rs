@@ -1,6 +1,7 @@
 //! Il suono arrivato alle cuffie finte di `test-usb-radio.sh`, musica o voce: una nota a 1 kHz, che deve essere intera.
 //! Dice quanto dura e quanti campioni non somigliano a quelli di dieci giri prima (salti, vuoti, blocchi persi).
-//!     cargo run --release --example cuffie -- suono.sbc|suono.pcm
+//!     cargo run --release --example cuffie -- suono.sbc|suono.pcm [ms]
+//! Coi ms si guarda solo la prima nota, lunga così: dietro può esserci già l'inizio di un'altra.
 //! E la nota che esce dal loro microfono, a 800 Hz: `-- microfono CARTELLA` scrive `microfono.sbc` e `microfono.pcm`.
 
 #[path = "../tests/cuffia/mod.rs"]
@@ -29,7 +30,10 @@ fn mic(to: &str) {
 /// Quanto dura la nota, e quanti campioni sono storti.
 fn note(pcm: &[f64], rate: usize) -> String {
     let loud = |v: &f64| v.abs() > 0.1;
-    let (Some(a), Some(z)) = (pcm.iter().position(loud), pcm.iter().rposition(loud)) else { panic!("silenzio") };
+    let Some(a) = pcm.iter().position(loud) else { panic!("silenzio") };
+    let most = std::env::args().nth(2).map_or(pcm.len(), |ms| a + (ms.parse::<usize>().unwrap() + 20) * rate / 1000);
+    let pcm = &pcm[..most.min(pcm.len())];
+    let z = pcm.iter().rposition(loud).unwrap();
     // Dieci giri; ai bordi i filtri hanno una coda.
     let n = rate / 100;
     let bad = (a + n + 96..z - 96).filter(|&i| (pcm[i] - pcm[i - n]).abs() > 0.02).count();
