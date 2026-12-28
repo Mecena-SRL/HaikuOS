@@ -768,7 +768,8 @@ impl Iso {
             // 17: il file intero, dritto nella memoria dell'app (i PDF).
             1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
-            2 if off <= bytes.len() => {
+            // 18: lo stesso, dalla memoria dell'app in un colpo solo (i PDF).
+            2 | 18 if off <= bytes.len() => {
                 let mut v = bytes[..off].to_vec();
                 v.extend_from_slice(&d[1 + d[0] as usize..]);
                 let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());

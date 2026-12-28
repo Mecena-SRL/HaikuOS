@@ -1419,7 +1419,9 @@ impl Desk {
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
         if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
-            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
+            // Immagini e PDF sono due programmi: ognuno ha la sua finestra.
+            let prog = apps::iso::preview_for(&self.fs, file);
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso() && apps::iso::preview_for(&self.fs, w.file) == prog) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
                 self.focus_id(id);
