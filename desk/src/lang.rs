@@ -1889,6 +1889,7 @@ const EN: &[(&str, &str)] = &[
     ("Somma", "Sum"),
     ("Somma automatica", "AutoSum"),
     ("Sommario", "Table of contents"),
+    ("Sospendi", "Sleep"),
     ("Sospeso", "Suspended"),
     ("Sospeso quarta", "Suspended fourth"),
     ("Sospeso seconda", "Suspended second"),
