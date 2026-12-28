@@ -765,3 +765,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.
 - 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
 - 28/12: chiave `site` nel manifesto dei pacchetti (`pkg/src/manifest.rs`, `App.site` in `desk/src/pacchetti.rs`): un sito come app.
+- App isolate fuori dal kernel: `apps/scrivania/src/iso.rs` ↔ `x86/kernel/src/scrivania.rs` (0x150-0x159); `user::arma_scrivania` dopo ogni turno di app.
