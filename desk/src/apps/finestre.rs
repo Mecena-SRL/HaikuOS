@@ -448,6 +448,8 @@ fn tasto(k: Key, m: Mods) -> (u8, u32) {
             // Ctrl con una lettera scrive i caratteri da 1 a 26, con altro niente.
             (code, if !m.ctrl { c as u32 } else if su.is_ascii_uppercase() { su as u32 & 31 } else { 0 })
         }
+        // Il sistema li tiene per sé: non arrivano.
+        Key::Suono(_) => (0, 0),
         Key::Enter => (13, 13),
         Key::Esc => (27, 27),
         Key::Tab => (9, 9),

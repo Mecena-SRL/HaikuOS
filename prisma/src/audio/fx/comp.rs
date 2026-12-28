@@ -23,7 +23,7 @@ pub(super) static INFO: Info = Info {
         pick("solo", "Ritorno da solo", YES),
         num("prima", "Si accorge prima", "ms", 0.0, 10.0, 0.0),
         num("bassi", "Sente i bassi da", "Hz", 20.0, 500.0, 20.0),
-        num("insieme", "Sinistra e destra insieme", "%", 0.0, 100.0, 100.0),
+        num("insieme", "Lati insieme", "%", 0.0, 100.0, 100.0),
         num("recupera", "Recupera", "dB", -24.0, 24.0, 0.0),
         num("taglio1", "Primo taglio", "Hz", 40.0, 400.0, 120.0),
         num("taglio2", "Secondo taglio", "Hz", 300.0, 3000.0, 700.0),

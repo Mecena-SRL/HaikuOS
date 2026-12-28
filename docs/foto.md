@@ -166,6 +166,9 @@ in giù chiude), ingrandimento (rotella, doppio clic, + − 0, trascina per spos
 
 **Manca, in ordine:** pizzico a due dita; striscia delle vicine nel visore;
 scorrimento continuo invece che a righe; scegliere la persona in «Manda a…»; volti raggruppati per persona;
-miniature in cache e prova con migliaia di foto (oggi l'app ne tiene 1024).
+miniature in cache su disco.
+
+**Molte foto (28/12):** provata con 3000 foto finte in QEMU: si apre, scorre e cerca; l'app ne tiene 4096. Le date prima del 2026
+si vedono col loro anno. I file del sistema però segnano il tempo dal 2026: vale per tutto HaikuOS, non solo per Foto.
 
 **Scelto di non fare:** nuvola, ritocchi generativi, «mi piace».

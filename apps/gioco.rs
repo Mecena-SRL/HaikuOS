@@ -14,6 +14,7 @@ const KEY_SYS: u32 = 0x8000_0000;
 const SYS_PTR: u32 = 1 << 27;
 const SYS_AREA: u32 = 1 << 28;
 const PTR_LEFT: u32 = 1 << 29;
+const SYS_TEMA: u32 = 1 << 30;
 const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const EXIT: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
@@ -22,6 +23,15 @@ pub trait Gioco {
     fn misura(&mut self, _w: i32, _h: i32) {}
     /// Un tasto (`kit::K_*` o un carattere).
     fn tasto(&mut self, k: u32);
+    /// Tema del sistema (`scuro`, colore d'accento).
+    fn tema(&mut self, _scuro: bool, _accento: u32) {}
+    /// Verbi e menu della finestra: li disegna il sistema, la scelta torna a `voce`.
+    fn barra(&self, _d: &mut Cmds) {}
+    fn voce(&mut self, _id: u16) {}
+    /// Cambia quando `barra` va ridetta.
+    fn stato(&self) -> u32 {
+        0
+    }
     /// Il tasto sinistro premuto in (x, y) del disegno.
     fn clic(&mut self, x: i32, y: i32, w: i32, h: i32);
     /// Un giro: ridisegna `px` se qualcosa è cambiato (`nuovo`: la bitmap va rifatta comunque).
@@ -57,19 +67,24 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
     let m = unsafe { &mut *addr_of_mut!(MAIL) };
     let surf = unsafe { &mut *addr_of_mut!(SURF) };
     call(&WANT, &mut m.reply);
-    let mut d = Cmds { b: &mut m.cmds, n: 0 };
-    d.sys();
-    d.declare(&mut m.reply);
+    let mut detto = None;
     let (mut area, mut size, mut back, mut premuto, mut nuovo) = ((0, 0), (0, 0), 0, false, true);
     loop {
         while let Some(k) = next_key(&mut m.reply) {
             if k & KEY_SYS == 0 {
-                if k & 0xF800_0000 == 0 {
+                if k & 0xFF00_0000 == K_MENU {
+                    g.voce(k as u16);
+                } else if k & 0xF800_0000 == 0 {
                     g.tasto(k);
                 }
                 continue;
             }
             if k & SYS_PTR == 0 {
+                continue;
+            }
+            if k & SYS_TEMA != 0 {
+                g.tema(k & 1 << 24 != 0, k & 0xFF_FFFF);
+                nuovo = true;
                 continue;
             }
             let (x, y) = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
@@ -91,6 +106,13 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                 }
                 premuto = giu;
             }
+        }
+        if detto != Some(g.stato()) {
+            detto = Some(g.stato());
+            let mut d = Cmds { b: &mut m.cmds, n: 0 };
+            d.sys();
+            g.barra(&mut d);
+            d.declare(&mut m.reply);
         }
         let (w, h) = size;
         if w > 0 {
