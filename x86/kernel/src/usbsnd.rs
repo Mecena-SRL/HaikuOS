@@ -10,7 +10,7 @@ use haudio::hal::Mem;
 use haudio::usb::{Done, Host, Pipe, Usb};
 
 use crate::blkdev::Dma;
-use crate::snd;
+use crate::{snd, sndhw};
 use crate::xhci::{Dev, Events, Hc, Ring, CHAIN, EVT_TRANSFER, IOC, ISP, RING, SIA, TRB_ISOCH, TRB_NORMAL};
 
 /// Un endpoint acceso: anello, e di ogni TRB il numero del pacchetto e i byte chiesti.
@@ -153,11 +153,11 @@ impl Host for Link {
     }
 
     fn dma(&mut self, bytes: usize) -> Option<Mem> {
-        snd::dma(bytes)
+        sndhw::dma(bytes)
     }
 
     fn free(&mut self, m: Mem) {
-        snd::free(m);
+        sndhw::free(m);
     }
 
     fn alive(&self) -> bool {
