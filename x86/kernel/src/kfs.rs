@@ -990,6 +990,13 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    p.set_zstd(on);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if on { "Zstd" } else { "LZ (l'altra copia del sistema non legge Zstd)" }));
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
@@ -1478,7 +1485,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
@@ -1534,6 +1541,10 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     };
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
+    // Un carattere scritto vuoto è tolto (Caratteri → Rimuovi).
+    if data.is_empty() && replace && dir.ends_with("/Caratteri") {
+        return p.unlink(s.fs, &format!("{}/{}", dir, name)).and_then(|_| p.sync()).is_ok();
+    }
     if p.mkdir_all(s.fs, &dir).is_err() { return false; }
     let Ok(list) = p.readdir(s.fs, &dir) else { return false };
     match list.iter().find(|e| e.name == name) {

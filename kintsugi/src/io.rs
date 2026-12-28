@@ -374,6 +374,8 @@ pub struct Io {
     pub guid: [u8; 16],
     /// Blocchi scritti finora, contati una volta sola qualunque sia la protezione.
     pub placed: u64,
+    /// Record nuovi con Zstd: lo accende l'ospite ([`crate::Pool::set_zstd`]).
+    pub zstd: bool,
     /// Memoria di [`Io::runs`]: a quale stato delle mappe si riferisce, e per ogni taglia fin dove si è
     /// contato e quanto.
     runs: core::cell::RefCell<((u64, u64), BTreeMap<u64, (u64, Vec<u64>)>)>,
@@ -444,14 +446,14 @@ fn ctx(p: &BlockPtr) -> [u8; 11] {
 
 /// Trasforma `payload` (funzione pura, eseguibile in parallelo): i primi `clear` byte restano in
 /// chiaro (ma autenticati), il resto è compresso (se conviene) e cifrato (se ci sono chiavi).
-pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
+pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, method: u8) -> Prepared {
     let secret = &payload[clear..];
     let mut comp = COMP_NONE;
     let lsize = payload.len();
     let mut body = None;
     // I record dei file con Zstd (molto più piccoli), i nodi con LZ.
-    let zstd = kind == KIND_DATA && clear == 0;
-    if compress && secret.len() >= 256 {
+    let zstd = method == COMP_ZSTD && kind == KIND_DATA && clear == 0;
+    if method != COMP_NONE && secret.len() >= 256 {
         let c = if zstd { crate::zs::compress(secret) } else { Some(lz::compress(secret)) };
         if let Some(c) = c.filter(|c| blocks_of(clear + c.len()) < blocks_of(payload.len())) {
             comp = if zstd { COMP_ZSTD } else { COMP_LZ };
@@ -547,7 +549,7 @@ impl Io {
             devs,
             txg,
             guid,
-            placed: 0,
+            placed: 0, zstd: false,
             runs: Default::default(),
             pending_free: Vec::new(),
             quarantine: VecDeque::new(),
@@ -770,8 +772,18 @@ impl Io {
         Ok(None)
     }
 
+    /// Come si comprimono i record nuovi di un volume.
+    pub fn method(&self, compress: bool) -> u8 {
+        match (compress, self.zstd) {
+            (false, _) => COMP_NONE,
+            (true, false) => COMP_LZ,
+            (true, true) => COMP_ZSTD,
+        }
+    }
+
     pub fn write(&mut self, payload: Vec<u8>, clear: usize, kind: u8, level: u8, red: Red, crypt: Option<&Keys>, compress: bool) -> Result<BlockPtr, Error> {
-        self.place(&mut prepare(self.txg, payload, clear, kind, level, crypt, compress), red)
+        let method = self.method(compress);
+        self.place(&mut prepare(self.txg, payload, clear, kind, level, crypt, method), red)
     }
 
     /// Libera tutte le colonne o copie di un blocco (posizioni attuali). Nato nella txg aperta e
