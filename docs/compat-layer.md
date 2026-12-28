@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -455,9 +455,14 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   (`write.rs`), tabelle (`table.rs`), schede, barre di scorrimento e bottoni a fette (`pages.rs`), XML e il resto (`tools.rs`), giro delle cartelle (`tree.rs`).
 - **App più vecchie:** i `.nib` di prima (`nib.rs`), `NSMatrix`, `NSComboBox`, pannelli d'avviso di una volta (`old.rs`), viste divise, bindings
   e preferenze legate ai controlli (`split.rs`), `NSProgress` (`notes.rs`), le `stat` e `readdir` coi numeri a 32 bit (`file.rs`).
-  **Mancano:** elenchi ad albero, `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, suono (CoreAudio), Metal e OpenGL.
-- **OpenGL solo per comporre** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
-  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; ogni altro disegno viene rifiutato con la ragione, e chi chiede
+  **Mancano:** `NSStackView`, stampa, scelta di colori e caratteri, Quick Look, registrare il suono, Metal e OpenGL completo.
+- **VLC** (3.0, video e musica): suono (`sound.rs`: CoreAudio in uscita, che parla col sistema come le app Linux, via PulseAudio), elenchi ad albero
+  (`table/outline.rs`), icone in PDF (`pdf.rs`), schermo intero, aspetto scuro vista per vista (`view::night`: i vetri, e le immagini che sono solo una
+  sagoma, che prendono il colore delle scritte). I pacchetti tengono la **data dei file** ([package-format.md](package-format.md)): VLC riconosce i
+  suoi 339 pezzi senza ricontrollarli a ogni avvio. A fine film ferma i suoi thread con `pthread_cancel` (`thread::point`: ogni attesa si
+  può interrompere, e le pulizie del programma girano).
+- **OpenGL solo per copiare immagini** (`gl.rs`): Qt 5, se in una finestra c'è un riquadro 3D anche nascosto, carica la finestra intera come immagine e la copia sullo
+  schermo con OpenGL. Quella copia si fa qui, col processore, riconosciuta dai suoi due programmini; lo stesso per VLC (il video coi colori YUV, i sottotitoli). Ogni altro disegno viene rifiutato con la ragione, e chi chiede
   OpenGL 3 o 4 non riceve il contesto. Il 3D vero è del nostro motore grafico (`docs/grafica-3d.md`).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
@@ -478,6 +483,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | **GrandPerspective 3.8.3**, più recente | funziona | funziona |
 | **XLD 20261212** (dal suo `.dmg`: app vera degli audiofili): da WAV a FLAC e AIFF (campioni identici), MP3, Ogg Vorbis; AAC e ALAC no (li fa CoreAudio) | funziona | funziona (WAV in FLAC) |
 | **DB Browser for SQLite 3.13.1** (dal suo `.dmg`, 45 MB: Qt 5.15), in italiano: apre un database, mostra e cambia le tabelle, salva nel file della persona; il diario di SQLite (`-journal`) resta nella sandbox | funziona | funziona |
+| **VLC 3.0.24** (dal suo `.dmg`, 63 MB: app scritta per il Mac), in italiano: suona, mostra i film con titolo e sottotitoli, schermo intero, elenco di riproduzione | funziona | funziona, anche con quattro core: installato dal suo `.dmg`, film visto fino in fondo in finestra e a schermo intero; a volte il suono ha piccoli vuoti (l'emulatore è lento) |
 | **qBittorrent 4.6.3** (dal suo `.dmg`, 42 MB: Qt 6.4), in italiano: finestra, menu, Preferenze; scaricare un torrent non provato | funziona | funziona |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
@@ -533,7 +539,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD e DB Browser for SQLite (§0.4) |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: girano LibreCAD, GrandPerspective, qBittorrent, XLD, DB Browser for SQLite e VLC (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

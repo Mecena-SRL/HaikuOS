@@ -39,9 +39,21 @@ coda al file come annotazioni standard (`apps/pdfcore/src/edit.rs`). Non è una 
 l'altro). Il file si riscrive con dentro solo quel che resta (`pages.rs`): una pagina tolta non si recupera da lì,
 si perdono sommario e segnalibri; Annulla rimette il file di prima. Non si trascinano le miniature.
 
+**Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
+Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
+quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole
+immagini li faccia a strisce (al più 256 righe): si legge solo quella che serve.
+
 **Manca**: togliere o spostare quel che si è aggiunto prima, modificare un PDF protetto, elenchi a tendina e
-campi su più righe nei moduli, incollare in un campo, scrivere caratteri fuori dall'Europa occidentale; stampa delle pagine vere; riordina e unisci; segnalibri e presentazione (l'Anteprima
+campi su più righe nei moduli, incollare in un campo, scrivere caratteri fuori dall'Europa occidentale; segnalibri e presentazione (l'Anteprima
 interna, per gli altri documenti, li ha); collegamenti web; nitidezza sugli schermi con scala oltre il 100%
 (la bitmap è in punti); pizzico col dito. Word, ODT e testo restano nell'Anteprima interna.
 
-Provato in QEMU il 28/12/2026: apertura, password AES-256, cerca, selezione, copia e incolla, zoom, F9, sera.
+**Scelto di non fare**: firma digitale con certificato, modifica del testo già stampato nel PDF, programmi
+(JavaScript) dentro il PDF. Word, ODT e testo non si spostano qui: escono dal kernel insieme alla scrivania.
+
+Provato in QEMU il 28/12/2026: apertura, password AES-256, cerca, selezione, copia e incolla, zoom, F9, sera. Poi stampa (stampante USB
+finta, 3 pagine a 300 dpi), finestra stretta, Fine, Inizio e cerca.
+
+**Lentezza**: una pagina di testo si disegna in circa 20 ms sul computer di prova, una scansione a 300 dpi in 250 ms
+(è la JPEG da aprire). Le miniature si fanno una per giro, i tasti in coda si prendono prima di ridisegnare.

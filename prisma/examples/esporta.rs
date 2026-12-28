@@ -1,0 +1,51 @@
+//! Riscrive un filmato in MP4 H.264: `cargo run --release --example esporta -- entrata uscita.mp4 [qp] [kbps]`.
+use prisma::{container, video};
+
+struct Threads(usize);
+
+impl hvideo::Team for Threads {
+    fn cores(&self) -> usize {
+        self.0
+    }
+    fn each(&self, n: usize, job: &(dyn Fn(usize) + Sync)) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..self.0 {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    job(i)
+                });
+            }
+        });
+    }
+}
+
+fn main() {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    hvideo::set_team(Box::leak(Box::new(Box::leak(Box::new(Threads(cores))) as &dyn hvideo::Team)));
+    let a: Vec<String> = std::env::args().collect();
+    let mut m = video::Movie::open(&std::fs::read(&a[1]).expect("entrata")).expect("filmato");
+    let fps = (m.fps() * 1000.0).round() as u32;
+    let mut cfg = video::h264::enc::Config::new(m.w & !1, m.h & !1, (fps, 1000));
+    cfg.qp = a.get(3).map_or(cfg.qp, |v| v.parse().unwrap());
+    cfg.kbps = a.get(4).map_or(0, |v| v.parse().unwrap());
+    let mut e = video::h264::enc::H264Encoder::new(cfg).unwrap();
+    let mut packets = Vec::new();
+    let mut s = 0.0;
+    for i in 0..m.frames() {
+        m.seek(m.frame_ms(i), usize::MAX);
+        let f = m.shot.as_ref().expect("fotogramma").frame();
+        let t = std::time::Instant::now();
+        let (data, key) = e.encode(&f).unwrap();
+        s += t.elapsed().as_secs_f32();
+        let pts = i as i64 * 1000;
+        packets.push(container::Packet { track: 1, pts, dts: pts, key, data });
+    }
+    let track = container::Track { id: 1, codec: container::Codec::H264, video: true, w: cfg.w, h: cfg.h, timescale: fps, codec_private: e.avcc(), ..Default::default() };
+    let out = container::mp4::mux(&[track], &packets, &Default::default()).unwrap();
+    std::fs::write(&a[2], &out).expect("uscita");
+    println!("{} fotogrammi in {s:.2} s ({:.1} al secondo), {} KB", packets.len(), packets.len() as f32 / s, out.len() / 1024);
+}

@@ -90,7 +90,7 @@ addEventListener('pointermove', e => { if (e.pointerType === 'touch' || !V.pvM) 
 addEventListener('pointerdown', e => { if (V.pvM && !e.target.closest?.('.pv-m')) { vediPv(-1); V.pvM = ''; V.pvS = -1; } }, true);
 
 // ---- Il velo: un foglio trasparente steso sopra le immagini e sotto i titoli. Il colore e gli effetti che gli dai valgono per tutto quello che copre.
-FONTI.velo = ['Velo', 1e5, 'vuoto', 'ardesia', 0, '–', '00:00:00', '–']; TRACCE.velo = ['Velo', 'ardesia', 'VE']; for (const W of Object.values(VISTE)) W.r.splice(W.r.findIndex(r => r[0] === 'sopra'), 0, ['velo', 24]);
+FONTI.velo = ['Velo', 1e5, 'vuoto', 'ardesia', 0, '–', '00:00:00', '–']; TRACCE.velo = ['Velo', 'ardesia']; for (const W of Object.values(VISTE)) W.r.splice(W.r.findIndex(r => r[0] === 'sopra'), 0, ['velo', 24]);
 const haVelo = () => M.clip.some(c => c.tr === 'velo'), veloOra = () => !M.spente.velo && del('velo').find(c => !c.no && V.t >= c.a && V.t < c.a + c.d);
 function veloSu(v) {
   const c = !V.nudo && haVelo() && veloOra(), id = 'velo' + (v[0]._i ?? ''), n = c ? leggi(c, 'op') * appare(c) : 0, E = c ? attiviE(c).map(x => ({ ...x, q: x.q * n / 100 })) : [], g = c ? vivaG(c.id).map(g => oraK(g, c)).filter(g => g.si && !g.ma && !liscio(g)).flatMap(misto).map(l => quantoG(l, n)) : [], f = [filtriE(E, (v[0]._q || V.q)[0], id), g.length ? filtro(id, g) : ''].filter(Boolean).join(' '), su = sopraE(E, V.t);
