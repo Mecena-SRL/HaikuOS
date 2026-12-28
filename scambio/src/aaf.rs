@@ -2,7 +2,7 @@
 //! (i montaggi), i master (le clip nel contenitore) e le sorgenti (file e nastri, col timecode). Un pezzo del montaggio
 //! rimanda al master, che rimanda al file, che rimanda al nastro. Regole pubbliche: AMWA MS-01; disposizione delle
 //! proprietà come la legge pyaaf2 (MIT).
-use crate::cantiere::{base, pezzo, Cantiere, MASSIMO};
+use crate::cantiere::{base, pezzo, principale, Cantiere, MASSIMO};
 use crate::cfb::Cfb;
 use crate::xml::percorso;
 use crate::{Errore, Resoconto};
@@ -604,19 +604,9 @@ pub fn leggi(nome: &str, byte: &[u8]) -> Result<(Film, Resoconto), Errore> {
     for (i, m) in composizioni.into_iter().take(100).enumerate() {
         l.composizione(m, (i > 0) as u8);
     }
-    // Si apre il montaggio che nessuno usa dentro un altro, il più ricco.
-    let film = &mut l.k.film;
-    let usate: alloc::collections::BTreeSet<Id> = film.tutti::<Pezzo>().map(|x| x.1.fonte).collect();
-    let quanti = |s: Id| film.tracce(s).iter().map(|t| film.fila(t.0).len()).sum::<usize>();
-    let mut migliore = (l.k.serie, 0);
-    for &s in l.sequenze.values().filter(|s| !usate.contains(s)) {
-        let n = quanti(s);
-        if n > migliore.1 {
-            migliore = (s, n);
-        }
-    }
-    if let Some(t) = film.cambia::<Titolo>(TITOLO) {
-        t.serie = migliore.0;
+    let serie = principale(&l.k.film, l.sequenze.values().copied()).unwrap_or(l.k.serie);
+    if let Some(t) = l.k.film.cambia::<Titolo>(TITOLO) {
+        t.serie = serie;
     }
     Ok((l.k.chiudi(), l.r))
 }
