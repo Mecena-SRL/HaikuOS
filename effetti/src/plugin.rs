@@ -1,23 +1,29 @@
 //! Un effetto al lavoro dentro un altro programma. Due fili: quello che suona (`process`, `flush`) e quello
-//! della finestra (tutto il resto). In comune hanno i valori voluti, che sono numeri atomici, e due posti dove
-//! passarsi un effetto: `nuovo` da montare, `vecchio` da buttare.
+//! della finestra (tutto il resto). In comune hanno i valori voluti, che sono numeri atomici, due posti dove
+//! passarsi un effetto (`nuovo` da montare, `vecchio` da buttare), i segni di ciò che muove la nostra finestra e
+//! le misure di ciò che passa.
 use crate::comandi::{con_orecchio, Comando, Muove};
 use crate::Voce;
 use clap_sys::{audio_buffer::*, events::*, ext::audio_ports::*, ext::configurable_audio_ports::*, ext::latency::*, ext::params::*, ext::state::*, ext::tail::*, fixedpoint::*, host::*, id::*, plugin::*, process::*, stream::*};
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::*};
-use prisma::audio::dsp::{Effect, Knobs};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering::*};
+use prisma::audio::dsp::{Effect, Knobs, Probe};
 use prisma::audio::fx::{Fx, Hear, Time};
 
 /// Quanti campioni si lavorano per volta.
 const PEZZO: usize = 1024;
 
-struct Plugin {
+/// Che cosa dire al programma di un comando mosso dalla nostra finestra.
+pub const INIZIO: u8 = 1;
+pub const VALE: u8 = 2;
+pub const FINE: u8 = 4;
+
+pub struct Plugin {
     clap: clap_plugin,
-    host: *const clap_host,
-    voce: &'static Voce,
+    pub host: *const clap_host,
+    pub voce: &'static Voce,
     /// I valori voluti, nell'ordine di `Voce::comandi`.
     voluti: Vec<AtomicU32>,
     /// Canali che entrano, che escono e dell'altra traccia.
@@ -27,8 +33,49 @@ struct Plugin {
     da_rifare: AtomicBool,
     nuovo: AtomicPtr<Fx>,
     vecchio: AtomicPtr<Fx>,
+    /// Per ogni comando, ciò che il programma non sa ancora; `mossi` dice se c'è qualcosa.
+    segni: Vec<AtomicU8>,
+    mossi: AtomicBool,
+    pub misure: Misure,
+    battito: AtomicU32,
+    /// Del filo della finestra.
+    #[cfg(feature = "finestra")]
+    pub aperta: UnsafeCell<Option<crate::vetro::Aperta>>,
     /// Di chi suona; da fermo, di chi accende e spegne.
     suono: UnsafeCell<Option<Suono>>,
+}
+
+/// Le ultime misure di ciò che entra ed esce, sessanta al secondo: le scrive chi suona, le legge la finestra.
+/// Una riscritta mentre si legge è un pixel storto per un attimo.
+pub struct Misure {
+    v: [[AtomicU32; 5]; 64],
+    n: AtomicU32,
+}
+
+impl Misure {
+    pub fn scritte(&self) -> u32 {
+        self.n.load(Acquire)
+    }
+    fn scrivi(&self, m: Probe) {
+        let n = self.n.load(Relaxed);
+        for (a, v) in self.v[n as usize % 64].iter().zip([m.input[0], m.input[1], m.output[0], m.output[1], m.gain]) {
+            a.store(v.to_bits(), Relaxed);
+        }
+        self.n.store(n.wrapping_add(1), Release);
+    }
+    /// La prossima dopo le `lette`; chi è rimasto indietro salta avanti.
+    pub fn leggi(&self, lette: &mut u32) -> Option<Probe> {
+        let n = self.scritte();
+        if *lette == n {
+            return None;
+        }
+        if n.wrapping_sub(*lette) > 60 {
+            *lette = n.wrapping_sub(60);
+        }
+        let v = [0, 1, 2, 3, 4].map(|k| f32::from_bits(self.v[*lette as usize % 64][k].load(Relaxed)));
+        *lette = lette.wrapping_add(1);
+        Some(Probe { input: [v[0], v[1]], output: [v[2], v[3]], gain: v[4] })
+    }
 }
 
 struct Suono {
@@ -36,6 +83,8 @@ struct Suono {
     /// Quello che lo sostituisce: prima si riempie in silenzio, poi entra in dissolvenza. Quanti campioni mancano.
     dopo: Option<(Box<Fx>, usize)>,
     sfuma: usize,
+    /// Campioni dall'ultima misura.
+    conta: usize,
     valori: Vec<f32>,
     /// Entra ed esce, l'altra traccia, e la copia per quello che arriva.
     b: [[f32; PEZZO]; 6],
@@ -66,6 +115,12 @@ pub fn nuovo(voce: &'static Voce, desc: *const clap_plugin_descriptor, host: *co
         da_rifare: AtomicBool::new(false),
         nuovo: AtomicPtr::new(null_mut()),
         vecchio: AtomicPtr::new(null_mut()),
+        segni: voce.comandi.iter().map(|_| AtomicU8::new(0)).collect(),
+        mossi: AtomicBool::new(false),
+        misure: Misure { v: [const { [const { AtomicU32::new(0) }; 5] }; 64], n: AtomicU32::new(0) },
+        battito: AtomicU32::new(120f32.to_bits()),
+        #[cfg(feature = "finestra")]
+        aperta: UnsafeCell::new(None),
         suono: UnsafeCell::new(None),
     });
     let p = Box::into_raw(p);
@@ -75,13 +130,72 @@ pub fn nuovo(voce: &'static Voce, desc: *const clap_plugin_descriptor, host: *co
     }
 }
 
-unsafe fn io<'a>(p: *const clap_plugin) -> &'a Plugin {
+pub unsafe fn io<'a>(p: *const clap_plugin) -> &'a Plugin {
     &*((*p).plugin_data as *const Plugin)
 }
 
 impl Plugin {
-    fn valore(&self, i: usize) -> f32 {
+    pub fn valore(&self, i: usize) -> f32 {
         f32::from_bits(self.voluti[i].load(Relaxed))
+    }
+
+    #[cfg(feature = "finestra")]
+    pub fn bpm(&self) -> f32 {
+        f32::from_bits(self.battito.load(Relaxed))
+    }
+
+    pub unsafe fn parte<T>(&self, id: &CStr) -> Option<&T> {
+        ((*self.host).get_extension?(self.host, id.as_ptr()) as *const T).as_ref()
+    }
+
+    /// Dalla nostra finestra: un valore nuovo, e se la mano comincia o finisce. Al programma lo dice chi suona.
+    #[cfg(feature = "finestra")]
+    pub fn muovi(&self, k: usize, v: Option<f32>, segni: u8) {
+        if let Some(v) = v {
+            self.voluti[k].store(v.to_bits(), Relaxed);
+        }
+        self.segni[k].fetch_or(segni, Release);
+        self.mossi.store(true, Release);
+        if v.is_some() && self.voce.comandi[k].pesa {
+            self.da_rifare.store(true, Release);
+            self.sistema();
+        }
+        unsafe { self.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.request_flush).map(|f| f(self.host)) };
+    }
+
+    /// Porta a chi suona, e racconta al programma, ciò che ha mosso la nostra finestra.
+    unsafe fn racconta(&self, s: Option<&mut Suono>, o: *const clap_output_events) {
+        if !self.mossi.swap(false, AcqRel) {
+            return;
+        }
+        let di = o.as_ref().and_then(|o| o.try_push).map(|f| move |h: *const clap_event_header| f(o, h));
+        let testa = |size: usize, type_| clap_event_header { size: size as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
+        let mut s = s;
+        for ((k, c), m) in self.voce.comandi.iter().enumerate().zip(&self.segni) {
+            let m = m.swap(0, AcqRel);
+            if m == 0 {
+                continue;
+            }
+            let v = self.valore(k);
+            if let (Muove::Valore(i), false, Some(s)) = (c.muove, c.pesa, &mut s) {
+                s.valori[i] = v;
+            }
+            let Some(di) = &di else { continue };
+            let mano = |t| di(&clap_event_param_gesture { header: testa(size_of::<clap_event_param_gesture>(), t), param_id: c.id } as *const _ as _);
+            if m & INIZIO != 0 {
+                mano(CLAP_EVENT_PARAM_GESTURE_BEGIN);
+            }
+            if m & VALE != 0 {
+                let e = clap_event_param_value { header: testa(size_of::<clap_event_param_value>(), CLAP_EVENT_PARAM_VALUE), param_id: c.id, cookie: (k + 1) as _, note_id: -1, port_index: -1, channel: -1, key: -1, value: c.fuori(v) };
+                di(&e as *const _ as _);
+            }
+            if m & FINE != 0 {
+                mano(CLAP_EVENT_PARAM_GESTURE_END);
+            }
+        }
+        if let Some(s) = s {
+            self.gira(s);
+        }
     }
 
     fn trova(&self, id: u32) -> Option<(usize, &'static Comando)> {
@@ -233,6 +347,12 @@ impl Plugin {
         } else {
             s.fx.process(l, r, side, t);
         }
+        s.conta += a - da;
+        let ogni = s.sfuma * 5 / 3;
+        while s.conta >= ogni.max(1) {
+            s.conta -= ogni.max(1);
+            s.fx.probe().into_iter().for_each(|m| self.misure.scrivi(m));
+        }
     }
 
     fn scrive(&self) -> String {
@@ -268,6 +388,8 @@ unsafe extern "C" fn init(_: *const clap_plugin) -> bool {
     true
 }
 unsafe extern "C" fn destroy(p: *const clap_plugin) {
+    #[cfg(feature = "finestra")]
+    crate::vetro::chiudi(p);
     let p = Box::from_raw((*p).plugin_data as *mut Plugin);
     drop((presa(&p.nuovo), presa(&p.vecchio)));
 }
@@ -279,7 +401,7 @@ unsafe extern "C" fn activate(p: *const clap_plugin, rate: f64, _: u32, _: u32) 
     p.da_rifare.store(false, Relaxed);
     let fx = Box::new(p.monta());
     p.ritardo.store(fx.delay() as u32, Relaxed);
-    *p.suono.get() = Some(Suono { valori: fx.values().to_vec(), fx, dopo: None, sfuma: (rate * 0.01) as usize, b: [[0.0; PEZZO]; 6] });
+    *p.suono.get() = Some(Suono { valori: fx.values().to_vec(), fx, dopo: None, sfuma: (rate * 0.01) as usize, conta: 0, b: [[0.0; PEZZO]; 6] });
     true
 }
 unsafe extern "C" fn deactivate(p: *const clap_plugin) {
@@ -381,7 +503,9 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         let beat = if ha(CLAP_TRANSPORT_HAS_BEATS_TIMELINE) { t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR as f64 } else { 0.0 };
         Time { bpm: if ha(CLAP_TRANSPORT_HAS_TEMPO) && t.tempo > 0.0 { t.tempo as f32 } else { 120.0 }, beat, rolling: ha(CLAP_TRANSPORT_IS_PLAYING) && ha(CLAP_TRANSPORT_HAS_BEATS_TIMELINE) }
     });
+    p.battito.store(t0.bpm.to_bits(), Relaxed);
     let mut poi = p.ascolta(pr.in_events, &mut ev, 0, Some(s));
+    p.racconta(Some(s), pr.out_events);
     let mut at = 0;
     while at < n {
         let len = (n - at).min(PEZZO);
@@ -459,6 +583,9 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
     } else if id == CLAP_EXT_TAIL {
         &raw const CODA as _
     } else {
+        #[cfg(feature = "finestra")]
+        return crate::vetro::parte(id);
+        #[cfg(not(feature = "finestra"))]
         null()
     }
 }
@@ -529,8 +656,9 @@ unsafe extern "C" fn letto(p: *const clap_plugin, id: clap_id, s: *const c_char,
     let (Some((_, c)), false) = (io(p).trova(id), s.is_null()) else { return false };
     CStr::from_ptr(s).to_str().ok().and_then(|s| c.letto(s)).map(|v| *o = c.fuori(v)).is_some()
 }
-unsafe extern "C" fn flush(p: *const clap_plugin, ev: *const clap_input_events, _: *const clap_output_events) {
+unsafe extern "C" fn flush(p: *const clap_plugin, ev: *const clap_input_events, o: *const clap_output_events) {
     io(p).ascolta(ev, &mut 0, u32::MAX, (*io(p).suono.get()).as_mut());
+    io(p).racconta((*io(p).suono.get()).as_mut(), o);
 }
 
 unsafe extern "C" fn salva(p: *const clap_plugin, o: *const clap_ostream) -> bool {
@@ -559,11 +687,7 @@ unsafe extern "C" fn apre(p: *const clap_plugin, i: *const clap_istream) -> bool
     }
     p.da_rifare.store(true, Release);
     p.sistema();
-    if let Some(f) = (*p.host).get_extension {
-        if let Some(h) = (f(p.host, CLAP_EXT_PARAMS.as_ptr()) as *const clap_host_params).as_ref() {
-            h.rescan.map(|f| f(p.host, CLAP_PARAM_RESCAN_VALUES));
-        }
-    }
+    p.parte::<clap_host_params>(CLAP_EXT_PARAMS).and_then(|h| h.rescan).map(|f| f(p.host, CLAP_PARAM_RESCAN_VALUES));
     true
 }
 

@@ -120,6 +120,11 @@ impl Fonts {
         }
     }
 
+    /// Solo il carattere dell'interfaccia: gli effetti dentro gli altri programmi, dove ogni file pesa.
+    pub fn interfaccia() -> Fonts {
+        Fonts { ui: Font::parse(INTER), semi: Font::parse(INTER_SEMI), ..Self::empty() }
+    }
+
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
         Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cifre: None, cassa: Cassa { dove: Vec::new(), v: Vec::new() }, celle: None }

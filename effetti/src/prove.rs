@@ -5,7 +5,7 @@ use clap_sys::{audio_buffer::*, events::*, ext::configurable_audio_ports::*, ext
 use core::ffi::{c_char, c_void};
 use prisma::audio::{dsp::Effect, fx::*};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 struct Conta;
@@ -28,6 +28,8 @@ static A: Conta = Conta;
 struct Chieste {
     richiama: AtomicU32,
     riparti: AtomicU32,
+    /// Ciò che il plugin racconta: di che tipo, quale comando, quanto. Posto già pronto, chi suona non ne chiede.
+    detti: RefCell<Vec<(u16, u32, f64)>>,
 }
 
 struct Ospite {
@@ -47,6 +49,14 @@ unsafe extern "C" fn richiama(h: *const clap_host) {
     (*((*h).host_data as *const Chieste)).richiama.fetch_add(1, Relaxed);
 }
 
+unsafe extern "C" fn sente(l: *const clap_output_events, h: *const clap_event_header) -> bool {
+    let v = if (*h).type_ == CLAP_EVENT_PARAM_VALUE { (*(h as *const clap_event_param_value)).value } else { 0.0 };
+    // Il gesto e il valore hanno il comando in posti diversi.
+    let id = if (*h).type_ == CLAP_EVENT_PARAM_VALUE { (*(h as *const clap_event_param_value)).param_id } else { (*(h as *const clap_event_param_gesture)).param_id };
+    (*((*l).ctx as *const Chieste)).detti.borrow_mut().push(((*h).type_, id, v));
+    true
+}
+
 unsafe extern "C" fn quanti(l: *const clap_input_events) -> u32 {
     (*((*l).ctx as *const Vec<clap_event_param_value>)).len() as u32
 }
@@ -59,7 +69,7 @@ const RATE: f32 = 48_000.0;
 impl Ospite {
     fn nuovo(v: &Voce) -> Ospite {
         unsafe {
-            let c = Box::new(Chieste::default());
+            let c = Box::new(Chieste { detti: RefCell::new(Vec::with_capacity(4096)), ..Chieste::default() });
             let h = Box::new(clap_host { clap_version: CLAP_VERSION, host_data: &*c as *const _ as _, name: c"prova".as_ptr(), vendor: c"".as_ptr(), url: c"".as_ptr(), version: c"1".as_ptr(), get_extension: Some(niente), request_restart: Some(riparti), request_process: Some(nulla), request_callback: Some(richiama) });
             let f = clap_entry.get_factory.unwrap()(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
             let i = voci().iter().position(|x| x.info.id == v.info.id).unwrap() as u32;
@@ -87,7 +97,8 @@ impl Ospite {
         let mut c: Vec<*mut f32> = x.iter_mut().map(|x| x.as_mut_ptr()).collect();
         let b = clap_audio_buffer { data32: c.as_mut_ptr(), data64: core::ptr::null_mut(), channel_count: x.len() as u32, latency: 0, constant_mask: 0 };
         let mut o = b;
-        let pr = clap_process { steady_time: -1, frames_count: x[0].len() as u32, transport: core::ptr::null(), audio_inputs: &b, audio_outputs: &mut o, audio_inputs_count: 1, audio_outputs_count: 1, in_events: &l, out_events: core::ptr::null() };
+        let fuori = clap_output_events { ctx: &*self.c as *const _ as _, try_push: Some(sente) };
+        let pr = clap_process { steady_time: -1, frames_count: x[0].len() as u32, transport: core::ptr::null(), audio_inputs: &b, audio_outputs: &mut o, audio_inputs_count: 1, audio_outputs_count: 1, in_events: &l, out_events: &fuori };
         let prima = MEMORIA.with(Cell::get);
         assert_ne!(unsafe { (*self.p).process.unwrap()(self.p, &pr) }, CLAP_PROCESS_ERROR);
         assert_eq!(MEMORIA.with(Cell::get), prima, "chiede memoria mentre suona");
@@ -253,5 +264,59 @@ fn progetti_nomi_e_canali() {
         b.suona(&mut x, &[]);
         assert!(x[0].iter().all(|x| x.is_finite()));
         b.spegni();
+    }
+}
+
+/// Una mano che prova dappertutto, in ogni finestra: niente si rompe, ogni gesto cominciato finisce, i valori
+/// restano nei limiti e il programma sente gli stessi che si vedono.
+#[cfg(feature = "finestra")]
+#[test]
+fn la_finestra_muove_i_comandi() {
+    use crate::vista::{Tocco, Vista};
+    let mut d = Dado(31);
+    for v in voci() {
+        let o = Ospite::nuovo(v);
+        o.accendi();
+        let p = unsafe { crate::plugin::io(o.p) };
+        let mut w = Vista::nuova(p, 1.5);
+        let mut detto: Vec<f64> = v.comandi.iter().map(|c| c.fuori(c.p.def)).collect();
+        assert!(w.passo(p) && !w.passo(p), "{}: si ridipinge senza motivo", v.info.id);
+        for giro in 0..120 {
+            let r = w.zone[(d.tira() * w.zone.len() as f32) as usize % w.zone.len()].0;
+            let mut punto = |r: haiku_desk::geom::Rect, largo: i32| {
+                let t = |a: i32, n: i32, x: f32| ((a - largo + (x * (n + 2 * largo) as f32) as i32) as f64 * 1.5) as i32;
+                (t(r.x, r.w, d.tira()), t(r.y, r.h, d.tira()))
+            };
+            let ((x, y), (x1, y1)) = (punto(r, 0), punto(r, 60));
+            for t in [Tocco::Passa(x, y), Tocco::Giu(x, y), Tocco::Passa(x1, y1), Tocco::Su, Tocco::Rotella(giro % 3 - 1), Tocco::Via] {
+                w.tocco(p, t);
+                w.passo(p);
+            }
+            o.suona(&mut rumore(256, giro as u32 + 1), &[]);
+            if o.c.riparti.swap(0, Relaxed) > 0 {
+                o.spegni();
+                o.accendi();
+            }
+            let mut aperti = std::collections::BTreeSet::new();
+            for (tipo, id, x) in o.c.detti.take() {
+                let k = v.comandi.iter().position(|c| c.id == id).unwrap();
+                match tipo {
+                    CLAP_EVENT_PARAM_GESTURE_BEGIN => assert!(aperti.insert(k)),
+                    CLAP_EVENT_PARAM_GESTURE_END => assert!(aperti.remove(&k)),
+                    _ => {
+                        let (a, z) = v.comandi[k].limiti();
+                        assert!(aperti.contains(&k) && (a..=z).contains(&x), "{}: {} = {x}", v.info.id, v.comandi[k].chiave);
+                        detto[k] = x;
+                    }
+                }
+            }
+            assert!(aperti.is_empty());
+            o.c.detti.borrow_mut().reserve(4096);
+        }
+        for (k, c) in v.comandi.iter().enumerate() {
+            assert!((detto[k] - c.fuori(p.valore(k))).abs() < 1e-6, "{}: {}", v.info.id, c.chiave);
+        }
+        assert!(detto.iter().zip(&v.comandi).filter(|(x, c)| **x != c.fuori(c.p.def)).count() > 3, "{}: la mano non muove niente", v.info.id);
+        o.spegni();
     }
 }

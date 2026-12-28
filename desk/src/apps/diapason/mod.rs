@@ -5,7 +5,7 @@ mod armonia;
 mod canta;
 pub mod consegna;
 mod facile;
-mod finestra;
+pub mod finestra;
 mod mixer;
 mod musica;
 pub mod nastri;
@@ -183,13 +183,8 @@ enum Gesto {
     /// Un effetto preso per la piastra: si apre se si lascia fermo, se no va dove lo si posa.
     Piastra { c: usize, i: usize, x: i32, y: i32, copia: bool, vivo: bool },
     Mandata(usize, usize, Rect),
-    /// Nella finestra di un effetto: la si sposta, o si tira un punto, la soglia, quanto effetto, un valore.
-    Finestra { x: i32, y: i32 },
-    Punto(usize),
-    Soglia,
-    Quanto(Rect),
-    Valore { k: usize, y: i32, v: f32 },
-    Differenza,
+    /// Qualcosa nella finestra di un effetto: sa lei che cosa.
+    Effetto,
     /// Il confine fra due accordi: dov'era, e dove la mano lo porta.
     Confine { at: u32, dove: u32 },
     /// Quanto forte e quanto ricco suona qualcuno: sul quadrato, o sulla sua traccia (il riquadro della corsia).
@@ -318,6 +313,14 @@ impl Diapason {
         }
         self.fatte.push(self.song.clone());
         self.rifare.clear();
+    }
+    /// Finisce un gesto che ha già cambiato il brano: se è tornato com'era non c'è niente da annullare.
+    fn girato(&mut self) {
+        if self.fatte.last() == Some(&self.song) {
+            self.fatte.pop();
+        } else {
+            self.toccato();
+        }
     }
     fn toccato(&mut self) {
         self.modificato = true;
@@ -818,7 +821,6 @@ impl App for Diapason {
         match self.gesto {
             Gesto::No => {}
             Gesto::Dito => self.tocca_tasto(x, y),
-            Gesto::Differenza => {}
             Gesto::Confine { .. } => self.tira_confine(x),
             Gesto::Musica(z, r) => self.tira_musica(z, r, x, y),
             Gesto::Corsa(t, r) => self.tira_facile(t, r, x),
@@ -829,7 +831,7 @@ impl App for Diapason {
                 self.gesto = Gesto::Piastra { c, i, x: x0, y: y0, copia, vivo: vivo || (x - x0).abs() + (y - y0).abs() > 4 };
             }
             Gesto::Mandata(c, k, r) => self.manda(c, k, r, x),
-            Gesto::Finestra { .. } | Gesto::Punto(_) | Gesto::Soglia | Gesto::Quanto(_) | Gesto::Valore { .. } => self.tira_finestra(x, y),
+            Gesto::Effetto => self.tira_finestra(x, y),
             Gesto::Nota { .. } | Gesto::LazoNote { .. } => self.tira_note(x, y),
             Gesto::Testina if self.rullo.fuoco => self.giu_note(Zona::Accordi, x, y, 1, Mods::NONE),
             Gesto::Testina => {
@@ -874,11 +876,10 @@ impl App for Diapason {
             self.tocca(0, None);
         }
         match core::mem::replace(&mut self.gesto, Gesto::No) {
-            Gesto::Differenza => {
-                if let Some(f) = &mut self.fin {
-                    f.tenuta = false;
+            Gesto::Effetto => {
+                if self.lascia_finestra() {
+                    self.girato();
                 }
-                self.ascolta();
             }
             Gesto::Piastra { c, i, copia, vivo, .. } => {
                 let sopra = self.zona(x, y).map(|z| z.1);
@@ -892,13 +893,7 @@ impl App for Diapason {
                     _ => {}
                 }
             }
-            Gesto::Tira(..) | Gesto::Volume(..) | Gesto::Musica(..) | Gesto::Corsa(..) | Gesto::Fine(_) | Gesto::Mandata(..) | Gesto::Punto(_) | Gesto::Soglia | Gesto::Quanto(_) | Gesto::Valore { .. } | Gesto::Verso { vivo: true, .. } => {
-                if self.fatte.last() == Some(&self.song) {
-                    self.fatte.pop();
-                } else {
-                    self.toccato();
-                }
-            }
+            Gesto::Tira(..) | Gesto::Volume(..) | Gesto::Musica(..) | Gesto::Corsa(..) | Gesto::Fine(_) | Gesto::Mandata(..) | Gesto::Verso { vivo: true, .. } => self.girato(),
             Gesto::Sposta { dt, di, copia, vivo: true, .. } if dt != 0 || di != 0 => {
                 let v = self.scelti.clone();
                 let mut messi = Vec::new();

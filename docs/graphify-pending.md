@@ -584,3 +584,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-27 Avanzamento delle copie da un volume (barra in alto): `fs::Arrivi`, `Fs::{arriva, arrivi_passo, arrivi_ferma}` in `desk/src/fs.rs`, foglio 0 in `desk/lavori.rs`; prova `desk/tests/copie.rs`.
 - 2026-12-28 Gli effetti di sistema negli altri programmi (docs/audio.md §6): `effetti/` (CLAP: `lib.rs`, `comandi.rs`, `plugin.rs`; VST3 e Audio Unit da clap-wrapper), `effetti/{pacchi,prova}.sh`, workflow `effetti`, release `effetti-N`.
 - Thunderbolt (docs/thunderbolt.md): nuovo crate `tbolt/` (`Nhi`, `pci::assign`), `x86/kernel/src/tbolt.rs`.
+- 2026-12-28 La finestra di Diapason negli altri programmi (docs/audio.md §6): `diapason::finestra::{Finestra, Vede, Vuole}` staccata da `Diapason`, `effetti/src/{vista.rs, vetro/}`, `effetti/examples/ospite.rs`.

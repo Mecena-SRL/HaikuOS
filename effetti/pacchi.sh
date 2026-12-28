@@ -32,7 +32,8 @@ case "$(uname)" in
 Darwin)
   export MACOSX_DEPLOYMENT_TARGET=10.13
   fai() { # dove; la famiglia sta in FAMIGLIA
-    for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --features fuori --target $t; done
+    # La vista di clap-wrapper prende il nome da quando la si compila: ogni file deve avere il suo.
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo clean --release -p clap-wrapper --target $t; cargo build --release --features fuori --target $t; done
     lipo -create -output "$1/Contents/MacOS/Diapason" target/{aarch64,x86_64}-apple-darwin/release/libdiapason.dylib
     codesign --force --sign - "$1"
   }

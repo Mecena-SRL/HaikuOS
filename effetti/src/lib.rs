@@ -6,6 +6,10 @@
 //! rilegge solo da fermo, si chiede di ripartire.
 mod comandi;
 mod plugin;
+#[cfg(feature = "finestra")]
+mod vetro;
+#[cfg(feature = "finestra")]
+mod vista;
 #[cfg(test)]
 mod prove;
 
