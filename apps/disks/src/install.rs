@@ -183,6 +183,22 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
     sector::write(d, p.first, &c).map_err(io)
 }
 
+/// `install` coi file della chiavetta live: l'archivio "inst" (già aperto) più ciò che non sta due volte sulla
+/// chiavetta, perché il loader l'ha già in memoria. `coda` è il pacco dei file in coda a `kernel.bin`, `fw` e `uc`
+/// firmware e microcodice.
+#[allow(clippy::too_many_arguments)]
+pub fn install_live(d: &Dev, tar: &[u8], coda: &[u8], fw: Option<&[u8]>, uc: Option<&[u8]>, seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+    let mut files = untar(tar);
+    let kernel;
+    if let Some(f) = files.iter_mut().find(|f| f.0 == "boot/kernel.bin") {
+        kernel = [f.1, coda].concat();
+        f.1 = &kernel;
+    }
+    files.extend(fw.map(|m| ("boot/nvfw.tar", m)));
+    files.extend(uc.map(|m| ("boot/ucode.tar", m)));
+    install(d, &files, seed, mode, user, take, step)
+}
+
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
 /// da togliere a un altro sistema se in «accanto» non c'è spazio libero (0 = il solito).
 pub fn install(d: &Dev, files: &[(&str, &[u8])], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {

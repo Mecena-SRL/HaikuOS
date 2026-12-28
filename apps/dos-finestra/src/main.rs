@@ -1,7 +1,7 @@
 //! Il DOS in una finestra: la macchina di `apps/dos` chiusa nella sandbox. Vede solo il file che le si dà.
 //! Si apre un `.com`, un `.exe` del DOS o uno `.zip` (parte il programma che porta il suo nome, o il primo).
 //! Quello che il programma scrive resta nella cartella dell'app, un file per ogni programma aperto.
-//! Non ancora: Maiusc/Ctrl/Alt premuti da soli, mouse, joystick.
+//! I programmi di Windows 3.1 hanno il mouse. Non ancora: Maiusc/Ctrl/Alt da soli, mouse del DOS, joystick.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -115,6 +115,12 @@ impl Finestra {
     }
 }
 
+/// Lo schermo è 4:3 qualunque sia il modo: dove sta nel disegno (x, y, larghezza, altezza).
+fn dentro(w: i32, h: i32) -> (i32, i32, i32, i32) {
+    let (vw, vh) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) };
+    ((w - vw) / 2, (h - vh) / 2, vw, vh)
+}
+
 impl gioco::Gioco for Finestra {
     fn apri(&mut self, h: u8, cmds: &mut [u8], reply: &mut [u8; 16]) {
         let mut chiedi = |op: u8, off: u32| -> Option<Vec<u8>> {
@@ -170,6 +176,12 @@ impl gioco::Gioco for Finestra {
         }
     }
     fn clic(&mut self, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    fn punta(&mut self, x: i32, y: i32, w: i32, h: i32, giu: bool) {
+        let Some(pc) = &mut self.pc else { return };
+        if !pc.windows() { return; }
+        let (x0, y0, vw, vh) = dentro(w, h);
+        pc.pointer((x - x0) * 640 / vw.max(1), (y - y0) * 480 / vh.max(1), giu);
+    }
     fn campioni(&mut self, b: &mut [u8]) -> usize {
         let n = self.audio.len().min(b.len() / 2);
         for (d, s) in b.chunks_exact_mut(2).zip(&self.audio[..n]) { d.copy_from_slice(&s.to_le_bytes()); }
@@ -199,10 +211,8 @@ impl gioco::Gioco for Finestra {
         if pc.state != dos::State::Running && self.avviso.is_empty() {
             self.avviso = if matches!(pc.state, dos::State::Exited(_)) { "Il programma è finito." } else { "Il programma si è fermato." };
         }
-        // Lo schermo del DOS è 4:3 qualunque sia il modo: si allarga lì dentro.
         let (dw, dh, img) = pc.frame();
-        let (vw, vh) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) };
-        let (x0, y0) = ((w - vw) / 2, (h - vh) / 2);
+        let (x0, y0, vw, vh) = dentro(w, h);
         px.fill(0xFF00_0000);
         for y in 0..vh {
             let riga = &img[y as usize * dh / vh as usize * dw..][..dw];

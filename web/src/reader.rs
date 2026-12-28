@@ -20,7 +20,7 @@ fn text_len(doc: &Document, id: NodeId) -> usize {
 }
 
 fn link_len(doc: &Document, id: NodeId) -> usize {
-    doc.descendants(id).into_iter().filter(|&n| doc.element(n).is_some_and(|e| e.name == "a")).map(|n| text_len(doc, n)).sum()
+    doc.descendants(id).filter(|&n| doc.element(n).is_some_and(|e| e.name == "a")).map(|n| text_len(doc, n)).sum()
 }
 
 fn esc(s: &str, out: &mut String) {

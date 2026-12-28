@@ -21,6 +21,11 @@ fn sock() -> &'static mut Option<Sock> {
     unsafe { &mut *core::ptr::addr_of_mut!(SOCK) }
 }
 
+/// Messaggi ha un collegamento aperto.
+pub fn accesa() -> bool {
+    sock().is_some()
+}
+
 /// Lega il socket alla scheda predefinita (e lo sposta se la rete predefinita cambia).
 fn bind() -> Option<(usize, Handle)> {
     let up = nic::uplink()?;
@@ -130,6 +135,7 @@ pub fn recv() -> Option<([u8; 4], u16, Vec<u8>)> {
 /// Un giro: i datagrammi che Messaggi vuole mandare partono, quelli arrivati vanno a Messaggi.
 /// Senza scheda di rete non fa niente (e non lega il socket).
 pub fn tick() {
+    let _t = crate::misure::qui(crate::misure::MESSAGGI);
     haiku_desk::messaggi_dati::set_now(now_s());
     if nic::uplink().is_none() {
         return;

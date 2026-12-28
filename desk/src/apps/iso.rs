@@ -27,7 +27,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 29] = [
+pub const PROGS: [Prog; 31] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -64,10 +64,15 @@ pub const PROGS: [Prog; 29] = [
     Prog { title: "Proiettore", w: 960, h: 540, kind: AppKind::Proiettore, vec: true, pix: true },
     // Lo stesso programma dei PDF, senza finestra: la prima pagina per l'anteprima rapida.
     Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
+    // Le console d'epoca (`apps/console`): si apre con il file del gioco.
+    Prog { title: "Console", w: 720, h: 520, kind: AppKind::Console, vec: true, pix: true },
+    Prog { title: "Monitor attività", w: 1180, h: 740, kind: AppKind::Monitor, vec: true, pix: false },
 ];
 /// Il DOS in finestra.
 pub const DOS: u8 = 26;
+pub const CONSOLE: u8 = 29;
 pub const RAPIDA: u8 = 28;
+pub const MONITOR: u8 = 30;
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
@@ -313,6 +318,8 @@ pub struct Iso {
     /// L'allegato di Posta che arriva a pezzi (op 42).
     allegato: alloc::vec::Vec<u8>,
     allegabili: alloc::vec::Vec<Id>,
+    /// Monitor attività: la lettura che sta prendendo a pezzi.
+    foto: Option<alloc::sync::Arc<str>>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`), e uno già avuto che le si riapre (0 = nessuno).
     told: usize,
     riapri: usize,
@@ -371,7 +378,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), allegabili: Default::default(), foto: None, told: 0, riapri: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX, di: None } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -693,6 +700,37 @@ impl Iso {
         Some(out)
     }
 
+    /// Solo per il Monitor attività (docs/monitor.md): 50 l'ultima lettura, a pezzi da `off` (vuota = non è ancora
+    /// pronta), 51 chiude, ferma o porta davanti (`h`) la finestra `off`, 52 il rapporto nei Documenti, a pezzi (`off` =
+    /// quant'è lungo).
+    fn misure(&mut self, cx: &mut Ctx, op: u8, h: u16, off: u32, nome: Option<&str>, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        use haiku_monitor::Fai;
+        if self.info().kind != AppKind::Monitor {
+            return None;
+        }
+        match op {
+            50 => {
+                crate::misure::ganci()?;
+                if off == 0 {
+                    self.foto = crate::misure::testo();
+                }
+                let t = self.foto.as_deref().unwrap_or("").as_bytes();
+                let t = &t[t.len().min(off as usize)..];
+                return Some(t[..t.len().min(4096)].to_vec());
+            }
+            51 => super::monitor::esegui(cx, [Fai::Chiudi, Fai::Ferma, Fai::Mostra].get(h as usize)?(off)),
+            _ => {
+                let nome = nome.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.') && off < 1 << 20)?;
+                self.allegato.extend_from_slice(d.get(1 + nome.len()..)?);
+                if self.allegato.len() >= off as usize {
+                    let t = String::from_utf8(core::mem::take(&mut self.allegato)).ok()?;
+                    super::monitor::esegui(cx, Fai::Salva(nome.into(), t));
+                }
+            }
+        }
+        Some(alloc::vec::Vec::new())
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
     fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
@@ -708,11 +746,14 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && self.prog == PROIETTORE {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI || op == 22 && matches!(self.prog, PROIETTORE | CONSOLE) {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if matches!(op, 50..=52) {
+            return self.misure(cx, op, h, off, name, &d);
         }
         if (23..=24).contains(&op) && self.prog == MUSICA {
             return self.m3u(cx, op, h, &d);
@@ -1118,6 +1159,9 @@ impl App for Iso {
     }
     fn attesa(&self) -> bool {
         self.sorda
+    }
+    fn guscio(&self) -> crate::app::Guscio {
+        crate::app::Guscio::Nativo(self.prog)
     }
     fn kind(&self) -> AppKind {
         self.info().kind
@@ -1743,7 +1787,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 54] = [
+const SEGNI: [Sym; 61] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -1751,7 +1795,8 @@ const SEGNI: [Sym; 54] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down, Sym::Voce,
+    Sym::Cruscotto, Sym::Strati, Sym::Processore, Sym::Memoria, Sym::SchedaGrafica, Sym::Gear,
 ];
 
 /// Il bit del clic col tasto destro, per chi ha un menu senza nome.
@@ -2088,6 +2133,16 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 scelto = Some(c[1]);
                 c = &c[2..];
             }
+            (27, 12..) if c.len() >= 12 + c[11] as usize => {
+                let e = 12 + c[11] as usize;
+                crate::ui::andamento(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), &c[12..e], c[9] & 1 != 0, col(c[10]), th);
+                c = &c[e..];
+            }
+            (28, 10..) if c.len() >= 10 + c[9] as usize => {
+                let (rc, e) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), 10 + c[9] as usize);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
+                c = &c[e..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -2198,7 +2253,9 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let n = u(c, 11) as usize;
                 let s = core::str::from_utf8(&c[13..13 + n]).unwrap_or("?");
                 let size = if c[9] == 0 { th.fs } else { c[9] as i32 };
-                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10]));
+                // Col bit 7 la frase è dell'interfaccia, non della persona: si traduce.
+                let s = if c[10] & 128 != 0 { crate::lang::tr(s) } else { s };
+                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10] & 127));
                 c = &c[13 + n..];
             }
             _ => return,
