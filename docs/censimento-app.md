@@ -56,6 +56,8 @@ Questi li prende il thread «Portare Haiku Studio e i giochi in finestra», tran
 | Carte napoletane | Kernel, **solo nella vecchia scrivania** (F5) | No | No | come sopra | M |
 | Installa HaikuOS | Kernel (`installmode.rs`), solo da chiavetta | No | In parte | resta a parte: parte prima della scrivania | M |
 
+Kart, platformer, rpg, gwent, pinball, carte e gestionale di città (`games/`) non sono nel kernel: nel sistema non si aprono.
+
 La «vecchia scrivania» (`gui/`, ciclo in `x86/kernel/src/main.rs`) parte solo sui computer con poca memoria: è lì che i giochi girano senza l'interfaccia di oggi.
 
 **Fuori censimento:** blocco schermo e accesso (restano nel kernel, percorso fidato), Moviola (per ora solo la prova cliccabile, ha i suoi thread), Archivi (funzione di File, ha un thread), programmi Linux, Windows e Mac.
