@@ -762,6 +762,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12 Anteprima: `desk/src/fornitori.rs`, punto unico per le anteprime dei programmi installati (nessun fornitore ancora).
 - 28/12: `apps/dos` (nuovo): PC col DOS in cui girano i programmi d'epoca (`Pc::{add,start,run,key,mouse,frame}`), sopra `apps/x86cpu`.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/{idt,mem}.rs`, `x86/kernel/src/e820.rs` (comune ai due kernel).
+- 28/12 Anteprima: nuovo desk/src/ritocca.rs (copia ritoccata di un'immagine, File op 19 di apps/anteprima); corretto il blocco del visore con più immagini nella cartella.
 - Ramo claude/project-thread-0ee9ps: `x86/kernel32/src/user.rs` (app in ring 3), `elfload` (`parse_app`, DT_REL), `apps/bin/ciao-i686.elf`.
 - 28/12: `apps/dos/src/sound.rs`: Sound Blaster, AdLib (OPL2) e altoparlante; `Pc::audio`.
 - 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.

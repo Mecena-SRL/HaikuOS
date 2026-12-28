@@ -38,6 +38,7 @@ pub mod paint;
 pub mod perms;
 pub mod player;
 pub mod messaggi_dati;
+pub mod ritocca;
 pub mod rubrica_dati;
 pub mod password_dati;
 pub mod setup;
