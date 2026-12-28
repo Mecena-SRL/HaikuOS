@@ -131,6 +131,8 @@ pub struct Pc {
     pub cpu: Cpu,
     pub hw: Hw,
     pub files: Vec<File>,
+    /// Il programma ha scritto, creato o tolto un file da quando chi ospita l'ha rimesso a falso.
+    pub changed: bool,
     /// Istruzioni per microsecondo: quanto va veloce la macchina.
     pub speed: u32,
     pub state: State,
@@ -177,7 +179,7 @@ impl Pc {
         hw.ram[0x484] = 24;
         hw.ram[0x485] = 16;
         let mut pc = Pc {
-            cpu: Cpu::default(), hw, files: Vec::new(), speed: 8, state: State::Exited(0),
+            cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
             dos: dos::Dos::new(), mouse: Default::default(), esc: Vec::new(), pen: 7,
         };
         pc.set_mode(3);
@@ -190,6 +192,33 @@ impl Pc {
         match self.files.iter_mut().find(|f| f.name == name) {
             Some(f) => f.data = data,
             None => self.files.push(File { name, data, dirty: false }),
+        }
+    }
+
+    /// I file scritti dal programma, da conservare: per ognuno lunghezza del nome, nome, lunghezza, byte.
+    pub fn saved(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for f in self.files.iter().filter(|f| f.dirty && !f.name.is_empty() && f.name.len() < 256) {
+            out.push(f.name.len() as u8);
+            out.extend_from_slice(f.name.as_bytes());
+            out.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&f.data);
+        }
+        out
+    }
+
+    /// Rimette sul disco quello che `saved` aveva dato, sopra i file di partenza.
+    pub fn restore(&mut self, mut b: &[u8]) {
+        let mut pezzo = |n: usize| {
+            let (a, resto) = b.split_at_checked(n)?;
+            b = resto;
+            Some(a)
+        };
+        while let Some(n) = pezzo(1) {
+            let Some(name) = pezzo(n[0] as usize).and_then(|s| core::str::from_utf8(s).ok()) else { break };
+            let Some(data) = pezzo(4).and_then(|l| pezzo(u32::from_le_bytes(l.try_into().ok()?) as usize)) else { break };
+            self.add(name, data.to_vec());
+            if let Some(f) = self.files.iter_mut().find(|f| f.name.eq_ignore_ascii_case(name)) { f.dirty = true; }
         }
     }
 

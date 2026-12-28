@@ -268,8 +268,8 @@ impl Pc {
                     (0x3d, None) => { self.fail(NO_FILE); return true; }
                     (0x5b, Some(_)) => { self.fail(80); return true; }
                     (0x3d, Some(i)) => i,
-                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; i }
-                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.files.len() - 1 }
+                    (_, Some(i)) => { self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; i }
+                    (_, None) => { self.files.push(File { name: p, data: Vec::new(), dirty: true }); self.changed = true; self.files.len() - 1 }
                 };
                 let slot = self.dos.open.iter().position(Option::is_none).unwrap_or(self.dos.open.len());
                 if slot >= 32 { self.fail(4); return true; }
@@ -311,6 +311,7 @@ impl Pc {
                         if file.data.len() < pos + bytes.len() { file.data.resize(pos + bytes.len(), 0); }
                         file.data[pos..pos + bytes.len()].copy_from_slice(&bytes);
                         file.dirty = true;
+                        self.changed = true;
                         self.dos.open[bx as usize - 5] = Some((i, pos + bytes.len()));
                     }
                     None if bx == 1 || bx == 2 => for &c in &bytes { self.console(c) },
@@ -322,7 +323,7 @@ impl Pc {
                 let p = self.name(DS, dx);
                 match self.find_file(&p) {
                     // Si svuota e perde il nome: i numeri aperti restano validi.
-                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; }
+                    Some(i) => { self.files[i].name.clear(); self.files[i].data.clear(); self.files[i].dirty = true; self.changed = true; }
                     None => self.fail(NO_FILE),
                 }
             }

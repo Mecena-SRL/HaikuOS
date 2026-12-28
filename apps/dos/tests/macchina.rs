@@ -25,6 +25,12 @@ fn giochino() {
     assert!(salva.dirty);
     assert_eq!(u16::from_le_bytes([salva.data[0], salva.data[1]]), 32000 + 10 + 3200);
     assert!(salva.data[2] >= 5, "l'orologio non batte");
+    // Il salvataggio torna in un PC nuovo.
+    assert!(pc.changed);
+    let mut dopo = Pc::new();
+    dopo.restore(&pc.saved());
+    assert_eq!(dopo.files.len(), 1);
+    assert_eq!((dopo.files[0].name.as_str(), &dopo.files[0].data), ("GIOCHI\\SALVA.DAT", &salva.data));
 }
 
 /// Un `.EXE` con una correzione di segmento, che legge un tasto e lo ripete.
