@@ -776,5 +776,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
+- 28/12 Anteprima: Doc::shrink in apps/pdfcore (edit.rs, pages.rs), voce «Riduci il peso» in apps/pagine.
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
+- 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.

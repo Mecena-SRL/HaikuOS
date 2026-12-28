@@ -8,7 +8,7 @@ use haiku_scarta::{app, Dentro};
 use std::io::Write;
 
 /// Quanto può uscirne.
-const MAX: usize = 3 << 30;
+pub const MAX: usize = 3 << 30;
 
 /// Un file, o un indirizzo, di un programma per Windows o per Mac?
 pub fn suo(cosa: &str) -> bool {
@@ -20,13 +20,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let nome = cosa.split(['?', '#']).next().and_then(|c| c.rsplit('/').next()).unwrap_or(cosa);
     let link = cosa.starts_with("https://");
     let b = if link {
-        let mut fatti = 0u64;
-        passo(1, "Scarico il programma");
-        let r = Rete::default().prendi(cosa, None, |n| {
-            fatti = fatti.wrapping_add(n);
-            passo((fatti >> 21).min(48) + 1, "Scarico il programma");
-        });
-        r.map_err(|e| e.map_or_else(|e| e, |n| format!("Il sito dice di no (risposta {n}).")))?
+        scarica(&mut Rete::default(), cosa)?
     } else {
         std::fs::read(cosa).map_err(no("Il file non si legge."))?
     };
@@ -56,6 +50,21 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     if !presenta(chiedi, format!("{}\t{}\t0\t{}\t{da}\t\t", p.nome, if v == "0.0.0" { "" } else { &v }, p.lungo))? {
         return Ok(());
     }
+    scrivi(p)
+}
+
+pub fn scarica(rete: &mut Rete, url: &str) -> Res<Vec<u8>> {
+    let mut fatti = 0u64;
+    passo(1, "Scarico il programma");
+    let r = rete.prendi(url, None, |n| {
+        fatti = fatti.wrapping_add(n);
+        passo((fatti >> 21).min(48) + 1, "Scarico il programma");
+    });
+    r.map_err(|e| e.map_or_else(|e| e, |n| format!("Il sito dice di no (risposta {n}).")))
+}
+
+/// Il pacchetto, sull'uscita.
+pub fn scrivi(p: app::Pacco) -> Res<()> {
     let (mut o, mut qui) = (std::io::BufWriter::with_capacity(1 << 18, std::io::stdout().lock()), 0);
     p.scrivi(|b| {
         for b in b.chunks(1 << 20) {

@@ -48,6 +48,7 @@ const M_DOWN: u32 = 45;
 const M_REMOVE: u32 = 46;
 const M_MERGE: u32 = 47;
 const M_DELETE: u32 = 48;
+const M_SHRINK: u32 = 49;
 const K_DEL: u32 = K_UP + 8;
 /// Altezza di una voce dei menu a tendina, e quante se ne vedono.
 const ROW: i32 = 24;
@@ -365,6 +366,23 @@ impl App {
             self.undo.push(Undo::Back(old));
             self.reload(data);
             self.layout_new();
+        }
+    }
+
+    /// Ricomprime le foto dentro il PDF: il file si riscrive, Annulla rimette quello di prima.
+    fn shrink(&mut self, out: &mut Out) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let Some(data) = d.shrink() else {
+            self.note = "Questo PDF non si può alleggerire.";
+            return;
+        };
+        let old = d.data().to_vec();
+        if self.write(out, 0, &data) {
+            self.undo.clear();
+            self.undo.push(Undo::Back(old));
+            self.reload(data);
+            self.layout_new();
+            self.note = "PDF alleggerito. Ctrl Z torna a prima.";
         }
     }
 
@@ -791,6 +809,7 @@ impl App {
             _ if c >= K_MENU | M_TURN && c <= K_MENU | M_REMOVE => self.page_change(out, c & !K_MENU),
             117 if ctrl => self.start(Tool::Merge),
             _ if c == K_MENU | M_MERGE => self.start(Tool::Merge),
+            _ if c == K_MENU | M_SHRINK => self.shrink(out),
             43 | 61 if ctrl => self.set_zoom(self.zoom * 5 / 4, self.fit_page),
             45 if ctrl => self.set_zoom(self.zoom * 4 / 5, self.fit_page),
             48 if ctrl => self.set_zoom(100, false),
@@ -1326,6 +1345,7 @@ fn declare(d: &mut Cmds, a: &App) {
     d.item(M_REMOVE as u16, (a.pages() < 2) as u8, b"Ctrl D", b"Togli la pagina");
     d.sep();
     d.item(M_MERGE as u16, if a.tool == Tool::Merge { 2 } else { 0 }, b"Ctrl U", "Unisci un PDF…".as_bytes());
+    d.item(M_SHRINK as u16, 0, b"", "Riduci il peso".as_bytes());
     d.menu(b"Modifica");
     d.item(M_COPY as u16, 0, b"Ctrl C", if a.sel.is_some() { b"Copia" } else { b"Copia il testo della pagina" });
     d.item(M_FIND as u16, 0, b"Ctrl F", b"Cerca");

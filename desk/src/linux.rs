@@ -96,6 +96,8 @@ pub struct Root {
     dirty: BTreeSet<Id>,
     /// Le cose della persona le legge e basta.
     solo: bool,
+    /// La sua cartella dei file scaricati, se quelli finiti vanno in Download della persona.
+    scarichi: Option<u64>,
 }
 
 impl Root {
@@ -119,7 +121,7 @@ impl Root {
         ] {
             let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
         }
-        Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new(), solo: false }
+        Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new(), solo: false, scarichi: None }
     }
 
     /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi, che stanno in `casa`.
@@ -257,6 +259,10 @@ impl View<'_> {
     /// lo lascia lì, e la persona deve trovarlo. La cartella vera, e un nome libero: quello che c'è già non si tocca.
     /// Provvisori e copie restano fra i suoi; quello che si aprirebbe come un programma anche, o passerebbe per un file della persona.
     fn accanto(&self, dir: u64, name: &str) -> Option<(Id, String)> {
+        if self.r.scarichi == Some(dir) {
+            // Finché non è finito, il nome lo dice.
+            return (![".tmp", ".crdownload"].iter().any(|e| name.ends_with(e))).then(|| (self.fs.downloads, self.fs.free_name(self.fs.downloads, name)));
+        }
         const NO: &str = " tmp bak lock part swp new old hpk hlw hwin hmac exe msi com scr bat cmd ps1 vbs jar sh run deb rpm dmg pkg app command desktop lnk ";
         let (s, e) = name.rsplit_once('.')?;
         if !(1..=5).contains(&e.len()) || !e.bytes().all(|b| b.is_ascii_alphanumeric()) || NO.contains(&format!(" {} ", e.to_ascii_lowercase())) {
@@ -418,7 +424,7 @@ impl Files for View<'_> {
         Ok(())
     }
     fn rename(&mut self, id: u64, dir: u64, name: &str) -> Result<(), i64> {
-        if id < FS && dir < FS && self.posto(dir, name).is_none() && self.accanto(dir, name).filter(|_| self.stat(id).is_some_and(|s| s.what == What::File)).is_none() {
+        if id < FS && dir < FS && self.posto(dir, name).is_none() && self.accanto(dir, name).filter(|_| self.stat(id).is_some_and(|s| s.what == What::File && s.size <= FILE_MAX as u64)).is_none() {
             return self.r.tree.rename(id, dir, name);
         }
         // Fra il suo mondo e la scrivania un file si copia (così salva chi scrive prima da un'altra parte); con una
@@ -579,6 +585,19 @@ impl Run {
     pub fn concede(&mut self, fs: &Fs, dir: Id, name: &str) -> String {
         self.root.posto(fs, dir, name);
         format!("{}/{name}", fs.path(dir).trim_end_matches('/'))
+    }
+
+    /// Quello che finisce di scaricare va nella cartella Download della persona.
+    pub fn scarica(&mut self) {
+        self.root.scarichi = self.root.tree.dirs(&format!("{CASA}/Downloads")).ok();
+    }
+
+    /// Il file della persona che il programma chiama `path`, se lo vede.
+    pub fn vero(&self, fs: &Fs, path: &str) -> Option<Id> {
+        let (Root { tree, mounts, .. }, (dir, name)) = (&self.root, path.rsplit_once('/')?);
+        let dir = dir.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| tree.child(d, p));
+        let suo = mounts.iter().find(|m| Some(m.0) == dir && m.1 == name && fs.exists(m.2)).map(|m| m.2);
+        suo.or_else(|| fs.resolve(crate::fs::ROOT, path).filter(|&i| mounts.iter().any(|m| fs.is_within(i, m.2))))
     }
 
     /// L'app viene riaperta mentre gira (`Session::again`), coi file `monta`.

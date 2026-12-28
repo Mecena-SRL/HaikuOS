@@ -171,7 +171,9 @@ unsafe fn open(af: i32, kind: i32) -> Handle {
             let lock = &mut *&raw mut LOCK;
             lock.take();
             (*&raw mut SOCKS).retain(|s| s.h != h);
-            (*&raw mut SOCKS).push(Sock { h, slow: true, at: At::New, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0 });
+            // Chi manda messaggi sciolti (UDP) non ha un collegamento da aspettare.
+            let at = if kind == 2 { At::Up } else { At::New };
+            (*&raw mut SOCKS).push(Sock { h, slow: true, at, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0 });
             lock.leave();
             h
         }
