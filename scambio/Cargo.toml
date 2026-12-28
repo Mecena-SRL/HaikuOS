@@ -12,3 +12,6 @@ roxmltree = { version = "0.21", default-features = false, features = ["positions
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 [workspace]
+
+[dev-dependencies]
+miniz_oxide = "0.8"
