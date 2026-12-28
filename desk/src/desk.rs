@@ -558,6 +558,8 @@ pub struct Desk {
     /// Le attività lunghe viste, quando si è guardato e il bordo destro della loro isola.
     /// La fascia di stampa aperta e le stampe in coda (`desk/stampa.rs`).
     proposta: Option<stampa::Proposta>,
+    /// Il gesto in corso sullo schermo a tocco (`desk/dita.rs`).
+    dita: dita::Dita,
     stampe: Vec<crate::stampa::Lavoro>,
     lavori: Vec<lavori::Visto>,
     lavori_t: u32,
@@ -809,6 +811,7 @@ mod prova;
 mod rapida;
 mod spiega;
 mod stampa;
+mod dita;
 mod comandi;
 mod posto;
 mod schede;
@@ -935,6 +938,7 @@ impl Desk {
             nude: Default::default(),
             stato_lungo: false,
             proposta: None,
+            dita: Default::default(),
             stampe: Vec::new(),
             lavori: Vec::new(),
             lavori_t: 0,
@@ -3278,6 +3282,7 @@ impl Desk {
         }
         self.process_reqs();
         self.stampa_tick();
+        self.dita_tick();
         self.lavori_tick();
         self.save_due();
         let _ = dt;

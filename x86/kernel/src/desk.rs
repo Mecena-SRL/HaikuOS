@@ -384,6 +384,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 moved = true;
             }
         }
+        // Dita e puntatori assoluti (`usbtouch.rs`), raccolti dalle letture qui sopra.
+        while let Some(e) = crate::usbhid::dito() {
+            last_in = timer::now_us();
+            d.dito(e);
+            moved = true;
+        }
         // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
         if fo.is_none() {
             while let Some(b) = console::serial_read() {
