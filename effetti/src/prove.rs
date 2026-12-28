@@ -280,6 +280,7 @@ fn la_finestra_muove_i_comandi() {
         let p = unsafe { crate::plugin::io(o.p) };
         let mut w = Vista::nuova(p, 1.5);
         let mut detto: Vec<f64> = v.comandi.iter().map(|c| c.fuori(c.p.def)).collect();
+        let mut girati = std::collections::BTreeSet::new();
         assert!(w.passo(p) && !w.passo(p), "{}: si ridipinge senza motivo", v.info.id);
         for giro in 0..120 {
             let r = w.zone[(d.tira() * w.zone.len() as f32) as usize % w.zone.len()].0;
@@ -307,6 +308,7 @@ fn la_finestra_muove_i_comandi() {
                         let (a, z) = v.comandi[k].limiti();
                         assert!(aperti.contains(&k) && (a..=z).contains(&x), "{}: {} = {x}", v.info.id, v.comandi[k].chiave);
                         detto[k] = x;
+                        girati.insert(k);
                     }
                 }
             }
@@ -316,7 +318,7 @@ fn la_finestra_muove_i_comandi() {
         for (k, c) in v.comandi.iter().enumerate() {
             assert!((detto[k] - c.fuori(p.valore(k))).abs() < 1e-6, "{}: {}", v.info.id, c.chiave);
         }
-        assert!(detto.iter().zip(&v.comandi).filter(|(x, c)| **x != c.fuori(c.p.def)).count() > 3, "{}: la mano non muove niente", v.info.id);
+        assert!(girati.len() > 3, "{}: la mano non muove niente", v.info.id);
         o.spegni();
     }
 }
