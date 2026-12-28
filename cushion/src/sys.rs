@@ -5,6 +5,8 @@ use super::*;
 /// La persona: un solo utente, mai amministratore.
 pub(crate) const UID: u64 = 1000;
 pub(crate) const FOPEN: usize = 1024;
+/// Un programma Windows ne tiene di più: anche eventi e thread.
+pub(crate) const HANDLES: usize = 1 << 14;
 /// Segnali che senza gestore non fanno niente: CHLD, CONT, STOP, TSTP, TTIN, TTOU, URG, WINCH.
 const QUIET: u64 = 0b111111 << 16 | 1 << 22 | 1 << 27;
 const NEVER: u64 = 1 << 8 | 1 << 18;
@@ -191,8 +193,10 @@ impl Session {
     }
 
     pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
-        let v = &mut self.p(t)?.fds;
-        let i = (from..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
+        let p = self.p(t)?;
+        let max = if p.windows() { HANDLES } else { FOPEN };
+        let v = &mut p.fds;
+        let i = (from..max).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
         if v.len() <= i {
             v.resize(i + 1, None);
         }
@@ -202,7 +206,7 @@ impl Session {
 
     pub(crate) fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
         // Un programma Windows passa a quelli che avvia solo le maniglie che dice lui.
-        let own = flags & 0x80000 != 0 || self.p(t)?.win.is_some();
+        let own = flags & 0x80000 != 0 || self.p(t)?.windows();
         self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), own, 0)
     }
 
@@ -2243,6 +2247,13 @@ impl Session {
                 let b = random(w, n);
                 self.m(t)?.write(a[0], &b)?;
                 Ok(n as u64)
+            }
+            // `getcpu`: un processore vale l'altro.
+            309 => {
+                for p in a[..2].iter().filter(|p| **p != 0) {
+                    self.m(t)?.write(*p, &[0; 4])?;
+                }
+                Ok(0)
             }
             // Attributi estesi: non ce ne sono.
             188..=199 => Err(Halt::E(EOPNOTSUPP)),

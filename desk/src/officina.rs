@@ -158,15 +158,16 @@ pub fn id(nome: &str) -> String {
     nome.trim_end_matches(":i386").chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di un programma per
-/// Windows o Mac? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, di un'app di Flathub (o il suo nome intero, `info.febvre.Komikku`), di WhatsApp, di un programma
+/// per Windows o Mac? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
     if t.starts_with("https://") && windows(t) {
         return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
     }
     let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
     let intero = t.matches('.').count() > 1 && t.starts_with(|c: char| c.is_ascii_lowercase()) && !t.contains('/') && !pacchetto(t) && t.split('.').next().is_some_and(|p| p.bytes().all(|c| c.is_ascii_alphabetic()));
-    (intero || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+    let wa = matches!(t.split('/').next(), Some("whatsapp.com" | "web.whatsapp.com"));
+    (intero || wa || t.starts_with("github.com/") || t.starts_with("flathub.org/")) && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
 /// Un programma per Windows o Mac, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
@@ -174,9 +175,16 @@ fn windows(nome: &str) -> bool {
     matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip" | "dmg" | "pkg")
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub.
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage, il rimando a Flathub, un programma
+/// Java, uno script.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage" | "flatpakref")
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "run" | "jar" | "appimage" | "flatpakref" | "lua" | "php") || script(nome)
+}
+
+/// Un testo che è un programma: con un doppio clic parte, con «Apri con» si legge. Gli altri linguaggi (Lua, PHP) di solito sono pezzi
+/// di qualcos'altro: lì vale il contrario.
+pub fn script(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "sh" | "py" | "pyw" | "pl" | "rb" | "tcl")
 }
 
 /// L'officina c'è, e un disco per le app anche.

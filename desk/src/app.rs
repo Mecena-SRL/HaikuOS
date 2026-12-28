@@ -283,7 +283,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Scena
     } else if crate::apps::iso::ready() && crate::exe::is_dos(k, name) {
         AppKind::Dos
-    } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
+    } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && crate::officina::script(name) && crate::officina::pronta()
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
@@ -330,6 +330,9 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
         v.push(AppKind::Dos);
     }
     let text = matches!(k, Kind::Text(_) | Kind::Code(_)) || matches!(k, Kind::Office(_)) && crate::importa::di_testo(name);
+    if text && crate::officina::pacchetto(name) && v[0] != AppKind::Installer {
+        v.push(AppKind::Installer);
+    }
     let img = matches!(k, Kind::Image { .. });
     let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
     for (a, si) in [(AppKind::Diapason, note), (AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {

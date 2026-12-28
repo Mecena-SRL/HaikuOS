@@ -322,6 +322,13 @@ pub(crate) struct Proc {
     root: bool,
 }
 
+impl Proc {
+    /// È un programma Windows? Durante una sua chiamata `win` è fuori posto (`win_call`), le sue zone di memoria no.
+    fn windows(&self) -> bool {
+        self.mem.grain > PAGE
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Task {
     tid: i32,
