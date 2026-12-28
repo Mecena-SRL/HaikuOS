@@ -387,27 +387,26 @@ impl Path {
         let mut out: Vec<(P, Option<P>, Option<P>)> = Vec::new();
         let (mut at, mut start) = ((0.0, 0.0), 0);
         for s in &self.0 {
-            // Primo punto diverso verso cui si va, ultimo da cui si arriva.
-            let (go, from, to) = match *s {
+            let (go, come, to) = match *s {
                 Seg::Move(p) => {
                     start = out.len();
                     out.push((p, None, None));
                     at = p;
                     continue;
                 }
-                Seg::Line(p) => (p, at, p),
-                Seg::Quad(c, p) => (if c == at { p } else { c }, if c == p { at } else { c }, p),
-                Seg::Cubic(a, c, p) => (if a != at { a } else if c != at { c } else { p }, if c != p { c } else if a != p { a } else { at }, p),
+                Seg::Line(p) => ways(at, at, p, p),
+                Seg::Quad(c, p) => ways(at, c, c, p),
+                Seg::Cubic(a, c, p) => ways(at, a, c, p),
                 Seg::Close => match out.get(start) {
-                    Some(o) => (o.0, at, o.0),
+                    Some(o) => ways(at, at, o.0, o.0),
                     None => continue,
                 },
             };
             if let Some(l) = out.last_mut() {
-                l.2 = Some(dir(at, go));
+                l.2 = Some(go);
             }
             let first = out.get(start).and_then(|o| o.2);
-            out.push((to, Some(dir(from, to)), if matches!(s, Seg::Close) { first } else { None }));
+            out.push((to, Some(come), if matches!(s, Seg::Close) { first } else { None }));
             at = to;
         }
         let angle = |d: P| atan2(d.1, d.0);
@@ -509,8 +508,8 @@ impl Path {
     /// Spezzate nello spazio del contorno, fitte per un ingrandimento `k`.
     pub fn flatten(&self, k: f32) -> Vec<Poly> {
         let mut all = Vec::new();
-        self.lines(k, &mut |p| {
-            all.push(p);
+        self.lines(k, 0.0, &mut |v, closed| {
+            all.push(Poly { pts: v.iter().map(|k| k.0).collect(), closed });
             true
         });
         all
@@ -518,62 +517,92 @@ impl Path {
 
     /// Byte che servono, al più, a spianarlo.
     pub fn cost(&self) -> usize {
-        24 * (self.0.len() + (self.0.len() * 96).min(MANY))
+        80 * (self.0.len() + (self.0.len() * 96).min(MANY))
     }
 
-    /// Le spezzate, una per volta a `out` finché ne vuole; dopo tanti punti le curve diventano corde.
-    fn lines(&self, k: f32, out: &mut dyn FnMut(Poly) -> bool) {
+    /// Le spezzate, una per volta a `out` finché ne vuole (e se si chiudono), fitte per un ingrandimento
+    /// `k` e una penna larga `r` per lato; dopo tanti punti le curve diventano corde.
+    fn lines(&self, k: f32, r: f32, out: &mut dyn FnMut(Vec<Knot>, bool) -> bool) {
         let mut pts = 0;
-        let mut few = |n: f32, most: f32| {
-            let n = if pts > MANY { 1.0 } else { ceil(n).clamp(1.0, most) };
-            pts += n as usize;
-            n as usize
-        };
-        let mut cur = Poly::default();
-        let mut done = |p: &mut Poly, closed: bool| {
-            let p = Poly { closed, ..core::mem::take(p) };
-            p.pts.is_empty() || out(p)
-        };
+        let mut cur: Vec<Knot> = Vec::new();
         for s in &self.0 {
-            let at = cur.pts.last().copied().unwrap_or((0.0, 0.0));
-            match *s {
-                Seg::Move(p) => {
-                    if !done(&mut cur, false) {
+            let at = cur.last().map_or((0.0, 0.0), |k| k.0);
+            let (a, b, p) = match *s {
+                Seg::Move(_) | Seg::Close => {
+                    let v = core::mem::take(&mut cur);
+                    if !v.is_empty() && !out(v, matches!(s, Seg::Close)) {
                         return;
                     }
-                    cur.pts.push(p);
-                }
-                Seg::Line(p) => cur.pts.push(p),
-                Seg::Quad(c, p) => {
-                    let d = hypot(at.0 - 2.0 * c.0 + p.0, at.1 - 2.0 * c.1 + p.1) * k;
-                    let n = few(sqrt(d * 1.5), 64.0);
-                    cur.pts.extend((1..=n).map(|i| {
-                        let t = i as f32 / n as f32;
-                        let u = 1.0 - t;
-                        let v = |a: f32, c: f32, b: f32| u * u * a + 2.0 * u * t * c + t * t * b;
-                        (v(at.0, c.0, p.0), v(at.1, c.1, p.1))
-                    }));
-                }
-                Seg::Cubic(a, b, p) => {
-                    let bend = |a: P, b: P, c: P| hypot(a.0 - 2.0 * b.0 + c.0, a.1 - 2.0 * b.1 + c.1);
-                    let d = bend(at, a, b).max(bend(a, b, p)) * k;
-                    let n = few(sqrt(d * 7.5), 96.0);
-                    cur.pts.extend((1..=n).map(|i| {
-                        let t = i as f32 / n as f32;
-                        let u = 1.0 - t;
-                        let v = |o: f32, a: f32, b: f32, p: f32| u * u * u * o + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * p;
-                        (v(at.0, a.0, b.0, p.0), v(at.1, a.1, b.1, p.1))
-                    }));
-                }
-                Seg::Close => {
-                    if !done(&mut cur, true) {
-                        return;
+                    if let Seg::Move(p) = *s {
+                        cur.push(Knot(p, (1.0, 0.0), (1.0, 0.0)));
                     }
+                    continue;
                 }
+                Seg::Line(p) => {
+                    let (go, come, _) = ways(at, at, p, p);
+                    go_on(&mut cur, p, go, come);
+                    continue;
+                }
+                Seg::Quad(c, p) => (mix(at, c, 2.0 / 3.0), mix(p, c, 2.0 / 3.0), p),
+                Seg::Cubic(a, b, p) => (a, b, p),
+            };
+            let (first, last, _) = ways(at, a, b, p);
+            let (d, e, f) = ((a.0 - at.0, a.1 - at.1), (b.0 - a.0, b.1 - a.1), (p.0 - b.0, p.1 - b.1));
+            let bend = |a: P, b: P| hypot(b.0 - a.0, b.1 - a.1);
+            let turn = |a: P, b: P| if r > 0.0 { atan2(a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1).abs() } else { 0.0 };
+            let t = turn(d, e) + turn(e, f);
+            // La corda, anche sul bordo della penna, si scosta meno di un decimo di pixel.
+            let n = sqrt((bend(d, e).max(bend(e, f)) * 9.0 + t * t * r * 1.5) * k);
+            let n = if pts > MANY { 1 } else { ceil(n).clamp(1.0, 96.0) as usize };
+            pts += n;
+            let mut go = first;
+            for i in 1..n {
+                let t = i as f32 / n as f32;
+                let u = 1.0 - t;
+                let q = |o: f32, a: f32, b: f32, p: f32| u * u * u * o + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * p;
+                let v = |d: f32, e: f32, f: f32| u * u * d + 2.0 * u * t * e + t * t * f;
+                let way = dir((0.0, 0.0), (v(d.0, e.0, f.0), v(d.1, e.1, f.1)));
+                go_on(&mut cur, (q(at.0, a.0, b.0, p.0), q(at.1, a.1, b.1, p.1)), go, way);
+                go = way;
             }
+            go_on(&mut cur, p, go, last);
         }
-        done(&mut cur, false);
+        if !cur.is_empty() {
+            out(cur, false);
+        }
     }
+}
+
+/// Vertice di una linea da tracciare: dov'è, con che direzione ci si arriva e con quale si riparte.
+#[derive(Clone, Copy)]
+struct Knot(P, P, P);
+
+/// Allunga la linea fino a `p`: riparte in direzione `go` e arriva in direzione `come`.
+fn go_on(v: &mut Vec<Knot>, p: P, go: P, come: P) {
+    let Some(l) = v.last_mut() else { return v.push(Knot(p, come, come)) };
+    let c = (p.0 - l.0.0, p.1 - l.0.1);
+    let long = c.0 * c.0 + c.1 * c.1;
+    if long == 0.0 {
+        let stay = l.1;
+        return v.push(Knot(p, stay, stay));
+    }
+    // Dove la curva torna su se stessa (cuspidi) vale la direzione della corda.
+    let fair = |d: P| {
+        let x = d.0 * c.0 + d.1 * c.1;
+        if x > 0.0 && x * x > long * 0.6 { d } else { dir((0.0, 0.0), c) }
+    };
+    l.2 = fair(go);
+    v.push(Knot(p, fair(come), fair(come)));
+}
+
+/// Direzioni con cui una curva parte da `o` e arriva in `p`, che ripete.
+fn ways(o: P, a: P, b: P, p: P) -> (P, P, P) {
+    (dir(o, if a != o { a } else if b != o { b } else { p }), dir(if b != p { b } else if a != p { a } else { o }, p), p)
+}
+
+/// Il punto a `t` fra `a` e `b`.
+fn mix(a: P, b: P, t: f32) -> P {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
 }
 
 /// Come si traccia una linea.
@@ -593,47 +622,73 @@ pub struct Pen {
 /// `k`: ingrandimento del disegno.
 pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> bool) {
     let r = pen.width / 2.0;
-    // Passo degli archi: la corda si scosta di un decimo di pixel.
-    let step = (0.9 / sqrt((r * k).max(0.01))).clamp(0.05, 1.0);
-    let mut one = |mut p: Poly| {
+    // Passo degli archi: la corda si scosta di un ventesimo di pixel.
+    let step = (0.64 / sqrt((r * k).max(0.01))).clamp(0.05, 1.0);
+    let mut one = |mut v: Vec<Knot>, closed: bool| {
         // spostare la penna non lascia segni
-        if p.pts.len() < 2 && !p.closed {
+        if v.len() < 2 && !closed {
             return true;
         }
-        p.pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5);
-        while p.closed && p.pts.len() > 1 && p.pts.first() == p.pts.last() {
-            p.pts.pop();
+        v.dedup_by(|b, a| {
+            let same = near(a.0, b.0);
+            if same {
+                a.2 = b.2;
+            }
+            same
+        });
+        if closed {
+            shut(&mut v);
         }
         let mut add = |p| _ = out(Some(p));
-        let (n, c) = (p.pts.len(), p.pts[0]);
+        let (n, Knot(c, d, _)) = (v.len(), v[0]);
         if n == 1 {
             // Un punto solo: si vede l'estremo tondo o quadrato.
             match pen.cap {
                 1 => {
                     add((c.0 + r, c.1));
-                    fan(c, r, 0.0, TAU, step / 2.0, &mut add);
+                    fan(c, r, 0.0, TAU, step, &mut add);
                 }
-                2 => [(-r, -r), (r, -r), (r, r), (-r, r)].into_iter().for_each(|d| add((c.0 + d.0, c.1 + d.1))),
+                2 => [(-r, -r), (r, -r), (r, r), (-r, r)].into_iter().for_each(|(x, y)| add((c.0 + d.0 * x - d.1 * y, c.1 + d.1 * x + d.0 * y))),
                 _ => return true,
             }
             return out(None);
         }
-        let closed = p.closed && n > 2;
         for back in [false, true] {
             let mut add = |p| _ = out(Some(p));
-            side(&p.pts, closed, r, pen, step, &mut add);
+            side(&v, closed, r, pen, step, &mut add);
             if !closed {
-                cap(p.pts[n - 2], p.pts[n - 1], r, pen.cap, step, &mut add);
+                cap(v[n - 1].0, v[n - 1].1, r, pen.cap, step, &mut add);
             }
             if (closed || back) && !out(None) {
                 return false;
             }
-            p.pts.reverse();
+            v.reverse();
+            v.iter_mut().for_each(|k| (k.1, k.2) = ((-k.2.0, -k.2.1), (-k.1.0, -k.1.1)));
         }
         true
     };
     let dashed = pen.dash.iter().any(|d| *d > 0.0) && pen.dash.iter().all(|d| *d >= 0.0);
-    path.lines(k, &mut |p| if dashed { dashes(p, pen, k, &mut one) } else { one(p) });
+    path.lines(k, r, &mut |v, closed| if dashed { dashes(v, closed, pen, k, &mut one) } else { one(v, closed) });
+}
+
+/// Lo stesso punto, a meno degli arrotondamenti.
+fn near(a: P, b: P) -> bool {
+    let e = 1e-5 + (a.0.abs() + a.1.abs()) * 5e-7;
+    (a.0 - b.0).abs() < e && (a.1 - b.1).abs() < e
+}
+
+/// L'ultimo vertice di una figura chiusa riparte verso il primo.
+fn shut(v: &mut Vec<Knot>) {
+    let mut line = true;
+    while v.len() > 1 && near(v[0].0, v[v.len() - 1].0) {
+        v[0].1 = v.pop().map_or(v[0].1, |k| k.1);
+        line = false;
+    }
+    let n = v.len() - 1;
+    if line && n > 0 {
+        let d = dir(v[n].0, v[0].0);
+        (v[n].2, v[0].1) = (d, d);
+    }
 }
 
 /// Direzione da `a` a `b`.
@@ -643,39 +698,36 @@ fn dir(a: P, b: P) -> P {
     (x / l, y / l)
 }
 
-/// Lato sinistro della spezzata, a distanza `r`, con gli angoli.
-fn side(pts: &[P], closed: bool, r: f32, pen: &Pen, step: f32, out: &mut dyn FnMut(P)) {
-    let n = pts.len();
+/// Lato sinistro della linea, a distanza `r`, con gli angoli.
+fn side(v: &[Knot], closed: bool, r: f32, pen: &Pen, step: f32, out: &mut dyn FnMut(P)) {
     let off = |p: P, d: P| (p.0 + d.1 * r, p.1 - d.0 * r);
-    let segs = if closed { n } else { n - 1 };
-    let d = |i: usize| dir(pts[i % n], pts[(i + 1) % n]);
-    let mut a = d(0);
-    out(off(pts[0], a));
-    for i in 1..=segs {
-        let p = pts[i % n];
-        if i == segs && !closed {
+    for (i, &Knot(p, a, b)) in v.iter().enumerate() {
+        let next = v.get(i + 1).or(closed.then_some(&v[0]));
+        if closed || i > 0 {
             out(off(p, a));
-            break;
         }
-        let b = d(i);
+        let Some(&Knot(q, c, _)) = next else { break };
         let (cross, dot) = (a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1);
-        out(off(p, a));
-        if cross < 0.0 {
-            // Lato interno della curva: si passa dal vertice, così non restano buchi.
-            out(p);
-        } else if dot < 0.999 {
-            // Dentro una curva spianata gli angoli sono piccoli: a punta, come se fosse liscia.
-            let miter = pen.join == 0 && (2.0 / (1.0 + dot).max(1e-6)) <= pen.miter * pen.miter;
-            if miter || (dot > 0.9 && pen.join != 1) {
-                let q = r / (1.0 + dot);
-                out((p.0 + (a.1 + b.1) * q, p.1 - (a.0 + b.0) * q));
-            } else if pen.join == 1 {
-                let t0 = atan2(-a.0, a.1);
-                fan(p, r, t0, atan2(cross, dot), step, out);
+        if a != b && (closed || i > 0) {
+            if cross < 0.0 {
+                // Lato interno dell'angolo: si passa dal vertice, così non restano buchi.
+                out(p);
+            } else if dot < 0.999 {
+                if pen.join == 0 && 2.0 / (1.0 + dot).max(1e-6) <= pen.miter * pen.miter {
+                    let q = r / (1.0 + dot);
+                    out((p.0 + (a.1 + b.1) * q, p.1 - (a.0 + b.0) * q));
+                } else if pen.join == 1 {
+                    fan(p, r, atan2(-a.0, a.1), atan2(cross, dot), step, out);
+                }
             }
         }
         out(off(p, b));
-        a = b;
+        // Una curva più stretta della penna, dal lato interno, tornerebbe indietro: si segue la corda.
+        let (x, y) = (q.0 - p.0, q.1 - p.1);
+        if x * (x + (c.1 - b.1) * r) + y * (y - (c.0 - b.0) * r) < 0.0 {
+            let d = dir(p, q);
+            [p, off(p, d), off(q, d), q].into_iter().for_each(&mut *out);
+        }
     }
 }
 
@@ -688,9 +740,8 @@ fn fan(c: P, r: f32, t0: f32, dt: f32, step: f32, out: &mut dyn FnMut(P)) {
     }
 }
 
-/// Estremo di una linea che arriva in `p` da `from`.
-fn cap(from: P, p: P, r: f32, kind: u8, step: f32, out: &mut dyn FnMut(P)) {
-    let d = dir(from, p);
+/// Estremo di una linea che arriva in `p` con direzione `d`.
+fn cap(p: P, d: P, r: f32, kind: u8, step: f32, out: &mut dyn FnMut(P)) {
     match kind {
         1 => fan(p, r, atan2(-d.0, d.1), PI, step, out),
         2 => {
@@ -702,15 +753,18 @@ fn cap(from: P, p: P, r: f32, kind: u8, step: f32, out: &mut dyn FnMut(P)) {
 }
 
 /// Dà a `out` i tratti pieni di una linea tratteggiata; falso se si è fermato lui.
-fn dashes(p: Poly, pen: &Pen, k: f32, out: &mut dyn FnMut(Poly) -> bool) -> bool {
+fn dashes(mut v: Vec<Knot>, closed: bool, pen: &Pen, k: f32, out: &mut dyn FnMut(Vec<Knot>, bool) -> bool) -> bool {
+    // Lunghezza dell'arco: la corda, più quanto dicono le direzioni ai capi.
+    let long = |a: &Knot, b: &Knot| hypot(b.0.0 - a.0.0, b.0.1 - a.0.1) * (13.0 - a.2.0 * b.1.0 - a.2.1 * b.1.1) / 12.0;
     let (m, total) = (pen.dash.len(), pen.dash.iter().sum::<f32>() * if pen.dash.len() % 2 == 1 { 2.0 } else { 1.0 });
+    let whole: f32 = v.windows(2).map(|w| long(&w[0], &w[1])).sum();
     // Tratti più fitti del pixel (o migliaia): la linea si vede intera.
-    if total * k < 0.3 || p.len() / total * m as f32 > 40_000.0 {
-        return out(p);
+    if total * k < 0.3 || whole / total * m as f32 > 40_000.0 {
+        return out(v, closed);
     }
-    let mut pts = p.pts;
-    if p.closed {
-        pts.extend(pts.first().copied());
+    if closed {
+        let (a, b) = (v[0].0, v[v.len() - 1].0);
+        go_on(&mut v, a, dir(b, a), dir(b, a));
     }
     let mut at = pen.dash_at - crate::math::floor(pen.dash_at / total) * total;
     if !(0.0..=total).contains(&at) {
@@ -722,30 +776,30 @@ fn dashes(p: Poly, pen: &Pen, k: f32, out: &mut dyn FnMut(Poly) -> bool) -> bool
         i += 1;
     }
     let mut left = pen.dash[i % m] - at;
-    let mut cur = Poly { pts: alloc::vec![pts[0]], closed: false };
-    for w in pts.windows(2) {
-        let (a, l) = (w[0], hypot(w[1].0 - w[0].0, w[1].1 - w[0].1));
-        let d = dir(w[0], w[1]);
+    let mut cur = alloc::vec![v[0]];
+    for w in v.windows(2) {
+        let l = long(&w[0], &w[1]);
         let mut done = 0.0;
         while l - done > left {
             done += left;
-            let q = (a.0 + d.0 * done, a.1 + d.1 * done);
+            let d = dir((0.0, 0.0), mix(w[0].2, w[1].1, done / l));
+            let q = Knot(mix(w[0].0, w[1].0, done / l), d, d);
             if i % 2 == 0 {
-                cur.pts.push(q);
-                if !out(core::mem::take(&mut cur)) {
+                cur.push(q);
+                if !out(core::mem::take(&mut cur), false) {
                     return false;
                 }
             }
-            cur.pts = alloc::vec![q];
+            cur = alloc::vec![q];
             i += 1;
             left = pen.dash[i % m];
         }
         left -= l - done;
         if i % 2 == 0 {
-            cur.pts.push(w[1]);
+            cur.push(w[1]);
         }
     }
-    i % 2 != 0 || cur.pts.len() < 2 || out(cur)
+    i % 2 != 0 || cur.len() < 2 || out(cur, false)
 }
 
 #[cfg(test)]

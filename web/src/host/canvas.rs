@@ -1142,10 +1142,17 @@ fn write(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let w = l.width.min(most as f32);
     let from = x - w * l.anchor as f32 / 2.0;
     let r = l.size + if strokes { juts(&pen, &ID)[0] } else { 0.0 };
-    let area = [from - r, y + l.base - r - l.size / 2.0, from + w + r, y + l.base + r];
+    // la riga delle scritte dritte sta su un pixel intero, così le lettere escono nitide
+    let y = match m {
+        _ if l.size * scale_of(&m) > 256.0 => y + l.base,
+        [_, 0.0, 0.0, d, _, f] if d != 0.0 => (floor(d * (y + l.base) + f + 0.5) - f) / d,
+        [0.0, _, c, 0.0, e, _] if c != 0.0 => (floor(c * (y + l.base) + e + 0.5) - e) / c,
+        _ => y + l.base,
+    };
+    let area = [from - r, y - r - l.size / 2.0, from + w + r, y + r];
     let ink = Ink { fill, even: false, stroke, pen, stroke_first: false, fixed: false };
     let one = Vec::new;
-    let run = Run { text: l.text, x: alloc::vec![x], y: alloc::vec![y + l.base], dx: one(), dy: one(), turn: one(), face: l.face, size: l.size, gap: l.gap, anchor: l.anchor, base: 0, ink, under: false, along: None };
+    let run = Run { text: l.text, x: alloc::vec![x], y: alloc::vec![y], dx: one(), dy: one(), turn: one(), face: l.face, size: l.size, gap: l.gap, anchor: l.anchor, base: 0, ink, under: false, along: None };
     let line = Text { m: ID, runs: alloc::vec![run], length: (w < l.width).then_some((w, true)), area };
     it.ink(n, c, turned(area, &m), &mut |s, x, y| text(s, &moved(&m, x, y), &line));
     Ok(Value::Undef)
