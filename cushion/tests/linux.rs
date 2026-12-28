@@ -35,6 +35,46 @@ fn binder() {
     assert_eq!((d.out.as_str(), d.code), ("codice 42 da figlio: ciao\nrisposta eccomi\ndal descrittore passato\n", 0), "{} {}", d.err, d.missing);
 }
 
+/// Programmi veri di un'immagine Android (LineageOS di Waydroid), col nostro binder e le nostre proprietà, fino a un
+/// programmino Java su ART (`tests/android/`). `ANDROID` è la cartella dove è stata estratta `system.img`; serve una macchina
+/// da buttare: crea `/system`, `/apex`, `/linkerconfig` e `/dev/__properties__`.
+#[test]
+#[ignore]
+fn android() {
+    let root = std::env::var("ANDROID").expect("ANDROID");
+    for (from, to) in [("system", "/system"), ("system/apex", "/apex")] {
+        let _ = std::os::unix::fs::symlink(format!("{root}/{from}"), to);
+    }
+    std::env::set_var("ADMIN", "1");
+    std::env::set_var("LIMITE", "20");
+    let prop = std::fs::read_to_string("/system/build.prop").unwrap();
+    std::fs::write("/dev/__properties__", haiku_cushion::android::properties(&[&prop])).unwrap();
+    // Al posto di `linkerconfig`, che vuole anche `apexd`: uno spazio di nomi con tutte le librerie, e due che vi rimandano.
+    let libs: Vec<String> = std::fs::read_dir("/apex").unwrap().map(|d| d.unwrap().path().join("lib64")).filter(|d| d.is_dir()).map(|d| d.to_str().unwrap().into()).collect();
+    let mut ld = format!("dir.all = {root}\ndir.all = /system\ndir.all = /apex\n[all]\nadditional.namespaces = system,com_android_art\nnamespace.default.visible = true\nnamespace.default.search.paths = /system/lib64:{root}/system/lib64:{}\n", libs.join(":"));
+    for n in ["system", "com_android_art"] {
+        ld += &format!("namespace.{n}.visible = true\nnamespace.{n}.links = default\nnamespace.{n}.link.default.allow_all_shared_libs = true\n");
+    }
+    std::fs::create_dir_all("/linkerconfig").unwrap();
+    std::fs::write("/linkerconfig/ld.config.txt", ld).unwrap();
+    let sh = |c: &str| {
+        let d = run(&mut Real::new(), "/tmp", &[SH, "-c", c], "", None, |_| {});
+        println!("{c}\n{}{}", d.out, d.err);
+        d.out
+    };
+    assert_eq!(sh("/system/bin/getprop ro.build.version.sdk"), "33\n");
+    // `servicemanager` non finisce mai: lo chiude il limite di tempo.
+    assert!(sh("/system/bin/servicemanager & sleep 2; /system/bin/service check manager; kill $!").contains("found"));
+    let java = format!(
+        "while read -r e n v; do [ \"$e\" = export ] && export \"$n=$v\"; done < /system/../init.environ.rc
+        /apex/com.android.sdkext/bin/derive_classpath /tmp/classpath && while read -r e n v; do export \"$n=$v\"; done < /tmp/classpath
+        export ANDROID_DATA=/tmp/android-data; mkdir -p $ANDROID_DATA
+        /apex/com.android.art/bin/dalvikvm64 -cp {}/tests/android/ciao.jar Ciao",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    assert_eq!(sh(&java.replace("/system/../init.environ.rc", &format!("{root}/init.environ.rc"))), "Ciao da Java su Android, somma 5050\n");
+}
+
 #[test]
 fn comandi() {
     for c in ["echo ciao", "ls -s sub", "ls -R", "cat a.txt sub/b.txt", "sort a.txt", "sort -u -r a.txt", "uniq -c a.txt", "wc a.txt", "head -2 a.txt", "tail -1 a.txt", "cut -c1-2 a.txt", "grep -n mela a.txt", "grep -r due sub", "find . -name b*", "sed s/mela/kiwi/ a.txt", "awk {print$1,length($1)} a.txt", "od -c a.txt", "md5sum a.txt", "sha256sum a.txt", "stat -c %s,%F,%a a.txt", "seq 1 5", "expr 6 * 7", "date -u -d @0", "uname -s", "id -u", "pwd", "basename /a/b", "ls nonce", "cat nonce", "false", "true", "sleep 0.05", "readlink -f sub/../a.txt", "du -b a.txt", "tr -d e", "tac a.txt", "nl a.txt", "base64 a.txt", "diff a.txt sub/b.txt", "cmp a.txt a.txt", "factor 1234567", "xargs echo", "bc"] {

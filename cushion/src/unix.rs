@@ -168,6 +168,9 @@ impl Session {
                     self.way.enter(pid, s2, x);
                 } else if s == dbus::PATH && self.screen.size.0 > 0 {
                     self.bus.enter(self.tasks[t].pid, s2, x);
+                } else if s == "/dev/socket/logdw" {
+                    self.open_of(t, a[0])?.borrow_mut().obj = Obj::Log;
+                    return Ok(0);
                 } else if s == pulse::PATH {
                     self.pulse.enter(s2, x);
                 } else {

@@ -206,13 +206,13 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
 
 /// Tabelle dei processi grandi (la scrivania fuori dal kernel, un driver isolato): PML4, PDPT, PD e
 /// quattro PT per le finestre a pagine da 4 KB.
-static mut GRANDI: [[Table; 7]; 3] = [const { [EMPTY; 7] }; 3];
+static mut GRANDI: [[Table; 7]; 4] = [const { [EMPTY; 7] }; 4];
 /// PDPT e PD degli ultimi 2 GB di un processo grande (PML4[511], PDPT[510]).
 static mut ALTE: [[Table; 2]; 2] = [const { [EMPTY; 2] }; 2];
 /// Byte che le finestre a 4 KB di un processo grande possono coprire in tutto.
 pub const FINESTRE: usize = 4 * 512 * 4096;
 
-/// Spazio del processo grande `quale` (0 scrivania, 1 driver, 2 IA), entro 1 GB da `USER_BASE`. `parti`:
+/// Spazio del processo grande `quale` (0 scrivania, 1 driver, 2 IA, 3 macchina virtuale), entro 1 GB da `USER_BASE`. `parti`:
 /// (scostamento, fisico, byte, scrivibile) a pagine da 2 MB; le scrivibili non si eseguono.
 /// `registri`: (fisico, byte) dei registri di una scheda, a pagine da 4 KB senza cache, in fila da
 /// `registri_a`.
