@@ -112,6 +112,8 @@ struct Tile {
 
 #[derive(Default)]
 struct App {
+    /// Restano miniature da disegnare.
+    more: bool,
     doc: Option<Doc>,
     /// Le pagine dette al sistema.
     told: usize,
@@ -919,6 +921,7 @@ impl App {
     /// Le pagine in vista (e le miniature) nella bitmap, trasparente dove c'è la finestra.
     fn compose(&mut self, px: &mut [u32]) {
         px.fill(0);
+        self.more = false;
         let (w, h) = self.area;
         if self.doc.is_none() {
             return;
@@ -965,11 +968,17 @@ impl App {
 
     fn compose_thumbs(&mut self, px: &mut [u32]) {
         let (w, h) = self.area;
+        // Una miniatura nuova per giro: con le scansioni ognuna costa, e la finestra non deve fermarsi.
+        let mut made = false;
         let mut y = 8 - self.side_off;
         for p in 0..self.pages() {
             let th = self.thumb_h(p);
             if y + th > 0 && y < h {
-                if !self.thumbs.contains_key(&p) {
+                if !self.thumbs.contains_key(&p) && made {
+                    self.more = true;
+                    blit(px, (w, h), 0, &alloc::vec![0xFFFF_FFFF; (THUMB * th) as usize], (THUMB, th), ((SIDE - THUMB) / 2, y));
+                } else if !self.thumbs.contains_key(&p) {
+                    made = true;
                     if self.thumbs.len() >= 80 {
                         self.thumbs.clear();
                     }
@@ -1257,7 +1266,19 @@ extern "C" fn vai() -> ! {
     let mut a = App::default();
     let mut surf = [Vec::<u32>::new(), Vec::new()];
     let (mut back, mut dirty) = (0, true);
+    let mut handled = 0;
     loop {
+        // Prima si prendono i tasti in coda (al più 8) e poi si disegna una volta sola: su una
+        // macchina lenta ridimensionare e scorrere restano pronti.
+        if let Some(k) = if handled < 8 { next_key(&mut out.reply) } else { None } {
+            if k & CLICK != 0 && k & K_SYS == 0 {
+                a.click(out, ((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            } else {
+                a.key(out, k);
+            }
+            (handled, dirty) = (handled + 1, true);
+            continue;
+        }
         // Il sistema deve sapere quante pagine sono, per la stampa.
         if a.told != a.pages() {
             a.told = a.pages();
@@ -1290,18 +1311,13 @@ extern "C" fn vai() -> ! {
             d.req16(15, 0, b"", 0, &[], &mut out.reply);
             d.file_wait(&mut out.reply);
         }
-        let Some(k) = next_key(&mut out.reply) else {
+        if handled == 0 {
             let before = a.hits.len();
-            dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages());
+            dirty = a.scan() && (a.hits.len() != before || a.next >= a.pages()) || a.more;
             call(&IDLE, &mut out.reply);
-            continue;
-        };
-        if k & CLICK != 0 && k & K_SYS == 0 {
-            a.click(out, ((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
         } else {
-            a.key(out, k);
+            (handled, dirty) = (0, false);
         }
-        dirty = true;
     }
 }
 
