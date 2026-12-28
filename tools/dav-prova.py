@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Server CalDAV/CardDAV finto per le prove (utente «prova», password «pw»), solo in locale.
-Uso: dav-prova.py [porta]; scrive la porta su stdout. Dati inventati, in memoria."""
-import base64, hashlib, re, sys
+"""Server CalDAV/CardDAV finto per le prove (utente «prova» o «prova@esempio.it», password «pw»), solo in locale.
+Uso: dav-prova.py [porta] [--tls cert chiave]; scrive la porta su stdout. Dati inventati, in memoria."""
+import base64, hashlib, re, ssl, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a1\r\nFN:Ada Prova\r\nTEL:+39 333 0000001\r\nEND:VCARD\r\n"
@@ -28,7 +28,8 @@ class H(BaseHTTPRequestHandler):
     def corpo(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
     def entra(self):
-        if self.headers.get("Authorization") == "Basic " + base64.b64encode(b"prova:pw").decode(): return True
+        chi = (b"prova:pw", b"prova@esempio.it:pw")
+        if self.headers.get("Authorization") in ["Basic " + base64.b64encode(c).decode() for c in chi]: return True
         self.corpo(); self.manda(401, WWW_Authenticate='Basic realm="prova"'); return False
     def multi(self, r):
         self.manda(207, '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav">' + "".join(r) + "</d:multistatus>", Content_Type="application/xml")
@@ -65,6 +66,13 @@ class H(BaseHTTPRequestHandler):
         del FILE[self.path]
         self.manda(204)
 
-s = HTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 0), H)
+arg = sys.argv[1:]
+s = HTTPServer(("127.0.0.1", int(arg[0]) if arg else 0), H)
+if "--tls" in arg:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*arg[arg.index("--tls") + 1:][:2])
+    s.socket = ctx.wrap_socket(s.socket, server_side=True)
 print(s.server_port, flush=True)
+if "--log" in arg:
+    H.log_message = lambda self, f, *a: print(self.command, self.path, a[1] if len(a) > 1 else "", flush=True)
 s.serve_forever()

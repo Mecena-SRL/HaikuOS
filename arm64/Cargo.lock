@@ -372,6 +372,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "haiku-sistema",
  "web",
 ]
 
@@ -422,6 +423,7 @@ version = "0.2.0"
 dependencies = [
  "haiku-caps",
  "haiku-office",
+ "haiku-sistema",
  "hdraw",
 ]
 
@@ -451,6 +453,7 @@ dependencies = [
  "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
+ "haiku-ia",
  "haiku-md",
  "haiku-messaggi",
  "haiku-office",
@@ -472,6 +475,7 @@ dependencies = [
  "haudio",
  "hdraw",
  "hvideo",
+ "libm",
  "prisma",
  "sha2 0.10.9",
  "suite",
@@ -533,6 +537,14 @@ dependencies = [
 [[package]]
 name = "haiku-hid"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ia"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "libm",
+]
 
 [[package]]
 name = "haiku-md"
@@ -657,6 +669,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-sistema"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-strumenti"
 version = "0.1.0"
 dependencies = [
@@ -715,6 +731,9 @@ version = "0.1.0"
 [[package]]
 name = "haiku-voce"
 version = "0.1.0"
+dependencies = [
+ "haiku-sistema",
+]
 
 [[package]]
 name = "haiku-wg"
