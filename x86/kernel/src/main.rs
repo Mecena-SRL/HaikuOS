@@ -35,6 +35,7 @@ mod desk;
 #[cfg(feature = "scrivania-fuori")]
 mod scrivania;
 mod driver;
+mod ia;
 mod processo;
 mod kfs;
 mod idt;

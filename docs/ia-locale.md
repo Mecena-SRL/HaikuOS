@@ -125,6 +125,14 @@ virgola mobile dà le stesse uscite di onnxruntime (coseno 1,000). Su 60 persone
 riconosciute 87%, persone diverse scambiate 0,4%; ~85 ms a volto su un core del server. Il rilevatore di Prisma, a 3
 conferme, ne trova 159 su 240. Il file del modello non è ancora nella ISO.
 
+**Dentro il sistema.** Nel Terminale, `ia <domanda>`. Il motore è `apps/ia`, un programma in un processo suo (ring 3)
+che vede solo il modello e la sua memoria; il kernel (`x86/kernel/src/ia.rs`) legge `/sistema/ia/motore` e
+`/sistema/ia/modello.gguf` da Kintsugi alla prima domanda, in pagine prese in prestito dalla memoria unificata, e lo chiama
+un passo (un token) alla volta: tra un passo e l'altro la scrivania risponde. Prova: `x86/scripts/test-ia.sh modello.gguf`
+(in QEMU senza KVM la risposta dello 0.8B arriva dopo circa un quarto d'ora). Limiti di oggi: un core solo, contesto 4096,
+circa 1 GB di RAM preso finché il sistema è acceso, i due file non sono ancora nella ISO né nel disco installato
+(arrivano coi file separati dal kernel).
+
 ## Fonti
 
 1. <https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models>

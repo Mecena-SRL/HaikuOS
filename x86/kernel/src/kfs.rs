@@ -1547,6 +1547,11 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
     })?
 }
 
+/// Un file di sistema (`/sistema/…`), in sola lettura: la maniglia vale per `SERVIZIO`. Le app non ci arrivano.
+pub fn sistema_apri(path: &str) -> Option<u64> {
+    files(|f, p, ds| f.open(p, ds, path, Mode::Read).ok().map(|h| h as u64))?
+}
+
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
     let (dir, name) = match name.rsplit_once('/') {
