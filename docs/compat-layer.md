@@ -541,10 +541,10 @@ kernel e in una sandbox: BIOS, DOS, VGA, tastiera, Sound Blaster e AdLib; poi Wi
 Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno nel layer Windows (§0.1).
 
 - **Fatto:** il PC col DOS (`apps/dos`): `.COM` e `.EXE`, memoria, file, BIOS video e tastiera, mouse, orologio, VGA
-  (testo, 13h e «mode X», 16 colori). Provato con programmi nostri (`cd apps/dos && cargo test --release`).
+  (testo, 13h e «mode X», 16 colori), Sound Blaster col DMA, AdLib e altoparlante. Provato con programmi nostri (`cd apps/dos && cargo test --release`).
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
-- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; suono, XMS/EMS, DPMI, EXEC, la finestra nel sistema.
+- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
 
 ## 1. Proposta raccomandata
 

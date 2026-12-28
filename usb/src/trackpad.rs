@@ -6,6 +6,10 @@
 pub const BUF: usize = 512;
 const FINGER: usize = 28;
 pub const PIZZICO: u8 = 8;
+/// Tre dita che scorrono, una volta per gesto: in su (tutte le finestre), a sinistra o a destra (tavoli).
+pub const SU: u8 = 16;
+pub const SINISTRA: u8 = 32;
+pub const DESTRA: u8 = 64;
 
 #[derive(Default)]
 pub struct Pad {
@@ -22,6 +26,8 @@ pub struct Pad {
     moved: i32,
     most: usize,
     clicked: bool,
+    /// Strada fatta con tre dita, e se il gesto è già scattato.
+    swipe: (i32, i32, bool),
 }
 
 /// Il trackpad del prodotto Apple `product`: MacBook Pro Retina del 2012-2013 (10,x e 11,x).
@@ -63,6 +69,7 @@ impl Pad {
         if n > 0 {
             if self.most == 0 {
                 (self.start, self.moved, self.clicked, self.rest) = (now, 0, false, (0, 0, 0, 0));
+                self.swipe = (0, 0, false);
             }
             self.most = self.most.max(n);
             self.clicked |= press;
@@ -80,7 +87,15 @@ impl Pad {
                     if b[3] != 0 {
                         b[0] = PIZZICO;
                     }
-                } else if n >= 2 && !press {
+                } else if n >= 3 && !press {
+                    let (sx, sy, fatto) = &mut self.swipe;
+                    (*sx, *sy) = (*sx + dx, *sy + dy);
+                    if !*fatto && sx.abs().max(sy.abs()) > 800 {
+                        *fatto = true;
+                        // Come sul Mac: le dita a sinistra portano al tavolo di destra. `dy` cresce verso il basso.
+                        b[0] = if sx.abs() > sy.abs() { if *sx < 0 { DESTRA } else { SINISTRA } } else if *sy < 0 { SU } else { 0 };
+                    }
+                } else if n == 2 && !press {
                     // Scorrimento «naturale» come sul Mac: il contenuto segue le dita.
                     self.rest.2 += dy;
                     b[3] = (self.rest.2 / 250).clamp(-8, 7) as i8 as u8;
