@@ -743,6 +743,7 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 2026-12-28 Giochi di Studio come app: `pkg::Package::gioco` (.hpk di soli dati), `Studio::export/installato`, `iso::Pacco::gioco`.
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
