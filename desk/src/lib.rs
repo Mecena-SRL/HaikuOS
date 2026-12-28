@@ -24,6 +24,7 @@ pub mod porte;
 pub mod vt;
 pub mod net;
 pub mod officina;
+pub mod oggetti;
 pub mod pacchetti;
 pub mod paint;
 pub mod perms;
