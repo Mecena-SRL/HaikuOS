@@ -865,10 +865,11 @@ w! {
         })
     }
     fn FindWindowW(class: *const u16, name: *const u16) -> Hwnd { FindWindowExW(0, 0, class, name) }
-    fn FindWindowA(class: *const u8, name: *const u8) -> Hwnd {
+    fn FindWindowExA(p: Hwnd, after: Hwnd, class: *const u8, name: *const u8) -> Hwnd {
         let (c, n) = (wide_ptr(class), wide_ptr(name));
-        FindWindowW(if class.is_null() { core::ptr::null() } else { c.as_ptr() }, if name.is_null() { core::ptr::null() } else { n.as_ptr() })
+        FindWindowExW(p, after, if class.is_null() { core::ptr::null() } else { c.as_ptr() }, if name.is_null() { core::ptr::null() } else { n.as_ptr() })
     }
+    fn FindWindowA(class: *const u8, name: *const u8) -> Hwnd { FindWindowExA(0, 0, class, name) }
     fn WindowFromPoint(p: u64) -> Hwnd { let (x, y) = (p as i32, (p >> 32) as i32); st(|s| s.tops.iter().copied().find(|&t| visible(s, t) && s.wnds.get(t).is_some_and(|w| w.r.has(x, y))).map_or(0, |t| child_at(s, t, x, y))) }
     fn ChildWindowFromPoint(h: Hwnd, p: u64) -> Hwnd { ChildWindowFromPointEx(h, p, 0) }
     fn ChildWindowFromPointEx(h: Hwnd, p: u64, f: u32) -> Hwnd {
