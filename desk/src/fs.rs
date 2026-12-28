@@ -53,6 +53,21 @@ pub enum Kind {
     App(u8),
 }
 
+/// Quanto si legge da un volume senza far aspettare (un giro).
+pub(crate) const SUBITO: u64 = 1 << 20;
+
+/// La coda delle copie da un volume, e i conti per dire a che punto è.
+#[derive(Default)]
+pub struct Arrivi {
+    pub fila: alloc::collections::VecDeque<Id>,
+    pub quanti: usize,
+    pub byte: u64,
+    pub fatti: u64,
+    spesi: u64,
+    /// Quelli che escono da un archivio: il pezzo e la sua ricetta.
+    pub zip: BTreeMap<Id, (crate::archivi::Pezzo, Option<String>)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Node {
     pub name: String,
@@ -160,6 +175,8 @@ pub struct Fs {
     remote: BTreeMap<Id, u64>,
     /// Legge dal volume il contenuto di un file (lo mette il kernel).
     pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
+    /// Le copie che stanno ancora arrivando dal volume: il file c'è già, il contenuto un pezzo per giro.
+    pub arrivi: Arrivi,
     /// Copie già fatte in Download dei file del volume: (file, copia).
     copies: BTreeMap<Id, Id>,
 }
@@ -252,7 +269,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, copies: BTreeMap::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, arrivi: Arrivi::default(), copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -466,6 +483,72 @@ impl Fs {
         let c = self.copy_to(id, self.downloads, now)?;
         self.copies.insert(id, c);
         Ok(c)
+    }
+
+    /// Un file che uscirà da un archivio: c'è già, vuoto.
+    pub(crate) fn in_coda(&mut self, dir: Id, name: &str, p: crate::archivi::Pezzo, ricetta: Option<String>, mtime: u32) {
+        let size = p.size as u64;
+        let id = self.add(dir, name, Kind::Doc, size, mtime);
+        self.arrivi.zip.insert(id, (p, ricetta));
+        self.arrivi.fila.push_back(id);
+        (self.arrivi.quanti, self.arrivi.byte) = (self.arrivi.quanti + 1, self.arrivi.byte + size);
+    }
+
+    /// Porta il contenuto di un file ancora in viaggio. Se non si legge, il file a metà sparisce.
+    pub fn arriva(&mut self, id: Id) -> Result<(), &'static str> {
+        let Some(k) = self.arrivi.fila.iter().position(|&a| a == id) else { return Ok(()) };
+        self.arrivi.fila.remove(k);
+        let zip = self.arrivi.zip.remove(&id);
+        let Some(n) = self.get(id) else { return Ok(()) };
+        let (dir, name, size, mtime) = (n.parent, n.name.clone(), n.size, n.mtime);
+        self.arrivi.fatti += size;
+        // Annullata: è nel Cestino.
+        if self.is_within(id, self.trash) {
+            self.remove(id);
+            return Ok(());
+        }
+        let tmp = match zip {
+            Some((p, r)) => crate::archivi::scrivi(self, dir, &name, &p, r.as_deref(), mtime).ok_or("Una voce dell'archivio è rovinata"),
+            None => {
+                let h = self.remote.get(&id).copied();
+                let dati = self.fetch.zip(h).ok_or("Il volume non si legge").and_then(|(f, h)| f(h));
+                dati.map(|d| crate::importa::add_file(self, dir, &name, d, mtime))
+            }
+        };
+        let tmp = tmp.inspect_err(|_| self.remove(id))?;
+        let size = self.node(tmp).size;
+        let kind = core::mem::replace(&mut self.node_mut(tmp).kind, Kind::Doc);
+        let n = self.node_mut(id);
+        (n.kind, n.size) = (kind, size);
+        if let Some(m) = self.meta.remove(&tmp) {
+            self.meta.insert(id, m);
+        }
+        self.remove(tmp);
+        self.remote.remove(&id);
+        Ok(())
+    }
+
+    /// Un giro di copie: almeno un file, poi fino a `SUBITO` byte. Torna l'ultimo errore.
+    pub fn arrivi_passo(&mut self) -> Option<&'static str> {
+        let (mut preso, mut errore) = (0, None);
+        while let Some(&id) = self.arrivi.fila.front().filter(|_| preso < SUBITO) {
+            preso += self.get(id).map_or(0, |n| n.size) + 1;
+            errore = self.arriva(id).err().or(errore);
+        }
+        self.arrivi.spesi = 0;
+        if self.arrivi.fila.is_empty() {
+            self.arrivi = Arrivi::default();
+        }
+        errore
+    }
+
+    /// Ferma le copie: ciò che non è arrivato sparisce, il resto rimane.
+    pub fn arrivi_ferma(&mut self) {
+        for id in core::mem::take(&mut self.arrivi).fila {
+            if self.exists(id) {
+                self.remove(id);
+            }
+        }
     }
 
     fn add_raw(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
@@ -829,6 +912,8 @@ impl Fs {
         self.seals.retain(|s| s.0 != id);
         self.volumes.retain(|&v| v != id);
         self.remote.remove(&id);
+        self.arrivi.fila.retain(|&a| a != id);
+        self.arrivi.zip.remove(&id);
         self.copies.retain(|&a, &mut b| a != id && b != id);
         self.gen += 1;
     }
@@ -882,6 +967,9 @@ impl Fs {
         if self.sigillata(id) {
             return Err("I file di sistema non si copiano"); // qui c'è solo l'elenco, non i byte
         }
+        if self.arrivi.zip.contains_key(&id) {
+            self.arriva(id)?; // copiato mentre esce dall'archivio: prima esce
+        }
         let mut src = self.node(id).clone();
         match crate::pacchetti::byte(self, id) {
             Some(b) if !matches!(src.kind, Kind::Audio { .. }) => src.kind = Kind::Office(b.into_owned()), // un'app installata sta solo su disco
@@ -890,7 +978,14 @@ impl Fs {
         }
         let n = self.free_name(dir, &src.name);
         if let Some(&h) = self.remote.get(&id) {
-            // Il contenuto arriva ora dal volume.
+            // Il poco arriva subito; il resto dopo, così la scrivania non si ferma e si vede a che punto è.
+            if !self.arrivi.fila.is_empty() || self.arrivi.spesi + src.size > SUBITO {
+                let new = self.add_remote(dir, &n, Some(h), src.size, src.mtime);
+                self.arrivi.fila.push_back(new);
+                (self.arrivi.quanti, self.arrivi.byte) = (self.arrivi.quanti + 1, self.arrivi.byte + src.size);
+                return Ok(new);
+            }
+            self.arrivi.spesi += src.size;
             let data = self.fetch.ok_or("Il volume non si legge")?(h)?;
             return Ok(crate::importa::add_file(self, dir, &n, data, src.mtime));
         }

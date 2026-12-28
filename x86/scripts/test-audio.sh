@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Il suono nel kernel, in QEMU: Intel HDA, AC97, nessuna scheda, la cuffia USB di QEMU (USB Audio 1) e
+# Il suono nel kernel, in QEMU: Intel HDA, AC97, virtio, nessuna scheda, la cuffia USB di QEMU (USB Audio 1) e
 # un'interfaccia da studio finta (USB Audio 2 col suo orologio, e MIDI: `usb-finta.py`), che si collega a
 # scrivania aperta e poi si stacca. Quando arriva una scheda, ogni
 # porta passa la prova dei driver, poi due secondi di nota a 1 kHz che finisce in un file WAV: qui si
@@ -20,6 +20,7 @@ one() { # nome, dispositivi
 one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micro,audiodev=muta &
 one ac97 -device AC97,audiodev=snd0 -device AC97,audiodev=muta &
 wait # poche insieme: se l'emulatore resta indietro, la frequenza misurata è sbagliata
+one virtio -device virtio-sound-pci,audiodev=snd0 -device virtio-sound-pci,audiodev=muta & # macchine virtuali
 one niente -device ES1370,audiodev=muta & # senza driver: il motore non parte, il registro ne dice il nome
 one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
 # Chi calcola il suono da sé (Diapason) lo fa su un altro core, e il ciclo principale può anche fermarsi.
@@ -71,9 +72,9 @@ print(f"pianoforte: {hz / p:.0f} Hz")
 sys.exit(not (int(n) >= 3 and float(ms) < 40 and abs(hz / p - 440) < 6))
 P
 grep -qaF "[usb] staccato" build/audio-studio.log || { echo "[ERRORE] staccata a macchina accesa"; bad=1; }
-for n in hda ac97 usb studio; do
+for n in hda ac97 virtio usb studio; do
   echo "== $n"; grep -a "audio" build/audio-$n.log | tr -d '\r'
-  # La prima AC97 ha un ingresso che in QEMU non parte mai (file WAV): lì i due errori sono giusti.
+  # La prima AC97 e la prima virtio hanno un ingresso che in QEMU non parte mai (file WAV): lì i due errori sono giusti.
   grep -a "\[ERRORE\] audio\|PANIC" build/audio-$n.log | grep -qv "porta 1: .*scheda ferma\|registrati 0 " && bad=1
   [ $n = usb ] || grep -qa "\[ok\] audio .*registrati" build/audio-$n.log || bad=1
   grep -qa "\[ok\] audio .*suonati" build/audio-$n.log || bad=1

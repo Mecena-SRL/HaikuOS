@@ -1,24 +1,27 @@
-//! Dalla scena ai pixel premoltiplicati, a qualunque misura.
+//! Dalla scena ai pixel premoltiplicati, a qualunque misura. Ogni pezzo chiede memoria e pixel al contatore del foglio:
+//! quando finiscono, il resto non si disegna.
 
-use super::path::{stroke, Path, Poly, P};
+use super::path::{rect, stroke, Path, Poly, P};
 use super::{bounds, fx, turned, Group, Ink, Node, Paint, Run, Svg, Text};
 use crate::image::Pic;
 use crate::font::Glyph;
 use crate::math::{atan2, ceil, floor, hypot, sincos};
-use crate::raster::{blend, invert, mul, over, premul, resize, scale, scale_of, Ramp, Raster, Sampler, ID, M};
-use alloc::vec;
+use crate::mem::Meter;
+use crate::raster::{blend, invert, mul, over, premul, put, scale, scale_of, Ramp, Raster, Sampler, ID, M};
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 /// Foglio largo `w` e alto `h`.
-struct Sheet {
+struct Sheet<'a> {
     px: Vec<u32>,
     w: i32,
     h: i32,
+    k: &'a Meter,
 }
 
-impl Sheet {
-    fn new(w: i32, h: i32) -> Sheet {
-        Sheet { px: vec![0; (w.max(0) * h.max(0)) as usize], w, h }
+impl<'a> Sheet<'a> {
+    fn new(w: i32, h: i32, k: &'a Meter) -> Option<Sheet<'a>> {
+        Some(Sheet { px: k.sheet(w, h)?, w, h, k })
     }
 
     fn row(&mut self, y: i32) -> &mut [u32] {
@@ -34,12 +37,12 @@ enum Fill<'a> {
 }
 
 impl Svg {
-    /// Pixel del riquadro largo `w` e alto `h` con l'angolo in `at`, del disegno grande `size` px.
-    pub fn paint(&self, size: (f32, f32), at: (i32, i32), w: i32, h: i32) -> Vec<u32> {
-        let mut s = Sheet::new(w, h);
+    /// Pixel del riquadro largo `w` e alto `h` con l'angolo in `at`, del disegno grande `size` px; `None` se non ci stanno.
+    pub fn paint(&self, size: (f32, f32), at: (i32, i32), w: i32, h: i32, k: &Meter) -> Option<Vec<u32>> {
+        let mut s = Sheet::new(w, h, k)?;
         let m = mul(&[1.0, 0.0, 0.0, 1.0, -at.0 as f32, -at.1 as f32], &self.view.place(size.0, size.1));
         nodes(&mut s, &m, &self.kids);
-        s.px
+        Some(s.px)
     }
 
     /// Riquadro occupato dal disegno grande `size` px, anche fuori dal suo.
@@ -50,14 +53,14 @@ impl Svg {
 }
 
 /// Copertura (0..=255) delle forme di un ritaglio viste da `m`, su un foglio `w`×`h`; `None` se lo
-/// coprono tutto.
-pub fn cover(clip: &[Node], m: &M, w: i32, h: i32) -> Option<Vec<u8>> {
+/// coprono tutto, o se non c'è memoria per saperlo.
+pub fn cover(clip: &[Node], m: &M, w: i32, h: i32, k: &Meter) -> Option<Vec<u8>> {
     if let [Node::Shape(s)] = clip {
         if s.path.as_rect(&mul(m, &s.m)).is_some_and(|r| r[0] <= 0.02 && r[1] <= 0.02 && r[2] >= w as f32 - 0.02 && r[3] >= h as f32 - 0.02) {
             return None;
         }
     }
-    let mut s = Sheet::new(w, h);
+    let mut s = Sheet::new(w, h, k).filter(|_| k.limit.room((w * h) as usize * 5))?;
     nodes(&mut s, m, clip);
     Some(s.px.iter().map(|p| (p >> 24) as u8).collect())
 }
@@ -70,10 +73,10 @@ fn reach(nodes: &[Node], m: &M) -> Option<[f32; 4]> {
             Node::Shape(s) => {
                 let d = mul(m, &s.m);
                 let r = if s.ink.stroke == Paint::None { 0.0 } else { s.ink.pen.width * if s.ink.pen.join == 0 { s.ink.pen.miter.min(4.0) } else { 1.0 } * if s.ink.fixed { 1.0 } else { scale_of(&d) } };
-                s.path.bounds(&d).map(|b| grown(b, r))
+                s.area.map(|b| grown(turned(b, &d), [r; 4]))
             }
             Node::Group(g) => reach_group(g, m),
-            Node::Text(t) => bounds(core::slice::from_ref(n), m).map(|b| grown(b, t.runs.iter().fold(0.0, |a, r| r.size.max(a)) * scale_of(&mul(m, &t.m)) / 2.0)),
+            Node::Text(t) => bounds(core::slice::from_ref(n), m).map(|b| grown(b, [t.runs.iter().fold(0.0, |a, r| r.size.max(a)) * scale_of(&mul(m, &t.m)) / 2.0; 4])),
             n => bounds(core::slice::from_ref(n), m),
         };
         out = super::join(out, b);
@@ -84,16 +87,17 @@ fn reach(nodes: &[Node], m: &M) -> Option<[f32; 4]> {
 fn reach_group(g: &Group, m: &M) -> Option<[f32; 4]> {
     let b = match &g.fx {
         Some(f) => turned(f.area, &mul(m, &f.m)),
-        None => grown(reach(&g.kids, m)?, g.filter.as_ref().map_or(0.0, fx::spread) * scale_of(&mul(m, &g.m))),
+        None => grown(reach(&g.kids, m)?, g.filter.as_ref().map_or([0.0; 4], fx::spread).map(|v| v * scale_of(&mul(m, &g.m)))),
     };
-    match g.clip.as_ref().map(|c| bounds(c, m)) {
+    // Chi ha un filtro si ritaglia dopo: serve anche quello che sta fuori.
+    match g.clip.as_ref().filter(|_| g.fx.is_none() && g.filter.is_none()).map(|c| bounds(c, m)) {
         Some(c) => c.map(|c| [b[0].max(c[0]), b[1].max(c[1]), b[2].min(c[2]), b[3].min(c[3])]).filter(|b| b[0] < b[2] && b[1] < b[3]),
         None => Some(b),
     }
 }
 
-fn grown(b: [f32; 4], r: f32) -> [f32; 4] {
-    [b[0] - r, b[1] - r, b[2] + r, b[3] + r]
+fn grown(b: [f32; 4], r: fx::Halo) -> [f32; 4] {
+    [b[0] - r[0], b[1] - r[1], b[2] + r[2], b[3] + r[3]]
 }
 
 /// Pixel interi che contengono `b`, dentro un foglio `w`×`h`.
@@ -109,6 +113,9 @@ fn moved(m: &M, x: i32, y: i32) -> M {
 
 fn nodes(s: &mut Sheet, m: &M, nodes: &[Node]) {
     for n in nodes {
+        if !s.k.spend(16) || s.k.limit.deep() {
+            return;
+        }
         match n {
             Node::Shape(k) => shape(s, &mul(m, &k.m), &k.path, &k.ink),
             Node::Text(t) => text(s, &mul(m, &t.m), t),
@@ -120,47 +127,77 @@ fn nodes(s: &mut Sheet, m: &M, nodes: &[Node]) {
 
 /// Forma vista da `m`: riempimento e tratto.
 fn shape(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
-    let line = |s: &mut Sheet| {
-        if ink.stroke == Paint::None {
-            return;
-        }
-        if ink.fixed {
-            // Spessore in pixel, qualunque sia l'ingrandimento.
-            pour(s, &ID, &stroke(&path.seen(m), &ink.pen, 1.0), false, &ink.stroke, m);
-        } else {
-            pour(s, m, &stroke(path, &ink.pen, scale_of(m)), false, &ink.stroke, m);
-        }
-    };
     if ink.stroke_first {
-        line(s);
+        line(s, m, path, ink);
     }
     pour(s, m, path, ink.even, &ink.fill, m);
     if !ink.stroke_first {
-        line(s);
+        line(s, m, path, ink);
     }
+}
+
+fn line(s: &mut Sheet, m: &M, path: &Path, ink: &Ink) {
+    let (pen, um) = (&ink.pen, m);
+    if ink.stroke == Paint::None || !s.k.limit.room(path.cost() + 32 * path.0.len()) {
+        return;
+    }
+    let seen;
+    // Spessore in pixel, qualunque sia l'ingrandimento: il contorno va prima sullo schermo.
+    let (path, m) = if ink.fixed {
+        seen = path.seen(m);
+        (&seen, &ID)
+    } else {
+        (path, m)
+    };
+    // Quanto sporge: le punte degli angoli, o gli estremi quadrati.
+    let r = pen.width / 2.0 * if pen.join == 0 { pen.miter.max(1.5) } else { 1.5 };
+    let (rx, ry) = (r * hypot(m[0], m[2]), r * hypot(m[1], m[3]));
+    let Some(b) = path.bounds(m).map(|b| grown(b, [rx, ry, rx, ry])) else { return };
+    fill(s, b, false, &ink.stroke, um, &mut |r, x, y| {
+        let m = moved(m, x, y);
+        let (mut at, mut start) = (None::<P>, (0.0, 0.0));
+        stroke(path, pen, scale_of(&m), &mut |p| {
+            let (from, to) = (at, p.map(|p| put(&m, p)));
+            match (from, to) {
+                (None, to) => start = to.unwrap_or(start),
+                (Some(a), to) => {
+                    let b: P = to.unwrap_or(start);
+                    r.line(a.0, a.1, b.0, b.1);
+                }
+            }
+            at = to;
+            r.left >= 0
+        });
+    });
 }
 
 /// Riempie il contorno visto da `m` con un inchiostro che sta nello spazio visto da `um`.
 fn pour(s: &mut Sheet, m: &M, path: &Path, even: bool, paint: &Paint, um: &M) {
-    let tile;
-    if *paint == Paint::None {
-        return;
+    if *paint != Paint::None {
+        if let Some(b) = path.bounds(m) {
+            fill(s, b, even, paint, um, &mut |r, x, y| path.pour(r, &moved(m, x, y)));
+        }
     }
-    let Some([x0, y0, x1, y1]) = path.bounds(m).and_then(|b| pixels(b, s.w, s.h)) else { return };
+}
+
+/// Riempie quello che `trace` versa in un foglio di copertura: gli si dà il foglio e dove ha l'angolo. `b` lo contiene.
+fn fill(s: &mut Sheet, b: [f32; 4], even: bool, paint: &Paint, um: &M, trace: &mut dyn FnMut(&mut Raster, i32, i32)) {
+    let Some([x0, y0, x1, y1]) = pixels(b, s.w, s.h) else { return };
+    let tile;
     let fill = match paint {
         Paint::None => return,
         Paint::Flat(c) => Fill::Flat(premul(*c)),
         Paint::Gradient(g) => match g.ramp(um) {
-            Some(r) => Fill::Ramp(r),
-            None => Fill::Flat(premul(g.stops[g.stops.len() - 1].1)),
+            Some(r) if s.k.spend(2048) => Fill::Ramp(r),
+            _ => Fill::Flat(premul(g.stops[g.stops.len() - 1].1)),
         },
         Paint::Pattern(p) => {
             // La mattonella si disegna alla sua misura sullo schermo e poi si ripete.
             let pm = mul(um, &p.m);
-            let side = |v: f32, a: f32, b: f32| (ceil(v * hypot(a, b) - 0.01).clamp(1.0, 2048.0)) as i32;
-            let (w, h) = (side(p.size.0, pm[0], pm[1]), side(p.size.1, pm[2], pm[3]));
+            let side = |v: f32, a: f32, b: f32| ceil(v * hypot(a, b) - 0.01).clamp(1.0, 4096.0);
+            let (w, h) = s.k.fit(side(p.size.0, pm[0], pm[1]), side(p.size.1, pm[2], pm[3]), 1 << 22);
             let (kx, ky) = (w as f32 / p.size.0, h as f32 / p.size.1);
-            let mut t = Sheet::new(w, h);
+            let Some(mut t) = Sheet::new(w, h, s.k) else { return };
             nodes(&mut t, &[kx, 0.0, 0.0, ky, 0.0, 0.0], &p.kids);
             tile = t.px;
             let Some(sampler) = Sampler::new(&tile, w as usize, &mul(&pm, &[1.0 / kx, 0.0, 0.0, 1.0 / ky, 0.0, 0.0]), true) else { return };
@@ -168,8 +205,15 @@ fn pour(s: &mut Sheet, m: &M, path: &Path, even: bool, paint: &Paint, um: &M) {
         }
     };
     let (w, h) = (x1 - x0, y1 - y0);
+    if !s.k.limit.room((w * h) as usize * 5) || !s.k.spend((w * h) as usize * 4) {
+        return;
+    }
     let mut r = Raster::new(w as usize, h as usize);
-    path.pour(&mut r, &moved(m, x0, y0));
+    r.left = s.k.left();
+    trace(&mut r, x0, y0);
+    if !s.k.spend((s.k.left() - r.left) as usize) {
+        return;
+    }
     let mask = if even { r.mask_evenodd(x0, y0) } else { r.mask(x0, y0) };
     for (y, a) in (y0..).zip(mask.a.chunks(w as usize)) {
         let row = &mut s.row(y)[x0 as usize..x1 as usize];
@@ -184,15 +228,17 @@ fn pour(s: &mut Sheet, m: &M, path: &Path, even: bool, paint: &Paint, um: &M) {
 fn image(s: &mut Sheet, m: &M, size: (f32, f32), pic: &Pic) {
     let Some([x0, y0, x1, y1]) = pixels(turned([0.0, 0.0, size.0, size.1], m), s.w, s.h) else { return };
     // Prima alla misura giusta, poi al suo posto: così rimpicciolendo non si perdono pixel.
-    let (w, h) = ((size.0 * hypot(m[0], m[1]) + 0.5).clamp(1.0, 4096.0) as i32, (size.1 * hypot(m[2], m[3]) + 0.5).clamp(1.0, 4096.0) as i32);
+    let (w, h) = s.k.fit(size.0 * hypot(m[0], m[1]), size.1 * hypot(m[2], m[3]), 1 << 22);
+    let nat = pic.natural(0.0, 0.0);
+    if !s.k.spend((w * h) as usize * 4 + ((x1 - x0) * (y1 - y0)) as usize * 8 + (nat.0 * nat.1 * 3.0) as usize) {
+        return;
+    }
     let px = match pic {
-        Pic::Pixels(i) => {
-            let px: Vec<u32> = i.pixels.iter().map(|p| scale(p | 0xff00_0000, p >> 24)).collect();
-            if (i.width as i32, i.height as i32) == (w, h) { px } else { resize(&px, i.width as usize, w as usize, h as usize) }
-        }
-        Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h),
-        Pic::Film(f) => f.image(w as u32, h as u32).px,
+        Pic::Photo(p) => p.at(w as u32, h as u32, s.k.limit.free),
+        Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h, s.k),
+        Pic::Film(f) => Some(f.image(w as u32, h as u32).px),
     };
+    let Some(px) = px.filter(|p| !p.is_empty()) else { return };
     let Some(p) = Sampler::new(&px, w as usize, &mul(m, &[size.0 / w as f32, 0.0, 0.0, size.1 / h as f32, 0.0, 0.0]), false) else { return };
     for y in y0..y1 {
         (x0..x1).zip(&mut s.row(y)[x0 as usize..]).for_each(|(x, d)| *d = over(*d, p.at(x, y)));
@@ -202,26 +248,25 @@ fn image(s: &mut Sheet, m: &M, size: (f32, f32), pic: &Pic) {
 fn group(s: &mut Sheet, m: &M, g: &Group) {
     let op = (g.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     let k = scale_of(&mul(m, &g.m));
-    let more = g.filter.as_ref().map_or(0.0, fx::spread).max(g.fx.as_ref().map_or(0.0, |f| f.spread())) * k;
-    let Some(b) = reach_group(g, m).filter(|_| op > 0) else { return };
-    let pad = ceil(more).min(512.0) as i32;
-    // Il margine serve alle sfocature: anche ciò che sta appena fuori dal foglio si spande dentro.
-    let Some(r) = pixels([b[0] + pad as f32, b[1] + pad as f32, b[2] + pad as f32, b[3] + pad as f32], s.w + 2 * pad, s.h + 2 * pad) else { return };
-    let (x0, y0) = (r[0] - pad, r[1] - pad);
-    let mut t = Sheet::new(r[2] - r[0], r[3] - r[1]);
+    let far = fx::both(g.filter.as_ref().map_or([0.0; 4], fx::spread), g.fx.as_ref().map_or([0.0; 4], |f| f.spread()));
+    let [l, t, r, b] = far.map(|v| ceil(v * k).min(512.0) as i32);
+    let Some(area) = reach_group(g, m).filter(|_| op > 0) else { return };
+    // Anche ciò che sta appena fuori dal foglio si spande dentro.
+    let Some(c) = pixels(grown(area, [-r as f32, -b as f32, r as f32, b as f32]), s.w + l + r, s.h + t + b) else { return };
+    let (x0, y0) = (c[0] - r, c[1] - b);
+    let Some(mut t) = Sheet::new(c[2] - c[0], c[3] - c[1], s.k) else { return };
     let tm = moved(m, x0, y0);
     nodes(&mut t, &tm, &g.kids);
     if let Some(f) = &g.fx {
-        f.run(&mut t.px, t.w as usize, &tm);
+        f.run(&mut t.px, t.w as usize, &tm, s.k);
     }
-    if let Some(f) = &g.filter {
+    if let Some(f) = g.filter.as_ref().filter(|_| s.k.spend(t.px.len() * 40)) {
         fx::css(f, &mut t.px, t.w as usize, k);
     }
-    if let Some(c) = g.clip.as_ref().and_then(|c| cover(c, &tm, t.w, t.h)) {
+    if let Some(c) = g.clip.as_ref().and_then(|c| cover(c, &tm, t.w, t.h, s.k)) {
         t.px.iter_mut().zip(c).for_each(|(p, a)| *p = scale(*p, a as u32));
     }
-    if let Some((n, alpha)) = &g.mask {
-        let mut k = Sheet::new(t.w, t.h);
+    if let Some((mut k, n, alpha)) = g.mask.as_ref().and_then(|(n, alpha)| Some((Sheet::new(t.w, t.h, s.k)?, n, alpha))) {
         nodes(&mut k, &tm, n);
         t.px.iter_mut().zip(&k.px).for_each(|(p, c)| {
             // La luminosità, già moltiplicata per l'alfa.
@@ -229,17 +274,23 @@ fn group(s: &mut Sheet, m: &M, g: &Group) {
             *p = scale(*p, v);
         });
     }
+    if !s.k.spend(t.px.len() * 4) {
+        return;
+    }
     for y in y0.max(0)..(y0 + t.h).min(s.h) {
         let (a, b) = (x0.max(0), (x0 + t.w).min(s.w));
         let from = ((y - y0) * t.w + a - x0) as usize;
-        let row = &t.px[from..from + (b - a) as usize];
-        s.row(y)[a as usize..b as usize].iter_mut().zip(row).for_each(|(d, p)| *d = blend(g.blend, *d, scale(*p, op)));
+        let row = &t.px[from..from + (b - a).max(0) as usize];
+        s.row(y)[a as usize..b.max(a) as usize].iter_mut().zip(row).for_each(|(d, p)| *d = blend(g.blend, *d, scale(*p, op)));
     }
 }
 
 // --- Testo -------------------------------------------------------------------------------------
 
 fn text(s: &mut Sheet, m: &M, t: &Text) {
+    if !s.k.limit.room(t.runs.iter().map(|r| r.text.len()).sum::<usize>() * 256) {
+        return;
+    }
     struct Sign<'r> {
         g: Glyph,
         run: &'r Run,
@@ -296,8 +347,13 @@ fn text(s: &mut Sheet, m: &M, t: &Text) {
         let back = (last.x + last.adv - start) * anchor as f32 / 2.0;
         signs[from..to].iter_mut().for_each(|s| s.x -= back);
     }
+    // La linea che si segue, spianata una volta sola per tutto il pezzo.
+    let mut way: Option<(*const Path, Vec<Poly>)> = None;
     for g in &signs {
         let r = g.run;
+        if !s.k.spend(64) {
+            return;
+        }
         let (asc, desc, _) = r.face.line;
         // Dove cade la linea di base rispetto al punto chiesto.
         let base = r.size * match r.base {
@@ -310,16 +366,25 @@ fn text(s: &mut Sheet, m: &M, t: &Text) {
         };
         let (mut at, mut turn) = ((g.x, g.y + base), g.turn.to_radians());
         if let Some((p, start, part)) = &r.along {
-            let lines = p.flatten(scale_of(m).max(1.0));
+            if way.as_ref().is_none_or(|w| w.0 != Rc::as_ptr(p)) {
+                let lines = if s.k.limit.room(p.cost()) { p.flatten(scale_of(m).max(1.0)) } else { Vec::new() };
+                way = Some((Rc::as_ptr(p), lines));
+            }
+            let lines = &way.as_ref().unwrap().1;
+            s.k.spend(lines.iter().map(|l| l.pts.len()).sum());
             let whole: f32 = lines.iter().map(|l| l.len()).sum();
             let mid = g.x + g.adv / 2.0 + if *part { start * whole } else { *start };
-            let Some((q, a)) = along(&lines, mid) else { continue };
+            let Some((q, a)) = along(lines, mid) else { continue };
             let (sn, cs) = sincos(a);
             (at, turn) = ((q.0 - cs * g.adv / 2.0 - sn * (g.y + base), q.1 - sn * g.adv / 2.0 + cs * (g.y + base)), a);
         }
         let (sn, cs) = sincos(turn);
         let k = r.size;
         let gm = mul(m, &[cs * k * wide, sn * k * wide, -sn * k, cs * k, at.0, at.1]);
+        // Fuori dal foglio non si vede.
+        if r.ink.stroke == Paint::None && pixels(turned([-1.0, -2.0, g.adv / k + 1.0, 1.5], &gm), s.w, s.h).is_none() {
+            continue;
+        }
         // Un'emoji ha i suoi colori, strato per strato.
         if let Some(l) = r.face.layers(&g.g) {
             for (g, c) in l {
@@ -340,7 +405,7 @@ fn text(s: &mut Sheet, m: &M, t: &Text) {
         }
         if r.under {
             let t = r.size / 16.0;
-            pour(s, m, &super::path::rect(at.0, at.1 + r.size * 0.1, g.adv, t, 0.0, 0.0), false, &r.ink.fill, m);
+            pour(s, m, &rect(at.0, at.1 + r.size * 0.1, g.adv, t, 0.0, 0.0), false, &r.ink.fill, m);
         }
     }
 }

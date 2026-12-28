@@ -47,7 +47,7 @@ enum Step {
 }
 
 impl Ev {
-    pub fn mark(&self, st: &mut Vec<O>) {
+    pub fn mark(&self, st: &mut Marks) {
         st.extend(self.fields.iter().chain([&self.target, &self.cur]).filter_map(|v| v.obj()));
         st.extend(self.path.iter().filter_map(|s| if let Step::Obj(o) = s { Some(*o) } else { None }));
     }
@@ -539,7 +539,7 @@ fn construct(it: &mut Interp, _: &Value, a: &[Value]) -> Res {
     let (Value::Int(i), Some(nt)) = (it.bound(0), it.nt) else { return it.fail("TypeError", "Please use the 'new' operator, this DOM object constructor cannot be called as a function.") };
     let i = i as usize;
     if a.is_empty() {
-        return it.fail("TypeError", &format!("Failed to construct '{}': 1 argument required, but only 0 present.", EVENTS[i].0));
+        return it.fail("TypeError", &brief!("Failed to construct '{}': 1 argument required, but only 0 present.", EVENTS[i].0));
     }
     let ty = it.arg_str(a, 0)?;
     let o = it.new_event(EVENTS[i].0, "", 0, &[]);

@@ -121,6 +121,11 @@ pub fn status() -> alloc::vec::Vec<Battery> {
     aml().map(|a| a.batteries()).unwrap_or_default()
 }
 
+/// Coperchio aperto, se le tabelle lo dicono.
+pub fn lid_open() -> Option<bool> {
+    aml()?.lid_open()
+}
+
 /// Alimentatore collegato, se le tabelle lo dicono.
 pub fn ac() -> Option<bool> {
     aml()?.ac_online()

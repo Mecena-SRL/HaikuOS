@@ -8,7 +8,7 @@
 
 use crate::adblock::{site_of, Blocker, Kind as Sort, Verdict};
 use crate::charset;
-use crate::dom::NodeId;
+use crate::dom::{Document, NodeData, NodeId};
 use crate::host::input::{Act, Mods};
 use crate::host::media::can_play;
 use crate::host::Seen;
@@ -17,7 +17,8 @@ use crate::host::window::Go;
 use crate::http::{Client, Connector, Headers, HttpError, Request, Response, MAX_REDIRECTS};
 use crate::js::Interp;
 use crate::layout::{Page, TextMeasure, View};
-use crate::net::{Context, CookieJar, HttpCache};
+use crate::mem::Free;
+use crate::net::{Context, HttpCache, Jar};
 use crate::storage::{new_shared, secure_origin, Manifest, Shared, Storage, WAITING};
 use crate::sw::{Port, Workers};
 use crate::url::Url;
@@ -28,6 +29,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use core::mem::{replace, swap, take};
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -81,6 +83,8 @@ pub struct Entry {
     pub theme: Option<u32>,
     /// La pagina com'è arrivata, per riaprirla senza rete; `None` = un'immagine o un filmato, da richiedere.
     pub source: Option<String>,
+    /// La sorgente è un testo, non una pagina.
+    plain: bool,
     pub live: Option<Box<Interp>>,
     /// Scorrimento da rimettere, e l'ultimo stato del documento che si è guardato.
     scroll: f32,
@@ -89,7 +93,7 @@ pub struct Entry {
 
 impl Entry {
     fn new(url: String, source: Option<String>, security: Security) -> Self {
-        Self { url, title: String::new(), security, theme: None, source, live: None, scroll: 0.0, seen: None }
+        Self { url, title: String::new(), security, theme: None, source, plain: false, live: None, scroll: 0.0, seen: None }
     }
     /// La pagina esce dalla memoria: restano indirizzo, titolo e sorgente.
     fn sleep(&mut self) -> bool {
@@ -285,7 +289,7 @@ pub struct Browser {
     /// Esegue gli script delle pagine.
     pub scripts: bool,
     /// Cookie e cache delle schede private (una sola sessione, cancellata con l'ultima scheda privata).
-    pub private_cookies: Option<CookieJar>,
+    pub private_cookies: Option<Jar>,
     private_cache: Option<HttpCache>,
     /// Uscita di `console` e errori degli script.
     pub console: Vec<String>,
@@ -293,9 +297,9 @@ pub struct Browser {
     pub downloads: Vec<Download>,
     /// Indirizzi da aprire in un'altra scheda, o con un altro programma (`mailto:`): anche questi si prendono e tolgono.
     pub wanted: Vec<String>,
-    /// Memoria dei siti per origine (localStorage, Cache API, service worker): la salva chi usa il Browser.
+    /// Memoria dei siti per origine (localStorage, Cache API, service worker): chi usa il Browser dà la sua, sul disco.
     pub storage: Storage,
-    /// Come `storage` ma per le schede private: si butta con l'ultima scheda privata, non si esporta.
+    /// Come `storage` ma per le schede private: solo in memoria, si butta con l'ultima scheda privata.
     pub private_storage: Storage,
     /// Rete disponibile (`navigator.onLine`); la rete vera resta quella del connettore.
     pub online: bool,
@@ -304,6 +308,8 @@ pub struct Browser {
     pub fonts: &'static dyn TextMeasure,
     /// Prepara ogni interprete nuovo: numeri a caso, fuso orario, memoria e pila del sistema.
     pub setup: Option<fn(&mut Interp)>,
+    /// Il contatore della memoria che `setup` dà alle pagine.
+    free: OnceCell<Free>,
     /// Ora dell'ultimo giro, in millisecondi.
     pub now: f64,
     workers: Workers,
@@ -363,6 +369,7 @@ impl Browser {
             hidden: false,
             fonts,
             setup: None,
+            free: OnceCell::new(),
             now: 0.0,
             workers: Workers::default(),
             last: 0,
@@ -398,7 +405,7 @@ impl Browser {
 
     /// Il blocco di memoria di un'origine per la scheda `i` (privata o no); `None` se l'origine è opaca.
     fn store(&mut self, i: usize, origin: &str) -> Option<Shared> {
-        let s = if self.tabs[i].private { &mut self.private_storage } else { &mut self.storage };
+        let s = if self.tabs[i].private { &self.private_storage } else { &self.storage };
         let s = s.get(origin)?;
         s.borrow_mut().online = self.online;
         Some(s)
@@ -416,13 +423,6 @@ impl Browser {
     pub fn set_online(&mut self, on: bool) {
         self.online = on;
         self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_mut()).for_each(|it| it.set_online(on));
-    }
-    /// Dati dei siti da salvare (le schede private non ci sono).
-    pub fn export_storage(&self) -> String {
-        self.storage.export()
-    }
-    pub fn import_storage(&mut self, text: &str) {
-        self.storage.import(text);
     }
     /// Manifest dell'app della pagina davanti (`<link rel=manifest>`), per offrire «Installa come app».
     pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Manifest> {
@@ -516,7 +516,7 @@ impl Browser {
 
     /// Cookie, cache e percorso della scheda `i` si scambiano con quelli di tutti finché lavora lei: si chiama due volte.
     fn lend<C: Connector>(&mut self, client: &mut Client<C>, i: usize) {
-        client.route = self.tabs[i].route;
+        (client.route, client.free) = (self.tabs[i].route, self.free());
         if self.tabs[i].private {
             self.private_cookies.get_or_insert_default();
             self.private_cache.get_or_insert_with(|| HttpCache::new(PRIVATE_CACHE));
@@ -680,17 +680,16 @@ impl Browser {
         if !web(&url) {
             // le pagine interne le apre solo chi guarda, non un sito
             let ours = from.as_ref().is_none_or(|f| !web(f));
-            let html = match url.scheme() {
-                "about" if ours || url.path() == "blank" => self.about_page(&url.path()),
+            let (text, plain) = match url.scheme() {
+                "about" if ours || url.path() == "blank" => (self.about_page(&url.path()), false),
                 "data" if ours => match crate::url::data(&url.as_string()) {
-                    Some((kind, b)) if kind.starts_with("text/html") => charset::decode(&b, None),
-                    Some((_, b)) => format!("<pre>{}</pre>", escape_html(&charset::decode(&b, None))),
+                    Some((kind, b)) => (charset::text(b, None), !kind.starts_with("text/html")),
                     None => return,
                 },
                 "about" | "data" | "javascript" => return,
                 _ => return self.wanted.push(url.as_string()),
             };
-            return self.enter(i, Entry::new(url.as_string(), Some(html), Security::Internal), None, over);
+            return self.enter(i, Entry { plain, ..Entry::new(url.as_string(), Some(text), Security::Internal) }, None, over);
         }
         // stessa pagina, un altro punto: niente rete
         if let Some(it) = self.tabs[i].page_mut().filter(|it| !over && req.method == "GET" && url.fragment().is_some() && bare(&it.host.url) == bare(&url.as_string())) {
@@ -769,8 +768,12 @@ impl Browser {
         if !text {
             return Some((Entry::new(url, None, security), Some((kind, r.body))));
         }
-        let t = charset::decode(&r.body, r.charset().as_deref().or(charset::sniff(&r.body)));
-        Some((Entry::new(url, Some(if html { t } else { format!("<pre style=\"white-space:pre-wrap\">{}</pre>", escape_html(&t)) }), security), None))
+        let set = r.charset().or_else(|| charset::sniff(&r.body).map(String::from));
+        Some((Entry { plain: !html, ..Entry::new(url, Some(charset::text(r.body, set.as_deref())), security) }, None))
+    }
+    /// Memoria che c'è adesso, secondo chi ospita il Browser.
+    fn free(&self) -> Free {
+        *self.free.get_or_init(|| self.blank().limit().free)
     }
     fn blank(&self) -> Box<Interp> {
         let mut it = Box::new(Interp::new());
@@ -809,7 +812,14 @@ impl Browser {
             }
             _ => Cow::from(""),
         };
-        let doc = if it.host.mute { crate::html::parse(&text) } else { crate::html::parse_live(&text) };
+        let doc = if e.plain {
+            let mut d = crate::html::parse("<pre style=\"white-space:pre-wrap\">");
+            let (at, t) = (d.find("pre").unwrap_or(Document::ROOT), d.create(NodeData::Text(text.into())));
+            d.append(at, t);
+            d
+        } else {
+            crate::html::parse_within(&text, !it.host.mute, it.limit().free)
+        };
         it.open_page(doc, &e.url);
         it.host.online = self.online;
         it
@@ -827,7 +837,7 @@ impl Browser {
         let mut it = (!e.security.ours()).then(|| self.open(i, at, &e, body));
         e.title = match (&it, &e.source) {
             (Some(it), _) => it.host.doc.title(),
-            (None, Some(s)) => crate::html::parse(s).title(),
+            (None, Some(s)) if !e.plain => crate::html::parse(s).title(),
             _ => None,
         }
         .unwrap_or_default();
@@ -881,7 +891,7 @@ impl Browser {
         if let Some(it) = &mut e.live {
             it.pass(true);
         } else if let Some(source) = e.source.take() {
-            let e = Entry { source: Some(source), title: e.title.clone(), theme: e.theme, scroll: e.scroll, ..Entry::new(e.url.clone(), None, e.security) };
+            let e = Entry { source: Some(source), title: e.title.clone(), theme: e.theme, scroll: e.scroll, plain: e.plain, ..Entry::new(e.url.clone(), None, e.security) };
             let it = self.open(i, at, &e, None);
             self.tabs[i].entries[at] = Entry { live: Some(it), ..e };
         } else if let Ok(u) = Url::parse(&e.url) {
@@ -936,7 +946,8 @@ impl Browser {
         let h = &mut it.host;
         (h.show.fonts, h.viewport, h.mute, h.show.images) = (self.fonts, self.viewport, true, images);
         h.show.extra.push(READER_CSS.into());
-        it.open_page(crate::html::parse(&html), &url);
+        let doc = crate::html::parse_within(&html, false, it.limit().free);
+        it.open_page(doc, &url);
         self.tabs[self.active].reader = Some(it);
         true
     }
@@ -955,6 +966,7 @@ impl Browser {
                 new |= self.run(client, i) && i == self.active;
             }
         }
+        self.storage.tick(now);
         new
     }
     fn run<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
@@ -968,7 +980,8 @@ impl Browser {
         it.host.viewport = self.viewport;
         self.lend(client, i);
         if let Ok(u) = Url::parse(&it.host.url) {
-            if let Some(jar) = &mut client.cookies {
+            if let Some(jar) = &client.cookies {
+                let mut jar = jar.borrow_mut();
                 for c in take(&mut it.host.baked) {
                     jar.bake(&u, &c, client.now);
                 }
@@ -1022,8 +1035,9 @@ impl Browser {
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.
     fn look(&mut self, i: usize, it: &mut Interp) -> bool {
         self.console.append(&mut it.log);
-        let more = self.console.len().saturating_sub(MAX_CONSOLE);
-        self.console.drain(..more);
+        let mut size = 0;
+        let keep = self.console.iter().rev().take(MAX_CONSOLE).take_while(|l| { size += l.len(); size < 1 << 20 }).count();
+        self.console.drain(..self.console.len() - keep);
         let t = &mut self.tabs[i];
         let private = t.private;
         let e = &mut t.entries[t.index];
@@ -1174,7 +1188,12 @@ fn form_request(it: &Interp, form: NodeId, by: Option<NodeId>) -> Option<(Reques
     let attr = |k: &str| by.and_then(|b| d.element(b)?.attr(&format!("form{k}"))).or_else(|| d.element(form)?.attr(k)).map_or("", |v| v.trim());
     let mut url = h.resolve(if attr("action").is_empty() { &h.url } else { attr("action") })?;
     let tab = attr("target").eq_ignore_ascii_case("_blank");
-    let fields: Vec<(String, String, NodeId)> = d.entries(form, by).into_iter().map(|(k, v, n)| (k, v.replace("\r\n", "\n").replace('\n', "\r\n"), n)).collect();
+    let fields = d.entries(form, by);
+    let files: usize = fields.iter().filter_map(|f| h.files.get(&f.2)).flatten().map(|f| f.2.len()).sum();
+    if d.dry.get() || !d.fits(files * 2) {
+        return None;
+    }
+    let fields: Vec<(String, String, NodeId)> = fields.into_iter().map(|(k, v, n)| (k, v.replace("\r\n", "\n").replace('\n', "\r\n"), n)).collect();
     let mut text = String::new();
     for (k, v, _) in &fields {
         if !text.is_empty() {

@@ -52,6 +52,14 @@ impl Decoder {
         }
     }
 
+    /// Da adesso i fotogrammi possono prendere al più `bytes` di memoria nuova: uno che ne vuole di più è `TooLarge`.
+    pub fn room(&mut self, bytes: usize) {
+        match self {
+            Decoder::Vp8(d) => d.pool.room = bytes,
+            Decoder::Vp9(d) => d.pool.room = bytes,
+        }
+    }
+
     /// `None` se il pacchetto non mostra niente (serve solo ai prossimi). Dopo un errore si può continuare: l'immagine
     /// torna giusta al prossimo fotogramma chiave.
     pub fn decode(&mut self, packet: &[u8], team: &dyn Team) -> R<Option<Arc<Frame>>> {
@@ -144,22 +152,38 @@ impl<'a> Planes<'a> {
 }
 
 /// Fotogrammi già usati, pronti per il prossimo: niente memoria nuova (da azzerare) a ogni fotogramma.
-#[derive(Default)]
-pub(crate) struct Pool(Vec<Arc<Frame>>);
+pub(crate) struct Pool {
+    all: Vec<Arc<Frame>>,
+    /// Byte che si possono ancora prendere.
+    pub room: usize,
+}
+
+impl Default for Pool {
+    fn default() -> Pool {
+        Pool { all: Vec::new(), room: usize::MAX }
+    }
+}
 
 impl Pool {
+    /// Conta `n` byte nuovi.
+    pub fn ask(&mut self, n: usize) -> R<()> {
+        self.room = self.room.checked_sub(n).ok_or(Error::TooLarge)?;
+        Ok(())
+    }
+
     /// Un fotogramma che nessun altro tiene; dentro ci sono pixel vecchi.
-    pub fn take(&mut self, w: usize, h: usize, al: usize) -> Arc<Frame> {
-        self.0.retain(|f| Arc::strong_count(f) > 1 || (f.w, f.h) == (w, h));
-        match self.0.iter().position(|f| Arc::strong_count(f) == 1) {
-            Some(i) => self.0.swap_remove(i),
-            None => Arc::new(Frame::new(w, h, al)),
+    pub fn take(&mut self, w: usize, h: usize, al: usize) -> R<Arc<Frame>> {
+        self.all.retain(|f| Arc::strong_count(f) > 1 || (f.w, f.h) == (w, h));
+        if let Some(i) = self.all.iter().position(|f| Arc::strong_count(f) == 1) {
+            return Ok(self.all.swap_remove(i));
         }
+        self.ask(w.next_multiple_of(al) * h.next_multiple_of(al) / 2 * 3)?;
+        Ok(Arc::new(Frame::new(w, h, al)))
     }
 
     /// Rimette nel mazzo il fotogramma: torna libero quando chi lo usa lo lascia.
     pub fn put(&mut self, f: &Arc<Frame>) {
-        self.0.push(f.clone());
+        self.all.push(f.clone());
     }
 }
 

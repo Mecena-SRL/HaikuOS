@@ -6,6 +6,7 @@
 use super::{Meta, Tags};
 use crate::audio::mp3::{reserve, Tree, MAX_SAMPLES};
 use crate::image::ops::m;
+use crate::mem::Free;
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::f32::consts::{FRAC_PI_2, PI};
@@ -195,8 +196,8 @@ fn float32(x: u32) -> f32 {
     (if x >> 31 != 0 { -v } else { v }) as f32
 }
 
-/// Tetto ai valori dei codebook (voci e vettori), contro le intestazioni ostili.
-const MAX_VALUES: usize = 1 << 22;
+/// Tetto ai valori dei codebook (voci e vettori), contro le intestazioni ostili: libvorbis a 5.1 e qualità 10 ne ha 105.341.
+const MAX_VALUES: usize = 1 << 18;
 
 struct Book {
     dim: usize,
@@ -208,12 +209,14 @@ struct Book {
 }
 
 impl Book {
-    fn parse(bs: &mut Bits, budget: &mut usize) -> Option<Book> {
+    fn parse(bs: &mut Bits, budget: &mut usize, free: Free) -> Option<Book> {
         if bs.get(24) != 0x564342 {
             return None;
         }
         let (dim, entries) = (bs.get(16) as usize, bs.get(24) as usize);
         *budget = budget.checked_sub(entries.max(1))?;
+        // per ogni voce il codice e due rami dell'albero, in elenchi che raddoppiano
+        free.need(80 * entries).ok()?;
         let mut lens = vec![0u8; entries];
         if bs.get(1) == 1 {
             // lunghezze ordinate: gruppi di voci con la stessa lunghezza crescente
@@ -250,6 +253,7 @@ impl Book {
             let (bits, seq) = (bs.get(4) + 1, bs.get(1) == 1);
             let n = if kind == 1 { lookup1(entries, dim) } else { entries.checked_mul(dim)? };
             *budget = budget.checked_sub(n.max(entries.checked_mul(dim)?))?;
+            free.need(8 * n.max(entries * dim)).ok()?;
             let mul: Vec<f32> = (0..n).map(|_| bs.get(bits) as f32).collect();
             if bs.eop() || n == 0 && dim > 0 {
                 return None;
@@ -384,16 +388,17 @@ struct Setup {
     slope: [Vec<f32>; 2],
 }
 
-fn setup(id: &[u8], p: &[u8]) -> Option<Setup> {
+/// Oltre 32 canali non è musica: è un'intestazione ostile.
+fn setup(id: &[u8], p: &[u8], free: Free) -> Option<Setup> {
     let ch = id[11] as usize;
     let bs = [1usize << (id[28] & 15), 1usize << (id[28] >> 4)];
-    if ch == 0 || bs[0] < 64 || bs[0] > bs[1] || bs[1] > 8192 || !p.starts_with(b"\x05vorbis") {
+    if ch == 0 || ch > 32 || bs[0] < 64 || bs[0] > bs[1] || bs[1] > 8192 || !p.starts_with(b"\x05vorbis") {
         return None;
     }
     let mut r = Bits { b: &p[7..], pos: 0 };
     let bs_ = &mut r;
     let mut budget = MAX_VALUES;
-    let books = (0..bs_.get(8) + 1).map(|_| Book::parse(bs_, &mut budget)).collect::<Option<Vec<_>>>()?;
+    let books = (0..bs_.get(8) + 1).map(|_| Book::parse(bs_, &mut budget, free)).collect::<Option<Vec<_>>>()?;
     let nb = books.len();
     for _ in 0..bs_.get(6) + 1 {
         if bs_.get(16) != 0 {
@@ -788,7 +793,7 @@ impl Residue {
         let parts = end.saturating_sub(begin) / self.psize;
         let cb = &books[self.classbook];
         let per = cb.dim.max(1);
-        let mut cls = vec![vec![0usize; parts + per]; vs.len()];
+        let mut cls = vec![vec![0u8; parts]; vs.len()];
         for pass in 0..8 {
             let mut p = 0;
             while p < parts {
@@ -798,8 +803,11 @@ impl Residue {
                             continue;
                         }
                         let Some(mut t) = cb.scalar(bs) else { return };
-                        for i in (0..per).rev() {
-                            cl[p + i] = t as usize % self.classes;
+                        // le classi oltre l'ultima partizione si saltano: 32 divisioni azzerano qualunque codice
+                        let n = per.min(parts - p);
+                        (n..per).take(32).for_each(|_| t /= self.classes as u32);
+                        for c in cl[p..p + n].iter_mut().rev() {
+                            *c = (t % self.classes as u32) as u8;
                             t /= self.classes as u32;
                         }
                     }
@@ -809,7 +817,7 @@ impl Residue {
                         break;
                     }
                     for (c, v) in vs.iter_mut().enumerate() {
-                        let b = self.books[cls[c][p]][pass];
+                        let b = self.books[cls[c][p] as usize][pass];
                         if skip[c] || b < 0 {
                             continue;
                         }
@@ -1019,7 +1027,7 @@ impl<B: AsRef<[u8]>> VorbisDecoder<B> {
             Some((c, _)) if c.starts_with(b"\x03vorbis") => comments(&c[7..], &mut tags),
             _ => return Err(Error::Corrupt),
         }
-        let s = Box::new(setup(&id, &ogg.packet(b).ok_or(Error::Eof)?.0).ok_or(Error::Corrupt)?);
+        let s = Box::new(setup(&id, &ogg.packet(b).ok_or(Error::Eof)?.0, Free::default()).ok_or(Error::Corrupt)?);
         if rate == 0 {
             return Err(Error::Corrupt);
         }
@@ -1243,13 +1251,14 @@ pub struct VorbisPackets {
 }
 
 impl VorbisPackets {
-    pub fn new(codec_private: &[u8]) -> Result<VorbisPackets> {
+    /// `free`: la memoria che resta per le tabelle.
+    pub fn new(codec_private: &[u8], free: Free) -> Result<VorbisPackets> {
         let h = crate::container::xiph_split(codec_private).filter(|h| h.len() == 3).ok_or(Error::Corrupt)?;
         let id = h[0];
         if id.len() < 30 || !id.starts_with(b"\x01vorbis") {
             return Err(Error::Corrupt);
         }
-        let s = Box::new(setup(id, h[2]).ok_or(Error::Corrupt)?);
+        let s = Box::new(setup(id, h[2], free).ok_or(Error::Corrupt)?);
         let ch = s.ch;
         Ok(VorbisPackets { rate: u32::from_le_bytes([id[12], id[13], id[14], id[15]]), channels: ch as u16, s, d: Dsp::new(ch) })
     }

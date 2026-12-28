@@ -1,10 +1,14 @@
-//! Il documento ad arena: i nodi vivono in un `Vec` e si riferiscono per indice ([`NodeId`]). Niente conteggio
+//! Il documento ad arena: i nodi vivono in un elenco e si riferiscono per indice ([`NodeId`]). Niente conteggio
 //! dei riferimenti: il posto di un nodo staccato torna libero quando la pagina dice che nessuno lo usa più.
 
 use crate::html::tokenizer::Attribute;
+use crate::js::value::Str;
+use crate::mem::Free;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
+use core::ops::{Index, IndexMut};
 
 pub type NodeId = usize;
 
@@ -40,10 +44,6 @@ impl Element {
         self.attr("id")
     }
 
-    pub fn has_class(&self, class: &str) -> bool {
-        self.attr("class").map_or(false, |c| c.split_ascii_whitespace().any(|x| x == class))
-    }
-
     pub fn is_html(&self, name: &str) -> bool {
         self.ns == Namespace::Html && self.name == name
     }
@@ -57,6 +57,17 @@ pub enum NodeData {
     Element(Element),
     Text(String),
     Comment(String),
+}
+
+impl NodeData {
+    /// I byte dei suoi testi, più o meno.
+    pub fn size(&self) -> usize {
+        match self {
+            NodeData::Text(t) | NodeData::Comment(t) => t.len(),
+            NodeData::Element(e) => e.attrs.iter().fold(e.name.len(), |n, a| n + a.name.len() + a.value.len() + 4),
+            _ => 64,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -80,20 +91,79 @@ pub struct Field {
     pub error: String,
 }
 
+/// L'elenco dei nodi, a blocchi: crescendo non si copia, e nessuno chiede tanta memoria in un pezzo solo.
+#[derive(Debug, Clone, Default)]
+pub struct Nodes {
+    parts: Vec<Vec<Node>>,
+    len: usize,
+}
+
+const PART: usize = 512;
+
+impl Nodes {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn get(&self, n: NodeId) -> Option<&Node> {
+        self.parts.get(n / PART)?.get(n % PART)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Node> {
+        self.parts.iter().flatten()
+    }
+    fn push(&mut self, node: Node) {
+        if self.len % PART == 0 {
+            // il primo blocco cresce da sé: i documenti piccoli sono tanti
+            self.parts.push(Vec::with_capacity(if self.len == 0 { 0 } else { PART }));
+        }
+        self.parts[self.len / PART].push(node);
+        self.len += 1;
+    }
+}
+
+impl Index<NodeId> for Nodes {
+    type Output = Node;
+    #[inline]
+    fn index(&self, n: NodeId) -> &Node {
+        &self.parts[n / PART][n % PART]
+    }
+}
+
+impl IndexMut<NodeId> for Nodes {
+    #[inline]
+    fn index_mut(&mut self, n: NodeId) -> &mut Node {
+        &mut self.parts[n / PART][n % PART]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Document {
-    pub nodes: Vec<Node>,
+    pub nodes: Nodes,
     pub quirks: QuirksMode,
     pub fields: BTreeMap<NodeId, Field>,
     /// Sopra a tutto, nell'ordine in cui si sono aperti: finestre di dialogo (true = bloccano il resto) e riquadri.
     pub top: Vec<(NodeId, bool)>,
     /// Fogli cambiati dagli script: il testo che vale al posto di quello dell'elemento (0 = della pagina intera).
-    pub sheets: BTreeMap<NodeId, String>,
+    pub sheets: BTreeMap<NodeId, Str>,
     /// Chi ha lasciato il suo posto dall'ultimo calcolo degli stili.
-    pub cut: Vec<NodeId>,
+    pub cut: Vec<u32>,
+    /// La memoria non bastava: il resto della pagina non c'è.
+    pub short: bool,
+    /// Ha avuto un `<base>`: gli indirizzi relativi possono non partire da quello della pagina.
+    pub based: bool,
     /// Posti liberi da riusare.
-    free: Vec<NodeId>,
+    vacant: Vec<u32>,
+    /// I passi che lo script può fare prima di guardare l'ora: li spende anche chi percorre l'albero per conto suo.
+    pub(crate) fuel: Cell<i64>,
+    /// La memoria del sistema, e se una copia o un testo non ci stava: chi li ha chiesti si ferma.
+    pub(crate) free: Free,
+    pub(crate) dry: Cell<bool>,
 }
+
+/// Un lavoro più lungo di così non è di una pagina vera: chi cerca nell'albero si ferma dov'è.
+pub(crate) const TIRED: i64 = 1 << 26;
 
 impl Default for Document {
     fn default() -> Self {
@@ -105,23 +175,48 @@ impl Document {
     pub const ROOT: NodeId = 0;
 
     pub fn new() -> Self {
+        let mut nodes = Nodes::default();
+        nodes.push(Node { parent: None, children: Vec::new(), data: NodeData::Document });
         Self {
-            nodes: alloc::vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }],
+            nodes,
             quirks: QuirksMode::NoQuirks,
             fields: BTreeMap::new(),
             top: Vec::new(),
             sheets: BTreeMap::new(),
             cut: Vec::new(),
-            free: Vec::new(),
+            short: false,
+            based: false,
+            vacant: Vec::new(),
+            fuel: Cell::new(0),
+            free: Free::default(),
+            dry: Cell::new(false),
         }
     }
 
+    /// Altri `n` passi sull'albero. Falso: sono troppi, è ora di smettere.
+    #[inline]
+    pub fn toil(&self, n: usize) -> bool {
+        self.fuel.set(self.fuel.get().saturating_sub_unsigned(n as u64));
+        self.fuel.get() > -TIRED
+    }
+    /// C'è posto per altri `n` byte?
+    #[inline]
+    pub fn fits(&self, n: usize) -> bool {
+        let ok = self.free.room(n);
+        if !ok {
+            self.dry.set(true);
+            self.fuel.set(self.fuel.get().min(0));
+        }
+        ok
+    }
+
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        self.based |= matches!(&data, NodeData::Element(e) if e.name == "base");
         let node = Node { parent: None, children: Vec::new(), data };
-        match self.free.pop() {
+        match self.vacant.pop() {
             Some(n) => {
-                self.nodes[n] = node;
-                n
+                self.nodes[n as usize] = node;
+                n as usize
             }
             None => {
                 self.nodes.push(node);
@@ -132,8 +227,16 @@ impl Document {
     /// Quali posti sono liberi.
     pub fn vacant(&self) -> Vec<bool> {
         let mut v = alloc::vec![false; self.nodes.len()];
-        self.free.iter().for_each(|n| v[*n] = true);
+        self.vacant.iter().for_each(|n| v[*n as usize] = true);
         v
+    }
+    fn gone(&mut self, id: NodeId) {
+        self.cut.push(id as u32);
+        // chi va e viene ci sta una volta sola
+        if self.cut.len() > self.nodes.len() * 2 {
+            self.cut.sort_unstable();
+            self.cut.dedup();
+        }
     }
     /// Il posto di un nodo che nessuno usa più.
     pub fn recycle(&mut self, id: NodeId) {
@@ -141,8 +244,8 @@ impl Document {
         self.fields.remove(&id);
         self.sheets.remove(&id);
         self.top.retain(|t| t.0 != id);
-        self.cut.push(id);
-        self.free.push(id);
+        self.gone(id);
+        self.vacant.push(id as u32);
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -173,8 +276,11 @@ impl Document {
 
     pub fn detach(&mut self, id: NodeId) {
         if let Some(p) = self.nodes[id].parent.take() {
-            self.nodes[p].children.retain(|&c| c != id);
-            self.cut.push(id);
+            let kids = &mut self.nodes[p].children;
+            if let Some(i) = kids.iter().rposition(|&c| c == id) {
+                kids.remove(i);
+            }
+            self.gone(id);
         }
     }
 
@@ -186,7 +292,7 @@ impl Document {
 
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: NodeId) {
         self.detach(child);
-        let pos = self.nodes[parent].children.iter().position(|&c| c == before).unwrap_or(self.nodes[parent].children.len());
+        let pos = self.nodes[parent].children.iter().rposition(|&c| c == before).unwrap_or(self.nodes[parent].children.len());
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.insert(pos, child);
     }
@@ -200,21 +306,6 @@ impl Document {
         }
     }
 
-    /// Fratello elemento precedente (per i selettori CSS).
-    pub fn prev_element_sibling(&self, id: NodeId) -> Option<NodeId> {
-        let p = self.parent(id)?;
-        let kids = self.children(p);
-        let i = kids.iter().position(|&c| c == id)?;
-        kids[..i].iter().rev().copied().find(|&k| self.element(k).is_some())
-    }
-
-    pub fn next_element_sibling(&self, id: NodeId) -> Option<NodeId> {
-        let p = self.parent(id)?;
-        let kids = self.children(p);
-        let i = kids.iter().position(|&c| c == id)?;
-        kids[i + 1..].iter().copied().find(|&k| self.element(k).is_some())
-    }
-
     /// Nodi in ordine di documento a partire da `root` (incluso).
     pub fn descendants(&self, root: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
@@ -225,6 +316,7 @@ impl Document {
                 stack.push(c);
             }
         }
+        self.toil(out.len());
         out
     }
 
@@ -252,11 +344,11 @@ impl Document {
 
     /// Testo concatenato dei discendenti (come `textContent`).
     pub fn text_content(&self, id: NodeId) -> String {
-        let mut s = String::new();
-        for n in self.descendants(id) {
-            if let NodeData::Text(t) = &self.nodes[n].data {
-                s.push_str(t);
-            }
+        let texts = || core::iter::once(id).chain(self.walk(id)).filter_map(|n| if let NodeData::Text(t) = &self.nodes[n].data { Some(t.as_str()) } else { None });
+        let (mut s, n) = (String::new(), texts().map(str::len).sum());
+        if self.fits(n) {
+            s.reserve_exact(n);
+            texts().for_each(|t| s.push_str(t));
         }
         s
     }
@@ -367,7 +459,7 @@ impl Document {
     }
 }
 
-/// I discendenti di un nodo in ordine di documento.
+/// I discendenti di un nodo in ordine di documento, finché chi li chiede ha passi da spendere.
 pub struct Walk<'a>(&'a Document, Vec<core::slice::Iter<'a, NodeId>>);
 
 impl Iterator for Walk<'_> {
@@ -375,6 +467,7 @@ impl Iterator for Walk<'_> {
     fn next(&mut self) -> Option<NodeId> {
         loop {
             match self.1.last_mut()?.next() {
+                Some(_) if !self.0.toil(1) => return None,
                 Some(&n) => {
                     if !self.0.nodes[n].children.is_empty() {
                         self.1.push(self.0.nodes[n].children.iter());

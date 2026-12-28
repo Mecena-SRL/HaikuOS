@@ -34,7 +34,7 @@ Fogli di carta su un tavolo: carta, inchiostro e sigillo sono fissi; la luce cam
 | Ombre | Nessuna: alone morbido del colore dell'ora, calcolato una volta |
 | Caratteri | Titoli Source Serif 4, testo Atkinson Hyperlegible, codice JetBrains Mono (tutti in `fonts/`) |
 | Densità | Ariosa; compatta sotto 400 px di altezza |
-| Movimento | Quasi fermo: la finestra si posa come un foglio (0,12 s), nessun rimbalzo |
+| Movimento | Quasi fermo; solo la finestra cresce dall'icona, con un piccolo rimbalzo (manuale §5) |
 | Suoni | Pochi e discreti (carta, legno), disattivabili |
 | Icone | Tratto d'inchiostro a due tinte su carta; giochi a colori pieni |
 

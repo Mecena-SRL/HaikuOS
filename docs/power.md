@@ -20,7 +20,7 @@ Prova: `x86/scripts/test-s3.sh`. QEMU pc e q35 con 2 core: dorme, lo script lo s
 
 Limiti noti:
 
-- **Dispositivi**: dopo S3 ripartono solo CPU, seriale, APIC e core. Audio e periferiche USB ripartono da sé (`snd.rs`, `usbhid.rs`); schermo, dischi e rete vanno ancora reinizializzati dai loro driver. Per questo la scrivania non offre ancora "Sospendi".
+- **Schermo**: dopo S3 tornano CPU, core, audio, USB, dischi e rete (provato da `test-s3.sh`); lo schermo no, serve il driver grafico che lo riaccende. Per questo la scrivania non offre ancora "Sospendi".
 - **Rete su core dedicato** (`nic::start_core`): il core riparte ma il suo lavoro fisso no.
 - **q35 con SeaBIOS**: al risveglio PMBASE dell'ICH9 resta spento, quindi dopo S3 lo spegnimento ACPI non funziona. È un limite di SeaBIOS: su PC veri lo ripristina il firmware.
 - **UEFI (OVMF)**: S3 non provato.

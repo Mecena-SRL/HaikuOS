@@ -24,6 +24,9 @@ Regole per chi ci lavora:
 - Il filmato arriva da internet: niente `unwrap` sui dati, ogni scrittura passa da `Planes::area` (controllata), mai oltre `max` pixel.
 - Chi mostra un filmato chiede a `Shot::part` solo la parte e la misura visibili, e non tiene copie a grandezza piena.
 - Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi VP9 ne usa 6,6, AV1 6, H.264 5 e H.265 4).
+- La memoria si chiede prima di prenderla, e chi non ci sta sbaglia da solo (`Unsupported`, `TooLarge`): i contenitori con
+  `demux_within`, ogni fotogramma con `Decoder::room` in `hvideo` e `Track::free` in `prisma` (`mem.rs`). Un flusso può dirsi più grande del
+  suo contenitore, o mettere migliaia di immagini in un pacchetto: `video::toll` ne conta i pixel, al più 268 milioni a pacchetto.
 - Un formato nuovo è una variante di `Codec` e `Decoder` con le sue clip in `testdata/`, oppure un `VideoDecoder` in `prisma::codec`; la decodifica fatta dalla scheda video starà dietro
   lo stesso `Decoder` (`Work::VIDEO` in `hgpu::hal`, ancora da scrivere).
 
@@ -55,8 +58,9 @@ H.264 circa 11 e AV1 circa 6. Per misurare servono scatti fitti: chi resta indie
 Su un computer vero, con questi numeri, 1080 righe dovrebbero bastare anche a un processore solo: **non ancora provato**.
 Nel browser i filmati di una pagina si chiudono quando la si lascia e si riscaricano tornando, al punto in cui erano; una scheda nascosta spegne i decoder.
 I decoder accesi, di tutte le schede insieme, stanno in 96 MB (un AV1 a 1080 righe ne prende 75): chi non ci sta aspetta fermo sull'ultimo fotogramma. Oltre
-32 MB di file, o con meno di 64 MB liberi nel sistema (`web::video::set_room`), le schede nascoste lasciano anche quelli e un video nuovo mostra solo la locandina. Prima quattro filmati grandi di fila finivano i 160 MB dello heap e il kernel si fermava.
+32 MB di file, o con meno di 64 MB liberi nel sistema (`Interp::free`), le schede nascoste lasciano anche quelli e un video nuovo mostra solo la locandina. Prima quattro filmati grandi di fila finivano i 160 MB dello heap e il kernel si fermava.
 In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
+Un filmato che tiene fermo un giro più di 250 ms poi riposa altrettanto, e riprende da un fotogramma per volta.
 
 ## Come si prova
 

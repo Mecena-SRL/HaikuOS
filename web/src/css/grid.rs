@@ -112,7 +112,7 @@ pub fn parse_tracks(v: &[Cv], ctx: &UnitCtx) -> Option<Vec<TrackSpec>> {
                 let (n, fit) = match items(&args[..comma]).first()? {
                     Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("auto-fill") => (None, false),
                     Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("auto-fit") => (None, true),
-                    c => (Some(parse_num(c, ctx).filter(|n| (1.0..=1000.0).contains(n))? as u32), false),
+                    c => (Some(parse_num(c, ctx).filter(|n| *n >= 1.0)? as u32), false),
                 };
                 let tracks = parse_tracks(&args[comma + 1..], ctx)?;
                 if !tracks.iter().any(|t| matches!(t, TrackSpec::One(_))) {

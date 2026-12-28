@@ -647,7 +647,7 @@ impl Files {
         }
         // Un archivio si apre estraendolo qui (GNOME File); se ne esce un altro archivio, resta scelto.
         let zip = self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
-        let Some(id) = (if zip { self.estrai(cx, id) } else { Some(id) }) else { return };
+        let Some(id) = (if zip { self.estrai(cx, id, false) } else { Some(id) }) else { return };
         if cx.fs.node(id).is_dir() {
             self.go(id);
         } else if self.scelta.is_some() {
@@ -659,8 +659,9 @@ impl Files {
     }
 
     /// Estrae l'archivio `z` qui e sceglie quel che n'esce (Ctrl+Z lo toglie); se non si legge lo dice.
-    fn estrai(&mut self, cx: &mut Ctx, z: Id) -> Option<Id> {
-        let n = crate::archivi::estrai(cx.fs, z, cx.now_min);
+    fn estrai(&mut self, cx: &mut Ctx, z: Id, a_pezzi: bool) -> Option<Id> {
+        let fai = if a_pezzi { crate::archivi::estrai_a_pezzi } else { crate::archivi::estrai };
+        let n = fai(cx.fs, z, cx.now_min);
         match n {
             Some(n) => {
                 self.record(Op::Made(vec![n]));
@@ -2555,8 +2556,7 @@ impl App for Files {
                     true
                 }
                 Key::Backspace if cmd && m.shift => {
-                    let n = cx.fs.empty_trash();
-                    cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
+                    cx.reqs.push(Req::Svuota);
                     true
                 }
                 _ => false,
@@ -2819,10 +2819,7 @@ impl App for Files {
                 let d = self.ctx_id.take();
                 self.user_places.retain(|&p| Some(p) != d);
             }
-            157 => {
-                let n = cx.fs.empty_trash();
-                cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
-            }
+            157 => cx.reqs.push(Req::Svuota),
             167 => {
                 cx.reqs.push(Req::Riapri);
             }
@@ -2865,7 +2862,7 @@ impl App for Files {
             }
             212 => {
                 if let Some(s) = first {
-                    self.estrai(cx, s);
+                    self.estrai(cx, s, true);
                 }
             }
             214 => self.pane_mut().sel.clear(),

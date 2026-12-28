@@ -808,7 +808,11 @@ impl Client {
                 if more == 0 {
                     self.menu = screen::Item::all(&core::mem::take(&mut self.items));
                     let pid = self.pid;
-                    s.screen.windows.iter_mut().filter(|w| w.pid == pid && !w.popup).for_each(|w| w.menu.clone_from(&self.menu));
+                    s.screen.windows.iter_mut().filter(|w| w.pid == pid && !w.popup).for_each(|w| {
+                        // Anche un menu già aperto si aggiorna.
+                        w.shown = w.shown.wrapping_add(1).max(1);
+                        w.menu.clone_from(&self.menu);
+                    });
                 }
             }
             (Ob::Lock(_), _) => {}
@@ -1118,6 +1122,10 @@ impl Client {
         if core::mem::replace(&mut x.win, win) != win {
             self.lock(sc, f);
             self.refocus();
+            // Un menu aperto prima che la sua finestra si vedesse: adesso c'è dove metterlo.
+            for p in self.every(|o| matches!(o, Ob::Surface(y) if y.role == Role::Popup && y.parent == f && y.win == 0)) {
+                self.paint(s, p);
+            }
         }
     }
 

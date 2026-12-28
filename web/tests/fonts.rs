@@ -2,11 +2,15 @@
 //! attesi dei caratteri finti vengono da HarfBuzz (`testdata/font/genera.py`).
 
 use std::rc::Rc;
-use web::font::{rules, sfnt, Face, Family, Font, FontSet, Glyph, Source, Want};
+use web::font::{sfnt, Face, Family, Font, FontSet, Glyph, Rule, Source, Want};
 use web::layout::{ApproxMeasure, TextMeasure};
 
 const ASSE: &[u8] = include_bytes!("../testdata/font/asse.ttf");
 const POST: &[u8] = include_bytes!("../testdata/font/post.otf");
+
+fn rules(css: &str) -> Vec<Rule> {
+    web::font::rules(css, Default::default())
+}
 
 fn table<'a>(d: &'a [u8], tag: &[u8]) -> &'a [u8] {
     let n = u16::from_be_bytes([d[4], d[5]]) as usize;

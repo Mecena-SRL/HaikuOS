@@ -357,7 +357,7 @@ fn to_prim(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
         Value::Str(s) if s.as_str() == "number" => ["valueOf", "toString"],
         v => {
             let s = it.show(v);
-            return it.fail("TypeError", &format!("Invalid hint: {s}"));
+            return it.fail("TypeError", &brief!("Invalid hint: {s}"));
         }
     };
     for k in order {

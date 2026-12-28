@@ -730,6 +730,18 @@ pub struct Engine {
     deck: Box<Deck>,
 }
 
+/// Un effetto che ascolta e basta.
+struct Orecchio(dsp::Loudness);
+impl Effect for Orecchio {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.0.push(l, r);
+    }
+    fn reset(&mut self) {}
+    fn probe(&self) -> Option<dsp::Probe> {
+        Some(dsp::Probe { gain: self.0.integrated(), ..Default::default() })
+    }
+}
+
 impl Engine {
     /// Monta il brano: `live` è la traccia che riceve le note dalla tastiera. I suoni a
     /// campioni si generano qui (una banca usa e getta): meglio `with` con una banca tenuta.
@@ -813,6 +825,19 @@ impl Engine {
     /// Come `render`, coi campioni come li fa il mixer: per i file.
     pub fn render_f32(&mut self, out: &mut [f32]) {
         self.deck.render(out, |x| x);
+    }
+    /// Da adesso ascolta anche com'è il brano prima degli effetti dell'uscita.
+    pub fn origlia(&mut self, rate: u32) {
+        self.deck.mix.master.fx.insert(0, Box::new(Orecchio(dsp::Loudness::new(rate, 2))));
+    }
+    /// E quanto forte sarebbe da solo, in LUFS.
+    pub fn origliato(&self) -> Option<f32> {
+        let m = &self.deck.mix.master;
+        Some(m.fx.first()?.probe()?.gain + prisma::audio::math::to_db(m.gain))
+    }
+    /// Le misure di un effetto, dopo un `render`.
+    pub fn guarda(&mut self, w: Watch) -> Option<dsp::Probe> {
+        self.deck.watched(w).and_then(|e| e.probe())
     }
     /// Di quanti fotogrammi gli effetti fanno arrivare tardi il suono.
     pub fn ritardo(&self) -> usize {

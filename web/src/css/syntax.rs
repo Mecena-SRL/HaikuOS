@@ -491,6 +491,21 @@ pub fn parse_values(input: &str) -> Vec<Cv> {
     Tokenizer::new(input).values(0, 0)
 }
 
+/// Il valore che uno script dà a una proprietà, senza `;` né `!important`.
+pub fn parse_value(input: &str) -> Option<Vec<Cv>> {
+    let mut v = parse_values(input);
+    trim_ws(&mut v);
+    (!v.iter().any(|c| matches!(c, Cv::Tok(Tok::Semicolon | Tok::Delim('!'))))).then_some(v)
+}
+
+/// Quanti byte può occupare un testo dopo la lettura. Uno corto si stima, uno lungo si scorre: un'immagine scritta
+/// nell'indirizzo è un simbolo solo.
+pub fn weight(input: &str) -> usize {
+    let mut t = Tokenizer::new(input);
+    let n = if input.len() < 4096 { input.len() / 2 } else { core::iter::from_fn(|| t.pass()).count() };
+    input.len() * 3 + n * 150
+}
+
 /// Le dichiarazioni di un blocco di stile o di un attributo `style="..."`; le regole annidate si saltano.
 pub fn parse_declarations(input: &str) -> Vec<Declaration> {
     let (mut t, mut out) = (Tokenizer::new(input), Vec::new());

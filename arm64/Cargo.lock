@@ -656,6 +656,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-voce"
 version = "0.1.0"
 
@@ -674,6 +678,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+ "haiku-virtio",
 ]
 
 [[package]]

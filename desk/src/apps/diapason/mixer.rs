@@ -1,14 +1,14 @@
 //! Il mixer (docs/diapason.md §7): un canale per traccia, sala, eco e uscita; sopra, quando si mixa, il volume
 //! del brano istante per istante; di lato il canale scelto.
-use super::{vista, Diapason, Gesto, Zona};
+use super::{finestra, finito, vista, Diapason, Gesto, Zona};
 use crate::app::{Ctx, MenuItem};
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO};
 use crate::geom::{fade, Color, Rect};
 use crate::icons::{draw_sym, Sym};
 use crate::paint::Painter;
-use alloc::{format, string::String, vec, vec::Vec};
-use prisma::audio::{dsp::Loudness, fx, math::to_db};
-use suite::diapason::{plugin::Slot, Engine, Song, Track, ECO, SALA, USCITA};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use prisma::audio::{fx, fx::Measures, math::to_db};
+use suite::diapason::{plugin::Slot, Engine, Song, Track, Watch, ECO, SALA, USCITA};
 
 /// Id di menu: un effetto da aggiungere, e i gesti su quello premuto.
 pub const AGGIUNGI: u16 = 4500;
@@ -24,23 +24,47 @@ const ETICHETTE: i32 = 84;
 /// Il volume a cui si punta, in LUFS.
 pub(super) const OBIETTIVO: f32 = -14.0;
 /// A quanto si calcola per misurare: a 16 kHz gli acuti si ripiegano e la misura sale di quasi 3 dB.
-const HZ: u32 = 24_000;
+pub(super) const HZ: u32 = 24_000;
+/// E a quanto nel brano finito, dove si guardano anche gli acuti.
+const FINE: u32 = 48_000;
 pub(super) const ONDA: u64 = 50;
+/// Quanti punti dell'onda in un quarto di secondo.
+pub(super) const PASSI: usize = 250 / ONDA as usize;
 
 /// Il volume di tutto il brano, calcolato un pezzetto per volta mentre non suona.
 #[derive(Default)]
 pub struct Volume {
-    motore: Option<(Engine, Loudness)>,
+    motore: Option<(Engine, Measures)>,
+    hz: u32,
     /// A quale stato del brano si riferisce.
     pub(super) di: u32,
     /// Il volume ogni quarto di secondo, in LUFS.
     punti: Vec<f32>,
     /// Punta e forza ogni `ONDA` millisecondi: il brano in un'onda.
     pub(super) onda: Vec<[f32; 2]>,
-    quanti: usize,
+    /// Nel brano finito anche quanto trattiene il limitatore, a ogni punto dell'onda, e ogni quarto di secondo il tono.
+    pub(super) stretta: Vec<f32>,
+    pub(super) tono: Vec<Box<[(f32, f32); finito::BANDE]>>,
+    /// La curva dell'uscita quando si è misurato, e quella della misura di prima: dal punto `fatti` vale ancora lei.
+    pub(super) curva: [Vec<f32>; 2],
+    pub(super) fatti: usize,
+    /// Quanti punti per volta ne regge la macchina.
+    passo: usize,
+    pub(super) quanti: usize,
     pub tutto: Option<(f32, f32)>,
+    /// Com'era prima di rifare il conto.
+    pub(super) prima: Option<(f32, f32)>,
+    /// Quanto è forte senza gli effetti dell'uscita, in LUFS.
+    pub(super) grezzo: Option<f32>,
 }
 
+/// Mette al suo posto un punto rifatto, sopra quello di prima.
+fn metti<T>(v: &mut Vec<T>, k: usize, x: T) {
+    match v.get_mut(k) {
+        Some(y) => *y = x,
+        None => v.push(x),
+    }
+}
 #[derive(Default)]
 pub struct Mixer {
     /// Di quanto si è scorsi di lato.
@@ -50,6 +74,8 @@ pub struct Mixer {
     /// L'effetto su cui si è aperto il menu, o il canale a cui aggiungere.
     pub preso: (usize, usize),
     pub volume: Volume,
+    /// Le tre viste sono già scritte sopra al volume.
+    viste: bool,
     /// I canali sullo schermo, per lasciarci un effetto trascinato.
     pub posti: Vec<(Rect, usize)>,
 }
@@ -87,7 +113,12 @@ impl Diapason {
         let area = Rect::new(r.x + et, r.y + CAPO, r.w - et, r.h - CAPO);
         let w = (area.w / canali.len() as i32).clamp(LARGO[0], LARGO[1]);
         self.mx.x = self.mx.x.clamp(0, (w * canali.len() as i32 - area.w).max(0));
-        b.testo(p, Rect::new(r.x + 16, r.y, 100, CAPO), 2, "Mixer", b.ink, true);
+        // Mixando le tre viste stanno sopra al volume; se lì non c'è posto, qui.
+        if self.momento != 1 || self.canta_su() {
+            b.testo(p, Rect::new(r.x + 16, r.y, 100, CAPO), 2, "Mixer", b.ink, true);
+        } else if !self.mx.viste {
+            self.viste(p, b, Rect::new(r.x + 16, r.y, r.w - 32, CAPO));
+        }
         // Le righe che ci stanno: si tolgono dalla meno usata.
         let quanti = canali.iter().filter_map(|&c| self.song.canale(c)).map(|t| t.fxs.len()).max().unwrap_or(0).clamp(2, 6) as i32;
         let curva = if area.h >= 480 { 44 } else { 0 };
@@ -213,7 +244,7 @@ impl Diapason {
         p.fill(r, b.carta);
         let nudo = self.facile || self.canta_su();
         let q = if nudo { r } else {
-            b.testo(p, Rect::new(r.x + 16, r.y, 120, CAPO), 2, "Volume", b.ink, true);
+            self.viste(p, b, Rect::new(r.x + 16, r.y, r.w - 240, CAPO));
             b.destra(p, Rect::new(r.r() - 220, r.y, 206, CAPO), 1, &format!("{}  {} LUFS", crate::lang::tr("Obiettivo"), in_db(OBIETTIVO).replace(",0", "")), b.ink2);
             Rect::new(r.x + ETICHETTE, r.y + CAPO, r.w - ETICHETTE - 8, r.h - CAPO - 4)
         };
@@ -261,7 +292,7 @@ impl Diapason {
     }
 
     /// Un pezzetto del calcolo del volume; vero se c'è da ridisegnare.
-    pub(super) fn passo_volume(&mut self) -> bool {
+    pub(super) fn passo_volume(&mut self, dt: u32) -> bool {
         if self.momento == 0 || self.motore.suona() || self.gesto != Gesto::No {
             return false;
         }
@@ -270,31 +301,60 @@ impl Diapason {
             return false;
         }
         let dura = self.dura();
+        let limite = self.song.master.fxs.iter().rposition(|s| s.id == "limitatore" && s.on).and_then(|i| finestra::dove(self, USCITA, i));
+        let limite = limite.map(|(_, _, place, after)| Watch { place, after, hear: 0, even: false });
+        let fino = self.in_finito();
         let v = &mut self.mx.volume;
-        if v.di != self.versione {
-            (v.di, v.motore, v.tutto) = (self.versione, None, None);
+        if v.di != self.versione || (fino && v.hz != FINE) {
+            // I disegni restano quelli di prima, e si rifanno da sinistra a destra.
+            (v.di, v.hz, v.fatti) = (self.versione, if fino { FINE } else { HZ }, 0);
+            v.prima = v.tutto.take().or(v.prima);
             v.quanti = (self.song.ms(dura) / 250 + 4) as usize;
-            v.punti.clear();
-            v.onda.clear();
+            v.punti.truncate(v.quanti);
+            v.tono.truncate(v.quanti);
+            v.onda.truncate(v.quanti * PASSI);
+            v.stretta.truncate(v.quanti * PASSI);
+            let eq = self.song.master.fxs.iter().rev().find(|s| s.id == "equalizzatore" && s.on);
+            v.curva[1] = core::mem::replace(&mut v.curva[0], eq.map_or_else(|| vec![0.0; finito::BANDE], |s| curva(s, finito::BANDE)));
             let s = Song { cycle_on: false, click: false, ..self.song.clone() };
-            v.motore = Some((self.motore.fuori_linea(&s, HZ), Loudness::new(HZ, 2)));
+            let mut e = self.motore.fuori_linea(&s, v.hz);
+            e.origlia(v.hz);
+            v.motore = Some((e, Measures::new(v.hz as f32)));
             return true;
         }
-        let Some((e, l)) = &mut v.motore else { return false };
-        let mut q = vec![0i16; HZ as usize / 4 * 2];
-        e.render(&mut q);
-        let (a, b): (Vec<f32>, Vec<f32>) = q.chunks_exact(2).map(|f| (f[0] as f32 / 32768.0, f[1] as f32 / 32768.0)).unzip();
-        l.push(&a, &b);
-        let n = (HZ as u64 * ONDA / 1000) as usize;
-        v.onda.extend(a.chunks(n).zip(b.chunks(n)).map(|(a, b)| {
-            let f = |x: &[f32]| x.iter().fold((0.0f32, 0.0f32), |(p, q), &v| (p.max(v.abs()), q + v * v));
-            let ((p, q), (r, s)) = (f(a), f(b));
-            [p.max(r), prisma::audio::math::sqrt((q + s) / (2 * n) as f32)]
-        }));
-        v.punti.push(l.momentary().max(-99.0));
-        if v.punti.len() >= v.quanti {
-            v.tutto = Some((l.integrated(), l.peak()));
-            v.motore = None;
+        let Some((e, m)) = &mut v.motore else { return false };
+        let limite = limite.filter(|_| fino);
+        let n = (v.hz as u64 * ONDA / 1000) as usize;
+        let mut q = vec![0f32; n * 2];
+        v.passo = if dt > 32 { v.passo / 2 } else if dt < 20 { v.passo + 1 } else { v.passo }.clamp(1, 4 * PASSI);
+        for _ in 0..v.passo {
+            let k = v.fatti;
+            // Il limitatore si guarda ogni dieci millesimi: fra due sguardi non fa in tempo a tornare su.
+            let g = q.chunks_mut(n * 2 / 5).fold(0.0f32, |g, q| {
+                e.render_f32(q);
+                g.max(limite.and_then(|w| e.guarda(w)).map_or(0.0, |p| -p.gain))
+            });
+            let (a, b): (Vec<f32>, Vec<f32>) = q.chunks_exact(2).map(|f| (f[0], f[1])).unzip();
+            m.push(&a, &b);
+            let (p, s) = q.iter().fold((0.0f32, 0.0f32), |(p, s), &v| (p.max(v.abs()), s + v * v));
+            metti(&mut v.onda, k, [p, prisma::audio::math::sqrt(s / (2 * n) as f32)]);
+            if fino {
+                metti(&mut v.stretta, k, g);
+            }
+            v.fatti += 1;
+            if v.fatti % PASSI > 0 {
+                continue;
+            }
+            metti(&mut v.punti, k / PASSI, m.loud.momentary().max(-99.0));
+            if fino {
+                let mut t = Box::new([(0.0, 0.0); finito::BANDE]);
+                m.bands(&mut t[..]);
+                metti(&mut v.tono, k / PASSI, t);
+            }
+            if v.fatti >= v.quanti * PASSI {
+                (v.tutto, v.grezzo, v.motore) = (Some((m.loud.integrated(), m.peak())), e.origliato(), None);
+                break;
+            }
         }
         true
     }
@@ -304,7 +364,7 @@ impl Diapason {
         p.fill(r, b.carta);
         let (x, w) = (r.x + 16, r.w - 32);
         b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
-        let c = self.scelto();
+        let c = if self.in_finito() { USCITA } else { self.scelto() };
         let Some(t) = self.song.canale(c) else { return };
         let mut y = r.y + CAPO;
         if let Some(tr) = self.song.tracks.get(c) {
@@ -352,11 +412,11 @@ impl Diapason {
         for (k, l) in self.motore.livelli.1.into_iter().enumerate() {
             b.misura(p, Rect::new(x, y + 32 + 5 * k as i32, w, 4), l, b.linea);
         }
-        let tutto = self.mx.volume.tutto;
+        let (nuovo, tutto) = (self.mx.volume.tutto.is_some(), self.mx.volume.tutto.or(self.mx.volume.prima));
         for (k, (nome, v)) in [("Tutto il brano, LUFS", tutto.map(|t| t.0)), ("Picco, dB", tutto.map(|t| t.1))].into_iter().enumerate() {
             let z = Rect::new(x, y + 46 + 24 * k as i32, w, 24);
             b.testo(p, z, 1, nome, b.ink2, false);
-            b.destra(p, Rect::new(z.x + 90, z.y, w - 90, 24), 1, &v.map_or_else(|| "…".into(), in_db), b.ink);
+            b.destra(p, Rect::new(z.x + 90, z.y, w - 90, 24), 1, &v.map_or_else(|| "…".into(), in_db), if nuovo { b.ink } else { b.ink3 });
         }
     }
 
@@ -432,12 +492,19 @@ impl Diapason {
         if self.facile {
             return self.mixa_facile(cx, p, b, r);
         }
+        if self.in_consegna() {
+            return self.tavola(cx, p, b, r);
+        }
+        if self.in_finito() {
+            return self.finito(cx, p, b, r);
+        }
         let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
         let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h);
         if lato > 0 {
             self.di_lato_mixa(cx, p, b, Rect::new(br.r() + 1, r.y, lato, r.h));
         }
         let alto = if br.h >= 560 { 116 } else { 0 };
+        self.mx.viste = alto > 0;
         if alto > 0 {
             self.volume_brano(p, b, Rect::new(br.x, br.y, br.w, alto));
         }

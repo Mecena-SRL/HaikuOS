@@ -42,7 +42,7 @@ class! { NSString: NSObject;
     + "stringWithContentsOfFile:encoding:error:"(c, f: Ref, e: usize, err: *mut Ref) -> Ref { auto(send!(born(c), "initWithContentsOfFile:encoding:error:", f, e, err)) }
     + "stringWithContentsOfURL:encoding:error:"(c, u: Ref, e: usize, err: *mut Ref) -> Ref { auto(send!(born(c), "initWithContentsOfFile:encoding:error:", send!(u, "path"), e, err)) }
     + "pathWithComponents:"(_c, l: Ref) -> Ref { let mut p = String::new(); for &x in list(l).0.iter() { p = join(&p, &string(x)); } words(&p) }
-    + "defaultCStringEncoding"(_c) -> usize { 4 }
+    + "defaultCStringEncoding"(_c) -> usize { 4 } + "stringWithCString:length:"(c, p: *const u8, n: usize) -> Ref { auto(send!(send!(c, "alloc"), "initWithBytes:length:encoding:", p, n, 4usize)) } + "availableStringEncodings"(_c) -> *const usize { static ALL: [usize; 7] = [4, 10, 1, 5, 12, 30, 0]; ALL.as_ptr() }
     + "localizedNameOfStringEncoding:"(_c, e: usize) -> Ref { words(match e { 1 => "ASCII", 4 => "Unicode (UTF-8)", 5 => "Western (ISO Latin 1)", 10 => "Unicode (UTF-16)", 12 => "Western (Windows Latin 1)", 30 => "Western (Mac OS Roman)", _ => "" }) }
     - "init"(o) -> Ref { fill(o, Text(Vec::new(), Vec::new())) }
     - "initWithCapacity:"(o, _n: usize) -> Ref { fill(o, Text(Vec::new(), Vec::new())) }

@@ -249,7 +249,7 @@ read(Navigator.prototype, {
   language: "it-IT", languages: freeze(["it-IT", "it", "en-US", "en"]), cookieEnabled: true, doNotTrack: "1", globalPrivacyControl: true, hardwareConcurrency: 2, maxTouchPoints: 0, deviceMemory: 4, webdriver: false, pdfViewerEnabled: false, plugins: freeze([]), mimeTypes: freeze([]),
   onLine: () => $.online(), clipboard: new Clipboard(), locks: new LockManager(), userActivation: { hasBeenActive: true, isActive: false }, connection: empty({ effectiveType: "4g", rtt: 50, downlink: 10, saveData: false }), credentials: new CredentialsContainer(),
   permissions: { query: async ({ name }) => assign(new PermissionStatus(), { name }) },
-  storage: { estimate: async () => ({ usage: 0, quota: 21 << 20 }), persist: async () => false, persisted: async () => false },
+  storage: { estimate: async () => { const [usage, quota] = $.usage(); return { usage, quota }; }, persist: async () => $.usage()[2], persisted: async () => $.usage()[2] },
   mediaDevices: empty({ enumerateDevices: async () => [], getUserMedia: () => deny("NotFoundError", "Requested device not found"), getSupportedConstraints: () => ({}) }),
   geolocation: { getCurrentPosition: (_, no) => no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), watchPosition: (_, no) => (no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), 1), clearWatch() {} },
   userAgentData: { brands, mobile: false, platform: "Linux", getHighEntropyValues: async (v) => assign({ brands, mobile: false, platform: "Linux" }, ...v.map((k) => ({ [k]: info[k] }))), toJSON: () => ({ brands, mobile: false, platform: "Linux" }) },
@@ -850,10 +850,11 @@ class MediaList {
     return this.mediaText;
   }
 }
+const raw = (r) => (r._b === null ? `${r._h};` : r instanceof CSSGroupingRule ? r.cssText : `${r._h}{${r._b}}`);
 const sheets = new WeakMap();
 class CSSStyleSheet {
   #node;
-  #src;
+  #src = "";
   #v = null;
   #off = false;
   constructor(o, node = null) {
@@ -864,14 +865,9 @@ class CSSStyleSheet {
     read(this.prototype, { type: "text/css", ownerRule: null, parentStyleSheet: null, title() { return this.#node?.getAttribute("title") || null; }, ownerNode() { return this.#node; }, href() { return this.#node?.href ?? null; }, media() { return new MediaList(this.#node?.getAttribute("media") ?? ""); } });
   }
   get cssRules() {
-    if (this.#node) {
-      const t = $.sheetText(this.#node);
-      if (t !== this.#src) {
-        this.#src = t;
-        this.#v = rulesOf(this, t ?? "");
-      }
-    }
-    return (this.#v ??= list([]));
+    const t = this.#node ? $.sheetText(this.#node) ?? "" : this.#src;
+    if (t !== this.#src || !this.#v) [this.#src, this.#v] = [t, rulesOf(this, t)];
+    return this.#v;
   }
   get rules() {
     return this.cssRules;
@@ -888,27 +884,32 @@ class CSSStyleSheet {
   }
   /** Il testo per il motore degli stili. */
   get _text() {
-    return this.#off ? "" : this.cssRules.map((r) => (r._b === null ? `${r._h};` : r instanceof CSSGroupingRule ? r.cssText : `${r._h}{${r._b}}`)).join("\n");
+    return this.#off ? "" : this.#src;
   }
+  #put(t) {
+    this.#src = t;
+    if (this.#node) $.sheetText(this.#node, t);
+    else share();
+  }
+  /** Una regola è cambiata. */
   _changed() {
-    if (!this.#node) return share();
-    this.#src = this._text;
-    $.sheetText(this.#node, this.#src);
+    this.#put(this.#v.map(raw).join("\n"));
   }
+  // le librerie mettono e tolgono migliaia di regole una alla volta: il testo si ritocca, non si rifà
   insertRule(text, i = 0) {
-    const v = this.cssRules, r = rulesOf(this, `${text}`);
+    const v = this.cssRules, r = rulesOf(this, `${text}`), s = this.#src;
+    i >>>= 0;
     if (i > v.length) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${v.length}).`, "IndexSizeError");
     if (r.length !== 1) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '${text}'.`, "SyntaxError");
     v.splice(i, 0, r[0]);
-    // in fondo basta aggiungere: le librerie ne mettono migliaia una alla volta
-    if (this.#node && i === v.length - 1) this.#src = $.sheetAdd(this.#node, `\n${text}`);
-    else this._changed();
+    this.#put(i === v.length - 1 ? `${s}\n${raw(r[0])}` : i ? $.ruled(s, i, raw(r[0])) : `${raw(r[0])}\n${s}`);
     return i;
   }
   deleteRule(i) {
-    if (!(i < this.cssRules.length)) throw new DOMException(`Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${this.cssRules.length - 1}).`, "IndexSizeError");
-    this.cssRules.splice(i, 1);
-    this._changed();
+    const v = this.cssRules;
+    if (!(i < v.length)) throw new DOMException(`Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${v.length - 1}).`, "IndexSizeError");
+    v.splice(i, 1);
+    this.#put($.ruled(this.#src, +i));
   }
   addRule(sel, body = "", i = this.cssRules.length) {
     this.insertRule(`${sel}{${body}}`, i);
@@ -918,8 +919,8 @@ class CSSStyleSheet {
     this.deleteRule(i);
   }
   replaceSync(text) {
-    this.#v = rulesOf(this, `${text}`);
-    this._changed();
+    this.#v = null;
+    this.#put(`${text}`);
   }
   async replace(text) {
     this.replaceSync(text);
