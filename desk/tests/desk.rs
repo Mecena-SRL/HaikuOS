@@ -2358,6 +2358,16 @@ fn messaggi_miniature_sopravvivono_al_riavvio() {
 }
 
 #[test]
+fn messaggi_un_file_ricevuto_finisce_in_documenti() {
+    let mut d = desk(800, 500);
+    let docs = d.fs.docs;
+    for name in ["../../nota.pdf", "nota.pdf"] {
+        haiku_desk::apps::messages::save_file(&mut d.fs, None, name, b"%PDF\xff".to_vec());
+    }
+    assert!(d.fs.lookup(docs, "nota.pdf").is_some() && d.fs.lookup(docs, "nota 2.pdf").is_some());
+}
+
+#[test]
 fn messaggi_impostazioni_stato_e_fantasma() {
     let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
     use haiku_desk::messaggi_dati as d;
