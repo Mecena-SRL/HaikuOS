@@ -115,12 +115,15 @@ con l'indice in `ymm4` (lo prende per «nessun indice») e il disegno di Chromiu
 numero che ha a 64 bit (`TO64`) e passa dallo stesso codice; le poche strutture di misura diversa si rifanno larghe su un «tavolo» fuori dalla
 portata del programma (`Mem::lay`) e poi si ristringono. Girano nel banco shell, coreutils, Python, Perl e gcc a 32 bit (che compila e avvia i suoi programmi);
 nel kernel, a ogni avvio, `apps/linux/vecchio.s`. Tutta la memoria sta sotto i 4 GB, con un muro in cima; un programma che non
-dice niente della pila (quelli prima del 2004) può eseguire i dati, come su Linux. **Mancano:** `modify_ldt` (thread delle glibc antiche),
+dice niente della pila (quelli prima del 2004) può eseguire i dati, come su Linux. **Installa** prende i `.deb` i386 e, dal Terminale,
+`apt install nome:i386`: le librerie a 32 bit sono quelle di Ubuntu 24.04 o, se una non c'è più, tutte quelle di Ubuntu 18.04 (l'ultima
+completa a 32 bit), con le finestre in X11. Provati sul banco: OpenTTD 1.7 e Neverball (3D). **Mancano:** AppImage, `.rpm` e `.sh` a 32 bit, `modify_ldt` (thread delle glibc antiche),
 l'orologio senza fermarsi (vDSO), `clone3`.
 
 La base serve anche ai programmi Windows a 32 bit, con gli stessi numeri di Linux e di Windows:
 - `cpu.regs[CS] == CODE32` (0x23) è il modo a 32 bit, ogni altro valore quello a 64. Il programma lo cambia da sé, nello stesso thread, con un salto
-  lontano fra 0x23 e 0x33; a ogni fermata si legge lì in quale stava.
+  lontano fra 0x23 e 0x33; a ogni fermata si legge lì in quale stava. Trappola: QEMU 8.2 con SMAP (`-cpu max`) sbaglia la chiamata lontana
+  (`call 0x33:…`, scrive sulla pila coi permessi del kernel) e il programma gira a vuoto; il salto (`jmp 0x33:…`) va bene, e i PC veri entrambi.
 - `cpu.tls` ha tre segmenti del thread (selettori 0x63, 0x6B, 0x73; si fanno con `segment`), `cpu.seg` i selettori di FS e GS. Con 0 vale la base
   a 64 bit (`cpu.fs`, `cpu.gs`): FS a 32 bit e GS a 64 stanno insieme. `Cpu::tidy` toglie quello che la CPU non potrebbe caricare.
 
@@ -410,9 +413,9 @@ Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel ke
 
 **Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
 impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
-32 bit (il sistema li esegue, vanno ancora presi con le loro librerie) e Proton (i giochi Windows).
+32 bit (il sistema li esegue, vanno ancora presi con le librerie di Steam) e Proton (i giochi Windows).
 
-**Cosa non parte:** i pacchetti a 32 bit (il sistema li esegue, Installa ancora no); Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
+**Cosa non parte:** Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
 Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:

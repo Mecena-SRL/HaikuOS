@@ -730,7 +730,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let x11 = X11.iter().any(|f| ha(&resto, f)) || fab.file.keys().any(|n| n.starts_with("opt/") && ["/libX11.so.6", "/libxcb.so.1"].iter().any(|l| n.ends_with(l)));
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
     let mut sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
-    let vecchie = x11 && sue.is_empty();
+    // Le librerie del 2018 parlano un Wayland che non c'è più.
+    let vecchie = x11 && (sue.is_empty() || cat.piccoli == Some(true));
     if vecchie {
         sue.push("");
     }
