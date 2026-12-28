@@ -43,6 +43,14 @@ incolla nei campi e nella ricerca: la prima riga degli appunti, che il sistema b
 l'altro). Il file si riscrive con dentro solo quel che resta (`pages.rs`): una pagina tolta non si recupera da lì,
 si perdono sommario e segnalibri; Annulla rimette il file di prima. Non si trascinano le miniature.
 
+**Riduci il peso** (menu): le foto JPEG dentro il PDF si ricomprimono (lato lungo al più 1600, qualità 65) e il
+file si riscrive, se viene almeno il 10% più piccolo. Ctrl Z torna a prima finché la finestra è aperta. Le immagini
+di altri formati (scansioni in bianco e nero, PNG) restano come sono.
+
+**Password** (menu «Proteggi con password…»): il file si riscrive cifrato con AES-256 (revisione 6, lo aprono anche
+gli altri lettori). Il numero casuale lo dà il sistema (`File` op 27). Ctrl Z torna a prima finché la finestra è
+aperta. Un PDF protetto non si modifica e la password non si toglie da qui.
+
 **Stampa** (Ctrl P, anche da File che lo apre prima): le pagine vere, quelle che si vedono, password compresa.
 Il sistema non legge il PDF: chiede all'app fasce di 256 righe alla risoluzione della stampante (A4, pagina intera,
 quelle larghe girate). La finestra deve restare aperta; chiusa, il lavoro finisce bianco. Chi scrive PDF di sole

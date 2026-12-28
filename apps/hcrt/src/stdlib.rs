@@ -3,22 +3,6 @@ use crate::*;
 use alloc::format;
 use core::ptr::null_mut;
 
-/// Pezzi piccoli presi e resi senza passare dal sistema: una lista di liberi per ogni multiplo di 16 byte.
-/// Davanti a ogni pezzo 16 byte: la classe (0: chiesto al sistema) e la lunghezza.
-const SMALL: usize = 1024;
-const ARENA: usize = 1 << 18;
-struct Pool {
-    free: [*mut u8; SMALL / 16 + 1],
-    at: *mut u8,
-    left: usize,
-    lock: Lock,
-}
-static mut POOL: Pool = Pool { free: [null_mut(); SMALL / 16 + 1], at: null_mut(), left: 0, lock: Lock::new() };
-
-unsafe fn head(p: *mut u8) -> *mut [usize; 2] {
-    p.sub(16).cast()
-}
-
 /// Un numero intero scritto in base `base` (0: la si capisce dal testo): valore e byte usati.
 pub fn int(s: &[u8], base: i32, unsigned: bool) -> (u64, usize) {
     let mut i = s.iter().take_while(|c| matches!(c, 9..=13 | 32)).count();
@@ -232,60 +216,23 @@ static mut SEED: u32 = 1;
 
 c! {
     fn malloc(n: usize) -> *mut u8 {
-        if n > SMALL {
-            let p = if n > isize::MAX as usize { null_mut() } else { HeapAlloc(GetProcessHeap(), 0, n + 16) };
-            if p.is_null() { thread().errno = 12; return p; }
-            *(p as *mut [usize; 2]) = [0, n];
-            return p.add(16);
-        }
-        let c = n.div_ceil(16).max(1);
-        let s = &mut *&raw mut POOL;
-        s.lock.take();
-        let mut p = s.free[c];
-        if !p.is_null() {
-            s.free[c] = *(p as *mut *mut u8);
-        } else {
-            let need = 16 + 16 * c;
-            if s.left < need { (s.at, s.left) = (HeapAlloc(GetProcessHeap(), 0, ARENA), ARENA); }
-            if s.at.is_null() { s.left = 0; } else { p = s.at.add(16); (s.at, s.left) = (s.at.add(need), s.left - need); }
-        }
-        s.lock.leave();
-        if !p.is_null() { *head(p) = [c, n]; }
+        let p = HeapAlloc(0, 0, n);
+        if p.is_null() { thread().errno = 12; }
         p
     }
-    fn free(p: *mut u8) {
-        if p.is_null() { return; }
-        let c = (*head(p))[0];
-        if c == 0 || c > SMALL / 16 { HeapFree(GetProcessHeap(), 0, p.sub(16)); return; }
-        let s = &mut *&raw mut POOL;
-        s.lock.take();
-        *(p as *mut *mut u8) = s.free[c];
-        s.free[c] = p;
-        s.lock.leave();
-    }
+    fn free(p: *mut u8) { HeapFree(0, 0, p); }
     fn calloc(a: usize, b: usize) -> *mut u8 {
-        let Some(n) = a.checked_mul(b) else { return null_mut() };
-        let p = malloc(n);
-        if !p.is_null() { core::ptr::write_bytes(p, 0, n); }
+        let p = a.checked_mul(b).map_or(null_mut(), |n| HeapAlloc(0, 8, n));
+        if p.is_null() { thread().errno = 12; }
         p
     }
     fn realloc(p: *mut u8, n: usize) -> *mut u8 {
         if p.is_null() { return malloc(n); }
         if n == 0 { free(p); return null_mut(); }
-        let [c, old] = *head(p);
-        if c != 0 && n <= 16 * c { (*head(p))[1] = n; return p; }
-        if c == 0 && n > SMALL && n < isize::MAX as usize {
-            let q = HeapReAlloc(GetProcessHeap(), 0, p.sub(16), n + 16);
-            if q.is_null() { return q; }
-            (*(q as *mut [usize; 2]))[1] = n;
-            return q.add(16);
-        }
-        let q = malloc(n);
-        if !q.is_null() { core::ptr::copy_nonoverlapping(p, q, n.min(old)); free(p); }
-        q
+        HeapReAlloc(0, 0, p, n)
     }
-    fn _msize(p: *mut u8) -> usize { (*head(p))[1] }
-    fn _expand(p: *mut u8, n: usize) -> *mut u8 { let c = (*head(p))[0]; if c != 0 && n <= 16 * c { realloc(p, n) } else { null_mut() } }
+    fn _msize(p: *mut u8) -> usize { HeapSize(0, 0, p) }
+    fn _expand(p: *mut u8, n: usize) -> *mut u8 { HeapReAlloc(0, 0x10, p, n) }
     fn _recalloc(p: *mut u8, a: usize, b: usize) -> *mut u8 {
         let Some(n) = a.checked_mul(b) else { return null_mut() };
         let old = if p.is_null() { 0 } else { _msize(p) };

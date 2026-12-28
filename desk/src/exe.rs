@@ -107,7 +107,7 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
         dati.push((prog.clone(), b));
         dati.extend(dll.iter().map(|&d| (fs.node(vicini[d].0).name.clone(), vicini[d].1 .1)));
     }
-    impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe))?.intero()
+    impacca("windows", &corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), dati, &prog, &[&prog], finestre, icona(&pe), "")?.intero()
 }
 
 /// Il capo di un pacchetto ancora senza coda, e com'è l'app.

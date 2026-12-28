@@ -1,4 +1,4 @@
-//! Un contenitore .avb scritto con pyavb: nastro → file → master → montaggio con dissolvenza, velocità e un segno.
+//! Un contenitore .avb scritto con pyavb: nastro → file → master → montaggio con dissolvenza, mezza velocità e un segno.
 use haiku_moviola::film::{Passaggio, Pezzo, Ripresa, Segno, Serie, Titolo};
 use haiku_scambio::leggi;
 
@@ -18,7 +18,7 @@ fn avb_al_fotogramma() {
     assert_eq!((s.nome.as_str(), s.fps.n, s.tc / T), ("Montaggio", 25, 900_000));
     let mut p: Vec<_> = f.tutti::<Pezzo>().map(|x| (x.1.a / T, x.1.lungo / T, x.1.da / T, x.1.quando(x.1.fine()) / T)).collect();
     p.sort();
-    assert_eq!(p, [(0, 44, 100, 144), (44, 36, 404, 440), (80, 20, 700, 740)]);
+    assert_eq!(p, [(0, 44, 100, 144), (44, 36, 404, 440), (80, 20, 700, 710)]);
     let r = f.tutti::<Ripresa>().next().unwrap().1;
     assert_eq!((r.nome.as_str(), r.file.as_str(), r.bobina.as_str()), ("Scena perché", "/ripresa/Città.mxf", "BOBINA7"));
     assert_eq!((r.tc / T, r.lunga / T), (91_000, 5000));
@@ -53,5 +53,26 @@ fn avb_rovinato() {
             }
         }
         let _ = leggi("a.avb", &b, None);
+    }
+}
+
+/// Contenitori scritti da Avid: devono dare gli stessi tagli degli AAF dello stesso montaggio.
+#[test]
+fn avb_di_avid_come_aaf() {
+    let tagli = |nome: &str| {
+        let gz = std::fs::read(format!("tests/campioni/{nome}.gz")).unwrap();
+        let byte = miniz_oxide::inflate::decompress_to_vec(&gz[10..]).unwrap();
+        let f = leggi(nome, &byte, None).unwrap().film;
+        let s = f.tutti::<Titolo>().next().unwrap().1.serie;
+        let mut v = Vec::new();
+        for (tr, t) in f.tracce(s) {
+            v.extend(f.fila(tr).iter().map(|(_, p)| (t.specie.clone(), t.posto, p.a, p.lungo, p.da, p.spento)));
+        }
+        v.sort();
+        assert!(!v.is_empty(), "{nome}");
+        v
+    };
+    for n in ["2997fps-DFTC", "trims", "transitions", "utf8", "test_muted_clip"] {
+        assert_eq!(tagli(&format!("{n}.avb")), tagli(&format!("{n}.aaf")), "{n}");
     }
 }

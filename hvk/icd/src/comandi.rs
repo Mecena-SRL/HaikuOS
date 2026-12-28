@@ -249,12 +249,12 @@ impl Comandi {
     pub fn altra_veste(&mut self) {
         self.legato[0].versione = std::ptr::null();
     }
-    /// Da qui le risposte a quel tipo di domanda si contano in quella parola.
-    fn conta(&mut self, tipo: VkQueryType, dove: Option<u32>) {
+    /// Da qui le risposte a quel tipo di domanda, per quella fila di vertici, si contano in quella parola.
+    fn conta(&mut self, tipo: VkQueryType, fila: u32, dove: Option<u32>) {
         let i = &mut self.intorno;
         *match tipo {
-            VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT => &mut i.salva.salvate,
-            VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT => &mut i.salva.uscite,
+            VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT => &mut i.salva.salvate[fila as usize],
+            VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT => &mut i.salva.uscite[fila as usize],
             _ => &mut i.pixel,
         } = dove;
         self.altra_veste();
@@ -460,20 +460,19 @@ pub unsafe extern "system" fn vkCmdResetQueryPool(c: VkCommandBuffer, p: VkQuery
     let (a, n) = (di::<Domande>(p).posto(da), n as u64 * di::<Domande>(p).lunga());
     comandi(c).passo(Passo::Riempi { a, n, v: 0 });
 }
-pub unsafe extern "system" fn vkCmdBeginQuery(c: VkCommandBuffer, p: VkQueryPool, k: u32, _: VkQueryControlFlags) {
+pub unsafe extern "system" fn vkCmdBeginQuery(c: VkCommandBuffer, p: VkQueryPool, k: u32, come: VkQueryControlFlags) {
+    vkCmdBeginQueryIndexedEXT(c, p, k, come, 0);
+}
+pub unsafe extern "system" fn vkCmdBeginQueryIndexedEXT(c: VkCommandBuffer, p: VkQueryPool, k: u32, _: VkQueryControlFlags, fila: u32) {
     let p = di::<Domande>(p);
-    comandi(c).conta(p.tipo, Some((p.posto(k) / 4) as u32));
-}
-// I vertici escono in una fila sola.
-pub unsafe extern "system" fn vkCmdBeginQueryIndexedEXT(c: VkCommandBuffer, p: VkQueryPool, k: u32, come: VkQueryControlFlags, _fila: u32) {
-    vkCmdBeginQuery(c, p, k, come);
-}
-pub unsafe extern "system" fn vkCmdEndQueryIndexedEXT(c: VkCommandBuffer, p: VkQueryPool, k: u32, _fila: u32) {
-    vkCmdEndQuery(c, p, k);
+    comandi(c).conta(p.tipo, fila, Some((p.posto(k) / 4) as u32));
 }
 pub unsafe extern "system" fn vkCmdEndQuery(c: VkCommandBuffer, p: VkQueryPool, k: u32) {
+    vkCmdEndQueryIndexedEXT(c, p, k, 0);
+}
+pub unsafe extern "system" fn vkCmdEndQueryIndexedEXT(c: VkCommandBuffer, p: VkQueryPool, k: u32, fila: u32) {
     let (c, p) = (comandi(c), di::<Domande>(p));
-    c.conta(p.tipo, None);
+    c.conta(p.tipo, fila, None);
     // I disegni in corso restano aperti: la risposta c'è quando sono finiti.
     c.pronte.push(Passo::Riempi { a: p.pronta(k), n: 4, v: 1 });
     if !c.corso.as_ref().is_some_and(|c| c.aperto()) {
