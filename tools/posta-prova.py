@@ -4,7 +4,7 @@ quello che arriva con SMTP finisce nell'Arrivo di questo server. Utente prova@ha
 
   posta-prova.py [IMAP SMTP [--tls cert.pem chiave.pem] [--tanti N]]   (porte 0 = libere, stampate all'avvio)
 """
-import base64, email, re, socketserver, ssl, sys, threading
+import base64, email, json, re, socketserver, ssl, sys, threading, urllib.parse
 from email.message import EmailMessage
 
 UTENTE, PASSWORD = "prova@haiku.test", "prova pw"
@@ -95,7 +95,7 @@ class Imap(Capo):
             elif cmd in ("LOGIN", "AUTHENTICATE"):
                 p = pezzi(arg)
                 if cmd == "LOGIN":
-                    dentro = p == [UTENTE, PASSWORD]
+                    dentro = p in ([UTENTE, PASSWORD], ["altra@haiku.test", PASSWORD])
                 else:
                     dentro = f"Bearer {PASSWORD}" in base64.b64decode(p[1]).decode()
                 self.dì(ok if dentro else f"{tag} NO [AUTHENTICATIONFAILED] password sbagliata")
@@ -170,6 +170,30 @@ class Imap(Capo):
                 self.dì(f"{tag} BAD sconosciuto")
 
 
+class Microsoft(Capo):
+    """Il finto accesso Microsoft (in chiaro): codice, una volta «non ancora», poi i gettoni."""
+
+    chieste = 0
+
+    def handle(self):
+        via, lungo = self.riga().split(" ")[1], 0
+        while r := self.riga():
+            if r.lower().startswith("content-length:"):
+                lungo = int(r.split(":")[1])
+        campi = dict(urllib.parse.parse_qsl(self.rfile.read(lungo).decode()))
+        if via.endswith("/devicecode"):
+            j = {"user_code": "ABCD-EFGH", "device_code": "d1", "verification_uri": "https://microsoft.com/devicelogin", "interval": 1}
+        elif campi.get("grant_type", "").endswith("device_code") and not Microsoft.chieste:
+            Microsoft.chieste = 1
+            j = {"error": "authorization_pending"}
+        elif campi.get("device_code") == "d1" or campi.get("refresh_token") == "r1":
+            j = {"access_token": PASSWORD, "refresh_token": "r1", "expires_in": 3600}
+        else:
+            j = {"error": "invalid_grant"}
+        c = json.dumps(j).encode()
+        self.dì(f"HTTP/1.0 200 OK\r\nContent-Length: {len(c)}\r\n", c)
+
+
 class Smtp(Capo):
     def handle(self):
         self.dì("220 prova")
@@ -226,6 +250,12 @@ if __name__ == "__main__":
     for porta, capo, subito in [(porte[0], Imap, True), (porte[1], Smtp, False)]:
         s = Server(("127.0.0.1", porta), capo)
         s.subito = subito
+        servizi.append(s)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    if not porte[0]:
+        s = Server(("127.0.0.1", 0), Microsoft)
+        s.subito = False
+        Microsoft.tls = None
         servizi.append(s)
         threading.Thread(target=s.serve_forever, daemon=True).start()
     print(*[s.server_address[1] for s in servizi], flush=True)

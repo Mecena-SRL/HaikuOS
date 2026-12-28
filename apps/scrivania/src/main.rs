@@ -149,6 +149,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
     haiku_desk::suono::set_apri(suono::apri);
     impostazioni();
     haiku_desk::apps::web::set_net(rete::apri);
+    rete::collega();
     haiku_desk::apps::iso::set_hooks(iso::HOOKS);
     docs(&mut d);
     d.office_store = Some(salva);

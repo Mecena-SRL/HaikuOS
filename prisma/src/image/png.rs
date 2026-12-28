@@ -490,6 +490,26 @@ pub fn encode(img: &Image, quality: u8) -> Vec<u8> {
     out
 }
 
+/// PNG di una schermata (opaca), con poca memoria: un solo buffer filtrato (3 byte a pixel), senza copie.
+pub fn encode_schermo(w: u32, h: u32, px: &[u32]) -> Vec<u8> {
+    let rl = w as usize * 3;
+    let mut f = Vec::with_capacity((rl + 1) * h as usize);
+    for (y, row) in px.chunks(w as usize).enumerate() {
+        // Filtro «Up»: la differenza dalla riga sopra, quasi tutta zeri su uno schermo.
+        f.push(if y > 0 { 2 } else { 0 });
+        for (x, &p) in row.iter().enumerate() {
+            let su = if y > 0 { px[(y - 1) * w as usize + x] } else { 0 };
+            let ([b, g, r, _], [sb, sg, sr, _]) = (p.to_le_bytes(), su.to_le_bytes());
+            f.extend_from_slice(&[r.wrapping_sub(sr), g.wrapping_sub(sg), b.wrapping_sub(sb)]);
+        }
+    }
+    let mut out = SIG.to_vec();
+    ihdr(&mut out, w, h, 8, 2);
+    chunk(&mut out, b"IDAT", &zlib::compress(&f, level(50), true));
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 /// Codifica APNG: fotogrammi interi RGBA, tutti delle dimensioni del primo.
 pub fn encode_frames(frames: &[Frame], quality: u8) -> Result<Vec<u8>> {
     let first = &frames.first().ok_or(Error::Corrupt)?.img;

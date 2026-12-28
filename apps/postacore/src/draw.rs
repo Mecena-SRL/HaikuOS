@@ -70,6 +70,14 @@ impl Posta {
             let row = l.voce(o, (s, 0), self.nome_cartella(k), &u, (k == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k)));
         }
+        let qui = self.conto.as_ref().map_or("", |c| c.indirizzo.as_str());
+        if self.conti.iter().any(|c| c.indirizzo != qui) {
+            l.occhiello("Altri account");
+            for (k, c) in self.conti.iter().enumerate().filter(|c| c.1.indirizzo != qui) {
+                let row = l.voce(o, (S_VASSOIO, 0), &c.indirizzo, "", 0);
+                self.hits.push((row, Hit::Account(k)));
+            }
+        }
         self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
@@ -177,6 +185,14 @@ impl Posta {
         let (fs, fh) = (self.m.fs, self.m.lh + 8);
         let (x, w) = (r[0] + 16, (r[2] - 32).min(fs * 40));
         let mut y = r[1] + 14;
+        if let Some(a) = &self.accesso {
+            fit(o, [x, y, w], 1, TEXT, true, "Accesso Microsoft");
+            let sito = if a.codice.is_empty() { String::from("Chiedo il codice a Microsoft…") } else { format!("Su un telefono o un computer apri {} e scrivi questo codice:", a.sito) };
+            para(o, [x, y + fs * 3, w, fs * 5], TEXT2, &sito);
+            fit(o, [x, y + fs * 8, w], 1, TEXT, true, &a.codice);
+            para(o, [x, y + fs * 11, w, fs * 5], TEXT2, "La posta si apre da sola appena hai confermato. Esc annulla.");
+            return;
+        }
         fit(o, [x, y, w], 1, TEXT, true, "Account di posta");
         y += fs * 3;
         let (pi, ps) = Conto::consigliati(f[0].trim());
@@ -192,6 +208,14 @@ impl Posta {
         let br = [x, y + 4, fs * 10, fh];
         button(o, br, true, "Accedi");
         self.hits.push((br, Hit::Accedi));
+        y += fh + 12;
+        if !self.client.is_empty() {
+            let mr = [x, y, fs * 16, fh];
+            button(o, mr, false, "Accedi con Microsoft");
+            self.hits.push((mr, Hit::Microsoft));
+        } else if pi.starts_with("outlook.") {
+            para(o, [x, y, w, fs * 5], TEXT2, "Outlook chiede l'accesso di Microsoft, che HaikuOS non ha ancora: per ora non si può entrare.");
+        }
     }
 
     fn composer(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
@@ -345,6 +369,9 @@ impl Posta {
                 item(o, 40 + k as u16, (k == self.folder) as u8 * 2, &tasto, self.nome_cartella(k));
             }
             item(o, 17, 0, "", if self.conto.is_some() { "Account…" } else { "Aggiungi account" });
+            if self.conto.is_some() {
+                item(o, 35, 0, "", "Un altro account…");
+            }
             o.push(3);
             item(o, 20, 0, "Ctrl F", "Cerca nei messaggi");
             item(o, 16, (!self.msgs.iter().any(|m| m.folder == CESTINO)) as u8, "", "Svuota il cestino");

@@ -1,7 +1,7 @@
 //! Il visore: il film (o una ripresa) in un istante, e i comandi sotto l'immagine.
 use crate::{
     banco::*,
-    componi::{componi, genera, Foto},
+    componi::{componi, genera, misura, Foto},
     linea::ora,
     sala::Sala,
     Moviola,
@@ -136,7 +136,7 @@ impl Moviola {
         let (film, serie, t) = self.in_vista();
         let t = film.get::<Serie>(serie).map_or(t, |s| s.fps.da(s.fps.a(t)));
         let chiave = (film.versione, self.spia.as_ref().map_or(0, |s| s.ripresa), t, w, h);
-        if self.fatta == Some(chiave) || w < 2 || h < 2 {
+        if w < 2 || h < 2 || self.fatta.is_some_and(|(c, p)| c == chiave && p.is_none_or(|p| p == self.sala.usciti)) {
             return false;
         }
         let mut px = vec![0; (w * h) as usize];
@@ -144,14 +144,16 @@ impl Moviola {
         let film = self.spia.as_ref().map_or(&self.film, |s| &s.film);
         let tutto = quadro(film, &mut self.sala, self.fonts.as_mut().unwrap(), serie, 0, t, &mut px, (w, h), 0);
         self.quadro = Bitmap { w, h, px: px.into() };
-        self.fatta = tutto.then_some(chiave);
+        self.fatta = Some((chiave, (!tutto).then_some(self.sala.usciti)));
         true
     }
     /// Mentre va, i fotogrammi che stanno per servire: i prossimi di adesso, e il primo dopo il prossimo taglio.
     pub(crate) fn prepara(&mut self) {
         let film = self.spia.as_ref().map_or(&self.film, |s| &s.film);
         let (serie, t) = self.spia.as_ref().map_or((self.film.titolo().serie, self.v.t), |s| (s.film.titolo().serie, s.t));
-        let f = film.get::<Serie>(serie).map_or(1, |s| s.fps.fot());
+        // Verso dove va, al passo a cui va.
+        let velo = self.suona.as_ref().map_or(1, |s| s.velo);
+        let f = film.get::<Serie>(serie).map_or(1, |s| s.fps.fot()) * velo;
         let mut visti = Vec::new();
         for k in [1, 2, 3, 4, 6, 25] {
             for s in film.strati(serie, 0, t + f * k) {
@@ -162,9 +164,9 @@ impl Moviola {
                 }
                 visti.push(s.pezzo);
                 if let Some(r) = film.get::<Ripresa>(p.fonte) {
-                    let q = if k > 6 { p.quando(p.a) } else { s.quando };
+                    let q = if k <= 6 { s.quando } else { p.quando(if velo < 0 { p.a + p.lungo + f } else { p.a }) };
                     let (id, q) = if r.madre != 0 { (r.madre, q + r.da) } else { (p.fonte, q) };
-                    self.sala.prepara(id, q);
+                    self.sala.prepara(id, q, misura(&s, self.quadro.h), k <= 6);
                 }
             }
         }
@@ -179,8 +181,8 @@ impl Moviola {
         } else {
             d.p.image(&self.quadro, c, if self.v.modo == 0 { 6 } else { 0 });
             d.zona(c, Cosa::Visore);
-            if self.manca_file() {
-                d.centro(c, 13, "Manca il file di questa ripresa: trascinalo qui", rgb(0xD8B27A), false);
+            if let Some(perche) = self.manca() {
+                d.centro(c, 13, &perche, rgb(0xD8B27A), false);
             }
             if let Some(s) = &self.spia {
                 let nome = self.film.get::<Ripresa>(s.ripresa).map_or("", |r| &r.nome);
@@ -194,10 +196,14 @@ impl Moviola {
         self.disegna_barra(d);
     }
     /// Il pezzo sotto la testina viene da un file che non si è ancora ritrovato.
-    fn manca_file(&self) -> bool {
+    /// Perché sullo schermo non c'è niente, quando dovrebbe esserci una ripresa.
+    fn manca(&self) -> Option<String> {
         let (f, s, t) = self.in_vista();
-        let manca = |x: &haiku_moviola::piano::Strato| f.get::<Pezzo>(x.pezzo).is_some_and(|p| f.get::<Ripresa>(p.fonte).is_some_and(|r| self.sala.filmato(if r.madre != 0 { r.madre } else { p.fonte }).is_none()));
-        f.strati(s, 0, t).last().is_some_and(manca)
+        let p = f.get::<Pezzo>(f.strati(s, 0, t).last()?.pezzo)?;
+        let r = f.get::<Ripresa>(p.fonte)?;
+        let Some(x) = self.sala.filmato(if r.madre != 0 { r.madre } else { p.fonte }) else { return Some("Manca il file di questa ripresa: trascinalo qui".into()) };
+        let di = prisma::codec::name(x.immagini.as_ref()?.traccia.codec);
+        x.muto.get().then(|| format!("Le immagini sono in {di}, di un tipo che qui non si riesce a leggere"))
     }
     fn benvenuto(&mut self, d: &mut Penna, r: Rect) {
         let c = Rect::new(r.x, r.cy() - 70, r.w, 140);

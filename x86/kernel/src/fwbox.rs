@@ -1,7 +1,7 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli di GPU e
-//! Bluetooth in archivi compressi, con la loro licenza accanto), copiato dal loader a 80 MB e tenuto fuori
+//! Bluetooth in archivi compressi, con la loro licenza accanto), copiato dal loader a 72 MB e tenuto fuori
 //! dall'allocatore. Sul Nexus 7, il cui kernel usa questo stesso file, il tar sta dopo il kernel
 //! (`armv7/scripts/mkboot.py`).
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
@@ -19,7 +19,7 @@ pub const AR: &str = "wifi-ar9271";
 pub const BLUETOOTH: &str = "bluetooth";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256).
-const LIST: [(&str, &str, usize, &str); 23] = [
+const LIST: [(&str, &str, usize, &str); 24] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -45,6 +45,7 @@ const LIST: [(&str, &str, usize, &str); 23] = [
     (BLUETOOTH, "qualcomm.tar.lzma", 426649, "88d0f6de97cf699febf5c5cda376ce4d52c37710856a35aa0f48ec34ff1abee9"),
     (BLUETOOTH, "realtek.tar.lzma", 416846, "42554547908992f0ccd747b9d4cf449eba2baa0e1d86f1278b2670646da0d237"),
     // Una generazione di schede per archivio (firmware/nvidia/SOURCE.md).
+    (NVIDIA, "ga.tar.lzma", 470142, "dc30f478636e5c91cc13783f50cdab1e455f0e40ea79b6d61375ce06789cae9f"),
     (NVIDIA, "gm.tar.lzma", 22756, "7d8e0e5263612619477734da558078b90452f6f81fd610b2e231e0fc51b5fe21"),
     (NVIDIA, "gp.tar.lzma", 57519, "650e13a509559f22594d322daf55a7e1d2184c36717b2092e825c75a5e1ce961"),
     (NVIDIA, "tu.tar.lzma", 99156, "f5a6e47f52511ba23744348db335e70ed4652ff90639824dd2849d0f39607a60"),
