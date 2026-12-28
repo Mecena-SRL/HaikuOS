@@ -683,3 +683,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 
 - `x86/kernel/src/usbvol.rs`: ramo `<volume>:/` del servizio dei file (`apri`/`leggi`/`scrivi`/`chiudi`/`spazio`), scrittura USB su FAT32, exFAT, NTFS, ext, HFS+; `Servizio::spazio(volume)`.
 - 2026-12-28 Trascinare nei programmi Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/drag.rs` (`IDropTarget`, `WM_DROPFILES`, `DoDragDrop`), `App::prende`/`App::molla`, `Posa::Dai`, `Event::Drop`, `Window::drops`; `HeapSize` dà la misura chiesta; prova `trascina` in `cushion/tests/win.rs`, passi `porta:` e `scrivania:` in `desk/tests/linux.rs`.
+- 28/12 Anteprima: stampa dei PDF dall'app a fasce (`App::fogli/chiedi_fascia`, op 18 con h=0, `Cosa::App` in stampa.rs); pdfcore salta le immagini fuori riquadro.
