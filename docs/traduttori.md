@@ -79,11 +79,10 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | Scheduler e più app insieme |
-| Memoria PAE con W^X, mappa E820, pagine libere (fino a 1 GB), heap | Più core |
-| Eccezioni, timer a 100 Hz, tastiera PS/2 | Driver |
-| Quote del monolite e sandbox (`mk`) | Scrivania |
-| App ELF32 in ring 3 con `int 0x80` (`apps/ciao`), a indirizzo casuale | |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Disco: documenti salvati, installazione |
+| Memoria PAE con W^X, heap, eccezioni, timer | Rete, audio, USB |
+| Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
+| La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
 
-È ancora piccolo rispetto alle 35.000 righe del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
-Non dipende dai traduttori.
+Provato con `x86/scripts/test-i686.sh` in QEMU, mai su un PC vero.
+Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`).

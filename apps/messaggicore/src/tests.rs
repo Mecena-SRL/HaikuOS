@@ -1033,3 +1033,28 @@ fn gruppo_fra_chi_non_si_conosce() {
         assert!(m.requests.is_empty());
     }
 }
+
+#[test]
+fn silenzia_e_blocca() {
+    let mut p = [trama(1), trama(2)];
+    let code = p[0].invite().unwrap();
+    assert!(p[1].accept_invite(&code, "A"));
+    type_(&mut p[1], "ciao");
+    p[1].key(13);
+    consegna(&mut p);
+    p[0].accept();
+    p[0].page = false;
+    p[0].news.clear();
+    for (cmd, msgs, news) in [(16, 2, 0), (17, 2, 0), (17, 3, 1)] {
+        // Silenziata: arriva senza avviso. Bloccata: non arriva. Sbloccata: di nuovo tutto.
+        p[0].menu(cmd);
+        type_(&mut p[1], "ehi");
+        p[1].key(13);
+        consegna(&mut p);
+        assert_eq!((p[0].chats[0].msgs.len(), p[0].news.len()), (msgs, news), "voce {cmd}");
+    }
+    let mut again = app(800, 500);
+    p[0].menu(16);
+    again.load(&p[0].save());
+    assert_eq!(again.chats[0].quiet, 1);
+}

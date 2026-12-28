@@ -3,12 +3,22 @@
 version = 4
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-orologio",
  "haiku-testo",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-orologio"

@@ -224,6 +224,7 @@ const SEGNI = [
   ['metronomo', 'Metronomo', 10, '<path d="M6 2.5h4l2.5 11h-9zM8 10.5l3.5-6"/>'],
   ['scegli', 'Freccia per scegliere', 10, '<path d="M4.5 2.5v10.3l2.6-2.4 1.8 3.9 1.7-.8-1.8-3.8h3.6z"/>'],
   ['onda', 'Suono registrato', 10, '<path d="M2.5 7v2M5 5v6M7.5 2.5v11M10 5.5v5M12.5 7v2"/>'],
+  ['passaggio', 'Passaggio fra due riprese', 3, '<path d="M2.5 4v8L8 8zM13.5 4v8L8 8z"/>'],
 ];
 
 // Tessere delle app: tessera piena nel pigmento della famiglia, segno bianco (quasi nero di sera) e sotto il tratto
