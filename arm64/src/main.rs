@@ -42,6 +42,16 @@ mod snd;
 mod synth;
 #[cfg(feature = "desk")]
 mod sndhw;
+#[cfg(feature = "desk")]
+#[allow(dead_code)] // `wake`: qui non c'è ancora la sospensione S3
+#[path = "../../x86/kernel/src/sndpci.rs"]
+mod sndpci;
+#[cfg(feature = "desk")]
+mod ecam;
+#[cfg(feature = "desk")]
+#[allow(dead_code)] // del kernel x86-64: qui servono l'elenco e le BAR
+#[path = "../../x86/kernel/src/pci.rs"]
+mod pci;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
 mod phone_power;
