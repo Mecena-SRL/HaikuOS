@@ -23,7 +23,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
 | Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
-| Musica (GNOME Musica) | Isolata | Sì (comandi) | playlist, coda da vedere; vedi [musica.md](musica.md) | F |
+| Musica (GNOME Musica) | Isolata | Sì (comandi) | vedi [musica.md](musica.md) | F |
 | Anteprima (Okular) | Immagini isolate; PDF e documenti interni | Sì | cuore comune per le pagine (`pagine.rs`) | M |
 | File (Dolphin) | Interna | Sì | da studiare contro Dolphin; ricerca indicizzata | G |
 | Carta / Documenti (Writer) | Interna | In parte (pagina sua) | immagini, tabelle e stampa da studiare | P (`cartacore` c'è) |

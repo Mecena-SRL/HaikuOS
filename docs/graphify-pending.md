@@ -648,6 +648,8 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+
+- Musica: playlist e coda (`apps/musica/src/liste.rs`), M3U (`File` op 23 e 24 in `desk/src/apps/iso.rs`), `.m3u` → Musica in `app_for_file`.
 - 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
 - Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
