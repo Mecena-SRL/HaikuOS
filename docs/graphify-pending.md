@@ -600,5 +600,6 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
 - 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
 - 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
