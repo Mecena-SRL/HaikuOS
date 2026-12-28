@@ -19,6 +19,7 @@ impl Carta {
         self.btns.clear();
         self.layout();
         self.clamp_scroll();
+        self.figure.clear();
         let v = self.view();
         let (pw, ph, _) = self.page();
         let paged = self.paged();
@@ -103,6 +104,15 @@ impl Carta {
                 }
             }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
+            for (j, c) in self.t.lines[vi.row].chars().enumerate().skip(vi.a).take(vi.b - vi.a) {
+                let Some((n, (w, h))) = figure::figura(c).and_then(|n| Some((n, self.misure(n)?))) else { continue };
+                if self.t.m.cells {
+                    line(o, tx + self.x_in(&vi, j), y, vi.size as u8, TEXT3, 0, u16::MAX, "▣");
+                } else {
+                    let r = [tx + self.x_in(&vi, j), y + vi.h - h - 4, w, h];
+                    self.figure.push((n, at(vi.row, j), r));
+                }
+            }
             if cv == Some(i) {
                 let x = tx + self.x_in(&vi, self.t.cur.col);
                 let th = vi.size * 5 / 4;
@@ -125,7 +135,7 @@ impl Carta {
     fn paint_line(&self, o: &mut Vec<u8>, vi: &Vis, tx: i32, y: i32, qui: core::ops::Range<usize>) {
         let l: Vec<char> = self.t.lines[vi.row].chars().collect();
         let runs = &self.t.side.runs[vi.row];
-        let ty = y + (vi.h - vi.size * 5 / 4) / 2;
+        let ty = y + vi.su + (vi.h - vi.su - vi.size * 5 / 4) / 2;
         let size = vi.size.min(255) as u8;
         let mut a = vi.a;
         while a < vi.b {
@@ -133,11 +143,12 @@ impl Carta {
             let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k & !RUN_N });
             let k = segno(a);
             let mut b = a + 1;
-            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+            let imm = |j: usize| figure::figura(l[j]).is_some();
+            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && imm(b) == imm(a) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
-            if !s.trim().is_empty() || k & RUN_U != 0 {
+            if !imm(a) && (!s.trim().is_empty() || k & RUN_U != 0) {
                 let st = (k as u8 & 7) << 2 | (vi.head as u8) << 5;
                 let c = match self.t.side.tinta(k) {
                     _ if qui.contains(&a) => INCHIOSTRO,
@@ -309,6 +320,7 @@ impl Carta {
         item(o, COLORE, self.t.m.cells as u8, "", "Colore del testo…");
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
+        item(o, 57, self.t.m.cells as u8, "", "Immagine…");
         item(o, note::COMMENTA, (self.t.m.cells || self.t.lines[self.t.cur.row].trim().is_empty()) as u8, "Ctrl Alt M", "Commento");
         o.push(3);
         item(o, 60, 0, "Ctrl Invio", "Interruzione di pagina");
