@@ -3042,6 +3042,10 @@ impl Desk {
                 Req::OpenWith(k, f) => {
                     self.open(k, Some(f));
                 }
+                Req::Stampa(f) => {
+                    let id = self.open(self.app_per(f), Some(f));
+                    self.stampa_apri(id);
+                }
                 Req::Launch(k) => {
                     self.avvia(k);
                 }
