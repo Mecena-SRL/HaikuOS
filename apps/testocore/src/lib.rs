@@ -9,6 +9,7 @@ extern crate alloc;
 mod codice;
 pub mod diff;
 pub mod draw;
+pub mod forma;
 mod larghi;
 pub mod posti;
 pub use posti::Posti;
@@ -296,6 +297,10 @@ pub struct Testo<S: Side = ()> {
     pub cerca: bool,
     pub clip: String,
     clip_side: S::Cut,
+    /// Com'è scritto il file (codifica, fine riga): si salva uguale.
+    pub forma: forma::Forma,
+    /// Il file non si è potuto aprire: si legge il perché, non si scrive e non si salva.
+    pub muto: bool,
     /// Cresce a ogni modifica del testo; parole contate per una versione.
     pub ver: u32,
     words: (u32, usize),
@@ -372,6 +377,25 @@ impl Testo {
     pub fn new(text: &str, name: &str) -> Testo {
         Testo { posti: Posti::lato(560).con(PAGINE), ..Testo::with_side(text, name, ()) }
     }
+
+    /// Dai byte di un file, nella sua forma; se non si può aprire, il perché al suo posto.
+    pub fn apri(bytes: Vec<u8>, name: &str) -> Testo {
+        match forma::leggi(bytes) {
+            Ok((text, forma)) => Testo { forma, ..Testo::new(&text, name) },
+            Err(perche) => Testo::chiuso(perche),
+        }
+    }
+
+    /// Un foglio che dice solo perché il file non si apre.
+    pub fn chiuso(perche: &str) -> Testo {
+        Testo { muto: true, ..Testo::new(perche, "") }
+    }
+
+    /// I byte da salvare, nella forma del file.
+    pub fn bytes(&mut self) -> Vec<u8> {
+        let t = self.text();
+        forma::scrivi(t, &mut self.forma)
+    }
 }
 
 impl<S: Side> Testo<S> {
@@ -402,6 +426,8 @@ impl<S: Side> Testo<S> {
             case: false,
             cerca: false,
             clip: String::new(),
+            forma: Default::default(),
+            muto: false,
             ver: 0,
             words: (u32::MAX, 0),
             btns: Vec::new(),
@@ -499,6 +525,9 @@ impl<S: Side> Testo<S> {
 
     /// Come `edit`, coi dati del testo nuovo già pronti (incolla, stili).
     fn edit_with(&mut self, a: Pos, b: Pos, s: &str, typing: bool, given: Option<S::Cut>) {
+        if self.muto {
+            return;
+        }
         let (cur, anchor) = (self.cur, self.anchor);
         let old_side = self.side.cut(a, b);
         let new_side = given.unwrap_or_else(|| self.side.fresh(a, b, s));
@@ -510,10 +539,14 @@ impl<S: Side> Testo<S> {
                 S::join(&mut e.new_side, new_side);
             }
             _ => {
-                // Al massimo 200 passi: via il più vecchio, con quelli legati a lui.
-                if self.undo.iter().filter(|e| !e.chain).count() >= 200 {
+                // Al massimo 200 passi e `MAX_FILE` byte di storia: via il più vecchio, con quelli legati a lui.
+                let peso = |e: &Edit<S::Cut>| e.old.len() + e.new.len();
+                let mut tot = old.len() + s.len() + self.undo.iter().map(peso).sum::<usize>();
+                while !self.undo.is_empty() && (tot > forma::MAX_FILE || self.undo.iter().filter(|e| !e.chain).count() >= 200) {
+                    tot -= peso(&self.undo[0]);
                     self.undo.remove(0);
                     while self.undo.first().is_some_and(|e| e.chain) {
+                        tot -= peso(&self.undo[0]);
                         self.undo.remove(0);
                     }
                 }
@@ -1467,6 +1500,16 @@ impl<S: Side> Testo<S> {
                 self.soste.clear();
                 return Some(false);
             }
+            33 => {
+                self.forma.crlf = !self.forma.crlf;
+                self.ver = self.ver.wrapping_add(1);
+                return Some(true);
+            }
+            34 => {
+                self.forma.cod = forma::Codifica::Utf8;
+                self.ver = self.ver.wrapping_add(1);
+                return Some(true);
+            }
             31 => {
                 self.suggerisce = !self.suggerisce;
                 return Some(false);
@@ -1498,6 +1541,6 @@ impl<S: Side> Testo<S> {
         if let Some((a, b)) = self.sel() {
             s += &format!(" · {} scelti", chars(&self.get(a, b)));
         }
-        s + &format!(" · {} parole · {}", w, self.lang.name())
+        s + &format!(" · {} parole · {}{}", w, self.lang.name(), self.forma.nome())
     }
 }

@@ -447,3 +447,31 @@ fn punti_di_sosta() {
     let mut t = Testo::new("a\nb", "a.txt");
     assert_eq!(t.key(K_F1 + 4), None);
 }
+
+#[test]
+fn codifiche_e_fine_riga_tornano_uguali() {
+    use crate::forma::{Codifica, MAX_FILE};
+    for (b, cod, crlf) in [
+        (&b"citt\xc3\xa0\r\nqui\r\n"[..], Codifica::Utf8, true),
+        (b"\xef\xbb\xbfuno\ndue", Codifica::Utf8Bom, false),
+        (b"citt\xe0 \x80 \x93s\xec\x94 \x81", Codifica::Windows, false),
+        (b"\xff\xfea\0\r\0\n\0\xe0\0", Codifica::Utf16Le, true),
+        (b"\xfe\xff\0a\0b", Codifica::Utf16Be, false),
+    ] {
+        let mut t = Testo::apri(b.to_vec(), "a.txt");
+        assert!(!t.muto);
+        assert_eq!((t.forma.cod, t.forma.crlf), (cod, crlf));
+        assert_eq!(t.bytes(), b);
+    }
+    // Una lettera che Windows-1252 non ha: si salva in UTF-8, senza perderla.
+    let mut t = Testo::apri(b"citt\xe0".to_vec(), "a.txt");
+    t.key('→' as u32);
+    assert_eq!(t.bytes(), "→città".as_bytes());
+    // Binario e troppo grande: non si aprono e non si scrivono.
+    for b in [b"\x7fELF\0\0".to_vec(), alloc::vec![b'a'; MAX_FILE + 1]] {
+        let mut t = Testo::apri(b, "a.txt");
+        let prima = t.text();
+        t.key('x' as u32);
+        assert!(t.muto && t.text() == prima);
+    }
+}
