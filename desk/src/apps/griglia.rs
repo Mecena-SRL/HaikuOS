@@ -8,6 +8,7 @@ use crate::apps::note_office::{da_xlsx, in_xlsx, Celle};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::{mix, rgb, Color, Rect};
+use crate::grafico::{self, Tipo, NOMI, TIPI};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr, Lang};
@@ -19,7 +20,7 @@ use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_griglia::file::{self, fits_csv};
 use haiku_griglia::formula::{self, cell_name, col_name, translate, Dir, Tok, FUNCS};
-use haiku_griglia::{numfmt, Align, Book, Cell, Fmt, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
+use haiku_griglia::{numfmt, Align, Book, Cell, Fmt, Grafico, Kind as Formato, Style, Value, Voce, MAXC, MAXR};
 
 /// Area: prima riga, prima colonna, ultima riga, ultima colonna.
 type Area = (u32, u16, u32, u16);
@@ -92,6 +93,10 @@ const S_LEFT: u16 = 1274;
 const S_RIGHT: u16 = 1275;
 /// I suggerimenti (`finisci`), l'ultimo gruppo di voci.
 const SUGG: u16 = 1300;
+/// Un grafico nuovo (o il tipo di quello scelto), nell'ordine di `TIPI`; poi toglierlo, e il tasto della barra.
+const G_TIPO: u16 = 1280;
+const G_DEL: u16 = 1284;
+const GRAFICO: u16 = 1285;
 
 const FORMATI: [(&str, Fmt); 8] = [
     ("Standard", Fmt::new(Formato::General, 0, false)),
@@ -105,9 +110,9 @@ const FORMATI: [(&str, Fmt); 8] = [
 ];
 
 /// La barra degli strumenti: voce e larghezza (0: un filo di separazione).
-const BARRA: [(u16, i32); 21] = [
+const BARRA: [(u16, i32); 23] = [
     (UNDO, 30), (REDO, 30), (0, 9), (BOLD, 30), (ITALIC, 30), (UNDER, 30), (0, 9), (A_LEFT, 30), (A_CENTER, 30), (A_RIGHT, 30), (0, 9),
-    (NUMERI, 46), (EURO, 30), (PERCENT, 30), (DEC_MENO, 34), (DEC_PIU, 34), (0, 9), (TINTA, 30), (FONDO, 30), (BORDI, 30), (0, 4),
+    (NUMERI, 46), (EURO, 30), (PERCENT, 30), (DEC_MENO, 34), (DEC_PIU, 34), (0, 9), (TINTA, 30), (FONDO, 30), (BORDI, 30), (0, 9), (GRAFICO, 30), (0, 4),
 ];
 const BARRA_H: i32 = 38;
 
@@ -127,6 +132,9 @@ enum Drag {
     Fill((u32, u16)),
     /// Riferimento scritto nella formula col mouse: prima cella e ultima.
     Ref((u32, u16), (u32, u16)),
+    /// Un grafico che si sposta (dove lo si tiene) o che si allarga dall'angolo.
+    Grafico(usize, i32, i32),
+    Misura(usize),
     /// Testo scelto nella vista senza cursore, appena toccata.
     Testo,
 }
@@ -187,6 +195,9 @@ pub struct Griglia {
     drag: Drag,
     /// La nota aperta, e la sua cella.
     nota: Option<((u32, u16), Nota)>,
+    /// Il grafico scelto, e dove stanno i grafici del foglio.
+    grafico: Option<usize>,
+    grafici_r: Vec<Rect>,
     copied: Option<Copied>,
     /// La versione del foglio che è sul disco.
     salvato: u32,
@@ -422,6 +433,8 @@ impl Griglia {
             find: None,
             drag: Drag::None,
             nota: None,
+            grafico: None,
+            grafici_r: Vec::new(),
             copied: None,
             own,
             import_failed: failed,
@@ -506,6 +519,83 @@ impl Griglia {
         let (Some(a), Some(b)) = (x.next(), y.next()) else { return Rect::default() };
         let (xr, yb) = (x.next_back().map_or(a.1 + a.2, |k| k.1 + k.2), y.next_back().map_or(b.1, |k| k.1) + self.rh);
         Rect::new(a.1, b.1, xr - a.1, yb - b.1)
+    }
+
+    /// Il riquadro di un grafico sullo schermo, anche se è fuori vista.
+    fn riquadro(&self, g: &Grafico) -> Rect {
+        let (fr, fc) = self.book.sheets[self.s].freeze;
+        let (r, c) = g.pos;
+        let largo = |a: u16, b: u16| (a..b).take(500).map(|c| self.px(c)).sum::<i32>();
+        let x = self.cells.x + if c < fc { largo(0, c) } else { largo(0, fc) + if c >= self.left { largo(self.left, c) } else { -largo(c.max(fc), self.left) } };
+        let riga = if r < fr { r as i64 } else { fr as i64 + r as i64 - self.top as i64 };
+        let y = self.cells.y + riga.clamp(-10_000, 10_000) as i32 * self.rh;
+        Rect::new(x, y, g.misura.0 as i32 * self.cw / 78, g.misura.1 as i32 * self.rh / 23)
+    }
+
+    /// Un grafico dai numeri scelti (o dal blocco attorno alla cella), accanto ai dati; con uno scelto, ne cambia il tipo.
+    fn grafico_nuovo(&mut self, tipo: Tipo) {
+        let mut tutti = self.book.sheets[self.s].grafici.clone();
+        if let Some(g) = self.grafico.and_then(|i| tutti.get_mut(i)) {
+            g.tipo = tipo;
+        } else {
+            let (mut r0, mut c0, mut r1, mut c1) = self.corta();
+            if r0 == r1 {
+                let cells = &self.book.sheets[self.s].cells;
+                let full = |r: u32| cells.range((r, 0)..=(r, MAXC - 1)).any(|x| !x.1.input.is_empty());
+                while r0 > 0 && full(r0 - 1) { r0 -= 1; }
+                while r1 + 1 < MAXR && full(r1 + 1) { r1 += 1; }
+                (c0, c1) = (0, self.book.sheets[self.s].used().1);
+                // La riga dei totali non è un dato.
+                if r1 > r0 && (c0..=c1).any(|c| self.book.input(self.s, r1, c).to_ascii_uppercase().starts_with("=SUM(")) { r1 -= 1; }
+            }
+            let area = (r0, c0, r1, c1);
+            if self.book.serie(self.s, area, it()).serie.is_empty() || tutti.len() >= 16 {
+                self.note = say("Scegli prima le celle coi numeri da mostrare.", "First select the cells with the numbers to show.").into();
+                return;
+            }
+            let mut g = Grafico { tipo, area, titolo: String::new(), pos: (r0, self.book.sheets[self.s].used().1.saturating_add(2).min(MAXC - 1)), misura: (468, 276) };
+            // Se di fianco non si vede, va sotto.
+            if self.riquadro(&g).x + 200 > self.cells.r() { g.pos = (r1 + 2, c0); }
+            tutti.push(g);
+            self.grafico = Some(tutti.len() - 1);
+        }
+        self.book.set_grafici(self.s, tutti);
+        self.done();
+    }
+
+    fn grafico_via(&mut self) {
+        let mut tutti = self.book.sheets[self.s].grafici.clone();
+        if let Some(i) = self.grafico.take().filter(|&i| i < tutti.len()) {
+            tutti.remove(i);
+            self.book.set_grafici(self.s, tutti);
+            self.done();
+        }
+    }
+
+    fn paint_grafici(&mut self, p: &mut Painter, th: &Theme) {
+        let tutti = &self.book.sheets[self.s].grafici;
+        let riquadri: Vec<Rect> = tutti.iter().map(|g| self.riquadro(g)).collect();
+        let old = p.clip_to(self.cells);
+        for (i, (g, &r)) in tutti.iter().zip(&riquadri).enumerate() {
+            if r.intersect(&self.cells).w <= 0 || r.intersect(&self.cells).h <= 0 { continue; }
+            p.rrect(r, 10, th.window);
+            let (row, col) = (g.area.0, g.area.3);
+            let fmt = self.book.style(self.s, row + 1, col).fmt;
+            grafico::disegna(p, r, &g.titolo, g.tipo, &self.book.serie(self.s, g.area, it()), th, &|v| numfmt::format(v, fmt, it()));
+            if self.grafico == Some(i) {
+                p.stroke(r, 10, 2, th.accent);
+                p.circle(r.r() - 3, r.b() - 3, 6, th.accent);
+            } else {
+                p.stroke(r, 10, 1, th.sep);
+            }
+        }
+        p.restore(old);
+        self.grafici_r = riquadri;
+    }
+
+    /// Il grafico sotto il punto, il più in alto.
+    fn grafico_a(&self, x: i32, y: i32) -> Option<usize> {
+        self.grafici_r.iter().rposition(|r| self.cells.contains(x, y) && r.inset(-6).contains(x, y))
     }
 
     /// Cella sotto il punto, anche appena fuori dalla tabella (il trascinamento scorre).
@@ -596,6 +686,7 @@ impl Griglia {
 
     fn vai_al_foglio(&mut self, s: usize) {
         if s != self.s {
+            self.grafico = None;
             self.lascia_nota();
             self.posti.resize(self.posti.len().max(self.s + 1), ((0, 0), (0, 0), 0, 0));
             self.posti[self.s] = (self.cur, self.anchor, self.top, self.left);
@@ -960,7 +1051,8 @@ impl Griglia {
         if let Some(t) = &typed { self.book.enter(self.s, r, c, t, it()); }
         let kind = match &*era_ext {
             "csv" if fits_csv(&self.book) => "csv",
-            "ods" => "ods",
+            // In ods non sappiamo scrivere i grafici: con un grafico il foglio si salva in xlsx.
+            "ods" if self.book.sheets.iter().all(|s| s.grafici.is_empty()) => "ods",
             _ => "xlsx",
         };
         let data = pacco(&self.book, &format!("x.{kind}"));
@@ -1089,6 +1181,7 @@ impl Griglia {
                 EURO => st.fmt.kind == Formato::Currency,
                 PERCENT => st.fmt.kind == Formato::Percent,
                 BORDI => st.border,
+                GRAFICO => self.grafico.is_some(),
                 _ => false,
             };
             let off = id == UNDO && !self.book.can_undo() || id == REDO && !self.book.can_redo();
@@ -1134,6 +1227,11 @@ impl Griglia {
                     let q = r.centered(16, 16);
                     p.rrect(q, 4, if st.fill == 0 { th.field } else { rgb(st.fill & 0xFF_FFFF) });
                     p.stroke(q, 4, 1, ink);
+                }
+                GRAFICO => {
+                    for (k, h) in [8, 14, 11].into_iter().enumerate() {
+                        p.fill(Rect::new(r.cx() - 8 + k as i32 * 6, r.cy() + 7 - h, 4, h), ink);
+                    }
                 }
                 _ => {
                     let q = r.centered(16, 16);
@@ -1194,12 +1292,17 @@ impl Griglia {
     /// Lo strumento premuto: quelli che chiedono un menu o un colore passano dal sistema.
     fn strumento(&mut self, cx: &mut Ctx, id: u16) {
         match id {
-            NUMERI | TINTA | FONDO | ALTRI => {
+            NUMERI | TINTA | FONDO | ALTRI | GRAFICO => {
                 self.commit();
                 self.ask = Some(id);
             }
             _ => self.menu(cx, id),
         }
+    }
+
+    fn tipi_menu(&self) -> Vec<MenuItem> {
+        let ora = self.grafico.and_then(|i| self.book.sheets[self.s].grafici.get(i)).map(|g| g.tipo);
+        TIPI.iter().zip(NOMI).enumerate().map(|(i, (&t, n))| MenuItem::new(n, "", G_TIPO + i as u16).on(ora == Some(t)).enabled(!self.import_failed)).collect()
     }
 
     fn formato_menu(&self) -> Vec<MenuItem> {
@@ -1486,6 +1589,7 @@ impl App for Griglia {
         }
         p.fill(Rect::new(a.x, a.y + rh - 1, a.w, 1), th.sep);
         p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
+        self.paint_grafici(p, &th);
         // La nota della cella; annullato il commento, o portata la cella fuori vista, non c'è più.
         if self.nota.as_ref().is_some_and(|(k, n)| !n.nuova && n.aperta() && self.book.note(self.s, k.0, k.1).is_empty()) { self.nota = None; }
         if let Some(((row, col), mut n)) = self.nota.take() {
@@ -1584,6 +1688,12 @@ impl App for Griglia {
             return;
         }
         self.commit();
+        self.grafico = self.grafico_a(x, y);
+        if let Some(i) = self.grafico {
+            let q = self.grafici_r[i];
+            self.drag = if (x - q.r()).abs() <= 14 && (y - q.b()).abs() <= 14 { Drag::Misura(i) } else { Drag::Grafico(i, x - q.x, y - q.y) };
+            return;
+        }
         // Un tocco sulla cella commentata apre la sua nota, un altro (o altrove) la chiude.
         let era = self.nota.as_ref().filter(|n| n.1.aperta()).map(|n| n.0);
         self.lascia_nota();
@@ -1625,6 +1735,22 @@ impl App for Griglia {
                 self.book.width(self.s, c, Some(w));
             }
             Drag::Fill(_) => self.drag = Drag::Fill(to),
+            Drag::Grafico(i, dx, dy) => {
+                // La cella più vicina all'angolo; un gesto solo, come per le larghezze.
+                let pos = self.near(x - dx + self.cw / 2, y - dy + self.rh / 2);
+                self.book.rollback();
+                let mut tutti = self.book.sheets[self.s].grafici.clone();
+                if let Some(g) = tutti.get_mut(i) { g.pos = pos; }
+                self.book.set_grafici(self.s, tutti);
+            }
+            Drag::Misura(i) => {
+                let Some(&q) = self.grafici_r.get(i) else { return };
+                let m = (((x - q.x) * 78 / self.cw).clamp(160, 2000) as u16, ((y - q.y) * 23 / self.rh).clamp(120, 1500) as u16);
+                self.book.rollback();
+                let mut tutti = self.book.sheets[self.s].grafici.clone();
+                if let Some(g) = tutti.get_mut(i) { g.misura = m; }
+                self.book.set_grafici(self.s, tutti);
+            }
             Drag::Ref(da, a) if a != to => {
                 self.rif((da.0.min(to.0), da.1.min(to.1), da.0.max(to.0), da.1.max(to.1)));
                 self.drag = Drag::Ref(da, to);
@@ -1649,7 +1775,7 @@ impl App for Griglia {
             self.anchor = (r0, c0);
             self.go(to.0, to.1, true);
         }
-        if let Drag::Width(..) = self.drag { self.done(); }
+        if matches!(self.drag, Drag::Width(..) | Drag::Grafico(..) | Drag::Misura(_)) { self.done(); }
         self.drag = Drag::None;
     }
 
@@ -1700,6 +1826,13 @@ impl App for Griglia {
             return true;
         }
         let ctrl = m.cmd() && !m.alt;
+        if self.grafico.is_some() && self.edit.is_none() && !ctrl {
+            match k {
+                Key::Delete | Key::Backspace => self.grafico_via(),
+                _ => self.grafico = None,
+            }
+            if matches!(k, Key::Delete | Key::Backspace | Key::Esc) { return true; }
+        }
         if m.alt && matches!(k, Key::PgUp | Key::PgDn) {
             self.commit();
             let n = self.book.sheets.len();
@@ -1803,8 +1936,9 @@ impl App for Griglia {
                 Chiede::Colore(Colore { sotto: r, ora: (ora != 0).then_some(ora & 0xFF_FFFF), usati: usati(fill), niente: Some(if fill { "Nessun colore di fondo" } else { "Colore del testo" }), id })
             }
             NUMERI => Chiede::Menu(self.formato_menu(), r.x, r.b() + 4),
+            GRAFICO => Chiede::Menu(self.tipi_menu(), r.x, r.b() + 4),
             _ => {
-                let mut v = vec![MenuItem::new("Grassetto", "Ctrl B", BOLD), MenuItem::new("Corsivo", "Ctrl I", ITALIC), MenuItem::new("Sottolineato", "Ctrl U", UNDER), MenuItem::sep(), MenuItem::new("Allinea a sinistra", "", A_LEFT), MenuItem::new("Al centro", "", A_CENTER), MenuItem::new("Allinea a destra", "", A_RIGHT), MenuItem::sep(), MenuItem::new("Valuta", "", EURO), MenuItem::new("Percentuale", "", PERCENT), MenuItem::new("Più decimali", "", DEC_PIU), MenuItem::new("Meno decimali", "", DEC_MENO), MenuItem::new("Bordi", "", BORDI)];
+                let mut v = vec![MenuItem::new("Grassetto", "Ctrl B", BOLD), MenuItem::new("Corsivo", "Ctrl I", ITALIC), MenuItem::new("Sottolineato", "Ctrl U", UNDER), MenuItem::sep(), MenuItem::new("Allinea a sinistra", "", A_LEFT), MenuItem::new("Al centro", "", A_CENTER), MenuItem::new("Allinea a destra", "", A_RIGHT), MenuItem::sep(), MenuItem::new("Valuta", "", EURO), MenuItem::new("Percentuale", "", PERCENT), MenuItem::new("Più decimali", "", DEC_PIU), MenuItem::new("Meno decimali", "", DEC_MENO), MenuItem::new("Bordi", "", BORDI), MenuItem::new("Grafico a colonne", "", G_TIPO)];
                 v.retain(|i| !self.tools.iter().any(|t| t.0 == i.id));
                 Chiede::Menu(v, r.x, r.b() + 4)
             }
@@ -1898,6 +2032,13 @@ impl App for Griglia {
                 MenuItem::sep(),
                 MenuItem::new("Elimina il foglio", "", S_DEL).sym(Sym::Trash).enabled(n > 1),
             ]);
+        }
+        if let Some(i) = self.grafico_a(x, y) {
+            self.commit();
+            self.grafico = Some(i);
+            let mut v = self.tipi_menu();
+            v.extend([MenuItem::sep(), MenuItem::new("Elimina il grafico", "", G_DEL).sym(Sym::Trash)]);
+            return Some(v);
         }
         let (r, c) = self.near(x, y);
         let s = self.sel();
@@ -2000,6 +2141,11 @@ impl App for Griglia {
                     MenuItem::new("Elimina il foglio", "", S_DEL).enabled(ok && self.book.sheets.len() > 1),
                 ],
             ),
+            ("Grafico", {
+                let mut v = self.tipi_menu();
+                v.extend([MenuItem::sep(), MenuItem::new("Elimina il grafico", "", G_DEL).sym(Sym::Trash).enabled(self.grafico.is_some())]);
+                v
+            }),
             (
                 "Dati",
                 vec![
@@ -2120,6 +2266,8 @@ impl App for Griglia {
                 });
             }
             NORMALE => self.stile(|s| *s = Style::default()),
+            _ if (G_TIPO..G_TIPO + 4).contains(&id) => self.grafico_nuovo(TIPI[(id - G_TIPO) as usize]),
+            G_DEL => self.grafico_via(),
             AUTO_W => self.stringi = Some(c),
             _ if (F_BASE..F_BASE + 8).contains(&id) => {
                 let f = FORMATI[(id - F_BASE) as usize].1;
@@ -2189,9 +2337,13 @@ mod tests {
         let v = |t: &str| vec![Voce { chi: "Anna".into(), quando: 527_115, testo: t.into() }];
         g.book.set_note(0, 1, 0, v("Da & <chi>?"));
         g.book.set_note(1, 70, 30, v("Vuota, ma si può"));
+        // Un grafico sullo stesso foglio: i legami del foglio si sommano.
+        g.book.set(0, 1, 1, "3");
+        g.book.set_grafici(0, vec![Grafico { tipo: Tipo::Linee, area: (0, 0, 1, 1), titolo: String::new(), pos: (3, 3), misura: (390, 230) }]);
         let data = pacco(&g.book, "x.xlsx").unwrap();
         let b = apri("x.xlsx", &data).unwrap();
         assert_eq!((b.note(0, 1, 0), b.note(1, 70, 30)), (&v("Da & <chi>?")[..], &v("Vuota, ma si può")[..]));
+        assert_eq!(b.sheets[0].grafici, g.book.sheets[0].grafici);
         // Come lo scrive Griglia: riaperto si salva al suo posto.
         let mut fs = Fs::new();
         let f = fs.add(fs.docs, "Prova.xlsx", Kind::Office(data), 0, 0);

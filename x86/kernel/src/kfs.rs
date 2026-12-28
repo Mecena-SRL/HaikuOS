@@ -581,6 +581,13 @@ fn named(p: &Pool, name: &str) -> Option<DsId> {
 }
 
 /// Il pool, per il volume sigillato del sistema (`system.rs`).
+pub fn disco() -> Option<(u64, u8)> {
+    let s = st();
+    let p = s.pool.as_ref()?;
+    let (liberi, tutti) = p.space();
+    Some((p.available(s.fs).ok()?, (100 - liberi.saturating_mul(100) / tutti.max(1)) as u8))
+}
+
 pub fn pool() -> Option<&'static mut Pool> {
     st().pool.as_mut()
 }
