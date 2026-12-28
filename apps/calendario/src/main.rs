@@ -126,7 +126,7 @@ impl Rete for Net<'_> {
         self.0.conti()
     }
     fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
-        self.0.salva_conto(indirizzo, dati)
+        self.0.salva_conto(indirizzo, dati);
     }
 }
 
