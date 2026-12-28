@@ -48,7 +48,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e controller di gioco scritti (sotto) |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
-| Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
+| Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), `applesmc` e `macsmc-acpi` di t2linux (`APP0001`), batteria ACPI | scritti (`applehw/`, `x86/kernel/src/mac.rs`): ventole, temperature, luce di tasti e schermo; non si cambia scheda grafica |
 
 ## GPU
 

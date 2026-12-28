@@ -96,3 +96,11 @@ fn risorse_rovinate() {
         parse(&c);
     }
 }
+
+/// Le porte: `IO` e `FixedIO`; un descrittore rovinato chiude l'elenco.
+#[test]
+fn porte() {
+    use haiku_aml::crs::parse;
+    let b = [0x47, 1, 0, 3, 0, 3, 1, 0x20, 0x4B, 0x70, 0, 2, 0x22, 0x40, 0, 0x47, 1, 0, 7];
+    assert_eq!(parse(&b), [Res::Io { base: 0x300, len: 0x20 }, Res::Io { base: 0x70, len: 2 }]);
+}

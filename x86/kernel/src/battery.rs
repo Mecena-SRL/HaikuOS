@@ -1,6 +1,6 @@
 //! Batteria e alimentatore dall'AML (`haiku-aml`): DSDT e SSDT, EC sulle porte del suo `_CRS`.
-//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A) o un dispositivo HID su I2C
-//! (PNP0C50, `i2chid.rs`): desktop e VM non lo usano.
+//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A), un dispositivo HID su I2C
+//! (PNP0C50, `i2chid.rs`) o un controller dei Mac (APP0001, APP000B, `mac.rs`): desktop e VM non lo usano.
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use haiku_aml::{Aml, Battery, Host, CMOS, EC, IO, MEM, PCI};
 
@@ -101,8 +101,8 @@ pub fn aml() -> Option<&'static mut Aml<Hw>> {
         if !TRIED {
             TRIED = true;
             let aml_tabs = || crate::acpi::tables().filter(|t| matches!(crate::acpi::bytes(*t).get(..4), Some(b"DSDT" | b"SSDT")));
-            // EISAID("PNP0C0A") e ("PNP0C50") come li scrive iasl, o il secondo per esteso.
-            let used = |w: &[u8]| matches!(w, [0x0C, 0x41, 0xD0, 0x0C, 0x0A | 0x50, ..] | b"PNP0C50");
+            // Gli EISAID di quei nomi come li scrive iasl, o il secondo per esteso.
+            let used = |w: &[u8]| matches!(w, [0x0C, 0x41, 0xD0, 0x0C, 0x0A | 0x50, ..] | [0x0C, 0x06, 0x10, 0, 1 | 0x0B, ..] | b"PNP0C50");
             if aml_tabs().any(|t| crate::acpi::bytes(t).windows(7).any(used)) {
                 let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
                 for t in aml_tabs() {

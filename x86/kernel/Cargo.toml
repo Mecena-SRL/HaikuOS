@@ -70,6 +70,7 @@ haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
 haiku-i2chid = { path = "../../i2chid" }
+haiku-applehw = { path = "../../applehw" }
 haiku-touch = { path = "../../touch" }
 haiku-tbolt = { path = "../../tbolt" }
 haiku-uvc = { path = "../../uvc" }

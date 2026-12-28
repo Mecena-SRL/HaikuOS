@@ -7,6 +7,8 @@ use alloc::{string::String, vec::Vec};
 pub enum Res {
     /// Finestra di registri in memoria (`Memory32Fixed`, `Memory32`, `QWordMemory`).
     Memory { base: u64, len: u64 },
+    /// Porte del processore (`IO`, `FixedIO`).
+    Io { base: u16, len: u8 },
     /// `I2cSerialBusV2`: indirizzo, velocità in Hz e percorso del controller.
     I2c { addr: u16, ten: bool, hz: u32, bus: String },
     /// `GpioInt`: piedini, attivo basso, percorso del controller.
@@ -49,6 +51,9 @@ fn one(tag: u8, d: &[u8]) -> Option<Res> {
         // Memory32Fixed: informazioni, base, lunghezza. Memory32: minimo, massimo, allineamento, lunghezza.
         0x86 => Res::Memory { base: le(d, 4, 4)?, len: le(d, 8, 4)? },
         0x85 => Res::Memory { base: le(d, 4, 4)?, len: le(d, 16, 4)? },
+        // IO: informazioni, minimo, massimo, allineamento, lunghezza. FixedIO: base, lunghezza.
+        0x47 => Res::Io { base: le(d, 2, 2)? as u16, len: *d.get(7)? },
+        0x4B => Res::Io { base: le(d, 1, 2)? as u16 & 0x3ff, len: *d.get(3)? },
         // QWord: tipo 0 = memoria; granularità, minimo, massimo, traslazione, lunghezza.
         0x8A if *d.get(3)? == 0 => Res::Memory { base: le(d, 14, 8)?.wrapping_add(le(d, 30, 8)?), len: le(d, 38, 8)? },
         // Bus seriale di tipo 1 = I2C.

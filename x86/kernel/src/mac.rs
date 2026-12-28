@@ -1,79 +1,155 @@
-//! MacBook Intel: retroilluminazione dei tasti (SMC) e luminosità dello schermo (PWM Intel, fino a
-//! Broadwell), su F1/F2 e F5/F6 come in macOS. Con un modificatore restano tasti F.
-//! Fatti su porte e registri da Linux (`applesmc`, `i915`); codice nostro. Mai provato su un Mac vero.
-use crate::blkdev::{wait_until, window};
-use crate::io::{inb, outb};
-use crate::pci;
+//! Mac con processore Intel: ventole, temperature e luce dei tasti (SMC), luce dello schermo (gmux dove
+//! le schede grafiche sono due, se no il PWM Intel, fino a Broadwell). F1/F2 e F5/F6 come in macOS; con
+//! un modificatore restano tasti F. I controller sono in `haiku-applehw`; qui dove stanno e chi li usa.
+//! Fatti sul PWM da Linux (`i915`); codice nostro. SMC provato con quello di QEMU, mai su un Mac vero.
+use crate::blkdev::window;
+use crate::console::puts;
+use crate::io::{inb, inl, outb, outl};
+use crate::{battery, pci};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
-
-const DATA: u16 = 0x300;
-const CMD: u16 = 0x304;
+use haiku_aml::crs::Res;
+use haiku_applehw::gmux::Gmux;
+use haiku_applehw::smc::{self, place, Key, Place, Smc};
+use haiku_applehw::Regs;
 
 static KEYS: AtomicU32 = AtomicU32::new(80); // luce dei tasti, 0..=255
-static SMC: AtomicU32 = AtomicU32::new(0);
 static GPU: AtomicUsize = AtomicUsize::new(0); // BAR0 della Intel
 static DARK: AtomicU32 = AtomicU32::new(0); // luminosità di prima, a coperchio chiuso
 
-/// Aspetta lo stato dell'SMC: 0x02 ingresso occupato, 0x04 comando in corso.
-fn wait(mask: u8, val: u8) -> bool {
-    // SAFETY: porta di stato dell'SMC, sola lettura.
-    wait_until(10_000, || unsafe { inb(CMD) } & mask == val)
+/// Registri di un controller: porte del processore o memoria.
+enum At {
+    Ports(u16),
+    Memory(usize),
 }
-
-/// Un byte verso l'SMC; `busy`: dopo il comando deve risultare «in corso».
-fn send(port: u16, b: u8, busy: bool) -> bool {
-    let ok = wait(0x02, 0) && (!busy || wait(0x04, 0x04));
-    if ok {
-        // SAFETY: porte dell'SMC, usate solo dal core 0.
-        unsafe { outb(port, b) };
-    }
-    ok
-}
-
-/// Comando `cmd` (0x10 leggi, 0x11 scrivi) sulla chiave `key` di `len` byte.
-fn ask(cmd: u8, key: &[u8; 4], len: u8) -> bool {
-    send(CMD, cmd, false) && key.iter().all(|&b| send(DATA, b, true)) && send(DATA, len, true)
-}
-
-/// Scrive la chiave `LKSB` (due byte: livello, 0).
-fn light(level: u8) -> bool {
-    ask(0x11, b"LKSB", 2) && send(DATA, level, true) && send(DATA, 0, true) && wait(0x04, 0)
-}
-
-/// Giri al minuto della prima ventola (`F0Ac`, in quarti di giro). Le regola l'SMC da sé.
-pub fn fan() -> Option<u16> {
-    if SMC.load(Relaxed) == 0 || !ask(0x10, b"F0Ac", 2) {
-        return None;
-    }
-    let mut v = [0; 2];
-    for b in &mut v {
-        if !wait(0x07, 0x05) {
-            return None;
+// SAFETY (tutto il blocco): porte e memoria sono quelle che il firmware dichiara per il controller (o
+// quelle fisse dell'SMC, solo su un Mac), e gli spiazzamenti li dà `haiku-applehw`, dentro la misura
+// controllata in `find`. Le usa solo il core 0.
+impl Regs for At {
+    fn r8(&mut self, at: u32) -> u8 {
+        match self {
+            At::Ports(p) => unsafe { inb(*p + at as u16) },
+            At::Memory(m) => unsafe { ((*m + at as usize) as *const u8).read_volatile() },
         }
-        // SAFETY: l'SMC ha un byte pronto.
-        *b = unsafe { inb(DATA) };
     }
-    Some(u16::from_be_bytes(v) >> 2)
+    fn w8(&mut self, at: u32, v: u8) {
+        match self {
+            At::Ports(p) => unsafe { outb(*p + at as u16, v) },
+            At::Memory(m) => unsafe { ((*m + at as usize) as *mut u8).write_volatile(v) },
+        }
+    }
+    fn r32(&mut self, at: u32) -> u32 {
+        match self {
+            At::Ports(p) => unsafe { inl(*p + at as u16) },
+            At::Memory(m) => unsafe { ((*m + at as usize) as *const u32).read_unaligned() },
+        }
+    }
+    fn w32(&mut self, at: u32, v: u32) {
+        match self {
+            At::Ports(p) => unsafe { outl(*p + at as u16, v) },
+            At::Memory(m) => unsafe { ((*m + at as usize) as *mut u32).write_unaligned(v) },
+        }
+    }
+    fn now_us(&mut self) -> u64 {
+        crate::timer::now_us()
+    }
 }
 
-/// Solo sui Mac (il ponte host porta il marchio Apple): altrove non si tocca niente.
-pub fn init() {
-    if pci::read(0, 0, 0, 0x2C) & 0xFFFF != 0x106B {
-        return;
+struct Mac {
+    smc: Option<Smc<At>>,
+    /// La luce dei tasti la regola l'SMC (coi T2 la tastiera, da sé).
+    keys: bool,
+    fans: usize,
+    sensors: Vec<Key>,
+    gmux: Option<Gmux<At>>,
+}
+static mut MAC: Mac = Mac { smc: None, keys: false, fans: 0, sensors: Vec::new(), gmux: None };
+
+fn mac() -> &'static mut Mac {
+    // SAFETY: solo il core 0, dall'avvio e dalla scrivania, che non rientrano.
+    unsafe { &mut *core::ptr::addr_of_mut!(MAC) }
+}
+
+/// Porte e memoria che le tabelle ACPI danno al dispositivo `hid`, se sono abbastanza grandi.
+fn find(hid: &str, ports: u8, memory: u64) -> (Option<At>, Option<At>) {
+    let Some(a) = battery::aml() else { return (None, None) };
+    let Some(d) = a.devices(hid).into_iter().next() else { return (None, None) };
+    let (mut p, mut m) = (None, None);
+    for r in a.resources(&d) {
+        match r {
+            Res::Io { base, len } if p.is_none() && len >= ports => p = Some(At::Ports(base)),
+            Res::Memory { base, len } if m.is_none() && len >= memory => m = window(base, len.max(16)).map(At::Memory),
+            _ => {}
+        }
     }
-    if light(KEYS.load(Relaxed) as u8) {
-        SMC.store(1, Relaxed);
-        crate::console::puts("[ok] Mac: luce dei tasti (F5/F6)\n");
+    (p, m)
+}
+
+fn light(level: u8) -> bool {
+    let m = mac();
+    m.keys && m.smc.as_mut().is_some_and(|s| s.keys(level))
+}
+
+/// Ventole e gradi per «Informazioni», vuoto se non è un Mac. Le ventole le regola l'SMC da sé.
+pub fn detail() -> String {
+    let m = mac();
+    let mut out = String::new();
+    let Some(s) = &mut m.smc else { return out };
+    // Di ogni posto il sensore più caldo; il processore lo misura già da sé (`profile::temperature`).
+    for (p, name) in [(Place::Gpu, "grafica"), (Place::Memory, "memoria"), (Place::Battery, "batteria")] {
+        if let Some(t) = m.sensors.iter().filter(|k| place(k) == p).filter_map(|k| s.degrees(k)).max() {
+            out += &format!(" · {name} {t} °C");
+        }
+    }
+    for i in 0..m.fans {
+        if let Some(f) = s.fan(i) {
+            out += &if m.fans == 1 { format!(" · ventola {} giri/min", f.now) } else { format!(" · ventola {} {} giri/min", i + 1, f.now) };
+        }
+    }
+    out
+}
+
+/// Su un Mac (il ponte host porta il marchio Apple) o dove le tabelle ACPI dichiarano i suoi
+/// controller: altrove non si tocca niente.
+pub fn init() {
+    let apple = pci::read(0, 0, 0, 0x2C) & 0xFFFF == 0x106B;
+    let m = mac();
+    let (ports, memory) = find("APP0001", 32, smc::MEMORY);
+    m.smc = memory.and_then(Smc::memory).or_else(|| ports.or(apple.then_some(At::Ports(0x300))).and_then(Smc::ports));
+    if let Some(s) = &mut m.smc {
+        m.keys = s.has_keys();
+        m.fans = s.fans();
+        let mut found = [[0; 4]; 64];
+        let n = s.sensors(&mut found);
+        m.sensors = found[..n].to_vec();
+        let mut v = [0; 6];
+        s.read(b"REV ", &mut v);
+        let way = if s.in_memory() { "memoria" } else { "porte" };
+        puts(&format!("[ok] Mac: SMC {:x}.{:x}{:x} ({way}), ventole {}, sensori {n}\n", v[0], v[1], v[2], m.fans));
+        if light(KEYS.load(Relaxed) as u8) {
+            puts("[ok] Mac: luce dei tasti (F5/F6)\n");
+        }
+    }
+    // Otto byte dichiarati, sedici usati.
+    let (ports, memory) = find("APP000B", 0x78, 8);
+    m.gmux = ports.and_then(|p| Gmux::new(p, false)).or_else(|| memory.and_then(|p| Gmux::new(p, true)));
+    if let Some(g) = &mut m.gmux {
+        let [a, b, c] = g.version;
+        let who = if g.discrete() == Some(true) { "aggiuntiva" } else { "nel processore" };
+        puts(&format!("[ok] Mac: gmux {a}.{b}.{c}, schermo sulla scheda grafica {who}, luminosita' (F1/F2)\n"));
+        return;
     }
     // Ivy Bridge, Haswell e Broadwell: dopo, i registri del PWM sono altri.
     let id = pci::read(0, 2, 0, 0);
-    if id & 0xFFFF != 0x8086 || !matches!(id >> 24, 0x01 | 0x04 | 0x0A | 0x0D | 0x16) {
+    if !apple || id & 0xFFFF != 0x8086 || !matches!(id >> 24, 0x01 | 0x04 | 0x0A | 0x0D | 0x16) {
         return;
     }
     let bar = (pci::read(0, 2, 0, 0x14) as u64) << 32 | (pci::read(0, 2, 0, 0x10) & 0xFFFF_FFF0) as u64;
     if let Some(b) = window(bar, 0x10_0000) {
         GPU.store(b as usize, Relaxed);
-        crate::console::puts("[ok] Mac: luminosita' (F1/F2)\n");
+        puts("[ok] Mac: luminosita' (F1/F2)\n");
     }
 }
 
@@ -92,42 +168,53 @@ fn level(reg: *mut u32, new: u32) {
     unsafe { reg.write_volatile(reg.read_volatile() & !0xFFFF | new) };
 }
 
+/// La luce dello schermo adesso e il suo massimo.
+fn screen() -> Option<(u32, u32)> {
+    if let Some(g) = &mut mac().gmux {
+        return Some((g.light()?, g.max()));
+    }
+    let (reg, max) = pwm(Some(GPU.load(Relaxed)).filter(|&b| b != 0)?)?;
+    // SAFETY: `reg` viene da `pwm`.
+    Some((unsafe { reg.read_volatile() } & 0xFFFF, max))
+}
+fn set_screen(v: u32) {
+    if let Some(g) = &mut mac().gmux {
+        g.set_light(v);
+    } else if let Some((reg, _)) = pwm(GPU.load(Relaxed)) {
+        level(reg, v);
+    }
+}
+
 /// Coperchio, guardato una volta al secondo: chiuso spegne schermo e tasti, aperto li rimette.
 /// Non è una sospensione: il Mac resta acceso.
 pub fn lid() {
-    let gpu = GPU.load(Relaxed);
-    if gpu == 0 {
+    if GPU.load(Relaxed) == 0 && mac().gmux.is_none() {
         return;
     }
-    let (Some(open), Some((reg, _))) = (crate::battery::lid_open(), pwm(gpu)) else { return };
+    let Some(open) = battery::lid_open() else { return };
     let dark = DARK.load(Relaxed);
-    // SAFETY: `reg` viene da `pwm`.
-    let now = unsafe { reg.read_volatile() } & 0xFFFF;
-    if !open && dark == 0 && now != 0 {
-        DARK.store(now, Relaxed);
-        level(reg, 0);
-        light(0);
+    if !open && dark == 0 {
+        if let Some((now, _)) = screen().filter(|s| s.0 != 0) {
+            DARK.store(now, Relaxed);
+            set_screen(0);
+            light(0);
+        }
     } else if open && dark != 0 {
         DARK.store(0, Relaxed);
-        level(reg, dark);
+        set_screen(dark);
         light(KEYS.load(Relaxed) as u8);
     }
 }
 
-/// Un passo di luminosità: un decimo del massimo, mai del tutto spento.
-fn bright(base: usize, up: bool) {
-    let Some((reg, max)) = pwm(base) else { return };
-    // SAFETY: `reg` viene da `pwm`.
-    let (now, step) = (unsafe { reg.read_volatile() } & 0xFFFF, max / 10);
-    level(reg, if up { (now + step).min(max) } else { now.saturating_sub(step).max(max / 20) });
-}
-
 /// Tasto HID `u` di una tastiera Apple: vero se è servito qui.
 pub fn key(u: u8) -> bool {
-    let gpu = GPU.load(Relaxed);
     match u {
-        0x3A | 0x3B if gpu != 0 => bright(gpu, u == 0x3B),
-        0x3E | 0x3F if SMC.load(Relaxed) != 0 => {
+        // Un passo è un decimo del massimo; mai del tutto spento.
+        0x3A | 0x3B => {
+            let Some((now, max)) = screen() else { return false };
+            set_screen(if u == 0x3B { (now + max / 10).min(max) } else { now.saturating_sub(max / 10).max(max / 20) });
+        }
+        0x3E | 0x3F if mac().keys => {
             let v = KEYS.load(Relaxed);
             let v = if u == 0x3F { (v + 32).min(255) } else { v.saturating_sub(32) };
             KEYS.store(v, Relaxed);

@@ -85,6 +85,8 @@ Tastiera interna del Mac (`x86/kernel/src/bce.rs`, dal driver FreeBSD apple_bce)
 senza MSI. Righe del log: `[bce] ...` dice il passo fermo e lo stato; `[bce] VHCI: porte ..., collegate [...]`, poi una
 riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sulla prima attesa, provare con MSI attivo.
 
+**MacBook Pro 15" e 16" con due schede grafiche** (e gli iMac con gmux): la luce dello schermo la dà il controller gmux, coi suoi tre modi (porte fino al 2011, indice coi Retina, memoria coi T2), sugli stessi tasti F1/F2 e col coperchio. Non si passa da una scheda all'altra: resta quella scelta dal firmware. **Da verificare** su un Mac.
+
 ### MacBook Pro 13" del 2013 (10,2 inizio anno, 11,1 fine anno)
 
 Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opzione all'accensione.
@@ -98,7 +100,7 @@ Scritto, **mai provato su un Mac vero**. Avvio: ISO UEFI su chiavetta, tasto Opz
 | Scheda grafica | HD 4000 (10,2) e Iris 5100 (11,1): il driver calcola e copia sullo schermo ([gpu-intel.md](gpu-intel.md)), provato solo su schede finte |
 | Audio, Bluetooth | codec Cirrus (altoparlanti, cuffie, ottica, microfoni) e Broadcom USB: [audio-mac.md](audio-mac.md) |
 | Processore | Ivy Bridge e Haswell: in QEMU partono coi 4 core; microcodice Intel nella ISO |
-| Ventole e temperature | le ventole le regola l'SMC da sé; gradi e giri si leggono in Informazioni |
+| Ventole e temperature | le ventole le regola l'SMC da sé; giri di ognuna e gradi di processore, grafica, memoria e batteria si leggono in Informazioni (`applehw/`; l'SMC di QEMU in `x86/scripts/test-mac.sh`) |
 | Coperchio | chiuso spegne schermo e luce dei tasti, senza sospendere |
 | Batteria | interprete AML, da provare |
 | Rete | Wi-Fi Broadcom (BCM4331 / BCM4360) senza driver: usare un adattatore Ethernet USB CDC (ECM/NCM) o la chiavetta AR9271 |

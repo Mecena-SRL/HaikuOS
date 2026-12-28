@@ -526,6 +526,10 @@ name = "haiku-aml"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-applehw"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-appunti"
 version = "0.1.0"
 dependencies = [
@@ -830,6 +834,7 @@ dependencies = [
  "getrandom",
  "haiku-accounts",
  "haiku-aml",
+ "haiku-applehw",
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",

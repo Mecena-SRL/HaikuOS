@@ -732,3 +732,4 @@ Posta: Invio nella ricerca chiede UID SEARCH al server (Lavoro::Testate scarica 
 - 2026-12-28 Wi-Fi Realtek RTL8852BTE: `rtw89/src/io.rs` (`Model`, `run_or`), `tbl_bt.rs`, `cal_bt.rs`; `Rtw::start` prende il modello; archivio firmware `rtw89` unico (`fwbox::family`). Microcodice della chiavetta live spostato a 320 MB (`mem::settle_ucode`, da `init_heap`).
 - 2026-12-28 Wi-Fi Realtek RTL8851BE: `rtw89/src/io.rs` (`Model::S`, `pick`, `paths`), `cal_s.rs`, `tbl_s.rs`; `bb.rs` divide `mac_channel` e `bb_center`; firmware `rtw8851b_fw-1.bin` nell'archivio `rtw89`.
 - 2026-12-28 Predistorsione delle Realtek rtw89: `rtw89/src/dpk.rs` (`Dpk`, `Io::dpk`, `Io::dpk_track`), chiamata da `Rtw::calibrate` e `recv`; sparita `dpk_bypass`.
+- 2026-12-28 Controller dei Mac: crate `applehw/` (`Smc`, `Gmux`, trait `Regs`), usato da `x86/kernel/src/mac.rs` (`detail`, `find`, `screen`); `aml/src/crs.rs` ha `Res::Io`; l'AML parte anche con APP0001 e APP000B.
