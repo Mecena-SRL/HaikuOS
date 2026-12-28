@@ -1555,6 +1555,7 @@ const EN: &[(&str, &str)] = &[
     ("Programma", "Program"),
     ("Programmi Linux del Terminale", "Linux programs in Terminal"),
     ("Programmi Linux scritti a mano", "Typed Linux programs"),
+    ("Programmi e giochi del DOS", "DOS programs and games"),
     ("Pronto", "Ready"),
     ("Pronto: riavvia per completare", "Ready: restart to finish"),
     ("Proprietà", "Properties"),
