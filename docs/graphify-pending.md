@@ -784,3 +784,4 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 - 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.
 - 28/12 Anteprima: Doc::protect (apps/pdfcore crypt.rs, pages.rs), File op 27 in desk iso.rs, voce «Proteggi con password» in apps/pagine.
+Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
