@@ -1122,6 +1122,18 @@ impl Telefono {
         s
     }
 
+    /// La rubrica di sistema (vCard) al posto di quella che c'era; vero se è cambiata.
+    pub fn contatti(&mut self, vcard: &str) -> bool {
+        let mut b = Book::new();
+        b.read_vcard(vcard);
+        let nuova = b.all() != self.ph.book.all();
+        if nuova {
+            self.ph.book = b;
+            self.refresh();
+        }
+        nuova
+    }
+
     pub fn load(&mut self, s: &str) {
         for l in s.lines() {
             let (Some(k), Some(v)) = (l.get(..2), l.get(2..)) else { continue };
