@@ -58,10 +58,10 @@ impl gioco::Gioco for W {
     }
     fn tasto(&mut self, k: u32) {
         self.g.input(match k {
-            K_UP => Cmd::Up,
-            K_DOWN => Cmd::Down,
-            K_LEFT => Cmd::Left,
-            K_RIGHT => Cmd::Right,
+            K_UP | 0x77 => Cmd::Up,
+            K_DOWN | 0x73 => Cmd::Down,
+            K_LEFT | 0x61 => Cmd::Left,
+            K_RIGHT | 0x64 => Cmd::Right,
             13 | 32 => Cmd::Fire,
             27 => cmd_for(Event::Esc, 0, 0),
             _ => return,
