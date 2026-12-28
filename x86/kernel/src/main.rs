@@ -66,6 +66,7 @@ mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
+mod bcmwl;
 mod xhci;
 mod nasd;
 mod hnet;
