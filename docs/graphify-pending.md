@@ -590,3 +590,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Estrazione ZIP un pezzo per giro, con avanzamento e Ferma: `archivi.rs` (`Pezzo`, `estrai_a_pezzi`), `fs.rs` (`Fs::in_coda`, `Arrivi`), prova `desk/tests/copie.rs`.
 
 - docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
+- File system altrui: nuovi `fs/vol` (contratto `Disk`/`Fs`/`Report`), `fs/ext`, `fs/ntfs`; `fatfs/src/{rw,check,mkfs}.rs`; `docs/filesystems.md`.

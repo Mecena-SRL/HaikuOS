@@ -4,18 +4,27 @@ Richiesta di Ivan (28/12/2026): leggere, scrivere, riparare e formattare i file 
 
 ## 1. Stato
 
-"Sistema" = usabile da File e Dischi. "Libreria" = c'è il codice provato, non ancora collegato.
+"Sistema" = usabile da File e Dischi. "Libreria" = c'è il codice provato su immagini, non ancora collegato. Nessun formato è provato su dischi veri né con Windows, Linux o macOS in funzione.
 
 | Formato | Leggere | Scrivere | Riparare | Formattare |
 |---|---|---|---|---|
-| FAT12/16/32 | sistema (USB, sola lettura) | no | no | FAT32 in Dischi |
-| exFAT | sistema (USB, sola lettura) | no | no | no |
-| NTFS | no | no (solo riduzione: installer) | no | no |
-| ext2/3/4 | no | no (solo riduzione: installer) | no | no |
+| FAT16/32 | sistema (USB, sola lettura) | libreria (`fatfs/`) | libreria | libreria; FAT32 in Dischi |
+| FAT12 | sistema (USB) | no | no | no |
+| exFAT | sistema (USB, sola lettura) | libreria (`fatfs/`) | libreria | libreria |
+| NTFS | libreria (`fs/ntfs`) | libreria | libreria | libreria |
+| ext4 | libreria (`fs/ext`) | libreria (con journal ed extent) | libreria | libreria |
+| ext2/3 | libreria | no | libreria | no |
 | Btrfs | no | no | no | no |
 | XFS | no | no | no | no |
 | APFS | libreria (dentro i .dmg) | no | no | no |
 | HFS+ | libreria (dentro i .dmg) | no | no | no |
+
+Limiti della libreria:
+- Le prove con la corrente tolta seguono l'ordine delle scritture: un disco che le riordina tra un `flush` e l'altro non è simulato.
+- NTFS: compressi, cifrati, collegamenti, liste di attributi e file di sistema non si scrivono. `$UsnJrnl` non si aggiorna; la nostra `$UpCase` differisce da quella di Windows su 256 caratteri.
+- ext4: sola lettura con checksum del journal v2 o fast_commit, quota, casefold e simili. Scrivendo in una cartella con indice htree l'indice si perde (`e2fsck -D` lo rifà).
+- exFAT: il contenuto è controllato dal nostro lettore più `fsck.exfat`, non da un secondo lettore.
+- NTFS ed exFAT/FAT tengono in memoria tabelle e record: pesante sui volumi molto grandi.
 
 ## 2. Regole (non perdere mai dati)
 
