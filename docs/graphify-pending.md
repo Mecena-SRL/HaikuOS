@@ -711,3 +711,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: rimesso `apps/pdfcore/examples/render.rs`, tolto per sbaglio in #1575.
 - 2026-12-28 Moviola, il diario (`moviola/src/diario.rs`): il file `.moviola` in cui ogni gesto si aggiunge in fondo; `trait Carta` (il file), `Diario` (`apri` `segna` `annulla` `ripeti` `vai` `versione` `stato` `storia`), `apri` e `allinea` per le due copie; `Film::verso` (`film.rs`).
 - 28/12 Anteprima: in docs/anteprima.md l'elenco «scelto di non fare».
+- 2026-12-28 Moviola, i gesti del montaggio (`moviola/src/taglio.rs`): `Modo` («Spinge»/«Libero», «Unito»), `Film::{insieme, bordi, resta, tira, taglia, sposta, elimina, inserisci, togli_tratto, scivola, fra_vicini, libera, prima}`; `Mappa::corsa` (`valori.rs`).
