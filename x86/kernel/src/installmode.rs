@@ -106,8 +106,9 @@ impl Installer {
                 // Compresso: intero non starebbe nella zona che il loader gli riserva.
                 let tar = mem::inst_module().and_then(|z| web::inflate::gzip_decompress(z, 128 << 20).ok()).unwrap_or_default();
                 let mut files = haiku_disks::install::untar(&tar);
-                // I firmware non ci sono due volte: sono quelli con cui è partita la chiavetta.
+                // Firmware e microcodice non ci sono due volte: sono quelli con cui è partita la chiavetta.
                 files.extend(mem::fw_module().map(|m| ("boot/nvfw.tar", m)));
+                files.extend(mem::ucode_module().map(|m| ("boot/ucode.tar", m)));
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {

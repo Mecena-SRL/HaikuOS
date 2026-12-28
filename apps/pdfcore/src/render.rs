@@ -68,13 +68,15 @@ pub struct Render<'a> {
     ops: u32,
     /// Matrice della pagina: per i motivi, che non seguono `cm`.
     base: Matrix,
+    /// Servono solo le lettere: le immagini non si decodificano.
+    pub solo_testo: bool,
 }
 
 const MAX_OPS: u32 = 3_000_000;
 
 impl<'a> Render<'a> {
     pub fn new(doc: &'a Doc, canvas: Canvas) -> Self {
-        Render { doc, canvas, chars: Vec::new(), text: String::new(), ops: 0, base: ID }
+        Render { doc, canvas, chars: Vec::new(), text: String::new(), ops: 0, base: ID, solo_testo: false }
     }
 
     fn state(&self, ctm: Matrix) -> State {
@@ -277,6 +279,12 @@ impl<'a> Render<'a> {
                 self.run(&data, &pres, g, depth + 1);
             }
         }
+    }
+
+    /// Il quadrato unitario di un'immagine non tocca il riquadro che si disegna.
+    fn outside(&self, m: &Matrix) -> bool {
+        let q = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|p| apply(m, p.0, p.1));
+        q.iter().all(|p| p.0 <= 0.0) || q.iter().all(|p| p.1 <= 0.0) || q.iter().all(|p| p.0 >= self.canvas.w as f32) || q.iter().all(|p| p.1 >= self.canvas.h as f32)
     }
 
     fn image(&mut self, gs: &State, img: &image::Image) {
@@ -612,6 +620,12 @@ impl<'a> Render<'a> {
                     if let Some(d) = o.dict() {
                         if self.doc.hidden(d) {
                         } else if f.key(d, "Subtype").name() == b"Image" {
+                            if self.solo_testo {
+                                continue;
+                            }
+                            if self.outside(&gs.ctm) {
+                                continue;
+                            }
                             let img = f.stream_data(&o).and_then(|data| image::decode(f, d, &data, res, 0));
                             match img {
                                 Some(img) => self.image(&gs, &img),
@@ -653,7 +667,7 @@ impl<'a> Render<'a> {
                     };
                     let parm = if matches!(get(&d, "DP"), Obj::Null) { get(&d, "DecodeParms").clone() } else { get(&d, "DP").clone() };
                     let data = filters.iter().try_fold(v, |v, n| crate::filter::apply(f, n.name(), parm.dict().map(|d| &**d), v));
-                    if let Some(img) = data.and_then(|v| image::decode(f, &d, &v, res, 0)) {
+                    if let Some(img) = data.filter(|_| !self.solo_testo).and_then(|v| image::decode(f, &d, &v, res, 0)) {
                         self.image(&gs, &img);
                     }
                 }

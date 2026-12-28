@@ -50,6 +50,12 @@ pub fn slot() -> Option<(Dev, haiku_disks::gpt::Part)> {
     Some((d, p))
 }
 
+/// Kintsugi può scrivere i record Zstd: nessuna copia del sistema a cui si può tornare è troppo vecchia.
+/// Senza slot (chiavetta live, immagine di prova) c'è un sistema solo.
+pub fn zstd_ok() -> bool {
+    disk().is_none_or(|d| slots::all_read(&d, 1))
+}
+
 /// Diario: una riga con data e ora, anche sulla seriale.
 pub fn log(msg: &str) {
     let (y, mo, d, h, mi, _) = crate::rtc::datetime();

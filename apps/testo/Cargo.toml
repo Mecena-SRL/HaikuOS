@@ -13,9 +13,9 @@ haiku-testo = { path = "../testocore" }
 haiku-memcore = { path = "../../memcore" }
 
 [features]
-# 1 MB di heap: file lunghi e la storia per annullare (`apps/heap.rs`).
-default = ["heap-big"]
-heap-big = []
+# 8 MB di heap: un file di 1 MB con la sua storia e il salvataggio (`apps/heap.rs`).
+default = ["heap-largo"]
+heap-largo = []
 
 [workspace]
 

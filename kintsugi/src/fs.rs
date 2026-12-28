@@ -986,6 +986,12 @@ impl Pool {
         Ok(())
     }
 
+    /// Record nuovi con Zstd invece di LZ (spento di serie): chi ospita il pool lo accende solo se ogni copia
+    /// del sistema che può avviarsi sa leggerli. Quelli già scritti si leggono sempre.
+    pub fn set_zstd(&mut self, on: bool) {
+        self.io.zstd = on;
+    }
+
     /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
     /// Dataset rimasti illeggibili al montaggio (vedi `mount`).
     pub fn damaged(&self) -> &[DsId] {
@@ -1239,7 +1245,7 @@ impl Pool {
             }
         }
         // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
-        let cfg: BTreeMap<DsId, (Option<Keys>, bool)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), h.info.props.compress) })).collect();
+        let cfg: BTreeMap<DsId, (Option<Keys>, u8)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), self.io.method(h.info.props.compress)) })).collect();
         let txg = self.io.txg;
         let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
         {
@@ -1247,9 +1253,9 @@ impl Pool {
                 .iter_mut()
                 .zip(out.iter_mut())
                 .map(|((id, _, _, b), o)| {
-                    let (k, compress) = &cfg[id];
+                    let (k, method) = &cfg[id];
                     let b = core::mem::take(b);
-                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *method))) as crate::par::Job
                 })
                 .collect();
             self.exec.run(tasks);

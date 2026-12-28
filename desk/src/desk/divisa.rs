@@ -223,12 +223,36 @@ impl Desk {
         self.congedate.clear();
         let doc = self.autosave(id);
         let Some(i) = self.index(id) else { return };
-        let r = self.contenuto(i);
+        let sotto = self.contenuto(i).w < 3 * MINIMA.0;
+        self.affianca(i, doc, [0, sotto as i32, 500]);
+    }
+
+    /// Mette `doc` nell'altra metà del foglio `i`: se si scrive nella seconda, se sta sotto, quanto prende la prima.
+    fn affianca(&mut self, i: usize, doc: Option<Id>, [seconda, sotto, taglio]: [i32; 3]) {
         let mut altra = self.wins[i].app.gemella(&self.fs, doc).unwrap_or_else(|| Self::make_app(self.wins[i].app.kind(), doc, &self.fs));
         altra.dorme(true);
         let visto = (doc.map_or(0, |f| impronta(self.fs.testo(f))), self.now, true);
-        self.wins[i].divisa = Some(Box::new(Divisa { altra, doc, seconda: false, sotto: r.w < 3 * MINIMA.0, taglio: 500, visto, gen: 0 }));
+        self.wins[i].divisa = Some(Box::new(Divisa { altra, doc, seconda: seconda > 0, sotto: sotto > 0, taglio: taglio.clamp(0, 1000), visto, gen: 0 }));
         self.scene_ok = false;
+    }
+
+    /// Com'è diviso il foglio `w`, per ritrovarlo alla prossima accensione (`tables_text`).
+    pub(super) fn divisa_testo(&self, w: &Win) -> String {
+        w.divisa.as_ref().map_or(String::new(), |d| {
+            let f = d.doc.filter(|&f| self.fs.exists(f)).map_or("-".into(), |f| self.fs.path(f));
+            format!("diviso {} {} {} {f}\n", d.seconda as u8, d.sotto as u8, d.taglio)
+        })
+    }
+
+    /// Il contrario di `divisa_testo`, senza «diviso »; se il documento non c'è più il foglio resta intero.
+    pub(super) fn divisa_leggi(&mut self, id: u32, t: &str) {
+        let mut it = t.splitn(4, ' ');
+        let v = [(); 3].map(|_| it.next().and_then(|n| n.parse().ok()).unwrap_or(0));
+        let (Some(i), Some(path)) = (self.index(id), it.next()) else { return };
+        let doc = self.fs.resolve(crate::fs::ROOT, path).filter(|_| path != "-");
+        if self.puo_dividere(i) && (doc.is_some() || path == "-") {
+            self.affianca(i, doc, v);
+        }
     }
 
     /// Si scrive nell'altra metà.

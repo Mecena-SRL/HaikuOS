@@ -526,3 +526,29 @@ fn parallel_commit_writes_the_same_disk() {
     };
     assert!(image(1) == image(4));
 }
+
+/// Zstd solo se acceso: di serie i record restano LZ, che i sistemi vecchi leggono; acceso, occupano meno e si
+/// rileggono anche dopo il riavvio, misti a quelli di prima.
+#[test]
+fn zstd_solo_se_acceso() {
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seme").unwrap();
+    let fs = p.find("root").unwrap();
+    let testo: Vec<u8> = (0..20_000).flat_map(|i| format!("riga {i}: un documento qualunque, con parole che tornano\n").into_bytes()).collect();
+    let usati = |p: &mut Pool, nome: &str| {
+        let prima = p.space().0;
+        p.write_file(fs, nome, &testo).unwrap();
+        p.sync().unwrap();
+        p.space().0.abs_diff(prima)
+    };
+    let lz = usati(&mut p, "/lz");
+    p.set_zstd(true);
+    let zstd = usati(&mut p, "/zstd");
+    assert!(zstd * 3 < lz * 2, "zstd {zstd}, lz {lz}");
+    drop(p);
+    let mut p = remount(&[&d]);
+    for nome in ["/lz", "/zstd"] {
+        assert_eq!(p.read_file(fs, nome).unwrap(), testo);
+    }
+    clean(&mut p);
+}

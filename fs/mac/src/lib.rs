@@ -1,10 +1,13 @@
 //! I dischi del Mac (docs/filesystems.md): HFS+ dalla nota tecnica TN1150 ([`Hfs`], [`check`], [`repair`],
-//! [`format`]) e APFS dalla "Apple File System Reference" ([`Apfs`], sola lettura). Codice nostro.
+//! [`format`]) e APFS dalla "Apple File System Reference" ([`Apfs`], [`check_apfs`], [`format_apfs`]). Codice nostro.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
 mod apfs;
+mod apfs_ops;
+mod apfs_vol;
+mod apfs_write;
 mod btree;
 mod check;
 mod format;
@@ -13,6 +16,8 @@ mod name;
 mod write;
 
 pub use apfs::Apfs;
+pub use apfs_ops::check_apfs;
+pub use apfs_write::format as format_apfs;
 pub use check::{check, repair};
 pub use format::format;
 pub use hfs::Hfs;

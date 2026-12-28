@@ -1,0 +1,17 @@
+[package]
+name = "haiku-scambio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Legge e scrive i progetti degli altri programmi di montaggio e dà un film di Moviola (docs/moviola.md §5). no_std + alloc."
+
+[dependencies]
+haiku-moviola = { path = "../moviola" }
+libm = "0.2"
+roxmltree = { version = "0.21", default-features = false, features = ["positions"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[workspace]
+
+[dev-dependencies]
+miniz_oxide = "0.8"

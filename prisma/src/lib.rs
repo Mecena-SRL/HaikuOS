@@ -12,6 +12,7 @@ pub mod face;
 pub mod image;
 pub mod mem;
 pub mod probe;
+pub mod timecode;
 pub mod video;
 
 use alloc::vec::Vec;

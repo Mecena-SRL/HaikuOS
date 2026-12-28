@@ -62,6 +62,7 @@ pub struct Writer {
     consts: RefCell<BTreeMap<u32, R>>,
     regs: Cell<usize>,
     group: Cell<u32>,
+    open: Cell<usize>,
 }
 
 /// Un valore di tipo `T` in un registro.
@@ -190,7 +191,16 @@ impl<'a, T: Word> Arg<'a, T> for V<'a, T> {
 
 impl Writer {
     fn push(&self, op: Op) {
+        match op {
+            Op::If(_) | Op::Loop => self.open.set(self.open.get() + 1),
+            Op::EndIf | Op::EndLoop => self.open.set(self.open.get().saturating_sub(1)),
+            _ => {}
+        }
         self.ops.borrow_mut().push(op);
+    }
+    /// Quanti rami e cicli sono aperti: `Shader::code` ne accetta `DEPTH`.
+    pub fn depth(&self) -> usize {
+        self.open.get()
     }
     /// Se il programma ha già più registri di quanti `Shader::code` ne accetta: chi lo scrive da sé può smettere.
     pub fn full(&self) -> bool {

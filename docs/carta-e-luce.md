@@ -383,7 +383,7 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 | Avvisi | Solo a Orologio aperto | Li tiene il sistema: sveglie e timer avvisano anche a Orologio chiuso, dopo un riavvio e con «Non disturbare» |
 | Intestazione | Titolo | Verbi per vista (Aggiungi città; Nuova e Modifica; Nuovo timer; Ferma e Rimanda quando suona); riga in fondo con ora solare o legale, prossima sveglia, giri, quando finisce il prossimo timer |
 
-Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti: niente suono (la scrivania non ha ancora suoni di sistema), 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
+Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti (il resto e il suono, arrivato dopo, in `docs/orologio.md`): 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
 
 ### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
 
@@ -423,20 +423,29 @@ I dati vengono dal kernel, non sono inventati. `desk/src/sysinfo.rs` fa come `ne
 
 Limiti: la grafica ha solo costruttore e id PCI (i nomi dei chip chiedono un elenco grande); niente dischi, batteria e rete (stanno nelle Impostazioni); niente temperatura né frequenza (nessun sensore letto); su ARM64 il processore è il nome del core («Cortex-A72»), non del chip; la memoria è quella usabile, qualche MB meno di quella montata (511 si legge 512). Provata nel kernel x86 in QEMU (1280×800 e 480×272: i dati veri, Ctrl+C e il testo nel vassoio Super+V, clic su «Copia i dettagli» e su «Aggiornamenti…» fino a Impostazioni › Sistema; test-qemu 32, tavoli 3, impostazioni 1). PSP simulata: giro 1261/895 ms, riapertura 527 (prima 1237/871 e 543). Informazioni pesa 10 KB nel kernel (ora 12,19 MB con le novità di main). Schermate: `design/screens/identity/informazioni-gnome-{pc,kernel,psp,telefono}.png`.
 
-### Caratteri come GNOME Caratteri e KDE Visualizzatore di font
+### Caratteri come GNOME Caratteri, KDE Visualizzatore di font e Libro Font
 
-Ivan (21/12/2026): «prosegui». Caratteri non diceva il vero: elencava 13 famiglie «installate» (Noto, Source Sans, Space Mono…) con i pulsanti Attiva, Rimuovi e Di sistema che cambiavano solo una lista dentro l'app, mentre il sistema ne ha sette incorporate e le altre sei si vedevano scritte con un altro carattere (più Atkinson, che compariva in Inter). Ora mostra solo i caratteri veri, ognuno scritto col suo disegno, come GNOME Caratteri e il Visualizzatore di font di KDE. Non c'è niente da gestire: quelli di sistema sono nel kernel.
+Ivan (28/12/2026): un thread per app, per renderla perfetta. Prima tappa (21/12): mostrare solo i sette caratteri veri, con prova, alfabeto, misure e licenza.
 
-| | Prima | Ora |
-|---|---|---|
-| Elenco | 13 famiglie «installate», 7 disegnate con un altro carattere (4 in Inter, 3 in JetBrains Mono) | I 7 veri: Inter (Interfaccia), Atkinson Hyperlegible (Leggibilità), Source Serif 4 (Titoli), JetBrains Mono (Codice), Courier Prime (Macchina da scrivere), Comic Neue (Fumetto), Caveat (A mano); ogni nome è scritto nel suo carattere, il ruolo sotto |
-| Prova | Due righe fisse | Si scrive e il testo cambia (fino a 160 lettere, Backspace toglie, Esc cancella); A− e A+ (o Ctrl + e Ctrl −, Ctrl 0 torna normale) da 12 a 96 px; senza testo la frase «Quel fez sghembo copre davanti.» |
-| Alfabeto e Misure | No | Maiuscole, minuscole, cifre e segni; la stessa frase a 12, 18, 24 e 36 px |
-| Informazioni | «Font di sistema», «Attivo», «Installato, non attivo»: stati della lista dell'app, non del sistema | «Si usa per» (dove il sistema usa quel carattere), «Contiene» (Latino, Greco, Cirillico, Euro, Frecce: controllato sul disegno vero, `Fonts::covers`), Licenza (SIL OFL 1.1) |
-| Verbi | Cinque pulsanti (Attiva, Di sistema, Rimuovi, A−, A+) | «Copia il nome» (Ctrl+C, intestazione e ☰ Carattere) lo mette negli appunti; Più grande, Più piccola, Misura predefinita e Cancella la prova stanno nel ☰ |
-| Forme | Una finestra 640×420 | 760×580 sulla scrivania con l'elenco a sinistra (Su e Giù cambiano carattere); sotto i 520 punti (PSP, telefono) niente elenco: una barra con le frecce e il nome (Sinistra, Destra, Tab), la pagina scorre con Su, Giù, PagSu, PagGiù, Inizio, Fine e la rotella |
+**Ripiego per tutto il sistema** (`desk/src/riserva.rs`). Ciò che il carattere scelto non ha si cerca, nell'ordine: monospazio, caratteri installati, caratteri delle pagine web (Liberation, DejaVu ridotto, Twemoji), cinese-giapponese-coreano (WenQuanYi Micro Hei ridotto, Apache 2.0, 1,2 MB in WOFF2, scompattato al primo ideogramma, una volta sola: lo usano anche le pagine del Browser). Emoji a colori, anche con tono, famiglie unite e bandiere. Ebraico e arabo si vedono da destra, le lettere arabe legate (`desk/src/bidi.rs`).
 
-Nuovo per tutte le app: `Face::Hyper` (Atkinson, quello di `haiku-gui`, ora usabile come carattere del disegno) e `Fonts::covers(face, c)`. Id di menu 1510-1514, fuori da 1-52 e 900-999 del sistema. Cerca (Super+Spazio) ora trova anche Caratteri e Informazioni (l'Indice li aveva già, `search_results` guardava solo `ALL_APPS`: digitando «caratteri» non usciva niente). Limiti: non si possono aprire né installare file di caratteri (`haiku_gui::ttf::Font` tiene byte `'static`: servirebbe tenerli per sempre in memoria), gli altri sette del cartello `fonts/` (Noto, Source Sans, Source Code, Space Mono…) non sono incorporati (pesano 1,9 MB nel kernel), Courier Prime, Comic Neue e Caveat non li usa ancora nessuna app, nessun peso oltre al Semigrassetto di Inter; `apps/fonts.rs` (`Library`, l'elenco finto) resta con le sue prove ma nessuna vista lo usa. Provata nel kernel x86 in QEMU (1280×800 e 480×272: Cerca → «caratteri», scrittura, Ctrl+ e Ctrl −, Ctrl+C e il nome nel vassoio Super+V, Esc, cambio di carattere con Giù e con Destra; test-qemu 32, tavoli 3, impostazioni 1) e nell'anteprima (PC, PSP, telefono). PSP simulata: giro 1261/895 ms e riapertura 527 (invariati: Caratteri non è nel giro). Nessun carattere nuovo nel kernel (12,23 MB con le novità di main). Schermate: `design/screens/identity/caratteri-gnome-{pc,kernel,psp,telefono}.png`. Prossime: Strumenti (sensori), Server, Dischi, Studio.
+**C'è**
+- I sette dell'interfaccia e i tre di riserva, ognuno con un saggio nei suoi segni.
+- «Simboli ed emoji»: undici gruppi; clic o frecce e Invio copiano (vassoio Super+V), Tab cambia gruppo.
+- File TTF, OTF, WOFF, WOFF2: si aprono da File, si provano, si installano (Invio) in `Documenti/Caratteri` e si rimuovono (Canc). Fino a 4 MB l'uno; restano dopo il riavvio. Gli installati valgono anche come ripiego per tutte le app.
+- Carta: ogni famiglia installata è nel menu Formato, per le parole scelte; va anche nel PDF. Scena: la famiglia si sceglie per tutto il riquadro (titolo, testo, casella) e si salva nel `.pptx`. Griglia: menu Carattere, per le celle scelte, a schermo e sulla carta.
+- Il nome del carattere resta nei file Word, Writer, PowerPoint, Excel e Calc; aprendo un file Impress non si perde.
+- File rovinati: stesso lettore del Browser, provato con 2 milioni di file alterati a caso (`file_rovinati`, `GIRI=2000000`).
+
+**Manca**
+- Scena: la famiglia non si sceglie per singole parole.
+- Il grassetto di una famiglia senza il suo file grassetto è finto; il corsivo è sempre inclinato a mano.
+- Ricerca di un simbolo per nome (servirebbe la tabella dei nomi Unicode).
+- Nel testo scritto in ebraico o arabo il cursore segue l'ordine di scrittura, non quello che si vede; algoritmo bidirezionale ridotto.
+- Altri alfabeti (devanagari, thai, …).
+- Caratteri CFF2/COLR 1/bitmap a colori (CBDT, sbix) installati: si leggono solo contorni TrueType e CFF.
+
+**Scelto di non fare**: cambiare il carattere dell'interfaccia; isolare il lettore in un processo a parte (è Rust senza `unsafe`; con la scrivania fuori dal kernel un arresto non ferma più la macchina).
 
 ### Server come Cockpit, Synology e le Impostazioni di GNOME
 

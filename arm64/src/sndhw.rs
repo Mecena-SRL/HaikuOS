@@ -1,5 +1,6 @@
 //! Le schede audio di una macchina ARM64 e ciò che `snd` chiede a questo kernel. Il suo gemello è
-//! `x86/kernel/src/sndhw.rs`. Oggi c'è virtio-sound, sugli indirizzi fissi che dà il device tree.
+//! `x86/kernel/src/sndhw.rs`. Le schede sono virtio-sound agli indirizzi
+//! fissi del device tree, e quelle sul PCI (`sndpci.rs`).
 use alloc::alloc::{alloc_zeroed, dealloc, Layout};
 use alloc::boxed::Box;
 use core::arch::asm;
@@ -7,6 +8,7 @@ use core::arch::asm;
 use haudio::hal::{Bus, Card, Mem};
 use haudio::virtio::{Virtio, Way, TYPE};
 
+pub use crate::ecam::window;
 pub use crate::heap::free as heap_free;
 pub use crate::smp::{nap, CPUS};
 
@@ -69,6 +71,16 @@ impl Bus for Regs {
     }
 }
 
+/// I registri di una scheda in memoria.
+pub fn regs(at: usize) -> Box<dyn Bus> {
+    Box::new(Regs(at))
+}
+
+/// Sul PCI non c'è altro che `sndpci` non sappia.
+pub fn other(_: crate::pci::Dev) -> Option<Box<dyn Card>> {
+    None
+}
+
 /// Le schede della macchina.
 pub fn cards(mut add: impl FnMut(Box<dyn Card>)) {
     for &base in crate::board::get().virtio.iter() {
@@ -82,6 +94,8 @@ pub fn cards(mut add: impl FnMut(Box<dyn Card>)) {
             None => kprintln!("[avviso] virtio-sound senza porte, o non parte"),
         }
     }
+    crate::ecam::init();
+    crate::sndpci::cards(add);
 }
 
 /// Ciò che qui non c'è ancora: schede arrivate dopo (USB), app isolate che suonano, sospensione.

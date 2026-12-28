@@ -7,8 +7,10 @@
 //! - `isolate`: un dispositivo passa a un dominio proprio, con un buco dove non deve scrivere.
 //! - `deny_buses`, `grant`, `revoke`: dispositivi collegati da fuori (`pcie.rs`).
 //!
-//! Formati in `haiku_mk::vtd`. Accesa solo con la voce «protezione DMA» del menu di avvio o con la
-//! feature `iommu` (prove): su hardware vero è **da verificare**.
+//! - `confine`: una scheda interna col driver isolato vede solo la zona del suo driver.
+//!
+//! Formati in `haiku_mk::vtd`. Accesa con la voce «protezione DMA» del menu di avvio, con la feature
+//! `iommu` (prove), o quando un driver isolato la chiede: su hardware vero è **da verificare**.
 
 use alloc::vec::Vec;
 
@@ -17,7 +19,7 @@ use haiku_gpu::host::Host;
 use haiku_mk::vtd::{self, Pages, R, W};
 
 use crate::gpus::Kern;
-use crate::mem;
+use crate::{mem, pci};
 
 const GB4: u64 = 4 << 30;
 const CAP: usize = 0x08;
@@ -179,9 +181,13 @@ fn invalidate(s: &mut State) -> bool {
 /// Accende la traduzione con il dominio di base. `false` = nessuna IOMMU, non richiesta o non
 /// utilizzabile. Una seconda chiamata non rifà nulla.
 pub fn init() -> bool {
+    if wanted() { turn_on() } else { state().is_some() }
+}
+
+fn turn_on() -> bool {
     // SAFETY: un solo core tocca l'IOMMU (avvio e ciclo principale).
     unsafe {
-        if state().is_some() || FAILED || !wanted() {
+        if state().is_some() || FAILED {
             return state().is_some();
         }
         STATE = build();
@@ -328,8 +334,63 @@ pub fn isolate(dev: u8, func: u8, hole: u64, hole_len: u64) -> bool {
     invalidate(u)
 }
 
+/// La scheda `bus:dev.func` fa DMA **solo** in `[phys, phys + len)`, in un dominio tutto suo, anche se è
+/// interna. Falso: non c'è un'IOMMU che la copra. Accende l'IOMMU se è ancora spenta.
+pub fn confine(bus: u8, dev: u8, func: u8, phys: u64, len: u64) -> bool {
+    // La DMAR nomina ciò che sta sul bus 0: per una scheda dietro un ponte conta il ponte.
+    let mut porta = (bus == 0).then_some((dev, func));
+    pci::scan(|d| {
+        let b = pci::read(d.bus, d.dev, d.func, 0x18);
+        if bus != 0 && d.bus == 0 && d.class == 6 && d.sub == 4 && ((b >> 8) as u8..=(b >> 16) as u8).contains(&bus) {
+            porta = Some((d.dev, d.func));
+        }
+    });
+    let Some(((pd, pf), t)) = porta.zip(crate::acpi::table(b"DMAR")) else { return false };
+    let Some(base) = tables::table(crate::acpi::bytes(t), b"DMAR").ok().and_then(|t| tables::unit_of(t, pd, pf)) else { return false };
+    if !turn_on() {
+        return false;
+    }
+    let Some(s) = state().filter(|s| s.units.iter().any(|u| u.base == base as usize)) else { return false };
+    let mut p = Phys;
+    let mut ctx = p.table(s.root)[2 * bus as usize] & ADDR;
+    // SAFETY: un solo core.
+    if ctx == s.ctx || ctx == 0 || ctx == unsafe { DENY } {
+        // Il bus ha una tabella condivisa: se ne fa una copia sua.
+        let Some(n) = p.alloc() else { return false };
+        if ctx != 0 {
+            *p.table(n) = *p.table(ctx);
+        }
+        ctx = n;
+    }
+    let Some(slpt) = p.alloc() else { return false };
+    if vtd::map(&mut p, slpt, s.levels, phys, phys + len, R | W, false).is_none() {
+        return false;
+    }
+    let Some(did) = take_did(s) else { return false };
+    let f = (dev as usize) << 3 | func as usize;
+    p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&vtd::context_entry(slpt, s.levels, did));
+    flush_tree(&mut p, slpt, s.levels);
+    flush(ctx);
+    p.table(s.root)[2 * bus as usize..2 * bus as usize + 2].copy_from_slice(&vtd::root_entry(ctx));
+    flush(s.root);
+    invalidate(s)
+}
+
+/// Un dominio libero, tra quelli che tutte le unità sanno distinguere (CAP.ND, almeno 16).
+fn take_did(s: &State) -> Option<u16> {
+    let most = s.units.iter().map(|u| 1u32 << (4 + 2 * (u.cap & 7)).min(6)).min()?;
+    // SAFETY: un solo core.
+    unsafe {
+        let d = DIDS.trailing_ones();
+        if d >= most {
+            return None;
+        }
+        DIDS |= 1 << d;
+        Some(d as u16)
+    }
+}
+
 /// Primo guasto registrato (bus:dev.fn, motivo, indirizzo, scrittura), poi lo cancella.
-#[cfg_attr(not(any(feature = "iommu", feature = "pcie-test")), allow(dead_code))]
 pub fn take_fault() -> Option<(u16, u8, u64, bool)> {
     for u in &state()?.units {
         for i in 0..u.nfr {
@@ -349,8 +410,8 @@ pub fn take_fault() -> Option<(u16, u8, u64, bool)> {
 const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
 /// Tabella di contesto vuota: un bus che punta qui non fa DMA (contesto assente = guasto).
 static mut DENY: u64 = 0;
-/// Domini in uso (bit = id). Le unità ne garantiscono almeno 16: 0 riservato, 1 di base, 2 delle prove.
-static mut DIDS: u16 = 0b111;
+/// Domini in uso (bit = id), al massimo 64: 0 riservato, 1 di base, 2 delle prove.
+static mut DIDS: u64 = 0b111;
 
 /// Vero se la traduzione è attiva e copre ciò che sta sotto il bridge `dev.func` del bus 0.
 pub fn covers(dev: u8, func: u8) -> bool {
@@ -402,15 +463,9 @@ pub fn grant(rid: u16, phys: u64, len: u64, write: bool) -> bool {
     let e = p.table(ctx)[2 * f];
     let slpt = if e & 1 == 0 {
         let Some(t) = p.alloc() else { return false };
-        // SAFETY: un solo core.
-        let did = unsafe {
-            let d = DIDS.trailing_ones() as u16;
-            if d >= 16 {
-                mem::free_pages(t, 0);
-                return false;
-            }
-            DIDS |= 1 << d;
-            d
+        let Some(did) = take_did(u) else {
+            mem::free_pages(t, 0);
+            return false;
         };
         p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&vtd::context_entry(t, u.levels, did));
         t
@@ -446,7 +501,7 @@ pub fn revoke(rid: u16) -> bool {
         return true;
     }
     let slpt = e & ADDR;
-    let did = p.table(ctx)[2 * f + 1] >> 8 & 0xF;
+    let did = p.table(ctx)[2 * f + 1] >> 8 & 0x3F;
     p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&[0, 0]);
     flush(ctx);
     let ok = invalidate(u);

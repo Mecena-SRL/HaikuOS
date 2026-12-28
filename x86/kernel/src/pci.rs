@@ -1,32 +1,42 @@
-// Enumerazione PCI (bus 0 e i bus dietro i bridge) via porte di configurazione legacy 0xCF8/0xCFC.
+// Enumerazione PCI (bus 0 e i bus dietro i bridge) via porte di configurazione legacy 0xCF8/0xCFC. Lo stesso
+// file serve al kernel ARM64, dove la configurazione è in memoria (`arm64/src/ecam.rs`).
 // Serve a rilevare le schede prima di caricare i driver: nessuna lista di modelli.
 use haiku_profile::hw::pci as pcid;
 
+#[cfg(target_arch = "aarch64")]
+pub use crate::ecam::{read, write};
+#[cfg(target_arch = "x86_64")]
+pub use ports::{read, write};
+#[cfg(target_arch = "x86_64")]
 use crate::console;
-use crate::io::{inl, outl};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-const ADDR: u16 = 0xCF8;
-const DATA: u16 = 0xCFC;
+#[cfg(target_arch = "x86_64")]
+mod ports {
+    use crate::io::{inl, outl};
 
-pub fn read(bus: u8, dev: u8, func: u8, reg: u8) -> u32 {
-    let addr = 0x8000_0000u32
-        | (bus as u32) << 16
-        | (dev as u32 & 0x1F) << 11
-        | (func as u32 & 0x7) << 8
-        | (reg as u32 & 0xFC);
-    unsafe {
-        outl(ADDR, addr);
-        inl(DATA)
+    const ADDR: u16 = 0xCF8;
+    const DATA: u16 = 0xCFC;
+
+    pub fn read(bus: u8, dev: u8, func: u8, reg: u8) -> u32 {
+        let addr = 0x8000_0000u32
+            | (bus as u32) << 16
+            | (dev as u32 & 0x1F) << 11
+            | (func as u32 & 0x7) << 8
+            | (reg as u32 & 0xFC);
+        unsafe {
+            outl(ADDR, addr);
+            inl(DATA)
+        }
     }
-}
 
-/// Scrive un registro di configurazione (32 bit).
-pub fn write(bus: u8, dev: u8, func: u8, reg: u8, val: u32) {
-    let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32 & 0x1F) << 11 | (func as u32 & 0x7) << 8 | (reg as u32 & 0xFC);
-    unsafe {
-        outl(ADDR, addr);
-        outl(DATA, val);
+    /// Scrive un registro di configurazione (32 bit).
+    pub fn write(bus: u8, dev: u8, func: u8, reg: u8, val: u32) {
+        let addr = 0x8000_0000u32 | (bus as u32) << 16 | (dev as u32 & 0x1F) << 11 | (func as u32 & 0x7) << 8 | (reg as u32 & 0xFC);
+        unsafe {
+            outl(ADDR, addr);
+            outl(DATA, val);
+        }
     }
 }
 
@@ -138,6 +148,7 @@ pub fn bar(d: Dev, n: u8) -> (u64, u64) {
 }
 
 /// Nome leggibile della classe, solo per il log di avvio.
+#[cfg(target_arch = "x86_64")]
 pub fn class_name(d: Dev) -> &'static str {
     match (d.class, d.sub, d.prog_if) {
         (0x01, 0x06, _) => "SATA AHCI",
@@ -152,6 +163,7 @@ pub fn class_name(d: Dev) -> &'static str {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 pub fn report() -> u32 {
     let mut n = 0;
     scan(|d| {
