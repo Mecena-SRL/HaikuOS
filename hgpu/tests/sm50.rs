@@ -4,7 +4,7 @@ mod caso;
 mod warp;
 
 use caso::{Caso, Rng, TASTES};
-use haiku_gpu::nv::{self, buffer, Arch, Kernel};
+use haiku_gpu::nv::{self, Arch, Kernel};
 use haiku_gpu::{cpu, kernels, resize, rgba32, AtomOp, BinOp, Code, Error, Mem, Program, R};
 use warp::{Ram, Warp};
 
@@ -24,14 +24,10 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
     let code = warp::decode(&k.code);
     let threads = threads.next_multiple_of(block);
     let va = |b: usize| (b as u64 + 1) << 36 | 0xffff_f000; // a cavallo dei 32 bit
-    let mut args = vec![first, first / block];
-    args.extend(params);
-    args.resize(k.words as usize, 0);
-    args.push(threads);
-    for b in 0..k.bufs as usize {
-        // Una parola a metà in fondo non conta.
-        args.extend(bufs.get(b).map_or([0; 3], |v| buffer(va(b), 4 * v.len() as u32 + b as u32 % 4)));
-    }
+    let mut args = vec![0; k.size()];
+    let head = [&[first, first / block], params].concat();
+    // Una parola a metà in fondo non conta.
+    k.args(&mut args, &head, threads, bufs.iter().enumerate().map(|(b, v)| (va(b), 4 * v.len() as u32 + b as u32 % 4)));
     let q = k.launch(0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
     let old = field(&q, 576, 4) == 7;
     // Dove sta ciò che cambia: versione, profondità, argomenti con la loro misura, attese, registri, pila.

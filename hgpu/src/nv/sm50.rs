@@ -441,8 +441,8 @@ impl W<'_, Old> {
         let i = self.whole(at);
         match m {
             Mem::Buf(b) => {
-                let (w, t) = (self.count + 1 + 3 * b as u32, self.temp(2));
-                Old::check(self, false, ILT, TEST, i, C(w + 2));
+                let ((w, size), t) = (self.buffer(b), self.temp(2));
+                Old::check(self, false, ILT, TEST, i, C(size));
                 self.two(IADD, t, i, C(w), 1 << 47);
                 Old::mov(self, d, V(RZ));
                 self.two(IADD, t + 1, RZ, C(w + 1), 1 << 43);
