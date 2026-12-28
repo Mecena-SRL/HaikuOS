@@ -32,7 +32,7 @@ pub type Tag = [u8; 4];
 pub struct Family {
     pub names: &'static [&'static str],
     /// Pesi (dal, al), corsivo, file.
-    pub files: &'static [(u16, u16, bool, &'static [u8])],
+    pub files: &'static [(u16, u16, bool, fn() -> &'static [u8])],
 }
 
 // --- Regole ---------------------------------------------------------------------------------------
@@ -416,9 +416,9 @@ impl FontSet {
 }
 
 /// Il file di una famiglia di sistema più vicino a quello chiesto.
-fn pick_file(f: &'static Family, w: &Want) -> Option<(&'static (u16, u16, bool, &'static [u8]), Rc<Font>)> {
+fn pick_file(f: &'static Family, w: &Want) -> Option<(&'static (u16, u16, bool, fn() -> &'static [u8]), Rc<Font>)> {
     let c = f.files.iter().min_by_key(|c| distance(w, (100.0, 100.0), c.2, (c.0, c.1)))?;
-    Some((c, Rc::new(Font::open(c.3)?)))
+    Some((c, Rc::new(Font::open((c.3)())?)))
 }
 
 /// Maiuscoletto finto: davanti a ogni carattere che non l'ha, una sua copia più piccola.

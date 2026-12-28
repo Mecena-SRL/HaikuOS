@@ -54,12 +54,12 @@ extern "C" {
 /// Prima pagina che l'allocatore può dare. Sotto restano, in uso:
 /// - 0..1 MB: IVT/BIOS, mappa E820 a 0x0A00, tabelle di pagina attive a 0x1000..0x5000,
 ///   lo stack di chi avvia (loader sotto 0x8F000, stage 2 sotto 0x90000), memoria video;
-/// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso.
+/// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso; poi il pacco dei file.
 /// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
 /// potrebbe restituire la PML4 o il codice del kernel.
 fn first_free_page() -> usize {
     let end = core::ptr::addr_of!(__stack_top) as usize;
-    end.max(0x10_0000).div_ceil(4096)
+    end.max(crate::pacco::fine()).div_ceil(4096)
 }
 
 /// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
