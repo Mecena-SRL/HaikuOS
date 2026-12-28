@@ -68,12 +68,14 @@ pub enum AppKind {
     Proprieta,
     /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
     Diapason,
+    /// Sfoglia gli archivi come cartelle e ne crea (`apps/archivi`, solo fuori dal kernel).
+    Archivi,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 30] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
+pub const ALL_APPS: [AppKind; 31] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -113,6 +115,7 @@ impl AppKind {
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
             AppKind::Diapason => "Diapason",
+            AppKind::Archivi => "Archivi",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -134,6 +137,7 @@ impl AppKind {
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
             AppKind::Diapason => AppIcon::Diapason,
+            AppKind::Archivi => AppIcon::Archivi,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -197,6 +201,7 @@ impl AppKind {
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
+            AppKind::Archivi => "archivi zip rar 7z origami comprimi estrai decomprimi password winrar",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
@@ -221,13 +226,15 @@ pub fn app_for(k: &Kind) -> AppKind {
 pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("csv")
-        || matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("xlsx") {
+        || matches!(k, Kind::Office(_)) && (ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("ods")) {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
     } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
         || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
+    } else if crate::apps::iso::ready() && matches!(k, Kind::Office(_)) && crate::archivi::archivio(name) {
+        AppKind::Archivi
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
@@ -243,6 +250,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
         AppKind::Contacts
+    } else if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("hgame") {
+        // Un gioco di Haiku Studio.
+        AppKind::Studio
     } else {
         app_for(k)
     }
@@ -315,6 +325,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
 #[derive(Clone, Debug)]
 pub enum Req {
     Open(Id),
+    /// Archivi, per farne un archivio di questi (della stessa cartella).
+    Comprimi(Vec<Id>),
     OpenWith(AppKind, Id),
     Launch(AppKind),
     /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
@@ -511,7 +523,7 @@ impl Thumbs {
 }
 
 /// La miniatura dal file: per le foto vere legge tutti i pixel, per le copertine apre il brano.
-fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
+pub(crate) fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
     let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
@@ -601,6 +613,8 @@ pub struct Ctx<'a> {
     pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
+    /// Luminosità dello schermo, 150..=1000.
+    pub brightness: &'a mut i32,
     /// Avvisi nell'elenco.
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
@@ -627,6 +641,8 @@ pub struct Ctx<'a> {
     pub screen: (i32, i32),
     /// C'è un altro schermo, per chi guarda (`App::fuori`).
     pub altro: bool,
+    /// Scala dello schermo in 1/256 (256 = un punto per pixel): per le app che disegnano a pixel veri.
+    pub scale: i32,
     /// L'utente della sessione ha una password.
     pub has_password: bool,
     /// Utente della sessione: nome, amministratore.
@@ -1113,6 +1129,10 @@ pub trait App {
     }
     /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
     fn attesa(&self) -> bool {
+        false
+    }
+    /// L'app aspetta il consenso ai suoi permessi: Invio è di quella domanda.
+    fn chiede_permessi(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).

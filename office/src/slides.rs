@@ -182,8 +182,43 @@ const NOTE_PH: [&[u8]; 2] = [
 ];
 
 pub const MAX_SLIDES: usize = 40;
-/// Parti del file, al massimo: nove di base, tre delle note, quattro per diapositiva.
-const PARTS: usize = 12 + MAX_SLIDES * 4;
+/// Immagini in tutta la presentazione.
+pub const MAX_IMAGES: usize = 40;
+/// Parti del file, al massimo: nove di base, tre delle note, quattro per diapositiva, le immagini.
+const PARTS: usize = 12 + MAX_SLIDES * 4 + MAX_IMAGES;
+
+/// Le forme degli oggetti sulla diapositiva.
+pub const TESTO: u8 = 0;
+pub const RETT: u8 = 1;
+pub const TONDO: u8 = 2;
+pub const ELLISSE: u8 = 3;
+pub const LINEA: u8 = 4;
+pub const FRECCIA: u8 = 5;
+pub const IMMAGINE: u8 = 6;
+const PRST: [&[u8]; 6] = [b"rect", b"rect", b"roundRect", b"ellipse", b"line", b"line"];
+/// Come si arriva sulla diapositiva: niente, dissolvenza, spinta, tendina.
+pub const PASSAGGI: [&[u8]; 4] = [b"", b"<p:fade/>", b"<p:push dir=\"l\"/>", b"<p:wipe dir=\"r\"/>"];
+/// Un punto della diapositiva di 960×540 in EMU.
+const EMU: i64 = 12700;
+
+/// Un oggetto in più sulla diapositiva, nelle misure 960×540. Una linea va da (x, y) a (x + w, y + h).
+#[derive(Clone, Copy)]
+pub struct Oggetto<'a> {
+    pub forma: u8,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// `0xRRGGBB` del riempimento o della linea.
+    pub colore: u32,
+    pub testo: &'a [u8],
+    /// I byte dell'immagine (JPEG o PNG).
+    pub media: &'a [u8],
+}
+
+fn png(b: &[u8]) -> bool {
+    b.starts_with(&[0x89, b'P', b'N', b'G'])
+}
 
 struct W<'a> {
     buf: &'a mut [u8],
@@ -218,6 +253,91 @@ impl W<'_> {
         }
         self.s(&d[i..])
     }
+    fn emu(&mut self, v: i32) -> Option<()> {
+        if v < 0 {
+            self.s(b"-")?;
+        }
+        self.num((v.unsigned_abs() as i64 * EMU) as usize)
+    }
+    fn hex(&mut self, c: u32) -> Option<()> {
+        self.s(&core::array::from_fn::<u8, 6, _>(|i| b"0123456789ABCDEF"[(c >> (20 - 4 * i) & 15) as usize]))
+    }
+    /// L'oggetto `k` della diapositiva; `rid` è la relazione della sua immagine.
+    fn oggetto(&mut self, o: &Oggetto, k: usize, rid: usize) -> Option<()> {
+        let pic = o.forma == IMMAGINE;
+        self.s(if pic { b"<p:pic><p:nvPicPr><p:cNvPr id=\"" } else { b"<p:sp><p:nvSpPr><p:cNvPr id=\"" })?;
+        self.num(10 + k)?;
+        self.s(b"\" name=\"Oggetto ")?;
+        self.num(1 + k)?;
+        self.s(if pic { b"\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId" } else { b"\"/><p:cNvSpPr" })?;
+        if pic {
+            self.num(rid)?;
+            self.s(b"\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>")?;
+        } else {
+            self.s(if o.forma == TESTO { b" txBox=\"1\"/><p:nvPr/></p:nvSpPr>" } else { b"/><p:nvPr/></p:nvSpPr>" })?;
+        }
+        self.s(b"<p:spPr><a:xfrm")?;
+        if o.w < 0 {
+            self.s(b" flipH=\"1\"")?;
+        }
+        if o.h < 0 {
+            self.s(b" flipV=\"1\"")?;
+        }
+        self.s(b"><a:off x=\"")?;
+        self.emu(o.x.min(o.x + o.w))?;
+        self.s(b"\" y=\"")?;
+        self.emu(o.y.min(o.y + o.h))?;
+        self.s(b"\"/><a:ext cx=\"")?;
+        self.emu(o.w.abs())?;
+        self.s(b"\" cy=\"")?;
+        self.emu(o.h.abs())?;
+        self.s(b"\"/></a:xfrm><a:prstGeom prst=\"")?;
+        self.s(PRST.get(o.forma as usize).copied().unwrap_or(b"rect"))?;
+        self.s(b"\"><a:avLst/></a:prstGeom>")?;
+        match o.forma {
+            RETT | TONDO | ELLISSE => {
+                self.s(b"<a:solidFill><a:srgbClr val=\"")?;
+                self.hex(o.colore)?;
+                self.s(b"\"/></a:solidFill>")?;
+            }
+            LINEA | FRECCIA => {
+                self.s(b"<a:ln w=\"50800\"><a:solidFill><a:srgbClr val=\"")?;
+                self.hex(o.colore)?;
+                self.s(b"\"/></a:solidFill>")?;
+                if o.forma == FRECCIA {
+                    self.s(b"<a:tailEnd type=\"triangle\"/>")?;
+                }
+                self.s(b"</a:ln>")?;
+            }
+            _ => {}
+        }
+        if pic {
+            return self.s(b"</p:spPr></p:pic>");
+        }
+        self.s(b"</p:spPr>")?;
+        if !o.testo.is_empty() {
+            let pieno = o.forma != TESTO;
+            self.s(if pieno { b"<p:txBody><a:bodyPr wrap=\"square\" anchor=\"ctr\"/><a:lstStyle/>" } else { b"<p:txBody><a:bodyPr wrap=\"square\"/><a:lstStyle/>" })?;
+            // Sul fondo scuro le parole chiare.
+            let c = o.colore;
+            let scuro = pieno && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400;
+            for line in o.testo.split(|&b| b == b'\n') {
+                self.s(if pieno { b"<a:p><a:pPr algn=\"ctr\"/>" } else { b"<a:p>" })?;
+                if line.is_empty() {
+                    self.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
+                } else {
+                    self.s(b"<a:r><a:rPr lang=\"it-IT\" sz=\"2400\"><a:solidFill><a:srgbClr val=\"")?;
+                    self.s(if scuro { b"F7EFE7" } else { b"102139" })?;
+                    self.s(b"\"/></a:solidFill></a:rPr><a:t xml:space=\"preserve\">")?;
+                    self.esc(line)?;
+                    self.s(b"</a:t></a:r>")?;
+                }
+                self.s(b"</a:p>")?;
+            }
+            self.s(b"</p:txBody>")?;
+        }
+        self.s(b"</p:sp>")
+    }
     fn esc(&mut self, t: &[u8]) -> Option<()> {
         for &b in t {
             match b {
@@ -238,7 +358,7 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", &[], &[], SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
@@ -253,16 +373,25 @@ pub fn write_pptx_color(slides: &[&[u8]], color: u32, xml: &mut [u8], out: &mut 
 
 /// Come sopra con le note di chi presenta, una per diapositiva (vuota o assente: nessuna nota).
 pub fn write_pptx_notes(slides: &[&[u8]], notes: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
-    if slides.is_empty() || slides.len() > MAX_SLIDES {
+    write_pptx_objects(slides, notes, &[], &[], color, xml, out)
+}
+
+/// Come sopra con gli oggetti di ogni diapositiva (immagini, forme, caselle). `xml` non deve contenere le
+/// immagini: vanno dritte in `out`. `trans` è il passaggio di ognuna (`PASSAGGI`).
+pub fn write_pptx_objects(slides: &[&[u8]], notes: &[&[u8]], objs: &[&[Oggetto]], trans: &[u8], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    let images = objs.iter().flat_map(|o| o.iter()).filter(|o| o.forma == IMMAGINE).count();
+    if slides.is_empty() || slides.len() > MAX_SLIDES || images > MAX_IMAGES {
         return Err(Error::Full);
     }
-    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), color, xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), objs, trans, color, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 fn write_pptx_opt<'a>(
     n: usize,
     slide_at: impl Fn(usize) -> Option<&'a [u8]>,
     note_at: impl Fn(usize) -> &'a [u8],
+    objs: &[&[Oggetto]],
+    trans: &[u8],
     color: u32,
     xml: &mut [u8],
     out: &mut [u8],
@@ -287,9 +416,13 @@ fn write_pptx_opt<'a>(
         ($name:expr, $body:expr) => { part!($name, 0, b"", $body) };
     }
     let noted = (0..n).any(|i| !note_at(i).is_empty());
+    let objs_at = |i: usize| objs.get(i).copied().unwrap_or(&[]);
+    // Le immagini: il nome nel buffer, i byte dove stanno già.
+    let mut media: [(usize, usize, &[u8]); MAX_IMAGES] = [(0, 0, b""); MAX_IMAGES];
+    let mut nm = 0;
     part!(b"[Content_Types].xml", {
         w.s(HEAD)?;
-        w.s(b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>")?;
+        w.s(b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default Extension=\"png\" ContentType=\"image/png\"/>")?;
         w.s(b"<Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/><Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/><Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/><Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>")?;
         for k in 1..=n {
             w.s(b"<Override PartName=\"/ppt/slides/slide")?;
@@ -426,7 +559,16 @@ fn write_pptx_opt<'a>(
                 }
                 w.s(b"</p:txBody></p:sp>")?;
             }
-            w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+            for (j, o) in objs_at(k - 1).iter().enumerate() {
+                w.oggetto(o, j, 10 + j)?;
+            }
+            w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>")?;
+            if let Some(t) = trans.get(k - 1).and_then(|&t| PASSAGGI.get(t as usize)).filter(|t| !t.is_empty()) {
+                w.s(b"<p:transition spd=\"med\">")?;
+                w.s(t)?;
+                w.s(b"</p:transition>")?;
+            }
+            w.s(b"</p:sld>")
         });
         let note = note_at(k - 1);
         part!(b"ppt/slides/_rels/slide", k, b".xml.rels", {
@@ -438,8 +580,27 @@ fn write_pptx_opt<'a>(
                 w.num(k)?;
                 w.s(b".xml\"/>")?;
             }
+            for (j, o) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == IMMAGINE) {
+                w.s(b"<Relationship Id=\"rId")?;
+                w.num(10 + j)?;
+                w.s(b"\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image")?;
+                w.num(k)?;
+                w.s(b"_")?;
+                w.num(j)?;
+                w.s(if png(o.media) { b".png\"/>" } else { b".jpeg\"/>" })?;
+            }
             w.s(b"</Relationships>")
         });
+        for (j, o) in objs_at(k - 1).iter().enumerate().filter(|(_, o)| o.forma == IMMAGINE) {
+            let st = w.o;
+            w.s(b"ppt/media/image")?;
+            w.num(k)?;
+            w.s(b"_")?;
+            w.num(j)?;
+            w.s(if png(o.media) { b".png" } else { b".jpeg" })?;
+            media[nm] = (st, w.o, o.media);
+            nm += 1;
+        }
         if note.is_empty() {
             continue;
         }
@@ -501,7 +662,10 @@ fn write_pptx_opt<'a>(
     for (e, &(a, b, c)) in ents.iter_mut().zip(&parts[..np]) {
         *e = (&buf[a..b], &buf[b..c]);
     }
-    zip::write(&ents[..np], out).ok()
+    for (e, &(a, b, m)) in ents[np..].iter_mut().zip(&media[..nm]) {
+        *e = (&buf[a..b], m);
+    }
+    zip::write(&ents[..np + nm], out).ok()
 }
 
 /// Il primo colore del tema (`0xRRGGBB`): quello della presentazione.
@@ -636,8 +800,8 @@ fn slide_number(rels: &[u8], id: &[u8]) -> Result<usize, Error> {
     result.ok_or(Error::Corrupt)
 }
 
-fn for_tags(
-    xml: &[u8], mut f: impl FnMut(&[u8], bool, &[u8]) -> Result<(), Error>,
+fn for_tags<'x>(
+    xml: &'x [u8], mut f: impl FnMut(&'x [u8], bool, &'x [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut i = 0;
     while let Some(p) = xml[i..].iter().position(|&b| b == b'<') {
@@ -676,7 +840,231 @@ fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         }
         Ok(())
     })?;
-    if open && closed { read_text(xml, out) } else { Err(Error::Corrupt) }
+    if !(open && closed) {
+        return Err(Error::Corrupt);
+    }
+    // Le parole di ciò che diventa un oggetto stanno nell'oggetto: qui si legge quel che c'è attorno.
+    let (mut o, mut da, mut at) = (0, 0, 0);
+    while da < xml.len() {
+        let prossimo = element(&xml[at..]).map(|(a, b)| (at + a, at + b));
+        let fino = prossimo.map_or(xml.len(), |p| p.0);
+        if let Some((a, b)) = prossimo {
+            at = b;
+            if forma(&dati(&xml[a..b], &[0; 6])?, read_text(&xml[a..b], &mut [0; 4096]) != Ok(0)).is_none() {
+                continue;
+            }
+        }
+        let sep = usize::from(o > 0 && o < out.len());
+        let n = read_text(&xml[da..fino], &mut out[o + sep..])?;
+        if n > 0 {
+            if sep > 0 {
+                out[o] = b'\n';
+            }
+            o += sep + n;
+        }
+        da = if prossimo.is_some() { at } else { xml.len() };
+    }
+    Ok(o)
+}
+
+/// Quel che di un elemento serve a farne un oggetto.
+struct Dati<'a> {
+    name: &'a [u8],
+    prst: &'a [u8],
+    embed: &'a [u8],
+    colore: Option<u32>,
+    off: (i64, i64),
+    ext: (i64, i64),
+    flip: (bool, bool),
+    pic: bool,
+    freccia: bool,
+    ph: bool,
+    vuoto: bool,
+}
+
+/// `tema`: i sei accenti, per i colori che un file dà per nome.
+fn dati<'a>(e: &'a [u8], tema: &[u32; 6]) -> Result<Dati<'a>, Error> {
+    let mut d = Dati { name: b"", prst: b"", embed: b"", colore: None, off: (0, 0), ext: (0, 0), flip: (false, false), pic: e.starts_with(b"<p:pic>"), freccia: false, ph: false, vuoto: false };
+    let (mut in_pr, mut in_ln, mut in_ref, mut stile) = (false, false, 0, [None; 2]);
+    for_tags(e, |t, close, raw| {
+        match t {
+            b"p:spPr" => in_pr = !close,
+            b"a:ln" => in_ln = !close && !raw.ends_with(b"/"),
+            // Lo stile della forma: il riempimento (1) e il filo (2) che valgono se non ne ha di suoi.
+            b"a:fillRef" => in_ref = u8::from(!close),
+            b"a:lnRef" => in_ref = 2 * u8::from(!close),
+            _ if close => {}
+            b"p:cNvPr" => d.name = attr(raw, b"name").unwrap_or(b""),
+            b"p:ph" => d.ph = true,
+            b"a:blip" => d.embed = attr(raw, b"r:embed").unwrap_or(b""),
+            b"a:xfrm" => d.flip = (attr(raw, b"flipH") == Some(b"1"), attr(raw, b"flipV") == Some(b"1")),
+            b"a:off" => d.off = (value(raw, b"x").unwrap_or(0), value(raw, b"y").unwrap_or(0)),
+            b"a:ext" if in_pr => d.ext = (value(raw, b"cx").unwrap_or(0), value(raw, b"cy").unwrap_or(0)),
+            b"a:prstGeom" => d.prst = attr(raw, b"prst").unwrap_or(b""),
+            b"a:noFill" if in_pr && !in_ln => d.vuoto = true,
+            b"a:srgbClr" | b"a:schemeClr" if in_pr || in_ref > 0 => {
+                let v = attr(raw, b"val").unwrap_or(b"");
+                let c = match v {
+                    _ if t == b"a:srgbClr" => core::str::from_utf8(v).ok().and_then(|v| u32::from_str_radix(v, 16).ok()),
+                    [b'a', b'c', b'c', b'e', b'n', b't', n @ b'1'..=b'6'] => Some(tema[(n - b'1') as usize]),
+                    b"lt1" | b"bg1" => Some(0xFFFFFF),
+                    b"dk1" | b"tx1" => Some(0),
+                    _ => None,
+                };
+                if in_pr {
+                    d.colore = d.colore.or(c);
+                } else {
+                    stile[in_ref as usize - 1] = c;
+                }
+            }
+            b"a:tailEnd" | b"a:headEnd" => d.freccia |= attr(raw, b"type").is_some_and(|t| t != b"none"),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    d.colore = d.colore.or(if matches!(d.prst, b"line" | b"straightConnector1") { stile[1] } else if d.vuoto { None } else { stile[0] });
+    Ok(d)
+}
+
+/// Che oggetto è; `None`: non lo è, le sue parole restano nel testo.
+fn forma(d: &Dati, parole: bool) -> Option<u8> {
+    let nostro = d.name.starts_with(b"Oggetto ");
+    if d.pic {
+        return (d.ext != (0, 0)).then_some(IMMAGINE);
+    }
+    if d.ph || matches!(d.name, b"Titolo" | b"Testo" | b"Filo") || d.ext == (0, 0) {
+        return None;
+    }
+    let pieno = d.colore.is_some() && !d.vuoto;
+    let f = match d.prst {
+        b"roundRect" => TONDO,
+        b"ellipse" => ELLISSE,
+        b"line" | b"straightConnector1" => return (nostro || d.colore.is_some()).then_some(if d.freccia { FRECCIA } else { LINEA }),
+        b"rect" => RETT,
+        _ => return None,
+    };
+    match () {
+        // Le caselle di testo: le nostre non hanno colore, le altrui neanche un riempimento.
+        _ if f == RETT && (nostro && d.colore.is_none() || !nostro && parole && !pieno) => Some(TESTO),
+        // Le forme altrui senza un colore non si saprebbero disegnare.
+        _ => (nostro || pieno).then_some(f),
+    }
+}
+
+/// I colori d'accento del tema (quelli di Office se non si leggono).
+fn accenti(pptx: &[u8], scratch: &mut [u8]) -> [u32; 6] {
+    let mut c = [0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47];
+    let Ok(n) = zip::extract(pptx, b"ppt/theme/theme1.xml", scratch) else { return c };
+    let mut k = None;
+    let _ = for_tags(&scratch[..n], |t, close, raw| {
+        match t {
+            [b'a', b':', b'a', b'c', b'c', b'e', b'n', b't', n @ b'1'..=b'6'] => k = (!close).then_some((n - b'1') as usize),
+            b"a:srgbClr" if !close => {
+                if let (Some(k), Some(v)) = (k, attr(raw, b"val").and_then(|v| u32::from_str_radix(core::str::from_utf8(v).ok()?, 16).ok())) {
+                    c[k] = v;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+    c
+}
+
+/// Gli oggetti della diapositiva `i`, nell'ordine di come stanno uno sull'altro: le forme di Scena, e dai file
+/// altrui le immagini, le forme colorate e le caselle di testo al loro posto. `text` accoglie le parole di un
+/// oggetto alla volta.
+pub fn read_pptx_objects(
+    pptx: &[u8], i: usize, scratch: &mut [u8], text: &mut [u8], mut f: impl FnMut(Oggetto),
+) -> Result<(), Error> {
+    // La pagina di chi l'ha scritta, per riportare le misure a 960×540.
+    let n = zip::extract(pptx, b"ppt/presentation.xml", scratch)?;
+    let mut size = (960 * EMU, 540 * EMU);
+    for_tags(&scratch[..n], |name, close, raw| {
+        if name == b"p:sldSz" && !close {
+            size = (value(raw, b"cx").unwrap_or(size.0).max(1), value(raw, b"cy").unwrap_or(size.1).max(1));
+        }
+        Ok(())
+    })?;
+    let tema = accenti(pptx, scratch);
+    let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
+    let id = *ids[..total].get(i).ok_or(Error::Corrupt)?;
+    // Le immagini collegate: (numero della relazione, nome della parte).
+    let mut w = W { buf: &mut [0; 48], o: 0 };
+    w.s(b"ppt/slides/_rels/slide").ok_or(Error::Full)?;
+    w.num(id).ok_or(Error::Full)?;
+    w.s(b".xml.rels").ok_or(Error::Full)?;
+    let mut rels = [0u8; 4096];
+    let rn = zip::extract(pptx, &w.buf[..w.o], &mut rels).unwrap_or(0);
+    let mut path = [0; 32];
+    let pn = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+    let n = zip::extract(pptx, &path[..pn], scratch)?;
+    let (xml, rest) = scratch.split_at_mut(n);
+    let mut at = 0;
+    while at < xml.len() {
+        let Some((start, end)) = element(&xml[at..]).map(|(a, b)| (at + a, at + b)) else { break };
+        at = end;
+        let e = &xml[start..end];
+        let d = dati(e, &tema)?;
+        let len = read_text(e, text).unwrap_or(0);
+        let Some(forma) = forma(&d, len > 0) else { continue };
+        let Dati { embed, colore, off, ext, flip, pic, .. } = d;
+        let to = |v: i64, of: i64, side: i64| (v.clamp(-4 * of, 4 * of) * side / of) as i32;
+        let (mut x, mut y, mut w, mut h) = (to(off.0, size.0, 960), to(off.1, size.1, 540), to(ext.0, size.0, 960), to(ext.1, size.1, 540));
+        if flip.0 && forma >= LINEA && !pic {
+            (x, w) = (x + w, -w);
+        }
+        if flip.1 && forma >= LINEA && !pic {
+            (y, h) = (y + h, -h);
+        }
+        let mut media: &[u8] = b"";
+        if pic {
+            let mut target: &[u8] = b"";
+            for_tags(&rels[..rn], |t, _, raw| {
+                if t == b"Relationship" && attr(raw, b"Id") == Some(embed) {
+                    target = attr(raw, b"Target").and_then(|t| t.strip_prefix(b"../").or(t.strip_prefix(b"/ppt/"))).unwrap_or(b"");
+                }
+                Ok(())
+            })?;
+            let mut full = [0u8; 96];
+            let Some(dst) = full.get_mut(4..4 + target.len()).filter(|_| !target.is_empty()) else { continue };
+            dst.copy_from_slice(target);
+            full[..4].copy_from_slice(b"ppt/");
+            let Ok(m) = zip::extract(pptx, &full[..4 + target.len()], rest) else { continue };
+            media = &rest[..m];
+        }
+        f(Oggetto { forma, x, y, w, h, colore: colore.unwrap_or(0), testo: &text[..len], media });
+    }
+    Ok(())
+}
+
+/// Il passaggio di ogni diapositiva (`PASSAGGI`); uno che qui non c'è diventa la dissolvenza.
+pub fn read_pptx_transitions(pptx: &[u8], scratch: &mut [u8], out: &mut [u8]) -> Result<(), Error> {
+    let (ids, total) = order(pptx, scratch, MAX_SLIDES)?;
+    for (&id, t) in ids[..total].iter().zip(out) {
+        let mut path = [0; 32];
+        let size = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+        let n = zip::extract(pptx, &path[..size], scratch)?;
+        let xml = &scratch[..n];
+        let has = |a: &[u8], x: &[u8]| a.windows(x.len()).any(|w| w == x);
+        *t = xml.windows(13).position(|w| w == b"<p:transition").map_or(0, |i| {
+            let a = &xml[i..xml.len().min(i + 200)];
+            if has(a, b"<p:push") { 2 } else if has(a, b"<p:wipe") { 3 } else { 1 }
+        });
+    }
+    Ok(())
+}
+
+/// Il prossimo `<p:sp>`, `<p:pic>` o `<p:cxnSp>` intero.
+fn element(xml: &[u8]) -> Option<(usize, usize)> {
+    const TAGS: [(&[u8], &[u8]); 3] = [(b"<p:sp>", b"</p:sp>"), (b"<p:pic>", b"</p:pic>"), (b"<p:cxnSp>", b"</p:cxnSp>")];
+    let (start, close) = (0..xml.len()).find_map(|i| TAGS.iter().find(|t| xml[i..].starts_with(t.0)).map(|t| (i, t.1)))?;
+    let end = xml[start..].windows(close.len()).position(|w| w == close)?;
+    Some((start, start + end + close.len()))
+}
+
+fn value(tag: &[u8], name: &[u8]) -> Option<i64> {
+    core::str::from_utf8(attr(tag, name)?).ok()?.parse().ok()
 }
 
 /// Il testo dei paragrafi, uno per riga.
@@ -713,6 +1101,22 @@ fn read_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
 #[cfg(test)]
 mod section_tests {
     use super::*;
+
+    #[test]
+    fn caselle_e_forme_altrui_diventano_oggetti() {
+        let e = |prst: &str, fill: &str, t: &str| alloc_free(prst, fill, t);
+        fn alloc_free(prst: &str, fill: &str, t: &str) -> std::string::String {
+            std::format!("<p:sp><p:spPr><a:xfrm><a:off x=\"1\" y=\"1\"/><a:ext cx=\"9\" cy=\"9\"/></a:xfrm><a:prstGeom prst=\"{prst}\"/>{fill}</p:spPr><a:p><a:t>{t}</a:t></a:p></p:sp>")
+        }
+        let xml = std::format!("<p:sld><p:sp><p:nvSpPr><p:ph/></p:nvSpPr><a:p><a:t>Titolo</a:t></a:p></p:sp>{}{}</p:sld>", e("rect", "<a:noFill/>", "casella"), e("ellipse", "<a:schemeClr val=\"accent2\"/>", "dentro"));
+        let mut out = [0; 64];
+        let n = read_slide_text(xml.as_bytes(), &mut out).unwrap();
+        assert_eq!(&out[..n], b"Titolo");
+        let due = e("ellipse", "<a:schemeClr val=\"accent2\"/>", "");
+        let d = dati(due.as_bytes(), &[1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!((d.colore, forma(&d, false)), (Some(2), Some(ELLISSE)));
+        assert_eq!(forma(&dati(e("rect", "<a:noFill/>", "x").as_bytes(), &[0; 6]).unwrap(), true), Some(TESTO));
+    }
 
     #[test]
     fn follows_relationship_order_and_rejects_missing_slide() {
@@ -789,6 +1193,28 @@ mod section_tests {
         if let Ok(f) = std::env::var("PPTX_NOTE") {
             std::fs::write(f, &z[..n]).unwrap();
         }
+    }
+
+    #[test]
+    fn oggetti_vanno_e_tornano() {
+        let (mut xml, mut z) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+        let (mut scratch, mut out, mut ends) = (vec![0u8; 64 * 1024], vec![0u8; 4096], [0usize; MAX_SLIDES]);
+        let jpg = [0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
+        let o = |forma, w, h, testo: &'static [u8], media| Oggetto { forma, x: 100, y: 200, w, h, colore: if forma == IMMAGINE || forma == TESTO { 0 } else { 0x208F5A }, testo, media };
+        let objs = [o(TESTO, 300, 60, b"Ciao <tu>\ndue", b""), o(TONDO, 200, 100, b"dentro", b""), o(FRECCIA, -90, -40, b"", b""), o(IMMAGINE, 320, 180, b"", &jpg), o(LINEA, 50, 0, b"", b"")];
+        let n = write_pptx_objects(&[b"Uno", b"Due\nPunto"], &[], &[&[], &objs], &[2, 0], SIGILLO, &mut xml, &mut z).unwrap();
+        let mut t = [9u8; 2];
+        read_pptx_transitions(&z[..n], &mut scratch, &mut t).unwrap();
+        assert_eq!(t, [2, 0]);
+        assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(2));
+        assert_eq!(&out[..ends[1]], b"UnoDue\nPunto");
+        let mut k = 0;
+        read_pptx_objects(&z[..n], 1, &mut scratch, &mut out, |r| {
+            let a = &objs[k];
+            assert_eq!((r.forma, r.x, r.y, r.w, r.h, r.colore, r.testo, r.media), (a.forma, a.x, a.y, a.w, a.h, a.colore, a.testo, a.media), "oggetto {k}");
+            k += 1;
+        }).unwrap();
+        assert_eq!(k, objs.len());
     }
 
     #[test]

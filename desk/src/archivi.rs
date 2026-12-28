@@ -15,9 +15,33 @@ const MAX: usize = 32 << 20;
 const TESTI: [&str; 11] = ["", "txt", "md", "canvas", "hbase", "diapason", "csv", "ics", "vcf", "conf", "log"];
 const CODICE: [&str; 10] = ["rs", "c", "h", "py", "js", "sh", "toml", "json", "html", "css"];
 
+/// Un nome da archivio, di quelli che l'app Archivi apre.
+pub fn archivio(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "zip" | "ori" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lzma" | "tgz" | "txz" | "tbz2")
+}
+
 /// Un archivio ZIP (a byte, letto dal disco o fatto da «Comprimi»).
 pub fn zip(fs: &Fs, f: Id) -> bool {
     fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Office(_)) && estensione(&n.name) == "zip")
+}
+
+/// I byte di un file, comunque il sistema lo tenga.
+pub(crate) fn byte_di(fs: &Fs, f: Id) -> Vec<u8> {
+    let n = fs.node(f);
+    match &n.kind {
+        Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
+        Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
+        Kind::Image { .. } => {
+            let fmt = match estensione(&n.name).as_str() {
+                "png" => Format::Png,
+                "gif" => Format::Gif,
+                "bmp" => Format::Bmp,
+                _ => Format::Jpeg,
+            };
+            crate::importa::file_of(fs, f, fmt).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Comprime `items` (della stessa cartella) in «Nome.zip» accanto a loro, o «Archivio.zip» se sono più d'uno.
@@ -53,27 +77,14 @@ impl Zip {
         let n = fs.node(f);
         let nome = format!("{pre}{}", n.name);
         let ricetta = ricetta(&n.kind, n.size).map(|r| [&b"HK"[..], &(r.len() as u16).to_le_bytes(), r.as_bytes()].concat()).unwrap_or_default();
-        let dati = match &n.kind {
-            Kind::Folder => {
-                self.voce(&format!("{nome}/"), &[], &[], n.mtime);
-                for c in fs.sorted_ex(f, Sort::Name, false, true) {
-                    self.metti(fs, c, &format!("{nome}/"));
-                }
-                return;
+        if n.is_dir() {
+            self.voce(&format!("{nome}/"), &[], &[], n.mtime);
+            for c in fs.sorted_ex(f, Sort::Name, false, true) {
+                self.metti(fs, c, &format!("{nome}/"));
             }
-            Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
-            Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
-            Kind::Image { .. } => {
-                let fmt = match estensione(&n.name).as_str() {
-                    "png" => Format::Png,
-                    "gif" => Format::Gif,
-                    "bmp" => Format::Bmp,
-                    _ => Format::Jpeg,
-                };
-                crate::importa::file_of(fs, f, fmt).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+            return;
+        }
+        let dati = byte_di(fs, f);
         self.voce(&nome, &dati, &ricetta, n.mtime);
     }
 
@@ -223,7 +234,7 @@ fn leggi(z: &Rc<[u8]>, now: u32) -> Option<Vec<Letta>> {
 }
 
 /// Scrive in `d` il file uscito: dalla ricetta, come foto, o dal nome e dai byte.
-fn metti(fs: &mut Fs, d: Id, nome: &str, dati: Vec<u8>, r: Option<&str>, quando: u32) -> Id {
+pub(crate) fn metti(fs: &mut Fs, d: Id, nome: &str, dati: Vec<u8>, r: Option<&str>, quando: u32) -> Id {
     if let Some((k, size)) = r.and_then(|r| da_ricetta(fs, r)) {
         return fs.add(d, nome, k, size, quando);
     }

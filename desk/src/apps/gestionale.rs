@@ -141,15 +141,13 @@ impl Gestionale {
     }
 }
 
-/// Righe di testo di un CSV o di un foglio Excel (quello di Griglia: 64 righe, 26 colonne).
+/// Righe di testo di un CSV o di un foglio Excel o LibreOffice (il primo, come lo legge Griglia).
 fn table_rows(name: &str, data: &[u8]) -> Option<Vec<Vec<String>>> {
     let low = name.to_lowercase();
     let mut rows = if low.ends_with(".csv") {
         haiku_md::import::csv(core::str::from_utf8(data).ok()?)
-    } else if low.ends_with(".xlsx") {
-        let mut g = super::griglia::Grid::new();
-        super::griglia::read(&mut g, name, data).ok()?;
-        (0..super::griglia::ROWS).map(|r| (0..super::griglia::COLS).map(|c| String::from(core::str::from_utf8(g.get(r, c)).unwrap_or(""))).collect()).collect()
+    } else if low.ends_with(".xlsx") || low.ends_with(".ods") {
+        super::griglia::tabella(name, data)?
     } else {
         return None;
     };

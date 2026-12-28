@@ -10,6 +10,10 @@ kintsugi = { path = "../../kintsugi" }
 haiku-accounts = { path = "../../accounts" }
 haiku-blk = { path = "../../blk" }
 haiku-gui = { path = "../../gui" }
+haiku-vol = { path = "../../fs/vol" }
+haiku-fatfs = { path = "../../fatfs" }
+haiku-ntfs = { path = "../../fs/ntfs" }
+haiku-ext = { path = "../../fs/ext" }
 
 [dev-dependencies]
 haiku-alloc-sim = { path = "../../sim" }

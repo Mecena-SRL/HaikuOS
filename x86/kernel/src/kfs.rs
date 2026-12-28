@@ -581,6 +581,13 @@ fn named(p: &Pool, name: &str) -> Option<DsId> {
 }
 
 /// Il pool, per il volume sigillato del sistema (`system.rs`).
+pub fn disco() -> Option<(u64, u8)> {
+    let s = st();
+    let p = s.pool.as_ref()?;
+    let (liberi, tutti) = p.space();
+    Some((p.available(s.fs).ok()?, (100 - liberi.saturating_mul(100) / tutti.max(1)) as u8))
+}
+
 pub fn pool() -> Option<&'static mut Pool> {
     st().pool.as_mut()
 }
@@ -1452,7 +1459,7 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
 /// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
 const CARTA: &str = "/carta";
-const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_MAX: u64 = 4 << 20;
 const CARTA_FILES: usize = 64;
 
 /// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).

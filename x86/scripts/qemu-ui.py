@@ -2,7 +2,7 @@
 # Scrivania in QEMU (512 MB, disco Kintsugi build/kintsugi.img) guidata da tastiera.
 # Uso: qemu-ui.py <seriale.log> <passi...>, con i passi:
 #   wait:<testo> (una volta in più sulla seriale)  absent:<testo>  key:<qcode>[+qcode]  type:<testo>
-#   shot:<file.ppm>  sleep:<secondi>.   Esce con 1 al primo passo fallito.
+#   shot:<file.ppm>  sleep:<secondi>  rel:<dx>,<dy> (mouse PS/2, a pezzi piccoli)  click.   Esce con 1 al primo passo fallito.
 # QEMU_EXTRA = altri argomenti per QEMU (es. la rete).
 import json, os, socket, subprocess, sys, time
 X = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,6 +45,17 @@ for st in steps:
     elif op == "key": key(*arg.split("+"))
     elif op == "type":
         for c in arg: key(*IT.get(c, c).split("+"))
+    elif op == "rel":  # a pezzi piccoli: il PS/2 perde le raffiche
+        dx, dy = map(int, arg.split(","))
+        while dx or dy:
+            sx, sy = max(-20, min(20, dx)), max(-20, min(20, dy))
+            cmd("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", sx), ("y", sy)) if v])
+            time.sleep(0.08); dx -= sx; dy -= sy
+        time.sleep(0.5)
+    elif op == "click":
+        for down in (True, False):
+            cmd("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}]); time.sleep(0.2)
+        time.sleep(0.6)
     elif op == "shot": cmd("screendump", filename=arg)
     elif op == "sleep": time.sleep(float(arg))
     if not ok: break
