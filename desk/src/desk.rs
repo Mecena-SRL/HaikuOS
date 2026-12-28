@@ -1344,6 +1344,7 @@ impl Desk {
             AppKind::Kart => Box::new(apps::iso::Iso::with_file(21, None)),
             AppKind::Flipper => Box::new(apps::iso::Iso::with_file(23, None)),
             AppKind::Taverna => Box::new(apps::iso::Iso::with_file(24, None)),
+            AppKind::Impero => Box::new(apps::iso::Iso::with_file(25, None)),
             AppKind::Avventura => Box::new(apps::iso::Iso::with_file(22, None)),
             AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
@@ -7509,8 +7510,8 @@ impl Desk {
         n
     }
 
-    /// Una foto di casa nuova per volta: la miniatura, il numero del file e la voce da salvare.
-    pub fn miniatura_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+    /// Una foto di casa nuova per volta: la miniatura e la voce da salvare (`foto_casa::miniatura`).
+    pub fn miniatura_passo(&mut self) -> Option<(usize, u64, Vec<u8>, Vec<u8>)> {
         if self.fs.da_ridurre.is_empty() {
             return None;
         }
@@ -7518,7 +7519,7 @@ impl Desk {
         let r = crate::foto_casa::miniatura(&mut self.fs);
         self.thumbs.dimentica(id);
         self.invalidate();
-        r.or(Some((0, Vec::new())))
+        r.or(Some((0, 0, Vec::new(), Vec::new())))
     }
 
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
@@ -9425,6 +9426,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Ottone => "Salti, monete e bandiera",
         AppKind::Kart => "Corsa su tre circuiti",
         AppKind::Avventura => "Mappe e sfide tra creature",
+        AppKind::Impero => "Fai crescere la tua città",
         AppKind::Taverna => "Carte da taverna contro il computer",
         AppKind::Flipper => "Il tavolo con la leva e le palette",
         AppKind::About => "Versione e sistema",

@@ -54,13 +54,13 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 |---|---|---|
 | Firmware | `nvidia/falcon.rs` | un piccolo processore della scheda (SEC2, nei Maxwell il PMU) controlla le firme, li chiude in un pezzo di memoria che nessuno può più riscrivere, e carica i due che servono al motore di calcolo |
 | Ventola | `nvidia/rom.rs` | solo Maxwell: legge dalla ROM della scheda il programma che la comanda |
-| Suono dei monitor | `nvidia/sound.rs` | da Kepler a Pascal, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
+| Suono dei monitor | `nvidia/sound.rs` | da Kepler ad Ampere, anche le schede che non calcolano; HDMI e DisplayPort accesi dal firmware ([audio.md](audio.md), «Monitor e TV») |
 | Memoria | `nvidia/pages.rs` | tabelle a 4 livelli (2 nei Maxwell) nella memoria della scheda: da 4 GB la RAM, da 16 GB la memoria della scheda |
 | Accensione, motore, coda | `nvidia/chip.rs`, crate `nvgr` | registri di fabbrica dagli elenchi di NVIDIA, unità spente lette dalla scheda, lo stato da cui parte un programma |
 | Comandi | `nvidia.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 
 - **Prima guardare, poi toccare.** Nome, memoria libera, firmware, elenco dei motori: se qualcosa non torna il driver rinuncia senza aver scritto niente, e resta lo schermo del firmware.
-- **Otto chip, un driver.** Da uno all'altro cambiano quali firmware servono (`CHIPS`) e le misure del motore (`nvgr::topo::Chip`). GP107 e GP108, prima di ricevere i programmi firmati, vogliono il motore spento per 50 ms, se no poi può non rispondere: lo dice Linux.
+- **Otto chip, un driver.** Da uno all'altro cambiano i firmware, una cartella per chip, e le misure del motore (`CHIPS`, `nvgr::topo::Chip`). GP107 e GP108, prima di ricevere i programmi firmati, vogliono il motore spento per 50 ms, se no poi può non rispondere: lo dice Linux.
 - **Maxwell e la ventola.** Il PMU, che all'accensione comanda la ventola, è anche l'unico che sa controllare le firme. Il driver lo prende in prestito, ogni volta che il motore parte, e subito dopo gli rimette il suo programma, letto dalla ROM (Linux non lo fa). Se nella ROM non lo trova, la ventola resta com'è e una riga `[nvidia]` lo dice.
 - **Maxwell e la memoria.** La scheda la dice a pezzi. Si usa solo quella che tutte le cache servono alla pari: in una GTX 970, 3,5 GB su 4.
 - **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato.
@@ -93,15 +93,15 @@ Questo dice che il driver fa ciò che fa Linux, non che la scheda sia d'accordo.
 
 ## 5. Firmware
 
-Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, 66 file, circa 400 KB, presi da linux-firmware (commit `69bc1ab24120`) e non modificati, uno solo di quelli uguali; il kernel ne controlla misura e impronta (`fwbox.rs`).
+Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, un archivio compresso per generazione, 80 KB in tutto, presi da linux-firmware e non modificati ([SOURCE.md](../firmware/nvidia/SOURCE.md)); il kernel ne controlla misura e impronta (`fwbox.rs`).
 
-| Per chi | File |
+| Per chi | File di ogni chip |
 |---|---|
-| Chi controlla le firme (ACR, su SEC2; nei Maxwell sul PMU, e con chi riapre la memoria chiusa) | `gp102/acr/{bl,ucode_load}.bin`, `{gm200,gm206}/acr/*.bin` |
-| SEC2 | `gp102/sec2/{desc,image,sig}-1.bin` |
-| Motore di calcolo (FECS e GPCCS) | `{gm200,gp107}/gr/*_bl.bin` chi li avvia, `{gm200,gp102,gp104,gp107,gp108}/gr/*_inst.bin` i programmi, `*/gr/*_{data,sig}.bin` dati e firme, ogni chip le sue |
-| Registri e stato di partenza | `{gm200,gp102,gp107}/gr/sw_*.bin` |
-| Memoria chiusa all'accensione (NVDEC) | `gp102/nvdec/scrubber.bin` |
+| Chi controlla le firme (ACR, su SEC2; nei Maxwell sul PMU, e con chi riapre la memoria chiusa) | `acr/*.bin` |
+| SEC2 | `sec2/{desc,image,sig}.bin` |
+| Motore di calcolo (FECS e GPCCS) | `gr/{fecs,gpccs}_bl.bin` chi li avvia, `_inst` i programmi, `_data` e `_sig` dati e firme |
+| Registri e stato di partenza | `gr/sw_*.bin` |
+| Memoria chiusa all'accensione (NVDEC) | `nvdec/scrubber.bin` |
 
 Licenza `LICENCE.nvidia`, sempre accanto ai file: si possono dare insieme a un sistema con licenza libera (HaikuOS è MIT o Apache 2.0), non modificati; vieta di tradurli e di guardarci dentro. Il programma della ventola non è fra questi: il driver lo prende dalla ROM della scheda in cui gira, e lo rimette dov'era.
 

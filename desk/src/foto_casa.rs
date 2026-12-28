@@ -1,5 +1,6 @@
 //! Foto che restano sul disco di casa (docs/foto.md §7): in memoria solo la miniatura in JPEG, i pixel veri si
-//! leggono quando servono grandi. Il file delle miniature (nella casa cifrata) fa riaprire senza rileggere le foto.
+//! leggono quando servono grandi. Il file delle miniature (nella casa cifrata) fa riaprire senza rileggere le foto:
+//! di quelle salvate in memoria sta solo il posto, e il JPEG si legge quando la miniatura si disegna.
 use crate::fs::{Fs, Id, Kind};
 use crate::importa::{self, PhotoMeta};
 use crate::paint::Bitmap;
@@ -15,6 +16,19 @@ pub const IN_CASA: u32 = u32::MAX;
 const MINI: i32 = 320;
 const SOGLIA: i32 = 400;
 
+/// Dove sta la miniatura di una foto: appena fatta in memoria, poi nel file (posizione e lunghezza).
+pub enum Mini {
+    Qui(Vec<u8>),
+    La(u64, u32),
+}
+
+fn jpeg_mini(fs: &Fs, id: Id) -> Option<Cow<'_, [u8]>> {
+    match fs.mini.get(&id)? {
+        Mini::Qui(v) => Some(Cow::Borrowed(v)),
+        &Mini::La(at, n) => fs.mini_leggi?(at, n).map(Cow::Owned),
+    }
+}
+
 /// I pixel della foto `id` (con quel `cap`) per un disegno di lato lungo `lato`.
 pub fn pixel(fs: &Fs, id: Id, cap: u32, lato: i32) -> Option<Cow<'_, Bitmap>> {
     if cap != IN_CASA {
@@ -23,7 +37,7 @@ pub fn pixel(fs: &Fs, id: Id, cap: u32, lato: i32) -> Option<Cow<'_, Bitmap>> {
     let grande = (lato > SOGLIA).then(|| fs.dal_disco(id)?.ok()).flatten().and_then(|d| importa::apri(&d).ok());
     let b = match grande {
         Some((b, _)) => importa::entro(b, importa::MAX_SIDE),
-        None => importa::bitmap(image::decode(fs.mini.get(&id)?).ok()?),
+        None => importa::bitmap(image::decode(&jpeg_mini(fs, id)?).ok()?),
     };
     Some(Cow::Owned(b))
 }
@@ -42,11 +56,11 @@ pub fn nuova(fs: &mut Fs, dir: Id, name: &str, testa: &[u8], handle: u64, size: 
     true
 }
 
-/// Come `nuova`, da quanto salvato l'altra volta: non si legge la foto.
-pub fn salvata(fs: &mut Fs, dir: Id, name: &str, voce: &[u8], handle: u64, size: u64) -> bool {
-    let Some((wh, m, mini)) = leggi(voce) else { return false };
+/// Come `nuova`, da quanto salvato l'altra volta (la `riga` dei dati e il posto del JPEG): non si legge la foto.
+pub fn salvata(fs: &mut Fs, dir: Id, name: &str, riga: &[u8], (at, n): (u64, u32), handle: u64, size: u64) -> bool {
+    let Some((wh, m)) = leggi(riga) else { return false };
     let id = metti(fs, dir, name, wh, m, handle, size);
-    fs.mini.insert(id, mini.into());
+    fs.mini.insert(id, Mini::La(at, n));
     true
 }
 
@@ -58,25 +72,32 @@ fn metti(fs: &mut Fs, dir: Id, name: &str, (w, h): (u32, u32), m: PhotoMeta, han
     id
 }
 
-/// La miniatura di una foto nuova: il suo numero sul disco e la voce da salvare.
-pub fn miniatura(fs: &mut Fs) -> Option<(u64, Vec<u8>)> {
+/// La miniatura di una foto nuova: la foto, il suo numero sul disco, la riga dei dati e il JPEG, da salvare.
+pub fn miniatura(fs: &mut Fs) -> Option<(Id, u64, Vec<u8>, Vec<u8>)> {
     let id = fs.da_ridurre.pop()?;
     let Kind::Image { w, h, .. } = fs.get(id)?.kind else { return None };
     let (b, _) = importa::apri(&fs.dal_disco(id)?.ok()?).ok()?;
     let b = importa::entro(b, MINI);
     let mini = image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, image::Format::Jpeg, 75).ok()?;
-    let voce = scrivi((w, h), fs.meta.get(&id)?, &mini);
-    fs.mini.insert(id, mini);
-    Some((fs.numero(id)?, voce))
+    let riga = scrivi((w, h), fs.meta.get(&id)?);
+    fs.mini.insert(id, Mini::Qui(mini.clone()));
+    Some((id, fs.numero(id)?, riga, mini))
 }
 
-/// Una riga di testo coi dati dello scatto (campi separati da tabulazioni, vuoti se mancano) e poi il JPEG.
-fn scrivi((w, h): (u32, u32), m: &PhotoMeta, mini: &[u8]) -> Vec<u8> {
+/// La miniatura di `id` è nel file: la copia in memoria non serve più.
+pub fn scritta(fs: &mut Fs, id: Id, at: u64, n: u32) {
+    if let Some(m) = fs.mini.get_mut(&id).filter(|_| fs.mini_leggi.is_some()) {
+        *m = Mini::La(at, n);
+    }
+}
+
+/// Una riga di testo coi dati dello scatto, campi separati da tabulazioni, vuoti se mancano.
+fn scrivi((w, h): (u32, u32), m: &PhotoMeta) -> Vec<u8> {
     let due = |v: Option<(u32, u32)>| v.map(|(a, b)| format!("{a} {b}")).unwrap_or_default();
     let pulito = |s: &str| s.replace(['\t', '\n'], " ");
     let shot = m.shot.map(|(y, mo, d, h, mi)| format!("{y} {mo} {d} {h} {mi}")).unwrap_or_default();
-    let mut out = format!(
-        "{w} {h}\t{}\t{}\t{shot}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+    format!(
+        "{w} {h}\t{}\t{}\t{shot}\t{}\t{}\t{}\t{}\t{}\t{}",
         pulito(&m.make),
         pulito(&m.model),
         due(m.exposure),
@@ -86,9 +107,7 @@ fn scrivi((w, h): (u32, u32), m: &PhotoMeta, mini: &[u8]) -> Vec<u8> {
         m.gps.map(|(a, b)| format!("{a} {b}")).unwrap_or_default(),
         m.alt.map(|v| format!("{v}")).unwrap_or_default(),
     )
-    .into_bytes();
-    out.extend_from_slice(mini);
-    out
+    .into_bytes()
 }
 
 fn numeri<T: core::str::FromStr + Copy + Default, const N: usize>(s: &str) -> Option<[T; N]> {
@@ -100,9 +119,8 @@ fn numeri<T: core::str::FromStr + Copy + Default, const N: usize>(s: &str) -> Op
     Some(v)
 }
 
-fn leggi(voce: &[u8]) -> Option<((u32, u32), PhotoMeta, &[u8])> {
-    let n = voce.iter().position(|&c| c == b'\n')?;
-    let f: Vec<&str> = core::str::from_utf8(&voce[..n]).ok()?.split('\t').collect();
+fn leggi(riga: &[u8]) -> Option<((u32, u32), PhotoMeta)> {
+    let f: Vec<&str> = core::str::from_utf8(riga).ok()?.split('\t').collect();
     let [wh, make, model, shot, exp, fnum, focal, iso, gps, alt] = f[..] else { return None };
     let [w, h] = numeri::<u32, 2>(wh)?;
     let due = |s| numeri::<u32, 2>(s).map(|[a, b]| (a, b));
@@ -118,19 +136,22 @@ fn leggi(voce: &[u8]) -> Option<((u32, u32), PhotoMeta, &[u8])> {
         alt: alt.parse().ok(),
         faces: None,
     };
-    Some(((w, h), m, &voce[n + 1..]))
+    Some(((w, h), m))
 }
 
-/// Il file delle miniature è una fila di voci aggiunte in fondo: [u32 lunghezza nome][nome][u32 lunghezza][voce].
-pub fn accoda(out: &mut Vec<u8>, nome: &str, voce: &[u8]) {
-    for p in [nome.as_bytes(), voce] {
+/// Le miniature stanno in due file: i JPEG in fila, e un indice piccolo che all'accesso si legge tutto. L'indice è una
+/// fila di voci aggiunte in fondo: [u32 lunghezza nome][nome][u32 lunghezza][voce], con voce = riga, a capo, «posto lunghezza».
+pub fn accoda(out: &mut Vec<u8>, nome: &str, riga: &[u8], (at, n): (u64, u32)) {
+    let mut voce = riga.to_vec();
+    voce.extend_from_slice(format!("\n{at} {n}").as_bytes());
+    for p in [nome.as_bytes(), &voce] {
         out.extend_from_slice(&(p.len() as u32).to_le_bytes());
         out.extend_from_slice(p);
     }
 }
 
-/// Le voci per nome (l'ultima vince); una coda scritta a metà si ignora.
-pub fn indice(mut d: &[u8]) -> BTreeMap<&[u8], &[u8]> {
+/// Le voci dell'indice per nome (l'ultima vince): riga e posto del JPEG. Una coda scritta a metà si ignora.
+pub fn indice(mut d: &[u8]) -> BTreeMap<&[u8], (&[u8], (u64, u32))> {
     fn pezzo<'a>(d: &mut &'a [u8]) -> Option<&'a [u8]> {
         let n = u32::from_le_bytes(d.get(..4)?.try_into().ok()?) as usize;
         let p = d.get(4..4usize.checked_add(n)?)?;
@@ -139,7 +160,11 @@ pub fn indice(mut d: &[u8]) -> BTreeMap<&[u8], &[u8]> {
     }
     let mut m = BTreeMap::new();
     while let (Some(k), Some(v)) = (pezzo(&mut d), pezzo(&mut d)) {
-        m.insert(k, v);
+        let Some(c) = v.iter().position(|&c| c == b'\n') else { continue };
+        let Some(posto) = core::str::from_utf8(&v[c + 1..]).ok().and_then(|s| s.split_once(' ')) else { continue };
+        if let (Ok(at), Ok(n)) = (posto.0.parse(), posto.1.parse()) {
+            m.insert(k, (&v[..c], (at, n)));
+        }
     }
     m
 }
@@ -150,6 +175,7 @@ mod tests {
 
     #[test]
     fn riapre_senza_rileggere() {
+        static FILE: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
         let mut fs = Fs::new();
         fs.fetch = Some(|_| {
             let px = alloc::vec![0xFF33_6699u32; 1200 * 800];
@@ -158,14 +184,17 @@ mod tests {
         let testa = fs.fetch.unwrap()(0).unwrap();
         let dir = fs.pictures;
         assert!(nuova(&mut fs, dir, "a.jpg", &testa, 1, 9));
-        let (h, voce) = miniatura(&mut fs).unwrap();
-        assert!(h == 1 && voce.len() < 20_000);
-        let mut file = Vec::new();
-        accoda(&mut file, "9 a.jpg", &voce);
-        file.extend_from_slice(&[5, 0, 0, 0, 1]);
+        let (_, h, riga, mini) = miniatura(&mut fs).unwrap();
+        assert!(h == 1 && mini.len() < 20_000);
+        *FILE.lock().unwrap() = mini.clone();
+        let mut ix = Vec::new();
+        accoda(&mut ix, "9 a.jpg", &riga, (0, mini.len() as u32));
+        ix.extend_from_slice(&[5, 0, 0, 0, 1]);
         let mut fs2 = Fs::new();
+        fs2.mini_leggi = Some(|at, n| FILE.lock().unwrap().get(at as usize..at as usize + n as usize).map(Vec::from));
         let dir = fs2.pictures;
-        assert!(salvata(&mut fs2, dir, "a.jpg", indice(&file)[&b"9 a.jpg"[..]], 2, 9));
+        let (riga, posto) = indice(&ix)[&b"9 a.jpg"[..]];
+        assert!(salvata(&mut fs2, dir, "a.jpg", riga, posto, 2, 9));
         let id = fs2.lookup(dir, "a.jpg").unwrap();
         assert_eq!(pixel(&fs2, id, IN_CASA, 200).unwrap().w, 320);
         // Grande e senza disco: resta la miniatura.

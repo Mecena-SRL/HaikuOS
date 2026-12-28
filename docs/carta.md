@@ -18,7 +18,7 @@ Confronto con LibreOffice Writer, Word e Pages (28/12/2026). Codice: `apps/carta
 
 ## Limiti di quel che c'è
 - Intestazione e piè: una riga, uguale su tutte le pagine.
-- Caratteri: un file Word con altri caratteri usa il più simile dei tre. Un carattere installato resta nel documento di Carta e nel PDF, ma esportando in Word o Writer torna quello normale.
+- Caratteri: un file Word con altri caratteri usa il più simile dei tre. Un carattere installato resta nel documento di Carta, nel PDF e nei file Word e Writer.
 - Il grafico si ridisegna quando il cursore esce dalla tabella. In Word e Writer arriva come immagine.
 - Note: testo semplice di una riga o più, senza grassetto. Collegamenti: si aprono dal menu.
 - Le immagini stanno nella riga, il testo non ci gira intorno. Circa venti foto per documento (4 MB).
