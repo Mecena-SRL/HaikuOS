@@ -16,7 +16,7 @@ mod pila;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_pdf::{Char, Doc, Error, Heading, Link};
+use haiku_pdf::{Char, Doc, Error, Field, Heading, Kind, Link};
 use kit::*;
 
 const K_SYS: u32 = 0x8000_0000;
@@ -35,6 +35,12 @@ const M_COPY: u32 = 36;
 const M_FIND: u32 = 37;
 const M_MARK: u32 = 38;
 const M_UNDO: u32 = 39;
+const M_TEXT: u32 = 40;
+const M_SIGN: u32 = 41;
+const M_NEWSIGN: u32 = 42;
+/// Il riquadro dove si disegna la firma, e quanto è grande quella posata (in punti del PDF).
+const PAD: (i32, i32) = (360, 140);
+const SIGN: (f32, f32) = (130.0, 50.0);
 const K_F9: u32 = K_UP + 16 + 8;
 const PIXELS: [u8; 12] = [18, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// Larghezza del pannello laterale e spazio fra le pagine, in punti.
@@ -55,6 +61,26 @@ struct Out {
 static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
+
+/// Tratti a mano, coi punti in [0, 1] del riquadro.
+type Strokes = Vec<Vec<(f32, f32)>>;
+
+/// Quel che si sta scrivendo sulla pagina: un campo del modulo, o un testo nuovo.
+struct Typing {
+    page: usize,
+    r: [f32; 4],
+    field: Option<u32>,
+    text: String,
+}
+
+/// Cosa fa il prossimo clic sulla pagina.
+#[derive(Default, PartialEq)]
+enum Tool {
+    #[default]
+    Read,
+    Text,
+    Sign,
+}
 
 /// Un pezzo di pagina già disegnato: pagina, scala, origine e misure in pixel.
 struct Tile {
@@ -108,6 +134,13 @@ struct App {
     undo: Vec<usize>,
     /// Frase sull'ultima cosa non riuscita.
     note: &'static str,
+    edit: Option<Typing>,
+    tool: Tool,
+    /// I campi delle pagine guardate.
+    fields: BTreeMap<usize, Vec<Field>>,
+    /// Il riquadro della firma è aperto, con quel che ci si è disegnato.
+    pad: Option<Strokes>,
+    sign: Strokes,
 }
 
 /// I riquadri di una fila di lettere, uno per riga.
@@ -254,23 +287,120 @@ impl App {
         let i = self.letters(p);
         let c = &self.letters[i].2;
         let rects = runs(&c[a.min(b).min(c.len())..(a.max(b) + 1).min(c.len())]);
-        let Some(d) = self.doc.as_ref() else { return };
+        let Some(tail) = self.doc.as_ref().map(|d| d.highlight(p, &rects)) else { return };
+        if self.apply(out, tail) {
+            self.sel = None;
+        }
+    }
+
+    /// Scrive in coda la modifica `tail` e riapre.
+    fn apply(&mut self, out: &mut Out, tail: Option<Vec<u8>>) -> bool {
+        let Some(d) = self.doc.as_ref() else { return false };
         let old = d.data().len();
-        let Some(tail) = d.highlight(p, &rects) else {
+        let Some(tail) = tail else {
             self.note = "Questo PDF protetto non si può modificare.";
-            return;
+            return false;
         };
         let mut data = Vec::new();
         if data.try_reserve_exact(old + tail.len()).is_err() {
-            return;
+            return false;
         }
         data.extend_from_slice(d.data());
         data.extend_from_slice(&tail);
-        if self.write(out, old, &tail) {
+        let done = self.write(out, old, &tail);
+        if done {
             self.undo.push(old);
-            self.sel = None;
             self.reload(data);
         }
+        done
+    }
+
+    /// Finito di scrivere sulla pagina.
+    fn commit(&mut self, out: &mut Out) {
+        let Some(e) = self.edit.take() else { return };
+        let Some(d) = self.doc.as_ref() else { return };
+        let tail = match e.field {
+            Some(id) if d.fields(e.page).iter().any(|f| f.id == id && f.value != e.text) => d.set_field(e.page, id, &e.text),
+            None if !e.text.trim().is_empty() => d.add_text(e.page, (e.r[0], e.r[1]), &e.text, 12.0),
+            _ => return,
+        };
+        self.apply(out, tail);
+    }
+
+    fn fields(&mut self, p: usize) -> &[Field] {
+        let d = &self.doc;
+        self.fields.entry(p).or_insert_with(|| d.as_ref().map(|d| d.fields(p)).unwrap_or_default())
+    }
+
+    /// Il campo dopo quello scritto, nella stessa pagina (Tab).
+    fn next_field(&mut self, out: &mut Out) {
+        let Some((page, Some(id))) = self.edit.as_ref().map(|e| (e.page, e.field)) else { return };
+        self.commit(out);
+        let f: Vec<Field> = self.fields(page).iter().filter(|f| f.kind == Kind::Text).cloned().collect();
+        let at = f.iter().position(|f| f.id == id).map_or(0, |i| (i + 1) % f.len());
+        self.edit = f.get(at).map(|f| Typing { page, r: f.r, field: Some(f.id), text: f.value.clone() });
+    }
+
+    /// La firma tenuta nella cartella dell'app: per ogni tratto quanti punti (u16) e i punti (u8, u8).
+    fn load_sign(&mut self, out: &mut Out) {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(1, 0, b"firma", 0, &[], &mut out.reply);
+        let Some(n) = d.file_wait(&mut out.reply) else { return };
+        let mut b = &d.b[..n];
+        while b.len() >= 2 {
+            let k = u16::from_le_bytes([b[0], b[1]]) as usize;
+            let Some(points) = b.get(2..2 + k * 2) else { break };
+            self.sign.push(points.chunks(2).map(|p| (p[0] as f32 / 255.0, p[1] as f32 / 255.0)).collect());
+            b = &b[2 + k * 2..];
+        }
+    }
+
+    fn keep_sign(&mut self, out: &mut Out) {
+        let Some(pad) = self.pad.take() else { return };
+        if pad.is_empty() {
+            return;
+        }
+        self.sign = pad;
+        let mut bytes = Vec::new();
+        for s in &self.sign {
+            // Quanto sta in una richiesta.
+            let k = s.len().min((3900usize.saturating_sub(bytes.len() + 2)) / 2);
+            bytes.extend_from_slice(&(k as u16).to_le_bytes());
+            bytes.extend(s[..k].iter().flat_map(|p| [(p.0 * 255.0) as u8, (p.1 * 255.0) as u8]));
+        }
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req16(2, 0, b"firma", 0, &bytes, &mut out.reply);
+        d.file_wait(&mut out.reply);
+        self.tool = Tool::Sign;
+    }
+
+    /// Dove sta il riquadro della firma nella finestra.
+    fn pad_at(&self) -> (i32, i32) {
+        ((self.area.0 - PAD.0) / 2, (self.area.1 - PAD.1) / 2)
+    }
+
+    fn start(&mut self, tool: Tool) {
+        self.sel = None;
+        self.tool = if self.tool == tool { Tool::Read } else { tool };
+        if self.tool == Tool::Sign && self.sign.is_empty() {
+            (self.tool, self.pad) = (Tool::Read, Some(Vec::new()));
+        }
+    }
+
+    /// Tasti mentre si scrive sulla pagina; falso se non lo riguardano.
+    fn type_key(&mut self, out: &mut Out, c: u32) -> bool {
+        let Some(e) = &mut self.edit else { return false };
+        match c {
+            K_ENTER => self.commit(out),
+            K_ESC => self.edit = None,
+            8 => {
+                e.text.pop();
+            }
+            9 => self.next_field(out),
+            32..=0x10_FFFF if e.text.len() < 500 => e.text.extend(char::from_u32(c)),
+            _ => return false,
+        }
+        true
     }
 
     fn undo(&mut self, out: &mut Out) {
@@ -305,6 +435,7 @@ impl App {
         self.doc = Doc::open(data, &self.password).ok();
         self.tiles.clear();
         self.thumbs.clear();
+        self.fields.clear();
         self.note = "";
     }
 
@@ -415,6 +546,18 @@ impl App {
             }
             return;
         }
+        if self.pad.is_some() {
+            match c {
+                K_ENTER => self.keep_sign(out),
+                K_ESC => self.pad = None,
+                8 => self.pad = Some(Vec::new()),
+                _ => {}
+            }
+            return;
+        }
+        if !ctrl && k & K_MENU == 0 && self.type_key(out, c) {
+            return;
+        }
         if self.typing && !ctrl && k & K_MENU == 0 {
             match c {
                 K_ENTER => return self.step_hit(if shift { -1 } else { 1 }),
@@ -445,6 +588,12 @@ impl App {
             122 if ctrl => self.undo(out),
             _ if c == K_MENU | M_MARK => self.highlight(out),
             _ if c == K_MENU | M_UNDO => self.undo(out),
+            116 if ctrl => self.start(Tool::Text),
+            109 if ctrl => self.start(Tool::Sign),
+            _ if c == K_MENU | M_TEXT => self.start(Tool::Text),
+            _ if c == K_MENU | M_SIGN => self.start(Tool::Sign),
+            _ if c == K_MENU | M_NEWSIGN => (self.pad, self.tool) = (Some(Vec::new()), Tool::Read),
+            K_ESC if self.tool != Tool::Read => self.tool = Tool::Read,
             99 if ctrl => self.copy(out),
             97 if ctrl => {
                 let i = self.letters(at);
@@ -485,9 +634,23 @@ impl App {
         self.layout();
     }
 
-    fn click(&mut self, x: i32, y: i32, extend: bool) {
+    fn click(&mut self, out: &mut Out, x: i32, y: i32, extend: bool) {
         self.note = "";
         if self.ask || self.doc.is_none() {
+            return;
+        }
+        if self.pad.is_some() {
+            // Il dito giù comincia un tratto, trascinando (clic con Maiusc) si allunga.
+            let (px, py) = self.pad_at();
+            let at = (((x - px) as f32 / PAD.0 as f32).clamp(0.0, 1.0), ((y - py) as f32 / PAD.1 as f32).clamp(0.0, 1.0));
+            let inside = x >= px && x < px + PAD.0 && y >= py && y < py + PAD.1;
+            if let Some(pad) = &mut self.pad {
+                match pad.last_mut() {
+                    Some(s) if extend => s.push(at),
+                    _ if inside => pad.push(alloc::vec![at]),
+                    _ => self.keep_sign(out),
+                }
+            }
             return;
         }
         if x < self.side_w() {
@@ -507,6 +670,12 @@ impl App {
             }
             return;
         }
+        if !extend {
+            self.commit(out);
+            if self.page_click(out, x, y) {
+                return;
+            }
+        }
         let Some((p, i, inside)) = self.pick(x, y) else { return };
         if extend {
             if let Some(s) = self.sel.as_mut().filter(|s| s.0 == p) {
@@ -522,6 +691,37 @@ impl App {
             // Un clic a vuoto lascia la scelta; sul testo ne comincia una nuova.
             _ => self.sel = inside.then_some((p, i, i)),
         }
+    }
+
+    /// Strumenti e campi sotto il clic; vero se se ne è occupato uno di loro.
+    fn page_click(&mut self, out: &mut Out, x: i32, y: i32) -> bool {
+        let Some(page) = self.visible().find(|&p| {
+            let r = self.place(p);
+            x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+        }) else {
+            return false;
+        };
+        let r = self.place(page);
+        let (px, py) = ((x - r.0) as f32 / self.scale, (y - r.1) as f32 / self.scale);
+        match core::mem::take(&mut self.tool) {
+            Tool::Text => self.edit = Some(Typing { page, r: [px, py - 8.0, px + 160.0, py + 8.0], field: None, text: String::new() }),
+            Tool::Sign => {
+                let at = [px - SIGN.0 / 2.0, py - SIGN.1 / 2.0, px + SIGN.0 / 2.0, py + SIGN.1 / 2.0];
+                let tail = self.doc.as_ref().and_then(|d| d.add_ink(page, at, &self.sign));
+                self.apply(out, tail);
+            }
+            Tool::Read => {
+                let Some(f) = self.fields(page).iter().find(|f| px >= f.r[0] && px <= f.r[2] && py >= f.r[1] && py <= f.r[3]).cloned() else { return false };
+                if f.kind == Kind::Text {
+                    self.edit = Some(Typing { page, r: f.r, field: Some(f.id), text: f.value });
+                } else {
+                    let tail = self.doc.as_ref().and_then(|d| d.set_field(page, f.id, ""));
+                    self.apply(out, tail);
+                }
+            }
+        }
+        self.sel = None;
+        true
     }
 
     fn thumb_h(&self, p: usize) -> i32 {
@@ -568,9 +768,41 @@ impl App {
             let t = &self.tiles[i];
             blit(px, (w, h), side, &t.px, t.size, (x + t.at.0, y + t.at.1));
         }
-        if side == 0 || self.side != 1 {
-            return;
+        if side != 0 && self.side == 1 {
+            self.compose_thumbs(px);
         }
+        if let Some(pad) = &self.pad {
+            let (x0, y0) = self.pad_at();
+            let mut dot = |x: i32, y: i32, c: u32| {
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    px[(y * w + x) as usize] = c;
+                }
+            };
+            for y in 0..PAD.1 {
+                for x in 0..PAD.0 {
+                    let edge = x < 1 || y < 1 || x > PAD.0 - 2 || y > PAD.1 - 2;
+                    dot(x0 + x, y0 + y, if edge || (y == PAD.1 - 34 && x > 30 && x < PAD.0 - 30) { 0xFF99_9999 } else { 0xFFFF_FFFF });
+                }
+            }
+            for s in pad {
+                let at = |p: (f32, f32)| (p.0 * PAD.0 as f32, p.1 * PAD.1 as f32);
+                for k in 0..s.len() {
+                    let (a, b) = (at(s[k]), at(s[(k + 1).min(s.len() - 1)]));
+                    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) as i32).max(1);
+                    for i in 0..=n {
+                        let t = i as f32 / n as f32;
+                        let (x, y) = (x0 + (a.0 + (b.0 - a.0) * t) as i32, y0 + (a.1 + (b.1 - a.1) * t) as i32);
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            dot(x + dx, y + dy, 0xFF10_1C50);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn compose_thumbs(&mut self, px: &mut [u32]) {
+        let (w, h) = self.area;
         let mut y = 8 - self.side_off;
         for p in 0..self.pages() {
             let th = self.thumb_h(p);
@@ -619,6 +851,7 @@ fn load(a: &mut App, out: &mut Out, h: u16) {
     if let Some(n) = d.file_wait(&mut out.reply) {
         a.name = String::from_utf8_lossy(&d.b[..n]).into_owned();
     }
+    a.load_sign(out);
     // Prima a mani vuote, per sapere quanto è grande.
     let mut read = |a: &mut App, into: &mut [u8]| -> Option<usize> {
         let mut req = [0u8; 12];
@@ -695,10 +928,53 @@ fn paint(d: &mut Cmds, a: &mut App) {
         let (p, x, y) = a.hits[k];
         mark(d, a, p, x as usize, y as usize, if k == a.hit { 14 } else { 13 });
     }
+    overlays(d, a);
     side_panel(d, a, h);
+    let hint = match a.tool {
+        _ if a.pad.is_some() => "Disegna la firma, poi Invio",
+        Tool::Text => "Clicca dove scrivere",
+        Tool::Sign => "Clicca dove firmare",
+        Tool::Read => "",
+    };
+    if !hint.is_empty() {
+        d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 260, 32, 6, T_FIELD);
+        d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 260, 0, T_TEXT, false, hint.as_bytes());
+    }
     if !a.note.is_empty() {
         d.rect(a.side_w() as u16 + 8, h.saturating_sub(40), 340, 32, 6, T_FIELD);
         d.text(a.side_w() as u16 + 8, h.saturating_sub(32), 340, 0, T_RED, false, a.note.as_bytes());
+    }
+}
+
+/// I campi da riempire, tinti, e quello che si sta scrivendo.
+fn overlays(d: &mut Cmds, a: &mut App) {
+    if a.pad.is_some() {
+        return;
+    }
+    let (w, h, side, s) = (a.area.0, a.area.1, a.side_w(), a.scale);
+    let place = |a: &App, p: usize, r: [f32; 4]| {
+        let (x, y, ..) = a.place(p);
+        let (x0, y0) = (x + (r[0] * s) as i32, y + (r[1] * s) as i32);
+        let (x1, y1) = (x + (r[2] * s) as i32, y + (r[3] * s) as i32);
+        (x0 >= side && y0 >= 0 && x1 <= w && y1 <= h && x1 > x0 && y1 > y0).then(|| (x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16))
+    };
+    for p in a.visible() {
+        a.fields(p);
+        for f in a.fields.get(&p).into_iter().flatten().take(100) {
+            if let Some((x, y, w, h)) = place(a, p, f.r) {
+                d.rect(x, y, w, h, 2, 14);
+            }
+        }
+    }
+    let Some(e) = &a.edit else { return };
+    let mut text = e.text.clone();
+    text.push('|');
+    let width = (text.chars().count() as f32 * 7.0 + 12.0) / s;
+    let r = if e.field.is_some() { e.r } else { [e.r[0], e.r[1], e.r[0] + width.max(e.r[2] - e.r[0]), e.r[3]] };
+    if let Some((x, y, w, h)) = place(a, e.page, r) {
+        let h = h.max(22);
+        d.rect(x, y, w, h, 3, T_FIELD);
+        d.text_st(x + 4, y + h.saturating_sub(18) / 2, w.saturating_sub(8), 0, T_TEXT, 4 | 8, text.as_bytes());
     }
 }
 
@@ -753,9 +1029,15 @@ fn declare(d: &mut Cmds, a: &App) {
     d.sep();
     d.item(M_MARK as u16, a.sel.is_none() as u8, b"Ctrl H", b"Evidenzia");
     d.item(M_UNDO as u16, a.undo.is_empty() as u8, b"Ctrl Z", b"Annulla");
+    let on = |t: Tool| if a.tool == t { 2 } else { 0 };
+    d.item(M_TEXT as u16, on(Tool::Text), b"Ctrl T", b"Aggiungi testo");
+    d.item(M_SIGN as u16, on(Tool::Sign), b"Ctrl M", b"Firma");
+    d.item(M_NEWSIGN as u16, 0, b"", b"Nuova firma");
     if a.doc.is_some() {
-        // Il segno 11 dei verbi è la matita.
+        // Segni dei verbi: 11 la matita, 12 + k il segno k del sistema (41 «Testo», 15 la persona).
         d.verb(M_MARK as u16, a.sel.is_none() as u8, 11, b"Ctrl H", b"Evidenzia");
+        d.verb(M_TEXT as u16, on(Tool::Text), 53, b"Ctrl T", b"Aggiungi testo");
+        d.verb(M_SIGN as u16, on(Tool::Sign), 27, b"Ctrl M", b"Firma");
     }
     d.page(a.name.as_bytes());
     if a.doc.is_none() {
@@ -823,7 +1105,7 @@ extern "C" fn vai() -> ! {
             continue;
         };
         if k & CLICK != 0 && k & K_SYS == 0 {
-            a.click(((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
+            a.click(out, ((k >> 12) & 0xFFF) as i32, (k & 0xFFF) as i32, k & K_SHIFT != 0);
         } else {
             a.key(out, k);
         }

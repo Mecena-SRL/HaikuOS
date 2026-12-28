@@ -669,3 +669,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
 - PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
 - 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
+- 28/12 Anteprima: moduli, testo e firma nei PDF (`apps/pdfcore/src/edit.rs`, `apps/pagine`).
