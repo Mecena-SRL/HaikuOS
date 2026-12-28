@@ -7,8 +7,8 @@
 
 - **58 famiglie, 469 chip Intel HDA e 290 schede PCI**, dal 1981 a oggi, più USB, FireWire, telefoni e schede ARM. HaikuOS ne dice il nome all'avvio e in Informazioni; se manca il driver lo scrive nel registro.
 - **Il suono è molto più regolare delle GPU.** Tre standard coprono quasi tutto ciò che si compra: Intel HDA dentro i PC, USB Audio fuori, USB MIDI per gli strumenti. Un driver ciascuno, non uno per modello.
-- **Fatto:** Intel HDA, AC97, virtio-sound sui PC e su ARM64, USB Audio 1 e 2, USB MIDI, Mac col T2 ([audio-t2.md](audio-t2.md)) e di prima ([audio-mac.md](audio-mac.md)). Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
-- **Adesso:** le altre schede su ARM64 (USB, e Intel HDA delle macchine virtuali), che vogliono prima il PCI; Nexus 7.
+- **Fatto:** Intel HDA e virtio-sound sui PC e su ARM64, AC97, USB Audio 1 e 2, USB MIDI, Mac col T2 ([audio-t2.md](audio-t2.md)) e di prima ([audio-mac.md](audio-mac.md)). Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
+- **Adesso:** le schede USB su ARM64, Nexus 7.
 - **La parte difficile è nei portatili nuovi:** dal 2020 i microfoni e a volte gli altoparlanti passano da un processore audio (Intel, AMD) col firmware firmato, o da amplificatori che vogliono la taratura di fabbrica.
 - **Decompilare non serve.** Ogni famiglia con un pubblico vero ha un driver aperto da cui prendere i fatti.
 
