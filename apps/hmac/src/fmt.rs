@@ -10,6 +10,10 @@ use alloc::vec::Vec;
 #[repr(C)]
 pub struct List { gp: u32, fp: u32, over: *const u8, regs: *const u8 }
 pub type Va = *mut List;
+impl List {
+    /// Gli argomenti stanno tutti in fila a partire da `p`.
+    pub fn stack(p: *const u8) -> List { List { gp: 48, fp: 176, over: p, regs: core::ptr::null() } }
+}
 pub unsafe fn next(v: Va) -> u64 {
     let v = &mut *v;
     if v.gp < 48 { v.gp += 8; return (v.regs.add(v.gp as usize - 8) as *const u64).read(); }

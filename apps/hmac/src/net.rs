@@ -406,9 +406,11 @@ c! {
     fn if_indextoname(_i: u32, _b: usize) -> usize { fail(6); 0 }
     fn if_nameindex() -> *mut [usize; 2] { malloc::calloc(1, 16).cast() }
     fn if_freenameindex(p: *mut u8) { malloc::free(p) }
-    /// Il computer stesso e la rete: l'indirizzo è quello da cui si uscirebbe (non parte niente).
+    /// Il computer stesso e la rete: l'indirizzo è quello da cui si uscirebbe (non parte niente). Finché la persona non dà il
+    /// permesso la rete non c'è: chiederla qui fermerebbe la finestra ad aspettare.
     fn getifaddrs(o: *mut *mut If) -> i32 {
-        let (mut me, s) = ([0u8; 16], raw!(41, 2, 0x80002, 0));
+        let on = folder::slurp("/proc/net/route").is_ok_and(|r| r.iter().filter(|&&c| c == b'\n').count() > 1);
+        let (mut me, s) = ([0u8; 16], if on { raw!(41, 2, 0x80002, 0) } else { -1 });
         if s >= 0 { if raw!(42, s, [2u8, 0, 0, 9, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0].as_ptr(), 16) == 0 { raw!(51, s, me.as_mut_ptr(), &mut 16u32 as *mut u32); } raw!(3, s); }
         let v = malloc::calloc(2, size_of::<If>()) as *mut If;
         let n = if me[4..8] == [0; 4] { 1 } else { 2 };

@@ -30,7 +30,7 @@ pub struct View { pub frame: Rect, bounds: Option<Rect>, pub up: Ref, pub kids: 
 impl View { pub fn win(&self) -> Ref { self.win } pub fn set_bounds(&mut self, b: Option<Rect>) { self.bounds = b; } pub fn mask_all(&mut self) { self.mask = 18; } }
 impl Default for View { fn default() -> View { let z = rect(0.0, 0.0, 0.0, 0.0); View { frame: z, bounds: None, up: 0, kids: Vec::new(), win: 0, hidden: false, dirty: NONE, layer: 0, wants: false, mask: 0, resizes: true, areas: Vec::new(), posts: (false, false), tag: -1, tip: 0, alpha: 1.0, policy: 2, layout: false, id: 0, free: false, ties: Vec::new(), hug: [250.0; 2], stiff: [750.0; 2], after: 0 } } }
 pub unsafe fn view<'a>(o: Ref) -> &'a mut View { state::<View>(o, 3) }
-unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id] { objc_release(r); } lose::<View>(o, 3); }
+unsafe extern "C" fn gone_view(o: Ref) { fit::orphan(o); split::free(o, None); let v = view(o); for &k in &v.kids { view(k).up = 0; objc_release(k); } for &a in &v.areas { objc_release(a); } if v.layer != 0 && layer(v.layer).del == o { layer(v.layer).del = 0; } for r in [v.layer, v.tip, v.id] { objc_release(r); } lose::<View>(o, 3); }
 pub unsafe fn flip(o: Ref) -> bool { o != 0 && send!(o, "isFlipped" => bool) }
 pub unsafe fn bounds(o: Ref) -> Rect { let v = view(o); v.bounds.unwrap_or(rect(0.0, 0.0, v.frame.size.w, v.frame.size.h)) }
 /// Dalle misure di una vista a quelle di chi la contiene.
@@ -277,9 +277,9 @@ fn content_of(style: usize, r: Rect) -> Rect { if style & 1 != 0 && style & 0x80
 pub unsafe fn report(o: Ref, d: Ref, name: &str) { report_with(o, d, name, 0) }
 pub unsafe fn report_with(o: Ref, d: Ref, name: &str, info: Ref) {
     let t = name.trim_start_matches("NS").trim_end_matches("Notification");
-    let n = send!(&raw const notes::NSNotification as Ref, "notificationWithName:object:userInfo:", words(name), o, info);
+    let n = notes::note(words(name), o, info);
     if let Some(s) = known([&t[..1].to_lowercase(), &t[1..], ":"].concat().as_bytes()) { if responds(d, s) { perform(d, s, n); } }
-    tell(name, o, info);
+    notes::once(notes::center(), n);
 }
 unsafe fn news(o: Ref, name: &str) { report(o, win(o).del, name) }
 /// Il contenuto di una finestra, nelle misure dello schermo.
@@ -514,25 +514,27 @@ unsafe fn deliver(o: Ref, e: Ref) {
     let at = k.at;
     if matches!(k.kind, 1..=4 | 10 | 11) { w.stale = true; }
     let hit = |o: Ref| { let w = win(o); if w.band > 0.0 && w.belt != 0 && at.y >= inner(o).size.h { let h = send!(w.belt, "hitTest:", at); return if h == 0 { w.belt } else { h }; } let c = w.content; if c == 0 { 0 } else { let h = send!(c, "hitTest:", at); if h == 0 { c } else { h } } };
+    // Chi riceve l'evento può chiudere la sua finestra mentre risponde: fino in fondo resta in piedi.
+    let firm = |v: Ref| { objc_autorelease(objc_retain(v)); v };
+    let first = || firm(if win(o).first == 0 { o } else { win(o).first });
     match k.kind {
         1 | 3 | 25 => {
             let i = match k.kind { 1 => 0, 3 => 1, _ => 2 };
-            let v = hit(o);
-            let first = KEY != o;
-            if first && !(is_kind(o, &NSPanel.class) && w.flags[5] && !send!(v, "needsPanelToBecomeKey" => bool)) { send!(o, "makeKeyWindow" => ()); }
+            let v = firm(hit(o));
+            if KEY != o && !(is_kind(o, &NSPanel.class) && w.flags[5] && !send!(v, "needsPanelToBecomeKey" => bool)) { send!(o, "makeKeyWindow" => ()); }
             if v == 0 { return; }
             win(o).held[i] = v;
             if i == 0 && win(o).first != v && send!(v, "acceptsFirstResponder" => bool) { send!(o, "makeFirstResponder:", v => bool); }
             match i { 0 => send!(v, "mouseDown:", e => ()), 1 => send!(v, "rightMouseDown:", e => ()), _ => send!(v, "otherMouseDown:", e => ()) }
         }
-        2 | 4 | 26 => { let i = match k.kind { 2 => 0, 4 => 1, _ => 2 }; let v = core::mem::take(&mut w.held[i]); if v != 0 { match i { 0 => send!(v, "mouseUp:", e => ()), 1 => send!(v, "rightMouseUp:", e => ()), _ => send!(v, "otherMouseUp:", e => ()) } } }
-        6 | 7 | 27 => { let i = match k.kind { 6 => 0, 7 => 1, _ => 2 }; let v = w.held[i]; if v != 0 { match i { 0 => send!(v, "mouseDragged:", e => ()), 1 => send!(v, "rightMouseDragged:", e => ()), _ => send!(v, "otherMouseDragged:", e => ()) } } }
+        2 | 4 | 26 => { let i = match k.kind { 2 => 0, 4 => 1, _ => 2 }; let v = firm(core::mem::take(&mut w.held[i])); if v != 0 { match i { 0 => send!(v, "mouseUp:", e => ()), 1 => send!(v, "rightMouseUp:", e => ()), _ => send!(v, "otherMouseUp:", e => ()) } } }
+        6 | 7 | 27 => { let i = match k.kind { 6 => 0, 7 => 1, _ => 2 }; let v = firm(w.held[i]); if v != 0 { match i { 0 => send!(v, "mouseDragged:", e => ()), 1 => send!(v, "rightMouseDragged:", e => ()), _ => send!(v, "otherMouseDragged:", e => ()) } } }
         5 => { track(o, Some(at), e); if win(o).moves { let f = win(o).first; if f != 0 && f != o { send!(f, "mouseMoved:", e => ()) } } }
         9 => track(o, None, e),
-        22 => { let v = hit(o); if v != 0 { send!(v, "scrollWheel:", e => ()) } }
-        10 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "keyDown:", e => ()) }
-        11 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "keyUp:", e => ()) }
-        12 => { let f = if w.first == 0 { o } else { w.first }; send!(f, "flagsChanged:", e => ()) }
+        22 => { let v = firm(hit(o)); if v != 0 { send!(v, "scrollWheel:", e => ()) } }
+        10 => send!(first(), "keyDown:", e => ()),
+        11 => send!(first(), "keyUp:", e => ()),
+        12 => send!(first(), "flagsChanged:", e => ()),
         _ => {}
     }
 }

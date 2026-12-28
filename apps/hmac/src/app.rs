@@ -179,9 +179,20 @@ pub unsafe fn modal() -> Ref { (*&raw const MODAL).last().map_or(0, |m| m.0) }
 /// Un fatto passa se non c'è una finestra che ferma le altre, o se è suo.
 unsafe fn allowed(e: Ref) -> bool { let (m, k) = (modal(), ev(e)); if m == 0 || !matches!(k.kind, 1..=7 | 10..=12 | 22 | 25..=27) { return true; } let mut w = view::by_number(k.who); while w != 0 && w != m { if send!(w, "worksWhenModal" => bool) || view::popped(w) { return true; } w = win(w).up; } w != 0 }
 /// I fogli attaccati a una finestra: chi avvisare quando si chiudono.
-static mut SHEETS: Vec<(Ref, usize)> = Vec::new();
-pub unsafe fn ending(s: Ref, b: usize) { if b != 0 { (*&raw mut SHEETS).push((s, block::_Block_copy(b as *mut _) as usize)); } }
-pub unsafe fn ended(s: Ref, c: isize) { let v = &mut *&raw mut SHEETS; if let Some(i) = v.iter().position(|e| e.0 == s) { let b = v.remove(i).1; core::mem::transmute::<usize, extern "C" fn(usize, isize)>((*(b as *const block::Block)).run)(b, c); block::_Block_release(b as *mut _); } }
+static mut SHEETS: Vec<(Ref, End)> = Vec::new();
+/// Come: un blocco, un metodo di qualcuno (`didEnd:returnCode:contextInfo:`), o niente, solo una cosa da lasciar andare.
+pub enum End { Block(usize), Call(Ref, Sel, usize), Drop(Ref) }
+pub unsafe fn ending(s: Ref, b: usize) { if b != 0 { later(s, End::Block(block::_Block_copy(b as *mut _) as usize)) } }
+pub unsafe fn later(s: Ref, e: End) { (*&raw mut SHEETS).push((s, e)); }
+pub unsafe fn ended(s: Ref, c: isize) {
+    while let Some(i) = (*&raw const SHEETS).iter().position(|e| e.0 == s) {
+        match (*&raw mut SHEETS).remove(i).1 {
+            End::Block(b) => { core::mem::transmute::<usize, extern "C" fn(usize, isize)>((*(b as *const block::Block)).run)(b, c); block::_Block_release(b as *mut _); }
+            End::Call(to, sel, info) => old::reply(to, sel, s, c, info),
+            End::Drop(o) => { objc_autorelease(o); }
+        }
+    }
+}
 unsafe fn pick(mask: usize, out: bool) -> Ref { LOCK.take(); let q = &mut *&raw mut QUEUE; let i = q.iter().position(|e| mask >> ev(*e).kind.min(63) & 1 != 0); let r = i.map_or(0, |i| if out { q.remove(i).unwrap_or(0) } else { objc_retain(q[i]) }); LOCK.leave(); r }
 /// Prima di dormire: quello che è cambiato va sullo schermo.
 unsafe fn idle() { view::commit(); board::export(); way::flush(); }
@@ -242,7 +253,7 @@ class! { NSApplication: NSResponder, 7;
     - "runModalForWindow:"(o, w: Ref) -> isize { let s = send!(o, "beginModalSessionForWindow:", w); let far = send!(&raw const found::NSDate as Ref, "distantFuture"); let r = loop { if let Some(&(m, Some(r))) = (*&raw const MODAL).last() { if m == w { break r; } } let p = objc_autoreleasePoolPush(); let e = send!(o, "nextEventMatchingMask:untilDate:inMode:dequeue:", usize::MAX, far, runloop::NSModalPanelRunLoopMode as *const _ as Ref, true); if e != 0 { send!(o, "sendEvent:", e => ()); } objc_autoreleasePoolPop(p); if !win(w).seen && !is_kind(w, &panel::NSSavePanel.class) { break -1001; } }; send!(o, "endModalSession:", s => ()); r }
     - "beginModalSessionForWindow:"(_o, w: Ref) -> usize { objc_retain(w); (*&raw mut MODAL).push((w, None)); if !win(w).seen { send!(w, "center" => ()); } send!(w, "makeKeyAndOrderFront:", 0usize => ()); w } - "endModalSession:"(_o, w: usize) { let v = &mut *&raw mut MODAL; if let Some(i) = v.iter().rposition(|m| m.0 == w) { v.remove(i); objc_autorelease(w); } } - "runModalSession:"(o, w: usize) -> isize { loop { if let Some(&(_, Some(r))) = (*&raw const MODAL).iter().rfind(|m| m.0 == w) { return r; } let e = send!(o, "nextEventMatchingMask:untilDate:inMode:dequeue:", usize::MAX, 0usize, runloop::NSModalPanelRunLoopMode as *const _ as Ref, true); if e == 0 { return -1002; } send!(o, "sendEvent:", e => ()); } }
     - "stopModal"(o) { send!(o, "stopModalWithCode:", -1000isize => ()) } - "abortModal"(o) { send!(o, "stopModalWithCode:", -1001isize => ()) } - "stopModalWithCode:"(_o, c: isize) { if let Some(m) = (*&raw mut MODAL).last_mut() { m.1 = Some(c); } runloop::hurry() }
-    - "beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:"(_o, s: Ref, w: Ref, _d: Ref, _e: Sel, _i: usize) { send!(w, "beginSheet:completionHandler:", s, 0usize => ()) } - "endSheet:"(o, s: Ref) { send!(o, "endSheet:returnCode:", s, 0isize => ()) } - "endSheet:returnCode:"(_o, s: Ref, c: isize) { let w = send!(s, "sheetParent"); if w != 0 { send!(w, "endSheet:returnCode:", s, c => ()) } }
+    - "beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:"(_o, s: Ref, w: Ref, d: Ref, e: Sel, i: usize) { if e != 0 { later(s, End::Call(d, e, i)); } send!(w, "beginSheet:completionHandler:", s, 0usize => ()) } - "endSheet:"(o, s: Ref) { send!(o, "endSheet:returnCode:", s, 0isize => ()) } - "endSheet:returnCode:"(_o, s: Ref, c: isize) { let w = send!(s, "sheetParent"); if w != 0 { send!(w, "endSheet:returnCode:", s, c => ()) } }
 }
 class! { NSDockTile: NSObject, 2; - "badgeLabel"(_o) -> Ref { 0 } - "setBadgeLabel:"(_o, _t: Ref) {} - "contentView"(_o) -> Ref { 0 } - "setContentView:"(_o, _v: Ref) {} - "display"(_o) {} - "size"(_o) -> Size { Size { w: 128.0, h: 128.0 } } - "showsApplicationBadge"(_o) -> bool { false } - "setShowsApplicationBadge:"(_o, _s: bool) {} }
 

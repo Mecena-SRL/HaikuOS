@@ -520,7 +520,8 @@ impl App for Finestra {
         let nuove: Vec<_> = nuove.into_iter().filter(|n| !g.prese.contains(&n.0)).collect();
         g.prese.extend(nuove.iter().map(|n| n.0));
         if self.id != 0 && g.finestra(self.id).is_none() {
-            (self.id, g.senza) = (0, cx.now_ms);
+            // Il fuoco era suo: quella che prende il suo posto in questo foglio lo deve ancora sapere.
+            (self.id, self.fuoco, g.senza) = (0, false, cx.now_ms);
         }
         drop(g);
         for n in nuove {

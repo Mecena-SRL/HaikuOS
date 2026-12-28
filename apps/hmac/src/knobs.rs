@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 /// sola, stato misto, manda sempre, trasparente, nel mezzo in altezza, manda quando si smette di scrivere, manda a ogni lettera. `host`: la vista di una cella; `cell`: la cella di un comando, se non è lui.
 #[derive(Default)]
 pub struct Knob { users: usize, pub host: Ref, pub cell: Ref, pub lit: bool, range: [f64; 3], text: Ref, rich: Ref, alt: Ref, hint: Ref, font: Ref, color: Ref, back: Ref, pub image: Ref, key: Ref, value: Ref, shape: Ref, menu: Ref, to: Ref, del: Ref, act: Sel, kind: usize, pub look: usize, pub align: usize, cut: usize, size: usize, place: usize, mods: usize, state: isize, pick: isize, pulls: bool, down: bool, on: [bool; 12] }
-impl Knob { pub fn range(&mut self) -> &mut [f64; 3] { &mut self.range } pub fn on_off(&self) -> bool { self.on[0] } pub fn enabled(&self) -> bool { !self.on[0] } pub fn edits(&self) -> bool { self.on[3] } pub fn picks(&self) -> bool { self.on[4] } pub fn single(&self) -> bool { self.on[5] } pub fn middle(&mut self) { self.on[9] = true; } pub fn at_end(&self) -> bool { self.on[10] } pub fn each(&self) -> bool { self.on[11] || self.on[7] } pub fn set_each(&mut self, e: bool) { self.on[11] = e; } pub fn side(&self) -> usize { self.align } pub fn delegate(&self) -> Ref { self.del } pub fn target(&self) -> Ref { self.to } pub fn marks(&self) -> isize { if self.kind == 9 { 0 } else { self.pick } } pub fn set_marks(&mut self, n: isize) { self.pick = n; } }
+impl Knob { pub fn range(&mut self) -> &mut [f64; 3] { &mut self.range } pub fn on_off(&self) -> bool { self.on[0] } pub fn enabled(&self) -> bool { !self.on[0] } pub fn edits(&self) -> bool { self.on[3] } pub fn picks(&self) -> bool { self.on[4] } pub fn single(&self) -> bool { self.on[5] } pub fn middle(&mut self) { self.on[9] = true; } pub fn at_end(&self) -> bool { self.on[10] } pub fn each(&self) -> bool { self.on[11] || self.on[7] } pub fn set_each(&mut self, e: bool) { self.on[11] = e; } pub fn side(&self) -> usize { self.align } pub fn delegate(&self) -> Ref { self.del } pub fn listen(&mut self, d: Ref) { self.del = d; } pub fn acts(&self) -> Sel { self.act } pub fn target(&self) -> Ref { self.to } pub fn marks(&self) -> isize { if self.kind == 9 { 0 } else { self.pick } } pub fn set_marks(&mut self, n: isize) { self.pick = n; } }
 pub unsafe fn knob<'a>(o: Ref) -> &'a mut Knob { state::<Knob>(o, 4) }
 unsafe extern "C" fn gone_knob(o: Ref) { let k = knob(o); if k.cell != 0 && k.cell != o { objc_release(core::mem::take(&mut k.cell)); } if k.users > 0 { k.users -= 1; if k.host == o { k.host = 0; } coll::write(o, 4, 0); return; } for r in [k.text, k.rich, k.alt, k.hint, k.font, k.color, k.back, k.image, k.key, k.value, k.shape, k.menu] { objc_release(r); } lose::<Knob>(o, 4) }
 /// Va ridisegnato: una cella lo dice alla vista dove sta.
@@ -48,7 +48,7 @@ pub unsafe fn pill(r: Rect, round: f64, fill: [f64; 4], edge: Option<[f64; 4]>) 
 }
 pub unsafe fn strokes(v: &[(f64, f64)], c: [f64; 4], w: f64) { let Some(k) = ctx(paint::here()) else { return }; k.color(c); let q = Path(v.iter().enumerate().map(|(i, &(x, y))| if i == 0 { Seg::M(Point { x, y }) } else { Seg::L(Point { x, y }) }).collect()); k.stroke_path(&q, w) }
 /// Il comando ha qualcosa da dire a chi lo ascolta.
-pub unsafe fn act(o: Ref) -> bool { let k = knob(o); let v = if k.host != 0 { k.host } else { o }; k.act != 0 && send!(v, "sendAction:to:", k.act, k.to => bool) }
+pub unsafe fn act(o: Ref) -> bool { split::push(o); let k = knob(o); let v = if k.host != 0 { k.host } else { o }; k.act != 0 && send!(v, "sendAction:to:", k.act, k.to => bool) }
 /// Segue il puntatore finché il bottone è giù; vero se è tornato su dentro il comando.
 pub unsafe fn track(o: Ref) -> bool {
     let far = send!(&raw const found::NSDate as Ref, "distantFuture");
@@ -81,7 +81,7 @@ unsafe fn press(o: Ref) {
 /// Il colore di una scritta: chi sta su una riga scelta diventa chiaro.
 pub unsafe fn ink(o: Ref) -> Ref { let k = knob(o); if k.lit && (k.color == 0 || paint::is_named(k.color)) { tint(CARD) } else if k.color != 0 && !k.on[0] { k.color } else { tint(if k.on[0] { PALE } else { INK }) } }
 /// Dove sta la scritta in un campo.
-pub unsafe fn inner(o: Ref) -> Rect { let b = bounds(o); if write::searches(o) { rect(24.0, 0.0, b.size.w - 34.0, b.size.h) } else { b.inset(if knob(o).on[1] { 6.0 } else { 2.0 }, 0.0) } }
+pub unsafe fn inner(o: Ref) -> Rect { let b = bounds(o); if write::searches(o) { rect(24.0, 0.0, b.size.w - 34.0, b.size.h) } else if old::drops(o) { rect(6.0, 0.0, b.size.w - 6.0 - old::ARROW, b.size.h) } else { b.inset(if knob(o).on[1] { 6.0 } else { 2.0 }, 0.0) } }
 /// Il testo di un campo, senza passare da chi lo mostra in un altro modo.
 pub unsafe fn set_text(o: Ref, t: Ref) { let k = knob(o); copy(&mut k.text, t); objc_storeStrong(&mut k.rich, 0); objc_storeStrong(&mut k.value, 0); redo(o) }
 pub unsafe fn is_label(o: Ref) -> bool { is_kind(o, &NSTextField.class) && !knob(o).on[1] }
@@ -92,7 +92,7 @@ pub unsafe fn tall(o: Ref, w: f64) -> Option<f64> { if !is_label(o) || knob(o).o
 /// Una riga del suo carattere.
 unsafe fn line(o: Ref) -> f64 { libm::ceil(send!(font(o), "pointSize" => f64) * 1.21) }
 /// Un comando appena nato, com'è di solito uno della sua classe.
-unsafe fn start(o: Ref) {
+pub unsafe fn start(o: Ref) {
     let k = knob(o);
     let kind = |v: &'static Pair, c: &'static Pair| is_kind(o, &v.class) || is_kind(o, &c.class);
     if kind(&NSPopUpButton, &NSPopUpButtonCell) { (k.kind, k.on[1], k.on[5], k.pick) = (5, true, true, -1); k.menu = send!(&raw const NSMenu as Ref, "new"); send!(k.menu, "setAutoenablesItems:", false => ()); }
@@ -159,7 +159,8 @@ pub unsafe fn absorb(o: Ref, r: Reader) {
     if !r.has("NSButtonFlags") { return; }
     let b = r.int("NSButtonFlags") as u32;
     let bit = |n: u32| b & n != 0;
-    let mark = r.text("NSNormalImage").is_none().then(|| r.peek("NSNormalImage")).flatten().map_or(alloc::string::String::new(), |(i, _)| r.inside(i, || r.text("NSImageName")).unwrap_or_default());
+    // Una casella si riconosce dalla sua figura: oggi è quella normale, nei file vecchi l'altra.
+    let mark: alloc::string::String = ["NSNormalImage", "NSAlternateImage"].into_iter().filter_map(|k| r.peek(k)).filter(|(_, c)| c == "NSButtonImageSource").filter_map(|(i, _)| r.inside(i, || r.text("NSImageName"))).collect();
     let kind = if r.has("NSAuxButtonType") { r.int("NSAuxButtonType") as usize } else if mark.contains("Switch") { 3 } else if mark.contains("Radio") { 4 } else { 7 };
     let menu = k.kind == 5;
     if !menu { k.kind = match kind { 0 | 5 | 7 => 0, k => k }; }
@@ -214,6 +215,7 @@ class! { NSButton: NSControl, 0;
     - "mouseDown:"(o, _e: Ref) { if !knob(o).on[0] && track(o) { press(o); } }
     - "intrinsicContentSize"(o) -> Size {
         let k = knob(o);
+        if helps(k) { return Size { w: 28.0, h: 28.0 }; }
         let t = if k.place == 1 { Size { w: 0.0, h: 0.0 } } else { measure(styled(o, k.text, tint(INK)), 1e6) };
         let i = if k.image == 0 { t } else { let i = send!(k.image, "size" => Size); Size { w: i.w + if t.w > 0.0 { t.w + 6.0 } else { 0.0 }, h: i.h.max(t.h) } };
         match k.kind { 3 | 4 => Size { w: i.w + 24.0, h: i.h.max(18.0) }, _ if !k.on[1] => i, _ => Size { w: (i.w + 28.0).max(64.0), h: i.h.max(16.0) + 12.0 } }
@@ -233,10 +235,12 @@ class! { NSButton: NSControl, 0;
         let lit = k.kind != 0 && k.kind != 5 && k.state != 0;
         if k.on[1] {
             let h = b.size.h.min(28.0);
-            let r = rect(0.5, libm::floor(mid - h / 2.0) + 0.5, b.size.w - 1.0, h - 1.0);
+            let w = if helps(k) { h } else { b.size.w };
+            let r = rect(libm::floor((b.size.w - w) / 2.0) + 0.5, libm::floor(mid - h / 2.0) + 0.5, w - 1.0, h - 1.0);
             pill(r, if k.kind == 5 { 7.0 } else { h / 2.0 }, if main { if k.down { [0.12, 0.27, 0.72, 1.0] } else { LIGHT } } else if k.down || lit { LINE } else { CARD }, if main { None } else { Some(LINE) });
         }
         let ink = if main { CARD } else if k.on[0] { PALE } else { INK };
+        if helps(k) { let w = measure(styled(o, words("?"), tint(INK)), 1e6).w; return label(o, words("?"), ink, rect((b.size.w - w) / 2.0, 0.0, w + 2.0, b.size.h)); }
         let mut r = b.inset(if k.on[1] { 10.0 } else { 0.0 }, 0.0);
         if k.kind == 5 { r = rect(12.0, 0.0, b.size.w - 36.0, b.size.h); let x = b.size.w - 16.0; strokes(&[(x - 4.0, mid - 2.0), (x, mid + 2.0), (x + 4.0, mid - 2.0)], ink, 1.5); }
         if k.image != 0 {
@@ -250,6 +254,8 @@ class! { NSButton: NSControl, 0;
         if !r.null() && k.place != 1 { label(o, k.text, ink, r) }
     }
 }
+/// Il tondo col punto interrogativo.
+fn helps(k: &Knob) -> bool { k.look == 9 && k.on[1] && !matches!(k.kind, 3..=5) }
 /// Quello che mostra una tendina: la voce scelta, o la prima se è un menu di azioni.
 unsafe fn shown(o: Ref) { let k = knob(o); let i = send!(k.menu, "itemAtIndex:", if k.pulls { 0 } else { k.pick }); let t = if i == 0 { 0 } else { send!(i, "title") }; copy(&mut k.text, t); redo(o) }
 unsafe fn choose(o: Ref, n: isize) { let k = knob(o); let old = send!(k.menu, "itemAtIndex:", k.pick); if old != 0 { send!(old, "setState:", 0isize => ()) } let i = send!(k.menu, "itemAtIndex:", n); k.pick = if i == 0 { -1 } else { n }; if i != 0 && !k.pulls { send!(i, "setState:", 1isize => ()) } shown(o) }
@@ -289,6 +295,7 @@ class! { NSTextField: NSControl, 0;
         let (busy, seek) = (write::editor(o) != 0, write::searches(o));
         if k.on[1] || seek { pill(b.inset(0.5, 0.5), if seek { 12.0 } else { 5.0 }, CARD, Some(if busy { LIGHT } else { PALE })) } else if k.on[2] && k.back != 0 { if let Some(c) = ctx(paint::here()) { c.color(paint::rgba(k.back)); c.fill_rect(b); } }
         if seek { let m = b.size.h / 2.0; if let Some(c) = ctx(paint::here()) { let mut q = Path::default(); q.round(SAME, rect(8.5, m - 5.5, 9.0, 9.0), 4.5, 4.5); c.color(PALE); c.stroke_path(&q, 1.5); } strokes(&[(16.5, m + 2.5), (19.5, m + 5.5)], PALE, 1.5); }
+        if old::drops(o) { old::arrow(o) }
         let r = inner(o);
         // Chi scrive disegna lui il testo.
         if r.null() || busy { return; }
@@ -304,7 +311,7 @@ class! { NSTextField: NSControl, 0;
 // vista in più, 6 la finestra, 7 il delegato, 8 lo stile.
 class! { NSAlert: NSObject, 8 dies gone_alert;
     + "alertWithError:"(c, e: Ref) -> Ref { let a = auto(send!(c, "new")); send!(a, "setMessageText:", send!(e, "localizedDescription") => ()); a }
-    + "alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:"(c, t: Ref, x: Ref, y: Ref, z: Ref, f: Ref) -> Ref { let a = auto(send!(c, "new")); send!(a, "setMessageText:", t => ()); send!(a, "setInformativeText:", f => ()); for b in [if x == 0 { words("OK") } else { x }, y, z] { if b != 0 { send!(a, "addButtonWithTitle:", b); } } a }
+    + "alertWithMessageText:defaultButton:alternateButton:otherButton:informativeTextWithFormat:"(_c, t: Ref, x: Ref, y: Ref, z: Ref, f: Ref) -> Ref { old::panel(t, f, [x, y, z]) }
     - "init"(o) -> Ref { coll::write(o, 4, send!(&raw const coll::NSMutableArray as Ref, "new")); o } - "messageText"(o) -> Ref { coll::field(o, 1) } - "setMessageText:"(o, t: Ref) { coll::keep(o, 1, t) } - "informativeText"(o) -> Ref { coll::field(o, 2) } - "setInformativeText:"(o, t: Ref) { coll::keep(o, 2, t) } - "icon"(o) -> Ref { coll::field(o, 3) } - "setIcon:"(o, i: Ref) { coll::keep(o, 3, i) } - "buttons"(o) -> Ref { coll::field(o, 4) } - "accessoryView"(o) -> Ref { coll::field(o, 5) } - "setAccessoryView:"(o, v: Ref) { coll::keep(o, 5, v) } - "window"(o) -> Ref { dress(o); coll::field(o, 6) }
     - "delegate"(o) -> Ref { coll::field(o, 7) } - "setDelegate:"(o, d: Ref) { coll::write(o, 7, d) } - "alertStyle"(o) -> usize { coll::field(o, 8) } - "setAlertStyle:"(o, s: usize) { coll::write(o, 8, s) } - "showsHelp"(_o) -> bool { false } - "setShowsHelp:"(_o, _s: bool) {} - "setHelpAnchor:"(_o, _s: Ref) {} - "showsSuppressionButton"(_o) -> bool { false } - "setShowsSuppressionButton:"(_o, _s: bool) {} - "suppressionButton"(_o) -> Ref { 0 }
     - "addButtonWithTitle:"(o, t: Ref) -> Ref {
@@ -319,9 +326,11 @@ class! { NSAlert: NSObject, 8 dies gone_alert;
     }
     - "layout"(o) { dress(o) } - "_ended:"(o, b: Ref) { let (w, c) = (coll::field(o, 6), view(b).tag); let up = send!(w, "sheetParent"); if up != 0 { send!(up, "endSheet:returnCode:", w, c => ()) } else { send!(NSApp, "stopModalWithCode:", c => ()) } }
     - "runModal"(o) -> isize { dress(o); let w = coll::field(o, 6); send!(w, "center" => ()); let r = send!(NSApp, "runModalForWindow:", w => isize); send!(w, "orderOut:", 0usize => ()); r }
-    - "beginSheetModalForWindow:completionHandler:"(o, w: Ref, b: usize) { dress(o); objc_autorelease(objc_retain(o)); send!(w, "beginSheet:completionHandler:", coll::field(o, 6), b => ()) }
+    - "beginSheetModalForWindow:completionHandler:"(o, w: Ref, b: usize) { let s = sheet_of(o); app::ending(s, b); app::later(s, app::End::Drop(objc_retain(o))); send!(w, "beginSheet:completionHandler:", s, 0usize => ()) }
+    - "beginSheetModalForWindow:modalDelegate:didEndSelector:contextInfo:"(o, w: Ref, d: Ref, e: Sel, i: usize) { if e != 0 { app::later(sheet_of(o), app::End::Call(d, e, i)); } send!(o, "beginSheetModalForWindow:completionHandler:", w, 0usize => ()) }
 }
 unsafe extern "C" fn gone_alert(o: Ref) { for i in 1..=6 { objc_release(coll::field(o, i)); } }
+pub unsafe fn sheet_of(o: Ref) -> Ref { dress(o); coll::field(o, 6) }
 /// Mette insieme la finestra dell'avviso.
 unsafe fn dress(o: Ref) {
     if coll::field(o, 6) != 0 { return; }
@@ -364,10 +373,10 @@ class! { NSCell: NSObject, 5 dies gone_cell;
 class! { NSActionCell: NSCell, 0; } class! { NSButtonCell: NSActionCell, 0; } class! { NSTextFieldCell: NSActionCell, 0; } class! { NSMenuItemCell: NSButtonCell, 0; } class! { NSPopUpButtonCell: NSMenuItemCell, 0; }
 unsafe extern "C" fn gone_cell(o: Ref) { objc_release(field(o, 2)); lose::<view::View>(o, 3); if field(o, 4) != 0 { gone_knob(o); } }
 /// Chi presta i metodi a chi: ogni cella prende quelli del suo comando, la prima di tutte anche quelli di una vista.
-pub static LOANS: &[(&Pair, &[&Pair])] = &[(&NSCell, &[&NSControl, &NSView, &view::NSResponder]), (&NSButtonCell, &[&NSButton]), (&NSTextFieldCell, &[&NSTextField]), (&write::NSSecureTextFieldCell, &[&NSTextField]), (&write::NSSearchFieldCell, &[&write::NSSearchField, &NSTextField]), (&NSPopUpButtonCell, &[&NSPopUpButton]), (&pages::NSImageCell, &[&pages::NSImageView]), (&pages::NSSegmentedCell, &[&pages::NSSegmentedControl]), (&pages::NSSliderCell, &[&pages::NSSlider])];
+pub static LOANS: &[(&Pair, &[&Pair])] = &[(&NSCell, &[&NSControl, &NSView, &view::NSResponder]), (&NSButtonCell, &[&NSButton]), (&NSTextFieldCell, &[&NSTextField]), (&old::NSComboBoxCell, &[&NSTextField]), (&write::NSSecureTextFieldCell, &[&NSTextField]), (&write::NSSearchFieldCell, &[&write::NSSearchField, &NSTextField]), (&NSPopUpButtonCell, &[&NSPopUpButton]), (&pages::NSImageCell, &[&pages::NSImageView]), (&pages::NSSegmentedCell, &[&pages::NSSegmentedControl]), (&pages::NSSliderCell, &[&pages::NSSlider])];
 pub unsafe fn is_cell(c: Ref) -> bool { let mut c = c as *const Class; while !c.is_null() { if core::ptr::eq(c, &NSCell.class) { return true; } c = (*c).up; } false }
 /// Disegna una cella in `r`, con le y in giù come i comandi.
-unsafe fn within(o: Ref, r: Rect, v: Ref) {
+pub unsafe fn within(o: Ref, r: Rect, v: Ref) {
     let c = paint::here();
     let Some(k) = ctx(c) else { return };
     let was = core::mem::replace(&mut knob(o).host, v);
@@ -379,7 +388,7 @@ unsafe fn within(o: Ref, r: Rect, v: Ref) {
     if was != 0 { knob(o).host = was; }
 }
 /// Il puntatore tiene giù una cella: vero se si alza lì dentro, e allora la cella ha fatto il suo lavoro.
-unsafe fn held(o: Ref, r: Rect, v: Ref) -> bool {
+pub unsafe fn held(o: Ref, r: Rect, v: Ref) -> bool {
     if knob(o).on[0] { return false; }
     let far = send!(&raw const found::NSDate as Ref, "distantFuture");
     loop {
