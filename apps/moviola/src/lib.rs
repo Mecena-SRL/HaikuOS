@@ -141,7 +141,8 @@ pub struct Moviola {
 
     pub(crate) spia: Option<Spia>,
     quadro: Bitmap,
-    pub(crate) fatta: Option<(u64, Id, Tempo, i32, i32)>,
+    /// Di che cosa è l'immagine nel visore; e se non è ancora quella giusta, quanti fotogrammi erano usciti quando si è fatta.
+    pub(crate) fatta: Option<((u64, Id, Tempo, i32, i32), Option<u32>)>,
     mescola: Mescola,
     pub(crate) suona: Option<Suona>,
     pub(crate) livelli: [f32; 2],
@@ -286,6 +287,10 @@ impl Moviola {
 
     // ---- la finestra
 
+    /// Chi può decodificare al posto nostro: va detto prima di dare i file.
+    pub fn schede(&mut self, s: pellicola::Schede) {
+        self.sala.schede = Some(s);
+    }
     /// La finestra è larga e alta così, in pixel; `s` = quanti pixel è un punto, su 256.
     pub fn misura(&mut self, w: i32, h: i32, s: i32) {
         if (w, h, s) != (self.largo, self.alto, self.s) && w > 0 && h > 0 {
@@ -444,7 +449,7 @@ impl Moviola {
         }
         self.scorri_da_se(passati);
         let mut nuova = self.componi_ora();
-        if self.fatta.is_none() && self.sala.raggiungi(fine) {
+        if self.fatta.is_none_or(|f| f.1.is_some()) && self.sala.raggiungi(fine) {
             nuova |= self.componi_ora();
         }
         if nuova {

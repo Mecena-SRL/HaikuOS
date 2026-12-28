@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 haiku-app-moviola = { path = ".." }
 haiku-moviola = { path = "../../../moviola" }
+prisma = { path = "../../../prisma" }
 
 [workspace]
 

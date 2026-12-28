@@ -81,7 +81,76 @@ const suono = {
   },
 };
 
+// ---- la scheda video: decodifica al posto del programma, e i fotogrammi restano da lei finché non servono
+const schede = [], lettura = new OffscreenCanvas(16, 16).getContext('2d', { alpha: false, willReadFrequently: false });
+const video = {
+  scheda_apri(p, n, q, m, w, h) {
+    if (!self.VideoDecoder) return -1;
+    const conf = { codec: testo(p, n), codedWidth: w, codedHeight: h, optimizeForLatency: true };
+    if (m) conf.description = mem(q, m).slice();
+    const penna = new OffscreenCanvas(16, 16).getContext('2d', { alpha: false, willReadFrequently: false });
+    return schede.push({ conf, penna, foto: new Map(), usciti: [], guasti: 0, venuti: 0, chiave: true, quando: 0, dec: null }) - 1;
+  },
+  scheda_chiudi(i) {
+    const s = schede[i];
+    if (s.dec && s.dec.state !== 'closed') s.dec.close();
+    s.foto.forEach(b => b.close());
+    schede[i] = null;
+  },
+  scheda_riparti(i, w, h) {
+    const s = schede[i], t = s.penna.canvas;
+    if (t.width !== w || t.height !== h) { t.width = w; t.height = h; s.penna.imageSmoothingQuality = 'medium'; }
+    s.usciti = []; s.chiave = true; s.venuti = 0; s.quando = ora();
+    if (s.dec && s.dec.state !== 'closed') s.dec.reset();
+    else s.dec = new VideoDecoder({ output: f => uscito(s, f), error: e => guasta(s, e) });
+    try { s.dec.configure(s.conf); } catch (e) { guasta(s, e); }
+  },
+  scheda_posto: i => +(schede[i].dec.decodeQueueSize < 6),
+  scheda_dai(i, n, serve, p, q) {
+    const s = schede[i];
+    s.quando = ora();
+    // Il tempo di un pacchetto è il suo numero, e se se ne vuole l'immagine.
+    try { s.dec.decode(new EncodedVideoChunk({ type: s.chiave ? 'key' : 'delta', timestamp: 2 * n + serve, data: mem(p, q) })); s.chiave = false; } catch (e) { guasta(s, e); }
+  },
+  scheda_svuota(i, subito) {
+    const s = schede[i];
+    if (!subito && (s.dec.decodeQueueSize || ora() - s.quando < 120)) return 0;
+    if (s.dec.state === 'configured') s.dec.flush().then(() => { s.usciti.push(-4); sveglia(); }, () => {});
+    return 1;
+  },
+  scheda_esce: i => schede[i].usciti.shift() ?? -1,
+  scheda_immagine(i, n, w, h, p) {
+    const c = lettura.canvas;
+    if (c.width < w || c.height < h) { c.width = Math.max(c.width, w); c.height = Math.max(c.height, h); lettura.imageSmoothingQuality = 'medium'; }
+    lettura.drawImage(schede[i].foto.get(n), 0, 0, w, h);
+    mem(p, w * h * 4).set(lettura.getImageData(0, 0, w, h).data);
+  },
+  scheda_butta(i, n) { const f = schede[i].foto; f.get(n)?.close(); f.delete(n); },
+};
+/// Un fotogramma: se ne tiene una copia della misura che serve, e lui si restituisce subito, se no la scheda si ferma.
+function uscito(s, f) {
+  const n = Math.floor(f.timestamp / 2);
+  s.quando = ora();
+  if (f.timestamp % 2) {
+    const t = s.penna.canvas;
+    s.penna.drawImage(f, 0, 0, t.width, t.height);
+    s.foto.get(n)?.close();
+    s.foto.set(n, t.transferToImageBitmap());
+    s.venuti++; s.usciti.push(n);
+    sveglia();
+  }
+  f.close();
+}
+/// -2: ha perso tutto, si riparte (il browser spegne chi non lavora da un po'). -3: questo filmato non lo sa leggere.
+function guasta(s, e) {
+  const spenta = e.name === 'QuotaExceededError';
+  if (!spenta) { console.warn('scheda', s.conf.codec, e); s.guasti++; }
+  s.usciti.push(spenta || s.venuti && s.guasti < 3 ? -2 : -3);
+  sveglia();
+}
+
 const guscio = {
+  ...video,
   leggi(id, da, p, n) {
     try { const b = new Uint8Array(lettore.readAsArrayBuffer(file[id].slice(da, da + n))); mem(p, b.length).set(b); return b.length; } catch (e) { console.warn('leggi', e); return 0; }
   },
@@ -159,6 +228,7 @@ async function nasci(d) {
 async function accendi(n) {
   const carte = await deposito.apri(n), io = deposito.elenco.find(f => f.id === deposito.film);
   cambia = null; file = [];
+  schede.forEach((s, i) => s && video.scheda_chiudi(i)); schede.length = 0;
   w = (await WebAssembly.instantiate(modulo, { guscio })).exports;
   metti(new Uint8Array(await new Blob(carte).arrayBuffer()));
   w.apri(carte[0].length, carte[1].length, Date.now() / 1000, mac);

@@ -1,6 +1,14 @@
 //! Il guscio di Moviola in una pagina web. Gira in un lavoratore (`pagina/lavora.js`), che gli dà mano, tasti e file e prende
 //! pixel e suono: qui dentro non c'è niente del programma. I testi e i byte passano da un appoggio (`appoggio`).
-use haiku_app_moviola::{materiale::Arrivo, pellicola::File, Modi, Moviola, Uscita};
+use haiku_app_moviola::{
+    materiale::Arrivo,
+    pellicola::{File, Scheda},
+    Modi, Moviola, Uscita,
+};
+use prisma::{
+    container::{Codec, Track},
+    Error, Image,
+};
 use std::{cell::RefCell, rc::Rc};
 
 #[link(wasm_import_module = "guscio")]
@@ -14,6 +22,16 @@ extern "C" {
     fn riscrivi(carta: u32, b: *const u8, n: usize);
     fn grida(s: *const u8, n: usize);
     fn film(n: usize);
+
+    fn scheda_apri(codec: *const u8, quanto: usize, dati: *const u8, n: usize, w: u32, h: u32) -> i32;
+    fn scheda_chiudi(s: i32);
+    fn scheda_riparti(s: i32, w: u32, h: u32);
+    fn scheda_posto(s: i32) -> u32;
+    fn scheda_dai(s: i32, n: u32, serve: u32, b: *const u8, quanti: usize);
+    fn scheda_svuota(s: i32, subito: u32) -> u32;
+    fn scheda_esce(s: i32) -> i32;
+    fn scheda_immagine(s: i32, n: u32, w: u32, h: u32, px: *mut u32);
+    fn scheda_butta(s: i32, n: u32);
 }
 
 struct Guscio {
@@ -79,6 +97,77 @@ impl File for Foglio {
     }
 }
 
+/// La scheda video del computer, attraverso il browser (`scheda` in `lavora.js`).
+struct Video(i32);
+impl Scheda for Video {
+    fn riparti(&mut self, m: (u32, u32)) {
+        unsafe { scheda_riparti(self.0, m.0, m.1) }
+    }
+    fn posto(&self) -> bool {
+        unsafe { scheda_posto(self.0) != 0 }
+    }
+    fn dai(&mut self, n: usize, serve: bool, b: &[u8]) {
+        unsafe { scheda_dai(self.0, n as u32, serve as u32, b.as_ptr(), b.len()) }
+    }
+    fn svuota(&mut self, subito: bool) -> bool {
+        unsafe { scheda_svuota(self.0, subito as u32) != 0 }
+    }
+    fn esce(&mut self) -> prisma::Result<Option<(usize, bool)>> {
+        match unsafe { scheda_esce(self.0) } {
+            -1 => Ok(None),
+            -2 => Err(Error::Eof),
+            -3 => Err(Error::Unsupported),
+            -4 => Ok(Some((usize::MAX, false))),
+            n => Ok(Some((n as usize, true))),
+        }
+    }
+    fn immagine(&mut self, n: usize, m: (u32, u32)) -> Image {
+        let mut i = Image::new(m.0, m.1);
+        unsafe { scheda_immagine(self.0, n as u32, m.0, m.1, i.px.as_mut_ptr()) };
+        i.px.iter_mut().for_each(|p| *p = 0xFF00_0000 | (*p & 0xFF) << 16 | *p & 0xFF00 | *p >> 16 & 0xFF);
+        i
+    }
+    fn butta(&mut self, n: usize) {
+        unsafe { scheda_butta(self.0, n as u32) }
+    }
+}
+impl Drop for Video {
+    fn drop(&mut self) {
+        unsafe { scheda_chiudi(self.0) }
+    }
+}
+/// La scheda prende ciò che non sappiamo leggere e ciò che per noi è grande.
+fn scheda(t: &Track, difficile: bool) -> Option<Box<dyn Scheda>> {
+    let c = &t.codec_private[..];
+    let b = |i: usize| c.get(i).copied().unwrap_or(0);
+    // Il nome del formato come lo vuole il browser, e se lo sappiamo leggere anche noi.
+    let (nome, nostro) = match t.codec {
+        Codec::H264 => (format!("avc1.{:02x}{:02x}{:02x}", b(1), b(2), b(3)), matches!(b(1), 66 | 77 | 100)),
+        Codec::H265 => {
+            let simili = c.get(2..6).map_or(0, |x| u32::from_be_bytes(x.try_into().unwrap())).reverse_bits();
+            let mut s = format!("hvc1.{}{}.{simili:x}.{}{}", ["", "A", "B", "C"][b(1) as usize >> 6], b(1) & 31, if b(1) & 32 != 0 { 'H' } else { 'L' }, b(12));
+            let vincoli = c.get(6..12).unwrap_or(&[]);
+            vincoli[..vincoli.iter().rposition(|x| *x != 0).map_or(0, |i| i + 1)].iter().for_each(|x| s += &format!(".{x:X}"));
+            (s, false)
+        }
+        // In un MP4 profilo, livello e bit stanno dopo la versione.
+        Codec::Vp9 if c.len() >= 8 => (format!("vp09.{:02}.{:02}.{:02}", b(4), b(5), b(6) >> 4), b(4) == 0),
+        Codec::Vp9 => ("vp09.00.51.08".into(), true),
+        Codec::Av1 if c.len() >= 4 => {
+            let bit = [8, 10, 12][((b(2) >> 6 & 1) + (b(2) >> 5 & 1)) as usize];
+            (format!("av01.{}.{:02}{}.{bit:02}", b(1) >> 5, b(1) & 31, if b(2) >> 7 != 0 { 'H' } else { 'M' }), true)
+        }
+        _ => return None,
+    };
+    if nostro && !difficile && t.w * t.h <= 1280 * 720 {
+        return None;
+    }
+    // I pacchetti di H.264 e H.265 si capiscono solo coi dati che stanno a parte.
+    let dati = if matches!(t.codec, Codec::H264 | Codec::H265) { c } else { &[] };
+    let s = unsafe { scheda_apri(nome.as_ptr(), nome.len(), dati.as_ptr(), dati.len(), t.w, t.h) };
+    (s >= 0).then(|| Box::new(Video(s)) as _)
+}
+
 /// Una copia del diario: sta tutta in memoria, e ogni aggiunta va anche nel deposito della pagina.
 struct Carta(u32, Vec<u8>);
 impl haiku_moviola::diario::Carta for Carta {
@@ -118,6 +207,7 @@ pub extern "C" fn apri(a: usize, b: usize, data: f64, mac: u32) {
     let v = appoggiati(a + b);
     let mut m = Moviola::nuova(vec![Box::new(Carta(0, v[..a].to_vec())), Box::new(Carta(1, v[a..].to_vec()))], data as u64);
     m.mac = mac != 0;
+    m.schede(Rc::new(scheda));
     GUSCIO.set(Some(Guscio { m, rgba: vec![], dove: vec![], suono: vec![] }));
 }
 #[no_mangle]
