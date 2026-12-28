@@ -3370,6 +3370,12 @@ impl Desk {
             }
         }
         busy |= self.ql_tick(dt);
+        if let Some(mut p) = self.ql_prendi_pdf() {
+            let mut cx = ctx!(self);
+            p.app.tick(&mut cx);
+            self.ql_pdf(p);
+            busy = true;
+        }
         let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
         self.suono.passo(&self.fs, m, dt);
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
