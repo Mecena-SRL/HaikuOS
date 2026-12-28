@@ -40,6 +40,7 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::Hub,
     AtomId::Ptp,
     AtomId::IppUsb,
+    AtomId::Adb,
 ];
 
 struct Out;

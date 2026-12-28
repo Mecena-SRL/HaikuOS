@@ -35,13 +35,15 @@ struct Kind {
     volume: bool,
     /// Uscita già presa da un altro.
     busy: bool,
+    /// Non dice che cos'è: lo si scopre dai servizi.
+    vague: bool,
     /// Il microfono.
     mic: Option<Voci>,
 }
 
 impl Default for Kind {
     fn default() -> Kind {
-        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, volume: true, busy: false, mic: None }
+        Kind { io: 3, old: false, shy: false, key: None, key_size: 16, can: CAN, volume: true, busy: false, vague: false, mic: None }
     }
 }
 
@@ -147,7 +149,10 @@ impl World {
         match op {
             op::INQUIRY => {
                 let (dev, name) = ([&HIM[..], &[1, 0, 0x04, 0x04, 0x24, 0, 0, 0xC0]].concat(), [&[3, 3, 0x0B, 0x11, 7, 9][..], b"Cuffia"].concat());
-                if self.k.shy { self.ev(0x22, &[&[1], &dev]) } else { self.ev(0x2F, &[&[1], &dev, &name, &[0]]) }
+                if self.k.vague {
+                    let dev = [&HIM[..], &[1, 0, 0, 0x1F, 0, 0, 0, 0xC0]].concat();
+                    self.ev(0x2F, &[&[1], &dev, &[7, 9], b"Cuffia", &[0]]);
+                } else if self.k.shy { self.ev(0x22, &[&[1], &dev]) } else { self.ev(0x2F, &[&[1], &dev, &name, &[0]]) }
                 self.ev(1, &[&[0]]);
             }
             op::REMOTE_NAME => self.ev(7, &[&[0], &HIM, b"Cuffia", &[0; 30]]),
@@ -392,6 +397,13 @@ impl World {
                     match psm {
                         0x19 => self.avdtp(ours, &m[4..]),
                         0x17 => self.avctp(ours, &m[4..]),
+                        1 if self.k.vague && m[4] == 6 && m[12..14] != [0x11, 0x1E] => {
+                            // Il servizio «uscita audio» sì, gli altri no.
+                            let m = &m[4..];
+                            let list: &[u8] = if m.windows(3).any(|x| x == [0x19, 0x11, 0x0B]) { &[0x35, 10, 0x35, 8, 9, 0, 1, 0x35, 3, 0x19, 0x11, 0x0B] } else { &[0x35, 0] };
+                            let n = list.len() as u8;
+                            self.say(ours, &[&[7, m[1], m[2], 0, n + 3, 0, n], list, &[0]].concat());
+                        }
                         3 => self.serial(|s| s.hear(&m[4..])),
                         // Il suo cartellino, in due pezzi.
                         1 if m[4] == 6 => {
@@ -443,7 +455,7 @@ impl World {
     fn pair(&mut self) -> Step {
         self.h.search();
         self.until("trovata", |w| !w.h.searching() && w.h.near.iter().any(|n| n.name == "Cuffia"));
-        assert_eq!(self.h.near[0].what, What::Sound);
+        assert_eq!(self.h.near[0].what, if self.k.vague { What::Unsure } else { What::Sound });
         self.h.pair(&HIM);
         self.until("abbinata", |w| matches!(w.step(), Some(Step::Done | Step::Failed(_) | Step::Compare(_))));
         self.step().unwrap()
@@ -465,7 +477,7 @@ impl World {
 
 #[test]
 fn abbina_e_suona() {
-    for k in [Kind::default(), Kind { old: true, shy: true, volume: false, ..Kind::default() }] {
+    for k in [Kind::default(), Kind { old: true, shy: true, volume: false, ..Kind::default() }, Kind { vague: true, ..Kind::default() }] {
         let old = k.old;
         let mut w = World::new(k, Vec::new());
         assert_eq!(w.pair(), Step::Done);
@@ -662,11 +674,11 @@ fn guasti() {
     w.leave();
     w.awake = false;
     w.turn();
-    w.h.connect(&HIM);
+    w.h.connect(&HIM, true);
     w.until("ci prova", |w| w.paging.is_some());
     w.until("niente", |w| w.h.quiet());
     w.awake = true;
-    w.h.connect(&HIM);
+    w.h.connect(&HIM, true);
     w.until("eccola", |w| w.sound().is_some());
     // Annullata mentre la si chiama.
     let mut w = World::new(Kind::default(), Vec::new());

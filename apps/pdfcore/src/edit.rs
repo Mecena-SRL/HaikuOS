@@ -14,6 +14,8 @@ pub enum Kind {
     Text,
     /// Casella da spuntare o bottone di scelta, e se è acceso.
     Check(bool),
+    /// Menu a tendina o elenco (`Field::options`).
+    Choice,
 }
 
 /// Un campo di modulo che si vede nella pagina.
@@ -24,6 +26,15 @@ pub struct Field {
     pub value: String,
     /// Il numero del riquadro (`set_field`).
     pub id: u32,
+    /// Le voci di una scelta: valore da scrivere (`set_field`) e testo che si vede.
+    pub options: Vec<(String, String)>,
+}
+
+/// Un riquadro del PDF in punti dello schermo.
+fn shown(m: &[f32; 6], r: [f32; 4]) -> [f32; 4] {
+    let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    let (a, b) = (at(r[0], r[1]), at(r[2], r[3]));
+    [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
 }
 
 fn name(s: &[u8]) -> Obj {
@@ -232,6 +243,42 @@ impl Doc {
         Obj::Null
     }
 
+    /// Le voci di `Opt`: un testo, o la coppia [valore, testo].
+    fn options(&self, a: &Dict) -> Vec<(String, String)> {
+        let read = |o: &Obj| text_string(self.file.resolve(o).str());
+        let pair = |o: &Obj| match self.file.resolve(o) {
+            Obj::Arr(v) if v.len() == 2 => (read(&v[0]), read(&v[1])),
+            o => (read(&o), read(&o)),
+        };
+        self.inherited(a, "Opt").arr().iter().take(500).map(pair).collect()
+    }
+
+    /// Quel che si è aggiunto sopra la pagina (evidenziature, testo, firma, note): riquadro e numero.
+    pub fn marks(&self, page: usize) -> Vec<([f32; 4], u32)> {
+        let f = &self.file;
+        let Some(p) = self.pages.get(page).filter(|p| p.num != 0 && self.writable()) else { return Vec::new() };
+        let m = self.matrix(page, 1.0);
+        let annots = f.key(&p.dict, "Annots");
+        annots.arr().iter().take(2000).filter_map(|o| {
+            let &Obj::Ref(id) = o else { return None };
+            let a = f.resolve(o).dict().cloned()?;
+            let sub = f.key(&a, "Subtype");
+            if !matches!(sub.name(), b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly" | b"FreeText" | b"Ink" | b"Stamp" | b"Text") {
+                return None;
+            }
+            Some((shown(&m, rect(f, &f.key(&a, "Rect"))?), id))
+        }).collect()
+    }
+
+    /// Toglie dalla pagina l'annotazione `id`. Il file cresce in coda: la versione di prima resta dentro.
+    pub fn remove(&self, page: usize, id: u32) -> Option<Vec<u8>> {
+        let p = self.pages.get(page).filter(|p| p.num != 0 && self.writable())?;
+        let annots = self.file.key(&p.dict, "Annots").arr().iter().filter(|o| !matches!(o, Obj::Ref(n) if *n == id)).cloned().collect();
+        let mut dict = (*p.dict).clone();
+        set(&mut dict, "Annots", Obj::Arr(Rc::new(annots)));
+        Some(write::update(&self.file, &[(p.num, body(dict))]))
+    }
+
     /// I campi di testo e le caselle della pagina (vuoto se il file non si può scrivere).
     pub fn fields(&self, page: usize) -> Vec<Field> {
         let f = &self.file;
@@ -255,11 +302,15 @@ impl Doc {
                     let state = f.key(&a, "AS");
                     (Kind::Check(!matches!(state.name(), b"" | b"Off")), String::new())
                 }
+                b"Ch" => {
+                    // Con la scelta multipla vale la prima.
+                    let v = v.arr().first().map(|o| f.resolve(o)).unwrap_or(v);
+                    (Kind::Choice, text_string(v.str()))
+                }
                 _ => continue,
             };
-            let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-            let (a, b) = (at(rc[0], rc[1]), at(rc[2], rc[3]));
-            out.push(Field { r: [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)], kind, value, id });
+            let options = if kind == Kind::Choice { self.options(&a) } else { Vec::new() };
+            out.push(Field { r: shown(&m, rc), kind, value, id, options });
         }
         out
     }
@@ -304,7 +355,13 @@ impl Doc {
             let fit = (h * 0.66).min(12.0).min(if value.is_empty() { 12.0 } else { (width - 4.0) / (value.chars().count() as f32 * 0.52) }).max(4.0);
             let size = if asked > 0.0 { asked.min(h) } else { fit };
             let n = f.last() + 1;
-            set(field.as_mut().unwrap_or(&mut w), "V", string(value));
+            // Di una scelta si scrive il valore e si disegna il testo.
+            let choice = self.inherited(&w, "FT").name() == b"Ch";
+            let label = choice.then(|| self.options(&w).into_iter().find(|o| o.0 == value)).flatten().map(|o| o.1);
+            let target = field.as_mut().unwrap_or(&mut w);
+            set(target, "V", string(value));
+            target.retain(|e| !(choice && e.0 == b"I"));
+            let value = label.as_deref().unwrap_or(value);
             set(&mut w, "AP", Obj::Dict(Rc::new(alloc::vec![(b"N".to_vec(), Obj::Ref(n))])));
             let c = alloc::format!("/Tx BMC q 1 1 {} {} re W n {} Q EMC", width - 2.0, h - 2.0, lines(value, size, h));
             objs.push((n, self.appearance(page, width, h, &c)));

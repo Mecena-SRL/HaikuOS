@@ -1254,6 +1254,12 @@ impl App for Iso {
                 _ => {}
             }
         }
+        // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
+        if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
+            let riga = cx.clip.lines().next().unwrap_or("").replace('\t', " ");
+            riga.chars().filter(|c| !c.is_control()).take(500).for_each(|c| self.send(c as u32));
+            return true;
+        }
         let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
         self.flush_ptr();
         v.into_iter().for_each(|c| self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT }));

@@ -209,6 +209,20 @@ impl Mappa {
         let g = 3600 * crate::SECONDO;
         Mappa(alloc::vec![(0, 0), (g * su.max(1), g * per)])
     }
+    /// Da dove a dove si può andare restando dentro una ripresa lunga `lunga` (0 = non finisce mai).
+    pub fn corsa(&self, lunga: Tempo) -> (Tempo, Tempo) {
+        const LONTANO: Tempo = Tempo::MAX / 4;
+        let v = &self.0;
+        let (Some(a), Some(z), true) = (v.first(), v.last(), lunga > 0) else {
+            return if lunga > 0 { (0, lunga) } else { (-LONTANO, LONTANO) };
+        };
+        // Il primo e l'ultimo tratto continuano come sono; un fermo immagine non finisce mai.
+        let fino = |p: &(Tempo, Tempo), q: &(Tempo, Tempo), da: &(Tempo, Tempo), dopo: bool| match q.1 - p.1 {
+            0 => if dopo { LONTANO } else { -LONTANO },
+            dy => da.0 + ((if (dy > 0) == dopo { lunga } else { 0 } - da.1) as i128 * (q.0 - p.0) as i128 / dy as i128) as Tempo,
+        };
+        (fino(a, v.get(1).unwrap_or(a), a, false), fino(&v[v.len().saturating_sub(2)], z, z, true))
+    }
     /// Il tempo della ripresa quando il pezzo è a `t`.
     pub fn a(&self, t: Tempo) -> Tempo {
         let v = &self.0;

@@ -1,17 +1,17 @@
-//! Schermo su QEMU virt: framebuffer XRGB8888 consegnato a QEMU con `ramfb` (fw_cfg, accesso DMA).
-//! Il kernel disegna nella RAM; QEMU legge quella memoria come schermo. Identità 1:1 con la RAM.
+//! Schermo: quello lasciato acceso dal firmware (`simple-framebuffer` nel device tree; da UEFI ce lo
+//! mette il caricatore), oppure `ramfb` di QEMU (fw_cfg, accesso DMA), che legge la nostra RAM.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile as rv, write_volatile as wv};
 
-// Profilo tablet (feature `tablet`): 1280x800 orizzontale; altrimenti 640x480.
+// Misure di ramfb. Profilo tablet (feature `tablet`): 1280x800 orizzontale; altrimenti 640x480.
 #[cfg(feature = "tablet")]
-pub const W: usize = 1280;
+const W: usize = 1280;
 #[cfg(feature = "tablet")]
-pub const H: usize = 800;
+const H: usize = 800;
 #[cfg(not(feature = "tablet"))]
-pub const W: usize = 640;
+const W: usize = 640;
 #[cfg(not(feature = "tablet"))]
-pub const H: usize = 480;
+const H: usize = 480;
 const FW_CFG_FILE_DIR: u16 = 0x19;
 const DMA_SELECT: u32 = 0x08;
 const DMA_WRITE: u32 = 0x10;
@@ -85,9 +85,40 @@ fn dma_write(sel: u16, cfg: &[u8]) -> bool {
     }
 }
 
-/// Attiva lo schermo: indica a QEMU dove sta il framebuffer. Ritorna false se ramfb manca.
-pub fn init() -> bool {
-    crate::board::get().fwcfg.is_some_and(|_| ramfb())
+/// Lo schermo in uso: punti XRGB8888, a righe di `stride` punti.
+#[derive(Clone, Copy)]
+struct Screen {
+    at: *mut u32,
+    w: usize,
+    h: usize,
+    stride: usize,
+    /// Il firmware vuole rosso e blu scambiati.
+    rgb: bool,
+}
+static mut SCREEN: Screen = Screen { at: core::ptr::null_mut(), w: W, h: H, stride: W, rgb: false };
+
+fn screen() -> Screen {
+    // SAFETY: scritto una volta da `init`; solo il core di avvio disegna.
+    unsafe { *addr_of!(SCREEN) }
+}
+
+/// Larghezza e altezza.
+pub fn size() -> (usize, usize) {
+    (screen().w, screen().h)
+}
+
+/// Attiva lo schermo: quello che il firmware ha lasciato acceso, se no ramfb. Dice quale; `None` se
+/// non ce n'è.
+pub fn init() -> Option<&'static str> {
+    let b = crate::board::get();
+    let (s, name) = match b.screen {
+        Some(s) => (Screen { at: s.base as *mut u32, w: s.w as usize, h: s.h as usize, stride: s.stride as usize / 4, rgb: s.rgb }, "schermo del firmware"),
+        None if b.fwcfg.is_some() && ramfb() => (Screen { at: addr_of_mut!(PIX) as *mut u32, ..screen() }, "ramfb"),
+        None => return None,
+    };
+    // SAFETY: un core solo disegna, e non ha ancora cominciato.
+    unsafe { *addr_of_mut!(SCREEN) = s };
+    Some(name)
 }
 
 fn ramfb() -> bool {
@@ -109,33 +140,40 @@ fn ramfb() -> bool {
     }
 }
 
-/// Tutti i pixel dello schermo (XRGB8888), per chi disegna da sé (la scrivania).
-#[cfg(feature = "desk")]
-pub fn pixels() -> &'static mut [u32] {
-    // SAFETY: PIX è una regione statica usata solo dal core di avvio; QEMU la legge come schermo.
-    unsafe { core::slice::from_raw_parts_mut(addr_of_mut!(PIX) as *mut u32, W * H) }
+/// Il punto (x, y), dentro lo schermo.
+fn put(s: &Screen, x: usize, y: usize, c: u32) {
+    let c = if s.rgb { c.swap_bytes() >> 8 } else { c };
+    // SAFETY: chi chiama ha ritagliato allo schermo, mappato da `mmu::enable` (o è `PIX`).
+    unsafe { wv(s.at.add(y * s.stride + x), c) }
 }
 
-pub fn fill(color: u32) {
-    unsafe {
-        let p = addr_of_mut!(PIX) as *mut u32;
-        for i in 0..W * H {
-            wv(p.add(i), color);
+/// Copia il rettangolo (x, y, w, h) da `px`, un'immagine grande quanto lo schermo.
+#[cfg(feature = "desk")]
+pub fn show(px: &[u32], (x, y, w, h): (usize, usize, usize, usize)) {
+    let s = screen();
+    let (right, end) = ((x + w).min(s.w), (y + h).min(s.h));
+    for y in y..end {
+        let row = &px[y * s.w..][..s.w];
+        if s.rgb {
+            (x..right).for_each(|x| put(&s, x, y, row[x]));
+        } else if x < right {
+            // SAFETY: riga ritagliata allo schermo; `px` è altra memoria.
+            unsafe { s.at.add(y * s.stride + x).copy_from_nonoverlapping(row[x..right].as_ptr(), right - x) };
         }
     }
 }
 
+pub fn fill(color: u32) {
+    let s = screen();
+    (0..s.h).for_each(|y| (0..s.w).for_each(|x| put(&s, x, y, color)));
+}
+
 /// Un quadrato di 16 px centrato sul punto (x, y), ritagliato allo schermo.
 pub fn dot(x: i32, y: i32, color: u32) {
-    unsafe {
-        let p = addr_of_mut!(PIX) as *mut u32;
-        for dy in -8..8 {
-            for dx in -8..8 {
-                let (px, py) = (x + dx, y + dy);
-                if px >= 0 && py >= 0 && (px as usize) < W && (py as usize) < H {
-                    wv(p.add(py as usize * W + px as usize), color);
-                }
-            }
+    let s = screen();
+    for py in (y - 8).max(0)..(y + 8).min(s.h as i32) {
+        for px in (x - 8).max(0)..(x + 8).min(s.w as i32) {
+            put(&s, px as usize, py as usize, color);
         }
     }
 }

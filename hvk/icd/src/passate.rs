@@ -1,5 +1,5 @@
 //! Dove si disegna: le passate, e il pezzo di disegno aperto. Ciò che l'app disegna fra due attese diventa un [`Registro`] del motore 3D.
-use crate::comandi::{comandi, Comandi, Passo};
+use crate::comandi::{comandi, Comandi, Intorno, Passo, Se};
 use crate::copie::{codifica, fondo};
 use crate::immagini::{Bersaglio, Vista};
 use crate::vk::*;
@@ -100,7 +100,9 @@ pub struct Corso {
     lati: [u32; 2],
     strati: u32,
     area: VkRect2D,
+    /// I disegni ancora da mandare, e a che condizione si fanno.
     registro: Option<Registro>,
+    se: Option<Se>,
     /// La passata con le sue immagini, e a che parte siamo.
     passata: Option<(VkRenderPass, Arc<Quadro>, usize)>,
 }
@@ -136,24 +138,37 @@ impl Comandi {
         self.passi.push(p);
     }
     pub fn chiudi(&mut self) {
-        if let Some(mut r) = self.corso.as_mut().and_then(|c| c.registro.take()) {
+        if let Some((mut r, se)) = self.corso.as_mut().and_then(|c| Some((c.registro.take()?, c.se))) {
             r.chiudi();
+            self.passi.extend(se.map(|se| Passo::Se { se, passi: 1 }));
             self.passi.push(Passo::Quadro(Arc::new(r)));
         }
         self.passi.append(&mut self.pronte);
+    }
+    /// I passi che aggiunge `f` si fanno solo a quella condizione.
+    pub fn solo_se(&mut self, se: Option<Se>, f: impl FnOnce(&mut Comandi)) {
+        self.chiudi();
+        let da = self.passi.len();
+        f(self);
+        if let Some(se) = se {
+            self.passi.insert(da, Passo::Se { se, passi: self.passi.len() - da });
+        }
     }
     /// Fa una cosa che ha senso solo dentro una passata. I comandi secondari non sanno in quale saranno: la mettono via.
     pub fn dentro(&mut self, f: impl Fn(&mut Comandi) + Send + Sync + 'static) {
         if self.corso.is_some() { f(self) } else { self.passi.push(Passo::Dentro(Arc::new(f))) }
     }
-    /// `conta`: a che parola si aggiungono i pixel che passano.
-    pub fn disegna(&mut self, p: &Programma, d: &Disegno, conta: Option<u32>) {
+    pub fn disegna(&mut self, p: &Programma, d: &Disegno, i: Intorno) {
+        if self.corso.as_ref().is_some_and(|c| c.se != i.se) {
+            self.chiudi();
+        }
         if let Some(c) = &mut self.corso {
             if c.registro.is_none() {
-                c.registro = Some(Registro::nuovo(c.tela(p), Misure::default()));
+                (c.registro, c.se) = (Some(Registro::nuovo(c.tela(p), Misure::default())), i.se);
             }
             let r = c.registro.as_mut().unwrap();
-            r.conta(conta);
+            r.conta(i.pixel);
+            r.salva(i.salva);
             r.disegna(p, d);
         }
     }
@@ -166,7 +181,7 @@ impl Comandi {
         let fondo = ASPETTI.map(|a| bersaglio(vista(parte.fondo), a));
         let primi = [0, 1].map(|k| Some([fondo[k]?, bersaglio(vista(parte.primi[k]), ASPETTI[k])?]));
         let medie = colori.iter().zip(&parte.medie).map(|(c, m)| Some([(*c)?, colore(m)?])).chain(primi).flatten().collect();
-        self.corso = Some(Corso { colori, fondo, medie, lati: quadro.lati, strati: quadro.strati, area, registro: None, passata: Some((p, quadro, k)) });
+        self.corso = Some(Corso { colori, fondo, medie, lati: quadro.lati, strati: quadro.strati, area, registro: None, se: None, passata: Some((p, quadro, k)) });
     }
     /// Finisce una parte: chi ha tanti campioni ne lascia la media dove gli hanno detto.
     fn finisci(&mut self) {
@@ -233,7 +248,7 @@ pub unsafe extern "system" fn vkCmdBeginRendering(c: VkCommandBuffer, i: *const 
     let fondo = [allega(i.pDepthAttachment.as_ref(), ASPETTI[0]), allega(i.pStencilAttachment.as_ref(), ASPETTI[1])];
     c.passo(Passo::Aspetta);
     let (o, e) = (i.renderArea.offset, i.renderArea.extent);
-    c.corso = Some(Corso { colori, fondo, medie, lati: [o.x as u32 + e.width, o.y as u32 + e.height], strati: i.layerCount, area: i.renderArea, registro: None, passata: None });
+    c.corso = Some(Corso { colori, fondo, medie, lati: [o.x as u32 + e.width, o.y as u32 + e.height], strati: i.layerCount, area: i.renderArea, registro: None, se: None, passata: None });
 }
 pub unsafe extern "system" fn vkCmdEndRendering(c: VkCommandBuffer) {
     comandi(c).finisci();
@@ -241,15 +256,18 @@ pub unsafe extern "system" fn vkCmdEndRendering(c: VkCommandBuffer) {
 
 /// Pulisce dei rettangoli di ciò su cui si disegna.
 pub unsafe extern "system" fn vkCmdClearAttachments(c: VkCommandBuffer, n: u32, a: *const VkClearAttachment, m: u32, r: *const VkClearRect) {
-    let (a, r) = (fila(a, n).to_vec(), fila(r, m).to_vec());
-    comandi(c).dentro(move |c| {
+    let (c, a, r) = (comandi(c), fila(a, n).to_vec(), fila(r, m).to_vec());
+    let se = c.intorno.se;
+    c.dentro(move |c| {
         let Some((colori, fondo)) = c.corso.as_ref().map(|c| (c.colori.clone(), c.fondo)) else { return };
-        for a in &a {
-            let colore = colori.get(a.colorAttachment as usize).copied().flatten();
-            for b in [colore, fondo[0], fondo[1]].into_iter().flatten().filter(|b| b.aspetto & a.aspectMask != 0) {
-                r.iter().for_each(|r| c.riempi(&b, [r.baseArrayLayer, r.layerCount], r.rect, pulito(&b, &a.clearValue)));
+        c.solo_se(se, |c| {
+            for a in &a {
+                let colore = colori.get(a.colorAttachment as usize).copied().flatten();
+                for b in [colore, fondo[0], fondo[1]].into_iter().flatten().filter(|b| b.aspetto & a.aspectMask != 0) {
+                    r.iter().for_each(|r| c.riempi(&b, [r.baseArrayLayer, r.layerCount], r.rect, pulito(&b, &a.clearValue)));
+                }
             }
-        }
+        });
         c.passo(Passo::Aspetta);
     });
 }

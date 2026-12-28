@@ -51,7 +51,9 @@ riuscito: la build N non è partita, sei sulla build M».
 
 **Formato dei dati.** Tornare indietro non deve lasciare file illeggibili: ogni slot dichiara in `boot/formato.txt`
 quale scrittura di Kintsugi legge (`slots::FORMAT`, da `mkiso.sh`), e il kernel usa un formato nuovo solo se tutti gli
-slot con un sistema lo dichiarano (`slots::all_read`). Chi aggiunge un formato alza il numero.
+slot con un sistema lo dichiarano (`slots::all_read`). Chi aggiunge un formato alza il numero:
+1 = record Zstd, 2 = anche il registro dei salvataggi (un sistema che non lo conosce monta il pool senza gli ultimi).
+Il piano delle copie automatiche e la data che le blocca un sistema vecchio invece li ignora, e può perderli se cambia il volume.
 
 ## 4. Fiducia
 
