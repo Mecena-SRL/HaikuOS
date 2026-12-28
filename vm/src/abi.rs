@@ -87,7 +87,6 @@ pub struct Concessione {
     pub tasto: u64,
     /// La memoria dell'ospite, a zero.
     pub ram: (u64, u64),
-    pub kernel: (u64, u64),
-    pub initrd: (u64, u64),
-    pub riga: (u64, u64),
+    /// L'immagine ISO, in sola lettura.
+    pub disco: (u64, u64),
 }

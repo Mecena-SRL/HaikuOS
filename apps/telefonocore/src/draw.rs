@@ -180,7 +180,7 @@ impl Telefono {
                 }
             }
         }
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && self.in_rubrica().is_empty() {
             let (t, f) = if self.log.is_empty() { ("Nessuna chiamata", "Quelle fatte e ricevute stanno qui.") } else { ("Nessuna chiamata qui", "") };
             vuoto(o, &self.m, [x, y, w, y0 + h - y], S_OROLOGIO, t, f, "");
         }
@@ -205,6 +205,22 @@ impl Telefono {
             (y, i) = (y + rh, i + 1);
         }
         self.vis = i - self.top;
+        let trovati: Vec<(String, String)> = self.in_rubrica().iter().map(|c| (c.0.into(), c.1.into())).collect();
+        if !trovati.is_empty() && y + 28 + 58 <= bottom {
+            occhiello(o, x + 16, y + 8, "RUBRICA", fs);
+            y += 28;
+            for (k, (n, p)) in trovati.iter().enumerate() {
+                if y + 58 > bottom {
+                    break;
+                }
+                let r = [x + 6, y, w - 12, 56];
+                avatar(o, x + 36, y + 28, 20, n);
+                fit(o, [x + 68, y + 8, w - 90], fs as u8, TEXT, false, n);
+                fit(o, [x + 68, y + 30, w - 90], sm as u8, TEXT2, false, &tel(p));
+                self.hits.push((r, Hit::Contatto(k)));
+                y += 58;
+            }
+        }
         if f == 1 {
             let r = [x + w - 156, y0 + h - 72, 140, 56];
             pillola(o, r, 18, ACCENT, BIANCO, S_PAD, "Tastiera", fs + 1);
@@ -862,6 +878,7 @@ impl Telefono {
         item(o, 6, sel, "Ctrl B", if b { "Sblocca il numero" } else { "Blocca il numero" });
         item(o, 7, sel, "", "Segnala come spam");
         item(o, 8, sel, "Canc", "Elimina dalla cronologia");
+        item(o, 42, self.log.is_empty() as u8, "", "Svuota la cronologia");
         item(o, 9, self.tolte.is_empty() as u8, "Ctrl Z", "Annulla");
         if !self.tolte.is_empty() {
             fatto(o, 9, self.fatti, "Tolta dalla cronologia");
