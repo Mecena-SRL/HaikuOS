@@ -9,6 +9,7 @@ pub mod audio;
 pub mod codec;
 pub mod container;
 pub mod face;
+pub mod film;
 pub mod image;
 pub mod mem;
 pub mod probe;
