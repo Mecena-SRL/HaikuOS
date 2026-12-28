@@ -642,6 +642,7 @@ impl Thread {
                         let new: Vec<V> = lanes.iter().map(|&n| if bad { V::I(0x0bad_0bad) } else { self.alu(i, n, yes[lane(n)]) }).collect();
                         for (&n, v) in lanes.iter().zip(new) {
                             if i.d.file == 0 && i.d.at == 0x20 * 32 {
+                                assert!(i.ver > 7 || i.s[1].ty.size() == 4, "la 7ª prende da sé i 16 bit bassi");
                                 self.acc[n % 8] = match v {
                                     V::I(v) => v,
                                     V::F(f) => f.to_bits() as i128,

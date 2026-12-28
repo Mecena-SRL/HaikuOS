@@ -232,6 +232,15 @@ fn registri_finiti() {
         assert_eq!(bufs, want);
     }
     assert_eq!(emit(make(150).code().unwrap(), SKL).err(), Some(Error::TooBig));
+    // Alla 7ª un salto non va oltre 16384 istruzioni.
+    let mut p = Box::new(Program::<1024>::new());
+    let (g, at) = (p.gid(), p.konst(0));
+    let x = (0..1000).fold(g, |x, _| p.un(haiku_gpu::UnOp::FSin, x));
+    p.store(0, at, x);
+    for c in CHIPS {
+        let n = emit(p.code().unwrap(), c).map(|k| k.code.len());
+        assert!(if c.ver == 7 { n == Err(Error::TooBig) } else { n.is_ok_and(|n| n > 1 << 14) }, "{c:?}: {n:?}");
+    }
 }
 
 /// I programmi del sistema stanno tutti a 16 corsie, sulle schede di ogni generazione.

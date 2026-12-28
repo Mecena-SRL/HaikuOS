@@ -915,7 +915,7 @@ impl Dev {
             n => panic!("memoria del blocco {n}"),
         };
         self.slm = slm;
-        // Il programma, fino al messaggio che lo chiude; oltre la fine ci deve essere qualcosa.
+        // Il programma, fino al messaggio che lo chiude.
         let (mut code, mut at) = (vec![], d[0] as u64 | (d[1] as u64) << 32);
         assert!(at % 64 == 0);
         // La 12ª legge anche l'istruzione dopo l'ultima.
@@ -924,7 +924,10 @@ impl Dev {
             code.push(read(i, ver, ivy));
             at += 16;
         }
-        assert_eq!(self.local((at - 16) / PAGE * PAGE + PAGE).0 & !0xfff, self.blank(), "dopo il programma ci vuole una pagina vuota");
+        // Poi una pagina vuota, la stessa che si trova dove le tabelle non hanno niente, a ogni livello.
+        for far in [PAGE, 4 << 20, 2 << 30].into_iter().take(if ver == 7 { 2 } else { 3 }) {
+            assert_eq!(self.local((at - 16) / PAGE * PAGE + far).0 & !0xfff, self.blank(), "{far:#x} oltre il programma");
+        }
         assert_eq!(d[6] >> 21 & 1 == 1, code.iter().any(|i| i.op == 48 || i.op == SYNC && i.cond == 14), "barriera");
         let mut views = [None; 8];
         // Ivy Bridge ha la memoria su un'altra porta, insieme ad altro.
@@ -1157,8 +1160,11 @@ impl banco::Fake for Fake {
 #[test]
 fn frequenza_e_silenzio() {
     for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
+        let (f, lines, fault) = (Fake::new(k), lines(), if k.ver == 12 { 0xcec4 } else { 0x4094 });
+        // Un errore rimasto dal firmware non deve sembrare nostro.
+        f.0.borrow_mut().regs.insert(fault, 1);
         let mut g = banco::Fake::power(&f, lines).unwrap();
+        assert_eq!(f.0.borrow().regs[&fault], 0);
         let m = g.alloc(4096, Heap::Local).unwrap();
         for _ in 0..2 {
             let p = lines.next(0);
