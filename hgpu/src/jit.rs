@@ -15,7 +15,7 @@ use crate::shape::{Same, Shape, Shapes};
 use crate::x86::{Rm::{I, L, M}, *};
 use crate::{AtomOp, BinOp as B, Code, Error, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, DEPTH, PARAMS, R};
 use alloc::{vec, vec::Vec};
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub use crate::x86::Level;
 
@@ -1544,5 +1544,60 @@ impl Native {
             (0, _) => Err(Error::OutOfBounds),
             _ => Err(Error::Budget),
         }
+    }
+}
+
+/// Dove vivono i programmi compilati e i core su cui corrono: li dà il sistema.
+///
+/// # Safety
+/// `code` dà una copia esatta, allineata a 64 byte ed eseguibile, che resta com'è fino a `uncode`.
+pub unsafe trait Casa: Sync {
+    /// Mette le istruzioni in pagine che si eseguono e non si scrivono. `None` se non ci stanno.
+    fn code(&self, code: &[u8]) -> Option<*const u8>;
+    /// Riprende le pagine date da `code`: nessuno le sta eseguendo.
+    fn uncode(&self, at: *const u8);
+    /// Chiama `f(0)` … `f(n - 1)` sui core liberi, e torna quando sono finite tutte.
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync));
+}
+
+/// Un programma pronto a correre su tutti i core.
+pub struct Prog {
+    native: Native,
+    at: usize,
+    casa: &'static dyn Casa,
+}
+
+impl Prog {
+    /// `None` se il programma non si compila o non ci sta.
+    pub fn new(code: Code<'_>, casa: &'static dyn Casa) -> Option<Prog> {
+        let native = Native::new(code, Level::here()).ok()?;
+        let at = casa.code(&native.code)? as usize;
+        Some(Prog { native, at, casa })
+    }
+
+    /// Come `cpu::range`, a tratti di almeno 4096 fili: sotto conta di più svegliare i core.
+    pub fn run(&self, params: &[u32], bufs: &[&[AtomicU32]], first: u32, threads: u32) -> Result<(), Error> {
+        let step = (threads / 64).max(4096).next_multiple_of(self.native.block);
+        let bad = AtomicU32::new(0);
+        self.casa.each(threads.div_ceil(step) as usize, &|i| {
+            let at = i as u32 * step;
+            // SAFETY: il codice di `new`, nella sua casa fino a `drop`; il livello è di questa macchina.
+            match unsafe { self.native.range(self.at as *const u8, params, bufs, first.wrapping_add(at), step.min(threads - at)) } {
+                Ok(()) => {}
+                Err(Error::Budget) => bad.store(2, Relaxed),
+                Err(_) => _ = bad.fetch_max(1, Relaxed),
+            }
+        });
+        match bad.load(Relaxed) {
+            0 => Ok(()),
+            1 => Err(Error::OutOfBounds),
+            _ => Err(Error::Budget),
+        }
+    }
+}
+
+impl Drop for Prog {
+    fn drop(&mut self) {
+        self.casa.uncode(self.at as *const u8);
     }
 }
