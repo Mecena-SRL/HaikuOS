@@ -1,5 +1,7 @@
 //! Anteprime della scrivania sull'host: `preview <larghezza> <altezza> <cartella>`.
 //! Scrive una PNG per scena (desktop, file, foto, musica, impostazioni, overlay).
+#[path = "common/misure.rs"]
+mod misure;
 #[path = "common/png.rs"]
 mod png;
 use haiku_desk::app::AppKind;
@@ -2869,6 +2871,35 @@ fn main() {
         d.open(AppKind::About, None);
         d.settle();
         shot(&mut d, &dir, "informazioni");
+    }
+    if ["monitor", "monitor_mappa", "monitor_app", "monitor_pezzo", "monitor_elenco", "monitor_memoria", "monitor_processore", "monitor_avanzate"].iter().any(|n| want(n)) {
+        // Monitor attività (docs/monitor.md): una macchina inventata (`misure.rs`), un minuto e mezzo di letture.
+        use haiku_desk::app::App;
+        use haiku_monitor::{strati::Strato, Sel, Vista};
+        let mut d = new(10);
+        let id = d.open(AppKind::Monitor, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::monitor::Monitor) };
+        for s in 0..90 {
+            c.c.leggi(&misure::lettura(s));
+        }
+        let app = |n: &str| Sel::App(n.into());
+        for (nome, vista, sel, avanzata) in [
+            ("monitor", Vista::Cruscotto, Sel::Tutto, false),
+            ("monitor_mappa", Vista::Mappa, Sel::Tutto, false),
+            ("monitor_app", Vista::Mappa, app("w1"), false),
+            ("monitor_pezzo", Vista::Mappa, Sel::Pezzo(Strato::Micro, "gpu"), false),
+            ("monitor_elenco", Vista::App, app("w2"), false),
+            ("monitor_memoria", Vista::Risorsa(1), Sel::Pezzo(Strato::Hardware, "ram"), false),
+            ("monitor_processore", Vista::Risorsa(0), Sel::Pezzo(Strato::Hardware, "cpu"), false),
+            ("monitor_avanzate", Vista::Tempi, app("w1"), true),
+        ] {
+            if want(nome) {
+                (c.c.avanzata, c.c.sel) = (avanzata, sel);
+                c.c.vai(vista);
+                shot(&mut d, &dir, nome);
+            }
+        }
     }
     if want("calcolatrice") {
         use haiku_desk::app::App;

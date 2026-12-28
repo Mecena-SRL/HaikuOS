@@ -88,12 +88,14 @@ pub enum AppKind {
     Console,
     /// Proiettore (docs/manuali/proiettore.md): i filmati, coi codec di sistema (`apps/proiettore`, solo fuori dal kernel).
     Proiettore,
+    /// Monitor attività (docs/monitor.md): chi lavora, quanto, e la mappa del sistema; in fondo, i numeri salvati non cambiano.
+    Monitor,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 42] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente, AppKind::Proiettore];
+pub const ALL_APPS: [AppKind; 43] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart, AppKind::Avventura, AppKind::Flipper, AppKind::Taverna, AppKind::Impero, AppKind::Assistente, AppKind::Proiettore, AppKind::Monitor];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -134,6 +136,7 @@ impl AppKind {
             AppKind::Isolata => "Punto",
             AppKind::Messages => "Messaggi",
             AppKind::Assistente => "Assistente",
+            AppKind::Monitor => "Monitor attività",
             AppKind::Camera => "Fotocamera",
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
@@ -190,6 +193,7 @@ impl AppKind {
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Punto,
             AppKind::Messages | AppKind::Assistente => AppIcon::Messages,
+            AppKind::Monitor => AppIcon::Monitor,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
@@ -237,6 +241,7 @@ impl AppKind {
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
             AppKind::Messages => "messaggi sms conversazioni",
             AppKind::Assistente => "assistente ia intelligenza artificiale chat domanda",
+            AppKind::Monitor => "monitor attività gestione task manager processi servizi risorse cpu memoria ram gpu kernel microkernel mappa prestazioni lento",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
             AppKind::Officina => "officina costruttore editor programmi app crea schermate database gestionale filo",
@@ -462,6 +467,8 @@ pub enum Req {
     Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
+    /// Dal Monitor attività e da `kill` nel Terminale: la finestra col suo numero si chiude (0, come con la ×), si ferma senza salvare (1), viene davanti (2).
+    Finestra(u32, u8),
 }
 
 /// Una miniatura: se è ridotta da un'altra (si rifà in un attimo, e non si salva), e l'ultimo disegno in cui è servita.
@@ -1010,6 +1017,17 @@ pub enum Chiede {
 /// Una scheda dell'app scelta dal «+N» del titolo: `App::menu` la riceve come `SUE` più il suo numero (`App::schede`).
 pub const SUE: u16 = 60_000;
 
+/// Dove vive un'app, per il Monitor attività (docs/monitor.md).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guscio {
+    /// Ancora nel sistema, insieme alla scrivania.
+    Dentro,
+    /// Isolata, col suo numero di programma.
+    Nativo(u8),
+    /// Un programma nato per un altro sistema.
+    Di(&'static str),
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -1156,6 +1174,13 @@ pub trait App {
     }
     /// Finestra ridotta (vero) o di nuovo visibile: prima di ogni `tick`.
     fn background(&mut self, _bg: bool) {}
+    fn guscio(&self) -> Guscio {
+        Guscio::Dentro
+    }
+    /// KB di memoria e fili di un programma di un altro sistema.
+    fn peso(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// Avanza le animazioni. True se serve ridisegnare.
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
         false
