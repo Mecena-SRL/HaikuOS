@@ -272,12 +272,13 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
 }
 
 /// Le app che sanno aprire il file (Apri con): prima quella del sistema, poi Testo per ogni testo,
-/// Anteprima per testi e immagini, Foto per le immagini.
+/// Anteprima per testi e immagini, Foto per le immagini, Diapason per le note di un brano (`.mid`).
 pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
     let mut v = alloc::vec![app_for_file(k, name)];
     let text = matches!(k, Kind::Text(_) | Kind::Code(_));
     let img = matches!(k, Kind::Image { .. });
-    for (a, si) in [(AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
+    let note = matches!(k, Kind::Audio { dati, .. } if dati.starts_with(b"MThd"));
+    for (a, si) in [(AppKind::Diapason, note), (AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
         if si && !v.contains(&a) {
             v.push(a);
         }
