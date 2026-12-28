@@ -97,6 +97,8 @@ pub struct Carta {
     pub pages: Option<bool>,
     /// Si sta scrivendo nel margine: `false` intestazione, `true` piè di pagina.
     bordo: Option<bool>,
+    /// Chiesto un grafico dalla tabella: il suo tipo (`haiku_grafici::TIPI`), da disegnare a chi ha il pittore.
+    pub grafico: Option<u32>,
     /// Aperto il menu degli stili.
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
@@ -152,7 +154,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new(), Vec::new()], bordo: None, grafico: None, lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, figure: Vec::new(), chiedi_figura: false, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -821,6 +823,7 @@ impl Carta {
             note::COMMENTA => self.commenta(),
             57 => self.chiedi_figura = true,
             100..=113 => self.act_carattere(id),
+            130..=133 => self.grafico = Some((id - 130) as u32),
             120 | 121 => self.scrivi_bordo(Some(id == 121)),
             122 => (self.t.side.numeri, self.pages, self.t.ver) = (!self.t.side.numeri, Some(true), self.t.ver + 1),
             58 => self.nuova_tabella(),

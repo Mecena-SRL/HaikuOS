@@ -405,6 +405,20 @@ impl App for Documents {
             self.c.give(i, &w);
             fresh = true;
         }
+        // Un grafico chiesto dal menu: disegnato una volta, poi è un'immagine come le altre.
+        if let Some((tipo, dati)) = self.c.chiedi_grafico() {
+            let (w, h) = (960, 540);
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut q = Painter::new(&mut px, w, h, w as usize, 256, p.fonts.as_deref_mut());
+            q.fill(Rect::new(0, 0, w, h), crate::geom::rgb(0xFFFFFF));
+            crate::grafico::su_carta(&mut q, Rect::new(24, 16, w - 48, h - 32), tipo, &dati, 24);
+            px.iter_mut().for_each(|c| *c |= 0xFF00_0000);
+            if let Some(i) = figure::pronta(prisma::Image { w: w as u32, h: h as u32, px }, 480) {
+                self.dirty |= self.c.inserisci_figura(i);
+                self.sync();
+                fresh = true;
+            }
+        }
         (self.at, self.area) = ((r.x, r.y), r);
         (self.c.ora, self.c.quando) = (cx.now_min, super::commenti::quanto_fa);
         if self.c.chi != cx.user.0 {
