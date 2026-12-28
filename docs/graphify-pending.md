@@ -600,4 +600,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
 - Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
+- Impostazioni (28/12/2026): `desk/src/apps/settings.rs` (`allarga`, scelte strette, suggerimenti all'apertura, Luminosità), `desk/src/desk.rs` (riga `livelli` nei tavoli), `Ctx::brightness`.
+- 2026-12-28 Pittore e programmi compilati fuori dal kernel: `hdraw/src/pittore.rs` (`Pittore`, `Schede`), `hgpu/src/jit.rs` (`Prog`, `Casa`), `Desk::{set_pittore, dalla_scheda}`; tolti `x86/kernel/src/{pittore,simd}.rs`, il kernel dà solo `desk::Schede` e `smp::Squadra`; prove `il_pittore_e_chi_lo_sostituisce` (`hdraw/tests/elenco.rs`) e `un_programma_diviso_fra_i_core` (`hgpu/tests/jit.rs`).
+- File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
 - 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
+- 2026-12-28 Diapason, linee di volume e direzione (docs/diapason.md §7): nuovo `desk/src/apps/diapason/automa.rs` (`porta_vol`, `porta_pan`, `automazione`, `giu_linea`, menu 4532-4536), `Zona::{Linea,Nodo}`, `Gesto::Nodo`; `finestra.rs`: valori a scorrimento (`Finestra::giu`).
+- 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.
+- File, stesso nome: `desk/src/apps/files.rs` (`doppi`, `sostituisci`).
+- File, ricerca nei testi tenuta da parte (`nel_testo`), «Ordine inverso»: `desk/src/apps/files.rs`.

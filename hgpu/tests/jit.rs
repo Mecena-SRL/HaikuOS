@@ -3,10 +3,11 @@
 mod caso;
 mod exec;
 use caso::{blocchi, caso, numeri::numeri, Caso, Taste, DUE, UNO};
-use exec::{levels, Exec};
-use haiku_gpu::jit::Level;
+use exec::{levels, Exec, Quattro};
+use haiku_gpu::jit::{Level, Prog};
 use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 
 #[test]
 fn programmi_a_caso_come_l_interprete() {
@@ -297,5 +298,38 @@ fn atomiche_tra_core() {
             }
         });
         assert_eq!(mem.map(|m| m.load(Relaxed)), [40_000, 39_999]);
+    }
+}
+
+/// Fra tanti core un programma dà gli stessi numeri, e basta un filo che sbaglia in un tratto qualsiasi perché si sappia.
+#[test]
+fn un_programma_diviso_fra_i_core() {
+    static CASA: Quattro = Quattro(Mutex::new(Vec::new()));
+    for (block, first, threads) in [(1u32, 0, 5u32), (1, 3, 9001), (48, 96, 30_000), (64, 0, 1 << 19)] {
+        // Il filo `param(0)` scrive fuori posto, il filo `param(1)` non finisce mai.
+        let mut p = Program::<64>::new();
+        p.block = block;
+        let (g, l, two) = (p.gid(), p.lid(), p.konst(2));
+        let v = p.mad(g, g, l);
+        let (a, bad) = (p.shl(g, two), p.param(0));
+        let out = p.eq(g, bad);
+        let at = p.or(a, out);
+        p.store(0, at, v);
+        let k = p.param(1);
+        let go = p.ne(g, k);
+        p.begin_loop();
+        p.break_if(go);
+        p.end_loop();
+        let prog = Prog::new(p.code().unwrap(), &CASA).unwrap();
+        assert_eq!(CASA.0.lock().unwrap().len(), 1);
+        let n = (first + threads.next_multiple_of(block)) as usize;
+        let want = |i: u32| if i < first { 7 } else { i.wrapping_mul(i).wrapping_add(i % block) };
+        for (params, r) in [([!0, !0], Ok(())), ([n as u32 - 1, !0], Err(Error::OutOfBounds)), ([first, n as u32 - 1], Err(Error::Budget)), ([n as u32 - 1, first], Err(Error::Budget))] {
+            let mut mem = vec![7u32; n];
+            assert_eq!(prog.run(&params, &[cpu::atoms(&mut mem)], first, threads), r, "blocco {block}, {params:?}");
+            assert!(r.is_err() || mem.iter().zip(0..).all(|(v, i)| *v == want(i)), "blocco {block}");
+        }
+        drop(prog);
+        assert_eq!(CASA.0.lock().unwrap().len(), 0);
     }
 }

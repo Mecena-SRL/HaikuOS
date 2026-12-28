@@ -326,6 +326,8 @@ pub enum Req {
     Riapri,
     /// Svuotare il Cestino: non torna, quindi il sistema chiede prima.
     Svuota,
+    /// Eliminare per sempre questi file: il sistema chiede prima.
+    Elimina(Vec<Id>),
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -599,6 +601,8 @@ pub struct Ctx<'a> {
     pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
+    /// Luminosità dello schermo, 150..=1000.
+    pub brightness: &'a mut i32,
     /// Avvisi nell'elenco.
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
