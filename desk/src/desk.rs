@@ -6969,7 +6969,7 @@ impl Desk {
         if let Some(val) = haiku_calcolatrice::calcola(&q) {
             v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
-        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts]).chain(self.installate()) {
+        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts, AppKind::Installer]).chain(self.installate()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
                 v.push((a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a)));
             }

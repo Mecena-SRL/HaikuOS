@@ -242,7 +242,7 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
-            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
+            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac sito siti link web",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",

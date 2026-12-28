@@ -1248,6 +1248,10 @@ impl Web {
         ]
     }
 
+    fn installa_item(&self) -> MenuItem {
+        MenuItem::new("Installa come app", "", INSTALLA_SITO).sym(Sym::Download).enabled(self.view() == View::Page && crate::sito::indirizzo(self.url()))
+    }
+
     /// «Installa come app»: il pacchetto del sito va in Scaricati e si apre la sua scheda di installazione.
     fn installa_sito(&mut self, cx: &mut Ctx) {
         match crate::sito::pacco(self.url()) {
@@ -1955,6 +1959,9 @@ impl App for Web {
         v.extend([MenuItem::sep(), self.mark_item()]);
         v.extend(self.find_copy());
         v.extend(figura);
+        if self.sito.is_none() {
+            v.extend([MenuItem::sep(), self.installa_item()]);
+        }
         Some(v)
     }
 
@@ -1992,8 +1999,7 @@ impl App for Web {
             MenuItem::new("Pagina iniziale", "Alt Home", GO_HOME).sym(Sym::Home),
         ];
         page.extend(self.find_copy());
-        let url = self.url();
-        page.push(MenuItem::new("Installa come app", "", INSTALLA_SITO).sym(Sym::Download).enabled(self.view() == View::Page && crate::sito::indirizzo(url)));
+        page.push(self.installa_item());
         let mut vista = self.zoom_items();
         vista.push(MenuItem::sep());
         vista.push(MenuItem::new("Modo Lettura", "Ctrl Alt R", READER).on(self.b.tab().reader.is_some()).enabled(self.view() == View::Page));
