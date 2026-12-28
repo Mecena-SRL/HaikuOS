@@ -84,7 +84,7 @@ Un'app nella sua sandbox suona, registra e ascolta le tastiere con una chiamata 
 - **L'app** (`apps/kit.rs`, `Suono`) dà o prende campioni dalla sua pagina dati, nel formato e alla frequenza che vuole. Non vede schede né porte.
 - **Il monolite** controlla permesso e misure prima di tutto: `AUDIO` per suonare, `MIC` per ascoltare un ingresso. Quota fissa per app: 4 suoni aperti e 1 MB in tutto.
 - **Il motore** ha i tubi, che sono del kernel: la memoria di un'app può stare fuori dalla RAM, e l'interrupt del suono non la tocca mai. L'app, da qualunque core, scrive solo nel suo tubo; al motore lo attacca il ciclo principale (`x86/kernel/src/usersnd.rs`).
-- **L'app dorme finché serve.** L'interrupt la sveglia quando il tubo è mezzo vuoto, o ha qualcosa per lei. Un'app che non risponde non si chiama due volte.
+- **L'app dorme finché serve.** L'interrupt la sveglia quando il tubo è mezzo vuoto, o ha qualcosa per lei. Con un processore solo lo divide con la scrivania. Un'app che non risponde non si chiama due volte.
 - **Tolto il permesso, il suono si chiude** al fotogramma dopo; un'app in sottofondo senza `BACKGROUND` tace e riprende da dove era.
 - **Il microfono acceso si vede.** Se qualcuno ascolta un ingresso (oggi le app isolate e Diapason), nella barra compare il segno ambra accanto a quello della fotocamera: lo dice il motore (`Engine::recording`), non l'app.
 
@@ -179,7 +179,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
-| USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
+| USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0, anche dietro un hub) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 | Cuffie Bluetooth | SBC stereo a 44,1 o 48 kHz, volume e tasti; microfono e voce a 16 e 8 kHz | cuffie finte sull'host e in QEMU (`x86/scripts/test-usb-radio.sh`: una nota intera, campione per campione, nei due sensi e col ciclo principale fermo); mai con cuffie vere |
@@ -196,7 +196,9 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 
 **Video nel Browser:** un clic fa partire il filmato col suono, un altro lo ferma. Il suono esce alla frequenza del file, da WebM, MP4, MKV, AVI e MOV (`prisma::audio::Stream::track`), e le immagini lo seguono: se restano indietro lo raggiungono, se sono avanti lo aspettano. Misurato in QEMU con `x86/scripts/test-film.sh`: scarto fra immagine e suono da 1 a 39 ms. Se nella pagina ne suonano più d'uno si sente il primo. Gli MP4 con immagini H.264, H.265 o AV1 e suono AAC si aprono dal 22/12/2026; se la pagina offre anche il WebM si prende quello. In QEMU è provato solo il WebM.
 
-**USB, che cosa manca:** hub (una scheda va attaccata a una porta del computer), il microfono delle webcam, USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
+**Webcam:** il microfono è una scheda USB come le altre, anche a Fotocamera spenta. Una webcam è un dispositivo solo con immagine e voce, e lo usano in due: la Fotocamera (`uvc.rs`, dal ciclo principale) e il motore (`usbsnd.rs`, anche dall'interrupt). Ognuno ha i suoi flussi; le richieste passano da una fila sola, e se la webcam ne rifiuta una (molte rifiutano la scelta della frequenza) quelle dietro ripartono da dove erano. Provato in QEMU con una webcam finta (`x86/scripts/usb-webcam-finta.py`): immagine e voce insieme, una alla volta, staccata con tutti e due accesi e riattaccata, senza un'immagine a pezzi né un campione storto. Mai con una vera.
+
+**USB, che cosa manca:** USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
 
 **Monitor e TV (HDMI, DisplayPort):** la parte audio delle schede video è la stessa Intel HDA, ma il suono sul cavo parte solo se la scheda video lo accende. Lavorano in due, ognuna sui suoi registri:
 

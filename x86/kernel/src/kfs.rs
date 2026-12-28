@@ -1082,6 +1082,25 @@ pub fn fresh() -> bool {
     st().fresh
 }
 
+/// Inode e lunghezza di un file del sistema (`grandi.rs`).
+pub fn cerca(path: &str) -> Option<(kintsugi::Ino, u64)> {
+    let s = st();
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, path).ok()?;
+    Some((ino, p.stat(s.fs, ino).ok()?.size))
+}
+
+/// Riempie `out` dal byte `at` del file.
+pub fn pezzo(ino: kintsugi::Ino, at: u64, out: &mut [u8]) -> bool {
+    let s = st();
+    let Some(v) = s.pool.as_mut().and_then(|p| p.read(s.fs, ino, at, out.len()).ok()) else { return false };
+    let intero = v.len() == out.len();
+    if intero {
+        out.copy_from_slice(&v);
+    }
+    intero
+}
+
 pub fn read(path: &str) -> Option<Vec<u8>> {
     let s = st();
     s.pool.as_mut()?.read_file(s.fs, path).ok()
@@ -1636,11 +1655,6 @@ fn file_open(path: &str, modo: Modo) -> Option<u64> {
         }
         f.open(p, ds, &path, mode).ok().map(|h| h as u64)
     })?
-}
-
-/// Un file di sistema (`/sistema/…`), in sola lettura: la maniglia vale per `SERVIZIO`. Le app non ci arrivano.
-pub fn sistema_apri(path: &str) -> Option<u64> {
-    files(|f, p, ds| f.open(p, ds, path, Mode::Read).ok().map(|h| h as u64))?
 }
 
 /// Le versioni di un documento rimaste nelle copie automatiche (minuti dal 1/1/2026, contenuto): al massimo 12 e

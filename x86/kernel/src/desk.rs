@@ -4,42 +4,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use crate::fb::Fb;
-use crate::io::{inb, outb};
+use crate::io::outb;
 use crate::{console, gpus, rtc, timer};
 use haiku_desk::celle::{tasti, Celle};
 use haiku_desk::input::{Event, Ps2};
 use haiku_desk::{Desk, Time};
 use haiku_gpu::hal::{Error, Gpu, Part, Point};
-
-const DATA: u16 = 0x60;
-const STATUS: u16 = 0x64;
-
-fn wait_write() {
-    for _ in 0..100_000 {
-        if unsafe { inb(STATUS) } & 2 == 0 {
-            return;
-        }
-    }
-}
-
-fn read_byte() -> Option<u8> {
-    for _ in 0..200_000 {
-        let st = unsafe { inb(STATUS) };
-        if st & 1 != 0 {
-            return Some(unsafe { inb(DATA) });
-        }
-    }
-    None
-}
-
-/// Comando al mouse (porta ausiliaria); ritorna la risposta (0xFA = ACK).
-fn mouse_cmd(b: u8) -> Option<u8> {
-    wait_write();
-    unsafe { outb(STATUS, 0xD4) };
-    wait_write();
-    unsafe { outb(DATA, b) };
-    read_byte()
-}
+use crate::mouse::{init_ps2, read_byte, wait_write, DATA};
 
 /// Ripetizione dei tasti: sulla tastiera PS/2 la fa lei (comando 0xF3), su USB la facciamo noi.
 fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
@@ -51,32 +22,6 @@ fn ripetizione(ritardo_ms: u32, al_secondo: u32) {
         unsafe { outb(DATA, b) };
         read_byte();
     }
-}
-
-/// Attiva mouse e, se c'è, la rotella IntelliMouse (sequenza 200, 100, 80, poi ID = 3).
-fn init_ps2() -> bool {
-    unsafe {
-        for _ in 0..32 {
-            if inb(STATUS) & 1 == 0 {
-                break;
-            }
-            inb(DATA);
-        }
-        wait_write();
-        outb(STATUS, 0xA8);
-    }
-    let mut wheel = false;
-    if mouse_cmd(0xF6) == Some(0xFA) {
-        for r in [200u8, 100, 80] {
-            mouse_cmd(0xF3);
-            mouse_cmd(r);
-        }
-        if mouse_cmd(0xF2) == Some(0xFA) {
-            wheel = read_byte() == Some(3);
-        }
-    }
-    mouse_cmd(0xF4);
-    wheel
 }
 
 fn now_time() -> Time {
@@ -233,6 +178,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
     d.can_sleep = crate::acpi::can_suspend().is_some();
+    d.mac = crate::mac::is();
     let mut coperchio = None;
     d.set_wall_gen(Some(crate::gpus::wallpaper));
     if let Some(f) = fo {
@@ -320,6 +266,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::ar9271::test();
             crate::btusb::test();
         }
+        #[cfg(feature = "audio-test")]
+        crate::uvc::test();
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
@@ -660,7 +608,7 @@ fn load_docs(d: &mut Desk) {
 }
 
 /// Il modello dei volti (SFace, `ia/scarica.sh`): senza, le persone non si accendono.
-const MODELLO_VOLTI: &str = "/Library/IA/volti.onnx";
+const MODELLO_VOLTI: &str = "volti-sface.onnx";
 
 /// Persone di Foto accese da chi è entrato: `~/Library/Faces` è vuoto se spente, altrimenti un byte e le impronte.
 fn persone_salvate(d: &mut Desk) {
@@ -707,7 +655,7 @@ fn load_photos(d: &mut Desk) {
     }
     // Le persone sono di chi entra: si riparte da capo, col suo file (vuoto = spente; dentro, le impronte salvate).
     d.fs.persone = Default::default();
-    d.fs.persone.modello = Some(|| crate::kfs::read(MODELLO_VOLTI));
+    d.fs.persone.modello = Some(|| crate::grandi::tutto(MODELLO_VOLTI));
     let (dir, mut n) = (d.fs.pictures, 0);
     for (chiave, name, h, size) in foto {
         match voci.get(chiave.as_bytes()) {

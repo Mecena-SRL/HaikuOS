@@ -57,14 +57,15 @@ Si riconsidera al secondo traduttore veloce verso un altro processore (x86 → A
 In comune c'è solo la forma, per ogni processore ospite:
 - un crate `no_std` in `apps/` (`a64`, poi `x86cpu`, `a32`, `ppc`);
 - `Cpu` (i registri), `step` (un'istruzione: riferimento delle prove), `jit` solo dove le misure lo chiedono;
-- due uscite: `call` (funzione nostra, nativa) e `trouble` (chiamata di sistema, interrupt, errore).
+- due uscite: funzione nostra (nativa) e chiamata di sistema, interrupt o errore. `a64` le ha come puntatori (`call`, `trouble`),
+  `x86cpu` torna `Stop::{Int, Halt, Fault}` e passa memoria e porte dal trait `Bus`.
 
 La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora collegata ai caricatori).
 
 | Traduttore | Chi lo scrive | Lo usano anche |
 |---|---|---|
 | `apps/a64` | thread Mac | Android |
-| `apps/x86cpu` (16/32 bit) | thread DOS | x86 su ARM |
+| `apps/x86cpu` (16/32 bit, su main) | thread DOS | x86 su ARM |
 | `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
 
 ## Ordine
@@ -78,11 +79,10 @@ La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora c
 
 | Fatto | Manca |
 |---|---|
-| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | IDT ed eccezioni |
-| Memoria PAE con W^X | Mappa della memoria e heap |
-| Seriale e scritta sullo schermo | Timer, `mk`, `sched`, `caps` |
-| | App in sandbox e chiamate di sistema |
-| | Driver e scrivania |
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 (kernel compresso LZ4) | Disco: documenti salvati, installazione |
+| Memoria PAE con W^X, heap, eccezioni, timer | Rete, audio, USB |
+| Sandbox e app ELF32 in ring 3 (`apps/ciao`) | App isolate dentro la scrivania, più core |
+| La scrivania di `desk`, con tastiera e mouse PS/2 e orologio | |
 
-Sono circa 240 righe, contro 35.000 del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
-Non dipende dai traduttori.
+Provato con `x86/scripts/test-i686.sh` in QEMU, mai su un PC vero.
+Il codice è quello del kernel a 64 bit dove si può (`desk`, `mk`, `e820.rs`, `mouse.rs`, `rtc.rs`, `font.rs`).

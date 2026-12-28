@@ -540,9 +540,16 @@ processore lo facciamo noi (`apps/x86cpu`, Rust `no_std`, 16 e 32 bit, un'istruz
 kernel e in una sandbox: BIOS, DOS, VGA, tastiera, Sound Blaster e AdLib; poi Windows 3.1 (caricatore NE e funzioni
 Win16 nostre). Windows 95 e 98 non si emulano: i loro programmi a 32 bit vanno nel layer Windows (§0.1).
 
+- **Fatto:** il PC col DOS (`apps/dos`): `.COM` e `.EXE`, memoria, file, BIOS video e tastiera, mouse, orologio, VGA
+  (testo, 13h e «mode X», 16 colori), Sound Blaster col DMA, AdLib e altoparlante. Provato con programmi nostri (`cd apps/dos && cargo test --release`) e con
+  giochi liberi di FreeDOS (`examples/gira.rs`): Space Invaders, Vitetris, Sudoku86, Floppy Bird, BlockDrop, Zmiy.
+  DOS Defender vuole il joystick; i programmi DJGPP (FancyMines, Bolitaire) vogliono il DPMI.
 - **Fatto:** il processore. Le istruzioni su registri sono confrontate a caso col processore vero
   (`cd apps/x86cpu && cargo test --release`); memoria, salti, interruzioni e segmenti con un programma di prova.
-- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; BIOS, DOS, schermo e suono.
+- **In finestra** (`apps/dos-finestra`, app isolata): un `.com` o un `.exe` del DOS si apre con un doppio clic; uno
+  `.zip` con «Apri con → DOS». Provato in QEMU con Space Invaders. Non ancora: salvataggi conservati, Maiusc/Ctrl/Alt
+  premuti da soli, mouse, joystick.
+- **Non ancora:** virgola mobile, paginazione, limiti dei segmenti; XMS/EMS, DPMI, EXEC, la finestra nel sistema.
 
 ## 1. Proposta raccomandata
 
