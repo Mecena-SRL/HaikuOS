@@ -1307,7 +1307,7 @@ impl Desk {
             }
             AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
-            AppKind::Preview if apps::iso::preview_for(fs, file) => Box::new(apps::iso::Iso::with_file(12, file)),
+            AppKind::Preview if apps::iso::preview_for(fs, file).is_some() => Box::new(apps::iso::Iso::with_file(apps::iso::preview_for(fs, file).unwrap_or(12), file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
@@ -1411,7 +1411,7 @@ impl Desk {
             return id;
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
-        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
+        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file).is_some() {
             if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
                 let id = self.wins[i].id;
                 self.wins[i].app.give(file.unwrap_or(0));
