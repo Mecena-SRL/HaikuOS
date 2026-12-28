@@ -111,6 +111,8 @@ const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 pub const APP_IDS: u16 = 4000;
 /// «Indietro» quando è su il riproduttore intero: è del sistema, non dell'app.
 const GIU: u16 = APP_IDS - 1;
+/// Voci di «Manda a…»: 13 numeri da qui.
+const MANDA: u16 = 3800;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -286,6 +288,9 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// «Manda a…»: le conversazioni del menu aperto.
+    persone: [u32; 12],
+    chiedi: Option<Chiede>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
@@ -329,7 +334,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, persone: [0; 12], chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -734,7 +739,19 @@ impl Iso {
             let f = *self.files.get((h as usize).checked_sub(1)?)?;
             let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
             crate::messaggi_dati::share(name, data);
-            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            // La persona la sceglie qui, da un menu del sistema: l'app non vede la rubrica. Senza conversazioni
+            // si apre Messaggi, come prima.
+            let persone = crate::messaggi_dati::persone(12);
+            if persone.is_empty() {
+                cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            } else {
+                let mut v: alloc::vec::Vec<_> = persone.into_iter().enumerate().map(|(k, (id, nome))| {
+                    self.persone[k] = id;
+                    crate::app::MenuItem::vera(alloc::format!("Manda a {nome}"), MANDA + k as u16)
+                }).collect();
+                v.push(crate::app::MenuItem::new("Altra conversazione…", "", MANDA + 12));
+                self.chiedi = Some(Chiede::Menu(v, self.at.0 + 160, self.at.1 + 8));
+            }
             return Some(alloc::vec::Vec::new());
         }
         if op == 7 {
@@ -953,6 +970,9 @@ impl App for Iso {
             }
         }
     }
+    fn chiede(&mut self) -> Option<Chiede> {
+        self.chiedi.take()
+    }
     fn chiede_permessi(&self) -> bool {
         self.ask != 0
     }
@@ -1094,7 +1114,13 @@ impl App for Iso {
         };
         Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(k @ 0..=12) = id.checked_sub(MANDA) {
+            if let Some(&chat) = self.persone.get(k as usize) {
+                crate::messaggi_dati::share_to(chat);
+            }
+            return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+        }
         match id.checked_sub(APP_IDS) {
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
