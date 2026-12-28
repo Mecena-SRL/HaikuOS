@@ -3,6 +3,7 @@
 //! rumore percettivo (PNS), TNS, impulsi, fino a 7.1. Di HE-AAC suona la base, senza la banda alta
 //! ricostruita: i brevetti americani di AAC-LC sono scaduti, quelli di SBR e PS non è verificato.
 //! I numeri dei libri di Huffman e delle bande sono quelli dello standard.
+pub mod enc;
 use super::mp3::{tree, Bits, Tree};
 use super::vorbis::Mdct;
 use crate::image::ops::m;

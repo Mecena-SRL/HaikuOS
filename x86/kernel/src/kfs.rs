@@ -9,6 +9,7 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
+use crate::usbvol;
 use crate::{ata, blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
 use kintsugi::service::Mode;
@@ -990,6 +991,13 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    p.set_zstd(on);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if on { "Zstd" } else { "LZ (l'altra copia del sistema non legge Zstd)" }));
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
@@ -1104,7 +1112,7 @@ pub const DI_CASA: u64 = 1 << 63;
 /// Con `DI_CASA`: è una foto, non un brano.
 pub const DI_FOTO: u64 = 1 << 62;
 /// Quante foto di casa si elencano (quante ne tiene l'app Foto).
-const FOTO_MAX: usize = 4096;
+const FOTO_MAX: usize = 32768;
 /// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
 const TESTA_BRANO: usize = 192 << 10;
 
@@ -1478,7 +1486,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf", ".ttf", ".otf", ".woff", ".woff2"].iter().any(|e| name.to_ascii_lowercase().ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
@@ -1488,16 +1496,35 @@ fn carta_dir() -> String {
 
 /// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
 pub const SERVIZIO: Servizio = Servizio {
-    apri: file_open,
+    apri: |path, modo| if path.starts_with("casa:/") { file_open(path, modo) } else { usbvol::apri(path, modo) },
     leggi: |h, off, buf| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::leggi(h, off, buf);
+        }
         let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
         buf[..got.len()].copy_from_slice(&got);
         Some(got.len())
     },
-    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
-    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
-    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
-    spazio: || files(|_, p, _| p.space()),
+    scrivi: |h, off, data| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::scrivi(h, off, data);
+        }
+        files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false)
+    },
+    misura: |h| if h & usbvol::MANIGLIA != 0 { usbvol::misura(h) } else { files(|f, p, _| f.size(p, h as usize).ok())? },
+    chiudi: |h, keep| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::chiudi(h, keep);
+        }
+        files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false)
+    },
+    spazio: |v| if v == "casa:" { files(|_, p, _| p.space()) } else { usbvol::spazio(v) },
+    cartella: usbvol::cartella,
+    rinomina: usbvol::rinomina,
+    togli: usbvol::togli,
+    voce: usbvol::voce,
+    espelli: usbvol::espelli,
+    errore: usbvol::errore,
 };
 
 fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
@@ -1507,11 +1534,17 @@ fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R)
 
 /// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
 fn file_open(path: &str, modo: Modo) -> Option<u64> {
-    let rel = path.strip_prefix("casa:/")?;
-    if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
-        return None;
-    }
-    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let path = match path.strip_prefix("impostazioni:/") {
+        // Solo i nomi di `salvate::VOCI`, in `/Library`.
+        Some(n) => format!("/Library/{}", haiku_desk::salvate::VOCI.iter().find(|v| v.nome == n)?.nome),
+        None => {
+            let rel = path.strip_prefix("casa:/")?;
+            if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
+                return None;
+            }
+            format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel)
+        }
+    };
     let mode = match modo {
         Modo::Leggi => Mode::Read,
         Modo::Nuovo => Mode::New,
@@ -1534,6 +1567,10 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     };
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
+    // Un carattere scritto vuoto è tolto (Caratteri → Rimuovi).
+    if data.is_empty() && replace && dir.ends_with("/Caratteri") {
+        return p.unlink(s.fs, &format!("{}/{}", dir, name)).and_then(|_| p.sync()).is_ok();
+    }
     if p.mkdir_all(s.fs, &dir).is_err() { return false; }
     let Ok(list) = p.readdir(s.fs, &dir) else { return false };
     match list.iter().find(|e| e.name == name) {
@@ -1705,10 +1742,42 @@ pub fn foto_lunga(h: u64) -> Option<u64> {
     p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
 }
 
-/// In fondo a un file di `~/Library`; `salva` porta tutto sul disco.
-pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
+/// `n` byte di un file di `~/Library` dal byte `at` (meno, se finisce prima).
+pub fn library_pezzo(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+    let s = st();
+    let h = s.home.clone()?;
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, &format!("{h}/Library/{nome}")).ok()?;
+    let size = p.stat(s.fs, ino).ok()?.size;
+    p.read(s.fs, ino, at, n.min(size.saturating_sub(at) as usize)).ok()
+}
+
+/// Tiene di un file di `~/Library` solo i tratti dati (posizione, lunghezza), in fila.
+pub fn library_tieni(nome: &str, tratti: &[(u64, u32)]) -> bool {
+    let nuovo = format!("{nome}.new");
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
+    let (da, a) = (format!("{h}/Library/{nome}"), format!("{h}/Library/{nuovo}"));
+    let _ = p.unlink(s.fs, &a);
+    let mut fai = || {
+        let (vecchio, ino) = (p.lookup(s.fs, &da)?, p.create(s.fs, &a)?);
+        let mut fine = 0;
+        for &(at, n) in tratti {
+            let d = p.read(s.fs, vecchio, at, n as usize)?;
+            p.write(s.fs, ino, fine, &d)?;
+            fine += n as u64;
+        }
+        p.unlink(s.fs, &da)?;
+        p.rename(s.fs, &a, &da)?;
+        p.sync()
+    };
+    fai().is_ok()
+}
+
+/// In fondo a un file di `~/Library`; `salva` porta tutto sul disco. Torna dove ha scritto.
+pub fn library_append(nome: &str, data: &[u8], salva: bool) -> Option<u64> {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return None };
     let path = format!("{h}/Library/{nome}");
     let mut fai = || {
         let ino = match p.lookup(s.fs, &path) {
@@ -1717,9 +1786,12 @@ pub fn library_append(nome: &str, data: &[u8], salva: bool) -> bool {
         };
         let at = p.stat(s.fs, ino)?.size;
         p.write(s.fs, ino, at, data)?;
-        if salva { p.sync() } else { Ok(()) }
+        if salva {
+            p.sync()?;
+        }
+        Ok::<_, Error>(at)
     };
-    fai().is_ok()
+    fai().ok()
 }
 
 /// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non

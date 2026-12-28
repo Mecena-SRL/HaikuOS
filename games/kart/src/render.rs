@@ -420,6 +420,10 @@ fn glyph(c: u8) -> [u8; 5] {
         b'P' => [6, 5, 6, 4, 4],
         b'O' => [7, 5, 5, 5, 7],
         b'S' => [6, 4, 2, 1, 6],
+        b'G' => [7, 4, 5, 5, 7],
+        b'I' => [7, 2, 2, 2, 7],
+        b'R' => [6, 5, 6, 5, 5],
+        b'T' => [7, 2, 2, 2, 2],
         b'/' => [1, 1, 2, 4, 4],
         _ => [0; 5],
     }
@@ -444,8 +448,8 @@ fn hud(race: &Race, buf: &mut [u32], w: usize, h: usize, cam: usize) {
     let laps = race.track.laps;
     let lap = race.karts[cam].count.saturating_add(1).min(laps);
     let pos = race.order[..race.n].iter().position(|&i| i as usize == cam).unwrap_or(0) + 1;
-    let a = [b'L', b'A', b'P', b' ', b'0' + lap, b'/', b'0' + laps];
-    let b = [b'P', b'O', b'S', b' ', b'0' + pos as u8, b'/', b'0' + race.n as u8];
+    let a = [b'G', b'I', b'R', b'O', b' ', b'0' + lap, b'/', b'0' + laps];
+    let b = [b'P', b'O', b'S', b'T', b'O', b' ', b'0' + pos as u8, b'/', b'0' + race.n as u8];
     let pad = 2 * s;
     let wb = b.len() as i32 * 4 * s;
     text(buf, w, h, pad + s, pad + s, s, &a, BLACK);

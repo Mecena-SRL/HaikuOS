@@ -10,7 +10,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use h3d::formati::{Formato, Numeri};
-use h3d::programmi::{Fase, Pixel, Tinta, Vertice};
+use h3d::programmi::{Fase, Pixel, Salvati, Tinta, Vertice};
 use haiku_gpu::typed::Writer;
 
 /// Di una fila di dati dei vertici: da che byte comincia, quanti sono, quanti da un vertice all'altro.
@@ -55,6 +55,8 @@ pub struct Disegno<'p> {
     attributi: &'p BTreeMap<u32, Attributo>,
     /// Immagini su cui si disegna.
     uscite: u32,
+    /// La profondità arriva da −w a w, come in OpenGL: il motore la vuole da 0 a w.
+    pub simmetrica: bool,
     passano: Vec<Chi>,
     /// [`Fase`] non può dire di no: ciò che va storto resta qui.
     errore: Cell<Option<Errore>>,
@@ -69,7 +71,7 @@ impl<'p> Disegno<'p> {
         passano.sort_unstable();
         passano.dedup();
         passano.extend(punti.then_some((Some((GROSSO, 0)), 0)));
-        Disegno { vertici, pixel, legami, note, attributi, uscite, passano, errore: Cell::new(None) }
+        Disegno { vertici, pixel, legami, note, attributi, uscite, simmetrica: false, passano, errore: Cell::new(None) }
     }
     /// Il programma dei pixel dà un colore a quell'immagine?
     pub fn colora(&self, quale: u32) -> bool {
@@ -102,7 +104,16 @@ impl Fase for Disegno<'_> {
             None if c.0 == Some((PRIMITIVA, 0)) => v.figura.bits(),
             None => v.g.k(0.0),
         };
-        ([0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0))), self.passano.iter().map(|c| valore(*c)).collect())
+        let mut posto = [0, 1, 2, 3].map(|k| valore((Some((POSTO, k)), 0)));
+        if self.simmetrica {
+            posto[2] = (posto[2] + posto[3]) * 0.5;
+        }
+        let salvati = self.vertici.salvati().0.into_iter().map(|(k, _)| k.and_then(|k| esce.get(k)).map_or(v.g.k(0.0), |v| v.bits()));
+        (posto, self.passano.iter().map(|c| valore(*c)).chain(salvati).collect())
+    }
+    fn salvati(&self) -> Salvati {
+        let (quali, passi) = self.vertici.salvati();
+        Salvati { quali: quali.into_iter().map(|q| q.1).collect(), passi }
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let g = p.g;
@@ -125,7 +136,7 @@ impl Fase for Disegno<'_> {
     /// Le distanze da chi taglia.
     fn taglia<'a>(&self, p: &Pixel<'a>) -> Option<B<'a>> {
         let tagliato = |(i, c): (u32, &Chi)| match c.0 {
-            Some((TAGLIO, _)) => Some(p.valore(i, p.qui).lt(0.0)),
+            Some((TAGLIO, _)) => Some(p.sotto_zero(i)),
             Some((ESCLUSO, _)) => [0, 1, 2].map(|k| p.angolo(i, k).bits::<f32>().lt(0.0)).into_iter().reduce(|a, b| a & b),
             _ => None,
         };
@@ -214,7 +225,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
     fn entra(&self, g: &'a Writer, n: &Numero, punto: usize, dove: Option<Dove<'a>>) -> Esito<U<'a>> {
         let p = self.p;
         // Quanto è lontano da quello che si colora: il pixel accanto, e un altro posto dentro al pixel.
-        let mut sposta = [1, 2].map(|asse| (asse == punto).then(|| p.verso()[asse - 1]));
+        let mut sposta = [1, 2].map(|asse| (punto & asse != 0).then(|| p.verso()[asse - 1]));
         let dentro = match dove.or((n.punto == Punto::Coperto).then_some(Dove::Coperto)) {
             Some(Dove::Coperto) => Some(p.coperto()),
             Some(Dove::Campione(s)) => Some(p.campione(s)),
@@ -229,7 +240,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             let i = i as u32;
             return Ok(match n.sfuma {
                 _ if n.interno == Some((PRIMITIVA, 0)) => p.angolo(i, 0),
-                Sfuma::Piatto => p.angolo(i, 0),
+                Sfuma::Piatto => p.piatto(i),
                 Sfuma::Liscio => p.valore(i, p.punto(dx, dy)).bits(),
                 Sfuma::Dritto => p.valore(i, p.dritto(dx, dy)).bits(),
             });
@@ -241,7 +252,7 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             (15, 1) => qui(p.y, p.dentro[1], dy).bits(),
             (15, 2) => p.fondo(dx, dy).bits(),
             (15, _) => p.punto(dx, dy).q.bits(),
-            (NEL_PUNTO, _) => p.punto(dx, dy).nel_punto()[k as usize & 1].bits(),
+            (NEL_PUNTO, _) => p.nel_punto(dx, dy)[k as usize & 1].bits(),
             (17, _) => p.davanti.mask(),
             (CAMPIONE, _) => p.quale.unwrap_or(g.k(0)),
             (POSTO_CAMPIONE, _) => p.dentro[k as usize & 1].bits(),

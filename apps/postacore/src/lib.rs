@@ -12,8 +12,12 @@ mod draw;
 pub mod imap;
 pub mod mime;
 pub mod smtp;
+mod sync;
 #[cfg(test)]
 mod tests;
+
+pub use haiku_account::Conto;
+pub use sync::{Rete, PAGINA};
 
 use alloc::format;
 use alloc::string::String;
@@ -22,15 +26,18 @@ use haiku_testo::draw::{SUGG, S_OROLOGIO, S_PERSONA, S_POSTA, S_STELLA};
 use haiku_testo::{canc, filtri, filtro, persone, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
-/// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
-pub const FOLDERS: [&str; 5] = ["Arrivo", "In uscita", "Bozze", "Cestino", "Archivio"];
-/// Come stanno in fila nella barra laterale e in Alt+1…5.
-pub const IN_FILA: [u8; 5] = [ARRIVO, USCITA, BOZZE, ARCHIVIO, CESTINO];
+/// Le cartelle fisse; dopo, da `ALTRE` in su, quelle in più del server.
+pub const FOLDERS: [&str; 7] = ["Arrivo", "In uscita", "Bozze", "Cestino", "Archivio", "Inviata", "Indesiderata"];
+/// Come stanno in fila nella barra laterale e in Alt+1…7.
+const IN_FILA: [u8; 7] = [ARRIVO, USCITA, BOZZE, INVIATA, ARCHIVIO, SPAM, CESTINO];
 pub const ARRIVO: u8 = 0;
 pub const USCITA: u8 = 1;
 pub const BOZZE: u8 = 2;
 pub const CESTINO: u8 = 3;
 pub const ARCHIVIO: u8 = 4;
+pub const INVIATA: u8 = 5;
+pub const SPAM: u8 = 6;
+pub const ALTRE: u8 = 7;
 /// Segni del messaggio: letto, importante.
 pub const READ: u8 = 1;
 pub const STAR: u8 = 2;
@@ -48,6 +55,16 @@ pub struct Msg {
     pub to: String,
     pub subj: String,
     pub body: String,
+    /// Numero sul server (0 = solo qui, o non ancora ritrovato).
+    pub uid: u32,
+    /// Message-ID.
+    pub mid: String,
+    /// Come il server lo ha: cartella e segni.
+    pub srv: (u8, u8),
+    /// Il testo è arrivato.
+    pub pronto: bool,
+    /// Nomi e misure degli allegati.
+    pub att: Vec<(String, u32)>,
 }
 
 /// Scrittura: A, Oggetto, Testo; campo attivo; bozza da cui viene; come (0 nuovo, 1 risposta,
@@ -71,6 +88,12 @@ enum Hit {
     Find,
     Field(usize),
     Send,
+    /// Campo del modulo dell'account, «Accedi».
+    Conto(usize),
+    Accedi,
+    Altri,
+    /// Salva il suo `n`-esimo allegato.
+    Salva(usize),
 }
 
 pub struct Posta {
@@ -107,12 +130,46 @@ pub struct Posta {
     fatto: String,
     note: &'static str,
     dirty: bool,
+    /// L'account (nel cassetto cifrato), il modulo per metterlo (campi e campo attivo).
+    pub conto: Option<Conto>,
+    pub nuovo: Option<([String; 4], usize)>,
+    chiedi_conto: bool,
+    salva_conto: bool,
+    linea: sync::Linea,
+    /// Cartelle del server: quelle con un uso, e le altre (indici da `ALTRE`).
+    cartelle_fisse: Vec<imap::Cartella>,
+    pub cartelle: Vec<imap::Cartella>,
+    validita: Vec<(String, u32)>,
+    totale: Vec<(u8, u32)>,
+    /// Pagine da `PAGINA` messaggi chieste.
+    pagine: u16,
+    /// Eliminati per sempre, da togliere anche sul server.
+    via: Vec<(u8, u32)>,
+    /// Allegati del messaggio aperto.
+    pub allegati: Vec<mime::Allegato>,
+    /// Di quale messaggio sono (cartella del server, uid) e quale va salvato.
+    allegati_di: (u8, u32),
+    da_salvare: Option<(u8, u32, usize)>,
+    /// Cosa si è cercato sul server e quali (cartella, uid) ha trovato.
+    trovati: (String, Vec<(u8, u32)>),
+    /// L'ultima posta arrivata da avvisare: quando (secondi di qui dal 2000) e «chi: oggetto».
+    avviso: Option<(u32, String)>,
+    /// Adesso in secondi dal 2000, per l'avviso.
+    pub secondi: u32,
+    /// Fuso, in minuti da UTC (date dei messaggi).
+    pub tz: i32,
     hits: Vec<([i32; 4], Hit)>,
 }
 
 /// Minuti dal 2000 con mesi di 31 giorni: basta per ordinare e ridire data e ora.
 pub fn stamp(y: u32, mo: u32, d: u32, h: u32, mi: u32) -> u32 {
     (((y.saturating_sub(2000) * 12 + mo.clamp(1, 12) - 1) * 31 + d.clamp(1, 31) - 1) * 24 + h) * 60 + mi
+}
+
+/// La data di un messaggio nuovo come la vuole la posta (RFC 5322).
+fn quando(t: u32, tz: i32) -> String {
+    let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(t / 44640 % 12) as usize];
+    format!("{} {m} {} {:02}:{:02}:00 {}{:02}{:02}", t / 1440 % 31 + 1, 2000 + t / 535_680, t / 60 % 24, t % 60, if tz < 0 { '-' } else { '+' }, tz.abs() / 60, tz.abs() % 60)
 }
 
 /// «08:40» per oggi, «13 dic» per gli altri giorni; `full` sempre «13 dic 08:40».
@@ -142,10 +199,10 @@ pub fn name(s: &str) -> &str {
 }
 
 fn sample() -> Vec<Msg> {
-    let m = |flags, t, from: &str, to: &str, subj: &str, body: &str| Msg { folder: ARRIVO, flags, t, from: from.into(), to: to.into(), subj: subj.into(), body: body.into() };
+    let m = |flags, t, from: &str, to: &str, subj: &str, body: &str| Msg { folder: ARRIVO, flags, t, from: from.into(), to: to.into(), subj: subj.into(), body: body.into(), pronto: true, ..Msg::default() };
     let (g, k) = ("Giulia Rossi <giulia@esempio.it>", "Marco Bianchi <marco@esempio.it>");
     alloc::vec![
-        m(0, stamp(2026, 12, 12, 9, 0), "HaikuOS <benvenuto@haiku.local>", ME, "Benvenuto in Posta", "Ciao!\n\nPosta funziona come KMail: a sinistra le cartelle, in alto i messaggi raccolti per discussione, qui sotto quello scelto.\n\nR risponde, A risponde a tutti, F inoltra, S segna come importante, Canc sposta nel Cestino e Ctrl+Z lo riporta. Ctrl+F cerca, Ctrl+N scrive. Quello che lasci a metà resta nelle Bozze.\n\nL'invio arriverà con gli account (IMAP e SMTP sopra TLS): fino ad allora i messaggi aspettano in uscita."),
+        m(0, stamp(2026, 12, 12, 9, 0), "HaikuOS <benvenuto@haiku.local>", ME, "Benvenuto in Posta", "Ciao!\n\nPosta funziona come KMail: a sinistra le cartelle, in alto i messaggi raccolti per discussione, qui sotto quello scelto.\n\nR risponde, A risponde a tutti, F inoltra, S segna come importante, Canc sposta nel Cestino e Ctrl+Z lo riporta. Ctrl+F cerca, Ctrl+N scrive. Quello che lasci a metà resta nelle Bozze.\n\nQuesti sono messaggi di esempio: con «Aggiungi account» arriva la tua posta."),
         m(READ, stamp(2026, 12, 13, 10, 15), g, &format!("{ME}, {k}"), "Riunione di lunedì", "Ciao a tutti,\nlunedì alle 10 ci vediamo per il punto sul progetto. Portate le schermate nuove.\n\nGiulia"),
         m(READ, stamp(2026, 12, 13, 11, 2), k, &format!("{g}, {ME}"), "Re: Riunione di lunedì", "Per me va bene, porto anche i tempi della PSP.\n\n> lunedì alle 10 ci vediamo per il punto sul progetto.\n\nMarco"),
         m(0, stamp(2026, 12, 14, 8, 40), g, &format!("{ME}, {k}"), "Re: Riunione di lunedì", "Perfetto: sala piccola, il caffè lo porto io.\n\n> Per me va bene, porto anche i tempi della PSP."),
@@ -162,20 +219,28 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, conto: None, nuovo: None, chiedi_conto: true, salva_conto: false, linea: sync::Linea::nuova(), cartelle_fisse: Vec::new(), cartelle: Vec::new(), validita: Vec::new(), totale: Vec::new(), pagine: 1, via: Vec::new(), allegati: Vec::new(), allegati_di: (0, 0), da_salvare: None, trovati: Default::default(), avviso: None, secondi: 0, tz: 60, hits: Vec::new() }
     }
 
-    /// Cartelle salvate (`save`): campi separati da 0x1F, messaggi da 0x1E.
+    /// Messaggi e cartelle salvati (`save`): campi separati da 0x1F, righe da 0x1E.
     pub fn load(&mut self, s: &str) {
-        let v: Vec<Msg> = s
-            .split('\x1e')
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                let f: Vec<&str> = r.split('\x1f').collect();
-                let g = |i: usize| f.get(i).copied().unwrap_or("");
-                Msg { folder: g(0).parse::<u8>().unwrap_or(0).min(ARCHIVIO), flags: g(1).parse().unwrap_or(0), t: g(2).parse().unwrap_or(0), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into() }
-            })
-            .collect();
+        let (mut v, mut fisse, mut altre) = (Vec::new(), Vec::new(), Vec::new());
+        for r in s.split('\x1e').filter(|r| !r.is_empty()) {
+            let f: Vec<&str> = r.split('\x1f').collect();
+            let g = |i: usize| f.get(i).copied().unwrap_or("");
+            let n = |i: usize| g(i).parse::<u32>().unwrap_or(0);
+            if g(0) == "C" {
+                use imap::Uso::*;
+                let uso = [Arrivo, Inviata, Bozze, Cestino, Archivio, Spam, Altro][n(3).min(6) as usize];
+                let c = imap::Cartella { server: g(1).into(), nome: g(2).into(), uso };
+                if uso == Altro { altre.push(c) } else { fisse.push(c) }
+                continue;
+            }
+            let att = g(12).split('|').filter_map(|a| a.rsplit_once(':')).map(|(n, k)| (n.into(), k.parse().unwrap_or(0))).collect();
+            let folder = n(0).min(250) as u8;
+            v.push(Msg { folder, flags: n(1) as u8, t: n(2), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into(), uid: n(7), mid: g(8).into(), srv: (f.get(9).map_or(folder, |_| n(9) as u8), n(10) as u8), pronto: f.len() < 8 || n(11) == 1, att });
+        }
+        (self.cartelle_fisse, self.cartelle) = (fisse, altre);
         if !v.is_empty() {
             (self.msgs, self.open) = (v, None);
             self.dimentica();
@@ -183,7 +248,66 @@ impl Posta {
     }
 
     pub fn save(&self) -> String {
-        self.msgs.iter().map(|m| format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, m.from, m.to, m.subj, m.body)).collect()
+        let pulito = |s: &str| s.replace(['\x1e', '\x1f'], " ");
+        let c = self.cartelle_fisse.iter().chain(&self.cartelle).map(|c| format!("C\x1f{}\x1f{}\x1f{}\x1e", pulito(&c.server), pulito(&c.nome), c.uso as u8));
+        let m = self.msgs.iter().map(|m| {
+            let att: Vec<String> = m.att.iter().map(|a| format!("{}:{}", pulito(&a.0).replace('|', " "), a.1)).collect();
+            format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, pulito(&m.from), pulito(&m.to), pulito(&m.subj), pulito(&m.body), m.uid, pulito(&m.mid), m.srv.0, m.srv.1, m.pronto as u8, att.join("|"))
+        });
+        c.chain(m).collect()
+    }
+
+    /// Salvato: `giro` non lo richiede più.
+    pub fn pulito(&mut self) {
+        self.dirty = false;
+    }
+
+    pub fn nome_cartella(&self, f: u8) -> &str {
+        FOLDERS.get(f as usize).copied().or_else(|| self.cartelle.get((f - ALTRE) as usize).map(|c| c.nome.as_str())).unwrap_or(FOLDERS[0])
+    }
+
+    /// Le cartelle a schermo, in ordine: senza account solo quelle locali.
+    pub(crate) fn in_fila(&self) -> Vec<u8> {
+        let mut v: Vec<u8> = IN_FILA.into_iter().filter(|&f| matches!(f, ARRIVO | USCITA | BOZZE | CESTINO | ARCHIVIO) || self.conto.is_some() && self.sul_server(f).is_some()).collect();
+        v.extend((0..self.cartelle.len()).map(|k| ALTRE + k as u8));
+        v
+    }
+
+    /// Il modulo dell'account, già compilato se ce n'è uno.
+    pub fn nuovo_conto(&mut self) {
+        let c = self.conto.clone().unwrap_or_default();
+        let at = if c.indirizzo.is_empty() { 0 } else { 1 };
+        self.nuovo = Some(([c.indirizzo, String::new(), c.imap, c.smtp], at));
+        (self.compose, self.finding, self.page) = (None, false, false);
+    }
+
+    /// «Accedi»: l'account va nel cassetto e si scarica la posta.
+    fn accedi(&mut self) {
+        let Some(([a, p, i, s], at)) = &mut self.nuovo else { return };
+        let a = a.trim();
+        if !a.contains('@') {
+            (*at, self.note) = (0, "Manca l'indirizzo");
+            return;
+        }
+        if p.is_empty() {
+            (*at, self.note) = (1, "Manca la password");
+            return;
+        }
+        let (pi, ps) = Conto::consigliati(a);
+        let c = Conto { indirizzo: a.into(), segreto: p.clone(), imap: if i.is_empty() { pi } else { i.clone() }, smtp: if s.is_empty() { ps } else { s.clone() } };
+        // Un account diverso: la posta di quello di prima (o gli esempi) non resta.
+        if self.conto.as_ref().is_none_or(|x| x.indirizzo != c.indirizzo) {
+            self.msgs.retain(|m| m.folder == BOZZE || m.folder == USCITA);
+            (self.cartelle_fisse, self.cartelle, self.validita, self.totale, self.open) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
+            self.dimentica();
+        }
+        (self.conto, self.nuovo, self.salva_conto, self.dirty, self.folder) = (Some(c), None, true, true, ARRIVO);
+        self.linea.stato = "Collegamento…".into();
+    }
+
+    /// Restano messaggi più vecchi da scaricare nella cartella?
+    pub(crate) fn altri(&self) -> bool {
+        self.totale.iter().any(|t| t.0 == self.folder && t.1 > PAGINA.saturating_mul(self.pagine as u32))
     }
 
     /// Una colonna sola: elenco e messaggio sono due pagine.
@@ -199,7 +323,7 @@ impl Posta {
 
     /// Le cartelle: a fianco, o sopra l'elenco sul foglio stretto; non sopra un messaggio a tutta pagina.
     pub(crate) fn posti(&self) -> Posti {
-        self.posti.se(!self.narrow() || !self.page && self.compose.is_none())
+        self.posti.se(!self.narrow() || !self.page && self.compose.is_none() && self.nuovo.is_none())
     }
 
     pub fn unread(&self, f: u8) -> usize {
@@ -214,12 +338,20 @@ impl Posta {
         let mut v: Vec<(u32, String, u32, usize)> = (0..self.msgs.len())
             .filter(|&i| {
                 let m = &self.msgs[i];
-                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
+                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)) || self.trovati.0 == needle && self.trovati.1.contains(&(m.srv.0, m.uid)))
             })
             .map(|i| (0, thread(&self.msgs[i].subj).to_lowercase(), self.msgs[i].t, i))
             .collect();
-        for k in 0..v.len() {
-            v[k].0 = u32::MAX - v.iter().filter(|x| x.1 == v[k].1).map(|x| x.2).max().unwrap_or(0);
+        v.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+        // Ogni discussione prende l'ora del suo messaggio più recente.
+        let mut k = v.len();
+        while k > 0 {
+            let fine = k;
+            let ultimo = u32::MAX - v[fine - 1].2;
+            while k > 0 && v[k - 1].1 == v[fine - 1].1 {
+                k -= 1;
+                v[k].0 = ultimo;
+            }
         }
         v.sort();
         (0..v.len()).map(|k| (v[k].3, k > 0 && v[k - 1].1 == v[k].1)).collect()
@@ -258,10 +390,20 @@ impl Posta {
         o
     }
 
+    /// Salva in Download l'allegato `n` del messaggio aperto; i byte non si tengono, si riscaricano.
+    pub fn salva_allegato(&mut self, n: usize) {
+        if let Some(m) = self.open.map(|i| &self.msgs[i]).filter(|m| m.uid > 0) {
+            (self.da_salvare, self.note) = (Some((m.srv.0, m.uid, n)), "Scarico l'allegato…");
+            self.linea.corpo = None;
+        }
+    }
+
     /// Sceglie il messaggio e lo segna letto.
     fn pick(&mut self, i: usize) {
         self.dirty |= self.msgs[i].flags & READ == 0;
         (self.open, self.skip, self.ancora) = (Some(i), 0, Some(i));
+        self.allegati.clear();
+        (self.allegati_di, self.da_salvare, self.note) = ((0, 0), None, "");
         self.scelti.clear();
         self.msgs[i].flags |= READ;
     }
@@ -313,7 +455,9 @@ impl Posta {
     }
 
     fn go_folder(&mut self, f: u8) {
-        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.page) = (f.min(ARCHIVIO), None, 0, 0, None, false, false);
+        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.page) = (f, None, 0, 0, None, false, false);
+        (self.pagine, self.nuovo) = (1, None);
+        self.linea_rileggi(f);
         self.scelti.clear();
         self.posti.scelto();
     }
@@ -344,8 +488,11 @@ impl Posta {
         if f == CESTINO && self.folder == CESTINO {
             v.sort();
             for i in v.into_iter().rev() {
-                self.msgs.remove(i);
-                self.open = self.open.filter(|&o| o != i).map(|o| o - (o > i) as usize);
+                let m = &self.msgs[i];
+                if m.uid > 0 {
+                    self.via.push((m.srv.0, m.uid));
+                }
+                self.togli(i);
             }
             self.dimentica();
             (self.note, self.page) = ("Eliminato per sempre", self.page && !aperto);
@@ -464,7 +611,7 @@ impl Posta {
         }
         let c = self.compose.take().unwrap();
         self.put(c, USCITA);
-        self.note = "In uscita: partirà quando ci sarà un account";
+        self.note = if self.conto.is_some() { "In uscita" } else { "In uscita: partirà quando ci sarà un account" };
     }
 
     /// Esc: quello che è scritto resta nelle Bozze.
@@ -479,12 +626,24 @@ impl Posta {
     fn put(&mut self, c: Compose, folder: u8) {
         let [to, subj, body] = c.f;
         let to = to.trim_end_matches([',', ' ']).into();
-        let m = Msg { folder, flags: READ, t: self.now, from: ME.into(), to, subj, body };
+        let from = self.conto.as_ref().map_or(ME.into(), |c| c.indirizzo.clone());
+        let m = Msg { folder, flags: READ, t: self.now, from, to, subj, body, pronto: true, ..Msg::default() };
+        self.linea_ritenta();
         match c.draft.filter(|&d| d < self.msgs.len()) {
             Some(d) => self.msgs[d] = m,
             None => self.msgs.push(m),
         }
         self.dirty = true;
+    }
+
+    /// Invio nella ricerca: quel che non è ancora scaricato (o il testo mai aperto) lo cerca il server.
+    fn cerca_sul_server(&mut self) {
+        let parola = filtri(self.find.as_deref().unwrap_or("")).1.to_lowercase();
+        if self.conto.is_some() && !parola.is_empty() {
+            self.trovati = (parola.clone(), Vec::new());
+            self.linea.cerca = Some((self.folder, parola));
+            self.note = "Cerco anche sul server…";
+        }
     }
 
     fn start_find(&mut self) {
@@ -545,12 +704,22 @@ impl Posta {
                 (self.finding, self.page) = (false, self.narrow());
             }
             Hit::Find => self.start_find(),
+            Hit::Salva(n) => self.salva_allegato(n),
             Hit::Field(k) => {
                 if let Some(c) = &mut self.compose {
                     c.at = k;
                 }
             }
             Hit::Send => self.send(),
+            Hit::Conto(k) => match &mut self.nuovo {
+                Some(n) => n.1 = k,
+                None => self.nuovo_conto(),
+            },
+            Hit::Accedi => self.accedi(),
+            Hit::Altri => {
+                self.pagine += 1;
+                self.linea_rileggi(self.folder);
+            }
         }
     }
 
@@ -598,6 +767,18 @@ impl Posta {
         let (ctrl, alt, shift) = (k & K_CTRL != 0, k & K_ALT != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if let Some((f, at)) = &mut self.nuovo {
+            match (b, ch) {
+                (27, _) => self.nuovo = None,
+                (9, _) => *at = (*at + if shift { 3 } else { 1 }) % 4,
+                (13, _) => self.accedi(),
+                (8, _) => _ = f[*at].pop(),
+                (K_TUTTO | K_PAROLA, _) => f[*at].clear(),
+                (_, Some(c)) if !ctrl && !alt => f[*at].push(c),
+                _ => return false,
+            }
+            return true;
+        }
         if let Some(c) = &mut self.compose {
             match (b, ch) {
                 (13, _) if ctrl => self.send(),
@@ -617,6 +798,7 @@ impl Posta {
             match (b, ch) {
                 (27, _) => (self.find, self.finding) = (None, false),
                 (13, _) => {
+                    self.cerca_sul_server();
                     // Ai risultati: il primo si apre.
                     self.finding = false;
                     if self.open.is_none() {
@@ -636,7 +818,11 @@ impl Posta {
             (_, Some('f')) if ctrl => self.start_find(),
             (_, Some('z')) if ctrl => self.restore(),
             (_, Some('a')) if ctrl => self.scelti = self.rows().iter().map(|r| r.0).collect(),
-            (_, Some(d @ '1'..='5')) if alt => self.go_folder(IN_FILA[(d as u8 - b'1') as usize]),
+            (_, Some(d @ '1'..='9')) if alt => {
+                if let Some(&f) = self.in_fila().get((d as u8 - b'1') as usize) {
+                    self.go_folder(f);
+                }
+            }
             _ if ctrl || alt => return false,
             (_, Some('r')) => self.write(1),
             (_, Some('a')) => self.write(2),
@@ -668,10 +854,23 @@ impl Posta {
             7 => self.sposta(self.quali(), CESTINO),
             8 => self.restore(),
             9 => self.sposta(self.quali(), self.archivia()),
-            10..=14 => self.go_folder(id as u8 - 10),
+            40..=299 => self.go_folder((id - 40) as u8),
+            17 => self.nuovo_conto(),
+            18 => self.accedi(),
+            19 => self.nuovo = None,
             15 => self.scelti.clear(),
             16 => {
-                self.msgs.retain(|m| m.folder != CESTINO);
+                let mut i = self.msgs.len();
+                while i > 0 {
+                    i -= 1;
+                    let m = &self.msgs[i];
+                    if m.folder == CESTINO {
+                        if m.uid > 0 {
+                            self.via.push((m.srv.0, m.uid));
+                        }
+                        self.togli(i);
+                    }
+                }
                 self.dimentica();
                 (self.open, self.dirty) = (None, true);
             }
@@ -690,6 +889,7 @@ impl Posta {
         let n = self.msgs.iter().filter(|m| m.folder == self.folder).count();
         match (self.note, self.compose.is_some(), self.unread(self.folder)) {
             (s, _, _) if !s.is_empty() => s.into(),
+            _ if !self.linea_stato().is_empty() => self.linea_stato().into(),
             (_, true, _) => "Ctrl+Invio mette in uscita, Esc tiene nelle Bozze".into(),
             _ if n == 1 => "1 messaggio".into(),
             (_, _, 0) => format!("{n} messaggi"),

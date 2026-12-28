@@ -180,6 +180,20 @@ pub fn unit_below(t: &[u8], dev: u8, func: u8) -> Option<u64> {
     named.or(all)
 }
 
+/// Registri dell'unità VT-d di un dispositivo (o ponte) `dev.func` del bus 0, segmento 0: quella che lo
+/// elenca, altrimenti quella "tutti".
+pub fn unit_of(t: &[u8], dev: u8, func: u8) -> Option<u64> {
+    let mut all_base = None;
+    for r in dmar(t)?.1 {
+        let Remap::Drhd { base, segment: 0, all, scopes: sc } = r else { continue };
+        if scopes(sc).any(|s| matches!(s.kind, 1 | 2) && s.bus == 0 && s.hops == 1 && s.path[0] == (dev, func)) {
+            return Some(base);
+        }
+        all_base = all_base.or(all.then_some(base));
+    }
+    all_base
+}
+
 // ---------------------------------------------------------------- IVRS
 
 /// IVinfo: bit 1 = il firmware chiede di mantenere la protezione DMA (come il flag di opt-in DMAR).

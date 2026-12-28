@@ -1,31 +1,29 @@
 //! La scrivania fuori dal kernel (docs/scrivania-fuori.md), in prova: `apps/scrivania` gira in ring 3
 //! su pagine da 2 MB, disegna nel buffer di schermo mappato e chiede il resto con `int 0x80`.
-use core::alloc::Layout;
-use haiku_elfload::{parse64, PF_W};
 use haiku_desk::servizio::Modo;
 use crate::kfs::SERVIZIO;
 
-use crate::{console, fb, paging, rtc, timer, user};
-
-const MB2: usize = 2 << 20;
-const STACK: usize = 4 << 20;
-/// Scostamento del buffer di schermo nello spazio del processo (l'app ha lo stesso numero).
-const FB_AT: usize = 512 << 20;
+use crate::processo::Processo;
+use crate::{console, fb, rtc, timer, user};
 
 static mut SCHERMO: Option<&'static fb::Fb> = None;
-/// Immagine del processo: base utente, indirizzo nel kernel, byte.
-static mut MEM: (u64, usize, usize) = (0, 0, 0);
+static mut PROC: Option<Processo> = None;
 
 /// Carica e avvia il programma se QEMU lo passa (`-fw_cfg name=opt/prova/scrivania`). Se manca torna,
 /// e parte la scrivania interna.
 pub fn run(f: &'static fb::Fb, wheel: bool) {
     let Some((_, elf)) = crate::fwcfg::file("scrivania").into_iter().next() else { return };
-    match load(f, &elf) {
-        Some((cr3, entry, rsp)) => {
+    let screen = f.w as usize * f.h as usize * 4;
+    match Processo::carica(0, &elf, (fb::BACK as u64, screen), &[], &[]) {
+        Some(p) => {
             let stride = f.w as u64;
             let arg = f.w as u64 | (f.h as u64) << 16 | stride << 32 | (wheel as u64) << 48;
+            let (cr3, entry, rsp) = (p.cr3, p.entry, p.rsp);
             // SAFETY: un thread solo, prima di partire.
-            unsafe { *core::ptr::addr_of_mut!(SCHERMO) = Some(f) };
+            unsafe {
+                *core::ptr::addr_of_mut!(SCHERMO) = Some(f);
+                *core::ptr::addr_of_mut!(PROC) = Some(p);
+            }
             drop(elf);
             user::run_desk(cr3, entry, rsp, arg);
             console::puts("[ERRORE] scrivania fuori dal kernel fermata\n");
@@ -34,65 +32,10 @@ pub fn run(f: &'static fb::Fb, wheel: bool) {
     }
 }
 
-fn load(f: &fb::Fb, elf: &[u8]) -> Option<(u64, u64, u64)> {
-    let img = parse64(elf, 62).ok()?;
-    if !img.pie {
-        return None;
-    }
-    let (mut code, mut end) = (0usize, 0usize);
-    for s in img.segments() {
-        let s = s.ok()?;
-        let e = usize::try_from(s.vaddr.checked_add(s.memsz)?).ok()?;
-        if s.flags & PF_W == 0 {
-            code = code.max(e);
-        }
-        end = end.max(e);
-    }
-    let code = code.next_multiple_of(MB2);
-    let total = end.next_multiple_of(MB2) + STACK;
-    // SAFETY: misura non nulla.
-    let mem = unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(total, MB2).ok()?) };
-    if mem.is_null() || total > FB_AT {
-        return None;
-    }
-    // SAFETY: `total` byte appena dati, solo nostri.
-    let all = unsafe { core::slice::from_raw_parts_mut(mem, total) };
-    let base = paging::USER_BASE;
-    for s in img.segments() {
-        let s = s.ok()?;
-        let at = usize::try_from(s.vaddr).ok()?;
-        // Il codice non si scrive: un segmento scrivibile sotto `code` è un file sbagliato.
-        if s.flags & PF_W != 0 && s.memsz != 0 && at < code {
-            return None;
-        }
-        all.get_mut(at..at.checked_add(s.file.len())?)?.copy_from_slice(s.file);
-    }
-    img.relocs(|at, add| {
-        let at = usize::try_from(at).map_err(|_| haiku_elfload::Error::OutOfRange)?;
-        let dst = all.get_mut(at..at + 8).ok_or(haiku_elfload::Error::OutOfRange)?;
-        dst.copy_from_slice(&base.wrapping_add(add).to_le_bytes());
-        Ok(())
-    })
-    .ok()?;
-    let entry = img.entry;
-    if entry >= code as u64 {
-        return None;
-    }
-    let screen = f.w as usize * f.h as usize * 4;
-    let cr3 = paging::big_space(&[(0, mem as u64, code, false), (code, mem as u64 + code as u64, total - code, true), (FB_AT, fb::BACK as u64, screen, true)]).ok()?;
-    // SAFETY: come sopra.
-    unsafe { *core::ptr::addr_of_mut!(MEM) = (base, mem as usize, total) };
-    // Alla funzione d'ingresso lo stack arriva come dopo una `call`.
-    Some((cr3, base + entry, base + total as u64 - 8))
-}
-
 /// Byte del processo in `[va, va+len)`, visti dal kernel.
 fn bytes(va: u64, len: u64) -> Option<&'static [u8]> {
-    // SAFETY: scritta prima della partenza.
-    let (base, mem, total) = unsafe { *core::ptr::addr_of!(MEM) };
-    let off = va.checked_sub(base)? as usize;
-    let len = len as usize;
-    (off.checked_add(len)? <= total).then(|| unsafe { core::slice::from_raw_parts((mem + off) as *const u8, len) })
+    // SAFETY: scritto prima della partenza.
+    unsafe { (*core::ptr::addr_of!(PROC)).as_ref()?.bytes(va, len) }
 }
 
 /// I documenti salvati, uno dopo l'altro: lunghezza del nome, dei dati, nome, dati. Torna i byte che

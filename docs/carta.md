@@ -4,7 +4,7 @@ Confronto con LibreOffice Writer, Word e Pages (28/12/2026). Codice: `apps/carta
 `desk/src/apps/documents.rs` (finestra), `carattere.rs`, `elenchi.rs`, `figure.rs`, `tabelle.rs`, `rimandi.rs` (Word e Writer).
 
 ## C'è
-- Testo: grassetto, corsivo, sottolineato, barrato, colore, tre famiglie di caratteri, grandezze 8–72 pt.
+- Testo: grassetto, corsivo, sottolineato, barrato, colore, tre famiglie di caratteri più quelle installate da Caratteri (anche nel PDF), grandezze 8–72 pt.
 - Paragrafi: titoli 1–3, allineamento, interlinea 1 / 1,15 / 1,5 / 2, elenchi puntati e numerati a livelli.
 - Pagina: A4 verticale o orizzontale, tre margini, o testo che scorre, interruzioni di pagina e sezione, intestazione, piè, numeri di pagina, zoom.
 - Dentro il testo: immagini (scelta, ridimensionamento), tabelle, grafici che seguono la tabella sopra.
@@ -18,7 +18,7 @@ Confronto con LibreOffice Writer, Word e Pages (28/12/2026). Codice: `apps/carta
 
 ## Limiti di quel che c'è
 - Intestazione e piè: una riga, uguale su tutte le pagine.
-- Caratteri: un file Word con altri caratteri usa il più simile dei tre.
+- Caratteri: un file Word con altri caratteri usa il più simile dei tre. Un carattere installato resta nel documento di Carta, nel PDF e nei file Word e Writer.
 - Il grafico si ridisegna quando il cursore esce dalla tabella. In Word e Writer arriva come immagine.
 - Note: testo semplice di una riga o più, senza grassetto. Collegamenti: si aprono dal menu.
 - Le immagini stanno nella riga, il testo non ci gira intorno. Circa venti foto per documento (4 MB).

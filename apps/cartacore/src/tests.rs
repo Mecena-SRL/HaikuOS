@@ -306,7 +306,7 @@ fn due_clic_la_parola_tre_il_paragrafo() {
 fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
     let mut c = carta("Perché (no)\nseconda");
     c.pages = Some(false);
-    let p = c.pdf([b"ttf", b"ttf", b"ttf"]);
+    let p = c.pdf(&[b"ttf", b"ttf", b"ttf"]);
     let t = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
     assert!(t(b"%PDF-1.4") && t(b"/Count 1 ") && t(b"(Perch\xE9 \\(no\\)) Tj") && t(b"%%EOF"));
     assert_eq!(c.pages, Some(false));
@@ -324,7 +324,7 @@ fn immagine_nel_testo_si_salva_si_impagina_e_va_nel_pdf() {
     let mut o = Vec::new();
     c.paint(&mut o);
     assert_eq!((c.figure.len(), c.figure[0].2[2], c.figure[0].2[3]), (1, 200, 100));
-    let p = c.pdf([b"t", b"t", b"t"]);
+    let p = c.pdf(&[b"t", b"t", b"t"]);
     assert!(p.windows(8).any(|w| w == b"/Im0 Do "));
     c.allarga(0, 100);
     c.paint(&mut o);
@@ -374,7 +374,7 @@ fn barrato_grandezza_interlinea_e_margini_si_salvano() {
     assert_eq!((d.t.side.testa.as_str(), d.t.side.numeri, d.t.lines.clone()), ("Testata", true, c.t.lines.clone()));
     let k = d.t.side.runs[0][0];
     assert_eq!((k & rich::RUN_S != 0, (k & rich::RUN_F) >> 17, (k & rich::RUN_G) >> 19, (k & rich::RUN_L) >> 23), (true, 2, 6, 2));
-    let p = c.pdf([b"t", b"t", b"t"]);
+    let p = c.pdf(&[b"t", b"t", b"t"]);
     assert!(p.windows(9).any(|w| w == b"(Testata)"));
 }
 
@@ -411,7 +411,7 @@ fn collegamenti_note_e_sommario() {
     assert!(c.lay.iter().any(|v| v.voce == 1));
     let d = Carta::from_hdoc(&c.hdoc());
     assert_eq!((&d.t.lines, &d.t.side.runs, &d.t.side.link, &d.t.side.piedini), (&c.t.lines, &c.t.side.runs, &c.t.side.link, &c.t.side.piedini));
-    let p = c.pdf([b"t", b"t", b"t"]);
+    let p = c.pdf(&[b"t", b"t", b"t"]);
     let ha = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
     assert!(ha(b"(1. Una nota)") && ha(b"(Capitolo)"));
 }
@@ -426,4 +426,24 @@ fn ctrl_k_dopo_un_indirizzo_lo_collega() {
     keys(&mut c, "\n");
     assert_eq!((c.t.lines[0].as_str(), c.t.side.link.as_slice()), ("vedi haiku.org.", &["haiku.org".to_string()][..]));
     assert_eq!(c.t.side.runs[0].iter().filter(|&&k| k & RUN_K != 0).count(), 9);
+}
+
+#[test]
+fn carattere_installato_va_e_torna() {
+    let mut c = carta("ciao mondo");
+    c.installati(["Segni"].into_iter());
+    c.key(K_HOME);
+    c.key(K_SHIFT | K_END);
+    c.act_carattere(180);
+    // Le larghezze mancanti sono anche quelle del carattere scelto.
+    for i in 0..3 {
+        c.give(i, &[1000; 1]);
+    }
+    assert_eq!(c.need(), Some(3));
+    c.give(3, &[1000; 1]);
+    assert_eq!(c.need(), None);
+    let h = c.hdoc();
+    let d = crate::Carta::from_hdoc(&h);
+    assert_eq!(d.t.side.caratteri, ["Segni"]);
+    assert_eq!((d.t.side.tipo_di(d.t.side.runs[0][0]), d.hdoc()), (Some("Segni"), h));
 }

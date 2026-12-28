@@ -31,7 +31,7 @@ pub struct Relay {
 
 impl Default for Relay {
     fn default() -> Self {
-        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), groups: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440, max_rate: 240, rate: Vec::new(), dirty: false }
+        Relay { rx: Vec::new(), next_id: 0, boxes: Vec::new(), groups: Vec::new(), max_box: 256, max_msg: 16 * 1024, max_boxes: 4096, ttl: 14 * 1440, max_rate: 2400, rate: Vec::new(), dirty: false }
     }
 }
 

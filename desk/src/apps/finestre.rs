@@ -3,7 +3,7 @@
 //! chiusura sono quelli di sempre. I menu e gli elenchi che si aprono stanno sopra la finestra che li ha aperti.
 use super::files::{Files, Filo, Scelto};
 use crate::app::*;
-use crate::fs::{Fs, Id, ROOT};
+use crate::fs::{Fs, Id, Kind, ROOT};
 use crate::geom::*;
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
@@ -276,6 +276,21 @@ impl Programma {
     }
 }
 
+/// Un programma ha stampato: le pagine sono un PDF in Documenti, che si apre in Anteprima con la domanda di Ctrl+P.
+fn stampato(cx: &mut Ctx, nome: &str, pdf: Vec<u8>) {
+    // Spesso è il percorso del documento, o ha già la sua finale.
+    let nome = nome.rsplit(['/', '\\']).next().unwrap_or("").replace(|c: char| c.is_control() || c == ':', " ");
+    let nome: String = nome.rsplit_once('.').map_or(&nome[..], |n| if n.1.len() < 5 { n.0 } else { &nome }).trim().chars().take(80).collect();
+    let nome = cx.fs.free_name(cx.fs.docs, &format!("{}.pdf", if nome.is_empty() { crate::lang::tr("Stampa") } else { &nome }));
+    if cx.office_store.is_some_and(|scrivi| !scrivi(&nome, &pdf, false)) {
+        cx.reqs.push(Req::Eco(crate::lang::tr("Impossibile scrivere il file esportato su disco.").into()));
+        return;
+    }
+    let n = pdf.len() as u64;
+    let id = cx.fs.add(cx.fs.docs, &nome, Kind::Office(pdf), n, cx.now_min);
+    cx.reqs.push(Req::Stampa(id));
+}
+
 pub struct Finestra {
     g: Rc<RefCell<Programma>>,
     /// La finestra del programma; 0 finché non ce n'è una.
@@ -347,6 +362,10 @@ impl Finestra {
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
         (self.id, self.sua, self.detta) = (w.0, (w.1, w.2), (w.1, w.2));
+        // Quella di prima aveva tutto lo schermo: se ne esce, e poi si prende la misura di questa.
+        if core::mem::take(&mut self.intero) {
+            self.chiede.push(Chiede::Intero(false));
+        }
         self.chiede.push(Chiede::Misura(w.1, w.2, true));
     }
 
@@ -543,6 +562,9 @@ impl App for Finestra {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let mut g = self.g.borrow_mut();
         g.turno(cx);
+        if let Some((nome, pdf)) = g.run.as_mut().and_then(|r| r.screen().print.take()) {
+            stampato(cx, &nome, pdf);
+        }
         // Le finestre nuove: la prima in questo foglio, se è vuoto, le altre in fogli loro.
         let nuove: Vec<_> = g.run.as_mut().map_or(Vec::new(), |r| r.screen().windows.iter().filter(|w| !w.popup).map(|w| (w.id, w.w, w.h)).collect());
         g.prese.retain(|p| nuove.iter().any(|n| n.0 == *p));
@@ -616,6 +638,19 @@ impl App for Finestra {
             self.dove = (0, 0, 0);
         }
         core::mem::replace(&mut self.visto, visto) != visto
+    }
+
+    fn prende(&self, x: i32, y: i32) -> bool {
+        self.r.contains(x, y) && self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.drops)
+    }
+
+    fn molla(&mut self, cx: &mut Ctx, ids: &[Id], x: i32, y: i32) {
+        let (id, x, y) = self.sotto(x, y);
+        let mut g = self.g.borrow_mut();
+        let Some(r) = &mut g.run else { return };
+        // Da adesso il programma vede questi.
+        r.screen().dropped = ids.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| r.mostra(cx.fs, i)).collect();
+        g.manda(id, Event::Drop { x, y });
     }
 
     fn give(&mut self, f: Id) -> bool {
