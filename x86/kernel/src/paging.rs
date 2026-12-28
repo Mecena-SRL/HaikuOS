@@ -204,22 +204,50 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
     }
 }
 
-/// Spazio della scrivania fuori dal kernel (slot 0, mai di un'app): pagine da 2 MB entro 1 GB da
-/// `USER_BASE`. `parts`: (scostamento, indirizzo fisico, byte, scrivibile); le scrivibili non si eseguono.
-#[cfg(feature = "scrivania-fuori")]
-pub fn big_space(parts: &[(usize, u64, usize, bool)]) -> Result<u64, &'static str> {
+/// Tabelle dei processi grandi (la scrivania fuori dal kernel, un driver isolato): PML4, PDPT, PD e
+/// quattro PT per le finestre a pagine da 4 KB.
+static mut GRANDI: [[Table; 7]; 2] = [const { [EMPTY; 7] }; 2];
+/// PDPT e PD degli ultimi 2 GB di un processo grande (PML4[511], PDPT[510]).
+static mut ALTE: [[Table; 2]; 2] = [const { [EMPTY; 2] }; 2];
+/// Byte che le finestre a 4 KB di un processo grande possono coprire in tutto.
+pub const FINESTRE: usize = 4 * 512 * 4096;
+
+/// Spazio del processo grande `quale` (0 scrivania, 1 driver), entro 1 GB da `USER_BASE`. `parti`:
+/// (scostamento, fisico, byte, scrivibile) a pagine da 2 MB; le scrivibili non si eseguono.
+/// `registri`: (fisico, byte) dei registri di una scheda, a pagine da 4 KB senza cache, in fila da
+/// `registri_a`.
+pub fn big_space(quale: usize, parti: &[(usize, u64, usize, bool)], registri_a: usize, registri: &[(u64, usize)]) -> Result<u64, &'static str> {
     const MB2: usize = 2 << 20;
-    // SAFETY: tabelle dello slot 0, scritte prima che il processo parta.
+    // SAFETY: tabelle di `quale`, scritte mentre il suo processo è fermo.
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
-        let (pml4, updpt, upd) = (&mut (*addr_of_mut!(APML4))[0], &mut (*addr_of_mut!(AUPDPT))[0], &mut (*addr_of_mut!(AUPD))[0]);
+        let [pml4, updpt, upd, pt @ ..] = &mut (*addr_of_mut!(GRANDI))[quale];
         upd.0 = [0; 512];
-        for &(off, phys, len, w) in parts {
+        for &(off, phys, len, w) in parti {
             if off % MB2 != 0 || phys % MB2 as u64 != 0 || off + len > 512 * MB2 {
                 return Err("zona non valida");
             }
             for i in 0..len.div_ceil(MB2) {
                 upd.0[off / MB2 + i] = (phys + (i * MB2) as u64) | P | U | PS | if w { W | nx } else { 0 };
+            }
+        }
+        pt.iter_mut().for_each(|t| t.0 = [0; 512]);
+        let mut n = 0;
+        for &(phys, len) in registri {
+            for i in 0..len.div_ceil(4096) {
+                if phys % 4096 != 0 || n >= 4 * 512 {
+                    return Err("registri non validi");
+                }
+                pt[n / 512].0[n % 512] = (phys + (i * 4096) as u64) | P | W | U | PCD | PWT | nx;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            if registri_a % MB2 != 0 || registri_a / MB2 + 4 > 512 {
+                return Err("registri non validi");
+            }
+            for (i, t) in pt.iter().enumerate() {
+                upd.0[registri_a / MB2 + i] = t as *const Table as u64 | P | W | U;
             }
         }
         updpt.0 = [0; 512];
@@ -231,7 +259,45 @@ pub fn big_space(parts: &[(usize, u64, usize, bool)]) -> Result<u64, &'static st
             pml4.0 = (*addr_of_mut!(PML4)).0;
         }
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
+        pml4.0[511] = 0;
         Ok(pml4 as *const Table as u64)
+    }
+}
+
+/// Aggiunge al processo grande `quale` la memoria a `drv::ALTO`: scrivibile, non eseguibile.
+pub fn big_high(quale: usize, phys: u64, len: usize) -> bool {
+    const MB2: usize = 2 << 20;
+    // SAFETY: tabelle di `quale`, col processo fermo.
+    unsafe {
+        let Some(nx) = *addr_of_mut!(ACTIVE_NX) else { return false };
+        if phys % MB2 as u64 != 0 || len % MB2 != 0 || len > 512 * MB2 {
+            return false;
+        }
+        let [pdpt, pd] = &mut (*addr_of_mut!(ALTE))[quale];
+        pd.0 = [0; 512];
+        for i in 0..len / MB2 {
+            pd.0[i] = (phys + (i * MB2) as u64) | P | W | U | PS | nx;
+        }
+        pdpt.0 = [0; 512];
+        pdpt.0[510] = pd as *const Table as u64 | P | W | U;
+        (*addr_of_mut!(GRANDI))[quale][0].0[511] = pdpt as *const Table as u64 | P | W | U;
+        true
+    }
+}
+
+/// Le prime `code` pagine da 2 MB di `ALTO` diventano codice, le `ro` dopo sola lettura. Chi chiama
+/// ricarica CR3 (il ritorno dalla trappola può non farlo).
+pub fn big_seal(quale: usize, code: usize, ro: usize) {
+    // SAFETY: tabelle di `quale`; il suo unico thread è fermo nella trappola.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX)).unwrap_or(0);
+        let pd = &mut (*addr_of_mut!(ALTE))[quale][1].0;
+        for (i, e) in pd.iter_mut().enumerate().take(code + ro) {
+            if *e != 0 {
+                *e &= !(W | if i < code { nx } else { 0 });
+            }
+        }
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
     }
 }
 

@@ -19,12 +19,18 @@ impl Form { pub fn new(kind: u32) -> Form { Form { kind: kind as u16, dev: 0, as
 #[repr(C)]
 pub struct Medium { pub how: u32, pub h: usize, pub owner: usize }
 
+/// Un formato e quello che contiene, da portare a chi lo riceve (`drag.rs`).
+struct Held(u32, Vec<u16>);
+pub fn holding(kind: u32, v: Vec<u16>) -> Ref<impl Sized> { Ref::new(&HOLDS_T, &[(0x10e, 0x46)], Held(kind, v)) }
+
 /// I formati che ci sono, e a quale si è arrivati.
 struct Forms { v: Vec<u32>, at: AtomicU32 }
 
 static BOARD_T: Table<12> = table!(ask::<()> add::<()> release::<()> get none has canon none forms none_long none_1 none_1);
 static BOARD: Com<()> = Com::fixed(&BOARD_T, &[(0x10e, 0x46)], ());
 static FORMS_T: Table<7> = table!(ask::<Forms> add::<Forms> release::<Forms> next skip again twin);
+
+static HOLDS_T: Table<12> = table!(ask::<Held> add::<Held> release::<Held> held_get none held_has canon none held_forms none_long none_1 none_1);
 
 fn list(v: Vec<u32>, at: u32) -> Ref<Forms> { Ref::new(&FORMS_T, &[(0x103, 0x46)], Forms { v, at: AtomicU32::new(at) }) }
 
@@ -48,6 +54,17 @@ com! {
     fn none() -> u32 { NOT_DONE }
     fn none_1() -> u32 { NO_NEWS }
     fn none_long(_t: usize, _f: usize, _k: u32, _s: usize, n: *mut u32) -> u32 { if !n.is_null() { *n = 0; } NO_NEWS }
+
+    fn held_get(t: &Com<Held>, f: *const Form, m: *mut Medium) -> u32 {
+        let r = held_has(t, f);
+        if r == 0 { m.write(Medium { how: 1, h: clip::block(&t.it.1), owner: 0 }); }
+        r
+    }
+    fn held_has(t: &Com<Held>, f: *const Form) -> u32 { if (*f).how & 1 == 0 { NO_WAY } else if (*f).kind as u32 == t.it.0 { 0 } else { NO_FORM } }
+    fn held_forms(t: &Com<Held>, way: u32, o: *mut *mut Com<Forms>) -> u32 {
+        *o = null_mut();
+        if way == 1 { list([t.it.0].into(), 0).give(o) } else { NOT_DONE }
+    }
 
     fn next(t: &Com<Forms>, n: u32, o: *mut Form, got: *mut u32) -> u32 {
         let l = &t.it;

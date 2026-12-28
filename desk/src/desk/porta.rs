@@ -11,6 +11,8 @@ pub(super) enum Posa {
     Cestino(Option<u32>),
     /// L'app che lo apre.
     Apri(AppKind),
+    /// Il foglio che se lo prende da sé, nel punto in cui cade.
+    Dai(u32),
     /// La cartella che lo riceve e il foglio di File che la mostra (nessuno: la scrivania). Vero se è
     /// una cartella sotto il puntatore, che fermandosi si apre, e non quella già aperta.
     Cartella(Id, Option<(u32, bool)>),
@@ -105,6 +107,9 @@ impl Desk {
         }
         if let Some(i) = self.win_at(x, y) {
             let w = &self.wins[i];
+            if w.app.prende(x, y) {
+                return Some((w.frame, Posa::Dai(w.id)));
+            }
             if w.app.kind() != AppKind::Files {
                 return apri(w.frame, w.app.kind());
             }
@@ -164,6 +169,13 @@ impl Desk {
                     if self.fs.exists(f) && !self.fs.node(f).is_dir() {
                         self.open(k, Some(f));
                     }
+                }
+            }
+            Some(Posa::Dai(w)) => {
+                self.focus_id(w);
+                if let Some(i) = self.index(w) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.molla(&mut cx, &c.ids, self.mx, self.my);
                 }
             }
             Some(q @ (Posa::Cestino(Some(w)) | Posa::Cartella(_, Some((w, _))))) => {
@@ -302,6 +314,7 @@ impl Desk {
             let tr = crate::lang::tr;
             let t = match q {
                 Posa::Cestino(_) => crate::lang::say("Nel Cestino", "To the Trash").into(),
+                Posa::Dai(w) => format!("{} {}", crate::lang::say("Lascia in", "Drop in"), self.index(w).map_or("", |i| self.wins[i].app.kind().name())),
                 Posa::Apri(k) => format!("{} {}", tr("Apri con"), k.name()),
                 Posa::Cartella(d, _) => {
                     let say = crate::lang::say;

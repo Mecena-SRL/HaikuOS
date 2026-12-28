@@ -7,12 +7,14 @@ extern crate alloc;
 mod canvas;
 mod color;
 mod crypt;
+mod edit;
 mod filter;
 mod font;
 mod glyphs;
 mod image;
 mod names;
 mod obj;
+mod pages;
 mod render;
 mod write;
 
@@ -26,6 +28,8 @@ use obj::{get, Dict, File, Obj};
 use render::{then, Matrix, Render};
 
 pub use canvas::Canvas as Pixmap;
+pub use edit::{Field, Kind};
+pub use pages::compose;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -155,47 +159,6 @@ impl Doc {
     /// I byte del file.
     pub fn data(&self) -> &[u8] {
         &self.file.data
-    }
-
-    /// Quel che va aggiunto in coda al file per evidenziare i riquadri `rects` (in punti, come le lettere) della
-    /// pagina `page`. `None` se il file è protetto (la coda andrebbe cifrata) o la pagina non si può riscrivere.
-    pub fn highlight(&self, page: usize, rects: &[[f32; 4]]) -> Option<Vec<u8>> {
-        let p = self.pages.get(page).filter(|p| p.num != 0 && self.file.crypt.is_none() && !rects.is_empty())?;
-        // Da punti sullo schermo a punti del PDF: l'inversa di `matrix`.
-        let [a, b, c, d, e, f] = self.matrix(page, 1.0);
-        let det = a * d - b * c;
-        let back = |x: f32, y: f32| ((d * (x - e) - c * (y - f)) / det, (a * (y - f) - b * (x - e)) / det);
-        let (mut quads, mut all) = (Vec::new(), [f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
-        for r in rects {
-            // In alto a sinistra, in alto a destra, in basso a sinistra, in basso a destra.
-            for (x, y) in [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])] {
-                let (x, y) = back(x, y);
-                all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
-                quads.extend([x, y].map(|v| Obj::Num(v as f64)));
-            }
-        }
-        let n = self.file.last() + 1;
-        let name = |s: &str| Obj::Name(Rc::new(s.as_bytes().to_vec()));
-        let arr = |v: Vec<Obj>| Obj::Arr(Rc::new(v));
-        let entry = |k: &str, v: Obj| (k.as_bytes().to_vec(), v);
-        let annot: Dict = alloc::vec![
-            entry("Type", name("Annot")),
-            entry("Subtype", name("Highlight")),
-            entry("Rect", arr(all.iter().map(|&v| Obj::Num(v as f64)).collect())),
-            entry("QuadPoints", arr(quads)),
-            entry("C", arr([1.0, 0.86, 0.25].map(Obj::Num).into())),
-            entry("F", Obj::Num(4.0)),
-        ];
-        let mut annots = self.file.key(&p.dict, "Annots").arr().to_vec();
-        annots.push(Obj::Ref(n));
-        let mut dict: Dict = p.dict.iter().filter(|e| e.0 != b"Annots").cloned().collect();
-        dict.push(entry("Annots", arr(annots)));
-        let body = |d: Dict| {
-            let mut out = Vec::new();
-            write::put(&mut out, &Obj::Dict(Rc::new(d)), 0);
-            out
-        };
-        Some(write::update(&self.file, &[(p.num, body(dict)), (n, body(annot))]))
     }
 
     /// Larghezza e altezza della pagina in punti, già ruotata.
