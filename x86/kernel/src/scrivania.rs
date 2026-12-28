@@ -14,7 +14,7 @@ static mut PROC: Option<Processo> = None;
 pub fn run(f: &'static fb::Fb, wheel: bool) {
     let Some((_, elf)) = crate::fwcfg::file("scrivania").into_iter().next() else { return };
     let screen = f.w as usize * f.h as usize * 4;
-    match Processo::carica(0, &elf, (fb::BACK as u64, screen), &[]) {
+    match Processo::carica(0, &elf, (fb::BACK as u64, screen), &[], &[]) {
         Some(p) => {
             let stride = f.w as u64;
             let arg = f.w as u64 | (f.h as u64) << 16 | stride << 32 | (wheel as u64) << 48;
