@@ -25,6 +25,12 @@ fn giochino() {
     assert!(salva.dirty);
     assert_eq!(u16::from_le_bytes([salva.data[0], salva.data[1]]), 32000 + 10 + 3200);
     assert!(salva.data[2] >= 5, "l'orologio non batte");
+    // Il salvataggio torna in un PC nuovo.
+    assert!(pc.changed);
+    let mut dopo = Pc::new();
+    dopo.restore(&pc.saved());
+    assert_eq!(dopo.files.len(), 1);
+    assert_eq!((dopo.files[0].name.as_str(), &dopo.files[0].data), ("GIOCHI\\SALVA.DAT", &salva.data));
 }
 
 /// Un `.EXE` con una correzione di segmento, che legge un tasto e lo ripete.
@@ -66,4 +72,35 @@ fn suono() {
     // 440 Hz: in un quarto di secondo, 110 salite
     let rises = tail.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
     assert!((108..=112).contains(&rises), "{rises}");
+}
+
+/// DPMI, memoria estesa e coprocessore.
+#[test]
+fn esteso() {
+    let mut pc = Pc::new();
+    pc.extended(1 << 20);
+    pc.add("ESTESO.COM", include_bytes!("esteso.com").to_vec());
+    pc.start("ESTESO.COM", "").unwrap();
+    assert_eq!(pc.run(100_000), State::Exited(4));
+    assert!(pc.text().starts_with('4'), "{}", pc.text());
+}
+
+/// Un programma di Windows 3.1: finestra, testo, rettangolo, `MessageBox`, tasti e chiusura.
+#[test]
+fn windows() {
+    let mut pc = Pc::new();
+    pc.add("FINESTRA.EXE", include_bytes!("finestra.exe").to_vec());
+    pc.start("FINESTRA.EXE", "").unwrap();
+    assert_eq!(pc.run(200_000), State::Running, "{}", pc.text());
+    let (w, h, px) = pc.frame();
+    assert_eq!((w, h), (640, 480));
+    // La barra blu, il fondo bianco, il rettangolo giallo.
+    assert_eq!((px[70 * 640 + 105], px[90 * 640 + 105], px[180 * 640 + 150]), (0x0000aa, 0xffffff, 0xffff55));
+    pc.key(0x1e, b'a', true);
+    assert_eq!(pc.run(200_000), State::Running);
+    assert_eq!(pc.frame().2[210 * 640 + 320 - 90], 0xaaaaaa, "il riquadro del messaggio");
+    pc.key(0x1c, 13, true);
+    pc.run(200_000);
+    pc.key(1, 27, true);
+    assert_eq!(pc.run(200_000), State::Exited(5), "{}", pc.text());
 }

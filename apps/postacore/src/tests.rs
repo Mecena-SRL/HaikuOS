@@ -135,6 +135,43 @@ fn cc_e_ccn() {
 }
 
 #[test]
+fn firma() {
+    let mut p = ready();
+    p.firma = "Ivo".into();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(27);
+    assert!(p.msgs.iter().all(|m| m.folder != BOZZE), "solo la firma: niente bozza");
+    p.key(K_DOWN);
+    p.key('r' as u32);
+    p.key('x' as u32);
+    assert!(p.compose.as_ref().unwrap().f[2].ends_with("x\n\n-- \nIvo"));
+    let s = p.save();
+    p.firma.clear();
+    p.load(&s);
+    assert_eq!(p.firma, "Ivo");
+}
+
+#[test]
+fn due_account() {
+    let conto = |a: &str| Conto { indirizzo: a.into(), segreto: "s".into(), imap: "i".into(), smtp: "s".into() };
+    let mut p = ready();
+    p.msgs.truncate(1);
+    p.cambia(conto("a@x.it"), Some("Anna".into()), "");
+    p.msgs.push(Msg { uid: 1, subj: "di a".into(), ..Msg::default() });
+    let file_a = p.save();
+    p.altro_conto();
+    "b@x.it".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(9);
+    p.key('p' as u32);
+    p.key(13);
+    let (c, firma) = p.cambio.take().unwrap();
+    p.cambia(c, firma, "");
+    assert!(p.msgs.is_empty() && p.firma.is_empty());
+    p.cambia(conto("a@x.it"), None, &file_a);
+    assert_eq!((p.msgs.len(), p.msgs[0].subj.as_str(), p.firma.as_str()), (1, "di a", "Anna"));
+}
+
+#[test]
 fn salva_solo_i_testi_recenti() {
     let mut p = ready();
     p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();

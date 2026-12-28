@@ -17,6 +17,7 @@ pub mod pellicola;
 pub mod prova;
 #[cfg(test)]
 mod prove;
+mod ricorda;
 mod sala;
 mod sopra;
 mod visore;
@@ -51,6 +52,8 @@ pub enum Uscita {
     Salva(String, Vec<u8>),
     /// Buttare il suono già dato e non ancora sentito.
     Zitto,
+    /// Chiudere questo film e aprirne un altro: 0 uno nuovo, poi quelli di [`Moviola::altri`].
+    Film(usize),
 }
 
 /// Come si guarda il film: è di chi monta, non sta nel film.
@@ -115,6 +118,8 @@ pub struct Moviola {
     pub mac: bool,
     /// L'ultima cosa da dire, nella riga in fondo.
     pub dice: String,
+    /// Gli altri film di questa persona: li dice il guscio, che apre quello scelto.
+    pub altri: Vec<String>,
 
     pub px: Vec<u32>,
     pub largo: i32,
@@ -136,7 +141,8 @@ pub struct Moviola {
 
     pub(crate) spia: Option<Spia>,
     quadro: Bitmap,
-    fatta: Option<(u64, Id, Tempo, i32, i32)>,
+    /// Di che cosa è l'immagine nel visore; e se non è ancora quella giusta, quanti fotogrammi erano usciti quando si è fatta.
+    pub(crate) fatta: Option<((u64, Id, Tempo, i32, i32), Option<u32>)>,
     mescola: Mescola,
     pub(crate) suona: Option<Suona>,
     pub(crate) livelli: [f32; 2],
@@ -207,6 +213,7 @@ impl Moviola {
             titolo: true,
             mac: false,
             dice: String::new(),
+            altri: vec![],
             px: vec![],
             largo: 0,
             alto: 0,
@@ -280,6 +287,10 @@ impl Moviola {
 
     // ---- la finestra
 
+    /// Chi può decodificare al posto nostro: va detto prima di dare i file.
+    pub fn schede(&mut self, s: pellicola::Schede) {
+        self.sala.schede = Some(s);
+    }
     /// La finestra è larga e alta così, in pixel; `s` = quanti pixel è un punto, su 256.
     pub fn misura(&mut self, w: i32, h: i32, s: i32) {
         if (w, h, s) != (self.largo, self.alto, self.s) && w > 0 && h > 0 {
@@ -291,6 +302,13 @@ impl Moviola {
                 self.tutto_in_vista();
             }
         }
+    }
+    /// Tutto da capo, al prossimo [`Moviola::disegna`].
+    pub fn ridisegna(&mut self) {
+        self.rifai = TUTTE;
+    }
+    pub fn in_moto(&self) -> bool {
+        self.suona.is_some()
     }
     pub(crate) fn posto(&self, q: Quale) -> Option<Rect> {
         self.posti.iter().find(|p| p.0 == q).map(|p| p.1)
@@ -313,17 +331,21 @@ impl Moviola {
         self.rifai = TUTTE;
     }
 
-    /// Ridisegna ciò che è cambiato. Torna i pixel da portare sullo schermo.
-    pub fn disegna(&mut self) -> Option<Rect> {
+    /// Ridisegna ciò che è cambiato. Torna i rettangoli di pixel da portare sullo schermo.
+    pub fn disegna(&mut self) -> Vec<Rect> {
         let mut rifai = core::mem::take(&mut self.rifai);
         if (self.menu.is_some() || self.portata().is_some()) && rifai != 0 {
             rifai = TUTTE;
         }
         let (w, h) = (self.largo, self.alto);
-        let (Some(mut fonts), Some(mut icone), true) = (self.fonts.take(), self.icone.take(), w > 0) else { return None };
+        let (Some(mut fonts), Some(mut icone), true) = (self.fonts.take(), self.icone.take(), w > 0) else { return vec![] };
         let mut px = core::mem::take(&mut self.px);
-        let mut sporco: Option<Rect> = None;
-        let mut unisci = |r: Rect| sporco = Some(sporco.map_or(r, |s: Rect| s.union(&r)));
+        let mut sporchi: Vec<Rect> = vec![];
+        // Quelli che si toccano fanno uno solo; gli altri no, perché portarli costa quanto sono grandi.
+        let mut unisci = |r: Rect| match sporchi.iter_mut().find(|s| !s.intersect(&r).is_empty()) {
+            Some(s) => *s = s.union(&r),
+            None => sporchi.push(r),
+        };
         let mano: Mano = self.dove.map(|m| (m, self.premuto)).filter(|_| self.menu.is_none() && !self.in_mano());
         let (s, mac, modo) = (self.s, self.mac, self.v.modo);
         // Ciò che la testina copriva torna al suo posto prima di toccare altro.
@@ -398,7 +420,10 @@ impl Moviola {
             self.disegna_portata(&mut penna!(Quale::Sopra), id, p);
         }
         (self.px, self.fonts, self.icone) = (px, Some(fonts), Some(icone));
-        sporco.map(|r| r.intersect(&Rect::new(0, 0, w, h))).filter(|r| !r.is_empty())
+        if rifai == TUTTE {
+            return vec![Rect::new(0, 0, w, h)];
+        }
+        sporchi.iter().map(|r| r.intersect(&Rect::new(0, 0, w, h))).filter(|r| !r.is_empty()).collect()
     }
 
     // ---- il tempo che passa
@@ -424,7 +449,7 @@ impl Moviola {
         }
         self.scorri_da_se(passati);
         let mut nuova = self.componi_ora();
-        if self.fatta.is_none() && self.sala.raggiungi(fine) {
+        if self.fatta.is_none_or(|f| f.1.is_some()) && self.sala.raggiungi(fine) {
             nuova |= self.componi_ora();
         }
         if nuova {

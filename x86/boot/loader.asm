@@ -7,10 +7,10 @@
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
-K_TOP equ 0x04c00000                               ; 76 MB: qui sta il loader (-Ttext), il kernel finisce prima
+K_TOP equ 0x04400000                               ; 68 MB: qui sta il loader (-Ttext), il kernel finisce prima
 LZ4_MAGIC equ 0x184C2102                           ; `lz4 -l`: poi blocchi (u32 byte, dati)
-FW_DST equ 0x05000000                              ; firmware a 80 MB (mem.rs non lo dà all'allocatore)
-FW_MAX equ 0x00800000
+FW_DST equ 0x04800000                              ; firmware a 72 MB (mem.rs non lo dà all'allocatore)
+FW_MAX equ 0x01000000
 UC_DST equ 0x05800000                              ; microcodice a 88 MB (mem.rs lo tiene fuori dall'allocatore)
 UC_MAX equ 0x00800000                              ; fino al buffer video a 96 (fb.rs)
 IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160

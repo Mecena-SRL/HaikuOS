@@ -18,7 +18,6 @@ pub mod conform;
 pub mod eld;
 pub mod engine;
 pub mod fmt;
-#[cfg(feature = "gm")]
 pub mod gm;
 pub mod hal;
 pub mod hda;

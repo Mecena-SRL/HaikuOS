@@ -183,6 +183,8 @@ pub enum Lavoro {
     Cerca { cartella: String, parola: String },
     /// Le testate di messaggi precisi (quelli trovati dalla ricerca).
     Testate { cartella: String, uids: Vec<u32> },
+    /// Via dalla cartella i messaggi con questo Message-ID (la copia di prima di una bozza).
+    Scarta { cartella: String, mid: String },
 }
 
 #[derive(Debug)]
@@ -264,7 +266,7 @@ impl Imap {
             Lavoro::Cartelle | Lavoro::Aggiungi { .. } => None,
             // Sempre di nuovo: dice quanti messaggi ci sono adesso.
             Lavoro::Elenco { cartella, .. } => Some(cartella.clone()),
-            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } | Lavoro::Testate { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
+            Lavoro::Corpo { cartella, .. } | Lavoro::Segni { cartella, .. } | Lavoro::Sposta { cartella, .. } | Lavoro::Elimina { cartella, .. } | Lavoro::Cerca { cartella, .. } | Lavoro::Testate { cartella, .. } | Lavoro::Scarta { cartella, .. } => Some(cartella.clone()).filter(|c| *c != self.scelta),
         };
         self.ora = Some((l, 0));
         match c {
@@ -298,6 +300,12 @@ impl Imap {
                 self.testate.clear();
                 format!("UID FETCH {} {TESTATE}", lista(uids))
             }
+            (Lavoro::Scarta { mid, .. }, 0) => {
+                self.trovati.clear();
+                format!("UID SEARCH HEADER Message-ID {}", q(mid))
+            }
+            (Lavoro::Scarta { .. }, 1) => format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", lista(&self.trovati)),
+            (Lavoro::Scarta { .. }, _) => String::from("EXPUNGE"),
             (Lavoro::Corpo { uid, max, .. }, _) => format!("UID FETCH {uid} (BODY.PEEK[]<0.{max}>)"),
             (Lavoro::Segni { uids, segno, metti, .. }, _) => format!("UID STORE {} {}FLAGS.SILENT ({segno})", lista(uids), if *metti { '+' } else { '-' }),
             (Lavoro::Sposta { uids, in_, .. }, 0) if self.ha_move => format!("UID MOVE {} {}", lista(uids), q(in_)),
@@ -333,6 +341,7 @@ impl Imap {
         let ancora = match &l {
             Lavoro::Sposta { .. } => !self.ha_move && p < 2,
             Lavoro::Elimina { .. } => p < 1,
+            Lavoro::Scarta { .. } => p < 2 && !self.trovati.is_empty(),
             _ => false,
         };
         if ancora {

@@ -1,0 +1,301 @@
+//! Macchina virtuale (docs/macchina-virtuale.md): nel kernel solo entrare e uscire dall'ospite (AMD-V in
+//! `hv/svm.rs`, VT-x in `hv/vmx.rs`) e la sua memoria. L'hardware finto lo fa il gestore in ring 3
+//! (`apps/vm`), che non tocca le strutture della CPU: scrive uno `Stato`, qui lo si copia.
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::arch::asm;
+
+use haiku_cushion::Fpu;
+
+use crate::processo::Processo;
+use crate::{console, paging, timer, unimem, user};
+
+#[path = "../../../vm/src/abi.rs"]
+pub mod abi;
+use abi::*;
+
+mod svm;
+mod vmx;
+
+/// Spazio del processo del gestore fra quelli grandi (`paging::big_space`).
+const QUALE: usize = 3;
+const EFER: u32 = 0xC000_0080;
+
+#[repr(C, align(4096))]
+struct Pagina([u64; 512]);
+
+/// MSR che l'ospite usa diritti: SYSENTER, syscall, FS e GS.
+fn msr_liberi() -> [u32; 10] {
+    [0x174, 0x175, 0x176, 0xC000_0081, 0xC000_0082, 0xC000_0083, 0xC000_0084, 0xC000_0100, 0xC000_0101, 0xC000_0102]
+}
+
+fn pa<T>(p: *const T) -> u64 {
+    unimem::phys(p as u64)
+}
+
+fn rdmsr(n: u32) -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: MSR che la CPU ha (controllato da `svm`).
+    unsafe { asm!("rdmsr", in("ecx") n, out("eax") lo, out("edx") hi, options(nostack)) };
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+fn wrmsr(n: u32, v: u64) {
+    // SAFETY: come `rdmsr`; EFER.SVME e l'area dell'ospite non cambiano il resto del kernel.
+    unsafe { asm!("wrmsr", in("ecx") n, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack)) };
+}
+
+/// La metà che dipende dal processore.
+enum Cpu {
+    Niente,
+    Amd(svm::Cpu),
+    Intel(vmx::Cpu),
+}
+
+/// Una macchina virtuale col suo gestore.
+struct Vm {
+    p: Processo,
+    cpu: Cpu,
+    fpu: Box<Fpu>,
+    info: Concessione,
+    /// Memoria dell'ospite e file, pagine sparse, e tabelle: vivono con la macchina.
+    _pagine: Vec<Box<Pagina>>,
+    _tabelle: Vec<Box<paging::Table>>,
+    _annidate: Vec<Box<Pagina>>,
+}
+
+static mut VM: Option<Box<Vm>> = None;
+static ATTIVA: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn vm() -> Option<&'static mut Vm> {
+    // SAFETY: una macchina sola, chiamata dal core 0; le sue trappole arrivano sullo stesso core.
+    unsafe { (*core::ptr::addr_of_mut!(VM)).as_deref_mut() }
+}
+
+/// Il processo in ring 3 che sta girando è il gestore.
+pub fn attivo() -> bool {
+    ATTIVA.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Tabelle annidate: l'indirizzo `i * 4096` dell'ospite è la pagina `pagine[i]`. Torna radice e tabelle.
+fn annida(pagine: &[u64], foglia: u64) -> (u64, Vec<Box<Pagina>>) {
+    let mut tutte = Vec::new();
+    let mut piano: Vec<u64> = pagine.to_vec();
+    let mut radice = 0;
+    for livello in 0..4 {
+        // Sopra le foglie bastano i tre bit dei permessi, uguali per AMD (P, W, U) e Intel (R, W, X).
+        let bit = if livello == 0 { foglia } else { 7 };
+        let su: Vec<u64> = piano
+            .chunks(512)
+            .map(|c| {
+                let mut t = Box::new(Pagina([0; 512]));
+                t.0.iter_mut().zip(c).for_each(|(e, &a)| *e = a | bit);
+                radice = pa(&*t as *const Pagina);
+                tutte.push(t);
+                radice
+            })
+            .collect();
+        piano = su;
+    }
+    (radice, tutte)
+}
+
+/// `n` pagine a zero, sparse: vengono dalla riserva dei programmi Linux e dalla memoria unificata
+/// (l'allocatore del kernel, a pagina intera), e ci tornano quando la macchina si spegne.
+fn prendi(n: usize, pagine: &mut Vec<Box<Pagina>>) -> Option<Vec<u64>> {
+    (0..n)
+        .map(|_| {
+            // SAFETY: misura non nulla; `alloc_zeroed` dà una `Pagina` valida o nulla.
+            let p = unsafe { alloc::alloc::alloc_zeroed(core::alloc::Layout::new::<Pagina>()) }.cast::<Pagina>();
+            if p.is_null() {
+                return None;
+            }
+            // SAFETY: appena allocata con la disposizione di `Pagina`.
+            pagine.push(unsafe { Box::from_raw(p) });
+            Some(pa(p))
+        })
+        .collect()
+}
+
+/// Prepara una macchina con `mb` di memoria per il Linux `kernel` + `initrd`; `gestore` è `apps/vm`.
+pub fn avvia(gestore: &[u8], kernel: &[u8], initrd: &[u8], riga: &[u8], mb: usize) -> Result<(), &'static str> {
+    const POCA: &str = "memoria insufficiente";
+    let amd = svm::c_e();
+    if !amd && !vmx::c_e() {
+        return Err("il processore non ha AMD-V o VT-x con tabelle annidate (o è spento nel firmware)");
+    }
+    let p = Processo::carica(QUALE, gestore, (0, 0), &[], &[]).ok_or("il gestore non si carica")?;
+    // Le tabelle si sanno solo dopo aver preso la memoria: la CPU si prepara in fondo.
+    let cpu = Cpu::Niente;
+    // SAFETY: stato di partenza valido per `xrstor`.
+    let fpu = Box::new(unsafe { core::mem::transmute::<[u8; 832], Fpu>(clean()) });
+    let mut v = Box::new(Vm { p, cpu, fpu, info: Concessione::default(), _pagine: Vec::new(), _tabelle: Vec::new(), _annidate: Vec::new() });
+    // File del gestore, di seguito: kernel, initrd, riga di comando.
+    let file = [kernel, initrd, riga];
+    let mut da = [0usize; 4];
+    for i in 0..3 {
+        da[i + 1] = da[i] + file[i].len().next_multiple_of(4096);
+    }
+    // 16 MB restano agli altri.
+    if crate::mem::frames_free() < da[3] / 4096 + (mb << 8) + 4096 {
+        return Err(POCA);
+    }
+    let copie = prendi(da[3] / 4096, &mut v._pagine).ok_or(POCA)?;
+    for (i, f) in file.iter().enumerate() {
+        for (k, pezzo) in f.chunks(4096).enumerate() {
+            let dst = v._pagine[da[i] / 4096 + k].0.as_mut_ptr().cast::<u8>();
+            // SAFETY: pagina intera, `pezzo` non la supera.
+            unsafe { core::ptr::copy_nonoverlapping(pezzo.as_ptr(), dst, pezzo.len()) };
+        }
+    }
+    let ram = prendi(mb << 8, &mut v._pagine).ok_or(POCA)?;
+    let (su_ram, su_file) = (paging::USER_BASE + (1 << 30), paging::USER_BASE + (2 << 30));
+    v._tabelle = paging::big_lent(QUALE, 1, &ram, true).ok_or(POCA)?;
+    v._tabelle.extend(paging::big_lent(QUALE, 2, &copie, false).ok_or(POCA)?);
+    let (radice, annidate) = annida(&ram, if amd { svm::FOGLIA } else { vmx::FOGLIA });
+    v._annidate = annidate;
+    let zona = |i: usize| (su_file + da[i] as u64, file[i].len() as u64);
+    v.info = Concessione { op: 0, tasto: u64::MAX, ram: (su_ram, (mb as u64) << 20), kernel: zona(0), initrd: zona(1), riga: zona(2) };
+
+    v.cpu = if amd { Cpu::Amd(svm::Cpu::new(radice)) } else { Cpu::Intel(vmx::Cpu::new(radice).ok_or("VT-x non si accende")?) };
+    // SAFETY: nessuna macchina in corso.
+    unsafe { *core::ptr::addr_of_mut!(VM) = Some(v) };
+    Ok(())
+}
+
+fn clean() -> [u8; 832] {
+    let mut b = [0u8; 832];
+    (b[0], b[1], b[24], b[25]) = (0x7F, 0x03, 0x80, 0x1F);
+    b
+}
+
+/// Spegne la macchina e rende la memoria.
+pub fn spegni() {
+    // SAFETY: il gestore non sta girando.
+    unsafe { *core::ptr::addr_of_mut!(VM) = None };
+}
+
+/// Un giro della macchina (circa 10 ms); `tasto` va nella seriale dell'ospite. `None` = non c'è o si è
+/// spenta, e non c'è più.
+pub fn passo(tasto: Option<u8>) -> Option<u64> {
+    let v = vm()?;
+    v.info.tasto = tasto.map_or(u64::MAX, u64::from);
+    let size = core::mem::size_of::<Concessione>() as u64;
+    let at = (v.p.rsp + 8 - size) & !15;
+    let dst = v.p.bytes(at, size)?.as_ptr() as *mut Concessione;
+    // SAFETY: memoria del processo, fermo, allineata a 16.
+    unsafe { dst.write(v.info) };
+    ATTIVA.store(true, core::sync::atomic::Ordering::Relaxed);
+    let esito = user::run_driver(v.p.cr3, v.p.entry, at - 8, at, 2000);
+    ATTIVA.store(false, core::sync::atomic::Ordering::Relaxed);
+    v.info.op = 1;
+    let esito = esito.filter(|&e| e != SPENTO);
+    if esito.is_none() {
+        spegni();
+    }
+    esito
+}
+
+/// Le chiamate del gestore, tranne `RITORNA` (la gestisce `user`).
+pub fn call(nr: u64, a: u64, b: u64) -> u64 {
+    let Some(v) = vm() else { return u64::MAX };
+    match nr {
+        GIRA => gira(v, a) as u64,
+        ORA_US => timer::now_us(),
+        SCRIVI => {
+            if let Some(t) = v.p.bytes(a, b.min(512)).and_then(|t| core::str::from_utf8(t).ok()) {
+                console::puts("[vm] ");
+                console::puts(t);
+            }
+            0
+        }
+        _ => u64::MAX,
+    }
+}
+
+/// Fa girare l'ospite con lo `Stato` del gestore e glielo restituisce.
+fn gira(v: &mut Vm, va: u64) -> bool {
+    let size = core::mem::size_of::<Stato>() as u64;
+    if va % 8 != 0 {
+        return false;
+    }
+    let Some(dst) = v.p.scrivibile(va, size) else { return false };
+    let dst = dst.cast::<Stato>();
+    // SAFETY: dentro i dati del gestore, fermo nella trappola; ogni valore di `Stato` è valido.
+    let mut s = unsafe { dst.read() };
+    match &mut v.cpu {
+        Cpu::Amd(c) => c.gira(&mut s, &mut v.fpu),
+        Cpu::Intel(c) => c.gira(&mut s, &mut v.fpu),
+        Cpu::Niente => return false,
+    }
+    // SAFETY: come la lettura.
+    unsafe { dst.write(s) };
+    true
+}
+
+/// Dove non c'è `fw_cfg` (Bochs): i quattro file sul secondo disco ATA, dopo un settore con «HVDISCO1» e le
+/// lunghezze.
+#[cfg(feature = "vm-prova")]
+fn dal_disco() -> Vec<Vec<u8>> {
+    let mut testa = [0u8; 512];
+    if !crate::ata::read_sector_on(true, 0, &mut testa) || &testa[..8] != b"HVDISCO1" {
+        return Vec::new();
+    }
+    let mut lba = 1;
+    (0..4)
+        .map(|i| {
+            let n = u32::from_le_bytes(core::array::from_fn(|k| testa[8 + 4 * i + k])) as usize;
+            let mut f = alloc::vec![0; n.next_multiple_of(512)];
+            for pezzo in f.chunks_mut(512) {
+                let mut s = [0u8; 512];
+                crate::ata::read_sector_on(true, lba, &mut s);
+                pezzo.copy_from_slice(&s);
+                lba += 1;
+            }
+            f.truncate(n);
+            f
+        })
+        .collect()
+}
+
+/// Prova (`scripts/test-vm.sh`): gestore, kernel e initrd arrivano da `fw_cfg` o dal secondo disco; quando l'ospite
+/// ha la shell le si scrive un comando.
+#[cfg(feature = "vm-prova")]
+pub fn prova() {
+    let mut disco = dal_disco();
+    let mut file = |i: usize, n| crate::fwcfg::file(n).into_iter().next().map(|f| f.1).or_else(|| disco.get_mut(i).map(core::mem::take).filter(|f| !f.is_empty()));
+    let (Some(g), Some(k), Some(r)) = (file(0, "vm-gestore"), file(1, "vm-kernel"), file(2, "vm-initrd")) else { return };
+    let riga = b"console=ttyS0 acpi=off noapic nolapic pci=off nokaslr reboot=k panic=-1 rdinit=/init";
+    if let Err(e) = avvia(&g, &k, &r, riga, 256) {
+        console::puts("[vm] non parte: ");
+        console::puts(e);
+        console::puts("\n[vm] prova finita\n");
+        return;
+    }
+    drop((g, k, r));
+    let comando = file(3, "vm-comando").unwrap_or_default();
+    let (mut scritti, inizio) = (0, timer::now_us());
+    let mut dopo = 0;
+    while timer::now_us() - inizio < 240_000_000 {
+        // La shell è pronta quando l'ospite aspetta per un po'.
+        let tasto = comando.get(scritti).copied().filter(|_| dopo > 50);
+        match passo(tasto) {
+            Some(e) => {
+                scritti += usize::from(tasto.is_some());
+                dopo = if e == FERMO && timer::now_us() - inizio > 2_000_000 { dopo + 1 } else { dopo };
+                if e == FERMO {
+                    // SAFETY: aspetta il prossimo tick.
+                    unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+                }
+            }
+            None => {
+                console::puts("[vm] spenta\n");
+                break;
+            }
+        }
+    }
+    console::puts("[vm] secondi: ");
+    console::put_dec(((timer::now_us() - inizio) / 1_000_000) as u32);
+    spegni();
+    console::puts("\n[vm] prova finita\n");
+}

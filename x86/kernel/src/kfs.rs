@@ -122,12 +122,12 @@ struct State {
     brani: Vec<String>,
     /// Le foto di casa che la scrivania conosce (`photo_files`).
     foto: Vec<String>,
-    /// I filmati di casa (`film_files`).
-    film: Vec<String>,
+    /// Gli altri file di casa che la scrivania conosce (percorsi veri).
+    segui: Vec<String>,
     files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), film: Vec::new(),
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(), foto: Vec::new(), segui: Vec::new(),
     files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
@@ -138,6 +138,44 @@ fn st() -> &'static mut State {
 /// Registra un disco per il file system di sistema (da chiamare prima di [`boot`]).
 pub fn register(name: &'static str, model: String, bus: Bus, dev: Box<dyn BlockDevice>) {
     st().pending.push(Pending { boot: false, raw: None, name, model, bus, dev });
+}
+
+/// Un disco intero con dentro un volume ext, tolto a Kintsugi prima che lo guardi: per la prova di Android.
+#[cfg(feature = "android-test")]
+pub fn take_ext() -> Option<impl haiku_vol::Disk> {
+    struct Raw(Box<dyn BlockDevice>);
+    impl haiku_vol::Disk for Raw {
+        fn len(&self) -> u64 {
+            self.0.blocks() * BS as u64
+        }
+        fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), haiku_vol::Error> {
+            let mut one = alloc::vec![0; BS];
+            let mut k = 0;
+            while k < buf.len() {
+                let (lba, o) = ((off + k as u64) / BS as u64, ((off + k as u64) % BS as u64) as usize);
+                // I blocchi interi vanno dritti, fino a 64 KB per volta.
+                let whole = ((buf.len() - k) / BS).min(16) * BS;
+                let n = if o == 0 && whole > 0 {
+                    self.0.read(lba, &mut buf[k..k + whole]).map_err(|_| haiku_vol::Error::Io)?;
+                    whole
+                } else {
+                    self.0.read(lba, &mut one).map_err(|_| haiku_vol::Error::Io)?;
+                    let n = (BS - o).min(buf.len() - k);
+                    buf[k..k + n].copy_from_slice(&one[o..o + n]);
+                    n
+                };
+                k += n;
+            }
+            Ok(())
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> Result<(), haiku_vol::Error> {
+            Err(haiku_vol::Error::ReadOnly(haiku_vol::Why::NotYet))
+        }
+        fn flush(&mut self) -> Result<(), haiku_vol::Error> {
+            Ok(())
+        }
+    }
+    Some(Raw(Box::new(BlkDisk::new(crate::blkdev::take_ext()?)?)))
 }
 
 /// Dischi noti (per l'app Dischi): dispositivo condiviso, partizioni di sistema protette.
@@ -1142,14 +1180,14 @@ pub static NASTRI: nastri::Casa = nastri::Casa {
     libera: crate::mem::heap_free,
 };
 /// I brani che Diapason consegna: nella Musica, dove li trova anche l'app Musica.
-pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).is_some(), scrivi: musica_scrivi, numero: musica_finito, via: |n| musica_sposta(n, None) };
+pub static CONSEGNE: consegna::Casa = consegna::Casa { c_e: |n| musica_lungo(n).is_some(), scrivi: musica_scrivi, numero: musica_finito, via: musica_via };
 
 /// Nel numero di un file che sta in casa, e non su una chiavetta (`Fs::fetch`).
 pub const DI_CASA: u64 = 1 << 63;
 /// Con `DI_CASA`: è una foto, non un brano.
 pub const DI_FOTO: u64 = 1 << 62;
-/// Con `DI_CASA`: è un filmato.
-pub const DI_FILM: u64 = 1 << 61;
+/// Con `DI_CASA`: un altro file di casa (`Casa`).
+pub const DI_SEGUI: u64 = 1 << 61;
 /// Quante foto di casa si elencano (quante ne tiene l'app Foto).
 const FOTO_MAX: usize = 32768;
 /// Quanto si legge di un brano per farlo vedere: l'etichetta con la copertina.
@@ -1223,6 +1261,156 @@ pub fn musica_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     musica_pezzo(&nome, 0, n).ok_or("Il disco non risponde")
 }
 
+/// La casa di chi è entrato per la scrivania (`haiku_desk::custodia`). Senza utenti: `/carta/.casa`, con i
+/// documenti e la musica dove stanno già.
+pub struct CasaDisco;
+
+fn in_casa(rel: &str) -> String {
+    let (prima, resto) = rel.split_once('/').map_or((rel, None), |(a, b)| (a, Some(b)));
+    let base = match prima {
+        "Documents" => carta_dir(),
+        "Music" => in_musica("").trim_end_matches('/').into(),
+        _ => return format!("{}/{rel}", st().home.clone().unwrap_or_else(|| format!("{CARTA}/.casa"))),
+    };
+    resto.map_or_else(|| base.clone(), |r| format!("{base}/{r}"))
+}
+
+/// Il file di casa numero `h`, intero, se in memoria c'è posto.
+pub fn casa_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
+    if h & DI_FOTO != 0 {
+        return foto_leggi(h, usize::MAX);
+    }
+    if h & DI_SEGUI == 0 {
+        return musica_leggi(h);
+    }
+    let path = st().segui.get((h & !(DI_CASA | DI_SEGUI)) as usize).ok_or("Il disco non risponde")?.clone();
+    let s = st();
+    let p = s.pool.as_mut().ok_or("Il disco non risponde")?;
+    let ino = p.lookup(s.fs, &path).map_err(|_| "Il file non c'è più")?;
+    let n = p.stat(s.fs, ino).map_err(|_| "Il disco non risponde")?.size as usize;
+    if crate::mem::heap_free() < 2 * n + (24 << 20) {
+        return Err("Memoria insufficiente per un file così grande");
+    }
+    p.read(s.fs, ino, 0, n).map_err(|_| "Il disco non risponde")
+}
+
+impl haiku_desk::custodia::Disco for CasaDisco {
+    fn casa(&self) -> String {
+        st().home.clone().unwrap_or_default()
+    }
+
+    fn lista(&mut self) -> Vec<haiku_desk::custodia::Voce> {
+        use haiku_desk::custodia::Voce;
+        st().segui.clear();
+        let mut out: Vec<Voce> = Vec::new();
+        // In ampiezza: ogni cartella viene prima di quello che contiene.
+        let mut i = 0;
+        let mut dir = String::new();
+        loop {
+            let path = in_casa(&dir);
+            let s = st();
+            let Some(p) = s.pool.as_mut() else { break };
+            let mut nomi: Vec<String> = p.readdir(s.fs, path.trim_end_matches('/')).unwrap_or_default().into_iter().map(|e| e.name).collect();
+            if dir.is_empty() {
+                nomi.extend(["Documents".into(), "Music".into()]);
+                nomi.sort();
+                nomi.dedup();
+            }
+            for nome in nomi {
+                let rel = if dir.is_empty() { nome.clone() } else { format!("{dir}/{nome}") };
+                if nome.starts_with('.') && rel != ".Trash" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
+                    continue;
+                }
+                let path = in_casa(&rel);
+                let s = st();
+                let Some(p) = s.pool.as_mut() else { break };
+                let Ok(x) = p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)) else { continue };
+                let cartella = x.ftype == kintsugi::FileType::Dir;
+                if cartella || x.ftype == kintsugi::FileType::File {
+                    out.push(Voce { rel, cartella, size: x.size, mtime: ((x.mtime - 1_767_225_600).max(0) / 60) as u32 });
+                }
+            }
+            while i < out.len() && !out[i].cartella {
+                i += 1;
+            }
+            let Some(v) = out.get(i) else { break };
+            dir = v.rel.clone();
+            i += 1;
+        }
+        // Il Cestino c'è già: non è una voce sua.
+        out.retain(|v| v.rel != ".Trash");
+        if !out.is_empty() {
+            crate::console::puts(&format!("[casa] {} tra file e cartelle\n", out.len()));
+        }
+        out
+    }
+
+    fn leggi(&mut self, rel: &str, n: usize) -> Option<Vec<u8>> {
+        let path = in_casa(rel);
+        let s = st();
+        let p = s.pool.as_mut()?;
+        let ino = p.lookup(s.fs, &path).ok()?;
+        let size = p.stat(s.fs, ino).ok()?.size as usize;
+        p.read(s.fs, ino, 0, n.min(size)).ok()
+    }
+
+    /// Prima tutto in un file nascosto, poi il nome: a metà resta quello di prima.
+    fn scrivi(&mut self, rel: &str, dati: &[u8]) -> bool {
+        let path = in_casa(rel);
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return false };
+        let Some((dir, _)) = path.rsplit_once('/') else { return false };
+        let temp = format!("{dir}/.casa-salvataggio");
+        let _ = p.unlink(s.fs, &temp);
+        let ok = p.mkdir_all(s.fs, dir).and_then(|_| p.write_file(s.fs, &temp, dati)).and_then(|_| p.rename(s.fs, &temp, &path)).and_then(|_| p.save()).is_ok();
+        if !ok {
+            let _ = p.unlink(s.fs, &temp);
+        }
+        crate::console::puts(&format!("[casa] {} {rel}\n", if ok { "salvato" } else { "NON salvato" }));
+        ok
+    }
+
+    fn cartella(&mut self, rel: &str) -> bool {
+        let path = in_casa(rel);
+        let s = st();
+        s.pool.as_mut().is_some_and(|p| p.mkdir_all(s.fs, &path).and_then(|_| p.save()).is_ok())
+    }
+
+    fn sposta(&mut self, da: &str, a: &str) -> bool {
+        let (da, a) = (in_casa(da), in_casa(a));
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return false };
+        let Some((dir, _)) = a.rsplit_once('/') else { return false };
+        p.mkdir_all(s.fs, dir).and_then(|_| p.rename(s.fs, &da, &a)).and_then(|_| p.save()).is_ok()
+    }
+
+    fn togli(&mut self, rel: &str) -> bool {
+        let path = in_casa(rel);
+        let s = st();
+        let Some(p) = s.pool.as_mut() else { return false };
+        let r = match p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)) {
+            Ok(x) if x.ftype == kintsugi::FileType::Dir => p.rmdir(s.fs, &path),
+            Ok(_) => p.unlink(s.fs, &path),
+            Err(Error::NotFound) => return true,
+            Err(e) => Err(e),
+        };
+        // Una cartella con dentro qualcosa che la scrivania non vede (file nascosti) resta.
+        let resta = matches!(r, Err(Error::NotEmpty));
+        (r.is_ok() && p.save().is_ok()) || resta
+    }
+
+    fn numero(&mut self, rel: &str) -> u64 {
+        let path = in_casa(rel);
+        let v = &mut st().segui;
+        v.push(path);
+        DI_CASA | DI_SEGUI | (v.len() - 1) as u64
+    }
+
+    fn memoria(&self) -> usize {
+        crate::mem::heap_free()
+    }
+}
+
 /// I brani nella Musica di chi è entrato, e nelle cartelle lì dentro: cartella, nome, inizio, numero e grandezza. Le
 /// registrazioni restano di Diapason.
 pub fn musica_files() -> Vec<(String, String, Vec<u8>, u64, u64)> {
@@ -1251,40 +1439,16 @@ pub fn musica_files() -> Vec<(String, String, Vec<u8>, u64, u64)> {
     out
 }
 
-/// Un file della Musica prende un altro nome, o (`None`) si cancella; una cartella rimasta vuota se ne va.
-fn musica_sposta(nome: &str, dove: Option<&str>) {
-    let (da, a) = (in_musica(nome), dove.map(in_musica));
+/// Cancella un file della Musica; una cartella rimasta vuota se ne va.
+fn musica_via(nome: &str) {
+    let path = in_musica(nome);
     let s = st();
     let Some(p) = s.pool.as_mut() else { return };
-    let _ = match a {
-        Some(a) => p.mkdir_all(s.fs, a.rsplit_once('/').map_or("", |x| x.0)).and_then(|_| p.rename(s.fs, &da, &a)),
-        None => p.unlink(s.fs, &da),
-    };
+    let _ = p.unlink(s.fs, &path);
     if let Some((c, _)) = nome.rsplit_once('/') {
         let _ = p.rmdir(s.fs, &in_musica(c));
     }
     let _ = p.save();
-}
-
-/// Un brano cancellato, rinominato o spostato sulla scrivania lo è anche sul disco.
-pub fn musica_segui(fs: &haiku_desk::fs::Fs) {
-    let musica = fs.path(fs.music) + "/";
-    for i in 0..st().brani.len() {
-        let era = st().brani[i].clone();
-        let dove = fs.di_casa(DI_CASA | i as u64).map(|f| fs.path(f));
-        match dove.as_deref().map(|d| d.strip_prefix(&*musica)) {
-            _ if era.is_empty() => {}
-            None => {
-                musica_sposta(&era, None);
-                st().brani[i].clear();
-            }
-            Some(Some(d)) if d != era => {
-                musica_sposta(&era, Some(d));
-                st().brani[i] = d.into();
-            }
-            _ => {}
-        }
-    }
 }
 
 fn app_casa(id: &str) -> String {
@@ -1717,50 +1881,11 @@ pub fn photo_files() -> Vec<(String, u64, u64)> {
     out
 }
 
-/// I filmati in `Movies` di chi ha la casa aperta: nome, numero e grandezza. Non se ne legge niente: si guardano a pezzi.
-pub fn film_files() -> Vec<(String, u64, u64)> {
-    let s = st();
-    s.film.clear();
-    let Some(dir) = s.home.as_ref().map(|h| format!("{h}/Movies")) else { return Vec::new() };
-    let Some(p) = s.pool.as_mut() else { return Vec::new() };
-    let mut out = Vec::new();
-    for e in p.readdir(s.fs, &dir).unwrap_or_default() {
-        if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || !haiku_desk::app::filmato(&haiku_desk::fs::Kind::Doc, &e.name) || out.len() == 512 {
-            continue;
-        }
-        let Ok(size) = p.stat(s.fs, e.ino).map(|f| f.size) else { continue };
-        s.film.push(format!("{dir}/{}", e.name));
-        out.push((e.name, DI_CASA | DI_FILM | (s.film.len() - 1) as u64, size));
-    }
-    out
-}
-
-/// Un filmato cancellato o rinominato sulla scrivania lo è anche sul disco; nel Cestino, o spostato altrove, sul disco resta
-/// dov'è.
-pub fn film_segui(fs: &haiku_desk::fs::Fs) {
-    let s = st();
-    let (Some(p), Some(casa)) = (s.pool.as_mut(), s.home.as_ref()) else { return };
-    for (i, era) in s.film.iter_mut().enumerate().filter(|f| !f.1.is_empty()) {
-        let fatto = match fs.di_casa(DI_CASA | DI_FILM | i as u64) {
-            None => p.unlink(s.fs, era).map(|_| era.clear()),
-            Some(f) if fs.node(f).parent == fs.movies => {
-                let ora = format!("{casa}/Movies/{}", fs.node(f).name);
-                if ora == *era {
-                    continue;
-                }
-                p.rename(s.fs, era, &ora).map(|_| *era = ora)
-            }
-            _ => continue,
-        };
-        let _ = fatto.and_then(|_| p.sync());
-    }
-}
-
 /// Riempie `o` dal byte `at` del file di casa numero `h`.
 pub fn casa_pezzo(h: u64, at: u64, o: &mut [u8]) -> Result<(), &'static str> {
-    let n = (h & !(DI_CASA | DI_FOTO | DI_FILM)) as usize;
-    let path = if h & DI_FILM != 0 {
-        st().film.get(n).cloned()
+    let n = (h & !(DI_CASA | DI_FOTO | DI_SEGUI)) as usize;
+    let path = if h & (DI_FOTO | DI_SEGUI) == DI_SEGUI {
+        st().segui.get(n).cloned()
     } else if h & DI_FOTO != 0 {
         foto_path(h)
     } else {

@@ -755,6 +755,7 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12, Contatti: `Contact` (`apps/phonecore`) ha cognome, etichette (`TIPI`) e righe vCard conservate (`rest`).
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
+- 28/12 NVIDIA Ampere (RTX 30): `gpudrv/src/nvidia/{chip,falcon,pages}.rs` (fila di code coi registri suoi, firmware firmati presi dalla RAM), `nvgr/src/ctx.rs` (GA102-GA107), `firmware/nvidia/ga.tar.lzma`, `fwbox.rs`; il posto dei firmware passa da 8 a 16 MB (kernel fino a 68 MB, loader a 68, firmware a 72).
 - Rete del Browser fuori dal kernel: `apps/scrivania/src/rete.rs` ↔ `x86/kernel/src/scrivania.rs` (0x138-0x13C, pila propria `su_pila`).
 - 2026-12-28 Mac: nuovo `desk/src/desk/mac.rs` (⌘ come Ctrl, `Desk.mac` messo dal kernel con `mac::is`), tre dita in `usb/src/trackpad.rs`.
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
@@ -772,15 +773,40 @@ Posta: allegati in uscita (op File 43 menu dei file recenti, 44 lettura; file ap
 - 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
 - Ramo claude/project-thread-0ee9ps: scrivania sul kernel i686 (`x86/kernel32/src/desk.rs`, `x86/kernel/src/mouse.rs`, loader LZ4 per kernel32).
 - 28/12: chiave `site` nel manifesto dei pacchetti (`pkg/src/manifest.rs`, `App.site` in `desk/src/pacchetti.rs`): un sito come app.
+- 28/12: Calendario: `apps/calendariocore/src/altro.rs` (compleanni da `File` op 60, esporta `.ics`, nomi dei calendari, trascinamento col record 6); `qemu-ui.py` ha `press`/`release`.
+- App isolate fuori dal kernel: `apps/scrivania/src/iso.rs` ↔ `x86/kernel/src/scrivania.rs` (0x150-0x159); `user::arma_scrivania` dopo ogni turno di app.
 - Siti come app: `desk/src/sito.rs` (manifest web → `.hpk` con `site`), `pkg/src/lib.rs` (`Package::sito`), `desk/src/apps/web.rs` (`Web::sito`), `web/src/storage.rs` (`Storage::dentro`), `desk/src/apps/installer.rs`, `x86/kernel/src/kfs.rs` (`Op::Dati`), `docs/package-format.md`.
 - 2026-12-28 Linux a 32 bit: `cushion/src/compat.rs` (i386 → x86-64), segmenti del thread in `x86/kernel/src/idt.rs`, `:i386` in `apps/officina/src/catalogo.rs`, `apps/bin/hgtk-i386.so`, prova `apps/linux/vecchio.s`.
 - 2026-12-28 Impostazioni › Trackpad: `trackpad::Scelte`, `usbhid::{trackpad,scelte}`, `Desk.trackpad`/`Ctx.trackpad`, `Pane::Trackpad` (in fondo, nascosto senza hardware).
 - 28/12, Contatti: foto delle persone nel sistema (`rubrica_dati`, `Contacts.photos`, `File` op 62), disegnate da `anteprima::ritratto` in ogni app.
 - 28/12: `apps/dos-finestra` (nuovo): il DOS in una finestra (`AppKind::Dos`, `iso::DOS`, `exe::is_dos`); `gioco.rs` ora ha `apri` e il suono a pezzi.
+- 28/12, Moviola nel browser: `apps/moviola/web` (guscio, `pagina/lavora.js`), `pellicola::{Scheda, Proiettore}` (noi o la scheda video), `ricorda.rs`, `hvideo/src/sse.rs` (vettori in WebAssembly).
+- Macchina virtuale: `vm/` (nuovo crate), `apps/vm/`, `x86/kernel/src/hv.rs` e `hv/{svm,vmx}.rs`, `docs/macchina-virtuale.md`, `x86/scripts/test-vm.sh`; `paging::GRANDI` a 4.
+- 28/12: `apps/dos`: `saved`/`restore`, i salvataggi restano (`apps/dos-finestra`); `gioco.rs` ha `giro`.
 - 28/12, Android: `cushion/src/binder.rs` (binder: `/dev/binder`, `hwbinder`, `vndbinder`; trait `Peers`, unito in `sys.rs`), `Mem::force`, prove `binder_prove.rs` e `tests/binder.c`; piano in `docs/android.md`.
 - 28/12: `apps/officina/src/script.rs` (nuovo): `.jar`, Python, shell, Perl, Ruby, Tcl come app (`script::apri`); nella scrivania `officina::script`, `pacchetto`.
 - 28/12 Anteprima: Doc::shrink in apps/pdfcore (edit.rs, pages.rs), voce «Riduci il peso» in apps/pagine.
 - 28/12: documenti salvati sul kernel i686 (`x86/kernel32/src/disco.rs`); `AtaDisk` in `x86/kernel/src/atadisk.rs` e documenti in `x86/kernel/src/carta.rs`, usati da entrambi i kernel.
+- 28/12: prova in QEMU di «Siti come app»: «Installa come app» anche nel menu del tasto destro del Browser, app Installa trovabile da Cerca (`desk/src/{apps/web.rs,desk.rs,app.rs}`).
+- 28/12: `desk/src/pari.rs` (volume pari: misura e guadagno), `Suono::prepara` e `Nastro::confine` in `desk/src/suono.rs` (brani senza pausa), `Media::poi`; `Iso::riapri`; `Track::end` in `prisma/src/container/`.
+- 2026-12-28 ISO da chiavetta (UEFI): il GRUB in `mkiso.sh` cerca la ISO a firme spente e le riaccende; prova `x86/scripts/test-iso-usb.sh`.
 Posta: Cc e Ccn (Compose.copie, Msg.cc/ccn).
 - 28/12: WhatsApp (`apps/officina/src/sito.rs`), scaricare e allegare da Edge (`Run::scarica`, `Run::vero` in `desk/src/linux.rs`, `Screen::asker`), `IFileOperation` in `apps/huser/src/shell.rs`, attese che si liberano (`Attesa` in `apps/hcrt/src/k32.rs`), prova `sito` in `cushion/tests/win.rs`.
 - 28/12: OpenGL 3.3 sopra Lanterna (secondo colore: `Tinta::secondo` in `h3d/src/programmi.rs`, `Chi` in `h3d/src/miscela.rs`), filtro anisotropo (`Lettura::tanti`, `Vista::sbieco` in `h3d/src/immagini.rs`), giochi veri registrati e rifatti (`hvk/prove/partite.sh`).
+- 2026-12-28 Browser, terza prova sui siti veri (43 siti accanto a Chromium): `web/src/css/color.rs` (nuovo: `Space`, `function`, `mix`, `steps`, tolti da `values.rs`), `web/src/css/made.rs` (nuovo: `Styles::{add, stand_in, letter}`, nodi che vivono solo mentre si impagina: immagini mancanti, `::first-letter`), segni degli elenchi (`ListStyle::NAMES`, `Sign`, `Kind::Picture`), blocchi dentro elementi in linea (`Kind::Cover`, `Pile` in `layout/inline.rs`), pagine senza doctype (`StyleEngine.old`, unità `qem`), `document.all` (`js/value.rs`, `host/lists.rs`), `content-visibility` e `hidden="until-found"` (`ComputedStyle.skips`), `Steps` in `dom.rs` (cammino che non fa elenchi), prova `web/tests/come_chromium.rs`.
+- 28/12: `apps/dos/src/dpmi.rs` (nuovo): XMS e DPMI; `apps/x86cpu/src/fpu.rs` (nuovo): il coprocessore; VESA in `vga.rs` e `bios.rs`; `heap-dos` in `apps/heap.rs`.
+- 28/12 Anteprima: Doc::protect (apps/pdfcore crypt.rs, pages.rs), File op 27 in desk iso.rs, voce «Proteggi con password» in apps/pagine.
+Posta: bozze specchiate sul server (Lavoro::Scarta per Message-ID + APPEND).
+- 28/12 Anteprima: documents::docx, File op 28 (PDF in Word), voce «Esporta in Word» in apps/pagine.
+Posta: firma (record F, campo nel modulo account; password vuota = invariata).
+- 28/12: avvio dei programmi Windows: memoria piccola dentro il programma (`apps/hcrt/src/heap.rs`, `HaikuAlloc`/`HaikuFree` in `cushion/src/win.rs` per la grande), `MultiByteToWideChar` in `apps/hcrt/src/k32.rs`.
+- 28/12: AAC per le cuffie Bluetooth: `Codec` in `bt/src/classic.rs`, `Music` in `haudio/src/blue.rs`, `AacEncoder::{push,step}` in `prisma/src/audio/aac/enc.rs`; `haudio` ora dipende sempre da `prisma` (tolta la feature `gm`).
+- Stato di rete e VPN fuori dal kernel: `desk/src/net.rs` (`in_testo`/`da_testo`), chiamata 0x13D.
+- 28/12: `apps/dos/src/win16.rs` (nuovo): caricatore NE e le prime funzioni di Windows 3.1; `exe::is_dos` prende anche i NE.
+Posta: più account (un file posta-<indirizzo> per account; FILE «posta» = quello a vista).
+- 28/12: Linux d'epoca: `cushion/src/pulse/oss.rs` (`Dsp`, `/dev/dsp`, `/dev/mixer`), `Task::sent` (SI_TKILL per `setuid` e `pthread_cancel`), `Catalogo::a_ritroso`, `EPOCA`, `librerie.txt` (`librerie.py`), `progetto::{di_ubuntu, a_32_bit}`, `da_file`; `officina::{elf, archivio}` in desk.
+- 28/12, Android (2): `cushion/src/android.rs` (proprietà), `Session::admin`, `Obj::Log` (logd), ART e servicemanager veri sul banco (`tests/linux.rs::android`, `tests/android/`).
+- 28/12/2026 Android (3): `cushion/src/android.rs` monta `system.img` (ext4, `fs/ext`: `Ext::tree`/`read_at`); ART gira nel kernel x86 in QEMU (`x86/scripts/test-android.sh`, feature `android-test`).
+- Posta: accesso Microsoft (OAuth col codice) in `apps/accountcore/src/oauth.rs` + `postacore/sync.rs` (`Accesso`, `rinnova`); File op 41 ora a pezzi (`off`). Manca il client id.
+- Casa su disco: nuovo `desk/src/custodia.rs` (trait `Disco`), `kfs::CasaDisco`; tolto `musica_segui`; `zlib::deflate` a tratti di 1 MB, `png::encode_schermo`.
+- Archivi: nuovo `arc/src/flusso.rs` (lettura a catena); 7z si scrive in coda a tratti di 1 MB; File op 26 `off`=2 riscrive la testa.

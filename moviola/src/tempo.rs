@@ -80,7 +80,8 @@ impl Cadenza {
             let m = v[0] * 60 + v[1];
             f -= b / 15 * (m - m / 10);
         }
-        Some(self.da(if meno { -f } else { f }))
+        // Oltre le 2500 ore (un file rovinato) i conti del film traboccherebbero.
+        f.checked_mul(self.fot()).filter(|t| *t < Tempo::MAX / 4).map(|t| if meno { -t } else { t })
     }
 }
 
@@ -97,6 +98,14 @@ mod tests {
         }
         for hz in [32_000, 44_100, 48_000, 88_200, 96_000, 192_000] {
             assert_eq!(SECONDO % hz, 0, "{hz}");
+        }
+    }
+
+    #[test]
+    fn timecode_impossibile() {
+        for (n, d) in C {
+            assert_eq!(Cadenza { n, d }.leggi("99999:00:00:00"), None);
+            assert!(Cadenza { n, d }.leggi("-999:59:59:00").unwrap() < 0);
         }
     }
 

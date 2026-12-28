@@ -88,7 +88,7 @@ fn main() {
         for block in pcm[skip..].chunks(1024 * dec.channels() as usize) {
             packets.push(e.encode(block));
         }
-        packets.push(e.encode(&[]));
+        packets.extend(e.finish(pcm[skip..].len() / dec.channels() as usize));
         tracks.push(e.track());
         }
     }

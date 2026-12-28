@@ -47,7 +47,7 @@ impl Pc {
         self.hw.ram[0x449] = mode;
         self.cursor(0, 0);
     }
-    fn cursor(&mut self, col: u8, row: u8) {
+    pub(crate) fn cursor(&mut self, col: u8, row: u8) {
         (self.hw.ram[0x450], self.hw.ram[0x451]) = (col, row);
         let at = row as usize * 80 + col as usize;
         (self.hw.vga.crtc[0x0e], self.hw.vga.crtc[0x0f]) = ((at >> 8) as u8, at as u8);
@@ -167,7 +167,7 @@ impl Pc {
             9 => self.pressed(),
             0x0a..=0x0f => self.hw.isr &= !(1 << (n - 8)),
             0x10 => self.video(),
-            0x11 => self.set(AX, 0x21),
+            0x11 => self.set(AX, 0x23),
             0x12 => self.set(AX, 640),
             // L'offerta del tasto: si lascia tutto com'è.
             0x15 if self.ah() == 0x4f => {}
@@ -185,6 +185,21 @@ impl Pc {
             },
             0x20 => self.quit(0),
             0x21 => return self.int21(),
+            0x2f => match self.lo(AX) {
+                // XMS c'è, e il suo punto di chiamata.
+                0x4300 => self.set_al(0x80),
+                0x4310 => {
+                    let _ = self.cpu.load(&mut self.hw, ES, ROM);
+                    self.set(BX, dpmi::XMS);
+                }
+                // DPMI: versione 0.9, anche a 32 bit, su un 386; nessuna memoria di servizio.
+                0x1687 => {
+                    let _ = self.cpu.load(&mut self.hw, ES, ROM);
+                    self.set(DI, dpmi::ENTER);
+                    for (r, v) in [(AX, 0), (BX, 1), (CX, 3), (DX, 0x005a), (SI, 0)] { self.set(r, v); }
+                }
+                _ => {}
+            },
             0x33 => self.int33(),
             _ => {}
         }
@@ -273,8 +288,79 @@ impl Pc {
             // VGA presente, con 256 KiB.
             0x12 if bl == 0x10 => { self.set(BX, 3); self.set(CX, 9); }
             0x1a => { self.set_al(0x1a); self.set(BX, 8); }
+            0x4f => self.vesa(al),
             _ => {}
         }
+    }
+
+    /// VESA BIOS 2.0 (INT 10h AH=4Fh).
+    fn vesa(&mut self, f: u8) {
+        let [bx, cx, dx, di] = [self.lo(BX), self.lo(CX), self.lo(DX), self.lo(DI)];
+        let put = |pc: &mut Pc, at: u16, size: u32, v: u32| {
+            let a = pc.at(ES, di.wrapping_add(at));
+            pc.poke(a, size, v);
+        };
+        let mut ok = true;
+        match f {
+            0 => {
+                let es = self.cpu.seg[ES].sel;
+                for k in 0..256 { put(self, k, 1, 0); }
+                put(self, 0, 4, u32::from_le_bytes(*b"VESA"));
+                put(self, 4, 2, 0x200);
+                // La lista dei modi sta nel blocco stesso.
+                put(self, 14, 4, (es as u32) << 16 | di.wrapping_add(34) as u32);
+                put(self, 18, 2, 32);
+                for (k, m) in vga::VESA.iter().map(|m| m.0).chain([0xffff]).enumerate() { put(self, 34 + 2 * k as u16, 2, m as u32); }
+            }
+            1 => match vga::VESA.iter().find(|m| m.0 == cx & 0x1ff) {
+                Some(&(_, w, h, bpp)) => {
+                    for k in 0..256 { put(self, k, 1, 0); }
+                    let pitch = w as u32 * bpp as u32 / 8;
+                    for (at, size, v) in [(0, 2, 0x9b), (2, 1, 7), (4, 2, 64), (6, 2, 64), (8, 2, 0xa000), (16, 2, pitch),
+                        (18, 2, w as u32), (20, 2, h as u32), (22, 1, 8), (23, 1, 16), (24, 1, 1), (25, 1, bpp as u32), (26, 1, 1),
+                        (27, 1, if bpp == 8 { 4 } else { 6 }), (30, 1, 1), (40, 4, vga::LFB)] {
+                        put(self, at, size, v);
+                    }
+                    // Quanti bit e dove, per rosso, verde, blu e il resto.
+                    let masks: [u8; 8] = match bpp { 16 => [5, 11, 6, 5, 5, 0, 0, 0], 32 => [8, 16, 8, 8, 8, 0, 8, 24], _ => [0; 8] };
+                    for (k, v) in masks.into_iter().enumerate() { put(self, 31 + k as u16, 1, v as u32); }
+                }
+                None => ok = false,
+            },
+            2 => {
+                if bx & 0x1ff < 0x100 { self.set_mode(bx as u8 & 0x7f | (bx >> 8) as u8 & 0x80) }
+                else { ok = self.hw.vga.set_vesa(bx & 0x1ff, bx & 0x8000 == 0) }
+            }
+            3 => { let m = self.hw.vga.svga.mode; self.set(BX, if m != 0 { m } else { self.hw.vga.mode as u16 }); }
+            5 => if bx >> 8 == 0 { self.hw.vga.svga.bank = dx } else { let b = self.hw.vga.svga.bank; self.set(DX, b) },
+            6 => {
+                let s = &mut self.hw.vga.svga;
+                let n = vga::VESA.iter().find(|m| m.0 == s.mode).map_or(1, |m| (m.3 as usize + 7) / 8);
+                // Riga logica più lunga dello schermo (BL 0 in punti, 2 in byte): per chi scorre o scambia pagine.
+                if matches!(bx & 0xff, 0 | 2) && s.pitch != 0 {
+                    let lines = s.mem.len() / s.pitch;
+                    s.pitch = (cx as usize * if bx & 0xff == 0 { n } else { 1 }).clamp(n, 8192);
+                    s.mem.resize((s.pitch * lines).min(4 << 20), 0);
+                }
+                let (pitch, size) = (s.pitch, s.mem.len());
+                self.set(BX, pitch as u16);
+                self.set(CX, (pitch / n) as u16);
+                self.set(DX, (size / pitch.max(1)) as u16);
+            }
+            7 => {
+                let s = &mut self.hw.vga.svga;
+                if bx & 0x7f == 0 { s.start = dx as usize * s.pitch + cx as usize; }
+            }
+            8 => self.set(BX, 0x0600),
+            9 if bx & 0x7f == 0 => for k in 0..cx.min(256) {
+                let a = self.at(ES, di.wrapping_add(4 * k));
+                let v = self.peek(a, 4);
+                let at = (dx.wrapping_add(k) & 255) as usize * 3;
+                for (j, c) in [v >> 16, v >> 8, v].into_iter().enumerate() { self.hw.vga.dac[at + j] = c as u8 & 63; }
+            },
+            _ => ok = false,
+        }
+        self.set(AX, if ok { 0x004f } else { 0x014f });
     }
 
     fn int33(&mut self) {

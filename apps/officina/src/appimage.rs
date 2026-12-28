@@ -167,7 +167,7 @@ fn leggi(d: &mut Disco) -> Option<Vec<Voce>> {
                 let misure = d.indice(da, o, k + quanti * 4)?[k..].chunks(4).filter_map(|c| n(c, 0, 4)).collect();
                 let mut f = Nodo { da: inizio, len, misure, pezzo, dove, sha256: [0; 32] };
                 let b = d.file(&f)?;
-                let (flags, elf) = ((b.starts_with(b"\x7fELF") || b.starts_with(b"#!")) as u32 * EXEC, elf(&b));
+                let (flags, elf) = ((b.starts_with(b"\x7fELF") || b.starts_with(b"#!")) as u32 * EXEC, elf(&b).filter(|e| !e.piccolo));
                 v.push(if len > LONTANO {
                     f.sha256 = Sha256::digest(&b).into();
                     Voce { nome, b: Vec::new(), flags, elf, lontano: Some(f) }
@@ -187,7 +187,7 @@ fn leggi(d: &mut Disco) -> Option<Vec<Voce>> {
 
 pub fn apri(file: &str, b: Vec<u8>) -> Res<Progetto> {
     let rotto = "Il file è rovinato, o non è un AppImage.";
-    if elf(&b).is_none() {
+    if elf(&b).is_none_or(|e| e.piccolo) {
         return Err(if b.starts_with(b"\x7fELF") { "È per un altro tipo di computer: ne serve uno per x86_64." } else { rotto }.into());
     }
     // Il disco comincia dove finisce il programma.

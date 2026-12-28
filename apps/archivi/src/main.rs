@@ -29,8 +29,6 @@ const BLOCCO: usize = 64 << 10;
 /// Un pezzo di ciò che si scrive.
 const PEZZO: usize = 1 << 20;
 /// Quello che non si sa fare a pezzi (7z, RAR, tar compressi) sta in memoria: un file che esce, e ciò che entra in un 7z.
-const MAX_FILE: usize = 24 << 20;
-const MAX_IN: usize = 12 << 20;
 /// Secondi fra il 1970 e il 2026, il minuto zero del sistema.
 const EPOCA: u64 = 1_767_225_600;
 const RIGA: i32 = 34;
@@ -238,6 +236,14 @@ impl Pezzi {
         }
         Ok(())
     }
+    /// Riscrive i primi byte (la testa di un 7z), dovunque siano arrivati.
+    fn testa(&mut self, t: &[u8]) -> Esito<()> {
+        if self.tutto == self.v.len() as u64 {
+            self.v[..t.len()].copy_from_slice(t);
+            return Ok(());
+        }
+        manda(26, self.h, "", 2, t).map(|_| ()).ok_or(Errore::Troppo)
+    }
     /// Qualcosa è andato storto: chi riceve butta i pezzi.
     fn butta(&self) {
         manda(26, self.h, "", 1, &[]);
@@ -253,7 +259,7 @@ impl Pezzi {
 /// La voce `i` dell'archivio, verso chi la riceve.
 fn estrai_in(a: &mut Archivio, i: usize, h: u16) -> Esito<Pezzi> {
     let mut p = Pezzi::nuovi(h);
-    match a.estrai_su(i, MAX_FILE, &mut |d| p.piu(d)) {
+    match a.estrai_su(i, &mut |d| p.piu(d)) {
         Ok(()) => Ok(p),
         Err(e) => {
             p.butta();
@@ -350,7 +356,7 @@ impl App {
     /// Legge l'indice (con la password scritta, se c'è).
     fn indice(&mut self) {
         let p = (!self.password.is_empty()).then_some(self.password.as_str());
-        match Archivio::apri(self.dati.clone(), &self.nome, p, MAX_FILE) {
+        match Archivio::apri(self.dati.clone(), &self.nome, p) {
             Ok(a) => {
                 // Nomi leggibili ma contenuto chiuso: la password si chiede all'estrazione.
                 (self.arc, self.serve) = (Some(a), false);
@@ -506,10 +512,6 @@ impl App {
             }
         }
         let tot: u64 = self.cose.iter().map(|c| c.size as u64).sum();
-        if self.formato == 2 && tot > MAX_IN as u64 {
-            self.avviso = String::from("Per un 7z è troppo (al massimo 12 MB): scegli Origami o ZIP.");
-            return;
-        }
         if self.cose.iter().any(|c| c.size == u32::MAX) {
             self.avviso = String::from("Un file supera i 4 GB.");
             return;
@@ -522,7 +524,7 @@ impl App {
         let mut esce = Pezzi::nuovi(self.mano);
         let su = &mut |d: &[u8]| esce.piu(d);
         let fatto = match self.formato {
-            0 => haiku_arc::ori::crea_su(&file, p, &s, haiku_arc::ori::Opzioni { blocco: 1 << 20, ..Default::default() }, su),
+            0 => haiku_arc::ori::crea_su(&file, p, &s, haiku_arc::ori::Opzioni { blocco: 1 << 20, ..Default::default() }, su).map(|()| None),
             1 => haiku_arc::crea_su(Crea::Zip, &file, p, &s, su),
             _ => haiku_arc::crea_su(Crea::SetteZ, &file, p, &s, su),
         };
@@ -531,7 +533,7 @@ impl App {
         let uno = self.cose.iter().filter(|c| !c.path.contains('/')).count() == 1;
         let base = if uno { if self.cose[0].cartella { self.nome.as_str() } else { senza_estensione(&self.nome) } } else { "Archivio" };
         let nome = format!("{base}.{}", ["ori", "zip", "7z"][self.formato]);
-        self.avviso = match fatto {
+        self.avviso = match fatto.and_then(|testa| testa.map_or(Ok(()), |t| esce.testa(&t))) {
             Ok(()) => match esce.scrivi(&nome, 0) {
                 Some(n) => format!("Creato {n}: {} da {}.", misura(esce.tutto), misura(tot)),
                 None => String::from("Non riesco a scriverlo."),
