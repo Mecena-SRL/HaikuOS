@@ -60,6 +60,8 @@ pub trait Gioco {
     }
     /// Il tasto sinistro premuto in (x, y) del disegno.
     fn clic(&mut self, x: i32, y: i32, w: i32, h: i32);
+    /// Il puntatore nel disegno, a ogni movimento, e se il tasto sinistro è giù.
+    fn punta(&mut self, _x: i32, _y: i32, _w: i32, _h: i32, _giu: bool) {}
     /// Un giro: ridisegna `px` se qualcosa è cambiato (`nuovo`: la bitmap va rifatta comunque).
     fn disegna(&mut self, ms: u32, px: &mut [u32], w: i32, h: i32, nuovo: bool) -> bool;
 }
@@ -173,6 +175,9 @@ pub fn gira(g: &mut dyn Gioco) -> ! {
                     g.clic(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1);
                 }
                 premuto = giu;
+                if area.0 > 0 {
+                    g.punta(x * size.0 / area.0, y * size.1 / area.1, size.0, size.1, giu);
+                }
             }
         }
         if detto != Some(g.stato()) {

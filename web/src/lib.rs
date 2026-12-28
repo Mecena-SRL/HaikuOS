@@ -134,7 +134,7 @@ pub fn sprite_links(doc: &dom::Document, base: &url::Url) -> Vec<url::Url> {
 /// `base`, senza duplicati: sono le chiavi di `ImageCache`.
 pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for e in doc.descendants(dom::Document::ROOT).into_iter().filter_map(|n| doc.element(n)) {
+    for e in doc.descendants(dom::Document::ROOT).filter_map(|n| doc.element(n)) {
         let src = match e.name.as_str() {
             "img" | "input" => img_src(e),
             "image" => e.attr("href").or_else(|| e.attr("xlink:href")),

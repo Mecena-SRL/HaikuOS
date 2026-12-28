@@ -123,11 +123,11 @@ class Peer:
             s.le.say(s.name, "rapporti mandati")
 
 class Le:
-    def __init__(s, event, acl, say, die, log, store):
+    def __init__(s, event, acl, say, die, log, store, aac):
         s.event, s.acl, s.say, s.die, s.log, s.store = event, acl, say, die, log, store; s.life = 0  # quante volte la si è attaccata
         s.peers = [Peer(s, "Tastiera finta", 0x40, True, KEYS, [bytes([0, 0, 5, 0, 0, 0, 0, 0]), bytes(8)]),
                    Peer(s, "Mouse finto", 0x41, False, MOVES, [struct.pack("<Bhhb", 0, 300, -3, 0)])]
-        s.cuffie = Cuffie(s, os.path.splitext(log)[0]); s.tasti = Tastiera(s); c = t = None
+        s.cuffie = Cuffie(s, os.path.splitext(log)[0], aac); s.tasti = Tastiera(s); c = t = None
         if os.path.exists(store):
             *v, t, c = [bytes.fromhex(k) if k else None for k in json.load(open(store))]
             for p, k in zip(s.peers, v): p.ltk = k

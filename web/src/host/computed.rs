@@ -273,7 +273,11 @@ impl Host {
     }
     pub(super) fn long(&self, n: NodeId, s: &ComputedStyle, p: P) -> String {
         use P::*;
-        let r = self.bare(n).filter(|_| !matches!(s.display, crate::css::style::Display::Inline | crate::css::style::Display::Contents));
+        let r = self.bare(n).filter(|_| match s.display {
+            crate::css::style::Display::Inline => self.solid(n),
+            crate::css::style::Display::Contents => false,
+            _ => true,
+        });
         let base = self.base();
         let i4 = |list: [P; 4]| list.iter().position(|x| *x == p).unwrap_or(0);
         let yes = |v: bool, a: &str, b: &str| if v { a } else { b }.to_string();
@@ -415,19 +419,11 @@ impl Host {
             BorderSpacing => format!("{} {}", px(s.table_spacing.0), px(s.table_spacing.1)),
             TableLayout => yes(s.table_fixed, "fixed", "auto"),
             CaptionSide => yes(s.caption_bottom, "bottom", "top"),
-            ListStyleType => match s.list_style {
-                ListStyle::None => "none".into(),
-                ListStyle::Disc => "disc".into(),
-                ListStyle::Circle => "circle".into(),
-                ListStyle::Square => "square".into(),
-                ListStyle::Decimal => "decimal".into(),
-                ListStyle::LowerAlpha => "lower-alpha".into(),
-                ListStyle::UpperAlpha => "upper-alpha".into(),
-                ListStyle::LowerRoman => "lower-roman".into(),
-                ListStyle::UpperRoman => "upper-roman".into(),
-                ListStyle::Disclosure(open) => yes(open, "disclosure-open", "disclosure-closed"),
-                ListStyle::Mark(c) => format!("\"{c}\""),
+            ListStyleType => match &s.list_style {
+                ListStyle::Mark(t) => format!("\"{t}\""),
+                l => ListStyle::NAMES.into_iter().find(|n| n.1 == *l).map_or("decimal", |n| n.0).into(),
             },
+            ListStyleImage => s.list_image.as_ref().map_or("none".into(), |i| image(i, self.base().as_deref())),
             ListStylePosition => yes(s.list_inside, "inside", "outside"),
             Top | Right | Bottom | Left => {
                 let (i, v) = (i4([Top, Right, Bottom, Left]), [s.top, s.right, s.bottom, s.left]);
@@ -510,6 +506,7 @@ impl Host {
             UserSelect => yes(s.no_select, "none", "auto"),
             Appearance => yes(s.no_appearance, "none", "auto"),
             Isolation => yes(s.isolate, "isolate", "auto"),
+            ContentVisibility => word("visible auto hidden", s.skips as usize),
             MixBlend => crate::css::style::BLENDS[s.blend as usize].into(),
             ContainerType => word("normal inline-size size", s.container as usize),
             ContainerName => if s.container_name.is_empty() { "none".into() } else { s.container_name.join(" ") },

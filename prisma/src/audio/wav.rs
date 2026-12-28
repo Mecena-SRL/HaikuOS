@@ -104,6 +104,7 @@ pub(super) fn raw(b: &[u8]) -> Result<(Meta, Raw)> {
     let num = match (w.tag, w.m.bits) {
         (1, 1..=8) => Num::U8,
         (1, 9..=32) => Num::Le,
+        (7, 8) => Num::Mu,
         (3, 32) => Num::F32,
         (3, 64) => Num::F64,
         _ => return Err(Error::Unsupported),

@@ -116,6 +116,7 @@ pub mod deco {
     pub const FILA: u32 = 29;
     pub const POSTO: u32 = 30;
     pub const PEZZO: u32 = 31;
+    pub const SECONDO: u32 = 32;
     pub const LEGAME: u32 = 33;
     pub const GRUPPO: u32 = 34;
     pub const DA: u32 = 35;

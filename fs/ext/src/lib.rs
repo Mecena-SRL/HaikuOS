@@ -1314,6 +1314,82 @@ impl<D: Disk> Ext<D> {
     }
 }
 
+/// Una voce di [`Ext::tree`]: percorso dalla radice (senza `/` davanti), inode, tipo e permessi come in `st_mode`, byte,
+/// ora di modifica (secondi) e, per un collegamento, dove porta.
+pub struct Node {
+    pub path: String,
+    pub ino: u32,
+    pub mode: u16,
+    pub size: u64,
+    pub mtime: u32,
+    pub to: String,
+}
+
+impl<D: Disk> Ext<D> {
+    /// Tutto quello che c'è sotto la radice, le cartelle prima di quello che contengono. Per chi monta il volume in sola
+    /// lettura e gli servono anche permessi e collegamenti (le immagini di Android).
+    pub fn tree(&mut self) -> R<Vec<Node>> {
+        let mut out = Vec::new();
+        let mut todo = vec![(ROOT, String::new())];
+        while let Some((dir, at)) = todo.pop() {
+            for (ino, name) in self.entries(dir)? {
+                if name == b"." || name == b".." {
+                    continue;
+                }
+                let v = self.inode(ino)?;
+                let path = alloc::format!("{at}{}", String::from_utf8_lossy(&name));
+                let (mode, size) = (le16(&v, 0), Self::size(&v));
+                let mut to = Vec::new();
+                match Self::kind(&v) {
+                    // Più di così: un anello di cartelle in un volume guasto.
+                    DIR if out.len() < 1 << 20 => todo.push((ino, alloc::format!("{path}/"))),
+                    DIR => return Err(Error::Corrupt),
+                    LINK if size <= 4096 => {
+                        to = vec![0; size as usize];
+                        // Corto sta nell'inode stesso, lungo in un blocco.
+                        if self.has_map(&v) {
+                            self.read_at(ino, 0, &mut to)?;
+                        } else {
+                            to.copy_from_slice(v.get(40..40 + size as usize).ok_or(Error::Corrupt)?);
+                        }
+                    }
+                    _ => {}
+                }
+                out.push(Node { path, ino, mode, size, mtime: le32(&v, 16), to: String::from_utf8_lossy(&to).into() });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Come `read`, di un inode di [`Ext::tree`].
+    pub fn read_at(&mut self, ino: u32, off: u64, buf: &mut [u8]) -> R<usize> {
+        let v = self.inode(ino)?;
+        match Self::kind(&v) {
+            REG | LINK => {}
+            DIR => return Err(Error::IsDir),
+            _ => return Err(Error::Unsupported("ext: file speciale")),
+        }
+        let n = Self::size(&v).saturating_sub(off).min(buf.len() as u64) as usize;
+        let buf = &mut buf[..n];
+        buf.fill(0);
+        let (runs, _) = self.map(ino, &v)?;
+        for r in runs.iter().filter(|r| r.init) {
+            let (start, end) = ((r.l * self.bs).max(off), ((r.l + r.len) * self.bs).min(off + n as u64));
+            if start < end {
+                let at = r.p * self.bs + (start - r.l * self.bs);
+                let part = &mut buf[(start - off) as usize..(end - off) as usize];
+                self.disk.read(at, part)?;
+                // Con data=journal i dati stanno ancora solo nel registro riletto.
+                for (&n, b) in self.dirty.range(at / self.bs..(at + end - start).div_ceil(self.bs)) {
+                    let (from, to) = ((n * self.bs).max(at), ((n + 1) * self.bs).min(at + end - start));
+                    part[(from - at) as usize..(to - at) as usize].copy_from_slice(&b[(from - n * self.bs) as usize..(to - n * self.bs) as usize]);
+                }
+            }
+        }
+        Ok(n)
+    }
+}
+
 impl<D: Disk> Fs for Ext<D> {
     fn info(&mut self) -> R<Info> {
         let sb = self.sb()?;
@@ -1339,30 +1415,10 @@ impl<D: Disk> Fs for Ext<D> {
 
     fn read(&mut self, path: &str, off: u64, buf: &mut [u8]) -> R<usize> {
         let ino = self.walk(&Self::parts(path)?)?;
-        let v = self.inode(ino)?;
-        match Self::kind(&v) {
-            REG => {}
-            DIR => return Err(Error::IsDir),
-            _ => return Err(Error::Unsupported("ext: collegamento o file speciale")),
+        if Self::kind(&self.inode(ino)?) == LINK {
+            return Err(Error::Unsupported("ext: collegamento"));
         }
-        let n = Self::size(&v).saturating_sub(off).min(buf.len() as u64) as usize;
-        let buf = &mut buf[..n];
-        buf.fill(0);
-        let (runs, _) = self.map(ino, &v)?;
-        for r in runs.iter().filter(|r| r.init) {
-            let (start, end) = ((r.l * self.bs).max(off), ((r.l + r.len) * self.bs).min(off + n as u64));
-            if start < end {
-                let at = r.p * self.bs + (start - r.l * self.bs);
-                let part = &mut buf[(start - off) as usize..(end - off) as usize];
-                self.disk.read(at, part)?;
-                // Con data=journal i dati stanno ancora solo nel registro riletto.
-                for (&n, b) in self.dirty.range(at / self.bs..(at + end - start).div_ceil(self.bs)) {
-                    let (from, to) = ((n * self.bs).max(at), ((n + 1) * self.bs).min(at + end - start));
-                    part[(from - at) as usize..(to - at) as usize].copy_from_slice(&b[(from - n * self.bs) as usize..(to - n * self.bs) as usize]);
-                }
-            }
-        }
-        Ok(n)
+        self.read_at(ino, off, buf)
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> R<()> {

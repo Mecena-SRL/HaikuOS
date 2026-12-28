@@ -87,6 +87,9 @@ class Programmi:
             if r.random() < 0.08: continue
             s.scritti.append(k); s.alfa |= k == 0 and n == 4 and not q
             p.append(f'layout(location = {k}) out {tipo(q, n)} c{k};'); corpo.append(f'c{k} = {tipo(q, n)}(' + ', '.join(f'{tipo(q, 1)}({I()})' if q else R() for _ in range(n)) + ');')
+        # Un secondo colore, che pesa il primo quando si mescola: solo se l'immagine è una.
+        s.due = miscela and len(uscite) == 1 == len(s.scritti) and r.random() < 0.4
+        if s.due: p.append('layout(location = 0, index = 1) out vec4 due;'); corpo.append(f'due = vec4({R()}, {R()}, {R()}, {R()});')
         # Con la z, e niente di ciò che è uguale in tutto il triangolo: due triangoli pari li deciderebbe l'ultimo bit.
         if s.profondo: corpo.append(f'gl_FragDepth = clamp(gl_FragCoord.z * {r.uniform(0.4, 0.9):.3f} + {R(["gl_FragCoord.x * 0.011", "gl_FragCoord.y * 0.013", "gl_FragCoord.z"])}, 0.0, 1.0);')
         if r.random() < 0.1: s.maschera = True; corpo.append(f'gl_SampleMask[0] = int({I()});')
@@ -227,9 +230,9 @@ def disegna(r, d, i):
         if lisci: x, y, w, h = map(round, (x, y, w, h))  # di un pixel attraversato dal bordo della vista Mesa disegna solo i campioni che stanno dentro; noi, come le schede, o tutto o niente
         return vk.VkViewport(x + SCOSSA[0], y + SCOSSA[1], w, h, *r.choice([(0, 1), (1, 0), (0.2, 0.7)]))
     def forbici(): x, y = r.randrange(aw), r.randrange(ah); return r.choice([vk.VkRect2D((ax, ay), (aw, ah)), vk.VkRect2D((ax + x, ay + y), (r.randint(0, aw - x), r.randint(0, ah - y)))])
-    pesi = list(range(15)); fili = forma in (1, 2) or poligono == 1
+    pesi = list(range(14)) + [15, 16, 17, 18] * prog.due; fili = forma in (1, 2) or poligono == 1
     def mescola():
-        m = [vk.VkPipelineColorBlendAttachmentState(int(miscela and r.random() < 0.8), r.choice(pesi), r.choice(pesi[:14]), r.randrange(5), r.choice(pesi), r.choice(pesi[:14]), r.randrange(5), r.choice([15, 15, 15, r.randrange(16)]) if k in prog.scritti and not prog.senza else 0) for k in range(n)]
+        m = [vk.VkPipelineColorBlendAttachmentState(int(miscela and r.random() < 0.8), r.choice(pesi + [14]), r.choice(pesi), r.randrange(5), r.choice(pesi + [14]), r.choice(pesi), r.randrange(5), r.choice([15, 15, 15, r.randrange(16)]) if k in prog.scritti and not prog.senza else 0) for k in range(n)]
         for q, x in zip(Q.formati, m):  # un'immagine con la sola alfa Mesa la mescola come se fosse un colore
             if q == 'VK_FORMAT_A8_UNORM_KHR': x.srcColorBlendFactor, x.dstColorBlendFactor, x.colorBlendOp = x.srcAlphaBlendFactor, x.dstAlphaBlendFactor, x.alphaBlendOp
             if 'FLOAT' in q:  # chi si moltiplica per se stesso, un vetro dopo l'altro, ingrandisce ogni arrotondamento
@@ -346,7 +349,7 @@ def disegna(r, d, i):
 
 if __name__ == '__main__':
     seme, quante = int(sys.argv[1]), int(sys.argv[2])
-    vuole = ['independentBlend', 'multiDrawIndirect', 'drawIndirectFirstInstance', 'fullDrawIndexUint32', 'vertexPipelineStoresAndAtomics', 'fragmentStoresAndAtomics', 'shaderClipDistance', 'depthClamp', 'depthBiasClamp', 'occlusionQueryPrecise', 'fillModeNonSolid', 'wideLines', 'largePoints', 'sampleRateShading', 'logicOp', 'alphaToOne']
+    vuole = ['independentBlend', 'dualSrcBlend', 'multiDrawIndirect', 'drawIndirectFirstInstance', 'fullDrawIndexUint32', 'vertexPipelineStoresAndAtomics', 'fragmentStoresAndAtomics', 'shaderClipDistance', 'depthClamp', 'depthBiasClamp', 'occlusionQueryPrecise', 'fillModeNonSolid', 'wideLines', 'largePoints', 'sampleRateShading', 'logicOp', 'alphaToOne']
     estensioni = ['VK_KHR_shader_draw_parameters', 'VK_KHR_dynamic_rendering', 'VK_KHR_depth_stencil_resolve', 'VK_KHR_create_renderpass2', 'VK_KHR_imageless_framebuffer', 'VK_KHR_image_format_list', 'VK_KHR_maintenance5'] + ['VK_EXT_' + e for e in 'extended_dynamic_state extended_dynamic_state2 extended_dynamic_state3 depth_clip_enable depth_clip_control provoking_vertex line_rasterization vertex_attribute_divisor index_type_uint8 robustness2'.split()]
     altre = dict(ExtendedDynamicStateFeaturesEXT='extendedDynamicState', ExtendedDynamicState2FeaturesEXT='extendedDynamicState2 extendedDynamicState2LogicOp', DynamicRenderingFeaturesKHR='dynamicRendering', ImagelessFramebufferFeaturesKHR='imagelessFramebuffer', Maintenance5FeaturesKHR='maintenance5', DepthClipEnableFeaturesEXT='depthClipEnable', DepthClipControlFeaturesEXT='depthClipControl',
         ProvokingVertexFeaturesEXT='provokingVertexLast', IndexTypeUint8FeaturesEXT='indexTypeUint8', VertexAttributeDivisorFeaturesEXT='vertexAttributeInstanceRateDivisor vertexAttributeInstanceRateZeroDivisor', LineRasterizationFeaturesEXT='rectangularLines bresenhamLines smoothLines stippledRectangularLines stippledBresenhamLines stippledSmoothLines',
