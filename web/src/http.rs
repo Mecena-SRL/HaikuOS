@@ -520,7 +520,7 @@ pub struct Client<C: Connector> {
     /// Richieste andate davvero in rete.
     pub sent: usize,
     /// Politiche opzionali (vedi [`crate::net`]): cookie, HSTS, cache. `None` = spente.
-    pub cookies: Option<crate::net::CookieJar>,
+    pub cookies: Option<crate::net::Jar>,
     pub hsts: Option<crate::net::Hsts>,
     pub cache: Option<crate::net::HttpCache>,
     /// Ora corrente in secondi Unix (la dà il sistema).
@@ -562,7 +562,7 @@ impl<C: Connector> Client<C> {
 
     /// Accende cookie, HSTS e cache con i valori di base.
     pub fn with_policies(mut self) -> Self {
-        self.cookies = Some(crate::net::CookieJar::new());
+        self.cookies = Some(Default::default());
         self.hsts = Some(crate::net::Hsts::default());
         self.cache = Some(crate::net::HttpCache::default());
         self
@@ -605,7 +605,7 @@ impl<C: Connector> Client<C> {
             }
             if let Some(j) = &self.cookies {
                 if req.headers.get("cookie").is_none() {
-                    let v = j.header_for(&req.url, now, self.context);
+                    let v = j.borrow().header_for(&req.url, now, self.context);
                     if !v.is_empty() {
                         req.headers.set("Cookie", &v);
                         auto_cookie = true;
@@ -627,8 +627,8 @@ impl<C: Connector> Client<C> {
             let most = self.free.share(4).min(MAX_BODY_BYTES);
             let p = self.exchange(&req, most)?;
             let status = p.status;
-            if let Some(j) = self.cookies.as_mut() {
-                j.store(&req.url, &p.headers, now, self.context);
+            if let Some(j) = &self.cookies {
+                j.borrow_mut().store(&req.url, &p.headers, now, self.context);
             }
             if let Some(h) = self.hsts.as_mut() {
                 h.store(&req.url, &p.headers, now);
