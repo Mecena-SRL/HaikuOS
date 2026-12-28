@@ -251,3 +251,33 @@ fn ics() {
     c.evs[0].title = "è".repeat(60);
     assert!(c.save().split("\r\n").all(|l| l.len() <= 75));
 }
+
+#[test]
+fn compleanni_nomi_e_trascinamento() {
+    let mut c = Cal::new();
+    c.set_now(crate::days(2026, 12, 28), 600);
+    let book = "BEGIN:VCARD\r\nFN:Ada\r\nBDAY:1990-12-30\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Bo\r\nBDAY:--0105\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Cy\r\nEND:VCARD\r\n";
+    assert!(c.birthdays(book) && !c.birthdays(book));
+    assert_eq!(c.of(crate::days(2027, 12, 30)).len(), 1);
+    assert_eq!(c.of(crate::days(2027, 1, 5)).len(), 1);
+    assert!(!c.save().contains("Compleann"), "non si salvano né vanno sul server");
+    // Un calendario nuovo e rinominato.
+    assert!(c.save_name(None, "Sport") && !c.save_name(None, "Sport"));
+    let k = c.books.len() - 1;
+    assert!(c.save_name(Some(k), "Corsa") && c.save().contains("X-HAIKU-BOOK:Corsa"));
+    // Trascinare: nel mese da un giorno a un altro, poi Ctrl+Z.
+    c.import("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:t\nDTSTART:20261228T100000\nDTEND:20261228T110000\nSUMMARY:Corsa\nEND:VEVENT\nEND:VCALENDAR\n");
+    let mut o = Vec::new();
+    c.paint(&mut o);
+    let at = |c: &Cal, want: &dyn Fn(&crate::Hit) -> bool| {
+        let r = c.hits.iter().find(|h| want(&h.1)).unwrap().0;
+        ((r[0] + r[2] / 2) as u32) << 12 | (r[1] + r[3] / 2) as u32
+    };
+    let ev = at(&c, &|h| matches!(h, crate::Hit::Ev(..)));
+    let to = at(&c, &|h| matches!(h, crate::Hit::Day(n) if *n == crate::days(2026, 12, 22)));
+    c.key(crate::K_CLICK | ev);
+    c.key(crate::K_CLICK | crate::K_SHIFT | to);
+    let i = c.of(crate::days(2026, 12, 22));
+    assert_eq!((i.len(), c.of(crate::days(2026, 12, 28)).len()), (1, 0));
+    assert!(c.undo.is_some() && c.ed.is_none());
+}

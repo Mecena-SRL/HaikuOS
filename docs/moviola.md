@@ -18,6 +18,13 @@ Disegni approvati: 43 blocchi, tre modalità, nella prova da toccare (`design/ba
 Il vecchio motore (`suite/src/moviola/`) misura il tempo in millesimi e i colori a 8 bit: va bene per un filmato di casa, non per un film. Se ne
 portano di qua nodi, LUT `.cube`, oscilloscopi e montaggio a tre punti; poi resta solo a `creative-desk`.
 
+**Dove gira.** Il programma non lo sa: chi lo ospita gli dà mano, tasti, file e altoparlanti, e prende i pixel. Gli ospiti oggi sono la
+pagina web (`apps/moviola/web`, si fa con `fai.sh`; i film restano nel browser, in due copie) e l'esempio che fa le foto; poi l'app isolata.
+
+**Chi decodifica.** Noi fino a 1280 × 720. Le riprese più grandi, l'H.265 e ciò che non sappiamo leggere (H.264 interlacciato, 4:2:2, 10 bit)
+vanno alla scheda video, se chi ospita ne dà una (`pellicola::Scheda`). Se uno non ce la fa tocca all'altro; se non ci riesce nessuno, il
+visore dice che cos'è.
+
 **Che cosa serve dal sistema.** Un programma che disegna coi mattoni della scrivania e porta con sé tutti i decodificatori
 pesa 1 MB di codice (misurato il 28/12): ci sta. Il resto oggi non regge un film:
 

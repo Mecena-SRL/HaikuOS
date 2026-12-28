@@ -7,6 +7,7 @@ extern crate alloc;
 
 mod bit;
 mod bz;
+pub use bz::intero as bunzip;
 mod cab;
 mod cromo;
 mod inno;

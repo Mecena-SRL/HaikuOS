@@ -130,10 +130,10 @@ pub fn tutto(nome: &str) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// Dopo l'installazione: i file grandi della chiavetta vanno sul volume del disco `dev`. Uno che non
+/// Dopo l'installazione: i file grandi della chiavetta vanno sul volume del disco `dev`, tranne `salta`. Uno che non
 /// ci sta o non si legge si salta, e il sistema parte senza.
-pub fn copia(dev: &haiku_disks::sector::Dev) {
-    let file: Vec<(&str, File)> = grandi::voci(LISTA).filter_map(|v| Some((v.nome, apri(v.nome)?))).collect();
+pub fn copia(dev: &haiku_disks::sector::Dev, salta: Option<&str>) {
+    let file: Vec<(&str, File)> = grandi::voci(LISTA).filter(|v| Some(v.nome) != salta).filter_map(|v| Some((v.nome, apri(v.nome)?))).collect();
     if file.is_empty() {
         return;
     }

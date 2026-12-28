@@ -157,12 +157,15 @@ impl Cal {
         } else {
             (e.from, e.to) = (0, 0);
         }
-        e.cal = self.books.iter().position(|b| !b.hidden && !b.url.is_empty()).or_else(|| self.books.iter().position(|b| !b.hidden)).unwrap_or(0) as u8;
+        e.cal = self.books.iter().position(|b| !b.hidden && !b.url.is_empty()).or_else(|| self.books.iter().position(|b| !b.hidden && !b.birthdays())).unwrap_or(0) as u8;
         (self.ed, self.finding) = (Some(Edit { e, at: 0, i: None, occ: None, series: false, who: String::new() }), false);
     }
 
     /// Apre `evs[i]`, la ripetizione del giorno `n`.
     pub(crate) fn open(&mut self, i: usize, n: i32) {
+        if self.locked(i) {
+            return;
+        }
         let Some(m) = self.evs.get(i) else { return };
         let mut e = m.clone();
         let occ = self.occ(i, n).filter(|_| !m.rule.is_empty());
@@ -212,7 +215,13 @@ impl Cal {
                 (e.span, e.to) = (((end - 1) / 1440) as u16, ((end - 1) % 1440 + 1) as u16);
             }
             F::Last => e.span = (e.span as i32 + d).clamp(0, 366) as u16,
-            F::Cal => e.cal = cycle(e.cal as usize, books as usize) as u8,
+            F::Cal => {
+                // Nei compleanni non si scrive.
+                e.cal = cycle(e.cal as usize, books as usize) as u8;
+                if self.books.get(e.cal as usize).is_some_and(Book::birthdays) {
+                    e.cal = cycle(e.cal as usize, books as usize) as u8;
+                }
+            }
             F::Repeat => {
                 let p = rrule::presets(e.day);
                 let base = rrule::split(&e.rule).0;
@@ -335,6 +344,9 @@ impl Cal {
     /// sola, salvo «Modifica: tutta la serie».
     pub(crate) fn delete(&mut self) {
         let Some(i) = self.picked() else { return };
+        if self.locked(i) {
+            return;
+        }
         let (uid, title, orig) = (self.evs[i].uid.clone(), self.evs[i].title.clone(), self.evs[i].orig);
         let one = match &self.ed {
             Some(ed) => ed.occ.filter(|_| !ed.series).map(|o| o.0),
