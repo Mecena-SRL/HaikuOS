@@ -520,11 +520,16 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         // Una miniatura per giro, a tastiera e mouse fermi: resta salvata per la prossima volta.
         if !locked && now > last_in + 500_000 {
-            if let Some((h, voce)) = d.miniatura_passo() {
-                if let Some(size) = crate::kfs::foto_lunga(h).filter(|_| !voce.is_empty()) {
-                    let mut v = Vec::new();
-                    haiku_desk::foto_casa::accoda(&mut v, &crate::kfs::foto_voce(h, size), &voce);
-                    crate::kfs::library_append("Thumbnails", &v, d.fs.da_ridurre.len() % 32 == 0);
+            if let Some((id, h, riga, mini)) = d.miniatura_passo() {
+                if let Some(size) = crate::kfs::foto_lunga(h).filter(|_| !mini.is_empty()) {
+                    let salva = d.fs.da_ridurre.len() % 32 == 0;
+                    if let Some(at) = crate::kfs::library_append("Thumbnails", &mini, false) {
+                        let posto = (at, mini.len() as u32);
+                        let mut v = Vec::new();
+                        haiku_desk::foto_casa::accoda(&mut v, &crate::kfs::foto_voce(h, size), &riga, posto);
+                        crate::kfs::library_append("Thumbnails.index", &v, salva);
+                        haiku_desk::foto_casa::scritta(&mut d.fs, id, posto.0, posto.1);
+                    }
                 }
                 moved = true;
             }
@@ -621,29 +626,38 @@ fn load_docs(d: &mut Desk) {
 }
 
 /// Foto dell'utente (`Pictures` della sua casa) in Immagini; quelle già presenti per nome restano. Restano sul
-/// disco: di quelle già viste si legge solo la miniatura salvata (`haiku_desk::foto_casa`).
+/// disco: di quelle già viste si legge solo la riga dei dati, la miniatura quando si disegna (`haiku_desk::foto_casa`).
 fn load_photos(d: &mut Desk) {
     use haiku_desk::foto_casa;
     let t0 = timer::now_us();
-    let salvate = crate::kfs::library_read("Thumbnails").unwrap_or_default();
-    let voci = foto_casa::indice(&salvate);
-    let (mut vive, mut n) = (Vec::new(), 0);
-    for (name, h, size) in crate::kfs::photo_files() {
-        let dir = d.fs.pictures;
-        if d.fs.lookup(dir, &name).is_some() {
-            continue;
+    d.fs.mini_leggi = Some(|at, n| crate::kfs::library_pezzo("Thumbnails", at, n as usize));
+    let indice = crate::kfs::library_read("Thumbnails.index").unwrap_or_default();
+    let mut voci = foto_casa::indice(&indice);
+    let nomi: alloc::collections::BTreeSet<String> = d.fs.children(d.fs.pictures).into_iter().map(|i| d.fs.node(i).name.clone()).collect();
+    let foto: Vec<_> = crate::kfs::photo_files().into_iter().filter(|f| !nomi.contains(&f.0)).map(|(name, h, size)| (crate::kfs::foto_voce(h, size), name, h, size)).collect();
+    // Più della metà dei JPEG è di foto tolte o cambiate: si tengono solo quelli vivi. L'indice si svuota prima, così
+    // se ci si ferma a metà le miniature si rifanno invece di puntare nel posto sbagliato.
+    let vive: Vec<(u64, u32)> = foto.iter().filter_map(|f| voci.get(f.0.as_bytes()).map(|v| v.1)).collect();
+    let (somma, lungo) = (vive.iter().map(|v| v.1 as u64).sum::<u64>(), voci.values().map(|v| v.1 .0 + v.1 .1 as u64).max().unwrap_or(0));
+    if lungo > 2 * somma + (1 << 20) && crate::kfs::library_write("Thumbnails.index", &[]) && crate::kfs::library_tieni("Thumbnails", &vive) {
+        let (mut nuovo, mut at) = (Vec::new(), 0);
+        for f in &foto {
+            if let Some(v) = voci.get_mut(f.0.as_bytes()) {
+                v.1 .0 = at;
+                at += v.1 .1 as u64;
+                foto_casa::accoda(&mut nuovo, &f.0, v.0, v.1);
+            }
         }
-        let chiave = crate::kfs::foto_voce(h, size);
+        crate::kfs::library_write("Thumbnails.index", &nuovo);
+    }
+    let (dir, mut n) = (d.fs.pictures, 0);
+    for (chiave, name, h, size) in foto {
         match voci.get(chiave.as_bytes()) {
-            Some(v) if foto_casa::salvata(&mut d.fs, dir, &name, v, h, size) => foto_casa::accoda(&mut vive, &chiave, v),
+            Some(&(riga, jpeg)) if foto_casa::salvata(&mut d.fs, dir, &name, riga, jpeg, h, size) => {}
             _ => n += !foto_casa::nuova(&mut d.fs, dir, &name, &crate::kfs::foto_leggi(h, 192 << 10).unwrap_or_default(), h, size) as u32,
         }
     }
-    // Più della metà è di foto tolte o cambiate: si riscrive.
-    if salvate.len() > 2 * vive.len() + (1 << 20) {
-        crate::kfs::library_write("Thumbnails", &vive);
-    }
-    console::puts(&alloc::format!("[foto] {} KB di miniature, {} da fare, {n} non lette, {} ms\n", salvate.len() >> 10, d.fs.da_ridurre.len(), (timer::now_us() - t0) / 1000));
+    console::puts(&alloc::format!("[foto] indice di {} KB, {} salvate, {} da fare, {n} non lette, {} ms\n", indice.len() >> 10, d.fs.mini.len(), d.fs.da_ridurre.len(), (timer::now_us() - t0) / 1000));
 }
 
 /// File della cache dei disegni (docs/render-cache.md).
