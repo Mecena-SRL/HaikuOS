@@ -412,7 +412,7 @@ impl Posta {
             if m.mid.is_empty() {
                 m.mid = format!("<{}.{}.haiku@{}>", m.t, m.body.len() ^ m.subj.len() << 16, conto.indirizzo.rsplit('@').next().unwrap_or("haiku.local"));
             }
-            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: &[], quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+            let msg = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
             let (host, porta) = capo(&conto.smtp, 465);
             let s = Smtp::new(&conto.indirizzo, &conto.segreto, false, conto.starttls(), &conto.indirizzo, &[&m.to], msg);
             if rete.apri(1, host, porta, !conto.starttls()) {
@@ -457,7 +457,7 @@ impl Posta {
     fn inviato(&mut self, conto: &Conto, i: usize) {
         let Some(m) = self.msgs.get_mut(i).filter(|m| m.folder == USCITA) else { return };
         (m.folder, m.srv, m.pronto, self.dirty) = (INVIATA, (INVIATA, READ), true, true);
-        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: &[], quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
+        let dati = componi(&Nuovo { from: &m.from, to: &m.to, cc: "", subj: &m.subj, body: &m.body, att: self.uscite.iter().find(|u| u.0 == m.mid).map_or(&[][..], |u| &u.1), quando: &quando(m.t, self.tz), id: m.mid.trim_matches(['<', '>']) });
         if let (false, Some(c), Some(imap)) = (conto.salva_da_se(), self.sul_server(INVIATA).map(String::from), self.linea.imap.take()) {
             let mut imap = imap;
             let mut out = Vec::new();
@@ -466,5 +466,9 @@ impl Posta {
             self.linea.imap = Some(imap);
         }
         self.linea.vecchie.push(INVIATA);
+        let mid = self.msgs[i].mid.clone();
+        let prima = self.uscite.len();
+        self.uscite.retain(|u| u.0 != mid);
+        self.uscite_nuove |= prima != self.uscite.len();
     }
 }
