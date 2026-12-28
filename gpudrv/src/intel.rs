@@ -49,7 +49,7 @@ const SETUP: usize = 1024;
 /// Comandi di `PIPE_CONTROL`: aspettare, svuotare, dimenticare, scrivere.
 const STALL: u32 = 1 << 20;
 const FLUSH: u32 = 1 << 5;
-const CLEAR: u32 = 1 << 18 | 1 << 11 | 1 << 10 | 1 << 3 | 1 << 2;
+const CLEAR: u32 = 1 << 18 | 1 << 11 | 1 << 10 | 1 << 4 | 1 << 3 | 1 << 2;
 const WRITE: u32 = 1 << 14;
 const CLOCK: u32 = 3 << 14;
 const GLOBAL: u32 = 1 << 24;
@@ -257,7 +257,7 @@ impl<'a, H: Host, R: Regs> Intel<'a, H, R> {
             tick_ps: hw.tick_ps(),
             video: &[],
         };
-        let chip = eu::Chip { ver: model.ver, mul32: model.mul32(), threads: units.group, lanes: 16 };
+        let chip = eu::Chip { ver: model.ver, ivy: false, mul32: model.mul32(), threads: units.group, lanes: 16 };
         let speeds = hw.speeds();
         let at = at * PAGE as u32;
         let engine = Render { hw, units, chip, own, at, room, pages, tail: 0, told: 0, pending: false, fresh: true, event: 0, speeds, fast: false };
@@ -310,8 +310,12 @@ impl<H: Host, R: Regs> Render<H, R> {
             // Dopo un riposo non si fida delle istruzioni e degli stati che ricorda (Wa_18022495364).
             pen.s.put(&[0x1100_0001, 0x20d8, mask(0, 1 << 6)])?;
         }
-        // Dimentica ciò che sapeva della memoria. Scrivere serve a essere sicuri che sia successo: va
-        // nella prima pagina del contesto, dove non guarda nessuno.
+        // Dimentica ciò che sapeva della memoria, anche i registri portati dai lanci di prima (bit 4: la 9ª
+        // prima ne vuole uno vuoto). Scrivere serve a essere sicuri che sia successo: va nella prima
+        // pagina del contesto, dove non guarda nessuno.
+        if ver == 9 {
+            pen.pc(0, 0, 0)?;
+        }
         pen.pc(STALL | FLUSH, 0, 0)?;
         // Dalla 11ª anche i comandi; la 12ª li legge in anticipo, e intanto non deve.
         let clear = CLEAR | ((ver > 9) as u32) << 29;
@@ -344,7 +348,7 @@ impl<H: Host, R: Regs> Render<H, R> {
             s[3] = m << 16;
             s[12..16].fill(0xffff_f001);
             pen.s.put(&s[..size])?;
-            pen.pc(STALL | CLEAR & !(1 << 18) | FLUSH, 0, 0)?;
+            pen.pc(STALL | CLEAR & !(1 << 18 | 1 << 4) | FLUSH, 0, 0)?;
             if ver == 12 {
                 pen.pc(STALL | FLUSH | 1 << 13 | 1 << 12 | 1, 0, 0)?;
                 pen.s.put(&[mode(2)])?;

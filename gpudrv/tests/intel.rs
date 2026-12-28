@@ -139,6 +139,10 @@ struct Dev {
     st: State,
     saved: bool,
     tlb: HashMap<u64, u64>,
+    /// Le costanti già lette, che valgono finché non si dice di dimenticarle; e se la 9ª ha avuto il
+    /// comando vuoto che vuole prima.
+    vf: HashMap<u32, u32>,
+    null: bool,
     /// L'ultimo comando, se era un `PIPE_CONTROL`.
     last: u32,
     /// Scritture ancora in cache; cache senza roba vecchia; può cambiare contesto.
@@ -200,6 +204,8 @@ impl Dev {
             st: State::default(),
             saved: false,
             tlb: HashMap::new(),
+            vf: HashMap::new(),
+            null: false,
             last: 0,
             dirty: false,
             clean: false,
@@ -465,6 +471,7 @@ impl Dev {
         self.elsp.clear();
         self.news.clear();
         self.tlb.clear();
+        self.vf.clear();
         self.later.clear();
     }
 
@@ -674,7 +681,8 @@ impl Dev {
             }
             0x7001_0002 => {
                 assert!(self.st.vfe && w[1] == 0 && w[2] % 64 == 0 && w[2] <= 70 * 32 && w[3] % 64 == 0);
-                self.st.curbe = (0..w[2] / 4).map(|i| self.load((w[3] + 4 * i) as u64)).collect();
+                self.st.curbe = (w[3]..w[3] + w[2]).step_by(4).map(|a| self.vf.get(&a).copied().unwrap_or_else(|| self.load(a as u64))).collect();
+                self.vf.extend((w[3]..).step_by(4).zip(self.st.curbe.iter().copied()));
                 self.write("registri", &self.st.curbe.clone());
             }
             0x7002_0002 => {
@@ -712,7 +720,11 @@ impl Dev {
     fn pipe(&mut self, w: &[u32], last: u32) {
         let (f, at, v) = (w[1], w[2] as u64 | (w[3] as u64) << 32, w[4] as u64 | (w[5] as u64) << 32);
         let (ver, hdc) = (self.k.ver, w[0] & 1 << 9 != 0);
-        let known = 1 | 1 << 2 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24;
+        if ver == 9 && f == 0 {
+            self.null = true;
+            return assert_eq!((at, v), (0, 0));
+        }
+        let known = 1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 10 | 1 << 11 | 1 << 12 | 3 << 14 | 1 << 18 | 1 << 20 | 1 << 21 | 1 << 24;
         let more = [1 << 3, 1 << 3, 0, 1 << 3 | 1 << 28 | 1 << 29, 1 << 13 | 1 << 29][ver as usize - 8];
         assert!(f & !(known | more) == 0 && f & 1 << 20 != 0, "PIPE_CONTROL {f:#x}");
         assert!(ver != 8 || f & (1 | 1 << 5 | 1 << 12 | 3 << 14) != 0, "aspettare da solo non vale sulla 8ª");
@@ -724,6 +736,10 @@ impl Dev {
         }
         if f & 1 << 18 != 0 {
             self.tlb.clear();
+        }
+        if f & 1 << 4 != 0 {
+            assert!(ver != 9 || std::mem::take(&mut self.null), "manca il comando vuoto di prima");
+            self.vf.clear();
         }
         // Le costanti la 12ª le dimentica svuotando ciò che scrivono i programmi.
         let old = 1 << 2 | 1 << 10 | 1 << 11 | if ver < 12 { 1 << 3 } else { 0 };
@@ -796,7 +812,7 @@ impl Dev {
         // La 12ª legge anche l'istruzione dopo l'ultima.
         while !code.iter().rev().nth((ver == 12) as usize).is_some_and(|i: &Ins| i.eot) {
             let i = (0..4).fold(0, |v, k| v | (self.load(at + 4 * k) as u128) << (32 * k));
-            code.push(read(i, ver));
+            code.push(read(i, ver, false));
             at += 16;
         }
         self.local(at + PAGE);
