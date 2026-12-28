@@ -11,6 +11,7 @@ mod dos;
 mod dpmi;
 mod sound;
 mod vga;
+mod win16;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -151,6 +152,7 @@ pub struct Pc {
     pub state: State,
     dos: dos::Dos,
     dpmi: dpmi::Dpmi,
+    win: win16::Win,
     mouse: bios::Mouse,
     /// Sequenza ANSI a metà e colore con cui scrive la console.
     esc: Vec<u8>,
@@ -199,7 +201,7 @@ impl Pc {
         hw.ram[0x485] = 16;
         let mut pc = Pc {
             cpu: Cpu::default(), hw, files: Vec::new(), changed: false, speed: 8, state: State::Exited(0),
-            dos: dos::Dos::new(), dpmi: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
+            dos: dos::Dos::new(), dpmi: Default::default(), win: Default::default(), mouse: Default::default(), esc: Vec::new(), pen: 7,
         };
         pc.set_mode(3);
         pc
@@ -298,6 +300,13 @@ impl Pc {
                             dpmi::BACK => self.back_protected(),
                             dpmi::ENTER => self.enter_protected(),
                             dpmi::XMS => self.xms(),
+                            at if at >= win16::API => {
+                                if !self.win16(at) {
+                                    self.cpu.ip -= 1;
+                                    self.cpu.flags |= IF;
+                                    break;
+                                }
+                            }
                             at if self.cpu.protected && at < 0x800 => self.default_vector((at / 8) as u8),
                             at => {
                                 let n = if at >= 0x800 { 9 } else { (at / 8) as u8 };

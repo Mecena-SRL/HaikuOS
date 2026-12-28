@@ -224,6 +224,8 @@ pub(crate) enum Obj {
     Null,
     Zero,
     Random,
+    /// `/dev/dsp`, o senza niente `/dev/mixer`.
+    Dsp(Option<Rc<RefCell<pulse::Dsp>>>),
     /// File finto col testo già pronto (`/proc/...`).
     Text(Rc<Vec<u8>>),
     /// Da dove legge e dove scrive: una pipe ha un capo solo, una `socketpair` tutti e due.
@@ -354,6 +356,8 @@ pub(crate) struct Task {
     /// L'ultima chiamata, col numero che ha a 64 bit.
     nr: u64,
     pending: u64,
+    /// Quali di questi ha mandato qualcuno proprio a lui (`tkill`), e chi per ultimo.
+    sent: (u64, i32),
     /// Segnali bloccati; `held` è la maschera da rimettere dopo un'attesa che la cambia.
     mask: u64,
     held: Option<u64>,
@@ -365,7 +369,7 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, nr: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, seen: 0, hot: false, trap: None, futex: None, clear_tid: 0, robust: 0, nr: 0, pending: 0, sent: (0, 0), mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
     }
 
     /// Ha girato per `ns`: chi non si ferma da sé, o lo fa di rado, è uno che calcola.

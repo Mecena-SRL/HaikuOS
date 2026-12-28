@@ -2,10 +2,11 @@
 //! nota tecnica di rarlab e dal lettore di libarchive (BSD); la decompressione è di `compcol`.
 //! Password: AES-256 (RAR 5) e AES-128 (RAR 4), anche coi nomi cifrati. Non si leggono i multi-volume.
 use crate::cripto::{cbc_apri, pbkdf2};
-use crate::{crc32, codec, da_dos, dentro, fetta, inizio, leggi, pulito, u16le, u32le, Dati, Errore, Esito, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::flusso::{Catena, Cbc, Cosa, Cursore, Dec, Fonte, Tratto};
+use crate::{crc32, da_dos, dentro, fetta, inizio, leggi, pulito, u16le, u32le, Dati, Errore, Esito, Formato, Uscita, Voce, MAX_INDICE, MAX_VOCI};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use compcol::Decoder;
 use hmac::{Hmac, Mac};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -28,8 +29,8 @@ pub struct Rar {
     voci: Vec<Voce>,
     pos: Vec<Pos>,
     cinque: bool,
-    /// Gruppo solido sciolto: prima voce, ultima, i byte di seguito.
-    cache: Option<(usize, usize, Vec<u8>)>,
+    /// Il gruppo solido che si sta sciogliendo: prima voce e il punto raggiunto.
+    cache: Option<(usize, Cursore)>,
 }
 
 /// Numeri a sette bit per byte, i bassi per primi.
@@ -341,99 +342,124 @@ impl Rar {
     }
 
     /// I byte compressi della voce, decifrati.
-    fn compressi(&self, p: &Pos) -> Esito<Vec<u8>> {
-        let d = leggi(&self.b, p.da, p.n)?;
+    fn compressi(&self, p: &Pos) -> Esito<Cosa> {
+        let d: Cosa = Box::new(Tratto(self.b.clone(), p.da, p.n));
         Ok(match &p.chiave {
             None => d,
             Some((k, _)) if k.is_empty() => return Err(Errore::Password),
-            Some((k, iv)) => cbc_apri(k, iv, &d),
+            Some((k, iv)) => Box::new(Cbc { da: d, chiave: k.clone(), iv: *iv, resto: Vec::new() }),
         })
     }
 
-    fn controlla(&self, i: usize, o: &[u8]) -> Esito<()> {
-        let p = &self.pos[i];
-        let mut somma = crc32(o);
-        if let Some(k) = p.ritocco {
-            let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&k).map_err(|_| Errore::Rotto)?;
-            m.update(&somma.to_le_bytes());
-            somma = m.finalize().into_bytes().chunks_exact(4).fold(0, |a, x| a ^ u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    /// Il dizionario da tenere per un'uscita di `size` byte: oltre 32 MB non sta in memoria.
+    fn finestra(&self, i: usize, size: u64) -> Esito<usize> {
+        let f = self.pos[i].finestra.min(size.next_power_of_two().max(0x20000));
+        if f > 32 << 20 {
+            return Err(Errore::Troppo);
         }
-        match p.crc {
-            Some(c) if c != somma => Err(if p.chiave.is_some() { Errore::Password } else { Errore::Rotto }),
-            _ => Ok(()),
-        }
+        Ok(f as usize)
     }
 
-    /// Un membro di un gruppo solido: si scioglie dall'inizio del gruppo, e si tiene da parte.
-    fn solido(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
+    /// Un membro di un gruppo solido: si scioglie dall'inizio del gruppo, andando avanti finché si può.
+    fn solido(&mut self, i: usize, out: Uscita) -> Esito<()> {
         let comp = |p: &Pos| p.ver != 0;
         let mut a = i;
         while a > 0 && self.pos[a].solido {
             a -= 1;
         }
-        if !matches!(&self.cache, Some((x, y, _)) if *x == a && i <= *y) {
-            let mut y = i;
-            let mut tot: u64 = (a..=i).filter(|&k| comp(&self.pos[k])).map(|k| self.voci[k].size).sum();
-            if tot > 2 * max as u64 {
-                return Err(Errore::Troppo);
-            }
-            while y + 1 < self.pos.len() && self.pos[y + 1].solido && tot + self.voci[y + 1].size <= 2 * max as u64 {
+        let da: u64 = (a..i).filter(|&k| comp(&self.pos[k])).map(|k| self.voci[k].size).sum();
+        if !matches!(&self.cache, Some((x, c)) if *x == a && c.pos <= da) {
+            let mut y = a;
+            while y + 1 < self.pos.len() && self.pos[y + 1].solido {
                 y += 1;
-                tot += if comp(&self.pos[y]) { self.voci[y].size } else { 0 };
             }
             let membri: Vec<usize> = (a..=y).filter(|&k| comp(&self.pos[k]) && self.voci[k].size > 0).collect();
-            let tot = tot as usize;
-            let o = if self.cinque {
-                let mut d = compcol::rar5::Decoder::with_unpack_size_and_window(tot as u64, self.pos[a].finestra.min((max as u64).next_power_of_two().max(0x20000)) as usize);
-                let (mut tutto, mut da) = (Vec::new(), 0);
+            let tot: u64 = membri.iter().map(|&k| self.voci[k].size).sum();
+            let primo = *membri.first().ok_or(Errore::Rotto)?;
+            let f: Cosa = if self.cinque {
+                let mut d = compcol::rar5::Decoder::with_unpack_size_and_window(tot, self.finestra(a, tot)?);
+                let (mut tutti, mut da) = (alloc::collections::VecDeque::new(), 0);
                 for &k in &membri {
                     d.add_file_boundary(da);
                     da += self.voci[k].size;
-                    tutto.extend(self.compressi(&self.pos[k])?);
+                    tutti.push_back(self.compressi(&self.pos[k])?);
                 }
-                codec::apri(d, &tutto, tot)?
+                Box::new(Dec::nuovo(Catena(tutti), d, Vec::new()))
             } else {
-                let mut d = compcol::rar3::Decoder::with_unpack_size(self.voci[membri[0]].size).with_solid();
-                let mut o = Vec::new();
-                let mut buf = alloc::vec![0; 1 << 16];
-                for (n, &k) in membri.iter().enumerate() {
-                    if self.pos[k].ver < 29 {
-                        return Err(Errore::NonSupportato);
-                    }
-                    let size = self.voci[k].size;
-                    if n > 0 {
-                        d.begin_solid_member(size).map_err(|_| Errore::Rotto)?;
-                    }
-                    let inp = self.compressi(&self.pos[k])?;
-                    let (mut x, fine) = (0, o.len() + size as usize);
-                    loop {
-                        let (p, _) = d.decode(&inp[x..], &mut buf).map_err(|_| Errore::Rotto)?;
-                        o.extend_from_slice(&buf[..p.written]);
-                        x += p.consumed;
-                        if p.consumed == 0 && p.written == 0 || o.len() > fine {
-                            break;
-                        }
-                    }
-                    while o.len() < fine {
-                        let (p, _) = d.finish(&mut buf).map_err(|_| Errore::Rotto)?;
-                        if p.written == 0 {
-                            break;
-                        }
-                        o.extend_from_slice(&buf[..p.written]);
-                    }
-                    if o.len() != fine {
-                        return Err(Errore::Rotto);
-                    }
+                if membri.iter().any(|&k| self.pos[k].ver < 29) {
+                    return Err(Errore::NonSupportato);
                 }
-                o
+                let mut resto = alloc::collections::VecDeque::new();
+                for &k in &membri[1..] {
+                    resto.push_back((self.compressi(&self.pos[k])?, self.voci[k].size));
+                }
+                let d = compcol::rar3::Decoder::with_unpack_size(self.voci[primo].size).with_solid();
+                Box::new(Solido3 { d: Dec::nuovo(self.compressi(&self.pos[primo])?, d, Vec::new()), mancano: self.voci[primo].size, resto })
             };
-            self.cache = Some((a, y, o));
+            self.cache = Some((a, Cursore::nuovo(f)));
         }
-        let da: u64 = (a..i).filter(|&k| comp(&self.pos[k])).map(|k| self.voci[k].size).sum();
-        let o = &self.cache.as_ref().ok_or(Errore::Rotto)?.2;
-        let o = fetta(o, da, self.voci[i].size)?.to_vec();
-        self.controlla(i, &o)?;
-        Ok(o)
+        let size = self.voci[i].size;
+        self.cache.as_mut().ok_or(Errore::Rotto)?.1.dai(da, size, out)
+    }
+
+    fn voce(&mut self, i: usize, out: Uscita) -> Esito<()> {
+        let p = &self.pos[i];
+        let size = self.voci[i].size;
+        let nel_gruppo = p.solido || self.pos.get(i + 1).is_some_and(|q| q.solido);
+        let (crc, ritocco, chiusa, ver) = (p.crc, p.ritocco, p.chiave.is_some(), p.ver);
+        let mut somma = compcol::checksum::Crc32::new();
+        let mut conta = |d: &[u8]| {
+            somma.update(d);
+            out(d)
+        };
+        if ver != 0 && nel_gruppo {
+            self.solido(i, &mut conta)?;
+        } else {
+            let inp = self.compressi(p)?;
+            let f: Cosa = match ver {
+                0 => inp,
+                5 => Box::new(Dec::nuovo(inp, compcol::rar5::Decoder::with_unpack_size_and_window(size, self.finestra(i, size)?), Vec::new())),
+                15 => Box::new(Dec::nuovo(inp, compcol::rar1::Decoder::with_unpack_size(size), Vec::new())),
+                20 | 26 => Box::new(Dec::nuovo(inp, compcol::rar2::Decoder::with_unpack_size(size), Vec::new())),
+                29 | 36 => Box::new(Dec::nuovo(inp, compcol::rar3::Decoder::with_unpack_size(size), Vec::new())),
+                _ => return Err(Errore::NonSupportato),
+            };
+            Cursore::nuovo(f).dai(0, size, &mut conta)?;
+        }
+        let mut somma = somma.finalize();
+        if let Some(k) = ritocco {
+            let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&k).map_err(|_| Errore::Rotto)?;
+            m.update(&somma.to_le_bytes());
+            somma = m.finalize().into_bytes().chunks_exact(4).fold(0, |a, x| a ^ u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+        }
+        match crc {
+            Some(c) if c != somma => Err(if chiusa { Errore::Password } else { Errore::Rotto }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Il gruppo solido di RAR 3/4: un decompressore solo, a cui si danno i membri uno dopo l'altro.
+struct Solido3 {
+    d: Dec<Cosa, compcol::rar3::Decoder>,
+    mancano: u64,
+    resto: alloc::collections::VecDeque<(Cosa, u64)>,
+}
+
+impl Fonte for Solido3 {
+    fn leggi(&mut self, o: &mut Vec<u8>) -> Esito<bool> {
+        if self.mancano == 0 {
+            let Some((da, size)) = self.resto.pop_front() else { return Ok(false) };
+            self.d.riparti(da);
+            self.d.d.begin_solid_member(size).map_err(|_| Errore::Rotto)?;
+            self.mancano = size;
+        }
+        let prima = o.len();
+        if !self.d.leggi(o)? {
+            return Err(Errore::Rotto);
+        }
+        self.mancano = self.mancano.checked_sub((o.len() - prima) as u64).ok_or(Errore::Rotto)?;
+        Ok(true)
     }
 }
 
@@ -441,41 +467,15 @@ impl Formato for Rar {
     fn voci(&self) -> &[Voce] {
         &self.voci
     }
-    fn estrai(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
+    fn estrai_su(&mut self, i: usize, out: Uscita) -> Esito<()> {
         if self.voci[i].size == 0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let chiusa = self.pos[i].chiave.is_some();
         // Con la password sbagliata il decompressore vede rumore.
-        self.apri_voce(i, max).map_err(|e| if chiusa && e == Errore::Rotto { Errore::Password } else { e })
-    }
-}
-
-impl Rar {
-    fn apri_voce(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
-        let p = &self.pos[i];
-        let size = self.voci[i].size as usize;
-        let nel_gruppo = p.solido || self.pos.get(i + 1).is_some_and(|q| q.solido);
-        if p.ver != 0 && nel_gruppo {
-            return self.solido(i, max);
-        }
-        let inp = self.compressi(p)?;
-        let o = match p.ver {
-            0 => {
-                let mut o = inp;
-                o.truncate(size);
-                o
-            }
-            5 => codec::apri(compcol::rar5::Decoder::with_unpack_size_and_window(size as u64, (p.finestra as usize).min(size.next_power_of_two().max(0x20000))), &inp, size)?,
-            15 => codec::apri(compcol::rar1::Decoder::with_unpack_size(size as u64), &inp, size)?,
-            20 | 26 => codec::apri(compcol::rar2::Decoder::with_unpack_size(size as u64), &inp, size)?,
-            29 | 36 => codec::apri(compcol::rar3::Decoder::with_unpack_size(size as u64), &inp, size)?,
-            _ => return Err(Errore::NonSupportato),
-        };
-        if o.len() != size {
-            return Err(Errore::Rotto);
-        }
-        self.controlla(i, &o)?;
-        Ok(o)
+        self.voce(i, out).map_err(|e| {
+            self.cache = None;
+            if chiusa && e == Errore::Rotto { Errore::Password } else { e }
+        })
     }
 }

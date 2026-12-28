@@ -254,13 +254,11 @@ impl Session {
                 if flags & 0x10_0010 != 0 {
                     fits(at, len)?;
                 }
-                let prot = self.m(t)?.wants(prot);
                 self.ask(w, t, 9, [if fits(at, len).is_ok() { at } else { 0 }, len, prot, flags, fd, off])
             }
             125 => {
                 fits(b, c)?;
-                let prot = self.m(t)?.wants(d);
-                self.ask(w, t, 10, [b, c, prot, 0, 0, 0])
+                self.ask(w, t, 10, [b, c, d, 0, 0, 0])
             }
             91 | 163 => {
                 fits(b, c)?;
@@ -507,7 +505,7 @@ pub(crate) fn frame(c: &mut Cpu, top: u64, [h, flags, back, _]: [u64; 4], [sig, 
     let back = if flags & 0x0400_0000 != 0 { back } else { GATE + if rt { 8 } else { 0 } };
     let mut f = vec![back, sig];
     if rt {
-        f.extend([sp + 16, sp + 144, sig, 0, code, addr]);
+        f.extend([sp + 16, sp + 144, sig, 0, code, addr, addr >> 32]);
         f.resize(4 + 32 + 2, 0);
         f.extend(alt);
     }

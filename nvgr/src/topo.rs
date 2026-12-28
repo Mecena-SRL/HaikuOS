@@ -2,8 +2,8 @@
 //! schermo (`gm200_gr_oneinit_tiles`) e numerazione degli SM (`gf100_gr_oneinit_sm_id`, dalle
 //! Turing `gv100_gr_oneinit_sm_id`).
 
-/// GPC, TPC per GPC e PPC per GPC al massimo, dal Maxwell 2 alle Turing.
-pub const GPC: usize = 6;
+/// GPC, TPC per GPC e PPC per GPC al massimo, dal Maxwell 2 alle Ampere.
+pub const GPC: usize = 7;
 pub const TPC: usize = 8;
 pub const PPC: usize = 3;
 const TILES: usize = GPC * TPC;
@@ -15,9 +15,10 @@ pub enum Gen {
     Maxwell,
     Pascal,
     Turing,
+    Ampere,
 }
 
-/// Ciò che cambia da un chip all'altro: le misure di `gm200`, `gp10x` e `tu102`.
+/// Ciò che cambia da un chip all'altro: le misure di `gm200`, `gp10x`, `tu102` e `ga102`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chip {
     /// GPC, TPC per GPC e PPC per GPC previsti.
@@ -43,6 +44,8 @@ pub const GP104: Chip = Chip { gpc: 6, tpc: 5, ppc: 3, token: 0x900, alpha: 0x80
 pub const GP107: Chip = Chip { gpc: 2, tpc: 3, ppc: 1, token: 0x300, attrib: 0x540, gfxp: 0xe94, ..GP104 };
 /// GTX 16, RTX 20 e i Titan e Quadro della stessa famiglia: per nouveau le misure sono uguali per ogni chip.
 pub const TU102: Chip = Chip { gpc: 6, tpc: 6, ppc: 3, token: 0xa80, alpha: 0x800, attrib: 0x700, gfxp: 0xfa8, last: false, gen: Gen::Turing };
+/// RTX 30, anche qui uguale per ogni chip.
+pub const GA102: Chip = Chip { gpc: 7, tpc: 6, ppc: 3, token: 0x1140, alpha: 0x800, attrib: 0x4a1, gfxp: 0xd28, last: false, gen: Gen::Ampere };
 
 /// Registro `r` del GPC `g` (`GPC_UNIT`).
 pub const fn gpc_unit(g: usize, r: u32) -> u32 {
@@ -74,7 +77,7 @@ pub struct Topo {
 
 impl Topo {
     /// Legge la topologia con `rd` (lettura di un registro BAR0). `None` se ha più GPC di quel
-    /// `chip`, o più TPC di `TPC` per GPC, o (Turing) un TPC senza PPC.
+    /// `chip`, o più TPC di `TPC` per GPC, o (dalle Turing) un TPC senza PPC.
     pub fn read(chip: Chip, mut rd: impl FnMut(u32) -> u32) -> Option<Topo> {
         let gpc_nr = (rd(0x40_9604) & 0x1f) as usize;
         if !(1..=chip.gpc).contains(&gpc_nr) {
