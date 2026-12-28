@@ -511,10 +511,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-account"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-accounts"
 version = "0.1.0"
 dependencies = [
  "haiku-setup",
+]
+
+[[package]]
+name = "haiku-adb"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+ "rsa",
 ]
 
 [[package]]
@@ -555,6 +567,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cmac",
+ "haiku-hid",
  "haiku-usb",
  "p256",
 ]
@@ -618,6 +631,7 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-adb",
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",
@@ -787,6 +801,7 @@ dependencies = [
  "chess",
  "getrandom",
  "haiku-accounts",
+ "haiku-adb",
  "haiku-aml",
  "haiku-blk",
  "haiku-bt",
@@ -969,6 +984,7 @@ dependencies = [
 name = "haiku-posta"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
  "haiku-testo",
 ]
 

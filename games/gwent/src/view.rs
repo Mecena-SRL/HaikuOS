@@ -492,9 +492,9 @@ pub fn frame_into(p: &mut Pane, g: &Game, run: &Run, cur: usize, msg: &str) {
     // Ultimo round concluso.
     if let Some(Round { pts, winner }) = g.result {
         let who = if winner == 0 { "Vince: tu" } else { "Vince: avversario" };
-        p.txt(1560, 790, 20, "Ultimo round", Tok::T1);
-        p.txt(1560, 816, 26, &format!("Tu {}  -  Avv {}", pts[0], pts[1]), Tok::T1);
-        p.txt(1560, 850, 22, who, if winner == 0 { Tok::A(4) } else { Tok::A(3) });
+        p.txt(1560, 718, 20, "Ultimo round", Tok::T1);
+        p.txt(1560, 744, 26, &format!("Tu {}  -  Avv {}", pts[0], pts[1]), Tok::T1);
+        p.txt(1560, 782, 22, who, if winner == 0 { Tok::A(4) } else { Tok::A(3) });
     }
 
     // Fine partita: velo scuro e riepilogo.

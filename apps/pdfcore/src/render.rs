@@ -281,6 +281,12 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// Il quadrato unitario di un'immagine non tocca il riquadro che si disegna.
+    fn outside(&self, m: &Matrix) -> bool {
+        let q = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|p| apply(m, p.0, p.1));
+        q.iter().all(|p| p.0 <= 0.0) || q.iter().all(|p| p.1 <= 0.0) || q.iter().all(|p| p.0 >= self.canvas.w as f32) || q.iter().all(|p| p.1 >= self.canvas.h as f32)
+    }
+
     fn image(&mut self, gs: &State, img: &image::Image) {
         // Il quadrato unitario; la prima riga dell'immagine sta in alto (v = 1).
         let m = &gs.ctm;
@@ -615,6 +621,9 @@ impl<'a> Render<'a> {
                         if self.doc.hidden(d) {
                         } else if f.key(d, "Subtype").name() == b"Image" {
                             if self.solo_testo {
+                                continue;
+                            }
+                            if self.outside(&gs.ctm) {
                                 continue;
                             }
                             let img = f.stream_data(&o).and_then(|data| image::decode(f, d, &data, res, 0));

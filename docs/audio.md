@@ -200,15 +200,15 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 
 **Monitor e TV (HDMI, DisplayPort):** la parte audio delle schede video è la stessa Intel HDA, ma il suono sul cavo parte solo se la scheda video lo accende. Lavorano in due, ognuna sui suoi registri:
 
-1. *La scheda video, una volta all'avvio* (`gpudrv/src/sound.rs`, più un `sound.rs` per marca). Lo schermo resta come l'ha acceso il firmware. Si cercano le uscite accese in HDMI o DisplayPort, si legge la tabella del monitor (EDID, dai due fili dell'HDMI o dal canale di servizio del DisplayPort), se ne ricava quella per la scheda audio (ELD), si scrive nei registri e si accendono i pacchetti del suono.
-2. *La scheda audio* (`haudio/src/{hda,eld}.rs`). Vede comparire il monitor, legge la tabella e restringe la porta a ciò che il monitor accetta: da due canali a 7.1, da 32 a 192 kHz, 16 o 24 bit. All'apertura mette ogni canale al suo posto nel cavo e manda l'avviso di quali casse servono. Se la tabella non arriva, due canali a 48 kHz.
+1. *La scheda video, una volta all'avvio* (`gpudrv/src/sound.rs`, più un `sound.rs` per marca). Lo schermo resta come l'ha acceso il firmware. Si cercano le uscite accese in HDMI o DisplayPort, si legge la tabella del monitor (EDID, dai due fili dell'HDMI o dal canale di servizio del DisplayPort), se ne ricava quella per la scheda audio (ELD), si scrive nei registri e si accendono i pacchetti del suono. Sulle AMD va anche data alla parte audio la sua velocità: si misura quanti punti al secondo manda lo schermo e se ne ricavano 24 MHz.
+2. *La scheda audio* (`haudio/src/{hda,eld}.rs`). Vede comparire il monitor, legge la tabella e restringe la porta a ciò che il monitor accetta: da due canali a 7.1, da 32 a 192 kHz, 16 o 24 bit. All'apertura mette ogni canale al suo posto nel cavo e manda l'avviso di quali casse servono. Le AMD fanno le stesse cose con comandi loro. Se la tabella non arriva, due canali a 48 kHz.
 
 | Schede | Provato su |
 |---|---|
-| NVIDIA da Kepler a Pascal (GTX 650 - GTX 1080 Ti), anche quelle che non calcolano | scheda finta `gpudrv/tests/sound/nvidia.rs` |
+| NVIDIA da Kepler ad Ampere (GTX 650 - RTX 3090 Ti), anche quelle che non calcolano | scheda finta `gpudrv/tests/sound/nvidia.rs` |
 | Intel dai Core di 3ª generazione alla 14ª, anche Haswell dei MacBook Pro 13" 2013 | scheda finta `gpudrv/tests/sound/intel.rs`, 13 computer |
 
-Mai provato su un monitor vero. Limiti: vale per i monitor accesi dal firmware all'avvio (uno attaccato dopo non si accende nemmeno come schermo), non per quelli accesi in DVI, né in catena su un DisplayPort solo; dopo la sospensione i monitor esterni tacciono. Con due HDMI accesi insieme e i fili scambiati dal costruttore, su Intel si scambiano le tabelle. Mancano le AMD, le GTX 16 e le RTX, i suoni compressi mandati così come sono al sintoamplificatore.
+Mai provato su un monitor vero. Limiti: vale per i monitor accesi dal firmware all'avvio (uno attaccato dopo non si accende nemmeno come schermo), non per quelli accesi in DVI (tranne sulle AMD, dove si passa a HDMI), né in catena su un DisplayPort solo; dopo la sospensione i monitor esterni tacciono. Con due HDMI accesi insieme e i fili scambiati dal costruttore, su Intel e AMD si scambiano le tabelle. Mancano le RTX 40 e 50 (Linux le accende solo col programma chiuso di NVIDIA), le RX 9000 e i Ryzen AI, i suoni compressi mandati così come sono al sintoamplificatore.
 
 ## 6. Gli effetti di sistema
 

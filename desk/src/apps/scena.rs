@@ -213,7 +213,7 @@ fn metti(s: &mut Slide, images: &mut usize, o: haiku_office::slides::Oggetto) {
     // L'allineamento che avrebbe comunque è «il suo».
     let suo = match o.forma { RETT | TONDO | ELLISSE => 2, _ => 1 };
     let segni = if testo.is_empty() { Vec::new() } else { o.stile.segni.to_vec() };
-    let stile = Stile { segni, carattere: nome(o.stile.carattere), grande: o.stile.grande, allinea: if o.stile.allinea == suo { 0 } else { o.stile.allinea } };
+    let stile = Stile { segni, carattere: famiglia(o.stile.carattere), grande: o.stile.grande, allinea: if o.stile.allinea == suo { 0 } else { o.stile.allinea } };
     s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto, stile });
 }
 
@@ -235,8 +235,14 @@ fn unpack_odp(odp: &[u8]) -> Option<(Vec<Slide>, u32)> {
         };
         let resta = SLIDE_BYTES.saturating_sub(s.bytes() + 1);
         match pezzo {
-            Pezzo::Titolo(t) => aggiungi(&mut s.title, t, resta),
-            Pezzo::Testo(t) => aggiungi(&mut s.body, t, resta),
+            Pezzo::Titolo(t, c) => {
+                aggiungi(&mut s.title, t, resta);
+                s.stile[0].carattere = famiglia(c);
+            }
+            Pezzo::Testo(t, c) => {
+                aggiungi(&mut s.body, t, resta);
+                s.stile[1].carattere = famiglia(c);
+            }
             Pezzo::Nota(t) => aggiungi(&mut s.note, t, resta),
             Pezzo::Oggetto(o) => metti(s, &mut images, o),
         }
@@ -417,6 +423,11 @@ fn rule(r: Rect, cover: bool) -> Rect {
 fn ink(o: &Oggetto) -> u32 {
     let c = o.colore;
     if !matches!(o.forma, TESTO | GRAFICO) && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400 { PAPER } else { INK }
+}
+
+/// Il nome di una famiglia di un `.odp`, senza apici.
+fn famiglia(x: &str) -> String {
+    nome(x).trim_matches('\'').into()
 }
 
 /// Un nome di famiglia com'è nell'XML.

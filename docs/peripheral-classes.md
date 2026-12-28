@@ -30,7 +30,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | Fotocamere e telefoni | PTP (ISO 15740), MTP | DeviceInfo, elenco memorie e oggetti, info oggetto | Scatto remoto e live view (quasi tutti vendor), estensioni MTP; limiti dei telefoni **da verificare** |
 | Audio USB | UAC 1.0 e 2.0 | Suonare e registrare ([audio.md](audio.md)): terminali, unità, clock, flussi PCM, frequenze, ritorno degli endpoint asincroni, muto e volume | UAC3, DSD, mixer interni |
 | Touch | HID pagina 0x0D | Touchscreen e touchpad HID: dita, id, X, Y, palmo, modo ibrido | Touch su I2C-HID (serve ACPI), penne Wacom e simili con report vendor |
-| Android | ADB (classe 0xFF, sottoclasse 0x42, protocollo 1) | Connessione, flussi, shell | Chiave RSA (§5) e consenso dell'utente sul telefono; protocollo `sync:` per i file (non scritto) |
+| Android | ADB (classe 0xFF, sottoclasse 0x42, protocollo 1) | Comandi, file presi e mandati, installazione di app (§11) | Consenso della persona sul telefono; inoltro delle porte, schermo e log continuo non fatti |
 | Link cable Game Boy | Nessuno: seriale sincrona a 8 bit | Scambio di byte con un adattatore che parla HLINK | Un adattatore con firmware dedicato: non esiste uno standard **da verificare** |
 
 ## 4. Crate
@@ -41,7 +41,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su, `Pointer` assoluto, modo del dispositivo | 11 |
-| `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
+| `adb/` | messaggi, `Host` (CNXN, AUTH, flussi), `client` (comandi e file), `rsakey` (chiave del computer, col crate `rsa`), interfaccia USB | 17 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
 | `uvc/` | **già su main** (PR #795, usato dall'app fotocamera). Non toccato qui | — |
 
@@ -53,7 +53,7 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 - **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, miniature. Oggetti oltre 4 GB rifiutati.
 - **UAC.** Il driver è `haudio/src/usb.rs`; provato con schede finte e in QEMU, mai con una vera.
 - **Touch.** Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535. Un solo report di tocco per dispositivo. Un campo tiene al massimo 8 usage.
-- **ADB.** La firma del token (RSASSA-PKCS1-v1_5 con prefisso SHA-1 sul token già "digerito") e il formato della chiave pubblica (524 byte, `n0inv` e `rr` calcolati dal chiamante) sono scritti dalla documentazione AOSP, non provati. La crittografia non è nel crate: `Signer` è un'interfaccia. Nel repo alcuni crate (per esempio `servertls`) hanno già una dipendenza `rsa`: collegarla è lavoro da fare e da provare.
+- **ADB.** La chiave pubblica è confrontata con quella che calcola il vero `adb` (`adb pubkey`). La firma e il protocollo sono provati con un telefono finto che va bene anche al vero `adb`, mai con un telefono vero.
 - **Game Boy.** Il cavo ha un clock di 8192 Hz (un byte ogni 976 µs): un PC su USB non può rispondere in tempo. La parte in tempo reale deve stare nel firmware dell'adattatore. HLINK è una nostra proposta: non abbiamo verificato un protocollo comune tra gli adattatori aperti esistenti. Il comportamento a vuoto (il master legge 0xFF) è da Pan Docs, non misurato.
 - **Compilazione ARM a 32 bit.** `tools/check-archs.sh` usa `thumbv7em-none-eabi` (Cortex-M). Non copre ARMv7-A con istruzioni a 32 bit: **da verificare** se serve un quinto bersaglio.
 
@@ -74,7 +74,7 @@ Il catalogo ha quattro atomi nuovi:
 | `ptp` | 06/01/01 | controllo, bulk IN, bulk OUT |
 | `adb` | FF/42/01 | controllo, bulk IN, bulk OUT |
 
-Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi esegue `ptp`** (§8) **e `ipp-usb`** (§9). ADB resta sul grezzo; una stampante senza IPP viene solo nominata.
+Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi esegue `ptp`** (§8) **e `ipp-usb`** (§9). ADB sta al §11; una stampante senza IPP viene solo nominata.
 
 Limiti:
 
@@ -169,3 +169,35 @@ Limiti:
 Prove: `desk/tests/dita.rs` per i gesti; `x86/scripts/test-tocco.sh` in QEMU con lo schermo finto `usb-tocco-finto.py` e con `usb-tablet`, che è di QEMU.
 
 **Da verificare**: mai provato uno schermo vero.
+
+## 11. Telefoni Android (ADB) nel kernel x86-64
+
+Il comando `adb` del Terminale parla con un telefono che ha il «Debug USB» acceso:
+
+| Comando | Effetto |
+|---|---|
+| `adb devices` | I telefoni attaccati |
+| `adb shell comando` | Esegue sul telefono; errori e codice d'uscita compresi |
+| `adb pull file [qui]` | Prende un file |
+| `adb push file percorso` | Manda un file |
+| `adb install app.apk` | Manda e installa un'app |
+
+- **Collegare il cavo non dice niente al telefono.** Il sistema ci si presenta solo quando si scrive un comando che lo usa.
+- **Il telefono chiede il permesso** la prima volta: bisogna toccare «Consenti». Il computer si presenta come `haikuos`, mai col nome della persona.
+- **La chiave è della persona**, RSA a 2048 bit, in `~/Library/Adb` nella sua casa cifrata. Chi entra dopo non usa i telefoni autorizzati da un altro. Senza disco vale per la sessione.
+- Foto (§8) e comandi stanno sullo stesso cavo.
+- La riga aspetta il telefono e la scrivania va avanti. Ctrl+C lascia il comando.
+
+Pezzi: `adb/` (protocollo), `x86/kernel/src/usbadb.rs` (cavo e chiave), `x86/kernel/src/usbflow.rs` (invii e letture senza attese, usato anche dalle stampanti), `desk/src/adb.rs` e `desk/src/apps/sh.rs` (il comando).
+
+Limiti:
+
+- Un telefono alla volta. Solo USB, niente rete.
+- Niente shell interattiva: ogni comando per conto suo. Un comando che non finisce mostra il testo solo alla fine.
+- Un file sta tutto in memoria. Niente cartelle intere.
+- La prima volta la scrivania si ferma mentre prepara la chiave: circa 6 secondi in QEMU senza accelerazione. Su un computer vero è **da misurare**.
+- Un telefono che fa da modem USB resta alla rete: lì `adb` non c'è.
+
+Prove: `desk/tests/shell.rs` (`comando_adb`); `x86/scripts/test-adb.sh` in QEMU con `usb-telefono-finto.py`.
+
+**Da verificare**: mai provato un telefono vero.

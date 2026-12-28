@@ -1143,6 +1143,7 @@ static ISO_PROGS: [fn() -> &'static [u8]; ISO_N - 1] = [
     || haiku_sistema::grande!("../../../apps/bin/avventura-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/flipper-x86_64.elf"),
     || haiku_sistema::grande!("../../../apps/bin/taverna-x86_64.elf"),
+    || haiku_sistema::grande!("../../../apps/bin/citta-x86_64.elf"),
 ];
 /// Il programma di un numero: il secondo Testo è lo stesso del primo, e chi viene dopo scala di un posto.
 fn iso_elf(prog: u8) -> Option<&'static [u8]> {
@@ -1155,7 +1156,7 @@ fn iso_elf(prog: u8) -> Option<&'static [u8]> {
 }
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;
-const ISO_TOT: usize = ISO_N + OSPITI_N;
+pub const ISO_TOT: usize = ISO_N + OSPITI_N;
 /// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
 static mut ISO_ENTRY: [u64; ISO_TOT] = [0; ISO_TOT];
@@ -1347,6 +1348,39 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
     }
 }
 
+/// Rete dell'app (permesso `NET`, `flussi`): `k` flusso 0 o 1. 30 apre (nome = server, `off` = porta, bit 16 =
+/// TLS subito); 31 scrive e 32 legge nella memoria dell'app (dati = `va` u64, misura u32), senza pezzi da 4 KB;
+/// 33 passa a TLS (STARTTLS); 34 chiude. La lettura risponde coi byte arrivati (u32), anche 0.
+fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    if !with_mono(|m| m.sb.caps(app)).is_some_and(|c| c.has(haiku_caps::Caps::NET)) {
+        return None;
+    }
+    let n = *d.first()? as usize;
+    let fatto = || alloc::vec::Vec::new();
+    match op {
+        30 => {
+            let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
+            crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| fatto())
+        }
+        31 | 32 => {
+            let a = d.get(1 + n..13 + n)?;
+            let (va, len) = (u64::from_le_bytes(a[..8].try_into().ok()?), u32::from_le_bytes(a[8..].try_into().ok()?));
+            let mut s = space(app);
+            let m = s.bytes(va, (len as usize).min(MAX_BULK), op == 32)?;
+            if op == 31 {
+                crate::flussi::scrivi(prog, k, m).map(|_| fatto())
+            } else {
+                crate::flussi::leggi(prog, k, m).map(|n| (n as u32).to_le_bytes().to_vec())
+            }
+        }
+        33 => crate::flussi::cifra(prog, k).map(|_| fatto()),
+        _ => {
+            crate::flussi::chiude(prog, k);
+            Some(fatto())
+        }
+    }
+}
+
 /// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
@@ -1380,6 +1414,10 @@ fn iso_file(prog: u8, app: u8) {
             };
             d.extend_from_slice(data);
         }
+    }
+    if (30..=34).contains(&op) {
+        let r = iso_rete(prog, app, op, h as usize, off as u32, &d);
+        return with_mono(|m| m.file_answer(app, r.as_ref().map(|r| &r[..])));
     }
     if h != 0 || op >= 3 {
         // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).
@@ -1450,6 +1488,7 @@ pub fn iso_close(prog: u8) {
         (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
         (*addr_of_mut!(BULK))[prog as usize] = None;
     }
+    crate::flussi::chiudi_tutti(prog);
     iso_end(app);
     crate::console::puts("[iso] app isolata chiusa\n");
 }

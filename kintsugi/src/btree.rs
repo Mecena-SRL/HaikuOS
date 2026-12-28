@@ -13,11 +13,14 @@ use crate::par::{Executor, Job, Serial};
 use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_MAX};
 use crate::Error;
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 pub const NODE_SIZE: usize = 16384;
 /// Valore massimo: almeno quattro elementi per foglia.
 pub const MAX_VAL: usize = 3600;
+/// Con nodi da 16 KB ogni livello moltiplica almeno per 40: dodici bastano a qualunque disco.
+const LEVEL_MAX: u8 = 12;
 pub const VAL_RAW: u8 = 0;
 pub const VAL_PTR: u8 = 1;
 const KEY_SIZE: usize = 17;
@@ -89,11 +92,13 @@ pub struct Node {
     pub kids: Vec<Child>,
     dirty: bool,
     orig: Option<BlockPtr>,
+    /// Usato dall'ultima volta che si è fatto posto (`Tree::shrink`).
+    used: bool,
 }
 
 impl Node {
     fn leaf() -> Node {
-        Node { level: 0, keys: Vec::new(), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None }
+        Node { level: 0, keys: Vec::new(), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None, used: true }
     }
     fn size(&self) -> usize {
         if self.level == 0 {
@@ -155,21 +160,26 @@ impl Node {
         (w.0, clear)
     }
 
+    /// Anche con l'impronta giusta il contenuto può essere falso: chi scorre l'albero conta su chiavi in
+    /// ordine e su almeno un figlio nei nodi interni.
     fn decode(b: &[u8], orig: BlockPtr) -> Result<Node, Error> {
         let mut r = R::new(b);
         let level = r.u8()?;
         let n = r.u16()? as usize;
-        let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig) };
+        if level > LEVEL_MAX || (level > 0 && n == 0) {
+            return Err(Error::Corrupt);
+        }
+        let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig), used: true };
         if level > 0 {
             for _ in 0..n {
                 node.keys.push(Key::dec(&mut r)?);
                 let p = BlockPtr::decode(&mut r)?;
-                if p.kind != KIND_NODE || p.level + 1 != level {
+                if p.kind != KIND_NODE || p.level != level - 1 {
                     return Err(Error::Corrupt);
                 }
                 node.kids.push(Child::Disk(p));
             }
-            return Ok(node);
+            return node.ordered();
         }
         let np = r.u16()? as usize;
         let mut ptrs = Vec::with_capacity(np);
@@ -187,7 +197,14 @@ impl Node {
                 node.vals.push(raw_val(r.blob()?));
             }
         }
-        Ok(node)
+        node.ordered()
+    }
+
+    fn ordered(self) -> Result<Node, Error> {
+        if self.keys.windows(2).any(|k| k[0] >= k[1]) {
+            return Err(Error::Corrupt);
+        }
+        Ok(self)
     }
 }
 
@@ -202,7 +219,12 @@ pub struct Tree {
     root: Child,
     pub drops: Vec<BlockPtr>,
     pub cfg: Cfg,
+    /// Chiavi cambiate dall'ultimo salvataggio (`Pool::save`). `None`: troppe, o non si sa.
+    pub touched: Option<BTreeSet<Key>>,
 }
+
+/// Oltre queste chiavi conviene chiudere una transazione.
+const TOUCH_MAX: usize = 2048;
 
 fn load<'a>(io: &mut Io, c: &'a mut Child, cfg: &Cfg) -> Result<&'a mut Node, Error> {
     if let Child::Disk(p) = c {
@@ -213,9 +235,13 @@ fn load<'a>(io: &mut Io, c: &'a mut Child, cfg: &Cfg) -> Result<&'a mut Node, Er
             return Err(Error::Corrupt);
         }
         *c = Child::Mem(Box::new(n));
+        io.nodes += 1;
     }
     match c {
-        Child::Mem(n) => Ok(n),
+        Child::Mem(n) => {
+            n.used = true;
+            Ok(n)
+        }
         Child::Disk(_) => unreachable!(),
     }
 }
@@ -233,7 +259,7 @@ fn split(n: &mut Node) -> (Key, Node) {
     } else {
         n.len() / 2
     };
-    let mut s = Node { level: n.level, keys: n.keys.split_off(m), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None };
+    let mut s = Node { level: n.level, keys: n.keys.split_off(m), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None, used: true };
     if n.level == 0 {
         s.vals = n.vals.split_off(m);
     } else {
@@ -271,6 +297,7 @@ fn insert_rec(io: &mut Io, n: &mut Node, k: Key, v: Vec<u8>, cfg: &Cfg, drops: &
         if let Some((sk, sn)) = sp {
             n.keys.insert(i + 1, sk);
             n.kids.insert(i + 1, Child::Mem(Box::new(sn)));
+            io.nodes += 1;
         }
         old
     };
@@ -437,10 +464,10 @@ pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec:
 
 impl Tree {
     pub fn empty(cfg: Cfg) -> Tree {
-        Tree { root: Child::Mem(Box::new(Node::leaf())), drops: Vec::new(), cfg }
+        Tree { root: Child::Mem(Box::new(Node::leaf())), drops: Vec::new(), cfg, touched: None }
     }
     pub fn open(root: BlockPtr, cfg: Cfg) -> Tree {
-        Tree { root: Child::Disk(root), drops: Vec::new(), cfg }
+        Tree { root: Child::Disk(root), drops: Vec::new(), cfg, touched: Some(BTreeSet::new()) }
     }
     pub fn is_dirty(&self) -> bool {
         matches!(&self.root, Child::Mem(n) if n.dirty)
@@ -461,20 +488,47 @@ impl Tree {
         if v.len() > MAX_VAL {
             return Err(Error::TooBig);
         }
+        self.touch(k);
         let root = load(io, &mut self.root, &self.cfg)?;
         let (old, sp) = insert_rec(io, root, k, v, &self.cfg, &mut self.drops)?;
         if let Some((sk, sn)) = sp {
             let old_root = core::mem::replace(&mut self.root, Child::Disk(BlockPtr::default()));
             let level = sn.level + 1;
-            let nr = Node { level, keys: alloc::vec![Key::MIN, sk], vals: Vec::new(), kids: alloc::vec![old_root, Child::Mem(Box::new(sn))], dirty: true, orig: None };
+            let nr = Node { level, keys: alloc::vec![Key::MIN, sk], vals: Vec::new(), kids: alloc::vec![old_root, Child::Mem(Box::new(sn))], dirty: true, orig: None, used: true };
             self.root = Child::Mem(Box::new(nr));
         }
         Ok(old)
     }
 
+    /// La chiave `k` è cambiata, o sta per cambiare ciò che la aspetta.
+    pub fn touch(&mut self, k: Key) {
+        if let Some(t) = self.touched.as_mut() {
+            t.insert(k);
+            if t.len() > TOUCH_MAX {
+                self.touched = None;
+            }
+        }
+    }
+
+    /// Mette o toglie una voce com'era quando si è salvata. I dati che lascia non contano: chi l'ha
+    /// scritta ne ha già deciso il destino.
+    pub fn restore(&mut self, io: &mut Io, k: Key, v: Option<Vec<u8>>) -> Result<(), Error> {
+        let n = self.drops.len();
+        match v {
+            Some(v) => self.insert(io, k, v).map(|_| ())?,
+            None => self.remove(io, &k).map(|_| ())?,
+        }
+        let rest = self.drops.split_off(n);
+        self.drops.extend(rest.into_iter().filter(|p| p.kind == KIND_NODE));
+        Ok(())
+    }
+
     pub fn remove(&mut self, io: &mut Io, k: &Key) -> Result<Option<Vec<u8>>, Error> {
         let root = load(io, &mut self.root, &self.cfg)?;
         let r = remove_rec(io, root, k, &self.cfg, &mut self.drops)?;
+        if r.is_some() {
+            self.touch(*k);
+        }
         // Radice interna con un solo figlio: l'albero si abbassa.
         loop {
             let Child::Mem(n) = &mut self.root else { break };
@@ -534,6 +588,29 @@ impl Tree {
         }
         let root = load(io, &mut self.root, &self.cfg)?;
         rec(io, root, &self.cfg, &mut self.drops)
+    }
+
+    /// Lascia i nodi puliti non usati dall'ultima volta (`all`: tutti quelli puliti). Ritorna quanti ne restano.
+    pub fn shrink(&mut self, all: bool) -> usize {
+        fn rec(n: &mut Node, all: bool) -> usize {
+            let mut left = 1;
+            for c in &mut n.kids {
+                if let Child::Mem(k) = c {
+                    match k.orig {
+                        Some(o) if !k.dirty && (all || !k.used) => *c = Child::Disk(o),
+                        _ => {
+                            k.used = false;
+                            left += rec(k, all);
+                        }
+                    }
+                }
+            }
+            left
+        }
+        match &mut self.root {
+            Child::Mem(n) => rec(n, all),
+            Child::Disk(_) => 0,
+        }
     }
 
     /// Libera la cache: tutta la memoria dei nodi puliti torna al disco.

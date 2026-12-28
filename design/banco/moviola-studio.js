@@ -106,7 +106,7 @@ const BLOCCHI = {
     ['sistema', 'Dove vale la calamita?', 'Può essere di tutte le finestre del sistema, non solo di queste due app.', ['In tutto il sistema', 'Solo Moviola e Diapason']]] },
   schermi: { t: 'Gli schermi', d: 'Uno, due o tre: il banco si allarga, si stringe e si ricorda.', film: ['avid', 'premiere', 'finalcut', 'davinci'], h: 560, voci: [
     ['piu', 'Colleghi uno schermo, e si riempie', 'Viene fuori quello che stava dietro.'], ['passa', 'Blocchi e gruppi passano da uno all\'altro', 'Li trascini, come su un tavolo più grande.'], ['ricorda', 'Ogni disposizione si ricorda gli schermi', 'Stacchi e ricolleghi: con tre torna com\'era con tre.'], ['meno', 'Con uno solo non si ammucchia niente', 'Gli altri tavoli restano dietro, coi numeri in alto.'], ['manda', 'Lasci un blocco sul numero, e va lì', 'Per girare i tavoli: Ctrl+Alt+frecce.'],
-    ['secondo', 'La prima volta, sul secondo schermo?', '', ['L\'immagine pulita', 'Colore e misure', 'Vuoto, scelgo io']], ['dichi', 'Di chi sono le disposizioni?', 'Se apri il film di un altro, il tuo banco resta il tuo oppure prende il suo.', ['Mie, per ogni film', 'Del film']]] },
+    ['secondo', 'La prima volta, sul secondo schermo?', 'Adesso è vuoto e ti chiede che cosa vuoi.', ['L\'immagine pulita', 'Colore e misure', 'Vuoto, scelgo io']], ['dichi', 'Di chi sono le disposizioni?', 'Se apri il film di un altro, il tuo banco resta il tuo oppure prende il suo.', ['Mie, per ogni film', 'Del film']]] },
 };
 
 // ---- Un film: disegna, suona un passo alla volta, si ferma sull'ultima immagine.

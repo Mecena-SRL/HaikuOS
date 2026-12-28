@@ -86,6 +86,18 @@ fn suona(s: &Suono, cmds: &mut [u8], hz: u32, ms: u32) {
     s.dati(2 * n as usize);
 }
 
+/// Il velo della pausa: tutto più scuro e due sbarre chiare in mezzo.
+#[allow(dead_code)]
+pub fn velo(px: &mut [u32], w: i32, h: i32) {
+    px.iter_mut().for_each(|p| *p = *p >> 1 & 0x7F_7F7F | 0xFF00_0000);
+    let (bw, bh) = (w / 24, h / 5);
+    for x0 in [w / 2 - 2 * bw, w / 2 + bw] {
+        for y in (h - bh) / 2..(h + bh) / 2 {
+            px[(y * w + x0) as usize..][..bw as usize].fill(0xFFFF_FCF7);
+        }
+    }
+}
+
 /// Millisecondi dal sistema.
 pub fn ms() -> u32 {
     let mut r = [0u8; 16];

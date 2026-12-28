@@ -3,6 +3,7 @@
 //! portano solo i datagrammi. `test()` è la prova in QEMU (feature `trama-test`).
 use crate::console::{put_dec, puts};
 use crate::{nic, rtc, timer};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use haiku_net::Handle;
 
@@ -30,7 +31,8 @@ fn bind() -> Option<(usize, Handle)> {
         let (old, h) = (s.idx, s.h);
         nic::with(old, |i| i.link.udp_remove(h));
     }
-    let h = nic::with(up, |i| i.link.udp_bind(PORT))?.ok()?;
+    // Una foto sono decine di pezzi in un colpo: con i 16 posti di `udp_bind` si perdevano.
+    let h = nic::with(up, |i| i.link.udp_bind_n(PORT, 128))?.ok()?;
     *sock() = Some(Sock { idx: up, h });
     Some((up, h))
 }
@@ -72,7 +74,7 @@ fn serve_tick() {
         return;
     }
     if rs.as_ref().is_none_or(|s| s.idx != up) {
-        let Some(Ok(h)) = nic::with(up, |i| i.link.udp_bind(RELAY_PORT)) else { return };
+        let Some(Ok(h)) = nic::with(up, |i| i.link.udp_bind_n(RELAY_PORT, 128)) else { return };
         *rs = Some(Sock { idx: up, h });
     }
     let h = rs.as_ref().map(|s| s.h).expect("legato");
@@ -111,11 +113,12 @@ pub fn serve_test() {
     puts("\n");
 }
 
-pub fn send(ip: [u8; 4], port: u16, d: &[u8]) {
-    if let Some((i, h)) = bind() {
-        let _ = nic::with(i, |n| n.link.udp_send(h, ip, port, d));
-    }
+pub fn send(ip: [u8; 4], port: u16, d: &[u8]) -> bool {
+    bind().is_some_and(|(i, h)| nic::with(i, |n| n.link.udp_send(h, ip, port, d).is_ok()) == Some(true))
 }
+
+/// Datagrammi in attesa di posto nel socket.
+static mut CODA: VecDeque<([u8; 4], u16, Vec<u8>)> = VecDeque::new();
 
 pub fn recv() -> Option<([u8; 4], u16, Vec<u8>)> {
     let (i, h) = bind()?;
@@ -127,13 +130,17 @@ pub fn recv() -> Option<([u8; 4], u16, Vec<u8>)> {
 /// Un giro: i datagrammi che Messaggi vuole mandare partono, quelli arrivati vanno a Messaggi.
 /// Senza scheda di rete non fa niente (e non lega il socket).
 pub fn tick() {
+    haiku_desk::messaggi_dati::set_now(now_s());
     if nic::uplink().is_none() {
         return;
     }
     nic::poll_all();
     serve_tick();
-    for (ip, port, d) in haiku_desk::messaggi_dati::take_net_out() {
-        send(ip, port, &d);
+    // SAFETY: un solo thread.
+    let coda = unsafe { &mut *core::ptr::addr_of_mut!(CODA) };
+    coda.extend(haiku_desk::messaggi_dati::take_net_out());
+    while coda.front().is_some_and(|(ip, port, d)| send(*ip, *port, d)) {
+        coda.pop_front();
     }
     while let Some((ip, port, d)) = recv() {
         haiku_desk::messaggi_dati::net_recv(ip, port, d);
