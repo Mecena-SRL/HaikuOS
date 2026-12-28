@@ -133,7 +133,8 @@ pub fn can_suspend() -> Option<usize> {
     let f = table(b"FACP")?;
     let x = if u32at(f + 4) >= 140 { u32at(f + 132) | u32at(f + 136) << 32 } else { 0 };
     let facs = if x != 0 { x } else { u32at(f + 36) };
-    (facs != 0 && rd(facs, 4) == b"FACS" && sx(u32at(f + 40), b"_S3_").is_some() && crate::gpus::wakes()).then_some(facs)
+    let wakes = crate::gpus::wakes() && crate::mem::firmware_intact();
+    (facs != 0 && rd(facs, 4) == b"FACS" && sx(u32at(f + 40), b"_S3_").is_some() && wakes).then_some(facs)
 }
 
 /// Sospende in RAM (S3). Vero dopo il risveglio, falso se non si può (`can_suspend`) o qualcuno rifiuta.
