@@ -97,6 +97,21 @@ pub struct Style {
     /// Colore del testo e del fondo: 0 nessuno, se no 0x01RRGGBB.
     pub color: u32,
     pub fill: u32,
+    /// Il carattere: 0 quello normale, se no `Book::fonts[font - 1]`.
+    pub font: u8,
+}
+
+/// Il numero del carattere `nome` in `fonts`, aggiunto se non c'è. Quelli di serie di Excel e Calc sono lo 0.
+pub fn font_id(fonts: &mut Vec<String>, nome: &str) -> u8 {
+    let nome = nome.trim_matches('\'');
+    if matches!(nome, "" | "Calibri" | "Liberation Sans") {
+        return 0;
+    }
+    let i = fonts.iter().position(|f| f == nome).unwrap_or_else(|| {
+        fonts.push(nome.into());
+        fonts.len() - 1
+    });
+    u8::try_from(i + 1).unwrap_or(0)
 }
 
 /// Una frase di un commento: chi, quando (minuti dal 1/1/2026) e che cosa.
@@ -164,6 +179,8 @@ enum Op {
 
 pub struct Book {
     pub sheets: Vec<Sheet>,
+    /// I nomi dei caratteri delle celle; si allunga soltanto, così Annulla resta valido.
+    pub fonts: Vec<String>,
     cache: RefCell<BTreeMap<(u16, u32, u16), Value>>,
     /// Numero di serie di adesso, per OGGI e ADESSO.
     pub now: f64,
@@ -189,7 +206,16 @@ impl Book {
     }
 
     pub fn with(sheets: Vec<Sheet>) -> Self {
-        Book { sheets, cache: Default::default(), now: 0.0, step: Vec::new(), undo: Vec::new(), redo: Vec::new(), version: 0 }
+        Book { sheets, fonts: Vec::new(), cache: Default::default(), now: 0.0, step: Vec::new(), undo: Vec::new(), redo: Vec::new(), version: 0 }
+    }
+
+    /// Lo stesso libro, con niente da annullare.
+    pub fn senza_storia(self) -> Self {
+        Book { fonts: self.fonts, version: self.version, ..Self::with(self.sheets) }
+    }
+
+    pub fn font_name(&self, font: u8) -> Option<&str> {
+        self.fonts.get((font as usize).checked_sub(1)?).map(String::as_str)
     }
 
     pub fn input(&self, s: usize, r: u32, c: u16) -> &str {
