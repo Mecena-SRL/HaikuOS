@@ -354,7 +354,8 @@ impl Cpu {
                 let x = self.get(b, Rm::Mem(i.over.unwrap_or(DS), at), 1);
                 self.set_reg(AX, 1, x);
             }
-            0xd8..=0xdf => return Err(Stop::Fault(7)),
+            // Senza coprocessore, come un 386 senza 387: l'istruzione si legge e non fa niente.
+            0xd8..=0xdf => { self.modrm(b, &i); }
             0xe0..=0xe3 => {
                 let d = sext(self.fetch(b, 1), 1);
                 let a = if i.wide_addr { 4 } else { 2 };

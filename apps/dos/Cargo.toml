@@ -1,0 +1,14 @@
+[package]
+name = "dos"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Il PC col DOS fatto da noi, in cui girano i programmi d'epoca: BIOS, DOS, VGA, tastiera, mouse, orologio."
+
+[dependencies]
+x86cpu = { path = "../x86cpu" }
+
+[profile.release]
+opt-level = 3
+
+[workspace]
