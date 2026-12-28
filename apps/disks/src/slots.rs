@@ -11,6 +11,8 @@ use crate::sector::{self, Dev};
 pub const SLOT: u64 = 128 * 2048;
 /// `grubenv` nella partizione EFI (1024 byte, riscritto sul posto).
 pub const ENV: &str = "boot/grub/grubenv";
+/// Formato più nuovo di Kintsugi che il sistema di uno slot legge: 1 = record Zstd (`mkiso.sh`).
+pub const FORMAT: &str = "boot/formato.txt";
 /// Numero di build dentro lo slot.
 pub const BUILD: &str = "boot/build.txt";
 
@@ -88,6 +90,14 @@ pub fn write(d: &Dev, e: &Env) -> Result<(), ()> {
 pub fn build(d: &Dev, s: u8) -> Option<u32> {
     let p = &parts(d)?[if s == b'b' { 2 } else { 1 }];
     core::str::from_utf8(&fat32::read_file(d, p, BUILD)?).ok()?.trim().parse().ok()
+}
+
+/// Ogni slot con un sistema legge il formato `level`: solo allora lo si può scrivere, perché si può sempre
+/// tornare all'altra copia.
+pub fn all_read(d: &Dev, level: u32) -> bool {
+    [b'a', b'b'].into_iter().all(|s| {
+        build(d, s).is_none() || file(d, s, FORMAT).and_then(|b| core::str::from_utf8(&b).ok()?.trim().parse::<u32>().ok()).is_some_and(|f| f >= level)
+    })
 }
 
 /// Un file dello slot `s`.
