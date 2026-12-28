@@ -53,7 +53,7 @@ extern "C" {
 
 /// Prima pagina che l'allocatore può dare. Sotto restano, in uso:
 /// - 0..1 MB: IVT/BIOS, mappa E820 a 0x0A00, tabelle di pagina attive a 0x1000..0x5000,
-///   stage 2 e il suo stack a 0x90000, memoria video;
+///   lo stack di chi avvia (loader sotto 0x8F000, stage 2 sotto 0x90000), memoria video;
 /// - 1 MB..`__stack_top`: l'immagine del kernel, heap da 2 MB compreso.
 /// Senza questo limite la mappa BIOS li dichiara "utilizzabili" e il primo `alloc_pages`
 /// potrebbe restituire la PML4 o il codice del kernel.
@@ -214,6 +214,12 @@ fn ram_covers(a: usize, b: usize) -> bool {
             kind == 1 && base <= a && base + len >= b
         })
     }
+}
+
+/// Vero se il firmware non tiene niente di suo dove il kernel si mette a indirizzi fissi, da 1 MB all'heap grande.
+/// Se no si lavora lo stesso, ma dopo S3 il firmware trova il kernel al posto del proprio codice (OVMF, a 8 MB).
+pub fn firmware_intact() -> bool {
+    ram_covers(0x10_0000, BIG_HEAP)
 }
 
 /// Memoria per le superfici del compositore della scrivania classica (`comp.rs`): la zona

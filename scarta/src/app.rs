@@ -34,7 +34,8 @@ impl<'a> Pe<'a> {
         (rva - s[1]).checked_add(s[3]).filter(|&p| p < self.b.len())
     }
     fn cartella(&self, i: usize) -> Option<usize> {
-        n32(self.b, self.opt + 112 + 8 * i).filter(|&r| r != 0)
+        // Nei programmi a 32 bit comincia prima.
+        n32(self.b, self.opt + if n16(self.b, self.opt) == Some(0x10B) { 96 } else { 112 } + 8 * i).filter(|&r| r != 0)
     }
     /// Le librerie che vuole.
     fn vuole(&self) -> Vec<String> {
@@ -47,8 +48,8 @@ impl<'a> Pe<'a> {
         }
         v
     }
-    /// Le risorse del tipo dato: numero e byte.
-    fn risorse(&self, tipo: usize) -> Vec<(usize, &'a [u8])> {
+    /// Le risorse del tipo dato, che è un numero o un nome: numero e byte.
+    pub fn risorse(&self, tipo: &str) -> Vec<(usize, &'a [u8])> {
         let (b, mut v) = (self.b, Vec::new());
         let Some(base) = self.cartella(2).and_then(|r| self.posto(r)) else { return v };
         // Voci di una cartella: numero, e dove porta (il bit alto dice «un'altra cartella»).
@@ -57,7 +58,11 @@ impl<'a> Pe<'a> {
             (0..n.min(256)).filter_map(move |i| Some((n32(b, at + 16 + 8 * i)?, n32(b, at + 20 + 8 * i)?)))
         };
         let dentro = |o: usize| base + (o & 0x7FFF_FFFF);
-        for (_, o) in voci(base).filter(|x| x.0 == tipo) {
+        let detto = |t: usize| if t >> 31 == 0 { format!("{t}") } else {
+            let at = dentro(t);
+            b.get(at + 2..at + 2 + 2 * n16(b, at).unwrap_or(0)).map_or(String::new(), |b| b.iter().step_by(2).map(|&c| c as char).collect())
+        };
+        for (_, o) in voci(base).filter(|x| detto(x.0) == tipo) {
             for (id, o) in voci(dentro(o)) {
                 let Some((_, o)) = voci(dentro(o)).next() else { continue };
                 let (Some(p), Some(n)) = (n32(b, dentro(o)).and_then(|r| self.posto(r)), n32(b, dentro(o) + 4)) else { continue };
@@ -80,11 +85,11 @@ fn scritta(v: &[u8], nome: &str) -> Option<String> {
 
 /// L'icona più grande fino a 256 punti, in PNG.
 pub fn icona(pe: &Pe) -> Option<Vec<u8>> {
-    let gruppo = pe.risorse(14).into_iter().next()?.1;
+    let gruppo = pe.risorse("14").into_iter().next()?.1;
     let lato = |i: usize| gruppo.get(6 + 14 * i).map(|&w| if w == 0 { 256 } else { w as usize });
     let i = (0..n16(gruppo, 4)?.min(64)).filter(|&i| lato(i).is_some_and(|w| w >= 16)).max_by_key(|&i| (lato(i), n16(gruppo, 6 + 14 * i + 6)))?;
     let id = n16(gruppo, 6 + 14 * i + 12)?;
-    let d = pe.risorse(3).into_iter().find(|r| r.0 == id)?.1;
+    let d = pe.risorse("3").into_iter().find(|r| r.0 == id)?.1;
     if d.starts_with(b"\x89PNG") {
         return Some(d.to_vec());
     }
@@ -209,7 +214,7 @@ pub fn librerie(pe: &Pe, vicini: &[(String, &[u8])]) -> Result<Vec<usize>, Strin
 
 /// Nome e versione scritti dentro al programma.
 pub fn presenta(pe: &Pe) -> (Option<String>, Option<[u16; 3]>) {
-    let v = pe.risorse(16).first().map_or(&[][..], |r| r.1);
+    let v = pe.risorse("16").first().map_or(&[][..], |r| r.1);
     let ver = scritta(v, "ProductVersion").or_else(|| scritta(v, "FileVersion")).map(|t| tre(&t)).filter(|v| *v != [0; 3]);
     (scritta(v, "ProductName").filter(|n| n.len() <= 64), ver)
 }
@@ -362,7 +367,7 @@ mod tests {
                 b[at] = s as u8;
             }
             if let Some(p) = Pe::apri(&b) {
-                let _ = (p.vuole(), p.risorse(16), icona(&p));
+                let _ = (p.vuole(), p.risorse("16"), icona(&p));
             }
         }
     }

@@ -10,6 +10,8 @@
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
 use crate::{ata, blkdev, rtc, timer};
+use haiku_desk::servizio::{Modo, Servizio};
+use kintsugi::service::Mode;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -115,9 +117,11 @@ struct State {
     home: Option<String>,
     /// I brani di casa che la scrivania conosce (`musica_numero`).
     brani: Vec<String>,
+    files: kintsugi::service::Files,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new() };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None, brani: Vec::new(),
+    files: kintsugi::service::Files::new() };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -581,6 +585,13 @@ fn named(p: &Pool, name: &str) -> Option<DsId> {
 }
 
 /// Il pool, per il volume sigillato del sistema (`system.rs`).
+pub fn disco() -> Option<(u64, u8)> {
+    let s = st();
+    let p = s.pool.as_ref()?;
+    let (liberi, tutti) = p.space();
+    Some((p.available(s.fs).ok()?, (100 - liberi.saturating_mul(100) / tutti.max(1)) as u8))
+}
+
 pub fn pool() -> Option<&'static mut Pool> {
     st().pool.as_mut()
 }
@@ -1452,7 +1463,7 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
 /// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
 /// Un file per documento, non un'immagine dell'intero file manager.
 const CARTA: &str = "/carta";
-const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_MAX: u64 = 4 << 20;
 const CARTA_FILES: usize = 64;
 
 /// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
@@ -1467,6 +1478,46 @@ fn carta_name(name: &str) -> bool {
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
 fn carta_dir() -> String {
     st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
+}
+
+/// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
+pub const SERVIZIO: Servizio = Servizio {
+    apri: file_open,
+    leggi: |h, off, buf| {
+        let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
+        buf[..got.len()].copy_from_slice(&got);
+        Some(got.len())
+    },
+    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
+    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
+    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
+    spazio: || files(|_, p, _| p.space()),
+};
+
+fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {
+    let s = st();
+    Some(f(&mut s.files, s.pool.as_mut()?, s.fs))
+}
+
+/// `casa:/…` sta nella casa di chi è entrato (senza utenti in `/carta`) e non ne esce.
+fn file_open(path: &str, modo: Modo) -> Option<u64> {
+    let rel = path.strip_prefix("casa:/")?;
+    if !rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) {
+        return None;
+    }
+    let path = format!("{}/{}", st().home.as_deref().unwrap_or(CARTA), rel);
+    let mode = match modo {
+        Modo::Leggi => Mode::Read,
+        Modo::Nuovo => Mode::New,
+        Modo::Sostituisci => Mode::Replace,
+        Modo::Modifica => Mode::Modify,
+    };
+    files(|f, p, ds| {
+        if matches!(mode, Mode::New | Mode::Replace) {
+            p.mkdir_all(ds, path.rsplit_once('/')?.0).ok()?;
+        }
+        f.open(p, ds, &path, mode).ok().map(|h| h as u64)
+    })?
 }
 
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
@@ -1515,6 +1566,62 @@ pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
     p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
+}
+
+/// Cookie e dati dei siti di chi ha la casa aperta adesso, in `~/Library/Web`. La cartella si decide qui: quello che
+/// resta da scrivere quando entra un'altra persona non finisce in casa sua.
+struct Siti(String);
+
+pub fn siti() -> web::storage::Storage {
+    let casa = st().home.as_ref();
+    casa.map_or_else(Default::default, |h| web::storage::Storage::on(Rc::new(Siti(format!("{h}/Library/Web")))))
+}
+
+impl Siti {
+    fn con<T>(&self, nome: &str, f: impl FnOnce(&mut Pool, DsId, &str) -> Result<T, Error>) -> Option<T> {
+        let s = st();
+        f(s.pool.as_mut()?, s.fs, &format!("{}/{}", self.0, nome)).ok()
+    }
+}
+
+impl web::vault::Disk for Siti {
+    fn list(&self, head: &str) -> Vec<(String, u64)> {
+        let v = self.con("", |p, fs, _| {
+            let v = p.readdir(fs, &self.0)?.into_iter().filter(|e| e.name.starts_with(head));
+            v.map(|e| Ok((e.name, p.stat(fs, e.ino)?.size))).collect()
+        });
+        v.unwrap_or_default()
+    }
+    fn read(&self, nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+        self.con(nome, |p, fs, path| p.lookup(fs, path).and_then(|i| p.read(fs, i, at, n)))
+    }
+    fn write(&self, nome: &str, at: u64, b: &[u8]) -> bool {
+        let r = self.con(nome, |p, fs, path| {
+            let ino = match p.lookup(fs, path) {
+                Err(Error::NotFound) => {
+                    p.mkdir_all(fs, &self.0)?;
+                    p.create(fs, path)?
+                }
+                i => i?,
+            };
+            match p.stat(fs, ino)?.size {
+                n if n < at => return Err(Error::Invalid),
+                n if n > at => p.truncate(fs, ino, at)?,
+                _ => {}
+            }
+            p.write(fs, ino, at, b)
+        });
+        r.is_some()
+    }
+    fn remove(&self, nome: &str) {
+        self.con(nome, |p, fs, path| p.unlink(fs, path));
+    }
+    fn sync(&self) -> bool {
+        self.con("", |p, _, _| p.sync()).is_some()
+    }
+    fn room(&self) -> u64 {
+        self.con("", |p, fs, _| p.available(fs)).unwrap_or(0)
+    }
 }
 
 /// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.
@@ -1780,6 +1887,8 @@ pub fn home(name: &str, op: HomeOp) -> Home {
         Ok(k) => {
             kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
             // Un solo utente alla volta: la casa di prima si richiude.
+            // Le maniglie aperte erano della casa di prima.
+            s.files = kintsugi::service::Files::new();
             if let Some(old) = s.home.replace(dir).filter(|o| *o != format!("/Users/{}", name)) {
                 let _ = p.lock(fs, &old);
             }

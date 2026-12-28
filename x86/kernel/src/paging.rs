@@ -204,6 +204,37 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
     }
 }
 
+/// Spazio della scrivania fuori dal kernel (slot 0, mai di un'app): pagine da 2 MB entro 1 GB da
+/// `USER_BASE`. `parts`: (scostamento, indirizzo fisico, byte, scrivibile); le scrivibili non si eseguono.
+#[cfg(feature = "scrivania-fuori")]
+pub fn big_space(parts: &[(usize, u64, usize, bool)]) -> Result<u64, &'static str> {
+    const MB2: usize = 2 << 20;
+    // SAFETY: tabelle dello slot 0, scritte prima che il processo parta.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
+        let (pml4, updpt, upd) = (&mut (*addr_of_mut!(APML4))[0], &mut (*addr_of_mut!(AUPDPT))[0], &mut (*addr_of_mut!(AUPD))[0]);
+        upd.0 = [0; 512];
+        for &(off, phys, len, w) in parts {
+            if off % MB2 != 0 || phys % MB2 as u64 != 0 || off + len > 512 * MB2 {
+                return Err("zona non valida");
+            }
+            for i in 0..len.div_ceil(MB2) {
+                upd.0[off / MB2 + i] = (phys + (i * MB2) as u64) | P | U | PS | if w { W | nx } else { 0 };
+            }
+        }
+        updpt.0 = [0; 512];
+        updpt.0[0] = upd as *const Table as u64 | P | W | U;
+        if crate::kpti::on() {
+            pml4.0 = [0; 512];
+            pml4.0[510] = (*addr_of_mut!(PML4)).0[510];
+        } else {
+            pml4.0 = (*addr_of_mut!(PML4)).0;
+        }
+        pml4.0[1] = updpt as *const Table as u64 | P | W | U;
+        Ok(pml4 as *const Table as u64)
+    }
+}
+
 /// Voce della pagina `i` dell'app `app`, nelle tabelle preparate da `app_space`.
 pub fn app_pte(app: usize, i: usize) -> &'static core::sync::atomic::AtomicU64 {
     // SAFETY: tabelle statiche; le voci si toccano solo in modo atomico mentre l'app gira.
@@ -278,7 +309,7 @@ pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
     }
 }
 
-/// Copia istruzioni scritte dal kernel (`simd`) in pagine che si possono eseguire e non scrivere, e
+/// Copia istruzioni scritte dal kernel (`jit::Prog`) in pagine che si possono eseguire e non scrivere, e
 /// dà il loro indirizzo: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
 pub fn code(bytes: &[u8]) -> Option<*const u8> {
     if !low4g() {

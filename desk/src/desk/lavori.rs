@@ -3,6 +3,8 @@
 //! foglietto, un lavoro per riga col tempo che resta e la ×. Le app dicono solo nome e percento.
 use super::*;
 
+const ARRIVI: usize = usize::MAX;
+
 /// Un lavoro visto: il foglio che lo fa, il suo posto lì, quando è comparso e a che punto era.
 pub(super) struct Visto {
     id: u32,
@@ -47,19 +49,21 @@ impl Desk {
         }
         self.lavori_t = self.now;
         let mut v: Vec<Visto> = Vec::new();
-        for w in self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
-            for (n, l) in w.app.lavori().into_iter().enumerate() {
-                let (t0, p0) = self.lavori.iter().find(|o| (o.id, o.n) == (w.id, n) && o.l.nome == l.nome && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
-                v.push(Visto { id: w.id, n, l, t0, p0 });
+        // Le stampe sono del sistema (foglio 0): vanno avanti anche col foglio chiuso.
+        let fogli = self.wins.iter().filter(|w| !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| (w.id, w.app.lavori()));
+        for (id, ll) in fogli.chain([(0, self.stampe_lavori())]) {
+            for (n, l) in ll.into_iter().enumerate() {
+                let (t0, p0) = self.lavori.iter().find(|o| (o.id, o.n) == (id, n) && o.l.nome == l.nome && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
+                v.push(Visto { id, n, l, t0, p0 });
             }
         }
-        // Le copie dai volumi: le fa il sistema (foglio 0).
+        // Le copie dai volumi: le fa il sistema (foglio 0, posto `ARRIVI` per non confonderle con le stampe).
         let a = &self.fs.arrivi;
         if !a.fila.is_empty() {
             let testo = format!("{} {} {}", a.quanti - a.fila.len(), crate::lang::tr("di"), a.quanti);
-            let l = Lavoro { nome: crate::lang::tr("Copia").into(), testo, percento: (a.fatti * 100 / a.byte.max(1)) as u8 };
-            let (t0, p0) = self.lavori.iter().find(|o| o.id == 0 && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
-            v.push(Visto { id: 0, n: 0, l, t0, p0 });
+            let l = Lavoro { nome: crate::lang::tr(if a.zip.is_empty() { "Copia" } else { "Estrazione" }).into(), testo, percento: (a.fatti * 100 / a.byte.max(1)) as u8 };
+            let (t0, p0) = self.lavori.iter().find(|o| (o.id, o.n) == (0, ARRIVI) && o.p0 <= l.percento).map_or((self.now, l.percento), |o| (o.t0, o.p0));
+            v.push(Visto { id: 0, n: ARRIVI, l, t0, p0 });
         }
         if v.len() != self.lavori.len() || v.iter().zip(&self.lavori).any(|(a, b)| a.id != b.id || a.l != b.l) {
             self.scene_ok = false;
@@ -150,7 +154,7 @@ impl Desk {
 
     fn lavoro_premi(&mut self, k: usize, ferma: bool) {
         let Some((id, n)) = self.lavori.get(k).map(|v| (v.id, v.n)) else { return };
-        if id == 0 {
+        if (id, n) == (0, ARRIVI) {
             if ferma {
                 self.fs.arrivi_ferma();
                 self.lavori_t = self.now.wrapping_sub(250);
@@ -159,12 +163,14 @@ impl Desk {
             }
             return;
         }
-        if !ferma {
+        if !ferma && id > 0 {
             self.overlay = Overlay::None;
             return self.focus_id(id);
         }
-        if let Some(i) = self.index(id) {
-            self.wins[i].app.ferma(n);
+        match self.index(id) {
+            Some(i) => self.wins[i].app.ferma(n),
+            None if ferma => self.stampa_ferma(n),
+            None => {}
         }
         self.lavori_t = self.now.wrapping_sub(250);
         self.lavori_tick();

@@ -1,14 +1,13 @@
-//! Driver ARM64 dietro il canale mk: schermo (ramfb), suono (virtio-sound), tocco (virtio-input).
+//! Driver ARM64 dietro il canale mk: schermo (ramfb), tocco (virtio-input).
 //! Un canale per risorsa; chi li usa manda solo messaggi. Regole: docs/microkernel-layers.md.
 
 use haiku_mk::chan::Device;
 
 use crate::multitouch::Contact;
-use crate::{fb, vinput, vsound};
+use crate::{fb, vinput};
 
 pub const FILL: u8 = 1;
 pub const DOT: u8 = 2;
-pub const TONE: u8 = 1;
 pub const POLL: u8 = 1;
 /// Byte di un contatto codificato: [tipo, id, x i32, y i32].
 pub const C_BYTES: usize = 10;
@@ -29,14 +28,6 @@ impl Device for Screen {
 /// Argomento di `DOT`: x, y (i16) e colore.
 pub fn dot_arg(x: i32, y: i32, color: u32) -> u64 {
     (x as i16 as u16 as u64) | (y as i16 as u16 as u64) << 16 | (color as u64) << 32
-}
-
-pub struct Sound;
-
-impl Device for Sound {
-    fn call(&mut self, code: u8, _: u64, _: &mut [u8], _: usize) -> Result<usize, u32> {
-        (code == TONE && vsound::play_tone()).then_some(0).ok_or(1)
-    }
 }
 
 pub struct Touch(pub vinput::VInput);

@@ -139,7 +139,7 @@ impl<'a> Giro<'a, '_> {
         if fatta.forma == DISEGNO {
             // Il pixel che si sta colorando.
             for (k, v) in v.iter_mut().enumerate().take(2) {
-                let qui = self.mondo.entra(self.g, &Numero { interno: Some((15, k as u32)), ..Numero::default() }, self.punto)?;
+                let qui = self.mondo.entra(self.g, &Numero { interno: Some((15, k as u32)), ..Numero::default() }, self.punto, None)?;
                 *v = *v + f(qui).i().bits::<u32>();
             }
         }

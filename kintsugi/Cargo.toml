@@ -10,6 +10,8 @@ description = "Kintsugi: file system copy-on-write di HaikuOS con albero di Merk
 std = []
 
 [dependencies]
+# Zstd dei record (MIT, no_std); la stessa libreria di Archivi.
+compcol = { version = "0.8.3", default-features = false, features = ["alloc", "zstd"] }
 
 [dev-dependencies]
 kintsugi = { path = ".", features = ["std"] }

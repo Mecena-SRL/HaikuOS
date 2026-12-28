@@ -1,0 +1,23 @@
+[package]
+name = "haiku-pdf"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore PDF di HaikuOS: legge, disegna le pagine, estrae il testo. no_std + alloc."
+
+[workspace]
+
+[dependencies]
+prisma = { path = "../../prisma" }
+hdraw = { path = "../../hdraw" }
+md-5 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+aes = { version = "0.8", default-features = false }
+
+[profile.release]
+opt-level = 3
+
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

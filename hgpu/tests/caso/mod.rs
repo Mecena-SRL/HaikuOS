@@ -463,7 +463,7 @@ const HARD: [u32; 32] = [
 
 /// Gli angoli che il caso trova di rado: ogni operazione coi valori scomodi, in registri, parametri e
 /// costanti; i numeri sul limite di ciò che regge un'istruzione corta; condizioni usate lontano da dove
-/// nascono, o come valori; il valore che torna dalle atomiche. `run` esegue un programma col traduttore
+/// nascono, o come valori; conti fatti solo da qualche filo; il valore che torna dalle atomiche. `run` esegue un programma col traduttore
 /// in prova. `esatta`: la scheda divide i float come l'interprete, e moltiplica e somma arrotondando una
 /// volta sola; se no niente divisioni, e in `FMad` va bene anche chi arrotonda due volte.
 pub fn angoli(esatta: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
@@ -526,6 +526,14 @@ pub fn angoli(esatta: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec
                 let less = p.lt(b, c);
                 let r = put(p, c, a, b);
                 out.push(p.sel(less, r, a));
+                // Solo per qualche filo, sparso: gli altri tengono ciò che avevano.
+                let (one, keep) = (p.konst(1), p.un(Mov, c));
+                let some = p.and(c, one);
+                p.begin_if(some);
+                let r = put(p, b, c, a);
+                p.set(keep, r);
+                p.end_if();
+                out.push(keep);
                 out
             });
             check(&name, float, &p, &[HARD[k], HARD[(k + 13) % n]]);

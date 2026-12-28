@@ -249,7 +249,7 @@ read(Navigator.prototype, {
   language: "it-IT", languages: freeze(["it-IT", "it", "en-US", "en"]), cookieEnabled: true, doNotTrack: "1", globalPrivacyControl: true, hardwareConcurrency: 2, maxTouchPoints: 0, deviceMemory: 4, webdriver: false, pdfViewerEnabled: false, plugins: freeze([]), mimeTypes: freeze([]),
   onLine: () => $.online(), clipboard: new Clipboard(), locks: new LockManager(), userActivation: { hasBeenActive: true, isActive: false }, connection: empty({ effectiveType: "4g", rtt: 50, downlink: 10, saveData: false }), credentials: new CredentialsContainer(),
   permissions: { query: async ({ name }) => assign(new PermissionStatus(), { name }) },
-  storage: { estimate: async () => ({ usage: 0, quota: 21 << 20 }), persist: async () => false, persisted: async () => false },
+  storage: { estimate: async () => { const [usage, quota] = $.usage(); return { usage, quota }; }, persist: async () => $.usage()[2], persisted: async () => $.usage()[2] },
   mediaDevices: empty({ enumerateDevices: async () => [], getUserMedia: () => deny("NotFoundError", "Requested device not found"), getSupportedConstraints: () => ({}) }),
   geolocation: { getCurrentPosition: (_, no) => no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), watchPosition: (_, no) => (no && task(no, { code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1 }), 1), clearWatch() {} },
   userAgentData: { brands, mobile: false, platform: "Linux", getHighEntropyValues: async (v) => assign({ brands, mobile: false, platform: "Linux" }, ...v.map((k) => ({ [k]: info[k] }))), toJSON: () => ({ brands, mobile: false, platform: "Linux" }) },

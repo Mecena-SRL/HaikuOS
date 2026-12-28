@@ -16,6 +16,11 @@ pub fn per_windows() -> [(&'static str, &'static [u8]); 5] {
     [("inter", INTER), ("interb", INTER_SEMI), ("mono", MONO), ("serif", SERIF), ("hand", COMIC)]
 }
 
+/// I file dietro `Face::Ui` e `Face::Title`: finiscono dentro i PDF di Carta.
+pub fn per_pdf() -> [&'static [u8]; 3] {
+    [INTER, SERIF, MONO]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,
@@ -118,6 +123,11 @@ impl Fonts {
             cifre: Font::parse(CIFRE),
             ..Self::empty()
         }
+    }
+
+    /// Solo il carattere dell'interfaccia: gli effetti dentro gli altri programmi, dove ogni file pesa.
+    pub fn interfaccia() -> Fonts {
+        Fonts { ui: Font::parse(INTER), semi: Font::parse(INTER_SEMI), ..Self::empty() }
     }
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.

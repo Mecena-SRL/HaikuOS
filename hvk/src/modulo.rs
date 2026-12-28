@@ -110,6 +110,8 @@ pub mod deco {
     pub const INTERNO: u32 = 11;
     pub const SENZA_PROSPETTIVA: u32 = 13;
     pub const PIATTO: u32 = 14;
+    pub const COPERTO: u32 = 16;
+    pub const CAMPIONE: u32 = 17;
     pub const NON_SCRITTO: u32 = 24;
     pub const POSTO: u32 = 30;
     pub const PEZZO: u32 = 31;

@@ -22,11 +22,11 @@ use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer, unimem};
+use crate::{blkdev, fb, igpu, mem, nvgpu, pci, timer, unimem};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
-/// Una linea per lo schermo, due per i lavori del sistema, una per l'altro schermo e una per chi dipinge (`pittore`), poi una per scheda.
+/// Una linea per lo schermo, due per i lavori del sistema, una per l'altro schermo e una per chi dipinge (`hdraw::Pittore`), poi una per scheda.
 const SHOW: u8 = 0;
 const WORK: u8 = 1;
 const WORK2: u8 = 2;
@@ -106,6 +106,8 @@ struct Gpus {
     refused: u32,
     /// I pixel dell'altro schermo, e la stessa memoria vista dalle schede.
     other: (Vec<u32>, Option<Mem>),
+    /// Durante S3: dove stava ogni scheda, e il modo video di una macchina virtuale.
+    kept: (Vec<(pci::Dev, pci::Kept)>, Option<fb::Mode>),
 }
 
 fn gpus() -> &'static mut Gpus {
@@ -116,7 +118,7 @@ fn gpus() -> &'static mut Gpus {
 
 impl Gpus {
     fn new() -> Self {
-        Gpus { team: Team::new(Kern, &LINES), good: Grant::NONE, wall: None, screen: None, shown: LINES.next(SHOW), refused: 0, other: (Vec::new(), None) }
+        Gpus { team: Team::new(Kern, &LINES), good: Grant::NONE, wall: None, screen: None, shown: LINES.next(SHOW), refused: 0, other: (Vec::new(), None), kept: (Vec::new(), None) }
     }
 
     /// Manda sullo schermo un rettangolo del buffer di lavoro, senza aspettare. Se quello di prima è
@@ -330,12 +332,12 @@ pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
 
 /// Un programma compilato per il processore e i suoi core.
 pub fn compile(code: Code<'_>) -> Option<Box<Run>> {
-    let p = simd::Prog::new(code)?;
+    let p = haiku_gpu::jit::Prog::new(code, &crate::smp::Squadra)?;
     Some(Box::new(move |params: &[u32], bufs: &[&[AtomicU32]], first, threads| p.run(params, bufs, first, threads)))
 }
 
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati
-/// (`simd`) sui core liberi, e tutte imparano lo sfondo.
+/// (`jit::Prog`) sui core liberi, e tutte imparano lo sfondo.
 pub fn start(cores: u32) {
     // La RAM sua serve solo alla prova: i dati li vede dove sono.
     let cpu = Soft::<256, 128>::new("processore", vec![0; 1024].leak(), &mut [], &LINES, timer::now_ns);
@@ -476,6 +478,46 @@ pub fn flush(x: i32, y: i32, w: i32, h: i32) -> bool {
 /// fa `Fb::back_px`). Senza flush in volo non costa nulla.
 pub fn sync() {
     call(SYNC, 0);
+}
+
+/// Dopo S3 lo schermo torna: lo riaccende il suo driver, o è quello di una macchina virtuale, o non c'è. Le
+/// altre schede resterebbero nere.
+pub fn wakes() -> bool {
+    igpu::panel().is_some() || fb::mode().is_some() || fb::init().is_none() && !active()
+}
+
+/// Prima di S3: le schede finiscono ciò che fanno, e lo schermo si spegne.
+pub fn sleep() {
+    sync();
+    let g = gpus();
+    g.team.sleep();
+    pci::scan(|d| if d.class == 3 { g.kept.0.push((d, pci::save(d))) });
+    g.kept.1 = fb::mode();
+    if let Some(p) = igpu::panel() {
+        p.sleep();
+    }
+}
+
+/// Dopo S3, o se non si è dormito: lo schermo torna com'era. Il lavoro di una scheda che non si risveglia
+/// passa alle altre; se era quella dello schermo, i pixel li copia la CPU.
+pub fn wake() {
+    let g = gpus();
+    let (cards, mode) = core::mem::take(&mut g.kept);
+    cards.into_iter().for_each(|(d, r)| pci::restore(d, r));
+    if let Some(m) = mode {
+        fb::set_mode(m);
+    }
+    if let Some(p) = igpu::panel() {
+        p.wake();
+    }
+    let _ = g.team.wake();
+    if let Some((_, w, h)) = g.screen {
+        flush(0, 0, w, h);
+        sync();
+    }
+    if let Some(f) = fb::init().filter(|_| !active()) {
+        f.flush_with(0);
+    }
 }
 
 /// Riga di stato del microkernel nel log di avvio.

@@ -628,10 +628,22 @@ impl Session {
     pub(crate) fn launch(&mut self, w: &mut World, cmd: &str, quiet: bool) -> Result<i32, i64> {
         let args: Vec<Vec<u8>> = cmd.split_whitespace().map(|a| a.trim_matches('"').into()).collect();
         let path = String::from_utf8_lossy(args.first().ok_or(ENOENT)?).into_owned();
-        let img = self.load(w, 0, &path, args, self.env.clone(), 0)?;
+        self.spawn(w, 0, &path, args, quiet)
+    }
+
+    /// Riapre l'app mentre gira già, come su Linux: il programma nuovo passa i file a quello di prima, o apre una finestra sua.
+    pub fn again(&mut self, w: &mut World, path: &str, args: Vec<Vec<u8>>) -> Result<(), i64> {
+        let cwd = self.procs.get(&self.root).map_or(0, |p| p.cwd);
+        let pid = self.spawn(w, cwd, path, args, false)?;
+        self.tops.push(pid);
+        Ok(())
+    }
+
+    fn spawn(&mut self, w: &mut World, cwd: u64, path: &str, args: Vec<Vec<u8>>, quiet: bool) -> Result<i32, i64> {
+        let img = self.load(w, cwd, path, args, self.env.clone(), 0)?;
         let io = |obj| Some(Fd { open: Rc::new(RefCell::new(Open { obj, pos: 0, flags: 2, list: Vec::new(), tries: 0 })), cloexec: false });
         let out = || io(if quiet { Obj::Null } else { Obj::Tty(true) });
-        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), out(), out()], 0, (w.mono)()))
+        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), out(), out()], cwd, (w.mono)()))
     }
 }
 

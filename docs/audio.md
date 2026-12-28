@@ -19,7 +19,7 @@
 | Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
 | Cuffie Bluetooth | `haudio/src/{blue,sbc}.rs`, `bt/src/{classic,voice}.rs`, `x86/kernel/src/btusb.rs` | Cuffie e casse senza fili: una scheda come le altre, codec SBC, collegamento, microfono, tasti e volume (§2 quater). |
-| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
+| Nel kernel | `x86/kernel/src/snd.rs`, `sndhw.rs` | Lo stesso `snd.rs` per i PC e per ARM64: ognuno dei due kernel ha il suo `sndhw.rs`, che trova le schede (sul PCI, o dove dice il device tree) e fa dormire i core. Fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
@@ -88,7 +88,7 @@ Un'app nella sua sandbox suona, registra e ascolta le tastiere con una chiamata 
 - **Tolto il permesso, il suono si chiude** al fotogramma dopo; un'app in sottofondo senza `BACKGROUND` tace e riprende da dove era.
 - **Il microfono acceso si vede.** Se qualcuno ascolta un ingresso (oggi le app isolate e Diapason), nella barra compare il segno ambra accanto a quello della fotocamera: lo dice il motore (`Engine::recording`), non l'app.
 
-Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 20 ms su un altro core, senza un vuoto. Manca: ARM64, dove il player non è ancora collegato e la chiamata risponde di no.
+Prova: `apps/suono` in QEMU (`test-audio.sh`), un secondo di nota da un tubo di 20 ms su un altro core, senza un vuoto. Manca: ARM64, dove Musica suona ma la chiamata delle app isolate risponde ancora di no.
 
 ## 2 quater. Cuffie e casse Bluetooth
 
@@ -178,7 +178,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | Intel HDA | uscite e ingressi, fino a 8 canali e 192 kHz, 16-32 bit, prese che si collegano e si tolgono | codec finto tipo Realtek ALC892 sull'host, QEMU (`hda-output`, `hda-micro`); mai su un PC vero |
 | Intel HDA dei Mac | altoparlanti, cuffie, ottica, microfoni coi codec CS4206 e CS4208 | codec finti fatti coi registri di due MacBook Pro; mai su un Mac vero |
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
-| virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC. Su ARM64 c'è ancora solo un tono (`arm64/src/vsound.rs`) |
+| virtio-sound | uscite e ingressi, fino a 384 kHz e 32 bit, anche dopo la sospensione | dispositivo finto e severo sull'host (PCI e indirizzi fissi); in QEMU sul PC e su ARM64 (`arm64/scripts/test-audio.sh`: nota, ascolto, un brano calcolato da un altro core, dal vivo, Musica con un M4A, tutto senza vuoti anche mentre la scrivania disegna) |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
 | Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
@@ -241,8 +241,9 @@ Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1
 - **Dove si prende:** la release `effetti-N`. Sul Mac è un installatore solo (Intel e Apple, da macOS 10.13); su Windows `Diapason.vst3` va in `C:\Program Files\Common Files\VST3`, `Diapason.clap` in `…\Common Files\CLAP`; su Linux in `~/.vst3` e `~/.clap`. Non è firmato: la prima volta il Mac lo blocca e si apre da Impostazioni › Privacy e sicurezza.
 - **Un comando si riconosce dal nome** (`soglia`, `2.soglia`, `cornice.quanto`): il numero che vede il programma è l'impronta del nome, e il progetto salvato è una riga per comando. Cambiare il nome di un comando rompe i progetti; aggiungerne uno no. Le frequenze e i tempi si girano a ottave.
 - **Chi suona non chiede memoria.** I comandi che allungano il giro del suono (`pesa` in `comandi.rs`, che la prova confronta coi cuori) li prepara il filo della finestra; il nuovo effetto si riempie in silenzio ed entra in dissolvenza. Se cambia il ritardo si chiede al programma di ripartire. Finché lavora i numeri minuscoli valgono zero: costano dieci volte tanto.
-- **Audio Unit** tiene quattro effetti per file: cinque file, uno per famiglia, dallo stesso sorgente (`FAMIGLIA`).
-- **Si prova** con `effetti/pacchi.sh && effetti/prova.sh`: controllo ufficiale di CLAP, di Steinberg per VST3 (Linux), di Apple per Audio Unit (Mac). Il workflow `effetti` lo fa sui tre sistemi a ogni PR che tocca la cartella; alzando `effetti/VERSIONE` esce la release.
-- **Manca:** la nostra finestra (oggi i comandi li disegna il programma), la firma di Apple, i modelli pronti.
+- **La finestra** è quella di Diapason: `Finestra` in `desk/src/apps/diapason/finestra.rs` disegna e capisce la mano senza sapere di chi è l'effetto; `effetti/src/vista.rs` le porta valori e misure e dice al programma ciò che la mano muove (comincia, vale, finisce); `effetti/src/vetro/` è il pezzo di ogni sistema, che sa solo mostrare pixel: una vista su macOS, una finestra su Windows e su X11. Si allarga, è sempre scura come chi la ospita, e quando c'è silenzio non ridisegna. Con tutto dentro il file è di 2 MB. Una cosa cambiata in Diapason arriva anche qui; I modelli pronti (`prisma/src/audio/fx/models.rs`, una riga per modello) si scorrono con le frecce nella testata, qui e in Diapason; la prova `i_modelli_suonano` controlla che nessuno suoni molto più forte o muto. `Vede::sola` dice che non c'è il sistema intorno (niente ×, i menu li fa lei).
+- **Audio Unit** tiene quattro effetti per file: cinque file, uno per famiglia. Il programma dentro è lo stesso: quale famiglia mostrare lo capisce dalla cartella in cui sta («Diapason Voce.component»), che quindi non va rinominata.
+- **Si prova** con `effetti/pacchi.sh && effetti/prova.sh`: controllo ufficiale di CLAP, di Steinberg per VST3 (Linux), di Apple per Audio Unit (Mac); `pluginval` apre le finestre mentre suona, `examples/ospite.rs` ci tira un cursore come una mano e lascia una foto in `target/foto`. Il workflow `effetti` lo fa sui tre sistemi a ogni PR che tocca la cartella; alzando `effetti/VERSIONE` esce la release.
+- **Manca:** la firma di Apple; i modelli non si vedono nell'elenco del programma ospite, solo nella nostra finestra.
 
 **Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia sono provate sulla voce del lettore di schermo (pezzi di parlato), non ancora su una persona che canta o parla in una stanza. All'ascolto prima e dopo (22/12/2026) per Ivan vanno tutti bene; il giudizio vero lo dà nel sistema, su registrazioni e non su note. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

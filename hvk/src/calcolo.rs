@@ -4,7 +4,7 @@
 //! ogni gruppo di descrittori, quanto si spostano quelli mobili, le costanti. Un descrittore è di [`DESCRITTORE`] parole.
 use crate::modulo::{Errore, Esito};
 use crate::programma::{Numero, Programma, Risorsa};
-use crate::traduci::{Figura, Memoria, Mondo, Quale};
+use crate::traduci::{Dove, Figura, Memoria, Mondo, Quale};
 use crate::{F, U};
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::RefCell;
@@ -125,7 +125,7 @@ struct Calcolo<'a, 'l> {
     primo: [U<'a>; 3],
 }
 impl<'a> Mondo<'a> for Calcolo<'a, '_> {
-    fn entra(&self, g: &'a Writer, n: &Numero, _: usize) -> Esito<U<'a>> {
+    fn entra(&self, g: &'a Writer, n: &Numero, _: usize, _: Option<Dove<'a>>) -> Esito<U<'a>> {
         let (quale, k) = n.interno.map(|(q, k)| (q, k as usize)).ok_or(Errore::Rotto("un calcolo riceve solo i suoi numeri"))?;
         let [sx, sy, _] = self.blocco;
         let [nx, ny, _] = self.quanti;

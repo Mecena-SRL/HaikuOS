@@ -247,6 +247,10 @@ impl Officina {
         new
     }
 
+    pub fn avanza(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        self.run.avanza(fs, ns)
+    }
+
     /// Sì: scarica e installa.
     pub fn vai(&mut self) {
         if self.stato == Stato::Chiede {
