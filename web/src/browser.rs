@@ -1209,13 +1209,14 @@ impl Browser {
         bake(&mut it);
         let mut new = it.turn(self.now);
         bake(&mut it);
-        while let Some(t) = it.next_fetch().and_then(|f| Trip::of(&it, lane, f)) {
-            self.fetch(client, t);
-        }
+        // prima le lettere: chi ne manda una e poi chiede si aspetta quest'ordine
         for (id, b) in take(&mut it.host.mail) {
             if let Some(s) = &it.host.store {
                 self.workers.letter(s, lane, id, it.host.page, b, self.now);
             }
+        }
+        while let Some(t) = it.next_fetch().and_then(|f| Trip::of(&it, lane, f)) {
+            self.fetch(client, t);
         }
         if !reader {
             new |= self.look(i, &mut it);

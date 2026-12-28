@@ -280,7 +280,7 @@ pub static TOOLS: &[Def] = &[
     Def("imported", 1, |it, _, a| {
         let (s, u, me) = (store(it)?, it.arg_str(a, 0)?, it.host.worker);
         let t = s.borrow().workers.iter().find(|w| w.id == me).and_then(|w| w.imports.iter().find(|i| i.0 == u.as_str())).map(|i| Value::from(&*i.1));
-        if t.is_none() {
+        if t.is_none() && it.host.missing.len() < 64 {
             it.host.missing.push(u.as_str().into());
         }
         Ok(t.unwrap_or(Value::Undef))
