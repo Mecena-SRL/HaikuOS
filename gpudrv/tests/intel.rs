@@ -1201,7 +1201,9 @@ fn frequenza_e_silenzio() {
     g.sleep();
     banco::Fake::s3(&f);
     f.0.borrow_mut().deaf = true;
-    assert_eq!((g.wake(), g.wake(), g.poll()), (Err(Error::Lost), Err(Error::Lost), Err(Error::Lost)));
+    assert_eq!(g.wake(), Err(Error::Lost));
+    f.0.borrow_mut().deaf = false;
+    assert_eq!((g.wake(), g.poll()), (Err(Error::Lost), Err(Error::Lost)));
     let f = Fake::new(&BIG);
     f.0.borrow_mut().deaf = true;
     let card = Card { name: BIG.name, device: 0, gmch: BIG.gmch, bar: 16 << 20, screen: None };

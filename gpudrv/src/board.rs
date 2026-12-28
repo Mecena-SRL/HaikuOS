@@ -526,7 +526,6 @@ impl<E: Engine> Gpu for Board<'_, E> {
         if self.lost {
             return Err(Error::Lost);
         }
-        self.since = self.engine.host().now_us();
         self.start()
     }
 }
