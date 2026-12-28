@@ -114,7 +114,7 @@ impl Model {
 
     /// Con quali bit un'Ampere accende il motore di calcolo, SEC2, NVDEC e altri due, che non c'entrano.
     fn bits(&self) -> [u32; 5] {
-        [3, 17, 30, 4, 21].map(|b| 1 << ((b + self.list) % 32))
+        [3, 17, 30, 1, 21].map(|b| 1 << ((b + self.list) % 32))
     }
 
     /// I fusibili di un'Ampere: da quale versione in poi vale un programma, per le due metà dell'ACR, chi apre la
@@ -314,8 +314,8 @@ fn pair(lo: u32, hi: u32) -> u64 {
 fn units(m: &Model) -> Vec<u32> {
     let mut t = vec![0];
     if m.last() {
-        for (i, (kind, n, at, bit, list)) in [(19, 0, 0x10_4000, 21, 5), (16, 1, 0x84_c000, 4, 12), (14, 0, 0x1c_8000, 9, 7), (0, 0, 0x40_0000, 3, m.list), (20, 0, 0x11_0000, 12, 0), (13, 0, 0x8_7000, 17, 13), (16, 0, 0x83_0000, 30, 12)].into_iter().enumerate() {
-            let mut w = vec![kind << 24 | n << 16 | 0x1500 | i as u32, 1 << 30 | at | (bit + m.list) % 32, Model { list, ..*m }.run()[0] | (kind == 16) as u32, 0x7700_1234];
+        for (i, (kind, n, at, bit, list)) in [(19, 0, 0x10_4000, 21, 5), (16, 1, 0x84_c000, 1, 12), (14, 0, 0x1c_8000, 9, 7), (0, 0, 0x40_0000, 3, m.list), (20, 0, 0x11_0000, 12, 0), (13, 0, 0x8_7000, 17, 13), (16, 0, 0x83_0000, 30, 12)].into_iter().enumerate() {
+            let mut w = vec![kind << 24 | n << 16 | 0x1500 | i as u32, 1 << 30 | at | (bit + m.list) % 32, Model { list, ..*m }.run()[0] | (i as u32 + m.list) % 3, 0x7700_1234];
             // Il GSP non ha una fila; e solo certi motori dicono altro.
             w.truncate(if kind == 20 { 2 } else { 3 + i % 2 });
             let end = w.len() - 1;
@@ -1479,15 +1479,17 @@ impl Dev {
                 }
                 3 => 8,
                 _ => {
-                    assert!(v == !0 && self.on.is_none() && reg(self, 0x98) >> 20 == 0, "la coda è ancora di chi legge i comandi");
+                    let gone = self.on.is_none() && reg(self, 0x98) >> 20 == 0 && self.regs[&(reader + 0x15c)] >> 13 & 7 == 0;
+                    assert!(v == !0 && gone, "la coda è ancora di chi legge i comandi");
                     0
                 }
             },
             _ => panic!("scritto {at:#x}"),
         };
         self.regs.insert(at, new);
+        // Una fila vuota la prende con comodo.
         if matches!(at.wrapping_sub(run), 0x88 | 0x94) && self.hears("fila") {
-            self.after(FIFO, 30, move |d| {
+            self.after(FIFO, if reg(self, 0x88) == 0 { 50_000 } else { 30 }, move |d| {
                 if reg(d, 0x94) & 1 == 0 && reg(d, 0x8c) >> 15 & 1 == 1 {
                     if reg(d, 0x88) == 2 {
                         d.board();
@@ -1505,12 +1507,18 @@ impl Dev {
         if self.regs[&(run + 0x98)] >> 20 == 0 || !self.running.is_empty() {
             return;
         }
-        self.post(self.posted.len());
         if let Some((_, who)) = self.on.take() {
+            self.post(self.posted.len());
             (0..128).for_each(|i| self.poke((who / 4) as usize + i, 0x5555_5555));
+            self.blur();
+            // Lo dice in due posti, in un ordine qualunque.
+            if self.dice.next() % 2 == 0 {
+                self.regs.insert(reader + 0x15c, 0x11);
+                return;
+            }
+            self.after(0, 20, move |d| _ = d.regs.insert(reader + 0x15c, 0x11));
         }
-        self.blur();
-        self.regs.extend([(run + 0x98, 0), (reader + 0x15c, 0x11)]);
+        self.regs.insert(run + 0x98, 0);
     }
 
     // I piccoli processori.
@@ -2304,6 +2312,7 @@ impl Dev {
         let head = [(0x10, 0), (0x14, 0), (0x18, 0), (0x1c, 1), (0x20, 0), (0x28, 0), (0x2c, 0), (0xf4, 0), (0xf8, 0)];
         assert!(head.iter().all(|(i, v)| self.own(at + i, 1) == [*v]));
         (self.on, self.top, self.door, self.ring) = (Some((top, who)), top, door, ring);
+        self.regs.extend(last.then_some((self.m.run()[2] + 0x15c, 1 << 13)));
         (self.get, self.put, self.batch, self.early, self.class) = (0, 0, None, false, 0);
         self.state.clear();
     }
@@ -2317,6 +2326,8 @@ impl Dev {
         if last {
             let [run, chan, ..] = self.m.run();
             assert!(self.regs[&(run + 0x94)] & 1 == 1 && self.regs[&chan] == 8 && self.regs[&(run + 0x98)] >> 20 > 0, "spenta mentre lavora");
+            assert!(self.running.iter().any(|l| l.stuck), "spenta senza aspettare chi sta finendo");
+            self.since.insert(chan, self.now);
         } else {
             assert!(self.regs[&0x2630] >> self.m.list & 1 == 1 && self.regs[&0x80_0004] & 1 == 0, "spenta mentre lavora");
         }
@@ -2386,9 +2397,11 @@ impl Dev {
                 self.glance(top);
             }
         }
-        // Chi legge i comandi di un'Ampere, se gli si è detto di lasciare la coda, non ne prende altri.
-        let leaves = self.m.last() && self.regs[&(self.m.run()[0] + 0x98)] >> 20 > 0;
-        if leaves && self.dice.next() % 8 == 0 {
+        // Chi legge i comandi di un'Ampere, se gli si è detto di lasciare la coda, non ne prende altri. Se il motore
+        // era fermo, se ne accorge un po' dopo che è stato spento.
+        let [run, chan, ..] = self.m.run();
+        let leaves = self.m.last() && self.regs[&(run + 0x98)] >> 20 > 0;
+        if leaves && self.dice.next() % 8 == 0 && self.since.get(&chan).is_none_or(|t| self.now >= t + 5000) {
             self.quit();
         }
         for k in 0..if self.on.is_some() { 6 } else { 0 } {
@@ -2889,6 +2902,7 @@ fn non_si_accende() {
     no(f.clone(), Some(Card { firmware: &|n| shipped(n).map(|b| if n.contains("asb") { &b[..0x900] } else { b }), ..f.card() }), "firmware mancante o rovinato: acr/ucode_asb");
     no(new(8, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
     // Lo stesso per un'Ampere.
+    no(new(13, |d| d.regs.values_mut().filter(|v| **v >> 16 == 0x8d00).for_each(|v| *v ^= 3 << 24)), None, "manca un pezzo che serve");
     no(new(13, |d| d.awake = u64::MAX), None, "non ha finito di accendersi");
     no(new(13, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
     let f = new(13, |_| {});
