@@ -45,6 +45,8 @@ haiku-password = { path = "../password" }
 haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
+# Cuore di Griglia: fogli, formule, xlsx/ods/csv.
+haiku-griglia = { path = "../apps/grigliacore" }
 # Terminale: tar e sha256sum.
 haiku-debpkg = { path = "../debpkg" }
 # I programmi di installazione di Windows (src/exe.rs).

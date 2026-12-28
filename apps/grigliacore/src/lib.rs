@@ -99,11 +99,21 @@ pub struct Style {
     pub fill: u32,
 }
 
+/// Una frase di un commento: chi, quando (minuti dal 1/1/2026) e che cosa.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Voce {
+    pub chi: String,
+    pub quando: u32,
+    pub testo: String,
+}
+
 #[derive(Clone, Default)]
 pub struct Cell {
     /// Come scritto: testo, numero col punto o formula «=…» in inglese.
     pub input: Box<str>,
     pub style: Style,
+    /// Il commento sta con la cella: la segue ordinando, tagliando e inserendo righe.
+    pub note: Option<Rc<Vec<Voce>>>,
     expr: Option<Rc<formula::Expr>>,
 }
 
@@ -174,7 +184,7 @@ impl Book {
     fn make(input: &str, style: Style) -> Option<Cell> {
         if input.is_empty() && style == Style::default() { return None; }
         let expr = input.strip_prefix('=').filter(|f| !f.is_empty() && style.fmt.kind != Kind::Text).map(|f| Rc::new(formula::parse(f)));
-        Some(Cell { input: input.into(), style, expr })
+        Some(Cell { input: input.into(), style, note: None, expr })
     }
 
     fn swap(&mut self, op: Op) -> Op {
@@ -210,7 +220,37 @@ impl Book {
     pub fn put(&mut self, s: usize, r: u32, c: u16, input: &str, style: Style) {
         if s >= self.sheets.len() || r >= MAXR || c >= MAXC || input.len() > CELL_MAX { return; }
         if self.input(s, r, c) == input && self.style(s, r, c) == style { return; }
-        self.apply(Op::Cell(s, (r, c), Self::make(input, style)));
+        let note = self.sheets[s].cells.get(&(r, c)).and_then(|c| c.note.clone());
+        let mut new = Self::make(input, style);
+        if note.is_some() { new.get_or_insert_with(Cell::default).note = note; }
+        self.apply(Op::Cell(s, (r, c), new));
+    }
+
+    pub fn cell(&self, s: usize, r: u32, c: u16) -> Option<&Cell> {
+        self.sheets.get(s)?.cells.get(&(r, c))
+    }
+
+    /// Mette una cella intera, col suo commento (spostare, tagliare, ordinare).
+    pub fn place(&mut self, s: usize, r: u32, c: u16, cell: Option<Cell>) {
+        if s >= self.sheets.len() || r >= MAXR || c >= MAXC || cell.is_none() && self.cell(s, r, c).is_none() { return; }
+        self.apply(Op::Cell(s, (r, c), cell));
+    }
+
+    pub fn note(&self, s: usize, r: u32, c: u16) -> &[Voce] {
+        self.cell(s, r, c).and_then(|c| c.note.as_deref()).map_or(&[], |v| v)
+    }
+
+    pub fn set_note(&mut self, s: usize, r: u32, c: u16, voci: Vec<Voce>) {
+        if self.note(s, r, c) == voci { return; }
+        let mut cell = self.cell(s, r, c).cloned().unwrap_or_default();
+        cell.note = (!voci.is_empty()).then(|| Rc::new(voci));
+        let empty = cell.input.is_empty() && cell.style == Style::default() && cell.note.is_none();
+        self.place(s, r, c, (!empty).then_some(cell));
+    }
+
+    /// Le celle commentate di un foglio, in ordine.
+    pub fn notes(&self, s: usize) -> impl Iterator<Item = ((u32, u16), &[Voce])> {
+        self.sheets[s].cells.iter().filter_map(|(k, c)| Some((*k, c.note.as_deref()?.as_slice())))
     }
 
     /// Come `put` su un foglio appena letto da un file: niente Annulla.
@@ -282,6 +322,14 @@ impl Book {
         if self.undo.len() > UNDO_MAX { self.undo.remove(0); }
         self.redo.clear();
         true
+    }
+
+    /// Disfa il gesto non ancora chiuso.
+    pub fn rollback(&mut self) {
+        for o in core::mem::take(&mut self.step).into_iter().rev() {
+            self.swap(o);
+        }
+        self.changed();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -426,6 +474,13 @@ impl Book {
         true
     }
 
+    /// La cella spostata di (dr, dc), coi riferimenti relativi che la seguono.
+    pub fn moved(cell: &Cell, dr: i64, dc: i64) -> Cell {
+        let mut new = Self::make(&formula::shift(&cell.input, dr, dc), cell.style).unwrap_or_default();
+        new.note = cell.note.clone();
+        new
+    }
+
     /// Ordina le righe `r0..=r1` delle colonne `c0..=c1` sulla colonna `key`: numeri, testo, poi vuote.
     pub fn sort(&mut self, s: usize, (r0, c0, r1, c1): (u32, u16, u32, u16), key: u16, desc: bool) {
         let used = self.sheets[s].used();
@@ -450,9 +505,8 @@ impl Book {
             let to = r0 + i as u32;
             if row.1 == to { continue; }
             for c in c0..=c1 {
-                let cell = old[(row.1 - r0) as usize][(c - c0) as usize].clone().unwrap_or_default();
-                let input = formula::shift(&cell.input, to as i64 - row.1 as i64, 0);
-                self.put(s, to, c, &input, cell.style);
+                let new = old[(row.1 - r0) as usize][(c - c0) as usize].as_ref().map(|cell| Self::moved(cell, to as i64 - row.1 as i64, 0));
+                self.place(s, to, c, new);
             }
         }
         self.commit();
