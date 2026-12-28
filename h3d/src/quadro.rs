@@ -1,7 +1,7 @@
 //! Dai disegni ai lanci. Un [`Registro`] raccoglie i disegni e li divide in tratti; [`Motore`] ha le memorie di lavoro e i programmi
 //! uguali per tutti, e manda i lanci a una scheda. Un registro non sa niente della scheda: si può mandare più volte.
 use crate::miscela::Uscita;
-use crate::programmi::{self as pr, Fase, Fila, Forma, Modo, Stampo};
+use crate::programmi::{self as pr, Fase, Fila, Forma, Linea, Modo, Stampo, Tipo};
 use alloc::{vec, vec::Vec};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Mem, Pipe, Point, Span, Work};
 use haiku_gpu::typed::Shader;
@@ -27,10 +27,10 @@ pub struct Scritto {
 }
 impl Scritto {
     pub fn nuovo(app: &dyn Fase, uscite: &[Uscita], modo: Modo) -> Scritto {
-        let ordine = uscite.iter().any(|u| u.miscela.is_some()) || app.scarta() || app.tardi() || modo.alfa || modo.esclusi != 0;
+        let ordine = uscite.iter().any(|u| u.miscela.is_some()) || app.scarta() || app.tardi() || modo.alfa || modo.esclusi != 0 || modo.linea.misurata() || modo.interi() && modo.lisci > 0;
         let maschere = uscite.iter().rev().fold(0, |m, u| m << 4 | u.maschera as u32 & 15);
         let colori = if ordine { Some(pr::mescola(app, uscite, modo)) } else { (maschere != 0).then(|| pr::colori(app, uscite, modo)) };
-        Scritto { vertici: pr::vertici(app, modo.forma), colori, tratti: Tratti { valori: app.valori(), uscite: uscite.len(), maschere, ordine, modo, scrive: app.scrive() } }
+        Scritto { vertici: pr::vertici(app, modo), colori, tratti: Tratti { valori: app.valori(), uscite: uscite.len(), maschere, ordine, modo, scrive: app.scrive() } }
     }
     /// Colora in ordine: guarda lo stampo e conta i pixel da sé, e ne vuole una versione che lo sappia fare.
     pub fn ordine(&self) -> bool {
@@ -95,9 +95,9 @@ pub struct Disegno {
     pub prima_istanza: u32,
     /// Il primo vertice, o quanto si somma a ogni indice.
     pub vertice: i32,
-    /// Da che byte cominciano gli indici, e di quanti byte sono: 1, 2 o 4. Una striscia può ripartire da capo, dopo un indice con tutti
-    /// i bit accesi.
-    pub indici: Option<(u32, u32)>,
+    /// Da che byte cominciano gli indici, di quanti byte sono (1, 2 o 4), e quanti ce ne sono: chi va oltre trova zero. Una striscia può
+    /// ripartire da capo, dopo un indice con tutti i bit accesi.
+    pub indici: Option<[u32; 3]>,
     pub riparte: bool,
     /// Da che parola della memoria dell'app cominciano le costanti.
     pub costanti: u32,
@@ -114,8 +114,11 @@ pub struct Disegno {
     pub scrive: bool,
     /// Di quanto si sposta la profondità di un triangolo: in passi dell'immagine, per quanto è inclinato, e al più quanto (0 = quanto vuole).
     pub spinta: [f32; 3],
-    /// Chi è fuori dai limiti della profondità ci si ferma, invece di sparire.
+    /// La profondità si ferma ai suoi limiti. E chi ne esce non si taglia.
     pub ferma: bool,
+    pub intera: bool,
+    /// Il tratteggio di una linea, per i programmi che lo fanno: sedici bit, e nei 16 alti quanti pixel dura ognuno.
+    pub tratti: u32,
     /// Lo stampo di chi si vede davanti e di chi si vede da dietro.
     pub stampo: Option<[Stampo; 2]>,
     /// Il colore fisso delle mescolanze.
@@ -142,7 +145,8 @@ const ZONE: usize = 6;
 enum Quale {
     Riparte,
     Riprese,
-    Prepara { sottili: bool, lisci: bool },
+    Prepara { sottili: Option<Linea>, lisci: bool },
+    Strada { gradini: bool },
     Vede(Modo),
     Suo(Pipe),
 }
@@ -152,6 +156,7 @@ impl Quale {
             Quale::Riparte => pr::riparte(),
             Quale::Riprese => pr::riprese(),
             Quale::Prepara { sottili, lisci } => pr::triangoli(sottili, lisci),
+            Quale::Strada { gradini } => pr::strada(gradini),
             Quale::Vede(m) => pr::visibile(m),
             Quale::Suo(_) => return None,
         })
@@ -185,6 +190,8 @@ struct Pezzo {
     angoli: u32,
     triangoli: u32,
     prepara: Quale,
+    /// Una striscia a tratti: quante linee ha un'istanza, e dove si lascia la strada fatta al pezzo dopo.
+    strada: Option<[u32; 2]>,
 }
 /// I disegni di un tratto ancora aperto.
 #[derive(Default)]
@@ -210,7 +217,7 @@ pub struct Registro {
     tratto: Tratto,
     conta: Option<u32>,
     /// Le strisce che ripartono, da guardare prima dei vertici: i parametri di [`pr::riparte`], e dall'ultimo quelli di [`pr::riprese`].
-    riprese: Vec<[u32; 6]>,
+    riprese: Vec<[u32; 7]>,
 }
 
 impl Registro {
@@ -240,13 +247,16 @@ impl Registro {
             _ => 2,
         };
         let mut riprese = !0;
-        if let (Some((da, larghi)), true) = (d.indici, d.riparte && d.fila.lega() && tutte > 0) {
+        if let (Some([da, larghi, quanti]), true) = (d.indici, d.riparte && d.fila.lega() && tutte > 0) {
             let (servono, segni) = (forma as u32 - 1, &mut self.parole[Zona::Riprese as usize - 1]);
             let (indici, gruppi) = (d.figure + servono, (d.figure + servono).div_ceil(64));
             riprese = *segni;
             *segni += gruppi * 4;
-            self.riprese.push([da, larghi, indici, riprese, gruppi, servono]);
+            self.riprese.push([da, larghi, quanti, indici, riprese, gruppi, servono]);
         }
+        // Le linee di una striscia a tratti continuano il tratteggio di quella prima, anche se si disegna un pezzo per volta.
+        let strada = (p.tratti.modo.linea.tratti && d.fila == Fila::Spezzata).then_some([d.figure, self.parole[Zona::Riprese as usize - 1]]);
+        self.parole[Zona::Riprese as usize - 1] += strada.is_some() as u32;
         while fatte < tutte {
             let t = &self.tratto;
             // Dove si colora solo chi si vede alla fine, tutti devono scrivere gli stessi valori: gli altri resterebbero di chi c'era prima.
@@ -263,12 +273,12 @@ impl Registro {
             let salta = fatte / d.figure as u64;
             let da = (fatte - salta * d.figure as u64) as u32;
             let quante = (tutte - fatte).min(posto as u64).min((u32::MAX / 3 - da) as u64) as u32;
-            self.aggiungi(p, d, [d.prima_istanza + salta as u32, da, quante, triangoli, riprese]);
+            self.aggiungi(p, d, [d.prima_istanza + salta as u32, da, quante, triangoli, riprese], strada);
             fatte += quante as u64;
         }
     }
 
-    fn aggiungi(&mut self, p: &Programma, d: &Disegno, [istanza, da, quante, triangoli, riprese]: [u32; 5]) {
+    fn aggiungi(&mut self, p: &Programma, d: &Disegno, [istanza, da, quante, triangoli, riprese]: [u32; 5], strada: Option<[u32; 2]>) {
         let (t, passo, forma) = (&mut self.tratto, 4 + p.tratti.valori, p.tratti.modo.forma);
         let (angoli, triangoli, sottile) = (quante * forma as u32, quante * triangoli, triangoli > 1);
         let numero = t.programmi.iter().position(|c| *c == p.colori).unwrap_or(t.programmi.len());
@@ -284,6 +294,9 @@ impl Registro {
         metti(pr::TRIANGOLI, &[triangoli, passo, t.angoli, t.triangoli]);
         let tira = if forma == Forma::Linee || forma == Forma::Triangoli && d.riempi == Forma::Linee { pr::TIRA } else { 0 };
         metti(pr::VERTICI, &[angoli, forma as u32 | tira, d.largo.to_bits(), riprese]);
+        let segni = &mut self.parole[Zona::Riprese as usize - 1];
+        metti(pr::TRATTI, &[d.tratti, strada.map_or(!0, |_| *segni)]);
+        *segni += strada.map_or(0, |_| quante);
         let ([x, y, w, h], [a, b]) = (d.vista, d.limiti);
         metti(pr::VISTA, &[w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits));
         // Fin dove arrivano i blocchi della tela si può colorare: lì il bordo non si guarda pixel per pixel, se nessuno se ne accorge.
@@ -305,20 +318,22 @@ impl Registro {
         let passa = if self.tela.fondo.is_some() { d.passa << pr::PASSA | if d.scrive { pr::SCRIVE } else { 0 } } else { 7 << pr::PASSA };
         let ([passi, inclinato, tetto], se) = (d.spinta, |c: bool, segno: u32| if c { segno } else { 0 });
         let stampo = d.stampo.filter(|_| self.tela.stampo.is_some());
-        let altro = se(stampo.is_some(), pr::STAMPA) | se(d.ferma, pr::FERMA) | se(forma == Forma::Triangoli && [passi, inclinato] != [0.0; 2], pr::SPINGE);
+        let altro = se(stampo.is_some(), pr::STAMPA) | se(d.ferma, pr::FERMA) | se(d.intera, pr::INTERA) | se(forma == Forma::Triangoli && [passi, inclinato] != [0.0; 2], pr::SPINGE);
         metti(pr::FACCE, &[d.facce, (dove as u32 - primo) / pr::DISEGNO | passa | taglio | altro, (numero as u32 + 1) << 16, d.costanti]);
         metti(pr::STAMPI, stampo.map(|s| s.map(|s| s.parole())).unwrap_or_default().as_flattened());
         // In un'immagine a 16 bit i passi sono tutti uguali, nei float dipende da quanto si è lontani.
         let passi = if self.tela.sedici { [passi / 65536.0, 0.0] } else { [0.0, passi] };
         let (meno, piu) = (if tetto < 0.0 { tetto } else { f32::NEG_INFINITY }, if tetto > 0.0 { tetto } else { f32::INFINITY });
         metti(pr::SPINTA, &[passi[0], passi[1], inclinato, meno, piu].map(f32::to_bits));
-        let (indici, larghi) = d.indici.unwrap_or((0, 0));
+        let [indici, larghi, quanti] = d.indici.unwrap_or_default();
         metti(pr::ISTANZA, &[d.figure * forma as u32, istanza, d.vertice as u32, indici, larghi, da * forma as u32, d.fila as u32, d.numero]);
+        metti(pr::QUANTI, &[quanti]);
         debug_assert!(!p.tratti.ordine || p.tratti.modo.stampo >= stampo.is_some() && p.tratti.modo.conta == self.conta.is_some());
         debug_assert_eq!(p.tratti.modo.lisci, self.tela.lisci);
         let t = &mut self.tratto;
         t.stampo |= stampo.is_some();
-        t.pezzi.push(Pezzo { vertici: p.vertici, dove: dove as u32, angoli, triangoli, prepara: Quale::Prepara { sottili: sottile, lisci: self.tela.lisci > 0 } });
+        let prepara = Quale::Prepara { sottili: sottile.then_some(p.tratti.modo.linea), lisci: self.tela.lisci > 0 };
+        t.pezzi.push(Pezzo { vertici: p.vertici, dove: dove as u32, angoli, triangoli, prepara, strada });
         t.triangoli += triangoli;
         t.angoli += angoli * passo;
         debug_assert!(p.tratti.uscite <= self.tela.colori.len());
@@ -339,9 +354,9 @@ impl Registro {
 
         let riprese = core::mem::take(&mut self.riprese);
         if !riprese.is_empty() {
-            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riparte, params: r[..4].to_vec(), zone: &[App, Riprese], fili: r[2] }));
+            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riparte, params: r[..5].to_vec(), zone: &[App, Riprese], fili: r[3] }));
             self.passi.push(Passo::Aspetta);
-            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riprese, params: r[3..].to_vec(), zone: &[Riprese], fili: 1 }));
+            self.passi.extend(riprese.iter().map(|r| Passo::Lancia { quale: Quale::Riprese, params: r[4..].to_vec(), zone: &[Riprese], fili: 1 }));
             self.passi.push(Passo::Aspetta);
         }
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
@@ -350,8 +365,16 @@ impl Registro {
         }
         self.passi.extend([Passo::Azzera(maschere), Passo::Aspetta]);
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
+        for (p, suoi) in t.pezzi.iter().filter_map(|p| Some((p, p.strada?))) {
+            let gradini = matches!(p.prepara, Quale::Prepara { sottili: Some(Linea { tipo: Tipo::Gradini, .. }), .. });
+            lancia(Quale::Strada { gradini }, vec![p.dove, suoi[0], suoi[1]], &[Disegni, Angoli, Riprese], 1);
+        }
+        if t.pezzi.iter().any(|p| p.strada.is_some()) {
+            self.passi.push(Passo::Aspetta);
+        }
+        let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
         for p in &t.pezzi {
-            lancia(p.prepara, vec![p.dove, riga, passo], &[Disegni, Angoli, Pronti, Maschere], p.triangoli);
+            lancia(p.prepara, vec![p.dove, riga, passo], &[Disegni, Angoli, Pronti, Maschere, Riprese], p.triangoli);
         }
         self.passi.push(Passo::Aspetta);
         let [m, s] = pr::inverso(largo);
@@ -359,8 +382,8 @@ impl Registro {
         let mut params = vec![largo, m, s, riga, passo, fondo];
         if !t.ordine {
             let modo = Modo { stampo: t.stampo, sedici: self.tela.sedici, conta: self.conta.is_some(), lisci: self.tela.lisci, ..Modo::default() };
-            let params = [&params[..], &[stampo, conta, pixel]].concat();
-            self.passi.push(Passo::Lancia { quale: Quale::Vede(modo), params, zone: &[Pronti, Maschere, Chi, App], fili: pixel });
+            let params = [&params[..], &[stampo, conta, pixel, t.pezzi[0].dove]].concat();
+            self.passi.push(Passo::Lancia { quale: Quale::Vede(modo), params, zone: &[Pronti, Maschere, Chi, App, Disegni], fili: pixel });
             self.passi.push(Passo::Aspetta);
         }
         params.insert(3, 0);

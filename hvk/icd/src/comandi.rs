@@ -2,7 +2,7 @@
 use crate::coda::{Domande, Evento};
 use crate::disegni::{Grafica, Stato, FILE};
 use crate::istanza::Dispositivo;
-use crate::legami::{Disposizione, Gruppo};
+use crate::legami::{Disposizione, Gruppo, Strato};
 use crate::memoria::Buffer;
 use crate::passate::Corso;
 use crate::programmi::Pipeline;
@@ -37,12 +37,14 @@ pub enum Passo {
 struct Legato {
     pipeline: *const Pipeline,
     gruppi: [u32; GRUPPI as usize],
+    /// Com'è fatto un gruppo nato dai comandi.
+    spinti: [*const Strato; GRUPPI as usize],
     mobili: [u32; MOBILI as usize],
     /// La tavola già scritta e la versione del programma già scelta, se niente è cambiato.
     tavola: Option<u32>,
     versione: *const c_void,
 }
-const LEGATO: Legato = Legato { pipeline: std::ptr::null(), gruppi: [0; GRUPPI as usize], mobili: [0; MOBILI as usize], tavola: None, versione: std::ptr::null() };
+const LEGATO: Legato = Legato { pipeline: std::ptr::null(), gruppi: [0; GRUPPI as usize], spinti: [std::ptr::null(); GRUPPI as usize], mobili: [0; MOBILI as usize], tavola: None, versione: std::ptr::null() };
 
 #[repr(C)]
 pub struct Comandi {
@@ -56,9 +58,9 @@ pub struct Comandi {
     legato: [Legato; 2],
     costanti: [u32; COSTANTI as usize / 4],
     pub stato: Stato,
-    /// Dove stanno i vertici (da che byte, quanti) e gli indici (da che byte, di quanti byte), e su che cosa si sta disegnando.
+    /// Dove stanno i vertici (da che byte, quanti) e gli indici (da che byte, di quanti byte, quanti), e su che cosa si sta disegnando.
     file: Vec<[u32; 2]>,
-    pub indici: (u32, u32),
+    pub indici: [u32; 3],
     pub corso: Option<Corso>,
     /// Dove si contano i pixel dei prossimi disegni, e le risposte che saranno pronte quando finiscono quelli di adesso.
     pub conta: Option<u32>,
@@ -98,7 +100,7 @@ pub unsafe extern "system" fn vkAllocateCommandBuffers(d: VkDevice, i: *const Vk
             costanti: [0; COSTANTI as usize / 4],
             stato: Stato::default(),
             file: Vec::new(),
-            indici: (0, 4),
+            indici: [0, 4, 0],
             corso: None,
             conta: None,
             pronte: Vec::new(),
@@ -211,6 +213,17 @@ impl Comandi {
         // SAFETY: l'ha messa qui la stessa funzione; vive quanto la pipeline.
         unsafe { (l.versione as *const T).as_ref() }
     }
+    /// Dove sta il gruppo `k`, se è nato dai comandi ed è fatto così.
+    pub fn spinto(&self, quale: VkPipelineBindPoint, k: u32, strato: &Arc<Strato>) -> Option<u32> {
+        let l = self.legato.get(quale as usize)?;
+        (l.spinti[k as usize] == Arc::as_ptr(strato)).then_some(l.gruppi[k as usize])
+    }
+    pub fn lega(&mut self, quale: VkPipelineBindPoint, k: u32, da: u32, spinto: *const Strato) {
+        if let Some(l) = self.legato.get_mut(quale as usize) {
+            (l.gruppi[k as usize], l.spinti[k as usize]) = (da, spinto);
+            (l.tavola, l.versione) = (None, std::ptr::null());
+        }
+    }
     /// Da qui i pixel che passano si contano in quella parola.
     fn conta(&mut self, dove: Option<u32>) {
         (self.conta, self.legato[0].versione) = (dove, std::ptr::null());
@@ -249,13 +262,25 @@ pub unsafe extern "system" fn vkCmdBindDescriptorSets(c: VkCommandBuffer, quale:
     let mut mobili = fila(mobili, m).iter();
     for (k, &g) in (da as usize..).zip(fila(g, n)) {
         if g != 0 {
-            l.gruppi[k] = di::<Gruppo>(g).da;
+            (l.gruppi[k], l.spinti[k]) = (di::<Gruppo>(g).da, std::ptr::null());
         }
         for i in p.mobili[k]..p.mobili[k + 1] {
             l.mobili[i as usize] = mobili.next().copied().unwrap_or(0);
         }
     }
     (l.tavola, l.versione) = (None, std::ptr::null());
+}
+/// I calcoli, i disegni, o tutti e due: secondo i passi a cui serve ciò che si lega.
+pub fn ambiti(fasi: VkShaderStageFlags) -> impl Iterator<Item = VkPipelineBindPoint> {
+    let serve = [(VK_PIPELINE_BIND_POINT_GRAPHICS, VK_SHADER_STAGE_ALL_GRAPHICS), (VK_PIPELINE_BIND_POINT_COMPUTE, VK_SHADER_STAGE_COMPUTE_BIT)];
+    serve.into_iter().filter(move |s| fasi & s.1 != 0).map(|s| s.0)
+}
+pub unsafe extern "system" fn vkCmdBindDescriptorSets2KHR(c: VkCommandBuffer, i: *const VkBindDescriptorSetsInfoKHR) {
+    let i = &*i;
+    ambiti(i.stageFlags).for_each(|quale| vkCmdBindDescriptorSets(c, quale, i.layout, i.firstSet, i.descriptorSetCount, i.pDescriptorSets, i.dynamicOffsetCount, i.pDynamicOffsets));
+}
+pub unsafe extern "system" fn vkCmdPushConstants2KHR(c: VkCommandBuffer, i: *const VkPushConstantsInfoKHR) {
+    vkCmdPushConstants(c, (*i).layout, (*i).stageFlags, (*i).offset, (*i).size, (*i).pValues);
 }
 pub unsafe extern "system" fn vkCmdPushConstants(c: VkCommandBuffer, _: VkPipelineLayout, _: VkShaderStageFlags, da: u32, n: u32, p: *const c_void) {
     let c = comandi(c);

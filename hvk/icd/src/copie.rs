@@ -188,7 +188,12 @@ impl Comandi {
     /// Lo stesso, alla fine di una passata.
     pub fn unisci(&mut self, da: &Bersaglio, a: &Bersaglio, strati: u32, r: VkRect2D) {
         let lato = |b: &Bersaglio| Lato { blocchi: true, da: b.da, riga: b.lati[0], fetta: b.fetta, x: r.offset.x as u32, y: r.offset.y as u32 };
-        self.media(a.formato, da.campioni, lato(da), lato(a), [r.extent.width, r.extent.height, strati]);
+        let misure = [r.extent.width, r.extent.height, strati];
+        if a.aspetto == VK_IMAGE_ASPECT_COLOR_BIT {
+            self.media(a.formato, da.campioni, lato(da), lato(a), misure);
+        } else {
+            self.pezzo(&a.t, Lato { fetta: da.fetta * da.campioni, ..lato(da) }, lato(a), misure);
+        }
     }
     /// Le stesse quattro parole, da capo.
     fn tinta(&mut self, da: u64, n: u64, c: [u32; 4]) {
