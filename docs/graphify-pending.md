@@ -623,4 +623,6 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: PDF uguale alla pagina (apps/cartacore/src/pdf.rs), voce 810 «Esporta come PDF».
 - Chiavette NTFS/ext in `x86/kernel/src/usbvol.rs`; scrittura a pezzi in `fs/vol` e `fatfs/src/rw.rs`; `apps/disks/src/vols.rs`.
 - 2026-12-28 Carta: immagini nel testo (cartacore/src/figure.rs, U+F000+n; desk/src/apps/figure.rs per Word/ODT), nel PDF.
+- 2026-12-28 Carta: tabelle (cartacore/src/table.rs: riga = paragrafo con celle U+F100; desk/src/apps/tabelle.rs per Word/ODT), nel PDF.
 - `docs/servizio-file.md`: contratto del servizio dei file a pezzi (unico, sopra Kintsugi e `fs/vol`).
+- Foto (28/12): ingrandimento nel visore (rotella, doppio clic, + - 0, trascina); `apps/kit.rs::zona` (comando 15).

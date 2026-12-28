@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::{elenchi, figure, iso, note_office};
+use super::{elenchi, figure, iso, note_office, tabelle};
 use super::figure::parte;
 use crate::apps::files::{Filo, Files, Scelto};
 use haiku_cushion::screen::Pick;
@@ -46,7 +46,7 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     }
     .ok()?;
     z.truncate(n);
-    figure::scrivi(z, odt, &c.t.side.figure)
+    tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
 }
 
 /// Per ogni byte del testo quale commento, da 1 (0 = nessuno). L'a capo fra due parole dello stesso è suo.
@@ -104,7 +104,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
         return None;
     }
     let mut immagini = Vec::new();
-    let xml = figure::leggi(data, xml, odt, &mut immagini);
+    let xml = tabelle::leggi(figure::leggi(data, xml, odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
     let (d, cap) = (xml.len(), xml.len() + 1);

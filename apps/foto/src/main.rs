@@ -176,9 +176,16 @@ struct App {
     dito: Option<(u16, u16)>,
     /// Dalla pagina delle Raccolte: Indietro ci torna.
     da_racc: bool,
+    /// Visore: ingrandimento in centesimi (100 = intera) e spostamento dal centro; ora dell'ultimo
+    /// clic al centro (due vicini ingrandiscono) e la foto a cui tutto questo si riferisce.
+    z: u16,
+    pan: (i32, i32),
+    ora: u32,
+    clic_a: u32,
+    zfoto: u16,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: [0; MAX], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false };
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 96], qn: 0, fuoco: false, ns: 0, da: 0, send: false, faces: false, ask: 0, trashed: [0; MAX], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0, rac: [(0, 0, 0); 9], nrac: 0, ruota: 0, dito: None, da_racc: false, z: 100, pan: (0, 0), ora: 0, clic_a: 0, zfoto: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -468,7 +475,9 @@ impl App {
             let su = self.ruota > 0;
             self.ruota -= if su { 3 } else { -3 };
             if self.open {
-                self.sel = if su { self.sel.saturating_sub(1) } else { (self.sel + 1).min(self.shown.saturating_sub(1)) };
+                // Nel visore la rotella ingrandisce, come in Loupe.
+                let z = self.z as i32;
+                self.zoom_a(if su { z * 5 / 4 } else { z * 4 / 5 }, 0, 0);
             } else if self.cards() || self.view == RACC {
                 let last = if self.view == RACC { self.nrac } else { self.nalb }.saturating_sub(1);
                 self.sel = if su { self.sel.saturating_sub(cols()) } else { (self.sel + cols()).min(last) };
@@ -495,6 +504,29 @@ impl App {
                 }
             }
         }
+    }
+    /// La zona del visore e la foto intera dentro (larghezza e altezza).
+    fn visore(&self) -> (i32, i32, i32, i32) {
+        let side = if self.edit || self.info > 0 { LATO } else { 0 };
+        let (w, h) = (ww().saturating_sub(96 + side).max(1) as i32, wh().saturating_sub(TOP + 52).max(1) as i32);
+        let p = self.pic(self.sel);
+        let (mut a, mut b) = (p.wh.0.max(1) as i32, p.wh.1.max(1) as i32);
+        if p.ed[0] & 1 != 0 {
+            (a, b) = (b, a);
+        }
+        if a * h > b * w { (w, h, w, w * b / a) } else { (w, h, h * a / b, h) }
+    }
+    /// Ingrandisce tenendo fermo il punto a `(dx, dy)` dal centro, e non lascia uscire la foto.
+    fn zoom_a(&mut self, z: i32, dx: i32, dy: i32) {
+        let (z, old) = (z.clamp(100, 400), self.z as i32);
+        self.pan = (dx - (dx - self.pan.0) * z / old, dy - (dy - self.pan.1) * z / old);
+        self.z = z as u16;
+        self.sposta(0, 0);
+    }
+    fn sposta(&mut self, dx: i32, dy: i32) {
+        let (w, h, fw, fh) = self.visore();
+        let (mx, my) = ((fw * self.z as i32 / 100 - w).max(0) / 2, (fh * self.z as i32 / 100 - h).max(0) / 2);
+        self.pan = ((self.pan.0 + dx).clamp(-mx, mx), (self.pan.1 + dy).clamp(-my, my));
     }
     fn key(&mut self, k: u32) {
         let last = if self.cards() { self.nalb } else { self.shown }.saturating_sub(1);
@@ -575,6 +607,21 @@ impl App {
             (self.sel, self.dirty) = (sel.min(self.shown.saturating_sub(1)), true);
             self.open &= self.shown > 0;
             return;
+        }
+        if self.open && !self.edit && self.shown > 0 {
+            // Più, meno e 0; da ingrandita le frecce spostano.
+            let z = self.z as i32;
+            match k {
+                43 | 61 => return self.zoom_a(z * 5 / 4, 0, 0),
+                45 => return self.zoom_a(z * 4 / 5, 0, 0),
+                48 => return self.zoom_a(100, 0, 0),
+                K_LEFT if z > 100 => return self.sposta(80, 0),
+                K_RIGHT if z > 100 => return self.sposta(-80, 0),
+                K_UP if z > 100 => return self.sposta(0, 80),
+                K_DOWN if z > 100 => return self.sposta(0, -80),
+                27 if z > 100 => return self.zoom_a(100, 0, 0),
+                _ => {}
+            }
         }
         self.nn = 0;
         if self.slide > 0 {
@@ -761,7 +808,7 @@ impl App {
             }
             return;
         }
-        if tira && (self.dito.is_some() || self.cards() || y < self.grid0()) {
+        if tira && !self.open && (self.dito.is_some() || self.cards() || y < self.grid0()) {
             return;
         }
         if !tira {
@@ -769,6 +816,14 @@ impl App {
         }
         if self.open {
             let w = ww() - if self.edit || self.info > 0 { LATO } else { 0 };
+            if tira && self.z > 100 {
+                // Da ingrandita si trascina la foto.
+                if let Some((x0, y0)) = self.dito.filter(|d| d.0 != u16::MAX) {
+                    self.sposta(x as i32 - x0 as i32, y as i32 - y0 as i32);
+                    self.dito = Some((x, y));
+                }
+                return;
+            }
             if tira {
                 // Il dito: di lato cambia foto, in giù chiude. Uno scatto per tocco.
                 if let Some((x0, y0)) = self.dito.filter(|d| d.0 != u16::MAX) {
@@ -786,10 +841,17 @@ impl App {
                 return;
             }
             self.dito = Some((x, y));
-            if x < w / 5 {
+            if x < w / 5 && self.z == 100 {
                 self.sel = self.sel.saturating_sub(1);
-            } else if x > w - w / 5 {
+            } else if x > w - w / 5 && self.z == 100 {
                 self.sel = (self.sel + 1).min(self.shown - 1);
+            } else if self.ora.wrapping_sub(self.clic_a) < 500 {
+                // Due clic: ingrandisce lì, o torna intera.
+                let (dx, dy) = (x as i32 - w as i32 / 2, y as i32 - (TOP + 8) as i32 - self.visore().1 / 2);
+                self.zoom_a(if self.z > 100 { 100 } else { 250 }, dx, dy);
+                self.clic_a = 0;
+            } else {
+                self.clic_a = self.ora;
             }
             return;
         }
@@ -957,7 +1019,18 @@ fn paint(d: &mut Cmds, a: &App) {
         let p = a.pic(a.sel);
         let side = if a.edit || a.info > 0 { LATO } else { 0 };
         d.rect(0, TOP, ww(), wh() - TOP, 0, T_BUIO);
-        d.image_ed(48, TOP + 8, ww() - 96 - side, wh() - TOP - 52, p.h, 0, true, p.ed);
+        let (vw, vh, fw, fh) = a.visore();
+        if a.z <= 100 {
+            d.image_ed(48, TOP + 8, vw as u16, vh as u16, p.h, 0, true, p.ed);
+        } else {
+            // La foto più grande della zona, ritagliata a quella: la posizione può essere negativa.
+            let zona = [0, TOP, ww() - side, wh() - TOP - 44];
+            let (w, h) = (fw * a.z as i32 / 100, fh * a.z as i32 / 100);
+            let (x, y) = (48 + (vw - w) / 2 + a.pan.0, (TOP + 8) as i32 + (vh - h) / 2 + a.pan.1);
+            d.zona(zona);
+            d.image_ed(x as u16, y as u16, w as u16, h as u16, p.h, 0, true, p.ed);
+            d.zona([0, 0, 0, zona[3]]);
+        }
         // Le frecce ai lati: indicano dove toccare.
         let y = TOP + (wh() - TOP - 44) / 2;
         for (x, seg, c) in [(8, 18, a.sel > 0), (ww() - side - 40, 23, a.sel + 1 < a.shown)] {
@@ -1269,10 +1342,19 @@ extern "C" fn _start() -> ! {
         };
         let was = a.edit;
         segui = k & (K_SYS | SYS_WHEEL) != K_SYS | SYS_WHEEL;
+        if a.open && k & CLICK != 0 {
+            call(&TIME, &mut out.reply);
+            a.ora = u32_at(&out.reply, 1);
+        }
         if k & CLICK != 0 {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16, k & K_SHIFT != 0, k & K_CTRL != 0);
         } else {
             a.key(k);
+        }
+        // Cambiata foto o chiuso il visore: torna intera.
+        let ora = if a.open && a.shown > 0 { a.pic(a.sel).h } else { 0 };
+        if ora != a.zfoto {
+            (a.zfoto, a.z, a.pan) = (ora, 100, (0, 0));
         }
         let op = core::mem::take(&mut a.ask);
         if op > 0 {
