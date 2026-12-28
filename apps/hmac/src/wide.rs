@@ -232,3 +232,68 @@ static mut UTF8: bool = false;
 pub struct Lconv { text: [*const u8; 10], num: [u8; 16] }
 const NO: *const u8 = c"".as_ptr().cast();
 static mut LCONV: Lconv = Lconv { text: [c".".as_ptr().cast(), NO, NO, NO, NO, NO, NO, NO, NO, NO], num: [127; 16] };
+
+/// Le codifiche che `iconv` sa: UTF-8, 16 e 32 (`true`: prima il byte alto), Latin-1, Windows 1252 e ASCII.
+#[derive(Clone, Copy, PartialEq)]
+enum Code { Eight, Sixteen(bool), Full(bool), One, Win, Plain }
+struct Turn { to: Code, from: Code, skip: bool, near: bool, head: bool }
+const WIN: [u16; 32] = [0x20AC, 0, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0, 0x17D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0, 0x17E, 0x178];
+fn code(n: &str) -> Option<Code> {
+    Some(match &*n.split("//").next()?.to_uppercase().replace(['-', '_', ' '], "") {
+        "UTF8" | "UTF8MAC" | "" | "CHAR" => Code::Eight, "UTF16" | "UTF16BE" | "UCS2" | "UCS2BE" | "UNICODEBIG" => Code::Sixteen(true), "UTF16LE" | "UCS2LE" | "UCS2INTERNAL" | "UNICODELITTLE" => Code::Sixteen(false),
+        "UTF32" | "UTF32BE" | "UCS4" | "UCS4BE" => Code::Full(true), "UTF32LE" | "UCS4LE" | "UCS4INTERNAL" | "WCHART" => Code::Full(false),
+        "ISO88591" | "LATIN1" | "L1" => Code::One, "CP1252" | "WINDOWS1252" | "MSANSI" => Code::Win, "ASCII" | "USASCII" | "ANSIX3.41968" | "646" => Code::Plain, _ => return None,
+    })
+}
+impl Code {
+    /// La prima lettera di `b` e quanti byte occupa; se no l'errore: 22 è a metà, 92 non è scritta giusta.
+    fn read(self, b: &[u8]) -> Result<(char, usize), i32> {
+        let n2 = |i: usize, hi: bool| b.get(i..i + 2).map(|c| if hi { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).ok_or(22);
+        match self {
+            Code::Eight => {
+                let n = match b[0] { 0..0x80 => 1, 0xC2..0xE0 => 2, 0xE0..0xF0 => 3, 0xF0..0xF5 => 4, _ => return Err(92) };
+                match core::str::from_utf8(&b[..n.min(b.len())]) { Ok(t) => t.chars().next().map(|c| (c, n)).ok_or(92), Err(e) => Err(if e.error_len().is_none() { 22 } else { 92 }) }
+            }
+            Code::Sixteen(h) => { let a = n2(0, h)?; if a & 0xF800 != 0xD800 { return char::from_u32(a as u32).map(|c| (c, 2)).ok_or(92); } char::decode_utf16([a, n2(2, h)?]).next().and_then(|c| c.ok()).map(|c| (c, 4)).ok_or(92) }
+            Code::Full(h) => { let c: [u8; 4] = b.get(..4).ok_or(22)?.try_into().map_err(|_| 22)?; char::from_u32(if h { u32::from_be_bytes(c) } else { u32::from_le_bytes(c) }).map(|c| (c, 4)).ok_or(92) }
+            Code::Win if (0x80..0xA0).contains(&b[0]) => match WIN[b[0] as usize - 0x80] { 0 => Err(92), c => Ok((char::from_u32(c as u32).unwrap_or(' '), 1)) },
+            Code::Plain if b[0] > 127 => Err(92),
+            _ => Ok((b[0] as char, 1)),
+        }
+    }
+    fn write(self, c: char, o: &mut [u8; 4]) -> Option<usize> {
+        let k = c as u32;
+        Some(match self {
+            Code::Eight => c.encode_utf8(o).len(),
+            Code::Sixteen(h) => { let mut t = [0; 2]; let n = c.encode_utf16(&mut t).len(); for i in 0..n { o[i * 2..i * 2 + 2].copy_from_slice(&if h { t[i].to_be_bytes() } else { t[i].to_le_bytes() }); } n * 2 }
+            Code::Full(h) => { *o = if h { k.to_be_bytes() } else { k.to_le_bytes() }; 4 }
+            Code::Win if (0x80..0xA0).contains(&k) || k > 255 => { o[0] = WIN.iter().position(|&w| w != 0 && w as u32 == k)? as u8 + 0x80; 1 }
+            _ => { if k > if self == Code::Plain { 127 } else { 255 } { return None; } o[0] = k as u8; 1 }
+        })
+    }
+}
+c! {
+    fn iconv_open(to: *const u8, from: *const u8) -> *mut Turn {
+        let (t, f) = (crate::text(to), crate::text(from));
+        let (Some(a), Some(b)) = (code(&t), code(&f)) else { fail(22); return usize::MAX as *mut Turn };
+        let head = matches!(t.to_uppercase().split("//").next(), Some("UTF-16" | "UTF16" | "UTF-32" | "UTF32"));
+        alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Turn { to: a, from: b, skip: t.contains("IGNORE"), near: t.contains("TRANSLIT"), head }))
+    }
+    fn iconv_close(t: *mut Turn) -> i32 { if !t.is_null() && t as usize != usize::MAX { drop(alloc::boxed::Box::from_raw(t)); } 0 }
+    fn iconv(t: *mut Turn, i: *mut *const u8, left: *mut usize, o: *mut *mut u8, room: *mut usize) -> isize {
+        if t as usize == usize::MAX || t.is_null() { return fail(9) as isize; }
+        let (t, mut odd) = (&mut *t, 0);
+        if i.is_null() || (*i).is_null() { return 0; }
+        let mut b = [0u8; 4];
+        let mut put = |b: &[u8]| { if b.len() > *room { return false; } core::ptr::copy_nonoverlapping(b.as_ptr(), *o, b.len()); *o = (*o).add(b.len()); *room -= b.len(); true };
+        // UTF-16 senza dire quale comincia col segno dell'ordine.
+        if t.head && *left > 0 { let n = t.to.write('\u{FEFF}', &mut b).unwrap_or(0); if !put(&b[..n]) { return fail(7) as isize; } t.head = false; }
+        while *left > 0 {
+            let (c, n) = match t.from.read(core::slice::from_raw_parts(*i, *left)) { Ok(c) => c, Err(92) if t.skip => { odd += 1; *i = (*i).add(1); *left -= 1; continue } Err(e) => return fail(e) as isize };
+            if let Some(m) = t.to.write(c, &mut b) { if !put(&b[..m]) { return fail(7) as isize; } } else if t.near { odd += 1; if !put(b"?") { return fail(7) as isize; } } else if !t.skip { return fail(92) as isize; }
+            *i = (*i).add(n);
+            *left -= n;
+        }
+        odd
+    }
+}

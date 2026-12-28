@@ -1,0 +1,42 @@
+# Gli effetti di sistema per gli altri programmi di musica (docs/audio.md §6): si costruiscono e si controllano
+# su Mac, Windows e Linux. Alzando effetti/VERSIONE esce la release «effetti-N».
+name: effetti
+on:
+  pull_request:
+    paths: ['effetti/**', '.github/workflows/effetti.yml']
+  push:
+    branches: [main]
+    paths: ['effetti/VERSIONE']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  pacchi:
+    strategy:
+      fail-fast: false
+      matrix:
+        su: [macos-15, windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.su }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --manifest-path effetti/Cargo.toml
+      - run: effetti/pacchi.sh
+      - run: effetti/prova.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: 'effetti-${{ runner.os }}', path: effetti/target/pacchi/* }
+  release:
+    if: ${{ github.event_name == 'push' && github.repository == 'Mecena-SRL/HaikuOS' }}
+    needs: pacchi
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: pacchi, merge-multiple: true }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=effetti-$(cat effetti/VERSIONE)
+          gh release create "$V" pacchi/* --latest=false --target "$GITHUB_SHA" --title "Gli effetti di Diapason per gli altri programmi ($V)" --notes "Quattordici effetti in Audio Unit (Logic, GarageBand), VST3 e CLAP: come si installano sta in docs/audio.md §6. Non sono firmati da Apple: la prima volta il Mac chiede conferma."

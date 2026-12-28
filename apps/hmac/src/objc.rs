@@ -548,6 +548,8 @@ unsafe extern "C" fn throw(o: Ref, r: *const unwind::Regs) -> ! {
 }
 climb! { objc_exception_throw "rsi" throw; }
 data! { OBJC_EHTYPE_id: Type = Type::object(c"id".as_ptr().cast(), null()); }
+static mut CATCHES: Type = Type::object(c"NSException".as_ptr().cast(), (&raw const notes::NSException.class).cast());
+export!("OBJC_EHTYPE_$_NSException" => &raw const CATCHES);
 
 // Quello che un programma porta con sé.
 /// Dopo aver messo in memoria un modulo: i nomi diventano selettori, le classi si trovano per nome, le aggiunte vanno al loro posto.
@@ -562,6 +564,8 @@ pub unsafe fn arrive(sections: &[(String, usize, usize)]) {
         let c = *p as *mut Class;
         let ro = &*(((*c).data & !7) as *const Ro);
         (*&raw mut CLASSES).entry(bytes(ro.name)).or_insert(c);
+        // I programmi vecchi nei nostri segni hanno l'indirizzo di `_objc_empty_vtable`.
+        ((*c).flags, (*(*c).isa).flags) = (0, 0);
     }
     for p in all("__objc_catlist").chain(all("__objc_catlist2")) {
         let k = &*(*p as *const Category);

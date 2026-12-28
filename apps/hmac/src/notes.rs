@@ -98,13 +98,15 @@ unsafe fn held_call(b: usize, a: Ref) -> Ref {
     unsafe extern "C" fn go(m: *const Mine) { two((*m).b, (*m).a, core::ptr::null_mut()); objc_release((*m).b); objc_release((*m).a); }
     block::own(go as *const () as usize, &[objc_retain(b), objc_retain(a)])
 }
-unsafe fn note(name: Ref, about: Ref, info: Ref) -> Ref { let o = new(&NSNotification); keep(o, 1, name); keep(o, 2, about); keep(o, 3, info); auto(o) }
+pub unsafe fn note(name: Ref, about: Ref, info: Ref) -> Ref { let o = new(&NSNotification); keep(o, 1, name); keep(o, 2, about); keep(o, 3, info); o }
+/// L'avviso si butta appena dato: chi avvisa mentre sta morendo non lo deve trovare più tardi col suo nome dentro.
+pub unsafe fn once(c: Ref, n: Ref) { post(c, n); objc_release(n) }
 /// Un avviso nostro.
-pub unsafe fn tell(name: &str, about: Ref, info: Ref) { if (*&raw const EARS).is_empty() { return; } post(center(), note(words(name), about, info)) }
+pub unsafe fn tell(name: &str, about: Ref, info: Ref) { if (*&raw const EARS).is_empty() { return; } once(center(), note(words(name), about, info)) }
 pub unsafe fn center() -> Ref { only(&raw mut CENTER, &NSNotificationCenter) }
 class! { NSNotification: NSObject, 3 dies die3;
-    + "notificationWithName:object:"(_c, n: Ref, o: Ref) -> Ref { note(n, o, 0) }
-    + "notificationWithName:object:userInfo:"(_c, n: Ref, o: Ref, i: Ref) -> Ref { note(n, o, i) }
+    + "notificationWithName:object:"(_c, n: Ref, o: Ref) -> Ref { auto(note(n, o, 0)) }
+    + "notificationWithName:object:userInfo:"(_c, n: Ref, o: Ref, i: Ref) -> Ref { auto(note(n, o, i)) }
     - "initWithName:object:userInfo:"(o, n: Ref, a: Ref, i: Ref) -> Ref { keep(o, 1, n); keep(o, 2, a); keep(o, 3, i); o }
     - "name"(o) -> Ref { field(o, 1) }
     - "object"(o) -> Ref { field(o, 2) }
@@ -118,14 +120,14 @@ class! { NSNotificationCenter: NSObject;
     - "removeObserver:"(o, w: Ref) { deaf(o, w, 0, 0) }
     - "removeObserver:name:object:"(o, w: Ref, n: Ref, a: Ref) { deaf(o, w, n, a) }
     - "postNotification:"(o, n: Ref) { post(o, n) }
-    - "postNotificationName:object:"(o, n: Ref, a: Ref) { post(o, note(n, a, 0)) }
-    - "postNotificationName:object:userInfo:"(o, n: Ref, a: Ref, i: Ref) { post(o, note(n, a, i)) }
+    - "postNotificationName:object:"(o, n: Ref, a: Ref) { once(o, note(n, a, 0)) }
+    - "postNotificationName:object:userInfo:"(o, n: Ref, a: Ref, i: Ref) { once(o, note(n, a, i)) }
 }
 // Gli avvisi fra programmi: qui ognuno è solo, e restano nel suo.
 class! { NSDistributedNotificationCenter: NSNotificationCenter;
     + "defaultCenter"(_c) -> Ref { only(&raw mut FAR, &NSDistributedNotificationCenter) }
     - "addObserver:selector:name:object:suspensionBehavior:"(o, w: Ref, s: Sel, n: Ref, a: Ref, _h: usize) { listen(o, w, To::Sel(w, s), n, a) }
-    - "postNotificationName:object:userInfo:deliverImmediately:"(o, n: Ref, a: Ref, i: Ref, _d: bool) { post(o, note(n, a, i)) }
+    - "postNotificationName:object:userInfo:deliverImmediately:"(o, n: Ref, a: Ref, i: Ref, _d: bool) { once(o, note(n, a, i)) }
     - "setSuspended:"(_o, _s: bool) {}
 }
 class! { NSNotificationQueue: NSObject;
@@ -141,7 +143,7 @@ c! {
     fn CFNotificationCenterAddObserver(c: Ref, w: usize, f: usize, n: Ref, a: Ref, _h: isize) { listen(c, w, To::Fn(f, w), n, a) }
     fn CFNotificationCenterRemoveObserver(c: Ref, w: usize, n: Ref, a: Ref) { deaf(c, w, n, a) }
     fn CFNotificationCenterRemoveEveryObserver(c: Ref, w: usize) { deaf(c, w, 0, 0) }
-    fn CFNotificationCenterPostNotification(c: Ref, n: Ref, a: Ref, i: Ref, _now: bool) { post(c, note(n, a, i)) }
+    fn CFNotificationCenterPostNotification(c: Ref, n: Ref, a: Ref, i: Ref, _now: bool) { once(c, note(n, a, i)) }
 }
 
 // Chi guarda i cambiamenti di un oggetto.
@@ -541,6 +543,25 @@ class! { NSAutoreleasePool: NSObject, 1;
 
 #[repr(C)] #[derive(Clone, Copy)] pub struct Version { major: isize, minor: isize, patch: isize }
 fn version() -> Version { let mut n = mach::VERSION.split('.').map(|p| p.parse().unwrap_or(0)); let mut n = || n.next().unwrap_or(0); Version { major: n(), minor: n(), patch: n() } }
+/// Un lavoro che avanza (`NSProgress`), coi lavori dentro di lui: ognuno vale i suoi `unità` di questo.
+struct Climb { total: i64, done: i64, stopped: bool, held: bool, inside: Vec<(Ref, i64)> }
+impl Default for Climb { fn default() -> Climb { Climb { total: 0, done: 0, stopped: false, held: false, inside: Vec::new() } } }
+unsafe fn climb<'a>(o: Ref) -> &'a mut Climb { state::<Climb>(o, 1) }
+unsafe fn part(o: Ref) -> f64 { let w = climb(o); if w.total <= 0 { return 0.0; } (w.done as f64 + w.inside.iter().map(|&(c, n)| n as f64 * part(c)).sum::<f64>()) / w.total as f64 }
+unsafe extern "C" fn gone_work(o: Ref) { for (c, _) in core::mem::take(&mut climb(o).inside) { CFRelease(c); } lose::<Climb>(o, 1); for i in 2..6 { keep(o, i, 0); } }
+class! { NSProgress: NSObject, 5 dies gone_work;
+    + "progressWithTotalUnitCount:"(_c, n: i64) -> Ref { let p = new(&NSProgress); climb(p).total = n; auto(p) } + "discreteProgressWithTotalUnitCount:"(_c, n: i64) -> Ref { send!(&NSProgress.class as *const _ as Ref, "progressWithTotalUnitCount:", n) }
+    + "progressWithTotalUnitCount:parent:pendingUnitCount:"(c, n: i64, up: Ref, of: i64) -> Ref { let p = send!(c, "progressWithTotalUnitCount:", n); if up != 0 { send!(up, "addChild:withPendingUnitCount:", p, of => ()); } p } + "currentProgress"(_c) -> Ref { 0 }
+    - "initWithParent:userInfo:"(o, _p: Ref, d: Ref) -> Ref { if d != 0 { let m = send!(d, "mutableCopy"); keep(o, 3, m); CFRelease(m); } o } - "addChild:withPendingUnitCount:"(o, c: Ref, n: i64) { CFRetain(c); climb(o).inside.push((c, n)); }
+    - "totalUnitCount"(o) -> i64 { climb(o).total } - "setTotalUnitCount:"(o, n: i64) { climb(o).total = n; } - "completedUnitCount"(o) -> i64 { climb(o).done } - "setCompletedUnitCount:"(o, n: i64) { moved(o, "fractionCompleted", false); climb(o).done = n; moved(o, "fractionCompleted", true); }
+    - "fractionCompleted"(o) -> f64 { part(o) } - "isFinished"(o) -> bool { let w = climb(o); w.total > 0 && part(o) >= 1.0 } - "isIndeterminate"(o) -> bool { let w = climb(o); w.total < 0 || w.done < 0 || w.total == 0 && w.done == 0 }
+    - "cancel"(o) { let w = climb(o); if !w.stopped { w.stopped = true; for &(c, _) in &w.inside { send!(c, "cancel" => ()); } let f = field(o, 5); if f != 0 { core::mem::transmute::<usize, extern "C" fn(Ref)>(*((f + 16) as *const usize))(f); } } } - "isCancelled"(o) -> bool { climb(o).stopped }
+    - "pause"(o) { climb(o).held = true; } - "resume"(o) { climb(o).held = false; } - "isPaused"(o) -> bool { climb(o).held } - "setCancellationHandler:"(o, f: Ref) { let f = block::_Block_copy(f as *mut _) as usize; keep(o, 5, f); CFRelease(f); }
+    - "kind"(o) -> Ref { field(o, 2) } - "setKind:"(o, k: Ref) { keep(o, 2, k) } - "localizedDescription"(o) -> Ref { field(o, 4) } - "setLocalizedDescription:"(o, t: Ref) { keep(o, 4, t) }
+    - "userInfo"(o) -> Ref { if field(o, 3) == 0 { let m = empty_map(); keep(o, 3, m); CFRelease(m); } field(o, 3) } - "setUserInfoObject:forKey:"(o, v: Ref, k: Ref) { let m = send!(o, "userInfo"); if v == 0 { send!(m, "removeObjectForKey:", k => ()) } else { send!(m, "setObject:forKey:", v, k => ()) } }
+    - "setCancellable:"(_o, _s: bool) {} - "setPausable:"(_o, _s: bool) {} - "isCancellable"(_o) -> bool { true } - "isPausable"(_o) -> bool { false }
+    - "publish"(_o) {} - "unpublish"(_o) {} - "becomeCurrentWithPendingUnitCount:"(_o, _n: i64) {} - "resignCurrent"(_o) {} - "setLocalizedAdditionalDescription:"(_o, _t: Ref) {} - "localizedAdditionalDescription"(_o) -> Ref { 0 }
+}
 class! { NSProcessInfo: NSObject, 1 dies die1;
     + "processInfo"(_c) -> Ref { static mut P: Ref = 0; only(&raw mut P, &NSProcessInfo) }
     - "arguments"(_o) -> Ref { let (n, v) = (*dyld::_NSGetArgc(), *dyld::_NSGetArgv()); auto(listed((0..n as usize).map(|i| cf::new(&text(*v.add(i)))).collect())) }

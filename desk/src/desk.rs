@@ -1476,7 +1476,7 @@ impl Desk {
             return;
         }
         // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
-        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f) } else { Some(f) };
+        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f, false) } else { Some(f) };
         if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
             let k = self.app_per(f);
             self.open(k, Some(f));
@@ -1484,9 +1484,10 @@ impl Desk {
     }
 
     /// Estrae l'archivio `f` accanto a sé (Ctrl+Z lo toglie); se non si legge lo dice.
-    fn estrai(&mut self, f: Id) -> Option<Id> {
+    fn estrai(&mut self, f: Id, a_pezzi: bool) -> Option<Id> {
         let now = self.now_min();
-        let n = crate::archivi::estrai(&mut self.fs, f, now);
+        let fai = if a_pezzi { crate::archivi::estrai_a_pezzi } else { crate::archivi::estrai };
+        let n = fai(&mut self.fs, f, now);
         match n {
             Some(n) => self.segna(Passo::Nuovo(n), "Estrai qui"),
             None => self.notify(AppKind::Files, "Archivio illeggibile", &self.fs.node(f).name.clone()),
@@ -1619,7 +1620,7 @@ impl Desk {
                     self.desk_sel = Some(n);
                 }
             }
-            ESTRAI => self.desk_sel = self.estrai(f).or(self.desk_sel),
+            ESTRAI => self.desk_sel = self.estrai(f, true).or(self.desk_sel),
             PROPRIETA | 918 => self.proprieta(f, id == 918),
             _ => self.file_clip = (alloc::vec![f], id == 919),
         }

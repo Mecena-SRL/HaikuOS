@@ -260,6 +260,7 @@ c! {
     fn pthread_attr_setscope(_a: usize, _s: i32) -> i32 { 0 }
     fn pthread_attr_setinheritsched(_a: usize, _s: i32) -> i32 { 0 }
     fn pthread_attr_setschedpolicy(_a: usize, _s: i32) -> i32 { 0 }
+    fn pthread_attr_getschedpolicy(_a: usize, s: *mut i32) -> i32 { *s = 1; 0 }
     fn pthread_attr_setschedparam(_a: usize, _s: usize) -> i32 { 0 }
     fn pthread_attr_set_qos_class_np(_a: usize, _q: u32, _p: i32) -> i32 { 0 }
 

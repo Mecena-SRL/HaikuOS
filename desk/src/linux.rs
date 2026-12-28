@@ -192,7 +192,10 @@ impl Root {
                     n.size = b.len() as u64;
                     n.kind = match &n.kind {
                         Kind::Rich(_) => String::from_utf8(b).map_or_else(|e| Kind::Office(e.into_bytes()), Kind::Rich),
-                        _ => crate::apps::sh::kind_for(&n.name, b),
+                        _ => match crate::apps::sh::kind_for(&n.name, b) {
+                            Kind::Office(b) => crate::suono::riconosci(&n.name, b),
+                            k => k,
+                        },
                     };
                 }
             }
@@ -240,6 +243,22 @@ impl View<'_> {
     /// La cartella vera in cui può creare `name`, se `dir` è finta e qualcuno gliel'ha concesso.
     fn posto(&self, dir: u64, name: &str) -> Option<Id> {
         self.r.posti.iter().find(|p| p.0 == dir && p.1 == name && self.fs.exists(p.2)).map(|p| p.2)
+    }
+    /// Un file nuovo accanto a uno che vede, con lo stesso nome e un'altra finale (`nota.wav` → `nota.flac`): chi converte
+    /// lo lascia lì, e la persona deve trovarlo. La cartella vera, e un nome libero: quello che c'è già non si tocca.
+    /// Provvisori e copie restano fra i suoi; quello che si aprirebbe come un programma anche, o passerebbe per un file della persona.
+    fn accanto(&self, dir: u64, name: &str) -> Option<(Id, String)> {
+        const NO: &str = " tmp bak lock part swp new old hpk hlw hwin hmac exe msi com scr bat cmd ps1 vbs jar sh run deb rpm dmg pkg app command desktop lnk ";
+        let (s, e) = name.rsplit_once('.')?;
+        if !(1..=5).contains(&e.len()) || !e.bytes().all(|b| b.is_ascii_alphanumeric()) || NO.contains(&format!(" {} ", e.to_ascii_lowercase())) {
+            return None;
+        }
+        let suo = |p: &&(u64, String, Id)| {
+            let base = p.1.rsplit_once('.').map_or(&p.1[..], |x| x.0);
+            p.0 == dir && !base.is_empty() && s.strip_prefix(base).is_some_and(|r| !r.starts_with(char::is_alphanumeric) && !r.contains('.')) && self.fs.exists(p.2)
+        };
+        let d = self.r.posti.iter().find(suo)?.2;
+        (self.r.mounts.iter().filter(|m| m.0 == dir).count() < 256).then(|| (d, self.fs.free_name(d, name)))
     }
     /// Il contenuto da cambiare di `i`.
     fn edit(&mut self, i: Id) -> Result<&mut Vec<u8>, i64> {
@@ -348,8 +367,8 @@ impl Files for View<'_> {
     }
     fn create(&mut self, dir: u64, name: &str, what: What) -> Result<u64, i64> {
         if dir < FS {
-            let Some(d) = self.posto(dir, name).filter(|_| what == What::File) else { return self.r.tree.create(dir, name, what) };
-            let id = self.create(FS + d as u64, name, what)?;
+            let Some((d, vero)) = self.posto(dir, name).map(|d| (d, name.into())).or_else(|| self.accanto(dir, name)).filter(|_| what == What::File) else { return self.r.tree.create(dir, name, what) };
+            let id = self.create(FS + d as u64, &vero, what)?;
             self.r.mounts.retain(|m| (m.0, m.1.as_str()) != (dir, name));
             self.r.mounts.push((dir, name.into(), (id - FS) as Id));
             return Ok(id);
@@ -390,7 +409,7 @@ impl Files for View<'_> {
         Ok(())
     }
     fn rename(&mut self, id: u64, dir: u64, name: &str) -> Result<(), i64> {
-        if id < FS && dir < FS && self.posto(dir, name).is_none() {
+        if id < FS && dir < FS && self.posto(dir, name).is_none() && self.accanto(dir, name).filter(|_| self.stat(id).is_some_and(|s| s.what == What::File)).is_none() {
             return self.r.tree.rename(id, dir, name);
         }
         // Fra il suo mondo e la scrivania un file si copia (così salva chi scrive prima da un'altra parte); con una
@@ -683,5 +702,48 @@ impl haiku_cushion::Voice for Suona {
     }
     fn play(&mut self, on: bool) {
         self.0.suona(on);
+    }
+}
+
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    /// Un programma vede solo il file scelto; quello che gli scrive accanto col suo nome arriva alla persona, senza toccare
+    /// i file che ci sono già, e i provvisori restano fra i suoi.
+    #[test]
+    fn accanto() {
+        let mut fs = Fs::default();
+        let docs = fs.docs;
+        let f = |n: &str| Kind::Text(n.into());
+        let nota = fs.add(docs, "nota.wav", f("la"), 2, 0);
+        fs.add(docs, "nota.mp3", f("mia"), 3, 0);
+        let mut r = Root::new("user", CASA);
+        r.mount(&fs, nota);
+        let dir = r.mounts[0].0;
+        let mut v = View { r: &mut r, fs: &mut fs };
+        assert!(v.child(dir, "nota.mp3").is_none());
+        for (n, vero) in [("nota.flac", "nota.flac"), ("nota (1).aiff", "nota (1).aiff"), ("nota.mp3", "nota 2.mp3")] {
+            let i = v.create(dir, n, What::File).unwrap();
+            v.write(i, 0, b"suono").unwrap();
+            assert_eq!(v.child(dir, n), Some(i));
+            assert!(v.fs.lookup(docs, vero).is_some(), "{vero}");
+        }
+        for n in ["nota.wav.tmp", "nota.wav.AbC12", "nota.flac~", "nota.exe", "nota.HMAC", "notare.txt", "altro.flac"] {
+            let i = v.create(dir, n, What::File).unwrap();
+            assert!(i < FS && v.fs.lookup(docs, n).is_none(), "{n}");
+        }
+        // Chi scrive altrove e poi dà il nome giusto.
+        let i = v.child(dir, "altro.flac").unwrap();
+        v.rename(i, dir, "nota.ogg").unwrap();
+        assert!(v.fs.lookup(docs, "nota.ogg").is_some());
+        assert_eq!(body(v.fs, v.fs.lookup(docs, "nota.mp3").unwrap()), Some(&b"mia"[..]));
+        // Un brano appena scritto è un brano: con la sua icona, e lo apre Musica.
+        let n = |v: u32| v.to_le_bytes();
+        let wav = [&b"RIFF"[..], &n(16036), b"WAVEfmt ", &n(16), &[1, 0, 1, 0], &n(8000), &n(16000), &[2, 0, 16, 0], b"data", &n(16000), &[0; 16000]].concat();
+        let i = v.create(dir, "nota (2).wav", What::File).unwrap();
+        v.write(i, 0, &wav).unwrap();
+        r.flush(&mut fs);
+        assert!(matches!(&fs.node(fs.lookup(docs, "nota (2).wav").unwrap()).kind, Kind::Audio { secs: 1, .. }));
     }
 }

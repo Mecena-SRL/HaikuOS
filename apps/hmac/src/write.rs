@@ -232,7 +232,7 @@ unsafe fn done(t: Ref, how: isize, drop: bool) -> bool {
     redo(o);
     mark(v, bounds(v));
     if !drop && begun && o != v { table::edited(v, o); }
-    if !drop { news(o, v, t, "NSControlTextDidEndEditingNotification", how); if how != 16 && begun && knob(o).at_end() { act(o); } }
+    if !drop { news(o, v, t, "NSControlTextDidEndEditingNotification", how); if begun { split::push(o); } if how != 16 && begun && knob(o).at_end() { act(o); } }
     objc_autorelease(o); objc_autorelease(v); objc_autorelease(t);
     true
 }

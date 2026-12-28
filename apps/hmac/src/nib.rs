@@ -95,6 +95,11 @@ impl Reader {
     pub unsafe fn list(self, k: &str) -> Vec<Ref> { things(self.get(k)) }
     /// Il pezzo a cui porta un nome, e di che classe è, senza farlo.
     pub unsafe fn peek(self, k: &str) -> Option<(usize, String)> { let i = self.step(self.val(k)?)?; let n = self.t().nodes.get(i)?; Some((i, n.class.clone())) }
+    /// I pezzi di un elenco, senza farli: nei due modi in cui è scritto.
+    unsafe fn steps(self, k: &str) -> Vec<usize> {
+        let Some((i, _)) = self.peek(k) else { return Vec::new() };
+        self.inside(i, || { if let Some(Val::Leaf(l)) = self.val("NS.objects") { return things(*l).into_iter().map(|x| link(x).unwrap_or(0)).collect(); } let t = self.t(); let k = *t.names.get("UINibEncoderEmptyKey").unwrap_or(&u32::MAX); t.nodes[i].keys.iter().filter(|e| e.0 == k).map(|e| self.step(&e.1).unwrap_or(usize::MAX)).collect() })
+    }
     /// Legge dentro un altro pezzo.
     pub unsafe fn inside<T>(self, i: usize, f: impl FnOnce() -> T) -> T { self.t().at.push(i); let r = f(); self.t().at.pop(); r }
     /// Da adesso quel pezzo è `o`.
@@ -154,6 +159,7 @@ impl Reader {
                 d
             }
             "NSNumber" | "NSDecimalNumber" => if self.has("NS.boolval") { if self.on("NS.boolval") { cf::kCFBooleanTrue as Ref } else { cf::kCFBooleanFalse as Ref } } else if self.has("NS.dblval") { auto(made(Real(self.real("NS.dblval"), 6))) } else { number(self.int("NS.intval")) },
+            "NSDecimalNumberPlaceholder" => { let m = self.bytes("NS.mantissa").iter().rev().skip(8).fold(0u64, |v, &c| v << 8 | c as u64) as f64; let v = m * libm::pow(10.0, self.real("NS.exponent")); auto(made(Real(if self.on("NS.negative") { -v } else { v }, 6))) }
             "NSData" | "NSMutableData" => auto(made(Data(self.bytes(if self.has("NS.bytes") { "NS.bytes" } else { "NS.data" }).to_vec()))),
             "NSDate" => auto(made(Date(self.real("NS.time")))), "NSNull" => cf::kCFNull as Ref,
             "NSURL" => { let b = self.get("NS.base"); send!(&raw const found::NSURL as Ref, "URLWithString:relativeToURL:", self.get("NS.relative"), b) }
@@ -203,7 +209,7 @@ impl Reader {
         let c = &raw const text::NSFont as Ref;
         let (n, s) = (self.text("NSName").unwrap_or_default(), self.real("NSSize"));
         if n.starts_with('.') || n.is_empty() { return if n.contains("Bold") || n.contains("Emph") || n.contains("Heavy") { send!(c, "boldSystemFontOfSize:", s) } else { send!(c, "systemFontOfSize:", s) }; }
-        match send!(c, "fontWithName:size:", words(&n), s) { 0 => send!(c, "systemFontOfSize:", s), f => f }
+        match send!(c, "fontWithName:size:", words(&n), s) { 0 if n.contains("Bold") => send!(c, "boldSystemFontOfSize:", s), 0 => send!(c, "systemFontOfSize:", s), f => f }
     }
     unsafe fn window(self, i: usize) -> Ref {
         let k = match self.text("NSWindowClass").map_or(0, |n| self.class(&n)) { 0 => &raw const view::NSWindow as Ref, k => k };
@@ -230,18 +236,15 @@ impl Reader {
     }
     /// Mette in piedi un `.nib`: fa tutti i pezzi, li collega e li sveglia. Dà le cose che non stanno dentro altre.
     unsafe fn build(self, owner: Ref) -> Option<Vec<Ref>> {
-        self.t().at.push(0);
+        if self.t().at.is_empty() { self.t().at.push(0); }
         let (root, _) = self.peek("IB.objectdata").or_else(|| self.peek("IB.objectdata.0"))?;
         self.inside(root, || {
             let me = self.peek("NSRoot")?.0;
             self.t().made[me] = Some(objc_retain(owner));
             let shown = self.list("NSVisibleWindows");
-            let all = self.list("NSObjectsKeys");
-            let ups = self.list("NSObjectsValues");
-            let (links, _) = self.peek("NSConnections")?;
-            let t = self.t();
-            let k = *t.names.get("UINibEncoderEmptyKey").unwrap_or(&u32::MAX);
-            let ties: Vec<usize> = t.nodes[links].keys.iter().filter(|e| e.0 == k).filter_map(|e| self.step(&e.1)).collect();
+            let all: Vec<Ref> = self.steps("NSObjectsKeys").into_iter().map(|i| self.make(i)).collect();
+            let ups: Vec<Ref> = self.steps("NSObjectsValues").into_iter().map(|i| self.make(i)).collect();
+            let ties = self.steps("NSConnections");
             // I valori scritti dall'editor prima dei collegamenti, che possono già farli usare.
             for &l in &ties { self.inside(l, || if tape(self.0).nodes[l].class.ends_with("RuntimeAttributesConnector") { let o = self.get("NSObject"); for (v, k) in self.list("NSValues").into_iter().zip(self.list("NSKeyPaths")) { if o != 0 { send!(o, "setValue:forKeyPath:", if v == cf::kCFNull as Ref { 0 } else { v }, k => ()); } } }); }
             for &l in &ties { self.inside(l, || self.tie(&tape(self.0).nodes[l].class)); }
@@ -259,6 +262,7 @@ impl Reader {
         let label = self.text("NSLabel").unwrap_or_default();
         if class.ends_with("OutletConnector") && !class.contains("Collection") { if from != 0 && !label.is_empty() { outlet(from, &label, to); } }
         else if class.ends_with("ControlConnector") || class.ends_with("ActionConnector") { if from != 0 && responds(from, sel!("setAction:")) { send!(from, "setTarget:", to => ()); send!(from, "setAction:", named_sel(&label) => ()); } }
+        else if class.ends_with("BindingConnector") { let (n, p) = (self.get("NSBinding"), self.get("NSKeyPath")); if from != 0 && n != 0 { send!(from, "bind:toObject:withKeyPath:options:", n, to, p, self.get("NSOptions") => ()); } }
         else if class.ends_with("HelpConnector") && to != 0 && responds(to, sel!("setToolTip:")) { send!(to, "setToolTip:", self.get("NSMarker") => ()); }
     }
 }
@@ -276,7 +280,7 @@ unsafe fn outlet(o: Ref, k: &str, v: Ref) {
 }
 /// Legge un `.nib` del programma e lo mette in piedi.
 pub unsafe fn load(b: &[u8], owner: Ref, pack: Ref, table: &str, tops: *mut Ref) -> bool {
-    let Some(mut t) = nib(b) else { say!("hmac: {table}.nib non si legge\n"); return false };
+    let Some(mut t) = nib(b).or_else(|| keyed(b)) else { say!("hmac: {table}.nib non si legge\n"); return false };
     (t.pack, t.table) = (pack, table.into());
     let c = notes::new(&NSKeyedUnarchiver);
     coll::write(c, 1, Box::into_raw(Box::new(t)) as usize);

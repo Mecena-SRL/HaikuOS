@@ -1,0 +1,31 @@
+[package]
+name = "haiku-effetti"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Gli effetti di sistema (prisma::audio::fx) dentro gli altri programmi di musica: CLAP qui, VST3 e Audio Unit
+# da clap-wrapper. Come si fanno e si provano: docs/audio.md §6.
+[lib]
+name = "diapason"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Serve un compilatore C++. Audio Unit nasce solo su macOS.
+fuori = ["dep:clap-wrapper"]
+
+[dependencies]
+prisma = { path = "../prisma" }
+clap-sys = "0.6"
+clap-wrapper = { version = "0.18", optional = true }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.test]
+opt-level = 2

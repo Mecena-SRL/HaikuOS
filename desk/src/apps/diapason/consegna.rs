@@ -11,9 +11,9 @@ use crate::input::{Key, Mods};
 use crate::paint::{Bitmap, Painter};
 use crate::text::{Face, Weight};
 use crate::ui::TextField;
-use alloc::{boxed::Box, collections::VecDeque, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, collections::{BTreeMap, VecDeque}, format, string::String, vec, vec::Vec};
 use core::{ptr::null_mut, sync::atomic::{AtomicPtr, Ordering}};
-use suite::diapason::consegna::{byte, Etichetta, Mix, Uscita};
+use suite::diapason::consegna::{Come, Etichetta, Mix, Uscita};
 use suite::diapason::Song;
 
 pub const CONDIVIDI: u16 = 4853;
@@ -54,12 +54,12 @@ pub struct Lavoro {
     pub nome: String,
     pub mix: Mix,
     pub parte: (u32, u32),
-    pub mp3: bool,
+    pub come: Come,
 }
 
-struct Aperto {
-    l: Lavoro,
-    u: Uscita,
+pub(super) struct Aperto {
+    pub l: Lavoro,
+    pub u: Uscita,
     at: u64,
     testa: Vec<u8>,
     disco: bool,
@@ -75,16 +75,16 @@ impl Drop for Aperto {
 }
 
 /// I file che si stanno facendo, dal brano com'era quando li si è chiesti.
-struct Fila {
+pub(super) struct Fila {
     song: Box<Song>,
     e: Etichetta,
-    resta: VecDeque<Lavoro>,
-    ora: Option<Aperto>,
+    pub resta: VecDeque<Lavoro>,
+    pub ora: Option<Aperto>,
     quanti: usize,
     passo: usize,
     /// Quando si è cominciato.
     da: u32,
-    fatti: Vec<Id>,
+    pub fatti: Vec<Id>,
 }
 
 impl Fila {
@@ -92,6 +92,12 @@ impl Fila {
     fn fatto(&self) -> f32 {
         let ora = self.ora.as_ref().map_or(0.0, |o| o.u.fatto());
         ((self.quanti - self.resta.len() - self.ora.is_some() as usize) as f32 + ora) / self.quanti.max(1) as f32
+    }
+    /// Quanto manca, a parole; niente finché non si può dire.
+    pub fn manca(&self, ora: u32) -> Option<String> {
+        let f = self.fatto();
+        let s = (ora.wrapping_sub(self.da) as f32 * (1.0 - f) / f.max(0.01) / 1000.0) as u32 + 1;
+        (f > 0.03).then(|| if s < 90 { format!("{s} {}", crate::lang::tr("secondi")) } else { format!("{} {}", (s + 30) / 60, crate::lang::tr("minuti")) })
     }
 }
 
@@ -105,9 +111,18 @@ pub struct Consegna {
     pub scrive: Option<(bool, TextField)>,
     /// La copertina pronta, e di che cosa è.
     copertina: Option<((String, String), Bitmap)>,
-    fila: Option<Fila>,
+    pub(super) fila: Option<Fila>,
+    pub(super) dopo: VecDeque<Fila>,
     /// Com'è andata l'ultima volta: i file, o perché no.
-    esito: Option<Result<Vec<Id>, &'static str>>,
+    pub(super) esito: Option<Result<Vec<Id>, &'static str>>,
+    /// Mixando: 0 il mixer, 1 il brano finito, 2 la consegna; e come si scrivono i file della tavola.
+    pub vista: u8,
+    pub(super) come: Come,
+    pub(super) leggero: bool,
+    /// Nel brano finito: il punto del tono scelto, se si sente com'era, se a volume pari.
+    pub(super) punto: u8,
+    pub(super) era: bool,
+    pub(super) pari: bool,
 }
 
 impl Consegna {
@@ -130,6 +145,14 @@ pub enum Cosa {
     Salva,
     Basta,
     Ascolta,
+    /// Le tre viste di Mixa; nella tavola un punto (colonna e riga), una parte da ascoltare, un menu, la copia
+    /// leggera, consegnare.
+    Vista(u8),
+    Punto(u8, u8),
+    Parte(u8),
+    Menu(u8),
+    Leggero,
+    Consegna,
 }
 
 const SCELTE: [(Sym, &str, &str); 4] = [
@@ -146,8 +169,12 @@ fn pulito(s: &str) -> String {
     if s.is_empty() { "Brano".into() } else { s.into() }
 }
 
+/// «Un file», «8 file».
+pub(super) fn quanti(n: usize) -> String {
+    if n == 1 { crate::lang::tr("un file").into() } else { format!("{n} {}", crate::lang::tr("file")) }
+}
 /// Una grandezza scritta corta.
-fn grande(n: u64) -> String {
+pub(super) fn grande(n: u64) -> String {
     crate::fs::human_size(n)
 }
 
@@ -163,50 +190,67 @@ impl Diapason {
         if self.song.autore.is_empty() { cx.user.0 } else { &self.song.autore }
     }
 
+    /// Un file del brano: come si chiama e che cosa ci si sente. `parte` è il nome di una sezione, vuoto se è tutto.
+    pub(super) fn lavoro(&self, mix: Mix, come: Come, parte: &str, tick: (u32, u32)) -> Lavoro {
+        let t = pulito(self.come_si_chiama());
+        let dice = crate::lang::tr;
+        let mut nome = match mix {
+            Mix::Intero => t,
+            Mix::SenzaVoce => format!("{t}, {}", dice("senza voce")),
+            Mix::SoloVoce => format!("{t}, {}", dice("solo voce")),
+            // Il numero è quello che la traccia ha in tutto il brano: chi le mette in fila le ritrova uguali.
+            Mix::Traccia(i) => {
+                let n = (0..=i).filter(|&i| self.song.ha(Mix::Traccia(i), (0, u32::MAX))).count();
+                format!("{t}, {}/{n:02} {}", dice("tracce"), pulito(&self.song.tracks[i].name))
+            }
+            Mix::Film(g) => format!("{t}, {}/{}", dice("film"), dice(["Ritmo", "Gli altri strumenti", "Voci"][g as usize % 3])),
+        };
+        if !parte.is_empty() {
+            nome += &format!(", {}", pulito(parte));
+        }
+        Lavoro { nome: nome + if come.mp3 { ".mp3" } else { ".wav" }, mix, parte: tick, come }
+    }
+    /// Uno per traccia.
+    pub(super) fn separate(&self) -> Vec<Mix> {
+        (0..self.song.tracks.len()).map(Mix::Traccia).collect()
+    }
     /// I file di una delle quattro scelte.
     fn lavori(&self, k: u8) -> Vec<Lavoro> {
-        let (t, parte) = (pulito(self.come_si_chiama()), (0, self.song.end()));
-        let uno = |nome: String, mix, mp3| if self.song.ha(mix) { vec![Lavoro { nome, mix, parte, mp3 }] } else { Vec::new() };
-        match k {
-            0 => uno(format!("{t}.mp3"), Mix::Intero, true),
-            1 => uno(format!("{t}.wav"), Mix::Intero, false),
-            2 if !self.song.ha(Mix::SoloVoce) => Vec::new(),
-            2 => uno(format!("{t}, {}.mp3", crate::lang::tr("senza voce")), Mix::SenzaVoce, true),
-            _ => self.una_per_una(&t, "", parte),
-        }
-    }
-    /// Un file per traccia, numerati, in una cartella loro.
-    fn una_per_una(&self, t: &str, coda: &str, parte: (u32, u32)) -> Vec<Lavoro> {
-        let mix = self.song.mix_di((0..self.song.tracks.len()).map(Mix::Traccia));
-        let cartella = format!("{t}, {}", crate::lang::tr("tracce"));
-        mix.into_iter().enumerate().filter_map(|(n, m)| {
-            let Mix::Traccia(i) = m else { return None };
-            Some(Lavoro { nome: format!("{cartella}/{:02} {}{coda}.wav", n + 1, pulito(&self.song.tracks[i].name)), mix: m, parte, mp3: false })
-        }).collect()
+        let parte = (0, self.song.end());
+        let (mix, come) = match k {
+            0 => (vec![Mix::Intero], Come::LEGGERA),
+            1 => (vec![Mix::Intero], Come::PIENA),
+            2 if !self.song.ha(Mix::SoloVoce, parte) => return Vec::new(),
+            2 => (vec![Mix::SenzaVoce], Come::LEGGERA),
+            _ => (self.separate(), Come::PIENA),
+        };
+        mix.into_iter().filter(|&m| self.song.ha(m, parte)).map(|m| self.lavoro(m, come, "", parte)).collect()
     }
 
-    /// Mette in fila `v`. Un file che c'è già non si tocca: la cartella, o il file, prende un numero.
+    /// Mette in fila `v`. Un file che c'è già non si tocca: il nuovo, o la sua cartella, prende un numero.
     pub(super) fn consegna(&mut self, cx: &mut Ctx, mut v: Vec<Lavoro>) {
-        if v.is_empty() || self.con.fila.is_some() {
+        if v.is_empty() {
             return;
         }
-        let preso = |fs: &Fs, n: &str| casa().is_some_and(|c| (c.c_e)(n)) || fs.resolve(fs.music, n).is_some();
-        let primo = v[0].nome.clone();
-        let base = primo.split('/').next().unwrap_or_default();
-        let nuovo = |n: &str| {
-            let (a, b) = if primo.contains('/') { (n, "") } else { n.rsplit_once('.').map_or((n, ""), |x| (x.0, &n[x.0.len()..])) };
-            (1..).map(|k| if k == 1 { String::from(n) } else { format!("{a} {k}{b}") }).find(|n| !preso(cx.fs, n)).unwrap_or_default()
-        };
-        if primo.contains('/') {
-            let n = nuovo(base);
-            v.iter_mut().for_each(|l| l.nome = format!("{n}{}", &l.nome[base.len()..]));
-        } else {
-            v.iter_mut().for_each(|l| l.nome = nuovo(&l.nome));
+        let primo = |n: &str| n.split('/').next().map(String::from).unwrap_or_default();
+        let mut nomi: BTreeMap<String, String> = BTreeMap::new();
+        for l in &mut v {
+            let base = primo(&l.nome);
+            let nuovo = nomi.entry(base.clone()).or_insert_with(|| {
+                let (a, b) = if l.nome.contains('/') { (&*base, "") } else { base.rfind('.').map_or((&*base, ""), |i| base.split_at(i)) };
+                let preso = |n: &String| {
+                    let fila = self.con.fila.iter().chain(&self.con.dopo).flat_map(|f| f.resta.iter().chain(f.ora.iter().map(|o| &o.l)));
+                    casa().is_some_and(|c| (c.c_e)(n)) || cx.fs.resolve(cx.fs.music, n).is_some() || { fila }.any(|l| primo(&l.nome) == *n)
+                };
+                (1..).map(|k| if k == 1 { base.clone() } else { format!("{a} {k}{b}") }).find(|n| !preso(n)).unwrap_or_default()
+            });
+            l.nome = format!("{nuovo}{}", &l.nome[base.len()..]);
         }
-        let copertina = if v.iter().any(|l| l.mp3) { self.jpeg() } else { Vec::new() };
+        let copertina = if v.iter().any(|l| l.come.mp3) { self.jpeg() } else { Vec::new() };
         let e = Etichetta { titolo: self.come_si_chiama().into(), autore: self.autore(cx).into(), copertina };
         self.con.esito = None;
-        self.con.fila = Some(Fila { song: Box::new(self.song.clone()), e, quanti: v.len(), passo: PASSO[0], resta: v.into(), ora: None, da: cx.now_ms, fatti: Vec::new() });
+        let f = Fila { song: Box::new(self.song.clone()), e, quanti: v.len(), passo: PASSO[0], resta: v.into(), ora: None, da: cx.now_ms, fatti: Vec::new() };
+        if self.con.fila.is_none() { self.con.fila = Some(f) } else { self.con.dopo.push_back(f) }
     }
 
     /// Un pezzetto dei file da fare, `dt` millisecondi dopo quello di prima; vero se c'è da ridisegnare.
@@ -217,9 +261,12 @@ impl Diapason {
         let era = (f.fatto() * 200.0) as u32;
         let Some(mut o) = f.ora.take() else {
             let Some(l) = f.resta.pop_front() else {
-                let f = self.con.fila.take().map_or(Vec::new(), |f| f.fatti);
+                let f = core::mem::replace(&mut self.con.fila, self.con.dopo.pop_front()).map_or(Vec::new(), |f| f.fatti);
+                if let Some(f) = &mut self.con.fila {
+                    f.da = cx.now_ms;
+                }
                 let n = f.len();
-                if !self.con.foglio {
+                if !self.con.foglio && !self.in_consegna() {
                     let nome = f.first().map_or(String::new(), |&f| cx.fs.node(f).name.clone());
                     let body = if n == 1 { format!("{nome}: {}", crate::lang::tr("è in Musica.")) } else { format!("{n} {}", crate::lang::tr("file sono in Musica.")) };
                     cx.reqs.push(Req::Notify { app: AppKind::Diapason, title: "Diapason".into(), body });
@@ -227,7 +274,7 @@ impl Diapason {
                 self.con.esito = Some(Ok(f));
                 return true;
             };
-            let Ok(u) = Uscita::new(&f.song, l.mix, l.parte, l.mp3.then_some(&f.e), &mut self.motore.bank) else { return self.male("Il file non si può fare.") };
+            let Ok(u) = Uscita::new(&f.song, l.mix, l.parte, l.come, &f.e, &mut self.motore.bank) else { return self.male("Il file non si può fare.") };
             f.ora = Some(Aperto { l, u, at: 0, testa: Vec::new(), disco: casa().is_some() });
             return true;
         };
@@ -241,7 +288,7 @@ impl Diapason {
             }
             o.disco = false;
         }
-        if !o.disco && (!o.l.mp3 || o.u.lungo() > IN_MEMORIA) {
+        if !o.disco && (!o.l.come.mp3 || o.u.lungo() > IN_MEMORIA) {
             return self.male("Per un file così grande serve un disco.");
         }
         o.at += b.len() as u64;
@@ -263,8 +310,9 @@ impl Diapason {
     }
     fn male(&mut self, dice: &'static str) -> bool {
         self.con.fila = None;
+        self.con.dopo.clear();
         self.con.esito = Some(Err(dice));
-        self.con.foglio = true;
+        self.con.foglio |= !self.in_consegna();
         true
     }
 
@@ -359,7 +407,7 @@ impl Diapason {
         }
     }
     /// Una cosa dell'etichetta non cambia il suono: quello che si sa del volume resta buono.
-    fn etichetta(&mut self, f: impl FnOnce(&mut Song)) {
+    pub(super) fn etichetta(&mut self, f: impl FnOnce(&mut Song)) {
         let buono = self.mx.volume.di == self.versione;
         self.cambia(f);
         self.con.esito = None;
@@ -384,9 +432,9 @@ impl Diapason {
             Key::Esc => self.chiudi_foglio(),
             Key::Up | Key::Down => {
                 let n = if k == Key::Up { self.con.scelta + 3 } else { self.con.scelta + 1 } % 4;
-                self.giu_consegna(cx, Cosa::Scelta(n));
+                self.giu_consegna(cx, Cosa::Scelta(n), Rect::default());
             }
-            Key::Enter => self.giu_consegna(cx, Cosa::Salva),
+            Key::Enter => self.giu_consegna(cx, Cosa::Salva, Rect::default()),
             // Si ascolta e si annulla come sempre; il resto non tocca ciò che sta sotto.
             Key::Char(' ') => return false,
             Key::Char(c) if m.cmd() && matches!(c.to_ascii_lowercase(), 'z' | 'y') => return false,
@@ -395,7 +443,7 @@ impl Diapason {
         true
     }
 
-    pub(super) fn giu_consegna(&mut self, cx: &mut Ctx, c: Cosa) {
+    pub(super) fn giu_consegna(&mut self, cx: &mut Ctx, c: Cosa, r: Rect) {
         if !matches!(c, Cosa::Scrivi(_)) {
             self.firma();
         }
@@ -420,7 +468,7 @@ impl Diapason {
             }
             Cosa::Scelta(k) if self.con.fila.is_none() && !self.lavori(k).is_empty() => (self.con.scelta, self.con.esito) = (k, None),
             Cosa::Salva if self.con.fila.is_none() => self.consegna(cx, self.lavori(self.con.scelta)),
-            Cosa::Basta => self.con.fila = None,
+            Cosa::Basta => self.con.fila = self.con.dopo.pop_front(),
             Cosa::Ascolta => {
                 if let Some(Ok(v)) = &self.con.esito {
                     if let Some(&f) = v.first().filter(|&&f| cx.fs.exists(f)) {
@@ -429,7 +477,7 @@ impl Diapason {
                     }
                 }
             }
-            _ => {}
+            _ => self.giu_tavola(cx, c, r),
         }
     }
 
@@ -512,8 +560,8 @@ impl Diapason {
                 draw_sym(p, cx.icons, Sym::Check, Rect::new(r.r() - 16, y + 18, 16, 16), b.ink);
             }
             if !v.is_empty() {
-                let peso = grande(v.iter().map(|l| byte(&self.song, l.parte, l.mp3)).sum());
-                let peso = if v.len() > 1 { format!("{} file, {peso}", v.len()) } else { peso };
+                let peso = grande(v.iter().map(|l| l.come.byte(&self.song, l.parte)).sum());
+                let peso = if v.len() > 1 { format!("{}, {peso}", quanti(v.len())) } else { peso };
                 let pw = p.width_raw(b.t[1], &peso, Face::Ui, Weight::Regular);
                 b.vero(p, Rect::new(r.r() - 30 - pw, y, pw + 2, 52), 1, &peso, b.ink3, false);
                 z.push((q, Zona::Dai(Cosa::Scelta(k as u8))));
@@ -529,11 +577,9 @@ impl Diapason {
                 let fatto = l.fatto();
                 p.rrect(Rect::new(parole.x, parole.b() - 9, parole.w, 4), 2, b.linea);
                 p.rrect(Rect::new(parole.x, parole.b() - 9, ((parole.w as f32 * fatto) as i32).max(4), 4), 2, b.accento);
-                let nome = l.ora.as_ref().or(None).map_or("", |o| o.l.nome.rsplit('/').next().unwrap_or_default());
+                let nome = l.ora.as_ref().map_or("", |o| o.l.nome.rsplit('/').next().unwrap_or_default());
                 b.vero(p, Rect::new(parole.x, parole.y, parole.w - 96, 24), 1, nome, b.ink2, false);
-                if fatto > 0.04 {
-                    let s = (cx.now_ms.wrapping_sub(l.da) as f32 * (1.0 - fatto) / fatto / 1000.0) as u32 + 1;
-                    let s = if s < 90 { format!("{s} {}", crate::lang::tr("secondi")) } else { format!("{} {}", (s + 30) / 60, crate::lang::tr("minuti")) };
+                if let Some(s) = l.manca(cx.now_ms) {
                     let sw = p.width_raw(b.t[1], &s, Face::Ui, Weight::Regular);
                     b.vero(p, Rect::new(parole.r() - sw, parole.y, sw + 2, 24), 1, &s, b.ink3, false);
                 }
@@ -544,7 +590,7 @@ impl Diapason {
                 draw_sym(p, cx.icons, Sym::Check, Rect::new(parole.x, parole.y + 10, 16, 16), b.accento);
                 let nome = match v[..] {
                     [f] if cx.fs.exists(f) => cx.fs.node(f).name.clone(),
-                    _ => format!("{} file", v.len()),
+                    _ => quanti(v.len()),
                 };
                 let dice = format!("{nome}: {}", crate::lang::tr("in Musica"));
                 b.vero(p, Rect::new(parole.x + 24, parole.y, parole.w - 24, 36), 1, &dice, b.ink2, false);
@@ -717,5 +763,31 @@ mod tests {
         assert_eq!(DISCO.lock().unwrap().len(), quanti);
         d.key(Key::Esc, Mods::NONE);
         assert!(!io(&mut d, id).con.foglio);
+        // La tavola: tutto il brano con le tracce separate, poi una parte e la sua copia leggera; due consegne in fila.
+        d.cfg.dia_facile = false;
+        io(&mut d, id).momento = 1;
+        premi(&mut d, id, Cosa::Vista(2));
+        let s = io(&mut d, id);
+        assert_eq!((s.song.tavola.clone(), s.song.markers.is_empty()), (vec![(0, String::new())], false));
+        premi(&mut d, id, Cosa::Punto(3, 0));
+        premi(&mut d, id, Cosa::Consegna);
+        for c in [Cosa::Punto(3, 0), Cosa::Punto(0, 0), Cosa::Punto(0, 1), Cosa::Leggero, Cosa::Consegna] {
+            premi(&mut d, id, c);
+        }
+        let s = io(&mut d, id);
+        let parte = s.song.markers[0].name.clone();
+        assert_eq!(Song::from_text(&s.song.to_text()).unwrap().tavola, s.song.tavola);
+        assert_eq!((s.con.dopo.len(), s.fatte.len()), (1, 6));
+        for _ in 0..40_000 {
+            let t = d.now + 16;
+            d.tick(t);
+            if !unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn App as *const Diapason) }.con.lavora() {
+                break;
+            }
+        }
+        let disco = DISCO.lock().unwrap();
+        for n in ["Sale.wav", "Sale, tracce 2/01 Chitarra.wav", "Sale, tracce 2/02", &format!("Sale, {parte}.wav"), &format!("Sale, {parte}.mp3")] {
+            assert!(disco.keys().any(|k| k.starts_with(n)), "{n} {:?}", disco.keys());
+        }
     }
 }

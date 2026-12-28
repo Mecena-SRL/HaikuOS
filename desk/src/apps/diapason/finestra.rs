@@ -53,7 +53,7 @@ pub enum Fin {
 }
 
 /// Il nome del canale, il suo colore e il posto dell'effetto nella catena di chi suona.
-fn dove(d: &Diapason, c: usize, i: usize) -> Option<(String, Color, Place, usize)> {
+pub(super) fn dove(d: &Diapason, c: usize, i: usize) -> Option<(String, Color, Place, usize)> {
     let t = d.song.canale(c)?;
     let dopo = t.fxs.get(i + 1..)?.iter().filter(|s| s.on && s.sys().is_some()).count();
     Some(match c {
@@ -74,7 +74,7 @@ fn scritto(p: &fx::Param, v: f32) -> String {
     let n = if p.max - p.min > 60.0 { format!("{}", math::round(v) as i32) } else { decimale(v) };
     if p.unit.is_empty() { n } else { format!("{n} {}", crate::lang::tr(p.unit)) }
 }
-fn decimale(v: f32) -> String {
+pub(super) fn decimale(v: f32) -> String {
     let d = math::round(v.abs() * 10.0) as i32;
     let s = if v < 0.0 && d > 0 { "−" } else { "" };
     if d % 10 == 0 { format!("{s}{}", d / 10) } else { format!("{s}{},{}", d / 10, d % 10) }
