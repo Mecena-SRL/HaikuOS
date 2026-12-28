@@ -56,7 +56,7 @@ pub fn hchacha20(key: &[u8; 32], nonce: &[u8; 16]) -> [u8; 32] {
 }
 
 /// Otto blocchi (512 byte) alla volta con AVX2; dà i byte fatti.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 fn xor8(st: &[u32; 16], data: &mut [u8]) -> usize {
     use crate::blake3::avx2::transpose;
@@ -116,7 +116,7 @@ fn xor8(st: &[u32; 16], data: &mut [u8]) -> usize {
 /// ChaCha20 IETF: XOR del flusso su `data`, contatore iniziale `counter`.
 pub fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, mut data: &mut [u8]) {
     let n = [le(nonce), le(&nonce[4..]), le(&nonce[8..])];
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if data.len() >= 512 && crate::simd::avx2() {
         // SAFETY: `simd::avx2` ha controllato la CPU e il sistema.
         let done = unsafe { xor8(&init(key, counter, n), data) };

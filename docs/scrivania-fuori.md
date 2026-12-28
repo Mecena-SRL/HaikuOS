@@ -33,4 +33,4 @@ Più avanti le app interne escono anche dalla scrivania, una per una (`docs/app-
 - Il codice in `desk/` deve restare `no_std` e senza accesso diretto alla macchina: compila uguale dentro e fuori.
 - Chiamate del processo: numeri da `0x100` in `x86/kernel/src/scrivania.rs`, stessi in `apps/scrivania/src/main.rs`.
 
-Il pittore è già in `hdraw` (`Pittore`, #1449): al processo manca un `hal::Gpu` che passi dalle chiamate (lavoro su Lanterna).
+Chi dipinge con la scheda video (`hdraw::Pittore`) e chi fa correre i programmi compilati (`haiku_gpu::jit::Prog`) sono già fuori dal kernel. Al processo basta dare loro le schede (`hdraw::Schede`: quali sono, l'orologio, le attese) e la casa (`jit::Casa`: pagine di codice e core), come fanno oggi `x86/kernel/src/{desk,smp}.rs`. Nel processo mancano un `hal::Gpu` che passi dalle chiamate (lavoro su Lanterna); finché non c'è, dipinge il processore.

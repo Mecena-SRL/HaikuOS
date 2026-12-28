@@ -3,9 +3,9 @@
 //! La tavola di un disegno, dopo ciò che c'è in quella di un calcolo, dice dove stanno i dati dei vertici: [`FILA`] parole per ogni fila.
 use crate::calcolo::{dalla_tavola, Legami, Note, Tavola, TAVOLA};
 use crate::modulo::{Errore, Esito};
-use crate::programma::{Numero, Programma, Risorsa, Sfuma};
-use crate::traduci::{Figura, Memoria, Mondo, Quale};
-use crate::{F, U};
+use crate::programma::{Numero, Programma, Punto, Risorsa, Sfuma};
+use crate::traduci::{Dove, Figura, Memoria, Mondo, Quale};
+use crate::{B, F, U};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -36,8 +36,10 @@ const TAGLIO: u32 = 3;
 const ESCLUSO: u32 = 4;
 const PRIMITIVA: u32 = 7;
 const NEL_PUNTO: u32 = 16;
-const PROFONDITA: u32 = 22;
+const CAMPIONE: u32 = 18;
+const POSTO_CAMPIONE: u32 = 19;
 const CAMPIONI: u32 = 20;
+const PROFONDITA: u32 = 22;
 /// Modo di un programma: la profondità si prova prima di eseguirlo.
 const PRESTO: u32 = 9;
 
@@ -77,8 +79,8 @@ impl<'p> Disegno<'p> {
     pub fn fatto(&self) -> Esito<()> {
         self.errore.get().map_or(Ok(()), Err)
     }
-    fn taglia(&self) -> bool {
-        self.passano.iter().any(|c| matches!(c.0, Some((TAGLIO | ESCLUSO, _))))
+    fn dice(&self, quale: u32) -> bool {
+        self.pixel.is_some_and(|p| p.escono().any(|n| n.interno == Some((quale, 0))))
     }
 }
 
@@ -104,9 +106,6 @@ impl Fase for Disegno<'_> {
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
         let g = p.g;
-        if !self.presto() {
-            self.copre(p);
-        }
         let Some(programma) = self.pixel else { return Tinta::default() };
         let tavola = Tavola { ferma: p.mem, viva: p.viva, da: p.costanti, legami: self.legami, note: self.note };
         let (esce, butta) = programma.scrivi(g, &Pixels { p, passano: &self.passano, tavola }).unwrap_or_else(|e| {
@@ -114,21 +113,23 @@ impl Fase for Disegno<'_> {
             (Vec::new(), g.k(0))
         });
         let valore = |c: Chi| programma.escono().zip(&esce).find(|(n, _)| (n.interno, n.posto) == c).map(|(_, v)| *v);
-        let fuori = valore((Some((CAMPIONI, 0)), 0)).map(|m| (m & 1).eq(0));
-        let scarta = [programma.butta().then(|| butta.ne(0)), fuori].into_iter().flatten().reduce(|a, b| a | b);
+        let (maschera, scarta) = (valore((Some((CAMPIONI, 0)), 0)), programma.butta().then(|| butta.ne(0)));
         let fondo = valore((Some((PROFONDITA, 0)), 0)).filter(|_| self.tardi()).map(|v| v.bits());
         let colori = (0..self.uscite).map(|k| [0, 1, 2, 3].map(|c| valore((None, 4 * k + c)).map_or(g.k(0.0), |v| v.bits()))).collect();
-        Tinta { colori, scarta, fondo }
+        Tinta { colori, scarta, maschera, fondo }
+    }
+    // Per la regola basta che lo dichiari.
+    fn campione(&self) -> bool {
+        self.pixel.is_some_and(|p| p.dichiara().any(|n| n.punto == Punto::Campione || matches!(n.interno, Some((CAMPIONE | POSTO_CAMPIONE, _)))))
     }
     /// Le distanze da chi taglia.
-    fn copre(&self, p: &Pixel) {
-        for (i, c) in (0..).zip(&self.passano) {
-            match c.0 {
-                Some((TAGLIO, _)) => p.g.next_if(p.valore(i, p.qui).lt(0.0)),
-                Some((ESCLUSO, _)) => p.g.next_if([0, 1, 2].map(|k| p.angolo(i, k).bits::<f32>().lt(0.0)).into_iter().reduce(|a, b| a & b).unwrap()),
-                _ => {}
-            }
-        }
+    fn taglia<'a>(&self, p: &Pixel<'a>) -> Option<B<'a>> {
+        let tagliato = |(i, c): (u32, &Chi)| match c.0 {
+            Some((TAGLIO, _)) => Some(p.valore(i, p.qui).lt(0.0)),
+            Some((ESCLUSO, _)) => [0, 1, 2].map(|k| p.angolo(i, k).bits::<f32>().lt(0.0)).into_iter().reduce(|a, b| a & b),
+            _ => None,
+        };
+        (0..).zip(&self.passano).filter_map(tagliato).reduce(|a, b| a | b)
     }
     fn presto(&self) -> bool {
         self.pixel.is_some_and(|p| p.modo(PRESTO))
@@ -138,10 +139,10 @@ impl Fase for Disegno<'_> {
     }
     /// Anche chi scrive in memoria va eseguito per ogni triangolo, uno dopo l'altro.
     fn scarta(&self) -> bool {
-        self.taglia() || self.scrive() || self.pixel.is_some_and(|p| p.butta() || p.escono().any(|n| n.interno == Some((CAMPIONI, 0))))
+        self.passano.iter().any(|c| matches!(c.0, Some((TAGLIO | ESCLUSO, _)))) || self.scrive() || self.pixel.is_some_and(|p| p.butta()) || self.dice(CAMPIONI)
     }
     fn tardi(&self) -> bool {
-        !self.presto() && (self.scrive() || self.pixel.is_some_and(|p| p.escono().any(|n| n.interno == Some((PROFONDITA, 0)))))
+        !self.presto() && (self.scrive() || self.dice(PROFONDITA))
     }
 }
 
@@ -184,7 +185,7 @@ impl<'a> Vertici<'a, '_> {
     }
 }
 impl<'a> Mondo<'a> for Vertici<'a, '_> {
-    fn entra(&self, g: &'a Writer, n: &Numero, _: usize) -> Esito<U<'a>> {
+    fn entra(&self, g: &'a Writer, n: &Numero, _: usize, _: Option<Dove<'a>>) -> Esito<U<'a>> {
         let v = self.v;
         Ok(match n.interno.map(|q| q.0) {
             None => self.attributi.get(&(n.posto / 4)).map_or(g.k(0), |a| self.attributo(g, a, n.posto as usize % 4)),
@@ -210,9 +211,19 @@ struct Pixels<'a, 'l> {
     tavola: Tavola<'a, 'l>,
 }
 impl<'a> Mondo<'a> for Pixels<'a, '_> {
-    fn entra(&self, g: &'a Writer, n: &Numero, punto: usize) -> Esito<U<'a>> {
+    fn entra(&self, g: &'a Writer, n: &Numero, punto: usize, dove: Option<Dove<'a>>) -> Esito<U<'a>> {
         let p = self.p;
-        let sposta = [1, 2].map(|asse| (asse == punto).then(|| p.verso()[asse - 1]));
+        // Quanto è lontano da quello che si colora: il pixel accanto, e un altro posto dentro al pixel.
+        let mut sposta = [1, 2].map(|asse| (asse == punto).then(|| p.verso()[asse - 1]));
+        let dentro = match dove.or((n.punto == Punto::Coperto).then_some(Dove::Coperto)) {
+            Some(Dove::Coperto) => Some(p.coperto()),
+            Some(Dove::Campione(s)) => Some(p.campione(s)),
+            Some(Dove::Dal(x, y)) => Some([x + 0.5 - p.dentro[0], y + 0.5 - p.dentro[1]]),
+            None => None,
+        };
+        if let Some(d) = dentro {
+            (0..2).for_each(|k| sposta[k] = Some(sposta[k].map_or(d[k], |s| s + d[k])));
+        }
         let [dx, dy] = sposta;
         if let Some(i) = self.passano.iter().position(|c| *c == (n.interno, n.posto)) {
             let i = i as u32;
@@ -224,18 +235,18 @@ impl<'a> Mondo<'a> for Pixels<'a, '_> {
             });
         }
         let (quale, k) = n.interno.ok_or(Errore::Rotto("un numero che nessun vertice dà"))?;
-        let centro = |v: U<'a>, d: Option<F<'a>>| d.map_or(v.f() + 0.5, |d| v.f() + 0.5 + d);
+        let qui = |v: U<'a>, dentro: F<'a>, d: Option<F<'a>>| d.map_or(v.f() + dentro, |d| v.f() + dentro + d);
         Ok(match (quale, k) {
-            (15, 0) => centro(p.x, dx).bits(),
-            (15, 1) => centro(p.y, dy).bits(),
+            (15, 0) => qui(p.x, p.dentro[0], dx).bits(),
+            (15, 1) => qui(p.y, p.dentro[1], dy).bits(),
             (15, 2) => p.fondo(dx, dy).bits(),
             (15, _) => p.punto(dx, dy).q.bits(),
             (NEL_PUNTO, _) => p.punto(dx, dy).nel_punto()[k as usize & 1].bits(),
             (17, _) => p.davanti.mask(),
-            // Un campione solo, nel mezzo.
-            (18, _) => g.k(0),
-            (19, _) => g.k(0.5f32).bits(),
-            (CAMPIONI, _) => g.k((k == 0) as u32),
+            (CAMPIONE, _) => p.quale.unwrap_or(g.k(0)),
+            (POSTO_CAMPIONE, _) => p.dentro[k as usize & 1].bits(),
+            (CAMPIONI, 0) => p.coperti(),
+            (CAMPIONI, _) => g.k(0),
             // Strato, finestra, pixel di aiuto, vista.
             (9 | 10 | 23 | 4440, _) => g.k(0),
             _ => return Err(Errore::Manca("un numero che entra in un pixel", quale)),

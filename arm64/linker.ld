@@ -24,11 +24,11 @@ SECTIONS {
         __bss_end = .;
     }
     .stack (NOLOAD) : ALIGN(16) {
-        . += 0x10000;
+        . += 0x400000; /* come su x86-64: la scrivania apre file e decodifica qui */
     }
     __stack_top = .;
     __image_size = __stack_top - __image_start;
-    /* mmu.rs: testo e sola lettura nei primi 16 MB dell'immagine (otto tabelle di pagine da 4 KB). */
-    ASSERT(__rodata_end <= 0x41200000, "testo e rodata oltre i primi 16 MB: vedi mmu.rs")
+    /* mmu.rs: testo e sola lettura nei primi 32 MB dell'immagine (`L3N` tabelle di pagine da 4 KB). */
+    ASSERT(__rodata_end <= 0x42200000, "testo e rodata oltre i primi 32 MB: vedi mmu.rs")
     /DISCARD/ : { *(.eh_frame*) }
 }

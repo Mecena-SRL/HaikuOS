@@ -309,7 +309,7 @@ pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
     }
 }
 
-/// Copia istruzioni scritte dal kernel (`simd`) in pagine che si possono eseguire e non scrivere, e
+/// Copia istruzioni scritte dal kernel (`jit::Prog`) in pagine che si possono eseguire e non scrivere, e
 /// dà il loro indirizzo: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
 pub fn code(bytes: &[u8]) -> Option<*const u8> {
     if !low4g() {

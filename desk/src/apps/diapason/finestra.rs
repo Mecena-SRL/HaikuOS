@@ -25,6 +25,9 @@ pub struct Finestra {
     /// Differenza tenuta premuta: si sente solo ciò che l'effetto cambia.
     pub tenuta: bool,
     pari: bool,
+    /// Di quante righe di valori si è scesi, e da dove cominciano.
+    giu: usize,
+    valori: i32,
     /// Il punto dell'equalizzatore o la banda di cui si vedono i valori.
     punto: usize,
     storia: VecDeque<Probe>,
@@ -102,7 +105,7 @@ impl Diapason {
     pub(super) fn apri(&mut self, c: usize, i: usize) {
         if self.song.canale(c).and_then(|t| t.fxs.get(i)).is_some() {
             let pos = self.fin.as_ref().map_or((0, 0), |f| f.pos);
-            self.fin = Some(Finestra { c, i, pos, prima: false, differenza: false, tenuta: false, pari: true, punto: 0, storia: VecDeque::new(), grafico: Rect::default(), tutta: Rect::default() });
+            self.fin = Some(Finestra { c, i, pos, prima: false, differenza: false, tenuta: false, pari: true, punto: 0, giu: 0, valori: 0, storia: VecDeque::new(), grafico: Rect::default(), tutta: Rect::default() });
             self.ascolta();
         }
     }
@@ -234,8 +237,12 @@ impl Diapason {
         }
         let colonne = (q.w / 112).max(2) as usize;
         let righe_max = ((q.b() - y - 40 - 110) / 36).max(1) as usize;
-        mostrati.truncate(colonne * righe_max.min(3));
-        let righe = mostrati.len().div_ceil(colonne) as i32;
+        // Quelli che non ci stanno si raggiungono con la rotella.
+        let tutte = mostrati.len().div_ceil(colonne);
+        let viste = tutte.min(righe_max.min(3));
+        let giu = self.fin.as_ref().map_or(0, |f| f.giu).min(tutte - viste);
+        let mostrati: Vec<usize> = mostrati.into_iter().skip(giu * colonne).take(viste * colonne).collect();
+        let righe = viste as i32;
         let piede = Rect::new(q.x, q.b() - 40, q.w, 40);
         let grafico = Rect::new(q.x + 12, y + 4, q.w - 24, piede.y - righe * 36 - y - 10);
         p.rrect(grafico, 8, b.incavo);
@@ -255,6 +262,10 @@ impl Diapason {
             b.testo(p, Rect::new(r.x + 6, r.y + 2, r.w - 8, 14), 0, pa.name, b.ink3, false);
             b.testo(p, Rect::new(r.x + 6, r.y + 16, r.w - 8, 16), 1, &scritto(pa, s.vals[k]), b.ink, false);
             z.push((r, Fin::Valore(k)));
+        }
+        if tutte > viste {
+            let (h, alto) = (righe * 36, grafico.b() + 4);
+            p.rrect(Rect::new(q.r() - 6, alto + h * giu as i32 / tutte as i32, 3, h * viste as i32 / tutte as i32), 1, b.forte);
         }
         // Il piede: entra, quanto effetto, a volume pari, esce.
         p.fill(Rect::new(q.x, piede.y, q.w, 1), b.giunto);
@@ -285,7 +296,7 @@ impl Diapason {
             z.push((r, Fin::Pari));
         }
         if let Some(f) = &mut self.fin {
-            (f.grafico, f.tutta) = (grafico, q);
+            (f.grafico, f.tutta, f.giu, f.valori) = (grafico, q, giu, grafico.b());
         }
         self.zone.extend(z.into_iter().map(|(r, f)| (r, Zona::Fin(f))));
     }
@@ -587,8 +598,12 @@ impl Diapason {
         }
     }
 
-    /// La rotella sulla finestra allarga il punto dell'equalizzatore scelto.
-    pub(super) fn rotella_finestra(&mut self, d: i32) {
+    /// La rotella sulla finestra scorre i valori; sul disegno allarga il punto dell'equalizzatore.
+    pub(super) fn rotella_finestra(&mut self, y: i32, d: i32) {
+        if let Some(f) = self.fin.as_mut().filter(|f| y >= f.valori) {
+            f.giu = f.giu.saturating_add_signed(-d.signum() as isize);
+            return;
+        }
         let Some(n) = self.fin.as_ref().map(|f| f.punto) else { return };
         let Some((k, v)) = self.slot().filter(|s| s.id == "equalizzatore").and_then(|s| {
             let k = s.index(&format!("{n}.largo"))?;

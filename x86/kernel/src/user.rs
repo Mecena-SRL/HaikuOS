@@ -358,7 +358,7 @@ pub const PREEMPTED: u64 = u64::MAX - 1;
 pub const WAITING: u64 = u64::MAX - 3;
 /// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
 static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
-/// Il thread ha detto `Idle` e da allora non ha ricevuto tasti: lascia il core al prossimo tick.
+/// Il thread ha detto `Idle` e da allora non ha avuto da fare: lascia il core al prossimo tick.
 static IDLE: [[AtomicBool; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicBool::new(false) }; MAX_THREADS] }; MAX_APPS];
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
@@ -466,13 +466,20 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: come sopra.
         unsafe { user_leave(KILLED) };
     }
-    let ((r, exited), op, key) = with_mono(|m| {
+    let ((r, exited), op, busy) = with_mono(|m| {
         let byte = |va| space(app).bytes(va, 1, false).map_or(0, |b| b[0]);
-        let op = byte(msg); // prima della chiamata: la risposta può stare nello stesso posto
-        (m.call(app, &mut space(app), msg, reply), op, op == 8 && byte(reply) == 0x85)
+        let (op, sub) = (byte(msg), byte(msg + 1)); // prima della chiamata: la risposta può stare nello stesso posto
+        let r = m.call(app, &mut space(app), msg, reply);
+        // Dopo `Idle` ha di nuovo da fare: un tasto, o un suono (tranne un tubo da cui non passa niente).
+        let busy = match op {
+            8 => byte(reply) == 0x85,
+            17 => sub != 2 || byte(reply) != 0x87 || byte(reply + 2) | byte(reply + 3) != 0,
+            _ => false,
+        };
+        (r, op, busy)
     });
     let c = idt::cpu();
-    if op == 2 || key {
+    if op == 2 || busy {
         // SAFETY: numero del thread scritto da `run_slice` in cima a questo stack.
         let t = unsafe { *((ktop_here() - 24) as *const u64) } as usize;
         IDLE[app as usize][t].store(op == 2, Ordering::Relaxed);

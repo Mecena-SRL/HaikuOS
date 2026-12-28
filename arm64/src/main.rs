@@ -12,6 +12,15 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 /// Periodo del tick in ms (100; più corto durante la prova di prelazione).
 pub static TICK_MS: AtomicU64 = AtomicU64::new(100);
 
+/// Una riga sulla seriale.
+#[allow(unused_macros)]
+macro_rules! kprintln {
+    ($s:expr) => {{
+        $crate::puts($s);
+        $crate::puts("\n");
+    }};
+}
+
 // Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
 #[allow(dead_code)]
 #[path = "../../sim/src/multitouch.rs"]
@@ -25,7 +34,14 @@ mod vinput;
 mod fb;
 #[cfg(feature = "desk")]
 mod deskmode;
-mod vsound;
+#[cfg(feature = "desk")]
+#[path = "../../x86/kernel/src/snd.rs"]
+mod snd;
+#[cfg(feature = "desk")]
+#[path = "../../x86/kernel/src/synth.rs"]
+mod synth;
+#[cfg(feature = "desk")]
+mod sndhw;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
 mod phone_power;
@@ -91,7 +107,20 @@ global_asm!(
     "stp x14, x15, [sp, #-16]!",
     "stp x16, x17, [sp, #-16]!",
     "stp x18, x30, [sp, #-16]!",
+    // Anche i registri vettoriali: il motore del suono gira qui dentro, e chi è interrotto li usa.
+    "sub sp, sp, #528",
+    "stp q0, q1, [sp, #0]", "stp q2, q3, [sp, #32]", "stp q4, q5, [sp, #64]", "stp q6, q7, [sp, #96]",
+    "stp q8, q9, [sp, #128]", "stp q10, q11, [sp, #160]", "stp q12, q13, [sp, #192]", "stp q14, q15, [sp, #224]",
+    "stp q16, q17, [sp, #256]", "stp q18, q19, [sp, #288]", "stp q20, q21, [sp, #320]", "stp q22, q23, [sp, #352]",
+    "stp q24, q25, [sp, #384]", "stp q26, q27, [sp, #416]", "stp q28, q29, [sp, #448]", "stp q30, q31, [sp, #480]",
+    "mrs x0, fpsr", "mrs x1, fpcr", "str x0, [sp, #512]", "str x1, [sp, #520]",
     "bl irq_handler",
+    "ldr x0, [sp, #512]", "ldr x1, [sp, #520]", "msr fpsr, x0", "msr fpcr, x1",
+    "ldp q0, q1, [sp, #0]", "ldp q2, q3, [sp, #32]", "ldp q4, q5, [sp, #64]", "ldp q6, q7, [sp, #96]",
+    "ldp q8, q9, [sp, #128]", "ldp q10, q11, [sp, #160]", "ldp q12, q13, [sp, #192]", "ldp q14, q15, [sp, #224]",
+    "ldp q16, q17, [sp, #256]", "ldp q18, q19, [sp, #288]", "ldp q20, q21, [sp, #320]", "ldp q22, q23, [sp, #352]",
+    "ldp q24, q25, [sp, #384]", "ldp q26, q27, [sp, #416]", "ldp q28, q29, [sp, #448]", "ldp q30, q31, [sp, #480]",
+    "add sp, sp, #528",
     "ldp x18, x30, [sp], #16",
     "ldp x16, x17, [sp], #16",
     "ldp x14, x15, [sp], #16",
@@ -126,6 +155,8 @@ pub extern "C" fn irq_handler() -> u32 {
     if id == timer::irq() {
         if core_id() == 0 {
             TICKS.fetch_add(1, Ordering::Relaxed); // orologio del sistema: solo il core 0
+            #[cfg(feature = "desk")]
+            snd::tick();
         }
         timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
@@ -452,7 +483,7 @@ pub(crate) fn sysinfo() -> haiku_desk::sysinfo::Hw {
     unsafe { asm!("mrs {}, MIDR_EL1", out(reg) midr) };
     let (vendor, part) = isa::arm64_name(isa::arm64_midr(midr));
     let cpu = if part == "sconosciuto" { alloc::string::String::from("ARM64") } else { alloc::format!("{vendor} {part}") };
-    haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", ..Default::default() }
+    haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", audio: snd::names(), ..Default::default() }
 }
 
 /// RAM della macchina in KB, dal device tree (`read`) o quella presunta.
@@ -613,7 +644,7 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     sched_bench(cores);
     use haiku_mk::chan::Chan;
-    use mkdev::{dot_arg, DOT, FILL, POLL, TONE};
+    use mkdev::{dot_arg, DOT, FILL, POLL};
     let schermo = fb::init();
     let mut scr = Chan::<mkdev::Screen, 8, 1>::new(mkdev::Screen);
     let mut draw = |code, arg| {
@@ -627,8 +658,7 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     } else {
         puts("[info] nessun ramfb\n");
     }
-    let _ = Chan::<mkdev::Sound, 8, 1>::new(mkdev::Sound).call(TONE, 0, &[], &mut []);
-    puts("[ok] schermo, suono e tocco dietro il canale mk\n");
+    puts("[ok] schermo e tocco dietro il canale mk\n");
     // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
     let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
         (1000, 2000)
@@ -643,6 +673,14 @@ pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
     match vinput::init(fb::W as u32, fb::H as u32) {
         #[cfg(feature = "desk")]
         Some(tablet) if schermo => {
+            // Il motore del suono fa un giro al millesimo, nell'interrupt.
+            TICK_MS.store(1, Ordering::Relaxed);
+            snd::init();
+            #[cfg(feature = "audio-test")]
+            {
+                snd::cook_selftest();
+                snd::live_selftest();
+            }
             puts("[ok] scrivania ARM64: avvio\n");
             deskmode::run(tablet)
         }

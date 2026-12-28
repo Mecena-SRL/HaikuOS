@@ -5,10 +5,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use crate::fb::Fb;
 use crate::io::{inb, outb};
-use crate::{console, rtc, timer};
+use crate::{console, gpus, rtc, timer};
 use haiku_desk::celle::{tasti, Celle};
 use haiku_desk::input::{Event, Ps2};
 use haiku_desk::{Desk, Time};
+use haiku_gpu::hal::{Error, Gpu, Part, Point};
 
 const DATA: u16 = 0x60;
 const STATUS: u16 = 0x64;
@@ -114,6 +115,30 @@ pub fn run_fuori(f: &Fb) {
     crate::scrivania::run(unsafe { &*(f as *const Fb) }, wheel);
 }
 
+/// Le schede video per chi dipinge la scrivania.
+struct Schede;
+
+impl hdraw::Schede for Schede {
+    fn quali(&self) -> Vec<(usize, &'static str)> {
+        gpus::painters()
+    }
+    fn con(&self, k: usize, f: &mut dyn FnMut(&mut dyn Gpu)) {
+        gpus::on(k, f)
+    }
+    fn da(&self) -> Point {
+        Point { line: gpus::PAINT, value: gpus::LINES.next(gpus::PAINT).value - 1 }
+    }
+    fn aspetta(&self, gpu: &mut dyn Gpu, p: Point) -> Result<(), Error> {
+        haiku_gpu::conform::wait(gpu, &gpus::LINES, p, &timer::now_us)
+    }
+    fn ora(&self) -> u64 {
+        timer::now_ns()
+    }
+    fn scrivi(&self, riga: &str) {
+        kprintln!(riga)
+    }
+}
+
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
 /// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
 pub fn run(fo: Option<&Fb>) -> ! {
@@ -138,6 +163,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::vpn::set_stato(crate::vpn::stato);
+    haiku_desk::stampa::set_ganci(crate::usbprint::hooks());
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -187,7 +213,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
     d.set_wall_gen(Some(crate::gpus::wallpaper));
-    d.set_pittore(crate::pittore::scegli());
+    if let Some(f) = fo {
+        // SAFETY: il buffer di lavoro esiste per tutta la vita del kernel.
+        d.set_pittore(unsafe { hdraw::Pittore::scegli(&Schede, Part { addr: crate::fb::BACK, len: 4 * f.w as usize * f.h as usize }) });
+    }
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
@@ -498,7 +527,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::puts(" ms, flush ");
                 console::put_dec(sent as u32);
                 console::puts(" us");
-                if let n @ 1.. = crate::pittore::fatti() {
+                if let n @ 1.. = d.dalla_scheda() {
                     console::puts(", dalla scheda ");
                     console::put_dec(n);
                 }
