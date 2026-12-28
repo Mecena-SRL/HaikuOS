@@ -113,6 +113,14 @@ impl Pc {
         self.hw.ram[at..at + block.len()].copy_from_slice(&block);
         self.dos.take(env, block.len().div_ceil(16) as u16);
 
+        // Un programma di Windows 3.1: dopo la parte DOS c'è un'intestazione NE.
+        if image.starts_with(b"MZ") {
+            let ne = image.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+            if ne != 0 && image.get(ne..ne.saturating_add(2)) == Some(b"NE") {
+                self.start_ne(&image, ne)?;
+                return Ok(());
+            }
+        }
         let word = |i: usize| image.get(i..i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let exe = matches!(word(0), 0x5a4d | 0x4d5a) && image.len() >= 0x1c;
         let (psp, size) = self.dos.gap(TOP);
