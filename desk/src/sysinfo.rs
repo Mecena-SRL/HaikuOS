@@ -51,3 +51,23 @@ pub fn tidy(s: &str) -> String {
     }
     w.join(" ")
 }
+
+/// Il disco di casa: (byte ancora scrivibili, spazio occupato in centesimi).
+pub type DiscoFn = fn() -> Option<(u64, u8)>;
+
+static DISCO: AtomicPtr<()> = AtomicPtr::new(null_mut());
+
+pub fn set_disco(f: DiscoFn) {
+    DISCO.store(f as *mut (), Ordering::Relaxed);
+}
+
+/// `None` se il kernel non lo sa: allora non si mostra niente.
+pub fn disco() -> Option<(u64, u8)> {
+    let p = DISCO.load(Ordering::Relaxed);
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `p` arriva solo da `set_disco`, che vi scrive un `DiscoFn`.
+    let f: DiscoFn = unsafe { core::mem::transmute::<*mut (), DiscoFn>(p) };
+    f()
+}

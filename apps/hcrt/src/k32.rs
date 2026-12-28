@@ -307,6 +307,9 @@ k! {
         MoveFileExW(b, a, 3)
     }
     fn CopyFileA(a: *const u8, b: *const u8, once: i32) -> i32 { CopyFileW(w(a).p(), w(b).p(), once) }
+    /// `CREATEFILE2_EXTENDED_PARAMETERS`: misura, attributi, segni, sicurezza.
+    fn CreateFile2(p: *const u16, a: u32, share: u32, how: u32, x: *const u32) -> Handle { CreateFileW(p, a, share, 0, how, if x.is_null() { 0x80 } else { *x.add(1) | *x.add(2) }, 0) }
+    fn CopyFile2(a: *const u16, b: *const u16, x: *const u32) -> i32 { if CopyFileW(a, b, if x.is_null() { 0 } else { *x.add(1) as i32 & 1 }) != 0 { 0 } else { (0x8007_0000 | GetLastError()) as i32 } }
     fn CopyFileExW(a: *const u16, b: *const u16, _f: usize, _d: usize, _c: usize, fl: u32) -> i32 { CopyFileW(a, b, fl as i32 & 1) }
     fn SearchPathW(dir: *const u16, name: *const u16, ext: *const u16, n: u32, o: *mut u16, part: *mut *mut u16) -> u32 {
         let mut f = units(name).to_vec();
@@ -728,6 +731,14 @@ k! {
     fn ConvertDefaultLocale(l: u32) -> u32 { if l & 0x3FF == 0 { GetUserDefaultLCID() } else { l } }
     fn IsValidLocale(_l: u32, _f: u32) -> i32 { 1 }
     fn IsValidLocaleName(_l: usize) -> i32 { 1 }
+    /// Le lingue da chiedere ai siti.
+    fn GetAcceptLanguagesW(o: *mut u16, n: *mut u32) -> i32 {
+        let v = wide(if italian(0) { b"it-IT,it;q=0.9,en;q=0.8" } else { b"en-US,en;q=0.9" });
+        if (*n as usize) < v.len() { return 0x8007_007Au32 as i32; }
+        copy(v.as_ptr(), o, v.len());
+        *n = v.len() as u32 - 1;
+        0
+    }
     fn GetUserPreferredUILanguages(f: u32, k: *mut u32, o: *mut u16, n: *mut u32) -> i32 {
         let s: Vec<u16> = if f & 4 != 0 { info(italian(0), 1) } else { info(italian(0), 0x5C) }.encode_utf16().chain([0, 0]).collect();
         *k = 1;
@@ -746,6 +757,18 @@ unsafe extern "system" fn work(w: *mut Work) -> u32 {
     if (*w).left.fetch_sub(1, Ordering::SeqCst) == 1 { WakeByAddressAll(&(*w).left); }
     CloseThreadpoolWork(w);
     0
+}
+
+type Tocca = unsafe extern "system" fn(*mut Ora, usize, *mut Ora, u32);
+/// Chi si chiama quando scatta un orologio o finisce un'attesa.
+pub struct Ora { f: Tocca, x: usize, a: *mut Attesa }
+unsafe extern "system" fn tocca(o: *mut Ora, late: u8) { ((*o).f)(o, (*o).x, o, if late != 0 { 258 } else { 0 }) }
+/// Fra quanti millisecondi: un'ora (positiva), o un tempo da adesso (negativo), in decimi di milionesimo di secondo. Nullo: mai.
+unsafe fn fra(when: *const i64) -> u32 {
+    if when.is_null() { return !0; }
+    let mut now = 0i64;
+    GetSystemTimeAsFileTime(&mut now as *mut i64 as _);
+    (if *when > 0 { *when - now } else { when.read().saturating_neg() }.max(0) / 10_000).min(u32::MAX as i64 - 1) as u32
 }
 
 // ---- Il sistema e il programma ----
@@ -832,6 +855,20 @@ k! {
     fn Process32FirstW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn Process32NextW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn GetVersion() -> u32 { 10 | 19045 << 16 }
+    fn GetProcessIdOfThread(_t: Handle) -> u32 { GetCurrentProcessId() }
+    /// Di `winmm`, ma la vogliono anche programmi senza finestre né suoni.
+    fn timeGetTime() -> u32 { GetTickCount64() as u32 }
+    fn GetSystemTimes(idle: *mut u64, k: *mut u64, u: *mut u64) -> i32 { let t = GetTickCount64() * 10_000; for (p, v) in [(idle, t), (k, t), (u, 0)] { if !p.is_null() { *p = v; } } 1 }
+    fn GetSystemPreferredUILanguages(f: u32, k: *mut u32, o: *mut u16, n: *mut u32) -> i32 { GetUserPreferredUILanguages(f, k, o, n) }
+    fn CreateMemoryResourceNotification(_k: i32) -> Handle { CreateEventW(0, 1, 0, null()) }
+    fn QueryMemoryResourceNotification(_h: Handle, o: *mut i32) -> i32 { *o = 0; 1 }
+    fn GetDllDirectoryW(n: u32, o: *mut u16) -> u32 { if n > 0 { *o = 0; } 0 }
+    /// Un computer da scrivania.
+    fn RtlGetDeviceFamilyInfoEnum(ver: *mut u64, family: *mut u32, form: *mut u32) {
+        if !ver.is_null() { *ver = 10 << 48 | 19045 << 16; }
+        if !family.is_null() { *family = 3; }
+        if !form.is_null() { *form = 3; }
+    }
     fn GetVersionExA(o: *mut u32) -> i32 { let mut b = [0u32; 71]; b[0] = 284; GetVersionExW(b.as_mut_ptr()); copy(b.as_ptr().add(1), o.add(1), 4); *(o.add(5) as *mut u8) = 0; if *o > 148 { *o.add(37) = 0; *o.add(38) = 1 << 24; } 1 }
     fn VerSetConditionMask(m: u64, t: u32, c: u8) -> u64 { (0..8).filter(|i| t >> i & 1 != 0).fold(m | 1 << 63, |m, i| m | (c as u64 & 7) << (3 * i)) }
     fn VerifyVersionInfoW(v: *const u32, t: u32, m: u64) -> i32 {
@@ -853,6 +890,7 @@ k! {
     fn GetProductInfo(_a: u32, _b: u32, _c: u32, _d: u32, o: *mut u32) -> i32 { *o = 0x30; 1 }
     fn GetComputerNameW(o: *mut u16, n: *mut u32) -> i32 { GetComputerNameExW(0, o, n) }
     fn GetComputerNameA(o: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 256], 256); GetComputerNameExW(0, b.as_mut_ptr(), &mut k); let r = narrow(&b[..k as usize]); let ok = (r.len() as u32) < *n; *n = if ok { put(&r, o, *n) } else { r.len() as u32 + 1 }; ok as i32 }
+    fn GetComputerNameExA(_k: i32, o: *mut u8, n: *mut u32) -> i32 { GetComputerNameA(o, n) }
     fn GetUserNameW(o: *mut u16, n: *mut u32) -> i32 { let r: Vec<u16> = "utente".encode_utf16().collect(); let ok = (r.len() as u32) < *n; if ok { put(&r, o, *n); } *n = r.len() as u32 + 1; ok as i32 }
     fn GetUserNameA(o: *mut u8, n: *mut u32) -> i32 { let ok = 6 < *n; if ok { put(b"utente", o, *n); } *n = 7; ok as i32 }
     fn GetUserNameExW(_f: u32, _o: *mut u16, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
@@ -960,6 +998,23 @@ k! {
     }
     fn WaitForThreadpoolWorkCallbacks(w: *mut Work, _drop: i32) { loop { match (*w).left.load(Ordering::SeqCst) { 0 => return, n => WaitOnAddress(&(*w).left, &n, 4, !0) }; } }
     fn CloseThreadpoolWork(w: *mut Work) { if (*w).refs.fetch_sub(1, Ordering::SeqCst) == 1 { drop(Box::from_raw(w)); } }
+    fn TrySubmitThreadpoolCallback(f: unsafe extern "system" fn(*mut Work, usize, *mut Work), x: usize, env: usize) -> i32 { let w = CreateThreadpoolWork(f, x, env); SubmitThreadpoolWork(w); CloseThreadpoolWork(w); 1 }
+    // `TP_TIMER` e `TP_WAIT`: gli stessi orologi e le stesse attese di sopra, che chiamano a modo loro.
+    fn CreateThreadpoolTimer(f: Tocca, x: usize, _env: usize) -> *mut Ora {
+        let o = Box::into_raw(Box::new(Ora { f, x, a: null_mut() }));
+        CreateTimerQueueTimer(&mut (*o).a, 0, tocca as *const () as usize, o as usize, !0, 0, 0);
+        o
+    }
+    fn SetThreadpoolTimer(o: *mut Ora, when: *const i64, each: u32, _w: u32) { ChangeTimerQueueTimer(0, (*o).a, fra(when), each); }
+    fn CloseThreadpoolTimer(o: *mut Ora) { UnregisterWaitEx((*o).a, 0); }
+    fn WaitForThreadpoolTimerCallbacks(_o: *mut Ora, _drop: i32) {}
+    fn CreateThreadpoolWait(f: Tocca, x: usize, _env: usize) -> *mut Ora { Box::into_raw(Box::new(Ora { f, x, a: null_mut() })) }
+    fn SetThreadpoolWait(o: *mut Ora, h: Handle, when: *const i64) {
+        CloseThreadpoolWait(o);
+        if h != 0 { RegisterWaitForSingleObject(&mut (*o).a, h, tocca as *const () as usize, o as usize, fra(when), 8); }
+    }
+    fn CloseThreadpoolWait(o: *mut Ora) { let a = core::mem::replace(&mut (*o).a, null_mut()); if !a.is_null() { UnregisterWaitEx(a, 0); } }
+    fn WaitForThreadpoolWaitCallbacks(_o: *mut Ora, _drop: i32) {}
     fn QueueUserWorkItem(f: usize, x: usize, _fl: u32) -> i32 { let h = CreateThread(0, 0, f, x, 0, null_mut()); (h != 0 && CloseHandle(h) != 0) as i32 }
     // Liste legate dei thread: la testa è un puntatore e un contatore, sotto una serratura sola.
     fn InterlockedPushEntrySList(h: *mut [usize; 2], e: *mut usize) -> usize { LISTS.take(); let old = (*h)[0]; *e = old; *h = [e as usize, (*h)[1] + 1]; LISTS.leave(); old }

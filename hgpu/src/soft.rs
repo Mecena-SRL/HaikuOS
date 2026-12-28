@@ -217,4 +217,8 @@ impl<const M: usize, const P: usize> Gpu for Soft<'_, M, P> {
     fn poll(&mut self) -> Result<(), Error> {
         self.fault.take().map_or(Ok(()), Err)
     }
+
+    fn wake(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }

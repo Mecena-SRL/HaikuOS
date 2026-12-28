@@ -1111,7 +1111,7 @@ impl App for Server {
         self.hits.clear();
         self.wide = r.w >= WIDE;
         if self.nets_t == 0 || cx.now_ms.wrapping_sub(self.nets_t) > 2000 {
-            self.nets = net::schede().iter().map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
+            self.nets = net::schede().iter().filter(|s| s.ip != [0; 4]).map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
             self.nets_t = cx.now_ms.max(1);
         }
         let sb = ui::larghi(p, r.w, [self.wide && !self.chiusa, false])[0];

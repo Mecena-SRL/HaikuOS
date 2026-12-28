@@ -146,7 +146,7 @@ impl Diapason {
             Quale::Dondolio => return self.tira_valore(musica::Cosa::Numero(2), (k * 100.0) as i32),
             Quale::Tu => {
                 let t = self.viva();
-                self.song.tracks.get_mut(t).into_iter().for_each(|q| q.vol = (k * 100.0 + 0.5) as u8);
+                super::automa::porta_vol(&mut self.song, t, (k * 100.0 + 0.5) as u8, self.testina);
                 return;
             }
             Quale::Musica => {
@@ -358,7 +358,7 @@ impl Diapason {
             let y = q.b() - 118;
             let corsa = Rect::new(q.cx() - 46, q.y + 62, 80, y - 24 - q.y - 62);
             if corsa.h > 40 {
-                zone.push((b.fader_di(p, corsa, vista::db(t.vol), self.motore.livelli.0.get(c).copied().unwrap_or([-120.0; 2]), false, Some(col)), Zona::Cursore(c)));
+                zone.push((b.fader_di(p, corsa, vista::db(t.vol_at(self.testina)), self.motore.livelli.0.get(c).copied().unwrap_or([-120.0; 2]), false, Some(col)), Zona::Cursore(c)));
             }
             for (k, (nome, v)) in [("Sala", t.fx.reverb), ("Eco", t.fx.echo)].into_iter().enumerate() {
                 let z = Rect::new(q.cx() - 52 + 52 * k as i32, y, 52, 64);

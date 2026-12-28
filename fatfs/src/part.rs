@@ -27,6 +27,12 @@ pub fn volumes<B: Blocks>(d: &mut Disk<B>) -> Result<Vec<Result<Volume, Error>>,
     Ok(out)
 }
 
+/// Dove provare a leggere altri formati: le partizioni, o tutto il disco se non ce ne sono.
+pub fn parts<B: Blocks>(d: &mut Disk<B>) -> Result<Vec<(u64, u64)>, Error> {
+    let t = table(d)?;
+    Ok(if t.is_empty() { alloc::vec![(0, d.bytes())] } else { t })
+}
+
 /// (posizione, lunghezza) in byte delle partizioni. Quelle fuori dal disco si saltano.
 fn table<B: Blocks>(d: &mut Disk<B>) -> Result<Vec<(u64, u64)>, Error> {
     let ss = d.blocks.sector_size() as u64;

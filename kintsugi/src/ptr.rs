@@ -28,6 +28,7 @@ pub const KIND_DATA: u8 = 2;
 
 pub const COMP_NONE: u8 = 0;
 pub const COMP_LZ: u8 = 1;
+pub const COMP_ZSTD: u8 = 2;
 
 /// Indirizzo di una copia o colonna: dispositivo e primo blocco.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
