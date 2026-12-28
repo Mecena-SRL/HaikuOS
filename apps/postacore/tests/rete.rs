@@ -286,6 +286,29 @@ fn la_casella_intera() {
     let mut nuovo = Posta::new();
     ora_avanti(&mut nuovo, &mut cavo);
     assert_eq!(in_(&nuovo, ARRIVO), 6, "sul server: sei in arrivo (uno nel cestino, due nuovi)");
+
+    // La bozza sta anche sul server, una copia sola; partita, sparisce.
+    let bozze = || casella(srv.1, "prova pw").0.elenco("Drafts").1.into_iter().map(|t| t.p.subj).collect::<Vec<_>>();
+    p.key(27);
+    p.key(K_CTRL | 'n' as u32);
+    scrivi(&mut p, "amico@haiku.test");
+    p.key(9);
+    scrivi(&mut p, "Bozza");
+    p.key(27);
+    ora_avanti(&mut p, &mut cavo);
+    assert_eq!(bozze(), ["Bozza"]);
+    let k = p.msgs.iter().position(|m| m.subj == "Bozza").unwrap();
+    (p.folder, p.open) = (haiku_posta::BOZZE, Some(k));
+    p.key(13);
+    scrivi(&mut p, " due");
+    p.key(27);
+    ora_avanti(&mut p, &mut cavo);
+    assert_eq!(bozze().len(), 1, "rifatta, non doppia");
+    p.open = p.msgs.iter().position(|m| m.folder == haiku_posta::BOZZE);
+    p.key(13);
+    p.key(K_CTRL | 13);
+    ora_avanti(&mut p, &mut cavo);
+    assert!(bozze().is_empty());
 }
 
 fn ora_avanti(p: &mut haiku_posta::Posta, c: &mut Cavo) {

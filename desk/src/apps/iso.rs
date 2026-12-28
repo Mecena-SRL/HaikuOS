@@ -717,6 +717,12 @@ impl Iso {
             let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
             return crate::ritocca::copia(cx.fs, f, d.get(1..)?, cx.now_min).map(String::into_bytes);
         }
+        if op == 27 && self.prog == PAGINE {
+            // PDF da proteggere: 32 byte casuali, ricavati a senso unico dal seme del kernel e dall'ora.
+            use sha2::Digest;
+            let seed = sha2::Sha256::new().chain_update(b"pdf").chain_update(crate::password_dati::random()).chain_update(cx.now_ms.to_le_bytes());
+            return Some(seed.finalize().to_vec());
+        }
         if (10..=13).contains(&op) {
             // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
             // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.

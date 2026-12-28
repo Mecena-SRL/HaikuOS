@@ -194,11 +194,15 @@ pub const VK_PRESENT_MODE_FIFO_KHR: i32 = 2;
 pub const VK_PRESENT_MODE_IMMEDIATE_KHR: i32 = 0;
 pub const VK_PRESENT_MODE_MAILBOX_KHR: i32 = 1;
 pub const VK_PRIMITIVE_TOPOLOGY_LINE_LIST: i32 = 1;
+pub const VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY: i32 = 6;
 pub const VK_PRIMITIVE_TOPOLOGY_LINE_STRIP: i32 = 2;
+pub const VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY: i32 = 7;
 pub const VK_PRIMITIVE_TOPOLOGY_POINT_LIST: i32 = 0;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: i32 = 5;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: i32 = 3;
+pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY: i32 = 8;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: i32 = 4;
+pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY: i32 = 9;
 pub const VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT: i32 = 1;
 pub const VK_QUERY_RESULT_64_BIT: u32 = 1 << 0;
 pub const VK_QUERY_RESULT_PARTIAL_BIT: u32 = 1 << 3;
@@ -228,6 +232,7 @@ pub const VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE: i32 = 2;
 pub const VK_SHADER_STAGE_ALL_GRAPHICS: u32 = 0x0000001F;
 pub const VK_SHADER_STAGE_COMPUTE_BIT: u32 = 1 << 5;
 pub const VK_SHADER_STAGE_FRAGMENT_BIT: u32 = 1 << 4;
+pub const VK_SHADER_STAGE_GEOMETRY_BIT: u32 = 1 << 3;
 pub const VK_SHADER_STAGE_VERTEX_BIT: u32 = 1 << 0;
 pub const VK_STENCIL_FACE_BACK_BIT: u32 = 1 << 1;
 pub const VK_STENCIL_FACE_FRONT_BIT: u32 = 1 << 0;
@@ -302,6 +307,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEA
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT: i32 = 1000102001;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT: i32 = 1000259001;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT: i32 = 1000254001;
+pub const VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_STREAM_CREATE_INFO_EXT: i32 = 1000028002;
 pub const VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO: i32 = 1000044002;
 pub const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT: i32 = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR;
 pub const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR: i32 = 1000190001;
@@ -440,6 +446,7 @@ pub type VkPipelineLayoutCreateFlags = VkFlags;
 pub type VkPipelineMultisampleStateCreateFlags = VkFlags;
 pub type VkPipelineRasterizationDepthClipStateCreateFlagsEXT = VkFlags;
 pub type VkPipelineRasterizationStateCreateFlags = VkFlags;
+pub type VkPipelineRasterizationStateStreamCreateFlagsEXT = VkFlags;
 pub type VkPipelineShaderStageCreateFlags = VkFlags;
 pub type VkPipelineStageFlagBits = u32;
 pub type VkPipelineStageFlags = VkFlags;
@@ -1100,6 +1107,9 @@ pub struct VkPipelineRasterizationProvokingVertexStateCreateInfoEXT { pub sType:
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRasterizationStateCreateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkPipelineRasterizationStateCreateFlags, pub depthClampEnable: VkBool32, pub rasterizerDiscardEnable: VkBool32, pub polygonMode: VkPolygonMode, pub cullMode: VkCullModeFlags, pub frontFace: VkFrontFace, pub depthBiasEnable: VkBool32, pub depthBiasConstantFactor: f32, pub depthBiasClamp: f32, pub depthBiasSlopeFactor: f32, pub lineWidth: f32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineRasterizationStateStreamCreateInfoEXT { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkPipelineRasterizationStateStreamCreateFlagsEXT, pub rasterizationStream: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineRenderingCreateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub viewMask: u32, pub colorAttachmentCount: u32, pub pColorAttachmentFormats: *const VkFormat, pub depthAttachmentFormat: VkFormat, pub stencilAttachmentFormat: VkFormat }
