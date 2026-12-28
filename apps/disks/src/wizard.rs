@@ -68,6 +68,8 @@ pub struct Wizard {
     pub field: usize,
     /// Settori da togliere a un altro sistema (0 = il solito, `Shrink::default_take`).
     pub take: u64,
+    /// Modello dell'IA, se la chiavetta ne ha più di uno: (medio scelto, medio consigliato per questo computer).
+    pub ia: Option<(bool, bool)>,
 }
 
 /// Schemi di partizionamento; `None` = manuale (si prepara da soli con Dischi).
@@ -96,7 +98,7 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0 }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0, ia: None }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
@@ -118,6 +120,7 @@ impl Wizard {
             (Manual, Act::Back) => self.step = Layout,
             (User, Act::Field(0)) => self.user.english = !self.user.english,
             (User, Act::Field(i @ 1..=3)) => self.field = i,
+            (User, Act::Field(4) | Act::Take(_)) => self.ia = self.ia.map(|(m, c)| (!m, c)),
             (User, Act::Tab) => self.field = self.field % 3 + 1,
             (User, Act::Char(c)) if !c.is_control() && self.text().len() < 64 => self.text().push(c),
             (User, Act::Erase) => {
@@ -252,7 +255,7 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
         v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
     }
     if w.step == Step::User {
-        v.extend(disk_rows(&g, 4).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
+        v.extend(disk_rows(&g, 4 + w.ia.is_some() as usize).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
     }
     if w.step == Step::Confirm && w.shrink().is_some() {
         let r = take_row(&g, body_y(&g));
@@ -333,15 +336,19 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
         }
         Step::User => {
             let (pw, again) = ("*".repeat(w.user.password.chars().count()), "*".repeat(w.again.chars().count()));
-            let rows = [
+            let mut rows = alloc::vec![
                 format!("Lingua: {}  (tocca per cambiare)", if w.user.english { "English" } else { "Italiano" }),
                 format!("Nome: {}", w.user.name),
                 format!("Password: {pw}"),
                 format!("Ripetila: {again}"),
             ];
+            rows.extend(w.ia.map(|(medio, consigliato)| {
+                let nome = if medio { "medio, più capace (1,3 GB)" } else { "piccolo, più leggero (0,5 GB)" };
+                format!("IA: {nome}{}  (tocca per cambiare)", if medio == consigliato { ", consigliato" } else { "" })
+            }));
             let hint = if w.user.name.is_empty() { "Chi usa questo computer? Sarà l'amministratore." } else { w.problem().unwrap_or("La chiave di recupero compare al primo accesso: conservala.") };
             lines(c, &g, body, &[hint], if w.problem().is_some() && !w.user.name.is_empty() { Tok::A(11) } else { Tok::T0 });
-            for (i, (r, t)) in disk_rows(&g, 4).into_iter().zip(&rows).enumerate() {
+            for (i, (r, t)) in disk_rows(&g, rows.len()).into_iter().zip(&rows).enumerate() {
                 let on = w.field == i && i > 0;
                 c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else { Tok::A(6) });
                 text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", if on { "_" } else { "" }), if on { Tok::T1 } else { Tok::T0 });
