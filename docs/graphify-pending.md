@@ -587,3 +587,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
+- Scrivania fuori dal kernel, tappa 1: apps/scrivania (haiku-desk come programma a sé), confine in docs/scrivania-fuori.md.
