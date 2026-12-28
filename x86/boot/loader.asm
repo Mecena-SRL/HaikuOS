@@ -441,12 +441,33 @@ reload:
 
 ; kernel i686: copia a 0x100000, GDT piatta, paging spento (lo accende il kernel con PAE e NX)
 boot32:
+    cmp dword [in_start], 0                        ; chiavetta live: al kernel basta saperlo
+    je .disk
+    mov dword [0x680], 'INST'
+.disk:
     mov esi, [k32_start]
     mov ecx, [k32_end]
     sub ecx, esi
     jbe halt
     mov edi, 0x100000
+    cmp dword [esi], LZ4_MAGIC
+    jne .raw
+    ; Compresso, come quello a 64 bit: subito sotto il loader, poi si scioglie in basso.
+    mov edi, K_TOP
+    sub edi, ecx
+    and edi, ~0xfff
+    mov ebp, edi
+    add ebp, ecx
+    push edi
     call memmove
+    pop esi
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+    jmp .go
+.raw:
+    call memmove
+.go:
     lgdt [gdt_desc]
     jmp 0x08:.cs32
 .cs32:

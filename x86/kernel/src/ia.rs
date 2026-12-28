@@ -1,26 +1,24 @@
 //! Il servizio IA (docs/ia-locale.md): `apps/ia` in un processo suo, che vede solo il modello e la sua
-//! memoria di lavoro. Programma e modello sono due file in `/sistema/ia`, non stanno nel kernel. Il
-//! modello si legge a pezzi la prima volta che serve; poi ogni passo è una chiamata breve sul core 0.
+//! memoria di lavoro. Il programma viaggia nel pacco, il modello è un file grande (`grandi.rs`) letto a
+//! pezzi la prima volta che serve; poi ogni passo è una chiamata breve sul core 0.
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::addr_of_mut;
 
 use haiku_desk::ia::{Hooks, Passo};
+use haiku_sistema::grandi::PEZZO;
 
-use crate::kfs::SERVIZIO;
+use crate::grandi::{self, File};
 use crate::processo::Processo;
 use crate::{paging, unimem, user};
 
 #[path = "../../../apps/ia/abi.rs"]
 mod abi;
 
-const MOTORE: &str = "/sistema/ia/motore";
-const MODELLO: &str = "/sistema/ia/modello.gguf";
+const MODELLO: &str = "qwen3.5-0.8b-q4.gguf";
 /// Memoria di lavoro: 4096 token di contesto con un modello piccolo stanno larghi.
 const MEMORIA: usize = 384 << 20;
-/// Letti dal disco a ogni passo.
-const PEZZO: usize = 4 << 20;
 const PAGE: usize = 4096;
 
 struct Servizio {
@@ -29,7 +27,7 @@ struct Servizio {
     pagine: Vec<*mut u8>,
     modello: usize,
     letti: usize,
-    file: u64,
+    file: File,
     pronto: bool,
     _tabelle: Vec<Box<paging::Table>>,
 }
@@ -39,7 +37,6 @@ impl Drop for Servizio {
         self.pagine.iter().for_each(|&p| {
             unimem::unlend(p);
         });
-        (SERVIZIO.chiudi)(self.file, false);
     }
 }
 
@@ -48,24 +45,12 @@ static mut DOMANDA: Option<String> = None;
 
 pub const HOOKS: Hooks = Hooks { chiedi, passo, ferma };
 
-fn leggi_tutto(path: &str) -> Option<Vec<u8>> {
-    let h = crate::kfs::sistema_apri(path)?;
-    let n = (SERVIZIO.misura)(h).filter(|&n| n <= 16 << 20);
-    let out = n.and_then(|n| {
-        let mut v = alloc::vec![0; n as usize];
-        v.chunks_mut(1 << 20).enumerate().all(|(i, c)| (SERVIZIO.leggi)(h, (i << 20) as u64, c) == Some(c.len())).then_some(v)
-    });
-    (SERVIZIO.chiudi)(h, false);
-    out
-}
-
 fn avvia() -> Result<Servizio, &'static str> {
-    let manca = "manca il modello dell'IA in /sistema/ia";
-    let elf = leggi_tutto(MOTORE).ok_or(manca)?;
-    let file = crate::kfs::sistema_apri(MODELLO).ok_or(manca)?;
-    let p = Processo::carica(2, &elf, (0, 0), &[], &[]).ok_or("il motore non si carica")?;
-    let mut s = Servizio { p, pagine: Vec::new(), modello: 0, letti: 0, file, pronto: false, _tabelle: Vec::new() };
-    s.modello = (SERVIZIO.misura)(file).filter(|&n| n > 0 && n < 2 << 30).ok_or(manca)? as usize;
+    let file = grandi::apri(MODELLO).ok_or("manca il modello dell'IA")?;
+    let elf = haiku_sistema::grande!("../../../apps/bin/ia-x86_64.elf");
+    let p = Processo::carica(2, elf, (0, 0), &[], &[]).ok_or("il motore non si carica")?;
+    let modello = file.len() as usize;
+    let mut s = Servizio { p, pagine: Vec::new(), modello, letti: 0, file, pronto: false, _tabelle: Vec::new() };
     let del_modello = s.modello.div_ceil(PAGE);
     let tutte = del_modello + MEMORIA / PAGE;
     let memoria = "serve più memoria per l'IA";
@@ -134,11 +119,9 @@ fn passo(out: &mut String) -> Passo {
         Passo::Errore(e)
     };
     if s.letti < s.modello {
-        let mut buf = alloc::vec![0; PEZZO.min(s.modello - s.letti)];
-        // Il servizio dei file dà al più 1 MB per chiamata.
-        if !buf.chunks_mut(1 << 20).enumerate().all(|(i, c)| (SERVIZIO.leggi)(s.file, (s.letti + (i << 20)) as u64, c) == Some(c.len())) {
-            return errore(slot, "il modello non si legge");
-        }
+        let mut buf = alloc::vec![0; PEZZO];
+        let Some(n) = s.file.leggi(s.letti / PEZZO, &mut buf) else { return errore(slot, "il modello non si legge") };
+        buf.truncate(n);
         for (i, c) in buf.chunks(PAGE).enumerate() {
             // SAFETY: `PEZZO` è un multiplo di pagina: ogni fetta comincia su una pagina nostra.
             unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), s.pagine[s.letti / PAGE + i], c.len()) };

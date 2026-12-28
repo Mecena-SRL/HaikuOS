@@ -8,6 +8,24 @@ mod idt;
 mod mem;
 mod paging;
 mod user;
+mod desk;
+mod disco;
+#[path = "../../kernel/src/ata.rs"]
+#[allow(dead_code)]
+mod ata;
+#[path = "../../kernel/src/atadisk.rs"]
+mod atadisk;
+#[path = "../../kernel/src/carta.rs"]
+mod carta;
+#[path = "../../kernel/src/io.rs"]
+#[allow(dead_code)]
+mod io;
+#[path = "../../kernel/src/rtc.rs"]
+#[allow(dead_code)]
+mod rtc;
+#[path = "../../kernel/src/mouse.rs"]
+#[allow(dead_code)]
+mod mouse;
 #[path = "../../kernel/src/e820.rs"]
 mod e820;
 #[path = "../../kernel/src/font.rs"]
@@ -143,6 +161,8 @@ extern "C" fn kmain() -> ! {
     serial("HaikuOS 0.1 - kernel i686 avviato in modo protetto\r\n");
     idt::init();
     let fb = Fb::from_loader(); // info a 0x600 e mappa memoria a 0x0A00: pagina 0, assente dopo il paging
+    // SAFETY: come sopra; il loader scrive "INST" a 0x680 se c'è l'archivio d'installazione.
+    let live = unsafe { core::ptr::read_volatile(0x680 as *const u32) } == u32::from_le_bytes(*b"INST");
     let mb = mem::init();
     paging::init();
     serial("[ok] paging PAE con NX: testo RX, dati RW+NX, pagina 0 assente\r\n");
@@ -151,7 +171,7 @@ extern "C" fn kmain() -> ! {
     serial(dec(mb as u32, &mut n));
     serial("\r\n");
     selftest();
-    match fb {
+    let screen = match fb {
         Some(fb) => {
             fb.rect(0, 0, fb.w, fb.h, 0x0010_1820);
             let s = (fb.w / 480).max(1);
@@ -163,6 +183,7 @@ extern "C" fn kmain() -> ! {
             serial("x");
             serial(dec(fb.h as u32, &mut b));
             serial("\r\n");
+            Some(fb)
         }
         None => {
             // modo testo VGA (BIOS senza framebuffer grafico)
@@ -170,8 +191,9 @@ extern "C" fn kmain() -> ! {
                 unsafe { ((0xB8000 + i * 2) as *mut u16).write_volatile(0x1F00 | b as u16) }
             }
             serial("[ok] schermo VGA testo\r\n");
+            None
         }
-    }
+    };
     // Il nucleo comune: le stesse quote del monolite a 64 bit.
     let total = haiku_mk::ledger::Res { cpu_threads: 1, gpu_pct: 100, ram_kb: (mb as u32) << 10, vram_kb: 0 };
     if haiku_mk::ledger::selftest(total) {
@@ -183,16 +205,28 @@ extern "C" fn kmain() -> ! {
     }
     serial("[ok] timer 100 Hz\r\n");
     user::selftest(total);
+    let salva = disco::init(live);
     serial("pronto\r\n");
-    loop {
-        unsafe { asm!("hlt") };
-        let k = idt::KEY.swap(0, Relaxed);
-        if k != 0 {
-            serial("[ok] tasto ");
-            hex(k);
-            serial("\r\n");
-        }
+    match screen {
+        Some(fb) => desk::run(fb, salva),
+        None => loop {
+            unsafe { asm!("hlt") };
+        },
     }
+}
+
+fn hex_line(what: &str, n: u32) {
+    serial(what);
+    hex(n);
+    serial("\r\n");
+}
+
+// `alloc` e `core` già pronti nominano lo srotolamento, che con `panic = abort` non avviene mai.
+#[no_mangle]
+extern "C" fn rust_eh_personality() {}
+#[no_mangle]
+extern "C" fn _Unwind_Resume() -> ! {
+    loop {}
 }
 
 #[panic_handler]
