@@ -302,17 +302,19 @@ impl Modello {
         let cambia = cambia.map(|c| { let v = su([0, 1, 2].map(|k| p[k] + c[k])); [0, 1, 2].map(|k| v[k] - qui[k]) });
         (qui, faccia + if self.fila { strato(p[3], self.fette[1] / 6) * 6 } else { 0 }, cambia)
     }
-    /// Quanto è rimpicciolita.
-    fn lontana(&self, q: &Punto, livello: bool, come: &Lettura, limiti: [f32; 3]) -> f64 {
+    /// Quanto è rimpicciolita, dentro ai limiti del lettore e senza.
+    fn lontana(&self, q: &Punto, livello: bool, come: &Lettura, limiti: [f32; 3]) -> [f64; 2] {
         let (_, _, c) = self.posto(q);
         let lati = self.lati(0).map(|v| if come.pixel { 1.0 } else { v as f64 });
         let quanti = [1, 2, 3, 2][self.forma as usize];
         let lungo = c.map(|c| (0..quanti).map(|k| (c[k] * lati[k]).powi(2)).sum::<f64>().sqrt());
-        let mut l = if livello { q.cambia[0][0] as f64 } else { lungo[0].max(lungo[1]).log2() } + q.piu as f64;
+        let mut libera = if livello { q.cambia[0][0] as f64 } else { lungo[0].max(lungo[1]).log2() } + q.piu as f64;
+        let mut l = libera;
         if come.limiti {
-            l = (l + limiti[0] as f64).clamp(limiti[1] as f64, limiti[2] as f64);
+            libera += limiti[0] as f64;
+            l = libera.clamp(limiti[1] as f64, limiti[2] as f64);
         }
-        l.max(q.minimo as f64)
+        [l.max(q.minimo as f64), libera]
     }
     /// I pixel che contano per un punto di un livello. Niente se è troppo vicino al confine fra due.
     fn quali(&self, l: u32, q: &Punto, come: &Lettura, sfuma: bool) -> Option<Pesati> {
@@ -453,15 +455,17 @@ fn letture() {
             let chi = || format!("giro {giro} {m:?}\n{come:?}\n{q:?}");
             assert_eq!(w[..16], w[16..], "saputo prima e letto dalla memoria: {}", chi());
             let num = |k: usize| if f.numeri == Uint { w[k] as f64 } else if f.numeri == Sint { w[k] as i32 as f64 } else { f32::from_bits(w[k]) as f64 };
-            let l = m.lontana(q, livello, &come, limiti);
+            let [l, libera] = m.lontana(q, livello, &come, limiti);
             let vero = f32::from_bits(w[5]) as f64;
-            assert!((l - vero).abs() < 2e-3 || l < -20.0 && vero < -20.0, "livello {vero} invece di {l}: {}", chi());
+            assert!((libera - vero).abs() < 2e-3 || libera < -20.0 && vero < -20.0, "livello {vero} invece di {libera}: {}", chi());
             let sfuma = !intera && come.sfuma[(l > 0.0) as usize];
             let ferma = l.clamp(0.0, m.livelli[1] as f64 - 1.0);
             let tra = !intera && sfuma_livelli;
             let (basso, peso) = if tra { (ferma.floor(), ferma.fract()) } else { ((ferma + 0.5).ceil() - 1.0, 0.0) };
             let mezzo = (ferma + 0.5).fract();
             let dubbio = l.abs() < 1e-3 && come.sfuma[0] != come.sfuma[1] || !tra && m.livelli[1] > 1 && !(1e-3..0.999).contains(&mezzo) && l > 0.0;
+            let primo = f32::from_bits(w[4]) as f64;
+            assert!(dubbio || intera || (primo - basso - peso).abs() < 2e-3, "si legge il livello {primo} invece di {}: {}", basso + peso, chi());
             // I pixel che contano, di uno o due livelli.
             let quali = |l: f64, sfuma: bool| Some(m.quali(l as u32, q, &come, sfuma)?.into_iter().map(|(p, d)| (p, m.pixel(&mem, da, l as u32, d))).collect::<Vec<_>>());
             let tutti = (|| {

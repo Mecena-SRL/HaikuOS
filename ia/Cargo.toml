@@ -1,0 +1,23 @@
+[package]
+name = "haiku-ia"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore IA locale di HaikuOS: GGUF, tokenizer, Qwen3.5 sul processore. no_std + alloc."
+
+# Crate puro, come `hgpu/` e `hvideo/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+haiku-gpu = { path = "../hgpu" }
+libm = "0.2"
+
+[[bin]]
+name = "ia"
+path = "src/bin/ia.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

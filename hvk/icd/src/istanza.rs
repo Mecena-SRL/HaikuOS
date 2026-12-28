@@ -37,33 +37,73 @@ const DELL_ISTANZA: &[(&str, u32)] = &[
 const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_bind_memory2", 1),
     ("VK_KHR_buffer_device_address", 1),
+    ("VK_KHR_calibrated_timestamps", 1),
     ("VK_KHR_copy_commands2", 1),
     ("VK_KHR_create_renderpass2", 1),
     ("VK_KHR_dedicated_allocation", 3),
+    ("VK_KHR_depth_stencil_resolve", 1),
     ("VK_KHR_descriptor_update_template", 1),
     ("VK_KHR_device_group", 4),
     ("VK_KHR_draw_indirect_count", 1),
+    ("VK_KHR_driver_properties", 1),
+    ("VK_KHR_dynamic_rendering", 1),
     ("VK_KHR_external_fence", 1),
     ("VK_KHR_external_memory", 1),
     ("VK_KHR_external_semaphore", 1),
+    ("VK_KHR_format_feature_flags2", 2),
     ("VK_KHR_get_memory_requirements2", 1),
     ("VK_KHR_image_format_list", 1),
+    ("VK_KHR_imageless_framebuffer", 1),
     ("VK_KHR_maintenance1", 2),
     ("VK_KHR_maintenance2", 1),
     ("VK_KHR_maintenance3", 1),
     ("VK_KHR_maintenance4", 2),
+    ("VK_KHR_maintenance5", 1),
+    ("VK_KHR_maintenance6", 1),
+    ("VK_KHR_map_memory2", 1),
+    ("VK_KHR_push_descriptor", 2),
     ("VK_KHR_relaxed_block_layout", 1),
     ("VK_KHR_sampler_mirror_clamp_to_edge", 3),
+    ("VK_KHR_separate_depth_stencil_layouts", 1),
     ("VK_KHR_shader_draw_parameters", 1),
+    ("VK_KHR_shader_float_controls", 4),
+    ("VK_KHR_shader_non_semantic_info", 1),
+    ("VK_KHR_shader_terminate_invocation", 1),
     ("VK_KHR_spirv_1_4", 1),
     ("VK_KHR_storage_buffer_storage_class", 1),
     ("VK_KHR_swapchain", 70),
+    ("VK_KHR_swapchain_mutable_format", 1),
     ("VK_KHR_synchronization2", 1),
     ("VK_KHR_timeline_semaphore", 2),
     ("VK_KHR_uniform_buffer_standard_layout", 1),
     ("VK_KHR_variable_pointers", 1),
+    ("VK_KHR_zero_initialize_workgroup_memory", 1),
+    ("VK_EXT_4444_formats", 1),
+    ("VK_EXT_border_color_swizzle", 1),
+    ("VK_EXT_calibrated_timestamps", 2),
+    ("VK_EXT_conditional_rendering", 2),
+    ("VK_EXT_custom_border_color", 12),
+    ("VK_EXT_depth_clip_control", 1),
+    ("VK_EXT_depth_clip_enable", 1),
+    ("VK_EXT_extended_dynamic_state", 1),
+    ("VK_EXT_extended_dynamic_state2", 1),
+    ("VK_EXT_extended_dynamic_state3", 2),
     ("VK_EXT_host_query_reset", 1),
+    ("VK_EXT_image_robustness", 1),
+    ("VK_EXT_index_type_uint8", 1),
+    ("VK_EXT_line_rasterization", 1),
+    ("VK_EXT_load_store_op_none", 1),
+    ("VK_EXT_pipeline_creation_cache_control", 3),
+    ("VK_EXT_primitives_generated_query", 1),
+    ("VK_EXT_private_data", 1),
+    ("VK_EXT_provoking_vertex", 1),
+    ("VK_EXT_robustness2", 1),
     ("VK_EXT_scalar_block_layout", 1),
+    ("VK_EXT_shader_demote_to_helper_invocation", 1),
+    ("VK_EXT_subgroup_size_control", 2),
+    ("VK_EXT_tooling_info", 1),
+    ("VK_EXT_transform_feedback", 1),
+    ("VK_EXT_vertex_attribute_divisor", 3),
 ];
 unsafe fn estensioni(e: &[(&str, u32)], n: *mut u32, p: *mut VkExtensionProperties) -> VkResult {
     let e: Vec<_> = e.iter().map(|e| VkExtensionProperties { extensionName: nome(e.0), specVersion: e.1 }).collect();
@@ -149,6 +189,8 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.fragmentStoresAndAtomics,
         &mut f.shaderClipDistance,
         &mut f.shaderCullDistance,
+        &mut f.logicOp,
+        &mut f.alphaToOne,
         &mut f.depthClamp,
         &mut f.depthBiasClamp,
         &mut f.occlusionQueryPrecise,
@@ -184,6 +226,63 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES => si!(p, VkPhysicalDeviceSynchronization2Features: synchronization2),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES => si!(p, VkPhysicalDeviceMaintenance4Features: maintenance4),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR => si!(p, VkPhysicalDeviceMaintenance5FeaturesKHR: maintenance5),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR => si!(p, VkPhysicalDeviceMaintenance6FeaturesKHR: maintenance6),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES => si!(p, VkPhysicalDeviceShaderTerminateInvocationFeatures: shaderTerminateInvocation),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES => {
+                si!(p, VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures: shaderDemoteToHelperInvocation)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES => {
+                si!(p, VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures: shaderZeroInitializeWorkgroupMemory)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES => si!(p, VkPhysicalDeviceSubgroupSizeControlFeatures: subgroupSizeControl computeFullSubgroups),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES => {
+                si!(p, VkPhysicalDevicePipelineCreationCacheControlFeatures: pipelineCreationCacheControl)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES => si!(p, VkPhysicalDeviceImagelessFramebufferFeatures: imagelessFramebuffer),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES => {
+                si!(p, VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures: separateDepthStencilLayouts)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES => si!(p, VkPhysicalDeviceDynamicRenderingFeatures: dynamicRendering),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES => si!(p, VkPhysicalDevicePrivateDataFeatures: privateData),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES => si!(p, VkPhysicalDeviceImageRobustnessFeatures: robustImageAccess),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceRobustness2FeaturesEXT: robustBufferAccess2 robustImageAccess2 nullDescriptor)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT => si!(p, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT: extendedDynamicState),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceExtendedDynamicState2FeaturesEXT: extendedDynamicState2 extendedDynamicState2LogicOp)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceExtendedDynamicState3FeaturesEXT:
+                    extendedDynamicState3DepthClampEnable extendedDynamicState3DepthClipEnable extendedDynamicState3DepthClipNegativeOneToOne
+                    extendedDynamicState3PolygonMode extendedDynamicState3ProvokingVertexMode extendedDynamicState3LineRasterizationMode
+                    extendedDynamicState3LineStippleEnable extendedDynamicState3RasterizationSamples extendedDynamicState3SampleMask
+                    extendedDynamicState3AlphaToCoverageEnable extendedDynamicState3AlphaToOneEnable extendedDynamicState3LogicOpEnable
+                    extendedDynamicState3ColorBlendEnable extendedDynamicState3ColorBlendEquation extendedDynamicState3ColorWriteMask)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceCustomBorderColorFeaturesEXT: customBorderColors customBorderColorWithoutFormat)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceBorderColorSwizzleFeaturesEXT: borderColorSwizzle borderColorSwizzleFromImage)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipEnableFeaturesEXT: depthClipEnable),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipControlFeaturesEXT: depthClipControl),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT => si!(p, VkPhysicalDeviceProvokingVertexFeaturesEXT: provokingVertexLast transformFeedbackPreservesProvokingVertex),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT => si!(p, VkPhysicalDeviceTransformFeedbackFeaturesEXT: transformFeedback),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT => {
+                si!(p, VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT: primitivesGeneratedQuery primitivesGeneratedQueryWithRasterizerDiscard)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT => si!(p, VkPhysicalDeviceConditionalRenderingFeaturesEXT: conditionalRendering),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceLineRasterizationFeaturesEXT: rectangularLines bresenhamLines smoothLines stippledRectangularLines stippledBresenhamLines stippledSmoothLines)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT => si!(p, VkPhysicalDeviceIndexTypeUint8FeaturesEXT: indexTypeUint8),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT => {
+                si!(p, VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT: vertexAttributeInstanceRateDivisor vertexAttributeInstanceRateZeroDivisor)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT => si!(p, VkPhysicalDevice4444FormatsFeaturesEXT: formatA4R4G4B4 formatA4B4G4R4),
             _ => {}
         }
     }
@@ -325,8 +424,58 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties2(s: VkPhysicalDevice
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES => {
                 pulita::<VkPhysicalDeviceMaintenance4Properties>(p).maxBufferSize = di::<Scheda>(s as u64).memoria / 2;
             }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES_KHR => {
+                si!(p, VkPhysicalDeviceMaintenance5PropertiesKHR: earlyFragmentMultisampleCoverageAfterSampleCounting earlyFragmentSampleMaskTestBeforeSampleCounting depthStencilSwizzleOneSupport polygonModePointSize)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_PROPERTIES_KHR => {
+                pulita::<VkPhysicalDeviceMaintenance6PropertiesKHR>(p).maxCombinedImageSamplerDescriptorCount = 1;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceFloatControlsProperties>(p);
+                (i.denormBehaviorIndependence, i.roundingModeIndependence) = (VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceSubgroupSizeControlProperties>(p);
+                (i.minSubgroupSize, i.maxSubgroupSize, i.maxComputeWorkgroupSubgroups) = (1, 1, haiku_gpu::BLOCK);
+            }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES => {
                 pulita::<VkPhysicalDeviceTimelineSemaphoreProperties>(p).maxTimelineSemaphoreValueDifference = !0 >> 1;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceDriverProperties>(p);
+                (i.driverName, i.driverInfo) = (nome("Lanterna"), nome(concat!("HaikuOS ", env!("CARGO_PKG_VERSION"))));
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES => {
+                let i = pulita::<VkPhysicalDeviceDepthStencilResolveProperties>(p);
+                (i.supportedDepthResolveModes, i.supportedStencilResolveModes) = (VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT);
+                (i.independentResolveNone, i.independentResolve) = (VK_TRUE, VK_TRUE);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR => pulita::<VkPhysicalDevicePushDescriptorPropertiesKHR>(p).maxPushDescriptors = 32,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT => {
+                let i = pulita::<VkPhysicalDeviceRobustness2PropertiesEXT>(p);
+                (i.robustStorageBufferAccessSizeAlignment, i.robustUniformBufferAccessSizeAlignment) = (1, 1);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
+                pulita::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>(p).maxCustomBorderColorSamplers = 1 << 16;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT => {
+                si!(p, VkPhysicalDeviceExtendedDynamicState3PropertiesEXT: dynamicPrimitiveTopologyUnrestricted)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT => {
+                si!(p, VkPhysicalDeviceProvokingVertexPropertiesEXT: provokingVertexModePerPipeline transformFeedbackPreservesTriangleFanProvokingVertex)
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
+                let i = pulita::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>(p);
+                (i.maxTransformFeedbackStreams, i.maxTransformFeedbackBuffers) = (1, h3d::programmi::SALVATE as u32);
+                i.maxTransformFeedbackBufferSize = di::<Scheda>(s as u64).memoria / 2;
+                (i.maxTransformFeedbackStreamDataSize, i.maxTransformFeedbackBufferDataSize, i.maxTransformFeedbackBufferDataStride) = (512, 512, 2048);
+                (i.transformFeedbackQueries, i.transformFeedbackDraw) = (VK_TRUE, VK_TRUE);
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES_EXT => {
+                pulita::<VkPhysicalDeviceLineRasterizationPropertiesEXT>(p).lineSubPixelPrecisionBits = 8;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {
+                pulita::<VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT>(p).maxVertexAttribDivisor = !0;
             }
             _ => {}
         }
@@ -390,13 +539,16 @@ pub struct Dispositivo {
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.
     pub robusta: bool,
+    /// Il posto di un'immagine che non c'è.
+    pub nulla: u32,
 }
 unsafe impl Sync for Dispositivo {}
 
 pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDeviceCreateInfo, _: Ali, d: *mut VkDevice) -> VkResult {
     let i = &*i;
     let attaccate = attaccata::<VkPhysicalDeviceFeatures2>(i.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2).map(|f| f.features);
-    let robusta = i.pEnabledFeatures.as_ref().copied().or(attaccate).is_some_and(|f| f.robustBufferAccess != 0);
+    let vuoti = attaccata::<VkPhysicalDeviceRobustness2FeaturesEXT>(i.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT);
+    let robusta = i.pEnabledFeatures.as_ref().copied().or(attaccate).is_some_and(|f| f.robustBufferAccess != 0) || vuoti.is_some_and(|f| f.nullDescriptor != 0);
     // Se tutta non si può, si prova con meno.
     let mut lunga = di::<Scheda>(s as u64).memoria;
     let pagine = loop {
@@ -411,7 +563,9 @@ pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDe
     let mut spazio = Box::new(Space::new(lunga));
     // La prima pagina resta vuota: lì porta un descrittore mai scritto.
     spazio.alloc(PAGINA, PAGINA);
-    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), motore: Mutex::default(), coda: Coda::default(), filo: None, robusta });
+    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), motore: Mutex::default(), coda: Coda::default(), filo: None, robusta, nulla: 0 });
+    let Some(nulla) = di::<Dispositivo>(v).niente() else { return VK_ERROR_OUT_OF_DEVICE_MEMORY };
+    di::<Dispositivo>(v).nulla = nulla;
     let filo = std::thread::Builder::new().name("hvk coda".into()).spawn(move || {
         let d = &*(v as *const Dispositivo);
         d.coda.gira(d);
@@ -428,6 +582,26 @@ pub unsafe extern "system" fn vkDestroyDevice(d: VkDevice, _: Ali) {
         _ = v.filo.take().map(|f| f.join());
         butta::<Dispositivo>(d as u64);
     }
+}
+/// Un posto dove l'app attacca un numero suo a ogni oggetto.
+type Posto = Mutex<BTreeMap<(VkObjectType, u64), u64>>;
+pub unsafe extern "system" fn vkCreatePrivateDataSlot(_: VkDevice, _: *const VkPrivateDataSlotCreateInfo, _: Ali, p: *mut VkPrivateDataSlot) -> VkResult {
+    *p = nuovo(Posto::default());
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkDestroyPrivateDataSlot(_: VkDevice, p: VkPrivateDataSlot, _: Ali) {
+    butta::<Posto>(p);
+}
+pub unsafe extern "system" fn vkSetPrivateData(_: VkDevice, tipo: VkObjectType, chi: u64, p: VkPrivateDataSlot, v: u64) -> VkResult {
+    di::<Posto>(p).lock().unwrap().insert((tipo, chi), v);
+    VK_SUCCESS
+}
+pub unsafe extern "system" fn vkGetPrivateData(_: VkDevice, tipo: VkObjectType, chi: u64, p: VkPrivateDataSlot, v: *mut u64) {
+    *v = di::<Posto>(p).lock().unwrap().get(&(tipo, chi)).copied().unwrap_or(0);
+}
+pub unsafe extern "system" fn vkGetPhysicalDeviceToolProperties(_: VkPhysicalDevice, n: *mut u32, _: *mut VkPhysicalDeviceToolProperties) -> VkResult {
+    *n = 0;
+    VK_SUCCESS
 }
 pub unsafe extern "system" fn vkGetDeviceQueue(d: VkDevice, _: u32, _: u32, q: *mut VkQueue) {
     *q = &raw mut di::<Dispositivo>(d as u64).coda as VkQueue;

@@ -1553,6 +1553,7 @@ fn finestra_installa() {
         println!("{} {}", t.0.fs.path(i), b.len());
         if let Ok(c) = std::env::var("FOTO") { std::fs::write(format!("{c}/{}", t.0.fs.node(i).name), b).unwrap(); }
     }
+    ascolto();
 }
 
 /// Con `SUONO=file.wav` salva quello che si è sentito.
@@ -1575,7 +1576,7 @@ fn gira(t: &mut T, ms: u64) {
 }
 
 /// Un passo di `PASSI`: `x,y` clic, `@x,y` e `su:x,y` clic e puntatore in un punto dello schermo, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`. I punti sono della finestra davanti.
+/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`, `porta:x,y,a,b` da un punto all'altro, `scrivania:/file` ce lo mette. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
@@ -1624,6 +1625,29 @@ fn passo(t: &mut T, p: &str) {
         gira(t, 80);
         t.0.event(Event::Button { left: false, right: false, middle: false });
         gira(t, 60);
+    } else if let Some(x) = p.strip_prefix("scrivania:") {
+        // Un file vero sulla scrivania.
+        let (b, d) = (std::fs::read(x).unwrap(), t.0.fs.desktop);
+        let n = b.len() as u64;
+        t.0.fs.add(d, x.rsplit('/').next().unwrap(), Kind::Office(b), n, 0);
+    } else if let Some(x) = p.strip_prefix("porta:") {
+        // Premuto nel primo punto (con `@` è dello schermo: un file della scrivania), portato nel secondo e lasciato.
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        let n: Vec<i32> = x.trim_start_matches('@').split(',').map(|n| n.parse().unwrap()).collect();
+        let da = if x.starts_with('@') { (n[0], n[1]) } else { (f.x + n[0], f.y + n[1]) };
+        let a = (f.x + n[2], f.y + n[3]);
+        for i in 0..=20 {
+            t.0.pointer(da.0 + (a.0 - da.0) * i / 20, da.1 + (a.1 - da.1) * i / 20);
+            gira(t, 60);
+            if i == 0 {
+                t.0.event(Event::Button { left: true, right: false, middle: false });
+                gira(t, 80);
+            }
+        }
+        gira(t, 200);
+        schermo(t);
+        t.0.event(Event::Button { left: false, right: false, middle: false });
+        gira(t, 100);
     } else if let Some(x) = p.strip_prefix("tira:") {
         // Un file dei Documenti, fuori dal banco, accanto alle immagini.
         let id = t.0.fs.lookup(t.0.fs.docs, x).unwrap_or_else(|| panic!("{x} non c'è"));
@@ -1670,6 +1694,12 @@ fn prova_exe() {
         println!("{p}: {:?}", titoli(&mut t));
     }
     ascolto();
+    // Quello che ha stampato.
+    for i in t.0.fs.children(t.0.fs.docs).into_iter().filter(|_| std::env::var("FOTO").is_ok()) {
+        if let Kind::Office(b) = &t.0.fs.node(i).kind {
+            std::fs::write(format!("{}/{}", std::env::var("FOTO").unwrap(), t.0.fs.node(i).name), b).unwrap();
+        }
+    }
     let nulla = haiku_desk::fs::Fs::default();
     for id in t.0.window_ids() {
         for (n, v) in t.0.app_of(id).unwrap().menus(&nulla) {

@@ -19,7 +19,7 @@ fn offset_table(flavor: &[u8], n: usize) -> Vec<u8> {
         p *= 2;
         sel += 1;
     }
-    for v in [n as u32, p * 16, sel, n as u32 * 16 - p * 16] {
+    for v in [n as u32, p * 16, sel, (n as u32 * 16).saturating_sub(p * 16)] {
         out.extend_from_slice(&(v as u16).to_be_bytes());
     }
     out

@@ -3,6 +3,10 @@
 //! nessun bitmap, nitido a qualsiasi risoluzione (1920×1080, 800×480, ...).
 //! Coordinate del tavolo: unità = px logici del core.
 
+use alloc::string::ToString as _;
+use alloc::vec::Vec;
+#[cfg(target_os = "none")]
+use crate::mate::Mate as _;
 use pinball::{Pinball, State, BUMPERS, BUMPER_R, FP, KICKERS, SENSORS, TABLE_H, TABLE_W, WALLS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +140,7 @@ pub struct Frame {
     pub px: Vec<[u8; 3]>,
 }
 
+#[cfg(not(target_os = "none"))]
 impl Frame {
     pub fn write_ppm(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         write!(out, "P6\n{} {}\n255\n", self.w, self.h)?;
@@ -555,6 +560,7 @@ fn word_width(text: &str, cell_h: f32) -> f32 {
 }
 
 /// Testo dei menu per il terminale.
+#[cfg(not(target_os = "none"))]
 pub fn menu_text(ui: &Ui, g: &Pinball) {
     match ui.screen {
         Screen::Title => {

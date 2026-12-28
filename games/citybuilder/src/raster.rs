@@ -5,6 +5,11 @@ use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
 use haiku_gui::render::Canvas;
 use haiku_gui::vfont;
+#[cfg(target_os = "none")]
+use crate::mate::Mate as _;
+use alloc::vec;
+use alloc::vec::Vec;
+#[cfg(not(target_os = "none"))]
 use std::io::{self, Write};
 
 pub type Rgb = [u8; 3];
@@ -144,7 +149,7 @@ impl Frame {
     pub fn disc(&mut self, cx: f32, cy: f32, r: f32, c: Rgb, a: f32) {
         let pts: Vec<(f32, f32)> = (0..32)
             .map(|i| {
-                let a = i as f32 * std::f32::consts::TAU / 32.0;
+                let a = i as f32 * core::f32::consts::TAU / 32.0;
                 (cx + r * a.cos(), cy + r * a.sin())
             })
             .collect();
@@ -174,6 +179,7 @@ impl Frame {
         }
     }
 
+    #[cfg(not(target_os = "none"))]
     pub fn write_ppm(&self, out: &mut impl Write) -> io::Result<()> {
         write!(out, "P6\n{} {}\n255\n", self.w, self.h)?;
         for p in &self.px {

@@ -3,8 +3,7 @@
 use super::*;
 use haiku_testo::draw::{vuoto, button, campo, item, label, menu, nums, put_str, rect, riga, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
-/// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
-const INK: u8 = 15;
+/// Colori fissi di Carta e luce (`paint_cmds` 16-18): sigillo, sabbia, carta.
 const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
@@ -173,7 +172,7 @@ impl Orologio {
             if day {
                 dot(o, dx, dy, 6, SAND);
             } else {
-                dot(o, dx, dy, 6, INK);
+                dot(o, dx, dy, 6, TEXT2);
                 dot(o, dx + 3, dy - 2, 5, bg);
             }
             let ny = ry + (rh - fs * 5 / 4 - lh) / 2;
@@ -243,18 +242,28 @@ impl Orologio {
         // Giri: l'ultimo in cima, col tempo del giro e il totale.
         let n = self.laps.len();
         let rh = lh + 10;
-        let shown = (((self.m.h - 8 - y) / rh).max(0) as usize).min(n);
+        self.vis[2] = ((self.m.h - 8 - y) / rh).max(0) as usize;
+        self.top[2] = self.top[2].min(n.saturating_sub(self.vis[2]));
+        let shown = self.vis[2].min(n);
         if shown == 0 {
             return;
         }
         rect(o, [x, y, w, shown as i32 * rh], 8, SEP);
         rect(o, [x + 1, y + 1, w - 2, shown as i32 * rh - 2], 7, WINDOW);
         for k in 0..shown {
-            let (i, ry) = (n - 1 - k, y + k as i32 * rh);
+            let (i, ry) = (n - 1 - self.top[2] - k, y + k as i32 * rh);
             self.row_bg(o, ry, rh, k, shown, false);
-            let lap = self.laps[i] - if i > 0 { self.laps[i - 1] } else { 0 };
+            let lap = self.lap(i);
             let ty = self.ty(ry, rh);
-            label(o, x + 16, ty, 0, 0, TEXT2, 0, &format!("Giro {}", i + 1));
+            // Come iOS, ma con la parola: il giro più veloce e il più lento.
+            let all = || (0..n).map(|i| self.lap(i));
+            let how = match () {
+                _ if all().min() == all().max() => "",
+                _ if Some(lap) == all().min() => " · veloce",
+                _ if Some(lap) == all().max() => " · lento",
+                _ => "",
+            };
+            label(o, x + 16, ty, w / 3 - 16, 0, TEXT2, 8, &format!("Giro {}{how}", i + 1));
             label(o, x + w / 3, ty, w / 3, 0, TEXT, 4, &format!("+{}", watch(lap)));
             label(o, x + w * 2 / 3 - 16, ty, w / 3, 0, TEXT2, 2 | 4, &watch(self.laps[i]));
         }
@@ -279,7 +288,7 @@ impl Orologio {
         }
         y += 3 * (gh + gap) + if short { 2 } else { 12 };
         let r = [gx, y, 3 * gw + 2 * gap, lh + if short { 6 } else { 12 }];
-        campo(o, r, self.pre == 9, false, &self.custom, "Altra durata, come 7 o 1:30");
+        campo(o, r, self.pre == 9, false, &self.custom, "Durata e nome, come 7 Pasta");
         self.hits.push((r, Hit::Custom));
     }
 
@@ -357,7 +366,17 @@ impl Orologio {
         for (f, name) in FIELDS.iter().enumerate() {
             label(o, x, self.ty(y, fh), lw - 8, 0, if e.at == f { TEXT } else { TEXT2 }, 0, name);
             match f {
-                0 => campo(o, [fx, y, fw.min(fs * 8), fh], e.at == 0, false, &e.time, "07:30"),
+                0 => {
+                    let tw = fs * 5;
+                    campo(o, [fx, y, tw, fh], e.at == 0, false, &e.time, "07:30");
+                    self.hits.push(([fx, y, tw, fh], Hit::Field(0)));
+                    let bw = ((fw - tw - 16) / 4).min(fs * 4);
+                    for (i, (l, d)) in [("−1 h", -60), ("+1 h", 60), ("−5", -5), ("+5", 5)].into_iter().enumerate() {
+                        let r = [fx + tw + 4 + i as i32 * (bw + 4), y, bw, fh];
+                        button(o, r, false, l);
+                        self.hits.push((r, Hit::Nudge(d)));
+                    }
+                }
                 1 => {
                     let pw = ((fw - 24) / 7).min(fs * 4);
                     for (d, l) in DAYS.iter().enumerate() {
@@ -381,7 +400,7 @@ impl Orologio {
                     self.hits.push((r, Hit::Snooze));
                 }
             }
-            if f != 1 {
+            if f > 1 {
                 self.hits.push(([fx, y, fw, fh], Hit::Field(f)));
             }
             y += fh + gap;
@@ -486,6 +505,7 @@ impl Orologio {
                     item(o, 10, 0, "Ctrl N", "Nuovo timer");
                     item(o, 22, none, "Spazio", "Avvia o ferma");
                     item(o, 23, none, "←", "Azzera");
+                    item(o, 24, none, "+", "Un minuto in più");
                     item(o, 12, none, "Canc", "Elimina");
                     item(o, 13, undo, "Ctrl Z", "Annulla");
                     if self.adding && none == 0 {

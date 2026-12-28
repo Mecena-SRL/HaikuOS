@@ -418,7 +418,7 @@ pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec:
                     let n: &Node = n;
                     Box::new(move || {
                         let (b, clear) = n.encode();
-                        *o = Some(crate::io::prepare(txg, b, clear, KIND_NODE, level, cfg.crypt.as_ref(), true));
+                        *o = Some(crate::io::prepare(txg, b, clear, KIND_NODE, level, cfg.crypt.as_ref(), crate::ptr::COMP_LZ));
                     }) as Job
                 })
                 .collect();

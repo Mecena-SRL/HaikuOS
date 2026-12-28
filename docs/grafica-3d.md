@@ -64,8 +64,8 @@ della divisione per la distanza, senza tagliarli in pezzi. Due vicini hanno gli 
 La pendenza della profondità si ricava da due prodotti e dal loro resto: anche con un vertice a migliaia di pixel dalla vista (un pavimento, un
 muro) sbaglia meno di tre milionesimi; coi due prodotti soli erano 170.
 
-**Profondità e stampo.** La profondità sta in 32 bit o, se l'app lo chiede, a gradini di 16; un triangolo può spostarla (ombre) e fermarsi ai limiti
-invece di sparire. Lo stampo (specchi, ombre, contorni) è un'immagine a parte, e cambia anche dove il triangolo non si vede. Un disegno può contare i
+**Profondità e stampo.** La profondità sta in 32 bit o, se l'app lo chiede, a gradini di 16 o 24 bit; un triangolo può spostarla (ombre) e fermarsi ai
+limiti invece di sparire. Lo stampo (specchi, ombre, contorni) è un'immagine a parte, e cambia anche dove il triangolo non si vede. Un disegno può contare i
 pixel che passano: chi disegna con la scheda chiede così che cosa è nascosto.
 
 **Linee, punti e contorni.** Una linea larga e un punto sono due triangoli, un triangolo disegnato solo coi bordi sono sei: li prepara lo stesso
@@ -73,9 +73,17 @@ programma di tutti, in una versione sua (`sottile`). Una linea si taglia prima d
 lo stesso, se è così largo da arrivarci. Di un contorno, davanti o dietro e quanto spostarlo li decide il triangolo intero: se è tutto fuori dalla
 vista, non si vede nemmeno il contorno.
 
+**Come si vede una linea** lo dice `Linea`: dritta (un rettangolo), a gradini (un pixel per colonna o per riga, come le vuole OpenGL) o sfumata, con
+l'alfa che scende ai lati e in punta. Può essere tratteggiata: `triangoli` misura ogni linea, `strada` somma le lunghezze lungo una striscia, e ogni
+pixel sa quanta strada c'è prima di lui. Quanta parte del pixel copre una linea sfumata si calcola, non si campiona.
+
 **Strisce che ripartono.** Dopo un indice con tutti i bit accesi una striscia ricomincia da capo. Prima dei vertici due giri (`riparte`, `riprese`)
 lasciano quattro parole ogni 64 indici: quali la fanno ricominciare, da dove parte quella aperta e quante figure ci sono prima. Così ogni vertice sa
 da solo di che striscia è, da che parte gira e il numero della sua figura. Dove si ricomincia non c'è nessuna figura, e il programma dell'app non parte.
+
+**Vertici salvati.** Un disegno può lasciare in memoria ciò che il suo programma ha contato per ogni vertice: così un'app fa muovere polvere e stoffe
+alla scheda, e poi le disegna. Un filo solo (`figure`) guarda quante figure stanno ancora nelle memorie date dall'app e porta avanti il conto; poi ogni
+vertice sa da sé dove va il suo. Una figura che non ci sta tutta non si salva, e la posizione è quella detta dal programma, prima della vista.
 
 **Bordi lisci.** Un pixel può avere 2, 4 o 8 campioni, negli stessi posti su ogni scheda. Ognuno ha la sua immagine, una dopo l'altra: i conti di un
 campione restano una somma, a vettori. Ogni campione prova da sé profondità e stampo, coi lati esatti anche fuori dal centro. Il colore si calcola
@@ -83,7 +91,10 @@ campione restano una somma, a vettori. Ogni campione prova da sé profondità e 
 stesso triangolo, `visibile` scrive un nome solo. Anche la trasparenza può dire quanti campioni coprire (foglie, reti): la soglia cambia fra quattro
 pixel vicini, e le sfumature sono quattro volte tante. La media, alla fine, dà l'immagine da mostrare.
 
-**Chi non usa una cosa non la paga.** `Modo` dice prima di scrivere il programma se ci sono stampo, 16 bit, conti, linee, punti o più campioni: chi
+**Ogni immagine ha la sua misura.** La tela dice fin dove si disegna; colori, profondità e stampo possono essere più grandi, ognuno per conto suo, e
+ciò che avanza resta com'era. Al posto della mescolanza un'uscita può fare un'operazione fra i bit di prima e quelli nuovi (`Miscela::Bit`).
+
+**Chi non usa una cosa non la paga.** `Modo` dice prima di scrivere il programma se ci sono stampo, profondità a gradini, conti, linee, punti o più campioni: chi
 disegna triangoli normali fa girare un programma dove non se ne parla.
 
 **Derivate.** Per scegliere quanto rimpicciolire un'immagine serve sapere di quanto cambia fra un pixel e il vicino. Le schede colorano quattro pixel
@@ -111,7 +122,7 @@ di dare i vertici, e confronta ogni pixel, ogni campione e ogni conto; `GIRI=300
 tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Le letture delle immagini si
 rifanno a parte allo stesso modo: 765.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
 
-**Che cosa manca:** immagini compresse, linee tratteggiate; vertici in comune calcolati una volta sola.
+**Che cosa manca:** immagini compresse; vertici in comune calcolati una volta sola.
 
 ## 3. Al posto di Vulkan, OpenGL e DirectX
 
@@ -141,7 +152,8 @@ SPIR-V è la forma in cui arrivano tutti i programmi grafici (anche quelli di Di
 3. `traduci.rs` percorre l'albero due volte. La prima volta guarda: che variabili cambia ogni ramo, che valori servono fuori da dove nascono,
    che cosa bisogna contare anche per i due pixel accanto (le derivate). La seconda scrive. Le variabili di SPIR-V non diventano mai memoria:
    di ognuna si segue il registro in cui sta adesso, e se ne fa una `Var` solo dove si incontrano due strade che la lasciano diversa. Così
-   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato.
+   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato. La nostra lingua apre al massimo 16 rami uno dentro
+   l'altro: più in fondo si fanno tutte e due le strade, e vale ciò che scrive quella giusta.
 4. `traduci/conti.rs` ha le istruzioni, `matematica.rs` la libreria di GLSL, `programma.rs` ciò che entra ed esce, `calcolo.rs` i programmi di
    calcolo.
 
@@ -161,7 +173,8 @@ parole che descrivono l'immagine e a quelle del lettore: il formato, se il progr
 leggono passano da uno all'altro. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
 I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza spezzare triangoli.
 
-**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`). Un array si tiene nei registri: leggerlo con un indice che si sa solo
+mentre gira costa quanto è lungo, e con migliaia di numeri è lentissimo.
 
 ### La libreria
 
@@ -177,9 +190,12 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
   nostri che nascono la prima volta che servono. Mettere un'immagine in un'altra «disposizione» non costa niente: in memoria sta sempre allo stesso modo.
 - `passate.rs`: le passate, dove si disegna, e la media dei campioni alla fine di ogni parte. Ciò che l'app disegna fra due attese diventa un
   `Registro` solo del motore 3D.
-  `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria.
+  `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria. Quasi tutto ciò
+  che una pipeline dice si può cambiare coi comandi (`VK_EXT_extended_dynamic_state` 1, 2 e 3). Ciò che entra nei programmi (che linea, che mescolanza,
+  quanti campioni) è una `Veste`: di ognuna i programmi si fanno la prima volta che un disegno la vuole, e restano alla pipeline.
 - `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
-  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola. Ciò che si
+  disegna a condizione (`Passo::Se`) guarda la parola dell'app quando tocca a lui, non quando lo si registra.
 - `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
   (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
   cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo. Con X11 nessuno aspetta
@@ -190,15 +206,16 @@ I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza s
 
 Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
 caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
-`hvk/prove/disegni.py` (disegni a caso: programmi, vertici, figure, mescolanze, profondità, stampo, tagli, conti, disegni letti dalla memoria; `LISCI=1`:
-tutti con 4 campioni). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+`hvk/prove/disegni.py` (disegni a caso: programmi, vertici, figure, linee, mescolanze, profondità, stampo, tagli, conti, disegni letti dalla memoria,
+immagini di misure diverse, stati detti dalla pipeline o coi comandi; `LISCI=1`: tutti con 4 campioni) e `hvk/prove/salvate.py` (vertici salvati e
+disegni a condizione, a caso: 5.000 scene uguali, parola per parola). `vulkan.py` è Vulkan da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
 `hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
 
 I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
-qua o di là. Di 2.400 disegni, 42 milioni di pixel, ne sono diversi 196, mai più di sei in un'immagine. Sui bordi, contro i conti esatti, sbaglia più
-Mesa di noi. Le altre differenze trovate sono sue, e il generatore le salta dicendo perché: linee alle spalle di chi guarda, contorni senza area.
-Con 4 campioni, più di 3.000 disegni: uguali anche le soglie della trasparenza. Mesa ne sa solo 1 e 4: 2 e 8 li controlla il disegnatore di `h3d/tests`.
+qua o di là. Di 2.000 disegni, 68 milioni di pixel, ne sono diversi 231. Sui bordi, contro i conti esatti, sbaglia più
+Mesa di noi. Le altre differenze trovate sono sue, e il generatore le salta dicendo perché: linee alle spalle di chi guarda, contorni senza area,
+il resto dei tratteggi lungo una striscia. Con 4 campioni sono uguali anche le soglie della trasparenza. Mesa ne sa solo 1 e 4: 2 e 8 li controlla il disegnatore di `h3d/tests`.
 
 **Quanto va**, fotogrammi al secondo di vkmark a 800×600, quattro core da 2,1 GHz senza scheda, le tre misure una dopo l'altra (`cubo` di vkcube a 1080
 righe: 432 contro 428). La macchina del cloud cambia passo da un'ora all'altra: contano i rapporti su una riga, non i numeri fra righe.
@@ -216,9 +233,31 @@ Che cosa ha contato: gli indirizzi dei pixel di un'immagine senza scelte (la pos
 le curve di sRGB con un polinomio che parte piatto invece di due rami, otto letture sparse con un'istruzione sola, e i prodotti per zero tolti: un
 programma che pesa zero un'immagine non la legge più.
 
-Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
-Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
-1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
+Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. DaVinci Resolve 20 per Linux vuole
+OpenCL 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
+
+### OpenGL
+
+Lo fa **Zink**, di Mesa, coi pacchetti di Ubuntu: traduce OpenGL in Vulkan, e sotto trova noi. Oggi c'è tutto **OpenGL 3.1 e OpenGL ES 3.0**; Zink ne
+annuncia già 3.2 e 3.1, ma i programmi di geometria mancano. Per provarlo:
+`VK_DRIVER_FILES=manifesto.json MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_ALWAYS_SOFTWARE=1 es2gears_x11` (la terza perché siamo un processore: se no Zink
+ci scarta). Va lanciato con `MESA_SHADER_CACHE_DISABLE=true`: con la memoria dei programmi piena una prova fa cadere Mesa stessa. Si misura con
+**piglit**, le prove di Mesa, stesso Zink sopra di noi e sopra lavapipe (che ha già OpenGL 4.5). Quante ne passano:
+
+| Prove | Noi | Lavapipe |
+|---|---|---|
+| OpenGL 1.0 e 1.1 | 274 | 257 |
+| tutte le altre (`quick_gl`, 7.515) | 5.974 | 6.187 |
+| programmi, GLSL 1.10 e 1.20 (3.144) | 3.139 | 3.139 |
+| programmi più nuovi, senza tassellazione e numeri a 64 bit (`quick_shader`, 10.665) | 3.069 | 10.103 |
+
+Dei programmi più nuovi 5.900 si saltano, perché vogliono OpenGL 3.3 o più, e quasi 1.700 vogliono i programmi di geometria.
+
+| Per avere | Mancano |
+|---|---|
+| OpenGL 3.2 | programmi di geometria: danno anche i lati nascosti dei poligoni di OpenGL 1 |
+| OpenGL 3.3 | due colori da mescolare insieme (`dualSrcBlend`) |
+| OpenGL 4.0 | tassellazione |
 
 Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento ma completo. È anche il nostro confronto, immagine per immagine.
 
@@ -226,7 +265,7 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
 2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
-3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Poi Zink con le app OpenGL.
+3. Vulkan 1.0 per le app Linux: **fatto** (`hvk/icd/`), ogni funzione risponde. Sopra, OpenGL 3.1 con Zink: **fatto**. Poi OpenGL 3.3 e 4.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 

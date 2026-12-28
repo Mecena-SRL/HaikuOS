@@ -94,6 +94,8 @@ pub struct Root {
     times: BTreeMap<Id, u64>,
     exec: BTreeMap<Id, bool>,
     dirty: BTreeSet<Id>,
+    /// Le cose della persona le legge e basta.
+    solo: bool,
 }
 
 impl Root {
@@ -117,7 +119,7 @@ impl Root {
         ] {
             let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
         }
-        Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
+        Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new(), solo: false }
     }
 
     /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi, che stanno in `casa`.
@@ -151,7 +153,7 @@ impl Root {
                 to.truncate(n);
                 self.tree.put(&p, What::Link, to, false)
             } else {
-                self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0)
+                self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0).inspect(|&i| if let Some(s) = haiku_pkg::data(v.flags) { self.tree.touch(i, s * 1_000_000_000) })
             };
         }
     }
@@ -170,6 +172,13 @@ impl Root {
         if !fs.node(id).is_dir() {
             self.posto(fs, fs.node(id).parent, name);
         }
+    }
+
+    /// Come `mount`, ma il programma lo legge e basta.
+    pub fn mostra(&mut self, fs: &Fs, id: Id) {
+        self.mount(fs, id);
+        self.posti.clear();
+        self.solo = true;
     }
 
     /// Il programma può creare `name` nella cartella vera `dir`, e nient'altro lì.
@@ -238,7 +247,7 @@ impl View<'_> {
         self.r.mounts.iter().find(|m| id == FS + m.2 as u64)
     }
     fn may(&self, i: Id) -> bool {
-        puo(self.fs, i)
+        !self.r.solo && puo(self.fs, i)
     }
     /// La cartella vera in cui può creare `name`, se `dir` è finta e qualcuno gliel'ha concesso.
     fn posto(&self, dir: u64, name: &str) -> Option<Id> {
@@ -494,7 +503,7 @@ impl Run {
         root.tree.born = real;
         let mut files = View { r: &mut root, fs };
         let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
-        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None, audio: None };
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: m.crew() as u32, ram_mb: (pages / 256) as u32, net: None, audio: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
             ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
@@ -575,9 +584,10 @@ impl Run {
     /// L'app viene riaperta mentre gira (`Session::again`), coi file `monta`.
     pub fn ancora(&mut self, fs: &mut Fs, path: &str, monta: &[Id], args: &[String]) -> Result<(), String> {
         let h = hooks().ok_or(MANCA)?;
+        let m = (h.machine)().ok_or(MANCA)?;
         monta.iter().for_each(|&i| self.root.mount(fs, i));
         let mut files = View { r: &mut self.root, fs };
-        let mut w = World { files: &mut files, mono: &h.mono, real: (h.real)(), random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net: None, audio: None };
+        let mut w = World { files: &mut files, mono: &h.mono, real: (h.real)(), random: &mut || (h.random)(), cores: m.crew() as u32, ram_mb: ((h.free)().0 / 256) as u32, net: None, audio: None };
         self.s.again(&mut w, &format!("/{path}"), args.iter().map(|a| a.as_bytes().to_vec()).collect()).map_err(|e| format!("non parte (errore {e})"))
     }
 
@@ -600,7 +610,7 @@ impl Run {
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();
-            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
+            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: m.crew() as u32, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
             // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
             self.lavora = self.s.step(m, &mut w, ns);
             if self.lavora || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {

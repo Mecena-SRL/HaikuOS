@@ -244,7 +244,7 @@ c! {
     fn clock() -> u64 { nanos(2) / 1000 }
     fn times(o: *mut [u64; 4]) -> u64 { let t = nanos(2) / 10_000_000; *o = [t, 0, 0, 0]; nanos(1) / 10_000_000 }
     fn difftime(a: i64, b: i64) -> f64 { (a - b) as f64 }
-    fn nanosleep(t: *const u64, left: *mut u64) -> i32 { call!(35, t, left) as i32 }
+    fn nanosleep(t: *const u64, left: *mut u64) -> i32 { let r = thread::point(|| call!(35, t, left) as i32); thread::pthread_testcancel(); r }
     fn usleep(us: u32) -> i32 { let t = [us as u64 / 1_000_000, us as u64 % 1_000_000 * 1000]; nanosleep(t.as_ptr(), null_mut()) }
     fn sleep(s: u32) -> u32 { let mut l = [s as u64, 0]; if nanosleep(l.as_ptr(), l.as_mut_ptr()) < 0 { l[0] as u32 } else { 0 } }
 

@@ -2,6 +2,9 @@
 //! proporzione in ogni schermo (letterbox). Primitive vettoriali di `haiku-gui` più sfumature, bagliori
 //! e velature calcolati per pixel (nessun bitmap). Testo solo ASCII.
 
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use alloc::{format, vec};
 use gwent::cards::{Kind, DEFS};
 use gwent::run::Run;
 use gwent::{Game, Round, JOKER_SCUDO, JOKER_SPRONE};
@@ -102,7 +105,7 @@ fn wrap(s: &str, max: usize) -> Vec<String> {
     let mut cur = String::new();
     for w in s.split_whitespace() {
         if !cur.is_empty() && cur.len() + 1 + w.len() > max {
-            out.push(std::mem::take(&mut cur));
+            out.push(core::mem::take(&mut cur));
         }
         if !cur.is_empty() {
             cur.push(' ');
@@ -170,6 +173,7 @@ impl Img {
     }
 
     /// PPM P6 a dimensioni native.
+    #[cfg(not(target_os = "none"))]
     pub fn write_ppm(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         write!(out, "P6\n{} {}\n255\n", self.w, self.h)?;
         for &p in &self.px {
@@ -488,9 +492,9 @@ pub fn frame_into(p: &mut Pane, g: &Game, run: &Run, cur: usize, msg: &str) {
     // Ultimo round concluso.
     if let Some(Round { pts, winner }) = g.result {
         let who = if winner == 0 { "Vince: tu" } else { "Vince: avversario" };
-        p.txt(1560, 790, 20, "Ultimo round", Tok::T1);
-        p.txt(1560, 816, 26, &format!("Tu {}  -  Avv {}", pts[0], pts[1]), Tok::T1);
-        p.txt(1560, 850, 22, who, if winner == 0 { Tok::A(4) } else { Tok::A(3) });
+        p.txt(1560, 718, 20, "Ultimo round", Tok::T1);
+        p.txt(1560, 744, 26, &format!("Tu {}  -  Avv {}", pts[0], pts[1]), Tok::T1);
+        p.txt(1560, 782, 22, who, if winner == 0 { Tok::A(4) } else { Tok::A(3) });
     }
 
     // Fine partita: velo scuro e riepilogo.
