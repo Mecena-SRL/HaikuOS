@@ -1080,14 +1080,15 @@ impl App for Iso {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         if self.player.intero() {
             // Il dito che tira giù lo abbassa.
             if d > 0 {
                 self.player.chiudi();
             }
         } else if self.d.sys {
-            self.send(rotella(x - self.at.0, d));
+            // Il bit 8: con Ctrl, o pizzico.
+            self.send(rotella(x - self.at.0, d) | (cx.ctrl as u32) << 8);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
