@@ -61,6 +61,24 @@ pub struct Chat<'m, 'a> {
     pub temp: f32,
     seed: u64,
     letto: bool,
+    /// Token letti a ogni passo: pochi tengono corto il passo.
+    pub blocco: usize,
+    lavoro: Option<Lavoro>,
+}
+
+/// Una risposta (o un riassunto) in corso.
+struct Lavoro {
+    /// Il messaggio che l'ha chiesta.
+    da: Da,
+    testo: String,
+    /// Sta riassumendo i turni prima di questo indice.
+    riassume: Option<usize>,
+    ids: Vec<u32>,
+    at: usize,
+    scores: Vec<f32>,
+    bytes: Vec<u8>,
+    shown: usize,
+    n: usize,
 }
 
 /// Il più probabile, o uno a sorte fra i migliori 40.
@@ -136,7 +154,7 @@ pub fn chiamata(testo: &str, azioni: &[Azione]) -> Option<Chiamata> {
 
 impl<'m, 'a> Chat<'m, 'a> {
     pub fn new(model: &'m Model<'a>, tok: &'m Tokenizer<'a>, istruzioni: &str, azioni: &'m [Azione<'m>]) -> Self {
-        Chat { model, tok, session: model.session(), istruzioni: istruzioni.into(), azioni, turni: Vec::new(), limite: 8192, temp: 0.7, seed: 0x9e37_79b9, letto: false }
+        Chat { model, tok, session: model.session(), istruzioni: istruzioni.into(), azioni, turni: Vec::new(), limite: 8192, temp: 0.7, seed: 0x9e37_79b9, letto: false, blocco: 32, lavoro: None }
     }
 
     fn head(&self, out: &mut Vec<u32>) {
@@ -167,58 +185,48 @@ impl<'m, 'a> Chat<'m, 'a> {
         self.tok.encode(close, true, out);
     }
 
-    fn read(&mut self, ids: &[u32], team: &dyn Team) -> Vec<f32> {
-        let mut scores = Vec::new();
-        for part in ids.chunks(32) {
-            scores = self.model.eval(&mut self.session, part, team);
-        }
-        scores
-    }
-
-    fn write(&mut self, mut scores: Vec<f32>, max: usize, team: &dyn Team, on: &mut dyn FnMut(&str)) -> String {
-        let (mut bytes, mut shown, mut n) = (Vec::new(), 0, 0);
-        while n < max && !scores.is_empty() && self.session.len < self.limite {
-            let t = pick(&scores, self.temp, &mut self.seed);
-            if t == self.tok.eos {
-                break;
-            }
-            self.tok.decode(t, &mut bytes);
-            n += 1;
-            // Un carattere può arrivare a metà: si mostra quando è intero.
-            let ready = match core::str::from_utf8(&bytes[shown..]) {
-                Ok(s) => s.len(),
-                Err(e) => e.valid_up_to() + e.error_len().unwrap_or(0),
-            };
-            on(&String::from_utf8_lossy(&bytes[shown..shown + ready]));
-            shown += ready;
-            scores = self.model.eval(&mut self.session, &[t], team);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
-    /// Riassume tutto tranne l'ultimo scambio e riparte da lì. Il riassunto nasce anche da testo non fidato:
-    /// resta nel turno dell'utente, mai fra le istruzioni.
-    fn compatta(&mut self, team: &dyn Team) {
+    /// Il riassunto di tutto tranne l'ultimo scambio. Nasce anche da testo non fidato: resta nel turno
+    /// dell'utente, mai fra le istruzioni.
+    fn prepara_riassunto(&mut self, l: &mut Lavoro) {
         let old = self.turni.len().saturating_sub(2);
-        let mut ids = Vec::new();
         for (da, t) in &self.turni[..old] {
-            self.turn(*da, t, &mut ids);
+            self.turn(*da, t, &mut l.ids);
         }
-        self.turn(Da::Utente, "Riassumi la conversazione fin qui in poche righe: fatti, nomi, numeri e richieste ancora aperte.", &mut ids);
-        self.tok.encode("<|im_start|>assistant\n<think>\n\n</think>\n\n", true, &mut ids);
-        self.session = self.model.session();
-        let scores = self.read(&ids, team);
-        let temp = core::mem::replace(&mut self.temp, 0.0);
-        let riassunto = self.write(scores, (self.limite / 8).min(400), team, &mut |_| {});
-        self.temp = temp;
-        let mut turni = vec![(Da::Utente, format!("Riassunto di ciò che ci siamo detti prima: {riassunto}")), (Da::Modello, "D'accordo.".into())];
-        turni.extend(self.turni.drain(old..));
-        self.turni = turni;
+        self.turn(Da::Utente, "Riassumi la conversazione fin qui in poche righe: fatti, nomi, numeri e richieste ancora aperte.", &mut l.ids);
+        self.tok.encode("<|im_start|>assistant\n<think>\n\n</think>\n\n", true, &mut l.ids);
+        l.riassume = Some(old);
         self.session = self.model.session();
     }
 
-    /// Un messaggio dell'utente, o il risultato di un'azione; `on` riceve la risposta a pezzi.
-    pub fn chiedi(&mut self, da: Da, testo: &str, team: &dyn Team, on: &mut dyn FnMut(&str)) -> Result<Risposta, Errore> {
+    /// Ciò che la sessione deve leggere prima di rispondere a `l`.
+    fn prepara_risposta(&mut self, l: &mut Lavoro) {
+        let mut new = Vec::new();
+        self.turn(l.da, &l.testo, &mut new);
+        loop {
+            let mut ids = Vec::new();
+            if self.session.len == 0 {
+                self.head(&mut ids);
+                for (da, t) in &self.turni {
+                    self.turn(*da, t, &mut ids);
+                }
+            } else {
+                self.tok.encode("<|im_end|>\n", true, &mut ids);
+            }
+            ids.extend_from_slice(&new);
+            self.tok.encode("<|im_start|>assistant\n<think>\n\n</think>\n\n", true, &mut ids);
+            // ponytail: se anche compattato non ci sta, si riparte vuoti; succede solo con limiti minuscoli.
+            if self.session.len + ids.len() >= self.limite && (self.session.len > 0 || !self.turni.is_empty()) {
+                self.session = self.model.session();
+                self.turni.clear();
+                continue;
+            }
+            l.ids = ids;
+            return;
+        }
+    }
+
+    /// Mette in coda un messaggio dell'utente, o il risultato di un'azione; poi si chiama [`Chat::passo`].
+    pub fn inizia(&mut self, da: Da, testo: &str) -> Result<(), Errore> {
         let testo = testo.replace("</tool_response>", "");
         let mut new = Vec::new();
         self.turn(da, &testo, &mut new);
@@ -226,35 +234,85 @@ impl<'m, 'a> Chat<'m, 'a> {
         if new.len() > self.limite / 2 {
             return Err(Errore::TroppoLungo);
         }
+        self.ferma();
+        let mut l = Lavoro { da, testo, riassume: None, ids: Vec::new(), at: 0, scores: Vec::new(), bytes: Vec::new(), shown: 0, n: 0 };
         if self.session.len + new.len() > self.limite / 4 * 3 && self.turni.len() > 2 {
-            self.compatta(team);
-        }
-        self.letto |= da == Da::Azione;
-        let mut ids = Vec::new();
-        if self.session.len == 0 {
-            self.head(&mut ids);
-            for (da, t) in &self.turni {
-                self.turn(*da, t, &mut ids);
-            }
+            self.prepara_riassunto(&mut l);
         } else {
-            self.tok.encode("<|im_end|>\n", true, &mut ids);
+            self.letto |= da == Da::Azione;
+            self.prepara_risposta(&mut l);
         }
-        ids.extend(new);
-        self.tok.encode("<|im_start|>assistant\n<think>\n\n</think>\n\n", true, &mut ids);
-        // ponytail: se anche compattato non ci sta, si riparte vuoti; succede solo con limiti minuscoli.
-        if self.session.len + ids.len() >= self.limite {
+        self.lavoro = Some(l);
+        Ok(())
+    }
+
+    /// Lascia perdere il lavoro in corso: la sessione a metà non vale più.
+    pub fn ferma(&mut self) {
+        if self.lavoro.take().is_some() {
             self.session = self.model.session();
-            self.turni.clear();
-            return self.chiedi(da, &testo, team, on);
         }
-        let scores = self.read(&ids, team);
-        let out = self.write(scores, 1024, team, on);
-        self.turni.push((da, testo));
+    }
+
+    /// Un passo: legge al più `blocco` token, o ne scrive uno. `on` riceve la risposta a pezzi; `Some` è la fine.
+    pub fn passo(&mut self, team: &dyn Team, on: &mut dyn FnMut(&str)) -> Option<Risposta> {
+        let mut l = self.lavoro.take()?;
+        if l.at < l.ids.len() {
+            let end = (l.at + self.blocco.max(1)).min(l.ids.len());
+            l.scores = self.model.eval(&mut self.session, &l.ids[l.at..end], team);
+            l.at = end;
+            self.lavoro = Some(l);
+            return None;
+        }
+        let riassume = l.riassume.is_some();
+        let max = if riassume { (self.limite / 8).min(400) } else { 1024 };
+        if l.n < max && !l.scores.is_empty() && self.session.len < self.limite {
+            let t = pick(&l.scores, if riassume { 0.0 } else { self.temp }, &mut self.seed);
+            if t != self.tok.eos {
+                self.tok.decode(t, &mut l.bytes);
+                l.n += 1;
+                // Un carattere può arrivare a metà: si mostra quando è intero.
+                let ready = match core::str::from_utf8(&l.bytes[l.shown..]) {
+                    Ok(s) => s.len(),
+                    Err(e) => e.valid_up_to() + e.error_len().unwrap_or(0),
+                };
+                if !riassume {
+                    on(&String::from_utf8_lossy(&l.bytes[l.shown..l.shown + ready]));
+                }
+                l.shown += ready;
+                l.scores = self.model.eval(&mut self.session, &[t], team);
+                self.lavoro = Some(l);
+                return None;
+            }
+        }
+        let out = String::from_utf8_lossy(&l.bytes).into_owned();
+        if let Some(old) = l.riassume.take() {
+            let mut turni = vec![(Da::Utente, format!("Riassunto di ciò che ci siamo detti prima: {out}")), (Da::Modello, "D'accordo.".into())];
+            turni.extend(self.turni.drain(old..));
+            self.turni = turni;
+            self.session = self.model.session();
+            self.letto |= l.da == Da::Azione;
+            (l.at, l.n, l.shown) = (0, 0, 0);
+            l.bytes.clear();
+            self.prepara_risposta(&mut l);
+            self.lavoro = Some(l);
+            return None;
+        }
+        self.turni.push((l.da, l.testo));
         self.turni.push((Da::Modello, out.clone()));
         let chiamata = chiamata(&out, self.azioni).map(|mut c| {
             c.conferma |= self.letto;
             c
         });
-        Ok(Risposta { testo: out, chiamata })
+        Some(Risposta { testo: out, chiamata })
+    }
+
+    /// Come [`Chat::inizia`] e [`Chat::passo`] fino in fondo.
+    pub fn chiedi(&mut self, da: Da, testo: &str, team: &dyn Team, on: &mut dyn FnMut(&str)) -> Result<Risposta, Errore> {
+        self.inizia(da, testo)?;
+        loop {
+            if let Some(r) = self.passo(team, on) {
+                return Ok(r);
+            }
+        }
     }
 }
