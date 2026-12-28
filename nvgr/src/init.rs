@@ -22,13 +22,11 @@ pub trait Bar {
 }
 
 /// Un controllo di `gf100_gr_wait_idle`: GR spento nel PMC, oppure né occupato né in cambio di
-/// contesto (stato del motore 0 in `0x002640`).
-pub fn idle<B: Bar>(b: &mut B) -> bool {
+/// contesto (stato del motore 0 in `0x002640`). Nelle Ampere quei due registri non ci sono più.
+pub fn idle<B: Bar>(b: &mut B, gen: Gen) -> bool {
     b.rd(0x40_0700);
-    let enabled = b.rd(0x200) & 0x1000 != 0;
-    let chsw = b.rd(0x2640) & 0x8000_8000 == 0x8000_8000;
-    let busy = b.rd(0x40_060c) & 1 != 0;
-    !enabled || (!busy && !chsw)
+    let (on, chsw) = if gen >= Gen::Ampere { (true, false) } else { (b.rd(0x200) & 0x1000 != 0, b.rd(0x2640) & 0x8000_8000 == 0x8000_8000) };
+    !on || (b.rd(0x40_060c) & 1 == 0 && !chsw)
 }
 
 const fn gpc_bcast(r: u32) -> u32 {
