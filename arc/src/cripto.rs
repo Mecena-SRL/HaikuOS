@@ -1,8 +1,7 @@
 //! I metodi che i formati altrui impongono: AES-CBC (7z, RAR), AES-CTR con HMAC-SHA1 (ZIP AE-2), PBKDF2.
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
 use alloc::vec::Vec;
-use hmac::{Hmac, Mac};
-use sha1::Sha1;
+use hmac::Mac;
 
 // Vive sullo stack per la durata di una chiamata.
 #[allow(clippy::large_enum_variant)]
@@ -58,19 +57,14 @@ pub fn cbc_chiudi(k: &[u8], iv: &[u8; 16], dati: &[u8]) -> Vec<u8> {
 }
 
 /// Il CTR di WinZip: contatore little-endian che parte da 1.
-pub fn ctr_zip(k: &[u8], dati: &mut [u8]) {
+/// `blocco` è il primo blocco di 16 byte di `dati` nel file.
+pub fn ctr_zip(k: &[u8], blocco: u64, dati: &mut [u8]) {
     let a = Aes::new(k);
     for (i, b) in dati.chunks_mut(16).enumerate() {
-        let mut s = (i as u128 + 1).to_le_bytes();
+        let mut s = (blocco as u128 + i as u128 + 1).to_le_bytes();
         a.blocco(&mut s, true);
         b.iter_mut().zip(s).for_each(|(x, s)| *x ^= s);
     }
-}
-
-pub fn hmac_sha1(k: &[u8], dati: &[u8]) -> [u8; 20] {
-    let mut m = <Hmac<Sha1> as Mac>::new_from_slice(k).unwrap();
-    m.update(dati);
-    m.finalize().into_bytes().into()
 }
 
 /// PBKDF2 (RFC 8018) sopra l'HMAC dato.

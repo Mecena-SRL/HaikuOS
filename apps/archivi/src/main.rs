@@ -19,15 +19,17 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use haiku_arc::{Archivio, Crea, Errore, File};
+use haiku_arc::{Archivio, Crea, Errore, Esito, File, Sorgente};
 use kit::*;
 
 const K_SYS: u32 = 0x8000_0000;
 const SYS_WHEEL: u32 = 1 << 25;
-/// L'archivio si legge a pezzi, grande quanto si vuole; un file che ne esce o che vi entra no.
+/// Archivi e file si leggono e si scrivono a pezzi, grandi quanto si vuole.
 const BLOCCO: usize = 64 << 10;
+/// Un pezzo di ciò che si scrive.
+const PEZZO: usize = 1 << 20;
+/// Quello che non si sa fare a pezzi (7z, RAR, tar compressi) sta in memoria: un file che esce, e ciò che entra in un 7z.
 const MAX_FILE: usize = 24 << 20;
-/// Tutto insieme quello che si può comprimere in una volta.
 const MAX_IN: usize = 12 << 20;
 /// Secondi fra il 1970 e il 2026, il minuto zero del sistema.
 const EPOCA: u64 = 1_767_225_600;
@@ -115,25 +117,6 @@ fn chiedi(out: &mut Out, op: u8, h: u16, nome: &str, off: u32, dati: &[u8]) -> O
     d.file_wait(&mut out.reply)
 }
 
-/// Tutti i byte del file `h`, scritti dal kernel dritti qui (op 17). `None` se non si legge o passa `max`.
-fn leggi(out: &mut Out, h: u16, max: usize) -> Option<Vec<u8>> {
-    // La misura prima (capienza zero), poi i byte.
-    let misura = |out: &mut Out, va: u64, cap: u32| {
-        let mut p = [0; 12];
-        p[..8].copy_from_slice(&va.to_le_bytes());
-        p[8..].copy_from_slice(&cap.to_le_bytes());
-        (chiedi(out, 17, h, "", 0, &p)? == 4).then(|| u32::from_le_bytes([out.cmds[0], out.cmds[1], out.cmds[2], out.cmds[3]]) as usize)
-    };
-    let n = misura(out, 0, 0)?;
-    if n > max {
-        return None;
-    }
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).ok()?;
-    v.resize(n, 0);
-    (n == 0 || misura(out, v.as_mut_ptr() as u64, n as u32) == Some(n)).then_some(v)
-}
-
 /// I byte `[at, at + cap)` del file `h` in `va` (op 22); con `cap` 0 risponde la misura.
 fn intervallo(out: &mut Out, h: u16, va: u64, cap: u32, at: u64) -> Option<usize> {
     let mut p = [0; 20];
@@ -141,6 +124,13 @@ fn intervallo(out: &mut Out, h: u16, va: u64, cap: u32, at: u64) -> Option<usize
     p[8..12].copy_from_slice(&cap.to_le_bytes());
     p[12..].copy_from_slice(&at.to_le_bytes());
     chiedi(out, 22, h, "", 0, &p)
+}
+
+/// La pagina dati dell'app.
+fn pagina() -> &'static mut Out {
+    // SAFETY: un solo thread; chi legge o scrive un pezzo non tiene nulla di `OUT` mentre lo fa (le richieste
+    // partono per forza dall'inizio della pagina dati).
+    unsafe { &mut *core::ptr::addr_of_mut!(OUT) }
 }
 
 /// L'archivio sul file `h`, letto a pezzi: gli ultimi blocchi restano, così l'indice non costa una domanda a voce.
@@ -151,14 +141,33 @@ struct Disco {
 }
 
 impl Disco {
-    fn chiedi(&self, at: u64, o: &mut [u8]) -> haiku_arc::Esito<()> {
-        // SAFETY: un solo thread; chi legge l'archivio non tiene nulla di `OUT` mentre lo fa (le richieste
-        // partono per forza dall'inizio della pagina dati).
-        let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+    fn chiedi(&self, at: u64, o: &mut [u8]) -> Esito<()> {
+        let out = pagina();
         if intervallo(out, self.h, o.as_mut_ptr() as u64, o.len() as u32, at) != Some(4) || u32::from_le_bytes([out.cmds[0], out.cmds[1], out.cmds[2], out.cmds[3]]) as usize != o.len() {
             return Err(Errore::Rotto);
         }
         Ok(())
+    }
+
+    /// Dritto a destinazione, senza tenere blocchi.
+    fn dritto(&self, mut da: u64, o: &mut [u8]) -> Esito<()> {
+        o.chunks_mut(PEZZO).try_for_each(|p| {
+            self.chiedi(da, p)?;
+            da += p.len() as u64;
+            Ok(())
+        })
+    }
+}
+
+/// Un file da comprimere: si legge una volta, di fila.
+struct DaLeggere(Disco);
+
+impl Sorgente for DaLeggere {
+    fn lungo(&self) -> u64 {
+        self.0.lungo
+    }
+    fn in_(&self, da: u64, o: &mut [u8]) -> Esito<()> {
+        self.0.dritto(da, o)
     }
 }
 
@@ -169,11 +178,7 @@ impl haiku_arc::Sorgente for Disco {
     fn in_(&self, mut da: u64, o: &mut [u8]) -> haiku_arc::Esito<()> {
         // Un pezzo grande (i byte di un file) va dritto a destinazione.
         if o.len() >= BLOCCO {
-            return o.chunks_mut(4 << 20).try_for_each(|p| {
-                self.chiedi(da, p)?;
-                da += p.len() as u64;
-                Ok(())
-            });
+            return self.dritto(da, o);
         }
         let mut fatti = 0;
         while fatti < o.len() {
@@ -200,14 +205,61 @@ impl haiku_arc::Sorgente for Disco {
     }
 }
 
-/// Scrive `dati` in `path` accanto al file `h` (op 18); torna il nome preso.
-fn scrivi(out: &mut Out, h: u16, path: &str, secondi: u64, dati: &[u8]) -> Option<String> {
+/// Manda i byte di `dati` (op e `nome` dati); torna la lunghezza della risposta.
+fn manda(op: u8, h: u16, nome: &str, off: u32, dati: &[u8]) -> Option<usize> {
     let mut p = [0; 12];
     p[..8].copy_from_slice(&(dati.as_ptr() as u64).to_le_bytes());
     p[8..].copy_from_slice(&(dati.len() as u32).to_le_bytes());
-    let minuti = (secondi.saturating_sub(EPOCA) / 60).min(u32::MAX as u64) as u32;
-    let n = chiedi(out, 18, h, path, minuti, &p)?;
-    Some(String::from_utf8_lossy(&out.cmds[..n]).into_owned())
+    chiedi(pagina(), op, h, nome, off, &p)
+}
+
+/// Un file che esce, un pezzo per volta: i pezzi pieni partono (op 26), l'ultimo lo porta chi chiude.
+struct Pezzi {
+    h: u16,
+    v: Vec<u8>,
+    tutto: u64,
+}
+
+impl Pezzi {
+    fn nuovi(h: u16) -> Pezzi {
+        Pezzi { h, v: Vec::new(), tutto: 0 }
+    }
+    fn piu(&mut self, mut d: &[u8]) -> Esito<()> {
+        self.tutto += d.len() as u64;
+        while !d.is_empty() {
+            if self.v.len() == PEZZO {
+                manda(26, self.h, "", 0, &self.v).ok_or(Errore::Troppo)?;
+                self.v.clear();
+            }
+            let (a, b) = d.split_at(d.len().min(PEZZO - self.v.len()));
+            self.v.try_reserve(a.len()).map_err(|_| Errore::Troppo)?;
+            self.v.extend_from_slice(a);
+            d = b;
+        }
+        Ok(())
+    }
+    /// Qualcosa è andato storto: chi riceve butta i pezzi.
+    fn butta(&self) {
+        manda(26, self.h, "", 1, &[]);
+    }
+    /// Scrive il file in `path` accanto al file `h` (op 18); torna il nome preso.
+    fn scrivi(&self, path: &str, secondi: u64) -> Option<String> {
+        let minuti = (secondi.saturating_sub(EPOCA) / 60).min(u32::MAX as u64) as u32;
+        let n = manda(18, self.h, path, minuti, &self.v)?;
+        Some(String::from_utf8_lossy(&pagina().cmds[..n]).into_owned())
+    }
+}
+
+/// La voce `i` dell'archivio, verso chi la riceve.
+fn estrai_in(a: &mut Archivio, i: usize, h: u16) -> Esito<Pezzi> {
+    let mut p = Pezzi::nuovi(h);
+    match a.estrai_su(i, MAX_FILE, &mut |d| p.piu(d)) {
+        Ok(()) => Ok(p),
+        Err(e) => {
+            p.butta();
+            Err(e)
+        }
+    }
 }
 
 fn misura(n: u64) -> String {
@@ -344,27 +396,24 @@ impl App {
         self.elenca();
     }
 
-    fn entra(&mut self, out: &mut Out) {
+    fn entra(&mut self) {
         let Some(r) = self.righe.get(self.scelta) else { return };
         if r.cartella {
             self.dove = format!("{}{}/", self.dove, r.nome);
             self.elenca();
         } else {
-            self.apri_file(out);
+            self.apri_file();
         }
     }
 
     /// Il file scelto esce in una copia di passaggio e si apre con la sua app (op 20).
-    fn apri_file(&mut self, out: &mut Out) {
+    fn apri_file(&mut self) {
         let Some(r) = self.righe.get(self.scelta).filter(|r| !r.cartella) else { return };
         let (i, nome, cifrata) = (r.i, r.nome.clone(), r.cifrata);
         let Some(a) = &mut self.arc else { return };
-        match a.estrai(i, MAX_FILE) {
-            Ok(d) => {
-                let mut p = [0; 12];
-                p[..8].copy_from_slice(&(d.as_ptr() as u64).to_le_bytes());
-                p[8..].copy_from_slice(&(d.len() as u32).to_le_bytes());
-                if chiedi(out, 20, self.mano, &nome, 0, &p).is_none() {
+        match estrai_in(a, i, self.mano) {
+            Ok(p) => {
+                if manda(20, p.h, &nome, 0, &p.v).is_none() {
                     self.avviso = String::from("Non riesco ad aprirlo.");
                 }
             }
@@ -419,6 +468,7 @@ impl App {
             let Some(n) = chiedi(out, 19, self.mano, &voluta, 0, &[]) else { return };
             String::from_utf8_lossy(&out.cmds[..n]).into_owned()
         };
+        let solo = cima(&lista[0].1);
         let (mut fatti, quanti) = (0, lista.len());
         for (k, (i, path, cartella, mtime, cifrata)) in lista.into_iter().enumerate() {
             let path = if nuova.is_empty() {
@@ -429,11 +479,11 @@ impl App {
                 format!("{nuova}{}", &path[vecchia.len()..])
             };
             let esito = if cartella {
-                scrivi(out, self.mano, &format!("{path}/"), mtime, &[])
+                Pezzi::nuovi(self.mano).scrivi(&format!("{path}/"), mtime)
             } else {
                 let Some(a) = &mut self.arc else { return };
-                match a.estrai(i, MAX_FILE) {
-                    Ok(d) => scrivi(out, self.mano, &path, mtime, &d),
+                match estrai_in(a, i, self.mano) {
+                    Ok(p) => p.scrivi(&path, mtime),
                     Err(e) => return self.errore(e, cifrata),
                 }
             };
@@ -443,34 +493,38 @@ impl App {
                 disegna(out, self);
             }
         }
-        let nome = if nuova.is_empty() { cima(&pre[self.dove.len().min(pre.len())..]) } else { nuova };
+        let nome = if nuova.is_empty() { solo } else { nuova };
         self.avviso = if fatti == quanti { format!("Estratto {}: {nome}", if self.lontano { "in Download" } else { "accanto all'archivio" }) } else { format!("Estratti {fatti} di {quanti}.") };
     }
 
     /// Fa l'archivio nuovo accanto ai file scelti.
     fn comprimi(&mut self, out: &mut Out) {
+        // La misura vera: di alcuni file il sistema compone i byte solo quando li si legge.
+        for c in self.cose.iter_mut().filter(|c| !c.cartella) {
+            if intervallo(out, c.h, 0, 0, 0) == Some(9) {
+                c.size = u64::from_le_bytes(out.cmds[..8].try_into().unwrap_or_default()).min(u32::MAX as u64) as u32;
+            }
+        }
         let tot: u64 = self.cose.iter().map(|c| c.size as u64).sum();
-        if tot > MAX_IN as u64 {
-            self.avviso = String::from("Troppa roba in una volta: al massimo 12 MB.");
+        if self.formato == 2 && tot > MAX_IN as u64 {
+            self.avviso = String::from("Per un 7z è troppo (al massimo 12 MB): scegli Origami o ZIP.");
+            return;
+        }
+        if self.cose.iter().any(|c| c.size == u32::MAX) {
+            self.avviso = String::from("Un file supera i 4 GB.");
             return;
         }
         self.avviso = String::from("Comprimo…");
         disegna(out, self);
-        let mut dati: Vec<Vec<u8>> = Vec::new();
-        for c in &self.cose {
-            let d = if c.cartella { Some(Vec::new()) } else { leggi(out, c.h, MAX_IN) };
-            let Some(d) = d else {
-                self.avviso = format!("Non riesco a leggere {}.", c.path);
-                return;
-            };
-            dati.push(d);
-        }
+        let dati: Vec<DaLeggere> = self.cose.iter().map(|c| DaLeggere(Disco { h: c.h, lungo: if c.cartella { 0 } else { c.size as u64 }, blocchi: RefCell::new(Vec::new()) })).collect();
         let file: Vec<File> = self.cose.iter().zip(&dati).map(|(c, d)| File { nome: &c.path, cartella: c.cartella, dati: d, mtime: EPOCA + c.mtime as u64 * 60 }).collect();
         let (p, s) = ((!self.password.is_empty()).then_some(self.password.as_str()), seme());
+        let mut esce = Pezzi::nuovi(self.mano);
+        let su = &mut |d: &[u8]| esce.piu(d);
         let fatto = match self.formato {
-            0 => haiku_arc::ori::crea(&file, p, &s, haiku_arc::ori::Opzioni { blocco: 1 << 20, ..Default::default() }),
-            1 => haiku_arc::crea(Crea::Zip, &file, p, &s),
-            _ => haiku_arc::crea(Crea::SetteZ, &file, p, &s),
+            0 => haiku_arc::ori::crea_su(&file, p, &s, haiku_arc::ori::Opzioni { blocco: 1 << 20, ..Default::default() }, su),
+            1 => haiku_arc::crea_su(Crea::Zip, &file, p, &s, su),
+            _ => haiku_arc::crea_su(Crea::SetteZ, &file, p, &s, su),
         };
         drop(file);
         drop(dati);
@@ -478,11 +532,14 @@ impl App {
         let base = if uno { if self.cose[0].cartella { self.nome.as_str() } else { senza_estensione(&self.nome) } } else { "Archivio" };
         let nome = format!("{base}.{}", ["ori", "zip", "7z"][self.formato]);
         self.avviso = match fatto {
-            Ok(a) => match scrivi(out, self.mano, &nome, 0, &a) {
-                Some(n) => format!("Creato {n}: {} da {}.", misura(a.len() as u64), misura(tot)),
+            Ok(()) => match esce.scrivi(&nome, 0) {
+                Some(n) => format!("Creato {n}: {} da {}.", misura(esce.tutto), misura(tot)),
                 None => String::from("Non riesco a scriverlo."),
             },
-            Err(e) => String::from(e.parole()),
+            Err(e) => {
+                esce.butta();
+                String::from(e.parole())
+            }
         };
     }
 
@@ -542,9 +599,9 @@ impl App {
                 K_PGDN => self.muovi(self.viste() as i32),
                 K_HOME => self.muovi(i32::MIN / 2),
                 K_END => self.muovi(i32::MAX / 2),
-                13 | K_RIGHT => self.entra(out),
+                13 | K_RIGHT => self.entra(),
                 8 | K_LEFT => self.su(),
-                _ if k == K_MENU | M_APRI => self.apri_file(out),
+                _ if k == K_MENU | M_APRI => self.apri_file(),
                 _ if k == K_MENU | M_ESTRAI => self.estrai(out, false),
                 _ if k == K_MENU | M_TUTTO || k == K_CTRL | 'e' as u32 => self.estrai(out, true),
                 _ if k == K_MENU | M_SU => self.su(),
@@ -572,14 +629,14 @@ impl App {
                     } else if x >= w - 252 {
                         self.estrai(out, false);
                     } else if x >= w - 352 {
-                        self.apri_file(out);
+                        self.apri_file();
                     }
                 } else {
                     let i = self.giu + ((y - CIMA) / RIGA) as usize;
                     if i < self.righe.len() {
                         // Il secondo clic sulla stessa riga apre.
                         if i == self.scelta && self.avviso.is_empty() {
-                            self.entra(out);
+                            self.entra();
                         } else {
                             self.scelta = i;
                             self.avviso.clear();

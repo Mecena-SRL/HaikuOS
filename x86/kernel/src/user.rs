@@ -1403,9 +1403,9 @@ fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<a
 /// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, mut d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
-    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file intero»: nella richiesta c'è solo dove sta nella
+    // Op 17 «leggi tutto il file h», 18 e 20 «scrivi (e apri) un file», 26 «un pezzo in più»: nella richiesta c'è solo dove sta nella
     // memoria dell'app (`[n][nome][va u64][misura u32]`), così non passa a pezzi da 4 KB.
-    if matches!(op, 17 | 18 | 20 | 22) {
+    if matches!(op, 17 | 18 | 20 | 22 | 26) {
         let at = 1 + d.first().copied().unwrap_or(0) as usize;
         let Some(a) = d.get(at..at + 12) else { return iso_answer(prog, None) };
         let (va, n) = (u64::from_le_bytes(a[..8].try_into().unwrap_or_default()), u32::from_le_bytes(a[8..].try_into().unwrap_or_default()));

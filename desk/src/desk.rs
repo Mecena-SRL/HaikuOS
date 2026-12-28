@@ -7549,6 +7549,15 @@ impl Desk {
         r.or(Some((0, 0, Vec::new(), Vec::new())))
     }
 
+    /// Una foto per volta per le persone (`volti::passo`): il numero del file di casa (se lo è) e le impronte.
+    pub fn volti_passo(&mut self) -> Option<(u64, Vec<u8>)> {
+        if self.fs.persone.da_fare.is_empty() {
+            return None;
+        }
+        let r = crate::volti::passo(&mut self.fs);
+        Some(r.map_or((0, Vec::new()), |(id, d)| (self.fs.numero(id).unwrap_or(0), d)))
+    }
+
     /// Cambia ogni volta che si genera un disegno nuovo (sfondo o miniatura): allora conviene
     /// salvare di nuovo la cache.
     pub fn cache_gen(&self) -> u32 {

@@ -8,6 +8,7 @@ use crate::icons::{Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
+use haiku_testo::draw::K_INCOLLA;
 
 /// Finestra massima di un'app isolata (come `haiku_mk::userland::WIN_W`/`WIN_H`).
 pub const W: usize = 160;
@@ -301,6 +302,8 @@ pub struct Iso {
     allegato: alloc::vec::Vec<u8>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Archivi: i pezzi di un file che sta scrivendo (op 26).
+    pezzi: alloc::vec::Vec<u8>,
     /// «Manda a…»: le conversazioni del menu aperto.
     persone: [u32; 12],
     /// Il posto di ogni file in `files`, e quanti ce ne sono già dentro.
@@ -352,7 +355,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, resto: Default::default(), allegato: Default::default(), told: 0, pezzi: alloc::vec::Vec::new(), persone: [0; 12], posti: Default::default(), chiedi: None, scelti: alloc::vec::Vec::new(), nuovi: false, fogli: 0, fascia: None, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -429,6 +432,8 @@ impl Iso {
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
+            // Solo a Foto: le persone nella foto.
+            let pers = if which == 1 { crate::volti::di(cx.fs, id) } else { 0 };
             let n = cx.fs.node(id);
             let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
                 Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
@@ -469,6 +474,9 @@ impl Iso {
             // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
             let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
             r.push(if t == 3 { 0 } else { cats });
+            if which == 1 {
+                r.extend_from_slice(&pers.to_le_bytes());
+            }
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
                 let b = cut(s, 120);
@@ -503,7 +511,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let intero = if lontano { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
@@ -521,7 +529,17 @@ impl Iso {
                     }
                 }
             }
+            // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            26 => {
+                if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
+                    self.pezzi = alloc::vec::Vec::new();
+                    return None;
+                }
+                self.pezzi.extend_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             18 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
                 if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
@@ -532,17 +550,18 @@ impl Iso {
                     return Some(alloc::vec![1]);
                 }
                 let nome = cx.fs.free_name(dove, ultimo);
-                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                crate::archivi::metti(cx.fs, dove, &nome, dati, None, if off == 0 { cx.now_min } else { off });
                 Some(nome.into_bytes())
             }
             19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
             20 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 if !pulito(name) {
                     return None;
                 }
                 let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
                 let nome = cx.fs.free_name(dove, name);
-                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, dati, None, cx.now_min);
                 cx.reqs.push(Req::Open(id));
                 Some(alloc::vec![1])
             }
@@ -668,7 +687,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -799,6 +818,12 @@ impl Iso {
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
             // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 && h == 1 {
+                // Accende o spegne le persone: 1 accese, 0 spente, 2 manca il modello.
+                let si = !cx.fs.persone.acceso;
+                let r = if crate::volti::accendi(cx.fs, si) { si as u8 } else { 2 };
+                return Some(alloc::vec![r]);
+            }
             if op == 9 {
                 return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
             }
@@ -1218,7 +1243,12 @@ impl App for Iso {
             }
             return cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
         }
+        use haiku_testo::draw::{COPIA, INCOLLA};
         match id.checked_sub(APP_IDS) {
+            // Solo un'app col record 22: per le altre questi numeri sono suoi.
+            Some(c @ (COPIA | INCOLLA)) if self.d.copia.is_some() => {
+                appunti(&self.d, cx.clip, c == COPIA).into_iter().flatten().for_each(|c| self.send(c));
+            }
             Some(id) => self.send(KEY_MENU | id as u32),
             None if id == GIU => self.player.chiudi(),
             None => {}
@@ -1265,6 +1295,10 @@ impl App for Iso {
                 }
                 _ => {}
             }
+        }
+        if let Some(v) = tasto_appunti(k, m).and_then(|c| appunti(&self.d, cx.clip, c)) {
+            v.into_iter().for_each(|c| self.send(c));
+            return true;
         }
         // PDF: incollare è battere il testo degli appunti, solo quando lo chiede la persona (l'app non li legge).
         if self.prog == PAGINE && m.ctrl && !m.sup && matches!(k, Key::Char('v' | 'V')) {
@@ -2073,6 +2107,8 @@ pub struct Decl {
     verbi: alloc::vec::Vec<MenuItem>,
     /// Una cosa appena fatta che si annulla (record 17, `App::fatto`).
     pub fatto: Option<crate::app::Fatto>,
+    /// Quello che «Copia» prende adesso (record 22): l'app usa gli appunti (`incolla`).
+    pub copia: Option<String>,
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
@@ -2273,6 +2309,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
             }
+            22 if c.len() >= 2 + c.get(1).map_or(0, |&n| n as usize) => {
+                d.copia = Some(text(&c[2..2 + c[1] as usize]).into());
+                c = &c[2 + c[1] as usize..];
+            }
             21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
                 let n = 3 + 2 * c[2] as usize;
                 (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
@@ -2288,9 +2328,39 @@ pub fn decl(mut c: &[u8]) -> Decl {
     d
 }
 
+/// Ctrl+C e Ctrl+V (o le voci del ☰) di un'app che ha dichiarato il record 22: copia qui,
+/// o rende i tasti dell'incolla da mandarle. `None` se non è affare suo.
+pub fn appunti(d: &Decl, clip: &mut String, copia: bool) -> Option<alloc::vec::Vec<u32>> {
+    let t = d.copia.as_ref()?;
+    if copia {
+        if !t.is_empty() {
+            *clip = t.clone();
+        }
+        return Some(alloc::vec::Vec::new());
+    }
+    Some(clip.chars().take(320).map(|c| K_INCOLLA | c as u32).chain([K_INCOLLA]).collect())
+}
+
+/// Ctrl+C è copia (`Some(true)`), Ctrl+V incolla (`Some(false)`).
+pub fn tasto_appunti(k: Key, m: Mods) -> Option<bool> {
+    match k {
+        Key::Char('c' | 'C') if m.ctrl && !m.alt => Some(true),
+        Key::Char('v' | 'V') if m.ctrl && !m.alt => Some(false),
+        _ => None,
+    }
+}
+
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.
 pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
     Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
+}
+
+/// I pezzi arrivati con op 26 più l'ultimo; `None` se in memoria non c'è posto.
+fn intero(pezzi: &mut alloc::vec::Vec<u8>, coda: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut v = core::mem::take(pezzi);
+    v.try_reserve_exact(coda.len()).ok()?;
+    v.extend_from_slice(coda);
+    Some(v)
 }
 
 #[cfg(test)]
