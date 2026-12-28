@@ -16,6 +16,9 @@ haiku-caps = { path = "../caps" }
 hdraw = { path = "../hdraw" }
 # DEFLATE, senza altro dietro.
 haiku-office = { path = "../office" }
+# Le immagini di Android sono volumi ext4: si montano in sola lettura.
+haiku-ext = { path = "../fs/ext" }
+haiku-vol = { path = "../fs/vol" }
 
 [dev-dependencies]
 libc = "0.2"

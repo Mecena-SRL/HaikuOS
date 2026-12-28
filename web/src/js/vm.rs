@@ -1624,6 +1624,7 @@ impl Interp {
                         }
                     }
                 }
+                _ if o == ALL => crate::host::lists::all_call,
                 _ => {
                     let t = self.show(&f);
                     return Err(self.err("TypeError", &brief!("{t} is not a function")));

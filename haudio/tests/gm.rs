@@ -1,5 +1,4 @@
 //! I suoni General MIDI: tutti suonano, intonati, allo stesso volume, e quelli tenuti girano senza scatti.
-#![cfg(feature = "gm")]
 
 use std::sync::Arc;
 

@@ -197,7 +197,7 @@ chip = Chip() if WIFI else None
 if not WIFI:
     from usb_radio_le import Le
     event = lambda c, p: interrupt(0x81, bytes([c, len(p)]) + p)
-    le = Le(event, rx.extend, say, die, sys.argv[3], sys.argv[4])
+    le = Le(event, rx.extend, say, die, sys.argv[3], sys.argv[4], sys.argv[5] == "Intel")
     fw = Brand(event, lambda c, p: rx.extend(bytes([c, len(p)]) + p), say, die)
 
 def control(req, typ, val, data):
