@@ -532,6 +532,13 @@ pub fn read_pptx_slides(
     Ok(total)
 }
 
+/// I numeri `K` dei file `ppt/slides/slideK.xml`, nell'ordine in cui le diapositive si vedono; torna quante.
+pub fn slide_files(pptx: &[u8], scratch: &mut [u8], ids: &mut [usize]) -> Result<usize, Error> {
+    let (v, n) = order(pptx, scratch, ids.len())?;
+    ids[..n].copy_from_slice(&v[..n]);
+    Ok(n)
+}
+
 /// Le note di chi presenta, nello stesso ordine e con gli stessi limiti di `read_pptx_slides`. Una nota che
 /// manca o non si legge è vuota: il testo delle diapositive resta buono.
 pub fn read_pptx_notes(

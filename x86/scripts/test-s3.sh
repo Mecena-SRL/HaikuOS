@@ -14,7 +14,9 @@ fail=0
 # Dischi NVMe e SATA con area di prova: dopo il risveglio si scrive, si rilegge e si verifica.
 for d in nvme sata; do rm -f build/s3-$d.img; truncate -s 64M build/s3-$d.img; python3 scripts/blk-area.py build/s3-$d.img 2048 >/dev/null; done
 # Con 12 core uno è della rete (`nic::start_core`): dopo S3 deve riprenderla.
-for pc in "pc 4" "q35 4" "q35 12"; do
+# Un argomento ("pc 4") prova solo quella macchina.
+[ $# -gt 0 ] || set -- "pc 4" "q35 4" "q35 12"
+for pc in "$@"; do
   read -r m n <<<"$pc"
   # Con più CPU virtuali che core veri la misura breve della frequenza dopo il risveglio balla (anche col
   # kernel che ne usava 8): lì contano le sette riproduzioni e registrazioni da 2 s.

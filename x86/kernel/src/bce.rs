@@ -647,7 +647,7 @@ impl haudio::t2::Link for Sound {
         self.0.recv(m)
     }
     fn dma(&mut self, bytes: usize) -> Option<Mem> {
-        crate::snd::dma(bytes)
+        crate::sndhw::dma(bytes)
     }
     /// La stessa ora di `keepalive`.
     fn now(&self) -> u64 {
