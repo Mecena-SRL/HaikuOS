@@ -2129,7 +2129,7 @@ impl Dev {
             // Quanto sono grandi lo stato di un programma, e altre due cose.
             0x10 | 0x16 | 0x25 => {
                 assert_eq!((data, asked), (0, 0));
-                let n = [self.m.image, 0x5000, 0x7800][(m > 0x10) as usize + (m > 0x16) as usize];
+                let n = [if self.hears("misura") { self.m.image } else { 8 << 20 }, 0x5000, 0x7800][(m > 0x10) as usize + (m > 0x16) as usize];
                 self.after(GRID, 50, move |d| _ = d.grid.regs.insert(0x40_9800, n));
             }
             // Lega chi usa il motore.
@@ -2932,6 +2932,7 @@ fn non_si_accende() {
         (0, "FECS", "il motore di calcolo non parte: SEC2 non carica i suoi processori"),
         (0, "FECS parte", "il motore di calcolo non parte"),
         (0, "FECS risponde", "il motore di calcolo non parte"),
+        (0, "misura", "il motore di calcolo non parte: vuole più memoria del previsto"),
         (0, "lega", "il motore di calcolo non parte"),
         (0, "fila", "la fila delle code non risponde"),
         (6, "tabelle", "le tabelle delle pagine non rispondono"),
@@ -2971,6 +2972,7 @@ fn non_si_accende() {
         (13, "SEC2 risponde", "il motore di calcolo non parte: SEC2 non risponde"),
         (13, "FECS", "il motore di calcolo non parte: SEC2 non carica i suoi processori"),
         (13, "FECS parte", "il motore di calcolo non parte"),
+        (13, "misura", "il motore di calcolo non parte: vuole più memoria del previsto"),
         (13, "fila", "la fila delle code non risponde"),
     ] {
         let f = new(k, |_| {});
