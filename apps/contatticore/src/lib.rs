@@ -17,7 +17,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
+pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS, TIPI};
 use haiku_testo::draw::{S_CAMPANA, S_CHIAMA, S_ETICHETTA, S_POSTA, S_STELLA};
 use haiku_testo::{canc, filtri, filtro, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
@@ -53,13 +53,10 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Chiave d'ordine; per cognome l'ultima parola va davanti.
-fn key(name: &str, surname: bool) -> String {
-    let n = name.trim();
-    fold(&match n.rsplit_once(' ') {
-        Some((a, b)) if surname => format!("{b} {a}"),
-        _ => n.into(),
-    })
+/// Chiave d'ordine; per cognome va davanti il cognome.
+fn key(c: &Contact, surname: bool) -> String {
+    let (f, n) = c.split();
+    fold(&if surname && !n.is_empty() { format!("{f} {n}") } else { c.name.trim().into() })
 }
 
 /// Iniziali: la prima lettera della prima e dell'ultima parola.
@@ -136,6 +133,7 @@ enum Hit {
     Row(usize),
     Find,
     Field(usize),
+    Label(usize),
     Done,
     Cancel,
     New,
@@ -151,7 +149,8 @@ enum Hit {
 /// Persona aperta nel modulo: campi (tipo da `FIELDS`, testo), campo col fuoco, numero
 /// (0 = nuova), preferito.
 pub struct Edit {
-    pub f: Vec<(u8, String)>,
+    /// (campo, testo, etichetta di `TIPI`).
+    pub f: Vec<(u8, String, u8)>,
     pub at: usize,
     pub id: u32,
     pub fav: bool,
@@ -159,11 +158,11 @@ pub struct Edit {
 
 impl Edit {
     fn of(c: &Contact) -> Edit {
-        let mut f = alloc::vec![(0u8, c.name.clone()), (1, c.org.clone())];
+        let mut f = alloc::vec![(0u8, c.name.clone(), 0), (1, c.org.clone(), 0)];
         for (k, v) in [(2u8, &c.phones), (3, &c.emails)] {
-            f.extend(v.iter().map(|s| (k, s.clone())));
+            f.extend(v.iter().map(|s| (k, s.clone(), c.kind(s))));
             if v.len() < MAX_FIELDS {
-                f.push((k, String::new()));
+                f.push((k, String::new(), 0));
             }
         }
         let (y, m, d) = (c.bday / 10000, c.bday / 100 % 100, c.bday % 100);
@@ -172,7 +171,7 @@ impl Edit {
             (_, 0) => format!("{d:02}/{m:02}"),
             _ => format!("{d:02}/{m:02}/{y}"),
         };
-        f.extend([(4, c.addr.clone()), (5, b), (6, c.web.clone()), (7, c.note.clone()), (8, c.groups.join(", "))]);
+        f.extend([(4, c.addr.clone(), 0), (5, b, 0), (6, c.web.clone(), 0), (7, c.note.clone(), 0), (8, c.groups.join(", "), 0)]);
         Edit { f, at: 0, id: c.id, fav: c.fav }
     }
 
@@ -180,13 +179,24 @@ impl Edit {
     fn grow(&mut self) {
         let k = self.f[self.at].0;
         if matches!(k, 2 | 3) && self.f.get(self.at + 1).is_none_or(|f| f.0 != k) && self.f.iter().filter(|f| f.0 == k).count() < MAX_FIELDS {
-            self.f.insert(self.at + 1, (k, String::new()));
+            self.f.insert(self.at + 1, (k, String::new(), 0));
         }
     }
 
     /// I testi di un tipo, senza spazi ai lati e senza i vuoti.
     fn all(&self, k: u8) -> impl Iterator<Item = &str> {
         self.f.iter().filter(move |f| f.0 == k).map(|f| f.1.trim()).filter(|s| !s.is_empty())
+    }
+
+    /// Etichetta dopo per il numero o l'indirizzo `i` (gli indirizzi mail non sono cellulari).
+    fn label(&mut self, i: usize) {
+        if let Some(f) = self.f.get_mut(i).filter(|f| matches!(f.0, 2 | 3)) {
+            f.2 = (f.2 + 1) % TIPI.len() as u8;
+            if f.0 == 3 && f.2 == 1 {
+                f.2 = 2;
+            }
+            self.at = i;
+        }
     }
 
     fn one(&self, k: u8) -> String {
@@ -343,7 +353,7 @@ impl Rubrica {
         let hit = |c: &Contact| {
             g.as_ref().is_none_or(|g| c.groups.contains(g)) && filtri.iter().all(|f| passa(c, f)) && (q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits)))
         };
-        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(&c.name, self.surname), c.id)).collect();
+        let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(c, self.surname), c.id)).collect();
         v.sort();
         self.rows.clear();
         let mut last = None;
@@ -396,8 +406,14 @@ impl Rubrica {
             self.note = "Compleanno: scrivi giorno/mese/anno, come 15/03/1990".into();
             return;
         };
+        let pulito = |k: u8, s: &str| -> String { if k == 2 { s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect() } else { s.trim().into() } };
+        // Quel che il modulo non mostra resta.
+        let prima = self.book.get(ed.id).cloned().unwrap_or_default();
         let c = Contact {
             id: ed.id,
+            family: if ed.one(0) == prima.name { prima.family } else { String::new() },
+            kinds: ed.f.iter().filter(|f| f.2 != 0).map(|f| (pulito(f.0, &f.1), f.2)).collect(),
+            rest: prima.rest,
             name: ed.one(0),
             org: ed.one(1),
             phones: ed.all(2).map(|s| s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect()).collect(),
@@ -588,6 +604,11 @@ impl Rubrica {
                     ed.at = k;
                 }
             }
+            Hit::Label(k) => {
+                if let Some(ed) = &mut self.ed {
+                    ed.label(k);
+                }
+            }
             Hit::Done => self.done(),
             Hit::Cancel => self.ed = None,
             Hit::New => self.new_contact(),
@@ -700,6 +721,11 @@ impl Rubrica {
             (27, _) => self.ed = None,
             (K_DEL, _) if ctrl => self.delete(),
             (_, Some('d' | 'D')) if ctrl => self.fav(),
+            (_, Some('t' | 'T')) if ctrl => {
+                if let Some(ed) = &mut self.ed {
+                    ed.label(ed.at);
+                }
+            }
             _ => {
                 let Some(ed) = &mut self.ed else { return false };
                 let n = ed.f.len();

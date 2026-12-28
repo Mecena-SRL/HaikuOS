@@ -5,22 +5,28 @@
 //! gli porta mouse e tastiera con [`Browser::input`] e disegna [`Browser::layout`]. Il trasporto è un [`Connector`]
 //! (TCP e TLS del sistema). Gli indirizzi senza schema si aprono in https; http resta possibile ma la barra dice «non
 //! sicuro»; un certificato sbagliato ferma la pagina, senza scorciatoie.
+//!
+//! Niente aspetta la rete: una richiesta è un [`Trip`] che passa dal service worker della pagina, se c'è, e poi dal
+//! [`Client`]; la risposta torna a chi l'ha fatta ([`Who`]) in uno dei giri dopo. Chi cambia pagina continua a usare quella
+//! di prima finché la nuova non arriva.
 
 use crate::adblock::{site_of, Blocker, Kind as Sort, Verdict};
 use crate::charset;
+use crate::client::With;
 use crate::dom::{Document, NodeData, NodeId};
 use crate::host::input::{Act, Mods};
 use crate::host::media::can_play;
 use crate::host::Seen;
-use crate::host::net::{Answer, Fetch};
+use crate::host::net::{rank, Answer, Fetch};
+use crate::host::turn::BUDGET;
 use crate::host::window::Go;
 use crate::http::{Client, Connector, Headers, HttpError, Request, Response, MAX_REDIRECTS};
 use crate::js::Interp;
 use crate::layout::{Page, TextMeasure, View};
 use crate::mem::Free;
 use crate::net::{Context, HttpCache, Jar};
-use crate::storage::{new_shared, secure_origin, Manifest, Shared, Storage, WAITING};
-use crate::sw::{Port, Workers};
+use crate::storage::{new_shared, secure_origin, Manifest, Shared, Storage};
+use crate::sw::Workers;
 use crate::url::Url;
 use crate::video::Player;
 use alloc::borrow::Cow;
@@ -29,8 +35,8 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::OnceCell;
-use core::mem::{replace, swap, take};
+use core::cell::{OnceCell, RefCell};
+use core::mem::{replace, take};
 use core::sync::atomic::Ordering::Relaxed;
 
 pub const MAX_HISTORY: usize = 500;
@@ -86,6 +92,8 @@ pub struct Entry {
     /// La sorgente è un testo, non una pagina.
     plain: bool,
     pub live: Option<Box<Interp>>,
+    /// Il numero della pagina, se lo si sa già (0 = uno nuovo).
+    page: u32,
     /// Scorrimento da rimettere, e l'ultimo stato del documento che si è guardato.
     scroll: f32,
     seen: Option<u32>,
@@ -93,7 +101,7 @@ pub struct Entry {
 
 impl Entry {
     fn new(url: String, source: Option<String>, security: Security) -> Self {
-        Self { url, title: String::new(), security, theme: None, source, plain: false, live: None, scroll: 0.0, seen: None }
+        Self { url, title: String::new(), security, theme: None, source, plain: false, live: None, page: 0, scroll: 0.0, seen: None }
     }
     /// La pagina esce dalla memoria: restano indirizzo, titolo e sorgente.
     fn sleep(&mut self) -> bool {
@@ -105,6 +113,77 @@ impl Entry {
 pub struct Bookmark {
     pub url: String,
     pub title: String,
+}
+
+/// Per dove passano le richieste di una scheda: con i cookie e la cache di tutti o della sessione privata, e su quale rete.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Lane {
+    pub private: bool,
+    pub route: u32,
+}
+
+/// Chi aspetta una risposta.
+#[derive(Clone, PartialEq)]
+pub enum Who {
+    /// Una pagina, e il numero della sua richiesta.
+    Page(u32, u32),
+    /// Un service worker acceso, e il numero della sua richiesta.
+    Worker(u32, u32),
+    /// La scheda dove si apre la pagina con questo numero.
+    Open(u32),
+    /// Chi guarda: è un file da salvare, con questo nome.
+    Save(String),
+}
+
+/// Una richiesta in viaggio.
+pub struct Trip {
+    pub who: Who,
+    pub f: Fetch,
+    /// L'indirizzo di chi la fa; per aprire una pagina, il suo.
+    pub from: Url,
+    pub lane: Lane,
+    /// Il sito il cui service worker può rispondere.
+    store: Option<Shared>,
+    /// Rimandi già seguiti, e l'altro sito ha già dato il permesso.
+    hops: usize,
+    allowed: bool,
+}
+impl Trip {
+    pub fn new(who: Who, f: Fetch, from: Url, lane: Lane) -> Self {
+        Self { who, f, from, lane, store: None, hops: 0, allowed: false }
+    }
+    /// La richiesta di una pagina.
+    fn of(it: &Interp, lane: Lane, f: Fetch) -> Option<Self> {
+        let h = &it.host;
+        let ruled = h.ruled && !f.headers.iter().any(|h| h.0 == "x-hk-bypass");
+        Some(Self { store: h.store.clone().filter(|_| ruled), ..Self::new(Who::Page(h.page, f.id), f, Url::parse(&h.url).ok()?, lane) })
+    }
+    /// Il numero della pagina di chi chiede.
+    pub fn page(&self) -> u32 {
+        if let Who::Page(n, _) | Who::Open(n) = self.who { n } else { 0 }
+    }
+}
+
+/// Che cosa fare della risposta a una richiesta partita in rete.
+enum Ask {
+    Open(u32),
+    /// Darla a chi l'ha chiesta, dall'origine `here`: se `cors`, solo quello che l'altro sito gli lascia leggere.
+    Read { who: Who, here: String, cors: bool, creds: bool, moved: bool, keep: bool },
+    /// È il permesso di un altro sito: poi parte la richiesta vera.
+    Pass { trip: Box<Trip>, key: String, names: Vec<String> },
+}
+
+/// Una pagina chiesta e non ancora arrivata.
+struct Coming {
+    /// Il numero che avrà.
+    page: u32,
+    url: String,
+    /// Chi ci ha mandati lì.
+    from: Option<Url>,
+    /// Prende il posto di quella di adesso anche nella cronologia.
+    over: bool,
+    /// Scorrimento da rimettere.
+    scroll: f32,
 }
 
 #[derive(Default)]
@@ -124,8 +203,7 @@ pub struct Tab {
     session: Vec<(String, Shared)>,
     /// Ora dell'ultimo giro.
     beat: f64,
-    /// Dove si sta andando: si parte al giro dopo, così intanto chi mostra la scheda può dirlo.
-    go: Option<Go>,
+    coming: Option<Coming>,
 }
 
 impl Tab {
@@ -144,9 +222,19 @@ impl Tab {
     fn inside(&self, d: i32) -> bool {
         self.current().and_then(|e| e.live.as_ref()).is_some_and(|it| it.host.spot(d).is_some())
     }
-    /// L'indirizzo che si sta aprendo da un collegamento (vuoto = un modulo, o di nuovo questa pagina).
+    /// L'indirizzo che si sta aprendo: intanto resta la pagina di prima.
     pub fn going(&self) -> Option<&str> {
-        self.go.as_ref().map(|g| if let Go::To(u, _) = g { u.as_str() } else { "" })
+        self.coming.as_ref().map(|c| c.url.as_str())
+    }
+    pub fn lane(&self) -> Lane {
+        Lane { private: self.private, route: self.route }
+    }
+    /// Non si va più da nessuna parte: la barra torna all'indirizzo della pagina che c'è.
+    fn stay(&mut self) {
+        self.coming = None;
+        if let (false, Some(e)) = (self.editing, self.entries.get(self.index)) {
+            self.address = e.url.clone();
+        }
     }
     /// La pagina che si vede.
     pub fn page(&self) -> Option<&Interp> {
@@ -262,6 +350,8 @@ fn context(from: Option<&Url>, to: &Url, top: bool) -> Context {
 fn plain(h: &(String, String)) -> bool {
     match h.0.to_ascii_lowercase().as_str() {
         "accept" | "accept-language" | "content-language" | "range" => true,
+        // un segno nostro, che non parte
+        k if k.starts_with("x-hk-") => true,
         "content-type" => ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"].contains(&h.1.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str()),
         _ => false,
     }
@@ -290,7 +380,7 @@ pub struct Browser {
     pub scripts: bool,
     /// Cookie e cache delle schede private (una sola sessione, cancellata con l'ultima scheda privata).
     pub private_cookies: Option<Jar>,
-    private_cache: Option<HttpCache>,
+    private_cache: Option<Rc<RefCell<HttpCache>>>,
     /// Uscita di `console` e errori degli script.
     pub console: Vec<String>,
     /// File arrivati invece di una pagina, o che la pagina vuole salvare: chi usa il Browser li prende e li toglie.
@@ -317,34 +407,11 @@ pub struct Browser {
     last: u32,
     /// Permessi avuti da altri siti: richiesta e scadenza.
     passes: Vec<(String, f64)>,
-}
-
-/// La rete come la vedono i service worker.
-struct Wire<'a, C: Connector> {
-    b: &'a mut Browser,
-    client: &'a mut Client<C>,
-    /// La pagina che lavora adesso, fuori dalla sua scheda.
-    here: Option<(Shared, Seen)>,
-}
-impl<C: Connector> Port for Wire<'_, C> {
-    fn blank(&mut self) -> Box<Interp> {
-        self.b.blank()
-    }
-    fn send(&mut self, from: &Url, f: Fetch) -> Result<Answer, String> {
-        self.b.send(self.client, from, f)
-    }
-    fn now(&self) -> f64 {
-        self.b.now
-    }
-    fn pages(&self, store: &Shared) -> Vec<Seen> {
-        let all = self.b.tabs.iter().filter_map(|t| t.page().and_then(seen));
-        all.chain(self.here.clone()).filter(|p| Rc::ptr_eq(&p.0, store)).map(|p| p.1).collect()
-    }
-}
-/// Una pagina, per i worker del suo sito.
-fn seen(it: &Interp) -> Option<(Shared, Seen)> {
-    let h = &it.host;
-    Some((h.store.clone()?, Seen { id: h.page, url: h.url.clone(), ruled: h.ruled, shown: !h.hidden }))
+    /// Richieste partite, per numero del cliente; risposte arrivate, che vanno portate a chi le aspetta; richieste fatte
+    /// chiudendo una pagina.
+    asks: Vec<(u32, Ask)>,
+    news: Vec<(Who, Result<Answer, String>)>,
+    out: Vec<Trip>,
 }
 
 impl Browser {
@@ -374,6 +441,9 @@ impl Browser {
             workers: Workers::default(),
             last: 0,
             passes: Vec::new(),
+            asks: Vec::new(),
+            news: Vec::new(),
+            out: Vec::new(),
         }
     }
 
@@ -397,15 +467,19 @@ impl Browser {
         self.view().scroll
     }
     /// La pagina davanti sta ancora arrivando.
+    pub fn loading(&self) -> bool {
+        self.tab().coming.is_some() || self.page().is_some_and(|it| it.host.ready < 3)
+    }
+    /// Come `loading`, o ha chiesto qualcosa che non è ancora arrivato.
     pub fn busy(&self) -> bool {
-        self.tab().go.is_some() || self.page().is_some_and(|it| it.host.ready < 3 || it.host.load.busy() > 0)
+        self.loading() || self.page().is_some_and(|it| it.host.load.busy() > 0)
     }
 
     // ── Memoria dei siti ──────────────────────────────────────────────────────────────────
 
-    /// Il blocco di memoria di un'origine per la scheda `i` (privata o no); `None` se l'origine è opaca.
-    fn store(&mut self, i: usize, origin: &str) -> Option<Shared> {
-        let s = if self.tabs[i].private { &self.private_storage } else { &self.storage };
+    /// Il blocco di memoria di un'origine, per tutti o per le schede private; `None` se l'origine è opaca.
+    fn store(&self, private: bool, origin: &str) -> Option<Shared> {
+        let s = if private { &self.private_storage } else { &self.storage };
         let s = s.get(origin)?;
         s.borrow_mut().online = self.online;
         Some(s)
@@ -426,18 +500,16 @@ impl Browser {
     }
     /// Manifest dell'app della pagina davanti (`<link rel=manifest>`), per offrire «Installa come app».
     pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Manifest> {
-        let i = self.active;
-        let it = self.tabs[i].current()?.live.as_ref()?;
-        let (h, here) = (&it.host, seen(it));
+        let h = &self.tab().current()?.live.as_ref()?.host;
         let base = Url::parse(&h.url).ok()?;
         let href = h.doc.find_all("link").into_iter().filter_map(|n| h.doc.element(n)).find(|e| e.attr("rel").is_some_and(|r| r.split_whitespace().any(|r| r.eq_ignore_ascii_case("manifest"))))?.attr("href")?;
         let url = h.resolve(href).filter(|u| u.origin() == base.origin())?;
         // senza credenziali, come vuole lo standard
-        let f = Fetch { cors: true, ..Fetch::get(&url.as_string(), Sort::Other) };
         let jar = client.cookies.take();
-        let a = self.fetch(client, i, &base, here, f);
+        let r = client.get(&url);
         client.cookies = jar;
-        let mut m = crate::host::storage::parse_manifest(&a.ok().filter(|a| a.ok())?.text(), &url)?;
+        let r = r.ok().filter(|r| (200..300).contains(&r.status))?;
+        let mut m = crate::host::storage::parse_manifest(&String::from_utf8_lossy(&r.body), &url)?;
         if m.start_url.is_empty() {
             m.start_url = base.as_string();
         }
@@ -465,6 +537,7 @@ impl Browser {
         self.tabs.remove(i);
         if !self.tabs.iter().any(|t| t.private) {
             (self.private_cookies, self.private_cache, self.private_storage) = (None, None, Storage::default());
+            self.workers.forget_private();
         }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::default());
@@ -478,9 +551,25 @@ impl Browser {
             self.active = i;
         }
     }
+    /// Una pagina nuova nella scheda davanti che si carica solo quando la si guarda, come una che dormiva.
+    pub fn lay(&mut self, url: Url) {
+        self.leave(self.active);
+        let t = &mut self.tabs[self.active];
+        (t.address, t.editing) = (url.as_string(), false);
+        t.entries.truncate(t.index + 1);
+        t.entries.push(Entry::new(url.as_string(), None, Security::Internal));
+        t.index = t.entries.len() - 1;
+    }
+    /// Niente in viaggio e nessun worker al lavoro: se non c'è una pagina da guardare, `tick` non serve.
+    pub fn idle(&self) -> bool {
+        self.asks.is_empty() && self.news.is_empty() && self.out.is_empty() && !self.workers.busy() && self.tabs.iter().all(|t| t.coming.is_none())
+    }
     /// Addormenta le schede: via le pagine vive (restano indirizzo, titolo e sorgente). Vero se si è liberato qualcosa;
-    /// si riaprono da sole al primo `tick`.
+    /// si riaprono da sole al primo `tick`. Se qualcosa sta arrivando si aspetta.
     pub fn nap(&mut self) -> bool {
+        if self.workers.busy() || self.tabs.iter().any(|t| t.coming.is_some()) {
+            return false;
+        }
         self.workers = Workers::default();
         self.tabs.iter_mut().fold(false, |any, t| {
             t.reader = None;
@@ -514,136 +603,240 @@ impl Browser {
 
     // ── Rete ──────────────────────────────────────────────────────────────────────────────
 
-    /// Cookie, cache e percorso della scheda `i` si scambiano con quelli di tutti finché lavora lei: si chiama due volte.
-    fn lend<C: Connector>(&mut self, client: &mut Client<C>, i: usize) {
-        (client.route, client.free) = (self.tabs[i].route, self.free());
-        if self.tabs[i].private {
-            self.private_cookies.get_or_insert_default();
-            self.private_cache.get_or_insert_with(|| HttpCache::new(PRIVATE_CACHE));
-            swap(&mut client.cookies, &mut self.private_cookies);
-            swap(&mut client.cache, &mut self.private_cache);
-        }
+    fn jar<C: Connector>(&mut self, client: &Client<C>, lane: Lane) -> Option<Jar> {
+        if lane.private { Some(self.private_cookies.get_or_insert_default().clone()) } else { client.cookies.clone() }
     }
-    /// Una richiesta della pagina `from`: se la serve un service worker risponde lui, se no la rete.
-    fn fetch<C: Connector>(&mut self, client: &mut Client<C>, i: usize, from: &Url, here: Option<(Shared, Seen)>, mut f: Fetch) -> Result<Answer, String> {
-        accept(&mut f);
-        let mut moved = false;
-        if here.as_ref().is_some_and(|h| h.1.ruled) && !f.headers.iter().any(|h| h.0 == "x-hk-bypass") {
-            for _ in 0..MAX_REDIRECTS {
-                let Some(r) = self.by_worker(client, i, from, here.clone(), &f) else { break };
-                let mut a = r?;
-                let Some(to) = a.next() else {
-                    a.moved |= moved;
-                    return Ok(a);
-                };
-                // il worker rimanda altrove: la richiesta ricomincia da lì
-                f.follow(a.status, &to);
-                moved = true;
-            }
-        }
-        let mut a = self.send(client, from, f)?;
-        a.moved |= moved;
-        Ok(a)
+    /// Quello che accompagna una richiesta.
+    fn with<C: Connector>(&mut self, client: &mut Client<C>, lane: Lane, context: Context) -> With {
+        client.free = self.free();
+        let cache = if lane.private { Some(self.private_cache.get_or_insert_with(|| Rc::new(RefCell::new(HttpCache::new(PRIVATE_CACHE)))).clone()) } else { client.cache.clone() };
+        With { cookies: self.jar(client, lane), cache, context, route: lane.route }
     }
-    fn by_worker<C: Connector>(&mut self, client: &mut Client<C>, i: usize, page: &Url, here: Option<(Shared, Seen)>, f: &Fetch) -> Option<Result<Answer, String>> {
-        let store = self.store(i, &page.origin())?;
-        let mut w = take(&mut self.workers);
-        let (used, id) = (self.used(&store), here.as_ref().map_or(self.last + 1, |h| h.1.id));
-        let mut wire = Wire { b: self, client, here };
-        // chi apre una pagina quando nessun'altra è aperta trova già il worker nuovo
-        if f.sort == Sort::Document && !used && store.borrow().workers.iter().any(|w| w.state == WAITING) {
-            w.turn(&mut wire, &store, false);
+    /// Una richiesta: se la serve un service worker risponde lui, se no la rete.
+    fn fetch<C: Connector>(&mut self, client: &mut Client<C>, mut t: Trip) {
+        accept(&mut t.f);
+        let t = match t.store.clone() {
+            Some(s) => self.workers.fetch(&s, t, self.now),
+            None => Some(t),
+        };
+        if let Some(t) = t {
+            self.send(client, t);
         }
-        let r = w.fetch(&mut wire, &store, page, id, f);
-        self.console.append(&mut w.log);
-        self.workers = w;
-        r
-    }
-    /// Una pagina viva è servita da un worker di quell'origine?
-    fn used(&self, store: &Shared) -> bool {
-        self.tabs.iter().flat_map(|t| &t.entries).filter_map(|e| e.live.as_ref()).any(|it| it.host.ruled && it.host.store.as_ref().is_some_and(|s| Rc::ptr_eq(s, store)))
     }
     /// Una richiesta in rete, se le regole la permettono.
-    fn send<C: Connector>(&mut self, client: &mut Client<C>, from: &Url, mut f: Fetch) -> Result<Answer, String> {
-        let no = |why: &str| Err(String::from(why));
-        accept(&mut f);
-        // segni nostri: salta il service worker, non fidarti della cache
-        let fresh = f.headers.iter().any(|h| h.0 == "x-hk-fresh");
-        f.headers.retain(|h| !h.0.starts_with("x-hk-"));
-        let Ok(mut url) = Url::parse(&f.url) else { return no("Invalid URL") };
-        if !web(&url) {
-            return no("URL scheme is not supported");
+    fn send<C: Connector>(&mut self, client: &mut Client<C>, t: Trip) {
+        let who = t.who.clone();
+        if let Err(why) = self.leave_for(client, t) {
+            self.news.push((who, Err(why.into())));
         }
+    }
+    fn leave_for<C: Connector>(&mut self, client: &mut Client<C>, mut t: Trip) -> Result<(), &'static str> {
+        accept(&mut t.f);
+        let Ok(mut url) = Url::parse(&t.f.url) else { return Err("Invalid URL") };
+        if let Who::Open(n) = t.who {
+            let from = self.tabs.iter().filter_map(|t| t.coming.as_ref()).find(|c| c.page == n).and_then(|c| c.from.clone());
+            let with = self.with(client, t.lane, context(from.as_ref(), &url, t.f.method == "GET"));
+            let req = Request { method: t.f.method, url, headers: Headers(t.f.headers), body: t.f.body };
+            self.asks.push((client.start(req, 0, with), Ask::Open(n)));
+            return Ok(());
+        }
+        if !web(&url) {
+            return Err("URL scheme is not supported");
+        }
+        let (from, rank) = (&t.from, rank(t.f.sort) as u8);
         if from.scheme() == "https" && !secure_origin(&url.origin()) {
             // contenuto misto: immagini e filmati si provano cifrati, il resto non parte
-            if !matches!(f.sort, Sort::Image | Sort::Media) {
-                return no("Mixed Content");
+            if !matches!(t.f.sort, Sort::Image | Sort::Media) {
+                return Err("Mixed Content");
             }
             url.set_part("protocol", "https");
         }
-        if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&url, &from.host_str(), f.sort), Verdict::Block(_))) {
-            return no("net::ERR_BLOCKED_BY_CLIENT");
+        if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&url, &from.host_str(), t.f.sort), Verdict::Block(_))) {
+            return Err("net::ERR_BLOCKED_BY_CLIENT");
         }
         let here = from.origin();
-        let (other, simple) = (url.origin() != here, matches!(f.method.as_str(), "GET" | "HEAD" | "POST") && f.headers.iter().all(plain));
-        let mut req = Request { method: f.method, url, headers: Headers(f.headers), body: f.body };
+        let other = url.origin() != here;
+        let with = self.with(client, t.lane, context(Some(from), &url, false));
+        // Una richiesta fuori dal comune a un altro sito: prima gli si chiede il permesso.
+        let mut names: Vec<String> = t.f.headers.iter().filter(|h| !plain(h)).map(|h| h.0.to_ascii_lowercase()).collect();
+        let simple = matches!(t.f.method.as_str(), "GET" | "HEAD" | "POST") && names.is_empty();
+        if other && t.f.cors && !simple && !t.allowed {
+            names.sort();
+            let key = format!("{here} {} {} {} {}", t.f.method, bare(&url.as_string()), t.f.creds, names.join(","));
+            self.passes.retain(|p| p.1 > self.now);
+            if !self.passes.iter().any(|p| p.0 == key) {
+                let mut ask = Request { method: "OPTIONS".into(), ..Request::get(url) };
+                for (k, v) in [("Accept", "*/*"), ("Origin", &here), ("Access-Control-Request-Method", &t.f.method), ("Access-Control-Request-Headers", &names.join(","))] {
+                    if !v.is_empty() {
+                        ask.headers.set(k, v);
+                    }
+                }
+                self.asks.push((client.start(ask, rank, With { cookies: None, ..with }), Ask::Pass { trip: Box::new(t), key, names }));
+                return Ok(());
+            }
+        }
+        // segno nostro: non fidarti della cache
+        let fresh = t.f.headers.iter().any(|h| h.0 == "x-hk-fresh");
+        t.f.headers.retain(|h| !h.0.starts_with("x-hk-"));
+        let mut req = Request { method: t.f.method, url, headers: Headers(t.f.headers), body: t.f.body };
         if fresh {
             req.headers.set("Cache-Control", "no-cache");
         }
-        if other && f.cors || !matches!(req.method.as_str(), "GET" | "HEAD") {
+        if other && t.f.cors || !matches!(req.method.as_str(), "GET" | "HEAD") {
             req.headers.set("Origin", &here);
         }
         if let Some(r) = referer(from, &req.url) {
             req.headers.set("Referer", &r);
         }
-        if other && f.cors && !simple && !self.ask_pass(client, &req, &here, f.creds) {
-            return no("CORS");
-        }
-        client.context = context(Some(from), &req.url, false);
-        let jar = if f.creds || !other { None } else { client.cookies.take() };
-        let r = client.send(req);
-        client.context = Context::SameSite;
-        client.cookies = jar.or(client.cookies.take());
-        let mut r = r.map_err(|e| format!("{e:?}"))?;
-        let other = r.url.origin() != here;
-        if other && f.cors {
-            if !allowed(&r.headers, &here, f.creds) {
-                return no("CORS");
-            }
-            let shown = take(&mut r.headers);
-            let open = |k: &str| ["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"].contains(&k.to_ascii_lowercase().as_str()) || listed(&shown, "access-control-expose-headers", k, !f.creds);
-            r.headers = Headers(shown.0.iter().filter(|h| open(&h.0)).cloned().collect());
-        }
-        r.headers.0.retain(|h| !h.0.to_ascii_lowercase().starts_with("set-cookie"));
-        Ok(Answer { status: r.status, reason: r.reason, url: r.url.as_string(), headers: r.headers.0, body: r.body, moved: r.redirects > 0, kind: String::new() })
+        let (cors, creds) = (t.f.cors, t.f.creds);
+        let with = With { cookies: with.cookies.filter(|_| creds || !other), ..with };
+        self.asks.push((client.start(req, rank, with), Ask::Read { who: t.who, here, cors, creds, moved: t.hops > 0, keep: t.f.keep }));
+        Ok(())
     }
-    /// Una richiesta fuori dal comune a un altro sito: prima gli si chiede il permesso.
-    fn ask_pass<C: Connector>(&mut self, client: &mut Client<C>, req: &Request, here: &str, creds: bool) -> bool {
-        let mut names: Vec<String> = req.headers.0.iter().filter(|h| !plain(h) && !matches!(h.0.as_str(), "Cache-Control" | "Origin" | "Referer")).map(|h| h.0.to_ascii_lowercase()).collect();
-        names.sort();
-        let key = format!("{here} {} {} {creds} {}", req.method, bare(&req.url.as_string()), names.join(","));
-        self.passes.retain(|p| p.1 > self.now);
-        if self.passes.iter().any(|p| p.0 == key) {
-            return true;
-        }
-        let mut ask = Request { method: "OPTIONS".into(), ..Request::get(req.url.clone()) };
-        for (k, v) in [("Accept", "*/*"), ("Origin", here), ("Access-Control-Request-Method", &req.method), ("Access-Control-Request-Headers", &names.join(","))] {
-            if !v.is_empty() {
-                ask.headers.set(k, v);
+    /// La rete fa un passo, e le risposte vanno a chi le aspetta. Vero = la pagina davanti è cambiata.
+    fn hear<C: Connector>(&mut self, client: &mut Client<C>) -> bool {
+        let mut new = false;
+        for (id, r) in client.poll() {
+            let Some(k) = self.asks.iter().position(|a| a.0 == id) else { continue };
+            match self.asks.swap_remove(k).1 {
+                Ask::Open(n) => new |= self.landed(n, r),
+                Ask::Read { who, here, cors, creds, moved, .. } => {
+                    let r = r.map_err(|e| format!("{e:?}")).and_then(|r| read(r, &here, cors, creds, moved));
+                    self.news.push((who, r));
+                }
+                Ask::Pass { mut trip, key, names } => {
+                    let h = r.ok().filter(|r| (200..300).contains(&r.status)).map(|r| r.headers).unwrap_or_default();
+                    let (here, f) = (trip.from.origin(), &trip.f);
+                    trip.allowed = allowed(&h, &here, f.creds)
+                        && (matches!(f.method.as_str(), "GET" | "HEAD" | "POST") || listed(&h, "access-control-allow-methods", &f.method, !f.creds))
+                        && names.iter().all(|n| listed(&h, "access-control-allow-headers", n, !f.creds && n != "authorization"));
+                    if trip.allowed {
+                        let secs = h.get("access-control-max-age").and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(5.0);
+                        self.passes.push((key, self.now + secs.clamp(0.0, 7200.0) * 1000.0));
+                        self.send(client, *trip);
+                    } else {
+                        self.news.push((trip.who, Err("CORS".into())));
+                    }
+                }
             }
         }
-        let jar = client.cookies.take();
-        let r = client.send(ask);
-        client.cookies = jar;
-        let Some(h) = r.ok().filter(|r| (200..300).contains(&r.status)).map(|r| r.headers) else { return false };
-        let ok = allowed(&h, here, creds)
-            && (matches!(req.method.as_str(), "GET" | "HEAD" | "POST") || listed(&h, "access-control-allow-methods", &req.method, !creds))
-            && names.iter().all(|n| listed(&h, "access-control-allow-headers", n, !creds && n != "authorization"));
-        if ok {
-            let secs = h.get("access-control-max-age").and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(5.0);
-            self.passes.push((key, self.now + secs.clamp(0.0, 7200.0) * 1000.0));
+        self.deal() || new
+    }
+    /// Porta le risposte a chi le aspetta, finché c'è tempo in questo giro. Le pagine sono tutte nelle loro schede.
+    fn deal(&mut self) -> bool {
+        let (mut left, mut new, mut wait) = (BUDGET, false, Vec::new());
+        for (who, r) in take(&mut self.news) {
+            match who {
+                _ if left <= 0.0 => wait.push((who, r)),
+                Who::Page(p, id) => {
+                    let i = self.tabs.iter().position(|t| t.page().is_some_and(|it| it.host.page == p));
+                    if let Some(it) = i.and_then(|i| self.tabs[i].page_mut()) {
+                        let t = it.clock();
+                        it.arrived(id, r);
+                        left -= it.clock() - t;
+                    } else if self.waits(&who) {
+                        // la pagina riposa nella cronologia: la trova quando ci si torna
+                        wait.push((who, r));
+                    }
+                }
+                Who::Worker(k, id) => self.workers.arrived(k, id, r),
+                Who::Open(n) => new |= self.landed(n, r.and_then(|a| ready(a).ok_or("Invalid URL".into())).map_err(HttpError::Transport)),
+                Who::Save(name) => if let Some((a, url)) = r.ok().filter(Answer::ok).and_then(|a| Url::parse(&a.url).ok().map(|u| (a, u))) {
+                    self.downloads.push(Download { name: file_name(&name, &url), url: a.url.clone(), ctype: a.header("content-type").to_string(), body: a.body });
+                }
+            }
         }
-        ok
+        self.news = wait;
+        new
+    }
+    /// Le pagine vive, anche quelle che riposano nella cronologia.
+    fn live(&self) -> impl Iterator<Item = &Interp> {
+        self.tabs.iter().flat_map(|t| t.entries.iter().filter_map(|e| e.live.as_deref()).chain(t.reader.as_deref()))
+    }
+    fn waits(&self, who: &Who) -> bool {
+        match who {
+            Who::Page(p, id) => self.live().any(|it| it.host.page == *p && it.host.load.waits(*id)),
+            Who::Worker(k, id) => self.workers.waits(*k, *id),
+            Who::Open(n) => self.tabs.iter().any(|t| t.coming.as_ref().is_some_and(|c| c.page == *n)),
+            Who::Save(_) => true,
+        }
+    }
+    /// Le richieste che nessuno aspetta più si fermano, tranne quelle che devono arrivare lo stesso.
+    fn sweep<C: Connector>(&mut self, client: &mut Client<C>) {
+        let mut asks = take(&mut self.asks);
+        asks.retain(|(id, a)| {
+            let ok = match a {
+                Ask::Open(n) => self.waits(&Who::Open(*n)),
+                Ask::Read { who, keep, .. } => *keep || self.waits(who),
+                Ask::Pass { trip, .. } => trip.f.keep || self.waits(&trip.who),
+            };
+            if !ok {
+                client.cancel(*id);
+            }
+            ok
+        });
+        self.asks = asks;
+    }
+
+    // ── I service worker ──────────────────────────────────────────────────────────────────
+
+    /// I siti aperti che hanno dei worker, e per dove passano.
+    pub(crate) fn sites(&self) -> Vec<(Shared, Lane)> {
+        let mut v: Vec<(Shared, Lane)> = Vec::new();
+        for t in &self.tabs {
+            let Some(s) = t.page().and_then(|it| it.host.store.as_ref()) else { continue };
+            if !s.borrow().workers.is_empty() && !v.iter().any(|x| Rc::ptr_eq(&x.0, s)) {
+                v.push((s.clone(), t.lane()));
+            }
+        }
+        v
+    }
+    /// Le pagine aperte di un sito.
+    pub(crate) fn pages(&self, store: &Shared) -> Vec<Seen> {
+        let mine = |it: &&Interp| it.host.store.as_ref().is_some_and(|s| Rc::ptr_eq(s, store));
+        self.tabs.iter().filter_map(|t| t.page()).filter(mine).map(|it| &it.host).map(|h| Seen { id: h.page, url: h.url.clone(), ruled: h.ruled, shown: !h.hidden }).collect()
+    }
+    /// Una pagina viva è servita da un worker di quel sito?
+    pub(crate) fn used(&self, store: &Shared) -> bool {
+        self.live().any(|it| it.host.ruled && it.host.store.as_ref().is_some_and(|s| Rc::ptr_eq(s, store)))
+    }
+    /// I worker fanno un passo: quello che chiedono e che rispondono parte, e la posta arriva alle pagine.
+    fn serve<C: Connector>(&mut self, client: &mut Client<C>) {
+        let mut w = take(&mut self.workers);
+        w.turn(self);
+        self.console.append(&mut w.log);
+        let (out, done, post) = (take(&mut w.out), take(&mut w.done), take(&mut w.post));
+        self.workers = w;
+        for l in post {
+            for it in self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut()).filter(|it| (l.to == 0 || l.to == it.host.page) && it.host.store.as_ref().is_some_and(|s| Rc::ptr_eq(s, &l.store))) {
+                it.host.ruled |= l.bytes == b"c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
+                it.host.inbox.push((l.from, l.bytes.clone()));
+            }
+        }
+        out.into_iter().for_each(|t| self.send(client, t));
+        for (mut t, r) in done {
+            let page = matches!(t.who, Who::Open(_));
+            match r {
+                // lascia fare alla rete
+                None => self.send(client, t),
+                Some(r) => match r.as_ref().ok().and_then(Answer::next).filter(|u| web(u) && t.hops < MAX_REDIRECTS) {
+                    // rimanda altrove: la richiesta ricomincia da lì
+                    Some(to) => {
+                        t.f.follow(r.map_or(0, |a| a.status), &to);
+                        t.hops += 1;
+                        if page {
+                            (t.store, t.from) = (self.store(t.lane.private, &to.origin()), to);
+                        }
+                        self.fetch(client, t);
+                    }
+                    None => {
+                        // una pagina ha l'indirizzo chiesto, a meno che la rete non abbia rimandato altrove
+                        let r = r.map(|a| Answer { url: if page && !a.moved { t.f.url } else { a.url }, moved: a.moved || t.hops > 0, ..a });
+                        self.news.push((t.who, r));
+                    }
+                },
+            }
+        }
     }
 
     // ── Aprire una pagina ─────────────────────────────────────────────────────────────────
@@ -666,14 +859,14 @@ impl Browser {
             }
         }
     }
-    /// Apre un indirizzo nella scheda davanti (nuova voce di cronologia).
+    /// Apre un indirizzo nella scheda davanti (nuova voce di cronologia): la pagina di adesso resta finché non arriva.
     pub fn navigate<C: Connector>(&mut self, client: &mut Client<C>, url: Url) {
         self.load(client, self.active, Request::get(url), None, false)
     }
-    /// Chiede una pagina e la mostra nella scheda `i`. `from` = la pagina che ci ha mandati lì; con `over` prende il
-    /// posto di quella di adesso.
+    /// Chiede una pagina per la scheda `i`. `from` = la pagina che ci ha mandati lì; con `over` prende il posto di quella di
+    /// adesso.
     fn load<C: Connector>(&mut self, client: &mut Client<C>, i: usize, mut req: Request, from: Option<Url>, over: bool) {
-        let mut url = req.url.clone();
+        let url = req.url.clone();
         if self.now == 0.0 {
             self.now = client.now as f64 * 1000.0;
         }
@@ -703,52 +896,46 @@ impl Browser {
                 req.headers.set("Origin", &f.origin());
             }
         }
-        self.lend(client, i);
-        let mut kept = None;
-        if req.method == "GET" {
-            let mut get = Fetch { headers: req.headers.0.clone(), ..Fetch::get("", Sort::Document) };
-            get.headers.push(("Accept".into(), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into()));
-            for _ in 0..MAX_REDIRECTS {
-                get.url = url.as_string();
-                kept = self.by_worker(client, i, &url, None, &get);
-                let Some(Some(u)) = kept.as_ref().map(|r| r.as_ref().ok()?.next().filter(web)) else { break };
-                (req.url, url) = (u.clone(), u);
-            }
+        self.last += 1;
+        let (page, lane, t) = (self.last, self.tabs[i].lane(), &mut self.tabs[i]);
+        if from.is_none() && !t.editing {
+            t.address = url.as_string();
         }
-        let r = match kept {
-            Some(Ok(a)) => {
-                // l'indirizzo è quello chiesto, a meno che la rete non abbia rimandato altrove
-                let to = Url::parse(&a.url).ok().filter(|_| a.moved);
-                Ok(ready(a, to.unwrap_or(url.clone())))
-            }
-            Some(Err(e)) => Err(HttpError::Transport(e)),
-            None => {
-                client.context = context(from.as_ref(), &url, req.method == "GET");
-                let r = client.send(req);
-                client.context = Context::SameSite;
-                r
-            }
-        };
-        self.lend(client, i);
-        let name = escape_html(&url.as_string());
-        let (e, body) = match r {
-            Ok(r) if matches!(r.status, 204 | 205) => return,
-            Ok(r) => match self.received(r) {
-                Some(x) => x,
-                None => return,
-            },
+        t.coming = Some(Coming { page, url: url.as_string(), from, over, scroll: 0.0 });
+        let store = if req.method == "GET" { self.store(lane.private, &url.origin()) } else { None };
+        // chi apre una pagina quando nessun'altra è aperta trova già il worker nuovo
+        if let Some(s) = store.as_ref().filter(|s| !self.used(s)) {
+            self.workers.grow(s, lane, false, self.now);
+        }
+        let f = Fetch { method: req.method, headers: req.headers.0, body: req.body, ..Fetch::get(&url.as_string(), Sort::Document) };
+        self.fetch(client, Trip { store, ..Trip::new(Who::Open(page), f, url, lane) });
+    }
+    /// La pagina chiesta è arrivata, o non arriverà: prende il posto di quella che c'era. Vero = si vede.
+    fn landed(&mut self, page: u32, r: Result<Response, HttpError>) -> bool {
+        let Some(i) = self.tabs.iter().position(|t| t.coming.as_ref().is_some_and(|c| c.page == page)) else { return false };
+        let Some(c) = self.tabs[i].coming.take() else { return false };
+        let name = escape_html(&c.url);
+        let got = match r {
+            Ok(r) if matches!(r.status, 204 | 205) => None,
+            Ok(r) => self.received(r),
             Err(HttpError::Certificate(why)) => {
-                let html = format!("<title>Connessione non sicura</title><h1>Connessione non sicura</h1><div class=warn><p>Il certificato di <b>{}</b> non è valido ({}).</p><p>La pagina non è stata caricata per proteggere i tuoi dati.</p></div>", escape_html(&url.host_str()), escape_html(&why));
-                (Entry::new(url.as_string(), Some(html), Security::CertificateError), None)
+                let host = Url::parse(&c.url).map_or(String::new(), |u| u.host_str());
+                let html = format!("<title>Connessione non sicura</title><h1>Connessione non sicura</h1><div class=warn><p>Il certificato di <b>{}</b> non è valido ({}).</p><p>La pagina non è stata caricata per proteggere i tuoi dati.</p></div>", escape_html(&host), escape_html(&why));
+                Some((Entry::new(c.url, Some(html), Security::CertificateError), None))
             }
             Err(e) => {
                 // nessun ripiego da sé su http: lo si offre come scelta
                 let plain = name.strip_prefix("https").map_or(String::new(), |rest| format!("<p>Puoi provare la versione <a href=\"http{rest}\">non cifrata (http)</a>: chiunque sulla rete potrà leggerla e modificarla.</p>"));
-                let html = format!("<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{name}</code></p><p>{}</p>{plain}", escape_html(&format!("{e:?}")));
-                (Entry::new(url.as_string(), Some(html), Security::Internal), None)
+                let html = format!("<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{name}</code></p><p>Motivo: {}.</p>{plain}", escape_html(&format!("{e}")));
+                Some((Entry::new(c.url, Some(html), Security::Internal), None))
             }
         };
-        self.enter(i, e, body, over);
+        match got {
+            Some((e, body)) => self.enter(i, Entry { page, scroll: c.scroll, ..e }, body, c.over),
+            // era un file, o niente: la pagina resta
+            None => self.tabs[i].stay(),
+        }
+        i == self.active
     }
     /// Una risposta diventa una pagina (con i byte di un'immagine o di un filmato), o un file da salvare.
     fn received(&mut self, r: Response) -> Option<(Entry, Option<(String, Vec<u8>)>)> {
@@ -775,7 +962,7 @@ impl Browser {
     fn free(&self) -> Free {
         *self.free.get_or_init(|| self.blank().limit().free)
     }
-    fn blank(&self) -> Box<Interp> {
+    pub(crate) fn blank(&self) -> Box<Interp> {
         let mut it = Box::new(Interp::new());
         if let Some(f) = self.setup {
             f(&mut it);
@@ -787,8 +974,8 @@ impl Browser {
     fn open(&mut self, i: usize, at: usize, e: &Entry, body: Option<(String, Vec<u8>)>) -> Box<Interp> {
         let mut it = self.blank();
         let h = &mut it.host;
-        self.last += 1;
-        (h.page, h.show.fonts, h.viewport, h.hidden, h.before) = (self.last, self.fonts, self.viewport, self.hidden || i != self.active, at);
+        self.last += (e.page == 0) as u32;
+        (h.page, h.show.fonts, h.viewport, h.hidden, h.before) = (if e.page > 0 { e.page } else { self.last }, self.fonts, self.viewport, self.hidden || i != self.active, at);
         h.mute = !self.scripts || e.security.ours();
         let css = &mut h.show.extra;
         if e.security.ours() {
@@ -798,7 +985,7 @@ impl Browser {
             if self.scripts {
                 css.push(NOSCRIPT_CSS.into());
             }
-            h.store = self.store(i, &u.origin());
+            h.store = self.store(self.tabs[i].private, &u.origin());
             h.session = Some(self.session(i, &u.origin()));
             h.ruled = h.store.as_ref().is_some_and(|s| s.borrow().worker_for(&u.path()).is_some());
         }
@@ -867,10 +1054,13 @@ impl Browser {
     /// Si lascia la pagina della scheda `i`: gli script possono salvare quello che serve.
     fn leave(&mut self, i: usize) {
         let t = &mut self.tabs[i];
-        (t.reader, t.go) = (None, None);
+        (t.reader, t.coming) = (None, None);
+        let lane = t.lane();
         if let Some(it) = t.page_mut() {
             let kept = it.pass(false);
             self.console.append(&mut it.log);
+            let last = it.host.load.last();
+            self.out.extend(last.into_iter().filter_map(|f| Trip::of(it, lane, f)));
             if !kept {
                 let at = t.index;
                 t.entries[at].sleep();
@@ -906,7 +1096,9 @@ impl Browser {
             it.host.after = all - 1 - at;
             self.tabs[i].entries[at] = Entry { live: Some(it), ..e };
         } else if let Ok(u) = Url::parse(&e.url) {
+            let y = e.scroll;
             self.load(client, i, Request::get(u), None, true);
+            self.back_to(i, y);
         }
         true
     }
@@ -941,8 +1133,33 @@ impl Browser {
         let mut req = Request::get(url);
         req.headers.set("Cache-Control", "no-cache");
         self.load(client, i, req, None, true);
+        self.back_to(i, y);
+    }
+    /// La pagina che arriva si apre a quel punto.
+    fn back_to(&mut self, i: usize, y: f32) {
         let t = &mut self.tabs[i];
-        t.entries[t.index].scroll = y;
+        match &mut t.coming {
+            Some(c) => c.scroll = y,
+            None => t.entries[t.index].scroll = y,
+        }
+    }
+    /// Il tasto per fermare: la pagina che si stava aprendo non arriva più; se non ce n'era una, quella davanti smette di
+    /// aspettare quello che ha chiesto.
+    pub fn stop(&mut self) {
+        let t = &mut self.tabs[self.active];
+        if let Some(c) = &t.coming {
+            let name = escape_html(&c.url);
+            t.stay();
+            // dietro non c'era una pagina: si dice com'è andata, se no quella che dorme si caricherebbe di nuovo
+            if let Some(e) = t.entries.get_mut(t.index).filter(|e| e.live.is_none() && e.source.is_none()) {
+                e.source = Some(format!("<title>Caricamento interrotto</title><h1>Caricamento interrotto</h1><p><a href=\"{name}\"><code>{name}</code></a></p>"));
+            }
+            return;
+        }
+        if let Some(it) = t.page_mut() {
+            let p = it.host.page;
+            self.news.extend(it.host.load.stop().into_iter().map(|id| (Who::Page(p, id), Err("net::ERR_ABORTED".into()))));
+        }
     }
     /// Accende o spegne il modo Lettura; vero se ora è acceso (resta spento se non c'è un testo da leggere).
     pub fn toggle_reader(&mut self) -> bool {
@@ -954,8 +1171,9 @@ impl Browser {
         let Some(html) = crate::reader::reader_html(&old.host.doc) else { return false };
         let (url, images) = (old.host.url.clone(), old.host.show.images.clone());
         let mut it = self.blank();
+        self.last += 1;
         let h = &mut it.host;
-        (h.show.fonts, h.viewport, h.mute, h.show.images) = (self.fonts, self.viewport, true, images);
+        (h.page, h.show.fonts, h.viewport, h.mute, h.show.images) = (self.last, self.fonts, self.viewport, true, images);
         h.show.extra.push(READER_CSS.into());
         let doc = crate::html::parse_within(&html, false, it.limit().free);
         it.open_page(doc, &url);
@@ -965,90 +1183,70 @@ impl Browser {
 
     // ── Il giro ───────────────────────────────────────────────────────────────────────────
 
-    /// Un giro all'ora `now` (millisecondi dal 1970): una richiesta di rete, e il lavoro pronto delle pagine; quelle
-    /// dietro lavorano una volta al secondo. Vero = c'è da ridisegnare.
+    /// Un giro all'ora `now` (millisecondi dal 1970): le risposte arrivate, il lavoro pronto delle pagine e dei worker, le
+    /// richieste nuove. Le schede dietro lavorano una volta al secondo, un po' più spesso finché la pagina sta arrivando.
+    /// Vero = c'è da ridisegnare.
     pub fn tick<C: Connector>(&mut self, client: &mut Client<C>, now: f64) -> bool {
         self.now = now;
         client.now = (now / 1000.0) as u64;
-        let mut new = false;
+        let mut new = self.hear(client);
         for i in 0..self.tabs.len() {
-            if i == self.active && !self.hidden || now - self.tabs[i].beat >= 1000.0 {
-                self.tabs[i].beat = now;
+            let t = &mut self.tabs[i];
+            let pause = if t.page().is_some_and(|it| it.host.ready < 3) { 48.0 } else { 1000.0 };
+            if i == self.active && !self.hidden || now - t.beat >= pause {
+                t.beat = now;
                 new |= self.run(client, i) && i == self.active;
             }
         }
+        for t in take(&mut self.out) {
+            self.fetch(client, t);
+        }
+        self.serve(client);
+        // quello che si è chiesto adesso parte subito
+        new |= self.hear(client);
+        self.sweep(client);
         self.storage.tick(now);
         new
     }
     fn run<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
         let front = i == self.active && !self.hidden;
-        if let Some(go) = self.tabs[i].go.take() {
-            self.follow(client, i, go);
-            return true;
-        }
-        let Some((mut it, reader)) = self.tabs[i].take() else { return front && self.wake(client, i) };
+        let lane = self.tabs[i].lane();
+        let Some((mut it, reader)) = self.tabs[i].take() else { return front && self.tabs[i].coming.is_none() && self.wake(client, i) };
         it.set_hidden(!front);
         it.host.viewport = self.viewport;
-        self.lend(client, i);
-        if let Ok(u) = Url::parse(&it.host.url) {
-            if let Some(jar) = &client.cookies {
-                let mut jar = jar.borrow_mut();
-                for c in take(&mut it.host.baked) {
-                    jar.bake(&u, &c, client.now);
-                }
-                it.host.cookies = jar.visible(&u, client.now);
-            }
-            // Un worker risponde tutto d'un fiato: se una pagina del sito ha una transazione a metà, prima la finisce. Per
-            // poco, però: chi non la chiude mai non ferma gli altri.
-            let tied = it.host.store.as_ref().is_some_and(|s| !s.borrow().workers.is_empty() && s.borrow().common.tied());
-            it.host.tied = tied.then(|| it.host.tied.unwrap_or(self.now));
-            let still = it.host.tied.is_some_and(|t| self.now < t + 2000.0);
-            for _ in 0..if still && it.host.ruled { 0 } else { 32 } {
-                let Some(f) = it.next_fetch() else { break };
-                let (id, sent) = (f.id, client.sent);
-                let r = self.fetch(client, i, &u, seen(&it), f);
-                it.arrived(id, r);
-                if client.sent != sent {
-                    break;
-                }
-            }
-            self.serve(client, &mut it, still);
+        for (id, m) in take(&mut it.host.inbox) {
+            it.letter(id, m);
         }
+        let own = Url::parse(&it.host.url).ok().zip(self.jar(client, lane));
+        // i cookie che gli script hanno scritto, prima che parta una richiesta
+        let bake = |it: &mut Interp| if let Some((u, jar)) = &own {
+            for c in take(&mut it.host.baked) {
+                jar.borrow_mut().bake(u, &c, client.now);
+            }
+            it.host.cookies = jar.borrow().visible(u, client.now);
+        };
+        bake(&mut it);
         let mut new = it.turn(self.now);
-        self.lend(client, i);
+        bake(&mut it);
+        // prima le lettere: chi ne manda una e poi chiede si aspetta quest'ordine
+        for (id, b) in take(&mut it.host.mail) {
+            if let Some(s) = &it.host.store {
+                self.workers.letter(s, lane, id, it.host.page, b, self.now);
+            }
+        }
+        while let Some(t) = it.next_fetch().and_then(|f| Trip::of(&it, lane, f)) {
+            self.fetch(client, t);
+        }
         if !reader {
             new |= self.look(i, &mut it);
         }
         let go = it.host.go.take();
         self.tabs[i].put(it, reader);
-        new |= go.is_some();
-        self.tabs[i].go = go;
+        if let Some(go) = go {
+            self.follow(client, i, go);
+            new = true;
+        }
         new
-    }
-    /// I service worker del sito fanno un passo (non `still`), e la posta fra loro e le pagine arriva.
-    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp, still: bool) {
-        let Some(store) = it.host.store.clone().filter(|s| !s.borrow().workers.is_empty() || !it.host.inbox.is_empty()) else { return };
-        let used = it.host.ruled || self.used(&store);
-        let mut w = take(&mut self.workers);
-        let mut wire = Wire { b: self, client, here: seen(it) };
-        for (id, b) in take(&mut it.host.mail) {
-            w.letter(&mut wire, &store, id, it.host.page, b);
-        }
-        if !still {
-            w.turn(&mut wire, &store, used);
-        }
-        self.console.append(&mut w.log);
-        for l in w.taken() {
-            let all = self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut());
-            for it in all.chain([&mut *it]).filter(|it| (l.to == 0 || l.to == it.host.page) && it.host.store.as_ref().is_some_and(|o| Rc::ptr_eq(o, &l.store))) {
-                it.host.ruled |= l.bytes == b"c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
-                it.host.inbox.push((l.from, l.bytes.clone()));
-            }
-        }
-        self.workers = w;
-        for (id, m) in take(&mut it.host.inbox) {
-            it.letter(id, m);
-        }
     }
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.
     fn look(&mut self, i: usize, it: &mut Interp) -> bool {
@@ -1096,7 +1294,7 @@ impl Browser {
             _ => None,
         };
         if let Some(Ok(a)) = made {
-            if let Some((e, body)) = Url::parse(&a.url).ok().and_then(|u| self.received(ready(a, u))) {
+            if let Some((e, body)) = ready(a).and_then(|r| self.received(r)) {
                 self.enter(i, e, body, false);
             }
             return;
@@ -1114,14 +1312,10 @@ impl Browser {
             Go::Reload => {}
             Go::Tab(u) => self.wanted.push(u),
             Go::Save(u, name) => {
-                let own = self.tabs[i].page().and_then(|it| it.host.local(&u));
-                self.lend(client, i);
-                let r = own.unwrap_or_else(|| self.send(client, &from, Fetch::get(&u, Sort::Other)));
-                self.lend(client, i);
-                if let (Ok(a), Ok(url)) = (r, Url::parse(&u)) {
-                    if a.ok() {
-                        self.downloads.push(Download { name: file_name(&name, &url), url: u, ctype: a.header("content-type").to_string(), body: a.body });
-                    }
+                let who = Who::Save(name);
+                match self.tabs[i].page().and_then(|it| it.host.local(&u)) {
+                    Some(r) => self.news.push((who, r)),
+                    None => self.send(client, Trip::new(who, Fetch::get(&u, Sort::Other), from, self.tabs[i].lane())),
                 }
             }
         }
@@ -1129,7 +1323,7 @@ impl Browser {
     /// Fa passare `ms` millisecondi finti, e altro tempo finché la pagina sta arrivando: per le prove e le foto.
     pub fn settle<C: Connector>(&mut self, client: &mut Client<C>, ms: f64) {
         let (end, last) = (self.now + ms, self.now + ms + 60_000.0);
-        while self.now < end || self.busy() && self.now < last {
+        while self.now < end || (self.busy() || self.workers.busy()) && self.now < last {
             self.tick(client, self.now + 16.0);
         }
     }
@@ -1192,15 +1386,30 @@ impl Browser {
 fn accept(f: &mut Fetch) {
     if !f.headers.iter().any(|h| h.0.eq_ignore_ascii_case("accept")) {
         f.headers.push(("accept".into(), match f.sort {
+            Sort::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             Sort::Image => "image/webp,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
             Sort::Stylesheet => "text/css,*/*;q=0.1",
             _ => "*/*",
         }.into()));
     }
 }
+/// Quello che può leggere chi ha chiesto dall'origine `here`: se la risposta è di un altro sito, quello che lui permette.
+fn read(mut r: Response, here: &str, cors: bool, creds: bool, moved: bool) -> Result<Answer, String> {
+    if cors && r.url.origin() != here {
+        if !allowed(&r.headers, here, creds) {
+            return Err("CORS".into());
+        }
+        let shown = take(&mut r.headers);
+        let open = |k: &str| ["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"].contains(&k.to_ascii_lowercase().as_str()) || listed(&shown, "access-control-expose-headers", k, !creds);
+        r.headers = Headers(shown.0.iter().filter(|h| open(&h.0)).cloned().collect());
+    }
+    r.headers.0.retain(|h| !h.0.to_ascii_lowercase().starts_with("set-cookie"));
+    Ok(Answer { status: r.status, reason: r.reason, url: r.url.as_string(), headers: r.headers.0, body: r.body, moved: moved || r.redirects > 0, kind: String::new() })
+}
 /// Una risposta che non viene dalla rete.
-fn ready(a: Answer, url: Url) -> Response {
-    Response { status: a.status, reason: a.reason, version: (1, 1), headers: Headers(a.headers), body: a.body, secure: url.scheme() != "http", url, downgraded: false, redirects: 0 }
+fn ready(a: Answer) -> Option<Response> {
+    let url = Url::parse(&a.url).ok()?;
+    Some(Response { status: a.status, reason: a.reason, version: (1, 1), headers: Headers(a.headers), body: a.body, secure: url.scheme() != "http", url, downgraded: false, redirects: 0 })
 }
 /// La richiesta che manda un modulo (`by` = il bottone premuto); vero = in un'altra scheda.
 fn form_request(it: &Interp, form: NodeId, by: Option<NodeId>) -> Option<(Request, bool)> {

@@ -1,0 +1,88 @@
+# Ogni programma su ogni processore
+
+## Il principio (Ivan, 28/12/2026)
+
+Il programma vede la macchina che si aspetta; sotto, il sistema porta le richieste all'hardware vero.
+Quindi **si traduce solo il codice proprio del programma**: grafica, suono, disco, rete e librerie di sistema
+escono subito verso codice nostro, nativo del processore vero.
+
+```
+programma  →  cuscinetto del sistema d'origine (Linux, Windows, Mac, DOS, Android), in sandbox
+                 │ codice del programma: diretto, oppure tradotto
+                 │ librerie e chiamate: sempre nativo
+                 ▼
+           monolite (quote)  →  microkernel hardware
+```
+
+Il cuscinetto è il «microkernel software». Il traduttore è solo la sua CPU: non conosce né dischi né schede.
+Gira dentro il processo dell'app (ring 3 / EL0, pagine W^X). **Nel kernel non entra nulla del traduttore.**
+
+## Quanto costa (misurato)
+
+`apps/a64` (ARM64 → x86-64) del 28/12, su una macchina cloud x86-64. Tre giri di programmi piccoli e sintetici: valgono come ordine di grandezza.
+
+| Lavoro | Nativo | Tradotto | Interpretato (`step`, un giro) |
+|---|---|---|---|
+| Calcoli interi | 0,39 s | 0,79 s (2×) | 8,7 s (22×) |
+| Logica (ordinare, tabelle) | 0,045 s | 0,115 s (2,6×) | 3,2 s (70×) |
+| Virgola mobile | 0,060 s | 0,08-0,16 s (1,4-2,6×) | 6,0 s (circa 100×) |
+| Copiare memoria | 0,15 s | 0,34 s (2,3×) | non misurato |
+
+Uscire dal codice tradotto verso una funzione nostra costa **7,6 ns** (una chiamata nativa: 1 ns).
+Conviene quindi per ogni funzione che lavora più di qualche nanosecondo.
+Stima da questi numeri: se un programma passa l'80% del tempo nelle nostre librerie, a 2,5× va in tutto a **1,3×**.
+
+## Cosa serve, caso per caso
+
+| Programma ↓ / computer → | PC 64 bit | PC 32 bit | ARM 64 bit | ARM 32 bit |
+|---|---|---|---|---|
+| x86 64 bit | diretto | interprete, molto lento | traduttore | interprete |
+| x86 32 bit | **diretto** (modo compatibile, da fare) | diretto | traduttore | interprete |
+| x86 16 bit (DOS, Windows 3.1) | interprete | interprete | interprete | interprete |
+| ARM 64 bit | traduttore (`apps/a64`) | interprete | diretto | interprete |
+| ARM 32 bit | interprete, poi traduttore | interprete | diretto se la CPU ha AArch32, se no interprete | diretto |
+| PowerPC (vecchi Mac) | interprete, poi traduttore | interprete | interprete | interprete |
+
+Limiti veri:
+- Su PC a 32 bit i programmi a 64 bit hanno meno di 4 GB e vanno decine di volte più piano: quelli pesanti no. Si avvisa prima di avviarli.
+- Molte CPU ARM recenti (e tutte quelle Apple) non eseguono più il codice a 32 bit.
+- `a64` assume che gli indirizzi del programma siano quelli veri: per un computer a 32 bit servirà una traduzione anche degli indirizzi.
+- Oggi `a64` compila solo per x86-64 (assembly anche in `step`): su altri computer va prima reso portabile.
+
+## La forma comune
+
+**Niente forma intermedia.** Con un solo traduttore veloce e una sola uscita (x86-64) sarebbe codice in più.
+Si riconsidera al secondo traduttore veloce verso un altro processore (x86 → ARM64), tirando fuori allora le parti davvero uguali.
+
+In comune c'è solo la forma, per ogni processore ospite:
+- un crate `no_std` in `apps/` (`a64`, poi `x86cpu`, `a32`, `ppc`);
+- `Cpu` (i registri), `step` (un'istruzione: riferimento delle prove), `jit` solo dove le misure lo chiedono;
+- due uscite: `call` (funzione nostra, nativa) e `trouble` (chiamata di sistema, interrupt, errore).
+
+La scelta «nativo o ospite» esiste già: `mk/src/cpu_runtime.rs` (non ancora collegata ai caricatori).
+
+| Traduttore | Chi lo scrive | Lo usano anche |
+|---|---|---|
+| `apps/a64` | thread Mac | Android |
+| `apps/x86cpu` (16/32 bit) | thread DOS | x86 su ARM |
+| `apps/a32`, `apps/ppc` | non iniziati | Android, Mac vecchi |
+
+## Ordine
+
+1. x86 a 32 bit diretto sui PC a 64 bit: nessun traduttore, sblocca molti programmi Windows e Linux.
+2. `a64` e `x86cpu` (thread Mac e DOS).
+3. Traduttore veloce x86 → ARM64, per telefoni e Mac Apple Silicon.
+4. 64 bit su computer a 32 bit: per ultimo.
+
+## Kernel a 32 bit (`x86/kernel32`, a parte)
+
+| Fatto | Manca |
+|---|---|
+| Avvio dalla stessa ISO su CPU con PAE, NX e SSE2 | IDT ed eccezioni |
+| Memoria PAE con W^X | Mappa della memoria e heap |
+| Seriale e scritta sullo schermo | Timer, `mk`, `sched`, `caps` |
+| | App in sandbox e chiamate di sistema |
+| | Driver e scrivania |
+
+Sono circa 240 righe, contro 35.000 del kernel a 64 bit: la strada è portare il codice comune, non riscriverlo.
+Non dipende dai traduttori.
