@@ -183,6 +183,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
+    // Dati leggibili anche tornando all'altra copia del sistema.
+    crate::kfs::set_zstd(crate::update::zstd_ok());
     haiku_desk::wifi::set(&crate::ar9271::HOOKS);
     haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
