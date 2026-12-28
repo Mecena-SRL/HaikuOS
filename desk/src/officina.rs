@@ -3,7 +3,7 @@
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::app::estensione;
-use crate::fs::Fs;
+use crate::fs::{Fs, Id};
 use crate::linux::{hooks, Root, Run, CASA};
 use crate::pacchetti::{self, Op};
 use alloc::format;
@@ -194,7 +194,7 @@ pub struct Officina {
 
 impl Officina {
     /// `cosa`: il nome di un programma di Ubuntu, o un link; o il nome di un file della persona, che è `file`.
-    pub fn nuova(fs: &mut Fs, cosa: &str, file: Option<Vec<u8>>) -> Result<Officina, String> {
+    pub fn nuova(fs: &mut Fs, cosa: &str, file: Option<Id>) -> Result<Officina, String> {
         let h = hooks().filter(|h| !h.officina.is_empty()).ok_or("Questo computer non può installare programmi Linux.")?;
         if pacchetti::coda(&[]).is_none() {
             return Err("Prima installa HaikuOS su un disco: qui non c'è dove tenere le app.".into());
@@ -206,10 +206,19 @@ impl Officina {
         let mut root = Root::new("user", CASA);
         let put = |root: &mut Root, p: &str, b, x| root.tree.put(p, What::File, b, x).map(|_| ()).map_err(|_| String::from("memoria finita"));
         put(&mut root, "/usr/bin/officina", elf, true)?;
-        let arg = if file.is_some() { format!("/tmp/{}", cosa.rsplit('/').next().unwrap_or(cosa)) } else { cosa.into() };
-        if let Some(b) = file {
-            put(&mut root, &arg, b, false)?;
-        }
+        let arg = match file {
+            // È già in memoria: si legge da lì. Una copia di un file grande non ci starebbe.
+            Some(f) if crate::linux::reale(fs, f) => {
+                root.mostra(fs, f);
+                fs.path(f)
+            }
+            Some(f) => {
+                let p = format!("/tmp/{}", fs.node(f).name);
+                put(&mut root, &p, pacchetti::byte(fs, f).ok_or("Il file non si legge.")?.into_owned(), false)?;
+                p
+            }
+            None => cosa.into(),
+        };
         let nomi = pacchetti::nomi_del_sistema().collect::<Vec<_>>().join(";");
         let mut env = Vec::from([("HAIKU_NOMI".into(), nomi)]);
         if !h.github.is_empty() {

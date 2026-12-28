@@ -98,12 +98,14 @@ fn sym_of(bit: u32) -> Sym {
 
 impl Installer {
     pub fn new(fs: &Fs, file: Option<Id>) -> Installer {
-        let bytes = file.and_then(|f| match &fs.node(f).kind {
+        let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
+        let exe = file.filter(|&f| !pacco && crate::exe::is_exe(&fs.node(f).kind, &fs.node(f).name));
+        // Un `.dmg` o un `.deb` non si copia: chi lo apre lo legge da dov'è.
+        let bytes = file.filter(|_| !pacco && exe.is_none()).and_then(|f| match &fs.node(f).kind {
             Kind::Office(b) => Some(b.clone()),
             Kind::Text(t) | Kind::Code(t) => Some(t.clone().into_bytes()),
             _ => None,
         });
-        let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
         let step = if pacco { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
             bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, cartella: None, aperto: false, nome: Default::default(),
@@ -112,7 +114,7 @@ impl Installer {
         if step != Step::Scheda {
             return s;
         }
-        if let Some(f) = file.filter(|&f| crate::exe::is_exe(&fs.node(f).kind, &fs.node(f).name)) {
+        if let Some(f) = exe {
             s.exe = true;
             match crate::exe::pacco(fs, f).and_then(|b| crate::exe::leggi(&b).map(|x| (b, x.1)).ok_or("Il file non si legge.".into())) {
                 Ok((b, a)) => {
@@ -188,8 +190,7 @@ impl Installer {
     fn prepara(&mut self, cx: &mut Ctx) -> bool {
         if core::mem::take(&mut self.parti) {
             let cosa = self.file.map_or(self.nome.text.trim().into(), |f| cx.fs.node(f).name.clone());
-            let file = self.file.map(|_| core::mem::take(&mut self.bytes));
-            match Officina::nuova(cx.fs, &cosa, file) {
+            match Officina::nuova(cx.fs, &cosa, self.file) {
                 Ok(o) => self.officina = Some(o),
                 Err(e) => self.fermo(e),
             }
