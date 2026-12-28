@@ -1224,6 +1224,7 @@ pub struct CasaDisco;
 fn in_casa(rel: &str) -> String {
     let (prima, resto) = rel.split_once('/').map_or((rel, None), |(a, b)| (a, Some(b)));
     let base = match prima {
+        ".Shared" => "/Users/Shared".into(),
         "Documents" => carta_dir(),
         "Music" => in_musica("").trim_end_matches('/').into(),
         _ => return format!("{}/{rel}", st().home.clone().unwrap_or_else(|| format!("{CARTA}/.casa"))),
@@ -1250,6 +1251,25 @@ pub fn casa_leggi(h: u64) -> Result<Vec<u8>, &'static str> {
     p.read(s.fs, ino, 0, n).map_err(|_| "Il disco non risponde")
 }
 
+/// Sposta copiando: un file per volta, tolto solo dopo che la copia c'è.
+fn trasloca(p: &mut Pool, fs: DsId, da: &str, a: &str) -> Result<(), Error> {
+    let x = p.lookup(fs, da).and_then(|i| p.stat(fs, i))?;
+    if x.ftype == kintsugi::FileType::Dir {
+        p.mkdir_all(fs, a)?;
+        for e in p.readdir(fs, da)? {
+            trasloca(p, fs, &format!("{da}/{}", e.name), &format!("{a}/{}", e.name))?;
+        }
+        return p.rmdir(fs, da).map(drop);
+    }
+    if crate::mem::heap_free() < 2 * x.size as usize + (24 << 20) {
+        return Err(Error::NoSpace);
+    }
+    let i = p.lookup(fs, da)?;
+    let d = p.read(fs, i, 0, x.size as usize)?;
+    p.write_file(fs, a, &d)?;
+    p.unlink(fs, da).map(drop)
+}
+
 impl haiku_desk::custodia::Disco for CasaDisco {
     fn casa(&self) -> String {
         st().home.clone().unwrap_or_default()
@@ -1268,13 +1288,13 @@ impl haiku_desk::custodia::Disco for CasaDisco {
             let Some(p) = s.pool.as_mut() else { break };
             let mut nomi: Vec<String> = p.readdir(s.fs, path.trim_end_matches('/')).unwrap_or_default().into_iter().map(|e| e.name).collect();
             if dir.is_empty() {
-                nomi.extend(["Documents".into(), "Music".into()]);
+                nomi.extend([".Shared".into(), "Documents".into(), "Music".into()]);
                 nomi.sort();
                 nomi.dedup();
             }
             for nome in nomi {
                 let rel = if dir.is_empty() { nome.clone() } else { format!("{dir}/{nome}") };
-                if nome.starts_with('.') && rel != ".Trash" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
+                if nome.starts_with('.') && rel != ".Trash" && rel != ".Shared" || rel == "Library" || rel == "Music/Diapason" || out.len() >= 8192 {
                     continue;
                 }
                 let path = in_casa(&rel);
@@ -1294,7 +1314,7 @@ impl haiku_desk::custodia::Disco for CasaDisco {
             i += 1;
         }
         // Il Cestino c'è già: non è una voce sua.
-        out.retain(|v| v.rel != ".Trash");
+        out.retain(|v| v.rel != ".Trash" && v.rel != ".Shared");
         if !out.is_empty() {
             crate::console::puts(&format!("[casa] {} tra file e cartelle\n", out.len()));
         }
@@ -1337,7 +1357,8 @@ impl haiku_desk::custodia::Disco for CasaDisco {
         let s = st();
         let Some(p) = s.pool.as_mut() else { return false };
         let Some((dir, _)) = a.rsplit_once('/') else { return false };
-        p.mkdir_all(s.fs, dir).and_then(|_| p.rename(s.fs, &da, &a)).and_then(|_| p.save()).is_ok()
+        // Fra la casa e Condivisa il nome può non bastare: allora si copia.
+        p.mkdir_all(s.fs, dir).and_then(|_| p.rename(s.fs, &da, &a).or_else(|_| trasloca(p, s.fs, &da, &a))).and_then(|_| p.save()).is_ok()
     }
 
     fn togli(&mut self, rel: &str) -> bool {

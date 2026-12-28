@@ -43,6 +43,7 @@ pub struct Messages {
     buf: Vec<u8>,
     d: iso::Decl,
     /// Il microfono mentre si registra un vocale, e ciò che è entrato (stereo).
+    book: (usize, usize),
     mic: Option<(Box<dyn Voce>, Vec<i32>)>,
     /// Il vocale che si sta ascoltando: chiave, file, nastro e millisecondo.
     ascolto: Option<(u32, Stream<Vec<u8>>, Nastro, u32)>,
@@ -73,7 +74,7 @@ impl Messages {
     }
 
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default(), mic: None, ascolto: None };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default(), mic: None, book: (0, 0), ascolto: None };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -316,6 +317,25 @@ impl App for Messages {
             utc => utc,
         };
         let mut changed = self.c.tick(now);
+        // «admin» è il nome di fabbrica, non dice chi sono.
+        if self.c.account.is_empty() && cx.user.0 != "admin" {
+            self.c.account = cx.user.0.into();
+        }
+        // I nomi della rubrica di sistema, quando cambia (o arrivano conversazioni nuove).
+        let seen = (crate::rubrica_dati::file().len(), self.c.chats.len());
+        if seen != self.book {
+            self.book = seen;
+            let mut book = haiku_phonecore::contacts::Book::new();
+            book.read_vcard(&crate::rubrica_dati::file());
+            let digits = |s: &str| {
+                let d: alloc::string::String = s.chars().filter(char::is_ascii_digit).collect();
+                d[d.len().saturating_sub(9)..].into()
+            };
+            changed |= self.c.from_book(|n| {
+                let want: alloc::string::String = digits(n);
+                book.all().iter().find(|c| !want.is_empty() && c.phones.iter().any(|p| digits(p) == want)).map(|c| c.name.clone())
+            });
+        }
         crate::messaggi_dati::publish_sync(self.c.sync_min);
         if crate::messaggi_dati::take_ghost_req() {
             self.c.ghost = !self.c.ghost;
