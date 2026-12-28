@@ -14,12 +14,20 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-orologio",
  "haiku-testo",
 ]
 
 [[package]]
 name = "haiku-memcore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-orologio"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
 
 [[package]]
 name = "haiku-testo"

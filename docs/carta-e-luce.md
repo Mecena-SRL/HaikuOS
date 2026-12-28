@@ -284,7 +284,7 @@ Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si sa
 | File | Promemoria in un formato nostro | `calendario.ics` (iCalendar, come KOrganizer) nella cartella dell'app; un `.ics` aperto da File o dall'Indice si importa (lo stesso UID prende il posto dell'evento) |
 | Intestazione | Titolo; ☰ Vai | Verbi Nuovo, Oggi, Cerca (nell'evento Fatto ed Elimina); ☰ Evento, Vista, Calendari; riga in fondo «Adesso:» o «Prossimo:» |
 
-Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Delle ripetizioni si legge solo la frequenza (FREQ; niente INTERVAL, BYDAY, COUNT, UNTIL né fusi orari). Le cose da fare (VTODO) non ci sono ancora. Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
+Un solo cuore `apps/calendariocore` per l'app isolata e per la scrivania. Ripetizioni, attività, fusi, avvisi e inviti: [calendario.md](calendario.md). Parti comuni nuove: segni dei verbi orologio e spunta. Schermate: `design/screens/identity/merkuro*.png`. Prossima: Impostazioni con la fase 8.
 
 ### Impostazioni come le Impostazioni di sistema di KDE
 
@@ -386,6 +386,8 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti (il resto e il suono, arrivato dopo, in `docs/orologio.md`): 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
 
 ### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
+
+Stato di oggi: [calcolatrice.md](calcolatrice.md) (28/12: numeri esatti, Programmatore, copia e incolla). Quello che segue è il giro del 21/12.
 
 Ivan (21/12/2026): «prosegui». Il primo giro (#919, come KCalc) aveva solo il tastierino; ora c'è un cuore vero, `apps/calcolatricecore` (`haiku-calcolatrice`, 15 prove), per l'app isolata (`apps/calc`), per la scrivania (`desk/src/apps/calc.rs`, solo un involucro) e per Cerca. Un'app di lavoro: si scrive il conto intero, si vede il risultato mentre si scrive, niente da imparare.
 

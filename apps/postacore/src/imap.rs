@@ -174,7 +174,8 @@ pub enum Lavoro {
     Cartelle,
     /// Le ultime `quante` della cartella (dalla più vecchia `salta` posti prima della fine).
     Elenco { cartella: String, salta: u32, quante: u32 },
-    Corpo { cartella: String, uid: u32 },
+    /// Al più i primi `max` byte del messaggio.
+    Corpo { cartella: String, uid: u32, max: u32 },
     Segni { cartella: String, uids: Vec<u32>, segno: &'static str, metti: bool },
     Sposta { cartella: String, uids: Vec<u32>, in_: String },
     Elimina { cartella: String, uids: Vec<u32> },
@@ -190,7 +191,8 @@ pub enum Evento {
     Cartelle(Vec<Cartella>),
     /// Quanti messaggi ha la cartella, il suo UIDVALIDITY, le testate chieste.
     Elenco { cartella: String, totale: u32, validita: u32, testate: Vec<Testata> },
-    Corpo { cartella: String, uid: u32, p: Parsed },
+    /// `letti`: byte arrivati (quanti ne erano stati chiesti = messaggio tagliato).
+    Corpo { cartella: String, uid: u32, p: Parsed, letti: u32 },
     Trovati { cartella: String, uids: Vec<u32> },
     Testate { cartella: String, testate: Vec<Testata> },
     Fatto,
@@ -296,7 +298,7 @@ impl Imap {
                 self.testate.clear();
                 format!("UID FETCH {} {TESTATE}", lista(uids))
             }
-            (Lavoro::Corpo { uid, .. }, _) => format!("UID FETCH {uid} (BODY.PEEK[])"),
+            (Lavoro::Corpo { uid, max, .. }, _) => format!("UID FETCH {uid} (BODY.PEEK[]<0.{max}>)"),
             (Lavoro::Segni { uids, segno, metti, .. }, _) => format!("UID STORE {} {}FLAGS.SILENT ({segno})", lista(uids), if *metti { '+' } else { '-' }),
             (Lavoro::Sposta { uids, in_, .. }, 0) if self.ha_move => format!("UID MOVE {} {}", lista(uids), q(in_)),
             (Lavoro::Sposta { uids, in_, .. }, 0) => format!("UID COPY {} {}", lista(uids), q(in_)),
@@ -488,15 +490,15 @@ impl Imap {
             } else if let V::S(d) = &c[1] {
                 if k.starts_with("BODY[HEADER") {
                     testa = Some(d);
-                } else if k == "BODY[]" {
+                } else if k.starts_with("BODY[]") {
                     corpo = Some(d);
                 }
             }
         }
         match (&self.ora, testa, corpo) {
             (Some((Lavoro::Elenco { .. } | Lavoro::Testate { .. }, _)), Some(d), _) if uid > 0 => self.testate.push(Testata { uid, letta, stella, p: leggi(d, self.tz) }),
-            (Some((Lavoro::Corpo { cartella, uid: u }, _)), _, Some(d)) => {
-                let e = Evento::Corpo { cartella: cartella.clone(), uid: *u, p: leggi(d, self.tz) };
+            (Some((Lavoro::Corpo { cartella, uid: u, .. }, _)), _, Some(d)) => {
+                let e = Evento::Corpo { cartella: cartella.clone(), uid: *u, p: leggi(d, self.tz), letti: d.len() as u32 };
                 self.eventi.push(e);
             }
             _ => {}

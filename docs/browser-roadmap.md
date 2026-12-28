@@ -11,7 +11,7 @@ la rete arriva da un `Connector`, l'ora e la memoria libera da chi lo ospita. `a
 
 | Pezzo | Dove | Cosa fa |
 |---|---|---|
-| Rete | `http.rs`, `h2.rs`, `net.rs`, `inflate.rs`, `brotli.rs` | HTTP/1.1 e HTTP/2, gzip e Brotli, cookie, HSTS, cache, blocco dei contenuti misti ([internet.md](internet.md)) |
+| Rete | `client.rs`, `http.rs`, `h2.rs`, `net.rs`, `inflate.rs`, `brotli.rs` | tante richieste insieme senza fermare la pagina, HTTP/1.1 e HTTP/2, gzip e Brotli, cookie, HSTS, cache, blocco dei contenuti misti ([internet.md](internet.md)) |
 | Pubblicità e traccianti | `adblock.rs` | regole in stile EasyList, prima di ogni richiesta |
 | Documento | `html/`, `dom.rs`, `field.rs`, `charset.rs` | HTML5 com'è nella specifica, stato vero dei campi, codifiche a un byte |
 | Stili | `css/` | selettori fino a `:has`, `@media`, `@supports`, `@container`, `@layer`, variabili, `calc()`, animazioni e transizioni (`motion.rs`, `play.rs`) |
@@ -90,12 +90,13 @@ nodejs.org 21 su 1.091. YouTube si apre con barra, ricerca, menu e contenuto.
 
 ## Cosa manca, in ordine
 
-1. **Rete in parallelo**, fuori dalla scrivania: oggi una richiesta alla volta, e chi aspetta la rete ferma il disegno.
-   Uno script lungo va sospeso e ripreso, non lasciato finire.
+1. **Risposte a pezzi**: oggi una risposta si usa quando è arrivata intera. Servono la pagina disegnata mentre scende,
+   `EventSource`, i flussi veri di `fetch`; poi la cache sul disco. Uno script lungo va sospeso e ripreso, e una pagina
+   grande va impaginata solo dove cambia (Wikipedia, 1,7 MB, si ridispone tutta a ogni script).
 2. **Interfacce che le app usano**: AVIF, `<canvas>`, WebSocket, `Worker`, `<iframe>`, Shadow DOM vero
    (oggi i figli stanno in chiaro), WebAssembly, `contenteditable`, scegliere e copiare il testo della pagina col mouse.
-3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, cinese e
-   giapponese (nessun carattere di sistema, nessuna codifica a più byte).
+3. **Lingue**: differenze di `Intl` fuori dall'italiano e dall'inglese, testo da destra a sinistra, arabo, codifiche a
+   più byte.
 4. **Sicurezza**: ogni sito in un processo isolato, CSP, elenco dei suffissi pubblici, revoca dei certificati.
 5. **Film**: comandi sopra il filmato, HLS e MediaSource.
 6. **Il resto**: HTTP/3, `zstd`, multicolonna, `writing-mode`, animazioni SMIL, `feTurbulence`, WPT come suite.

@@ -263,3 +263,13 @@ fn testata_coi_comandi() {
     premi(&mut c, Hit::Go(2));
     assert_eq!(c.go.take(), Some((2, "anna.rossi@esempio.it".into())));
 }
+
+#[test]
+fn due_omonimi_restano_due_e_reimportare_non_raddoppia() {
+    let v = "BEGIN:VCARD\nFN:Marco Rossi\nTEL:3331\nEND:VCARD\nBEGIN:VCARD\nFN:Marco Rossi\nTEL:3332\nEND:VCARD\n";
+    let mut r = Rubrica::new();
+    r.load(v);
+    assert_eq!(r.book.len(), 2);
+    r.import(v);
+    assert_eq!(r.book.len(), 2);
+}

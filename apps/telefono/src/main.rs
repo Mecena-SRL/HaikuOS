@@ -27,7 +27,7 @@ struct Out {
 }
 #[used]
 #[link_section = ".note.haiku"]
-static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x1003];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
@@ -48,6 +48,20 @@ fn load(out: &mut Out) -> Vec<u8> {
     loop {
         let mut d = Cmds { b: &mut out.cmds, n: 0 };
         d.file(false, FILE, v.len() as u32, &[], &mut out.reply);
+        let Some(n) = d.file_wait(&mut out.reply) else { return v };
+        v.extend_from_slice(&out.cmds[..n]);
+        if n < 4096 {
+            return v;
+        }
+    }
+}
+
+/// La rubrica di sistema (op 60); vuota senza il permesso della persona.
+fn rubrica(out: &mut Out) -> Vec<u8> {
+    let mut v = Vec::new();
+    loop {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(60, 0, b"", v.len() as u32, &[], &mut out.reply);
         let Some(n) = d.file_wait(&mut out.reply) else { return v };
         v.extend_from_slice(&out.cmds[..n]);
         if n < 4096 {
@@ -89,10 +103,15 @@ extern "C" fn vai() -> ! {
         Ok(s) if !s.is_empty() => t.load(s),
         _ => t.esempio(),
     }
-    let (mut v, mut redraw) = (Vec::new(), true);
+    let (mut v, mut redraw, mut letta) = (Vec::new(), true, u32::MAX);
     loop {
         if let Some((m, s)) = now(&mut out.reply) {
             redraw |= t.tick(s, m);
+        }
+        // Chi si aggiunge in Contatti compare qui entro un minuto.
+        if letta != t.now {
+            letta = t.now;
+            redraw |= t.contatti(core::str::from_utf8(&rubrica(out)).unwrap_or(""));
         }
         if t.salvare() {
             save(out, &t.save());

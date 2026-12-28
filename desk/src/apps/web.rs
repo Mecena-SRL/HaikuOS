@@ -5,8 +5,8 @@
 //! segnalibri e visite stanno nel promemoria della persona (`Ctx::memo`, righe `web*` e `web~`),
 //! comuni a tutte le finestre; la pagina di ogni foglio torna dopo il riavvio (`App::keep`).
 //! Il motore è `web` (lo disegna `haiku-browser`): la pagina è viva, a ogni `tick` fa un passo e il
-//! mouse e i tasti vanno a lei; rete, ora e misure arrivano dal kernel (`set_net`, `set_motore`). Una
-//! richiesta ferma la scrivania: prima si disegna l'attesa, poi si carica.
+//! mouse e i tasti vanno a lei; rete, ora e misure arrivano dal kernel (`set_net`, `set_motore`). Mentre
+//! una pagina arriva resta viva quella di prima; Esc o la × al posto di ↻ la fermano.
 use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Prima, Req, Suggeriti, Suggerito};
 use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
@@ -24,7 +24,7 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
-use web::browser::{Browser, Security};
+use web::browser::{interpret_input, Browser, Input, Security};
 use web::dom::NodeId;
 use web::host::input::{Act, Ask, Mods as Insieme};
 use web::host::window::Go;
@@ -158,6 +158,7 @@ const INCOLLA: u16 = 1430;
 const TUTTO: u16 = 1431;
 const SALVA: u16 = 1432;
 const FIGURA: u16 = 1433;
+const STOP: u16 = 1434;
 /// Prefisso dell'indirizzo che apre una scheda privata (`Req::Tab`).
 const PRIV: &str = "privata:";
 /// Segnalibri (1440+k) e pagine recenti (1460+k) nel ☰.
@@ -330,9 +331,10 @@ pub struct Web {
     total: i32,
     view_r: Rect,
     cells: Vec<(Rect, String)>,
-    /// Indirizzo da aprire (vuoto = ricarica) e fase: 0 chiede di disegnare l'attesa, il disegno
-    /// porta 1 a 2, il `tick` dopo carica.
-    pending: Option<(String, u8)>,
+    /// Il foglio si è visto: solo allora si carica la pagina ritrovata all'accesso.
+    visto: bool,
+    /// Quanto è arrivato della pagina, in centesimi (0 = non si aspetta niente).
+    arrivo: i32,
     /// Ridotta o posata nel fascicolo (`background`) e da quando: dopo `NAP_MS` la scheda dorme.
     bg: (bool, Option<u32>),
     /// Indirizzo e titolo già scritti nella cronologia.
@@ -419,7 +421,8 @@ impl Web {
             total: 0,
             view_r: Rect::default(),
             cells: Vec::new(),
-            pending: None,
+            visto: true,
+            arrivo: 0,
             bg: (false, None),
             vista: Default::default(),
             hover: None,
@@ -464,35 +467,26 @@ impl Web {
         }
     }
 
-    /// Apre subito un indirizzo o delle parole da cercare (la barra passa da `ask`).
+    /// Apre un indirizzo o delle parole da cercare: le pagine interne subito, le altre quando arrivano.
     pub fn go(&mut self, text: &str) {
-        self.slim = false;
+        (self.slim, self.bar.on) = (false, false);
+        self.bar.sugg.clear();
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
         self.b.submit_address(&mut self.client);
-        self.moved(true);
-    }
-
-    /// Chiede un indirizzo: prima si disegna l'attesa, poi si carica (le pagine interne subito).
-    fn ask(&mut self, text: &str) {
-        self.bar.on = false;
-        if text.starts_with("about:") {
-            self.go(text)
-        } else {
-            self.pending = Some((text.into(), 0))
+        if self.b.tab().going().is_none() {
+            self.moved();
         }
     }
 
-    /// Dopo ogni cambio di pagina; `visita`: da scrivere nella cronologia.
-    fn moved(&mut self, visita: bool) {
+    /// Dopo ogni cambio di pagina.
+    fn moved(&mut self) {
         self.gen += 1;
-        self.vista = self.b.tab().current().filter(|_| !visita).map(|e| (e.url.clone(), e.title.clone())).unwrap_or_default();
+        self.arrivo = 0;
         if self.view() != View::Page {
             self.shot = Bitmap::default();
         }
-        (self.pending, self.kb, self.top, self.hover, self.pick) = (None, None, 0, None, None);
-        self.bar.on = false;
-        self.bar.sugg.clear();
+        (self.slim, self.kb, self.top, self.hover, self.pick) = (false, None, 0, None, None);
         self.filter.set("");
         self.found();
     }
@@ -627,7 +621,7 @@ impl Web {
 
     /// Legge i cambi del promemoria (anche di altre finestre) e scrive la pagina appena aperta.
     fn sync(&mut self, cx: &mut Ctx) -> bool {
-        if let Some(e) = self.b.tab().current().filter(|e| !self.b.tab().private && (e.url != self.vista.0 || e.title != self.vista.1)) {
+        if let Some(e) = self.b.tab().current().filter(|e| !self.b.tab().private && !self.b.asleep() && (e.url != self.vista.0 || e.title != self.vista.1)) {
             record(cx.memo, &e.url, &e.title, cx.now_min, e.url != self.vista.0);
             self.vista = (e.url.clone(), e.title.clone());
         }
@@ -702,12 +696,25 @@ impl Web {
         }
     }
 
-    /// L'indirizzo che si sta aprendo (vuoto = di nuovo questo), o la pagina che non ha finito di arrivare.
+    /// L'indirizzo che si aspetta: quello che si sta aprendo, o la pagina che non ha finito di arrivare.
     fn wait(&self) -> Option<&str> {
-        match &self.pending {
-            Some((t, _)) => Some(t),
-            None if self.view() == View::Page => self.b.tab().going().or(self.b.busy().then_some("")),
-            None => None,
+        self.b.tab().going().or((self.view() == View::Page && self.b.loading()).then(|| self.url()))
+    }
+
+    /// L'indirizzo della barra: quello chiesto da chi guarda già mentre arriva, mai uno che ha scelto la pagina.
+    fn chiesto(&self) -> &str {
+        if self.b.tab().going().is_some() { &self.b.tab().address } else { self.url() }
+    }
+
+    /// Quanto è arrivato: un decimo finché il sito non risponde, poi le cose che la pagina ha chiesto.
+    fn arrivato(&self) -> i32 {
+        match (self.wait(), self.b.page()) {
+            (None, _) => 0,
+            (_, Some(it)) if self.b.tab().going().is_none() => {
+                let (got, all) = it.host.load.progress();
+                self.arrivo.max(30 + (65 * got / all.max(1)) as i32)
+            }
+            _ => 10,
         }
     }
 
@@ -716,7 +723,7 @@ impl Web {
         self.stat = if let Some(u) = &self.hover {
             display_url(u).into()
         } else if let Some(t) = self.wait() {
-            format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
+            format!("{} {}…", say("Caricamento di", "Loading"), host(t))
         } else if let Some(f) = &self.find {
             match f.hits.len() {
                 0 if f.text.text.is_empty() => String::new(),
@@ -934,10 +941,11 @@ impl Web {
             p.stroke(pill.inset(-1), b / 2 + 1, 2, fade(th.accent, 160));
         }
         let rl = Rect::new(pill.r() - b - 2, y, b, b);
-        let ok = self.view() == View::Page && !on && !self.tasti;
+        let aspetta = self.wait().is_some();
+        let ok = (aspetta || self.view() == View::Page) && !on && !self.tasti;
         self.bar.nav[2] = if ok { rl } else { Rect::default() };
         if ok {
-            draw_sym(p, cx.icons, Sym::Rotate, rl.centered(b / 2, b / 2), th.text2);
+            draw_sym(p, cx.icons, if aspetta { Sym::Close } else { Sym::Rotate }, rl.centered(b / 2, b / 2), th.text2);
         }
         self.bar.r = Rect::new(pill.x, y, if ok { rl.x - pill.x } else { pill.w }, b);
         self.draw_bar(cx, p, focus);
@@ -945,8 +953,8 @@ impl Web {
 
     fn draw_bar(&mut self, cx: &mut Ctx, p: &mut Painter, focus: bool) {
         let (th, f, on) = (&self.hth(cx), self.bar.r, self.bar.on);
-        let attesa = self.wait().is_some();
-        let page = self.view() == View::Page && self.pending.is_none();
+        // con l'indirizzo di una pagina che non c'è ancora niente lucchetto né stella
+        let page = self.view() == View::Page && self.chiesto() == self.url();
         let sec = self.b.tab().current().map_or(Security::Internal, |e| e.security);
         let (sym, col) = match sec {
             _ if on || !page => (Sym::Search, th.text3),
@@ -972,10 +980,7 @@ impl Web {
         if on {
             self.bar.text.scrivi(p, f, (tx, tw - 4), "Cerca o scrivi un indirizzo", false, focus, th);
         } else {
-            let u = match &self.pending {
-                Some((t, _)) if !t.is_empty() => t.as_str(),
-                _ => self.url(),
-            };
+            let u = self.chiesto();
             if u.starts_with("about:") {
                 p.text(tx, ty, th.fs, "Cerca o scrivi un indirizzo", th.text3);
             } else {
@@ -990,9 +995,7 @@ impl Web {
         if self.bar.star.w > 0 {
             draw_sym(p, cx.icons, Sym::Star, self.bar.star.centered(k, k), if self.marked() { th.accent } else { th.text3 });
         }
-        if attesa {
-            p.fill(Rect::new(f.x + 6, f.b() - 3, (f.w - 12) / 3, 2), th.accent);
-        }
+        p.fill(Rect::new(f.x + 6, f.b() - 3, (f.w - 12) * self.arrivo / 100, 2), th.accent);
     }
 
     /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti, bottoni e campi che si vedono (come
@@ -1165,7 +1168,7 @@ impl Web {
             Key::Enter => {
                 let t = String::from(b.text.text.trim());
                 if !t.is_empty() {
-                    self.ask(&t);
+                    self.go(&t);
                 }
             }
             Key::Esc => {
@@ -1191,7 +1194,10 @@ impl Web {
         vec![
             MenuItem::new("Indietro", "Alt ←", BACK).sym(Sym::Back).enabled(t.can_back()),
             MenuItem::new("Avanti", "Alt →", FWD).sym(Sym::Forward).enabled(t.can_forward()),
-            MenuItem::new("Ricarica", "Ctrl R", RELOAD).sym(Sym::Rotate).enabled(self.view() == View::Page),
+            match self.wait() {
+                Some(_) => MenuItem::new("Interrompi", "Esc", STOP).sym(Sym::Close),
+                None => MenuItem::new("Ricarica", "Ctrl R", RELOAD).sym(Sym::Rotate).enabled(self.view() == View::Page),
+            },
         ]
     }
 
@@ -1212,8 +1218,16 @@ impl Web {
     /// Trova o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let cmd = shortcut(k, m);
-        if k == Key::Esc && (core::mem::take(&mut self.shield.open) || self.pending.take().is_some()) {
+        if k == Key::Esc && core::mem::take(&mut self.shield.open) {
             return true;
+        }
+        // Esc ferma quello che arriva; se la pagina c'è già lo sente anche lei
+        if k == Key::Esc && !self.bar.on && self.find.is_none() && self.wait().is_some() {
+            let going = self.b.tab().going().is_some();
+            self.b.stop();
+            if going {
+                return true;
+            }
         }
         if self.view() == View::Page && !self.bar.on && self.find.is_none() && !matches!(cmd, Some(TAB | PRIVATE)) {
             // Telefono a tasti: 1-9 premono quello che ha quel numero.
@@ -1273,7 +1287,7 @@ impl Web {
             let cells: Vec<(usize, Rect)> = self.cells.iter().enumerate().map(|(i, c)| (i, c.0)).collect();
             let Some(hit) = ui::focus(&mut self.kb, &cells, k, &mut self.top, self.view_r, self.total) else { return false };
             if let Some(u) = hit.map(|i| self.cells[i].1.clone()) {
-                self.ask(&u);
+                self.go(&u);
             }
             return true;
         }
@@ -1406,11 +1420,14 @@ impl App for Web {
             return;
         }
         self.bar.on = false;
-        // La pagina si carica quando il foglio si vede (fase 1: aspetta il disegno).
-        if u.starts_with("about:") {
-            self.go(u)
-        } else {
-            self.pending = Some((u.into(), 1))
+        match interpret_input(u) {
+            // La pagina si carica quando il foglio si vede.
+            Input::Url(u) if !u.as_string().starts_with("about:") => {
+                self.b.lay(u);
+                self.visto = false;
+                self.moved();
+            }
+            _ => self.go(u),
         }
     }
 
@@ -1419,16 +1436,13 @@ impl App for Web {
     }
 
     fn keep(&self) -> Option<String> {
-        let u = match &self.pending {
-            Some((t, _)) if !t.is_empty() => t.as_str(),
-            _ => self.url(),
-        };
+        let u = self.chiesto();
         (u != HOME && !u.contains(char::is_control) && !self.b.tab().private).then(|| u.into())
     }
 
     fn title(&self, _fs: &Fs) -> String {
-        if let Some((t, _)) = self.pending.as_ref().filter(|p| !p.0.is_empty()) {
-            return host(t).into();
+        if self.chiesto() != self.url() {
+            return host(self.chiesto()).into();
         }
         match self.view() {
             View::Home => "Nuova scheda".into(),
@@ -1515,9 +1529,7 @@ impl App for Web {
             self.toast_r = ui::biglietto(p, body, t.0, true, th);
         }
         self.draw_shield(cx, p, th);
-        if let Some(pd) = self.pending.as_mut().filter(|pd| pd.1 == 1) {
-            pd.1 = 2;
-        }
+        self.visto = true;
         self.restat();
     }
 
@@ -1556,7 +1568,7 @@ impl App for Web {
             return self.copy_key(cx, i);
         }
         if let Some(k) = self.bar.nav.iter().position(|n| n.contains(x, y)) {
-            return self.menu(cx, [BACK, FWD, RELOAD][k]);
+            return self.menu(cx, [BACK, FWD, if self.wait().is_some() { STOP } else { RELOAD }][k]);
         }
         if self.bar.star.contains(x, y) {
             return self.toggle_mark(cx);
@@ -1567,7 +1579,7 @@ impl App for Web {
             }
             return;
         }
-        let open = |w: &mut Web, cx: &mut Ctx, u: String| if m.ctrl { cx.reqs.push(Req::Tab(AppKind::Browser, u)) } else { w.ask(&u) };
+        let open = |w: &mut Web, cx: &mut Ctx, u: String| if m.ctrl { cx.reqs.push(Req::Tab(AppKind::Browser, u)) } else { w.go(&u) };
         if let Some(i) = self.find.as_ref().and_then(|f| f.r.iter().position(|r| r.contains(x, y))) {
             self.bar.on = false;
             match i {
@@ -1672,8 +1684,9 @@ impl App for Web {
             None => cx.now_ms as f64 + *self.zero.get_or_insert(super::passwords::unix(cx.time) as f64 * 1000.0 - cx.now_ms as f64),
         };
         // La pagina fa un passo: rete, script, animazioni, filmati. Se dorme aspetta che la si guardi.
-        if self.view() == View::Page && self.pending.is_none() && !(self.bg.0 && self.b.asleep()) {
-            let prima = String::from(self.url());
+        if !self.b.idle() || self.view() == View::Page && !(self.b.asleep() && (self.bg.0 || !self.visto)) {
+            let quale = |w: &Web| w.b.page().map(|it| it.host.page);
+            let prima = (quale(self), String::from(self.url()));
             if self.b.tick(&mut self.client, ora) {
                 // Se è nuovo solo un fotogramma di un filmato, il resto è già disegnato.
                 self.film = true;
@@ -1686,9 +1699,13 @@ impl App for Web {
             if self.pages.more() && !self.bg.0 {
                 (self.film, redraw) = (true, true);
             }
-            if self.url() != prima {
+            if quale(self) != prima.0 {
+                self.moved();
+            } else if self.url() != prima.1 {
                 (self.slim, self.hover, self.pick) = (false, None, None);
             }
+            let a = self.arrivato();
+            redraw |= core::mem::replace(&mut self.arrivo, a) != a;
             self.servi(cx);
             self.restat();
         }
@@ -1732,26 +1749,6 @@ impl App for Web {
         if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.3) >= 8000) {
             self.toast = None;
             redraw = true;
-        }
-        match self.pending.as_ref().map(|p| p.1) {
-            Some(0) => {
-                if let Some(p) = self.pending.as_mut() {
-                    p.1 = 1;
-                }
-                redraw = true;
-            }
-            Some(2) => {
-                match self.pending.take().map(|p| p.0).unwrap_or_default() {
-                    t if t.is_empty() => {
-                        self.b.reload(&mut self.client);
-                        self.moved(false);
-                    }
-                    t => self.go(&t),
-                }
-                self.restat();
-                redraw = true;
-            }
-            _ => {}
         }
         redraw
     }
@@ -1952,8 +1949,14 @@ impl App for Web {
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {
-            BACK if self.b.back(&mut self.client) => self.moved(false),
-            FWD if self.b.forward(&mut self.client) => self.moved(false),
+            BACK | FWD => {
+                if if id == BACK { self.b.back(&mut self.client) } else { self.b.forward(&mut self.client) } {
+                    // non è un'altra visita
+                    self.vista = self.b.tab().current().map(|e| (e.url.clone(), e.title.clone())).unwrap_or_default();
+                    self.bar.on = false;
+                    self.moved();
+                }
+            }
             TAGLIA | COPIA | INCOLLA | TUTTO => {
                 let t = cx.clip.clone();
                 let a = match id {
@@ -1973,10 +1976,11 @@ impl App for Web {
             PICK.. => self.pick_done(cx, (id - PICK) as usize),
             SUGG.. => {
                 if let Some(s) = self.bar.sugg.get((id - SUGG) as usize).map(|s| s.0.clone()) {
-                    self.ask(&s);
+                    self.go(&s);
                 }
             }
-            RELOAD if page => self.pending = Some((String::new(), 0)),
+            RELOAD if page => self.b.reload(&mut self.client),
+            STOP => self.b.stop(),
             GO_HOME => self.go(HOME),
             TAB => cx.reqs.push(Req::Tab(AppKind::Browser, String::new())),
             PRIVATE => cx.reqs.push(Req::Tab(AppKind::Browser, format!("{PRIV} "))),
@@ -2008,7 +2012,7 @@ impl App for Web {
             CLEAR => self.drop_rows(cx, '~', None),
             LINK => {
                 let u = core::mem::take(&mut self.target);
-                self.ask(&u);
+                self.go(&u);
             }
             LINK_TAB => cx.reqs.push(Req::Tab(AppKind::Browser, core::mem::take(&mut self.target))),
             LINK_COPY => *cx.clip = core::mem::take(&mut self.target),
@@ -2020,12 +2024,12 @@ impl App for Web {
             }
             MARK0..=1459 => {
                 if let Some(u) = pick(&self.marks, MARK0) {
-                    self.ask(&u);
+                    self.go(&u);
                 }
             }
             RECENT0..=1479 => {
                 if let Some(u) = pick(&self.visits, RECENT0) {
-                    self.ask(&u);
+                    self.go(&u);
                 }
             }
             _ => {}

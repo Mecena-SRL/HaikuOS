@@ -25,11 +25,13 @@ pub struct Fetch {
     pub cors: bool,
     /// I cookie partono anche verso un altro sito.
     pub creds: bool,
+    /// Arriva in fondo anche se la pagina intanto si chiude (`keepalive`).
+    pub keep: bool,
 }
 impl Fetch {
     /// Una richiesta semplice, di qualcosa che la pagina mostra e non legge.
     pub fn get(url: &str, sort: Sort) -> Self {
-        Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true }
+        Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true, keep: false }
     }
     /// La stessa richiesta dopo un rimando con codice `status`.
     pub fn follow(&mut self, status: u16, to: &Url) {
@@ -150,10 +152,14 @@ const MAX_FONT: usize = 2 << 20;
 const MAX_FILM: usize = 24 << 20;
 /// Oltre queste, le immagini si chiedono solo quando stanno per vedersi.
 const EAGER: usize = 40;
+/// Richieste di una pagina in viaggio insieme, e immagini: le altre aspettano qui, così chi è più urgente le passa.
+const MANY: usize = 96;
+const SOME: usize = 32;
 
-fn rank(s: Sort) -> usize {
+/// L'urgenza di una richiesta: 0 tiene ferma la pagina.
+pub fn rank(s: Sort) -> usize {
     match s {
-        Sort::Stylesheet => 0,
+        Sort::Document | Sort::Stylesheet => 0,
         Sort::Script => 1,
         Sort::Xhr => 2,
         Sort::Font => 3,
@@ -219,6 +225,23 @@ impl Load {
     /// Quante richieste non hanno ancora avuto risposta.
     pub fn busy(&self) -> usize {
         self.open.len()
+    }
+    /// Quante risposte sono arrivate, e quante cose la pagina ha chiesto finora.
+    pub fn progress(&self) -> (u32, u32) {
+        (self.next - self.open.len() as u32, self.next)
+    }
+    /// Qualcuno aspetta ancora la risposta a questa?
+    pub fn waits(&self, id: u32) -> bool {
+        self.open.contains_key(&id)
+    }
+    /// Non chiede più niente; torna quello che stava aspettando.
+    pub fn stop(&mut self) -> Vec<u32> {
+        self.queue = Default::default();
+        self.open.keys().copied().collect()
+    }
+    /// La pagina si chiude: le richieste che devono partire lo stesso.
+    pub fn last(&mut self) -> Vec<Fetch> {
+        self.queue.iter_mut().flat_map(|q| core::mem::take(q)).filter(|f| f.keep).collect()
     }
     /// Sta arrivando qualche carattere?
     pub fn fonting(&self) -> bool {
@@ -293,7 +316,9 @@ impl Interp {
     pub fn next_fetch(&mut self) -> Option<Fetch> {
         let end = self.clock() + BUDGET;
         while self.clock() < end {
-            let f = self.host.load.queue.iter_mut().find_map(VecDeque::pop_front)?;
+            let l = &mut self.host.load;
+            let out = l.open.len().saturating_sub(l.queue.iter().map(VecDeque::len).sum());
+            let f = l.queue.iter_mut().take(if out < SOME { 5 } else if out < MANY { 4 } else { 0 }).find_map(VecDeque::pop_front)?;
             match self.host.local(&f.url) {
                 Some(r) => self.arrived(f.id, r),
                 None => return Some(f),
