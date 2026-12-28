@@ -17,5 +17,5 @@ QEMU_EXTRA="-netdev user,id=n0 -device virtio-net-pci,netdev=n0" python3 scripts
   rel:-336,-621 sleep:1 click sleep:3 type:prova key:alt_r+semicolon type:haiku.test key:tab type:"prova pw" \
   key:tab type:10.0.2.2 key:tab type:10.0.2.2:587 sleep:2 shot:build/posta-1.ppm key:ret sleep:12 shot:build/posta-2.ppm \
   key:down sleep:3 shot:build/posta-3.ppm key:ctrl+n sleep:1 type:amico key:alt_r+semicolon type:haiku.test key:tab \
-  type:"saluti dal sistema" key:tab type:"ciao a tutti" key:ctrl+ret sleep:12 shot:build/posta-4.ppm
+  type:"saluti dal sistema" key:tab type:"ciao a tutti" key:ctrl+ret sleep:12 shot:build/posta-4.ppm "$@"
 grep -q consegnato build/posta-server.log && echo "OK    inviato dal sistema avviato" || { echo "FALLITO invio"; exit 1; }

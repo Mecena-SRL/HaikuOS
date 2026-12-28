@@ -84,6 +84,16 @@ impl gioco::Gioco for Flipper {
         d.menu(b"Partita");
         d.item(1, 0, b"", b"Nuova");
         d.item(2, 0, b"", b"Classifica");
+        d.status(match self.ui.screen {
+            Screen::Title => b"Frecce: scegli \xc2\xb7 Invio: conferma",
+            Screen::Play => b"Z e M o frecce: palette \xc2\xb7 tieni Spazio per lanciare \xc2\xb7 Esc: pausa",
+            Screen::Pause => b"Pausa \xc2\xb7 Invio: riprendi",
+            Screen::Over => b"Partita finita \xc2\xb7 Invio: ricomincia \xc2\xb7 Esc: titolo",
+            Screen::Scores => b"Classifica \xc2\xb7 un tasto per tornare",
+        });
+    }
+    fn stato(&self) -> u32 {
+        self.ui.screen as u32
     }
     fn voce(&mut self, id: u16) {
         match id {

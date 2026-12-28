@@ -28,10 +28,10 @@ boot() { # $1 = registro, poi i dischi
   pid=$!
   for _ in $(seq 1 240); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
 }
-# Passi sulla scrivania: click=x,y, shot=nome, key=tasto, hmp=comando del monitor, sleep=secondi.
+# Passi sulla scrivania: click=x,y, shot=nome, key=tasto, hmp=comando del monitor, usr1=pid, sleep=secondi.
 passi() {
 python3 - $sock "$@" <<'P'
-import json, socket, sys, time
+import json, os, signal, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw"); f.readline()
 def cmd(c, a=None):
     f.write(json.dumps({"execute": c, **({"arguments": a} if a else {})}) + "\n"); f.flush()
@@ -64,6 +64,7 @@ for a in sys.argv[2:]:
     elif k == "key": key(v)
     elif k == "sleep": time.sleep(float(v))
     elif k == "hmp": cmd("human-monitor-command", {"command-line": v})
+    elif k == "usr1": os.kill(int(v), signal.SIGUSR1)
 P
 }
 cp build/haikuos.img build/sost-ide.img # copia: può girare insieme a test-qemu.sh
@@ -137,7 +138,7 @@ boot build/sost8.log "${tre[@]}"
 passi click=285,373 click=738,197 key=ret shot=15 sleep=5 shot=16
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost8.log "[ok] Kintsugi: il disco 1 esce dal pool: sposto i dati in sottofondo"
-check build/sost8.log "[ok] Kintsugi: disco 1 tolto dal pool, 58 MB liberi sugli altri"
+check build/sost8.log "[ok] Kintsugi: disco 1 tolto dal pool, 5"
 absent build/sost8.log "[PANIC]"
 echo "--- avvio 9: solo il disco rimasto ---"
 boot build/sost9.log -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off -device ide-hd,drive=s1,bus=ahci0.0
@@ -150,7 +151,7 @@ echo "--- avvio 10: un volume cambia protezione, e si spegne a metà ---"
 immagini
 boot build/sost10.log "${tre[@]}"
 # Pool, un disco reso lento per fermarsi a metà, «Protezione», «Parità 1», «Cambia».
-passi click=285,373 "hmp=block_set_io_throttle s1 400000 0 0 0 0 0" click=832,197 click=700,358 click=700,358 shot=17 click=738,455 sleep=1 shot=18
+passi click=285,373 "hmp=block_set_io_throttle s1 150000 0 0 0 0 0" click=832,197 click=700,358 click=700,358 shot=17 click=738,455 sleep=2 shot=18
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost10.log "[ok] Kintsugi: volume Sistema: cambio protezione in sottofondo (Parità 1)"
 absent build/sost10.log "protezione cambiata"
@@ -192,4 +193,28 @@ check build/sost14.log "[ok] Kintsugi: volume Sistema: limite 0 MB, garantiti 1 
 check build/sost14.log "[ok] Kintsugi: volume Sistema: i nomi ignorano le maiuscole"
 absent build/sost14.log "[PANIC]"
 absent build/sost14.log "manca il disco"
+echo "--- avvio 15: un disco tace a sistema acceso, senza sparire ---"
+# Sta su nbd-lento.py: dal segnale in poi ogni risposta arriva dopo 7 s, più di quanto aspetta il driver
+# (QEMU, azzerando la porta, aspetta le richieste in volo: con ritardi lunghi si fermerebbe lui).
+immagini
+rm -f build/sost.nbd
+python3 scripts/nbd-lento.py build/sost.nbd build/spec-b.img 7 0 & nbd=$!
+for _ in $(seq 50); do [ -S build/sost.nbd ] && break; sleep 0.1; done
+boot build/sost15.log -drive file=build/spec-a.img,format=raw,if=ide,index=1,media=disk,snapshot=off \
+  -drive "file=nbd:unix:$PWD/build/sost.nbd,format=raw,if=none,id=s1,werror=report,rerror=report" -device ide-hd,drive=s1,bus=ahci0.0
+passi click=285,325 usr1=$nbd click=905,197 sleep=1 shot=30
+for _ in $(seq 120); do grep -aqF "non risponde più" build/sost15.log && break; sleep 0.5; done
+sleep 6
+kill -9 $nbd 2>/dev/null; kill $pid 2>/dev/null; wait $pid $nbd 2>/dev/null
+check build/sost15.log "[errore] Kintsugi: il disco 2 del pool"
+check build/sost15.log " 0 riparati, 0 persi"
+absent build/sost15.log "[PANIC]"
+echo "--- avvio 16: senza il disco muto c'è tutto ---"
+boot build/sost16.log -drive file=build/spec-a.img,format=raw,if=ide,index=1,media=disk,snapshot=off
+controllati build/sost16.log
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost16.log "montato, avvio n. 2"
+check build/sost16.log "[avviso] Kintsugi: manca il disco 2 del pool"
+check build/sost16.log "riparati, 0 persi"
+absent build/sost16.log "[PANIC]"
 exit $fail

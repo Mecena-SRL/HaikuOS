@@ -94,7 +94,6 @@ pub fn cards(mut add: impl FnMut(Box<dyn Card>)) {
             None => kprintln!("[avviso] virtio-sound senza porte, o non parte"),
         }
     }
-    crate::ecam::init();
     crate::sndpci::cards(add);
 }
 

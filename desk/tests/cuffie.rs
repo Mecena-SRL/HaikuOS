@@ -13,7 +13,7 @@ static RADIO: Radio = Radio {
     abbina: |_| {},
     rispondi: |_| {},
     dimentica: |_| {},
-    collega: |_| {},
+    collega: |_, _| {},
     tasto: || TASTI.lock().unwrap().pop(),
     chiavi: || vec![],
     cambiate: || false,
