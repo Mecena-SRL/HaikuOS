@@ -582,3 +582,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-27 Conferma per svuotare il Cestino (docs/manuale-design.md): `Req::Svuota`, `Desk::chiedi_svuota`, `ui::biglietto_verbo`; prova `desk/tests/cestino.rs`.
 - `docs/power.md` e `docs/hardware-compatibility.md` §7: dopo S3 manca solo lo schermo; webcam e Thunderbolt dei MacBook 2013.
 - 2026-12-27 Avanzamento delle copie da un volume (barra in alto): `fs::Arrivi`, `Fs::{arriva, arrivi_passo, arrivi_ferma}` in `desk/src/fs.rs`, foglio 0 in `desk/lavori.rs`; prova `desk/tests/copie.rs`.
+- 2026-12-28 Gli effetti di sistema negli altri programmi (docs/audio.md §6): `effetti/` (CLAP: `lib.rs`, `comandi.rs`, `plugin.rs`; VST3 e Audio Unit da clap-wrapper), `effetti/{pacchi,prova}.sh`, workflow `effetti`, release `effetti-N`.

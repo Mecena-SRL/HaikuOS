@@ -234,4 +234,15 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 
 Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria. Un brano intero a quattro tracce, strumenti compresi, a 44,1 kHz: dal 2,6 al 5,8% di un processore, 10% con tre amplificatori per chitarra; coi vecchi effetti, più semplici, era fra il 2 e il 4%.
 
+### Negli altri programmi
+
+`effetti/` porta gli stessi quattordici effetti in Logic, GarageBand, Cubase, Reaper, Bitwig e gli altri: ogni effetto è un plugin CLAP e `clap-wrapper` (MIT/Apache, dentro c'è il VST3 di Steinberg, MIT) ne fa VST3 e Audio Unit. Per AAX (Pro Tools) serve un contratto con Avid: non c'è.
+
+- **Dove si prende:** la release `effetti-N`. Sul Mac è un installatore solo (Intel e Apple, da macOS 10.13); su Windows `Diapason.vst3` va in `C:\Program Files\Common Files\VST3`, `Diapason.clap` in `…\Common Files\CLAP`; su Linux in `~/.vst3` e `~/.clap`. Non è firmato: la prima volta il Mac lo blocca e si apre da Impostazioni › Privacy e sicurezza.
+- **Un comando si riconosce dal nome** (`soglia`, `2.soglia`, `cornice.quanto`): il numero che vede il programma è l'impronta del nome, e il progetto salvato è una riga per comando. Cambiare il nome di un comando rompe i progetti; aggiungerne uno no. Le frequenze e i tempi si girano a ottave.
+- **Chi suona non chiede memoria.** I comandi che allungano il giro del suono (`pesa` in `comandi.rs`, che la prova confronta coi cuori) li prepara il filo della finestra; il nuovo effetto si riempie in silenzio ed entra in dissolvenza. Se cambia il ritardo si chiede al programma di ripartire. Finché lavora i numeri minuscoli valgono zero: costano dieci volte tanto.
+- **Audio Unit** tiene quattro effetti per file: cinque file, uno per famiglia, dallo stesso sorgente (`FAMIGLIA`).
+- **Si prova** con `effetti/pacchi.sh && effetti/prova.sh`: controllo ufficiale di CLAP, di Steinberg per VST3 (Linux), di Apple per Audio Unit (Mac). Il workflow `effetti` lo fa sui tre sistemi a ogni PR che tocca la cartella; alzando `effetti/VERSIONE` esce la release.
+- **Manca:** la nostra finestra (oggi i comandi li disegna il programma), la firma di Apple, i modelli pronti.
+
 **Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia sono provate sulla voce del lettore di schermo (pezzi di parlato), non ancora su una persona che canta o parla in una stanza. All'ascolto prima e dopo (22/12/2026) per Ivan vanno tutti bene; il giudizio vero lo dà nel sistema, su registrazioni e non su note. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.
