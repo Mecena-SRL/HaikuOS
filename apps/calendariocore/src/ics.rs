@@ -123,7 +123,7 @@ fn person(head: &str, v: &str, org: bool) -> Person {
 }
 
 /// Righe ripiegate (che cominciano con uno spazio) riunite.
-fn unfold(s: &str) -> String {
+pub(crate) fn unfold(s: &str) -> String {
     let mut u = String::with_capacity(s.len());
     for l in s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
         match l.strip_prefix([' ', '\t']) {
@@ -338,6 +338,9 @@ impl Cal {
             let f = [&b.name, &b.url, &b.ctag, &b.account].map(|s| s.replace(['\t', '\n', '\r'], " ")).join("\t");
             put(&mut o, &format!("X-HAIKU-BOOK:{f}\t{}", b.hidden as u8));
         }
+        for (a, url) in &self.sync.servers {
+            put(&mut o, &format!("X-HAIKU-SERVER:{a}\t{url}"));
+        }
         for (url, href, etag) in &self.gone {
             put(&mut o, &format!("X-HAIKU-GONE:{url}\t{href}\t{etag}"));
         }
@@ -376,6 +379,7 @@ impl Cal {
         if !books.is_empty() {
             self.books = books;
         }
+        self.sync.servers = u.lines().filter_map(|l| l.strip_prefix("X-HAIKU-SERVER:")?.split_once('\t')).map(|(a, b)| (a.into(), b.into())).collect();
         for l in u.lines().filter_map(|l| l.strip_prefix("X-HAIKU-GONE:")) {
             let mut f = l.split('\t').map(String::from);
             if let (Some(a), Some(b), Some(c)) = (f.next(), f.next(), f.next()) {
