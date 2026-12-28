@@ -66,7 +66,7 @@ alla giusta app anche se l'estensione ha lettere maiuscole. Carta mantiene
 le associazioni DOCX/ODT e gli indici esistenti non vengono rinumerati.
 
 - **Griglia** (come Calc) e **Scena** (come Impress): vedi `docs/carta-e-luce.md` §6. Griglia apre CSV
-  e il primo foglio XLSX, salva da sola in `.csv` ed esporta in `.xlsx`; Scena apre PPTX (il testo,
+  e il primo foglio XLSX, salva da sola in `.xlsx` (un `.csv` resta tale finché non ha commenti) ed esporta nell'altro; Scena apre PPTX (il testo,
   nell'ordine delle relazioni), salva da sola in `.pptx` 16:9 fino a 40 diapositive ed esporta in PDF.
   Non conservano grafici, immagini, layout originali, animazioni o note.
 - Le due app non sovrascrivono mai un originale importato. I loro file

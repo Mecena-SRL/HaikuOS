@@ -588,6 +588,8 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Mac, DB Browser for SQLite: `apps/hmac/src/gl.rs` (OpenGL per la sola copia di un'immagine), `view::{flash, sheet_of}`, `View.gl`; `app.rs` `THIRD` (AltGr); `desk/src/linux.rs` `Root::flush` riconosce i brani.
 - Wi-Fi BCM4331, passo 1: `wifi/src/bcm4331.rs` (blocchi, MAC), `x86/kernel/src/bcmwl.rs`.
 - 2026-12-28 Apertura del foglio: regola «cresce dall'icona» (scelta di Ivan) in docs/manuale-design.md §5 e gettone `durata-apertura`.
+- 2026-12-28 Commenti in Griglia e Scena: `desk/src/apps/commenti.rs` (`Nota`, `Mossa`, `evidenza`), `desk/src/apps/note_office.rs` (`in_xlsx`, `da_xlsx`, `in_pptx`, `da_pptx`, `in_odt`, `da_odt`), `office/src/rich.rs` `write_odt_notes`/`read_odt_notes`, `slides::slide_files`; Griglia salva in `.xlsx`.
+- 2026-12-28 Un'app Linux aperta due volte resta una sola: `Session::again` (`cushion/src/dbus.rs`), `Run::ancora`, `Finestra::give`, `Desk::open`; docs/compat-layer.md §0.
 - GPU Intel, 7ª generazione (HD 4000 e Iris 5100 dei MacBook Pro 2013): `hgpu/src/eu.rs` `Chip.ivy`, `seven`; `gpudrv/src/intel/pages.rs` `Tree` (solo dall'8ª), `Hw::{put, entry, flush, start}`; scheda finta in `gpudrv/tests/intel/seven.rs`; prova comune `confini` in `tests/banco`.
 - Scrivania fuori dal kernel, tappa 1: apps/scrivania (haiku-desk come programma a sé), confine in docs/scrivania-fuori.md.
 - 2026-12-28 Estrazione ZIP un pezzo per giro, con avanzamento e Ferma: `archivi.rs` (`Pezzo`, `estrai_a_pezzi`), `fs.rs` (`Fs::in_coda`, `Arrivi`), prova `desk/tests/copie.rs`.
@@ -596,5 +598,10 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - docs/driver-chiusi.md, elfload/src/rel.rs (caricatore di .o per driver chiusi, BCM4360)
 - 2026-12-28 Moviola, giro 13: `design/banco/moviola-{camere,confronto,copione}.js` (più camere in un pezzo solo, confronti e versioni, montare dal testo), `moviola-scene.js` (i disegni in comune fra prova e studio), film e testi in `moviola-studio-13.js`; pagina https://claude.ai/artifact/HkFnJhuiDiYF7JCxk6mefG#camere.
 - wlhost/ (ospite del driver wl: osl_*, wl_*, printf, timer, pacchetti)
+- Suono su ARM64 (docs/audio.md): `x86/kernel/src/{snd,synth}.rs` in comune fra i due kernel; ciò che cambia in `x86/kernel/src/sndhw.rs` e `arm64/src/sndhw.rs`; tolto `arm64/src/vsound.rs`; prova `arm64/scripts/test-audio.sh`.
 - Censimento delle app: docs/censimento-app.md (dove gira, finestra, mattoni, mancanze, peso, ordine).
 - Impostazioni (28/12/2026): `desk/src/apps/settings.rs` (`allarga`, scelte strette, suggerimenti all'apertura, Luminosità), `desk/src/desk.rs` (riga `livelli` nei tavoli), `Ctx::brightness`.
+- 2026-12-28 Pittore e programmi compilati fuori dal kernel: `hdraw/src/pittore.rs` (`Pittore`, `Schede`), `hgpu/src/jit.rs` (`Prog`, `Casa`), `Desk::{set_pittore, dalla_scheda}`; tolti `x86/kernel/src/{pittore,simd}.rs`, il kernel dà solo `desk::Schede` e `smp::Squadra`; prove `il_pittore_e_chi_lo_sostituisce` (`hdraw/tests/elenco.rs`) e `un_programma_diviso_fra_i_core` (`hgpu/tests/jit.rs`).
+- File, tasti di ogni giorno: `desk/src/apps/files.rs` (`fino_a`, `pagina`, `elimina`), `desk/src/app.rs` (`Req::Elimina`), `desk/src/desk.rs` (`chiedi_svuota(v)` → `elimina`), `desk/tests/file_tasti.rs`.
+- 2026-12-28 Archivi e formato Origami (docs/archivi.md): nuovo crate `arc/` (`Archivio::{apri,voci,estrai}`, `crea`; `zip.rs`, `sevenz.rs`, `rar.rs`, `tar.rs`, `ori.rs`), dipende da `compcol` e `kintsugi` (Argon2id, XChaCha20, BLAKE3).
+- 2026-12-28 Anteprima (`.github/workflows/release.yml`): una build iniziata finisce, l'ultimo push aspetta il suo turno.

@@ -345,6 +345,7 @@ dependencies = [
  "haiku-mk",
  "haiku-profile",
  "haiku-sched",
+ "haudio",
 ]
 
 [[package]]
@@ -679,6 +680,7 @@ dependencies = [
  "haiku-uac",
  "haiku-usb",
  "haiku-virtio",
+ "prisma",
 ]
 
 [[package]]

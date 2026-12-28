@@ -7,7 +7,9 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-concurrency: { group: release, cancel-in-progress: true }
+# Una build iniziata finisce sempre: l'ultimo push aspetta il suo turno, al posto di chi aspettava già.
+# A interromperla, con un push ogni pochi minuti l'anteprima non uscirebbe mai.
+concurrency: { group: 'release-${{ github.ref }}', cancel-in-progress: false }
 permissions: { contents: write }
 jobs:
   build:

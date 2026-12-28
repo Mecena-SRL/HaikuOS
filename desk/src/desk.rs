@@ -22,7 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
-use hdraw::{Dove, Lista};
+use hdraw::{Dove, Lista, Pittore};
 
 mod aiuto;
 mod apertura;
@@ -640,7 +640,8 @@ pub struct Desk {
     /// «3 file spostati · Annulla», per 8 s: vale per l'ultimo passo del diario.
     avviso: Option<(String, u32)>,
     /// Il biglietto «Svuotare il Cestino?» è aperto da questo istante.
-    svuota: Option<u32>,
+    /// Con l'istante, i file da eliminare per sempre; nessuno = tutto il Cestino.
+    svuota: Option<(u32, Vec<Id>)>,
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
     /// Lo sfondo sfocato dell'Indice aperto: larghezza, altezza, chiave dello sfondo, carta.
@@ -1078,9 +1079,14 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    /// Chi può dipingere al posto del processore (il kernel: una scheda video).
+    /// La scheda video che dipinge al posto del processore, se ce n'è una più svelta.
     pub fn set_pittore(&mut self, p: Option<Pittore>) {
         self.pittore = p;
+    }
+
+    /// Quanti fotogrammi ha dipinto la scheda.
+    pub fn dalla_scheda(&self) -> u32 {
+        self.pittore.as_ref().map_or(0, Pittore::fatti)
     }
 
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
@@ -1397,6 +1403,16 @@ impl Desk {
             let id = self.wins[i].id;
             self.focus_id(id);
             return id;
+        }
+        // Un'app Linux già aperta riceve lei il file, o apre un'altra finestra: due copie si pesterebbero i piedi nella stessa cartella.
+        if matches!(k, AppKind::Pkg(_)) {
+            if let Some(i) = self.wins.iter().rposition(|w| w.app.kind() == k && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))) {
+                let id = self.wins[i].id;
+                if self.wins[i].app.give(file.unwrap_or(0)) {
+                    self.focus_id(id);
+                    return id;
+                }
+            }
         }
         // Un'app fuori dal kernel è una sola: quella del foglio appena chiuso se ne va prima, non dopo.
         self.closed.take_if(|c| c.0.app.is_iso() && c.0.app.kind() == k);
@@ -2546,18 +2562,30 @@ impl Desk {
         self.avviso = None;
     }
 
-    /// La prima volta chiede; il tasto «Svuota» del biglietto, o lo stesso comando ripetuto, lo fa.
-    fn chiedi_svuota(&mut self) {
-        if self.fs.trash_items().is_empty() {
+    /// La prima volta chiede; il tasto del biglietto, o lo stesso comando ripetuto, lo fa.
+    /// `v` vuoto = svuotare il Cestino.
+    fn chiedi_svuota(&mut self, v: Vec<Id>) {
+        if v.is_empty() && self.fs.trash_items().is_empty() {
             return;
         }
-        if self.svuota.take().is_some() {
-            let n = self.fs.empty_trash();
-            self.notify(AppKind::Files, "Cestino svuotato", &format!("{} elementi eliminati", n));
+        if self.svuota.as_ref().is_some_and(|s| s.1 == v) {
+            self.svuota = None;
+            let n = if v.is_empty() { self.fs.empty_trash() } else { v.into_iter().filter(|&f| self.elimina(f)).count() };
+            let t = if n == 1 { "1 elemento eliminato".into() } else { format!("{} elementi eliminati", n) };
+            self.notify(AppKind::Files, "Eliminati per sempre", &t);
         } else {
-            self.svuota = Some(self.now);
+            self.svuota = Some((self.now, v));
         }
         self.scene_ok = false;
+    }
+
+    /// Passa dal Cestino, così valgono gli stessi divieti (file di sistema, app).
+    fn elimina(&mut self, f: Id) -> bool {
+        let via = self.fs.exists(f) && (self.fs.nel_cestino(f) || self.fs.trash_it(f).is_ok()) && self.fs.bloccato(f).is_none();
+        if via {
+            self.fs.remove(f);
+        }
+        via
     }
 
     /// Ctrl+Z sulla scrivania: torna indietro di un passo del diario e lo dice con un biglietto.
@@ -2932,7 +2960,8 @@ impl Desk {
                     self.scheda_di(id, from.unwrap_or(id), &keep);
                 }
                 Req::Riapri => self.riapri_scheda(),
-                Req::Svuota => self.chiedi_svuota(),
+                Req::Svuota => self.chiedi_svuota(Vec::new()),
+                Req::Elimina(v) => self.chiedi_svuota(v),
                 Req::QuickLook(f) => self.quick_look(Some(f)),
                 // Finita un'installazione, chi ha Installa davanti lo vede già.
                 Req::Notify { app: AppKind::Installer, .. } if self.top_index().is_some_and(|i| self.wins[i].app.kind() == AppKind::Installer) => {}
@@ -3038,7 +3067,7 @@ impl Desk {
             self.scene_ok = false;
             busy = true;
         }
-        if self.svuota.is_some_and(|t| now.wrapping_sub(t) >= 8000) {
+        if self.svuota.as_ref().is_some_and(|s| now.wrapping_sub(s.0) >= 8000) {
             (self.svuota, self.scene_ok, busy) = (None, false, true);
         }
         if self.avviso.as_ref().is_some_and(|a| now.wrapping_sub(a.1) >= 8000) {
@@ -4533,7 +4562,8 @@ impl Desk {
             return;
         }
         if self.svuota.is_some() && !self.pagina() && self.annulla_rect().contains(x, y) {
-            return self.chiedi_svuota();
+            let v = self.svuota.as_ref().map_or_else(Vec::new, |s| s.1.clone());
+            return self.chiedi_svuota(v);
         }
         if self.avviso.is_some() && !self.pagina() && self.annulla_rect().contains(x, y) {
             return self.annulla_diario();
@@ -6454,7 +6484,7 @@ impl Desk {
                 let t = self.fs.trash;
                 self.open(AppKind::Files, Some(t));
             }
-            911 => self.chiedi_svuota(),
+            911 => self.chiedi_svuota(Vec::new()),
             920 => {
                 let d = self.fs.desktop;
                 let now = crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min);
@@ -7216,9 +7246,9 @@ impl Desk {
         if self.pagina() {
             return;
         }
-        if self.svuota.is_some() {
-            let t = crate::lang::tr("Svuotare il Cestino? Non si torna indietro");
-            self.annulla_r = ui::biglietto_verbo(p, self.work(), t, Some(crate::lang::tr("Svuota")), &self.th);
+        if let Some((_, v)) = &self.svuota {
+            let (t, verbo) = if v.is_empty() { ("Svuotare il Cestino? Non si torna indietro", "Svuota") } else { ("Eliminare per sempre? Non si torna indietro", "Elimina") };
+            self.annulla_r = ui::biglietto_verbo(p, self.work(), crate::lang::tr(t), Some(crate::lang::tr(verbo)), &self.th);
             return;
         }
         match (&self.avviso, &self.closed) {
@@ -7371,7 +7401,7 @@ impl Desk {
             }
             zone
         } else {
-            self.pittore.and_then(|p| p(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
+            self.pittore.as_mut().and_then(|p| p.dipingi(&mut lista, buf, stride)).unwrap_or_else(|| lista.dipingi(buf, stride, hvideo::team()))
         };
         self.lista = lista;
         zone
@@ -9166,9 +9196,6 @@ fn crop(px: &[u32], passo: usize, d: Rect, maxw: i32) -> Bitmap {
 
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
 pub type WallGen = fn(i32, i32, i32, &mut [u32]);
-
-/// Chi dipinge un elenco in una RAM a righe di tanti pixel (`Lista::dipingi`); `None` = questa volta tocca al processore.
-pub type Pittore = fn(&mut Lista, &mut [u32], usize) -> Option<Vec<Rect>>;
 
 /// Segni della fila in cima al menu di un oggetto, per posto (`verbs::dir` 1-6).
 const ROW: [Sym; 6] = [Sym::Cut, Sym::Copy, Sym::Paste, Sym::Rename, Sym::Share, Sym::Trash];
