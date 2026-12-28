@@ -26,6 +26,7 @@ mod microcode;
 mod fwcfg;
 mod io;
 mod pci;
+mod pcie;
 mod agpu;
 mod ahci;
 mod timer;
@@ -476,6 +477,8 @@ pub extern "C" fn kmain() -> ! {
         Some(false) => "[ERRORE] IOMMU: isolamento del DMA\n",
         None => "[avviso] IOMMU: VT-d o disco AHCI assente\n",
     });
+    // PCIe: enumerazione con ECAM, slot hotplug, blocco del DMA esterno (docs/thunderbolt-usb4.md).
+    pcie::init();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
     kfs::clock(timer::now_us());
@@ -631,6 +634,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                pcie::poll();
                 cpumk::organize();
                 unimem::idle();
                 if shell.fs_dirty {
