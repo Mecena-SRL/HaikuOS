@@ -1,6 +1,6 @@
 # Musica: l'elenco (28/12/2026)
 
-Riferimento: GNOME Musica, con uno sguardo a Apple Music, Elisa e VLC. Programma isolato `apps/musica`; il suono, il
+**Elenco chiuso il 28/12/2026.** Riferimento: GNOME Musica, con uno sguardo a Apple Music, Elisa e VLC. Programma isolato `apps/musica`; il suono, il
 player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs`). Prova: `x86/scripts/test-musica.sh`.
 
 ## C'è
@@ -16,7 +16,7 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
 - M3U: «Esporta come M3U» scrive in Documenti con percorsi relativi; aprendo un `.m3u` diventa una playlist
   (entrano solo i brani che sono nella raccolta).
 - Tastiera: Spazio, N e P o Ctrl ← →, Ctrl ↑ ↓ volume, M muto, Invio, Esc. Rotella.
-- Tasti multimediali (play, brano, volume, muto): valgono da qualunque app, anche a schermo bloccato.
+- Tasti multimediali (play, brano, volume, muto), PS/2 e USB: valgono da qualunque app, anche a schermo bloccato.
 - Riprende da vista, brano e punto in cui si era (in pausa). Ridotta, continua a passare i brani (permesso).
 - Fino a 4096 brani. Si aprono anche i file fuori dalla cartella Musica.
 
@@ -24,7 +24,7 @@ player in fondo e le copertine sono del sistema (`desk/src/player.rs`, `suono.rs
 
 | Cosa | Perché ancora no |
 |---|---|
-| Tasti multimediali delle tastiere USB «consumer» | si leggono quelli PS/2 (portatili) e il volume della pagina tastiera; il resto spetta al driver USB |
+| Tasti multimediali dei ricevitori USB senza fili con tastiera e mouse insieme | servono tre canali, il driver ne tiene due |
 | Barra di scorrimento | l'elenco scorre ma non dice dove si è |
 | Accenti nella ricerca («citta» non trova «Città») | solo maiuscole e minuscole |
 | Volume pari tra brani, brani senza pausa | motore audio (thread suo) |

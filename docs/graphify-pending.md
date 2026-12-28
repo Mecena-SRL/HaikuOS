@@ -648,14 +648,24 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 2026-12-28 Zstd solo se ogni slot lo legge: `slots::all_read`, `boot/formato.txt`, `update::zstd_ok`, `Pool::set_zstd`.
+- Sospendi nella scrivania e al coperchio (desk ask_sleep, x86 desk.rs, input.rs sleep/wake PS/2)
 
 - Musica: playlist e coda (`apps/musica/src/liste.rs`), M3U (`File` op 23 e 24 in `desk/src/apps/iso.rs`), `.m3u` → Musica in `app_for_file`.
 - 2026-12-28 Foto: miniature su disco e foto lette quando servono (`desk/src/foto_casa.rs`, `x86/kernel/src/kfs.rs` photo_files/foto_leggi/library_append, `~/Library/Thumbnails`).
 - Servizio dei file nell'avvio normale: `desk/src/servizio.rs` (`Servizio`, `Modo`), `Fs::servizio`, `kfs::SERVIZIO`.
 - 2026-12-28 Carta: margini e orizzontale, collegamenti, note, sommario (cartacore/src/bordi.rs, piedi.rs; desk/src/apps/rimandi.rs), grafico che segue la tabella.
 - 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
+- 28/12 Anteprima: i PDF nell'app isolata `apps/pagine` (`iso::PAGINE`, op 17 e 23, immagine handle 0 = bitmap dell'app; `Doc::letters`, `haiku_pdf::testo`).
 - 2026-12-28 Diapason e MIDI: `suite/src/diapason/scambio.rs` (`Song::midi`, `Song::da_midi`), `haudio::smf::tracks`, `Mix::Note`, `.mid` in Apri con (docs/diapason.md §12).
 - 2026-12-28 Haiku Studio in finestra segue il tema: `studio/src/theme.rs` (`imposta`, `tinta`), applicata in `studio/src/art.rs::Px`; `apps/studio` riceve `SYS_TEMA`.
 - 2026-12-28 hdraw/src/lista.rs: l'impronta di un'immagine comprende il contenuto (un'immagine ridisegnata al suo posto si ridipinge).
 - 2026-12-28 Temi di Windows (docs/compat-layer.md §0.1): nuovo `apps/huser/src/theme.rs` (`OpenThemeData`, `DrawThemeBackground`, misure, colori), `look::tick`, `Job::keep`/`Pen::keep` (trasparenza tenuta nel disegno); `desk/src/apps/finestre.rs`: lo stile Fusion di Qt solo per il Mac; prova `ufficio` in `cushion/tests/win.rs`.
 - Posta: protocolli veri in `apps/postacore` (`imap.rs`, `smtp.rs`, `mime.rs`), server di prova `tools/posta-prova.py`, prova `apps/postacore/tests/rete.rs`.
+- 2026-12-28 App Linux e Windows su tutti i core (docs/compat-layer.md §0, «Su tutti i core»): `cushion/src/lib.rs` (`Session::{tables,drive}`, `Task::{hot,trap}`, `Machine::{crew,together}`), `x86/kernel/src/linux.rs` (`turn`, `job`, `Cpu3::together`, `speed`), pagine per core sempre nella finestra (`kpti::{window,entry}`), `unimem::AWAY` un bit a core; prova `apps/linux/coro.s`.
+
+- USB: tasti multimediali «consumer» (`hid::media` e `extra_if` in `usb/src/hid.rs`, secondo endpoint della tastiera in `x86/kernel/src/usbhid.rs`).
+- 2026-12-28 Giochi in finestra: salvataggio da sé nella cartella dell’app e suoni (`apps/gioco.rs`: `salva`, `carica`, `suono`; chiedono il permesso audio).
+- 28/12 Anteprima: evidenziature salvate nel PDF (`apps/pdfcore/src/write.rs`, `Doc::highlight`, aggiornamento in coda).
+- PCI su ARM64 (docs/arm64-avvio.md): `fdt::Pci`, `arm64/src/ecam.rs`, `haiku_tbolt::pci::root`; `x86/kernel/src/{pci,sndpci}.rs` in comune fra i due kernel; prova `arm64/scripts/test-audio.sh pci`.
+- 2026-12-28 Controller di gioco USB HID: `usb/src/pad.rs` (report → tasti), `x86/kernel/src/usbtouch.rs` (`Pad`), `usbhid.rs` (`State::pad`). Xbox (non HID) e Bluetooth fuori.
