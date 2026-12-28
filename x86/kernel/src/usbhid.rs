@@ -72,6 +72,8 @@ struct Host {
     /// Fotocamere e telefoni con la sessione aperta.
     ptps: Vec<crate::usbptp::Ptp>,
     prints: Vec<crate::usbprint::Printer>,
+    /// Telefoni col debug USB, anche quelli che sono già in `ptps`.
+    phones: Vec<crate::usbadb::Phone>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -228,7 +230,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), phones: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -285,6 +287,11 @@ impl Host {
             // Lo slot si spegne prima di liberare gli anelli e il buffer.
             let m = self.disks.remove(k);
             self.hc.free_slot(m.d.slot);
+        }
+        // Si butta in fondo, a slot spento: il controller usa la sua memoria fino ad allora.
+        let mut phone = self.phones.iter().position(|x| x.port == p).map(|k| self.phones.remove(k));
+        if let Some(d) = phone.as_mut().and_then(|x| x.own.take()) {
+            self.hc.disable(d);
         }
         while let Some(k) = self.ptps.iter().position(|c| c.d.port == p) {
             let c = self.ptps.remove(k);
@@ -371,7 +378,11 @@ impl State {
             }
             Some(Found::Cam(c)) => host.cams.push(c),
             Some(Found::Disk(m)) => host.disks.push(m),
-            Some(Found::Ptp(c)) => host.ptps.push(c),
+            Some(Found::Ptp(c, x)) => {
+                host.ptps.push(c);
+                host.phones.extend(x);
+            }
+            Some(Found::Phone(x)) => host.phones.push(x),
             Some(Found::Print(c)) => host.prints.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
@@ -427,7 +438,9 @@ enum Found {
     Hub(HubDev),
     Cam(crate::uvc::Cam),
     Disk(crate::usbatom::Msc),
-    Ptp(crate::usbptp::Ptp),
+    /// Fotocamera o telefono, e il suo debug USB se è acceso.
+    Ptp(crate::usbptp::Ptp, Option<crate::usbadb::Phone>),
+    Phone(crate::usbadb::Phone),
     Print(crate::usbprint::Printer),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
@@ -505,18 +518,22 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
             return crate::usbnet::start(hc, d, e, (f.dev.vendor, f.dev.product)).map(|(k, b)| Found::Net(k, b));
         }
     }
+    let adb = haiku_adb::usb::find(&c);
     if let Some((f, pl)) = &plan {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
         } else if let Some(u) = crate::usbatom::ptp(pl).filter(|_| !crate::usbatom::has_video(pl)) {
             crate::usbatom::record(f, pl, &[]);
             return match crate::usbptp::open(hc, d, f, u) {
-                Ok(c) => Some(Found::Ptp(c)),
-                Err(d) => {
-                    hc.disable(d);
-                    None
+                Ok(mut p) => {
+                    let x = adb.and_then(|a| crate::usbadb::open(hc, &mut p.d, a, &p.name));
+                    Some(Found::Ptp(p, x))
                 }
+                Err(d) => phone(hc, d, c[5], adb, f.product.as_str()),
             };
+        } else if adb.is_some() && !crate::usbatom::has_video(pl) {
+            crate::usbatom::record(f, pl, &[]);
+            return phone(hc, d, c[5], adb, f.product.as_str());
         } else if crate::usbsnd::is_audio(&c) && !crate::usbatom::has_video(pl) {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
@@ -537,6 +554,21 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     }
     let apple = plan.as_ref().filter(|(f, _)| f.dev.vendor == 0x05AC).map(|(f, _)| f.dev.product);
     boot(hc, d, &c, &ifs, apple, None)
+}
+
+/// Un telefono col solo debug USB. Senza, il dispositivo si spegne.
+fn phone(hc: &mut Hc, mut d: Dev, config: u8, a: Option<haiku_adb::usb::AdbInterface>, name: &str) -> Option<Found> {
+    let x = a.filter(|_| hc.configure(&mut d, config, &[])).and_then(|a| crate::usbadb::open(hc, &mut d, a, name));
+    match x {
+        Some(mut x) => {
+            x.own = Some(d);
+            Some(Found::Phone(x))
+        }
+        None => {
+            hc.disable(d);
+            None
+        }
+    }
 }
 
 type Touching = (crate::usbtouch::Place, alloc::boxed::Box<crate::usbtouch::Touch>, Vec<haiku_hid::Field>);
@@ -764,6 +796,10 @@ fn poll(s: &mut State) {
                 c.event(&mut host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.phones.iter_mut().find(|p| p.mine(&e)) {
+                p.event(&host.hc, &e);
+                continue;
+            }
             if let Some(p) = host.prints.iter_mut().find(|p| p.d.slot == e.slot()) {
                 p.event(&mut host.hc, &e);
                 continue;
@@ -856,6 +892,9 @@ fn poll(s: &mut State) {
         for p in &mut h.prints {
             p.tick(&mut h.hc, now);
         }
+        for p in &mut h.phones {
+            p.tick(&h.hc, now);
+        }
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
         for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {
             if h.moved.insert(n.0) {
@@ -920,6 +959,15 @@ pub fn with_print<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbprint::Prin
     let h = state()?.hosts.iter_mut().find(|h| h.prints.iter().any(|p| p.id == id))?;
     let p = h.prints.iter_mut().find(|p| p.id == id)?;
     Some(f(&mut h.hc, p))
+}
+
+/// Tutti i telefoni col debug USB, ognuno con il suo controller.
+pub fn phones(mut f: impl FnMut(&mut Hc, &mut crate::usbadb::Phone)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for p in &mut h.phones {
+            f(&mut h.hc, p);
+        }
+    }
 }
 
 /// Tutte le fotocamere accese, ognuna con il suo controller.

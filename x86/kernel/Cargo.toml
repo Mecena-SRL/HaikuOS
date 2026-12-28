@@ -72,6 +72,7 @@ haiku-macfs = { path = "../../fs/mac" }
 haiku-linuxfs = { path = "../../fs/linux" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
+haiku-adb = { path = "../../adb", features = ["rsa"] }
 haiku-touch = { path = "../../touch" }
 haiku-hid = { path = "../../hid" }
 haiku-serial = { path = "../../serial" }
