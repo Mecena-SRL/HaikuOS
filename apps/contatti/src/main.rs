@@ -1,7 +1,7 @@
 //! Contatti isolati (ring 3 / EL0) col cuore `haiku-contatti` (come GNOME Contatti), lo stesso
 //! della scrivania (`desk/src/apps/contacts.rs`), sopra la rubrica del telefono (`haiku-phonecore`):
-//! disegno a comandi, ☰ e verbi dichiarati, rubrica in `rubrica.vcf` e ordine in `ordine` nella
-//! cartella dell'app (`Call::File`); un `.vcf` dato dall'utente (Apri con, `K_OPEN`) si importa,
+//! disegno a comandi, ☰ e verbi dichiarati, rubrica di sistema (`File` op 42-43) e ordine in `ordine`
+//! nella cartella dell'app; un `.vcf` dato dall'utente (Apri con, `K_OPEN`) si importa,
 //! «Esporta» crea Contatti.vcf in Documenti. Oggi da `Call::Time` (anni e compleanni).
 #![no_std]
 #![no_main]
@@ -71,6 +71,34 @@ fn save(out: &mut Out, h: u8, name: &[u8], s: &str) -> bool {
     true
 }
 
+/// La rubrica di sistema (op 42), la legge anche Telefono; `None` se il sistema non risponde.
+fn rubrica(out: &mut Out) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    loop {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(42, 0, b"", v.len() as u32, &[], &mut out.reply);
+        let n = d.file_wait(&mut out.reply)?;
+        v.extend_from_slice(&out.cmds[..n]);
+        if n < 4096 {
+            return Some(v);
+        }
+    }
+}
+
+/// La riscrive (op 43): a pezzi, e il pezzo vuoto chiude.
+fn keep(out: &mut Out, s: &str) -> bool {
+    let mut off = 0;
+    for part in s.as_bytes().chunks(4000).chain(Some(&b""[..])) {
+        let mut d = Cmds { b: &mut out.cmds, n: 0 };
+        d.req(43, 0, b"", off, part, &mut out.reply);
+        if d.file_wait(&mut out.reply).is_none() {
+            return false;
+        }
+        off += part.len() as u32;
+    }
+    true
+}
+
 /// Contatti.vcf nuovo in Documenti (col nome libero più vicino), poi la rubrica dentro.
 fn export(out: &mut Out, s: &str) -> bool {
     let mut d = Cmds { b: &mut out.cmds, n: 0 };
@@ -89,7 +117,15 @@ extern "C" fn vai() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let mut c = Rubrica::new();
-    if let Ok(s) = core::str::from_utf8(&load(out, 0, FILE)) {
+    // Fino a ieri la rubrica stava nella cartella dell'app: se quella di sistema è vuota, ci passa.
+    let mut s = rubrica(out).unwrap_or_default();
+    if s.is_empty() {
+        s = load(out, 0, FILE);
+        if !s.is_empty() && keep(out, core::str::from_utf8(&s).unwrap_or("")) {
+            save(out, 0, FILE, "");
+        }
+    }
+    if let Ok(s) = core::str::from_utf8(&s) {
         c.load(s);
     }
     c.surname = load(out, 0, ORDER) == b"cognome";
@@ -115,12 +151,12 @@ extern "C" fn vai() -> ! {
         if k & 0xFF00_0000 == K_OPEN {
             if let Ok(s) = core::str::from_utf8(&load(out, k as u8, b"")) {
                 c.import(s);
-                save(out, 0, FILE, &c.save());
+                keep(out, &c.save());
             }
         } else if k & 0xF000_0000 != K_FILE {
             let order = c.surname;
-            if c.key(k) == Some(true) {
-                save(out, 0, FILE, &c.save());
+            if c.key(k) == Some(true) && !keep(out, &c.save()) {
+                c.note = "Non salvato: la rubrica non risponde".into();
             }
             if c.surname != order {
                 save(out, 0, ORDER, if c.surname { "cognome" } else { "nome" });

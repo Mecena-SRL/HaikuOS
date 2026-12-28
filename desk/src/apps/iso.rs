@@ -688,6 +688,16 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if matches!(op, 42 | 43) {
+            // Rubrica di sistema (docs/contatti.md): 42 la legge (`off`), col permesso dato dalla persona;
+            // 43 la riscrive a pezzi, e il pezzo vuoto chiude: solo Contatti.
+            let mia = self.info().kind == AppKind::Contacts;
+            if op == 42 {
+                return (mia || self.permessi().0 & haiku_caps::Caps::CONTACTS.bits() != 0).then(|| crate::rubrica_dati::read(off as usize, 4096));
+            }
+            let pezzo = d.get(1 + *d.first()? as usize..)?;
+            return (mia && crate::rubrica_dati::write(off as usize, pezzo)).then(alloc::vec::Vec::new);
+        }
         if matches!(op, 40 | 41) {
             // Account di rete (docs/posta.md): solo le app che li usano, col permesso di rete.
             if !matches!(self.info().kind, AppKind::Mail | AppKind::Calendar | AppKind::Contacts) || self.permessi().0 & haiku_caps::Caps::NET.bits() == 0 {
