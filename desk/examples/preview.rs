@@ -1055,6 +1055,18 @@ fn main() {
         go(&mut d, 2, 3);
         for _ in 0..3 { d.key(Key::Down, shift); }
         d.key(Key::Char('d'), ctrl);
+        // Formati dalla barra: intestazione e totale in grassetto con un fondo, i soldi in euro, un secondo foglio.
+        go(&mut d, 1, 0);
+        for _ in 0..3 { d.key(Key::Right, shift); }
+        d.key(Key::Char('b'), ctrl);
+        d.menu_action(1270);
+        d.key(Key::PgDn, Mods { alt: true, ..Mods::NONE });
+        d.key(Key::PgUp, Mods { alt: true, ..Mods::NONE });
+        for col in [1, 3] {
+            go(&mut d, 2, col);
+            for _ in 0..4 { d.key(Key::Down, shift); }
+            d.menu_action(1237);
+        }
         // I costi scelti: nella riga in fondo somma, media e conteggio.
         go(&mut d, 2, 1);
         for _ in 0..3 { d.key(Key::Down, shift); }

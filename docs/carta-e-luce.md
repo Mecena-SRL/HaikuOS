@@ -151,7 +151,7 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 
 Schermate: `design/screens/identity/file-*.png` (`file-dolphin*.png` per Dolphin). Il passaggio del mouse ridisegna solo la finestra (`Desk::tick`). Restano anche i tasti del Finder (Ctrl+Maiusc+D/H/O/A/G).
 
-**Tasti di ogni giorno** (28/12/2026, come Dolphin, Esplora file e Finder): F2 sceglie il nome senza estensione; Inizio, Fine, Pag↑ e Pag↓; Maiusc allarga e restringe l'intervallo; scrivendo si salta al nome che si vede; Maiusc+Canc, o Canc nel Cestino, elimina per sempre dopo il biglietto «Elimina». Se copiando o spostando un nome c'è già, si tengono entrambi («nome 2») e il biglietto offre «Sostituisci»: il vecchio va nel Cestino (Ctrl+Z due volte rimette tutto). Niente domande che fermano.
+**Tasti di ogni giorno** (28/12/2026, come Dolphin, Esplora file e Finder): F2 sceglie il nome senza estensione; Inizio, Fine, Pag↑ e Pag↓; Maiusc allarga e restringe l'intervallo; scrivendo si salta al nome che si vede; Maiusc+Canc, o Canc nel Cestino, elimina per sempre dopo il biglietto «Elimina». Se copiando o spostando un nome c'è già, si tengono entrambi («nome 2») e il biglietto offre «Sostituisci»: il vecchio va nel Cestino (Ctrl+Z due volte rimette tutto). Niente domande che fermano. La ricerca nei testi si fa una volta per parola (e di nuovo solo se i file cambiano); la Vista ha «Ordine inverso» per ogni ordinamento.
 
 ### Testo come Kate (KDE)
 
@@ -319,7 +319,7 @@ Codice: `desk/src/apps/settings.rs` (`PANES`, `ATMOSFERE`, tabella `voci!` → `
 | Salvare | Copie XLSX o CSV coi pulsanti | Salvataggio continuo in `.xlsx` nei Documenti come Testo e Documenti; un `.csv` resta `.csv` finché non ha commenti, che un CSV non tiene (allora nasce «Nome.xlsx» accanto); un file d'altri resta com'era: nasce «Nome 2.xlsx»; Ctrl+S sigilla; ☰ «Esporta come» l'altro formato |
 | Intestazione | Pulsanti XLSX e CSV | Verbi Somma, Ordina, Cerca; ☰ Archivio, Modifica, Dati |
 
-Codice: `desk/src/apps/griglia.rs` (motore `office/src/sheet.rs`, ora con `$`). Le voci del menu stanno da 1200 a 1217: il sistema tiene per sé 1-52 e 900-999 (prima «XLSX» era la voce 1 e apriva Informazioni). Corretti per tutte le app: i tavoli si salvano anche a scrivania ferma e prima di spegnere (al riavvio tornava un foglio vuoto in più) e un documento già aperto torna davanti invece di aprirsi due volte, come in LibreOffice e Kate. Limiti: 64 righe × 26 colonne, celle fino a 24 caratteri, niente formati, grafici o più fogli. PSP simulata: giro 978/758 e 578 ms, uguali. Schermate: `design/screens/identity/calc*.png`. Prossima: Scena come Impress.
+Dal 28/12/2026 il foglio sta in `apps/grigliacore` e la vista in `desk/src/apps/griglia.rs`: un milione di righe e 16 mila colonne, più fogli (linguette in basso, «+», doppio clic rinomina, Alt+PagSu/PagGiù), formati (grassetto, corsivo, sottolineato, allineamento, euro, percentuale, decimali, date, colori, bordi) dalla barra strumenti che sale nel titolo, righe e colonne da inserire, togliere, bloccare e allargare (i numeri che non stanno allargano la colonna, come Excel), Ctrl+H per sostituire, file `.xlsx`, `.ods` e `.csv`. Schede: menu Archivio, Modifica, Formato, Foglio, Dati; voci da 1200. Mancano ancora i grafici.
 
 ### Scena come Impress (LibreOffice)
 
