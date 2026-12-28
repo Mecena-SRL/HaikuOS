@@ -624,6 +624,7 @@ dependencies = [
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
+ "haiku-grafici",
  "haiku-griglia",
  "haiku-gui",
  "haiku-md",
@@ -726,9 +727,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-grafici"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "haiku-griglia"
 version = "0.1.0"
 dependencies = [
+ "haiku-grafici",
  "haiku-office",
  "libm",
 ]

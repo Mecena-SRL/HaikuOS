@@ -266,6 +266,19 @@ impl Documents {
         cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
     }
 
+    /// Il PDF nella cartella Documenti, uguale alla pagina.
+    fn pdf(&mut self, cx: &mut Ctx) {
+        let data = self.c.pdf(crate::text::per_pdf());
+        let n = cx.fs.free_name(cx.fs.docs, &format!("{}.pdf", self.base(cx.fs)));
+        if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+            Self::fail(cx, "Impossibile scrivere il file esportato su disco.");
+            return;
+        }
+        let (docs, size) = (cx.fs.docs, data.len() as u64);
+        cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+        cx.reqs.push(Req::Eco(format!("{n}: {}", crate::lang::tr("salvato in Documenti"))));
+    }
+
     /// Un messaggio al cuore: vero se lo usa.
     fn send(&mut self, k: u32) -> bool {
         let r = self.c.key(k);
@@ -476,6 +489,7 @@ impl App for Documents {
             "Archivio",
             vec![
                 MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus),
+                MenuItem::new("Esporta come PDF", "", 810),
                 MenuItem::new("Esporta come Word (.docx)", "", 808),
                 MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
             ],
@@ -487,6 +501,7 @@ impl App for Documents {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Documents)),
             808 | 809 => self.export(cx, id == 809),
+            810 => self.pdf(cx),
             _ => {
                 if let Some(id) = id.checked_sub(iso::APP_IDS) {
                     let f = self.d.fuoco();
