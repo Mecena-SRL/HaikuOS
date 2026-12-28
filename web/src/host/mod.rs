@@ -51,7 +51,7 @@ pub mod webauthn;
 pub mod window;
 
 use crate::css::selector::{MatchState, Places, Selector};
-use crate::dom::{Document, NodeData, NodeId};
+use crate::dom::{Document, NodeData, NodeId, Steps};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
 use crate::js::*;
@@ -350,7 +350,8 @@ impl Host {
         if self.mark_of(n) & (LIVE | KEEP) != 0 {
             return;
         }
-        for k in self.doc.descendants(n) {
+        let mut w = Steps::new(n);
+        while let Some(k) = w.next(&self.doc) {
             self.set_mark(k, KEEP, true);
             st.extend(self.wraps.get(k).copied().flatten());
             if let Some(c) = self.doc.element(k).and_then(|e| e.template_contents) {

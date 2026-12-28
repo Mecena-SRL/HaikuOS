@@ -358,7 +358,7 @@ struct Painter<'l, 'a> {
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let doc = l.i.doc;
     let mut order = alloc::vec![0; doc.nodes.len()];
-    for (i, n) in doc.descendants(Document::ROOT).into_iter().enumerate() {
+    for (i, n) in doc.descendants(Document::ROOT).enumerate() {
         order[n] = i as u32;
     }
     // Lo sfondo di `<html>`, o di `<body>` se manca, copre tutta la tela (CSS 2.1 §14.2).

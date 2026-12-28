@@ -559,6 +559,9 @@ pub type Places = [OnceCell<Vec<Sib>>; 2];
 
 /// Posizioni di tutto il documento, in una passata sola.
 fn sibling_index(doc: &Document) -> Vec<Sib> {
+    if !doc.fits(doc.nodes.len() * 12) {
+        return Vec::new();
+    }
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
     for nd in doc.nodes.iter() {
         let (mut i, mut prev) = (0, 0);
@@ -574,6 +577,9 @@ fn sibling_index(doc: &Document) -> Vec<Sib> {
 }
 /// Lo stesso, contando solo i fratelli con lo stesso nome.
 fn kind_index(doc: &Document) -> Vec<Sib> {
+    if !doc.fits(doc.nodes.len() * 12) {
+        return Vec::new();
+    }
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
     for nd in doc.nodes.iter() {
         let els = || nd.children.iter().filter_map(|k| Some((*k, doc.element(*k).map(|e| (&*e.name, e.ns as u8))?)));

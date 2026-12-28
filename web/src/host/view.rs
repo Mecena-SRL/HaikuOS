@@ -95,7 +95,7 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(Nod
         looks.extend(st.styles[n].clone().filter(|_| kind < 2).map(|s| ((up, kind == 1), s)));
         // la lettera può stare in una casella aggiunta
         let up = own.get(&up).map_or(up, |o| o.0);
-        own.extend(doc.descendants(n).into_iter().map(|k| (k, (up, kind))));
+        own.extend(doc.descendants(n).map(|k| (k, (up, kind))));
         doc.detach(n);
     }
     if own.is_empty() {

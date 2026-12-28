@@ -1593,7 +1593,7 @@ impl<'a> Layout<'a> {
     }
 
     pub fn options(&self, n: NodeId) -> Vec<NodeId> {
-        self.i.doc.descendants(n).into_iter().filter(|&k| self.i.doc.element(k).is_some_and(|o| o.name == "option")).collect()
+        self.i.doc.descendants(n).filter(|&k| self.i.doc.element(k).is_some_and(|o| o.name == "option")).collect()
     }
 }
 

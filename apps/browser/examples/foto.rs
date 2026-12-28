@@ -140,7 +140,7 @@ fn main() {
         if std::env::var("SALVA").is_ok() {
             let it = b.page_mut().unwrap();
             let mut boxes = String::new();
-            for n in it.host.doc.descendants(0) {
+            for n in it.host.doc.descendants(0).collect::<Vec<_>>() {
                 let r = it.rect(n);
                 let Some(e) = it.host.doc.element(n) else { continue };
                 boxes += &format!("{}#{}.{} {} {} {} {}\n", e.name, e.id().unwrap_or(""), e.attr("class").unwrap_or("").replace(char::is_whitespace, "."), r[0], r[1], r[2], r[3]);

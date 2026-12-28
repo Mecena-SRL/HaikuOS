@@ -868,19 +868,20 @@ impl StyleEngine {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
         let mut old = moves.as_deref_mut().map_or(BTreeMap::new(), |m| core::mem::take(&mut m.side));
-        if st.short || !counting && self.kinds == [false; PSEUDO.len()] {
+        let (lim, idle) = (self.limit.part(3), !counting && self.kinds == [false; PSEUDO.len()]);
+        st.short |= !idle && !lim.room(doc.nodes.len() * 40);
+        if st.short || idle {
             if let Some(m) = moves {
                 m.settle(true);
             }
             return;
         }
-        let lim = self.limit.part(3);
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
         let places = Places::default();
         let mut cache = core::mem::take(&mut self.cache);
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
         // Prima si trovano le regole (documento fermo), poi si aggiungono i nodi.
-        let nodes = doc.descendants(Document::ROOT);
+        let nodes: Vec<NodeId> = doc.descendants(Document::ROOT).collect();
         let mut found: Vec<(NodeId, usize, Rc<ComputedStyle>)> = Vec::new();
         let mut letters: Vec<(NodeId, Vec<u32>)> = Vec::new();
         {

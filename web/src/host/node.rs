@@ -4,7 +4,7 @@ use super::lists::{List, Pick};
 use super::*;
 use crate::css::selector::{parse_selectors, Matcher};
 use crate::css::syntax::weight;
-use crate::dom::{Element, Namespace};
+use crate::dom::{Element, Namespace, Steps};
 use crate::html::tokenizer::Attribute;
 use crate::mem::EACH;
 use crate::url::Url;
@@ -443,7 +443,8 @@ impl Interp {
     /// Un albero entra nel documento: segni, nomi, avvisi. Torna gli script da far partire.
     pub fn join(&mut self, root: NodeId) -> Vec<NodeId> {
         let mut run = Vec::new();
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             self.host.set_mark(n, LIVE, true);
             self.host.index_all(n, true);
             let Some(e) = self.host.doc.element(n) else { continue };
@@ -474,7 +475,8 @@ impl Interp {
         }
     }
     fn leave(&mut self, root: NodeId) {
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             self.pause_media(n);
             self.host.index_all(n, false);
             self.host.set_mark(n, LIVE, false);
@@ -1166,7 +1168,8 @@ impl Interp {
         if self.host.custom.is_empty() {
             return;
         }
-        for n in self.host.doc.descendants(root) {
+        let mut w = Steps::new(root);
+        while let Some(n) = w.next(&self.host.doc) {
             if self.host.doc.element(n).is_some_and(|e| self.host.own_name(e).is_some()) {
                 self.host.todo.push(React::Make(n));
             }
@@ -1670,7 +1673,7 @@ pub static SVG_ROOT: &[Def] = &[
     def!(fun el "getElementById" 1 |it, n, a| {
         let id = it.arg_str(a, 0)?;
         let d = &it.host.doc;
-        let k = d.descendants(n).into_iter().find(|k| *k != n && d.element(*k).is_some_and(|e| e.id() == Some(id.as_str())));
+        let k = d.descendants(n).find(|k| *k != n && d.element(*k).is_some_and(|e| e.id() == Some(id.as_str())));
         it.node_val(k)
     }),
 ];
@@ -1727,13 +1730,8 @@ pub static DOCUMENT: &[Def] = &[
     def!(get node "title" |it, n| { let k = it.host.doc.walk(n).find(|k| it.host.is_html(*k, "title")); k.map_or(String::new(), |k| it.host.text(k).split_ascii_whitespace().collect::<Vec<_>>().join(" ")) }),
     def!(set node "title" |it, n, v| {
         let s = it.to_str(v)?;
-        let k = match it.host.doc.walk(n).find(|k| it.host.is_html(*k, "title")) {
-            Some(k) => Some(k),
-            None => match it.host.doc.walk(n).find(|k| it.host.is_html(*k, "head")) {
-                Some(h) => { let k = it.new_el("title", Namespace::Html); it.attach(h, &[k], None); Some(k) }
-                None => None,
-            },
-        };
+        let [title, head] = ["title", "head"].map(|t| it.host.doc.walk(n).find(|k| it.host.is_html(*k, t)));
+        let k = title.or_else(|| head.map(|h| { let k = it.new_el("title", Namespace::Html); it.attach(h, &[k], None); k }));
         if let Some(k) = k {
             it.set_text(k, s.as_str())
         }

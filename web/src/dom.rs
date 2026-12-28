@@ -306,40 +306,33 @@ impl Document {
         }
     }
 
-    /// Nodi in ordine di documento a partire da `root` (incluso).
-    pub fn descendants(&self, root: NodeId) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        let mut stack = alloc::vec![root];
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            for &c in self.nodes[n].children.iter().rev() {
-                stack.push(c);
-            }
-        }
-        self.toil(out.len());
-        out
+    /// Nodi in ordine di documento a partire da `root` (incluso), fino in fondo.
+    pub fn descendants(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut w = Steps::new(root);
+        core::iter::from_fn(move || w.next(self))
     }
 
-    /// Come `descendants`, senza `root` e senza farne prima l'elenco.
-    pub fn walk(&self, root: NodeId) -> Walk<'_> {
-        Walk(self, alloc::vec![self.nodes[root].children.iter()])
+    /// Come `descendants`, senza `root` e finché ci sono passi da spendere.
+    pub fn walk(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut w = Steps(None, alloc::vec![(root, 0)]);
+        core::iter::from_fn(move || w.next(self).filter(|_| self.fuel.get() > -TIRED))
     }
 
     /// Primo elemento HTML con questo nome, in ordine di documento.
     pub fn find(&self, name: &str) -> Option<NodeId> {
-        self.descendants(Self::ROOT).into_iter().find(|&n| self.element(n).map_or(false, |e| e.is_html(name)))
+        self.descendants(Self::ROOT).find(|&n| self.element(n).map_or(false, |e| e.is_html(name)))
     }
 
     pub fn find_all_in(&self, root: NodeId, name: &str) -> Vec<NodeId> {
-        self.descendants(root).into_iter().filter(|&n| self.element(n).is_some_and(|e| e.name == name)).collect()
+        self.descendants(root).filter(|&n| self.element(n).is_some_and(|e| e.name == name)).collect()
     }
 
     pub fn find_all(&self, name: &str) -> Vec<NodeId> {
-        self.descendants(Self::ROOT).into_iter().filter(|&n| self.element(n).map_or(false, |e| e.is_html(name))).collect()
+        self.descendants(Self::ROOT).filter(|&n| self.element(n).map_or(false, |e| e.is_html(name))).collect()
     }
 
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
-        self.descendants(Self::ROOT).into_iter().find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
+        self.descendants(Self::ROOT).find(|&n| self.element(n).and_then(|e| e.id()) == Some(id))
     }
 
     /// Testo concatenato dei discendenti (come `textContent`).
@@ -459,25 +452,27 @@ impl Document {
     }
 }
 
-/// I discendenti di un nodo in ordine di documento, finché chi li chiede ha passi da spendere.
-pub struct Walk<'a>(&'a Document, Vec<core::slice::Iter<'a, NodeId>>);
+/// Un cammino in ordine di documento: il nodo da dare e, per ogni livello, chi contiene e quale figlio tocca.
+/// Non tiene fermo il documento: chi cammina può cambiare i nodi, non i loro figli.
+pub struct Steps(Option<NodeId>, Vec<(NodeId, usize)>);
 
-impl Iterator for Walk<'_> {
-    type Item = NodeId;
-    fn next(&mut self) -> Option<NodeId> {
-        loop {
-            match self.1.last_mut()?.next() {
-                Some(_) if !self.0.toil(1) => return None,
-                Some(&n) => {
-                    if !self.0.nodes[n].children.is_empty() {
-                        self.1.push(self.0.nodes[n].children.iter());
-                    }
-                    return Some(n);
-                }
-                None => {
-                    self.1.pop();
-                }
+impl Steps {
+    pub fn new(root: NodeId) -> Steps {
+        Steps(Some(root), Vec::new())
+    }
+    pub fn next(&mut self, doc: &Document) -> Option<NodeId> {
+        let n = self.0.take().or_else(|| loop {
+            let (up, i) = self.1.last_mut()?;
+            if let Some(&n) = doc.nodes[*up].children.get(*i) {
+                *i += 1;
+                break Some(n);
             }
+            self.1.pop();
+        })?;
+        if !doc.nodes[n].children.is_empty() {
+            self.1.push((n, 0));
         }
+        doc.toil(1);
+        Some(n)
     }
 }
