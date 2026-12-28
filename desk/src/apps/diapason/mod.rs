@@ -1169,7 +1169,7 @@ impl App for Diapason {
             ("Vista", vec![
                 MenuItem::new("Tutto il brano", "Z", ADATTA), MenuItem::new("Ingrandisci", "+", PIU), MenuItem::new("Riduci", "-", MENO), MenuItem::sep(),
                 MenuItem::new(if self.passi_su() { "Passi" } else { "Note" }, "N", NOTE).on(self.sotto() == Some(0)), MenuItem::new("Accordi", "A", armonia::ACCORDI).on(self.con_accordi()), MenuItem::new("Musicisti", "P", musica::MUSICISTI).on(self.con_musica()), MenuItem::new("Suono", "U", strumento::SUONI).on(self.con_strumento()), MenuItem::new("Aspetto", "Ctrl+Alt+I", LATO).enabled(!self.facile).on(self.lato && !self.facile), MenuItem::sep(),
-                MenuItem::new("Crea", "X", CREA).on(self.momento == 0), MenuItem::new("Registra a finestra intera", "", canta::CANTA).on(self.canta_su()), MenuItem::new("Mixa", "X", MIXA).on(self.momento == 1), MenuItem::sep(),
+                MenuItem::new("Crea", "X", CREA).on(self.momento == 0), MenuItem::new("Registra a finestra intera", "", canta::CANTA).on(self.canta_su()), MenuItem::new("Mixa", "X", MIXA).on(self.momento == 1), MenuItem::new("Brano finito", "", finito::VISTE + 1).on(self.in_finito()), MenuItem::new("Consegna", "", finito::VISTE + 2).on(self.in_consegna()), MenuItem::sep(),
                 MenuItem::new("Semplice", "", facile::FACILE).on(self.facile), MenuItem::new("Avanzata", "", facile::AVANZATA).on(!self.facile),
             ]),
         ]
@@ -1273,6 +1273,11 @@ impl App for Diapason {
             INCOLLA => self.incolla(),
             testo::CAMBIA..=testo::VIA_TESTO => self.menu_verso(id),
             consegna::CONDIVIDI => self.condividi(),
+            id if (1..=2).contains(&id.wrapping_sub(finito::VISTE)) => {
+                self.menu(cx, facile::AVANZATA);
+                self.menu(cx, MIXA);
+                self.giu_consegna(cx, consegna::Cosa::Vista((id - finito::VISTE) as u8), Rect::default());
+            }
             tavola::PRONTE..=tavola::FINE => self.menu_tavola(id),
             finito::CARATTERE..=finito::FINE => self.menu_finito(id),
             DOPPIA if !self.scelti.is_empty() => {

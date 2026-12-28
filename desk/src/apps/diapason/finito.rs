@@ -14,6 +14,8 @@ use suite::diapason::{carattere::CARATTERI, plugin::Slot, Song};
 pub(super) const CARATTERE: u16 = super::tavola::FINE + 1;
 const MODO: u16 = CARATTERE + 4;
 pub(super) const FINE: u16 = MODO + 2;
+/// Le viste dal menu: il brano finito, la consegna.
+pub(super) const VISTE: u16 = FINE;
 
 /// In quante altezze si misura il tono, da 20 Hz a 20 kHz.
 pub(super) const BANDE: usize = 72;
@@ -607,9 +609,9 @@ mod tests {
         let id = d.open(AppKind::Diapason, None);
         d.app_of(id).unwrap().modello(1, 0);
         d.settle();
-        d.menu_action(super::super::MIXA);
+        d.menu_action(VISTE + 1);
         let s = io(&mut d, id);
-        s.con.vista = 1;
+        assert!(s.in_finito());
         let corto = 4 * s.song.bar();
         s.song.tracks.iter_mut().for_each(|t| t.regions.retain(|r| r.at < corto));
         s.song.tracks.iter_mut().flat_map(|t| &mut t.regions).for_each(|r| r.len = r.len.min(corto - r.at));
