@@ -761,3 +761,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 2026-12-28 Trackpad: inerzia (`Pad::tick`), `DI_LATO` → Maiusc+rotella → `App::wheel_x` (Griglia, finestre Windows), accelerazione.
 - 28/12: `apps/dos`: tasti nel buffer del BIOS (40:1E), INT 15h/4Fh, sequenze ANSI; `examples/gira.rs` fa girare un programma vero.
 - 28/12: chiave `site` nel manifesto dei pacchetti (`pkg/src/manifest.rs`, `App.site` in `desk/src/pacchetti.rs`): un sito come app.
+- Siti come app: `desk/src/sito.rs` (manifest web → `.hpk` con `site`), `pkg/src/lib.rs` (`Package::sito`), `desk/src/apps/web.rs` (`Web::sito`), `web/src/storage.rs` (`Storage::dentro`), `desk/src/apps/installer.rs`, `x86/kernel/src/kfs.rs` (`Op::Dati`), `docs/package-format.md`.
