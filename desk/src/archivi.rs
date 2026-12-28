@@ -2,6 +2,7 @@
 //! con DEFLATE (`prisma`) e nomi in UTF-8 e si leggono con `haiku_office::zip`: li apre qualunque sistema.
 //! Le foto entrano coi loro byte (JPEG o PNG). Ciò che qui non ha byte veri (foto, musica e filmati
 //! generati, gli esempi) porta anche la ricetta nel campo extra «HK»: in HaikuOS torna identico.
+use alloc::borrow::Cow;
 use crate::app::estensione;
 use crate::fs::{date_of, mins_of, Fs, Id, Kind, Sort};
 use alloc::rc::Rc;
@@ -25,12 +26,12 @@ pub fn zip(fs: &Fs, f: Id) -> bool {
     fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Office(_)) && estensione(&n.name) == "zip")
 }
 
-/// I byte di un file, comunque il sistema lo tenga.
-pub(crate) fn byte_di(fs: &Fs, f: Id) -> Vec<u8> {
+/// I byte di un file, comunque il sistema lo tenga, senza copiarli quando ci sono già.
+pub(crate) fn byte_cow(fs: &Fs, f: Id) -> Cow<'_, [u8]> {
     let n = fs.node(f);
     match &n.kind {
-        Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
-        Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
+        Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Cow::Borrowed(t.as_bytes()),
+        Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default(),
         Kind::Image { .. } => {
             let fmt = match estensione(&n.name).as_str() {
                 "png" => Format::Png,
@@ -38,10 +39,14 @@ pub(crate) fn byte_di(fs: &Fs, f: Id) -> Vec<u8> {
                 "bmp" => Format::Bmp,
                 _ => Format::Jpeg,
             };
-            crate::importa::file_of(fs, f, fmt).unwrap_or_default()
+            Cow::Owned(crate::importa::file_of(fs, f, fmt).unwrap_or_default())
         }
-        _ => Vec::new(),
+        _ => Cow::Borrowed(&[]),
     }
+}
+
+pub(crate) fn byte_di(fs: &Fs, f: Id) -> Vec<u8> {
+    byte_cow(fs, f).into_owned()
 }
 
 /// Comprime `items` (della stessa cartella) in «Nome.zip» accanto a loro, o «Archivio.zip» se sono più d'uno.

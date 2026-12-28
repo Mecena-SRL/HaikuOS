@@ -468,6 +468,7 @@ impl App {
             let Some(n) = chiedi(out, 19, self.mano, &voluta, 0, &[]) else { return };
             String::from_utf8_lossy(&out.cmds[..n]).into_owned()
         };
+        let solo = cima(&lista[0].1);
         let (mut fatti, quanti) = (0, lista.len());
         for (k, (i, path, cartella, mtime, cifrata)) in lista.into_iter().enumerate() {
             let path = if nuova.is_empty() {
@@ -492,12 +493,18 @@ impl App {
                 disegna(out, self);
             }
         }
-        let nome = if nuova.is_empty() { cima(&pre[self.dove.len().min(pre.len())..]) } else { nuova };
+        let nome = if nuova.is_empty() { solo } else { nuova };
         self.avviso = if fatti == quanti { format!("Estratto {}: {nome}", if self.lontano { "in Download" } else { "accanto all'archivio" }) } else { format!("Estratti {fatti} di {quanti}.") };
     }
 
     /// Fa l'archivio nuovo accanto ai file scelti.
     fn comprimi(&mut self, out: &mut Out) {
+        // La misura vera: di alcuni file il sistema compone i byte solo quando li si legge.
+        for c in self.cose.iter_mut().filter(|c| !c.cartella) {
+            if intervallo(out, c.h, 0, 0, 0) == Some(9) {
+                c.size = u64::from_le_bytes(out.cmds[..8].try_into().unwrap_or_default()).min(u32::MAX as u64) as u32;
+            }
+        }
         let tot: u64 = self.cose.iter().map(|c| c.size as u64).sum();
         if self.formato == 2 && tot > MAX_IN as u64 {
             self.avviso = String::from("Per un 7z è troppo (al massimo 12 MB): scegli Origami o ZIP.");

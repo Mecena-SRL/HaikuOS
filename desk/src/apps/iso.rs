@@ -489,7 +489,7 @@ impl Iso {
                 let at = u64::from_le_bytes(a[..8].try_into().ok()?);
                 let cap = u32::from_le_bytes(a[8..].try_into().ok()?) as usize;
                 let lontano = cx.fs.a_pezzi(f);
-                let intero = if lontano { None } else { Some(crate::pacchetti::byte(cx.fs, f)?) };
+                let intero = if lontano { None } else { Some(crate::archivi::byte_cow(cx.fs, f)) };
                 let lungo = intero.as_ref().map_or(cx.fs.node(f).size, |b| b.len() as u64);
                 if cap == 0 {
                     let mut r = lungo.to_le_bytes().to_vec();
