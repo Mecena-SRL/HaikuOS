@@ -583,6 +583,8 @@ dependencies = [
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
+ "haiku-account",
+ "haiku-dav",
  "haiku-orologio",
  "haiku-testo",
 ]
@@ -622,6 +624,10 @@ dependencies = [
  "haiku-sistema",
  "hdraw",
 ]
+
+[[package]]
+name = "haiku-dav"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-debpkg"

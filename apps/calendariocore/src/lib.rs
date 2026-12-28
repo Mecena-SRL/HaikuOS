@@ -9,13 +9,17 @@
 #![no_std]
 extern crate alloc;
 
+mod conto;
 mod draw;
 mod ics;
 mod modifica;
 mod rrule;
+mod sync;
 mod zone;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_sync;
 
 use alloc::format;
 use alloc::string::String;
@@ -23,6 +27,9 @@ use alloc::vec::Vec;
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use modifica::{Edit, F};
 pub use zone::Zone;
+pub use conto::Form;
+pub use haiku_dav::Filo;
+pub use sync::{Rete, Sync};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mese", "Settimana", "Giorno", "Agenda"];
@@ -186,6 +193,7 @@ enum Hit {
     /// Casella del mese (anche l'intestazione dei giorni nelle viste a ore), giorno del mese a lato.
     Day(i32),
     Mini(i32),
+    Connect,
     /// Colonna di un giorno nelle viste a ore: l'ora dal punto.
     Col(i32),
     Ev(usize, i32),
@@ -198,6 +206,7 @@ enum Hit {
     Done,
     Delete,
     Check(usize),
+    Input(usize),
     Find,
     Nothing,
 }
@@ -214,6 +223,8 @@ pub struct Cal {
     pub zones: Vec<Zone>,
     /// I miei indirizzi (per gli inviti) e le risorse tolte qui ma non ancora sul server: (calendario, href, etag).
     pub me: Vec<String>,
+    pub sync: Sync,
+    pub form: Option<Form>,
     pub gone: Vec<(String, String, String)>,
     pub row: usize,
     /// Oggi e adesso (minuti), dalla scrivania o dal kernel.
@@ -265,6 +276,8 @@ impl Cal {
             books: CALS.iter().map(|n| Book { name: (*n).into(), ..Book::default() }).collect(),
             zones: Vec::new(),
             me: Vec::new(),
+            sync: Sync::default(),
+            form: None,
             gone: Vec::new(),
             m: Metrics::default(),
             posti: Posti::lato(760),
@@ -601,6 +614,8 @@ impl Cal {
             Hit::Go(k) => self.go(k),
             Hit::Cal(c) => self.toggle_book(c as usize),
             Hit::Check(i) => self.check(i),
+            Hit::Connect => (self.form, self.ed, self.finding) = (Some(Form::default()), None, false),
+            Hit::Input(k) => self.form.iter_mut().for_each(|f| f.at = k),
             Hit::Field(k) => {
                 if let Some(ed) = &mut self.ed {
                     ed.at = k;
@@ -662,6 +677,9 @@ impl Cal {
         let (ctrl, alt, shift) = (k & K_CTRL != 0, k & K_ALT != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_ALT | K_SHIFT);
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
+        if self.form.is_some() {
+            return self.form_key(b, ch, ctrl, shift);
+        }
         if self.ed.is_some() {
             return self.edit_key(b, ch, ctrl, shift);
         }
@@ -712,8 +730,12 @@ impl Cal {
             16 => self.go(1),
             17 => self.start_find(),
             20..=29 => self.toggle_book(id as usize - 20),
+            30 if self.form.is_some() => self.form_save(),
             30 => self.done(),
-            31 => self.ed = None,
+            31 => (self.ed, self.form) = (None, None),
+            40 => (self.form, self.ed, self.finding) = (Some(Form::default()), None, false),
+            41 => (self.sync.wanted, self.sync.new_account) = (true, Some(Default::default())),
+            50..=59 => self.disconnect(id as usize - 50),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))
@@ -723,6 +745,9 @@ impl Cal {
     pub fn status(&self) -> String {
         if !self.note.is_empty() {
             return self.note.clone();
+        }
+        if self.sync.state.contains(':') || self.syncing() {
+            return self.sync.state.clone();
         }
         if self.ed.is_some() {
             return "Invio salva, Esc annulla, frecce cambiano i valori".into();

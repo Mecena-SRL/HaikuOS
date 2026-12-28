@@ -735,3 +735,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - prisma: nuovo video/dnx.rs (+dnx_tab.rs) scrive DNxHR LB/SQ/HQ in MOV; Codec::Dnx
 - 28/12: `apps/davcore` (`haiku-dav`, nuova): CalDAV/CardDAV sopra il filo dell'app (scoperta, etag, multiget, PUT/DELETE con If-Match), per Contatti e Calendario; prova `cargo test` contro `tools/dav-prova.py`.
 - prisma: nuovo container/mxf.rs scrive MXF OP1a (DNxHR + PCM 24 bit + timecode)
+- 28/12: Calendario sincronizza CalDAV (`apps/calendariocore/src/sync.rs`, `conto.rs`) sopra `apps/davcore`; `apps/rete.rs` = rete comune delle app isolate (op File 30-34, 40-41); prova `x86/scripts/test-calendario.sh`.

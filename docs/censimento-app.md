@@ -16,7 +16,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Testo (Kate) | Isolata | Sì | più schede e vista divisa da studiare | F |
 | Calcolatrice (GNOME) | Isolata | Sì | appunti, modi Programmatore e Finanza, valute | F |
 | Orologio (GNOME Orologi) | Isolata | Sì | studiata a fondo: vedi [orologio.md](orologio.md) | F |
-| Calendario (Merkuro) | Isolata | Sì | sincronizzazione; vedi [calendario.md](calendario.md) | F |
+| Calendario (Merkuro) | Isolata | Sì | Google e Outlook; vedi [calendario.md](calendario.md) | F |
 | Contatti (GNOME) | Isolata | Sì | foto, CardDAV; vedi [contatti.md](contatti.md) | F |
 | Posta (KMail) | Isolata | Sì | posta vera in rete da verificare | F |
 | Telefono | Isolata | Sì | modem finto: serve quello vero | F |
