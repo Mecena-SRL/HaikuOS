@@ -120,6 +120,21 @@ fn filtri_della_ricerca() {
 }
 
 #[test]
+fn cc_e_ccn() {
+    let mut p = ready();
+    p.key(K_CTRL | 'n' as u32);
+    p.key(K_CTRL | 'b' as u32);
+    "cc@x.it".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(9);
+    "ccn@x.it, ".chars().for_each(|c| _ = p.key(c as u32));
+    p.key(K_CTRL | 13);
+    let s = p.save();
+    p.load(&s);
+    let m = p.msgs.iter().find(|m| m.folder == USCITA).unwrap();
+    assert_eq!((m.to.as_str(), m.cc.as_str(), m.ccn.as_str()), ("", "cc@x.it", "ccn@x.it"));
+}
+
+#[test]
 fn salva_solo_i_testi_recenti() {
     let mut p = ready();
     p.msgs = (0..100u32).map(|k| Msg { t: k, uid: k + 1, pronto: true, body: "x".repeat(10_000), ..Msg::default() }).collect();

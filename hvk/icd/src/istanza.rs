@@ -6,7 +6,7 @@ use crate::lavoro::{Pagine, Processore};
 use crate::memoria::PAGINA;
 use crate::vk::*;
 use crate::{attaccata, butta, catena, di, elenca, elenca_con, nome, nuovo, Ali, CARICATORE};
-use h3d::quadro::Motore;
+use h3d::quadro::{Motore, RIQUADRI};
 use haiku_gpu::hal::{Gpu, Mem, Part, Pipe, Space};
 use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI};
 use std::collections::BTreeMap;
@@ -181,6 +181,8 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.shaderSampledImageArrayDynamicIndexing,
         &mut f.shaderStorageImageArrayDynamicIndexing,
         &mut f.independentBlend,
+        &mut f.geometryShader,
+        &mut f.shaderTessellationAndGeometryPointSize,
         &mut f.sampleRateShading,
         &mut f.fullDrawIndexUint32,
         &mut f.multiDrawIndirect,
@@ -195,6 +197,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
         &mut f.depthBiasClamp,
         &mut f.occlusionQueryPrecise,
         &mut f.fillModeNonSolid,
+        &mut f.multiViewport,
         &mut f.wideLines,
         &mut f.largePoints,
     ] {
@@ -270,9 +273,9 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipEnableFeaturesEXT: depthClipEnable),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT => si!(p, VkPhysicalDeviceDepthClipControlFeaturesEXT: depthClipControl),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT => si!(p, VkPhysicalDeviceProvokingVertexFeaturesEXT: provokingVertexLast transformFeedbackPreservesProvokingVertex),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT => si!(p, VkPhysicalDeviceTransformFeedbackFeaturesEXT: transformFeedback),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT => si!(p, VkPhysicalDeviceTransformFeedbackFeaturesEXT: transformFeedback geometryStreams),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT => {
-                si!(p, VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT: primitivesGeneratedQuery primitivesGeneratedQueryWithRasterizerDiscard)
+                si!(p, VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT: primitivesGeneratedQuery primitivesGeneratedQueryWithRasterizerDiscard primitivesGeneratedQueryWithNonZeroStreams)
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT => si!(p, VkPhysicalDeviceConditionalRenderingFeaturesEXT: conditionalRendering),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT => {
@@ -334,6 +337,11 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxVertexInputAttributeOffset: 2047,
         maxVertexInputBindingStride: 4096,
         maxVertexOutputComponents: 128,
+        maxGeometryShaderInvocations: 32,
+        maxGeometryInputComponents: 128,
+        maxGeometryOutputComponents: 128,
+        maxGeometryOutputVertices: 256,
+        maxGeometryTotalOutputComponents: 1024,
         maxFragmentInputComponents: 128,
         maxFragmentOutputAttachments: 8,
         maxFragmentCombinedOutputResources: molti,
@@ -348,7 +356,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
         maxDrawIndirectCount: !0,
         maxSamplerLodBias: 16.0,
         maxSamplerAnisotropy: 1.0,
-        maxViewports: 1,
+        maxViewports: RIQUADRI as u32,
         maxViewportDimensions: [lato; 2],
         viewportBoundsRange: [-32768.0, 32767.0],
         viewportSubPixelBits: 8,
@@ -466,10 +474,10 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties2(s: VkPhysicalDevice
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
                 let i = pulita::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>(p);
-                (i.maxTransformFeedbackStreams, i.maxTransformFeedbackBuffers) = (1, h3d::programmi::SALVATE as u32);
+                (i.maxTransformFeedbackStreams, i.maxTransformFeedbackBuffers) = (h3d::programmi::SALVATE as u32, h3d::programmi::SALVATE as u32);
                 i.maxTransformFeedbackBufferSize = di::<Scheda>(s as u64).memoria / 2;
                 (i.maxTransformFeedbackStreamDataSize, i.maxTransformFeedbackBufferDataSize, i.maxTransformFeedbackBufferDataStride) = (512, 512, 2048);
-                (i.transformFeedbackQueries, i.transformFeedbackDraw) = (VK_TRUE, VK_TRUE);
+                (i.transformFeedbackQueries, i.transformFeedbackDraw, i.transformFeedbackRasterizationStreamSelect) = (VK_TRUE, VK_TRUE, VK_TRUE);
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES_EXT => {
                 pulita::<VkPhysicalDeviceLineRasterizationPropertiesEXT>(p).lineSubPixelPrecisionBits = 8;

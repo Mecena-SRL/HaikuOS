@@ -83,6 +83,14 @@ int main(void) {
     WSAWaitForMultipleEvents(1, &e, FALSE, 5000, FALSE);
     WSAEnumNetworkEvents(s, e, &v);
     printf("rifiutato %d %d\n", r, v.iErrorCode[FD_CONNECT_BIT]);
+    closesocket(s);
+
+    // Messaggi sciolti (UDP): collegarsi riesce subito anche a chi non aspetta; verso fuori non partono, e si sa.
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    ioctlsocket(s, FIONBIO, &(u_long){1});
+    a.sin_port = htons(443);
+    r = connect(s, (void *)&a, sizeof a), n = send(s, "x", 1, 0);
+    printf("sciolto %d, %d %d\n", r, n, WSAGetLastError());
     freeaddrinfo(ai);
     return WSACleanup();
 }

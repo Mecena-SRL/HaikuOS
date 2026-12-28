@@ -117,7 +117,7 @@ fn rete() {
         (r.out, r.code, r.err)
     };
     let (out, code, err) = go(Some(&Wire::new(port)));
-    let attesa = "0 202\n10.1.2.3:http, 11001, 10.1.2.3\n80 2, 70000 70005, o\n1 1 1 3, eco 0\ncollegato 0, scrive 4, ciaoaddio, chiuso\nrifiutato 10061 10061\n";
+    let attesa = "0 202\n10.1.2.3:http, 11001, 10.1.2.3\n80 2, 70000 70005, o\n1 1 1 3, eco 0\ncollegato 0, scrive 4, ciaoaddio, chiuso\nrifiutato 10061 10061\nsciolto 0, -1 10051\n";
     assert_eq!((out.as_str(), code), (attesa, 0), "{err}");
     assert_eq!(go(None).0, "0 202\nsenza rete: 11002, socket 10013\n");
 }
@@ -228,8 +228,23 @@ fn chiede() {
 #[test]
 fn ufficio() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-ufficio-x86_64.exe")], "", None, |_| {});
-    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42, misura 64 70, 42 0\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
+    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42, misura 64 70, 42 0\nlavori 15\nattese 1 0\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
+}
+
+/// Quello che chiede un browser per scaricare e allegare (`apps/win/sito.c`). Il file lo vuole un processo senza finestre: la domanda
+/// arriva dalla finestra dell'altro, e la risposta torna a lui.
+#[test]
+fn sito() {
+    let mut chiesto = Vec::new();
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-sito-x86_64.exe")], "", None, |s| {
+        let Some((id, _)) = s.screen.pick.take() else { return };
+        chiesto.push((s.screen.windows.iter().position(|w| w.id == id), s.screen.windows.len()));
+        s.screen.picked = vec!["/casa/due è.txt".into()];
+        s.screen.send(id, Event::Picked { n: 1, kind: 0 });
+    });
+    let attesa = "memoria 332211 ff0000 1 0\naltro 0 123\nsposta 0 0 0 0 1 1 1\nmanca 80070002\nscelto 0 C:\\casa\\due è.txt\nfine 7\n";
+    assert_eq!((r.out.as_str(), r.code, chiesto), (attesa, 0, vec![(Some(0), 2)]), "{} {}", r.err, r.missing);
 }
 
 /// Le finestre (`apps/huser`), provate da `apps/win/finestra.c`: gli eventi che darebbe la scrivania, uno ogni volta che
