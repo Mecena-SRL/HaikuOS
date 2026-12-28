@@ -12,8 +12,11 @@ mod heap;
 mod pila;
 #[path = "../../kit.rs"]
 mod kit;
+#[path = "../../rete.rs"]
+mod rete;
+use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_calendario::{days, Cal};
+use haiku_calendario::{days, Cal, Filo, Rete};
 use kit::*;
 
 const FILE: &[u8] = b"calendario.ics";
@@ -25,7 +28,7 @@ struct Out {
 }
 #[used]
 #[link_section = ".note.haiku"]
-static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x03];
+static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_bytes(*b"u\0\0\0"), 0x23];
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 16384], reply: [0; 16] };
 
@@ -67,6 +70,33 @@ fn save(out: &mut Out, s: &str) {
     }
 }
 
+/// La rete comune (`apps/rete.rs`) vista dal cuore.
+struct Net<'a>(rete::Rete<'a>);
+
+impl Filo for Net<'_> {
+    fn apri(&mut self, k: usize, host: &str, porta: u16, cifrato: bool) -> bool {
+        self.0.apri(k, host, porta, cifrato)
+    }
+    fn scrivi(&mut self, k: usize, d: &[u8]) -> bool {
+        self.0.scrivi(k, d)
+    }
+    fn leggi(&mut self, k: usize, b: &mut [u8]) -> Option<usize> {
+        self.0.leggi(k, b)
+    }
+    fn chiudi(&mut self, k: usize) {
+        self.0.chiudi(k)
+    }
+}
+
+impl Rete for Net<'_> {
+    fn conti(&mut self) -> String {
+        self.0.conti()
+    }
+    fn salva_conto(&mut self, indirizzo: &str, dati: &str) {
+        self.0.salva_conto(indirizzo, dati)
+    }
+}
+
 /// Oggi (giorni dal 2000) e minuto del giorno; niente senza data.
 fn now(r: &mut [u8; 16]) -> Option<(i32, u16)> {
     call(&TIME, r);
@@ -94,9 +124,16 @@ extern "C" fn vai() -> ! {
             send(out, &v, true);
         }
         let Some(k) = next_key(&mut out.reply) else {
+            // La sincronizzazione va avanti fra un tasto e l'altro.
+            call(&TIME, &mut out.reply);
+            let ms = u32_at(&out.reply, 1);
+            let sync = c.tick(&mut Net(rete::Rete(&mut out.cmds, &mut out.reply)), ms);
+            if c.take_dirty() {
+                save(out, &c.save());
+            }
             // Senza tasti si ridisegna solo quando cambia il minuto (la riga di adesso).
             let t = now(&mut out.reply);
-            redraw = t.is_some() && t != at;
+            redraw = sync || t.is_some() && t != at;
             at = t.or(at);
             if !redraw {
                 call(&IDLE, &mut out.reply);

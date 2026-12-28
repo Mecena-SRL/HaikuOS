@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# L'IA dentro il sistema (docs/ia-locale.md): mette il servizio e un modello in un disco Kintsugi, avvia la
-# scrivania in caratteri sulla seriale e chiede `ia …` dal Terminale. Uso: test-ia.sh modello.gguf.
+# L'IA dentro il sistema (docs/ia-locale.md): mette il modello in un disco Kintsugi, avvia la
+# scrivania in caratteri sulla seriale e chiede `ia …` dal Terminale. Uso: test-ia.sh qwen3.5-0.8b-q4.gguf
+# (il file di `ia/scarica.sh`).
 # Senza KVM è lentissima (processore emulato): si aspetta fino a ATTESA secondi.
 set -uo pipefail
 MODELLO=$(realpath "${1:?uso: test-ia.sh modello.gguf}")
 cd "$(dirname "$0")/.."
-(cd ../apps/ia && RUSTC_BOOTSTRAP=1 cargo build -q --release) || exit 1
 scripts/build.sh >/dev/null 2>&1 || exit 1
 disk=$PWD/build/ia.img
+rm -rf build/ia-grandi && python3 scripts/grandi.py iso ../sistema/grandi.txt "$(dirname "$MODELLO")" build/ia-grandi || exit 1
 (cd ../kintsugi && cargo run -q --release --example metti -- "$disk" 2048 \
-  ../apps/ia/target/x86_64-scrivania/release/ia-servizio=/sistema/ia/motore "$MODELLO=/sistema/ia/modello.gguf") || exit 1
+  $(for f in ../x86/build/ia-grandi/*; do echo "$f=/sistema/grandi/${f##*/}"; done)) || exit 1
 rm -f build/ia.sock build/ia.log
 acc=(-cpu max); [ -w /dev/kvm ] && acc=(-enable-kvm -cpu host)
 timeout "${ATTESA:-3600}" qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
