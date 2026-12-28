@@ -39,7 +39,7 @@ Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni d
 **Prove.** Nove, uguali per le due generazioni (`hgpu/tests/nv`, lanciate da `sm50.rs` e `sm70.rs`). Un simulatore per generazione (`hgpu/tests/warp`) esegue il codice macchina e si ferma se un'istruzione parte prima che un dato sia pronto, se un accesso esce dai limiti o se un bit non ha un significato. Quello nuovo fa andare avanti ogni filo per conto suo, in un ordine a caso, e si ferma se un incontro non torna. 400 programmi a caso danno gli stessi risultati dell'interprete (`SEMI=20000` ne prova di più).
 
 - Istruzioni vecchie: 256 forme si leggono allo stesso modo nelle tavole di envytools. Di 116 guasti messi apposta le prove vedono tutti quelli che cambiano un risultato.
-- Istruzioni nuove: codifiche confrontate una per una con le sorgenti di Mesa. @GUASTI@ Il simulatore ha trovato due errori veri: il registro di chi cambia la memoria del blocco senza volere il valore di prima, e l'ordine in cui chi salta lascia gli incontri (uno su seimila programmi a caso).
+- Istruzioni nuove: codifiche confrontate una per una con le sorgenti di Mesa. Dei 273 guasti messi apposta le prove ne vedono 265: gli altri otto cambiano solo la velocità, o un'attesa che un'altra copre già. Il simulatore ha trovato due errori veri: il registro di chi cambia la memoria del blocco senza volere il valore di prima, e l'ordine in cui chi salta lascia gli incontri (uno su seimila programmi a caso).
 
 Da verificare su una GTX 16 o una RTX:
 
