@@ -270,7 +270,7 @@ impl<'a, H: Host, R: Regs> Intel<'a, H, R> {
         let room = dma(&mut hw.host, 4 * (SLOTS * (ROWS + SLOT)) as u64)?;
         pages.set(&mut hw, base, room.len() as u64 / PAGE, |k| room.bus + k * PAGE | CACHED)?;
         let screen = match card.screen {
-            Some(f) if f.at % 4 == 0 && f.pitch % 4 == 0 && end <= at as u64 * PAGE && !hw.tiled(f.at, end) => {
+            Some(f) if f.at % 4 == 0 && f.pitch % 4 == 0 && end <= at as u64 * PAGE => {
                 let from = f.at / PAGE;
                 let list: Vec<u64> = (from..end.div_ceil(PAGE)).map(|i| hw.entry(i as u32) | PLAIN).collect();
                 Some((pages.map(&mut hw, false, list.len() as u64, |k| list[k as usize])? + f.at % PAGE, f))

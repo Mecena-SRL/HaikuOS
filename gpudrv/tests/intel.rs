@@ -381,7 +381,7 @@ impl Dev {
         if at >= self.bar() / 2 {
             return self.table[(at - self.bar() / 2) as usize / 4];
         }
-        let open = matches!(at, 0x941c | 0x10_0000..=0x10_00ff | 0x10_1008 | 0x145998 | 0x138170 | 0x182168) || self.wakes().iter().any(|w| w.1 == at);
+        let open = matches!(at, 0x941c | 0x10_1008 | 0x145998 | 0x138170 | 0x182168) || self.wakes().iter().any(|w| w.1 == at);
         if !open && !(self.k.ver == 7 && self.open7(at)) {
             let up = self.wakes().iter().all(|w| self.regs.get(&w.1).is_some_and(|v| v & 1 == 1));
             assert!(up, "registro {at:#x} mentre la scheda dorme");
@@ -1165,23 +1165,18 @@ fn frequenza_e_silenzio() {
     assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { name: "Cannon Lake", ..card }).err(), Some(Error::Unsupported));
 }
 
-/// Ciò che il firmware ha messo nella tabella globale per il suo schermo resta com'è. Se lo tiene a
-/// piastrelle, la scheda non ci disegna.
+/// Ciò che il firmware ha messo nella tabella globale, dove la vede anche la CPU, resta com'è.
 #[test]
-fn schermo_del_firmware() {
+fn tabella_del_firmware() {
     for k in &KINDS {
-        let (from, to) = (frame(k).at as u32 & !0xfff, (frame(k).at as u32 + PITCH * HIGH as u32 - 1) & !0xfff);
-        // Zone a piastrelle: una che finisce subito prima, una spenta, una che comincia nell'ultima pagina.
-        for (lo, hi, screens) in [(1, from - 4096, 1), (from, to, 1), (to | 1, to + 4096, 0)] {
-            let f = Fake::new(k);
-            f.0.borrow_mut().regs.extend([(0x10_0018, lo), (0x10_001c, hi | (PITCH / 128 - 1))]);
-            let g = banco::Fake::power(&f, lines()).unwrap();
-            assert_eq!(g.screens().len(), screens, "{}", k.name);
-            let (d, words) = (f.0.borrow(), if k.ver == 7 { 1 } else { 2 });
-            let (from, to) = ((from / 4096) as usize * words, (to / 4096 + 1) as usize * words);
-            assert!((0..words << 16).filter(|i| !(from..to).contains(i)).all(|i| d.table[i] == (i as u32) << 12 | 1), "{}", k.name);
-            let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
-            assert_eq!(d.table[from] & !0xfff, bus as u32, "{}", k.name);
+        let f = Fake::new(k);
+        banco::Fake::power(&f, lines()).unwrap();
+        let (d, words, at) = (f.0.borrow(), if k.ver == 7 { 1 } else { 2 }, frame(k).at);
+        let screen = |i: usize| (at / PAGE..(at + (PITCH * HIGH as u32) as u64).div_ceil(PAGE)).contains(&((i / words) as u64));
+        for (i, e) in d.table[..words << 16].iter().enumerate().filter(|e| !screen(e.0)) {
+            assert_eq!(*e, (i as u32) << 12 | 1, "{}", k.name);
         }
+        let bus = *d.blocks.iter().find(|b| b.1.cpu == d.px.as_ptr() as usize).unwrap().0;
+        assert_eq!(d.table[(at / PAGE) as usize * words] & !0xfff, bus as u32, "{}", k.name);
     }
 }

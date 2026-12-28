@@ -339,14 +339,6 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.r32(0x10_1008);
     }
 
-    /// Il firmware tiene questa zona a piastrelle: è in fila solo per la CPU, non per la scheda.
-    pub fn tiled(&self, from: u64, to: u64) -> bool {
-        (0..if self.model.is(CHV) { 16 } else { 32 }).any(|i| {
-            let [a, b] = [0, 4].map(|k| self.io.r32(0x10_0000 + 8 * i + k) as u64);
-            a & 1 == 1 && a & !0xfff < to && b | 0xfff >= from
-        })
-    }
-
     fn rouse(&mut self, ask: u32, ack: u32) -> bool {
         self.io.w32(ask, mask(0, 1));
         let up = self.until(50_000, |r| r.r32(ack) & 1 != 0);
