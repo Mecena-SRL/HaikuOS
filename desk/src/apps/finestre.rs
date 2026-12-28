@@ -347,6 +347,10 @@ impl Finestra {
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
         (self.id, self.sua, self.detta) = (w.0, (w.1, w.2), (w.1, w.2));
+        // Quella di prima aveva tutto lo schermo: se ne esce, e poi si prende la misura di questa.
+        if core::mem::take(&mut self.intero) {
+            self.chiede.push(Chiede::Intero(false));
+        }
         self.chiede.push(Chiede::Misura(w.1, w.2, true));
     }
 
