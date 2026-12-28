@@ -747,3 +747,4 @@ Posta: corpo IMAP parziale (1 MB per leggere, 12 MB per salvare), heap-enorme su
 - 2026-12-28 Finali dei giochi: cartello d'arrivo in `games/kart/src/render.rs`, nomi delle zone in `games/rpg/src/draw.rs` (`NAMES`).
 - prisma: nuovo video/prores.rs (lettura ProRes, RDD 36), Codec::Prores
 - Ramo claude/project-thread-ji9cr1: `docs/formati-app.md` (censimento dei formati di app e chi li segue).
+- 28/12, Contatti: CardDAV (`apps/contatticore/src/sync.rs` sopra `davcore` e `accountcore`), permesso di rete; `x86/scripts/test-contatti.sh` usa `tools/dav-prova.py` in TLS.
