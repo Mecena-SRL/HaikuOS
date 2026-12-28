@@ -21,4 +21,4 @@ quando è ridotta. Ci sono quattro album d'esempio; per aggiungere i tuoi copial
 | Il brano scelto va in fondo alla coda | A |
 | Preferito sì o no | punto |
 
-**D**, **A** e **Preferito** sono anche nel tasto destro. Riaprendo, Musica riparte da dove eri, in pausa.
+I tasti multimediali della tastiera funzionano da qualunque app. **D**, **A** e **Preferito** sono anche nel tasto destro. Riaprendo, Musica riparte da dove eri, in pausa.
