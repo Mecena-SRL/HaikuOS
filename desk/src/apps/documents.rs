@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::{elenchi, figure, iso, note_office};
+use super::{elenchi, figure, iso, note_office, tabelle};
 use super::figure::parte;
 use crate::apps::files::{Filo, Files, Scelto};
 use haiku_cushion::screen::Pick;
@@ -46,7 +46,7 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     }
     .ok()?;
     z.truncate(n);
-    figure::scrivi(z, odt, &c.t.side.figure)
+    tabelle::scrivi(figure::scrivi(z, odt, &c.t.side.figure)?, odt, &c.t.lines)
 }
 
 /// Per ogni byte del testo quale commento, da 1 (0 = nessuno). L'a capo fra due parole dello stesso è suo.
@@ -104,7 +104,7 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
         return None;
     }
     let mut immagini = Vec::new();
-    let xml = figure::leggi(data, xml, odt, &mut immagini);
+    let xml = tabelle::leggi(figure::leggi(data, xml, odt, &mut immagini), odt);
     let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
     // Il testo è sempre più corto del suo XML.
     let (d, cap) = (xml.len(), xml.len() + 1);
@@ -136,6 +136,10 @@ pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
     Some(c)
 }
+
+/// Il più grande documento che il disco accetta (`CARTA_MAX` del kernel).
+const TETTO: usize = 4 << 20;
+const PIENO: &str = "Il documento è pieno: togli qualche immagine.";
 
 pub struct Documents {
     pub file: Option<Id>,
@@ -230,7 +234,7 @@ impl Documents {
             None => cx.fs.free_name(cx.fs.docs, &format!("{}.hdoc", self.base(cx.fs))),
         };
         if cx.office_store.is_some_and(|write| !write(&name, text.as_bytes(), own.is_some())) {
-            Self::fail(cx, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            Self::fail(cx, if text.len() > TETTO { PIENO } else { "Salvataggio su disco non riuscito. Le modifiche restano nella finestra." });
             self.errore = true;
             return;
         }
@@ -476,6 +480,8 @@ impl App for Documents {
             if let Some(Scelto::File(v)) = scelto {
                 for id in v {
                     match crate::importa::file_of(cx.fs, id, prisma::image::Format::Jpeg).and_then(|f| figure::immagine(&f, 0)) {
+                        // Un'immagine che non ci starebbe non entra: se no il documento non si salva più.
+                        Some(i) if self.c.hdoc().len() + i.jpg.len() * 4 / 3 + 64 > TETTO => Self::fail(cx, PIENO),
                         Some(i) => self.dirty |= self.c.inserisci_figura(i),
                         None => Self::fail(cx, "L'immagine non si legge."),
                     }

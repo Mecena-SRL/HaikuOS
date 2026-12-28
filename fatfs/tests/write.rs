@@ -354,3 +354,39 @@ fn full_root() {
     ok(&mut v.disk.data);
     fsck(Fat16, &v.disk.data, "radice piena");
 }
+
+#[test]
+fn a_pezzi() {
+    for f in [Fat16, Fat32, ExFat] {
+        if !tools(f) {
+            continue;
+        }
+        let new = blob(70_000, 3);
+        let copy = |v: &mut Vol<Mem>, path: &str| {
+            let h = v.create(path, true, Some(new.len() as u64))?;
+            for p in new.chunks(3000) {
+                v.append(h, p)?;
+            }
+            v.close(h, true)
+        };
+        let mut v = open(theirs(f));
+        v.write("/vecchio", &blob(9000, 1)).unwrap();
+        let free = v.info().unwrap().free;
+        // Abbandonato: non resta niente; un secondo scrittore aspetta.
+        let h = v.create("/vecchio", true, None).unwrap();
+        assert_eq!(v.create("/altro", false, None), Err(Error::Busy));
+        v.append(h, &new).unwrap();
+        v.close(h, false).unwrap();
+        assert_eq!((v.info().unwrap().free, get(&mut v, "/vecchio").unwrap()), (free, blob(9000, 1)));
+        assert_eq!(v.create("/vecchio", false, None), Err(Error::Exists));
+        let base = v.disk.data.clone();
+        copy(&mut v, "/vecchio").unwrap();
+        assert_eq!(get(&mut v, "/vecchio").unwrap(), new);
+        ok(&mut v.disk.data);
+        fsck(f, &v.disk.data, "scrittura a pezzi");
+        cut(f, "a pezzi", &base, |v| copy(v, "/vecchio"), |v| {
+            let x = get(v, "/vecchio").unwrap();
+            x == blob(9000, 1) || x == new
+        });
+    }
+}

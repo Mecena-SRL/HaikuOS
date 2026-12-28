@@ -22,7 +22,7 @@ Richiesta di Ivan: censire tutte le app, portarle fuori dal kernel, integrarle n
 | Telefono | Isolata | Sì | modem finto: serve quello vero | F |
 | Dizionario (GNOME) | Isolata | Sì | dizionario piccolo; da studiare | F |
 | Strumenti (Sensori KDE) | Isolata | Sì | nessun driver di sensore | F |
-| Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | griglia a quadrati, niente gesti a dito; viste nel foglio e non nel titolo | F |
+| Foto (GNOME Foto, Loupe) | Isolata | Sì (comandi) | visore senza ingrandimento; vedi [foto.md](foto.md) §7 | F |
 | Musica (GNOME Musica) | Isolata | Sì (comandi) | da studiare | F |
 | Anteprima (Okular) | Immagini isolate; PDF e documenti interni | Sì | cuore comune per le pagine (`pagine.rs`) | M |
 | File (Dolphin) | Interna | Sì | da studiare contro Dolphin; ricerca indicizzata | G |

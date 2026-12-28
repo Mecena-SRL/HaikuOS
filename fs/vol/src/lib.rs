@@ -19,6 +19,21 @@ pub trait Disk {
     fn flush(&mut self) -> Result<(), Error>;
 }
 
+impl<D: Disk + ?Sized> Disk for &mut D {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+    fn read(&mut self, off: u64, buf: &mut [u8]) -> Result<(), Error> {
+        (**self).read(off, buf)
+    }
+    fn write(&mut self, off: u64, data: &[u8]) -> Result<(), Error> {
+        (**self).write(off, data)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        (**self).flush()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Io,
@@ -33,6 +48,8 @@ pub enum Error {
     IsDir,
     NotDir,
     NotEmpty,
+    /// C'è già un file in scrittura su questo volume.
+    Busy,
     /// Caratteristica che non si sa trattare: meglio fermarsi.
     Unsupported(&'static str),
     ReadOnly(Why),
@@ -76,6 +93,24 @@ pub trait Fs {
     /// Crea o sostituisce un file intero. Se manca la corrente resta il vecchio o il nuovo.
     fn write(&mut self, _path: &str, _data: &[u8]) -> Result<(), Error> {
         Err(Error::ReadOnly(Why::NotYet))
+    }
+    /// Comincia un file da scrivere a pezzi (docs/servizio-file.md): compare tutto insieme con
+    /// `close(h, true)`; fino ad allora il vecchio resta. `size`, se nota, fa fallire subito.
+    /// Un solo scrittore per volume: il secondo riceve `Busy`.
+    fn create(&mut self, _path: &str, _replace: bool, _size: Option<u64>) -> Result<u64, Error> {
+        Err(Error::ReadOnly(Why::NotYet))
+    }
+    /// Aggiunge in coda.
+    fn append(&mut self, _h: u64, _data: &[u8]) -> Result<(), Error> {
+        Err(Error::NotFound)
+    }
+    /// `keep` falso: non resta niente.
+    fn close(&mut self, _h: u64, _keep: bool) -> Result<(), Error> {
+        Err(Error::NotFound)
+    }
+    /// Al massimo `max` voci di una cartella, dalla numero `from`.
+    fn list_page(&mut self, path: &str, from: usize, max: usize) -> Result<Vec<Entry>, Error> {
+        Ok(self.list(path)?.into_iter().skip(from).take(max).collect())
     }
     fn mkdir(&mut self, _path: &str) -> Result<(), Error> {
         Err(Error::ReadOnly(Why::NotYet))

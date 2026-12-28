@@ -58,6 +58,19 @@ impl Carta {
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
         (self.scelta, self.t.sbaglio) = (None, None);
+        // I fili delle tabelle, dall'inizio della riga che sta in cima.
+        let cima = self.lay.get(first).map_or(0, |v| self.lay.partition_point(|u| u.row < v.row));
+        for i in cima..self.lay.len() {
+            if v[1] + self.lay[i].y - self.scroll >= v[1] + v[3] {
+                break;
+            }
+            for [x, y, w, h] in self.riquadri(i) {
+                let (x, y) = (tx + x, v[1] + y - self.scroll);
+                for r in [[x, y, w, 1], [x, y + h - 1, w, 1], [x, y, 1, h], [x + w - 1, y, 1, h]] {
+                    rect(o, clip(r, v), 0, SEP);
+                }
+            }
+        }
         for i in first..self.lay.len() {
             let vi = self.lay[i];
             let y = v[1] + vi.y - self.scroll;
@@ -321,6 +334,13 @@ impl Carta {
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
         item(o, 57, self.t.m.cells as u8, "", "Immagine…");
+        item(o, 58, table::riga(&self.t.lines[self.t.cur.row]) as u8, "", "Tabella");
+        if table::riga(&self.t.lines[self.t.cur.row]) {
+            item(o, 90, 0, "", "Riga sotto");
+            item(o, 91, 0, "", "Elimina riga");
+            item(o, 92, 0, "", "Colonna a destra");
+            item(o, 93, 0, "", "Elimina colonna");
+        }
         item(o, note::COMMENTA, (self.t.m.cells || self.t.lines[self.t.cur.row].trim().is_empty()) as u8, "Ctrl Alt M", "Commento");
         o.push(3);
         item(o, 60, 0, "Ctrl Invio", "Interruzione di pagina");
