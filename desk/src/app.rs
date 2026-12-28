@@ -74,12 +74,14 @@ pub enum AppKind {
     Chess,
     Cards,
     Wilkanoid,
+    Ottone,
+    Kart,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 34] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid];
+pub const ALL_APPS: [AppKind; 36] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason, AppKind::Archivi, AppKind::Chess, AppKind::Cards, AppKind::Wilkanoid, AppKind::Ottone, AppKind::Kart];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -97,6 +99,8 @@ impl AppKind {
             AppKind::Chess => "Scacchi",
             AppKind::Cards => "Carte",
             AppKind::Wilkanoid => "Wilkanoid",
+            AppKind::Ottone => "Ottone",
+            AppKind::Kart => "Kart",
             AppKind::About => "Informazioni",
             AppKind::Disks => "Dischi",
             AppKind::Fonts => "Caratteri",
@@ -142,6 +146,7 @@ impl AppKind {
             AppKind::Chess => AppIcon::Chess,
             AppKind::Cards => AppIcon::Cards,
             AppKind::Wilkanoid => AppIcon::Bricks,
+            AppKind::Ottone | AppKind::Kart => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
@@ -190,6 +195,8 @@ impl AppKind {
             AppKind::Chess => "scacchi gioco partita chess",
             AppKind::Cards => "carte napoletane scopa briscola scopone gioco",
             AppKind::Wilkanoid => "wilkanoid mattoni palla gioco arcade",
+            AppKind::Ottone => "ottone platformer salti monete livelli gioco",
+            AppKind::Kart => "kart corsa gara pista macchine gioco",
             AppKind::About => "informazioni haikuos versione",
             AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
@@ -1150,6 +1157,11 @@ pub trait App {
     }
     /// File lasciati su questo foglio, nella cartella `dir` detta da `posa`: si spostano, o si copiano.
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
+    /// Vero se i file lasciati in (x, y) se li prende l'app: li riceve con `molla`. Se no si aprono con lei.
+    fn prende(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    fn molla(&mut self, _cx: &mut Ctx, _ids: &[Id], _x: i32, _y: i32) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false

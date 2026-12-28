@@ -46,12 +46,12 @@ cp pagine/target/x86_64-scrivania/release/pagine bin/pagine-x86_64.elf
 (cd studio && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp studio/target/x86_64-unknown-none/release/studio bin/studio-x86_64.elf
 # I giochi in finestra: con la virgola mobile vera, come la scrivania.
-for g in scacchi carte wilkanoid; do
+for g in scacchi carte wilkanoid ottone kart; do
     (cd $g && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release -Zjson-target-spec --target ../scrivania/x86_64-scrivania.json -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
     cp $g/target/x86_64-scrivania/release/$g bin/$g-x86_64.elf
 done
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-for p in "ciao -T linux/linux.ld" muro eco vettori; do
+for p in "ciao -T linux/linux.ld" muro eco vettori coro; do
     set -- $p
     as "linux/$1.s" -o linux/p.o
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"

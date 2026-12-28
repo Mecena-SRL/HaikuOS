@@ -9,6 +9,7 @@
 //!
 //! Il kernel ha un solo thread: lo stato è una variabile statica usata solo da qui.
 
+use crate::usbvol;
 use crate::{ata, blkdev, rtc, timer};
 use haiku_desk::servizio::{Modo, Servizio};
 use kintsugi::service::Mode;
@@ -990,6 +991,13 @@ pub fn ready() -> bool {
     st().pool.is_some()
 }
 
+/// Accende la compressione nuova dei record (`update::zstd_ok`).
+pub fn set_zstd(on: bool) {
+    let Some(p) = st().pool.as_mut() else { return };
+    p.set_zstd(on);
+    kprintln!(&format!("[ok] Kintsugi: compressione {}", if on { "Zstd" } else { "LZ (l'altra copia del sistema non legge Zstd)" }));
+}
+
 /// Il pool è stato creato in questo avvio (si possono importare i documenti iniziali).
 pub fn fresh() -> bool {
     st().fresh
@@ -1488,16 +1496,29 @@ fn carta_dir() -> String {
 
 /// Il servizio dei file a pezzi (docs/servizio-file.md) sulla casa di chi è entrato.
 pub const SERVIZIO: Servizio = Servizio {
-    apri: file_open,
+    apri: |path, modo| if path.starts_with("casa:/") { file_open(path, modo) } else { usbvol::apri(path, modo) },
     leggi: |h, off, buf| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::leggi(h, off, buf);
+        }
         let got = files(|f, p, _| f.read(p, h as usize, off, buf.len()).ok())??;
         buf[..got.len()].copy_from_slice(&got);
         Some(got.len())
     },
-    scrivi: |h, off, data| files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false),
-    misura: |h| files(|f, p, _| f.size(p, h as usize).ok())?,
-    chiudi: |h, keep| files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false),
-    spazio: || files(|_, p, _| p.space()),
+    scrivi: |h, off, data| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::scrivi(h, off, data);
+        }
+        files(|f, p, _| f.write(p, h as usize, off, data).is_ok()).unwrap_or(false)
+    },
+    misura: |h| if h & usbvol::MANIGLIA != 0 { usbvol::misura(h) } else { files(|f, p, _| f.size(p, h as usize).ok())? },
+    chiudi: |h, keep| {
+        if h & usbvol::MANIGLIA != 0 {
+            return usbvol::chiudi(h, keep);
+        }
+        files(|f, p, _| f.close(p, h as usize, keep).is_ok()).unwrap_or(false)
+    },
+    spazio: |v| if v == "casa:" { files(|_, p, _| p.space()) } else { usbvol::spazio(v) },
 };
 
 fn files<R>(f: impl FnOnce(&mut kintsugi::service::Files, &mut Pool, DsId) -> R) -> Option<R> {

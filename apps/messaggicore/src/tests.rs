@@ -898,3 +898,63 @@ fn invito_incollato_arrivato_e_gruppo_dall_elenco() {
     let g = a.chats.iter().find(|x| x.peer.starts_with("g:")).unwrap();
     assert_eq!(g.members.len(), 1, "B non c'è più");
 }
+
+#[test]
+fn consegna_letto_rinvio_e_azioni() {
+    let (mut a, mut b) = (person(1), person(2));
+    assert!(a.accept_invite(&b.invite().unwrap(), "Bob"));
+    a.tick(100);
+    type_(&mut a, "uno");
+    a.key(13);
+    // La prima busta si perde: dopo un minuto riparte, e una sola copia arriva.
+    a.out.clear();
+    assert!(a.tick(101));
+    deliver(&mut a, &mut [&mut b]);
+    b.accept();
+    deliver(&mut b, &mut [&mut a]);
+    assert!(a.cur().unwrap().msgs[0].wait.is_empty(), "consegnato");
+    assert!(a.cur().unwrap().msgs[0].seen, "Bob ha la chat aperta: letto");
+    assert!(!a.tick(5000), "niente più rinvii");
+    // Conferma persa: il rinvio non raddoppia il messaggio.
+    type_(&mut a, "due");
+    a.key(13);
+    deliver(&mut a, &mut [&mut b]);
+    b.out.clear();
+    a.tick(5001);
+    deliver(&mut a, &mut [&mut b]);
+    deliver(&mut b, &mut [&mut a]);
+    assert_eq!(b.cur().unwrap().msgs.len(), 2);
+    assert!(a.cur().unwrap().msgs[1].wait.is_empty());
+    // Risposta, reazione, modifica, cancellazione.
+    b.picked = Some(0);
+    b.menu(100);
+    type_(&mut b, "eccomi");
+    b.key(13);
+    b.picked = Some(1);
+    b.menu(111);
+    deliver(&mut b, &mut [&mut a]);
+    let c = a.cur().unwrap();
+    assert_eq!(c.msgs[2].reply, c.msgs[0].id);
+    assert_eq!(c.msgs[1].reacts[0].1, "Cuore");
+    a.picked = Some(1);
+    a.menu(103);
+    a.compose = "due e mezzo".into();
+    a.key(13);
+    deliver(&mut a, &mut [&mut b]);
+    assert!(b.cur().unwrap().msgs[1].edited);
+    assert_eq!(b.cur().unwrap().msgs[1].text, "due e mezzo");
+    // Quello che hanno scritto gli altri non si cancella per tutti.
+    b.picked = Some(1);
+    b.menu(104);
+    assert_eq!(b.cur().unwrap().msgs.len(), 3);
+    a.picked = Some(1);
+    a.menu(104);
+    deliver(&mut a, &mut [&mut b]);
+    assert_eq!((a.cur().unwrap().msgs.len(), b.cur().unwrap().msgs.len()), (2, 2));
+    // Tutto sopravvive al riavvio.
+    let saved = a.save();
+    let mut a2 = app(800, 500);
+    a2.load(&saved);
+    let (x, y) = (&a.chats[0].msgs, &a2.chats[0].msgs);
+    assert!(x.iter().zip(y).all(|(p, q)| p.id == q.id && p.reply == q.reply && p.wait == q.wait && p.reacts == q.reacts));
+}
