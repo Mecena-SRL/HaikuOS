@@ -47,7 +47,7 @@ impl Pc {
         self.hw.ram[0x449] = mode;
         self.cursor(0, 0);
     }
-    fn cursor(&mut self, col: u8, row: u8) {
+    pub(crate) fn cursor(&mut self, col: u8, row: u8) {
         (self.hw.ram[0x450], self.hw.ram[0x451]) = (col, row);
         let at = row as usize * 80 + col as usize;
         (self.hw.vga.crtc[0x0e], self.hw.vga.crtc[0x0f]) = ((at >> 8) as u8, at as u8);

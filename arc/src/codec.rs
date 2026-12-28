@@ -1,17 +1,10 @@
 //! Scorrere un flusso di `compcol` con un tetto all'uscita.
+use crate::flusso::{errore, Dec, Fonte};
 use crate::{Errore, Esito};
 use alloc::vec;
 use alloc::vec::Vec;
 use compcol::limit::LimitedDecoder;
-use compcol::{Decoder, Encoder, Error, Status};
-
-fn errore(e: Error) -> Errore {
-    match e {
-        Error::OutputLimitExceeded => Errore::Troppo,
-        Error::Unsupported => Errore::NonSupportato,
-        _ => Errore::Rotto,
-    }
-}
+use compcol::{Decoder, Encoder, Status};
 
 /// Decomprime `inp`, al massimo `max` byte.
 pub fn apri<D: Decoder>(d: D, inp: &[u8], max: usize) -> Esito<Vec<u8>> {
@@ -42,38 +35,21 @@ pub fn apri<D: Decoder>(d: D, inp: &[u8], max: usize) -> Esito<Vec<u8>> {
 
 /// Decomprime a pezzi: `dentro` aggiunge altro ingresso (niente = finito); escono al più `size` byte.
 pub fn apri_su<D: Decoder>(d: D, size: u64, dentro: &mut dyn FnMut(&mut Vec<u8>) -> Esito<()>, out: crate::Uscita) -> Esito<()> {
-    let mut d = LimitedDecoder::new(d, size);
-    let (mut inp, mut i, mut buf, mut ancora) = (Vec::new(), 0, vec![0; 1 << 16], true);
-    loop {
-        if ancora {
-            inp.drain(..i);
-            i = 0;
-            let prima = inp.len();
-            dentro(&mut inp)?;
-            if inp.len() == prima {
-                break;
-            }
-        }
-        let (p, s) = d.decode(&inp[i..], &mut buf).map_err(errore)?;
-        out(&buf[..p.written])?;
-        i += p.consumed;
-        ancora = s == Status::InputEmpty || i == inp.len() && s != Status::OutputFull;
-        match s {
-            Status::StreamEnd => return Ok(()),
-            Status::OutputFull if p.consumed == 0 && p.written == 0 => break,
-            _ => {}
+    struct Da<'a>(&'a mut dyn FnMut(&mut Vec<u8>) -> Esito<()>);
+    impl Fonte for Da<'_> {
+        fn leggi(&mut self, o: &mut Vec<u8>) -> Esito<bool> {
+            let prima = o.len();
+            (self.0)(o)?;
+            Ok(o.len() > prima)
         }
     }
-    loop {
-        let (p, s) = d.finish(&mut buf).map_err(errore)?;
-        out(&buf[..p.written])?;
-        if s == Status::StreamEnd {
-            return Ok(());
-        }
-        if p.written == 0 {
-            return Err(Errore::Rotto);
-        }
+    let mut d = Dec::nuovo(Da(dentro), LimitedDecoder::new(d, size), Vec::new());
+    let mut o = Vec::new();
+    while d.leggi(&mut o)? {
+        out(&o)?;
+        o.clear();
     }
+    Ok(())
 }
 
 /// Un compressore alimentato a pezzi; con `d` vuoto e `fine` chiude il flusso.
@@ -115,21 +91,4 @@ pub fn chiudi<E: Encoder>(mut e: E, inp: &[u8]) -> Esito<Vec<u8>> {
             return Err(Errore::Rotto);
         }
     }
-}
-
-/// LZMA senza intestazione `.lzma` (ZIP e 7z): le 5 proprietà e la misura la fanno.
-pub fn lzma(props: &[u8], inp: &[u8], size: u64, max: usize) -> Esito<Vec<u8>> {
-    if size > max as u64 {
-        return Err(Errore::Troppo);
-    }
-    let mut b = Vec::with_capacity(13 + inp.len());
-    b.extend_from_slice(props.get(..5).ok_or(Errore::Rotto)?);
-    b.extend_from_slice(&size.to_le_bytes());
-    b.extend_from_slice(inp);
-    apri(compcol::lzma::Decoder::new(), &b, max)
-}
-
-pub fn deflate(inp: &[u8], max: usize) -> Esito<Vec<u8>> {
-    use compcol::Algorithm;
-    apri(compcol::deflate::Deflate::decoder(), inp, max)
 }

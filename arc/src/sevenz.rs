@@ -1,11 +1,14 @@
 //! 7z (documento `7zFormat.txt` dell'SDK LZMA, di pubblico dominio): cartelle di coder (copy, LZMA, LZMA2,
 //! Deflate, BZip2, PPMd, Zstd, Delta, BCJ, BCJ2, AES-256), intestazione anche compressa e cifrata.
 //! Si scrive LZMA2 a blocchi solidi e, con la password, AES-256 su dati e nomi.
-use crate::cripto::{cbc_apri, cbc_chiudi};
-use crate::{crc32, codec, fetta, leggi, pulito, u32le, u64le, Dati, Errore, Esito, Intero, Formato, Voce, MAX_INDICE, MAX_VOCI};
+use crate::cripto::cbc_chiudi;
+use crate::flusso::{Cbc, Cosa, Cursore, Dec, Tratto, Tutto};
+use crate::{crc32, codec, fetta, leggi, pezzo, pulito, u32le, u64le, Dati, Errore, Esito, File, Formato, Uscita, Voce, MAX_INDICE, MAX_VOCI};
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use compcol::limit::LimitedDecoder;
 use compcol::Algorithm;
 use sha2::{Digest, Sha256};
 
@@ -243,74 +246,93 @@ fn chiave(pass: &str, sale: &[u8], giri: u8) -> Esito<[u8; 32]> {
     Ok(h.finalize().into())
 }
 
-/// L'uscita del coder `k` della cartella `c`.
-fn sciogli(b: &Dati, f: &Flussi, c: &Cartella, k: usize, pass: Option<&str>, max: usize, giro: usize) -> Esito<Vec<u8>> {
+/// L'uscita del coder `k` della cartella `c`, un pezzo per volta.
+fn fonte(b: &Dati, f: &Flussi, c: &Cartella, k: usize, pass: Option<&str>, max: usize, giro: usize) -> Esito<Cosa> {
     if giro > 8 {
         return Err(Errore::Rotto);
     }
     let co = c.coder.get(k).ok_or(Errore::Rotto)?;
     let primo_ingresso: usize = c.coder[..k].iter().map(|c| c.ingressi).sum();
-    let mut ing = Vec::new();
+    let mut ing: Vec<Cosa> = Vec::new();
     for i in primo_ingresso..primo_ingresso + co.ingressi {
         ing.push(match c.legami.iter().find(|l| l.0 == i) {
-            Some(l) => sciogli(b, f, c, l.1, pass, max, giro + 1)?,
+            Some(l) => fonte(b, f, c, l.1, pass, max, giro + 1)?,
             None => {
                 let p = c.flussi.iter().position(|&x| x == i).ok_or(Errore::Rotto)?;
                 let &(da, n) = f.pacchi.get(c.primo + p).ok_or(Errore::Rotto)?;
-                leggi(b, da, n)?
+                Box::new(Tratto(b.clone(), da, n))
             }
         });
     }
     let size = c.misure[k];
-    if size > max as u64 {
-        return Err(Errore::Troppo);
+    // BCJ2 ha quattro ingressi e si scioglie solo tutto insieme.
+    if co.id == 0x0303011B && ing.len() == 4 {
+        if size > max as u64 {
+            return Err(Errore::Troppo);
+        }
+        let v: Vec<Vec<u8>> = ing.into_iter().map(|x| raccogli(x, max)).collect::<Esito<_>>()?;
+        return Ok(Box::new(Tutto(compcol::bcj2::decode(&v[0], &v[1], &v[2], &v[3], size as usize).map_err(|_| Errore::Rotto)?)));
     }
-    let n = size as usize;
-    let d = ing.first().ok_or(Errore::Rotto)?;
+    let d = ing.into_iter().next().ok_or(Errore::Rotto)?;
     use compcol::bcj::*;
     let start_offset = if co.props.len() >= 4 { u32le(&co.props, 0)? as u32 } else { 0 };
-    macro_rules! filtro {
-        ($t:ty) => {
-            codec::apri(<$t>::decoder_with(Config { start_offset }), d, n)?
+    macro_rules! con {
+        ($d:expr) => {
+            con!($d, Vec::new())
+        };
+        ($d:expr, $testa:expr) => {
+            Box::new(Dec::nuovo(d, LimitedDecoder::new($d, size), $testa))
         };
     }
-    let mut o = match co.id {
-        0 => d.clone(),
-        3 => codec::apri(compcol::delta::Delta::decoder_with(compcol::delta::DecoderConfig { dist: co.props.first().map_or(1, |&x| x as usize + 1) }), d, n)?,
+    macro_rules! filtro {
+        ($t:ty) => {
+            con!(<$t>::decoder_with(Config { start_offset }))
+        };
+    }
+    Ok(match co.id {
+        0 => d,
+        3 => con!(compcol::delta::Delta::decoder_with(compcol::delta::DecoderConfig { dist: co.props.first().map_or(1, |&x| x as usize + 1) })),
         0x21 => {
             let p = *co.props.first().ok_or(Errore::Rotto)?;
-            codec::apri(compcol::lzma2::Decoder::new(compcol::lzma2::DecoderConfig::with_dict_prop(p)), d, n)?
+            con!(compcol::lzma2::Decoder::new(compcol::lzma2::DecoderConfig::with_dict_prop(p)))
         }
-        0x030101 => codec::lzma(&co.props, d, size, max)?,
-        0x040108 => codec::deflate(d, n)?,
-        0x040109 => codec::apri(compcol::deflate64::Deflate64::decoder(), d, n)?,
-        0x040202 => codec::apri(compcol::bzip2::Bzip2::decoder(), d, n)?,
-        0x04F71101 => codec::apri(compcol::zstd::Zstd::decoder(), d, n)?,
-        0x030401 => codec::apri(compcol::ppmd::SevenZDecoder::new(&co.props, size).map_err(|_| Errore::NonSupportato)?, d, n)?,
+        // LZMA senza intestazione `.lzma`: le 5 proprietà e la misura la fanno.
+        0x030101 => con!(compcol::lzma::Decoder::new(), [co.props.get(..5).ok_or(Errore::Rotto)?, &size.to_le_bytes()].concat()),
+        0x040108 => con!(compcol::deflate::Deflate::decoder()),
+        0x040109 => con!(compcol::deflate64::Deflate64::decoder()),
+        0x040202 => con!(compcol::bzip2::Bzip2::decoder()),
+        0x04F71101 => con!(compcol::zstd::Zstd::decoder()),
+        0x030401 => con!(compcol::ppmd::SevenZDecoder::new(&co.props, size).map_err(|_| Errore::NonSupportato)?),
         0x03030103 => filtro!(BcjX86),
         0x03030501 => filtro!(BcjArm),
         0x03030701 => filtro!(BcjArmThumb),
         0x0A => filtro!(BcjArm64),
         0x03030205 => filtro!(BcjPpc),
         0x03030805 => filtro!(BcjSparc),
-        0x0303011B if ing.len() == 4 => compcol::bcj2::decode(&ing[0], &ing[1], &ing[2], &ing[3], n).map_err(|_| Errore::Rotto)?,
         0x06F10701 => {
             let x = &co.props;
             let pass = pass.ok_or(Errore::Password)?;
             let (a, b1) = (*x.first().ok_or(Errore::Rotto)?, x.get(1).copied().unwrap_or(0));
             let sale = (a >> 7 & 1) as usize + (b1 >> 4) as usize;
             let iv = (a >> 6 & 1) as usize + (b1 & 15) as usize;
-            let k = chiave(pass, fetta(x, 2, sale as u64)?, a & 63)?;
-            let mut o = cbc_apri(&k, fetta(x, 2 + sale as u64, iv as u64)?, d);
-            o.truncate(n);
-            o
+            let chiave = chiave(pass, fetta(x, 2, sale as u64)?, a & 63)?.to_vec();
+            let v = fetta(x, 2 + sale as u64, iv as u64)?;
+            let mut iv = [0u8; 16];
+            iv[..v.len().min(16)].copy_from_slice(&v[..v.len().min(16)]);
+            Box::new(Cbc { da: d, chiave, iv, resto: Vec::new() })
         }
         _ => return Err(Errore::NonSupportato),
-    };
-    if o.len() < n {
-        return Err(Errore::Rotto);
+    })
+}
+
+/// Tutto quello che esce da una fonte, fino a `max`.
+fn raccogli(mut f: Cosa, max: usize) -> Esito<Vec<u8>> {
+    let mut o = Vec::new();
+    while f.leggi(&mut o)? {
+        if o.len() > max {
+            return Err(Errore::Troppo);
+        }
     }
-    o.truncate(n);
     Ok(o)
 }
 
@@ -318,11 +340,23 @@ fn cifrata(c: &Cartella) -> bool {
     c.coder.iter().any(|x| x.id == 0x06F10701)
 }
 
+/// Una cartella intera in memoria: serve solo per l'elenco compresso.
 fn cartella(b: &Dati, f: &Flussi, i: usize, pass: Option<&str>, max: usize) -> Esito<Vec<u8>> {
     let c = f.cartelle.get(i).ok_or(Errore::Rotto)?;
     let chiusa = cifrata(c);
+    let size = c.misure[c.finale()];
+    if size > max as u64 {
+        return Err(Errore::Troppo);
+    }
     // Con la password sbagliata il decompressore vede rumore: si dice «password».
-    let o = sciogli(b, f, c, c.finale(), pass, max, 0).map_err(|e| if chiusa && e == Errore::Rotto { Errore::Password } else { e })?;
+    let sbagliata = |e| if chiusa && e == Errore::Rotto { Errore::Password } else { e };
+    let mut o = Vec::new();
+    Cursore::nuovo(fonte(b, f, c, c.finale(), pass, max, 0)?)
+        .dai(0, size, &mut |d| {
+            o.extend_from_slice(d);
+            Ok(())
+        })
+        .map_err(sbagliata)?;
     match c.crc {
         Some(x) if x != crc32(&o) => Err(if chiusa { Errore::Password } else { Errore::Rotto }),
         _ => Ok(o),
@@ -336,7 +370,8 @@ pub struct SetteZ {
     /// La parte di ogni voce (nessuna: vuota).
     parte: Vec<Option<usize>>,
     pass: Option<String>,
-    cache: Option<(usize, Vec<u8>)>,
+    /// La cartella che si sta sciogliendo e il punto raggiunto: i file in fila costano un passaggio solo.
+    cache: Option<(usize, Cursore)>,
 }
 
 impl SetteZ {
@@ -435,19 +470,31 @@ impl Formato for SetteZ {
     fn voci(&self) -> &[Voce] {
         &self.voci
     }
-    fn estrai(&mut self, i: usize, max: usize) -> Esito<Vec<u8>> {
-        let Some(p) = self.parte[i] else { return Ok(Vec::new()) };
+    fn estrai_su(&mut self, i: usize, out: Uscita) -> Esito<()> {
+        let Some(p) = self.parte[i] else { return Ok(()) };
         let (c, da, n, somma) = self.f.parti[p];
-        if self.cache.as_ref().is_none_or(|x| x.0 != c) {
-            self.cache = None;
-            // Un blocco solido può essere ben più grande del file chiesto.
-            let o = cartella(&self.b, &self.f, c, self.pass.as_deref(), max.saturating_mul(4))?;
-            self.cache = Some((c, o));
-        }
-        let o = fetta(&self.cache.as_ref().ok_or(Errore::Rotto)?.1, da, n)?.to_vec();
+        let chiusa = self.voci[i].cifrata;
+        let sbagliata = |e| if chiusa && e == Errore::Rotto { Errore::Password } else { e };
+        let mut cur = match self.cache.take() {
+            Some((x, cur)) if x == c && cur.pos <= da => cur,
+            _ => {
+                let k = self.f.cartelle.get(c).ok_or(Errore::Rotto)?;
+                // Solo BCJ2 tiene tutto in memoria: al massimo 24 MB.
+                Cursore::nuovo(fonte(&self.b, &self.f, k, k.finale(), self.pass.as_deref(), 24 << 20, 0).map_err(sbagliata)?)
+            }
+        };
+        let mut crc = compcol::checksum::Crc32::new();
+        cur.dai(da, n, &mut |d| {
+            crc.update(d);
+            out(d)
+        })
+        .map_err(sbagliata)?;
         match somma {
-            Some(x) if x != crc32(&o) => Err(if self.voci[i].cifrata { Errore::Password } else { Errore::Rotto }),
-            _ => Ok(o),
+            Some(x) if x != crc.finalize() => Err(if chiusa { Errore::Password } else { Errore::Rotto }),
+            _ => {
+                self.cache = Some((c, cur));
+                Ok(())
+            }
         }
     }
 }
@@ -467,28 +514,71 @@ fn bit(o: &mut Vec<u8>, b: &[bool]) {
     }
 }
 
-/// Un blocco solido: i byte compressi e quanto misurano i passaggi.
+/// Una cartella scritta: quanto misurano i suoi passaggi.
 struct Blocco {
-    pacco: Vec<u8>,
+    pacco: u64,
     size: u64,
     lzma: u64,
-    prop: u8,
     aes: Option<Vec<u8>>,
 }
 
 const GIRI: u8 = 19;
+/// Si comprime un tratto da 1 MB per volta: ognuno è un flusso LZMA2 a sé (riparte il dizionario), e in fila
+/// fanno un flusso solo. La memoria non cresce col file.
+const PASSO: usize = 1 << 20;
 
-fn blocco(dati: &[u8], pass: Option<&str>, rng: &mut kintsugi::crypto::Rng) -> Esito<Blocco> {
-    let dict = (dati.len() as u32).clamp(1 << 16, 1 << 24);
-    let cfg = compcol::lzma2::EncoderConfig::with_level(9).with_dict_size(dict);
-    let mut pacco = codec::chiudi(compcol::lzma2::Encoder::with_config(cfg), dati)?;
-    let (lzma, mut aes) = (pacco.len() as u64, None);
-    if let Some(p) = pass {
-        let (sale, iv): ([u8; 16], [u8; 16]) = (rng.bytes(), rng.bytes());
-        pacco = cbc_chiudi(&chiave(p, &sale, GIRI)?, &iv, &pacco);
-        aes = Some([&[0xC0 | GIRI, 0xFF][..], &sale, &iv].concat());
+fn lzma2() -> compcol::lzma2::EncoderConfig {
+    compcol::lzma2::EncoderConfig::with_level(9).with_dict_size(PASSO as u32)
+}
+
+/// La cartella che si sta scrivendo.
+struct Scrivo {
+    b: Blocco,
+    /// Chiave e ultimo blocco cifrato.
+    cifra: Option<([u8; 32], [u8; 16])>,
+    /// Byte compressi che non fanno ancora un blocco AES.
+    resto: Vec<u8>,
+}
+
+impl Scrivo {
+    fn nuovo(pass: Option<&str>, rng: &mut kintsugi::crypto::Rng) -> Esito<Scrivo> {
+        let mut s = Scrivo { b: Blocco { pacco: 0, size: 0, lzma: 0, aes: None }, cifra: None, resto: Vec::new() };
+        if let Some(p) = pass {
+            let (sale, iv): ([u8; 16], [u8; 16]) = (rng.bytes(), rng.bytes());
+            s.cifra = Some((chiave(p, &sale, GIRI)?, iv));
+            s.b.aes = Some([&[0xC0 | GIRI, 0xFF][..], &sale, &iv].concat());
+        }
+        Ok(s)
     }
-    Ok(Blocco { pacco, size: dati.len() as u64, lzma, prop: cfg.dict_prop_byte(), aes })
+
+    fn manda(&mut self, mut d: Vec<u8>, fine: bool, out: Uscita) -> Esito<()> {
+        self.b.lzma += d.len() as u64;
+        if let Some((k, iv)) = &mut self.cifra {
+            self.resto.append(&mut d);
+            let n = if fine { self.resto.len() } else { self.resto.len() & !15 };
+            d = cbc_chiudi(k, iv, &self.resto[..n]);
+            self.resto.drain(..n);
+            if let Some(u) = d.rchunks(16).next() {
+                iv.copy_from_slice(u);
+            }
+        }
+        self.b.pacco += d.len() as u64;
+        out(&d)
+    }
+
+    /// Al più `PASSO` byte.
+    fn dati(&mut self, d: &[u8], out: Uscita) -> Esito<()> {
+        let mut p = codec::chiudi(compcol::lzma2::Encoder::with_config(lzma2()), d)?;
+        // Senza il byte di fine: il flusso continua col tratto dopo.
+        p.pop();
+        self.b.size += d.len() as u64;
+        self.manda(p, false, out)
+    }
+
+    fn chiudi(mut self, out: Uscita) -> Esito<Blocco> {
+        self.manda(vec![0], true, out)?;
+        Ok(self.b)
+    }
 }
 
 /// PackInfo e UnpackInfo dei blocchi, a partire da `da` (dopo i 32 byte di testa).
@@ -497,7 +587,7 @@ fn scrivi_flussi(h: &mut Vec<u8>, da: u64, b: &[Blocco]) {
     num(h, da);
     num(h, b.len() as u64);
     h.push(9);
-    b.iter().for_each(|b| num(h, b.pacco.len() as u64));
+    b.iter().for_each(|b| num(h, b.pacco));
     h.extend_from_slice(&[0, 7, 11]);
     num(h, b.len() as u64);
     h.push(0);
@@ -507,7 +597,7 @@ fn scrivi_flussi(h: &mut Vec<u8>, da: u64, b: &[Blocco]) {
             h.extend_from_slice(&[0x24, 0x06, 0xF1, 0x07, 0x01, a.len() as u8]);
             h.extend_from_slice(a);
         }
-        h.extend_from_slice(&[0x21, 0x21, 1, b.prop]);
+        h.extend_from_slice(&[0x21, 0x21, 1, lzma2().dict_prop_byte()]);
         if b.aes.is_some() {
             // L'ingresso di LZMA2 (1) viene dall'uscita di AES (0).
             h.extend_from_slice(&[1, 0]);
@@ -523,27 +613,50 @@ fn scrivi_flussi(h: &mut Vec<u8>, da: u64, b: &[Blocco]) {
     h.push(0);
 }
 
-pub fn crea(file: &[Intero], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>> {
+/// Scrive il 7z in coda e rende i 32 byte di testa, da mettere all'inizio.
+pub fn crea_su(file: &[File], pass: Option<&str>, seme: &[u8; 32], out: Uscita) -> Esito<[u8; 32]> {
     let mut rng = kintsugi::crypto::Rng::new(seme);
+    let vuoto = |i: usize| file[i].cartella || file[i].dati.lungo() == 0;
     // Simili accanto a simili: per estensione, poi per nome. I vuoti in fondo.
     let mut ordine: Vec<usize> = (0..file.len()).collect();
-    ordine.sort_by_key(|&i| {
-        let f = &file[i];
-        (f.cartella || f.dati.is_empty(), f.nome.rsplit_once('.').map_or("", |x| x.1), f.nome)
-    });
-    let pieni: Vec<&Intero> = ordine.iter().map(|&i| &file[i]).filter(|f| !f.cartella && !f.dati.is_empty()).collect();
-    let mut blocchi = Vec::new();
-    let mut quanti = Vec::new();
-    let (mut buf, mut n) = (Vec::new(), 0u64);
-    for (i, f) in pieni.iter().enumerate() {
-        buf.extend_from_slice(&f.dati);
-        n += 1;
-        // Blocchi da 1 MB: il compressore ne vuole circa venti volte tanto di memoria (docs/archivi.md).
-        if buf.len() >= 1 << 20 || i + 1 == pieni.len() {
-            blocchi.push(blocco(&buf, pass, &mut rng)?);
+    ordine.sort_by_key(|&i| (vuoto(i), file[i].nome.rsplit_once('.').map_or("", |x| x.1), file[i].nome));
+    let pieni: Vec<usize> = ordine.iter().copied().filter(|&i| !vuoto(i)).collect();
+    // Dove comincia la coda, contato da dopo i 32 byte di testa.
+    let mut lungo = 0u64;
+    out(&[0; 32])?;
+    let (mut blocchi, mut quanti, mut somme) = (Vec::new(), Vec::new(), Vec::new());
+    let mut aperta: Option<(Scrivo, u64)> = None;
+    let mut buf = Vec::new();
+    for (k, &i) in pieni.iter().enumerate() {
+        let (s, n) = match &mut aperta {
+            Some(a) => a,
+            None => aperta.insert((Scrivo::nuovo(pass, &mut rng)?, 0)),
+        };
+        let (mut at, size) = (0, file[i].dati.lungo());
+        let mut crc = compcol::checksum::Crc32::new();
+        while at < size {
+            let d = pezzo(file[i].dati, at, (size - at).min((PASSO - buf.len()) as u64) as usize)?;
+            at += d.len() as u64;
+            crc.update(&d);
+            buf.extend(d);
+            if buf.len() == PASSO {
+                s.dati(&buf, out)?;
+                buf.clear();
+            }
+        }
+        somme.push((size, crc.finalize()));
+        *n += 1;
+        // Una cartella si chiude a fine file, passato il megabyte.
+        if s.b.size + buf.len() as u64 >= PASSO as u64 || k + 1 == pieni.len() {
+            let (mut s, n) = aperta.take().ok_or(Errore::Rotto)?;
+            if !buf.is_empty() {
+                s.dati(&buf, out)?;
+                buf.clear();
+            }
+            let b = s.chiudi(out)?;
+            lungo += b.pacco;
+            blocchi.push(b);
             quanti.push(n);
-            buf.clear();
-            n = 0;
         }
     }
     let mut h = vec![1];
@@ -555,16 +668,16 @@ pub fn crea(file: &[Intero], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u
         h.push(9);
         let mut k = 0;
         for &q in &quanti {
-            pieni[k..k + q as usize - 1].iter().for_each(|f| num(&mut h, f.dati.len() as u64));
+            somme[k..k + q as usize - 1].iter().for_each(|f| num(&mut h, f.0));
             k += q as usize;
         }
         h.extend_from_slice(&[10, 1]);
-        pieni.iter().for_each(|f| h.extend_from_slice(&crc32(&f.dati).to_le_bytes()));
+        somme.iter().for_each(|f| h.extend_from_slice(&f.1.to_le_bytes()));
         h.extend_from_slice(&[0, 0]);
     }
     h.push(5);
     num(&mut h, file.len() as u64);
-    let vuoti: Vec<bool> = ordine.iter().map(|&i| file[i].cartella || file[i].dati.is_empty()).collect();
+    let vuoti: Vec<bool> = ordine.iter().map(|&i| vuoto(i)).collect();
     let campo = |h: &mut Vec<u8>, id: u8, d: Vec<u8>| {
         h.push(id);
         num(h, d.len() as u64);
@@ -591,27 +704,24 @@ pub fn crea(file: &[Intero], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u
     campo(&mut h, 20, d);
     h.extend_from_slice(&[0, 0]);
 
-    let mut out = vec![0u8; 32];
-    for b in &blocchi {
-        out.extend_from_slice(&b.pacco);
-    }
     // Con la password anche l'elenco dei nomi si comprime e si cifra.
     if pass.is_some() {
-        let b = blocco(&h, pass, &mut rng)?;
-        let da = out.len() as u64 - 32;
-        out.extend_from_slice(&b.pacco);
+        let mut s = Scrivo::nuovo(pass, &mut rng)?;
+        for d in h.chunks(PASSO) {
+            s.dati(d, out)?;
+        }
+        let b = s.chiudi(out)?;
+        let da = lungo;
+        lungo += b.pacco;
         h = vec![0x17];
         scrivi_flussi(&mut h, da, &[b]);
         h.push(0);
     }
-    let da = out.len() as u64 - 32;
-    let lungo = h.len() as u64;
-    let crc = crc32(&h);
-    out.append(&mut h);
-    let inizio: Vec<u8> = [&da.to_le_bytes()[..], &lungo.to_le_bytes(), &crc.to_le_bytes()].concat();
-    out[..8].copy_from_slice(b"7z\xBC\xAF\x27\x1C\x00\x04");
-    out[8..12].copy_from_slice(&crc32(&inizio).to_le_bytes());
-    out[12..32].copy_from_slice(&inizio);
-    Ok(out)
+    let inizio: Vec<u8> = [&lungo.to_le_bytes()[..], &(h.len() as u64).to_le_bytes(), &crc32(&h).to_le_bytes()].concat();
+    out(&h)?;
+    let mut testa = [0u8; 32];
+    testa[..8].copy_from_slice(b"7z\xBC\xAF\x27\x1C\x00\x04");
+    testa[8..12].copy_from_slice(&crc32(&inizio).to_le_bytes());
+    testa[12..32].copy_from_slice(&inizio);
+    Ok(testa)
 }
-
