@@ -12,12 +12,12 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+pub const BLACK: u32 = 0xff00_0000;
+
 /// Un foglio: lo tengono la pagina che lo mostra e gli script che ci disegnano.
 pub struct Canvas {
     size: Cell<(i32, i32)>,
     px: RefCell<Rc<Vec<u32>>>,
-    /// Quante volte è ricominciato da capo: chi ci disegna perde quello che aveva scelto.
-    pub born: Cell<u32>,
     /// Quello che c'è sotto non si vede mai (`alpha: false`).
     pub solid: Cell<bool>,
     /// Ci sono finiti i pixel di un altro sito: gli script non li possono leggere.
@@ -41,7 +41,7 @@ impl core::fmt::Debug for Canvas {
 impl Canvas {
     /// Vuoto; se la memoria non basta resta senza pixel, e chi ci disegna non vede niente.
     pub fn new(w: u32, h: u32, free: Free) -> Canvas {
-        let c = Canvas { size: Cell::default(), px: RefCell::default(), born: Cell::new(0), solid: Cell::new(false), taint: Cell::new(false), frame: Cell::new(0) };
+        let c = Canvas { size: Cell::default(), px: RefCell::default(), solid: Cell::new(false), taint: Cell::new(false), frame: Cell::new(0) };
         c.reset(w, h, free);
         c
     }
@@ -51,10 +51,9 @@ impl Canvas {
         let n = (w as u64 * h as u64).min(1 << 40) as usize;
         self.px.take();
         self.size.set((w.min(1 << 24) as i32, h.min(1 << 24) as i32));
-        self.born.set(self.born.get() + 1);
         self.taint.set(false);
         if n <= 1 << 28 && free.room(n * 4) {
-            *self.px.borrow_mut() = Rc::new(alloc::vec![if self.solid.get() { 0xff00_0000 } else { 0 }; n]);
+            *self.px.borrow_mut() = Rc::new(alloc::vec![if self.solid.get() { BLACK } else { 0 }; n]);
         }
         self.frame.set(self.frame.get().wrapping_add(1));
     }
@@ -68,17 +67,25 @@ impl Canvas {
         self.px.borrow().clone()
     }
 
-    /// Ci disegna `f`, che dice se può averlo bucato.
-    pub fn draw(&self, k: &Meter, f: impl FnOnce(&mut Sheet) -> bool) {
+    /// Quello che c'è passa a un altro foglio, che ne prende la misura; questo resta vuoto.
+    pub fn hand(&self, to: &Canvas, free: Free) {
+        let (w, h) = self.size();
+        to.size.set((w, h));
+        to.taint.set(self.taint.get());
+        to.px.replace(self.px.take());
+        to.frame.set(to.frame.get().wrapping_add(1));
+        self.reset(w as u32, h as u32, free);
+    }
+
+    /// Ci disegna `f`.
+    pub fn draw(&self, k: &Meter, f: impl FnOnce(&mut Sheet)) {
         let (w, h) = self.size();
         let mut px = self.px.take();
         // chi ha preso i pixel com'erano li tiene: si disegna su una copia
         if !px.is_empty() && (Rc::strong_count(&px) == 1 || k.limit.room(px.len() * 4)) {
             let own = Rc::make_mut(&mut px);
             let mut s = Sheet { px: core::mem::take(own), w, h, k, cut: [0, 0, w, h], veil: None, alpha: 255 };
-            if f(&mut s) && self.solid.get() {
-                s.px.iter_mut().for_each(|p| *p = over(0xff00_0000, *p));
-            }
+            f(&mut s);
             *own = s.px;
             self.frame.set(self.frame.get().wrapping_add(1));
         }
@@ -112,7 +119,7 @@ fn mix(op: u8, d: u32, s: u32) -> u32 {
     scale(s, a) + scale(d, b)
 }
 
-/// Come si posa quello che si disegna: operazione e ombra.
+/// Come si posa quello che si disegna: operazione e ombra; e se sotto al foglio c'è il nero (`Canvas::solid`).
 #[derive(Default)]
 pub struct Way {
     pub op: u8,
@@ -120,6 +127,7 @@ pub struct Way {
     pub shade: u32,
     pub blur: f32,
     pub off: P,
+    pub solid: bool,
 }
 
 impl Way {
@@ -166,6 +174,7 @@ impl Way {
             for (x, d) in (r[0]..).zip(&mut s.row(y)[r[0] as usize..r[2] as usize]) {
                 let p = usize::try_from(x - x0).ok().and_then(|i| row.get(i)).map_or(0, |p| scale(*p, alpha));
                 let v = mix(self.op, *d, p);
+                let v = if self.solid { over(BLACK, v) } else { v };
                 *d = match veil.as_ref().map_or(255, |k| k[((y - c[1]) * (c[2] - c[0]) + x - c[0]) as usize] as u32) {
                     255 => v,
                     k => lerp(*d, v, k + (k >> 7)),
@@ -176,16 +185,16 @@ impl Way {
 }
 
 /// Cancella quello che sta dentro `area` vista da `m`.
-pub fn clear(s: &mut Sheet, m: &M, area: &Path) {
+pub fn clear(s: &mut Sheet, m: &M, area: &Path, solid: bool) {
     // coi lati dritti contano i pixel interi, come negli altri browser
     let straight = area.as_rect(m).filter(|_| s.veil.is_none()).map(|r| r.map(|v| floor(v.clamp(-1e6, 1e6) + 0.5) as i32));
     if let Some(r) = straight {
         let c = s.cut;
         let (a, b) = (r[0].max(c[0]) as usize, r[2].min(c[2]).max(r[0].max(c[0])) as usize);
-        (r[1].max(c[1])..r[3].min(c[3])).for_each(|y| s.row(y)[a..b].fill(0));
+        (r[1].max(c[1])..r[3].min(c[3])).for_each(|y| s.row(y)[a..b].fill(if solid { BLACK } else { 0 }));
     } else if let Some(b) = area.bounds(m) {
         s.alpha = 255;
-        let way = Way { op: 6, ..Way::default() };
+        let way = Way { op: 6, solid, ..Way::default() };
         way.lay(s, b, &mut |s, x, y| pour(s, &moved(m, x, y), area, false, &Paint::Flat(Color::BLACK), &ID));
     }
 }

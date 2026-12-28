@@ -1,7 +1,7 @@
 //! `<canvas>` per gli script: `getContext("2d")` con quello che ricorda, percorsi, sfumature, motivi, testi e immagini.
 //! Si disegna subito sul foglio (`crate::canvas`). Le classi che portano solo dati stanno in `canvas.js`.
 use super::*;
-use crate::canvas::{clear, Canvas, Way, OPS};
+use crate::canvas::{clear, Canvas, Way, BLACK, OPS};
 use crate::css::color::{color_text, parse_color};
 use crate::css::props::{self, P as Prop};
 use crate::css::style::ComputedStyle;
@@ -12,7 +12,7 @@ use crate::image::Pic;
 use crate::js::math;
 use crate::math::{ceil, floor, hypot};
 use crate::mem::Meter;
-use crate::raster::{premul, put, resize, scale_of, Gradient, Kind as Shape, ID, M};
+use crate::raster::{over, premul, put, resize, scale_of, Gradient, Kind as Shape, ID, M};
 use crate::svg::draw::{coverage, juts, line, moved, pour, text, Sheet};
 use crate::svg::path::{self, Path, Pen, Poly, Seg, P};
 use crate::svg::{turned, Ink, Paint, Run, Text, Tile};
@@ -64,7 +64,7 @@ static WORDS: &[(&str, &[&str])] = &[
     ("lineJoin", &["miter", "round", "bevel"]),
     ("textAlign", &["start", "end", "left", "right", "center"]),
     ("textBaseline", &["alphabetic", "top", "hanging", "middle", "ideographic", "bottom"]),
-    ("direction", &["ltr", "rtl", "inherit"]),
+    ("direction", &["inherit", "ltr", "rtl"]),
     ("imageSmoothingQuality", &["low", "medium", "high"]),
     ("fontKerning", &["auto", "normal", "none"]),
     ("fontStretch", &["normal", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"]),
@@ -143,9 +143,11 @@ impl Sketch {
         self.now = Look::new(self.sheet.size(), font);
         (self.past, self.path) = Default::default();
     }
-    pub fn mark(&self, st: &mut Marks) {
-        st.extend(self.past.iter().chain([&self.now]).flat_map(|l| &l.dyes).filter_map(|d| if let Dye::Of(o) = d { Some(*o) } else { None }));
-    }
+}
+
+/// La chiave del foglio di un `<canvas>` fra le immagini della pagina.
+pub fn key(n: NodeId) -> String {
+    format!("canvas:{n}")
 }
 
 /// Un'immagine in pixel, a una certa misura; di un'animazione, quale fotogramma.
@@ -166,6 +168,15 @@ pub struct Easel {
     hues: Vec<(Str, Option<Color>)>,
     types: Vec<Rc<Type>>,
     shots: Vec<Shot>,
+}
+
+impl Easel {
+    /// Sfumature e motivi scelti per il foglio di `n`.
+    pub fn mark(&self, n: NodeId, st: &mut Marks) {
+        let Some(s) = self.sheets.get(&n) else { return };
+        let s = s.borrow();
+        st.extend(s.past.iter().chain([&s.now]).flat_map(|l| &l.dyes).filter_map(|d| if let Dye::Of(o) = d { Some(*o) } else { None }));
+    }
 }
 
 impl Host {
@@ -238,7 +249,7 @@ impl Interp {
         self.heap.since += sheet.px().len() / 8;
         let s = Rc::new(RefCell::new(Sketch { now: Look::new(sheet.size(), font), sheet: sheet.clone(), past: Vec::new(), path: Path::default() }));
         self.host.easel.sheets.insert(n, s.clone());
-        self.host.show.images.insert(format!("canvas:{n}"), Pic::Canvas(sheet));
+        self.host.show.images.insert(key(n), Pic::Canvas(sheet));
         if self.host.live(n) {
             self.host.touch();
         }
@@ -868,7 +879,7 @@ pub static GRADIENT: &[Def] = &[Def("addColorStop", 2, |it, t, a| {
 fn pattern(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     sketch(it, t)?;
     enough(it, a, 2)?;
-    let how = if a[1] == Value::Null { "".into() } else { it.arg_str(a, 1)? };
+    let how = if let Value::Null = a[1] { "".into() } else { it.arg_str(a, 1)? };
     let wrap = match how.as_str() {
         "" | "repeat" => [1, 1],
         "repeat-x" => [1, 0],
@@ -914,7 +925,7 @@ fn source(it: &mut Interp, v: &Value) -> Result<Option<Source>, Value> {
         };
     };
     let name = it.host.doc.element(n).map_or("", |e| match &*e.name { "canvas" => "canvas", "img" | "image" => "img", "video" => "video", _ => "" });
-    let url = match name {
+    let (url, clean) = match name {
         "canvas" => {
             let c = it.sketch(n).borrow().sheet.clone();
             let (w, h) = c.size();
@@ -923,15 +934,24 @@ fn source(it: &mut Interp, v: &Value) -> Result<Option<Source>, Value> {
             }
             return Ok(Some(Source { size: (w as f32, h as f32), taint: c.taint.get(), pic: Pic::Canvas(c) }));
         }
-        "img" if it.host.load.is_lost(n) => return failed(it, "InvalidStateError", "The HTMLImageElement provided is in the 'broken' state."),
-        "img" => it.host.picture(n),
-        "video" => it.host.media.get(&n).and_then(|m| m.playing()),
+        "img" if it.host.load.lost.contains(&n) => return failed(it, "InvalidStateError", "The HTMLImageElement provided is in the 'broken' state."),
+        "img" => match it.host.picture(n) {
+            Some(u) => {
+                let clean = it.host.load.is_clean(&u);
+                (u, clean)
+            }
+            None => return Ok(None),
+        },
+        "video" => match it.host.media.get(&n).and_then(|m| m.shown()) {
+            Some(s) => s,
+            None => return Ok(None),
+        },
         _ => return failed(it, "TypeError", "The provided value is not an image."),
     };
-    let Some((url, pic)) = url.and_then(|u| it.host.show.images.find(&u).cloned().map(|p| (u, p))) else { return Ok(None) };
+    // con lo stesso indirizzo potrebbe esserci un'immagine: di un filmato si copiano solo i fotogrammi
+    let Some(pic) = it.host.show.images.find(&url).filter(|p| name == "img" || matches!(p, Pic::Film(_))).cloned() else { return Ok(None) };
     let size = pic.natural(300.0, 150.0);
-    let taint = !it.host.load.is_clean(&url);
-    Ok(Some(Source { pic, size: (floor(size.0 + 0.5).max(1.0), floor(size.1 + 0.5).max(1.0)), taint }))
+    Ok(Some(Source { pic, size: (floor(size.0 + 0.5).max(1.0), floor(size.1 + 0.5).max(1.0)), taint: !clean }))
 }
 
 impl Interp {
@@ -961,7 +981,7 @@ impl Interp {
         self.host.doc.toil(px.len() / 4);
         // tutte insieme in 32 MB, e in un quarto della memoria che c'è
         let most = free.share(4).min(32 << 20) / 4;
-        let (px, mut all) = (Rc::new(px), px.len());
+        let (mut all, px) = (px.len(), Rc::new(px));
         let keep = v.iter().rev().take(500).take_while(|s| {
             all += s.px.len();
             all <= most
@@ -972,7 +992,20 @@ impl Interp {
         }
         (!px.is_empty()).then_some(px)
     }
-    /// Posa la parte `from` di un'immagine nel riquadro `to` (angolo e misure, tutte positive).
+    /// Posa la parte `from` di un'immagine nel riquadro `to`: angoli e misure, com'è scritto dagli script.
+    fn place_image(&mut self, n: NodeId, c: &Sketch, s: &Source, from: [f64; 4], to: [f64; 4]) {
+        // le misure al contrario non ribaltano niente, e quello che sta fuori dall'immagine non c'è
+        let side = |i: usize, most: f32| {
+            let (a, n, b, m) = (from[i].min(from[i] + from[i + 2]), from[i + 2].abs(), to[i].min(to[i] + to[i + 2]), to[i + 2].abs());
+            let (p, q) = (a.max(0.0), (a + n).min(most as f64));
+            (p, q - p, b + (p - a) / n * m, (q - p) / n * m)
+        };
+        let ((x, w, tx, tw), (y, h, ty, th)) = (side(0, s.size.0), side(1, s.size.1));
+        if [w, h, tw, th].into_iter().all(|v| v > 0.0 && v < 1e9) && from.iter().chain(&to).all(|v| v.is_finite()) {
+            self.lay_image(n, c, s, [x, y, w, h], [tx, ty, tw, th]);
+        }
+    }
+    /// Lo stesso, con la parte tutta dentro l'immagine e le misure positive.
     fn lay_image(&mut self, n: NodeId, c: &Sketch, s: &Source, from: [f64; 4], to: [f64; 4]) {
         let (l, m) = (&c.now, low(&c.now.m));
         let (gx, gy) = (to[2] / from[2], to[3] / from[3]);
@@ -1032,18 +1065,7 @@ fn image(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let Some(s) = source(it, &a[0])? else { return Ok(Value::Undef) };
     let (w, h) = (s.size.0 as f64, s.size.1 as f64);
     let [sx, sy, sw, sh, dx, dy, dw, dh] = match many { 2 => [0.0, 0.0, w, h, v[0], v[1], w, h], 4 => [0.0, 0.0, w, h, v[0], v[1], v[2], v[3]], _ => v };
-    // le misure al contrario non ribaltano niente, e quello che sta fuori dall'immagine non c'è
-    let side = |a: f64, n: f64, b: f64, m: f64, most: f64| {
-        let (a, n, b, m) = (a.min(a + n), n.abs(), b.min(b + m), m.abs());
-        let (p, q) = (a.max(0.0), (a + n).min(most));
-        (p, q - p, b + (p - a) / n * m, (q - p) / n * m)
-    };
-    let (x, w, tx, tw) = side(sx, sw, dx, dw, w);
-    let (y, h, ty, th) = side(sy, sh, dy, dh, h);
-    let good = |v: f64| v > 0.0 && v < 1e9;
-    if [w, h, tw, th].into_iter().all(good) && v.iter().all(|v| v.is_finite()) {
-        it.lay_image(n, &c.borrow(), &s, [x, y, w, h], [tx, ty, tw, th]);
-    }
+    it.place_image(n, &c.borrow(), &s, [sx, sy, sw, sh], [dx, dy, dw, dh]);
     Ok(Value::Undef)
 }
 
@@ -1078,7 +1100,7 @@ impl Line {
         };
         let (show, size) = (&it.host.show, l.font.style.font_size);
         let face = show.images.fonts.face(show.fonts, want);
-        let rtl = l.words[DIR] == 1;
+        let rtl = l.words[DIR] == 2;
         let anchor = match l.words[ALIGN] { 0 => if rtl { 2 } else { 0 }, 1 => if rtl { 0 } else { 2 }, 2 => 0, 3 => 2, _ => 1 };
         let ((asc, desc), (a, d)) = (rounded(&face, size), face.em());
         let base = match l.words[BASE] { 1 => a * size, 2 => asc * 0.8, 3 => (a - d) / 2.0 * size, 4 => -desc, 5 => -d * size, _ => 0.0 };
@@ -1132,11 +1154,11 @@ macro_rules! gets {
     ($f:expr, $($n:literal)*) => { &[$(Def(concat!("get ", $n), 0, $f)),*] };
 }
 pub static METRICS: &[Def] = gets!(metric, "width" "actualBoundingBoxLeft" "actualBoundingBoxRight" "fontBoundingBoxAscent" "fontBoundingBoxDescent" "actualBoundingBoxAscent" "actualBoundingBoxDescent"
-    "emHeightAscent" "emHeightDescent" "hangingBaseline" "alphabeticBaseline" "ideographicBaseline");
+    "hangingBaseline" "alphabeticBaseline" "ideographicBaseline");
 fn metric(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let k = it.called();
     let Some(Ex::Metrics(l)) = it.ex(t) else { return it.fail("TypeError", "Illegal invocation") };
-    let (shift, (asc, desc), (a, d)) = (l.width * l.anchor as f32 / 2.0, rounded(&l.face, l.size), l.face.em());
+    let (shift, (asc, desc)) = (l.width * l.anchor as f32 / 2.0, rounded(&l.face, l.size));
     let v = match k {
         "width" => l.width,
         "actualBoundingBoxLeft" => shift - l.area()[0],
@@ -1145,8 +1167,6 @@ fn metric(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
         "actualBoundingBoxDescent" => l.area()[3] + l.base,
         "fontBoundingBoxAscent" => asc - l.base,
         "fontBoundingBoxDescent" => desc + l.base,
-        "emHeightAscent" => a * l.size - l.base,
-        "emHeightDescent" => d * l.size + l.base,
         "hangingBaseline" => asc * 0.8 - l.base,
         "ideographicBaseline" => -desc - l.base,
         _ => 0.0 - l.base,
@@ -1255,7 +1275,8 @@ pub static ELEMENT: &[Def] = &[
         if let Some(v) = it.slot(o, "ctx") {
             return Ok(v);
         }
-        let solid = arg(a, 1).obj().is_some() && it.get(&a[1], "alpha")? == Value::Bool(false);
+        let solid = if arg(a, 1).obj().is_some() { Some(it.get(&a[1], "alpha")?) } else { None };
+        let solid = matches!(solid, Some(Value::Bool(false)));
         let s = it.sketch(n);
         if solid {
             s.borrow().sheet.solid.set(true);
@@ -1322,12 +1343,7 @@ pub static TOOLS: &[Def] = &[
     // un `<canvas>` fuori dal documento
     Def("sheet", 2, |it, _, a| {
         let [w, h] = whole(it, a)?;
-        let n = it.new_el("canvas", crate::dom::Namespace::Html);
-        let o = it.wrap(n);
-        for (k, v) in [("width", w), ("height", h)] {
-            it.set_attr(n, k, Some(&v.max(0).to_string()));
-        }
-        Ok(o.into())
+        Ok(it.new_sheet(w, h).1)
     }),
     // l'oggetto fa le veci di quel `<canvas>`; il contesto dice di essere suo
     Def("setSheet", 2, |it, _, a| {
@@ -1362,12 +1378,18 @@ pub static TOOLS: &[Def] = &[
         let file = it.bytes_of(&a[0]).unwrap_or(&[]).to_vec();
         let Some(pic) = Pic::load(file, it.host.show.fonts, it.host.limit) else { return Ok(Value::Null) };
         let size = pic.natural(300.0, 150.0);
-        let v = it.help_sheet(size)?;
-        let n = it.el(&v)?;
-        let c = it.sketch(n);
-        let (w, h) = (size.0 as f64, size.1 as f64);
-        it.lay_image(n, &c.borrow(), &Source { pic, size, taint: false }, [0.0, 0.0, w, h], [0.0, 0.0, w, h]);
-        Ok(v)
+        let all = [0.0, 0.0, size.0 as f64, size.1 as f64];
+        it.copied(&Source { pic, size, taint: false }, all, (all[2], all[3]), true, false)
+    }),
+    // una parte di un'immagine su un foglio nuovo: chi, angolo e misure, misure nuove, sfumata, capovolta
+    Def("copySheet", 9, |it, _, a| {
+        let s = source(it, arg(a, 0))?;
+        let mut v = [0.0; 6];
+        for (i, v) in v.iter_mut().enumerate() {
+            *v = it.to_num(arg(a, i + 1))?;
+        }
+        let [x, y, w, h, tw, th] = v;
+        s.map_or(Ok(Value::Null), |s| it.copied(&s, [x, y, w, h], (tw, th), truthy(arg(a, 7)), truthy(arg(a, 8))))
     }),
     Def("mapOf", 1, |it, _, a| {
         let m = sketch(it, arg(a, 0))?.1.borrow().now.m;
@@ -1398,21 +1420,19 @@ pub static TOOLS: &[Def] = &[
         let ((n, c), [w, x, y, sx, sy, sw, sh]) = (sketch(it, arg(a, 0))?, whole(it, &a[2..])?);
         let c = c.borrow().sheet.clone();
         let (k, (cw, ch)) = (Meter::new(it.limit().free, 0), c.size());
-        let all = Rc::new(core::cell::Cell::new(0));
+        let (mut all, solid) = (0, c.solid.get());
         let Some(b) = it.bytes_of(arg(a, 1)) else { return Ok(Value::Undef) };
         c.draw(&k, |s| {
             for j in sy.max(-y)..(sy + sh).min(ch as i64 - y) {
                 let (from, to) = (sx.max(-x), (sx + sw).min(cw as i64 - x));
                 let Some(row) = b.get((j * w + from) as usize * 4..(j * w + to).max(j * w + from) as usize * 4) else { break };
                 let out = &mut s.row((y + j) as i32)[(x + from) as usize..];
-                out.iter_mut().zip(row.chunks_exact(4)).for_each(|(o, p)| *o = premul(Color { r: p[0], g: p[1], b: p[2], a: p[3] }));
-                all.set(all.get() + row.len());
+                let new = |p: &[u8]| premul(Color { r: p[0], g: p[1], b: p[2], a: p[3] });
+                out.iter_mut().zip(row.chunks_exact(4)).for_each(|(o, p)| *o = if solid { over(BLACK, new(p)) } else { new(p) });
+                all += row.len();
             }
         });
-        if c.solid.get() {
-            c.harden();
-        }
-        it.host.doc.toil(all.get() / 64);
+        it.host.doc.toil(all / 64);
         it.host.easel.drew |= it.host.live(n);
         Ok(Value::Undef)
     }),
@@ -1427,8 +1447,27 @@ pub static TOOLS: &[Def] = &[
 ];
 
 impl Interp {
-    fn help_sheet(&mut self, size: (f32, f32)) -> Res {
-        let f = TOOLS[0].2;
-        f(self, &Value::Undef, &[Value::num(size.0 as f64), Value::num(size.1 as f64)])
+    /// Un `<canvas>` che non sta in nessun documento.
+    fn new_sheet(&mut self, w: i64, h: i64) -> (NodeId, Value) {
+        let n = self.new_el("canvas", crate::dom::Namespace::Html);
+        let o = self.wrap(n);
+        for (k, v) in [("width", w), ("height", h)] {
+            self.set_attr(n, k, Some(&v.max(0).to_string()));
+        }
+        (n, o.into())
+    }
+    /// Una parte di un'immagine su un foglio nuovo, grande `size`.
+    fn copied(&mut self, s: &Source, from: [f64; 4], size: (f64, f64), smooth: bool, flip: bool) -> Res {
+        let (n, v) = self.new_sheet(size.0 as i64, size.1 as i64);
+        let c = self.sketch(n);
+        {
+            let l = &mut c.borrow_mut().now;
+            l.smooth = smooth;
+            if flip {
+                l.m = [1.0, 0.0, 0.0, -1.0, 0.0, size.1];
+            }
+        }
+        self.place_image(n, &c.borrow(), s, from, [0.0, 0.0, size.0, size.1]);
+        Ok(v)
     }
 }

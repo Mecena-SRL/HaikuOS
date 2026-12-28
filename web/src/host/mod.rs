@@ -30,6 +30,7 @@ macro_rules! def {
     };
 }
 
+pub mod canvas;
 mod computed;
 pub mod event;
 pub mod faces;
@@ -89,6 +90,12 @@ pub enum Ex {
     Ears(Vec<event::Ear>),
     /// `MutationObserver`: la sua funzione e quello che ha visto.
     Watcher(Value, Vec<Value>),
+    /// `getContext("2d")` di un `<canvas>`; `Path2D`, sfumature, motivi (con pixel di un altro sito?) e misure di un testo.
+    Canvas(NodeId),
+    Path(Rc<core::cell::RefCell<crate::svg::path::Path>>),
+    Gradient(Rc<crate::raster::Gradient>),
+    Tile(Rc<crate::svg::Tile>, bool),
+    Metrics(Box<canvas::Line>),
 }
 
 /// Segni di un nodo: sta nel documento; il suo script è già partito; ha una classe sua (`customElements`); è uno
@@ -219,6 +226,7 @@ pub struct Host {
     /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
     pub acted: bool,
     pub media: BTreeMap<NodeId, media::Media>,
+    pub easel: canvas::Easel,
     /// Fino a quando i filmati riposano, e i millisecondi passati intanto.
     pub lull: (f64, u32),
     /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
@@ -366,6 +374,10 @@ impl Host {
             Ex::Event(e) => e.mark(st),
             Ex::Ears(v) => v.iter().for_each(|e| st.extend(e.f.obj())),
             Ex::Watcher(f, v) => st.extend(v.iter().chain([f]).filter_map(|v| v.obj())),
+            Ex::Canvas(n) => {
+                self.mark_tree(*n, st);
+                self.easel.mark(*n, st);
+            }
             _ => {}
         }
     }
@@ -389,6 +401,9 @@ impl Host {
                 self.doc.recycle(n);
                 self.files.remove(&n);
                 self.media.remove(&n);
+                if self.easel.sheets.remove(&n).is_some() {
+                    self.show.images.remove(&canvas::key(n));
+                }
                 if let Some(m) = self.marks.get_mut(n) {
                     *m = 0;
                 }
@@ -420,6 +435,7 @@ static JS: &[(&str, &str)] = &[
     ("", include_str!("worker.js")),
     ("DOMStringList IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBRecord IDBKeyRange IDBRequest IDBOpenDBRequest indexedDB", include_str!("idb.js")),
     ("BroadcastChannel Lock LockManager StorageManager", include_str!("tabs.js")),
+    ("ImageData ImageBitmap OffscreenCanvas OffscreenCanvasRenderingContext2D createImageBitmap", include_str!("canvas.js")),
 ];
 
 impl Interp {
@@ -450,8 +466,11 @@ impl Interp {
         if name == "Document" {
             ["readystatechange", "visibilitychange", "fullscreenchange", "fullscreenerror", "pointerlockchange", "pointerlockerror"].into_iter().for_each(|ty| self.put_on(p, ty));
         }
-        if name == "URL" {
-            open_table(self, c, url::STATIC);
+        match name {
+            "URL" => open_table(self, c, url::STATIC),
+            "CanvasRenderingContext2D" => [canvas::PATH, canvas::NUMBERS, canvas::KEYWORDS].into_iter().for_each(|t| open_table(self, p, t)),
+            "Path2D" => open_table(self, p, canvas::PATH),
+            _ => {}
         }
         // gli elenchi si percorrono come gli array
         let list = matches!(name, "NodeList" | "DOMTokenList");
@@ -517,6 +536,7 @@ impl Interp {
         builtins::table(self, o, storage::TOOLS);
         builtins::table(self, o, idb::TOOLS);
         builtins::table(self, o, motion::TOOLS);
+        builtins::table(self, o, canvas::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
             let a = self.atom(k);

@@ -68,7 +68,8 @@ impl Interp {
             }
         }
         let gifs = !self.host.hidden && self.host.show.images.advance(dt);
-        let film = self.run_media(dt) || gifs;
+        let drew = core::mem::take(&mut self.host.easel.drew);
+        let film = self.run_media(dt) || gifs || drew;
         self.host.layout();
         // chi si muove senza rifare la pagina si guarda ogni tanto
         let lit = core::mem::take(&mut self.host.show.lit);
@@ -92,6 +93,9 @@ impl Interp {
         self.host.show.shown();
         if fresh {
             self.need();
+        } else if drew {
+            // un testo può aver chiesto un carattere
+            self.need_fonts();
         }
         // il cursore di scrittura: mezzo secondo si vede, mezzo no
         let h = &mut self.host;
