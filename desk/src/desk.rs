@@ -630,6 +630,8 @@ pub struct Desk {
     pub can_sleep: bool,
     /// Il computer è un Mac: tastiera come in macOS (`desk/mac.rs`).
     pub mac: bool,
+    /// C'è un trackpad che conta le dita (lo dice il kernel).
+    pub trackpad: bool,
     sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
@@ -799,6 +801,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
             ctrl: $s.mods.ctrl,
+            trackpad: $s.trackpad,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             siti: &$s.siti,
@@ -993,6 +996,7 @@ impl Desk {
             power: None,
             can_sleep: false,
             mac: false,
+            trackpad: false,
             sleep: false,
             battery: None,
             reset_pw: None,

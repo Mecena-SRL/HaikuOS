@@ -283,6 +283,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if sposta != 0 {
             rtc::shift(sposta);
         }
+        d.trackpad = crate::usbhid::trackpad();
+        if d.trackpad {
+            let c = &d.cfg;
+            crate::usbhid::scelte(haiku_usb::trackpad::Scelte {
+                velocita: c.tp_pct,
+                tocco: c.tp_tocco,
+                destro: c.tp_destro,
+                // La scrivania gira già la rotella se il mouse è «naturale»: qui si compensa.
+                naturale: c.tp_naturale != c.naturale,
+                inerzia: c.tp_inerzia,
+                zoom: c.tp_zoom,
+                tre: c.tp_tre,
+            });
+        }
         if ripeti != (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza) {
             ripeti = (d.cfg.tasto_ritardo, d.cfg.tasto_frequenza);
             ripetizione(ripeti.0, ripeti.1);
