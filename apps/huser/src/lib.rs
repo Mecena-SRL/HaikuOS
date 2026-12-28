@@ -73,6 +73,7 @@ mod play;
 mod plus;
 mod shell;
 mod tabs;
+mod theme;
 mod text;
 mod tips;
 mod tools;
