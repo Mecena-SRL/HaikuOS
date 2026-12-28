@@ -580,6 +580,265 @@ impl Book {
                 if k < 1.0 || k > x.len() as f64 { return Result::Err(Err::Num); }
                 number(x[k as usize - 1])
             }
+            _ => self.call_more(name, args, here, at),
+        }
+    }
+
+    /// I criteri a coppie (area, criterio): le posizioni che li passano tutti, dentro la prima area.
+    fn scelte(&self, args: &[Expr], here: usize, at: (u32, u16)) -> Result<Vec<(u32, u32)>, Err> {
+        if args.len() < 2 || args.len() % 2 != 0 { return Result::Err(Err::Syntax); }
+        let mut pairs = Vec::new();
+        for p in args.chunks(2) {
+            let Expr::Ref(r) = &p[0] else { return Result::Err(Err::Value) };
+            pairs.push((self.area_of(r, here)?, self.eval(&p[1], here, at)));
+        }
+        let first = pairs[0].0;
+        if pairs.iter().any(|p| p.0.rows() != first.rows() || p.0.cols() != first.cols()) { return Result::Err(Err::Value); }
+        Ok(self.filled(first).map(|(r, c)| (r - first.r0, (c - first.c0) as u32)).filter(|&(r, c)| pairs.iter().all(|p| matches(&self.item(p.0, r, c), &p.1))).collect())
+    }
+
+    fn call_more(&self, name: &str, args: &[Expr], here: usize, at: (u32, u16)) -> Result<Value, Err> {
+        let n = args.len();
+        let v = |i: usize| -> Value { args.get(i).map_or(Value::Empty, |e| self.eval(e, here, at)) };
+        let f = |i: usize| num(&v(i));
+        let t = |i: usize| text(&v(i));
+        let want = |lo: usize, hi: usize| if (lo..=hi).contains(&n) { Ok(()) } else { Result::Err(Err::Syntax) };
+        let area = |i: usize| match args.get(i) {
+            Some(Expr::Ref(r)) => self.area_of(r, here),
+            _ => Result::Err(Err::Value),
+        };
+        let number = |x: f64| Ok(finite(x));
+        let word = |s: String| if s.len() > crate::CELL_MAX { Result::Err(Err::Value) } else { Ok(Value::Text(s.into())) };
+        let yes = |b: bool| Ok(Value::Bool(b));
+        let date = |i: usize| f(i).and_then(|x| if (-700_000.0..3e6).contains(&x) { Ok(floor(x)) } else { Result::Err(Err::Num) });
+        // Lunedì = 0.
+        let weekday = |d: f64| (d as i64 + 5).rem_euclid(7);
+        match name {
+            "COUNTIFS" => number(self.scelte(args, here, at)?.len() as f64),
+            "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => {
+                if n < 3 { return Result::Err(Err::Syntax); }
+                let a = area(0)?;
+                let x: Vec<f64> = self.scelte(&args[1..], here, at)?.into_iter().filter_map(|(r, c)| match self.item(a, r, c) { Value::Num(x) => Some(x), _ => None }).collect();
+                match name {
+                    "SUMIFS" => number(x.iter().sum()),
+                    "MAXIFS" => number(x.into_iter().reduce(f64::max).unwrap_or(0.0)),
+                    "MINIFS" => number(x.into_iter().reduce(f64::min).unwrap_or(0.0)),
+                    _ if x.is_empty() => Result::Err(Err::Div),
+                    _ => number(x.iter().sum::<f64>() / x.len() as f64),
+                }
+            }
+            "IFS" => {
+                if n < 2 || n % 2 != 0 { return Result::Err(Err::Syntax); }
+                for k in (0..n).step_by(2) {
+                    if truth(&v(k))? { return Ok(v(k + 1)); }
+                }
+                Result::Err(Err::NA)
+            }
+            "IFNA" => {
+                want(2, 2)?;
+                Ok(match v(0) { Value::Error(Err::NA) => v(1), x => x })
+            }
+            "XLOOKUP" => {
+                want(3, 6)?;
+                let (key, a, b) = (v(0), area(1)?, area(2)?);
+                let down = a.cols() == 1;
+                let along = if down { a.rows() } else { a.cols() };
+                // Modo 0 uguale, -1 il più vicino sotto, 1 sopra (elenco in ordine).
+                let mode = if n > 4 { f(4)? } else { 0.0 };
+                let found = self.lookup(a, down, along, &key, if mode < 0.0 { 1 } else if mode > 0.0 { -1 } else { 0 });
+                match found {
+                    Some(i) => Ok(if down { self.item(b, i, 0) } else { self.item(b, 0, i) }),
+                    None if n > 3 => Ok(v(3)),
+                    None => Result::Err(Err::NA),
+                }
+            }
+            "SUBTOTAL" => {
+                want(2, 30)?;
+                let k = f(0)? as i64 % 100;
+                let mut x = Vec::new();
+                let mut full = 0u32;
+                for i in 1..n {
+                    let a = area(i)?;
+                    for (r, c) in self.filled(a) {
+                        let sheet = &self.sheets[a.s];
+                        if sheet.extra.hidden.contains(&r) || sheet.cells.get(&(r, c)).is_some_and(|c| c.input.starts_with("=SUBTOTAL(")) { continue; }
+                        match self.item(a, r - a.r0, (c - a.c0) as u32) {
+                            Value::Num(v) => x.push(v),
+                            Value::Error(e) => return Result::Err(e),
+                            Value::Empty => continue,
+                            _ => {}
+                        }
+                        full += 1;
+                    }
+                }
+                let avg = x.iter().sum::<f64>() / x.len().max(1) as f64;
+                let var = x.iter().map(|v| (v - avg) * (v - avg)).sum::<f64>() / (x.len().max(2) - 1) as f64;
+                match k {
+                    1 if x.is_empty() => Result::Err(Err::Div),
+                    1 => number(avg),
+                    2 => number(x.len() as f64),
+                    3 => number(full as f64),
+                    4 => number(x.into_iter().reduce(f64::max).unwrap_or(0.0)),
+                    5 => number(x.into_iter().reduce(f64::min).unwrap_or(0.0)),
+                    6 => number(x.iter().product()),
+                    7 => number(sqrt(var)),
+                    9 => number(x.iter().sum()),
+                    10 => number(var),
+                    _ => Result::Err(Err::Value),
+                }
+            }
+            "TEXT" => {
+                want(2, 2)?;
+                // Anche i codici scritti in italiano: gg/mm/aaaa.
+                let code = t(1)?.to_lowercase().replace('g', "d").replace('a', "y");
+                word(numfmt::format(f(0)?, crate::file::fmt_of(0, Some(&code)), true))
+            }
+            "TEXTJOIN" => {
+                if n < 3 { return Result::Err(Err::Syntax); }
+                let (sep, skip) = (t(0)?, truth(&v(1))?);
+                let mut parts: Vec<Rc<str>> = Vec::new();
+                let mut len = 0;
+                self.each(&args[2..], here, at, |v, _| {
+                    let s = text(&v)?;
+                    len += s.len();
+                    if !(skip && s.is_empty()) { parts.push(s); }
+                    if len > crate::CELL_MAX { Result::Err(Err::Value) } else { Ok(()) }
+                })?;
+                word(parts.join(&*sep))
+            }
+            "PROPER" => {
+                let (s, mut o, mut start) = (t(0)?, String::new(), true);
+                for c in s.chars() {
+                    if start { o.extend(c.to_uppercase()); } else { o.extend(c.to_lowercase()); }
+                    start = !c.is_alphabetic();
+                }
+                word(o)
+            }
+            "SEARCH" => {
+                want(2, 3)?;
+                let low = |s: Rc<str>| s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect::<String>();
+                let (needle, s) = (low(t(0)?), low(t(1)?));
+                let from = if n == 3 { (f(2)? as usize).max(1) - 1 } else { 0 };
+                let at = s.char_indices().nth(from).map_or(s.len(), |x| x.0);
+                // Coi jolly come Excel: il primo punto da cui il modello combacia.
+                let p = if needle.contains(['*', '?']) {
+                    let pat: Vec<char> = needle.chars().chain(['*']).collect();
+                    let c: Vec<char> = s[at..].chars().take(2000).collect();
+                    let k = (0..c.len()).find(|&k| wild(&pat, &c[k..])).ok_or(Err::Value)?;
+                    s[at..].char_indices().nth(k).map_or(0, |x| x.0)
+                } else {
+                    s[at..].find(&needle).ok_or(Err::Value)?
+                };
+                number((s[..at + p].chars().count() + 1) as f64)
+            }
+            "REPLACE" => {
+                want(4, 4)?;
+                let (s, from, len, new) = (t(0)?, f(1)?, f(2)?, t(3)?);
+                if from < 1.0 || len < 0.0 { return Result::Err(Err::Value); }
+                let c: Vec<char> = s.chars().collect();
+                let a = (from as usize - 1).min(c.len());
+                let b = a.saturating_add(len as usize).min(c.len());
+                word(c[..a].iter().chain(new.chars().collect::<Vec<_>>().iter()).chain(&c[b..]).collect())
+            }
+            "REPT" => {
+                want(2, 2)?;
+                let (s, k) = (t(0)?, f(1)?);
+                if k < 0.0 || k * s.len() as f64 > crate::CELL_MAX as f64 { return Result::Err(Err::Value); }
+                word(s.repeat(k as usize))
+            }
+            "EXACT" => yes(t(0)? == t(1)?),
+            "ISBLANK" => yes(v(0) == Value::Empty),
+            "ISNUMBER" => yes(matches!(v(0), Value::Num(_))),
+            "ISTEXT" => yes(matches!(v(0), Value::Text(_))),
+            "ISERROR" => yes(matches!(v(0), Value::Error(_))),
+            "ROW" => number(if n == 0 { at.0 } else { area(0)?.r0 } as f64 + 1.0),
+            "COLUMN" => number(if n == 0 { at.1 } else { area(0)?.c0 } as f64 + 1.0),
+            "ROWS" => number(area(0)?.rows() as f64),
+            "COLUMNS" => number(area(0)?.cols() as f64),
+            "CHOOSE" => {
+                let k = f(0)?;
+                if k < 1.0 || k as usize >= n { return Result::Err(Err::Value); }
+                Ok(v(k as usize))
+            }
+            "DAYS" => number(date(0)? - date(1)?),
+            "EDATE" | "EOMONTH" => {
+                want(2, 2)?;
+                let (y, m, d) = numfmt::date_of(date(0)?);
+                let m = m + f(1)?.clamp(-120_000.0, 120_000.0) as i64;
+                let fine = numfmt::serial(y, m + 1, 1) - 1.0;
+                number(if name == "EOMONTH" { fine } else { numfmt::serial(y, m, d).min(fine) })
+            }
+            "DATEDIF" => {
+                want(3, 3)?;
+                let (a, b) = (date(0)?, date(1)?);
+                if a > b { return Result::Err(Err::Num); }
+                let ((y0, m0, d0), (y1, m1, d1)) = (numfmt::date_of(a), numfmt::date_of(b));
+                let months = (y1 - y0) * 12 + m1 - m0 - (d1 < d0) as i64;
+                number(match &*t(2)?.to_uppercase() {
+                    "Y" => (months / 12) as f64,
+                    "M" => months as f64,
+                    "D" => b - a,
+                    "YM" => (months % 12) as f64,
+                    "MD" => b - numfmt::serial(y0, m0 + months, d0),
+                    _ => return Result::Err(Err::Value),
+                })
+            }
+            "HOUR" | "MINUTE" | "SECOND" => {
+                let x = f(0)?;
+                let s = floor((x - floor(x)) * 86400.0 + 0.5) as u64 % 86400;
+                number(match name { "HOUR" => s / 3600, "MINUTE" => s / 60 % 60, _ => s % 60 } as f64)
+            }
+            "TIME" => {
+                want(3, 3)?;
+                let s = f(0)? * 3600.0 + f(1)? * 60.0 + f(2)?;
+                if s < 0.0 { return Result::Err(Err::Num); }
+                number((s / 86400.0) - floor(s / 86400.0))
+            }
+            "NETWORKDAYS" | "WORKDAY" => {
+                want(2, 3)?;
+                let mut off = Vec::new();
+                if n == 3 { off = self.numbers(&args[2..], here, at)?.into_iter().map(floor).collect(); }
+                let work = |d: f64| weekday(d) < 5 && !off.contains(&d);
+                let a = date(0)?;
+                if name == "WORKDAY" {
+                    let mut left = f(1)? as i64;
+                    if left.abs() > 100_000 { return Result::Err(Err::Num); }
+                    let (mut d, step) = (a, if left < 0 { -1.0 } else { 1.0 });
+                    while left != 0 {
+                        d += step;
+                        if work(d) { left -= left.signum(); }
+                    }
+                    number(d)
+                } else {
+                    let b = date(1)?;
+                    if fabs(b - a) > 200_000.0 { return Result::Err(Err::Num); }
+                    let k = (a.min(b) as i64..=a.max(b) as i64).filter(|&d| work(d as f64)).count() as f64;
+                    number(if a > b { -k } else { k })
+                }
+            }
+            "TRUNC" => {
+                want(1, 2)?;
+                let p = pow(10.0, f(1)?.clamp(-300.0, 300.0));
+                number(libm::trunc(f(0)? * p) / p)
+            }
+            "CEILING" | "FLOOR" => {
+                want(1, 2)?;
+                let (x, m) = (f(0)?, if n == 2 { fabs(f(1)?) } else { 1.0 });
+                if m == 0.0 { return number(0.0); }
+                number(if name == "CEILING" { libm::ceil(x / m - 1e-9) } else { floor(x / m + 1e-9) } * m)
+            }
+            "LN" => number(libm::log(f(0)?)),
+            "LOG" => number(libm::log(f(0)?) / libm::log(if n == 2 { f(1)? } else { 10.0 })),
+            "EXP" => number(libm::exp(f(0)?)),
+            "MODE" => {
+                let mut x = self.numbers(args, here, at)?;
+                x.sort_by(f64::total_cmp);
+                let mut best = (1usize, None);
+                for g in x.chunk_by(|a, b| a == b) {
+                    if g.len() > best.0 { best = (g.len(), Some(g[0])); }
+                }
+                best.1.map_or(Result::Err(Err::NA), number)
+            }
             _ => Result::Err(Err::Name),
         }
     }

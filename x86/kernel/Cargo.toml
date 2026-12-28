@@ -63,6 +63,9 @@ haiku-tbolt = { path = "../../tbolt" }
 haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-fatfs = { path = "../../fatfs" }
+haiku-vol = { path = "../../fs/vol" }
+haiku-ntfs = { path = "../../fs/ntfs" }
+haiku-ext = { path = "../../fs/ext" }
 haiku-ptp = { path = "../../ptp" }
 haiku-print = { path = "../../print" }
 haiku-serial = { path = "../../serial" }

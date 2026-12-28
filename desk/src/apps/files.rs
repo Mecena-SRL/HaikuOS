@@ -662,7 +662,7 @@ impl Files {
             return;
         }
         // Un archivio si apre estraendolo qui (GNOME File); se ne esce un altro archivio, resta scelto.
-        let zip = self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
+        let zip = !crate::apps::iso::ready() && self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
         let Some(id) = (if zip { self.estrai(cx, id, false) } else { Some(id) }) else { return };
         if cx.fs.node(id).is_dir() {
             self.go(id);
@@ -2971,6 +2971,7 @@ impl App for Files {
                     cx.reqs.push(Req::Confronta(a, b));
                 }
             }
+            211 if crate::apps::iso::ready() => cx.reqs.push(Req::Comprimi(sel.clone())),
             211 => {
                 if let Some(n) = crate::archivi::comprimi(cx.fs, &sel, self.now) {
                     self.record(Op::Made(vec![n]));
@@ -3071,7 +3072,13 @@ impl App for Files {
                         v.push(MenuItem::new("Confronta", "", 216).sym(Sym::Split));
                     }
                     if !altrove {
-                        v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
+                        if crate::archivi::zip(cx.fs, id) {
+                            v.push(MenuItem::new("Estrai qui", "", 212).sym(Sym::Archivio));
+                        } else if !crate::apps::iso::ready() {
+                            v.push(MenuItem::new("Comprimi", "", 211).sym(Sym::Archivio));
+                        } else if !crate::archivi::archivio(&cx.fs.node(id).name) {
+                            v.push(MenuItem::new("Comprimi…", "", 211).sym(Sym::Archivio));
+                        }
                     }
                 }
                 v.push(MenuItem::new("Copia percorso", "", crate::desk::COPIA_PERCORSO).sym(Sym::Copy));

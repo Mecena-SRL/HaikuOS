@@ -8,7 +8,7 @@
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use haiku_usb::hub::Hub;
 
@@ -93,6 +93,15 @@ struct State {
 
 static mut STATE: Option<State> = None;
 
+/// Attesa e passo della ripetizione dei tasti, in microsecondi.
+static DELAY: AtomicU32 = AtomicU32::new(500_000);
+static EVERY: AtomicU32 = AtomicU32::new(33_000);
+
+pub fn repeat(ritardo_ms: u32, al_secondo: u32) {
+    DELAY.store(ritardo_ms * 1000, Relaxed);
+    EVERY.store(1_000_000 / al_secondo.max(1), Relaxed);
+}
+
 fn state() -> Option<&'static mut State> {
     // SAFETY: solo il core 0 legge l'ingresso (scrivania e shell).
     unsafe { (*core::ptr::addr_of_mut!(STATE)).as_mut() }
@@ -151,7 +160,7 @@ impl State {
                 }
                 self.key(code(u), false);
                 self.held = code(u);
-                self.at = crate::timer::now_us() + 500_000;
+                self.at = crate::timer::now_us() + DELAY.load(Relaxed) as u64;
             }
         }
         self.last_kbd = new;
@@ -722,7 +731,7 @@ fn poll(s: &mut State) {
     }
     if s.held != 0 && crate::timer::now_us() >= s.at {
         s.key(s.held, false);
-        s.at = crate::timer::now_us() + 33_000;
+        s.at = crate::timer::now_us() + EVERY.load(Relaxed) as u64;
     }
 }
 

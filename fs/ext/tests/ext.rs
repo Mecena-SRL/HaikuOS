@@ -424,3 +424,33 @@ fn controllo_e_riparazione() {
     let mut fs = open(&std::fs::read(&p).unwrap());
     assert_eq!(fs.write("/z", b"z"), Err(Error::ReadOnly(Why::Dirty)));
 }
+
+/// Volumi rovinati a caso: errori, mai un panico (questo codice gira anche nel kernel).
+#[test]
+fn rovinati_mai_un_panico() {
+    let mut good = haiku_vol::test::Mem::new(vec![0; 16 << 20]);
+    format(&mut good, "x", 7).unwrap();
+    let mut v = Ext::open(&mut good).unwrap();
+    v.mkdir("/a").unwrap();
+    v.write("/a/f", &[7; 20000]).unwrap();
+    let mut seed = 1u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    // Le zone usate: superblocco, tabelle, cartelle.
+    let used: Vec<usize> = (0..good.data.len()).filter(|&i| good.data[i] != 0).collect();
+    for _ in 0..3000 {
+        let mut bad = haiku_vol::test::Mem::new(good.data.clone());
+        for _ in 0..1 + rnd() % 8 {
+            let at = used[rnd() % used.len()];
+            bad.data[at] = rnd() as u8;
+        }
+        if let Ok(mut v) = Ext::open(&mut bad) {
+            let _ = v.info();
+            let _ = v.list("/");
+            let _ = v.list("/a");
+            let _ = v.read("/a/f", 0, &mut [0; 30000]);
+        }
+    }
+}

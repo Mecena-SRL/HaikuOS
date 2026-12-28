@@ -533,7 +533,8 @@ pub fn crea(file: &[File], pass: Option<&str>, seme: &[u8; 32]) -> Esito<Vec<u8>
     for (i, f) in pieni.iter().enumerate() {
         buf.extend_from_slice(f.dati);
         n += 1;
-        if buf.len() >= 8 << 20 || i + 1 == pieni.len() {
+        // Blocchi da 1 MB: il compressore ne vuole circa venti volte tanto di memoria (docs/archivi.md).
+        if buf.len() >= 1 << 20 || i + 1 == pieni.len() {
             blocchi.push(blocco(&buf, pass, &mut rng)?);
             quanti.push(n);
             buf.clear();

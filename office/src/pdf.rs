@@ -391,6 +391,10 @@ pub fn read_text(pdf: &[u8], scratch: &mut [u8], cbuf: &mut [u8], out: &mut [u8]
             continue;
         }
         let Some((dict, data)) = stream_at(pdf, s) else { continue };
+        // Le immagini non sono testo.
+        if find(dict, b"/Subtype /Image", 0).is_some() {
+            continue;
+        }
         let Some(n) = decode(dict, data, scratch) else { continue };
         let body = &scratch[..n];
         // Salta font, CMap e metadati: non sono testo di pagina.
@@ -409,7 +413,7 @@ pub fn read_text(pdf: &[u8], scratch: &mut [u8], cbuf: &mut [u8], out: &mut [u8]
 struct Pdf<'a> {
     b: &'a mut [u8],
     o: usize,
-    at: [usize; 85],
+    at: [usize; 125],
     ok: bool,
 }
 
@@ -437,6 +441,67 @@ impl Pdf<'_> {
         self.num(k, 0);
         self.s(b" 0 obj\n");
     }
+    /// `t` come stringa PDF in WinAnsi e a capo; il resto dei caratteri diventa `?`.
+    fn riga(&mut self, t: &str) {
+        self.s(b"(");
+        for c in if t.is_empty() { " " } else { t }.chars() {
+            if matches!(c, '(' | ')' | '\\') {
+                self.s(b"\\");
+            }
+            self.s(&[if (c as u32) < 256 { c as u8 } else { b'?' }]);
+        }
+        self.s(b") Tj T*\n");
+    }
+    /// Un flusso di contenuto: la lunghezza si scrive dopo.
+    fn flusso(&mut self, f: impl FnOnce(&mut Self)) {
+        self.s(b"<< /Length ");
+        let len_at = self.o;
+        self.s(b"000000 >>\nstream\n");
+        let s0 = self.o;
+        f(self);
+        let len = self.o - s0;
+        let end = core::mem::replace(&mut self.o, len_at);
+        self.num(len, 6);
+        self.o = end;
+        self.s(b"\nendstream\nendobj\n");
+    }
+    fn fine(mut self, m: usize) -> Option<usize> {
+        let x = self.o;
+        self.s(b"xref\n0 ");
+        self.num(m, 0);
+        self.s(b"\n0000000000 65535 f \n");
+        for k in 1..m {
+            self.num(self.at[k], 10);
+            self.s(b" 00000 n \n");
+        }
+        self.s(b"trailer\n<< /Size ");
+        self.num(m, 0);
+        self.s(b" /Root 1 0 R >>\nstartxref\n");
+        self.num(x, 0);
+        self.s(b"\n%%EOF\n");
+        self.ok.then_some(self.o)
+    }
+    /// Catalogo, elenco delle `n` pagine (oggetto `primo + passo*k`) e i due caratteri.
+    fn testa(&mut self, n: usize, primo: usize, passo: usize) {
+        self.s(b"%PDF-1.4\n");
+        self.obj(1);
+        self.s(b"<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        self.obj(2);
+        self.s(b"<< /Type /Pages /Kids [");
+        for k in 0..n {
+            self.num(primo + passo * k, 0);
+            self.s(b" 0 R ");
+        }
+        self.s(b"] /Count ");
+        self.num(n, 0);
+        self.s(b" >>\nendobj\n");
+        for (k, f) in [&b"Helvetica"[..], b"Helvetica-Bold"].iter().enumerate() {
+            self.obj(3 + k);
+            self.s(b"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /");
+            self.s(f);
+            self.s(b" >>\nendobj\n");
+        }
+    }
 }
 
 /// PDF semplice: una pagina A4 per ogni elemento di `pages` (righe divise da `\n`), Helvetica
@@ -447,68 +512,93 @@ pub fn write_text(pages: &[&str], out: &mut [u8]) -> Option<usize> {
     if n == 0 || n > 40 {
         return None;
     }
-    let mut w = Pdf { b: out, o: 0, at: [0; 85], ok: true };
-    w.s(b"%PDF-1.4\n");
-    w.obj(1);
-    w.s(b"<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    w.obj(2);
-    w.s(b"<< /Type /Pages /Kids [");
-    for k in 0..n {
-        w.num(6 + 2 * k, 0);
-        w.s(b" 0 R ");
-    }
-    w.s(b"] /Count ");
-    w.num(n, 0);
-    w.s(b" >>\nendobj\n");
-    for (k, f) in [&b"Helvetica"[..], b"Helvetica-Bold"].iter().enumerate() {
-        w.obj(3 + k);
-        w.s(b"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /");
-        w.s(f);
-        w.s(b" >>\nendobj\n");
-    }
+    let mut w = Pdf { b: out, o: 0, at: [0; 125], ok: true };
+    w.testa(n, 6, 2);
     for (k, pg) in pages.iter().enumerate() {
         w.obj(5 + 2 * k);
-        w.s(b"<< /Length ");
-        let len_at = w.o;
-        w.s(b"000000 >>\nstream\n");
-        let s0 = w.o;
-        w.s(b"BT 15 TL 56 786 Td\n");
-        for l in pg.split('\n') {
-            let (f, t) = l.strip_prefix("# ").map_or((&b"/F1 11 Tf ("[..], l), |t| (&b"/F2 15 Tf ("[..], t));
-            w.s(f);
-            for c in if t.is_empty() { " " } else { t }.chars() {
-                if matches!(c, '(' | ')' | '\\') {
-                    w.s(b"\\");
-                }
-                w.s(&[if (c as u32) < 256 { c as u8 } else { b'?' }]);
+        w.flusso(|w| {
+            w.s(b"BT 15 TL 56 786 Td\n");
+            for l in pg.split('\n') {
+                let (f, t) = l.strip_prefix("# ").map_or((&b"/F1 11 Tf "[..], l), |t| (&b"/F2 15 Tf "[..], t));
+                w.s(f);
+                w.riga(t);
             }
-            w.s(b") Tj T*\n");
-        }
-        w.s(b"ET");
-        let len = w.o - s0;
-        let end = core::mem::replace(&mut w.o, len_at);
-        w.num(len, 6);
-        w.o = end;
-        w.s(b"\nendstream\nendobj\n");
+            w.s(b"ET");
+        });
         w.obj(6 + 2 * k);
         w.s(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ");
         w.num(5 + 2 * k, 0);
         w.s(b" 0 R >>\nendobj\n");
     }
-    let (x, m) = (w.o, 5 + 2 * n);
-    w.s(b"xref\n0 ");
-    w.num(m, 0);
-    w.s(b"\n0000000000 65535 f \n");
-    for k in 1..m {
-        w.num(w.at[k], 10);
-        w.s(b" 00000 n \n");
+    w.fine(5 + 2 * n)
+}
+
+/// Una pagina fatta di un'immagine: una diapositiva come si vede.
+pub struct Foglio<'a> {
+    /// Il disegno in JPEG, e le sue misure.
+    pub jpeg: &'a [u8],
+    pub w: usize,
+    pub h: usize,
+    /// Le parole del disegno, scritte invisibili: si cercano e si leggono.
+    pub testo: &'a str,
+    /// Le note: se ci sono, la pagina è un A4 con il disegno sopra e le note sotto.
+    pub note: Option<&'a str>,
+}
+
+/// PDF di disegni, uno per pagina (al massimo 40). Ritorna i byte scritti in `out`.
+pub fn write_fogli(fogli: &[Foglio], out: &mut [u8]) -> Option<usize> {
+    let n = fogli.len();
+    if n == 0 || n > 40 {
+        return None;
     }
-    w.s(b"trailer\n<< /Size ");
-    w.num(m, 0);
-    w.s(b" /Root 1 0 R >>\nstartxref\n");
-    w.num(x, 0);
-    w.s(b"\n%%EOF\n");
-    w.ok.then_some(w.o)
+    let mut w = Pdf { b: out, o: 0, at: [0; 125], ok: true };
+    w.testa(n, 6, 3);
+    for (k, f) in fogli.iter().enumerate() {
+        let (contenuto, pagina, disegno) = (5 + 3 * k, 6 + 3 * k, 7 + 3 * k);
+        w.obj(contenuto);
+        w.flusso(|w| {
+            w.s(if f.note.is_some() { b"q 483 0 0 272 56 514 cm /I Do Q\n" } else { b"q 960 0 0 540 0 0 cm /I Do Q\n" });
+            w.s(b"BT 3 Tr /F1 10 Tf 12 TL 56 ");
+            w.num(if f.note.is_some() { 770 } else { 500 }, 0);
+            w.s(b" Td\n");
+            f.testo.split('\n').for_each(|l| w.riga(l));
+            w.s(b"ET\n");
+            if let Some(note) = f.note {
+                w.s(b"BT /F1 11 Tf 15 TL 56 480 Td\n");
+                let mut righe = 0;
+                for mut l in note.split('\n') {
+                    // A capo fra le parole, a 85 lettere; quel che non sta nel foglio si ferma.
+                    while righe < 29 {
+                        let fine = l.char_indices().nth(85).map(|(i, _)| l[..i].rfind(' ').map_or(i, |s| s + 1));
+                        w.riga(&l[..fine.unwrap_or(l.len())]);
+                        righe += 1;
+                        let Some(i) = fine else { break };
+                        l = &l[i..];
+                    }
+                }
+                w.s(b"ET");
+            }
+        });
+        w.obj(pagina);
+        w.s(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ");
+        w.s(if f.note.is_some() { b"595 842" } else { b"960 540" });
+        w.s(b"] /Resources << /Font << /F1 3 0 R >> /XObject << /I ");
+        w.num(disegno, 0);
+        w.s(b" 0 R >> >> /Contents ");
+        w.num(contenuto, 0);
+        w.s(b" 0 R >>\nendobj\n");
+        w.obj(disegno);
+        w.s(b"<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Width ");
+        w.num(f.w, 0);
+        w.s(b" /Height ");
+        w.num(f.h, 0);
+        w.s(b" /Length ");
+        w.num(f.jpeg.len(), 0);
+        w.s(b" >>\nstream\n");
+        w.s(f.jpeg);
+        w.s(b"\nendstream\nendobj\n");
+    }
+    w.fine(5 + 3 * n)
 }
 
 #[cfg(test)]
@@ -533,6 +623,18 @@ mod tests {
         let k = read_text(&pdf[..n], &mut scratch, &mut cbuf, &mut out).unwrap();
         assert_eq!(core::str::from_utf8(&out[..k]).unwrap(), "Titolo\nCiao (mondo) è qui\n \nfine\n\x0cSeconda pagina\n");
         assert!(write_text(&["troppo lungo"], &mut pdf[..100]).is_none());
+    }
+
+    #[test]
+    fn fogli_con_le_note() {
+        let mut pdf = [0u8; 4096];
+        let nota = "parola ".repeat(20);
+        let f = |note| Foglio { jpeg: b"(non) Tj", w: 2, h: 2, testo: "Titolo", note };
+        let n = write_fogli(&[f(None), f(Some(&nota))], &mut pdf).unwrap();
+        let (mut scratch, mut cbuf, mut out) = ([0u8; 4096], [0u8; 512], [0u8; 512]);
+        let k = read_text(&pdf[..n], &mut scratch, &mut cbuf, &mut out).unwrap();
+        let t = core::str::from_utf8(&out[..k]).unwrap();
+        assert!(t.starts_with("Titolo\n\x0cTitolo\nparola ") && !t.contains("non") && t.matches('\n').count() == 4, "{t:?}");
     }
 
     #[test]

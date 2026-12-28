@@ -660,7 +660,11 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-blk",
+ "haiku-ext",
+ "haiku-fatfs",
  "haiku-gui",
+ "haiku-ntfs",
+ "haiku-vol",
  "kintsugi",
 ]
 
@@ -671,6 +675,13 @@ version = "0.1.0"
 [[package]]
 name = "haiku-engine"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ext"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-fatfs"
@@ -772,6 +783,7 @@ dependencies = [
  "haiku-disks",
  "haiku-elfload",
  "haiku-engine",
+ "haiku-ext",
  "haiku-fatfs",
  "haiku-fusion",
  "haiku-gpu",
@@ -783,6 +795,7 @@ dependencies = [
  "haiku-mk",
  "haiku-net",
  "haiku-nicdrv",
+ "haiku-ntfs",
  "haiku-office",
  "haiku-pkg",
  "haiku-print",
@@ -805,6 +818,7 @@ dependencies = [
  "haiku-usb",
  "haiku-uvc",
  "haiku-virtio",
+ "haiku-vol",
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
@@ -856,6 +870,13 @@ dependencies = [
 [[package]]
 name = "haiku-nicdrv"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ntfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-vol",
+]
 
 [[package]]
 name = "haiku-nvgr"

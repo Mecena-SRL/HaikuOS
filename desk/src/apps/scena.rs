@@ -15,14 +15,17 @@ use crate::geom::{mix, Rect};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::say;
-use crate::oggetti::{self, in_pagina, Foto, Oggetto, CORPO, ELLISSE, FRECCIA, IMMAGINE, LINEA, RETT, TESTO, TONDO};
+use crate::grafico::NOMI;
+use crate::oggetti::{self, in_pagina, Foto, Oggetto, CORPO, ELLISSE, FRECCIA, GRAFICO, IMMAGINE, LINEA, RETT, TESTO, TONDO};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{boxed::Box, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use haiku_cushion::screen::Pick;
-use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_objects, read_pptx_slides, write_pptx_objects, MAX_IMAGES, MAX_SLIDES, SIGILLO};
+use haiku_office::odp::{read_odp, Pezzo};
+use haiku_office::pdf::Foglio;
+use haiku_office::slides::{pptx_color, read_pptx_notes, read_pptx_objects, read_pptx_slides, read_pptx_transitions, write_pptx_objects, MAX_IMAGES, MAX_SLIDES, SIGILLO};
 
 /// Testo di una diapositiva, titolo, oggetti e note compresi.
 const SLIDE_BYTES: usize = 4096;
@@ -53,6 +56,7 @@ const COPY: u16 = 1314;
 const PASTE: u16 = 1315;
 const ALL: u16 = 1316;
 const PDF: u16 = 1317;
+const PDF_NOTE: u16 = 1346;
 const SHEET: u16 = 1318;
 const COLORE: u16 = 1319;
 const NOTE: u16 = 1320;
@@ -65,6 +69,13 @@ const FRONT: u16 = 1326;
 const BACK: u16 = 1327;
 const PICTURE: u16 = 1328;
 const DUPO: u16 = 1329;
+/// Il passaggio della diapositiva: `PASSA + quale` (`PASSAGGI`), e lo stesso per tutte.
+const PASSA: u16 = 1340;
+const PASSA_TUTTE: u16 = 1344;
+/// Quanto dura un passaggio.
+const PASSA_MS: u32 = 400;
+/// Un grafico nuovo, o il tipo di quello scelto: `GRAFICI + tipo`.
+const GRAFICI: u16 = 1347;
 /// Le forme da inserire: `SHAPE + forma`.
 const SHAPE: u16 = 1330;
 
@@ -123,6 +134,8 @@ struct Slide {
     note: String,
     obj: Vec<Oggetto>,
     commenti: Vec<Tratto>,
+    /// Come ci si arriva in presentazione.
+    passa: u8,
 }
 
 impl Slide {
@@ -157,9 +170,58 @@ impl Slide {
 }
 
 /// Le diapositive e il colore della presentazione.
+/// Un oggetto letto da un file, se ci sta; il testo che non ci sta resta fuori.
+fn metti(s: &mut Slide, images: &mut usize, o: haiku_office::slides::Oggetto) {
+    if s.obj.len() >= OBJECTS || o.forma == IMMAGINE && *images >= MAX_IMAGES {
+        return;
+    }
+    let foto = if o.forma == IMMAGINE { Foto::new(o.media.to_vec()) } else { None };
+    if o.forma == IMMAGINE && foto.is_none() {
+        return;
+    }
+    *images += usize::from(foto.is_some());
+    let testo = core::str::from_utf8(o.testo).unwrap_or("");
+    let testo = if s.bytes() + testo.len() < SLIDE_BYTES { testo.into() } else { String::new() };
+    s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto });
+}
+
+/// Una presentazione di LibreOffice.
+fn unpack_odp(odp: &[u8]) -> Option<(Vec<Slide>, u32)> {
+    let mut scratch = vec![0; (odp.len() * 8).clamp(1 << 20, 2 * FILE_BYTES)];
+    let (mut v, mut images) = (vec![Slide::default(); MAX_SLIDES], 0);
+    let n = read_odp(odp, &mut scratch, &mut vec![0; SLIDE_BYTES], |k, pezzo| {
+        let s = &mut v[k];
+        // Quel che non sta nella diapositiva resta fuori: l'originale non si tocca.
+        let aggiungi = |a: &mut String, t: &[u8], resta: usize| {
+            let t = core::str::from_utf8(t).unwrap_or("");
+            if !t.is_empty() && t.len() < resta {
+                if !a.is_empty() {
+                    a.push('\n');
+                }
+                a.push_str(t);
+            }
+        };
+        let resta = SLIDE_BYTES.saturating_sub(s.bytes() + 1);
+        match pezzo {
+            Pezzo::Titolo(t) => aggiungi(&mut s.title, t, resta),
+            Pezzo::Testo(t) => aggiungi(&mut s.body, t, resta),
+            Pezzo::Nota(t) => aggiungi(&mut s.note, t, resta),
+            Pezzo::Oggetto(o) => metti(s, &mut images, o),
+        }
+    })
+    .ok()?;
+    v.truncate(n.max(1));
+    // Il titolo è una riga sola.
+    v.iter_mut().for_each(|s| s.title = s.title.replace('\n', " "));
+    Some((v, SIGILLO))
+}
+
 fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     if pptx.len() > FILE_BYTES {
         return None;
+    }
+    if pptx.get(30..).is_some_and(|p| p.starts_with(b"mimetypeapplication/vnd.oasis.opendocument.presentation")) {
+        return unpack_odp(pptx);
     }
     // L'XML di una diapositiva e, dietro, l'immagine che si sta leggendo.
     let mut scratch = vec![0; (pptx.len() * 2).clamp(256 * 1024, FILE_BYTES)];
@@ -196,22 +258,14 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
             s.commenti.push(t);
         }
     }
+    let mut passa = [0; MAX_SLIDES];
+    if read_pptx_transitions(pptx, &mut scratch, &mut passa).is_ok() {
+        v.iter_mut().zip(passa).for_each(|(s, t)| s.passa = t);
+    }
     let mut images = 0;
     for (i, s) in v.iter_mut().enumerate() {
         // Un oggetto che non si legge resta fuori, il testo c'è comunque.
-        let _ = read_pptx_objects(pptx, i, &mut scratch, &mut text[..SLIDE_BYTES], |o| {
-            if s.obj.len() >= OBJECTS || o.forma == IMMAGINE && images >= MAX_IMAGES {
-                return;
-            }
-            let foto = if o.forma == IMMAGINE { Foto::new(o.media.to_vec()) } else { None };
-            if o.forma == IMMAGINE && foto.is_none() {
-                return;
-            }
-            images += usize::from(foto.is_some());
-            let testo = core::str::from_utf8(o.testo).unwrap_or("");
-            let testo = if s.bytes() + testo.len() < SLIDE_BYTES { testo.into() } else { String::new() };
-            s.obj.push(Oggetto { forma: o.forma, r: Rect::new(o.x, o.y, o.w, o.h), colore: o.colore, testo, foto });
-        });
+        let _ = read_pptx_objects(pptx, i, &mut scratch, &mut text[..SLIDE_BYTES], |o| metti(s, &mut images, o));
     }
     Some((v, pptx_color(pptx, &mut scratch).unwrap_or(SIGILLO)))
 }
@@ -238,7 +292,8 @@ fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
     let media: usize = objs.iter().flatten().map(|o| o.media.len()).sum();
     let objs: Vec<&[haiku_office::slides::Oggetto]> = objs.iter().map(Vec::as_slice).collect();
     let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; (media + 256 * 1024).min(FILE_BYTES)]);
-    let n = write_pptx_objects(&refs, &note, &objs, tinta, &mut xml, &mut out).ok()?;
+    let passa: Vec<u8> = slides.iter().map(|s| s.passa).collect();
+    let n = write_pptx_objects(&refs, &note, &objs, &passa, tinta, &mut xml, &mut out).ok()?;
     out.truncate(n);
     in_pptx(out, slides.iter().map(|s| &s.commenti[..]))
 }
@@ -268,6 +323,8 @@ struct Show {
     sec: u32,
     /// Si prova con uno schermo solo: la vista di chi presenta sta su questo.
     prova: bool,
+    /// Il passaggio in corso: la diapositiva di prima, quando è cominciato, a che punto è (su 256).
+    da_dove: Option<(usize, u32, i32)>,
 }
 
 /// Quello che si tocca nella vista di chi presenta.
@@ -308,7 +365,7 @@ fn rule(r: Rect, cover: bool) -> Rect {
 /// Le parole chiare sul fondo scuro.
 fn ink(o: &Oggetto) -> u32 {
     let c = o.colore;
-    if o.forma != TESTO && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400 { PAPER } else { INK }
+    if !matches!(o.forma, TESTO | GRAFICO) && (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1400 { PAPER } else { INK }
 }
 
 fn face(f: Field) -> Face {
@@ -372,7 +429,7 @@ fn lay(p: &mut Painter, s: &Slide, r: Rect, cover: bool) -> Vec<Line> {
         bs = bs * 9 / 10;
     }
     let size = (r.w * 24 / 960).max(1);
-    for (i, o) in s.obj.iter().enumerate().filter(|(_, o)| o.parlante()) {
+    for (i, o) in s.obj.iter().enumerate().filter(|(_, o)| o.parlante() && o.forma != GRAFICO) {
         let n = out.len();
         let q = o.su(r).inset((size / 3).max(1));
         let end = wrap(p, &o.testo, Field::Obj(i as u8), q, size, o.forma != TESTO, false, &mut out);
@@ -398,7 +455,13 @@ fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32, lines: 
     // Il testo della diapositiva, poi ogni oggetto con le sue parole, uno sopra l'altro.
     for k in 0..=s.obj.len() {
         if let Some(o) = k.checked_sub(1).map(|k| &s.obj[k]) {
-            o.disegna(p, r);
+            // Un grafico di cui si stanno scrivendo i dati mostra quelli.
+            if o.forma == GRAFICO && lines.iter().any(|l| l.f == Field::Obj(k as u8 - 1)) {
+                p.fill(o.su(r), PAPER);
+                p.stroke(o.su(r), 0, 1, MUTED);
+            } else {
+                o.disegna(p, r);
+            }
         }
         for l in lines.iter().filter(|l| k == match l.f { Field::Obj(i) => i as usize + 1, _ => 0 }) {
             let t = s.text(l.f);
@@ -445,7 +508,7 @@ fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32) {
     }
     for o in &s.obj {
         o.disegna(p, r);
-        if !o.testo.is_empty() {
+        if !o.testo.is_empty() && o.forma != GRAFICO {
             let (q, h) = (o.su(r), (r.h / 40).max(1));
             let w = (o.testo.len() as i32 * r.w / 90).clamp(2, q.w.max(2) * 3 / 4);
             p.fill(Rect::new(q.cx() - w / 2, q.cy() - h / 2, w, h), ink(o));
@@ -482,6 +545,8 @@ pub struct Scena {
     guide: (bool, bool),
     /// L'oggetto copiato, e il testo che ha lasciato negli appunti.
     obj_copiato: Option<(Oggetto, String)>,
+    /// PDF chiesto (con le note?): si fa al prossimo disegno.
+    pdf: Option<bool>,
     /// La finestra per scegliere un'immagine, e il suo filo.
     apri: Option<Box<Files>>,
     filo: Option<Rc<RefCell<Filo>>>,
@@ -525,7 +590,7 @@ pub struct Scena {
 impl Scena {
     pub fn new(fs: &Fs, file: Option<Id>) -> Self {
         let data = file.and_then(|f| fs.get(f)).and_then(|n| match &n.kind {
-            Kind::Office(d) if n.name.to_ascii_lowercase().ends_with(".pptx") => Some(d.as_slice()),
+            Kind::Office(d) if [".pptx", ".odp"].iter().any(|e| n.name.to_ascii_lowercase().ends_with(e)) => Some(d.as_slice()),
             _ => None,
         });
         let read = data.and_then(unpack);
@@ -555,6 +620,7 @@ impl Scena {
             guide: (false, false),
             obj_copiato: None,
             apri: None,
+            pdf: None,
             filo: None,
             inserisci: false,
             sorter: false,
@@ -943,6 +1009,19 @@ impl Scena {
         }
     }
 
+    /// Il grafico scelto prende il tipo `tipo`; senza, ne entra uno nuovo con numeri di prova da riscrivere.
+    fn grafico(&mut self, tipo: u32) {
+        if let Some(i) = self.scelto.filter(|&i| self.slides[self.cur].obj.get(i).is_some_and(|o| o.forma == GRAFICO)) {
+            self.snap(false);
+            self.slides[self.cur].obj[i].colore = tipo;
+            return;
+        }
+        let mut o = Oggetto::nuovo(GRAFICO, 0, self.slides[self.cur].obj.len());
+        o.colore = tipo;
+        o.testo = say("Titolo del grafico\nPrima 4\nSeconda 7\nTerza 5", "Chart title\nFirst 4\nSecond 7\nThird 5").into();
+        self.aggiungi(o);
+    }
+
     fn togli(&mut self) {
         if let Some(i) = self.scelto.filter(|&i| i < self.slides[self.cur].obj.len()) {
             self.snap(false);
@@ -1004,10 +1083,14 @@ impl Scena {
         let n = self.slides.len();
         self.note_giu = 0;
         let Some(sh) = self.show.as_mut() else { return };
-        sh.screen = 0;
+        (sh.screen, sh.da_dove) = (0, None);
         match (fwd, sh.end) {
             (true, true) => self.stop(cx),
-            (true, false) if self.cur + 1 < n => self.cur += 1,
+            (true, false) if self.cur + 1 < n => {
+                // Si passa solo andando avanti: indietro è un salto, come in Impress.
+                sh.da_dove = (self.slides[self.cur + 1].passa != 0).then_some((self.cur, cx.now_ms, 0));
+                self.cur += 1;
+            }
             (true, false) => sh.end = true,
             (false, true) => sh.end = false,
             (false, false) => self.cur = self.cur.saturating_sub(1),
@@ -1147,15 +1230,28 @@ impl Scena {
         (self.file, self.own, self.dirty) = (Some(f), true, false);
     }
 
-    /// PDF con una pagina per diapositiva: il titolo in grassetto, poi i punti.
-    fn export(&mut self, cx: &mut Ctx) {
-        let pages: Vec<String> = self.slides.iter().enumerate().map(|(i, s)| {
-            let lines = s.body.split('\n').map(|l| if i == 0 || l.is_empty() { format!("\n{l}") } else { format!("\n• {l}") });
-            format!("# {}", s.title) + &lines.collect::<String>()
-        }).collect();
-        let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        let mut out = vec![0; 256 * 1024];
-        let Some(n) = haiku_office::pdf::write_text(&refs, &mut out) else {
+    /// PDF di quel che si vede: ogni diapositiva disegnata com'è, una per pagina; con `note`, su un A4 con
+    /// le parole di chi presenta sotto.
+    fn export(&mut self, cx: &mut Ctx, p: &mut Painter, note: bool) {
+        const W: i32 = 1280;
+        const H: i32 = 720;
+        let mut buf = vec![0u32; (W * H) as usize];
+        let mut disegni = Vec::with_capacity(self.slides.len());
+        for (i, s) in self.slides.iter().enumerate() {
+            let mut q = Painter::new(&mut buf, W, H, W as usize, 256, p.fonts.as_deref_mut());
+            let r = Rect::new(0, 0, W, H);
+            let lines = lay(&mut q, s, r, i == 0);
+            paint_slide(&mut q, s, r, i == 0, self.tinta, &lines, None, &[], 0);
+            drop(q);
+            let img = prisma::Image { w: W as u32, h: H as u32, px: core::mem::take(&mut buf) };
+            let jpeg = prisma::image::jpeg::encode(&img, 88);
+            buf = img.px;
+            let testo = s.obj.iter().fold(s.joined(), |t, o| t + "\n" + &o.testo);
+            disegni.push((jpeg.unwrap_or_default(), testo));
+        }
+        let fogli: Vec<Foglio> = disegni.iter().zip(&self.slides).map(|((jpeg, testo), s)| Foglio { jpeg, w: W as usize, h: H as usize, testo, note: note.then_some(s.note.as_str()) }).collect();
+        let mut out = vec![0; disegni.iter().map(|d| d.0.len() + d.1.len() * 2 + 8192).sum::<usize>() + 4096];
+        let Some(n) = haiku_office::pdf::write_fogli(&fogli, &mut out) else {
             self.note = say("Esportazione non riuscita.", "Export failed.").into();
             return;
         };
@@ -1195,6 +1291,12 @@ impl Scena {
         let s = fit(Rect::new(area.x, area.y, area.w, area.h - nh), mg);
         let cover = self.cur == 0;
         self.lines = lay(p, &self.slides[self.cur], s, cover);
+        if let Some(Field::Obj(i)) = self.edit {
+            if let Some(o) = self.slides[self.cur].obj.get(i as usize).filter(|o| o.forma == GRAFICO) {
+                let size = (s.w * 22 / 960).max(1);
+                wrap(p, &o.testo, Field::Obj(i), o.su(s).inset(size / 2), size, false, false, &mut self.lines);
+            }
+        }
         let [tb, bb] = boxes(s, cover);
         // Le note larghe come la diapositiva, coi margini suoi.
         let nr = if nh > 0 { Rect::new(s.x, area.b() - nh, s.w, nh - mg.min(16)) } else { Rect::default() };
@@ -1298,9 +1400,37 @@ impl Scena {
         let Some(sh) = &self.show else { return };
         p.fill(r, if sh.screen == 2 { 0xFFFFFFFF } else { 0xFF000000 });
         if sh.screen == 0 && !sh.end {
-            let (s, cover) = (fit(r, 0), self.cur == 0);
-            let lines = lay(p, &self.slides[self.cur], s, cover);
-            paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None, &[], 0);
+            let s = fit(r, 0);
+            let una = |p: &mut Painter, i: usize, at: Rect| {
+                let lines = lay(p, &self.slides[i], at, i == 0);
+                paint_slide(p, &self.slides[i], at, i == 0, self.tinta, &lines, None, &[], 0);
+            };
+            let Some((prima, _, k)) = sh.da_dove.filter(|d| d.0 < self.slides.len()) else { return una(p, self.cur, s) };
+            let old = p.clip_to(s);
+            match self.slides[self.cur].passa {
+                // La nuova spinge via quella di prima.
+                2 => {
+                    let dx = s.w * (256 - k) / 256;
+                    una(p, prima, s.offset(dx - s.w, 0));
+                    una(p, self.cur, s.offset(dx, 0));
+                }
+                // La nuova si scopre da sinistra.
+                3 => {
+                    una(p, prima, s);
+                    let prima = p.clip_to(Rect::new(s.x, s.y, s.w * k / 256, s.h));
+                    una(p, self.cur, s);
+                    p.restore(prima);
+                }
+                // La nuova affiora sopra quella di prima.
+                _ => {
+                    una(p, prima, s);
+                    let o = p.opacity;
+                    p.opacity = o * k as u32 / 256;
+                    una(p, self.cur, s);
+                    p.opacity = o;
+                }
+            }
+            p.restore(old);
         }
     }
 
@@ -1465,7 +1595,7 @@ impl App for Scena {
     }
 
     fn fuori(&self) -> Option<u32> {
-        self.show.as_ref().map(|s| (self.cur as u32) << 3 | (s.screen as u32) << 1 | s.end as u32)
+        self.show.as_ref().map(|s| (s.da_dove.map_or(0, |d| d.2 as u32)) << 16 | (self.cur as u32) << 3 | (s.screen as u32) << 1 | s.end as u32)
     }
 
     fn disegna_fuori(&self, p: &mut Painter, r: Rect) {
@@ -1476,6 +1606,10 @@ impl App for Scena {
         let th = cx.th;
         self.thumbs.clear();
         self.fix();
+        // Qui e non nel menu: per disegnare le diapositive servono i caratteri.
+        if let Some(note) = self.pdf.take() {
+            self.export(cx, p, note);
+        }
         if self.regia {
             return self.draw_regia(cx, p, r);
         }
@@ -1729,7 +1863,7 @@ impl App for Scena {
             // Sotto il suo pulsante, in mezzo al titolo.
             return Some(Chiede::Menu(inserire(), self.slide_r.cx() - 90, self.slide_r.y));
         }
-        let o = self.scelto.and_then(|i| self.slides[self.cur].obj.get(i)).filter(|o| !matches!(o.forma, IMMAGINE | TESTO));
+        let o = self.scelto.and_then(|i| self.slides[self.cur].obj.get(i)).filter(|o| !matches!(o.forma, IMMAGINE | TESTO | GRAFICO));
         let (sotto, ora, id) = o.map_or((r, self.tinta, 0), |o| (o.su(self.slide_r), o.colore, 1));
         core::mem::take(&mut self.colora).then(|| Chiede::Colore(Colore { sotto, ora: Some(ora), usati: vec![self.tinta, SIGILLO], niente: None, id }))
     }
@@ -1779,8 +1913,15 @@ impl App for Scena {
             cx.reqs.push(Req::Notify { app: AppKind::Scena, title: say("Presentazione non aperta", "Presentation not opened").into(), body: import_error().into() });
         }
         if let Some(s) = &mut self.show {
+            let mut passando = false;
+            if let Some((i, t0, _)) = s.da_dove {
+                // A tempo: su una macchina lenta salta dei fotogrammi, non rallenta.
+                let k = (cx.now_ms.wrapping_sub(t0).min(PASSA_MS) * 256 / PASSA_MS) as i32;
+                s.da_dove = (k < 256).then_some((i, t0, k));
+                passando = true;
+            }
             let (r, sec) = (s.prova || cx.altro, cx.now_ms.wrapping_sub(s.da) / 1000);
-            let cambia = r != self.regia || r && sec != s.sec;
+            let cambia = passando || r != self.regia || r && sec != s.sec;
             (self.regia, s.sec) = (r, sec);
             return cambia;
         }
@@ -1842,17 +1983,23 @@ impl App for Scena {
         if let Some(i) = self.slides[self.cur].obj.iter().rposition(|o| o.tocca(self.slide_r, x, y)).filter(|_| self.slide_r.contains(x, y) && !self.sorter) {
             if self.edit != Some(Field::Obj(i as u8)) {
                 (self.scelto, self.edit, self.anchor) = (Some(i), None, None);
-                return Some(vec![
+                let grafico = self.slides[self.cur].obj[i].forma == GRAFICO;
+                let mut voci = vec![
                     MenuItem::new("Taglia", "Ctrl X", CUT).sym(Sym::Cut),
                     MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy),
                     MenuItem::new("Duplica", "Ctrl D", DUPO),
                     MenuItem::sep(),
                     MenuItem::new("Porta davanti", "", FRONT),
                     MenuItem::new("Porta dietro", "", BACK),
-                    MenuItem::new("Colore…", "", COLORE).sym(Sym::Tinta).enabled(!matches!(self.slides[self.cur].obj[i].forma, IMMAGINE | TESTO)),
+                    MenuItem::new("Colore…", "", COLORE).sym(Sym::Tinta).enabled(!matches!(self.slides[self.cur].obj[i].forma, IMMAGINE | TESTO | GRAFICO)),
                     MenuItem::sep(),
                     MenuItem::new("Elimina", "Canc", DEL).sym(Sym::Trash),
-                ]);
+                ];
+                if grafico {
+                    voci.push(MenuItem::sep());
+                    voci.extend(tipi());
+                }
+                return Some(voci);
             }
         }
         // Sul vuoto della diapositiva: che cosa metterci.
@@ -1875,11 +2022,12 @@ impl App for Scena {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let ok = !self.read_failed;
         let (n, c, edit) = (self.slides.len(), self.cur, self.edit.is_some());
+        let passa = self.slides[self.cur].passa;
         let text = ok && (!edit || self.sel().is_some());
         vec![
             (
                 "Archivio",
-                vec![MenuItem::new("Nuova presentazione", "Ctrl N", SHEET).sym(Sym::Plus), MenuItem::new("Esporta come PDF", "", PDF).enabled(ok)],
+                vec![MenuItem::new("Nuova presentazione", "Ctrl N", SHEET).sym(Sym::Plus), MenuItem::new("Esporta come PDF", "", PDF).enabled(ok), MenuItem::new("PDF con le note", "", PDF_NOTE).enabled(ok)],
             ),
             (
                 "Modifica",
@@ -1917,6 +2065,12 @@ impl App for Scena {
                     MenuItem::new("Presenta da qui", "Maiusc F5", HERE).enabled(ok),
                     MenuItem::new("Prova con le note", "Alt F5", PROVA).enabled(ok),
                     MenuItem::sep(),
+                    MenuItem::new("Passaggio: nessuno", "", PASSA).on(passa == 0).enabled(ok),
+                    MenuItem::new("Passaggio: dissolvenza", "", PASSA + 1).on(passa == 1).enabled(ok),
+                    MenuItem::new("Passaggio: spinta", "", PASSA + 2).on(passa == 2).enabled(ok),
+                    MenuItem::new("Passaggio: tendina", "", PASSA + 3).on(passa == 3).enabled(ok),
+                    MenuItem::new("Lo stesso passaggio per tutte", "", PASSA_TUTTE).enabled(ok && n > 1),
+                    MenuItem::sep(),
                     MenuItem::new("Colore della presentazione…", "", COLORE).sym(Sym::Tinta).enabled(ok),
                 ],
             ),
@@ -1946,6 +2100,15 @@ impl App for Scena {
                     self.aggiungi(o);
                 }
             }
+            _ if (PASSA..PASSA_TUTTE).contains(&id) => {
+                self.snap(false);
+                self.slides[self.cur].passa = (id - PASSA) as u8;
+            }
+            PASSA_TUTTE => {
+                self.snap(false);
+                let t = self.slides[self.cur].passa;
+                self.slides.iter_mut().for_each(|s| s.passa = t);
+            }
             FRONT => self.ordina(true),
             BACK => self.ordina(false),
             INSERT => self.inserisci = true,
@@ -1956,6 +2119,7 @@ impl App for Scena {
                 (self.apri, self.filo) = (Some(Box::new(f)), Some(filo));
             }
             _ if (SHAPE..SHAPE + 6).contains(&id) => self.inserisci_forma((id - SHAPE) as u8),
+            _ if (GRAFICI..GRAFICI + 4).contains(&id) => self.grafico(u32::from(id - GRAFICI)),
             UP => self.shift(self.cur.saturating_sub(1)),
             DOWN => self.shift(self.cur + 1),
             FIRST => self.shift(0),
@@ -1982,7 +2146,7 @@ impl App for Scena {
                     (self.anchor, self.caret) = (Some(0), self.text(f).len());
                 }
             }
-            PDF => self.export(cx),
+            PDF | PDF_NOTE => self.pdf = Some(id == PDF_NOTE),
             COMMENTA => self.commenta(cx),
             PROSSIMO => self.prossimo(cx),
             RISOLVI => {
@@ -2009,7 +2173,15 @@ fn inserire() -> Vec<MenuItem> {
         v("Ellisse", ELLISSE),
         v("Linea", LINEA),
         v("Freccia", FRECCIA),
+        MenuItem::sep(),
     ]
+    .into_iter()
+    .chain(tipi())
+    .collect()
+}
+
+fn tipi() -> impl Iterator<Item = MenuItem> {
+    NOMI.iter().enumerate().map(|(k, n)| MenuItem::new(n, "", GRAFICI + k as u16))
 }
 
 #[cfg(test)]
@@ -2034,6 +2206,22 @@ mod tests {
     }
 
     #[test]
+    fn si_apre_un_odp_di_libreoffice() {
+        let b = include_bytes!("../../../office/tests/fixtures/impress.odp");
+        let (s, _) = unpack(b).unwrap();
+        assert_eq!((s.len(), s[0].title.as_str(), s[1].body.as_str(), s[1].note.as_str()), (3, "Titolo esterno", "uno\ndue\ntre", "nota del relatore"));
+        assert_eq!(s[2].obj.iter().map(|o| o.forma).collect::<Vec<_>>(), [RETT, TESTO, IMMAGINE]);
+    }
+
+    #[test]
+    fn il_passaggio_si_salva_e_torna() {
+        let mut s = Scena::new(&Fs::new(), None);
+        s.slides = vec![Slide::from("Uno"), Slide::from("Due")];
+        s.slides[1].passa = 2;
+        assert!(unpack(&package(&s.slides, SIGILLO).unwrap()).unwrap().0 == s.slides);
+    }
+
+    #[test]
     fn oggetti_tornano_dal_file_e_si_annullano() {
         let mut s = Scena::new(&Fs::new(), None);
         s.edit = None;
@@ -2047,16 +2235,20 @@ mod tests {
         let jpg = prisma::image::encode(&prisma::Image { w: 40, h: 20, px: vec![0xFF336699; 800] }, prisma::image::Format::Jpeg, 75).unwrap();
         s.aggiungi(Oggetto::immagine(Foto::new(jpg).unwrap(), 3));
         assert_eq!(s.slides[0].obj.len(), 4);
+        s.scelto = None;
+        s.grafico(1);
+        s.grafico(3);
+        assert_eq!((s.slides[0].obj.len(), s.slides[0].obj[4].forma, s.slides[0].obj[4].colore), (5, GRAFICO, 3));
         let bytes = package(&s.slides, s.tinta).unwrap();
         let back = unpack(&bytes).unwrap().0;
         for (a, b) in back[0].obj.iter().zip(&s.slides[0].obj) {
             assert_eq!((a.forma, a.r, a.colore, &a.testo, a.foto.is_some()), (b.forma, b.r, b.colore, &b.testo, b.foto.is_some()));
         }
-        assert_eq!((back[0].obj.len(), &back[0].title, &back[0].body), (4, &s.slides[0].title, &s.slides[0].body));
+        assert_eq!((back[0].obj.len(), &back[0].title, &back[0].body), (5, &s.slides[0].title, &s.slides[0].body));
         assert!(back == s.slides);
         s.togli();
         s.undo_redo(true);
-        assert_eq!(s.slides[0].obj.len(), 4);
+        assert_eq!(s.slides[0].obj.len(), 5);
     }
 
     #[test]
