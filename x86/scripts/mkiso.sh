@@ -72,7 +72,7 @@ sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT
 # AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), Bluetooth (firmware/bluetooth/SOURCE.md),
 # Wi-Fi Intel e Realtek (SOURCE.md in firmware/iwlwifi e firmware/rtw89). Il disco BIOS non cambia.
 FW_DIRS=(ath9k_htc amdgpu bluetooth iwlwifi nvidia rtw89)
-(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} +)
+(cd ../firmware && find "${FW_DIRS[@]}" -maxdepth 1 \( -name "LICEN[CS]E.*" -o -name "NOTICE.*" \) -exec cp -t ../x86/build/iso/boot/ {} \;)
 # Il driver Realtek è scritto a partire da codice BSD-3-Clause: l'avviso viaggia col sistema.
 cp ../rtw89/LICENSE-BSD build/iso/boot/LICENSE.rtw89-driver
 bash scripts/mkfw.sh build/nvfw.tar "${FW_DIRS[@]}"
