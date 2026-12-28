@@ -62,6 +62,16 @@ I decoder accesi, di tutte le schede insieme, stanno in 96 MB (un AV1 a 1080 rig
 In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
 Un filmato che tiene fermo un giro più di 250 ms poi riposa altrettanto, e riprende da un fotogramma per volta.
 
+## Scrivere H.264
+
+`prisma::video::h264::enc`: Constrained Baseline (lo legge chiunque), I e P, intra 16×16 e 4×4, movimento a quarto di pixel, qualità
+costante (`qp`) o peso voluto (`kbps`), fette in parallelo. Il riferimento è ciò che il nostro decodificatore rilegge: niente seconda copia
+del filtro, e una prova confronta i pixel con quelli di ffmpeg. Per provarlo: `cargo run --release --example esporta -- film uscita.mp4`.
+
+Contro x264 (720p, 3 s, scena mossa con grana, stessa PSNR, 4 processori): file 2-2,5 volte quello di x264 `medium` High, 1,2-1,6 volte
+x264 `medium` Baseline, più piccolo di `ultrafast`; circa 70 fotogrammi al secondo (x264 `medium` circa 45 con la lettura). La distanza viene
+da ciò che manca: CABAC, B-frame, blocchi 8×8, più riferimenti. Misura su materiale sintetico, non su riprese vere.
+
 ## Come si prova
 
 ```sh

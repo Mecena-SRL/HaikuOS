@@ -205,10 +205,10 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 
 | Schede | Provato su |
 |---|---|
-| NVIDIA da Kepler a Pascal (GTX 650 - GTX 1080 Ti), anche quelle che non calcolano | scheda finta `gpudrv/tests/sound/nvidia.rs` |
+| NVIDIA da Kepler ad Ampere (GTX 650 - RTX 3090 Ti), anche quelle che non calcolano | scheda finta `gpudrv/tests/sound/nvidia.rs` |
 | Intel dai Core di 3ª generazione alla 14ª, anche Haswell dei MacBook Pro 13" 2013 | scheda finta `gpudrv/tests/sound/intel.rs`, 13 computer |
 
-Mai provato su un monitor vero. Limiti: vale per i monitor accesi dal firmware all'avvio (uno attaccato dopo non si accende nemmeno come schermo), non per quelli accesi in DVI (tranne sulle AMD, dove si passa a HDMI), né in catena su un DisplayPort solo; dopo la sospensione i monitor esterni tacciono. Con due HDMI accesi insieme e i fili scambiati dal costruttore, su Intel e AMD si scambiano le tabelle. Mancano le GTX 16 e le RTX, le RX 9000 e i Ryzen AI, i suoni compressi mandati così come sono al sintoamplificatore.
+Mai provato su un monitor vero. Limiti: vale per i monitor accesi dal firmware all'avvio (uno attaccato dopo non si accende nemmeno come schermo), non per quelli accesi in DVI (tranne sulle AMD, dove si passa a HDMI), né in catena su un DisplayPort solo; dopo la sospensione i monitor esterni tacciono. Con due HDMI accesi insieme e i fili scambiati dal costruttore, su Intel e AMD si scambiano le tabelle. Mancano le RTX 40 e 50 (Linux le accende solo col programma chiuso di NVIDIA), le RX 9000 e i Ryzen AI, i suoni compressi mandati così come sono al sintoamplificatore.
 
 ## 6. Gli effetti di sistema
 
