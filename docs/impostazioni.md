@@ -107,6 +107,8 @@ pannello, frecce su ogni riga. Le scelte diverse dai predefiniti vanno nei tavol
 Orizzonte mostra solo le voci che valgono per la posizione scelta. Dove le parole di una scelta non ci stanno resta un
 pulsante che passa alla successiva. I suggerimenti con «Risolvi» stanno in cima all'apertura.
 
-Mancano ancora: ripetizione dei tasti, data, ora e fuso,
-Avvisi per app, IP e DNS a mano in Rete,
+Sistema ha fuso orario (le città dell'Orologio, con la loro ora legale) e data e ora a passi; Tasti la ripetizione;
+Avvisi un interruttore per ogni app che mette biglietti.
+
+Mancano ancora: IP e DNS a mano in Rete,
 lato della barra e profilo dei tasti, GBA.

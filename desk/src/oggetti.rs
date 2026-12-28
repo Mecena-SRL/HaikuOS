@@ -14,7 +14,7 @@ const MIN: i32 = 12;
 const CALAMITA: i32 = 7;
 
 /// Le forme, coi numeri del `.pptx` di `haiku_office::slides`.
-pub use haiku_office::slides::{ELLISSE, FRECCIA, IMMAGINE, LINEA, RETT, TESTO, TONDO};
+pub use haiku_office::slides::{ELLISSE, FRECCIA, GRAFICO, IMMAGINE, LINEA, RETT, TESTO, TONDO};
 
 #[derive(Clone)]
 pub struct Foto {
@@ -53,6 +53,7 @@ impl Oggetto {
             TESTO => (360, 60),
             LINEA | FRECCIA => (260, 0),
             ELLISSE => (220, 220),
+            GRAFICO => (600, 340),
             _ => (300, 180),
         };
         let d = (n % 8) as i32 * 16;
@@ -75,7 +76,7 @@ impl Oggetto {
 
     /// Può avere parole dentro.
     pub fn parlante(&self) -> bool {
-        matches!(self.forma, TESTO | RETT | TONDO | ELLISSE)
+        matches!(self.forma, TESTO | RETT | TONDO | ELLISSE | GRAFICO)
     }
 
     /// Il riquadro sullo schermo nella pagina `p` (le linee: sempre con misure positive).
@@ -164,6 +165,8 @@ impl Oggetto {
             RETT => pa.fill(q, c),
             TONDO => pa.rrect(q, (q.w.min(q.h) / 6).max(1), c),
             ELLISSE => ellisse(pa, q, c),
+            // In un grafico `colore` è il tipo.
+            GRAFICO => crate::grafico::su_carta(pa, q, self.colore, &self.testo, (p.w * 16 / PW).max(1)),
             IMMAGINE => {
                 if let Some(f) = &self.foto {
                     pa.image(&f.b, q, 0);
