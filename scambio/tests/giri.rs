@@ -211,7 +211,7 @@ fn da_un_formato_all_altro() {
         let c = l.film.get::<Serie>(serie(&l.film)).unwrap().fps;
         for (fo, est) in MONTAGGI {
             // La dissolvenza del contenitore di prova non è centrata, e l'XML 7 non la sa dire: si avvisa e basta.
-            if fo == Formato::Xmeml && l.formato == Formato::Avb {
+            if fo == Formato::Xmeml && nome.starts_with("pyavb") {
                 assert!(scrivi(&l.film, serie(&l.film), fo).unwrap().1.voci.iter().any(|v| v.cosa.starts_with("dissolvenza non centrata")));
                 continue;
             }
