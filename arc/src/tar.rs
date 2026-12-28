@@ -1,5 +1,5 @@
 //! tar (ustar, GNU, pax) e i file compressi con un flusso solo (gz, bz2, xz, zst, lzma).
-use crate::{codec, pulito, Archivio, Crea, Dati, Errore, Esito, File, Formato, Tipo, Voce, MAX_VOCI};
+use crate::{codec, dentro, inizio, leggi, pulito, Archivio, Crea, Dati, Errore, Esito, File, Formato, Tipo, Voce, MAX_VOCI};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -47,7 +47,7 @@ fn stringa(b: &[u8]) -> String {
 struct Tar {
     b: Dati,
     voci: Vec<Voce>,
-    da: Vec<usize>,
+    da: Vec<u64>,
 }
 
 impl Formato for Tar {
@@ -55,14 +55,15 @@ impl Formato for Tar {
         &self.voci
     }
     fn estrai(&mut self, i: usize, _: usize) -> Esito<Vec<u8>> {
-        Ok(self.b[self.da[i]..self.da[i] + self.voci[i].size as usize].to_vec())
+        leggi(&self.b, self.da[i], self.voci[i].size)
     }
 }
 
 fn indice(b: Dati) -> Esito<Tar> {
-    let (mut voci, mut da, mut at) = (Vec::new(), Vec::new(), 0usize);
+    let (mut voci, mut da, mut at) = (Vec::new(), Vec::new(), 0u64);
     let (mut lungo, mut pax_size) = (None::<String>, None::<u64>);
-    while let Some(h) = b.get(at..at + 512) {
+    while dentro(&b, at, 512).is_ok() {
+        let h = leggi(&b, at, 512)?;
         if h[0] == 0 || voci.len() >= MAX_VOCI {
             break;
         }
@@ -71,9 +72,12 @@ fn indice(b: Dati) -> Esito<Tar> {
             return Err(Errore::Rotto);
         }
         let n = pax_size.take().unwrap_or_else(|| numero(&h[124..136]));
-        let inizio = at + 512;
-        let d = crate::fetta(&b, inizio as u64, n)?;
-        at = (inizio + d.len()).next_multiple_of(512);
+        let primo = at + 512;
+        dentro(&b, primo, n)?;
+        at = (primo + n).next_multiple_of(512);
+        // Solo i nomi lunghi si leggono; i file restano dove sono.
+        let d = if matches!(h[156], b'L' | b'x') && n <= 1 << 16 { leggi(&b, primo, n)? } else { Vec::new() };
+        let d = &d[..];
         match h[156] {
             b'L' => lungo = Some(stringa(d)),
             b'x' => {
@@ -99,7 +103,7 @@ fn indice(b: Dati) -> Esito<Tar> {
                 if let Some(nome) = pulito(&nome) {
                     let cartella = t == b'5';
                     voci.push(Voce { nome, cartella, size: if cartella { 0 } else { n }, mtime: numero(&h[136..148]), cifrata: false });
-                    da.push(inizio);
+                    da.push(primo);
                 }
             }
             b'g' => {}
@@ -110,18 +114,20 @@ fn indice(b: Dati) -> Esito<Tar> {
 }
 
 pub fn apri(b: Dati, nome: &str, max: usize) -> Esito<Archivio> {
-    let dentro: Dati = match flusso(&b, nome) {
-        Some(_) if b.get(257..262) != Some(b"ustar") => sciogli(&b, nome, max)?.into(),
+    let h = inizio(&b, 512)?;
+    let sciolto: Dati = match flusso(&h, nome) {
+        // Un flusso compresso si scioglie tutto: non si può saltarci dentro.
+        Some(_) if h.get(257..262) != Some(b"ustar") => alloc::rc::Rc::new(sciogli(&leggi(&b, 0, b.lungo())?, nome, max)?),
         _ => b,
     };
-    if dentro.get(257..262) == Some(b"ustar") {
-        return Ok(Archivio { f: Box::new(indice(dentro)?), tipo: Tipo::Tar });
+    if inizio(&sciolto, 512)?.get(257..262) == Some(b"ustar") {
+        return Ok(Archivio { f: Box::new(indice(sciolto)?), tipo: Tipo::Tar });
     }
     // Un file solo: il nome è quello dell'archivio senza l'ultima estensione.
     let base = nome.rsplit('/').next().unwrap_or(nome);
     let base = base.rsplit_once('.').filter(|x| !x.0.is_empty()).map_or("file", |x| x.0);
-    let voce = Voce { nome: pulito(base).unwrap_or_else(|| "file".into()), size: dentro.len() as u64, ..Voce::default() };
-    let t = Tar { voci: alloc::vec![voce], da: alloc::vec![0], b: dentro };
+    let voce = Voce { nome: pulito(base).unwrap_or_else(|| "file".into()), size: sciolto.lungo(), ..Voce::default() };
+    let t = Tar { voci: alloc::vec![voce], da: alloc::vec![0], b: sciolto };
     Ok(Archivio { f: Box::new(t), tipo: Tipo::Uno })
 }
 
