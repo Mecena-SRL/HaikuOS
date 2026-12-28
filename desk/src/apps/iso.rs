@@ -286,6 +286,8 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Archivi: i pezzi di un file che sta scrivendo (op 26).
+    pezzi: alloc::vec::Vec<u8>,
     /// Archivi: i file dati insieme (il primo lo dice all'app, gli altri li trova con `File` op 21) e se deve ancora saperlo.
     scelti: alloc::vec::Vec<Id>,
     nuovi: bool,
@@ -329,7 +331,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, pezzi: alloc::vec::Vec::new(), scelti: alloc::vec::Vec::new(), nuovi: false, partenze: 0, citta: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false, pix: Pix { seq: 0, foto: Default::default(), area: (0, 0), scale: 256, ptr: None, tema: u32::MAX } }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -488,7 +490,17 @@ impl Iso {
                     }
                 }
             }
+            // Un pezzo in più del file che op 18 o 20 chiuderà; con `off` 1 si butta tutto.
+            26 => {
+                if off != 0 || self.pezzi.try_reserve(d.len() - n).is_err() {
+                    self.pezzi = alloc::vec::Vec::new();
+                    return None;
+                }
+                self.pezzi.extend_from_slice(&d[n..]);
+                Some(alloc::vec![1])
+            }
             18 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 let mut parti: alloc::vec::Vec<&str> = name.split('/').collect();
                 let ultimo = parti.pop()?;
                 if !parti.iter().all(|p| pulito(p)) || !(ultimo.is_empty() || pulito(ultimo)) {
@@ -499,17 +511,18 @@ impl Iso {
                     return Some(alloc::vec![1]);
                 }
                 let nome = cx.fs.free_name(dove, ultimo);
-                crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, if off == 0 { cx.now_min } else { off });
+                crate::archivi::metti(cx.fs, dove, &nome, dati, None, if off == 0 { cx.now_min } else { off });
                 Some(nome.into_bytes())
             }
             19 => pulito(name).then(|| cx.fs.free_name(dir, name).into_bytes()),
             20 => {
+                let dati = intero(&mut self.pezzi, &d[n..])?;
                 if !pulito(name) {
                     return None;
                 }
                 let dove = cx.fs.mkdirs(cx.fs.downloads, "Aperti da archivi", cx.now_min);
                 let nome = cx.fs.free_name(dove, name);
-                let id = crate::archivi::metti(cx.fs, dove, &nome, d[n..].to_vec(), None, cx.now_min);
+                let id = crate::archivi::metti(cx.fs, dove, &nome, dati, None, cx.now_min);
                 cx.reqs.push(Req::Open(id));
                 Some(alloc::vec![1])
             }
@@ -633,7 +646,7 @@ impl Iso {
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
         }
-        if (17..=22).contains(&op) && self.prog == ARCHIVI {
+        if matches!(op, 17..=22 | 26) && self.prog == ARCHIVI {
             return self.archivio(cx, (op, h, off, d));
         }
         if op == 6 {
@@ -2146,6 +2159,14 @@ pub fn decl(mut c: &[u8]) -> Decl {
 /// Lo sbaglio che un cuore dice, dove sta sullo schermo.
 pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
     Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
+}
+
+/// I pezzi arrivati con op 26 più l'ultimo; `None` se in memoria non c'è posto.
+fn intero(pezzi: &mut alloc::vec::Vec<u8>, coda: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut v = core::mem::take(pezzi);
+    v.try_reserve_exact(coda.len()).ok()?;
+    v.extend_from_slice(coda);
+    Some(v)
 }
 
 #[cfg(test)]
