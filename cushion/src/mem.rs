@@ -349,6 +349,23 @@ impl Mem {
         Ok(p)
     }
 
+    /// Come `write`, ma anche dove il programma può solo leggere (la zona di arrivo di binder).
+    pub fn force(&mut self, mut a: u64, mut b: &[u8]) -> Result<(), i64> {
+        while !b.is_empty() {
+            let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
+            let n = b.len().min(PAGE as usize - o);
+            self.page(at, R)?;
+            let p = self.pages.get_mut(&at).ok_or(EFAULT)?;
+            if Rc::strong_count(p) > 1 {
+                *p = Rc::new((**p).clone());
+                self.dirty.push(at);
+            }
+            p.write(o, &b[..n]);
+            (a, b) = (a + n as u64, &b[n..]);
+        }
+        Ok(())
+    }
+
     /// Scrive in una pagina che il programma può solo leggere: la tiene aggiornata il sistema.
     pub fn poke(&mut self, a: u64, b: &[u8]) {
         let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
