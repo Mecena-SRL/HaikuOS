@@ -619,6 +619,9 @@ pub struct Desk {
     /// Spegnimento (`false`) e riavvio (`true`) dal kernel, coi tavoli da scrivere prima.
     /// `None`: voci del menu spente.
     pub power: Option<fn(bool, &str)>,
+    /// Il computer sa dormire e risvegliarsi (lo dice il kernel): senza, «Sospendi» è spento.
+    pub can_sleep: bool,
+    sleep: bool,
     /// Carica della batteria in % dal kernel (ACPI). `None`: nessuna batteria, niente numero.
     pub battery: Option<u8>,
     /// Password appena accettata ma la casa è chiusa con un'altra: si chiede quella di prima o
@@ -974,6 +977,8 @@ impl Desk {
             login_sel: 0,
             home: None,
             power: None,
+            can_sleep: false,
+            sleep: false,
             battery: None,
             reset_pw: None,
             recovery: String::new(),
@@ -1978,6 +1983,7 @@ impl Desk {
             v.push(MenuItem::new(&format!("{} «{}»", crate::lang::tr("Termina"), w.app.title(&self.fs)), "", 970 + k as u16).sym(Sym::Close));
         }
         v.push(MenuItem::sep());
+        v.push(MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep));
         v.push(MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()));
         v.push(MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()));
         self.open_context(v, self.w / 2 - 140, self.h / 4, None);
@@ -2737,6 +2743,20 @@ impl Desk {
         }
         self.ia_gira();
         self.scene_ok = false;
+    }
+
+    /// «Sospendi» e coperchio chiuso: si salva e si blocca subito, poi il kernel prende la richiesta
+    /// quando tutto è su disco. Se lo schermo non tornasse, non si perde niente.
+    pub fn ask_sleep(&mut self) {
+        if self.can_sleep {
+            self.lock();
+            self.sleep = true;
+        }
+    }
+
+    /// La richiesta di sospensione, una volta sola.
+    pub fn take_sleep(&mut self) -> bool {
+        core::mem::take(&mut self.sleep)
     }
 
     pub fn lock(&mut self) {
@@ -5822,6 +5842,7 @@ impl Desk {
                 MenuItem::new("Lente: allontana", "Super -", 949).sym(Sym::Minus),
                 MenuItem::sep(),
                 MenuItem::new("Blocca schermo", "Super L", 3).sym(Sym::Lock),
+                MenuItem::new("Sospendi", "", 45).sym(Sym::Moon).enabled(self.can_sleep),
                 MenuItem::new("Riavvia", "", 4).sym(Sym::Rotate).enabled(self.power.is_some()),
                 MenuItem::new("Spegni", "", 5).sym(Sym::Power).enabled(self.power.is_some()),
             ],
@@ -6452,6 +6473,7 @@ impl Desk {
                 self.open(AppKind::Settings, None);
             }
             3 | 6 => self.lock(),
+            45 => self.ask_sleep(),
             4 | 5 => {
                 self.save_all();
                 if let Some(p) = self.power {
