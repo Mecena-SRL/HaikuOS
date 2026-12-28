@@ -14,6 +14,7 @@ mod image;
 mod names;
 mod obj;
 mod render;
+mod write;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -39,6 +40,28 @@ pub struct Char {
     pub at: u32,
     pub len: u8,
     pub r: [f32; 4],
+}
+
+/// Il testo delle lettere `lettere` di `t` (le `Char` di una pagina), con gli spazi e gli a capo che il
+/// PDF non scrive: si deducono da dove stanno le lettere.
+pub fn testo(t: &str, lettere: &[Char]) -> String {
+    let mut s = String::new();
+    let mut prima: Option<[f32; 4]> = None;
+    for c in lettere {
+        let Some(q) = t.get(c.at as usize..c.at as usize + c.len as usize) else { continue };
+        if let Some(p) = prima {
+            let h = (c.r[3] - c.r[1]).max(1.0);
+            let mezzo = (c.r[1] + c.r[3]) / 2.0;
+            if mezzo < p[1] || mezzo > p[3] {
+                s.push('\n');
+            } else if (c.r[0] - p[2] > h * 0.15 || c.r[2] < p[0] - h) && !s.ends_with(' ') && q != " " {
+                s.push(' ');
+            }
+        }
+        s.push_str(q);
+        prima = Some(c.r);
+    }
+    s
 }
 
 struct PageRef {
@@ -129,6 +152,52 @@ impl Doc {
         self.pages.len()
     }
 
+    /// I byte del file.
+    pub fn data(&self) -> &[u8] {
+        &self.file.data
+    }
+
+    /// Quel che va aggiunto in coda al file per evidenziare i riquadri `rects` (in punti, come le lettere) della
+    /// pagina `page`. `None` se il file è protetto (la coda andrebbe cifrata) o la pagina non si può riscrivere.
+    pub fn highlight(&self, page: usize, rects: &[[f32; 4]]) -> Option<Vec<u8>> {
+        let p = self.pages.get(page).filter(|p| p.num != 0 && self.file.crypt.is_none() && !rects.is_empty())?;
+        // Da punti sullo schermo a punti del PDF: l'inversa di `matrix`.
+        let [a, b, c, d, e, f] = self.matrix(page, 1.0);
+        let det = a * d - b * c;
+        let back = |x: f32, y: f32| ((d * (x - e) - c * (y - f)) / det, (a * (y - f) - b * (x - e)) / det);
+        let (mut quads, mut all) = (Vec::new(), [f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
+        for r in rects {
+            // In alto a sinistra, in alto a destra, in basso a sinistra, in basso a destra.
+            for (x, y) in [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])] {
+                let (x, y) = back(x, y);
+                all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
+                quads.extend([x, y].map(|v| Obj::Num(v as f64)));
+            }
+        }
+        let n = self.file.last() + 1;
+        let name = |s: &str| Obj::Name(Rc::new(s.as_bytes().to_vec()));
+        let arr = |v: Vec<Obj>| Obj::Arr(Rc::new(v));
+        let entry = |k: &str, v: Obj| (k.as_bytes().to_vec(), v);
+        let annot: Dict = alloc::vec![
+            entry("Type", name("Annot")),
+            entry("Subtype", name("Highlight")),
+            entry("Rect", arr(all.iter().map(|&v| Obj::Num(v as f64)).collect())),
+            entry("QuadPoints", arr(quads)),
+            entry("C", arr([1.0, 0.86, 0.25].map(Obj::Num).into())),
+            entry("F", Obj::Num(4.0)),
+        ];
+        let mut annots = self.file.key(&p.dict, "Annots").arr().to_vec();
+        annots.push(Obj::Ref(n));
+        let mut dict: Dict = p.dict.iter().filter(|e| e.0 != b"Annots").cloned().collect();
+        dict.push(entry("Annots", arr(annots)));
+        let body = |d: Dict| {
+            let mut out = Vec::new();
+            write::put(&mut out, &Obj::Dict(Rc::new(d)), 0);
+            out
+        };
+        Some(write::update(&self.file, &[(p.num, body(dict)), (n, body(annot))]))
+    }
+
     /// Larghezza e altezza della pagina in punti, già ruotata.
     pub fn size(&self, page: usize) -> (f32, f32) {
         let p = &self.pages[page.min(self.pages.len() - 1)];
@@ -178,9 +247,23 @@ impl Doc {
     /// Disegna il pezzo di pagina che parte da (`x`, `y`) pixel, largo `w` e alto `h`, con la
     /// pagina ingrandita `scale` volte. Restituisce i pixel (0x00RRGGBB) e le lettere che ci cadono.
     pub fn render(&self, page: usize, scale: f32, x: i32, y: i32, w: i32, h: i32) -> Page {
+        self.disegna(page, scale, x, y, w, h, false)
+    }
+
+    /// Le lettere di tutta la pagina, coi riquadri in punti: per cercare e copiare.
+    pub fn letters(&self, page: usize) -> (String, Vec<Char>) {
+        let (w, h) = self.size(page);
+        let p = self.disegna(page, 0.1, 0, 0, (w * 0.1) as i32 + 1, (h * 0.1) as i32 + 1, true);
+        let mut c = p.chars;
+        c.iter_mut().for_each(|c| c.r.iter_mut().for_each(|v| *v *= 10.0));
+        (p.text, c)
+    }
+
+    fn disegna(&self, page: usize, scale: f32, x: i32, y: i32, w: i32, h: i32, solo_testo: bool) -> Page {
         let page = page.min(self.pages.len() - 1);
         let p = &self.pages[page];
         let mut r = Render::new(self, Canvas::new(w, h, 0xFFFF_FFFF));
+        r.solo_testo = solo_testo;
         let ctm = then(&self.matrix(page, scale), &[1.0, 0.0, 0.0, 1.0, -x as f32, -y as f32]);
         let res = self.file.resolve(&p.res).dict().cloned().unwrap_or_default();
         let contents = self.file.key(&p.dict, "Contents");

@@ -13,10 +13,10 @@ Richiesta di Ivan (28/12/2026): leggere, scrivere, riparare e formattare i file 
 | exFAT | sistema (USB, sola lettura) | libreria (`fatfs/`) | Dischi | Dischi |
 | NTFS | sistema (USB, sola lettura) | libreria (`fs/ntfs`) | Dischi (fino a 32 GB) | Dischi |
 | ext4 | sistema (USB, sola lettura) | libreria (con journal ed extent) | Dischi (fino a 128 GB) | Dischi |
-| ext2/3 | sistema (USB, sola lettura) | no | Dischi (fino a 128 GB) | no |
-| Btrfs | sistema (USB, sola lettura) | no | Dischi: solo controllo | Dischi |
-| XFS | sistema (USB, sola lettura) | no | Dischi: solo controllo | no |
-| APFS | sistema (USB, sola lettura) | no | no | no |
+| ext2/3 | sistema (USB, sola lettura) | no | Dischi (fino a 128 GB) | Dischi |
+| Btrfs | sistema (USB, sola lettura) | no | Dischi: superblocco e copie | Dischi |
+| XFS | sistema (USB, sola lettura) | no | Dischi: superblocco e contatori | Dischi |
+| APFS | sistema (USB, sola lettura) | libreria (solo volumi nostri o di `mkapfs`) | no, solo controllo | Dischi |
 | HFS+ | sistema (USB, sola lettura) | libreria (`fs/mac`) | Dischi (fino a 128 GB) | Dischi |
 
 In Dischi, «Primo soccorso» controlla senza scrivere, elenca i guasti e ripara solo dopo «Ripara». FAT ed exFAT: fino a 128 GB.
@@ -30,6 +30,8 @@ Limiti della libreria:
 - Btrfs: compressi, RAID e più dischi non si leggono; il controllo verifica le somme dei metadati, non quelle dei dati. XFS: solo la versione 5.
 - HFS+: scrive nomi latini e CJK (non greco, cirillico, kana, emoji); catalogo fino a 64 MB.
 - APFS: cifrati, sigillati, Fusion e file compressi non si leggono; provato solo su un'immagine fatta a mano.
+- Riparazione che non c'è, per scelta: rifare gli alberi di Btrfs, XFS e APFS (quello che fanno `btrfs check --repair` e `xfs_repair`) non si può provare abbastanza da fidarsi. Si ripara solo ciò che ha una copia buona o si ricalcola con certezza; se c'è altro, non si scrive nulla.
+- APFS: la scrittura resta spenta sui volumi fatti o modificati da un Mac (manca un'immagine vera per provarla), e con più volumi, istantanee, cloni o cifratura. Il nostro controllo è meno severo di `apfsck`.
 - exFAT: il contenuto è controllato dal nostro lettore più `fsck.exfat`, non da un secondo lettore.
 - NTFS ed exFAT/FAT tengono in memoria tabelle e record: pesante sui volumi molto grandi.
 

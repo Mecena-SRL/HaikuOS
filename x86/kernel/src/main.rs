@@ -84,6 +84,7 @@ mod fpu;
 mod smp;
 mod snd;
 mod sndhw;
+mod sndpci;
 mod synth;
 mod system;
 mod cpumk;
@@ -374,6 +375,9 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
+    if let Some((x, n)) = linux::speed() {
+        kprintln!(&alloc::format!("[ok] programmi Linux su {n} core insieme: {}.{} volte la velocita' di uno", x / 10, x % 10));
+    }
     if cores >= 3 {
         // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
         let two = cpumk::app_cores(1, 2, cores as usize);

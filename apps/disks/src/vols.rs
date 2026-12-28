@@ -66,6 +66,16 @@ pub fn btrfs(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
     haiku_linuxfs::btrfs::format(&mut slice(d, p), label, serial)
 }
 
+pub fn apfs(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
+    haiku_macfs::format_apfs(&mut slice(d, p), label, serial)
+}
+pub fn xfs(d: &Dev, p: &Part, label: &str, serial: u64) -> Result<(), Error> {
+    haiku_linuxfs::xfs::format(&mut slice(d, p), label, serial)
+}
+pub fn ext_old(d: &Dev, p: &Part, label: &str, serial: u64, version: u8) -> Result<(), Error> {
+    haiku_ext::format_as(&mut slice(d, p), label, serial, version)
+}
+
 /// Il controllo tiene tabelle e record in memoria: oltre questa misura non si prova.
 fn limit(fs: &Fs) -> u64 {
     match fs {
@@ -89,9 +99,13 @@ pub fn check(d: &Dev, p: &Part, fs: &Fs, fix: bool) -> Option<Result<Report, Err
         Fs::Ext => haiku_ext::check(&mut s),
         Fs::HfsPlus if fix => haiku_macfs::repair(&mut s),
         Fs::HfsPlus => haiku_macfs::check(&mut s),
-        // Btrfs e XFS: solo controllo.
-        Fs::Btrfs if !fix => haiku_linuxfs::btrfs::check(&mut s),
-        Fs::Xfs if !fix => haiku_linuxfs::xfs::check(&mut s),
+        // Btrfs e XFS: si riparano solo superblocchi, copie e contatori.
+        Fs::Btrfs if fix => haiku_linuxfs::btrfs::repair(&mut s),
+        Fs::Btrfs => haiku_linuxfs::btrfs::check(&mut s),
+        Fs::Xfs if fix => haiku_linuxfs::xfs::repair(&mut s),
+        Fs::Xfs => haiku_linuxfs::xfs::check(&mut s),
+        // APFS: solo controllo.
+        Fs::Apfs if !fix => haiku_macfs::check_apfs(&mut s),
         _ => return None,
     })
 }

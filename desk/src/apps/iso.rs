@@ -26,7 +26,7 @@ pub struct Prog {
     /// sul posto e le manda l'area, il puntatore e i tasti.
     pub pix: bool,
 }
-pub const PROGS: [Prog; 19] = [
+pub const PROGS: [Prog; 20] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
@@ -50,15 +50,24 @@ pub const PROGS: [Prog; 19] = [
     Prog { title: "Wilkanoid", w: 880, h: 540, kind: AppKind::Wilkanoid, vec: true, pix: true },
     // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
+    // I PDF di Anteprima (`apps/pagine`): un programma a parte, che vede solo il file dato.
+    Prog { title: "Anteprima", w: 880, h: 640, kind: AppKind::Preview, vec: true, pix: false },
 ];
 pub const TESTO: u8 = 9;
 /// Il secondo Testo.
 pub const TESTO_BIS: u8 = 18;
 /// Archivi: sfoglia un archivio come una cartella e ne fa di nuovi (`apps/archivi`).
 pub const ARCHIVI: u8 = 14;
-/// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
-pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
-    ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
+/// I PDF di Anteprima.
+pub const PAGINE: u8 = 19;
+/// Il programma di Anteprima isolata per `file`: immagini e PDF (gli altri documenti restano interni).
+pub fn preview_for(fs: &Fs, file: Option<Id>) -> Option<u8> {
+    let n = fs.node(file.filter(|&f| ready() && fs.exists(f))?);
+    match n.kind {
+        Kind::Image { .. } => Some(12),
+        Kind::Office(_) if n.name.to_ascii_lowercase().ends_with(".pdf") => Some(PAGINE),
+        _ => None,
+    }
 }
 /// Programma di Musica: riceve i comandi del Centro di controllo.
 const MUSICA: u8 = 11;
@@ -736,6 +745,15 @@ impl Iso {
             }
             return Some(alloc::vec![!cx.has_password as u8]);
         }
+        if op == 23 && self.prog == PAGINE {
+            // Copia: il testo scelto nel PDF va negli appunti, a pezzi (`off` = quale).
+            let t = core::str::from_utf8(d.get(1..)?).ok()?;
+            if off == 0 {
+                cx.clip.clear();
+            }
+            cx.clip.push_str(t);
+            return Some(alloc::vec::Vec::new());
+        }
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let off = off as usize;
         let node = cx.fs.node(f);
@@ -745,7 +763,8 @@ impl Iso {
             _ => return None,
         };
         match op {
-            1 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
+            // 17: il file intero, dritto nella memoria dell'app (i PDF).
+            1 | 17 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
             3 => Some(node.name.as_bytes().to_vec()),
             2 if off <= bytes.len() => {
                 let mut v = bytes[..off].to_vec();
@@ -908,8 +927,12 @@ impl App for Iso {
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
             let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
             let mut icons = core::mem::take(cx.icons);
+            let foto = &self.pix.foto;
             let mut img = |p: &mut Painter, h: u16, rc, rad, fit, ed| {
-                if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
+                // 0: la bitmap consegnata dall'app.
+                if h == 0 && !foto.px.is_empty() {
+                    p.image(foto, rc, rad);
+                } else if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
                     draw_file(p, cx, id, rc, rad, fit, ed, cache);
                 }
             };
@@ -1153,14 +1176,15 @@ impl App for Iso {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         if self.player.intero() {
             // Il dito che tira giù lo abbassa.
             if d > 0 {
                 self.player.chiudi();
             }
         } else if self.d.sys {
-            self.send(rotella(x - self.at.0, d));
+            // Il bit 8: con Ctrl, o pizzico.
+            self.send(rotella(x - self.at.0, d) | (cx.ctrl as u32) << 8);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
@@ -1296,6 +1320,8 @@ impl App for Iso {
         // App a bitmap: c'è un disegno nuovo se il numero dell'ultima consegna è cambiato.
         let fresh = self.alive && hooks().is_some_and(|h| {
             let nuova = (h.seq)(self.prog).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
+            // Un'app a comandi usa la bitmap sopra i suoi fondi: dove è trasparente si vede la finestra.
+            let opaco = if PROGS.get(self.prog as usize).is_some_and(|p| !p.pix) { 0 } else { 0xFF00_0000 };
             let foto = &mut self.pix.foto;
             nuova && (h.surf)(self.prog, &mut |px, sw, sh, stride, _| {
                 let (w, sh) = (sw as usize, sh as usize);
@@ -1303,7 +1329,7 @@ impl App for Iso {
                     *foto = crate::paint::Bitmap::new(w as i32, sh as i32, 0);
                 }
                 for (d, s) in foto.px.chunks_exact_mut(w.max(1)).zip(px.chunks(stride.max(1))) {
-                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | 0xFF00_0000);
+                    d.iter_mut().zip(s).for_each(|(d, &s)| *d = s | opaco);
                 }
             })
         });
