@@ -220,6 +220,8 @@ const BT: u16 = 2100;
 /// Suono: uscita automatica e poi le uscite, da 50 lo stesso per il microfono.
 const SUONO: u16 = 1200;
 const SUONO_IN: u16 = SUONO + 50;
+/// Suono: i suoni della sveglia.
+const SVEGLIA: u16 = 1300;
 
 pub struct Settings {
     /// Ciò che si sta muovendo (id dell'interruttore, 0 = il pannello che entra) e da quando.
@@ -686,6 +688,10 @@ impl Settings {
                 }
                 return;
             }
+            SVEGLIA..=1302 => {
+                cx.cfg.sveglia_suono = (id - SVEGLIA) as u32;
+                cx.reqs.push(Req::ProvaSveglia);
+            }
             SUONO..=1299 => {
                 use crate::porte as s;
                 let (entra, k) = (id >= SUONO_IN, (id - SUONO) as usize % 50);
@@ -834,6 +840,7 @@ impl Settings {
             104 => return (cx.media.volume, cx.media.muto) = (v, 0),
             105 => return *cx.brightness = 150 + v * 850 / 1000,
             106 => c.mouse_pct = MOUSE.0 + v * (MOUSE.1 - MOUSE.0) / 1000,
+            107 => c.sveglia_vol = 10 + v * 90 / 1000,
             _ => return,
         }
         cx.reqs.push(Req::Restyle);
@@ -1461,6 +1468,14 @@ impl Settings {
                         self.hit(r, id + k as u16, righe[k].scelto());
                     }
                 }
+                y = gruppo::titolo(p, area.x, y, area.w, "Sveglie e timer", &th);
+                let g = group!(2);
+                let c = line!(g, 0, "Volume sveglia", "Si sente anche a computer muto");
+                self.slider(p, cx, c, (cfg.sveglia_vol - 10) * 1000 / 90, &format!("{}%", cfg.sveglia_vol), 107);
+                let c = line!(g, 1, "Suono sveglia", "");
+                let s = cfg.sveglia_suono;
+                let voci: [_; 3] = core::array::from_fn(|i| (crate::squillo::SUONI[i], SVEGLIA + i as u16, s == i as u32));
+                self.choice(p, cx, c, &voci);
             }
             Pane::Alerts => {
                 let g = group!(3);
