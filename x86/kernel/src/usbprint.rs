@@ -151,7 +151,7 @@ pub fn open(hc: &mut Hc, mut d: Dev, c: &[u8], product: &str) -> Result<Printer,
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let mut p = Printer { d, id: NEXT.fetch_add(1, Relaxed), name: clean(product.as_bytes()), caps: Caps::default(), state: State::Broken(DRIVER), taken: false, since: 0, end: None, ch: None };
     let ipp = usb::ipp_usb(&faces[..n]).next().copied().filter(|f| (8..=PACKET as u16).contains(&f.in_packet) && f.out_packet >= 8);
-    match (ipp, Dma::new(OUT_ORDER), Dma::new(1)) {
+    match (ipp, hc.pool.alloc(OUT_ORDER), hc.pool.alloc(1)) {
         (Some(face), Some(out), Some(input)) => {
             let rings = [Ring::new(p.d.at(EP_RING[0])), Ring::new(p.d.at(EP_RING[1]))];
             p.ch = Some(Channel { face, rings, out, input, read: 0, tx: Vec::new(), flying: 0, rx: Vec::new(), tries: 0 });

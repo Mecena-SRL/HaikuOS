@@ -6,9 +6,13 @@
 //! - `poll` (ciclo principale): legge gli slot quando arriva un interrupt, e comunque ogni 50 ms.
 //! - Aggiunto: scoperta, politica DMA, BAR, piano `haiku-mk`. Tolto: driver fermato, finestre
 //!   revocate (pagine azzerate e liberate), slot spento.
+//! - Un dock è uno switch: riceve numeri di bus e indirizzi (`haiku_tbolt::pci`), poi ogni
+//!   dispositivo che ha dentro si tratta come gli altri.
 //! - I dispositivi già presenti all'avvio restano nel dominio di base, come prima.
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +26,8 @@ use haiku_pcie::hotplug::{Event, Slot};
 use haiku_pcie::{bar, caps, msi, reg, Bdf, Config};
 
 use crate::console::puts;
-use crate::{drivers, hotdisk, mem, timer};
+use crate::blkdev::{Arena, Mem};
+use crate::{drivers, hotdisk, iommu, mem, pci, timer, usbhid, xhci};
 
 /// Vettore degli eventi hotplug (32..50 sono di timer, core e rete). Sotto 64: oltre, un programma
 /// Linux in corso non avrebbe l'ingresso (`linux.rs`, `VECTORS`).
@@ -30,13 +35,17 @@ const VEC: usize = 51;
 const POLL_US: u64 = 50_000;
 /// Attesa massima perché un dispositivo inserito risponda (specifica: 1 s dopo il reset).
 const ARRIVE_US: u64 = 1_000_000;
+/// Uno switch risponde prima che i collegamenti sotto di lui siano pronti: si aspetta. **Da verificare**.
+const SWITCH_US: u64 = 500_000;
+/// Finestra di un controller USB esterno: 4 MB (2^10 pagine), per lui e per ciò che ha attaccato.
+const USB_ORDER: usize = 10;
 const MAX_PORTS: usize = 16;
-const MAX_DEVS: usize = 8;
+const MAX_DEVS: usize = 12;
 /// Pagine che un dispositivo esterno può vedere in tutto: 4 MB.
 const QUOTA_PAGES: u64 = 1024;
 const X86: &[Arch] = &[Arch::X86_64];
 const NAMES: [&str; MAX_DEVS] =
-    ["pcie-ext0", "pcie-ext1", "pcie-ext2", "pcie-ext3", "pcie-ext4", "pcie-ext5", "pcie-ext6", "pcie-ext7"];
+    ["pcie-ext0", "pcie-ext1", "pcie-ext2", "pcie-ext3", "pcie-ext4", "pcie-ext5", "pcie-ext6", "pcie-ext7", "pcie-ext8", "pcie-ext9", "pcie-ext10", "pcie-ext11"];
 
 #[no_mangle]
 static PCIE_IRQS: AtomicU64 = AtomicU64::new(0);
@@ -82,7 +91,7 @@ impl Config for Cfg {
         match self.at(f, r & !3) {
             // SAFETY: finestra ECAM verificata mappata in `find_ecam`, `addr` resta nei suoi bus.
             Some(a) => unsafe { core::ptr::read_volatile(a as *const u32) },
-            None if matches!(self, Cfg::Ports) && r < 256 => crate::pci::read(f.bus, f.dev, f.func, r as u8),
+            None if matches!(self, Cfg::Ports) && r < 256 => pci::read(f.bus, f.dev, f.func, r as u8),
             None => u32::MAX,
         }
     }
@@ -90,7 +99,7 @@ impl Config for Cfg {
         match self.at(f, r & !3) {
             // SAFETY: come `read32`.
             Some(a) => unsafe { core::ptr::write_volatile(a as *mut u32, v) },
-            None if matches!(self, Cfg::Ports) && r < 256 => crate::pci::write(f.bus, f.dev, f.func, r as u8, v),
+            None if matches!(self, Cfg::Ports) && r < 256 => pci::write(f.bus, f.dev, f.func, r as u8, v),
             None => {}
         }
     }
@@ -100,7 +109,7 @@ impl Config for Cfg {
             Some(a) => unsafe { core::ptr::write_volatile(a as *mut u16, v) },
             None if matches!(self, Cfg::Ports) && r < 256 => {
                 // Scrittura a 16 bit vera: indirizzo sulla dword, dato sulla mezza parola.
-                crate::pci::read(f.bus, f.dev, f.func, r as u8);
+                pci::read(f.bus, f.dev, f.func, r as u8);
                 // SAFETY: porta dati della configurazione PCI.
                 unsafe { crate::io::outw(0xCFC + (r & 2), v) }
             }
@@ -121,6 +130,14 @@ struct Port {
     iommu: bool,
     /// Inserito, ma non risponde ancora: ora dell'inserimento.
     arriving: Option<u64>,
+    /// Occupata all'avvio, e da allora mai svuotata: ciò che c'è sotto è trattato come interno.
+    boot: bool,
+}
+
+/// Driver partito a caldo.
+enum Hot {
+    Disk(hotdisk::Disk),
+    Usb(usize),
 }
 
 struct Dev {
@@ -128,9 +145,13 @@ struct Dev {
     f: Function,
     /// `None` = bloccato (nessuna IOMMU): il driver non è mai partito.
     driver: Option<Driver>,
-    /// Disco consegnato al sistema (NVMe).
-    disk: Option<hotdisk::Disk>,
+    hot: Option<Hot>,
+    /// La finestra data al driver, per sapere se alla fine l'ha lasciata tutta.
+    arena: Option<Arc<Arena>>,
 }
+
+/// Registri di un ponte da rimettere dopo S3; il comando per ultimo.
+const KEEP: [u16; 9] = [0x10, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x3C, 0x04];
 
 struct State {
     cfg: Cfg,
@@ -138,6 +159,8 @@ struct State {
     ports: [Option<Port>; MAX_PORTS],
     devs: [Option<Dev>; MAX_DEVS],
     grants: Grants<32>,
+    /// Configurazione dei ponti durante S3.
+    kept: Vec<(Bdf, [u32; KEEP.len()])>,
     irqs: u64,
     next: u64,
 }
@@ -148,6 +171,7 @@ static mut S: State = State {
     ports: [const { None }; MAX_PORTS],
     devs: [const { None }; MAX_DEVS],
     grants: Grants::new(QUOTA_PAGES),
+    kept: Vec::new(),
     irqs: 0,
     next: 0,
 };
@@ -155,36 +179,6 @@ static mut S: State = State {
 fn st() -> &'static mut State {
     // SAFETY: solo il core 0 (avvio, poi ciclo principale); l'interrupt tocca solo PCIE_IRQS.
     unsafe { &mut *addr_of_mut!(S) }
-}
-
-#[cfg(feature = "iommu")]
-mod iommu {
-    pub use crate::iommu::{deny_buses, grant, revoke};
-    #[cfg(feature = "pcie-test")]
-    pub use crate::iommu::take_fault;
-    pub fn covers(dev: u8, func: u8) -> bool {
-        crate::iommu::init() && crate::iommu::covers(dev, func)
-    }
-}
-/// Senza la feature `iommu` non c'è protezione: ogni dispositivo esterno resta bloccato.
-#[cfg(not(feature = "iommu"))]
-mod iommu {
-    pub fn covers(_: u8, _: u8) -> bool {
-        false
-    }
-    pub fn deny_buses(_: u8, _: u8) -> bool {
-        false
-    }
-    pub fn grant(_: u16, _: u64, _: u64, _: bool) -> bool {
-        false
-    }
-    pub fn revoke(_: u16) -> bool {
-        false
-    }
-    #[cfg(feature = "pcie-test")]
-    pub fn take_fault() -> Option<(u16, u8, u64, bool)> {
-        None
-    }
 }
 
 fn acpi_table(sig: &[u8; 4]) -> Option<&'static [u8]> {
@@ -321,27 +315,18 @@ pub fn init() {
             log(format!("[avviso] PCIe: porta {} senza bus o oltre {} porte, non gestita\n", name(f.bdf), MAX_PORTS));
             continue;
         }
-        let status = c.read16(f.bdf, x.at + SLOT_STA);
         // La IOMMU si cerca dalla porta sul bus 0 da cui passa tutto il traffico.
         let root = s.topo.ancestors(i).last().map_or(f.bdf, |r| r.bdf);
-        let iommu = root.bus == 0 && iommu::covers(root.dev, root.func);
-        let p = Port { idx: i, f, x, iommu, slot: Slot::new(x.slot_cap, x.link.active.is_some(), status), arriving: None };
-        let empty = !s.topo.as_slice().any(|g| g.parent == i);
-        // ACS: la porta scarta richieste con un mittente falso (un dispositivo che finge di stare
-        // sul bus 0 avrebbe il dominio di base).
-        let acs = f.caps.acs.is_some_and(|at| {
-            let want = caps::acs::isolation(c.read16(f.bdf, at + 4));
-            c.write16(f.bdf, at + 6, want);
-            want & caps::acs::SOURCE_VALIDATION != 0
-        });
-        if empty && iommu {
-            iommu::deny_buses(f.secondary, f.subordinate);
+        let iommu = iommu::init() && root.bus == 0 && iommu::covers(root.dev, root.func);
+        // Nella prova un dock attaccato all'avvio si tratta come appena arrivato: QEMU non sa
+        // inserire uno switch con dentro qualcosa.
+        let empty = !s.topo.as_slice().any(|g| g.parent == i) || cfg!(feature = "pcie-test");
+        let mut p = Port { idx: i, f, x, iommu, slot: Slot::new(x.slot_cap, false, 0), arriving: None, boot: !empty };
+        if empty {
+            forget(c, &mut s.topo, &p);
+            close(&p);
         }
-        let irq = route_irq(c, &f);
-        // Gli eventi vecchi si cancellano, poi si accendono quelli nuovi.
-        c.write16(f.bdf, x.at + SLOT_STA, status & sl::S_EVENTS);
-        let ctl = p.slot.enable(c.read16(f.bdf, x.at + SLOT_CTL));
-        slot_control(c, &p, ctl);
+        let (irq, acs) = arm(c, &mut p);
         log(format!(
             "[ok] hotplug: porta {} bus {}, eventi {}, ACS {}, {}; DMA esterno: {}\n",
             name(f.bdf),
@@ -359,6 +344,101 @@ pub fn init() {
     }
     #[cfg(feature = "pcie-test")]
     test::run();
+}
+
+/// Il bus dietro la porta non è dei driver di avvio, e non fa DMA.
+fn close(p: &Port) {
+    pci::set_external(p.f.secondary, p.f.subordinate);
+    if p.iommu {
+        iommu::deny_buses(p.f.secondary, p.f.subordinate);
+    }
+}
+
+/// ACS: la porta scarta richieste con un mittente falso (un dispositivo che finge di stare sul bus 0
+/// avrebbe il dominio di base) e non lascia parlare fra loro quelli sotto di lei.
+fn isolate(c: &mut Cfg, f: &Function) -> bool {
+    f.caps.acs.is_some_and(|at| {
+        let want = caps::acs::isolation(c.read16(f.bdf, at + 4));
+        c.write16(f.bdf, at + 6, want);
+        want & caps::acs::SOURCE_VALIDATION != 0
+    })
+}
+
+/// Accende gli eventi della porta. Ciò che c'è sotto si vedrà arrivare, se non era lì dall'avvio.
+fn arm(c: &mut Cfg, p: &mut Port) -> (Option<&'static str>, bool) {
+    let (d, at) = (p.f.bdf, p.x.at);
+    let status = c.read16(d, at + SLOT_STA);
+    let acs = isolate(c, &p.f);
+    p.slot = Slot::new(p.x.slot_cap, p.x.link.active.is_some(), if p.boot { status } else { 0 });
+    p.arriving = None;
+    let irq = route_irq(c, &p.f);
+    // Gli eventi vecchi si cancellano, poi si accendono quelli nuovi.
+    c.write16(d, at + SLOT_STA, status & sl::S_EVENTS);
+    let ctl = p.slot.enable(c.read16(d, at + SLOT_CTL));
+    slot_control(c, p, ctl);
+    (irq, acs)
+}
+
+/// Toglie numeri di bus e indirizzi a ciò che sta sotto la porta, come se arrivasse ora.
+fn forget(c: &mut Cfg, topo: &mut Topology<128>, p: &Port) {
+    let mut below = Vec::new();
+    topo.remove_below(p.idx, |f| below.push(*f));
+    // Dal fondo: tolti i bus di un ponte, sotto di lui non si arriva più.
+    below.sort_unstable_by_key(|f| core::cmp::Reverse(f.depth));
+    for f in below {
+        c.write16(f.bdf, reg::COMMAND, 0);
+        if f.is_bridge() {
+            c.write32(f.bdf, reg::BUSES, 0);
+        }
+    }
+}
+
+/// Prima di S3: ciò che è arrivato da fuori si lascia andare (i dischi scrivono ciò che hanno in
+/// sospeso), e si salvano i ponti. Al risveglio tutto si ritrova come appena inserito.
+pub fn sleep() {
+    let s = st();
+    if s.ports[0].is_none() {
+        return;
+    }
+    for i in 0..MAX_PORTS {
+        let Some(p) = s.ports[i].take() else { continue };
+        if !p.boot {
+            remove(s, &p, true);
+        }
+        s.ports[i] = Some(p);
+    }
+    s.kept = s.topo.as_slice().filter(|f| f.is_bridge()).map(|f| (f.bdf, [0; KEEP.len()])).collect();
+    for (d, k) in &mut s.kept {
+        *k = KEEP.map(|r| s.cfg.read32(*d, r));
+        k[KEEP.len() - 1] &= 0xFFFF; // solo Command
+    }
+}
+
+/// Dopo S3 (`slept`) o una sospensione rifiutata. Prima di ogni altro driver.
+pub fn wake(slept: bool) {
+    if slept {
+        iommu::wake();
+    }
+    let s = st();
+    if s.ports[0].is_none() {
+        return;
+    }
+    // Dall'alto verso il basso, nell'ordine dell'enumerazione.
+    for (d, k) in core::mem::take(&mut s.kept) {
+        for (r, v) in KEEP.into_iter().zip(k) {
+            s.cfg.write32(d, r, v);
+        }
+    }
+    for i in 0..MAX_PORTS {
+        let Some(mut p) = s.ports[i].take() else { continue };
+        let root = s.topo.ancestors(p.idx).last().map_or(p.f.bdf, |r| r.bdf);
+        p.iommu = root.bus == 0 && iommu::covers(root.dev, root.func);
+        if !p.boot {
+            close(&p);
+        }
+        arm(&mut s.cfg, &mut p);
+        s.ports[i] = Some(p);
+    }
 }
 
 /// Un passo degli slot: dopo un interrupt, o ogni 50 ms.
@@ -404,6 +484,7 @@ fn step(s: &mut State, p: &mut Port, now: u64) {
         }
         Some(Event::Removed) => {
             p.arriving = None;
+            p.boot = false;
             remove(s, p, false);
             log(format!("[hotplug] {}: slot vuoto\n", name(d)));
         }
@@ -418,7 +499,11 @@ fn step(s: &mut State, p: &mut Port, now: u64) {
         slot_control(&mut s.cfg, p, v);
     }
     if let Some(t0) = p.arriving {
-        if s.cfg.read16(Bdf::new(p.f.secondary, 0, 0), reg::VENDOR) != 0xFFFF {
+        let first = Bdf::new(p.f.secondary, 0, 0);
+        if s.cfg.read16(first, reg::VENDOR) != 0xFFFF {
+            if s.cfg.read8(first, reg::HEADER) & 0x7F == 1 && now < t0 + SWITCH_US {
+                return;
+            }
             p.arriving = None;
             add(s, p);
         } else if now > t0 + ARRIVE_US {
@@ -506,6 +591,13 @@ fn add(s: &mut State, p: &Port) {
     if s.topo.rescan_below(&mut s.cfg, p.idx) == 0 {
         return;
     }
+    // Uno switch (dock): bus e indirizzi per tutto ciò che ha dentro, poi si guarda di nuovo.
+    let dock = safe && s.topo.as_slice().any(|f| f.parent == p.idx && f.is_bridge());
+    if dock {
+        haiku_tbolt::pci::assign(&mut Tree(&mut s.cfg), d.rid());
+        s.topo.remove_below(p.idx, |_| {});
+        s.topo.rescan_below(&mut s.cfg, p.idx);
+    }
     // Finestra di memoria della porta, assegnata dal firmware.
     let (start, end) = bar::mem_window(s.cfg.read32(d, reg::MEM_WINDOW)).unwrap_or((0, 0));
     let mut w = bar::Window::new(start, end);
@@ -513,10 +605,17 @@ fn add(s: &mut State, p: &Port) {
         command(&mut s.cfg, d, reg::CMD_MEM, 0);
     }
     for i in 0..128u16 {
-        let Some(f) = s.topo.get(i).copied().filter(|f| f.parent == p.idx) else { continue };
+        let Some(f) = s.topo.get(i).copied().filter(|_| s.topo.ancestors(i).any(|a| a.bdf == d)) else { continue };
         describe(&f);
-        let bars = assign_bars(&mut s.cfg, &f, &mut w);
         let who = format!("{} {:04x}:{:04x}", name(f.bdf), f.vendor, f.device);
+        if dock && f.is_bridge() {
+            isolate(&mut s.cfg, &f);
+            if f.secondary == 0 {
+                log(format!("[avviso] hotplug: {} senza numeri di bus liberi, ciò che ha sotto resta spento\n", who));
+            }
+            continue;
+        }
+        let bars = if dock { placed(&mut s.cfg, &f) } else { assign_bars(&mut s.cfg, &f, &mut w) };
         let Some(k) = s.devs.iter().position(|x| x.is_none()) else {
             log(format!("[avviso] hotplug: {} non gestito, elenco pieno\n", who));
             continue;
@@ -524,8 +623,6 @@ fn add(s: &mut State, p: &Port) {
         let mut driver = None;
         if !(safe && dec.driver) {
             log(format!("[hotplug] aggiunto {}: BLOCCATO, senza IOMMU sicura niente DMA e niente driver\n", who));
-        } else if f.is_bridge() {
-            log(format!("[hotplug] aggiunto {}: ponte senza numeri di bus, da fare; resta senza DMA\n", who));
         } else if bars.is_none() {
             log(format!("[avviso] hotplug: {} senza spazio per le BAR, resta senza driver\n", who));
         } else {
@@ -536,37 +633,79 @@ fn add(s: &mut State, p: &Port) {
             });
         }
         let ready = driver.is_some();
-        s.devs[k] = Some(Dev { port: p.idx, f, driver, disk: None });
+        s.devs[k] = Some(Dev { port: p.idx, f, driver, hot: None, arena: None });
         if let (true, Some(bar)) = (ready, bars) {
             attach(s, k, bar);
         }
     }
 }
 
-/// Driver di classe per il dispositivo `k` appena ammesso. Oggi: NVMe.
+/// Configurazione vista da `haiku_tbolt::pci`.
+struct Tree<'a>(&'a mut Cfg);
+
+impl haiku_tbolt::pci::Cfg for Tree<'_> {
+    fn read(&mut self, bdf: u16, r: u8) -> u32 {
+        self.0.read32(Bdf::from_rid(bdf), r as u16)
+    }
+    fn write(&mut self, bdf: u16, r: u8, v: u32) {
+        self.0.write32(Bdf::from_rid(bdf), r as u16, v);
+    }
+}
+
+/// BAR 0 di un dispositivo già sistemato da `haiku_tbolt::pci`: indirizzo e lunghezza. Gli si toglie il
+/// bus master, che avrà con la finestra. `None` se la memoria non è bastata.
+fn placed(c: &mut Cfg, f: &Function) -> Option<(u64, u64)> {
+    let d = f.bdf;
+    let on = c.read16(d, reg::COMMAND) & reg::CMD_MEM != 0;
+    command(c, d, 0, reg::CMD_MEM | reg::CMD_MASTER);
+    let orig = c.read32(d, reg::BAR0);
+    c.write32(d, reg::BAR0, u32::MAX);
+    let probe = c.read32(d, reg::BAR0);
+    c.write32(d, reg::BAR0, orig);
+    // L'assegnazione mette le BAR a 64 bit sotto 4 GB: la parte alta è 0, la misura piena.
+    let size = bar::decode(0, orig, probe, (orig & 7 == 4).then_some(u32::MAX)).filter(|b| !b.io).map_or(0, |b| b.size);
+    if on {
+        command(c, d, reg::CMD_MEM | reg::CMD_INTX_OFF, 0);
+    }
+    on.then_some(((orig & !0xF) as u64, size))
+}
+
+/// Driver di classe per il dispositivo `k` appena ammesso: NVMe e USB (xHCI).
 fn attach(s: &mut State, k: usize, bar: (u64, u64)) {
     let Some(f) = s.devs[k].as_ref().map(|d| d.f) else { return };
-    if (f.class, f.sub, f.prog_if) != (1, 8, 2) {
-        return;
-    }
+    // Finestra, e quante delle sue pagine può prendere il driver.
+    let (order, pages) = match (f.class, f.sub, f.prog_if) {
+        (1, 8, 2) => (hotdisk::ORDER, hotdisk::HALF / 4096),
+        (0x0C, 3, 0x30) => (USB_ORDER, 1 << USB_ORDER),
+        _ => return,
+    };
     let (b, rid) = (f.bdf, f.bdf.rid());
-    let dev = crate::pci::Dev { bus: b.bus, dev: b.dev, func: b.func, vendor: f.vendor, class: f.class, sub: f.sub, prog_if: f.prog_if };
-    let r = grant(s, rid, hotdisk::ORDER, true)
-        .ok_or(haiku_blk::Error::Controller)
-        .and_then(|w| hotdisk::start(bar.0, bar.1, dev, w, format!("est{}", k)));
-    match r {
-        Ok(disk) => {
-            if let Some(d) = &mut s.devs[k] {
-                d.disk = Some(disk);
-            }
+    let r = grant(s, rid, order, true).ok_or(haiku_blk::Error::Controller).and_then(|w| {
+        let arena = Arc::new(Arena::new(w, pages));
+        if let Some(d) = &mut s.devs[k] {
+            d.arena = Some(arena.clone());
         }
+        let mem = Mem::Window(arena);
+        if f.class == 1 {
+            let dev = pci::Dev { bus: b.bus, dev: b.dev, func: b.func, vendor: f.vendor, class: f.class, sub: f.sub, prog_if: f.prog_if };
+            return hotdisk::start(bar.0, bar.1, dev, w, mem, format!("est{}", k)).map(Hot::Disk);
+        }
+        let hc = Some(bar.0).filter(|&a| crate::blkdev::mapped(a, bar.1)).and_then(|a| xhci::Hc::hot(a, bar.1, mem));
+        let id = usbhid::hot(hc.ok_or(haiku_blk::Error::Controller)?);
+        log(format!("[ok] USB esterno {}: controller avviato nella sua finestra\n", name(b)));
+        Ok(Hot::Usb(id))
+    });
+    let Some(d) = &mut s.devs[k] else { return };
+    match r {
+        Ok(h) => d.hot = Some(h),
         Err(e) => {
-            command(&mut s.cfg, b, 0, reg::CMD_MASTER);
-            revoke(s, rid);
-            if let Some(m) = s.devs[k].as_mut().and_then(|d| d.driver.as_mut()) {
+            if let Some(m) = &mut d.driver {
                 m.stop();
             }
-            log(format!("[errore] hotplug {}: il disco non parte ({:?}), finestra revocata\n", name(b), e));
+            let arena = d.arena.take();
+            command(&mut s.cfg, b, 0, reg::CMD_MASTER);
+            revoke(s, rid, arena);
+            log(format!("[errore] hotplug {}: il dispositivo non parte ({:?}), finestra revocata\n", name(b), e));
         }
     }
 }
@@ -589,21 +728,21 @@ fn remove(s: &mut State, p: &Port, asked: bool) {
         }
         let Some(mut x) = s.devs[i].take() else { continue };
         // Prima il driver, con i registri ancora leggibili: spegne il controller e libera i suoi buffer.
-        if let Some(d) = x.disk.take() {
-            d.eject(asked);
+        match x.hot.take() {
+            Some(Hot::Disk(d)) => d.eject(asked),
+            Some(Hot::Usb(id)) => usbhid::unplug(id),
+            None => {}
         }
         if let Some(m) = &mut x.driver {
             m.stop();
         }
         // Se il dispositivo c'è ancora, smette di fare DMA; se è già via, la scrittura cade nel vuoto.
         command(&mut s.cfg, x.f.bdf, 0, reg::CMD_MASTER | reg::CMD_MEM);
-        let n = revoke(s, x.f.bdf.rid());
+        let n = revoke(s, x.f.bdf.rid(), x.arena.take());
         log(format!("[hotplug] rimosso {}: driver fermo, finestre revocate {}\n", name(x.f.bdf), n));
     }
     s.topo.remove_below(p.idx, |_| {});
-    if p.iommu {
-        iommu::deny_buses(p.f.secondary, p.f.subordinate);
-    }
+    close(p);
     // Porta vuota: può di nuovo mandare i propri interrupt (sono scritture in memoria).
     command(&mut s.cfg, p.f.bdf, reg::CMD_MASTER, 0);
 }
@@ -625,17 +764,25 @@ fn grant(s: &mut State, rid: u16, order: usize, write: bool) -> Option<u64> {
     }
     if !iommu::grant(rid, pa, len, write) {
         // La mappa può essere a metà: si toglie tutto prima di liberare la pagina.
-        revoke(s, rid);
+        revoke(s, rid, None);
         return None;
     }
     command(&mut s.cfg, Bdf::from_rid(rid), reg::CMD_MASTER, 0);
     Some(pa)
 }
 
-/// Toglie tutte le finestre: prima l'IOMMU, poi pagine azzerate e liberate.
-fn revoke(s: &mut State, rid: u16) -> usize {
-    iommu::revoke(rid);
+/// Toglie tutte le finestre: prima l'IOMMU, poi pagine azzerate e liberate. Se l'IOMMU non conferma, o
+/// un driver tiene ancora un pezzo di `arena`, le pagine non si riusano più.
+fn revoke(s: &mut State, rid: u16, arena: Option<Arc<Arena>>) -> usize {
+    let (done, idle) = (iommu::revoke(rid), arena.is_none_or(|a| a.idle()));
+    if !done || !idle {
+        log(format!("[ERRORE] finestra di {:04x} ancora in uso ({}), le pagine non si riusano\n", rid, if done { "driver" } else { "IOMMU" }));
+    }
+    let safe = done && idle;
     s.grants.revoke(rid, |g| {
+        if !safe {
+            return;
+        }
         // SAFETY: pagine date da `grant`; il dispositivo non le vede più.
         unsafe { core::ptr::write_bytes(g.phys as *mut u8, 0, g.len as usize) };
         mem::free_pages(g.phys, (g.len / 4096).trailing_zeros() as usize);
@@ -728,7 +875,7 @@ mod test {
             result(r && is(data, 0x11), "finestra in sola lettura: scrittura rifiutata");
             log(format!("[misura] guasto registrato per la scrittura in sola lettura: {}\n", if faults(rid, data, true) { "si" } else { "no" }));
             // `out` torna libera: la si guarda ancora solo perché nessun altro alloca durante la prova.
-            let n = revoke(s, rid);
+            let n = revoke(s, rid, None);
             let r = dma(b, BUF, out, true);
             result(n == 2 && r && is(out, 0) && faults(rid, out, true), "dopo la revoca di nuovo rifiutato");
             // Una finestra resta aperta: la deve chiudere la rimozione.
@@ -790,6 +937,15 @@ mod test {
         Some(d)
     }
 
+    /// Dock: tastiera e chiavetta dietro il suo controller USB.
+    fn usb() {
+        result(usbhid::inputs() == 1, "dock: tastiera USB accesa");
+        let mut b = [0u8; 512];
+        let read = usbhid::disks().first().and_then(|d| usbhid::with_disk(d.0, |hc, m| m.read(hc, 0, &mut b)));
+        result(matches!(read, Some(Ok(_))) && &b[3..11] == b"HAIKUUSB", "dock: chiavetta USB letta");
+        result(iommu::take_fault().is_none(), "dock: nessun accesso USB fuori dalla finestra");
+    }
+
     /// Due giri di inserimento e rimozione comandati dallo script via QMP.
     pub fn run() {
         for round in 1..=2 {
@@ -799,6 +955,10 @@ mod test {
             };
             if round == 1 {
                 log(format!("[pcie-test] interrupt hotplug ricevuti: {}\n", PCIE_IRQS.load(Ordering::Relaxed)));
+            }
+            let dock = st().devs.iter().flatten().count() > 1;
+            if dock {
+                usb();
             }
             let kept = if (f.vendor, f.device) == EDU {
                 edu(st(), f);
@@ -816,6 +976,10 @@ mod test {
                 let r = d.borrow_mut().read(0, &mut alloc::vec![0u8; 4096]);
                 let quick = timer::now_us() - t0 < 100_000;
                 result(r.is_err() && quick && !crate::kfs::disks().iter().any(|e| e.external), "disco tolto: errore subito, niente più in Dischi");
+            }
+            if dock {
+                result(usbhid::disks().is_empty() && usbhid::inputs() == 0, "dock tolto: niente più USB");
+                break;
             }
         }
         puts("[pcie-test] fine\n");

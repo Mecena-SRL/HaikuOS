@@ -218,7 +218,7 @@ impl Call {
     }
 
     fn open(usb: &mut Radio, alts: &[Alt], who: host::Voice, air: Arc<Air>) -> Option<Call> {
-        let ((alt, size, time), mem) = (Call::pick(alts, who.wide)?, [Dma::new(1)?, Dma::new(0)?]);
+        let ((alt, size, time), mem) = (Call::pick(alts, who.wide)?, [usb.alloc(1)?, usb.alloc(0)?]);
         let ring = |k: usize| mem[0].phys + (k * RING * 16) as u64;
         let every = |v: u8| v.clamp(1, 16) as u32 - 1 + if usb.high() { 0 } else { 3 };
         let eps: [_; 2] = core::array::from_fn(|k| (alt.eps[k].0, 5 - 4 * k as u32, alt.eps[k].1 as u32, every(alt.eps[k].2), ring(k)));
@@ -586,7 +586,8 @@ pub fn is(vid: u16, dev_class: (u8, u8, u8), cfg: &[u8]) -> bool {
 impl BtUsb {
     fn open(host: usize, d: Dev, cfg: &[u8], (vid, pid): (u16, u16)) -> Result<BtUsb, &'static str> {
         // La classe l'ha già guardata chi l'ha trovato.
-        let parts = pipes(vid, USB_CLASS, cfg).and_then(|p| Some((p, Dma::new(2)?, Dma::new(2)?)));
+        let pool = crate::usbhid::pool(host).unwrap_or(crate::blkdev::Mem::System);
+        let parts = pipes(vid, USB_CLASS, cfg).and_then(|p| Some((p, pool.alloc(2)?, pool.alloc(2)?)));
         let Some((p, rings, bufs)) = parts else {
             crate::usbhid::hc(host, |hc| hc.disable(d));
             return Err("memoria");

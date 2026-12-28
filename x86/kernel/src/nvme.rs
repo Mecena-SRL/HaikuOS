@@ -200,7 +200,7 @@ impl Nvme {
             return Err(Error::Controller);
         }
         let mut to = (cap.timeout_ms as u64 * 1000).max(500_000);
-        if matches!(mem, Mem::Window(_)) {
+        if mem.external() {
             to = to.min(HOT_TO_US);
         }
         let aq = ADMIN_Q.min(cap.mqes.min(4096) as u16);

@@ -8,7 +8,7 @@ use alloc::collections::VecDeque;
 
 use haiku_usb::hub::Path;
 
-use crate::blkdev::{wait_until, window, Dma};
+use crate::blkdev::{wait_until, window, Dma, Mem};
 use crate::pci;
 
 // Memoria del controller (32 KB).
@@ -243,6 +243,8 @@ pub struct Hc {
     lanes: (u32, u32),
     cmd: Ring,
     pub ports: usize,
+    /// Memoria DMA per il controller e per i suoi dispositivi.
+    pub pool: Mem,
 }
 
 impl Hc {
@@ -295,11 +297,30 @@ impl Hc {
 
     /// Prende il controller a `base`: lo toglie al firmware, lo reimposta e lo avvia.
     pub fn init(base: u64) -> Option<Hc> {
+        Hc::init_in(base, 0, Mem::System)
+    }
+
+    /// Controller collegato da fuori, registri lunghi `len`: memoria DMA solo da `pool`, e gli
+    /// scostamenti che dichiara devono stare nei suoi registri.
+    pub fn hot(base: u64, len: u64, pool: Mem) -> Option<Hc> {
+        Hc::init_in(base, len as usize, pool)
+    }
+
+    fn init_in(base: u64, len: usize, pool: Mem) -> Option<Hc> {
         let b = base as usize;
         let cap = |o: usize| unsafe { read_volatile((b + o) as *const u32) };
         let (caplen, hcs1, hcs2, hcc1) = (cap(0) & 0xFF, cap(0x04), cap(0x08), cap(0x10));
-        legacy_handoff(b, hcc1);
-        let mem = Dma::new(3)?;
+        if pool.external() {
+            let (db, rt) = ((cap(0x14) & !3) as usize, (cap(0x18) & !0x1F) as usize);
+            let ports = caplen as usize + 0x400 + 0x10 * (hcs1 >> 24) as usize;
+            // Campanelli: 256 da 4 byte. Interrupter: 32 da 32 byte dopo i primi 0x20.
+            if hcs1 == u32::MAX || db.max(ports) + 0x400 > len || rt + 0x420 > len {
+                return None;
+            }
+        } else {
+            legacy_handoff(b, hcc1);
+        }
+        let mem = pool.alloc(3)?;
         let (rt, m) = (b + (cap(0x18) & !0x1F) as usize, mem.phys as usize);
         let mut u = Hc {
             base,
@@ -314,6 +335,7 @@ impl Hc {
             late: VecDeque::new(),
             lanes: (1, (hcs1 >> 8 & 0x7FF).min(32)),
             ports: (hcs1 >> 24) as usize,
+            pool,
         };
         // Ferma e reimposta il controller.
         u.opw(0, u.opr(0) & !1);
@@ -331,8 +353,8 @@ impl Hc {
             if n_scratch > 64 {
                 return None;
             }
-            let arr = Dma::new(0)?;
-            let pages = Dma::new(6)?;
+            let arr = u.pool.alloc(0)?;
+            let pages = u.pool.alloc(6)?;
             for i in 0..n_scratch {
                 unsafe { write_volatile((arr.phys as usize + 8 * i) as *mut u64, pages.phys + 4096 * i as u64) };
             }
@@ -388,7 +410,13 @@ impl Hc {
                     if e.kind() != EVT_COMMAND && e.ep() != 1 && self.late.len() < 64 {
                         self.late.push_back(e);
                     }
+                    // Un controller che non smette di mandare eventi non ci tiene qui.
+                    if crate::timer::now_us() > end {
+                        return None;
+                    }
                 }
+                // Staccato: non risponderà più.
+                None if self.pool.external() && self.opr(4) == u32::MAX => return None,
                 None if crate::timer::now_us() > end => return None,
                 None => core::hint::spin_loop(),
             }
@@ -482,7 +510,7 @@ impl Hc {
         wait_until(10_000, || false);
         let speed = path.speed;
         let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
-        let mem = Dma::new(2)?;
+        let mem = self.pool.alloc(2)?;
         let mut d = Dev { slot: e.slot(), port, path, hub: None, ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
         unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, d.mem.phys) };
         let mps0 = match speed {

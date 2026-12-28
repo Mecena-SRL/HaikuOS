@@ -17,11 +17,18 @@ pub struct Installer {
     left: bool,
     dirty: bool,
     cmd: Option<Cmd>,
+    /// Ultimo `kfs::changes` visto.
+    seen: u32,
+}
+
+/// Dischi su cui si può installare.
+fn choices() -> alloc::vec::Vec<haiku_disks::app::Disk> {
+    crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()
 }
 
 impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
-        Box::new(Installer { w: Wizard::new(crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
+        Box::new(Installer { w: Wizard::new(choices()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None, seen: crate::kfs::changes() })
     }
 
     fn act(&mut self, a: Act) {
@@ -79,6 +86,18 @@ impl Installer {
 
     /// Disegna ed esegue le richieste. Ritorna `true` quando si torna alla scrivania.
     pub fn frame(&mut self, f: &Fb) -> bool {
+        // Un disco collegato o staccato: elenco nuovo e si sceglie di nuovo. Durante l'installazione no.
+        let now = crate::kfs::changes();
+        if now != self.seen && !matches!(self.w.step, Step::Work(_) | Step::Done | Step::Failed(_)) {
+            self.seen = now;
+            self.w.disks = choices();
+            self.w.sel = None;
+            self.cmd = None;
+            if self.w.step != Step::Welcome {
+                self.w.step = Step::Disk;
+            }
+            self.dirty = true;
+        }
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),

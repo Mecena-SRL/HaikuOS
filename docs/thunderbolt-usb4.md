@@ -1,6 +1,6 @@
 # PCIe, Thunderbolt e USB4
 
-> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**. Il router Thunderbolt/USB4 (NHI) non ha ancora un driver. Nulla è stato provato su hardware reale.
+> Stato: enumerazione PCIe, hotplug nativo e blocco del DMA esterno **provati in QEMU**. Il router Thunderbolt/USB4 (NHI) ha un driver solo sui Mac del 2013, e solo all'accensione ([thunderbolt.md](thunderbolt.md)). Nulla è stato provato su hardware reale.
 > Legato a [hardware-vocabulary.md](hardware-vocabulary.md), [resource-microkernels.md](resource-microkernels.md), [memory-security.md](memory-security.md) e [firmware-sandbox.md](firmware-sandbox.md).
 
 ## 1. Idea
@@ -35,9 +35,11 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 |---|---|---|
 | Enumerazione di tutti i bus, capability classiche ed estese, collegamento fino a Gen 6, MSI/MSI-X, BAR, macchina a stati dello slot, politica DMA | crate `pcie/` | 25 test sull'host |
 | Tabelle ACPI: MCFG (ECAM), DMAR (Intel), IVRS (AMD) | `discovery/src/acpi.rs` | 6 test sull'host |
+| Dock (switch): numeri di bus e indirizzi per tutto ciò che contiene | `tbolt/src/pci.rs`, `pcie.rs` | `test-pcie.sh`, scenario d |
+| USB esterno: controller xHCI e ciò che ha attaccato | `xhci.rs` (`hot`), `usbhid.rs` (`hot`, `unplug`) | `test-pcie.sh`, scenario d |
 | Accesso ECAM, interrupt MSI-X delle porte, inserimento e rimozione, piano `haiku-mk` | `x86/kernel/src/pcie.rs` | `test-pcie.sh` |
 | SSD NVMe a caldo | `x86/kernel/src/hotdisk.rs`, `nvme.rs` (`hot`) | `test-pcie.sh`, scenario c |
-| Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` (feature `iommu`) | `test-pcie.sh`, scenario a |
+| Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` | `test-pcie.sh`, scenario a; `test-iommu.sh`; `test-iommu-s3.sh` |
 
 **Inserimento:** interrupt della porta → bus negato nell'IOMMU → enumerazione → BAR assegnate nella finestra della porta → microkernel nel piano.
 
@@ -47,9 +49,9 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 
 Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Collegato dall'esterno potrebbe copiare chiavi e password. Le regole:
 
-1. **Con IOMMU:** chi arriva a caldo parte senza alcun accesso. Il monolite concede finestre di pagine nuove e azzerate, con una quota di 4 MB per dispositivo.
+1. **Con IOMMU:** chi arriva a caldo parte senza alcun accesso. Il monolite concede finestre di pagine nuove e azzerate, con una quota di 4 MB per dispositivo. Alla fine, se un driver ne tiene ancora un pezzo, quelle pagine non si riusano.
 2. **Senza IOMMU: fail closed.** Bus master spento sul dispositivo e sulla porta, nessun driver, nessuna finestra.
-3. **IOMMU presente ma non sicura per quella porta:** come se mancasse. Il kernel accende solo la prima unità VT-d; se la DMAR assegna la porta a un'altra unità, la porta resta bloccata.
+3. **IOMMU presente ma non sicura per quella porta:** come se mancasse. Le unità VT-d si accendono tutte o nessuna; se la DMAR non dice quale copre la porta, la porta resta bloccata.
 4. **ACS** (se la porta lo ha): la porta scarta richieste con mittente falso. Senza ACS un dispositivo ostile potrebbe fingersi un dispositivo interno. Il log dice `ACS ASSENTE`.
 
 ### Misurato in QEMU 8.2.2 con il dispositivo `edu`
@@ -61,14 +63,32 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 - Senza IOMMU, il bus master spento **sul dispositivo** ferma il DMA.
 - Spegnerlo **solo sulla porta** non lo ferma in QEMU. La specifica PCIe lo prevede: **da verificare** su hardware reale. Fino ad allora, senza IOMMU un dispositivo che ignora il proprio bus master non è fermato con certezza.
 
+### Come si accende
+
+Dal menu di avvio, voce **«HaikuOS (protezione DMA, in prova)»**. Con la voce normale la IOMMU resta spenta e ogni dispositivo inserito resta bloccato.
+
+- **Interni:** passaggio diretto se tutte le unità lo sanno fare, altrimenti identità su tutta la RAM. Le zone del firmware (RMRR) sono comprese.
+- **Firmware:** se ha lasciato accese le sue protezioni (code, interrupt rimappati, zone protette), si spengono prima di passare alle nostre.
+- **Invalidazione:** a coda dove c'è, altrimenti con i registri. I PC recenti vogliono la coda.
+- **Sospensione S3:** i dispositivi esterni si lasciano andare prima; al risveglio la IOMMU riparte prima di ogni driver, poi si ritrovano come appena inseriti. Provato in QEMU con un disco interno; il ritorno di un esterno dopo S3 è **da verificare**.
+
+### Prova su un PC vero
+
+1. Crea la ISO con `x86/scripts/mkiso.sh` e scrivila su una chiavetta (`install-usb.sh`). Dalla chiavetta i dischi interni non si montano e non si scrivono.
+2. Nel BIOS accendi VT-d. Su un portatile cerca anche «Kernel DMA Protection».
+3. Scegli la voce «protezione DMA, in prova».
+4. Nel registro di avvio cerca `[ok] IOMMU: N unità VT-d accese`. Se c'è `[avviso] IOMMU: un'unità VT-d non parte`, il sistema va avanti senza protezione e gli esterni restano bloccati.
+5. Controlla schermo, tastiera, rete e audio: un problema che con la voce normale non c'è viene dalla IOMMU.
+6. Collega un SSD o un dock e guarda se compare in Dischi.
+
+Se qualcosa non va basta riavviare con la voce normale: la scelta non si salva.
+
 ### Limiti noti
 
-- La feature `iommu` è spenta nell'immagine normale. Lì ogni dispositivo esterno resta bloccato.
-- I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort` e il flag di opt-in della DMAR (il parser lo legge già, il kernel non lo usa).
+- I dispositivi **già collegati all'avvio** sono trattati come interni: bloccarli potrebbe spegnere il disco di sistema su PC che dichiarano hotplug anche per gli slot interni. È un buco reale. Si chiude leggendo la proprietà ACPI `ExternalFacingPort`.
 - Nessuna rimappatura degli interrupt: un dispositivo con bus master acceso può scrivere nell'area `0xFEEx_xxxx` e generare interrupt falsi. **Da fare.**
 - AMD-Vi: la tabella si legge, il driver manca. Su AMD gli esterni restano bloccati.
-- Dopo una sospensione S3 lo stato di IOMMU e porte non viene ripristinato: **da fare** prima di accendere la feature su un portatile.
-- Le zone RMRR del firmware si leggono ma non si mappano.
+- L'IOMMU non difende da una tastiera falsa: un dispositivo USB può sempre fingersi una tastiera e scrivere comandi.
 
 ## 4-bis. SSD NVMe esterni
 
@@ -86,7 +106,25 @@ Provato in QEMU: 576 KB scritti, svuotati e riletti, ritrovati nel file del disc
 
 Non provato: SSD veri, cavo staccato durante una scrittura, un disco davvero ostile, un disco esterno dentro il pool, l'uso da Dischi con il mouse.
 
-Limiti: durante una richiesta la scrivania aspetta il disco, come per i dischi interni. Serve la feature `iommu`: nell'immagine normale il disco resta bloccato.
+Limiti: durante una richiesta la scrivania aspetta il disco, come per i dischi interni.
+
+## 4-ter. Dock e USB esterni
+
+Un dock è uno **switch PCIe** con dentro altri dispositivi. Il kernel aspetta mezzo secondo che i collegamenti interni siano pronti (**da verificare**), assegna bus e indirizzi dentro lo spazio che il firmware ha riservato alla porta, poi tratta ogni dispositivo per conto suo: ognuno ha la propria finestra.
+
+- **Controller USB:** una finestra da 4 MB per lui e per tutto ciò che ha attaccato. Tastiere, mouse, hub, chiavette, stampanti, webcam, rete, Wi-Fi e Bluetooth usano i driver di sempre, con la memoria presa da lì. Provate: tastiera e chiavetta.
+- **Il controller non è creduto:** i registri che dichiara devono stare nella sua BAR, e gli eventi hanno un limite per giro.
+- **Staccato:** tutti i suoi dispositivi si fermano insieme. Se smette di rispondere non si aspetta ogni volta il tempo massimo.
+- I bus dietro le porte hotplug sono invisibili ai driver di avvio, che darebbero loro memoria di sistema.
+
+Provato in QEMU con uno switch che contiene un SSD, un controller USB, una tastiera e una chiavetta. QEMU non sa inserire a caldo uno switch pieno: il dock c'è dall'avvio e il kernel di prova gli toglie bus e indirizzi, come se arrivasse in quel momento. La rimozione è vera.
+
+Limiti:
+
+- **Audio USB** dietro un dock: spento. Gira da un interrupt e non si fermerebbe in tempo.
+- **Seconda fila:** un dispositivo PCIe aggiunto a un dock già collegato non viene visto. Quelli USB sì.
+- Se il firmware non ha riservato bus o memoria alla porta, il contenuto del dock resta spento e il log lo dice.
+- L'uscita video del dock passa da DisplayPort, non da PCIe: serve il driver NHI o quello del firmware.
 
 ## 5. Il router e l'NHI (da fare)
 
@@ -118,16 +156,15 @@ L'autorizzazione dice **chi** si collega. L'IOMMU limita **cosa può fare** dopo
 |---|---|
 | ECAM, bridge, capability | NHI, router, tunnel |
 | Hotplug nativo (`pcie-root-port`, `device_add`, `device_del`) | Rimozione a sorpresa staccando il cavo |
-| IOMMU VT-d, finestre, guasti | Più unità VT-d, coerenza delle cache, RMRR |
+| IOMMU VT-d, finestre, guasti, S3 | Più unità VT-d, coerenza delle cache, RMRR |
 | MSI-X della porta | Tempi del collegamento, banda, dock con switch |
 
-Comando: `x86/scripts/test-pcie.sh`. Su q35 lo script spegne l'hotplug ACPI, altrimenti QEMU non usa quello nativo.
+Comandi: `test-pcie.sh`, `test-iommu.sh`, `test-iommu-s3.sh`, `test-iso-iommu.sh` (con la ISO vera). Su q35 lo script spegne l'hotplug ACPI, altrimenti QEMU non usa quello nativo.
 
 ## 7. Prossimi passi, in ordine
 
-1. **Altri driver a caldo:** xHCI (dock e chiavette USB) e rete. Il modello è quello dell'NVMe: una finestra propria e copia.
-2. **Numeri di bus per gli switch inseriti.** Un dock è uno switch: oggi viene riconosciuto e resta bloccato. Serve anche per le catene.
-3. **IOMMU completa:** tutte le unità VT-d, rimappatura degli interrupt, dominio stretto per i dispositivi interni. Poi la feature può essere accesa di default.
-4. **`ExternalFacingPort`** da ACPI, per i dispositivi presenti all'avvio.
-5. **Driver NHI** su un PC reale: scoperta dei router, richiesta all'utente, tunnel PCIe.
-6. **AMD-Vi**, poi SMMU su ARM64.
+1. **Prova su PC veri** della voce «protezione DMA» (§4). Se regge, diventa quella normale.
+2. **Rimappatura degli interrupt** e `ExternalFacingPort`: chiudono i due buchi noti.
+3. **Seconda fila** di dispositivi dietro un dock, audio USB e rete PCIe a caldo.
+4. **Driver NHI** sui PC con USB4: scoperta dei router, richiesta all'utente, tunnel PCIe a macchina accesa.
+5. **AMD-Vi**, poi SMMU su ARM64.

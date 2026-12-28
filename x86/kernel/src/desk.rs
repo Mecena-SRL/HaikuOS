@@ -297,6 +297,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::pcie::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
             crate::usbnet::test();
@@ -1117,6 +1118,7 @@ fn install(f: &Fb, dec: &mut Ps2) {
     console::puts("[ok] installazione aperta\n");
     let mut left = false;
     loop {
+        crate::pcie::poll();
         pump(dec, &mut left, &mut |i| app.input(i));
         if app.frame(f) {
             console::puts("[ok] installazione chiusa\n");

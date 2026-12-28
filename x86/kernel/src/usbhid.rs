@@ -8,7 +8,7 @@
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use haiku_usb::hub::Hub;
 
@@ -51,6 +51,8 @@ fn place(slot: u8, port: usize) -> usize {
 }
 
 struct Host {
+    /// Come lo chiamano i dispositivi che hanno un driver altrove: non cambia se un altro se ne va.
+    id: usize,
     // `hc` per primo: si ferma il controller prima di liberare la memoria dei dispositivi.
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
@@ -181,7 +183,8 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Host { id: NEXT.fetch_add(1, Relaxed), hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -327,12 +330,17 @@ impl State {
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
-                self.radios.push((h, d, c, id));
+                self.radios.push((host.id, d, c, id));
+            }
+            Some(Found::Sound(d, _)) if host.hc.pool.external() => {
+                // Il suono gira da un interrupt: non si ferma in tempo se il dock viene staccato.
+                crate::kprintln!("[usb] audio dietro un dock: da fare, resta spento");
+                host.hc.disable(d);
             }
             Some(Found::Sound(d, c)) => {
                 let here = Arc::new(AtomicBool::new(true));
                 host.sounds.push((p, here.clone()));
-                self.sounds.push((h, d, c, here));
+                self.sounds.push((host.id, d, c, here));
             }
             None => {}
         }
@@ -556,6 +564,47 @@ pub fn init() -> usize {
     n
 }
 
+/// Controller arrivato a sistema acceso: avvia ciò che ha attaccato (gli hub li guarda `poll`).
+/// Torna il suo nome, per [`unplug`].
+pub fn hot(hc: Hc) -> usize {
+    // SAFETY: solo il core 0 legge l'ingresso.
+    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    let ports = hc.ports;
+    let host = Host::new(hc);
+    let id = host.id;
+    s.hosts.push(host);
+    let h = s.hosts.len() - 1;
+    for p in 1..=ports {
+        if s.hosts[h].hc.port(p).0 {
+            s.plug(h, p);
+        }
+    }
+    id
+}
+
+/// Il controller `id` se ne va: si fermano i suoi dispositivi, poi lui.
+pub fn unplug(id: usize) {
+    let Some(s) = state() else { return };
+    s.radios.retain(|r| r.0 != id);
+    let Some(h) = s.hosts.iter().position(|h| h.id == id) else { return };
+    while let Some(p) = s.hosts[h].seen.first().copied() {
+        s.hosts[h].drop_at(p);
+    }
+    s.hosts.remove(h);
+    s.keyboard([0; 8], false);
+}
+
+/// Tastiere e mouse accesi (prove).
+#[cfg(feature = "pcie-test")]
+pub fn inputs() -> usize {
+    state().map_or(0, |s| s.hosts.iter().flat_map(|h| &h.devs).map(|d| d.1.len()).sum())
+}
+
+/// Memoria DMA per i dispositivi del controller `i`.
+pub fn pool(i: usize) -> Option<crate::blkdev::Mem> {
+    hc(i, |h| h.pool.clone())
+}
+
 /// Dà al motore audio le schede trovate: dopo il timer, che lo fa girare. Vero se ce n'era.
 pub fn sounds() -> bool {
     let new = state().map(|s| core::mem::take(&mut s.sounds)).unwrap_or_default();
@@ -610,7 +659,7 @@ pub fn wake() {
 
 /// Il controller numero `i`, per chi ha un dispositivo suo sopra (audio).
 pub fn hc<R>(i: usize, f: impl FnOnce(&mut Hc) -> R) -> Option<R> {
-    state()?.hosts.get_mut(i).map(|h| f(&mut h.hc))
+    state()?.hosts.iter_mut().find(|h| h.id == i).map(|h| f(&mut h.hc))
 }
 
 /// Rapporto boot da un altro driver (tastiera e trackpad del T2, `bce.rs`). Crea lo stato se
@@ -652,7 +701,9 @@ pub fn byte() -> Option<(u8, bool)> {
 
 fn poll(s: &mut State) {
     for h in 0..s.hosts.len() {
-        while let Some(e) = s.hosts[h].hc.event() {
+        // Un numero massimo per giro: il resto al prossimo, anche se il controller non smette mai.
+        for _ in 0..4096 {
+            let Some(e) = s.hosts[h].hc.event() else { break };
             let host = &mut s.hosts[h];
             if e.kind() == EVT_PORT {
                 // Si guarda quando il contatto ha smesso di ballare.

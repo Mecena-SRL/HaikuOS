@@ -73,20 +73,31 @@ pub struct Dma {
     from: Option<Arc<Arena>>,
 }
 
-/// Prime 64 pagine di una finestra DMA già concessa, date a pezzi ai driver dei dispositivi esterni.
-/// Le pagine sono di chi ha concesso la finestra: qui si segna solo quali sono in uso.
+/// Pagine di una finestra DMA già concessa, date a pezzi ai driver dei dispositivi esterni. Sono di
+/// chi ha concesso la finestra: qui si segna solo quali sono in uso.
 pub struct Arena {
     base: u64,
-    used: AtomicU64,
+    pages: usize,
+    used: [AtomicU64; 16],
 }
 
 impl Arena {
-    /// `base`: almeno 64 pagine contigue concesse al dispositivo, vive finché vive l'arena.
-    pub fn new(base: u64) -> Arena {
-        Arena { base, used: AtomicU64::new(0) }
+    /// `base`: `pages` pagine contigue (al massimo 1024) concesse al dispositivo.
+    pub fn new(base: u64, pages: usize) -> Arena {
+        Arena { base, pages: pages.min(1024), used: [const { AtomicU64::new(0) }; 16] }
     }
-    fn mask(at: usize, order: usize) -> u64 {
-        (u64::MAX >> (64 - (1usize << order))) << at
+    fn taken(&self, p: usize) -> bool {
+        self.used[p / 64].load(Ordering::Relaxed) & 1 << (p % 64) != 0
+    }
+    fn mark(&self, at: usize, n: usize, on: bool) {
+        for p in at..at + n {
+            let (w, b) = (&self.used[p / 64], 1 << (p % 64));
+            if on { w.fetch_or(b, Ordering::Relaxed) } else { w.fetch_and(!b, Ordering::Relaxed) };
+        }
+    }
+    /// Nessun driver ne tiene un pezzo: le pagine si possono riusare.
+    pub fn idle(&self) -> bool {
+        self.used.iter().all(|w| w.load(Ordering::Relaxed) == 0)
     }
 }
 
@@ -100,15 +111,16 @@ pub enum Mem {
 impl Mem {
     pub fn alloc(&self, order: usize) -> Option<Dma> {
         let Mem::Window(a) = self else { return Dma::new(order) };
-        if order > 6 {
-            return None;
-        }
-        let used = a.used.load(Ordering::Relaxed);
-        let at = (0..64).step_by(1 << order).find(|&i| used & Arena::mask(i, order) == 0)?;
-        a.used.store(used | Arena::mask(at, order), Ordering::Relaxed);
+        let n = 1usize << order;
+        let at = (0..a.pages).step_by(n).find(|&i| i + n <= a.pages && (i..i + n).all(|p| !a.taken(p)))?;
+        a.mark(at, n, true);
         let mut d = Dma { phys: a.base + at as u64 * 4096, order, from: Some(a.clone()) };
         d.bytes().fill(0);
         Some(d)
+    }
+    /// Memoria di un dispositivo collegato da fuori: non gli si crede.
+    pub fn external(&self) -> bool {
+        matches!(self, Mem::Window(_))
     }
 }
 
@@ -130,10 +142,7 @@ impl Dma {
 impl Drop for Dma {
     fn drop(&mut self) {
         match &self.from {
-            Some(a) => {
-                let at = ((self.phys - a.base) / 4096) as usize;
-                a.used.fetch_and(!Arena::mask(at, self.order), Ordering::Relaxed);
-            }
+            Some(a) => a.mark(((self.phys - a.base) / 4096) as usize, 1 << self.order, false),
             None => mem::free_pages(self.phys, self.order),
         }
     }

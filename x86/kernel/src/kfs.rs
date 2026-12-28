@@ -2061,6 +2061,7 @@ pub fn attach(name: &str, dev: Box<dyn haiku_blk::Block>) -> bool {
         None => s.disks.push(e),
     }
     CHANGES.fetch_add(1, Ordering::Relaxed);
+    haiku_desk::apps::dischi::CAMBI.fetch_add(1, Ordering::Relaxed);
     true
 }
 
@@ -2083,6 +2084,7 @@ pub fn detach(name: &str, asked: bool) {
         s.disks.truncate(n);
     }
     CHANGES.fetch_add(1, Ordering::Relaxed);
+    haiku_desk::apps::dischi::CAMBI.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Dischi del pool usciti a sistema acceso, o mancanti dall'avvio: registro e avviso, una volta.

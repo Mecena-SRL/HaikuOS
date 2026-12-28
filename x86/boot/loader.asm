@@ -83,6 +83,7 @@ _start:
     mov dword [0x680], 0                           ; niente archivio d'installazione
     mov dword [0x0A00], 0                          ; niente mappa della memoria finché non trovata
     mov dword [0x690], 0                           ; driver delle schede grafiche accesi
+    mov dword [0x694], 0                           ; protezione DMA (IOMMU) spenta
     mov dword [0x6A0], 0                           ; niente microcodice
 .tag:
     cmp esi, edi
@@ -147,6 +148,11 @@ _start:
 .not_mod:
     cmp eax, 1                                     ; riga di comando "base": grafica di base (drivers.rs)
     jne .not_cmd
+    cmp dword [esi + 8], 'iomm'                    ; "iommu": protezione DMA (iommu.rs)
+    jne .cmd_base
+    mov dword [0x694], 'IOMU'
+    jmp .next
+.cmd_base:
     cmp dword [esi + 8], 'base'
     jne .next
     mov dword [0x690], 'BASE'

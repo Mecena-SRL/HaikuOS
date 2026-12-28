@@ -165,6 +165,7 @@ pub fn call(nr: u64, a: u64, b: u64) -> u64 {
         // Niente da fare: il lavoro periodico del kernel, poi CPU ferma fino al prossimo tick.
         0x104 => {
             crate::nic::poll_all();
+            crate::pcie::poll();
             crate::cpumk::organize();
             crate::unimem::idle();
             // SAFETY: il timer è attivo; l'interrupt in ring 0 torna qui.

@@ -8,18 +8,17 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::sync::Arc;
 use core::cell::RefCell;
 
 use haiku_blk::health::Health;
 use haiku_blk::{Block, Error, Info, Tuning};
 
-use crate::blkdev::{self, Arena, Mem, Mmio};
+use crate::blkdev::{self, Mem, Mmio};
 use crate::{kfs, nvme, pci};
 
 /// Finestra concessa: 1 MB (2^8 pagine). La prima metà va al driver, la seconda ai dati.
 pub const ORDER: usize = 8;
-const HALF: usize = (4096 << ORDER) / 2;
+pub const HALF: usize = (4096 << ORDER) / 2;
 /// Settori massimi credibili (2^48 da 512 byte = 128 PB): oltre, il disco mente.
 const MAX_SECTORS: u64 = 1 << 48;
 
@@ -100,13 +99,13 @@ pub struct Disk {
     name: String,
 }
 
-/// Avvia il controller `d` (registri a `bar`, lunghi `len`) nella finestra `window` già concessa, e
+/// Avvia il controller `d` (registri a `bar`, lunghi `len`) con la memoria `mem`, prima metà della
+/// finestra `window` già concessa, e
 /// consegna il disco al sistema con il nome `name`. Non scrive nulla sul disco.
-pub fn start(bar: u64, len: u64, d: pci::Dev, window: u64, name: String) -> Result<Disk, Error> {
+pub fn start(bar: u64, len: u64, d: pci::Dev, window: u64, mem: Mem, name: String) -> Result<Disk, Error> {
     if len < 0x1000 || !blkdev::mapped(bar, len) {
         return Err(Error::Controller);
     }
-    let mem = Mem::Window(Arc::new(Arena::new(window)));
     let nv = nvme::Nvme::hot(Mmio(bar as usize), len, d, mem)?;
     let info = *nv.info();
     if info.sectors > MAX_SECTORS || info.sector_size as usize > HALF {

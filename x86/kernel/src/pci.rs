@@ -4,6 +4,7 @@ use haiku_profile::hw::pci as pcid;
 
 use crate::console;
 use crate::io::{inl, outl};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const ADDR: u16 = 0xCF8;
 const DATA: u16 = 0xCFC;
@@ -70,11 +71,29 @@ pub fn scan(mut f: impl FnMut(Dev)) {
     scan_bus(0, &mut seen, &mut f);
 }
 
+/// Bus dietro le porte hotplug (`pcie.rs`): ciò che arriva lì non è dei driver di avvio, che gli
+/// darebbero memoria di sistema. Chi cerca le sue schede non li vede.
+static EXTERNAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+pub fn set_external(first: u8, last: u8) {
+    for b in first..=last {
+        EXTERNAL[b as usize / 64].fetch_or(1 << (b % 64), Ordering::Relaxed);
+    }
+}
+
+fn external(bus: u8) -> bool {
+    // Nella prova il dock è già attaccato all'avvio: i driver di avvio non devono prenderlo.
+    EXTERNAL[bus as usize / 64].load(Ordering::Relaxed) & 1 << (bus % 64) != 0 || cfg!(feature = "pcie-test") && bus > 0
+}
+
 fn scan_bus(bus: u8, seen: &mut [u64; 4], f: &mut impl FnMut(Dev)) {
     if seen[bus as usize / 64] & 1 << (bus % 64) != 0 {
         return;
     }
     seen[bus as usize / 64] |= 1 << (bus % 64);
+    if external(bus) {
+        return;
+    }
     for dev in 0..32u8 {
         if read(bus, dev, 0, 0) & 0xFFFF == 0xFFFF {
             continue;

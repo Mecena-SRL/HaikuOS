@@ -82,7 +82,7 @@ impl Cam {
         }
         let Some(a) = negozia(hc, &mut self.d, self.info.vs, &haiku_uvc::proposta(&m, m.intervallo(fps))) else { return false };
         let Some(alt) = self.info.alt_per(a.max_payload) else { return false };
-        let Some(bufs) = Dma::new(8) else { return false };
+        let Some(bufs) = hc.pool.alloc(8) else { return false };
         let ring = Ring::new(self.d.at(EP_RING[0]));
         let hs = self.d.high();
         let (kind, int) = if alt.iso { (5, crate::xhci::interval(hs, alt.intervallo)) } else { (6, 0) };

@@ -60,11 +60,16 @@ pub fn dci(addr: u8) -> u32 {
 }
 
 impl Radio {
+    /// Memoria DMA del suo controller.
+    pub fn alloc(&self, order: usize) -> Option<Dma> {
+        crate::usbhid::pool(self.host)?.alloc(order)
+    }
+
     /// Configura il dispositivo `d` del controller `host`. Se non va lo spegne.
     pub fn open(host: usize, mut d: Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> Result<Radio, &'static str> {
         crate::usbhid::hc(host, |hc| {
             let r = (|| {
-                let ev = Dma::new(0).ok_or("memoria")?;
+                let ev = hc.pool.alloc(0).ok_or("memoria")?;
                 if !hc.configure(&mut d, config, eps) {
                     return Err("configurazione USB rifiutata");
                 }
