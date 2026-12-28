@@ -31,7 +31,7 @@ Il monolite tiene i permessi: `grant` dice quali schede può usare chi calcola. 
 
 ## 3. Il processore
 
-È una scheda come le altre (`hgpu/src/soft.rs`), coi programmi compilati in istruzioni vettoriali (`hgpu/src/jit.rs`) e divisi tra i core liberi (`x86/kernel/src/simd.rs`). Lavora in RAM, senza copie, e parte in pochi microsecondi: prende i lavori piccoli e aiuta in quelli grandi. Senza GPU riconosciute fa tutto lui.
+È una scheda come le altre (`hgpu/src/soft.rs`), coi programmi compilati in istruzioni vettoriali (`hgpu/src/jit.rs`) e divisi tra i core liberi (`jit::Prog`). Lavora in RAM, senza copie, e parte in pochi microsecondi: prende i lavori piccoli e aiuta in quelli grandi. Senza GPU riconosciute fa tutto lui.
 
 Oggi lavora dentro l'invio, quindi riceve i lotti per ultimo, quando le altre schede sono già partite.
 
