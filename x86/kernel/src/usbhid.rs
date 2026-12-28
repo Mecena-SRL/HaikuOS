@@ -115,6 +115,19 @@ pub fn repeat(ritardo_ms: u32, al_secondo: u32) {
     EVERY.store(1_000_000 / al_secondo.max(1), Relaxed);
 }
 
+/// C'è un trackpad che conta le dita?
+pub fn trackpad() -> bool {
+    state().is_some_and(|s| s.hosts.iter().any(|h| h.devs.iter().any(|d| d.1.iter().any(|e| e.pad.is_some()))))
+}
+
+/// Le scelte delle Impostazioni › Trackpad.
+pub fn scelte(c: haiku_usb::trackpad::Scelte) {
+    let pads = state().into_iter().flat_map(|s| s.hosts.iter_mut()).flat_map(|h| h.devs.iter_mut()).flat_map(|d| d.1.iter_mut());
+    for p in pads.filter_map(|e| e.pad.as_mut()) {
+        p.scelte = c;
+    }
+}
+
 fn state() -> Option<&'static mut State> {
     // SAFETY: solo il core 0 legge l'ingresso (scrivania e shell).
     unsafe { (*core::ptr::addr_of_mut!(STATE)).as_mut() }
