@@ -427,7 +427,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
 | **LibreCAD 2.2.0 (rc4)** (dal suo `.dmg`: finestre, Qt 5): si installa, disegna, salva e riapre un disegno | funziona | funziona (riaprire: solo sul banco) |
 | **GrandPerspective 3.4.2** (dal suo `.dmg`: app scritta per il Mac, in italiano): sceglie una cartella e ne disegna le grandezze | funziona; anche Zoom, informazioni e Preferenze | funziona (Preferenze: solo sul banco) |
-| **GrandPerspective 3.8.3**, più recente | funziona | KGP |
+| **GrandPerspective 3.8.3**, più recente | funziona | funziona |
 | **XLD 20261212** (dal suo `.dmg`: app vera degli audiofili): da WAV a FLAC e AIFF (campioni identici), MP3, Ogg Vorbis; AAC e ALAC no (li fa CoreAudio) | funziona | funziona (WAV in FLAC) |
 | **qBittorrent 4.6.3** (dal suo `.dmg`, 42 MB: Qt 6.4), in italiano: finestra, menu, Preferenze; scaricare un torrent non provato | funziona | funziona |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
