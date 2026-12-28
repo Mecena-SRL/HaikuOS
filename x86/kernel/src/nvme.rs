@@ -239,17 +239,29 @@ impl Nvme {
             trim: ctrl.dsm,
             trim_zeroes: ctrl.dsm && ns.dealloc_zeroes,
         };
-        d.tuning = d.info.clamp(Tuning::BASE);
+        d.tuning = d.info.clamp(Tuning::USUAL);
         Ok(d)
     }
 
     fn transfer(&mut self, write: bool, lba: u64, ptr: *const u8, len: usize) -> Result<(), Error> {
         let n = self.info.check(lba, len)?;
         let base = blkdev::phys_of(ptr, len, 4)?;
-        let (ss, t) = (self.info.sector_size, self.tuning);
+        let ss = self.info.sector_size;
         guarded(self, |d| {
+            let t = d.tuning; // dopo un azzeramento è quella prudente
             let mut e = Io { d, base, watch: Watch::new() };
             pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        })
+    }
+
+    fn transfer_many(&mut self, write: bool, n: usize, buf: &[u8]) -> Result<(), Error> {
+        let len = haiku_blk::batch::check(&self.info, buf, n)?;
+        let base = blkdev::phys_of(buf.as_ptr(), len, 4)?;
+        let ss = self.info.sector_size;
+        guarded(self, |d| {
+            let t = d.tuning; // dopo un azzeramento è quella prudente
+            let mut e = Io { d, base, watch: Watch::new() };
+            pump::run_many(&mut e, write, (0..n).filter_map(|i| haiku_blk::batch::seg(buf, n, i)), ss, t, u32::MAX).map(|_| ())
         })
     }
 }
@@ -270,6 +282,7 @@ impl Recover for Nvme {
             self.slept = blkdev::sleeps();
         } else {
             blkdev::warn("nvme: il disco non risponde, azzero il controller");
+            self.tuning = self.info.clamp(Tuning::BASE);
         }
         self.enable().and_then(|_| self.create_io()).is_ok()
     }
@@ -374,6 +387,12 @@ impl Block for Nvme {
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         self.transfer(true, lba, buf.as_ptr(), buf.len())
+    }
+    fn read_many(&mut self, n: usize, buf: &mut [u8]) -> Result<(), Error> {
+        self.transfer_many(false, n, buf)
+    }
+    fn write_many(&mut self, n: usize, buf: &[u8]) -> Result<(), Error> {
+        self.transfer_many(true, n, buf)
     }
     fn flush(&mut self) -> Result<(), Error> {
         if !self.vwc {

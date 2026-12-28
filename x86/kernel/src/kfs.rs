@@ -212,6 +212,24 @@ impl BlkDisk {
     }
 }
 
+impl BlkDisk {
+    /// Quante richieste di queste lunghezze stanno in un gruppo: uno se il disco non ha una coda.
+    fn group(&self, len: impl Iterator<Item = usize>) -> usize {
+        if self.dev.borrow().tuning().depth < 2 {
+            return 1;
+        }
+        let mut left = if crate::mem::big_heap() { 4 << 20 } else { 128 << 10 };
+        len.take_while(|&l| core::mem::replace(&mut left, left.saturating_sub(l)) >= l).count().max(1)
+    }
+
+    /// La tabella dei tratti in coda ai dati (`haiku_blk::batch`).
+    fn entries(&self, b: &mut Vec<u8>, r: impl Iterator<Item = (u64, usize)>) {
+        for (lba, len) in r {
+            b.extend_from_slice(&haiku_blk::batch::entry(lba * self.per_block, (len / BS) as u64 * self.per_block));
+        }
+    }
+}
+
 impl BlockDevice for BlkDisk {
     fn blocks(&self) -> u64 {
         self.blocks
@@ -221,6 +239,52 @@ impl BlockDevice for BlkDisk {
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
         self.dev.borrow_mut().write(lba * self.per_block, buf).map_err(|_| DevError)
+    }
+    fn read_many(&mut self, r: &mut [(u64, Vec<u8>)]) -> Vec<bool> {
+        let mut ok = Vec::with_capacity(r.len());
+        while ok.len() < r.len() {
+            let (from, n) = (ok.len(), self.group(r[ok.len()..].iter().map(|r| r.1.len())));
+            let part = &mut r[from..from + n];
+            if n > 1 {
+                let mut b = alloc::vec![0u8; part.iter().map(|r| r.1.len()).sum()];
+                self.entries(&mut b, part.iter().map(|r| (r.0, r.1.len())));
+                if self.dev.borrow_mut().read_many(n, &mut b).is_ok() {
+                    let mut b = &b[..];
+                    for (_, d) in part {
+                        let (x, y) = b.split_at(d.len());
+                        d.copy_from_slice(x);
+                        b = y;
+                    }
+                    ok.resize(from + n, true);
+                    continue;
+                }
+            }
+            // Da soli: si vede quali non riescono.
+            for (lba, d) in part {
+                ok.push(self.read(*lba, d).is_ok());
+            }
+        }
+        ok
+    }
+    fn write_many(&mut self, w: &[(u64, &[u8])]) -> Vec<bool> {
+        let mut ok = Vec::with_capacity(w.len());
+        while ok.len() < w.len() {
+            let from = ok.len();
+            let part = &w[from..from + self.group(w[from..].iter().map(|w| w.1.len()))];
+            if part.len() > 1 {
+                let mut b = Vec::with_capacity(part.iter().map(|w| w.1.len() + haiku_blk::batch::ENTRY).sum());
+                part.iter().for_each(|w| b.extend_from_slice(w.1));
+                self.entries(&mut b, part.iter().map(|w| (w.0, w.1.len())));
+                if self.dev.borrow_mut().write_many(part.len(), &b).is_ok() {
+                    ok.resize(from + part.len(), true);
+                    continue;
+                }
+            }
+            for (lba, d) in part {
+                ok.push(self.write(*lba, d).is_ok());
+            }
+        }
+        ok
     }
     fn flush(&mut self) -> Result<(), DevError> {
         self.dev.borrow_mut().flush().map_err(|_| DevError)
@@ -460,6 +524,7 @@ pub fn boot() {
                 p.set_cache(24 << 20, 24 << 20);
             } else {
                 p.set_cache(0, 256 << 10);
+                p.set_pile(128 << 10);
             }
             let s = st();
             s.work = p.progress().map(|g| match g.leaving {

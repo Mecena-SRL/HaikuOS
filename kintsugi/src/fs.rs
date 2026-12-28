@@ -1083,6 +1083,11 @@ impl Pool {
         self.io.zstd = on;
     }
 
+    /// Quante scritture raccogliere, in byte, prima di mandarle insieme ai dischi (4 MB di serie, 0: nessuna).
+    pub fn set_pile(&mut self, bytes: usize) {
+        self.io.pile_max = bytes;
+    }
+
     /// Salvataggi nel registro (acceso di serie). Chi ospita il pool lo spegne se può avviarsi una copia del
     /// sistema che non lo conosce: monterebbe il pool senza gli ultimi salvataggi. Spento, `save` è `sync`.
     pub fn set_log(&mut self, on: bool) -> Result<(), Error> {
@@ -1344,7 +1349,15 @@ impl Pool {
         for p in core::mem::take(&mut self.meta.drops) {
             self.io.free(&p);
         }
-        crate::btree::commit_all(&mut self.io, &mut [&mut self.meta], &mut [0], &*self.exec)?;
+        // Un blocco spostato da `Io::rescue` si ritrova grazie a questo albero, che quindi non può contenerne: con
+        // più dischi ogni nodo si scrive subito, e chi non riesce sceglie un altro disco.
+        let pile = self.io.pile_max;
+        if self.io.devs.iter().filter(|s| s.active()).count() > 1 {
+            self.io.pile_max = 0;
+        }
+        let r = crate::btree::commit_all(&mut self.io, &mut [&mut self.meta], &mut [0], &*self.exec);
+        self.io.pile_max = pile;
+        r?;
         let root = self.meta.root_ptr().ok_or(Error::Corrupt)?;
         self.io.commit(&root)?;
         Ok(())
@@ -1568,7 +1581,7 @@ impl Pool {
             h.dirty_bytes += b.len();
             h.dirty.insert((ino, rec), b);
         }
-        res
+        res.and(self.io.settle())
     }
 
     /// Scrive gli alberi di questi volumi, tutti insieme, quando i loro record sono già al loro posto.

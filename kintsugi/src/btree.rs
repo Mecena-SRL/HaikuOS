@@ -459,7 +459,7 @@ pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec:
             }
         }
     }
-    Ok(())
+    io.settle()
 }
 
 impl Tree {

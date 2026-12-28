@@ -290,6 +290,8 @@ const FL: u8 = 3;
 const DISC: u8 = 4;
 const SET: u8 = 5;
 const HEALTH: u8 = 6;
+const RDN: u8 = 7;
+const WRN: u8 = 8;
 
 fn e2u(e: Error) -> u32 {
     match e {
@@ -323,6 +325,7 @@ impl haiku_mk::chan::Device for BlkDev {
         let d = &mut self.0;
         match code {
             RD => d.read(arg, buf),
+            RDN => d.read_many(arg as usize, buf),
             FL => d.flush(),
             DISC => d.discard(arg, u64::from_le_bytes(buf[..8].try_into().unwrap())),
             SET => {
@@ -346,10 +349,13 @@ impl haiku_mk::chan::Device for BlkDev {
         .map_err(e2u)
     }
     fn call_ro(&mut self, code: u8, arg: u64, buf: &[u8]) -> Result<usize, u32> {
-        if code != WR {
-            return Err(e2u(Error::Controller));
+        match code {
+            WR => self.0.write(arg, buf),
+            WRN => self.0.write_many(arg as usize, buf),
+            _ => Err(Error::Controller),
         }
-        self.0.write(arg, buf).map(|_| 0).map_err(e2u)
+        .map(|_| 0)
+        .map_err(e2u)
     }
 }
 
@@ -378,6 +384,12 @@ impl Block for MkBlock {
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         self.ch.call_ro(WR, lba, buf).map(|_| ()).map_err(u2e)
+    }
+    fn read_many(&mut self, n: usize, buf: &mut [u8]) -> Result<(), Error> {
+        self.ch.call_rw(RDN, n as u64, buf).map(|_| ()).map_err(u2e)
+    }
+    fn write_many(&mut self, n: usize, buf: &[u8]) -> Result<(), Error> {
+        self.ch.call_ro(WRN, n as u64, buf).map(|_| ()).map_err(u2e)
     }
     fn flush(&mut self) -> Result<(), Error> {
         self.ch.call(FL, 0, &[], &mut []).map(|_| ()).map_err(u2e)
@@ -502,7 +514,11 @@ pub fn apply(t: &Tuner) {
     for (k, kind) in KINDS.iter().enumerate() {
         let Some((q, s)) = r.knobs[k] else { continue };
         for d in r.disks.iter_mut().filter(|d| d.dev.info().kind == *kind) {
-            let tu = tune::tuning(d.dev.info(), t.chosen(q), t.chosen(s));
+            // Le varianti 0 sono quelle di chi non ha misurato.
+            let tu = match (t.chosen(q), t.chosen(s)) {
+                (0, 0) => d.dev.info().clamp(Tuning::USUAL),
+                (q, s) => tune::tuning(d.dev.info(), q, s),
+            };
             d.dev.set_tuning(tu);
         }
     }
@@ -544,7 +560,7 @@ pub fn calibrate(t: &mut Tuner, budget_us: u64) {
             test_area(&mut *d.dev).map(|a| (d, a))
         });
         let Some((d, a)) = found else {
-            log(&format!("[profilo] {}: nessuna area di prova, resto sulla base", kind.name()));
+            log(&format!("[profilo] {}: nessuna area di prova, uso la regolazione comune", kind.name()));
             continue;
         };
         let info = *d.dev.info();
