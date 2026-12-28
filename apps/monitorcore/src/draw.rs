@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::ToString;
 use haiku_testo::draw::*;
 use haiku_testo::posti::Posti;
-use strati::{pezzo, Pezzo, STRATI};
+use strati::{pezzo, Pezzo};
 
 /// Le parti della memoria (lago, sabbia, glicine, salvia del manuale: distinguibili anche senza rosso e verde).
 const TINTE: [u32; 4] = [0x2B6FD8, 0xC97C14, 0x7653D6, 0x208F5A];
@@ -70,7 +70,8 @@ impl Monitor {
 
     fn opera(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         if self.foto.ora == 0 {
-            vuoto(o, &self.m, r, S_OROLOGIO, "Un momento", "Sto chiedendo al sistema che cosa sta facendo.", "");
+            let (t, s) = if self.muto { ("Niente misure", "Qui il sistema non sa ancora dire che cosa sta facendo.") } else { ("Un momento", "Sto chiedendo al sistema che cosa sta facendo.") };
+            vuoto(o, &self.m, r, S_CRUSCOTTO, t, s, "");
             return;
         }
         let n = self.hits.len();
@@ -236,8 +237,8 @@ impl Monitor {
 
     /// I servizi della mappa: stato e quanto lavorano.
     fn chi_serve(&mut self, o: &mut Vec<u8>, [x, y, w, _]: [i32; 4]) -> i32 {
-        let v: Vec<&Pezzo> = strati::di(Strato::Servizi).filter(|p| p.col != strati::C_NO).take(6).collect();
-        let v = &v[1..];
+        // Il primo serve solo ai programmi degli altri sistemi: sta nell'elenco intero.
+        let v: Vec<&Pezzo> = strati::di(Strato::Servizi).filter(|p| p.col != strati::C_NO).skip(1).collect();
         let h = 42 + v.len() as i32 * 28 + 8;
         foglio(o, [x, y, w, h]);
         occhiello(o, [x + 14, y + 13, w - 28, 16], "Servizi");
@@ -260,6 +261,7 @@ impl Monitor {
         let t = match z.strato {
             Strato::Servizi => Tipo::Srv,
             Strato::Micro => Tipo::Mk,
+            Strato::Kernel => return self.foto.di(Tipo::Kern).next(),
             Strato::Hardware => match z.sigla {
                 "cpu" => Tipo::Cpu,
                 "ram" => Tipo::Ram,
@@ -268,7 +270,7 @@ impl Monitor {
                 "rete" => Tipo::Rete,
                 _ => Tipo::Audio,
             },
-            _ => return None,
+            Strato::App => return None,
         };
         if z.strato == Strato::Hardware { self.foto.di(t).next() } else { self.foto.una(t, z.sigla) }
     }
@@ -276,7 +278,11 @@ impl Monitor {
     /// Quanto lavora un servizio o un microkernel, in una parola: la parte del processore, o che è fermo.
     pub(crate) fn lavoro(&self, z: &Pezzo) -> String {
         let Some(v) = self.riga_di(z) else { return "–".into() };
-        let stato = v.n(if z.strato == Strato::Micro { MK_STATO } else { SRV_STATO });
+        let stato = v.n(match z.strato {
+            Strato::Micro => MK_STATO,
+            Strato::Kernel => usize::MAX,
+            _ => SRV_STATO,
+        });
         match (stato, self.passo().di(v, US)) {
             (Some(0), _) => "spento".into(),
             (Some(2), _) => "guasto".into(),
@@ -327,7 +333,11 @@ impl Monitor {
         match self.sel.clone() {
             Sel::Tutto => self.asp_computer(o, q),
             Sel::App(s) => self.asp_app(o, q, &s),
-            Sel::Strato(s) => _ = self.asp_testa(o, q, "Strato", s.nome(), s.breve(), s.spiega()),
+            Sel::Strato(Strato::Kernel) => self.asp_pezzo(o, q, Strato::Kernel, ""),
+            Sel::Strato(s) => {
+                let y = self.asp_testa(o, q, "Strato", s.nome(), s.breve(), s.spiega());
+                self.riga(o, [q[0], y, q[2], 0], "Processore", &self.passo().per(self.strato(s)));
+            }
             Sel::Pezzo(s, k) => self.asp_pezzo(o, q, s, k),
         }
     }
@@ -338,9 +348,7 @@ impl Monitor {
         occhiello(o, [x, y, w - 28, 16], tipo);
         label(o, x, y + 24, w, 15, TEXT, 1 | 8, nome);
         label(o, x, y + 46, w, nota as u8, TEXT2, 8, breve);
-        // Le lettere le misura il sistema: qui le righe si stimano, larghe.
-        let righe = spiega.chars().count() as i32 * self.m.fs * 53 / 100 / w + 1 + (spiega.len() > 120) as i32;
-        let h = righe * self.m.fs * 3 / 2;
+        let h = self.m.a_capo(spiega, w, self.m.fs).len() as i32 * self.m.fs * 3 / 2;
         frase(o, [x, y + 70, w, h], 0, TEXT, spiega);
         y + 70 + h + 10
     }
@@ -398,100 +406,181 @@ impl Monitor {
         let [x, qy, w, qh] = q;
         let Some(a) = self.foto.una(Tipo::App, s) else { return };
         let (p, st) = (self.passo(), a.o0(APP_STATO));
-        let dove = if st & AL_MUTA != 0 { "non risponde" } else if st & AL_DAVANTI != 0 { "davanti" } else if st & AL_RIDOTTA != 0 { "ridotta" } else { "aperta" };
+        let dove = if st & AL_FERMA != 0 { "non è partita" } else if st & AL_MUTA != 0 { "non risponde" } else if st & AL_DAVANTI != 0 { "davanti" } else if st & AL_RIDOTTA != 0 { "ridotta" } else { "aperta" };
         let mut y = self.asp_testa(o, q, "App", &a.nome, &format!("{} · {dove}", a.nota), &self.impatto(a));
         let tot = self.foto.ram(RAM_TOT).unwrap_or(0).max(1);
+        let ferma = st & AL_SISTEMA == 0 && a.o0(APP_FIN) > 0;
+        // Quel che non ci sta si taglia: in fondo restano i comandi.
+        let fondo = qy + qh - if ferma { 40 } else { 0 };
         y = self.misura(o, [x, y, w, 0], "Processore", &p.parte(a), p.di_tutto(a).unwrap_or(0));
         y = self.misura(o, [x, y, w, 0], "Memoria", &manca(a.n(APP_KB), kb), a.o0(APP_KB) * 1000 / tot);
+        if a.o0(APP_GPU) > 0 {
+            let m = p.di_un_core(a, APP_GPU).unwrap_or(0);
+            y = self.misura(o, [x, y, w, 0], "Scheda grafica", &per(m), m);
+        }
         if let Some(v) = a.n(APP_VRAM).filter(|&v| v > 0) {
             y = self.misura(o, [x, y, w, 0], "Memoria grafica", &kb(v), v * 1000 / self.foto.di(Tipo::Gpu).next().map_or(0, |g| g.o0(GPU_TOT)).max(1));
         }
-        if let Some((_, v)) = self.storie.iter().find(|x| x.0 == s) {
+        if let Some((_, v)) = self.storie.iter().find(|x| x.0 == s).filter(|x| x.1.len() > 1) {
             let cima = v.iter().filter(|&&x| x != u16::MAX).max().map_or(50, |&m| m.max(50) as u64);
-            andamento(o, [x, y, w, 40], false, ACCENT, &valori(v, 60, cima));
-            y += 52;
+            andamento(o, [x, y, w, 34], false, ACCENT, &valori(v, 60, cima));
+            y += 46;
         }
-        occhiello(o, [x, y, w, 16], "Che cosa chiede al sistema");
-        y += 24;
-        let mut niente = true;
-        for (i, t) in RICHIESTE.iter().enumerate() {
-            let Some(tutte) = a.n(APP_R + i).filter(|&t| t > 0) else { continue };
-            let v = p.al_secondo(a, APP_R + i).unwrap_or(0);
-            y = self.riga(o, [x, y, w, 0], t, &if v > 0 { format!("{} al secondo", mila(v)) } else { format!("{} in tutto", mila(tutte)) });
-            niente = false;
+        // Gli strati che attraversa, dal più battuto: la barra dietro è la parte del suo lavoro.
+        let da = self.passa_da(s);
+        let mut chi = Vec::new();
+        if !da.is_empty() && y + 24 + 26 <= fondo {
+            occhiello(o, [x, y, w, 16], "Da dove passa");
+            y += 24;
+            let tutto = da.iter().map(|d| d.1).sum::<u64>().max(1);
+            for (nome, us, sel) in da {
+                if y + 26 > fondo {
+                    break;
+                }
+                let r = [x - 8, y - 5, w + 16, 25];
+                if us > 0 {
+                    rect(o, [r[0], r[1], (r[2] as u64 * us / tutto).max(6) as i32, r[3]], 6, PICK);
+                }
+                if let Some(s) = sel {
+                    scelta(o, r, false);
+                    chi.push((r, Hit::Sel(s)));
+                }
+                label(o, x, y, w * 70 / 100, 0, TEXT, 8, &nome);
+                label(o, x + w * 50 / 100, y, w / 2, 0, if us > 0 { TEXT } else { TEXT3 }, 4 | 2, &if us > 0 { p.per(us) } else { "prima".into() });
+                y += 26;
+            }
+            y += 8;
         }
-        if niente {
-            label(o, x, y, w, 0, TEXT3, 8, "Niente: per ora non si misura da fuori");
+        let v: Vec<(&str, u64, u64)> = RICHIESTE.iter().enumerate().filter_map(|(i, t)| Some((*t, p.al_secondo(a, APP_R + i)?, a.n(APP_R + i).filter(|&t| t > 0)?))).collect();
+        if !v.is_empty() && y + 24 + 23 <= fondo {
+            occhiello(o, [x, y, w, 16], "Che cosa chiede al kernel");
+            y += 24;
+            for (t, ora, tutte) in v {
+                if y + 20 > fondo {
+                    break;
+                }
+                y = self.riga(o, [x, y, w, 0], t, &if ora > 0 { format!("{} al secondo", mila(ora)) } else { format!("{} in tutto", mila(tutte)) });
+            }
+            y += 8;
         }
-        if st & AL_SISTEMA == 0 && a.o0(APP_FIN) > 0 {
+        // Quel che il kernel le ha concesso: serve a chi ottimizza.
+        if self.avanzata && a.n(APP_Q).is_some() && y + 24 + 4 * 23 <= fondo {
+            occhiello(o, [x, y, w, 16], "Che cosa le è concesso");
+            y += 24;
+            let quote = [("Core insieme", a.n(APP_Q).map(|n| format!("{n}"))), ("Grafica", a.n(APP_Q + 1).map(|n| format!("{n}%"))), ("Memoria", a.n(APP_Q + 2).map(kb)), ("Memoria grafica", a.n(APP_Q + 3).map(kb))];
+            for (t, v) in quote {
+                y = self.riga(o, [x, y, w, 0], t, &v.unwrap_or("–".into()));
+            }
+        }
+        if ferma {
             let (f, by, bw) = (a.o0(APP_FIN) as u32, qy + qh - 28, (w - 10) / 2);
             let (r1, r2) = ([x, by, bw, 28], [x + bw + 10, by, bw, 28]);
             tasto(o, r1, 0, "Chiudi");
             tasto(o, r2, GRAVE, "Ferma subito");
-            self.hits.push((r1, Hit::Chiudi(f)));
-            self.hits.push((r2, Hit::Ferma(f)));
+            chi.extend([(r1, Hit::Chiudi(f)), (r2, Hit::Ferma(f))]);
         }
+        self.hits.extend(chi);
     }
 
+    /// Un pezzo della mappa; `k` vuoto = il kernel intero.
     fn asp_pezzo(&mut self, o: &mut Vec<u8>, q: [i32; 4], s: Strato, k: &str) {
-        let [x, _, w, _] = q;
-        let Some(z) = pezzo(s, k) else { return };
-        let v = self.riga_di(z);
-        let nome = if s == Strato::Hardware { v.map(|v| v.nome.as_str()).filter(|n| !n.is_empty()).unwrap_or(z.nome) } else { z.nome };
-        let mut y = self.asp_testa(o, q, if s == Strato::Kernel { "Kernel" } else { &s.nome()[..] }, nome, z.breve, z.spiega);
+        let [x, qy, w, qh] = q;
+        let Some(z) = pezzo(s, k).or_else(|| strati::di(s).next()) else { return };
+        let v = self.riga_di(z).filter(|_| s == Strato::Hardware);
+        let non_vuoto = |t: &&str| !t.is_empty();
+        let nome = v.map(|v| v.nome.as_str()).filter(non_vuoto).unwrap_or(z.nome);
+        let breve = v.map(|v| v.nota.as_str()).filter(non_vuoto).unwrap_or(z.breve);
+        let (tipo, nome, breve, spiega) = if k.is_empty() { ("Strato", s.nome(), s.breve(), s.spiega()) } else { (s.nome(), nome, breve, z.spiega) };
+        let mut y = self.asp_testa(o, q, tipo, nome, breve, spiega);
         for (t, v) in self.numeri(z) {
             y = self.riga(o, [x, y, w, 0], t, &v);
         }
-        // Chi se ne serve di più adesso.
-        let col = z.col;
-        if s == Strato::Kernel || col == strati::C_NO {
-            return;
-        }
-        let mut chi: Vec<(u64, &Voce)> = self.foto.di(Tipo::App).map(|a| (self.usa(a, col), a)).filter(|a| a.0 > 0).collect();
-        chi.sort_by_key(|a| core::cmp::Reverse(a.0));
+        let chi = self.chi_usa(z);
         if !chi.is_empty() {
             y += 8;
             occhiello(o, [x, y, w, 16], "Chi lo usa adesso");
             y += 24;
-            for (_, a) in chi.iter().take(6) {
-                let r = [x - 8, y - 5, w + 16, 26];
-                let s = Sel::App(a.sigla.clone());
-                scelta(o, r, false);
-                self.riga(o, [x, y, w, 0], &a.nome, &self.quanto(a, col));
-                self.hits.push((r, Hit::Sel(s)));
-                y += 26;
+        }
+        for (_, sigla, nome, dice) in chi {
+            if y + 20 > qy + qh {
+                break;
             }
+            let r = [x - 8, y - 5, w + 16, 26];
+            if let Some(s) = sigla {
+                scelta(o, r, false);
+                self.hits.push((r, Hit::Sel(Sel::App(s))));
+            }
+            self.riga(o, [x, y, w, 0], &nome, &dice);
+            y += 26;
         }
     }
 
-    /// Quanto un'app usa la risorsa della colonna `c`, in millesimi di chi la usa di più al mondo: serve a ordinare
-    /// e a dire se è accesa. Zero = non la usa.
-    pub(crate) fn usa(&self, a: &Voce, c: u8) -> u64 {
+    /// Quanto un'app usa un pezzo: il numero serve a ordinare e a dire se è acceso (0 = mai usato), le parole a dirlo.
+    pub(crate) fn usa(&self, a: &Voce, z: &Pezzo) -> (u64, String) {
         let p = self.passo();
-        match c {
-            strati::C_CPU => p.di(a, US).unwrap_or(0) / 100 + (a.o0(US) > 0) as u64,
-            strati::C_RAM => a.o0(APP_KB),
-            strati::C_GPU => p.di(a, APP_GPU).unwrap_or(0) + p.di(a, R_DISEGNO).unwrap_or(0) + a.o0(APP_VRAM),
-            strati::C_DISCO => p.di(a, R_FILE).unwrap_or(0) * 1000 + a.o0(R_FILE),
-            strati::C_RETE => p.di(a, R_RETE).unwrap_or(0) * 1000 + a.o0(R_RETE),
-            _ => p.di(a, R_SUONO).unwrap_or(0) * 1000 + a.o0(R_SUONO),
-        }
-    }
-
-    /// Lo stesso, detto a parole.
-    pub(crate) fn quanto(&self, a: &Voce, c: u8) -> String {
-        let p = self.passo();
-        let r = |i: usize| match p.al_secondo(a, i) {
-            Some(v) if v > 0 => format!("{} al secondo", mila(v)),
-            _ => manca(a.n(i), |t| format!("{} in tutto", mila(t))),
+        let conto = |l: usize| p.in_luogo(&a.sigla, l).unwrap_or_default();
+        let volte = |l: usize| p.uso(&a.sigla).map_or((0, false), |u| (p.al_secondo(u, LUOGHI + l).unwrap_or(0), u.o0(LUOGHI + l) > 0));
+        let (v, mai, dice) = match (z.col, strati::luogo_di(z)) {
+            // Processore e memoria li ha chiunque: conta quanto, non se.
+            (strati::C_CPU, _) if z.strato != Strato::Servizi => (p.di(a, US).unwrap_or(0), false, p.parte(a)),
+            (strati::C_RAM, _) if z.strato != Strato::Servizi => (a.o0(APP_KB), a.n(APP_KB).is_none(), manca(a.n(APP_KB), kb)),
+            (_, Some(l)) => {
+                let (us, si) = conto(l);
+                (us, !si, p.per(us))
+            }
+            (strati::C_GPU, _) => (p.di(a, APP_GPU).unwrap_or(0), a.o0(APP_GPU) == 0, manca(p.di_un_core(a, APP_GPU), per)),
+            (c, _) => {
+                let (n, si) = volte(match c {
+                    strati::C_DISCO => luogo::MK_DISCO,
+                    strati::C_RETE => luogo::RETE,
+                    _ => luogo::SUONO,
+                });
+                (n, !si, format!("{} al secondo", mila(n)))
+            }
         };
-        match c {
-            strati::C_CPU => p.parte(a),
-            strati::C_RAM => manca(a.n(APP_KB), kb),
-            strati::C_GPU => r(R_DISEGNO),
-            strati::C_DISCO => r(R_FILE),
-            strati::C_RETE => r(R_RETE),
-            _ => r(R_SUONO),
+        if mai { (0, "non lo usa".into()) } else { (1 + v, if v == 0 { "usato prima".into() } else { dice }) }
+    }
+
+    /// Chi usa un pezzo adesso, il più pesante in cima: quanto, la sigla (nessuna = il sistema), il nome, le parole.
+    pub(crate) fn chi_usa(&self, z: &Pezzo) -> Vec<(u64, Option<String>, String, String)> {
+        let mut v: Vec<_> = self.foto.di(Tipo::App).map(|a| (self.usa(a, z), a)).filter(|(u, _)| u.0 > 1).map(|(u, a)| (u.0, Some(a.sigla.clone()), a.nome.clone(), u.1)).collect();
+        // Quel che il sistema fa per sé.
+        if let Some((us, _)) = strati::luogo_di(z).and_then(|l| self.passo().in_luogo(SISTEMA, l)).filter(|u| u.0 > 0) {
+            v.push((1 + us, None, "Il sistema".into(), self.passo().per(us)));
+        }
+        v.sort_by_key(|a| core::cmp::Reverse(a.0));
+        v
+    }
+
+    /// Da dove passa il lavoro di `s`, il posto più battuto in cima: nome, µs adesso, che cosa apre un clic.
+    pub(crate) fn passa_da(&self, s: &str) -> Vec<(String, u64, Option<Sel>)> {
+        let p = self.passo();
+        let Some(u) = p.uso(s) else { return Vec::new() };
+        let mut v: Vec<_> = (0..LUOGHI).filter(|&l| u.o0(l) > 0).map(|l| {
+            let z = strati::del_luogo(l);
+            let nome = match z {
+                Some(z) if z.strato == Strato::Micro => format!("{} · microkernel", z.nome),
+                Some(z) => z.nome.into(),
+                None if l == luogo::KERNEL => "Kernel".into(),
+                None => "Il suo codice".into(),
+            };
+            let sel = z.map(|z| Sel::Pezzo(z.strato, z.sigla)).or((l == luogo::KERNEL).then_some(Sel::Strato(Strato::Kernel)));
+            (nome, p.di(u, l).unwrap_or(0), sel)
+        }).collect();
+        v.sort_by_key(|a| core::cmp::Reverse(a.1));
+        v
+    }
+
+    /// Il processore preso adesso da uno strato intero, µs. L'hardware è tutto quanto.
+    pub(crate) fn strato(&self, s: Strato) -> u64 {
+        let p = self.passo();
+        let somma = |t: Tipo, i: usize| self.foto.di(t).filter_map(|v| p.di(v, i)).sum::<u64>();
+        match s {
+            Strato::App => somma(Tipo::Uso, luogo::SUO),
+            Strato::Servizi => somma(Tipo::Srv, US),
+            Strato::Kernel => somma(Tipo::Kern, US),
+            Strato::Micro => somma(Tipo::Mk, US),
+            Strato::Hardware => somma(Tipo::Core, US),
         }
     }
 
@@ -499,22 +588,18 @@ impl Monitor {
     fn numeri(&self, z: &Pezzo) -> Vec<(&'static str, String)> {
         let (p, mut o) = (self.passo(), Vec::new());
         let Some(v) = self.riga_di(z) else {
-            if z.strato != Strato::Kernel {
-                o.push(("Stato", "non misurato".into()));
-            }
+            o.push(("Stato", "non misurato".into()));
             return o;
         };
         let s = |v: Option<u64>| manca(v, |v| format!("{}/s", kb(v)));
         match (z.strato, z.sigla) {
-            (Strato::Servizi | Strato::Micro, _) => {
+            (Strato::Servizi | Strato::Kernel | Strato::Micro, _) => {
                 o.push(("Processore", self.lavoro(z)));
-                o.push(("Lavoro in tutto", manca(v.n(US), durata)));
-                o.push((if z.strato == Strato::Micro { "Chiamate" } else { "Giri" }, manca(p.al_secondo(v, VOLTE), |n| format!("{} al secondo", mila(n)))));
+                o.push(("Lavoro dall'avvio", manca(v.n(US), durata)));
+                o.push(("Richieste", manca(p.al_secondo(v, VOLTE), |n| format!("{} al secondo", mila(n)))));
                 if z.strato == Strato::Micro {
-                    if let Some(k) = v.n(MK_KB) {
-                        o.push(("Dati passati", kb(k)));
-                    }
-                    o.push(("Riavvii", manca(v.n(MK_RIAVVII), |n| n.to_string())));
+                    o.extend(v.n(MK_KB).map(|k| ("Dati passati", kb(k))));
+                    o.extend(v.n(MK_RIAVVII).map(|n| ("Riavvii", n.to_string())));
                 }
             }
             (_, "cpu") => {
@@ -522,7 +607,6 @@ impl Monitor {
                 o.push(("Core", format!("{}", p.quanti_core())));
                 o.push(("Velocità", manca(v.n(CPU_MHZ), |m| format!("{},{} GHz", m / 1000, m % 1000 / 100))));
                 o.push(("Temperatura", manca(v.n(CPU_GRADI), |g| format!("{g}°"))));
-                o.push(("Istruzioni", v.nota.clone()));
             }
             (_, "ram") => {
                 o.push(("In tutto", manca(v.n(RAM_TOT), kb)));
@@ -589,6 +673,5 @@ impl Monitor {
         item(o, V_ESPORTA, 0, "", "Esporta in un file di testo");
         o.push(4);
         put_str(o, &if self.pausa { "In pausa".into() } else { format!("{} app · {} servizi · una lettura al secondo", self.foto.di(Tipo::App).count(), self.foto.di(Tipo::Srv).count()) });
-        let _ = STRATI;
     }
 }

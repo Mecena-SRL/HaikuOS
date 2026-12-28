@@ -160,11 +160,13 @@ pub const R_FILE: usize = APP_R + 1;
 pub const R_RETE: usize = APP_R + 2;
 pub const R_SUONO: usize = APP_R + 3;
 
-/// Stato di un'app: davanti, ridotta, non risponde, parte del sistema (non si ferma).
+/// Stato di un'app: davanti, ridotta, non risponde, parte del sistema (non si ferma), non ancora partita (aspetta un
+/// permesso, o non ce l'ha fatta).
 pub const AL_DAVANTI: u64 = 1;
 pub const AL_RIDOTTA: u64 = 2;
 pub const AL_MUTA: u64 = 4;
 pub const AL_SISTEMA: u64 = 8;
+pub const AL_FERMA: u64 = 16;
 
 /// Una riga. `sigla` la riconosce da una lettura all'altra.
 #[derive(Clone, Debug)]
@@ -199,6 +201,12 @@ pub fn riga(o: &mut String, tipo: &str, sigla: &str, nome: &str, nota: &str, n: 
     o.push('\n');
 }
 
+/// I nomi vengono da fuori (titoli di finestre, schede): al più quanto sta in una parola disegnata.
+fn corto(s: &str) -> String {
+    let n = (0..=s.len().min(160)).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+    s[..n].into()
+}
+
 /// Una lettura intera.
 #[derive(Clone, Default, Debug)]
 pub struct Foto {
@@ -212,7 +220,7 @@ impl Foto {
         for l in t.lines() {
             let mut c = l.split('\t');
             let Some(&(_, tipo)) = c.next().and_then(|t| TIPI.iter().find(|x| x.0 == t)) else { continue };
-            let mut s = || String::from(c.next().unwrap_or(""));
+            let mut s = || corto(c.next().unwrap_or(""));
             let (sigla, nome, nota) = (s(), s(), s());
             let v = Voce { tipo, sigla, nome, nota, n: c.map(|x| x.parse().unwrap_or(MANCA)).collect() };
             if tipo == Tipo::Ora {

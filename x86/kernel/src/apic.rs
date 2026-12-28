@@ -88,7 +88,7 @@ extern "C" fn apic_tick_rust() {
     // accesi, e il giro annidato fa solo il suono.
     static INNER: AtomicBool = AtomicBool::new(false);
     // Il lavoro dell'interrupt non è di chi è stato interrotto.
-    let _t = crate::misure::per(0, crate::misure::SUONO);
+    let _t = crate::misure::per(0, crate::misure::MK_AUDIO);
     crate::snd::tick();
     let _t = crate::misure::per(0, crate::misure::RETE);
     if !INNER.swap(true, Ordering::Relaxed) {

@@ -89,7 +89,8 @@ impl App for Monitor {
         self.sync();
     }
     fn tick(&mut self, _cx: &mut Ctx) -> bool {
-        let nuova = crate::misure::testo().is_some_and(|t| self.c.leggi(&t));
+        let muto = crate::misure::ganci().is_none() && self.c.foto.ora == 0;
+        let nuova = crate::misure::testo().is_some_and(|t| self.c.leggi(&t)) || muto != core::mem::replace(&mut self.c.muto, muto);
         if nuova {
             self.sync();
         }

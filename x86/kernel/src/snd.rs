@@ -14,6 +14,7 @@ use haudio::fmt::Fmt;
 use haudio::hal::{Card, Config};
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
+use haiku_desk::misure::{conto, luogo, qui};
 use haiku_desk::suono::{Cosa, Fonte, Voce};
 
 use crate::smp::{self, POOL};
@@ -183,6 +184,7 @@ const QUICK: u32 = 4;
 
 /// Il lavoro di un core finché qualcuno suona dal vivo: solo giri, più fitti, senza chi disegna in mezzo.
 fn hand(_: usize) -> usize {
+    let _t = conto(0, luogo::MK_AUDIO);
     smp::slice_timer(QUICK);
     while LIVE.load(Acquire) > 0 {
         TURNING.store(true, SeqCst);
@@ -239,6 +241,7 @@ pub fn ready() -> bool {
 
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
+    let _t = conto(0, luogo::SUONO);
     sndhw::poll();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = timer::now_us();
@@ -379,6 +382,7 @@ fn cook(oven: usize) -> usize {
     // SAFETY: il ciclo principale non tocca l'`Oven` finché `halt` non ha ritirato questo lavoro.
     let oven = unsafe { &mut *(oven as *mut Oven) };
     let me = &COOKS[sndhw::cpu()];
+    let _t = qui(luogo::SUONO);
     while !me.load(Acquire).is_null() {
         if !oven.piece() {
             sndhw::nap();

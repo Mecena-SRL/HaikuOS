@@ -15,6 +15,18 @@ const DENTRO: &str = "dentro il sistema";
 /// Il guscio sotto ogni app: il microkernel che la separa dalle altre.
 const GUSCIO: i32 = 18;
 
+/// Un'app sulla mappa.
+struct Casa {
+    sigla: String,
+    nome: String,
+    nota: String,
+    /// La barra: quanto pesa accanto alla più pesante.
+    peso: u64,
+    luce: Luce,
+    sotto: String,
+    dice: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Luce {
     /// Niente è scelto: tutto si legge.
@@ -25,26 +37,60 @@ enum Luce {
 }
 
 impl Monitor {
-    /// Le colonne accese dalla scelta: quanto (1-1000) ognuna è usata, `None` se niente è scelto.
-    fn accese(&self) -> Option<[u64; 6]> {
-        let mut o = [0; 6];
-        let tutto = |c: u8| self.foto.di(Tipo::App).map(|a| self.usa(a, c)).max().unwrap_or(0).max(1);
-        match &self.sel {
+    /// Quanto la scelta usa un pezzo, per la luce e per lo spessore dei fili: `None` = niente è scelto, 0 = non lo usa.
+    fn forza(&self, z: &Pezzo) -> Option<u64> {
+        Some(match &self.sel {
             Sel::Tutto => return None,
-            Sel::App(s) => {
-                let a = self.foto.una(Tipo::App, s)?;
-                for (c, o) in o.iter_mut().enumerate() {
-                    let u = self.usa(a, c as u8);
-                    *o = if u == 0 { 0 } else { (u * 1000 / tutto(c as u8)).clamp(60, 1000) };
-                }
-            }
-            Sel::Strato(_) | Sel::Pezzo(Strato::Kernel, _) => o = [300; 6],
-            Sel::Pezzo(s, k) => {
-                let c = strati::pezzo(*s, k)?.col;
-                *o.get_mut(c as usize)? = 600;
-            }
+            // Il disco prende a un'app un millesimo di quel che prende il processore: conta l'ordine di grandezza.
+            Sel::App(s) => match self.usa(self.foto.una(Tipo::App, s)?, z).0 {
+                0 => 0,
+                n => ((64 - n.leading_zeros() as u64).saturating_sub(6) * 72).clamp(60, 1000),
+            },
+            // Ogni richiesta passa dal kernel.
+            Sel::Strato(Strato::Kernel) | Sel::Pezzo(Strato::Kernel, _) => 300,
+            Sel::Strato(s) => (*s == z.strato) as u64 * 600,
+            Sel::Pezzo(s, k) => strati::pezzo(*s, k).is_some_and(|x| x.col == z.col) as u64 * 600,
+        })
+    }
+
+    /// Le app nell'ordine del peso, con la luce che dà loro la scelta. La scelta resta fra le prime `posti`.
+    fn case(&self, posti: usize) -> Vec<Casa> {
+        let p = self.passo();
+        let mut v: Vec<&Voce> = self.foto.di(Tipo::App).collect();
+        v.sort_by_key(|a| core::cmp::Reverse((p.di_tutto(a), a.o0(APP_KB))));
+        if let Some(i) = v.iter().position(|a| self.sel == Sel::App(a.sigla.clone())).filter(|&i| i + 1 >= posti && v.len() > posti) {
+            let a = v.remove(i);
+            v.insert(posti - 2, a);
         }
-        Some(o)
+        let cima = v.iter().filter_map(|a| p.di_tutto(a)).max().unwrap_or(0).max(50);
+        let scelto = if let Sel::Pezzo(s, k) = &self.sel { strati::pezzo(*s, k).filter(|_| *s != Strato::Kernel) } else { None };
+        let tutto = scelto.map(|z| v.iter().map(|a| self.usa(a, z).0).max().unwrap_or(0).max(2));
+        v.iter().map(|a| {
+            let (cpu, mem) = (p.parte(a), manca(a.n(APP_KB), kb));
+            let mut sotto = match a.n(APP_KB) {
+                _ if a.o0(APP_STATO) & AL_FERMA != 0 => "non è partita".into(),
+                Some(_) => format!("{cpu} · {mem}"),
+                None => cpu.clone(),
+            };
+            let mut peso = p.di_tutto(a).unwrap_or(0) * 1000 / cima;
+            let luce = match &self.sel {
+                Sel::App(s) if *s == a.sigla => Luce::Scelta,
+                Sel::Tutto => Luce::Pari,
+                Sel::Strato(Strato::App | Strato::Kernel) | Sel::Pezzo(Strato::Kernel, _) => Luce::Accesa,
+                Sel::App(_) | Sel::Strato(_) => Luce::Spenta,
+                // Chi usa il pezzo scelto, e quanto.
+                Sel::Pezzo(..) => {
+                    let (u, dice) = scelto.map_or((0, String::new()), |z| self.usa(a, z));
+                    if u > 0 {
+                        sotto = dice;
+                    }
+                    peso = u.saturating_sub(1) * 1000 / tutto.unwrap_or(2);
+                    if u > 0 { Luce::Accesa } else { Luce::Spenta }
+                }
+            };
+            let dice = format!("{}: {cpu} del processore, {mem} di memoria", a.nome);
+            Casa { sigla: a.sigla.clone(), nome: a.nome.clone(), nota: a.nota.clone(), peso, luce, sotto, dice }
+        }).collect()
     }
 
     /// Una casa: nome, che cosa fa o quanto pesa, e la barra di quanto lavora.
@@ -83,6 +129,10 @@ impl Monitor {
         self.hits.push((r, Hit::Sel(h)));
     }
 
+    fn luce(&self, z: &Pezzo) -> Luce {
+        self.forza(z).map_or(Luce::Pari, |f| if f > 0 { Luce::Accesa } else { Luce::Spenta })
+    }
+
     /// Quanto lavora adesso la risorsa di una colonna, in millesimi (0 = ferma o non misurata).
     fn carico(&self, c: usize) -> u64 {
         let p = self.passo();
@@ -104,25 +154,16 @@ impl Monitor {
         let spazio = 8;
         let cw = (w - 24 - spazio * (colonne - 1)) / colonne;
         let cx = |i: i32| x + 12 + i % colonne * (cw + spazio);
-        let app: Vec<(String, String, String, u64, bool)> = {
-            let p = self.passo();
-            let mut v: Vec<&Voce> = self.foto.di(Tipo::App).collect();
-            v.sort_by_key(|a| core::cmp::Reverse((p.di_tutto(a), a.o0(APP_KB))));
-            // La scelta resta in vista anche se pesa poco.
-            if let Some(i) = v.iter().position(|a| self.sel == Sel::App(a.sigla.clone())).filter(|&i| i >= (colonne * righe) as usize - 1) {
-                let a = v.remove(i);
-                v.insert((colonne * righe) as usize - 2, a);
-            }
-            // La barra dice quanto pesa accanto alla più pesante.
-            let cima = v.iter().filter_map(|a| p.di_tutto(a)).max().unwrap_or(0).max(50);
-            v.iter().map(|a| (a.sigla.clone(), a.nome.clone(), a.nota.clone(), p.di_tutto(a).unwrap_or(0) * 1000 / cima, a.nota == DENTRO)).collect()
-        };
         let posti_app = (colonne * righe) as usize;
+        let app = self.case(posti_app);
         let mostra = if app.len() > posti_app { posti_app - 1 } else { app.len() };
         let righe_app = (app.len().min(posti_app) as i32 + colonne - 1) / colonne;
+        // Un nome lungo va a capo, e allora tutta la riga è alta come l'hardware.
+        let lungo = strati::di(Strato::Servizi).any(|z| z.col != C_NO && self.m.largo(z.nome, self.m.fs) > cw - 16);
+        let casa_srv = if lungo { CASA_HW } else { CASA };
         let alti: [i32; 5] = [
             TESTA + righe_app.max(1) * (CASA + GUSCIO + spazio) + 4,
-            TESTA + righe * (CASA + spazio) + 4,
+            TESTA + righe * (casa_srv + spazio) + 4,
             TESTA + if colonne == 6 { 1 } else { 2 } * (CASA + spazio) + 4,
             TESTA + righe * (CASA + spazio) + 4,
             TESTA + righe * (CASA_HW + spazio) + 4,
@@ -133,65 +174,71 @@ impl Monitor {
         for i in 1..5 {
             ys[i] = ys[i - 1] + alti[i - 1] + salto;
         }
-        let accese = self.accese();
         // I fili passano dietro ai fogli: si vedono nel vuoto fra l'uno e l'altro.
         if colonne == 6 {
+            let fili = [Strato::Servizi, Strato::Micro, Strato::Hardware].map(|s| {
+                let mut v = [None; 6];
+                strati::di(s).filter(|z| z.col != C_NO).for_each(|z| v[z.col as usize] = self.forza(z));
+                v
+            });
+            let solo_strato = matches!(self.sel, Sel::Strato(s) if s != Strato::Kernel);
             for i in 0..4 {
                 let (a, b) = (ys[i] + alti[i], ys[i + 1]);
+                let mezzo = (a + b) / 2;
+                let mut capi: Vec<i32> = Vec::new();
                 for c in 0..6 {
                     let m = cx(c) + cw / 2;
-                    let forza = accese.map_or(self.carico(c as usize), |v| v[c as usize]);
-                    let spesso = 2 + (forza * 6 / 1000) as i32;
-                    let acceso = if accese.is_some() { forza > 0 } else { forza > 4 };
-                    if i == 0 {
-                        // Dall'app al servizio: giù fino a metà, di lato, e giù nella colonna.
-                        let mezzo = (a + b) / 2;
-                        let Some(k) = app.iter().take(mostra).position(|a| self.sel == Sel::App(a.0.clone())).filter(|_| acceso) else {
-                            if accese.is_none() {
-                                rect(o, [m - 1, a, 2, b - a], 0, SEP);
-                            }
-                            continue;
-                        };
-                        let da = cx(k as i32) + cw / 2;
-                        rect(o, [da - 1, a, 3, mezzo - a + 1], 0, ACCENT);
-                        rect(o, [da.min(m) - 1, mezzo - 1, (da - m).abs() + 3, 3], 0, ACCENT);
-                        rect(o, [m - spesso / 2, mezzo, spesso, b - mezzo], 0, ACCENT);
+                    let c = c as usize;
+                    // Un filo scende finché sotto c'è qualcuno che lavora.
+                    let forza = fili[i.saturating_sub(1)..].iter().filter_map(|f| f[c]).max();
+                    let acceso = !solo_strato && forza.map_or(i > 0 && self.carico(c) > 4, |f| f > 0);
+                    let spesso = if solo_strato { 2 } else { 2 + (forza.unwrap_or(self.carico(c)).min(1000) * 6 / 1000) as i32 };
+                    if i > 0 || !acceso {
+                        let w = if i > 0 { spesso } else { 2 };
+                        rect(o, [m - w / 2, a, w, b - a], 0, if acceso { ACCENT } else { SEP });
                     } else {
-                        rect(o, [m - spesso / 2, a, spesso, b - a], 0, if acceso { ACCENT } else { SEP });
+                        // Dalle app ai servizi: giù fino a metà, di lato, e giù nella colonna.
+                        rect(o, [m - spesso / 2, mezzo, spesso, b - mezzo], 0, ACCENT);
+                        capi.push(m);
                     }
+                }
+                if !capi.is_empty() {
+                    for (k, _) in app.iter().take(mostra).enumerate().filter(|(_, a)| matches!(a.luce, Luce::Scelta | Luce::Accesa)) {
+                        let m = cx(k as i32) + cw / 2;
+                        rect(o, [m - 1, a, 3, mezzo - a + 1], 0, ACCENT);
+                        capi.push(m);
+                    }
+                    let (da, al) = (capi.iter().min().copied().unwrap_or(0), capi.iter().max().copied().unwrap_or(0));
+                    rect(o, [da - 1, mezzo - 1, al - da + 3, 3], 0, ACCENT);
                 }
             }
         }
+        let quanto = STRATI.map(|s| self.passo().per(self.strato(s)));
         for (i, s) in STRATI.into_iter().enumerate() {
             let f = [x, ys[i], w, alti[i]];
             foglio(o, f);
             let acceso = self.sel == Sel::Strato(s);
             occhiello(o, [x + 12, ys[i] + 9, 110, 16], s.nome());
-            label(o, x + 118, ys[i] + 8, w - 130, self.nota(), if acceso { TEXT } else { TEXT3 }, 8, s.breve());
+            let largo = if colonne == 6 { 160 } else { 0 };
+            label(o, x + 118, ys[i] + 8, w - 130 - largo, self.nota(), if acceso { TEXT } else { TEXT3 }, 8, s.breve());
+            if largo > 0 {
+                // I primi quattro insieme fanno l'ultimo.
+                label(o, x + w - 172, ys[i] + 8, 160, self.nota(), TEXT2, 4 | 2, &format!("{}{} del processore", if s == Strato::Hardware { "in tutto " } else { "" }, quanto[i]));
+            }
             self.hits.push(([x, ys[i], w, TESTA], Hit::Sel(Sel::Strato(s))));
             let y = ys[i] + TESTA;
             match s {
                 Strato::App => {
-                    for (k, (sigla, nome, nota, m, suo)) in app.iter().take(mostra).enumerate() {
+                    for (k, a) in app.iter().take(mostra).enumerate() {
                         let q = [cx(k as i32), y + k as i32 / colonne * (CASA + GUSCIO + spazio), cw, CASA];
-                        let a = self.foto.una(Tipo::App, sigla).cloned();
-                        let luce = match (&self.sel, accese) {
-                            (Sel::App(s), _) if s == sigla => Luce::Scelta,
-                            (Sel::Tutto | Sel::Strato(Strato::App), _) => Luce::Pari,
-                            (Sel::Pezzo(Strato::Kernel, _) | Sel::Strato(_), _) => Luce::Accesa,
-                            // Chi usa la risorsa scelta.
-                            (Sel::Pezzo(..), Some(v)) if a.as_ref().is_some_and(|a| (0..6).any(|c| v[c as usize] > 0 && self.usa(a, c) > 0)) => Luce::Accesa,
-                            _ => Luce::Spenta,
-                        };
-                        let (cpu, mem) = a.as_ref().map_or(Default::default(), |a| (self.passo().parte(a), manca(a.n(APP_KB), kb)));
-                        self.casa(o, q, luce, nome, &format!("{cpu} · {mem}"), *m, &format!("{nome}: {cpu} del processore, {mem} di memoria"), Sel::App(sigla.clone()));
+                        self.casa(o, q, a.luce, &a.nome, &a.sotto, a.peso, &a.dice, Sel::App(a.sigla.clone()));
                         // Il guscio, attaccato sotto: chi ne ha uno, e di che tipo.
                         let g = [q[0] + 6, q[1] + CASA, cw - 12, GUSCIO - 4];
-                        if *suo {
+                        if a.nota == DENTRO {
                             label(o, g[0], g[1] + 1, g[2], 10, TEXT3, 0, DENTRO);
                         } else {
-                            rect(o, g, 5, if luce == Luce::Scelta || luce == Luce::Accesa { PICK } else { SOFT });
-                            label(o, g[0] + 4, g[1] + 1, g[2] - 8, 10, if luce == Luce::Spenta { TEXT3 } else { TEXT2 }, 0, nota);
+                            rect(o, g, 5, if matches!(a.luce, Luce::Scelta | Luce::Accesa) { PICK } else { SOFT });
+                            label(o, g[0] + 4, g[1] + 1, g[2] - 8, 10, if a.luce == Luce::Spenta { TEXT3 } else { TEXT2 }, 0, &a.nota);
                             cartellino(o, g, "Il suo microkernel: la separa dalle altre app e parla per lei col kernel");
                         }
                     }
@@ -214,23 +261,27 @@ impl Monitor {
                         let q = [x + 12 + k % n * (kw + spazio), y + k / n * (CASA + spazio), kw, CASA];
                         let scelto = self.sel == Sel::Pezzo(s, z.sigla);
                         // Ogni richiesta passa di qui: con una scelta il kernel è sempre acceso.
-                        let luce = if scelto { Luce::Scelta } else if accese.is_some() { Luce::Accesa } else { Luce::Pari };
+                        let luce = if scelto { Luce::Scelta } else { self.luce(z) };
                         self.casa(o, q, luce, z.nome, z.breve, 0, "", Sel::Pezzo(s, z.sigla));
                     }
                 }
                 _ => {
                     for z in strati::di(s).filter(|z| z.col != C_NO) {
                         let c = z.col as i32;
-                        let alta = if s == Strato::Hardware { CASA_HW } else { CASA };
-                        let q = [cx(c), y + c / colonne * (alta + spazio), cw, alta];
-                        let luce = if self.sel == Sel::Pezzo(s, z.sigla) {
-                            Luce::Scelta
-                        } else {
-                            accese.map_or(Luce::Pari, |v| if v[c as usize] > 0 { Luce::Accesa } else { Luce::Spenta })
+                        let alta = match s {
+                            Strato::Hardware => CASA_HW,
+                            Strato::Servizi => casa_srv,
+                            _ => CASA,
                         };
-                        let (nome, sotto, dice) = self.scritta(z);
+                        let q = [cx(c), y + c / colonne * (alta + spazio), cw, alta];
+                        let luce = if self.sel == Sel::Pezzo(s, z.sigla) { Luce::Scelta } else { self.luce(z) };
+                        let (nome, mut sotto, dice) = self.scritta(z);
+                        // Con un'app scelta ogni pezzo dice quanto lo usa lei.
+                        if let (Luce::Accesa, Sel::App(s)) = (luce, &self.sel) {
+                            sotto = self.foto.una(Tipo::App, s).map_or(sotto, |a| self.usa(a, z).1);
+                        }
                         // Solo l'hardware ha una misura piena: quanto è occupato.
-                        let peso = if s == Strato::Hardware { self.carico(c as usize) } else { 0 };
+                        let peso = if s == Strato::Hardware && self.riga_di(z).is_some() { self.carico(c as usize) } else { 0 };
                         self.casa(o, q, luce, &nome, &sotto, peso, &dice, Sel::Pezzo(s, z.sigla));
                     }
                 }
@@ -251,7 +302,7 @@ impl Monitor {
             "cpu" => format!("{} core · {}", p.quanti_core(), manca(p.cpu(), per)),
             "ram" => format!("{} libera", manca(self.foto.ram(RAM_LIBERA), kb)),
             "gpu" => v.map_or("non c'è".into(), |_| manca(p.gpu(), per)),
-            "disco" => v.map_or("non c'è".into(), |v| format!("{} liberi", manca(v.n(DISCO_LIBERO), kb))),
+            "disco" => v.map_or("non c'è".into(), |v| v.n(DISCO_LIBERO).map_or_else(|| manca(v.n(DISCO_TOT), kb), |l| format!("{} liberi", kb(l)))),
             "rete" => v.map_or("non c'è".into(), |v| if v.n(RETE_SU) == Some(1) { format!("{}/s", manca(p.flusso(Tipo::Rete), kb)) } else { "scollegata".into() }),
             _ => if v.is_some() { "pronta".into() } else { "non c'è".into() },
         };

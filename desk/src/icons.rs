@@ -212,6 +212,8 @@ pub enum Sym {
     /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
     Scavalca, Entra, Esci, Ferma,
     Mouse, Pad, Cuffie,
+    /// Il computer da dentro (Monitor attività): misure, strati, processore, memoria, scheda grafica.
+    Cruscotto, Strati, Processore, Memoria, SchedaGrafica,
     /// Il passaggio fra due riprese (Moviola): due triangoli che si toccano.
     Passaggio,
 }
@@ -959,6 +961,11 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Legami => "collegamento",
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
+        Sym::Cruscotto => "cruscotto",
+        Sym::Strati => "strati",
+        Sym::Processore => "processore",
+        Sym::Memoria => "memoria",
+        Sym::SchedaGrafica => "scheda-grafica",
         Sym::Avviso => "avviso",
         Sym::Contagocce => "contagocce",
         Sym::Tinta => "tinta",

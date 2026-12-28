@@ -3430,7 +3430,10 @@ impl Desk {
             busy = true;
         }
         let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
-        self.suono.passo(&self.fs, m, dt);
+        {
+            let _t = crate::misure::conto(0, luogo::SUONO);
+            self.suono.passo(&self.fs, m, dt);
+        }
         crate::misure::passo(now as u64, |g, o| self.conti(g, o));
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
         any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());

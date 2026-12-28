@@ -5,8 +5,11 @@
 //! I numeri arrivano dal sistema come testo (`foto`), con contatori che crescono: qui si fanno le differenze. Quel che
 //! il sistema non misura resta «–». Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/monitor`
 //! (isolata), dalla scrivania (`desk/src/apps/monitor.rs`) e dal comando `monitor` del Terminale (`rapporto`).
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 extern crate alloc;
+/// Le prove leggono la macchina finta delle anteprime, che ci chiama per nome.
+#[cfg(test)]
+extern crate self as haiku_monitor;
 
 mod draw;
 pub mod foto;
@@ -20,7 +23,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 use foto::*;
-use haiku_testo::draw::{S_ELENCO, S_LEGAMI, S_OROLOGIO, S_TABELLA, S_TESSERA, S_TUTTO};
+use haiku_testo::draw::{S_ARCHIVIO, S_CRUSCOTTO, S_FINESTRA, S_INGRANAGGIO, S_INVIA, S_MEMORIA, S_OROLOGIO, S_PROCESSORE, S_SCHEDA, S_STRATI, S_TABELLA, S_TUTTO, S_WIFI};
 use haiku_testo::posti::Posti;
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_LATI, SYS_RIGA, SYS_WHEEL};
 use strati::Strato;
@@ -47,19 +50,19 @@ pub enum Vista {
 }
 
 pub const VISTE: [(Vista, &str, u8); 13] = [
-    (Vista::Cruscotto, "Cruscotto", S_TESSERA),
-    (Vista::Mappa, "Mappa del sistema", S_LEGAMI),
-    (Vista::App, "App e programmi", S_ELENCO),
-    (Vista::Servizi, "Servizi", S_ELENCO),
+    (Vista::Cruscotto, "Cruscotto", S_CRUSCOTTO),
+    (Vista::Mappa, "Mappa del sistema", S_STRATI),
+    (Vista::App, "App e programmi", S_FINESTRA),
+    (Vista::Servizi, "Servizi", S_INGRANAGGIO),
     (Vista::Micro, "Microkernel", S_TUTTO),
-    (Vista::Risorsa(0), "Processore", 47),
-    (Vista::Risorsa(1), "Memoria", 46),
-    (Vista::Risorsa(2), "Grafica", 30),
-    (Vista::Risorsa(3), "Dischi", 49),
-    (Vista::Risorsa(4), "Rete", 40),
+    (Vista::Risorsa(0), "Processore", S_PROCESSORE),
+    (Vista::Risorsa(1), "Memoria", S_MEMORIA),
+    (Vista::Risorsa(2), "Grafica", S_SCHEDA),
+    (Vista::Risorsa(3), "Dischi", S_ARCHIVIO),
+    (Vista::Risorsa(4), "Rete", S_WIFI),
     (Vista::Storia, "Storia", S_OROLOGIO),
     (Vista::Tempi, "Tempi", S_TABELLA),
-    (Vista::Richieste, "Richieste", S_TABELLA),
+    (Vista::Richieste, "Richieste", S_INVIA),
 ];
 
 /// Quello che l'ispettore racconta.
@@ -105,6 +108,8 @@ pub struct Monitor {
     pub vista: Vista,
     pub sel: Sel,
     pub avanzata: bool,
+    /// Questo sistema non dà misure: si dice, invece di aspettarle.
+    pub muto: bool,
     /// In pausa le letture non si guardano più: la foto resta ferma.
     pub pausa: bool,
     pub foto: Foto,
@@ -147,6 +152,7 @@ impl Monitor {
             vista: Vista::Cruscotto,
             sel: Sel::Tutto,
             avanzata: false,
+            muto: false,
             pausa: false,
             foto: Foto::default(),
             prima: Foto::default(),
@@ -209,7 +215,7 @@ impl Monitor {
             let k = |x: &Voce| match c {
                 2 => x.o0(APP_KB),
                 3 => p.di(x, APP_GPU).unwrap_or(0),
-                4 => self.richieste(x),
+                4 => self.richieste(x).unwrap_or(0),
                 _ => p.di(x, US).unwrap_or(0),
             };
             let o = if c == 0 { a.nome.cmp(&b.nome) } else { k(b).cmp(&k(a)).then_with(|| b.o0(APP_KB).cmp(&a.o0(APP_KB))) };
@@ -218,9 +224,9 @@ impl Monitor {
         v
     }
 
-    /// Le richieste al sistema di un'app, al secondo.
-    pub(crate) fn richieste(&self, a: &Voce) -> u64 {
-        (0..RICHIESTE.len()).filter_map(|i| self.passo().al_secondo(a, APP_R + i)).sum()
+    /// Le richieste al sistema di un'app, al secondo; un'app dentro il sistema non ne fa.
+    pub(crate) fn richieste(&self, a: &Voce) -> Option<u64> {
+        (0..RICHIESTE.len()).map(|i| self.passo().al_secondo(a, APP_R + i)).sum()
     }
 
     pub fn vai(&mut self, v: Vista) {
