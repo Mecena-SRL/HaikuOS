@@ -643,3 +643,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-28 Carta: elenchi a livelli (Tab, cartacore lib.rs), veri in Word e Writer (desk/src/apps/elenchi.rs::scrivi).
 - 2026-12-28 Tasti multimediali: `desk/src/input.rs` (`Key::Suono`), `Desk::tono` (stessa strada dei tasti delle cuffie), volume in `usb/src/hid.rs`.
 - 2026-12-28 Carta: docs/carta.md (cosa c'è, manca, non facciamo).
+- 28/12 Anteprima: motore PDF nostro `apps/pdfcore` (crate `haiku-pdf`, docs/anteprima.md); `hdraw/src/raster.rs` (`mask_pari`, la colonna fuori dalla riga non sporca la successiva).
