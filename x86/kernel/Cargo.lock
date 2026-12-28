@@ -797,6 +797,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gpudrv",
  "haiku-gui",
+ "haiku-hid",
  "haiku-hnet",
  "haiku-linuxfs",
  "haiku-macfs",
@@ -821,6 +822,7 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-tbolt",
+ "haiku-touch",
  "haiku-trama",
  "haiku-uac",
  "haiku-unimem",
@@ -1075,6 +1077,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"
