@@ -542,6 +542,10 @@ impl App {
         }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
+                // Il pizzico (o Ctrl e rotella) ingrandisce soltanto: in griglia non scorre.
+                if k & 1 << 8 != 0 && !self.open {
+                    return;
+                }
                 return self.rotella(k as u8 as i8 as i32);
             }
             if k & 0x0F00_0000 == 0 {

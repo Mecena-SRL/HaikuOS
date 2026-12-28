@@ -3818,7 +3818,8 @@ impl Desk {
                     self.release(self.mx, self.my);
                 }
             }
-            Event::Wheel(d) => self.wheel(if self.cfg.naturale { -d * 3 } else { d * 3 }),
+            // Con Ctrl la rotella ingrandisce: il verso non si gira.
+            Event::Wheel(d) => self.wheel(if self.cfg.naturale && !self.mods.ctrl { -d * 3 } else { d * 3 }),
         }
     }
 
