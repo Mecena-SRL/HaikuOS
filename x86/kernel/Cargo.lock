@@ -599,6 +599,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-conn"
+version = "0.1.0"
+dependencies = [
+ "haiku-net",
+ "rustls",
+ "web",
+]
+
+[[package]]
 name = "haiku-contatti"
 version = "0.1.0"
 dependencies = [
@@ -817,6 +826,7 @@ dependencies = [
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
+ "haiku-conn",
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",

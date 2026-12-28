@@ -1308,6 +1308,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if crate::cpumk::ended(app) {
         *entry = 0;
         slots[prog as usize] = 0;
+        crate::flussi::chiudi_tutti(prog);
         iso_end(app);
         return false;
     }
@@ -1316,6 +1317,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if let Some((p, c)) = crate::cpumk::place(app).filter(|_| !*detto) {
         *detto = true;
         crate::console::puts(&alloc::format!("[iso] {}: core {c}, processore {p}\n", iso_name(prog)));
+    }
+    if let Some(ok) = crate::flussi::giro(prog, &mut space(app)) {
+        with_mono(|m| m.file_answer(app, ok.then_some(&[][..])));
     }
     iso_file(prog, app);
     with_mono(|m| {
@@ -1369,33 +1373,31 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 
 /// Rete dell'app (permesso `NET`, `flussi`): `k` flusso 0 o 1. 30 apre (nome = server, `off` = porta, bit 16 =
 /// TLS subito); 31 scrive e 32 legge nella memoria dell'app (dati = `va` u64, misura u32), senza pezzi da 4 KB;
-/// 33 passa a TLS (STARTTLS); 34 chiude. La lettura risponde coi byte arrivati (u32), anche 0.
-fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+/// 33 passa a TLS (STARTTLS); 34 chiude. La lettura risponde coi byte arrivati (u32), anche 0. `Some(None)`: si risponde
+/// quando è fatto (`flussi::giro`), e intanto aspetta solo l'app.
+fn iso_rete(prog: u8, app: u8, op: u8, k: usize, off: u32, d: &[u8]) -> Option<Option<alloc::vec::Vec<u8>>> {
     if !with_mono(|m| m.sb.caps(app)).is_some_and(|c| c.has(haiku_caps::Caps::NET)) {
         return None;
     }
     let n = *d.first()? as usize;
-    let fatto = || alloc::vec::Vec::new();
     match op {
         30 => {
             let host = core::str::from_utf8(d.get(1..1 + n)?).ok().filter(|s| !s.is_empty())?;
-            crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| fatto())
+            crate::flussi::apri(prog, k, &iso_name(prog), host, off as u16, off & 1 << 16 != 0).map(|_| None)
         }
         31 | 32 => {
             let a = d.get(1 + n..13 + n)?;
             let (va, len) = (u64::from_le_bytes(a[..8].try_into().ok()?), u32::from_le_bytes(a[8..].try_into().ok()?));
-            let mut s = space(app);
-            let m = s.bytes(va, (len as usize).min(MAX_BULK), op == 32)?;
+            let len = (len as usize).min(MAX_BULK);
             if op == 31 {
-                crate::flussi::scrivi(prog, k, m).map(|_| fatto())
-            } else {
-                crate::flussi::leggi(prog, k, m).map(|n| (n as u32).to_le_bytes().to_vec())
+                return crate::flussi::scrivi(prog, k, va, len).map(|_| None);
             }
+            crate::flussi::leggi(prog, k, space(app).bytes(va, len, true)?).map(|n| Some((n as u32).to_le_bytes().to_vec()))
         }
-        33 => crate::flussi::cifra(prog, k).map(|_| fatto()),
+        33 => crate::flussi::cifra(prog, k).map(|_| None),
         _ => {
             crate::flussi::chiude(prog, k);
-            Some(fatto())
+            Some(Some(alloc::vec::Vec::new()))
         }
     }
 }
@@ -1436,7 +1438,10 @@ fn iso_file(prog: u8, app: u8) {
     }
     if (30..=34).contains(&op) {
         let r = iso_rete(prog, app, op, h as usize, off as u32, &d);
-        return with_mono(|m| m.file_answer(app, r.as_ref().map(|r| &r[..])));
+        if r != Some(None) {
+            with_mono(|m| m.file_answer(app, r.flatten().as_deref()));
+        }
+        return;
     }
     if h != 0 || op >= 3 {
         // File dati dall'utente: li conosce solo la scrivania (`iso_req`, `iso_answer`).

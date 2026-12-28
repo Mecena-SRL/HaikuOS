@@ -21,6 +21,7 @@ haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }
 haiku-virtio = { path = "../../virtio" }
 haiku-net = { path = "../../net" }
+haiku-conn = { path = "../../conn" }
 haiku-router = { path = "../../router" }
 haiku-wg = { path = "../../wg" }
 # TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),

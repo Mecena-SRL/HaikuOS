@@ -298,13 +298,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut last_in = 0u64;
     // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
     let mut foto: Option<crate::usbptp::Import> = None;
+    let mut prima = timer::now_us();
     loop {
         let now_in = timer::now_us();
+        // Prova dei siti: i giri oltre il decimo di secondo finiscono sulla seriale (nessuno deve aspettare la rete).
+        let giro = now_in - core::mem::replace(&mut prima, now_in);
+        if cfg!(feature = "web-test") && giro > 100_000 {
+            console::puts(&alloc::format!("[giro] {} ms\n", giro / 1000));
+        }
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         for (t, b) in crate::kfs::alerts() {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::netio::poll();
         crate::vpn::poll();
         if cfg!(feature = "usbnet-test") {
             crate::usbnet::test();
@@ -343,9 +350,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 }
             }
             upd_t = crate::timer::now_us() + 86_400_000_000;
-            if let Some(b) = d.cfg.upd_auto.then(|| crate::update::auto(d.cfg.upd_anteprima)).flatten() {
-                d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento disponibile", &alloc::format!("Build {b}: Impostazioni › Sistema"));
-            }
+            crate::update::auto(d.cfg.upd_auto.then_some(d.cfg.upd_anteprima));
+        }
+        if let Some(b) = crate::update::auto(None) {
+            d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento disponibile", &alloc::format!("Build {b}: Impostazioni › Sistema"));
         }
         if d.voce_attiva() {
             voce = voce.or_else(crate::snd::Out::new);
