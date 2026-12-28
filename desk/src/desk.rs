@@ -776,6 +776,7 @@ macro_rules! ctx {
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
             menu: $s.overlay == Overlay::Context,
+            ctrl: $s.mods.ctrl,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             siti: &$s.siti,
