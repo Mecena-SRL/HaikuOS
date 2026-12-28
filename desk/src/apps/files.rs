@@ -34,7 +34,6 @@ const TAG0: Id = VIRT + 8;
 /// `hot` sui Luoghi, non su un riquadro.
 const SIDE: usize = usize::MAX;
 /// Disco usato, in percento (Dispositivi e barra di stato).
-const USED: i32 = 59;
 
 /// Tipi di «Cerca» (Dolphin): Documenti, Immagini, Audio, Video.
 /// I filtri della ricerca (`App::filtri`).
@@ -220,6 +219,8 @@ pub struct Files {
     toast_r: Rect,
     /// (arrivato, c'era già): tenuti entrambi, il biglietto offre «Sostituisci».
     doppi: Vec<(Id, Id)>,
+    /// Ricerca nei testi già fatta, per (`Fs::gen`, parole): `elenca` passa di qui a ogni disegno.
+    nel_testo: core::cell::RefCell<(u32, String, Vec<Id>)>,
     /// Pannello Informazioni: pallini, stelle e commento del file mostrato.
     tag_r: Vec<(Rect, u8)>,
     star_r: Vec<(Rect, u8)>,
@@ -310,6 +311,7 @@ impl Files {
             toast: None,
             toast_r: Rect::default(),
             doppi: Vec::new(),
+            nel_testo: Default::default(),
             tag_r: Vec::new(),
             star_r: Vec::new(),
             note_r: Rect::default(),
@@ -513,7 +515,11 @@ impl Files {
             let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
-                v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
+                let mut c = self.nel_testo.borrow_mut();
+                if c.0 != fs.gen || c.1 != q {
+                    *c = (fs.gen, q.into(), fs.search_content(q, usize::MAX).into_iter().map(|h| h.0).collect());
+                }
+                v.extend(c.2.iter().copied().filter(|&i| fs.is_within(i, base)).take(300));
             }
             let filtri: Vec<_> = filtri.iter().map(|f| haiku_testo::filtro(f)).collect();
             v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
@@ -527,7 +533,7 @@ impl Files {
         } else if p.dir >= TAG0 {
             fs.tagged(p.dir - TAG0)
         } else if fs.exists(p.dir) {
-            fs.sorted_ex(p.dir, self.sort, self.desc, self.hidden)
+            self.in_ordine(fs, p.dir)
         } else {
             Vec::new()
         };
@@ -568,11 +574,18 @@ impl Files {
         (out, gruppi, fuori)
     }
 
+    /// Il contenuto di `dir` nell'ordine scelto, cartelle sempre prima (Dolphin).
+    fn in_ordine(&self, fs: &Fs, dir: Id) -> Vec<Id> {
+        let mut v = fs.sorted_ex(dir, self.sort, self.desc, self.hidden);
+        v.sort_by_key(|&i| !fs.node(i).is_dir());
+        v
+    }
+
     /// `id` e, se è una cartella aperta, quello che ha dentro.
     fn rami(&self, fs: &Fs, id: Id, aperte: &[Id], out: &mut Vec<Id>) {
         out.push(id);
         if aperte.contains(&id) && fs.node(id).is_dir() {
-            for c in fs.sorted_ex(id, self.sort, self.desc, self.hidden) {
+            for c in self.in_ordine(fs, id) {
                 self.rami(fs, c, aperte, out);
             }
         }
@@ -1153,7 +1166,12 @@ impl Files {
                 els.push(El::Occhiello(h.into()));
             }
             let v = Voce::new(id, Segno::Altro, &Self::dir_name(cx.fs, id), cur == id).fitta();
-            els.push(El::Voce(if id == ROOT { v.barra(USED) } else { v }));
+            // La barra c'è solo se il dato è vero.
+            let uso = (id == ROOT).then(crate::sysinfo::disco).flatten();
+            els.push(El::Voce(match uso {
+                Some((_, pct)) => v.barra(pct as i32),
+                None => v,
+            }));
         }
         let mut lato = core::mem::take(&mut self.lato);
         lato.sul(r);
@@ -1795,7 +1813,13 @@ impl App for Files {
         if gone {
             self.toast = None;
         }
-        core::mem::take(&mut self.dirty) | gone
+        // Se ciò che si poteva sostituire non c'è più, il suo biglietto se ne va.
+        let vano = !self.doppi.is_empty() && !self.doppi.iter().any(|d| cx.fs.exists(d.0) && !cx.fs.nel_cestino(d.0));
+        if vano {
+            self.doppi.clear();
+            self.toast = None;
+        }
+        core::mem::take(&mut self.dirty) | gone | vano
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
@@ -2124,6 +2148,10 @@ impl App for Files {
         self.trovati = items.len();
         let (conto, peso) = self.totale(cx.fs, self.pane(), &items);
         self.status = if self.pane().sel.is_empty() { conto } else { format!("{conto} ({peso})") };
+        // Spazio libero (Dolphin), non sui volumi: di quelli non si sa.
+        if let Some((liberi, _)) = crate::sysinfo::disco().filter(|_| self.pane().sel.is_empty() && !cx.fs.read_only(self.pane().dir)) {
+            self.status = format!("{} · {} {}", self.status, human_size(liberi), crate::lang::say("liberi", "free"));
+        }
         // Foglio stretto: F9 apre la barra laterale sopra il contenuto, con un velo.
         let sotto_riga = Rect::new(r.x, r.y + 1, r.w, r.h - 1);
         if self.side_over {
@@ -2739,6 +2767,7 @@ impl App for Files {
             MenuItem::new("Ordina per data", "", 127).on(self.sort == Sort::Date),
             MenuItem::new("Ordina per dimensione", "", 128).on(self.sort == Sort::Size),
             MenuItem::new("Ordina per tipo", "", 129).on(self.sort == Sort::Kind),
+            MenuItem::new("Ordine inverso", "", 172).on(self.desc),
             MenuItem::sep(),
         ];
         vista.extend(GROUPS.iter().enumerate().map(|(i, (g, n))| MenuItem::new(n, "", 161 + i as u16).on(self.group == *g)));
@@ -2913,6 +2942,7 @@ impl App for Files {
                 self.side_over &= !self.info;
             }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
+            172 => self.desc = !self.desc,
             130 => self.back(),
             131 => self.forward(),
             132 => self.go_up(cx.fs),
@@ -2929,6 +2959,13 @@ impl App for Files {
                 self.record(Op::Made(sel));
             }
             217 => self.elimina(cx),
+            218 => {
+                if let Some(s) = first.filter(|&s| cx.fs.exists(s)) {
+                    self.close_search();
+                    self.go(cx.fs.node(s).parent);
+                    self.select_only(s);
+                }
+            }
             216 => {
                 if let Some((a, b)) = self.paragonabili {
                     cx.reqs.push(Req::Confronta(a, b));
@@ -3021,6 +3058,11 @@ impl App for Files {
                 }
                 // Al massimo 12 voci: Duplica qui resta a Ctrl+D e nel menu Modifica, il terminale a F4,
                 // «Sigilla ora» nelle Proprietà. Comprimi vale per tutti i file scelti.
+                // In Cerca e nei Recenti: andare dove sta (Dolphin «Apri percorso»), al posto di Comprimi.
+                let altrove = self.searching || self.pane().dir >= VIRT;
+                if altrove {
+                    v.push(MenuItem::new("Mostra nella cartella", "", 218).sym(Sym::Folder));
+                }
                 if !in_trash {
                     if matches!(cx.fs.node(id).kind, Kind::Image { .. }) {
                         v.push(MenuItem::new("Imposta come sfondo", "", crate::desk::SFONDO).sym(Sym::Desktop));
@@ -3028,7 +3070,9 @@ impl App for Files {
                     if self.paragonabili.is_some() {
                         v.push(MenuItem::new("Confronta", "", 216).sym(Sym::Split));
                     }
-                    v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
+                    if !altrove {
+                        v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
+                    }
                 }
                 v.push(MenuItem::new("Copia percorso", "", crate::desk::COPIA_PERCORSO).sym(Sym::Copy));
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {

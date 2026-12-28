@@ -3,7 +3,7 @@
 //! Formato nativo `.hdoc` (`Kind::Rich`, `haiku_carta::rich`): una riga per paragrafo, il primo
 //! carattere è lo stile, i segni U+E000+k cambiano grassetto, corsivo e sottolineato.
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
-use super::{iso, note_office};
+use super::{elenchi, iso, note_office};
 use crate::app::*;
 use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
@@ -91,12 +91,32 @@ fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::V
     Some(v.into_iter().map(|x| x.1).collect())
 }
 
+/// Una parte del pacchetto, lunga quanto dice l'indice dello ZIP (al più 4 MB); vuota se manca.
+fn parte(data: &[u8], nome: &str) -> Option<Vec<u8>> {
+    let mut size = None;
+    zip::voci(data, |v| {
+        size = (v.nome == nome.as_bytes()).then_some(v.size);
+        size.is_some()
+    })?;
+    let Some(size) = size else { return Some(Vec::new()) };
+    let mut b = vec![0u8; (size <= 4 << 20).then_some(size)?];
+    let n = zip::extract(data, nome.as_bytes(), &mut b).ok()?;
+    b.truncate(n);
+    Some(b)
+}
+
 /// Legge un docx o un odt. None se il file non è leggibile.
 pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
-    const CAP: usize = 256 * 1024;
-    let (mut xml, mut out, mut fm, mut runs) = (vec![0u8; CAP], vec![0u8; CAP], vec![0u8; CAP / 4], vec![0u8; CAP]);
-    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { CAP }], [0u8; 256]);
-    let d = zip::extract(data, if odt { &b"content.xml"[..] } else { b"word/document.xml" }, &mut xml).ok()?;
+    let styles = parte(data, if odt { "styles.xml" } else { "word/styles.xml" })?;
+    let xml = parte(data, if odt { "content.xml" } else { "word/document.xml" })?;
+    if xml.is_empty() {
+        return None;
+    }
+    let xml = if odt { elenchi::odt(&xml, &styles) } else { elenchi::docx(&xml, &parte(data, "word/numbering.xml")?, &styles) };
+    // Il testo è sempre più corto del suo XML.
+    let (d, cap) = (xml.len(), xml.len() + 1);
+    let (mut out, mut fm, mut runs) = (vec![0u8; cap], vec![0u8; cap / 4 + 64], vec![0u8; cap]);
+    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { cap }], [0u8; 256]);
     // Le frasi di un odt: ognuna dice dove comincia, e poi dove finisce.
     let mut frasi: Vec<(Vec<u8>, usize, Option<usize>, note::Voce)> = Vec::new();
     let (k, n) = if odt {
@@ -139,6 +159,8 @@ pub struct Documents {
     area: Rect,
     /// Millisecondi dell'ultimo giro.
     ora: u32,
+    /// Dove si è fatto il doppio clic: il trascinamento lì vicino non disfa la scelta.
+    doppio: Option<(i32, i32)>,
     /// Come si chiama finché non ha un file.
     nome: &'static str,
 }
@@ -165,7 +187,10 @@ impl Documents {
     fn leggi(fs: &Fs, file: Option<Id>) -> Carta {
         match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
-            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
+            // Mai un foglio bianco al posto di un file che non si è capito.
+            Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| {
+                Carta::from_hdoc(say("BQuesto documento non si apre\n@Il file è intatto: non è stato toccato.", "BThis document can't be opened\n@The file is untouched."))
+            }),
             _ => Carta::from_hdoc(""),
         }
     }
@@ -174,7 +199,7 @@ impl Documents {
         let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, nome: "Senza titolo" };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, doppio: None, nome: "Senza titolo" };
         d.sync();
         d
     }
@@ -239,6 +264,19 @@ impl Documents {
         }
         let (docs, size) = (cx.fs.docs, data.len() as u64);
         cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+    }
+
+    /// Il PDF nella cartella Documenti, uguale alla pagina.
+    fn pdf(&mut self, cx: &mut Ctx) {
+        let data = self.c.pdf(crate::text::per_pdf());
+        let n = cx.fs.free_name(cx.fs.docs, &format!("{}.pdf", self.base(cx.fs)));
+        if cx.office_store.is_some_and(|write| !write(&n, &data, false)) {
+            Self::fail(cx, "Impossibile scrivere il file esportato su disco.");
+            return;
+        }
+        let (docs, size) = (cx.fs.docs, data.len() as u64);
+        cx.fs.add(docs, &n, Kind::Office(data), size, cx.now_min);
+        cx.reqs.push(Req::Eco(format!("{n}: {}", crate::lang::tr("salvato in Documenti"))));
     }
 
     /// Un messaggio al cuore: vero se lo usa.
@@ -392,11 +430,20 @@ impl App for Documents {
         let ms = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(50);
         self.c.anima(ms, cx.cfg.anim_ms)
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+    /// Due clic scelgono la parola, tre il paragrafo.
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, m: Mods) {
         self.click(x, y, m.shift);
+        self.doppio = None;
+        if c > 1 && !m.shift && self.c.scegli(c > 2) {
+            self.doppio = Some((x, y));
+            self.sync();
+        }
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
-        self.click(x, y, true);
+        if self.doppio.is_none_or(|d| (x - d.0).abs() > 4 || (y - d.1).abs() > 4) {
+            self.doppio = None;
+            self.click(x, y, true);
+        }
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         self.send(iso::rotella(x - self.at.0, d));
@@ -442,6 +489,7 @@ impl App for Documents {
             "Archivio",
             vec![
                 MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus),
+                MenuItem::new("Esporta come PDF", "", 810),
                 MenuItem::new("Esporta come Word (.docx)", "", 808),
                 MenuItem::new("Esporta come OpenDocument (.odt)", "", 809),
             ],
@@ -453,6 +501,7 @@ impl App for Documents {
         match id {
             800 => cx.reqs.push(Req::Launch(AppKind::Documents)),
             808 | 809 => self.export(cx, id == 809),
+            810 => self.pdf(cx),
             _ => {
                 if let Some(id) = id.checked_sub(iso::APP_IDS) {
                     let f = self.d.fuoco();

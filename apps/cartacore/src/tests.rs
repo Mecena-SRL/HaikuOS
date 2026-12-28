@@ -291,3 +291,23 @@ fn riprende_stili_e_commenti() {
     b.key(K_CTRL | 'z' as u32);
     assert_eq!(b.hdoc(), prima);
 }
+
+#[test]
+fn due_clic_la_parola_tre_il_paragrafo() {
+    let mut c = carta("uno due, tre");
+    c.t.go(at(0, 5), false);
+    assert!(c.scegli(false));
+    assert_eq!(c.t.sel(), Some((at(0, 4), at(0, 7))));
+    assert!(c.scegli(true));
+    assert_eq!(c.t.sel(), Some((at(0, 0), at(0, 12))));
+}
+
+#[test]
+fn il_pdf_ha_le_pagine_e_il_testo_dello_schermo() {
+    let mut c = carta("Perché (no)\nseconda");
+    c.pages = Some(false);
+    let p = c.pdf([b"ttf", b"ttf"]);
+    let t = |s: &[u8]| p.windows(s.len()).any(|w| w == s);
+    assert!(t(b"%PDF-1.4") && t(b"/Count 1 ") && t(b"(Perch\xE9 \\(no\\)) Tj") && t(b"%%EOF"));
+    assert_eq!(c.pages, Some(false));
+}

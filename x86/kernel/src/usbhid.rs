@@ -66,6 +66,7 @@ struct Host {
     radios: Vec<(usize, usize)>,
     /// Fotocamere e telefoni con la sessione aperta.
     ptps: Vec<crate::usbptp::Ptp>,
+    prints: Vec<crate::usbprint::Printer>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -171,7 +172,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), prints: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -232,6 +233,11 @@ impl Host {
         while let Some(k) = self.ptps.iter().position(|c| c.d.port == p) {
             let c = self.ptps.remove(k);
             self.hc.disable(c.d);
+        }
+        while let Some(k) = self.prints.iter().position(|c| c.d.port == p) {
+            // Lo slot si spegne prima di liberare gli anelli e i buffer.
+            let c = self.prints.remove(k);
+            self.hc.free_slot(c.d.slot);
         }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
@@ -308,6 +314,7 @@ impl State {
             Some(Found::Cam(c)) => host.cams.push(c),
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c)) => host.ptps.push(c),
+            Some(Found::Print(c)) => host.prints.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, id)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
@@ -363,6 +370,7 @@ enum Found {
     Cam(crate::uvc::Cam),
     Disk(crate::usbatom::Msc),
     Ptp(crate::usbptp::Ptp),
+    Print(crate::usbprint::Printer),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi o Bluetooth, con la sua configurazione e i suoi numeri (produttore, prodotto): parte come l'audio.
@@ -415,6 +423,16 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
             crate::usbatom::record(f, pl, &[]);
             return Some(Found::Radio(d, c, id));
         }
+    }
+    // Stampanti prima della rete e dei dischi: molte hanno anche lo scanner, il fax o il lettore di schede.
+    if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
+        d = match crate::usbprint::open(hc, d, &c, f.product.as_str()) {
+            Ok(p) => {
+                crate::usbatom::record(f, pl, &[]);
+                return Some(Found::Print(p));
+            }
+            Err(d) => d,
+        };
     }
     // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
     if let Some((f, pl)) = plan.as_ref().filter(|(_, pl)| ifs.is_empty() && !crate::usbatom::has_video(pl)) {
@@ -639,6 +657,10 @@ fn poll(s: &mut State) {
                 c.event(&mut host.hc, &e);
                 continue;
             }
+            if let Some(p) = host.prints.iter_mut().find(|p| p.d.slot == e.slot()) {
+                p.event(&mut host.hc, &e);
+                continue;
+            }
             if let Some(x) = host.hubs.iter_mut().find(|x| x.d.slot == e.slot() && x.dci == e.ep()) {
                 x.idle = true;
                 x.halted = !matches!(e.code(), 1 | 13);
@@ -685,6 +707,9 @@ fn poll(s: &mut State) {
     }
     let now = crate::timer::now_us();
     for h in &mut s.hosts {
+        for p in &mut h.prints {
+            p.tick(&mut h.hc, now);
+        }
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
         for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {
             if h.moved.insert(n.0) {
@@ -733,6 +758,22 @@ pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -
     let h = state()?.hosts.iter_mut().find(|h| h.disks.iter().any(|m| m.id == id))?;
     let m = h.disks.iter_mut().find(|m| m.id == id)?;
     Some(f(&mut h.hc, m))
+}
+
+/// Tutte le stampanti attaccate, ognuna con il suo controller.
+pub fn prints(mut f: impl FnMut(&mut Hc, &mut crate::usbprint::Printer)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for p in &mut h.prints {
+            f(&mut h.hc, p);
+        }
+    }
+}
+
+/// La stampante `id`, se è ancora attaccata.
+pub fn with_print<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbprint::Printer) -> R) -> Option<R> {
+    let h = state()?.hosts.iter_mut().find(|h| h.prints.iter().any(|p| p.id == id))?;
+    let p = h.prints.iter_mut().find(|p| p.id == id)?;
+    Some(f(&mut h.hc, p))
 }
 
 /// Tutte le fotocamere accese, ognuna con il suo controller.

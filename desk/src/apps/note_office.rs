@@ -2,6 +2,7 @@
 //! `haiku-office`; qui si aggiungono le parti loro, e si rileggono. Word sta in `documents.rs`.
 use alloc::{borrow::Cow, collections::BTreeMap, format, string::String, vec, vec::Vec};
 pub use haiku_carta::note::Voce;
+use haiku_griglia::formula::cell_name;
 use haiku_office::{slides::{slide_files, MAX_SLIDES}, zip};
 
 /// I commenti di un foglio: riga e colonna.
@@ -138,13 +139,13 @@ fn autore<'a>(v: &mut Vec<&'a str>, chi: &'a str) -> usize {
 }
 
 /// Il foglio `pkg` coi suoi commenti: una nota per cella, che dice in grassetto chi e quando, e sotto che cosa.
-pub fn in_xlsx(pkg: Vec<u8>, note: &Celle) -> Option<Vec<u8>> {
+pub fn in_xlsx(pkg: Vec<u8>, foglio: usize, note: &Celle) -> Option<Vec<u8>> {
     if note.is_empty() {
         return Some(pkg);
     }
     let (mut chi, mut com, mut vml) = (Vec::new(), String::new(), String::new());
     for (i, ((r, c), voci)) in note.iter().enumerate() {
-        com += &format!("<comment ref=\"{}{}\" authorId=\"{}\"><text>", (b'A' + *c as u8) as char, r + 1, autore(&mut chi, &voci.first()?.chi));
+        com += &format!("<comment ref=\"{}\" authorId=\"{}\"><text>", cell_name(*r as u32, *c as u16), autore(&mut chi, &voci.first()?.chi));
         for (j, v) in voci.iter().enumerate() {
             let ora = if v.quando > 0 { format!(", {}", &data(v.quando).replace('T', " ")[..16]) } else { String::new() };
             com += &format!("<r><rPr><b/><sz val=\"9\"/><rFont val=\"Tahoma\"/></rPr><t xml:space=\"preserve\">{}{}{ora}:</t></r><r><rPr><sz val=\"9\"/><rFont val=\"Tahoma\"/></rPr><t xml:space=\"preserve\">\n{}</t></r>", if j > 0 { "\n" } else { "" }, esc(&v.chi), esc(&v.testo));
@@ -154,23 +155,37 @@ pub fn in_xlsx(pkg: Vec<u8>, note: &Celle) -> Option<Vec<u8>> {
         vml += &format!("<v:shape id=\"_x0000_s{}\" type=\"#_x0000_t202\" style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:150pt;height:{}pt;z-index:{};visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\"><v:fill color2=\"#ffffe1\"/><v:shadow color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/><v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"/></v:textbox><x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>{r}</x:Row><x:Column>{c}</x:Column></x:ClientData></v:shape>", 1025 + i, 30 + 30 * voci.len().min(8), i + 1);
     }
     let autori: String = chi.iter().map(|a| format!("<author>{}</author>", esc(a))).collect();
-    let nuove = [
-        ("xl/comments1.xml".into(), format!("{TESTA}<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors>{autori}</authors><commentList>{com}</commentList></comments>")),
-        ("xl/drawings/vmlDrawing1.vml".into(), format!("<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>{vml}</xml>")),
-        ("xl/worksheets/_rels/sheet1.xml.rels".into(), format!("{TESTA}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{RELAZIONI}/vmlDrawing\" Target=\"../drawings/vmlDrawing1.vml\"/><Relationship Id=\"rId2\" Type=\"{RELAZIONI}/comments\" Target=\"../comments1.xml\"/></Relationships>")),
+    let mut nuove = vec![
+        (format!("xl/comments{foglio}.xml"), format!("{TESTA}<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors>{autori}</authors><commentList>{com}</commentList></comments>")),
+        (format!("xl/drawings/vmlDrawing{foglio}.vml"), format!("<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>{vml}</xml>")),
     ];
-    metti(&pkg, &nuove, &[
-        ("[Content_Types].xml", "<Override", "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>".into()),
-        ("[Content_Types].xml", "</Types>", "<Override PartName=\"/xl/comments1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>".into()),
-        ("xl/worksheets/sheet1.xml", "</worksheet>", format!("<legacyDrawing xmlns:r=\"{RELAZIONI}\" r:id=\"rId1\"/>")),
-    ])
+    let mut dentro = vec![
+        ("[Content_Types].xml", "</Types>", format!("<Override PartName=\"/xl/comments{foglio}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml\"/>")),
+    ];
+    // Il tipo dei riquadri si dichiara una volta per tutti i fogli.
+    let vml = "<Default Extension=\"vml\"";
+    if !pkg.windows(vml.len()).any(|w| w == vml.as_bytes()) {
+        dentro.push(("[Content_Types].xml", "<Override", format!("{vml} ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>")));
+    }
+    let sheet = format!("xl/worksheets/sheet{foglio}.xml");
+    dentro.push((&sheet, "</worksheet>", format!("<legacyDrawing xmlns:r=\"{RELAZIONI}\" r:id=\"rIdV\"/>")));
+    // Il foglio può avere già dei legami (un grafico): i nostri si aggiungono.
+    let rels = format!("xl/worksheets/_rels/sheet{foglio}.xml.rels");
+    let legami = format!("<Relationship Id=\"rIdV\" Type=\"{RELAZIONI}/vmlDrawing\" Target=\"../drawings/vmlDrawing{foglio}.vml\"/><Relationship Id=\"rIdC\" Type=\"{RELAZIONI}/comments\" Target=\"../comments{foglio}.xml\"/>");
+    if pkg.windows(rels.len()).any(|w| w == rels.as_bytes()) {
+        dentro.push((&rels, "</Relationships>", legami));
+    } else {
+        nuove.push((rels.clone(), format!("{TESTA}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{legami}</Relationships>")));
+    }
+    metti(&pkg, &nuove, &dentro)
 }
 
-/// «B3» → (2, 1), dentro il foglio di Griglia.
+/// «B3» → (2, 1).
 fn cella(s: &str) -> Option<(usize, usize)> {
-    let c = s.bytes().next()?.wrapping_sub(b'A') as usize;
-    let r = s.get(1..)?.parse::<usize>().ok()?.checked_sub(1)?;
-    (c < super::griglia::COLS && r < super::griglia::ROWS).then_some((r, c))
+    match haiku_griglia::formula::lex(s)?.first()?.0 {
+        haiku_griglia::formula::Tok::Ref(ref r) => Some((r.a.row? as usize, r.a.col? as usize)),
+        _ => None,
+    }
 }
 
 /// Le frasi di una nota: prima di ognuna una riga dice chi, e quando. È in grassetto (qui `\u{1}`), ma LibreOffice lo
@@ -200,11 +215,12 @@ fn frasi(t: &str, autore: &str) -> Vec<Voce> {
     v
 }
 
-/// I commenti del primo foglio: le note, e le conversazioni di Excel 365 (che nelle note mette solo un avviso).
-pub fn da_xlsx(z: &[u8]) -> Celle {
-    const FOGLIO: &str = "xl/worksheets/sheet1.xml";
+/// I commenti di un foglio (dal primo, 1): le note, e le conversazioni di Excel 365 (che nelle note mette solo un avviso).
+pub fn da_xlsx(z: &[u8], foglio: usize) -> Celle {
+    let nome = format!("xl/worksheets/sheet{foglio}.xml");
+    let nome = nome.as_str();
     let (mut p, mut v) = (Pacco(z, Vec::new()), Celle::new());
-    if let Some(x) = p.legata(FOGLIO, "/threadedComment") {
+    if let Some(x) = p.legata(nome, "/threadedComment") {
         let persone = p.parte("xl/persons/person.xml").unwrap_or_default();
         let (mut dove, mut chi, mut ora) = (None, String::new(), 0);
         for (nome, chiude, a, testo) in tag(&x).filter(|t| !t.1) {
@@ -222,7 +238,7 @@ pub fn da_xlsx(z: &[u8]) -> Celle {
             }
         }
     }
-    let Some(x) = p.legata(FOGLIO, "/comments") else { return v };
+    let Some(x) = p.legata(nome, "/comments") else { return v };
     let autori: Vec<String> = tag(&x).filter(|t| t.0 == "author" && !t.1).map(|t| unesc(t.3)).collect();
     let (mut dove, mut chi, mut grasso, mut t) = (None, "", false, String::new());
     for (nome, chiude, a, testo) in tag(&x) {
