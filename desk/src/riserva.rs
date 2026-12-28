@@ -4,13 +4,11 @@
 //! (`web::font`): un file rovinato dà un carattere in meno, mai un arresto.
 use crate::raster::Mask;
 use alloc::{rc::Rc, sync::Arc, vec::Vec};
-use haiku_browser::faces::SYSTEM;
+use haiku_browser::faces::{cjk, SYSTEM};
 use web::font::{Face, FontSet, Want};
 use web::raster::{Raster, M};
 use web::svg::path::Path;
 
-/// Cinese, giapponese, coreano (WenQuanYi Micro Hei, Apache 2.0).
-static CJK: &[u8] = include_bytes!("../../fonts/CJK/Cjk.woff2");
 /// Cartella in Documenti dei caratteri installati.
 pub const CARTELLA: &str = "Caratteri";
 /// Un file più grande di così (anche scompattato) non si apre.
@@ -31,7 +29,7 @@ pub fn di_sistema(i: usize) -> Option<web::font::Font> {
     match i {
         0 => web::font::Font::open(SYSTEM.0.iter().find(|f| f.names.contains(&"verdana"))?.files[0].3),
         1 => web::font::Font::open(SYSTEM.0.last()?.files[0].3),
-        _ => apri(CJK),
+        _ => web::font::Font::open(cjk()?),
     }
 }
 
@@ -158,7 +156,7 @@ impl Riserva {
             }
         }
         if ideogramma(c) {
-            let f = self.cjk.get_or_insert_with(|| apri(CJK)).as_ref()?;
+            let f = self.cjk.get_or_insert_with(|| web::font::Font::open(cjk()?)).as_ref()?;
             let g = f.gid(c);
             return (g != 0).then(|| uno(f, g, px, base, grasso));
         }
