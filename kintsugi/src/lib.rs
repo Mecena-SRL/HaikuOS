@@ -24,6 +24,7 @@ pub mod enc;
 pub mod fs;
 pub mod io;
 pub mod lz;
+mod zs;
 pub mod part;
 pub mod par;
 pub mod ptr;

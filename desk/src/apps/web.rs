@@ -1327,6 +1327,7 @@ fn nome(k: Key) -> String {
         Key::PgDn => "PageDown",
         Key::Print => "PrintScreen",
         Key::Menu => "ContextMenu",
+        Key::Suono(_) => "MediaPlayPause",
     }
     .into()
 }
