@@ -2,7 +2,7 @@
 
 Un solo servizio per tutti (scrivania, app isolate, Archivi, programmi di altri sistemi), sopra Kintsugi e sopra i volumi esterni (`fs/vol`, `fatfs/`). **Nessun file intero in memoria**: si legge e si scrive a pezzi, le dimensioni sono `u64`.
 
-Stato: contratto. Oggi la scrivania tiene i file interi in memoria.
+Stato: **collegabile nell'avvio normale** per la casa (`casa:/…`). Dalla scrivania è `Fs::servizio` (`desk/src/servizio.rs`); il cuore è `kintsugi/src/service.rs`; la scrivania fuori dal kernel usa le chiamate 0x120 `open`, 0x121 `read`, 0x122 `write`, 0x123 `close`, 0x124 `size`. Mancano: `list`, `mkdir`, `rename`, `set_time`, `free_name`, i volumi esterni (si aggiungono in `x86/kernel/src/kfs.rs::SERVIZIO` con un prefisso `<volume>:/`, maniglie nei bit alti) e le app isolate. La scrivania tiene ancora i file interi in memoria.
 
 ## Operazioni
 
@@ -20,7 +20,7 @@ Stato: contratto. Oggi la scrivania tiene i file interi in memoria.
 | `free_name(cartella, nome) -> nome` | il primo nome libero |
 | `space(volume) -> (liberi, totali)` | per dire prima se ci sta |
 
-- **Percorsi:** `casa:/Documenti/a.txt` per Kintsugi, `<volume>:/…` per un disco esterno. Il servizio decide quali volumi e cartelle vede chi chiama: il percorso non dà diritti.
+- **Percorsi:** `casa:/Documents/a.txt` per Kintsugi, `<volume>:/…` per un disco esterno. Il servizio decide quali volumi e cartelle vede chi chiama: il percorso non dà diritti.
 - **App isolate:** non conoscono percorsi. Al posto del percorso danno la maniglia di un file avuto dall'utente: `open`, `mkdir` e `list` lavorano **accanto** a quel file (se il volume si legge soltanto, in Download) o sotto la cartella data; `list` scende nell'albero.
 - **Pezzi:** al massimo 1 MB per chiamata. Nessuna chiamata dura più di un pezzo.
 - **Avanzamento e annullamento:** non servono chiamate apposta. Chi copia fa il giro a pezzi, mostra `scritti / size` e per annullare chiude senza `tieni`. Chi muore con un file aperto vale come annullato.

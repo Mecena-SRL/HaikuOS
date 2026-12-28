@@ -17,7 +17,9 @@ const FLUSH: u64 = 0x103;
 const IDLE: u64 = 0x104;
 const LOG: u64 = 0x105;
 const DOCS: u64 = 0x110;
-const DOC_WRITE: u64 = 0x111;
+const OPEN: u64 = 0x120;
+const WRITE: u64 = 0x122;
+const CLOSE: u64 = 0x123;
 /// Dove il kernel mappa il buffer di schermo.
 const FB: usize = 0x80_2000_0000;
 
@@ -81,10 +83,20 @@ fn docs(d: &mut Desk) {
     }
 }
 
+/// Salva a pezzi col servizio dei file: il documento vecchio resta finché il nuovo non è intero.
 fn salva(name: &str, data: &[u8], replace: bool) -> bool {
-    let head = name.len() as u32 | (replace as u32) << 31;
-    let m = [&head.to_le_bytes()[..], name.as_bytes(), data].concat();
-    call(DOC_WRITE, m.as_ptr() as u64, m.len() as u64) == 1
+    let m = [&[1 + replace as u8][..], b"casa:/Documents/", name.as_bytes()].concat();
+    let h = call(OPEN, m.as_ptr() as u64, m.len() as u64);
+    if h == u64::MAX {
+        return false;
+    }
+    let ok = data.chunks(1 << 20).enumerate().all(|(i, c)| {
+        let args = [(i << 20) as u64, c.as_ptr() as u64, c.len() as u64];
+        call(WRITE, h, args.as_ptr() as u64) == c.len() as u64
+    });
+    let ok = call(CLOSE, h, ok as u64) == 1 && ok;
+    log(if ok { "[scrivania] salvato\n" } else { "[avviso] scrivania: non salvato\n" });
+    ok
 }
 
 /// `arg`: larghezza, altezza (16 bit), riga del buffer (16 bit), rotella.

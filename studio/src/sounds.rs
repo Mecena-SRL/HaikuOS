@@ -456,7 +456,7 @@ pub fn draw<S: Surface + ?Sized>(s: &mut S, ed: &Editor, l: &Layout) {
         }
         icon(s, Rect::new(a.x + u / 3, a.y, rh * 3 / 4, rh), if e.song { "note" } else { "play" }, if e.song { VIOLET } else { TEAL });
         let nw = if e.preset { text_w(fs * 4 / 5, "preset") + u } else { 0 };
-        label(s, Rect::new(a.x + u / 3 + rh, a.y, a.w - rh - nw - u / 2, a.h), fs, &e.id, if e.preset { MUTED } else if i == pn.sel { TEXT } else { 0xC9CCD4 });
+        label(s, Rect::new(a.x + u / 3 + rh, a.y, a.w - rh - nw - u / 2, a.h), fs, &e.id, if e.preset { MUTED } else if i == pn.sel { TEXT } else { SOFT });
         if e.preset {
             label_r(s, Rect::new(a.x, a.y, a.w - u * 2 / 3, a.h), fs * 4 / 5, "preset", DIM);
         }

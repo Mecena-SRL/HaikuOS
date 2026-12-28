@@ -224,11 +224,11 @@ fn chiede() {
 }
 
 /// Quello che chiede una suite da ufficio (`apps/win/ufficio.c`): errori precisi sui percorsi, codice in un blocco qualunque, lavori in
-/// disparte, la coda, e gli appunti come oggetto, che si fa vivo solo quando serve.
+/// disparte, la coda, gli appunti come oggetto, che si fa vivo solo quando serve, e il tema dei controlli.
 #[test]
 fn ufficio() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-ufficio-x86_64.exe")], "", None, |_| {});
-    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\n";
+    let attesa = "apre 0 2 3, crea 0 3, trova 4 1 -3\nscrive 1, esegue 42\nlavori 15\ncoda 0 8 0\noggetto 0 0 uno 1, messo 0 0, chiesto 0 dopo 1\nlasciato 1\ntema 1 0, disegna 0 0 ff, casella 16\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{} {}", r.err, r.missing);
 }
 

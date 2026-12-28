@@ -36,8 +36,9 @@ pub struct Mod {
     names: Props,
     /// `import * as x`: l'oggetto, e un ambiente che lo contiene.
     ns: Option<(O, O)>,
-    /// Non si è potuto leggere (`bad`), o è finito con un errore (`err`).
+    /// Non si è potuto leggere (`bad`; `lost`: non è arrivato), o è finito con un errore (`err`).
     bad: Option<Value>,
+    lost: bool,
     err: Option<Value>,
     idx: u32,
     low: u32,
@@ -122,9 +123,9 @@ impl Interp {
     pub fn module_load(&mut self, url: &str) {
         self.module_at(url, false);
     }
-    /// Il modulo non si è potuto leggere, o uno di quelli che importa.
-    pub fn module_bad(&self, url: &str) -> bool {
-        self.modules.iter().any(|m| m.url == url && m.bad.is_some())
+    /// L'errore di un modulo che non è arrivato? Lo viene a sapere solo chi l'ha chiesto.
+    pub fn module_lost(&self, e: &Value) -> bool {
+        self.modules.iter().any(|m| m.lost && m.bad.as_ref().and_then(|b| b.obj()) == e.obj())
     }
     fn module_url(&mut self, name: &str, base: &str) -> Result<String, Value> {
         match (self.loader.resolve)(self, name, base) {
@@ -144,7 +145,7 @@ impl Interp {
                 Err(e) => self.fail("TypeError", e),
             };
             self.modules[i].st = St::Ready;
-            self.modules[i].bad = r.err();
+            (self.modules[i].bad, self.modules[i].lost) = (r.err(), text.is_err());
         }
         self.module_progress();
     }
@@ -167,7 +168,9 @@ impl Interp {
             return self.fail("RangeError", "Too many modules");
         }
         for (n, json) in &info.reqs {
-            let u = self.module_url(n.as_str(), &url)?;
+            let Some(u) = (self.loader.resolve)(self, n.as_str(), &url) else {
+                return self.fail("TypeError", &brief!("Failed to resolve module specifier \"{n}\". Relative references must start with either \"/\", \"./\", or \"../\"."));
+            };
             deps.push(self.module_at(&u, *json));
         }
         let m = &mut self.modules[i];
@@ -278,6 +281,13 @@ impl Interp {
                     let f = self.new_clos("", 1, arrived, alloc::vec![p.into(), true.into(), m.into()]);
                     let g = self.new_clos("", 1, arrived, alloc::vec![p.into(), false.into()]);
                     self.on_settle(q, f.into(), g.into());
+                }
+                // chi lo ha chiesto sente il nome di quello che voleva lui, anche se manca uno più sotto
+                Err(e) if self.module_lost(&e) && !self.modules[m].lost => {
+                    let text = alloc::format!("Failed to fetch dynamically imported module: {}", self.modules[m].url);
+                    let e = self.fail::<()>("TypeError", &text).unwrap_err();
+                    (self.modules[m].bad, self.modules[m].lost) = (Some(e.clone()), true);
+                    self.settle(p, false, e);
                 }
                 Err(e) => self.settle(p, false, e),
             }

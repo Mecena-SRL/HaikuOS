@@ -8,22 +8,26 @@ Codice: `x86/kernel/src/acpi.rs` (tabelle, S5, S3) e `x86/kernel/src/battery.rs`
 
 ## Sospensione in RAM (S3)
 
-`acpi::suspend()`:
+`acpi::can_suspend()` dice se si può: servono `_S3_` nel DSDT, la FACS (dal FADT), uno schermo che poi si riaccende (`gpus::wakes`) e un firmware che non tenga niente di suo nella memoria che il kernel si prende a indirizzi fissi (`mem::firmware_intact`). Se no `suspend` non fa niente: chi offre «Sospendi» lo chieda prima. Poi `acpi::suspend()`:
 
-1. legge `_S3_` dal DSDT e la FACS (dal FADT);
+1. ferma app, rete, USB, audio e dischi; le schede grafiche finiscono ciò che fanno e lo schermo si spegne (`gpus::sleep`);
 2. scrive nella FACS il vettore di risveglio 0x6000, cioè il trampolino dei core secondari (`smp.rs`), con CR0, CR3, CR4 ed EFER presi in quel momento (`smp::arm`);
 3. salva i registri e la pila (`s3_save`), svuota le cache (`wbinvd`) e dorme;
 4. al risveglio il firmware salta a 0x6000, il trampolino torna a 64 bit e vede `S3_RSP`: rientra in `suspend`;
-5. si rifanno GDT, TSS, IDT, PAT, XCR0, seriale, tempo (il TSC riparte da zero, `timer::resume`), APIC e core secondari (`smp::restart`).
+5. si rifanno GDT, TSS, IDT, PAT, XCR0, seriale, tempo (il TSC riparte da zero, `timer::resume`), APIC, schermo e schede grafiche (`gpus::wake`), audio, USB e core secondari (`smp::restart`).
 
-Prova: `x86/scripts/test-s3.sh`. QEMU pc e q35 con 2 core: dorme, lo script lo sveglia (`system_wakeup` via QMP), il secondo core lavora di nuovo.
+Se il firmware alla fine rifiuta di dormire, lo stesso giro rimette tutto com'era.
+
+Prova: `x86/scripts/test-s3.sh`. QEMU pc e q35 con 4 e 12 core: dorme, lo script lo sveglia (`system_wakeup` via QMP), e tornano gli altri core, audio, USB, dischi, rete e la stessa immagine sullo schermo. Lo script legge da fuori anche i registri della scheda, perché QEMU tiene l'ultima immagine pure a schermo spento.
 
 Limiti noti:
 
-- **Schermo**: dopo S3 tornano CPU, core, audio, USB, dischi e rete (provato da `test-s3.sh`); lo schermo no, serve il driver grafico che lo riaccende. Per questo la scrivania non offre ancora "Sospendi".
+- **Schermo**: il firmware non lo riaccende. Torna nelle macchine virtuali, e sui portatili Intel coi Core dalla 3ª alla 5ª generazione, MacBook Pro 13" 2013 compreso ([gpu-intel.md](gpu-intel.md) §4): questi provati solo su un pannello finto. Su ogni altro PC `can_suspend` dice di no.
+- **La prima volta su un computer vero** salvare tutto prima: se lo schermo resta nero si può solo spegnere tenendo premuto il tasto. La scrivania non offre ancora «Sospendi».
 - **Rete su core dedicato** (`nic::start_core`): il core riparte ma il suo lavoro fisso no.
 - **q35 con SeaBIOS**: al risveglio PMBASE dell'ICH9 resta spento, quindi dopo S3 lo spegnimento ACPI non funziona. È un limite di SeaBIOS: su PC veri lo ripristina il firmware.
-- **UEFI (OVMF)**: S3 non provato.
+- **UEFI (OVMF)**: `can_suspend` dice di no, perché OVMF tiene il codice del suo risveglio a 8 MB, sotto il kernel. In più QEMU senza KVM sbaglia l'ultimo salto del suo firmware (un indirizzo tagliato a 16 bit). Aggirati dall'esterno i due ostacoli, il kernel dorme e si risveglia, schermo compreso, con VGA e con virtio-vga.
+- **Mac del 2013**: la loro mappa della memoria (vista in un registro d'avvio di Linux di un MacBookPro11,1) lascia libero tutto da 1 MB a 2 GB, ma riserva le pagine 0x58000 e 0x8F000: il loader tiene lo stack sotto 0x8F000 per questo.
 - **Hardware vero, da provare**: vettore di risveglio a 0x6000 accettato dal firmware; TSC dopo il risveglio; core secondari (INIT-SIPI); portatili con S0ix ("Modern Standby"), che non hanno `_S3_`: lì `suspend()` restituisce falso.
 
 ## Batteria e alimentatore
