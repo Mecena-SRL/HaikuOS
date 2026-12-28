@@ -69,6 +69,8 @@ pub const INQUIRY: u8 = 0x12;
 pub const READ_CAPACITY_10: u8 = 0x25;
 pub const READ_10: u8 = 0x28;
 pub const MODE_SENSE_6: u8 = 0x1A;
+pub const WRITE_10: u8 = 0x2A;
+pub const SYNCHRONIZE_CACHE_10: u8 = 0x35;
 
 /// Comandi che leggono soltanto: gli unici ammessi durante la scoperta.
 pub fn scsi_read_only(op: u8) -> bool {
@@ -311,6 +313,37 @@ impl Disk {
             return Err(Error::Short);
         }
         Ok(n)
+    }
+
+    /// Scrive blocchi interi da `lba`. Fuori di qui e di [`Disk::flush`] il disco resta in sola lettura.
+    pub fn write(&mut self, p: &mut impl Pipes, lba: u32, data: &[u8]) -> Result<(), Error> {
+        let ss = self.block_size as usize;
+        let blocks = data.len() / ss;
+        if blocks == 0 || data.len() % ss != 0 || blocks > u16::MAX as usize || lba as u64 + blocks as u64 > self.blocks {
+            return Err(Error::Short);
+        }
+        let mut cb = read10(lba, blocks as u16);
+        cb[0] = WRITE_10;
+        if self.change(p, &cb, Data::Out(data))? < data.len() {
+            return Err(Error::Short);
+        }
+        Ok(())
+    }
+
+    /// Barriera: la memoria del disco va sul supporto. Chi non ha il comando risponde "richiesta
+    /// non valida" (5): vale come fatto.
+    pub fn flush(&mut self, p: &mut impl Pipes) -> Result<(), Error> {
+        match self.change(p, &[SYNCHRONIZE_CACHE_10, 0, 0, 0, 0, 0, 0, 0, 0, 0], Data::None) {
+            Err(Error::Failed(_)) if matches!(self.bot.sense(p), Some((5, _, _))) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    fn change(&mut self, p: &mut impl Pipes, cb: &[u8], data: Data<'_>) -> Result<usize, Error> {
+        self.bot.read_only = false;
+        let r = self.bot.command(p, cb, data);
+        self.bot.read_only = true;
+        r
     }
 
     /// Pagine VPD supportate (scoperta, sola lettura). Numero di pagine scritte in `out`.
